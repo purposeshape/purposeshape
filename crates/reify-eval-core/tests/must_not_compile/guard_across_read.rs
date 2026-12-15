@@ -15,7 +15,11 @@ impl Kind for Hoarder {
         let shared = SHARED.lock().unwrap();
         let read = cx.read::<i64>(&Ref::binding("x")).await;
         drop(read);
-        Produced::Outcome(Outcome::of(*shared))
+        Produced::Deterministic(Outcome::of(*shared))
+    }
+
+    fn size(_out: &i64) -> u64 {
+        8
     }
 }
 

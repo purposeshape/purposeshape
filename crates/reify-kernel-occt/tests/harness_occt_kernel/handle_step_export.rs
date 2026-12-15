@@ -208,7 +208,7 @@ struct PlaneAngleAudit {
 /// would have failed the proxy on a perfectly correct file. Walking the
 /// association is the form task #6344's runtime guard uses too: this
 /// helper's model-level mirror is `audit_step_plane_angle_units` in
-/// `cpp/occt_wrapper.cpp`, pinned by
+/// `cpp/step_io.cpp`, pinned by
 /// `tests/harness_step_export/step_plane_angle_guard_integration.rs`. That
 /// guard refuses the export before any bytes are written; this pin quantifies
 /// over the bytes that were.

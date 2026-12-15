@@ -9,6 +9,7 @@ mod openers;
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::mem;
+use std::num::NonZeroU64;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 use std::task::Poll;
@@ -38,15 +39,20 @@ use crate::kinds::Kinds;
 use crate::limit_check;
 use crate::lookup::{CheckStep, Lookup};
 use crate::mailbox::{Ask, Posted};
+use crate::nonce::Nonces;
 use crate::outcome::{Erased, Outcome};
+use crate::path::Path;
 use crate::path_table::{PathId, PathTable};
-use crate::produced::Produced;
+use crate::produced::Claim;
+use crate::reach::ResourceReach;
+use crate::read;
 use crate::ready::ReadyQueue;
 use crate::recipe::Recipe;
 use crate::record::{Answers, Reading};
 use crate::recorder;
 use crate::rederive::{self, Verdict};
 use crate::requests::{Request, Requests};
+use crate::rerun::{First, Reruns, Sections, Told};
 use crate::resolve::{
     self, DeclaredBelow, Target, declared_below, declared_content, root_declaration,
 };
@@ -59,6 +65,7 @@ use crate::snapshot::{Edited, Snapshot, SnapshotId, SnapshotTokens};
 use crate::store::{Store, Stored, StoredResult};
 use crate::substitution::Substitution;
 use crate::task::Task;
+use crate::trim::{self, Keepers};
 use crate::waits::Waits;
 use crate::wanted::Wanted;
 use openers::Openers;
@@ -97,11 +104,17 @@ pub(crate) struct Executor {
     snapshots: Arc<SnapshotTokens>,
     indexes: Indexes,
     store: Store,
+    /// The nonces of the results this core files that were not claimed
+    /// deterministic.
+    nonces: Nonces,
     /// How many records of what a view-opener's trials rested on the store
     /// keeps for the same earlier reads; unset, every one.
     rested_on_alternatives: Option<usize>,
     /// Whether each final answer told is re-derived (`Builder::debug_mode`).
     debug_mode: bool,
+    /// The runs sampled to check a claim of determinism, and their re-runs
+    /// (`Builder::rerun_claims`).
+    reruns: Reruns,
     /// The nodes following the store for a result filed for them.
     lookups: BTreeMap<NodeKey, Lookup>,
     /// The confirmations going on (contract 4.4).
@@ -140,11 +153,13 @@ pub(crate) struct Executor {
 impl Executor {
     pub fn new(
         kinds: Kinds,
-        store: Store,
+        mut store: Store,
         rested_on_alternatives: Option<usize>,
         debug_mode: bool,
+        rerun_claims: Option<NonZeroU64>,
     ) -> Self {
         let core = CoreId::fresh();
+        store.recount();
         Self {
             core,
             kinds,
@@ -152,8 +167,10 @@ impl Executor {
             snapshots: Arc::default(),
             indexes: Indexes::default(),
             store,
+            nonces: Nonces::of(core),
             rested_on_alternatives,
             debug_mode,
+            reruns: Reruns::new(rerun_claims),
             lookups: BTreeMap::new(),
             confirming: Confirming::default(),
             tasks: BTreeMap::new(),
@@ -168,12 +185,16 @@ impl Executor {
             counters: Counters::default(),
             events: Vec::new(),
             in_flight: InFlight::default(),
-            resources: Resources::new(),
+            resources: Resources::new(core),
         }
     }
 
-    pub fn add_resource<R: 'static>(&mut self, make: impl FnOnce() -> R + Send + 'static) {
-        self.resources.add(make);
+    pub fn add_resource<R: 'static>(
+        &mut self,
+        reach: &ResourceReach,
+        make: impl FnOnce() -> R + Send + 'static,
+    ) {
+        self.resources.add(reach, make);
     }
 
     pub fn snapshot(&mut self, inputs: impl IntoIterator<Item = (InputKey, Input)>) -> Snapshot {
@@ -211,6 +232,7 @@ impl Executor {
                 &mut self.counters,
             );
         }
+        self.keep_store_within_budgets();
         for key in demanded {
             self.demand(request.id(), key);
         }
@@ -370,6 +392,42 @@ impl Executor {
 
     pub fn selected_store(&self, keep: impl FnMut(&StoredResult) -> bool) -> Store {
         self.store.selected(keep)
+    }
+
+    /// What the stored results cost, in bytes.
+    pub fn store_size(&self) -> u64 {
+        self.store.size()
+    }
+
+    /// Drops the indexes no longer live, then every stored result nothing
+    /// live holds (contract 5.5).
+    pub fn trim(&mut self) {
+        self.prune();
+        let keepers = Keepers::of(self.indexes.failure_and_absent_contents());
+        let trimmed = trim::unkept(&mut self.store, &keepers);
+        self.counters.count_results_trimmed(trimmed);
+    }
+
+    /// What the answer at `path` in `snapshot` read; nothing for a path
+    /// the core never met.
+    pub fn reads(&self, snapshot: &Snapshot, path: &Path) -> Vec<read::Read> {
+        self.core.refuse_foreign(snapshot.id().core, "a snapshot");
+        let Some(path) = self.paths.find(path) else {
+            return Vec::new();
+        };
+        let state = StateId::of(snapshot.id());
+        self.indexes.reads(state, path, &self.paths)
+    }
+
+    /// The answers in `snapshot` that read the place at `path`; none for a
+    /// path the core never met.
+    pub fn readers(&self, snapshot: &Snapshot, path: &Path) -> Vec<Path> {
+        self.core.refuse_foreign(snapshot.id().core, "a snapshot");
+        let Some(path) = self.paths.find(path) else {
+            return Vec::new();
+        };
+        let state = StateId::of(snapshot.id());
+        self.indexes.readers(state, path, &self.paths)
     }
 
     /// Drops each snapshot that is no longer live, with its index: the host
@@ -587,7 +645,7 @@ impl Executor {
                 .expect("an answer is filed before it is followed")
                 .clone();
             let openers = &mut Openers::of(&mut self.tasks, &mut self.lookups);
-            recorder::deferred(follower, entry.content, &self.indexes, openers);
+            let entry = recorder::deferred(follower, entry, &self.indexes, openers);
             queue.push_back(Work::Answered(follower, entry));
         }
         for reader in answered.resume {
@@ -897,17 +955,64 @@ impl Executor {
         if exhausted.is_empty() {
             return true;
         }
-        for (request, snapshot, budget) in exhausted {
+        let ended = exhausted.into_iter().map(|(request, snapshot, budget)| {
+            (
+                request,
+                snapshot,
+                RequestError::PathsBudgetExhausted { budget },
+            )
+        });
+        self.end_exhausted(ended);
+        !self.unwanted(key)
+    }
+
+    /// Ends each request of `ended`, whose budget ran out as its error
+    /// says, as `end` ends one, telling it so; then drops the work no live
+    /// request still waits on.
+    fn end_exhausted(
+        &mut self,
+        ended: impl IntoIterator<Item = (RequestId, SnapshotId, RequestError)>,
+    ) {
+        for (request, snapshot, error) in ended {
             self.events.push(Event::Ended {
                 request,
                 snapshot,
-                error: RequestError::PathsBudgetExhausted { budget },
+                error,
             });
             let demanded = self.requests.end_id(request);
             self.release(demanded);
         }
         self.drop_unwanted_work();
-        !self.unwanted(key)
+    }
+
+    /// Meets the store budgets of the live requests, tightest first, then
+    /// in the order they were opened (contract 5.5, 7.6, as ruled,
+    /// esc-10573-3, R4): where trimming what nothing live holds, in trim
+    /// order, would bring the store within one, it trims until it fits;
+    /// where it would not, that request ends and nothing is dropped for
+    /// it. An index that ending leaves no longer live is pruned, and what
+    /// keeps a failure or an absent outcome is worked out again, before
+    /// the next budget is checked, so that the ended request's results may
+    /// be trimmed for another (note N2 of that ruling).
+    fn keep_store_within_budgets(&mut self) {
+        let mut keepers = None;
+        for (budget, request, snapshot) in self.requests.store_budgets() {
+            if self.store.size() <= budget {
+                return;
+            }
+            let indexes = &self.indexes;
+            let kept =
+                keepers.get_or_insert_with(|| Keepers::of(indexes.failure_and_absent_contents()));
+            if self.store.size() - trim::droppable(&self.store, kept) <= budget {
+                let trimmed = trim::within(&mut self.store, kept, budget);
+                self.counters.count_results_trimmed(trimmed);
+            } else {
+                let error = RequestError::StoreBudgetExhausted { budget };
+                self.end_exhausted([(request, snapshot, error)]);
+                self.prune();
+                keepers = None;
+            }
+        }
     }
 
     /// Removes the lookup or body at `key`, with the read it waits on, if
@@ -1045,7 +1150,9 @@ impl Executor {
             .expect("a lookup is made only for a kind the core was built with");
         self.counters.count_body_run(kind_id);
         self.in_progress.stands(key, reached);
-        self.tasks.insert(key, Task::start(kind, declared));
+        let previous = self.indexes.previous(key);
+        let task = Task::start(kind, declared, previous, self.reruns.sample());
+        self.tasks.insert(key, task);
         self.queue(key);
     }
 
@@ -1314,8 +1421,12 @@ impl Executor {
             return;
         }
         let posted = match catch_unwind(AssertUnwindSafe(|| task.poll())) {
-            Ok(Poll::Ready(Produced::Outcome(outcome))) => return self.finish(key, outcome),
-            Ok(Poll::Ready(Produced::Outside(failure))) => return self.end_outside(key, failure),
+            Ok(Poll::Ready(produced)) => {
+                return match produced.claimed() {
+                    Ok((outcome, claim)) => self.finish(key, outcome, claim),
+                    Err(failure) => self.end_outside(key, failure),
+                };
+            }
             Ok(Poll::Pending) => task.take_posted(),
             Err(payload) => {
                 let message = panic_message(&*payload);
@@ -1332,7 +1443,11 @@ impl Executor {
         match posted {
             Posted::Ask(Ask::Read(_)) if task.has_opened_view() => {
                 task.recording().refuse();
-                self.finish(key, Outcome::Failure(Failure::ReadOutsideView));
+                self.finish(
+                    key,
+                    Outcome::Failure(Failure::ReadOutsideView),
+                    Claim::default(),
+                );
             }
             Posted::Ask(Ask::Read(wanted)) => {
                 let wanted: Arc<[Wanted]> = wanted.into();
@@ -1363,7 +1478,7 @@ impl Executor {
                     Ok(reading) => reading,
                     Err(Conflict { step }) => {
                         let conflict = Failure::ConflictingChild { step };
-                        return self.finish(key, Outcome::Failure(conflict));
+                        return self.finish(key, Outcome::Failure(conflict), Claim::default());
                     }
                 };
                 let awaited = reading.awaited();
@@ -1389,9 +1504,11 @@ impl Executor {
                     Err(failure) => self.end_outside(key, failure),
                 }
             }
-            Posted::TwoRequestsAtOnce => {
-                self.finish(key, Outcome::Failure(Failure::TwoRequestsAtOnce))
-            }
+            Posted::TwoRequestsAtOnce => self.finish(
+                key,
+                Outcome::Failure(Failure::TwoRequestsAtOnce),
+                Claim::default(),
+            ),
             Posted::Nothing => self.end_outside(key, OutsideFailure::WaitedOutsideCore),
         }
     }
@@ -1460,7 +1577,7 @@ impl Executor {
             Ok(opened) => opened,
             Err(failure) => {
                 task.recording().refuse();
-                self.finish(key, Outcome::Failure(failure));
+                self.finish(key, Outcome::Failure(failure), Claim::default());
                 return None;
             }
         };
@@ -1492,7 +1609,7 @@ impl Executor {
         if let Some(entry) = self.indexes.of(parent).entry(key.path) {
             let entry = entry.clone();
             let openers = &mut Openers::of(&mut self.tasks, &mut self.lookups);
-            recorder::deferred(key, entry.content, &self.indexes, openers);
+            let entry = recorder::deferred(key, entry, &self.indexes, openers);
             return self.work(Work::Answered(key, entry));
         }
         let there = NodeKey {
@@ -1578,8 +1695,9 @@ impl Executor {
                     return self.step_check(key, None);
                 }
                 Some(Stored::Result(result)) => {
-                    let (outcome, content) = (result.outcome.clone(), result.content);
-                    return self.found(key, outcome, content);
+                    let result = result.clone();
+                    self.store.reached(lookup.key(), key.state.view.is_none());
+                    return self.found(key, result);
                 }
                 None => match self.in_progress.asked(lookup.key()) {
                     Some(wanted) => wanted,
@@ -1623,16 +1741,16 @@ impl Executor {
     }
 
     /// Answers the node of the lookup at `key` with the result it found,
-    /// `outcome` of `content`, with the node's own declaration; no body
-    /// runs. The view it checked a record in closes.
-    fn found(&mut self, key: NodeKey, outcome: Outcome<Erased>, content: Content) {
+    /// `result`, with the node's own declaration; no body runs. The view
+    /// it checked a record in closes.
+    fn found(&mut self, key: NodeKey, result: StoredResult) {
         let lookup = self
             .remove_lookup(key)
             .expect("a lookup that finds is held");
         if let Some(view) = lookup.check_view() {
             self.close(view);
         }
-        let entry = lookup.found(outcome, content, key.path, &mut self.paths);
+        let entry = lookup.found(result, key.path, &mut self.paths);
         self.work(Work::Answered(key, entry));
     }
 
@@ -1676,8 +1794,9 @@ impl Executor {
                     let Some(Stored::Result(result)) = self.store.probe(after) else {
                         return self.miss(key);
                     };
-                    let (outcome, content) = (result.outcome.clone(), result.content);
-                    return self.found(key, outcome, content);
+                    let result = result.clone();
+                    self.store.reached(after, key.state.view.is_none());
+                    return self.found(key, result);
                 }
                 CheckStep::Open(record) => {
                     if !self.open_check(key, &record) {
@@ -1843,19 +1962,63 @@ impl Executor {
         self.queue(key);
     }
 
-    /// Ends a node whose body produced `outcome`, filing it in the store.
-    fn finish(&mut self, key: NodeKey, outcome: Outcome<Erased>) {
-        let Some(task) = self.remove_reader(key) else {
+    /// Ends a node whose body produced `outcome` with `claim`, filing it in
+    /// the store with the claim its run stands by (`finish::stood_by`). An
+    /// ending the core imposes makes no claim, which is the default. A run
+    /// sampled to check its claim of determinism that stands by one is
+    /// re-run first (`Reruns::rerun`).
+    fn finish(&mut self, key: NodeKey, outcome: Outcome<Erased>, claim: Claim) {
+        let Some(mut task) = self.remove_reader(key) else {
             return;
         };
+        let transcript = task.take_transcript();
         let place = finish::Place {
             path: key.path,
             paths: &self.paths,
             limits: self.indexes.of(key.state).limits(),
+            outside_views: key.state.view.is_none(),
             alternatives: self.rested_on_alternatives,
         };
-        let entry = finish::filed(task.finish(), outcome, &self.kinds, &mut self.store, place);
-        self.work(Work::Answered(key, entry));
+        let finished = task.finish();
+        let claim = finish::stood_by(claim, finished.used_previous);
+        let kind = finished.declaration.kind();
+        let first = First {
+            node: key,
+            kind,
+            key: finished.chain.key().hash(),
+            outcome: &outcome,
+            claim,
+        };
+        let sections = Sections {
+            in_flight: &mut self.in_flight,
+            resources: &mut self.resources,
+        };
+        let told = Told {
+            events: &mut self.events,
+            counters: &mut self.counters,
+        };
+        let (kinds, paths) = (&self.kinds, &self.paths);
+        self.reruns
+            .rerun(first, transcript, kinds, paths, sections, told);
+        let filed = finish::filed(
+            finished,
+            outcome,
+            claim,
+            &mut self.nonces,
+            &self.kinds,
+            &mut self.store,
+            place,
+        );
+        if let Some(failure) = filed.claim_failure {
+            self.events.push(Event::ClaimFailed {
+                snapshot: key.state.snapshot,
+                path: self.paths.path(key.path),
+                kind,
+                failure,
+            });
+        }
+        self.work(Work::Answered(key, filed.entry));
+        self.keep_store_within_budgets();
     }
 
     /// Ends a node with a failure outside the inputs, stored nowhere, and
@@ -1941,10 +2104,23 @@ impl Executor {
         }
     }
 
-    /// Gives a finished section's product to the task still waiting on it,
-    /// or ends that task's node with the section's failure. With no task
+    /// Gives a finished section's product to the re-run waiting on it, if
+    /// one does (`Reruns::deliver`), or to the task still waiting on it, or
+    /// ends that task's node with the section's failure. With no task
     /// waiting, the product is dropped here, which releases what it holds.
     fn hand_over(&mut self, delivery: Delivery) {
+        let sections = Sections {
+            in_flight: &mut self.in_flight,
+            resources: &mut self.resources,
+        };
+        let told = Told {
+            events: &mut self.events,
+            counters: &mut self.counters,
+        };
+        let delivered = self.reruns.deliver(delivery, &self.kinds, sections, told);
+        let Some(delivery) = delivered else {
+            return;
+        };
         let Delivery {
             key,
             serial,
@@ -2019,13 +2195,14 @@ fn around<'a>(
 }
 
 impl Drop for Executor {
-    /// Bodies, lookups, the reads they wait on, indexes, the store and
-    /// untaken answers go before the resources, so what they hold is queued
-    /// for release before each resource thread stops.
+    /// Bodies, re-runs, lookups, the reads they wait on, indexes, the store
+    /// and untaken answers go before the resources, so what they hold is
+    /// queued for release before each resource thread stops.
     fn drop(&mut self) {
         for (_, task) in mem::take(&mut self.tasks) {
             task.discard();
         }
+        self.reruns.clear();
         self.lookups.clear();
         self.confirming = Confirming::default();
         self.readings.clear();

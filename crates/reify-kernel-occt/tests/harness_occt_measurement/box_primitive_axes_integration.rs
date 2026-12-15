@@ -8,7 +8,8 @@ use crate::common::bbox_of;
 use reify_ir::{GeometryOp, GeometryQuery, Value};
 use reify_kernel_occt::OcctKernel;
 
-/// `BRepBndLib` pads the box it reports by at most this much for metre-scale shapes.
+/// Margin over the bounding-box query's error: zero on a box's planar faces, at most
+/// ~1e-7 m on B-spline faces.
 const TOL: f64 = 1e-6;
 
 fn assert_close(axis: &str, what: &str, actual: f64, expected: f64) {

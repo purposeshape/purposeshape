@@ -203,7 +203,7 @@ fn assert_empty_input_rejected<T>(result: Result<T, GeometryError>, role_word: &
 }
 
 /// Assert `result` is an `Err` whose message names `shape_type` — the
-/// `topabs_name` token (cpp/occt_wrapper.cpp) that identifies WHICH rejection
+/// `topabs_name` token (cpp/occt_common.h) that identifies WHICH rejection
 /// fired.
 ///
 /// Used by the CHARACTERIZATION PINS below, which record behaviour that already

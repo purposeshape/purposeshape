@@ -109,10 +109,12 @@ fn unify_concrete_vs_headed_concrete_still_conflicts() {
     // Boundary lock (reviewer_comprehensive #1, task #4038 δ amendment):
     // the erased-vs-concrete relaxation above is scoped to a bare
     // `TypeParam` leaf ONLY. A HEADED type that merely carries a nested
-    // type-param — e.g. the leaky `Applied{"Result",[A,B]}` produced by a
-    // chained `or_else(parse_length_r(x), parse_length_r(y))` — is NOT a
-    // bare `TypeParam` at its own head, so binding it against an existing
-    // CONCRETE binding for a different type must still hard-conflict.
+    // type-param — e.g. the leaky `Applied{"Result",[A,B]}` built by hand
+    // below — is NOT a bare `TypeParam` at its own head, so binding it
+    // against an existing CONCRETE binding for a different type must still
+    // hard-conflict. (#4038 δ met that type from a chained
+    // `or_else(parse_length_r(x), parse_length_r(y))`, while parse_length_r
+    // was registered headless; #8021 gave it its args.)
     // Without this guard a genuinely-wrong program (e.g. passing a
     // `Result<..>`-shaped value where a `Length` was already bound to the
     // same type parameter) would be silently accepted instead of raising
@@ -219,6 +221,115 @@ fn type_mentions_conflicted_param_recurses_and_checks_membership() {
         },
         &conflicted
     ));
+}
+
+#[test]
+fn type_mentions_conflicted_param_finds_t_through_every_child_slot() {
+    /// Places its leaf in exactly one child slot, at depth >= 2.
+    type Shape = fn(Type) -> Type;
+    let conflicted: HashSet<String> = ["T".to_string()].into_iter().collect();
+    let shapes: Vec<(&str, Shape)> = vec![
+        ("C<[Function([Int]) -> _]>", |leaf| Type::Applied {
+            name: "C".to_string(),
+            args: vec![Type::Function {
+                params: vec![Type::Int],
+                return_type: Box::new(leaf),
+            }],
+        }),
+        ("Option<Map<Int, _>>", |leaf| {
+            Type::Option(Box::new(Type::Map(Box::new(Type::Int), Box::new(leaf))))
+        }),
+        ("Map<Option<_>, Int>", |leaf| {
+            Type::Map(Box::new(Type::Option(Box::new(leaf))), Box::new(Type::Int))
+        }),
+        ("Union[Int, Projection(_)::M]", |leaf| {
+            Type::Union(vec![
+                Type::Int,
+                Type::Projection {
+                    base: Box::new(leaf),
+                    member: "M".to_string(),
+                },
+            ])
+        }),
+        ("Union[List<_>, Int]", |leaf| {
+            Type::Union(vec![Type::List(Box::new(leaf)), Type::Int])
+        }),
+        ("List<Matrix<_>>", |leaf| {
+            Type::List(Box::new(Type::Matrix {
+                m: 3,
+                n: 3,
+                quantity: Box::new(leaf),
+            }))
+        }),
+        ("Option<Tensor<_>>", |leaf| {
+            Type::Option(Box::new(Type::Tensor {
+                rank: 2,
+                n: 3,
+                quantity: Box::new(leaf),
+            }))
+        }),
+        ("Set<Point<_>>", |leaf| {
+            Type::Set(Box::new(Type::Point {
+                n: 3,
+                quantity: Box::new(leaf),
+            }))
+        }),
+        ("Keyed<Vector<_>>", |leaf| {
+            Type::Keyed(Box::new(Type::Vector {
+                n: 3,
+                quantity: Box::new(leaf),
+            }))
+        }),
+        ("Range<Complex<Keyed<Set<_>>>>", |leaf| {
+            Type::Range(Box::new(Type::Complex(Box::new(Type::Keyed(Box::new(
+                Type::Set(Box::new(leaf)),
+            ))))))
+        }),
+        ("Field<List<_>, Scalar>", |leaf| Type::Field {
+            domain: Box::new(Type::List(Box::new(leaf))),
+            codomain: Box::new(Type::dimensionless_scalar()),
+        }),
+        ("Field<Scalar, List<_>>", |leaf| Type::Field {
+            domain: Box::new(Type::dimensionless_scalar()),
+            codomain: Box::new(Type::List(Box::new(leaf))),
+        }),
+        ("Function([Set<_>, Int]) -> Int", |leaf| Type::Function {
+            params: vec![Type::Set(Box::new(leaf)), Type::Int],
+            return_type: Box::new(Type::Int),
+        }),
+        ("Function([Int, Set<_>]) -> Int", |leaf| Type::Function {
+            params: vec![Type::Int, Type::Set(Box::new(leaf))],
+            return_type: Box::new(Type::Int),
+        }),
+        ("C<[Option<_>, Int]>", |leaf| Type::Applied {
+            name: "C".to_string(),
+            args: vec![Type::Option(Box::new(leaf)), Type::Int],
+        }),
+        ("C<[Int, Option<_>]>", |leaf| Type::Applied {
+            name: "C".to_string(),
+            args: vec![Type::Int, Type::Option(Box::new(leaf))],
+        }),
+    ];
+    // (label, leaf, expected answer when the leaf sits in any shape's slot)
+    let leaves = [
+        ("conflicted TypeParam T", tp("T"), true),
+        ("unconflicted TypeParam U", tp("U"), false),
+        (
+            "dimension param ScalarParam T",
+            Type::ScalarParam("T".to_string()),
+            false,
+        ),
+        ("concrete Scalar", Type::dimensionless_scalar(), false),
+    ];
+    for (shape_label, shape) in &shapes {
+        for (leaf_label, leaf, expected) in &leaves {
+            assert_eq!(
+                type_mentions_conflicted_param(&shape(leaf.clone()), &conflicted),
+                *expected,
+                "{shape_label} with _ = {leaf_label}"
+            );
+        }
+    }
 }
 
 // ── task 4235 ζ: unify dimension-slot binding (D8) ───────────────────────
@@ -424,4 +535,219 @@ fn unify_applied_vs_structure_ref_conservative_beta_binds_nothing() {
         subst.is_empty(),
         "Applied-vs-StructureRef must bind nothing in β (see unify doc β note)"
     );
+}
+
+// ── R1 unbound placeholders (PRD generic-enum-type-arg-retention §6 R1(c)) ──
+//
+// A placeholder unifies with anything, another placeholder included, and never
+// conflicts. User type params keep the conflict rule
+// (`unify_two_distinct_erased_params_still_conflict`).
+
+fn placeholder(param: &str) -> Type {
+    Type::unbound_placeholder(param)
+}
+
+#[test]
+fn unify_placeholder_vs_different_placeholder_never_conflicts() {
+    let mut subst = HashMap::new();
+    assert!(unify(&tp("T"), &placeholder("T"), &mut subst).is_ok());
+    assert!(
+        unify(&tp("T"), &placeholder("E"), &mut subst).is_ok(),
+        "two distinct placeholders bound to one param must not conflict"
+    );
+    assert_eq!(subst.get("T"), Some(&placeholder("T")));
+}
+
+#[test]
+fn unify_existing_placeholder_yields_to_user_type_param() {
+    let mut subst = HashMap::new();
+    assert!(unify(&tp("T"), &placeholder("T"), &mut subst).is_ok());
+    assert!(
+        unify(&tp("T"), &tp("U"), &mut subst).is_ok(),
+        "a user type param must displace a placeholder binding, not conflict with it"
+    );
+    assert_eq!(subst.get("T"), Some(&tp("U")));
+}
+
+#[test]
+fn unify_existing_user_type_param_absorbs_incoming_placeholder() {
+    let mut subst = HashMap::new();
+    assert!(unify(&tp("T"), &tp("U"), &mut subst).is_ok());
+    assert!(
+        unify(&tp("T"), &placeholder("E"), &mut subst).is_ok(),
+        "an incoming placeholder must not conflict with a user type param binding"
+    );
+    assert_eq!(subst.get("T"), Some(&tp("U")));
+}
+
+#[test]
+fn unify_placeholder_then_concrete_upgrades() {
+    let mut subst = HashMap::new();
+    assert!(unify(&tp("T"), &placeholder("T"), &mut subst).is_ok());
+    assert!(unify(&tp("T"), &Type::length(), &mut subst).is_ok());
+    assert_eq!(subst.get("T"), Some(&Type::length()));
+}
+
+#[test]
+fn unify_concrete_then_placeholder_keeps_concrete() {
+    let mut subst = HashMap::new();
+    assert!(unify(&tp("T"), &Type::length(), &mut subst).is_ok());
+    assert!(unify(&tp("T"), &placeholder("E"), &mut subst).is_ok());
+    assert_eq!(subst.get("T"), Some(&Type::length()));
+}
+
+#[test]
+fn unify_declared_placeholder_binds_nothing() {
+    let mut subst = HashMap::new();
+    assert!(unify(&placeholder("E"), &Type::String, &mut subst).is_ok());
+    assert!(
+        subst.is_empty(),
+        "a declared-side placeholder is no parameter of the generic and must bind nothing; \
+         got {subst:?}"
+    );
+}
+
+#[test]
+fn unify_or_else_shape_with_placeholder_args() {
+    let result_of = |value: Type, error: Type| Type::Applied {
+        name: "Result".to_string(),
+        args: vec![value, error],
+    };
+    let declared = result_of(tp("T"), tp("E"));
+    let mut subst = HashMap::new();
+    assert!(
+        unify(
+            &declared,
+            &result_of(Type::length(), placeholder("E")),
+            &mut subst
+        )
+        .is_ok()
+    );
+    assert!(
+        unify(
+            &declared,
+            &result_of(placeholder("T"), Type::String),
+            &mut subst
+        )
+        .is_ok()
+    );
+    assert_eq!(subst.get("T"), Some(&Type::length()));
+    assert_eq!(subst.get("E"), Some(&Type::String));
+    assert_eq!(subst.len(), 2);
+}
+
+// A placeholder NESTED inside a binding or an incoming type is still R1: the
+// two sides agree modulo placeholders, so they merge slot by slot rather than
+// conflict (PRD §4 step 3, §7 C-2).
+
+fn result_of(value: Type, error: Type) -> Type {
+    Type::Applied {
+        name: "Result".to_string(),
+        args: vec![value, error],
+    }
+}
+
+#[test]
+fn unify_nested_placeholders_on_both_sides_merge_slot_by_slot() {
+    let mut subst = HashMap::new();
+    assert!(
+        unify(
+            &tp("T"),
+            &result_of(Type::length(), placeholder("E")),
+            &mut subst
+        )
+        .is_ok()
+    );
+    assert!(
+        unify(
+            &tp("T"),
+            &result_of(placeholder("T"), Type::String),
+            &mut subst
+        )
+        .is_ok(),
+        "bindings agreeing modulo nested placeholders must not conflict"
+    );
+    assert_eq!(
+        subst.get("T"),
+        Some(&result_of(Type::length(), Type::String))
+    );
+}
+
+#[test]
+fn unify_concrete_binding_absorbs_incoming_nested_placeholder() {
+    let mut subst = HashMap::new();
+    assert!(
+        unify(
+            &tp("T"),
+            &result_of(Type::length(), Type::String),
+            &mut subst
+        )
+        .is_ok()
+    );
+    assert!(
+        unify(
+            &tp("T"),
+            &result_of(Type::length(), placeholder("E")),
+            &mut subst
+        )
+        .is_ok()
+    );
+    assert_eq!(
+        subst.get("T"),
+        Some(&result_of(Type::length(), Type::String))
+    );
+}
+
+#[test]
+fn unify_nested_placeholder_does_not_mask_a_concrete_mismatch() {
+    let mut subst = HashMap::new();
+    assert!(
+        unify(
+            &tp("T"),
+            &result_of(Type::length(), placeholder("E")),
+            &mut subst
+        )
+        .is_ok()
+    );
+    assert!(
+        unify(
+            &tp("T"),
+            &result_of(Type::dimensionless_scalar(), Type::String),
+            &mut subst
+        )
+        .is_err(),
+        "Length vs Real in the value slot is a genuine conflict"
+    );
+}
+
+// `merge_modulo_placeholders` walks every constructor, so a placeholder nested
+// under a non-`Applied` head (here `Option`) also takes the known side, and the
+// conflict that follows is order-independent.
+
+fn option_of(inner: Type) -> Type {
+    Type::Option(Box::new(inner))
+}
+
+#[test]
+fn unify_merges_placeholders_nested_under_any_constructor_in_either_order() {
+    let with_placeholder = option_of(result_of(Type::length(), placeholder("E")));
+    let with_string = option_of(result_of(Type::length(), Type::String));
+    let with_int = option_of(result_of(Type::length(), Type::Int));
+    for (first, second) in [
+        (&with_placeholder, &with_string),
+        (&with_string, &with_placeholder),
+    ] {
+        let mut subst = HashMap::new();
+        assert!(unify(&tp("T"), first, &mut subst).is_ok());
+        assert!(unify(&tp("T"), second, &mut subst).is_ok());
+        assert_eq!(
+            subst.get("T"),
+            Some(&with_string),
+            "the known String slot must survive the merge"
+        );
+        assert!(
+            unify(&tp("T"), &with_int, &mut subst).is_err(),
+            "String vs Int in the error slot is a genuine conflict"
+        );
+    }
 }

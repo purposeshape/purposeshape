@@ -1,0 +1,188 @@
+tests = '''a part with two or more real unknowns that no used objective reads directly, and that the `==` comparison and the objectives do not each pin, answers the failure "not built yet" naming the rooms leaf, until the search for rooms is built; then it answers by rooms.'''
+rule = '''objectives rulings, 3b, 2026-12-14, "Rooms, confirmed when built (Recommended)": "The same rule as for one unknown: largest smallest room, then the next; rooms of different dimensions never compared. Until its search is built such a part answers the failure "not built yet". The four models return to you with run answers at the solve specification's gate." Shown: "`Holes` 10, 20, 30 mm; two unknowns above 0 with a sum below 100 mm: 33.3 mm each; `Rail`: `u` = 800 mm and `v` = 1 mm; `Sleeve`: not unique; `Lever` (an angle tied to a length): not unique." The plan's 5.7, gate θ₂: `Pair` and the `w == 2 * t` plate go to Leo beside them, with run answers. Specification 2.2, "Third, the default", and Part 5, point 20 (`Pair`, `PlateW`).'''
+provenance = '''solve catalogue (docs/prds/solve-on-the-core.corpus.md), `several-tied-unknowns-are-not-built-yet-until-rooms`, from the objectives sheet, question 3b (`Holes`, `AutoFreeMulti` of `examples/integration_corner_cases.ri` with plain `auto`, here `Corner`, `Rail`, `Sleeve`, `Lever`); seat design-default, section 5 (`Pair`, `PlateW`). Turned into this file by the solve plan's leaf α₂ (#12081).'''
+needs = ["groups", "measure", "reference", "objective", "solve-report", "real-search", "default-search", "rooms-search"]
+answer_basis = '''RULED (the failure for `Holes`, `Corner`, `Rail`, `Sleeve` and `Lever`, the five models shown with 3b). FOLLOWS (the failure for `Pair` and `PlateW`: not shown with 3b; its option's "such a part answers the failure "not built yet"" covers them). RULED as shown, confirmed when built (the rooms answers of `Holes`, `Corner`, `Rail`, `Sleeve`, `Lever`) [GATE θ₂, the rooms models]. PROPOSED (the rooms answers of `Pair` and `PlateW`) [GATE θ₂, point 20]. Traces (seat catalogue-tracer, Part 3, N12; seat design-default, section 5): `Holes`: the gaps `a`, `b` − `a`, `c` − `b`, 40 − `c` sum to 40 and are the rooms; all 10 at (10, 20, 30). `Corner`: rooms `x`, `y` and 100 − `x` − `y`, equal at 100/3. `Rail`: `v`'s least room is at most 1, met only at `v` = 1 with `u` ≥ 800; then `u`'s next least room 1000 − `u` is largest at 800. `Sleeve`: every (s, s) with 1 ≤ s ≤ 19 has least room 1. `Lever`: rooms of an angle and a length are never compared; (0.7 rad, 72.5 mm) and (0.2 rad, 60 mm) are each better in one. `Pair`: the `==` leaves the line `u` = `v` + 2 mm; with the `==` not judged, `u`'s rooms are `v` + 2 and 8 − `v`, `v`'s are `v` and 4 − `v`; the least is largest at `v` = 2: (4 mm, 2 mm). `PlateW`: `w`'s rooms are unbounded (only the `==` reads it); `t`'s are `t` − 3 and 9 − `t`: (6 mm, 12 mm).'''
+note = '''Existing entry: none. `Corner` is `AutoFreeMulti` of `examples/integration_corner_cases.ri` with plain `auto` and `0mm` for its unitless `0`. Parse: exit 0, so the whole-corpus scenarios compile it today. Every row is gated on `rooms-search` (leaf μ₂, #12086): the catalogue's "each root's solve" failure is a row at each unknown of each root, compared until `rooms-search` is built, and the rooms answers once it is. Where the catalogue shows not-unique candidates "for example", which two is not pinned.'''
+options_not_picked = '''3b, "No default for tied unknowns": every root not unique. Told with the option: with the cap on `v` tilted by one part in a thousand, `Rail` gives 998.95 mm (taken from the design sitting's seat default-designer, not re-traced). For `PlateW`, the other reading of `[GATE θ₂, point 20]` (the letter of the default's point 4, since `w` alone runs to the range edge both ways): `w` none found (seat design-default, section 5).'''
+candidates_line = { holds = "no-other-reason", text = '''no: other reason (a failure today; the rooms answers need μ₂'s reference side, which ranks each listed candidate's rooms found by halving).''' }
+
+[[expect]]
+path = "Holes.a"
+failure = { code = "not-built-yet", task = 12086, kind = "several tied real unknowns that no objective reads" }
+rooms_search = "unbuilt"
+as_written = '''each root's solve (today, and until `rooms-search` is built): failure "not built yet", naming the kind (several tied real unknowns that no objective reads) and the rooms leaf, leaf μ₂'''
+
+[[expect]]
+path = "Holes.b"
+failure = { code = "not-built-yet", task = 12086, kind = "several tied real unknowns that no objective reads" }
+rooms_search = "unbuilt"
+as_written = '''each root's solve (today, and until `rooms-search` is built): failure "not built yet", naming the kind (several tied real unknowns that no objective reads) and the rooms leaf, leaf μ₂'''
+
+[[expect]]
+path = "Holes.c"
+failure = { code = "not-built-yet", task = 12086, kind = "several tied real unknowns that no objective reads" }
+rooms_search = "unbuilt"
+as_written = '''each root's solve (today, and until `rooms-search` is built): failure "not built yet", naming the kind (several tied real unknowns that no objective reads) and the rooms leaf, leaf μ₂'''
+
+[[expect]]
+path = "Corner.x"
+failure = { code = "not-built-yet", task = 12086, kind = "several tied real unknowns that no objective reads" }
+rooms_search = "unbuilt"
+as_written = '''each root's solve (today, and until `rooms-search` is built): failure "not built yet", naming the kind (several tied real unknowns that no objective reads) and the rooms leaf, leaf μ₂'''
+
+[[expect]]
+path = "Corner.y"
+failure = { code = "not-built-yet", task = 12086, kind = "several tied real unknowns that no objective reads" }
+rooms_search = "unbuilt"
+as_written = '''each root's solve (today, and until `rooms-search` is built): failure "not built yet", naming the kind (several tied real unknowns that no objective reads) and the rooms leaf, leaf μ₂'''
+
+[[expect]]
+path = "Rail.u"
+failure = { code = "not-built-yet", task = 12086, kind = "several tied real unknowns that no objective reads" }
+rooms_search = "unbuilt"
+as_written = '''each root's solve (today, and until `rooms-search` is built): failure "not built yet", naming the kind (several tied real unknowns that no objective reads) and the rooms leaf, leaf μ₂'''
+
+[[expect]]
+path = "Rail.v"
+failure = { code = "not-built-yet", task = 12086, kind = "several tied real unknowns that no objective reads" }
+rooms_search = "unbuilt"
+as_written = '''each root's solve (today, and until `rooms-search` is built): failure "not built yet", naming the kind (several tied real unknowns that no objective reads) and the rooms leaf, leaf μ₂'''
+
+[[expect]]
+path = "Sleeve.u"
+failure = { code = "not-built-yet", task = 12086, kind = "several tied real unknowns that no objective reads" }
+rooms_search = "unbuilt"
+as_written = '''each root's solve (today, and until `rooms-search` is built): failure "not built yet", naming the kind (several tied real unknowns that no objective reads) and the rooms leaf, leaf μ₂'''
+
+[[expect]]
+path = "Sleeve.v"
+failure = { code = "not-built-yet", task = 12086, kind = "several tied real unknowns that no objective reads" }
+rooms_search = "unbuilt"
+as_written = '''each root's solve (today, and until `rooms-search` is built): failure "not built yet", naming the kind (several tied real unknowns that no objective reads) and the rooms leaf, leaf μ₂'''
+
+[[expect]]
+path = "Lever.swing"
+failure = { code = "not-built-yet", task = 12086, kind = "several tied real unknowns that no objective reads" }
+rooms_search = "unbuilt"
+as_written = '''each root's solve (today, and until `rooms-search` is built): failure "not built yet", naming the kind (several tied real unknowns that no objective reads) and the rooms leaf, leaf μ₂'''
+
+[[expect]]
+path = "Lever.slot"
+failure = { code = "not-built-yet", task = 12086, kind = "several tied real unknowns that no objective reads" }
+rooms_search = "unbuilt"
+as_written = '''each root's solve (today, and until `rooms-search` is built): failure "not built yet", naming the kind (several tied real unknowns that no objective reads) and the rooms leaf, leaf μ₂'''
+
+[[expect]]
+path = "Pair.u"
+failure = { code = "not-built-yet", task = 12086, kind = "several tied real unknowns that no objective reads" }
+rooms_search = "unbuilt"
+as_written = '''each root's solve (today, and until `rooms-search` is built): failure "not built yet", naming the kind (several tied real unknowns that no objective reads) and the rooms leaf, leaf μ₂'''
+
+[[expect]]
+path = "Pair.v"
+failure = { code = "not-built-yet", task = 12086, kind = "several tied real unknowns that no objective reads" }
+rooms_search = "unbuilt"
+as_written = '''each root's solve (today, and until `rooms-search` is built): failure "not built yet", naming the kind (several tied real unknowns that no objective reads) and the rooms leaf, leaf μ₂'''
+
+[[expect]]
+path = "PlateW.t"
+failure = { code = "not-built-yet", task = 12086, kind = "several tied real unknowns that no objective reads" }
+rooms_search = "unbuilt"
+as_written = '''each root's solve (today, and until `rooms-search` is built): failure "not built yet", naming the kind (several tied real unknowns that no objective reads) and the rooms leaf, leaf μ₂'''
+
+[[expect]]
+path = "PlateW.w"
+failure = { code = "not-built-yet", task = 12086, kind = "several tied real unknowns that no objective reads" }
+rooms_search = "unbuilt"
+as_written = '''each root's solve (today, and until `rooms-search` is built): failure "not built yet", naming the kind (several tied real unknowns that no objective reads) and the rooms leaf, leaf μ₂'''
+
+[[expect]]
+path = "Holes.a"
+decision = { word = "decided", value = "10 mm", settled_by = { by = "default" } }
+rooms_search = "built"
+as_written = '''Holes.a, once `rooms-search` is built: 10 mm (decided; settled by the default) [GATE θ₂, the rooms models]; with the searches, within the tolerance the search states'''
+
+[[expect]]
+path = "Holes.b"
+decision = { word = "decided", value = "20 mm", settled_by = { by = "default" } }
+rooms_search = "built"
+as_written = '''Holes.b, once `rooms-search` is built: 20 mm (decided; settled by the default) [GATE θ₂, the rooms models]; with the searches, within the tolerance the search states'''
+
+[[expect]]
+path = "Holes.c"
+decision = { word = "decided", value = "30 mm", settled_by = { by = "default" } }
+rooms_search = "built"
+as_written = '''Holes.c, once `rooms-search` is built: 30 mm (decided; settled by the default) [GATE θ₂, the rooms models]; with the searches, within the tolerance the search states'''
+
+[[expect]]
+path = "Corner.x"
+decision = { word = "decided", value = "100/3 mm" }
+rooms_search = "built"
+as_written = '''Corner.x, the same: 33.3 mm (100/3 mm) [GATE θ₂, the rooms models]'''
+
+[[expect]]
+path = "Corner.y"
+decision = { word = "decided", value = "100/3 mm" }
+rooms_search = "built"
+as_written = '''Corner.y, the same: 33.3 mm (100/3 mm) [GATE θ₂, the rooms models]'''
+
+[[expect]]
+path = "Rail.u"
+decision = { word = "decided", value = "800 mm" }
+rooms_search = "built"
+as_written = '''Rail.u, the same: 800 mm [GATE θ₂, the rooms models]'''
+
+[[expect]]
+path = "Rail.v"
+decision = { word = "decided", value = "1 mm" }
+rooms_search = "built"
+as_written = '''Rail.v, the same: 1 mm [GATE θ₂, the rooms models]'''
+
+[[expect]]
+path = "Sleeve.u"
+decision = { word = "not-unique" }
+rooms_search = "built"
+as_written = '''Sleeve.u, the same: no value: not unique; for example (1 mm, 1 mm) and (19 mm, 19 mm) shown [GATE θ₂, the rooms models]'''
+
+[[expect]]
+path = "Sleeve.v"
+decision = { word = "not-unique" }
+rooms_search = "built"
+as_written = '''Sleeve.v, the same: no value: not unique; for example (1 mm, 1 mm) and (19 mm, 19 mm) shown [GATE θ₂, the rooms models]'''
+
+[[expect]]
+path = "Lever.swing"
+decision = { word = "not-unique" }
+rooms_search = "built"
+as_written = '''Lever.swing, the same: no value: not unique [GATE θ₂, the rooms models]'''
+
+[[expect]]
+path = "Lever.slot"
+decision = { word = "not-unique" }
+rooms_search = "built"
+as_written = '''Lever.slot, the same: no value: not unique [GATE θ₂, the rooms models]'''
+
+[[expect]]
+path = "Pair.u"
+decision = { word = "decided", value = "4 mm" }
+rooms_search = "built"
+as_written = '''Pair.u, the same: 4 mm [GATE θ₂, point 20]'''
+
+[[expect]]
+path = "Pair.v"
+decision = { word = "decided", value = "2 mm" }
+rooms_search = "built"
+as_written = '''Pair.v, the same: 2 mm [GATE θ₂, point 20]'''
+
+[[expect]]
+path = "PlateW.t"
+decision = { word = "decided", value = "6 mm" }
+rooms_search = "built"
+as_written = '''PlateW.t, the same: 6 mm [GATE θ₂, point 20]'''
+
+[[expect]]
+path = "PlateW.w"
+decision = { word = "decided", value = "12 mm" }
+rooms_search = "built"
+as_written = '''PlateW.w, the same: 12 mm [GATE θ₂, point 20]'''

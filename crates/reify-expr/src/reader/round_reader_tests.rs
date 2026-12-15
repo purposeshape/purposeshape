@@ -1,10 +1,15 @@
 use std::collections::{BTreeSet, HashMap};
 
-use reify_core::ValueCellId;
+use reify_core::{CallChain, ValueCellId};
 use reify_ir::{Value, ValueMap};
 
 use super::{CellRead, CellReader, PendingReader, RoundReader, UncalledFunction};
 use crate::{MadeAt, MakeRequest, OpenRequest};
+
+/// The chain of these numbers.
+fn chain(numbers: &[u64]) -> CallChain {
+    CallChain::new(numbers.to_vec()).expect("a non-empty chain")
+}
 
 fn cell(member: &str) -> ValueCellId {
     ValueCellId::new("Probe", member)
@@ -17,10 +22,10 @@ fn cell(member: &str) -> ValueCellId {
 struct StubStore {
     here: HashMap<ValueCellId, Value>,
     not_here_yet: BTreeSet<ValueCellId>,
-    makes_not_here_yet: BTreeSet<Vec<u64>>,
-    made: std::cell::RefCell<Vec<Vec<u64>>>,
-    opens_not_here_yet: BTreeSet<Vec<u64>>,
-    opened: std::cell::RefCell<Vec<Vec<u64>>>,
+    makes_not_here_yet: BTreeSet<CallChain>,
+    made: std::cell::RefCell<Vec<CallChain>>,
+    opens_not_here_yet: BTreeSet<CallChain>,
+    opened: std::cell::RefCell<Vec<CallChain>>,
 }
 
 impl PendingReader for StubStore {
@@ -111,7 +116,7 @@ fn a_value_map_reader_never_answers_not_here_yet() {
 #[test]
 fn a_round_reader_asks_its_store_to_make_and_counts_a_make_not_here_yet_like_a_read() {
     let mut store = stub_store();
-    store.makes_not_here_yet.insert(vec![1]);
+    store.makes_not_here_yet.insert(chain(&[1]));
     let round = RoundReader::new(&store);
     fn request(at: &MadeAt) -> MakeRequest<'_> {
         MakeRequest {
@@ -120,20 +125,26 @@ fn a_round_reader_asks_its_store_to_make_and_counts_a_make_not_here_yet_like_a_r
             arguments: &[],
         }
     }
-    assert_eq!(round.make(&request(&MadeAt::Chain(vec![0]))), Value::Undef);
+    assert_eq!(
+        round.make(&request(&MadeAt::Chain(chain(&[0])))),
+        Value::Undef
+    );
     assert_eq!(round.not_here_yet_count(), 0);
-    assert_eq!(round.make(&request(&MadeAt::Chain(vec![1]))), Value::Undef);
+    assert_eq!(
+        round.make(&request(&MadeAt::Chain(chain(&[1])))),
+        Value::Undef
+    );
     assert_eq!(round.not_here_yet_count(), 1);
-    assert_eq!(*store.made.borrow(), vec![vec![0], vec![1]]);
+    assert_eq!(*store.made.borrow(), vec![chain(&[0]), chain(&[1])]);
 }
 
 #[test]
 fn a_round_reader_asks_its_store_to_open_and_counts_an_open_not_here_yet_like_a_read() {
     let mut store = stub_store();
-    store.opens_not_here_yet.insert(vec![1]);
+    store.opens_not_here_yet.insert(chain(&[1]));
     let round = RoundReader::new(&store);
     let value = Value::Int(5);
-    let (here, not_here_yet) = (MadeAt::Chain(vec![0]), MadeAt::Chain(vec![1]));
+    let (here, not_here_yet) = (MadeAt::Chain(chain(&[0])), MadeAt::Chain(chain(&[1])));
     let request = |at| OpenRequest {
         value: &value,
         member: "area",
@@ -143,5 +154,5 @@ fn a_round_reader_asks_its_store_to_open_and_counts_an_open_not_here_yet_like_a_
     assert_eq!(round.not_here_yet_count(), 0);
     assert_eq!(round.open(&request(&not_here_yet)), Value::Undef);
     assert_eq!(round.not_here_yet_count(), 1);
-    assert_eq!(*store.opened.borrow(), vec![vec![0], vec![1]]);
+    assert_eq!(*store.opened.borrow(), vec![chain(&[0]), chain(&[1])]);
 }

@@ -35,6 +35,7 @@ use crate::arg_check::{
     check_arg_count_at_least, check_arg_count_exact, check_arg_count_exact_form,
     push_labeled_arg_count_error,
 };
+use crate::builtin_families::is_geometry_function;
 use crate::expr::compile_expr;
 use crate::geometry_boolean::compile_boolean_op;
 use crate::geometry_curve::compile_curve_op;
@@ -46,74 +47,7 @@ use crate::types::{
     BooleanOp, CompiledConstraint, CompiledGeometryOp, GeomRef, ModifyKind, PatternKind,
     PrimitiveKind, ProfileKind, SurfaceKind, SweepKind, TransformKind,
 };
-use crate::units::is_geometry_function;
 
-/// Returns `true` iff `expr` should be lowered as a geometry realization (a
-/// `GeomRef` or equivalent solid-geometry node) rather than as a plain value
-/// cell.
-///
-/// Three expression forms are recognised:
-///
-/// - **`FunctionCall`** — `true` when the callee name is a built-in geometry
-///   function (`is_geometry_function`) *and* no user function with the same name
-///   exists in `functions`. The `functions` slice is queried via
-///   `.iter().any(…)` and is therefore **order-independent** here. The
-///   first-match-wins user-vs-prelude shadow rule that determines which entries
-///   appear in `functions` is applied upstream by `merge_prelude_functions`
-///   (`lib.rs`).
-///
-/// - **`Ident`** — `true` when the identifier name is already present in
-///   `known_geometry_lets`. No `functions` shadow check is needed: an identifier
-///   is syntactically distinct from a function call, so a user-defined function
-///   cannot collide with a geometry let via this branch.
-///
-/// - **`Conditional`** — `true` when EITHER branch (recursively) classifies as
-///   a geometry expression. The let is then routed to `compile_geometry_call`
-///   where it surfaces a clean compile-time Error explaining that
-///   geometry-typed if-then-else is not yet supported (see task 3395).
-///   Returning `false` here would leave the let as a plain value cell and
-///   silently produce the cryptic "unresolvable GeomRef::Step(0)" crash.
-///   "Either branch" is sufficient because mixed-type Conditionals are caught
-///   by the type system elsewhere; we just need any geometry-branch path to
-///   route through `compile_geometry_call`'s new Error arm.
-///
-/// - **`Match`** — `true` when ANY arm body (recursively) classifies as a
-///   geometry expression. Same rationale as Conditional: "any arm" is
-///   sufficient because mixed-type Match arms are caught by the type system
-///   elsewhere; we just need any geometry-arm path to route to the Error arm
-///   in `compile_geometry_call` (see task 3418).
-///
-/// # Ordering invariant for `known_geometry_lets`
-///
-/// `known_geometry_lets` is built **incrementally** by the caller. It grows as
-/// each member is visited in `compile_entity`'s pass 1 (entity.rs) and inside
-/// `register_guarded_names` / `compile_guarded_members` (guards.rs).
-/// Consequently, whether an `Ident` expression is classified as a geometry let
-/// depends on *when* it is evaluated relative to the aliased name being
-/// inserted:
-///
-/// - If a let's value is `Ident("a")` and `"a"` is already in
-///   `known_geometry_lets`, the let is classified as geometry and its own name
-///   is appended — transitive chaining works forward.
-/// - If `"a"` has not yet been inserted (the alias appears before its referent
-///   in member order), the let is **not** classified as geometry, even if `"a"`
-///   is eventually inserted when that later member is processed.
-///
-/// This intentional conservative behaviour is pinned by
-/// `let_scope_tests::cyclic_ident_alias_does_not_crash`, whose inline comment
-/// notes "the forward-pass incremental set never adds either to
-/// known_geometry_lets".
-///
-/// Contrast with scope *name resolution*, which is fully order-free: all names
-/// are registered in pass 1 before any expression is compiled in pass 2, so
-/// an expression in pass 2 may freely reference a name declared later in the
-/// member list.
-///
-/// Called from two pre-pass sites that must stay consistent: the `compile_entity`
-/// pre-pass (entity.rs:~531) and `register_guarded_names` (guards.rs:~183).
-/// Formerly also referenced via `is_solid_geometry_param` — that wrapper was
-/// retired in GHR-γ (task 3605).
-///
 /// Returns `true` if `expr` is syntactically a selector-producing expression:
 /// - A direct call to one of the 7 predicate/all selector constructors
 ///   (`faces`, `edges`, `faces_by_normal`, `faces_by_area`, `edges_by_length`,
@@ -128,10 +62,10 @@ use crate::units::is_geometry_function;
 /// Called by `is_geometry_let` to detect when `union`/`difference` operands
 /// are selector-valued and thus MUST NOT route to the CSG path.
 ///
-/// # Ident operands and the `known_selector_lets` accumulator
+/// # Ident operands and the `known_selector_lets` set
 ///
-/// `known_selector_lets` is the incremental set of let names whose values have
-/// already been classified as selector expressions in the current pre-pass walk.
+/// `known_selector_lets` is the set of let names whose values are selector
+/// expressions (in `compile_entity`, the least fixpoint `let_kind` computes).
 /// An `ExprKind::Ident(name)` arm returns `true` iff `name` is present in that
 /// set, enabling all-ident compositions like `let u = union(top, big)` (where
 /// `top`/`big` are themselves selector-typed lets) to be correctly identified.
@@ -140,10 +74,9 @@ use crate::units::is_geometry_function;
 /// `known_selector_lets`) returns `false`, preserving the CSG default for
 /// idents that have not been classified as selector lets.
 ///
-/// Promoted to `pub(crate)` so `entity.rs` and `guards.rs` can reuse this
-/// function as the selector-let classifier when populating `known_selector_lets`
-/// (avoids a duplicate detector that could drift from the composition-check
-/// logic). (task 4527)
+/// `pub(crate)` so `let_kind::classify_members` uses this one function as the
+/// selector-let classifier (a duplicate detector could drift from the
+/// composition check). (task 4527)
 pub(crate) fn is_selector_expr(
     expr: &reify_ast::Expr,
     functions: &[CompiledFunction],
@@ -186,8 +119,8 @@ pub(crate) fn is_selector_expr(
                 // vertex selectors AND `let vs = vertices(b)` bindings route through
                 // the selector / ResolveSelector value-typing path instead of the CSG
                 // geometry-boolean path. Completes the wiring relied on by
-                // is_geometry_let's is_selector_composition guard and entity.rs's
-                // known_selector_lets population.
+                // is_geometry_let's is_selector_composition guard and let_kind's
+                // selector set.
                 "vertices" | "vertex" => true,
                 // ── selector_vocabulary_v2 leaf constructors (task 3523) ────────────
                 // The 6 v2 leaf ctors `f(solid, ...args) -> Selector(kind)` join the
@@ -224,6 +157,48 @@ pub(crate) fn is_selector_expr(
     }
 }
 
+/// Returns `true` iff `expr` should be lowered as a geometry realization (a
+/// `GeomRef` or equivalent solid-geometry node) rather than as a plain value
+/// cell.
+///
+/// Three expression forms are recognised:
+///
+/// - **`FunctionCall`** — `true` when the callee name is a built-in geometry
+///   function (`is_geometry_function`) *and* no user function with the same name
+///   exists in `functions`. The `functions` slice is queried via
+///   `.iter().any(…)` and is therefore **order-independent** here. The
+///   first-match-wins user-vs-prelude shadow rule that determines which entries
+///   appear in `functions` is applied upstream by `merge_prelude_functions`
+///   (`lib.rs`).
+///
+/// - **`Ident`** — `true` when the identifier name is present in
+///   `known_geometry_lets`. No `functions` shadow check is needed: an identifier
+///   is syntactically distinct from a function call, so a user-defined function
+///   cannot collide with a geometry let via this branch.
+///
+/// - **`Conditional`** — `true` when EITHER branch (recursively) classifies as
+///   a geometry expression. The let is then routed to `compile_geometry_call`
+///   where it surfaces a clean compile-time Error explaining that
+///   geometry-typed if-then-else is not yet supported (see task 3395).
+///   Returning `false` here would leave the let as a plain value cell and
+///   silently produce the cryptic "unresolvable GeomRef::Step(0)" crash.
+///   "Either branch" is sufficient because mixed-type Conditionals are caught
+///   by the type system elsewhere; we just need any geometry-branch path to
+///   route through `compile_geometry_call`'s new Error arm.
+///
+/// - **`Match`** — `true` when ANY arm body (recursively) classifies as a
+///   geometry expression. Same rationale as Conditional: "any arm" is
+///   sufficient because mixed-type Match arms are caught by the type system
+///   elsewhere; we just need any geometry-arm path to route to the Error arm
+///   in `compile_geometry_call` (see task 3418).
+///
+/// The two sets are inputs; `compile_entity`'s are the least fixpoints
+/// computed by `let_kind::classify_members`, so classification is order-free.
+///
+/// Called by that classifier, by `geometry_list` (per element) and by
+/// `geometry_query_hoist::is_hoistable_query_call` (with empty sets). Formerly
+/// also referenced via `is_solid_geometry_param` — that wrapper was retired in
+/// GHR-γ (task 3605).
 pub(crate) fn is_geometry_let(
     expr: &reify_ast::Expr,
     functions: &[CompiledFunction],
@@ -250,7 +225,7 @@ pub(crate) fn is_geometry_let(
             // NOTE: "intersect" (selector combinator) ≠ "intersection" (CSG); they
             // are distinct names. "intersect" is never a geometry function so it
             // cannot reach this arm — but including it in the guard keeps this list
-            // in sync with `units.rs`'s selector_composition_result_type (which
+            // in sync with `builtin_families.rs`'s selector_composition_result_type (which
             // handles "union"|"intersect"|"difference"). "intersection" is the CSG
             // name and is intentionally absent: a call like `intersection(faces(b),…)`
             // is a misuse of the CSG op, not a selector composition; routing it to
@@ -782,13 +757,57 @@ fn check_profile_arg(
         args,
     ) && (slot.violates)(&traits)
     {
-        crate::conformance::emit_geometry_profile_required(
+        emit_geometry_profile_required(
             slot.role,
             slot.requirement,
             ast_arg.span,
             diagnostics,
         );
     }
+}
+
+/// Emit `DiagnosticCode::GeometryProfileRequired` for a geometry-typed argument
+/// at a profile-consuming op (`extrude`/`extrude_symmetric`/`revolve`/`loft`/
+/// `loft_guided`/`sweep`/`sweep_guided`/`pipe`) whose statically-known operand
+/// violates the op's dimensionality precondition.
+///
+/// Pushes exactly one `Diagnostic::error(...)` with code
+/// [`reify_core::DiagnosticCode::GeometryProfileRequired`] and a single label at
+/// `span`. The `requirement` is parameterized so the one helper serves both the
+/// Surface profile consumers
+/// (`requirement` e.g. `"a 2D Surface profile (Closed, Planar)"`) and the Curve
+/// path consumers (`requirement` e.g. `"a 1D Curve path"`). The canonical
+/// message wording is documented on the variant declaration in
+/// `crates/reify-core/src/diagnostics.rs` — keep the two in sync.
+///
+/// `arg_name` is the **consumer's parameter-slot label** (e.g. `"profile"` or
+/// `"path"`), shown to the user as the offending argument's name — callers pass
+/// the slot role, NOT the operand's own producer function name, so the message
+/// points at the role that is wrong (`geometry argument 'profile' must be …`).
+/// Callers should pass `span` as the offending operand's own span so the label
+/// pinpoints that argument.
+///
+/// Sibling of `emit_geometry_unbounded` in `conformance/trait_leaf.rs`: same
+/// shape (one Error diagnostic, one label at `span`) and the same non-fatal
+/// contract — the caller still lowers the op. See PRD
+/// `docs/prds/geometry-primitive-constructors.md` task α.
+fn emit_geometry_profile_required(
+    arg_name: &str,
+    requirement: &str,
+    span: reify_core::SourceSpan,
+    diagnostics: &mut Vec<Diagnostic>,
+) {
+    diagnostics.push(
+        Diagnostic::error(format!(
+            "geometry argument '{}' must be {}",
+            arg_name, requirement
+        ))
+        .with_code(reify_core::DiagnosticCode::GeometryProfileRequired)
+        .with_label(DiagnosticLabel::new(
+            span,
+            format!("'{}' is not {}", arg_name, requirement),
+        )),
+    );
 }
 
 /// Profile-precondition check for the ten profile-consuming geometry ops
@@ -806,7 +825,7 @@ fn check_profile_arg(
 /// sweep/sweep_guided → arg0 profile + arg1 Curve path; pipe → arg0 Curve path.
 ///
 /// The check is **non-fatal**: it pushes diagnostics but the op is still lowered
-/// (mirrors [`crate::conformance::emit_geometry_unbounded`]). Dispatch-by-name
+/// (mirrors `emit_geometry_unbounded` in `conformance/trait_leaf.rs`). Dispatch-by-name
 /// with a `_ => {}` arm makes it a negligible-overhead no-op for non-consumers.
 ///
 /// `revolve_full` is intentionally NOT wired — it is omitted from the task's
@@ -3476,8 +3495,8 @@ mod tests {
             r.operations.iter().any(|op| {
                 matches!(
                     op,
-                    crate::CompiledGeometryOp::Sweep {
-                        kind: crate::SweepKind::ExtrudeSymmetric,
+                    CompiledGeometryOp::Sweep {
+                        kind: SweepKind::ExtrudeSymmetric,
                         ..
                     }
                 )
@@ -3508,8 +3527,8 @@ mod tests {
             r.operations.iter().any(|op| {
                 matches!(
                     op,
-                    crate::CompiledGeometryOp::Sweep {
-                        kind: crate::SweepKind::ExtrudeSymmetric,
+                    CompiledGeometryOp::Sweep {
+                        kind: SweepKind::ExtrudeSymmetric,
                         ..
                     }
                 )
@@ -3540,8 +3559,8 @@ mod tests {
             r.operations.iter().any(|op| {
                 matches!(
                     op,
-                    crate::CompiledGeometryOp::Sweep {
-                        kind: crate::SweepKind::SweepGuided,
+                    CompiledGeometryOp::Sweep {
+                        kind: SweepKind::SweepGuided,
                         ..
                     }
                 )
@@ -3574,8 +3593,8 @@ mod tests {
             r.operations.iter().any(|op| {
                 matches!(
                     op,
-                    crate::CompiledGeometryOp::Sweep {
-                        kind: crate::SweepKind::SweepGuided,
+                    CompiledGeometryOp::Sweep {
+                        kind: SweepKind::SweepGuided,
                         ..
                     }
                 )
@@ -3659,8 +3678,8 @@ mod tests {
             r.operations.iter().any(|op| {
                 matches!(
                     op,
-                    crate::CompiledGeometryOp::Sweep {
-                        kind: crate::SweepKind::SweepGuided,
+                    CompiledGeometryOp::Sweep {
+                        kind: SweepKind::SweepGuided,
                         ..
                     }
                 )
@@ -3703,8 +3722,8 @@ mod tests {
         assert!(
             matches!(
                 op,
-                crate::CompiledGeometryOp::Sweep {
-                    kind: crate::SweepKind::ExtrudeSymmetric,
+                CompiledGeometryOp::Sweep {
+                    kind: SweepKind::ExtrudeSymmetric,
                     ..
                 }
             ),
@@ -3733,8 +3752,8 @@ mod tests {
             r.operations.iter().any(|op| {
                 matches!(
                     op,
-                    crate::CompiledGeometryOp::Sweep {
-                        kind: crate::SweepKind::LoftGuided,
+                    CompiledGeometryOp::Sweep {
+                        kind: SweepKind::LoftGuided,
                         ..
                     }
                 )
@@ -3776,8 +3795,8 @@ mod tests {
             .find(|op| {
                 matches!(
                     op,
-                    crate::CompiledGeometryOp::Sweep {
-                        kind: crate::SweepKind::LoftGuided,
+                    CompiledGeometryOp::Sweep {
+                        kind: SweepKind::LoftGuided,
                         ..
                     }
                 )
@@ -3785,7 +3804,7 @@ mod tests {
         let op = op.expect("expected Sweep(LoftGuided) op");
         // profiles slice should contain 3 GeomRef entries: 2 profiles + 1 guide.
         match op {
-            crate::CompiledGeometryOp::Sweep { profiles, args, .. } => {
+            CompiledGeometryOp::Sweep { profiles, args, .. } => {
                 assert_eq!(
                     profiles.len(),
                     3,
@@ -3834,15 +3853,15 @@ mod tests {
             .find(|op| {
                 matches!(
                     op,
-                    crate::CompiledGeometryOp::Sweep {
-                        kind: crate::SweepKind::LoftGuided,
+                    CompiledGeometryOp::Sweep {
+                        kind: SweepKind::LoftGuided,
                         ..
                     }
                 )
             });
         let op = op.expect("expected Sweep(LoftGuided) op");
         match op {
-            crate::CompiledGeometryOp::Sweep { profiles, args, .. } => {
+            CompiledGeometryOp::Sweep { profiles, args, .. } => {
                 assert_eq!(
                     profiles.len(),
                     4,
@@ -3882,8 +3901,8 @@ mod tests {
             r.operations.iter().any(|op| {
                 matches!(
                     op,
-                    crate::CompiledGeometryOp::Sweep {
-                        kind: crate::SweepKind::LoftGuided,
+                    CompiledGeometryOp::Sweep {
+                        kind: SweepKind::LoftGuided,
                         ..
                     }
                 )
@@ -6807,5 +6826,51 @@ mod tests {
             !diagnostics.is_empty(),
             "isosurface() with 0 args must emit at least one diagnostic"
         );
+    }
+
+    /// `emit_geometry_profile_required` pushes exactly one `Diagnostic` with
+    /// severity `Error`, code `Some(DiagnosticCode::GeometryProfileRequired)`, a
+    /// message naming both the arg and the `requirement`, and a single
+    /// `DiagnosticLabel` at the supplied span. Pins the diagnostic-shape contract
+    /// independent of `check_profile_arg`'s wiring (which is exercised
+    /// end-to-end in `geometry_profile_precondition_tests.rs`). Mirrors
+    /// `emit_geometry_unbounded_helper_produces_error_with_code_and_label` in
+    /// `conformance/trait_leaf.rs`; the `requirement` is parameterized so the one
+    /// helper serves both the Surface profile and Curve path consumers.
+    #[test]
+    fn emit_geometry_profile_required_helper_produces_error_with_code_and_label() {
+        let mut diagnostics: Vec<Diagnostic> = Vec::new();
+        let span = reify_core::SourceSpan::new(7, 19);
+        emit_geometry_profile_required(
+            "g",
+            "a 2D Surface profile (Closed, Planar)",
+            span,
+            &mut diagnostics,
+        );
+
+        assert_eq!(
+            diagnostics.len(),
+            1,
+            "emit_geometry_profile_required should push exactly one diagnostic"
+        );
+        let d = &diagnostics[0];
+        assert_eq!(d.severity, reify_core::Severity::Error);
+        assert_eq!(d.code, Some(DiagnosticCode::GeometryProfileRequired));
+        assert!(
+            d.message.contains("Surface"),
+            "message should mention the requirement text, got: {}",
+            d.message
+        );
+        assert!(
+            d.message.contains("'g'"),
+            "message should mention the arg name 'g', got: {}",
+            d.message
+        );
+        assert_eq!(
+            d.labels.len(),
+            1,
+            "expected exactly one label attached at the supplied span"
+        );
+        assert_eq!(d.labels[0].span, span);
     }
 }

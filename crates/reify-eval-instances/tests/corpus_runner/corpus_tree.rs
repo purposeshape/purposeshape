@@ -19,7 +19,7 @@ pub const DISPUTED: &str = "disputed.toml";
 const BOOKKEEPING: [&str; 3] = [BUILT, DISPUTED, WAITING];
 
 /// The themes of the catalogue, one directory each, sorted.
-const THEMES: [&str; 18] = [
+const THEMES: [&str; 30] = [
     "braces",
     "collections",
     "constraints-and-summary",
@@ -34,6 +34,18 @@ const THEMES: [&str; 18] = [
     "paths",
     "purposes",
     "roots",
+    "solve-answers",
+    "solve-braces",
+    "solve-claims",
+    "solve-counts",
+    "solve-default",
+    "solve-left-out",
+    "solve-nesting",
+    "solve-not-built",
+    "solve-objectives",
+    "solve-ranks",
+    "solve-reports",
+    "solve-searches",
     "trial-infeasibility",
     "unknowns",
     "values",
@@ -98,7 +110,7 @@ impl TryFrom<String> for EntryId {
 }
 
 /// What is wrong, and with what: an entry, or a file of the corpus.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Problem {
     subject: String,
     what: String,
@@ -127,20 +139,20 @@ impl fmt::Display for Problem {
     }
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct SourceFile {
     pub name: String,
     pub text: String,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct EntrySources {
     pub files: Vec<SourceFile>,
     /// The directory an `import` in a source resolves against.
     pub import_root: PathBuf,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct LoadedEntry {
     pub id: EntryId,
     pub record: EntryRecord,

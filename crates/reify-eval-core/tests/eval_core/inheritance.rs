@@ -27,11 +27,15 @@ impl Kind for Echo {
     const VERSION: u32 = 1;
 
     async fn run(cx: &Cx) -> Produced<i64> {
-        Produced::Outcome(cx.read::<i64>(&Ref::binding("of")).await)
+        Produced::Deterministic(cx.read::<i64>(&Ref::binding("of")).await)
     }
 
     fn content(out: &i64) -> Option<Hash128> {
         Some(out.content())
+    }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
     }
 }
 
@@ -155,10 +159,14 @@ impl Kind for UnderThree {
     async fn run(cx: &Cx) -> Produced<SawProbe> {
         let view = cx.suppose(Substitution::of([(Ref::binding("n"), toy::supposed(3))]));
         let viewed = view.read::<i64>(&Ref::binding("probe")).await;
-        Produced::Outcome(Outcome::of(SawProbe {
+        Produced::Deterministic(Outcome::of(SawProbe {
             absent: matches!(viewed.outcome, Outcome::Absent),
             depended: viewed.depended,
         }))
+    }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
     }
 }
 
@@ -225,7 +233,7 @@ impl Kind for Big {
     const VERSION: u32 = 1;
 
     async fn run(cx: &Cx) -> Produced<i64> {
-        Produced::Outcome(match cx.read::<i64>(&Ref::binding("src")).await {
+        Produced::Deterministic(match cx.read::<i64>(&Ref::binding("src")).await {
             Outcome::Value(src) => Outcome::of(*src * 1000),
             other => other,
         })
@@ -233,6 +241,10 @@ impl Kind for Big {
 
     fn content(out: &i64) -> Option<Hash128> {
         Some(out.content())
+    }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
     }
 }
 

@@ -33,7 +33,7 @@ fn nested_dep_diagnostics(dep_source: &str) -> Vec<Diagnostic> {
     fs::create_dir(dir.join("sub")).unwrap();
     fs::write(dir.join("sub").join("dep.ri"), dep_source).unwrap();
 
-    let resolver = ModuleResolver::new(&dir, dir.join("stdlib"));
+    let resolver = ModuleResolver::new(&dir);
     let mut dag = ModuleDag::new();
     dag.compile_module("a", &resolver)
         .expect("compile_module should succeed for diagnostic check");
@@ -102,7 +102,7 @@ fn compile_entry_importing_parts(
     let program = compile_program(
         &entry_path,
         main_source,
-        &ModuleResolver::new(dir, dir.join("stdlib")),
+        &ModuleResolver::new(dir),
         &CfgSet::default(),
         &MockConstraintChecker::new().with_default(Satisfaction::Indeterminate),
     );
@@ -213,12 +213,11 @@ fn the_header_mismatch_fixture_reports_a_coded_error_on_its_module_line() {
     let stem = ModulePath::single("driver_contract_header_mismatch");
     let parsed = reify_compiler::parse_with_stdlib(&source, stem);
     assert!(parsed.errors.is_empty(), "{:?}", parsed.errors);
-    let parent = path.parent().unwrap();
     let program = reify_compiler::program::compile_program_with_parsed_entry(
         path,
         &source,
         &parsed,
-        &ModuleResolver::new(parent, parent.join("crates/reify-compiler/stdlib")),
+        &reify_compiler::program::entry_dir_resolver(path),
         &CfgSet::default(),
         &MockConstraintChecker::new().with_default(Satisfaction::Indeterminate),
     );

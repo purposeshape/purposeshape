@@ -5,10 +5,10 @@ use crate::boundary_attachment::BoundaryAssociation;
 /// FEA element-order discriminator for the tetrahedral
 /// [`VolumeConnectivity::Tet`] family.
 ///
-/// `P1` tetrahedra carry 4 corner nodes per element (linear shape functions,
-/// 4 indices per element). `P2` tetrahedra carry 10 nodes per element — 4
-/// corners plus 6 edge midpoints in Gmsh's canonical local ordering
-/// (quadratic shape functions, 10 indices per element).
+/// `P1` tetrahedra carry only corner nodes (linear shape functions). `P2`
+/// tetrahedra add the edge midpoints in Gmsh's canonical local ordering
+/// (quadratic shape functions). The per-order numbers live on the tag:
+/// [`ElementOrderTag::polynomial_degree`] and [`ElementOrderTag::nodes_per_tet`].
 ///
 /// Used both as a field of [`VolumeConnectivity::Tet`] and as one of the
 /// inputs to the volume-mesh cache key (`reify_kernel_gmsh::cache_key`), so
@@ -22,6 +22,24 @@ pub enum ElementOrderTag {
     /// 10-node tetrahedral element (quadratic shape functions; 4 corners +
     /// 6 edge midpoints in Gmsh canonical order).
     P2,
+}
+
+impl ElementOrderTag {
+    /// The shape functions' polynomial degree, the value gmsh's `Mesh.ElementOrder` option takes.
+    pub const fn polynomial_degree(self) -> u32 {
+        match self {
+            Self::P1 => 1,
+            Self::P2 => 2,
+        }
+    }
+
+    /// Nodes per tetrahedral element, which is the flat index-buffer stride.
+    pub const fn nodes_per_tet(self) -> usize {
+        match self {
+            Self::P1 => 4,
+            Self::P2 => 10,
+        }
+    }
 }
 
 /// Element connectivity for a [`VolumeMesh`] — exactly one element family
@@ -154,14 +172,7 @@ impl VolumeMesh {
     /// (P2 tet), 8 (hex), or 6 (wedge).
     pub fn nodes_per_element(&self) -> usize {
         match &self.connectivity {
-            VolumeConnectivity::Tet {
-                order: ElementOrderTag::P1,
-                ..
-            } => 4,
-            VolumeConnectivity::Tet {
-                order: ElementOrderTag::P2,
-                ..
-            } => 10,
+            VolumeConnectivity::Tet { order, .. } => order.nodes_per_tet(),
             VolumeConnectivity::Hex { .. } => 8,
             VolumeConnectivity::Wedge { .. } => 6,
         }

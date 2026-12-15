@@ -3,8 +3,8 @@
 //! that breaks an invariant cannot be held.
 
 use reify_core::{
-    AutoAnchor, AutoSite, AutoSiteSegment, CallChain, DefinitionName, InstancePath,
-    InstancePathError, ModuleName, PathElement, PathKey, PathName, PathStep,
+    AutoAnchor, AutoSite, AutoSiteSegment, CallChain, ChainLink, DefinitionName, ElementKey,
+    InstancePath, InstancePathError, ModuleName, PathElement, PathKey, PathName, PathStep,
 };
 
 fn name(text: &str) -> PathName {
@@ -53,9 +53,25 @@ fn a_module_name_has_at_least_one_segment() {
 }
 
 #[test]
-fn a_call_chain_has_at_least_one_index() {
+fn a_call_chain_has_at_least_one_link() {
     assert_eq!(CallChain::new(vec![]), Err(InstancePathError::EmptyChain));
-    assert_eq!(chain(&[0, 2]).indices(), &[0, 2]);
+    assert_eq!(
+        CallChain::of_links(vec![]),
+        Err(InstancePathError::EmptyChain)
+    );
+    assert_eq!(
+        chain(&[2, 5]).links(),
+        &[ChainLink::Number(2), ChainLink::Number(5)]
+    );
+    let element = ChainLink::Element(ElementKey::new(0xfeed));
+    let links = vec![ChainLink::Number(0), element, ChainLink::Number(1)];
+    assert_eq!(
+        CallChain::of_links(links.clone())
+            .expect("three links")
+            .links(),
+        links.as_slice()
+    );
+    assert_eq!(ElementKey::new(0xfeed).bits(), 0xfeed);
 }
 
 #[test]
@@ -259,4 +275,32 @@ fn accessors_read_back_what_was_built() {
 
     assert_eq!(key("a.b/c]\"").as_str(), "a.b/c]\"");
     assert_eq!(name("h_body").as_str(), "h_body");
+}
+
+#[test]
+fn a_specialisation_is_its_definition_with_type_arguments_in_order() {
+    let lib = || ModuleName::new(vec![name("lib")]).expect("one segment");
+    let bearing = entry("Bearing");
+    assert!(bearing.type_arguments().is_empty());
+
+    let arguments = vec![
+        entry("GraphiteSeal"),
+        DefinitionName::new(Some(lib()), name("Plate")),
+    ];
+    let specialised = bearing.clone().with_type_arguments(arguments.clone());
+    assert_eq!(specialised.type_arguments(), arguments.as_slice());
+    assert_eq!(specialised.name(), bearing.name());
+    assert_eq!(specialised.unspecialised(), bearing);
+    assert!(specialised.unspecialised().type_arguments().is_empty());
+    assert_ne!(specialised, bearing);
+
+    let reversed: Vec<_> = arguments.iter().rev().cloned().collect();
+    assert_ne!(bearing.clone().with_type_arguments(reversed), specialised);
+
+    let coupling = DefinitionName::new(Some(lib()), name("Coupling"));
+    let in_lib = coupling
+        .clone()
+        .with_type_arguments(vec![entry("Prismatic")]);
+    assert_eq!(in_lib.unspecialised(), coupling);
+    assert_eq!(in_lib.unspecialised().module(), Some(&lib()));
 }

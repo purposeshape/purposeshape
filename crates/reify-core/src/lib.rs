@@ -59,8 +59,8 @@ pub use identity::{
     ScopeId, SnapshotId, SourceNodeId, ValueCellId, VersionId,
 };
 pub use instance_path::{
-    AutoAnchor, AutoSite, AutoSiteSegment, CallChain, DefinitionName, InstancePath,
-    InstancePathError, ModuleName, PathElement, PathKey, PathName, PathStep,
+    AutoAnchor, AutoSite, AutoSiteSegment, CallChain, ChainLink, DefinitionName, ElementKey,
+    InstancePath, InstancePathError, ModuleName, PathElement, PathKey, PathName, PathStep,
 };
 pub use instance_path_text::{PathTextError, PathTextProblem};
 pub use primitives::{
@@ -73,6 +73,7 @@ pub use source_location::{
     line_col_to_byte_offset_with_offsets,
 };
 pub use overload::{
+    eq_modulo_placeholders, merge_modulo_placeholders, slot_matches_exact_tier,
     slot_matches_head_tier, slot_matches_wildcard_tier, type_carries_dim_param,
     type_carries_trait_object, type_carries_type_param,
 };

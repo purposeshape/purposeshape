@@ -518,6 +518,47 @@ and nothing feeds a Jacobian column to `transform_exp`. They keep emitting
 joint's local frame. Giving those columns their own structure, and correcting
 §13.1's `joint_jacobian -> Twist` rows accordingly, is tracked by `#6102`.
 
+#### Axis-line rotations
+
+```
+fn rotation_about(point: Point3<Length>, dir: Direction, angle: Angle) -> Transform<3>
+fn c2_about(point: Point3<Length>, dir: Direction) -> Transform<3>   // rotation_about(point, dir, 180deg)
+```
+
+`rotation_about` is the conjugated rotation translate(p) ∘ R(dir, angle) ∘
+translate(−p). It turns space by `angle` (right-hand rule) about the LINE
+through `point` along `dir`, so every point on that line is fixed. `dir` and
+`angle` are read exactly as `orient_axis_angle` reads its `axis` and `angle`.
+
+The result is bit-identical to the hand spelling, so replacing a hand-written
+conjugation does not move a placement. For `point = point3(10mm, 0mm, 0mm)`:
+
+```
+transform_compose(
+    transform3(orient_identity(), vec3(10mm, 0mm, 0mm)),
+    transform_compose(
+        transform3(orient_axis_angle(dir, angle), vec3(0mm, 0mm, 0mm)),
+        transform3(orient_identity(), vec3(-10mm, 0mm, 0mm))))
+```
+
+`c2_about` is the half-turn (C2) case and an involution: composing it with
+itself gives the identity, up to rounding. It replaces the flip_ab /
+converse-pair idiom of a raw 180° `orient_axis_angle` placement, e.g.
+`sub b = Rail() at c2_about(point3(10mm, 0mm, 0mm), dir(0, 0, 1))`.
+
+A `dir` that is not a `Direction` is an `ArgTypeMismatch` error, exactly as for
+`orient_axis_angle`'s axis. It is reported at check time when its static type is
+known: `c2_about(p, vec3(0, 0, 1))` is rejected with the hint
+`write dir(x, y, z)`. Otherwise it is reported at eval.
+
+Like `transform3`, both return a silent `Undef` for wrong arity, a pivot that is
+not a `Point3<Length>` (a `Vector` or a bare-number point is rejected), or an
+angle `orient_axis_angle` rejects.
+
+The names are fixed by
+[`v0_6/assembly-derivation-toolbox.md`](prds/v0_6/assembly-derivation-toolbox.md)
+§8 contract (v), and Layer-3 element constructors adopt them unchanged.
+
 ### 3.2 `std.geometry.primitive`
 
 **Note on the signatures below:** these describe the target `std.geometry` stdlib
@@ -2490,7 +2531,7 @@ enum QoIDescriptor {}                 // empty stub — accepted and ignored
 structure def ElasticOptions {
     param element_order : ElementOrder = ElementOrder.P1
     param mesh_size : Option<Length> = none
-    param max_iter : Int = 1000
+    param max_iter : Int = 20000
     param cg_tolerance : Real = 0.000001         // = 1e-6, dimensionless
     param threads : Option<Int> = none
     param shell_threshold : Real = 0.2           // dimensionless
@@ -2520,26 +2561,26 @@ structure def ElasticOptions {
 }
 ```
 
-Every param has a default, so a bare `ElasticOptions()` is the standard setup; override knobs by name, e.g. `ElasticOptions(adaptive: true, target_accuracy: 0.02)`. The constraints cover every knob, including the ones `solve_elastic_static` does not read today:
+Every param has a default, so a bare `ElasticOptions()` is the standard setup; override knobs by name, e.g. `ElasticOptions(adaptive: true, target_accuracy: 0.02)`. The constraints cover every knob, including the ones `solve_elastic_static` does not read today. Where a row below says `E_PARAM_NOT_HONORED`, setting that knob to anything but its declared default fails the solve with that error, naming the task that owns honoring it; spelled at its default the knob is silent:
 
 | Knob | Meaning | Read by `solve_elastic_static` today? |
 |---|---|---|
-| `element_order` | P1 or P2 tetrahedra | **No** — the static solve always assembles P1. `BucklingOptions` and `ModalOptions` declare their own `element_order`, which those solvers honour. |
-| `mesh_size` | target mesh edge length; `none` = solver's choice | **No** |
-| `max_iter` | conjugate-gradient (CG) iteration cap | **No** — the static solve uses its own fixed CG tolerance and iteration cap |
-| `cg_tolerance` | CG relative-residual convergence threshold | **No** — see `max_iter` |
+| `element_order` | P1 or P2 tetrahedra | **No** — the static solve always assembles P1, and a non-default value is refused with `E_PARAM_NOT_HONORED`. `BucklingOptions` and `ModalOptions` declare their own `element_order`, which those solvers honour. |
+| `mesh_size` | target mesh edge length; `none` = solver's choice | **No** — a non-default value is refused with `E_PARAM_NOT_HONORED` |
+| `max_iter` | conjugate-gradient (CG) iteration cap | **Yes**, on every route (tet and shell). A solve that exhausts it fails with `E_FEA_CG_CAP_EXHAUSTED` rather than return an unconverged result |
+| `cg_tolerance` | CG relative-residual convergence threshold (`‖r‖/‖f‖`) | **Yes**, on every route |
 | `threads` | worker-thread count; `none` = host CPU count | **Yes**; small problems run single-threaded whatever the value |
 | `shell_threshold` | thickness/extent ratio below which `Auto` picks the shell route | **Yes**, on the box-dimension overloads; the `body : Solid` overload always solves as a solid |
 | `shell_voxel_size` | voxel size for medial-axis extraction; `none` = solver's choice | **No** — any value is discarded |
 | `shell_branch_prune_ratio` | medial-axis branch-pruning threshold | **No effect on the result** — read only by the shell route's medial-axis extraction step, which today runs on a stand-in slab rather than the body |
 | `shell_force` | shell routing: `Off` solid, `Auto` classify by `shell_threshold`, `On` shell | **Yes**, as `shell_threshold` |
-| `force_tet` | disable hex/wedge promotion | **No** — the static solve meshes tetrahedra only |
-| `require_hex_wedge` | make a fall-back to tetrahedra an error | **No** — see `force_tet` |
+| `force_tet` | disable hex/wedge promotion | **No** — the static solve meshes tetrahedra only, and a non-default value is refused with `E_PARAM_NOT_HONORED` |
+| `require_hex_wedge` | make a fall-back to tetrahedra an error | **No** — see `force_tet`; a non-default value is refused with `E_PARAM_NOT_HONORED` |
 | `deterministic` | single-threaded, fixed-order reductions: bit-identical results across runs and machines | **Yes** |
 | `target_accuracy` | relative energy-norm error target of the adaptive loop | **Yes**, with `adaptive: true`; a non-default value without it draws a warning |
 | `max_refinement_iterations` | refinement-iteration cap; `0` = coarse pass only | **Yes**, as `target_accuracy` |
 | `max_dofs` | degrees-of-freedom cap on a refined mesh | **Yes**, as `target_accuracy` |
-| `target_quantity_of_interest` | goal-oriented error-estimation hook | **No**, by design — `QoIDescriptor` is an empty stub |
+| `target_quantity_of_interest` | goal-oriented error-estimation hook | **No** — `QoIDescriptor` has no variants yet, so `none` is its only value |
 | `adaptive` | opt into a-posteriori adaptive refinement | **Yes**, on the solid route with an isotropic material; any other material draws a warning and gets a single solve. The shell route ignores it. |
 
 The declarations depart from PRD `docs/prds/v0_3/structural-analysis-fea.md` in two ways. The PRD's `Integer` (e.g. `iterations : Integer`) is spelled `Int`, Reify's builtin name. And the PRD's defaults for `mesh_size` (an automatic size) and `threads` (`num_cpus::get()`, every hardware thread) cannot be written as `.ri` defaults, so both ship as `Option<T> = none`, meaning "no preference": the solver picks the value (for `threads`, the host CPU count).
@@ -2589,7 +2630,7 @@ structure def ShellStress {
 | `max_von_mises`, `converged`, `iterations` | set | set |
 | `error_indicator`, `global_relative_energy_error`, `convergence_status` | the adaptive loop's values when it ran (§16.2's `adaptive`), else the defaults | the defaults |
 
-`max_von_mises` is the peak von Mises stress over the mesh's elements — on a shell result, over the top, mid and bottom layers. It is not the same number as `max(von_mises(result.stress))` (§10): `stress` is resampled from the element values onto a sample grid, and on a solid result that field reduction is never higher, so `max_von_mises` is the more conservative yield check. `converged` and `iterations` report the conjugate-gradient solve against the solver's own iteration cap, not `ElasticOptions.max_iter` (§16.2), so `iterations` can exceed `max_iter`. The defaults of the three a-posteriori fields — `none`, `none` and `Converged { final_indicator: 0.0 }` — are what a single-shot, non-adaptive solve reports. For what the derivative channels mean — why `curl` is dimensionless and `rotation` / `shear_angles` carry `Angle` — see §11's "`ElasticResult` derivative channels".
+`max_von_mises` is the peak von Mises stress over the mesh's elements — on a shell result, over the top, mid and bottom layers. It is not the same number as `max(von_mises(result.stress))` (§10): `stress` is resampled from the element values onto a sample grid, and on a solid result that field reduction is never higher, so `max_von_mises` is the more conservative yield check. `converged` and `iterations` report the conjugate-gradient solve: `converged` is `true` on every returned result and `iterations` is at most `ElasticOptions.max_iter` (§16.2), because a solve that exhausts the cap fails with `E_FEA_CG_CAP_EXHAUSTED` instead of returning. The defaults of the three a-posteriori fields — `none`, `none` and `Converged { final_indicator: 0.0 }` — are what a single-shot, non-adaptive solve reports. For what the derivative channels mean — why `curl` is dimensionless and `rotation` / `shear_angles` carry `Angle` — see §11's "`ElasticResult` derivative channels".
 
 ### 16.4 `solve_elastic_static`
 

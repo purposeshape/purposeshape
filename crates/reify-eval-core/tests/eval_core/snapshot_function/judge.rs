@@ -3,19 +3,28 @@
 //! demanded, once, and owed nothing at rest; P4, no request ended but by
 //! its own budget; P5, the debug mode agrees. The closing probe's steps are
 //! judged alike (P6). P0, the same moves showing the same events when
-//! replayed, compares two records of one move. A failure is a `Mismatch`,
-//! which reads without the code; the faults the work checks find
-//! (`work`) are among its faults.
+//! replayed, compares two records of one move. P9, what an answer read:
+//! what `Core::reads` gave beside each answer told agrees with the
+//! reference's record of what its node read, and, once a session ends,
+//! `Core::readers` is the inverse of `Core::reads` on each snapshot the
+//! host holds, over the paths told there and what they read. P10, the
+//! store's size is a recount: after each trim and at a session's end,
+//! `Core::store_size` equals the size a core built on every result of the
+//! store reports, and is 0 exactly where the store holds nothing. A failure is
+//! a `Mismatch`, which reads without the code; the faults the work checks
+//! find (`work`) and the run checks find (`runs`) are among its faults.
 
 use std::fmt;
 
-use reify_eval_core::{Path, RequestError};
+use reify_eval_core::{Builder, KindId, Path, Read, RequestError};
 
-use super::driver::{Driver, Live, Played, Shown, Told, Work};
-use super::family::{Asks, Family, SnapshotNo, shown};
+use super::driver::{Driver, Live, Played, Shown, Told};
+use super::family::{Asks, Family, Rule, SnapshotNo, shown};
 use super::meaning::Meaning;
 use super::moves::{RequestNo, Step, in_words};
+use crate::sequences::answer_reads::{NotInverse, readers_against_reads};
 use crate::sequences::seen::Seen;
+use crate::toy;
 
 /// The property a fault breaks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -34,8 +43,14 @@ pub enum Check {
     NoBoxForALeftReader,
     /// P8.
     WorkFollowsTheChange,
+    /// P9.
+    WhatAnAnswerRead,
+    /// P10.
+    StoreSizeRecounted,
     /// Nothing read changed, nothing done.
     NothingChangedNothingDone,
+    /// A rule of the run checks.
+    Runs(Rule),
 }
 
 impl fmt::Display for Check {
@@ -56,10 +71,43 @@ impl fmt::Display for Check {
                 "P8, work follows the change, for a finished parent: more paths were resolved \
                  than the change accounts for"
             }
+            Check::WhatAnAnswerRead => {
+                "P9, what an answer read: the core's reads differ from the reference's record \
+                 of what its node read, or its readers are not their inverse"
+            }
+            Check::StoreSizeRecounted => {
+                "P10, the store's size is a recount: the core's running total differs from what \
+                 a core built on every result of its store reports, or is 0 for a store that \
+                 holds something"
+            }
             Check::NothingChangedNothingDone => {
                 "nothing read changed, nothing done: work was done where nothing the demand \
                  reaches changed"
             }
+            Check::Runs(Rule::R0) => {
+                "R0, a fresh evaluation runs a body for each node the reference works out, one \
+                 per computation: it does not"
+            }
+            Check::Runs(Rule::R1) => {
+                "R1, nothing is filed that no fresh evaluation of a held demand files: something \
+                 is"
+            }
+            Check::Runs(Rule::R2) => {
+                "R2, every body that completes files a result of its own: one does not"
+            }
+            Check::Runs(Rule::R3) => {
+                "R3, no run is lost while the host has taken no demand away: one is"
+            }
+            Check::Runs(Rule::R4) => {
+                "R4, exactly the bodies fresh evaluations need, each once: the bodies differ"
+            }
+            Check::Runs(Rule::R5) => {
+                "R5, nothing wanted, nothing done: work is done or kept where nothing is wanted"
+            }
+            Check::Runs(Rule::R6) => {
+                "R6, a box is made once per stretch of need: one is made again within one"
+            }
+            Check::Runs(Rule::R7) => "R7, a solve runs as often as its family says: it does not",
         })
     }
 }
@@ -133,7 +181,83 @@ pub enum Fault {
     },
     WorkWhereNothingChanged {
         request: RequestNo,
-        spent: Work,
+        spent: toy::Work,
+    },
+    FreshUnlikeTheReference {
+        on: SnapshotNo,
+        asked: &'static str,
+        kind: KindId,
+        started: u64,
+        filed: u64,
+        worked_out: u64,
+    },
+    FiledPastFresh {
+        kind: KindId,
+        on_the_session_s_store: u64,
+        on_an_empty_store: u64,
+    },
+    CompletedWithoutFiling {
+        kind: KindId,
+        completed: u64,
+        filed: u64,
+    },
+    RunLost {
+        kind: KindId,
+        started: u64,
+        completed: u64,
+        alive: u64,
+        dropped: u64,
+    },
+    NotTheBodiesNeeded {
+        kind: KindId,
+        started: u64,
+        completed: u64,
+        filed: u64,
+        fresh: u64,
+    },
+    WorkWhileQuiet(QuietWork),
+    BoxMadeAgainInOneNeed {
+        side: i64,
+        made: u64,
+        intervals: u64,
+    },
+    SolveRunsUnlikeSaid {
+        edit: &'static str,
+        said: u64,
+        started: u64,
+    },
+    Reads {
+        request: RequestNo,
+        on: SnapshotNo,
+        path: String,
+        told: Vec<Read>,
+        recorded: Vec<Read>,
+    },
+    NotInverse {
+        on: SnapshotNo,
+        path: String,
+        reader: String,
+        listed: bool,
+    },
+    StoreSizeNotRecounted {
+        size: u64,
+        recounted: u64,
+        results: usize,
+    },
+}
+
+/// What a quiet core did (R5): kept a body alive, or worked over a turn.
+#[derive(Debug, Clone, PartialEq)]
+pub enum QuietWork {
+    Alive {
+        kind: KindId,
+        alive: u64,
+    },
+    Spent {
+        started: u64,
+        sections: u64,
+        resolved: u64,
+        lookups: u64,
     },
 }
 
@@ -155,6 +279,16 @@ impl Fault {
             Fault::UnneededBox { .. } => Check::NoBoxForALeftReader,
             Fault::PastTheBound { .. } => Check::WorkFollowsTheChange,
             Fault::WorkWhereNothingChanged { .. } => Check::NothingChangedNothingDone,
+            Fault::FreshUnlikeTheReference { .. } => Check::Runs(Rule::R0),
+            Fault::FiledPastFresh { .. } => Check::Runs(Rule::R1),
+            Fault::CompletedWithoutFiling { .. } => Check::Runs(Rule::R2),
+            Fault::RunLost { .. } => Check::Runs(Rule::R3),
+            Fault::NotTheBodiesNeeded { .. } => Check::Runs(Rule::R4),
+            Fault::WorkWhileQuiet(_) => Check::Runs(Rule::R5),
+            Fault::BoxMadeAgainInOneNeed { .. } => Check::Runs(Rule::R6),
+            Fault::SolveRunsUnlikeSaid { .. } => Check::Runs(Rule::R7),
+            Fault::Reads { .. } | Fault::NotInverse { .. } => Check::WhatAnAnswerRead,
+            Fault::StoreSizeNotRecounted { .. } => Check::StoreSizeRecounted,
         }
     }
 }
@@ -269,7 +403,143 @@ impl fmt::Display for Fault {
                 "from the opening of {request} to rest, where nothing its demand reaches read \
                  anything that changed, the core resolved {} paths, ran {} bodies and probed \
                  the store {} times",
-                spent.paths_resolved, spent.body_runs, spent.store_lookups
+                spent.resolved,
+                spent.runs(),
+                spent.lookups
+            ),
+            Fault::FreshUnlikeTheReference {
+                on,
+                asked,
+                kind,
+                started,
+                filed,
+                worked_out,
+            } => write!(
+                f,
+                "R0: a cold core asked {asked} on {on} started {started} {} bodies and filed \
+                 {filed} {} results, where the reference works out {worked_out} {} nodes, one \
+                 per computation",
+                kind.0, kind.0, kind.0
+            ),
+            Fault::FiledPastFresh {
+                kind,
+                on_the_session_s_store,
+                on_an_empty_store,
+            } => write!(
+                f,
+                "R1: fresh evaluations of the held demands on a copy of the session's store \
+                 leave {on_the_session_s_store} {} results filed, where on an empty store they \
+                 file {on_an_empty_store}",
+                kind.0
+            ),
+            Fault::CompletedWithoutFiling {
+                kind,
+                completed,
+                filed,
+            } => write!(
+                f,
+                "R2: {completed} {} bodies completed and {filed} {} results are filed",
+                kind.0, kind.0
+            ),
+            Fault::RunLost {
+                kind,
+                started,
+                completed,
+                alive,
+                dropped,
+            } => write!(
+                f,
+                "R3: with no demand taken away, {dropped} {} bodies were dropped: {started} \
+                 started, {completed} completed, {alive} alive",
+                kind.0
+            ),
+            Fault::NotTheBodiesNeeded {
+                kind,
+                started,
+                completed,
+                filed,
+                fresh,
+            } => write!(
+                f,
+                "R4: with no demand taken away, {started} {} bodies started, {completed} \
+                 completed and {filed} results are filed, where fresh evaluations of the held \
+                 demands file {fresh}",
+                kind.0
+            ),
+            Fault::WorkWhileQuiet(QuietWork::Alive { kind, alive }) => write!(
+                f,
+                "R5: every live request is told all it demands and no confirmation can be \
+                 going, and {alive} {} bodies are alive",
+                kind.0
+            ),
+            Fault::WorkWhileQuiet(QuietWork::Spent {
+                started,
+                sections,
+                resolved,
+                lookups,
+            }) => write!(
+                f,
+                "R5: entered with every live request told all it demands and no confirmation \
+                 going, the step started {started} bodies and {sections} sections, resolved \
+                 {resolved} paths and probed the store {lookups} times"
+            ),
+            Fault::BoxMadeAgainInOneNeed {
+                side,
+                made,
+                intervals,
+            } => write!(
+                f,
+                "R6: {made} boxes of side {side} were made over {intervals} stretches in which \
+                 a live request needed one"
+            ),
+            Fault::SolveRunsUnlikeSaid {
+                edit,
+                said,
+                started,
+            } => write!(
+                f,
+                "R7: asked again on a snapshot the edit {edit} made, from rest, {started} solve \
+                 bodies started, where the family says {said}"
+            ),
+            Fault::Reads {
+                request,
+                on,
+                path,
+                told,
+                recorded,
+            } => write!(
+                f,
+                "{request}, on {on}, is told {path}, which the core says read {told:?} where \
+                 the reference's record of what its node read is {recorded:?}"
+            ),
+            Fault::NotInverse {
+                on,
+                path,
+                reader,
+                listed: true,
+            } => write!(
+                f,
+                "on {on}, the core lists {reader} among the readers of {path}, and what {reader} \
+                 read has no read there"
+            ),
+            Fault::NotInverse {
+                on,
+                path,
+                reader,
+                listed: false,
+            } => write!(
+                f,
+                "on {on}, the core does not list {reader} among the readers of {path}, though \
+                 what {reader} read has a read there"
+            ),
+            Fault::StoreSizeNotRecounted {
+                size,
+                recounted,
+                results,
+            } => write!(
+                f,
+                "the store holds {results} results, and the core says it holds {size} bytes \
+                 where a core built on every result of the store says {recounted}"
             ),
         }
     }
@@ -363,7 +633,8 @@ pub fn judged(played: &Played, driver: &Driver, meaning: &mut Meaning) -> Result
                 request,
                 path,
                 seen,
-            } => judging.answered(at, *request, path, seen)?,
+                reads,
+            } => judging.answered(at, *request, path, seen, reads.as_deref())?,
             Told::Ended { request, error } => judging.ended(at, *request, error)?,
         }
     }
@@ -380,6 +651,54 @@ pub fn judged(played: &Played, driver: &Driver, meaning: &mut Meaning) -> Result
     }
 }
 
+/// P9 once a session ends: on each snapshot the host holds that an answer
+/// was told on, `Core::readers` is the inverse of `Core::reads` over the
+/// paths told there and every path their reads are at
+/// (`answer_reads::readers_against_reads`). Returns on how many of those
+/// snapshots a read named a path.
+pub fn readers_judged(driver: &Driver) -> Result<u64, Fault> {
+    let family = driver.family();
+    let mut checked = 0;
+    for (on, value, told) in driver.told_on_held() {
+        let not = |not: NotInverse| Fault::NotInverse {
+            on,
+            path: family.path_in_words(&not.path),
+            reader: family.path_in_words(&not.reader),
+            listed: not.listed,
+        };
+        let pairs = readers_against_reads(driver.core(), value, told).map_err(not)?;
+        checked += u64::from(pairs > 0);
+    }
+    Ok(checked)
+}
+
+/// P10, after a trim and at a session's end: the store's running size,
+/// `Core::store_size`, equals the size a core built on every result of the
+/// store reports (`Core::selected_store`, `Builder::on_store`), which
+/// counts it afresh, and is 0 exactly where the store holds no result.
+/// Every kind the walks register states a size above 0, so a store that
+/// holds a result costs something. `store_size` and `selected_store` take
+/// `&self`, so this is an observation, not a move. Returns whether the
+/// store held a result.
+pub fn store_size_judged(driver: &Driver) -> Result<bool, Fault> {
+    let core = driver.core();
+    let mut results = 0;
+    let store = core.selected_store(|_| {
+        results += 1;
+        true
+    });
+    let recounted = Builder::new().on_store(store).build().store_size();
+    let size = core.store_size();
+    match size == recounted && (size == 0) == (results == 0) {
+        true => Ok(results > 0),
+        false => Err(Fault::StoreSizeNotRecounted {
+            size,
+            recounted,
+            results,
+        }),
+    }
+}
+
 /// One step's record, judged on the snapshots of a driver.
 struct Judging<'a, 'f> {
     played: &'a Played,
@@ -391,13 +710,16 @@ impl Judging<'_, '_> {
     /// The answer `seen`, told at `path` to `request` as the `at`th thing
     /// the step showed: to a live request (P3) the core has not ended
     /// (P4), at a path it demands and was not told since the path entered
-    /// its demand (P3), the reference meaning there (P1).
+    /// its demand (P3), the reference meaning there (P1), having read what
+    /// the reference's record of its node holds, where the host could ask
+    /// (P9).
     fn answered(
         &mut self,
         at: usize,
         request: RequestNo,
         path: &Path,
         seen: &Seen,
+        reads: Option<&[Read]>,
     ) -> Result<(), Fault> {
         let (played, family) = (self.played, self.driver.family());
         let path_in_words = || family.path_in_words(path);
@@ -417,17 +739,28 @@ impl Judging<'_, '_> {
             let path = path_in_words();
             return Err(Fault::ToldAgain { request, path });
         }
-        let meant = self.meaning.answer(self.driver.inputs(live.on), model);
-        match *seen == meant {
-            true => Ok(()),
-            false => Err(Fault::Answer {
+        let inputs = self.driver.inputs(live.on);
+        let meant = self.meaning.answer(inputs, model);
+        if *seen != meant {
+            return Err(Fault::Answer {
                 request,
                 on: live.on,
                 path: shown(model),
                 told: Box::new(seen.clone()),
                 meaning: Box::new(meant),
-            }),
+            });
         }
+        let Some(told) = reads else {
+            return Ok(());
+        };
+        let agreed = self.meaning.reads_agree(inputs, model, told);
+        agreed.map_err(|recorded| Fault::Reads {
+            request,
+            on: live.on,
+            path: shown(model),
+            told: told.to_vec(),
+            recorded,
+        })
     }
 
     /// The core's end of `request`, the `at`th thing the step showed: of a
@@ -523,19 +856,12 @@ mod tests {
     use super::{Fault, judged};
     use crate::sequences::design::{path, step};
     use crate::sequences::seen::Seen;
-    use crate::snapshot_function::driver::{Driver, Live, Played, Told, Work};
+    use crate::snapshot_function::driver::{Counts, Driver, Live, Played, Told};
     use crate::snapshot_function::families::two_cells_apart;
     use crate::snapshot_function::family::{Asks, DemandId, SnapshotNo};
     use crate::snapshot_function::meaning::Meaning;
     use crate::snapshot_function::moves::{Move, RequestNo, Step};
     use crate::toy;
-
-    const NO_WORK: Work = Work {
-        paths_resolved: 0,
-        store_lookups: 0,
-        index_entries_touched: 0,
-        body_runs: 0,
-    };
 
     /// The session's first request, for [x, y] of two cells apart on the
     /// initial snapshot, given `budget`, told nothing yet.
@@ -556,8 +882,8 @@ mod tests {
             told,
             disagreed: Vec::new(),
             turned: None,
-            before: NO_WORK,
-            after: NO_WORK,
+            before: Counts::default(),
+            after: Counts::default(),
             live: vec![live],
             opened: None,
         }
@@ -568,6 +894,7 @@ mod tests {
             request: RequestNo(0),
             path: path("top", [step("x")]).to_core(),
             seen: Seen::Int(1),
+            reads: None,
         }
     }
 

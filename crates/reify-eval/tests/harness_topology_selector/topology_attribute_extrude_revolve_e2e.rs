@@ -31,7 +31,7 @@ use std::sync::{Arc, Mutex};
 use reify_compiler::{CompiledGeometryOp, CurveKind, GeomRef, SweepKind};
 use reify_core::{ModulePath, Type};
 use reify_ir::{
-    AttributeHistory, CapKind, CompiledExpr, ExportFormat, FeatureId, GeometryError,
+    AttributeHistory, BRepKind, CapKind, CompiledExpr, ExportFormat, FeatureId, GeometryError,
     GeometryHandle, GeometryHandleId, GeometryKernel, GeometryOp, GeometryQuery, HistoryRecord,
     KernelHandle, KernelId, Mesh, QueryError, Role, SweepOpHistoryRecords, TessError,
     TopologyAttribute, Value,
@@ -47,7 +47,7 @@ use reify_test_support::*;
 ///    for matching `GeometryOp` variants. All other ops fall through to
 ///    `inner.execute(op)` and return `AttributeHistory::None`.
 ///
-/// 2. Override `extract_faces` / `extract_edges` to return
+/// 2. Configure the inner mock's topology extractor to return
 ///    *configured* face/edge slices based on whether the queried handle
 ///    is the just-allocated sweep result (return `result_faces` /
 ///    `result_edges`) or any other handle (return `profile_faces` /
@@ -55,21 +55,17 @@ use reify_test_support::*;
 ///    which `execute_with_history` updates whenever an Extrude/Revolve
 ///    op runs through this kernel.
 ///
-/// Other trait methods (`query`, `export`, `tessellate`) delegate to
-/// `inner` unchanged.
+/// Other trait methods (`query`, `export`, `tessellate`) and every
+/// capability accessor delegate to `inner` unchanged.
 struct HistoryMockKernel {
     inner: MockGeometryKernel,
-    profile_faces: Vec<GeometryHandleId>,
-    profile_edges: Vec<GeometryHandleId>,
-    result_faces: Vec<GeometryHandleId>,
-    result_edges: Vec<GeometryHandleId>,
     extrude_history: Option<SweepOpHistoryRecords>,
     revolve_history: Option<SweepOpHistoryRecords>,
     /// Set whenever `execute_with_history` runs an Extrude or Revolve op.
-    /// Used by `extract_faces` / `extract_edges` to return result-vs-profile
-    /// slices without depending on the inner `next_id` allocation order.
-    /// `Arc<Mutex<...>>` so the wrapper is `Send + Sync` even though the
-    /// trait methods need interior mutability.
+    /// Read by the inner mock's topology extractor to return
+    /// result-vs-profile slices without depending on the inner `next_id`
+    /// allocation order. `Arc<Mutex<...>>` so the extractor closure shares
+    /// it and stays `Send + Sync`.
     last_sweep_result: Arc<Mutex<Option<GeometryHandleId>>>,
 }
 
@@ -80,15 +76,25 @@ impl HistoryMockKernel {
         result_faces: Vec<GeometryHandleId>,
         result_edges: Vec<GeometryHandleId>,
     ) -> Self {
+        let last_sweep_result = Arc::new(Mutex::new(None));
+        let sweep_result = Arc::clone(&last_sweep_result);
+        let inner = MockGeometryKernel::new().with_topology_extractor(move |kind, handle| {
+            let is_sweep_result = Some(handle) == *sweep_result.lock().unwrap();
+            match (kind, is_sweep_result) {
+                (BRepKind::Face, true) => Ok(result_faces.clone()),
+                (BRepKind::Face, false) => Ok(profile_faces.clone()),
+                (BRepKind::Edge, true) => Ok(result_edges.clone()),
+                (BRepKind::Edge, false) => Ok(profile_edges.clone()),
+                (other, _) => Err(QueryError::QueryFailed(format!(
+                    "HistoryMockKernel extracts no {other:?} sub-shapes"
+                ))),
+            }
+        });
         Self {
-            inner: MockGeometryKernel::new(),
-            profile_faces,
-            profile_edges,
-            result_faces,
-            result_edges,
+            inner,
             extrude_history: None,
             revolve_history: None,
-            last_sweep_result: Arc::new(Mutex::new(None)),
+            last_sweep_result,
         }
     }
 
@@ -131,28 +137,6 @@ impl GeometryKernel for HistoryMockKernel {
         Ok((handle, history))
     }
 
-    fn extract_faces(
-        &mut self,
-        handle: GeometryHandleId,
-    ) -> Result<Vec<GeometryHandleId>, QueryError> {
-        if Some(handle) == *self.last_sweep_result.lock().unwrap() {
-            Ok(self.result_faces.clone())
-        } else {
-            Ok(self.profile_faces.clone())
-        }
-    }
-
-    fn extract_edges(
-        &mut self,
-        handle: GeometryHandleId,
-    ) -> Result<Vec<GeometryHandleId>, QueryError> {
-        if Some(handle) == *self.last_sweep_result.lock().unwrap() {
-            Ok(self.result_edges.clone())
-        } else {
-            Ok(self.profile_edges.clone())
-        }
-    }
-
     fn query(&self, q: &GeometryQuery) -> Result<Value, QueryError> {
         self.inner.query(q)
     }
@@ -169,6 +153,12 @@ impl GeometryKernel for HistoryMockKernel {
     fn tessellate(&self, handle: GeometryHandleId, tolerance: f64) -> Result<Mesh, TessError> {
         self.inner.tessellate(handle, tolerance)
     }
+
+    fn reset(&mut self) {
+        self.inner.reset()
+    }
+
+    reify_ir::forward_kernel_capabilities!(inner);
 }
 
 // ─── shared helpers ───────────────────────────────────────────────────────────

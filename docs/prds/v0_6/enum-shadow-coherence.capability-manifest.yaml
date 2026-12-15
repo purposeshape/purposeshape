@@ -120,40 +120,24 @@ tasks:
 
     shared entity-name filter helper (M2 / S1-S3)'
   capabilities:
-  - name: generic-filter-gap-real
-    binding: 'signal premise (S1) — build_local_enum_shadow_set collects ctx.enum_defs
-      names
-
-      filtered only against local structure/occurrence names, with no
-
-      type_params.is_empty() filter, so a bare generic-enum name collapses to
-
-      arity-erased Type::Enum(N) and bypasses resolve_enum_type_with_args. EnumDef
-
-      already carries type_params (populated by collect_decl_refs), so the filter
-      is a
-
-      one-predicate addition.'
+  - name: generic-local-enum-shadows-prelude-structure
+    binding: 'signal premise (S1, as ruled by esc-6955-5) — S1''s generic filter
+      was withdrawn: build_local_enum_shadow_set keeps generic enums, so a generic
+      local enum shadows a prelude structure name like a plain one, and a bare use
+      takes resolve_ambient_bare_enum''s spec §3.9.2 arity check (#8013).'
     verdict: PASS
     delivered_check:
       kind: grep
-      pattern: type_params\.is_empty\(\)
+      pattern: 'fn generic_local_enum_shadows_prelude_structure\('
       paths:
-      - crates/reify-compiler/src/compile_builder/enums_phase.rs
+      - crates/reify-compiler/tests/harness_langcore/enum_ctor_param_binding_tests.rs
       expect: present
   - name: s1-is-latent-not-live
     binding: 'signal premise — measured 2026-08-20: Result is the ONLY generic enum
-      in the
-
-      stdlib prelude, and the intersection of stdlib enum names with the 127 stdlib
-
-      `structure def` names is EMPTY. No live stdlib collision exists; the hazard
-      is a
-
-      user generic enum colliding with a prelude structure name. Result<T,E> is what
-      the
-
-      S1/S2 guard tests protect.'
+      in the stdlib prelude, and the intersection of stdlib enum names with the 127
+      stdlib `structure def` names is EMPTY. No live stdlib collision exists. A user
+      generic enum colliding with a prelude structure name is shadowed and its bare
+      use reported (ruling esc-6955-5); there is no longer an S1 guard.'
     verdict: PASS
     delivered_check:
       kind: manual
@@ -213,11 +197,11 @@ tasks:
         the extraction site per M2.'
   - name: downstream-consumer-named
     binding: 'DAG-direction (G2 intermediate) — γ is the named downstream consumer:
-      γ''s C2
-
-      predicate consults the set β finalizes. β is upstream of γ by a real
-
-      add_dependency edge.'
+      γ''s C2 predicate consults the set β finalizes, which includes generic local
+      enums, so γ fires for a generic shadowing enum too (pinned by the
+      generic_shadowing_enum_* tests in
+      crates/reify-compiler/tests/harness_langcore/shadowed_obligation_tests.rs).
+      β is upstream of γ by a real add_dependency edge.'
     verdict: PASS
     delivered_check:
       kind: manual

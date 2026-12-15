@@ -95,7 +95,8 @@ fn extrude_infinite_intersected_with_box_yields_finite_clipped_solid() {
         zmax,
     } = common::bbox_of(kernel.query(&GeometryQuery::BoundingBox(intersection_h.id)));
 
-    // OCCT adds a small positive padding to bounding boxes (~1e-7 m scale).
+    // The bounding-box query is exact on analytic faces and keeps at most a
+    // ~1e-7 m residual on B-spline faces.
     let tol = 1.0e-6_f64;
     let half_depth = 5.0e-3_f64; // half of the 10mm box depth
     let radius_m = 5.0e-3_f64;   // circle profile radius

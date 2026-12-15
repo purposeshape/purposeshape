@@ -1,10 +1,9 @@
 #!/usr/bin/env bash
-# Unit tests for scripts/lib_proc_reaper.sh:
-#   reaper_kill_pgroup  — TERM->grace->KILL escalation for a process group
-#   reaper_run_in_pgroup / reaper_teardown — run-in-pgroup + tracked teardown
-#   reap-orphans subcommand  — host-wide orphan scan
-# And for verify.sh's plan staying reaper-free and the end-to-end
-# scripts/reap-orphaned-test-binaries.sh.
+# Tests for the host-wide orphaned test-binary reaper (Layer B):
+#   scripts/lib_proc_reaper.sh reap-orphans  — the host-wide orphan scan
+#   scripts/reap-orphaned-test-binaries.sh   — its end-to-end wrapper
+#   this file's own zombie-aware poll helpers (Parts 6 and 7)
+# Parts 1, 3 and 4 were retired with the bash Layer-A functions (#9116).
 #
 # Auto-discovered by tests/infra/run_all.sh.
 
@@ -16,8 +15,6 @@ LIB_REAPER="$REPO_ROOT/scripts/lib_proc_reaper.sh"
 
 [ -f "$SCRIPT_DIR/test_helpers.sh" ] || { echo "ERROR: test_helpers.sh not found at $SCRIPT_DIR/test_helpers.sh"; exit 1; }
 source "$SCRIPT_DIR/test_helpers.sh"
-[ -f "$SCRIPT_DIR/plan_capture_lib.sh" ] || { echo "ERROR: plan_capture_lib.sh not found at $SCRIPT_DIR/plan_capture_lib.sh"; exit 1; }
-source "$SCRIPT_DIR/plan_capture_lib.sh"
 
 [ -f "$SCRIPT_DIR/load_tolerance_lib.sh" ] || { echo "ERROR: load_tolerance_lib.sh not found at $SCRIPT_DIR/load_tolerance_lib.sh"; exit 1; }
 source "$SCRIPT_DIR/load_tolerance_lib.sh"
@@ -41,8 +38,6 @@ declare -F clock_emit_heartbeat >/dev/null 2>&1 && export -f clock_emit_heartbea
 
 # Per-instance sentinels — different per-$$ to avoid cross-instance collisions
 # under concurrent verify (same idiom as test_portable_timeout.sh:69-70).
-_SENT_KILL=$(($$ * 10 + 3))    # used in reaper_kill_pgroup behavioral test
-_SENT_PGROUP=$(($$ * 10 + 5))  # used in reaper_run_in_pgroup / teardown tests
 _SENT_FAKE=$(($$ * 10 + 7))    # used in reap-orphans fixture / e2e test
 
 # Self-expiring sentinel duration (task 4931 / esc-3002-145 FIX #1).
@@ -52,17 +47,15 @@ _SENT_FAKE=$(($$ * 10 + 7))    # used in reap-orphans fixture / e2e test
 # runs) self-expires quickly instead of surviving for hundreds of days (a raw
 # per-$$ sentinel value used directly as a sleep duration, e.g.
 # `sleep 41441945`, is ~479 days for a real PID).
-# Must be > ~240s, the max load-scaled teardown-poll window
-# (_POLL_ATTEMPTS = load_tolerant_attempts(30) = 30 x CAP 8) so a genuine
-# teardown FAILURE is still detected non-vacuously (the sentinel must still be
-# alive at poll exhaustion). Must be << 7200s (REIFY_REAPER_MIN_AGE_SECS
-# default) so a SIGKILL orphan self-reaps long before the host-wide reaper's
-# sweep-age threshold would ever consider it.
+# Must be > ~160s, the longest load-scaled poll window
+# (_POLL_ATTEMPTS_ORPHAN / _POLL_ATTEMPTS_PIDFILE = load_tolerant_attempts 20
+# = 20 x CAP 8) so a genuine reap FAILURE is still detected non-vacuously (the
+# sentinel must still be alive at poll exhaustion). Must be << 7200s
+# (REIFY_REAPER_MIN_AGE_SECS default) so a SIGKILL orphan self-reaps long
+# before the host-wide reaper's sweep-age threshold would ever consider it.
 _SENTINEL_SLEEP_SECS="${_SENTINEL_SLEEP_SECS:-600}"
 
 # Load-scaled poll budgets; computed before any stripped-PATH subshells.
-_POLL_ATTEMPTS=$(load_tolerant_attempts 30)   # reaper_kill_pgroup poll budget
-_POLL_ATTEMPTS_5=$(load_tolerant_attempts 5)  # (legacy; kept for any future callers)
 _POLL_ATTEMPTS_ORPHAN=$(load_tolerant_attempts 20)  # post-SIGKILL orphan-reap budget
 _POLL_ATTEMPTS_PIDFILE=$(load_tolerant_attempts 20)  # pid-file handshake budget (base 20 = historical 6s window)
 
@@ -89,8 +82,8 @@ _poll_pid_gone() {
     for ((_t=1; _t<=_n; _t++)); do
         _pid_effectively_gone "$_pid" && return 0
         # Keepalive-bearing tick (task 4931 / esc-3002-145 FIX #2): a bare
-        # `sleep 1` here can run this loop up to ~240s under load
-        # (_POLL_ATTEMPTS = load_tolerant_attempts(30)) with zero interim
+        # `sleep 1` here can run this loop up to ~160s under load
+        # (_POLL_ATTEMPTS_ORPHAN = load_tolerant_attempts 20) with zero interim
         # output, which would otherwise trip dark-factory's clock-stop
         # heartbeat-idle backstop (180s) into a false 'wedged' kill of a
         # genuinely-alive poll. load_tolerant_sleep_tick emits a throttled
@@ -132,39 +125,7 @@ _poll_survivor_alive() {
     return 1
 }
 
-# ---------------------------------------------------------------------------
-# _spawn_sentinel_pgroup <marker_bin> <count>
-#   Background <count> copies of "<marker_bin>" "${_SENTINEL_SLEEP_SECS}" and
-#   wait for them — the shared launcher for the "N self-expiring sentinels in
-#   one process group" shape used by both Test 3b (SIGTERM teardown) and the
-#   Test 3d SIGKILL self-reap regression (task 4931 / esc-3002-145 FIX #1).
-#   Intended to run inside reaper_run_in_pgroup's `{ set +e; eval "$_cmd"; } &` context, so
-#   its own PID (captured by the caller via $!) becomes the process-group
-#   leader and each spawned sentinel is a child sharing that pgroup —
-#   identical topology to the inline "sleep <dur> & sleep <dur>; wait" idiom
-#   it replaces.
-#   When $_SPAWN_SENTINEL_PIDFILE is set (non-empty), appends each spawned
-#   sentinel's PID as its own line — lets a SIGKILL harness (which cannot
-#   rely on a TERM/INT trap) recover the sentinel PIDs for non-vacuity /
-#   self-reap assertions after the harness parent is gone.
-#   export -f'd so it is visible inside the `env ... bash -c` / nested
-#   `bash -c "..."` harness contexts: exported bash functions propagate
-#   transitively through nested bash -c invocations (verified: a function
-#   export -f'd in this process is callable inside `bash -c 'bash -c "..."'`).
-# ---------------------------------------------------------------------------
-_spawn_sentinel_pgroup() {
-    local _marker_bin="$1" _count="$2" _i _spid
-    for ((_i = 1; _i <= _count; _i++)); do
-        "$_marker_bin" "${_SENTINEL_SLEEP_SECS:-600}" &
-        _spid=$!
-        if [ -n "${_SPAWN_SENTINEL_PIDFILE:-}" ]; then
-            echo "$_spid" >> "$_SPAWN_SENTINEL_PIDFILE"
-        fi
-    done
-    wait
-}
-
-export -f _pid_effectively_gone _poll_pid_gone _orphan_ppid_settled _poll_survivor_alive _spawn_sentinel_pgroup
+export -f _pid_effectively_gone _poll_pid_gone _orphan_ppid_settled _poll_survivor_alive
 
 echo "=== lib_proc_reaper.sh unit tests ==="
 
@@ -176,136 +137,15 @@ _cleanup_dirs() {
 trap '_cleanup_dirs' EXIT
 
 # ===========================================================================
-# Part 1 — reaper_kill_pgroup
-# ===========================================================================
-
-echo ""
-echo "--- Part 1: reaper_kill_pgroup ---"
-
-# -- Test 1a: structural: lib exists --
-assert "lib_proc_reaper.sh exists" \
-    test -f "$LIB_REAPER"
-
-# -- Test 1b: structural: kill_pgroup uses PID-reuse-safe process-group form --
-# reaper_kill_pgroup MUST use 'kill ... -- -<pgid>' form (not individual-PID kill).
-# Mirrors test_portable_timeout.sh Test 17.
-assert "reaper_kill_pgroup uses process-group kill form (kill -- -)" \
-    bash -c '[ -f "$1" ] && grep -qE "kill[[:space:]].*--[[:space:]]+-" "$1"' _ "$LIB_REAPER"
-
-# Uniquely-named copied-sleep marker binary for Test 1c (task 4931 /
-# esc-3002-145 FIX #1): the marker's file NAME is the unique grep marker
-# (embeds the per-$$ sentinel), decoupled from its runtime DURATION
-# (_SENTINEL_SLEEP_SECS) — mirrors the Part 2/5 copied-binary idiom so a
-# sentinel that somehow outlives this test's own teardown self-expires in
-# _SENTINEL_SLEEP_SECS instead of surviving for however long a raw
-# `sleep <huge-per-$$-value>` would run.
-_P1_KILL_DIR="$(mktemp -d)"
-_TMPDIRS+=("$_P1_KILL_DIR")
-_KILL_MARKER_BIN="$_P1_KILL_DIR/reify_reaper_sentinel_kill_${_SENT_KILL}"
-cp "$(command -v sleep)" "$_KILL_MARKER_BIN"
-chmod +x "$_KILL_MARKER_BIN"
-
-# -- Test 1c: behavioral: kill_pgroup kills leader AND child --
-# Explicitly guards against vacuous pass when lib doesn't exist ([ -f guard ]).
-assert "reaper_kill_pgroup kills the process-group leader and its child" \
-    env LIB_REAPER="$LIB_REAPER" _KILL_MARKER_BIN="$_KILL_MARKER_BIN" \
-        _SENTINEL_SLEEP_SECS="$_SENTINEL_SLEEP_SECS" _POLL_ATTEMPTS="$_POLL_ATTEMPTS" \
-    bash -c '
-        [ -f "$LIB_REAPER" ] || exit 1
-        [ -x "$_KILL_MARKER_BIN" ] || exit 1
-        _abs_sleep=$(command -v sleep)
-        _abs_ps=$(command -v ps)
-        _abs_grep=$(command -v grep)
-        _abs_kill=$(command -v kill)
-        _abs_awk=$(command -v awk)
-        _marker_name=$(basename "$_KILL_MARKER_BIN")
-        # Anchor on "<name><space><digits><EOL>" — matches only a genuine
-        # sentinel CHILD process (whose entire argv is exactly "<path> <secs>"),
-        # never the polling grep'\''s own argv (marker name followed by regex
-        # metacharacters, not a real space+digit) nor the leader bash'\''s argv
-        # (whose line does not end right after the digits).
-        _pattern="${_marker_name}[[:space:]][0-9]+\$"
-
-        # Pre-clean any stale sentinel marker processes from prior runs.
-        "$_abs_ps" -A -o pid,args 2>/dev/null \
-            | "$_abs_grep" -E "$_pattern" \
-            | "$_abs_awk" "{print \$1}" \
-            | while read -r _pid; do "$_abs_kill" -9 "$_pid" 2>/dev/null || true; done
-        "$_abs_sleep" 0.3
-
-        source "$LIB_REAPER"
-
-        # Launch a process group: leader bash spawns two sentinel children.
-        # Under set -m, the backgrounded command is the group leader (PGID == $!).
-        REIFY_REAPER_GRACE_SECS=0
-        set -m 2>/dev/null || true
-        bash -c "\"$_KILL_MARKER_BIN\" \"$_SENTINEL_SLEEP_SECS\" & \"$_KILL_MARKER_BIN\" \"$_SENTINEL_SLEEP_SECS\"; wait" &
-        _pgid=$!
-        set +m 2>/dev/null || true
-
-        # Brief pause to let children start.
-        "$_abs_sleep" 0.3
-
-        # NON-VACUITY: confirm at least one sentinel is actually alive BEFORE
-        # calling reaper_kill_pgroup. Without this guard, a fixture-spawn
-        # failure (marker binary fails to exec, or the children have not yet
-        # forked under load) would make the pattern match nothing both before
-        # and after the kill, so the post-kill poll _found=0 would masquerade
-        # as a PASS without ever having exercised the kill path — the same
-        # vacuous-pass class this task set out to eliminate (mirrors Test 3d
-        # non-vacuity guard). Bounded fixed wait (not load-scaled): forking a
-        # copied-sleep binary is near-instant even under load.
-        # NOTE: no apostrophes in this comment block — see rationale above.
-        _pre_found=0
-        for ((_t=1; _t<=20; _t++)); do
-            if "$_abs_ps" -A -o pid,args 2>/dev/null \
-                | "$_abs_grep" -qE "$_pattern"; then
-                _pre_found=1
-                break
-            fi
-            "$_abs_sleep" 0.2
-        done
-        if [ "$_pre_found" -ne 1 ]; then
-            echo "FAIL: no sentinel process appeared before kill (vacuous fixture)" >&2
-            exit 1
-        fi
-
-        reaper_kill_pgroup "$_pgid"
-
-        # Poll until all sentinel marker processes are gone.
-        # Keepalive-bearing tick (task 4931 / esc-3002-145 FIX #2) — see the
-        # _poll_pid_gone comment above for rationale (this loop shares the
-        # same load-scaled _POLL_ATTEMPTS budget, up to ~240s under load).
-        # NOTE: no apostrophes in this comment block — it lives inside a
-        # single-quoted bash -c '...' string, where a literal quote char
-        # would prematurely close the string and break the outer parse.
-        _found=0
-        for ((_t=1; _t<=_POLL_ATTEMPTS; _t++)); do
-            _found=0
-            if "$_abs_ps" -A -o pid,args 2>/dev/null \
-                | "$_abs_grep" -qE "$_pattern"; then
-                _found=1
-            fi
-            [ "$_found" -eq 0 ] && break
-            load_tolerant_sleep_tick
-        done
-        exit "$_found"
-    '
-
-# -- Test 1d: reaper_kill_pgroup on a stale/nonexistent PGID returns 0 (ESRCH-safe) --
-assert "reaper_kill_pgroup with nonexistent PGID returns 0 (ESRCH-safe)" \
-    env LIB_REAPER="$LIB_REAPER" bash -c '
-        [ -f "$LIB_REAPER" ] || exit 1
-        source "$LIB_REAPER"
-        reaper_kill_pgroup 999999999
-    '
-
-# ===========================================================================
 # Part 2 — reap-orphans subcommand
 # ===========================================================================
 
 echo ""
 echo "--- Part 2: reap-orphans subcommand ---"
+
+# -- Structural: the lib exists (every assert below runs it) --
+assert "lib_proc_reaper.sh exists" \
+    test -f "$LIB_REAPER"
 
 # Build a hermetic fixture: tmp/target/debug/deps/reify_faketest_<SENT>
 _FIXTURE_DIR="$(mktemp -d)"
@@ -489,371 +329,6 @@ assert "reap-orphans --dry-run reports candidate but does not kill it" \
         wait "$_pid" 2>/dev/null || true
         exit $((1 - _alive))
     '
-
-# ===========================================================================
-# Part 3 — reaper_run_in_pgroup + reaper_teardown
-# ===========================================================================
-
-echo ""
-echo "--- Part 3: reaper_run_in_pgroup / reaper_teardown ---"
-
-# -- Test 3a: normal completion — exits with correct code, teardown is a no-op --
-assert "reaper_run_in_pgroup 'exit 42' returns exit code 42" \
-    env LIB_REAPER="$LIB_REAPER" bash -c '
-        [ -f "$LIB_REAPER" ] || exit 1
-        source "$LIB_REAPER"
-        reaper_run_in_pgroup "exit 42" && exit 1 || [ $? -eq 42 ]
-    '
-
-assert "reaper_teardown after completed pass is a no-op (exits 0)" \
-    env LIB_REAPER="$LIB_REAPER" bash -c '
-        [ -f "$LIB_REAPER" ] || exit 1
-        source "$LIB_REAPER"
-        reaper_run_in_pgroup "exit 0"
-        reaper_teardown
-        reaper_teardown
-    '
-
-# -- Test 3a-rc: a failing line keeps its own exit status, and its later
-# statements run — under the caller's `set -euo pipefail` (verify.sh's mode),
-# from an `||` caller (as _run_plan_step calls it) and from a bare statement.
-# A builtin `exit 42` (Test 3a) survives either way; an external command's
-# status and the line's errexit are what these cases pin.
-_P3_RC_DIR="$(mktemp -d)"
-_TMPDIRS+=("$_P3_RC_DIR")
-
-_P3_RC_OR_HARNESS='
-    [ -f "$LIB_REAPER" ] || exit 1
-    set -euo pipefail
-    source "$LIB_REAPER"
-    f() {
-        rc=0
-        reaper_run_in_pgroup "$CMD" || rc=$?
-        echo "rc=$rc want=$WANT"
-        [ "$rc" -eq "$WANT" ] && { [ -z "${MARK:-}" ] || [ -e "$MARK" ]; }
-    }
-    x=0
-    f || x=$?
-    exit "$x"
-'
-
-_P3_RC_BARE_HARNESS='
-    [ -f "$LIB_REAPER" ] || exit 1
-    set -euo pipefail
-    source "$LIB_REAPER"
-    trap "echo rc=\$? > \"\$OUT\"" EXIT
-    reaper_run_in_pgroup "$CMD"
-'
-
-_P3_RC_TIMEOUT_CMD='timeout 1 sleep 30'
-_P3_RC_EXIT7_CMD='sh -c "exit 7"'
-_P3_RC_LEAF_CMD='export X=1; ( for _vt in x; do timeout 1 sleep 30 || exit $?; done )'
-_P3_RC_CONFIRM_CMD='( sh -c "exit 7"; _r=$?; : > "$MARK"; exit $_r )'
-
-for _p3_arm in pgroup disabled; do
-    if [ "$_p3_arm" = disabled ]; then
-        _p3_arm_env=(REIFY_PROC_REAPER_DISABLE=1)
-    else
-        _p3_arm_env=(-u REIFY_PROC_REAPER_DISABLE)
-    fi
-
-    assert "reaper_run_in_pgroup ($_p3_arm arm, ||-caller): 'timeout 1 sleep 30' returns 124" \
-        env "${_p3_arm_env[@]}" LIB_REAPER="$LIB_REAPER" WANT=124 CMD="$_P3_RC_TIMEOUT_CMD" \
-        bash -c "$_P3_RC_OR_HARNESS"
-
-    assert "reaper_run_in_pgroup ($_p3_arm arm, ||-caller): 'sh -c \"exit 7\"' returns 7" \
-        env "${_p3_arm_env[@]}" LIB_REAPER="$LIB_REAPER" WANT=7 CMD="$_P3_RC_EXIT7_CMD" \
-        bash -c "$_P3_RC_OR_HARNESS"
-
-    assert "reaper_run_in_pgroup ($_p3_arm arm, ||-caller): the selective-infra leaf shape returns its member's 124" \
-        env "${_p3_arm_env[@]}" LIB_REAPER="$LIB_REAPER" WANT=124 CMD="$_P3_RC_LEAF_CMD" \
-        bash -c "$_P3_RC_OR_HARNESS"
-
-    assert "reaper_run_in_pgroup ($_p3_arm arm, ||-caller): the confirm-wrapper shape returns 7 and runs its recorder" \
-        env "${_p3_arm_env[@]}" LIB_REAPER="$LIB_REAPER" WANT=7 CMD="$_P3_RC_CONFIRM_CMD" \
-            MARK="$_P3_RC_DIR/mark-or-$_p3_arm" \
-        bash -c "$_P3_RC_OR_HARNESS"
-done
-
-assert "reaper_run_in_pgroup (pgroup arm, bare caller): the confirm-wrapper shape returns 7 and runs its recorder" \
-    env -u REIFY_PROC_REAPER_DISABLE LIB_REAPER="$LIB_REAPER" CMD="$_P3_RC_CONFIRM_CMD" \
-        MARK="$_P3_RC_DIR/mark-bare" OUT="$_P3_RC_DIR/out-bare" HARNESS="$_P3_RC_BARE_HARNESS" \
-    bash -c '
-        bash -c "$HARNESS" || true
-        cat "$OUT"
-        [ "$(cat "$OUT")" = "rc=7" ] && [ -e "$MARK" ]
-    '
-
-# Uniquely-named copied-sleep marker binary for Test 3b (task 4931 /
-# esc-3002-145 FIX #1) — see Test 1c comment above for rationale.
-_P3_PGROUP_DIR="$(mktemp -d)"
-_TMPDIRS+=("$_P3_PGROUP_DIR")
-_PGROUP_MARKER_BIN="$_P3_PGROUP_DIR/reify_reaper_sentinel_pgroup_${_SENT_PGROUP}"
-cp "$(command -v sleep)" "$_PGROUP_MARKER_BIN"
-chmod +x "$_PGROUP_MARKER_BIN"
-
-# -- Test 3b: teardown-on-signal tears down the whole process group --
-# A harness subshell sources the lib, runs a long-running pass in background
-# so we can SIGTERM the harness mid-pass.
-# Assert: after SIGTERM, both sentinel processes inside the pass are reaped.
-# NOTE: the harness bash -c uses "..." quoting; trap body uses escaped inner quotes.
-assert "reaper_teardown on SIGTERM kills the entire in-flight process group" \
-    env LIB_REAPER="$LIB_REAPER" _PGROUP_MARKER_BIN="$_PGROUP_MARKER_BIN" \
-        _SENTINEL_SLEEP_SECS="$_SENTINEL_SLEEP_SECS" _POLL_ATTEMPTS="$_POLL_ATTEMPTS" \
-    bash -c '
-        [ -f "$LIB_REAPER" ] || exit 1
-        [ -x "$_PGROUP_MARKER_BIN" ] || exit 1
-        _abs_sleep=$(command -v sleep)
-        _abs_ps=$(command -v ps)
-        _abs_grep=$(command -v grep)
-        _abs_kill=$(command -v kill)
-        _abs_awk=$(command -v awk)
-        _abs_bash=$(command -v bash)
-        _marker_name=$(basename "$_PGROUP_MARKER_BIN")
-        # Anchor on "<name><space><digits><EOL>" — see Test 1c'\''s comment for
-        # why this specifically avoids self-matching the polling grep'\''s own
-        # argv and the leader bash'\''s argv.
-        _pattern="${_marker_name}[[:space:]][0-9]+\$"
-
-        # Pre-clean stale sentinel marker processes.
-        "$_abs_ps" -A -o pid,args 2>/dev/null \
-            | "$_abs_grep" -E "$_pattern" \
-            | "$_abs_awk" "{print \$1}" \
-            | while read -r _p; do "$_abs_kill" -9 "$_p" 2>/dev/null || true; done
-        "$_abs_sleep" 0.3
-
-        # Harness subshell: installs teardown trap (using double-quotes for trap body
-        # since we are inside a double-quoted bash -c string), starts a long-running pass
-        # via the shared _spawn_sentinel_pgroup launcher (exported via export -f at top-level;
-        # exported bash functions propagate through nested bash -c invocations).
-        # reaper_run_in_pgroup is called WITHOUT a trailing ampersand: backgrounding
-        # the call itself would fork a subshell to run it, and _REIFY_REAP_PGIDS is
-        # a plain array whose append inside that subshell never propagates back to
-        # this harness, so the TERM/INT trap (which runs reaper_teardown HERE)
-        # would see an empty array and tear down nothing. reaper_run_in_pgroup
-        # already does its own internal eval-plus-wait for the pass, so calling it
-        # directly (no outer background) blocks this harness in place with the
-        # pgid tracked in the SAME shell that owns the trap.
-        "$_abs_bash" -c "
-            source \"$LIB_REAPER\"
-            export _SENTINEL_SLEEP_SECS=\"$_SENTINEL_SLEEP_SECS\"
-            REIFY_REAPER_GRACE_SECS=0
-            trap \"reaper_teardown; exit 143\" TERM INT
-            reaper_run_in_pgroup \"_spawn_sentinel_pgroup '\''$_PGROUP_MARKER_BIN'\'' 2\"
-        " &
-        _harness_pid=$!
-
-        # Let the pass start.
-        "$_abs_sleep" 0.8
-
-        # NON-VACUITY: confirm at least one sentinel is actually alive BEFORE
-        # SIGTERM-ing the harness. Without this guard, a fixture-spawn
-        # failure (e.g. the two _spawn_sentinel_pgroup children have not yet
-        # forked within this window under load) would make the pattern match
-        # nothing both before and after teardown, so the post-teardown poll
-        # _found=0 would masquerade as a PASS without ever having exercised
-        # the teardown-on-signal path — the same vacuous-pass class this task
-        # set out to eliminate (mirrors Test 3d non-vacuity guard). Bounded
-        # fixed wait (not load-scaled): forking sentinels is near-instant
-        # even under load.
-        # NOTE: no apostrophes in this comment block — see rationale above.
-        _pre_found=0
-        for ((_t=1; _t<=20; _t++)); do
-            if "$_abs_ps" -A -o pid,args 2>/dev/null \
-                | "$_abs_grep" -qE "$_pattern"; then
-                _pre_found=1
-                break
-            fi
-            "$_abs_sleep" 0.2
-        done
-        if [ "$_pre_found" -ne 1 ]; then
-            echo "FAIL: no sentinel process appeared before SIGTERM (vacuous fixture)" >&2
-            exit 1
-        fi
-
-        # SIGTERM the harness.
-        "$_abs_kill" -TERM "$_harness_pid" 2>/dev/null || true
-        wait "$_harness_pid" 2>/dev/null || true
-
-        # Poll until all sentinel marker processes are gone.
-        # Keepalive-bearing tick (task 4931 / esc-3002-145 FIX #2) — see the
-        # _poll_pid_gone comment above for rationale (this loop shares the
-        # same load-scaled _POLL_ATTEMPTS budget, up to ~240s under load).
-        # NOTE: no apostrophes in this comment block — it lives inside a
-        # single-quoted bash -c '...' string, where a literal quote char
-        # would prematurely close the string and break the outer parse.
-        _found=0
-        for ((_t=1; _t<=_POLL_ATTEMPTS; _t++)); do
-            _found=0
-            if "$_abs_ps" -A -o pid,args 2>/dev/null \
-                | "$_abs_grep" -qE "$_pattern"; then
-                _found=1
-            fi
-            [ "$_found" -eq 0 ] && break
-            load_tolerant_sleep_tick
-        done
-        exit "$_found"
-    '
-
-# -- Test 3c: reaper_teardown is idempotent (callable twice, no error) --
-assert "reaper_teardown is idempotent (two calls, no error)" \
-    env LIB_REAPER="$LIB_REAPER" bash -c '
-        [ -f "$LIB_REAPER" ] || exit 1
-        source "$LIB_REAPER"
-        reaper_teardown
-        reaper_teardown
-    '
-
-# -- Test 3d: SIGKILL-orphan leak-proofing (task 4931 / esc-3002-145 FIX #1) --
-# A REAL heartbeat-idle-watchdog kill is SIGKILL, not SIGTERM: uncatchable, so
-# the harness's own "reaper_teardown; exit 143" TERM/INT trap NEVER runs (this
-# is exactly what Test 3b's SIGTERM path cannot exercise). Before self-expiring
-# sentinels (step-4), a Test-3b-shaped fixture used the huge per-$$ sentinel
-# value as BOTH the grep marker and the sleep duration — a SIGKILL orphan
-# would sleep for that many seconds (hundreds of days for a real PID),
-# unreclaimable by the host-wide reaper (/usr/bin/sleep is not under any
-# target/*/deps glob it matches on). This regression proves a SIGKILL-orphaned
-# sentinel self-expires within a short bounded window instead.
-# RED today: `_spawn_sentinel_pgroup` is undefined (added in step-4) — the
-# harness's inner reaper_run_in_pgroup call fails immediately, so no sentinel
-# PIDs ever land in the pidfile and the non-vacuity assertion fails.
-_SENT_KILL3D=$(($$ * 10 + 9))
-_KILL3D_DIR="$(mktemp -d)"
-_TMPDIRS+=("$_KILL3D_DIR")
-_KILL3D_MARKER_BIN="$_KILL3D_DIR/reify_reaper_sentinel_sigkill_regr_${_SENT_KILL3D}"
-cp "$(command -v sleep)" "$_KILL3D_MARKER_BIN"
-chmod +x "$_KILL3D_MARKER_BIN"
-
-assert "SIGKILL of the harness (uncatchable — trap never runs) still leaves sentinels that self-reap within the bounded window" \
-    env LIB_REAPER="$LIB_REAPER" _KILL3D_MARKER_BIN="$_KILL3D_MARKER_BIN" \
-        _SENTINEL_SLEEP_SECS=5 _POLL_ATTEMPTS="$_POLL_ATTEMPTS" \
-    bash -c '
-        [ -f "$LIB_REAPER" ] || exit 1
-        _abs_bash=$(command -v bash)
-        _abs_sleep=$(command -v sleep)
-        _abs_kill=$(command -v kill)
-
-        _pidfile=$(mktemp)
-        trap "rm -f \"$_pidfile\"" EXIT
-
-        # Harness: sources the lib, installs the SAME teardown trap the
-        # production verify.sh executor installs, then runs two sentinels
-        # through reaper_run_in_pgroup (mirrors Test 3b) — but THIS harness
-        # is SIGKILLed below, so the trap never fires.
-        "$_abs_bash" -c "
-            source \"$LIB_REAPER\"
-            export _SENTINEL_SLEEP_SECS=\"$_SENTINEL_SLEEP_SECS\"
-            export _SPAWN_SENTINEL_PIDFILE=\"$_pidfile\"
-            trap \"reaper_teardown; exit 143\" TERM INT
-            reaper_run_in_pgroup \"_spawn_sentinel_pgroup '\''$_KILL3D_MARKER_BIN'\'' 2\" &
-            wait
-        " &
-        _harness_pid=$!
-
-        # Wait for both sentinel PIDs to land in the pidfile (up to 4s).
-        for ((_t=1; _t<=20; _t++)); do
-            [ -s "$_pidfile" ] && [ "$(wc -l < "$_pidfile" | tr -d " ")" -ge 2 ] && break
-            "$_abs_sleep" 0.2
-        done
-
-        # SIGKILL (uncatchable) the harness — simulates the heartbeat-idle
-        # watchdog kill; "reaper_teardown; exit 143" does NOT run.
-        "$_abs_kill" -9 "$_harness_pid" 2>/dev/null || true
-        wait "$_harness_pid" 2>/dev/null || true
-
-        # NON-VACUITY: at least one sentinel must be ALIVE immediately after
-        # the SIGKILL (guards against a vacuous pass if the launcher/fixtures
-        # never actually started — e.g. _spawn_sentinel_pgroup undefined).
-        [ -s "$_pidfile" ] || { echo "FAIL: no sentinel PIDs recorded (launcher never ran)" >&2; exit 1; }
-        _alive=0
-        while read -r _spid; do
-            [ -n "$_spid" ] || continue
-            _pid_effectively_gone "$_spid" || _alive=1
-        done < "$_pidfile"
-        if [ "$_alive" -ne 1 ]; then
-            echo "FAIL: no sentinel was alive immediately after SIGKILL (vacuous)" >&2
-            exit 1
-        fi
-
-        # SELF-REAP: poll a bounded (load-scaled) window and assert ALL
-        # orphaned sentinels are gone — self-expired via the short
-        # _SENTINEL_SLEEP_SECS, without the trap and without the host-wide
-        # reaper (which cannot match a bare copied-sleep binary anyway).
-        _remaining=0
-        while read -r _spid; do
-            [ -n "$_spid" ] || continue
-            _poll_pid_gone "$_spid" "$_POLL_ATTEMPTS" || _remaining=$((_remaining + 1))
-        done < "$_pidfile"
-        exit "$_remaining"
-    '
-
-# -- Test 3e: FIX #2 wiring integration (task 4931 / esc-3002-145) --
-# A representative wired load-scaled poll (_poll_pid_gone) must emit a
-# HEARTBEAT keepalive marker that ESCAPES assert()-style output suppression
-# (test_helpers.sh assert() runs `"$@" >/dev/null 2>&1`) when routed to a
-# PRESERVED fd. Reproduces that suppression with an explicit inner subshell
-# redirect, mirroring exactly how every assert()-wrapped poll loop in this
-# file is invoked. The HEARTBEAT token rides only in the suppressed grep
-# argument below, never in an echoed description (esc-4789-63 /
-# assert_marker convention).
-# RED today: _poll_pid_gone still ticks via a bare `sleep 1` (no
-# load_tolerant_sleep_tick), and no keepalive is ever emitted regardless of
-# fd routing.
-assert "a representative wired load-scaled poll (_poll_pid_gone) emits a HEARTBEAT marker to the preserved keepalive fd even under assert()-style output suppression" \
-    env REIFY_CLOCK_HEARTBEAT_SECS=1 bash -c '
-        _abs_sleep=$(command -v sleep)
-        "$_abs_sleep" 10 &
-        _live_pid=$!
-        _cap=$(mktemp)
-        exec 4>"$_cap"
-        (
-            export REIFY_KEEPALIVE_FD=4
-            _poll_pid_gone "$_live_pid" 3
-        ) >/dev/null 2>&1
-        exec 4>&-
-        kill -9 "$_live_pid" 2>/dev/null || true
-        wait "$_live_pid" 2>/dev/null || true
-        _n=$(grep -cE "reason=load_scaled_poll" "$_cap")
-        rm -f "$_cap"
-        [ "$_n" -ge 1 ]
-    '
-
-# ===========================================================================
-# Part 4 — NO-PLAN-CHURN: verify.sh's plan carries no reaper (hermetic)
-# ===========================================================================
-# That verify's executor runs each step in a session of its own and tears it
-# down on TERM is pinned behaviourally by tests/infra/test_verify_plan_structure.py
-# TestExecutorTeardown; the full signal matrix is
-# tests/infra/test_verify_executor_contract.py TestSignals.
-
-echo ""
-echo "--- Part 4: NO-PLAN-CHURN (verify.sh --print-plan carries no reaper) ---"
-
-# reaper_run_in_pgroup / reaper_teardown must NOT appear in any plan line
-# (they live in the executor and traps, below the --print-plan early-exit).
-_NPC_TEST_PLAN=""
-_NPC_ALL_PLAN=""
-capture_print_plan _NPC_TEST_PLAN "${REIFY_PLAN_CAPTURE_RETRIES:-3}" \
-    env -C "$REPO_ROOT" REIFY_TEST_SEMAPHORE_DISABLE=1 \
-    bash scripts/verify.sh test --scope all --print-plan 2>/dev/null || true
-capture_print_plan _NPC_ALL_PLAN "${REIFY_PLAN_CAPTURE_RETRIES:-3}" \
-    env -C "$REPO_ROOT" REIFY_TEST_SEMAPHORE_DISABLE=1 \
-    bash scripts/verify.sh all --scope all --include-infra --print-plan 2>/dev/null || true
-
-# _plan_cmds_lack <plan> <needle> — 0 iff no command line of <plan> contains <needle>.
-_plan_cmds_lack() {
-    case "$(plan_strip_comments "$1")" in *"$2"*) return 1 ;; *) return 0 ;; esac
-}
-
-assert "NO-PLAN-CHURN: test-scope plan capture is complete" \
-    plan_capture_complete "$_NPC_TEST_PLAN"
-assert "NO-PLAN-CHURN: 'reaper' absent from verify.sh --print-plan output (test scope)" \
-    _plan_cmds_lack "$_NPC_TEST_PLAN" reaper
-
-assert "NO-PLAN-CHURN: all-scope plan capture is complete" \
-    plan_capture_complete "$_NPC_ALL_PLAN"
-assert "NO-PLAN-CHURN: 'lib_proc_reaper' absent from verify.sh --print-plan (all scope)" \
-    _plan_cmds_lack "$_NPC_ALL_PLAN" lib_proc_reaper
 
 # ===========================================================================
 # Part 5 — end-to-end SIGKILL verification via reap-orphaned-test-binaries.sh
@@ -1182,6 +657,34 @@ assert "Part 6: _poll_pid_gone on a live process returns 1 (live process is not 
         _poll_pid_gone "$_ZLIVE" 2 && exit 1 || exit 0
     '
 
+# Assert 5 — FIX #2 wiring integration (task 4931 / esc-3002-145).
+# A representative wired load-scaled poll (_poll_pid_gone) must emit a
+# HEARTBEAT keepalive marker that ESCAPES assert()-style output suppression
+# (test_helpers.sh assert() runs `"$@" >/dev/null 2>&1`) when routed to a
+# PRESERVED fd. Reproduces that suppression with an explicit inner subshell
+# redirect, mirroring exactly how every assert()-wrapped poll loop in this
+# file is invoked. The HEARTBEAT token rides only in the suppressed grep
+# argument below, never in an echoed description (esc-4789-63 /
+# assert_marker convention).
+assert "Part 6: a representative wired load-scaled poll (_poll_pid_gone) emits a HEARTBEAT marker to the preserved keepalive fd even under assert()-style output suppression" \
+    env REIFY_CLOCK_HEARTBEAT_SECS=1 bash -c '
+        _abs_sleep=$(command -v sleep)
+        "$_abs_sleep" 10 &
+        _live_pid=$!
+        _cap=$(mktemp)
+        exec 4>"$_cap"
+        (
+            export REIFY_KEEPALIVE_FD=4
+            _poll_pid_gone "$_live_pid" 3
+        ) >/dev/null 2>&1
+        exec 4>&-
+        kill -9 "$_live_pid" 2>/dev/null || true
+        wait "$_live_pid" 2>/dev/null || true
+        _n=$(grep -cE "reason=load_scaled_poll" "$_cap")
+        rm -f "$_cap"
+        [ "$_n" -ge 1 ]
+    '
+
 # Tear down fixture processes.
 kill -9 "$_ZPARENT" 2>/dev/null || true
 wait "$_ZPARENT" 2>/dev/null || true
@@ -1274,7 +777,7 @@ wait "$_P7_PARENT" 2>/dev/null || true
 echo ""
 echo "--- Part 8: bounded host-wide ps scan (timeout wrapper, esc-4889-94) ---"
 
-# Structural guards (mirrors Part 1b / Part 4 style).
+# Structural guards.
 assert "lib_proc_reaper.sh defines _reaper_bounded_ps helper" \
     bash -c 'grep -qF "_reaper_bounded_ps()" "$1"' _ "$LIB_REAPER"
 assert "lib_proc_reaper.sh references REIFY_REAPER_PS_TIMEOUT knob" \

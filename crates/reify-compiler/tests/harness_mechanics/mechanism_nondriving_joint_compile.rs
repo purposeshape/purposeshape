@@ -33,9 +33,9 @@ use reify_test_support::compile_source_with_stdlib;
 
 // ── bind path ────────────────────────────────────────────────────────────────
 
-/// `bind(couple(prismatic(...), -1.0), 5mm)` — arg0 of `bind` is a
-/// FunctionCall named "couple" → Path-B resolution → "Coupling" → does not
-/// satisfy DrivingJoint → MechanismNonDrivingJoint naming "Coupling".
+/// `bind(couple(prismatic(...), -1.0), 5mm)` — arg0 of `bind` is a `couple`
+/// call whose result type, `Applied "Coupling"`, resolves to "Coupling" → does
+/// not satisfy DrivingJoint → MechanismNonDrivingJoint naming "Coupling".
 ///
 /// RED until step-6: no compile check exists yet.
 #[test]
@@ -67,8 +67,8 @@ structure def Test {
     );
 }
 
-/// `bind(fixed(), 5mm)` — arg0 of `bind` is a FunctionCall named "fixed" →
-/// Path-B → "Fixed" → does not satisfy DrivingJoint →
+/// `bind(fixed(), 5mm)` — arg0 of `bind` is a `fixed` call whose result type,
+/// `StructureRef "Fixed"`, resolves to "Fixed" → does not satisfy DrivingJoint →
 /// MechanismNonDrivingJoint naming "Fixed".
 ///
 /// RED until step-6.
@@ -101,8 +101,9 @@ structure def Test {
     );
 }
 
-/// Positive guard: `bind(prismatic(dir(1, 0, 0)), 5mm)` — arg0 is a FunctionCall
-/// named "prismatic" → Path-B → "Prismatic" → satisfies DrivingJoint →
+/// Positive guard: `bind(prismatic(dir(1, 0, 0)), 5mm)` — arg0 is a `prismatic`
+/// call whose result type, `StructureRef "Prismatic"`, resolves to "Prismatic"
+/// → satisfies DrivingJoint →
 /// zero MechanismNonDrivingJoint diagnostics.
 ///
 /// RED until step-6 (currently no check emits the diagnostic, so this
@@ -133,8 +134,8 @@ structure def Test {
 // ── dim path ─────────────────────────────────────────────────────────────────
 
 /// `dim(couple(prismatic(dir(1, 0, 0)), -1.0), 0mm..1m, 11)` — arg0 of `dim` is a
-/// FunctionCall named "couple" → Path-B resolution → "Coupling" → does not
-/// satisfy DrivingJoint → MechanismNonDrivingJoint naming "Coupling".
+/// `couple` call whose result type, `Applied "Coupling"`, resolves to
+/// "Coupling" → does not satisfy DrivingJoint → MechanismNonDrivingJoint naming "Coupling".
 ///
 /// RED until step-8: `check_expr_mechanism_joint_bound` currently only
 /// handles `bind`; `dim` is not yet in the builtin table.
@@ -168,8 +169,8 @@ structure def Test {
 }
 
 /// Positive guard: `dim(prismatic(dir(1, 0, 0)), 0mm..1m, 11)` — arg0 is a
-/// FunctionCall named "prismatic" → Path-B → "Prismatic" → satisfies
-/// DrivingJoint → zero MechanismNonDrivingJoint diagnostics.
+/// `prismatic` call whose result type, `StructureRef "Prismatic"`, resolves to
+/// "Prismatic" → satisfies DrivingJoint → zero MechanismNonDrivingJoint diagnostics.
 ///
 /// Trivially passes (no check fires) until step-8; kept to confirm
 /// step-8 doesn't over-fire.
@@ -198,8 +199,8 @@ structure def Test {
 // ── sweep path ────────────────────────────────────────────────────────────────
 
 /// Kinematic `sweep(mechanism(), couple(prismatic(dir(1, 0, 0)), -1.0), 0mm..1m, 11)`
-/// (arity 4) — arg1 of `sweep` is a FunctionCall named "couple" → Path-B
-/// → "Coupling" → does not satisfy DrivingJoint →
+/// (arity 4) — arg1 of `sweep` is a `couple` call whose result type,
+/// `Applied "Coupling"`, resolves to "Coupling" → does not satisfy DrivingJoint →
 /// MechanismNonDrivingJoint naming "Coupling".
 ///
 /// RED until step-8: `check_expr_mechanism_joint_bound` currently only
@@ -234,8 +235,9 @@ structure def Test {
 }
 
 /// Positive guard: kinematic `sweep(mechanism(), prismatic(dir(1, 0, 0)), 0mm..1m, 11)`
-/// (arity 4) — arg1 is "prismatic" → Path-B → "Prismatic" → satisfies
-/// DrivingJoint → zero MechanismNonDrivingJoint diagnostics.
+/// (arity 4) — arg1 is a `prismatic` call whose result type,
+/// `StructureRef "Prismatic"`, resolves to "Prismatic" → satisfies DrivingJoint →
+/// zero MechanismNonDrivingJoint diagnostics.
 ///
 /// Trivially passes until step-8; kept to confirm step-8 doesn't over-fire.
 #[test]
@@ -291,10 +293,10 @@ structure def Test {
 
 // ── Coupling constructor aliases: gear / screw / rack_and_pinion ──────────────
 //
-// Path B maps the three thin-wrapper constructors (gear, screw, rack_and_pinion)
-// to the same "Coupling" nominal type as `couple`.  A regression in any of
-// those arms would silently allow non-driving coupling joints through the L2
-// guard.  These tests pin each arm explicitly.
+// The three thin-wrapper constructors (gear, screw, rack_and_pinion) are typed
+// with the same "Coupling" nominal type as `couple`.  A regression in any of
+// them would silently allow non-driving coupling joints through the L2
+// guard.  These tests pin each one explicitly.
 //
 // The arg shapes below are intentionally minimal (integer literals for
 // teeth counts, mm literal for lead/pitch_radius) — eval-level validation
@@ -303,7 +305,7 @@ structure def Test {
 // type-mismatch diagnostics from the builtin evaluation do not affect the count.
 
 /// `bind(gear(revolute(dir(0, 0, 1)), 10, 20), 5mm)` — gear wraps a revolute parent into
-/// a Coupling → Path-B resolution → "Coupling" → MechanismNonDrivingJoint.
+/// a Coupling, typed `Applied "Coupling"` → "Coupling" → MechanismNonDrivingJoint.
 #[test]
 fn bind_gear_emits_mechanism_nondriving_joint_naming_coupling() {
     let module = compile_source_with_stdlib(
@@ -334,7 +336,8 @@ structure def Test {
 }
 
 /// `bind(screw(prismatic(dir(1, 0, 0)), 1mm), 5mm)` — screw wraps a prismatic parent
-/// into a Coupling → Path-B resolution → "Coupling" → MechanismNonDrivingJoint.
+/// into a Coupling, typed `Applied "Coupling"` → "Coupling" →
+/// MechanismNonDrivingJoint.
 #[test]
 fn bind_screw_emits_mechanism_nondriving_joint_naming_coupling() {
     let module = compile_source_with_stdlib(
@@ -365,7 +368,7 @@ structure def Test {
 }
 
 /// `bind(rack_and_pinion(prismatic(dir(1, 0, 0)), 5mm), 10mm)` — rack_and_pinion wraps
-/// a prismatic parent into a Coupling → Path-B → "Coupling" →
+/// a prismatic parent into a Coupling, typed `Applied "Coupling"` → "Coupling" →
 /// MechanismNonDrivingJoint.
 #[test]
 fn bind_rack_and_pinion_emits_mechanism_nondriving_joint_naming_coupling() {

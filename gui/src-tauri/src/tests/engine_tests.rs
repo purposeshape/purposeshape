@@ -14,7 +14,7 @@ use reify_core::{DiagnosticInfo, ModulePath, SourceLocationInfo, Type, ValueCell
 
 use reify_test_support::{CompiledModuleBuilder, TopologyTemplateBuilder, gt, literal, mm, value_ref};
 
-use crate::engine::{CompileFailure, CompileFailureKind, CoreState, EngineSession, BoundTraits, build_constraints, build_template_node, module_key, parse_value_string, unit_hint_from_default_literal};
+use crate::engine::{CompileFailure, CompileFailureKind, CoreState, EngineSession, build_constraints, build_template_node, module_key, parse_value_string, unit_hint_from_default_literal};
 use crate::mcp_context::TauriToolContext;
 use crate::tests::test_helpers::{
     UNPARSEABLE_SRC, assert_rigid_mass_props_determined, bounded_bracket_source,
@@ -1178,9 +1178,6 @@ structure Kinematic {
 
 #[test]
 fn collect_snapshot_bind_pairs_stays_silent_for_empty_bind_list() {
-    // Inoculate against tracing's per-callsite Interest cache — see
-    // `prime_tracing_callsite_cache` in reify-test-support for why.
-    reify_test_support::prime_tracing_callsite_cache();
     // snapshot(m1, []) has an empty bind list — case (b) per the telemetry
     // refinement plan.  An empty list is valid stdlib usage and must NOT emit
     // a DEBUG event.
@@ -1235,9 +1232,6 @@ structure Kinematic {
 
 #[test]
 fn collect_snapshot_bind_pairs_stays_silent_for_one_arg_call() {
-    // Inoculate against tracing's per-callsite Interest cache — see
-    // `prime_tracing_callsite_cache` in reify-test-support for why.
-    reify_test_support::prime_tracing_callsite_cache();
     // Regression-pin for the args.len() < 2 carve-out.  A 1-arg snapshot()
     // call cannot contribute bind pairs and must NOT emit any telemetry at
     // the snapshot_bind_pairs target.
@@ -1298,9 +1292,6 @@ structure Kinematic {
 
 #[test]
 fn collect_snapshot_bind_pairs_emits_debug_when_args1_not_listliteral() {
-    // Inoculate against tracing's per-callsite Interest cache — see
-    // `prime_tracing_callsite_cache` in reify-test-support for why.
-    reify_test_support::prime_tracing_callsite_cache();
     // Regression-pin for case (a): snapshot() with a non-ListLiteral second
     // arg must emit exactly 1 DEBUG event at the snapshot_bind_pairs target.
     let mut session = make_session();
@@ -1349,9 +1340,6 @@ structure Kinematic {
 
 #[test]
 fn collect_snapshot_bind_pairs_emits_debug_when_list_has_no_valid_binds() {
-    // Inoculate against tracing's per-callsite Interest cache — see
-    // `prime_tracing_callsite_cache` in reify-test-support for why.
-    reify_test_support::prime_tracing_callsite_cache();
     // Regression-pin for case (c): non-empty bind list whose entries all fail
     // the bind(Ident, Ident) filter must emit exactly 1 DEBUG event.
     let mut session = make_session();
@@ -1387,9 +1375,6 @@ fn collect_snapshot_bind_pairs_emits_debug_when_list_has_no_valid_binds() {
 
 #[test]
 fn resolve_driving_params_emits_debug_for_param_checked_match() {
-    // Inoculate against tracing's per-callsite Interest cache — see
-    // `prime_tracing_callsite_cache` in reify-test-support for why.
-    reify_test_support::prime_tracing_callsite_cache();
     // Step 6 RED: SNAPSHOT_PARAM_BIND_SOURCE has bind(y_axis, y_pos) where
     // y_pos is a Param.  After step-7's impl, resolve_driving_params_from_ast
     // must emit exactly one DEBUG event when a Param-checked match resolves.
@@ -6310,6 +6295,14 @@ fn entity_tree_and_identity_map_entity_paths_are_consistent() {
 // Failure mode AFTER step-16 fix: each test passes, asserting that recursive
 // sub nodes have empty children.
 
+/// The trait registry of `module` with no prelude, so it binds no stdlib
+/// trait: valid only for templates that declare no trait bounds.
+fn registry_without_prelude(
+    module: &reify_compiler::CompiledModule,
+) -> reify_eval::TraitRegistry<'_> {
+    reify_eval::trait_registry(&reify_eval::DefEnv::of_module(module, &[]))
+}
+
 /// A self-referencing template (A sub x = A, is_recursive=true) does not
 /// stack-overflow; the recursive sub node has empty children.
 #[test]
@@ -6333,7 +6326,7 @@ fn build_template_node_self_reference_does_not_stack_overflow() {
     // AFTER step-16 fix: the is_recursive check stops recursion and returns
     // a sub node with empty children.
     let node =
-        build_template_node(a_template, "A", &compiled, &BoundTraits::empty(), None, false);
+        build_template_node(a_template, "A", &compiled, &registry_without_prelude(&compiled), None, false);
 
     let sub_x = node
         .children
@@ -6378,9 +6371,9 @@ fn build_template_node_mutual_recursion_does_not_stack_overflow() {
     // AFTER step-16 fix: A.b has empty children (B is_recursive), B.a has
     // empty children (A is_recursive).
     let node_a =
-        build_template_node(a_template, "A", &compiled, &BoundTraits::empty(), None, false);
+        build_template_node(a_template, "A", &compiled, &registry_without_prelude(&compiled), None, false);
     let node_b =
-        build_template_node(b_template, "B", &compiled, &BoundTraits::empty(), None, false);
+        build_template_node(b_template, "B", &compiled, &registry_without_prelude(&compiled), None, false);
 
     let sub_b = node_a
         .children
@@ -6439,7 +6432,7 @@ fn build_template_node_non_recursive_parent_stops_at_recursive_child() {
         container_template,
         "Container",
         &compiled,
-        &BoundTraits::empty(),
+        &registry_without_prelude(&compiled),
         None,
         false,
     );
@@ -7975,7 +7968,7 @@ fn load_file_entity_tree_lists_the_evaluation_modules_templates() {
     let program = reify_compiler::program::compile_program(
         &main_path,
         main_src,
-        &reify_compiler::module_dag::ModuleResolver::new(dir.path(), dir.path().join("stdlib")),
+        &reify_compiler::module_dag::ModuleResolver::new(dir.path()),
         &reify_compiler::cfg::CfgSet::default(),
         &SimpleConstraintChecker,
     );
@@ -11074,10 +11067,6 @@ structure Kinematic {
 /// exactly 1 WARN at `reify_gui::engine::reserved_param_name`.
 #[test]
 fn get_mechanism_descriptors_emits_warn_for_user_param_matching_reserved_pattern() {
-    // Inoculate against tracing's per-callsite Interest cache — see
-    // `prime_tracing_callsite_cache` in reify-test-support for why.
-    reify_test_support::prime_tracing_callsite_cache();
-
     let mut session = make_session();
     session
         .load_from_source(RESERVED_PARAM_NAME_SOURCE, "kinematic")
@@ -11105,9 +11094,6 @@ fn get_mechanism_descriptors_emits_warn_for_user_param_matching_reserved_pattern
 /// warning — this test pins the no-false-positive contract.
 #[test]
 fn get_mechanism_descriptors_does_not_warn_for_normally_named_params() {
-    // Inoculate against tracing's per-callsite Interest cache.
-    reify_test_support::prime_tracing_callsite_cache();
-
     // SNAPSHOT_PARAM_BIND_SOURCE has `param y_pos: Length = 100mm` — no
     // __joint_* pattern match.
     let mut session = make_session();
@@ -11158,8 +11144,6 @@ structure Kinematic {
 /// AND emit exactly one DEBUG event at the `literal_bind` target.
 #[test]
 fn get_mechanism_descriptors_literal_bind_with_unsupported_unit_yields_none_and_logs_debug() {
-    reify_test_support::prime_tracing_callsite_cache();
-
     let mut session = make_session();
     // "50inch" may not parse as a valid Reify quantity — if load fails, skip the
     // test with a note rather than panicking.  If the source does load (the parser
@@ -13980,7 +13964,7 @@ structure def Flange : Rigid {
 /// `: Physical` is spelled literally, so this covers the DIRECT bound. The
 /// transitive case (`: Rigid`, which refines Physical) is covered by
 /// `get_entity_tree_trait_geometry_follows_refinement_chain` below — the two
-/// read as a pair, one per side of `conforms_to_trait`'s
+/// read as a pair, one per side of `TraitRegistry::conforms`'s
 /// equality-or-refinement contract (#5558). This test's body is deliberately
 /// unmodified by that change: a direct bound matches at pop time before the
 /// refinement walk, so it passing unchanged is the regression signal that
@@ -14118,8 +14102,8 @@ structure def Flange : Rigid {
 /// recursion. Every other `trait_geometry` test asserts on a ROOT template's
 /// children, so all of them stay green if that forwarding is replaced by an
 /// empty set — which is exactly the silent degradation (refinement chain back
-/// down to direct-bound matching) that the bound-set precondition on
-/// `BoundTraits` exists to prevent.
+/// down to direct-bound matching) that building the registry only from a
+/// `DefEnv` (`reify_eval::trait_registry`) exists to prevent.
 ///
 /// `Assembly` declares no trait bounds of its own; the `: Rigid` structure is
 /// reached only as `sub flange : Flange`, so the assertions below read
@@ -14233,6 +14217,52 @@ structure def Mock : PhysicalMock {
         "the `geometry` realization of a `: PhysicalMock` structure must have \
          trait_geometry == false, matching its value-cell sibling"
     );
+}
+
+/// The `Physical` that mandates `geometry` is the stdlib's, resolved by
+/// identity (check-surface D13, task 9018): a template bounded by a
+/// module-local `trait Physical` is not trait-mandated, while the same
+/// template with no local trait reaches the prelude `Physical`, which declares
+/// `geometry : Solid`. Built through the registry API rather than compiled
+/// source, so a compile error on the shadowing trait cannot make it vacuous.
+#[test]
+fn build_template_node_trait_geometry_ignores_a_module_local_physical() {
+    let widget_module = |local_physical: bool| {
+        let builder = CompiledModuleBuilder::new(ModulePath::single("user"));
+        let builder = if local_physical {
+            builder.trait_def(reify_test_support::TraitDefBuilder::new("Physical").build())
+        } else {
+            builder
+        };
+        builder
+            .template(
+                TopologyTemplateBuilder::new("Widget")
+                    .trait_bound("Physical")
+                    .param("Widget", "geometry", Type::Geometry, None)
+                    .build(),
+            )
+            .build()
+    };
+
+    for (local_physical, expected) in [(true, false), (false, true)] {
+        let compiled = widget_module(local_physical);
+        let widget = find_template(&compiled.templates, "Widget").expect("Widget is declared");
+        let registry = reify_eval::trait_registry(&reify_eval::DefEnv::of_module(
+            &compiled,
+            reify_compiler::stdlib_loader::load_stdlib(),
+        ));
+        let node = build_template_node(widget, "Widget", &compiled, &registry, None, false);
+        let geometry = node
+            .children
+            .iter()
+            .find(|n| n.entity_path == "Widget.geometry")
+            .expect("value-cell node for 'geometry' must be present");
+        assert_eq!(
+            geometry.trait_geometry, expected,
+            "local `trait Physical` = {local_physical}: `Widget.geometry` must have \
+             trait_geometry == {expected}"
+        );
+    }
 }
 
 /// #5195 step-11 end-to-end: the task's stated observable, asserted against the
@@ -14353,8 +14383,8 @@ fn examples_m5_geometry_flange_hides_consumed_intermediates() {
     //
     // Resolved contract: the flag follows the refinement chain
     // `BoltFlange : Rigid : Physical` (stdlib/structural_physical.ri),
-    // resolved by `reify_eval::conforms_to_trait` against the merged module +
-    // prelude trait defs. See `build_template_node`'s
+    // resolved by `TraitRegistry::conforms` over the module's environment
+    // (`reify_eval::trait_registry`). See `build_template_node`'s
     // `geometry_is_trait_mandated`.
     //
     // Asserted node-by-node rather than as a blanket count: a blanket

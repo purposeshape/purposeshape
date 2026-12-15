@@ -640,3 +640,55 @@ fn drift_signal_fires_for_non_embedding_checker() {
          whose Error message omits the raw ConstraintNodeId; got {count}"
     );
 }
+
+// ── task 11787: an argument's free name survives a same-named body binder ─────
+
+/// `AllAbove` applied with `limit: x`, where `x` is the applying structure's
+/// own param AND the name the def body's `forall` binds. `<X>` is the caller's
+/// value for `x`.
+const ALL_ABOVE_SOURCE: &str = r#"
+constraint def AllAbove {
+    param xs: List<Length>
+    param limit: Length
+    forall x in xs: x > limit
+}
+structure S {
+    param x: Length = <X>
+    let vals = [5mm, 6mm]
+    constraint AllAbove(xs: vals, limit: x)
+}
+"#;
+
+/// Reproducer for defect `followup:9419:a3da4b3e3eba5963`.
+/// An argument's free name keeps referring to the applying structure when the
+/// def body's quantifier binds the same name: `limit: x` must compare each
+/// element against the caller's `x`, never against the element itself.
+#[test]
+fn argument_name_is_not_captured_by_a_same_named_body_quantifier() {
+    let cases = [
+        ("1mm", Satisfaction::Satisfied),
+        ("5.5mm", Satisfaction::Violated),
+    ];
+    for (caller_x, expected) in cases {
+        let result = check_source(&ALL_ABOVE_SOURCE.replace("<X>", caller_x));
+
+        assert_eq!(
+            result.constraint_results.len(),
+            1,
+            "x = {caller_x}: expected 1 constraint result, got: {:?}",
+            result.constraint_results
+        );
+        let entry = &result.constraint_results[0];
+        assert_eq!(
+            entry.label,
+            Some("AllAbove#0[0]".to_string()),
+            "x = {caller_x}: expected label Some(\"AllAbove#0[0]\"), got: {:?}",
+            entry.label
+        );
+        assert_eq!(
+            entry.satisfaction, expected,
+            "x = {caller_x}: `forall x in [5mm, 6mm]: x > limit` with `limit: x` \
+             must read the caller's x"
+        );
+    }
+}

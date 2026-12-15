@@ -19,7 +19,7 @@
 //!
 //! Mirrors the P1 producer-orphan excludes "where sensible":
 //! - `crates/reify-stdlib/` — stdlib `.ri` defs are always "orphan" until consumed.
-//! - `crate::is_test_path` — test files produce noise unrelated to production dead-code.
+//! - `crate::source_shape::is_test_path` — test files produce noise unrelated to production dead-code.
 //!
 //! `#[cfg(test)]`-in-src symbols are NOT path-excludable; the live
 //! `get_dead_code_v2` server already defaults `include_tests=False`, and PDEAD
@@ -52,11 +52,11 @@ pub fn check(ctx: &AuditContext) -> Vec<Finding> {
 
     for sym in symbols {
         // Mirror P1's stdlib/test scope-excludes (see
-        // `crate::jcodemunch_ops::is_symbol_suppressed` and `crate::is_test_path`).
+        // `crate::jcodemunch_ops::is_symbol_suppressed` and `crate::source_shape::is_test_path`).
         if sym.file.starts_with("crates/reify-stdlib/") {
             continue;
         }
-        if crate::is_test_path(&sym.file) {
+        if crate::source_shape::is_test_path(&sym.file) {
             continue;
         }
 

@@ -1,0 +1,3 @@
+structure def Rivet  { param n : Real = auto   constraint n >= 10   constraint n <= 100   pub let cost = 0.5 * n }
+structure def Panel2 { sub r : Rivet   param w : Real = auto   constraint w >= 1   constraint w <= 2
+                       minimize self.r.cost * w }

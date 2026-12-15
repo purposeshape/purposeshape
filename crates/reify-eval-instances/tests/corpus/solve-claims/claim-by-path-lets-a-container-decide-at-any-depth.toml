@@ -1,0 +1,51 @@
+tests = '''an `auto` a container writes by path for a parameter two levels down is the container's unknown: the leaf's constraints count for it, the container's objective chooses it, the leaf's own objective follows it, and with nothing written it takes the default.'''
+rule = '''objectives rulings, question 1, 2026-12-13, "Claim by path (Recommended)": "A container takes a decision at any depth by writing `auto` for it by path: `sub m : Mid { leaf.t = auto }`. The unknown is then the container's, so its constraints count and its objective chooses." Shown with it: "with the claim line `t` = 3 mm, decided by `Top`". `TopFollows`: 2a, 2026-12-13, "Like a constraint (Recommended)" (the leaf's objective is inside the owner and is used). `TopUser`: 2b, 2026-12-13, "User before used (Recommended)". `TopBare`: 3a, 2026-12-14, "By what fits (Recommended)". Specification 2.8, "A claim".'''
+provenance = '''solve catalogue (docs/prds/solve-on-the-core.corpus.md), `claim-by-path-lets-a-container-decide-at-any-depth`, from the objectives sheet, question 1, model 1 with the claim line (`Top`); seat design-claim, section 5 ("Confirmed after a claim": `Top5c`, `Top5d` and `Top5d` with `maximize`, here `TopBare`, `TopFollows`, `TopUser`). "Leaf" is the objectives sheet's model 1: `t` from 3 mm to 9 mm, `pub let mass = t * 2`; alone it decides `t` = 6 mm, the midpoint of 3 mm to 9 mm. Turned into this file by the solve plan's leaf α₂ (#12081).'''
+needs = ["counts", "measure", "reference", "objective", "solve-report", "real-search", "default-search", "path-argument", "claim"]
+answer_basis = '''RULED (`Top`). FOLLOWS (`TopBare`, `TopFollows`, `TopUser`). Traces: `Top`: `minimize 2·t` over 3 mm to 9 mm, 3 mm. `TopBare`: no objective; the stretch is 3 mm to 9 mm, 6 mm. `TopFollows`: `LeafMin`'s `minimize t` is used; with `t >= 5mm`, 5 mm. `TopUser`: `TopUser`'s `maximize` (rank 0) before `LeafMin`'s `minimize t` (rank 1): 9 mm (seat design-claim, section 5). `TopBare/auto[m.leaf.t]`'s list: [GATE θ₁, point 19].'''
+note = '''Existing entry: none. Parse: the source writes an argument by path in a sub's braces, which does not parse until leaf ψ₂ (#12082) lands (ruled 2026-12-15, "A leaf of the solve plan, now"); the catalogue's run gave exit 1, and exit 0 with the dotted assignments removed. No check of the runner parses it while `path-argument` is unbuilt (docs/prds/solve-on-the-core.md section 15, point 10). The claims are leaf ψ₄'s (`claim`), which compares the `problem` row.'''
+options_not_picked = '''question 1: "Never deeper than one level": `Top` cannot be written; with `Mid` rewritten to pass a parameter, 3 mm. "Handed down (inheritance)": as written without the claim, `t` = 3 mm, decided by `leaf`. "Taken by reading": 3 mm, decided by `Top` (the objectives sheet, question 1 table). If the leaf's bounds did not count for a claimed unknown, `TopBare` would answer "none found" (no bound on either side, so the stretch runs to the range setting's edges) (seat design-claim, section 5).'''
+candidates_line = { holds = "partly", text = '''partly. `Top`, `TopFollows`, `TopUser`: no: real-valued (objectives at bounds); illustrative `Top/auto[m.leaf.t]`: 3mm, 6mm, 9mm. `TopBare/auto[m.leaf.t]`: yes, by halving [GATE θ₁, point 19]: 2mm, 3mm, 6mm, 9mm, 10mm; the list meets the rule.''', roots_yes = ["TopBare"] }
+
+[[candidates.unknown]]
+path = "Top/auto[m.leaf.t]"
+values = ["3mm", "6mm", "9mm"]
+
+[[candidates.unknown]]
+path = "TopBare/auto[m.leaf.t]"
+values = ["2mm", "3mm", "6mm", "9mm", "10mm"]
+by_halving = true
+
+[[expect]]
+path = "Top.m.leaf.t"
+decision = { word = "decided", value = "3 mm", settled_by = { by = "objective", rank = 0, line = "minimize self.m.leaf.mass" } }
+as_written = '''3 mm (decided, `Top`'s unknown `Top/auto[m.leaf.t]`; settled by `minimize self.m.leaf.mass`, rank 0); with the searches, within the tolerance the search states'''
+
+[[expect]]
+path = "Top.m.leaf.mass"
+value = "6 mm"
+
+[[expect]]
+path = "Top.m.leaf"
+problem = { unknowns = [] }
+as_written = '''Top.m.leaf, problem: lists no unknown: the leaf decides nothing for `t`'''
+
+[[expect]]
+path = "TopBare.m.leaf.t"
+decision = { word = "decided", value = "6 mm", settled_by = { by = "default", stretch = { low = "3 mm", high = "9 mm" } } }
+as_written = '''6 mm (decided; settled by the default, stretch 3 mm to 9 mm: the leaf's bounds count for `TopBare`'s unknown); with the searches, within the tolerance the search states'''
+
+[[expect]]
+path = "TopFollows.m.leaf.t"
+decision = { word = "decided", value = "5 mm", settled_by = { by = "objective", rank = 0, line = "minimize t" } }
+as_written = '''5 mm (decided; settled by `LeafMin`'s `minimize t`, rank 0); with the searches, within the tolerance the search states'''
+
+[[expect]]
+path = "TopUser.m.leaf.t"
+decision = { word = "decided", value = "9 mm", settled_by = { by = "objective", rank = 0, line = "maximize self.m.leaf.t" } }
+as_written = '''9 mm (decided; settled by `maximize self.m.leaf.t`, rank 0); with the searches, within the tolerance the search states'''
+
+[[expect]]
+path = "TopUser/solves"
+ranks = { part = ["TopUser.m.leaf.t"], ranks = [{ did = "narrowed", terms = [{ writer = "TopUser", line = "maximize self.m.leaf.t", sense = "maximize" }] }, { did = "not-reached", terms = [{ writer = "TopUser.m.leaf", line = "minimize t", sense = "minimize" }] }] }
+as_written = '''TopUser, ranks of the part {`m.leaf.t`}: rank 0: `maximize self.m.leaf.t`, writer `TopUser`, narrowed; rank 1: `minimize t`, writer `TopUser.m.leaf`, not reached'''

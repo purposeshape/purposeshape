@@ -26,7 +26,7 @@ impl Kind for Positive {
 
     async fn run(cx: &Cx) -> Produced<bool> {
         let at = Ref::binding("0");
-        Produced::Outcome(match cx.read::<i64>(&at).await {
+        Produced::Deterministic(match cx.read::<i64>(&at).await {
             Outcome::Value(d) => Outcome::of(*d > 0),
             Outcome::Absent => Outcome::Absent,
             Outcome::Failure(_) => Outcome::Failure(Failure::BlockedBy { at }),
@@ -35,6 +35,10 @@ impl Kind for Positive {
 
     fn content(out: &bool) -> Option<Hash128> {
         Some(out.content())
+    }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
     }
 }
 
@@ -70,11 +74,15 @@ impl Kind for Fold {
     const VERSION: u32 = 1;
 
     async fn run(cx: &Cx) -> Produced<i64> {
-        Produced::Outcome(fold(cx).await)
+        Produced::Deterministic(fold(cx).await)
     }
 
     fn content(out: &i64) -> Option<Hash128> {
         Some(out.content())
+    }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
     }
 }
 

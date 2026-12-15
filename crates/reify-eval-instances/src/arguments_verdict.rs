@@ -91,6 +91,11 @@ impl Kind for ArgumentsVerdictKind {
     fn content(out: &Verdict) -> Option<Hash128> {
         Some(out.content())
     }
+
+    fn size(out: &Verdict) -> u64 {
+        let bytes = std::mem::size_of_val(out) + std::mem::size_of_val(out.about.as_slice());
+        u64::try_from(bytes).unwrap_or(u64::MAX)
+    }
 }
 
 /// What the parameters given an argument come to so far.
@@ -108,6 +113,10 @@ impl Judged {
     /// argument's guard is `undetermined_guard` where that guard is
     /// undefined, at its ref and of its class; `Err` is what the body
     /// answers instead.
+    #[allow(
+        clippy::result_large_err,
+        reason = "the Err is the body's answer, returned at once by value as every helper here returns it"
+    )]
     fn add(
         &mut self,
         given: &Given,

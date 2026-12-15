@@ -3,7 +3,9 @@ structure def P {
 }
 structure def Asm {
     param yes : Bool = true
+    param also : Bool = true
     param no : Bool = false
+    param nope : Bool = false
     param u : Bool
     sub a : P where yes {
         v = 1mm
@@ -20,13 +22,13 @@ structure def Asm {
     sub c : P where yes {
         v = 1mm
     }
-    sub c : P where yes {
+    sub c : P where also {
         v = 2mm
     }
     sub d : P where no {
         v = 1mm
     }
-    sub d : P where no {
+    sub d : P where nope {
         v = 2mm
     }
     sub e : P where yes {

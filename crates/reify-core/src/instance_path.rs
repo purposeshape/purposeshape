@@ -56,16 +56,31 @@ impl ModuleName {
     }
 }
 
-/// A definition, in a named module or (`None`) in the entry file's module.
+/// A definition, in a named module or (`None`) in the entry file's module,
+/// or a specialisation of a generic one by these type arguments; none for a
+/// definition that is not specialised.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct DefinitionName {
     module: Option<ModuleName>,
     name: PathName,
+    type_arguments: Vec<DefinitionName>,
 }
 
 impl DefinitionName {
     pub fn new(module: Option<ModuleName>, name: PathName) -> Self {
-        Self { module, name }
+        Self {
+            module,
+            name,
+            type_arguments: Vec::new(),
+        }
+    }
+
+    /// This definition specialised by `type_arguments`, in order.
+    pub fn with_type_arguments(self, type_arguments: Vec<DefinitionName>) -> Self {
+        Self {
+            type_arguments,
+            ..self
+        }
     }
 
     pub fn module(&self) -> Option<&ModuleName> {
@@ -74,6 +89,16 @@ impl DefinitionName {
 
     pub fn name(&self) -> &PathName {
         &self.name
+    }
+
+    pub fn type_arguments(&self) -> &[DefinitionName] {
+        &self.type_arguments
+    }
+
+    /// The generic definition this one specialises: the same module and
+    /// name, with no type arguments.
+    pub fn unspecialised(&self) -> DefinitionName {
+        Self::new(self.module.clone(), self.name.clone())
     }
 }
 
@@ -98,20 +123,50 @@ pub enum PathElement {
     Key(PathKey),
 }
 
-/// The call sites and iteration indices from a member's expression to a
-/// call: at least one index.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct CallChain(Vec<u64>);
+/// The key of a set's element in an iteration over the set: a function of
+/// the element's content alone, made by `reify_ir::Value::element_key`,
+/// which tells two members of one set apart as far as its hash does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct ElementKey(u128);
 
-impl CallChain {
-    pub fn new(indices: Vec<u64>) -> Result<Self, InstancePathError> {
-        if indices.is_empty() {
-            return Err(InstancePathError::EmptyChain);
-        }
-        Ok(Self(indices))
+impl ElementKey {
+    pub fn new(bits: u128) -> Self {
+        Self(bits)
     }
 
-    pub fn indices(&self) -> &[u64] {
+    pub fn bits(self) -> u128 {
+        self.0
+    }
+}
+
+/// One link of a call chain: a call site's or an iteration's number, or,
+/// inside an iteration over a set, the element, which stands where the
+/// index would.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum ChainLink {
+    Number(u64),
+    Element(ElementKey),
+}
+
+/// The call sites and iteration links from a member's expression to a
+/// call: at least one link.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct CallChain(Vec<ChainLink>);
+
+impl CallChain {
+    /// The chain of these numbers: a chain source fixes, through no set.
+    pub fn new(numbers: Vec<u64>) -> Result<Self, InstancePathError> {
+        Self::of_links(numbers.into_iter().map(ChainLink::Number).collect())
+    }
+
+    pub fn of_links(links: Vec<ChainLink>) -> Result<Self, InstancePathError> {
+        if links.is_empty() {
+            return Err(InstancePathError::EmptyChain);
+        }
+        Ok(Self(links))
+    }
+
+    pub fn links(&self) -> &[ChainLink] {
         &self.0
     }
 }
@@ -207,6 +262,8 @@ pub enum PathStep {
     Count(PathName),
     /// The placement of the named sub.
     At(PathName),
+    /// The connector sub of the instance's `k`th connect.
+    Connect(u64),
     /// An unknown with no name of its own.
     Auto(AutoSite),
     /// The list of what a cell made.
@@ -309,7 +366,7 @@ impl fmt::Display for InstancePathError {
                  [A-Za-z_][A-Za-z0-9_]*"
             ),
             Self::EmptyModule => write!(f, "a module name has at least one segment"),
-            Self::EmptyChain => write!(f, "a call chain has at least one index"),
+            Self::EmptyChain => write!(f, "a call chain has at least one link"),
             Self::EmptyAutoSite => {
                 write!(f, "an auto site has at least one segment after its anchor")
             }
@@ -318,7 +375,7 @@ impl fmt::Display for InstancePathError {
                     f,
                     "in an auto site a call chain is followed by the argument it fills: \
                      the chain {:?} is followed by ",
-                    chain.indices()
+                    chain.links()
                 )?;
                 match followed_by {
                     Some(segment) => write!(f, "{segment:?}"),

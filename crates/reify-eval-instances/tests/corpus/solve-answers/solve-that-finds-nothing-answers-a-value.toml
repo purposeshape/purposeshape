@@ -1,0 +1,49 @@
+tests = '''a solve that finds no value answers a value giving the unknown its reason, not a failure: what reads the unknown is undefined or undetermined, `determined` reads false, and a designer can write a fallback.'''
+rule = '''F3, dialog of 2026-12-09: Leo picked "A value (Recommended)". Shown: "the solve answers a value, `x` undefined carrying the reason, `y` undefined, the three constraints undetermined, `ok` false, summary 3 undetermined and 0 failed, `check` fails".'''
+provenance = '''solve catalogue (docs/prds/solve-on-the-core.corpus.md), `solve-that-finds-nothing-answers-a-value`, from addendum F3; rulings F3 shown; specification 2.3, "No value fits", and 2.7. The line `x_safe` is the F3 option's "a designer can write `let t_safe = if determined(t) then t else 5mm`", added here as a member nothing reads. Turned into this file by the solve plan's leaf α (#11834).'''
+needs = ["measure", "reference", "solve-report", "real-search"]
+answer_basis = '''RULED (`x_safe`: FOLLOWS).'''
+note = '''Existing entry: related, `braces/braces-conflict-unsatisfiable-or-violated` (`Rig.m1.shaft_d` value undefined, its readers undetermined, summary failed 0: the pinned entry F3 cites).'''
+options_not_picked = '''column 2 (the solve fails, the unknown reads it as undefined): the same rows, and the solve's own answer is a failure; column 3 (the failure spreads): `x`, `y`, the constraints and `ok` blocked, summary "failed", `check` fails (addendum F3 table).'''
+candidates_line = { holds = "yes", text = '''yes. `S.x`: 2mm, 4mm, 6mm. All turned down; the contradiction is visible in the source.''' }
+
+[[candidates.unknown]]
+path = "S.x"
+values = ["2mm", "4mm", "6mm"]
+
+[[expect]]
+path = "S.x"
+decision = { word = "no-value-fits", named = ["S/constraint[0]", "S/constraint[1]"] }
+as_written = '''value undefined (no value fits: `x >= 5mm` and `x <= 3mm`)'''
+
+[[expect]]
+path = "S.y"
+value = "undefined"
+
+[[expect]]
+path = "S/constraint[0]"
+verdict = "undetermined"
+
+[[expect]]
+path = "S/constraint[1]"
+verdict = "undetermined"
+
+[[expect]]
+path = "S/constraint[2]"
+verdict = "undetermined"
+
+[[expect]]
+path = "S.ok"
+value = "false"
+
+[[expect]]
+path = "S.x_safe"
+value = "5 mm"
+
+[[expect]]
+path = "S/summary"
+summary = { violated = 0, undetermined = 3, failed = 0 }
+
+[[expect]]
+path = "S"
+check = "fails"

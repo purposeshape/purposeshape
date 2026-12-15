@@ -20,7 +20,10 @@ pub trait Kind: 'static {
     /// only by the version that produced it (contract 2.1, 2.2).
     const VERSION: u32;
 
-    /// The body, written `async fn run` by a kind.
+    /// The body, written `async fn run` by a kind. It returns its outcome
+    /// with its claim of determinism, which must be true (O8): a body that
+    /// cannot promise the same bits from the same reads says
+    /// `Produced::NotDeterministic`.
     fn run(cx: &Cx) -> impl Future<Output = Produced<Self::Out>> + Send;
 
     /// The content of a result where hashing it is cheap; `None`: not
@@ -43,4 +46,10 @@ pub trait Kind: 'static {
     fn steps(_out: &Self::Out) -> impl Iterator<Item = Step> {
         std::iter::empty()
     }
+
+    /// An estimate in bytes of what a result whose value is `out` holds,
+    /// on the heap and inside a resource such as a kernel, which the store
+    /// charges once per allocation (contract 7.6). The core cannot measure
+    /// what a kernel holds, so the kind estimates it; every kind says.
+    fn size(out: &Self::Out) -> u64;
 }

@@ -1,0 +1,5 @@
+purpose robust(subject : Structure) { constraint subject.t >= 3mm }
+trait Sturdy {
+    param t : Length
+    purpose robust(self)
+}

@@ -9,9 +9,10 @@
 //!
 //! # Cached fields
 //!
-//! - **`resolution_enums`** — the enums the prelude binds on its own under
-//!   NS-P1 ([`crate::name_env`]): one per name, in precedence order. Feeds the
-//!   parser's enum-name seed ([`PreludeContext::enum_names`]).
+//! - **`resolution_enums`** — [`crate::name_env::bind_visible`]'s winners over
+//!   the prelude alone: one per name, user imports' `pub` enums before std
+//!   modules' enums. Feeds the parser's enum-name seed
+//!   ([`PreludeContext::enum_names`]).
 //!
 //! - **`pub_aliases`** — the pub `CompiledTypeAlias` entries the prelude binds
 //!   on its own under NS-P1 ([`crate::name_env`]): one per name, in precedence
@@ -41,10 +42,9 @@
 use reify_core::Diagnostic;
 use reify_ir::EnumDef;
 
-use crate::CompiledModule;
 use crate::compile_builder::enums_phase::bind_prelude_enum_defs;
 use crate::name_env;
-use crate::types::CompiledTypeAlias;
+use crate::types::{CompiledModule, CompiledTypeAlias};
 
 /// How the std modules a [`PreludeContext`] holds came into scope for the
 /// module compiled against it.
@@ -82,7 +82,7 @@ pub struct PreludeContext<'a> {
     modules: Vec<&'a CompiledModule>,
     /// How this context's std modules came into scope.
     stdlib_scope: StdlibScope,
-    /// The prelude's own NS-P1 enum bindings, in precedence order.
+    /// [`name_env::bind_visible`]'s enum winners over the prelude alone.
     resolution_enums: Vec<EnumDef>,
     /// The prelude's own NS-P1 binding of pub type aliases, in precedence order.
     pub_aliases: Vec<CompiledTypeAlias>,
@@ -152,8 +152,9 @@ impl<'a> PreludeContext<'a> {
         self.stdlib_scope
     }
 
-    /// The enums the prelude binds on its own under NS-P1: one per name, user
-    /// imports' before std modules', each tier in slice order.
+    /// [`name_env::bind_visible`]'s winners over the prelude alone: one per
+    /// name, user imports' `pub` enums before std modules' enums, each tier in
+    /// slice order.
     pub fn resolution_enums(&self) -> &[EnumDef] {
         &self.resolution_enums
     }

@@ -3,13 +3,15 @@
 //! and what the old engine's reader does with the same sources.
 
 use std::cell::RefCell;
-use std::collections::BTreeSet as Set;
 use std::collections::{BTreeSet, HashMap};
 
-use reify_core::{DimensionVector, Severity, ValueCellId};
-use reify_ir::{CompiledExpr, CompiledExprKind, CompiledFunction, UndefCause, Value, ValueMap};
+use reify_core::{CallChain, ChainLink, DimensionVector, Severity, ValueCellId};
+use reify_ir::{
+    CompiledExpr, CompiledExprKind, CompiledFunction, PersistentMap, StructureInstanceData,
+    UndefCause, Value, ValueMap,
+};
 
-use crate::call_sites::{Chain, iteration_order};
+use crate::call_sites::element_link;
 use crate::{
     ArgumentOrigin, CellRead, EvalContext, Evaluated, MadeArgument, MadeAt, MakeRequest,
     OpenRequest, PendingReader, UncalledFunction, call_chains, eval_expr, eval_expr_or_pending,
@@ -22,14 +24,20 @@ const SOURCE: &str = r#"
 structure def Plate { param t : Length }
 structure def Holder { param ts : List<Length>  param o : Option<Length> }
 structure def Wrap { param p : Plate }
+structure def Sheet { param t : Length  pub let thick = t * 2 }
 fn mk(t : Length) -> Plate { Plate(t: t) }
 fn mk_let(t : Length) -> Plate { let a = t * 2; Plate(t: a) }
+fn dbl(t : Length) -> Length { t * 2 }
+fn ignores(t : Length) -> Length { 1mm }
+fn sum3(a : Length, b : Length) -> Plate { Plate(t: a + b + a) }
 structure def Probe {
     param x : Length
     param p : Length
     param z : Real
     param ts : List<Length>
     param i : Int
+    param s : Set<Length>
+    param qs : Set<Sheet>
     let one = Plate(t: 1mm)
     let two = [Plate(t: 1mm), Plate(t: 2mm)]
     let direct = Plate(t: p)
@@ -41,10 +49,18 @@ structure def Probe {
     let wrapped_through_let = mk_let(x)
     let literal = Plate(t: undef)
     let literal_in_larger = Plate(t: undef * 2)
+    let through_a_function = Plate(t: dbl(x) + p)
+    let through_an_ignoring_function = Plate(t: ignores(x) + p)
+    let repeated_direct = Plate(t: x + p + x)
+    let repeated_through_parameters = sum3(x, p)
+    let siblings = Holder(ts: [x], o: some(p))
     let over_list = exists e in [1, 2]: Plate(t: e * 1mm).t >= 0mm
     let applied = generate(2, |k| Plate(t: k * 1mm))
+    let applied_two_sites = generate(2, |k| [Plate(t: 1mm), Plate(t: k * 1mm)])
     let over_set = exists e in set{1, 2}: Plate(t: e * 1mm).t >= 0mm
     let set_literal = set{Plate(t: 1mm), Plate(t: 2mm)}
+    let each_of_s = forall e in s: Plate(t: e).t > 0mm
+    let opens_each_of_qs = forall q in qs: q.thick > 0mm
     let beside_map_or = [Plate(t: 1mm), map_or(some(2mm), Plate(t: 3mm), |v : Length| Plate(t: v))]
     let two_map_ors = [map_or(some(1mm), Plate(t: 3mm), |v : Length| Plate(t: v)), map_or(some(2mm), Plate(t: 4mm), |v : Length| Plate(t: v))]
     let mapped_err = map_err(Err { error: 2mm }, |e : Length| Plate(t: e))
@@ -118,6 +134,21 @@ fn mm(n: f64) -> Value {
     Value::from_real_scalar(n / 1000.0, DimensionVector::LENGTH)
 }
 
+/// The chain of these numbers.
+fn chain(numbers: &[u64]) -> CallChain {
+    CallChain::new(numbers.to_vec()).expect("a non-empty chain")
+}
+
+/// A sheet value carrying only its parameter `t`, as a made instance's
+/// value carries only its parameters.
+fn sheet(t: Value) -> Value {
+    let mut fields = PersistentMap::new();
+    fields.insert("t".to_string(), t);
+    Value::StructureInstance(Box::new(StructureInstanceData::registry_free(
+        "Sheet", fields,
+    )))
+}
+
 /// One make request as the store saw it.
 #[derive(Debug, Clone, PartialEq)]
 struct Asked {
@@ -126,14 +157,23 @@ struct Asked {
     arguments: Vec<MadeArgument>,
 }
 
-/// A store for one round: cells here, cells not here yet, and every make it
-/// is asked, answered `Here(made)` unless told to answer not here yet.
+/// One open request as the store saw it: the value opened and where.
+#[derive(Debug, Clone, PartialEq)]
+struct AskedOpen {
+    value: Value,
+    at: MadeAt,
+}
+
+/// A store for one round: cells here, cells not here yet, every make it is
+/// asked, answered `Here(made)` unless told to answer not here yet, and
+/// every open, answered undefined.
 struct StubReader {
     here: HashMap<ValueCellId, Value>,
     not_here_yet: BTreeSet<ValueCellId>,
     makes_not_here_yet: bool,
     made: Value,
     asked: RefCell<Vec<Asked>>,
+    opened: RefCell<Vec<AskedOpen>>,
 }
 
 impl StubReader {
@@ -144,6 +184,7 @@ impl StubReader {
             makes_not_here_yet: false,
             made: Value::String("made".to_string()),
             asked: RefCell::new(Vec::new()),
+            opened: RefCell::new(Vec::new()),
         }
     }
 
@@ -167,18 +208,22 @@ impl StubReader {
     }
 
     /// The chains of the named makes, in the order asked.
-    fn chains(&self) -> Vec<Vec<u64>> {
+    fn chains(&self) -> Vec<CallChain> {
         self.asked()
             .into_iter()
             .filter_map(|a| match a.at {
                 MadeAt::Chain(chain) => Some(chain),
-                MadeAt::InASetIteration | MadeAt::Unnumbered => None,
+                MadeAt::Unnumbered => None,
             })
             .collect()
     }
 
     fn places(&self) -> Vec<MadeAt> {
         self.asked().into_iter().map(|a| a.at).collect()
+    }
+
+    fn opened(&self) -> Vec<AskedOpen> {
+        self.opened.borrow().clone()
     }
 }
 
@@ -204,7 +249,11 @@ impl PendingReader for StubReader {
     }
 
     fn open(&self, request: &OpenRequest) -> CellRead {
-        panic!("a made value here is no structure value, so nothing opens: {request:?}")
+        self.opened.borrow_mut().push(AskedOpen {
+            value: request.value.clone(),
+            at: request.at.clone(),
+        });
+        CellRead::Here(Value::Undef)
     }
 
     fn function_not_called(&self, function: &str, why: UncalledFunction) -> CellRead {
@@ -251,7 +300,7 @@ fn a_constructor_asks_one_make_with_its_chain_definition_and_arguments() {
         reader.asked(),
         vec![Asked {
             definition: "Plate".to_string(),
-            at: MadeAt::Chain(vec![0]),
+            at: MadeAt::Chain(chain(&[0])),
             arguments: vec![argument("t", mm(1.0), computed(&[], false))],
         }]
     );
@@ -266,7 +315,7 @@ fn a_make_answered_not_here_yet_leaves_the_evaluation_pending() {
     let compiled = compiled();
     let reader = StubReader::new().making_not_here_yet();
     assert_eq!(pending_eval(&compiled, "one", &reader), Evaluated::Pending);
-    assert_eq!(reader.chains(), vec![vec![0]]);
+    assert_eq!(reader.chains(), vec![chain(&[0])]);
 }
 
 // ── (2) a list of two ───────────────────────────────────────────────────────
@@ -276,7 +325,7 @@ fn two_constructors_in_a_list_ask_chains_zero_and_one_in_one_round() {
     let compiled = compiled();
     let reader = StubReader::new();
     let evaluated = pending_eval(&compiled, "two", &reader);
-    assert_eq!(reader.chains(), vec![vec![0], vec![1]]);
+    assert_eq!(reader.chains(), vec![chain(&[0]), chain(&[1])]);
     let made = Value::String("made".to_string());
     assert_eq!(
         evaluated,
@@ -314,7 +363,7 @@ fn a_function_entered_with_an_undefined_argument_makes_with_the_arguments_reads(
         reader.asked(),
         vec![Asked {
             definition: "Plate".to_string(),
-            at: MadeAt::Chain(vec![0, 0]),
+            at: MadeAt::Chain(chain(&[0, 0])),
             arguments: vec![argument("t", Value::Undef, computed(&["x"], false))],
         }]
     );
@@ -329,7 +378,7 @@ fn a_function_passing_its_parameter_through_a_let_makes_with_the_arguments_reads
         reader.asked(),
         vec![Asked {
             definition: "Plate".to_string(),
-            at: MadeAt::Chain(vec![0, 0]),
+            at: MadeAt::Chain(chain(&[0, 0])),
             arguments: vec![argument("t", Value::Undef, computed(&["x"], false))],
         }]
     );
@@ -377,6 +426,64 @@ fn the_literal_undef_is_a_literal_origin_and_inside_a_larger_expression_is_not()
     assert_eq!(origins, vec![ArgumentOrigin::Literal, computed(&[], false)]);
 }
 
+// ── (5b) the reads behind an argument ───────────────────────────────────────
+
+/// The origins of the arguments of the one make `member` asks, with `x` and
+/// `p` here.
+fn origins_of(compiled: &Compiled, member: &str) -> Vec<ArgumentOrigin> {
+    let reader = StubReader::new().with("x", mm(1.0)).with("p", mm(2.0));
+    pending_eval(compiled, member, &reader);
+    let asked = reader.asked();
+    assert_eq!(asked.len(), 1, "{member} asked {asked:?}");
+    asked[0]
+        .arguments
+        .iter()
+        .map(|a| a.origin.clone())
+        .collect()
+}
+
+#[test]
+fn a_function_called_in_an_argument_brings_the_reads_behind_its_parameter() {
+    let compiled = compiled();
+    assert_eq!(
+        origins_of(&compiled, "through_a_function"),
+        vec![computed(&["x", "p"], false)]
+    );
+}
+
+/// `ignores(x)` reads `x` while its own argument's origin is taken, inside
+/// the origin of `Plate`'s argument, and its body never reads its
+/// parameter: only the read log keeps `x` for the enclosing argument.
+#[test]
+fn a_read_inside_a_nested_argument_is_kept_for_the_argument_enclosing_it() {
+    let compiled = compiled();
+    assert_eq!(
+        origins_of(&compiled, "through_an_ignoring_function"),
+        vec![computed(&["x", "p"], false)]
+    );
+}
+
+#[test]
+fn a_read_repeated_in_an_argument_is_kept_once_in_the_order_first_read() {
+    let compiled = compiled();
+    for member in ["repeated_direct", "repeated_through_parameters"] {
+        assert_eq!(
+            origins_of(&compiled, member),
+            vec![computed(&["x", "p"], false)],
+            "{member}"
+        );
+    }
+}
+
+#[test]
+fn an_argument_keeps_none_of_the_reads_behind_an_earlier_sibling() {
+    let compiled = compiled();
+    assert_eq!(
+        origins_of(&compiled, "siblings"),
+        vec![computed(&["x"], false), computed(&["p"], false)]
+    );
+}
+
 // ── (6) iterations ──────────────────────────────────────────────────────────
 
 #[test]
@@ -388,7 +495,10 @@ fn a_quantifier_over_a_list_asks_one_chain_per_element_differing_in_the_index() 
     // site 1.
     assert_eq!(
         reader.places(),
-        vec![MadeAt::Chain(vec![0, 0, 1]), MadeAt::Chain(vec![0, 1, 1])]
+        vec![
+            MadeAt::Chain(chain(&[0, 0, 1])),
+            MadeAt::Chain(chain(&[0, 1, 1]))
+        ]
     );
     let ts: Vec<Value> = reader
         .asked()
@@ -407,59 +517,172 @@ fn a_built_in_applying_a_lambda_asks_one_chain_per_application() {
     // constructor, site 0 of the lambda body's own tree.
     assert_eq!(
         reader.places(),
-        vec![MadeAt::Chain(vec![0, 0, 0]), MadeAt::Chain(vec![0, 1, 0])]
+        vec![
+            MadeAt::Chain(chain(&[0, 0, 0])),
+            MadeAt::Chain(chain(&[0, 1, 0]))
+        ]
     );
 }
 
-// ── (7) Q-I11: no index into a set ──────────────────────────────────────────
+#[test]
+fn a_lambda_body_with_two_sites_keeps_their_numbers_at_every_application() {
+    let compiled = compiled();
+    let reader = StubReader::new();
+    pending_eval(&compiled, "applied_two_sites", &reader);
+    assert_eq!(
+        reader.places(),
+        vec![
+            MadeAt::Chain(chain(&[0, 0, 0])),
+            MadeAt::Chain(chain(&[0, 0, 1])),
+            MadeAt::Chain(chain(&[0, 1, 0])),
+            MadeAt::Chain(chain(&[0, 1, 1])),
+        ]
+    );
+}
+
+// ── (7) an iteration over a set: the element stands where the index would ──
+
+/// The chain of `links`.
+fn linked(links: Vec<ChainLink>) -> MadeAt {
+    MadeAt::Chain(CallChain::of_links(links).expect("a non-empty chain"))
+}
 
 #[test]
-fn a_make_in_a_quantifier_over_a_set_is_asked_in_a_set_iteration() {
+fn a_make_in_a_quantifier_over_a_set_is_asked_at_each_elements_link() {
     let compiled = compiled();
     let reader = StubReader::new();
     pending_eval(&compiled, "over_set", &reader);
+    // The quantifier is site 0 of the tree and the constructor in its body
+    // site 1; each element's link stands between them.
+    let at = |element: i64| {
+        CallChain::of_links(vec![
+            ChainLink::Number(0),
+            element_link(&Value::Int(element)),
+            ChainLink::Number(1),
+        ])
+        .expect("three links")
+    };
+    assert_eq!(reader.places().len(), 2, "{:?}", reader.places());
+    assert_eq!(
+        reader.chains().into_iter().collect::<BTreeSet<_>>(),
+        BTreeSet::from([at(1), at(2)])
+    );
+}
+
+/// The position of `member` in the order `members` is kept in.
+fn kept_position(members: &BTreeSet<Value>, member: &Value) -> usize {
+    members
+        .iter()
+        .position(|kept| kept == member)
+        .expect("the member is in the set")
+}
+
+/// What an element's chain must not depend on: the set's other members,
+/// and so the position the evaluator keeps it at. 1 mm is kept first in
+/// one set and second in the other.
+fn two_sets_holding(member: f64, value: fn(Value) -> Value) -> [BTreeSet<Value>; 2] {
+    let set =
+        |members: &[f64]| -> BTreeSet<Value> { members.iter().map(|&t| value(mm(t))).collect() };
+    let sets = [set(&[member, 2.0]), set(&[0.5, member, 3.0])];
+    let positions = sets
+        .each_ref()
+        .map(|kept| kept_position(kept, &value(mm(member))));
+    assert_ne!(positions[0], positions[1], "{sets:?}");
+    sets
+}
+
+/// The chain of the make given t = 1 mm by `each_of_s`, and of the open of
+/// the sheet with t = 1 mm by `opens_each_of_qs`, is a function of that
+/// element alone: the same whatever else the set holds.
+#[test]
+fn an_elements_chain_is_the_same_whatever_else_its_set_holds() {
+    let compiled = compiled();
+    let one = mm(1.0);
+    let made_at = two_sets_holding(1.0, |t| t).map(|s| {
+        let reader = StubReader::new().with("s", Value::Set(s));
+        pending_eval(&compiled, "each_of_s", &reader);
+        let asked = reader.asked();
+        let given_one = asked
+            .iter()
+            .find(|asked| asked.arguments[0].value == one)
+            .expect("a make given t = 1 mm");
+        given_one.at.clone()
+    });
+    assert_eq!(made_at[0], made_at[1]);
+    assert_eq!(
+        made_at[0],
+        linked(vec![
+            ChainLink::Number(0),
+            element_link(&one),
+            ChainLink::Number(1),
+        ])
+    );
+    let opened_at = two_sets_holding(1.0, sheet).map(|qs| {
+        let reader = StubReader::new().with("qs", Value::Set(qs));
+        pending_eval(&compiled, "opens_each_of_qs", &reader);
+        let opened = reader.opened();
+        let of_one = opened
+            .iter()
+            .find(|open| open.value == sheet(one.clone()))
+            .expect("an open of the sheet with t = 1 mm");
+        of_one.at.clone()
+    });
+    assert_eq!(opened_at[0], opened_at[1]);
+    assert_eq!(
+        opened_at[0],
+        linked(vec![
+            ChainLink::Number(0),
+            element_link(&sheet(one)),
+            ChainLink::Number(0),
+        ])
+    );
+}
+
+/// Two of the lengths 1 mm to 20 mm, each made a value by `value`: the
+/// first kept before the second in a set, but with the larger element link,
+/// so that an iteration in the order the set is kept in and one in the
+/// order of the links tell apart.
+fn kept_against_link_order(value: fn(Value) -> Value) -> (Value, Value) {
+    let lengths: Vec<Value> = (1..=20).map(|n| value(mm(f64::from(n)))).collect();
+    let mut pairs = lengths.iter().enumerate().flat_map(|(at, first)| {
+        lengths[at + 1..]
+            .iter()
+            .map(move |second| (first.clone(), second.clone()))
+    });
+    pairs
+        .find(|(first, second)| first < second && element_link(first) > element_link(second))
+        .expect("two lengths in 1..=20 mm whose links run against the order a set keeps them in")
+}
+
+/// A set iteration visits its elements in the order of their element links,
+/// whatever order the set is kept in: the make at the smaller link is asked
+/// first, and so is the open.
+#[test]
+fn a_set_iterations_makes_and_opens_are_asked_in_the_order_of_their_links() {
+    let compiled = compiled();
+    let at = |element: &Value, own: u64| {
+        linked(vec![
+            ChainLink::Number(0),
+            element_link(element),
+            ChainLink::Number(own),
+        ])
+    };
+
+    let (kept_first, kept_second) = kept_against_link_order(|t| t);
+    let s = BTreeSet::from([kept_first.clone(), kept_second.clone()]);
+    let reader = StubReader::new().with("s", Value::Set(s));
+    pending_eval(&compiled, "each_of_s", &reader);
     assert_eq!(
         reader.places(),
-        vec![MadeAt::InASetIteration, MadeAt::InASetIteration]
+        vec![at(&kept_second, 1), at(&kept_first, 1)]
     );
-}
 
-/// A constructor in the lambda of `generate`, whose site iterates
-/// `iterated`, as the walk's chain places it.
-fn made_in_generate_over(compiled: &Compiled, iterated: Value) -> MadeAt {
-    let call = compiled.cell("applied");
-    let CompiledExprKind::FunctionCall { args, .. } = &call.kind else {
-        panic!("`applied` is a call of `generate`");
-    };
-    let CompiledExprKind::Lambda { body, .. } = &args[1].kind else {
-        panic!("`generate`'s second argument is a lambda");
-    };
-    let lambda = Value::Lambda {
-        params: vec![],
-        body: body.clone(),
-        captures: ValueMap::new(),
-    };
-    let chain = Chain::new();
-    chain.enter_tree(call);
-    chain.enter_site(call, Some(iteration_order(&[iterated, lambda])));
-    chain.enter_index(chain.next_application());
-    chain.enter_tree(body);
-    chain.of_call(body)
-}
-
-#[test]
-fn a_lambda_applying_built_in_given_a_set_asks_in_a_set_iteration() {
-    let compiled = compiled();
-    let set = Value::Set(Set::from([Value::Int(1), Value::Int(2)]));
-    let list = Value::List(vec![Value::Int(1), Value::Int(2)]);
-    assert_eq!(
-        made_in_generate_over(&compiled, set),
-        MadeAt::InASetIteration
-    );
-    assert_eq!(
-        made_in_generate_over(&compiled, list),
-        MadeAt::Chain(vec![0, 0, 0])
-    );
+    let (kept_first, kept_second) = kept_against_link_order(sheet);
+    let qs = BTreeSet::from([kept_first.clone(), kept_second.clone()]);
+    let reader = StubReader::new().with("qs", Value::Set(qs));
+    pending_eval(&compiled, "opens_each_of_qs", &reader);
+    let opened_at: Vec<MadeAt> = reader.opened().into_iter().map(|open| open.at).collect();
+    assert_eq!(opened_at, vec![at(&kept_second, 0), at(&kept_first, 0)]);
 }
 
 #[test]
@@ -469,7 +692,7 @@ fn constructors_in_a_set_literal_are_numbered_in_source_order_and_not_flagged() 
     pending_eval(&compiled, "set_literal", &reader);
     assert_eq!(
         reader.places(),
-        vec![MadeAt::Chain(vec![0]), MadeAt::Chain(vec![1])]
+        vec![MadeAt::Chain(chain(&[0])), MadeAt::Chain(chain(&[1]))]
     );
 }
 
@@ -486,9 +709,9 @@ fn map_or_applies_its_lambda_at_index_zero_of_its_own_site() {
     assert_eq!(
         reader.places(),
         vec![
-            MadeAt::Chain(vec![0]),
-            MadeAt::Chain(vec![2]),
-            MadeAt::Chain(vec![1, 0, 0]),
+            MadeAt::Chain(chain(&[0])),
+            MadeAt::Chain(chain(&[2])),
+            MadeAt::Chain(chain(&[1, 0, 0])),
         ]
     );
 }
@@ -499,7 +722,15 @@ fn two_map_ors_make_at_their_own_sites_and_no_chain_repeats() {
     let reader = StubReader::new();
     pending_eval(&compiled, "two_map_ors", &reader);
     let chains = reader.chains();
-    assert_eq!(chains, vec![vec![1], vec![0, 0, 0], vec![3], vec![2, 0, 0]]);
+    assert_eq!(
+        chains,
+        vec![
+            chain(&[1]),
+            chain(&[0, 0, 0]),
+            chain(&[3]),
+            chain(&[2, 0, 0])
+        ]
+    );
     assert_eq!(chains.iter().collect::<BTreeSet<_>>().len(), chains.len());
 }
 
@@ -509,7 +740,7 @@ fn map_err_applies_its_lambda_at_index_zero_of_its_own_site() {
     let reader = StubReader::new();
     pending_eval(&compiled, "mapped_err", &reader);
     // The subject `Err { error: 2mm }` is no site, so `map_err` is site 0.
-    assert_eq!(reader.places(), vec![MadeAt::Chain(vec![0, 0, 0])]);
+    assert_eq!(reader.places(), vec![MadeAt::Chain(chain(&[0, 0, 0]))]);
 }
 
 #[test]
@@ -599,7 +830,7 @@ fn static_and_walked_chains(
     compiled: &Compiled,
     member: &str,
     reader: &StubReader,
-) -> (Vec<StaticChain>, BTreeSet<Vec<u64>>) {
+) -> (Vec<StaticChain>, BTreeSet<CallChain>) {
     let tree = compiled.cell(member);
     pending_eval(compiled, member, reader);
     let constructors = constructors_by_place(tree);
@@ -620,12 +851,12 @@ fn static_and_walked_chains(
     (statics, reader.chains().into_iter().collect())
 }
 
-/// The definition of each make `reader` was asked at `chain`.
-fn made_at(reader: &StubReader, chain: &[u64]) -> Vec<String> {
+/// The definition of each make `reader` was asked at the chain of `numbers`.
+fn made_at(reader: &StubReader, numbers: &[u64]) -> Vec<String> {
     reader
         .asked()
         .into_iter()
-        .filter(|asked| matches!(&asked.at, MadeAt::Chain(at) if at == chain))
+        .filter(|asked| matches!(&asked.at, MadeAt::Chain(at) if *at == chain(numbers)))
         .map(|asked| asked.definition)
         .collect()
 }
@@ -665,13 +896,13 @@ fn a_calls_static_chain_is_the_whole_chain_the_walk_makes_it_at() {
         1,
         "one constructor is in `generate`'s lambda"
     );
-    let static_chains: BTreeSet<Vec<u64>> = statics
+    let static_chains: BTreeSet<CallChain> = statics
         .iter()
-        .filter_map(|constructor| constructor.chain.clone())
+        .filter_map(|constructor| constructor.chain.as_deref().map(chain))
         .collect();
-    let walked_at_no_site: BTreeSet<Vec<u64>> = walked
+    let walked_at_no_site: BTreeSet<CallChain> = walked
         .iter()
-        .filter(|chain| chain.len() == 1)
+        .filter(|walked| walked.links().len() == 1)
         .cloned()
         .collect();
     assert_eq!(static_chains, walked_at_no_site);
@@ -688,7 +919,7 @@ fn a_calls_static_chain_is_the_whole_chain_the_walk_makes_it_at() {
         "`mk` is site 0, `Wrap` 1, its `Plate` 2"
     );
     assert!(
-        walked.contains(&vec![0, 0]),
+        walked.contains(&chain(&[0, 0])),
         "`mk`'s body makes at its call's site, then its own: {walked:?}"
     );
 }
@@ -705,7 +936,7 @@ fn a_call_in_a_quantifiers_predicate_has_no_static_chain() {
     );
     assert_eq!(
         walked,
-        BTreeSet::from([vec![0, 0, 1], vec![0, 1, 1]]),
+        BTreeSet::from([chain(&[0, 0, 1]), chain(&[0, 1, 1])]),
         "the quantifier is site 0 and the `Plate` site 1, so a static [1] \
          would name an instance never made"
     );

@@ -687,6 +687,10 @@ mod tests {
         ) -> Result<[f64; 3], reify_ir::QueryError> {
             Ok([point[0] + SHIFT_EPS as f64, point[1], point[2]])
         }
+
+        fn reset(&mut self) {}
+
+        reify_ir::no_kernel_capabilities!();
     }
 
     /// A single well-shaped P1 tet at the unit corner — positive volume, good
@@ -1260,6 +1264,10 @@ mod tests {
         ) -> Result<[f64; 3], reify_ir::QueryError> {
             Ok(point)
         }
+
+        fn reset(&mut self) {}
+
+        reify_ir::no_kernel_capabilities!();
     }
 
     /// Boundary association for [`single_tet_mesh`] leaving node 3 FREE. Node 3

@@ -125,10 +125,10 @@ impl Kind for Choose {
         let condition = Ref::binding("if");
         let holds = match or_blocked(cx.read::<bool>(&condition).await, &condition) {
             Ok(holds) => *holds,
-            Err(answer) => return Produced::Outcome(answer),
+            Err(answer) => return Produced::Deterministic(answer),
         };
         let branch = Ref::binding(if holds { "then" } else { "else" });
-        Produced::Outcome(match or_blocked(cx.read::<i64>(&branch).await, &branch) {
+        Produced::Deterministic(match or_blocked(cx.read::<i64>(&branch).await, &branch) {
             Ok(value) => Outcome::of(*value),
             Err(answer) => answer,
         })
@@ -136,6 +136,10 @@ impl Kind for Choose {
 
     fn content(out: &i64) -> Option<Hash128> {
         Some(toy::Contented::content(out))
+    }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
     }
 }
 
@@ -199,7 +203,7 @@ impl Kind for Plan {
 
     async fn run(cx: &Cx) -> Produced<i64> {
         let of = Ref::binding("of");
-        Produced::Outcome(match or_blocked(cx.read::<Members>(&of).await, &of) {
+        Produced::Deterministic(match or_blocked(cx.read::<Members>(&of).await, &of) {
             Ok(members) => Outcome::of(i64::try_from(members.0.len()).expect("a few members")),
             Err(answer) => answer,
         })
@@ -207,6 +211,10 @@ impl Kind for Plan {
 
     fn content(out: &i64) -> Option<Hash128> {
         Some(toy::Contented::content(out))
+    }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
     }
 }
 
@@ -222,9 +230,9 @@ impl Kind for PlanFirst {
     async fn run(cx: &Cx) -> Produced<Members> {
         let plan = Ref::binding("plan");
         if let Outcome::Failure(_) = cx.read::<i64>(&plan).await {
-            return Produced::Outcome(Outcome::Failure(Failure::BlockedBy { at: plan }));
+            return Produced::Deterministic(Outcome::Failure(Failure::BlockedBy { at: plan }));
         }
-        Produced::Outcome(cx.read::<Members>(&Ref::binding("members")).await)
+        Produced::Deterministic(cx.read::<Members>(&Ref::binding("members")).await)
     }
 
     fn content(out: &Members) -> Option<Hash128> {
@@ -233,6 +241,10 @@ impl Kind for PlanFirst {
 
     fn declares(out: &Members, step: &Step) -> Option<Declaration> {
         out.0.get(step).cloned()
+    }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
     }
 }
 
@@ -478,7 +490,7 @@ impl Kind for AfterASection {
             .exclusive(|kernel: &mut ToyKernel, section| kernel.make_box(1, section))
             .await;
         let then = Ref::binding("then");
-        Produced::Outcome(match or_blocked(cx.read::<i64>(&then).await, &then) {
+        Produced::Deterministic(match or_blocked(cx.read::<i64>(&then).await, &then) {
             Ok(value) => Outcome::of(*value),
             Err(answer) => answer,
         })
@@ -486,6 +498,10 @@ impl Kind for AfterASection {
 
     fn content(out: &i64) -> Option<Hash128> {
         Some(toy::Contented::content(out))
+    }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
     }
 }
 
@@ -561,18 +577,43 @@ fn rings_are_found_at_rest_so_a_node_that_joins_one_after_a_section_answers_cycl
     );
 }
 
+/// Cells m0 to m`count - 1`, members of R, each reading the next and the
+/// last reading m0.
+fn ring_of_cells(count: usize) -> Members {
+    let names: Vec<String> = (0..count).map(|i| format!("m{i}")).collect();
+    toy::members(names.iter().enumerate().map(|(i, name)| {
+        let next = &names[(i + 1) % count];
+        (name.as_str(), toy::cell_over([toy::sibling(&[next])]))
+    }))
+}
+
 #[test]
 fn a_ring_of_100000_cells_answers_cycle_on_the_default_test_thread_stack() {
     const CELLS: usize = 100_000;
-    let names: Vec<String> = (0..CELLS).map(|i| format!("m{i}")).collect();
-    let cells = names.iter().enumerate().map(|(i, name)| {
-        let next = &names[(i + 1) % CELLS];
-        (name.as_str(), toy::cell_over([toy::sibling(&[next])]))
-    });
     let mut core = toy::with_scope().build();
-    let snapshot = core.snapshot(scope_r(toy::members(cells), []));
+    let snapshot = core.snapshot(scope_r(ring_of_cells(CELLS), []));
 
-    assert_eq!(run_for(&mut core, &snapshot, &[&r(&names[0])]), [cycle()]);
+    assert_eq!(run_for(&mut core, &snapshot, &[&r("m0")]), [cycle()]);
     let cells = u64::try_from(CELLS).expect("the ring is short enough");
     assert_eq!(core.counters().body_runs(Cell::ID), cells);
+}
+
+/// m0 of a ring of three cells is asked for on an empty store. m0's body
+/// waits on m1's lookup, which follows m0's request and waits on m2's
+/// lookup, which waits on m0. Breaking the ring misses both lookups and
+/// starts m1's and m2's bodies, and nothing yet waits on m2's: only m1's
+/// body will read m2. A ring of two cells would not show a body so
+/// started being dropped, because its member started again is waited on
+/// by the body asked for.
+#[test]
+fn breaking_a_ring_of_three_cells_through_its_lookups_runs_each_cell_s_body_once() {
+    let mut core = toy::with_scope().build();
+    let snapshot = core.snapshot(scope_r(ring_of_cells(3), []));
+
+    assert_eq!(run_for(&mut core, &snapshot, &[&r("m0")]), [cycle()]);
+    assert_eq!(
+        core.counters().body_runs(Cell::ID),
+        3,
+        "a body break_rings started again was dropped and started anew"
+    );
 }

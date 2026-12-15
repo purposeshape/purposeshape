@@ -66,7 +66,14 @@
 //! the limit chain (`limit_chain`) follows last, drawn after every other
 //! event, so that a snapshot inherits across a changed limit setting that
 //! moves a place its source's live request keeps across it, and inherits
-//! again across the change back (contract 7.6, leaf ξ₃).
+//! again across the change back (contract 7.6, leaf ξ₃). With warm on, a
+//! scope's members at times hold a warm node and a cell reading it
+//! (`warm_draws`, leaf π), drawn from a stream of their own at steps apart
+//! from the ordinals, and every evaluation, Drive and Replace demands every
+//! such node and reader drawn before it, with no draw. With warm solves on,
+//! each solve met inside no trial starts cold or from last time's solution
+//! (`warm_solve_draws`, leaf π), every Evaluate demands each warm-started
+//! one drawn before it, and the revert tail follows every other event.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::iter;
@@ -79,7 +86,8 @@ use super::child_draws::ChildDraws;
 use super::design::{
     Bind, Decl, Inputs, Key, ModelPath, Site, ToyKind, Val, bound, call, call_step, calls_value,
     cell, collection, constant, declaration, declarer, divided, flag, guard, index, input, int,
-    measure, members, named, passed, path, picker, root, scope, shape, site, step, when,
+    measure, members, named, nondet_shape, passed, path, picker, root, scope, shape, site, step,
+    when,
 };
 use super::inherited_shapes::{inputs_read, readers};
 use super::limit_chain;
@@ -89,6 +97,25 @@ use super::probe_draws::{Parts, ProbeDraws};
 use super::reference::Reference;
 use super::rng::XorShift64Star;
 use super::solve_draws::{SolveDraws, is_group_step, is_instances_root};
+use super::warm_draws::{WarmDraws, is_warm_step};
+use super::warm_solve_draws::Starts;
+
+/// The seed of the stream the nondeterministic shapes feature draws each
+/// shape's mode from, mixed with the case's, so switching it on leaves
+/// every other draw as it was.
+const MODE_STREAM: u64 = 0x40DE_5EED_0DE5_40DE;
+
+/// The seed of the stream the trim feature draws its Trim events from,
+/// mixed with the case's, so switching it on leaves every other draw as it
+/// was. A trim can take away what a rare shape needs (the stream
+/// 0x7121_5EED_7121_5EED left `InheritedSolveRestedOnCameToReadItsUnknown`
+/// unreached at the gate's seeds); this one leaves every shape reached.
+const TRIM_STREAM: u64 = 0x5EED_7121_0BAD_C0DE;
+
+/// One drawn event in this many is followed by a Trim, with trim on,
+/// unless it is a Drive, whose edit is owed: a Trim drains the core, which
+/// would finish the work that edit is to be made over.
+const TRIM_ONE_IN: usize = 6;
 
 /// The seeds the gate runs, each for `GATE_EVENTS` drawn host events.
 pub const GATE_SEEDS: RangeInclusive<u64> = 1..=64;
@@ -131,6 +158,9 @@ pub struct Features {
     pub divide: bool,
     /// Shapes and measures, on the toy kernel.
     pub kernel: bool,
+    /// With kernel on, shapes in either mode: the toy shape, claimed
+    /// deterministic, or its non-deterministic mode (leaf ο).
+    pub nondeterministic_shapes: bool,
     /// Member cells naming a sibling at their own ordinal or a later one.
     pub cycles: bool,
     /// Limit settings, in the initial design and set or removed by edits.
@@ -164,6 +194,15 @@ pub struct Features {
     /// setting lowered so that a place a live request keeps fails it, then
     /// raised again, each edit inherited across.
     pub limit_changes: bool,
+    /// At times, a warm node and a cell reading it among a scope's members
+    /// (`warm_draws`, leaf π), demanded by every evaluation.
+    pub warm: bool,
+    /// With solve on, each solve met inside no trial started cold or from
+    /// last time's solution, demanded by every Evaluate, and the revert
+    /// tail after every other event (`warm_solve_draws`, leaf π).
+    pub warm_solve: bool,
+    /// At times, after a drawn event, the host trims the store (leaf ρ).
+    pub trim: bool,
 }
 
 impl Features {
@@ -175,6 +214,7 @@ impl Features {
             collection: true,
             divide: false,
             kernel: false,
+            nondeterministic_shapes: false,
             cycles: false,
             limits: false,
             budgets: false,
@@ -188,6 +228,9 @@ impl Features {
             on_trial: false,
             demand_changes: false,
             limit_changes: false,
+            warm: false,
+            warm_solve: false,
+            trim: false,
         }
     }
 
@@ -196,6 +239,7 @@ impl Features {
         Self {
             divide: true,
             kernel: true,
+            nondeterministic_shapes: true,
             cycles: true,
             limits: true,
             budgets: true,
@@ -209,6 +253,9 @@ impl Features {
             on_trial: true,
             demand_changes: true,
             limit_changes: true,
+            warm: true,
+            warm_solve: true,
+            trim: true,
             ..Self::structure()
         }
     }
@@ -216,8 +263,8 @@ impl Features {
 
 /// The case `seed` gives: a design using `features` and `events` drawn
 /// host events on it, then, with inherit on, the inheriting triple, with
-/// demand changes on, the demand chain, and with limits and limit changes
-/// on, the limit chain.
+/// demand changes on, the demand chain, with limits and limit changes on,
+/// the limit chain, and with warm solves on, the revert tail.
 pub fn generate(seed: u64, features: Features, events: usize) -> Case {
     let mut generator = Generator {
         rng: XorShift64Star::new(seed),
@@ -232,9 +279,16 @@ pub fn generate(seed: u64, features: Features, events: usize) -> Case {
         paths: Vec::new(),
         kernel_paths: Vec::new(),
         named: 0,
-        solve: SolveDraws::new(seed, features.cycles, features.call),
+        solve: SolveDraws::new(
+            seed,
+            features.cycles,
+            features.call,
+            features.kernel && features.nondeterministic_shapes,
+        ),
         nested: NestedDraws::new(seed, features.cycles),
         child: ChildDraws::new(seed),
+        modes: XorShift64Star::new(seed ^ MODE_STREAM),
+        trims: XorShift64Star::new(seed ^ TRIM_STREAM),
         probe: ProbeDraws::new(
             seed,
             Parts {
@@ -244,6 +298,8 @@ pub fn generate(seed: u64, features: Features, events: usize) -> Case {
             },
         ),
         on_trial: OnTrialDraws::new(seed),
+        warm: WarmDraws::new(seed),
+        starts: Starts::new(seed, features.solve && features.warm_solve),
     };
     let inputs = generator.design();
     let events = generator.events(&inputs, events);
@@ -291,7 +347,7 @@ impl Level {
     /// # Panics
     ///
     /// If `held` holds a member at a step no ordinal of the level gives,
-    /// outside its solve group.
+    /// outside its solve group and its warm pair.
     fn siblings(&self, held: &BTreeMap<Step, Decl>) -> Vec<Sibling> {
         let present: Vec<Sibling> = (0..self.ordinals)
             .filter_map(|ordinal| {
@@ -299,7 +355,9 @@ impl Level {
                 Some((ordinal, decl.kind))
             })
             .collect();
-        let drawn = held.keys().filter(|at| !is_group_step(at));
+        let drawn = held
+            .keys()
+            .filter(|at| !is_group_step(at) && !is_warm_step(at));
         assert_eq!(
             present.len(),
             drawn.count(),
@@ -355,8 +413,17 @@ struct Generator {
     child: ChildDraws,
     /// The probe feature's draws, from a stream of their own.
     probe: ProbeDraws,
+    /// The nondeterministic shapes feature's draws, from a stream of their
+    /// own.
+    modes: XorShift64Star,
+    /// The trim feature's draws, from a stream of their own.
+    trims: XorShift64Star,
     /// The on-trial feature's draws, from a stream of their own.
     on_trial: OnTrialDraws,
+    /// The warm feature's draws, from a stream of their own.
+    warm: WarmDraws,
+    /// The warm-solve feature's draws, from a stream of their own.
+    starts: Starts,
 }
 
 impl Generator {
@@ -394,7 +461,7 @@ impl Generator {
             self.roots.push(name);
         }
         if self.features.solve {
-            self.solve.sibling_instances(&mut needed);
+            self.solve.sibling_instances(&mut needed, &mut self.starts);
         }
         if self.features.toggled_child {
             self.child.declare(&mut needed);
@@ -448,10 +515,11 @@ impl Generator {
             ToyKind::Scope => self.scope_at(&at, 0, needed),
             ToyKind::Guard => self.guard_at(&at, 0, None, needed),
             ToyKind::Collection => self.collection_at(&at, &[], needed),
-            ToyKind::Shape | ToyKind::Measure => unreachable!("a root is never on the kernel"),
+            ToyKind::Shape(_) | ToyKind::Measure => unreachable!("a root is never on the kernel"),
             ToyKind::Call => unreachable!("no call is drawn here"),
-            ToyKind::Solve | ToyKind::Solved(_) => unreachable!("no solve is drawn here"),
+            ToyKind::Solve(_) | ToyKind::Solved(_) => unreachable!("no solve is drawn here"),
             ToyKind::Probe => unreachable!("no probe is drawn here"),
+            ToyKind::Warm => unreachable!("a warm node is drawn only in a warm pair"),
         }
     }
 
@@ -490,9 +558,10 @@ impl Generator {
             ToyKind::Guard => self.guard_at(&at, depth, Some(level.kind), needed),
             ToyKind::Collection => self.collection_at(&at, earlier, needed),
             ToyKind::Call => self.member_call(&at, level, earlier, needed),
-            ToyKind::Shape | ToyKind::Measure => unreachable!("the kernel takes a cell's place"),
-            ToyKind::Solve | ToyKind::Solved(_) => unreachable!("no solve is drawn here"),
+            ToyKind::Shape(_) | ToyKind::Measure => unreachable!("the kernel takes a cell's place"),
+            ToyKind::Solve(_) | ToyKind::Solved(_) => unreachable!("no solve is drawn here"),
             ToyKind::Probe => unreachable!("no probe is drawn here"),
+            ToyKind::Warm => unreachable!("a warm node is drawn only in a warm pair"),
         }
     }
 
@@ -607,13 +676,23 @@ impl Generator {
         iter::once(constant(int(0))).chain(others).collect()
     }
 
-    /// A measure of an earlier shape, or a shape over an int input.
+    /// A measure of an earlier shape of either mode, or a shape over an
+    /// int input, with nondeterministic shapes on at times in its
+    /// non-deterministic mode.
     fn on_kernel(&mut self, earlier: &[Sibling]) -> Decl {
-        let shapes = of_kind(earlier, ToyKind::Shape);
+        let shapes: Vec<usize> = earlier
+            .iter()
+            .filter(|(_, kind)| matches!(kind, ToyKind::Shape(_)))
+            .map(|(ordinal, _)| *ordinal)
+            .collect();
         if !shapes.is_empty() && self.rng.chance(1, 2) {
             return measure(declarer([member_step(*self.rng.choose(&shapes))]));
         }
-        shape(input(&self.some_int()))
+        let side = input(&self.some_int());
+        match self.features.nondeterministic_shapes && self.modes.chance(1, 2) {
+            true => nondet_shape(side),
+            false => shape(side),
+        }
     }
 
     /// A picker of an earlier collection, or a cell of terms, as a member
@@ -771,12 +850,19 @@ impl Generator {
         if self.features.divide {
             self.blocked_pair(&mut level, &mut held, needed);
         }
+        if self.features.warm && kind == ToyKind::Scope {
+            let cells: Vec<Step> = of_kind(&earlier, ToyKind::Cell)
+                .into_iter()
+                .map(member_step)
+                .collect();
+            held.extend(self.warm.pair(&level.at, &cells, &self.ints));
+        }
         if self.features.solve && !self.solve.drawn() {
-            let (at, group) = self.solve.group(&level.at, needed);
+            let (at, group) = self.solve.group(&level.at, needed, &mut self.starts);
             held.insert(at, group);
         }
         if self.features.solve && self.features.nested && !self.nested.drawn() {
-            let (at, group) = self.nested.group(&level.at, needed);
+            let (at, group) = self.nested.group(&level.at, needed, &mut self.starts);
             held.insert(at, group);
         }
         needed.push((named(&level.input), members(held)));
@@ -871,7 +957,8 @@ impl Generator {
         let mut snapshots = vec![initial.clone()];
         let mut events = Vec::new();
         let mut edit_driven = None;
-        while events.len() < count {
+        let mut drawn = 0;
+        while drawn < count {
             let event = match edit_driven.take() {
                 Some(from) => self.edit(from, &snapshots[from]),
                 None => match self.rng.below(5) {
@@ -896,7 +983,7 @@ impl Generator {
                     }
                     _ => {
                         let on = self.snapshot(snapshots.len());
-                        if events.len() + 1 < count {
+                        if drawn + 1 < count {
                             edit_driven = Some(on);
                         }
                         HostEvent::Drive {
@@ -908,13 +995,19 @@ impl Generator {
                     }
                 },
             };
-            push(&mut snapshots, &mut events, event);
+            let drive = matches!(event, HostEvent::Drive { .. });
+            self.push(&mut snapshots, &mut events, event);
+            drawn += 1;
+            let trim = self.features.trim && self.trims.below(TRIM_ONE_IN) == 0;
+            if trim && !drive {
+                events.push(HostEvent::Trim);
+            }
         }
         if self.features.inherit {
             self.owed_edit(&mut snapshots, &mut events);
             let (live, triple) = self.inheriting(&snapshots);
             for event in triple {
-                push(&mut snapshots, &mut events, event);
+                self.push(&mut snapshots, &mut events, event);
             }
             if self.features.unfinished {
                 self.unfinished(live, &mut snapshots, &mut events);
@@ -926,7 +1019,23 @@ impl Generator {
         if self.features.limits && self.features.limit_changes {
             self.limit_chain(&mut snapshots, &mut events);
         }
+        let latest = snapshots.len() - 1;
+        for event in self.starts.revert_tail(latest, &snapshots[latest]) {
+            self.push(&mut snapshots, &mut events, event);
+        }
         events
+    }
+
+    /// Pushes `event`, with the warm feature on demanding every warm node
+    /// and reader drawn so far if it demands anything, demanding every
+    /// warm-started solve drawn so far if it is an Evaluate, and the
+    /// snapshot it makes if it is an Edit.
+    fn push(&self, snapshots: &mut Vec<Inputs>, events: &mut Vec<HostEvent>, event: HostEvent) {
+        let event = match self.features.warm {
+            true => self.warm.demanding(event),
+            false => event,
+        };
+        push(snapshots, events, self.starts.demanding(event));
     }
 
     /// The limit chain (`limit_chain::draw`), after every other event and
@@ -941,7 +1050,7 @@ impl Generator {
         let inputs = &snapshots[latest];
         let chain = limit_chain::draw(&mut self.rng, latest, inputs, drawn, instance_solve);
         for event in chain {
-            push(snapshots, events, event);
+            self.push(snapshots, events, event);
         }
     }
 
@@ -949,7 +1058,7 @@ impl Generator {
     fn owed_edit(&mut self, snapshots: &mut Vec<Inputs>, events: &mut Vec<HostEvent>) {
         if let Some(&HostEvent::Drive { on, .. }) = events.last() {
             let owed = self.edit(on, &snapshots[on]);
-            push(snapshots, events, owed);
+            self.push(snapshots, events, owed);
         }
     }
 
@@ -1046,7 +1155,7 @@ impl Generator {
     ) {
         self.owed_edit(snapshots, events);
         let changes = self.read_changes(&snapshots[x], &mut unlimited(&snapshots[x]), &paths);
-        push(snapshots, events, HostEvent::Edit { from: x, changes });
+        self.push(snapshots, events, HostEvent::Edit { from: x, changes });
         let z = snapshots.len() - 1;
         if !self.kernel_paths.is_empty() {
             paths.push(self.rng.choose(&self.kernel_paths).clone());
@@ -1057,13 +1166,13 @@ impl Generator {
             turns: self.rng.below(3) as u8,
             then: Then::Leave,
         };
-        push(snapshots, events, drive);
+        self.push(snapshots, events, drive);
         if self.rng.chance(1, 2) {
             let drawn = self.edit(z, &snapshots[z]);
-            push(snapshots, events, drawn);
+            self.push(snapshots, events, drawn);
         }
         let changes = self.read_changes(&snapshots[z], &mut unlimited(&snapshots[z]), &paths);
-        push(snapshots, events, HostEvent::Edit { from: z, changes });
+        self.push(snapshots, events, HostEvent::Edit { from: z, changes });
         if self.rng.chance(1, 2) {
             paths.extend(self.demand());
         }
@@ -1074,7 +1183,7 @@ impl Generator {
             budget: None,
             then: *self.rng.choose(&[Then::Leave, Then::End]),
         };
-        push(snapshots, events, evaluate);
+        self.push(snapshots, events, evaluate);
     }
 
     /// The demand chain, after every other event and the edit a trailing
@@ -1104,7 +1213,7 @@ impl Generator {
             then: Then::Leave,
         };
         let of = events.len();
-        push(snapshots, events, opened);
+        self.push(snapshots, events, opened);
         if self.rng.chance(1, 2) {
             let more = self.rng.choose(&self.paths).clone();
             replaced.extend(Some(more).filter(not_dropped));
@@ -1113,7 +1222,7 @@ impl Generator {
             of,
             paths: replaced.clone(),
         };
-        push(snapshots, events, replace);
+        self.push(snapshots, events, replace);
         let changes = self.read_changes(
             &snapshots[latest],
             &mut reference,
@@ -1138,7 +1247,7 @@ impl Generator {
             budget: None,
             then: Then::Leave,
         };
-        push(snapshots, events, again);
+        self.push(snapshots, events, again);
     }
 
     /// A path of the design whose answer in `reference`, of `current`,

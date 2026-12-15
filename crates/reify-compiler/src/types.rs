@@ -4,8 +4,11 @@ use reify_core::{
     ConstraintNodeId, ContentHash, Diagnostic, DiagnosticCode, DiagnosticLabel, DimensionVector,
     KernelId, RealizationNodeId, SourceSpan, Type, ValueCellId,
 };
-use reify_ir::{CompiledExpr, ConstraintDomain, ObjectiveSet, ReflectiveQueryKind};
+use reify_ir::{
+    CompiledExpr, ConstraintDomain, ObjectiveSet, ReflectiveQueryKind, Value, ValueMap,
+};
 
+use crate::conformance::ObligationProvenance;
 use crate::port_path::PortPath;
 
 pub use reify_ir::{CompiledFnBody, CompiledFunction};
@@ -231,6 +234,8 @@ pub enum CompiledFieldSource {
     Composed { expr: CompiledExpr },
     /// Imported field: externally-sourced field data (e.g. OpenVDB file).
     Imported {
+        /// Absolute, resolved against the declaring `.ri` file's directory,
+        /// when the module was compiled from a file; otherwise as written.
         path: Option<String>,
         format: Option<String>,
         grid: Option<String>,
@@ -808,6 +813,67 @@ impl TopologyTemplate {
     pub fn version(&self) -> u32 {
         crate::annotations::annotation_version(&self.annotations)
     }
+
+    /// Every guarded group's [`CompiledGuardedGroup::member_decls`], in group
+    /// order. Guard cells are not included.
+    pub fn guarded_member_decls(&self) -> impl Iterator<Item = &ValueCellDecl> {
+        self.guarded_groups
+            .iter()
+            .flat_map(CompiledGuardedGroup::member_decls)
+    }
+
+    /// The template's declared value cells: `value_cells`, then
+    /// [`Self::guarded_member_decls`]. Port members (`ports[].members`) are
+    /// not included.
+    pub fn all_value_cells(&self) -> impl Iterator<Item = &ValueCellDecl> {
+        self.value_cells.iter().chain(self.guarded_member_decls())
+    }
+
+    /// The template's value cells that are live under the guard values in
+    /// `values`: `value_cells`, then for each guarded group the members of the
+    /// arm its guard cell's value selects (see
+    /// [`CompiledGuardedGroup::guard_expr`]). Port members are not included.
+    pub fn active_value_cells<'a>(
+        &'a self,
+        values: &ValueMap,
+    ) -> impl Iterator<Item = &'a ValueCellDecl> {
+        let selected = self.guarded_groups.iter().flat_map(move |group| {
+            GuardArm::selected_by(values.get(&group.guard_value_cell))
+                .map_or(&[][..], |arm| group.arm_members(arm))
+        });
+        self.value_cells.iter().chain(selected)
+    }
+
+    /// Every constraint of the template, each with the guard it is conditional
+    /// on: the top-level `constraints` (unguarded), then for each guarded group
+    /// its `constraints` ([`GuardArm::Where`]) and `else_constraints`
+    /// ([`GuardArm::Else`]). Port constraints (`ports[].constraints`) are not
+    /// included.
+    pub fn all_constraints(&self) -> impl Iterator<Item = TemplateConstraint<'_>> {
+        let top_level = self
+            .constraints
+            .iter()
+            .map(|constraint| TemplateConstraint {
+                constraint,
+                guard: None,
+            });
+        let guarded = self.guarded_groups.iter().flat_map(|group| {
+            [
+                (GuardArm::Where, &group.constraints),
+                (GuardArm::Else, &group.else_constraints),
+            ]
+            .into_iter()
+            .flat_map(move |(arm, constraints)| {
+                constraints
+                    .iter()
+                    .map(move |constraint| TemplateConstraint {
+                        constraint,
+                        guard: Some(ConstraintGuard { group, arm }),
+                    })
+            })
+        });
+        top_level.chain(guarded)
+    }
 }
 
 /// Compute the monomorphized template name for a generic instantiation.
@@ -873,6 +939,11 @@ pub(crate) struct PreludeRegistries<'r, 't> {
     /// from the prelude). Suppresses the prelude fallback for a name the
     /// module owns; see property 1 of [`resolve_sub_target_template`].
     pub(crate) local_entity_names: &'r HashSet<String>,
+    /// Each imported trait's defining-module enum names, by trait name, which
+    /// that trait's default code may spell.
+    pub(crate) trait_home_enums: &'r HashMap<String, HashSet<String>>,
+    /// Where a shadowed trait-obligation name comes from, for conformance's error.
+    pub(crate) obligation_provenance: &'r ObligationProvenance<'r>,
 }
 
 /// Resolve a **sub-target** template by name: module-local first, stdlib
@@ -1201,11 +1272,52 @@ impl<'a> GuardedGroupCell<'a> {
     }
 }
 
+/// Which arm of a `where`/`else` group something was declared in: `Where` is
+/// active when the guard is true, `Else` when it is false.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum GuardArm {
+    Where,
+    Else,
+}
+
+impl GuardArm {
+    /// The arm a guard value selects: `true` selects `Where`, `false` selects
+    /// `Else`, and any other value, or none, selects neither.
+    fn selected_by(guard_value: Option<&Value>) -> Option<GuardArm> {
+        match guard_value {
+            Some(Value::Bool(true)) => Some(GuardArm::Where),
+            Some(Value::Bool(false)) => Some(GuardArm::Else),
+            _ => None,
+        }
+    }
+}
+
+/// The guard a guarded-group constraint is conditional on.
+#[derive(Debug, Clone, Copy)]
+pub struct ConstraintGuard<'a> {
+    pub group: &'a CompiledGuardedGroup,
+    pub arm: GuardArm,
+}
+
+/// A template constraint with its guard; `guard: None` means top-level and
+/// unconditional.
+#[derive(Debug, Clone, Copy)]
+pub struct TemplateConstraint<'a> {
+    pub constraint: &'a CompiledConstraint,
+    pub guard: Option<ConstraintGuard<'a>>,
+}
+
 impl CompiledGuardedGroup {
     /// The declared members of both branches: `members`, then `else_members`.
-    // G-allow: SPOT for the hand-written members+else_members chains in reify-compiler/reify-eval/reify-lsp; their migration is debt: ticket tkt_0RX6HCDSPKGE6ZSK86ZYBXY3GW
     pub fn member_decls(&self) -> impl Iterator<Item = &ValueCellDecl> {
         self.members.iter().chain(&self.else_members)
+    }
+
+    fn arm_members(&self, arm: GuardArm) -> &[ValueCellDecl] {
+        match arm {
+            GuardArm::Where => &self.members,
+            GuardArm::Else => &self.else_members,
+        }
     }
 
     /// Every cell this group owns, in contribution order: the guard cell,

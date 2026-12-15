@@ -3,10 +3,19 @@
 //! Layout: toy.rs holds what several tests share (the toy kinds, the toy
 //! kernel, host-side helpers); probe.rs holds the probe, the logging
 //! view-opener several tests share; fold.rs holds the fold several tests
-//! share; constant.rs holds the constant kind the edited snapshots share;
-//! each other module holds the tests of one subject, with any kind only one
-//! of its tests uses.
+//! share; logged.rs holds the wrapper kind that logs runs; constant.rs
+//! holds the constant kind the edited snapshots share; warm.rs holds the
+//! toy kinds that start from what was there last time, and the host-side
+//! helpers the tests of that subject share; trim_kinds.rs holds the kinds
+//! and the census the tests of trimming, of the store's budget and of what
+//! the store charges share;
+//! kernels.rs holds the three resource kernels and the kind that makes a
+//! value on each, which the tests of children and of what an answer read
+//! share; answer_reads.rs holds the tests of what an answer read and what
+//! read it; each other module holds the tests of one subject, with any
+//! kind only one of its tests uses.
 
+mod answer_reads;
 mod belonging;
 mod bindings;
 mod bodies;
@@ -18,6 +27,7 @@ mod contents;
 mod cycles;
 mod debug_mode;
 mod demand_changes;
+mod determinism;
 mod ending;
 mod failures;
 mod fold;
@@ -28,13 +38,18 @@ mod inherited_children;
 mod inherited_unfinished;
 mod inherited_view_openers;
 mod joining;
+mod kernels;
 mod last_waiter;
 mod limit_changes;
 mod limits;
+mod logged;
 mod must_not_compile;
 mod nested_views;
 mod outside;
 mod outside_kinds;
+mod past_the_core;
+mod previous;
+mod previous_questions;
 mod probe;
 mod reading;
 mod rested_on;
@@ -49,6 +64,8 @@ mod snapshot_function;
 mod snapshot_function_wider;
 mod snapshots;
 mod store;
+mod store_budget;
+mod store_charge;
 mod store_validity;
 mod store_validity_wider;
 mod structure;
@@ -56,5 +73,8 @@ mod t_model;
 mod toy;
 mod trial_truth;
 mod trial_truth_wider;
+mod trim_kinds;
+mod trimming;
 mod two_places;
 mod views;
+mod warm;

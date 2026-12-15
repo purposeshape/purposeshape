@@ -69,6 +69,7 @@
 
 use std::collections::HashSet;
 
+use reify_ir::kernel_calls;
 use reify_ir::value::EdgeConvexity;
 use reify_ir::{
     DEFAULT_CONTAINS_TOLERANCE_M, EdgeCurveKind, FaceSurfaceKind, FeatureId, GeometryHandleId,
@@ -262,7 +263,7 @@ pub fn faces_perpendicular_to<K: GeometryKernel + ?Sized>(
     })?;
     // |n · axis| <= sin(tol) means n is perpendicular to axis within `tol` of π/2.
     let sin_tol = angular_tol_rad.sin();
-    let faces = kernel.extract_faces(handle)?;
+    let faces = kernel_calls::extract_faces(kernel, handle)?;
     filter_by_value(
         kernel,
         &faces,
@@ -321,7 +322,7 @@ pub fn edges_perpendicular_to<K: GeometryKernel + ?Sized>(
         )
     })?;
     let sin_tol = angular_tol_rad.sin();
-    let edges = kernel.extract_edges(handle)?;
+    let edges = kernel_calls::extract_edges(kernel, handle)?;
     filter_by_value(
         kernel,
         &edges,
@@ -343,7 +344,7 @@ pub fn edges_perpendicular_to<K: GeometryKernel + ?Sized>(
 // ─────────────────────────────────────────────────────────────────────────────
 // Extremal selectors (PRD line 77)
 //
-// `>axis` (extremal-by-bounds) walks each candidate's BoundingBox along
+// `>axis` (extremal-by-bounds) walks each candidate's ConservativeBoundingBox along
 // the chosen axis and picks the cluster of candidates whose extreme is
 // within `tol_m` of the global extreme. `>>axis` (extremal-by-centroid)
 // is the centroid-based counterpart and follows in `extremal_by_centroid`.
@@ -356,14 +357,16 @@ pub fn edges_perpendicular_to<K: GeometryKernel + ?Sized>(
 // surface a `TopologyAttributeStale`-style diagnostic from the resolver.
 // ─────────────────────────────────────────────────────────────────────────────
 
-/// Return the cluster of `candidates` whose `BoundingBox` extent along
+/// Return the cluster of `candidates` whose `ConservativeBoundingBox` extent along
 /// `axis` (using `bbox.max[axis]` for `Max` and `bbox.min[axis]` for `Min`)
 /// is within `tol_m` of the global extreme.
 ///
 /// Issues a single batched `kernel.query_many` for the entire candidate
 /// slice (matching the v0.1 batching discipline of `topology_selectors`),
-/// reads each `BoundingBox` payload via [`parse_bbox_axis_extents`], and
-/// returns the cluster in input order with dedup-on-first-seen.
+/// reads each `ConservativeBoundingBox` payload via [`parse_bbox_axis_extents`], and
+/// returns the cluster in input order with dedup-on-first-seen. The selector
+/// compares within `tol_m`, and the conservative box is cheap on curved faces
+/// (PRD material-waste §11 Q7).
 ///
 /// # Edge cases
 ///
@@ -377,7 +380,7 @@ pub fn edges_perpendicular_to<K: GeometryKernel + ?Sized>(
 /// # Errors
 ///
 /// - Propagates any error from `query_many`.
-/// - Returns `QueryError::QueryFailed` on a malformed `BoundingBox`
+/// - Returns `QueryError::QueryFailed` on a malformed bounding-box
 ///   payload (non-string, non-JSON, missing axis fields).
 /// - Returns `QueryError::QueryFailed` if any extracted extent is
 ///   non-finite (NaN or ±∞) — defence-in-depth against a misbehaving
@@ -398,7 +401,7 @@ pub fn extremal_by_bbox<K: GeometryKernel + ?Sized>(
         kernel,
         candidates,
         "extremal_by_bbox",
-        GeometryQuery::BoundingBox,
+        GeometryQuery::ConservativeBoundingBox,
     )?;
     // Extract the per-candidate scalar to compare against (bbox.min[axis]
     // for Min, bbox.max[axis] for Max).
@@ -418,7 +421,7 @@ pub fn extremal_by_bbox<K: GeometryKernel + ?Sized>(
     // `is_finite` discipline in `topology_selectors::normalize3`.
     if metrics.iter().any(|m| !m.is_finite()) {
         return Err(QueryError::QueryFailed(
-            "extremal_by_bbox: BoundingBox payload contained a non-finite extent".into(),
+            "extremal_by_bbox: bounding-box payload contained a non-finite extent".into(),
         ));
     }
     // Find the global extreme; an empty `candidates` was short-circuited
@@ -607,7 +610,7 @@ pub fn faces_by_surface_kind<K: GeometryKernel + ?Sized>(
     handle: GeometryHandleId,
     kind: FaceSurfaceKind,
 ) -> Result<Vec<GeometryHandleId>, QueryError> {
-    let faces = kernel.extract_faces(handle)?;
+    let faces = kernel_calls::extract_faces(kernel, handle)?;
     filter_by_value(
         kernel,
         &faces,
@@ -640,7 +643,7 @@ pub fn edges_by_curve_kind<K: GeometryKernel + ?Sized>(
     handle: GeometryHandleId,
     kind: EdgeCurveKind,
 ) -> Result<Vec<GeometryHandleId>, QueryError> {
-    let edges = kernel.extract_edges(handle)?;
+    let edges = kernel_calls::extract_edges(kernel, handle)?;
     filter_by_value(
         kernel,
         &edges,
@@ -803,7 +806,7 @@ pub fn adjacent_to_face<K: GeometryKernel + ?Sized>(
     parent: GeometryHandleId,
     face_handle: GeometryHandleId,
 ) -> Result<Vec<GeometryHandleId>, QueryError> {
-    let faces = kernel.extract_faces(parent)?;
+    let faces = kernel_calls::extract_faces(kernel, parent)?;
     let face_index = faces.iter().position(|id| *id == face_handle).ok_or_else(|| {
         QueryError::QueryFailed(format!(
             "adjacent_to_face: face {face_handle:?} is not a child of parent {parent:?} (was extract_faces(parent) called?)"
@@ -881,7 +884,7 @@ pub fn ancestor_faces_of_edge<K: GeometryKernel + ?Sized>(
     parent: GeometryHandleId,
     edge_handle: GeometryHandleId,
 ) -> Result<Vec<GeometryHandleId>, QueryError> {
-    let edges = kernel.extract_edges(parent)?;
+    let edges = kernel_calls::extract_edges(kernel, parent)?;
     let edge_index = edges.iter().position(|id| *id == edge_handle).ok_or_else(|| {
         QueryError::QueryFailed(format!(
             "ancestor_faces_of_edge: edge {edge_handle:?} is not a child of parent {parent:?} (was extract_edges(parent) called?)"
@@ -890,7 +893,7 @@ pub fn ancestor_faces_of_edge<K: GeometryKernel + ?Sized>(
     // Faces are needed to map the kernel's integer indices back to
     // `GeometryHandleId`s; do this before issuing the kernel query so any
     // extraction error surfaces ahead of the FFI roundtrip.
-    let faces = kernel.extract_faces(parent)?;
+    let faces = kernel_calls::extract_faces(kernel, parent)?;
     ancestor_faces_at(kernel, parent, edge_index, &faces)
 }
 
@@ -955,8 +958,8 @@ fn edges_with_ancestor_faces<K: GeometryKernel + ?Sized>(
     kernel: &mut K,
     parent: GeometryHandleId,
 ) -> Result<Vec<(GeometryHandleId, Vec<GeometryHandleId>)>, QueryError> {
-    let edges = kernel.extract_edges(parent)?;
-    let faces = kernel.extract_faces(parent)?;
+    let edges = kernel_calls::extract_edges(kernel, parent)?;
+    let faces = kernel_calls::extract_faces(kernel, parent)?;
     edges
         .into_iter()
         .enumerate()
@@ -987,7 +990,7 @@ pub fn siblings_of_face<K: GeometryKernel + ?Sized>(
     parent: GeometryHandleId,
     face_handle: GeometryHandleId,
 ) -> Result<Vec<GeometryHandleId>, QueryError> {
-    let faces = kernel.extract_faces(parent)?;
+    let faces = kernel_calls::extract_faces(kernel, parent)?;
     if !faces.contains(&face_handle) {
         return Err(QueryError::QueryFailed(format!(
             "siblings_of_face: face {face_handle:?} is not a child of parent {parent:?} (was extract_faces(parent) called?)"
@@ -997,8 +1000,8 @@ pub fn siblings_of_face<K: GeometryKernel + ?Sized>(
 }
 
 /// Recover the parent body handle of a sub-shape produced by
-/// [`reify_types::GeometryKernel::extract_edges`] /
-/// [`reify_types::GeometryKernel::extract_faces`].
+/// [`kernel_calls::extract_edges`] /
+/// [`kernel_calls::extract_faces`].
 ///
 /// Implements PRD line 81's `owner_body(sub)` topological walk. The
 /// kernel records the parent on every `extract_*` call (the OCCT kernel
@@ -1145,7 +1148,7 @@ const CONVEXITY_PROBE_MAX_OFFSET_M: f64 = 3e-3;
 ///
 /// - `QueryFailed` if `angular_tol_rad` is not finite or outside `[0, π]`.
 /// - Every error of `extract_edges`, `extract_faces` and the
-///   per-edge `AncestorFacesOfEdge`, `BoundingBox`, `ClosestPointOnShape`,
+///   per-edge `AncestorFacesOfEdge`, `ConservativeBoundingBox`, `ClosestPointOnShape`,
 ///   `FaceNormalAt` and `Contains` queries, plus `QueryFailed` on a malformed
 ///   reply.
 pub fn edges_by_convexity<K: GeometryKernel + ?Sized>(
@@ -1209,11 +1212,13 @@ fn classify_edge<K: GeometryKernel + ?Sized>(
 }
 
 /// A point on `edge`: the closest point to the centre of its bounding box.
+/// The centre only seeds the projection, so the cheap conservative box
+/// serves (PRD material-waste §11 Q7).
 fn point_on_edge<K: GeometryKernel + ?Sized>(
     kernel: &K,
     edge: GeometryHandleId,
 ) -> Result<[f64; 3], QueryError> {
-    let bbox = kernel.query(&GeometryQuery::BoundingBox(edge))?;
+    let bbox = kernel.query(&GeometryQuery::ConservativeBoundingBox(edge))?;
     let mut centre = [0.0; 3];
     for (c, axis) in centre.iter_mut().zip([b'x', b'y', b'z']) {
         let (lo, hi) = parse_bbox_axis_extents(&bbox, axis)?;

@@ -3,11 +3,12 @@
 
 use reify_core::{DiagnosticCode, PathName, Type};
 use reify_eval_instances::{
-    AnswerFailure, Class, Host, HostAnswer, InstanceFailure, Loaded, MemberKinds,
+    AnswerFailure, Class, GroupCounts, Host, HostAnswer, InstanceFailure, Loaded, MemberKinds,
     OutsideReadsAnswer, ProblemAnswer, Settings, Totals, VerdictAnswer,
 };
 use reify_eval_source::{DeclaredType, DefinitionList, Member, MemberKind, MemberTable};
 
+use crate::debug_mode::assert_quiet;
 use crate::expected_value;
 use crate::scenario_builders::{compiled, compiled_with_errors, failed, in_entry, path};
 use crate::value_match::value_mismatch;
@@ -29,7 +30,7 @@ fn scenario_h2() {
     let definitions = compiled(
         "structure def A { param t : Length = 1mm }\nstructure def B { param u : Length = 2mm }\n",
     );
-    let mut host = Host::new();
+    let mut host = Host::debugging();
     let loaded = host.load(
         &definitions,
         &MemberKinds::built(),
@@ -40,6 +41,7 @@ fn scenario_h2() {
     assert_eq!(host.answer(&loaded, &path("B")), Ok(HostAnswer::Absent));
     assert_eq!(host.answer(&loaded, &path("B.u")), Ok(HostAnswer::Absent));
     assert_eq!(host.answer(&loaded, &path("A")), Ok(HostAnswer::Present));
+    assert_quiet(&mut host);
 }
 
 /// Scenario H3: naming a root is an edit. A definition another uses is not
@@ -54,7 +56,7 @@ fn scenario_h3() {
     let defaults = reify_eval_source::default_roots(&definitions);
     assert_eq!(defaults, [in_entry("Bracket")]);
 
-    let mut host = Host::new();
+    let mut host = Host::debugging();
     let by_default = host.load(
         &definitions,
         &MemberKinds::built(),
@@ -81,6 +83,7 @@ fn scenario_h3() {
         HostAnswer::Absent,
         "the first snapshot is unchanged"
     );
+    assert_quiet(&mut host);
 }
 
 /// The answer at `at` in `loaded`.
@@ -112,7 +115,7 @@ fn no_kind_supplied(member: MemberKind, under_guard: bool) -> HostAnswer {
 fn scenario_c6_no_kind_supplied() {
     let definitions = compiled(&format!("{PLATE}{BLOCK}"));
     let roots = [in_entry("Block")];
-    let mut host = Host::new();
+    let mut host = Host::debugging();
     let loaded = host.load(
         &definitions,
         &MemberKinds::built(),
@@ -155,6 +158,7 @@ fn scenario_c6_no_kind_supplied() {
         host.answer(&refilled, &path("Block.p")),
         Ok(HostAnswer::Present)
     );
+    assert_quiet(&mut host);
 }
 
 /// A sub whose definition did not resolve is in the table with no
@@ -166,7 +170,7 @@ fn a_sub_of_no_definition_answers_no_kind_supplied() {
         "structure def Block { sub p : Nope }\n",
         &[DiagnosticCode::UnknownSubStructure],
     );
-    let mut host = Host::new();
+    let mut host = Host::debugging();
     let loaded = host.load(
         &definitions,
         &MemberKinds::built(),
@@ -178,6 +182,7 @@ fn a_sub_of_no_definition_answers_no_kind_supplied() {
         host.answer(&loaded, &path("Block.p")),
         Ok(no_kind_supplied(MemberKind::Sub, false))
     );
+    assert_quiet(&mut host);
 }
 
 /// The answers at `paths` of `source` loaded with a root at `root`, asked
@@ -189,20 +194,22 @@ fn answers(
     paths: &[&str],
 ) -> Vec<HostAnswer> {
     let definitions = compiled(source);
-    let mut host = Host::new();
+    let mut host = Host::debugging();
     let loaded = host.load(
         &definitions,
         member_kinds,
         &[in_entry(root)],
         &Settings::default(),
     );
-    paths
+    let answers = paths
         .iter()
         .map(|at| {
             host.answer(&loaded, &path(at))
                 .unwrap_or_else(|error| panic!("`{at}` can be asked: {error}"))
         })
-        .collect()
+        .collect();
+    assert_quiet(&mut host);
+    answers
 }
 
 /// Asserts `answer` is a value meeting `expected`, in the catalogue's
@@ -238,7 +245,7 @@ fn cells_evaluate_over_their_own_instance() {
 #[test]
 fn a_first_answer_counts_body_runs() {
     let definitions = compiled("structure def A { param t : Length = 2mm  let u = t * 3 }\n");
-    let mut host = Host::new();
+    let mut host = Host::debugging();
     assert_eq!(host.body_runs().total(), 0);
     let loaded = host.load(
         &definitions,
@@ -259,6 +266,7 @@ fn a_first_answer_counts_body_runs() {
         runs.total() > 0,
         "answering `A.u` first counts body runs: {runs:?}"
     );
+    assert_quiet(&mut host);
 }
 
 /// A ring of `let`s fails `cycle` at every node on it, and a reader of the
@@ -582,7 +590,9 @@ fn braces_source(before: &str, braces: &str) -> String {
 }
 
 /// Each braces `let` is declared with its own type, as each compiles: of
-/// two `let`s of one name, the earlier is not given the later's type.
+/// two `let`s of one name, the earlier is not given the later's type. Two
+/// written with no guard are in one context, which is a compile error (rule
+/// E, esc-10648-3); each is still declared with its own type.
 #[test]
 fn each_braces_let_is_declared_with_its_own_type() {
     let declared = |definitions: &DefinitionList, name: &str| -> Vec<DeclaredType> {
@@ -591,10 +601,13 @@ fn each_braces_let_is_declared_with_its_own_type() {
             .map(|member| member.declared_type.clone())
             .collect()
     };
-    let twice = compiled(&braces_source(
-        "",
-        "let a : Length = 1mm  let a : Bool = true  constraint a",
-    ));
+    let twice = compiled_with(
+        &braces_source(
+            "",
+            "let a : Length = 1mm  let a : Bool = true  constraint a",
+        ),
+        &[DiagnosticCode::OneNameDeclaredTwiceInOneContext],
+    );
     assert_eq!(
         declared(&twice, "a"),
         [
@@ -613,6 +626,54 @@ fn each_braces_let_is_declared_with_its_own_type() {
             DeclaredType::Value(Type::Bool)
         ]
     );
+}
+
+/// Braces this output builds no unit for, here a sub's whose definition
+/// does not resolve, compile no guard's unit; one block of them is still one
+/// written guard, so two declarations of one name in it are in one context,
+/// a compile error (rule E, esc-10648-3), and two in its branches are not.
+#[test]
+fn one_name_twice_in_one_block_of_braces_with_no_units_is_rejected() {
+    let braces = |written: &str| {
+        format!(
+            "structure def Asm {{\n    param g : Bool = true\n    sub p : Missing {{ {written} }}\n}}\n"
+        )
+    };
+    compiled_with(
+        &braces("where g { let k : Length = 1mm  let k : Length = 2mm }"),
+        &[
+            DiagnosticCode::UnknownSubStructure,
+            DiagnosticCode::OneNameDeclaredTwiceInOneContext,
+        ],
+    );
+    compiled_with(
+        &braces("where g { let k : Length = 1mm } else { let k : Length = 2mm }"),
+        &[DiagnosticCode::UnknownSubStructure],
+    );
+}
+
+/// A port's body is a namespace of rule E's check of its own. It writes no
+/// block, and none of its guards has a unit, so two declarations of one
+/// name in it with no guard are one context, a compile error (esc-10648-3),
+/// while two under guards are not compared: the port answers that name
+/// no-kind-supplied under a guard. A name of its body is not the
+/// definition's.
+#[test]
+fn a_ports_body_rejects_one_name_declared_twice_with_no_guard() {
+    let vent = |body: &str| {
+        format!(
+            "trait Flow {{}}\nstructure def Vent {{\n    param g : Bool = true\n    \
+             let k : Length = 3mm\n    port inlet : in Flow {{ {body} }}\n}}\n"
+        )
+    };
+    compiled_with(
+        &vent("let k : Length = 1mm  let k : Length = 2mm"),
+        &[DiagnosticCode::OneNameDeclaredTwiceInOneContext],
+    );
+    compiled(&vent("let k : Length = 1mm"));
+    compiled(&vent(
+        "let k : Length = 1mm where g  let k : Length = 2mm where g",
+    ));
 }
 
 /// What a member the braces reject holds is rejected with it: reported
@@ -1050,7 +1111,7 @@ fn a_definition_declared_twice_loads_its_first_declaration_only() {
         "structure def A { param t : Length = 1mm }\nstructure def A { param w : Length = 2mm }\n",
         &[DiagnosticCode::DuplicateDefinition],
     );
-    let mut host = Host::new();
+    let mut host = Host::debugging();
     let loaded = host.load(
         &definitions,
         &MemberKinds::built(),
@@ -1058,6 +1119,7 @@ fn a_definition_declared_twice_loads_its_first_declaration_only() {
         &Settings::default(),
     );
     assert_value("A.t", &ask(&mut host, &loaded, "A.t"), "1 mm");
+    assert_quiet(&mut host);
 }
 
 /// Reproduces defect `explore:20261201T132751:2`: a constraint whose
@@ -1069,7 +1131,7 @@ fn a_constraint_not_typed_bool_answers_a_failure_never_a_panic() {
         "structure def A { param w : Length = 1mm  constraint w }\n",
         &[DiagnosticCode::ConstraintExpressionNotBool],
     );
-    let mut host = Host::new();
+    let mut host = Host::debugging();
     let loaded = host.load(
         &definitions,
         &MemberKinds::built(),
@@ -1081,4 +1143,358 @@ fn a_constraint_not_typed_bool_answers_a_failure_never_a_panic() {
         matches!(answer, HostAnswer::Failed(AnswerFailure::Instance(_))),
         "a constraint with no unit answers a failure, not {answer:?}"
     );
+    assert_quiet(&mut host);
+}
+
+/// A purpose's declaration rejections (PRD 5.7, D13 items 22 and 23), each
+/// reported exactly once. The corpus matches a code by containment, so it
+/// cannot tell one report from several.
+mod purpose_declarations {
+    use super::*;
+
+    const ROBUST: &str = "purpose robust(subject : Structure) { constraint subject.t >= 3mm }\n";
+
+    #[test]
+    fn an_objective_in_a_purpose_is_reported_once() {
+        compiled_with(
+            "purpose lean(subject : Structure) { minimize subject.t }\n",
+            &[DiagnosticCode::ObjectiveInPurpose],
+        );
+    }
+
+    #[test]
+    fn an_auto_in_a_purposes_where_block_is_reported_once() {
+        compiled_with(
+            "purpose snug(subject : Structure) {\n\
+             \x20   where subject.t > 1mm {\n\
+             \x20       let gap : Length = auto\n\
+             \x20       constraint gap > 0mm\n\
+             \x20   }\n\
+             }\n",
+            &[DiagnosticCode::AutoInPurpose],
+        );
+    }
+
+    #[test]
+    fn a_parameter_of_kind_constraint_is_reported_once() {
+        compiled_with(
+            "purpose tight(c : Constraint) { constraint true }\n",
+            &[DiagnosticCode::PurposeParameterKindRefused],
+        );
+    }
+
+    #[test]
+    fn a_parameter_of_kind_field_is_reported_once() {
+        compiled_with(
+            "purpose smooth(f : Field) { constraint true }\n",
+            &[DiagnosticCode::PurposeParameterKindRefused],
+        );
+    }
+
+    /// One report per line, a line nested in a `where` block included, and
+    /// never also UnknownPurpose: a misplaced line is not resolved.
+    #[test]
+    fn a_purpose_line_in_a_purpose_body_is_reported_once_per_line() {
+        compiled_with(
+            &format!(
+                "{ROBUST}purpose strict(subject : Structure) {{\n\
+                 \x20   purpose robust(subject)\n\
+                 \x20   where subject.t > 1mm {{ purpose nowhere(subject) }}\n\
+                 }}\n"
+            ),
+            &[
+                DiagnosticCode::PurposeApplicationMisplaced,
+                DiagnosticCode::PurposeApplicationMisplaced,
+            ],
+        );
+    }
+
+    /// Reported once, at the trait, and not again in each conformer's
+    /// inherited members.
+    #[test]
+    fn a_purpose_line_in_a_trait_is_reported_once() {
+        compiled_with(
+            &format!(
+                "{ROBUST}trait Sturdy {{\n\
+                 \x20   param t : Length\n\
+                 \x20   purpose robust(self)\n\
+                 }}\n\
+                 structure def A : Sturdy {{ param t : Length = 3mm }}\n\
+                 structure def B : Sturdy {{ param t : Length = 4mm }}\n"
+            ),
+            &[DiagnosticCode::PurposeApplicationMisplaced],
+        );
+    }
+}
+
+mod purpose_applications {
+    use super::*;
+
+    /// A subject declared of one definition, bound to an instance of
+    /// another, is reported once.
+    #[test]
+    fn a_subject_of_the_wrong_definition_is_reported_once() {
+        compiled_with(
+            "structure def Bracket { param t : Length = 5mm }\n\
+             structure def Plate { param t : Length = 3mm }\n\
+             purpose flat(subject : Plate) { constraint subject.t < 4mm }\n\
+             structure def Asm {\n\
+             \x20   sub b : Bracket\n\
+             \x20   purpose flat(self.b)\n\
+             }\n",
+            &[DiagnosticCode::ArgTypeMismatch],
+        );
+    }
+}
+
+/// A read of a private `let` through a subject typed `Structure` or a trait
+/// is known only where the purpose is applied, so it is reported there (PRD
+/// 12.5): once per application, labelled at the application line, with a
+/// second label at the purpose's expression that reads it.
+mod private_let_at_application {
+    use super::*;
+
+    const PLATE: &str = "structure def Plate {\n\
+                         \x20   param t : Length = 3mm\n\
+                         \x20   let area = t * 40mm\n\
+                         }\n";
+    const READ: &str = "subject.area > 100mm * 1mm";
+
+    /// The source text each label of `error` spans.
+    fn labelled<'s>(source: &'s str, error: &reify_core::Diagnostic) -> Vec<&'s str> {
+        error
+            .labels
+            .iter()
+            .map(|label| &source[label.span.start as usize..label.span.end as usize])
+            .collect()
+    }
+
+    fn private_reads(source: &str) -> Vec<reify_core::Diagnostic> {
+        let (_, errors) = compiled_with_errors(source);
+        let codes: Vec<_> = errors.iter().map(|error| error.code).collect();
+        assert!(
+            codes
+                .iter()
+                .all(|code| *code == Some(DiagnosticCode::PrivateLetReadFromAnotherDefinition)),
+            "only private reads are reported for {source:?}: {errors:?}"
+        );
+        errors
+    }
+
+    #[test]
+    fn through_a_structure_subject_it_is_reported_once_at_the_application() {
+        let source = format!(
+            "{PLATE}purpose big_enough(subject : Structure) {{ constraint {READ} }}\n\
+             structure def Asm {{\n\
+             \x20   sub p : Plate\n\
+             \x20   purpose big_enough(self.p)\n\
+             }}\n"
+        );
+        let errors = private_reads(&source);
+        let [error] = errors.as_slice() else {
+            panic!("one report: {errors:?}");
+        };
+        assert_eq!(
+            labelled(&source, error),
+            ["purpose big_enough(self.p)", READ],
+            "{error:?}"
+        );
+        assert!(
+            error
+                .message
+                .contains("the purpose `big_enough`, applied in `Asm` to `self.p`")
+                && error.message.contains("reads `area`, a `let` of `Plate`"),
+            "{}",
+            error.message
+        );
+    }
+
+    #[test]
+    fn a_purpose_never_applied_reports_nothing() {
+        let source =
+            format!("{PLATE}purpose big_enough(subject : Structure) {{ constraint {READ} }}\n");
+        let errors = private_reads(&source);
+        assert!(errors.is_empty(), "{errors:?}");
+    }
+
+    #[test]
+    fn through_a_trait_subject_it_is_reported_once_at_the_application() {
+        let source = format!(
+            "trait Thick {{ param t : Length }}\n\
+             structure def Plate : Thick {{\n\
+             \x20   param t : Length = 3mm\n\
+             \x20   let area = t * 40mm\n\
+             }}\n\
+             purpose big_enough(subject : Thick) {{ constraint {READ} }}\n\
+             structure def Asm {{\n\
+             \x20   sub p : Plate\n\
+             \x20   purpose big_enough(self.p)\n\
+             }}\n"
+        );
+        let errors = private_reads(&source);
+        let [error] = errors.as_slice() else {
+            panic!("one report: {errors:?}");
+        };
+        assert_eq!(labelled(&source, error)[0], "purpose big_enough(self.p)");
+    }
+
+    #[test]
+    fn two_applications_report_twice_once_at_each_line() {
+        let source = format!(
+            "{PLATE}purpose big_enough(subject : Structure) {{ constraint {READ} }}\n\
+             structure def Asm {{\n\
+             \x20   sub p : Plate\n\
+             \x20   sub q : Plate\n\
+             \x20   purpose big_enough(self.p)\n\
+             \x20   purpose big_enough(q)\n\
+             }}\n"
+        );
+        let errors = private_reads(&source);
+        let lines: Vec<&str> = errors
+            .iter()
+            .map(|error| labelled(&source, error)[0])
+            .collect();
+        assert_eq!(
+            lines,
+            ["purpose big_enough(self.p)", "purpose big_enough(q)"],
+            "{errors:?}"
+        );
+    }
+
+    /// A subject typed by a definition is checked where the purpose is
+    /// declared, and its applications add no second report.
+    #[test]
+    fn through_a_definition_subject_it_is_reported_once_at_the_declaration() {
+        let source = format!(
+            "{PLATE}purpose big_enough(subject : Plate) {{ constraint {READ} }}\n\
+             structure def Asm {{\n\
+             \x20   sub p : Plate\n\
+             \x20   purpose big_enough(self.p)\n\
+             }}\n"
+        );
+        let errors = private_reads(&source);
+        let [error] = errors.as_slice() else {
+            panic!("one report: {errors:?}");
+        };
+        assert_eq!(labelled(&source, error), [READ], "{error:?}");
+    }
+}
+
+/// A summary counts each purpose instance in its purposes group (PRD 5.4;
+/// design decision 9): one that is absent counts nothing; one whose guard
+/// is undefined counts once, as undetermined of that guard's class, here
+/// partial, since the guard reads a root's parameter given no value; and
+/// one whose purpose did not resolve, which answers no-kind-supplied,
+/// counts once as failed. Nothing of them is counted in another group.
+#[test]
+fn a_summary_counts_purpose_instances_in_the_purposes_group() {
+    let source = "purpose thin(subject : Structure) { constraint subject.t < 4mm }\n\
+                  structure def B { param t : Length = 3mm }\n\
+                  structure def Asm { param off : Bool = false   param flag : Bool   sub b : B   \
+                  purpose thin(self.b) where off   purpose thin(self.b) where flag   purpose \
+                  missing(self.b) }\n";
+    let definitions = compiled_with(source, &[DiagnosticCode::UnknownPurpose]);
+    let mut host = Host::debugging();
+    let loaded = host.load(
+        &definitions,
+        &MemberKinds::built(),
+        &[in_entry("Asm")],
+        &Settings::default(),
+    );
+
+    assert_eq!(
+        ask(&mut host, &loaded, "Asm/purpose[0]"),
+        HostAnswer::Absent
+    );
+    assert_eq!(
+        ask(&mut host, &loaded, "Asm/purpose[1]"),
+        failed(AnswerFailure::PresenceUndetermined(Class::Partial))
+    );
+    assert_eq!(
+        ask(&mut host, &loaded, "Asm/purpose[2]"),
+        no_kind_supplied(MemberKind::AppliedPurpose, false)
+    );
+    let HostAnswer::Summary(summary) = ask(&mut host, &loaded, "Asm/summary") else {
+        panic!("Asm's summary is answered");
+    };
+    assert_eq!(
+        summary.purposes,
+        GroupCounts {
+            violated: 0,
+            undetermined_partial: 1,
+            undetermined_other: 0,
+            failed: 1,
+        }
+    );
+    let nothing = GroupCounts {
+        violated: 0,
+        undetermined_partial: 0,
+        undetermined_other: 0,
+        failed: 0,
+    };
+    assert_eq!(summary.constraints, nothing);
+    assert_eq!(summary.arguments, nothing);
+    assert_eq!(summary.members, nothing);
+    assert_quiet(&mut host);
+}
+
+/// A purpose instance passes its subjects on to every node below it that
+/// runs a unit (PRD 5.4): a guard cell, a constraint a guard holds, and each
+/// constraint a `forall` block over a range or a list of values declares (a
+/// purpose's body holds a `forall` line only in a `where` block). The two
+/// applications bind plates of different thickness, so a node that read the
+/// other application's subject, or none, shows.
+#[test]
+fn a_purposes_subjects_are_passed_on_to_its_guards_and_forall_blocks() {
+    let source = "structure def Plate { param t : Length = 3mm }\n\
+                  purpose fits(subject : Structure) {\n\
+                  \x20   where subject.t > 2mm { constraint subject.t < 4mm }\n\
+                  \x20   where subject.t > 0mm {\n\
+                  \x20       forall i in 1..2 : constraint subject.t > i * 2mm\n\
+                  \x20       forall w in [1mm, 5mm] : constraint subject.t > w\n\
+                  \x20   }\n\
+                  }\n\
+                  structure def Asm {\n\
+                  \x20   sub p : Plate\n\
+                  \x20   sub q : Plate { t = 1mm }\n\
+                  \x20   purpose fits(self.p)\n\
+                  \x20   purpose fits(self.q)\n\
+                  }\n";
+    let verdict = |verdict| HostAnswer::Verdict(verdict);
+    let (satisfied, violated) = (
+        verdict(VerdictAnswer::Satisfied),
+        verdict(VerdictAnswer::Violated),
+    );
+    let expected = [
+        ("Asm/purpose[0]/constraint[0]", satisfied.clone()),
+        ("Asm/purpose[0]/constraint[1][0]", satisfied.clone()),
+        ("Asm/purpose[0]/constraint[1][1]", violated.clone()),
+        ("Asm/purpose[0]/constraint[2][0]", satisfied.clone()),
+        ("Asm/purpose[0]/constraint[2][1]", violated.clone()),
+        ("Asm/purpose[1]/constraint[0]", HostAnswer::Absent),
+        ("Asm/purpose[1]/constraint[1][0]", violated.clone()),
+        ("Asm/purpose[1]/constraint[1][1]", violated.clone()),
+        ("Asm/purpose[1]/constraint[2][0]", violated.clone()),
+        ("Asm/purpose[1]/constraint[2][1]", violated),
+    ];
+    let guards = [
+        ("Asm/purpose[0]/guard[0]", "true"),
+        ("Asm/purpose[0]/guard[1]", "true"),
+        ("Asm/purpose[1]/guard[0]", "false"),
+        ("Asm/purpose[1]/guard[1]", "true"),
+    ];
+    let paths: Vec<&str> = guards
+        .iter()
+        .map(|(at, _)| *at)
+        .chain(expected.iter().map(|(at, _)| *at))
+        .collect();
+    let answered = answers(source, "Asm", &MemberKinds::built(), &paths);
+
+    let (guard_answers, verdict_answers) = answered.split_at(guards.len());
+    for ((at, value), answer) in guards.iter().zip(guard_answers) {
+        assert_value(at, answer, value);
+    }
+    for ((at, expected), answer) in expected.iter().zip(verdict_answers) {
+        assert_eq!(answer, expected, "`{at}`");
+    }
 }

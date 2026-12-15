@@ -2,8 +2,8 @@
 //! program-level compile entry point (PRD docs/prds/v0_6/resolution-unification.md
 //! §3.1, task #5516).
 //!
-//! Fixtures live in `tempfile::tempdir()` directories; the resolver's
-//! `stdlib_root` is `<dir>/stdlib`, which is absent unless a test creates it.
+//! Fixtures live in `tempfile::tempdir()` directories, which the resolver
+//! takes as its project root; `std.*` comes from the embedded stdlib.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -14,9 +14,7 @@ use reify_compiler::program::{
     CompiledProgram, ImportReach, compile_program, compile_program_with_parsed_entry,
 };
 use reify_compiler::program_scope::bind_program;
-use reify_compiler::{
-    CompiledModule, TopologyTemplate, check_module_path_decl,
-};
+use reify_compiler::{CompiledModule, TopologyTemplate, ValueCellDecl, check_module_path_decl};
 use reify_core::{DiagnosticCode, DimensionVector, ModulePath, Severity, SourceSpan, Type};
 use reify_ir::{CompiledExpr, CompiledExprKind, Satisfaction, Value};
 use reify_test_support::mocks::MockConstraintChecker;
@@ -28,7 +26,7 @@ fn write(dir: &Path, name: &str, source: &str) -> PathBuf {
 }
 
 fn resolver_for(dir: &Path) -> ModuleResolver {
-    ModuleResolver::new(dir, dir.join("stdlib"))
+    ModuleResolver::new(dir)
 }
 
 fn compile_entry(dir: &Path, stem: &str, source: &str, cfg: &CfgSet) -> CompiledProgram {
@@ -673,21 +671,23 @@ fn compile_program_import_unit_with_the_std_import_compiles_clean() {
 // ─── κ #5503: std.* is walked from the embedded stdlib (I4 inverted) ──────
 
 /// A `std.*` import is followed through the DAG and resolved from the
-/// EMBEDDED stdlib only, never from the resolver's stdlib_root (κ #5503,
-/// superseding RU I4). The stdlib_root holds a deliberately unparseable
-/// `units.ri`, so a filesystem read would fail with a diagnostic naming it or
-/// the stdlib_root. An import unit's unknown `std.*` path is a coded Error
+/// EMBEDDED stdlib only, never from the filesystem (κ #5503, superseding RU
+/// I4; η #5500). Both `<dir>/stdlib` and `<dir>/std` hold a deliberately
+/// unparseable `units.ri`, so a filesystem read would fail with a diagnostic
+/// naming one of them. An import unit's unknown `std.*` path is a coded Error
 /// naming the dotted path, with no filesystem path to report.
 #[test]
 fn compile_program_walks_std_imports_from_the_embedded_stdlib_only() {
     let dir = tempfile::tempdir().expect("tempdir");
-    let stdlib_root = dir.path().join("stdlib");
-    fs::create_dir(&stdlib_root).expect("create stdlib_root");
-    write(
-        &stdlib_root,
-        "units.ri",
-        "pub structure def {{{ not reify\n",
-    );
+    let disk_std_dirs = [dir.path().join("stdlib"), dir.path().join("std")];
+    for disk_std_dir in &disk_std_dirs {
+        fs::create_dir(disk_std_dir).expect("create on-disk std dir");
+        write(
+            disk_std_dir,
+            "units.ri",
+            "pub structure def {{{ not reify\n",
+        );
+    }
     write(
         dir.path(),
         "parts.ri",
@@ -698,12 +698,14 @@ fn compile_program_walks_std_imports_from_the_embedded_stdlib_only() {
 
     let program = compile_entry(dir.path(), "main", main_src, &CfgSet::default());
 
-    let stdlib_root_text = stdlib_root.display().to_string();
     for d in &program.entry().diagnostics {
         assert!(
-            !d.message.contains("units.ri") && !d.message.contains(&stdlib_root_text),
-            "std.* resolves from the embedded stdlib only, but a diagnostic names the \
-             stdlib_root: {d:?}"
+            !d.message.contains("units.ri")
+                && !disk_std_dirs
+                    .iter()
+                    .any(|disk_std_dir| d.message.contains(&disk_std_dir.display().to_string())),
+            "std.* resolves from the embedded stdlib only, but a diagnostic names an \
+             on-disk std dir: {d:?}"
         );
     }
     let units = program
@@ -1314,7 +1316,7 @@ fn pick_entry(variant: &str) -> String {
     format!("import a\n\nstructure def Main {{\n    let p = Pick.{variant}\n}}\n")
 }
 
-fn let_default<'a>(module: &'a CompiledModule, template: &str, member: &str) -> &'a CompiledExpr {
+fn value_cell<'a>(module: &'a CompiledModule, template: &str, member: &str) -> &'a ValueCellDecl {
     module
         .templates
         .iter()
@@ -1323,7 +1325,13 @@ fn let_default<'a>(module: &'a CompiledModule, template: &str, member: &str) -> 
         .value_cells
         .iter()
         .find(|cell| cell.id.member == member)
-        .and_then(|cell| cell.default_expr.as_ref())
+        .unwrap_or_else(|| panic!("{template}.{member} is a value cell"))
+}
+
+fn let_default<'a>(module: &'a CompiledModule, template: &str, member: &str) -> &'a CompiledExpr {
+    value_cell(module, template, member)
+        .default_expr
+        .as_ref()
         .unwrap_or_else(|| panic!("{template}.{member} has a compiled default"))
 }
 
@@ -1374,12 +1382,9 @@ fn imported_enum_unknown_variant_is_reported_as_such() {
     );
 }
 
-/// D-9 tests `E` against the compile env's enums, which still bind a direct
-/// import's NON-pub enums (the compile side's ambient import visibility), so
-/// a hidden enum's `E.V` compiles today. Narrowing that to the D-5 `pub`
-/// surface DefEnv already applies is owned by λ #5525, which inverts this pin.
+/// A direct import offers only its `pub` enums to the importer's `E.V` (D-5).
 #[test]
-fn imported_non_pub_enum_variant_access_still_compiles() {
+fn imported_non_pub_enum_variant_access_is_unresolved() {
     let dir = tempfile::tempdir().expect("tempdir");
     write(dir.path(), "a.ri", "enum Pick { Left }\n");
 
@@ -1392,12 +1397,55 @@ fn imported_non_pub_enum_variant_access_still_compiles() {
         .find(|e| e.name == "Pick")
         .expect("a compiles its enum Pick");
     assert!(!pick.is_pub, "precondition: a's Pick is not pub");
+    let errors = errors(program.entry());
+    assert!(
+        errors.iter().any(|e| e.contains("unresolved name: Pick")),
+        "a direct import's non-pub enum must not resolve, got {errors:?}"
+    );
+    let default = value_cell(program.entry(), "Main", "p")
+        .default_expr
+        .as_ref();
+    assert!(
+        !default.is_some_and(|expr| matches!(
+            &expr.kind,
+            CompiledExprKind::Literal(Value::Enum { type_name, .. }) if type_name == "Pick"
+        )),
+        "a hidden enum must not compile to its value, got {default:?}"
+    );
+}
+
+#[test]
+fn imported_non_pub_enum_is_unresolved_at_a_type_position() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    write(dir.path(), "a.ri", "enum Pick { Left }\n");
+    let entry = "import a\n\nstructure def Main {\n    param p : Pick\n}\n";
+
+    let program = compile_entry(dir.path(), "main", entry, &CfgSet::default());
+
+    let errors = errors(program.entry());
+    assert!(
+        errors.iter().any(|e| e.contains("unresolved type: Pick")),
+        "a direct import's non-pub enum must not type a param, got {errors:?}"
+    );
+}
+
+#[test]
+fn imported_pub_enum_types_an_importers_param() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    write(dir.path(), "a.ri", PICK_MODULE);
+    let entry = "import a\n\nstructure def Main {\n    param p : Pick = Pick.Left\n}\n";
+
+    let program = compile_entry(dir.path(), "main", entry, &CfgSet::default());
+
     assert!(
         errors(program.entry()).is_empty(),
-        "a direct import's non-pub enum value still resolves, got {:?}",
+        "an imported pub enum must type a param, got {:?}",
         program.entry().diagnostics
     );
-    assert_is_pick_left(let_default(program.entry(), "Main", "p"));
+    assert_eq!(
+        value_cell(program.entry(), "Main", "p").cell_type,
+        Type::Enum("Pick".into())
+    );
 }
 
 /// D-9 applies inside every DAG unit, not just the entry: an import unit is
@@ -1542,4 +1590,97 @@ fn entry_dir_resolver_resolves_imports_beside_the_entry() {
         "the sibling import must resolve, got {:?}",
         errors(program.entry())
     );
+}
+
+/// A program compile reads no stdlib directory on disk (stdlib-namespace
+/// boundary #9): adding unparseable `stdlib/units.ri` and `std/units.ri`
+/// beside the entry changes neither its import tier nor its diagnostics.
+#[test]
+fn an_on_disk_stdlib_directory_does_not_change_a_program_compile() {
+    type UnitRecord = (String, Option<PathBuf>, ImportReach);
+    type DiagRecord = (Severity, Option<DiagnosticCode>, String);
+    fn record(program: &CompiledProgram) -> (Vec<UnitRecord>, Vec<DiagRecord>) {
+        let units = program
+            .imports
+            .iter()
+            .map(|unit| (unit.import_path.clone(), unit.origin.clone(), unit.reach))
+            .collect();
+        let diags = program
+            .entry()
+            .diagnostics
+            .iter()
+            .map(|d| (d.severity, d.code, d.message.clone()))
+            .collect();
+        (units, diags)
+    }
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let main_src =
+        "module main\nimport std.units\nstructure def S {\n    param w : Length = 2m\n}\n";
+    let without_disk_stdlib = record(&compile_entry(
+        dir.path(),
+        "main",
+        main_src,
+        &CfgSet::default(),
+    ));
+
+    for stdlib_dir in ["stdlib", "std"] {
+        let stdlib_dir = dir.path().join(stdlib_dir);
+        fs::create_dir(&stdlib_dir).expect("create stdlib dir");
+        write(&stdlib_dir, "units.ri", "pub structure def {{{ not reify\n");
+    }
+    let with_disk_stdlib = record(&compile_entry(
+        dir.path(),
+        "main",
+        main_src,
+        &CfgSet::default(),
+    ));
+
+    assert!(
+        without_disk_stdlib
+            .0
+            .iter()
+            .any(|(path, ..)| path == "std.units"),
+        "std.units is in the import tier, got {:?}",
+        without_disk_stdlib.0
+    );
+    assert_eq!(with_disk_stdlib, without_disk_stdlib);
+}
+
+// ─── module_path_for_entry: the module a program entry compiles as ─────────
+
+/// `reify_compiler::module_path_for_entry` names exactly the module path
+/// `compile_program` compiles an entry file as: the file stem, whatever the
+/// extension, unescaped. Drivers that parse an entry themselves (the LSP's
+/// cached parse) derive the path through it, so their parse and the
+/// program compile describe one module.
+#[test]
+fn module_path_for_entry_names_the_module_compile_program_compiles() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let src = "structure def Plate {\n    param w : Length = 10mm\n}\n";
+    for (file_name, stem) in [
+        ("gear.ri", "gear"),
+        ("notes.reify", "notes"),
+        ("two words.ri", "two words"),
+    ] {
+        let path = write(dir.path(), file_name, src);
+        let derived = reify_compiler::module_path_for_entry(&path);
+        assert_eq!(
+            derived,
+            ModulePath::single(stem),
+            "{file_name}: the entry's module path is its file stem"
+        );
+        let program = compile_program(
+            &path,
+            src,
+            &reify_compiler::program::entry_dir_resolver(&path),
+            &CfgSet::default(),
+            &MockConstraintChecker::new().with_default(Satisfaction::Indeterminate),
+        );
+        assert_eq!(
+            derived,
+            program.entry().path,
+            "{file_name}: module_path_for_entry must equal compile_program's entry path"
+        );
+    }
 }

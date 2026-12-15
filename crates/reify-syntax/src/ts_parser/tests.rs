@@ -1556,9 +1556,17 @@ fn parse_ad_hoc_selector_multiple_args() {
 
 // ── lower_connect_body direct tests ─────────────────────────────
 //
-// These tests call lower_connect_body directly, bypassing the
-// check_and_lower! guard that normally preempts body-level
-// diagnostics when has_error() propagates to the connect_statement.
+// A direct call observes the body loop outside the connect leaf's `lower_guarded`. A body
+// fault that parse() does reach is pinned at the public seam instead, in
+// harness_syntax::check_and_lower_fault_location_tests.
+//
+// Grammar drift is the only route to a body loop's catch-all arm. The contract test
+// harness_syntax_grammar::grammar_contract_tests catches it only for the containers
+// `grammar_contract::handled_child_kinds` lists: the member-list specs and source_file.
+// connect_body is not among them: it runs its own loop and is an EXCLUDED_CONTAINERS row.
+// Neither the contract test nor any test here reaches its catch-all arm, so a kind the
+// grammar adds to connect_body surfaces only at runtime, as an
+// `unexpected '<kind>' in connect body` error.
 
 /// Helper: parse source with tree-sitter and find the first node of a given kind.
 fn find_node_by_kind<'a>(
@@ -1607,39 +1615,10 @@ where
     lowering.errors.into_inner()
 }
 
-/// Like `lower_node_directly`, but skips the clean-parse assertion.
-/// Use for tests that deliberately feed malformed source to exercise
-/// error-handling code paths.
-fn lower_node_with_errors<F>(source: &str, kind: &str, lower_fn: F) -> Vec<ParseError>
-where
-    F: FnOnce(&mut Lowering, tree_sitter::Node),
-{
-    let mut ts_parser = tree_sitter::Parser::new();
-    ts_parser
-        .set_language(&tree_sitter_reify::language().into())
-        .expect("Error loading Reify grammar");
-    let tree = ts_parser.parse(source, None).expect("Failed to parse");
-    let root = tree.root_node();
-
-    let node = find_node_by_kind(root, kind)
-        .unwrap_or_else(|| panic!("no {kind} node found in parse tree"));
-
-    let mut lowering = Lowering::new(source);
-    lower_fn(&mut lowering, node);
-    lowering.errors.into_inner()
-}
-
 /// Helper: parse source, find the connect_body node, call lower_connect_body
-/// directly (bypassing check_and_lower!), and return the errors.
+/// directly (outside the connect leaf's `lower_guarded`), and return the errors.
 fn lower_body_directly(source: &str) -> Vec<ParseError> {
     lower_node_directly(source, "connect_body", |l, n| {
-        l.lower_connect_body(n);
-    })
-}
-
-/// Like `lower_body_directly`, but skips the clean-parse assertion.
-fn lower_body_with_errors(source: &str) -> Vec<ParseError> {
-    lower_node_with_errors(source, "connect_body", |l, n| {
         l.lower_connect_body(n);
     })
 }
@@ -1650,65 +1629,6 @@ fn lower_node_directly_rejects_source_with_parse_errors() {
     // Deliberately broken source: `{ >= }` produces parse errors.
     // lower_node_directly should panic because root.has_error() is true.
     lower_body_directly("structure S { port a : out T  port b : in T  connect a -> b { >= } }");
-}
-
-#[test]
-fn lower_connect_body_error_node_emits_diagnostic() {
-    // `{ >= ) <= ( }` across two lines produces a multi-line ERROR child inside
-    // connect_body. When lower_connect_body is called directly, the ERROR arm fires and
-    // reports a one-line excerpt located at the ERROR's start (INV-SF-7, task #6156).
-    // NOTE: we use `: BoltSet` to specify a connector_type before the brace
-    // block, making `{` unambiguously the start of connect_body.  Without
-    // the connector_type, the new variant_construction GLR fork (task α,
-    // data-carrying-enums) keeps both a variant_construction fork and the
-    // connect_body fork alive after `b {`; even though `>=` immediately
-    // kills the variant_construction fork, GLR error recovery may orphan
-    // `{ … }` as a member-level ERROR node rather than a connect_body,
-    // causing `find_node_by_kind("connect_body")` to fail.  The connector
-    // type `: BoltSet` consumes the `b :` prefix so the `{` is unambiguous.
-    let source = "structure S {\n  port a : out T\n  port b : in T\n  connect a -> b : BoltSet {\n    >= )\n    <= (\n  }\n}\n";
-    let errors = lower_body_with_errors(source);
-    assert_eq!(errors.len(), 1, "expected one diagnostic, got: {errors:?}");
-    assert_eq!(errors[0].message, "syntax error in connect body: >= )…");
-    assert_eq!(errors[0].span.start as usize, source.find(">= )").unwrap());
-}
-
-#[test]
-fn lower_connect_body_malformed_param_emits_diagnostic() {
-    // `{ grade = }` produces a connect_param_assignment with has_error().
-    // When lower_connect_body is called directly, the has_error() guard fires.
-    let errors = lower_body_with_errors(
-        "structure S { port a : out T  port b : in T  connect a -> b : BoltSet { grade = } }",
-    );
-    assert!(
-        !errors.is_empty(),
-        "expected body-level diagnostic for malformed param, got none"
-    );
-    assert!(
-        errors
-            .iter()
-            .any(|e| e.message.contains("connect parameter")),
-        "expected error mentioning 'connect parameter', got: {:?}",
-        errors
-    );
-}
-
-#[test]
-fn lower_connect_body_malformed_mapping_emits_diagnostic() {
-    // `{ shaft -> }` produces a port_mapping with has_error().
-    // When lower_connect_body is called directly, the has_error() guard fires.
-    let errors = lower_body_with_errors(
-        "structure S { port a : out T  port b : in T  connect a -> b { shaft -> } }",
-    );
-    assert!(
-        !errors.is_empty(),
-        "expected body-level diagnostic for malformed mapping, got none"
-    );
-    assert!(
-        errors.iter().any(|e| e.message.contains("port mapping")),
-        "expected error mentioning 'port mapping', got: {:?}",
-        errors
-    );
 }
 
 #[test]
@@ -1740,112 +1660,14 @@ fn lower_connect_body_anonymous_tokens_not_flagged() {
     );
 }
 
-/// Deliberately passes a `constraint_definition` node to `lower_connect_body`
-/// to exercise the catch-all branch. The constraint_definition has 3 named
-/// children (identifier, param_declaration, constraint_def_predicate), none of
-/// which match any connect_body arm — so the catch-all should fire for each.
-#[test]
-fn lower_connect_body_catch_all_emits_for_unexpected_named_children() {
-    let source = "constraint def Eq { param x: Length  x > 0 }";
-    let mut ts_parser = tree_sitter::Parser::new();
-    ts_parser
-        .set_language(&tree_sitter_reify::language().into())
-        .expect("Error loading Reify grammar");
-    let tree = ts_parser.parse(source, None).expect("Failed to parse");
-    let root = tree.root_node();
-
-    assert!(
-        !root.has_error(),
-        "source should parse without errors — grammar regression?"
-    );
-
-    let Some(constraint_node) = find_node_by_kind(root, "constraint_definition") else {
-        panic!("no constraint_definition node found in parse tree — grammar regression?");
-    };
-
-    let mut lowering = Lowering::new(source);
-    lowering.lower_connect_body(constraint_node);
-    let errors = lowering.errors.borrow();
-    assert!(
-        errors.len() >= 3,
-        "expected at least 3 diagnostics (one per named child: identifier, \
-         param_declaration, constraint_def_predicate), got {}: {:?}",
-        errors.len(),
-        errors
-    );
-    assert!(
-        errors.iter().any(|e| e.message.contains("unexpected")),
-        "expected at least one error containing 'unexpected', got: {:?}",
-        errors
-    );
-}
-
-// ── Port body defensive catch-all tests ────────────────────
+// ── Port body direct tests ─────────────────────────────────
 
 /// Helper: parse source, find the port_body node, call lower_port_body
-/// directly (bypassing check_and_lower!), and return the errors.
+/// directly (outside the port leaf's `lower_guarded`), and return the errors.
 fn lower_port_body_directly(source: &str) -> Vec<ParseError> {
     lower_node_directly(source, "port_body", |l, n| {
         l.lower_port_body(n);
     })
-}
-
-/// Like `lower_port_body_directly`, but skips the clean-parse assertion.
-fn lower_port_body_with_errors(source: &str) -> Vec<ParseError> {
-    lower_node_with_errors(source, "port_body", |l, n| {
-        l.lower_port_body(n);
-    })
-}
-
-#[test]
-fn lower_port_body_error_node_emits_diagnostic() {
-    // `{ >= ) <= ( }` across two lines produces a multi-line ERROR child inside
-    // port_body. When lower_port_body is called directly, the ERROR arm fires and
-    // reports a one-line excerpt located at the ERROR's start (INV-SF-7, task #6156).
-    let source = "structure S {\n  port a : in T {\n    >= )\n    <= (\n  }\n}\n";
-    let errors = lower_port_body_with_errors(source);
-    assert_eq!(errors.len(), 1, "expected one diagnostic, got: {errors:?}");
-    assert_eq!(errors[0].message, "syntax error in port body: >= )…");
-    assert_eq!(errors[0].span.start as usize, source.find(">= )").unwrap());
-}
-
-#[test]
-fn lower_port_body_catch_all_emits_for_unexpected_named_children() {
-    // Pass a constraint_definition node to lower_port_body. Its named
-    // children (identifier, param_declaration, constraint_def_predicate)
-    // don't match any port_body arm and should hit the catch-all.
-    let source = "constraint def Eq { param x: Length  x > 0 }";
-    let mut ts_parser = tree_sitter::Parser::new();
-    ts_parser
-        .set_language(&tree_sitter_reify::language().into())
-        .expect("Error loading Reify grammar");
-    let tree = ts_parser.parse(source, None).expect("Failed to parse");
-    let root = tree.root_node();
-
-    assert!(
-        !root.has_error(),
-        "source should parse without errors — grammar regression?"
-    );
-
-    let Some(constraint_node) = find_node_by_kind(root, "constraint_definition") else {
-        panic!("no constraint_definition node found in parse tree — grammar regression?");
-    };
-
-    let mut lowering = Lowering::new(source);
-    lowering.lower_port_body(constraint_node);
-    let errors = lowering.errors.borrow();
-    assert!(
-        errors.len() >= 2,
-        "expected at least 2 diagnostics (identifier and constraint_def_predicate \
-         are unexpected in port body; param_declaration is handled), got {}: {:?}",
-        errors.len(),
-        errors
-    );
-    assert!(
-        errors.iter().any(|e| e.message.contains("unexpected")),
-        "expected at least one error containing 'unexpected', got: {:?}",
-        errors
-    );
 }
 
 #[test]
@@ -1863,25 +1685,7 @@ fn lower_port_body_extras_not_flagged() {
     );
 }
 
-// ── Guarded block ERROR arm ────────────────────────────────
-
-/// A guarded block is a member list, so its `ERROR` arm takes the member-list policy
-/// (`diagnose_error_node`): no source echo, located at the fault (INV-SF-7, task #6156).
-///
-/// Only a direct call reaches this arm. Through `parse`, `lower_member` refuses a faulty
-/// `guarded_block` via `check_and_lower!` before `lower_guarded_block` ever runs.
-#[test]
-fn lower_guarded_block_error_node_emits_diagnostic() {
-    let source = "structure S {\n  param x: Real = 1\n  where x > 0 {\n    let a = 1\n    ) (\n      ] [\n    let b = 2\n  }\n}\n";
-    let errors = lower_node_with_errors(source, "guarded_block", |l, n| {
-        l.lower_guarded_block(n);
-    });
-    assert_eq!(errors.len(), 1, "expected one diagnostic, got: {errors:?}");
-    assert_eq!(errors[0].message, "syntax error in guarded block");
-    assert_eq!(errors[0].span.start as usize, source.find(") (").unwrap());
-}
-
-// ── Constraint def defensive catch-all tests ───────────────
+// ── Constraint def direct tests ────────────────────────────
 
 /// Helper: parse source, find the constraint_definition node, call
 /// lower_constraint_def directly, and return the errors.
@@ -1889,47 +1693,6 @@ fn lower_constraint_def_directly(source: &str) -> Vec<ParseError> {
     lower_node_directly(source, "constraint_definition", |l, n| {
         l.lower_constraint_def(n);
     })
-}
-
-#[test]
-fn lower_constraint_def_catch_all_emits_for_unexpected_named_children() {
-    // Pass a structure_definition node to lower_constraint_def. Its named
-    // children (sub_declaration, port_declaration, connect_declaration)
-    // don't match constraint_def arms and should hit the catch-all.
-    // We use structure_definition because it has a "name" field (required
-    // by lower_constraint_def) and body children outside constraint scope.
-    let source = "structure S { port a : in T { param x: Length = 1 }  sub b = T() }";
-    let mut ts_parser = tree_sitter::Parser::new();
-    ts_parser
-        .set_language(&tree_sitter_reify::language().into())
-        .expect("Error loading Reify grammar");
-    let tree = ts_parser.parse(source, None).expect("Failed to parse");
-    let root = tree.root_node();
-
-    assert!(
-        !root.has_error(),
-        "source should parse without errors — grammar regression?"
-    );
-
-    let Some(struct_node) = find_node_by_kind(root, "structure_definition") else {
-        panic!("no structure_definition node found in parse tree — grammar regression?");
-    };
-
-    let mut lowering = Lowering::new(source);
-    lowering.lower_constraint_def(struct_node);
-    let errors = lowering.errors.borrow();
-    assert!(
-        errors.len() >= 2,
-        "expected at least 2 diagnostics (port_declaration, sub_declaration \
-         at minimum), got {}: {:?}",
-        errors.len(),
-        errors
-    );
-    assert!(
-        errors.iter().any(|e| e.message.contains("unexpected")),
-        "expected at least one error containing 'unexpected', got: {:?}",
-        errors
-    );
 }
 
 #[test]
@@ -1947,37 +1710,7 @@ fn lower_constraint_def_extras_not_flagged() {
     );
 }
 
-// ── Source file defensive catch-all tests ──────────────────
-
-#[test]
-fn lower_source_file_catch_all_emits_for_unexpected_named_children() {
-    // Pass a structure_definition node to lower_source_file. Its named
-    // children (identifier, param_declaration, port_declaration, etc.)
-    // don't match any top-level declaration kind and should hit the catch-all.
-    let source = "structure S { param x: Length = 1  port a : in T { param y: Length = 2 } }";
-    let mut ts_parser = tree_sitter::Parser::new();
-    ts_parser
-        .set_language(&tree_sitter_reify::language().into())
-        .expect("Error loading Reify grammar");
-    let tree = ts_parser.parse(source, None).expect("Failed to parse");
-    let root = tree.root_node();
-
-    let struct_node = find_node_by_kind(root, "structure_definition")
-        .expect("no structure_definition node found in parse tree");
-
-    let mut lowering = Lowering::new(source);
-    lowering.lower_source_file(struct_node);
-    let errors = lowering.errors.borrow();
-    assert!(
-        !errors.is_empty(),
-        "expected diagnostics for unexpected named children in source file catch-all, got none"
-    );
-    assert!(
-        errors.iter().any(|e| e.message.contains("unexpected")),
-        "expected at least one error containing 'unexpected', got: {:?}",
-        errors
-    );
-}
+// ── Source file extras test ────────────────────────────────
 
 #[test]
 fn lower_source_file_extras_not_flagged() {
@@ -2265,9 +1998,9 @@ fn decode_string_escapes_trailing_backslash_is_silently_dropped() {
 // ── Unit test for lower_interpolated_string robustness (suggestion 3) ─────
 
 /// Directly exercises `lower_interpolated_string` with a malformed empty
-/// hole `{}` to verify the function-level robustness fix, *bypassing*
-/// `check_and_lower!` (which fires at the `let_declaration` level and
-/// prevents the function from being called in the full-pipeline path).
+/// hole `{}` to verify the function-level robustness fix in isolation from
+/// the enclosing `let_declaration`'s leaf guard, `lower_guarded`, which
+/// refuses the faulty let after lowering it.
 ///
 /// Verifies that:
 /// 1. The function returns `Some(...)` — the string is NOT silently dropped.
@@ -2291,7 +2024,7 @@ fn lower_interpolated_string_malformed_hole_produces_diagnostic() {
         "the interpolated_string node must have has_error=true for this test to be meaningful"
     );
 
-    // Call lower_interpolated_string directly, bypassing check_and_lower!
+    // Call lower_interpolated_string directly, outside the let's leaf guard
     let lowering = Lowering::new(source);
     let result = lowering.lower_interpolated_string(interp_node);
     let errors = lowering.errors.into_inner();

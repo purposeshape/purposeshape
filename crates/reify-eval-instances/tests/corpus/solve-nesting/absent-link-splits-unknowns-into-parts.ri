@@ -1,0 +1,9 @@
+structure def S {
+    param link : Bool = false
+    let a : Length = auto
+    let b : Length = auto
+    constraint a >= 5mm
+    constraint a <= 3mm
+    constraint b == 7mm
+    constraint a + b <= 100mm where link
+}

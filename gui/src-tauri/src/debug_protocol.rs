@@ -1279,7 +1279,7 @@ dimension before choosing a unit."
                 "properties": {
                     "format": {
                         "type": "string",
-                        "enum": crate::commands::EXPORT_FORMAT_SPELLINGS.map(|(spelling, _)| spelling),
+                        "enum": reify_ir::ExportFormat::all_spellings().collect::<Vec<_>>(),
                         "description": "Export format spelling; the geometry kernel refuses a \
                                         format it cannot write."
                     },
@@ -2316,8 +2316,7 @@ pub async fn reify_save_file_on_engine_and_refresh_baseline(
 /// geometry to `output_path`, then refresh the delta baseline.
 ///
 /// The format spelling is resolved by [`crate::commands::parse_export_format`],
-/// the SAME map `commands::export_impl` uses, so the AI surface and the GUI
-/// command cannot drift on which formats exist.
+/// the same resolver `commands::export_impl` uses.
 ///
 /// **Pure I/O: this commits no new engine state** — see
 /// [`reify_save_file_on_engine_and_refresh_baseline`] for why it routes

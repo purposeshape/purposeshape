@@ -119,6 +119,16 @@ def refuse_unscoped_run_ignored(owner: str, heavy_only: bool, run_ignored: bool)
         )
 
 
+def refuse_partial_dep_info_check(owner: str, dep_info_check: bool, force_scope_all: bool) -> None:
+    """The harness dep-info check reads every harness unit's dep-info, which only a debug pass over
+    the whole workspace makes fresh; on a narrower pass it would red on the units it skipped."""
+    if dep_info_check and not force_scope_all:
+        raise ValueError(
+            f"{owner}: the harness dep-info check runs only where the debug pass covers the whole "
+            f"workspace (harness_dep_info_check={dep_info_check}, force_scope_all={force_scope_all})"
+        )
+
+
 @dataclass(frozen=True)
 class RolePolicy:
     default_profile: ProfileSelection
@@ -137,6 +147,7 @@ class RolePolicy:
     sweep_ledger: bool
     gui_feature_test_pass: bool
     admission_exempt: bool
+    harness_dep_info_check: bool
 
     def __post_init__(self):
         if self.test_wall_default is not None and not knobs.is_duration(self.test_wall_default):
@@ -148,6 +159,7 @@ class RolePolicy:
         refuse_unscoped_run_ignored(
             "RolePolicy", self.heavy is HeavyFilter.ONLY, bool(self.runs_ignored_in)
         )
+        refuse_partial_dep_info_check("RolePolicy", self.harness_dep_info_check, self.force_scope_all)
 
 
 @dataclass(frozen=True)
@@ -180,6 +192,7 @@ ROLE_TABLE: Mapping[Role, RolePolicy] = MappingProxyType(
             sweep_ledger=False,
             gui_feature_test_pass=True,
             admission_exempt=False,
+            harness_dep_info_check=False,
         ),
         Role.MERGE: RolePolicy(
             default_profile=ProfileSelection.BOTH,
@@ -198,6 +211,7 @@ ROLE_TABLE: Mapping[Role, RolePolicy] = MappingProxyType(
             sweep_ledger=False,
             gui_feature_test_pass=True,
             admission_exempt=True,
+            harness_dep_info_check=True,
         ),
         Role.OFFLINE: RolePolicy(
             default_profile=ProfileSelection.BOTH,
@@ -216,6 +230,7 @@ ROLE_TABLE: Mapping[Role, RolePolicy] = MappingProxyType(
             sweep_ledger=False,
             gui_feature_test_pass=False,
             admission_exempt=False,
+            harness_dep_info_check=False,
         ),
         Role.BACKGROUND: RolePolicy(
             default_profile=ProfileSelection.BOTH,
@@ -234,6 +249,7 @@ ROLE_TABLE: Mapping[Role, RolePolicy] = MappingProxyType(
             sweep_ledger=True,
             gui_feature_test_pass=True,
             admission_exempt=False,
+            harness_dep_info_check=True,
         ),
     }
 )

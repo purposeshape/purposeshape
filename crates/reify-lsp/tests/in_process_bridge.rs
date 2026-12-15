@@ -6,15 +6,18 @@
 //! (`ReifyLanguageServer::state()`, `NotificationSink`): a probe sink that
 //! records whether the `state` write lock was free when a log line arrived.
 //! See `log_message_is_never_called_while_the_state_write_lock_is_held`.
+//!
+//! These tests carry no wall-clock deadline of their own: a hung test is caught
+//! and named by nextest's per-test `slow-timeout` in `.config/nextest.toml`
+//! `[profile.default]`.
 
 use reify_lsp::bridge::InProcessLsp;
-use reify_lsp::bridge::error_prefix;
+use reify_lsp::lsp_method::{LspMethod, UnsupportedLspMethod};
 use reify_lsp::server::{LogLine, NotificationSink, ReifyLanguageServer, ServerState};
 use reify_test_support::assert_warn_count;
 use reify_test_support::warn_counting_guard;
 use serde_json::json;
 use std::sync::{Arc, Mutex, OnceLock};
-use std::time::Duration;
 use tokio::sync::RwLock;
 use tower_lsp::lsp_types::{
     Diagnostic, DidChangeTextDocumentParams, InitializeParams, MessageType,
@@ -39,6 +42,13 @@ async fn assert_malformed_params_returns_error(lsp: &InProcessLsp, method: &str,
         err.contains(fragment),
         "error message should contain '{fragment}', got: {err}"
     );
+}
+
+/// `method`'s params-error prefix, for a method the caller knows reads params.
+fn params_error_prefix(method: LspMethod) -> &'static str {
+    method
+        .params_error_prefix()
+        .unwrap_or_else(|| panic!("{method} reads no params, so it has no params-error prefix"))
 }
 
 /// Assert that calling `handle_request("shutdown", params)` returns exactly `Ok(Value::Null)`.
@@ -165,63 +175,6 @@ fn completion_items(response: &serde_json::Value) -> &[serde_json::Value] {
     );
 }
 
-/// Default hang-guard timeout in seconds, applied to all async bridge tests via the `hang_guard!` macro.
-///
-/// Fifteen seconds is long enough to absorb CPU contention when the full workspace
-/// test suite (~13.6k tests) runs concurrently — several bridge tests drive the
-/// synchronous reify compiler (`did_open → compute_diagnostics_with_state`) plus
-/// `parse_with_stdlib` (via `spawn_blocking`), which together can exceed a tighter
-/// budget under load even though each completes correctly in isolation — and short
-/// enough that a genuine infinite hang still surfaces quickly.  All call sites
-/// reference this constant so that a single change here adjusts the timeout
-/// project-wide.  (Raised from 5s after `goto_definition_returns_location` flaked
-/// at 5.683s under full-suite load — see esc-4406-54.)
-const HANG_GUARD_SECS: u64 = 15;
-
-/// Ergonomic wrapper around [`with_hang_guard`] that supplies the default timeout.
-///
-/// `hang_guard!(future)` expands to `with_hang_guard(HANG_GUARD_SECS, future).await`.
-/// `hang_guard!(secs, future)` expands to `with_hang_guard(secs, future).await`.
-///
-/// The two-arg form exists for tests that need a custom timeout; most tests should
-/// use the single-arg form, which references the project-wide [`HANG_GUARD_SECS`]
-/// constant so that all default-timeout sites can be tuned in one place.
-macro_rules! hang_guard {
-    ($future:expr) => {
-        with_hang_guard(HANG_GUARD_SECS, $future).await
-    };
-    ($secs:expr, $future:expr) => {
-        with_hang_guard($secs, $future).await
-    };
-}
-
-/// Wrap `f` in a timeout and panic with a descriptive message if the timeout fires.
-///
-/// This helper guards all async bridge tests against infinite hangs: a future
-/// that blocks forever (e.g. waiting on a channel that never receives) will be
-/// detected within `seconds` seconds and surface as a panic rather than causing
-/// the test suite to hang silently.
-///
-/// Most tests use this via the [`hang_guard!`] macro, which supplies the default
-/// [`HANG_GUARD_SECS`] timeout and includes `.await`. Call this function directly
-/// only when a custom timeout is needed (e.g. `panics_on_timeout`).
-///
-/// The `#[track_caller]` attribute auto-derives the caller's file:line location,
-/// which appears in the panic message to make hangs immediately attributable to
-/// the specific test that timed out.
-///
-/// # Panics
-///
-/// Panics with `"{caller} must not hang (timed out after {seconds}s)"` if
-/// `f` does not complete within `seconds` seconds, where `{caller}` is the
-/// auto-derived file:line of the call site.
-async fn with_hang_guard<F: std::future::Future<Output = ()>>(seconds: u64, f: F) {
-    let caller = std::panic::Location::caller();
-    tokio::time::timeout(Duration::from_secs(seconds), f)
-        .await
-        .unwrap_or_else(|_| panic!("{caller} must not hang (timed out after {seconds}s)"));
-}
-
 /// Assert that `result` is either `Ok(val)` or a well-defined non-empty `Err`.
 ///
 /// Returns `Some(val)` when `result` is `Ok(val)` — the caller may inspect `val`
@@ -257,9 +210,6 @@ fn assert_ok_or_nonempty_err(
 /// to other threads that don't have the guard.  current_thread avoids this.
 #[tokio::test(flavor = "current_thread")]
 async fn set_default_guard_captures_warn_on_current_thread() {
-    // Inoculate against tracing's per-callsite Interest cache — see
-    // `prime_tracing_callsite_cache` in reify-test-support for why.
-    reify_test_support::prime_tracing_callsite_cache();
     let (_guard, warn_count) = warn_counting_guard();
 
     tracing::warn!("test");
@@ -273,206 +223,196 @@ async fn set_default_guard_captures_warn_on_current_thread() {
 
 #[tokio::test]
 async fn initialize_returns_server_capabilities() {
-    hang_guard!(async {
-        let lsp = InProcessLsp::new();
+    let lsp = InProcessLsp::new();
 
-        let result = lsp
-            .handle_request("initialize", reify_test_support::minimal_init_params())
-            .await
-            .expect("initialize should succeed");
+    let result = lsp
+        .handle_request("initialize", reify_test_support::minimal_init_params())
+        .await
+        .expect("initialize should succeed");
 
-        // Should return ServerCapabilities with our providers
-        let caps = &result["capabilities"];
-        assert!(
-            caps["hoverProvider"].as_bool().unwrap_or(false) || caps["hoverProvider"].is_object(),
-            "should advertise hover provider"
-        );
-        assert!(
-            caps["definitionProvider"].as_bool().unwrap_or(false)
-                || caps["definitionProvider"].is_object(),
-            "should advertise definition provider"
-        );
-        assert!(
-            caps["completionProvider"].is_object(),
-            "should advertise completion provider"
-        );
-        assert!(
-            caps["textDocumentSync"].is_number() || caps["textDocumentSync"].is_object(),
-            "should advertise text document sync"
-        );
-    });
+    // Should return ServerCapabilities with our providers
+    let caps = &result["capabilities"];
+    assert!(
+        caps["hoverProvider"].as_bool().unwrap_or(false) || caps["hoverProvider"].is_object(),
+        "should advertise hover provider"
+    );
+    assert!(
+        caps["definitionProvider"].as_bool().unwrap_or(false)
+            || caps["definitionProvider"].is_object(),
+        "should advertise definition provider"
+    );
+    assert!(
+        caps["completionProvider"].is_object(),
+        "should advertise completion provider"
+    );
+    assert!(
+        caps["textDocumentSync"].is_number() || caps["textDocumentSync"].is_object(),
+        "should advertise text document sync"
+    );
 }
 
 #[tokio::test]
 async fn did_open_and_completion_returns_items() {
-    hang_guard!(async {
-        let lsp = initialized_lsp().await;
+    let lsp = initialized_lsp().await;
 
-        open_bracket_doc(&lsp).await;
+    open_bracket_doc(&lsp).await;
 
-        // Request completions
-        let result = lsp
-            .handle_request(
-                "textDocument/completion",
-                json!({
-                    "textDocument": { "uri": "file:///test.ri" },
-                    "position": { "line": 1, "character": 0 }
-                }),
-            )
-            .await
-            .expect("completion should succeed");
+    // Request completions
+    let result = lsp
+        .handle_request(
+            "textDocument/completion",
+            json!({
+                "textDocument": { "uri": "file:///test.ri" },
+                "position": { "line": 1, "character": 0 }
+            }),
+        )
+        .await
+        .expect("completion should succeed");
 
-        // Should return completion items in either CompletionResponse variant.
-        let items = completion_items(&result);
-        assert!(
-            !items.is_empty(),
-            "completion should return non-empty items for bracket source"
-        );
-    });
+    // Should return completion items in either CompletionResponse variant.
+    let items = completion_items(&result);
+    assert!(
+        !items.is_empty(),
+        "completion should return non-empty items for bracket source"
+    );
 }
 
 #[tokio::test]
 async fn hover_returns_info_for_known_symbol() {
-    hang_guard!(async {
-        let lsp = initialized_lsp().await;
+    let lsp = initialized_lsp().await;
 
-        open_bracket_doc(&lsp).await;
+    open_bracket_doc(&lsp).await;
 
-        let result = lsp
-            .handle_request(
-                "textDocument/hover",
-                json!({
-                    "textDocument": { "uri": "file:///test.ri" },
-                    "position": { "line": 1, "character": 10 }
-                }),
-            )
-            .await
-            .expect("hover should succeed");
+    let result = lsp
+        .handle_request(
+            "textDocument/hover",
+            json!({
+                "textDocument": { "uri": "file:///test.ri" },
+                "position": { "line": 1, "character": 10 }
+            }),
+        )
+        .await
+        .expect("hover should succeed");
 
-        // Hover should return non-null info for 'width' parameter
-        assert!(
-            !result.is_null(),
-            "hover should return info for known symbol, got null"
-        );
-        assert!(
-            result["contents"].is_object()
-                || result["contents"].is_string()
-                || result["contents"].is_array(),
-            "hover result should have contents"
-        );
-    });
+    // Hover should return non-null info for 'width' parameter
+    assert!(
+        !result.is_null(),
+        "hover should return info for known symbol, got null"
+    );
+    assert!(
+        result["contents"].is_object()
+            || result["contents"].is_string()
+            || result["contents"].is_array(),
+        "hover result should have contents"
+    );
 }
 
 #[tokio::test]
 async fn hover_on_documented_structure_shows_doc_via_bridge() {
-    hang_guard!(async {
-        let lsp = initialized_lsp().await;
+    let lsp = initialized_lsp().await;
 
-        let source = "/// A bracket.\nstructure Bracket {\n    param width: Length = 80mm\n}";
-        lsp.handle_request(
-            "textDocument/didOpen",
-            did_open_params("file:///test.ri", source),
+    let source = "/// A bracket.\nstructure Bracket {\n    param width: Length = 80mm\n}";
+    lsp.handle_request(
+        "textDocument/didOpen",
+        did_open_params("file:///test.ri", source),
+    )
+    .await
+    .unwrap();
+
+    let result = lsp
+        .handle_request(
+            "textDocument/hover",
+            json!({
+                "textDocument": { "uri": "file:///test.ri" },
+                "position": { "line": 1, "character": 12 }
+            }),
         )
         .await
-        .unwrap();
+        .expect("hover should succeed");
 
-        let result = lsp
-            .handle_request(
-                "textDocument/hover",
-                json!({
-                    "textDocument": { "uri": "file:///test.ri" },
-                    "position": { "line": 1, "character": 12 }
-                }),
-            )
-            .await
-            .expect("hover should succeed");
-
-        // Hover should return non-null info containing doc comment
-        assert!(
-            !result.is_null(),
-            "hover should return info for documented structure, got null"
-        );
-        let contents = &result["contents"];
-        let hover_text = contents["value"]
-            .as_str()
-            .unwrap_or_else(|| contents.as_str().unwrap_or(""));
-        assert!(
-            hover_text.contains("A bracket."),
-            "hover should contain doc comment 'A bracket.', got: {hover_text}"
-        );
-    });
+    // Hover should return non-null info containing doc comment
+    assert!(
+        !result.is_null(),
+        "hover should return info for documented structure, got null"
+    );
+    let contents = &result["contents"];
+    let hover_text = contents["value"]
+        .as_str()
+        .unwrap_or_else(|| contents.as_str().unwrap_or(""));
+    assert!(
+        hover_text.contains("A bracket."),
+        "hover should contain doc comment 'A bracket.', got: {hover_text}"
+    );
 }
 
 #[tokio::test]
 async fn goto_definition_returns_location() {
-    hang_guard!(async {
-        let lsp = initialized_lsp().await;
+    let lsp = initialized_lsp().await;
 
-        open_bracket_doc(&lsp).await;
+    open_bracket_doc(&lsp).await;
 
-        // Position on 'thickness' in a constraint line (line 9, col 15)
-        let result = lsp
-            .handle_request(
-                "textDocument/definition",
-                json!({
-                    "textDocument": { "uri": "file:///test.ri" },
-                    "position": { "line": 9, "character": 15 }
-                }),
-            )
-            .await
-            .expect("goto-definition should succeed");
+    // Position on 'thickness' in a constraint line (line 9, col 15)
+    let result = lsp
+        .handle_request(
+            "textDocument/definition",
+            json!({
+                "textDocument": { "uri": "file:///test.ri" },
+                "position": { "line": 9, "character": 15 }
+            }),
+        )
+        .await
+        .expect("goto-definition should succeed");
 
-        // Should return a location (or null if not found — but for thickness it should find it)
-        assert!(
-            !result.is_null(),
-            "goto-definition should return a location for 'thickness'"
-        );
-        assert!(
-            result["uri"].is_string() || result["targetUri"].is_string(),
-            "goto-definition result should have a URI"
-        );
-    });
+    // Should return a location (or null if not found — but for thickness it should find it)
+    assert!(
+        !result.is_null(),
+        "goto-definition should return a location for 'thickness'"
+    );
+    assert!(
+        result["uri"].is_string() || result["targetUri"].is_string(),
+        "goto-definition result should have a URI"
+    );
 }
 
 #[tokio::test]
 async fn diagnostics_captured_after_did_open_with_syntax_error() {
-    hang_guard!(async {
-        let lsp = initialized_lsp().await;
+    let lsp = initialized_lsp().await;
 
-        // Open a document with a syntax error
-        let broken_source = "structure {";
-        let uri = "file:///broken.ri";
-        lsp.handle_request("textDocument/didOpen", did_open_params(uri, broken_source))
-            .await
-            .unwrap();
+    // Open a document with a syntax error
+    let broken_source = "structure {";
+    let uri = "file:///broken.ri";
+    lsp.handle_request("textDocument/didOpen", did_open_params(uri, broken_source))
+        .await
+        .unwrap();
 
-        // Get diagnostics from the bridge (async to properly await the RwLock)
-        let diags = lsp.get_diagnostics(uri).await;
-        assert!(
-            !diags.is_empty(),
-            "should have diagnostics for broken source"
-        );
+    // Get diagnostics from the bridge (async to properly await the RwLock)
+    let diags = lsp.get_diagnostics(uri).await;
+    assert!(
+        !diags.is_empty(),
+        "should have diagnostics for broken source"
+    );
 
-        // Check at least one is an error
-        let has_error = diags.iter().any(|d| {
-            d.get("severity")
-                .and_then(|s| s.as_u64())
-                .map(|s| s == 1) // DiagnosticSeverity::ERROR = 1
-                .unwrap_or(false)
-        });
-        assert!(has_error, "should have at least one error diagnostic");
+    // Check at least one is an error
+    let has_error = diags.iter().any(|d| {
+        d.get("severity")
+            .and_then(|s| s.as_u64())
+            .map(|s| s == 1) // DiagnosticSeverity::ERROR = 1
+            .unwrap_or(false)
     });
+    assert!(has_error, "should have at least one error diagnostic");
 }
 
 /// Malformed (non-object) params should return an Err containing
-/// [`error_prefix::INITIALIZE_PARAMS`].
+/// `LspMethod::Initialize`'s params-error prefix.
 #[tokio::test]
 async fn initialize_with_malformed_params_returns_error() {
-    hang_guard!(async {
-        let lsp = InProcessLsp::new();
-        assert_malformed_params_returns_error(&lsp, "initialize", error_prefix::INITIALIZE_PARAMS)
-            .await;
-    });
+    let lsp = InProcessLsp::new();
+    assert_malformed_params_returns_error(
+        &lsp,
+        "initialize",
+        params_error_prefix(LspMethod::Initialize),
+    )
+    .await;
 }
 
 /// Notifications with malformed params should propagate deserialization errors as Err,
@@ -482,92 +422,80 @@ async fn initialize_with_malformed_params_returns_error() {
 /// — deserialization failures are surfaced to the caller even for one-way messages.
 #[tokio::test]
 async fn notification_with_malformed_params_returns_error() {
-    hang_guard!(async {
-        let lsp = InProcessLsp::new();
-        assert_malformed_params_returns_error(
-            &lsp,
-            "textDocument/didOpen",
-            error_prefix::DID_OPEN_PARAMS,
-        )
-        .await;
-    });
+    let lsp = InProcessLsp::new();
+    assert_malformed_params_returns_error(
+        &lsp,
+        "textDocument/didOpen",
+        params_error_prefix(LspMethod::DidOpen),
+    )
+    .await;
 }
 
-/// An unknown/unsupported method name should return Err, not panic or silently succeed.
-///
-/// This documents the `other => Err(...)` arm of `handle_request`'s match expression.
+/// An unknown/unsupported method name returns Err with today's exact text, not a
+/// panic or a silent success.
 #[tokio::test]
 async fn unsupported_method_returns_error() {
-    hang_guard!(async {
-        let lsp = InProcessLsp::new();
+    let lsp = InProcessLsp::new();
 
-        let result = lsp.handle_request("textDocument/foobar", json!({})).await;
+    let err = lsp
+        .handle_request("textDocument/foobar", json!({}))
+        .await
+        .expect_err("an unsupported method must return Err");
+    assert_eq!(err, "unsupported LSP method: textDocument/foobar");
 
-        assert!(
-            result.is_err(),
-            "unsupported method should return Err, got: {:?}",
-            result
-        );
-        let err = result.unwrap_err();
-        // The constant covers the prefix; the method name appears as a suffix after the colon.
-        assert!(
-            err.contains(error_prefix::UNSUPPORTED_METHOD),
-            "error message should contain '{}', got: {err}",
-            error_prefix::UNSUPPORTED_METHOD
-        );
-    });
+    let err = lsp
+        .handle_request("", json!({}))
+        .await
+        .expect_err("an empty method name must return Err");
+    assert_eq!(err, "unsupported LSP method: ");
 }
 
 /// Wrong field type within a valid-looking object should return Err containing
 /// "initialize params error".
 #[tokio::test]
 async fn initialize_with_invalid_field_type_returns_error() {
-    hang_guard!(async {
-        let lsp = InProcessLsp::new();
+    let lsp = InProcessLsp::new();
 
-        // processId is an Option<u32> in InitializeParams — passing a string makes
-        // deserialization fail, exercising the error-propagation path.
-        let result = lsp
-            .handle_request("initialize", json!({ "processId": "not_a_number" }))
-            .await;
+    // processId is an Option<u32> in InitializeParams — passing a string makes
+    // deserialization fail, exercising the error-propagation path.
+    let result = lsp
+        .handle_request("initialize", json!({ "processId": "not_a_number" }))
+        .await;
 
-        assert!(
-            result.is_err(),
-            "server should return Err on invalid field type"
-        );
-        let err = result.unwrap_err();
-        assert!(
-            err.contains(error_prefix::INITIALIZE_PARAMS),
-            "error message should contain '{}', got: {err}",
-            error_prefix::INITIALIZE_PARAMS
-        );
-    });
+    assert!(
+        result.is_err(),
+        "server should return Err on invalid field type"
+    );
+    let err = result.unwrap_err();
+    assert!(
+        err.contains(params_error_prefix(LspMethod::Initialize)),
+        "error message should contain '{}', got: {err}",
+        params_error_prefix(LspMethod::Initialize)
+    );
 }
 
 /// Missing required `capabilities` field should return Err containing
-/// [`error_prefix::INITIALIZE_PARAMS`].
+/// `LspMethod::Initialize`'s params-error prefix.
 ///
 /// `json!({})` is a valid JSON object, but `InitializeParams` requires a `capabilities`
 /// field. This tests that strict serde deserialization surfaces the missing-field error
 /// rather than silently substituting a default.
 #[tokio::test]
 async fn initialize_with_missing_capabilities_returns_error() {
-    hang_guard!(async {
-        let lsp = InProcessLsp::new();
+    let lsp = InProcessLsp::new();
 
-        let result = lsp.handle_request("initialize", json!({})).await;
+    let result = lsp.handle_request("initialize", json!({})).await;
 
-        assert!(
-            result.is_err(),
-            "server should return Err when capabilities field is missing"
-        );
-        let err = result.unwrap_err();
-        assert!(
-            err.contains(error_prefix::INITIALIZE_PARAMS),
-            "error message should contain '{}', got: {err}",
-            error_prefix::INITIALIZE_PARAMS
-        );
-    });
+    assert!(
+        result.is_err(),
+        "server should return Err when capabilities field is missing"
+    );
+    let err = result.unwrap_err();
+    assert!(
+        err.contains(params_error_prefix(LspMethod::Initialize)),
+        "error message should contain '{}', got: {err}",
+        params_error_prefix(LspMethod::Initialize)
+    );
 }
 
 /// A failed initialize call should not corrupt server state — a subsequent valid
@@ -578,27 +506,25 @@ async fn initialize_with_missing_capabilities_returns_error() {
 /// pre-initialized state.
 #[tokio::test]
 async fn initialize_error_does_not_corrupt_server_state() {
-    hang_guard!(async {
-        let lsp = InProcessLsp::new();
+    let lsp = InProcessLsp::new();
 
-        // First call: should fail.
-        let err_result = lsp.handle_request("initialize", json!(42)).await;
-        assert!(
-            err_result.is_err(),
-            "initialize with json!(42) should return Err, got: {:?}",
-            err_result
-        );
+    // First call: should fail.
+    let err_result = lsp.handle_request("initialize", json!(42)).await;
+    assert!(
+        err_result.is_err(),
+        "initialize with json!(42) should return Err, got: {:?}",
+        err_result
+    );
 
-        // Second call on the same instance: should succeed and return a well-formed response.
-        let ok_result = lsp
-            .handle_request("initialize", reify_test_support::minimal_init_params())
-            .await;
-        let val = ok_result.expect("initialize after a failed attempt should succeed");
-        assert!(
-            val.get("capabilities").is_some(),
-            "recovery response should contain capabilities"
-        );
-    });
+    // Second call on the same instance: should succeed and return a well-formed response.
+    let ok_result = lsp
+        .handle_request("initialize", reify_test_support::minimal_init_params())
+        .await;
+    let val = ok_result.expect("initialize after a failed attempt should succeed");
+    assert!(
+        val.get("capabilities").is_some(),
+        "recovery response should contain capabilities"
+    );
 }
 
 /// The `initialized` notification should return exactly `Ok(Value::Null)`.
@@ -611,21 +537,19 @@ async fn initialize_error_does_not_corrupt_server_state() {
 /// arm separately.
 #[tokio::test]
 async fn initialized_returns_ok_null() {
-    hang_guard!(async {
-        let lsp = InProcessLsp::new();
-        lsp.handle_request("initialize", reify_test_support::minimal_init_params())
-            .await
-            .expect("initialize should succeed before testing initialized");
+    let lsp = InProcessLsp::new();
+    lsp.handle_request("initialize", reify_test_support::minimal_init_params())
+        .await
+        .expect("initialize should succeed before testing initialized");
 
-        let result = lsp.handle_request("initialized", json!({})).await;
+    let result = lsp.handle_request("initialized", json!({})).await;
 
-        let val = result.expect("initialized should return Ok");
-        assert_eq!(
-            val,
-            serde_json::Value::Null,
-            "initialized should return exactly Ok(Value::Null)"
-        );
-    });
+    let val = result.expect("initialized should return Ok");
+    assert_eq!(
+        val,
+        serde_json::Value::Null,
+        "initialized should return exactly Ok(Value::Null)"
+    );
 }
 
 /// A valid `textDocument/didOpen` notification should return exactly `Ok(Value::Null)`.
@@ -635,23 +559,21 @@ async fn initialized_returns_ok_null() {
 /// didOpen is sent after the initialize/initialized handshake.
 #[tokio::test]
 async fn did_open_returns_ok_null() {
-    hang_guard!(async {
-        let lsp = initialized_lsp().await;
+    let lsp = initialized_lsp().await;
 
-        let result = lsp
-            .handle_request(
-                "textDocument/didOpen",
-                did_open_params("file:///test.ri", reify_test_support::bracket_source()),
-            )
-            .await
-            .expect("didOpen should return Ok");
+    let result = lsp
+        .handle_request(
+            "textDocument/didOpen",
+            did_open_params("file:///test.ri", reify_test_support::bracket_source()),
+        )
+        .await
+        .expect("didOpen should return Ok");
 
-        assert_eq!(
-            result,
-            serde_json::Value::Null,
-            "didOpen should return exactly Ok(Value::Null)"
-        );
-    });
+    assert_eq!(
+        result,
+        serde_json::Value::Null,
+        "didOpen should return exactly Ok(Value::Null)"
+    );
 }
 
 /// Malformed (non-object) params for `initialized` should return an Err
@@ -662,15 +584,13 @@ async fn did_open_returns_ok_null() {
 /// surfaced to the caller rather than silently ignored.
 #[tokio::test]
 async fn initialized_with_malformed_params_returns_error() {
-    hang_guard!(async {
-        let lsp = InProcessLsp::new();
-        assert_malformed_params_returns_error(
-            &lsp,
-            "initialized",
-            error_prefix::INITIALIZED_PARAMS,
-        )
-        .await;
-    });
+    let lsp = InProcessLsp::new();
+    assert_malformed_params_returns_error(
+        &lsp,
+        "initialized",
+        params_error_prefix(LspMethod::Initialized),
+    )
+    .await;
 }
 
 /// LSP clients (e.g. some VS Code extensions, Neovim) may send `params: null` for
@@ -681,22 +601,20 @@ async fn initialized_with_malformed_params_returns_error() {
 /// rather than a deserialization error.
 #[tokio::test]
 async fn initialized_with_null_params_returns_ok() {
-    hang_guard!(async {
-        let lsp = initialized_lsp().await;
+    let lsp = initialized_lsp().await;
 
-        // Value::Null simulates a JSON-RPC client that omits params or sends null
-        // for a notification with no meaningful payload.
-        let result = lsp
-            .handle_request("initialized", serde_json::Value::Null)
-            .await;
+    // Value::Null simulates a JSON-RPC client that omits params or sends null
+    // for a notification with no meaningful payload.
+    let result = lsp
+        .handle_request("initialized", serde_json::Value::Null)
+        .await;
 
-        let val = result.expect("initialized with null params should return Ok");
-        assert_eq!(
-            val,
-            serde_json::Value::Null,
-            "initialized with null params should return exactly Ok(Value::Null)"
-        );
-    });
+    let val = result.expect("initialized with null params should return Ok");
+    assert_eq!(
+        val,
+        serde_json::Value::Null,
+        "initialized with null params should return exactly Ok(Value::Null)"
+    );
 }
 
 /// Malformed params for `textDocument/didOpen` should return an Err
@@ -708,15 +626,13 @@ async fn initialized_with_null_params_returns_ok() {
 /// didOpen is sent after the initialize/initialized handshake.
 #[tokio::test]
 async fn did_open_with_malformed_params_returns_error() {
-    hang_guard!(async {
-        let lsp = initialized_lsp().await;
-        assert_malformed_params_returns_error(
-            &lsp,
-            "textDocument/didOpen",
-            error_prefix::DID_OPEN_PARAMS,
-        )
-        .await;
-    });
+    let lsp = initialized_lsp().await;
+    assert_malformed_params_returns_error(
+        &lsp,
+        "textDocument/didOpen",
+        params_error_prefix(LspMethod::DidOpen),
+    )
+    .await;
 }
 
 /// Malformed params for `textDocument/didChange` should return an Err
@@ -726,15 +642,13 @@ async fn did_open_with_malformed_params_returns_error() {
 /// params are surfaced to the caller rather than silently ignored.
 #[tokio::test]
 async fn did_change_with_malformed_params_returns_error() {
-    hang_guard!(async {
-        let lsp = initialized_lsp().await;
-        assert_malformed_params_returns_error(
-            &lsp,
-            "textDocument/didChange",
-            error_prefix::DID_CHANGE_PARAMS,
-        )
-        .await;
-    });
+    let lsp = initialized_lsp().await;
+    assert_malformed_params_returns_error(
+        &lsp,
+        "textDocument/didChange",
+        params_error_prefix(LspMethod::DidChange),
+    )
+    .await;
 }
 
 /// A valid `textDocument/didChange` notification should return exactly `Ok(Value::Null)`.
@@ -744,31 +658,29 @@ async fn did_change_with_malformed_params_returns_error() {
 /// realistic open → change lifecycle rather than coupling to lenient missing-URI behavior.
 #[tokio::test]
 async fn did_change_returns_ok_null() {
-    hang_guard!(async {
-        let lsp = initialized_lsp().await;
+    let lsp = initialized_lsp().await;
 
-        open_bracket_doc(&lsp).await;
+    open_bracket_doc(&lsp).await;
 
-        let result = lsp
-            .handle_request(
-                "textDocument/didChange",
-                json!({
-                    "textDocument": {
-                        "uri": "file:///test.ri",
-                        "version": 2
-                    },
-                    "contentChanges": [{ "text": reify_test_support::bracket_source() }]
-                }),
-            )
-            .await
-            .expect("didChange should return Ok");
+    let result = lsp
+        .handle_request(
+            "textDocument/didChange",
+            json!({
+                "textDocument": {
+                    "uri": "file:///test.ri",
+                    "version": 2
+                },
+                "contentChanges": [{ "text": reify_test_support::bracket_source() }]
+            }),
+        )
+        .await
+        .expect("didChange should return Ok");
 
-        assert_eq!(
-            result,
-            serde_json::Value::Null,
-            "didChange should return exactly Ok(Value::Null)"
-        );
-    });
+    assert_eq!(
+        result,
+        serde_json::Value::Null,
+        "didChange should return exactly Ok(Value::Null)"
+    );
 }
 
 /// Malformed params for `textDocument/didClose` should return an Err
@@ -778,15 +690,13 @@ async fn did_change_returns_ok_null() {
 /// params are surfaced to the caller rather than silently ignored.
 #[tokio::test]
 async fn did_close_with_malformed_params_returns_error() {
-    hang_guard!(async {
-        let lsp = initialized_lsp().await;
-        assert_malformed_params_returns_error(
-            &lsp,
-            "textDocument/didClose",
-            error_prefix::DID_CLOSE_PARAMS,
-        )
-        .await;
-    });
+    let lsp = initialized_lsp().await;
+    assert_malformed_params_returns_error(
+        &lsp,
+        "textDocument/didClose",
+        params_error_prefix(LspMethod::DidClose),
+    )
+    .await;
 }
 
 /// A valid `textDocument/didClose` notification should return exactly `Ok(Value::Null)`.
@@ -796,29 +706,27 @@ async fn did_close_with_malformed_params_returns_error() {
 /// realistic open → close lifecycle rather than coupling to lenient missing-URI behavior.
 #[tokio::test]
 async fn did_close_returns_ok_null() {
-    hang_guard!(async {
-        let lsp = initialized_lsp().await;
+    let lsp = initialized_lsp().await;
 
-        open_bracket_doc(&lsp).await;
+    open_bracket_doc(&lsp).await;
 
-        let result = lsp
-            .handle_request(
-                "textDocument/didClose",
-                json!({
-                    "textDocument": {
-                        "uri": "file:///test.ri"
-                    }
-                }),
-            )
-            .await
-            .expect("didClose should return Ok");
+    let result = lsp
+        .handle_request(
+            "textDocument/didClose",
+            json!({
+                "textDocument": {
+                    "uri": "file:///test.ri"
+                }
+            }),
+        )
+        .await
+        .expect("didClose should return Ok");
 
-        assert_eq!(
-            result,
-            serde_json::Value::Null,
-            "didClose should return exactly Ok(Value::Null)"
-        );
-    });
+    assert_eq!(
+        result,
+        serde_json::Value::Null,
+        "didClose should return exactly Ok(Value::Null)"
+    );
 }
 
 /// Malformed params for `textDocument/completion` should return an Err
@@ -830,15 +738,13 @@ async fn did_close_returns_ok_null() {
 /// completion is sent after the initialize/initialized handshake.
 #[tokio::test]
 async fn completion_with_malformed_params_returns_error() {
-    hang_guard!(async {
-        let lsp = initialized_lsp().await;
-        assert_malformed_params_returns_error(
-            &lsp,
-            "textDocument/completion",
-            error_prefix::COMPLETION_PARAMS,
-        )
-        .await;
-    });
+    let lsp = initialized_lsp().await;
+    assert_malformed_params_returns_error(
+        &lsp,
+        "textDocument/completion",
+        params_error_prefix(LspMethod::Completion),
+    )
+    .await;
 }
 
 /// Malformed params for `textDocument/hover` should return an Err
@@ -848,15 +754,13 @@ async fn completion_with_malformed_params_returns_error() {
 /// params are surfaced to the caller rather than silently ignored.
 #[tokio::test]
 async fn hover_with_malformed_params_returns_error() {
-    hang_guard!(async {
-        let lsp = initialized_lsp().await;
-        assert_malformed_params_returns_error(
-            &lsp,
-            "textDocument/hover",
-            error_prefix::HOVER_PARAMS,
-        )
-        .await;
-    });
+    let lsp = initialized_lsp().await;
+    assert_malformed_params_returns_error(
+        &lsp,
+        "textDocument/hover",
+        params_error_prefix(LspMethod::Hover),
+    )
+    .await;
 }
 
 /// Malformed params for `textDocument/definition` should return an Err
@@ -866,15 +770,13 @@ async fn hover_with_malformed_params_returns_error() {
 /// params are surfaced to the caller rather than silently ignored.
 #[tokio::test]
 async fn definition_with_malformed_params_returns_error() {
-    hang_guard!(async {
-        let lsp = initialized_lsp().await;
-        assert_malformed_params_returns_error(
-            &lsp,
-            "textDocument/definition",
-            error_prefix::DEFINITION_PARAMS,
-        )
-        .await;
-    });
+    let lsp = initialized_lsp().await;
+    assert_malformed_params_returns_error(
+        &lsp,
+        "textDocument/definition",
+        params_error_prefix(LspMethod::Definition),
+    )
+    .await;
 }
 
 /// The `shutdown` request should return exactly `Ok(Value::Null)`.
@@ -884,10 +786,8 @@ async fn definition_with_malformed_params_returns_error() {
 /// was previously untested.
 #[tokio::test]
 async fn shutdown_returns_ok_null() {
-    hang_guard!(async {
-        let lsp = initialized_lsp().await;
-        assert_shutdown_returns_null(&lsp, &json!({})).await;
-    });
+    let lsp = initialized_lsp().await;
+    assert_shutdown_returns_null(&lsp, &json!({})).await;
 }
 
 /// The `shutdown` request with `null` params should return exactly `Ok(Value::Null)`.
@@ -902,10 +802,8 @@ async fn shutdown_returns_ok_null() {
 /// established for the analogous null-params case in the `initialized` arm.
 #[tokio::test]
 async fn shutdown_with_null_params_returns_ok_null() {
-    hang_guard!(async {
-        let lsp = initialized_lsp().await;
-        assert_shutdown_returns_null(&lsp, &json!(null)).await;
-    });
+    let lsp = initialized_lsp().await;
+    assert_shutdown_returns_null(&lsp, &json!(null)).await;
 }
 
 /// Calling `shutdown` on a bare [`InProcessLsp`] before the initialize/initialized
@@ -917,10 +815,8 @@ async fn shutdown_with_null_params_returns_ok_null() {
 /// a panic or an unexpected error being introduced on this path.
 #[tokio::test]
 async fn shutdown_before_initialize() {
-    hang_guard!(async {
-        let lsp = InProcessLsp::new();
-        assert_shutdown_returns_null(&lsp, &json!({})).await;
-    });
+    let lsp = InProcessLsp::new();
+    assert_shutdown_returns_null(&lsp, &json!({})).await;
 }
 
 /// Calling `shutdown` with `null` params on a bare [`InProcessLsp`] before the
@@ -932,10 +828,8 @@ async fn shutdown_before_initialize() {
 /// path because the shutdown arm in the bridge ignores params entirely.
 #[tokio::test]
 async fn shutdown_before_initialize_with_null_params() {
-    hang_guard!(async {
-        let lsp = InProcessLsp::new();
-        assert_shutdown_returns_null(&lsp, &json!(null)).await;
-    });
+    let lsp = InProcessLsp::new();
+    assert_shutdown_returns_null(&lsp, &json!(null)).await;
 }
 
 /// The `shutdown` bridge arm ignores params entirely — it never deserializes or
@@ -952,14 +846,12 @@ async fn shutdown_before_initialize_with_null_params() {
 /// shutdown arm does not consult initialization state.
 #[tokio::test]
 async fn shutdown_ignores_unexpected_params() {
-    hang_guard!(async {
-        // Object with unexpected extra fields — bridge must not reject this.
-        let lsp = InProcessLsp::new();
-        assert_shutdown_returns_null(&lsp, &json!({"foo": 42})).await;
-        // Wrong JSON type entirely — bridge must not reject this either.
-        let lsp = InProcessLsp::new();
-        assert_shutdown_returns_null(&lsp, &json!("oops")).await;
-    });
+    // Object with unexpected extra fields — bridge must not reject this.
+    let lsp = InProcessLsp::new();
+    assert_shutdown_returns_null(&lsp, &json!({"foo": 42})).await;
+    // Wrong JSON type entirely — bridge must not reject this either.
+    let lsp = InProcessLsp::new();
+    assert_shutdown_returns_null(&lsp, &json!("oops")).await;
 }
 
 /// Mirror of `shutdown_ignores_unexpected_params` for the post-handshake path.
@@ -973,14 +865,12 @@ async fn shutdown_ignores_unexpected_params() {
 /// assertions are isolated from any state the prior shutdown call may have left.
 #[tokio::test]
 async fn shutdown_ignores_unexpected_params_after_initialize() {
-    hang_guard!(async {
-        // Object with unexpected extra fields — bridge must not reject this post-handshake.
-        let lsp = initialized_lsp().await;
-        assert_shutdown_returns_null(&lsp, &json!({"foo": 42})).await;
-        // Wrong JSON type entirely — bridge must not reject this post-handshake either.
-        let lsp = initialized_lsp().await;
-        assert_shutdown_returns_null(&lsp, &json!("oops")).await;
-    });
+    // Object with unexpected extra fields — bridge must not reject this post-handshake.
+    let lsp = initialized_lsp().await;
+    assert_shutdown_returns_null(&lsp, &json!({"foo": 42})).await;
+    // Wrong JSON type entirely — bridge must not reject this post-handshake either.
+    let lsp = initialized_lsp().await;
+    assert_shutdown_returns_null(&lsp, &json!("oops")).await;
 }
 
 /// Unit tests for the `completion_items` helper function.
@@ -1056,73 +946,38 @@ mod completion_items_tests {
     }
 }
 
-/// Each `error_prefix` constant must actually appear in the error message
-/// returned when the corresponding method receives malformed params.
-///
-/// This test serves as a compile-time anchor: if a format-string prefix in
-/// bridge.rs is renamed, the constant definition must be updated too —
-/// otherwise this test will fail at runtime, catching the drift immediately.
+/// Every method with a `params_error_prefix` reports a malformed payload
+/// under that prefix. The converse, a method without one never being parsed,
+/// is the bridge's `parse_params` panic, which
+/// `every_lsp_method_dispatches_without_unsupported` reaches for every method.
 #[tokio::test]
-async fn error_prefix_constants_match_actual_errors() {
-    hang_guard!(async {
+async fn every_params_reading_method_reports_its_own_params_error_prefix() {
+    let lsp = InProcessLsp::new();
+    for method in LspMethod::ALL {
+        if let Some(prefix) = method.params_error_prefix() {
+            assert_malformed_params_returns_error(&lsp, method.as_str(), prefix).await;
+        }
+    }
+}
+
+/// B4: every member of the method set reaches a dispatch arm. Null params are
+/// enough to tell an arm (Ok, or its params error) from the unsupported-method
+/// fallthrough; each method gets a fresh server so `shutdown` cannot change a
+/// later answer.
+#[tokio::test]
+async fn every_lsp_method_dispatches_without_unsupported() {
+    for method in LspMethod::ALL {
         let lsp = InProcessLsp::new();
-
-        // Verify each constant is contained in the error for its matching method.
-        assert_malformed_params_returns_error(&lsp, "initialize", error_prefix::INITIALIZE_PARAMS)
-            .await;
-        assert_malformed_params_returns_error(
-            &lsp,
-            "initialized",
-            error_prefix::INITIALIZED_PARAMS,
-        )
-        .await;
-        assert_malformed_params_returns_error(
-            &lsp,
-            "textDocument/didOpen",
-            error_prefix::DID_OPEN_PARAMS,
-        )
-        .await;
-        assert_malformed_params_returns_error(
-            &lsp,
-            "textDocument/didChange",
-            error_prefix::DID_CHANGE_PARAMS,
-        )
-        .await;
-        assert_malformed_params_returns_error(
-            &lsp,
-            "textDocument/didClose",
-            error_prefix::DID_CLOSE_PARAMS,
-        )
-        .await;
-        assert_malformed_params_returns_error(
-            &lsp,
-            "textDocument/completion",
-            error_prefix::COMPLETION_PARAMS,
-        )
-        .await;
-        assert_malformed_params_returns_error(
-            &lsp,
-            "textDocument/hover",
-            error_prefix::HOVER_PARAMS,
-        )
-        .await;
-        assert_malformed_params_returns_error(
-            &lsp,
-            "textDocument/definition",
-            error_prefix::DEFINITION_PARAMS,
-        )
-        .await;
-
-        // The unsupported-method constant covers the prefix portion of the error.
-        let result = lsp.handle_request("textDocument/foobar", json!({})).await;
-        assert!(result.is_err(), "unsupported method should return Err");
-        let err = result.unwrap_err();
-        assert!(
-            err.contains(error_prefix::UNSUPPORTED_METHOD),
-            "error should contain '{}', got: {err}",
-            error_prefix::UNSUPPORTED_METHOD
-        );
-    });
+        if let Err(e) = lsp
+            .handle_request(method.as_str(), serde_json::Value::Null)
+            .await
+        {
+            assert!(
+                !e.starts_with(UnsupportedLspMethod::MESSAGE_PREFIX),
+                "{method} fell through to the unsupported-method error: {e}"
+            );
+        }
+    }
 }
 
 /// Document the server behavior when `initialize` fails (malformed params) and the
@@ -1148,89 +1003,60 @@ async fn error_prefix_constants_match_actual_errors() {
 /// assertion with downstream `didOpen` + `completion` calls.
 #[tokio::test]
 async fn downstream_ops_after_malformed_initialize_without_initialized() {
-    hang_guard!(async {
-        let lsp = InProcessLsp::new();
+    let lsp = InProcessLsp::new();
 
-        // Step 1: send initialize with a completely wrong payload type.
-        // Uses json!(42) — the canonical malformed payload in this file — to guarantee
-        // serde rejects it before server.initialize() is ever called, so workspace_root
-        // and stdlib_path remain at their defaults.
-        assert_malformed_params_returns_error(&lsp, "initialize", error_prefix::INITIALIZE_PARAMS)
-            .await;
+    // Step 1: send initialize with a completely wrong payload type.
+    // Uses json!(42) — the canonical malformed payload in this file — to guarantee
+    // serde rejects it before server.initialize() is ever called, so the workspace
+    // roots remain unset.
+    assert_malformed_params_returns_error(
+        &lsp,
+        "initialize",
+        params_error_prefix(LspMethod::Initialize),
+    )
+    .await;
 
-        // Step 2: intentionally skip the `initialized` notification.
-        // The `initialized()` handler is a no-op, so skipping it produces no server-side
-        // state change — but this test documents that the server also does not require it
-        // before accepting downstream calls.
+    // Step 2: intentionally skip the `initialized` notification.
+    // The `initialized()` handler is a no-op, so skipping it produces no server-side
+    // state change — but this test documents that the server also does not require it
+    // before accepting downstream calls.
 
-        // Step 3: send textDocument/didOpen on the same (never-handshook) instance.
-        // bracket_source() does not require stdlib resolution to parse, so compilation
-        // proceeds even without the workspace_root that initialize() would have set.
-        let did_open_result = lsp
-            .handle_request(
-                "textDocument/didOpen",
-                did_open_params("file:///test.ri", reify_test_support::bracket_source()),
-            )
-            .await;
-        if let Some(val) = assert_ok_or_nonempty_err(did_open_result, "didOpen before initialized")
-        {
-            assert_eq!(
-                val,
-                serde_json::Value::Null,
-                "didOpen should return exactly Ok(Value::Null) when it succeeds, got: {val}"
-            );
-        }
-
-        // Step 4: send textDocument/completion at the same position used by the happy-path
-        // reference test did_open_and_completion_returns_items (line 1, character 0).
-        // The bridge dispatches textDocument/completion regardless of initialization state:
-        // the match arm in bridge.rs has no init-state guard.  If didOpen failed earlier
-        // and the DocumentStore entry was never created, the completion response will be
-        // Ok(Value::Null) (no completions) rather than an item list.
-        let completion_result = lsp
-            .handle_request(
-                "textDocument/completion",
-                json!({
-                    "textDocument": { "uri": "file:///test.ri" },
-                    "position": { "line": 1, "character": 0 }
-                }),
-            )
-            .await;
-        if let Some(val) =
-            assert_ok_or_nonempty_err(completion_result, "completion before initialized")
-            && !val.is_null()
-        {
-            let _items = completion_items(&val);
-        }
-    });
-}
-
-/// Unit tests for the `with_hang_guard` helper.
-mod hang_guard_tests {
-    use super::*;
-
-    /// A future that completes immediately should not panic.
-    #[tokio::test]
-    async fn completes_fast_future() {
-        hang_guard!(async {});
+    // Step 3: send textDocument/didOpen on the same (never-handshook) instance.
+    // bracket_source() does not require stdlib resolution to parse, so compilation
+    // proceeds even without the workspace roots that initialize() would have set.
+    let did_open_result = lsp
+        .handle_request(
+            "textDocument/didOpen",
+            did_open_params("file:///test.ri", reify_test_support::bracket_source()),
+        )
+        .await;
+    if let Some(val) = assert_ok_or_nonempty_err(did_open_result, "didOpen before initialized") {
+        assert_eq!(
+            val,
+            serde_json::Value::Null,
+            "didOpen should return exactly Ok(Value::Null) when it succeeds, got: {val}"
+        );
     }
 
-    /// A future that exceeds the timeout should panic with "must not hang".
-    #[tokio::test]
-    #[should_panic(expected = "must not hang")]
-    async fn panics_on_timeout() {
-        with_hang_guard(1, tokio::time::sleep(Duration::from_secs(60))).await;
-    }
-
-    /// The panic message must include the caller's file name so hangs are
-    /// immediately attributable to a specific test location.
-    ///
-    /// Uses `#[should_panic(expected = "in_process_bridge.rs")]` to verify
-    /// that the auto-derived caller location appears in the panic message.
-    #[tokio::test]
-    #[should_panic(expected = "in_process_bridge.rs")]
-    async fn timeout_panic_reports_caller_location() {
-        with_hang_guard(1, tokio::time::sleep(Duration::from_secs(60))).await;
+    // Step 4: send textDocument/completion at the same position used by the happy-path
+    // reference test did_open_and_completion_returns_items (line 1, character 0).
+    // The bridge dispatches textDocument/completion regardless of initialization state:
+    // the match arm in bridge.rs has no init-state guard.  If didOpen failed earlier
+    // and the DocumentStore entry was never created, the completion response will be
+    // Ok(Value::Null) (no completions) rather than an item list.
+    let completion_result = lsp
+        .handle_request(
+            "textDocument/completion",
+            json!({
+                "textDocument": { "uri": "file:///test.ri" },
+                "position": { "line": 1, "character": 0 }
+            }),
+        )
+        .await;
+    if let Some(val) = assert_ok_or_nonempty_err(completion_result, "completion before initialized")
+        && !val.is_null()
+    {
+        let _items = completion_items(&val);
     }
 }
 
@@ -1303,76 +1129,74 @@ impl NotificationSink for LockProbeSink {
 /// parallel test run.
 #[tokio::test]
 async fn log_message_is_never_called_while_the_state_write_lock_is_held() {
-    hang_guard!(async {
-        let sink = Arc::new(LockProbeSink::default());
-        let (service, _socket) =
-            LspService::new(|client| ReifyLanguageServer::with_sink(client, sink.clone()));
-        let server = service.inner();
-        assert!(
-            sink.state.set(server.state().clone()).is_ok(),
-            "LockProbeSink::state must be injected exactly once, before any request"
-        );
+    let sink = Arc::new(LockProbeSink::default());
+    let (service, _socket) =
+        LspService::new(|client| ReifyLanguageServer::with_sink(client, sink.clone()));
+    let server = service.inner();
+    assert!(
+        sink.state.set(server.state().clone()).is_ok(),
+        "LockProbeSink::state must be injected exactly once, before any request"
+    );
 
-        // A cfg option that is not a list fires initialize's cfg log site.
-        server
-            .initialize(InitializeParams {
-                initialization_options: Some(json!({"cfg": "not-a-list"})),
-                ..InitializeParams::default()
-            })
-            .await
-            .expect("a malformed cfg option must not fail initialize");
+    // A cfg option that is not a list fires initialize's cfg log site.
+    server
+        .initialize(InitializeParams {
+            initialization_options: Some(json!({"cfg": "not-a-list"})),
+            ..InitializeParams::default()
+        })
+        .await
+        .expect("a malformed cfg option must not fail initialize");
 
-        // Never opened, so DocumentStore::update returns false and the
-        // unknown-URI log site fires.
-        server
-            .did_change(DidChangeTextDocumentParams {
-                text_document: VersionedTextDocumentIdentifier {
-                    uri: Url::parse("file:///never-opened.ri").unwrap(),
-                    version: 1,
-                },
-                content_changes: vec![TextDocumentContentChangeEvent {
-                    range: None,
-                    range_length: None,
-                    text: reify_test_support::bracket_source().to_string(),
-                }],
-            })
-            .await;
+    // Never opened, so DocumentStore::update returns false and the
+    // unknown-URI log site fires.
+    server
+        .did_change(DidChangeTextDocumentParams {
+            text_document: VersionedTextDocumentIdentifier {
+                uri: Url::parse("file:///never-opened.ri").unwrap(),
+                version: 1,
+            },
+            content_changes: vec![TextDocumentContentChangeEvent {
+                range: None,
+                range_length: None,
+                text: reify_test_support::bracket_source().to_string(),
+            }],
+        })
+        .await;
 
-        let calls = sink.calls.lock().unwrap().clone();
+    let calls = sink.calls.lock().unwrap().clone();
 
-        // NON-VACUITY: the invariant assertion below must not be able to pass
-        // by the log call having disappeared.
-        assert!(
-            calls.iter().any(|(typ, message, _)| {
-                *typ == MessageType::WARNING && message.contains("didChange for unknown URI")
-            }),
-            "expected did_change to emit the unknown-URI WARNING through the sink — without it \
-             the ordering assertion below is vacuous. Recorded calls: {calls:?}"
-        );
-        assert!(
-            calls.iter().any(|(typ, message, _)| {
-                *typ == MessageType::WARNING && message.contains("initializationOptions.cfg")
-            }),
-            "expected initialize to emit the malformed-cfg WARNING through the sink — without \
-             it the ordering assertion below does not cover that site. Recorded calls: {calls:?}"
-        );
+    // NON-VACUITY: the invariant assertion below must not be able to pass
+    // by the log call having disappeared.
+    assert!(
+        calls.iter().any(|(typ, message, _)| {
+            *typ == MessageType::WARNING && message.contains("didChange for unknown URI")
+        }),
+        "expected did_change to emit the unknown-URI WARNING through the sink — without it \
+         the ordering assertion below is vacuous. Recorded calls: {calls:?}"
+    );
+    assert!(
+        calls.iter().any(|(typ, message, _)| {
+            *typ == MessageType::WARNING && message.contains("initializationOptions.cfg")
+        }),
+        "expected initialize to emit the malformed-cfg WARNING through the sink — without \
+         it the ordering assertion below does not cover that site. Recorded calls: {calls:?}"
+    );
 
-        let while_locked: Vec<_> = calls
-            .iter()
-            .filter(|(_, _, write_lock_was_free)| !write_lock_was_free)
-            .collect();
-        assert!(
-            while_locked.is_empty(),
-            "a NotificationSink::log_message call ran while did_change or initialize held the \
-             `state` WRITE lock. That lock must guard ONLY each handler's own brief state \
-             mutation: holding it across a log call re-queues every other did_open/did_change/did_close behind an arbitrary \
-             sink implementation (in the GUI, one that re-enters the Tauri event bus). This is \
-             the hazard task #6162 fixed by narrowing the lock scope and task #6329 pinned \
-             here — move the log call back below the `let known = {{ ... }};` block (for \
-             initialize's cfg warning, below its `state` write-lock block). \
-             Offending calls: {while_locked:?}"
-        );
-    });
+    let while_locked: Vec<_> = calls
+        .iter()
+        .filter(|(_, _, write_lock_was_free)| !write_lock_was_free)
+        .collect();
+    assert!(
+        while_locked.is_empty(),
+        "a NotificationSink::log_message call ran while did_change or initialize held the \
+         `state` WRITE lock. That lock must guard ONLY each handler's own brief state \
+         mutation: holding it across a log call re-queues every other did_open/did_change/did_close behind an arbitrary \
+         sink implementation (in the GUI, one that re-enters the Tauri event bus). This is \
+         the hazard task #6162 fixed by narrowing the lock scope and task #6329 pinned \
+         here — move the log call back below the `let known = {{ ... }};` block (for \
+         initialize's cfg warning, below its `state` write-lock block). \
+         Offending calls: {while_locked:?}"
+    );
 }
 
 /// Unit tests for the `assert_ok_or_nonempty_err` helper.

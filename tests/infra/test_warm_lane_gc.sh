@@ -17,7 +17,8 @@
 #       reclaim missing --worktrees-dir or --base-target; --status-cmd is now
 #       an unknown flag (A8) — the Tier-3 machinery was removed (task 5326);
 #       a MISSING sibling scripts/lib_live_refs.sh fails LOUD with exit 2
-#       (wiring error) before argv is parsed (A9, task 5572 review)
+#       (wiring error) before argv is parsed (A9, task 5572 review); so does a
+#       missing sibling scripts/lib_lane_seed.sh (A10, task 9611)
 #   B — reset a divergent FREE lane (seed-script invoked with resolved gen path)
 #   C — remove an orphaned-landed clean worktree
 #   D — always-reclaim (task 5326): a DIRTY POOL LANE is now RECLAIMED (reset),
@@ -96,6 +97,10 @@
 #       expanded against the caller's CWD (task 9661): run from a CWD holding
 #       _mainsweep-decoy/ and _lane-decoy/, the DEFAULT globs must still protect
 #       a clean landed _mainsweep-* worktree and reset (not remove) a _lane-*
+#   V — skip-unchanged gate (task 9611): a FREE lane whose seed stamp names the
+#       current gen and whose target/ is untouched since the seed exited is
+#       skipped (counted skipped_unchanged=, target/ kept); a write since the
+#       seed, a moved gen or no stamp resets it; --disk-pressure bypasses the gate
 #
 # The former Tier-3 blocks I/J/L (terminal-task reclaim + Pass-2 boundary,
 # task 5167) were deleted when task 5326 collapsed the Pass-1 gate to the
@@ -481,6 +486,21 @@ assert "A9: missing sibling lib_live_refs.sh exits 2 (wiring error, not runtime 
     test "$A9_RC" -eq 2
 assert "A9: stderr names the missing library (fail LOUD, not silent)" \
     bash -c 'printf "%s\n" "$1" | grep -qF "lib_live_refs.sh not found"' _ "$A9_ERR"
+
+# A10: a MISSING sibling scripts/lib_lane_seed.sh is the same fail-LOUD wiring
+# error (task 9611), with lib_live_refs.sh present so only the new guard fires.
+A10_DIR="$(mktemp -d /tmp/test-gc-a10-XXXXXX)"
+_TMPDIRS+=("$A10_DIR")
+cp "$SCRIPT" "$A10_DIR/warm-lane-gc.sh"
+cp "$REPO_ROOT/scripts/lib_live_refs.sh" "$A10_DIR/lib_live_refs.sh"
+assert "A10: fixture — the copy really has no sibling lib_lane_seed.sh" \
+    bash -c '[ ! -e "$1/lib_lane_seed.sh" ]' _ "$A10_DIR"
+A10_RC=0
+A10_ERR="$(bash "$A10_DIR/warm-lane-gc.sh" --help 2>&1 >/dev/null)" || A10_RC=$?
+assert "A10: missing sibling lib_lane_seed.sh exits 2 (wiring error)" \
+    test "$A10_RC" -eq 2
+assert "A10: stderr names the missing library" \
+    bash -c 'printf "%s\n" "$1" | grep -qF "lib_lane_seed.sh not found"' _ "$A10_ERR"
 
 # ──────────────────────────────────────────────────────────────────────────────
 # Block B — reset a divergent FREE lane
@@ -2415,17 +2435,123 @@ assert "U3: ...and not removed as an orphan" \
 assert "U4: summary shows preserved=1 reset=1 removed=0 (nothing else protected or skipped)" \
     bash -c 'printf "%s\n" "$1" | grep -qE "reset=1 removed=0 preserved=1 "' _ "$OUT"
 
-# ─────────────────────────────────────────────────────────────────────────────
-# Block TRASH: shared-trash litter guard (task 5612). Two asserts, deliberately
-# kept as two independently-reported signals: TRASH2 can realistically only ever
-# report "clean", which is indistinguishable from a checker that stopped working
-# — TRASH1 is the hermetic control proving the instrument still fires.
-# Full rationale and honest scope: the CANONICAL WIRING CONTRACT comment in
-# tests/infra/test_helpers.sh.
-# ─────────────────────────────────────────────────────────────────────────────
-assert "TRASH1: shared-trash litter detector is live (self-test fires on a synthetic bare-/tmp lane)" \
-    assert_shared_trash_litter_detector_live
-assert "TRASH2: no lane in this suite littered the machine-shared /tmp/.reseed-trash" \
-    assert_no_shared_trash_litter
+# ──────────────────────────────────────────────────────────────────────────────
+# Block V — skip-unchanged gate (task 9611)
+# A FREE lane is skipped when its sibling seed stamp names the gen the base
+# resolves to now and no probed dir under its target/ was written at or after
+# the seed exited (scripts/lib_lane_seed.sh, whose own arms live in
+# test_lib_lane_seed.py). These cases prove only gc.sh's wiring of that lib:
+# the skip, three reset readings, and the --disk-pressure bypass. Every target/
+# dir is aged to V_AGED and the stamp says the seed exited at V_EXITED, later.
+# ──────────────────────────────────────────────────────────────────────────────
+echo ""
+echo "--- Block V: skip lanes unchanged since their seed on the current gen (task 9611) ---"
+
+V_TMP="$(mktemp -d /tmp/test-gc-v-XXXXXX)"
+_TMPDIRS+=("$V_TMP")
+V_NOW="$(date +%s)"
+V_AGED=$((V_NOW - 100))
+V_EXITED=$((V_NOW - 50))
+V_SEED_STUB="$V_TMP/seed_stub.sh"
+_seed_stub_body > "$V_SEED_STUB"
+chmod +x "$V_SEED_STUB"
+
+# make_seed_stamp LANE BASE_GEN EXITED_AT — write_seed_stamp's one-line shape.
+make_seed_stamp() {
+    local real
+    real="$(readlink -f "$1")"
+    printf '{"schema": "reify.lane-seed/1", "seed_id": "0123456789abcdef", "lane_dir": "%s", "mode": "fresh-checkout", "started_at": %s, "exited_at": %s, "base_gen": "%s"}\n' \
+        "$real" "$(($3 - 10))" "$3" "$2" > "$real.seed-stamp.json"
+}
+
+_make_v_lane() {
+    local root="$1" target="$1/worktrees/_lane-1/target"
+    make_gc_fixture "$root"
+    git -C "$root/repo" worktree add -q "$root/worktrees/_lane-1"
+    mkdir -p "$target/debug/deps" "$target/debug/.fingerprint" "$target/debug/build" \
+        "$target/debug/incremental" "$target/tmp"
+    touch "$target/DIVERGENT_MARKER"
+    find "$target" -type d -exec touch -d "@$V_AGED" {} +
+}
+
+_current_gen() { readlink -f "$1/base/target"; }
+
+_run_v() {
+    local root="$1"; shift
+    export SEED_LOG="$root/seed_calls.log"
+    run_helper reclaim \
+        --worktrees-dir "$root/worktrees" \
+        --base-target "$root/base/target" \
+        --seed-script "$V_SEED_STUB" "$@"
+}
+
+_assert_v_reset() {
+    local label="$1" root="$2"
+    assert "$label: exit 0" test "$RC" -eq 0
+    assert "$label: seed invoked for _lane-1" \
+        bash -c '[ -f "$1" ] && grep -q "_lane-1" "$1"' _ "$root/seed_calls.log"
+    assert "$label: summary shows reset=1 removed=0 preserved=0" \
+        bash -c 'printf "%s\n" "$1" | grep -qF "reset=1 removed=0 preserved=0 "' _ "$OUT"
+    assert "$label: summary shows reset_cold=0" \
+        bash -c 'printf "%s\n" "$1" | grep -qF " reset_cold=0"' _ "$OUT"
+    assert "$label: summary shows skipped_unchanged=0" \
+        bash -c 'printf "%s\n" "$1" | grep -qF " skipped_unchanged=0"' _ "$OUT"
+}
+
+# ── V1: unchanged since a seed from the current gen — skipped, target/ kept ────
+V1="$V_TMP/v1"
+_make_v_lane "$V1"
+make_seed_stamp "$V1/worktrees/_lane-1" "$(_current_gen "$V1")" "$V_EXITED"
+_run_v "$V1"
+assert "V1: exit 0" test "$RC" -eq 0
+assert "V1: seed NOT invoked" bash -c '[ ! -s "$1" ]' _ "$V1/seed_calls.log"
+assert "V1: target/DIVERGENT_MARKER kept" test -f "$V1/worktrees/_lane-1/target/DIVERGENT_MARKER"
+assert "V1: summary shows reset=0 removed=0 preserved=0" \
+    bash -c 'printf "%s\n" "$1" | grep -qF "reset=0 removed=0 preserved=0 "' _ "$OUT"
+assert "V1: summary ENDS with skipped_unchanged=1 (appended after reset_cold)" \
+    bash -c 'printf "%s\n" "$1" | grep -qE "^reclaim: .* reset_cold=0 skipped_unchanged=1$"' _ "$OUT"
+assert "V1: an [info] line names the skipped lane" \
+    bash -c 'printf "%s\n" "$1" | grep -F "[info]" | grep -F "skipping unchanged lane" | grep -qF "_lane-1"' _ "$ERR_OUT"
+
+# ── V2: a write since the seed exited — reset ──────────────────────────────────
+V2="$V_TMP/v2"
+_make_v_lane "$V2"
+make_seed_stamp "$V2/worktrees/_lane-1" "$(_current_gen "$V2")" "$V_EXITED"
+touch "$V2/worktrees/_lane-1/target/debug/deps/libnew.rlib"
+_run_v "$V2"
+_assert_v_reset "V2 (written since the seed)" "$V2"
+
+# ── V3: the base moved to a new gen since the seed — reset from the new gen ───
+# gc opens <gen>.lock read-only and never creates it (task 9183), so the new gen
+# needs its lock for the seed to run at all.
+V3="$V_TMP/v3"
+_make_v_lane "$V3"
+make_seed_stamp "$V3/worktrees/_lane-1" "$(_current_gen "$V3")" "$V_EXITED"
+mkdir -p "$V3/base/target.gen.2"
+touch "$V3/base/target.gen.2.lock"
+ln -sfn "$V3/base/target.gen.2" "$V3/base/target"
+_run_v "$V3"
+_assert_v_reset "V3 (gen moved)" "$V3"
+assert "V3: the seed was handed the NEW gen" \
+    bash -c 'grep -q "target\.gen\.2" "$1"' _ "$V3/seed_calls.log"
+
+# ── V4: no stamp — reset, silently ─────────────────────────────────────────────
+V4="$V_TMP/v4"
+_make_v_lane "$V4"
+_run_v "$V4"
+_assert_v_reset "V4 (no stamp)" "$V4"
+assert "V4: no skip or not-skipped line for a lane with no stamp" \
+    bash -c '! printf "%s\n" "$1" | grep -qE "skipping unchanged lane|not skipped"' _ "$ERR_OUT"
+
+# ── V5: --disk-pressure bypasses the gate — the emergency rm still runs ───────
+V5="$V_TMP/v5"
+_make_v_lane "$V5"
+make_seed_stamp "$V5/worktrees/_lane-1" "$(_current_gen "$V5")" "$V_EXITED"
+_run_v "$V5" --disk-pressure
+assert "V5: exit 0" test "$RC" -eq 0
+assert "V5: target/ deleted despite an unchanged stamp" \
+    bash -c '[ ! -e "$1" ]' _ "$V5/worktrees/_lane-1/target"
+assert "V5: summary shows reset=1 and skipped_unchanged=0" \
+    bash -c 'printf "%s\n" "$1" | grep -qE "^reclaim: reset=1 removed=0 preserved=0 .* skipped_unchanged=0"' _ "$OUT"
 
 test_summary

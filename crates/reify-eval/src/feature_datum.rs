@@ -32,6 +32,8 @@
 
 use crate::sweep_classifier::SweptKind;
 use reify_core::{Diagnostic, DiagnosticCode};
+use reify_ir::datum_projection::FeatureDatumMember;
+use reify_ir::kernel_calls;
 use reify_ir::{EdgeCurveKind, GeometryHandleId, GeometryKernel, GeometryQuery, UnitVec3, Value};
 
 /// SI-metre fallback length scale used to convert the linear dedup tolerance
@@ -384,7 +386,7 @@ pub fn feature_datum_bundle(
     let mut lin_tol = dedup_tolerance(0.0, 0.0);
 
     // (1a) Analytic sub-FACE datums.
-    if let Ok(faces) = kernel.extract_faces(feature_handle) {
+    if let Ok(faces) = kernel_calls::extract_faces(kernel, feature_handle) {
         for f in faces {
             if let Ok(v) = kernel.query(&GeometryQuery::FaceAnalyticDatum(f))
                 && let Some(d) = datum_from_value(&v)
@@ -399,7 +401,7 @@ pub fn feature_datum_bundle(
         }
     }
     // (1b) Analytic sub-EDGE datums.
-    if let Ok(edges) = kernel.extract_edges(feature_handle) {
+    if let Ok(edges) = kernel_calls::extract_edges(kernel, feature_handle) {
         for e in edges {
             // Skip straight boundary/seam edges: a GeomAbs_Line edge is not a
             // rotational-symmetry axis — only Circle/Ellipse edges (plus
@@ -445,8 +447,7 @@ pub fn feature_datum_bundle(
 
 /// Project a realized feature's deduplicated [`FeatureDatumBundle`] to the single
 /// datum named by `member` — the resolve-time refinement the `feature.<proj>`
-/// eval performs (geometric-relations ε, design §7.2). `member` is the projection
-/// name the compiler lowered (`"axis"` / `"plane"` / `"point"` / `"dir"`).
+/// eval performs (geometric-relations ε, design §7.2).
 ///
 /// Each bundle group is already canonicalized by geometric equivalence
 /// ([`dedup_datums`]), so the group's length is the refinement's discriminant:
@@ -459,36 +460,30 @@ pub fn feature_datum_bundle(
 ///     [`DiagnosticCode::FeatureDatumAmbiguous`] `Severity::Error`
 ///     select-a-subfeature diagnostic is pushed and the projection evaluates to
 ///     [`Value::Undef`] (the runtime analogue of β's compile-time poison literal).
-///
-/// An unrecognised `member` also yields [`Value::Undef`] (no diagnostic): the
-/// typing pass (`datum_projection_result_type`) rejects unknown members at
-/// compile time with [`DiagnosticCode::DatumProjectionUnavailable`], so this arm
-/// is unreachable in a well-typed program and is purely defensive.
 pub fn feature_datum_projection(
     bundle: &FeatureDatumBundle,
-    member: &str,
+    member: FeatureDatumMember,
     diagnostics: &mut Vec<Diagnostic>,
 ) -> Value {
     let group: &[Datum] = match member {
-        "axis" => &bundle.axes,
-        "plane" => &bundle.planes,
-        "point" => &bundle.points,
-        "dir" => &bundle.directions,
-        // Unrecognised member: rejected at compile time; defensive Undef here.
-        _ => return Value::Undef,
+        FeatureDatumMember::Axis => &bundle.axes,
+        FeatureDatumMember::Plane => &bundle.planes,
+        FeatureDatumMember::Point => &bundle.points,
+        FeatureDatumMember::Dir => &bundle.directions,
     };
+    let name = member.as_str();
 
     match group {
         [only] => datum_to_value(only),
         _ => {
             let detail = if group.is_empty() {
-                format!("no {member} datum")
+                format!("no {name} datum")
             } else {
-                format!("{} candidate {member} datums", group.len())
+                format!("{} candidate {name} datums", group.len())
             };
             diagnostics.push(
                 Diagnostic::error(format!(
-                    "ambiguous feature datum projection '.{member}': the feature carries \
+                    "ambiguous feature datum projection '.{name}': the feature carries \
                      {detail} — select a sub-feature to disambiguate"
                 ))
                 .with_code(DiagnosticCode::FeatureDatumAmbiguous),

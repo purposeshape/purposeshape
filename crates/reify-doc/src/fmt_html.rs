@@ -11,11 +11,10 @@
 //! per item with H2 heading and kind-specific body, and a trailing `<h2>Tests</h2>`
 //! subsection for `@test`-annotated items.
 
-use std::collections::BTreeMap;
-
 use crate::cross_refs::CrossRefs;
 use crate::expr_text::ExprText;
-use crate::model::{AnnotationDoc, ConstraintDoc, DocModel, ItemDoc, ItemKind, ParamDoc, PortDoc};
+use crate::model::{ConstraintDoc, DocModel, ItemDoc, ItemKind};
+use crate::view::{self, Cell, CrossRefIndex, Table};
 
 /// Hand-written CSS embedded inside the document's `<style>` block.
 ///
@@ -102,43 +101,6 @@ p.optimized {
 }
 ";
 
-/// A `CrossRefs` plus a precomputed *inverse* map from conformer name to the
-/// list of traits the conformer implements.
-///
-/// Mirrors `fmt_markdown::CrossRefIndex`: building the inverse once at the
-/// entry point of [`render_html`] turns the per-item "Conforms to" lookup
-/// from an O(traits × avg_conformers) scan into a single O(log N) BTreeMap
-/// lookup.
-struct CrossRefIndex<'a> {
-    cross_refs: &'a CrossRefs,
-    /// Inverse of `cross_refs.trait_to_conformers`.  Each value list is
-    /// sorted and deduplicated so the rendered `<h3>Conforms to</h3>` bullet
-    /// list is deterministic without per-item resorting.
-    conformer_to_traits: BTreeMap<&'a str, Vec<&'a str>>,
-}
-
-impl<'a> CrossRefIndex<'a> {
-    fn new(cross_refs: &'a CrossRefs) -> Self {
-        let mut conformer_to_traits: BTreeMap<&'a str, Vec<&'a str>> = BTreeMap::new();
-        for (trait_name, conformers) in &cross_refs.trait_to_conformers {
-            for conformer in conformers {
-                conformer_to_traits
-                    .entry(conformer.as_str())
-                    .or_default()
-                    .push(trait_name.as_str());
-            }
-        }
-        for v in conformer_to_traits.values_mut() {
-            v.sort();
-            v.dedup();
-        }
-        Self {
-            cross_refs,
-            conformer_to_traits,
-        }
-    }
-}
-
 /// Render a [`DocModel`] as one self-contained HTML5 document.
 ///
 /// `cross_refs` is optional so callers that haven't yet computed the inverted
@@ -175,7 +137,7 @@ pub fn render_html(model: &DocModel, cross_refs: Option<&CrossRefs>) -> String {
         let (non_tests, tests): (Vec<&ItemDoc>, Vec<&ItemDoc>) = module
             .items
             .iter()
-            .partition(|i| find_annotation(i.annotations(), "test").is_none());
+            .partition(|i| !view::is_test(i));
         // Table of contents covers non-tests only.
         render_toc(&mut out, &non_tests);
         for item in &non_tests {
@@ -234,7 +196,7 @@ pub fn render_html_pages(model: &DocModel, cross_refs: Option<&CrossRefs>) -> Ve
             let items_for_toc: Vec<&ItemDoc> = module
                 .items
                 .iter()
-                .filter(|i| find_annotation(i.annotations(), "test").is_none())
+                .filter(|i| !view::is_test(i))
                 .collect();
             if multi_module {
                 idx.push_str("<h2>");
@@ -278,7 +240,7 @@ pub fn render_html_pages(model: &DocModel, cross_refs: Option<&CrossRefs>) -> Ve
         for item in module
             .items
             .iter()
-            .filter(|i| find_annotation(i.annotations(), "test").is_none())
+            .filter(|i| !view::is_test(i))
         {
             let filename = html_item_filename(item, module_prefix);
             let mut body = String::new();
@@ -336,29 +298,15 @@ fn html_item_filename(item: &ItemDoc, module_prefix: Option<&str>) -> String {
 ///
 /// - `module_prefix`: when `Some(p)`, links are `{p}/{kind}-{name}.html`;
 ///   when `None`, links are `{kind}-{name}.html` (flat).
-/// - Items are grouped by kind (Traits → Structures → …) and sorted
-///   alphabetically within each group, matching `render_toc`'s contract.
+/// - Items are grouped by [`view::toc_groups`], as in `render_toc`.
 /// - No-op when `items` is empty.
 fn render_toc_for_pages(out: &mut String, items: &[&ItemDoc], module_prefix: Option<&str>) {
     if items.is_empty() {
         return;
     }
-    const GROUPS: &[&str] = &[
-        "Traits",
-        "Structures",
-        "Occurrences",
-        "Enums",
-        "Functions",
-        "Constants",
-    ];
     out.push_str("<nav>\n");
     out.push_str("<h2>Contents</h2>\n");
-    for &group in GROUPS {
-        let mut in_group: Vec<&&ItemDoc> = items.iter().filter(|i| i.group() == group).collect();
-        if in_group.is_empty() {
-            continue;
-        }
-        in_group.sort_by(|a, b| a.name().cmp(b.name()));
+    for (group, in_group) in view::toc_groups(items) {
         out.push_str("<h3>");
         out.push_str(group);
         out.push_str("</h3>\n");
@@ -430,30 +378,16 @@ fn html_escape(s: &str) -> String {
 }
 
 /// Render the table of contents inside `<nav>` with a `<h2>Contents</h2>`
-/// heading and one `<h3>{Group}</h3>` plus alphabetically-sorted
-/// `<li><a href="#name">name</a></li>` per non-empty group.  No-op when
-/// `items` is empty.
+/// heading and, per group of [`view::toc_groups`], one `<h3>{Group}</h3>`
+/// plus `<li><a href="#name">name</a></li>` per item.  No-op when `items` is
+/// empty.
 fn render_toc(out: &mut String, items: &[&ItemDoc]) {
     if items.is_empty() {
         return;
     }
-    // Fixed group order matching the PRD spec.
-    const GROUPS: &[&str] = &[
-        "Traits",
-        "Structures",
-        "Occurrences",
-        "Enums",
-        "Functions",
-        "Constants",
-    ];
     out.push_str("<nav>\n");
     out.push_str("<h2>Contents</h2>\n");
-    for &group in GROUPS {
-        let mut in_group: Vec<&&ItemDoc> = items.iter().filter(|i| i.group() == group).collect();
-        if in_group.is_empty() {
-            continue;
-        }
-        in_group.sort_by(|a, b| a.name().cmp(b.name()));
+    for (group, in_group) in view::toc_groups(items) {
         out.push_str("<h3>");
         out.push_str(group);
         out.push_str("</h3>\n");
@@ -506,12 +440,7 @@ fn render_item(out: &mut String, item: &ItemDoc, xrefs: Option<&CrossRefIndex<'_
     // doc-comment paragraphs so the most operationally significant tags appear
     // first to the reader.  Mirrors `fmt_markdown::render_item`'s ordering.
     let anns = item.annotations();
-    if let Some(dep) = find_annotation(anns, "deprecated") {
-        let msg = dep
-            .args
-            .first()
-            .map(|s| crate::util::unquote(s))
-            .unwrap_or("");
+    if let Some(msg) = view::deprecation(anns) {
         out.push_str("<aside class=\"deprecated\"><strong>Deprecated:</strong>");
         if !msg.is_empty() {
             out.push(' ');
@@ -519,12 +448,7 @@ fn render_item(out: &mut String, item: &ItemDoc, xrefs: Option<&CrossRefIndex<'_
         }
         out.push_str("</aside>\n");
     }
-    if let Some(opt) = find_annotation(anns, "optimized") {
-        let target = opt
-            .args
-            .first()
-            .map(|s| crate::util::unquote(s))
-            .unwrap_or("");
+    if let Some(target) = view::optimized_target(anns) {
         out.push_str("<p class=\"optimized\"><em>Optimized: <code>");
         escape_into(out, target);
         out.push_str("</code></em></p>\n");
@@ -551,8 +475,12 @@ fn render_item(out: &mut String, item: &ItemDoc, xrefs: Option<&CrossRefIndex<'_
             meta,
             ..
         } => {
-            render_params_table(out, params);
-            render_ports_table(out, ports);
+            if let Some(table) = view::params_table(params) {
+                emit_table(out, &table);
+            }
+            if let Some(table) = view::ports_table(ports) {
+                emit_table(out, &table);
+            }
             render_constraints(out, constraints);
             render_meta(out, meta);
         }
@@ -597,21 +525,15 @@ fn render_item(out: &mut String, item: &ItemDoc, xrefs: Option<&CrossRefIndex<'_
 }
 
 /// Render the `<h3>Conforms to</h3>` and `<h3>Used by</h3>` sections from
-/// `xrefs`, keyed on this item's name.  Each section is emitted only when its
-/// link list is non-empty.
-///
-/// "Conforms to" reads from `xrefs.conformer_to_traits` — the precomputed
-/// inverse of `trait_to_conformers` — so each lookup is O(log N).  "Used by"
-/// reads from `xrefs.cross_refs.entity_to_containers` directly.  Both lists
-/// are sorted and deduplicated before emission.  Mirrors
+/// `xrefs` (see [`crate::view::CrossRefIndex`]), keyed on this item's name.
+/// Each section is emitted only when its link list is non-empty.  Mirrors
 /// `fmt_markdown::render_cross_refs`.
 fn render_cross_refs(out: &mut String, name: &str, xrefs: Option<&CrossRefIndex<'_>>) {
     let Some(xrefs) = xrefs else {
         return;
     };
-    if let Some(traits) = xrefs.conformer_to_traits.get(name)
-        && !traits.is_empty()
-    {
+    let traits = xrefs.conforms_to(name);
+    if !traits.is_empty() {
         out.push_str("<h3>Conforms to</h3>\n");
         out.push_str("<ul>\n");
         for t in traits {
@@ -625,15 +547,11 @@ fn render_cross_refs(out: &mut String, name: &str, xrefs: Option<&CrossRefIndex<
         out.push_str("</ul>\n");
     }
 
-    if let Some(containers) = xrefs.cross_refs.entity_to_containers.get(name)
-        && !containers.is_empty()
-    {
-        let mut sorted: Vec<&str> = containers.iter().map(|s| s.as_str()).collect();
-        sorted.sort();
-        sorted.dedup();
+    let containers = xrefs.used_by(name);
+    if !containers.is_empty() {
         out.push_str("<h3>Used by</h3>\n");
         out.push_str("<ul>\n");
-        for c in sorted {
+        for c in containers {
             let escaped = html_escape(c);
             out.push_str("<li><a href=\"#");
             out.push_str(&escaped);
@@ -645,119 +563,56 @@ fn render_cross_refs(out: &mut String, name: &str, xrefs: Option<&CrossRefIndex<
     }
 }
 
-/// Find the first annotation matching `name` in `anns`. Returns `None` if no
-/// such annotation exists.  Mirrors `fmt_markdown::find_annotation`.
-fn find_annotation<'a>(anns: &'a [AnnotationDoc], name: &str) -> Option<&'a AnnotationDoc> {
-    anns.iter().find(|a| a.name == name)
-}
-
-/// Render the `<h3>Parameters</h3>` table.  No-op when `params` is empty.
-///
-/// Columns: Name | Type | Dimension | Default | Description.  Name and Type
-/// cells wrap in `<code>` for visual distinction; Dimension is an em-dash
-/// placeholder (mirroring markdown — the model has no `dimension` field
-/// today); Default goes through [`render_expr_text`] when `Some`, em-dash when
-/// `None`; Description is the `doc` text plus an `<em>hint: {arg}</em>` suffix
-/// when a `solver_hint` annotation is present on the parameter.
-fn render_params_table(out: &mut String, params: &[ParamDoc]) {
-    if params.is_empty() {
-        return;
-    }
-    out.push_str("<h3>Parameters</h3>\n");
+/// Render a [`Table`] as an `<h3>{title}</h3>` heading and a `<table>`.
+fn emit_table<const N: usize>(out: &mut String, table: &Table<'_, N>) {
+    out.push_str("<h3>");
+    escape_into(out, table.title);
+    out.push_str("</h3>\n");
     out.push_str("<table>\n");
     out.push_str("<thead><tr>");
-    out.push_str(
-        "<th>Name</th><th>Type</th><th>Dimension</th><th>Default</th><th>Description</th>",
-    );
+    for column in table.columns {
+        out.push_str("<th>");
+        escape_into(out, column);
+        out.push_str("</th>");
+    }
     out.push_str("</tr></thead>\n");
     out.push_str("<tbody>\n");
-    for p in params {
+    for row in &table.rows {
         out.push_str("<tr>");
-        // Name
-        out.push_str("<td><code>");
-        escape_into(out, &p.name);
-        out.push_str("</code></td>");
-        // Type
-        out.push_str("<td><code>");
-        escape_into(out, &p.type_repr);
-        out.push_str("</code></td>");
-        // Dimension placeholder (em-dash).
-        out.push_str("<td>—</td>");
-        // Default
-        match &p.default_repr {
-            Some(d) => {
-                out.push_str("<td>");
-                render_expr_text(out, d);
-                out.push_str("</td>");
-            }
-            None => out.push_str("<td>—</td>"),
+        for cell in row {
+            emit_cell(out, cell);
         }
-        // Description = doc text + optional <em>hint: ...</em> suffix.
-        out.push_str("<td>");
-        let doc_text = p.doc.as_deref().unwrap_or("").trim();
-        if !doc_text.is_empty() {
-            escape_into(out, doc_text);
-        }
-        if let Some(hint) = find_annotation(&p.annotations, "solver_hint") {
-            let hint_arg = hint
-                .args
-                .first()
-                .map(|s| crate::util::unquote(s))
-                .unwrap_or("");
-            if !doc_text.is_empty() {
-                out.push(' ');
-            }
-            out.push_str("<em>hint: ");
-            escape_into(out, hint_arg);
-            out.push_str("</em>");
-        }
-        out.push_str("</td>");
         out.push_str("</tr>\n");
     }
     out.push_str("</tbody>\n");
     out.push_str("</table>\n");
 }
 
-/// Render the `<h3>Ports</h3>` table.  No-op when `ports` is empty.
-///
-/// Columns: Name | Kind | Role | Type | Description.  Name and Type wrap
-/// in `<code>`; Kind has no `PortDoc` field so it's an em-dash placeholder
-/// (mirrors markdown); Role is the direction; Description joins members
-/// with `, ` and uses an em-dash when empty.
-fn render_ports_table(out: &mut String, ports: &[PortDoc]) {
-    if ports.is_empty() {
-        return;
-    }
-    out.push_str("<h3>Ports</h3>\n");
-    out.push_str("<table>\n");
-    out.push_str("<thead><tr>");
-    out.push_str("<th>Name</th><th>Kind</th><th>Role</th><th>Type</th><th>Description</th>");
-    out.push_str("</tr></thead>\n");
-    out.push_str("<tbody>\n");
-    for p in ports {
-        out.push_str("<tr>");
-        out.push_str("<td><code>");
-        escape_into(out, &p.name);
-        out.push_str("</code></td>");
-        out.push_str("<td>—</td>");
-        out.push_str("<td>");
-        escape_into(out, &p.direction);
-        out.push_str("</td>");
-        out.push_str("<td><code>");
-        escape_into(out, &p.type_name);
-        out.push_str("</code></td>");
-        out.push_str("<td>");
-        if p.members.is_empty() {
-            out.push('—');
-        } else {
-            let joined = p.members.join(", ");
-            escape_into(out, &joined);
+/// Render one table cell as a `<td>`.
+fn emit_cell(out: &mut String, cell: &Cell<'_>) {
+    out.push_str("<td>");
+    match cell {
+        Cell::Code(s) => {
+            out.push_str("<code>");
+            escape_into(out, s);
+            out.push_str("</code>");
         }
-        out.push_str("</td>");
-        out.push_str("</tr>\n");
+        Cell::Text(s) => escape_into(out, s),
+        Cell::Expr(expr) => render_expr_text(out, expr),
+        Cell::Described { text, note } => {
+            escape_into(out, text);
+            if let Some(note) = note {
+                if !text.is_empty() {
+                    out.push(' ');
+                }
+                out.push_str("<em>");
+                escape_into(out, note);
+                out.push_str("</em>");
+            }
+        }
+        Cell::Missing => out.push_str(view::MISSING),
     }
-    out.push_str("</tbody>\n");
-    out.push_str("</table>\n");
+    out.push_str("</td>");
 }
 
 /// Render the `<h3>Members</h3>` bullet list for a `Trait`.  No-op when empty.

@@ -11,7 +11,9 @@
 //! - The profile is a closed circular wire (Arc from 0 to 2π), so the
 //!   resulting pipe-shell is a closed tube with positive volume.
 //! - The guide wire is intentionally non-parallel to the path spine so
-//!   that MakePipeShell's SetMode(aux, false) has visible effect.
+//!   that MakePipeShell's SetMode(aux, false) has visible effect — in every
+//!   test but the millimetre-scale export test, whose guide is parallel so
+//!   that its exact body is a cylinder.
 //!
 //! Coverage note: `sweep_guided_produces_valid_shape` and
 //! `sweep_guided_orientation_differs_from_plain_sweep` build their profile
@@ -32,7 +34,10 @@
 
 use crate::common::{self, Xyz};
 use reify_kernel_occt::OcctKernel;
-use reify_ir::{BRepKind, GeometryError, GeometryHandleId, GeometryOp, GeometryQuery, Value};
+use reify_ir::{
+    BRepKind, ExportFormat, GeometryError, GeometryHandleId, GeometryOp, GeometryQuery, Value,
+};
+use reify_test_support::stl_bytes::{CylinderAlongZ, assert_binary_stl_is_cylinder_along_z};
 
 /// The op a `KernelFailure` raised by the C++ entry point behind
 /// `GeometryOp::SweepGuided` carries.
@@ -88,9 +93,9 @@ fn make_straight_path(kernel: &mut OcctKernel, length: f64) -> GeometryHandleId 
 /// spine. MakePipeShell's auxiliary spine must not be coincident with
 /// the spine at any parameter (otherwise OCCT reports
 /// "gp_Vec::Normalized() - vector has zero norm") so both endpoints
-/// must be offset in X. `dx_start`/`dx_end` vary the offset along the
-/// parameter so the section orientation is non-constant and the guide
-/// meaningfully biases the result.
+/// must be offset in X. Unequal `dx_start`/`dx_end` vary the offset along
+/// the parameter so the section orientation is non-constant and the guide
+/// meaningfully biases the result; equal ones give a parallel guide.
 fn make_offset_guide(
     kernel: &mut OcctKernel,
     dx_start: f64,
@@ -368,6 +373,58 @@ fn sweep_guided_face_profile_yields_solid_volume() {
         parity_err < 1e-3,
         "guided sweep volume {guided_volume} must match plain sweep volume \
          {plain_volume} for the same face profile (relative error {parity_err})"
+    );
+}
+
+/// A millimetre-scale guided sweep must export its WHOLE body as STL, within
+/// the documented 0.1 mm chord deviation, and must export a non-empty 3MF.
+///
+/// The guide is PARALLEL to the spine, so every section is a pure translation
+/// of the r = 3 mm disk and the exact body is a 6 × 6 × 50 mm cylinder, whose
+/// STL bounds [`assert_binary_stl_is_cylinder_along_z`] derives from that
+/// deviation (measured: transverse extents 5.9995 / 5.968 mm, volume deficit
+/// 0.97 %).
+///
+/// The kernel is fresh and the body is never tessellated before the export:
+/// BRepMesh reuses an existing finer mesh, which would hide the export's own
+/// tolerance.
+#[test]
+fn sweep_guided_face_profile_at_millimetre_scale_exports_its_whole_body() {
+    const DISK: CylinderAlongZ = CylinderAlongZ {
+        radius_mm: 3.0,
+        length_mm: 50.0,
+    };
+    const EXPORT_CHORD_SAGITTA_MM: f64 = 0.1;
+    let mut kernel = OcctKernel::new();
+    let profile = make_circle_face(&mut kernel, DISK.radius_mm * 1e-3);
+    let path = make_straight_path(&mut kernel, DISK.length_mm * 1e-3);
+    let guide = make_offset_guide(&mut kernel, 0.01, 0.01, DISK.length_mm * 1e-3);
+    let body = kernel
+        .execute(&GeometryOp::SweepGuided {
+            profile,
+            path,
+            guide,
+        })
+        .expect("SweepGuided of a 3 mm disk along a 50 mm spine should succeed")
+        .id;
+
+    let mut stl = Vec::new();
+    kernel
+        .export(body, ExportFormat::Stl, &mut stl)
+        .expect("STL export of the guided sweep should succeed");
+    assert_binary_stl_is_cylinder_along_z(&stl, DISK, EXPORT_CHORD_SAGITTA_MM);
+
+    let mut three_mf = Vec::new();
+    kernel
+        .export(body, ExportFormat::ThreeMF, &mut three_mf)
+        .expect("3MF export of the guided sweep should succeed");
+    let three_mf_triangles = String::from_utf8_lossy(&three_mf)
+        .matches("<triangle ")
+        .count();
+    assert!(
+        three_mf_triangles > 0,
+        "the 3MF must carry the swept body, got {} bytes and no <triangle> element",
+        three_mf.len()
     );
 }
 

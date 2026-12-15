@@ -1,4 +1,5 @@
 use super::*;
+use strum::IntoEnumIterator;
 
 // ── STL serializer unit tests ────────────────────────────────────────────
 
@@ -920,4 +921,98 @@ fn export_options_default_is_ap214() {
 fn export_warning_is_constructible_and_eq() {
     let w = ExportWarning::StepAp242Fallback;
     assert_eq!(w, ExportWarning::StepAp242Fallback);
+}
+
+// ── Export-format spelling vocabulary ────────────────────────────────────
+
+/// A variant whose every spelling another variant already claims is
+/// unreachable by `from_spelling`; this fails for it as for an empty list.
+#[test]
+fn every_export_format_is_reachable_by_some_spelling() {
+    for format in ExportFormat::iter() {
+        assert!(
+            ExportFormat::all_spellings().any(|s| ExportFormat::from_spelling(s) == Some(format)),
+            "{format:?} is named by no spelling"
+        );
+    }
+}
+
+/// The single literal pin of the user-facing vocabulary: which format each
+/// spelling names, in the order the GUI's `reify_export` schema advertises.
+#[test]
+fn all_spellings_name_their_formats_in_declaration_order() {
+    assert_eq!(
+        ExportFormat::all_spellings()
+            .map(|s| (s, ExportFormat::from_spelling(s)))
+            .collect::<Vec<_>>(),
+        [
+            ("step", Some(ExportFormat::Step)),
+            ("stp", Some(ExportFormat::Step)),
+            ("stl", Some(ExportFormat::Stl)),
+            ("obj", Some(ExportFormat::Obj)),
+            ("3mf", Some(ExportFormat::ThreeMF)),
+        ]
+    );
+}
+
+/// The CLI case-folds a file suffix before lookup, so an uppercase spelling
+/// would be unreachable from the CLI.
+#[test]
+fn every_spelling_is_lowercase_ascii() {
+    for s in ExportFormat::all_spellings() {
+        assert!(
+            s.bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit()),
+            "spelling {s:?} is not lowercase ASCII"
+        );
+    }
+}
+
+#[test]
+fn from_spelling_refuses_a_spelling_no_format_has() {
+    for s in ["dxf", "", "STEP", ".step"] {
+        assert_eq!(ExportFormat::from_spelling(s), None, "{s:?}");
+    }
+}
+
+// ── Zero-triangle precondition for mesh exports ──────────────────────────
+
+/// A mesh with no triangle is refused for every mesh format, as a contract
+/// violation naming zero triangles and the format.
+#[test]
+fn require_triangles_for_export_refuses_an_empty_mesh() {
+    let empty = Mesh {
+        vertices: Vec::new(),
+        indices: Vec::new(),
+        normals: None,
+    };
+    for format in [ExportFormat::Stl, ExportFormat::ThreeMF] {
+        match require_triangles_for_export(&empty, format) {
+            Err(crate::ExportError::Kernel(crate::KernelFault::ContractViolation { detail })) => {
+                assert!(
+                    detail.contains("zero triangles"),
+                    "{format:?}: expected a detail naming zero triangles, got: {detail}"
+                );
+                assert!(
+                    detail.contains(&format!("{format:?}")),
+                    "{format:?}: expected a detail naming the format, got: {detail}"
+                );
+            }
+            other => panic!("{format:?}: expected Kernel(ContractViolation), got {other:?}"),
+        }
+    }
+}
+
+#[test]
+fn require_triangles_for_export_accepts_a_one_triangle_mesh() {
+    let one_triangle = Mesh {
+        vertices: vec![0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0],
+        indices: vec![0, 1, 2],
+        normals: None,
+    };
+    for format in [ExportFormat::Stl, ExportFormat::ThreeMF] {
+        if let Err(e) = require_triangles_for_export(&one_triangle, format) {
+            panic!("{format:?}: a one-triangle mesh must be exportable, got {e:?}");
+        }
+    }
 }

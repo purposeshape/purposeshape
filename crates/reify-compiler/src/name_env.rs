@@ -8,10 +8,12 @@
 //! the ambient prelude. [`bind_scopes`]/[`resolve_in_scopes`] add a middle
 //! scope: local definitions, then each direct import's `pub` surface in order,
 //! then the ambient prelude (resolution-unification I6, D-5).
+//! [`bind_visible`]/[`resolve_visible`] split one compile prelude by tier:
+//! local, a direct import's `pub` surface, every std module (D-5 by tier).
 
 use std::borrow::Borrow;
-use std::collections::HashMap;
 use std::collections::hash_map::Entry;
+use std::collections::{HashMap, HashSet};
 use std::fmt::Debug;
 use std::hash::{Hash, Hasher};
 
@@ -19,8 +21,8 @@ use reify_core::{Diagnostic, DiagnosticCode, DiagnosticLabel, ModulePath, Source
 use reify_ir::{CompiledFunction, EnumDef};
 
 use crate::types::{
-    CompiledConstraintDef, CompiledModule, CompiledPurpose, CompiledTrait, CompiledTypeAlias,
-    CompiledUnit, EntityKind, TopologyTemplate, Visibility,
+    CompiledConstraintDef, CompiledField, CompiledModule, CompiledPurpose, CompiledTrait,
+    CompiledTypeAlias, CompiledUnit, EntityKind, TopologyTemplate, Visibility,
 };
 
 /// Precedence tiers, highest first.
@@ -325,6 +327,30 @@ impl Definition for CompiledUnit {
     }
 }
 
+impl Definition for CompiledField {
+    type Key<'k> = &'k str;
+
+    fn key(&self) -> &str {
+        &self.name
+    }
+
+    fn name(&self) -> &str {
+        &self.name
+    }
+
+    fn kind_word(&self) -> &'static str {
+        "field"
+    }
+
+    fn is_pub(&self) -> bool {
+        self.is_pub
+    }
+
+    fn exported_by(module: &CompiledModule) -> impl Iterator<Item = &Self> {
+        module.fields.iter().filter(|f| f.is_pub)
+    }
+}
+
 /// One definition together with where it comes from.
 #[derive(Debug)]
 pub struct Candidate<'a, D> {
@@ -510,13 +536,36 @@ where
     D::Key<'a>: Borrow<Q>,
     Q: Eq + ?Sized,
 {
-    let of_tier = |tier: Tier| {
-        prelude
-            .iter()
-            .copied()
-            .filter(move |module| module_tier(&module.path) == tier)
-    };
-    resolve_in_scopes(local, of_tier(Tier::Import), of_tier(Tier::Stdlib), key)
+    resolve_in_scopes(
+        local,
+        of_tier(prelude, Tier::Import),
+        of_tier(prelude, Tier::Stdlib),
+        key,
+    )
+}
+
+/// Every key's binding plus every shadowing, by the same rule as
+/// [`resolve_visible`].
+pub fn bind_visible<'a, D: Definition>(
+    local: &'a [D],
+    prelude: &[&'a CompiledModule],
+) -> Bindings<'a, D> {
+    bind_scopes(
+        local,
+        of_tier(prelude, Tier::Import),
+        of_tier(prelude, Tier::Stdlib),
+    )
+}
+
+/// The modules of `prelude` whose path puts them in `tier`, in slice order.
+fn of_tier<'p, 'a>(
+    prelude: &'p [&'a CompiledModule],
+    tier: Tier,
+) -> impl Iterator<Item = &'a CompiledModule> + Clone + 'p {
+    prelude
+        .iter()
+        .copied()
+        .filter(move |module| module_tier(&module.path) == tier)
 }
 
 /// Every key's binding plus every shadowing, by the same rule as [`resolve`].
@@ -643,6 +692,48 @@ impl<'a, D: Definition> Bindings<'a, D> {
     }
 }
 
+/// The enums a bare type name means over a same-named template: a user enum —
+/// local, or an import's pub enum — wins a bare type name over a same-named
+/// template only from a strictly higher tier; a std enum never does. So a
+/// same-module template still beats a same-module enum, and std's
+/// `enum ThreadSystem` never retypes a user's own `structure def ThreadSystem`.
+/// Every template counts, whatever its visibility, since the resolver's
+/// structure names chain them all. Returned in [`bind_visible`] winner order.
+///
+/// Contract: `docs/prds/v0_6/enum-shadow-coherence.md` §5 C1;
+/// tiers: `docs/prds/v0_6/stdlib-namespace.md` §3.1.
+pub fn enums_shadowing_templates<'a>(
+    local_enums: &'a [EnumDef],
+    local_template_names: &HashSet<&str>,
+    prelude: &[&'a CompiledModule],
+) -> Vec<&'a EnumDef> {
+    let mut template_tiers: HashMap<&str, Tier> = local_template_names
+        .iter()
+        .map(|&name| (name, Tier::Local))
+        .collect();
+    for module in prelude {
+        let tier = module_tier(&module.path);
+        for template in &module.templates {
+            template_tiers
+                .entry(template.name.as_str())
+                .and_modify(|highest| *highest = (*highest).min(tier))
+                .or_insert(tier);
+        }
+    }
+    bind_visible::<EnumDef>(local_enums, prelude)
+        .winning_candidates()
+        .iter()
+        .filter(|candidate| {
+            let tier = candidate.origin.tier();
+            tier < Tier::Stdlib
+                && template_tiers
+                    .get(candidate.definition.name.as_str())
+                    .is_none_or(|&template_tier| tier < template_tier)
+        })
+        .map(|candidate| candidate.definition)
+        .collect()
+}
+
 /// The constructor view of the entity namespace: local templates of every
 /// kind, plus the prelude STRUCTURES that win their name. Templates are keyed
 /// by name alone, so this is the unified binding's ctor view.
@@ -759,10 +850,10 @@ mod tests {
         }
     }
 
-    fn first_named<'a>(templates: &'a [TopologyTemplate], name: &str) -> &'a TopologyTemplate {
-        templates
+    fn first_named<'a, D: Definition>(definitions: &'a [D], name: &str) -> &'a D {
+        definitions
             .iter()
-            .find(|t| t.name == name)
+            .find(|d| d.name() == name)
             .unwrap_or_else(|| panic!("fixture declares {name}"))
     }
 
@@ -867,6 +958,48 @@ mod tests {
                 visible("StdOnly")
                     .is_some_and(|t| std::ptr::eq(t, first_named(&std.templates, "StdOnly"))),
                 "a std module's non-pub template is visible (prelude {order:?})"
+            );
+        }
+    }
+
+    /// An import binds only its `pub` enums, a std module every enum, and an
+    /// import outranks std whatever the prelude's slice order.
+    #[test]
+    fn bind_visible_binds_an_imports_pub_enums_and_every_std_enum() {
+        let import = compile_at(
+            ModulePath::single("parts"),
+            "pub enum Shared { A }\nenum Hidden { B }\n",
+        );
+        let std = compile_at(
+            ModulePath(vec!["std".into(), "lo".into()]),
+            "enum Shared { C }\nenum StdOnly { D }\n",
+        );
+        let local = compile_at(ModulePath::single("local"), "enum Own { E }\n").enum_defs;
+
+        for prelude in [[&import, &std], [&std, &import]] {
+            let bound = bind_visible::<EnumDef>(&local, &prelude);
+            let order: Vec<_> = prelude.iter().map(|m| m.path.to_string()).collect();
+            assert!(
+                bound
+                    .get("Own")
+                    .is_some_and(|e| std::ptr::eq(e, first_named(&local, "Own"))),
+                "a local enum binds (prelude {order:?})"
+            );
+            assert!(
+                bound
+                    .get("Shared")
+                    .is_some_and(|e| std::ptr::eq(e, first_named(&import.enum_defs, "Shared"))),
+                "an import's pub enum outranks std's (prelude {order:?})"
+            );
+            assert!(
+                bound.get("Hidden").is_none() && bound.winners().all(|e| e.name != "Hidden"),
+                "an import's non-pub enum is unbound (prelude {order:?})"
+            );
+            assert!(
+                bound
+                    .get("StdOnly")
+                    .is_some_and(|e| std::ptr::eq(e, first_named(&std.enum_defs, "StdOnly"))),
+                "a std module's non-pub enum binds (prelude {order:?})"
             );
         }
     }

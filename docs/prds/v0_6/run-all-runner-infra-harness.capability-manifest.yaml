@@ -196,8 +196,11 @@ tasks:
     delivered_check:
       kind: grep
       pattern: _KLOC_WARN_KNOWN
+      # widened 2026-12-15 by cargo-native-harness-layout ε₂ #9405: test_harness_kloc_cap.sh deleted
       paths:
       - tests/infra/test_harness_kloc_cap.sh
+      - tests/infra/test_harness_layout.py
+      - scripts/harness_layout.py
       expect: absent
   - name: contract-doc-home
     binding: deliverable; docs/contributor/ exists.

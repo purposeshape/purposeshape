@@ -202,7 +202,7 @@ fn self_dual_box(material: &IsotropicElastic, opts: CgSolverOptions) -> DualSolv
         f_eliminated: f,
         bcs_deduped: bcs,
         primal,
-    } = assemble_p1_eliminate_and_solve(&nodes, &conns, material, bcs, &g, opts.clone());
+    } = assemble_p1_eliminate_and_solve(&nodes, &conns, material, bcs, &g, opts);
     let dual = solve_dual_cg(
         &k,
         &qoi,
@@ -256,7 +256,7 @@ fn patch_cube(
         f_eliminated: f,
         bcs_deduped: bcs,
         primal,
-    } = assemble_p1_eliminate_and_solve(&nodes, &conns, material, bcs, &raw_f, opts.clone());
+    } = assemble_p1_eliminate_and_solve(&nodes, &conns, material, bcs, &raw_f, opts);
 
     let zero = vec![0.0_f64; 3 * nodes.len()];
     let g = qoi
@@ -399,7 +399,7 @@ fn bt1_reciprocity_holds_for_both_qoi_kinds_across_pencils_and_material_scales()
                 youngs_modulus,
                 poisson_ratio: 0.3,
             };
-            let p = cantilever_pencil(nx, ny, nz, &material, opts.clone());
+            let p = cantilever_pencil(nx, ny, nz, &material, opts);
             let mesh = P1TetMeshRef {
                 coords: &p.nodes,
                 tets: &p.conns,
@@ -453,7 +453,7 @@ fn bt1_reciprocity_holds_for_both_qoi_kinds_across_pencils_and_material_scales()
                     &material,
                     u,
                     &p.bcs,
-                    opts.clone(),
+                    opts,
                     SolverMode::Deterministic,
                 )
                 .unwrap_or_else(|e| panic!("{case}: the dual solve must resolve, got {e}"));
@@ -539,7 +539,7 @@ fn bt2_a_self_dual_load_reproduces_the_primal_solve_and_the_zz_indicator_bitwise
         poisson_ratio: 0.3,
     };
     let opts = CgSolverOptions::default();
-    let fx = self_dual_box(&material, opts.clone());
+    let fx = self_dual_box(&material, opts);
 
     // (a) Elimination degenerated to zeroing, bitwise.
     let mut expected_rhs = fx.g.clone();
@@ -669,7 +669,7 @@ fn bt3_the_constant_strain_patch_yields_zero_contributions_against_a_real_dual()
         radius: 0.30,
         direction: [1.0, 0.0, 0.0],
     };
-    let fx = patch_cube(&material, gamma, &qoi, opts.clone());
+    let fx = patch_cube(&material, gamma, &qoi, opts);
 
     // Precondition 3: zeroing g at the constrained DOFs is a BITWISE no-op,
     // which is what licenses the reciprocity check on a non-homogeneous
@@ -802,7 +802,7 @@ fn solve_dual_cg_zeroes_the_dual_load_at_constrained_dofs_and_refuses_an_unresol
         &material,
         dirichlet_fix_face(&nodes, 0, 0.0, tol),
         &raw_f,
-        opts.clone(),
+        opts,
     );
 
     // Premise: on THIS fixture the loop has something to do.
@@ -828,7 +828,7 @@ fn solve_dual_cg_zeroes_the_dual_load_at_constrained_dofs_and_refuses_an_unresol
         &material,
         primal.u(),
         &bcs,
-        opts.clone(),
+        opts,
         SolverMode::Deterministic,
     )
     .expect("the dual solve must resolve");
@@ -911,7 +911,7 @@ fn solve_dual_cg_names_a_bc_dof_beyond_the_mesh_rather_than_indexing_out_of_boun
         &material,
         dirichlet_fix_face(&nodes, 0, 0.0, tol),
         &raw_f,
-        opts.clone(),
+        opts,
     );
     bcs.push(DirichletBc {
         dof: 3 * nodes.len(),
@@ -989,7 +989,7 @@ impl AdaptiveProblem for ShrinkingDomainProblem {
             &self.material,
             bcs,
             &raw_f,
-            self.opts.clone(),
+            self.opts,
         );
 
         // THE EXIT: on a mesh that no longer covers the QoI's point this
@@ -1003,7 +1003,7 @@ impl AdaptiveProblem for ShrinkingDomainProblem {
             &self.material,
             primal.u(),
             &bcs,
-            self.opts.clone(),
+            self.opts,
             SolverMode::Deterministic,
         )?;
 

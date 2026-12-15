@@ -120,14 +120,12 @@ pub trait Projector {
 /// A [`Projector`] backed by a `&dyn reify_ir::GeometryKernel`.
 ///
 /// This is the **cycle-free** projector the morph composition (task 4744 β)
-/// uses at the engine seam. It names only `reify_ir::GeometryKernel`, so it can
-/// project boundary nodes onto the morphed BRep's OCCT kernel WITHOUT
-/// `reify-mesh-morph` taking a dependency on `reify-kernel-occt` (which would
-/// cycle: `reify-eval` normal-deps `reify-kernel-occt`, and `reify-mesh-morph`
-/// normal-deps `reify-eval`). The kernel's inherent OCCT projection methods are
-/// lifted onto the `GeometryKernel` trait (`closest_point_on_shape` /
-/// `vertex_point`, task 4744 step-2), so this adapter reaches them through the
-/// trait object.
+/// uses at the engine seam. It names only `reify_ir::GeometryKernel`, so it
+/// projects boundary nodes onto the morphed BRep over any kernel without
+/// `reify-mesh-morph` depending on an adapter crate. The kernel's inherent OCCT
+/// projection methods are lifted onto the `GeometryKernel` trait
+/// (`closest_point_on_shape` / `vertex_point`, task 4744 step-2), so this
+/// adapter reaches them through the trait object.
 ///
 /// Routing:
 /// - [`Projector::project_onto_face`] → [`GeometryKernel::closest_point_on_shape`]
@@ -137,9 +135,6 @@ pub trait Projector {
 /// Kernel `QueryError`s are mapped to [`ProjectorPayload`] (carrying the kernel
 /// error text) so `compute_dirichlet_bcs` surfaces them as
 /// [`ProjectionFailure::Projector`].
-///
-/// Supersedes the legacy `OcctProjector` (occt `mesh-morph` feature) for the
-/// engine path; `OcctProjector` stays for its own occt-feature tests.
 pub struct KernelProjector<'k>(pub &'k dyn GeometryKernel);
 
 impl<'k> Projector for KernelProjector<'k> {
@@ -1067,6 +1062,10 @@ mod tests {
                 .cloned()
                 .unwrap_or_else(|| panic!("no canned vertex_point response for {handle:?}"))
         }
+
+        fn reset(&mut self) {}
+
+        reify_ir::no_kernel_capabilities!();
     }
 
     /// `KernelProjector` wraps a `&dyn GeometryKernel` and satisfies the

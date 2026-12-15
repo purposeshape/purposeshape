@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use crate::hash::Encoder;
+use crate::hash::{Encoder, Hash128};
 
 /// Which of a node's namespaces a step's key is in. A named space is a
 /// static name chosen by the kind that declares the child; the core
@@ -20,7 +20,8 @@ pub enum StepKey {
     Name(Arc<str>),
     Index(u64),
     /// The chain of call sites and iteration indices from a body's own
-    /// expression to the place it declares a child (contract 7.1).
+    /// expression to the place it declares a child (contract 7.1); inside
+    /// an iteration over a set, the element stands where the index would.
     Chain(Arc<[Link]>),
 }
 
@@ -31,6 +32,9 @@ pub enum StepKey {
 pub enum Link {
     Site(u64),
     Iteration(u64),
+    /// An element of an iteration over a set, by the key the declaring
+    /// kind gives it; the core only compares it.
+    Element(u128),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -88,6 +92,7 @@ impl Link {
         match self {
             Link::Site(site) => encoder.tag("link.site").number(*site),
             Link::Iteration(index) => encoder.tag("link.iteration").number(*index),
+            Link::Element(key) => encoder.tag("link.element").hash(Hash128::from_u128(*key)),
         };
     }
 }

@@ -1,0 +1,3 @@
+structure def Fan { param w : Length = 1mm   constraint w >= 2mm }
+structure def Asm { let x : Length = auto   constraint x >= 1mm   constraint x <= 20mm   minimize x
+                    sub fan : Fan where x < 10mm }

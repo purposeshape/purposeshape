@@ -168,8 +168,8 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use reify_core::{ConstraintNodeId, Diagnostic, DiagnosticCode, DiagnosticLabel, SourceSpan, Type};
 use reify_ir::{CompiledExprKind, CompiledFunction, ConstraintChecker, ConstraintInput};
 
-use crate::entity::satisfies_trait_bound;
-use crate::types::{CompiledTrait, TopologyTemplate};
+use crate::trait_bounds::satisfies_trait_bound;
+use crate::types::{CompiledTrait, TopologyTemplate, ValueCellDecl};
 
 // ─── Multi-Param Orchestration types ─────────────────────────────────────────
 
@@ -1013,7 +1013,7 @@ pub fn seed_template_literal_params(
 /// exactly once and cannot drift independently across the two public callers.
 fn seed_literal_cells(
     template: &crate::types::TopologyTemplate,
-    key_fn: impl Fn(&crate::ValueCellDecl) -> reify_core::ValueCellId,
+    key_fn: impl Fn(&ValueCellDecl) -> reify_core::ValueCellId,
 ) -> reify_ir::ValueMap {
     use reify_ir::{CompiledExprKind, ValueMap};
 
@@ -2374,7 +2374,7 @@ fn collect_type_param_names_from_type(t: &Type, out: &mut BTreeSet<String>) {
 /// for candidate-side).
 fn collect_nonliteral_default_cells<K>(
     template: &TopologyTemplate,
-    key_fn: impl Fn(&crate::ValueCellDecl) -> K,
+    key_fn: impl Fn(&ValueCellDecl) -> K,
 ) -> HashSet<K>
 where
     K: std::hash::Hash + Eq,
@@ -2983,7 +2983,9 @@ mod helper_tests {
         AutoTypeParam, build_constraint_blame_map, build_constraints_template,
         check_constraints_leaf, collect_unevaluated_constraint_cell_pairs, dfs_search,
     };
-    use crate::TopologyTemplate;
+    use crate::types::{
+        CompiledConstraint, EntityKind, TopologyTemplate, ValueCellDecl, ValueCellKind, Visibility,
+    };
     use reify_core::{ConstraintNodeId, Type};
     use reify_ir::{CompiledFunction, Satisfaction, Value};
     use reify_test_support::MockConstraintChecker;
@@ -3006,16 +3008,16 @@ mod helper_tests {
     /// construction from `crate::` types keeps both sides in the same compilation unit.
     fn make_topology_template(
         name: &str,
-        value_cells: Vec<crate::ValueCellDecl>,
-        constraints: Vec<crate::CompiledConstraint>,
+        value_cells: Vec<ValueCellDecl>,
+        constraints: Vec<CompiledConstraint>,
         content_hash_seed: &[u8],
-    ) -> crate::TopologyTemplate {
+    ) -> TopologyTemplate {
         use reify_core::ContentHash;
-        crate::TopologyTemplate {
+        TopologyTemplate {
             name: name.into(),
             doc: None,
-            entity_kind: crate::EntityKind::Structure,
-            visibility: crate::Visibility::Private,
+            entity_kind: EntityKind::Structure,
+            visibility: Visibility::Private,
             type_params: vec![],
             trait_bounds: vec![],
             value_cells,
@@ -3147,7 +3149,7 @@ mod helper_tests {
             "Bearing",
             vec![],
             vec![
-                crate::CompiledConstraint {
+                CompiledConstraint {
                     id: ConstraintNodeId::new("Bearing", 0),
                     label: None,
                     expr: expr0,
@@ -3156,7 +3158,7 @@ mod helper_tests {
                     optimized_target: None,
                     arg_bindings: Vec::new(),
                 },
-                crate::CompiledConstraint {
+                CompiledConstraint {
                     id: ConstraintNodeId::new("Bearing", 1),
                     label: None,
                     expr: expr1,
@@ -3333,20 +3335,20 @@ mod helper_tests {
         let template = make_topology_template(
             "Coupling",
             vec![
-                crate::ValueCellDecl {
+                ValueCellDecl {
                     id: field_t.clone(),
-                    kind: crate::ValueCellKind::Param,
-                    visibility: crate::Visibility::Private,
+                    kind: ValueCellKind::Param,
+                    visibility: Visibility::Private,
                     is_aux: false,
                     cell_type: Type::TypeParam("T".into()),
                     default_expr: None,
                     solver_hints: vec![],
                     span: SourceSpan::new(0, 0),
                 },
-                crate::ValueCellDecl {
+                ValueCellDecl {
                     id: field_u.clone(),
-                    kind: crate::ValueCellKind::Param,
-                    visibility: crate::Visibility::Private,
+                    kind: ValueCellKind::Param,
+                    visibility: Visibility::Private,
                     is_aux: false,
                     cell_type: Type::TypeParam("U".into()),
                     default_expr: None,
@@ -3354,7 +3356,7 @@ mod helper_tests {
                     span: SourceSpan::new(0, 0),
                 },
             ],
-            vec![crate::CompiledConstraint {
+            vec![CompiledConstraint {
                 id: ConstraintNodeId::new("Coupling", 0),
                 label: None,
                 expr,
@@ -3432,30 +3434,30 @@ mod helper_tests {
         let template = make_topology_template(
             "Coupling",
             vec![
-                crate::ValueCellDecl {
+                ValueCellDecl {
                     id: field_t.clone(),
-                    kind: crate::ValueCellKind::Param,
-                    visibility: crate::Visibility::Private,
+                    kind: ValueCellKind::Param,
+                    visibility: Visibility::Private,
                     is_aux: false,
                     cell_type: Type::TypeParam("T".into()),
                     default_expr: None,
                     solver_hints: vec![],
                     span: SourceSpan::new(0, 0),
                 },
-                crate::ValueCellDecl {
+                ValueCellDecl {
                     id: field_u.clone(),
-                    kind: crate::ValueCellKind::Param,
-                    visibility: crate::Visibility::Private,
+                    kind: ValueCellKind::Param,
+                    visibility: Visibility::Private,
                     is_aux: false,
                     cell_type: Type::TypeParam("U".into()),
                     default_expr: None,
                     solver_hints: vec![],
                     span: SourceSpan::new(0, 0),
                 },
-                crate::ValueCellDecl {
+                ValueCellDecl {
                     id: field_z.clone(),
-                    kind: crate::ValueCellKind::Param,
-                    visibility: crate::Visibility::Private,
+                    kind: ValueCellKind::Param,
+                    visibility: Visibility::Private,
                     is_aux: false,
                     cell_type: Type::TypeParam("Z".into()),
                     default_expr: None,
@@ -3464,7 +3466,7 @@ mod helper_tests {
                 },
             ],
             vec![
-                crate::CompiledConstraint {
+                CompiledConstraint {
                     id: ConstraintNodeId::new("Coupling", 0),
                     label: None,
                     expr: expr_c0,
@@ -3473,7 +3475,7 @@ mod helper_tests {
                     optimized_target: None,
                     arg_bindings: Vec::new(),
                 },
-                crate::CompiledConstraint {
+                CompiledConstraint {
                     id: ConstraintNodeId::new("Coupling", 1),
                     label: None,
                     expr: expr_c1,
@@ -3559,20 +3561,20 @@ mod helper_tests {
         let template = make_topology_template(
             "Bearing",
             vec![
-                crate::ValueCellDecl {
+                ValueCellDecl {
                     id: clearance_id.clone(),
-                    kind: crate::ValueCellKind::Let,
-                    visibility: crate::Visibility::Private,
+                    kind: ValueCellKind::Let,
+                    visibility: Visibility::Private,
                     is_aux: false,
                     cell_type: Type::length(),
                     default_expr: Some(clearance_default),
                     solver_hints: vec![],
                     span: SourceSpan::new(0, 0),
                 },
-                crate::ValueCellDecl {
+                ValueCellDecl {
                     id: bore_radius_id.clone(),
-                    kind: crate::ValueCellKind::Let,
-                    visibility: crate::Visibility::Private,
+                    kind: ValueCellKind::Let,
+                    visibility: Visibility::Private,
                     is_aux: false,
                     cell_type: Type::length(),
                     default_expr: Some(bore_radius_default),
@@ -3581,7 +3583,7 @@ mod helper_tests {
                 },
             ],
             vec![
-                crate::CompiledConstraint {
+                CompiledConstraint {
                     id: c0_id.clone(),
                     label: None,
                     expr: expr_c0,
@@ -3590,7 +3592,7 @@ mod helper_tests {
                     optimized_target: None,
                     arg_bindings: Vec::new(),
                 },
-                crate::CompiledConstraint {
+                CompiledConstraint {
                     id: c1_id.clone(),
                     label: None,
                     expr: expr_c1,
@@ -3636,10 +3638,10 @@ mod helper_tests {
             "Widget",
             vec![
                 // cell_a: literal default
-                crate::ValueCellDecl {
+                ValueCellDecl {
                     id: cell_a.clone(),
-                    kind: crate::ValueCellKind::Param,
-                    visibility: crate::Visibility::Private,
+                    kind: ValueCellKind::Param,
+                    visibility: Visibility::Private,
                     is_aux: false,
                     cell_type: Type::length(),
                     default_expr: Some(reify_ir::CompiledExpr::literal(
@@ -3650,10 +3652,10 @@ mod helper_tests {
                     span: SourceSpan::new(0, 0),
                 },
                 // cell_b: no default (None)
-                crate::ValueCellDecl {
+                ValueCellDecl {
                     id: cell_b.clone(),
-                    kind: crate::ValueCellKind::Param,
-                    visibility: crate::Visibility::Private,
+                    kind: ValueCellKind::Param,
+                    visibility: Visibility::Private,
                     is_aux: false,
                     cell_type: Type::length(),
                     default_expr: None,
@@ -3661,7 +3663,7 @@ mod helper_tests {
                     span: SourceSpan::new(0, 0),
                 },
             ],
-            vec![crate::CompiledConstraint {
+            vec![CompiledConstraint {
                 id: ConstraintNodeId::new("Widget", 0),
                 label: None,
                 expr: reify_ir::CompiledExpr::value_ref(cell_a.clone(), Type::length()),

@@ -71,7 +71,7 @@ The D3 `.ri`-fixture workflow applies to ι only (`procedural_prd_d3_verify_work
 | γ | `graph-shim-gone` | grep: graph.rs re-exports CancellationHandle at main | PASS | grep `pub use reify_compute_contract::CancellationHandle` absent in `crates/reify-eval/src/graph.rs` |
 | γ | `handle-tests-in-contract` | producer:γ — 0 tests in realization.rs at main | PASS | grep `fn handle_new_stores_content_hash` present in `crates/reify-compute-contract/src` |
 | γ | `upstream-8687-8551` | producer:#8687 (S3 β) and #8551 (S7) upstream — they repoint two importers / delete the persistent_cache shims first | PASS | manual: dependency edges are the enforcement |
-| δ | `linked-child-handle` | producer:δ | PASS | grep `pub fn child\(` present in `crates/reify-compute-contract/src/cancellation.rs` |
+| δ | `linked-child-handle` | producer:δ | PASS | grep `pub fn child\(` present in `crates/reify-ir/src/op_control.rs` |
 | δ | `ambient-cancel-poll-gone` | grep: ambient_cg_cancel_poll reads the thread-local cancel handle at main (crate-wide: #8374 may move elastic code into static_linear_solve.rs) | PASS | grep `fn ambient_cg_cancel_poll` absent in `crates/reify-eval/src` |
 | δ | `context-cancel-slot-gone` | grep: the dispatch context's cancel: Option<CancellationHandle> slot (solver_progress.rs) at main | PASS | grep `cancel: Option<CancellationHandle>` absent in `crates/reify-eval/src`, `crates/reify-compute-contract/src` |
 | δ | `progress-channel-in-contract` | producer:δ — solver_progress lives in reify-eval at main | PASS | grep `trait SolverProgressSink` present in `crates/reify-compute-contract/src` |

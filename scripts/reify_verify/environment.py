@@ -31,7 +31,7 @@ from enum import Enum
 from pathlib import Path
 from types import MappingProxyType
 
-from reify_verify import bashcall, childproc, knobs
+from reify_verify import attestation, bashcall, childproc, knobs
 from reify_verify.bashcall import BashCall, SourcedFile
 from reify_verify.childproc import CallResult
 from reify_verify.diagnostics import ERROR, WARNING
@@ -52,7 +52,9 @@ LOADER_CLASS = "cargo-target"
 BOOT_ID = Path("/proc/sys/kernel/random/boot_id")
 PROC = Path("/proc")
 UNKNOWN_BOOT = "-"
-STEP_DROPPED_ENV = ("BASH_ENV", "ENV")
+# BASH_ENV and ENV would run a file in every step's shell; a step that inherited the leg's
+# DF_VERIFY_TEST_COUNTS (a nested verify) would overwrite its attestation.
+STEP_DROPPED_ENV = ("BASH_ENV", "ENV", attestation.TEST_COUNTS_ENV)
 UNCONDITIONAL_EXPORTS = (
     ("RUSTC_WRAPPER", "sccache"),
     ("CARGO_INCREMENTAL", "0"),

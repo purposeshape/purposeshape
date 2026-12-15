@@ -547,8 +547,8 @@ assert "b14: the merge gate (scope=all) emits it unconditionally, even under a r
 # the from-diff licence, so this is the only way to reach a genuinely
 # COMPUTED-EMPTY closure.  It never shells out to `cargo metadata` — the
 # tests/infra-only file list short-circuits at affected_crates()'s
-# `${#direct[@]} -eq 0` early return, BEFORE _reverse_closure — which is exactly
-# why the shape is reproducible in this workspace-less fixture.
+# `${#direct[@]} -eq 0` early return, BEFORE affected_crates_closure — which is
+# exactly why the shape is reproducible in this workspace-less fixture.
 echo ""
 echo "--- (b15): a COMPUTED-EMPTY affected-crate closure narrows the pass away ---"
 

@@ -10,16 +10,23 @@
 #
 # Fail-open: if no systemd --user bus is available, prints a warning and exits 0
 # (no daemon-reload or enable attempted — safe to call in non-systemd environments).
-# Idempotent: cp overwrites, mkdir -p is safe, systemctl enable is idempotent.
+# Idempotent: each run re-renders from the tracked sources, mkdir -p is safe,
+# systemctl enable is idempotent.
+#
+# Stage, then install: every file is rendered into a staging dir inside the
+# unit dir, and its ExecStart pin checked there. Only when every pin passes are
+# the staged files moved over the installed names (a same-filesystem rename
+# each). A refused install therefore replaces no installed file, so no later
+# daemon-reload or reboot can put a half-installed or unpinned unit live.
 #
 # ExecStart hardening (task #4720): after copying the tracked unit, the installer
-# rewrites the installed unit's ExecStart line to pin the three explicit flags:
+# rewrites the staged unit's ExecStart line to pin the three explicit flags:
 #   --img  /media/leo/data_lv_1/leo/reify-warm-lanes.img
 #   --size-gib  4096
 #   --mount  /home/leo/src/warm-lanes
 # The tracked unit keeps its bare "ExecStart=.../provision-warm-lane-fs.sh" line
-# (no flags) — this is intentional.  The rewrite happens on the INSTALLED copy
-# only, and is idempotent: cp resets to the bare tracked unit each run, and the
+# (no flags) — this is intentional.  The rewrite happens on the staged copy
+# only, and is idempotent: each run stages the bare tracked unit afresh, and the
 # sed pattern's trailing .* strips any pre-existing flags before re-appending.
 # This decouples the deployed boot unit from future script-default drift — the
 # footgun this task closes.
@@ -86,6 +93,12 @@ WARM_LANE_MOUNT="/home/leo/src/warm-lanes"
 # The tracked GC service has a bare ExecStart; the installer pins the exact
 # worktrees base path so the timer is immune to future default drift.
 GC_SWEEP_MOUNT="/home/leo/src/warm-lanes/worktrees"
+# Which script the GC pin applies to (task 5613): dark-factory's relocated sweep,
+# named by its repo-relative suffix only. The tracked unit owns the absolute DF
+# path; the installer refuses a tracked unit whose ExecStart names anything else.
+GC_SWEEP_SCRIPT_SUFFIX="orchestrator/scripts/warm-lane/warm-lane-gc-sweep.sh"
+# ERE-escaped once, for both the sed pin and its post-condition.
+GC_SWEEP_SCRIPT_SUFFIX_RE="$(printf '%s' "$GC_SWEEP_SCRIPT_SUFFIX" | sed 's/[][\.*^$+?(){}|]/\\&/g')"
 
 # Pinned --mount flag for the warm-base-health unit (task #4988). The tracked
 # unit has a bare ExecStart; the installer pins the same mount-point value
@@ -134,59 +147,87 @@ if command -v loginctl &>/dev/null; then
     fi
 fi
 
-# ── copy unit and drop-in (idempotent: cp overwrites) ────────────────────────
+# ── stage every file, pin and check it there ─────────────────────────────────
+# The staging dir lives inside the unit dir so the moves below are renames on
+# one filesystem. systemd loads no unit from it: a dot-named dir is no unit
+# name. The EXIT trap removes it on refusal and after the moves alike.
 mkdir -p "$UNIT_DIR"
-mkdir -p "$DROPIN_DIR"
+STAGE_DIR="$(mktemp -d "$UNIT_DIR/.install-warm-lane-units.XXXXXX")"
+trap 'rm -rf "$STAGE_DIR"' EXIT
 
-_info "copying $UNIT_SRC → $UNIT_DIR/"
-cp "$UNIT_SRC" "$UNIT_DIR/"
+_info "staging $UNIT_SRC"
+cp "$UNIT_SRC" "$STAGE_DIR/"
 
-# Pin explicit flags onto the INSTALLED unit's ExecStart (task #4720 hardening).
+# Pin explicit flags onto the STAGED unit's ExecStart (task #4720 hardening).
 # The tracked unit keeps its bare "ExecStart=.../provision-warm-lane-fs.sh" line.
-# The trailing '.*' strips any flags written by a prior install run, so this is
-# idempotent even without the cp reset.  Uses '|' delimiter to avoid escaping '/'.
+# The trailing '.*' strips any flags already on the line, so the sed is
+# idempotent on its own.  Uses '|' delimiter to avoid escaping '/'.
 sed -i -E "s|^(ExecStart=.*/provision-warm-lane-fs\.sh).*|\1 --img ${WARM_LANE_IMG} --size-gib ${WARM_LANE_SIZE_GIB} --mount ${WARM_LANE_MOUNT}|" \
-    "$UNIT_DIR/reify-warm-lane.service"
+    "$STAGE_DIR/reify-warm-lane.service"
 # Post-condition: verify the pin was applied.  sed exits 0 even when the pattern
 # matched nothing (e.g. the tracked unit's ExecStart path changed).  A silent
 # no-op would re-introduce the very footgun this hardening closes, so fail loudly.
-grep -q -- '--img ' "$UNIT_DIR/reify-warm-lane.service" \
-    || { echo "ERROR: ExecStart pin did not apply — tracked unit ExecStart format may have drifted (provision-warm-lane-fs.sh path changed?)" >&2; exit 1; }
+grep -q -- '--img ' "$STAGE_DIR/reify-warm-lane.service" \
+    || { echo "ERROR: ExecStart pin did not apply — tracked unit ExecStart format may have drifted (provision-warm-lane-fs.sh path changed?); no installed unit was replaced" >&2; exit 1; }
 
-_info "copying $DROPIN_SRC → $DROPIN_DIR/"
-cp "$DROPIN_SRC" "$DROPIN_DIR/"
+_info "staging $DROPIN_SRC"
+cp "$DROPIN_SRC" "$STAGE_DIR/"
 
-# ── copy GC service and timer (task #4863 periodic backstop) ──────────────────
-_info "copying $GC_SERVICE_SRC → $UNIT_DIR/"
-cp "$GC_SERVICE_SRC" "$UNIT_DIR/"
+# ── GC service and timer (task #4863 periodic backstop) ───────────────────────
+_info "staging $GC_SERVICE_SRC"
+cp "$GC_SERVICE_SRC" "$STAGE_DIR/"
 
-# Pin explicit --mount flag onto the INSTALLED GC service ExecStart (task #4863).
-# The tracked unit has a bare ExecStart; we pin the host-specific worktrees path.
-# Same sed-with-grep-postcondition idiom as the provision unit #4720 hardening.
-# The trailing '.*' strips any pre-existing flag set, making this idempotent.
-sed -i -E "s|^(ExecStart=.*/warm-lane-gc-sweep\.sh).*|\1 --mount ${GC_SWEEP_MOUNT}|" \
-    "$UNIT_DIR/reify-warm-lane-gc.service"
-# Post-condition: verify the pin was applied.
-grep -q -- '--mount ' "$UNIT_DIR/reify-warm-lane-gc.service" \
-    || { echo "ERROR: GC service ExecStart --mount pin did not apply — tracked unit ExecStart format may have drifted (warm-lane-gc-sweep.sh path changed?)" >&2; exit 1; }
+# Pin explicit --mount flag onto the STAGED GC service ExecStart (task #4863).
+# The tracked unit has a bare ExecStart naming dark-factory's relocated sweep at
+# its absolute path (task 5613); we match only DF's script suffix and pin the
+# host-specific worktrees path. Same sed-with-grep-postcondition idiom as the
+# provision unit #4720 hardening. The trailing '.*' strips any pre-existing flag
+# set, making this idempotent.
+sed -i -E "s|^(ExecStart=.*/${GC_SWEEP_SCRIPT_SUFFIX_RE}).*|\1 --mount ${GC_SWEEP_MOUNT}|" \
+    "$STAGE_DIR/reify-warm-lane-gc.service"
+# Post-condition, anchored on the ExecStart directive line (task 5613): a
+# whole-file grep for the flag also matches a comment, so it passed even when the
+# sed matched nothing (e.g. a tracked unit reverted to reify's own sweep).
+if ! grep -qE "^ExecStart=/.*/${GC_SWEEP_SCRIPT_SUFFIX_RE} --mount ${GC_SWEEP_MOUNT}\$" \
+        "$STAGE_DIR/reify-warm-lane-gc.service"; then
+    {
+        echo "ERROR: GC service ExecStart pin did not apply — invariant: the installed GC ExecStart must run dark-factory's ${GC_SWEEP_SCRIPT_SUFFIX} with --mount ${GC_SWEEP_MOUNT}"
+        echo "  source unit: $GC_SERVICE_SRC"
+        echo "  rendered ExecStart line(s):"
+        grep '^ExecStart=' "$STAGE_DIR/reify-warm-lane-gc.service" | sed 's/^/    /' \
+            || echo "    (none)"
+        echo "  no installed unit was replaced"
+    } >&2
+    exit 1
+fi
 
-_info "copying $GC_TIMER_SRC → $UNIT_DIR/"
-cp "$GC_TIMER_SRC" "$UNIT_DIR/"
+_info "staging $GC_TIMER_SRC"
+cp "$GC_TIMER_SRC" "$STAGE_DIR/"
 
-# ── copy warm-base-health unit (task #4988 boot self-heal ladder) ────────────
-_info "copying $HEALTH_SERVICE_SRC → $UNIT_DIR/"
-cp "$HEALTH_SERVICE_SRC" "$UNIT_DIR/"
+# ── warm-base-health unit (task #4988 boot self-heal ladder) ─────────────────
+_info "staging $HEALTH_SERVICE_SRC"
+cp "$HEALTH_SERVICE_SRC" "$STAGE_DIR/"
 
-# Pin explicit --mount flag onto the INSTALLED warm-base-health unit ExecStart
+# Pin explicit --mount flag onto the STAGED warm-base-health unit ExecStart
 # (task #4988). The tracked unit has a bare ExecStart; we pin the same
 # mount-point value used by reify-warm-lane.service. Same sed-with-grep-
 # postcondition idiom as the provision (#4720) and GC (#4863) pins; the
 # trailing '.*' strips any pre-existing flag set, making this idempotent.
 sed -i -E "s|^(ExecStart=.*/ensure-warm-base\.sh).*|\1 --mount ${HEALTH_MOUNT}|" \
-    "$UNIT_DIR/reify-warm-base-health.service"
+    "$STAGE_DIR/reify-warm-base-health.service"
 # Post-condition: verify the pin was applied.
-grep -q -- '--mount ' "$UNIT_DIR/reify-warm-base-health.service" \
-    || { echo "ERROR: warm-base-health ExecStart --mount pin did not apply — tracked unit ExecStart format may have drifted (ensure-warm-base.sh path changed?)" >&2; exit 1; }
+grep -q -- '--mount ' "$STAGE_DIR/reify-warm-base-health.service" \
+    || { echo "ERROR: warm-base-health ExecStart --mount pin did not apply — tracked unit ExecStart format may have drifted (ensure-warm-base.sh path changed?); no installed unit was replaced" >&2; exit 1; }
+
+# ── install: every pin passed, move the staged files into place ──────────────
+mkdir -p "$DROPIN_DIR"
+for _unit in reify-warm-lane.service reify-warm-lane-gc.service \
+             reify-warm-lane-gc.timer reify-warm-base-health.service; do
+    _info "installing $_unit → $UNIT_DIR/"
+    mv -f "$STAGE_DIR/$_unit" "$UNIT_DIR/$_unit"
+done
+_info "installing warm-lane.conf → $DROPIN_DIR/"
+mv -f "$STAGE_DIR/warm-lane.conf" "$DROPIN_DIR/warm-lane.conf"
 
 # ── reload and enable ─────────────────────────────────────────────────────────
 _info "systemctl --user daemon-reload"

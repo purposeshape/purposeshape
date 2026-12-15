@@ -63,11 +63,7 @@ assert "test_<name>.py exits 0" python3 "$SCRIPT_DIR/test_<name>.py"
 
 One thing a `.py` still drops out from under, `.sh`-scoped by construction:
 the wall-clock upper-bound ratchet (`test_no_new_wallclock_upper_bounds.sh`),
-task #7445. The deadline-capable-suite derivation
-(`test_slot_timeout_marker.sh` Sections F and G) no longer does — since task
-#7626 it follows a delegating wrapper into its `.py` sibling and reads the
-two together, so a ported member keeps its roster place and its
-non-vacuity check. Making `test_*.py` discovery native — which would retire
+task #7445. Making `test_*.py` discovery native — which would retire
 this wrapper idiom — is task #7445.
 
 **Moves are not authorship (D7).** New *assertions* are Python (stdlib
@@ -79,8 +75,8 @@ behaviour-preserving move, not new authorship, consistent with the policy's
 
 ## Shared test helpers
 
-All test files (except `test_tree_sitter_pipeline.sh`, see below) source
-`test_helpers.sh` for the `assert()` / `test_summary()` pattern:
+All test files source `test_helpers.sh` for the `assert()` / `test_summary()`
+pattern:
 
 ```bash
 source "$SCRIPT_DIR/test_helpers.sh"
@@ -89,10 +85,6 @@ assert "my condition" test -f "$SOME_FILE"
 # ...
 test_summary   # exits 0 if all passed, 1 if any failed
 ```
-
-`test_tree_sitter_pipeline.sh` uses its own richer assert API (colored output,
-`assert_cmd_success` / `assert_cmd_fails`, trap-based cleanup) and is intentionally
-excluded from the shared module.
 
 ## CI wiring
 
@@ -524,10 +516,10 @@ post-extraction count.
 
 ## Compiler namespace ratchet (`compiler-namespace-ratchet-baseline.txt`)
 
-`test_compiler_namespace_ratchet.sh` holds reify-compiler's glob re-exports and
-glob imports at an exact baseline, so each leaf of PRD
-`docs/prds/v0_6/compiler-module-namespace.md` lowers its row in the same diff.
-Contract: that PRD's §4 C7. The counters are `COUNTERS` in
+`test_compiler_namespace_ratchet.sh` holds reify-compiler's glob re-exports,
+glob imports and crate-root re-export paths at an exact baseline, so each leaf
+of PRD `docs/prds/v0_6/compiler-module-namespace.md` lowers its row in the same
+diff. Contract: that PRD's §4 C7. The counters are `counters()` in
 `test_compiler_namespace_ratchet.py`; the counting rules are the module
 docstring of the engine, `source_count_ratchet.py`.
 
@@ -535,6 +527,22 @@ A new count ratchet picks its engine by shape: an exact two-way baseline over
 Rust production code, skipping `#[cfg(test)]` child files, is
 `source_count_ratchet.py`; a one-way ceiling over any path glob is
 `adoption_ratchet.py` (above).
+
+## Type walker adoption ratchet (`type-walker-ratchet-baseline.txt`)
+
+`test_type_walker_adoption_ratchet.sh` holds the hand-written descent walkers
+over `reify_core::Type` in every `crates/*/src` at an exact baseline. A counted
+walker has a `Type::Projection { base, .. }` arm that opens with a call on
+`base`, inline (`=> f(base`) or as a block's first statement (`=> { f(base`).
+An arm that binds `member` too, or binds `base` under another name, is not
+counted. That leaves out the transforming walkers (`unify`,
+`substitute_type_params`, `normalize_type_guarded`, `Display`), which the PRD
+puts out of scope (D-OOS-2). Contract: PRD
+`docs/prds/v0_6/compiler-module-namespace.md` §4 C7 (INV candidate 5). The
+member widens C7's inline-arm pattern to the block arm. The counter is
+`COUNTERS` in `test_type_walker_adoption_ratchet.py`. A new walker over `Type`
+uses `Type::children` / `Type::any_descendant` instead of restating which
+variants carry inner types.
 
 ## Verify event channel
 
@@ -641,8 +649,9 @@ python3 -I tests/infra/verify_events.py wait PATH [--event E] [--where K=V ...] 
 `summary` prints `key=value` scalars, `query` prints matching records as JSON
 lines, and `wait` exits 0 once enough records match or 1 when the timeout
 passes. Imported, `verify_events_lib` offers `read_events(path)` (a frozen
-`Events` with `records`, `skipped_lines` and `channel_present`), and
-`verify_events` offers `select`, `summarize` and `wait_for` over it. The
+`Events` with `records`, `skipped_lines` and `channel_present`) and
+`first_run(records)` (the first run's own records, the fold the ledger and
+verify's test-count tally share), and `verify_events` offers `select`, `summarize` and `wait_for` over it. The
 parser applies C3 rule 1: a line that is not a v1 JSON object (it fails
 `json.loads`, or its `v` is not the integer 1) is skipped and counted, and a
 file with no `run_start` is "channel absent".
@@ -788,9 +797,10 @@ target dir, or a wait on the build-directory lock, can push it past the bound.
 That is the same infrastructure verdict: a column-0
 `@@REIFY_INFRA_UNAVAILABLE@@ kind=cargo_timeout` line on stderr, then exit 75.
 It is never a SKIP (a vacuous pass) and never a FAIL.
-`test_tree_sitter_pipeline.sh`'s `run_guarded_cargo_check` is the first user.
-That suite stops at the first such case, because each timeout spends 300s of
-its 30m selective-infra wall, and an assertion that already FAILed still wins.
+`tree_sitter_test_lib.sh`'s `run_guarded_cargo_check` is the first user, through
+`test_tree_sitter_build_rs.sh`. That member stops at the first such case,
+because each timeout spends 300s of its 30m selective-infra wall, and an
+assertion that already FAILed still wins.
 A build that hangs on a real defect also reads as 75, on every run: the guard
 prints the tail of cargo's output so a lock wait can be told from a hang.
 
@@ -841,9 +851,13 @@ runs every adopting member with an empty `CARGO_HOME` and
 | `test_infra_adoption_ratchet.sh` | Regression guard: no adoption-ratchet row exceeds its ceiling |
 | `test_infra_adoption_ratchet.py` | Its stdlib-unittest body, driving `adoption_ratchet.py` |
 | `source_count_ratchet.py` | Shared engine: counts line constructs in Rust production files against an exact baseline |
+| `source_count_ratchet_fixtures.py` | Shared fixture for its suites: `ScratchRoot`, a per-test temp dir standing in for the repo root |
 | `compiler-namespace-ratchet-baseline.txt` | Exact counts for the compiler namespace ratchet |
-| `test_compiler_namespace_ratchet.sh` | Regression guard: reify-compiler glob re-exports and glob imports match their exact baseline |
+| `test_compiler_namespace_ratchet.sh` | Regression guard: reify-compiler glob re-exports, glob imports and crate-root re-export paths match their exact baseline |
 | `test_compiler_namespace_ratchet.py` | Its stdlib-unittest body, driving `source_count_ratchet.py` |
+| `type-walker-ratchet-baseline.txt` | Exact count for the type walker adoption ratchet |
+| `test_type_walker_adoption_ratchet.sh` | Regression guard: hand-written descent walkers over `reify_core::Type` (a `Projection` arm opening with a call on `base`) match their exact baseline |
+| `test_type_walker_adoption_ratchet.py` | Its stdlib-unittest body, driving `source_count_ratchet.py` |
 | `test_helpers.sh` | Shared library: `assert()` and `test_summary()`, plus the infrastructure verdict `assert_infra_input()` / `test_summary_infra_unavailable()` |
 | `cargo_inputs_lib.sh` | Shared library: `cargo_inputs_fetch`, a suite's locked cargo inputs classified as present, unavailable (75) or a tree defect |
 | `test_cargo_inputs_lib.sh` | Tests `cargo_inputs_lib.sh` and that every member sourcing it stops at its fetch on a cold, offline registry |
@@ -863,9 +877,17 @@ runs every adopting member with an empty `CARGO_HOME` and
 | `test_release_mode_in_test_command.sh` | Tests dark-factory-orchestrator.yaml runs cargo test --release for release-only tests |
 | `test_run_all.sh` | Tests this `run_all.sh` discovery runner |
 | `test_setup_worktree_debug_port.sh` | Tests `allocate_free_port()` and `scripts/setup-worktree-debug-port.sh` |
-| `test_sync_comments_grep.sh` | Tests sync_comments grep pattern correctness |
-| `test_test_helpers.sh` | Tests the `test_helpers.sh` shared library |
-| `test_tree_sitter_pipeline.sh` | Integration tests for `scripts/tree-sitter-generate.sh` |
+| `test_sync_comments_grep.sh` | Tests `sync_ref_helpers.sh`'s fn-existence regex and the POSIX portability of both scripts' grep calls (Sections 1-2), and `tests/sync_comments_test.sh`'s `extract_fn`, its guards and its end-to-end run on fixture trees (Sections 3-4) |
+| `test_sync_ref_helpers.sh` | Tests `sync_ref_helpers.sh`: `assert_sync_ref_exists`'s verdicts on fixture SYNC comments, and that a failed source leaves the caller's shell alive |
+| `test_test_helpers.sh` | Tests `test_helpers.sh`'s `assert()`, `test_summary()` and infrastructure verdict helpers |
+| `test_test_helpers_warm_lane.sh` | Tests `test_helpers.sh`'s warm-lane isolation facility: `init_isolated_lane_root` / `make_isolated_lane`, the shared-trash recorder and checker, and the litter guard with its liveness control |
+| `tree_sitter_test_lib.sh` | Shared library of the tree-sitter members: the `ts_case` / `ts_run_cases` runner (per-case cleanup, the #10144 build-input mtime guard, stop at the first INFRA case) and `run_guarded_cargo_check` |
+| `test_tree_sitter_test_lib.sh` | Tests `tree_sitter_test_lib.sh`'s runner, guard and cargo adapter |
+| `test_tree_sitter_test_lib.py` | Its stdlib-unittest body |
+| `test_tree_sitter_pipeline.sh` | The tree-sitter pipeline's place in `verify.sh`'s plans (generation, the freshness leaves' placement and LD scrub) and its infra-test routing |
+| `test_tree_sitter_freshness.sh` | Tests `scripts/tree-sitter-freshness.sh`: its inputs, check and ensure verdicts and test-only overrides |
+| `test_tree_sitter_generate_stamp.sh` | Tests `scripts/tree-sitter-generate.sh`: its stamps, regeneration, failure handling and untracked outputs |
+| `test_tree_sitter_build_rs.sh` | Tests `tree-sitter-reify/build.rs` on a fixture crate: generation into `$OUT_DIR`, rerun triggers, the repair of a stale archive |
 | `verify_events.py` | Stdlib reader and CLI for the `REIFY_VERIFY_EVENT_LOG` verify event channel |
 | `test_verify_events.sh` | Tests the verify event channel: its writers, member isolation and `verify_events.py` |
 | `test_verify_events.py` | Its stdlib-unittest body |

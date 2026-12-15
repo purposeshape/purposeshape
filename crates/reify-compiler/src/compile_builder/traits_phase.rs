@@ -13,7 +13,6 @@ use std::collections::{HashMap, HashSet};
 
 use reify_ast::{FnDef, TraitDecl};
 
-use crate::CompiledModule;
 use crate::annotations::{deprecation_message, emit_deprecation_warning};
 use crate::call_table::CallTable;
 use crate::compile_builder::ctx::CompilationCtx;
@@ -22,7 +21,7 @@ use crate::expr::trait_static_fn_symbol;
 use crate::functions::compile_function;
 use crate::name_env;
 use crate::traits::compile_trait;
-use crate::types::{CompiledTrait, DefaultKind};
+use crate::types::{CompiledModule, CompiledTrait, DefaultKind};
 
 /// Build the trait registry — every trait name bound by [`crate::name_env`]
 /// (NS-P1: local, then imports, then std modules, first wins) — used by
@@ -37,10 +36,36 @@ pub(crate) fn build_trait_registry<'a>(
     local: &'a [CompiledTrait],
     prelude: &[&'a CompiledModule],
 ) -> HashMap<String, &'a CompiledTrait> {
-    name_env::bind(local, prelude.iter().copied())
+    bind_traits(local, prelude)
         .winners()
         .map(|t| (t.name.clone(), t))
         .collect()
+}
+
+/// For each imported trait, by name, the enums its defining module declares:
+/// the enum names that trait's default code may spell wherever it compiles
+/// (esc-5525-9). A local trait has no entry.
+pub(crate) fn trait_home_enum_names<'a>(
+    local: &'a [CompiledTrait],
+    prelude: &[&'a CompiledModule],
+) -> HashMap<String, HashSet<String>> {
+    bind_traits(local, prelude)
+        .winning_candidates()
+        .iter()
+        .filter_map(|candidate| {
+            let home = candidate.origin.module()?;
+            let module = prelude.iter().find(|module| &module.path == home)?;
+            let enums = module.enum_defs.iter().map(|e| e.name.clone()).collect();
+            Some((candidate.definition.name.clone(), enums))
+        })
+        .collect()
+}
+
+fn bind_traits<'a>(
+    local: &'a [CompiledTrait],
+    prelude: &[&'a CompiledModule],
+) -> name_env::Bindings<'a, CompiledTrait> {
+    name_env::bind(local, prelude.iter().copied())
 }
 
 /// Run phase-8 (traits). Returns the compile-time `trait_names` set used by

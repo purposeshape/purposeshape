@@ -32,11 +32,15 @@ impl Kind for Peak {
     const VERSION: u32 = 1;
 
     async fn run(cx: &Cx) -> Produced<i64> {
-        Produced::Outcome(cx.read::<i64>(&Ref::binding("peak")).await)
+        Produced::Deterministic(cx.read::<i64>(&Ref::binding("peak")).await)
     }
 
     fn content(out: &i64) -> Option<Hash128> {
         Some(out.content())
+    }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
     }
 }
 
@@ -52,7 +56,7 @@ impl Kind for PeakCheck {
     const VERSION: u32 = 1;
 
     async fn run(cx: &Cx) -> Produced<bool> {
-        Produced::Outcome(match cx.read::<bool>(&Ref::binding("flag")).await {
+        Produced::Deterministic(match cx.read::<bool>(&Ref::binding("flag")).await {
             Outcome::Value(flag) if *flag => {
                 let x = Declaration::new(Peak::ID).bind("peak", toy::constant(300));
                 match cx.child::<i64>(x_step(), x).await {
@@ -69,6 +73,10 @@ impl Kind for PeakCheck {
     fn content(out: &bool) -> Option<Hash128> {
         Some(out.content())
     }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
+    }
 }
 
 /// `if then else false`: reads the bool at "if"; true answers the bool at
@@ -81,7 +89,7 @@ impl Kind for Either {
     const VERSION: u32 = 1;
 
     async fn run(cx: &Cx) -> Produced<bool> {
-        Produced::Outcome(match cx.read::<bool>(&Ref::binding("if")).await {
+        Produced::Deterministic(match cx.read::<bool>(&Ref::binding("if")).await {
             Outcome::Value(holds) if *holds => cx.read::<bool>(&Ref::binding("then")).await,
             Outcome::Value(_) => Outcome::of(false),
             other => other,
@@ -90,6 +98,10 @@ impl Kind for Either {
 
     fn content(out: &bool) -> Option<Hash128> {
         Some(out.content())
+    }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
     }
 }
 
@@ -102,7 +114,7 @@ impl Kind for Detailed {
     const VERSION: u32 = 1;
 
     async fn run(cx: &Cx) -> Produced<bool> {
-        Produced::Outcome(match cx.read::<i64>(&Ref::binding("load")).await {
+        Produced::Deterministic(match cx.read::<i64>(&Ref::binding("load")).await {
             Outcome::Value(load) => Outcome::of(*load > 100),
             Outcome::Absent => Outcome::Absent,
             Outcome::Failure(failure) => Outcome::Failure(failure),
@@ -111,6 +123,10 @@ impl Kind for Detailed {
 
     fn content(out: &bool) -> Option<Hash128> {
         Some(out.content())
+    }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
     }
 }
 
@@ -123,7 +139,7 @@ impl Kind for Fea {
     const VERSION: u32 = 1;
 
     async fn run(cx: &Cx) -> Produced<i64> {
-        Produced::Outcome(match cx.read::<i64>(&Ref::binding("load")).await {
+        Produced::Deterministic(match cx.read::<i64>(&Ref::binding("load")).await {
             Outcome::Value(load) => Outcome::of(*load * 7),
             other => other,
         })
@@ -131,6 +147,10 @@ impl Kind for Fea {
 
     fn content(out: &i64) -> Option<Hash128> {
         Some(out.content())
+    }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
     }
 }
 
@@ -150,7 +170,7 @@ impl Kind for Analysis {
     const VERSION: u32 = 1;
 
     async fn run(cx: &Cx) -> Produced<i64> {
-        Produced::Outcome(match cx.read::<bool>(&Ref::binding("detailed")).await {
+        Produced::Deterministic(match cx.read::<bool>(&Ref::binding("detailed")).await {
             Outcome::Value(detailed) if *detailed => {
                 cx.child::<i64>(Step::named("fea"), fea()).await
             }
@@ -165,6 +185,10 @@ impl Kind for Analysis {
 
     fn content(out: &i64) -> Option<Hash128> {
         Some(out.content())
+    }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
     }
 }
 
@@ -188,7 +212,7 @@ impl Kind for Maker {
 
     async fn run(cx: &Cx) -> Produced<i64> {
         let made = toy::scope("made.members").bind("b", Binding::Passed(Ref::binding("b")));
-        Produced::Outcome(match cx.child::<Members>(made_step(), made).await {
+        Produced::Deterministic(match cx.child::<Members>(made_step(), made).await {
             Outcome::Value(members) => {
                 Outcome::of(i64::try_from(members.0.len()).expect("few members"))
             }
@@ -199,6 +223,10 @@ impl Kind for Maker {
 
     fn content(out: &i64) -> Option<Hash128> {
         Some(out.content())
+    }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
     }
 }
 
@@ -229,11 +257,11 @@ impl Kind for Fan {
     async fn run(cx: &Cx) -> Produced<i64> {
         let pre = match cx.read::<i64>(&Ref::binding("pre")).await {
             Outcome::Value(pre) => *pre,
-            other => return Produced::Outcome(other),
+            other => return Produced::Deterministic(other),
         };
         let count = match cx.read::<i64>(&Ref::binding("n")).await {
             Outcome::Value(count) => u64::try_from(*count).unwrap_or(0),
-            other => return Produced::Outcome(other),
+            other => return Produced::Deterministic(other),
         };
         let children: Vec<Wanted> = (0..count)
             .map(|i| Wanted::child(fan_step(i), fan_child(i)))
@@ -243,14 +271,18 @@ impl Kind for Fan {
             match child {
                 Outcome::Value(value) => total += *value,
                 Outcome::Absent => {}
-                failure @ Outcome::Failure(_) => return Produced::Outcome(failure),
+                failure @ Outcome::Failure(_) => return Produced::Deterministic(failure),
             }
         }
-        Produced::Outcome(Outcome::of(total))
+        Produced::Deterministic(Outcome::of(total))
     }
 
     fn content(out: &i64) -> Option<Hash128> {
         Some(out.content())
+    }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
     }
 }
 
@@ -269,21 +301,21 @@ impl Kind for SwitchingDeclarer {
     async fn run(cx: &Cx) -> Produced<Members> {
         let on = match cx.read::<bool>(&Ref::binding("on")).await {
             Outcome::Value(on) => *on,
-            Outcome::Absent => return Produced::Outcome(Outcome::Absent),
-            Outcome::Failure(failure) => return Produced::Outcome(Outcome::Failure(failure)),
+            Outcome::Absent => return Produced::Deterministic(Outcome::Absent),
+            Outcome::Failure(failure) => return Produced::Deterministic(Outcome::Failure(failure)),
         };
         let child = match cx.read::<Declaration>(&Ref::binding("child")).await {
             Outcome::Value(child) => (*child).clone(),
-            Outcome::Absent => return Produced::Outcome(Outcome::Absent),
-            Outcome::Failure(failure) => return Produced::Outcome(Outcome::Failure(failure)),
+            Outcome::Absent => return Produced::Deterministic(Outcome::Absent),
+            Outcome::Failure(failure) => return Produced::Deterministic(Outcome::Failure(failure)),
         };
         if on
             && let Outcome::Failure(failure) =
                 cx.child::<i64>(Step::named("a"), child.clone()).await
         {
-            return Produced::Outcome(Outcome::Failure(failure));
+            return Produced::Deterministic(Outcome::Failure(failure));
         }
-        Produced::Outcome(Outcome::of(toy::members([("a", child)])))
+        Produced::Deterministic(Outcome::of(toy::members([("a", child)])))
     }
 
     fn content(out: &Members) -> Option<Hash128> {
@@ -296,6 +328,10 @@ impl Kind for SwitchingDeclarer {
 
     fn steps(out: &Members) -> impl Iterator<Item = Step> {
         Scope::steps(out)
+    }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
     }
 }
 

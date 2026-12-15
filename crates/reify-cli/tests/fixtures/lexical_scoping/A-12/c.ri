@@ -1,0 +1,6 @@
+module c
+import libq
+structure def S {
+    param g : Fq = make()
+    let k = match g { Alpha => 1.0 }
+}

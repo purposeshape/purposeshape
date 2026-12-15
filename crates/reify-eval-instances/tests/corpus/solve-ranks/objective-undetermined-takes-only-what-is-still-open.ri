@@ -1,0 +1,8 @@
+structure def BeamRate { param len : Length   param rate : Real   constraint len >= 10mm   constraint len <= 100mm   minimize len * rate }
+structure def AsmRate  { param r : Real   sub a : BeamRate { len = auto   rate = self.r }   let y : Length = auto
+                         constraint y >= 0mm   constraint y <= self.a.len   maximize y }
+
+structure def BracketW { param load : Force   param t : Length = auto   param w : Length = auto   param v : Length = auto
+                         constraint t >= 3mm   constraint t <= 12mm   constraint w >= 1mm   constraint w <= t
+                         constraint v >= 2mm   constraint v <= 8mm
+                         minimize t * load }

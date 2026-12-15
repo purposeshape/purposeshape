@@ -17,7 +17,11 @@ impl Kind for Keeper {
             .await;
         let _ = cx.read::<i64>(&Ref::binding("x")).await;
         let held = kernel.lock().unwrap().len();
-        Produced::Outcome(Outcome::of(held))
+        Produced::Deterministic(Outcome::of(held))
+    }
+
+    fn size(_out: &usize) -> u64 {
+        8
     }
 }
 

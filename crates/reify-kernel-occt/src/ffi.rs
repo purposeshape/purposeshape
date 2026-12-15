@@ -1,5 +1,7 @@
 //! CXX bridge to the OCCT C++ wrapper.
 
+use crate::boolean_progress::BooleanProgressPort;
+
 #[allow(clippy::module_inception, clippy::too_many_arguments)]
 #[cxx::bridge(namespace = "occt")]
 pub mod ffi {
@@ -119,7 +121,7 @@ pub mod ffi {
     /// site is compile-checked and a misspelling cannot reach the C++ side at
     /// all. Each variant says WHICH defect it models and which guard arm it
     /// reaches; HOW it is injected is `apply_step_guard_fault` in
-    /// `cpp/occt_wrapper.cpp`, whose branches switch over exactly these
+    /// `cpp/step_io.cpp`, whose branches switch over exactly these
     /// variants.
     #[derive(Debug)]
     #[repr(u8)]
@@ -204,6 +206,7 @@ pub mod ffi {
 
     /// Which fault `raise_fault_for_test` throws, so each arm of the fault
     /// envelope (decoded by `crate::ffi_fault`) is driven by a real C++ throw.
+    #[cfg(feature = "test-fixtures")]
     #[derive(Debug)]
     #[repr(u8)]
     enum FfiFaultInjection {
@@ -223,6 +226,21 @@ pub mod ffi {
         Unenveloped,
     }
 
+    /// What OCCT's destructive booleans edit on an argument shape, read from a
+    /// stored shape's unique edges and vertices by
+    /// `tolerance_and_pcurve_census_for_test` (task 7441).
+    #[cfg(feature = "test-fixtures")]
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    struct ToleranceAndPcurveCensus {
+        /// Largest `BRep_Tool::Tolerance` over the edges.
+        max_edge_tolerance: f64,
+        /// Largest `BRep_Tool::Tolerance` over the vertices.
+        max_vertex_tolerance: f64,
+        /// Curve-on-surface representations over the edges, counted from each
+        /// edge's own representation list, so pcurves on FOREIGN faces count.
+        pcurve_count: u64,
+    }
+
     /// Result of `export_step_with_injected_fault_for_test` (#6344): the STEP
     /// text plus the plane-angle guard's audit counts for that same export.
     ///
@@ -232,7 +250,7 @@ pub mod ffi {
     /// direct downcast reports zero on a file that carries three. They count
     /// (context, angular unit) ASSOCIATIONS rather than model-wide entities;
     /// the canonical statement of why is on `StepPlaneAngleAuditCounts` in
-    /// `cpp/occt_wrapper.cpp`, which this struct mirrors field for field.
+    /// `cpp/step_io.cpp`, which this struct mirrors field for field.
     struct StepGuardProbeResult {
         content: String,
         /// The guard's refusal text, empty iff the export was ACCEPTED.
@@ -533,6 +551,23 @@ pub mod ffi {
         end_cap_face_indices: Vec<u32>,
     }
 
+    // The port every BOP Build reports to (src/boolean_progress.rs). Never
+    // gated: every boolean FFI function below takes one.
+    extern "Rust" {
+        type BooleanProgressPort;
+
+        fn cancel_requested(self: &BooleanProgressPort) -> bool;
+        fn is_cancelled(self: &BooleanProgressPort) -> bool;
+        fn is_controlled(self: &BooleanProgressPort) -> bool;
+        fn publish_progress(
+            self: &BooleanProgressPort,
+            fraction: f64,
+            phase: &[u8],
+            step: f64,
+            step_max: f64,
+        );
+    }
+
     unsafe extern "C++" {
         include!("occt_wrapper.h");
 
@@ -618,9 +653,21 @@ pub mod ffi {
         /// `brep_kind_of_shape` (which reads `body_shape_kind`), never a
         /// hardcoded `BRepKind::Solid` — a disjoint fuse really is a
         /// multi-body COMPSOLID.
-        fn boolean_fuse(left: &OcctShape, right: &OcctShape) -> Result<UniquePtr<OcctShape>>;
-        fn boolean_cut(left: &OcctShape, right: &OcctShape) -> Result<UniquePtr<OcctShape>>;
-        fn boolean_common(left: &OcctShape, right: &OcctShape) -> Result<UniquePtr<OcctShape>>;
+        fn boolean_fuse(
+            left: &OcctShape,
+            right: &OcctShape,
+            port: &BooleanProgressPort,
+        ) -> Result<UniquePtr<OcctShape>>;
+        fn boolean_cut(
+            left: &OcctShape,
+            right: &OcctShape,
+            port: &BooleanProgressPort,
+        ) -> Result<UniquePtr<OcctShape>>;
+        fn boolean_common(
+            left: &OcctShape,
+            right: &OcctShape,
+            port: &BooleanProgressPort,
+        ) -> Result<UniquePtr<OcctShape>>;
 
         // --- BRepAlgoAPI_* history (v0.2 persistent-naming-v2, task 2590) ---
 
@@ -630,6 +677,7 @@ pub mod ffi {
         fn boolean_fuse_with_history(
             left: &OcctShape,
             right: &OcctShape,
+            port: &BooleanProgressPort,
         ) -> Result<UniquePtr<BooleanOpHistory>>;
 
         /// Run `BRepAlgoAPI_Cut` on `left` and `right` (left − right), eagerly
@@ -639,6 +687,7 @@ pub mod ffi {
         fn boolean_cut_with_history(
             left: &OcctShape,
             right: &OcctShape,
+            port: &BooleanProgressPort,
         ) -> Result<UniquePtr<BooleanOpHistory>>;
 
         /// Run `BRepAlgoAPI_Common` on `left` and `right` (A ∩ B), eagerly
@@ -648,6 +697,7 @@ pub mod ffi {
         fn boolean_common_with_history(
             left: &OcctShape,
             right: &OcctShape,
+            port: &BooleanProgressPort,
         ) -> Result<UniquePtr<BooleanOpHistory>>;
 
         /// Move the result shape out of the history wrapper for
@@ -738,11 +788,6 @@ pub mod ffi {
 
         /// The loft's records, deep-copied at the FFI boundary.
         fn loft_op_history_records(history: &LoftOpHistory) -> FfiLoftOpHistoryRecords;
-
-        /// Test fixture: run the post-sort/dedup pass on a synthetic flat
-        /// `face_generated`-layout input. Returns the deduplicated triples and the
-        /// count of dropped duplicates. Used to test dedup logic without real OCCT.
-        fn revolve_synthesis_post_sort_for_test(input: &[u32]) -> RevolveSynthesisPostSortResult;
 
         /// Probe whether `a` and `b` are intersecting (non-positive minimum distance)
         /// via BRepExtrema_DistShapeShape. Returns true iff dist.Value() <= 0.0.
@@ -961,6 +1006,7 @@ pub mod ffi {
             dz: f64,
             count: u32,
             spacing: f64,
+            port: &BooleanProgressPort,
         ) -> Result<UniquePtr<OcctShape>>;
 
         fn circular_pattern(
@@ -973,6 +1019,7 @@ pub mod ffi {
             az: f64,
             count: u32,
             total_angle: f64,
+            port: &BooleanProgressPort,
         ) -> Result<UniquePtr<OcctShape>>;
 
         fn linear_pattern_2d(
@@ -987,17 +1034,20 @@ pub mod ffi {
             dz2: f64,
             count2: u32,
             spacing2: f64,
+            port: &BooleanProgressPort,
         ) -> Result<UniquePtr<OcctShape>>;
 
         fn arbitrary_pattern(
             shape: &OcctShape,
             flat_transforms: &Vec<f64>,
             num_transforms: u32,
+            port: &BooleanProgressPort,
         ) -> Result<UniquePtr<OcctShape>>;
 
         // --- Draft ---
         /// Apply a draft angle to every draftable face, relative to the
-        /// neutral plane taken from `plane_shape`'s first planar face.
+        /// neutral plane through `(ox, oy, oz)` with normal `(nx, ny, nz)`.
+        /// The normal is also the pull direction.
         ///
         /// `angle_rad` is SI radians, unscaled — consumed by
         /// `BRepOffsetAPI_DraftAngle::Add`, which takes radians. See
@@ -1005,11 +1055,17 @@ pub mod ffi {
         fn draft_shape(
             shape: &OcctShape,
             angle_rad: f64,
-            plane_shape: &OcctShape,
+            ox: f64,
+            oy: f64,
+            oz: f64,
+            nx: f64,
+            ny: f64,
+            nz: f64,
         ) -> Result<UniquePtr<OcctShape>>;
 
         /// Apply `BRepOffsetAPI_DraftAngle` to the curated face subset
-        /// identified by 0-based canonical-order face indices. Requires
+        /// identified by 0-based canonical-order face indices, about the same
+        /// neutral plane and pull direction as `draft_shape`. Requires
         /// non-empty `face_indices`; the all-faces path uses `draft_shape`.
         ///
         /// `angle_rad` is SI radians, unscaled, exactly as in `draft_shape` —
@@ -1017,7 +1073,12 @@ pub mod ffi {
         fn draft_faces_shape(
             shape: &OcctShape,
             angle_rad: f64,
-            plane_shape: &OcctShape,
+            ox: f64,
+            oy: f64,
+            oz: f64,
+            nx: f64,
+            ny: f64,
+            nz: f64,
             face_indices: &Vec<u32>,
         ) -> Result<UniquePtr<OcctShape>>;
 
@@ -1215,15 +1276,6 @@ pub mod ffi {
             cy: f64,
             cz: f64,
         ) -> Result<UniquePtr<OcctShape>>;
-        fn make_triangle_face(
-            x1: f64,
-            z1: f64,
-            x2: f64,
-            z2: f64,
-            x3: f64,
-            z3: f64,
-            cy: f64,
-        ) -> Result<UniquePtr<OcctShape>>;
 
         // --- Wire queries ---
         fn wire_start_tangent(wire: &OcctShape) -> Result<Point3>;
@@ -1314,7 +1366,15 @@ pub mod ffi {
         /// `BRepKind::Face`, since `query_centroid` (volume-based) returns
         /// the origin for isolated faces with zero enclosed volume.
         fn query_face_centroid(shape: &OcctShape) -> Result<Point3>;
+        /// Tight box (`BRepBndLib::AddOptimal`, no triangulation, no shape
+        /// tolerance): exact on analytic faces, a ≈1e-7 m residual on torus and
+        /// B-spline faces, independent of tessellation history. A shape with a
+        /// surfaceless (triangulation-only) face gets the
+        /// `query_bbox_conservative` box instead.
         fn query_bbox(shape: &OcctShape) -> Result<BBox>;
+        /// Tolerance-enlarged enclosing box (`BRepBndLib::Add`): the
+        /// topology selectors' `GeometryQuery::ConservativeBoundingBox`.
+        fn query_bbox_conservative(shape: &OcctShape) -> Result<BBox>;
 
         fn query_distance(shape1: &OcctShape, shape2: &OcctShape) -> Result<f64>;
 
@@ -1517,7 +1577,10 @@ pub mod ffi {
         /// n-ary fuse that replaces the O(N²) pairwise pattern loop (task 5213).
         /// Throws on empty input; a fully-disjoint result is a watertight
         /// COMPSOLID of the separate solids.
-        fn fuse_all(shapes: &OcctShapeVec) -> Result<UniquePtr<OcctShape>>;
+        fn fuse_all(
+            shapes: &OcctShapeVec,
+            port: &BooleanProgressPort,
+        ) -> Result<UniquePtr<OcctShape>>;
 
         /// Zero the calling thread's boolean-op-pass count (task 5213); the
         /// counter is per-thread, so other threads' counts are untouched.
@@ -1535,6 +1598,14 @@ pub mod ffi {
 
         /// Read the calling thread's BOP parallelism mode.
         fn boolean_run_parallel() -> bool;
+
+        /// Set whether the calling thread's BOP algorithms leave their
+        /// arguments untouched (task 7441); per-thread, like the parallelism
+        /// mode.
+        fn set_boolean_preserves_operands(preserve: bool);
+
+        /// Read the calling thread's BOP operand preservation mode.
+        fn boolean_preserves_operands() -> bool;
 
         /// Read the calling thread's count of completed BOP Builds that OCCT
         /// itself ran in parallel mode (the algorithm's `RunParallel()` after
@@ -1571,6 +1642,7 @@ pub mod ffi {
             nx: f64,
             ny: f64,
             nz: f64,
+            port: &BooleanProgressPort,
         ) -> Result<UniquePtr<OcctShapeVec>>;
 
         // --- Conformance queries ---
@@ -1615,9 +1687,75 @@ pub mod ffi {
         /// `query_volume`'s `ShapeType()` fallback) would SIGSEGV.
         fn shape_is_null(shape: &OcctShape) -> bool;
 
+        // --- Export ---
+        /// Export `shape` to STEP using the given kernel-neutral `schema`
+        /// (`"AP203"` / `"AP214"` / `"AP242"`, from `StepSchema::as_str()`).
+        /// The C++ side maps it to the OCCT `write.step.schema` token and,
+        /// for AP242, falls back to AP214 if the build rejects it (signalled
+        /// via `ExportStepResult::ap242_fell_back`).
+        fn export_step(shape: &OcctShape, schema: &str) -> Result<ExportStepResult>;
+        /// Refuse a `shape` that carries no topology, before any format is
+        /// written. The predicate, its message and the shapes it deliberately
+        /// leaves alone (an unbounded half-space is not empty) live at
+        /// `reject_empty_input_shape` in cpp/occt_common.h.
+        fn reject_empty_export_shape(shape: &OcctShape) -> Result<()>;
+
+        // --- STEP import (XDE) ---
+        /// Read a STEP file into an XCAF document with lengths in metres.
+        /// Expected failures come back in the document's status; `Err` carries
+        /// only an exception's text.
+        fn read_step_document(path: &str) -> Result<UniquePtr<OcctStepDocument>>;
+        fn step_document_tree(doc: &OcctStepDocument) -> StepTreeRecords;
+        /// The `body_index`-th solid (0-based, TopExp SOLID order) of a
+        /// product, in the product's local frame. `Err` on an out-of-range
+        /// index, which callers validate against the tree beforehand.
+        fn step_document_body(
+            doc: &OcctStepDocument,
+            product_index: u32,
+            body_index: u32,
+        ) -> Result<UniquePtr<OcctShape>>;
+
+        // --- BRep serialization ---
+        fn serialize_brep(shape: &OcctShape) -> Result<String>;
+        fn deserialize_brep(data: &CxxString) -> Result<UniquePtr<OcctShape>>;
+
+        // --- Tessellation ---
+        fn tessellate_shape(shape: &OcctShape, tolerance: f64) -> Result<TessResult>;
+
+        /// Unwelded per-face triangulations plus each edge occurrence's
+        /// polygon on them, from one meshing of `shape`, by `MapShapes`
+        /// ordinal. The Rust side welds them (`topological_weld`).
+        fn tessellate_shape_with_topology(
+            shape: &OcctShape,
+            tolerance: f64,
+        ) -> Result<TopologyTessResult>;
+
+        /// Sampled max facet-chord deviation (SI metres) of `mesh` from the
+        /// exact BRep `shape`.
+        ///
+        /// Samples 4 interior points per triangle (centroid + 3 edge midpoints)
+        /// and projects each onto `shape` via `BRepExtrema_DistShapeShape`,
+        /// returning the global maximum `dist.Value()` (metres).
+        ///
+        /// Mesh vertices lie on the surface by construction (deviation 0) and
+        /// are excluded; only interior samples reveal chord error.  This is a
+        /// sampled lower bound on the true Hausdorff distance (PRD §8.3).
+        ///
+        /// Returns `Ok(0.0)` for an empty `mesh.indices`.
+        /// Returns `Err` for out-of-range vertex indices or projection failure.
+        ///
+        /// No tolerance argument — the metric cannot echo the configured
+        /// deflection (structural anti-circularity, PRD §8.3 CRITICAL).
+        fn measure_mesh_deviation(shape: &OcctShape, mesh: &TessResult) -> Result<f64>;
+
+    }
+
+    // The test-only bridge surface, compiled only with `test-fixtures`.
+    #[cfg(feature = "test-fixtures")]
+    unsafe extern "C++" {
+        include!("occt_fixtures.h");
+
         // --- Test fixture helpers ---
-        // Exposed (not gated on cfg(test)) so integration-test crates can call them
-        // via OcctKernel::store_*_for_test helpers in lib.rs.
 
         /// Three faces sharing one edge → non-manifold compound.
         fn make_nonmanifold_compound_for_test() -> Result<UniquePtr<OcctShape>>;
@@ -1627,7 +1765,7 @@ pub mod ffi {
         /// tessellation fallback. The class boundary, the measured values and
         /// why `make_nonmanifold_compound_for_test` cannot serve here live in
         /// ONE place: the canonical note on this fixture's definition in
-        /// occt_wrapper.cpp. Production `make_compound` refuses empty input.
+        /// occt_fixtures.cpp. Production `make_compound` refuses empty input.
         fn make_empty_compound_for_test() -> Result<UniquePtr<OcctShape>>;
 
         /// 10×10×10 mm box missing one face → open shell inside a solid.
@@ -1720,7 +1858,7 @@ pub mod ffi {
         ///
         /// The two hooks differ in their `StepGuardDisposition` and in nothing
         /// else; what that word covers is on the enum itself, in
-        /// `cpp/occt_wrapper.cpp`. This one exists so a test can read the
+        /// `cpp/step_io.cpp`. This one exists so a test can read the
         /// audit counts as NUMBERS on the refusing path, where they are
         /// otherwise reachable only as digits embedded in an English
         /// diagnostic. A refused export still writes nothing (`content` is
@@ -1732,68 +1870,28 @@ pub mod ffi {
             fault: StepGuardFault,
         ) -> Result<StepGuardProbeResult>;
 
-        // --- Export ---
-        /// Export `shape` to STEP using the given kernel-neutral `schema`
-        /// (`"AP203"` / `"AP214"` / `"AP242"`, from `StepSchema::as_str()`).
-        /// The C++ side maps it to the OCCT `write.step.schema` token and,
-        /// for AP242, falls back to AP214 if the build rejects it (signalled
-        /// via `ExportStepResult::ap242_fell_back`).
-        fn export_step(shape: &OcctShape, schema: &str) -> Result<ExportStepResult>;
-        /// Refuse a `shape` that carries no topology, before any format is
-        /// written. The predicate, its message and the shapes it deliberately
-        /// leaves alone (an unbounded half-space is not empty) live at
-        /// `reject_empty_input_shape` in cpp/occt_wrapper.cpp.
-        fn reject_empty_export_shape(shape: &OcctShape) -> Result<()>;
-
-        // --- STEP import (XDE) ---
-        /// Read a STEP file into an XCAF document with lengths in metres.
-        /// Expected failures come back in the document's status; `Err` carries
-        /// only an exception's text.
-        fn read_step_document(path: &str) -> Result<UniquePtr<OcctStepDocument>>;
-        fn step_document_tree(doc: &OcctStepDocument) -> StepTreeRecords;
-        /// The `body_index`-th solid (0-based, TopExp SOLID order) of a
-        /// product, in the product's local frame. `Err` on an out-of-range
-        /// index, which callers validate against the tree beforehand.
-        fn step_document_body(
-            doc: &OcctStepDocument,
-            product_index: u32,
-            body_index: u32,
+        fn make_triangle_face(
+            x1: f64,
+            z1: f64,
+            x2: f64,
+            z2: f64,
+            x3: f64,
+            z3: f64,
+            cy: f64,
         ) -> Result<UniquePtr<OcctShape>>;
+
+        /// Test fixture: run the post-sort/dedup pass on a synthetic flat
+        /// `face_generated`-layout input. Returns the deduplicated triples and the
+        /// count of dropped duplicates. Used to test dedup logic without real OCCT.
+        fn revolve_synthesis_post_sort_for_test(input: &[u32]) -> RevolveSynthesisPostSortResult;
+
         /// The process-global `xstep.cascade.unit` static (test observability).
         fn xstep_cascade_unit_for_test() -> Result<String>;
 
-        // --- BRep serialization ---
-        fn serialize_brep(shape: &OcctShape) -> Result<String>;
-        fn deserialize_brep(data: &CxxString) -> Result<UniquePtr<OcctShape>>;
-
-        // --- Tessellation ---
-        fn tessellate_shape(shape: &OcctShape, tolerance: f64) -> Result<TessResult>;
-
-        /// Unwelded per-face triangulations plus each edge occurrence's
-        /// polygon on them, from one meshing of `shape`, by `MapShapes`
-        /// ordinal. The Rust side welds them (`topological_weld`).
-        fn tessellate_shape_with_topology(
+        /// [`ToleranceAndPcurveCensus`] of `shape`; errs on null topology or an
+        /// edge whose TShape is not a `BRep_TEdge`.
+        fn tolerance_and_pcurve_census_for_test(
             shape: &OcctShape,
-            tolerance: f64,
-        ) -> Result<TopologyTessResult>;
-
-        /// Sampled max facet-chord deviation (SI metres) of `mesh` from the
-        /// exact BRep `shape`.
-        ///
-        /// Samples 4 interior points per triangle (centroid + 3 edge midpoints)
-        /// and projects each onto `shape` via `BRepExtrema_DistShapeShape`,
-        /// returning the global maximum `dist.Value()` (metres).
-        ///
-        /// Mesh vertices lie on the surface by construction (deviation 0) and
-        /// are excluded; only interior samples reveal chord error.  This is a
-        /// sampled lower bound on the true Hausdorff distance (PRD §8.3).
-        ///
-        /// Returns `Ok(0.0)` for an empty `mesh.indices`.
-        /// Returns `Err` for out-of-range vertex indices or projection failure.
-        ///
-        /// No tolerance argument — the metric cannot echo the configured
-        /// deflection (structural anti-circularity, PRD §8.3 CRITICAL).
-        fn measure_mesh_deviation(shape: &OcctShape, mesh: &TessResult) -> Result<f64>;
-
+        ) -> Result<ToleranceAndPcurveCensus>;
     }
 }

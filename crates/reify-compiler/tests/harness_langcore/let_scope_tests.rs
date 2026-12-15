@@ -1571,8 +1571,8 @@ fn ident_alias_scope_type_is_geometry() {
 #[test]
 fn ident_alias_in_guarded_group_documents_current_behavior() {
     // Documents pre-existing limitation: geometry lets (including ident aliases)
-    // inside `where {}` blocks are recognized in pass 1 (Type::Geometry, added to
-    // known_geometry_lets) and skipped in pass 2 (not a value cell), but pass 3
+    // inside `where {}` blocks are classified `LetKind::Geometry` and registered in
+    // pass 1 (Type::Geometry), and skipped in pass 2 (not a value cell), but pass 3
     // only iterates top-level `structure.members` — so they are NOT compiled into
     // realizations. The alias therefore silently disappears from the output.
     //
@@ -1653,8 +1653,8 @@ fn undefined_ident_alias_produces_error() {
 
 #[test]
 fn cyclic_ident_alias_does_not_crash() {
-    // `let a = b; let b = a` — neither name is declared before the other, so
-    // the forward-pass incremental set never adds either to known_geometry_lets.
+    // `let a = b; let b = a` — neither name has a geometry referent, so the
+    // classifier's least fixpoint leaves both out of the geometry set.
     // Both are treated as value cells referencing each other (a solver cycle).
     // The compiler must not panic or ICE; it may or may not emit an error.
     let source = r#"structure S {

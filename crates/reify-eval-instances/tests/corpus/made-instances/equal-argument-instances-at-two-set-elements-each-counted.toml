@@ -1,0 +1,13 @@
+tests = "one constructor call with equal arguments in a quantifier over a two-member set makes two instances, one per element, and the summary counts each once."
+rule = "rule F (\"Inside an iteration over a set, the element stands where the index would\", contract 7.1 and 7.5); rule B (\"Exactly one summary reads a cell's list\")."
+provenance = "task 11684 (review of its set-iteration entry, which could not tell one instance from two because both were satisfied)."
+needs = ["instance", "value", "made", "open", "constraint", "summary"]
+answer_basis = "worked by hand. `s` holds 1 mm and 2 mm. `same` calls `Bracket(w: 1mm)` once per element: the two calls have equal arguments, but each is named by its own element, so they are two instances, and `w > 1.5mm` is violated in each. Each `.w` is 1 mm, above 0 mm, so `same` is true. `Asm`'s summary reads `same`'s made list once: two violations. One instance would read as one violation. No made path is pinned: each holds an element key, which a tool reads from a listing."
+
+[[expect]]
+path = "Asm.same"
+value = "true"
+
+[[expect]]
+path = "Asm/summary"
+summary = { violated = 2, undetermined = 0, failed = 0 }

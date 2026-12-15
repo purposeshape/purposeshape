@@ -1,0 +1,18 @@
+tests = '''a discrete unknown whose domain is larger than a setting of the plan's 5.10 set low answers "none found", naming the setting; with the setting raised, the same entry answers its value.'''
+rule = '''the seven smaller points, third dialog of 2026-12-12: Leo picked "All seven stand", with "(3) Limits are settings: each count that ends a search, and each hidden range that changes answers (such as the default box of 1 micrometre to 10 m for a length), becomes a setting with today's value as its default; running out is a stored reason that names the setting." Part 3's smaller points, 2026-12-10, "2-4 LGTM", point 3: "what bounds a solve is its solver's work limits, which are settings, and running out is a stored reason naming the setting."'''
+provenance = '''solve catalogue (docs/prds/solve-on-the-core.corpus.md), `limit-reached-is-none-found-naming-the-setting`, from the plan's 5.10 and scenario V5 ("each setting of 5.10 lowered on an entry: the answer changes to "none found" naming it, and back when it is raised"). The source is the plan session's. Turned into this file by the solve plan's leaf α (#11834).'''
+needs = ["objective", "solve-report", "settings", "discrete-search"]
+answer_basis = '''FOLLOWS. The setting's name and how an entry writes it are the plan's (5.10, leaf ι). The two runs differ only in a setting, so they are written as one entry with two rows at `Count.n`, each asked under its own row-level `settings`.'''
+note = '''Existing entry: none.'''
+candidates_line = { holds = "no-other-reason", text = '''no: other reason (the entry tests a search's own limit; it lists no candidates and runs with the discrete search).''' }
+
+[[expect]]
+path = "Count.n"
+settings = { integer_domain_values = 10 }
+decision = { word = "none-found", stopped_by = { setting = "integer_domain_values", value = 10 } }
+as_written = '''value undefined: none found; the decision carries the setting "values in an integer's domain" and its value 10 (the domain from the bounds `n >= 1` and `n <= 50` holds 50 values)'''
+
+[[expect]]
+path = "Count.n"
+settings = { integer_domain_values = 100 }
+decision = { word = "decided", value = "7" }

@@ -149,12 +149,10 @@ fn find_findings_array_start(stderr: &str) -> Option<usize> {
 /// Whether stderr carries a parseable findings array — non-panicking, for
 /// asserting the ABSENCE of one.
 ///
-/// This models the `/audit` skill's exit-125 disambiguator, which separates an
-/// infrastructure error from "125 High-severity findings" on exactly this
-/// property: successful runs always emit a JSON array on stderr, while error
-/// paths emit human-readable text and never produce parseable JSON. Tests that
-/// assert a refusal emits no array must therefore ask the same question the
-/// skill asks, rather than assuming a panic means absence.
+/// A run always writes a findings array on stderr, while an infrastructure
+/// refusal (exit 125) writes human-readable text and never one. A test that
+/// asserts a refusal emits no array therefore asks this question directly,
+/// rather than assuming a panic means absence.
 #[allow(dead_code)]
 fn stderr_has_parseable_findings_array(stderr: &str) -> bool {
     match find_findings_array_start(stderr) {
@@ -772,6 +770,11 @@ mod cli {
             serde_json::Value::Array(findings.clone())
         );
         assert!(
+            !stderr.contains("pre-done posture:"),
+            "a sweep never consults the pre-done posture, so it must not print one; \
+             stderr:\n{stderr}"
+        );
+        assert!(
             out.status.code().unwrap_or(0) >= 1,
             "a sweep High must still exit non-zero with the break-glass set; got {:?}\n\
              stdout: {}\nstderr: {}",
@@ -781,22 +784,21 @@ mod cli {
         );
     }
 
-    /// `REIFY_AUDIT_PREDONE_WARN_ONLY=1` makes the pre-done refusal advisory:
-    /// the finding is still emitted, at Low, and the exit code drops to 0.
+    /// PRD B13: every `--pre-done` run prints its effective posture once, as
+    /// one `reify-audit: pre-done posture: refusal=<v>` line ahead of the
+    /// findings array (the hook's head clip and the array parser both rely on
+    /// that order), and the refusal's severity follows the printed value. Only
+    /// the literal `1` selects warn-only, which keeps the finding but at Low,
+    /// so the run exits 0; unset, the gate stays armed at High.
     ///
-    /// Why the hatch exists: this gate is fail-closed production infrastructure
-    /// that had never emitted a finding before this task. Without an escape
-    /// hatch, an operator hit by a misfire must edit
-    /// `~/.config/systemd/user/fused-memory.service` and restart fused-memory —
-    /// a red-tier restart under a dirty-start guard. Mirrors the house
-    /// `REIFY_MAIN_GATE_BYPASS` / `REIFY_STASH_GUARD_BYPASS` convention.
-    ///
-    /// This must be a subprocess test, not a library one: `std::env::set_var`
-    /// is process-global and would race sibling tests under `cargo test`'s
-    /// thread-per-test model (the same hazard `tests/common/replay.rs`
-    /// documents at length for `GIT_DIR`).
+    /// This must be a subprocess test, not a library one: the bin reads
+    /// `REIFY_AUDIT_PREDONE_WARN_ONLY` from its own environment, and
+    /// `std::env::set_var` is process-global, so it would race sibling tests
+    /// under `cargo test`'s thread-per-test model (the same hazard
+    /// `tests/common/replay.rs` documents at length for `GIT_DIR`).
     #[test]
-    fn pre_done_warn_only_env_downgrades_refusal_to_low() {
+    fn pre_done_run_prints_its_effective_posture_once() {
+        const POSTURE_PREFIX: &str = "reify-audit: pre-done posture: ";
         let tmp = tempfile::tempdir().expect("create tempdir");
         let dir = tmp.path();
         let root = repo_root();
@@ -812,7 +814,12 @@ mod cli {
         let runs_db = write_empty_runs_db(dir);
 
         let bin = test_package::bin_exe("reify-audit");
-        let run = |warn_only: bool| {
+        let cases = [
+            (None, "refuse", "High"),
+            (Some("1"), "warn-only", "Low"),
+            (Some("true"), "refuse", "High"),
+        ];
+        for (warn_only, posture, severity) in cases {
             let mut cmd = Command::new(&bin);
             cmd.args([
                 "--task",
@@ -825,62 +832,57 @@ mod cli {
                 "--project-root",
                 root.to_str().unwrap(),
             ]);
-            if warn_only {
-                cmd.env("REIFY_AUDIT_PREDONE_WARN_ONLY", "1");
+            match warn_only {
+                Some(value) => cmd.env("REIFY_AUDIT_PREDONE_WARN_ONLY", value),
+                None => cmd.env_remove("REIFY_AUDIT_PREDONE_WARN_ONLY"),
+            };
+            let out = cmd.output().expect("invoke reify-audit --pre-done");
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            let label = format!("REIFY_AUDIT_PREDONE_WARN_ONLY={warn_only:?}");
+
+            let posture_lines: Vec<&str> =
+                stderr.lines().filter(|l| l.starts_with(POSTURE_PREFIX)).collect();
+            assert_eq!(
+                posture_lines,
+                vec![format!("{POSTURE_PREFIX}refusal={posture}")],
+                "{label}: expected exactly one posture line naming {posture:?}; \
+                 stderr:\n{stderr}"
+            );
+            let posture_at = stderr.find(POSTURE_PREFIX).expect("posture line located above");
+            let array_at = find_findings_array_start(&stderr)
+                .unwrap_or_else(|| panic!("{label}: no findings array; stderr:\n{stderr}"));
+            assert!(
+                posture_at < array_at,
+                "{label}: the posture line must precede the findings array; \
+                 stderr:\n{stderr}"
+            );
+
+            let findings = parse_findings_from_stderr(&stderr);
+            let refusal = findings
+                .iter()
+                .find(|f| {
+                    f["pattern"].as_str() == Some("P5PhantomDone")
+                        && f["subject_key"].as_str() == Some("63451")
+                })
+                .unwrap_or_else(|| {
+                    panic!(
+                        "{label}: expected the P5PhantomDone refusal; got:\n{:#}",
+                        serde_json::Value::Array(findings.clone())
+                    )
+                });
+            assert_eq!(
+                refusal["severity"].as_str(),
+                Some(severity),
+                "{label}: the refusal's severity must follow the printed posture; got:\n{refusal:#}"
+            );
+            let exit = out.status.code();
+            let exit_ok = if severity == "High" {
+                exit.unwrap_or(0) >= 1
             } else {
-                cmd.env_remove("REIFY_AUDIT_PREDONE_WARN_ONLY");
-            }
-            cmd.output().expect("invoke reify-audit --pre-done")
-        };
-
-        // Break-glass active: advisory.
-        let out = run(true);
-        let stderr = String::from_utf8_lossy(&out.stderr);
-        let findings = parse_findings_from_stderr(&stderr);
-        let low = findings.iter().find(|f| {
-            f["pattern"].as_str() == Some("P5PhantomDone")
-                && f["subject_key"].as_str() == Some("63451")
-        });
-        let low = low.unwrap_or_else(|| {
-            panic!(
-                "warn-only must PRESERVE the finding, only drop its blocking effect; \
-                 got:\n{:#}",
-                serde_json::Value::Array(findings.clone())
-            )
-        });
-        assert_eq!(
-            low["severity"].as_str(),
-            Some("Low"),
-            "warn-only must downgrade the refusal to Low; got:\n{:#}",
-            low
-        );
-        assert_eq!(
-            out.status.code(),
-            Some(0),
-            "warn-only must exit 0 (the exit code counts Highs)\nstdout: {}\nstderr: {}",
-            String::from_utf8_lossy(&out.stdout),
-            stderr
-        );
-
-        // Default is ARMED.
-        let out = run(false);
-        let stderr = String::from_utf8_lossy(&out.stderr);
-        let findings = parse_findings_from_stderr(&stderr);
-        let high = findings.iter().find(|f| {
-            f["pattern"].as_str() == Some("P5PhantomDone")
-                && f["severity"].as_str() == Some("High")
-                && f["subject_key"].as_str() == Some("63451")
-        });
-        assert!(
-            high.is_some(),
-            "without the env var the gate must stay ARMED (High); got:\n{:#}",
-            serde_json::Value::Array(findings.clone())
-        );
-        assert!(
-            out.status.code().unwrap_or(1) >= 1,
-            "armed default must exit non-zero; got {:?}",
-            out.status.code()
-        );
+                exit == Some(0)
+            };
+            assert!(exit_ok, "{label}: unexpected exit {exit:?} for a {severity} refusal");
+        }
     }
 
     /// The pre-done gate must ACCEPT a task whose declared deliverable was
@@ -1085,7 +1087,7 @@ mod cli {
         let dir = tmp.path();
 
         // Task 9999 has files=[] so P5's git-diff check trivially passes
-        // (files_missing_from(&[], &[]) is empty). The task_completed event
+        // (the git-diff leg has nothing to corroborate). The task_completed event
         // satisfies the runs.db corroboration leg; together these ensure 9999
         // produces no P5 finding even though we don't have a real git repo.
         let task_9999 = serde_json::json!({
@@ -1574,7 +1576,7 @@ mod cli {
 
         // If the first (non-existent) --tasks-file won, the binary would
         // exit 125 ("error reading tasks-file: ..."). Any other exit code
-        // (0 or 1-254) means the last flag correctly won.
+        // (0 or 1-124) means the last flag correctly won.
         assert_ne!(
             out.status.code(),
             Some(125),
@@ -4637,11 +4639,9 @@ mod freshness_gate {
             s.repo_id
         );
 
-        // Load-bearing, not cosmetic. The `/audit` skill disambiguates
-        // exit-125-as-infra-error from exit-125-as-125-High-findings by
-        // parsing stderr for a JSON array. Because the refusal returns before
-        // any findings are serialized, it emits no array and the EXISTING
-        // disambiguator classifies it correctly with no skill-side change.
+        // Load-bearing, not cosmetic. The refusal returns before any findings
+        // are serialized, so stderr carries only its text and no array: a
+        // caller reading stderr can never mistake it for a completed run.
         assert!(
             !stderr_has_parseable_findings_array(&stderr),
             "a refusal must emit NO findings array; stderr:\n{stderr}"
@@ -4749,12 +4749,11 @@ mod freshness_gate {
             !stderr.contains("E_JC_INDEX_STALE") && !stderr.contains("E_JC_INDEX_EMPTY"),
             "an admitted run must emit NEITHER marker; stderr:\n{stderr}"
         );
-        // The same predicate the /audit skill's exit-125 disambiguator
-        // applies, and the exact inverse of what B4/B5/B5b assert. A bare
-        // `contains('[')` would be satisfied by any incidental diagnostic
-        // line — `git check-ignore exited Some(..)`, a PTODO
-        // `task statuses unavailable` breadcrumb — so it would still pass
-        // if the findings array were never serialized at all.
+        // The exact inverse of what B4/B5/B5b assert. A bare `contains('[')`
+        // would be satisfied by any incidental diagnostic line — `git
+        // check-ignore exited Some(..)`, a PTODO `task statuses unavailable`
+        // breadcrumb — so it would still pass if the findings array were
+        // never serialized at all.
         assert!(
             stderr_has_parseable_findings_array(&stderr),
             "an admitted run must emit a well-formed findings array; stderr:\n{stderr}"

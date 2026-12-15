@@ -1,7 +1,9 @@
 //! Scenarios C1 to C3 (docs/prds/instances-on-the-core.md section 10): a
 //! unit's content is what it means. Each runs over every corpus source that
-//! parses, except a runnable rejection, and checks that the units the
-//! second output builds are there with the syntax tree as the oracle.
+//! parses, except a runnable rejection, a disputed entry and one whose
+//! source waits on `path-argument` (scenario_corpus.rs::scenario_entries),
+//! and checks that the units the second output builds are there with the
+//! syntax tree as the oracle.
 
 use std::collections::HashSet;
 
@@ -17,6 +19,7 @@ use crate::corpus_tree::{self, LoadedEntry, Problem};
 use crate::expectation::Form;
 use crate::parse_check::first_parse_fault;
 use crate::ready::ready_entries;
+use crate::scenario_corpus::scenario_corpus;
 use crate::written_units::{
     WrittenDefinition, WrittenModule, calls, function_expressions, holds, identifier, is_number,
     own_expression, subexpressions,
@@ -29,11 +32,11 @@ fn scenario_sources() -> (Vec<LoadedEntry>, Vec<Problem>) {
     let (ready, problems) = ready_entries();
     let runnable_rejections: Vec<_> = ready
         .iter()
-        .filter(|entry| rejects_as_written(entry))
-        .map(|entry| entry.id.clone())
+        .filter(|ready| rejects_as_written(&ready.entry))
+        .map(|ready| ready.entry.id.clone())
         .collect();
     // ready_entries loads the same corpus and has reported its problems.
-    let (entries, _) = corpus_tree::load_corpus(&corpus_tree::corpus_root());
+    let (entries, _) = scenario_corpus();
     let sources = entries
         .into_iter()
         .filter(|entry| {
@@ -402,6 +405,7 @@ fn list_differences(before: &SourceOutput, after: &SourceOutput) -> Vec<String> 
 fn definition_differences(before: &Definition, after: &Definition) -> Vec<&'static str> {
     let Definition {
         name,
+        form,
         members,
         units,
         uses,
@@ -412,6 +416,7 @@ fn definition_differences(before: &Definition, after: &Definition) -> Vec<&'stat
     } = before;
     [
         ("name", *name == after.name),
+        ("form", *form == after.form),
         ("member table", *members == after.members),
         ("units", *units == after.units),
         ("uses", *uses == after.uses),
@@ -483,21 +488,27 @@ fn scenario_c2() {
 
 /// `text` with a copy of its definition `written` appended, the copy's
 /// header naming `copy` and its body as written; `None` when the header's
-/// name is not found after `def`.
+/// name is found neither after `def` nor, in the form `structure Name`
+/// that writes no `def`, after `structure`.
 fn with_copy(text: &str, written: &WrittenDefinition, copy: &str) -> Option<String> {
     let declaration = text.get(written.span.start as usize..written.span.end as usize)?;
     let is_identifier = |c: char| c.is_alphanumeric() || c == '_';
-    let header = declaration.match_indices("def").find_map(|(at, _)| {
-        let before_ok = declaration[..at]
-            .chars()
-            .next_back()
-            .is_none_or(|c| !is_identifier(c));
-        let after = &declaration[at + 3..];
-        let name_at = at + 3 + (after.len() - after.trim_start().len());
-        let rest = declaration[name_at..].strip_prefix(written.name.as_str())?;
-        let after_ok = rest.chars().next().is_none_or(|c| !is_identifier(c));
-        (before_ok && after_ok && name_at > at + 3).then_some(name_at)
-    })?;
+    let keywords = ["def", "structure"];
+    let header = keywords
+        .iter()
+        .flat_map(|keyword| declaration.match_indices(keyword))
+        .find_map(|(at, keyword)| {
+            let end = at + keyword.len();
+            let before_ok = declaration[..at]
+                .chars()
+                .next_back()
+                .is_none_or(|c| !is_identifier(c));
+            let after = &declaration[end..];
+            let name_at = end + (after.len() - after.trim_start().len());
+            let rest = declaration[name_at..].strip_prefix(written.name.as_str())?;
+            let after_ok = rest.chars().next().is_none_or(|c| !is_identifier(c));
+            (before_ok && after_ok && name_at > end).then_some(name_at)
+        })?;
     let renamed = format!(
         "{}{copy}{}",
         &declaration[..header],
@@ -524,7 +535,10 @@ fn scenario_c1() {
             let subject = format!("{} `{}`", entry.id, written.name);
             let copy = format!("{}C1Copy", written.name);
             let Some(copied) = with_copy(text, &written, &copy) else {
-                source_problems.push(Problem::new(&subject, "its header names it after `def`"));
+                source_problems.push(Problem::new(
+                    &subject,
+                    "its header's name is found after neither `def` nor `structure`",
+                ));
                 continue;
             };
             let output = match compiled(entry, &copied) {

@@ -42,9 +42,10 @@
 //!   cannot be written at all. Drift is therefore UNREPRESENTABLE rather than
 //!   test-caught — see the "Negative-test proof recipe" section on
 //!   `reify-stdlib`'s `registry_dispatch` module, whose E0004 text was observed
-//!   by temporary mutation-then-revert, not guessed. `RelationKind` has no
-//!   exhaustive dispatcher yet; that binding is S6 γ #8830's. Nor has
-//!   `EnginePostProcessId`; that binding is #6944's.
+//!   by temporary mutation-then-revert, not guessed. `RelationKind`'s owning
+//!   exhaustive binding is reify-constraints' `relate_solve::residual_dispatch`
+//!   (bound by S6 γ #8830). `EnginePostProcessId` has no exhaustive dispatcher
+//!   yet; that binding is #6944's.
 //! - **I-REG-7**: every row carries a `basis`; the `Artifact` count is a
 //!   visible, reviewed ratchet toward zero (see [`artifact_basis_rows`]).
 //!

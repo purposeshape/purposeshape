@@ -66,11 +66,15 @@ impl<F: Fault> Kind for FaultyProbe<F> {
 
     async fn run(cx: &Cx) -> Produced<Log> {
         match <Probe as Kind>::run(cx).await {
-            Produced::Outcome(Outcome::Value(log)) => {
-                Produced::Outcome(Outcome::of(misreported::<F>(&log)))
+            Produced::Deterministic(Outcome::Value(log)) => {
+                Produced::Deterministic(Outcome::of(misreported::<F>(&log)))
             }
             honest => honest,
         }
+    }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
     }
 }
 

@@ -99,19 +99,34 @@ takes `AFrame.vol_vs_analytic` `indeterminate`. A green run means the value-flow
 chain carried the edit, not that the design is consistent at the new length.
 
 **B1 is an ORDERING property, not a payload property.** "Without a file reload"
-holds only because every read that observes engine-held state precedes the
-phase's own `reify_open_file`, which re-reads the file from disk
-(`open_path_into_engine`, `debug_server.rs:1525`). Hoist any read above them and
-the row passes whatever the write did — silently, in the direction that PASSES.
-Two things enforce the order: `observeThenExtras`' thunk seam in
-`railLengtheningGate.mjs` (runtime, vitest-covered) and the
+holds because no phase reloads the file: the driver reads the subject's source
+straight off its copy on disk, never through `reify_open_file` (a full engine
+reload). The one disk WRITE inside a phase is B2's `reify_save_file`, and the FS
+watcher reloads on it, so a phase's observation must precede that save. Take
+the save first and the row passes whatever the AI write did — silently, in the
+direction that PASSES. Two things enforce the order: `observeThenExtras`' thunk
+seam in `railLengtheningGate.mjs` (runtime, vitest-covered) and the
 `awaited-extras-literal` convention in `smokeDriverConventions.ts` (source-level,
 CI-gated); `observeThenExtras`' docblock is where the mechanism is derived. Edit
 the driver with both in view.
 
-Its decision function is pure and IS CI-gated, separately:
-`gui/test/visual/railLengtheningGate.mjs` is covered by
-`railLengtheningGate.test.ts` on every verify run, so a regression in what the
+The runner grades every phase, prints a verdict per PRD row per phase
+(`pass | fail | untested`), and exits 1 if any row did not pass. A phase whose
+reading could not be used (a tool outage, a malformed payload, an empty scene,
+out-of-order reads) stops the run after printing the rows graded so far. The
+B7 phase is observed AFTER its two refused writes, so its cells and pins are
+B7's engine half as well as B1: a base failure there reds both rows, and a B1
+pass there says the refusals left the engine alone rather than that the edit
+synced live. On printer_v01 the B1 freshness check reds until #6470 at every
+phase read in GUI steady state (measured 2026-12-13: all but the one read
+straight after the two refused B7 writes, which had re-evaluated every cell):
+the GUI demands composed `Printer.*#realization[N]` keys, which resolve to an
+empty demand cone, so the template value cells read `pending`.
+
+Its decision function and its per-row fold are pure and ARE CI-gated,
+separately: `gui/test/visual/railLengtheningGate.mjs` and
+`railLengtheningRun.mjs` are covered by `railLengtheningGate.test.ts` and
+`railLengtheningRun.test.ts` on every verify run, so a regression in what the
 gate *decides* is caught without a GUI — only the live *execution* needs one.
 
 ---
@@ -227,7 +242,7 @@ when omitted, the first populated viewport is targeted.
 | `reify_update_source` | `{file_path, content}` | `{success, diagnostics_count, diagnostics}` — active file only, in memory; writes no disk |
 | `reify_open_file` | `{file_path}` | `{success, source}` |
 | `reify_save_file` | `{file_path?}` | `{success}` — saves the active file when `file_path` is omitted |
-| `reify_export` | `{format, output_path}` | `{success, path}` — `format` is one of the tool schema's `format` enum, derived from `EXPORT_FORMAT_SPELLINGS` in `gui/src-tauri/src/commands.rs`; the geometry kernel refuses a format it cannot write |
+| `reify_export` | `{format, output_path}` | `{success, path}` — `format` is one of the tool schema's `format` enum, derived from `ExportFormat::all_spellings()` in `crates/reify-ir/src/geometry/export.rs`; the geometry kernel refuses a format it cannot write |
 
 Their write semantics are specified in
 [debug-mcp-contract.md](debug-mcp-contract.md) §0 "AI write tools" and are not

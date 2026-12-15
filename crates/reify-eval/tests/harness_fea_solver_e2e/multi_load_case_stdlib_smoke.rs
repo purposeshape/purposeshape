@@ -740,7 +740,7 @@ fn solve_load_cases_two_cases_returns_mcr_shape() {
 /// Reify source exercising per-case `ElasticOptions` resolution.
 ///
 /// Case A (`"high_res"`) has an explicit `options: some(ElasticOptions(...))` with a
-/// non-default `max_iter` value. Case B (`"low_res"`) omits `options`, defaulting to
+/// non-default `deterministic` value. Case B (`"low_res"`) omits `options`, defaulting to
 /// `none`, so it should inherit the shared `ElasticOptions()` passed to
 /// `solve_load_cases`.
 ///
@@ -764,7 +764,7 @@ fn solve_load_cases_two_cases_returns_mcr_shape() {
 /// reads each case's own `options` field.
 ///
 /// Bindings:
-///   `lc_high`  = `LoadCase(name: "high_res", ..., options: some(ElasticOptions(max_iter: 500)))`
+///   `lc_high`  = `LoadCase(name: "high_res", ..., options: some(ElasticOptions(deterministic: true)))`
 ///   `lc_low`   = `LoadCase(name: "low_res", ...)` (options: none, defaults to shared)
 ///   `result`   = `solve_load_cases(Steel_AISI_1045(), ..., [lc_high, lc_low], ElasticOptions())`
 ///   `case_list` = `case_names(result)` → `["high_res", "low_res"]`
@@ -774,7 +774,7 @@ structure def PerCaseOptionsFixture {
         name:     "high_res",
         loads:    [PointLoad(point: vertex(body, "tip"), force: 1000.0N)],
         supports: [FixedSupport(target: face(body, "root"))],
-        options:  some(ElasticOptions(max_iter: 500)),
+        options:  some(ElasticOptions(deterministic: true)),
     )
     let lc_low   = LoadCase(
         name:     "low_res",
@@ -795,7 +795,7 @@ fn get_pcof_value<'a>(values: &'a ValueMap, name: &str) -> &'a Value {
 }
 
 /// step-3: `solve_load_cases` with two cases — one with per-case
-/// `options: some(ElasticOptions(max_iter: 500))` and one with default `options: none` —
+/// `options: some(ElasticOptions(deterministic: true))` and one with default `options: none` —
 /// returns a `MultiCaseResult`-shaped map with exactly two keys.
 ///
 /// Verifies:
@@ -1075,4 +1075,37 @@ fn solve_load_cases_one_vs_two_cases_entry_count() {
             "2-case \"{key}\" result must be non-Undef; got: {val:?}"
         );
     }
+}
+
+// ── task 8244: a case's own CG cap reaches its solve ────────────────────────
+
+/// [`SOLVE_LOAD_CASES_SOURCE`] with the `"operating"` case carrying
+/// `options: some(ElasticOptions(max_iter: 50))`: that case's cantilever
+/// needs about 718 CG iterations, so its solve exhausts the cap and fails the
+/// sweep with an E_FEA_CG_CAP_EXHAUSTED Error.
+#[test]
+fn a_case_whose_cg_cap_is_exhausted_fails_with_the_cap_error() {
+    const OPERATING_CASE_TAIL: &str = "force: 1000.0N)],\n        supports: [FixedSupport(target: face(body, \"root\"))],\n";
+    assert_eq!(
+        SOLVE_LOAD_CASES_SOURCE.matches(OPERATING_CASE_TAIL).count(),
+        1,
+        "the operating case is the one 1000 N case"
+    );
+    let source = SOLVE_LOAD_CASES_SOURCE.replace(
+        OPERATING_CASE_TAIL,
+        &format!("{OPERATING_CASE_TAIL}        options:  some(ElasticOptions(max_iter: 50)),\n"),
+    );
+    let compiled = parse_and_compile_with_stdlib(&source);
+    let mut engine = make_simple_engine();
+    reify_eval::compute_targets::register_compute_fns(&mut engine);
+    let result = engine.eval(&compiled);
+
+    let errors = collect_errors(&result.diagnostics);
+    assert!(
+        errors
+            .iter()
+            .any(|d| d.code == Some(reify_core::DiagnosticCode::FeaCgCapExhausted)),
+        "expected an FeaCgCapExhausted Error, got: {:#?}",
+        result.diagnostics
+    );
 }

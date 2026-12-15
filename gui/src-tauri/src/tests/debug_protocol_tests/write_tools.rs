@@ -1186,13 +1186,10 @@ fn reify_export_advertises_exactly_the_spellings_parse_export_format_accepts() {
             })
         })
         .collect();
-    let accepted: Vec<&str> = crate::commands::EXPORT_FORMAT_SPELLINGS
-        .iter()
-        .map(|&(spelling, _)| spelling)
-        .collect();
+    let accepted: Vec<&str> = reify_ir::ExportFormat::all_spellings().collect();
     assert_eq!(
         advertised, accepted,
-        "reify_export: properties.format.enum must be EXPORT_FORMAT_SPELLINGS, in table order"
+        "reify_export: properties.format.enum must be ExportFormat::all_spellings(), in order"
     );
 
     for spelling in advertised {

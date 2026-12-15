@@ -54,6 +54,8 @@
 # CALLERS:
 #   scripts/seed-warm-lane.sh --fresh-checkout   LANE cadence: `arm` on every
 #     warm-lane acquire, fail-open.  Its gating rules live there.
+#   scripts/land.sh   LANDING cadence: `arm` on the checkout it lands into, before
+#     the merge, fail-CLOSED: any exit but 0 aborts before refs/heads/main moves.
 #   Operators: `check` to confirm a lane before trusting the guard in it.
 #
 # COVERAGE LIMIT: "armed" means a `git stash push` in that worktree fires the

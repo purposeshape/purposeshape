@@ -13,13 +13,20 @@
 
 namespace occt {
 
+// The Rust port a BOP Build reports its progress to and polls for a cancel
+// through, when a caller holds its control (src/boolean_progress.rs). Every
+// function below that runs a BOP algorithm takes one.
+struct BooleanProgressPort;
+
 /// Opaque wrapper around TopoDS_Shape for crossing the FFI boundary.
 ///
 /// IMMUTABLE POST-CONSTRUCTION INVARIANT: Once `shape` is assigned (e.g.
 /// `result->shape = maker.Shape()`), no FFI operation mutates it in place.
 /// Every "modification" (translate, boolean, fillet, etc.) returns a fresh
 /// OcctShape. The three topology-map caches below are therefore safe to
-/// populate lazily and never need invalidation.
+/// populate lazily and never need invalidation. BOP inputs keep it only because
+/// `build_bop_algorithm` builds non-destructively, as
+/// tests/harness_occt_boolean/boolean_operand_preservation.rs pins.
 ///
 /// THREAD-SAFETY NOTE: The cache slots are unsynchronized (`mutable` without
 /// a mutex). Safety relies on OcctShape being accessed only via the
@@ -99,9 +106,6 @@ enum class StepReadStatus : ::std::uint8_t;
 /// Returned by `body_shape_kind`; defined by the cxx bridge (ffi.rs).
 /// Declared opaquely for the same reason as `StepGuardFault`.
 enum class FfiShapeKind : ::std::uint8_t;
-/// Taken by `raise_fault_for_test`; defined by the cxx bridge (ffi.rs).
-/// Declared opaquely for the same reason as `StepGuardFault`.
-enum class FfiFaultInjection : ::std::uint8_t;
 /// Returned by `step_document_tree`; defined by the cxx bridge (ffi.rs).
 struct StepTreeRecords;
 /// Returned by the four `*_op_history_records` accessors; defined by the cxx bridge
@@ -202,7 +206,7 @@ std::unique_ptr<OcctShape> make_compound(const OcctShapeVec& shapes);
 /// returned unchanged; a fully-disjoint result is rewrapped as a watertight
 /// TopoDS_CompSolid of the separate solids (preserving volume and component
 /// count).  Source shapes in the vec remain valid after the call.
-std::unique_ptr<OcctShape> fuse_all(const OcctShapeVec& shapes);
+std::unique_ptr<OcctShape> fuse_all(const OcctShapeVec& shapes, const BooleanProgressPort& port);
 
 // --- Boolean-op-pass counter (task 5213) ---
 
@@ -224,6 +228,14 @@ void set_boolean_run_parallel(bool parallel);
 
 /// Read the calling thread's BOP parallelism mode.
 bool boolean_run_parallel();
+
+/// Set whether the CALLING THREAD's BOP algorithms leave their arguments
+/// untouched (OCCT's non-destructive mode, task 7441).  Per-thread, like the
+/// parallelism mode.
+void set_boolean_preserves_operands(bool preserve);
+
+/// Read the calling thread's BOP operand preservation mode.
+bool boolean_preserves_operands();
 
 /// Read the calling thread's count of completed BOP Builds whose algorithm
 /// reported RunParallel() afterwards: what OCCT ran, not what was requested.
@@ -247,9 +259,12 @@ FfiShapeKind body_shape_kind(const OcctShape& shape);
 /// SOLID, several → COMPSOLID, none → the compound untouched (task 7054).
 /// Callers must therefore classify the stored repr from the real shape (see
 /// `body_shape_kind`) rather than assuming Solid.
-std::unique_ptr<OcctShape> boolean_fuse(const OcctShape& left, const OcctShape& right);
-std::unique_ptr<OcctShape> boolean_cut(const OcctShape& left, const OcctShape& right);
-std::unique_ptr<OcctShape> boolean_common(const OcctShape& left, const OcctShape& right);
+std::unique_ptr<OcctShape> boolean_fuse(const OcctShape& left, const OcctShape& right,
+    const BooleanProgressPort& port);
+std::unique_ptr<OcctShape> boolean_cut(const OcctShape& left, const OcctShape& right,
+    const BooleanProgressPort& port);
+std::unique_ptr<OcctShape> boolean_common(const OcctShape& left, const OcctShape& right,
+    const BooleanProgressPort& port);
 
 // --- BRepAlgoAPI_* history (v0.2 persistent-naming-v2, task 2590) ---
 
@@ -304,19 +319,22 @@ struct BooleanOpHistory {
 /// because the parent has no result analogue. Empty result-side lookups
 /// (a child shape that BRepAlgoAPI reports but that doesn't appear in
 /// the result `face_map`/`edge_map`) are silently skipped.
-std::unique_ptr<BooleanOpHistory> boolean_fuse_with_history(const OcctShape& left, const OcctShape& right);
+std::unique_ptr<BooleanOpHistory> boolean_fuse_with_history(const OcctShape& left, const OcctShape& right,
+    const BooleanProgressPort& port);
 
 /// Run `BRepAlgoAPI_Cut` on `left` and `right` (left − right), eagerly
 /// capturing the per-parent face/edge Modified/Generated/Deleted records
 /// alongside the cut result shape. Mirrors `boolean_fuse_with_history`
 /// exactly. Part of v0.2 persistent-naming-v2 (task 2656, step-2).
-std::unique_ptr<BooleanOpHistory> boolean_cut_with_history(const OcctShape& left, const OcctShape& right);
+std::unique_ptr<BooleanOpHistory> boolean_cut_with_history(const OcctShape& left, const OcctShape& right,
+    const BooleanProgressPort& port);
 
 /// Run `BRepAlgoAPI_Common` on `left` and `right` (A ∩ B), eagerly
 /// capturing the per-parent face/edge Modified/Generated/Deleted records
 /// alongside the intersection result shape. Mirrors `boolean_fuse_with_history`
 /// exactly. Part of v0.2 persistent-naming-v2 (task 2656, step-4).
-std::unique_ptr<BooleanOpHistory> boolean_common_with_history(const OcctShape& left, const OcctShape& right);
+std::unique_ptr<BooleanOpHistory> boolean_common_with_history(const OcctShape& left, const OcctShape& right,
+    const BooleanProgressPort& port);
 
 /// Move the result shape out of the history wrapper. Returns the freshly
 /// constructed `OcctShape` for the kernel to register; subsequent calls
@@ -760,18 +778,21 @@ std::unique_ptr<OcctShape> mirror_shape(const OcctShape& shape,
 
 std::unique_ptr<OcctShape> linear_pattern(const OcctShape& shape,
     double dx, double dy, double dz,
-    uint32_t count, double spacing);
+    uint32_t count, double spacing,
+    const BooleanProgressPort& port);
 
 std::unique_ptr<OcctShape> circular_pattern(const OcctShape& shape,
     double ox, double oy, double oz,
     double ax, double ay, double az,
-    uint32_t count, double total_angle);
+    uint32_t count, double total_angle,
+    const BooleanProgressPort& port);
 
 std::unique_ptr<OcctShape> linear_pattern_2d(const OcctShape& shape,
     double dx1, double dy1, double dz1,
     uint32_t count1, double spacing1,
     double dx2, double dy2, double dz2,
-    uint32_t count2, double spacing2);
+    uint32_t count2, double spacing2,
+    const BooleanProgressPort& port);
 
 /// Accumulate `shape` fused with one rigidly-transformed copy per instance
 /// (`result = shape ∪ T_0(shape) ∪ T_1(shape) ∪ …`), each `T_i` a full rigid
@@ -783,7 +804,8 @@ std::unique_ptr<OcctShape> linear_pattern_2d(const OcctShape& shape,
 /// `num_transforms * 7`; an identity quaternion `[1,0,0,0]` reproduces the
 /// pre-4168 pure-translation behavior exactly.
 std::unique_ptr<OcctShape> arbitrary_pattern(const OcctShape& shape,
-    const rust::Vec<double>& flat_transforms, uint32_t num_transforms);
+    const rust::Vec<double>& flat_transforms, uint32_t num_transforms,
+    const BooleanProgressPort& port);
 
 // --- Thicken / Shell / Offset Solid ---
 
@@ -835,14 +857,20 @@ std::unique_ptr<OcctShape> make_offset_curve_on_surface(
 
 // --- Draft ---
 
+/// Draft every draftable face about the neutral plane through (ox, oy, oz)
+/// with normal (nx, ny, nz); the normal is also the pull direction.
 std::unique_ptr<OcctShape> draft_shape(const OcctShape& shape, double angle_rad,
-    const OcctShape& plane_shape);
+    double ox, double oy, double oz,
+    double nx, double ny, double nz);
 
 /// Apply `BRepOffsetAPI_DraftAngle` to a curated subset of faces, identified
-/// by 0-based canonical-order face indices (same order as `get_faces`).
+/// by 0-based canonical-order face indices (same order as `get_faces`), about
+/// the same neutral plane as `draft_shape`.
 /// Requires non-empty `face_indices`; the all-faces path uses `draft_shape`.
 std::unique_ptr<OcctShape> draft_faces_shape(const OcctShape& shape, double angle_rad,
-    const OcctShape& plane_shape, const rust::Vec<uint32_t>& face_indices);
+    double ox, double oy, double oz,
+    double nx, double ny, double nz,
+    const rust::Vec<uint32_t>& face_indices);
 
 // --- Wire helpers / Loft ---
 
@@ -999,16 +1027,6 @@ std::unique_ptr<OcctShape> make_revolve(const OcctShape& profile,
 std::unique_ptr<OcctShape> make_rect_face(double width, double height,
     double cx, double cy, double cz);
 
-/// Create a triangular face (planar) in the plane Y=cy with vertices
-/// (x1, cy, z1), (x2, cy, z2), (x3, cy, z3). Used as a test fixture
-/// for revolve history integration tests (task 2636, step-3) that need
-/// a non-rectangular profile in the XZ plane.
-std::unique_ptr<OcctShape> make_triangle_face(
-    double x1, double z1,
-    double x2, double z2,
-    double x3, double z3,
-    double cy);
-
 // --- Wire queries ---
 
 /// Return the normalised start-tangent of a wire (unit vector at the first
@@ -1038,7 +1056,20 @@ Point3 query_centroid(const OcctShape& shape);
 /// enclosed volume, so volume-properties would default to the origin).
 Point3 query_face_centroid(const OcctShape& shape);
 
+/// Tight axis-aligned box (`BRepBndLib::AddOptimal` without triangulation or
+/// shape tolerance): exact on analytic faces, a ≈1e-7 m residual on torus and
+/// B-spline faces, and independent of tessellation history. The user-visible
+/// `GeometryQuery::BoundingBox`. A shape with a face that has no surface (a
+/// triangulation-only face, as OCCT's STEP reader builds from AP242 tessellated
+/// geometry), or one `AddOptimal` leaves void, gets `query_bbox_conservative`'s
+/// box instead, read from the triangulation.
 BBox query_bbox(const OcctShape& shape);
+
+/// Axis-aligned box guaranteed to enclose `shape`, enlarged by every
+/// sub-shape tolerance (`BRepBndLib::Add`). Cheap on curved faces, so the
+/// topology selectors filter with it (`GeometryQuery::ConservativeBoundingBox`);
+/// never a user-visible measurement.
+BBox query_bbox_conservative(const OcctShape& shape);
 
 double query_distance(const OcctShape& shape1, const OcctShape& shape2);
 
@@ -1270,7 +1301,8 @@ std::unique_ptr<OcctShapeVec> get_vertices(const OcctShape& shape);
 std::unique_ptr<OcctShapeVec> split_shape(
     const OcctShape& shape,
     double ox, double oy, double oz,
-    double nx, double ny, double nz);
+    double nx, double ny, double nz,
+    const BooleanProgressPort& port);
 
 /// Compute the total arc length of an edge (or any 1-dimensional sub-shape)
 /// in the same length units as the shape's coordinates. Backed by
@@ -1509,100 +1541,14 @@ bool is_bounded(const OcctShape& shape);
 /// A trivial inline null-handle check that cannot throw (no wrap_occt_call).
 bool shape_is_null(const OcctShape& shape);
 
-// --- Test fixture helpers ---
-// These functions build deliberately malformed or exotic shapes that are only
-// useful for conformance integration tests. The Rust layer reaches them through
-// the `test-fixtures` feature (not `cfg(test)`), so that integration-test
-// crates — which compile the library in normal (non-test) mode — can call them.
-
-/// Build three planar faces sharing a common edge, assembled into a compound.
-/// The shared edge has 3 incident faces, making the compound non-manifold.
-std::unique_ptr<OcctShape> make_nonmanifold_compound_for_test();
-
-/// Build an EMPTY `TopoDS_Compound` (a compound with no children) — the
-/// simplest member of the face-less-compound class that takes
-/// `compute_volume_arm`'s tessellation fallback. The measured detail, the class
-/// boundary, and why `make_nonmanifold_compound_for_test()` cannot serve here
-/// live in ONE place: the canonical note on this fixture's definition in
-/// occt_wrapper.cpp. Production `make_compound` rejects empty input, hence this
-/// fixture.
-std::unique_ptr<OcctShape> make_empty_compound_for_test();
-
-/// Build a 10×10×10 mm box with one face removed, wrapped in a solid.
-/// The resulting open shell causes BRepCheck_Analyzer::IsValid() to return false.
-std::unique_ptr<OcctShape> make_malformed_solid_for_test();
-
-/// Build a shell of two faces sharing a common edge, where both faces use
-/// the shared edge in the same orientation — violating the consistency
-/// requirement for an oriented shell.
-std::unique_ptr<OcctShape> make_nonorientable_shell_for_test();
-
-/// Extract the closed shell of a 10×10×10 mm box via TopExp_Explorer.
-/// The returned shape has TopAbs_ShapeType() == TopAbs_SHELL and passes
-/// all three conformance predicates (watertight, manifold, orientable).
-std::unique_ptr<OcctShape> make_closed_shell_for_test();
-
-/// Build a closed, non-manifold TopAbs_SHELL: two 10 mm³ box volumes sharing
-/// an interior partition face at X = 10 mm.
-///
-/// Topology (20 unique edges, 11 faces):
-///   - 4 partition edges each incident to 3 faces (non-manifold):
-///       partition face + one left-box outer face + one right-box outer face.
-///   - 16 outer edges each incident to exactly 2 faces (no free edges → closed).
-///
-/// Expected predicates: `is_closed=true`, `is_manifold=false`, `is_watertight=false`.
-/// This fixture distinguishes the weaker `is_closed` (no free edges) from
-/// `is_watertight` (Closed ∧ Manifold); used by the step-10 RED test.
-std::unique_ptr<OcctShape> make_closed_nonmanifold_shell_for_test();
-
-/// Build a single straight edge from (0,0,0) to (10mm,0,0).
-/// The returned shape has TopAbs_ShapeType() == TopAbs_EDGE.
-std::unique_ptr<OcctShape> make_edge_for_test();
-
-/// Build a single vertex at the origin (0,0,0).
-/// The returned shape has TopAbs_ShapeType() == TopAbs_VERTEX.
-std::unique_ptr<OcctShape> make_vertex_for_test();
-
-/// Build a single vertex at (x, y, z). Parameterised variant of
-/// `make_vertex_for_test` for tests that need to pin a non-origin location
-/// (e.g. `vertex_point` round-trip verification).
-std::unique_ptr<OcctShape> make_vertex_at_for_test(double x, double y, double z);
-
-/// Build a CompSolid containing one 10×10×10 mm box solid.
-/// The returned shape has TopAbs_ShapeType() == TopAbs_COMPSOLID.
-std::unique_ptr<OcctShape> make_compsolid_for_test();
-
-/// Build a default-constructed OcctShape whose `.shape` member is a null
-/// (`IsNull() == true`) TopoDS_Shape — a NON-null unique_ptr wrapping null
-/// topology. Supplies the exact crash input for the geometry-query FFI
-/// hardening tests (get_shape boundary + query_volume/centroid/bbox/
-/// inertia_tensor); such a shape cannot be constructed from Rust because
-/// `OcctShape` is opaque. Default construction cannot throw.
-std::unique_ptr<OcctShape> make_null_shape_for_test();
-
-/// Always throws the fault `injection` names (documented on the enum in
-/// ffi.rs), to drive each arm of the fault envelope from a real C++ throw.
-void raise_fault_for_test(FfiFaultInjection injection);
+// --- Test probes ---
+// Each is defined beside the TU-private helper it observes. The bridge
+// declares them only with `test-fixtures`; the shape fixtures are in
+// occt_fixtures.h.
 
 /// `body_shape_kind`'s TopAbs switch on a raw `TopAbs_ShapeEnum` ordinal, the
 /// only way to reach its `TopAbs_SHAPE` arm; throws on any non-TopAbs value.
 FfiShapeKind shape_kind_of_topabs_for_test(uint8_t topabs);
-
-/// Apply a rotation+translation placement using `BRepBuilderAPI_Transform`
-/// with `Copy=Standard_False` — encoding the transform into `TopLoc_Location`
-/// rather than baking it into geometry (unlike `translate_shape`/`rotate_shape`
-/// which use `Copy=Standard_True`). The result has a non-identity location,
-/// exercising the `TopoLoc_Location`-aware path through `BRepAdaptor_Surface`.
-///
-/// Rotation is around axis `(ax, ay, az)` through the origin by `angle_rad`,
-/// followed by translation `(dx, dy, dz)`. Used only by placed-face integration
-/// tests verifying that `curvature_at` and `surface_normal_at` agree on faces
-/// with non-identity location.
-std::unique_ptr<OcctShape> apply_test_placement_for_test(
-    const OcctShape& shape,
-    double ax, double ay, double az, double angle_rad,
-    double dx, double dy, double dz
-);
 
 /// Run the FULL `export_step` body — same mutex, same `wrap_occt_call("export_step")`
 /// label, same guard — after injecting exactly one fault into the transferred
@@ -1617,7 +1563,7 @@ std::unique_ptr<OcctShape> apply_test_placement_for_test(
 /// the shape has been transferred. Each value names the defect it models and
 /// the guard arm it reaches on the `StepGuardFault` variant itself (declared in
 /// `src/ffi.rs`, generated into both languages); how it is injected is
-/// `apply_step_guard_fault` in `occt_wrapper.cpp`.
+/// `apply_step_guard_fault` in `step_io.cpp`.
 ///
 /// Throws (as a `ContractViolation`, i.e. surfacing as `"export_step: …"`) when
 /// the fault cannot be injected into this fixture — a fixture with nothing to
@@ -1635,7 +1581,7 @@ StepGuardProbeResult export_step_with_injected_fault_for_test(
 /// it (#6344). Test-only. It differs from
 /// `export_step_with_injected_fault_for_test` in its `StepGuardDisposition`
 /// and in nothing else; what that word covers is on the enum itself, in
-/// `occt_wrapper.cpp`.
+/// `step_io.cpp`.
 ///
 /// WHY IT EXISTS. On the refusing path the audit counts are reachable only as
 /// digits embedded in an English diagnostic, so every negative test had to

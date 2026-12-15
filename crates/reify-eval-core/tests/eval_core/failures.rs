@@ -98,7 +98,11 @@ impl Kind for Doomed {
     async fn run(cx: &Cx) -> Produced<i64> {
         cx.exclusive(|_: &mut Cursed, _| -> i64 { panic!("the curse struck") })
             .await;
-        Produced::Outcome(Outcome::of(0))
+        Produced::Deterministic(Outcome::of(0))
+    }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
     }
 }
 

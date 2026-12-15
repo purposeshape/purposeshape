@@ -8,11 +8,9 @@ tests/infra/test_trampoline_decode_ratchet.sh. Later S15 leaves add their rows t
 this file. Run this file directly to print each row's measured count.
 """
 
-import fnmatch
 import re
 import sys
 import unittest
-from contextlib import contextmanager
 from pathlib import Path
 from typing import NamedTuple
 
@@ -23,7 +21,7 @@ sys.path.insert(0, str(INFRA_DIR))
 
 import rust_construct_ratchet as rcr  # noqa: E402
 from rust_construct_ratchet_fixtures import (  # noqa: E402
-    TempRoot, cfg_test_module, reverted_edit, rust_fn, write_file)
+    TempRoot, appended_sample, cfg_test_module, reverted_edit, rust_fn, write_file)
 
 RUST_SOURCES = "crates/*/src/**/*.rs"
 GUI_SOURCES = "gui/src-tauri/src/**/*.rs"
@@ -106,6 +104,8 @@ DECODED_PARAM_STRUCTURES = (
 )
 GEOMETRY_OPS = "crates/reify-eval/src/geometry_ops.rs"
 SAMPLED_FIELD_LAYOUT_OWNER = "crates/reify-ir/src/sampled.rs"
+# SampledField's own crate: home of with_data and the Clone impl.
+SAMPLED_FIELD_HOME = "crates/reify-ir/"
 PARAM_LABEL_ALLOWLIST = {
     "youngs_modulus": (COMPUTE_TARGETS + "membrane_load.rs",
                        COMPUTE_TARGETS + "tensegrity_load.rs"),
@@ -149,6 +149,10 @@ GRID_INDEX = re.compile(
     rf"|\(\s*{_OPERAND}{_TIMES}{_OPERAND}{_PLUS}{_OPERAND}\s*\)"
     rf"{_TIMES}{_OPERAND}{_PLUS}{_OPERAND}"
     r"|\bindex_3d\b")
+# A struct-literal field init that copies another value's axis grids, however
+# it clones them. Every metadata copy copies the axes, so this counts one hit
+# per hand-built copy of a SampledField's grid.
+GRID_METADATA_COPY = re.compile(r"\baxis_grids\s*:\s*[A-Za-z_]\w*(?:\.\w+)*\.axis_grids\b")
 # A pattern, not a construction: the path a `let` binds, or a one-line body
 # that ends in a rest `..` or is followed by `=>`, `=` or `|`.
 INLINE_FAILED = re.compile(r"(?<!\blet )(?<!\blet crate::)\bComputeOutcome::Failed\s*\{"
@@ -168,28 +172,10 @@ def result_type_write(structure):
                       + r'(?:\.(?:to_string|to_owned|into)\(\))?\s*,')
 
 
-def _is_excluded(path, excluded, excluded_names):
-    name = path.rsplit("/", 1)[-1]
-    return (any(path.startswith(entry) if entry.endswith("/") else path == entry
-                for entry in excluded)
-            or any(fnmatch.fnmatchcase(name, pattern) for pattern in excluded_names))
-
-
-def scan_set(root, globs, excluded, excluded_names=()):
-    """Repo-relative posix paths the globs match, minus each path equal to an
-    excluded file entry or under an excluded directory entry (ending in '/'),
-    and minus each path whose file name matches an excluded name pattern."""
-    root = Path(root)
-    matched = {path.relative_to(root).as_posix()
-               for glob in globs for path in root.glob(glob) if path.is_file()}
-    return tuple(sorted(path for path in matched
-                        if not _is_excluded(path, excluded, excluded_names)))
-
-
 def reify_eval_production(root, excluded=()):
     """reify-eval's src/ files minus its test-only files (a `#[cfg(test)] mod`
     declared from a parent, which the lexer cannot see) and `excluded`."""
-    return scan_set(root, (REIFY_EVAL_SOURCES,), excluded, SRC_TEST_ONLY_NAMES)
+    return rcr.scan_set(root, (REIFY_EVAL_SOURCES,), excluded, SRC_TEST_ONLY_NAMES)
 
 
 def param_literal(param):
@@ -201,13 +187,17 @@ def decoded_param_row_id(structure_slug, param):
 
 
 # The rows a measured residual holds above 0: row id -> (baseline, target, lowered_by).
-# compute_targets/modal_result.rs spells `damping` and `boundary_conditions` once
-# each, as the ModalResult keys build_modal_result writes: a permanent label, since
-# a builder names the declared field it writes, so the row holds at it. The row
-# counts the file rather than exempting it, so a ModalOptions read added there
-# still reds it.
-MODAL_RESULT_KEY_WRITES = (1, 1, "hold: build_modal_result's ModalResult key write; "
-                                 "ζ #8693 moved modal_ops.rs's two into it")
+# compute_targets/modal_result.rs spells `damping` and `boundary_conditions` three
+# times each, and all three are ModalResult field labels: the key build_modal_result
+# writes, plus one label in each ModalResult producer's FieldDispositionDeclaration
+# (modal::free_vibration and modal::mechanism_modal, #7099). They are permanent
+# labels, not residuals to lower, so the row holds at them. The row counts the file
+# rather than exempting it, so a ModalOptions read added there still reds it.
+MODAL_RESULT_KEY_WRITES = (3, 3, "hold: build_modal_result's ModalResult key write "
+                                 "(ζ #8693 moved modal_ops.rs's two into it) and one "
+                                 "label in each ModalResult producer's "
+                                 "FieldDispositionDeclaration, modal::free_vibration "
+                                 "and modal::mechanism_modal (#7099)")
 DECODED_PARAM_RESIDUALS = {
     decoded_param_row_id("modal-options", "damping"): MODAL_RESULT_KEY_WRITES,
     decoded_param_row_id("modal-options", "boundary_conditions"): MODAL_RESULT_KEY_WRITES,
@@ -229,7 +219,7 @@ def decoded_param_read_row(production, row_id, param, lowered_by):
                    construct=param_literal(param),
                    view=rcr.View.STARTS_IN_CODE,
                    paths=tuple(path for path in production
-                               if not _is_excluded(path, PARAM_LABEL_ALLOWLIST.get(param, ()), ())),
+                               if not rcr.is_excluded(path, PARAM_LABEL_ALLOWLIST.get(param, ()))),
                    baseline=baseline, target=target, lowered_by=lowered_by)
 
 
@@ -261,8 +251,8 @@ def result_type_literal_rows(root):
     The scan drops the test-only trees and every `#[cfg(test)]`-declared
     `*tests.rs` / `*test_support*.rs` file, which the lexer cannot see."""
     # One scan for every row: the rows differ only by their owner.
-    production = scan_set(root, (RUST_SOURCES, GUI_SOURCES), TEST_ONLY + GUI_TEST_ONLY,
-                          SRC_TEST_ONLY_NAMES)
+    production = rcr.scan_set(root, (RUST_SOURCES, GUI_SOURCES), TEST_ONLY + GUI_TEST_ONLY,
+                              SRC_TEST_ONLY_NAMES)
     return tuple(result_type_literal_row(production, row_id, structure, owner, lowered_by)
                  for row_id, structure, owner, lowered_by in RESULT_TYPE_LITERALS)
 
@@ -282,7 +272,7 @@ def rows(root):
         rcr.Row(row_id="registry-free-literal",
                 construct=REGISTRY_FREE_LITERAL,
                 view=rcr.View.STARTS_IN_CODE,
-                paths=scan_set(root, (RUST_SOURCES,), EXCLUSIONS),
+                paths=rcr.scan_set(root, (RUST_SOURCES,), EXCLUSIONS),
                 baseline=1, target=0,
                 lowered_by="#9899 lowers modal_ops.rs's DisplacementTimeHistory literal; "
                            "ε #8690, ζ₀ #9287 and ζ #8693 lowered it"),
@@ -295,7 +285,7 @@ def rows(root):
         rcr.Row(row_id="registry-free-gui",
                 construct=REGISTRY_FREE_LITERAL,
                 view=rcr.View.STARTS_IN_CODE,
-                paths=scan_set(root, (GUI_SOURCES,), GUI_TEST_ONLY),
+                paths=rcr.scan_set(root, (GUI_SOURCES,), GUI_TEST_ONLY),
                 baseline=2, target=2,
                 lowered_by="exempt gui display defaults; S25 splits engine.rs, "
                            "#7867 retires the field"),
@@ -322,10 +312,12 @@ def rows(root):
                 construct=INLINE_FAILED,
                 view=rcr.View.CODE,
                 paths=STDLIB_INPUTS_CONSUMERS,
-                baseline=9, target=9,
+                baseline=10, target=10,
                 lowered_by="hold: non-decode outcomes, S16 trampoline factoring; "
                            "ζ₀ #9287 raised it by modal_failure, modal_ops.rs's "
-                           "single modal non-decode Failed point"),
+                           "single modal non-decode Failed point; "
+                           "γ #7260 raised it by eigensolve_failure_outcome, "
+                           "buckling.rs's single buckling non-decode Failed point"),
         rcr.Row(row_id="inline-failed-shell-extract",
                 construct=INLINE_FAILED,
                 view=rcr.View.CODE,
@@ -334,9 +326,9 @@ def rows(root):
         rcr.Row(row_id="grid-index",
                 construct=GRID_INDEX,
                 view=rcr.View.CODE,
-                paths=scan_set(root, (RUST_SOURCES, GUI_SOURCES),
-                               (SAMPLED_FIELD_LAYOUT_OWNER,) + GUI_TEST_ONLY,
-                               SRC_TEST_ONLY_NAMES),
+                paths=rcr.scan_set(root, (RUST_SOURCES, GUI_SOURCES),
+                                   (SAMPLED_FIELD_LAYOUT_OWNER,) + GUI_TEST_ONLY,
+                                   SRC_TEST_ONLY_NAMES),
                 baseline=4, target=2,
                 lowered_by="#8789 routes resample.rs's classify_grid_misses read and gui "
                            "engine.rs's sample_stride_field_nearest read; hold: "
@@ -344,6 +336,14 @@ def rows(root):
                            "z-outermost, not a SampledField grid; μ #8711 routed medial.rs "
                            "and interp.rs through flat_index_3d; a quadratic in t counts "
                            "too, write it a0 + t * (a1 + a2 * t)"),
+        rcr.Row(row_id="grid-metadata-copy",
+                construct=GRID_METADATA_COPY,
+                view=rcr.View.CODE,
+                paths=rcr.scan_set(root, (RUST_SOURCES, GUI_SOURCES),
+                                   (SAMPLED_FIELD_HOME,) + TEST_ONLY + GUI_TEST_ONLY,
+                                   SRC_TEST_ONLY_NAMES),
+                baseline=0, target=0,
+                lowered_by="ξ #8717 routed every metadata copy through SampledField::with_data"),
     )
 
 
@@ -366,6 +366,7 @@ FIXTURE_LINES = {
     "inline-failed": FAILED_CONSTRUCTION,
     "inline-failed-shell-extract": FAILED_CONSTRUCTION,
     "grid-index": "    let n = i * nj * nk + j * nk + k;",
+    "grid-metadata-copy": "        axis_grids: sf.axis_grids.clone(),",
 }
 
 PRODUCER = "crates/demo/src/producer.rs"
@@ -388,7 +389,8 @@ def sample_file(row_id):
             "modal-silent-zero": MODAL_OPS,
             "inline-failed": ELASTIC_STATIC,
             "inline-failed-shell-extract": SHELL_EXTRACT,
-            "grid-index": PRODUCER}[row_id]
+            "grid-index": PRODUCER,
+            "grid-metadata-copy": PRODUCER}[row_id]
 
 
 def write_clean_twin(root):
@@ -402,15 +404,6 @@ def write_clean_twin(root):
         if row.baseline:
             samples = [FIXTURE_LINES[row.row_id]] * row.baseline
             write_file(root, sample_file(row.row_id), rust_fn(*samples), mode="a")
-
-
-@contextmanager
-def appended_sample(root, rel, line):
-    """Append `line` to `rel` inside one more rust_fn for the block's duration,
-    yielding the 'path:line' it lands on: the line after the fn's opening line."""
-    start = (root / rel).read_text(encoding="utf-8").count("\n")
-    with reverted_edit(root, rel, rust_fn(line)):
-        yield f"{rel}:{start + 2}"
 
 
 def evaluate_by_id(root):
@@ -446,14 +439,16 @@ class ScanSet(TempRoot):
                    "crates/reify-eval/src/engine_eval.rs")
         for rel in kept + dropped:
             self.write(rel, rust_fn())
-        self.assertEqual(scan_set(self.root, (RUST_SOURCES,), EXCLUSIONS), tuple(sorted(kept)))
+        self.assertEqual(rcr.scan_set(self.root, (RUST_SOURCES,), EXCLUSIONS),
+                         tuple(sorted(kept)))
 
     def test_gui_scan_keeps_production_and_drops_the_test_tree(self):
         kept = ("gui/src-tauri/src/engine.rs", "gui/src-tauri/src/debug_server/tools.rs")
         dropped = ("gui/src-tauri/src/tests/engine_tests.rs",)
         for rel in kept + dropped:
             self.write(rel, rust_fn())
-        self.assertEqual(scan_set(self.root, (GUI_SOURCES,), GUI_TEST_ONLY), tuple(sorted(kept)))
+        self.assertEqual(rcr.scan_set(self.root, (GUI_SOURCES,), GUI_TEST_ONLY),
+                         tuple(sorted(kept)))
 
     def test_reify_eval_production_drops_test_only_names_and_other_crates(self):
         kept = (MODAL_OPS, ELASTIC_STATIC, STDLIB_INPUTS + "mod.rs")
@@ -635,6 +630,20 @@ NOT_COUNTED = {
         Case(rust_fn("    let x = a2 * t * t + 2.0 * t + 1.0;")),
         Case(rust_fn("    let x = (2.5 * t + 1.0) * t + 0.5;")),
     ),
+    "grid-metadata-copy": (
+        Case(rust_fn("    // axis_grids: sf.axis_grids.clone(),")),
+        Case(rust_fn('    let s = "axis_grids: sf.axis_grids.clone(),";')),
+        Case(rust_fn('    let f = sf.with_data("x", data);')),
+        Case(rust_fn("        axis_grids: grids,")),
+        Case(rust_fn("        axis_grids: build_axis_grids(&spec),")),
+        Case(cfg_test_module("axis_grids: sf.axis_grids.clone(),")),
+        Case(rust_fn("        axis_grids: sf.axis_grids.clone(),"), rel=EXCLUDED_FILE),
+        Case(rust_fn("        axis_grids: sf.axis_grids.clone(),"),
+             rel="crates/reify-expr/src/sampled_fd_tests.rs"),
+        Case(rust_fn("        axis_grids: sf.axis_grids.clone(),"),
+             rel="crates/reify-stdlib/src/fea/test_support.rs"),
+        Case(rust_fn("        axis_grids: sf.axis_grids.clone(),"), rel=GUI_TEST_FILE),
+    ),
 }
 
 REGISTRY_FREE_COUNTED = ((3, Case(rust_fn(
@@ -783,6 +792,13 @@ COUNTED = {
             "    let b = (a2 * t + a1) * t + a0;",
             "    let c = 0.5 * acc * t * t + vel * t + x0;"))),
         (1, Case(rust_fn("    let flat = ((ix * ny + iy) * nz + iz) * stride;"), rel=GUI_FILE)),
+    ),
+    "grid-metadata-copy": (
+        (3, Case(rust_fn(
+            "        axis_grids: source.axis_grids.clone(),",
+            "        axis_grids: self.grid.axis_grids.to_vec(),",
+            "        axis_grids: sf.axis_grids.iter().cloned().collect(),"))),
+        (1, Case(rust_fn("        axis_grids: sf.axis_grids.clone(),"), rel=GUI_FILE)),
     ),
 }
 

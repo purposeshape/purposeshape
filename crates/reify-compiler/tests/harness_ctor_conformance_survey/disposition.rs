@@ -324,7 +324,7 @@ const REJECTION_PROBE_SET_REL: &str = "tests/prd-gate/struct-ctor-conformance-pr
 /// and deleting one reds `tests/infra/test_prd_gate_struct_ctor_conformance.sh`.
 /// Naming #5306 would orphan the cite the moment δ goes done on merge, and would
 /// tell a reader that someone owes work here. What retires this table is the
-/// survey's own retirement, already documented in the harness root — not a task.
+/// survey's own retirement, already documented in generator.rs's header — not a task.
 ///
 /// # This is NOT `SKIP_SET`, and the guard that makes that true is not a comment
 ///

@@ -14,6 +14,7 @@ use reify_eval_core::{
 use crate::probe::Probe;
 use crate::toy;
 pub use crate::toy::call_step;
+use crate::warm;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum ToyKind {
@@ -21,12 +22,30 @@ pub enum ToyKind {
     Scope,
     Guard,
     Collection,
-    Shape,
+    Shape(Claim),
     Measure,
     Call,
-    Solve,
+    Solve(Start),
     Solved(PartType),
     Probe,
+    Warm,
+}
+
+/// What a shape claims of its result: the toy shape claims it
+/// deterministic, and its non-deterministic mode does not (contract 5.6).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Claim {
+    Deterministic,
+    NotDeterministic,
+}
+
+/// Where a solve starts: the toy solve tries its candidates in the
+/// problem's order, and its warm-started form tries last time's solution
+/// first (`warm::WarmSolve`, leaf π).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Start {
+    Cold,
+    Warm,
 }
 
 /// The type a solved node reads its part of a solution as.
@@ -182,13 +201,16 @@ impl ToyKind {
             ToyKind::Scope => toy::Scope::ID,
             ToyKind::Guard => toy::Guard::ID,
             ToyKind::Collection => toy::Collection::ID,
-            ToyKind::Shape => toy::Shape::ID,
+            ToyKind::Shape(Claim::Deterministic) => toy::Shape::ID,
+            ToyKind::Shape(Claim::NotDeterministic) => toy::NondetShape::ID,
             ToyKind::Measure => toy::Measure::ID,
             ToyKind::Call => toy::Call::ID,
-            ToyKind::Solve => toy::Solve::ID,
+            ToyKind::Solve(Start::Cold) => toy::Solve::ID,
+            ToyKind::Solve(Start::Warm) => warm::WarmSolve::ID,
             ToyKind::Solved(PartType::Int) => toy::Solved::<i64>::ID,
             ToyKind::Solved(PartType::Flag) => toy::Solved::<bool>::ID,
             ToyKind::Probe => Probe::ID,
+            ToyKind::Warm => warm::Warm::ID,
         }
     }
 }
@@ -355,7 +377,22 @@ pub fn collection(count: Bind, element: Bind) -> Decl {
 
 /// A box on the toy kernel whose side is what `side` names.
 pub fn shape(side: Bind) -> Decl {
-    decl(ToyKind::Shape, [("side", side)])
+    decl(ToyKind::Shape(Claim::Deterministic), [("side", side)])
+}
+
+/// `shape` in its non-deterministic mode: the same box, its result not
+/// claimed deterministic.
+pub fn nondet_shape(side: Bind) -> Decl {
+    decl(ToyKind::Shape(Claim::NotDeterministic), [("side", side)])
+}
+
+/// A warm node whose target is what `target` names, with the constant
+/// tolerance `tolerance` (`warm::Warm`).
+pub fn warm(target: Bind, tolerance: i64) -> Decl {
+    decl(
+        ToyKind::Warm,
+        [("target", target), ("tolerance", constant(int(tolerance)))],
+    )
 }
 
 /// A measure of the box `shape` names.
@@ -409,7 +446,26 @@ pub fn solve(
     unknowns: impl IntoIterator<Item = Bind>,
     constraints: impl IntoIterator<Item = Bind>,
 ) -> Decl {
-    solve_shaped(ToyKind::Solve, problem, unknowns, constraints)
+    started_solve(Start::Cold, problem, unknowns, constraints)
+}
+
+/// `solve`, started from last time's solution (`warm::WarmSolve`).
+pub fn warm_solve(
+    problem: Bind,
+    unknowns: impl IntoIterator<Item = Bind>,
+    constraints: impl IntoIterator<Item = Bind>,
+) -> Decl {
+    started_solve(Start::Warm, problem, unknowns, constraints)
+}
+
+/// `solve` or `warm_solve`, as `start` says.
+pub fn started_solve(
+    start: Start,
+    problem: Bind,
+    unknowns: impl IntoIterator<Item = Bind>,
+    constraints: impl IntoIterator<Item = Bind>,
+) -> Decl {
+    solve_shaped(ToyKind::Solve(start), problem, unknowns, constraints)
 }
 
 /// A probe of the problem `problem` names, bound as a solve is.

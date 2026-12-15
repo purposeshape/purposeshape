@@ -29,7 +29,6 @@
 use crate::graph::ConstraintNodeData;
 use reify_compiler::CompiledModule;
 use reify_core::{ConstraintNodeId, Diagnostic, DiagnosticCode, DimensionVector, Type, ValueCellId};
-use reify_ir::value::GeometryHandleRef;
 use reify_ir::{CompiledExpr, CompiledExprKind, PersistentMap, Satisfaction, Value, ValueMap};
 use std::collections::BTreeMap;
 
@@ -528,13 +527,13 @@ fn resolve_repr_tol_key(
     // — Value-based resolution (hydration-dependent path) ——————————————————
     if let Some(v) = values.get(vcid) {
         // Direct GeometryHandle.
-        if let Some(ghr) = GeometryHandleRef::from_geometry_handle(v) {
+        if let Some(ghr) = v.as_geometry_handle_ref() {
             return Some(ghr.realization_ref.to_string());
         }
         // StructureInstance: scan fields for any GeometryHandle field.
         if let Value::StructureInstance(data) = v {
             for field_val in data.fields.values() {
-                if let Some(ghr) = GeometryHandleRef::from_geometry_handle(field_val) {
+                if let Some(ghr) = field_val.as_geometry_handle_ref() {
                     return Some(ghr.realization_ref.to_string());
                 }
             }
@@ -791,83 +790,6 @@ fn tightest_bound_declared_on(
         });
     }
     tightest
-}
-
-// ── Trait-refinement conformance (io-export δ · io-lifecycle-bom-cost #4292) ──
-
-/// Returns `true` iff any name in `trait_bounds` equals or transitively refines
-/// `target`, walking [`reify_compiler::CompiledTrait::refinements`] over a
-/// name→trait map built from `trait_defs`.
-///
-/// Recognizing by *transitive trait-bound conformance* — not a
-/// `trait_bounds.contains(target)` name match — means user-defined refinements
-/// are recognized too: a bound `Foo` where `trait Foo : Bar` conforms to target
-/// `Bar` even though `"Bar"` never appears directly in the bounds. The io-export
-/// δ export driver uses `target == "Output"` (via [`conforms_to_output`]); the
-/// io-lifecycle BOM rollup (#4292) reuses the same walk with `target` in
-/// `{"Buy", "Discard", "Input"}` to classify cost / waste / provenance line
-/// items.
-///
-/// # Why re-implemented here
-///
-/// reify-compiler's `satisfies_trait_bound` / `trait_satisfies` are
-/// `pub(crate)` and unreachable from reify-eval; making them `pub` would touch
-/// an out-of-scope crate. This small local walk keeps the change inside the
-/// touched crates and is co-located with the other trait recognizers
-/// (`extract_output_tolerance_bound`, `match_representation_within_shape`) so
-/// the driver, the BOM rollup, and the tolerance pipeline share one module.
-///
-/// # Cycle safety
-///
-/// A `visited` set bounds the refinement walk, so a malformed refinement cycle
-/// (`trait A : B`, `trait B : A`) terminates with `false` instead of looping
-/// forever. The `name == target` check fires at pop time, before the visited
-/// guard, so a bound that *equals* `target` is recognized even when `target`
-/// also appears as an interior node of the lattice.
-pub fn conforms_to_trait(
-    trait_bounds: &[String],
-    trait_defs: &[reify_compiler::CompiledTrait],
-    target: &str,
-) -> bool {
-    use std::collections::{HashMap, HashSet};
-
-    // name → refinement (parent-trait) names. Built once per call; a module's
-    // trait_defs is small (its declared traits), so the allocation is cheap.
-    let by_name: HashMap<&str, &[String]> = trait_defs
-        .iter()
-        .map(|t| (t.name.as_str(), t.refinements.as_slice()))
-        .collect();
-
-    let mut visited: HashSet<&str> = HashSet::new();
-    let mut stack: Vec<&str> = trait_bounds.iter().map(String::as_str).collect();
-
-    while let Some(name) = stack.pop() {
-        if name == target {
-            return true;
-        }
-        // Cycle guard: skip a trait whose refinements were already enqueued.
-        if !visited.insert(name) {
-            continue;
-        }
-        if let Some(refinements) = by_name.get(name) {
-            stack.extend(refinements.iter().map(String::as_str));
-        }
-    }
-    false
-}
-
-/// Returns `true` iff any name in `trait_bounds` equals or transitively refines
-/// the `"Output"` trait — the io-export δ export-driver's trait-conformance gate.
-///
-/// An occurrence template is a driver-eligible Output sink iff its
-/// `entity_kind == Occurrence` (checked by the caller) **and**
-/// `conforms_to_output(template.trait_bounds, module.trait_defs)`. A thin
-/// `target == "Output"` specialization of [`conforms_to_trait`].
-pub fn conforms_to_output(
-    trait_bounds: &[String],
-    trait_defs: &[reify_compiler::CompiledTrait],
-) -> bool {
-    conforms_to_trait(trait_bounds, trait_defs, "Output")
 }
 
 /// Where a recognized Output occurrence sends its geometry — resolved from the
@@ -2148,179 +2070,6 @@ mod tests {
             recognize_representation_within(&expr),
             None,
             "IndexAccess with non-ValueRef object must return None (silent-skip)"
-        );
-    }
-
-    // ── conforms_to_output (io-export δ step-1) ──────────────────────────────
-
-    /// Build a minimal `CompiledTrait` with the given name and refinement
-    /// (parent-trait) names. All other fields default to empty — only `name`
-    /// and `refinements` drive the transitive Output-conformance walk.
-    fn trait_def(name: &str, refinements: &[&str]) -> reify_compiler::CompiledTrait {
-        reify_compiler::CompiledTrait {
-            name: name.to_string(),
-            is_pub: true,
-            doc: None,
-            type_params: Vec::new(),
-            refinements: refinements.iter().map(|s| s.to_string()).collect(),
-            required_members: Vec::new(),
-            defaults: Vec::new(),
-            content_hash: ContentHash::of_str(name),
-            annotations: Vec::new(),
-            pragmas: Vec::new(),
-        }
-    }
-
-    /// Direct and transitive Output conformance is recognized; supertraits,
-    /// sibling traits, and empty bounds are rejected. Mirrors the stdlib io.ri
-    /// trait lattice: `Output : Sink`, `Input : Source`, with a synthetic
-    /// user-defined `MyExport : Output` for the transitive case.
-    #[test]
-    fn conforms_to_output_recognizes_direct_transitive_and_rejects_others() {
-        let trait_defs = vec![
-            trait_def("Source", &[]),
-            trait_def("Sink", &[]),
-            trait_def("Output", &["Sink"]),
-            trait_def("Input", &["Source"]),
-            trait_def("MyExport", &["Output"]),
-        ];
-
-        // Direct: a bound equal to "Output".
-        assert!(
-            conforms_to_output(&["Output".to_string()], &trait_defs),
-            "a direct [\"Output\"] bound must conform"
-        );
-
-        // Transitive: MyExport refines Output (user-defined Output occurrence).
-        assert!(
-            conforms_to_output(&["MyExport".to_string()], &trait_defs),
-            "a bound that transitively refines Output (MyExport : Output) must conform"
-        );
-
-        // Sink is a SUPERTRAIT of Output, not Output — must NOT conform.
-        assert!(
-            !conforms_to_output(&["Sink".to_string()], &trait_defs),
-            "Sink is a supertrait of Output, not Output itself — must not conform"
-        );
-
-        // Input refines Source, never reaches Output — must NOT conform.
-        assert!(
-            !conforms_to_output(&["Input".to_string()], &trait_defs),
-            "Input refines Source, never Output — must not conform"
-        );
-
-        // No bounds at all (a plain Structure) — must NOT conform.
-        assert!(
-            !conforms_to_output(&[], &trait_defs),
-            "empty trait_bounds must not conform"
-        );
-    }
-
-    /// A refinement cycle must terminate (no infinite loop) and yield the
-    /// correct answer: `false` when the cycle never reaches Output, `true`
-    /// when a node on the cycle also refines Output.
-    #[test]
-    fn conforms_to_output_handles_refinement_cycle_without_infinite_loop() {
-        // A → B → A cycle that never reaches Output → false (and terminates).
-        let cyclic = vec![trait_def("A", &["B"]), trait_def("B", &["A"])];
-        assert!(
-            !conforms_to_output(&["A".to_string()], &cyclic),
-            "an A⇄B cycle that never reaches Output must return false without looping"
-        );
-
-        // A → B → {A, Output}: the cycle co-exists with a path to Output → true.
-        let cyclic_with_output = vec![
-            trait_def("A", &["B"]),
-            trait_def("B", &["A", "Output"]),
-            trait_def("Output", &["Sink"]),
-            trait_def("Sink", &[]),
-        ];
-        assert!(
-            conforms_to_output(&["A".to_string()], &cyclic_with_output),
-            "a cycle that also refines Output (B : A, Output) must still conform"
-        );
-    }
-
-    // ── conforms_to_trait (io-lifecycle-bom-cost #4292 step-1) ───────────────
-
-    /// `conforms_to_trait` generalizes `conforms_to_output` to an arbitrary
-    /// target trait: a bound conforms to `target` iff `target` is reachable
-    /// (direct or transitive) up the refinement lattice. Mirrors the std.io
-    /// lattice the BOM rollup filters on: `Costed : Buy : Source`,
-    /// `Discard : Sink`, `Input : Source`.
-    #[test]
-    fn conforms_to_trait_recognizes_buy_discard_input_targets() {
-        let trait_defs = vec![
-            trait_def("Source", &[]),
-            trait_def("Sink", &[]),
-            trait_def("Buy", &["Source"]),
-            trait_def("Costed", &["Buy"]),
-            trait_def("Discard", &["Sink"]),
-            trait_def("Input", &["Source"]),
-        ];
-
-        // (a) Costed transitively refines Buy and Source, but not Discard.
-        assert!(
-            conforms_to_trait(&["Costed".to_string()], &trait_defs, "Buy"),
-            "Costed : Buy must conform to target Buy"
-        );
-        assert!(
-            conforms_to_trait(&["Costed".to_string()], &trait_defs, "Source"),
-            "Costed : Buy : Source must conform to target Source"
-        );
-        assert!(
-            !conforms_to_trait(&["Costed".to_string()], &trait_defs, "Discard"),
-            "Costed must NOT conform to the unrelated target Discard"
-        );
-
-        // (b) Discard refines Sink.
-        assert!(
-            conforms_to_trait(&["Discard".to_string()], &trait_defs, "Discard"),
-            "a direct [\"Discard\"] bound must conform to target Discard"
-        );
-        assert!(
-            conforms_to_trait(&["Discard".to_string()], &trait_defs, "Sink"),
-            "Discard : Sink must conform to target Sink"
-        );
-
-        // (c) Input refines Source.
-        assert!(
-            conforms_to_trait(&["Input".to_string()], &trait_defs, "Input"),
-            "a direct [\"Input\"] bound must conform to target Input"
-        );
-        assert!(
-            conforms_to_trait(&["Input".to_string()], &trait_defs, "Source"),
-            "Input : Source must conform to target Source"
-        );
-
-        // Cross-checks: Buy/Discard/Input are mutually non-conforming targets.
-        assert!(
-            !conforms_to_trait(&["Discard".to_string()], &trait_defs, "Buy"),
-            "Discard must NOT conform to target Buy"
-        );
-        assert!(
-            !conforms_to_trait(&["Input".to_string()], &trait_defs, "Buy"),
-            "Input must NOT conform to target Buy"
-        );
-        assert!(
-            !conforms_to_trait(&[], &trait_defs, "Buy"),
-            "empty trait_bounds must not conform to any target"
-        );
-    }
-
-    /// (d) A refinement cycle must terminate and return `false` for a target
-    /// that is absent from the lattice (no infinite loop).
-    #[test]
-    fn conforms_to_trait_cycle_terminates_false_for_absent_target() {
-        let cyclic = vec![trait_def("A", &["B"]), trait_def("B", &["A"])];
-        assert!(
-            !conforms_to_trait(&["A".to_string()], &cyclic, "Output"),
-            "an A⇄B cycle must return false for the absent target Output without looping"
-        );
-        // A node ON the cycle is still reachable (target == a cycle member).
-        assert!(
-            conforms_to_trait(&["A".to_string()], &cyclic, "B"),
-            "the cycle member B is reachable from A and must conform"
         );
     }
 

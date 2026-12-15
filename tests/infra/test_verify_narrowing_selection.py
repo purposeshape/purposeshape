@@ -12,9 +12,11 @@ reify_verify. The record and the text plan are two projections of one plan:
 the closure, the narrowing, the vitest lane and the selective-infra leaves,
 degraded inputs included, must read the same in both. Both projections render
 one plan, so agreement alone pins no selector: each scenario also states the
-narrowing or the leaves it must produce. The kloc crate set is probed through
-the lib function the planner calls, harness_layout_consolidatable_crates. The reify-audit predicate copies
-are tests/infra/test_verify_selector_copies.py's.
+narrowing or the leaves it must produce. The consolidatable crate set, which
+selects the harness-layout member, is probed through the lib function the
+planner calls, harness_layout_consolidatable_crates. The lock-charter leaf is
+probed through the allowlist of the guard the planner asks, scripts/lock-charter-guard.sh. The reify-audit
+predicate copies are tests/infra/test_verify_selector_copies.py's.
 
 The shared clone, the hermetic env and the side-by-side runner live in
 tests/infra/scope_record_harness.py. The clone replays `cargo metadata`
@@ -58,13 +60,20 @@ SELECTED_LEAF = re.compile(
     r'\( for _vt in (\S+); do \[ -f "\$_vt" \] \|\| continue; '
     r"((?:[A-Za-z_][A-Za-z0-9_]*=\S* )*)timeout "
 )
-KLOC_LEAF = "tests/infra/test_harness_kloc_cap.sh"
-KLOC_LIB = "tests/infra/harness-layout-lib.sh"
-KLOC_ELIGIBLE_TEST = "crates/reify-eval/tests/zz_probe.rs"
+LAYOUT_LEAF = "tests/infra/test_harness_layout.sh"
+CRATE_SET_LIB = "tests/infra/harness-layout-lib.sh"
+CONSOLIDATABLE_CRATE_TEST = "crates/reify-eval/tests/zz_probe.rs"
 INFRA_MAP = "scripts/verify-pipeline-infra-tests.txt"
 MAPPED_ARTIFACT = "scripts/verify-pipeline-guard.sh"
 MAPPED_ARTIFACT_LEAF = "tests/infra/test_verify_pipeline_guard.sh"
 CLOSURE_WITH_GUI = "crates/reify-eval/src/lib.rs"
+WARNING_PREFIX = "verify.sh: WARNING — "
+LOCK_CHARTER_GUARD = "scripts/lock-charter-guard.sh"
+LOCK_CHARTER_EXTS = re.compile(r'^_EXTS="', re.MULTILINE)
+OFF_ALLOWLIST_EXTENSION = "zzprobe"
+OFF_ALLOWLIST_PATH = f"docs/zz-probe.{OFF_ALLOWLIST_EXTENSION}"
+ALLOWLISTED_PATH = "docs/zz-probe.md"
+NON_ASCII_ALLOWLISTED_PATH = "docs/zz-prob\u00e9.md"
 
 
 def tearDownModule():
@@ -230,15 +239,31 @@ def branch_commit(*paths, removed=()):
     return change
 
 
+def branch_rename(source, destination):
+    """Start a branch at HEAD, then commit `git mv source destination`."""
+
+    def change(clone):
+        clone.start_branch()
+        clone.git("mv", "--", source, destination)
+        clone.commit("scope-record probe: branch rename")
+
+    return change
+
+
 PTODO_STAGED = ("tests/infra/test_reify_audit_ptodo.sh", {"REIFY_PTODO_RATCHET_REQUIRED": "1"})
 CITED_TEST_PATHS = ("tests/infra/test_cited_test_paths_resolve.sh", {})
 CANONICAL_CONFIG_PATH = ("tests/infra/test_orchestrator_config_canonical_path.sh", {})
-KLOC = (KLOC_LEAF, {})
+LAYOUT = (LAYOUT_LEAF, {})
 PDIAG = ("tests/infra/test_reify_audit_pdiag.sh", {})
 PDOCCOVER = ("tests/infra/test_reify_audit_pdoccover.sh", {})
+LOCK_CHARTER = ("tests/infra/test_lock_charter_guard.sh", {})
 STAGED_WHOLE_TREE = (CITED_TEST_PATHS, CANONICAL_CONFIG_PATH)
 SELECTOR_LEAF_GLOBS = frozenset(
-    glob for glob, _ in (PTODO_STAGED, CITED_TEST_PATHS, CANONICAL_CONFIG_PATH, KLOC, PDIAG, PDOCCOVER)
+    glob
+    for glob, _ in (
+        PTODO_STAGED, CITED_TEST_PATHS, CANONICAL_CONFIG_PATH, LAYOUT, PDIAG, PDOCCOVER,
+        LOCK_CHARTER,
+    )
 )
 
 
@@ -266,7 +291,14 @@ SELECTION_SCENARIOS = {
     ),
     "staged docs only": SelectionScenario("staged", staged(DOCS_PATH), STAGED_WHOLE_TREE),
     "staged upper-case extension": SelectionScenario(
-        "staged", staged("docs/Probe.TS"), (PTODO_STAGED, *STAGED_WHOLE_TREE)
+        "staged", staged("docs/Probe.TS"), (PTODO_STAGED, *STAGED_WHOLE_TREE, LOCK_CHARTER)
+    ),
+    "staged added path outside the allowlist": SelectionScenario(
+        "staged", staged(OFF_ALLOWLIST_PATH), (*STAGED_WHOLE_TREE, LOCK_CHARTER)
+    ),
+    "staged added allowlisted path": SelectionScenario("staged", staged(ALLOWLISTED_PATH), STAGED_WHOLE_TREE),
+    "staged added non-ASCII allowlisted path": SelectionScenario(
+        "staged", staged(NON_ASCII_ALLOWLISTED_PATH), STAGED_WHOLE_TREE
     ),
     "staged deletion": SelectionScenario(
         "staged",
@@ -274,9 +306,20 @@ SELECTION_SCENARIOS = {
         (PTODO_STAGED, *STAGED_WHOLE_TREE),
     ),
     "staged .task/ only": SelectionScenario("staged", lambda c: c.stage_ignored(".task/zz-scope-record")),
-    "branch added top-level test": SelectionScenario("branch", branch_commit(KLOC_ELIGIBLE_TEST), (KLOC,)),
+    "branch added top-level test": SelectionScenario(
+        "branch", branch_commit(CONSOLIDATABLE_CRATE_TEST), (LAYOUT,)
+    ),
     "branch modified harness root": SelectionScenario(
-        "branch", branch_commit("crates/reify-eval/tests/harness_cache.rs"), (KLOC,)
+        "branch", branch_commit("crates/reify-eval/tests/harness_cache/main.rs"), (LAYOUT,)
+    ),
+    "branch modified consolidatable crate manifest": SelectionScenario(
+        "branch", branch_commit("crates/reify-eval/Cargo.toml"), (LAYOUT,)
+    ),
+    "staged modified consolidatable crate manifest": SelectionScenario(
+        "staged", staged("crates/reify-eval/Cargo.toml"), (LAYOUT, *STAGED_WHOLE_TREE)
+    ),
+    "branch modified non-consolidatable crate manifest": SelectionScenario(
+        "branch", branch_commit("crates/reify-doc/Cargo.toml")
     ),
     "branch modified standalone": SelectionScenario(
         "branch", branch_commit("crates/reify-eval/tests/achieved_repr_tol.rs")
@@ -304,6 +347,19 @@ SELECTION_SCENARIOS = {
     "branch-only rust change": SelectionScenario(
         "branch", branch_commit("crates/reify-doc/src/lib.rs"), (PDIAG,)
     ),
+    "branch added path outside the allowlist": SelectionScenario(
+        "branch", branch_commit(OFF_ALLOWLIST_PATH), (LOCK_CHARTER,)
+    ),
+    "branch added extensionless path outside the allowlist": SelectionScenario(
+        "branch", branch_commit("docs/zz-probe-extensionless"), (LOCK_CHARTER,)
+    ),
+    "branch renamed to a path outside the allowlist": SelectionScenario(
+        "branch", branch_rename(DOCS_PATH, OFF_ALLOWLIST_PATH), (LOCK_CHARTER,)
+    ),
+    "branch added non-ASCII allowlisted path": SelectionScenario("branch", branch_commit(NON_ASCII_ALLOWLISTED_PATH)),
+    "branch edited lock-charter guard": SelectionScenario(
+        "branch", branch_commit(LOCK_CHARTER_GUARD), (), ("tests/infra/test_lock_charter_*.sh",)
+    ),
     "scope all": SelectionScenario("all", None),
 }
 
@@ -329,6 +385,11 @@ class TestInfraSelectionMatchesPlanText(InClone):
                 for glob in scenario.mapped:
                     self.assertIn(glob, [leaf_glob for leaf_glob, _ in leaves], f"{label}: the mapped leaf")
                 self.assertEqual(
+                    [leaf_glob for leaf_glob, _ in leaves if not any(self.clone.root.glob(leaf_glob))],
+                    [],
+                    f"{label}: every selected leaf names a member the tree holds, so a deleted one is never selected",
+                )
+                self.assertEqual(
                     leaves,
                     plan_leaves(shim.stdout),
                     f"{label}: the record's infra_selection differs from the text plan's selective-infra leaves",
@@ -342,16 +403,16 @@ class TestInfraSelectionMatchesPlanText(InClone):
         self.assertGreaterEqual(len(plan_leaves(shim.stdout)), 2, "the leaf reader reads the text plan")
 
     def test_a_failing_selector_diff_selects_no_leaf(self):
-        branch_commit(KLOC_ELIGIBLE_TEST)(self.clone)
+        branch_commit(CONSOLIDATABLE_CRATE_TEST)(self.clone)
         self.assertIn(
-            KLOC_LEAF,
+            LAYOUT_LEAF,
             leaf_globs(scope_record(self.clone.py(BRANCH_SCOPE, base_env()))),
-            "premise: the branch selects the kloc guard",
+            "premise: the branch selects the harness-layout member",
         )
-        diff = FailingGit("kloc selector diff", "diff --name-status --diff-filter=AM")
+        diff = FailingGit("harness-layout selector diff", "diff --name-status --diff-filter=AM")
         with tempfile.TemporaryDirectory() as scratch:
             record, py, shim = self.side_by_side("branch", diff.env(Path(scratch)))
-        self.assertNotIn(KLOC_LEAF, leaf_globs(record))
+        self.assertNotIn(LAYOUT_LEAF, leaf_globs(record))
         self.assertEqual(python_leaves(record), plan_leaves(shim.stdout))
         self.assertNotIn(diff.reason, py.stderr, "the selectors drop git's stderr")
         self.assert_record_stderr_within_plan_stderr(py, shim)
@@ -394,39 +455,157 @@ class TestInfraSelectionMatchesPlanText(InClone):
         self.assertTrue(lines[0].startswith(f"verify.sh: WARNING — {INFRA_MAP} is unreadable ("), lines[0])
 
 
-class TestHarnessKlocSetIsTheLibs(InClone):
-    """The kloc guard's crate set is what harness_layout_consolidatable_crates prints (PRD D6, §2.3)."""
+def warnings_naming(outcome, *parts):
+    """The outcome's stderr warning lines that carry every one of `parts`."""
+    return [
+        line
+        for line in outcome.stderr.splitlines()
+        if line.startswith(WARNING_PREFIX) and all(part in line for part in parts)
+    ]
+
+
+ADDS_OFF_ALLOWLIST_PATH = {"staged": staged(OFF_ALLOWLIST_PATH), "branch": branch_commit(OFF_ALLOWLIST_PATH)}
+
+
+@dataclass(frozen=True)
+class AddedPathDiffFailure:
+    """An allowlisted add whose added-path diff `git` fails under `--scope scope`; `widened` is
+    what the scope stage makes of the same git."""
+
+    scope: str
+    change: Callable
+    git: FailingGit
+    widened: str | None = None
+
+
+ADDED_PATH_DIFF_FAILURES = (
+    AddedPathDiffFailure(
+        "branch",
+        branch_commit(ALLOWLISTED_PATH),
+        FailingGit("branch added-path diff", "--no-renames --diff-filter=A"),
+    ),
+    AddedPathDiffFailure(
+        "staged",
+        staged(ALLOWLISTED_PATH),
+        FailingGit("staged added-path diff", "diff --cached --name-only --no-renames --diff-filter=A"),
+    ),
+    AddedPathDiffFailure(
+        "staged",
+        staged(ALLOWLISTED_PATH),
+        FailingGit("every staged diff", "diff --cached"),
+        "changed_paths_unread",
+    ),
+)
+
+
+class TestLockCharterSelectionFollowsTheAllowlist(InClone):
+    """A diff adding a path scripts/lock-charter-guard.sh rejects selects the guard's test, and
+    names the path; once the guard's allowlist takes the extension, the same diff selects nothing."""
+
+    CARGO_METADATA_REPLAY = ReplayMode.SERVE
+
+    def selected(self, scope, env=None):
+        """(the record's leaves, the direct outcome, the record), after the record==text-plan and stderr checks."""
+        record, py, shim = self.side_by_side(scope, env)
+        leaves = python_leaves(record)
+        self.assertEqual(leaves, plan_leaves(shim.stdout), f"{scope}: record vs text-plan leaves")
+        self.assert_record_stderr_within_plan_stderr(py, shim, scope)
+        return leaves, py, record
+
+    def allow_extension(self, extension):
+        """Commit the clone's guard with `extension` first on its _EXTS allowlist."""
+        guard = self.clone.root / LOCK_CHARTER_GUARD
+        text, count = LOCK_CHARTER_EXTS.subn(f'_EXTS="{extension} ', guard.read_text(encoding="utf-8"))
+        self.assertEqual(count, 1, "premise: the guard has one _EXTS assignment")
+        guard.write_text(text, encoding="utf-8")
+        self.clone.git("add", "--", LOCK_CHARTER_GUARD)
+        self.clone.commit(f"scope-record probe: the lock-charter allowlist takes {extension}")
+
+    def test_the_leaf_follows_the_allowlist(self):
+        for scope, change in ADDS_OFF_ALLOWLIST_PATH.items():
+            with self.subTest(scope=scope):
+                self.clone.reset()
+                change(self.clone)
+                leaves, py, _ = self.selected(scope)
+                self.assertIn(LOCK_CHARTER, leaves)
+                self.assertTrue(
+                    warnings_naming(py, OFF_ALLOWLIST_PATH, LOCK_CHARTER_GUARD),
+                    f"a warning names the rejected path and the guard:\n{py.stderr}",
+                )
+
+                self.clone.reset()
+                self.allow_extension(OFF_ALLOWLIST_EXTENSION)
+                change(self.clone)
+                leaves, py, _ = self.selected(scope)
+                self.assertNotIn(LOCK_CHARTER, leaves)
+                self.assertNotIn(OFF_ALLOWLIST_PATH, py.stderr)
+
+    def test_a_failing_added_path_diff_selects_the_guard(self):
+        for case in ADDED_PATH_DIFF_FAILURES:
+            with self.subTest(scope=case.scope, git=case.git.label):
+                self.clone.reset()
+                case.change(self.clone)
+                with tempfile.TemporaryDirectory() as scratch:
+                    leaves, py, record = self.selected(case.scope, case.git.env(Path(scratch)))
+                self.assertEqual(record["scope"]["widened"], case.widened, "premise: the scope stage's own outcome")
+                self.assertIn(LOCK_CHARTER, leaves)
+                self.assertTrue(
+                    warnings_naming(py, case.git.reason, LOCK_CHARTER[0]),
+                    f"a fail-wide warning carries git's reason and the leaf:\n{py.stderr}",
+                )
+
+    def test_a_guard_that_cannot_answer_selects_the_guard(self):
+        guard = self.clone.root / LOCK_CHARTER_GUARD
+        guard.write_text("#!/usr/bin/env bash\nexit 2\n", encoding="utf-8")
+        guard.chmod(0o755)
+        self.clone.git("add", "--", LOCK_CHARTER_GUARD)
+        self.clone.commit("scope-record probe: a lock-charter guard that cannot answer")
+        branch_commit(ALLOWLISTED_PATH)(self.clone)
+        leaves, py, _ = self.selected("branch")
+        self.assertIn(LOCK_CHARTER, leaves)
+        self.assertTrue(
+            warnings_naming(py, LOCK_CHARTER_GUARD, "exited 2"),
+            f"a fail-wide warning names the guard and its exit status:\n{py.stderr}",
+        )
+
+
+class TestHarnessLayoutCrateSetIsTheLibs(InClone):
+    """The harness-layout member's crate set is what harness_layout_consolidatable_crates prints (PRD D6, §2.3).
+
+    Each lib edit is committed before branch_commit starts the branch, so no infra-map row selects the leaf.
+    """
 
     CARGO_METADATA_REPLAY = ReplayMode.SERVE
 
     PROBE = "crates/reify-doc/tests/zz.rs"
     LIB_NAMING_REIFY_DOC_ALONE = "harness_layout_consolidatable_crates() {\n    printf '%s\\n' reify-doc\n}\n"
 
-    def test_the_kloc_leaf_follows_the_lib_function(self):
+    def test_the_layout_leaf_follows_the_lib_function(self):
         self.assertEqual(
             (
-                KLOC_LEAF in self.clone.branch_leaves([self.PROBE]),
-                KLOC_LEAF in self.clone.branch_leaves([KLOC_ELIGIBLE_TEST]),
+                LAYOUT_LEAF in self.clone.branch_leaves([self.PROBE]),
+                LAYOUT_LEAF in self.clone.branch_leaves([CONSOLIDATABLE_CRATE_TEST]),
             ),
             (False, True),
             "premise: the lib names reify-eval and not reify-doc",
         )
-        for probe, selected in ((self.PROBE, True), (KLOC_ELIGIBLE_TEST, False)):
+        for probe, selected in ((self.PROBE, True), (CONSOLIDATABLE_CRATE_TEST, False)):
             with self.subTest(probe=probe):
                 self.clone.reset()
-                (self.clone.root / KLOC_LIB).write_text(self.LIB_NAMING_REIFY_DOC_ALONE, encoding="utf-8")
-                self.clone.git("add", "--", KLOC_LIB)
+                (self.clone.root / CRATE_SET_LIB).write_text(self.LIB_NAMING_REIFY_DOC_ALONE, encoding="utf-8")
+                self.clone.git("add", "--", CRATE_SET_LIB)
                 self.clone.commit("scope-record probe: the lib names reify-doc alone")
                 branch_commit(probe)(self.clone)
                 record = scope_record(self.clone.py(BRANCH_SCOPE, base_env()))
                 self.assertEqual(
-                    KLOC_LEAF in leaf_globs(record),
+                    LAYOUT_LEAF in leaf_globs(record),
                     selected,
-                    "python's kloc crate set is what harness_layout_consolidatable_crates prints (D6, §2.3)",
+                    "python's consolidatable crate set is what harness_layout_consolidatable_crates prints "
+                    "(D6, §2.3)",
                 )
 
     def test_a_failing_crate_set_call_ends_the_query(self):
-        self.clone.git("rm", "-q", "--", KLOC_LIB)
+        self.clone.git("rm", "-q", "--", CRATE_SET_LIB)
         self.clone.commit("scope-record probe: no harness-layout lib")
         branch_commit(self.PROBE)(self.clone)
         py = self.clone.py(BRANCH_SCOPE, base_env())
@@ -434,7 +613,7 @@ class TestHarnessKlocSetIsTheLibs(InClone):
         lines = py.stderr.splitlines()
         self.assertEqual(len(lines), 1, py.stderr)
         self.assertTrue(
-            lines[0].startswith(f"{ERROR_PREFIX}{KLOC_LIB}::harness_layout_consolidatable_crates exited 1 ("),
+            lines[0].startswith(f"{ERROR_PREFIX}{CRATE_SET_LIB}::harness_layout_consolidatable_crates exited 1 ("),
             lines[0],
         )
         self.assertIn("No such file or directory", lines[0])

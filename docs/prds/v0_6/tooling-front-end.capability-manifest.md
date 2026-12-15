@@ -44,7 +44,7 @@ rows carry no delivered check: the fixtures land with the PRD and would be green
 | α | ratchet member exists | producer-self; registered by `# run-all-bucket:` pragma if S19 υ #9303 has landed, else a manifest row (R3 MAJ-5) | PASS | path `tests/infra/test_tooling_front_end_ratchet.py` present |
 | α | rows on the shared construct engine | producer #8730 (S9 α), upstream edge; the member imports `rust_construct_ratchet`, no engine of its own (R3 MAJ-5) | PASS | grep `rust_construct_ratchet` in `tests/infra/test_tooling_front_end_ratchet.py` present |
 | χ | decl-oracle module | producer-self; record h14 unit list | PASS | path `crates/reify-lsp/src/decl_oracle.rs` present |
-| ψ | walk leaf module | producer-self; record h14 unit list | PASS | path `crates/reify-lsp/src/references/walk.rs` present |
+| ψ | references module partition | producer-self; record h14 unit list; η #8772 deleted walk.rs and repathed the check (esc-8772-1) | PASS | path `crates/reify-lsp/src/references/mod.rs` present |
 | τ | check-verdict module | producer-self; record h14 unit list | PASS | path `crates/reify-cli/src/check_verdict.rs` present |
 | υ | cmd modules | producer-self; after τ and #6665 | PASS | path `crates/reify-cli/src/cmd/check.rs` present |
 | φ | engine-config module (HELD S1) | `KNOWN_SITES` in `scripts/check-compute-trampoline-registration.sh` pins `crates/reify-cli/src/main.rs` (S1-owned) | PASS | path `crates/reify-cli/src/engine_config.rs` present |
@@ -52,7 +52,7 @@ rows carry no delivered check: the fixtures land with the PRD and would be green
 | ε | wrapper, not a second pipeline | behavioural, PRD §5 B6 | PASS | manual |
 | ω | tests module | producer-self; after ε | PASS | path `crates/reify-lsp/src/diagnostics/tests.rs` present |
 | ζ | accessor substrate | producer #8743 (S9 ν), upstream edge; absent at main; ζ lowers S9 R4's reify-lsp/reify-cli rows (#8730 member) | PASS | grep `\.all_value_cells\(\)` in `crates/reify-lsp/src` present |
-| ζ | guarded FEA-hint fixture | ζ's own deliverable; guard-aware (R3 MAJ-6): guard cell value from `check_result`, guarded constraints via S9 ν #8743's `all_constraints()`; guard-false half stands; closes in-leaf with the measured outcome | OPEN | manual |
+| ζ | guarded FEA-hint fixture | ζ's own deliverable; guard-aware (R3 MAJ-6): guard cell value from `check_result`, guarded constraints via S9 ν #8743's `all_constraints()`; guard-false half stands. Measured on `tests/prd-gate/fixtures/tooling_fe_guarded_fea_hint.ri`: hint present on `GuardedFeaOn`'s inside-guard and top-level constraints, absent on `GuardedFeaOff`'s; the inside-guard constraint reads the top-level FEA result (#6847). Freshness walks active guarded members, but `Engine::eval` records no freshness for guarded `let`s, so production still reports Final (#11884) | PASS | manual: `diagnostics::guarded_member_tests::b7_fea_hint_reaches_a_where_guarded_let_only_while_its_guard_is_true` |
 | η | `member_scopes` on `Declaration` | absent at main; `PurposeDef.structures` exists | PASS | grep `fn member_scopes` in `crates/reify-ast/src` present |
 | η | purpose-nested fixture | `tooling_fe_purpose_nested_members.ri` parses, checks clean | PASS | — |
 | θ | hover names `Joint` | no Joint/Field/Purpose/Constraint arm in `hover.rs` | PASS | grep `Declaration::Joint` in `crates/reify-lsp/src/hover.rs` present |
@@ -60,7 +60,7 @@ rows carry no delivered check: the fixtures land with the PRD and would be green
 | κ | `LspMethod` enum | `handle_request` matches strings at main; homed in leaf module `crates/reify-lsp/src/lsp_method.rs` (R3 MAJ-3) | PASS | grep `pub enum LspMethod` in `crates/reify-lsp/src` present |
 | κ | GUI lane consumes it | `lane_for_method` lists 8 strings | PASS | grep `LspMethod` in `gui/src-tauri/src/lsp_bridge.rs` present |
 | λ | generated TS method type (HELD S26) | S26's generator, wave 3 | OPEN | manual |
-| ι | hover placed | hover/completion inline at main; run label `"hover"`; brittle: ι re-anchors in three writes if it labels runs from `LspMethod` (R3 MIN-2) | PASS | grep `\.run\("hover"` in `crates/reify-lsp/src/server.rs` present |
+| ι | hover placed | producer-self; #7272 placed hover through `on_document`; ι labels runs with `LspMethod`, so the check binds the hover call site's method (re-anchored 2026-12-10 from `\.run\("hover"`, in three writes) | PASS | grep `\.on_document\(&uri, LspMethod::Hover` in `crates/reify-lsp/src/server.rs` present |
 | μ | `dev_stdlib_root` home | literal 3× server.rs, 1× main.rs, 1× gui engine.rs | PASS | grep `fn dev_stdlib_root` in `crates/reify-compiler/src` present |
 | π | family predicate | no `impl DiagnosticCode` at main; 9 `AutoTypeParam*` variants | PASS | grep `fn is_auto_type_param` in `crates/reify-core/src` present |
 | π | parse-error code adopted | producer #8742 (S9 μ), upstream edge | PASS | grep `diagnostic_code\(\)` in `crates/reify-lsp/src/convert.rs` present |
@@ -94,6 +94,6 @@ rows carry no delivered check: the fixtures land with the PRD and would be green
 The `reify mcp-server` probes in the provenance paragraph are historical (#6665 deleted the
 command 2026-10-14).
 
-**Accepted gaps.** `\.run\("hover"` binds ι to that label; the behavioural cover is §5 B5's
-placement rig. `Declaration::Joint` proves θ's arm exists, not its content; B1 is the cover.
+**Accepted gaps.** `\.on_document\(&uri, LspMethod::Hover` binds ι to the `LspMethod` named at
+the hover call site; the behavioural cover is still §5 B5's placement rig. `Declaration::Joint` proves θ's arm exists, not its content; B1 is the cover.
 `LspMethod` in `lsp_bridge.rs` proves adoption, not routing equality; B4 is the cover.

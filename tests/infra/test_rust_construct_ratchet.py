@@ -26,7 +26,7 @@ sys.path.insert(0, str(INFRA_DIR))
 
 import rust_construct_ratchet as rcr  # noqa: E402
 from rust_construct_ratchet_fixtures import (  # noqa: E402
-    TempRoot, cfg_test_module, reverted_edit, rust_fn)
+    TempRoot, appended_sample, cfg_test_module, reverted_edit, rust_fn)
 
 
 def demo_row(construct, *paths, view=rcr.View.CODE, baseline=10, target=0,
@@ -203,6 +203,53 @@ class Scope(TempRoot):
         os.chdir(self.root)
         (result,) = rcr.evaluate((demo_row(r"\bneedle\(", "k=v.rs", baseline=1),), Path("."))
         self.assertEqual(result.hits, ("k=v.rs:2",))
+
+
+class ScanSet(TempRoot):
+
+    def write_all(self, *rels):
+        for rel in rels:
+            self.write(rel, rust_fn())
+
+    def test_returns_the_sorted_repo_relative_files_the_globs_match_and_no_directory(self):
+        self.write_all("crates/b/src/lib.rs", "crates/a/src/m/mod.rs", "crates/a/src/lib.rs")
+        self.assertEqual(rcr.scan_set(self.root, ("crates/*/src/*",)),
+                         ("crates/a/src/lib.rs", "crates/b/src/lib.rs"))
+
+    def test_a_file_two_globs_match_appears_once(self):
+        self.write_all("crates/a/src/lib.rs")
+        self.assertEqual(rcr.scan_set(self.root, ("crates/a/src/*.rs", "crates/*/src/**/*.rs")),
+                         ("crates/a/src/lib.rs",))
+
+    def test_a_file_entry_drops_only_the_path_equal_to_it(self):
+        kept = ("crates/a/src/x.rs.bak", "crates/a/src/xy.rs")
+        self.write_all("crates/a/src/x.rs", *kept)
+        self.assertEqual(rcr.scan_set(self.root, ("crates/a/src/*",), ("crates/a/src/x.rs",)),
+                         kept)
+        self.assertTrue(rcr.is_excluded("crates/a/src/x.rs", ("crates/a/src/x.rs",)))
+        self.assertFalse(rcr.is_excluded("crates/a/src/xy.rs", ("crates/a/src/x.rs",)))
+
+    def test_a_directory_entry_drops_every_path_under_it(self):
+        kept = ("crates/a/src/lib.rs", "crates/a/src/m.rs")
+        self.write_all("crates/a/src/m/mod.rs", "crates/a/src/m/deep/x.rs", *kept)
+        self.assertEqual(rcr.scan_set(self.root, ("crates/a/src/**/*.rs",), ("crates/a/src/m/",)),
+                         kept)
+        self.assertTrue(rcr.is_excluded("crates/a/src/m/deep/x.rs", ("crates/a/src/m/",)))
+
+    def test_a_name_pattern_drops_a_path_whose_file_name_matches_it(self):
+        kept = ("crates/a/src/lib.rs", "crates/a/src/tests_helper.rs")
+        self.write_all("crates/a/src/m/tests.rs", "crates/a/src/foo_tests.rs", *kept)
+        self.assertEqual(rcr.scan_set(self.root, ("crates/a/src/**/*.rs",),
+                                      excluded_names=("*tests.rs",)),
+                         kept)
+        self.assertTrue(rcr.is_excluded("crates/a/src/foo_tests.rs", (), ("*tests.rs",)))
+        self.assertFalse(rcr.is_excluded("crates/a/src/tests_helper.rs", (), ("*tests.rs",)))
+
+    def test_an_excluded_entry_naming_no_file_is_harmless(self):
+        self.write_all("crates/a/src/lib.rs")
+        self.assertEqual(rcr.scan_set(self.root, ("crates/a/src/*.rs",),
+                                      ("crates/a/src/gone.rs", "crates/gone/")),
+                         ("crates/a/src/lib.rs",))
 
 
 class Baseline(TempRoot):
@@ -403,6 +450,25 @@ class RevertedEdit(TempRoot):
                         raise RuntimeError("the case failed")
         self.assertEqual((self.root / "src/a.rs").read_bytes(), before)
         self.assertFalse((self.root / "src/new").exists())
+
+
+class AppendedSample(TempRoot):
+
+    def test_the_sample_is_appended_in_a_fn_and_the_location_names_its_line(self):
+        before = self.write("src/a.rs", rust_fn("    a();", "    b();")).read_bytes()
+        line = "    needle();"
+        with appended_sample(self.root, "src/a.rs", line) as location:
+            path = self.root / "src/a.rs"
+            self.assertEqual(path.read_bytes(), before + rust_fn(line).encode())
+            rel, number = location.rsplit(":", 1)
+            self.assertEqual(rel, "src/a.rs")
+            self.assertEqual(path.read_text(encoding="utf-8").split("\n")[int(number) - 1], line)
+
+    def test_the_file_is_restored_after_the_block(self):
+        before = self.write("src/a.rs", rust_fn("    a();")).read_bytes()
+        with appended_sample(self.root, "src/a.rs", "    needle();"):
+            pass
+        self.assertEqual((self.root / "src/a.rs").read_bytes(), before)
 
 
 class RowIdentity(TempRoot):

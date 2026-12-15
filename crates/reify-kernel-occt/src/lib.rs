@@ -30,6 +30,7 @@ pub const OCCT_AVAILABLE: bool = true;
 // Placed next to OCCT_AVAILABLE for discoverability.
 pub use register::OCCT_KERNEL_VERSION;
 
+mod boolean_progress;
 #[allow(dead_code)]
 mod ffi;
 #[cfg(test)]
@@ -54,9 +55,10 @@ pub use ffi::ffi::TopologyCacheBuildCounts;
 /// This is a TEST-OBSERVABILITY hook, not a progress-reporting one.  Do not
 /// plumb it into GUI/CLI progress reporting: those paths drive OCCT through
 /// [`OcctKernelHandle`]'s dedicated worker thread (see the per-thread scope
-/// below), so a reporter on any other thread reads a permanent 0.  A
-/// cross-thread progress signal would need a separate process-global
-/// aggregate, deliberately not added here because nothing consumes one today.
+/// below), so a reporter on any other thread reads a permanent 0.  Progress
+/// and cancel are per evaluation, through the `reify_ir::OpControl` passed to
+/// `GeometryKernel::execute_with_history_controlled`; see
+/// `src/boolean_progress.rs`.
 ///
 /// The counter is PER-THREAD: each thread has its own count, so a
 /// reset→operate→read window on one thread needs no serialization against
@@ -93,6 +95,18 @@ mod boolean_parallelism;
 pub use boolean_parallelism::{
     BooleanParallelism, boolean_parallelism, parallel_bop_build_count, with_boolean_parallelism,
 };
+#[cfg(feature = "test-fixtures")]
+mod scoped_thread_mode;
+#[cfg(feature = "test-fixtures")]
+mod boolean_operand_preservation;
+#[cfg(feature = "test-fixtures")]
+#[doc(hidden)]
+pub use boolean_operand_preservation::{
+    OperandPreservation, operand_preservation, with_operand_preservation,
+};
+#[cfg(feature = "test-fixtures")]
+#[doc(hidden)]
+pub use boolean_progress::BreakProbe;
 mod step_document;
 mod topological_weld;
 #[cfg(feature = "test-fixtures")]
@@ -104,7 +118,7 @@ pub use step_document::{StepBodyError, StepDocument, StepReadError};
 pub use ffi::ffi::RevolveSynthesisPostSortResult;
 
 // Same re-export rationale for the #6344 STEP plane-angle guard seam: the
-// `export_step_with_injected_fault_for_test` wrapper below returns the probe
+// `export_step_with_injected_fault_for_test` wrapper in `fixtures.rs` returns the probe
 // result and takes the fault by value, so integration tests must be able to
 // name both.
 pub use ffi::ffi::{StepGuardFault, StepGuardProbeResult};
@@ -112,6 +126,12 @@ pub use ffi::ffi::{StepGuardFault, StepGuardProbeResult};
 /// Re-exported so callers can name [`OcctKernel::volume_measurement`]'s return
 /// type without reaching into the private bridge module.
 pub use ffi::ffi::VolumeMeasurement;
+
+/// Re-exported so tests can name
+/// [`OcctKernel::tolerance_and_pcurve_census_for_test`]'s return type.
+#[cfg(feature = "test-fixtures")]
+#[doc(hidden)]
+pub use ffi::ffi::ToleranceAndPcurveCensus;
 
 /// Fixture for integration tests: runs only the post-sort/dedup helper on
 /// a synthetic flat-records input, without requiring real OCCT geometry.
@@ -122,18 +142,9 @@ pub use ffi::ffi::VolumeMeasurement;
 /// the stable sort), and returns the compacted buffer plus the count of
 /// dropped duplicates.
 ///
-/// Gated behind the `test-fixtures` feature so this Rust wrapper is not
-/// exposed on the crate's public surface in production builds.
-///
-/// Note: the gate is **Rust-side reachability only**. The underlying
-/// cxx-bridge declaration (`crate::ffi::ffi::revolve_synthesis_post_sort_for_test`)
-/// and its C++ implementation in `cpp/occt_wrapper.cpp` are compiled into
-/// every build of this crate — `cxx::bridge` does not currently support
-/// `cfg`-gating individual `extern "C++"` items without restructuring the
-/// whole bridge module. Removing the symbol from production binaries would
-/// require splitting the bridge into feature-gated sub-modules; the helper
-/// is small (~10 LOC, one std::vector copy) and we have intentionally
-/// accepted the binary cost in exchange for keeping the bridge layout flat.
+/// Gated behind the `test-fixtures` feature, as is its bridge declaration.
+/// The C++ definition stays in `cpp/occt_wrapper.cpp` beside the private
+/// helper it drives; without the feature it is compiled but unreferenced.
 ///
 /// Integration tests reach this function via the self-dev-dep entry in
 /// `Cargo.toml` (`features = ["test-fixtures"]`).
@@ -146,9 +157,6 @@ mod floor_constants;
 pub mod register;
 pub mod tessellate_options;
 pub use tessellate_options::TessellateOptions;
-// Unconditional `WarmStartableRegistration` submission for NodeKind::Realization
-// — OcctKernel implements WarmStartable as the trait no-op. See module docs.
-mod warm_register;
 // `types` holds the plain-Rust value types the public API returns in place
 // of cxx-bridge types.
 mod types;
@@ -165,22 +173,12 @@ mod fixtures;
 mod handle;
 pub use handle::{ActorState, ChannelDied, OcctKernelHandle};
 mod shape_store;
+use boolean_progress::BooleanProgressPort;
 use ffi_fault::FfiFault;
 use shape_store::{ReprPolicy, ShapeStore, SubShapeKind};
 mod sweep_pose;
-// `reify_mesh_morph::Projector` impl over `OcctKernel`. Gated on
-// `feature = "mesh-morph"` so adapters keep the dep-direction-inverted
-// layering (see `Cargo.toml`).
-#[cfg(feature = "mesh-morph")]
-mod projector_impl;
-#[cfg(feature = "mesh-morph")]
-pub use projector_impl::OcctProjector;
-use floor_constants::{CPP_LINE_WIRE_MIN_LENGTH_SQ, RUST_LINE_WIRE_MIN_LENGTH_SQ};
-/// Compile-time invariant: the Rust primary floor must stay strictly below the C++ floor.
-/// Changing either constant in `src/floor_constants.rs` re-evaluates this at `cargo check`.
-const _: () = assert!(RUST_LINE_WIRE_MIN_LENGTH_SQ < CPP_LINE_WIRE_MIN_LENGTH_SQ);
 
-use reify_ir::{BRepKind, ExportError, ExportFormat, ExportOptions, ExportWarning, GeometryError, GeometryHandle, GeometryHandleId, GeometryOp, GeometryQuery, Mesh, OpaqueState, QueryError, StepSchema, TessError, ThreeMfOptions, Value, WarmStartable, write_3mf, write_stl_binary};
+use reify_ir::{BRepKind, ExportError, ExportFormat, ExportOptions, ExportWarning, GeometryError, GeometryHandle, GeometryHandleId, GeometryOp, GeometryQuery, Mesh, OpControl, OpaqueState, QueryError, StepSchema, TessError, ThreeMfOptions, Value, WarmStartable, write_3mf, write_stl_binary};
 
 // --- BRepAlgoAPI history records (v0.2 persistent-naming-v2, task 2590) ---
 //
@@ -337,7 +335,7 @@ impl OcctKernel {
         &mut self,
         op: &reify_ir::GeometryOp,
     ) -> Result<Vec<GeometryHandleId>, GeometryError> {
-        execute::execute_split(&mut self.store, op)
+        execute::execute_split(&mut self.store, op, &BooleanProgressPort::uncontrolled())
     }
 
     /// Assemble N placed product solids into a single `TopoDS_Compound` handle
@@ -384,7 +382,7 @@ impl OcctKernel {
         &mut self,
         handles: &[GeometryHandleId],
     ) -> Result<GeometryHandle, GeometryError> {
-        execute::fuse_all(&mut self.store, handles)
+        execute::fuse_all(&mut self.store, handles, &BooleanProgressPort::uncontrolled())
     }
 
     /// Test whether two shapes are intersecting (non-positive minimum distance).
@@ -547,8 +545,9 @@ impl OcctKernel {
     /// `BRepExtrema_DistShapeShape`.
     ///
     /// Mandated by PRD `docs/prds/v0_3/mesh-morphing-phase-2.md` §3.4
-    /// `vertex_position` ("BRep_Tool::Pnt direct; no closest-point") and
-    /// consumed by `OcctProjector::vertex_position` in `projector_impl.rs`.
+    /// `vertex_position` ("BRep_Tool::Pnt direct; no closest-point").
+    /// mesh-morph's `KernelProjector::vertex_position` reaches it through
+    /// `OcctKernelHandle`'s `GeometryKernel::vertex_point` override.
     ///
     /// Returns `Err(QueryError::InvalidHandle(handle))` if the handle is
     /// unknown; `Err(QueryError::Kernel(_))` if the shape is not a
@@ -822,7 +821,12 @@ impl OcctKernel {
         left: GeometryHandleId,
         right: GeometryHandleId,
     ) -> Result<(GeometryHandle, BooleanOpHistoryRecords), GeometryError> {
-        history::boolean_fuse_with_history(&mut self.store, left, right)
+        history::boolean_fuse_with_history(
+            &mut self.store,
+            left,
+            right,
+            &BooleanProgressPort::uncontrolled(),
+        )
     }
 
     /// Run `BRepAlgoAPI_Cut` on `left` and `right` (left − right), capturing
@@ -843,7 +847,12 @@ impl OcctKernel {
         left: GeometryHandleId,
         right: GeometryHandleId,
     ) -> Result<(GeometryHandle, BooleanOpHistoryRecords), GeometryError> {
-        history::boolean_cut_with_history(&mut self.store, left, right)
+        history::boolean_cut_with_history(
+            &mut self.store,
+            left,
+            right,
+            &BooleanProgressPort::uncontrolled(),
+        )
     }
 
     /// Run `BRepAlgoAPI_Common` on `left` and `right` (A ∩ B), capturing
@@ -864,7 +873,12 @@ impl OcctKernel {
         left: GeometryHandleId,
         right: GeometryHandleId,
     ) -> Result<(GeometryHandle, BooleanOpHistoryRecords), GeometryError> {
-        history::boolean_common_with_history(&mut self.store, left, right)
+        history::boolean_common_with_history(
+            &mut self.store,
+            left,
+            right,
+            &BooleanProgressPort::uncontrolled(),
+        )
     }
 
     /// Apply `BRepFilletAPI_MakeFillet` to every edge of `shape_id` with the
@@ -913,7 +927,9 @@ impl OcctKernel {
     }
 
     /// Apply `BRepOffsetAPI_DraftAngle` to a curated subset of faces of
-    /// `target` at `angle_rad` radians, using `plane` as the neutral plane.
+    /// `target` at `angle_rad` radians, about the neutral plane through
+    /// `plane_origin` with unit normal `plane_normal` (also the pull
+    /// direction), as in [`reify_ir::GeometryOp::Draft`].
     ///
     /// `faces` must be non-empty (defense-in-depth; the all-faces path is
     /// the `GeometryOp::Draft { faces: vec![], .. }` execute arm which calls
@@ -927,10 +943,18 @@ impl OcctKernel {
         &mut self,
         target: GeometryHandleId,
         angle_rad: f64,
-        plane: GeometryHandleId,
+        plane_origin: [f64; 3],
+        plane_normal: [f64; 3],
         faces: &[GeometryHandleId],
     ) -> Result<GeometryHandle, GeometryError> {
-        execute::draft_faces(&mut self.store, target, angle_rad, plane, faces)
+        execute::draft_faces(
+            &mut self.store,
+            target,
+            angle_rad,
+            plane_origin,
+            plane_normal,
+            faces,
+        )
     }
 
     /// Apply `BRepOffsetAPI_MakeThickSolid` to the curated face subset
@@ -1054,7 +1078,7 @@ impl OcctKernel {
     ///
     /// Mirrors the call convention of the `GeometryOp::Revolve` arm of
     /// [`OcctKernel::execute`]: same finite/non-zero/non-degenerate
-    /// validation thresholds (AXIS_MAG_SQ_MIN, ANGLE_ABS_MIN).
+    /// validation thresholds (RUST_AXIS_MAG_SQ_MIN, RUST_ANGLE_ABS_MIN).
     ///
     /// Cap behavior:
     /// - PARTIAL revolution (angle_rad mod 2π ∈ (0, 2π)) →
@@ -1163,7 +1187,7 @@ impl Default for OcctKernel {
 
 impl OcctKernel {
     pub fn execute(&mut self, op: &GeometryOp) -> Result<GeometryHandle, GeometryError> {
-        execute::execute(&mut self.store, op)
+        execute::execute(&mut self.store, op, &BooleanProgressPort::uncontrolled())
     }
 
     /// The one op-to-history lowering: execute `op` and return the attribute
@@ -1180,7 +1204,61 @@ impl OcctKernel {
         &mut self,
         op: &GeometryOp,
     ) -> Result<(GeometryHandle, AttributeHistory), GeometryError> {
-        execute::execute_with_history(&mut self.store, op)
+        let port = BooleanProgressPort::uncontrolled();
+        execute::execute_with_history(&mut self.store, op, &port)
+    }
+
+    /// [`Self::execute_with_history`] under a per-evaluation `control`: every
+    /// boolean Build the op runs polls `control.cancel` and publishes its
+    /// progress into `control.progress`.
+    ///
+    /// An already-cancelled control is refused before any work. A control
+    /// cancelled by the time the op returns discards its result, even one whose
+    /// Build completed, and answers [`GeometryError::Cancelled`]: the latched
+    /// control, never the failure's text, is what says the op was cancelled.
+    pub fn execute_with_history_controlled(
+        &mut self,
+        op: &GeometryOp,
+        control: &OpControl,
+    ) -> Result<(GeometryHandle, AttributeHistory), GeometryError> {
+        self.execute_with_history_through(op, &BooleanProgressPort::for_control(control.clone()))
+    }
+
+    /// [`Self::execute_with_history_controlled`] with its cancel polls counted
+    /// and, per `probe`, one of them cancelling `control`: a deterministic
+    /// mid-Build cancel. Returns the outcome and how many times its Builds
+    /// polled for a cancel, counting the polls made after a break latched.
+    #[cfg(feature = "test-fixtures")]
+    #[doc(hidden)]
+    pub fn execute_with_history_probed(
+        &mut self,
+        op: &GeometryOp,
+        control: &OpControl,
+        probe: BreakProbe,
+    ) -> (Result<(GeometryHandle, AttributeHistory), GeometryError>, u64) {
+        let port = BooleanProgressPort::probed(control.clone(), probe);
+        let outcome = self.execute_with_history_through(op, &port);
+        (outcome, port.polls())
+    }
+
+    /// Runs `op` over `port`; the control `port` polls is the one that refuses
+    /// the op and discards its result.
+    fn execute_with_history_through(
+        &mut self,
+        op: &GeometryOp,
+        port: &BooleanProgressPort,
+    ) -> Result<(GeometryHandle, AttributeHistory), GeometryError> {
+        if port.is_cancelled() {
+            return Err(GeometryError::Cancelled);
+        }
+        let outcome = execute::execute_with_history(&mut self.store, op, port);
+        if !port.is_cancelled() {
+            return outcome;
+        }
+        if let Ok((discarded, _)) = outcome {
+            self.store.release(discarded.id)?;
+        }
+        Err(GeometryError::Cancelled)
     }
 
     /// A shape's volume together with which arm produced it.
@@ -1239,13 +1317,10 @@ impl OcctKernel {
         query::bounds(&self.store, id)
     }
 
-    /// Linear deflection used by the CLI `export(handle, Stl, writer)` arm.
-    ///
-    /// 0.1 mm: a reasonable general-purpose tessellation default for the
-    /// binary-STL path.  The engine's `DEFAULT_TESSELLATION_TOLERANCE` (0.0001)
-    /// lives in `reify-eval`, a higher crate that this kernel cannot import.
-    /// Demanded-tolerance plumbing into `export()` is task δ's responsibility.
-    const DEFAULT_STL_TESSELLATION_TOLERANCE: f64 = 0.1;
+    /// The linear deflection every mesh export (STL, 3MF) tessellates at: 0.1 mm
+    /// in the kernel's SI-metre model units, the default `resolution`
+    /// `STLOutput` declares in `crates/reify-compiler/stdlib/io.ri`.
+    const DEFAULT_STL_TESSELLATION_TOLERANCE: f64 = 1e-4;
 
     /// The shape behind `handle`, refused if it carries no topology. Every
     /// export entry point opens with this, before it looks at the format, so
@@ -1257,6 +1332,19 @@ impl OcctKernel {
         let shape = self.store.get(handle)?;
         ffi::ffi::reject_empty_export_shape(shape).map_err(FfiFault::from)?;
         Ok(shape)
+    }
+
+    /// The mesh behind `handle` that a `format` export writes, tessellated at
+    /// [`Self::DEFAULT_STL_TESSELLATION_TOLERANCE`] and refused if it carries
+    /// no triangle, before any writer runs.
+    fn exportable_mesh(
+        &self,
+        handle: GeometryHandleId,
+        format: ExportFormat,
+    ) -> Result<Mesh, ExportError> {
+        let mesh = self.tessellate(handle, Self::DEFAULT_STL_TESSELLATION_TOLERANCE)?;
+        reify_ir::require_triangles_for_export(&mesh, format)?;
+        Ok(mesh)
     }
 
     pub fn export(
@@ -1279,12 +1367,12 @@ impl OcctKernel {
                 Ok(())
             }
             ExportFormat::Stl => {
-                let mesh = self.tessellate(handle, Self::DEFAULT_STL_TESSELLATION_TOLERANCE)?;
+                let mesh = self.exportable_mesh(handle, format)?;
                 write_stl_binary(&mesh, writer)?;
                 Ok(())
             }
             ExportFormat::ThreeMF => {
-                let mesh = self.tessellate(handle, Self::DEFAULT_STL_TESSELLATION_TOLERANCE)?;
+                let mesh = self.exportable_mesh(handle, format)?;
                 // default() → include_materials/include_colors both false → no warnings.
                 // Warnings are intentionally discarded: export() has no warning channel.
                 // Task δ wires include_materials/include_colors via occurrence params
@@ -1329,7 +1417,7 @@ impl OcctKernel {
             // Tessellate via the same tolerance as export(), call write_3mf with the
             // full options, and map ThreeMfWarning::NoMaterials→ExportWarning::ThreeMfNoMaterials.
             ExportFormat::ThreeMF => {
-                let mesh = self.tessellate(handle, Self::DEFAULT_STL_TESSELLATION_TOLERANCE)?;
+                let mesh = self.exportable_mesh(handle, format)?;
                 let thr_warnings = write_3mf(
                     &mesh,
                     ThreeMfOptions {
@@ -1401,358 +1489,6 @@ impl WarmStartable for OcctKernel {
     }
 
     fn with_warm_state(&mut self, _state: OpaqueState) {}
-}
-
-/// The crate's one test-fixture API, visible to the integration tests in
-/// `tests/` and to this crate's own `cfg(test)` modules alike. Gated behind the
-/// `test-fixtures` cargo feature so that downstream consumers building
-/// `reify-kernel-occt` in normal mode do not see these methods on
-/// `OcctKernel`'s public API surface.
-///
-/// Building any test target of this crate activates the self-dev-dep
-/// `reify-kernel-occt = { path = ".", features = ["test-fixtures", ...] }` in
-/// `Cargo.toml`, and cargo unifies `test-fixtures` into the lib-test build too.
-/// Workspace siblings (e.g. `reify-eval`) that depend on this crate via
-/// `reify-kernel-occt.workspace = true` do NOT enable the feature, so the
-/// helpers remain hidden from production builds.
-///
-/// Naming: the `_for_test` suffix is retained for self-documentation; the
-/// real isolation comes from the cfg gate above.
-#[cfg(feature = "test-fixtures")]
-impl OcctKernel {
-    /// Run the FULL production STEP export — same mutex, same
-    /// `wrap_occt_call("export_step")` label, same INV-AD-4 plane-angle
-    /// refusal guard — with exactly one fault injected at the Transfer step or
-    /// into the transferred STEP model, returning the guard's audit counts
-    /// alongside the file text.
-    ///
-    /// This is the ONLY way to reach the guard's failure arms; why no real
-    /// input can, and what each fault corrupts, are both on
-    /// [`StepGuardFault`].
-    ///
-    /// # Errors
-    ///
-    /// - `ExportError::InvalidHandle` — if the handle is unknown.
-    /// - `ExportError::Kernel(_)` — the guard REFUSED the export (the
-    ///   interesting case), Transfer did not return `IFSelect_RetDone`, or the
-    ///   fault could not be injected into this fixture. All surface through the
-    ///   production fault classification — a refusal or a failed Transfer as
-    ///   `KernelFault::ContractViolation` — so a test asserting the refusal is
-    ///   asserting exactly what a user would see.
-    #[doc(hidden)]
-    pub fn export_step_with_injected_fault_for_test(
-        &self,
-        handle: GeometryHandleId,
-        schema: &str,
-        fault: StepGuardFault,
-    ) -> Result<StepGuardProbeResult, ExportError> {
-        fixtures::export_step_with_injected_fault(&self.store, handle, schema, fault)
-    }
-
-    /// The same injected export, REPORTING the guard's finding in
-    /// [`StepGuardProbeResult::refusal`] instead of returning `Err`.
-    ///
-    /// It differs from `export_step_with_injected_fault_for_test` in its
-    /// `StepGuardDisposition` and in nothing else; what that word covers is on
-    /// the enum itself, in `cpp/occt_wrapper.cpp`.
-    ///
-    /// WHY BOTH EXIST. The refusing hook is the only place the production
-    /// behaviour is observable — a guard violation must surface as Reify's
-    /// own `KernelFault::ContractViolation`. But on that
-    /// path the audit counts are reachable only as digits inside an English
-    /// sentence, so every negative test had to scan the message for them. This
-    /// one hands the same numbers back as `u32` fields; a test uses both and
-    /// asserts the two texts agree.
-    ///
-    /// `refusal` is empty iff the export was accepted. When it is non-empty no
-    /// file was written and `content` is empty — reporting a refusal does not
-    /// weaken it into a warning.
-    ///
-    /// # Errors
-    ///
-    /// - `ExportError::InvalidHandle` — if the handle is unknown.
-    /// - `ExportError::Kernel(_)` — Transfer did not return
-    ///   `IFSelect_RetDone` (the disposition governs only the INV-AD-4
-    ///   finding), or the fault could not be injected into this fixture. The
-    ///   latter is a fixture defect rather than a finding about the model, so
-    ///   it still surfaces as an error here: a fixture with nothing to
-    ///   corrupt must not read as a guard hit.
-    #[doc(hidden)]
-    pub fn step_guard_probe_for_test(
-        &self,
-        handle: GeometryHandleId,
-        schema: &str,
-        fault: StepGuardFault,
-    ) -> Result<StepGuardProbeResult, ExportError> {
-        fixtures::step_guard_probe(&self.store, handle, schema, fault)
-    }
-
-    /// Outward unit normal at the centroid of `face` as a typed `[f64; 3]`.
-    ///
-    /// Test-side counterpart to `kernel.query(GeometryQuery::FaceNormal(id))`
-    /// that bypasses the `Value::String` JSON encoding. Useful for tests that
-    /// filter faces by their outward-normal direction (e.g. cylinder cap vs.
-    /// side) without coupling to the FaceNormal JSON shape.
-    ///
-    /// Calls the same `query_face_normal` FFI as the production query path,
-    /// so semantics (REVERSED-aware outward direction, unit length, centroid
-    /// sampling) are identical.
-    ///
-    /// # Errors
-    ///
-    /// - `QueryError::InvalidHandle` — if the handle is unknown.
-    /// - `QueryError::Kernel` — if the shape is not a face, has no
-    ///   underlying surface, or yields a degenerate normal.
-    pub fn face_outward_unit_normal_for_test(
-        &self,
-        face: GeometryHandleId,
-    ) -> Result<[f64; 3], QueryError> {
-        query::face_outward_unit_normal(&self.store, face)
-    }
-
-    /// Create a circle face at the given z-height via the OCCT FFI and store
-    /// it in the kernel, returning its `GeometryHandleId`.
-    ///
-    /// Exposed for integration tests that need a `TopAbs_FACE` fixture without
-    /// going through the production `GeometryOp` API, which has no standalone
-    /// face constructor.
-    pub fn store_circle_face_for_test(&mut self, radius: f64, z: f64) -> GeometryHandleId {
-        fixtures::circle_face(&mut self.store, radius, z)
-    }
-
-    /// Create a circle wire of `radius` at height `z` and store it as a `BRepKind::Wire`.
-    pub fn store_circle_wire_for_test(&mut self, radius: f64, z: f64) -> GeometryHandleId {
-        fixtures::circle_wire(&mut self.store, radius, z)
-    }
-
-    /// Create an open cylindrical lateral face and store it as a `BRepKind::Face`.
-    pub fn store_cylindrical_face_for_test(
-        &mut self,
-        radius: f64,
-        height: f64,
-    ) -> GeometryHandleId {
-        fixtures::cylindrical_face(&mut self.store, radius, height)
-    }
-
-    /// Store the EMPTY `TopoDS_Compound` fixture as a `BRepKind::Compound`.
-    pub fn store_empty_compound_for_test(&mut self) -> GeometryHandleId {
-        fixtures::empty_compound(&mut self.store)
-    }
-
-    /// Store a non-null `OcctShape` wrapping null topology; `ShapeStore::get` refuses it on
-    /// every read, whatever its kind. Stamped `BRepKind::Solid`, the kind its tests
-    /// always stored it as.
-    pub fn store_null_topology_for_test(&mut self) -> GeometryHandleId {
-        fixtures::null_topology(&mut self.store)
-    }
-
-    /// Create a `width × height` rectangular face centered at the origin in
-    /// the XY plane via the OCCT FFI and store it in the kernel, returning
-    /// its `GeometryHandleId` (registered with `BRepKind::Face`).
-    ///
-    /// Exposed for integration tests of sweep history primitives
-    /// (`extrude_with_history`, `revolve_with_history`) that need a planar
-    /// face profile. The production `GeometryOp` API has no standalone face
-    /// constructor — see `crates/reify-kernel-occt/src/lib.rs` `store_*_for_test`
-    /// section docstring for the rationale.
-    pub fn store_rect_face_for_test(&mut self, width: f64, height: f64) -> GeometryHandleId {
-        fixtures::rect_face(&mut self.store, width, height)
-    }
-
-    /// Create a `width × height` rectangular face in the XZ plane centered
-    /// at `(cx, cy, cz)`, store it in the kernel, and return its
-    /// `GeometryHandleId` (registered with `BRepKind::Face`).
-    ///
-    /// Variant of `store_rect_face_for_test` purpose-built for the
-    /// `revolve_with_history` integration test: the rect is placed in the
-    /// XZ plane (a plane containing the Z-axis), so revolving it about Z
-    /// produces a non-degenerate torus-like solid: create rect in XY plane at
-    /// origin → rotate 90° about X → translate to `(cx, cy, cz)`.
-    /// `width` becomes the radial dimension (along X), `height` the axial
-    /// dimension (along Z).
-    pub fn store_rect_face_at_for_test(
-        &mut self,
-        width: f64,
-        height: f64,
-        cx: f64,
-        cy: f64,
-        cz: f64,
-    ) -> GeometryHandleId {
-        fixtures::rect_face_at(&mut self.store, width, height, cx, cy, cz)
-    }
-
-    /// Create a triangular face in the plane Y=cy with vertices
-    /// (x1, cy, z1), (x2, cy, z2), (x3, cy, z3), store it in the kernel,
-    /// and return its `GeometryHandleId` (registered with `BRepKind::Face`).
-    ///
-    /// Used by the revolve history regression test (task 2636, step-3) to
-    /// exercise a non-rectangular profile with one radial edge (bottom edge
-    /// perpendicular to Z) and two slanted edges.  With cy=0, the face lies
-    /// in the XZ plane, suitable for revolving about the Z axis.
-    #[allow(clippy::too_many_arguments)] // 3 vertex coords + cy is intrinsic to triangle-face geometry; struct wrapping adds noise.
-    pub fn store_triangle_face_at_for_test(
-        &mut self,
-        x1: f64,
-        z1: f64,
-        x2: f64,
-        z2: f64,
-        x3: f64,
-        z3: f64,
-        cy: f64,
-    ) -> GeometryHandleId {
-        fixtures::triangle_face_at(&mut self.store, x1, z1, x2, z2, x3, z3, cy)
-    }
-
-    /// Build a non-manifold compound (3 faces sharing 1 edge) and store it.
-    ///
-    /// Returns the `GeometryHandleId` of the stored compound. Used by
-    /// `conformance_integration` tests to verify that `IsManifold` returns `false`
-    /// when an edge has 3+ incident faces.
-    pub fn store_nonmanifold_compound_for_test(&mut self) -> GeometryHandleId {
-        fixtures::nonmanifold_compound(&mut self.store)
-    }
-
-    /// Build a malformed solid (10×10×10 mm box missing one face) and store it.
-    ///
-    /// The solid's open shell causes `BRepCheck_Analyzer::IsValid()` to return
-    /// `false`, exercising the analyzer branch of `is_watertight` (as opposed to
-    /// the shape-type guard branch). Used by `conformance_integration` tests.
-    pub fn store_malformed_solid_for_test(&mut self) -> GeometryHandleId {
-        fixtures::malformed_solid(&mut self.store)
-    }
-
-    /// Build a non-orientable shell (2 faces using a shared edge with the same
-    /// orientation) and store it.
-    ///
-    /// `ShapeAnalysis_Shell::CheckOrientedShells` returns `Standard_True` (problems
-    /// found) for this shell, so `is_orientable` returns `false`. Used by
-    /// `conformance_integration` tests.
-    pub fn store_nonorientable_shell_for_test(&mut self) -> GeometryHandleId {
-        fixtures::nonorientable_shell(&mut self.store)
-    }
-
-    /// Extract the closed shell of a 10×10×10 mm box and store it.
-    ///
-    /// The returned shape has `TopAbs_ShapeType() == TopAbs_SHELL` and passes
-    /// all three conformance predicates (`is_watertight`, `is_manifold`,
-    /// `is_orientable`). Used by `conformance_integration` tests to exercise
-    /// the `TopAbs_SHELL` guard arm in `is_watertight`.
-    pub fn store_closed_shell_for_test(&mut self) -> GeometryHandleId {
-        fixtures::closed_shell(&mut self.store)
-    }
-
-    /// Build a closed, non-manifold shell and store it.
-    ///
-    /// The shell consists of two 10 mm³ box volumes sharing a single interior
-    /// partition face at X = 10 mm. All 20 unique edges have at least 2 incident
-    /// faces (no free edges → closed), but the 4 partition edges each have 3
-    /// incident faces (non-manifold).
-    ///
-    /// Expected predicates: `is_closed=true`, `is_manifold=false`,
-    /// `is_watertight=false`.
-    ///
-    /// Used by `conformance_integration` tests to distinguish the weaker
-    /// `is_closed` predicate (no free edges) from `is_watertight` (Closed ∧
-    /// Manifold). The C++ fixture validates the closed-non-manifold topology via
-    /// a defensive structural self-check.
-    pub fn store_closed_nonmanifold_shell_for_test(&mut self) -> GeometryHandleId {
-        fixtures::closed_nonmanifold_shell(&mut self.store)
-    }
-
-    /// Build a single straight edge along the X axis and store it.
-    ///
-    /// The returned shape has `TopAbs_ShapeType() == TopAbs_EDGE`. Used by
-    /// `conformance_integration` tests to exercise the `TopAbs_EDGE`
-    /// short-circuit path in `is_watertight`.
-    pub fn store_edge_for_test(&mut self) -> GeometryHandleId {
-        fixtures::edge(&mut self.store)
-    }
-
-    /// Build a single vertex at the origin and store it.
-    ///
-    /// The returned shape has `TopAbs_ShapeType() == TopAbs_VERTEX`. Used by
-    /// `conformance_integration` tests to exercise the `TopAbs_VERTEX`
-    /// short-circuit path in `is_watertight`.
-    pub fn store_vertex_for_test(&mut self) -> GeometryHandleId {
-        fixtures::vertex(&mut self.store)
-    }
-
-    /// Build a single vertex at `(x, y, z)` and store it.
-    ///
-    /// Parameterised companion to `store_vertex_for_test` for tests that need
-    /// to pin a non-origin location (e.g. `vertex_point` round-trip
-    /// verification in `tests/vertex_point_integration.rs`).
-    // G-allow: task #3535 (done) vertex_point FFI test fixture; permanent integration-test support only (no production consumer intended)
-    pub fn store_vertex_at_for_test(&mut self, x: f64, y: f64, z: f64) -> GeometryHandleId {
-        fixtures::vertex_at(&mut self.store, x, y, z)
-    }
-
-    /// Build a CompSolid containing one 10×10×10 mm box solid and store it.
-    ///
-    /// The returned shape has `TopAbs_ShapeType() == TopAbs_COMPSOLID`, which
-    /// passes the shape-type guard in `is_watertight` and reaches
-    /// `BRepCheck_Analyzer::IsValid()`. Used by `conformance_integration` tests.
-    pub fn store_compsolid_for_test(&mut self) -> GeometryHandleId {
-        fixtures::compsolid(&mut self.store)
-    }
-
-    /// Apply a rotation+translation placement to `src_handle`'s shape using
-    /// `BRepBuilderAPI_Transform(..., Copy=false)`, encoding the transform into
-    /// `TopLoc_Location` rather than baking it into geometry.
-    ///
-    /// This produces a shape with a non-identity `TopLoc_Location`, which
-    /// exercises the location-aware evaluation path in `BRepAdaptor_Surface`.
-    /// Unlike the production `translate_shape`/`rotate_shape` FFI calls (which
-    /// use `Copy=true` and bake the transform), this fixture preserves the
-    /// non-identity location so it reaches the BRepAdaptor composition path.
-    ///
-    /// Used by placed-face integration tests to verify that `curvature_at` and
-    /// `surface_normal_at` agree after the BRepAdaptor unification.
-    #[allow(clippy::too_many_arguments)]
-    pub fn store_placed_for_test(
-        &mut self,
-        src_handle: GeometryHandleId,
-        ax: f64,
-        ay: f64,
-        az: f64,
-        angle_rad: f64,
-        dx: f64,
-        dy: f64,
-        dz: f64,
-    ) -> GeometryHandleId {
-        fixtures::placed(
-            &mut self.store,
-            src_handle,
-            ax,
-            ay,
-            az,
-            angle_rad,
-            dx,
-            dy,
-            dz,
-        )
-    }
-
-    /// Build a half-space via the OCCT FFI and store it in the kernel, returning
-    /// `Ok(GeometryHandleId)` on success or `Err(GeometryError)` on failure.
-    ///
-    /// The boundary plane passes through `(px, py, pz)` with outward normal
-    /// `(nx, ny, nz)` pointing toward the retained material side.
-    /// A zero-length normal returns `Err` (gp_Dir construction error).
-    ///
-    /// Used by `tests/half_space_integration.rs` to exercise `make_half_space`
-    /// before `GeometryOp::HalfSpace` is wired (step-8).
-    pub fn make_half_space_for_test(
-        &mut self,
-        px: f64,
-        py: f64,
-        pz: f64,
-        nx: f64,
-        ny: f64,
-        nz: f64,
-    ) -> Result<GeometryHandleId, GeometryError> {
-        fixtures::half_space(&mut self.store, px, py, pz, nx, ny, nz)
-    }
 }
 
 /// Tests that need only the public API plus the `*_for_test` constructors live in
@@ -1914,9 +1650,9 @@ mod tests {
         // See `floor_constants::tests::below_floor_rejects` and
         //   `tests/curve_constructors_integration.rs::line_segment_coincident_points_returns_error`
         //   for the below-floor complements.
-        let above_dx = (1.1 * crate::RUST_LINE_WIRE_MIN_LENGTH_SQ).sqrt();
+        let above_dx = (1.1 * crate::floor_constants::RUST_LINE_WIRE_MIN_LENGTH_SQ).sqrt();
         debug_assert!(
-            above_dx * above_dx > crate::RUST_LINE_WIRE_MIN_LENGTH_SQ,
+            above_dx * above_dx > crate::floor_constants::RUST_LINE_WIRE_MIN_LENGTH_SQ,
             "above_dx² must be strictly > RUST_LINE_WIRE_MIN_LENGTH_SQ after fp round-trip"
         );
         let mut kernel = OcctKernel::new();

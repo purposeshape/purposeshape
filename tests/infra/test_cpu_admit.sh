@@ -75,15 +75,42 @@ export REIFY_CPU_ADMIT_MEM_PROC_PATH="$_MEM_PSI_QUIET"
 # Harness helpers
 # ---------------------------------------------------------------------------
 
+# write_psi_file <path> <avg10>
+# Writes a /proc/pressure/cpu-formatted file at <path>.
+write_psi_file() {
+    printf 'some avg10=%s avg60=0.00 avg300=0.00 total=0\nfull avg10=0.00 avg60=0.00 avg300=0.00 total=0\n' \
+        "$2" > "$1"
+}
+
 # make_psi_fixture <avg10>
 # Writes a /proc/pressure/cpu-formatted fixture to a temp file and echoes its path.
 make_psi_fixture() {
     local avg10="$1"
     local fixture
     fixture="$(mktemp -p "$WORKDIR" psi-fixture.XXXXXX)"
-    printf 'some avg10=%s avg60=0.00 avg300=0.00 total=0\nfull avg10=0.00 avg60=0.00 avg300=0.00 total=0\n' \
-        "$avg10" > "$fixture"
+    write_psi_file "$fixture" "$avg10"
     echo "$fixture"
+}
+
+# make_own_slice_root <cgroup-0-path> <host-avg10> [<cgroup-dir>:<avg10> ...]
+# Builds a fresh fake filesystem root for REIFY_OWN_SLICE_FS_ROOT and echoes it:
+#   proc/self/cgroup                  a single `0::<cgroup-0-path>` line
+#   proc/pressure/cpu                 the host file at <host-avg10>
+#   sys/fs/cgroup<cgroup-dir>/cpu.pressure   one per listed cgroup dir
+make_own_slice_root() {
+    local cg_path="$1" host_avg10="$2"
+    shift 2
+    local root spec dir
+    root="$(mktemp -d -p "$WORKDIR" own-slice-root.XXXXXX)"
+    mkdir -p "$root/proc/self" "$root/proc/pressure"
+    printf '0::%s\n' "$cg_path" > "$root/proc/self/cgroup"
+    write_psi_file "$root/proc/pressure/cpu" "$host_avg10"
+    for spec in "$@"; do
+        dir="${spec%:*}"
+        mkdir -p "$root/sys/fs/cgroup$dir"
+        write_psi_file "$root/sys/fs/cgroup$dir/cpu.pressure" "${spec##*:}"
+    done
+    echo "$root"
 }
 
 # run_cpu_admit <mode> <proc_path> [VAR=val ...]
@@ -1030,6 +1057,109 @@ assert "FC-a: requeue MAX_WAIT=2 under sustained PSI=99 exits 75 (got $ADMIT_RC)
     test "$ADMIT_RC" -eq 75
 assert "FC-b: requeue poll loop forks ZERO date calls (got $_FC_DATE_CALLS)" \
     test "$_FC_DATE_CALLS" -eq 0
+
+# ---------------------------------------------------------------------------
+# Cycle OS: @own-slice resolution (dark-factory plans/load-throttle-harmonisation-prd.md §6.3)
+#
+# The `0::` strings below are EXACTLY §6.3's table rows: that table is the one
+# home of the parity fixtures both implementations construct (this file and
+# tests/infra/test_jobserver_balancer.sh). The rule they exercise is
+# dark-factory docs/cgroup-slice-topology.md §How a child finds its project slice.
+#
+# Which file is read is discriminated by exit code in requeue mode: a file at
+# avg10 99 holds until MAX_WAIT and exits 75, a file at avg10 10 admits with 0.
+# ---------------------------------------------------------------------------
+echo ""
+echo "--- Cycle OS: @own-slice resolution (PRD §6.3) ---"
+
+OS_SLICE="/user.slice/user-1000.slice/user@1000.service/df.slice/df-x.slice"
+OS_ROW1="$OS_SLICE/df-verify-x-0123456789ab.scope"
+OS_ROW2="/user.slice/user-1000.slice/user@1000.service/app.slice/orchestrator-x.service"
+OS_SUBSLICE="$OS_SLICE/df-x-governed.slice/df-x-governed-agents.slice"
+OS_ROW4="$OS_SUBSLICE/run-u1.scope"
+
+# os_warning_count / os_warning_line: the `WARNING.*@own-slice` lines of ADMIT_STDERR.
+os_warning_count() { printf '%s\n' "$ADMIT_STDERR" | grep -c 'WARNING.*@own-slice' || true; }
+os_warning_line() { printf '%s\n' "$ADMIT_STDERR" | grep 'WARNING.*@own-slice' || true; }
+
+# run_own_slice <root> <max_wait> [VAR=val ...]: requeue the sentinel against <root>.
+run_own_slice() {
+    local root="$1" max_wait="$2"
+    shift 2
+    run_cpu_admit requeue "@own-slice" "$@" \
+        REIFY_OWN_SLICE_FS_ROOT="$root" \
+        REIFY_CPU_ADMIT_MAX_WAIT="$max_wait" REIFY_CPU_ADMIT_POLL=1
+}
+
+# Row 1, under a project slice: the slice file governs, not the host.
+OS_R1="$(make_own_slice_root "$OS_ROW1" 99 "$OS_SLICE:10")"
+run_own_slice "$OS_R1" 1
+assert "OS-1a: row 1, slice 10 / host 99 → exit 0 (got $ADMIT_RC)" test "$ADMIT_RC" -eq 0
+_OS_N="$(os_warning_count)"
+assert "OS-1a: row 1 resolves silently (no @own-slice WARNING; got $_OS_N)" test "$_OS_N" -eq 0
+
+OS_R1S="$(make_own_slice_root "$OS_ROW1" 10 "$OS_SLICE:99")"
+run_own_slice "$OS_R1S" 1
+assert "OS-1b: row 1, slice 99 / host 10 → exit 75 (slice file read; got $ADMIT_RC)" \
+    test "$ADMIT_RC" -eq 75
+
+# Row 4, inside a governed sub-slice: the df-*.slice directly under df.slice
+# governs, NOT the nearer df-x-governed-agents.slice.
+OS_R4="$(make_own_slice_root "$OS_ROW4" 99 "$OS_SLICE:10" "$OS_SUBSLICE:99")"
+run_own_slice "$OS_R4" 1
+assert "OS-4a: row 4, outer 10 / sub-slice 99 / host 99 → exit 0 (got $ADMIT_RC)" \
+    test "$ADMIT_RC" -eq 0
+_OS_N="$(os_warning_count)"
+assert "OS-4a: row 4 resolves silently (no @own-slice WARNING; got $_OS_N)" test "$_OS_N" -eq 0
+
+OS_R4S="$(make_own_slice_root "$OS_ROW4" 10 "$OS_SLICE:99" "$OS_SUBSLICE:10")"
+run_own_slice "$OS_R4S" 1
+assert "OS-4b: row 4, outer 99 / sub-slice 10 / host 10 → exit 75 (outer slice read; got $ADMIT_RC)" \
+    test "$ADMIT_RC" -eq 75
+
+# Row 2, not under one: the host file is read, with exactly ONE WARNING across
+# a MAX_WAIT=3 run that polls several times (one per invocation, not per poll).
+OS_R2="$(make_own_slice_root "$OS_ROW2" 99 "$OS_ROW2:10")"
+run_own_slice "$OS_R2" 3
+assert "OS-2a: row 2, unit 10 / host 99 → exit 75 (host read; got $ADMIT_RC)" \
+    test "$ADMIT_RC" -eq 75
+_OS_N="$(os_warning_count)"
+assert "OS-2a: exactly one @own-slice WARNING (got $_OS_N)" test "$_OS_N" -eq 1
+assert "OS-2a: the WARNING names <root>/proc/pressure/cpu" \
+    bash -c 'printf "%s\n" "$1" | grep -qF "$2"' _ "$(os_warning_line)" "$OS_R2/proc/pressure/cpu"
+
+OS_R2L="$(make_own_slice_root "$OS_ROW2" 10 "$OS_ROW2:10")"
+run_own_slice "$OS_R2L" 1
+assert "OS-2b: row 2, host 10 → exit 0 (got $ADMIT_RC)" test "$ADMIT_RC" -eq 0
+_OS_N="$(os_warning_count)"
+assert "OS-2b: exactly one @own-slice WARNING (got $_OS_N)" test "$_OS_N" -eq 1
+
+# Row 3, unreadable: row 1's path with df-x.slice/cpu.pressure absent. The
+# leaf scope's file is present at 10, so neither it nor the slice may be read.
+OS_R3="$(make_own_slice_root "$OS_ROW1" 99 "$OS_ROW1:10")"
+run_own_slice "$OS_R3" 3
+assert "OS-3: row 3, slice file absent / host 99 → exit 75 (host read; got $ADMIT_RC)" \
+    test "$ADMIT_RC" -eq 75
+_OS_N="$(os_warning_count)"
+assert "OS-3: exactly one @own-slice WARNING (got $_OS_N)" test "$_OS_N" -eq 1
+assert "OS-3: the WARNING names <root>/proc/pressure/cpu" \
+    bash -c 'printf "%s\n" "$1" | grep -qF "$2"' _ "$(os_warning_line)" "$OS_R3/proc/pressure/cpu"
+
+# Control: an explicit path ignores REIFY_OWN_SLICE_FS_ROOT.
+PSI_OS_EXPLICIT="$(make_psi_fixture 10)"
+OS_RX="$(make_own_slice_root "$OS_ROW1" 99 "$OS_SLICE:99")"
+run_cpu_admit requeue "$PSI_OS_EXPLICIT" \
+    REIFY_OWN_SLICE_FS_ROOT="$OS_RX" REIFY_CPU_ADMIT_MAX_WAIT=1 REIFY_CPU_ADMIT_POLL=1
+assert "OS-X: explicit path at 10 with a root at 99 → exit 0 (got $ADMIT_RC)" \
+    test "$ADMIT_RC" -eq 0
+_OS_N="$(os_warning_count)"
+assert "OS-X: explicit path emits no @own-slice WARNING (got $_OS_N)" test "$_OS_N" -eq 0
+
+# Control: the merge-exempt path never resolves the sentinel.
+run_own_slice "$OS_R2" 1 DF_VERIFY_ROLE=merge
+assert "OS-M: DF_VERIFY_ROLE=merge on row 2 → exit 0 (got $ADMIT_RC)" test "$ADMIT_RC" -eq 0
+_OS_N="$(os_warning_count)"
+assert "OS-M: the exempt path emits no @own-slice WARNING (got $_OS_N)" test "$_OS_N" -eq 0
 
 # ---------------------------------------------------------------------------
 # Cycle W: α wiring contract — guard classifies cpu-admit.sh as load-bearing;

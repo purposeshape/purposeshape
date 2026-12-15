@@ -26,14 +26,14 @@
 //! | Exit code | Meaning |
 //! |-----------|---------|
 //! | 0         | No High-severity findings |
-//! | 1–254     | Count of High-severity findings (capped at 254) |
+//! | 1–123     | Exact count of High-severity findings |
+//! | 124       | 124 or more High-severity findings (the count is the JSON array's) |
 //! | 125       | Infrastructure/setup error (arg parse, IO, serialization, empty task corpus for a corpus-only run set) |
 //! | 255       | `--require-tasks-db` and task statuses are unavailable to a status-reading detector |
 //!
-//! Exit code 125 is reserved for errors so it never collides with a
-//! finding-count result — callers (D-1 hook, T-5 skill) can branch on
-//! `exit == 125` to detect misconfigured invocations without misreading
-//! them as "125 phantom-done tasks".
+//! The High count saturates at 124, so a finding count never reaches 125:
+//! 125 is always an infrastructure error, and 126–254 are never produced.
+//! Callers (D-1 hook, T-5 skill) branch on the exit code alone.
 //!
 //! ### Why JSON on stderr?
 //!
@@ -68,7 +68,8 @@ use std::process::ExitCode;
 // still carries its own (see that doc). The library's `MockJCodemunchOps`
 // remains test-only via the `test-support` feature.
 use reify_audit::{
-    AuditContext, EnumerationError, Finding, RealGitOps, Severity, TaskMetadata, TrackedFiles,
+    AuditContext, EnumerationError, Finding, PreDonePosture, RealGitOps, Severity, TaskMetadata,
+    TrackedFiles,
     fused_memory_client::{self, FusedMemoryClient},
     task_rows::{
         self, DbUse, Degradation, RunsDb, StatusSource, runs_db_degraded, tasks_db_degraded,
@@ -136,6 +137,8 @@ fn print_usage(out: &mut dyn Write) {
     let _ = writeln!(out, "                                   subprocess's stderr only on non-zero");
     let _ = writeln!(out, "                                   exit, so warn-only is SILENT there.");
     let _ = writeln!(out, "                                   Soak by running this binary directly.");
+    let _ = writeln!(out, "  Every --pre-done run prints 'reify-audit: pre-done posture:");
+    let _ = writeln!(out, "  refusal=<refuse|warn-only>' on stderr before the findings array.");
     let _ = writeln!(out);
     let _ = writeln!(out, "Tasks source:");
     let _ = writeln!(out, "  Tasks are loaded live from the fused-memory MCP server (--pre-done: one");
@@ -149,12 +152,13 @@ fn print_usage(out: &mut dyn Write) {
     let _ = writeln!(out, "Output:");
     let _ = writeln!(out, "  stderr: JSON array of Finding objects");
     let _ = writeln!(out, "  stdout: human-readable summary");
-    let _ = writeln!(out, "  exit 0:    no High-severity findings");
-    let _ = writeln!(out, "  exit 1-254: count of High-severity findings (capped at 254)");
-    let _ = writeln!(out, "  exit 125:  infrastructure/setup error (arg parse, IO failure, MCP unreachable,");
-    let _ = writeln!(out, "             empty task corpus when every selected detector needs it)");
-    let _ = writeln!(out, "  exit 255:  --require-tasks-db and task statuses unavailable to a status-reading");
-    let _ = writeln!(out, "             detector");
+    let _ = writeln!(out, "  exit 0:     no High-severity findings");
+    let _ = writeln!(out, "  exit 1-123: count of High-severity findings");
+    let _ = writeln!(out, "  exit 124:   124 or more High-severity findings (the count is in the JSON array)");
+    let _ = writeln!(out, "  exit 125:   infrastructure/setup error (arg parse, IO failure, MCP unreachable,");
+    let _ = writeln!(out, "              empty task corpus when every selected detector needs it)");
+    let _ = writeln!(out, "  exit 255:   --require-tasks-db and task statuses unavailable to a status-reading");
+    let _ = writeln!(out, "              detector");
     let _ = writeln!(out);
     let _ = writeln!(out, "Note: --tasks-file must be a JSON array of TaskMetadata objects");
     let _ = writeln!(out, "(all 9 fields required: task_id, status, files, done_provenance,");
@@ -406,31 +410,31 @@ fn status_reading_tokens() -> String {
 
 /// Infrastructure/setup error exit code.
 ///
-/// Reserved so it never collides with a High-severity finding count.
-/// D-1 hook and T-5 skill should branch on `exit == ERROR_EXIT` to detect
-/// misconfigured invocations separately from finding counts.
+/// The High count saturates at 124 ([`high_severity_exit_code`]), so no
+/// finding count reaches 125. Callers (D-1 hook, T-5 skill) read 125 as an
+/// infrastructure/setup error without parsing stderr.
 const ERROR_EXIT: u8 = 125;
 
 /// `--require-tasks-db`'s refusal when task statuses are unavailable to a
 /// status-reading detector.
 ///
-/// Dedicated: outside the 1–254 High-count band, and distinct from
+/// Dedicated: outside the 0–124 High-count channel, and distinct from
 /// [`ERROR_EXIT`], which PRD §6.7 forbids for absent statuses. Its consumer is
 /// dark-factory 5796's cadenced sweep, which must tell an unreachable task
 /// store from a clean run without parsing stderr.
 const STATUSES_UNAVAILABLE_EXIT: u8 = 255;
 
-/// Count High-severity findings and clamp to u8.
+/// The exit code for a completed run: 0 when clean, the exact High count for
+/// 1–123, and 124 for 124 or more, where the findings array holds the count.
 ///
-/// Capped at **254** (not 255) so that exit code 125 remains unambiguously
-/// reserved for infrastructure errors. A run with 255+ High findings returns
-/// 254, which is still a clear "many problems" signal to the caller.
+/// 124 is the largest code below [`ERROR_EXIT`], so every exit code means
+/// one outcome.
 fn high_severity_exit_code(findings: &[Finding]) -> u8 {
     let count = findings
         .iter()
         .filter(|f| f.severity() == Severity::High)
         .count();
-    count.min(254) as u8
+    count.min(124) as u8
 }
 
 // -----------------------------------------------------------------------
@@ -1098,6 +1102,16 @@ fn p5_sweep(ctx: &AuditContext<'_>) -> DetectorOutput {
     DetectorOutput::reading_runs_db(p5_phantom_done::check_with_runs_db_use(ctx))
 }
 
+/// The run's pre-done posture, from the one reader of the break-glass
+/// `REIFY_AUDIT_PREDONE_WARN_ONLY`: only the literal `1` selects `WarnOnly`.
+fn pre_done_posture_from_env() -> PreDonePosture {
+    if std::env::var("REIFY_AUDIT_PREDONE_WARN_ONLY").is_ok_and(|v| v == "1") {
+        PreDonePosture::WarnOnly
+    } else {
+        PreDonePosture::Refuse
+    }
+}
+
 /// The `--pre-done` run: P5's single-task check of `task_id`, its runs.db
 /// degradation reported as the P5 row's.
 fn pre_done(
@@ -1105,6 +1119,10 @@ fn pre_done(
     task_id: &str,
     require_tasks_db: bool,
 ) -> Result<Vec<Finding>, String> {
+    eprintln!(
+        "reify-audit: pre-done posture: refusal={}",
+        ctx.pre_done_posture()
+    );
     let p5 = DETECTORS
         .iter()
         .find(|detector| detector.token == pattern_flag::P5)
@@ -1361,8 +1379,8 @@ fn main() -> ExitCode {
     };
 
     // Returns before any findings array is serialized, so the refusal emits no
-    // parseable JSON on stderr: the /audit skill's exit-125 disambiguator and
-    // scripts/pprdstatus-escalate.py both read that as "nothing was checked".
+    // parseable JSON on stderr: scripts/pprdstatus-escalate.py reads that as
+    // "nothing was checked".
     if task_metadata.is_empty() && task_corpus_only_run_set(&args) {
         eprintln!(
             "reify-audit: the task corpus is empty and every selected detector \
@@ -1405,7 +1423,8 @@ fn main() -> ExitCode {
     let ctx = AuditContext::new(PathBuf::from(&args.project_root), &git, seam.ops())
         .with_runs_db(runs_db)
         .with_tasks(task_metadata)
-        .with_status_source(status_source);
+        .with_status_source(status_source)
+        .with_pre_done_posture(pre_done_posture_from_env());
     let ctx = match args.task_id.as_deref() {
         Some(id) => ctx.targeting(id),
         None => ctx,
@@ -1453,7 +1472,6 @@ fn main() -> ExitCode {
     // Emit human-readable summary on stdout.
     print_summary(&findings);
 
-    // Exit code = high-severity count, capped at 254 (125 reserved for errors).
     let code = high_severity_exit_code(&findings);
     ExitCode::from(code)
 }
@@ -1478,18 +1496,40 @@ mod tests {
         Finding::for_task(Kind::P1ProducerOrphan, Severity::Low, "t", "s")
     }
 
+    fn highs(n: usize) -> Vec<Finding> {
+        (0..n).map(|_| make_high()).collect()
+    }
+
     #[test]
-    fn exit_code_caps_high_severity_at_254() {
-        // (a) empty slice → 0
-        assert_eq!(high_severity_exit_code(&[]), 0);
+    fn exit_code_saturates_high_count_at_124() {
+        for (count, expected) in [
+            (0, 0),
+            (1, 1),
+            (123, 123),
+            (124, 124),
+            (125, 124),
+            (254, 124),
+            (255, 124),
+            (300, 124),
+        ] {
+            assert_eq!(
+                high_severity_exit_code(&highs(count)),
+                expected,
+                "{count} High findings"
+            );
+        }
 
-        // (b) one High + two Medium + one Low → 1
         let mixed = vec![make_high(), make_medium(), make_medium(), make_low()];
-        assert_eq!(high_severity_exit_code(&mixed), 1);
+        assert_eq!(high_severity_exit_code(&mixed), 1, "only High counts");
+    }
 
-        // (c) 300 High findings → 254 (the cap; 125 is reserved for errors)
-        let many_high: Vec<Finding> = (0..300).map(|_| make_high()).collect();
-        assert_eq!(high_severity_exit_code(&many_high), 254);
+    #[test]
+    fn no_high_count_reaches_a_reserved_exit_code() {
+        for count in 0..=300 {
+            let code = high_severity_exit_code(&highs(count));
+            assert_ne!(code, ERROR_EXIT, "{count} High findings");
+            assert_ne!(code, STATUSES_UNAVAILABLE_EXIT, "{count} High findings");
+        }
     }
 
     /// A `--tasks-file` entry written before the corpus carried

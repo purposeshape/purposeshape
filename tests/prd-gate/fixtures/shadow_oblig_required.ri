@@ -1,12 +1,11 @@
 // enum-shadow-coherence.md fixture: obligation collision, REQUIRED member.
-// Local `enum Provenance` shadows prelude `structure def Provenance` (std.io);
-// trait Input's obligation `provenance : Provenance` is required (no default),
-// so the member cannot be omitted — the collision is unavoidable.
-// Pre-#5429: exit 0 + Warning TypeNotConformingToStructureRef.
-// Post-#5429: hard Error TypeMismatchForTraitMember via the requirements loop
-// (probe 2026-08-19/20; same shape confirmed for ThreadedPort.thread_spec).
-// Target (task gamma): the obligation Error, naming trait Input and std.io.
+// Local `enum Provenance` shadows the prelude `structure def Provenance` (std.io)
+// that trait Input's required `provenance` names, so the member cannot be omitted.
+// The import is required for `reify check` to reach conformance.
+// Expected observation pinned by crates/reify-compiler/tests/harness_langcore/shadowed_obligation_tests.rs.
 module shadow_oblig_required
+
+import std.io
 
 enum Provenance { Internal, Vendor }
 

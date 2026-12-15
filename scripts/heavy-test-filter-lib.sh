@@ -4,15 +4,17 @@
 # docs/prds/offline-deep-test-lane.md §3/DA4).
 #
 # This library is the SINGLE definition of the `heavy` binary-level nextest
-# filter expression. It is sourced by:
-#   - scripts/verify.sh (A2)   offline role: -E "$REIFY_HEAVY_NEXTEST_FILTER" --run-ignored all
-#   - scripts/verify.sh (A4)   gate role, iff REIFY_GATE_EXCLUDE_HEAVY=1:
-#                              -E "not ($REIFY_HEAVY_NEXTEST_FILTER)"
-#   - tests/infra/test_heavy_filter_atoms.sh (A1)      resolve-to-disk drift-guard
-#   - tests/infra/test_verify_offline_partition.sh (A6) partition drift-guard
-# so the offline view and the negated-gate view can never drift apart from one
-# another — both read this one positive expression; A4 derives the negation at
-# the consumer rather than storing a second expression.
+# filter expression. Its production reader is scripts/reify_verify, which reads
+# the export (build.py, HEAVY_FILTER) and renders it as -E "(<heavy>)" or
+# -E "not (<heavy>)" (render.py). Which view, if either, a role's nextest passes
+# receive is policy.heavy_partition over ROLE_TABLE's `heavy` field; resolved
+# per role by `scripts/verify.sh --print-role-policy`.
+# The heavy-only view and the negated view can never drift apart from one
+# another — both read this one positive expression; render.py derives the
+# negation at the consumer rather than storing a second expression.
+#
+# The infra guards that read this file are deliberately not listed here; list
+# them with: git grep -l heavy-test-filter-lib.sh -- tests/infra
 #
 # Designed to be sourced, not executed directly:
 #   source "$(dirname "${BASH_SOURCE[0]}")/heavy-test-filter-lib.sh"
@@ -23,13 +25,12 @@
 #                                expression (`package(X) & binary(Y)` atoms).
 #                                Each atom MUST resolve to a real
 #                                crates/<pkg>/tests/<bin>.rs file on disk (see
-#                                the A1 drift-guard). The drift-guard's
-#                                resolve-to-disk check assumes the Cargo
+#                                tests/infra/test_heavy_filter_atoms.sh). That
+#                                guard's resolve-to-disk check assumes the Cargo
 #                                package name equals its crates/ directory
 #                                name -- if a future atom's package lives in a
-#                                differently-named directory, see the caveat
-#                                note in tests/infra/test_heavy_filter_atoms.sh
-#                                (Assertion E) before adding it here.
+#                                differently-named directory, see its caveat
+#                                note (Assertion E) before adding it here.
 #
 # Safe to source multiple times: this file only defines/exports one constant
 # and has no other side effects.
@@ -46,10 +47,13 @@ _REIFY_HEAVY_TEST_FILTER_LIB_SOURCED=1
 # {harness_fea_solver_e2e::fea_in_the_loop_producer, test-scoped -- task 6368}
 # + reify-eval {harness_fea_solver_e2e::fea_bracket_minimize_mass_e2e,
 # test-scoped -- task 2930} + reify-eval-core {eval_core::store_validity_wider,
-# test-scoped -- the wider store-validity walk}.
-# Positive expression only — the gate view derives
-# `not ($REIFY_HEAVY_NEXTEST_FILTER)` at the A4 consumer, so this is the one
-# place membership can ever change.
+# test-scoped -- the wider store-validity walk} + reify-eval-core
+# {eval_core::snapshot_function_wider, test-scoped -- the wider
+# snapshot-function walk} + reify-eval-core {eval_core::trial_truth_wider,
+# test-scoped -- the wider trial-truth walks}.
+# Positive expression only — scripts/reify_verify/render.py derives the
+# negated view `not ($REIFY_HEAVY_NEXTEST_FILTER)`, so this is the one place
+# membership can ever change.
 #
 # The 7th atom (task 6368, RESCOPED per esc-6368-2) is deliberately
 # TEST-scoped rather than whole-binary: it moves ONLY the
@@ -73,11 +77,11 @@ _REIFY_HEAVY_TEST_FILTER_LIB_SOURCED=1
 # dropped: tests/infra/test_heavy_filter_atoms.sh Assertion F has taken over as
 # the standing guard. Its announce-or-assert branch has flipped from the INERT
 # banner to the hard `mod fea_in_the_loop_producer;` assertion against
-# crates/reify-eval/tests/harness_fea_solver_e2e.rs, so any FUTURE rename or
+# crates/reify-eval/tests/harness_fea_solver_e2e/main.rs, so any FUTURE rename or
 # re-homing of the submodule now fails that assertion instead of silently
 # emptying this filterset. Do not re-home the submodule to another harness
 # binary without editing the atom below in the same diff -- task 4880's own
-# kLOC-cap split (harness_process_dfm.rs) deliberately moved the process_dfm_*
+# kLOC-cap split (harness_process_dfm) deliberately moved the process_dfm_*
 # group out of harness_fea_solver_e2e rather than this submodule, for that
 # reason.
 #
@@ -109,4 +113,20 @@ _REIFY_HEAVY_TEST_FILTER_LIB_SOURCED=1
 # eval_core binary, crates/reify-eval-core/tests/eval_core/store_validity_wider.rs,
 # so that the atom can name them by a one-step stem. eval_core is a directory
 # binary (tests/eval_core/main.rs); the guards resolve both root shapes.
-export REIFY_HEAVY_NEXTEST_FILTER='(package(reify-solver-elastic) & binary(determinism)) | (package(reify-solver-elastic) & binary(analytical_validation)) | (package(reify-solver-elastic) & binary(modal_benchmarks)) | (package(reify-eval-fea-tests) & binary(buckling_smoke)) | (package(reify-eval) & binary(tensegrity_t0a)) | (package(reify-eval-fea-tests) & binary(fea_diagnostics_e2e)) | (package(reify-eval) & binary(harness_fea_solver_e2e) & test(/^fea_in_the_loop_producer::/)) | (package(reify-eval) & binary(harness_fea_solver_e2e) & test(/^fea_bracket_minimize_mass_e2e::/)) | (package(reify-eval-core) & binary(eval_core) & test(/^store_validity_wider::/))'
+#
+# The 10th atom is the wider walks of the evaluation core's snapshot-function
+# check (.claude/skills/eval-core-snapshot-function/SKILL.md): each gate walk
+# of snapshot_function/gate.rs with its sessions longer. Its tests are
+# #[ignore]d, so only this lane's `--run-ignored all` release pass runs them.
+# They sit in the top-level module
+# crates/reify-eval-core/tests/eval_core/snapshot_function_wider.rs, so a
+# one-step stem names them, as the 9th's does.
+#
+# The 11th atom is the wider walks of the evaluation core's trial-truth check
+# (.claude/skills/eval-core-trial-truth/SKILL.md): each template family
+# walked as a probe family and as a solve family at the wider extent. Its
+# tests are #[ignore]d, so only this lane's `--run-ignored all` release pass
+# runs them. They sit in the top-level module
+# crates/reify-eval-core/tests/eval_core/trial_truth_wider.rs, so a one-step
+# stem names them, as the 9th's and 10th's do.
+export REIFY_HEAVY_NEXTEST_FILTER='(package(reify-solver-elastic) & binary(determinism)) | (package(reify-solver-elastic) & binary(analytical_validation)) | (package(reify-solver-elastic) & binary(modal_benchmarks)) | (package(reify-eval-fea-tests) & binary(buckling_smoke)) | (package(reify-eval) & binary(tensegrity_t0a)) | (package(reify-eval-fea-tests) & binary(fea_diagnostics_e2e)) | (package(reify-eval) & binary(harness_fea_solver_e2e) & test(/^fea_in_the_loop_producer::/)) | (package(reify-eval) & binary(harness_fea_solver_e2e) & test(/^fea_bracket_minimize_mass_e2e::/)) | (package(reify-eval-core) & binary(eval_core) & test(/^store_validity_wider::/)) | (package(reify-eval-core) & binary(eval_core) & test(/^snapshot_function_wider::/)) | (package(reify-eval-core) & binary(eval_core) & test(/^trial_truth_wider::/))'

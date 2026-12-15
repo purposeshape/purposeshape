@@ -8,12 +8,14 @@ use std::sync::mpsc::Sender;
 use crate::cancel::Cancel;
 use crate::held::{Held, Release, ReleaseHome};
 use crate::job::Report;
+use crate::reach::ResourceMark;
 
 pub(crate) struct SectionParts {
     pub serial: u64,
     pub cancel: Cancel,
     pub reports: Sender<Report>,
     pub home: ReleaseHome,
+    pub made_in: ResourceMark,
 }
 
 pub struct Section<R> {
@@ -45,8 +47,10 @@ impl<R: 'static> Section<R> {
     }
 
     /// Wraps a thing just made inside the resource, so that dropping it,
-    /// anywhere, gives it back here.
+    /// anywhere, gives it back here. It names this resource's core and
+    /// reach, so reading the thing through it in a section on a resource of
+    /// type `R` outside that reach panics.
     pub fn hold<P: Release<R>>(&self, thing: P) -> Held<R, P> {
-        Held::new(thing, self.parts.home.clone())
+        Held::new(thing, self.parts.home.clone(), self.parts.made_in)
     }
 }

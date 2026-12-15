@@ -631,7 +631,7 @@ fn guard_refuses_a_conversion_based_degree_declaration() {
 /// see this, and it needs its own check of the static — which is also a far
 /// more actionable diagnostic than any unit walk could be. The dated
 /// three-mode measurement behind that claim lives in exactly one place, the
-/// OBSERVATION LOG in `export_step_locked` (`cpp/occt_wrapper.cpp`); it is not
+/// OBSERVATION LOG in `export_step_locked` (`cpp/step_io.cpp`); it is not
 /// restated here, because a copy with no date beside it cannot be judged
 /// stale after an OCCT bump.
 ///
@@ -917,7 +917,7 @@ fn guard_refuses_an_orphaned_unverifiable_plane_angle_unit() {
 ///
 /// Which complex context spellings exist, and why every one of them must be
 /// unwrapped, is documented on `step_unit_assigned_context`
-/// (`cpp/occt_wrapper.cpp`). What this test adds is coverage of the spelling
+/// (`cpp/step_io.cpp`). What this test adds is coverage of the spelling
 /// reify's own solid export never emits:
 /// `guard_accepts_a_real_multi_context_export` cross-checks the resolved count
 /// against the file text, but only for the ONE fixture it exports, so it

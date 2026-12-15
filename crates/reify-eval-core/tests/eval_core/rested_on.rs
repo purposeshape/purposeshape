@@ -44,7 +44,7 @@ impl Kind for Formula {
     const VERSION: u32 = 1;
 
     async fn run(cx: &Cx) -> Produced<i64> {
-        Produced::Outcome(match formula(cx).await {
+        Produced::Deterministic(match formula(cx).await {
             Ok(Some(value)) => Outcome::of(value),
             Ok(None) => Outcome::Absent,
             Err(failure) => Outcome::Failure(failure),
@@ -53,6 +53,10 @@ impl Kind for Formula {
 
     fn content(out: &i64) -> Option<Hash128> {
         Some(out.content())
+    }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
     }
 }
 
@@ -91,7 +95,7 @@ impl Kind for Choose {
     const VERSION: u32 = 1;
 
     async fn run(cx: &Cx) -> Produced<i64> {
-        Produced::Outcome(match chosen(cx).await {
+        Produced::Deterministic(match chosen(cx).await {
             Ok(Some(value)) => Outcome::of(value),
             Ok(None) => Outcome::Absent,
             Err(failure) => Outcome::Failure(failure),
@@ -100,6 +104,10 @@ impl Kind for Choose {
 
     fn content(out: &i64) -> Option<Hash128> {
         Some(out.content())
+    }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
     }
 }
 
@@ -1221,7 +1229,7 @@ impl Kind for Relay {
     const VERSION: u32 = 1;
 
     async fn run(cx: &Cx) -> Produced<i64> {
-        Produced::Outcome(match read_int(cx, "x").await {
+        Produced::Deterministic(match read_int(cx, "x").await {
             Ok(Some(value)) => Outcome::of(value),
             Ok(None) => Outcome::Absent,
             Err(failure) => Outcome::Failure(failure),
@@ -1230,6 +1238,10 @@ impl Kind for Relay {
 
     fn content(out: &i64) -> Option<Hash128> {
         Some(out.content())
+    }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
     }
 }
 
@@ -1260,14 +1272,18 @@ impl Kind for ValueOnlySolve {
                 Outcome::Failure(_) => false,
             };
             if held {
-                return Produced::Outcome(Outcome::of(Solution(candidate.clone())));
+                return Produced::Deterministic(Outcome::of(Solution(candidate.clone())));
             }
         }
-        Produced::Outcome(Outcome::Absent)
+        Produced::Deterministic(Outcome::Absent)
     }
 
     fn content(out: &Solution) -> Option<Hash128> {
         Some(out.content())
+    }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
     }
 }
 

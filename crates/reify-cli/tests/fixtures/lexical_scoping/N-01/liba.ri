@@ -1,0 +1,8 @@
+module liba
+
+enum Mode { Lo, Hi }
+
+@test_eval(match Mode.Hi { Lo => 1.0, Hi => 2.0 })
+pub structure def Foo {
+    param dummy : Real = 0.0
+}

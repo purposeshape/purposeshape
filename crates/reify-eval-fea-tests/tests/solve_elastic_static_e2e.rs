@@ -1875,3 +1875,58 @@ fn gamma2_dimensioned_b1_fixture_solves_and_its_bare_respelling_is_refused() {
 
     assert_bare_respelling_is_refused(&compiled, "bare respelling");
 }
+
+// ── task 8244: ElasticOptions.cg_tolerance reaches the CG stop ──────────────
+
+/// The smoke cantilever's `(converged, iterations)` once solved with
+/// `options` in place of its `ElasticOptions()`.
+fn cantilever_cg_outcome(options: &str) -> (Value, i64) {
+    const DEFAULT_OPTIONS_CALL: &str = "[tip_load], [mount], ElasticOptions()";
+    let source = cantilever_source();
+    assert_eq!(
+        source.matches(DEFAULT_OPTIONS_CALL).count(),
+        1,
+        "the smoke example must pass ElasticOptions() to its one solve"
+    );
+    let source = source.replace(
+        DEFAULT_OPTIONS_CALL,
+        &format!("[tip_load], [mount], {options}"),
+    );
+    let compiled = parse_and_compile_with_stdlib(&source);
+    let mut engine = make_simple_engine();
+    reify_eval::compute_targets::register_compute_fns(&mut engine);
+    let eval = engine.eval(&compiled);
+    let errors: Vec<_> = eval
+        .diagnostics
+        .iter()
+        .filter(|d| d.severity == Severity::Error)
+        .collect();
+    assert!(errors.is_empty(), "{options}: no Error expected, got {errors:?}");
+    let result = eval
+        .values
+        .get(&ValueCellId::new("FeaCantileverSmoke", "result"))
+        .cloned()
+        .unwrap_or_else(|| panic!("{options}: FeaCantileverSmoke.result not found"));
+    let converged = extract_field(&result, "converged")
+        .unwrap_or_else(|| panic!("{options}: no converged in {result:?}"));
+    let iterations = match extract_field(&result, "iterations") {
+        Some(Value::Int(n)) => n,
+        other => panic!("{options}: iterations must be an Int, got {other:?}"),
+    };
+    (converged, iterations)
+}
+
+#[test]
+fn a_looser_cg_tolerance_converges_in_fewer_iterations() {
+    let (default_converged, default_iterations) = cantilever_cg_outcome("ElasticOptions()");
+    let (loose_converged, loose_iterations) =
+        cantilever_cg_outcome("ElasticOptions(cg_tolerance: 0.01)");
+
+    assert_eq!(default_converged, Value::Bool(true));
+    assert_eq!(loose_converged, Value::Bool(true));
+    assert!(
+        loose_iterations < default_iterations,
+        "cg_tolerance 0.01 must stop CG sooner than the default 1e-6: \
+         {loose_iterations} vs {default_iterations} iterations"
+    );
+}

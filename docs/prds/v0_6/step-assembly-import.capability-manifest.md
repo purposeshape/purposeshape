@@ -25,16 +25,27 @@ it; **substrate** = present on main today, cited by symbol.
 
 - `xde-reader-substrate` — substrate (evidence): `reader.cpp` reads `test_assembly.step` through
   `STEPCAFControl_Reader` with names, locations, shared products and solid counts
-  (`reader_output_default_units.txt`). PASS.
+  (`reader_output_default_units.txt`). The check greps `cpp/step_io.cpp` and
+  `cpp/occt_wrapper.cpp`. PASS.
 - `unit-conversion-call` — substrate (evidence): `Interface_Static::SetCVal("xstep.cascade.unit",
-  "M")` converts to metres (`reader_output_metres.txt`); `SetSystemLengthUnit` does not. PASS.
+  "M")` converts to metres (`reader_output_metres.txt`); `SetSystemLengthUnit` does not. The
+  check greps `cpp/step_io.cpp`. PASS.
 - `link-toolkits-absent-today` — deliberate absence: `crates/reify-kernel-occt/build.rs` lists no
-  `TKXCAF`/`TKLCAF`; both `.so.7.8` present on the host; α is the producer. PASS (producer-self).
+  `TKXCAF`/`TKLCAF`; both `.so.7.8` present on the host; α is the producer. The check greps
+  `crates/reify-build-utils/native-deps.toml`, where #8634 moved the toolkit list. PASS
+  (producer-self).
 - `dual-xcaf-in-process` — hazard acknowledged: `libgmsh.so` pulls `TKXCAF`/`TKLCAF` 7.9 into
   every reify process; α's test runs inside the gmsh-linked workspace binary, and
   `scripts/check-manifold-deps.sh` gains the toolkits. PASS (producer-self; manual).
-- `reader-under-export-mutex` — substrate: `g_step_export_mutex` (`occt_wrapper.cpp`) documents
-  process-global XSTEP state; the reader takes it. PASS (producer-self).
+- `reader-under-export-mutex` — substrate: `g_xstep_global_state_mutex` (`step_io.cpp`)
+  serialises process-global XSTEP state for STEP export and import; the reader takes it. PASS
+  (producer-self).
+
+Note (#9307, 2026-12): the XDE reader and the STEP writer moved from `occt_wrapper.cpp` to
+`cpp/step_io.cpp`, and `g_step_export_mutex` became `g_xstep_global_state_mutex`; the capability
+name `reader-under-export-mutex` is a stable key and is kept. Task 4289's record keeps
+`occt_wrapper.cpp` beside `step_io.cpp` in the `xde-reader-substrate` row, so that ANY-match row
+held across #9307's merge.
 
 ## β — `step_solid`/`step_body`, document cache, path threading, provenance field
 

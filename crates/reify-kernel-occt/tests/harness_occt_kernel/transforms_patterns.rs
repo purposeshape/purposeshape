@@ -10,7 +10,7 @@ use reify_kernel_occt::OcctKernel;
 // `[x0,y0,z0,x1,y1,z1,...]` vertex buffer) is shared via
 // `reify_test_support::mesh_aabb` (task 4959 dedup). Distinct from
 // `ffi::ffi::query_bbox` (which computes the exact-geometry AABB via
-// `BRepBndLib::Add`) — this reads the tessellation directly, so the
+// `BRepBndLib::AddOptimal`) — this reads the tessellation directly, so the
 // result is bounded by the tessellation deflection passed to
 // `OcctKernel::tessellate`, not `Precision::Confusion()`.
 use reify_test_support::mesh_aabb;
@@ -500,6 +500,27 @@ fn mirror_near_zero_normal_rejected() {
         plane_normal: [1e-20, 0.0, 0.0],
     });
     assert_operation_fails_with(result, "zero");
+}
+
+#[test]
+fn mirror_non_finite_normal_rejected() {
+    let mut kernel = OcctKernel::new();
+    let box_h = kernel
+        .execute(&GeometryOp::Box {
+            size_x: Value::Real(10.0),
+            size_y: Value::Real(10.0),
+            size_z: Value::Real(10.0),
+        })
+        .unwrap();
+    let result = kernel.execute(&GeometryOp::Mirror {
+        target: box_h.id,
+        plane_origin: [0.0, 0.0, 0.0],
+        plane_normal: [f64::NAN, 0.0, 1.0],
+    });
+    assert_operation_fails_with(
+        result,
+        "mirror plane normal must be a finite non-zero vector",
+    );
 }
 
 // --- Scale tests (task-311 step-5) ---

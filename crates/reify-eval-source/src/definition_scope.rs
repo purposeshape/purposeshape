@@ -1,16 +1,18 @@
 //! The scope a unit of source compiles in, built from the existing compile's
-//! template of the definition whose instance it reads and the templates the
-//! modules its names bind in see.
+//! template of the definition whose instance it reads, or from a purpose's
+//! own cells, and the templates the modules its names bind in see.
 
 use std::collections::{BTreeMap, HashMap};
 
 use reify_compiler::{
-    CompilationScope, CompiledGuardedGroup, CompiledPort, GuardedDeclGroup, SubComponentDecl,
-    TopologyTemplate, TraitContracts, UnitRegistry, ValueCellDecl, assoc_fn_keys,
+    CompilationScope, CompiledPort, GuardedDeclGroup, SubComponentDecl, TopologyTemplate,
+    TraitContracts, UnitRegistry, ValueCellDecl, assoc_fn_keys,
 };
-use reify_core::{DefinitionName, Type};
+use reify_core::{DefinitionName, SourceSpan, Type};
 
 use crate::module_context::{ModuleContext, SubTarget};
+use crate::structure_names;
+use crate::type_arguments::ResolvedSubs;
 
 /// What one unit's expressions resolve names against: the existing compile's
 /// template of the definition whose instance its own names read, the
@@ -18,7 +20,7 @@ use crate::module_context::{ModuleContext, SubTarget};
 /// trait contracts its calls and type parameters read, held together so that
 /// a scope is never built over another registry.
 pub(crate) struct DefinitionNames<'t, 'm> {
-    own: &'t TopologyTemplate,
+    own: Own<'t>,
     units: &'t UnitRegistry,
     /// The contracts of the module whose text the unit is: a trait-qualified
     /// call names a trait there. For a member inherited from a trait, the
@@ -35,6 +37,24 @@ pub(crate) struct DefinitionNames<'t, 'm> {
     /// any kind; a call is lowered as a constructor only for a structure
     /// entry.
     registry: HashMap<String, &'m TopologyTemplate>,
+    /// The name each sub of `own` whose target resolves is registered under,
+    /// by its span and name.
+    sub_keys: HashMap<(SourceSpan, String), String>,
+}
+
+/// What a unit's own names are the members of.
+#[derive(Clone, Copy)]
+enum Own<'t> {
+    /// A structure or occurrence definition, by its existing-compile template.
+    Definition(&'t TopologyTemplate),
+    /// A purpose, which has no template: its own cells are its value
+    /// parameters and `let`s, each with its type; `traits` are the member
+    /// types of each trait a subject of it is typed by.
+    Purpose {
+        name: &'t str,
+        cells: &'t [(String, Type)],
+        traits: &'t [(String, HashMap<String, Type>)],
+    },
 }
 
 impl<'t, 'm> DefinitionNames<'t, 'm> {
@@ -48,8 +68,40 @@ impl<'t, 'm> DefinitionNames<'t, 'm> {
     /// its unit binds its constructor names and quantities, and reads its
     /// trait calls, in `module`, the conformer's module. The functions and
     /// enums it names bind in its text's module, the trait's.
-    pub(crate) fn own(own: &'t TopologyTemplate, module: &'t ModuleContext<'m>) -> Self {
-        Self::over(own, module, module, own_bindings(own, module))
+    ///
+    /// Each of `own`'s subs binds to its target as `subs` resolves it, and
+    /// every type argument `own` or its subs' targets are substituted with
+    /// binds under its registered name. A type argument spelled plainly
+    /// (`structure_names::spelling`) is a name `module` already binds to it.
+    pub(crate) fn own(
+        own: &'t TopologyTemplate,
+        module: &'t ModuleContext<'m>,
+        subs: &'m ResolvedSubs<'m>,
+    ) -> Self {
+        let (bound, sub_keys) = own_bindings(own, module, subs);
+        Self::over(Own::Definition(own), module, module, bound, sub_keys)
+    }
+
+    /// The names of a unit written in the body of the purpose `name`,
+    /// declared in `module`: the module's constructor view. Its own names are
+    /// `cells`, the purpose's value parameters and `let`s; a member of a
+    /// subject typed by one of `traits` is typed as the trait declares it.
+    pub(crate) fn purpose(
+        name: &'t str,
+        cells: &'t [(String, Type)],
+        traits: &'t [(String, HashMap<String, Type>)],
+        module: &'t ModuleContext<'m>,
+    ) -> Self {
+        let bound = module
+            .constructors()
+            .map(|(written, definition)| (written.to_string(), definition))
+            .collect();
+        let own = Own::Purpose {
+            name,
+            cells,
+            traits,
+        };
+        Self::over(own, module, module, bound, HashMap::new())
     }
 
     /// The names of a unit written in a sub's braces: in the text of
@@ -67,32 +119,48 @@ impl<'t, 'm> DefinitionNames<'t, 'm> {
     /// `None` when the target's module binds a name to another definition
     /// than the writer's text does: the compile scope holds one registry for
     /// both.
+    ///
+    /// The writer's subs bind as `writer_subs` resolves them, and the
+    /// target's as `target_subs` does. Every type argument the writer, the
+    /// target or their subs' targets are substituted with binds under its
+    /// registered name. A type argument spelled plainly
+    /// (`structure_names::spelling`) is a name the scope already binds to it.
     pub(crate) fn braces(
         target: &SubTarget<'m>,
         target_module: &'t ModuleContext<'m>,
-        writer: &TopologyTemplate,
+        writer: (&TopologyTemplate, &'m ResolvedSubs<'m>),
         text: &'t ModuleContext<'m>,
+        target_subs: &'m ResolvedSubs<'m>,
     ) -> Option<Self> {
-        let mut bound = own_bindings(writer, text);
-        for (written, definition) in sub_bindings(target.template, target_module) {
+        let (mut bound, _) = own_bindings(writer.0, text, writer.1);
+        let (target_bound, sub_keys) = sub_bindings(target.template, target_module, target_subs);
+        for (written, definition) in target_bound {
             if bound
-                .get(written)
+                .get(&written)
                 .is_some_and(|writers| writers.name != definition.name)
             {
                 return None;
             }
-            bound.insert(written.to_string(), definition);
+            bound.insert(written, definition);
         }
-        Some(Self::over(target.template, text, target_module, bound))
+        bound.extend(type_argument_bindings(target_subs));
+        Some(Self::over(
+            Own::Definition(target.template),
+            text,
+            target_module,
+            bound,
+            sub_keys,
+        ))
     }
 
     /// The names of a unit about an instance of `own`, declared in
     /// `declaring`, written in the text of `text`, with `bound` its bindings.
     fn over(
-        own: &'t TopologyTemplate,
+        own: Own<'t>,
         text: &'t ModuleContext<'m>,
         declaring: &'t ModuleContext<'m>,
         bound: HashMap<String, SubTarget<'m>>,
+        sub_keys: HashMap<(SourceSpan, String), String>,
     ) -> Self {
         let registry = bound
             .iter()
@@ -105,16 +173,46 @@ impl<'t, 'm> DefinitionNames<'t, 'm> {
             bounds: declaring.trait_contracts(),
             bound,
             registry,
+            sub_keys,
         }
     }
 
     /// The scope the unit's expressions compile in.
     pub(crate) fn scope(&self) -> CompilationScope<'_> {
-        let mut scope = scope_over(self.own, &self.registry, self.units);
+        let mut scope = match self.own {
+            Own::Definition(own) => {
+                let mut scope = scope_over(own, &self.registry, &self.sub_keys, self.units);
+                self.bounds.apply_bounds(&mut scope, type_param_bounds(own));
+                scope
+            }
+            Own::Purpose {
+                name,
+                cells,
+                traits,
+            } => purpose_scope_over(name, cells, traits, &self.registry, self.units),
+        };
         self.calls.apply_calls(&mut scope);
-        self.bounds
-            .apply_bounds(&mut scope, type_param_bounds(self.own));
         scope
+    }
+
+    /// The template of the definition the unit's own names are the members
+    /// of; `None` for a purpose's.
+    pub(crate) fn template(&self) -> Option<&'t TopologyTemplate> {
+        match self.own {
+            Own::Definition(own) => Some(own),
+            Own::Purpose { .. } => None,
+        }
+    }
+
+    /// The type of the own cell `name`, as the scope registers it.
+    pub(crate) fn cell_type(&self, name: &str) -> Option<&'t Type> {
+        match self.own {
+            Own::Definition(own) => template_cell_type(own, name),
+            Own::Purpose { cells, .. } => cells
+                .iter()
+                .find(|(cell, _)| cell == name)
+                .map(|(_, ty)| ty),
+        }
     }
 
     /// The definition a constructor call of `written`, compiled in
@@ -126,34 +224,65 @@ impl<'t, 'm> DefinitionNames<'t, 'm> {
     }
 }
 
+/// Each name bound in a scope, with the definition it binds to, and the name
+/// each sub is registered under, by its span and name.
+type Bindings<'m> = (
+    HashMap<String, SubTarget<'m>>,
+    HashMap<(SourceSpan, String), String>,
+);
+
 /// The names of `own`'s text in `module`: the module's constructor view,
-/// with the target each of `own`'s subs and match arms binds to in place of
-/// its name's entry.
+/// with the target each of `own`'s subs, as `subs` resolves it, and match
+/// arms binds to in place of its name's entry, and each type argument `subs`
+/// records.
 fn own_bindings<'m>(
     own: &TopologyTemplate,
     module: &ModuleContext<'m>,
-) -> HashMap<String, SubTarget<'m>> {
+    subs: &'m ResolvedSubs<'m>,
+) -> Bindings<'m> {
     let mut bound: HashMap<String, SubTarget<'m>> = module
         .constructors()
         .map(|(written, definition)| (written.to_string(), definition))
         .collect();
-    bound.extend(
-        sub_bindings(own, module).map(|(written, definition)| (written.to_string(), definition)),
-    );
-    bound
+    let (own_bound, sub_keys) = sub_bindings(own, module, subs);
+    bound.extend(own_bound);
+    bound.extend(type_argument_bindings(subs));
+    (bound, sub_keys)
 }
 
-/// Each name `own`'s subs and match arms write that binds to a definition in
-/// `module`, with that definition.
-fn sub_bindings<'a, 'm>(
-    own: &'a TopologyTemplate,
-    module: &'a ModuleContext<'m>,
-) -> impl Iterator<Item = (&'a str, SubTarget<'m>)> {
-    sub_bound_names(own).filter_map(|written| Some((written, module.sub_target(written)?)))
+/// Each type argument `subs` records, under its registered name, which binds
+/// it in every scope.
+fn type_argument_bindings<'m>(
+    subs: &'m ResolvedSubs<'m>,
+) -> impl Iterator<Item = (String, SubTarget<'m>)> {
+    subs.arguments()
+        .map(|argument| (structure_names::registered_name(&argument.name), argument))
 }
 
-/// The names `own`'s subs and match arms write.
-fn sub_bound_names(own: &TopologyTemplate) -> impl Iterator<Item = &str> {
+/// The target each of `own`'s subs binds to, as `subs` resolves it, under
+/// the name it is registered under, and each name `own`'s match arms write
+/// that binds to a definition in `module`. A sub the source does not write
+/// binds by the name the existing compile gives its target.
+fn sub_bindings<'m>(
+    own: &TopologyTemplate,
+    module: &ModuleContext<'m>,
+    subs: &'m ResolvedSubs<'m>,
+) -> Bindings<'m> {
+    let mut bound = HashMap::new();
+    let mut sub_keys = HashMap::new();
+    for sub in &own.sub_components {
+        let target = match subs.target(sub.span, &sub.name) {
+            Some(Ok(target)) => target,
+            Some(Err(_)) => continue,
+            None => match module.sub_target(sub.element_structure_name()) {
+                Some(target) => target,
+                None => continue,
+            },
+        };
+        let key = registry_key(sub, &target);
+        sub_keys.insert((sub.span, sub.name.clone()), key.clone());
+        bound.insert(key, target);
+    }
     let arms = own
         .match_arm_groups
         .iter()
@@ -162,10 +291,22 @@ fn sub_bound_names(own: &TopologyTemplate) -> impl Iterator<Item = &str> {
             Type::StructureRef(arm_def) => Some(arm_def.as_str()),
             _ => None,
         });
-    own.sub_components
-        .iter()
-        .map(|sub| sub.element_structure_name())
-        .chain(arms)
+    for written in arms {
+        if let Some(target) = module.sub_target(written) {
+            bound.insert(written.to_string(), target);
+        }
+    }
+    (bound, sub_keys)
+}
+
+/// The name `sub`'s `target` is registered under: a specialisation's
+/// [`structure_names::registered_name`], else the name the sub writes.
+fn registry_key(sub: &SubComponentDecl, target: &SubTarget<'_>) -> String {
+    if target.name.type_arguments().is_empty() {
+        sub.element_structure_name().to_string()
+    } else {
+        structure_names::registered_name(&target.name)
+    }
 }
 
 /// Each of `own`'s type parameters, with the names of the traits bounding it.
@@ -192,8 +333,12 @@ pub(crate) fn declares(own: &TopologyTemplate, name: &str) -> bool {
 enum Registered<'t> {
     /// A value cell, other than one the existing compile makes for itself.
     Cell(&'t ValueCellDecl),
-    /// A cell of a guarded group, present as the group's guard says.
-    GuardedCell(&'t CompiledGuardedGroup, &'t ValueCellDecl),
+    /// A cell of a guarded group, present as the group's guard says. It is
+    /// registered with no guard, and only where no cell of its name was
+    /// registered before it: a source unit reads a name's id and type alone,
+    /// and that type is the one [`template_cell_type`] gives, the first over
+    /// the same order.
+    GuardedCell(&'t ValueCellDecl),
     Sub(&'t SubComponentDecl),
     /// A realization, by its name.
     Realization(&'t str),
@@ -204,7 +349,7 @@ enum Registered<'t> {
 impl Registered<'_> {
     fn name(&self) -> &str {
         match self {
-            Self::Cell(cell) | Self::GuardedCell(_, cell) => &cell.id.member,
+            Self::Cell(cell) | Self::GuardedCell(cell) => &cell.id.member,
             Self::Sub(sub) => &sub.name,
             Self::Realization(name) => name,
             Self::Port(port) => &port.name,
@@ -221,11 +366,7 @@ fn registered(own: &TopologyTemplate) -> impl Iterator<Item = Registered<'_>> {
         .iter()
         .filter(|cell| !cell.id.member.starts_with("__"))
         .map(Registered::Cell);
-    let guarded = own.guarded_groups.iter().flat_map(|group| {
-        group
-            .member_decls()
-            .map(move |cell| Registered::GuardedCell(group, cell))
-    });
+    let guarded = own.guarded_member_decls().map(Registered::GuardedCell);
     let subs = own.sub_components.iter().map(Registered::Sub);
     let realizations = own
         .realizations
@@ -242,11 +383,58 @@ fn registered(own: &TopologyTemplate) -> impl Iterator<Item = Registered<'_>> {
         .chain(groups)
 }
 
+/// The type the existing compile gave the cell `name` of `template`, from its
+/// value cells, its guarded groups' members, its ports' members, which it
+/// names `port.cell`, or its match-arm groups.
+pub(crate) fn template_cell_type<'t>(
+    template: &'t TopologyTemplate,
+    name: &str,
+) -> Option<&'t Type> {
+    let cells = template
+        .all_value_cells()
+        .chain(template.ports.iter().flat_map(|port| &port.members));
+    cells
+        .filter(|cell| cell.id.member == name)
+        .map(|cell| &cell.cell_type)
+        .next()
+        .or_else(|| {
+            template
+                .match_arm_groups
+                .iter()
+                .find(|group| group.name == name)
+                .and_then(|group| group.arms.first())
+                .map(|arm| &arm.arm_type)
+        })
+}
+
+/// The scope the expressions of the purpose `name` compile in, over
+/// `registry` and `units`, before its trait contracts are applied: `cells`
+/// registered as its own, and `traits`' member types. A purpose is no
+/// entity: nothing in it is `self` (PRD D10(e)).
+fn purpose_scope_over<'u>(
+    name: &str,
+    cells: &[(String, Type)],
+    traits: &[(String, HashMap<String, Type>)],
+    registry: &'u HashMap<String, &'u TopologyTemplate>,
+    units: &'u UnitRegistry,
+) -> CompilationScope<'u> {
+    let mut scope = CompilationScope::new(name);
+    scope.set_template_registry(registry);
+    scope.set_unit_registry(units);
+    for (cell, ty) in cells {
+        scope.register(cell, ty.clone());
+    }
+    scope.trait_member_types.extend(traits.iter().cloned());
+    scope
+}
+
 /// The scope the expressions of `own` compile in, over `registry` and
-/// `units`, before its trait contracts are applied.
+/// `units`, before its trait contracts are applied; each sub's target is
+/// registered under its name in `sub_keys`.
 fn scope_over<'u>(
     own: &'u TopologyTemplate,
     registry: &'u HashMap<String, &'u TopologyTemplate>,
+    sub_keys: &HashMap<(SourceSpan, String), String>,
     units: &'u UnitRegistry,
 ) -> CompilationScope<'u> {
     let mut scope = CompilationScope::new(&own.name);
@@ -256,12 +444,13 @@ fn scope_over<'u>(
     for member in registered(own) {
         match member {
             Registered::Cell(cell) => scope.register(&cell.id.member, cell.cell_type.clone()),
-            Registered::GuardedCell(group, cell) => scope.register_guarded(
-                &cell.id.member,
-                cell.cell_type.clone(),
-                group.guard_value_cell.clone(),
-            ),
-            Registered::Sub(sub) => register_sub(&mut scope, sub, registry),
+            Registered::GuardedCell(cell) => {
+                scope.register_if_absent(&cell.id.member, cell.cell_type.clone());
+            }
+            Registered::Sub(sub) => {
+                let key = sub_keys.get(&(sub.span, sub.name.clone()));
+                register_sub(&mut scope, sub, key, registry);
+            }
             Registered::Realization(name) => {
                 scope.geometry_realization_names.insert(name.to_string());
             }
@@ -289,15 +478,17 @@ fn scope_over<'u>(
     scope
 }
 
-/// Register the sub `sub` in `scope`: its element's name, whether it is a
-/// collection or keyed, and, for an element `registry` holds, its members,
-/// associated functions and traits.
+/// Register the sub `sub` in `scope`: the name its target is registered
+/// under (`key`, for one whose target resolves; else the name the existing
+/// compile gives it), whether it is a collection or keyed, and, for a target
+/// `registry` holds, its members, associated functions and traits.
 fn register_sub<'u>(
     scope: &mut CompilationScope<'u>,
     sub: &SubComponentDecl,
+    key: Option<&String>,
     registry: &'u HashMap<String, &'u TopologyTemplate>,
 ) {
-    let element = sub.element_structure_name().to_string();
+    let element = key.map_or_else(|| sub.element_structure_name().to_string(), Clone::clone);
     scope
         .sub_component_types
         .insert(sub.name.clone(), element.clone());

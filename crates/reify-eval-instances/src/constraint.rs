@@ -2,16 +2,16 @@
 //! evaluated in rounds as a cell's is, answers a verdict about what it
 //! read; blocked by the first failed read, or this crate's failure naming
 //! what the unit asks that no kind evaluates yet. A guarded constraint
-//! reads its guards first ([`guards::hold`]).
+//! chooses its declaration by its guards first ([`declaration_choice::choose`]).
 
 use reify_eval_core::{Cx, Hash128, Kind, KindId, Produced, Ref};
 use reify_eval_source::Unit;
 
 use crate::adapter::drive::{self, Ended};
 use crate::core_seam;
+use crate::declaration_choice;
 use crate::declarations::UNIT;
 use crate::failure::InstanceFailure;
-use crate::guards;
 use crate::kind_ids;
 use crate::verdict::Verdict;
 
@@ -20,10 +20,10 @@ pub(crate) struct ConstraintKind;
 impl Kind for ConstraintKind {
     type Out = Verdict;
     const ID: KindId = kind_ids::CONSTRAINT;
-    const VERSION: u32 = 4;
+    const VERSION: u32 = 5;
 
     async fn run(cx: &Cx) -> Produced<Verdict> {
-        if let Err(answered) = guards::hold(cx, Self::ID).await {
+        if let Err(answered) = declaration_choice::choose(cx, Self::ID).await {
             return answered;
         }
         let unit = match core_seam::need::<Unit, _>(cx, &Ref::binding(UNIT)).await {
@@ -38,11 +38,15 @@ impl Kind for ConstraintKind {
             Ended::Unsupplied(unbuilt) => {
                 core_seam::failed(kind_ids::CONSTRAINT, &InstanceFailure::NotBuilt(unbuilt))
             }
-            Ended::Failed(failure) => core_seam::failed(kind_ids::CONSTRAINT, &failure),
         }
     }
 
     fn content(out: &Verdict) -> Option<Hash128> {
         Some(out.content())
+    }
+
+    fn size(out: &Verdict) -> u64 {
+        let bytes = std::mem::size_of_val(out) + std::mem::size_of_val(out.about.as_slice());
+        u64::try_from(bytes).unwrap_or(u64::MAX)
     }
 }

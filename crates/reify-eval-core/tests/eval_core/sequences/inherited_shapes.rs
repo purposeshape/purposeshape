@@ -82,7 +82,7 @@ fn rested_on_came_to_read(
 ) -> bool {
     let is_solve = earlier
         .answer(node)
-        .is_ok_and(|answer| answer.node == Some(ToyKind::Solve));
+        .is_ok_and(|answer| matches!(answer.node, Some(ToyKind::Solve(_))));
     let Some(rested_on) = is_solve.then(|| RestedOn::of(earlier, node)).flatten() else {
         return false;
     };

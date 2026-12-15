@@ -4,10 +4,10 @@ use reify_core::{Diagnostic, DiagnosticCode, DiagnosticLabel, SourceSpan};
 use reify_ir::CompiledFunction;
 
 use crate::arg_check::{check_arg_count_at_least, check_arg_count_exact};
-use crate::expr::try_emit_cross_sub_geometry;
 use crate::geometry::{GeometryConstraintSink, compile_geometry_call};
 use crate::geometry_list::{GeometryListArg, push_element_cap_error, resolve_geometry_list_arg};
 use crate::geometry_operand;
+use crate::member_access::try_emit_cross_sub_geometry;
 use crate::scope::CompilationScope;
 use crate::types::{BooleanOp, CompiledGeometryOp, GeomRef};
 

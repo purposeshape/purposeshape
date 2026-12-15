@@ -28,12 +28,27 @@ the hook env, 22/22 green outside it). **#7106** fixes the leak and lands these 
 contents are embedded verbatim in that task). After these amendments no binding resolves to a FAIL
 value — the batch queues clean.
 
+*(Amendment 2026-12-15, task #7100: the three fixtures were re-measured with a release `reify` built
+from main `e8c71d9346` plus #7100 steps 1-6 (task/7100 pre-rebase) and rewritten to that
+measurement. `adv_beta_undef_arith_control.ri` never reached eval: `reify check` exits 1 with
+`structure 'ModalResult' has no member 'topology'`, because `topology` is a written-but-undeclared
+field (its registry entry `MODAL_RESULT_TOPOLOGY_UNDECLARED_WRITE` sits beside `build_modal_result`,
+owner #7097). It is now the control for that disposition, a single member read: declaring
+`topology` in the `.ri` would pass check and stale the registry entry. Its Undef value is held
+Rust-side. `adv_beta_v7_pm_is_real_zero.ri`: eval exits 0 with `pm = undef` and `recip = undef`,
+no note. Dividing by a Real 0.0 is not an eval error: it yields undef with an
+`OpContractViolation` note, which the new in-file control `recip_of_real_zero` shows, so the
+discriminators are pm's printed value and that note. `adv_beta_v7_degraded_arith.ri`: eval exits 0
+with `pm`, `pm_plus_one` and `bc_count` undef and `norm_ratio = 64063`, the sum of the real
+Frobenius norms (0.5 + 64062.5). Its header states that post-#7012 state and keeps the `Real(0.0)`
+claim as the AS-AUTHORED pre-state.)*
+
 ## Leaf table
 
 | Label | Task | Capability bindings |
 |---|---|---|
 | α | (stamped in yaml) | declaration mechanism (INV-PD-2 C1′) following #7079's syntax convention |
-| β | (stamped in yaml) | modal family declared; V7/V8 value-honesty boundary tests (not release-gated); degenerate-builder honest flips |
+| β | (stamped in yaml) | modal family declared; V7/V8 value-honesty boundary tests (not release-gated); degenerate-builder honest flips *(Amendment 2026-12-15, task #7100: the flips were descoped by gap-fill K5-1; S15 ζ₀ #9287 deleted the degenerate builders, so there is nothing to flip)* |
 | δ | (stamped in yaml) | full ~22-file producer-family sweep + declarations — **intermediate, precedes γ** (ADV-γ-7) |
 | γ | (stamped in yaml) | `reify-audit --pattern PVAC` + allowlist + D9 stats dispatch + same-diff infra registration |
 | ε | (stamped in yaml) | doc-truth cleanup (stale `task 4578` prose; false θ/ι consumer claim) |
@@ -57,6 +72,14 @@ achievable on main today. **degraded-cite-7012-live** (PASS): #7012 pending, ver
 **part-topology-allowlist-owner-live** (PASS): owner filed at this decompose (ζ discharge — the
 whole-printer-modal session had no filed tasks at decompose time, checked twice). All `manual`:
 substrate/task-store facts whose continuous check is PVAC failure mode (c).
+*(Amendment 2026-12-15, task #7100: **modal-producer-sites-wired**: `placeholder_part` has two
+production sites, `build_modal_result` and `run_transient_response`; `build_modal_topology_value`
+and `degenerate_modal_result` were deleted by ζ #8693 / ζ₀ #9287. **degraded-cite-7012-live**:
+#7012 is done, and the degraded entries cite no task (PRD §7). The yaml's
+**mechanism-modal-fake-family-allowlisted-to-7012** is superseded by #7012's ruling:
+`boundary_conditions`, `shape` and `participation_mass` are degraded and the two norms populated.
+The yaml sidecar's β binding text is the AS-AUTHORED decompose record, and this amendment
+supersedes it.)*
 
 **γ — pattern-enum-substrate** (PASS, corrected per ADV-γ-8): `pub enum Pattern` + per-pattern
 module family live — the additive shape covers failure modes (a)–(d) only; the (e) vacuity floor

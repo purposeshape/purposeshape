@@ -234,28 +234,32 @@ fn parse_constraint_def_error_param() {
     // `Box` as a bare named type and the trailing `<...` as a range expression,
     // so `Box<>` parses with no MISSING node. `Box<,>` still has no valid parse
     // other than the MISSING-type-arg recovery, so it remains a clean probe for
-    // the `check_and_lower!` has_error path.)
+    // the leaf refusal of a faulty constraint param.)
     //
-    // Without `check_and_lower!` (before step-18), `self.lower_param()` is called
-    // directly: it succeeds (name "wall" is found) and silently adds the malformed
-    // param to params with no diagnostic pushed.
-    //
-    // After step-18 fix, `check_and_lower!` detects `has_error()`, emits
-    // 'invalid constraint param: ...', and skips the param entirely.
+    // The leaf guard `lower_guarded` lowers the param first, so the type-argument
+    // lowering's precise message speaks at the MISSING type arg, and the guard's own
+    // `invalid constraint param:` stays silent. The param is still refused: a faulty
+    // param never reaches `params`.
     let source = "constraint def Bad { param wall : Box<,>  x > 0 }";
     let (decls, errors) = parse_decls(source);
-    assert!(
-        !errors.is_empty(),
-        "expected parse errors for malformed param_declaration (Box<,> has MISSING type arg), got none"
+    assert_eq!(
+        errors.len(),
+        1,
+        "expected exactly one error, got: {errors:?}"
+    );
+    assert_eq!(errors[0].message, "syntax error in type argument list");
+    let missing_type_arg = source.find("<,").unwrap() + 1;
+    assert_eq!(
+        errors[0].span.start as usize, missing_type_arg,
+        "expected the error at the MISSING type arg, got: {errors:?}"
     );
     assert!(
-        errors
+        !errors
             .iter()
             .any(|e| e.message.contains("invalid constraint param")),
-        "expected an error message containing 'invalid constraint param', got: {:?}",
-        errors
+        "the inner message must pre-empt the leaf refusal, got: {errors:?}"
     );
-    // The constraint should still be constructed: 0 params (bad param skipped), 1 valid predicate.
+    // The constraint should still be constructed: 0 params (bad param refused), 1 valid predicate.
     assert_eq!(
         decls.len(),
         1,
@@ -267,7 +271,7 @@ fn parse_constraint_def_error_param() {
             assert_eq!(
                 c.params.len(),
                 0,
-                "expected 0 params (malformed param skipped by check_and_lower!)"
+                "expected 0 params (malformed param refused by its leaf guard)"
             );
             assert_eq!(c.predicates.len(), 1, "expected 1 valid predicate (x > 0)");
         }

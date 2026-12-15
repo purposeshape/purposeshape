@@ -3,28 +3,26 @@
 //!
 //! The first code is `no-kind-supplied` (PRD 5.4): a member that no kind
 //! evaluates, because its row of the table of member kinds is empty, or
-//! because it is under a guard θ₂ (#10648) owns: at or below an else branch
-//! or a match arm, or one of several declarations of a name; or a cell
+//! because it is written under a guard of a port's body, where no guard
+//! cell is built; or what this crate does not build ([`Unbuilt`]): a cell
 //! whose unit asks something no kind of this crate evaluates yet, which
-//! names it (PRD 5.5); or something a sub's declarer wrote for it with no
-//! unit. A member whose presence is undetermined answers the code of
-//! [`crate::presence`], a description of its own.
+//! names it (PRD 5.5), something a sub's declarer wrote for it with no
+//! unit, or several declarations of a name, or several guarded arguments
+//! for a parameter, that no rule built yet chooses among. A member whose
+//! presence is undetermined answers the code of [`crate::presence`], and
+//! one two of whose declarations hold that of
+//! [`crate::ambiguous_declaration`], each a description of its own. The
+//! second is
+//! `type-argument-unresolved`: a sub whose target is generic and one of
+//! whose type arguments gives no definition, so it instantiates nothing.
 //!
 //! A list collection's count answers a code of its own where the collection
 //! is present but its count is not given (`count-not-given`), is given by
 //! more than one count constraint (`count-given-more-than-once`), or is
 //! negative (`count-negative`): D13 item 2.
-//!
-//! A unit whose evaluation makes an instance in an iteration over a set
-//! answers `made-in-set-iteration`: Q-I11 (esc-11203-2) rules a set's order
-//! unobservable, and a made instance is named by the indices of the
-//! iterations it is made in (contract 7.1), so no name is free of that
-//! order. It is a failure of its own, not unbuilt: no leaf is planned to
-//! build it. An instance opened there is unbuilt, not refused
-//! ([`Unbuilt::OpenInSetIteration`]).
 
 use reify_eval_core::Hash128;
-use reify_eval_source::MemberKind;
+use reify_eval_source::{MemberKind, UnresolvedTypeArgument};
 
 use crate::content::content_of;
 
@@ -32,14 +30,13 @@ use crate::content::content_of;
 pub enum InstanceFailure {
     NoKindSupplied {
         member: MemberKind,
-        /// Under a guard θ₂ (#10648) owns: in an alternative, or one of
-        /// several declarations of a name where any is guarded.
+        /// Written under a guard of a port's body, where no guard cell is
+        /// built (PRD 5.4, ports).
         under_guard: bool,
     },
     NotBuilt(Unbuilt),
+    TypeArgumentUnresolved(UnresolvedTypeArgument),
     Count(CountFailure),
-    /// An instance made in an iteration over a set (Q-I11, esc-11203-2).
-    MadeInSetIteration,
 }
 
 impl InstanceFailure {
@@ -48,10 +45,10 @@ impl InstanceFailure {
             InstanceFailure::NoKindSupplied { .. } | InstanceFailure::NotBuilt(_) => {
                 "no-kind-supplied"
             }
+            InstanceFailure::TypeArgumentUnresolved(_) => "type-argument-unresolved",
             InstanceFailure::Count(CountFailure::NotGiven) => "count-not-given",
             InstanceFailure::Count(CountFailure::GivenMoreThanOnce) => "count-given-more-than-once",
             InstanceFailure::Count(CountFailure::Negative) => "count-negative",
-            InstanceFailure::MadeInSetIteration => "made-in-set-iteration",
         }
     }
 
@@ -87,14 +84,16 @@ pub enum Unbuilt {
     /// parameter read into its instance's value included (#10611).
     SelectorOrGeometry,
     /// A purpose's reflective query on its subject, or the reflective list
-    /// of cells the old engine expands one to (#10657).
+    /// of cells the old engine expands one to: what either means on this
+    /// core, where a subject is a place, is not designed yet (#11510).
     PurposeReflection,
     /// A meta access, which the evaluator cannot answer without the meta
     /// blocks no cell is given (#10865).
     MetaAccess,
     /// An instance read as a value where no `as-value` is read: a read the
-    /// second output's walk did not type as an instance, such as one of a
-    /// match arm's cluster (#10648); an argument the arguments verdict
+    /// second output's walk did not type as an instance, such as a bare
+    /// read of a cluster that the walk types opaque; an argument the
+    /// arguments verdict
     /// judges whose member is an instance; or a member read of a value met
     /// in mid-expression whose member, in the instance opened from that
     /// value, is an instance or a collection.
@@ -109,17 +108,14 @@ pub enum Unbuilt {
     /// name. Only a value a built-in minted can be one; how such a value
     /// names its definition is #11460's.
     UnopenableValue,
-    /// A member read that opens a value met in mid-expression, reached
-    /// through an iteration over a set. A made instance there is refused
-    /// (Q-I11), but an opened one is never counted and is the value it is
-    /// opened from; whether it is refused too, or keyed by that value, is
-    /// the ruling #11459 asks for.
-    OpenInSetIteration,
     /// An unknown the member table marks unlisted
     /// ([`reify_eval_source::UnlistedUnknown`]), so no instance declares a
     /// cell for it: a `problem` holding one is refused, and a cell reading
     /// one answers this. A constructor's `auto` argument that rule F gives
-    /// no anchor is one (reify-eval-source's `auto_anchors`).
+    /// no anchor is one (reify-eval-source's `auto_anchors`), as is an
+    /// applied constraint's or a purpose application's `auto` argument. A
+    /// sub's `at auto` and a connector's `auto` argument are not: each is
+    /// listed, an unknown of the declarer.
     Unknown,
     /// The solve's node at `/solves`, whose row of the table of member
     /// kinds is empty: the solve design's (#10610).
@@ -129,6 +125,16 @@ pub enum Unbuilt {
     /// braces, where no one scope binds the names written there, a bare name
     /// of the braces binding two definitions.
     WrittenWithNoUnit,
+    /// A name declared more than once whose declarations rule E's
+    /// evaluation does not build: several collections, unknowns, ports or
+    /// geometry members, a sub written with `at`, or declarations writing
+    /// an `auto`. Answered under the choice of its declarations, by the
+    /// name and by a sub's placement, and by the problem of the instance
+    /// that lists the name.
+    SeveralDeclarations,
+    /// A parameter given several braces assignments, any of them guarded:
+    /// no rule yet says which is given.
+    SeveralGuardedArguments,
     /// A constructor call the walk reaches through an evaluation that no
     /// call site numbers, so its instance would have no name (contract
     /// 7.1): in the lambda a field holds, applied by `sample`, by a composed
@@ -159,4 +165,12 @@ pub enum Unbuilt {
     /// call of the function itself or of one declared after it, which the
     /// compile does not resolve and the evaluator answers undefined (#7686).
     UnresolvedCall,
+    /// Two functions written in source that the unit reaches, with one name
+    /// and the same parameter types, declared by different modules (two
+    /// library modules' private `helper`s, say). The evaluator looks a call
+    /// up by name and argument types, so it would call one of them for both.
+    /// The second output finds them
+    /// ([`reify_eval_source::Unit::indistinguishable_functions`]), and no
+    /// leaf of the PRD builds it.
+    IndistinguishableFunctions,
 }

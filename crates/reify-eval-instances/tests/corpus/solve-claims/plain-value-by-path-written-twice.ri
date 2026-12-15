@@ -1,0 +1,3 @@
+structure def Leaf  { param t : Length = auto   constraint t >= 3mm   constraint t <= 9mm   pub let mass = t * 2 }
+structure def Mid5  { sub leaf : Leaf { t = 5mm } }
+structure def TopS4 { sub m : Mid5 { leaf.t = 4mm } }

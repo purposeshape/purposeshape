@@ -32,8 +32,8 @@
 
 use reify_ast::{FnDef, TraitDecl};
 
-use crate::CompiledModule;
 use crate::compile_builder::ctx::CompilationCtx;
+use crate::types::CompiledModule;
 
 /// Pre-compute the trait-name, structure/occurrence-name and declared-fn-name
 /// sets and store them on `ctx` for consumption by downstream phases.

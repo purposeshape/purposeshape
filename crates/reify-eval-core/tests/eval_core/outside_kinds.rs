@@ -78,7 +78,7 @@ impl Kind for Presence {
 
     async fn run(cx: &Cx) -> Produced<Members> {
         let condition = Ref::binding("condition");
-        Produced::Outcome(match cx.read::<bool>(&condition).await {
+        Produced::Deterministic(match cx.read::<bool>(&condition).await {
             Outcome::Value(holds) if *holds => cx.read::<Members>(&Ref::binding("members")).await,
             Outcome::Value(_) => Outcome::Absent,
             Outcome::Absent => Outcome::Failure(undetermined(condition, Found::Absent)),
@@ -96,6 +96,10 @@ impl Kind for Presence {
 
     fn steps(out: &Members) -> impl Iterator<Item = Step> {
         out.0.keys().cloned()
+    }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
     }
 }
 
@@ -119,7 +123,7 @@ impl Kind for Why {
     const VERSION: u32 = 1;
 
     async fn run(cx: &Cx) -> Produced<Undetermined> {
-        Produced::Outcome(match cx.read::<Members>(&Ref::binding("subject")).await {
+        Produced::Deterministic(match cx.read::<Members>(&Ref::binding("subject")).await {
             Outcome::Failure(Failure::Described { description, .. }) => description
                 .read::<Undetermined>()
                 .cloned()
@@ -130,6 +134,10 @@ impl Kind for Why {
 
     fn content(out: &Undetermined) -> Option<Hash128> {
         Some(out.content())
+    }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
     }
 }
 

@@ -120,6 +120,67 @@ impl SampledField {
             oob_emitted: AtomicBool::new(false),
         }
     }
+
+    /// Whether `self` and `other` sample the same physical grid: equal kind,
+    /// interpolation, bounds, spacing and axis grids, with floats compared by
+    /// bit pattern as `PartialEq` does (`+0.0` and `-0.0` differ, same-bit
+    /// NaNs match).
+    ///
+    /// The predicate ignores `name`, `data` and `oob_emitted`, so a caller
+    /// that needs equal payload lengths checks `data.len()` itself.
+    pub fn same_grid(&self, other: &SampledField) -> bool {
+        let SampledField {
+            name: _,
+            kind,
+            bounds_min,
+            bounds_max,
+            spacing,
+            axis_grids,
+            interpolation,
+            data: _,
+            oob_emitted: _,
+        } = self;
+        *kind == other.kind
+            && *interpolation == other.interpolation
+            && floats_bit_eq(bounds_min, &other.bounds_min)
+            && floats_bit_eq(bounds_max, &other.bounds_max)
+            && floats_bit_eq(spacing, &other.spacing)
+            && axis_grids.len() == other.axis_grids.len()
+            && axis_grids
+                .iter()
+                .zip(&other.axis_grids)
+                .all(|(axis, other_axis)| floats_bit_eq(axis, other_axis))
+    }
+
+    /// A field named `name` holding `data` on this field's grid, with a fresh
+    /// out-of-bounds warning flag. `data` may hold a different number of
+    /// components per node than `self.data` does, but on a grid with nodes it
+    /// must hold a whole number of them (a debug assertion).
+    pub fn with_data(&self, name: impl Into<String>, data: Vec<f64>) -> SampledField {
+        let name = name.into();
+        let node_count: usize = self.axis_grids.iter().map(Vec::len).product();
+        debug_assert!(
+            node_count == 0 || data.len().is_multiple_of(node_count),
+            "SampledField::with_data({name:?}): {} values are not a whole number of \
+             components for each of {node_count} grid nodes",
+            data.len(),
+        );
+        SampledField {
+            name,
+            kind: self.kind,
+            bounds_min: self.bounds_min.clone(),
+            bounds_max: self.bounds_max.clone(),
+            spacing: self.spacing.clone(),
+            axis_grids: self.axis_grids.clone(),
+            interpolation: self.interpolation,
+            data,
+            oob_emitted: AtomicBool::new(false),
+        }
+    }
+}
+
+fn floats_bit_eq(xs: &[f64], ys: &[f64]) -> bool {
+    xs.len() == ys.len() && xs.iter().zip(ys).all(|(x, y)| x.to_bits() == y.to_bits())
 }
 
 /// Maximum number of intervals allowed per axis in [`linspace_inclusive`].
@@ -472,5 +533,146 @@ mod regular_3d_layout_tests {
         let mut field = counting_field();
         field.data = (0..48).map(f64::from).collect();
         field.at_3d([1, 2, 3]);
+    }
+}
+
+#[cfg(test)]
+mod grid_identity_tests {
+    use crate::value::{InterpolationKind, SampledField, SampledGridKind};
+    use std::sync::atomic::Ordering;
+
+    /// Non-cubic, so a grid with two axes swapped is a different grid.
+    const COUNTS: [usize; 3] = [2, 3, 4];
+
+    fn grid_field(name: &str) -> SampledField {
+        SampledField::from_fn_3d(
+            name,
+            [-1.0, 0.5, 2.0],
+            [0.5, 0.25, 1.0],
+            COUNTS,
+            |[x, y, z]| x + 10.0 * y + 100.0 * z,
+        )
+    }
+
+    #[test]
+    fn same_grid_ignores_name_data_and_the_oob_flag() {
+        let source = grid_field("stress");
+        let mut other = grid_field("displacement");
+        other.data = vec![7.0; source.data.len() * 3];
+        other.oob_emitted.store(true, Ordering::Release);
+
+        assert!(source.same_grid(&other));
+        assert!(other.same_grid(&source));
+    }
+
+    type Perturbation = fn(&mut SampledField);
+
+    fn one_grid_field_perturbations() -> Vec<(&'static str, Perturbation)> {
+        vec![
+            ("kind", |f| f.kind = SampledGridKind::Regular2D),
+            ("interpolation", |f| {
+                f.interpolation = InterpolationKind::NearestNeighbor
+            }),
+            ("bounds_min", |f| f.bounds_min[1] += 1.0),
+            ("bounds_max", |f| f.bounds_max[2] += 1.0),
+            ("spacing", |f| f.spacing[0] *= 2.0),
+            ("one axis_grids coordinate", |f| f.axis_grids[1][2] += 0.125),
+            ("outer axis_grids count", |f| {
+                f.axis_grids.pop();
+            }),
+            ("one inner axis length", |f| {
+                f.axis_grids[2].push(6.0);
+            }),
+        ]
+    }
+
+    #[test]
+    fn same_grid_rejects_a_difference_in_any_one_grid_field() {
+        let source = grid_field("f");
+        for (label, perturb) in one_grid_field_perturbations() {
+            let mut other = grid_field("f");
+            perturb(&mut other);
+            assert!(
+                !source.same_grid(&other),
+                "{label}: source.same_grid(other)"
+            );
+            assert!(
+                !other.same_grid(&source),
+                "{label}: other.same_grid(source)"
+            );
+        }
+    }
+
+    #[test]
+    fn equality_rejects_a_difference_in_any_one_grid_field_the_name_or_the_data() {
+        let mut cases = one_grid_field_perturbations();
+        cases.push(("name", |f| f.name = "g".to_string()));
+        cases.push(("one data value", |f| f.data[5] += 1.0));
+        cases.push(("data length", |f| f.data.push(0.0)));
+        let source = grid_field("f");
+        for (label, perturb) in cases {
+            let mut other = grid_field("f");
+            perturb(&mut other);
+            assert_ne!(source, other, "{label}");
+            assert_ne!(other, source, "{label}");
+        }
+    }
+
+    #[test]
+    fn same_grid_compares_floats_by_bit_pattern() {
+        let mut positive_zero = grid_field("f");
+        positive_zero.spacing[1] = 0.0;
+        let mut negative_zero = grid_field("f");
+        negative_zero.spacing[1] = -0.0;
+        assert!(!positive_zero.same_grid(&negative_zero), "+0.0 vs -0.0");
+
+        let mut nan_a = grid_field("f");
+        nan_a.bounds_max[0] = f64::NAN;
+        let mut nan_b = grid_field("f");
+        nan_b.bounds_max[0] = f64::NAN;
+        assert!(nan_a.same_grid(&nan_b), "same-bit NaNs");
+
+        let mut other_nan = grid_field("f");
+        other_nan.bounds_max[0] = f64::from_bits(f64::NAN.to_bits() ^ 1);
+        assert!(other_nan.bounds_max[0].is_nan());
+        assert!(
+            !nan_a.same_grid(&other_nan),
+            "NaNs with different bit patterns"
+        );
+    }
+
+    #[test]
+    fn with_data_puts_a_new_payload_on_the_source_grid_with_a_fresh_oob_flag() {
+        let mut source = grid_field("tensor");
+        source.data = (0..24 * 9).map(|n| n as f64).collect();
+        source.oob_emitted.store(true, Ordering::Release);
+        let before = source.clone();
+
+        let projected: Vec<f64> = (0..24).map(|n| -(n as f64)).collect();
+        let result = source.with_data("von_mises", projected.clone());
+
+        assert_eq!(result.name, "von_mises");
+        assert_eq!(result.data, projected);
+        assert!(result.same_grid(&source));
+        assert!(!result.oob_emitted.load(Ordering::Acquire));
+
+        assert_eq!(source, before);
+        assert!(source.oob_emitted.load(Ordering::Acquire));
+    }
+
+    #[test]
+    #[cfg(debug_assertions)]
+    #[should_panic(
+        expected = "25 values are not a whole number of components for each of 24 grid nodes"
+    )]
+    fn with_data_rejects_a_payload_that_is_not_whole_components_per_node() {
+        grid_field("tensor").with_data("von_mises", vec![0.0; 25]);
+    }
+
+    #[test]
+    fn with_data_accepts_any_payload_on_a_grid_with_no_nodes() {
+        let mut empty = grid_field("f");
+        empty.axis_grids[1].clear();
+        assert_eq!(empty.with_data("g", vec![1.0, 2.0]).data, vec![1.0, 2.0]);
     }
 }

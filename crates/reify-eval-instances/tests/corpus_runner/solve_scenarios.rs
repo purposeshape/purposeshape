@@ -3,98 +3,18 @@
 //! test solver of decision D8, driven through `Host` over sources the second
 //! output compiles.
 
-use reify_core::{DefinitionName, DimensionVector};
+use reify_core::{DefinitionName, PathStep};
 use reify_eval_instances::{
-    AnswerFailure, Host, HostAnswer, InstanceFailure, Loaded, MemberKinds, Settings,
-    TestCandidates, Totals, Unbuilt, VerdictAnswer,
+    AnswerFailure, ChildInstancesAnswer, Host, HostAnswer, InstanceFailure, Loaded, MemberKinds,
+    ProblemAnswer, Settings, TestCandidates, Totals, Unbuilt, VerdictAnswer,
 };
-use reify_ir::Value;
 
+use crate::debug_mode::assert_quiet;
+use crate::ordered_answers::{
+    answers, assert_in_both_orders, candidates, mm, satisfied, summary_totals,
+};
 use crate::scenario_builders::{compiled, failed, in_entry, path};
 use crate::solving::{SOLVE_KIND, load};
-
-/// What a fresh host, loaded with `source` and `member_kinds` at `root`,
-/// answers at each of `paths`, asked in that order: with no solve, or,
-/// where `solving` gives candidates, with the test solver over them.
-fn answers(
-    source: &str,
-    root: &str,
-    member_kinds: &MemberKinds,
-    solving: Option<&TestCandidates>,
-    paths: &[&str],
-) -> Vec<HostAnswer> {
-    let definitions = compiled(source);
-    let mut host = match solving {
-        None => Host::new(),
-        Some(_) => Host::with_test_solver(),
-    };
-    let loaded = load(
-        &mut host,
-        &definitions,
-        member_kinds,
-        &[in_entry(root)],
-        &Settings::default(),
-        solving,
-    );
-    paths
-        .iter()
-        .map(|at| {
-            host.answer(&loaded, &path(at))
-                .unwrap_or_else(|error| panic!("`{at}` can be asked: {error}"))
-        })
-        .collect()
-}
-
-/// Asserts that `expected[i]` is what `paths[i]` answers, asked in order and
-/// asked in reverse, each on a fresh host.
-fn assert_in_both_orders(
-    source: &str,
-    root: &str,
-    member_kinds: &MemberKinds,
-    solving: Option<&TestCandidates>,
-    expected: &[(&str, HostAnswer)],
-) {
-    let in_order: Vec<&str> = expected.iter().map(|(at, _)| *at).collect();
-    let reversed: Vec<&str> = in_order.iter().rev().copied().collect();
-    let forward = answers(source, root, member_kinds, solving, &in_order);
-    let backward = answers(source, root, member_kinds, solving, &reversed);
-    for ((at, answer), (forward, backward)) in expected
-        .iter()
-        .zip(forward.iter().zip(backward.iter().rev()))
-    {
-        assert_eq!(forward, answer, "`{at}` asked in order");
-        assert_eq!(backward, answer, "`{at}` asked in reverse");
-    }
-}
-
-fn mm(millimetres: f64) -> Value {
-    Value::Scalar {
-        si_value: millimetres / 1000.0,
-        dimension: DimensionVector::LENGTH,
-    }
-}
-
-fn satisfied() -> HostAnswer {
-    HostAnswer::Verdict(VerdictAnswer::Satisfied)
-}
-
-fn summary_totals(answer: &HostAnswer) -> Totals {
-    match answer {
-        HostAnswer::Summary(summary) => summary.totals(),
-        other => panic!("a summary is asked, not {other:?}"),
-    }
-}
-
-/// The test solver's candidates: each path's list, in order.
-fn candidates(lists: &[(&str, &[Value])]) -> TestCandidates {
-    TestCandidates::new(
-        lists
-            .iter()
-            .map(|(at, values)| (path(at), values.to_vec()))
-            .collect::<Vec<_>>(),
-    )
-    .unwrap_or_else(|refusal| panic!("the candidates {lists:?} are taken: {refusal:?}"))
-}
 
 /// The table of member kinds this crate builds, its solve the test solver.
 fn solving_kinds() -> MemberKinds {
@@ -106,7 +26,7 @@ fn solving_kinds() -> MemberKinds {
 fn solving_host(source: &str, roots: &[&str], solving: &TestCandidates) -> (Host, Loaded) {
     let definitions = compiled(source);
     let roots: Vec<DefinitionName> = roots.iter().map(|root| in_entry(root)).collect();
-    let mut host = Host::with_test_solver();
+    let mut host = Host::debugging_with_test_solver();
     let loaded = load(
         &mut host,
         &definitions,
@@ -351,6 +271,7 @@ fn a_solve_runs_once_for_every_reader_of_its_owner() {
         answer_and_solve_runs(&mut host, &loaded, "Asm.y"),
         (HostAnswer::Value(mm(20.0)), 0)
     );
+    assert_quiet(&mut host);
 }
 
 /// A solve owned by a sub, whose trials walk nothing above that sub, is
@@ -384,6 +305,7 @@ fn a_sub_s_solve_is_reused_at_a_second_place() {
             "`{at_second_place}` reuses the solve `{at_root}` ran"
         );
     }
+    assert_quiet(&mut host);
 }
 
 /// Scenario S6: an owner's solve nests the solve of an instance below it.
@@ -490,7 +412,9 @@ fn scenario_s10() {
     );
     let runs_for = |note: &str| {
         let (mut host, loaded) = solving_host(&source(note), &["Asm"], &solving);
-        answer_and_solve_runs(&mut host, &loaded, "Asm.m.d")
+        let answered = answer_and_solve_runs(&mut host, &loaded, "Asm.m.d");
+        assert_quiet(&mut host);
+        answered
     };
     let (written_w, runs_with_w) = runs_for("w");
     let (written_constant, runs_with_constant) = runs_for("1mm");
@@ -521,5 +445,92 @@ fn a_guarded_braces_default_reads_its_constructor_auto_at_its_owner() {
             ("Asm.h/auto[p#0.t]", HostAnswer::Value(mm(3.0))),
             ("Asm.h.pt", HostAnswer::Value(mm(3.0))),
         ],
+    );
+}
+
+/// Every step list `problem` holds: its unknowns, constraints and
+/// objectives with their guards, and its children's guards and counts.
+fn problem_paths(problem: &ProblemAnswer) -> Vec<&[PathStep]> {
+    let unknowns = problem.unknowns.iter().flat_map(|unknown| {
+        std::iter::once(unknown.at.as_slice())
+            .chain(unknown.guards.iter().map(Vec::as_slice))
+            .chain(unknown.given_under.as_deref())
+    });
+    let constraints = problem.constraints.iter().flat_map(|constraint| {
+        std::iter::once(constraint.at.as_slice()).chain(constraint.guards.iter().map(Vec::as_slice))
+    });
+    let objectives = problem
+        .objectives
+        .iter()
+        .flat_map(|objective| objective.guards.iter().map(Vec::as_slice));
+    let children = problem.children.iter().flat_map(|child| {
+        let count = match &child.instances {
+            ChildInstancesAnswer::Counted { count } => Some(count.as_slice()),
+            ChildInstancesAnswer::One { .. } | ChildInstancesAnswer::Keyed(_) => None,
+        };
+        child.guards.iter().map(Vec::as_slice).chain(count)
+    });
+    unknowns
+        .chain(constraints)
+        .chain(objectives)
+        .chain(children)
+        .collect()
+}
+
+/// Scenario S4 (PRD 5.6 item 10): a purpose only checks. The only value
+/// `Bracket`'s own constraints allow, 2 mm, violates the purpose it
+/// applies, and is decided as it would be without the purpose line; its
+/// own constraints hold and the purpose's is violated. `Bracket`'s problem
+/// lists nothing at or below `/purpose[0]`: exclusion by path.
+#[test]
+fn scenario_s4() {
+    const SOURCE: &str = "purpose robust(subject : Structure) { constraint subject.t >= 3mm }\n\
+                          structure def Bracket { param t : Length = auto   constraint t >= 1mm \
+                            constraint t <= 2mm   purpose robust(self) }\n";
+    let solving = candidates(&[("Bracket.t", &[mm(3.0), mm(2.0)])]);
+
+    assert_in_both_orders(
+        SOURCE,
+        "Bracket",
+        &solving_kinds(),
+        Some(&solving),
+        &[
+            ("Bracket.t", HostAnswer::Value(mm(2.0))),
+            ("Bracket/constraint[0]", satisfied()),
+            ("Bracket/constraint[1]", satisfied()),
+            (
+                "Bracket/purpose[0]/constraint[0]",
+                HostAnswer::Verdict(VerdictAnswer::Violated),
+            ),
+        ],
+    );
+
+    let [HostAnswer::Problem(problem)] = &answers(
+        SOURCE,
+        "Bracket",
+        &solving_kinds(),
+        Some(&solving),
+        &["Bracket/problem"],
+    )[..] else {
+        panic!("Bracket's problem is answered");
+    };
+    let purpose = PathStep::Purpose(0);
+    for at in problem_paths(problem) {
+        assert!(
+            !at.contains(&purpose),
+            "{at:?} is at or below `/purpose[0]`, in {problem:?}"
+        );
+    }
+    let constraints: Vec<&[PathStep]> = problem
+        .constraints
+        .iter()
+        .map(|constraint| constraint.at.as_slice())
+        .collect();
+    assert_eq!(
+        constraints,
+        [
+            &[PathStep::Constraint(0)][..],
+            &[PathStep::Constraint(1)][..]
+        ]
     );
 }

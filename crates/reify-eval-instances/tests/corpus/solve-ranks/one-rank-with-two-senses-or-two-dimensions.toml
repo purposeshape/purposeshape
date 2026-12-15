@@ -1,0 +1,53 @@
+tests = '''in one definition, a `minimize` beside a `maximize` over one unknown leaves it no value, the reason naming both; two objectives of two dimensions over tied unknowns conflict only where no candidate is best for both.'''
+rule = '''the amendment rulings, 2026-12-15, "Only a real conflict (Recommended)" (quoted in `solve-ranks/two-parts-of-opposite-sense-in-one-rank`), which changes the sentence Leo was told with 2b ("a `minimize` beside a `maximize`, or two dimensions, on one part is an error naming both"); specification 2.2, "Within a rank"; the form, a reason on the unknown and never a compile error or a failure: the plan's decision D16.'''
+provenance = '''solve catalogue (docs/prds/solve-on-the-core.corpus.md), `one-rank-with-two-senses-or-two-dimensions`, from the objectives rulings, 2b, the message ("within one rank ... a `minimize` beside a `maximize`, or two dimensions, on one part is an error naming both"); seat catalogue-tracer, Part 3, N22 (`Both`, `TwoDims`); `TwoDimsPull` is the amendment's, a variant whose two objectives pull apart. Turned into this file by the solve plan's leaf α₂ (#12081).'''
+needs = ["counts", "measure", "reference", "objective", "solve-report", "real-search"]
+answer_basis = '''FOLLOWS (every root, from "Only a real conflict": `Both`, the same under every option put with it; `TwoDims`, `TwoDimsPull`; none was shown). Traces: `Both`: best for `minimize x` is 0 mm, for `maximize x` 10 mm. `TwoDims`: `t` + `a` (in mm and rad) ≤ 8 ties them; `minimize t` alone takes `t` = 1 mm with any `a` from 0.1 rad to 1 rad; `minimize a` alone takes `a` = 0.1 rad with any `t` up to 7.9 mm; (1 mm, 0.1 rad) fits (1 + 0.1 ≤ 8) and is best for both, so no conflict. `TwoDimsPull`: `t` + `a` ≥ 5; `minimize t` alone takes `t` = 4 mm, which needs `a` = 1 rad; `minimize a` alone takes `a` = 0.1 rad, which needs `t` ≥ 4.9 mm; none is best for both. This departs from seat catalogue-tracer, Part 3, N22, which gave `TwoDims` an error under the reading Leo was told; "Only a real conflict" (2026-12-15) decides it.'''
+note = '''Existing entry: none. Compile in doubt: the old compiler raises `ObjectiveConflict` for a `minimize` beside a `maximize` over distinct expressions in one definition (not over the same expression, as `Both` writes) and `E_OBJECTIVE_MIXED_DIMENSION` for two dimensions in one definition (`TwoDims`, `TwoDimsPull`); whether the second output forwards them, and which leaf narrows them, is leaf ζ's to check (seat design-order, section 7). Parse: exit 0, so the whole-corpus scenarios compile it today.'''
+options_not_picked = '''"Only with a choice left" and "Always, as you were told": `TwoDims` too has no value for either unknown, naming both lines (the rank's turn comes with more than one candidate left); `Both` and `TwoDimsPull` the same as above.'''
+candidates_line = { holds = "yes", text = '''yes. `Both.x`: 0mm, 5mm, 10mm. `TwoDims.t`: 1mm, 4mm; `TwoDims.a`: 0.1rad, 1rad. `TwoDimsPull.t`: 4mm, 4.9mm, 9mm; `TwoDimsPull.a`: 0.1rad, 1rad. On each list the best for each line is visible in the source, and the bounds the best values press on are listed.''' }
+
+[[candidates.unknown]]
+path = "Both.x"
+values = ["0mm", "5mm", "10mm"]
+
+[[candidates.unknown]]
+path = "TwoDims.t"
+values = ["1mm", "4mm"]
+
+[[candidates.unknown]]
+path = "TwoDims.a"
+values = ["0.1rad", "1rad"]
+
+[[candidates.unknown]]
+path = "TwoDimsPull.t"
+values = ["4mm", "4.9mm", "9mm"]
+
+[[candidates.unknown]]
+path = "TwoDimsPull.a"
+values = ["0.1rad", "1rad"]
+
+[[expect]]
+path = "Both.x"
+decision = { word = "objectives-conflict", conflict = { rank = 0, objectives = [{ writer = "Both", line = "minimize x" }, { writer = "Both", line = "maximize x" }] } }
+as_written = '''value undefined (objectives conflict: rank 0 holds `minimize x` and `maximize x`, and no candidate is best for both)'''
+
+[[expect]]
+path = "TwoDims.t"
+decision = { word = "decided", value = "1 mm", settled_by = { by = "objective", rank = 0, line = "minimize t" } }
+as_written = '''1 mm (decided; settled by `minimize t`, rank 0, which with `minimize a` leaves one candidate best for both); with the searches, within the tolerance the search states'''
+
+[[expect]]
+path = "TwoDims.a"
+decision = { word = "decided", value = "0.1 rad", settled_by = { by = "objective", rank = 0, line = "minimize t" } }
+as_written = '''0.1 rad (decided; the same); with the searches, within the tolerance the search states'''
+
+[[expect]]
+path = "TwoDimsPull.t"
+decision = { word = "objectives-conflict", conflict = { rank = 0, objectives = [{ writer = "TwoDimsPull", line = "minimize t" }, { writer = "TwoDimsPull", line = "minimize a" }] } }
+as_written = '''value undefined (objectives conflict: rank 0 holds `minimize t` and `minimize a`, of two dimensions, and no candidate is best for both)'''
+
+[[expect]]
+path = "TwoDimsPull.a"
+decision = { word = "objectives-conflict", conflict = { rank = 0, objectives = [{ writer = "TwoDimsPull", line = "minimize t" }, { writer = "TwoDimsPull", line = "minimize a" }] } }
+as_written = '''value undefined (objectives conflict: rank 0 holds `minimize t` and `minimize a`, of two dimensions, and no candidate is best for both)'''

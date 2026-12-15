@@ -3,7 +3,7 @@
 
 use std::fmt;
 
-use reify_eval_core::{Answer, Path, Rederived, RequestError, Step};
+use reify_eval_core::{Answer, ClaimFailure, KindId, Path, Read, Rederived, RequestError, Step};
 
 use super::design::ModelPath;
 use super::edited_trials::Contradiction;
@@ -139,6 +139,16 @@ pub enum Mismatch {
         path: ModelPath,
         rederived: SeenRederived,
     },
+    /// The debug mode re-ran a body of kind `kind` at `path` that claimed
+    /// its result deterministic and found the claim false, as `failure`
+    /// says (contract 5.6).
+    ClaimFailed {
+        event: usize,
+        snapshot: usize,
+        path: Path,
+        kind: KindId,
+        failure: ClaimFailure,
+    },
     /// A read a probe's trial made through its one view differs from what a
     /// fresh core with no view answers at its place on the trial's edited
     /// snapshot, or, flagged not depended, on the unedited snapshot
@@ -147,6 +157,44 @@ pub enum Mismatch {
         event: usize,
         snapshot: usize,
         contradiction: Box<Contradiction>,
+    },
+    /// The core told at the warm node or warm-started solve at `path` an
+    /// answer outside the node's tolerance of its cold value, as the
+    /// reference works it out (contract 5.6; PRD 5.5 check 1).
+    OutsideTolerance {
+        event: usize,
+        snapshot: usize,
+        path: ModelPath,
+        cold: Box<Seen>,
+        told: Box<Seen>,
+    },
+    /// After a trim and a drain, the toy kernel holds `live` boxes where
+    /// the store holds `stored` results of the toy shape kinds, each of
+    /// which holds one box of its own: a box no stored result holds was
+    /// not released, or one a stored result holds was (contract 5.5).
+    Kernel {
+        event: usize,
+        live: usize,
+        stored: u64,
+    },
+    /// After the last event, `Core::reads` at the told answer at `path`,
+    /// whose node ran no trial, is not the reference's record of what its
+    /// work read; or, for a view-opener, does not start with what it read
+    /// before its first view (leaf υ).
+    Reads {
+        snapshot: usize,
+        path: ModelPath,
+        core: Vec<Read>,
+        reference: Vec<Read>,
+    },
+    /// After the last event, `Core::readers` at `path` is not the inverse
+    /// of `Core::reads`: it lists `reader`, whose reads have no read at
+    /// `path`, or, not `listed`, omits it though they have one (leaf υ).
+    Readers {
+        snapshot: usize,
+        path: Path,
+        reader: Path,
+        listed: bool,
     },
 }
 
@@ -167,7 +215,12 @@ pub enum MismatchKind {
     OrderUnanswered,
     Invalid,
     Disagreed,
+    ClaimFailed,
     EditedSnapshot,
+    OutsideTolerance,
+    Kernel,
+    Reads,
+    Readers,
 }
 
 impl Mismatch {
@@ -186,7 +239,12 @@ impl Mismatch {
             Mismatch::OrderUnanswered { .. } => MismatchKind::OrderUnanswered,
             Mismatch::Invalid { .. } => MismatchKind::Invalid,
             Mismatch::Disagreed { .. } => MismatchKind::Disagreed,
+            Mismatch::ClaimFailed { .. } => MismatchKind::ClaimFailed,
             Mismatch::EditedSnapshot { .. } => MismatchKind::EditedSnapshot,
+            Mismatch::OutsideTolerance { .. } => MismatchKind::OutsideTolerance,
+            Mismatch::Kernel { .. } => MismatchKind::Kernel,
+            Mismatch::Reads { .. } => MismatchKind::Reads,
+            Mismatch::Readers { .. } => MismatchKind::Readers,
         }
     }
 }
@@ -321,6 +379,17 @@ impl fmt::Display for Mismatch {
                 "after event {event}, at {path:?} on snapshot {snapshot}: the debug mode, \
                  re-deriving the answer told from the core's index, found {rederived:?}"
             ),
+            Mismatch::ClaimFailed {
+                event,
+                snapshot,
+                path,
+                kind,
+                failure,
+            } => write!(
+                f,
+                "after event {event}, at {path:?} on snapshot {snapshot}: the debug mode re-ran \
+                 a body of {kind:?} that claimed its result deterministic and found {failure:?}"
+            ),
             Mismatch::EditedSnapshot {
                 event,
                 snapshot,
@@ -328,6 +397,57 @@ impl fmt::Display for Mismatch {
             } => write!(
                 f,
                 "after event {event}, on snapshot {snapshot}: {contradiction}"
+            ),
+            Mismatch::OutsideTolerance {
+                event,
+                snapshot,
+                path,
+                cold,
+                told,
+            } => write!(
+                f,
+                "after event {event}, at {path:?} on snapshot {snapshot}: the core told the \
+                 warm node or warm-started solve {told:?}, outside its tolerance of its cold \
+                 value {cold:?}"
+            ),
+            Mismatch::Kernel {
+                event,
+                live,
+                stored,
+            } => write!(
+                f,
+                "after event {event}, trimmed and drained: the toy kernel holds {live} boxes, the \
+                 store {stored} toy shapes"
+            ),
+            Mismatch::Reads {
+                snapshot,
+                path,
+                core,
+                reference,
+            } => write!(
+                f,
+                "after the last event, at {path:?} on snapshot {snapshot}: the core says the \
+                 answer read {core:?}, the reference interpreter {reference:?}"
+            ),
+            Mismatch::Readers {
+                snapshot,
+                path,
+                reader,
+                listed: true,
+            } => write!(
+                f,
+                "after the last event, at {path:?} on snapshot {snapshot}: the core lists \
+                 {reader:?} among the readers, and its reads have no read there"
+            ),
+            Mismatch::Readers {
+                snapshot,
+                path,
+                reader,
+                listed: false,
+            } => write!(
+                f,
+                "after the last event, at {path:?} on snapshot {snapshot}: the core does not \
+                 list {reader:?} among the readers, and its reads have a read there"
             ),
         }
     }

@@ -145,9 +145,9 @@ fn top4_edges(kernel: &OcctKernelHandle, box_id: GeometryHandleId) -> Vec<Geomet
     // Top z-plane of the box (orientation-agnostic; we only assume the kernel's
     // width→x / height→y / depth→z axis mapping, pinned by topology tests).
     let box_zmax = bbox_of_id(kernel, box_id).zmax;
-    // Flatness / position tolerance: OCCT's BRepBndLib enlarges the bbox by the
-    // shape's stored tolerance (~1e-7), so 1e-6 m comfortably resolves a flat
-    // axis (extent ≈ 0) and a face/edge sitting on the top z-plane.
+    // Flatness / position tolerance: the bounding-box query errs by at most
+    // ~1e-7 m, so 1e-6 m comfortably resolves a flat axis (extent ≈ 0) and a
+    // face/edge sitting on the top z-plane.
     let flat_tol = 1e-6;
     let pos_tol = 1e-6;
     let edges = kernel

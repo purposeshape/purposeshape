@@ -25,10 +25,18 @@ use crate::types::{Curvature, Transform3};
 /// `Centroid(handle)`") is upheld by construction rather than by convention.
 ///
 /// This helper exists specifically because two query arms must produce identical output;
-/// it is not a general-purpose JSON encoder. Other query arms (e.g. `BoundingBox`) keep
-/// their inline `format!` because no such cross-arm equality contract applies to them.
+/// it is not a general-purpose JSON encoder. [`bbox_json`] plays the same role for the
+/// two bounding-box arms.
 fn centroid_json(p: ffi::ffi::Point3) -> String {
     format!("{{\"x\":{},\"y\":{},\"z\":{}}}", p.x, p.y, p.z)
+}
+
+/// The JSON wire format shared by the `BoundingBox` and `ConservativeBoundingBox` arms,
+/// so the two replies parse with one reader.
+fn bbox_json([[xmin, ymin, zmin], [xmax, ymax, zmax]]: [[f64; 3]; 2]) -> String {
+    format!(
+        "{{\"xmin\":{xmin},\"ymin\":{ymin},\"zmin\":{zmin},\"xmax\":{xmax},\"ymax\":{ymax},\"zmax\":{zmax}}}"
+    )
 }
 
 pub(crate) fn shapes_intersect(
@@ -228,7 +236,21 @@ pub(crate) fn bounds(
     id: GeometryHandleId,
 ) -> Result<[[f64; 3]; 2], QueryError> {
     let bb = ffi::ffi::query_bbox(store.get(id)?).map_err(FfiFault::from)?;
-    Ok([[bb.xmin, bb.ymin, bb.zmin], [bb.xmax, bb.ymax, bb.zmax]])
+    Ok(bbox_corners(&bb))
+}
+
+/// A box guaranteed to enclose `id`, enlarged by sub-shape tolerances: the topology
+/// selectors' filter box ([`GeometryQuery::ConservativeBoundingBox`]).
+pub(crate) fn conservative_bounds(
+    store: &ShapeStore,
+    id: GeometryHandleId,
+) -> Result<[[f64; 3]; 2], QueryError> {
+    let bb = ffi::ffi::query_bbox_conservative(store.get(id)?).map_err(FfiFault::from)?;
+    Ok(bbox_corners(&bb))
+}
+
+fn bbox_corners(bb: &ffi::ffi::BBox) -> [[f64; 3]; 2] {
+    [[bb.xmin, bb.ymin, bb.zmin], [bb.xmax, bb.ymax, bb.zmax]]
 }
 
 pub(crate) fn query(store: &ShapeStore, query: &GeometryQuery) -> Result<Value, QueryError> {
@@ -263,11 +285,9 @@ pub(crate) fn query(store: &ShapeStore, query: &GeometryQuery) -> Result<Value, 
             // Return centroid as a JSON string since Value has no tuple variant
             Ok(Value::String(centroid_json(pt)))
         }
-        GeometryQuery::BoundingBox(id) => {
-            let [[xmin, ymin, zmin], [xmax, ymax, zmax]] = bounds(store, *id)?;
-            Ok(Value::String(format!(
-                "{{\"xmin\":{xmin},\"ymin\":{ymin},\"zmin\":{zmin},\"xmax\":{xmax},\"ymax\":{ymax},\"zmax\":{zmax}}}"
-            )))
+        GeometryQuery::BoundingBox(id) => Ok(Value::String(bbox_json(bounds(store, *id)?))),
+        GeometryQuery::ConservativeBoundingBox(id) => {
+            Ok(Value::String(bbox_json(conservative_bounds(store, *id)?)))
         }
         GeometryQuery::Distance { from, to } => {
             let s1 = store.get(*from)?;

@@ -22,14 +22,13 @@ use reify_kernel_manifold::ManifoldKernel;
 type Outward = (usize, i8);
 
 /// Largest bbox extent along a face's normal axis that still reads as flat.
-/// OCCT's `BRepBndLib::Add` enlarges a face bbox by the shape tolerance
-/// (1e-7 m by default) and the Manifold faces are exactly flat, while the
-/// smallest extent a box face spans is 10 mm.
+/// OCCT's bounding box of a planar face is exact and the Manifold faces are
+/// exactly flat, while the smallest extent a box face spans is 10 mm.
 const FLAT_TOL: f64 = 1e-6;
 
-/// Per-component agreement of the two kernels' shared-edge bboxes: OCCT's
-/// tolerance enlargement (≤ 1e-7 m) plus the f32 rounding of the ingested
-/// mesh coordinates (≲ 1e-9 m at 15 mm).
+/// Per-component agreement of the two kernels' shared-edge bboxes: the f32
+/// rounding of the ingested mesh coordinates (≲ 1e-9 m at 15 mm), with margin
+/// for OCCT's bounding-box residual (≤ 1e-7 m, on B-spline geometry only).
 const EDGE_BBOX_TOL: f64 = 1e-6;
 
 const BOX_FACE_COUNT: usize = 6;
@@ -190,11 +189,9 @@ fn with_box_on_both_kernels(check: impl FnOnce(&BoxView, &BoxView)) {
         .ingest_mesh(&common::occt_box())
         .expect("Manifold must ingest the OCCT box tessellation")
         .id;
-    let manifold_faces = manifold
-        .extract_faces(manifold_body)
+    let manifold_faces = reify_ir::kernel_calls::extract_faces(&mut manifold, manifold_body)
         .expect("Manifold extract_faces");
-    let manifold_edges = manifold
-        .extract_edges(manifold_body)
+    let manifold_edges = reify_ir::kernel_calls::extract_edges(&mut manifold, manifold_body)
         .expect("Manifold extract_edges");
 
     let occt_query = |q: &GeometryQuery| occt.query(q);

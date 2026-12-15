@@ -160,7 +160,7 @@ finding. Copies (`C` status) are not resolved — only `-M` is passed. See §17.
 
 **Deprecated directories (2026-12-10, task #6933).** A never-existed path still passes as
 to-be-created UNLESS its directory is on the deprecated-locations list
-(`DEPRECATED_DIRS` in `crates/reify-audit/src/ptodo/deprecated_dir.rs`; today one entry,
+(`DEPRECATED_DIRS` in `crates/reify-audit/src/ptodo/inverse/deprecated_dir.rs`; today one entry,
 `docs/prds/**/fixtures/`). A cite under a deprecated directory is reported as
 `task-cites-deprecated-dir` whatever its git history: the check runs first, reads no git,
 and the path is then not considered for the renamed or deleted kinds. See §22.
@@ -376,7 +376,7 @@ PTODO reports its DB-backed lanes degraded (`ScanStats.tasks_db == Absent`), whe
 is missing or holds a file that opens but is not a tasks DB, the run exits **255** naming the
 resolved path and emits no findings array. A path that cannot be opened at all is refused the
 same way before any detector runs. "Never exit 125 for DB absence" still holds: 255 is not 125
-and lies outside the 1–254 High-count band. The flag guards the PTODO lanes only, so a run set
+and lies outside the 0–124 High-count channel. The flag guards the PTODO lanes only, so a run set
 without PTODO (`--pre-done`, or a `--pattern` that omits it) rejects it as an argument conflict
 (125) rather than accepting a requirement it cannot check. Without the flag nothing changes.
 `g_allow_repo_wide_hard_gate_live` and `engine_seam_g_allow_owner_cites_resolve_live_real_db`
@@ -668,7 +668,7 @@ cite_grammar.rs`'s `prd_relative_cite` rustdoc points here rather than restating
 | `orphaned` | cited task status ∈ {done, cancelled} — reported with cited id + status | liveness |
 | `task-cites-deleted-path` | non-terminal task `metadata.files` path absent from tracked set but present in git history | inverse |
 | `task-cites-renamed-path` | non-terminal task `metadata.files` path absent from tracked set, whose last-touching commit renamed it to a path still tracked at HEAD — reported with both paths + the commit | inverse |
-| `task-cites-deprecated-dir` | non-terminal task `metadata.files` entry whose directory is on the deprecated-locations list (`crates/reify-audit/src/ptodo/deprecated_dir.rs` `DEPRECATED_DIRS`; seed `docs/prds/**/fixtures/`), whatever its git history — reported with the path, the matching glob, the standard that deprecated it and, as `File` evidence, the sanctioned directory that replaces it. DB-dependent, so the §19(b) cadenced sweep (dark-factory 5796) reports it and it never enters the §6.6 baseline (§22) | inverse |
+| `task-cites-deprecated-dir` | non-terminal task `metadata.files` entry whose directory is on the deprecated-locations list (`crates/reify-audit/src/ptodo/inverse/deprecated_dir.rs` `DEPRECATED_DIRS`; seed `docs/prds/**/fixtures/`), whatever its git history — reported with the path, the matching glob, the standard that deprecated it and, as `File` evidence, the sanctioned directory that replaces it. DB-dependent, so the §19(b) cadenced sweep (dark-factory 5796) reports it and it never enters the §6.6 baseline (§22) | inverse |
 | `parked-on-anchor` | cited task is non-terminal but `metadata.do_not_complete == true` (a permanently-parked / never-completing anchor) and no other cite on the marker is genuinely live | liveness |
 
 **`#[ignore]` reason policy:** reasons containing a cite → liveness-checked; reasons
@@ -736,7 +736,8 @@ DB-sync artifact must not hard-fail verify); `task-cites-deleted-path` stays
 advisory; `malformed-cite` / `phantom-tracking` stay **Medium**.
 
 Exit **255** is `--require-tasks-db`'s refusal when the PTODO lanes cannot use the task DB
-(§6.7 amendment, task #7787); it never collides with the High count, which is capped at 254.
+(§6.7 amendment, task #7787); it never collides with the High count, which saturates at 124
+(PRD v0_6/reify-audit-typed-findings-and-registry-lanes D13).
 
 **Correction — the exit code is not the real-tree gate; the §6.6 ratchet is
 (2026-08-27, esc-6088-2 ruling; task 6088 cancelled as vacuous).** *This paragraph is
@@ -1805,7 +1806,7 @@ is prospective FP control. Widening the reach falls under the "Any widening" rul
 **DECISION: the ζ inverse lane reports a non-terminal task's `metadata.files` entry that lies
 under a deprecated directory as its own kind, `task-cites-deprecated-dir`, whatever the path's
 git history. The deprecated directories are one named list, `DEPRECATED_DIRS` in
-`crates/reify-audit/src/ptodo/deprecated_dir.rs`, seeded with `docs/prds/**/fixtures/`.**
+`crates/reify-audit/src/ptodo/inverse/deprecated_dir.rs`, seeded with `docs/prds/**/fixtures/`.**
 
 **(a) Motivating evidence.** Before this amendment the lane could not see a cite in the wrong
 directory: a path that never existed is presumed to-be-created and passes (§6.3). Found

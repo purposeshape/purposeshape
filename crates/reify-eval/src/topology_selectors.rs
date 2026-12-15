@@ -1,4 +1,4 @@
-//! Filtered topology selectors composed over `GeometryKernel::extract_edges`
+//! Filtered topology selectors composed over `reify_ir::kernel_calls::extract_edges`
 //! / `extract_faces` and the batched `GeometryKernel::query_many` path.
 //!
 //! These are pure-Rust functions over `&mut dyn GeometryKernel` (rather than
@@ -33,6 +33,7 @@ use std::collections::HashSet;
 
 use reify_core::ty::SelectorKind;
 use reify_core::{Diagnostic, DiagnosticCode, hash::ContentHash};
+use reify_ir::kernel_calls;
 use reify_ir::value::{GeometryHandleRef, LeafQuery, SelectorNode, SelectorValue};
 use reify_ir::{
     GeometryHandleId, GeometryKernel, GeometryQuery, QueryError, Role, TopologyAttributeTable,
@@ -151,7 +152,7 @@ pub(crate) fn make_sub_handle(
 /// `"EdgeLength"`, `"SurfaceArea"`) so the error message names what the
 /// kernel returned an unexpected payload for. Used by the scalar-window
 /// selectors (`edges_by_length`, `faces_by_area`); `edges_at_height` reads
-/// a JSON BoundingBox payload via a dedicated parser instead.
+/// a JSON ConservativeBoundingBox payload via a dedicated parser instead.
 fn expect_real(
     query_label: &'static str,
     id: GeometryHandleId,
@@ -271,7 +272,7 @@ pub fn edges_by_length<K: GeometryKernel + ?Sized>(
     min_m: f64,
     max_m: f64,
 ) -> Result<Vec<GeometryHandleId>, QueryError> {
-    let edges = kernel.extract_edges(handle)?;
+    let edges = kernel_calls::extract_edges(kernel, handle)?;
     filter_by_value(
         kernel,
         &edges,
@@ -303,7 +304,7 @@ pub fn faces_by_area<K: GeometryKernel + ?Sized>(
     min_m2: f64,
     max_m2: f64,
 ) -> Result<Vec<GeometryHandleId>, QueryError> {
-    let faces = kernel.extract_faces(handle)?;
+    let faces = kernel_calls::extract_faces(kernel, handle)?;
     filter_by_value(
         kernel,
         &faces,
@@ -491,7 +492,7 @@ pub fn faces_by_normal<K: GeometryKernel + ?Sized>(
             "faces_by_normal: target direction must be non-zero and finite".into(),
         )
     })?;
-    let faces = kernel.extract_faces(handle)?;
+    let faces = kernel_calls::extract_faces(kernel, handle)?;
     filter_by_value(
         kernel,
         &faces,
@@ -659,7 +660,7 @@ pub fn unsupported_overhang_faces<K: GeometryKernel + ?Sized>(
         )
     })?;
 
-    let faces = kernel.extract_faces(handle)?;
+    let faces = kernel_calls::extract_faces(kernel, handle)?;
     let values = query_per_subshape(
         kernel,
         &faces,
@@ -758,7 +759,7 @@ pub fn min_draft_angle<K: GeometryKernel + ?Sized>(
         QueryError::QueryFailed("min_draft_angle: pull_dir must be non-zero and finite".into())
     })?;
 
-    let faces = kernel.extract_faces(handle)?;
+    let faces = kernel_calls::extract_faces(kernel, handle)?;
     let values = query_per_subshape(kernel, &faces, "min_draft_angle", GeometryQuery::FaceNormal)?;
 
     let wall_sin = WALL_WINDOW_RAD.sin(); // sin(π/4) ≈ 0.7071
@@ -861,7 +862,7 @@ pub fn edges_parallel_to<K: GeometryKernel + ?Sized>(
     // equivalent to cos(angle) >= cos(tol); for the sign-tolerant variant
     // we use |cos|.
     let cos_tol = angular_tol_rad.cos();
-    let edges = kernel.extract_edges(handle)?;
+    let edges = kernel_calls::extract_edges(kernel, handle)?;
     filter_by_value(
         kernel,
         &edges,
@@ -884,7 +885,9 @@ pub fn edges_parallel_to<K: GeometryKernel + ?Sized>(
 /// `tol_m` (metres) of the horizontal plane `z = z_m`.
 ///
 /// For each edge the bounding box is queried via
-/// `GeometryQuery::BoundingBox`, parsed for `zmin` / `zmax`, and the
+/// `GeometryQuery::ConservativeBoundingBox` (a selector filters by a
+/// tolerance, and the conservative box is cheap on curved faces; PRD
+/// material-waste §11 Q7), parsed for `zmin` / `zmax`, and the
 /// edge is retained only if **both** extents are within tolerance:
 /// `(zmin - z_m).abs() <= tol_m && (zmax - z_m).abs() <= tol_m`. This
 /// accepts horizontal edges lying flat on the plane and rejects vertical
@@ -896,8 +899,8 @@ pub fn edges_parallel_to<K: GeometryKernel + ?Sized>(
 ///
 /// - Propagates any error from `extract_edges` (e.g. `InvalidHandle` if
 ///   `handle` is not registered with the kernel).
-/// - Propagates any error from a per-edge `BoundingBox` query.
-/// - Returns `QueryError::QueryFailed` on a malformed BoundingBox
+/// - Propagates any error from a per-edge `ConservativeBoundingBox` query.
+/// - Returns `QueryError::QueryFailed` on a malformed bounding-box
 ///   payload (non-string, non-JSON, missing `zmin` / `zmax`).
 pub fn edges_at_height<K: GeometryKernel + ?Sized>(
     kernel: &mut K,
@@ -905,12 +908,12 @@ pub fn edges_at_height<K: GeometryKernel + ?Sized>(
     z_m: f64,
     tol_m: f64,
 ) -> Result<Vec<GeometryHandleId>, QueryError> {
-    let edges = kernel.extract_edges(handle)?;
+    let edges = kernel_calls::extract_edges(kernel, handle)?;
     filter_by_value(
         kernel,
         &edges,
         "edges_at_height",
-        GeometryQuery::BoundingBox,
+        GeometryQuery::ConservativeBoundingBox,
         |_id, value| {
             let (zmin, zmax) = parse_bbox_z_extents(value)?;
             Ok((zmin - z_m).abs() <= tol_m && (zmax - z_m).abs() <= tol_m)
@@ -920,7 +923,7 @@ pub fn edges_at_height<K: GeometryKernel + ?Sized>(
 
 /// Parse a `Value::String` that the kernel formatted as JSON
 /// `{"xmin":..,"ymin":..,"zmin":..,"xmax":..,"ymax":..,"zmax":..}` (the
-/// BoundingBox encoding) and return `(zmin, zmax)`. The other extents
+/// bounding-box encoding) and return `(zmin, zmax)`. The other extents
 /// are ignored — `edges_at_height` only filters along z.
 ///
 /// Returns `QueryError::QueryFailed` on any deviation from the expected
@@ -930,13 +933,13 @@ pub(crate) fn parse_bbox_z_extents(value: &Value) -> Result<(f64, f64), QueryErr
         Value::String(s) => s,
         other => {
             return Err(QueryError::QueryFailed(format!(
-                "BoundingBox returned non-string value: {other:?}"
+                "bounding-box query returned non-string value: {other:?}"
             )));
         }
     };
     parse_bbox_z_extents_json(s).ok_or_else(|| {
         QueryError::QueryFailed(format!(
-            "BoundingBox returned malformed JSON payload: {s:?}"
+            "bounding-box query returned malformed JSON payload: {s:?}"
         ))
     })
 }
@@ -964,7 +967,7 @@ pub(crate) fn parse_bbox_z_extents_json(s: &str) -> Option<(f64, f64)> {
     Some((zmin?, zmax?))
 }
 
-/// Parse a `Value::String` BoundingBox payload (the kernel's
+/// Parse a `Value::String` bounding-box payload (the kernel's
 /// `{"xmin":..,"ymin":..,"zmin":..,"xmax":..,"ymax":..,"zmax":..}` JSON
 /// encoding) and return `(min, max)` for the requested axis.
 ///
@@ -980,13 +983,13 @@ pub(crate) fn parse_bbox_axis_extents(value: &Value, axis: u8) -> Result<(f64, f
         Value::String(s) => s,
         other => {
             return Err(QueryError::QueryFailed(format!(
-                "BoundingBox returned non-string value: {other:?}"
+                "bounding-box query returned non-string value: {other:?}"
             )));
         }
     };
     parse_bbox_axis_extents_json(s, axis).ok_or_else(|| {
         QueryError::QueryFailed(format!(
-            "BoundingBox returned malformed JSON payload: {s:?}"
+            "bounding-box query returned malformed JSON payload: {s:?}"
         ))
     })
 }
@@ -1192,18 +1195,19 @@ fn resolve_leaf<K: GeometryKernel + ?Sized>(
             crate::selector_vocabulary_v2::edges_by_convexity(kernel, handle, *convexity, *tol_rad)
         }
         LeafQuery::All => match kind {
-            SelectorKind::Face => kernel.extract_faces(handle),
-            SelectorKind::Edge => kernel.extract_edges(handle),
+            SelectorKind::Face => kernel_calls::extract_faces(kernel, handle),
+            SelectorKind::Edge => kernel_calls::extract_edges(kernel, handle),
             SelectorKind::Body => Err(QueryError::QueryFailed(
                 "resolve: All-selector over Body kind is unsupported (no body \
                  sub-shape extraction primitive)"
                     .into(),
             )),
             // Vertex: reuse extract_vertices (task 4368, reverses D2 deferral).
-            // Mirrors Face=>extract_faces / Edge=>extract_edges; the kernel
-            // trait default returns Err and the OCCT impl enumerates vertices
-            // via TopExp::MapShapes(Subshape::Vertex).
-            SelectorKind::Vertex => kernel.extract_vertices(handle),
+            // Mirrors Face=>extract_faces / Edge=>extract_edges; a kernel that
+            // serves no TopologyExtraction gets kernel_calls' absent-capability
+            // Err, and the OCCT impl enumerates vertices via
+            // TopExp::MapShapes(Subshape::Vertex).
+            SelectorKind::Vertex => kernel_calls::extract_vertices(kernel, handle),
         },
         LeafQuery::Named(_label) => {
             // Interim D8 behavior: full name→handle resolution is δ /
@@ -1424,8 +1428,8 @@ fn extract_by_kind<K: GeometryKernel + ?Sized>(
     kernel: &mut K,
 ) -> Result<Vec<GeometryHandleId>, QueryError> {
     match kind {
-        SelectorKind::Face => kernel.extract_faces(handle),
-        SelectorKind::Edge => kernel.extract_edges(handle),
+        SelectorKind::Face => kernel_calls::extract_faces(kernel, handle),
+        SelectorKind::Edge => kernel_calls::extract_edges(kernel, handle),
         SelectorKind::Body | SelectorKind::Vertex => Err(QueryError::QueryFailed(
             "ByExtremal candidate extraction is only defined for Face/Edge selectors".into(),
         )),
@@ -1864,7 +1868,10 @@ mod tests {
                 | GeometryQuery::EdgeTangent(id)
                 | GeometryQuery::FaceNormal(id)
                 | GeometryQuery::SurfaceArea(id)
-                | GeometryQuery::BoundingBox(id)
+                // Selectors filter on the conservative box (PRD §11 Q7);
+                // `BoundingBox` is left unanswered so a selector reading the
+                // tight box fails here.
+                | GeometryQuery::ConservativeBoundingBox(id)
                 // Task 3523: v2 leaf-predicate query variants — Centroid
                 // (extremal_by_centroid), FaceSurfaceKind (faces_by_surface_kind),
                 // EdgeCurveKind (edges_by_curve_kind). Each carries a single
@@ -1926,6 +1933,12 @@ mod tests {
             Ok(self.mesh.clone())
         }
 
+        fn reset(&mut self) {}
+
+        reify_test_support::serves_topology_extraction_only!();
+    }
+
+    impl reify_ir::TopologyExtraction for CountingKernel {
         fn extract_edges(
             &mut self,
             _handle: GeometryHandleId,
@@ -2211,11 +2224,35 @@ mod tests {
             unimplemented!() // ptodo:allow exhaustiveness/stub arm - not tracked debt
         }
 
+        fn reset(&mut self) {}
+
+        reify_test_support::serves_topology_extraction_only!();
+    }
+
+    impl reify_ir::TopologyExtraction for FixedReplyQueryManyKernel {
         fn extract_edges(
             &mut self,
             _handle: GeometryHandleId,
         ) -> Result<Vec<GeometryHandleId>, QueryError> {
             Ok(self.edges.clone())
+        }
+
+        fn extract_faces(
+            &mut self,
+            _handle: GeometryHandleId,
+        ) -> Result<Vec<GeometryHandleId>, QueryError> {
+            Err(QueryError::QueryFailed(
+                "FixedReplyQueryManyKernel extracts only edges".into(),
+            ))
+        }
+
+        fn extract_vertices(
+            &mut self,
+            _handle: GeometryHandleId,
+        ) -> Result<Vec<GeometryHandleId>, QueryError> {
+            Err(QueryError::QueryFailed(
+                "FixedReplyQueryManyKernel extracts only edges".into(),
+            ))
         }
     }
 

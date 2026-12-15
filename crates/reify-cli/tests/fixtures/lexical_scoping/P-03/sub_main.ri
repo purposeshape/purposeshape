@@ -1,0 +1,7 @@
+module sub_main
+import lib
+
+structure def Entry {
+    sub j = InternalJig()
+    let w = j.w
+}

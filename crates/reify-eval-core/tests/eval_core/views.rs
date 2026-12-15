@@ -75,7 +75,11 @@ impl<P: Plan> Kind for Probe<P> {
                 });
             }
         }
-        Produced::Outcome(Outcome::of(saw))
+        Produced::Deterministic(Outcome::of(saw))
+    }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
     }
 }
 
@@ -116,15 +120,19 @@ impl Kind for Exceeds {
     async fn run(cx: &Cx) -> Produced<bool> {
         let x = match cx.read::<i64>(&Ref::binding("x")).await {
             Outcome::Value(x) => *x,
-            Outcome::Absent => return Produced::Outcome(Outcome::Absent),
-            Outcome::Failure(failure) => return Produced::Outcome(Outcome::Failure(failure)),
+            Outcome::Absent => return Produced::Deterministic(Outcome::Absent),
+            Outcome::Failure(failure) => return Produced::Deterministic(Outcome::Failure(failure)),
         };
         let than = match cx.read::<i64>(&Ref::binding("than")).await {
             Outcome::Value(than) => *than,
-            Outcome::Absent => return Produced::Outcome(Outcome::Absent),
-            Outcome::Failure(failure) => return Produced::Outcome(Outcome::Failure(failure)),
+            Outcome::Absent => return Produced::Deterministic(Outcome::Absent),
+            Outcome::Failure(failure) => return Produced::Deterministic(Outcome::Failure(failure)),
         };
-        Produced::Outcome(Outcome::of(x > than))
+        Produced::Deterministic(Outcome::of(x > than))
+    }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
     }
 }
 
@@ -670,13 +678,17 @@ impl Kind for Peek {
 
     async fn run(cx: &Cx) -> Produced<Peeked> {
         let view = cx.suppose(Substitution::of([(Ref::binding("u"), toy::supposed(0))]));
-        Produced::Outcome(
+        Produced::Deterministic(
             match view.read::<i64>(&Ref::binding("seen")).await.outcome {
                 Outcome::Value(seen) => Outcome::of(Peeked(*seen)),
                 Outcome::Absent => Outcome::Absent,
                 Outcome::Failure(failure) => Outcome::Failure(failure),
             },
         )
+    }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
     }
 }
 
@@ -689,7 +701,7 @@ impl Kind for Unpeek {
     const VERSION: u32 = 1;
 
     async fn run(cx: &Cx) -> Produced<i64> {
-        Produced::Outcome(match cx.read::<Peeked>(&Ref::binding("peek")).await {
+        Produced::Deterministic(match cx.read::<Peeked>(&Ref::binding("peek")).await {
             Outcome::Value(peeked) => Outcome::of(peeked.0),
             Outcome::Absent => Outcome::Absent,
             Outcome::Failure(failure) => Outcome::Failure(failure),
@@ -698,6 +710,10 @@ impl Kind for Unpeek {
 
     fn content(out: &i64) -> Option<Hash128> {
         Some(out.content())
+    }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
     }
 }
 
@@ -913,9 +929,13 @@ impl Kind for SolveThenRead {
             }
         }
         if let Outcome::Failure(failure) = cx.read::<i64>(&Ref::binding("after")).await {
-            return Produced::Outcome(Outcome::Failure(failure));
+            return Produced::Deterministic(Outcome::Failure(failure));
         }
-        Produced::Outcome(found.map_or(Outcome::Absent, |found| Outcome::of(Solution(found))))
+        Produced::Deterministic(found.map_or(Outcome::Absent, |found| Outcome::of(Solution(found))))
+    }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
     }
 }
 
@@ -984,7 +1004,11 @@ impl Kind for ChildAfterView {
     async fn run(cx: &Cx) -> Produced<i64> {
         let _view = cx.suppose(Substitution::of([(Ref::binding("x"), toy::supposed(1))]));
         let child = toy::cell(&["x0"]);
-        Produced::Outcome(cx.child::<i64>(Step::named("c"), child).await)
+        Produced::Deterministic(cx.child::<i64>(Step::named("c"), child).await)
+    }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
     }
 }
 
@@ -1020,7 +1044,11 @@ impl Kind for SectionBetween {
             .exclusive(|kernel: &mut toy::ToyKernel, _section| kernel.is_marked(0))
             .await;
         assert!(!made, "the toy kernel marks nothing unasked");
-        Produced::Outcome(view.read::<i64>(&Ref::binding("y")).await.outcome)
+        Produced::Deterministic(view.read::<i64>(&Ref::binding("y")).await.outcome)
+    }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
     }
 }
 
@@ -1128,10 +1156,14 @@ impl Kind for Or {
                 }
             }
         }
-        Produced::Outcome(match blocked {
+        Produced::Deterministic(match blocked {
             Some(at) => Outcome::Failure(Failure::BlockedBy { at }),
             None => Outcome::of(holds),
         })
+    }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
     }
 }
 
@@ -1393,14 +1425,18 @@ impl Kind for DropsViewThenBuilds {
         let view = cx.suppose(Substitution::of([(Ref::binding("x"), toy::supposed(3))]));
         let read = view.read::<toy::BoxShape>(&Ref::binding("shape")).await;
         if !matches!(read.outcome, Outcome::Value(_)) {
-            return Produced::Outcome(Outcome::Absent);
+            return Produced::Deterministic(Outcome::Absent);
         }
         drop((read, view));
         let (handle, _) = cx
             .exclusive(|kernel: &mut toy::ToyKernel, section| kernel.make_box(2, section))
             .await;
         drop(handle);
-        Produced::Outcome(Outcome::of(8_i64))
+        Produced::Deterministic(Outcome::of(8_i64))
+    }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
     }
 }
 
@@ -1417,9 +1453,13 @@ impl Kind for ReadsShapeSupposingThree {
         let view = cx.suppose(Substitution::of([(Ref::binding("x"), toy::supposed(3))]));
         let read = view.read::<toy::BoxShape>(&Ref::binding("shape")).await;
         match read.outcome {
-            Outcome::Value(shape) => Produced::Outcome(Outcome::of(shape.volume)),
-            _ => Produced::Outcome(Outcome::Absent),
+            Outcome::Value(shape) => Produced::Deterministic(Outcome::of(shape.volume)),
+            _ => Produced::Deterministic(Outcome::Absent),
         }
+    }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
     }
 }
 

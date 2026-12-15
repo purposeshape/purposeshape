@@ -1,0 +1,52 @@
+tests = '''a part's objective applies to its unknown when the `auto` is moved to the use site and the owner writes no objective, whether the unknown is written `auto` in place, named by a `let` first, or passed as an expression of it.'''
+rule = '''`AsmA`: Q5, dialog of 2026-12-09: Leo picked "Yes: 5 mm (Recommended)". The option: "A part's objective follows an unknown moved to the use site, as its constraints do." Shown: "`Plate` with `t` from 3 mm to 9 mm and `minimize t`, used as `sub p : Plate { t = auto }` under `constraint self.p.t >= 5mm`: `t` = 5 mm". `AsmB` and `AsmExpr`: objectives rulings, 2a, 2026-12-13, "Like a constraint (Recommended)": "An objective inside the owner is used for every unknown of the owner that can affect it, by any route, exactly as a constraint inside counts." `Plate`'s line is inside the owner and `u` affects it through the argument, whether the argument is `u` or `u * 2`. Smaller point 6, 2026-12-15, "All six stand": "A part's objective follows an unknown passed as an expression: under `Plate`'s `minimize t`, `sub p : Plate { t = u * 2 }` uses it for `u`." Leo's rule of 2026-12-08: "let b = bar; foo(b) is equivalent to foo(bar)".'''
+provenance = '''solve catalogue (docs/prds/solve-on-the-core.corpus.md), `use-site-objective-through-a-let`, from sitting Q5 first model (`AsmA`); specification 2.2, "Second" (which names this entry); the plan's decision D11 item 5. `AsmB` is the plan session's: `AsmA` with the unknown named by a `let`. `AsmExpr` is the objectives rulings' smaller point 6, with the `Plate` of this entry. This entry was `part-objective-follows-unknown-moved-to-use-site` in the first catalogue seat's version; it takes the name the specification gives it. Turned into this file by the solve plan's leaf α (#11834). Rewritten by the solve plan's leaf α₂ (#12081).'''
+needs = ["measure", "reference", "objective", "solve-report", "real-search"]
+answer_basis = '''RULED (`AsmA`). FOLLOWS (`AsmB`, `AsmExpr`: the statement was ruled, the values were not shown).'''
+note = '''Existing entry: related, `unknowns/definition-objective-on-use-site-auto-open` (constructor form, strict bound, no upper bound; pins only compilation; Last part A). The solve plan's leaf α₂ made `AsmB` FOLLOWS (2a), added the root `AsmExpr` (smaller point 6), and pinned what settled each value; needs gain `solve-report`, which compares it.'''
+options_not_picked = '''no: 7 mm, the middle of 5 to 9 (sitting Q5). Under 2a's "By direct reading only" (not picked): the same three answers, since `Plate`'s line reads `t`, which is `u` or `u * 2`, directly.'''
+candidates_line = { holds = "no-real-valued", text = '''no: real-valued (`minimize t` at the bound). Illustrative: `AsmA/auto[p.t]` and `AsmB.u`: 3mm (breaks `>= 5mm`), 5mm, 7mm, 9mm; `AsmExpr.u`: 1mm (gives `t` = 2 mm, breaks `t >= 3mm`), 1.5mm, 3mm.''' }
+
+[[candidates.unknown]]
+path = "AsmA/auto[p.t]"
+values = ["3mm", "5mm", "7mm", "9mm"]
+
+[[candidates.unknown]]
+path = "AsmB.u"
+values = ["3mm", "5mm", "7mm", "9mm"]
+
+[[candidates.unknown]]
+path = "AsmExpr.u"
+values = ["1mm", "1.5mm", "3mm"]
+
+[[expect]]
+path = "AsmA.p.t"
+decision = { word = "decided", value = "5 mm", settled_by = { by = "objective", rank = 0, line = "minimize t" } }
+as_written = '''5 mm (decided; settled by `Plate`'s `minimize t`, rank 0); with the searches, within the tolerance the search states'''
+
+[[expect]]
+path = "AsmA/constraint[0]"
+verdict = "satisfied"
+
+[[expect]]
+path = "AsmB.u"
+decision = { word = "decided", value = "5 mm", settled_by = { by = "objective", rank = 0, line = "minimize t" } }
+as_written = '''5 mm (decided; settled by `Plate`'s `minimize t`, rank 0); with the searches, within the tolerance the search states'''
+
+[[expect]]
+path = "AsmB.p.t"
+value = "5 mm"
+as_written = '''5 mm, as `AsmB.u`'''
+
+[[expect]]
+path = "AsmB/constraint[0]"
+verdict = "satisfied"
+
+[[expect]]
+path = "AsmExpr.u"
+decision = { word = "decided", value = "1.5 mm", settled_by = { by = "objective", rank = 0, line = "minimize t" } }
+as_written = '''1.5 mm (decided; settled by `Plate`'s `minimize t`, rank 0): `t` = 2·`u`, `Plate`'s bounds give 3 ≤ 2·`u` ≤ 9, so `u` from 1.5 mm to 4.5 mm, and `minimize t` is least at 2 × 1.5 = 3; with the searches, within the tolerance the search states'''
+
+[[expect]]
+path = "AsmExpr.p.t"
+value = "3 mm"

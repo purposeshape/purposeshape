@@ -295,11 +295,10 @@ impl GmshKernel {
         // Element order: must be set BEFORE mesh_generate(3) so HXT emits
         // tets of the requested order. Readback later uses the matching
         // gmsh element-type code (4 = P1 4-node tet, 11 = P2 10-node tet).
-        let element_order_value: f64 = match element_order {
-            ElementOrderTag::P1 => 1.0,
-            ElementOrderTag::P2 => 2.0,
-        };
-        ffi::option_set_number("Mesh.ElementOrder", element_order_value)?;
+        ffi::option_set_number(
+            "Mesh.ElementOrder",
+            f64::from(element_order.polynomial_degree()),
+        )?;
 
         ffi::model_add("reify_volume_mesh")?;
         let surf_tag = ffi::add_discrete_entity(2, &[])?;
@@ -418,6 +417,19 @@ impl GeometryKernel for GmshKernel {
         Err(GeometryError::OperationFailed(TRAIT_DISPATCH_MSG.into()))
     }
 
+    /// Drop every stored volume mesh, keeping `next_id` so an id is never
+    /// reused.
+    fn reset(&mut self) {
+        // Poison recovery mirrors `store_volume_mesh`. Exhaustive (no `..`):
+        // a new field is a compile error here until it is classified as
+        // cleared or kept.
+        let Self { volume_mesh_store } = self;
+        let VolumeMeshStore { next_id: _, meshes } = volume_mesh_store
+            .get_mut()
+            .unwrap_or_else(|e| e.into_inner());
+        meshes.clear();
+    }
+
     fn query(&self, _query: &GeometryQuery) -> Result<Value, QueryError> {
         Err(QueryError::QueryFailed(TRAIT_DISPATCH_MSG.into()))
     }
@@ -470,6 +482,21 @@ impl GeometryKernel for GmshKernel {
     fn volume_meshing(&self) -> Option<&dyn reify_ir::VolumeMeshing> {
         Some(self)
     }
+
+    reify_ir::no_kernel_capabilities!(
+        topology_extraction,
+        multi_body,
+        op_history,
+        mesh_ingest,
+        voxelization,
+        shape_release,
+        voxel_surfacing,
+        brep_probe,
+        batch_query,
+        optioned_export,
+        topology_tessellation,
+        attribute_hook,
+    );
 }
 
 impl reify_ir::VolumeMeshing for GmshKernel {
@@ -726,13 +753,13 @@ mod tests {
     ///
     /// # Classification (both leaves → `Persist`)
     ///
-    /// `GmshKernel` has no `WarmStartable` impl anywhere in this crate —
-    /// there is no warm-state/restore swap to clear or rebuild against. The
-    /// store simply lives for the kernel's lifetime: `store_volume_mesh`
-    /// appends, `volume_mesh` reads back. This mirrors manifold μ2 verbatim
-    /// (append-only, no invalidation path → every field `Persist`) and
-    /// deliberately diverges from occt, which clears its extracted_* caches
-    /// on warm restore.
+    /// `Persist` is about a warm restore: `GmshKernel` has no `WarmStartable`
+    /// impl anywhere in this crate, so there is no warm-state/restore swap to
+    /// clear or rebuild against. `store_volume_mesh` appends, `volume_mesh`
+    /// reads back, and a whole-file reload is a different path: `reset`
+    /// clears `meshes` and keeps `next_id`. This mirrors manifold μ2 (no warm
+    /// restore → every field `Persist`) and deliberately diverges from occt,
+    /// which clears its extracted_* caches on warm restore.
     fn gmsh_state_inventory(k: &GmshKernel) -> [(&'static str, StateDisposition); 2] {
         let GmshKernel { volume_mesh_store } = k;
         let store = volume_mesh_store.lock().unwrap_or_else(|e| e.into_inner());
@@ -760,8 +787,8 @@ mod tests {
     ///     the leaf count);
     /// (b) every field's disposition is `StateDisposition::Persist` — gmsh
     ///     has no `WarmStartable` impl / no warm-state swap, so nothing is
-    ///     ever cleared or rebuilt (mirrors manifold's append-only
-    ///     reasoning).
+    ///     cleared or rebuilt across one (`reset`, a whole-file reload, is a
+    ///     different path; mirrors manifold's reasoning).
     ///
     /// Fails to compile until step-2 adds `StateDisposition`, `entry`, and
     /// `gmsh_state_inventory`.

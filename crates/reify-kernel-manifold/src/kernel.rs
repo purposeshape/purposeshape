@@ -46,8 +46,9 @@ use reify_ir::{ExportError, ExportFormat, ExportOptions, ExportWarning, FeatureI
 const MANIFOLD_INGEST_TOL: f64 = 0.0;
 
 /// A sub-element (planar face or edge segment) extracted from a parent
-/// Manifold mesh by [`GeometryKernel::extract_faces`] /
-/// [`GeometryKernel::extract_edges`].
+/// Manifold mesh by
+/// [`TopologyExtraction::extract_faces`](reify_ir::TopologyExtraction::extract_faces) /
+/// [`TopologyExtraction::extract_edges`](reify_ir::TopologyExtraction::extract_edges).
 ///
 /// A planar face or edge is **not** a closed [`Manifold`] and cannot live
 /// in the [`ManifoldKernel::shapes`] store, so extracted sub-elements are
@@ -109,10 +110,10 @@ pub struct ManifoldKernel {
     /// # No invalidation needed
     ///
     /// Unlike OCCT (which invalidates on `with_warm_state` when its shape table
-    /// is swapped), `ManifoldKernel` has no warm-state/reset path and mints
-    /// handle ids monotonically over an **append-only** `shapes` store.  A
-    /// given parent handle's mesh is immutable for the kernel's lifetime, so
-    /// its coalesced faces never change — caching once is always correct.
+    /// is swapped), `ManifoldKernel` has no warm-state swap, and it mints
+    /// handle ids monotonically and never reuses one. `reset` clears `shapes`
+    /// and this cache together, so a resident parent handle's mesh is
+    /// immutable and its coalesced faces never change — caching once is always correct.
     extracted_faces: HashMap<u64, Vec<GeometryHandleId>>,
     /// Per-parent-handle memoization cache for `extract_edges` results.
     ///
@@ -131,10 +132,10 @@ pub struct ManifoldKernel {
     /// # No invalidation needed
     ///
     /// Unlike OCCT (which invalidates on `with_warm_state` when its shape table
-    /// is swapped), `ManifoldKernel` has no warm-state/reset path and mints
-    /// handle ids monotonically over an **append-only** `shapes` store.  A
-    /// given parent handle's mesh is immutable for the kernel's lifetime, so
-    /// its canonical edges never change — caching once is always correct.
+    /// is swapped), `ManifoldKernel` has no warm-state swap, and it mints
+    /// handle ids monotonically and never reuses one. `reset` clears `shapes`
+    /// and this cache together, so a resident parent handle's mesh is
+    /// immutable and its canonical edges never change — caching once is always correct.
     extracted_edges: HashMap<u64, Vec<GeometryHandleId>>,
 }
 
@@ -429,6 +430,24 @@ impl GeometryKernel for ManifoldKernel {
         }
     }
 
+    /// Free every stored Manifold and clear every table derived from them,
+    /// keeping `next_id` so an id is never reused.
+    fn reset(&mut self) {
+        // Exhaustive (no `..`): a new field is a compile error here until it
+        // is classified as cleared or kept.
+        let Self {
+            shapes,
+            sub_shapes,
+            next_id: _,
+            extracted_faces,
+            extracted_edges,
+        } = self;
+        shapes.clear();
+        sub_shapes.clear();
+        extracted_faces.clear();
+        extracted_edges.clear();
+    }
+
     fn query(&self, query: &GeometryQuery) -> Result<Value, QueryError> {
         match query {
             // Distance between two manifold meshes — exact surface-to-surface
@@ -548,8 +567,10 @@ impl GeometryKernel for ManifoldKernel {
             // string. A sub-shape (face/edge) bounds its stored points; a
             // whole mesh delegates to Manifold::bounding_box() (None =>
             // empty/degenerate => QueryError). For a planar face, the bbox
-            // spans all corners of all its coplanar triangles.
-            GeometryQuery::BoundingBox(id) => {
+            // spans all corners of all its coplanar triangles. A mesh's
+            // vertex box encloses it exactly, so the conservative box and the
+            // tight box coincide.
+            GeometryQuery::BoundingBox(id) | GeometryQuery::ConservativeBoundingBox(id) => {
                 if let Some(sub) = self.sub_shapes.get(&id.0) {
                     let (min, max) = match sub {
                         SubShape::Face(tris) => crate::queries::face_points_bbox(tris),
@@ -806,27 +827,6 @@ impl GeometryKernel for ManifoldKernel {
         })
     }
 
-    fn extract_faces(
-        &mut self,
-        handle: GeometryHandleId,
-    ) -> Result<Vec<GeometryHandleId>, QueryError> {
-        <Self as reify_ir::TopologyExtraction>::extract_faces(self, handle)
-    }
-
-    fn extract_edges(
-        &mut self,
-        handle: GeometryHandleId,
-    ) -> Result<Vec<GeometryHandleId>, QueryError> {
-        <Self as reify_ir::TopologyExtraction>::extract_edges(self, handle)
-    }
-
-    fn extract_vertices(
-        &mut self,
-        handle: GeometryHandleId,
-    ) -> Result<Vec<GeometryHandleId>, QueryError> {
-        <Self as reify_ir::TopologyExtraction>::extract_vertices(self, handle)
-    }
-
     fn ingest_mesh(&mut self, mesh: &Mesh) -> Result<GeometryHandle, GeometryError> {
         <Self as reify_ir::MeshIngest>::ingest_mesh(self, mesh)
     }
@@ -856,6 +856,18 @@ impl GeometryKernel for ManifoldKernel {
     fn attribute_hook(&self) -> Option<&dyn KernelAttributeHook> {
         Some(self)
     }
+
+    reify_ir::no_kernel_capabilities!(
+        multi_body,
+        op_history,
+        voxelization,
+        shape_release,
+        voxel_surfacing,
+        volume_meshing,
+        brep_probe,
+        batch_query,
+        topology_tessellation,
+    );
 }
 
 impl reify_ir::TopologyExtraction for ManifoldKernel {
@@ -886,8 +898,8 @@ impl reify_ir::TopologyExtraction for ManifoldKernel {
     /// ids produced at selector-eval time.
     ///
     /// No cache invalidation is needed: `ManifoldKernel` has no warm-state
-    /// swap and mints ids monotonically over an append-only `shapes` store, so
-    /// a parent handle's coalesced faces never change.
+    /// swap, never reuses an id, and `reset` clears `shapes` and this cache
+    /// together, so a resident parent handle's coalesced faces never change.
     ///
     /// An empty or degenerate mesh yields `Ok(empty vec)`.
     fn extract_faces(
@@ -947,8 +959,8 @@ impl reify_ir::TopologyExtraction for ManifoldKernel {
     /// selector-eval time.
     ///
     /// No cache invalidation is needed: `ManifoldKernel` has no warm-state
-    /// swap and mints ids monotonically over an append-only `shapes` store, so
-    /// a parent handle's canonical edges never change.
+    /// swap, never reuses an id, and `reset` clears `shapes` and this cache
+    /// together, so a resident parent handle's canonical edges never change.
     ///
     /// An empty or degenerate mesh yields `Ok(empty vec)`.
     fn extract_edges(
@@ -2031,6 +2043,32 @@ mod tests {
         }
     }
 
+    /// The topology selectors read `ConservativeBoundingBox`, so a mesh handle
+    /// must answer it with the `BoundingBox` payload, whole mesh and sub-shapes
+    /// alike.
+    #[cfg(feature = "test-fixtures")]
+    #[test]
+    fn conservative_bounding_box_matches_bounding_box_for_mesh_face_and_edge() {
+        let mut kernel = ManifoldKernel::new();
+        let cube = kernel
+            .ingest_mesh(&unit_cube_mesh([0.0, 0.0, 0.0]))
+            .expect("unit_cube_mesh must ingest as a valid manifold")
+            .id;
+        let face =
+            reify_ir::kernel_calls::extract_faces(&mut kernel, cube).expect("extract_faces")[0];
+        let edge =
+            reify_ir::kernel_calls::extract_edges(&mut kernel, cube).expect("extract_edges")[0];
+        for (what, id) in [("mesh", cube), ("face", face), ("edge", edge)] {
+            let tight = kernel
+                .query(&GeometryQuery::BoundingBox(id))
+                .unwrap_or_else(|e| panic!("{what}: BoundingBox: {e:?}"));
+            let conservative = kernel
+                .query(&GeometryQuery::ConservativeBoundingBox(id))
+                .unwrap_or_else(|e| panic!("{what}: ConservativeBoundingBox: {e:?}"));
+            assert_eq!(conservative, tight, "{what}");
+        }
+    }
+
     /// Pins the round-trip contract for `ManifoldKernel::ingest_mesh`: a
     /// valid closed-orientable mesh (the canonical `unit_cube_mesh` fixture)
     /// ingests without error and tessellates back to a geometrically faithful
@@ -2909,8 +2947,8 @@ mod tests {
     /// - `Rebuild` — recomputed from the swapped-in state.
     ///
     /// `ManifoldKernel` has no warm-state/restore path (see the
-    /// `extracted_faces` field doc at kernel.rs:111-117), so every one of its
-    /// fields classifies as `Persist` below and `Clear`/`Rebuild` are unused
+    /// `extracted_faces` field doc), so every one of its fields classifies as
+    /// `Persist` below and `Clear`/`Rebuild` are unused
     /// by manifold; they exist for shared vocabulary with the occt/gmsh
     /// state-inventory leaves (`docs/prds/kernel-seam-contracts.md` §12,
     /// leaves κ and μ3).
@@ -2954,10 +2992,10 @@ mod tests {
     ///
     /// # Classification (all five fields → `Persist`)
     ///
-    /// `ManifoldKernel` is append-only and has no warm-state/restore path
-    /// (see the `extracted_faces` field doc at kernel.rs:111-117: "No
-    /// invalidation needed" — a given parent handle's mesh is immutable for
-    /// the kernel's lifetime). Handle-id stability requires `shapes`,
+    /// `Persist` is about a warm restore, which `ManifoldKernel` does not have
+    /// (see the `extracted_faces` field doc: "No invalidation needed"). A
+    /// whole-file reload is a different path: `reset` clears every table but
+    /// `next_id`. Across a warm restore, handle-id stability requires `shapes`,
     /// `sub_shapes`, `extracted_faces`, and `extracted_edges` to survive
     /// verbatim (rebuilding either `extracted_*` cache would mint fresh
     /// child ids and break `resolve_unique_by_attribute`), and `next_id`
@@ -2986,9 +3024,9 @@ mod tests {
     ///     `{"shapes", "sub_shapes", "next_id", "extracted_faces",
     ///     "extracted_edges"}`, array length 5, no duplicates;
     /// (b) every field's disposition is `StateDisposition::Persist` —
-    ///     `ManifoldKernel` is append-only with no invalidation path (see the
-    ///     `extracted_faces` field doc at kernel.rs:111-117), so nothing is
-    ///     ever cleared or rebuilt;
+    ///     `ManifoldKernel` has no warm restore (see the `extracted_faces`
+    ///     field doc), so nothing is cleared or rebuilt across one (`reset`,
+    ///     a whole-file reload, is a different path);
     /// (c) the full persist/clear/rebuild taxonomy vocabulary is
     ///     constructible (`Clear`/`Rebuild` are unused by manifold today but
     ///     exist for parity with the occt/gmsh state-inventory leaves).
@@ -3015,8 +3053,8 @@ mod tests {
             assert_eq!(
                 *disposition,
                 StateDisposition::Persist,
-                "field `{name}` must be classified Persist: ManifoldKernel is append-only \
-                 with no invalidation path (kernel.rs:111-117)"
+                "field `{name}` must be classified Persist: ManifoldKernel has no warm \
+                 restore to clear or rebuild against"
             );
         }
 
@@ -3055,7 +3093,7 @@ mod tests {
             .ingest_mesh(&unit_cube_mesh([0.0, 0.0, 0.0]))
             .expect("unit_cube_mesh fixture must be a valid manifold")
             .id;
-        match kernel.extract_vertices(cube) {
+        match reify_ir::kernel_calls::extract_vertices(&mut kernel, cube) {
             Err(QueryError::QueryFailed(msg)) => assert!(
                 msg.contains("Manifold") && msg.contains("vertices"),
                 "the refusal must name Manifold and vertices: {msg}",

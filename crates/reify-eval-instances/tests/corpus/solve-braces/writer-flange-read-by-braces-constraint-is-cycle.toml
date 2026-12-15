@@ -1,0 +1,20 @@
+tests = '''a flange named in the writer from the sub's own unknown, read by a constraint in the sub's braces, is a cycle, because the sub's solve reads it before its first trial.'''
+rule = '''Q3, 2026-12-08: "Everything a sub's solve is given, arguments and the writer's names alike, is read before its first trial. What depends on the solve's own answer is a cycle and is reported." Not shown with F2.'''
+provenance = '''solve catalogue (docs/prds/solve-on-the-core.corpus.md), `writer-flange-read-by-braces-constraint-is-cycle`, from addendum F2 ("One thing that stays under both, from your question 3 ruling"). Turned into this file by the solve plan's leaf α (#11834).'''
+needs = ["reference"]
+answer_basis = '''FOLLOWS.'''
+note = '''Existing entry: none.'''
+options_not_picked = '''"under each trial" (Q3, not picked) would read `f` under each trial; the documents give no answer for this model under it.'''
+candidates_line = { holds = "yes", text = '''yes. `Rig.m.shaft_d`: 4mm (none is tried).''' }
+
+[[candidates.unknown]]
+path = "Rig.m.shaft_d"
+values = ["4mm"]
+
+[[expect]]
+path = "Rig.m.shaft_d"
+failure = "cycle"
+
+[[expect]]
+path = "Rig.f"
+failure = "cycle"

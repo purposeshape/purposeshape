@@ -17,7 +17,9 @@ pub mod interval;
 pub mod linalg;
 mod mixed_solve;
 mod predicates;
+mod progress;
 pub mod relate_solve;
+mod relation_verb;
 mod registry;
 pub mod scaling;
 pub mod sketch;
@@ -38,6 +40,7 @@ pub use predicates::{
     centrality_gate, has_inequality_slack, objective_is_money, robustness_floor_applies,
     signed_term_contribution,
 };
+pub use progress::{ITERATIONS_PER_REPORT, SolveProgress, SolveProgressSink, SolverKind};
 pub use registry::{
     ObjectiveConsumption, SolverRegistry, decompose_problem, objective_consumption,
 };
