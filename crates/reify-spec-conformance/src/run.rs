@@ -138,7 +138,7 @@ pub(crate) mod tests {
     use crate::fixture::{Driver as DriverKind, Fixture, Phase, Tier};
     use crate::layout::{FIXTURES_DIR, Layout};
     use crate::observe::{Driver, DriverSet, Observation, ObservedDiagnostic, unavailable_reason};
-    use crate::verdict::Verdict;
+    use crate::verdict::{Verdict, VerdictKind};
     use reify_core::{DiagnosticCode, Severity};
     use std::cell::Cell;
     use std::collections::BTreeMap;
@@ -244,7 +244,7 @@ pub(crate) mod tests {
         let base = BaselineFile::default();
         assert_eq!(run_case(&ok, &set, &base).verdict, Verdict::Pass);
         let r = run_case(&bad, &set, &base);
-        assert_eq!(r.verdict.as_str(), "FAIL");
+        assert_eq!(r.verdict.kind(), VerdictKind::Fail);
         assert_eq!(calls.get(), 2);
         assert_eq!(
             r.observed,
@@ -322,7 +322,7 @@ pub(crate) mod tests {
         assert!(
             doc.rows
                 .iter()
-                .all(|row| row.verdict == "PASS" && row.fixture == path("two"))
+                .all(|row| row.verdict == VerdictKind::Pass && row.fixture == path("two"))
         );
     }
 
@@ -365,6 +365,6 @@ pub(crate) mod tests {
         )
         .expect("clean corpus");
         assert_eq!(rows.len(), 1);
-        assert_eq!(rows[0].verdict.as_str(), "UNPROVABLE");
+        assert_eq!(rows[0].verdict.kind(), VerdictKind::Unprovable);
     }
 }

@@ -728,6 +728,30 @@ mod tests {
         }
     }
 
+    /// Every value serializes to exactly `as_str` and deserializes back.
+    fn assert_wire_round_trip<T>(all: &[T], as_str: fn(T) -> &'static str)
+    where
+        T: Copy + PartialEq + std::fmt::Debug + serde::Serialize + serde::de::DeserializeOwned,
+    {
+        for v in all {
+            let json = serde_json::to_string(v).expect("closed enum serializes");
+            assert_eq!(json, format!("\"{}\"", as_str(*v)), "{v:?}");
+            let back: T = serde_json::from_str(&json).expect("closed enum deserializes");
+            assert_eq!(back, *v);
+        }
+    }
+
+    #[test]
+    fn closed_sets_serialize_as_their_one_spelling() {
+        assert_wire_round_trip(Tier::ALL, Tier::as_str);
+        assert_wire_round_trip(Driver::ALL, Driver::as_str);
+        assert_wire_round_trip(Mode::ALL, Mode::as_str);
+        assert_wire_round_trip(Phase::ALL, Phase::as_str);
+        assert_wire_round_trip(Regime::ALL, Regime::as_str);
+        assert!(serde_json::from_str::<Tier>("\"warp\"").is_err());
+        assert!(serde_json::from_str::<Mode>("\"maybe\"").is_err());
+    }
+
     #[test]
     fn malformed_anchor_lists_are_rejected() {
         for anchors in ["9.2.2", "sc-F3D1CD", "sc-f3d1cd, sc-f3d1cd", ","] {

@@ -97,7 +97,7 @@ mod tests {
     use super::*;
     use crate::fixture::{Driver as DriverKind, Tier};
     use crate::run::CaseResult;
-    use crate::verdict::Verdict;
+    use crate::verdict::{Verdict, VerdictKind};
 
     fn case(verdict: Verdict) -> CaseResult {
         CaseResult {
@@ -146,14 +146,44 @@ mod tests {
 
     #[test]
     fn verdict_strings_are_the_prd_algebra() {
-        for (v, s) in [
-            (Verdict::Pass, "PASS"),
-            (Verdict::Fail(vec![]), "FAIL"),
-            (Verdict::Unprovable("r".into()), "UNPROVABLE"),
-            (Verdict::Baselined(vec![6908]), "BASELINED"),
-            (Verdict::Waived("w".into()), "WAIVED"),
+        for (v, kind, s) in [
+            (Verdict::Pass, VerdictKind::Pass, "PASS"),
+            (Verdict::Fail(vec![]), VerdictKind::Fail, "FAIL"),
+            (
+                Verdict::Unprovable("r".into()),
+                VerdictKind::Unprovable,
+                "UNPROVABLE",
+            ),
+            (
+                Verdict::Baselined(vec![6908]),
+                VerdictKind::Baselined,
+                "BASELINED",
+            ),
+            (Verdict::Waived("w".into()), VerdictKind::Waived, "WAIVED"),
         ] {
-            assert_eq!(results_doc(&[case(v)]).rows[0].verdict, s);
+            let doc = results_doc(&[case(v)]);
+            assert_eq!(doc.rows[0].verdict, kind);
+            let json: serde_json::Value = serde_json::from_str(&render_results(&doc)).unwrap();
+            assert_eq!(json["rows"][0]["verdict"], s);
+        }
+    }
+
+    #[test]
+    fn a_misspelt_verdict_or_tier_is_not_a_results_doc() {
+        let text = render_results(&results_doc(&[case(Verdict::Unprovable(
+            "no driver (#6908)".into(),
+        ))]));
+        assert!(serde_json::from_str::<ResultsDoc>(&text).is_ok(), "control");
+        for (from, to) in [
+            ("\"UNPROVABLE\"", "\"UNPROVEABLE\""),
+            ("\"fast\"", "\"fats\""),
+        ] {
+            assert_eq!(text.matches(from).count(), 1, "{from} occurs once");
+            let bad = text.replacen(from, to, 1);
+            assert!(
+                serde_json::from_str::<ResultsDoc>(&bad).is_err(),
+                "{to} must not deserialize"
+            );
         }
     }
 

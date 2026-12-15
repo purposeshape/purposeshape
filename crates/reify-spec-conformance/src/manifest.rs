@@ -347,7 +347,7 @@ pub fn check(layout: &Layout) -> CheckOutcome {
 mod tests {
     use super::*;
     use crate::error::HarnessError;
-    use crate::fixture::Tier;
+    use crate::fixture::{Driver, Mode, Phase, Tier};
     use crate::layout::{FIXTURES_DIR, Layout, MANIFEST_PATH, load_corpus};
     use crate::observe::DriverSet;
     use std::path::Path;
@@ -424,10 +424,10 @@ mod tests {
         assert_eq!(b.section, "9.2");
         assert_eq!(b.anchors, vec!["sc-f3d1cd", "sc-000001"]);
         assert_eq!(
-            (b.tier.as_str(), b.driver.as_str(), b.mode.as_str()),
-            ("cli", "check", "reject")
+            (b.tier, b.driver, b.mode),
+            (Tier::Cli, Driver::Check, Mode::Reject)
         );
-        assert_eq!(b.phase.as_deref(), Some("check"));
+        assert_eq!(b.phase, Some(Phase::Check));
         assert_eq!(b.codes, vec!["E_FALLBACK_TYPE"]);
         assert_eq!(b.regime, None);
         assert_eq!(b.features, vec!["units"]);
@@ -550,6 +550,25 @@ mod tests {
             CheckOutcome::Ok,
             "unedited control"
         );
+    }
+
+    #[test]
+    fn a_manifest_with_an_unknown_tier_does_not_load() {
+        let dir = mini_repo();
+        let root = dir.path();
+        regenerate_in(root);
+        let clean = manifest_text(root);
+        assert_eq!(clean.matches("\"tier\": \"fast\"").count(), 1);
+        write(
+            root,
+            MANIFEST_PATH,
+            &clean.replacen("\"tier\": \"fast\"", "\"tier\": \"warp\"", 1),
+        );
+        match Manifest::load(&Layout::for_repo(root)) {
+            Err(HarnessError::Io { path, .. }) => assert_eq!(path, MANIFEST_PATH),
+            other => panic!("an unknown tier must not load, got {other:?}"),
+        }
+        assert_drift(root, "10/a.ri", "tier");
     }
 
     #[test]

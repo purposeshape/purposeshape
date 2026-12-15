@@ -264,7 +264,7 @@ mod tests {
             &obs(vec![diag(WARN, None, Phase::Check, Some(5))]),
         );
         assert_eq!(v, Verdict::Pass);
-        assert_eq!(v.as_str(), "PASS");
+        assert_eq!(v.kind(), VerdictKind::Pass);
     }
 
     #[test]
@@ -274,7 +274,7 @@ mod tests {
             &obs(vec![diag(ERR, FALLBACK, Phase::Check, Some(5))]),
         );
         assert_eq!(kinds(&v), vec![MismatchKind::UnexpectedDiagnostic]);
-        assert_eq!(v.as_str(), "FAIL");
+        assert_eq!(v.kind(), VerdictKind::Fail);
     }
 
     #[test]
@@ -363,14 +363,50 @@ mod tests {
                 }
                 other => panic!("{header}: expected UNPROVABLE, got {other:?}"),
             }
-            assert_eq!(v.as_str(), "UNPROVABLE");
+            assert_eq!(v.kind(), VerdictKind::Unprovable);
         }
     }
 
     #[test]
     fn verdict_spellings_are_the_prd_algebra() {
-        assert_eq!(Verdict::Waived("x".into()).as_str(), "WAIVED");
-        assert_eq!(Verdict::Baselined(vec![6908]).as_str(), "BASELINED");
+        assert_eq!(Verdict::Waived("x".into()).kind(), VerdictKind::Waived);
+        assert_eq!(
+            Verdict::Baselined(vec![6908]).kind(),
+            VerdictKind::Baselined
+        );
+    }
+
+    #[test]
+    fn each_verdict_has_one_fieldless_kind() {
+        for (v, kind) in [
+            (Verdict::Pass, VerdictKind::Pass),
+            (Verdict::Fail(vec![]), VerdictKind::Fail),
+            (Verdict::Unprovable("r".into()), VerdictKind::Unprovable),
+            (Verdict::Baselined(vec![6908]), VerdictKind::Baselined),
+            (Verdict::Waived("w".into()), VerdictKind::Waived),
+        ] {
+            assert_eq!(v.kind(), kind, "{v:?}");
+        }
+        assert_eq!(VerdictKind::ALL.len(), 5);
+    }
+
+    #[test]
+    fn verdict_kinds_serialize_as_the_prd_spelling() {
+        for (kind, text) in [
+            (VerdictKind::Pass, "PASS"),
+            (VerdictKind::Fail, "FAIL"),
+            (VerdictKind::Unprovable, "UNPROVABLE"),
+            (VerdictKind::Baselined, "BASELINED"),
+            (VerdictKind::Waived, "WAIVED"),
+        ] {
+            assert_eq!(kind.as_str(), text);
+            assert_eq!(VerdictKind::parse(text), Some(kind));
+            let json = serde_json::to_string(&kind).unwrap();
+            assert_eq!(json, format!("\"{text}\""));
+            assert_eq!(serde_json::from_str::<VerdictKind>(&json).unwrap(), kind);
+        }
+        assert!(serde_json::from_str::<VerdictKind>("\"pass\"").is_err());
+        assert!(serde_json::from_str::<VerdictKind>("\"MAYBE\"").is_err());
     }
 
     #[test]

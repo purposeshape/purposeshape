@@ -13,6 +13,7 @@ use reify_spec_conformance::observe::DriverSet;
 use reify_spec_conformance::results;
 use reify_spec_conformance::run::run_case;
 use reify_spec_conformance::seeding::SeedState;
+use reify_spec_conformance::verdict::VerdictKind;
 
 fn repo_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..")
@@ -73,8 +74,14 @@ fn the_fast_tier_selected_from_the_manifest_runs_without_a_fail() {
         .expect("results.json written");
     assert!(path.ends_with("spec-conformance/results.json"));
     for row in &doc.rows {
-        assert_ne!(row.verdict, "FAIL", "{} FAILs: {}", row.fixture, row.detail);
-        if row.verdict == "UNPROVABLE" {
+        assert_ne!(
+            row.verdict,
+            VerdictKind::Fail,
+            "{} FAILs: {}",
+            row.fixture,
+            row.detail
+        );
+        if row.verdict == VerdictKind::Unprovable {
             assert!(
                 !row.detail.is_empty(),
                 "{}: an UNPROVABLE verdict carries its reason",
