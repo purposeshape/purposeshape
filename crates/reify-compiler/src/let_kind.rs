@@ -12,7 +12,7 @@ use std::collections::{HashMap, HashSet};
 use std::marker::PhantomData;
 
 use reify_ast::MemberDecl;
-use reify_core::Type;
+use reify_core::{Diagnostic, DiagnosticLabel, Type};
 use reify_ir::CompiledFunction;
 
 use crate::geometry::{is_bare_cross_sub_geometry_alias, is_geometry_let, is_selector_expr};
@@ -53,6 +53,36 @@ impl<'a> ResolvedParamTypes<'a> {
     pub(crate) fn get(&self, member: &MemberDecl) -> Option<&Type> {
         self.types.get(&MemberKey::of(member))
     }
+
+    /// The resolved type of the param occurrence `member`, whose decl is
+    /// `param`.
+    ///
+    /// Every top-level and guarded param of the classified slice is resolved
+    /// before pass 1, so a miss is a compiler bug, not user input: it is
+    /// reported as an internal compiler error at the param and poisoned to
+    /// `Type::Error`, as `ice::emit_ice_unresolved` reports a pass-1
+    /// registration miss.
+    pub(crate) fn param_type(
+        &self,
+        member: &MemberDecl,
+        param: &reify_ast::ParamDecl,
+        diagnostics: &mut Vec<Diagnostic>,
+    ) -> Type {
+        if let Some(ty) = self.get(member) {
+            return ty.clone();
+        }
+        diagnostics.push(
+            Diagnostic::error(format!(
+                "internal compiler error: param '{}' has no type resolved before pass 1",
+                param.name
+            ))
+            .with_label(DiagnosticLabel::new(
+                param.span,
+                "ICE: every param type is resolved before pass 1",
+            )),
+        );
+        Type::Error
+    }
 }
 
 /// What a let/param occurrence denotes.
@@ -89,19 +119,24 @@ impl MemberKinds<'_> {
     /// The verdict for `member`, which must belong to the classified slice.
     ///
     /// A member that is neither a let nor a param is [`LetKind::Value`].
+    ///
+    /// # Panics
+    ///
+    /// On a let or param that is not an occurrence of the classified slice:
+    /// that is a compiler bug, and a silent [`LetKind::Value`] would turn a
+    /// geometry let into a value cell.
     pub(crate) fn kind(&self, member: &MemberDecl) -> &LetKind {
         let name = match member {
             MemberDecl::Let(decl) => &decl.name,
             MemberDecl::Param(decl) => &decl.name,
             _ => return &NOT_A_LET,
         };
-        let kind = self.kinds.get(&MemberKey::of(member));
-        debug_assert!(
-            kind.is_some(),
-            "MemberKinds invariant: every top-level and guarded let/param occurrence of \
-             the classified slice has exactly one LetKind, but `{name}` has none"
-        );
-        kind.unwrap_or(&NOT_A_LET)
+        self.kinds.get(&MemberKey::of(member)).unwrap_or_else(|| {
+            panic!(
+                "MemberKinds invariant: every top-level and guarded let/param occurrence of \
+                 the classified slice has exactly one LetKind, but `{name}` has none"
+            )
+        })
     }
 
     /// Re-classify each [`LetKind::Value`] let whose value is a bare
@@ -203,6 +238,9 @@ pub(crate) fn classify_members<'a>(
             top_level,
         }),
         MemberDecl::Param(decl) => {
+            // A miss is classified as a non-geometry param here; pass 1 reads
+            // the same table through `ResolvedParamTypes::param_type`, which
+            // reports it as an internal compiler error.
             let ty = param_types.get(member);
             debug_assert!(
                 ty.is_some(),
@@ -654,5 +692,82 @@ mod tests {
         kinds.refine_cross_sub_aliases(&scope);
 
         assert_eq!(kind_of(&kinds, &members, "w"), &LetKind::Value);
+    }
+
+    // ── 9: verdicts belong to occurrences, not names ─────────────────────
+
+    /// The guarded group at `members[index]`.
+    fn group_at(members: &[MemberDecl], index: usize) -> &reify_ast::GuardedGroupDecl {
+        match &members[index] {
+            MemberDecl::GuardedGroup(group) => group,
+            other => panic!("members[{index}] is not a guarded group: {other:?}"),
+        }
+    }
+
+    /// A where arm and its else arm may redeclare one name with different
+    /// kinds; each occurrence keeps its own verdict. This is why
+    /// [`MemberKinds`] is keyed by occurrence, not by name: a name-keyed table
+    /// would give both `x` (and both `p`) one shared verdict.
+    #[test]
+    fn a_name_redeclared_across_where_and_else_keeps_each_occurrences_kind() {
+        let members = members(
+            "param c : Length = 1mm\n\
+             where c > 0mm {\n\
+                 let x = box(1mm, 1mm, 1mm)\n\
+                 param p : Solid = box(1mm, 1mm, 1mm)\n\
+             } else {\n\
+                 let x = 5mm\n\
+                 param p : Length = 1mm\n\
+             }",
+        );
+        let kinds = classify(&members);
+        let group = group_at(&members, 1);
+        for (member, kind, which) in [
+            (&group.members[0], LetKind::Geometry, "where-arm `x`"),
+            (&group.else_members[0], LetKind::Value, "else-arm `x`"),
+            (&group.members[1], LetKind::Geometry, "where-arm `p`"),
+            (&group.else_members[1], LetKind::Value, "else-arm `p`"),
+        ] {
+            assert_eq!(kinds.kind(member), &kind, "{which}");
+        }
+    }
+
+    /// Asking for the verdict of a let outside the classified slice is a
+    /// compiler bug, and fails loudly rather than reading as a Value.
+    #[test]
+    #[should_panic(expected = "MemberKinds invariant")]
+    fn kind_of_a_let_outside_the_classified_slice_panics() {
+        let classified = members("let a = box(1mm, 1mm, 1mm)");
+        let other = members("let a = box(1mm, 1mm, 1mm)");
+        let kinds = classify(&classified);
+        kinds.kind(&other[0]);
+    }
+
+    /// A param with no resolved type is a compiler bug: reported as an
+    /// internal compiler error at the param and poisoned to `Type::Error`,
+    /// never silently typed.
+    #[test]
+    fn a_param_with_no_resolved_type_is_an_internal_compiler_error() {
+        let members = members("param g : Length = 1mm");
+        let MemberDecl::Param(param) = &members[0] else {
+            panic!("members[0] is not a param: {:?}", members[0]);
+        };
+        let mut diagnostics = Vec::new();
+        let ty = ResolvedParamTypes::default().param_type(&members[0], param, &mut diagnostics);
+        assert_eq!(ty, Type::Error);
+        let [diagnostic] = diagnostics.as_slice() else {
+            panic!("exactly one diagnostic expected: {diagnostics:?}");
+        };
+        assert_eq!(diagnostic.severity, reify_core::Severity::Error);
+        assert!(
+            diagnostic.message.starts_with("internal compiler error:")
+                && diagnostic.message.contains("'g'"),
+            "message: {}",
+            diagnostic.message
+        );
+        let [label] = diagnostic.labels.as_slice() else {
+            panic!("exactly one label expected: {:?}", diagnostic.labels);
+        };
+        assert_eq!(label.span, param.span);
     }
 }

@@ -1092,13 +1092,7 @@ pub(crate) fn compile_entity(
     for member in structure.members {
         match member {
             reify_ast::MemberDecl::Param(param) => {
-                let ty = param_types.get(member).cloned();
-                debug_assert!(
-                    ty.is_some(),
-                    "resolve_param_types resolves every top-level param, but `{}` has no type",
-                    param.name
-                );
-                let ty = ty.unwrap_or(Type::Error);
+                let ty = param_types.param_type(member, param, diagnostics);
                 // A Solid-typed param with a geometry default is a geometry
                 // source like a geometry let: it marks the scope as having
                 // geometry and realizes in pass 3.
@@ -1218,6 +1212,7 @@ pub(crate) fn compile_entity(
                     alias_registry,
                     structure_names,
                     trait_names,
+                    diagnostics,
                 );
                 register_guarded_names(
                     &g.else_members,
@@ -1228,6 +1223,7 @@ pub(crate) fn compile_entity(
                     alias_registry,
                     structure_names,
                     trait_names,
+                    diagnostics,
                 );
             }
             reify_ast::MemberDecl::MatchArmDeclGroup(m) => {
@@ -5374,7 +5370,18 @@ fn emit_guarded_geometry_realizations(
 ) {
     for m in members {
         match m {
-            reify_ast::MemberDecl::Param(param) if *deps.kinds.kind(m) == LetKind::Geometry => {
+            reify_ast::MemberDecl::Param(param) => {
+                // Exhaustive on purpose, like the top-level emission loop: a
+                // new `LetKind` must decide here whether a guarded param
+                // realizes.
+                match deps.kinds.kind(m) {
+                    LetKind::Geometry => {}
+                    LetKind::Selector
+                    | LetKind::GeometryList(_)
+                    | LetKind::RejectedGeometryList(_)
+                    | LetKind::CrossSubGeometryAlias
+                    | LetKind::Value => continue,
+                }
                 // Resolve the constraint vec BEFORE lowering: a synthesized
                 // predicate over guarded geometry belongs to the arm that
                 // declares it, not to the entity's unconditional list.

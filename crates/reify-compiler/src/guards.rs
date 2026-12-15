@@ -132,19 +132,14 @@ pub(crate) fn register_guarded_names(
     alias_registry: &TypeAliasRegistry,
     structure_names: &HashSet<String>,
     trait_names: &HashSet<String>,
+    diagnostics: &mut Vec<Diagnostic>,
 ) {
     for member in members {
         match member {
             reify_ast::MemberDecl::Param(param) => {
                 // Resolved before pass 1 by entity.rs's `resolve_param_types`,
                 // through `resolve_guarded_param_type`.
-                let ty = param_types.get(member).cloned();
-                debug_assert!(
-                    ty.is_some(),
-                    "resolve_param_types resolves every guarded param, but `{}` has no type",
-                    param.name
-                );
-                let ty = ty.unwrap_or_else(Type::dimensionless_scalar);
+                let ty = param_types.param_type(member, param, diagnostics);
                 // A Solid-typed param with a geometry default is a geometry
                 // source, as at the top level.
                 match kinds.kind(member) {
@@ -197,6 +192,7 @@ pub(crate) fn register_guarded_names(
                     alias_registry,
                     structure_names,
                     trait_names,
+                    diagnostics,
                 );
                 register_guarded_names(
                     &g.else_members,
@@ -207,6 +203,7 @@ pub(crate) fn register_guarded_names(
                     alias_registry,
                     structure_names,
                     trait_names,
+                    diagnostics,
                 );
             }
             _ => {}
