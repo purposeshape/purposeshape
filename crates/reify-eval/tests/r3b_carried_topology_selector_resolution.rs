@@ -4,7 +4,7 @@
 //! These integration tests exercise the public eval-path API:
 //!   - `reify_eval::topology_selectors::resolve_against_carried_topology`
 //!     (the kernel-free "carried-topology resolution MODE" of the 4118 executor)
-//!   - `reify_eval::topology_selectors::nodes_for_faces` (face → node mapping)
+//!   - `CarriedTopology::nodes_for_faces` (face → node mapping)
 //!
 //! and prove PRD §7.2 two-way parity (eval-resolution == live-kernel-resolution
 //! node-set) with a `MockGeometryKernel` seeded to mirror the carried topology —
@@ -195,8 +195,7 @@ fn union_and_difference_compose() {
 #[test]
 fn nodes_for_faces_excludes_edge_attachments() {
     let carried = make_carried();
-    let nodes =
-        reify_eval::topology_selectors::nodes_for_faces(&[GeometryHandleId(10)], &carried);
+    let nodes = carried.nodes_for_faces(&[GeometryHandleId(10)]);
     assert_eq!(
         sorted_usize(nodes),
         vec![0, 2],
@@ -209,10 +208,7 @@ fn nodes_for_faces_excludes_edge_attachments() {
 #[test]
 fn nodes_for_faces_unions_multiple_faces() {
     let carried = make_carried();
-    let nodes = reify_eval::topology_selectors::nodes_for_faces(
-        &[GeometryHandleId(10), GeometryHandleId(11)],
-        &carried,
-    );
+    let nodes = carried.nodes_for_faces(&[GeometryHandleId(10), GeometryHandleId(11)]);
     assert_eq!(
         sorted_usize(nodes),
         vec![0, 1, 2],
@@ -225,8 +221,7 @@ fn nodes_for_faces_unions_multiple_faces() {
 #[test]
 fn nodes_for_faces_unknown_face_is_empty() {
     let carried = make_carried();
-    let nodes =
-        reify_eval::topology_selectors::nodes_for_faces(&[GeometryHandleId(999)], &carried);
+    let nodes = carried.nodes_for_faces(&[GeometryHandleId(999)]);
     assert!(
         nodes.is_empty(),
         "a face handle absent from the boundary maps to no nodes"
@@ -304,9 +299,8 @@ fn two_way_kernel_vs_carried_parity() {
     );
 
     // ── NODE-SET parity through the shared boundary ───────────────────────────
-    let kernel_nodes = reify_eval::topology_selectors::nodes_for_faces(&kernel_faces, &carried);
-    let carried_nodes =
-        reify_eval::topology_selectors::nodes_for_faces(&carried_faces, &carried);
+    let kernel_nodes = carried.nodes_for_faces(&kernel_faces);
+    let carried_nodes = carried.nodes_for_faces(&carried_faces);
     assert_eq!(
         sorted_usize(kernel_nodes),
         sorted_usize(carried_nodes),
