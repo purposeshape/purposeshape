@@ -1292,7 +1292,11 @@ class TestCountedByInvariant(unittest.TestCase):
 
 
 class TestCountedSteps(unittest.TestCase):
-    """The emitters mark exactly the steps that run tests, each with the way its tests are counted."""
+    """The planner marks exactly the steps that run tests, each with the way its tests are counted.
+
+    Read off the composed plan (build.build_steps, nextest.emit_pass, testregion.steps), by phase and
+    command record, so the tests survive splitting, merging or renaming an emitter.
+    """
 
     @classmethod
     def setUpClass(cls):
@@ -1342,30 +1346,42 @@ class TestCountedSteps(unittest.TestCase):
                     expected = CountedBy.NEXTEST_JUNIT if step.phase.nextest else None
                     self.assertIs(step.counted_by, expected, step)
 
+    def steps(self, action: Action, **overrides) -> tuple[Step, ...]:
+        """The plan's steps as build_steps composes them from the merge lint inputs running `action`'s families."""
+        return build.build_steps(self.inputs(action, **overrides))
+
     def test_the_infra_pool_counts_its_run_all_step_only(self):
-        steps = build._infra_pool(self.inputs(Action.TEST))
-        counted = [(step.phase, step.counted_by) for step in steps]
-        self.assertIn((Phase.INFRA_POOL, CountedBy.RUN_ALL_EVENTS), counted)
-        self.assertEqual(
-            [pair for pair in counted if pair[1] is not None], [(Phase.INFRA_POOL, CountedBy.RUN_ALL_EVENTS)]
-        )
-        self.assertGreater(len(steps), 1, "premise: the pool's release prebuilds and bookkeeping precede it")
+        steps = self.steps(Action.TEST)
+        pool = [step for step in steps if step.phase is Phase.INFRA_POOL]
+        self.assertEqual([step.counted_by for step in pool], [CountedBy.RUN_ALL_EVENTS])
+        around = [step for step in steps if step.phase in (Phase.RELEASE_PREBUILD, Phase.BOOKKEEPING)]
+        self.assertTrue(around, "premise: the pool's release prebuilds and bookkeeping precede it")
+        self.assertEqual([step.counted_by for step in around], [None] * len(around))
 
     def test_each_selective_leaf_counts_its_glob(self):
         leaves = (SelectedLeaf("tests/infra/test_a*.sh"), SelectedLeaf("tests/infra/test_b*.sh"))
-        inputs = self.inputs(
+        steps = self.steps(
             Action.TEST,
             role_policy=policy.ROLE_TABLE[Role.TASK],
             selection=Selection(leaves),
             git_env_scrub_prefix="env -u GIT_DIR",
         )
-        steps = build._selective_infra(inputs)
-        self.assertEqual([step.counted_by for step in steps], [CountedBy.INFRA_LEAF_GLOB] * len(leaves))
+        selective = [step for step in steps if step.phase is Phase.INFRA_SELECTIVE]
+        self.assertEqual(
+            [(step.command, step.counted_by) for step in selective],
+            [(InfraLeafLoop(leaf.glob, leaf.env, leaf.wall, "env -u GIT_DIR", build.INFRA_LEAF_UNSET),
+              CountedBy.INFRA_LEAF_GLOB) for leaf in leaves],
+        )
 
     def test_the_test_infra_check_counts_and_the_lint_checks_do_not(self):
-        inputs = self.inputs(Action.ALL)
-        test_checks = build._test_infra_checks(inputs)
-        lint_checks = build._lint_infra_checks(inputs)
+        static = [
+            step for step in self.steps(Action.ALL)
+            if step.phase is Phase.INFRA_STATIC and isinstance(step.command, Guarded)
+        ]
+        test_paths = {path for path, _ in build.TEST_INFRA_CHECKS}
+        lint_paths = {path for path, _ in build.LINT_INFRA_CHECKS}
+        test_checks = [step for step in static if step.command.path in test_paths]
+        lint_checks = [step for step in static if step.command.path in lint_paths]
         self.assertEqual(
             [step.counted_by for step in test_checks], [CountedBy.INFRA_SCRIPT] * len(build.TEST_INFRA_CHECKS)
         )
@@ -1376,8 +1392,8 @@ class TestCountedSteps(unittest.TestCase):
         for vitest in (build.VitestArm(""), None):
             with self.subTest(vitest=vitest):
                 lane = self.lane(Action.TEST, vitest)
-                steps = build._node_lane_plain(self.inputs(Action.TEST, node_lane=lane))
-                counted = {step.command: step.counted_by for step in steps}
+                steps = self.steps(Action.TEST, node_lane=lane)
+                counted = {step.command: step.counted_by for step in steps if step.phase is Phase.GUI_NODE}
                 self.assertEqual(
                     counted,
                     {
@@ -1390,12 +1406,12 @@ class TestCountedSteps(unittest.TestCase):
     def test_the_lane_start_counts_exactly_when_the_lane_runs_vitest(self):
         for vitest in (build.VitestArm(""), None):
             with self.subTest(vitest=vitest):
-                inputs = self.inputs(Action.ALL, node_lane=self.lane(Action.ALL, vitest))
-                (start,) = build._node_lane_start(inputs)
+                steps = self.steps(Action.ALL, node_lane=self.lane(Action.ALL, vitest))
+                (start,) = [step for step in steps if step.phase is Phase.GUI_NODE_LAUNCH]
+                self.assertIsInstance(start.command, NodeLaneStart)
                 self.assertIs(start.counted_by, CountedBy.VITEST_REPORT if vitest else None)
-                (join,) = build._node_lane_join(inputs)
+                (join,) = [step for step in steps if step.phase is Phase.GUI_NODE_JOIN]
                 self.assertIsNone(join.counted_by)
-
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
