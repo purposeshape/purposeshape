@@ -633,10 +633,20 @@ impl LanguageServer for ReifyLanguageServer {
         let position = params.text_document_position_params.position;
 
         let hover = self
-            .on_document(uri, LspMethod::Hover, move |doc| {
-                let ctx = crate::analysis::AnalysisContext::from_parsed(doc.parsed_module());
-                crate::hover::compute_hover_in_context(&ctx, &doc.text, position)
-            })
+            .on_document_with(
+                uri,
+                LspMethod::Hover,
+                |_| (),
+                move |doc, uri, ()| {
+                    let ctx = crate::analysis::AnalysisContext::from_parsed(
+                        doc.parsed_module(),
+                        &doc.text,
+                        &uri,
+                        &CfgSet::host_default(),
+                    );
+                    crate::hover::compute_hover_in_context(&ctx, &doc.text, position)
+                },
+            )
             .await
             .flatten();
         Ok(hover)
@@ -690,10 +700,20 @@ impl LanguageServer for ReifyLanguageServer {
         let position = params.text_document_position.position;
 
         let items = self
-            .on_document(uri, LspMethod::Completion, move |doc| {
-                let ctx = crate::analysis::AnalysisContext::from_parsed(doc.parsed_module());
-                crate::completion::compute_completions_in_context(&ctx, &doc.text, position)
-            })
+            .on_document_with(
+                uri,
+                LspMethod::Completion,
+                |_| (),
+                move |doc, uri, ()| {
+                    let ctx = crate::analysis::AnalysisContext::from_parsed(
+                        doc.parsed_module(),
+                        &doc.text,
+                        &uri,
+                        &CfgSet::host_default(),
+                    );
+                    crate::completion::compute_completions_in_context(&ctx, &doc.text, position)
+                },
+            )
             .await;
         Ok(items.map(CompletionResponse::Array))
     }

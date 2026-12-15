@@ -264,7 +264,6 @@ fn duplicate_field_error(name: &str, first: &ModulePath, repeat: &ModulePath) ->
 /// compile-time value map is empty, so both paths return `Indeterminate` and no
 /// divergence is observable. The integration test
 /// `compile_program_import_uses_stub` pins this.
-// G-allow: PRD §3.1 canonical program entry; first production consumer is AnalysisContext::from_parsed in reify-lsp (#8778)
 pub fn compile_program(
     entry_path: &Path,
     entry_source: &str,
