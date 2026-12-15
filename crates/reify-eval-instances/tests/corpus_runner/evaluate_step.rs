@@ -112,33 +112,31 @@ pub fn evaluate_problems(entry: &LoadedEntry, run: ReadyRun) -> Vec<Problem> {
         paths.iter().rev().copied(),
     );
     let halving_roots = entry.record.halving_roots();
-    let row_comparison = |path: &InstancePath, form: &Form| {
+    let mut compared = Vec::new();
+    for (path, form) in rows.iter().copied() {
         let halved = halving_roots.contains(path.root());
-        comparison(form, run.run, &entry.record.needs, halved)
-    };
-    let (compared, within_tolerance): (Vec<_>, Vec<_>) = rows
-        .iter()
-        .copied()
-        .partition(|(path, form)| row_comparison(path, form) == Comparison::Exact);
-    problems.extend(within_tolerance.into_iter().map(|(path, form)| {
-        let (how, word) = match row_comparison(path, form) {
+        let (how, word) = match comparison(form, run.run, &entry.record.needs, halved) {
+            Comparison::Exact => {
+                compared.push((path, form));
+                continue;
+            }
             Comparison::WithinHalvingTolerance => (
                 "in the reference a number about a root whose real unknown the default \
                  chooses is compared within the tolerance of the stretch finder's halving",
                 Need::Objective,
             ),
-            Comparison::WithinSearchTolerance | Comparison::Exact => (
+            Comparison::WithinSearchTolerance => (
                 "with the searches a number is compared within the tolerance a real search \
                  states",
                 Need::RealSearch,
             ),
         };
         let owner = word.owner();
-        problem(format!(
+        problems.push(problem(format!(
             "`{path}`: {how}, which the leaf that builds `{word}` ({owner}) compares, and has \
              not written its comparison yet"
-        ))
-    }));
+        )));
+    }
     problems.extend(
         answer_problems(&paths, &compared, [&forward, &reverse])
             .into_iter()
