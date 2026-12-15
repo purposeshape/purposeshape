@@ -331,10 +331,15 @@ impl Store {
     /// trials rested on that the result was filed after, and the records'
     /// entry once it holds none. With it goes, in turn, each stored result
     /// no lookup can reach once it is gone (`Unrepeatable::remove`),
-    /// whatever holds it. Returns how many results it removed.
+    /// whatever holds it. Returns how many results it removed. Given no
+    /// keys, it returns at once, without counting what each entry leads
+    /// to: every view-opener's filing calls it, mostly with none.
     pub(crate) fn remove_results(&mut self, keys: impl IntoIterator<Item = Key>) -> u64 {
-        let mut leads_to = self.children();
         let mut queue: Vec<Key> = keys.into_iter().collect();
+        if queue.is_empty() {
+            return 0;
+        }
+        let mut leads_to = self.children();
         let mut removed = 0;
         while let Some(key) = queue.pop() {
             let Some((parent, unreachable)) = self.remove_result(key) else {

@@ -52,9 +52,11 @@ pub(crate) fn unkept(store: &mut Store, keepers: &Keepers) -> u64 {
 
 /// Removes results that are not kept, in trim order, with what leads only
 /// to them, until `store` costs at most `budget` bytes or a pass removes
-/// none; returns how many it removed. It removes only as much as the
-/// budget needs (contract 5.5), so a result not kept that costs 0 bytes,
-/// or that comes after enough are gone, stays; `unkept` removes them all.
+/// none; returns how many it removed. A pass stops once what it removes
+/// frees enough for the budget (contract 5.5), so a result not kept that
+/// comes after those stays; every one before them goes, even one whose
+/// removal frees nothing, such as a result that costs 0 bytes or the
+/// first of two that share an allocation. `unkept` removes them all.
 /// The trim order: results never reached outside views first (contract
 /// 5.5, 6), then, by the store's own choice, those least recently reached,
 /// ties by key. Within a pass, which are kept is decided before any is
