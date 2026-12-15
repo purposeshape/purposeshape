@@ -84,6 +84,9 @@ pub(crate) struct Task {
     cancel: Cancel,
     /// The section the body waits on, if it waits on one.
     section: Option<u64>,
+    /// The partial result the core last took from its run, which a lookup
+    /// joining the run is shown (contract 9, 10).
+    latest_partial: Option<Arc<Erased>>,
     /// Whether the body is queued to be polled. A ready-queue entry for a
     /// task that is not owed a poll is stale: left by a dropped task whose
     /// successor has the same key.
@@ -129,6 +132,7 @@ impl Task {
             mailbox,
             cancel,
             section: None,
+            latest_partial: None,
             owed_poll: false,
             transcript,
             body,
@@ -220,6 +224,17 @@ impl Task {
     /// asked, if any.
     pub fn take_partial(&self) -> Option<Arc<Erased>> {
         self.mailbox.take_partial()
+    }
+
+    /// Keeps `partial`, which the core took from its run and found of its
+    /// kind's result's type, as its run's latest.
+    pub fn published(&mut self, partial: Arc<Erased>) {
+        self.latest_partial = Some(partial);
+    }
+
+    /// The partial result the core last took from its run, if any.
+    pub fn latest_partial(&self) -> Option<&Arc<Erased>> {
+        self.latest_partial.as_ref()
     }
 
     /// What the body asked for when it was last suspended.

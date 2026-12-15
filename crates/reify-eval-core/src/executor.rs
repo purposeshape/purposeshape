@@ -1465,8 +1465,7 @@ impl Executor {
         }
         let polled = catch_unwind(AssertUnwindSafe(|| task.poll()));
         let notes = task.take_progress();
-        let (waits, requests, paths) = (&self.waits, &self.requests, &self.paths);
-        progress::tell(key, notes, waits, requests, paths, &mut self.events);
+        progress::tell(key, notes, self.telling());
         let task = self
             .tasks
             .get_mut(&key)
@@ -1790,7 +1789,10 @@ impl Executor {
     /// apply is filed, wait on a run in flight that stands there and that
     /// it may join (`InProgress::joinable`): once that run makes its
     /// request there or ends, it resumes its own lookup from its own key.
-    /// Meanwhile it shows what the run shows, from the moment it joins.
+    /// Meanwhile, in a snapshot's own state, it shows what the run shows
+    /// from the moment it joins: the intermediate outcome of the run's
+    /// node, or, for a run under a view, which shows nothing, its latest
+    /// partial (`progress::told_for`). A lookup under a view shows nothing.
     /// With no such run, it misses.
     fn join_or_miss(&mut self, key: NodeKey) {
         let at = self.lookups[&key].key();
@@ -1799,10 +1801,19 @@ impl Executor {
         };
         self.waits.add(key, run);
         self.in_progress.join(key, run);
-        if let Some(shown) = self.intermediates.of(run)
-            && key.state.view.is_none()
-        {
-            self.show(&[key], shown.clone());
+        if key.state.view.is_some() {
+            return;
+        }
+        let shown = match self.intermediates.of(run) {
+            Some(shown) => Some(shown.clone()),
+            None => self
+                .tasks
+                .get(&run)
+                .and_then(Task::latest_partial)
+                .map(|partial| Outcome::Value(Arc::clone(partial))),
+        };
+        if let Some(shown) = shown {
+            self.show(&[key], shown);
         }
     }
 
@@ -2158,11 +2169,24 @@ impl Executor {
         rederive::rederive(key, entry, &self.kinds, &self.store, index, &mut self.paths)
     }
 
+    /// What a note of progress is told through (`progress::tell`).
+    fn telling(&mut self) -> progress::Telling<'_> {
+        progress::Telling {
+            waits: &self.waits,
+            in_progress: &self.in_progress,
+            requests: &self.requests,
+            paths: &self.paths,
+            events: &mut self.events,
+        }
+    }
+
     /// Takes `partial`, a partial result the run at `key` published while
     /// it still works (contract 9): of another type than its kind's
     /// result, it ends the run with a failure naming both types, and
-    /// `false` is returned. Otherwise, in a snapshot's own state, the node
-    /// shows it as intermediate; under a view nobody is told of it.
+    /// `false` is returned. Otherwise the run keeps it as its latest, and
+    /// each node it is told for (`progress::told_for`: the run's node and
+    /// each lookup joined to it, where that node is in a snapshot's own
+    /// state) shows it as intermediate; a node under a view shows nothing.
     fn publish(&mut self, key: NodeKey, partial: Arc<Erased>) -> bool {
         let declaration = self.tasks.get(&key).map(|task| task.declaration().kind());
         let Some(kind) = declaration.and_then(|kind| self.kinds.get(kind)) else {
@@ -2176,9 +2200,11 @@ impl Executor {
             self.finish(key, Outcome::Failure(failure), Claim::default());
             return false;
         }
-        if key.state.view.is_none() {
-            let joined = self.in_progress.joiners(key);
-            let from: Vec<_> = [key].into_iter().chain(joined).collect();
+        if let Some(task) = self.tasks.get_mut(&key) {
+            task.published(Arc::clone(&partial));
+        }
+        let from = progress::told_for(key, &self.in_progress);
+        if !from.is_empty() {
             self.show(&from, Outcome::Value(partial));
         }
         true
@@ -2278,8 +2304,7 @@ impl Executor {
                 let Some(key) = self.waiting_on(serial) else {
                     return;
                 };
-                let (waits, requests, paths) = (&self.waits, &self.requests, &self.paths);
-                progress::tell(key, vec![note], waits, requests, paths, &mut self.events);
+                progress::tell(key, vec![note], self.telling());
             }
             Report::Partial { serial, partial } => {
                 if let Some(key) = self.waiting_on(serial) {

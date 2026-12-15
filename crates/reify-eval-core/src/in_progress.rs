@@ -135,6 +135,11 @@ impl InProgress {
         joined.into_iter().flatten().copied()
     }
 
+    /// The run the lookup at `lookup` is joined to now, if any.
+    pub fn joined_to(&self, lookup: NodeKey) -> Option<NodeKey> {
+        self.joined.get(&lookup).copied()
+    }
+
     /// Records that the lookup at `joiner` waits on `run`.
     pub fn join(&mut self, joiner: NodeKey, run: NodeKey) {
         self.runs.entry(run).or_default().joiners.insert(joiner);

@@ -107,9 +107,12 @@ impl Core {
     /// before either of those (`Answer`). A request told a path pending,
     /// while it still demands it, is told its final answer when its
     /// snapshot comes to have one, and nothing else there before that. A
-    /// progress note a body or its section sends is told to every live
-    /// request that wants its node or a node waiting on it, directly or
-    /// through other waits.
+    /// partial and a progress note a body or its section sends are told for
+    /// its node and for each lookup joined to its run, each at its own
+    /// path, where that node is in a snapshot's own state, and for nothing
+    /// under a view. Told for a node, a note goes to every live request
+    /// that wants it or a node waiting on it, directly or through other
+    /// waits, a joined lookup's wait on its run not being such a wait.
     pub fn take_events(&mut self) -> Vec<Event> {
         self.executor.take_events()
     }

@@ -60,10 +60,17 @@ impl Note {
 /// Every answer `request` was told among `events` at `at`, in order,
 /// intermediate ones included.
 fn told_at(events: &[Event], request: &Request, at: &Path) -> Vec<Answer<i64>> {
-    toy::answers(events, request.id())
-        .into_iter()
-        .filter(|(path, _)| path == at)
-        .map(|(_, answer)| answer.downcast::<i64>())
+    events
+        .iter()
+        .filter_map(|event| match event {
+            Event::Answered {
+                request: to,
+                path,
+                answer,
+                ..
+            } if *to == request.id() && path == at => Some(answer.clone().downcast::<i64>()),
+            _ => None,
+        })
         .collect()
 }
 
