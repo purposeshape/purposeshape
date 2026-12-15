@@ -124,23 +124,19 @@ fn fixture_tree_is_not_vacuous() {
         .filter(|p| !is_non_section_resident(&root, p))
         .count();
 
-    // At beta the only resident is the `_placement-probe/` sentinel, not a
-    // conformance fixture, so this pins "not an empty tree" rather than "a
-    // section is populated". Leaf eta (#6765) authors the corpus; its first
-    // section wave tightens this to `section_residents > 0`.
+    // The corpus's first section fixture landed with leaf gamma (#6907), so
+    // this pins "a section is populated", not merely "the tree is non-empty"
+    // (the `_placement-probe/` sentinel alone no longer satisfies it).
     assert!(
-        !found.is_empty(),
-        "The fixture tree {} contains no `*.ri` files anywhere beneath it. \
-         Without at least one resident, the no-loose-`.ri`-at-root contract \
-         passes vacuously on an empty tree and stops pinning anything.\n\n\
-         At leaf beta this is satisfied by the `_placement-probe/` sentinel \
-         alone (section residents outside `fixtures/_*/`: {section_residents}) \
-         — beta authors no corpus. If you are here because the probe was \
-         deleted, restore it (see `fixtures/README.md`); if you are landing \
-         real fixtures, add them under a per-section subdirectory \
-         (`crates/reify-spec-conformance/fixtures/<section>/<name>.ri`). \
+        section_residents > 0,
+        "The fixture tree {} has no section fixture: every `*.ri` beneath it \
+         ({} found) sits in a `fixtures/_*/` non-section directory. Without a \
+         section resident the no-loose-`.ri`-at-root contract and the corpus \
+         gates pass vacuously. Conformance fixtures live at \
+         `crates/reify-spec-conformance/fixtures/<section>/<name>.ri`. \
          See docs/prds/v0_6/spec-conformance-suite.md D2.",
-        root.display()
+        root.display(),
+        found.len()
     );
 }
 
