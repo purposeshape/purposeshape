@@ -985,12 +985,15 @@ impl Executor {
         self.drop_unwanted_work();
     }
 
-    /// Meets the store budgets of the live requests, tightest first
-    /// (contract 5.5, 7.6): while the store costs more than one allows, it
-    /// trims what nothing live holds, in trim order, until it fits, and
-    /// ends the request where it still does not. It prunes no index, since
-    /// it runs as a result is filed: an index no longer live only keeps
-    /// more than it need until the next prune.
+    /// Meets the store budgets of the live requests, tightest first, then
+    /// in the order they were opened (contract 5.5, 7.6, as ruled,
+    /// esc-10573-3, R4): where trimming what nothing live holds, in trim
+    /// order, would bring the store within one, it trims until it fits;
+    /// where it would not, that request ends and nothing is dropped for
+    /// it. An index that ending leaves no longer live is pruned, and what
+    /// keeps a failure or an absent outcome is worked out again, before
+    /// the next budget is checked, so that the ended request's results may
+    /// be trimmed for another (note N2 of that ruling).
     fn keep_store_within_budgets(&mut self) {
         let mut keepers = None;
         for (budget, request, snapshot) in self.requests.store_budgets() {
@@ -998,13 +1001,16 @@ impl Executor {
                 return;
             }
             let indexes = &self.indexes;
-            let keepers =
+            let kept =
                 keepers.get_or_insert_with(|| Keepers::of(indexes.failure_and_absent_contents()));
-            let trimmed = trim::within(&mut self.store, keepers, budget);
-            self.counters.count_results_trimmed(trimmed);
-            if self.store.size() > budget {
+            if self.store.size() - trim::droppable(&self.store, kept) <= budget {
+                let trimmed = trim::within(&mut self.store, kept, budget);
+                self.counters.count_results_trimmed(trimmed);
+            } else {
                 let error = RequestError::StoreBudgetExhausted { budget };
                 self.end_exhausted([(request, snapshot, error)]);
+                self.prune();
+                keepers = None;
             }
         }
     }

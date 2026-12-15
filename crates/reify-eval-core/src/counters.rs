@@ -89,7 +89,8 @@ impl Counters {
     }
 
     /// How many results trimming has removed from the store (contract
-    /// 5.5): each result nothing live held when the host asked for a trim.
+    /// 5.5): each result nothing live held, whether the host asked for a
+    /// trim (`Core::trim`) or a store budget did.
     pub fn results_trimmed(&self) -> u64 {
         self.results_trimmed
     }

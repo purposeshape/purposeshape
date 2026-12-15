@@ -8,7 +8,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
+use crate::charge::Cost;
 use crate::content::Content;
+use crate::key::Key;
 use crate::outcome::{Erased, Outcome};
 use crate::store::{Store, StoredResult};
 
@@ -27,30 +29,52 @@ impl Keepers {
 }
 
 /// Removes every result in `store` that is not kept, with what leads only
-/// to it, and returns how many it removed.
+/// to it, and returns how many it removed: a result held only by another
+/// that a pass removes goes in a later pass (contract 5.5, as ruled,
+/// esc-10573-3, R4: "every result that nothing holds").
 pub(crate) fn unkept(store: &mut Store, keepers: &Keepers) -> u64 {
     within(store, keepers, 0)
 }
 
 /// Removes results that are not kept, in trim order, with what leads only
-/// to them, until `store` costs at most `budget` bytes or none is left;
-/// returns how many it removed. The trim order: results never reached
-/// outside views first, then those least recently reached, ties by key
-/// (contract 5.5, 6). Which are kept is decided before any is removed, and
-/// so is what each removal frees: an allocation two results share is freed
-/// only with the second.
+/// to them, until `store` costs at most `budget` bytes or a pass removes
+/// none; returns how many it removed. The trim order: results never
+/// reached outside views first, then those least recently reached, ties by
+/// key (contract 5.5, 6). Within a pass, which are kept is decided before
+/// any is removed, and so is what each removal frees: an allocation two
+/// results share is freed only with the second. A result that only
+/// another removed in a pass held is not kept in the next.
 pub(crate) fn within(store: &mut Store, keepers: &Keepers, budget: u64) -> u64 {
-    let holders = store_holders(store);
-    let mut unkept: Vec<_> = store
-        .results()
-        .filter(|(_, result, _)| !is_kept(result, &holders, keepers))
-        .map(|(key, result, reach)| (reach, key, result.cost()))
-        .collect();
-    unkept.sort_unstable_by_key(|(reach, key, _)| (*reach, *key));
+    let mut removed = 0;
+    while store.size() > budget {
+        let gone = pass(store, keepers, budget);
+        if gone == 0 {
+            break;
+        }
+        removed += gone;
+    }
+    removed
+}
+
+/// What one pass of the results `store` does not keep would free, in
+/// bytes: what may be trimmed, as far as the store can tell before it
+/// drops anything. A result that only another of them holds is kept until
+/// that one is dropped, so it is not counted.
+pub(crate) fn droppable(store: &Store, keepers: &Keepers) -> u64 {
+    let mut freeing = store.freeing();
+    unkept_in_order(store, keepers)
+        .iter()
+        .map(|(_, cost)| freeing.remove(cost))
+        .sum()
+}
+
+/// One pass of `within`: removes results that are not kept, in trim
+/// order, until `store` costs at most `budget` bytes or none is left.
+fn pass(store: &mut Store, keepers: &Keepers, budget: u64) -> u64 {
     let mut over = store.size().saturating_sub(budget);
     let mut freeing = store.freeing();
     let mut gone = Vec::new();
-    for (_, key, cost) in unkept {
+    for (key, cost) in unkept_in_order(store, keepers) {
         if over == 0 {
             break;
         }
@@ -58,6 +82,22 @@ pub(crate) fn within(store: &mut Store, keepers: &Keepers, budget: u64) -> u64 {
         gone.push(key);
     }
     store.remove_results(gone)
+}
+
+/// The results of `store` that are not kept, in trim order, each by its
+/// key with its cost.
+fn unkept_in_order(store: &Store, keepers: &Keepers) -> Vec<(Key, Cost)> {
+    let holders = store_holders(store);
+    let mut unkept: Vec<_> = store
+        .results()
+        .filter(|(_, result, _)| !is_kept(result, &holders, keepers))
+        .map(|(key, result, reach)| (reach, key, result.cost()))
+        .collect();
+    unkept.sort_unstable_by_key(|(reach, key, _)| (*reach, *key));
+    unkept
+        .into_iter()
+        .map(|(_, key, cost)| (key, cost))
+        .collect()
 }
 
 /// Whether something live holds `result`: for a value, more holders share

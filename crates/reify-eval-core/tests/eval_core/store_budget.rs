@@ -1,8 +1,9 @@
 //! A request's store memory budget (contract 5.5, 7.6): the whole store
 //! counts against it, in the bytes `Core::store_size` reports, whichever
 //! request filed what. It is met at each filing and when a request opens by
-//! trimming what nothing live holds; a request whose budget is still
-//! exceeded ends, the tightest first, and every other request goes on.
+//! trimming what nothing live holds. Where trimming all of that would not
+//! meet it, the request ends, the tightest first, and nothing is dropped
+//! for it (as ruled, esc-10573-3, R4); every other request goes on.
 
 use std::ops::RangeInclusive;
 
