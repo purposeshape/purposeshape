@@ -94,6 +94,7 @@ reify-eval-instances = { path = "crates/reify-eval-instances" }
 reify-eval-source = { path = "crates/reify-eval-source" }
 reify-foreign-module = { path = "crates/reify-foreign-module" }
 reify-step-import = { path = "crates/reify-step-import" }
+reify-spec-conformance = { path = "crates/reify-spec-conformance" }
 workspace-feature-union = { path = "crates/workspace-feature-union" }
 reify-gui = { path = "gui/src-tauri" }
 
