@@ -9,7 +9,9 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use crate::error::HarnessError;
+use crate::fixture::{Driver, Tier};
 use crate::run::CaseResult;
+use crate::verdict::VerdictKind;
 
 /// Bumped on any incompatible change to [`ResultsDoc`].
 pub const RESULTS_SCHEMA_VERSION: u32 = 1;
@@ -20,10 +22,9 @@ pub struct ResultRow {
     pub anchor: String,
     /// Full repo-relative path.
     pub fixture: String,
-    pub tier: String,
-    pub driver: String,
-    /// PASS | FAIL | UNPROVABLE | BASELINED | WAIVED.
-    pub verdict: String,
+    pub tier: Tier,
+    pub driver: Driver,
+    pub verdict: VerdictKind,
     pub cost_ms: u64,
     pub detail: String,
 }
@@ -43,9 +44,9 @@ pub fn results_doc(cases: &[CaseResult]) -> ResultsDoc {
             c.anchors.iter().map(move |anchor| ResultRow {
                 anchor: anchor.clone(),
                 fixture: c.fixture.clone(),
-                tier: c.tier.as_str().to_string(),
-                driver: c.driver.as_str().to_string(),
-                verdict: c.verdict.as_str().to_string(),
+                tier: c.tier,
+                driver: c.driver,
+                verdict: c.verdict.kind(),
                 cost_ms: c.cost_ms,
                 detail: c.detail(),
             })

@@ -30,14 +30,26 @@ pub enum Verdict {
     Waived(String),
 }
 
+closed_enum! {
+    /// A [`Verdict`] without its payload: what `results.json` carries.
+    VerdictKind {
+        Pass => "PASS",
+        Fail => "FAIL",
+        Unprovable => "UNPROVABLE",
+        Baselined => "BASELINED",
+        Waived => "WAIVED",
+    }
+}
+
 impl Verdict {
-    pub fn as_str(&self) -> &'static str {
+    /// The verdict's kind; spell it with `kind().as_str()`.
+    pub fn kind(&self) -> VerdictKind {
         match self {
-            Verdict::Pass => "PASS",
-            Verdict::Fail(_) => "FAIL",
-            Verdict::Unprovable(_) => "UNPROVABLE",
-            Verdict::Baselined(_) => "BASELINED",
-            Verdict::Waived(_) => "WAIVED",
+            Verdict::Pass => VerdictKind::Pass,
+            Verdict::Fail(_) => VerdictKind::Fail,
+            Verdict::Unprovable(_) => VerdictKind::Unprovable,
+            Verdict::Baselined(_) => VerdictKind::Baselined,
+            Verdict::Waived(_) => VerdictKind::Waived,
         }
     }
 }

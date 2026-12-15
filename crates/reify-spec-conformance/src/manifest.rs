@@ -21,7 +21,7 @@ use serde_json::Value;
 
 use crate::baseline::BaselineFile;
 use crate::error::HarnessError;
-use crate::fixture::{Fixture, Tier};
+use crate::fixture::{Driver, Fixture, Mode, Phase, Regime, Tier};
 use crate::layout::{Layout, MANIFEST_PATH, load_corpus, section_of};
 use crate::observe::DriverSet;
 use crate::run::run_case;
@@ -44,13 +44,13 @@ pub struct ManifestCase {
     pub fixture: String,
     pub section: String,
     pub anchors: Vec<String>,
-    pub tier: String,
-    pub driver: String,
-    pub mode: String,
-    pub phase: Option<String>,
+    pub tier: Tier,
+    pub driver: Driver,
+    pub mode: Mode,
+    pub phase: Option<Phase>,
     /// Declared `code:` values, as mnemonics.
     pub codes: Vec<String>,
-    pub regime: Option<String>,
+    pub regime: Option<Regime>,
     pub features: Vec<String>,
     pub annex: Vec<String>,
     /// The `deferred: #NNNN` task id.
@@ -75,12 +75,12 @@ pub fn derive(fixtures: &[Fixture], cost_of: &dyn Fn(&str) -> u64) -> Manifest {
             fixture: f.path.clone(),
             section: section_of(&f.path).unwrap_or_default().to_string(),
             anchors: f.anchors.clone(),
-            tier: f.tier.as_str().to_string(),
-            driver: f.driver.as_str().to_string(),
-            mode: f.mode.as_str().to_string(),
-            phase: f.phase.map(|p| p.as_str().to_string()),
+            tier: f.tier,
+            driver: f.driver,
+            mode: f.mode,
+            phase: f.phase,
             codes: f.codes.iter().map(|c| render_code(*c)).collect(),
-            regime: f.regime.map(|r| r.as_str().to_string()),
+            regime: f.regime,
             features: f.features.clone(),
             annex: f.annex.clone(),
             deferred: f.deferred.as_ref().map(|d| d.task),
@@ -103,11 +103,7 @@ pub fn render(manifest: &Manifest) -> String {
 
 /// The cases of `tier` — the per-tier subset is a manifest query.
 pub fn select(manifest: &Manifest, tier: Tier) -> Vec<&ManifestCase> {
-    manifest
-        .cases
-        .iter()
-        .filter(|c| c.tier == tier.as_str())
-        .collect()
+    manifest.cases.iter().filter(|c| c.tier == tier).collect()
 }
 
 impl Manifest {

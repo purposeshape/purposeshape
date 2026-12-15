@@ -20,50 +20,23 @@ use crate::anchors::{AnchorIndex, AnchorStatus, is_anchor_id};
 use crate::error::{AnchorProblem, HarnessError};
 use crate::syntax::{self, is_mnemonic};
 
-macro_rules! kebab_enum {
-    ($(#[$meta:meta])* $name:ident { $($variant:ident => $text:literal),+ $(,)? }) => {
-        $(#[$meta])*
-        #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
-        pub enum $name {
-            $($variant),+
-        }
-
-        impl $name {
-            /// Every value, in declaration order.
-            pub const ALL: &'static [$name] = &[$($name::$variant),+];
-
-            /// The kebab spelling used in fixtures, the manifest and results.
-            pub fn as_str(self) -> &'static str {
-                match self {
-                    $($name::$variant => $text),+
-                }
-            }
-
-            /// Parse the kebab spelling.
-            pub fn parse(s: &str) -> Option<$name> {
-                $name::ALL.iter().copied().find(|v| v.as_str() == s)
-            }
-        }
-    };
-}
-
-kebab_enum! {
+closed_enum! {
     /// Which runner tier observes the fixture (PRD D12 cost tiers).
     Tier { Fast => "fast", Cli => "cli", Kernel => "kernel", Geometry => "geometry", CrossDriver => "cross-driver" }
 }
-kebab_enum! {
+closed_enum! {
     /// Which driver's behaviour the fixture pins.
     Driver { Check => "check", Eval => "eval", Test => "test", Build => "build", Gui => "gui", Lsp => "lsp" }
 }
-kebab_enum! {
+closed_enum! {
     /// What the fixture asserts.
     Mode { Accept => "accept", Reject => "reject", Value => "value", Test => "test", Artifact => "artifact" }
 }
-kebab_enum! {
+closed_enum! {
     /// The phase a rejection must happen in.
     Phase { Parse => "parse", Check => "check", Eval => "eval" }
 }
-kebab_enum! {
+closed_enum! {
     /// The oracle regime of a value assertion (PRD D14).
     Regime { ClosedForm => "closed-form", Iterative => "iterative" }
 }

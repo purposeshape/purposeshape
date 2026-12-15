@@ -23,6 +23,9 @@
 //! Layered downward: outside its unit tests, no module imports one listed
 //! after it.
 //!
+//! * `closed_enum!` (defined here, above the module list, so its textual
+//!   scope reaches every module) — the closed wire sets: one literal per
+//!   variant feeds `as_str`, `parse` and serde, so a spelling has one home.
 //! * [`error`] — the harness error vocabulary.
 //! * [`syntax`] — the fixture line grammar (`//@` directives, `//~`
 //!   annotations and their placement).
@@ -66,6 +69,50 @@
 //! both read the corpus through that walk, so neither ingests a `fixtures/_*/`
 //! resident. The rule is a naming convention, not a marker file, precisely so it
 //! costs a future wave nothing to add another non-section resident.
+
+/// A closed, fieldless wire enum: `ALL`, `as_str`, `parse` and serde, all fed
+/// by the one spelling literal per variant. There is no catch-all variant, so
+/// an unknown spelling is a parse or deserialize error.
+macro_rules! closed_enum {
+    ($(#[$meta:meta])* $name:ident { $($variant:ident => $text:literal),+ $(,)? }) => {
+        $(#[$meta])*
+        #[derive(
+            Debug,
+            Clone,
+            Copy,
+            PartialEq,
+            Eq,
+            Hash,
+            PartialOrd,
+            Ord,
+            serde::Serialize,
+            serde::Deserialize,
+        )]
+        pub enum $name {
+            $(
+                #[serde(rename = $text)]
+                $variant
+            ),+
+        }
+
+        impl $name {
+            /// Every value, in declaration order.
+            pub const ALL: &'static [$name] = &[$($name::$variant),+];
+
+            /// The one spelling used in fixtures, the manifest and results.
+            pub fn as_str(self) -> &'static str {
+                match self {
+                    $($name::$variant => $text),+
+                }
+            }
+
+            /// Parse the one spelling.
+            pub fn parse(s: &str) -> Option<$name> {
+                $name::ALL.iter().copied().find(|v| v.as_str() == s)
+            }
+        }
+    };
+}
 
 pub mod anchors;
 pub mod baseline;
