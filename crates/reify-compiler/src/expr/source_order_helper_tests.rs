@@ -1,4 +1,4 @@
-//! task 5494: the fn-body declaration-order and pending-default helpers.
+//! task 5494: the fn-body pending-default helper, `pending_default_error`.
 use super::*;
 
 fn sig_stub(name: &str, params: &[(&str, Type)]) -> CompiledFunction {

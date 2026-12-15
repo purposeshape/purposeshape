@@ -1784,7 +1784,8 @@ fn area<Q: Dimension>(x: Scalar<Q>) -> Scalar<Q> {
 /// NON-collection receiver types to `Type::Int` with NO diagnostic.
 ///
 /// The collection-aggregation dispatch's `"count" => Type::Int` arm (the
-/// shared fall-through tail, ~expr.rs:4694) is intentionally
+/// shared fall-through tail, member_access.rs's
+/// `member_access_aggregation_or_unsupported`) is intentionally
 /// receiver-agnostic: per its own doc comment, it returns `Type::Int` for
 /// ANY receiver reaching this arm, not just List/Map/collection-sub
 /// receivers — the forall-count synthesis path relies on this being
