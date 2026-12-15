@@ -41,9 +41,11 @@ use crate::lookup::{CheckStep, Lookup};
 use crate::mailbox::{Ask, Posted};
 use crate::nonce::Nonces;
 use crate::outcome::{Erased, Outcome};
+use crate::path::Path;
 use crate::path_table::{PathId, PathTable};
 use crate::produced::Claim;
 use crate::reach::ResourceReach;
+use crate::read;
 use crate::ready::ReadyQueue;
 use crate::recipe::Recipe;
 use crate::record::{Answers, Reading};
@@ -387,6 +389,17 @@ impl Executor {
 
     pub fn selected_store(&self, keep: impl FnMut(&StoredResult) -> bool) -> Store {
         self.store.selected(keep)
+    }
+
+    /// What the answer at `path` in `snapshot` read; nothing for a path
+    /// the core never met.
+    pub fn reads(&self, snapshot: &Snapshot, path: &Path) -> Vec<read::Read> {
+        self.core.refuse_foreign(snapshot.id().core, "a snapshot");
+        let Some(path) = self.paths.find(path) else {
+            return Vec::new();
+        };
+        let state = StateId::of(snapshot.id());
+        self.indexes.reads(state, path, &self.paths)
     }
 
     /// Drops each snapshot that is no longer live, with its index: the host

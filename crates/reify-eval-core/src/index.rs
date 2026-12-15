@@ -23,6 +23,7 @@ use crate::outcome::{Erased, Outcome};
 use crate::path_table::{PathId, PathTable};
 use crate::previous::{Given, KeptState, Pointer};
 use crate::produced::Claim;
+use crate::read::Read as HostRead;
 use crate::rested_on::{Outside, Read, Site};
 use crate::snapshot::{Snapshot, SnapshotId};
 
@@ -384,6 +385,32 @@ fn kept_path(site: &Site) -> Option<PathId> {
     }
 }
 
+/// Each read of `entry` as a host is told it, in the order made, with the
+/// path it is at, none for an input: every read but its own declaration,
+/// which works its path out and which its body never asks for.
+fn host_reads<'a>(
+    entry: &'a Entry,
+    paths: &'a PathTable,
+) -> impl Iterator<Item = (Option<PathId>, HostRead)> + 'a {
+    let places = entry.reads.iter().map(|(place, _)| place);
+    places.filter_map(move |place| match place {
+        Place::OwnDeclaration => None,
+        Place::Read(read) => Some(host_read(read, paths)),
+    })
+}
+
+/// `read` as a host is told it, with the path it is at.
+fn host_read(read: &Read, paths: &PathTable) -> (Option<PathId>, HostRead) {
+    match read {
+        Read::Node(node) => (Some(*node), HostRead::Answer(paths.path(*node))),
+        Read::Declaration(declarer) => (
+            Some(*declarer),
+            HostRead::Declaration(paths.path(*declarer)),
+        ),
+        Read::Input(key) => (None, HostRead::Input(key.clone())),
+    }
+}
+
 pub(crate) struct Index {
     inputs: OrdMap<InputKey, Input>,
     limits: Limits,
@@ -430,6 +457,16 @@ impl Index {
     /// confirmed.
     pub fn entry(&self, path: PathId) -> Option<&Entry> {
         self.entries.get(&path).filter(|_| self.is_settled(path))
+    }
+
+    /// What the answer at `path` read, as a host is told it (`host_reads`);
+    /// nothing where it has no answer, an inherited entry not yet
+    /// confirmed being none.
+    pub fn reads(&self, path: PathId, paths: &PathTable) -> Vec<HostRead> {
+        let Some(entry) = self.entry(path) else {
+            return Vec::new();
+        };
+        host_reads(entry, paths).map(|(_, read)| read).collect()
     }
 
     /// The entry inherited at `path` that is not confirmed yet, if any.
@@ -988,6 +1025,15 @@ impl Indexes {
     /// Whether the index of `state` is kept.
     pub fn is_open(&self, state: StateId) -> bool {
         self.by_state.contains_key(&state)
+    }
+
+    /// What the answer at `path` in `state` read, as `Index::reads` gives
+    /// it; nothing where `state` has no index.
+    pub fn reads(&self, state: StateId, path: PathId, paths: &PathTable) -> Vec<HostRead> {
+        match self.by_state.get(&state) {
+            Some(index) => index.reads(path, paths),
+            None => Vec::new(),
+        }
     }
 
     /// # Panics

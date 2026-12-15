@@ -7,7 +7,9 @@ use crate::demand::Demand;
 use crate::event::Event;
 use crate::executor::{Executor, Turn};
 use crate::input::{Input, InputKey};
+use crate::path::Path;
 use crate::reach::ResourceReach;
+use crate::read::Read;
 use crate::requests::Request;
 use crate::snapshot::Snapshot;
 use crate::store::{Store, StoredResult};
@@ -147,6 +149,23 @@ impl Core {
 
     pub fn counters(&self) -> &Counters {
         self.executor.counters()
+    }
+
+    /// What the answer at `path` in `snapshot` read, in the order it was
+    /// read (PRD 5.2, 12.2): each place its body asked for, or the stored
+    /// requests a lookup that found it followed, resolved, the declaration
+    /// of each declarer a passed binding walked through before the place
+    /// the binding reached. The path's own declaration, which the core
+    /// reads to work the path out, is not listed. Nothing is listed for a
+    /// path with no final answer in `snapshot`: one never asked there, or
+    /// whose inherited answer is not confirmed yet (contract 4.4). It does
+    /// no evaluation and moves no counter.
+    ///
+    /// # Panics
+    ///
+    /// If another core made `snapshot`.
+    pub fn reads(&self, snapshot: &Snapshot, path: &Path) -> Vec<Read> {
+        self.executor.reads(snapshot, path)
     }
 
     /// The core's results, as a store another core can be built on

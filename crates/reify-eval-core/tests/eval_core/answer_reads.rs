@@ -70,7 +70,14 @@ fn reads_lists_each_place_a_body_read_in_the_order_it_read_them() {
 
 /// Root scope R declaring the cell c over "a".
 fn one_cell() -> Vec<(InputKey, Input)> {
-    let mut inputs = vec![toy::named("a", 2_i64)];
+    one_cell_beside(0)
+}
+
+/// `one_cell`, beside the input "unread" of `unread`, which nothing reads:
+/// a snapshot is named by its inputs, so another value makes another
+/// snapshot.
+fn one_cell_beside(unread: i64) -> Vec<(InputKey, Input)> {
+    let mut inputs = vec![toy::named("a", 2_i64), toy::named("unread", unread)];
     inputs.extend(toy::root_scope(
         "R",
         toy::members([("c", toy::cell(&["a"]))]),
@@ -106,9 +113,9 @@ fn reads_does_not_list_a_path_s_own_declaration() {
 #[test]
 fn reads_of_a_path_with_no_answer_in_the_snapshot_is_empty() {
     let mut core = toy::with_scope().build();
-    let asked = core.snapshot(one_cell());
-    let other = core.snapshot(one_cell());
-    let never = core.snapshot(one_cell());
+    let asked = core.snapshot(one_cell_beside(0));
+    let other = core.snapshot(one_cell_beside(1));
+    let never = core.snapshot(one_cell_beside(2));
     let c = toy::below("R", &["c"]);
     let missing = toy::below("R", &["missing"]);
 
