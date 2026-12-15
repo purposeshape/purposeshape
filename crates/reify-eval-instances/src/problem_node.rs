@@ -85,6 +85,15 @@ impl Kind for ProblemKind {
     fn content(out: &Problem) -> Option<Hash128> {
         Some(out.content())
     }
+
+    fn size(out: &Problem) -> u64 {
+        let bytes = std::mem::size_of_val(out)
+            + std::mem::size_of_val(out.unknowns.as_slice())
+            + std::mem::size_of_val(out.constraints.as_slice())
+            + std::mem::size_of_val(out.objectives.as_slice())
+            + std::mem::size_of_val(out.children.as_slice());
+        u64::try_from(bytes).unwrap_or(u64::MAX)
+    }
 }
 
 /// The problem of the instance whose bindings `cx` reads, or what the body

@@ -178,6 +178,10 @@ impl Kind for True {
     fn content(_out: &bool) -> Option<Hash128> {
         Some(Hash128::of_bytes(&[1]))
     }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
+    }
 }
 
 /// The i64 1, whose content hashes the byte 1, as True's does.
@@ -195,6 +199,10 @@ impl Kind for One {
     fn content(_out: &i64) -> Option<Hash128> {
         Some(Hash128::of_bytes(&[1]))
     }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
+    }
 }
 
 /// Ten more than the i64 at "x"; a failure read is its answer.
@@ -210,6 +218,10 @@ impl Kind for TenMore {
             Outcome::Value(x) => Produced::Deterministic(Outcome::of(*x + 10)),
             other => Produced::Deterministic(other),
         }
+    }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
     }
 }
 

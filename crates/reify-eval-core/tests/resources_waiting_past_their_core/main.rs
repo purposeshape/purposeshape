@@ -45,6 +45,10 @@ impl Kind for MakeShape {
             .await;
         Produced::Deterministic(Outcome::of(held))
     }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
+    }
 }
 
 /// A resource that keeps the things it makes, which O11 forbids.
@@ -72,6 +76,10 @@ impl Kind for Hoard {
         cx.exclusive(|hoarder: &mut Hoarder, section| hoarder.kept.push(section.hold(Token)))
             .await;
         Produced::Deterministic(Outcome::of(()))
+    }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
     }
 }
 

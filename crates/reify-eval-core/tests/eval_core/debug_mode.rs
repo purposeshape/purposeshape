@@ -292,6 +292,10 @@ impl Kind for ChildAndX {
     fn content(out: &i64) -> Option<Hash128> {
         Some(out.content())
     }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
+    }
 }
 
 /// What a debug-mode core told, with R/P a `ChildAndX` whose "x" is its
@@ -465,6 +469,10 @@ impl Kind for Growing {
     fn content(out: &i64) -> Option<Hash128> {
         Some(out.content())
     }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
+    }
 }
 
 /// Root scope "root": d, a `Growing` over the input "d0", and f, a cell
@@ -570,6 +578,10 @@ impl Kind for Wavering {
 
     fn content(out: &i64) -> Option<Hash128> {
         Some(out.content())
+    }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
     }
 }
 
@@ -725,6 +737,10 @@ impl Kind for Ticking {
     fn content(out: &i64) -> Option<Hash128> {
         Some(out.content())
     }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
+    }
 }
 
 #[test]
@@ -820,6 +836,10 @@ impl Kind for WaveringTrials {
 
     fn content(out: &i64) -> Option<Hash128> {
         Some(out.content())
+    }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
     }
 }
 

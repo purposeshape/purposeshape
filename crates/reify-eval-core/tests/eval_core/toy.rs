@@ -185,6 +185,10 @@ impl Kind for Cell {
     fn content(out: &i64) -> Option<Hash128> {
         Some(out.content())
     }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
+    }
 }
 
 /// The toy cell one version on, with another meaning: the cell's body,
@@ -208,6 +212,10 @@ impl Kind for NegatedCell {
 
     fn content(out: &i64) -> Option<Hash128> {
         Some(out.content())
+    }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
     }
 }
 
@@ -233,6 +241,10 @@ impl Kind for Pair {
 
     fn content(out: &i64) -> Option<Hash128> {
         Some(out.content())
+    }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
     }
 }
 
@@ -345,6 +357,10 @@ impl Kind for Call {
 
     fn content(out: &i64) -> Option<Hash128> {
         Some(out.content())
+    }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
     }
 }
 
@@ -497,6 +513,10 @@ impl Kind for Scope {
     fn steps(out: &Members) -> impl Iterator<Item = Step> {
         out.0.keys().cloned()
     }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
+    }
 }
 
 /// A scope whose members are the host-named input `members`, and nothing
@@ -544,6 +564,10 @@ impl Kind for ScopeDeclaringByRun {
     fn steps(out: &Members) -> impl Iterator<Item = Step> {
         out.0.keys().cloned()
     }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
+    }
 }
 
 /// A `ScopeDeclaringByRun` over `u`, whose members are the host-named
@@ -582,6 +606,10 @@ impl Kind for Guard {
 
     fn steps(out: &Members) -> impl Iterator<Item = Step> {
         out.0.keys().cloned()
+    }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
     }
 }
 
@@ -639,6 +667,10 @@ impl Kind for Collection {
 
     fn steps(out: &Elements) -> impl Iterator<Item = Step> {
         (0..out.count).map(Step::index)
+    }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
     }
 }
 
@@ -799,6 +831,10 @@ impl Kind for Solve {
     fn content(out: &Solution) -> Option<Hash128> {
         Some(out.content())
     }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
+    }
 }
 
 /// What a toy solve's view supposes for `candidate`: the unknowns "u0",
@@ -932,6 +968,10 @@ impl<T: SolvedPart> Kind for Solved<T> {
     fn content(out: &T) -> Option<Hash128> {
         Some(out.content())
     }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
+    }
 }
 
 /// Part `index` of `parts` as `T`, as a solved kind answers it: past the
@@ -1025,6 +1065,10 @@ impl Kind for Choose {
     fn content(out: &i64) -> Option<Hash128> {
         Some(out.content())
     }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
+    }
 }
 
 /// `if flag then then_ else else_`.
@@ -1107,6 +1151,10 @@ impl<const DETERMINISTIC: bool> Kind for ShapeIn<DETERMINISTIC> {
             built_on,
         }))
     }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
+    }
 }
 
 /// A shape whose side is the host-named input `side`.
@@ -1143,6 +1191,10 @@ impl Kind for Measure {
 
     fn content(out: &i64) -> Option<Hash128> {
         Some(out.content())
+    }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
     }
 }
 
@@ -1383,6 +1435,11 @@ pub struct World {
 impl World {
     fn boxes(&self) -> MutexGuard<'_, Boxes> {
         self.boxes.lock().expect("no holder panics")
+    }
+
+    /// The boxes alive in the world, whichever of its kernels made them.
+    pub fn live_boxes(&self) -> usize {
+        self.boxes().volumes.len()
     }
 }
 
@@ -1840,6 +1897,26 @@ impl Filed {
     /// The results of `kind`; none where the store holds none.
     pub fn of(&self, kind: KindId) -> u64 {
         self.by_kind.get(&kind).copied().unwrap_or(0)
+    }
+
+    /// These results and `more`, kind by kind.
+    pub fn and(&self, more: &Filed) -> Filed {
+        let mut by_kind = self.by_kind.clone();
+        for (kind, count) in &more.by_kind {
+            *by_kind.entry(*kind).or_default() += count;
+        }
+        Filed { by_kind }
+    }
+
+    /// What `before` held of each kind that these results no longer do.
+    pub fn gone_since(&self, before: &Filed) -> Filed {
+        let gone = before.by_kind.iter().map(|(kind, count)| {
+            let gone = count.saturating_sub(self.of(*kind));
+            (*kind, gone)
+        });
+        Filed {
+            by_kind: gone.filter(|(_, gone)| *gone > 0).collect(),
+        }
     }
 }
 

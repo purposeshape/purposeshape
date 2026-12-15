@@ -83,6 +83,11 @@ impl Kind for TestSolveKind {
     fn steps(out: &Decisions) -> impl Iterator<Item = Step> {
         out.0.iter().map(|(step, _)| step.clone())
     }
+
+    fn size(out: &Decisions) -> u64 {
+        let bytes = std::mem::size_of_val(out) + std::mem::size_of_val(out.0.as_slice());
+        u64::try_from(bytes).unwrap_or(u64::MAX)
+    }
 }
 
 /// Where an unknown stands for its instance's solve.

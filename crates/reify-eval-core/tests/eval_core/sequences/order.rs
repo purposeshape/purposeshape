@@ -53,6 +53,10 @@ mod tests {
                 .await;
             Produced::Deterministic(Outcome::of(before))
         }
+
+        fn size(_out: &Self::Out) -> u64 {
+            1
+        }
     }
 
     fn turnstile_core() -> Core {
@@ -132,6 +136,10 @@ mod tests {
                 .await;
             Produced::Deterministic(Outcome::of(1))
         }
+
+        fn size(_out: &Self::Out) -> u64 {
+            1
+        }
     }
 
     /// 1 if the shape it reads at "shape" is marked in the toy kernel,
@@ -151,6 +159,10 @@ mod tests {
                 .exclusive(move |kernel: &mut ToyKernel, _| kernel.is_marked(shape.handle.0))
                 .await;
             Produced::Deterministic(Outcome::of(i64::from(marked)))
+        }
+
+        fn size(_out: &Self::Out) -> u64 {
+            1
         }
     }
 

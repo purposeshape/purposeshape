@@ -137,6 +137,10 @@ impl Kind for Choose {
     fn content(out: &i64) -> Option<Hash128> {
         Some(toy::Contented::content(out))
     }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
+    }
 }
 
 fn with_choose() -> Core {
@@ -208,6 +212,10 @@ impl Kind for Plan {
     fn content(out: &i64) -> Option<Hash128> {
         Some(toy::Contented::content(out))
     }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
+    }
 }
 
 /// Reads the i64 at "plan" before it reads its members at "members", then
@@ -233,6 +241,10 @@ impl Kind for PlanFirst {
 
     fn declares(out: &Members, step: &Step) -> Option<Declaration> {
         out.0.get(step).cloned()
+    }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
     }
 }
 
@@ -486,6 +498,10 @@ impl Kind for AfterASection {
 
     fn content(out: &i64) -> Option<Hash128> {
         Some(toy::Contented::content(out))
+    }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
     }
 }
 

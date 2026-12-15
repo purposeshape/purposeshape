@@ -40,6 +40,8 @@ pub enum HostEvent {
     /// demand replaced by `paths`, and the core runs until it is idle;
     /// nothing happens if that request has ended.
     Replace { of: usize, paths: Vec<ModelPath> },
+    /// The host trims the store (`Core::trim`), then drains the core.
+    Trim,
 }
 
 impl Case {
@@ -63,7 +65,7 @@ impl Case {
             match event {
                 HostEvent::Edit { from, .. } if *from < made => made += 1,
                 HostEvent::Evaluate { on, .. } | HostEvent::Drive { on, .. } if *on < made => {}
-                HostEvent::Replace { .. } => {}
+                HostEvent::Replace { .. } | HostEvent::Trim => {}
                 _ => return false,
             }
         }
@@ -143,6 +145,7 @@ impl Case {
                     of: *of,
                     paths: kept(paths),
                 },
+                HostEvent::Trim => HostEvent::Trim,
             })
             .collect();
         Case { inputs, events }
@@ -151,7 +154,7 @@ impl Case {
     /// Every path an event demands.
     pub fn demanded(&self) -> impl Iterator<Item = &ModelPath> {
         self.events.iter().flat_map(|event| match event {
-            HostEvent::Edit { .. } => [].iter(),
+            HostEvent::Edit { .. } | HostEvent::Trim => [].iter(),
             HostEvent::Evaluate { paths, .. }
             | HostEvent::Drive { paths, .. }
             | HostEvent::Replace { paths, .. } => paths.iter(),

@@ -163,6 +163,10 @@ impl Kind for Fragile {
             .await;
         Produced::Deterministic(Outcome::of(made))
     }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
+    }
 }
 
 fn with_fragile() -> Builder {
@@ -307,6 +311,10 @@ impl Kind for OnUnmade {
         let made = cx.exclusive(|_: &mut Unmade, _| 1_i64).await;
         Produced::Deterministic(Outcome::of(made))
     }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
+    }
 }
 
 #[test]
@@ -355,6 +363,10 @@ impl Kind for MakeShard {
             .await;
         Produced::Deterministic(Outcome::of(shard))
     }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
+    }
 }
 
 /// Makes a shard in `Brittle`, lets it go, and answers 1.
@@ -371,6 +383,10 @@ impl Kind for ThrowShard {
             .await;
         drop(shard);
         Produced::Deterministic(Outcome::of(1))
+    }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
     }
 }
 
@@ -462,6 +478,10 @@ impl Kind for HandleOnAbacus {
             .exclusive(move |_: &mut Abacus, _| i64::from(shape.handle.0))
             .await;
         Produced::Deterministic(Outcome::of(handle))
+    }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
     }
 }
 

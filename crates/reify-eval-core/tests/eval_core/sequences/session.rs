@@ -210,13 +210,15 @@ enum FreshCheck {
 /// order check's is in a world of its own.
 pub fn check(case: &Case, make_core: &MakeCore) -> Result<Reach, Mismatch> {
     let world = toy::World::default();
-    let mut session = Session::new(case, make_core(Store::default(), &world));
+    let core = make_core(Store::default(), &world);
+    let mut session = Session::new(case, core, world.clone());
     for (at, event) in case.events.iter().enumerate() {
         session.host_event(at, event)?;
     }
     session.finish(case.events.len())?;
     session.fresh_check(FreshCheck::Selection, make_core, &world)?;
     session.fresh_check(FreshCheck::Order, make_core, &toy::World::default())?;
+    session.trimmed_bare(case.events.len())?;
     Ok(session.reach)
 }
 
@@ -329,11 +331,13 @@ struct Session {
     shown: BTreeMap<(usize, ModelPath), Seen>,
     /// The last host event at which the core took a turn.
     turned_at: Option<usize>,
+    /// Where the core's toy kernel keeps its boxes.
+    world: toy::World,
     reach: Reach,
 }
 
 impl Session {
-    fn new(case: &Case, mut core: Core) -> Self {
+    fn new(case: &Case, mut core: Core, world: toy::World) -> Self {
         let models = case.snapshots();
         let initial = core.snapshot(to_core(&models[0]));
         let edits = case.events.iter().filter_map(|event| match event {
@@ -355,6 +359,7 @@ impl Session {
             warm_told: WarmTold::default(),
             shown: BTreeMap::new(),
             turned_at: None,
+            world,
             reach: Reach::default(),
         }
     }
@@ -411,7 +416,68 @@ impl Session {
                 self.take_events(at)
             }
             HostEvent::Replace { of, paths } => self.replace(at, *of, paths),
+            HostEvent::Trim => self.trim(at),
         }
+    }
+
+    /// Trims the store and drains the core (contract 5.5); counts a trim
+    /// that removed a result, and checks the kernel census.
+    fn trim(&mut self, at: usize) -> Result<(), Mismatch> {
+        let trimmed = self.core.counters().results_trimmed();
+        self.core.trim();
+        self.core.drain();
+        self.turned_at = Some(at);
+        self.take_events(at)?;
+        if self.core.counters().results_trimmed() > trimmed {
+            self.reach.reached(Shape::TrimRemovedResult);
+        }
+        self.kernel_census(at)
+    }
+
+    /// Checks that the toy kernel holds a box for each stored result of
+    /// the toy shape kinds, in either mode, and no other: every generated
+    /// shape result holds one box of its own, and every generated kind
+    /// reads a shape only to measure it in a section, so after a drain the
+    /// two counts are equal.
+    fn kernel_census(&self, at: usize) -> Result<(), Mismatch> {
+        let mut stored = 0;
+        let _ = self.core.selected_store(|result| {
+            if [toy::Shape::ID, toy::NondetShape::ID].contains(&result.kind()) {
+                stored += 1;
+            }
+            false
+        });
+        let live = self.world.live_boxes();
+        if u64::try_from(live).expect("a count of boxes fits a u64") == stored {
+            Ok(())
+        } else {
+            Err(Mismatch::Kernel {
+                event: at,
+                live,
+                stored,
+            })
+        }
+    }
+
+    /// After the fresh checks, whose cores are gone: drops every snapshot
+    /// the session holds (`finish` ended every request), trims and drains,
+    /// and checks that the kernel holds no box and the store no result.
+    fn trimmed_bare(&mut self, at: usize) -> Result<(), Mismatch> {
+        self.snapshots.clear();
+        self.core.trim();
+        self.core.drain();
+        self.kernel_census(at)?;
+        let mut stored = 0;
+        let _ = self.core.selected_store(|_| {
+            stored += 1;
+            false
+        });
+        assert_eq!(
+            (self.world.live_boxes(), stored),
+            (0, 0),
+            "with no snapshot and no request left, a trim leaves no box and no result"
+        );
+        Ok(())
     }
 
     /// Replaces the demand of the request event `of` opened with `paths`,

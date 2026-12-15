@@ -1,11 +1,16 @@
 //! The models on which Leo ruled questions Q-C12 and Q-C13 of
 //! docs/prds/evaluation-core.md on 2026-12-13 (esc-10572-4; contract 5.6,
 //! 5.7 and Part C), and the tests that ruling asked for. Each test pins the
-//! ruled answer, and its doc names the option Leo picked.
+//! ruled answer, and its doc names the option Leo picked. Q-C13 (c) is not
+//! ruled, and is reported for information. Beside them, the trimming model
+//! leaf ρ (#10573) put to Leo and the tests of his ruling on it (2026-12-14,
+//! esc-10573-3, R2, "Label now; keep trial after"): a view-opener whose
+//! trials took the result of a run that asked for last time, given
+//! something or not, is not deterministic.
 
 use reify_eval_core::{
-    Builder, Cx, Declaration, Failure, Hash128, Input, InputKey, Kind, KindId, Outcome, Path,
-    Previous, Produced, Ref, Value, Wanted,
+    Budget, Builder, Core, Cx, Declaration, Event, Failure, Hash128, Input, InputKey, Kind, KindId,
+    Outcome, Path, Previous, Produced, Ref, Request, Value, Wanted,
 };
 
 use crate::toy::{self, Contented, Got};
@@ -49,7 +54,7 @@ impl<const REKEEPS: bool> Kind for Drift<REKEEPS> {
         let given = cx.previous::<i64, i64>();
         let changed = cx.changed(&Wanted::from(Ref::binding("target")));
         let Some(Previous { outcome, state }) = given else {
-            cx.keep(target);
+            cx.keep(target, warm::KEPT_I64_BYTES);
             return Produced::Deterministic(Outcome::of(target));
         };
         if reporting {
@@ -58,11 +63,11 @@ impl<const REKEEPS: bool> Kind for Drift<REKEEPS> {
         }
         match (outcome, state) {
             (Outcome::Value(last), Some(kept)) if target.abs_diff(*kept) <= DRIFT_TOLERANCE => {
-                cx.keep(if REKEEPS { *kept } else { target });
+                cx.keep(if REKEEPS { *kept } else { target }, warm::KEPT_I64_BYTES);
                 Produced::NotDeterministic(Outcome::Value(last))
             }
             _ => {
-                cx.keep(target);
+                cx.keep(target, warm::KEPT_I64_BYTES);
                 Produced::NotDeterministic(Outcome::of(target))
             }
         }
@@ -70,6 +75,10 @@ impl<const REKEEPS: bool> Kind for Drift<REKEEPS> {
 
     fn content(out: &i64) -> Option<Hash128> {
         Some(out.content())
+    }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
     }
 }
 
@@ -112,12 +121,14 @@ fn drift<const REKEEPS: bool>() -> Declaration {
         .bind("report", toy::input("report"))
 }
 
-/// Every kind `warm::with_warm` has, the drifting kinds and `Marker`.
+/// Every kind `warm::with_warm` has, the drifting kinds, `Marker` and
+/// `AsksChanged`.
 fn builder() -> Builder {
     warm::with_warm()
         .kind::<Drift<false>>()
         .and_then(|builder| builder.kind::<Drift<true>>())
         .and_then(|builder| builder.kind::<Marker>())
+        .and_then(|builder| builder.kind::<AsksChanged>())
         .expect("toy kind ids are distinct")
 }
 
@@ -254,7 +265,7 @@ impl Kind for Marker {
             Ok(Some(_)) => {}
             Ok(None) => return Produced::Deterministic(Outcome::Absent),
             Err(failure) => {
-                cx.keep(FAILURE_MARK);
+                cx.keep(FAILURE_MARK, warm::KEPT_I64_BYTES);
                 return Produced::Deterministic(Outcome::Failure(failure));
             }
         }
@@ -268,6 +279,10 @@ impl Kind for Marker {
 
     fn content(out: &i64) -> Option<Hash128> {
         Some(out.content())
+    }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
     }
 }
 
@@ -336,33 +351,78 @@ fn warm_answers_stay_within_tolerance_of_cold_along_a_chain_of_small_edits() {
 /// the input "offset", where w is a warm node of tolerance 1 whose target
 /// is u.
 fn solve_over_warm(problem: &[i64], offset: i64) -> Vec<(InputKey, Input)> {
-    let mut inputs = toy::root_scope(
-        "r",
-        toy::members([
-            (
-                "s",
-                toy::solve(
-                    toy::input("problem"),
-                    [toy::sibling(&["u"])],
-                    [toy::sibling(&["k"])],
-                ),
+    solve_through(problem, offset, warm::warm(toy::sibling(&["u"]), 1), [])
+}
+
+/// `solve_over_warm`'s root scope "r" with `w` declared as `w` says, and
+/// the members `more` beside the others.
+fn solve_through<'a>(
+    problem: &[i64],
+    offset: i64,
+    w: Declaration,
+    more: impl IntoIterator<Item = (&'a str, Declaration)>,
+) -> Vec<(InputKey, Input)> {
+    let members = [
+        (
+            "s",
+            toy::solve(
+                toy::input("problem"),
+                [toy::sibling(&["u"])],
+                [toy::sibling(&["k"])],
             ),
-            ("u", toy::solved_int(toy::sibling(&["s"]), 0)),
-            ("w", warm::warm(toy::sibling(&["u"]), 1)),
-            (
-                "k",
-                toy::cell_over([toy::sibling(&["w"]), toy::input("offset")]),
-            ),
-        ]),
-    )
-    .to_vec();
+        ),
+        ("u", toy::solved_int(toy::sibling(&["s"]), 0)),
+        ("w", w),
+        (
+            "k",
+            toy::cell_over([toy::sibling(&["w"]), toy::input("offset")]),
+        ),
+    ];
+    let mut inputs = toy::root_scope("r", toy::members(members.into_iter().chain(more))).to_vec();
     inputs.push(toy::named("problem", toy::ints(problem.iter().copied(), 1)));
     inputs.push(toy::named("offset", offset));
     inputs
 }
 
+/// `solve_over_warm`'s root scope "r" plus c2, a cell over the input "t2",
+/// and w2, a warm node of tolerance 1 whose target is c2. A result of w2
+/// has the key of the result of w in the trial of the candidate u = t2:
+/// the same recipe and the same contents read.
+fn with_w2(problem: &[i64], offset: i64, t2: i64) -> Vec<(InputKey, Input)> {
+    let mut inputs = solve_through(
+        problem,
+        offset,
+        warm::warm(toy::sibling(&["u"]), 1),
+        [
+            ("c2", toy::cell_over([toy::input("t2")])),
+            ("w2", warm::warm(toy::sibling(&["c2"]), 1)),
+        ],
+    );
+    inputs.push(toy::named("t2", t2));
+    inputs
+}
+
 fn r(step: &str) -> Path {
     toy::below("r", &[step])
+}
+
+/// The answers at the paths `steps` name below "r" to a fresh core built
+/// on the results of `core`'s store that are not claimed deterministic,
+/// for a snapshot of `inputs`: what a host handing on a session's results
+/// that a deterministic run could not recompute would be told.
+fn told_by_fresh_core(core: &Core, inputs: Vec<(InputKey, Input)>, steps: &[&str]) -> Vec<Got> {
+    let handed = core.selected_store(|result| !result.deterministic());
+    let mut fresh = builder().on_store(handed).build();
+    let snapshot = fresh.snapshot(inputs);
+    let paths: Vec<Path> = steps.iter().map(|step| r(step)).collect();
+    told(&mut fresh, &snapshot, &paths.iter().collect::<Vec<_>>())
+}
+
+/// Whether `k`, an answer of the cell k, is within w's tolerance 1 of the
+/// k = 0 the accepted trial saw: w's run at its own path may return a
+/// result within its tolerance of the trial's w.
+fn within_w_tolerance_of_the_trial_s(k: &Got) -> bool {
+    matches!(k, Got::Int(k) if warm::within(*k, 0, 1))
 }
 
 /// Q-C13 (b), ruled (Leo, 2026-12-13, esc-10572-4, "No for now"): a run
@@ -373,11 +433,13 @@ fn r(step: &str) -> Path {
 /// read w = 4, k = -1, and find no candidate. Handed nothing, the trials
 /// are cold, w = u, and the solve answers u = 5. As built, the trials at 3
 /// and 4 find in the store the cold w results S1's trials filed, and only
-/// the trial at 5 runs w, cold; no trial took a result that is not
-/// deterministic, so the solve keeps its claim. Warm starts in trials are
-/// left to the geometry and compute design (task #10611).
+/// the trial at 5 runs w, cold. Each of those w results keeps its claim,
+/// since its run was given nothing; but each run asked for last time, so
+/// the solve whose trials took them is not deterministic (Leo, 2026-12-14,
+/// esc-10573-3, R2, "Label now; keep trial after"). Warm starts in trials
+/// are left to the geometry and compute design (task #10611).
 #[test]
-fn q_c13b_a_node_under_a_view_is_handed_nothing_and_its_solve_keeps_its_claim() {
+fn q_c13b_a_node_under_a_view_is_handed_nothing_and_keeps_its_claim_but_its_solve_does_not() {
     let mut core = builder().build();
     let s1 = core.snapshot(solve_over_warm(&[3, 4, 5], -4));
     assert_eq!(
@@ -396,7 +458,15 @@ fn q_c13b_a_node_under_a_view_is_handed_nothing_and_its_solve_keeps_its_claim() 
         1,
         "only the trial at 5 runs w; those at 3 and 4 find S1's trials' results"
     );
-    assert_eq!(not_deterministic(&core, toy::Solve::ID), 0);
+    assert_eq!(
+        not_deterministic(&core, Warm::ID),
+        0,
+        "each w run was given nothing, so its result keeps its claim"
+    );
+    assert!(
+        not_deterministic(&core, toy::Solve::ID) > 0,
+        "the solve's trials took results of runs that asked for last time"
+    );
 }
 
 /// Q-C13 (c), after a commit is an inner result found as its trial saw it.
@@ -413,8 +483,9 @@ fn q_c13b_a_node_under_a_view_is_handed_nothing_and_its_solve_keeps_its_claim() 
 /// 4, within 1 of 3, and returned it again; so 3 with no run shows the
 /// lookup found the trial's result. Where a trial's result was never filed,
 /// or is trimmed, a run after the commit is handed the path's last snapshot
-/// answer and can differ from what the trial saw: that belongs to leaf ρ
-/// (task #10573).
+/// answer and can differ from what the trial saw:
+/// `a_solve_s_answer_still_holds_after_the_trial_result_it_accepted_is_trimmed`
+/// is that case without a commit.
 #[test]
 fn q_c13c_after_a_commit_the_inner_warm_result_is_found_as_its_trial_saw_it() {
     let mut core = builder().build();
@@ -460,4 +531,405 @@ fn q_c13c_after_a_commit_the_inner_warm_result_is_found_as_its_trial_saw_it() {
         0,
         "w is found in the store as its trial saw it"
     );
+}
+
+/// The trimming case inherited from esc-10572-4, put to Leo under PRD
+/// section 6 by leaf ρ, and ruled (Leo, 2026-12-14, esc-10573-3, R2, "Label
+/// now; keep trial after"). S1: the solve over u = 3, 4, 5 with offset -4
+/// answers u = 4, and w, outside any view, is 4, its last answer. S2:
+/// offset -5, and only s demanded. The trials are cold (Q-C13 (b) as
+/// ruled), the trial at 5 computes w = 5 and k = 0, and s answers u = 5.
+/// Each w run in the trials asked for last time, though it was given
+/// nothing, so the solve's result is not deterministic. That w result is
+/// reached only from a trial, and nothing live holds it, so a trim, with S2
+/// held and its request live, removes it. Then w and k are asked at their
+/// own paths on S2: w's run is handed its last answer, 4, within 1 of 5,
+/// and returns it again, so k = -1, within w's tolerance 1 of the k = 0 the
+/// trial saw. A fresh core handed the session's non-deterministic results
+/// is handed the solve's result with them, and answers s with the same
+/// candidate. Task #11995 keeps the results an accepted trial computed,
+/// which restores k >= 0 here.
+#[test]
+fn a_solve_s_answer_still_holds_after_the_trial_result_it_accepted_is_trimmed() {
+    let mut core = builder().build();
+    let s1 = core.snapshot(solve_over_warm(&[3, 4, 5], -4));
+    assert_eq!(
+        told(&mut core, &s1, &[&r("s"), &r("u"), &r("w")]),
+        [Got::solution(4), Got::Int(4), Got::Int(4)]
+    );
+    let s2 = toy::edited(&s1, [toy::named("offset", -5_i64)]);
+    let (solving, events) = toy::evaluate_to_idle(&mut core, &s2, &[&r("s")]);
+    assert_eq!(
+        toy::got(toy::answer_at(&events, &solving, &r("s"))),
+        Got::solution(5),
+        "the trials are cold, w = u"
+    );
+    assert!(
+        not_deterministic(&core, toy::Solve::ID) > 0,
+        "the solve's trials ran w, which asked for last time"
+    );
+    let trimmed = core.counters().results_trimmed();
+
+    core.trim();
+
+    let trimmed = core.counters().results_trimmed() - trimmed;
+    assert!(
+        trimmed > 0,
+        "w's result for u = 5, reached only from a trial"
+    );
+    let warm_runs = core.counters().body_runs(Warm::ID);
+    let (reading, events) = toy::evaluate_to_idle(&mut core, &s2, &[&r("w"), &r("k")]);
+    let [w, k] = [r("w"), r("k")].map(|path| toy::got(toy::answer_at(&events, &reading, &path)));
+    let warm_runs = core.counters().body_runs(Warm::ID) - warm_runs;
+    core.end(reading);
+    core.end(solving);
+    let fresh_s = told_by_fresh_core(&core, solve_over_warm(&[3, 4, 5], -5), &["s"]);
+    assert!(
+        within_w_tolerance_of_the_trial_s(&k),
+        "k = {k:?} with w = {w:?} ({trimmed} results trimmed, {warm_runs} warm body runs \
+         after the trim), beyond w's tolerance of the trial's k = 0"
+    );
+    assert_eq!(
+        fresh_s,
+        [Got::solution(5)],
+        "a fresh core handed w = {w:?} and the solve's result answers s with the same candidate"
+    );
+}
+
+/// Whether `request` was ended among `events`.
+fn ended(events: &[Event], request: &Request) -> bool {
+    events
+        .iter()
+        .any(|event| matches!(event, Event::Ended { request: ended, .. } if *ended == request.id()))
+}
+
+/// Fills `core`'s store with `m` plain cells over distinct inputs, then
+/// lets them go: their request ended, and their snapshot dropped.
+fn fill_with_cells(core: &mut Core, m: usize) {
+    if m == 0 {
+        return;
+    }
+    let mut inputs = Vec::new();
+    let mut paths = Vec::new();
+    for (index, value) in (0..m).zip(1000_i64..) {
+        let (root, input) = (format!("p{index}"), format!("q{index}"));
+        inputs.push(toy::named(&input, value));
+        inputs.push(toy::root(&root, toy::cell_over([toy::input(&input)])));
+        paths.push(toy::at(&root));
+    }
+    let snapshot = core.snapshot(inputs);
+    told(core, &snapshot, &paths.iter().collect::<Vec<_>>());
+}
+
+/// What one session on a full store came to: S2's answers at s, u, w and
+/// k, what a fresh core handed its non-deterministic results answers at s,
+/// and what the store cost once S2's request was ended.
+struct OnAFullStore {
+    told: [Got; 4],
+    fresh_s: Got,
+    store_size: u64,
+}
+
+/// A session on a store filled with `m` let-go cells: S1, the solve over
+/// u = 3, 4, 5 with offset -4, told s, u, w and k, then ended and let go;
+/// S2, its edit to offset -5, asked s, u, w and k under `budget`. None
+/// where that request is ended.
+fn on_a_full_store(m: usize, budget: Budget) -> Option<OnAFullStore> {
+    let mut core = builder().build();
+    fill_with_cells(&mut core, m);
+    let paths = ["s", "u", "w", "k"].map(r);
+    let paths: Vec<&Path> = paths.iter().collect();
+    let s1 = core.snapshot(solve_over_warm(&[3, 4, 5], -4));
+    told(&mut core, &s1, &paths);
+    let s2 = toy::edited(&s1, [toy::named("offset", -5_i64)]);
+    drop(s1);
+    let (request, events) = toy::evaluate_within(&mut core, &s2, &paths, budget);
+    if ended(&events, &request) {
+        return None;
+    }
+    let answers = [0, 1, 2, 3].map(|at| toy::got(toy::answer_at(&events, &request, paths[at])));
+    core.end(request);
+    let [fresh_s] = told_by_fresh_core(&core, solve_over_warm(&[3, 4, 5], -5), &["s"])
+        .try_into()
+        .expect("one answer, at s");
+    Some(OnAFullStore {
+        told: answers,
+        fresh_s,
+        store_size: core.store_size(),
+    })
+}
+
+/// Leo's ruling on the steady state (2026-12-14, esc-10573-3, R2): on a
+/// store already full of results nothing holds, a request under a store
+/// budget is answered as a fresh core handed the session's
+/// non-deterministic results answers it. The store holds m = 0, 10 or 40
+/// let-go cells, then S1's results, let go too; S2 asks s, u, w and k
+/// under each store budget from 1 to what the store costs with no budget,
+/// and a little past it. At each budget where the request completes, the
+/// fresh core answers s as the session did, and k is within w's tolerance
+/// of the k = 0 the accepted trial saw. The toy kinds' sizes of 1 keep the
+/// budgets few.
+#[test]
+fn a_request_on_a_full_store_answers_as_a_fresh_core_handed_its_nondeterministic_results_does() {
+    const PAST_THE_STORE: u64 = 8;
+    for m in [0_usize, 10, 40] {
+        let unbounded =
+            on_a_full_store(m, Budget::unlimited()).expect("a request with no budget completes");
+        let mut completed = 0;
+        for bytes in 1..=unbounded.store_size + PAST_THE_STORE {
+            let budget = Budget::unlimited().with_store_memory(bytes);
+            let Some(session) = on_a_full_store(m, budget) else {
+                continue;
+            };
+            completed += 1;
+            let [s, _, w, k] = &session.told;
+            assert_eq!(
+                session.fresh_s, *s,
+                "m = {m}, budget {bytes}: the session told s = {s:?}, w = {w:?}, k = {k:?}"
+            );
+            assert!(
+                within_w_tolerance_of_the_trial_s(k),
+                "m = {m}, budget {bytes}: k = {k:?} with w = {w:?}"
+            );
+        }
+        assert!(
+            completed > 0,
+            "m = {m}: some budget lets the request complete"
+        );
+    }
+}
+
+/// From the session's probe P1 (esc-10573-3), with a trim: a result a
+/// rejected trial computed, trimmed, is filed again at its key through
+/// another path. S0: t2 = 4, and w2 is 4, its last answer. S2: t2 = 3, and
+/// only s demanded: the trial at 3 computes w = 3, k = -1, and is rejected;
+/// the trial at 5 holds, and s answers u = 5. The trim removes the trials'
+/// results. w2 at its own path on S2 has the key of the rejected trial's w;
+/// its run is handed 4, within 1 of 3, and returns it again there. A fresh
+/// core handed the session's non-deterministic results, whose trial at 3
+/// would find that 4 and hold, is handed the solve's result with them, as
+/// it was taken from trials that ran w, and answers s = u = 5.
+#[test]
+fn a_rejected_trial_s_result_refilled_through_another_path_leaves_a_solve_a_fresh_core_agrees_with()
+{
+    let mut core = builder().build();
+    let s0 = core.snapshot(with_w2(&[3, 5], -4, 4));
+    assert_eq!(told(&mut core, &s0, &[&r("w2")]), [Got::Int(4)]);
+    let s2 = toy::edited(&s0, [toy::named("t2", 3_i64)]);
+    let (solving, events) = toy::evaluate_to_idle(&mut core, &s2, &[&r("s")]);
+    assert_eq!(
+        toy::got(toy::answer_at(&events, &solving, &r("s"))),
+        Got::solution(5)
+    );
+    assert!(
+        not_deterministic(&core, toy::Solve::ID) > 0,
+        "the solve's trials ran w, which asked for last time"
+    );
+
+    core.trim();
+
+    assert_eq!(
+        told(&mut core, &s2, &[&r("w2"), &r("c2")]),
+        [Got::Int(4), Got::Int(3)],
+        "w2's run is handed 4 and returns it again at the rejected trial's key"
+    );
+    core.end(solving);
+    assert_eq!(
+        told_by_fresh_core(&core, with_w2(&[3, 5], -4, 3), &["s"]),
+        [Got::solution(5)]
+    );
+}
+
+/// From the session's probe P2 (esc-10573-3): S_a, the solve over u = 3,
+/// 4, 5 with offset -5, only s demanded, on a fresh core, so w has no last
+/// answer at its path when the trials run each w cold. The solve answers
+/// u = 5, and is not deterministic: each w run asked for last time, though
+/// it was given nothing. A trim removes the trials' results. S_b, the
+/// problem u = 4 with offset -4, tells w = 4 at its own path, its last
+/// answer. Back on S_a, w's run at its own path is handed that 4, within 1
+/// of 5, and returns it again, so k = -1, within w's tolerance of the
+/// trial's k = 0. A fresh core handed the session's non-deterministic
+/// results answers s as the session did.
+#[test]
+fn a_solve_whose_trials_ran_a_warm_node_with_no_last_answer_is_not_deterministic() {
+    let mut core = builder().build();
+    let s_a = core.snapshot(solve_over_warm(&[3, 4, 5], -5));
+    let warm_runs = core.counters().body_runs(Warm::ID);
+    let (solving, events) = toy::evaluate_to_idle(&mut core, &s_a, &[&r("s")]);
+    let s = toy::got(toy::answer_at(&events, &solving, &r("s")));
+    assert_eq!(s, Got::solution(5));
+    assert_eq!(
+        core.counters().body_runs(Warm::ID) - warm_runs,
+        3,
+        "each trial runs w, which has no last answer at its path"
+    );
+    assert_eq!(
+        not_deterministic(&core, toy::Solve::ID),
+        1,
+        "the solve's trials ran w, which asked for last time"
+    );
+
+    core.trim();
+
+    let s_b = toy::edited(
+        &s_a,
+        [
+            toy::named("problem", toy::ints([4], 1)),
+            toy::named("offset", -4_i64),
+        ],
+    );
+    let (other, _) = toy::evaluate_to_idle(&mut core, &s_b, &[&r("s"), &r("u"), &r("w")]);
+    let [w, k]: [Got; 2] = told(&mut core, &s_a, &[&r("w"), &r("k")])
+        .try_into()
+        .expect("answers at w and k");
+    assert!(
+        within_w_tolerance_of_the_trial_s(&k),
+        "k = {k:?} with w = {w:?}"
+    );
+    core.end(other);
+    core.end(solving);
+    assert_eq!(
+        told_by_fresh_core(&core, solve_over_warm(&[3, 4, 5], -5), &["s"]),
+        [s]
+    );
+}
+
+/// From the session's probe P3 (esc-10573-3), which agreed as built and is
+/// pinned here. S0: t2 = 6, and w2 is 6. S0b: t2 = 5, and w2's run is
+/// handed 6, within 1 of 5, and returns it again, not deterministic. S2:
+/// t2 = 7, and only s demanded: the trial at 5 finds that 6 at its key, so
+/// k = 0 holds, s answers u = 5, and the solve is not deterministic. S0 and
+/// S0b are let go and the store trimmed; w and k at their own paths on S2
+/// stay within w's tolerance of the trial's, and a fresh core handed the
+/// session's non-deterministic results answers s = u = 5.
+#[test]
+fn a_trial_that_found_a_nondeterministic_result_leaves_a_solve_a_fresh_core_agrees_with_after_a_trim()
+ {
+    let mut core = builder().build();
+    let s0 = core.snapshot(with_w2(&[3, 4, 5], -6, 6));
+    assert_eq!(told(&mut core, &s0, &[&r("w2")]), [Got::Int(6)]);
+    let s0b = toy::edited(&s0, [toy::named("t2", 5_i64)]);
+    assert_eq!(told(&mut core, &s0b, &[&r("w2")]), [Got::Int(6)]);
+    assert_eq!(not_deterministic(&core, Warm::ID), 1);
+    let s2 = toy::edited(&s0b, [toy::named("t2", 7_i64)]);
+    let (solving, events) = toy::evaluate_to_idle(&mut core, &s2, &[&r("s")]);
+    assert_eq!(
+        toy::got(toy::answer_at(&events, &solving, &r("s"))),
+        Got::solution(5)
+    );
+    assert_eq!(not_deterministic(&core, toy::Solve::ID), 1);
+    drop((s0, s0b));
+
+    core.trim();
+
+    let [w, k]: [Got; 2] = told(&mut core, &s2, &[&r("w"), &r("k")])
+        .try_into()
+        .expect("answers at w and k");
+    assert!(
+        within_w_tolerance_of_the_trial_s(&k),
+        "k = {k:?} with w = {w:?}"
+    );
+    core.end(solving);
+    assert_eq!(
+        told_by_fresh_core(&core, with_w2(&[3, 4, 5], -6, 7), &["s"]),
+        [Got::solution(5)]
+    );
+}
+
+/// The ruled note (esc-10573-3, R2), when the result a trial takes was
+/// computed outside the trials: w2, asked first at its own path, is cold,
+/// since it has no last answer, so w2 = 5 keeps its claim; but its run
+/// asked for last time. The solve over u = 5 alone then runs its one
+/// trial, which finds w2's result at its key, so no warm body runs there;
+/// and the solve is not deterministic.
+#[test]
+fn a_solve_whose_trial_found_a_result_whose_run_asked_for_last_time_is_not_deterministic() {
+    let mut core = builder().build();
+    let snapshot = core.snapshot(with_w2(&[5], -5, 5));
+    assert_eq!(told(&mut core, &snapshot, &[&r("w2")]), [Got::Int(5)]);
+    assert_eq!(
+        not_deterministic(&core, Warm::ID),
+        0,
+        "given nothing, w2's run keeps its claim"
+    );
+    let warm_runs = core.counters().body_runs(Warm::ID);
+    assert_eq!(told(&mut core, &snapshot, &[&r("s")]), [Got::solution(5)]);
+    assert_eq!(
+        core.counters().body_runs(Warm::ID) - warm_runs,
+        0,
+        "the trial finds w2's result at its key"
+    );
+    assert_eq!(not_deterministic(&core, toy::Solve::ID), 1);
+}
+
+/// As `a_solve_whose_trial_found_a_result_whose_run_asked_for_last_time_is_not_deterministic`,
+/// with the store handed to a fresh core: the note travels with the
+/// result, so the fresh core's trial finds w2's result, handed with the
+/// store, and its solve is not deterministic.
+#[test]
+fn a_solve_whose_trial_found_a_handed_result_whose_run_asked_for_last_time_is_not_deterministic() {
+    let mut first = builder().build();
+    let snapshot = first.snapshot(with_w2(&[5], -5, 5));
+    assert_eq!(told(&mut first, &snapshot, &[&r("w2")]), [Got::Int(5)]);
+    drop(snapshot);
+    let mut fresh = builder().on_store(first.into_store()).build();
+    let snapshot = fresh.snapshot(with_w2(&[5], -5, 5));
+    assert_eq!(told(&mut fresh, &snapshot, &[&r("s")]), [Got::solution(5)]);
+    assert_eq!(
+        fresh.counters().body_runs(Warm::ID),
+        0,
+        "the trial finds the handed w2 result at its key"
+    );
+    assert_eq!(not_deterministic(&fresh, Warm::ID), 0);
+    assert_eq!(not_deterministic(&fresh, toy::Solve::ID), 1);
+}
+
+/// Reads the i64 at "target" and answers it, claimed deterministic. It
+/// asks `changed` of that read, and never `previous`.
+struct AsksChanged;
+
+impl Kind for AsksChanged {
+    type Out = i64;
+    const ID: KindId = KindId("test.question.asks_changed");
+    const VERSION: u32 = 1;
+
+    async fn run(cx: &Cx) -> Produced<i64> {
+        let produced = toy::produced_int(toy::read_int(cx, "target").await);
+        let _ = cx.changed(&Wanted::from(Ref::binding("target")));
+        produced
+    }
+
+    fn content(out: &i64) -> Option<Hash128> {
+        Some(out.content())
+    }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
+    }
+}
+
+/// The ruled note (esc-10573-3, R2) is set by `changed` as by `previous`:
+/// a solve over u = 5 whose trial runs an `AsksChanged` node w over u,
+/// which asks only `changed` and is told nothing, is not deterministic,
+/// while w's result keeps its claim.
+#[test]
+fn a_solve_whose_trial_ran_a_node_that_asked_only_what_changed_is_not_deterministic() {
+    let mut core = builder().build();
+    let w = Declaration::new(AsksChanged::ID).bind("target", toy::sibling(&["u"]));
+    let snapshot = core.snapshot(solve_through(&[5], -5, w, []));
+    assert_eq!(told(&mut core, &snapshot, &[&r("s")]), [Got::solution(5)]);
+    assert_eq!(not_deterministic(&core, AsksChanged::ID), 0);
+    assert_eq!(not_deterministic(&core, toy::Solve::ID), 1);
+}
+
+/// The other side of the ruled note (esc-10573-3, R2): a solve whose trials
+/// ran only kinds that never ask for last time, here a plain cell w over u,
+/// keeps its claim.
+#[test]
+fn a_solve_whose_trials_ran_only_kinds_that_never_ask_keeps_its_claim() {
+    let mut core = builder().build();
+    let w = toy::cell_over([toy::sibling(&["u"])]);
+    let snapshot = core.snapshot(solve_through(&[3, 4, 5], -5, w, []));
+    assert_eq!(told(&mut core, &snapshot, &[&r("s")]), [Got::solution(5)]);
+    assert_eq!(not_deterministic(&core, toy::Solve::ID), 0);
 }

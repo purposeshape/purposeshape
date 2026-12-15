@@ -38,6 +38,10 @@ impl Kind for Below {
     fn content(out: &bool) -> Option<Hash128> {
         Some(out.content())
     }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
+    }
 }
 
 /// Every toy kind of root scopes, the slow kind and `Below`.
@@ -315,6 +319,10 @@ impl Kind for Looping {
     fn content(out: &i64) -> Option<Hash128> {
         Some(out.content())
     }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
+    }
 }
 
 /// The i64 of each intermediate answer among `events` that went to
@@ -415,6 +423,10 @@ impl Kind for EmitsAnotherType {
     async fn run(cx: &Cx) -> Produced<i64> {
         cx.emit(true);
         toy::produced_int(toy::read_int(cx, "n").await)
+    }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
     }
 }
 
@@ -667,6 +679,10 @@ impl Kind for Recalling {
 
     fn content(out: &i64) -> Option<Hash128> {
         Some(out.content())
+    }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
     }
 }
 

@@ -31,6 +31,10 @@ impl Kind for FaultyCell {
             honest => honest,
         }
     }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
+    }
 }
 
 fn hashes_to_a_tenth(value: i64) -> bool {

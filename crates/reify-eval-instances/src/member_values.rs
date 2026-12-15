@@ -78,4 +78,9 @@ impl Kind for MemberValuesKind {
     fn content(out: &CellResult) -> Option<Hash128> {
         Some(out.content())
     }
+
+    fn size(out: &CellResult) -> u64 {
+        let bytes = std::mem::size_of_val(out) + std::mem::size_of_val(out.diagnostics.as_slice());
+        u64::try_from(bytes).unwrap_or(u64::MAX)
+    }
 }

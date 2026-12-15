@@ -52,6 +52,10 @@ impl Kind for Slow {
     fn content(out: &i64) -> Option<Hash128> {
         Some(out.content())
     }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
+    }
 }
 
 /// How far slow's estimate of `n` is from it after `iteration`

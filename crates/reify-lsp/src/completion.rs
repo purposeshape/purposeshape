@@ -1119,11 +1119,13 @@ mod tests {
         let uri = test_uri();
         let position = Position::new(1, 0); // inside the structure body
 
-        let parsed = std::sync::Arc::new(reify_compiler::parse_with_stdlib(
+        let parsed = std::sync::Arc::new(crate::document::parse_document(source, &uri));
+        let ctx = AnalysisContext::from_parsed(
+            parsed,
             source,
-            reify_core::ModulePath::single("test"),
-        ));
-        let ctx = AnalysisContext::from_parsed(parsed);
+            &uri,
+            &reify_compiler::cfg::CfgSet::host_default(),
+        );
 
         let via_context = compute_completions_in_context(&ctx, source, position);
         let via_wrapper = compute_completions(source, &uri, position);
@@ -1304,7 +1306,9 @@ mod tests {
     /// lowered gate — see [`GateReach::BuildOnly`] for where those actually
     /// fire and why that makes them structurally invisible here.
     fn eval_expr_diagnostics(expr: &str) -> Vec<String> {
-        let source = format!("structure S {{\n    let v = {expr}\n}}");
+        // `module test` is the header `test_uri()`'s file requires, so the
+        // module-header Warning cannot pollute the expression's diagnostics.
+        let source = format!("module test\nstructure S {{\n    let v = {expr}\n}}");
         let ctx = AnalysisContext::new(&source, &test_uri());
         ctx.compiled
             .diagnostics
@@ -3025,8 +3029,16 @@ type Speed = Length
     }
 
     /// The source of a structure `S` whose cell `r` is `call`, after `setup`.
+    /// A `setup` line that is an `import` is module-level, so it goes above
+    /// the structure; every other line is a member before `r`.
     fn call_source(setup: &str, call: &str) -> String {
-        format!("structure def S {{\n    {setup}\n    let r = {call}\n}}\n")
+        let (imports, members): (Vec<&str>, Vec<&str>) = setup
+            .lines()
+            .map(str::trim)
+            .partition(|line| line.starts_with("import "));
+        let imports: String = imports.iter().map(|line| format!("{line}\n")).collect();
+        let members = members.join("\n    ");
+        format!("{imports}structure def S {{\n    {members}\n    let r = {call}\n}}\n")
     }
 
     /// The compiler's type for the cell `r` of `source`; panics unless `source`
@@ -3079,6 +3091,9 @@ type Speed = Length
         const FRAMES: &str = "let a = frame3_identity()\n    let b = frame3_identity()";
         const BOUNDS: &str = "let bb = bbox(point3(0mm, 0mm, 0mm), point3(1mm, 2mm, 3mm))";
         const MATRIX: &str = "let m = matrix([[2.0, 0.0], [0.0, 3.0]])";
+        // `EulerConvention` is a stdlib enum, visible to user code only
+        // through the std module that declares it (strict NS-V1).
+        const EULER: &str = "import std.geometry.traits";
         let rows = [
             ("eigenvalues", MATRIX, "eigenvalues(m)"),
             ("mod", "", "mod(7, 3)"),
@@ -3112,12 +3127,12 @@ type Speed = Length
             ),
             (
                 "orient_euler",
-                "",
+                EULER,
                 "orient_euler(EulerConvention.XYZ, 0.1, 0.2, 0.3)",
             ),
             (
                 "orient_to_euler",
-                "",
+                EULER,
                 "orient_to_euler(orient_identity(), EulerConvention.XYZ)",
             ),
             (

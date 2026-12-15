@@ -7,13 +7,16 @@
 //! what `Core::reads` gave beside each answer told agrees with the
 //! reference's record of what its node read, and, once a session ends,
 //! `Core::readers` is the inverse of `Core::reads` on each snapshot the
-//! host holds, over the paths told there and what they read. A failure is
+//! host holds, over the paths told there and what they read. P10, the
+//! store's size is a recount: after each trim and at a session's end,
+//! `Core::store_size` equals the size a core built on every result of the
+//! store reports, and is 0 exactly where the store holds nothing. A failure is
 //! a `Mismatch`, which reads without the code; the faults the work checks
 //! find (`work`) and the run checks find (`runs`) are among its faults.
 
 use std::fmt;
 
-use reify_eval_core::{KindId, Path, Read, RequestError};
+use reify_eval_core::{Builder, KindId, Path, Read, RequestError};
 
 use super::driver::{Driver, Live, Played, Shown, Told};
 use super::family::{Asks, Family, Rule, SnapshotNo, shown};
@@ -42,6 +45,8 @@ pub enum Check {
     WorkFollowsTheChange,
     /// P9.
     WhatAnAnswerRead,
+    /// P10.
+    StoreSizeRecounted,
     /// Nothing read changed, nothing done.
     NothingChangedNothingDone,
     /// A rule of the run checks.
@@ -69,6 +74,11 @@ impl fmt::Display for Check {
             Check::WhatAnAnswerRead => {
                 "P9, what an answer read: the core's reads differ from the reference's record \
                  of what its node read, or its readers are not their inverse"
+            }
+            Check::StoreSizeRecounted => {
+                "P10, the store's size is a recount: the core's running total differs from what \
+                 a core built on every result of its store reports, or is 0 for a store that \
+                 holds something"
             }
             Check::NothingChangedNothingDone => {
                 "nothing read changed, nothing done: work was done where nothing the demand \
@@ -229,6 +239,11 @@ pub enum Fault {
         reader: String,
         listed: bool,
     },
+    StoreSizeNotRecounted {
+        size: u64,
+        recounted: u64,
+        results: usize,
+    },
 }
 
 /// What a quiet core did (R5): kept a body alive, or worked over a turn.
@@ -273,6 +288,7 @@ impl Fault {
             Fault::BoxMadeAgainInOneNeed { .. } => Check::Runs(Rule::R6),
             Fault::SolveRunsUnlikeSaid { .. } => Check::Runs(Rule::R7),
             Fault::Reads { .. } | Fault::NotInverse { .. } => Check::WhatAnAnswerRead,
+            Fault::StoreSizeNotRecounted { .. } => Check::StoreSizeRecounted,
         }
     }
 }
@@ -516,6 +532,15 @@ impl fmt::Display for Fault {
                 "on {on}, the core does not list {reader} among the readers of {path}, though \
                  what {reader} read has a read there"
             ),
+            Fault::StoreSizeNotRecounted {
+                size,
+                recounted,
+                results,
+            } => write!(
+                f,
+                "the store holds {results} results, and the core says it holds {size} bytes \
+                 where a core built on every result of the store says {recounted}"
+            ),
         }
     }
 }
@@ -646,6 +671,33 @@ pub fn readers_judged(driver: &Driver) -> Result<u64, Fault> {
         checked += u64::from(pairs > 0);
     }
     Ok(checked)
+}
+
+/// P10, after a trim and at a session's end: the store's running size,
+/// `Core::store_size`, equals the size a core built on every result of the
+/// store reports (`Core::selected_store`, `Builder::on_store`), which
+/// counts it afresh, and is 0 exactly where the store holds no result.
+/// Every kind the walks register states a size above 0, so a store that
+/// holds a result costs something. `store_size` and `selected_store` take
+/// `&self`, so this is an observation, not a move. Returns whether the
+/// store held a result.
+pub fn store_size_judged(driver: &Driver) -> Result<bool, Fault> {
+    let core = driver.core();
+    let mut results = 0;
+    let store = core.selected_store(|_| {
+        results += 1;
+        true
+    });
+    let recounted = Builder::new().on_store(store).build().store_size();
+    let size = core.store_size();
+    match size == recounted && (size == 0) == (results == 0) {
+        true => Ok(results > 0),
+        false => Err(Fault::StoreSizeNotRecounted {
+            size,
+            recounted,
+            results,
+        }),
+    }
 }
 
 /// One step's record, judged on the snapshots of a driver.

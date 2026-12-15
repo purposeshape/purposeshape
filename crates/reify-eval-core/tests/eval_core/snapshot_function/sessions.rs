@@ -11,7 +11,7 @@ use reify_eval_core::Builder;
 
 use super::driver::{Driver, Played, Shown};
 use super::family::Family;
-use super::judge::{Fault, Mismatch, judged, readers_judged, replayed};
+use super::judge::{Fault, Mismatch, judged, readers_judged, replayed, store_size_judged};
 use super::meaning::Meaning;
 use super::moves::{Alphabet, Move, Step, in_words};
 use super::reached::{Census, Count, Reached};
@@ -228,6 +228,11 @@ impl<'f> Session<'f> {
         let played = self.driver.play(step);
         self.steps.push(step);
         judged(&played, &self.driver, meaning).map_err(|fault| self.mismatch(fault))?;
+        if matches!(step, Step::Move(Move::Trim)) {
+            let held = store_size_judged(&self.driver).map_err(|fault| self.mismatch(fault))?;
+            let trimmed = played.after.trimmed > played.before.trimmed;
+            reached.add_if(Count::StoreSizeRecounted, trimmed && held);
+        }
         self.census.count(&played, &self.driver, meaning, reached);
         let worked = self
             .work
@@ -249,7 +254,8 @@ impl<'f> Session<'f> {
     /// judge the boxes made and the run checks what ran and was filed; on
     /// each snapshot the host still holds, in the order made, a request for
     /// every compared path, run to rest; every request ended; the core
-    /// drained; then P9's readers judged on each snapshot the host holds.
+    /// drained; then P9's readers judged on each snapshot the host holds,
+    /// and P10's recount of the store's size.
     fn close(
         &mut self,
         meaning: &mut Meaning,
@@ -275,6 +281,7 @@ impl<'f> Session<'f> {
         self.play(Step::Drain, meaning, reached)?;
         let checked = readers_judged(&self.driver).map_err(|fault| self.mismatch(fault))?;
         reached.add(Count::ReadersChecked, checked);
+        store_size_judged(&self.driver).map_err(|fault| self.mismatch(fault))?;
         Ok(())
     }
 }
@@ -492,6 +499,10 @@ mod tests {
                 }
                 other => other,
             }
+        }
+
+        fn size(_out: &Self::Out) -> u64 {
+            1
         }
     }
 

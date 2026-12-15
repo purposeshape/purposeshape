@@ -1018,6 +1018,10 @@ impl Kind for OverReadingCell {
         let _ = cx.read::<i64>(&Ref::binding("extra")).await;
         <toy::Cell as Kind>::run(cx).await
     }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
+    }
 }
 
 #[test]
@@ -1068,6 +1072,10 @@ impl Kind for ZeroCell {
     async fn run(_cx: &Cx) -> Produced<i64> {
         Produced::Deterministic(Outcome::of(0))
     }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
+    }
 }
 
 /// Registered in place of the toy cell: fails outside the inputs.
@@ -1080,6 +1088,10 @@ impl Kind for OutsideCell {
 
     async fn run(_cx: &Cx) -> Produced<i64> {
         Produced::Outside(OutsideFailure::OutOfMemory { resource: "test" })
+    }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
     }
 }
 
@@ -1192,6 +1204,10 @@ impl Kind for CountingCell {
             })
             .await;
         Produced::Deterministic(Outcome::of(before))
+    }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
     }
 }
 

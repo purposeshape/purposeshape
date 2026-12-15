@@ -17,6 +17,10 @@ impl Kind for Hoarder {
         drop(read);
         Produced::Deterministic(Outcome::of(*shared))
     }
+
+    fn size(_out: &i64) -> u64 {
+        8
+    }
 }
 
 fn main() {}
