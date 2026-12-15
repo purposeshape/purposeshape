@@ -385,7 +385,12 @@ mod tests {
         )
         .expect_err("a failed and a stale witness must be reported");
         let rendered = violation.to_string();
-        for needle in ["test::producer", "Res", "a = Real(0.0)", "stale", "b"] {
+        for needle in [
+            "test::producer",
+            "Res",
+            "failed witness [a = Real(0.0)]",
+            "stale witnesses [b]",
+        ] {
             assert!(
                 rendered.contains(needle),
                 "{rendered:?} must name {needle:?}"

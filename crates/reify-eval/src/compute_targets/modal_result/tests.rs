@@ -3,7 +3,10 @@ use reify_ir::field_disposition::FieldDispositionDeclaration;
 use reify_ir::{PersistentMap, Value};
 use reify_test_support::result_parity::key_set_parity;
 
-use super::test_support::{assert_declarations_hold, assert_modal_result_parity};
+use super::test_support::{
+    assert_declarations_name_registered_producers, assert_declarations_partition,
+    assert_modal_result_parity,
+};
 use super::{
     FREE_VIBRATION_MODAL_RESULT_DISPOSITIONS, FREE_VIBRATION_MODE_DISPOSITIONS,
     MECHANISM_MODAL_MODAL_RESULT_DISPOSITIONS, MECHANISM_MODAL_MODE_DISPOSITIONS,
@@ -239,10 +242,10 @@ const MODAL_DISPOSITIONS: [FieldDispositionDeclaration; 4] = [
 
 #[test]
 fn every_modal_disposition_declaration_partitions_its_structure() {
-    assert_declarations_hold(&MODAL_DISPOSITIONS);
+    assert_declarations_partition(&MODAL_DISPOSITIONS);
 }
 
 #[test]
 fn every_modal_disposition_declaration_names_a_registered_producer() {
-    assert_declarations_hold(&MODAL_DISPOSITIONS);
+    assert_declarations_name_registered_producers(&MODAL_DISPOSITIONS);
 }

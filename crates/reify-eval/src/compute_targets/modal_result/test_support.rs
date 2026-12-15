@@ -21,17 +21,7 @@ pub(crate) fn assert_modal_result_parity(result: &Value) {
         Ok(()),
         "ModalResult"
     );
-    let Value::StructureInstance(data) = result else {
-        panic!("expected a ModalResult StructureInstance, got {result:?}");
-    };
-    let Some(Value::List(modes)) = data.fields.get("modes") else {
-        panic!(
-            "ModalResult.modes must be a List; got {:?}",
-            data.fields.get("modes")
-        );
-    };
-    assert!(!modes.is_empty(), "parity over zero modes is vacuous");
-    for (i, mode) in modes.iter().enumerate() {
+    for (i, mode) in modal_result_modes(result).iter().enumerate() {
         assert_eq!(
             key_set_parity(registry, mode, &undeclared_writes),
             Ok(()),
@@ -40,12 +30,32 @@ pub(crate) fn assert_modal_result_parity(result: &Value) {
     }
 }
 
-/// Asserts each of `decls` holds (INV-PD-2 C1′): its populated, degraded and
-/// allowlisted sets partition the fields its structure declares in the
-/// prelude's registry, and its producer is a registered production compute
-/// target.
+/// Asserts each of `decls` holds (INV-PD-2 C1′): it partitions its structure
+/// ([`assert_declarations_partition`]) and names a registered producer
+/// ([`assert_declarations_name_registered_producers`]).
 pub(crate) fn assert_declarations_hold(decls: &[FieldDispositionDeclaration]) {
+    assert_declarations_partition(decls);
+    assert_declarations_name_registered_producers(decls);
+}
+
+/// Asserts the populated, degraded and allowlisted sets of each of `decls`
+/// partition the fields its structure declares in the prelude's registry.
+pub(crate) fn assert_declarations_partition(decls: &[FieldDispositionDeclaration]) {
     let prelude = reify_test_support::make_engine();
+    for decl in decls {
+        assert_eq!(
+            disposition_partition(prelude.structure_registry(), decl),
+            Ok(()),
+            "the {} declaration for {}",
+            decl.producer,
+            decl.structure
+        );
+    }
+}
+
+/// Asserts the producer each of `decls` names is a registered production
+/// compute target.
+pub(crate) fn assert_declarations_name_registered_producers(decls: &[FieldDispositionDeclaration]) {
     let mut production = crate::Engine::new(
         crate::SolverPosture::SolverFree,
         Box::new(reify_constraints::SimpleConstraintChecker),
@@ -55,13 +65,6 @@ pub(crate) fn assert_declarations_hold(decls: &[FieldDispositionDeclaration]) {
         reason: "reify-mesh-morph is a dev-only dep of reify-eval (task 4744) — a normal dep back would cycle",
     });
     for decl in decls {
-        assert_eq!(
-            disposition_partition(prelude.structure_registry(), decl),
-            Ok(()),
-            "the {} declaration for {}",
-            decl.producer,
-            decl.structure
-        );
         assert!(
             production.compute_dispatch(decl.producer).is_some(),
             "the {} declaration names {}, which is not a registered compute target",
@@ -89,7 +92,7 @@ pub(crate) fn modal_result_modes(result: &Value) -> &[Value] {
 
 /// Panics with `violation`, located at `what`, when `check` found one.
 #[track_caller]
-fn assert_honest(what: &str, check: Result<(), Box<HonestyViolation>>) {
+pub(crate) fn assert_honest(what: &str, check: Result<(), Box<HonestyViolation>>) {
     if let Err(violation) = check {
         panic!("{what}: {violation}");
     }
