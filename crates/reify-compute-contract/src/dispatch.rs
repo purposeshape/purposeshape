@@ -92,8 +92,10 @@ pub enum ComputeOutcome {
     Cancelled,
     /// The computation failed; no result value is available.
     Failed {
-        /// Diagnostics describing the failure. Should include at least one
-        /// `Severity::Error` diagnostic.
+        /// Diagnostics describing the failure.  At least one is a
+        /// `Severity::Error`, debug-asserted by [`ComputeOutcome::failed`].
+        /// The one exception is the quiet Failed (no diagnostics) for an
+        /// input not yet resolved or hydrated.
         diagnostics: Vec<Diagnostic>,
         /// Typed structured-detail overlays (R3b-1/#4802).  Empty on all
         /// targets except FEA-elastic-static (where SingularStiffness carries
@@ -131,6 +133,26 @@ impl ComputeOutcome {
             diagnostics,
             structured_detail: Vec::new(),
         }
+    }
+
+    /// A loud [`ComputeOutcome::Failed`]: at least one diagnostic is a
+    /// `Severity::Error`.
+    pub fn failed(diagnostics: Vec<Diagnostic>) -> Self {
+        debug_assert_failed_diagnostics_carry_an_error(&diagnostics);
+        Self::Failed {
+            diagnostics,
+            structured_detail: Vec::new(),
+        }
+    }
+}
+
+fn debug_assert_failed_diagnostics_carry_an_error(diagnostics: &[Diagnostic]) {
+    if cfg!(debug_assertions) {
+        assert!(
+            diagnostics.iter().any(|d| d.severity == Severity::Error),
+            "a Failed outcome carries at least one Severity::Error diagnostic: a failure \
+             with none is built quiet; got {diagnostics:?}"
+        );
     }
 }
 

@@ -1135,20 +1135,12 @@ fn solve_generalized_eigen(
 // ---------------------------------------------------------------------------
 
 /// The modal family's one non-decode failure: a [`ComputeOutcome::Failed`]
-/// carrying `diagnostics`, at least one of which is an `Error`, so a loud modal
-/// failure can never be built quiet. Decode failures go through
+/// carrying `diagnostics`, at least one of which is an `Error` (debug-asserted
+/// by [`ComputeOutcome::failed`]), so a loud modal failure can never be built
+/// quiet. Decode failures go through
 /// [`InputDecodeError::into_failed`] instead.
 fn modal_failure(diagnostics: Vec<Diagnostic>) -> ComputeOutcome {
-    debug_assert!(
-        diagnostics
-            .iter()
-            .any(|d| d.severity == reify_core::Severity::Error),
-        "a modal failure carries at least one Severity::Error diagnostic; got {diagnostics:?}"
-    );
-    ComputeOutcome::Failed {
-        diagnostics,
-        structured_detail: vec![],
-    }
+    ComputeOutcome::failed(diagnostics)
 }
 
 // ---------------------------------------------------------------------------

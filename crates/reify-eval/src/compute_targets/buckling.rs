@@ -567,10 +567,9 @@ pub fn solve_buckling_trampoline(
 /// axial anchor) make K SPD, so reaching that arm is a broken invariant.
 fn eigensolve_failure_outcome(failure: ShiftInvertFailure) -> ComputeOutcome {
     match failure {
-        ShiftInvertFailure::ShiftAtEigenvalue { sigma } => ComputeOutcome::Failed {
-            diagnostics: vec![shift_at_eigenvalue_error(sigma)],
-            structured_detail: vec![],
-        },
+        ShiftInvertFailure::ShiftAtEigenvalue { sigma } => {
+            ComputeOutcome::failed(vec![shift_at_eigenvalue_error(sigma)])
+        }
         ShiftInvertFailure::KNotSpd => panic!(
             "solve_buckling_trampoline: K is not SPD, but the column's hard-wired pin-pin \
              BCs (lateral clamp at both end faces plus the axial anchor) make it SPD"
