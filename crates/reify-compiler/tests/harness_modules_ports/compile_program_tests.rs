@@ -1646,3 +1646,41 @@ fn an_on_disk_stdlib_directory_does_not_change_a_program_compile() {
     );
     assert_eq!(with_disk_stdlib, without_disk_stdlib);
 }
+
+// ─── module_path_for_entry: the module a program entry compiles as ─────────
+
+/// `reify_compiler::module_path_for_entry` names exactly the module path
+/// `compile_program` compiles an entry file as: the file stem, whatever the
+/// extension, unescaped. Drivers that parse an entry themselves (the LSP's
+/// cached parse) derive the path through it, so their parse and the
+/// program compile describe one module.
+#[test]
+fn module_path_for_entry_names_the_module_compile_program_compiles() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let src = "structure def Plate {\n    param w : Length = 10mm\n}\n";
+    for (file_name, stem) in [
+        ("gear.ri", "gear"),
+        ("notes.reify", "notes"),
+        ("two words.ri", "two words"),
+    ] {
+        let path = write(dir.path(), file_name, src);
+        let derived = reify_compiler::module_path_for_entry(&path);
+        assert_eq!(
+            derived,
+            ModulePath::single(stem),
+            "{file_name}: the entry's module path is its file stem"
+        );
+        let program = compile_program(
+            &path,
+            src,
+            &reify_compiler::program::entry_dir_resolver(&path),
+            &CfgSet::default(),
+            &MockConstraintChecker::new().with_default(Satisfaction::Indeterminate),
+        );
+        assert_eq!(
+            derived,
+            program.entry().path,
+            "{file_name}: module_path_for_entry must equal compile_program's entry path"
+        );
+    }
+}
