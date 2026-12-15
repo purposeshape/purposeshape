@@ -69,7 +69,6 @@ use crate::compute_targets::stdlib_inputs::{
     positional, read_direction, read_list, read_positional, required_direction, required_field,
     required_value, structure_fields, support_structure_name,
 };
-use crate::topology_selectors::resolve_against_carried_topology;
 use crate::{CancellationHandle, ComputeOutcome, RealizationReadHandle};
 
 // ---------------------------------------------------------------------------
@@ -2415,7 +2414,8 @@ fn resolve_location_node(location: &str, mode0_shape: &[[f64; 3]]) -> usize {
 /// * `Value::Selector(sv)` — the kernel-free carried-topology resolution MODE:
 ///   read the `CarriedTopology` the BUILD path baked into the echoed
 ///   `modal_result` (`carried_topology_from_result`), resolve the selector against
-///   it (`resolve_against_carried_topology` → `CarriedTopology::nodes_for_faces`), then reduce the
+///   its face normals (`selector_resolve::resolve_against_face_normals` →
+///   `CarriedTopology::nodes_for_faces`), then reduce the
 ///   resulting node-set to ONE representative — the peak-response node within the
 ///   queried face (`dominant_antinode_among` over `mode0_shape`). This is the
 ///   capability flip: when the global antinode is NOT on the queried face, the
@@ -2445,8 +2445,11 @@ fn resolve_location_value(
     if let Value::Selector(selector) = location {
         let resolved = modal_result
             .and_then(carried_topology_from_result)
-            .and_then(
-                |carried| match resolve_against_carried_topology(selector, &carried) {
+            .and_then(|carried| {
+                match crate::selector_resolve::resolve_against_face_normals(
+                    selector,
+                    carried.face_normals(),
+                ) {
                     Ok(faces) => {
                         dominant_antinode_among(&carried.nodes_for_faces(&faces), mode0_shape)
                     }
@@ -2465,8 +2468,8 @@ fn resolve_location_value(
                         );
                         None
                     }
-                },
-            );
+                }
+            });
         // Honest fallback: topology absent / selector decline / empty node-set.
         return resolved.unwrap_or_else(|| dominant_antinode_index(mode0_shape));
     }
