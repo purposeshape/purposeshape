@@ -4,8 +4,9 @@
 //! constraints count for an unknown, what ties unknowns, where a gap
 //! starts and what can affect a place, an instance's groups, a verdict's
 //! measure, the report for a loop, what `check` says of a root, how two
-//! answers stand to each other, and what a solve over a result that is not
-//! deterministic owes. Each holds only what a catalogue row needs.
+//! answers stand to each other, what a solve over a result that is not
+//! deterministic owes, and the unknowns an instance's `problem` lists. Each
+//! holds only what a catalogue row needs.
 
 use reify_core::InstancePath;
 use serde::Deserialize;
@@ -33,6 +34,15 @@ pub struct Ties {
     pub unknowns: Vec<InstancePath>,
     #[serde(deserialize_with = "crate::path_text::paths")]
     pub by: Vec<InstancePath>,
+}
+
+/// The unknowns an instance's `problem` lists: a claimed unknown is listed
+/// by its writer's and not by its leaf's.
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProblemUnknowns {
+    #[serde(deserialize_with = "crate::path_text::paths")]
+    pub unknowns: Vec<InstancePath>,
 }
 
 /// On a constraint: the places where its gap can start.

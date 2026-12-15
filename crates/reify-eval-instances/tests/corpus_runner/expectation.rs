@@ -19,8 +19,10 @@ use serde::Deserialize;
 use crate::decision_form::Decision;
 use crate::expected_value::ExpectedValue;
 use crate::needs::{Need, Owner};
+use crate::objective_forms::{HintItem, PartRanks};
 use crate::relation_forms::{
-    Check, Counts, DiffersFrom, Duty, Gap, Measure, NearPath, NotFailed, Report, Ties, Tolerance,
+    Check, Counts, DiffersFrom, Duty, Gap, Measure, NearPath, NotFailed, ProblemUnknowns, Report,
+    Ties, Tolerance,
 };
 use crate::solve_settings::SolveSettings;
 
@@ -223,6 +225,15 @@ pub enum Form {
     NearPath(NearPath),
     NotFailed,
     Duty(Duty),
+    Ranks(PartRanks),
+    Hint(Vec<HintItem>),
+    Problem(ProblemUnknowns),
+    /// Whether the row's instance is one with `other`: written
+    /// `identical_to` or `not_identical_to`.
+    Identity {
+        other: InstancePath,
+        identical: bool,
+    },
 }
 
 impl Form {
@@ -274,6 +285,17 @@ impl Form {
             Form::NearPath(_) => by_word("near_path", Need::CostForms),
             Form::NotFailed => by_word("not_failed", Need::Objective),
             Form::Duty(_) => by_word("duty", Need::ResultInSolve),
+            Form::Ranks(_) => by_word("ranks", Need::Objective),
+            Form::Hint(_) => by_word("hint", Need::DecidedBelow),
+            Form::Problem(_) => by_word("problem", Need::Claim),
+            Form::Identity { identical, .. } => by_word(
+                if *identical {
+                    "identical_to"
+                } else {
+                    "not_identical_to"
+                },
+                Need::PathArgument,
+            ),
             Form::Value(_)
             | Form::Verdict(_)
             | Form::Summary(_)
@@ -489,6 +511,13 @@ struct RawExpectation {
     near_path: Option<NearPath>,
     not_failed: Option<NotFailed>,
     duty: Option<Duty>,
+    ranks: Option<PartRanks>,
+    hint: Option<Vec<HintItem>>,
+    problem: Option<ProblemUnknowns>,
+    #[serde(default, deserialize_with = "crate::path_text::optional_path")]
+    identical_to: Option<InstancePath>,
+    #[serde(default, deserialize_with = "crate::path_text::optional_path")]
+    not_identical_to: Option<InstancePath>,
     run: Option<RowRun>,
     nested_point: Option<GateState>,
     rooms_search: Option<GateState>,
@@ -566,6 +595,23 @@ impl TryFrom<RawExpectation> for Expectation {
                 raw.not_failed.map(|NotFailed {}| Form::NotFailed),
             ),
             ("duty", raw.duty.map(Form::Duty)),
+            ("ranks", raw.ranks.map(Form::Ranks)),
+            ("hint", raw.hint.map(Form::Hint)),
+            ("problem", raw.problem.map(Form::Problem)),
+            (
+                "identical_to",
+                raw.identical_to.map(|other| Form::Identity {
+                    other,
+                    identical: true,
+                }),
+            ),
+            (
+                "not_identical_to",
+                raw.not_identical_to.map(|other| Form::Identity {
+                    other,
+                    identical: false,
+                }),
+            ),
         ];
         let keys: Vec<&str> = candidates.iter().map(|(key, _)| *key).collect();
         let mut present: Vec<(&str, Form)> = candidates

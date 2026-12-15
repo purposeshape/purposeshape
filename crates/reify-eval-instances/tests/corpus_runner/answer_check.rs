@@ -93,6 +93,10 @@ pub fn mismatch(form: &Form, answer: &HostAnswer) -> Option<String> {
         Form::DiffersFrom(_) | Form::NearPath(_) => return not_yet(Need::CostForms.owner()),
         Form::NotFailed => return not_yet(Need::Objective.owner()),
         Form::Duty(_) => return not_yet(Need::ResultInSolve.owner()),
+        Form::Ranks(_) => return not_yet(Need::Objective.owner()),
+        Form::Hint(_) => return not_yet(Need::DecidedBelow.owner()),
+        Form::Problem(_) => return not_yet(Need::Claim.owner()),
+        Form::Identity { .. } => return not_yet(Need::PathArgument.owner()),
     };
     (!met).then(|| format!("expected {form:?}, answered {answer:?}"))
 }
@@ -195,8 +199,9 @@ mod tests {
 
     /// The mismatch of `form` against any answer, which must name `leaf`.
     fn names_leaf(form: &Form, leaf: &str) {
-        let message = mismatch(form, &HostAnswer::Present)
-            .unwrap_or_else(|| panic!("a row of the solve plan is never met before its leaf compares it"));
+        let message = mismatch(form, &HostAnswer::Present).unwrap_or_else(|| {
+            panic!("a row of the solve plan is never met before its leaf compares it")
+        });
         assert!(
             message.contains(&format!("leaf {leaf} compares this form")),
             "the mismatch must name leaf {leaf}, got: {message}"

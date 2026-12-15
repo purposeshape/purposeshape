@@ -860,7 +860,11 @@ fn each_form_of_the_objectives_rulings_needs_its_owners_word() {
             "`decided-below`",
         ),
         ("problem", "problem = { unknowns = [] }", "`claim`"),
-        ("identical_to", r#"identical_to = "Asm.d""#, "`path-argument`"),
+        (
+            "identical_to",
+            r#"identical_to = "Asm.d""#,
+            "`path-argument`",
+        ),
         (
             "not_identical_to",
             r#"not_identical_to = "Asm.d""#,
