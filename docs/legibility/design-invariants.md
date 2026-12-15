@@ -644,7 +644,7 @@ pattern), which will also red on dead or absent owners; per the S15 OQ1
 ruling (`plans/review-all-program-reify-20261012.md`, §Resolved
 decisions — pass 1 open questions), PVAC, not the parity tests, is
 INV-PD-2's static gate. The runtime half
-covers the C3 builders only: each test above asserts, through
+covers the C3 builders only: each C4 parity test above asserts, through
 `key_set_parity` in `crates/reify-test-support/src/result_parity.rs`,
 that the fields its Rust builder writes equal the fields the Engine's
 registry declares. **LIVE**: `key_set_parity` admits an undeclared
@@ -658,7 +658,10 @@ entry, so there is no second list. The V7/V8 tests (#7100) check values
 against each modal producer's C1′ declaration through
 `reify_test_support::field_honesty`: every degraded field is `Undef`,
 and every populated field meets a named witness that the historical
-fakes fail.
+fakes fail. `transient_response_displacement_history_dispositions_hold`
+checks, through `disposition_partition`, that the
+`DisplacementTimeHistory` declaration partitions the fields the prelude
+declares and names a registered producer.
 
 **Checkable design question(s)**: Does this feature declare a result
 field its producer leaves empty or sentinel — and if so, which bucket,

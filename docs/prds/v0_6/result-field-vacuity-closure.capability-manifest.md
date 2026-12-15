@@ -29,7 +29,7 @@ contents are embedded verbatim in that task). After these amendments no binding 
 value — the batch queues clean.
 
 *(Amendment 2026-12-15, task #7100: the three fixtures were re-measured with a release `reify` built
-from task/7100 HEAD `4d6f7c8e37` (main `e8c71d9346` plus #7100 steps 1-6) and rewritten to that
+from main `e8c71d9346` plus #7100 steps 1-6 (task/7100 pre-rebase) and rewritten to that
 measurement. `adv_beta_undef_arith_control.ri` never reached eval: `reify check` exits 1 with
 `structure 'ModalResult' has no member 'topology'`, because `topology` is a written-but-undeclared
 field (its registry entry `MODAL_RESULT_TOPOLOGY_UNDECLARED_WRITE` sits beside `build_modal_result`,

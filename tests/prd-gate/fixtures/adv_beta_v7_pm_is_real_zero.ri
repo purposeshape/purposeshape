@@ -19,8 +19,8 @@ import std.modal.analysis
 // carries that note. recip_of_real_zero is the in-file control: it shows the
 // note a division by a real zero prints.
 //
-// Measured 2026-12-15 (release `reify` built from task/7100 HEAD 4d6f7c8e37,
-// i.e. main e8c71d9346 plus #7100 steps 1-6): `reify eval` exits 0 with
+// Measured 2026-12-15 (release `reify` built from main e8c71d9346 plus #7100
+// steps 1-6, task/7100 pre-rebase): `reify eval` exits 0 with
 //   pm = undef
 //   recip = undef                       (no note: an undef operand propagates)
 //   real_zero = 0

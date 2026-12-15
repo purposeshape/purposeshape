@@ -5,8 +5,8 @@ import std.modal.analysis
 
 // CONTROL fixture (β ADVERSARY, docs/prds/v0_6/result-field-vacuity-closure.md
 // leaf β) for ModalResult.topology's actual disposition. Rewritten by #7100 on
-// 2026-12-15 (release `reify` built from task/7100 HEAD 4d6f7c8e37, i.e. main
-// e8c71d9346 plus #7100 steps 1-6).
+// 2026-12-15 (release `reify` built from main e8c71d9346 plus #7100 steps
+// 1-6, task/7100 pre-rebase).
 //
 // topology is a WRITTEN-BUT-UNDECLARED field. build_modal_result writes it,
 // always Undef; its undeclared-write registry entry,

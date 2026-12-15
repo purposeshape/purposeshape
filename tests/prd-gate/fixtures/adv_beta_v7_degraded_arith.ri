@@ -14,8 +14,8 @@ import std.modal.analysis
 // norms of the physical lumped M and K.
 //
 // This fixture does arithmetic on those fields on the mechanism-modal
-// production path. Measured 2026-12-15 (release `reify` built from task/7100
-// HEAD 4d6f7c8e37, i.e. main e8c71d9346 plus #7100 steps 1-6), `reify eval`
+// production path. Measured 2026-12-15 (release `reify` built from main
+// e8c71d9346 plus #7100 steps 1-6, task/7100 pre-rebase), `reify eval`
 // exits 0 with
 //   pm = undef, pm_plus_one = undef, bc_count = undef
 //   norm_ratio = 64063   (a sum, despite its name: mass_matrix_norm 0.5 +
