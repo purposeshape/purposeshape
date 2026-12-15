@@ -10,6 +10,10 @@ the TestRegion it returns.
 A release pass the run skips (RegionInputs.release_delta_skips) is the
 RELEASE_SKIP_MARKER line in its place.
 
+steps places a caller's after_debug_pass steps right after the debug profile
+pass, inside the semaphore region, and nowhere when the region has no debug
+pass.
+
 On a failed_only retry the region also decides, through retry, whether each
 nextest profile pass narrows to its subset, and collects the lines each
 refusal prints.
@@ -258,8 +262,9 @@ def _attempt_stamp(inputs: RegionInputs) -> AttemptStamp | Refused | None:
     return AttemptStamp(path, inputs.profiles) if refused is None else refused
 
 
-def steps(region: TestRegion) -> tuple[Step, ...]:
-    """The stamp, the psi and compile gates, then the passes inside the semaphore region."""
+def steps(region: TestRegion, after_debug_pass: tuple[Step, ...] = ()) -> tuple[Step, ...]:
+    """The stamp, the psi and compile gates, then the passes inside the semaphore region, with
+    after_debug_pass right after the debug profile pass."""
     stamp = () if region.attempt_stamp is None else (
         Step(
             StepKind.TOOL, Phase.BOOKKEEPING, Guarded("-d", ATTEMPT_STAMP_DIR, region.attempt_stamp),
@@ -272,10 +277,18 @@ def steps(region: TestRegion) -> tuple[Step, ...]:
         Step(StepKind.TOOL, Phase.PSI_GATE, PSI_GATE, VERIFY_SH, None, PSI_GATE_ANNOTATION),
         Step(StepKind.TOOL, Phase.COMPILE_GATE, COMPILE_GATE, VERIFY_SH, None),
         Step(StepKind.SENTINEL, Phase.TEST_SLOT_ACQUIRE, SemaphoreAcquire(), None, None, REGION_BEGINS),
-        *(_pass_step(spec, region.runner) for spec in region.passes),
+        *(
+            step
+            for spec in region.passes
+            for step in (_pass_step(spec, region.runner), *_after(spec, Profile.DEBUG, after_debug_pass))
+        ),
         *gui_feature,
         Step(StepKind.SENTINEL, Phase.TEST_SLOT_RELEASE, SemaphoreRelease(), None, None, REGION_ENDS),
     )
+
+
+def _after(spec: PassSpec | Marker, profile: Profile, follow: tuple[Step, ...]) -> tuple[Step, ...]:
+    return follow if isinstance(spec, PassSpec) and spec.profile is profile else ()
 
 
 def _pass_step(spec: PassSpec | Marker, runner: TestRunner) -> Step:
