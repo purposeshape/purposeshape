@@ -372,6 +372,11 @@ scripts/lib_lane_seed.sh             tests/infra/test_lib_lane_seed.sh
 scripts/lib_lane_seed.sh             tests/infra/test_warm_lane_gc.sh
 tests/infra/test_lib_lane_seed.py    tests/infra/test_lib_lane_seed.sh
 scripts/verify-ledger.py             tests/infra/test_lib_lane_seed.sh
+# Task 9611: the tracked GC unit's sweep mode is pinned by D9 (its value) and
+# G8 (it survives the installer), so a unit-only diff, such as the PRD §8.4
+# stop rule's edit of that line, must select both.
+deploy/systemd/reify-warm-lane-gc.service    tests/infra/test_warm_lane_gc_sweep.sh
+deploy/systemd/reify-warm-lane-gc.service    tests/infra/test_warm_lane_boot_persistence.sh
 # Task 5672: scripts/lib_lane_x_flock.sh is a shared lock-acquire lib sourced
 # TRANSITIVELY by tests/infra/run_all.sh under --scope host-infra; without
 # this row a task-scope diff touching only the lib selects zero infra tests,

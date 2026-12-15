@@ -335,7 +335,8 @@ proactive soft floor (ε). See the amendment notes in §8.3, §11, and §12 belo
   exits 2. It is an `Environment=` line, not a flag, because `install-warm-lane-units.sh` rewrites
   `ExecStart`. **Stop rule:** if `df` free on the warm-lanes mount falls under 1 TB in the first week
   after cutover, restore the timer's Pass 1 (drop the `Environment=` line, or set it to `full`) and
-  escalate.
+  escalate. The tracked unit's line is pinned by `test_warm_lane_gc_sweep.sh` D9 and
+  `test_warm_lane_boot_persistence.sh` G8, so that edit updates both.
 
 ## 9. Boundary-test sketch (two-way; B+H, closes G2 for η)
 
