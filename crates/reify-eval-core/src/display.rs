@@ -104,8 +104,11 @@ where
 /// display run is counted as a display run of its kind, never as a body
 /// run (`Counters::display_runs`). Nothing else is touched: no wait is
 /// added, no work started, nothing filed.
-pub(crate) fn publish<D, O>(from: &[NodeKey], outcome: Outcome<Erased>, mut at: Publication<'_, D, O>)
-where
+pub(crate) fn publish<D, O>(
+    from: &[NodeKey],
+    outcome: Outcome<Erased>,
+    mut at: Publication<'_, D, O>,
+) where
     D: Fn(NodeKey) -> Option<Arc<Declaration>>,
     O: Fn(NodeKey) -> bool,
 {
@@ -116,9 +119,7 @@ where
     let mut changed: VecDeque<_> = from.iter().copied().collect();
     while let Some(key) = changed.pop_front() {
         for waiter in at.waits.waiters(key) {
-            if waiter.state.view.is_some()
-                || (at.publishes_own)(waiter)
-                || !visited.insert(waiter)
+            if waiter.state.view.is_some() || (at.publishes_own)(waiter) || !visited.insert(waiter)
             {
                 continue;
             }

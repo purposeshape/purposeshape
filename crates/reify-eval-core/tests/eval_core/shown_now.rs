@@ -260,7 +260,10 @@ fn a_run_that_published_its_own_partial_goes_on_showing_it_whatever_it_reads_sho
     let own = Answer::Intermediate(Outcome::of(OWN));
     let a = core.evaluate(&s, toy::demand([&x]), Budget::unlimited());
     assert_eq!(core.turn(), Turn::SectionsRunning(1));
-    assert_eq!(told(&core.take_events(), &a), vec![(x.clone(), own.clone())]);
+    assert_eq!(
+        told(&core.take_events(), &a),
+        vec![(x.clone(), own.clone())]
+    );
     keeper.entered();
     assert_eq!(core.turn(), Turn::SectionsRunning(1));
     assert_eq!(
@@ -269,9 +272,7 @@ fn a_run_that_published_its_own_partial_goes_on_showing_it_whatever_it_reads_sho
         "x shows its own partial, which p's partials do not replace"
     );
     assert_eq!(
-        core.counters()
-            .display_runs(OwnThenSmallOrThen::ID)
-            .started,
+        core.counters().display_runs(OwnThenSmallOrThen::ID).started,
         0,
         "no display run of x takes its own partial's place"
     );

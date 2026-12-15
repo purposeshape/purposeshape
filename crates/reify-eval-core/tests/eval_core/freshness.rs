@@ -598,7 +598,10 @@ fn a_section_s_partial_of_another_type_ends_the_run_and_cancels_the_section() {
         "the section read `cancelled` as true"
     );
     assert_eq!(core.turn(), Turn::Idle, "no section runs after the drain");
-    assert!(core.take_events().is_empty(), "the run ended at its partial");
+    assert!(
+        core.take_events().is_empty(),
+        "the run ended at its partial"
+    );
     core.end(request);
 }
 
