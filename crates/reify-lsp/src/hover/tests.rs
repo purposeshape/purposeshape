@@ -696,7 +696,7 @@ fn compute_hover_in_context_matches_wrapper() {
     let uri = test_uri();
     let position = Position::new(1, 10); // on 'width'
 
-    let parsed = std::sync::Arc::new(crate::document::parse_document(source, &uri));
+    let parsed = std::sync::Arc::new(crate::document_parse::parse_document(source, &uri));
     let ctx = AnalysisContext::from_parsed(
         parsed,
         source,
@@ -1886,7 +1886,7 @@ structure S {
     let v = d
 }";
     let lost = occurrences(source, "Bracket")[1];
-    assert_parse_error_spans(&crate::document::parse_document(source, &test_uri()), lost);
+    assert_parse_error_spans(&crate::document_parse::parse_document(source, &test_uri()), lost);
     let md = hover_markdown(source, offset_to_position(source, lost as u32))
         .expect("hover on a structure name in lost text renders the structure");
     assert!(

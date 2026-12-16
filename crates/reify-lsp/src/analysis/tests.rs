@@ -341,7 +341,7 @@ fn analysis_context_builds_on_empty_source() {
 fn analysis_context_from_parsed_matches_new() {
     let source = reify_test_support::bracket_source();
     let uri = test_uri();
-    let parsed = Arc::new(crate::document::parse_document(source, &uri));
+    let parsed = Arc::new(crate::document_parse::parse_document(source, &uri));
 
     let ctx_fp = AnalysisContext::from_parsed(parsed, source, &uri, &CfgSet::host_default());
     let ctx_new = AnalysisContext::new(source, &uri);

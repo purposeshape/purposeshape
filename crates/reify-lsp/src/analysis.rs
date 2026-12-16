@@ -66,7 +66,7 @@ impl AnalysisContext {
     pub fn new(source: &str, uri: &Url) -> Self {
         // Prelude-aware parse so stdlib enum references like `CorrosionClass.C5`
         // disambiguate to `EnumAccess`. See task 2525.
-        let parsed = crate::document::parse_document(source, uri);
+        let parsed = crate::document_parse::parse_document(source, uri);
         Self::from_parsed(Arc::new(parsed), source, uri, &CfgSet::host_default())
     }
 
@@ -86,7 +86,7 @@ impl AnalysisContext {
     /// canonical compile `reify check` and the diagnostics pipeline report, so
     /// hover and completion see imported templates, strict stdlib visibility
     /// (NS-V1) and the module-header rule. That call parses `source` again;
-    /// its entry path is [`crate::document::document_module_path`]'s, so both
+    /// its entry path is [`crate::document_parse::document_module_path`]'s, so both
     /// parses describe one module. A document with no file compiles through
     /// [`program::compile_detached_entry`] over `parsed`.
     ///
@@ -104,7 +104,7 @@ impl AnalysisContext {
         // pair came from different places.
         debug_assert_eq!(
             parsed.path,
-            crate::document::document_module_path(uri),
+            crate::document_parse::document_module_path(uri),
             "from_parsed: `parsed` must be the parse of the document at `uri`"
         );
         let compiled_program = match uri.to_file_path() {

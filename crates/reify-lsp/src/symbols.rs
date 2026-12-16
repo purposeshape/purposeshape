@@ -27,7 +27,7 @@ use crate::decl_oracle::{decl_name_and_span, name_token_span};
 /// were silently dropped as the parser grew them.
 // G-allow: LSP public API entry point; production caller uses the _in_context/_with_parsed/_from_parsed variant
 pub fn compute_document_symbols(source: &str, uri: &Url) -> Vec<DocumentSymbol> {
-    let parsed = crate::document::parse_document(source, uri);
+    let parsed = crate::document_parse::parse_document(source, uri);
     compute_document_symbols_from_parsed(&parsed, source)
 }
 
@@ -693,7 +693,7 @@ mod tests {
         use tower_lsp::lsp_types::SymbolKind;
         let source = "type Speed = Length / Time\n";
         let uri = test_uri();
-        let parsed = crate::document::parse_document(source, &uri);
+        let parsed = crate::document_parse::parse_document(source, &uri);
         let symbols = compute_document_symbols_from_parsed(&parsed, source);
         assert_eq!(
             symbols.len(),
@@ -723,7 +723,7 @@ mod tests {
         use tower_lsp::lsp_types::SymbolKind;
         let source = "type Speed = Length / Time\nstructure S {\n    param v: Speed = 1.0\n}";
         let uri = test_uri();
-        let parsed = crate::document::parse_document(source, &uri);
+        let parsed = crate::document_parse::parse_document(source, &uri);
         let symbols = compute_document_symbols_from_parsed(&parsed, source);
         assert_eq!(
             symbols.len(),
@@ -1140,7 +1140,7 @@ enum Shape { Circle, Square }
 fn area(w: Length) -> Length { w }"#;
         let uri = test_uri();
 
-        let parsed = crate::document::parse_document(source, &uri);
+        let parsed = crate::document_parse::parse_document(source, &uri);
 
         let via_parsed = compute_document_symbols_from_parsed(&parsed, source);
         let via_wrapper = compute_document_symbols(source, &uri);

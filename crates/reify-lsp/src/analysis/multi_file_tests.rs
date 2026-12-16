@@ -14,7 +14,7 @@ use reify_ir::Value;
 use tower_lsp::lsp_types::{HoverContents, Position, Url};
 
 use crate::analysis::{AnalysisContext, format_value};
-use crate::document::parse_document;
+use crate::document_parse::parse_document;
 
 const PULLEY_10MM: &str =
     "module parts\npub structure def Pulley {\n    param d : Length = 10mm\n}\n";

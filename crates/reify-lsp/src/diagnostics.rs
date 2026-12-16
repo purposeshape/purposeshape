@@ -344,7 +344,7 @@ fn parse_stage(
     source: &str,
     uri: &Url,
 ) -> Result<reify_ast::ParsedModule, Vec<lsp_types::Diagnostic>> {
-    let parsed = crate::document::parse_document(source, uri);
+    let parsed = crate::document_parse::parse_document(source, uri);
     if parsed.errors.is_empty() {
         Ok(parsed)
     } else {

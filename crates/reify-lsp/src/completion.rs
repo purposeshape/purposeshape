@@ -1104,7 +1104,7 @@ mod tests {
         let uri = test_uri();
         let position = Position::new(1, 0); // inside the structure body
 
-        let parsed = std::sync::Arc::new(crate::document::parse_document(source, &uri));
+        let parsed = std::sync::Arc::new(crate::document_parse::parse_document(source, &uri));
         let ctx = AnalysisContext::from_parsed(
             parsed,
             source,

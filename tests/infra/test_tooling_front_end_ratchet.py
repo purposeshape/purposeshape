@@ -56,7 +56,7 @@ def rows(root):
                 view=rcr.View.CODE,
                 paths=production(root, (LSP_SOURCES,)),
                 baseline=0, target=0,
-                lowered_by="γ #8778: document::document_module_path over "
+                lowered_by="γ #8778: document_parse::document_module_path over "
                            "reify_compiler::module_path_for_entry is reify-lsp's one "
                            "URI-to-ModulePath home"),
         rcr.Row(row_id="front-end-module-path-cli",
