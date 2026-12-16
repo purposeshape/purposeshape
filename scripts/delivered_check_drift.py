@@ -47,14 +47,31 @@ class DriftKind(enum.Enum):
     SIDECAR_ONLY = "sidecar-only"
     METADATA_ONLY = "metadata-only"
     DESCRIPTOR_MISMATCH = "descriptor-mismatch"
+    DUPLICATE_METADATA_ENTRY = "duplicate-metadata-entry"
     MISSING_TASK = "missing-task"
     UNBOUND_TASK = "unbound-task"
     UNREADABLE_SIDECAR = "unreadable-sidecar"
 
 
 class Disposition(enum.Enum):
+    """A finding's weight: LIVE drives the exit code, SETTLED (done task) does not."""
     LIVE = "live"
     SETTLED = "settled"
+
+
+@dataclasses.dataclass(frozen=True)
+class Exempt:
+    """Listed as an exemption, with its reason, instead of as findings."""
+    reason: str
+
+
+@dataclasses.dataclass(frozen=True)
+class Skip:
+    """Not reported at all (a cancelled task)."""
+
+
+# How a task's drift is reported; every value of this union is a valid outcome.
+Outcome = Disposition | Exempt | Skip
 
 
 # The one place each kind's remedy is stated; the report reads it from here.
@@ -62,15 +79,20 @@ REMEDY = {
     DriftKind.SIDECAR_ONLY:
         "the gate never runs it: mirror the task's complete delivered_checks list with update_task",
     DriftKind.METADATA_ONLY:
-        "add the capability to the sidecar block, or drop the entry from metadata with update_task",
+        "add the capability to the sidecar block that owns it, or drop the entry from metadata "
+        "with update_task",
     DriftKind.DESCRIPTOR_MISMATCH:
         "make the copies agree; the gate runs the metadata copy (update_task), the sidecar is the record",
+    DriftKind.DUPLICATE_METADATA_ENTRY:
+        "keep one entry of this name in the task's delivered_checks with update_task; the gate may "
+        "run every copy",
     DriftKind.MISSING_TASK:
         "the block's task_id names no task: correct the block's task_id",
     DriftKind.UNBOUND_TASK:
         "no block binds this task: stamp its id into the sidecar block, or clear its prd_path/prd_task_label",
     DriftKind.UNREADABLE_SIDECAR:
-        "fix the sidecar so it parses as a mapping with a 'tasks' list",
+        "fix the sidecar so it parses as a mapping with a 'tasks' list of block mappings "
+        "(the detail names each malformed part)",
 }
 
 STANDARD_RETIRED_REASON = "E3 standard-retired rollback target (PRD sec.11)"
@@ -110,16 +132,27 @@ class TaskRecord:
 
 @dataclasses.dataclass(frozen=True)
 class Sidecar:
+    """A swept sidecar: a schema-valid `doc`, or the `error` saying why it is
+    not one. Construction refuses a doc that `schema_problems` objects to, so
+    no consumer meets a malformed block it would have to skip."""
     relpath: str
     doc: Mapping | None
     error: str | None
+
+    def __post_init__(self):
+        if (self.doc is None) == (self.error is None):
+            raise ValueError(f"{self.relpath}: a Sidecar carries exactly one of doc and error")
+        if self.doc is not None:
+            problems = schema_problems(self.doc)
+            if problems:
+                raise ValueError(f"{self.relpath}: {_summarised(problems)}")
 
 
 @dataclasses.dataclass(frozen=True)
 class Finding:
     kind: DriftKind
     disposition: Disposition
-    sidecar: str
+    sidecar: str | None  # None: a task-level finding on a task several blocks bind
     task_id: str | None
     label: str | None
     capability: str | None
@@ -137,14 +170,15 @@ class Exemption:
 
 @dataclasses.dataclass(frozen=True)
 class Coverage:
-    sidecars_swept: int = 0
-    bound_blocks: int = 0
-    unstamped_blocks: int = 0
-    external_blocks: int = 0
-    tasks_compared: int = 0
-    pairs_compared: int = 0
-    reverse_population: int = 0
-    skipped_cancelled: int = 0
+    sidecars_swept: int
+    bound_blocks: int
+    unstamped_blocks: int
+    external_blocks: int
+    tasks_compared: int
+    pairs_compared: int
+    reverse_population: int
+    reverse_unresolvable: int  # stamper-population tasks whose prd_path escapes the project root
+    skipped_cancelled: int
 
 
 @dataclasses.dataclass(frozen=True)
@@ -163,21 +197,6 @@ class Binding:
     capabilities: tuple[tuple[str, Mapping], ...]
 
 
-@dataclasses.dataclass(frozen=True)
-class Ruling:
-    """How a task's drift is reported: as a finding with `disposition`, as an
-    exemption with `exempt_reason`, or (both None) not at all."""
-    disposition: Disposition | None
-    exempt_reason: str | None = None
-
-    @property
-    def skipped(self) -> bool:
-        return self.disposition is None and self.exempt_reason is None
-
-
-SKIP = Ruling(None)
-
-
 # ── disposition ──────────────────────────────────────────────────────────────
 
 def is_coarse_producer(metadata: Mapping) -> bool:
@@ -186,19 +205,19 @@ def is_coarse_producer(metadata: Mapping) -> bool:
     return metadata.get("x_e3_arm") == "coarse" or composite
 
 
-def rule(record: TaskRecord, *, unbound: bool = False) -> Ruling:
+def disposition_of(record: TaskRecord, *, unbound: bool = False) -> Outcome:
     """The single disposition rule for every finding. `unbound` admits the
     reverse-only coarse exemption: a coarse task a block binds stays compared."""
     metadata = record.metadata
     if record.status == "cancelled":
-        return SKIP
+        return Skip()
     if unbound and is_coarse_producer(metadata):
-        return Ruling(None, COARSE_REASON)
+        return Exempt(COARSE_REASON)
     if record.status == "deferred" and metadata.get("x_e3_arm") == "standard-retired":
-        return Ruling(None, STANDARD_RETIRED_REASON)
+        return Exempt(STANDARD_RETIRED_REASON)
     if record.status == "done":
-        return Ruling(Disposition.SETTLED)
-    return Ruling(Disposition.LIVE)
+        return Disposition.SETTLED
+    return Disposition.LIVE
 
 
 # ── descriptors ──────────────────────────────────────────────────────────────
@@ -225,7 +244,11 @@ def differing_fields(left: Mapping, right: Mapping) -> tuple[str, ...]:
     return tuple(sorted(key for key in a.keys() | b.keys() if a.get(key) != b.get(key)))
 
 
-# ── sidecar blocks ───────────────────────────────────────────────────────────
+# ── sidecar schema and blocks ────────────────────────────────────────────────
+
+def _nonempty_str(value: object) -> bool:
+    return isinstance(value, str) and bool(value)
+
 
 def _task_id_of(block: Mapping) -> str | None:
     task_id = block.get("task_id")
@@ -238,71 +261,116 @@ def _task_id_of(block: Mapping) -> str | None:
     return None
 
 
+def _capability_problems(where: str, capabilities: object) -> list[str]:
+    if capabilities is None:
+        return []
+    if not isinstance(capabilities, list):
+        return [f"{where}.capabilities is not a list"]
+    problems = []
+    for index, capability in enumerate(capabilities):
+        at = f"{where}.capabilities[{index}]"
+        if not isinstance(capability, Mapping):
+            problems.append(f"{at} is not a mapping")
+            continue
+        check = capability.get("delivered_check")
+        if check is not None and not isinstance(check, Mapping):
+            problems.append(f"{at}.delivered_check is not a mapping")
+        elif is_mechanical(check) and not _nonempty_str(capability.get("name")):
+            problems.append(f"{at} has a mechanical delivered_check but no name")
+    return problems
+
+
+def schema_problems(doc: object) -> list[str]:
+    """Every part of a parsed sidecar the comparison could not read, each as
+    one line. A block or capability of the wrong shape would otherwise drop
+    out of the comparison unseen, and with it any sidecar-only drift."""
+    if not isinstance(doc, Mapping) or not isinstance(doc.get("tasks"), list):
+        return ["not a mapping with a 'tasks' list"]
+    problems = []
+    for index, block in enumerate(doc["tasks"]):
+        where = f"tasks[{index}]"
+        if not isinstance(block, Mapping):
+            problems.append(f"{where} is not a mapping")
+            continue
+        if isinstance(block.get("label"), str):
+            where += f" (label {block['label']})"
+        task_id = block.get("task_id")
+        if task_id is not None and _task_id_of(block) is None:
+            problems.append(f"{where}.task_id {task_id!r} is not an integer or a non-empty string")
+        problems += _capability_problems(where, block.get("capabilities"))
+    return problems
+
+
+_SUMMARY_LIMIT = 5
+
+
+def _summarised(problems: Sequence[str]) -> str:
+    shown = "; ".join(problems[:_SUMMARY_LIMIT])
+    hidden = len(problems) - _SUMMARY_LIMIT
+    return f"{shown}; and {hidden} more" if hidden > 0 else shown
+
+
+def sidecar_from_doc(relpath: str, doc: object) -> Sidecar:
+    """A parsed document as a Sidecar: errored, naming each problem, when the
+    schema does not hold."""
+    problems = schema_problems(doc)
+    if problems:
+        return Sidecar(relpath, None, _summarised(problems))
+    return Sidecar(relpath, doc, None)
+
+
 def _blocks(sidecar: Sidecar) -> list[Mapping]:
-    tasks = sidecar.doc.get("tasks") if isinstance(sidecar.doc, Mapping) else None
-    return [block for block in tasks or () if isinstance(block, Mapping)]
+    return sidecar.doc["tasks"] if sidecar.doc is not None else []
 
 
 def mechanical_capabilities(block: Mapping) -> tuple[tuple[str, Mapping], ...]:
-    found = []
-    for capability in block.get("capabilities") or ():
-        if not isinstance(capability, Mapping):
-            continue
-        name, check = capability.get("name"), capability.get("delivered_check")
-        if isinstance(name, str) and name and is_mechanical(check):
-            found.append((name, check))
-    return tuple(found)
+    return tuple((capability["name"], capability["delivered_check"])
+                 for capability in block.get("capabilities") or ()
+                 if is_mechanical(capability.get("delivered_check")))
 
 
-@dataclasses.dataclass
-class _Tally:
-    """Mutable counters, frozen into a Coverage once the audit is done."""
-    sidecars_swept: int = 0
-    bound_blocks: int = 0
-    unstamped_blocks: int = 0
-    external_blocks: int = 0
-    tasks_compared: int = 0
-    pairs_compared: int = 0
-    reverse_population: int = 0
-    skipped: set = dataclasses.field(default_factory=set)
-
-    def freeze(self) -> Coverage:
-        counts = {f.name: getattr(self, f.name) for f in dataclasses.fields(self)
-                  if f.name != "skipped"}
-        return Coverage(**counts, skipped_cancelled=len(self.skipped))
+@dataclasses.dataclass(frozen=True)
+class BindingIndex:
+    """Every bound block grouped by task id (each group sorted by sidecar and
+    label), with the block counts the coverage reports."""
+    by_task: Mapping[str, tuple[Binding, ...]]
+    bound_blocks: int
+    unstamped_blocks: int
+    external_blocks: int
 
 
-def collect_bindings(sidecars: Sequence[Sidecar], tally: _Tally) -> dict[str, list[Binding]]:
+def collect_bindings(sidecars: Sequence[Sidecar]) -> BindingIndex:
     """Every block bound to a task id, grouped by id across all sidecars."""
     by_task: dict[str, list[Binding]] = {}
+    unstamped = external = 0
     for sidecar in sidecars:
-        if sidecar.error is not None:
-            continue
         for block in _blocks(sidecar):
             capabilities = mechanical_capabilities(block)
             task_id = _task_id_of(block)
             if block.get("external_task_id") is not None:
-                tally.external_blocks += 1
+                external += 1
             elif task_id is None:
-                tally.unstamped_blocks += bool(capabilities)
+                unstamped += bool(capabilities)
             else:
-                tally.bound_blocks += 1
                 label = block.get("label")
                 by_task.setdefault(task_id, []).append(Binding(
                     sidecar.relpath, label if isinstance(label, str) else None,
                     task_id, capabilities))
-    return by_task
+    grouped = {task_id: tuple(sorted(bindings, key=lambda b: (b.sidecar, b.label or "")))
+               for task_id, bindings in by_task.items()}
+    return BindingIndex(grouped, sum(map(len, grouped.values())), unstamped, external)
 
 
 # ── the forward comparison ───────────────────────────────────────────────────
 
-def metadata_entries(metadata: Mapping) -> dict[str, Mapping]:
-    """metadata.delivered_checks keyed by 'name'; unnamed entries ignored."""
-    entries: dict[str, Mapping] = {}
+def metadata_entries(metadata: Mapping) -> dict[str, list[Mapping]]:
+    """metadata.delivered_checks grouped by 'name', in list order; unnamed
+    entries ignored."""
+    entries: dict[str, list[Mapping]] = {}
     checks = metadata.get("delivered_checks")
     for entry in checks if isinstance(checks, list) else ():
         if isinstance(entry, Mapping) and isinstance(entry.get("name"), str):
-            entries.setdefault(entry["name"], entry)
+            entries.setdefault(entry["name"], []).append(entry)
     return entries
 
 
@@ -311,47 +379,89 @@ def _finding(kind, disposition, binding, capability=None, fields=(), detail=""):
                    capability, tuple(fields), detail)
 
 
+def _task_finding(kind: DriftKind, disposition: Disposition, bindings: Sequence[Binding],
+                  capability: str, detail: str) -> Finding:
+    """A finding about the task's metadata rather than one block: located at
+    the block when only one binds the task, else at the task alone, with
+    every binding block named in the detail."""
+    if len(bindings) == 1:
+        return _finding(kind, disposition, bindings[0], capability, detail=detail)
+    owners = ", ".join(f"{b.sidecar} {b.label or '-'}" for b in bindings)
+    return Finding(kind, disposition, None, bindings[0].task_id, None, capability, (),
+                   f"{detail}; blocks binding this task: {owners}")
+
+
 def _describe_mismatch(fields, sidecar_check, metadata_check) -> str:
     a, b = normalized(sidecar_check), normalized(metadata_check)
     return "; ".join(f"{key}: sidecar {a.get(key)!r} vs metadata {b.get(key)!r}" for key in fields)
 
 
-def compare_task(bindings: list[Binding], record: TaskRecord, disposition: Disposition,
-                 tally: _Tally) -> list[Finding]:
+def _describe_duplicates(entries: Sequence[Mapping]) -> str:
+    fields = sorted({key for entry in entries[1:] for key in differing_fields(entries[0], entry)})
+    how = f"differing in: {', '.join(fields)}" if fields else "identical"
+    return f"{len(entries)} entries of this name in metadata.delivered_checks ({how})"
+
+
+def _mismatches(name: str, disposition: Disposition, expected: Sequence[tuple[Binding, Mapping]],
+                entries: Sequence[Mapping]) -> list[Finding]:
+    findings = []
+    for binding, check in expected:
+        for index, entry in enumerate(entries, start=1):
+            fields = differing_fields(check, entry)
+            if fields:
+                detail = _describe_mismatch(fields, check, entry)
+                if len(entries) > 1:
+                    detail = f"metadata entry {index} of {len(entries)}: {detail}"
+                findings.append(_finding(DriftKind.DESCRIPTOR_MISMATCH, disposition, binding,
+                                         name, fields, detail))
+    return findings
+
+
+def compare_task(bindings: Sequence[Binding], record: TaskRecord,
+                 disposition: Disposition) -> tuple[list[Finding], int]:
     """Pair the union of the bindings' mechanical capabilities with the task's
-    metadata entries by name."""
+    metadata entries by name: the findings, and how many names were paired."""
     expected: dict[str, list[tuple[Binding, Mapping]]] = {}
     for binding in bindings:
         for name, check in binding.capabilities:
             expected.setdefault(name, []).append((binding, check))
     actual = metadata_entries(record.metadata)
+    names = sorted(expected.keys() | actual.keys())
     findings = []
-    for name in sorted(expected.keys() | actual.keys()):
-        tally.pairs_compared += 1
-        if name not in actual:
+    for name in names:
+        entries = actual.get(name, [])
+        if len(entries) > 1:
+            findings.append(_task_finding(DriftKind.DUPLICATE_METADATA_ENTRY, disposition,
+                                          bindings, name, _describe_duplicates(entries)))
+        if not entries:
             findings += [_finding(DriftKind.SIDECAR_ONLY, disposition, binding, name,
                                   detail="declared in the sidecar; absent from metadata.delivered_checks")
                          for binding, _ in expected[name]]
         elif name not in expected:
-            findings.append(_finding(DriftKind.METADATA_ONLY, disposition, bindings[0], name,
-                                     detail="in metadata.delivered_checks; no mechanical capability "
-                                            "of that name in any block binding this task"))
+            findings.append(_task_finding(DriftKind.METADATA_ONLY, disposition, bindings, name,
+                                          "in metadata.delivered_checks; no mechanical capability "
+                                          "of that name in any block binding this task"))
         else:
-            for binding, check in expected[name]:
-                fields = differing_fields(check, actual[name])
-                if fields:
-                    findings.append(_finding(DriftKind.DESCRIPTOR_MISMATCH, disposition, binding,
-                                             name, fields,
-                                             _describe_mismatch(fields, check, actual[name])))
-    return findings
+            findings += _mismatches(name, disposition, expected[name], entries)
+    return findings, len(names)
 
 
-def forward_pass(by_task: dict[str, list[Binding]], tasks: Mapping[str, TaskRecord],
-                 tally: _Tally) -> tuple[list[Finding], list[Exemption]]:
+@dataclasses.dataclass(frozen=True)
+class ForwardResult:
+    findings: list[Finding]
+    exemptions: list[Exemption]
+    skipped: frozenset[str]
+    tasks_compared: int
+    pairs_compared: int
+
+
+def forward_pass(by_task: Mapping[str, Sequence[Binding]],
+                 tasks: Mapping[str, TaskRecord]) -> ForwardResult:
     findings: list[Finding] = []
     exemptions: list[Exemption] = []
+    skipped: set[str] = set()
+    tasks_compared = pairs_compared = 0
     for task_id, bindings in by_task.items():
-        bindings = sorted(bindings, key=lambda b: (b.sidecar, b.label or ""))
         record = tasks.get(task_id)
         if record is None:
             # A bound id with nothing mechanical to run loses nothing by being absent.
@@ -359,23 +469,25 @@ def forward_pass(by_task: dict[str, list[Binding]], tasks: Mapping[str, TaskReco
                                   detail=f"block binds task_id {task_id}; no such task was found")
                          for binding in bindings if binding.capabilities]
             continue
-        ruling = rule(record)
-        if ruling.skipped:
-            tally.skipped.add(task_id)
-        elif ruling.exempt_reason is not None:
-            exemptions += [Exemption(b.sidecar, task_id, b.label, ruling.exempt_reason)
-                           for b in bindings]
-        else:
-            tally.tasks_compared += 1
-            findings += compare_task(bindings, record, ruling.disposition, tally)
-    return findings, exemptions
+        match disposition_of(record):
+            case Skip():
+                skipped.add(task_id)
+            case Exempt(reason):
+                exemptions += [Exemption(b.sidecar, task_id, b.label, reason) for b in bindings]
+            case Disposition() as disposition:
+                task_findings, pairs = compare_task(bindings, record, disposition)
+                findings += task_findings
+                tasks_compared += 1
+                pairs_compared += pairs
+    return ForwardResult(findings, exemptions, frozenset(skipped), tasks_compared, pairs_compared)
 
 
 # ── the reverse comparison ───────────────────────────────────────────────────
 
 def derived_sidecar(prd_path: object, root: Path) -> str | None:
     """The stamper's rule: the PRD path minus '.md' plus the sidecar suffix,
-    as a root-relative POSIX path; None for a non-path or an escape."""
+    resolved under the stamper's root (the task store's project root) and
+    returned root-relative in POSIX form; None for a non-path or an escape."""
     if not isinstance(prd_path, str) or not prd_path or "\0" in prd_path:
         return None
     base = Path(root).resolve()
@@ -386,18 +498,14 @@ def derived_sidecar(prd_path: object, root: Path) -> str | None:
         return None
 
 
-def _nonempty_str(value: object) -> bool:
-    return isinstance(value, str) and bool(value)
-
-
-def _reverse_sidecar(record: TaskRecord, root: Path) -> str | None:
-    """The derived sidecar of a task in the stamper's admission population."""
+def _in_stamper_population(record: TaskRecord) -> bool:
+    """The stamper's admission rule: prd_path, prd_task_label and a non-empty
+    delivered_checks list."""
     metadata = record.metadata
     checks = metadata.get("delivered_checks")
-    admitted = (_nonempty_str(metadata.get("prd_path"))
-                and _nonempty_str(metadata.get("prd_task_label"))
-                and isinstance(checks, list) and bool(checks))
-    return derived_sidecar(metadata["prd_path"], root) if admitted else None
+    return (_nonempty_str(metadata.get("prd_path"))
+            and _nonempty_str(metadata.get("prd_task_label"))
+            and isinstance(checks, list) and bool(checks))
 
 
 def _label_owner(sidecar: Sidecar, label: str) -> str:
@@ -409,32 +517,47 @@ def _label_owner(sidecar: Sidecar, label: str) -> str:
     return f"no block of this sidecar declares label {label!r}"
 
 
-def reverse_pass(sidecars: Sequence[Sidecar], by_task: dict[str, list[Binding]],
-                 tasks: Mapping[str, TaskRecord], root: Path,
-                 tally: _Tally) -> tuple[list[Finding], list[Exemption]]:
+@dataclasses.dataclass(frozen=True)
+class ReverseResult:
+    findings: list[Finding]
+    exemptions: list[Exemption]
+    skipped: frozenset[str]
+    population: int
+    unresolvable: int
+
+
+def reverse_pass(sidecars: Sequence[Sidecar], by_task: Mapping[str, Sequence[Binding]],
+                 tasks: Mapping[str, TaskRecord], project_root: Path) -> ReverseResult:
     """Tasks that name a swept sidecar (prd_path) which binds them nowhere."""
     readable = {s.relpath: s for s in sidecars if s.error is None}
     bound = {(b.sidecar, task_id) for task_id, bs in by_task.items() for b in bs}
     findings: list[Finding] = []
     exemptions: list[Exemption] = []
+    skipped: set[str] = set()
+    population = unresolvable = 0
     for record in tasks.values():
-        relpath = _reverse_sidecar(record, root)
+        if not _in_stamper_population(record):
+            continue
+        relpath = derived_sidecar(record.metadata["prd_path"], project_root)
+        if relpath is None:
+            unresolvable += 1
+            continue
         if relpath not in readable:
             continue
-        tally.reverse_population += 1
+        population += 1
         if (relpath, record.task_id) in bound:
             continue
         label = record.metadata["prd_task_label"]
-        ruling = rule(record, unbound=True)
-        if ruling.skipped:
-            tally.skipped.add(record.task_id)
-        elif ruling.exempt_reason is not None:
-            exemptions.append(Exemption(relpath, record.task_id, label, ruling.exempt_reason))
-        else:
-            findings.append(Finding(DriftKind.UNBOUND_TASK, ruling.disposition, relpath,
-                                    record.task_id, label, None, (),
-                                    _label_owner(readable[relpath], label)))
-    return findings, exemptions
+        match disposition_of(record, unbound=True):
+            case Skip():
+                skipped.add(record.task_id)
+            case Exempt(reason):
+                exemptions.append(Exemption(relpath, record.task_id, label, reason))
+            case Disposition() as disposition:
+                findings.append(Finding(DriftKind.UNBOUND_TASK, disposition, relpath,
+                                        record.task_id, label, None, (),
+                                        _label_owner(readable[relpath], label)))
+    return ReverseResult(findings, exemptions, frozenset(skipped), population, unresolvable)
 
 
 # ── the audit ────────────────────────────────────────────────────────────────
@@ -445,7 +568,7 @@ def _task_order(task_id: str | None) -> tuple:
 
 
 def _finding_order(finding: Finding) -> tuple:
-    return (finding.sidecar, _task_order(finding.task_id), finding.capability or "",
+    return (finding.sidecar or "", _task_order(finding.task_id), finding.capability or "",
             finding.kind.value)
 
 
@@ -458,18 +581,29 @@ def unreadable_findings(sidecars: Sequence[Sidecar]) -> list[Finding]:
                     None, (), s.error) for s in sidecars if s.error is not None]
 
 
-def audit(sidecars: Sequence[Sidecar], tasks: Mapping[str, TaskRecord], root: Path) -> AuditReport:
-    """Compare every swept sidecar against the task records. Pure: no I/O."""
-    tally = _Tally(sidecars_swept=len(sidecars))
-    by_task = collect_bindings(sidecars, tally)
-    findings, exemptions = forward_pass(by_task, tasks, tally)
-    findings += unreadable_findings(sidecars)
-    unbound, coarse = reverse_pass(sidecars, by_task, tasks, root, tally)
-    findings += unbound
-    exemptions += coarse
+def audit(sidecars: Sequence[Sidecar], tasks: Mapping[str, TaskRecord],
+          project_root: Path) -> AuditReport:
+    """Compare every swept sidecar against the task records. Reads no sidecar
+    and no task; each task's prd_path is resolved under `project_root` as the
+    stamper resolves it, which follows any symlinks on the filesystem there."""
+    index = collect_bindings(sidecars)
+    forward = forward_pass(index.by_task, tasks)
+    reverse = reverse_pass(sidecars, index.by_task, tasks, project_root)
+    coverage = Coverage(
+        sidecars_swept=len(sidecars),
+        bound_blocks=index.bound_blocks,
+        unstamped_blocks=index.unstamped_blocks,
+        external_blocks=index.external_blocks,
+        tasks_compared=forward.tasks_compared,
+        pairs_compared=forward.pairs_compared,
+        reverse_population=reverse.population,
+        reverse_unresolvable=reverse.unresolvable,
+        skipped_cancelled=len(forward.skipped | reverse.skipped),
+    )
+    findings = forward.findings + unreadable_findings(sidecars) + reverse.findings
+    exemptions = forward.exemptions + reverse.exemptions
     return AuditReport(sorted(findings, key=_finding_order),
-                       sorted(exemptions, key=_exemption_order),
-                       tally.freeze())
+                       sorted(exemptions, key=_exemption_order), coverage)
 
 
 # ── sidecar discovery ────────────────────────────────────────────────────────
@@ -505,13 +639,14 @@ def _one_line(exc: BaseException) -> str:
 
 
 def parse_sidecar(root: Path, relpath: str, yaml) -> Sidecar:
+    """Safe-load one sidecar, through libyaml's CSafeLoader when PyYAML was
+    built with it (ten times faster over the tree) and SafeLoader when not."""
+    loader = getattr(yaml, "CSafeLoader", yaml.SafeLoader)
     try:
-        doc = yaml.safe_load((Path(root) / relpath).read_text(encoding="utf-8"))
+        doc = yaml.load((Path(root) / relpath).read_text(encoding="utf-8"), Loader=loader)
     except (OSError, UnicodeDecodeError, yaml.YAMLError) as exc:
         return Sidecar(relpath, None, _one_line(exc))
-    if not isinstance(doc, Mapping) or not isinstance(doc.get("tasks"), list):
-        return Sidecar(relpath, None, "not a mapping with a 'tasks' list")
-    return Sidecar(relpath, doc, None)
+    return sidecar_from_doc(relpath, doc)
 
 
 def load_sidecars(root: Path) -> list[Sidecar]:
@@ -572,8 +707,7 @@ CallTool = Callable[[str, dict], object]
 
 def needed_task_ids(sidecars: Sequence[Sidecar]) -> set[str]:
     """Bound task ids whose blocks carry at least one mechanical capability."""
-    by_task = collect_bindings(sidecars, _Tally())
-    return {task_id for task_id, bindings in by_task.items()
+    return {task_id for task_id, bindings in collect_bindings(sidecars).by_task.items()
             if any(binding.capabilities for binding in bindings)}
 
 
@@ -672,7 +806,7 @@ def open_fused_memory(url: str) -> CallTool:
 # ── report ───────────────────────────────────────────────────────────────────
 
 def _finding_line(finding: Finding) -> str:
-    where = [finding.sidecar]
+    where = [finding.sidecar] if finding.sidecar is not None else []
     if finding.label is not None:
         where.append(finding.label)
     if finding.task_id is not None:
@@ -729,20 +863,21 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--fused-memory-url",
                         help="fused-memory MCP URL (default: $FUSED_MEMORY_URL, else "
                              "http://127.0.0.1:8002/mcp)")
-    parser.add_argument("--project-root",
-                        help="task-store project root (default: the main checkout of --root)")
+    parser.add_argument("--project-root", type=Path,
+                        help="task-store project root, under which each task's prd_path is "
+                             "resolved as the stamper resolves it (default: the main checkout "
+                             "of --root)")
     return parser
 
 
-def load_tasks(args: argparse.Namespace, sidecars: Sequence[Sidecar],
+def load_tasks(args: argparse.Namespace, sidecars: Sequence[Sidecar], project_root: Path,
                open_call_tool: Callable[[str], CallTool] | None) -> dict[str, TaskRecord]:
     if args.tasks_file is not None:
         return load_snapshot(args.tasks_file)
-    project_root = args.project_root or str(default_project_root(args.root))
     needed = needed_task_ids(sidecars)
     opener = open_call_tool or open_fused_memory
     call_tool = opener(fused_memory_url(args.fused_memory_url, os.environ))
-    return load_live_tasks(call_tool, project_root, needed)
+    return load_live_tasks(call_tool, str(project_root), needed)
 
 
 def main(argv: Sequence[str] | None = None,
@@ -755,11 +890,15 @@ def main(argv: Sequence[str] | None = None,
         sidecars = load_sidecars(args.root)
         if not sidecars:
             raise DiscoveryError(f"no tracked *{SIDECAR_SUFFIX} under {SIDECAR_DIR} in {args.root}")
-        tasks = load_tasks(args, sidecars, open_call_tool)
+        # The stamper's root: sidecars are swept in --root, but a prd_path is
+        # resolved where commit_planning resolved it, so an absolute one under
+        # the main checkout is read the same from any linked worktree.
+        project_root = args.project_root or default_project_root(args.root)
+        tasks = load_tasks(args, sidecars, project_root, open_call_tool)
     except (DiscoveryError, SnapshotError, TaskSourceError) as exc:
         print(f"delivered_check_drift: {exc}", file=sys.stderr)
         return EXIT_UNRUNNABLE
-    report = audit(sidecars, tasks, args.root)
+    report = audit(sidecars, tasks, project_root)
     print(render_json(report) if args.json else render_text(report))
     live = any(f.disposition is Disposition.LIVE for f in report.findings)
     return EXIT_DRIFT if live else EXIT_CLEAN

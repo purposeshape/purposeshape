@@ -17,11 +17,16 @@ committed sidecar or contacts a live fused-memory server.
 import contextlib
 import io
 import json
+import os
 import subprocess
 import sys
 import tempfile
+import types
 import unittest
 from pathlib import Path
+from unittest import mock
+
+import yaml
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 SCRIPTS_DIR = REPO_ROOT / "scripts"
@@ -188,6 +193,9 @@ class MetadataOnlyTest(unittest.TestCase):
         self.assertEqual(finding.capability, "hand-added-check")
         self.assertEqual(finding.task_id, "6739")
         self.assertIs(finding.disposition, Disp.LIVE)
+        # One block binds #6739, so that block is where the capability belongs.
+        self.assertEqual(finding.sidecar, SLT_RELPATH)
+        self.assertEqual(finding.label, "ω")
 
     def test_metadata_entry_named_after_a_manual_capability_is_metadata_only(self):
         tasks = tasks_of(task(6739, delivered_checks=[
@@ -235,18 +243,81 @@ class DescriptorMismatchTest(unittest.TestCase):
         self.assertEqual(run([omega_sidecar()], tasks).findings, [])
 
 
+class DuplicateMetadataEntryTest(unittest.TestCase):
+    """Two metadata entries of one name: the gate may run both, so neither may
+    hide behind the other."""
+
+    def report_for(self, *extra):
+        tasks = tasks_of(task(6739, delivered_checks=[
+            meta_entry(*TERMINAL), meta_entry(*CITES_6706), meta_entry(*CITES_6711), *extra]))
+        return run([omega_sidecar()], tasks)
+
+    def test_identical_duplicate_is_named(self):
+        report = self.report_for(meta_entry(*TERMINAL))
+        self.assertEqual(kinds(report), [Kind.DUPLICATE_METADATA_ENTRY])
+        finding = report.findings[0]
+        self.assertEqual(finding.capability, TERMINAL[0])
+        self.assertEqual((finding.sidecar, finding.label, finding.task_id), (SLT_RELPATH, "ω", "6739"))
+        self.assertIs(finding.disposition, Disp.LIVE)
+        self.assertIn("identical", finding.detail)
+
+    def test_drifting_duplicate_is_compared_against_the_sidecar(self):
+        drifted = dict(meta_entry(*TERMINAL), pattern="SHIPPED")
+        report = self.report_for(drifted)
+        self.assertEqual(kinds(report), [Kind.DESCRIPTOR_MISMATCH, Kind.DUPLICATE_METADATA_ENTRY])
+        mismatch, duplicate = report.findings
+        self.assertEqual(mismatch.differing_fields, ("pattern",))
+        self.assertIn("metadata entry 2 of 2", mismatch.detail)
+        self.assertIn("differing in: pattern", duplicate.detail)
+
+    def test_duplicate_of_a_metadata_only_name(self):
+        extra = meta_entry("hand-added-check", grep_check("x", ["y"]))
+        report = self.report_for(extra, dict(extra))
+        self.assertEqual(kinds(report), [Kind.DUPLICATE_METADATA_ENTRY, Kind.METADATA_ONLY])
+
+    def test_done_task_duplicate_is_settled(self):
+        tasks = tasks_of(task(6739, "done", delivered_checks=[
+            meta_entry(*TERMINAL), meta_entry(*TERMINAL), meta_entry(*CITES_6706),
+            meta_entry(*CITES_6711)]))
+        report = run([omega_sidecar()], tasks)
+        self.assertEqual(kinds(report), [Kind.DUPLICATE_METADATA_ENTRY])
+        self.assertIs(report.findings[0].disposition, Disp.SETTLED)
+
+
 class CoTenancyTest(unittest.TestCase):
+    FIRST = ("first-sidecar-cap", grep_check("one", ["a.rs"]))
+    SECOND = ("second-sidecar-cap", grep_check("two", ["b.rs"]))
+    ONE = "docs/prds/one.capability-manifest.yaml"
+    TWO = "docs/prds/two.capability-manifest.yaml"
+
+    def sidecars(self):
+        return [sidecar(self.ONE, [block("α", 7, [cap(*self.FIRST)])]),
+                sidecar(self.TWO, [block("μ", 7, [cap(*self.SECOND)])])]
+
     def test_task_bound_by_two_sidecars_owns_the_union(self):
-        first = ("first-sidecar-cap", grep_check("one", ["a.rs"]))
-        second = ("second-sidecar-cap", grep_check("two", ["b.rs"]))
-        sidecars = [
-            sidecar("docs/prds/one.capability-manifest.yaml", [block("α", 7, [cap(*first)])]),
-            sidecar("docs/prds/two.capability-manifest.yaml", [block("μ", 7, [cap(*second)])]),
-        ]
-        tasks = tasks_of(task(7, delivered_checks=[meta_entry(*first), meta_entry(*second)]))
-        report = run(sidecars, tasks)
+        tasks = tasks_of(task(7, delivered_checks=[meta_entry(*self.FIRST),
+                                                   meta_entry(*self.SECOND)]))
+        report = run(self.sidecars(), tasks)
         self.assertNotIn(Kind.METADATA_ONLY, kinds(report))
         self.assertEqual(report.findings, [])
+
+    def test_metadata_only_on_a_co_tenant_task_names_no_one_sidecar(self):
+        # Neither block owns the stray entry, so the finding is located at the
+        # task and lists every block that binds it.
+        stray = meta_entry("stray-check", grep_check("s", ["s.rs"]))
+        tasks = tasks_of(task(7, delivered_checks=[meta_entry(*self.FIRST),
+                                                   meta_entry(*self.SECOND), stray]))
+        report = run(self.sidecars(), tasks)
+        self.assertEqual(kinds(report), [Kind.METADATA_ONLY])
+        finding = report.findings[0]
+        self.assertIsNone(finding.sidecar)
+        self.assertIsNone(finding.label)
+        self.assertEqual(finding.task_id, "7")
+        self.assertIn(f"{self.ONE} α", finding.detail)
+        self.assertIn(f"{self.TWO} μ", finding.detail)
+        text = dcd.render_text(report)
+        self.assertIn("LIVE metadata-only task #7 stray-check", text)
+        self.assertIsNone(json.loads(dcd.render_json(report))["findings"][0]["sidecar"])
 
 
 class MissingTaskTest(unittest.TestCase):
@@ -323,6 +394,22 @@ class DispositionTest(unittest.TestCase):
         report = self.report_for("pending", x_e3_arm="standard-retired")
         self.assertEqual(kinds(report), [Kind.SIDECAR_ONLY, Kind.SIDECAR_ONLY])
         self.assertEqual(report.exemptions, [])
+
+
+class DispositionOfTest(unittest.TestCase):
+    def test_each_outcome_is_its_own_value(self):
+        cases = [
+            (task(1, "cancelled"), {}, dcd.Skip()),
+            (task(1, "deferred", x_e3_arm="standard-retired"), {},
+             dcd.Exempt(dcd.STANDARD_RETIRED_REASON)),
+            (task(1, "pending", x_e3_arm="coarse"), {"unbound": True}, dcd.Exempt(dcd.COARSE_REASON)),
+            (task(1, "pending", x_e3_arm="coarse"), {}, Disp.LIVE),
+            (task(1, "done"), {}, Disp.SETTLED),
+            (task(1, "pending"), {}, Disp.LIVE),
+        ]
+        for record, options, outcome in cases:
+            with self.subTest(status=record.status, metadata=record.metadata, **options):
+                self.assertEqual(dcd.disposition_of(record, **options), outcome)
 
 
 
@@ -431,6 +518,16 @@ class SolutionSetCompletenessTest(unittest.TestCase):
         self.assertEqual(report.findings[0].task_id, "6719")
         self.assertEqual(report.findings[0].differing_fields, ("paths",))
 
+    def test_coverage_counts_every_counter(self):
+        # #6719 is cancelled here, so only #6706 is compared (one pair);
+        # #6708/#6710 are exempt. #6710 and #6901 carry no delivered_checks, so
+        # the stamper's reverse population is #6706, #6708, #6719 and #6900.
+        report = run([ssc_sidecar()], ssc_tasks(**{"6719": {"status": "cancelled"}}))
+        self.assertEqual(report.coverage, dcd.Coverage(
+            sidecars_swept=1, bound_blocks=4, unstamped_blocks=0, external_blocks=0,
+            tasks_compared=1, pairs_compared=1, reverse_population=4,
+            reverse_unresolvable=0, skipped_cancelled=1))
+
 
 X_PRD = "docs/prds/x.md"
 X_RELPATH = "docs/prds/x.capability-manifest.yaml"
@@ -478,9 +575,11 @@ class ReverseTest(unittest.TestCase):
         report = run([x_sidecar()], x_tasks(unbound_candidate(prd_path="docs/prds/other.md")))
         self.assertEqual(report.findings, [])
 
-    def test_escaping_prd_path_means_no_finding(self):
+    def test_escaping_prd_path_means_no_finding_and_is_counted(self):
         report = run([x_sidecar()], x_tasks(unbound_candidate(prd_path="../docs/prds/x.md")))
         self.assertEqual(report.findings, [])
+        self.assertEqual(report.coverage.reverse_unresolvable, 1)
+        self.assertEqual(report.coverage.reverse_population, 0)
 
     def test_absolute_prd_path_under_root_derives_the_same_sidecar(self):
         absolute = str(ROOT / X_PRD)
@@ -678,6 +777,29 @@ class LoadSidecarsTest(RepoFixture):
         with self.assertRaises(dcd.DiscoveryError):
             dcd.load_sidecars(not_a_repo)
 
+    def test_a_malformed_block_errors_the_sidecar(self):
+        self.commit_files({A_REL: A_YAML.replace("  capabilities:\n", "  capabilities: oops\n", 1)
+                           .split("  - name: a-check")[0]})
+        [parsed] = dcd.load_sidecars(self.repo)
+        self.assertIsNone(parsed.doc)
+        self.assertIn("capabilities is not a list", parsed.error)
+
+    def test_pure_python_loader_reads_the_same_documents(self):
+        # PyYAML built without libyaml has no CSafeLoader; SafeLoader stands in.
+        pure = types.SimpleNamespace(load=yaml.load, SafeLoader=yaml.SafeLoader,
+                                     YAMLError=yaml.YAMLError)
+        for relpath, text in ((A_REL, A_YAML), (B_REL, B_YAML)):
+            with self.subTest(relpath=relpath):
+                self.write(relpath, text)
+                self.assertEqual(dcd.parse_sidecar(self.repo, relpath, pure),
+                                 dcd.parse_sidecar(self.repo, relpath, yaml))
+        # The two loaders word a parse error differently; both must report one.
+        self.write(C_REL, C_YAML)
+        for loader in (pure, yaml):
+            parsed = dcd.parse_sidecar(self.repo, C_REL, loader)
+            self.assertIsNone(parsed.doc)
+            self.assertIn("Error", parsed.error)
+
 
 class LoadSnapshotTest(RepoFixture):
     def test_rows_become_task_records_keyed_by_string_id(self):
@@ -750,8 +872,9 @@ class CliTest(RepoFixture):
         self.commit_files({B_REL: B_YAML})
         result = self.cli(tasks_file=self.snapshot(full_snapshot(b_status="done")))
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn("p3-multimodality-slot-cites-6706", result.stdout)
-        self.assertIn(Disp.SETTLED.value, result.stdout.lower())
+        self.assertIn(f"SETTLED {Kind.SIDECAR_ONLY.value} {B_REL} ω task #6739 "
+                      "p3-multimodality-slot-cites-6706", result.stdout)
+        self.assertNotIn("LIVE findings", result.stdout)
 
     def test_no_tracked_sidecar_exits_two(self):
         self.commit_files({"README.md": "# nothing here\n"})
@@ -786,6 +909,70 @@ class UnreadableSidecarAuditTest(unittest.TestCase):
         self.assertEqual(finding.sidecar, C_REL)
         self.assertIs(finding.disposition, Disp.LIVE)
         self.assertIsNone(finding.task_id)
+
+
+def omega_doc(**changes):
+    """omega_sidecar()'s document with block ω's keys replaced."""
+    doc = omega_sidecar().doc
+    return dict(doc, tasks=[dict(doc["tasks"][0], **changes)])
+
+
+class SidecarSchemaTest(unittest.TestCase):
+    """A parsed sidecar part of the wrong shape makes the sidecar unreadable
+    (a LIVE finding naming the part), never a silent skip."""
+
+    MALFORMED = [
+        ("block-not-mapping", {"prd": SLT_PRD, "tasks": ["oops"]}, "tasks[0] is not a mapping"),
+        ("capabilities-not-list", omega_doc(capabilities="oops"),
+         "tasks[0] (label ω).capabilities is not a list"),
+        ("capability-not-mapping", omega_doc(capabilities=["oops"]),
+         "tasks[0] (label ω).capabilities[0] is not a mapping"),
+        ("check-not-mapping", omega_doc(capabilities=[{"name": "c", "delivered_check": "grep"}]),
+         "capabilities[0].delivered_check is not a mapping"),
+        ("mechanical-without-name", omega_doc(capabilities=[{"delivered_check": TERMINAL[1]}]),
+         "capabilities[0] has a mechanical delivered_check but no name"),
+        ("task-id-bool", omega_doc(task_id=True), "task_id True is not an integer"),
+        ("task-id-list", omega_doc(task_id=[6739]), "task_id [6739] is not an integer"),
+        ("task-id-blank", omega_doc(task_id=" "), "task_id ' ' is not an integer"),
+    ]
+
+    def test_each_malformed_part_is_named_and_reported(self):
+        for name, doc, expected in self.MALFORMED:
+            with self.subTest(case=name):
+                parsed = dcd.sidecar_from_doc(SLT_RELPATH, doc)
+                self.assertIsNone(parsed.doc)
+                self.assertIn(expected, parsed.error)
+                tasks = tasks_of(task(6739, delivered_checks=[meta_entry(*TERMINAL)]))
+                report = run([parsed], tasks)
+                self.assertEqual(kinds(report), [Kind.UNREADABLE_SIDECAR])
+                self.assertIs(report.findings[0].disposition, Disp.LIVE)
+
+    def test_well_formed_variants_parse(self):
+        valid = {
+            "no-capabilities-key": {"prd": SLT_PRD, "tasks": [{"label": "α", "task_id": 1}]},
+            "null-capabilities": omega_doc(capabilities=None),
+            "prose-only-capability": omega_doc(capabilities=[{"name": "p"}]),
+            "null-check": omega_doc(capabilities=[{"name": "p", "delivered_check": None}]),
+            "unnamed-manual": omega_doc(capabilities=[{"delivered_check": manual_check()}]),
+            "null-task-id": omega_doc(task_id=None),
+            "string-task-id": omega_doc(task_id="6739"),
+            "omega": omega_sidecar().doc,
+        }
+        for name, doc in valid.items():
+            with self.subTest(case=name):
+                self.assertIsNone(dcd.sidecar_from_doc(SLT_RELPATH, doc).error)
+
+    def test_problems_beyond_the_limit_are_counted(self):
+        parsed = dcd.sidecar_from_doc(SLT_RELPATH, {"tasks": ["x"] * 7})
+        self.assertIn("tasks[4] is not a mapping", parsed.error)
+        self.assertNotIn("tasks[5]", parsed.error)
+        self.assertIn("and 2 more", parsed.error)
+
+    def test_a_sidecar_cannot_be_built_around_a_malformed_doc(self):
+        with self.assertRaises(ValueError):
+            dcd.Sidecar(SLT_RELPATH, omega_doc(capabilities="oops"), None)
+        with self.assertRaises(ValueError):
+            dcd.Sidecar(SLT_RELPATH, None, None)
 
 
 
@@ -998,6 +1185,16 @@ class LiveMainTest(RepoFixture):
         self.assertEqual(code, dcd.EXIT_UNRUNNABLE)
         self.assertIn("initialize", err)
 
+    def test_unreachable_server_through_the_default_opener_exits_two(self):
+        self.commit_files({B_REL: B_YAML})
+        argv = ["--root", str(self.repo), "--project-root", PROJECT_ROOT,
+                "--fused-memory-url", REFUSED_URL]
+        with direct_connections():
+            code, out, err = self.run_main(argv, None)
+        self.assertEqual(code, dcd.EXIT_UNRUNNABLE)
+        self.assertEqual(out, "")
+        self.assertIn("initialize", err)
+
     def test_snapshot_source_never_opens_the_live_source(self):
         self.commit_files({A_REL: A_YAML})
 
@@ -1007,6 +1204,63 @@ class LiveMainTest(RepoFixture):
         code, _, _ = self.run_main(
             self.argv("--tasks-file", str(self.snapshot(full_snapshot()))), open_call_tool)
         self.assertEqual(code, dcd.EXIT_CLEAN)
+
+
+# Nothing listens on port 1, so a connection is refused at once.
+REFUSED_URL = "http://127.0.0.1:1/mcp"
+
+
+def direct_connections():
+    """Keep an inherited proxy setting from routing REFUSED_URL elsewhere."""
+    return mock.patch.dict(os.environ, {"no_proxy": "*", "NO_PROXY": "*"})
+
+
+class OpenFusedMemoryTest(unittest.TestCase):
+    def test_unreachable_server_is_an_initialize_task_source_error(self):
+        with direct_connections(), self.assertRaises(dcd.TaskSourceError) as caught:
+            dcd.open_fused_memory(REFUSED_URL)
+        self.assertEqual(caught.exception.tool, "initialize")
+        self.assertIn(REFUSED_URL, str(caught.exception))
+
+
+class StamperRootTest(RepoFixture):
+    """The reverse pass resolves prd_path under the task store's project root,
+    as commit_planning does, whichever checkout's sidecars are swept."""
+
+    def setUp(self):
+        super().setUp()
+        self.commit_files({A_REL: A_YAML})
+        self.linked = self.tmp / "linked"
+        git(self.repo, "worktree", "add", "-q", "-b", "side", str(self.linked))
+        absolute_prd = str(self.repo.resolve() / "docs/prds/a.md")
+        self.tasks_file = self.snapshot({"tasks": [
+            snapshot_row(101, "pending", {"delivered_checks": [A_META]}),
+            snapshot_row(77, "pending", {
+                "prd_path": absolute_prd, "prd_task_label": "β",
+                "delivered_checks": [{"name": "b", "kind": "grep", "pattern": "b"}]}),
+        ]})
+
+    def run_json(self, *extra):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+            code = dcd.main(["--root", str(self.linked), "--tasks-file", str(self.tasks_file),
+                             "--json", *extra])
+        return code, json.loads(out.getvalue())
+
+    def test_absolute_prd_path_under_the_main_checkout_is_read_from_a_linked_worktree(self):
+        code, report = self.run_json()
+        self.assertEqual(code, dcd.EXIT_DRIFT)
+        self.assertEqual([(f["kind"], f["task_id"], f["sidecar"]) for f in report["findings"]],
+                         [(Kind.UNBOUND_TASK.value, "77", A_REL)])
+        self.assertEqual(report["coverage"]["reverse_population"], 1)
+        self.assertEqual(report["coverage"]["reverse_unresolvable"], 0)
+
+    def test_a_prd_path_outside_the_project_root_is_counted_not_dropped(self):
+        code, report = self.run_json("--project-root", str(self.linked))
+        self.assertEqual(code, dcd.EXIT_CLEAN)
+        self.assertEqual(report["findings"], [])
+        self.assertEqual(report["coverage"]["reverse_population"], 0)
+        self.assertEqual(report["coverage"]["reverse_unresolvable"], 1)
 
 
 class LiveDefaultsTest(RepoFixture):
