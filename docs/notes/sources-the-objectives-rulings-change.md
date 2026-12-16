@@ -490,3 +490,109 @@ switch (task #10551's, not this leaf's): `crates/reify-ir/src/constraint.rs`
 `free` in `[true, false]`) and `crates/reify-eval/src/graph.rs`
 (`is_auto_cell_predicate`). The other `src` unit tests the search finds set
 `free: false` on a struct literal or use the word in another sense.
+
+### The margin ("Remove both")
+
+A `Money` objective is an objective like any other: no margin, no
+`RobustnessFloorApplied` Info, no `RobustnessFloorInfeasible` error. Numbers
+pinned at the margin's floor (2 % of the bound, or 1e-9 at a zero bound)
+become the bound itself where it is closed, and just inside it where it is
+strict.
+
+| test | what it reads or asserts | what it needs at the switch | code |
+|---|---|---|---|
+| `crates/reify-eval/tests/robustness_floor_signal.rs::money_floor_resolves_off_boundary_and_emits_info` | `cost_min_robustness_floor.ri` (`include_str!`): thickness in (1 mm, 1.5 mm), one `RobustnessFloorApplied` | deleted, with `cost_min_robustness_floor.ri` | `FreeAutoOnValue` 30 |
+| `crates/reify-eval/tests/robustness_floor_signal.rs::floor_infeasible_surfaces_distinct_diagnostic` | `cost_min_floor_infeasible.ri`: a `RobustnessFloorInfeasible` error on `x` in (10 mm, 10.3 mm) | deleted, with `cost_min_floor_infeasible.ri` (with no margin, `x` is just above 10 mm and nothing is refused) | |
+| `crates/reify-eval/tests/robustness_floor_signal.rs::floor_infeasible_message_names_the_margin_not_an_empty_region` | the same file: the message names the 2 % margin | deleted, with the same file | |
+| `crates/reify-eval/tests/robustness_floor_signal.rs::non_money_objective_emits_no_floor_diagnostic` | `crates/reify-eval/tests/fixtures/objective_set_weighted.ri` (not a source of this list): a `Length` objective emits no floor diagnostic | deleted, with the margin (it would pass vacuously) | |
+| `crates/reify-eval/tests/continuous_cost_min_example_e2e.rs::continuous_cost_min_example_resolves_off_boundary_and_emits_info` | `continuous_cost_min.ri`: thickness in (2 mm, 2.5 mm); exactly one `RobustnessFloorApplied`, naming `cost_robustness_tradeoff`; no `RobustnessFloorInfeasible` | a number that changes: 2.04 mm → above 2 mm and at most 2.001 mm (the range assertion stands); an assertion goes: the three about the floor diagnostics | `FreeAutoOnValue` 70 |
+| `crates/reify-eval/tests/harness_engine/discrete_mixed_e2e.rs::discrete_mixed_money_twin_composes_the_robustness_floor` | `discrete_mixed_money.ri` (`MONEY_FIXTURE_PATH`): `(t - 3.06).abs() <= 1e-6`, `up` true, one `RobustnessFloorApplied` | a number that changes: 3.06 → 3.0 (`t >= 3.0` is closed); an assertion goes: the `RobustnessFloorApplied` count | |
+| `crates/reify-eval/tests/joint_drive_expansion_boundary.rs::bt5b_merged_auto_lands_on_the_robustness_floored_lower_bound` | `whole_model_joint_drive.ri`: the merged `quantity_produced` at `floored_lo(0.0)` = 1e-9, and, with the text `constraint quantity_produced >= 0.0` edited to `1.0`, at `floored_lo(1.0)` = 1.02 | a number that changes: 1e-9 → 0 and 1.02 → 1.0, read with the claim line (section "The merged problem" below) | `FreeAutoOnValue` 171 |
+| `crates/reify-eval/tests/joint_drive_expansion_boundary.rs::mwhole_bt4b_both_merged_autos_land_on_the_robustness_floored_lower_bound` | `whole_model_cost_min.ri`: both children's `quantity_produced` at the floored bound, 1e-9 | a number that changes: 1e-9 → 0 each, with the claim lines | `FreeAutoOnValue` 204, 221 |
+| `crates/reify-constraints/tests/robustness_floor.rs`: `money_objective_floor_holds_value_off_boundary`, `non_money_objective_unchanged`, `floor_infeasible_emits_distinct_diagnostic`, `non_money_infeasible_is_refuted_not_floor_infeasible`, `bracketed_money_auto_solves_inside_floored_window`, `bracketed_money_auto_from_zero_still_solves`, `floor_empty_bracket_still_infeasible`, `bracketed_money_length_auto_solves_inside_floored_window`, `bracketed_money_auto_resolves_at_floored_argmin`, `bracketed_money_strict_auto_survives_uniqueness_resolve`, `bracketed_money_multistart_cluster_ranks_a_feasible_candidate`, `margin_only_infeasibility_names_the_margin_not_an_empty_region`, `genuinely_unsatisfiable_constraints_are_refuted_not_blamed_on_the_margin`, `steep_objective_margin_only_infeasibility_names_the_margin`, `underivable_empty_box_keeps_the_region_empty_wording`, `steep_objective_over_an_underivable_bracket_still_names_the_margin`, `wide_underivable_bracket_does_not_blame_a_satisfiable_margin`, `readable_coefficient_bracket_solves_inside_its_floored_window`, `asymmetric_margin_band_does_not_blame_a_satisfiable_margin`, `floored_window_emptiness_decides_the_class_across_the_band` (one row per test, written together because every one is the same) | solver-level problems built in Rust that pin the margin: `(1.02..=98.0).contains(&q)`, `q` = 1.02 "the exact argmin", `(2.04..=196.0)`, the infeasible margin's wording | deleted, with the margin: the file's subject is the margin | |
+| `crates/reify-constraints/tests/solver_integration.rs::solve_ranked_multistart_inherits_money_robustness_floor` | the multistart path keeps the floor: the winner inside the floored window | deleted, with the margin | |
+| `crates/reify-constraints/tests/predicates.rs::the_robustness_floor_applies_to_a_plain_money_objective_with_an_inequality` | `robustness_floor_applies` holds of a `Money` objective beside an inequality | deleted, with the margin (and the predicate) | |
+
+### The tradeoff form ("Remove both")
+
+| test | what it reads or asserts | what it needs at the switch | code |
+|---|---|---|---|
+| `crates/reify-eval/tests/cost_robustness_tradeoff_example_e2e.rs::tradeoff_scope_suppresses_floor_diagnostic_sibling_does_not` | `cost_robustness_tradeoff.ri` (`EXAMPLE_PATH`): exactly one `RobustnessFloorApplied`; the tradeoff scope emits none | deleted, with `cost_robustness_tradeoff.ri` | `FreeAutoOnValue` 154, 164, 174, 187; `CostRobustnessTradeoffNotAccepted` 160, 170, 180 |
+| `crates/reify-eval/tests/cost_robustness_tradeoff_example_e2e.rs::example_lambda_sweep_cost_optimum_blend_centre` | the same file: the λ sweep from the cost optimum to the centre, `(t_robust - 31.0 / 3.0 * 0.001).abs() < ANCHOR_TOL_M` against `CentralityReference` | deleted, with the same file; its class (f) number (31/3 mm → 8 mm) is in section "(f)" | as above |
+| `crates/reify-eval/tests/harness_auto_resolution/cost_robustness_tradeoff_underdetermined_diagnostic.rs::underdetermined_gamma_model_names_param_side_and_fallback_bound` | `cost_robustness_tradeoff_form.ri`: "not uniquely determined", "consider using auto(free) for exploration" | deleted, with `cost_robustness_tradeoff_form.ri` | `CostRobustnessTradeoffNotAccepted` 30 |
+| `crates/reify-eval/tests/harness_auto_resolution/cost_robustness_tradeoff_boundary_e2e.rs::monotone_tradeoff_lambda_one_resolves_the_boundary_at_eval`, `::monotone_tradeoff_lambda_one_boundary_value_passes_check` | an inline `cost_robustness_tradeoff(..., 1.0)` objective over `auto(free)`: the boundary value at eval, and `check` passing | deleted, with the form | |
+| `crates/reify-compiler/tests/harness_units_materials/cost_robustness_tradeoff_lowering.rs::cost_robustness_tradeoff_lowers_lambda_and_money_term`, `::cost_robustness_tradeoff_non_money_and_invalid_lambda_co_emit`, `::cost_robustness_tradeoff_non_literal_lambda_is_invalid`, `::cost_robustness_tradeoff_wrong_arity_emits_diagnostic`, `::cost_robustness_tradeoff_malformed_args_never_panic` | the old compiler's lowering of the form and its `E_COST_TRADEOFF_*` codes | deleted, with the form | |
+| `crates/reify-constraints/tests/cost_robustness_tradeoff_blend.rs`: `lambda_one_reaches_true_boundary_floor_free`, `lambda_zero_matches_centrality_reference`, `lambda_half_strictly_between_anchors`, `gamma_anchor_lambdas_are_seed_invariant_without_explicit_bounds`, `lambda_one_on_a_strict_upper_bound_stops_inside_it`, `lambda_one_with_a_redundant_non_strict_twin_still_satisfies_the_strict_bound`, `gamma_strict_auto_two_sided_bracket_is_solved`, `gamma_strict_auto_one_sided_stays_non_unique`, `gamma_default_bounds_determined_diagnostic_names_the_missing_bound`, `gamma_strict_auto_eq_determined_is_not_non_unique`, `gamma_strict_auto_coefficient_bound_is_not_non_unique`, `gamma_strict_autos_coupled_bound_is_not_non_unique`, `gamma_flat_blend_over_bracket_is_accepted_as_unique`, `gamma_one_sided_plus_coefficient_conjunct_stays_non_unique`, `gamma_one_sided_plus_unreadable_conjunct_abstains_to_solved` (one row per test, written together) | solver-level blends of the form; one of them byte-pins "strict auto parameter resolution is not uniquely determined — consider using auto(free) for exploration" | deleted, with the form. The `auto(free)` hint in that message is the old solver's (`crates/reify-constraints/src/solver/uniqueness.rs`); tests that match only "not uniquely determined" (`auto_binding_sites_remaining_resolution.rs`, `auto_sub_override_resolution.rs`, `solver_optimality_unproven.rs`) stand | |
+| `crates/reify-constraints/tests/joint_drive_per_trial_recompute.rs::tradeoff_cost_axis_is_live_across_lambda`, `::tradeoff_cost_dominant_lambda_lands_nearer_the_cost_argmin` | the form's cost axis under joint drive | deleted, with the form | |
+| `crates/reify-constraints/tests/solver_integration.rs::solve_ranked_gate_dim2_cost_robustness_tradeoff_single_candidate` | a dimension-2 problem with the form's objective yields one candidate | deleted, with the form | |
+| `crates/reify-eval/tests/merged_cluster_solve.rs::merged_cluster_first_found_lambda_wins_with_divergence_warning` | two cluster members' tradeoff λ diverge: the first found wins, with a warning | deleted, with the form | |
+
+### Inheritance and the sub-body warning ("Claim by path", "User before used")
+
+Nothing is inherited, and a line in a sub's braces is its writer's. An
+objective that reads no unknown anywhere is the compile error
+`ObjectiveInert`, which leaf ψ₅ (#12089) ports to the second output without
+the old compiler's inheritance bail.
+
+| test | what it reads or asserts | what it needs at the switch | code |
+|---|---|---|---|
+| `crates/reify-cli/tests/harness_cli/cli_explain.rs::explain_inherited_objective_prints_inherited_from` | `explain_inherited.ri`: the `C.k` line holds "inherited from P" | deleted, with `explain_inherited.ri` | `FreeAutoOnValue` 37 |
+| `crates/reify-cli/tests/harness_cli/cli_explain.rs::explain_with_no_auto_params_prints_no_provenance` | "inherited from" never appears | an assertion goes: the absence of "inherited from", vacuous; the rest stands | |
+| `crates/reify-cli/tests/harness_cli/cli_objective_inheritance_golden.rs::bt5_example_eval_resolves_under_inherited_governance`, `::bt5_example_explain_shows_inherited_provenance` | `objective_inheritance.ri`: resolved under the inherited objective; "inherited from P" | deleted, with `objective_inheritance.ri`; the goldens BT1, BT2 and BT7 of the file stand | `FreeAutoOnValue` 30 |
+| `crates/reify-eval/tests/harness_fea_solver_e2e/objective_inheritance.rs::bt5_child_inherits_parent_objective`, `::bt6_own_objective_wins_over_parent` | inline models: a child governed by its container's objective; its own objective winning over the container's | deleted, with inheritance | |
+| `crates/reify-eval/tests/harness_fea_solver_e2e/objective_inheritance.rs::bt1_own_objective_inherited_from_is_none`, `::bt7_centrality_inherited_from_is_none` | the provenance field `inherited_from` is `None` | stand (nothing is inherited); they go with the field if the switch drops it | |
+| `crates/reify-eval/tests/harness_fea_solver_e2e/objective_inherit_ambiguous.rs::eval_emits_objective_inherit_ambiguous_for_multi_container_reuse`, `::check_emits_objective_inherit_ambiguous_for_multi_container_reuse`, `::no_false_positive_narrowest_wins_own_objective`, `::no_false_positive_single_container`, `::eval_emits_objective_inherit_ambiguous_three_containers_sorted_order`, `::eval_cached_does_not_emit_objective_inherit_ambiguous`, `::no_false_positive_diamond_single_top` | `W_OBJECTIVE_INHERIT_AMBIGUOUS`, emitted or not | deleted, with the warning (and the module line in `harness_fea_solver_e2e/main.rs`) | |
+| `crates/reify-eval/tests/merged_cluster_solve.rs::merged_cluster_inherited_objective_folded_once` | contained children inherit the parent's objective, folded once into the merged problem | deleted, with inheritance and the merged problem | |
+| `crates/reify-compiler/tests/harness_result_annotation/objective_conflict.rs::container_objective_governing_a_descendant_auto_is_compile_clean`, `::container_objective_governing_a_descendant_guarded_auto_let_is_compile_clean`, `::objective_inheritance_example_with_a_concrete_parent_param_is_compile_clean` | `P { param w = 3mm   minimize w   sub c : C {} }` over `C.k = auto(free)`: no `E_OBJECTIVE_INERT`, by the inheritance bail | the verdict changes: `minimize w` reads no unknown and governs nothing, so it is `ObjectiveInert`; the inline sources drop `free` | |
+| `crates/reify-compiler/tests/harness_result_annotation/objective_conflict.rs::cost_over_descendants_objective_is_not_inert` | the `whole_model_joint_drive.ri` shape: `minimize cost(self.descendants)` over `Rivet.quantity_produced = auto(free)` is not inert | the inline source drops `free`; "not inert" stands (it reads an unknown); on the second output it is leaf ψ₅'s "can choose nothing" (#12089) until the claim line `sub rivets : Rivet { quantity_produced = auto }` | |
+| `crates/reify-compiler/tests/harness_modules_ports/subbody_objective_ignored_tests.rs::subbody_minimize_emits_one_warning`, `::subbody_maximize_emits_one_warning`, `::subbody_minimize_and_maximize_emit_two_warnings`, `::subbody_param_override_no_warning`, `::bare_sub_instantiation_no_warning` | `W_SUBBODY_OBJECTIVE_IGNORED`, emitted or not | deleted, with the warning: under "User before used" the line in braces is its writer's objective | |
+| `crates/reify-compiler/tests/harness_result_annotation/objective_conflict.rs::subbody_objective_stays_exactly_one_warning` | exactly one `W_SUBBODY_OBJECTIVE_IGNORED` and no `E_OBJECTIVE_INERT` | deleted, with the warning | |
+
+### The merged problem ("Claim by path")
+
+An objective takes nothing by reading: a container's objective over a
+child's own unknown chooses it only where a claim line takes it. So the
+whole-model merged problem formed by such an objective goes; the merged
+problem of values that read each other (a two-cycle) is not changed by
+these rulings, and its tests in `merged_cluster_solve.rs` (19 of them, on
+`two_cycle_cluster_*` modules, plus `uncoupled_module_solves_per_template_not_merged`
+and `over_cap_cluster_still_solves_per_template`) are not rows.
+
+| test | what it reads or asserts | what it needs at the switch | code |
+|---|---|---|---|
+| `crates/reify-eval/tests/joint_drive_expansion_boundary.rs::bt5_parent_objective_drives_child_auto_strictly_below_the_frozen_cascade` | `whole_model_joint_drive.ri` (`joint_drive_example_path`): the merged `quantity_produced` and `line_cost` strictly below the frozen cascade (the file with its objective stripped) | reads the source with its claim line: the container's objective then takes the child's unknown by the claim, 0 against the frozen half's centre; the assertion stands, the "merged" wording goes | `FreeAutoOnValue` 171 |
+| `crates/reify-eval/tests/joint_drive_expansion_boundary.rs::parent_let_total_cost_is_declared_but_stays_unresolved_in_both_halves` | the same file: `RivetedPanel.total_cost` declared and unresolved in both halves | a number that changes: with the claim line `total_cost` is 0 USD (the corpus entry `solve-sources/whole-model-joint-drive`), so "unresolved" goes | `FreeAutoOnValue` 171 |
+| `crates/reify-eval/tests/joint_drive_expansion_boundary.rs::mwhole_bt4_parent_objective_jointly_drives_both_child_autos_below_the_frozen_cascade`, `::mwhole_bt4_merged_whole_assembly_cost_is_strictly_below_the_frozen_baseline`, `::mwhole_bt3_cross_scope_surface_read_surfaces_the_co_solved_value` | `whole_model_cost_min.ri` (`whole_model_cost_min_example_path`): both children driven below the frozen cascade; the whole-assembly cost below the frozen baseline; a cross-scope read surfaces the co-solved value | read the source with its two claim lines: the assertions stand (0 each, against the frozen half), the "merged" wording goes | `FreeAutoOnValue` 204, 221 |
+| `crates/reify-eval/tests/joint_drive_expansion_boundary.rs::bt11_per_sub_parameter_override_reaches_the_folded_instance_path_cost` | `OVERRIDE_SRC` (`Rivet.quantity_produced = auto(free)`, a container objective over `cost(...)`): the per-sub `unit_cost` override reaches the folded cost | the inline source drops `free` and gains the claim line in the sub's braces; the assertion stands | |
+| `crates/reify-eval/tests/merged_cluster_solve.rs::merged_cluster_objective_passed_through_opaquely`, `::merged_cluster_objective_provenance_populated_for_every_resolved_cell`, `::merged_cluster_iteration_limit_emits_solver_optimality_unproven`, `::merged_cluster_enumeration_budget_emits_solver_optimality_unproven`, `::eval_vs_eval_cached_merged_cluster_values_equal`, `::eval_vs_eval_cached_merged_cluster_objective_cluster_may_diverge_by_solve_entrypoint`, `::merged_cluster_preserves_lexicographic_combination_from_single_owner` | built in Rust on `spanning_objective_cluster_module` (`Parent` minimizes `ChildA.cost + ChildB.cost`, each child's own unknown unclaimed): one merged problem with the parent's objective | deleted, with the merged problem formed by reading | |
+| `crates/reify-eval/tests/harness_constraint_verdicts/objective_consumption_e2e.rs::joint_drive_example_stays_quiet_because_its_auto_is_bound` | `whole_model_joint_drive.ri`: the merged cluster spans `Rivet` and `RivetedPanel` and no `E_OBJECTIVE_UNCONSUMED` | an assertion goes: `assert_merged_cluster_spanned`; the quiet verdict stands with the claim line | `FreeAutoOnValue` 171 |
+| `crates/reify-eval/tests/harness_constraint_verdicts/objective_consumption_e2e.rs::merged_cluster_unconstrained_objective_reports_unconsumed`, `::merged_cluster_with_sub_override_stays_quiet` | inline `Rivet { quantity_produced = auto(free) }` under a container's `cost(...)` objective: the merged cluster spans both, and `E_OBJECTIVE_UNCONSUMED` is reported or not | the inline sources drop `free` and gain the claim line; an assertion goes: `assert_merged_cluster_spanned`; the old engine's `E_OBJECTIVE_UNCONSUMED` verdicts are no ruling of this list's | |
+
+### Non-Rust readers
+
+| test | what it reads or asserts | what it needs at the switch | code |
+|---|---|---|---|
+| `tests/infra/test_prd_gate_objective_inheritance.sh` with `tests/prd-gate/objective-inheritance-probe-set.json` probe BT8 | `objective_inherit_ambiguous.ri`: stderr holds `W_OBJECTIVE_INHERIT_AMBIGUOUS` | the probe is deleted, with the source | |
+| the same, probe BT9 | `subbody_objective_ignored.ri`: stderr holds `W_SUBBODY_OBJECTIVE_IGNORED` | the probe is deleted, with the source | |
+
+### Unit tests inside the old code (part B), one row per file
+
+Each goes with the code it tests at the switch (task #10551's, not this
+leaf's):
+
+- the margin: `crates/reify-constraints/src/solver/core.rs`
+  (`the_robustness_floor_is_synthesised_only_under_its_own_regime`),
+  `crates/reify-constraints/src/solver/derive.rs` (`derive_intervals_floor_slack_shapes`,
+  `a_floored_table_clamps_to_the_floored_window` and the floored-table
+  helpers), `crates/reify-constraints/src/solver/uniqueness/tests.rs`
+  (`incumbent_suboptimal_is_suppressed_not_reported_non_unique`, under
+  `SolveRegime::RobustnessFloor`);
+- the codes of the margin, the form, `W_OBJECTIVE_INHERIT_AMBIGUOUS` and
+  `W_SUBBODY_OBJECTIVE_IGNORED`: their serde round-trip tests in
+  `crates/reify-core/src/diagnostics.rs`;
+- inheritance: `crates/reify-eval/src/scope_containment.rs`
+  (`direct_child_inherits_parent_objective`);
+- the merged problem: `crates/reify-eval/src/resolve_order.rs`
+  (`bt8_pre_expanded_derived_cost_forms_single_merged_cluster`,
+  `bt8_cost_self_descendants_forms_single_merged_cluster`; its two-cycle
+  tests are not rows).
