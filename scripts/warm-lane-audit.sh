@@ -1340,7 +1340,7 @@ if [ -n "$MOUNT" ] && [ -d "$MOUNT" ]; then
         RESIDENT=$((RESIDENT + 1))
         role="$(_lane_role "$name")"
 
-        live="$(_probe_live "$MOUNT/$name.lock")"
+        live="$(_probe_live "$(lane_lock_path "$MOUNT/$name")")"
 
         # Independent of `live`: the pool's own reservation truth (A5). ONE read
         # publishes the state, its UNKNOWN cause, and the record's task_id, so
