@@ -81,8 +81,9 @@ previous jsdom's values over the new environment.
 - **Import the module under test statically at top level, never with
   `await import()` in a test body**; vitest hoists `vi.mock` above it. An
   in-body import charges the cold worker→host fetch, queued behind every other
-  worker's collection under load, to the first test's 15 s `testTimeout`; on a
-  timeout the body resumes after cleanup and renders into the next test's DOM
+  worker's collection under load, to the first test's `testTimeout`
+  (`gui/vitest.config.ts`); on a timeout the body resumes after cleanup and
+  renders into the next test's DOM
   (task 12228). Import in a body only after `vi.doMock` / `vi.resetModules`. To
   reproduce, merge `vitest.config.ts` with a scratch `enforce: 'pre'` plugin
   whose `transform` awaits a timer longer than `testTimeout` for the subject.

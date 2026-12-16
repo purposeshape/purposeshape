@@ -6,9 +6,7 @@ import type { MeshData } from '../../types';
 import { createViewportStore } from '../../stores/viewportStore';
 import type { ViewportState } from '../../stores/viewportStore';
 import { createFeaModeStore } from '../../stores/feaModeStore';
-// Static import: vitest hoists the vi.mock calls below above every import, so
-// DualViewport binds the mocked Viewport and Splitter. The module is loaded
-// during file collection, never inside a test body under testTimeout.
+// Static import of the subject: see docs/notes/gui-vitest-shared-workers.md (Rules for gui test authors).
 import { DualViewport } from '../../viewport/DualViewport';
 
 // ── Mock capture state ───────────────────────────────────────────────────────
