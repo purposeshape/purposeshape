@@ -11,11 +11,11 @@
 use std::cell::Cell as Counted;
 
 use reify_eval_core::{
-    Binding, Builder, Core, Cx, Declaration, Failure, Hash128, Input, InputKey, Kind, KindId,
-    Outcome, Path, Produced, Step,
+    Binding, Budget, Builder, Core, Cx, Declaration, Failure, Hash128, Input, InputKey, Kind,
+    KindId, Outcome, Path, Produced, Request, Snapshot, Step, Turn,
 };
 
-use crate::toy::{self, Contented, Got};
+use crate::toy::{self, Contented, Got, Watch};
 
 thread_local! {
     /// How many runs of the rotating kind have started on this thread.
@@ -133,6 +133,8 @@ struct Session {
     told: Vec<(Vec<(InputKey, Input)>, Path, Got)>,
     /// The body runs of the kind in each step of the scenario, in order.
     runs: Vec<u64>,
+    /// The body runs of the toy cell in each step, in order.
+    cells: Vec<u64>,
 }
 
 impl Session {
@@ -141,11 +143,16 @@ impl Session {
         self.told.push((inputs.to_vec(), at.clone(), answer));
     }
 
-    /// Records the body runs of `kind` on `core` since `before`, as one
-    /// step, and gives the count to measure the next step from.
-    fn step(&mut self, core: &Core, kind: KindId, before: u64) -> u64 {
-        let now = core.counters().body_runs(kind);
-        self.runs.push(now - before);
+    /// Records the body runs of `kind` and of the toy cell on `core` since
+    /// `before`, as one step, and gives the counts to measure the next step
+    /// from.
+    fn step(&mut self, core: &Core, kind: KindId, before: (u64, u64)) -> (u64, u64) {
+        let now = (
+            core.counters().body_runs(kind),
+            core.counters().body_runs(toy::Cell::ID),
+        );
+        self.runs.push(now.0 - before.0);
+        self.cells.push(now.1 - before.1);
         now
     }
 
@@ -224,7 +231,7 @@ fn lookups_that_miss<const ROTATES: bool>() -> Session {
     let mut core = with_scope_and_reads().build();
     let w = toy::below("R", &["w"]);
     let mut session = Session::default();
-    let mut runs = 0;
+    let mut runs = (0, 0);
     for b in B_IN_TURN {
         let inputs = w_over_a_and_b::<ROTATES>(b);
         let snapshot = core.snapshot(inputs.iter().cloned());
@@ -282,7 +289,7 @@ fn joins<const ROTATES: bool>() -> Session {
 
     let mut core = with_scope_and_reads().build();
     demanded_together(&mut core, &identical_instances::<ROTATES>(10), &mut session);
-    session.step(&core, kind, 0);
+    session.step(&core, kind, (0, 0));
 
     let mut core = with_scope_and_reads().build();
     let filed = identical_instances::<ROTATES>(20);
@@ -290,7 +297,7 @@ fn joins<const ROTATES: bool>() -> Session {
     let w0 = toy::below("R", &["i0", "w"]);
     let answer = toy::got(toy::answer_alone_and_end(&mut core, &snapshot, &w0));
     session.told(&filed, &w0, answer);
-    let runs = session.step(&core, kind, 0);
+    let runs = session.step(&core, kind, (0, 0));
     demanded_together(&mut core, &identical_instances::<ROTATES>(10), &mut session);
     session.step(&core, kind, runs);
     session
@@ -339,5 +346,283 @@ fn a_kind_asking_in_another_order_on_each_run_is_answered_as_fresh_through_a_joi
         [1, 1, 1],
         "the steady twin runs once for two instances demanded together, on a fresh core and after \
          a chain filed with another b"
+    );
+}
+
+/// A request for `paths` on `snapshot`, run to idle and left live for the
+/// caller to end, with what it was told at each path, in order.
+fn asked_live(core: &mut Core, snapshot: &Snapshot, paths: &[Path]) -> (Request, Vec<Got>) {
+    let demanded: Vec<&Path> = paths.iter().collect();
+    let (request, events) = toy::evaluate_to_idle(core, snapshot, &demanded);
+    let told = paths
+        .iter()
+        .map(|at| toy::got(toy::answer_at(&events, &request, at)))
+        .collect();
+    (request, told)
+}
+
+/// A chain of snapshots on one core built with the toy cells and scopes and
+/// both modes of the kind: the first made by the host from `inputs`, each
+/// later one edited from the one before by the next of `edits`. On each,
+/// `paths` are asked in one request, and the request on the snapshot before
+/// stays live until the new one's is at rest, so each new snapshot inherits
+/// what was kept (contract 4.4). One step per snapshot.
+fn edit_chain(
+    kind: KindId,
+    inputs: Vec<(InputKey, Input)>,
+    edits: &[Vec<(InputKey, Input)>],
+    paths: &[Path],
+) -> Session {
+    let mut core = with_scope_and_reads().build();
+    let mut session = Session::default();
+    let mut snapshot = core.snapshot(inputs.iter().cloned());
+    let (mut live, told) = asked_live(&mut core, &snapshot, paths);
+    for (at, answer) in paths.iter().zip(told) {
+        session.told(&inputs, at, answer);
+    }
+    let mut runs = session.step(&core, kind, (0, 0));
+    let mut inputs = inputs;
+    for edit in edits {
+        inputs = toy::with_changed(&inputs, edit);
+        snapshot = toy::edited(&snapshot, edit.iter().cloned());
+        let (request, told) = asked_live(&mut core, &snapshot, paths);
+        for (at, answer) in paths.iter().zip(told) {
+            session.told(&inputs, at, answer);
+        }
+        runs = session.step(&core, kind, runs);
+        core.end(std::mem::replace(&mut live, request));
+    }
+    core.end(live);
+    session
+}
+
+/// Root scope R with x = cell[a] / ten, w the kind over sibling x (term
+/// "0") and input b (term "1"), and y = cell[w], a reader the request
+/// keeps: a = 10, b = 5, k = 30, ten = 10 and an input "unread" nothing
+/// reads, so x = 1, w = 1 + 5 + 3 = 9 and y = 9.
+fn kept_reader<const ROTATES: bool>() -> Vec<(InputKey, Input)> {
+    let mut inputs = toy::with_changed(&shared_inputs(), &[toy::named("a", 10_i64)]);
+    inputs.push(toy::named("b", 5_i64));
+    inputs.push(toy::named("unread", 1_i64));
+    inputs.extend(toy::root_scope(
+        "R",
+        toy::members([
+            ("x", toy::divided(toy::cell(&["a"]), toy::input("ten"))),
+            ("w", reads::<ROTATES>(toy::sibling(&["x"]), toy::input("b"))),
+            ("y", toy::cell_over([toy::sibling(&["w"])])),
+        ]),
+    ));
+    inputs
+}
+
+/// The edits of `confirmations`, in turn: a 10 → 11 (x stays 1: a cutoff),
+/// b 5 → 6, k 30 → 40 (the child k becomes 4), the input nothing reads,
+/// and a 11 → 20 (x becomes 2).
+fn confirming_edits() -> Vec<Vec<(InputKey, Input)>> {
+    vec![
+        vec![toy::named("a", 11_i64)],
+        vec![toy::named("b", 6_i64)],
+        vec![toy::named("k", 40_i64)],
+        vec![toy::named("unread", 2_i64)],
+        vec![toy::named("a", 20_i64)],
+    ]
+}
+
+/// y and w asked on each snapshot of an edit chain over `kept_reader`
+/// (src/confirm.rs, confirming.rs; contract 4.4): what each new snapshot
+/// inherits is confirmed outward from what its edit changed.
+fn confirmations<const ROTATES: bool>() -> Session {
+    let paths = [toy::below("R", &["y"]), toy::below("R", &["w"])];
+    edit_chain(
+        Reads::<ROTATES>::ID,
+        kept_reader::<ROTATES>(),
+        &confirming_edits(),
+        &paths,
+    )
+}
+
+#[test]
+fn a_kind_asking_in_another_order_on_each_run_is_answered_as_fresh_through_confirmation_after_edits()
+ {
+    reset_runs();
+    let steady = confirmations::<false>();
+    let rotating = confirmations::<true>();
+    assert_as_fresh_in_both_modes(&steady, &rotating, |inputs, at| {
+        fresh(with_scope_and_reads, inputs, at)
+    });
+    for (mode, session) in [("steady", &steady), ("rotating", &rotating)] {
+        let told: Vec<&Got> = session.told.iter().map(|(_, _, got)| got).collect();
+        let expected = [9, 9, 9, 9, 10, 10, 11, 11, 11, 11, 12, 12].map(Got::Int);
+        assert_eq!(
+            told,
+            expected.iter().collect::<Vec<_>>(),
+            "{mode}: y and w on each snapshot"
+        );
+    }
+    assert_eq!(
+        (steady.runs[1], steady.runs[4]),
+        (0, 0),
+        "the steady twin is confirmed without running after the cutoff edit and after the edit of \
+         an input nothing reads: {:?}",
+        steady.runs
+    );
+}
+
+/// Root scope R whose member w is the kind over input a (term "0") and
+/// input b (term "1"): a = 1, b = 5, k = 100 and ten = 10, so the child k
+/// answers 10 and w = 16.
+fn declaring<const ROTATES: bool>() -> Vec<(InputKey, Input)> {
+    let mut inputs = toy::with_changed(&shared_inputs(), &[toy::named("k", 100_i64)]);
+    inputs.push(toy::named("b", 5_i64));
+    inputs.extend(toy::root_scope(
+        "R",
+        toy::members([("w", reads::<ROTATES>(toy::input("a"), toy::input("b")))]),
+    ));
+    inputs
+}
+
+/// w and its child R/w/k asked on each snapshot of an edit chain over
+/// `declaring` (contract 7.1: an inherited child is declared again 'as the
+/// run would declare it (O2)'). The edits: k 100 → 101 (the child stays
+/// 10, so w is confirmed without running while its child is worked out
+/// again at its path), b 5 → 6, and k 101 → 120 (the child becomes 12).
+/// Across the rotating mode's runs the recorded order puts the child before
+/// or after the read the edit changed.
+fn redeclared<const ROTATES: bool>() -> Session {
+    let edits = [
+        vec![toy::named("k", 101_i64)],
+        vec![toy::named("b", 6_i64)],
+        vec![toy::named("k", 120_i64)],
+    ];
+    let paths = [toy::below("R", &["w"]), toy::below("R", &["w", "k"])];
+    edit_chain(Reads::<ROTATES>::ID, declaring::<ROTATES>(), &edits, &paths)
+}
+
+#[test]
+fn a_kind_asking_in_another_order_on_each_run_is_answered_as_fresh_where_its_child_is_declared_again()
+ {
+    reset_runs();
+    let steady = redeclared::<false>();
+    let rotating = redeclared::<true>();
+    assert_as_fresh_in_both_modes(&steady, &rotating, |inputs, at| {
+        fresh(with_scope_and_reads, inputs, at)
+    });
+    for (mode, session) in [("steady", &steady), ("rotating", &rotating)] {
+        let told: Vec<&Got> = session.told.iter().map(|(_, _, got)| got).collect();
+        let expected = [16, 10, 16, 10, 17, 10, 19, 12].map(Got::Int);
+        assert_eq!(
+            told,
+            expected.iter().collect::<Vec<_>>(),
+            "{mode}: w and w/k on each snapshot"
+        );
+    }
+    assert_eq!(
+        steady.runs[1], 0,
+        "after k 100 -> 101 the steady twin is confirmed without running: {:?}",
+        steady.runs
+    );
+    assert!(
+        steady.cells[1] > 0,
+        "while its child's cell runs again at its path: {:?}",
+        steady.cells
+    );
+}
+
+/// The toy kinds with the toy kernel's shape and measure, and both modes of
+/// the kind.
+fn with_every_kind_and_reads() -> Builder {
+    toy::with_every_kind()
+        .kind::<Rotating>()
+        .and_then(|builder| builder.kind::<Steady>())
+        .expect("the test's kind ids are distinct")
+}
+
+/// Root scope R whose member w is the kind over input a (term "0") and m
+/// (term "1"), m measuring the box s, a toy shape of side `side`: w = a +
+/// side³ + k/ten.
+fn over_a_box<const ROTATES: bool>(a: i64, side: i64) -> Vec<(InputKey, Input)> {
+    let mut inputs = toy::with_changed(&shared_inputs(), &[toy::named("a", a)]);
+    inputs.push(toy::named("side", side));
+    inputs.extend(toy::root_scope(
+        "R",
+        toy::members([
+            ("w", reads::<ROTATES>(toy::input("a"), toy::sibling(&["m"]))),
+            ("m", toy::measure(toy::sibling(&["s"]))),
+            ("s", toy::shape("side")),
+        ]),
+    ));
+    inputs
+}
+
+/// Two cycles on one core whose toy kernel holds each section on entry:
+/// in each, a request for R/w is opened and turned until the shape's
+/// section is held, the request is ended, which drops w's body with the
+/// shape's, the section is let through, and a new request for R/w is run
+/// to rest, the shape's section run again let through too. The second
+/// cycle's snapshot changes a and the side, so w's lookup misses at a and
+/// its body runs again before it reaches the box. One step per cycle.
+fn dropped_and_run_again<const ROTATES: bool>() -> Session {
+    let kind = Reads::<ROTATES>::ID;
+    let watch = Watch::default();
+    let (mut core, keeper) = toy::gated(with_every_kind_and_reads(), &watch);
+    let w = toy::below("R", &["w"]);
+    let mut session = Session::default();
+    let mut runs = (0, 0);
+    for (a, side) in [(1, 2), (2, 3)] {
+        let inputs = over_a_box::<ROTATES>(a, side);
+        let snapshot = core.snapshot(inputs.iter().cloned());
+        let dropped = core.evaluate(&snapshot, toy::demand([&w]), Budget::unlimited());
+        assert_eq!(
+            core.turn(),
+            Turn::SectionsRunning(1),
+            "the shape's section is held"
+        );
+        keeper.entered();
+        core.end(dropped);
+        keeper.open();
+        core.drain();
+        core.take_events();
+        let request = core.evaluate(&snapshot, toy::demand([&w]), Budget::unlimited());
+        assert_eq!(
+            core.turn(),
+            Turn::SectionsRunning(1),
+            "the shape dropped with w runs again, and its section is held"
+        );
+        keeper.let_one_through();
+        core.run();
+        let answer = toy::got(toy::answer_at(&core.take_events(), &request, &w));
+        assert_eq!(
+            answer,
+            Got::Int(a + side * side * side + 3),
+            "w at side {side}"
+        );
+        session.told(&inputs, &w, answer);
+        runs = session.step(&core, kind, runs);
+        core.end(request);
+    }
+    core.drain();
+    assert_eq!(
+        watch.sides_in_order(),
+        [2, 2, 3, 3],
+        "each box was made by the dropped run and again by the new request"
+    );
+    session
+}
+
+#[test]
+fn a_kind_asking_in_another_order_on_each_run_is_answered_as_fresh_when_its_body_is_dropped_and_run_again()
+ {
+    reset_runs();
+    let steady = dropped_and_run_again::<false>();
+    let rotating = dropped_and_run_again::<true>();
+    assert_as_fresh_in_both_modes(&steady, &rotating, |inputs, at| {
+        let (told, _) =
+            toy::fresh_on_kernel(with_every_kind_and_reads(), inputs.to_vec(), &[at.clone()]);
+        Got::Int(told[0])
+    });
+    assert_eq!(
+        steady.runs,
+        [2, 2],
+        "in each cycle the steady twin's body runs once, is dropped, and runs again"
     );
 }
