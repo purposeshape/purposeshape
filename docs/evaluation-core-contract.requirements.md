@@ -122,6 +122,10 @@ Caveat: the message carrying chunk B's tables failed to send (too long) before t
 
 **Follow-ups.** Two questions put in the same dialog (which follow-ups on the contract's text to file, items 1 to 4; which on checks, items 5 to 8) came back with no answer. Nothing was filed on them.
 
+**Follow-ups on the contract's text.** Asked which to file (1: one decision task that drafts sentences for the answer-changing requirements outside the obligations and what 'the whole of what makes a kind safe to add' should then say; 2: one decision task on the two wordings of 'a solve supposes only the places that take its answer' and whether it joins the obligations; 3: one decision task on who carries an outside engine's version, the core or the kind; 4: five text-versus-build differences appended to existing task #11415). Leo picked: "All four (Recommended)".
+
+**Follow-ups on checks.** Asked which to file (5: export the two-places test and the order check from the core crate; 6: a test with a toy planning kind that reads a value; 7: a test of the two medium-confidence 'cost' marks; 8: a design-first task for catching a changed kind body with an unchanged version). Leo picked: "5, 6 and 7; 8 later (Recommended)". The check for the version rule (row R19) is therefore open: nothing catches a kind whose body changed under an unchanged version, and no task is filed for it.
+
 
 ## 4. The rows
 
