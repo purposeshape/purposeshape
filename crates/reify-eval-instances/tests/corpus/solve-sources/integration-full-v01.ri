@@ -1,0 +1,153 @@
+#version(0.1)
+#precision(0.001m)
+
+unit mil : Length = 0.0000254
+
+enum Grade { Standard, Reinforced, Premium }
+
+fn safety_factor(load: Real) -> Real { load * 1.5 }
+
+fn safety_factor(load: Int) -> Int { load * 2 }
+
+field def temperature_profile : Real -> Real {
+    source = analytical { |x| x * x + 10.0 }
+}
+
+trait Physical {
+    param mass : Mass = 1kg
+    constraint mass > 0kg
+}
+
+trait Locatable {
+    param position_x : Length = 0mm
+    param position_y : Length = 0mm
+}
+
+trait FluidInterface {
+    param diameter : Length
+}
+
+constraint def InRange {
+    param v  : Length
+    param lo : Length
+    param hi : Length
+    v >= lo
+    v <= hi
+}
+
+constraint def Positive {
+    param v : Length
+    v > 0mm
+}
+
+structure def PipeConnector {
+    param grade    : Real   = 8.8
+    param diameter : Length = 25mm
+}
+
+structure def RecursiveBeam {
+    param depth : Int    = 2
+    param span  : Length = 300mm
+    sub child = RecursiveBeam(depth: depth - 1, span: span / 2) where depth > 0
+    constraint span > 0mm
+    constraint determined(span)
+}
+
+structure def Assembly : Physical + Locatable {
+    meta {
+        project = "integration-test",
+        version = "0.1"
+    }
+    param mass       : Mass   = 5kg
+    param position_x : Length = 100mm
+    param position_y : Length = 200mm
+    param height    : Length = 300mm
+    param width     : Length = 150mm
+    param clearance : Length = 500mil
+    param load_auto : Real   = auto
+    param load_free : Length = auto
+    let proj_name = meta.project
+    let file_ver  = meta.version
+    let grade = Grade.Premium
+    let grade_code = match grade {
+        Standard   => 1,
+        Reinforced => 2,
+        Premium    => 3
+    }
+    let double_fn = |x| x * 2.0
+    let size_range     = 1..5
+    let size_range_exc = 0..<5
+    let sizes      = [10, 20, 30, 40, 50]
+    let size_count = sizes.count
+    let size_total = sizes.sum
+    let safe_load_real = safety_factor(100.5)
+    let safe_load_int  = safety_factor(100)
+    let grade_label = if grade_code > 2 then "premium" else "standard"
+    let height_ok = height > 100mm && height < 500mm
+    let mass_valid = !(mass < 0kg) || mass > 0kg
+    let impedance = complex(3.0, 4.0)
+    let maybe_load = some(100.0)
+    let no_load    = none
+    let origin = point3(position_x, position_y, 0mm)
+    let target = point3(height, width, clearance)
+    let offset = vec3(10mm, 20mm, 30mm)
+    let displacement = target - origin
+    let shifted      = origin + offset
+    let rot        = orient_identity()
+    let base_frame = frame3(origin, rot)
+    let xform      = transform3(rot, offset)
+    let temp_at_3  = sample(temperature_profile, 3.0)
+    let grad_temp  = gradient(temperature_profile)
+    let dtemp_at_3 = sample(grad_temp, 3.0)
+    sub bracket = RecursiveBeam(depth: 2, span: height)
+    port supply : out FluidInterface {
+        param diameter : Length = 50mm
+    }
+    port demand : in FluidInterface {
+        param diameter : Length = 50mm
+        frame = base_frame
+    }
+    connect supply -> demand : PipeConnector {
+        grade = 10.9,
+        diameter -> diameter
+    }
+    where determined(origin) {
+        constraint determined(displacement)
+        constraint determined(base_frame)
+    }
+    constraint InRange(v: height, lo: 50mm, hi: 1000mm)
+    constraint InRange(v: width, lo: 10mm, hi: 500mm)
+    constraint Positive(v: clearance)
+    constraint height > width
+    constraint width > clearance
+    constraint mass > 1kg
+    constraint determined(origin)
+    constraint determined(target)
+    constraint determined(impedance)
+    constraint determined(rot)
+    constraint determined(base_frame)
+    constraint temp_at_3 > 18.9
+    constraint temp_at_3 < 19.1
+    constraint dtemp_at_3 > 5.9
+    constraint dtemp_at_3 < 6.1
+    constraint size_count > 0
+    constraint size_total > 0
+    constraint safe_load_real > 100.0
+    constraint safe_load_int > 100
+    constraint grade_code > 0
+    constraint forall x in sizes: x > 0
+    constraint exists x in sizes: x > 10
+    constraint height < 2000mm
+    constraint width < 1000mm
+    constraint mass < 100kg
+    constraint position_x > -10000mm
+    constraint position_y > -10000mm
+    constraint size_count > 3
+    constraint safe_load_real < 200.0
+    constraint safe_load_int < 300
+    constraint grade_code <= 3
+    constraint determined(height_ok)
+    constraint load_free >= 0mm
+    constraint load_free <= 1000mm
+    minimize load_free
+}

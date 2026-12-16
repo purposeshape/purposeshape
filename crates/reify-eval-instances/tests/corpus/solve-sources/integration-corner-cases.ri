@@ -1,0 +1,9 @@
+structure def AutoFreeMulti {
+    param x : Length = auto
+    param y : Length = auto
+    constraint constrained(x)
+    constraint constrained(y)
+    constraint x > 0
+    constraint y > 0
+    constraint x + y < 100mm
+}

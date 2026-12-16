@@ -1,0 +1,15 @@
+tests = '''a tracked source as it will read after the switch: one real unknown of a large definition, bounded on both sides by closed bounds, under an objective that grows with it, is decided at its lower bound; the definition's other members do not count for it.'''
+rule = '''objectives rulings, 2026-12-14 and 2026-12-15, "Change to: remove it": "`auto(free)` is no longer accepted for a value; every `auto` is plain". Specification 2.2, "Second": the objective is written by the unknown's own definition and reads it, so it decides it.'''
+provenance = '''`examples/integration_full_v01.ri` at main 76e793ee5d: its directives, and the definitions the structure `Assembly` needs (`unit mil`, `enum Grade`, both `fn safety_factor`, `field def temperature_profile`, the traits `Physical`, `Locatable`, `FluidInterface`, the constraint definitions `InRange` and `Positive`, the structures `PipeConnector`, `RecursiveBeam` and `Assembly`), copied without their comments, `auto(free)` written `auto` on `load_free`. Cut: `type Pressure` (nothing reads it), the `@test` structures and the purpose, which the rulings do not change. Listed in docs/notes/sources-the-objectives-rulings-change.md. Added by the solve plan's leaf ψ₆ (#12088).'''
+needs = ["measure", "objective", "real-search", "tracked-sources"]
+answer_basis = '''FOLLOWS (this source was not shown to Leo). Trace: `load_free` is read by `constraint load_free >= 0mm`, `constraint load_free <= 1000mm` and `minimize load_free`, and by nothing else; no other constraint can be affected by it, so none counts for it. The objective grows with it and the lower bound is closed: 0 mm, decided by the objective.'''
+today = '''`crates/reify-eval/tests/m11_full_integration.rs::full_v01_determinacy_auto_cells` asserts `load_auto` and `load_free` are `DeterminacyState::Auto`, and `::full_v01_all_constraints_satisfied` and `crates/reify-eval/tests/integration_full_v01.rs::all_constraints_satisfied` count the two `load_free` brackets as the expected Indeterminates of the solver-less checker; no test pins a value. The file writes `auto(free)` today, which the second output refuses with `FreeAutoOnValue`; it changes at the switch (the plan's decision D14).'''
+note = '''Existing entry: none.'''
+not_pinned = '''`Assembly.load_auto` (`param load_auto : Real = auto`, which no constraint or objective reads: a part of its own, whose default by "By what fits" reaches the edge of the range setting, "none found"; the rulings do not change its source, so it is not this entry's subject), and every verdict of `Assembly`.'''
+options_not_picked = '''none for this source: the objective leaves one value, so the 2026-12-09 rule "`auto(free)` takes one and says so" never applied.'''
+candidates_line = { holds = "no-real-valued", text = '''no: real-valued. None listed: the answer is a written objective's best point over a continuum. The entry runs with the searches only.''' }
+
+[[expect]]
+path = "Assembly.load_free"
+decision = { word = "decided", value = "0 mm" }
+as_written = '''decided: 0 mm (by `minimize load_free`); with the searches, within the tolerance the search states'''
