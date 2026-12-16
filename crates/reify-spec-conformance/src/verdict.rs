@@ -63,7 +63,16 @@ closed_enum! {
         UnexpectedDiagnostic => "unexpected-diagnostic",
         MissingDiagnostic => "missing-diagnostic",
         WrongPhase => "wrong-phase",
+        // The library rung and the trusted binary disagree on a diagnostic
+        // (`crate::parity`), never a judge-run mismatch.
+        ParityDivergence => "parity-divergence",
     }
+}
+
+/// The kind a fingerprint names: the text between `@` and the next `:`.
+pub fn fingerprint_kind(fingerprint: &str) -> Option<MismatchKind> {
+    let (_, rest) = fingerprint.split_once('@')?;
+    MismatchKind::parse(rest.split(':').next().unwrap_or(rest))
 }
 
 /// One departure, with no line number in it.
@@ -422,11 +431,28 @@ mod tests {
             (MismatchKind::UnexpectedDiagnostic, "unexpected-diagnostic"),
             (MismatchKind::MissingDiagnostic, "missing-diagnostic"),
             (MismatchKind::WrongPhase, "wrong-phase"),
+            (MismatchKind::ParityDivergence, "parity-divergence"),
         ] {
             assert_eq!(kind.as_str(), text);
             assert_eq!(MismatchKind::parse(text), Some(kind));
         }
-        assert_eq!(MismatchKind::ALL.len(), 4);
+        assert_eq!(MismatchKind::ALL.len(), 5);
+    }
+
+    #[test]
+    fn fingerprint_kind_reads_the_kind_after_the_at() {
+        for (fp, kind) in [
+            ("f.ri@silent-accept:check", Some(MismatchKind::SilentAccept)),
+            ("f.ri@silent-accept", Some(MismatchKind::SilentAccept)),
+            (
+                "f.ri@parity-divergence:ERROR:E_FALLBACK_TYPE:check",
+                Some(MismatchKind::ParityDivergence),
+            ),
+            ("f.ri@no-such-kind:check", None),
+            ("no-at-sign", None),
+        ] {
+            assert_eq!(fingerprint_kind(fp), kind, "{fp}");
+        }
     }
 
     #[test]

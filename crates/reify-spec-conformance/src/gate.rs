@@ -5,7 +5,8 @@
 //! * (b) a row whose fixture was OBSERVED this run (PASS/FAIL/BASELINED) but
 //!   whose fingerprint no longer fires is stale — rows on UNPROVABLE or
 //!   WAIVED fixtures are neither stale nor live, since their substrate is
-//!   absent;
+//!   absent, and a `parity-divergence` row is the parity gate's to judge
+//!   (`crate::parity`), since the judge run never fires one;
 //! * (d) after seeding, an addition needs `:: l2: esc-N-N` (`seeding.rs`);
 //! * structural: a row's fixture is in the corpus, and its anchor is live and
 //!   among that fixture's `anchors:`.
@@ -24,7 +25,7 @@ use crate::layout::{BASELINE_PATH, Layout};
 use crate::observe::RunnerSet;
 use crate::run::{CaseResult, run_corpus};
 use crate::seeding::{SeedSource, SeedState, lane_d_violations, seed_state};
-use crate::verdict::Verdict;
+use crate::verdict::{MismatchKind, Verdict, fingerprint_kind};
 
 /// Which rule a violation breaks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -233,7 +234,10 @@ pub fn check(layout: &Layout, runners: &RunnerSet) -> Result<GateReport, Vec<Har
                 why: format!("anchor {} is not among {fixture}'s `anchors:`", row.anchor),
             });
         }
+        // A parity row fires only in the parity gate, which judges its
+        // staleness where parity is observed; the judge run never fires one.
         if let Some(fired) = &case.fired_fingerprints
+            && fingerprint_kind(&row.fingerprint) != Some(MismatchKind::ParityDivergence)
             && !fired.contains(&row.fingerprint)
         {
             violations.push(Violation {

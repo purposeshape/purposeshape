@@ -39,6 +39,8 @@
 //! * [`verdict`] — the judge and mismatch fingerprints.
 //! * [`baseline`] — the divergence-baseline row grammar and marker.
 //! * [`run`] / [`results`] — the runner and `results.json`.
+//! * [`parity`] — the library-vs-binary parity gate: (severity, code, phase,
+//!   span) multisets compared into the same verdict algebra and baseline.
 //! * [`manifest`] — derive, write and drift-check `manifest.json`.
 //! * [`seeding`] — lane (d)'s seed set, from the baseline's git history.
 //! * [`gate`] — lanes (a), (b), (d) and structural over one corpus run.

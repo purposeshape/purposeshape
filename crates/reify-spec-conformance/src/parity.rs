@@ -1,4 +1,99 @@
-//! The library-vs-binary parity gate (PRD §8.6).
+//! The library-vs-binary parity gate (PRD §8.6, D9/D10): the check-faithful
+//! library rung and a trusted `reify check` binary must report the same
+//! diagnostics for a fixture.
+//!
+//! Diagnostics are compared as multisets of [`ParityKey`] — severity, code,
+//! phase and primary span; message text is not conformance (decision 6). A
+//! divergence is a FAIL whose mismatches are [`MismatchKind::ParityDivergence`]
+//! fingerprints, `<fixture>@parity-divergence:<ERROR|WARN>:<code>:<phase>`,
+//! span-erased like every fingerprint so an unrelated edit does not churn the
+//! baseline. Transitional divergences are rows of the same divergence
+//! baseline, applied by the same function the judge run uses
+//! (`run::apply_baseline`), so a FAIL whose every fingerprint is a row is
+//! BASELINED naming its owners. Lane (b) of `crate::gate` leaves these rows
+//! alone: only this gate observes parity.
+//!
+//! A binary side that cannot be observed is UNPROVABLE with its reason, never
+//! PASS.
+
+use std::collections::HashMap;
+
+use reify_core::{Diagnostic, DiagnosticCode, Severity};
+
+use crate::baseline::BaselineFile;
+use crate::fixture::Phase;
+use crate::run::apply_baseline;
+use crate::verdict::{Mismatch, MismatchKind, Verdict};
+
+/// What parity compares of one diagnostic.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct ParityKey {
+    pub severity: Severity,
+    pub code: Option<DiagnosticCode>,
+    pub phase: Phase,
+    /// The primary (first) label's byte span; `None` with no label or a
+    /// prelude span.
+    pub span: Option<(u32, u32)>,
+}
+
+impl ParityKey {
+    /// The key of `d`, raised in `phase`.
+    pub fn new(phase: Phase, d: &Diagnostic) -> ParityKey {
+        ParityKey {
+            severity: d.severity,
+            code: d.code,
+            phase,
+            span: d
+                .labels
+                .first()
+                .filter(|label| !label.span.is_prelude())
+                .map(|label| (label.span.start, label.span.end)),
+        }
+    }
+
+    fn mismatch(&self) -> Mismatch {
+        Mismatch {
+            kind: MismatchKind::ParityDivergence,
+            diagnostic: Some((self.severity, self.code)),
+            phase: Some(self.phase),
+        }
+    }
+}
+
+/// Judge parity on the fixture at repo-relative `fixture`: `library`'s keys
+/// against the `binary`'s, or the reason the binary could not be observed.
+pub fn compare(
+    fixture: &str,
+    library: &[ParityKey],
+    binary: Result<Vec<ParityKey>, String>,
+    baseline: &BaselineFile,
+) -> Verdict {
+    let binary = match binary {
+        Ok(keys) => keys,
+        Err(reason) => return Verdict::Unprovable(reason),
+    };
+    // Multiset difference both ways: + library-only, - binary-only.
+    let mut balance: HashMap<&ParityKey, i64> = HashMap::new();
+    for key in library {
+        *balance.entry(key).or_default() += 1;
+    }
+    for key in &binary {
+        *balance.entry(key).or_default() -= 1;
+    }
+    let mut mismatches: Vec<Mismatch> = Vec::new();
+    for (key, _) in balance.iter().filter(|(_, n)| **n != 0) {
+        let m = key.mismatch();
+        if !mismatches.contains(&m) {
+            mismatches.push(m);
+        }
+    }
+    // Deterministic order: the map's is not.
+    mismatches.sort_by_cached_key(|m| m.fingerprint_at(fixture));
+    if mismatches.is_empty() {
+        return Verdict::Pass;
+    }
+    apply_baseline(fixture, mismatches, baseline).0
+}
 
 #[cfg(test)]
 mod tests {
