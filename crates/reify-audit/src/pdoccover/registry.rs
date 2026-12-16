@@ -1,3 +1,481 @@
+//! PDOCCOVER's registry scanner: the census source's `*_NAMES` registry
+//! grammar ([`extract_registries`]), its completeness cross-check
+//! ([`declared_registry_idents`]), and the `pdoccover:allow` marker grammar
+//! that registry entry lines and chunk lines share.
+//!
+//! Pure `&str` scanners with no IO and no path: which file is the census
+//! source, and which files are chunks, is the parent `pdoccover` module's
+//! scope. Imports come only from crate-level modules (`source_shape`,
+//! `scan_util`) and std, never from the parent.
+
+use crate::scan_util::{allow_marker_body, find_word_boundary_token, is_word_byte};
+use crate::source_shape::{BraceMode, CodeView, CommentSyntax, TEST_ONLY_STRICT, test_line_mask};
+use std::collections::BTreeSet;
+
+/// One name inside a `*_NAMES` registry, with its 1-based source line and the
+/// reason body of a `// pdoccover:allow — <reason>` marker on that line
+/// (`None` when the line carries no marker *or* a reasonless one).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RegistryEntry {
+    pub name: String,
+    pub line: usize,
+    pub allow: Option<String>,
+    /// `true` when the line carries a `pdoccover:allow` token whose reason
+    /// body is blank/absent — the `allow-missing-reason` trigger.
+    pub allow_missing_reason: bool,
+}
+
+/// One `pub const <IDENT>_NAMES: &[&str] = &[…];` registry.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Registry {
+    pub const_name: String,
+    pub entries: Vec<RegistryEntry>,
+}
+
+/// The `pdoccover:allow` escape token. **Prefixed form only** — the bare
+/// `doccover:allow` of earlier PRD drafts was renamed 2026-07-25 and is
+/// deliberately not consumed by any code path.
+pub(super) const ALLOW_TOKEN: &str = "pdoccover:allow";
+
+/// The identifier suffix that marks a const as a builtin-name registry.
+const REGISTRY_SUFFIX: &str = "_NAMES";
+
+/// `true` when `line` carries a `pdoccover:allow` marker at all — with or
+/// without a reason body.
+///
+/// The lookup is left-boundary-checked (see
+/// [`crate::scan_util::find_word_boundary_token`]), so [`ALLOW_TOKEN`] is
+/// never matched as the tail of a longer word (`xxpdoccover:allow`). The
+/// legacy unprefixed `doccover:allow` is a *suffix* of the prefixed token, so
+/// it simply never matches — the 2026-07-25 rename means no code path
+/// consumes it.
+///
+/// Paired with [`allow_marker_reason`]: present-but-reasonless is exactly the
+/// `allow-missing-reason` trigger, and a reasonless marker confers no
+/// exemption (PRD design decision 7 — no un-reviewable escape hatch).
+pub(super) fn allow_marker_present(line: &str) -> bool {
+    find_word_boundary_token(line, ALLOW_TOKEN).is_some()
+}
+
+/// `true` when `line` (already comment-stripped) is an attribute line such as
+/// `#[cfg(feature = "x")]` or `#![allow(…)]`.
+///
+/// Attributes are skipped wholesale inside a registry body and while looking
+/// for the opening `&[`: their `[`/`]` would corrupt bracket depth and their
+/// string arguments (`"x"`) would enter the census as phantom names.
+fn is_attribute_line(code: &str) -> bool {
+    let t = code.trim_start();
+    t.starts_with("#[") || t.starts_with("#![")
+}
+
+/// Extract every double-quoted token from `s`, honouring backslash escapes.
+pub(super) fn quoted_tokens(s: &str) -> Vec<String> {
+    let bytes = s.as_bytes();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'"' {
+            let start = i + 1;
+            let mut j = start;
+            while j < bytes.len() && bytes[j] != b'"' {
+                if bytes[j] == b'\\' {
+                    j += 1;
+                }
+                j += 1;
+            }
+            if j <= bytes.len() {
+                out.push(s[start..j.min(bytes.len())].to_string());
+            }
+            i = j + 1;
+        } else {
+            i += 1;
+        }
+    }
+    out
+}
+
+/// Registry-header match: returns the const identifier when `line` declares a
+/// `[pub[(…)]] const <IDENT>_NAMES: &[&str] = …`.
+///
+/// Accepts `pub const`, `pub(crate) const`, bare `const` and the `static`
+/// spellings of each, and requires a `&[&str]` element type so tuple-slice
+/// consts (the real `SI_PREFIXES: &[(&str, f64)]`) are excluded — their quoted
+/// tokens are not builtin names.
+///
+/// The type match tolerates the two spellings that mean the same thing:
+/// explicit `'static` lifetimes (`&'static [&'static str]`) are erased before
+/// comparison, and a fixed-size array (`&[&str; N]`) is accepted alongside the
+/// slice. A grammar that silently REJECTED those would be a false-clean surface
+/// one level below the one PRD decision 5 chose pattern discovery to avoid: the
+/// registry would leave the census with no signal. What this grammar does not
+/// model is cross-checked by [`declared_registry_idents`], which names the
+/// missed ident instead of letting the census shrink quietly.
+fn registry_header(line: &str) -> Option<&str> {
+    let s = line.trim_start();
+    // Optional visibility prefix.
+    let s = if let Some(rest) = s.strip_prefix("pub") {
+        let rest = rest.trim_start();
+        // `pub(crate)` / `pub(super)` / `pub(in …)` — skip the paren group.
+        if rest.starts_with('(') {
+            let close = rest.find(')')?;
+            rest[close + 1..].trim_start()
+        } else {
+            rest
+        }
+    } else {
+        s
+    };
+    let s = s
+        .strip_prefix("const")
+        .or_else(|| s.strip_prefix("static"))?;
+    // The item keyword must be a whole word.
+    if !s.starts_with(|c: char| c.is_whitespace()) {
+        return None;
+    }
+    let s = s.trim_start();
+    let colon = s.find(':')?;
+    let ident = s[..colon].trim();
+    if ident.is_empty()
+        || !ident.ends_with(REGISTRY_SUFFIX)
+        || !ident.bytes().all(is_word_byte)
+    {
+        return None;
+    }
+    // Element type must be `&[&str]` or `&[&str; N]` — excludes
+    // `&[(&str, f64)]` etc. Whitespace is squashed first, then `'static`
+    // lifetimes are erased, which is why the squash is safe: `&'static
+    // [&'static str]` squashes to `&'static[&'staticstr]` and erases to
+    // `&[&str]`, the same shape the unlifetimed spelling produces.
+    let squashed: String = s[colon + 1..].chars().filter(|c| !c.is_whitespace()).collect();
+    let rest = squashed.replace("'static", "");
+    if !(rest.starts_with("&[&str]") || rest.starts_with("&[&str;")) {
+        return None;
+    }
+    Some(ident)
+}
+
+/// The census source reduced to what the registry scan may read: per line, the CODE
+/// part (comments removed by [`CodeView`], attribute lines blanked) plus
+/// whether the line sits inside a `#[cfg(test)]` item.
+///
+/// Shared by [`extract_registries`] and [`declared_registry_idents`] so the
+/// completeness cross-check reads exactly the same view the census does — a
+/// cross-check computed over a different view could disagree with the thing it
+/// is checking.
+struct RegistryView<'v> {
+    code: Vec<&'v str>,
+    in_test: Vec<bool>,
+}
+
+/// Build the [`RegistryView`] of `census_src` over its already-lexed `view`.
+///
+/// Attribute lines are blanked wholesale: their `[`/`]` would corrupt bracket
+/// depth and their quoted arguments (`#[cfg(feature = "x")]`) would enter the
+/// census as phantom names. Test scope is [`test_line_mask`] under
+/// [`TEST_ONLY_STRICT`], counting braces with literals blanked
+/// ([`BraceMode::LiteralAware`]), so a `{` inside a message template cannot
+/// shift it.
+fn registry_view<'v>(view: &'v CodeView<'_>) -> RegistryView<'v> {
+    let code = view
+        .lines()
+        .iter()
+        .map(|line| if is_attribute_line(line.code()) { "" } else { line.code() })
+        .collect();
+    let in_test = test_line_mask(view, TEST_ONLY_STRICT, BraceMode::LiteralAware);
+    RegistryView { code, in_test }
+}
+
+/// Extract every `*_NAMES` string-slice registry from `census_src`.
+///
+/// Pure `&str -> Vec<Registry>`, no IO, so the grammar is unit-testable
+/// without disk access (the `pdssentinel.rs` `scan_content` split).
+///
+/// Line walk, no regex (the audit crate has no regex dep and must not gain
+/// one). Every line is first reduced to its CODE part in one forward pass —
+/// `/* … */` block-comment spans (tracked across lines), then the `// …` tail,
+/// then attribute lines blanked wholesale. The header is recognised on that
+/// code view — possibly with `&[` broken onto a following line, the real
+/// `GEOMETRY_KINEMATIC_QUERY_NAMES` shape — after which quoted tokens are
+/// accumulated per line until bracket depth returns to zero.
+///
+/// The comment/attribute reduction is what keeps a phantom name out of the
+/// census: a quoted token inside a `//` comment, a `/* … */` span, or an
+/// attribute's arguments (`#[cfg(feature = "x")]`) is not code, and a name
+/// that entered the census from one of those could never be satisfied by any
+/// chunk edit. Bracket depth is counted on the same reduced view, so an
+/// attribute's `[`/`]` cannot desynchronise the body scan. Nested `&[…]`
+/// inside an entry value is handled by the depth counter itself.
+///
+/// ## `#[cfg(test)]` scope is excluded
+///
+/// A registry declared inside a `#[cfg(test)]` module is a TEST FIXTURE, not a
+/// builtin-name registry, and must never enter the census. The census source's
+/// inline test module once declared two (`AFFINE_ALGEBRA_NAMES`,
+/// `LIST_HELPER_NAMES` — "local fixtures for name families that have no pub
+/// single-source slice"); their contents happened to be real builtin names, so
+/// the resulting findings were not
+/// *wrong*, but the provenance string sent a reader to go document a
+/// `#[cfg(test)]` const. Worse, a future negative-test fixture holding a
+/// deliberately fake name would enter the census as an `undocumented-name:`
+/// that no chunk edit could ever legitimately satisfy — an entry in the ratchet
+/// with no correct resolution.
+///
+/// Scope is [`test_line_mask`]'s, read through [`RegistryView`]: brace depth
+/// counted with literals blanked, so a `{` inside a message template cannot
+/// shift it, and an Allman-braced `mod fixtures` / `{` still opens it.
+// G-allow: consumed by the parent pdoccover module's load_inputs, and by the registry-path brittle-parse floor guard in tests/pdoccover.rs — a separate crate, so pub is required.
+pub fn extract_registries(census_src: &str) -> Vec<Registry> {
+    let lines: Vec<&str> = census_src.lines().collect();
+    let view = CodeView::new(census_src, CommentSyntax::Slash);
+    let RegistryView {
+        code: code_lines,
+        in_test,
+    } = registry_view(&view);
+
+    let mut out: Vec<Registry> = Vec::new();
+    let mut i = 0;
+
+    while i < lines.len() {
+        if in_test[i] {
+            i += 1;
+            continue;
+        }
+        let Some(ident) = registry_header(code_lines[i]) else {
+            i += 1;
+            continue;
+        };
+        let const_name = ident.to_string();
+
+        // Locate the opening `&[`. It is either on the header line (after the
+        // `=`) or on a following line (the line-broken header form, possibly
+        // with doc-comment or attribute lines between). Scan forward a bounded
+        // distance so a malformed declaration cannot run away over the file.
+        //
+        // The scan must ALSO stop when this declaration has no bracketed
+        // literal at all — the alias form `pub const A_NAMES: &[&str] =
+        // B_NAMES;`. Without a stop condition the lookahead latches onto the
+        // NEXT declaration's `&[`, which is doubly wrong: the following real
+        // registry's entries are harvested under the alias's `const_name` and
+        // provenance line, and the real registry itself is then skipped
+        // wholesale by `i = j + 1` — a name silently leaving the census, which
+        // is exactly the false-clean mode the floor guards exist to prevent
+        // (the guard cannot catch it: the mis-bound registry is non-empty).
+        // Two stops, both cheap:
+        //   - a `;` reached before any `[` ends the initialiser; and
+        //   - a following line that is itself a registry header.
+        // On either, `open` stays `None`, `i += 1`, and the next declaration is
+        // re-examined normally under its own name.
+        const HEADER_LOOKAHEAD: usize = 4;
+        let mut open = None;
+        for (k, code) in code_lines.iter().enumerate().skip(i).take(HEADER_LOOKAHEAD) {
+            if k > i && registry_header(code).is_some() {
+                break;
+            }
+            // On the header line, only look after the `=` — the `&[&str]` type
+            // annotation's own brackets are not the registry's opening bracket.
+            let hay = if k == i {
+                match code.find('=') {
+                    Some(eq) => &code[eq..],
+                    None => continue,
+                }
+            } else {
+                code
+            };
+            let bracket = hay.find('[');
+            let terminator = hay.find(';');
+            if bracket.is_some_and(|b| terminator.is_none_or(|e| b < e)) {
+                // Bracket first (or no terminator at all) — the literal opens here.
+                open = Some(k);
+                break;
+            }
+            if terminator.is_some() {
+                // Terminator first, or terminator with no bracket — the
+                // initialiser is complete and holds no slice literal.
+                break;
+            }
+        }
+        let Some(open_line) = open else {
+            i += 1;
+            continue;
+        };
+
+        // Accumulate entries until bracket depth returns to zero.
+        let mut entries: Vec<RegistryEntry> = Vec::new();
+        let mut depth: i32 = 0;
+        let mut j = open_line;
+        loop {
+            if j >= lines.len() {
+                break;
+            }
+            let raw = lines[j];
+            // On the header line, restrict to the part after `=` so the
+            // `&[&str]` type annotation's brackets are not counted.
+            let code = if j == i {
+                match code_lines[j].find('=') {
+                    Some(eq) => &code_lines[j][eq..],
+                    None => code_lines[j],
+                }
+            } else {
+                code_lines[j]
+            };
+
+            // The header line's own quoted tokens (single-line form) count as
+            // entries; a comment-only or attribute line yields none because its
+            // code view is empty. The allow marker is read from the RAW line —
+            // markers live in comments, which the code view has removed.
+            let reason = allow_marker_reason(raw);
+            let has_marker = allow_marker_present(raw);
+            for name in quoted_tokens(code) {
+                if name.is_empty() {
+                    continue;
+                }
+                entries.push(RegistryEntry {
+                    name,
+                    line: j + 1,
+                    allow: reason.map(str::to_string),
+                    allow_missing_reason: has_marker && reason.is_none(),
+                });
+            }
+
+            depth += code.matches('[').count() as i32;
+            depth -= code.matches(']').count() as i32;
+            if depth <= 0 && j >= open_line {
+                break;
+            }
+            j += 1;
+        }
+
+        out.push(Registry {
+            const_name,
+            entries,
+        });
+        i = j + 1;
+    }
+
+    out
+}
+
+/// Every production-scope `*_NAMES` ident that LOOKS declared, whatever its
+/// item keyword or element type — the completeness oracle for
+/// [`extract_registries`]'s grammar.
+///
+/// ## Why a grammar needs a cross-check at all
+///
+/// PRD decision 5 chose pattern discovery (`*_NAMES`) over a hardcoded registry
+/// list, because "a hardcoded registry list would itself be an omission-drift
+/// surface". A discovery grammar that silently REJECTS an unmodelled
+/// declaration shape is the same surface one level down: the registry leaves
+/// the census, every name in it stops being checked, and PDOCCOVER reports
+/// clean on it forever. The floor guard cannot see it either — it asserts that
+/// the PRD-named registries are still found and that discovered registries are
+/// non-empty, both of which stay true when a NEW registry is invisible.
+///
+/// ## What counts as "looks declared"
+///
+/// An `UPPER_SNAKE` ident ending in `_NAMES` in declaration position — followed
+/// by `:` (and not `::`, which is a path) — on a line the [`RegistryView`] keeps.
+/// Deliberately blind to the item keyword and to the element type, because
+/// those are exactly what the grammar might be too narrow about. Comments,
+/// attribute lines and `#[cfg(test)]` scope are excluded by the shared code
+/// view, so a fixture registry or a name discussed in a doc-comment is not a
+/// hit.
+///
+/// ## The caller does the subtraction
+///
+/// This returns the DECLARED set, not the undiscovered difference, so the
+/// caller can assert both directions: that nothing declared is missing from the
+/// census (completeness) AND that everything discovered is in here
+/// (non-vacuity). A function that returned only the difference could go blind —
+/// scan nothing, find nothing missing — and its guard would pass silently,
+/// which is the very failure mode the cross-check exists to close.
+///
+/// A declared-but-undiscovered ident is not automatically a bug: a genuinely
+/// different KIND of const (a tuple slice, an alias of another registry) is
+/// legitimately not a name registry. It means "a human must classify this",
+/// which is why the caller is a test naming the ident rather than a finding
+/// category. Consumed by `registry_extraction_floor_guard_against_real_census_source`
+/// in `tests/pdoccover.rs` — a separate crate, so `pub` is required.
+// G-allow: consumed by the registry-path completeness cross-check in tests/pdoccover.rs.
+pub fn declared_registry_idents(census_src: &str) -> Vec<String> {
+    let view = CodeView::new(census_src, CommentSyntax::Slash);
+    let registry = registry_view(&view);
+    let mut out: BTreeSet<String> = BTreeSet::new();
+    for (code, in_test) in registry.code.iter().zip(registry.in_test.iter()) {
+        if *in_test {
+            continue;
+        }
+        for ident in declaration_position_idents(code) {
+            if ident.ends_with(REGISTRY_SUFFIX) {
+                out.insert(ident.to_string());
+            }
+        }
+    }
+    out.into_iter().collect()
+}
+
+/// `UPPER_SNAKE` idents in `code` that sit in declaration position — followed,
+/// after optional whitespace, by a single `:`.
+///
+/// A byte walk, like every other scanner here: `::` is a path separator and
+/// never a declaration, and an ident preceded by `::` is a path segment. Case
+/// is the cheap discriminator that keeps ordinary locals and fields out.
+fn declaration_position_idents(code: &str) -> Vec<&str> {
+    let bytes = code.as_bytes();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < bytes.len() {
+        if !is_word_byte(bytes[i]) {
+            i += 1;
+            continue;
+        }
+        let start = i;
+        while i < bytes.len() && is_word_byte(bytes[i]) {
+            i += 1;
+        }
+        let ident = &code[start..i];
+        // Screaming snake case only, and never a `::path::SEGMENT`.
+        let shouty = ident
+            .bytes()
+            .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_');
+        // Byte comparison, never a `code[start - 2..start]` slice: the code
+        // view can hold multibyte literals and a 2-byte back-step could land
+        // mid-char.
+        let after_path_sep = start >= 2 && bytes[start - 2] == b':' && bytes[start - 1] == b':';
+        if !shouty || after_path_sep {
+            continue;
+        }
+        // Next non-space byte must be a lone `:`.
+        let mut j = i;
+        while j < bytes.len() && bytes[j] == b' ' {
+            j += 1;
+        }
+        if bytes.get(j) == Some(&b':') && bytes.get(j + 1) != Some(&b':') {
+            out.push(ident);
+        }
+    }
+    out
+}
+
+/// Reason body of a `pdoccover:allow` marker on `line`, or `None` when the
+/// line carries no marker or the body is blank after trimming.
+///
+/// The grammar is [`crate::scan_util::allow_marker_body`]'s, applied to this
+/// detector's own [`ALLOW_TOKEN`]: locate the token, drop a trailing comment
+/// terminator, skip one optional separator (em dash `—`, ASCII hyphen `-`, or
+/// colon `:`), and return the trimmed remainder only when it is non-blank. A
+/// `None` return on a line that DOES carry the token is what the caller turns
+/// into an `allow-missing-reason` finding — a reasonless escape hatch is never
+/// silently honoured (PRD design decision 7).
+///
+/// Only the prefixed [`ALLOW_TOKEN`] is recognised. Because the legacy
+/// unprefixed `doccover:allow` is a suffix of the prefixed form, the match is
+/// left-boundary-checked: the byte before the token must not be a word byte,
+/// so `// doccover:allow — x` does NOT match `pdoccover:allow`… and neither
+/// does any other suffix collision.
+pub(super) fn allow_marker_reason(line: &str) -> Option<&str> {
+    allow_marker_body(line, ALLOW_TOKEN)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -1364,7 +1364,7 @@ fn registry_extraction_floor_guard_against_real_census_source() {
         )
     });
 
-    let regs = reify_audit::pdoccover::extract_registries(&src);
+    let regs = reify_audit::pdoccover::registry::extract_registries(&src);
 
     // (i) Every PRD-named registry is present — a FLOOR, extras are fine.
     let found: Vec<&str> = regs.iter().map(|r| r.const_name.as_str()).collect();
@@ -1449,7 +1449,7 @@ fn registry_extraction_floor_guard_against_real_census_source() {
     // registry written in a shape `registry_header` does not model — a
     // `static`, an unusual element type, anything future — leaves the census
     // silently and PDOCCOVER reports clean on every name in it forever.
-    let declared = reify_audit::pdoccover::declared_registry_idents(&src);
+    let declared = reify_audit::pdoccover::registry::declared_registry_idents(&src);
     // Non-vacuity FIRST: a cross-check that scanned nothing would otherwise
     // report nothing missing and pass silently — the same shape of
     // false-clean it exists to catch.
@@ -1698,7 +1698,7 @@ fn keyword_table_never_collides_with_the_real_registry_census() {
                 path.display()
             )
         });
-        let regs = reify_audit::pdoccover::extract_registries(&src);
+        let regs = reify_audit::pdoccover::registry::extract_registries(&src);
         assert!(
             !regs.is_empty(),
             "no `*_NAMES` registry was parsed out of {rel}. This guard would \
@@ -2062,7 +2062,7 @@ fn real_repo_smoke_findings_are_well_formed_and_deterministic() {
     let census_src = std::fs::read_to_string(repo_root.join(REGISTRY_CENSUS_PATH))
         .expect("the real census source must be readable");
     let census: std::collections::BTreeSet<String> =
-        reify_audit::pdoccover::extract_registries(&census_src)
+        reify_audit::pdoccover::registry::extract_registries(&census_src)
             .iter()
             .flat_map(|r| r.entries.iter())
             .map(|e| e.name.clone())
