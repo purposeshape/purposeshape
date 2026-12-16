@@ -360,8 +360,8 @@ pub(crate) fn note_violations(chunk_path: &str, markdown: &str) -> Vec<String> {
 /// read across every chunk, and the chunks carrying at least one. EXACT live
 /// values — re-measure them by the protocol stated once next to
 /// `geometry_chunk_smoke.rs`'s `MINIMUM_FN_CITES`.
-const MINIMUM_CORPUS_CITES: usize = 122;
-const MINIMUM_CITING_CHUNKS: usize = 8;
+const MINIMUM_CORPUS_CITES: usize = 124;
+const MINIMUM_CITING_CHUNKS: usize = 12;
 
 /// Every repo path any chunk cites must exist — a `docs/…md` pointer, a
 /// `crates/…rs` test, an `examples/…ri` walk or a `name.rs::fn` alike.
