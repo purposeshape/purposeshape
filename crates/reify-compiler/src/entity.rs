@@ -183,8 +183,11 @@ fn check_param_default_type(
     diagnostics.push(
         Diagnostic::error(format!(
             "parameter '{}' declared `{}` but its initializer evaluates to `{}`; \
-             declared type and initializer dimension must agree",
-            name, declared, default.result_type
+             declared type and initializer dimension must agree{}",
+            name,
+            declared.diagnostic_label(),
+            default.result_type.diagnostic_label(),
+            energy_torque_hint(declared, &default.result_type).unwrap_or_default()
         ))
         .with_code(DiagnosticCode::ParamDefaultTypeMismatch)
         .with_label(DiagnosticLabel::new(
@@ -193,6 +196,26 @@ fn check_param_default_type(
         )),
     );
     true
+}
+
+const ENERGY_AT_TORQUE_HINT: &str = "; torque in Reify carries an angle divisor — write \
+     `5N*m/rad` or `5Nm`, not `5N*m` (which is Energy)";
+const TORQUE_AT_ENERGY_HINT: &str = "; `N*m/rad` is Torque; an energy is `N*m` (or `J`)";
+
+/// The teaching suffix for a declared-vs-initializer mismatch between Torque and
+/// Energy, whose vectors differ only by Torque's angle divisor.
+fn energy_torque_hint(declared: &Type, found: &Type) -> Option<&'static str> {
+    let dimensions = match (declared, found) {
+        (Type::Scalar { dimension: d }, Type::Scalar { dimension: f }) => (*d, *f),
+        _ => return None,
+    };
+    if dimensions == (DimensionVector::TORQUE, DimensionVector::ENERGY) {
+        Some(ENERGY_AT_TORQUE_HINT)
+    } else if dimensions == (DimensionVector::ENERGY, DimensionVector::TORQUE) {
+        Some(TORQUE_AT_ENERGY_HINT)
+    } else {
+        None
+    }
 }
 
 /// Cross-check a structure `let` binding's declared type against its initializer's
@@ -254,8 +277,11 @@ fn check_let_annotation_type(
         diagnostics.push(
             Diagnostic::error(format!(
                 "let binding '{}' declared `{}` but its initializer evaluates to `{}`; \
-                 declared type and initializer type must agree",
-                name, declared, rhs.result_type
+                 declared type and initializer type must agree{}",
+                name,
+                declared.diagnostic_label(),
+                rhs.result_type.diagnostic_label(),
+                energy_torque_hint(declared, &rhs.result_type).unwrap_or_default()
             ))
             .with_code(DiagnosticCode::LetAnnotationTypeMismatch)
             .with_label(DiagnosticLabel::new(
