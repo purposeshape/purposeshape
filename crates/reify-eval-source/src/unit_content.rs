@@ -3,9 +3,11 @@
 //! no source position: the compiled tree's hash covers neither, its
 //! references are local to it, and a read of the instance itself, with a
 //! trait call dispatched on it, is hashed by meaning, not by the conformer's
-//! name. Each constructor call, in the unit's tree or in a function it
-//! reaches, is hashed by the definition it resolves to (its path text), since
-//! the instance it makes declares that definition. It holds the body of every
+//! name. A meta read is hashed as the string its block gives the key, so it
+//! names no definition and changes with the block's value. Each constructor
+//! call, in the unit's tree or in a function it reaches, is hashed by the
+//! definition it resolves to (its path text), since the instance it makes
+//! declares that definition. It holds the body of every
 //! function the unit reaches, since editing one changes what the unit
 //! computes (docs/prds/instances-on-the-core.md Part 11, item 5).
 
@@ -16,7 +18,7 @@ use std::rc::Rc;
 use reify_compiler::{TopologyTemplate, assoc_fn_symbol, is_known_builtin};
 use reify_core::hash::ContentHash;
 use reify_core::{DefinitionName, InstancePath, PathName, PathStep, Type, ValueCellId};
-use reify_ir::{CompiledExpr, CompiledExprKind, CompiledFunction};
+use reify_ir::{CompiledExpr, CompiledExprKind, CompiledFunction, Value};
 
 use crate::module_context::{ModuleContext, ModuleSet};
 use crate::reached_functions::{Reached, named_in};
@@ -86,7 +88,8 @@ pub(crate) fn content<'p, 'm>(
     callees.visit(tree, text);
     let parts = [
         ContentHash::of_u64(BUILT_IN_CODE_VERSION),
-        own.by_meaning(tree.clone()).content_hash,
+        own.by_meaning(meta_reads_by_meaning(tree.clone(), roots.instance, modules))
+            .content_hash,
     ]
     .into_iter()
     .chain(references.iter().map(reference_content))
@@ -301,6 +304,58 @@ fn drop_copied_members(expr: &mut CompiledExpr) {
         geometry_lets.clear();
     }
     expr.for_each_child_mut(&mut drop_copied_members);
+}
+
+/// `expr` with each meta read in it, by meaning, the string literal the meta
+/// block of `instance`'s definition gives its key, and every hash rebuilt. A
+/// meta read names the definition whose block it reads; by meaning it is a
+/// compile-time string. The template is looked up only when `expr` reads
+/// meta, since a purpose, whose body reads none, has no template.
+///
+/// Every meta read the second output lowers reads the block of its unit's
+/// instance: an own unit and an inherited member compile in the scope of
+/// that definition, a specialisation keeps its generic's name, and braces and
+/// a purpose's body refuse a meta read. So a read naming another definition,
+/// or a key the block lacks, is a defect of this crate, and panics.
+fn meta_reads_by_meaning(
+    mut expr: CompiledExpr,
+    instance: &DefinitionName,
+    modules: &ModuleSet<'_, '_>,
+) -> CompiledExpr {
+    let mut reads_meta = false;
+    expr.walk(&mut |node| {
+        reads_meta |= matches!(node.kind, CompiledExprKind::MetaAccess { .. });
+    });
+    if !reads_meta {
+        return expr;
+    }
+    let template = template_of(instance, modules);
+    meta_reads_to_literals(&mut expr, template, instance);
+    expr.map_value_refs(&mut |id| id)
+}
+
+fn meta_reads_to_literals(
+    expr: &mut CompiledExpr,
+    template: &TopologyTemplate,
+    instance: &DefinitionName,
+) {
+    if let CompiledExprKind::MetaAccess { entity, key } = &expr.kind {
+        let value = template
+            .meta
+            .get(key)
+            .filter(|_| *entity == template.name)
+            .unwrap_or_else(|| {
+                panic!(
+                    "a meta read in a unit of `{}` reads that definition's own meta block \
+                     (`{}`), which gives the key: it reads `{entity}.{key}`",
+                    instance.name().as_str(),
+                    template.name,
+                )
+            });
+        *expr = CompiledExpr::literal(Value::String(value.clone()), Type::String);
+        return;
+    }
+    expr.for_each_child_mut(&mut |child| meta_reads_to_literals(child, template, instance));
 }
 
 /// The reads of the instance itself in one expression, each with the
