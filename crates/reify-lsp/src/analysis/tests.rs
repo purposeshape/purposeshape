@@ -1,0 +1,1503 @@
+use super::*;
+use crate::test_fixtures::test_uri;
+use reify_ast::find_named_member_span;
+use reify_core::{DiagnosticCode, DimensionVector, ModulePath, Severity};
+use tower_lsp::lsp_types::Url;
+
+/// BT8 forward (task #6798, PRD `driver-contract-implementation.md`
+/// leaf pi): `AnalysisContext::from_parsed` — the third and last LSP
+/// production compile site — must agree with `reify check`'s
+/// real-checker verdict on a CONSTANT `auto:` constraint, not the
+/// compile-time stub's. Reuses
+/// [`crate::diagnostics::auto_type_param_fixtures::BT8_CONSTANT_CONSTRAINT_SRC`] rather than
+/// duplicating the fixture, so the two forward tests cannot drift
+/// apart.
+///
+/// Anti-vacuity guard first, via the shared
+/// [`crate::diagnostics::auto_type_param_fixtures::assert_bt8_fixture_still_diverges`] helper:
+/// assert the stub and the real checker still genuinely diverge on the
+/// fixture before asserting `AnalysisContext` matches the real one. The
+/// guard is extracted into that one shared function rather than
+/// duplicated here and in
+/// `diagnostics::tests::lsp_constant_constraint_agrees_with_reify_check_real_checker`,
+/// so the two call sites cannot drift apart. If a future compiler
+/// change collapses AMBIGUOUS/NO_CANDIDATE into the same verdict, the
+/// guard fails loudly instead of the `AnalysisContext` assertion below
+/// passing vacuously.
+///
+/// Asserts against the typed `reify_core::DiagnosticCode` (not the LSP
+/// wire string) because `AnalysisContext` holds the raw
+/// `CompiledModule`, one layer below `convert::convert_diagnostic`.
+#[test]
+fn analysis_context_uses_real_constraint_checker() {
+    let src = crate::diagnostics::auto_type_param_fixtures::BT8_CONSTANT_CONSTRAINT_SRC;
+
+    // --- Anti-vacuity guard: the fixture must still genuinely diverge ---
+    crate::diagnostics::auto_type_param_fixtures::assert_bt8_fixture_still_diverges();
+
+    // --- AnalysisContext (the site under test) ---
+    let ctx = AnalysisContext::new(src, &test_uri());
+    let observed: Vec<(Severity, Option<DiagnosticCode>, &str)> = ctx
+        .compiled
+        .diagnostics
+        .iter()
+        .map(|d| (d.severity, d.code, d.message.as_str()))
+        .collect();
+    let has_no_candidate = ctx.compiled.diagnostics.iter().any(|d| {
+        d.severity == Severity::Error
+            && d.code == Some(DiagnosticCode::AutoTypeParamNoCandidate)
+    });
+    let has_ambiguous = ctx
+        .compiled
+        .diagnostics
+        .iter()
+        .any(|d| d.code == Some(DiagnosticCode::AutoTypeParamAmbiguous));
+    assert!(
+        has_no_candidate && !has_ambiguous,
+        "BT8 forward (AnalysisContext::from_parsed): must agree with \
+         `reify check`'s real-checker AutoTypeParamNoCandidate verdict \
+         on a constant constraint, not the compile-time stub's \
+         AutoTypeParamAmbiguous; got (severity, code, message) \
+         triples: {:#?}",
+        observed
+    );
+}
+
+/// Containment regression lock for the THIRD LSP production entry point,
+/// `AnalysisContext::from_parsed`, which backs hover, completion,
+/// goto-definition and document-symbols.
+///
+/// A failed `auto:` type-parameter resolution leaves the `param seal : T`
+/// member carrying `cell_type = Type::TypeParam("T")` into the evaluation
+/// graph, where `reify-eval`'s `#[cfg(debug_assertions)]`
+/// `assert_value_cell_types_representable` PANICS. Measured at HEAD before
+/// the guard: `AnalysisContext::new` panicked in reify-eval's
+/// `engine_eval::assert_value_cell_types_representable` with "unrepresentable
+/// cell_type: value cell `Assembly.b.seal` has cell_type TypeParam(\"T\")".
+/// Which cell the assertion names first is not load-bearing. Root cause is
+/// owned by task **#6851**; this is the LSP-side containment.
+///
+/// Reuses [`crate::diagnostics::auto_type_param_fixtures::AUTO_FAIL_UNSUBSTITUTED_TYPEPARAM_SRC`]
+/// rather than duplicating the source string, for the same anti-drift
+/// reason `BT8_CONSTANT_CONSTRAINT_SRC` is shared across its two forward
+/// tests.
+///
+/// **Reaching the assertions AT ALL is half the contract** — without the
+/// guard the constructor panics before it can return, so "the test ran to
+/// completion" IS the no-panic assertion. Do not add `#[should_panic]` or
+/// a `catch_unwind` wrapper; that would invert the contract.
+///
+/// **Two fixtures, one body.** The `param seal : T` member is exercised
+/// both plain and inside a GUARDED group, mirroring
+/// `diagnostics::tests::auto_resolution_failure_does_not_panic_diagnostics_entry_points`
+/// — this entry point is affected identically, because all three share the
+/// one containment predicate. A guarded member lives in
+/// `CompiledGuardedGroup::members`, never in
+/// `TopologyTemplate::value_cells`, and was measured to slip past that
+/// predicate's stage-1 absence proof and panic. Parameterised over a table
+/// rather than copied, so the two shapes' contracts cannot drift apart;
+/// every assertion below is load-bearing for both.
+#[test]
+fn auto_resolution_failure_does_not_panic_analysis_context() {
+    use crate::diagnostics::auto_type_param_fixtures as fixtures;
+
+    // Each fixture carries its OWN anti-vacuity guard: both claim "stub
+    // clean, real checker fails resolution", but each names its own
+    // fixture when that stops being true.
+    let cases: [(&str, &str, fn()); 2] = [
+        (
+            "plain member",
+            fixtures::AUTO_FAIL_UNSUBSTITUTED_TYPEPARAM_SRC,
+            fixtures::assert_auto_fail_fixture_is_newly_reachable,
+        ),
+        (
+            "guarded-group member",
+            fixtures::GUARDED_GROUP_AUTO_FAIL_TYPEPARAM_SRC,
+            fixtures::assert_guarded_group_fixture_is_newly_reachable,
+        ),
+    ];
+
+    for (shape, src, assert_fixture_is_newly_reachable) in cases {
+        // --- Anti-vacuity guard: stub clean, real checker fails resolution ---
+        assert_fixture_is_newly_reachable();
+
+        // --- AnalysisContext (the site under test) ---
+        let ctx = AnalysisContext::new(src, &test_uri());
+        let observed: Vec<(Severity, Option<DiagnosticCode>, &str)> = ctx
+            .compiled
+            .diagnostics
+            .iter()
+            .map(|d| (d.severity, d.code, d.message.as_str()))
+            .collect();
+        assert!(
+            ctx.compiled
+                .diagnostics
+                .iter()
+                .any(|d| d.severity == Severity::Error
+                    && d.code == Some(DiagnosticCode::AutoTypeParamNoCandidate)),
+            "containment (AnalysisContext::from_parsed, {shape}): a failed \
+             `auto:` resolution must still surface the compile-stage \
+             AutoTypeParamNoCandidate error, so hover/completion/goto-def \
+             report the real problem. Reaching this assertion at all means \
+             the eval/check pass was correctly skipped rather than panicking \
+             on the unsubstituted TypeParam cell (task #6851). Observed \
+             (severity, code, message) triples: {:#?}",
+            observed
+        );
+
+        // Pin that the eval/check pass was SKIPPED, not run-and-recovered.
+        // Without this, a future change that "fixes" the panic by making eval
+        // tolerant of unrepresentable cells would silently satisfy the
+        // assertion above while re-introducing exactly the cell #6851 is about
+        // into the engine. This assertion is what keeps the test about
+        // CONTAINMENT rather than about absence-of-crash.
+        assert!(
+            ctx.check_result.constraint_results.is_empty()
+                && ctx.check_result.diagnostics.is_empty(),
+            "containment (AnalysisContext::from_parsed, {shape}): the \
+             eval/check pass must be SKIPPED on a failed `auto:` resolution, \
+             leaving an empty CheckResult — a populated one means the \
+             unsubstituted TypeParam graph reached the engine after all (task \
+             #6851). Got constraint_results: {:#?}, diagnostics: {:#?}",
+            ctx.check_result.constraint_results,
+            ctx.check_result.diagnostics
+        );
+    }
+}
+
+/// Containment at this entry point on the two COMPILE-CLEAN shapes, the
+/// mirror of
+/// `crate::diagnostics::tests::compile_clean_unrepresentable_graph_is_contained_and_reported`.
+///
+/// `auto_resolution_failure_does_not_panic_analysis_context` above pins
+/// containment on fixtures that also carry an `AutoTypeParamNoCandidate`
+/// Error. These two carry no compile diagnostic at all — a generic
+/// structure merely DECLARED, and an explicit `Bearing<GasketSeal>()`
+/// instantiation — yet their graphs carry a `TypeParam` cell all the same,
+/// so `engine.check` would panic here on valid `.ri` the compiler
+/// accepted. Reaching the assertions AT ALL is that half of the contract.
+///
+/// Also pins the eval pass as SKIPPED rather than run-and-recovered, for
+/// the same reason the sibling test does: a future change making eval
+/// tolerant of unrepresentable cells would otherwise satisfy "it did not
+/// panic" while feeding the engine exactly the cell task #6851 is about.
+#[test]
+fn compile_clean_unrepresentable_graph_yields_empty_check_result() {
+    use crate::diagnostics::auto_type_param_fixtures as fixtures;
+
+    fixtures::assert_compile_clean_typeparam_fixtures_carry_no_error();
+
+    for (shape, src) in [
+        (
+            "declared-only generic",
+            fixtures::DECLARED_ONLY_GENERIC_TYPEPARAM_SRC,
+        ),
+        (
+            "explicit generic instantiation",
+            fixtures::EXPLICIT_GENERIC_INSTANTIATION_TYPEPARAM_SRC,
+        ),
+    ] {
+        let ctx = AnalysisContext::new(src, &test_uri());
+
+        assert!(
+            ctx.check_result.constraint_results.is_empty()
+                && ctx.check_result.diagnostics.is_empty()
+                && ctx.check_result.values.is_empty(),
+            "containment (AnalysisContext::from_parsed, {shape}): the \
+             eval/check pass must be SKIPPED on a graph carrying an \
+             unrepresentable cell, even though this document compiles \
+             CLEAN — a populated CheckResult means that graph reached the \
+             engine after all, which panics in debug builds and yields a \
+             wrong TypeKindMismatch/Undef in release (task #6851). Got \
+             constraint_results: {:#?}, diagnostics: {:#?}",
+            ctx.check_result.constraint_results,
+            ctx.check_result.diagnostics
+        );
+
+        // The user-facing consequence is not silent:
+        // `compute_diagnostics_with_state` over the SAME document — which
+        // the server runs on open and on every change — carries the
+        // file-level Warning naming the offending cell. Asserted in full
+        // by the sibling test named above; probed here so the two halves
+        // of the degradation stay wired together at this entry point too.
+        assert!(
+            crate::diagnostics::compute_diagnostics_with_state(
+                &mut crate::diagnostics::EvalState::new(),
+                src,
+                &test_uri()
+            )
+            .diagnostics
+            .iter()
+            .any(|d| d.code
+                == Some(tower_lsp::lsp_types::NumberOrString::String(
+                    "EvalSkippedUnrepresentableCell".to_string()
+                ))),
+            "containment (AnalysisContext::from_parsed, {shape}): hover and \
+             completion show no computed values for this document, so the \
+             diagnostics path over the same document must tell the user \
+             why. Without it this entry point degrades mutely on a file \
+             that compiles clean."
+        );
+    }
+}
+
+/// The containment guard's NARROWNESS at the THIRD production entry
+/// point, `AnalysisContext::from_parsed` — which backs hover, completion,
+/// goto-definition and document-symbols.
+///
+/// This site's degradation is quieter than `diagnostics.rs`'s and so needs
+/// its own lock: skipping the eval/check pass here empties
+/// `check_result.values`, and hover/completion then show NO computed values
+/// for the whole document, with no EDITOR-visible error to explain why
+/// (only a server-log line naming the offending cell). Under the
+/// `AutoTypeParam*` diagnostic-code proxy this guard replaced, a single
+/// failing `auto:` clause did exactly that even when the failure was
+/// provably safe to evaluate.
+///
+/// `UNUSED_TYPEPARAM_AUTO_FAIL_WITH_EVAL_DIAGS_SRC` leaves `T` UNUSED in
+/// `Bearing`'s body, so the failed resolution creates no `TypeParam`-typed
+/// cell and there is nothing for `assert_value_cell_types_representable`
+/// to panic on. Anti-vacuity: assert the fixture still genuinely FAILS
+/// `auto:` resolution, or "the values survived" is trivially true.
+///
+/// Deliberately the mirror of, not a duplicate of,
+/// `auto_resolution_failure_does_not_panic_analysis_context`: that one
+/// pins the guard FIRING (empty `CheckResult`) on the shape that needs
+/// containment, this one pins it NOT firing on the shape that does not.
+#[test]
+fn failed_auto_resolution_with_unused_type_param_still_populates_check_values() {
+    use crate::diagnostics::auto_type_param_fixtures::UNUSED_TYPEPARAM_AUTO_FAIL_WITH_EVAL_DIAGS_SRC;
+
+    let ctx = AnalysisContext::new(UNUSED_TYPEPARAM_AUTO_FAIL_WITH_EVAL_DIAGS_SRC, &test_uri());
+
+    assert!(
+        ctx.compiled
+            .diagnostics
+            .iter()
+            .any(|d| d.severity == Severity::Error
+                && d.code == Some(DiagnosticCode::AutoTypeParamNoCandidate)),
+        "anti-vacuity: the fixture must still FAIL `auto:` resolution, or \
+         this test no longer exercises the containment guard at all. \
+         compiled diagnostics: {:#?}",
+        ctx.compiled.diagnostics
+    );
+
+    assert!(
+        !ctx.check_result.values.is_empty(),
+        "over-fire (AnalysisContext::from_parsed): a failed `auto:` \
+         resolution whose type parameter is UNUSED leaves no \
+         unrepresentable cell, so the eval/check pass is safe and MUST \
+         run — an empty `check_result.values` means hover and completion \
+         silently show no computed values for the whole document. \
+         constraint_results: {:#?}",
+        ctx.check_result.constraint_results
+    );
+}
+
+/// Minimal source that references two stdlib symbols (Rigid trait, Material struct).
+/// Shared across all task-2176 stdlib-resolution tests to avoid tripling the literal.
+// Post-GHR-α (task 3603): Physical is spec-shape (geometry : Solid +
+// material : Material struct slot); the legacy flat-scalar
+// density/volume/centroid_x/y/z params were retired. Rigid refines Physical;
+// moment_of_inertia is now auto-derived (task 4229 Option A — no longer a
+// required param). Dimensioned density (7850kg/m^3) required so body_density
+// let resolves to a clean Density (avoids resolve_density_arg Warning).
+// Strict stdlib visibility (NS-V1): the source imports the std modules that
+// define Material, GPa and Rigid, as diagnostics/tests.rs's probe does.
+const STDLIB_PROBE_SRC: &str = r#"import std.materials.mechanical
+import std.si_units
+import std.structural.physical
+
+structure S : Rigid {
+    param geometry: Solid = box(10mm, 20mm, 30mm)
+    param material: Material = Material(name: "steel", density: 7850kg/m^3, youngs_modulus: 200GPa)
+}"#;
+
+// --- AnalysisContext construction tests ---
+
+#[test]
+fn analysis_context_builds_on_bracket_source() {
+    let source = reify_test_support::bracket_source();
+    let uri = test_uri();
+    let ctx = AnalysisContext::new(source, &uri);
+    assert!(!ctx.parsed.declarations.is_empty());
+    assert!(!ctx.compiled.templates.is_empty());
+}
+
+#[test]
+fn analysis_context_builds_on_empty_source() {
+    let ctx = AnalysisContext::new("", &test_uri());
+    assert!(ctx.parsed.declarations.is_empty());
+    assert!(ctx.compiled.templates.is_empty());
+}
+
+/// `from_parsed` must produce an `AnalysisContext` observably equivalent to
+/// `new` when fed the same parse. The shared `Arc<ParsedModule>` serves the
+/// span and doc lookups; a file document's compile still re-parses `source`
+/// through `compile_program`. Equivalence is asserted on the public
+/// accessors hover/completion/goto-def actually rely on (compiled templates,
+/// `value_cell`, `entity_names`), not on private fields.
+#[test]
+fn analysis_context_from_parsed_matches_new() {
+    let source = reify_test_support::bracket_source();
+    let uri = test_uri();
+    let parsed = Arc::new(crate::document::parse_document(source, &uri));
+
+    let ctx_fp = AnalysisContext::from_parsed(parsed, source, &uri, &CfgSet::host_default());
+    let ctx_new = AnalysisContext::new(source, &uri);
+
+    // compile ran: templates are present.
+    assert!(
+        !ctx_fp.compiled.templates.is_empty(),
+        "from_parsed should compile templates"
+    );
+
+    // value_cell("Bracket", "width"): kind + type agree with `new`.
+    let m_fp = ctx_fp
+        .value_cell("Bracket", "width")
+        .expect("width via from_parsed");
+    let m_new = ctx_new
+        .value_cell("Bracket", "width")
+        .expect("width via new");
+    assert_eq!(m_fp.kind, m_new.kind);
+    assert_eq!(*m_fp.cell_type, *m_new.cell_type);
+
+    // entity_names(): names + member counts agree with `new`.
+    let summarize = |ctx: &AnalysisContext| -> Vec<(String, usize, usize, usize)> {
+        ctx.entity_names()
+            .into_iter()
+            .map(|e| (e.name.to_string(), e.params, e.lets, e.constraints))
+            .collect()
+    };
+    assert_eq!(summarize(&ctx_fp), summarize(&ctx_new));
+}
+
+// --- value_cell tests ---
+
+#[test]
+fn value_cell_width_is_param() {
+    let ctx = AnalysisContext::new(reify_test_support::bracket_source(), &test_uri());
+    let cell = ctx
+        .value_cell("Bracket", "width")
+        .expect("width should exist");
+    assert_eq!(cell.kind, ValueCellKind::Param);
+    assert_eq!(*cell.cell_type, Type::length());
+}
+
+#[test]
+fn value_cell_volume_is_let() {
+    let ctx = AnalysisContext::new(reify_test_support::bracket_source(), &test_uri());
+    let cell = ctx
+        .value_cell("Bracket", "volume")
+        .expect("volume should exist");
+    assert_eq!(cell.kind, ValueCellKind::Let);
+    // Volume is width*height*thickness → Scalar with VOLUME dimension
+    assert!(matches!(cell.cell_type, Type::Scalar { .. }));
+}
+
+#[test]
+fn value_cell_occurrence_param() {
+    let source = "occurrence def Joint {\n    param diameter: Length = 10mm\n}";
+    let ctx = AnalysisContext::new(source, &test_uri());
+    let cell = ctx
+        .value_cell("Joint", "diameter")
+        .expect("diameter should exist in occurrence");
+    assert_eq!(cell.kind, ValueCellKind::Param);
+    assert!(matches!(cell.cell_type, Type::Scalar { .. }));
+}
+
+#[test]
+fn value_cell_nonexistent_member_returns_none() {
+    let ctx = AnalysisContext::new(reify_test_support::bracket_source(), &test_uri());
+    assert!(ctx.value_cell("Bracket", "nonexistent").is_none());
+}
+
+#[test]
+fn value_cell_nonexistent_owner_returns_none() {
+    let ctx = AnalysisContext::new(reify_test_support::bracket_source(), &test_uri());
+    assert!(ctx.value_cell("NonExistent", "width").is_none());
+}
+
+#[test]
+fn value_cell_is_scoped_to_its_owner() {
+    let source = "structure A {\n    param x: Length = 5mm\n}\nstructure B {\n    param x: Bool = true\n    param y: Length = 10mm\n}";
+    let ctx = AnalysisContext::new(source, &test_uri());
+    let a_x = ctx.value_cell("A", "x").expect("x should exist in A");
+    assert_eq!(*a_x.cell_type, Type::length(), "A's x is a Length");
+    let b_x = ctx.value_cell("B", "x").expect("x should exist in B");
+    assert_eq!(*b_x.cell_type, Type::Bool, "B's x is a Bool");
+    assert!(
+        ctx.value_cell("A", "y").is_none(),
+        "a member of B is not a member of A"
+    );
+    assert_eq!(
+        ctx.value_cell("B", "y").map(|cell| cell.kind),
+        Some(ValueCellKind::Param)
+    );
+}
+
+/// Members declared inside `where` / `else` blocks live in the
+/// template's flattened guarded groups, not its value cells.
+#[test]
+fn value_cell_finds_guarded_members() {
+    let rows: [(&str, &str, &str, ValueCellKind, Type); 4] = [
+        (
+            "param inside a where block",
+            "structure S {\n    param cond : Bool = true\n    where cond {\n        param guarded_x : Length = 5mm\n    }\n}",
+            "guarded_x",
+            ValueCellKind::Param,
+            Type::length(),
+        ),
+        (
+            "param inside nested where blocks",
+            "structure S {\n    param a : Bool = true\n    param b : Bool = true\n    where a {\n        where b {\n            param deep_x : Length = 1mm\n        }\n    }\n}",
+            "deep_x",
+            ValueCellKind::Param,
+            Type::length(),
+        ),
+        (
+            "let inside an else block",
+            "structure S {\n    param cond : Bool = true\n    where cond {\n        param a : Length = 1mm\n    } else {\n        let fallback = 2\n    }\n}",
+            "fallback",
+            ValueCellKind::Let,
+            Type::Int,
+        ),
+        (
+            "param declared only in the else branch",
+            "structure S {\n    param cond : Bool = true\n    where cond {\n        param only_when_true : Length = 1mm\n    } else {\n        param only_in_else : Length = 7mm\n    }\n}",
+            "only_in_else",
+            ValueCellKind::Param,
+            Type::length(),
+        ),
+    ];
+    for (label, source, member, kind, cell_type) in rows {
+        let ctx = AnalysisContext::new(source, &test_uri());
+        let cell = ctx
+            .value_cell("S", member)
+            .unwrap_or_else(|| panic!("{label}: {member} should be found"));
+        assert_eq!(cell.kind, kind, "{label}");
+        assert_eq!(*cell.cell_type, cell_type, "{label}");
+    }
+}
+
+// --- member_names tests ---
+
+#[test]
+fn member_names_returns_all_value_cells() {
+    let source = reify_test_support::bracket_source();
+    let ctx = AnalysisContext::new(source, &test_uri());
+    let members = ctx.member_names();
+    // 5 params + volume + body = at least 6 value cells
+    assert!(
+        members.len() >= 6,
+        "expected at least 6 members, got {}",
+        members.len()
+    );
+    let names: Vec<&str> = members.iter().map(|(n, _, _)| *n).collect();
+    assert!(names.contains(&"width"));
+    assert!(names.contains(&"height"));
+    assert!(names.contains(&"thickness"));
+    assert!(names.contains(&"fillet_radius"));
+    assert!(names.contains(&"hole_diameter"));
+    assert!(names.contains(&"volume"));
+}
+
+// --- member_names guarded-group regression tests ---
+
+#[test]
+fn member_names_includes_guarded_group_members() {
+    let source = r#"structure S {
+    param cond : Bool = true
+    where cond {
+        param guarded_x : Length = 5mm
+    }
+}"#;
+    let ctx = AnalysisContext::new(source, &test_uri());
+    let members = ctx.member_names();
+
+    let cond = members
+        .iter()
+        .find(|(n, _, _)| *n == "cond")
+        .expect("should include top-level param 'cond'");
+    assert_eq!(cond.1, ValueCellKind::Param, "cond should be a Param");
+    assert_eq!(*cond.2, Type::Bool, "cond should have Bool type");
+
+    let guarded = members
+        .iter()
+        .find(|(n, _, _)| *n == "guarded_x")
+        .expect("should include guarded-group param 'guarded_x'");
+    assert_eq!(
+        guarded.1,
+        ValueCellKind::Param,
+        "guarded_x should be a Param"
+    );
+    assert_eq!(
+        *guarded.2,
+        Type::length(),
+        "guarded_x should have length type"
+    );
+}
+
+#[test]
+fn member_names_includes_else_block_members() {
+    let source = r#"structure S {
+    param cond : Bool = true
+    where cond {
+        param when_true : Length = 1mm
+    } else {
+        param when_false : Length = 2mm
+    }
+}"#;
+    let ctx = AnalysisContext::new(source, &test_uri());
+    let members = ctx.member_names();
+
+    let cond = members
+        .iter()
+        .find(|(n, _, _)| *n == "cond")
+        .expect("should include top-level param 'cond'");
+    assert_eq!(cond.1, ValueCellKind::Param, "cond should be a Param");
+    assert_eq!(*cond.2, Type::Bool, "cond should have Bool type");
+
+    let when_true = members
+        .iter()
+        .find(|(n, _, _)| *n == "when_true")
+        .expect("should include where-branch param 'when_true'");
+    assert_eq!(
+        when_true.1,
+        ValueCellKind::Param,
+        "when_true should be a Param"
+    );
+    assert_eq!(
+        *when_true.2,
+        Type::length(),
+        "when_true should have length type"
+    );
+
+    let when_false = members
+        .iter()
+        .find(|(n, _, _)| *n == "when_false")
+        .expect("should include else-branch param 'when_false'");
+    assert_eq!(
+        when_false.1,
+        ValueCellKind::Param,
+        "when_false should be a Param"
+    );
+    assert_eq!(
+        *when_false.2,
+        Type::length(),
+        "when_false should have length type"
+    );
+}
+
+// --- EntityKind / EntitySummary tests ---
+
+#[test]
+fn entity_summary_fields() {
+    let summary = EntitySummary {
+        name: "Bracket",
+        params: 5,
+        lets: 2,
+        constraints: 3,
+        kind: EntityKind::Structure,
+    };
+    assert_eq!(summary.name, "Bracket");
+    assert_eq!(summary.params, 5);
+    assert_eq!(summary.lets, 2);
+    assert_eq!(summary.constraints, 3);
+    assert_eq!(summary.kind, EntityKind::Structure);
+}
+
+#[test]
+fn entity_names_includes_occurrence() {
+    let source = "structure Bracket {\n    param width: Length = 80mm\n}\noccurrence def Joint {\n    param diameter: Length = 10mm\n    let radius = diameter / 2\n    constraint diameter > 5mm\n}";
+    let ctx = AnalysisContext::new(source, &test_uri());
+    let entities = ctx.entity_names();
+    assert_eq!(entities.len(), 2, "should have Bracket and Joint");
+    assert_eq!(entities[0].name, "Bracket");
+    assert_eq!(entities[0].kind, EntityKind::Structure);
+    assert_eq!(entities[0].params, 1);
+    assert_eq!(entities[0].lets, 0);
+    assert_eq!(entities[0].constraints, 0);
+    assert_eq!(entities[1].name, "Joint");
+    assert_eq!(entities[1].kind, EntityKind::Occurrence);
+    assert_eq!(entities[1].params, 1);
+    assert_eq!(entities[1].lets, 1);
+    assert_eq!(entities[1].constraints, 1);
+}
+
+#[test]
+fn entity_kind_display() {
+    assert_eq!(EntityKind::Structure.to_string(), "structure");
+    assert_eq!(EntityKind::Occurrence.to_string(), "occurrence");
+    // Verify Debug and PartialEq derives work
+    assert_eq!(EntityKind::Structure, EntityKind::Structure);
+    assert_ne!(EntityKind::Structure, EntityKind::Occurrence);
+    assert_eq!(format!("{:?}", EntityKind::Structure), "Structure");
+}
+
+#[test]
+fn entity_names_returns_bracket() {
+    let source = reify_test_support::bracket_source();
+    let ctx = AnalysisContext::new(source, &test_uri());
+    let entities = ctx.entity_names();
+    assert_eq!(entities.len(), 1);
+    let e = &entities[0];
+    assert_eq!(e.name, "Bracket");
+    assert_eq!(e.params, 5);
+    assert_eq!(e.lets, 2); // volume + body
+    assert_eq!(e.constraints, 3);
+    assert_eq!(e.kind, EntityKind::Structure);
+}
+
+#[test]
+fn entity_names_counts_nested_where_blocks() {
+    let source = r#"structure S {
+    param a : Bool = true
+    param b : Bool = true
+    where a {
+        where b {
+            param deep : Length = 1mm
+        }
+    }
+}"#;
+    let ctx = AnalysisContext::new(source, &test_uri());
+    let entities = ctx.entity_names();
+    assert_eq!(entities.len(), 1);
+    // Should count: a + b + deep = 3 params
+    assert_eq!(
+        entities[0].params, 3,
+        "expected 3 params (a, b, deep), got {}",
+        entities[0].params
+    );
+}
+
+#[test]
+fn entity_names_counts_else_branch_members() {
+    let source = r#"structure S {
+    param cond : Bool = true
+    where cond {
+        param when_true : Length = 1mm
+    } else {
+        let fallback = 2
+    }
+}"#;
+    let ctx = AnalysisContext::new(source, &test_uri());
+    let entities = ctx.entity_names();
+    assert_eq!(entities.len(), 1);
+    let e = &entities[0];
+    // Should count: cond + when_true = 2 params
+    assert_eq!(
+        e.params, 2,
+        "expected 2 params (cond, when_true), got {}",
+        e.params
+    );
+    // Should count: fallback = 1 let (from else branch)
+    assert_eq!(
+        e.lets, 1,
+        "expected 1 let (fallback in else branch), got {}",
+        e.lets
+    );
+}
+
+#[test]
+fn entity_names_counts_guarded_group_members() {
+    // entity_names() counts members recursively, including those
+    // inside where-blocks. This test expects the CORRECT (recursive) counts.
+    let source = r#"structure S {
+    param a : Bool = true
+    param b : Length = 1mm
+    where a {
+        param guarded_x : Length = 5mm
+        let guarded_y = 2
+    }
+    constraint b > 0mm
+}"#;
+    let ctx = AnalysisContext::new(source, &test_uri());
+    let entities = ctx.entity_names();
+    assert_eq!(entities.len(), 1);
+    let e = &entities[0];
+    assert_eq!(e.name, "S");
+    assert_eq!(e.kind, EntityKind::Structure);
+    // Should count: a + b + guarded_x = 3 params
+    assert_eq!(
+        e.params, 3,
+        "expected 3 params (a, b, guarded_x), got {}",
+        e.params
+    );
+    // Should count: guarded_y = 1 let
+    assert_eq!(e.lets, 1, "expected 1 let (guarded_y), got {}", e.lets);
+    // Should count: b > 0mm = 1 constraint
+    assert_eq!(
+        e.constraints, 1,
+        "expected 1 constraint, got {}",
+        e.constraints
+    );
+}
+
+// --- get_value tests ---
+
+#[test]
+fn get_value_returns_width_scalar() {
+    let source = reify_test_support::bracket_source();
+    let ctx = AnalysisContext::new(source, &test_uri());
+    let value = ctx
+        .get_value("Bracket", "width")
+        .expect("width should have a value");
+    match value {
+        Value::Scalar {
+            si_value,
+            dimension,
+        } => {
+            assert!(
+                (*si_value - 0.08).abs() < 1e-10,
+                "expected 0.08m, got {si_value}"
+            );
+            assert_eq!(*dimension, DimensionVector::LENGTH);
+        }
+        other => panic!("expected Scalar, got {other:?}"),
+    }
+}
+
+#[test]
+fn get_value_multi_declaration_scoped_correctly() {
+    // Two structures with same-named param 'x' but different default values.
+    // get_value must return the correct value scoped to each declaration.
+    let source = "structure A {\n    param x: Length = 5mm\n}\nstructure B {\n    param x: Length = 20mm\n}";
+    let ctx = AnalysisContext::new(source, &test_uri());
+
+    // A's x should be 0.005 m (5mm in SI)
+    let val_a = ctx.get_value("A", "x").expect("A.x should have a value");
+    match val_a {
+        Value::Scalar {
+            si_value,
+            dimension,
+        } => {
+            assert!(
+                (*si_value - 0.005).abs() < 1e-10,
+                "expected A.x = 0.005m (5mm), got {si_value}"
+            );
+            assert_eq!(*dimension, DimensionVector::LENGTH);
+        }
+        other => panic!("expected Scalar for A.x, got {other:?}"),
+    }
+
+    // B's x should be 0.02 m (20mm in SI)
+    let val_b = ctx.get_value("B", "x").expect("B.x should have a value");
+    match val_b {
+        Value::Scalar {
+            si_value,
+            dimension,
+        } => {
+            assert!(
+                (*si_value - 0.02).abs() < 1e-10,
+                "expected B.x = 0.02m (20mm), got {si_value}"
+            );
+            assert_eq!(*dimension, DimensionVector::LENGTH);
+        }
+        other => panic!("expected Scalar for B.x, got {other:?}"),
+    }
+}
+
+// --- doc retrieval tests ---
+
+#[test]
+fn find_entity_doc_returns_doc_for_documented_structure() {
+    let source = "/// A bracket.\nstructure Bracket {\n    param width: Length = 80mm\n}";
+    let ctx = AnalysisContext::new(source, &test_uri());
+    assert_eq!(ctx.find_entity_doc("Bracket"), Some("A bracket."));
+}
+
+#[test]
+fn find_entity_doc_returns_doc_for_occurrence() {
+    let source =
+        "/// A joint process.\noccurrence def Joint {\n    param diameter: Length = 10mm\n}";
+    let ctx = AnalysisContext::new(source, &test_uri());
+    assert_eq!(ctx.find_entity_doc("Joint"), Some("A joint process."));
+}
+
+/// Task #6341: `doc` lives only on the parsed `reify_ast::TypeAliasDecl` —
+/// `CompiledTypeAlias` has no doc field — so `find_entity_doc` is the only
+/// path by which an alias doc can reach hover.
+#[test]
+fn find_entity_doc_returns_doc_for_type_alias() {
+    let source = "/// Speed of travel.\ntype Speed = Length / Time\n";
+    let ctx = AnalysisContext::new(source, &test_uri());
+    assert_eq!(ctx.find_entity_doc("Speed"), Some("Speed of travel."));
+}
+
+#[test]
+fn find_entity_doc_returns_none_for_undocumented_type_alias() {
+    let source = "type Speed = Length / Time\n";
+    let ctx = AnalysisContext::new(source, &test_uri());
+    assert_eq!(ctx.find_entity_doc("Speed"), None);
+}
+
+// --- task #6341: compiled type-alias lookup ---
+
+#[test]
+fn find_type_alias_returns_compiled_entry() {
+    let source = "type Speed = Length / Time\n";
+    let ctx = AnalysisContext::new(source, &test_uri());
+    let alias = ctx
+        .find_type_alias("Speed")
+        .expect("Speed must be present in compiled.type_aliases");
+    assert_eq!(alias.name, "Speed");
+    assert_eq!(
+        alias.resolved_type.as_ref().map(|t| t.to_string()),
+        Some("Scalar[m\u{b7}s^-1]".to_string())
+    );
+}
+
+#[test]
+fn find_type_alias_returns_none_for_unknown_name() {
+    let source = "type Speed = Length / Time\n";
+    let ctx = AnalysisContext::new(source, &test_uri());
+    assert!(ctx.find_type_alias("NoSuchAlias").is_none());
+}
+
+/// No-leakage contract: `TypeAliasRegistry::into_compiled` filters prelude-seeded
+/// names, so a document that declares no aliases has an EMPTY `type_aliases` —
+/// even though `Rate` is a real stdlib prelude alias. Every LSP surface built on
+/// this accessor is therefore scoped to the open document. Task #6341.
+#[test]
+fn find_type_alias_returns_none_for_stdlib_alias() {
+    let source = reify_test_support::bracket_source();
+    let ctx = AnalysisContext::new(source, &test_uri());
+    assert!(
+        ctx.compiled.type_aliases.is_empty(),
+        "a document declaring no aliases must have no compiled aliases, got: {:?}",
+        ctx.compiled
+            .type_aliases
+            .iter()
+            .map(|a| a.name.as_str())
+            .collect::<Vec<_>>()
+    );
+    assert!(ctx.find_type_alias("Rate").is_none());
+}
+
+#[test]
+fn find_entity_doc_returns_none_for_undocumented() {
+    let source = reify_test_support::bracket_source();
+    let ctx = AnalysisContext::new(source, &test_uri());
+    assert_eq!(ctx.find_entity_doc("Bracket"), None);
+}
+
+#[test]
+fn find_entity_doc_returns_none_for_undocumented_occurrence() {
+    let source = "occurrence def Joint {\n    param diameter: Length = 10mm\n}";
+    let ctx = AnalysisContext::new(source, &test_uri());
+    assert_eq!(ctx.find_entity_doc("Joint"), None);
+}
+
+// --- enclosing_decl_name_at tests ---
+
+#[test]
+fn enclosing_decl_name_at_inside_second() {
+    let source = "structure A {\n    param x: Length = 5mm\n}\nstructure B {\n    param y: Bool = true\n}";
+    let ctx = AnalysisContext::new(source, &test_uri());
+    // Offset inside B: 'y' in "param y: Bool = true"
+    let b_y_offset = source.find("param y").unwrap() + 6;
+    assert_eq!(
+        ctx.enclosing_decl_name_at(b_y_offset),
+        Some("B"),
+        "offset inside B should return Some(\"B\")"
+    );
+    // Offset inside A: 'x' in "param x: Length = 5mm"
+    let a_x_offset = source.find("param x").unwrap() + 6;
+    assert_eq!(
+        ctx.enclosing_decl_name_at(a_x_offset),
+        Some("A"),
+        "offset inside A should return Some(\"A\")"
+    );
+    // Offset outside any structure (between A and B)
+    let between_offset = source.find("\nstructure B").unwrap();
+    assert_eq!(
+        ctx.enclosing_decl_name_at(between_offset),
+        None,
+        "offset between structures should return None"
+    );
+}
+
+#[test]
+fn enclosing_decl_name_at_inside_occurrence() {
+    let source = "occurrence def Joint {\n    param diameter: Length = 10mm\n}";
+    let ctx = AnalysisContext::new(source, &test_uri());
+    let offset = source.find("diameter").unwrap();
+    assert_eq!(
+        ctx.enclosing_decl_name_at(offset),
+        Some("Joint"),
+        "offset inside occurrence should return Some(\"Joint\")"
+    );
+}
+
+#[test]
+fn enclosing_decl_name_at_inside_enum_returns_none() {
+    let source = "enum Color { Red, Green }\nstructure S {\n    param x: Length = 5mm\n}";
+    let ctx = AnalysisContext::new(source, &test_uri());
+    // Offset inside enum body: 'Red' variant
+    let red_offset = source.find("Red").unwrap();
+    assert_eq!(
+        ctx.enclosing_decl_name_at(red_offset),
+        None,
+        "offset inside enum should return None (graceful degradation, not panic)"
+    );
+}
+
+#[test]
+fn enclosing_decl_name_at_inside_trait() {
+    let source = "trait Rigid {\n    param mass: Length = 5mm\n}";
+    let ctx = AnalysisContext::new(source, &test_uri());
+    let offset = source.find("mass").unwrap();
+    assert_eq!(
+        ctx.enclosing_decl_name_at(offset),
+        Some("Rigid"),
+        "offset inside trait should return Some(\"Rigid\"), not None"
+    );
+}
+
+#[test]
+fn enclosing_decl_name_at_inside_purpose() {
+    let source = "purpose Assemble(part: Structure) {\n    let total = 42\n}";
+    let ctx = AnalysisContext::new(source, &test_uri());
+    let offset = source.find("total").unwrap();
+    assert_eq!(
+        ctx.enclosing_decl_name_at(offset),
+        Some("Assemble"),
+        "offset inside purpose should return Some(\"Assemble\"), not None"
+    );
+}
+
+#[test]
+fn enclosing_decl_name_at_inside_a_purpose_nested_structure_names_the_structure() {
+    use crate::test_fixtures::{PURPOSE_NESTED_MEMBERS, purpose_nested_members_uri};
+    let source = PURPOSE_NESTED_MEMBERS;
+    let ctx = AnalysisContext::new(source, &purpose_nested_members_uri());
+    let depth_use = source.find("depth * 2").unwrap();
+    assert_eq!(ctx.enclosing_decl_name_at(depth_use), Some("Probe"));
+    let minimize = source.find("minimize").unwrap();
+    assert_eq!(ctx.enclosing_decl_name_at(minimize), Some("exploration"));
+}
+
+// --- enclosing_decl_name_at (renamed method) tests ---
+
+#[test]
+fn enclosing_decl_name_at_delegates_to_free_function() {
+    let source = "structure A {\n    param x: Length = 5mm\n}\nstructure B {\n    param y: Bool = true\n}";
+    let ctx = AnalysisContext::new(source, &test_uri());
+    // Offset inside B
+    let b_y_offset = source.find("param y").unwrap() + 6;
+    assert_eq!(
+        ctx.enclosing_decl_name_at(b_y_offset),
+        Some("B"),
+        "renamed method should return same result as old method"
+    );
+    // Offset inside A
+    let a_x_offset = source.find("param x").unwrap() + 6;
+    assert_eq!(ctx.enclosing_decl_name_at(a_x_offset), Some("A"),);
+    // Offset outside
+    let between_offset = source.find("\nstructure B").unwrap();
+    assert_eq!(ctx.enclosing_decl_name_at(between_offset), None,);
+}
+
+// --- member_names_for_structure tests ---
+
+#[test]
+fn member_names_for_structure_returns_scoped_members() {
+    let source = "structure A {\n    param x: Length = 5mm\n}\nstructure B {\n    param y: Bool = true\n}";
+    let ctx = AnalysisContext::new(source, &test_uri());
+    let a_members = ctx.member_names_for_structure("A");
+    let a_names: Vec<&str> = a_members.iter().map(|(n, _, _)| *n).collect();
+    assert_eq!(a_names, vec!["x"], "A should only have 'x'");
+
+    let b_members = ctx.member_names_for_structure("B");
+    let b_names: Vec<&str> = b_members.iter().map(|(n, _, _)| *n).collect();
+    assert_eq!(b_names, vec!["y"], "B should only have 'y'");
+
+    // Non-existent structure returns empty
+    let empty = ctx.member_names_for_structure("C");
+    assert!(
+        empty.is_empty(),
+        "non-existent structure should return empty"
+    );
+}
+
+#[test]
+fn member_names_for_structure_includes_guarded_where_and_else_members() {
+    let source = r#"structure A {
+    param cond_flag : Bool = true
+    param top : Length = 1mm
+    where cond_flag {
+        param inner : Length = 2mm
+    } else {
+        param outer : Length = 3mm
+    }
+}
+structure B {
+    param y : Bool = true
+}"#;
+    let ctx = AnalysisContext::new(source, &test_uri());
+    let declared_names = |structure: &str| -> Vec<String> {
+        ctx.member_names_for_structure(structure)
+            .into_iter()
+            .map(|(name, _, _)| name)
+            .filter(|name| !name.starts_with("__"))
+            .map(str::to_owned)
+            .collect()
+    };
+
+    assert_eq!(declared_names("A"), ["cond_flag", "top", "inner", "outer"]);
+    assert_eq!(declared_names("B"), ["y"]);
+}
+
+// --- format_value tests ---
+
+#[test]
+fn format_value_scalar_length() {
+    let v = Value::Scalar {
+        si_value: 0.08,
+        dimension: DimensionVector::LENGTH,
+    };
+    assert_eq!(format_value(&v), "0.08 m");
+}
+
+#[test]
+fn format_value_scalar_money_renders_usd() {
+    let v = Value::Scalar {
+        si_value: 25.0,
+        dimension: DimensionVector::MONEY,
+    };
+    assert_eq!(format_value(&v), "25 USD");
+}
+
+#[test]
+fn format_value_bool() {
+    assert_eq!(format_value(&Value::Bool(true)), "true");
+    assert_eq!(format_value(&Value::Bool(false)), "false");
+}
+
+#[test]
+fn format_value_int() {
+    assert_eq!(format_value(&Value::Int(42)), "42");
+}
+
+#[test]
+fn format_value_real() {
+    assert_eq!(format_value(&Value::Real(3.125)), "3.125");
+}
+
+#[test]
+fn format_value_string() {
+    assert_eq!(format_value(&Value::String("hello".into())), "\"hello\"");
+}
+
+#[test]
+fn format_value_undef() {
+    assert_eq!(format_value(&Value::Undef), "(undefined)");
+}
+
+// --- format_value for M5 types (step-13) ---
+
+#[test]
+fn format_value_enum() {
+    let v = Value::Enum {
+        type_name: "Color".into(),
+        variant: "Red".into(),
+        payload: vec![],
+    };
+    assert_eq!(format_value(&v), "Color::Red");
+}
+
+#[test]
+fn format_value_list() {
+    let v = Value::List(vec![Value::Int(1), Value::Int(2), Value::Int(3)]);
+    assert_eq!(format_value(&v), "[1, 2, 3]");
+}
+
+#[test]
+fn format_value_set() {
+    use std::collections::BTreeSet;
+    let mut s = BTreeSet::new();
+    s.insert(Value::Int(1));
+    s.insert(Value::Int(2));
+    let v = Value::Set(s);
+    assert_eq!(format_value(&v), "{1, 2}");
+}
+
+#[test]
+fn format_value_map() {
+    use std::collections::BTreeMap;
+    let mut m = BTreeMap::new();
+    m.insert(Value::String("a".into()), Value::Int(1));
+    let v = Value::Map(m);
+    assert_eq!(format_value(&v), "{\"a\": 1}");
+}
+
+#[test]
+fn format_value_option_none() {
+    assert_eq!(format_value(&Value::Option(None)), "none");
+}
+
+#[test]
+fn format_value_option_some() {
+    let v = Value::Option(Some(Box::new(Value::Int(42))));
+    assert_eq!(format_value(&v), "some(42)");
+}
+
+// --- format_value for Complex (step-11) ---
+
+#[test]
+fn format_value_complex_positive_im() {
+    let v = Value::Complex {
+        re: 3.0,
+        im: 4.0,
+        dimension: DimensionVector::DIMENSIONLESS,
+    };
+    assert_eq!(format_value(&v), "3 + 4i");
+}
+
+#[test]
+fn format_value_complex_negative_im() {
+    // Negative imaginary must display as '3 - 4i', NOT '3 + -4i'.
+    let v = Value::Complex {
+        re: 3.0,
+        im: -4.0,
+        dimension: DimensionVector::DIMENSIONLESS,
+    };
+    assert_eq!(format_value(&v), "3 - 4i");
+}
+
+#[test]
+fn format_value_complex_dimensioned() {
+    let v = Value::Complex {
+        re: 3.0,
+        im: 4.0,
+        dimension: DimensionVector::LENGTH,
+    };
+    assert_eq!(format_value(&v), "3 + 4i m");
+}
+
+// --- port internal member tests ---
+
+#[test]
+fn find_named_member_span_finds_port_internal_param() {
+    let source = r#"structure S {
+    port x : MechPort { param d : Length = 10mm }
+}"#;
+    let parsed = reify_syntax::parse(source, ModulePath::single("test"));
+    let structure = match &parsed.declarations[0] {
+        reify_ast::Declaration::Structure(s) => s,
+        other => panic!("expected Structure, got {:?}", other),
+    };
+    let result = find_named_member_span(&structure.members, "d");
+    assert!(
+        result.is_some(),
+        "d inside port body should be found via find_named_member_span"
+    );
+    let info = result.unwrap();
+    let decl_text = &source[info.span.start as usize..info.span.end as usize];
+    assert!(
+        decl_text.contains("d") && decl_text.contains("10mm"),
+        "span should cover full param declaration, got: {decl_text:?}"
+    );
+}
+
+#[test]
+fn entity_names_counts_port_with_guarded_group() {
+    // Verifies that count_members_recursive correctly handles both Port
+    // and GuardedGroup recursion in the same structure. The tree-sitter
+    // grammar does not support where-blocks inside port bodies, so we
+    // test them at the same level instead.
+    let source = r#"structure S {
+    param cond : Bool = true
+    port x : MechPort { param d : Length = 10mm  constraint d > 0mm }
+    where cond {
+        param guarded_p : Length = 5mm
+    }
+}"#;
+    let ctx = AnalysisContext::new(source, &test_uri());
+    let entities = ctx.entity_names();
+    assert_eq!(entities.len(), 1);
+    let e = &entities[0];
+    assert_eq!(e.name, "S");
+    assert_eq!(e.kind, EntityKind::Structure);
+    // Should count: cond + d (inside port) + guarded_p (inside where) = 3 params
+    assert_eq!(
+        e.params, 3,
+        "expected 3 params (cond, d inside port, guarded_p inside where), got {}",
+        e.params
+    );
+    assert_eq!(e.lets, 0, "expected 0 lets, got {}", e.lets);
+    // Should count: d > 0mm (inside port) = 1 constraint
+    assert_eq!(
+        e.constraints, 1,
+        "expected 1 constraint (d > 0mm inside port), got {}",
+        e.constraints
+    );
+}
+
+#[test]
+fn find_named_member_span_finds_port_internal_let() {
+    let source = r#"structure S {
+    port x : MechPort { let ratio = 2 }
+}"#;
+    let parsed = reify_syntax::parse(source, ModulePath::single("test"));
+    let structure = match &parsed.declarations[0] {
+        reify_ast::Declaration::Structure(s) => s,
+        other => panic!("expected Structure, got {:?}", other),
+    };
+    let result = find_named_member_span(&structure.members, "ratio");
+    assert!(
+        result.is_some(),
+        "ratio inside port body should be found via find_named_member_span"
+    );
+    let info = result.unwrap();
+    let decl_text = &source[info.span.start as usize..info.span.end as usize];
+    assert!(
+        decl_text.contains("ratio"),
+        "span should cover the let declaration, got: {decl_text:?}"
+    );
+}
+
+#[test]
+fn entity_names_counts_port_internal_members() {
+    let source = r#"structure S {
+    param a : Length = 1mm
+    port x : MechPort { param d : Length = 10mm  let ratio = 2  constraint d > 0mm }
+}"#;
+    let ctx = AnalysisContext::new(source, &test_uri());
+    let entities = ctx.entity_names();
+    assert_eq!(entities.len(), 1);
+    let e = &entities[0];
+    assert_eq!(e.name, "S");
+    assert_eq!(e.kind, EntityKind::Structure);
+    // Should count: a + d = 2 params (d is inside port body)
+    assert_eq!(
+        e.params, 2,
+        "expected 2 params (a, d inside port), got {}",
+        e.params
+    );
+    // Should count: ratio = 1 let (inside port body)
+    assert_eq!(
+        e.lets, 1,
+        "expected 1 let (ratio inside port), got {}",
+        e.lets
+    );
+    // Should count: d > 0mm = 1 constraint (inside port body)
+    assert_eq!(
+        e.constraints, 1,
+        "expected 1 constraint (d > 0mm inside port), got {}",
+        e.constraints
+    );
+}
+
+// --- depth-limit tests for find_named_member_span ---
+
+/// Build a member tree with `depth` levels of GuardedGroup nesting,
+/// placing a single Param named `target` at the innermost level.
+fn build_nested_guarded_members(depth: usize, target: &str) -> Vec<reify_ast::MemberDecl> {
+    use reify_ast::{Expr, ExprKind, GuardedGroupDecl, MemberDecl, ParamDecl};
+    use reify_core::{ContentHash, SourceSpan};
+
+    let dummy_span = SourceSpan::new(0, 1);
+    let dummy_hash = ContentHash(0);
+    let dummy_expr = Expr {
+        kind: ExprKind::BoolLiteral(true),
+        span: dummy_span,
+    };
+
+    // Innermost level: a single param with the target name
+    let leaf = vec![MemberDecl::Param(ParamDecl {
+        name: target.to_string(),
+        doc: None,
+        is_priv: false,
+        type_expr: None,
+        default: None,
+        where_clause: None,
+        annotations: Vec::new(),
+        span: dummy_span,
+        content_hash: dummy_hash,
+    })];
+
+    // Wrap in `depth` levels of GuardedGroup
+    let mut current = leaf;
+    for _ in 0..depth {
+        current = vec![MemberDecl::GuardedGroup(GuardedGroupDecl {
+            condition: dummy_expr.clone(),
+            members: current,
+            else_members: vec![],
+            span: dummy_span,
+            content_hash: dummy_hash,
+        })];
+    }
+    current
+}
+
+#[test]
+fn find_named_member_span_succeeds_within_depth_limit() {
+    // 5 levels of nesting — well within the 32-level limit
+    let members = build_nested_guarded_members(5, "deep_param");
+    let result = find_named_member_span(&members, "deep_param");
+    assert!(
+        result.is_some(),
+        "param at 5 levels of nesting should be found"
+    );
+}
+
+#[test]
+fn find_named_member_span_returns_none_beyond_depth_limit() {
+    // 33 levels of nesting — beyond the MAX_MEMBER_NESTING_DEPTH (32)
+    let members = build_nested_guarded_members(33, "unreachable_param");
+    let result = find_named_member_span(&members, "unreachable_param");
+    assert!(
+        result.is_none(),
+        "param at 33 levels of nesting should NOT be found (depth limit exceeded)"
+    );
+}
+
+// --- task-2176 step-7: AnalysisContext resolves stdlib types ---
+
+#[test]
+fn analysis_context_resolves_stdlib_types() {
+    // Source references Rigid trait and Material struct from stdlib,
+    // through the std imports that make them visible to user code.
+    // With the empty-prelude compile() these produce ERROR diagnostics;
+    // the program compile resolves them, so the module must be error-free.
+    let uri = Url::parse("file:///test.ri").unwrap();
+    let ctx = AnalysisContext::new(STDLIB_PROBE_SRC, &uri);
+    let errors: Vec<_> = ctx
+        .compiled
+        .diagnostics
+        .iter()
+        .filter(|d| d.severity == reify_core::Severity::Error)
+        .collect();
+    assert!(
+        errors.is_empty(),
+        "AnalysisContext: stdlib source should compile without errors; \
+         got: {errors:?}"
+    );
+}
+
+// ── undef_cause_line tests ─────────────────────────────────────────────────
+
+/// (a) An unbound required param → undef_cause_line returns Some(line) that
+/// contains "because", the member name, and "unbound".
+#[test]
+fn undef_cause_line_unbound_param_returns_cause() {
+    let source = "structure S {\n    param outer_d: Length\n}";
+    let ctx = AnalysisContext::new(source, &test_uri());
+    let line = ctx
+        .undef_cause_line("S", "outer_d")
+        .expect("unbound param should have a cause line");
+    assert!(
+        line.to_lowercase().contains("because"),
+        "cause line should contain 'because', got: {line:?}"
+    );
+    assert!(
+        line.contains("outer_d"),
+        "cause line should contain the member name 'outer_d', got: {line:?}"
+    );
+    assert!(
+        line.contains("unbound"),
+        "cause line should contain 'unbound', got: {line:?}"
+    );
+}
+
+/// (b) A determined param (bracket_source width = 80mm) → undef_cause_line returns None.
+#[test]
+fn undef_cause_line_determined_param_returns_none() {
+    let source = reify_test_support::bracket_source();
+    let ctx = AnalysisContext::new(source, &test_uri());
+    let line = ctx.undef_cause_line("Bracket", "width");
+    assert!(
+        line.is_none(),
+        "determined param should return None, got: {line:?}"
+    );
+}
+
+// --- find_match_arm_group_union None-branch contract (task #3567) ----------
+
+/// `find_match_arm_group_union` returns `None` when the requested name does
+/// not match any cluster in the target template (`enclosing_decl = Some`).
+///
+/// Locks the first documented `None` branch: "enclosing_decl is Some but the
+/// named template has no group with the given name".
+#[test]
+fn find_match_arm_group_union_returns_none_for_absent_cluster_name() {
+    // Widget has a 'head' cluster; we ask for a non-existent cluster 'seat'.
+    let source = "\
+enum HeadType { Hex, Socket }
+structure HexHead { }
+structure SocketHead { }
+structure Widget {
+    param head_type : HeadType = HeadType.Hex
+    match head_type { Hex => sub head : HexHead, Socket => sub head : SocketHead }
+}";
+    let ctx = AnalysisContext::new(source, &test_uri());
+    // "seat" does not exist as a cluster in Widget.
+    let result = ctx.find_match_arm_group_union("seat", Some("Widget"));
+    assert!(
+        result.is_none(),
+        "find_match_arm_group_union must return None for absent cluster name 'seat', \
+         got: {result:?}"
+    );
+}
+
+/// `find_match_arm_group_union` returns `None` when the enclosing template
+/// does not exist in the compiled output.
+///
+/// Locks the second documented `None` branch: "enclosing_decl is Some but the
+/// named template doesn't exist".
+#[test]
+fn find_match_arm_group_union_returns_none_for_unknown_enclosing_template() {
+    let source = "\
+enum HeadType { Hex, Socket }
+structure HexHead { }
+structure SocketHead { }
+structure Widget {
+    param head_type : HeadType = HeadType.Hex
+    match head_type { Hex => sub head : HexHead, Socket => sub head : SocketHead }
+}";
+    let ctx = AnalysisContext::new(source, &test_uri());
+    // "Gadget" does not exist; the scoped loop skips all templates and returns None.
+    let result = ctx.find_match_arm_group_union("head", Some("Gadget"));
+    assert!(
+        result.is_none(),
+        "find_match_arm_group_union must return None when enclosing template 'Gadget' \
+         does not exist, got: {result:?}"
+    );
+}
+
+/// `find_match_arm_group_union` is scoped: a cluster named `head` in `Widget`
+/// does NOT bleed into `Gadget`'s scope when `enclosing_decl = Some("Gadget")`.
+///
+/// Ensures the enclosing-template scoping contract prevents cross-template
+/// mis-attribution when two templates exist in the same module.
+#[test]
+fn find_match_arm_group_union_does_not_bleed_across_templates() {
+    // Widget has a 'head' cluster; Gadget has NO clusters.
+    let source = "\
+enum HeadType { Hex, Socket }
+structure HexHead { }
+structure SocketHead { }
+structure Widget {
+    param head_type : HeadType = HeadType.Hex
+    match head_type { Hex => sub head : HexHead, Socket => sub head : SocketHead }
+}
+structure Gadget {
+    param width : Real = 10
+}";
+    let ctx = AnalysisContext::new(source, &test_uri());
+    // Scoped to Gadget — Widget's 'head' cluster must NOT be found.
+    let result = ctx.find_match_arm_group_union("head", Some("Gadget"));
+    assert!(
+        result.is_none(),
+        "find_match_arm_group_union scoped to 'Gadget' must return None \
+         even though 'Widget' has a 'head' cluster, got: {result:?}"
+    );
+    // But the same lookup scoped to Widget must succeed.
+    let widget_result = ctx.find_match_arm_group_union("head", Some("Widget"));
+    assert!(
+        widget_result.is_some(),
+        "find_match_arm_group_union scoped to 'Widget' should find the 'head' cluster"
+    );
+}

@@ -1225,7 +1225,6 @@ crates/reify-kernel-openvdb/tests/dispatcher_integration.rs :: crates/reify-kern
 crates/reify-kernel-openvdb/tests/inventory_registration.rs :: crates/reify-kernel-fidget/tests/inventory_registration.rs:1
 crates/reify-kernel-openvdb/tests/inventory_registration.rs :: crates/reify-kernel-fidget/tests/inventory_registration.rs:74
 crates/reify-kernel-openvdb/tests/mesh_to_voxel_resolution_tests.rs :: reify-eval/tests/harness_kernel_realization/realization_read_api.rs:505
-crates/reify-lsp/src/analysis.rs :: crates/reify-eval/src/engine_eval.rs:210
 crates/reify-lsp/src/diagnostics.rs :: cache.rs:482
 crates/reify-lsp/src/diagnostics/auto_type_param_fixtures.rs :: crates/reify-cli/src/main.rs:200
 crates/reify-lsp/src/diagnostics/auto_type_param_fixtures.rs :: crates/reify-eval/src/engine_eval.rs:206
