@@ -29,6 +29,11 @@
 //!    (`torque_energy_diagnostics_quoted_in_the_chunk_are_what_the_compiler_prints`).
 //! 5. Every test the chunk cites resolves
 //!    (`cited_test_paths_in_the_angles_chunk_resolve`).
+//! 6. Every `bare --> dimensioned` row of the best-practices exemplar's
+//!    commented anti-pattern block ([`ANGLES_EXEMPLAR_PATH`]) meets property
+//!    1's contract, and the block has a row for every call in
+//!    [`EXEMPLAR_GATED_CALLEES`]
+//!    (`exemplar_bare_angle_rows_are_rejected_and_their_migrations_compile`).
 //!
 //! The fence gate compiles the chunk's ```` ```reify ```` fences and requires
 //! its ```` ```reify-invalid ```` fence to fail; this file does not repeat that.
@@ -63,12 +68,13 @@ use crate::chunk_cite_gate::assert_cited_paths_resolve;
 use crate::chunk_io::{ANGLES_CHUNK_PATH, read_chunk};
 use crate::chunk_markdown::section_body;
 use crate::doc_forms::{callee_names, fence_call_forms, span_callee};
+use crate::exemplar_blocks::{anti_pattern_block, read_exemplar};
 use crate::quoted_diagnostics::{
     QUOTED_OUTPUT_TAG, assert_invalid_samples_print_what_is_quoted, quoted_text_lines,
 };
 use crate::rejected_forms::{
     SlotRejection, assert_module_compiles, assert_rejected_as_documented, error_messages,
-    rejected_form_rows, wrap_form,
+    form_rows, rejected_form_rows, wrap_form,
 };
 
 /// The ANGLE slot: the ```` ```reify-rejected-angle ```` block's contract.
@@ -176,34 +182,52 @@ fn angle_rejected_rows() -> Vec<(String, String)> {
 /// stops on these forms is a CLI property this harness never observes.
 #[test]
 fn documented_bare_angle_forms_are_actually_rejected() {
-    let rows = angle_rejected_rows();
+    assert_rows_hold_the_angle_rule(
+        &angle_rejected_rows(),
+        &format!("{ANGLES_CHUNK_PATH}'s ```{ANGLE_REJECTED_TAG} block"),
+        MINIMUM_REJECTED_ANGLE_ROWS,
+        ANGLE_GATED_CALLEES,
+    );
+}
 
+/// Holds `rows`, scraped from `source`, to the ANGLE slot's contract: at least
+/// `min_rows` rows; per row, two different columns, a rejected column that
+/// [`assert_rejected_as_documented`] accepts at [`ANGLE_SLOT`], and an accepted
+/// column that compiles clean; and a row opening with every call in
+/// `required_callees`. The one statement of that contract, shared by the
+/// chunk's block and the exemplar's.
+fn assert_rows_hold_the_angle_rule(
+    rows: &[(String, String)],
+    source: &str,
+    min_rows: usize,
+    required_callees: &[&str],
+) {
     assert!(
-        rows.len() >= MINIMUM_REJECTED_ANGLE_ROWS,
-        "only {} bare-angle row(s) scraped from {ANGLES_CHUNK_PATH} — expected at least \
-         {MINIMUM_REJECTED_ANGLE_ROWS}. Either the ```{ANGLE_REJECTED_TAG} block was deleted \
-         or retagged (the info string is matched BYTE-EXACTLY), or a row was removed while \
-         the angle rule still names its position. Rows seen: {rows:?}",
+        rows.len() >= min_rows,
+        "only {} bare-angle row(s) scraped from {source} — expected at least {min_rows}. \
+         Either the block was deleted or retagged (a fence's info string is matched \
+         BYTE-EXACTLY), or a row was removed while the angle rule still names its position. \
+         Rows seen: {rows:?}",
         rows.len()
     );
 
     // The POSITIVE control, through the same helper: a wrapper that produced
     // garbage would make every row "reject" for a reason unrelated to angles.
     assert_module_compiles(
-        ANGLES_CHUNK_PATH,
+        source,
         "positive control for the bare-angle scan",
         &wrap_form("rotate(g, dir(0, 0, 1), 45deg)"),
     );
 
-    for (rejected, accepted) in &rows {
+    for (rejected, accepted) in rows {
         assert_ne!(
             rejected, accepted,
-            "{ANGLES_CHUNK_PATH} has a bare-angle row whose two columns are IDENTICAL, so it \
-             teaches no migration and would pass any assertion trivially"
+            "{source} has a bare-angle row whose two columns are IDENTICAL, so it teaches no \
+             migration and would pass any assertion trivially"
         );
-        assert_rejected_as_documented(rejected, ANGLES_CHUNK_PATH, &ANGLE_SLOT);
+        assert_rejected_as_documented(rejected, source, &ANGLE_SLOT);
         assert_module_compiles(
-            ANGLES_CHUNK_PATH,
+            source,
             &format!("accepted migration for `{rejected}`"),
             &wrap_form(accepted),
         );
@@ -213,15 +237,43 @@ fn documented_bare_angle_forms_are_actually_rejected() {
         .iter()
         .filter_map(|(rejected, _)| span_callee(rejected))
         .collect();
-    for callee in ANGLE_GATED_CALLEES {
+    for callee in required_callees {
         assert!(
             row_callees.contains(callee),
-            "{ANGLES_CHUNK_PATH}'s ```{ANGLE_REJECTED_TAG} block has no row calling \
-             `{callee}(…)`, so the angle position the rule names for `{callee}` has no \
-             executable rejection behind it. Add the bare form `-->` its dimensioned twin. \
-             Row callees seen: {row_callees:?}"
+            "{source} has no row calling `{callee}(…)`, so the angle position the rule names \
+             for `{callee}` has no executable rejection behind it. Add the bare form `-->` its \
+             dimensioned twin. Row callees seen: {row_callees:?}"
         );
     }
+}
+
+/// The best-practices exemplar for rotating by an angle and rating a torque,
+/// whose commented anti-pattern block is a run of `bare --> dimensioned` rows.
+const ANGLES_EXEMPLAR_PATH: &str = "examples/best_practices/angles_and_torque.ri";
+
+/// The floor on the exemplar's rows: one per [`EXEMPLAR_GATED_CALLEES`] entry.
+const MINIMUM_EXEMPLAR_ANGLE_ROWS: usize = 3;
+
+/// The calls the exemplar's anti-pattern rows must keep showing a bare angle at.
+const EXEMPLAR_GATED_CALLEES: &[&str] = &["rotate", "revolve", "circular_pattern"];
+
+/// Every `bare --> dimensioned` row of the exemplar's commented anti-pattern
+/// block is held to the same ANGLE-slot contract as angles.md's
+/// ```` ```reify-rejected-angle ```` block: the bare form is rejected naming its
+/// argument and carrying the angle migration hint, and its migration compiles
+/// clean. So the exemplar's anti-pattern is executable rather than prose.
+///
+/// SCOPE — see "What is NOT established" in the module doc.
+#[test]
+fn exemplar_bare_angle_rows_are_rejected_and_their_migrations_compile() {
+    let block = anti_pattern_block(&read_exemplar(ANGLES_EXEMPLAR_PATH), ANGLES_EXEMPLAR_PATH);
+    let label = format!("{ANGLES_EXEMPLAR_PATH}'s commented anti-pattern block");
+    assert_rows_hold_the_angle_rule(
+        &form_rows(&block, &label),
+        &label,
+        MINIMUM_EXEMPLAR_ANGLE_ROWS,
+        EXEMPLAR_GATED_CALLEES,
+    );
 }
 
 /// Names angles.md's angle-section fences may call that are in none of the
