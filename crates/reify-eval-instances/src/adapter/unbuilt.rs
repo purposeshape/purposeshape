@@ -292,6 +292,23 @@ mod tests {
         }
     }
 
+    /// A read of a top-level field, which the second output lowers as the
+    /// existing compile does, answers this crate's failure: no reference
+    /// names it, and the reader would answer it undefined.
+    #[test]
+    fn a_read_of_a_top_level_field_is_not_built() {
+        let definitions = compiled(
+            "import std.fields\n\
+             field def f_double : Real -> Real { source = analytical { |x| 2.0 * x } }\n\
+             structure def A { let v = sample(f_double, 3.0)  let w = 2.0 }\n",
+        );
+        assert_eq!(
+            census(member_unit(&definitions, "A", "v")),
+            Some(Unbuilt::FieldRead)
+        );
+        assert_eq!(census(member_unit(&definitions, "A", "w")), None);
+    }
+
     /// Two library modules' private `helper`s, one name and the same
     /// parameter types: `both` reaches the two, `one` reaches a's only.
     #[test]
