@@ -48,10 +48,16 @@
 #                          Explicit --worktrees-dir / --base-target override the derived
 #                          defaults, so all existing callers that pass both explicit
 #                          flags are unchanged.
+#                          Default: $REIFY_WARM_LANE_WORKTREES, else
+#                          $REIFY_WARM_LANE_MOUNT/worktrees (task 8635).
+#                          DESTRUCTIVE AMBIENT DEFAULT: with REIFY_WARM_LANE_WORKTREES
+#                          or REIFY_WARM_LANE_MOUNT exported (provision instructs the
+#                          latter), `reclaim` without --mount reclaims that live pool
+#                          instead of exiting 2.
 #   --worktrees-dir DIR    Directory holding lane/worktree entries.
-#                          Required unless --mount is given (or env override set).
+#                          Required unless --mount (or its env default) is given.
 #   --base-target SYMLINK  Symlink at <base>/target → <base>/target.gen.N.
-#                          Required unless --mount is given (or env override set).
+#                          Required unless --mount (or its env default) is given.
 #                          Resolved to its concrete .gen.N dir per lane,
 #                          immediately before each α reseed.
 #   --main-ref REF         Git ref for "main" branch (default: main).
@@ -99,15 +105,20 @@
 #   0  — Completed sweep (best-effort; per-candidate failures warn + continue).
 #   1  — Runtime error: could not resolve required argument (e.g. base-target symlink).
 #   2  — Usage/WIRING error: unknown flag, missing subcommand, missing required
-#        option, or a missing sibling library (scripts/lib_live_refs.sh,
-#        scripts/lib_lane_seed.sh or scripts/lib_lane_lock.sh). The
+#        option, a retired worktrees env name set (REIFY_WARM_LANE_GC_MOUNT,
+#        REIFY_WARM_LANE_GC_WORKTREES_DIR, REIFY_WARM_LANE_GC_SWEEP_MOUNT,
+#        REIFY_LANE_LEAK_WORKTREES), or a missing sibling library
+#        (scripts/lib_live_refs.sh, scripts/lib_lane_seed.sh,
+#        scripts/lib_lane_lock.sh or scripts/lib_warm_lane_worktrees.sh). The
 #        library case is a wiring error, not a runtime one: nothing about the
 #        invocation could have avoided it and no retry will fix it — the
 #        deployment is incomplete. Same class as an unknown flag, hence 2.
 #
 # Env knobs (all overridable by flags):
-#   REIFY_WARM_LANE_GC_MOUNT            — default --mount (worktree_base)
-#   REIFY_WARM_LANE_GC_WORKTREES_DIR    — default --worktrees-dir
+#   REIFY_WARM_LANE_WORKTREES           — default --mount (the worktrees dir;
+#                                         else $REIFY_WARM_LANE_MOUNT/worktrees).
+#                                         The retired REIFY_WARM_LANE_GC_MOUNT /
+#                                         REIFY_WARM_LANE_GC_WORKTREES_DIR exit 2.
 #   REIFY_WARM_LANE_GC_BASE_TARGET      — default --base-target
 #   REIFY_WARM_LANE_GC_MAIN_REF         — default --main-ref (default: main)
 #   REIFY_WARM_LANE_GC_LANE_GLOB        — default --lane-glob
@@ -272,6 +283,16 @@ fi
 # shellcheck source=scripts/lib_lane_lock.sh
 source "$SCRIPT_DIR/lib_lane_lock.sh"
 
+# The worktrees-dir input contract (env defaulting, the retired alias names);
+# same fail-loud wiring rule, sited after the three guards above so A9/A9b/A10
+# keep naming their own lib (A11 pins this one).
+if [ ! -f "$SCRIPT_DIR/lib_warm_lane_worktrees.sh" ]; then
+    echo "warm-lane-gc.sh: ERROR — scripts/lib_warm_lane_worktrees.sh not found next to warm-lane-gc.sh" >&2
+    exit 2
+fi
+# shellcheck source=scripts/lib_warm_lane_worktrees.sh
+source "$SCRIPT_DIR/lib_warm_lane_worktrees.sh"
+
 # ── log helpers (all write to stderr) ─────────────────────────────────────────
 info()  { printf '\033[1;34m[info]\033[0m  %s\n' "$*" >&2; }
 ok()    { printf '\033[1;32m[ok]\033[0m    %s\n' "$*" >&2; }
@@ -294,6 +315,12 @@ Usage: $(basename "$0") reclaim --mount WORKTREE_BASE [OPTIONS]
   Required options (one of):
     --mount WORKTREE_BASE  Worktrees base dir (DF consumer interface); derives
                            --worktrees-dir and --base-target automatically.
+                           Default: \$REIFY_WARM_LANE_WORKTREES, else
+                           \$REIFY_WARM_LANE_MOUNT/worktrees.
+                           DESTRUCTIVE AMBIENT DEFAULT: with REIFY_WARM_LANE_WORKTREES
+                           or REIFY_WARM_LANE_MOUNT exported (provision instructs
+                           the latter), \`reclaim\` without --mount reclaims that
+                           live pool instead of exiting 2.
     --worktrees-dir DIR    Directory holding lane/worktree entries (explicit).
     --base-target SYMLINK  Symlink <base>/target → <base>/target.gen.N (explicit).
     Validation: --mount OR (both --worktrees-dir AND --base-target).
@@ -322,8 +349,11 @@ Usage: $(basename "$0") reclaim --mount WORKTREE_BASE [OPTIONS]
   Exit codes:
     0  — Completed sweep (per-candidate failures warn + continue).
     1  — Runtime error (e.g. base-target symlink unresolvable).
-    2  — Usage/wiring error (incl. a missing sibling scripts/lib_live_refs.sh,
-         scripts/lib_lane_seed.sh or scripts/lib_lane_lock.sh).
+    2  — Usage/wiring error (incl. a retired worktrees env name set:
+         REIFY_WARM_LANE_GC_MOUNT, REIFY_WARM_LANE_GC_WORKTREES_DIR,
+         REIFY_WARM_LANE_GC_SWEEP_MOUNT, REIFY_LANE_LEAK_WORKTREES; and a
+         missing sibling scripts/lib_live_refs.sh, scripts/lib_lane_seed.sh,
+         scripts/lib_lane_lock.sh or scripts/lib_warm_lane_worktrees.sh).
 
   Output:
     stdout: machine-readable summary:
@@ -341,8 +371,10 @@ EOF
 }
 
 # ── defaults ───────────────────────────────────────────────────────────────────
-MOUNT="${REIFY_WARM_LANE_GC_MOUNT:-}"
-WORKTREES_DIR="${REIFY_WARM_LANE_GC_WORKTREES_DIR:-}"
+# The --mount default is the worktrees dir the env names (task 8635): the
+# DESTRUCTIVE AMBIENT DEFAULT the header and --help state.
+MOUNT="$(warm_lane_worktrees_resolve "${REIFY_WARM_LANE_WORKTREES:-}" "${REIFY_WARM_LANE_MOUNT:-}")"
+WORKTREES_DIR=""
 BASE_TARGET="${REIFY_WARM_LANE_GC_BASE_TARGET:-}"
 MAIN_REF="${REIFY_WARM_LANE_GC_MAIN_REF:-main}"
 LANE_GLOB="${REIFY_WARM_LANE_GC_LANE_GLOB:-}"
@@ -403,6 +435,10 @@ while [ $# -gt 0 ]; do
     esac
 done
 
+# A retired alias name is refused before the subcommand is validated and before
+# anything is reset or removed (--help has already exited 0 inside the loop).
+warm_lane_worktrees_refuse_retired || exit 2
+
 # ── validate subcommand ────────────────────────────────────────────────────────
 if [ -z "$SUBCOMMAND" ]; then
     err "Missing subcommand. Expected: reclaim"
@@ -422,12 +458,12 @@ fi
 # Valid: --mount (derives both) OR both --worktrees-dir AND --base-target explicit.
 # Invalid: exactly one of --worktrees-dir / --base-target without --mount.
 if [ -z "$WORKTREES_DIR" ]; then
-    err "Missing required option: --mount WORKTREE_BASE or --worktrees-dir DIR"
+    err "Missing required option: --mount WORKTREE_BASE (or REIFY_WARM_LANE_WORKTREES / REIFY_WARM_LANE_MOUNT) or --worktrees-dir DIR"
     err "Run '$(basename "$0") --help' for usage."
     exit 2
 fi
 if [ -z "$BASE_TARGET" ]; then
-    err "Missing required option: --mount WORKTREE_BASE or --base-target SYMLINK"
+    err "Missing required option: --mount WORKTREE_BASE (or REIFY_WARM_LANE_WORKTREES / REIFY_WARM_LANE_MOUNT) or --base-target SYMLINK"
     err "Run '$(basename "$0") --help' for usage."
     exit 2
 fi

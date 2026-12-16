@@ -1044,6 +1044,10 @@ scripts/lib_lane_lock.sh    tests/infra/test_seed_timing_record.sh
 # Task 8635 (S20 L2): scripts/lib_warm_lane_worktrees.sh owns the warm-lane
 # worktrees-dir input contract (env defaulting, retired names); a row per consumer suite.
 scripts/lib_warm_lane_worktrees.sh    tests/infra/test_warm_lane_lock_guard.sh
+scripts/lib_warm_lane_worktrees.sh    tests/infra/test_warm_lane_audit.sh
+scripts/lib_warm_lane_worktrees.sh    tests/infra/test_warm_lane_sizing_lifecycle.sh
+scripts/lib_warm_lane_worktrees.sh    tests/infra/test_warm_lane_gc.sh
+scripts/lib_warm_lane_worktrees.sh    tests/infra/test_warm_lane_gc_sweep.sh
 # The lib's assertions live in a .py, and this map is keyed on EXACT changed-path
 # equality with no auto-run-a-changed-infra-test fallback. The thin .sh wrapper
 # closes run_all.sh's `test_*.sh` DISCOVERY hole; it does not close this SELECTION
