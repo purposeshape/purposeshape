@@ -14,16 +14,23 @@ Every fixture is built inline or under a tempfile directory; no test reads a
 committed sidecar or contacts a live fused-memory server.
 """
 
+import json
+import subprocess
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 SCRIPTS_DIR = REPO_ROOT / "scripts"
+INFRA_DIR = REPO_ROOT / "tests" / "infra"
+TOOL = SCRIPTS_DIR / "delivered_check_drift.py"
 
 sys.path.insert(0, str(SCRIPTS_DIR))
+sys.path.insert(0, str(INFRA_DIR))
 
 import delivered_check_drift as dcd  # noqa: E402  (after sys.path manipulation)
+from reify_audit_closure_fixture import git  # noqa: E402
 
 Kind = dcd.DriftKind
 Disp = dcd.Disposition
@@ -500,6 +507,282 @@ class ReverseTest(unittest.TestCase):
                      delivered_checks=[meta_entry(*X_CHECK)])
         report = run([x_sidecar()], tasks_of(bound))
         self.assertEqual(report.findings, [])
+
+
+
+# ── step-5: discovery, the snapshot source and the CLI ───────────────────────
+
+A_YAML = """\
+prd: docs/prds/a.md
+schema_version: 1
+tasks:
+- label: α
+  task_id: 101
+  title: clean leaf
+  capabilities:
+  - name: a-check
+    binding: prose
+    verdict: PASS
+    delivered_check:
+      kind: grep
+      pattern: alpha_symbol
+      paths:
+      - src/a.rs
+      expect: present
+      script: null
+      args: []
+      timeout_secs: null
+"""
+
+B_YAML = """\
+prd: docs/prds/v0_6/b.md
+schema_version: 1
+tasks:
+- label: ω
+  task_id: 6739
+  title: 'P4-omega: PRD close'
+  capabilities:
+  - name: terminal-vocabulary-is-closed
+    binding: prose
+    verdict: PASS
+    delivered_check:
+      kind: grep
+      pattern: SHIPPED|SUPERSEDED|WITHDRAWN
+      paths:
+      - docs/prds/v0_6/b.md
+      expect: present
+  - name: cancelled-sibling-counts-as-satisfied
+    binding: prose
+    verdict: PASS
+    delivered_check:
+      kind: manual
+      reason: a scheduler-disposition rule
+  - name: p3-multimodality-slot-cites-6706
+    binding: prose
+    verdict: PASS
+    delivered_check:
+      kind: grep
+      pattern: 'Completeness vocabulary.*#6706'
+      paths:
+      - docs/prds/v0_6/b.md
+      expect: present
+"""
+
+C_YAML = "prd: docs/prds/c.md\ntasks: [unclosed\n"
+
+D_YAML = """\
+prd: docs/prds/d.md
+schema_version: 1
+tasks:
+- label: δ
+  task_id: 9901
+  capabilities:
+  - name: untracked-only-capability
+    binding: prose
+    verdict: PASS
+    delivered_check:
+      kind: grep
+      pattern: never
+      paths:
+      - src/d.rs
+      expect: present
+"""
+
+A_REL = "docs/prds/a.capability-manifest.yaml"
+B_REL = "docs/prds/v0_6/b.capability-manifest.yaml"
+C_REL = "docs/prds/c.capability-manifest.yaml"
+D_REL = "docs/prds/d.capability-manifest.yaml"
+
+A_META = {"name": "a-check", "kind": "grep", "pattern": "alpha_symbol",
+          "paths": ["src/a.rs"], "expect": "present"}
+B_TERMINAL_META = {"name": "terminal-vocabulary-is-closed", "kind": "grep",
+                   "pattern": "SHIPPED|SUPERSEDED|WITHDRAWN",
+                   "paths": ["docs/prds/v0_6/b.md"], "expect": "present"}
+
+
+def snapshot_row(task_id, status, metadata):
+    return {"id": task_id, "title": f"task {task_id}", "status": status, "metadata": metadata}
+
+
+def full_snapshot(b_status="pending"):
+    return {"tasks": [
+        snapshot_row(101, "pending", {"delivered_checks": [A_META]}),
+        snapshot_row(6739, b_status, {"delivered_checks": [B_TERMINAL_META]}),
+        snapshot_row(9901, "pending", {}),
+    ]}
+
+
+class RepoFixture(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory(prefix="dcd-")
+        self.tmp = Path(self._tmp.name)
+        self.repo = self.tmp / "repo"
+        self.repo.mkdir()
+        git(self.repo, "init", "-q", "-b", "main")
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def write(self, relpath, text):
+        path = self.repo / relpath
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+
+    def commit_files(self, files):
+        for relpath, text in files.items():
+            self.write(relpath, text)
+        git(self.repo, "add", "--", *files)
+        git(self.repo, "commit", "-q", "-m", "fixture")
+
+    def snapshot(self, payload, name="snapshot.json"):
+        path = self.tmp / name
+        path.write_text(payload if isinstance(payload, str) else json.dumps(payload),
+                        encoding="utf-8")
+        return path
+
+    def cli(self, *args, tasks_file=None):
+        argv = [sys.executable, str(TOOL), "--root", str(self.repo)]
+        if tasks_file is not None:
+            argv += ["--tasks-file", str(tasks_file)]
+        return subprocess.run(argv + list(args), capture_output=True, text=True,
+                              encoding="utf-8", timeout=120)
+
+
+class LoadSidecarsTest(RepoFixture):
+    def test_tracked_sidecars_sorted_with_unparseable_one_errored(self):
+        self.commit_files({A_REL: A_YAML, B_REL: B_YAML, C_REL: C_YAML,
+                           "docs/prds/a.md": "# a\n", "docs/prds/notes.yaml": "x: 1\n"})
+        self.write(D_REL, D_YAML)
+        sidecars = dcd.load_sidecars(self.repo)
+        self.assertEqual([s.relpath for s in sidecars], [A_REL, C_REL, B_REL])
+        by_path = {s.relpath: s for s in sidecars}
+        self.assertIsNone(by_path[A_REL].error)
+        self.assertEqual(by_path[A_REL].doc["tasks"][0]["label"], "α")
+        self.assertIsNone(by_path[C_REL].doc)
+        self.assertTrue(by_path[C_REL].error)
+
+    def test_a_document_without_a_tasks_list_is_errored(self):
+        self.commit_files({A_REL: "prd: docs/prds/a.md\ntasks: 7\n",
+                           C_REL: "- just\n- a list\n"})
+        for sidecar_record in dcd.load_sidecars(self.repo):
+            with self.subTest(relpath=sidecar_record.relpath):
+                self.assertIsNone(sidecar_record.doc)
+                self.assertTrue(sidecar_record.error)
+
+    def test_git_failure_raises_discovery_error(self):
+        not_a_repo = self.tmp / "plain"
+        not_a_repo.mkdir()
+        with self.assertRaises(dcd.DiscoveryError):
+            dcd.load_sidecars(not_a_repo)
+
+
+class LoadSnapshotTest(RepoFixture):
+    def test_rows_become_task_records_keyed_by_string_id(self):
+        tasks = dcd.load_snapshot(self.snapshot(full_snapshot()))
+        self.assertEqual(sorted(tasks), ["101", "6739", "9901"])
+        record = tasks["6739"]
+        self.assertEqual(record.task_id, "6739")
+        self.assertEqual(record.status, "pending")
+        self.assertEqual(record.metadata["delivered_checks"], [B_TERMINAL_META])
+
+    def test_malformed_snapshots_raise_snapshot_error(self):
+        for name, payload in [("not-json", "{not json"),
+                              ("no-tasks", {"rows": []}),
+                              ("tasks-not-list", {"tasks": {"101": {}}}),
+                              ("row-without-id", {"tasks": [{"status": "pending"}]}),
+                              ("metadata-not-dict", {"tasks": [snapshot_row(1, "pending", [1])]})]:
+            with self.subTest(name=name):
+                with self.assertRaises(dcd.SnapshotError):
+                    dcd.load_snapshot(self.snapshot(payload, f"{name}.json"))
+
+    def test_missing_snapshot_file_raises_snapshot_error(self):
+        with self.assertRaises(dcd.SnapshotError):
+            dcd.load_snapshot(self.tmp / "absent.json")
+
+
+class CliTest(RepoFixture):
+    def full_repo(self):
+        self.commit_files({A_REL: A_YAML, B_REL: B_YAML, C_REL: C_YAML})
+        self.write(D_REL, D_YAML)
+
+    def test_live_drift_exits_one_and_names_each_finding(self):
+        self.full_repo()
+        result = self.cli(tasks_file=self.snapshot(full_snapshot()))
+        self.assertEqual(result.returncode, 1, result.stderr)
+        out = result.stdout
+        self.assertIn("p3-multimodality-slot-cites-6706", out)
+        self.assertIn("#6739", out)
+        self.assertIn(Kind.SIDECAR_ONLY.value, out)
+        self.assertIn(C_REL, out)
+        self.assertIn(Kind.UNREADABLE_SIDECAR.value, out)
+        self.assertNotIn("untracked-only-capability", out)
+        self.assertNotIn(D_REL, out)
+
+    def test_json_report(self):
+        self.full_repo()
+        result = self.cli("--json", tasks_file=self.snapshot(full_snapshot()))
+        self.assertEqual(result.returncode, 1, result.stderr)
+        report = json.loads(result.stdout)
+        findings = report["findings"]
+        sidecar_only = [f for f in findings if f["kind"] == Kind.SIDECAR_ONLY.value]
+        self.assertEqual(len(sidecar_only), 1)
+        self.assertEqual(sidecar_only[0], {
+            "kind": Kind.SIDECAR_ONLY.value, "disposition": Disp.LIVE.value,
+            "sidecar": B_REL, "task_id": "6739", "label": "ω",
+            "capability": "p3-multimodality-slot-cites-6706", "differing_fields": [],
+            "detail": sidecar_only[0]["detail"]})
+        unreadable = [f for f in findings if f["kind"] == Kind.UNREADABLE_SIDECAR.value]
+        self.assertEqual([f["sidecar"] for f in unreadable], [C_REL])
+        self.assertEqual(unreadable[0]["disposition"], Disp.LIVE.value)
+        self.assertEqual(len(findings), 2)
+        self.assertEqual(report["exemptions"], [])
+        self.assertEqual(report["coverage"]["sidecars_swept"], 3)
+
+    def test_clean_repo_exits_zero(self):
+        self.commit_files({A_REL: A_YAML})
+        result = self.cli(tasks_file=self.snapshot(full_snapshot()))
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_settled_only_findings_exit_zero_and_are_reported(self):
+        self.commit_files({B_REL: B_YAML})
+        result = self.cli(tasks_file=self.snapshot(full_snapshot(b_status="done")))
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("p3-multimodality-slot-cites-6706", result.stdout)
+        self.assertIn(Disp.SETTLED.value, result.stdout.lower())
+
+    def test_no_tracked_sidecar_exits_two(self):
+        self.commit_files({"README.md": "# nothing here\n"})
+        self.write(D_REL, D_YAML)
+        result = self.cli(tasks_file=self.snapshot(full_snapshot()))
+        self.assertEqual(result.returncode, 2)
+        self.assertTrue(result.stderr.strip())
+
+    def test_malformed_snapshot_exits_two(self):
+        self.commit_files({A_REL: A_YAML})
+        for name, payload in [("bad", "{not json"), ("shape", {"rows": []})]:
+            with self.subTest(name=name):
+                result = self.cli(tasks_file=self.snapshot(payload, f"{name}.json"))
+                self.assertEqual(result.returncode, 2)
+                self.assertTrue(result.stderr.strip())
+
+    def test_non_repo_root_exits_two(self):
+        not_a_repo = self.tmp / "plain"
+        not_a_repo.mkdir()
+        argv = [sys.executable, str(TOOL), "--root", str(not_a_repo),
+                "--tasks-file", str(self.snapshot(full_snapshot()))]
+        result = subprocess.run(argv, capture_output=True, text=True, timeout=120)
+        self.assertEqual(result.returncode, 2)
+        self.assertTrue(result.stderr.strip())
+
+
+class UnreadableSidecarAuditTest(unittest.TestCase):
+    def test_errored_sidecar_is_one_live_finding(self):
+        report = run([dcd.Sidecar(C_REL, None, "while parsing a flow sequence")], {})
+        self.assertEqual(kinds(report), [Kind.UNREADABLE_SIDECAR])
+        finding = report.findings[0]
+        self.assertEqual(finding.sidecar, C_REL)
+        self.assertIs(finding.disposition, Disp.LIVE)
+        self.assertIsNone(finding.task_id)
 
 
 if __name__ == "__main__":
