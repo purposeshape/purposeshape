@@ -4,7 +4,7 @@
 //! prints each walk's counts, and the most the work checks measured. The
 //! families added for the run checks are walked in `gate_runs`. The wider
 //! walk (`snapshot_function_wider`) walks the same walks one move longer,
-//! or two; the lists of demands by which it splits four of them are kept
+//! or two; the lists of demands by which it splits some of them are kept
 //! here.
 
 use super::families::{
