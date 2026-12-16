@@ -6,7 +6,9 @@
 //!   content from disk. Every verdict is pinned here, never against the real
 //!   tree.
 //! - **CLI** — the real binary over a staged fixture repo, proving the lane is
-//!   reachable by `--pattern PLINECITE` and exit-neutral (report-only).
+//!   reachable by `--pattern PLINECITE` and that its High count moves the
+//!   exit code (new debt reds; the merge gate is
+//!   `tests/infra/test_reify_audit_plinecite.sh`).
 //! - **Real tree** — a well-formedness smoke over `check()`. No count is
 //!   pinned: the residual is debt meant to shrink, so a count is a time bomb
 //!   on every crate's comments.
@@ -81,6 +83,26 @@ fn category(f: &Finding) -> &'static str {
     f.kind().token()
 }
 
+/// The one-directional gate's severity per kind: new debt (`line-cite`) and
+/// a tree never read (`scope-empty`) are High; burn-down (`stale-baseline-
+/// entry`) and a reasonless marker (`allow-missing-reason`) are Medium.
+fn expected_severity(category: &str) -> Severity {
+    match category {
+        "line-cite" | "scope-empty" => Severity::High,
+        "stale-baseline-entry" | "allow-missing-reason" => Severity::Medium,
+        other => panic!("unknown PLINECITE category {other:?}"),
+    }
+}
+
+/// The first backticked span of `text` that starts with `cargo run ` — the
+/// extraction `common/remedy_command.rs::quoted_cargo_run` performs.
+fn quoted_cargo_run(text: &str) -> Option<&str> {
+    text.split('`')
+        .skip(1)
+        .step_by(2)
+        .find(|span| span.starts_with("cargo run "))
+}
+
 /// The handle before the ` — ` that opens the rest of the detail. An
 /// esc-anchored cite holds a space, so the first whitespace token is not it.
 fn name(f: &Finding) -> &str {
@@ -109,12 +131,12 @@ fn file_line(path: &str, line: usize, symbol: Option<&str>) -> EvidenceRef {
 // ─────────────────────────────────────────────────────────────────────────────
 
 #[test]
-fn a_comment_cite_in_a_tracked_stdlib_file_is_one_medium_line_cite() {
+fn a_comment_cite_in_a_tracked_stdlib_file_is_one_high_line_cite() {
     let findings = check_fixture(&[(STDLIB, CITING)], &[STDLIB]);
     assert_eq!(findings.len(), 1, "exactly one finding; got {findings:#?}");
     let f = &findings[0];
     assert_eq!(f.pattern(), Pattern::PLineCite);
-    assert_eq!(f.severity(), Severity::Medium, "PLINECITE is report-only");
+    assert_eq!(f.severity(), Severity::High, "new line-cite debt reds");
     assert_eq!(f.subject_key(), STDLIB);
     assert!(
         f.summary().starts_with("line-cite: cache.rs:617 — "),
@@ -192,7 +214,11 @@ fn an_empty_scope_is_one_scope_empty_finding_never_a_clean_run() {
         let f = &findings[0];
         assert_eq!(category(f), "scope-empty", "{f:#?}");
         assert_eq!(f.pattern(), Pattern::PLineCite);
-        assert_eq!(f.severity(), Severity::Medium);
+        assert_eq!(
+            f.severity(),
+            Severity::High,
+            "a tree the gate never read must not pass it"
+        );
         assert_eq!(f.subject_key(), LEDGER);
         assert_eq!(
             f.evidence(),
@@ -225,9 +251,77 @@ fn findings_are_sorted_by_category_name_path_and_deterministic() {
         8,
         "two files x (three cites + one reasonless marker); got {keys:#?}"
     );
+    for f in &first {
+        assert_eq!(f.severity(), expected_severity(category(f)), "{f:#?}");
+    }
+    assert_eq!(
+        first
+            .iter()
+            .filter(|f| f.severity() == Severity::High)
+            .count(),
+        6,
+        "the six line cites are High, the two reasonless markers Medium"
+    );
+}
+
+/// B17: a cite crosses languages in either direction, and each is new debt.
+#[test]
+fn b17_a_sh_cite_of_rs_and_an_rs_cite_of_sh_are_two_high_line_cites() {
+    let sh = "scripts/x.sh";
+    let rs = "crates/demo/src/lib.rs";
+    let findings = check_fixture(
+        &[(sh, "# see foo.rs:12\n"), (rs, "// see foo.sh:3\n")],
+        &[sh, rs],
+    );
+    assert_eq!(findings.len(), 2, "got {findings:#?}");
+    let mut seen: Vec<(&str, &str)> = findings
+        .iter()
+        .map(|f| {
+            assert_eq!(category(f), "line-cite", "{f:#?}");
+            assert_eq!(f.severity(), Severity::High, "{f:#?}");
+            (name(f), f.subject_key())
+        })
+        .collect();
+    seen.sort();
+    assert_eq!(seen, vec![("foo.rs:12", sh), ("foo.sh:3", rs)]);
+}
+
+/// B17: burning a ledgered cite down leaves a stale row, which never reds.
+#[test]
+fn a_deleted_ledgered_cite_is_one_medium_stale_row_and_nothing_high() {
+    let deleted = ledger_row(STDLIB, "gone.rs:1");
+    let rows = ledger(&[&ledger_row(STDLIB, "cache.rs:617"), &deleted]);
+    let findings = check_fixture(&[(STDLIB, CITING), (LEDGER, &rows)], &[STDLIB, LEDGER]);
+    assert_eq!(findings.len(), 1, "got {findings:#?}");
+    assert_eq!(category(&findings[0]), "stale-baseline-entry");
+    assert_eq!(name(&findings[0]), deleted);
+    assert_eq!(findings[0].severity(), Severity::Medium);
+}
+
+/// A moved file's cites are new debt under its new path; the High's detail
+/// names the generator's `--rename` remedy with the citing path filled in.
+#[test]
+fn a_line_cite_names_the_rename_remedy() {
+    let findings = check_fixture(&[(STDLIB, CITING)], &[STDLIB]);
+    assert_eq!(findings.len(), 1, "got {findings:#?}");
+    let detail = findings[0].detail();
+    let command = quoted_cargo_run(detail)
+        .unwrap_or_else(|| panic!("no backticked `cargo run …` remedy in:\n{detail}"));
+    assert_eq!(
+        command,
+        format!(
+            "cargo run -p reify-audit --bin plinecite-baseline-gen -- --project-root . \
+             --rename <old-path>={STDLIB} --write"
+        ),
+        "the first quoted cargo command is the rename remedy: {detail}"
+    );
     assert!(
-        first.iter().all(|f| f.severity() == Severity::Medium),
-        "every PLINECITE finding is Medium"
+        detail.contains(&format!("--rename <old-path>={STDLIB}")),
+        "{detail}"
+    );
+    assert!(
+        detail.contains("`plinecite:allow — <reason>`"),
+        "the allow remedy stays in the detail: {detail}"
     );
 }
 
@@ -672,7 +766,7 @@ fn re_spelling_a_ledgered_cite_is_new_debt_plus_a_stale_row() {
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
-// CLI — reachable by `--pattern PLINECITE`, and exit-neutral
+// CLI — reachable by `--pattern PLINECITE`; its High count is the exit code
 // ─────────────────────────────────────────────────────────────────────────────
 
 fn git_in(root: &Path, args: &[&str]) {
@@ -688,7 +782,7 @@ fn git_in(root: &Path, args: &[&str]) {
 }
 
 #[test]
-fn pattern_plinecite_reports_a_line_cite_and_exits_zero() {
+fn pattern_plinecite_reports_a_line_cite_and_exits_with_its_high_count() {
     if Command::new("git").arg("--version").output().is_err() {
         eprintln!("plinecite: skipping the CLI test — git not available");
         return;
@@ -727,8 +821,9 @@ fn pattern_plinecite_reports_a_line_cite_and_exits_zero() {
 
     assert_eq!(
         out.status.code(),
-        Some(0),
-        "PLINECITE is Medium-only, so it never moves the exit code; stderr:\n{stderr}"
+        Some(1),
+        "the one seeded cite is one High, and the exit code is the High count; \
+         stderr:\n{stderr}"
     );
     assert!(
         stderr.contains("\"PLineCite\""),
@@ -771,7 +866,7 @@ fn real_repo_plinecite_smoke() {
 
     for f in &findings {
         assert_eq!(f.pattern(), Pattern::PLineCite, "{f:#?}");
-        assert_eq!(f.severity(), Severity::Medium, "{f:#?}");
+        assert_eq!(f.severity(), expected_severity(category(f)), "{f:#?}");
         match category(f) {
             "line-cite" | "allow-missing-reason" => assert_line_finding_well_formed(f),
             "stale-baseline-entry" | "scope-empty" => assert_ledger_finding_well_formed(f),
