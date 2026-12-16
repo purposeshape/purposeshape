@@ -46,14 +46,18 @@ impl Runner for FaithfulRunner {
                 .diagnostics
                 .iter()
                 .map(|d| {
-                    let phase = match d.phase {
-                        FaithfulPhase::Parse => Phase::Parse,
-                        FaithfulPhase::Check => Phase::Check,
-                    };
-                    ObservedDiagnostic::from_diagnostic(phase, &d.diagnostic, &source)
+                    ObservedDiagnostic::from_diagnostic(phase_of(d.phase), &d.diagnostic, &source)
                 })
                 .collect(),
         })
+    }
+}
+
+/// The suite's phase for a check-faithful phase.
+pub fn phase_of(phase: FaithfulPhase) -> Phase {
+    match phase {
+        FaithfulPhase::Parse => Phase::Parse,
+        FaithfulPhase::Check => Phase::Check,
     }
 }
 
