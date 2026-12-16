@@ -1,0 +1,41 @@
+# Divergence baseline of the Ring-1 language-spec conformance suite
+# (docs/prds/v0_6/spec-conformance-suite.md, leaf epsilon). One data row per
+# known divergence between the spec and the implementation. Every row is owned
+# by a live fix task; the set only shrinks.
+#
+# Row grammar (one parser: crates/reify-spec-conformance/src/baseline.rs):
+#
+#   <fingerprint> :: <sc-xxxxxx> :: #<owner task> :: <description>[ :: l2: esc-N-N]
+#
+#   fingerprint  a mismatch fingerprint, <fixture repo path>@<kind>[:<ERROR|WARN>:<code>][:<phase>]
+#   sc-xxxxxx    a live spec anchor listed in that fixture's `anchors:`
+#   #<owner>     the task that fixes the divergence, in canonical #NNNN form
+#   l2: esc-N-N  the L2 ruling an addition after seeding needs (lane (d))
+#
+# Data rows are sorted by LC_ALL=C byte order of the whole line; fingerprints
+# are unique. `#` comment lines and blank lines are ignored anywhere.
+#
+# Four lanes are gated by crates/reify-spec-conformance/tests/real_corpus.rs,
+# under `cargo test -p reify-spec-conformance`:
+#   (a) every observed FAIL fingerprint is a row here;
+#   (b) a row whose fixture was observed but no longer fires is stale;
+#   (d) after seeding, an added row carries `:: l2: esc-N-N`;
+#   structural: a row's fixture is in the corpus and its anchor is live and
+#       among that fixture's anchors.
+# To run the same check by hand:
+#   cargo run -p reify-spec-conformance --bin divergence-baseline-gen -- --check
+# Lane (c), a row whose owner task is terminal (done or cancelled), is an
+# `orphaned` finding of PTODO's liveness lane through reify-audit
+# (`reify-audit --pattern PTODO`, DB-present runs only).
+#
+# Regenerate (shrink-only: sorts the rows, drops stale rows, keeps this header
+# and the marker; it never adds a row, because a row needs its owner task
+# filed first):
+#   cargo run -p reify-spec-conformance --bin divergence-baseline-gen -- --write
+#
+# Seeding (docs/prds/v0_6/e3-decomposition-granularity-ab.md, section 10,
+# addendum (e)): this file starts with zero rows and no marker, so lane (d)
+# reports UNARMED. #6908 writes its parity rows without a marker; #6909 writes
+# its 9.2 rows and adds the bare marker line in the same commit, which arms
+# lane (d). The seed set is the rows of the first committed version of this
+# file that carries the marker; every row written before it becomes a seed row.

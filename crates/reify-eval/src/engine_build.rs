@@ -18,6 +18,7 @@ use reify_ir::{
     VolumeMesh,
 };
 use reify_ir::geometry::{ParentRole, descriptor_for};
+use reify_ir::kernel_calls;
 use reify_shell_extract::{MidSurfaceMesh, ShellTetInterface};
 use reify_solver_elastic::{
     Mesh2d, Mesh2dError, Mesh2dReport, MpcRow, SweepError, SweepParams, SweptMesh3d,
@@ -1724,11 +1725,11 @@ fn populate_local_feature_op(
     result_handle: GeometryHandleId,
     history: &LocalFeatureOpHistoryRecords,
 ) -> Result<(), reify_ir::QueryError> {
-    let target_faces = kernel.extract_faces(target_handle)?;
-    let target_edges = kernel.extract_edges(target_handle)?;
-    let target_vertices = kernel.extract_vertices(target_handle)?;
-    let result_faces = kernel.extract_faces(result_handle)?;
-    let result_edges = kernel.extract_edges(result_handle)?;
+    let target_faces = kernel_calls::extract_faces(kernel, target_handle)?;
+    let target_edges = kernel_calls::extract_edges(kernel, target_handle)?;
+    let target_vertices = kernel_calls::extract_vertices(kernel, target_handle)?;
+    let result_faces = kernel_calls::extract_faces(kernel, result_handle)?;
+    let result_edges = kernel_calls::extract_edges(kernel, result_handle)?;
 
     crate::topology_attribute_propagation::propagate_attributes_via_local_feature_history(
         table,
@@ -1788,7 +1789,7 @@ fn build_cap_vertex_index_lists(
                 result_faces.len()
             ))
         })?;
-        let cap_vertices = kernel.extract_vertices(cap_face_handle)?;
+        let cap_vertices = kernel_calls::extract_vertices(kernel, cap_face_handle)?;
         let mut inner: Vec<u32> = Vec::with_capacity(cap_vertices.len());
         for &cap_vertex_handle in &cap_vertices {
             let bbox = kernel.query(&GeometryQuery::BoundingBox(cap_vertex_handle))?;
@@ -1829,7 +1830,7 @@ fn try_extract_sweep_cap_vertex_data(
     start_cap_face_indices: &[u32],
     end_cap_face_indices: &[u32],
 ) -> Result<(Vec<GeometryHandleId>, Vec<Vec<u32>>, Vec<Vec<u32>>), reify_ir::QueryError> {
-    let result_vertices = kernel.extract_vertices(result_handle)?;
+    let result_vertices = kernel_calls::extract_vertices(kernel, result_handle)?;
     let result_vertex_positions: Vec<(f64, f64, f64)> = result_vertices
         .iter()
         .map(|&vh| {
@@ -1879,10 +1880,10 @@ fn populate_single_parent_sweep_op(
     history: &SweepOpHistoryRecords,
     kind: SingleParentSweepKind,
 ) -> Result<(), reify_ir::QueryError> {
-    let profile_faces = kernel.extract_faces(profile_handle)?;
-    let profile_edges = kernel.extract_edges(profile_handle)?;
-    let result_faces = kernel.extract_faces(result_handle)?;
-    let result_edges = kernel.extract_edges(result_handle)?;
+    let profile_faces = kernel_calls::extract_faces(kernel, profile_handle)?;
+    let profile_edges = kernel_calls::extract_edges(kernel, profile_handle)?;
+    let result_faces = kernel_calls::extract_faces(kernel, result_handle)?;
+    let result_edges = kernel_calls::extract_edges(kernel, result_handle)?;
 
     // Attempt vertex extraction + cap-vertex-index-list construction. A failure
     // here (e.g. `QueryFailed` from a mock kernel) is auxiliary-metadata only:
@@ -1984,11 +1985,11 @@ fn populate_loft_op(
     let mut section_faces: Vec<Vec<GeometryHandleId>> = Vec::with_capacity(profile_handles.len());
     let mut section_edges: Vec<Vec<GeometryHandleId>> = Vec::with_capacity(profile_handles.len());
     for &profile_handle in profile_handles {
-        section_faces.push(kernel.extract_faces(profile_handle)?);
-        section_edges.push(kernel.extract_edges(profile_handle)?);
+        section_faces.push(kernel_calls::extract_faces(kernel, profile_handle)?);
+        section_edges.push(kernel_calls::extract_edges(kernel, profile_handle)?);
     }
-    let result_faces = kernel.extract_faces(result_handle)?;
-    let result_edges = kernel.extract_edges(result_handle)?;
+    let result_faces = kernel_calls::extract_faces(kernel, result_handle)?;
+    let result_edges = kernel_calls::extract_edges(kernel, result_handle)?;
 
     // Attempt vertex extraction + cap-vertex-index-list construction. A failure
     // here (e.g. `QueryFailed` from a mock kernel) is auxiliary-metadata only:
@@ -2043,12 +2044,12 @@ fn populate_boolean_op(
     result_handle: GeometryHandleId,
     history: &BooleanOpHistoryRecords,
 ) -> Result<(), reify_ir::QueryError> {
-    let left_faces = kernel.extract_faces(left_handle)?;
-    let left_edges = kernel.extract_edges(left_handle)?;
-    let right_faces = kernel.extract_faces(right_handle)?;
-    let right_edges = kernel.extract_edges(right_handle)?;
-    let result_faces = kernel.extract_faces(result_handle)?;
-    let result_edges = kernel.extract_edges(result_handle)?;
+    let left_faces = kernel_calls::extract_faces(kernel, left_handle)?;
+    let left_edges = kernel_calls::extract_edges(kernel, left_handle)?;
+    let right_faces = kernel_calls::extract_faces(kernel, right_handle)?;
+    let right_edges = kernel_calls::extract_edges(kernel, right_handle)?;
+    let result_faces = kernel_calls::extract_faces(kernel, result_handle)?;
+    let result_edges = kernel_calls::extract_edges(kernel, result_handle)?;
 
     let parents = BooleanOpParents::Binary {
         faces: [left_faces.as_slice(), right_faces.as_slice()],
@@ -3270,7 +3271,7 @@ fn export_product_bodies(
         bodies => {
             // v1 LIMITATION: a compound has no single per-body color.
             let ids: Vec<GeometryHandleId> = bodies.iter().map(|body| body.handle_id).collect();
-            match kernel.make_compound(&ids) {
+            match kernel_calls::make_compound(kernel.as_mut(), &ids) {
                 Ok(compound) => (compound.id, None),
                 Err(e) => {
                     diagnostics.push(Diagnostic::error(format!("compound assembly error: {}", e)));
@@ -9494,9 +9495,12 @@ impl Engine {
                             .to_string();
                     match kernels.get_mut(&terminal_name) {
                         Some(src) => {
-                            let faces = src.extract_faces(terminal.id).unwrap_or_default();
-                            let edges = src.extract_edges(terminal.id).unwrap_or_default();
-                            let vertices = src.extract_vertices(terminal.id).unwrap_or_default();
+                            let faces = kernel_calls::extract_faces(src.as_mut(), terminal.id)
+                                .unwrap_or_default();
+                            let edges = kernel_calls::extract_edges(src.as_mut(), terminal.id)
+                                .unwrap_or_default();
+                            let vertices = kernel_calls::extract_vertices(src.as_mut(), terminal.id)
+                                .unwrap_or_default();
                             Some((terminal, terminal_name, faces, edges, vertices))
                         }
                         None => None,

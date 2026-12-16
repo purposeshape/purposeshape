@@ -1,4 +1,4 @@
-//! Filtered topology selectors composed over `GeometryKernel::extract_edges`
+//! Filtered topology selectors composed over `reify_ir::kernel_calls::extract_edges`
 //! / `extract_faces` and the batched `GeometryKernel::query_many` path.
 //!
 //! These are pure-Rust functions over `&mut dyn GeometryKernel` (rather than
@@ -33,6 +33,7 @@ use std::collections::HashSet;
 
 use reify_core::ty::SelectorKind;
 use reify_core::{Diagnostic, DiagnosticCode, hash::ContentHash};
+use reify_ir::kernel_calls;
 use reify_ir::value::{GeometryHandleRef, LeafQuery, SelectorNode, SelectorValue};
 use reify_ir::{
     GeometryHandleId, GeometryKernel, GeometryQuery, QueryError, Role, TopologyAttributeTable,
@@ -271,7 +272,7 @@ pub fn edges_by_length<K: GeometryKernel + ?Sized>(
     min_m: f64,
     max_m: f64,
 ) -> Result<Vec<GeometryHandleId>, QueryError> {
-    let edges = kernel.extract_edges(handle)?;
+    let edges = kernel_calls::extract_edges(kernel, handle)?;
     filter_by_value(
         kernel,
         &edges,
@@ -303,7 +304,7 @@ pub fn faces_by_area<K: GeometryKernel + ?Sized>(
     min_m2: f64,
     max_m2: f64,
 ) -> Result<Vec<GeometryHandleId>, QueryError> {
-    let faces = kernel.extract_faces(handle)?;
+    let faces = kernel_calls::extract_faces(kernel, handle)?;
     filter_by_value(
         kernel,
         &faces,
@@ -491,7 +492,7 @@ pub fn faces_by_normal<K: GeometryKernel + ?Sized>(
             "faces_by_normal: target direction must be non-zero and finite".into(),
         )
     })?;
-    let faces = kernel.extract_faces(handle)?;
+    let faces = kernel_calls::extract_faces(kernel, handle)?;
     filter_by_value(
         kernel,
         &faces,
@@ -659,7 +660,7 @@ pub fn unsupported_overhang_faces<K: GeometryKernel + ?Sized>(
         )
     })?;
 
-    let faces = kernel.extract_faces(handle)?;
+    let faces = kernel_calls::extract_faces(kernel, handle)?;
     let values = query_per_subshape(
         kernel,
         &faces,
@@ -758,7 +759,7 @@ pub fn min_draft_angle<K: GeometryKernel + ?Sized>(
         QueryError::QueryFailed("min_draft_angle: pull_dir must be non-zero and finite".into())
     })?;
 
-    let faces = kernel.extract_faces(handle)?;
+    let faces = kernel_calls::extract_faces(kernel, handle)?;
     let values = query_per_subshape(kernel, &faces, "min_draft_angle", GeometryQuery::FaceNormal)?;
 
     let wall_sin = WALL_WINDOW_RAD.sin(); // sin(π/4) ≈ 0.7071
@@ -861,7 +862,7 @@ pub fn edges_parallel_to<K: GeometryKernel + ?Sized>(
     // equivalent to cos(angle) >= cos(tol); for the sign-tolerant variant
     // we use |cos|.
     let cos_tol = angular_tol_rad.cos();
-    let edges = kernel.extract_edges(handle)?;
+    let edges = kernel_calls::extract_edges(kernel, handle)?;
     filter_by_value(
         kernel,
         &edges,
@@ -907,7 +908,7 @@ pub fn edges_at_height<K: GeometryKernel + ?Sized>(
     z_m: f64,
     tol_m: f64,
 ) -> Result<Vec<GeometryHandleId>, QueryError> {
-    let edges = kernel.extract_edges(handle)?;
+    let edges = kernel_calls::extract_edges(kernel, handle)?;
     filter_by_value(
         kernel,
         &edges,
@@ -1194,18 +1195,19 @@ fn resolve_leaf<K: GeometryKernel + ?Sized>(
             crate::selector_vocabulary_v2::edges_by_convexity(kernel, handle, *convexity, *tol_rad)
         }
         LeafQuery::All => match kind {
-            SelectorKind::Face => kernel.extract_faces(handle),
-            SelectorKind::Edge => kernel.extract_edges(handle),
+            SelectorKind::Face => kernel_calls::extract_faces(kernel, handle),
+            SelectorKind::Edge => kernel_calls::extract_edges(kernel, handle),
             SelectorKind::Body => Err(QueryError::QueryFailed(
                 "resolve: All-selector over Body kind is unsupported (no body \
                  sub-shape extraction primitive)"
                     .into(),
             )),
             // Vertex: reuse extract_vertices (task 4368, reverses D2 deferral).
-            // Mirrors Face=>extract_faces / Edge=>extract_edges; the kernel
-            // trait default returns Err and the OCCT impl enumerates vertices
-            // via TopExp::MapShapes(Subshape::Vertex).
-            SelectorKind::Vertex => kernel.extract_vertices(handle),
+            // Mirrors Face=>extract_faces / Edge=>extract_edges; a kernel that
+            // serves no TopologyExtraction gets kernel_calls' absent-capability
+            // Err, and the OCCT impl enumerates vertices via
+            // TopExp::MapShapes(Subshape::Vertex).
+            SelectorKind::Vertex => kernel_calls::extract_vertices(kernel, handle),
         },
         LeafQuery::Named(_label) => {
             // Interim D8 behavior: full name→handle resolution is δ /
@@ -1426,8 +1428,8 @@ fn extract_by_kind<K: GeometryKernel + ?Sized>(
     kernel: &mut K,
 ) -> Result<Vec<GeometryHandleId>, QueryError> {
     match kind {
-        SelectorKind::Face => kernel.extract_faces(handle),
-        SelectorKind::Edge => kernel.extract_edges(handle),
+        SelectorKind::Face => kernel_calls::extract_faces(kernel, handle),
+        SelectorKind::Edge => kernel_calls::extract_edges(kernel, handle),
         SelectorKind::Body | SelectorKind::Vertex => Err(QueryError::QueryFailed(
             "ByExtremal candidate extraction is only defined for Face/Edge selectors".into(),
         )),
@@ -1931,6 +1933,12 @@ mod tests {
             Ok(self.mesh.clone())
         }
 
+        fn reset(&mut self) {}
+
+        reify_test_support::serves_topology_extraction_only!();
+    }
+
+    impl reify_ir::TopologyExtraction for CountingKernel {
         fn extract_edges(
             &mut self,
             _handle: GeometryHandleId,
@@ -1954,10 +1962,6 @@ mod tests {
             self.extract_vertices_calls.fetch_add(1, Ordering::SeqCst);
             Ok(self.vertices.clone())
         }
-
-        fn reset(&mut self) {}
-
-        reify_ir::no_kernel_capabilities!();
     }
 
     /// Compile-time witness: `CountingKernel` must satisfy the `Send + Sync`
@@ -2220,6 +2224,12 @@ mod tests {
             unimplemented!() // ptodo:allow exhaustiveness/stub arm - not tracked debt
         }
 
+        fn reset(&mut self) {}
+
+        reify_test_support::serves_topology_extraction_only!();
+    }
+
+    impl reify_ir::TopologyExtraction for FixedReplyQueryManyKernel {
         fn extract_edges(
             &mut self,
             _handle: GeometryHandleId,
@@ -2227,9 +2237,23 @@ mod tests {
             Ok(self.edges.clone())
         }
 
-        fn reset(&mut self) {}
+        fn extract_faces(
+            &mut self,
+            _handle: GeometryHandleId,
+        ) -> Result<Vec<GeometryHandleId>, QueryError> {
+            Err(QueryError::QueryFailed(
+                "FixedReplyQueryManyKernel extracts only edges".into(),
+            ))
+        }
 
-        reify_ir::no_kernel_capabilities!();
+        fn extract_vertices(
+            &mut self,
+            _handle: GeometryHandleId,
+        ) -> Result<Vec<GeometryHandleId>, QueryError> {
+            Err(QueryError::QueryFailed(
+                "FixedReplyQueryManyKernel extracts only edges".into(),
+            ))
+        }
     }
 
     #[test]

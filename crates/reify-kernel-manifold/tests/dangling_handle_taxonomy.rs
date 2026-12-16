@@ -6,7 +6,7 @@
 
 use reify_ir::{
     ExportError, ExportFormat, ExportOptions, GeometryHandleId, GeometryKernel, GeometryQuery,
-    QueryError, TessError,
+    QueryError, TessError, kernel_calls,
 };
 use reify_kernel_manifold::ManifoldKernel;
 use reify_test_support::kernel_assertions::core::DANGLING_HANDLE;
@@ -94,7 +94,7 @@ fn single_operand_queries_on_a_dangling_handle_report_invalid_handle() {
 
 fn kernel_with_live_face() -> (ManifoldKernel, GeometryHandleId) {
     let (mut kernel, live) = kernel_with_live_cube();
-    let face = GeometryKernel::extract_faces(&mut kernel, live).expect("cube faces extract")[0];
+    let face = kernel_calls::extract_faces(&mut kernel, live).expect("cube faces extract")[0];
     (kernel, face)
 }
 
@@ -120,7 +120,7 @@ fn a_live_sub_shape_is_not_reported_as_dangling() {
         }
     }
 
-    match GeometryKernel::extract_vertices(&mut kernel, face) {
+    match kernel_calls::extract_vertices(&mut kernel, face) {
         Err(QueryError::QueryFailed(_)) => {}
         other => {
             panic!("extract_vertices on live face {face:?}: expected QueryFailed, got {other:?}")
@@ -171,15 +171,15 @@ fn extract_on_a_dangling_handle_reports_invalid_handle() {
     let results = [
         (
             "extract_faces",
-            GeometryKernel::extract_faces(&mut kernel, d),
+            kernel_calls::extract_faces(&mut kernel, d),
         ),
         (
             "extract_edges",
-            GeometryKernel::extract_edges(&mut kernel, d),
+            kernel_calls::extract_edges(&mut kernel, d),
         ),
         (
             "extract_vertices",
-            GeometryKernel::extract_vertices(&mut kernel, d),
+            kernel_calls::extract_vertices(&mut kernel, d),
         ),
     ];
     for (name, result) in results {
@@ -189,7 +189,7 @@ fn extract_on_a_dangling_handle_reports_invalid_handle() {
         }
     }
 
-    match GeometryKernel::extract_vertices(&mut kernel, live) {
+    match kernel_calls::extract_vertices(&mut kernel, live) {
         Err(QueryError::QueryFailed(_)) => {}
         other => panic!("extract_vertices on a live cube: expected QueryFailed, got {other:?}"),
     }

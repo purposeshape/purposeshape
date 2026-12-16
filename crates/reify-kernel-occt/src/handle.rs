@@ -1381,41 +1381,6 @@ impl GeometryKernel for OcctKernelHandle {
         <Self as reify_ir::TopologyTessellation>::tessellate_with_topology(self, handle, tolerance)
     }
 
-    fn make_compound(
-        &mut self,
-        handles: &[GeometryHandleId],
-    ) -> Result<GeometryHandle, GeometryError> {
-        <Self as reify_ir::MultiBody>::make_compound(self, handles)
-    }
-
-    fn execute_split(
-        &mut self,
-        op: &GeometryOp,
-    ) -> Result<Vec<GeometryHandleId>, GeometryError> {
-        <Self as reify_ir::MultiBody>::execute_split(self, op)
-    }
-
-    fn extract_edges(
-        &mut self,
-        handle: GeometryHandleId,
-    ) -> Result<Vec<GeometryHandleId>, QueryError> {
-        <Self as reify_ir::TopologyExtraction>::extract_edges(self, handle)
-    }
-
-    fn extract_faces(
-        &mut self,
-        handle: GeometryHandleId,
-    ) -> Result<Vec<GeometryHandleId>, QueryError> {
-        <Self as reify_ir::TopologyExtraction>::extract_faces(self, handle)
-    }
-
-    fn extract_vertices(
-        &mut self,
-        handle: GeometryHandleId,
-    ) -> Result<Vec<GeometryHandleId>, QueryError> {
-        <Self as reify_ir::TopologyExtraction>::extract_vertices(self, handle)
-    }
-
     fn execute_with_history(
         &mut self,
         op: &GeometryOp,

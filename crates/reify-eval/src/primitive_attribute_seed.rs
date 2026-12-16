@@ -131,6 +131,7 @@
 
 use std::collections::HashMap;
 
+use reify_ir::kernel_calls;
 use reify_ir::{
     AxisSign, CapKind, FeatureId, GeometryHandleId, GeometryKernel, GeometryOp, GeometryQuery,
     KernelHandle, KernelId, QueryError, Role, TopologyAttribute, TopologyAttributeTable, Value,
@@ -207,14 +208,14 @@ pub fn seed_primitive_attributes_for_handle(
         // wrapper enforces the same invariant for the engine path.
         return Ok(());
     }
-    let face_handles = kernel.extract_faces(result_handle)?;
-    let edge_handles = kernel.extract_edges(result_handle)?;
+    let face_handles = kernel_calls::extract_faces(kernel, result_handle)?;
+    let edge_handles = kernel_calls::extract_edges(kernel, result_handle)?;
     // Extract vertices only for Box ops — vertex enumeration includes shape
     // exploration and is more expensive than face/edge extraction.
     // Cylinder/Sphere have no analytic vertices (PRD §2 Q-MM2-1), so their
     // vertex slices stay empty at zero kernel cost.
     let vertex_handles: Vec<GeometryHandleId> = if matches!(op, GeometryOp::Box { .. }) {
-        kernel.extract_vertices(result_handle)?
+        kernel_calls::extract_vertices(kernel, result_handle)?
     } else {
         Vec::new()
     };

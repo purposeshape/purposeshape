@@ -24,11 +24,11 @@ The first line is the verify environment of `dark-factory-orchestrator.yaml` (`v
 
 One command runs both skills' checks: 36 walks, 62,842 sessions, 265,741 moves, 709,439 answers compared (2026-12-14). Over them R1 and R2 are judged once a session in 53,338 sessions, R3 on 207,324 steps, R4 on 13,227 sessions, R5 559,776 times, R6 on 7,261 sessions, R7 on 67 pairs of steps, R0 on 311 held demands. After the build, in the dev profile, a passing run took 399 CPU-seconds and 217 s on 32 cores at a load average of about 110 to 140 (2026-12-14); with 26 walks it had taken 360 CPU-seconds and 189 s at a load average of 120 to 146 (2026-12-10). What the run checks add to that is under "What the run checks cost".
 
-A passing run ends `test result: ok. 133 passed; 0 failed; 41 ignored`. Thirty-six of the tests that passed are the walks, each printing one line that begins with its family's name and `sessions:`; the others are unit tests of the check. The 41 ignored are the wider walks. On a loaded host it takes 3 to 10 minutes of wall time, so run it in the background or with a long timeout, to a log file.
+A passing run ends `test result: ok. 138 passed; 0 failed; 46 ignored`. Thirty-six of the tests that passed are the walks, each printing one line that begins with its family's name and `sessions:`; the others are unit tests of the check. The 46 ignored are the wider walks. On a loaded host it takes 3 to 10 minutes of wall time, so run it in the background or with a long timeout, to a log file.
 
 `--nocapture` prints, after each walk's counts, a line "the run checks:" with how many times each rule was judged and how many times it failed where the family only counts it, and for those the first session and fault. A walk whose runs are judged less far than its longest sessions says so in its line: "(the runs judged up to 4 moves of 5)".
 
-The wider walks (`snapshot_function_wider.rs`, 41 tests, `#[ignore]`d) judge the same rules one move longer. The offline deep-test lane runs them in release after merges; by hand:
+The wider walks (`snapshot_function_wider.rs`, 46 tests, `#[ignore]`d) judge the same rules one move longer. The offline deep-test lane runs them in release after merges; by hand:
 
 ```
 cargo test --release -p reify-eval-core --test eval_core snapshot_function_wider -- --ignored --nocapture
@@ -46,7 +46,7 @@ A walk can therefore judge the runs one move short of its longest sessions (`Gat
 
 | Walk | Longest | Runs judged to | Why |
 |---|---|---|---|
-| gate: two cells, one reading the other, chain | 5 | 4 | the slowest gate walk: 64 CPU-seconds on main against 79 with the runs judged throughout; as built, 67 against 72 in a second measurement. Its wider twin judges the runs to 5 moves of 6 |
+| gate: two cells, one reading the other, chain | 5 | 4 | the slowest gate walk: 64 CPU-seconds on main against 79 with the runs judged throughout; as built, 67 against 72 in a second measurement. Its wider twin judges the runs to 5 moves of 6. Since task 11810, walked in parts by the demand its first move opens, three tests, each part judging the runs to the same depth |
 | wider: two cells, one reading the other, requests | 5 | 4 | the slowest wider walk: 87 against 133 throughout; as built, 100 against 107. Since task 11648, walked in parts by the demand its first move opens, four tests, each part judging the runs to the same depth |
 | wider: two cells apart, budgets | 4 | 3 | 67 against 100 throughout; as built, 75 against 79. Since task 11648, walked in parts by the demand its first move opens, three tests, each part judging the runs to the same depth |
 | wider: a measure over a shape, chain | 7 | 6 | finding F4 fails R2 at seven moves |

@@ -24,6 +24,7 @@
 use std::collections::HashSet;
 
 use reify_core::Diagnostic;
+use reify_ir::kernel_calls;
 use reify_ir::{
     BoundaryAssociation, GeometryHandleId, GeometryKernel, GeometryQuery, NodeAttachment,
 };
@@ -61,7 +62,7 @@ pub fn boundary_node_set(boundary: &BoundaryAssociation, faces: &[GeometryHandle
 /// Assemble the `(face_handle, centroid)` anchor list for the attributed
 /// volume-meshing producer (task 4092 — BUILD-time, live kernel).
 ///
-/// Calls [`GeometryKernel::extract_faces`] on `body_handle`, then for each face
+/// Calls [`kernel_calls::extract_faces`] on `body_handle`, then for each face
 /// queries [`GeometryQuery::Centroid`] and parses the kernel's
 /// `{"x","y","z"}` JSON payload into `[f64; 3]`. The result is the
 /// `face_anchors` input the realization edge feeds to
@@ -80,7 +81,7 @@ pub fn build_face_anchors(
     body_handle: GeometryHandleId,
     diagnostics: &mut Vec<Diagnostic>,
 ) -> Vec<(GeometryHandleId, [f64; 3])> {
-    let faces = match kernel.extract_faces(body_handle) {
+    let faces = match kernel_calls::extract_faces(kernel, body_handle) {
         Ok(faces) => faces,
         Err(e) => {
             diagnostics.push(Diagnostic::warning(format!(

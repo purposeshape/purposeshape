@@ -163,43 +163,11 @@ impl GeometryKernel for RecordingKernel {
         <Self as TopologyTessellation>::tessellate_with_topology(self, handle, tolerance)
     }
 
-    fn extract_edges(
-        &mut self,
-        handle: GeometryHandleId,
-    ) -> Result<Vec<GeometryHandleId>, QueryError> {
-        <Self as TopologyExtraction>::extract_edges(self, handle)
-    }
-
-    fn extract_faces(
-        &mut self,
-        handle: GeometryHandleId,
-    ) -> Result<Vec<GeometryHandleId>, QueryError> {
-        <Self as TopologyExtraction>::extract_faces(self, handle)
-    }
-
-    fn extract_vertices(
-        &mut self,
-        handle: GeometryHandleId,
-    ) -> Result<Vec<GeometryHandleId>, QueryError> {
-        <Self as TopologyExtraction>::extract_vertices(self, handle)
-    }
-
     fn densify_grid_to_sampled(
         &mut self,
         handle: GeometryHandleId,
     ) -> Result<SampledField, QueryError> {
         <Self as Voxelization>::densify_grid_to_sampled(self, handle)
-    }
-
-    fn execute_split(&mut self, op: &GeometryOp) -> Result<Vec<GeometryHandleId>, GeometryError> {
-        <Self as MultiBody>::execute_split(self, op)
-    }
-
-    fn make_compound(
-        &mut self,
-        handles: &[GeometryHandleId],
-    ) -> Result<GeometryHandle, GeometryError> {
-        <Self as MultiBody>::make_compound(self, handles)
     }
 
     fn ingest_mesh(&mut self, mesh: &Mesh) -> Result<GeometryHandle, GeometryError> {
@@ -711,20 +679,9 @@ fn call_every_method(k: &mut dyn GeometryKernel) -> Vec<(&'static str, String)> 
         "tessellate_with_topology",
         format!("{:?}", k.tessellate_with_topology(handle, 0.1)),
     ));
-    calls.push(("extract_edges", format!("{:?}", k.extract_edges(handle))));
-    calls.push(("extract_faces", format!("{:?}", k.extract_faces(handle))));
-    calls.push((
-        "extract_vertices",
-        format!("{:?}", k.extract_vertices(handle)),
-    ));
     calls.push((
         "densify_grid_to_sampled",
         format!("{:?}", k.densify_grid_to_sampled(handle)),
-    ));
-    calls.push(("execute_split", format!("{:?}", k.execute_split(&op))));
-    calls.push((
-        "make_compound",
-        format!("{:?}", k.make_compound(&[handle, GeometryHandleId(8)])),
     ));
     calls.push(("ingest_mesh", format!("{:?}", k.ingest_mesh(&mesh))));
     calls.push((

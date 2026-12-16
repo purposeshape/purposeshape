@@ -262,9 +262,11 @@ and **auditable** — the drift-guard lists exactly what is deferred.
   cost").
 
   The wider snapshot-function walks, `snapshot_function_wider::*` (the heavy filterset's tenth atom,
-  task 11502), are heavy members **measured within the tier's 3x false-kill floor** since task 11648
-  split the two slowest, though by the estimate below the slowest test not split is only just within
-  it. They are `#[ignore]`d, so of the offline lane's two heavy passes only the
+  task 11502), are heavy members **measured within the tier's 3x false-kill floor** since tasks 11648
+  and 11810 split four of the slowest walks. By the two estimates below, from runs on 2026-12-14 and
+  2026-12-15, the slowest test not split, `two_cells_one_reading_the_other_walked_with_edits_alone`,
+  is at 508 to 563s, 157 to 212s (22% to 29%) under the floor.
+  They are `#[ignore]`d, so of the offline lane's two heavy passes only the
   release one runs them. Task 11502 ran all eighteen in release under nextest in one invocation on the
   main host, twice on 2026-12-10. In the first run, `two_cells_one_reading_the_other_walked_as_requests`
   took 1182.3s and `two_cells_apart_walked_with_budgets` 867.3s, at loadavg1 130.0 before and 181.8
@@ -291,10 +293,50 @@ and **auditable** — the drift-guard lists exactly what is deferred.
   `two_cells_one_reading_the_other_walked_as_a_chain`, is 666.9s from task 11502's second run x 72/67
   = 717s. Its own run checks' CPU ratio was not measured, so 72/67 is its gate twin's (the
   `eval-core-no-extra-work` skill, "What the run checks cost"). 717s is under 720s by 0.5%, where the
-  seven leave more than half the floor unused. It is the next walk to split with `GateWalk::opening`
-  if a run shows it nearer the ceiling.
+  seven leave more than half the floor unused.
 
-  Task 11513's ten wider tests were not in that run. One of them is a second walk not split,
+  Task 11810 ran all 41 wider tests, task 11513's ten among them, in one release nextest invocation on
+  the main host on 2026-12-15, at loadavg1 128.2 before and 130.4 after. Every test passed. The chain
+  walk took 190.1s, `a_ring_that_an_input_opens_walked_as_requests` 175.1s, and
+  `two_cells_one_reading_the_other_walked_with_edits_alone` (task 11513, below), in the same
+  invocation, 134.7s. That run had about 3.4 cores (858 CPU-seconds over 4.2 minutes, cargo
+  included), far more than task 11502's, so its walls are not loaded walls: each estimate below scales
+  a test's wall in that run by the chain walk's, as the estimate above does.
+
+  Since the 717s anchor was set, two more observations are judged in every session: P9, what an answer
+  read (#10576), and P10, the store's size is a recount (#10573). Measured alone in release as on
+  2026-12-14 (below), each test in its own process with the test binary run directly and the two
+  started together, at loadavg1 76.9 to 77.0 before and 82.7 to 93.5 after, the chain walk took 53.8
+  CPU-seconds against 56.4 and 56.5 then, a ratio r of 0.95, and the edits-alone walk 38.7 against
+  39.9 (0.97). So the anchor is A = 717s x max(1, r) = 717s, and every estimate below scales from A.
+  A ratio under 1 does not lower it, because CPU-seconds on this host vary by a tenth or more with
+  load. P9 and P10 are the kind of run-check increase the paragraph on the run checks above warns of,
+  and one has already happened since the anchor was set: on these two walks it cost nothing that shows
+  above load noise. The next need not be free.
+
+  By that anchor the chain walk was at 717s, 0.4% under the floor, and the ring requests walk at
+  717s x 175.1/190.1 = 660s, 8% under it. A run-check increase like T9's (1.07 to 1.9 times a walk's
+  CPU) would put either over the floor. So task 11810 split both by the demand their first move opens
+  (`GateWalk::opening`): the chain walk into three tests ([x], [y], [x, y]) and the ring requests walk
+  into four ([p], [q], [p, q], []). Each part judges the run checks as far as its walk did: the
+  chain's one move short of its longest sessions, the ring's throughout. Each walk's gate twin holds
+  its required counts ("Run it" of the snapshot-function skill), and each walk's list of the demands
+  its first move opens (`AS_A_CHAIN_OPENED_FIRST`, `RING_AS_REQUESTS_OPENED_FIRST`) sits beside its
+  gate walk in `gate.rs`, held to it by a merge-gate test.
+
+  In one release nextest invocation of all 46 wider tests on the main host on 2026-12-15, at loadavg1
+  67.3 before and 87.1 after, every test passed, the slowest in 112.8s
+  (`two_cells_apart_walked_with_budgets_opening_y`). That run had about 4.4 cores (880 CPU-seconds over
+  3.3 minutes, cargo included). Each chain test walks 19,598 sessions, a third of the walk's 58,795
+  (the three sum to all but its session of no move): 717s / 3 = 239s by the estimate, and 84.9 to
+  88.0s measured. Each ring test walks 13,642 sessions, a quarter of the walk's 54,569: 0.25 x 717s x
+  175.1/190.1 = 165s by the estimate, and 70.4 to 73.2s measured. Every estimate is under 600s and
+  every measured wall under 720s. The estimates of all fourteen split tests, task 11648's seven and
+  these seven, scale by session share. A share ignores the per-walk memos each part rebuilds
+  (`Meaning` with its `Fresh` answers, the `Oracle` that R0 judges once per walk, and `Replays`), so
+  a part costs somewhat more than its share, and its estimate is low by that much.
+
+  Task 11513's ten wider tests were not in task 11648's run. One of them is a second walk not split,
   `two_cells_one_reading_the_other_walked_with_edits_alone`, which `GateWalk::opening` cannot split:
   after its setup its first moves include edits, ends and forgets, not only opens. On 2026-12-14 it
   was run in release beside the chain walk, each test in its own process with the test binary run
@@ -309,14 +351,37 @@ and **auditable** — the drift-guard lists exactly what is deferred.
   gate walk plays those of up to three moves, and those of four, one move past the gate, no test
   walks. Measured the same way, at loadavg1 215.5 before and 106.1 after, it took 184.6s and 39.9
   CPU-seconds against the chain walk's 235.1s and 56.5: 717s x 184.6/235.1 = 563s (CPU ratio 0.71),
-  within the floor. The chain walk is still the slowest test not split.
+  within the floor. In task 11810's nextest invocation of all 41 wider tests (above) it took 134.7s
+  beside the chain walk's 190.1s: A x 134.7/190.1 = 508s. Since task 11810 split the chain and ring
+  requests walks, it is the slowest test not split, at 508 to 563s by the two runs on record. The
+  563s is from the more loaded run of 2026-12-14; the 508s is from the same nextest invocation as the
+  chain walk, at about 3.4 cores, whose walls are not loaded walls. A run-check increase of 720/563
+  to 720/508 = 1.28 to 1.42 times its CPU would put it over the floor, inside T9's 1.07 to 1.9. One
+  at T9's median, 1.4, puts it at 711 to 788s: under the floor by the lower estimate, over it by the
+  higher. The next, `a_measure_over_a_shape_walked_as_requests`, is at 461s by the 41-test run
+  (factor 1.56). In the 46-test run the measure-requests walk took 112.5s and the edits-alone walk
+  106.7s, so there the measure-requests walk was the slower, and which of the two is the slowest test
+  not split is within run-to-run noise.
 
   These runs were made from a task agent's session. The lane runs its heavy passes under
   `nice -n 19 ionice -c3` (`DF_VERIFY_ROLE=offline scripts/verify.sh test --scope all --print-plan`),
   so the runs measured the walks and not the lane: no runtime in the lane itself has been measured
-  yet. If a wider walk comes near the ceiling, narrow or split it (its extension in
-  `snapshot_function_wider.rs`, its alphabet, or its parts by `GateWalk::opening`). Do not raise the
-  ceiling.
+  yet. If a wider test's measured wall, or its estimate (above, or by CPU as below), comes over the
+  3x floor (720s), narrow or split it (its extension in `snapshot_function_wider.rs`, its alphabet, or its parts
+  by `GateWalk::opening`). Do not raise the ceiling. The change that makes a wider test slower owns
+  this: a longer walk, a wider alphabet, a new wider twin, a new run check or a new observation such as
+  P9 or P10 re-estimates the slowest tests not split, and splits or narrows one that comes over the
+  floor within that change, as task 11810 did for the walk DA6 had named next to split. The
+  wall-ratio estimate cannot be re-applied as it stands, because the chain walk it scales by is now
+  walked in parts: no run has the whole walk's wall, and neither one part nor the three summed stands
+  in for it (in the 46-test run they would put the edits-alone walk at 717s x 106.7/88.0 = 869s and
+  717s x 106.7/258.1 = 297s). So the change re-estimates by CPU, as the re-anchor above did. It runs
+  the two slowest tests not split, the edits-alone and measure-requests walks, alone in release, each
+  in its own process with the test binary run directly, on the tree before the change and after it,
+  and scales each one's estimate above (508 to 563s, and 461s) by its CPU ratio, after over before.
+  CPU-seconds vary by a tenth or more with load, so the two runs are best made side by side. A
+  recorded figure can stand in for the before run, as 2026-12-14's did for the re-anchor: the
+  edits-alone walk's is 38.7 CPU-seconds (2026-12-15), and the measure-requests walk has none yet.
 
   The wider trial-truth walks, `trial_truth_wider::*` (the heavy filterset's eleventh atom, task
   11620), are heavy members **measured within the tier's 3x false-kill floor**. They are `#[ignore]`d,

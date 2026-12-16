@@ -56,6 +56,9 @@ scripts/flake-density-report.py    tests/infra/test_flake_density_report.sh
 tests/infra/test_flake_density_report.py    tests/infra/test_flake_density_report.sh
 # Task 10282: the helper-mint guard's assertions live in its .py; a .py-only diff selects the wrapper.
 tests/infra/test_no_shared_tmp_python_helpers.py    tests/infra/test_no_shared_tmp_python_helpers.sh
+# Task 11058: an edit to the store-validity coverage record or to its gate's .py selects the gate.
+tests/infra/test_eval_core_store_validity_record.py    tests/infra/test_eval_core_store_validity_record.sh
+.claude/skills/eval-core-store-validity/coverage.toml    tests/infra/test_eval_core_store_validity_record.sh
 # Task 10333: the selective-infra leaf fixture builders; an edit selects every suite that imports them.
 tests/infra/selective_infra_leaf_fixture.py    tests/infra/test_verify_selective_infra_*.sh
 # Task 10333: the selective-infra member-exit record's assertions live in its .py.

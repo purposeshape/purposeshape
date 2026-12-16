@@ -17,11 +17,16 @@ pub const SOLVE_KIND: &str = "instances.test.solve";
 /// What one fresh host answered at each path it was asked.
 pub struct Run {
     answers: HashMap<InstancePath, Asked>,
-    /// How many solve bodies the host ran for them.
-    pub solves: u64,
+    /// The bodies the host ran for them, by kind.
+    pub body_runs: BodyRuns,
 }
 
 impl Run {
+    /// How many solve bodies the host ran.
+    pub fn solves(&self) -> u64 {
+        self.body_runs.of_kind(SOLVE_KIND)
+    }
+
     /// The answer at `path`.
     ///
     /// # Panics
@@ -49,7 +54,7 @@ pub fn asked<'p>(
     quiet(&mut host)?;
     Ok(Run {
         answers,
-        solves: host.body_runs().of_kind(SOLVE_KIND),
+        body_runs: host.body_runs(),
     })
 }
 

@@ -7,7 +7,7 @@ mod mock_kernel_fixtures;
 use mock_kernel_fixtures::{box_op, unit_tet};
 use reify_ir::{
     ExportError, ExportFormat, GeometryError, GeometryHandleId, GeometryKernel, GeometryOp,
-    GeometryQuery, QueryError, TessError, Value,
+    GeometryQuery, QueryError, TessError, Value, kernel_calls,
 };
 use reify_test_support::mocks::MockGeometryKernel;
 
@@ -50,7 +50,7 @@ fn strict_mock_treats_every_handle_a_builder_names_as_live() {
         "both handles of a seeded distance are live; got {distance:?}"
     );
 
-    let faces = kernel.extract_faces(id(10));
+    let faces = kernel_calls::extract_faces(kernel.as_mut(), id(10));
     assert!(
         faces.is_ok(),
         "a seeded extraction parent is live; got {faces:?}"
@@ -86,17 +86,17 @@ fn strict_mock_treats_every_handle_a_builder_names_as_live() {
         "a generic result seeded by with_query_result answers; got {generic:?}"
     );
 
-    let edges = kernel.extract_edges(id(17));
+    let edges = kernel_calls::extract_edges(kernel.as_mut(), id(17));
     assert!(
         matches!(&edges, Err(QueryError::QueryFailed(msg)) if msg == "seeded edges"),
         "a seeded edge-extraction error is answered, not refused; got {edges:?}"
     );
-    let faces = kernel.extract_faces(id(18));
+    let faces = kernel_calls::extract_faces(kernel.as_mut(), id(18));
     assert!(
         matches!(&faces, Err(QueryError::QueryFailed(msg)) if msg == "seeded faces"),
         "a seeded face-extraction error is answered, not refused; got {faces:?}"
     );
-    let vertices = kernel.extract_vertices(id(19));
+    let vertices = kernel_calls::extract_vertices(kernel.as_mut(), id(19));
     assert!(
         matches!(&vertices, Err(QueryError::QueryFailed(msg)) if msg == "seeded vertices"),
         "a seeded vertex-extraction error is answered, not refused; got {vertices:?}"
@@ -163,22 +163,22 @@ fn strict_mock_refuses_an_unknown_id_on_every_handle_taking_path() {
         matches!(exported, Err(ExportError::InvalidHandle(id)) if id == UNKNOWN),
         "export refuses an unknown handle; got {exported:?}"
     );
-    let edges = kernel.extract_edges(UNKNOWN);
+    let edges = kernel_calls::extract_edges(kernel.as_mut(), UNKNOWN);
     assert!(
         matches!(edges, Err(QueryError::InvalidHandle(id)) if id == UNKNOWN),
         "extract_edges refuses an unknown handle; got {edges:?}"
     );
-    let faces = kernel.extract_faces(UNKNOWN);
+    let faces = kernel_calls::extract_faces(kernel.as_mut(), UNKNOWN);
     assert!(
         matches!(faces, Err(QueryError::InvalidHandle(id)) if id == UNKNOWN),
         "extract_faces refuses an unknown handle; got {faces:?}"
     );
-    let vertices = kernel.extract_vertices(UNKNOWN);
+    let vertices = kernel_calls::extract_vertices(kernel.as_mut(), UNKNOWN);
     assert!(
         matches!(vertices, Err(QueryError::InvalidHandle(id)) if id == UNKNOWN),
         "extract_vertices refuses an unknown handle; got {vertices:?}"
     );
-    let compound = kernel.make_compound(&[UNKNOWN]);
+    let compound = kernel_calls::make_compound(kernel.as_mut(), &[UNKNOWN]);
     assert!(
         matches!(compound, Err(GeometryError::InvalidReference(id)) if id == UNKNOWN),
         "make_compound refuses an unknown input; got {compound:?}"
@@ -228,22 +228,22 @@ fn strict_mock_accepts_a_minted_id_on_every_handle_taking_path() {
         exported.is_ok(),
         "export accepts a minted handle; got {exported:?}"
     );
-    let edges = kernel.extract_edges(minted);
+    let edges = kernel_calls::extract_edges(kernel.as_mut(), minted);
     assert!(
         !matches!(edges, Err(QueryError::InvalidHandle(_))),
         "extract_edges accepts a minted handle; got {edges:?}"
     );
-    let faces = kernel.extract_faces(minted);
+    let faces = kernel_calls::extract_faces(kernel.as_mut(), minted);
     assert!(
         !matches!(faces, Err(QueryError::InvalidHandle(_))),
         "extract_faces accepts a minted handle; got {faces:?}"
     );
-    let vertices = kernel.extract_vertices(minted);
+    let vertices = kernel_calls::extract_vertices(kernel.as_mut(), minted);
     assert!(
         !matches!(vertices, Err(QueryError::InvalidHandle(_))),
         "extract_vertices accepts a minted handle; got {vertices:?}"
     );
-    let compound = kernel.make_compound(&[minted]);
+    let compound = kernel_calls::make_compound(kernel.as_mut(), &[minted]);
     assert!(
         compound.is_ok(),
         "make_compound accepts a minted input; got {compound:?}"
@@ -287,7 +287,7 @@ fn default_mock_still_treats_any_unreleased_id_as_live() {
         exported.is_ok(),
         "export accepts a never-minted handle; got {exported:?}"
     );
-    let compound = kernel.make_compound(&[UNKNOWN]);
+    let compound = kernel_calls::make_compound(kernel.as_mut(), &[UNKNOWN]);
     assert!(
         compound.is_ok(),
         "make_compound accepts a never-minted input; got {compound:?}"

@@ -162,7 +162,7 @@ fn assert_one_mismatch_names(
         "expected exactly one mismatch for {subject}, got: {messages:?}"
     );
     let message = about[0];
-    let quoted = |dimension| format!("`{}`", Type::Scalar { dimension });
+    let quoted = |dimension| format!("`{}`", Type::Scalar { dimension }.diagnostic_label());
     let declared = quoted(declared);
     let initializer = quoted(initializer);
     let declared_at = message.find(&declared);
