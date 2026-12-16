@@ -20,8 +20,8 @@
 #                            never adopted and never killed
 #   E_JC_SERVE_SPAWN_FAILED  the serve child died before becoming ready
 #   E_JC_SERVE_NOT_READY     the endpoint never answered as jcodemunch-mcp
-#   E_JC_SERVE_LEAKED        teardown ran and the port is STILL accepting, or
-#                            the serve's process group is STILL alive
+#   E_JC_SERVE_LEAKED        teardown ran and the port was never observed free,
+#                            or the serve's process group is STILL alive
 #
 # Usage:
 #   scripts/with-jcodemunch-serve.sh <command> [args...]
@@ -159,8 +159,8 @@ Refusal markers (stderr, always non-zero exit):
   E_JC_SERVE_SPAWN_FAILED  the serve child died before becoming ready
   E_JC_SERVE_NOT_READY     the endpoint never answered as jcodemunch-mcp within
                            the readiness deadline
-  E_JC_SERVE_LEAKED        teardown ran and the port is STILL accepting, or
-                           the serve's process group is STILL alive — a serve
+  E_JC_SERVE_LEAKED        teardown ran and the port was never observed free,
+                           or the serve's process group is STILL alive — a serve
                            was leaked and must be reclaimed by hand. This is
                            the one marker with a DISTINGUISHABLE exit status:
                            an otherwise-successful run that leaked exits 75, so
@@ -317,18 +317,51 @@ require_tools() {
         die "'${SERVE_CMD[0]}' is not on PATH. Install uv (https://docs.astral.sh/uv/) or add its bin dir — on this host uvx lives at /home/leo/.local/bin/uvx. Use --dry-run to see the exact command that would be run."
 }
 
-# port_is_free <port> — does NOTHING accept a connection there right now?
+# port_probe <port> — ONE bounded connect to 127.0.0.1:<port>, three outcomes:
+#
+#   0  ACCEPTED       a listener completed the connect
+#   1  REFUSED        nothing is listening (bash's failed /dev/tcp redirection
+#                     exits 1)
+#   2  INDETERMINATE  the probe could not tell: 124 is the connect not completing
+#                     within the bound, 125-127 is timeout or bash failing to run,
+#                     and 128 and up is the probe being killed
+#
+# The status is also left in PORT_PROBE_STATUS, for a caller that reports it.
 #
 # A bounded pure-bash /dev/tcp connect, the same primitive α's `Drop for Serve`
-# uses (`TcpStream::connect_timeout`) and
-# deliberately not a second dependency: this is called both here in preflight
-# and in the teardown free-wait, so one implementation serves both and the two
-# cannot drift. `timeout 1` bounds it — a loopback connect to a closed port is
-# refused immediately, but a bare /dev/tcp open has no ceiling of its own and
-# this must never be the thing that hangs a teardown.
-port_is_free() {
-    local port="$1"
-    ! timeout 1 bash -c "exec 3<>/dev/tcp/127.0.0.1/$port" 2>/dev/null
+# uses (`TcpStream::connect_timeout`) and deliberately not a second dependency.
+# `timeout 1` bounds it: a bare /dev/tcp open has no ceiling of its own and this
+# must never be the thing that hangs a teardown.
+#
+# Every consumer asks one of the two predicates below and acts only on POSITIVE
+# evidence for the claim it makes. Preflight accuses a listener of existing, so
+# it needs an ACCEPTED connect. Teardown clears the port, so it needs a REFUSED
+# one. On loopback a closed port refuses at once, so a timeout is never evidence
+# of a free port: it is a listener whose accept queue is full, or a probe starved
+# past its bound.
+PORT_PROBE_STATUS=2
+port_probe() {
+    local port="$1" rc=0
+    timeout 1 bash -c "exec 3<>/dev/tcp/127.0.0.1/$port" 2>/dev/null || rc=$?
+    case "$rc" in
+        0) PORT_PROBE_STATUS=0 ;;
+        1) PORT_PROBE_STATUS=1 ;;
+        *) PORT_PROBE_STATUS=2 ;;
+    esac
+    return "$PORT_PROBE_STATUS"
+}
+
+# port_proven_listening <port> / port_proven_free <port> — the two verdicts
+# derived from port_probe. An indeterminate probe is neither.
+port_proven_listening() {
+    local rc=0
+    port_probe "$1" || rc=$?
+    [ "$rc" -eq 0 ]
+}
+port_proven_free() {
+    local rc=0
+    port_probe "$1" || rc=$?
+    [ "$rc" -eq 1 ]
 }
 
 require_tools
@@ -350,7 +383,7 @@ require_tools
 # The diagnostic names `ss -ltnp` for the same reason α's `finish_teardown`
 # does: the port number alone does not tell an operator WHICH process to
 # reclaim.
-if ! port_is_free "$PORT"; then
+if port_proven_listening "$PORT"; then
     refuse E_JC_SERVE_PORT_BUSY \
         "something is already accepting on 127.0.0.1:$PORT. This script never adopts a serve it did not spawn (unknown pin, unknown identity lever — it may answer for leodearden/reify instead of local/reify-4ae45bbd) and never kills one either. Find the listener with 'ss -ltnp | grep $PORT' and stop it, or pass --port N to use a different port."
 fi
@@ -515,12 +548,10 @@ cleanup() {
     # Bounded free-wait to a 10 s deadline, escalating ONCE to -KILL at the 5 s
     # mark — α's `Drop for Serve` deadlines. Both conditions are re-observed each
     # iteration: -TERM is asynchronous, so the port and the group stop at
-    # slightly different moments and either can be the laggard. port_is_free is
-    # the same probe preflight used, so "free" means the same thing at both ends
-    # of the run.
+    # slightly different moments and either can be the laggard.
     # WALL CLOCK, NOT POLL ITERATIONS — the same accounting correction made in
     # await_ready, and for the same reason. Counting iterations and calling each
-    # one 0.1 s undercounts: every pass also forks `port_is_free` (a `timeout 1`
+    # one 0.1 s undercounts: every pass also forks `port_probe` (a `timeout 1`
     # /dev/tcp probe) and `group_gone` on top of the `sleep 0.1`, so on a loaded
     # pool host a 100-iteration loop routinely ran 13-15 s, and in the case where
     # the connect probe actually hits its `timeout 1` it ran to ~100 s. That is
@@ -529,9 +560,11 @@ cleanup() {
     # escalation the real values the comment above claims they are.
     local started=$SECONDS escalated=0
     TEARDOWN_PORT_FREE=0
+    TEARDOWN_PORT_PROBE=2
     TEARDOWN_GROUP_GONE=0
     while [ $((SECONDS - started)) -lt "$TEARDOWN_DEADLINE_SECS" ]; do
-        if port_is_free "$PORT"; then TEARDOWN_PORT_FREE=1; else TEARDOWN_PORT_FREE=0; fi
+        if port_proven_free "$PORT"; then TEARDOWN_PORT_FREE=1; else TEARDOWN_PORT_FREE=0; fi
+        TEARDOWN_PORT_PROBE="$PORT_PROBE_STATUS"
         if group_gone; then TEARDOWN_GROUP_GONE=1; else TEARDOWN_GROUP_GONE=0; fi
         if [ "$TEARDOWN_PORT_FREE" -eq 1 ] && [ "$TEARDOWN_GROUP_GONE" -eq 1 ]; then
             break
@@ -616,13 +649,24 @@ finish_teardown() {
     # surviving group with the port already released is a stray process that
     # blocks nothing and is found with `ps`. A single blended message would be
     # wrong for one of them every time it printed.
-    local what why
+    #
+    # THE PORT HALF SAYS ONLY WHAT WAS OBSERVED. "Still accepting" is claimed only
+    # after the last probe was ACCEPTED; after an indeterminate probe the port
+    # merely never proved free.
+    local what why port_what port_why
+    if [ "${TEARDOWN_PORT_PROBE:-2}" -eq 0 ]; then
+        port_what="port $PORT is still accepting"
+        port_why="the next invocation will refuse E_JC_SERVE_PORT_BUSY"
+    else
+        port_what="port $PORT never proved free (its connect could not complete within 1 s)"
+        port_why="the next invocation may not get the port"
+    fi
     if [ "${TEARDOWN_PORT_FREE:-0}" -ne 1 ] && [ "${TEARDOWN_GROUP_GONE:-0}" -ne 1 ]; then
-        what="port $PORT is still accepting and process group ${SERVE_PGID:-<none>} is still alive"
-        why="it will keep holding the port, so the next invocation will refuse E_JC_SERVE_PORT_BUSY. Find it with 'ss -ltnp | grep $PORT'"
+        what="$port_what and process group ${SERVE_PGID:-<none>} is still alive"
+        why="it may keep holding the port, so $port_why. Find it with 'ss -ltnp | grep $PORT'"
     elif [ "${TEARDOWN_PORT_FREE:-0}" -ne 1 ]; then
-        what="port $PORT is still accepting"
-        why="the next invocation will refuse E_JC_SERVE_PORT_BUSY. Find it with 'ss -ltnp | grep $PORT'"
+        what="$port_what"
+        why="$port_why. Find it with 'ss -ltnp | grep $PORT'"
     else
         what="process group ${SERVE_PGID:-<none>} is still alive (the port was released)"
         # The awk program MUST be emitted single-quoted with a literal `$2`, so an
