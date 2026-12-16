@@ -841,8 +841,9 @@ assert "F4: ...with no sentinel on stdout" test -z "$OUT"
 assert "F4: stderr warns the --mount looks like the XFS mount" \
     bash -c 'printf "%s\n" "$1" | grep -qF "looks like the XFS mount"' _ "$ERR_OUT"
 
-# Negative controls: a real worktrees dir (its *.lock lane lock exists) gets no
-# note, and neither does a mount-shaped --mount that --lock-path made irrelevant.
+# Negative controls. A real worktrees dir gets no note: it has no worktrees/
+# child, so the predicate's FIRST arm silences it (its lane lock plays no part).
+# Neither does a mount-shaped --mount that --lock-path made irrelevant.
 run_guard check --mount "$F_XFS/worktrees"
 assert "F4: a real worktrees dir is probed (exit 3)" test "$RC" -eq 3
 assert "F4: ...and carries no looks-like-mount note" \
@@ -851,6 +852,21 @@ run_guard check --mount "$F_XFS" --lock-path "$F_LOCK"
 assert "F4: --lock-path with a mount-shaped --mount probes the named lock (exit 3)" \
     test "$RC" -eq 3
 assert "F4: ...and carries no looks-like-mount note (the mount is not consulted)" \
+    bash -c '! printf "%s\n" "$1" | grep -qF "looks like the XFS mount"' _ "$ERR_OUT"
+
+# The lane-lock arm: a dir that HAS a worktrees/ child but also holds a lane lock
+# (`<lane>.lock`) is a worktrees dir that happens to contain an entry named
+# worktrees, not the XFS mount, so it gets no note. Only the lane lock tells it
+# apart from F4's mount-shaped dir above, so this is the case that fails if the
+# predicate stops looking for lane locks.
+F_WT_WITH_CHILD="$(mktemp -d /tmp/test-warm-lane-lock-guard-f-wtchild-XXXXXX)"
+_TMPDIRS+=("$F_WT_WITH_CHILD")
+mkdir -p "$F_WT_WITH_CHILD/worktrees" "$F_WT_WITH_CHILD/_lane-0"
+touch "$F_WT_WITH_CHILD/_lane-0.lock"
+run_guard check --mount "$F_WT_WITH_CHILD"
+assert "F4: a worktrees/ child beside a lane lock is still a verdict (exit 0)" \
+    test "$RC" -eq 0
+assert "F4: ...and the lane lock silences the looks-like-mount note" \
     bash -c '! printf "%s\n" "$1" | grep -qF "looks like the XFS mount"' _ "$ERR_OUT"
 
 _release_lane_lock

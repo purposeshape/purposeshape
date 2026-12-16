@@ -3450,13 +3450,29 @@ assert "V4: ...is taken literally (resident=0)" \
 assert "V4: ...and stderr warns it looks like the XFS mount" \
     bash -c 'printf "%s\n" "$1" | grep -qF "looks like the XFS mount"' _ "$ERR_OUT"
 
-# Negative control: a real worktrees dir, once a lane lock exists there, carries
-# no such note.
+# Negative control: a real worktrees dir carries no such note. It has no
+# worktrees/ child, so the predicate's FIRST arm silences it; the lane lock
+# touched here plays no part in that.
 touch "$V_XFS/worktrees/_lane-0.lock"
 ORACLE_MAP="$V_MAP" run_helper --mount "$V_XFS/worktrees" --status-cmd "$V_ORACLE"
 assert "V4: a real worktrees dir exits 0 with resident=2" \
     bash -c '[ "$1" -eq 0 ] && [ "$2" = "2" ]' _ "$RC" "$(_headroom_field "$OUT" resident)"
 assert "V4: ...and carries no looks-like-mount note" \
+    bash -c '! printf "%s\n" "$1" | grep -qF "looks like the XFS mount"' _ "$ERR_OUT"
+
+# The lane-lock arm: a worktrees dir that HAS a worktrees/ child (one lane, its
+# `<lane>.lock`, and a stray worktrees/ entry) is not the XFS mount, so it gets
+# no note. Only the lane lock tells it apart from V4's mount-shaped dir above,
+# so this is the case that fails if the predicate stops looking for lane locks.
+V_WT_WITH_CHILD="$(mktemp -d /tmp/test-warm-lane-audit-v-wtchild-XXXXXX)"
+_TMPDIRS+=("$V_WT_WITH_CHILD")
+mkdir -p "$V_WT_WITH_CHILD/worktrees"
+make_lane "$V_WT_WITH_CHILD/_lane-0"
+touch "$V_WT_WITH_CHILD/_lane-0.lock"
+ORACLE_MAP="$V_MAP" run_helper --mount "$V_WT_WITH_CHILD" --status-cmd "$V_ORACLE"
+assert "V4: a worktrees/ child beside a lane lock exits 0 with resident=1" \
+    bash -c '[ "$1" -eq 0 ] && [ "$2" = "1" ]' _ "$RC" "$(_headroom_field "$OUT" resident)"
+assert "V4: ...and the lane lock silences the looks-like-mount note" \
     bash -c '! printf "%s\n" "$1" | grep -qF "looks like the XFS mount"' _ "$ERR_OUT"
 
 test_summary
