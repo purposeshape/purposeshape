@@ -1230,34 +1230,38 @@ mod tests {
     }
 
     #[test]
-    fn angle_within_matches_the_clamped_acos_expression() {
-        let cases: [([f64; 3], [f64; 3], f64); 6] = [
-            ([0.0, 0.0, 1.0], [0.0, 0.0, 1.0], 0.0),
+    fn angle_within_accepts_exactly_the_angles_within_tol() {
+        // (a, b, tol, expected): each expected verdict is an independent
+        // literal, not a recomputation of the helper's own expression.
+        let cases: [([f64; 3], [f64; 3], f64, bool); 6] = [
+            // Parallel at tol 0: angle 0 <= 0.
+            ([0.0, 0.0, 1.0], [0.0, 0.0, 1.0], 0.0, true),
+            // Perpendicular at exactly π/2: the boundary is inclusive.
             (
                 [0.0, 0.0, 1.0],
                 [1.0, 0.0, 0.0],
                 std::f64::consts::FRAC_PI_2,
+                true,
             ),
-            ([0.0, 0.0, 1.0], [0.0, 0.0, -1.0], 3.0),
+            // Anti-parallel: angle π exceeds tol 3.0.
+            ([0.0, 0.0, 1.0], [0.0, 0.0, -1.0], 3.0, false),
             // Slightly over-unit operands: the raw dot exceeds 1.0 (and
             // -1.0), so acos would be NaN without the clamp.
-            ([0.0, 0.0, 1.0 + 1e-12], [0.0, 0.0, 1.0 + 1e-12], 0.0),
+            ([0.0, 0.0, 1.0 + 1e-12], [0.0, 0.0, 1.0 + 1e-12], 0.0, true),
             (
                 [0.0, 0.0, 1.0 + 1e-12],
                 [0.0, 0.0, -1.0 - 1e-12],
                 std::f64::consts::PI,
+                true,
             ),
-            ([0.6, 0.8, 0.0], [0.8, 0.6, 0.0], 0.2),
+            // dot = 0.96, angle = acos(0.96) ≈ 0.284 rad, outside tol 0.2.
+            ([0.6, 0.8, 0.0], [0.8, 0.6, 0.0], 0.2, false),
         ];
-        for (a, b, tol) in cases {
-            // Spelled through a binding so this oracle line is not itself a
-            // second copy of the selector-resolution-normal-cone pattern.
-            let dot = dot3(a, b);
-            let expected = dot.clamp(-1.0, 1.0).acos() <= tol;
+        for (a, b, tol, expected) in cases {
             assert_eq!(
                 angle_within(a, b, tol),
                 expected,
-                "angle_within({a:?}, {b:?}, {tol}) must equal the clamped-acos expression"
+                "angle_within({a:?}, {b:?}, {tol})"
             );
         }
         // The over-unit parallel case is accepted at tol 0 only because of
