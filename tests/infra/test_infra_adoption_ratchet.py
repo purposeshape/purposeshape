@@ -37,6 +37,19 @@ SET_COMPOSITION_ROW = "selector-resolution-set-composition"
 NORMAL_CONE_ROW = "selector-resolution-normal-cone"
 ATTRIBUTE_TABLE_WALK_ROW = "selector-resolution-attribute-table-walk"
 SELECTOR_RESOLUTION_ROWS = (SET_COMPOSITION_ROW, NORMAL_CONE_ROW, ATTRIBUTE_TABLE_WALK_ROW)
+# warm-lane S20 L1 (#8624): PRD
+# docs/prds/v0_6/warm-lane-scripts-one-lock-one-env-one-oracle.md L1, R7 M7.
+# scripts/lib_lane_lock.sh is the one owner of the lane-lock path and FD open.
+LANE_LOCK_PATH_ROW = "lane-lock-path-construction"
+LANE_LOCK_EXEC_ROW = "lane-lock-exec-open"
+LANE_LOCK_ROWS = (LANE_LOCK_PATH_ROW, LANE_LOCK_EXEC_ROW)
+LANE_LOCK_SCRIPTS = (
+    "scripts/seed-warm-lane.sh",
+    "scripts/thin-warm-lane.sh",
+    "scripts/warm-lane-gc.sh",
+    "scripts/warm-lane-lock-guard.sh",
+    "scripts/warm-lane-audit.sh",
+)
 # The crate each bespoke-kernel-double row scans.
 KERNEL_DOUBLE_ROW_CRATES = {
     KERNEL_DOUBLE_EVAL_ROW: "reify-eval",
@@ -501,6 +514,61 @@ class RealManifest(TempRoot):
         (after,) = ar.evaluate((row,), self.root)
         self.assertEqual(after.count, 2)
         self.assertIsNotNone(after.violation)
+
+    def test_lane_lock_rows_hold_every_warm_lane_lock_script_at_zero(self):
+        for pattern_id in LANE_LOCK_ROWS:
+            with self.subTest(pattern_id):
+                row = self.real_row(pattern_id)
+                self.assertEqual(row.ceiling, 0)
+                self.assertEqual(row.owner, "S20 L1 #8624")
+                (result,) = ar.evaluate((row,), REPO_ROOT)
+                for rel in LANE_LOCK_SCRIPTS:
+                    self.assertIn(rel, result.files)
+
+    def test_lane_lock_path_row_matches_every_historical_construction(self):
+        pattern = self.real_row(LANE_LOCK_PATH_ROW).pattern
+        for shape in ('LANE_LOCK="${LANE_DIR}.lock"',
+                      '        local lane_lock="${WORKTREES_DIR}/${name}.lock"',
+                      '        local orphan_lock="${WORKTREES_DIR}/${name}.lock"',
+                      'LOCK="${LOCK_PATH:-$MOUNT/$LANE.lock}"',
+                      '    live="$(_probe_live "$MOUNT/$name.lock")"',
+                      '_p "$1.lock"',
+                      '_p "${1}.lock"'):
+            with self.subTest(shape):
+                self.assertEqual(ar.code_line_hits(shape, pattern), (1,))
+
+    def test_lane_lock_path_row_ignores_gen_locks_other_sidecars_and_lib_calls(self):
+        pattern = self.real_row(LANE_LOCK_PATH_ROW).pattern
+        for shape in ('        if { exec 9<"${gen}.lock"; } 2>/dev/null && flock -s 9; then',
+                      'touch "$base/target.gen.1.lock"',
+                      'stamp="${LANE_DIR}.seed-stamp.json"',
+                      'an EXCLUSIVE flock on the sibling ${LANE_DIR}.lock across the whole run',
+                      'LANE_LOCK="$(lane_lock_path "$LANE_DIR")"'):
+            with self.subTest(shape):
+                self.assertEqual(ar.code_line_hits(shape, pattern), ())
+
+    def test_lane_lock_exec_row_matches_write_opens_and_ignores_closes_and_reads(self):
+        pattern = self.real_row(LANE_LOCK_EXEC_ROW).pattern
+        for shape in ('exec 9>"$LANE_LOCK"', '        exec 8>"$lane_lock"'):
+            with self.subTest(match=shape):
+                self.assertEqual(ar.code_line_hits(shape, pattern), (1,))
+        for shape in ('exec 8>&-', '        exec 9>&- || true', 'exec 9<"${gen}.lock"'):
+            with self.subTest(ignore=shape):
+                self.assertEqual(ar.code_line_hits(shape, pattern), ())
+
+    def test_re_adding_a_lane_lock_construction_reds_both_rows(self):
+        rel = "scripts/thin-warm-lane.sh"
+        target = self.root / rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(REPO_ROOT / rel, target)
+        rows = tuple(self.real_row(pattern_id) for pattern_id in LANE_LOCK_ROWS)
+        before = {r.row.pattern_id: r.count for r in ar.evaluate(rows, self.root)}
+        with target.open("a") as fh:
+            fh.write('exec 8>"$x"\nL="${D}.lock"\n')
+        for result in ar.evaluate(rows, self.root):
+            with self.subTest(result.row.pattern_id):
+                self.assertEqual(result.count, before[result.row.pattern_id] + 1)
+                self.assertIsNotNone(result.violation)
 
 
 class LiveTree(unittest.TestCase):
