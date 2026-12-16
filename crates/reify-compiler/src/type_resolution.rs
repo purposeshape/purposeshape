@@ -272,10 +272,13 @@ impl<'a> ResolutionCtx<'a> {
 
     /// This context with `fallback` as its enum fallback, replacing any it had.
     ///
-    /// The fallback is present only inside the dynamic extents listed in PRD
-    /// `docs/prds/v0_6/compiler-module-namespace.md` D7, each derived at the
-    /// extent's entry and passed to everything that runs in it. Whether it
-    /// should be present everywhere is undecided there.
+    /// The fallback is present only inside some dynamic extents: a site derives
+    /// it at an extent's entry and passes the derived context to everything that
+    /// runs in that extent (the rule is PRD
+    /// `docs/prds/v0_6/compiler-module-namespace.md` D7). The sites are what
+    /// `git grep -n with_enum_fallback -- crates/reify-compiler/src` finds: that
+    /// search is the authority, and no list of them is kept. Whether the
+    /// fallback should be present everywhere is undecided.
     pub(crate) fn with_enum_fallback<'b>(&self, fallback: &'b EnumFallback) -> ResolutionCtx<'b>
     where
         'a: 'b,

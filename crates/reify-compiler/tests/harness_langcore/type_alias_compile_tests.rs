@@ -1800,8 +1800,9 @@ mod alias_to_entity_type_other_emit_sites {
 // body's ENUM-ness is only visible where the resolution context carries an enum
 // fallback. Which sites derive one, and which own a PRIVATE enum namespace
 // instead, is inventoried once on `unresolved_alias_body_name` in
-// `type_resolution.rs`; `grep -rn 'with_enum_fallback' crates/` is the
-// authority. Do not restate it here — this module only needs the two facts below.
+// `type_resolution.rs`; `git grep -n with_enum_fallback -- crates/reify-compiler/src`
+// is the authority. Do not restate it here — this module only needs the two facts
+// below.
 //
 // TWO positions install no scope, and their private namespace is consulted by a
 // post-hoc `.or_else(..)` fallback keyed on the OUTER name — the ALIAS name
