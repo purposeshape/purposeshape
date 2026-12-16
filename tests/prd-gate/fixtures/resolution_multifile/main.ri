@@ -1,0 +1,7 @@
+module main
+
+import parts
+
+structure def Assembly {
+    sub p : Pulley
+}
