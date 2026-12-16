@@ -1,3 +1,153 @@
+//! The resolution of a coordinate to the mesh nodes a coordinate-addressed
+//! target acts on (coordinate-target-fea C2), kind-agnostic: it names no
+//! stdlib kind, decodes no `Value` and builds no `Diagnostic`, so every
+//! coordinate kind and both the static and modal solve paths share one rule.
+//! Semantics and limits: docs/notes/fea-point-supports.md.
+
+use reify_core::SourceSpan;
+
+/// One decoded coordinate target (coordinate-target-fea C2): the SI point
+/// `at`, the SI patch `radius` (finite, non-negative), and the
+/// construction-site span its diagnostics point at.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct PointTarget {
+    pub at: [f64; 3],
+    pub radius: f64,
+    pub span: Option<SourceSpan>,
+}
+
+impl PointTarget {
+    /// The decoder establishes the invariant; a target built anywhere else
+    /// is checked here, since a NaN radius would silently shrink its patch
+    /// to the nearest node and a negative one act as its magnitude.
+    fn debug_assert_valid(&self) {
+        debug_assert!(
+            self.at.iter().all(|c| c.is_finite()) && self.radius.is_finite() && self.radius >= 0.0,
+            "a PointTarget needs a finite `at` and a finite, non-negative `radius`: {self:?}"
+        );
+    }
+}
+
+/// Every node within `target.radius` of `target.at` (boundary inclusive),
+/// else the single nearest node: a patch is never empty. Sorted ascending.
+/// Corner and midside nodes alike: only the coordinates in `coords` count.
+pub(crate) fn patch_nodes(target: &PointTarget, coords: &[[f64; 3]]) -> Vec<usize> {
+    target.debug_assert_valid();
+    let radius2 = target.radius * target.radius;
+    let patch: Vec<usize> = coords
+        .iter()
+        .enumerate()
+        .filter(|(_, p)| distance2(p, &target.at) <= radius2)
+        .map(|(i, _)| i)
+        .collect();
+    if patch.is_empty() {
+        vec![nearest_node(coords, target.at)]
+    } else {
+        patch
+    }
+}
+
+/// The longest edge over the corner connectivity of `tets`.
+pub(crate) fn max_tet_edge_length(coords: &[[f64; 3]], tets: &[[usize; 4]]) -> f64 {
+    const EDGES: [(usize, usize); 6] = [(0, 1), (0, 2), (0, 3), (1, 2), (1, 3), (2, 3)];
+    tets.iter()
+        .flat_map(|tet| EDGES.iter().map(move |&(a, b)| (tet[a], tet[b])))
+        .map(|(a, b)| distance2(&coords[a], &coords[b]).sqrt())
+        .fold(0.0, f64::max)
+}
+
+/// A target point `at` whose nearest mesh node lies `nearest_distance` away,
+/// farther than the mesh's longest tet edge `h_max`: provably off the body.
+/// The caller formats it into its own kind's diagnostic.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct OffBody {
+    pub at: [f64; 3],
+    pub nearest_distance: f64,
+    pub h_max: f64,
+}
+
+/// `Err` when `target.at` is provably outside the meshed body: a point
+/// inside lies in some tet, hence within that tet's diameter (≤ `h_max`) of
+/// a node.
+pub(crate) fn check_on_body(
+    target: &PointTarget,
+    coords: &[[f64; 3]],
+    h_max: f64,
+) -> Result<(), OffBody> {
+    target.debug_assert_valid();
+    let nearest = nearest_node(coords, target.at);
+    let nearest_distance = distance2(&coords[nearest], &target.at).sqrt();
+    if nearest_distance <= h_max {
+        Ok(())
+    } else {
+        Err(OffBody {
+            at: target.at,
+            nearest_distance,
+            h_max,
+        })
+    }
+}
+
+fn distance2(p: &[f64; 3], q: &[f64; 3]) -> f64 {
+    (0..3).map(|k| (p[k] - q[k]) * (p[k] - q[k])).sum()
+}
+
+/// Index of the mesh node nearest `target` in Euclidean distance; an exact tie
+/// resolves to the lowest index.
+///
+/// Fail-closed, never panics (PRD `compute-fea-hardening.md` Resolved design
+/// decision 5): normalizes a non-finite squared distance to `+INFINITY` so a
+/// non-finite node/target coordinate can never win an [`f64::total_cmp`]
+/// pick, and emits a WARN as telemetry. Assumes coordinates stay within a
+/// non-overflowing range — an extreme but finite coordinate that overflows
+/// `dist2` to `+INFINITY` trips the same guard/WARN. See the tests below for
+/// the NaN-sign-bit and infinite-coordinate edge cases this covers.
+pub(crate) fn nearest_node(nodes: &[[f64; 3]], target: [f64; 3]) -> usize {
+    let dist2 = |p: &[f64; 3]| -> f64 {
+        let dx = p[0] - target[0];
+        let dy = p[1] - target[1];
+        let dz = p[2] - target[2];
+        dx * dx + dy * dy + dz * dz
+    };
+
+    // Latches on any non-finite dist2 (NaN, or +INFINITY from a non-finite
+    // or overflowing coordinate) for the WARN below, and normalizes NaN to
+    // +INFINITY so it can never win the total_cmp pick (see doc comment).
+    let saw_non_finite = std::cell::Cell::new(false);
+    let key = |p: &[f64; 3]| -> f64 {
+        let d = dist2(p);
+        if !d.is_finite() {
+            saw_non_finite.set(true);
+        }
+        if d.is_nan() { f64::INFINITY } else { d }
+    };
+
+    // Precompute each node's key once, rather than inside the `min_by`
+    // comparator (which would otherwise re-run it ~2(n-1) times over the
+    // node set for a single pick).
+    let nearest = nodes
+        .iter()
+        .enumerate()
+        .map(|(i, p)| (i, key(p)))
+        .min_by(|(_, a), (_, b)| a.total_cmp(b))
+        .map(|(i, _)| i)
+        .expect("mesh has at least one node");
+
+    if saw_non_finite.get() {
+        tracing::warn!(
+            target: "reify_eval::compute_targets::node_patch",
+            reason = "non_finite_squared_distance",
+            n_nodes = nodes.len(),
+            "nearest_node: non-finite squared distance (non-finite or \
+             overflowing node/target coordinate); falling back to total_cmp \
+             for a deterministic nearest-node pick (a support anchor may be \
+             mis-placed)"
+        );
+    }
+
+    nearest
+}
+
 #[cfg(test)]
 pub(crate) mod test_mesh {
     /// A row of `nx` unit cubes along x, each split into the 6 Freudenthal tets
@@ -42,7 +192,9 @@ pub(crate) mod test_mesh {
 #[cfg(test)]
 mod tests {
     use super::test_mesh::freudenthal_row;
-    use super::{OffBody, PointTarget, check_on_body, max_tet_edge_length, nearest_node, patch_nodes};
+    use super::{
+        OffBody, PointTarget, check_on_body, max_tet_edge_length, nearest_node, patch_nodes,
+    };
 
     fn target(at: [f64; 3], radius: f64) -> PointTarget {
         PointTarget {

@@ -226,7 +226,8 @@ use super::shell_solve::{
 
 // Task 2929: FEA diagnostic mapping glue.
 use super::fea_diagnostics::{fea_diagnostic_to_core, fea_structured_detail};
-use super::point_support::{self, PointTarget};
+use super::node_patch::{self, PointTarget};
+use super::point_support;
 use super::stdlib_inputs::{
     AdaptiveParams, ComponentRead, DecodeFailure, DecodeStdlibInput, DensityNeed,
     ELASTIC_STATIC_HONORED_SET, ElasticOptions, ExecutionParams, FaceSupportSpec, GravitySpec,
@@ -2857,7 +2858,7 @@ fn point_support_violations(
             (&synthetic.coords, &synthetic.tet_connectivity)
         }
     };
-    let h_max = point_support::max_tet_edge_length(coords, tets);
+    let h_max = node_patch::max_tet_edge_length(coords, tets);
     let mut violations = point_support::off_body_errors(points, coords, h_max);
     if !apply_face_clamp {
         violations.extend(point_support::rigid_restraint_error(points, coords));
@@ -2876,7 +2877,7 @@ fn dirichlet_nodes(face_nodes: &[usize], coords: &[[f64; 3]], bcs: &CantileverBc
     let points = bcs
         .point_supports
         .iter()
-        .flat_map(|target| point_support::patch_nodes(target, coords));
+        .flat_map(|target| node_patch::patch_nodes(target, coords));
     let nodes: BTreeSet<usize> = face.iter().copied().chain(points).collect();
     nodes.into_iter().collect()
 }
@@ -5591,7 +5592,7 @@ mod tests {
     fn patch_union(points: &[PointTarget], coords: &[[f64; 3]]) -> BTreeSet<usize> {
         points
             .iter()
-            .flat_map(|point| point_support::patch_nodes(point, coords))
+            .flat_map(|point| node_patch::patch_nodes(point, coords))
             .collect()
     }
 

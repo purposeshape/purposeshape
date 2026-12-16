@@ -20,7 +20,8 @@ use super::{
     required_value, structure_fields,
 };
 use crate::arg_acceptance::length_spec;
-use crate::compute_targets::point_support::{POINT_SUPPORT, PointTarget};
+use crate::compute_targets::node_patch::PointTarget;
+use crate::compute_targets::point_support::POINT_SUPPORT;
 
 /// The trait every support conforms to: the path of a support whose kind is
 /// not known.
