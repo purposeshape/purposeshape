@@ -256,3 +256,7 @@ selector-resolution-attribute-table-walk | \(attr\.local_index, *kernel_handle\.
 # script, lock or not.
 lane-lock-path-construction | ([^n}0-9]|[^e]n|[^g]en|[${][0-9])[}]?[.]lock[}]?" | scripts/*warm-lane*.sh | 0 | S20 L1 #8624
 lane-lock-exec-open | exec +([0-9]+|[{][A-Za-z_][A-Za-z0-9_]*[}]) *<?>[^&] | scripts/*warm-lane*.sh | 0 | S20 L1 #8624
+# wallclock-engine-in-test: the Rust wall-clock guard's engine has one home,
+# tests/infra/wallclock_rust_guard_lib.sh, which the live gate sources; so the
+# gate file defines no detector of its own.
+wallclock-engine-in-test | ^_detect_rust_wallclock_deadline\(\) | tests/infra/test_no_new_wallclock_rust_deadlines.sh | 0 | ι #8703
