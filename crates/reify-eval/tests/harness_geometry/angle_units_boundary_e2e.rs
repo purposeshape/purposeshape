@@ -27,6 +27,13 @@ struct Built {
 /// answer it has no topology fixture for a `box`, so primitive attribute
 /// seeding emits a `topology-attribute seeding failed` Warning on every box
 /// fixture. That Warning comes from the test double, not from the angle path.
+///
+/// `reify_test_support::build_against_mock_kernel` constructs its own bare
+/// `MockGeometryKernel::new()` and takes no kernel, so it cannot carry that
+/// extractor; hence this local copy of the engine wiring. The scheduler pin is
+/// not redundant with the default: `Engine::new` reads `REIFY_BUILD_SCHEDULER`
+/// from the process environment, and the pin keeps an inherited `legacy` from
+/// changing what these rows measure.
 fn build(source: &str) -> Built {
     let compiled = compile_source_with_stdlib(source);
     let kernel = MockGeometryKernel::new().with_topology_extractor(|_, _| Ok(Vec::new()));
@@ -75,7 +82,7 @@ fn errors(diagnostics: &[Diagnostic]) -> Vec<&Diagnostic> {
 }
 
 /// Every diagnostic, in either layer, that reads as an argument rejection.
-fn rejection_lines(built: &Built) -> Vec<&Diagnostic> {
+fn rejection_diagnostics(built: &Built) -> Vec<&Diagnostic> {
     built
         .compile
         .iter()
@@ -100,7 +107,7 @@ fn revolve_full_synthesized_tau_survives_the_angle_gate() {
         compile_errors.is_empty(),
         "revolve_full must compile clean; {REVOLVE_FULL_BLAME}; got: {compile_errors:#?}"
     );
-    let rejections = rejection_lines(&built);
+    let rejections = rejection_diagnostics(&built);
     assert!(
         rejections.is_empty(),
         "no layer may reject revolve_full's angle; {REVOLVE_FULL_BLAME}; got: {rejections:#?}"
@@ -375,13 +382,21 @@ fn angle_slot_arity_forms_do_not_misfire() {
     ] {
         let built = build(&structure(lets));
         let mismatches = arg_type_mismatches(&built.compile);
-        if !mismatches.is_empty() {
-            failures.push(format!("{label}: drew ArgTypeMismatch {mismatches:#?}"));
+        // Unfiltered: a fixture that stops compiling (a retired arity form, a
+        // renamed helper) draws some other Error and no ArgTypeMismatch, which
+        // would leave the code-filtered check above green and vacuous.
+        let compile_errors = errors(&built.compile);
+        if !mismatches.is_empty() || !compile_errors.is_empty() {
+            failures.push(format!(
+                "{label}: expected no ArgTypeMismatch and no compile Error; compile: {:#?}",
+                messages(&built.compile)
+            ));
         }
     }
     assert!(
         failures.is_empty(),
-        "a dimensioned angle in every arity form must draw no ArgTypeMismatch:\n\n{}",
+        "a dimensioned angle in every arity form must compile with no Error, \
+         ArgTypeMismatch included:\n\n{}",
         failures.join("\n\n")
     );
 
@@ -510,7 +525,7 @@ fn dimensioned_angles_build_clean_with_unchanged_angle_rad() {
                     messages(&built.build)
                 ));
             }
-            let rejections = rejection_lines(&built);
+            let rejections = rejection_diagnostics(&built);
             if !rejections.is_empty() {
                 failures.push(format!("{label}: rejection diagnostic {rejections:#?}"));
             }
@@ -543,12 +558,7 @@ fn unit_vector_direction_components_stay_bare() {
         noisy.is_empty(),
         "revolve with bare dir(...) components must have no Warning or Error; got: {noisy:#?}"
     );
-    let rejections: Vec<&Diagnostic> = revolve
-        .compile
-        .iter()
-        .chain(revolve.build.iter())
-        .filter(|d| d.message.contains("argument expects"))
-        .collect();
+    let rejections = rejection_diagnostics(&revolve);
     assert!(
         rejections.is_empty(),
         "bare direction components must not be gated in any dimension (C1 inv. 4); \
@@ -575,12 +585,7 @@ fn unit_vector_direction_components_stay_bare() {
     let rotate = build(&structure(
         "    let g = rotate(box(10mm, 10mm, 10mm), dir(0, 0, 1), 45deg)",
     ));
-    let rejections: Vec<&Diagnostic> = rotate
-        .compile
-        .iter()
-        .chain(rotate.build.iter())
-        .filter(|d| d.message.contains("argument expects"))
-        .collect();
+    let rejections = rejection_diagnostics(&rotate);
     assert!(
         rejections.is_empty(),
         "rotate's integer dir(...) components must not be gated; got: {rejections:#?}"
