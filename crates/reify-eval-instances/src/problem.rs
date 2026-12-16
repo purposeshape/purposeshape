@@ -116,7 +116,7 @@ pub(crate) enum ConstraintShape {
     Verdict,
     /// A forall block over a collection.
     OverCollection,
-    /// A forall block over a range or a list of values.
+    /// A forall block over a range, a list or a set of values.
     OverValues,
 }
 

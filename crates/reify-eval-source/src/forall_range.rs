@@ -1,6 +1,6 @@
 //! What a forall block ranges over: a list or keyed collection named alone,
 //! of the instance that declares the block or of the writer of the braces it
-//! is written in, or the values of a range of `Int` or a list.
+//! is written in, or the values of a range of `Int`, a list or a set.
 
 use reify_ast::Expr;
 use reify_compiler::{
@@ -22,7 +22,7 @@ pub enum ForallOver {
         root: CollectionRoot,
         steps: Vec<PathStep>,
     },
-    /// The values of this unit: a range of `Int`, or a list.
+    /// The values of this unit: a range of `Int`, a list, or a set.
     Values(UnitId),
 }
 
@@ -40,7 +40,8 @@ pub enum CollectionRoot {
 pub(crate) enum Ranged {
     /// A collection, named alone.
     Collection(RangedOver),
-    /// The values of the unit `unit`, each of type `value`.
+    /// The values of the unit `unit`, a range of `Int`, a list or a set,
+    /// each of type `value`.
     Values { unit: UnitId, value: Type },
 }
 
@@ -83,9 +84,9 @@ pub(crate) struct RangedOver {
 }
 
 /// What a forall block written over `collection`, compiled once in `own`,
-/// ranges over: a collection named alone, or the values of a range of `Int`
-/// or a list, whose compile becomes a unit of `units`. `None` when it is
-/// neither.
+/// ranges over: a collection named alone, or the values of a range of `Int`,
+/// a list or a set, whose compile becomes a unit of `units`. `None` when it
+/// is none of these.
 pub(crate) fn ranged(
     collection: &Expr,
     own: &UnitScope<'_, '_>,
@@ -103,7 +104,7 @@ pub(crate) fn ranged(
 
 /// The type of each value a forall block's compiled range `range` holds,
 /// when the block ranges over its values: a range written with two `Int`
-/// bounds, or a list.
+/// bounds, a list, or a set.
 fn value_type(range: &CompiledExpr) -> Option<Type> {
     match (&range.kind, &range.result_type) {
         (
@@ -114,7 +115,7 @@ fn value_type(range: &CompiledExpr) -> Option<Type> {
             },
             _,
         ) if lower.result_type == Type::Int && upper.result_type == Type::Int => Some(Type::Int),
-        (_, Type::List(value)) => Some((**value).clone()),
+        (_, Type::List(value) | Type::Set(value)) => Some((**value).clone()),
         _ => None,
     }
 }
