@@ -123,8 +123,19 @@ pub use compile_builder::units_phase::seed_prelude_units;
 pub use determinacy_intrinsic::{DeterminacyDesugar, desugar_determinacy_intrinsic};
 #[doc(hidden)]
 pub use entity::{instantiate_constraint_predicates, unbound_required_params};
+/// [`expr::compile_expr`] over `enum_defs`, every one of them nameable: the entry for
+/// callers outside a module's compile, where no enum is hidden.
 #[doc(hidden)]
-pub use expr::compile_expr;
+pub fn compile_expr(
+    expr: &reify_ast::Expr,
+    scope: &CompilationScope,
+    enum_defs: &[reify_ir::EnumDef],
+    functions: &[CompiledFunction],
+    diagnostics: &mut Vec<reify_core::Diagnostic>,
+) -> reify_ir::CompiledExpr {
+    let enum_defs = type_resolution::EnumTable::all_nameable_borrowed(enum_defs);
+    expr::compile_expr(expr, scope, &enum_defs, functions, diagnostics)
+}
 pub use trait_bounds::satisfies_trait_bound;
 #[doc(hidden)]
 pub const WILDCARD_STRUCTURE_KIND: &str = reserved_names::WILDCARD_STRUCTURE_KIND;
@@ -624,14 +635,12 @@ fn compile_module_body(
     compile_builder::purpose_application::validate_module(parsed, &mut compile_ctx.diagnostics);
 
     // The resolution context, the same one `module_trait_contracts` builds.
-    // The enum-shadow guard is bound to a leading-underscore NAME, never
-    // `_` (which would drop it at the end of this statement): it stays live
-    // to the end of this function.
+    // Its `ctx.enum_shadow` is the module's enum shadow, which every phase
+    // below resolves with.
     let compile_builder::resolution_context::ResolutionContext {
         ctx: mut compile_ctx,
         decl_refs,
         prelude_refs,
-        enum_shadow_scope: _enum_shadow_scope,
     } = compile_builder::resolution_context::resolution_context(compile_ctx, parsed, ctx);
 
     // Resolve each enum variant's named-field payload TypeExprs into the IR
@@ -879,11 +888,12 @@ pub fn module_trait_contracts(
     );
     TraitContracts::build(
         &trait_registry,
-        trait_contracts::ResolutionNames {
-            aliases: &resolution.ctx.alias_registry,
-            structures: &structure_names,
-            traits: &resolution.ctx.resolution_trait_names,
-        },
+        &type_resolution::ResolutionCtx::module(
+            &resolution.ctx.alias_registry,
+            &structure_names,
+            &resolution.ctx.resolution_trait_names,
+            &resolution.ctx.enum_shadow,
+        ),
         |_| true,
     )
 }

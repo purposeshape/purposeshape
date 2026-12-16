@@ -20,7 +20,7 @@ use crate::call_table::PendingDefaults;
 use crate::connect::PendingConnectAutoParam;
 use crate::entity::{AutoResolutionRequest, PendingBoundCheck, PendingSubOverrideAuto};
 use crate::functions::{FnParamDefaults, FnSignature};
-use crate::type_resolution::{HiddenEnumNameScope, TypeAliasRegistry};
+use crate::type_resolution::{EnumShadow, EnumTable, TypeAliasRegistry};
 use crate::types::{
     AutoTypeSubstitution, CompiledConstraintDef, CompiledField, CompiledImport, CompiledModule,
     CompiledPurpose, CompiledTrait, CompiledUnit, EntityKind, TopologyTemplate,
@@ -132,13 +132,15 @@ pub(crate) struct CompilationCtx {
     pub(crate) alias_registry: TypeAliasRegistry,
     /// Every enum this module's compile knows the type of: `name_env::bind`'s
     /// winners over the module-local `enum_defs` and the prelude, local first.
-    /// Name-directed lookups skip the names `hidden_enum_scope` hides.
+    /// Name-directed lookups ([`EnumTable::nameable`]) skip the table's hidden
+    /// names: a direct import's non-pub enums.
     /// Populated by `enums_phase::bind_resolution_enums`.
-    pub(crate) resolution_enums: Vec<reify_ir::EnumDef>,
-    /// Hides a direct import's non-pub enums from this module's name-directed
-    /// enum lookups (`type_resolution::nameable_enums`) until `self` drops.
-    /// Installed by `enums_phase::bind_resolution_enums`.
-    pub(crate) hidden_enum_scope: Option<HiddenEnumNameScope>,
+    pub(crate) resolution_enums: EnumTable<'static>,
+    /// The user enums that shadow a same-named lower-tier structure in this
+    /// module's compile. Set by `resolution_context` right after
+    /// `collect_decl_refs`, and borrowed by every context the phases after it
+    /// resolve with; empty before that.
+    pub(crate) enum_shadow: EnumShadow,
     /// Function table available for resolution: user functions merged with
     /// prelude functions via `functions_phase::build_resolution_functions`.
     /// Seeded with signature stubs by `functions_phase::phase_fn_param_defaults`,
@@ -206,8 +208,8 @@ impl CompilationCtx {
             seen_entity_names: HashMap::new(),
             unit_registry: UnitRegistry::new(),
             alias_registry: TypeAliasRegistry::new(),
-            resolution_enums: Vec::new(),
-            hidden_enum_scope: None,
+            resolution_enums: EnumTable::default(),
+            enum_shadow: EnumShadow::default(),
             resolution_functions: Vec::new(),
             resolution_trait_names: HashSet::new(),
             resolution_structure_names: HashSet::new(),
@@ -662,7 +664,7 @@ mod tests {
             "auto_type_substitution should be empty"
         );
         assert!(
-            ctx.resolution_enums.is_empty(),
+            ctx.resolution_enums.all_including_hidden().is_empty(),
             "resolution_enums should be empty"
         );
         assert!(
