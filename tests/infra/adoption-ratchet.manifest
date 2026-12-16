@@ -248,8 +248,11 @@ selector-resolution-attribute-table-walk | \(attr\.local_index, *kernel_handle\.
 # scripts/lib_lane_lock.sh is the single owner of the lane-lock path
 # (lane_lock_path) and of the lane-lock FD open (lane_lock_acquire on
 # LANE_LOCK_FD 8), so no warm-lane script spells `<lane>.lock` itself or opens
-# a numbered FD for writing. Row 1 skips the base generation's `${gen}.lock` /
-# `gen.N.lock` reader lock; row 2 skips closes (`exec N>&-`) and the gen lock's
-# read-only `exec 9<` open.
+# an FD for writing. Row 1 skips the base generation's `${gen}.lock` /
+# `gen.N.lock` reader lock. Row 2 covers numbered and `{var}` FDs and `>`,
+# `>>` and `<>` opens, and skips closes (`exec N>&-`, `exec {var}>&-`) and the
+# gen lock's read-only `exec 9<` open. It is deliberately broader than the
+# lane lock: it bans every numbered or `{var}` exec write-open in a warm-lane
+# script, lock or not.
 lane-lock-path-construction | ([^n}0-9]|[^e]n|[^g]en|[${][0-9])[}]?[.]lock[}]?" | scripts/*warm-lane*.sh | 0 | S20 L1 #8624
-lane-lock-exec-open | exec +[0-9]+ *>[^&] | scripts/*warm-lane*.sh | 0 | S20 L1 #8624
+lane-lock-exec-open | exec +([0-9]+|[{][A-Za-z_][A-Za-z0-9_]*[}]) *<?>[^&] | scripts/*warm-lane*.sh | 0 | S20 L1 #8624

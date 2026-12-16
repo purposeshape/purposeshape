@@ -549,10 +549,15 @@ class RealManifest(TempRoot):
 
     def test_lane_lock_exec_row_matches_write_opens_and_ignores_closes_and_reads(self):
         pattern = self.real_row(LANE_LOCK_EXEC_ROW).pattern
-        for shape in ('exec 9>"$LANE_LOCK"', '        exec 8>"$lane_lock"'):
+        # Includes bash's dynamic-FD `{var}` form and `>>` / `<>` opens, the
+        # likeliest ways to open a lane lock outside the lib without a number.
+        for shape in ('exec 9>"$LANE_LOCK"', '        exec 8>"$lane_lock"',
+                      'exec {fd}>"$l"', '  if ! exec {lock_fd}>>"$lock"; then',
+                      'exec 8<>"$l"', 'exec {fd}<>"$l"'):
             with self.subTest(match=shape):
                 self.assertEqual(ar.code_line_hits(shape, pattern), (1,))
-        for shape in ('exec 8>&-', '        exec 9>&- || true', 'exec 9<"${gen}.lock"'):
+        for shape in ('exec 8>&-', '        exec 9>&- || true', 'exec 9<"${gen}.lock"',
+                      'exec {fd}>&-', 'exec {fd}<"$l"', 'exec 2>&1'):
             with self.subTest(ignore=shape):
                 self.assertEqual(ar.code_line_hits(shape, pattern), ())
 
