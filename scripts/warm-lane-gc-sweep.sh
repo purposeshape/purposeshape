@@ -12,7 +12,7 @@
 # The on-demand dark-factory ε path (disk-guard check → reclaim → requeue on low disk)
 # is separate; this wrapper is the BACKGROUND sweep that keeps the pool lean.
 #
-# Fail-open: if the warm-lane mount (worktree_base / --mount) does not exist,
+# Fail-open: if the warm-lane worktrees dir (worktree_base / --mount) does not exist,
 # warn on stderr and exit 0 — the timer must degrade quietly on a cold host or
 # before the loopback mount is provisioned (inv.6 cold-fallback philosophy).
 #
@@ -342,9 +342,9 @@ case "$MODE" in
         exit 2 ;;
 esac
 
-# ── fail-open: skip if mount dir does not exist ────────────────────────────────
+# ── fail-open: skip if the worktrees dir does not exist ────────────────────────
 if [ ! -d "$MOUNT" ]; then
-    _warn "warm-lane mount dir does not exist: $MOUNT — skipping GC sweep (fail-open)"
+    _warn "warm-lane worktrees dir does not exist: $MOUNT — skipping GC sweep (fail-open)"
     exit 0
 fi
 
