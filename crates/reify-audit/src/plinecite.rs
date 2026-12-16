@@ -15,13 +15,18 @@
 //! TypeScript and Rust. Each file is read in its own comment syntax
 //! ([`CommentSyntax`]): a comment line is a [`CodeView`] line whose code is
 //! blank and whose comment is not, so `//` and `#` leaders and block-comment
-//! lines are in, while a comment trailing code and a string literal are not.
-//! Cites and `plinecite:allow` markers are read from that comment text alone.
+//! lines are in, while a comment trailing code and a single-line string
+//! literal are not. [`CodeView`] carries no string state across lines, so an
+//! interior line of a multi-line string literal or heredoc is read on its
+//! own: one that opens with a comment leader (a `//` line in a raw-string
+//! source fixture, a `#` line in a heredoc body) is a comment line, and its
+//! cite is reported. Cites and `plinecite:allow` markers are read from that
+//! comment text alone.
 //!
 //! It reports and never certifies. The grammar (`comment_cites`) is
 //! deliberately decline-only: prefix prose (`line N of foo.rs`), line-wrapped
-//! and string-literal cites go unseen, so a clean run does not prove a file
-//! free of line cites.
+//! and single-line string-literal cites go unseen, so a clean run does not
+//! prove a file free of line cites.
 //!
 //! The gate is one-directional: new debt reds and burn-down never does.
 //! `severity` is the one home of that policy, and the merge gate
@@ -243,8 +248,10 @@ struct Scan {
 impl Scan {
     /// Read `path`'s comment lines under `syntax`: a line whose code is blank
     /// and whose comment is not. Allow markers and cites are read from the
-    /// comment text alone, so a trailing comment and a string literal are
-    /// never in grammar.
+    /// comment text alone, so a trailing comment and a single-line string
+    /// literal are never in grammar. An interior line of a multi-line literal
+    /// or heredoc is read on its own, so one opening with a comment leader is
+    /// a comment line here.
     fn file(&mut self, path: &str, content: &str, syntax: CommentSyntax) {
         let view = CodeView::new(content, syntax);
         for (idx, line) in view.lines().iter().enumerate() {

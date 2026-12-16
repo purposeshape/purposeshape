@@ -495,6 +495,55 @@ fn trailing_comments_and_string_literals_stay_out_of_grammar() {
     );
 }
 
+/// A block comment opened on an earlier line carries onto the next: a JSDoc
+/// interior ` * …` line has blank code and comment text, so its cite is one
+/// line-cite, while the opening and closing lines carry none.
+#[test]
+fn a_cite_inside_a_multi_line_block_comment_is_one_line_cite() {
+    for path in ["gui/src/a.ts", "crates/demo/src/a.rs"] {
+        let content = "/**\n * see a.rs:5\n */\nconst x = 1;\n";
+        let findings = check_fixture(&[(path, content)], &[path]);
+        assert_eq!(findings.len(), 1, "{path}: got {findings:#?}");
+        assert_eq!(category(&findings[0]), "line-cite", "{path}");
+        assert_eq!(name(&findings[0]), "a.rs:5", "{path}");
+        assert_eq!(
+            findings[0].evidence(),
+            vec![file_line(path, 2, Some("a.rs:5"))],
+            "{path}: the cite sits on the block's interior line"
+        );
+    }
+}
+
+/// `CodeView` carries no string state across lines, so an interior line of a
+/// multi-line string literal or heredoc that opens with a comment leader is a
+/// comment line, and its cite is in grammar (decision record §4). A
+/// single-line literal stays out: its line carries code.
+#[test]
+fn a_comment_leading_line_inside_a_multi_line_literal_is_read() {
+    let rs = "crates/demo/tests/fixture.rs";
+    let rs_content = "const SRC: &str = r#\"\n// see a.rs:1\n\"#;\n\
+                      const T: &str = \"\n// see a.rs:2\n\";\n";
+    let sh = "scripts/gen.sh";
+    let sh_content = "cat <<'EOF'\n# see b.sh:3\nEOF\n";
+    let findings = check_fixture(&[(rs, rs_content), (sh, sh_content)], &[rs, sh]);
+    let mut cites: Vec<(String, String)> = findings
+        .iter()
+        .map(|f| (f.subject_key().to_string(), name(f).to_string()))
+        .collect();
+    cites.sort();
+    let expected: Vec<(String, String)> = [(rs, "a.rs:1"), (rs, "a.rs:2"), (sh, "b.sh:3")]
+        .iter()
+        .map(|(p, c)| (p.to_string(), c.to_string()))
+        .collect();
+    assert_eq!(cites, expected, "got {findings:#?}");
+    assert!(
+        findings
+            .iter()
+            .all(|f| category(f) == "line-cite" && f.severity() == Severity::High),
+        "{findings:#?}"
+    );
+}
+
 /// An allow marker is read from comment text too: inside a string literal it
 /// is fixture data, so it neither exempts a cite nor is a reasonless marker.
 #[test]

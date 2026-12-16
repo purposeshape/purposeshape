@@ -72,6 +72,18 @@ ones that no longer hold. It was rejected:
   a block opened on an earlier line. Under the `#` syntax (shell, Python, the
   extension-less hooks) it covers `#` lines at any indent. Cites and allow
   markers are read from the comment text alone.
+- **Multi-line string literals and heredocs are read line by line.**
+  `CodeView` carries block-comment depth across lines but no string state, so
+  every interior line of a multi-line string literal or heredoc is read as a
+  line of its own. Such a line that opens with a comment leader is a comment
+  line, and a cite on it is in grammar. That covers a `// …` line inside a
+  Rust `"…"` or `r#"…"#` source fixture, a TypeScript template literal or a
+  Python triple-quoted string, and a `# …` line in a shell heredoc body. The
+  seeded ledger holds rows of this shape, such as the cites inside the
+  `BOTH_MINTING_SITES` raw-string Reify fixture of
+  `instance_path_underdetermined_e2e.rs`. A cite in fixture data is settled
+  like any other: name the symbol, or put `plinecite:allow — <reason>` on the
+  fixture line itself.
 - A **cite** is a stem of bytes `[A-Za-z0-9_./-]` ending in a word byte, then
   one of the nine target extensions `.rs .ri .sh .py .ts .tsx .toml .yaml
   .yml` (`plinecite::TARGET_EXTENSIONS`, a closed set), then an optional
@@ -100,8 +112,11 @@ ones that no longer hold. It was rejected:
 - a bare parenthesised number, `foo.rs (N)`, which the corpus uses for counts
   (`beam.rs (2)`), not lines;
 - a cite whose digits wrap onto the next line;
-- string literals, including the 15 assertion-message cites measured in scope,
-  and Python docstrings, which the `#` syntax reads as code;
+- a cite inside a single-line string literal, including the 15
+  assertion-message cites measured in scope, and a line of a multi-line
+  literal or Python docstring that does not open with a comment leader, which
+  the file's syntax reads as code (an interior line that does open with one
+  is in grammar, above);
 - trailing comments, a comment after code on the same line. Reading only
   lines with no code also guards against lexer mismatch: the `//` syntax lexes
   literals as Rust does, so a TypeScript single-quoted string such as a URL can
