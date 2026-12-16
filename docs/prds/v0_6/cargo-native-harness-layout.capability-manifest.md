@@ -2,7 +2,7 @@
 
 **Status:** SHIPPED — every leaf this manifest covers landed (α #9396, β₁–β₅ #9397–#9401, γ #9402, δ #9403, ε₁ #9404, ε₂ #9405); this close leaf is Ω #9406. Shipped-status recorded 2026-12-16.
 
-**The body below is the AS-AUTHORED record.** The verdicts, evidence and "FAILs on main" statements were measured on main `3f9015b3b5` (2026-10-18), before the leaves landed, and are retained as provenance for how the decomposition was checked. They are not current statements of fact about the code. The live statement of the rules is `docs/contributor/harness-layout-contract.md`, enforced by `scripts/harness_layout.py`. Its twin `cargo-native-harness-layout.capability-manifest.yaml` carries the machine-readable delivered checks. The PRD's own header holds the LIVE vs AS-AUTHORED map.
+**The body below is the AS-AUTHORED record.** The verdicts, evidence and "FAILs on main" statements were measured on main `3f9015b3b5` (2026-10-18), before the leaves landed, and are retained as provenance for how the decomposition was checked. They are not current statements of fact about the code. The live statement of the rules is `docs/contributor/harness-layout-contract.md`, enforced by `scripts/harness_layout.py`. The PRD's own header holds the LIVE vs AS-AUTHORED map; its step-B revisit trigger is the one part of the PRD still live.
 
 PRD: `docs/prds/v0_6/cargo-native-harness-layout.md`. Machine-readable twin:
 `docs/prds/v0_6/cargo-native-harness-layout.capability-manifest.yaml`, stamped by `commit_planning`. Evidence was
