@@ -11,7 +11,9 @@ use reify_eval_core::Builder;
 
 use super::driver::{Driver, Played, Shown};
 use super::family::Family;
-use super::judge::{Fault, Mismatch, judged, readers_judged, replayed, store_size_judged};
+use super::judge::{
+    Fault, Mismatch, judged, last_finals_judged, readers_judged, replayed, store_size_judged,
+};
 use super::meaning::Meaning;
 use super::moves::{Alphabet, Move, Step, in_words};
 use super::reached::{Census, Count, Reached};
@@ -228,6 +230,14 @@ impl<'f> Session<'f> {
         let played = self.driver.play(step);
         self.steps.push(step);
         judged(&played, &self.driver, meaning).map_err(|fault| self.mismatch(fault))?;
+        let last = last_finals_judged(&played, &self.driver, meaning);
+        let last = last.map_err(|fault| self.mismatch(fault))?;
+        reached.add(Count::LastFinalGiven, last.given);
+        reached.add(
+            Count::LastFinalBesideAnIntermediate,
+            last.beside_an_intermediate,
+        );
+        reached.add(Count::LastFinalBesideAPending, last.beside_a_pending);
         if matches!(step, Step::Move(Move::Trim)) {
             let held = store_size_judged(&self.driver).map_err(|fault| self.mismatch(fault))?;
             let trimmed = played.after.trimmed > played.before.trimmed;

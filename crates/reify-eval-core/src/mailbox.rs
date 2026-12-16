@@ -11,7 +11,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::task::{Context, Poll};
 
-use crate::job::Product;
+use crate::job::{Note, Product};
 use crate::outcome::{Erased, Outcome};
 use crate::previous::{Given, KeptState};
 use crate::reference::Ref;
@@ -105,6 +105,12 @@ pub(crate) struct Mailbox {
     /// read: notes the core leaves with its replies, a later read of the
     /// same item replacing an earlier note.
     changed: Mutex<BTreeMap<Asked, bool>>,
+    /// The notes of progress the body made since the core last took them,
+    /// in order: notes, which ask nothing of the core.
+    progress: Mutex<Vec<Note>>,
+    /// The partial result the body last published since the core last
+    /// took one: a note, a later one replacing an earlier one.
+    partial: Mutex<Option<Arc<Erased>>>,
 }
 
 /// An item a body read, as a note of what changed is filed under: a ref,
@@ -136,6 +142,8 @@ impl Mailbox {
             asked_last_time: AtomicBool::new(false),
             kept: Mutex::new(None),
             changed: Mutex::new(BTreeMap::new()),
+            progress: Mutex::new(Vec::new()),
+            partial: Mutex::new(None),
         }
     }
 
@@ -190,6 +198,29 @@ impl Mailbox {
     /// The state the body last kept, if any.
     pub fn take_kept(&self) -> Option<KeptState> {
         lock(&self.kept).take()
+    }
+
+    /// Notes `note` as the body's next note of progress.
+    pub fn note_progress(&self, note: Note) {
+        lock(&self.progress).push(note);
+    }
+
+    /// The notes of progress the body made since this was last asked, in
+    /// order.
+    pub fn take_progress(&self) -> Vec<Note> {
+        mem::take(&mut *lock(&self.progress))
+    }
+
+    /// Notes `partial` as the partial result the body publishes, in place
+    /// of one it published since the core last took one.
+    pub fn emit(&self, partial: Arc<Erased>) {
+        *lock(&self.partial) = Some(partial);
+    }
+
+    /// The partial result the body last published since this was last
+    /// asked, if any.
+    pub fn take_partial(&self) -> Option<Arc<Erased>> {
+        lock(&self.partial).take()
     }
 
     /// Notes that the body dropped the handle of its view `ordinal`, so

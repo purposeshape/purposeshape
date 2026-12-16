@@ -98,8 +98,9 @@ pub fn fresh_check<O: PartialEq + Debug + Clone>(
     Ok(answered.len())
 }
 
-/// The answer `request` was told at `at` among `events`; failing that, the
-/// error the core ended it with, if it did.
+/// The final or pending answer `request` was told at `at` among `events`,
+/// an intermediate one left out (contract 9); failing that, the error the
+/// core ended it with, if it did.
 fn told(
     events: Vec<Event>,
     request: RequestId,
@@ -108,6 +109,10 @@ fn told(
     let mut ended = None;
     for event in events {
         match event {
+            Event::Answered {
+                answer: Answer::Intermediate(_),
+                ..
+            } => {}
             Event::Answered {
                 request: to,
                 path,

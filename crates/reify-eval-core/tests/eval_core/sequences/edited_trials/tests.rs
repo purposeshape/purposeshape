@@ -72,7 +72,12 @@ fn logged(mut core: Core, design: &Inputs) -> Log {
 
 /// What the comparison finds of the log an honest core gives on `design`.
 fn compared_honestly(design: &Inputs) -> BTreeSet<Shape> {
-    let log = logged(toy_core(Store::default(), &toy::World::default()), design);
+    let core = toy_core(
+        Store::default(),
+        &toy::World::default(),
+        &toy::Faults::default(),
+    );
+    let log = logged(core, design);
     match compare(design, &probed(design, &at(&["p"])), &at(&["p"]), &log) {
         Ok(shapes) => shapes,
         Err(contradiction) => panic!("the honest core contradicts: {contradiction}"),
@@ -215,7 +220,11 @@ fn faulty_design() -> Inputs {
 fn a_probe_reporting_each_trial_under_another_candidate_contradicts_the_edited_snapshot() {
     let design = faulty_design();
     let log = logged(
-        core_with_probe::<FaultyProbe<TrialsReversed>>(Store::default(), &toy::World::default()),
+        core_with_probe::<FaultyProbe<TrialsReversed>>(
+            Store::default(),
+            &toy::World::default(),
+            &toy::Faults::default(),
+        ),
         &design,
     );
     let contradiction = compare(&design, &probed(&design, &at(&["p"])), &at(&["p"]), &log)
@@ -228,7 +237,11 @@ fn a_probe_reporting_each_trial_under_another_candidate_contradicts_the_edited_s
 fn a_probe_flagging_every_read_not_depended_contradicts_the_unedited_snapshot() {
     let design = faulty_design();
     let log = logged(
-        core_with_probe::<FaultyProbe<NeverDepended>>(Store::default(), &toy::World::default()),
+        core_with_probe::<FaultyProbe<NeverDepended>>(
+            Store::default(),
+            &toy::World::default(),
+            &toy::Faults::default(),
+        ),
         &design,
     );
     let contradiction = compare(&design, &probed(&design, &at(&["p"])), &at(&["p"]), &log)
@@ -251,7 +264,11 @@ fn a_probe_flagging_every_read_not_depended_contradicts_the_unedited_snapshot() 
 fn a_log_missing_a_trial_the_reference_ran_is_refused() {
     let design = faulty_design();
     let log = logged(
-        core_with_probe::<FaultyProbe<LastTrialDropped>>(Store::default(), &toy::World::default()),
+        core_with_probe::<FaultyProbe<LastTrialDropped>>(
+            Store::default(),
+            &toy::World::default(),
+            &toy::Faults::default(),
+        ),
         &design,
     );
     let _ = compare(&design, &probed(&design, &at(&["p"])), &at(&["p"]), &log);

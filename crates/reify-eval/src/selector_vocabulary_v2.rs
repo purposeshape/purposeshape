@@ -78,7 +78,7 @@ use reify_ir::{
 };
 
 use crate::topology_selectors::{
-    dot3, filter_by_value, normalize3, parse_bbox_axis_extents, parse_xyz_value,
+    angle_within, dot3, filter_by_value, normalize3, parse_bbox_axis_extents, parse_xyz_value,
     query_per_subshape, validate_angular_tol,
 };
 
@@ -1183,7 +1183,7 @@ fn classify_edge<K: GeometryKernel + ?Sized>(
     let p = point_on_edge(kernel, edge)?;
     let n1 = outward_normal_at(kernel, faces[0], p)?;
     let n2 = outward_normal_at(kernel, faces[1], p)?;
-    if dot3(n1, n2).clamp(-1.0, 1.0).acos() <= angular_tol_rad {
+    if angle_within(n1, n2, angular_tol_rad) {
         return Ok(None);
     }
     let chord = [n1[0] - n2[0], n1[1] - n2[1], n1[2] - n2[2]];

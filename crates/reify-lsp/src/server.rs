@@ -2811,7 +2811,7 @@ mod tests {
             .unwrap();
 
         // Open main.ri that imports from std.mymod
-        let main_source = "import std.mymod.Widget\nstructure S {\n    sub w = Widget\n}";
+        let main_source = "import std.mymod.Widget\nstructure S {\n    sub w = Widget()\n}";
         let main_uri = Url::from_file_path(tmp_dir.join("main.ri")).unwrap();
         server
             .did_open(DidOpenTextDocumentParams {
@@ -2881,7 +2881,7 @@ mod tests {
             .unwrap();
 
         // Open main.ri with an import
-        let main_source = "import parts.Hole\nstructure Assembly {\n    sub hole = Hole\n}";
+        let main_source = "import parts.Hole\nstructure Assembly {\n    sub hole = Hole()\n}";
         let main_uri = Url::from_file_path(tmp_dir.join("main.ri")).unwrap();
         server
             .did_open(DidOpenTextDocumentParams {
@@ -2977,9 +2977,9 @@ import parts.Hole
 import fasteners.Bolt
 import utils.Helper
 structure Assembly {
-    sub h = Hole
-    sub b = Bolt
-    sub helper = Helper
+    sub h = Hole()
+    sub b = Bolt()
+    sub helper = Helper()
 }";
         let main_uri = Url::from_file_path(tmp_dir.join("main.ri")).unwrap();
         server
@@ -3084,7 +3084,7 @@ structure Assembly {
             .unwrap();
 
         // Open a document with an import but no target file
-        let source = "import nonexistent.Foo\nstructure S {\n    sub f = Foo\n}";
+        let source = "import nonexistent.Foo\nstructure S {\n    sub f = Foo()\n}";
         let uri = Url::parse("file:///test_unresolvable.ri").unwrap();
         server
             .did_open(DidOpenTextDocumentParams {
@@ -3182,7 +3182,7 @@ structure Assembly {
             .await;
 
         // Open main.ri that imports Plate from parts
-        let main_source = "import parts.Plate\nstructure Assembly {\n    sub p = Plate\n}";
+        let main_source = "import parts.Plate\nstructure Assembly {\n    sub p = Plate()\n}";
         let main_uri = Url::from_file_path(tmp_dir.join("main.ri")).unwrap();
         server
             .did_open(DidOpenTextDocumentParams {

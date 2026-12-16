@@ -13,6 +13,7 @@ use reify_eval_core::{Builder, Core, Kind, Store};
 
 use super::families::{
     a_call_declaring_its_child_only_when_on, a_call_with_too_many_children_under_a_trial,
+    a_cell_over_a_slow_node,
     a_constraint_over_a_binding_passed_through_a_child_an_independent_call_declared,
     a_constraint_over_a_call_s_child, a_constraint_over_a_child_an_independent_call_declared,
     a_grandchild_under_a_call_declaring_its_child_only_when_on, a_member_over_a_cell_over_an_input,
@@ -27,6 +28,7 @@ use super::family::{Family, Holds};
 use super::inheriting;
 use super::walk::walk;
 use crate::probe::{DependedReads, Probe};
+use crate::slow::Slow;
 use crate::toy;
 
 /// A setting of `Builder::rested_on_alternatives`; none is it left unset.
@@ -87,19 +89,22 @@ impl Compared {
 }
 
 /// A core with the kinds `compared` names, the probe and its log's
-/// reader, and the scope whose run declares a child, on `store`, keeping `alternatives` alternative records. It has
-/// no toy kernel: no family holds a shape.
+/// reader, the scope whose run declares a child and slow, on `store`,
+/// keeping `alternatives` alternative records, on the toy kernel, which
+/// slow's last step needs. No family holds a shape.
 fn core_with(compared: Compared, alternatives: Alternatives, store: Store) -> Core {
     let builder = toy::with_every_kind_but(toy::Cell::ID, compared.cell())
         .kind::<Probe>()
         .and_then(|builder| builder.kind::<DependedReads>())
         .and_then(|builder| builder.kind::<toy::ScopeDeclaringByRun>())
+        .and_then(|builder| builder.kind::<Slow>())
         .expect("kind ids are distinct")
         .on_store(store);
-    match alternatives {
-        Some(count) => builder.rested_on_alternatives(count).build(),
-        None => builder.build(),
-    }
+    let builder = match alternatives {
+        Some(count) => builder.rested_on_alternatives(count),
+        None => builder,
+    };
+    toy::ungated(builder, &toy::Watch::default())
 }
 
 /// `core_with` the sessions' kinds.
@@ -334,4 +339,9 @@ fn a_solve_stored_under_one_kind_version_is_found_under_another_only_where_a_fre
         &a_solve_over_its_unknown_through_a_cell_or_directly(),
         &Extent::GATE,
     );
+}
+
+#[test]
+fn a_cell_over_a_slow_node_is_found_only_where_a_fresh_run_gives_it() {
+    walked(&a_cell_over_a_slow_node(), &Extent::GATE);
 }

@@ -643,7 +643,7 @@ fn member_access_field_segment_refusal_descends_into_port_body() {
     // Complements `member_access_field_segment_refusal_descends_into_nested_scopes`,
     // which only exercises the GuardedGroup (`where`) descent.  This fixture
     // places `h.diameter` inside a Port body, the child scope
-    // `MemberDecl::child_scopes` yields for a port to `cursor_on_member_segment`.
+    // `MemberDecl::child_scopes` yields for a port to the cursor's expression walk.
     // A regression that dropped port bodies while keeping guarded branches
     // would pass the existing nested-scope test but fail here.
     //
@@ -1076,4 +1076,64 @@ fn compute_rename_of_a_mirror_plane_let_edits_the_derivation_operand() {
         source.replace("fold_plane", "hinge_plane"),
         "renaming `let fold_plane` must also rename the mirror plane operand"
     );
+}
+
+// --- task #9325: rename refuses non-member binders and trivia ---
+
+/// Parse `source`, asserting it parses clean.
+fn parse_clean_fixture(source: &str) -> ParsedModule {
+    let parsed = reify_compiler::parse_with_stdlib(source, ModulePath::single("test"));
+    assert!(
+        parsed.errors.is_empty(),
+        "fixture must parse clean: {:?}",
+        parsed.errors
+    );
+    parsed
+}
+
+#[test]
+fn rename_refuses_lambda_and_fn_params() {
+    // (label, source, name, the whole-word occurrences that are the binder
+    // and its use)
+    let rows: [(&str, &str, &str, [usize; 2]); 2] = [
+        (
+            "lambda param shadowing an entity param",
+            "structure S {\n    param x : Real = 1\n    let f = |x| x * 2\n    let y = x\n}",
+            "x",
+            [1, 2],
+        ),
+        (
+            "function param",
+            "fn f(area: Length) -> Length { area }",
+            "area",
+            [0, 1],
+        ),
+    ];
+    let uri = Url::parse("file:///test.ri").unwrap();
+    for (label, source, name, binder_occurrences) in rows {
+        let parsed = parse_clean_fixture(source);
+        let sites = crate::test_fixtures::word_occurrences(source, name);
+        for site in binder_occurrences.map(|n| sites[n]) {
+            let pos = offset_to_position(source, site as u32);
+            assert_eq!(
+                prepare_rename(source, &parsed, pos),
+                None,
+                "{label}: prepare_rename at {site}"
+            );
+            assert_eq!(
+                compute_rename(source, &parsed, &uri, pos, "renamed"),
+                None,
+                "{label}: compute_rename at {site}"
+            );
+        }
+    }
+}
+
+#[test]
+fn prepare_rename_refuses_a_member_name_inside_a_comment() {
+    let source = "structure S {\n    param width : Length = 1mm // the width\n}";
+    let parsed = parse_clean_fixture(source);
+    let in_comment = crate::test_fixtures::word_occurrences(source, "width")[1];
+    let pos = offset_to_position(source, in_comment as u32);
+    assert_eq!(prepare_rename(source, &parsed, pos), None);
 }

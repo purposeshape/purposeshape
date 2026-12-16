@@ -203,10 +203,10 @@ fn told_solution(answer: &Answer<Erased>) -> Option<Expect> {
 }
 
 /// `answer` as the reference's outcome, its value as `value` reads it: none
-/// where it is pending or `value` reads nothing.
+/// where it is not final or `value` reads nothing.
 fn told(answer: &Answer<Erased>, value: impl Fn(&dyn Any) -> Option<Expect>) -> Option<Expect> {
     match answer {
-        Answer::Pending(_) => None,
+        Answer::Pending { .. } | Answer::Intermediate(_) => None,
         Answer::Final(Outcome::Absent) => Some(Expect::Absent),
         Answer::Final(Outcome::Failure(failure)) => Some(Expect::Failure(failure.clone())),
         Answer::Final(Outcome::Value(held)) => value(&**held),

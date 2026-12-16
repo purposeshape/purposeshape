@@ -13,16 +13,26 @@
 //! may already hold k's answer for the other flag value when the inheriting
 //! triple's edit flips it again (the store path of catalogue test
 //! `child_of_a_parent_answered_from_the_store_is_absent_when_not_declared`).
+//!
+//! With slow on, k's child is at times a slow node converging on 0 instead
+//! (leaf σ), which also adds nothing: while it works, a display run of k
+//! answers the child it declares from what that child shows (contract
+//! Example 7, as ruled, esc-10574-4). That choice is drawn from a stream of
+//! its own, so every other draw is as it was.
 
 use super::design::{
-    Inputs, Key, ModelPath, Val, call, call_step, calls_value, cell, declaration, declarer,
-    divided, flag, input, int, members, named, path, root, scope, site, step, when,
+    Inputs, Key, ModelPath, Val, call, call_step, calls_value, cell, constant, declaration,
+    declarer, divided, flag, input, int, members, named, path, root, scope, site, slow, step, when,
 };
 use super::rng::XorShift64Star;
 
 /// The seed of the stream the toggled child feature draws from, mixed with
 /// the case's.
 const CHILD_STREAM: u64 = 0xC41D_D2A3_5EED_C41D;
+
+/// The seed of the stream the choice of a slow child is drawn from, mixed
+/// with the case's.
+const SLOW_CHILD_STREAM: u64 = 0x5104_C41D_5EED_5104;
 
 /// The root the call is declared under.
 const CHILD_ROOT: &str = "children";
@@ -38,6 +48,8 @@ const DIVISOR: &str = "children.big";
 /// The draws of the toggled child feature for one case.
 pub struct ChildDraws {
     rng: XorShift64Star,
+    /// Whether the child is a slow node, from a stream of its own.
+    slow: XorShift64Star,
     /// The paths each unbudgeted evaluation demands, once declared.
     demand: Vec<ModelPath>,
 }
@@ -47,13 +59,15 @@ impl ChildDraws {
     pub fn new(seed: u64) -> Self {
         Self {
             rng: XorShift64Star::new(seed ^ CHILD_STREAM),
+            slow: XorShift64Star::new(seed ^ SLOW_CHILD_STREAM),
             demand: Vec::new(),
         }
     }
 
     /// Pushes to `needed` the feature's root and the inputs it reads: the
-    /// call k, at times a cell over k's child, and k's flag, drawn.
-    pub fn declare(&mut self, needed: &mut Vec<(Key, Val)>) {
+    /// call k, at times a cell over k's child, and k's flag, drawn; with
+    /// `slow_child` on, k's child at times a slow node converging on 0.
+    pub fn declare(&mut self, needed: &mut Vec<(Key, Val)>, slow_child: bool) {
         let child_step = call_step(&[1], None);
         let k = when(call([input(ARGUMENT)], input(CALLS)), input(FLAG));
         let mut held = vec![(step("k"), k)];
@@ -65,7 +79,10 @@ impl ChildDraws {
             held.push((step("reader"), reader));
             self.demand.push(at.child(step("reader")));
         }
-        let child = divided(cell([]), input(DIVISOR));
+        let child = match slow_child && self.slow.chance(1, 2) {
+            true => slow(constant(int(0))),
+            false => divided(cell([]), input(DIVISOR)),
+        };
         needed.extend([
             (root(CHILD_ROOT), declaration(scope(MEMBERS))),
             (named(MEMBERS), members(held)),
@@ -171,6 +188,7 @@ mod tests {
                 paths: outside_paths(&paths),
             },
             HostEvent::Trim => HostEvent::Trim,
+            HostEvent::Fault { runs } => HostEvent::Fault { runs },
         });
         Case {
             inputs: inputs

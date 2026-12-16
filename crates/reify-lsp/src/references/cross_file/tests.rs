@@ -1,5 +1,6 @@
 use super::*;
 use crate::convert::offset_to_position;
+use crate::references::prepare_rename;
 use crate::references::test_support::apply_edits;
 use crate::test_fixtures::{NAMED_DECL_SNIPPETS, occurrences, parse_one_clean, span_of};
 use reify_ast::MemberDecl;
@@ -637,8 +638,8 @@ fn cross_file_declaration_kind_admission_tracks_use_site_coverage() {
     //     That is a LEAF to `collect_idents_in_expr`, and its
     //     `UnitExpr::Unit(String)` (ast.rs:196) carries NO span, so there is
     //     nothing in the AST for any collector to push.
-    //   - Even a spanned suffix would not help the user: `find_word_at_offset`
-    //     FUSES `5meter` into the single word `"5meter"`, pinned by
+    //   - Even a spanned suffix would not help the user: the cursor's word
+    //     scan FUSES `5meter` into the single word `"5meter"`, pinned by
     //     `goto_def::tests::
     //     goto_def_unit_suffixed_literal_does_not_resolve_to_its_unit_declaration`,
     //     so goto-def and rename cannot be INVOKED from that position at all.
@@ -1259,4 +1260,24 @@ fn compute_rename_cross_file_rejects_invalid_new_names() {
             "illegal new_name {bad:?} must be refused"
         );
     }
+}
+
+// --- task #9325: a declaration name inside a comment is no reference ---
+
+#[test]
+fn cross_file_producers_refuse_a_declaration_name_inside_a_comment() {
+    let source = "structure Bolt {\n    param d : Length = 1mm // mentions Bolt here\n}";
+    let parsed = parse_one_clean(source, "test");
+    let in_comment = crate::test_fixtures::word_occurrences(source, "Bolt")[1];
+    let pos = offset_to_position(source, in_comment as u32);
+    let uri = Url::parse("file:///test.ri").unwrap();
+    let no_import = |_: &str| -> Option<(Url, String)> { None };
+    assert_eq!(
+        prepare_rename_cross_file(source, &parsed, &uri, pos, &no_import),
+        None
+    );
+    assert_eq!(
+        compute_references_cross_file(source, &parsed, &uri, pos, true, &[], &no_import),
+        None
+    );
 }

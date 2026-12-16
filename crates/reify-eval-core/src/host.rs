@@ -7,6 +7,7 @@ use crate::demand::Demand;
 use crate::event::Event;
 use crate::executor::{Executor, Turn};
 use crate::input::{Input, InputKey};
+use crate::outcome::{Erased, Outcome};
 use crate::path::Path;
 use crate::reach::ResourceReach;
 use crate::read::Read;
@@ -101,7 +102,18 @@ impl Core {
 
     /// The answers, progress notes and request endings given since the last
     /// call, in the order they were given; in the debug mode, also each
-    /// disagreement found re-deriving an answer told.
+    /// disagreement found re-deriving an answer told. An answer is final;
+    /// pending, where the core gave the path up for a failure outside the
+    /// inputs, with the last final result the path had; or intermediate,
+    /// before either of those (`Answer`). A request told a path pending,
+    /// while it still demands it, is told its final answer when its
+    /// snapshot comes to have one, and nothing else there before that. A
+    /// partial and a progress note a body or its section sends are told for
+    /// its node and for each lookup joined to its run, each at its own
+    /// path, where that node is in a snapshot's own state, and for nothing
+    /// under a view. Told for a node, a note goes to every live request
+    /// that wants it or a node waiting on it, directly or through other
+    /// waits, a joined lookup's wait on its run not being such a wait.
     pub fn take_events(&mut self) -> Vec<Event> {
         self.executor.take_events()
     }
@@ -210,6 +222,21 @@ impl Core {
     /// If another core made `snapshot`.
     pub fn reads(&self, snapshot: &Snapshot, path: &Path) -> Vec<Read> {
         self.executor.reads(snapshot, path)
+    }
+
+    /// The last final result the path at `path` had, for display
+    /// (contract 9: a pending answer carries "the last result this path
+    /// had, if any, for display"; contract 2.4): the outcome of the most
+    /// recent final answer the core gave there, in any snapshot of the
+    /// session, outside any view, if the core still holds its result. It is
+    /// what `Answer::Pending` carries as `last`. The core holds it weakly,
+    /// so it is none where the result was trimmed, as for a path never
+    /// answered, answered only under a view, or never met; it is never an
+    /// intermediate outcome. A typed read is the outcome's `downcast`, as
+    /// for answers. It does no evaluation, moves no counter and tells no
+    /// event.
+    pub fn last_final(&self, path: &Path) -> Option<Outcome<Erased>> {
+        self.executor.last_final(path)
     }
 
     /// The paths of the answers in `snapshot` that read the place at

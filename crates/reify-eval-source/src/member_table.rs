@@ -1406,14 +1406,7 @@ impl<'l> Lowering<'l> {
         written: &WrittenIn<'_, '_>,
         target_scope: Option<&CompilationScope<'_>>,
     ) -> BracesLetTypes<'d> {
-        let type_params: HashSet<String> = self
-            .names
-            .template()
-            .into_iter()
-            .flat_map(|template| &template.type_params)
-            .map(|param| param.name.clone())
-            .chain(self.substitution.parameters().map(str::to_string))
-            .collect();
+        let type_params = self.type_params();
         let braces = braces_let_types::WrittenBraces {
             sub,
             text: written.names,
@@ -1422,6 +1415,18 @@ impl<'l> Lowering<'l> {
             scopes: target_scope.map(|target| (target, self.scope)),
         };
         braces_let_types::of(lets, &braces, self.diagnostics)
+    }
+
+    /// The type parameters a type written in the definition's text names:
+    /// its template's, and those its name gives arguments to.
+    fn type_params(&self) -> HashSet<String> {
+        self.names
+            .template()
+            .into_iter()
+            .flat_map(|template| &template.type_params)
+            .map(|param| param.name.clone())
+            .chain(self.substitution.parameters().map(str::to_string))
+            .collect()
     }
 
     /// The frame of a unit written `written` about the definition's own
@@ -1491,8 +1496,8 @@ impl<'l> Lowering<'l> {
             }
             MemberDecl::Let(binding) => match (written.braces, &binding.type_expr) {
                 (Some(braces), _) => self.braces_let(binding, braces),
-                (None, Some(_)) => {
-                    WrittenMember::new(self.cell_type(&binding.name, binding.span, written))
+                (None, Some(type_expr)) => {
+                    WrittenMember::new(self.typed_let_type(binding, type_expr, written))
                 }
                 (None, None) if is_auto(&binding.value) => {
                     WrittenMember::new(DeclaredType::Value(Type::Error))
@@ -1550,23 +1555,70 @@ impl<'l> Lowering<'l> {
         written: &WrittenIn<'_, '_>,
     ) -> DeclaredType {
         let cell = written.cell_name(name);
-        let resolved = match self.names.cell_type(&cell) {
-            Some(ty) => Some(ty),
+        match self.existing_cell_type(&cell, written) {
+            Some(ty) if ty != Type::Error => DeclaredType::Value(ty),
+            _ => self.unresolved_type(&cell, span),
+        }
+    }
+
+    /// The type of the typed `let` `binding`, written `type_expr`, in a
+    /// definition's own text: the existing compile's type of its cell, as
+    /// [`Self::cell_type`] finds it, where that is one. The existing compile
+    /// types a `let` by its value, its written type only the type it
+    /// expects, so a value it types [`Type::Error`] with no diagnostic (the
+    /// match of an Option, whose arm binder it types `Error`) leaves the
+    /// cell `Error`. Then the `let` has its written type, resolved in the
+    /// module whose text it is with the definition's type parameters and
+    /// substituted with the arguments its name gives them, as a braces
+    /// `let`'s is. A type neither gives is reported and kept as
+    /// [`Type::Error`].
+    fn typed_let_type(
+        &mut self,
+        binding: &LetDecl,
+        type_expr: &TypeExpr,
+        written: &WrittenIn<'_, '_>,
+    ) -> DeclaredType {
+        let cell = written.cell_name(&binding.name);
+        if let Some(ty) = self
+            .existing_cell_type(&cell, written)
+            .filter(|ty| *ty != Type::Error)
+        {
+            return DeclaredType::Value(ty);
+        }
+        let written_type = written
+            .names
+            .written_types()
+            .resolve(type_expr, &self.type_params())
+            .map(|ty| self.substitution.substitute(&ty))
+            .filter(|ty| *ty != Type::Error);
+        match written_type {
+            Some(ty) => DeclaredType::Value(ty),
+            None => self.unresolved_type(&cell, binding.span),
+        }
+    }
+
+    /// The existing compile's type of the cell `cell` written `written`: the
+    /// definition's cell of that name, or for a member a trait declares and
+    /// the definition has no cell of, the trait's.
+    fn existing_cell_type(&self, cell: &str, written: &WrittenIn<'_, '_>) -> Option<Type> {
+        match self.names.cell_type(cell) {
+            Some(ty) => Some(ty.clone()),
             None => written
                 .trait_declaration
-                .and_then(|declared| trait_cell_type(declared, &cell)),
-        };
-        match resolved {
-            Some(ty) if *ty != Type::Error => DeclaredType::Value(ty.clone()),
-            _ => {
-                self.report(
-                    DiagnosticCode::UnresolvedType,
-                    format!("the type of `{cell}` does not resolve"),
-                    span,
-                );
-                DeclaredType::Value(Type::Error)
-            }
+                .and_then(|declared| trait_cell_type(declared, cell))
+                .cloned(),
         }
+    }
+
+    /// Report that the type of the cell `cell` does not resolve, and keep it
+    /// as [`Type::Error`].
+    fn unresolved_type(&mut self, cell: &str, span: SourceSpan) -> DeclaredType {
+        self.report(
+            DiagnosticCode::UnresolvedType,
+            format!("the type of `{cell}` does not resolve"),
+            span,
+        );
+        DeclaredType::Value(Type::Error)
     }
 
     /// What the `let` `binding`, written in `braces`, writes: the type they

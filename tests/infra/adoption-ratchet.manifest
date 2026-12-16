@@ -229,3 +229,17 @@ reify-doc-cross-ref-index | struct CrossRefIndex | crates/reify-doc/src/*.rs | 1
 lexer-spawn-scripts | RUST_LEXER_AWK | scripts/*.py | 1 | ε₁ #9404
 # lexer-spawn-infra: holds the three pre-existing Python spawns and the lexer lib's own suite (rust_construct_ratchet.py, test_kinematics_typed_dispatch_ratchet.py, test_rust_production_view_lib.py); follow-up ticket tkt_0RY31Y99QEZ06WZQ2TCT68SJT0 lowers it.
 lexer-spawn-infra | RUST_LEXER_AWK | tests/infra/*.py | 7 | ε₁ #9404
+# selector-resolution-{set-composition,normal-cone,attribute-table-walk}:
+# PRD docs/prds/v0_6/selector-resolution-factoring.md §5 rows 1-3 (α #8747).
+# Each construct has one home: the Union/Intersect/Difference rule is
+# selector_resolve::compose; the clamped normal-cone angle test is
+# topology_selectors::angle_within, behind NormalCone (selector_vocabulary_v2's
+# classify_edge calls the same helper); the (local_index, id) attribute-table
+# sort walk is selector_resolve::attribute_table_matches. Rows 1-2 scan the
+# top-level *selector*.rs modules only: realized_world.rs's whole-tree leaf
+# walks and value/selector.rs's content-hash walk are different constructs.
+# #9003 (S5 μ) extends rows 1-2's globs to crates/reify-ir/src when it moves
+# compose and NormalCone there.
+selector-resolution-set-composition | SelectorNode::Difference\( *a *, *b *\) | crates/reify-eval/src/*selector*.rs | 1 | α #8747
+selector-resolution-normal-cone | dot3\([^)]*\)\.clamp\(-1\.0, *1\.0\) | crates/reify-eval/src/*selector*.rs | 1 | α #8747
+selector-resolution-attribute-table-walk | \(attr\.local_index, *kernel_handle\.id\) | crates/reify-eval/src/**/*.rs | 1 | α #8747

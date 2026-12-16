@@ -29,20 +29,9 @@
 //! the rest of reify's geometry kernel — see `revolve` / `rotate_shape`
 //! which also take `angle_rad`).
 
-use std::collections::HashSet;
-
-use reify_core::ty::SelectorKind;
-use reify_core::{Diagnostic, DiagnosticCode, hash::ContentHash};
+use reify_core::hash::ContentHash;
 use reify_ir::kernel_calls;
-use reify_ir::value::{GeometryHandleRef, LeafQuery, SelectorNode, SelectorValue};
-use reify_ir::{
-    GeometryHandleId, GeometryKernel, GeometryQuery, QueryError, Role, TopologyAttributeTable,
-    Value,
-};
-
-use reify_ir::boundary_attachment::NodeAttachment;
-
-use crate::compute_targets::result_topology::CarriedTopology;
+use reify_ir::{GeometryHandleId, GeometryKernel, GeometryQuery, QueryError, Value};
 
 // ── Sub-handle lowering primitives (task 3616, KGQ-η) ──────────────────────
 
@@ -444,6 +433,75 @@ pub(crate) fn validate_angular_tol(
     Ok(())
 }
 
+/// `true` when the angle between `a` and `b` is at most `tol_rad`.
+///
+/// The single spelling of `acos(clamp(a·b, -1, 1)) ≤ tol` (selector-resolution
+/// PRD §5 row 2): [`NormalCone::normal_within`] and
+/// `selector_vocabulary_v2::classify_edge` both call it. The clamp keeps a
+/// rounding-induced `|a·b| > 1` from turning `acos` into NaN. Callers pass
+/// unit vectors; the helper does not normalise.
+pub(crate) fn angle_within(a: [f64; 3], b: [f64; 3], tol_rad: f64) -> bool {
+    dot3(a, b).clamp(-1.0, 1.0).acos() <= tol_rad
+}
+
+/// A validated normal cone: a unit target direction plus an angular
+/// tolerance in `[0, π]`.
+///
+/// The one normal-cone predicate shared by the kernel-bound
+/// [`faces_by_normal`] and the kernel-free carried-topology resolver
+/// (`selector_resolve::resolve_against_face_normals`), so the two agree on
+/// every face by construction (PRD §7.2 two-way parity).
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct NormalCone {
+    target: [f64; 3],
+    tol_rad: f64,
+}
+
+impl NormalCone {
+    /// Validate `tol_rad` (finite, in `[0, π]`) and then normalise `dir`.
+    ///
+    /// # Errors
+    ///
+    /// `QueryError::QueryFailed` with [`validate_angular_tol`]'s text for a
+    /// bad tolerance (checked first), or
+    /// `"{fn_name}: target direction must be non-zero and finite"` for a zero
+    /// or non-finite `dir`.
+    pub(crate) fn new(
+        fn_name: &'static str,
+        dir: [f64; 3],
+        tol_rad: f64,
+    ) -> Result<NormalCone, QueryError> {
+        validate_angular_tol(fn_name, tol_rad, std::f64::consts::PI, "π")?;
+        let target = normalize3(dir).ok_or_else(|| {
+            QueryError::QueryFailed(format!(
+                "{fn_name}: target direction must be non-zero and finite"
+            ))
+        })?;
+        Ok(NormalCone { target, tol_rad })
+    }
+
+    /// Normalise the face `id`'s `raw` normal and report whether it lies
+    /// within the cone. Direction matters: an anti-parallel normal is outside
+    /// any cone whose tolerance is below π.
+    ///
+    /// # Errors
+    ///
+    /// `QueryError::QueryFailed` naming `id` when `raw` is degenerate
+    /// (near-zero or non-finite magnitude).
+    pub(crate) fn normal_within(
+        &self,
+        id: GeometryHandleId,
+        raw: [f64; 3],
+    ) -> Result<bool, QueryError> {
+        let normal = normalize3(raw).ok_or_else(|| {
+            QueryError::QueryFailed(format!(
+                "FaceNormal({id:?}) returned a degenerate (near-zero) normal"
+            ))
+        })?;
+        Ok(angle_within(normal, self.target, self.tol_rad))
+    }
+}
+
 /// Return the subset of `extract_faces(handle)` whose surface normal at
 /// the face's centroid is within `angular_tol_rad` of the `target`
 /// direction.
@@ -481,35 +539,16 @@ pub fn faces_by_normal<K: GeometryKernel + ?Sized>(
     target: [f64; 3],
     angular_tol_rad: f64,
 ) -> Result<Vec<GeometryHandleId>, QueryError> {
-    validate_angular_tol(
-        "faces_by_normal",
-        angular_tol_rad,
-        std::f64::consts::PI,
-        "π",
-    )?;
-    let target = normalize3(target).ok_or_else(|| {
-        QueryError::QueryFailed(
-            "faces_by_normal: target direction must be non-zero and finite".into(),
-        )
-    })?;
+    // Validated before `extract_faces`, so a bad tol/dir errors with no
+    // kernel touch (unchanged error precedence).
+    let cone = NormalCone::new("faces_by_normal", target, angular_tol_rad)?;
     let faces = kernel_calls::extract_faces(kernel, handle)?;
     filter_by_value(
         kernel,
         &faces,
         "faces_by_normal",
         GeometryQuery::FaceNormal,
-        |id, value| {
-            let raw = parse_xyz_value(value, "FaceNormal")?;
-            let normal = normalize3(raw).ok_or_else(|| {
-                QueryError::QueryFailed(format!(
-                    "FaceNormal({:?}) returned a degenerate (near-zero) normal",
-                    id
-                ))
-            })?;
-            let cos = dot3(normal, target).clamp(-1.0, 1.0);
-            let angle = cos.acos();
-            Ok(angle <= angular_tol_rad)
-        },
+        |id, value| cone.normal_within(id, parse_xyz_value(value, "FaceNormal")?),
     )
 }
 
@@ -1024,951 +1063,15 @@ pub(crate) fn parse_bbox_axis_extents_json(s: &str, axis: u8) -> Option<(f64, f6
     Some((min_v?, max_v?))
 }
 
-// ── Selector resolution executor (task 4118, γ) ────────────────────────────
-
-/// Resolve a constructed [`SelectorValue`] to the concrete list of geometry
-/// sub-shape handles it selects, in canonical first-seen
-/// (`TopExp::MapShapes`) order with K3 dedup.
-///
-/// This is the **single** executor that lowers the kernel-free 4117 selector
-/// substrate to handles; it is shared by the `ResolveSelector` coercion node
-/// (the .ri-language `Selector → List<Geometry>` bridge) and by downstream
-/// kernel consumers (e.g. the FEA path / task 4092).
-///
-/// Dispatch on the [`SelectorNode`] tree:
-/// * `Leaf { target, query }` → delegates each [`LeafQuery`] to the existing
-///   predicate fn (verbatim reuse), passing `target.kernel_handle`:
-///   `ByNormal`→[`faces_by_normal`], `ByArea`→[`faces_by_area`],
-///   `ByLength`→[`edges_by_length`], `ByHeight`→[`edges_at_height`],
-///   `ByParallel`→[`edges_parallel_to`]; `All` → `extract_faces` /
-///   `extract_edges` per the selector's [`SelectorKind`]; `Named` → interim
-///   D8 stub (full name→handle resolution is δ / persistent-naming-v2).
-/// * `Union` → set-union of child results, first-seen order.
-/// * `Intersect` → set-intersection (membership in every child), preserving
-///   the first child's canonical order.
-/// * `Difference(a, b)` → `a` minus `b` by [`GeometryHandleId`].
-///
-/// All composite combinators dedup by [`GeometryHandleId`] so a sub-shape that
-/// appears under multiple children is emitted at most once (K3).
-///
-/// # Errors
-///
-/// Propagates any [`QueryError`] from the underlying predicate fns or kernel
-/// extraction (e.g. `InvalidHandle`, `QueryFailed`). Soft conditions (e.g. the
-/// interim `W_TOPOLOGY_TAG_STALE` for `Named`) are pushed onto `diagnostics`
-/// rather than returned as errors.
-pub fn resolve<K: GeometryKernel + ?Sized>(
-    selector: &SelectorValue,
-    kernel: &mut K,
-    diagnostics: &mut Vec<Diagnostic>,
-) -> Result<Vec<GeometryHandleId>, QueryError> {
-    // Back-compat wrapper (task 4536): the table-free entry point that external
-    // callers (`crates/reify-eval/tests/harness_topology_selector/selector_boundary_gate.rs`) and the
-    // legacy in-crate caller (`eval_selector_feature_datum`) keep. Delegates
-    // with an empty default attribute table, so a `LeafQuery::ByRole` leaf
-    // resolves to empty here — harmless, since those callers never build a
-    // `ByRole` leaf (the only `ByRole`-needing caller, `resolve_selector_to_list`,
-    // calls `resolve_with_attributes` directly with the realized body's table).
-    resolve_with_attributes(
-        selector,
-        kernel,
-        &TopologyAttributeTable::default(),
-        diagnostics,
-    )
-}
-
-/// Table-threaded twin of [`resolve`] (task 4536): carries a
-/// [`TopologyAttributeTable`] through the composite recursion so a
-/// [`LeafQuery::ByRole`] leaf can filter the realized body's recorded topology
-/// attributes (e.g. the shell-extract `Role::MidSurfaceFace` synthetic faces,
-/// which are NOT enumerable via `extract_faces`).
-///
-/// All non-`ByRole` behavior is identical to [`resolve`]; the table is simply
-/// threaded into [`resolve_leaf`] and the `Union`/`Intersect`/`Difference`
-/// recursion so a `ByRole` leaf nested inside a 4119 set-composition still sees
-/// the table.
-///
-/// # Errors
-///
-/// Same as [`resolve`] — propagates any [`QueryError`] from the predicate fns
-/// or kernel extraction. The `ByRole` arm itself is pure/total/kernel-free and
-/// never errors (an empty match is a valid empty `Ok`).
-pub fn resolve_with_attributes<K: GeometryKernel + ?Sized>(
-    selector: &SelectorValue,
-    kernel: &mut K,
-    table: &TopologyAttributeTable,
-    diagnostics: &mut Vec<Diagnostic>,
-) -> Result<Vec<GeometryHandleId>, QueryError> {
-    match &selector.node {
-        SelectorNode::Leaf { target, query } => {
-            resolve_leaf(selector.kind, target, query, kernel, table, diagnostics)
-        }
-        SelectorNode::Union(children) => {
-            let mut out: Vec<GeometryHandleId> = Vec::new();
-            let mut seen: HashSet<GeometryHandleId> = HashSet::new();
-            for child in children {
-                for id in resolve_with_attributes(child, kernel, table, diagnostics)? {
-                    if seen.insert(id) {
-                        out.push(id);
-                    }
-                }
-            }
-            Ok(out)
-        }
-        SelectorNode::Intersect(children) => {
-            // Resolve every child, then keep ids present in all of them,
-            // preserving the first child's canonical first-seen order.
-            let mut resolved: Vec<Vec<GeometryHandleId>> = Vec::with_capacity(children.len());
-            for child in children {
-                resolved.push(resolve_with_attributes(child, kernel, table, diagnostics)?);
-            }
-            // `intersect`'s constructor rejects an empty children list, so
-            // `split_first` normally yields a `first`; treat the impossible
-            // empty case as the empty selection rather than panicking.
-            let Some((first, rest)) = resolved.split_first() else {
-                return Ok(Vec::new());
-            };
-            let rest_sets: Vec<HashSet<GeometryHandleId>> =
-                rest.iter().map(|v| v.iter().copied().collect()).collect();
-            let mut out: Vec<GeometryHandleId> = Vec::new();
-            let mut seen: HashSet<GeometryHandleId> = HashSet::new();
-            for &id in first {
-                if seen.insert(id) && rest_sets.iter().all(|s| s.contains(&id)) {
-                    out.push(id);
-                }
-            }
-            Ok(out)
-        }
-        SelectorNode::Difference(a, b) => {
-            let a_ids = resolve_with_attributes(a, kernel, table, diagnostics)?;
-            let b_set: HashSet<GeometryHandleId> =
-                resolve_with_attributes(b, kernel, table, diagnostics)?
-                    .into_iter()
-                    .collect();
-            let mut out: Vec<GeometryHandleId> = Vec::new();
-            let mut seen: HashSet<GeometryHandleId> = HashSet::new();
-            for id in a_ids {
-                if !b_set.contains(&id) && seen.insert(id) {
-                    out.push(id);
-                }
-            }
-            Ok(out)
-        }
-    }
-}
-
-/// Resolve a single [`SelectorNode::Leaf`] by delegating to the matching
-/// predicate fn (verbatim reuse) or the kind's bulk extractor.
-///
-/// `target.kernel_handle` is the realized parent solid's ephemeral kernel
-/// handle — the same `GeometryHandleId` the predicate fns expect as their
-/// `handle` argument.
-fn resolve_leaf<K: GeometryKernel + ?Sized>(
-    kind: SelectorKind,
-    target: &GeometryHandleRef,
-    query: &LeafQuery,
-    kernel: &mut K,
-    table: &TopologyAttributeTable,
-    diagnostics: &mut Vec<Diagnostic>,
-) -> Result<Vec<GeometryHandleId>, QueryError> {
-    let Some(handle) = target.kernel_handle else {
-        return Err(reify_ir::QueryError::QueryFailed(
-            "resolve_leaf: symbolic (unrealized) handle cannot be queried \
-             — kernel handle is absent"
-                .into(),
-        ));
-    };
-    match query {
-        LeafQuery::ByNormal { dir, tol_rad } => faces_by_normal(kernel, handle, *dir, *tol_rad),
-        LeafQuery::ByArea { min_m2, max_m2 } => faces_by_area(kernel, handle, *min_m2, *max_m2),
-        LeafQuery::ByLength { min_m, max_m } => edges_by_length(kernel, handle, *min_m, *max_m),
-        LeafQuery::ByHeight { z_m, tol_m } => edges_at_height(kernel, handle, *z_m, *tol_m),
-        LeafQuery::ByParallel { axis, tol_rad } => {
-            edges_parallel_to(kernel, handle, *axis, *tol_rad)
-        }
-        LeafQuery::BoundaryOfFacesByNormal { dir, tol_rad } => {
-            crate::selector_vocabulary_v2::edges_bounding_faces_by_normal(
-                kernel, handle, *dir, *tol_rad,
-            )
-        }
-        LeafQuery::ByConvexity { convexity, tol_rad } => {
-            crate::selector_vocabulary_v2::edges_by_convexity(kernel, handle, *convexity, *tol_rad)
-        }
-        LeafQuery::All => match kind {
-            SelectorKind::Face => kernel_calls::extract_faces(kernel, handle),
-            SelectorKind::Edge => kernel_calls::extract_edges(kernel, handle),
-            SelectorKind::Body => Err(QueryError::QueryFailed(
-                "resolve: All-selector over Body kind is unsupported (no body \
-                 sub-shape extraction primitive)"
-                    .into(),
-            )),
-            // Vertex: reuse extract_vertices (task 4368, reverses D2 deferral).
-            // Mirrors Face=>extract_faces / Edge=>extract_edges; a kernel that
-            // serves no TopologyExtraction gets kernel_calls' absent-capability
-            // Err, and the OCCT impl enumerates vertices via
-            // TopExp::MapShapes(Subshape::Vertex).
-            SelectorKind::Vertex => kernel_calls::extract_vertices(kernel, handle),
-        },
-        LeafQuery::Named(_label) => {
-            // Interim D8 behavior: full name→handle resolution is δ /
-            // persistent-naming-v2. No name→handle table is plumbed through
-            // resolve(), so emit a stale-tag warning and resolve to the empty
-            // selection rather than panicking. The 7 re-typed constructors
-            // never build a Named leaf, so this path is unreachable from the
-            // .ri surface today; it exists so resolve() is total over the
-            // substrate.
-            diagnostics.push(
-                Diagnostic::warning(
-                    "named topology selectors are not yet resolvable \
-                     (persistent naming v2); selector resolved to empty",
-                )
-                .with_code(DiagnosticCode::TopologyTagStale),
-            );
-            Ok(Vec::new())
-        }
-        LeafQuery::ByRole(role) => {
-            // Task 4536: pure, total, kernel-free filter over the recorded
-            // topology attributes. The synthetic mid-surface sub-shapes
-            // (`Role::MidSurfaceFace`) are NOT enumerable via
-            // `extract_faces`/`extract_edges`, so resolution reads the
-            // `TopologyAttributeTable` directly (no kernel query). Results are
-            // ordered canonically by `(local_index, id)` so the output is
-            // independent of the HashMap-backed table's unspecified
-            // iteration/insertion order (exactly the collect-and-sort
-            // discipline `iter()`'s doc-comment prescribes). An empty match is
-            // a valid empty `Ok`; the empty→`Value::Undef` + diagnostic
-            // decision lives one layer up in `resolve_selector_to_list`,
-            // keeping this arm uniform with the other pure leaf arms.
-            //
-            // SCOPE / single-shell-per-design limitation (design decision #4):
-            // this matches by ROLE only. `target` (the parent body handle) is
-            // intentionally UNUSED here, and the threaded `table` is
-            // BUILD-GLOBAL — the Engine resets `topology_attribute_table` once
-            // per build, NOT once per body. So in a design with two
-            // shell-extracted bodies that both record `MidSurfaceFace`,
-            // `mid_surface(body_a)` returns the UNION of both bodies'
-            // mid-surface faces, and `mid_surface(non_shell_body)` does NOT
-            // resolve to empty if some OTHER body contributed entries.
-            // Correlating `attr.feature_id` to the target body needs the
-            // persistent-naming-v2 body→feature map (2570/2302), explicitly NOT
-            // pulled forward by this task (it must stay orthogonal to the
-            // `LeafQuery::Named` name-resolution path). The empty→Undef contract
-            // one layer up therefore holds per-DESIGN ("no body carries this
-            // role"), NOT per-BODY.
-            //
-            // Non-threaded reader (interim single-kernel Occt, #4351): this
-            // ByRole leaf is not part of the resolver/ad-hoc-selector scope
-            // threading this task adds (step-6) — every handle recorded
-            // today is Occt-scoped, so collapsing `table.iter()`'s
-            // `KernelHandle` key back to its bare `GeometryHandleId` here is
-            // behavior-preserving. Mixed-kernel selector scoping is
-            // downstream work (e.g. #5071).
-            let mut matches: Vec<(u32, GeometryHandleId)> = table
-                .iter()
-                .filter(|(_, attr)| attr.role == *role)
-                .map(|(kernel_handle, attr)| (attr.local_index, kernel_handle.id))
-                .collect();
-            matches.sort_unstable();
-            Ok(matches.into_iter().map(|(_, id)| id).collect())
-        }
-        // Task 4831 (P3β): feature-provenance leaves. Same kernel-free
-        // table-walk model as ByRole immediately above (SCOPE note applies
-        // verbatim: `table` is build-global, `target` is intentionally
-        // unused, and a `FeatureId` is globally unique so this is precise
-        // without a body correlation). Gated to face-kind roles (D2:
-        // Face-only) AND filtered by FeatureId equality / mod_history
-        // membership rather than by Role. Reuses the MATCHING PREDICATE from
-        // the pure candidate-list helpers
-        // (`selector_vocabulary_v2::created_by_feature`/`split_by_feature`)
-        // but not those functions themselves — they walk a caller-supplied
-        // candidate list in candidate order and lack both the
-        // `(local_index, id)` canonical sort and the Face-kind gate D2
-        // requires, so inlining the table-walk here (rather than calling
-        // them) is the faithful ByRole mirror.
-        LeafQuery::CreatedByFeature(fid) => {
-            // Non-threaded reader (interim single-kernel Occt, #4351) — see
-            // rationale on `LeafQuery::ByRole` above.
-            let mut matches: Vec<(u32, GeometryHandleId)> = table
-                .iter()
-                .filter(|(_, attr)| attr.feature_id == *fid && role_is_face(attr.role))
-                .map(|(kernel_handle, attr)| (attr.local_index, kernel_handle.id))
-                .collect();
-            matches.sort_unstable();
-            Ok(matches.into_iter().map(|(_, id)| id).collect())
-        }
-        LeafQuery::SplitByFeature(fid) => {
-            // Non-threaded reader (interim single-kernel Occt, #4351) — see
-            // rationale on `LeafQuery::ByRole` above.
-            let mut matches: Vec<(u32, GeometryHandleId)> = table
-                .iter()
-                .filter(|(_, attr)| {
-                    role_is_face(attr.role)
-                        && attr
-                            .mod_history
-                            .iter()
-                            .any(|entry| entry.splitting_feature_id == *fid)
-                })
-                .map(|(kernel_handle, attr)| (attr.local_index, kernel_handle.id))
-                .collect();
-            matches.sort_unstable();
-            Ok(matches.into_iter().map(|(_, id)| id).collect())
-        }
-        // ── Task 3523: selector_vocabulary_v2 leaf predicates ────────────────
-        // ByPerpendicular is kind-agnostic (mirrors `All`): dispatch on the
-        // selector's kind to the matching v2 helper (verbatim reuse).
-        LeafQuery::ByPerpendicular { axis, tol_rad } => match kind {
-            SelectorKind::Face => {
-                crate::selector_vocabulary_v2::faces_perpendicular_to(kernel, handle, *axis, *tol_rad)
-            }
-            SelectorKind::Edge => {
-                crate::selector_vocabulary_v2::edges_perpendicular_to(kernel, handle, *axis, *tol_rad)
-            }
-            SelectorKind::Body | SelectorKind::Vertex => Err(QueryError::QueryFailed(
-                "ByPerpendicular is only defined for Face/Edge selectors".into(),
-            )),
-        },
-        LeafQuery::BySurfaceKind(surface_kind) => {
-            crate::selector_vocabulary_v2::faces_by_surface_kind(kernel, handle, *surface_kind)
-        }
-        LeafQuery::ByCurveKind(curve_kind) => {
-            crate::selector_vocabulary_v2::edges_by_curve_kind(kernel, handle, *curve_kind)
-        }
-        // Extremal leaves are kind-agnostic: extract the parent's sub-shapes of
-        // the selector's kind, then delegate to the candidate-slice v2 helper.
-        // axis_index (0/1/2) → Axis and max:bool → ExtremalSense are the reify-ir
-        // ↔ reify-eval encoding bridges (reify-ir cannot name Axis/ExtremalSense).
-        LeafQuery::ByExtremalBbox { axis_index, max, tol_m } => {
-            let axis = extremal_axis_from_index(*axis_index)?;
-            let sense = extremal_sense_from_max(*max);
-            let candidates = extract_by_kind(kind, handle, kernel)?;
-            crate::selector_vocabulary_v2::extremal_by_bbox(kernel, &candidates, axis, sense, *tol_m)
-        }
-        LeafQuery::ByExtremalCentroid { axis_index, max, tol_m } => {
-            let axis = extremal_axis_from_index(*axis_index)?;
-            let sense = extremal_sense_from_max(*max);
-            let candidates = extract_by_kind(kind, handle, kernel)?;
-            crate::selector_vocabulary_v2::extremal_by_centroid(
-                kernel,
-                &candidates,
-                axis,
-                sense,
-                *tol_m,
-            )
-        }
-    }
-}
-
-/// Classify a [`Role`] as face-kind (`true`) or edge/vertex-kind (`false`)
-/// for the [`LeafQuery::CreatedByFeature`]/[`LeafQuery::SplitByFeature`] Face
-/// gate (task 4831, P3β / PRD §3 D2).
-///
-/// Deliberately WILDCARD-FREE: every `Role` variant is listed explicitly, so
-/// adding a future `Role` variant is a compile error here until it is
-/// classified — the same discipline `Role::content_hash_bytes` uses for the
-/// same enum. Lives in reify-eval (not as a `Role` method in reify-ir) per
-/// the architect's design decision: role→face classification is a
-/// resolve-time selector concern, not an intrinsic `Role` property.
-///
-/// `pub` (not `pub(crate)`): the `topology_attribute_local_features_e2e`
-/// integration test reuses this exact classifier for its provenance
-/// assertions rather than hand-maintaining a duplicate match, so a future
-/// `Role` variant only needs to be classified in this one place.
-pub fn role_is_face(role: Role) -> bool {
-    match role {
-        Role::Cap(_)
-        | Role::Side
-        | Role::RevolvedFace
-        | Role::AxisFace
-        | Role::SweptFace
-        | Role::LoftedFace
-        | Role::MidSurfaceFace
-        | Role::LocalFeatureFace => true,
-        Role::NewEdge
-        | Role::MidSurfaceEdge
-        | Role::CornerVertex { .. }
-        | Role::CapCornerVertex { .. } => false,
-    }
-}
-
-/// Map a `LeafQuery::ByExtremal*` `axis_index` (0/1/2) back to the eval-side
-/// [`crate::selector_vocabulary_v2::Axis`].  reify-ir stores the axis kind-
-/// neutrally (it cannot depend on reify-eval); this is the inverse bridge.
-/// (task 3523)
-fn extremal_axis_from_index(
-    axis_index: u8,
-) -> Result<crate::selector_vocabulary_v2::Axis, QueryError> {
-    use crate::selector_vocabulary_v2::Axis;
-    match axis_index {
-        0 => Ok(Axis::X),
-        1 => Ok(Axis::Y),
-        2 => Ok(Axis::Z),
-        other => Err(QueryError::QueryFailed(format!(
-            "ByExtremal: invalid axis_index {other} (expected 0/1/2 for X/Y/Z)"
-        ))),
-    }
-}
-
-/// Map a `LeafQuery::ByExtremal*` `max` flag to [`crate::selector_vocabulary_v2::ExtremalSense`].
-fn extremal_sense_from_max(max: bool) -> crate::selector_vocabulary_v2::ExtremalSense {
-    use crate::selector_vocabulary_v2::ExtremalSense;
-    if max {
-        ExtremalSense::Max
-    } else {
-        ExtremalSense::Min
-    }
-}
-
-/// Extract the parent handle's sub-shapes of `kind` (Face → `extract_faces`,
-/// Edge → `extract_edges`) for use as the candidate slice of a kind-agnostic
-/// extremal leaf.  Body/Vertex are unsupported for the Face-kind extremal ctors
-/// registered by task 3523. (task 3523)
-fn extract_by_kind<K: GeometryKernel + ?Sized>(
-    kind: SelectorKind,
-    handle: GeometryHandleId,
-    kernel: &mut K,
-) -> Result<Vec<GeometryHandleId>, QueryError> {
-    match kind {
-        SelectorKind::Face => kernel_calls::extract_faces(kernel, handle),
-        SelectorKind::Edge => kernel_calls::extract_edges(kernel, handle),
-        SelectorKind::Body | SelectorKind::Vertex => Err(QueryError::QueryFailed(
-            "ByExtremal candidate extraction is only defined for Face/Edge selectors".into(),
-        )),
-    }
-}
-
-// ── R3b: kernel-free carried-topology resolution mode (task 4122) ──────────
-
-/// Resolve a [`SelectorValue`] against a baked [`CarriedTopology`] (R3a, task
-/// 4654) WITHOUT a geometry kernel — the eval-path "carried-topology resolution
-/// MODE" of the 4118 selector executor ([`resolve`]).
-///
-/// This is the kernel-free twin of [`resolve`]: the `ByNormal` leaf reuses the
-/// IDENTICAL `faces_by_normal` predicate (`normalize3` → `dot3` →
-/// `acos ≤ tol_rad`) over the carried per-face normals, so PRD §7.2 two-way
-/// parity (eval-resolution == live-kernel-resolution node-set) holds by
-/// construction, not by coincidence. Set composition
-/// (`Union`/`Intersect`/`Difference`) mirrors [`resolve_with_attributes`]'s
-/// first-seen-order + `HashSet` dedup (K3) semantics verbatim.
-///
-/// Resolvable leaves: only [`LeafQuery::ByNormal`]. The carried topology bakes
-/// per-face normals + a boundary association and NOTHING else, so every other
-/// leaf (`ByArea`/`ByLength`/`Named`/`ByRole`/…) is an HONEST decline — it
-/// returns [`QueryError::QueryFailed`] rather than a silently-empty result,
-/// keeping the resolver bounded and truthful about what carried data can answer.
-///
-/// The selector's `target.kernel_handle` is irrelevant here: symbolic refs
-/// (`kernel_handle: None`) are the norm on the eval path and no kernel deref
-/// ever occurs.
-///
-/// # Errors
-///
-/// - [`QueryError::QueryFailed`] when a `ByNormal` `dir`/`tol_rad` is invalid
-///   (shared `validate_angular_tol` / `normalize3` guards), or when a carried
-///   face normal is degenerate (near-zero magnitude).
-/// - [`QueryError::QueryFailed`] for any non-`ByNormal` leaf (honest decline).
-//
-// Resolution outcomes flow entirely through the `Result` return value — there is
-// no soft-diagnostic side channel, because the carried-topology path currently
-// HARD-declines every non-`ByNormal` leaf (`QueryError`) and so emits no
-// `Diagnostic`. A `&mut Vec<Diagnostic>` parameter (the kernel-bound twin
-// [`resolve_with_attributes`] carries one for `W_TOPOLOGY_TAG_STALE`-style soft
-// conditions) is deliberately NOT plumbed here: it would be dead today (YAGNI).
-// Reintroduce it as a single mechanical change if a carried-topology leaf ever
-// grows a soft condition.
-pub fn resolve_against_carried_topology(
-    selector: &SelectorValue,
-    carried: &CarriedTopology,
-) -> Result<Vec<GeometryHandleId>, QueryError> {
-    match &selector.node {
-        SelectorNode::Leaf { query, .. } => resolve_leaf_against_carried(query, carried),
-        SelectorNode::Union(children) => {
-            let mut out: Vec<GeometryHandleId> = Vec::new();
-            let mut seen: HashSet<GeometryHandleId> = HashSet::new();
-            for child in children {
-                for id in resolve_against_carried_topology(child, carried)? {
-                    if seen.insert(id) {
-                        out.push(id);
-                    }
-                }
-            }
-            Ok(out)
-        }
-        SelectorNode::Intersect(children) => {
-            let mut resolved: Vec<Vec<GeometryHandleId>> = Vec::with_capacity(children.len());
-            for child in children {
-                resolved.push(resolve_against_carried_topology(child, carried)?);
-            }
-            // `intersect`'s constructor rejects an empty children list; treat the
-            // impossible empty case as the empty selection rather than panicking
-            // (mirrors `resolve_with_attributes`).
-            let Some((first, rest)) = resolved.split_first() else {
-                return Ok(Vec::new());
-            };
-            let rest_sets: Vec<HashSet<GeometryHandleId>> =
-                rest.iter().map(|v| v.iter().copied().collect()).collect();
-            let mut out: Vec<GeometryHandleId> = Vec::new();
-            let mut seen: HashSet<GeometryHandleId> = HashSet::new();
-            for &id in first {
-                if seen.insert(id) && rest_sets.iter().all(|s| s.contains(&id)) {
-                    out.push(id);
-                }
-            }
-            Ok(out)
-        }
-        SelectorNode::Difference(a, b) => {
-            let a_ids = resolve_against_carried_topology(a, carried)?;
-            let b_set: HashSet<GeometryHandleId> =
-                resolve_against_carried_topology(b, carried)?
-                    .into_iter()
-                    .collect();
-            let mut out: Vec<GeometryHandleId> = Vec::new();
-            let mut seen: HashSet<GeometryHandleId> = HashSet::new();
-            for id in a_ids {
-                if !b_set.contains(&id) && seen.insert(id) {
-                    out.push(id);
-                }
-            }
-            Ok(out)
-        }
-    }
-}
-
-/// Resolve a single leaf against the carried topology.
-///
-/// Only [`LeafQuery::ByNormal`] is resolvable — the carried bundle bakes per-face
-/// normals + boundary only. Every other leaf is an honest
-/// [`QueryError::QueryFailed`] decline (NOT a silently-empty `Ok`).
-///
-/// The `ByNormal` arm is the byte-for-byte predicate of [`faces_by_normal`]
-/// (validate → normalize target → per-face `normalize3`/`dot3`/`acos ≤ tol`),
-/// applied to `carried.face_normals()` in first-seen order — this is what makes
-/// the §7.2 two-way parity exact.
-fn resolve_leaf_against_carried(
-    query: &LeafQuery,
-    carried: &CarriedTopology,
-) -> Result<Vec<GeometryHandleId>, QueryError> {
-    match query {
-        LeafQuery::ByNormal { dir, tol_rad } => {
-            validate_angular_tol("faces_by_normal", *tol_rad, std::f64::consts::PI, "π")?;
-            let target = normalize3(*dir).ok_or_else(|| {
-                QueryError::QueryFailed(
-                    "faces_by_normal: target direction must be non-zero and finite".into(),
-                )
-            })?;
-            let mut out: Vec<GeometryHandleId> = Vec::new();
-            for (id, raw) in carried.face_normals() {
-                let normal = normalize3(*raw).ok_or_else(|| {
-                    QueryError::QueryFailed(format!(
-                        "FaceNormal({id:?}) returned a degenerate (near-zero) normal"
-                    ))
-                })?;
-                let cos = dot3(normal, target).clamp(-1.0, 1.0);
-                if cos.acos() <= *tol_rad {
-                    out.push(*id);
-                }
-            }
-            Ok(out)
-        }
-        other => Err(QueryError::QueryFailed(format!(
-            "resolve_against_carried_topology: leaf query {other:?} is not resolvable \
-             against carried topology (only ByNormal is baked — carried topology \
-             carries per-face normals + boundary only)"
-        ))),
-    }
-}
-
-/// Map a set of resolved face handles to the mesh node indices attached to them
-/// via the carried [`BoundaryAssociation`](reify_ir::boundary_attachment::BoundaryAssociation)
-/// — the face→node half of the R3b eval-path resolution (task 4122).
-///
-/// Only [`NodeAttachment::OnFace`] attachments whose handle is in `faces`
-/// contribute; `OnEdge` / `OnVertex` attachments are EXCLUDED — a Face selector
-/// resolves to *faces*, and the representative-node rule projects Φ at face
-/// interior nodes. The result is in ascending node-index order with no
-/// duplicates (`BoundaryAssociation::iter()` yields unique node keys in
-/// ascending order, so no explicit sort/dedup is needed).
-///
-/// Kernel-free: reads only `carried.boundary()`.
-pub fn nodes_for_faces(faces: &[GeometryHandleId], carried: &CarriedTopology) -> Vec<usize> {
-    let face_set: HashSet<GeometryHandleId> = faces.iter().copied().collect();
-    carried
-        .boundary()
-        .iter()
-        .filter_map(|(node_idx, attach)| match attach {
-            NodeAttachment::OnFace(h) if face_set.contains(&h) => Some(node_idx as usize),
-            _ => None,
-        })
-        .collect()
-}
-
-/// Map a selector's first-leaf intent to the [`reify_ir::QueryCapability`]
-/// the fail-closed gate needs (task #4812, P0β).
-///
-/// Walks to the first `Leaf` (left-most, mirroring `first_leaf_target`) and
-/// classifies by `LeafQuery`:
-/// - `Named(_)` → `None` (un-gated; PRD §7 forbids P0β from touching task 3523's substrate).
-/// - `ByRole(_)` → `Some(BRepOnly)` (construction-history-dependent; fails closed on Mesh
-///   until task 4262 writes the Manifold attribute table).
-/// - All geometric-predicate/bulk variants → `Some(BRepAndMesh)` (resolves on BRep and Mesh,
-///   fails closed on Sdf/Voxel/VolumeMesh).
-///
-/// The match is EXHAUSTIVE (no `_` wildcard) so a future `LeafQuery` variant is a compile error.
-pub(crate) fn region_query_capability(
-    sv: &reify_ir::value::SelectorValue,
-) -> Option<reify_ir::QueryCapability> {
-    use reify_ir::value::{LeafQuery, SelectorNode};
-    use reify_ir::QueryCapability;
-
-    fn first_leaf_query(node: &SelectorNode) -> Option<&LeafQuery> {
-        match node {
-            SelectorNode::Leaf { query, .. } => Some(query),
-            SelectorNode::Union(children) | SelectorNode::Intersect(children) => {
-                children.first().and_then(|c| first_leaf_query(&c.node))
-            }
-            SelectorNode::Difference(a, _) => first_leaf_query(&a.node),
-        }
-    }
-
-    let query = first_leaf_query(&sv.node)?;
-    match query {
-        LeafQuery::Named(_) => None,
-        LeafQuery::ByRole(_) => Some(QueryCapability::BRepOnly),
-        // Task 4831 (P3β / PRD §3 D3 sub-case a): provenance leaves are
-        // construction-history-dependent, same as ByRole — fail closed on
-        // non-BRep reprs (Mesh/Sdf/Voxel/VolumeMesh).
-        LeafQuery::CreatedByFeature(_) | LeafQuery::SplitByFeature(_) => {
-            Some(QueryCapability::BRepOnly)
-        }
-        LeafQuery::All
-        | LeafQuery::ByNormal { .. }
-        | LeafQuery::ByArea { .. }
-        | LeafQuery::ByLength { .. }
-        | LeafQuery::ByHeight { .. }
-        | LeafQuery::ByParallel { .. }
-        | LeafQuery::BoundaryOfFacesByNormal { .. }
-        | LeafQuery::ByConvexity { .. }
-        | LeafQuery::ByPerpendicular { .. }
-        | LeafQuery::BySurfaceKind(_)
-        | LeafQuery::ByCurveKind(_)
-        | LeafQuery::ByExtremalBbox { .. }
-        | LeafQuery::ByExtremalCentroid { .. } => Some(QueryCapability::BRepAndMesh),
-    }
-}
-
-/// Derive a representative `.ri`-style helper name from a selector's first
-/// leaf for use in gate diagnostic messages (task #4812, P0β).
-///
-/// The name is human-readable but not prose-tested — the gate tests assert on
-/// `DiagnosticCode::QueryNotSupportedOnRepr`, not the message text.
-pub(crate) fn region_selector_display_name(sv: &reify_ir::value::SelectorValue) -> String {
-    use reify_core::ty::SelectorKind;
-    use reify_ir::value::{LeafQuery, SelectorNode};
-
-    fn first_leaf_with_kind(
-        kind: SelectorKind,
-        node: &SelectorNode,
-    ) -> Option<(SelectorKind, &LeafQuery)> {
-        match node {
-            SelectorNode::Leaf { query, .. } => Some((kind, query)),
-            SelectorNode::Union(children) | SelectorNode::Intersect(children) => children
-                .first()
-                .and_then(|c| first_leaf_with_kind(c.kind, &c.node)),
-            SelectorNode::Difference(a, _) => first_leaf_with_kind(a.kind, &a.node),
-        }
-    }
-
-    let (kind, query) = match first_leaf_with_kind(sv.kind, &sv.node) {
-        Some(pair) => pair,
-        None => return "selector".to_string(),
-    };
-
-    let kind_str = match kind {
-        SelectorKind::Face => "faces",
-        SelectorKind::Edge => "edges",
-        SelectorKind::Vertex => "vertices",
-        SelectorKind::Body => "bodies",
-    };
-
-    match query {
-        LeafQuery::All => kind_str.to_string(),
-        LeafQuery::ByNormal { .. } => format!("{kind_str}_by_normal"),
-        LeafQuery::ByArea { .. } => format!("{kind_str}_by_area"),
-        LeafQuery::ByLength { .. } => format!("{kind_str}_by_length"),
-        LeafQuery::ByHeight { .. } => format!("{kind_str}_at_height"),
-        LeafQuery::ByParallel { .. } => format!("{kind_str}_parallel_to"),
-        LeafQuery::BoundaryOfFacesByNormal { dir, .. } => {
-            crate::selector_vocabulary_v2::boundary_of_faces_selector_name(*dir).to_string()
-        }
-        LeafQuery::ByConvexity { convexity, .. } => match convexity {
-            reify_ir::value::EdgeConvexity::Convex => "convex_edges".to_string(),
-            reify_ir::value::EdgeConvexity::Concave => "concave_edges".to_string(),
-        },
-        LeafQuery::ByPerpendicular { .. } => format!("{kind_str}_perpendicular_to"),
-        LeafQuery::BySurfaceKind(_) => format!("{kind_str}_by_surface_kind"),
-        LeafQuery::ByCurveKind(_) => format!("{kind_str}_by_curve_kind"),
-        LeafQuery::ByExtremalBbox { .. } => format!("{kind_str}_extremal_bbox"),
-        LeafQuery::ByExtremalCentroid { .. } => format!("{kind_str}_extremal_centroid"),
-        LeafQuery::ByRole(role) => format!("{kind_str}_by_role({role:?})"),
-        LeafQuery::Named(label) => format!("named({label:?})"),
-        // Task 4831 (P3β): fixed display names (not FeatureId-parametric —
-        // the gate tests assert on DiagnosticCode, not message text, per this
-        // fn's doc-comment above). Deliberate asymmetry (reviewer suggestion,
-        // amendment pass): the resolve-time empty→Undef warning in
-        // `geometry_ops::resolve_selector_to_list` DOES embed the concrete
-        // `FeatureId` in its message, because that warning fires once for a
-        // specific query and the id is the whole diagnostic payload; this
-        // gate-diagnostic name instead identifies the *query shape* (like
-        // every other arm above) for the P0β capability gate, which is
-        // per-repr rather than per-feature. Not worth unifying since neither
-        // caller prose-tests the string.
-        LeafQuery::CreatedByFeature(_) => format!("{kind_str}_created_by_feature"),
-        LeafQuery::SplitByFeature(_) => format!("{kind_str}_split_by_feature"),
-    }
-}
+#[cfg(test)]
+pub(crate) mod test_support;
 
 #[cfg(test)]
 mod tests {
+    use super::test_support::{CountingKernel, query_failed_text};
     use super::*;
     use reify_ir::{
-        CapKind, ExportError, ExportFormat, FeatureId, GeometryError, GeometryHandle, GeometryOp,
-        KernelHandle, KernelId, Mesh, ModEntry, Role, TessError, TopologyAttribute,
-        TopologyAttributeTable,
-    };
-    use std::collections::HashMap;
-    use std::sync::atomic::{AtomicUsize, Ordering};
-
-    /// In-test `GeometryKernel` that records `query` and `query_many`
-    /// invocation counts so we can prove the migrated selectors batch
-    /// their kernel reads via `query_many` (one call) instead of looping
-    /// over per-element `query` (N calls).
-    ///
-    /// Configure with:
-    ///   * `edges` / `faces`: handle ids returned by `extract_edges` /
-    ///     `extract_faces`.
-    ///   * `responses`: map from sub-shape handle id to the `Value` the
-    ///     kernel should reply with for any query against that id
-    ///     (regardless of query variant — every selector uses exactly
-    ///     one `GeometryQuery` kind, so a single `Value` per id is
-    ///     unambiguous).
-    ///
-    /// `query_many`'s override looks up `Value`s directly from
-    /// `responses` rather than calling `self.query()` per element —
-    /// this lets each test assert `query_calls == 0` after a successful
-    /// batched selector run, which would be impossible if the override
-    /// fell back to per-element `query`.
-    struct CountingKernel {
-        query_calls: AtomicUsize,
-        query_many_calls: AtomicUsize,
-        edges: Vec<GeometryHandleId>,
-        faces: Vec<GeometryHandleId>,
-        /// Vertex handles returned by `extract_vertices` (task 4368).
-        vertices: Vec<GeometryHandleId>,
-        responses: HashMap<GeometryHandleId, Value>,
-        /// Mesh returned by `tessellate`. Defaults to an empty mesh
-        /// (no vertices, no indices, no normals) so existing per-face tests
-        /// are unaffected — the curved conservative-bound fold is a no-op
-        /// when `normals` is `None` or the mesh is empty.
-        mesh: Mesh,
-        /// When `true`, `tessellate` returns `Err(TessellationFailed)` instead
-        /// of `Ok(mesh)`. Use in tests that verify the tessellate-error-is-no-op
-        /// path.
-        fail_tessellate: bool,
-        /// Invocation counters for the bulk sub-shape extractors (task 4536).
-        /// A `ByRole` leaf resolves purely from the `TopologyAttributeTable`,
-        /// so its resolve test asserts both stay zero (no kernel extraction).
-        extract_faces_calls: AtomicUsize,
-        extract_edges_calls: AtomicUsize,
-        /// Invocation counter for `extract_vertices` (task 4368).
-        extract_vertices_calls: AtomicUsize,
-    }
-
-    impl CountingKernel {
-        fn new() -> Self {
-            CountingKernel {
-                query_calls: AtomicUsize::new(0),
-                query_many_calls: AtomicUsize::new(0),
-                edges: Vec::new(),
-                faces: Vec::new(),
-                vertices: Vec::new(),
-                responses: HashMap::new(),
-                mesh: Mesh {
-                    vertices: vec![],
-                    indices: vec![],
-                    normals: None,
-                },
-                fail_tessellate: false,
-                extract_faces_calls: AtomicUsize::new(0),
-                extract_edges_calls: AtomicUsize::new(0),
-                extract_vertices_calls: AtomicUsize::new(0),
-            }
-        }
-
-        fn with_edges(mut self, edges: Vec<GeometryHandleId>) -> Self {
-            self.edges = edges;
-            self
-        }
-
-        fn with_faces(mut self, faces: Vec<GeometryHandleId>) -> Self {
-            self.faces = faces;
-            self
-        }
-
-        fn with_vertices(mut self, vertices: Vec<GeometryHandleId>) -> Self {
-            self.vertices = vertices;
-            self
-        }
-
-        fn with_response(mut self, id: GeometryHandleId, value: Value) -> Self {
-            self.responses.insert(id, value);
-            self
-        }
-
-        /// Stage a `Mesh` to be returned by `tessellate`. Use in
-        /// curved-conservative-bound tests (step-5, step-7) to inject vertex
-        /// normals without touching the BRep-face response map.
-        fn with_mesh(mut self, mesh: Mesh) -> Self {
-            self.mesh = mesh;
-            self
-        }
-
-        /// Make `tessellate` return `Err(TessellationFailed)`. Use to verify
-        /// that a tessellate failure is a no-op for both DFM selectors.
-        fn with_fail_tessellate(mut self) -> Self {
-            self.fail_tessellate = true;
-            self
-        }
-
-        fn query_calls(&self) -> usize {
-            self.query_calls.load(Ordering::SeqCst)
-        }
-
-        fn query_many_calls(&self) -> usize {
-            self.query_many_calls.load(Ordering::SeqCst)
-        }
-
-        fn extract_faces_calls(&self) -> usize {
-            self.extract_faces_calls.load(Ordering::SeqCst)
-        }
-
-        fn extract_edges_calls(&self) -> usize {
-            self.extract_edges_calls.load(Ordering::SeqCst)
-        }
-
-        fn extract_vertices_calls(&self) -> usize {
-            self.extract_vertices_calls.load(Ordering::SeqCst)
-        }
-
-        /// Look up the staged response for `query`, returning a clone or an
-        /// `InvalidHandle` error if no response was staged for the queried
-        /// handle id. Centralizes the dispatch shared by `query` and
-        /// `query_many`.
-        fn lookup(&self, query: &GeometryQuery) -> Result<Value, QueryError> {
-            let id = match query {
-                GeometryQuery::EdgeLength(id)
-                | GeometryQuery::EdgeTangent(id)
-                | GeometryQuery::FaceNormal(id)
-                | GeometryQuery::SurfaceArea(id)
-                // Selectors filter on the conservative box (PRD §11 Q7);
-                // `BoundingBox` is left unanswered so a selector reading the
-                // tight box fails here.
-                | GeometryQuery::ConservativeBoundingBox(id)
-                // Task 3523: v2 leaf-predicate query variants — Centroid
-                // (extremal_by_centroid), FaceSurfaceKind (faces_by_surface_kind),
-                // EdgeCurveKind (edges_by_curve_kind). Each carries a single
-                // sub-shape id, so they join the existing single-id chain.
-                | GeometryQuery::Centroid(id)
-                | GeometryQuery::FaceSurfaceKind(id)
-                | GeometryQuery::EdgeCurveKind(id) => *id,
-                other => {
-                    return Err(QueryError::QueryFailed(format!(
-                        "CountingKernel: unsupported query variant {:?}",
-                        other
-                    )));
-                }
-            };
-            self.responses
-                .get(&id)
-                .cloned()
-                .ok_or(QueryError::InvalidHandle(id))
-        }
-    }
-
-    impl GeometryKernel for CountingKernel {
-        fn execute(&mut self, _op: &GeometryOp) -> Result<GeometryHandle, GeometryError> {
-            unimplemented!("CountingKernel does not implement execute") // ptodo:allow exhaustiveness/stub arm - not tracked debt
-        }
-
-        fn query(&self, query: &GeometryQuery) -> Result<Value, QueryError> {
-            self.query_calls.fetch_add(1, Ordering::SeqCst);
-            self.lookup(query)
-        }
-
-        fn query_many(&self, queries: &[GeometryQuery]) -> Result<Vec<Value>, QueryError> {
-            self.query_many_calls.fetch_add(1, Ordering::SeqCst);
-            // Look up directly from the staged responses so per-element
-            // `query` is *not* called — the assertion `query_calls == 0`
-            // proves the migrated selector relies on the batched path.
-            queries.iter().map(|q| self.lookup(q)).collect()
-        }
-
-        fn export(
-            &self,
-            _handle: GeometryHandleId,
-            _format: ExportFormat,
-            _writer: &mut dyn std::io::Write,
-        ) -> Result<(), ExportError> {
-            unimplemented!("CountingKernel does not implement export") // ptodo:allow exhaustiveness/stub arm - not tracked debt
-        }
-
-        fn tessellate(
-            &self,
-            _handle: GeometryHandleId,
-            _tolerance: f64,
-        ) -> Result<Mesh, TessError> {
-            if self.fail_tessellate {
-                return Err(TessError::TessellationFailed(
-                    "CountingKernel: tessellate stubbed to fail".into(),
-                ));
-            }
-            Ok(self.mesh.clone())
-        }
-
-        fn reset(&mut self) {}
-
-        reify_test_support::serves_topology_extraction_only!();
-    }
-
-    impl reify_ir::TopologyExtraction for CountingKernel {
-        fn extract_edges(
-            &mut self,
-            _handle: GeometryHandleId,
-        ) -> Result<Vec<GeometryHandleId>, QueryError> {
-            self.extract_edges_calls.fetch_add(1, Ordering::SeqCst);
-            Ok(self.edges.clone())
-        }
-
-        fn extract_faces(
-            &mut self,
-            _handle: GeometryHandleId,
-        ) -> Result<Vec<GeometryHandleId>, QueryError> {
-            self.extract_faces_calls.fetch_add(1, Ordering::SeqCst);
-            Ok(self.faces.clone())
-        }
-
-        fn extract_vertices(
-            &mut self,
-            _handle: GeometryHandleId,
-        ) -> Result<Vec<GeometryHandleId>, QueryError> {
-            self.extract_vertices_calls.fetch_add(1, Ordering::SeqCst);
-            Ok(self.vertices.clone())
-        }
-    }
-
-    /// Compile-time witness: `CountingKernel` must satisfy the `Send + Sync`
-    /// supertrait bound that `GeometryKernel` requires of its impls.
-    const _: fn() = || {
-        fn must_be_send_sync<T: Send + Sync>() {}
-        must_be_send_sync::<CountingKernel>();
+        ExportError, ExportFormat, GeometryError, GeometryHandle, GeometryOp, Mesh, TessError,
     };
 
     #[test]
@@ -2043,6 +1146,131 @@ mod tests {
             0,
             "faces_by_normal must not loop over per-element query"
         );
+    }
+
+    // ── NormalCone (selector-resolution-factoring α, task 8747) ──────────────
+    //
+    // The ONE normal-cone predicate both the kernel-bound `faces_by_normal`
+    // and the kernel-free carried-topology resolver build on.
+
+    #[test]
+    fn normal_cone_new_rejects_bad_tol_with_validate_angular_tol_text() {
+        for tol in [f64::NAN, -0.1, std::f64::consts::PI + 0.5] {
+            let msg = query_failed_text(NormalCone::new("faces_by_normal", [0.0, 0.0, 1.0], tol));
+            assert_eq!(
+                msg,
+                format!(
+                    "faces_by_normal: angular_tol_rad must be finite and in [0, π] (got {tol})"
+                ),
+                "tol {tol} must be rejected with validate_angular_tol's text"
+            );
+        }
+    }
+
+    #[test]
+    fn normal_cone_new_rejects_zero_or_non_finite_dir() {
+        for dir in [
+            [0.0, 0.0, 0.0],
+            [f64::NAN, 0.0, 1.0],
+            [f64::INFINITY, 0.0, 0.0],
+        ] {
+            let msg = query_failed_text(NormalCone::new("faces_by_normal", dir, 0.1));
+            assert_eq!(
+                msg, "faces_by_normal: target direction must be non-zero and finite",
+                "dir {dir:?} must be rejected"
+            );
+        }
+    }
+
+    #[test]
+    fn normal_cone_normal_within_rejects_degenerate_raw_normal() {
+        let cone = NormalCone::new("faces_by_normal", [0.0, 0.0, 1.0], 0.1).expect("valid cone");
+        let msg = query_failed_text(cone.normal_within(GeometryHandleId(7), [0.0, 0.0, 0.0]));
+        assert_eq!(
+            msg,
+            "FaceNormal(GeometryHandleId(7)) returned a degenerate (near-zero) normal"
+        );
+    }
+
+    #[test]
+    fn normal_cone_normal_within_normalises_non_unit_raw_normal() {
+        let cone = NormalCone::new("faces_by_normal", [0.0, 0.0, 2.0], 1e-9).expect("valid cone");
+        assert!(
+            cone.normal_within(GeometryHandleId(1), [0.0, 0.0, 5.0])
+                .expect("non-degenerate normal"),
+            "a non-unit normal parallel to dir is inside the cone"
+        );
+    }
+
+    #[test]
+    fn normal_cone_normal_within_accepts_angle_exactly_at_tol() {
+        // dir +z, normal +x: dot is exactly 0, acos(0) == FRAC_PI_2 exactly.
+        let cone = NormalCone::new(
+            "faces_by_normal",
+            [0.0, 0.0, 1.0],
+            std::f64::consts::FRAC_PI_2,
+        )
+        .expect("valid cone");
+        assert!(
+            cone.normal_within(GeometryHandleId(1), [1.0, 0.0, 0.0])
+                .expect("non-degenerate normal"),
+            "the boundary angle is inclusive"
+        );
+    }
+
+    #[test]
+    fn normal_cone_normal_within_rejects_anti_parallel() {
+        let cone = NormalCone::new("faces_by_normal", [0.0, 0.0, 1.0], 3.0).expect("valid cone");
+        assert!(
+            !cone
+                .normal_within(GeometryHandleId(1), [0.0, 0.0, -1.0])
+                .expect("non-degenerate normal"),
+            "anti-parallel is outside any cone with tol < π"
+        );
+    }
+
+    #[test]
+    fn angle_within_accepts_exactly_the_angles_within_tol() {
+        // (a, b, tol, expected): each expected verdict is an independent
+        // literal, not a recomputation of the helper's own expression.
+        let cases: [([f64; 3], [f64; 3], f64, bool); 6] = [
+            // Parallel at tol 0: angle 0 <= 0.
+            ([0.0, 0.0, 1.0], [0.0, 0.0, 1.0], 0.0, true),
+            // Perpendicular at exactly π/2: the boundary is inclusive.
+            (
+                [0.0, 0.0, 1.0],
+                [1.0, 0.0, 0.0],
+                std::f64::consts::FRAC_PI_2,
+                true,
+            ),
+            // Anti-parallel: angle π exceeds tol 3.0.
+            ([0.0, 0.0, 1.0], [0.0, 0.0, -1.0], 3.0, false),
+            // Slightly over-unit operands: the raw dot exceeds 1.0 (and
+            // -1.0), so acos would be NaN without the clamp.
+            ([0.0, 0.0, 1.0 + 1e-12], [0.0, 0.0, 1.0 + 1e-12], 0.0, true),
+            (
+                [0.0, 0.0, 1.0 + 1e-12],
+                [0.0, 0.0, -1.0 - 1e-12],
+                std::f64::consts::PI,
+                true,
+            ),
+            // dot = 0.96, angle = acos(0.96) ≈ 0.284 rad, outside tol 0.2.
+            ([0.6, 0.8, 0.0], [0.8, 0.6, 0.0], 0.2, false),
+        ];
+        for (a, b, tol, expected) in cases {
+            assert_eq!(
+                angle_within(a, b, tol),
+                expected,
+                "angle_within({a:?}, {b:?}, {tol})"
+            );
+        }
+        // The over-unit parallel case is accepted at tol 0 only because of
+        // the clamp (acos(1.0000000000002) is NaN, and NaN <= 0 is false).
+        assert!(angle_within(
+            [0.0, 0.0, 1.0 + 1e-12],
+            [0.0, 0.0, 1.0 + 1e-12],
+            0.0
+        ));
     }
 
     #[test]
@@ -3076,451 +2304,7 @@ mod tests {
         );
     }
 
-    // ── resolve() executor (task 4118, step-1) ─────────────────────────────
-    //
-    // Pin the behavior of the single `resolve()` executor that lowers a
-    // constructed `SelectorValue` (the kernel-free 4117 substrate) to a
-    // concrete `Vec<GeometryHandleId>`: each `LeafQuery` delegates to the
-    // existing predicate fn (verbatim reuse), `All` extracts every sub-shape
-    // of the kind, and composites (`Union`/`Intersect`/`Difference`)
-    // set-combine the children's id lists with K3 dedup in canonical
-    // first-seen (`TopExp::MapShapes`) order.
-    //
-    // `SelectorKind`, `LeafQuery`, `SelectorValue`, and `GeometryHandleRef`
-    // come in via `use super::*` (they are module-level imports used by
-    // `resolve`).
-
-    /// Build a `GeometryHandleRef` target with the given ephemeral kernel id.
-    /// `CountingKernel::extract_edges`/`extract_faces` ignore the handle
-    /// argument, so only `kernel_handle` matters for routing the predicate fn.
-    fn target_ref(kernel_id: u64) -> GeometryHandleRef {
-        GeometryHandleRef {
-            realization_ref: reify_core::identity::RealizationNodeId::new("B", 0),
-            upstream_values_hash: [0u8; 32],
-            kernel_handle: Some(GeometryHandleId(kernel_id)),
-        }
-    }
-
-    // (a) predicate leaves delegate to the existing filter fns ───────────────
-
-    #[test]
-    fn resolve_leaf_by_normal_delegates_to_faces_by_normal() {
-        let face_ids = vec![
-            GeometryHandleId(301),
-            GeometryHandleId(302),
-            GeometryHandleId(303),
-        ];
-        let mut kernel = CountingKernel::new()
-            .with_faces(face_ids.clone())
-            .with_response(
-                face_ids[0],
-                Value::String("{\"x\":0,\"y\":0,\"z\":1}".into()),
-            )
-            .with_response(
-                face_ids[1],
-                Value::String("{\"x\":1,\"y\":0,\"z\":0}".into()),
-            )
-            .with_response(
-                face_ids[2],
-                Value::String("{\"x\":0,\"y\":0,\"z\":-1}".into()),
-            );
-        let sv = SelectorValue::leaf(
-            SelectorKind::Face,
-            target_ref(1),
-            LeafQuery::ByNormal {
-                dir: [0.0, 0.0, 1.0],
-                tol_rad: 1f64.to_radians(),
-            },
-        )
-        .expect("leaf");
-        let mut diags = Vec::new();
-        let got = resolve(&sv, &mut kernel, &mut diags).expect("resolve ok");
-        assert_eq!(got, vec![face_ids[0]], "ByNormal selects the +Z face");
-        assert!(diags.is_empty(), "no diagnostics on a clean resolve");
-    }
-
-    #[test]
-    fn resolve_leaf_by_area_delegates_to_faces_by_area() {
-        let face_ids = vec![
-            GeometryHandleId(201),
-            GeometryHandleId(202),
-            GeometryHandleId(203),
-        ];
-        let mut kernel = CountingKernel::new()
-            .with_faces(face_ids.clone())
-            .with_response(face_ids[0], Value::Real(200e-6))
-            .with_response(face_ids[1], Value::Real(300e-6))
-            .with_response(face_ids[2], Value::Real(600e-6));
-        let sv = SelectorValue::leaf(
-            SelectorKind::Face,
-            target_ref(1),
-            LeafQuery::ByArea {
-                min_m2: 199e-6,
-                max_m2: 201e-6,
-            },
-        )
-        .expect("leaf");
-        let mut diags = Vec::new();
-        let got = resolve(&sv, &mut kernel, &mut diags).expect("resolve ok");
-        assert_eq!(got, vec![face_ids[0]], "ByArea selects the 200e-6 m² face");
-    }
-
-    #[test]
-    fn resolve_leaf_by_length_delegates_to_edges_by_length() {
-        let edge_ids = vec![
-            GeometryHandleId(101),
-            GeometryHandleId(102),
-            GeometryHandleId(103),
-        ];
-        let mut kernel = CountingKernel::new()
-            .with_edges(edge_ids.clone())
-            .with_response(edge_ids[0], Value::Real(0.005))
-            .with_response(edge_ids[1], Value::Real(0.010))
-            .with_response(edge_ids[2], Value::Real(0.015));
-        let sv = SelectorValue::leaf(
-            SelectorKind::Edge,
-            target_ref(1),
-            LeafQuery::ByLength {
-                min_m: 0.008,
-                max_m: 0.012,
-            },
-        )
-        .expect("leaf");
-        let mut diags = Vec::new();
-        let got = resolve(&sv, &mut kernel, &mut diags).expect("resolve ok");
-        assert_eq!(got, vec![edge_ids[1]], "ByLength selects the 10mm edge");
-    }
-
-    #[test]
-    fn resolve_leaf_by_height_delegates_to_edges_at_height() {
-        // bbox payloads: edge 0 at z=0, edges 1 & 2 at z=10mm. The window
-        // z=10mm ± 1mm selects edges 1 and 2 (both zmin and zmax in range).
-        let edge_ids = vec![
-            GeometryHandleId(101),
-            GeometryHandleId(102),
-            GeometryHandleId(103),
-        ];
-        let bbox = |z: f64| -> Value {
-            Value::String(format!(
-                "{{\"xmin\":0,\"ymin\":0,\"zmin\":{z},\"xmax\":1,\"ymax\":1,\"zmax\":{z}}}"
-            ))
-        };
-        let mut kernel = CountingKernel::new()
-            .with_edges(edge_ids.clone())
-            .with_response(edge_ids[0], bbox(0.0))
-            .with_response(edge_ids[1], bbox(0.010))
-            .with_response(edge_ids[2], bbox(0.010));
-        let sv = SelectorValue::leaf(
-            SelectorKind::Edge,
-            target_ref(1),
-            LeafQuery::ByHeight {
-                z_m: 0.010,
-                tol_m: 0.001,
-            },
-        )
-        .expect("leaf");
-        let mut diags = Vec::new();
-        let got = resolve(&sv, &mut kernel, &mut diags).expect("resolve ok");
-        assert_eq!(
-            got,
-            vec![edge_ids[1], edge_ids[2]],
-            "ByHeight selects both edges on the z=10mm plane"
-        );
-    }
-
-    #[test]
-    fn resolve_leaf_by_parallel_delegates_to_edges_parallel_to() {
-        let edge_ids = vec![
-            GeometryHandleId(401),
-            GeometryHandleId(402),
-            GeometryHandleId(403),
-        ];
-        let mut kernel = CountingKernel::new()
-            .with_edges(edge_ids.clone())
-            .with_response(
-                edge_ids[0],
-                Value::String("{\"x\":1,\"y\":0,\"z\":0}".into()),
-            )
-            .with_response(
-                edge_ids[1],
-                Value::String("{\"x\":-1,\"y\":0,\"z\":0}".into()),
-            )
-            .with_response(
-                edge_ids[2],
-                Value::String("{\"x\":0,\"y\":1,\"z\":0}".into()),
-            );
-        let sv = SelectorValue::leaf(
-            SelectorKind::Edge,
-            target_ref(1),
-            LeafQuery::ByParallel {
-                axis: [1.0, 0.0, 0.0],
-                tol_rad: 1f64.to_radians(),
-            },
-        )
-        .expect("leaf");
-        let mut diags = Vec::new();
-        let got = resolve(&sv, &mut kernel, &mut diags).expect("resolve ok");
-        assert_eq!(
-            got,
-            vec![edge_ids[0], edge_ids[1]],
-            "ByParallel is sign-tolerant on ±X"
-        );
-    }
-
-    // ── Task 3523: v2 leaf-predicate delegation ──────────────────────────────
-    // Each test pins that `resolve_leaf` routes the new `LeafQuery` variant to
-    // the matching `selector_vocabulary_v2` helper and returns its (count-
-    // deterministic) handle set. Mirrors `resolve_leaf_by_normal_delegates_to_
-    // faces_by_normal` above. Counts are first-principles, kernel-mocked — no
-    // OCCT needed (the OCCT-gated real-geometry counts live in
-    // tests/selector_vocabulary_v2_leaf_wiring_e2e.rs, step-13).
-
-    #[test]
-    fn resolve_leaf_by_perpendicular_face_delegates_to_faces_perpendicular_to() {
-        // Three faces with normals +Z, +X, -Z. A `ByPerpendicular` over the
-        // Face kind dispatches to `faces_perpendicular_to`, which retains
-        // faces whose normal is ⊥ to +Z (|n·Z| ≤ sin tol): only the +X face.
-        let face_ids = vec![
-            GeometryHandleId(301),
-            GeometryHandleId(302),
-            GeometryHandleId(303),
-        ];
-        let mut kernel = CountingKernel::new()
-            .with_faces(face_ids.clone())
-            .with_response(face_ids[0], Value::String("{\"x\":0,\"y\":0,\"z\":1}".into()))
-            .with_response(face_ids[1], Value::String("{\"x\":1,\"y\":0,\"z\":0}".into()))
-            .with_response(face_ids[2], Value::String("{\"x\":0,\"y\":0,\"z\":-1}".into()));
-        let sv = SelectorValue::leaf(
-            SelectorKind::Face,
-            target_ref(1),
-            LeafQuery::ByPerpendicular {
-                axis: [0.0, 0.0, 1.0],
-                tol_rad: 1f64.to_radians(),
-            },
-        )
-        .expect("leaf");
-        let mut diags = Vec::new();
-        let got = resolve(&sv, &mut kernel, &mut diags).expect("resolve ok");
-        assert_eq!(
-            got,
-            vec![face_ids[1]],
-            "ByPerpendicular/Face selects the +X face (normal ⊥ +Z)"
-        );
-        assert!(diags.is_empty(), "no diagnostics on a clean resolve");
-    }
-
-    #[test]
-    fn resolve_leaf_by_perpendicular_edge_delegates_to_edges_perpendicular_to() {
-        // Three edges with tangents +Z, +X, +Y. A `ByPerpendicular` over the
-        // Edge kind dispatches to `edges_perpendicular_to`, which retains
-        // edges whose tangent is ⊥ to +Z: the +X and +Y edges (not the +Z one).
-        let edge_ids = vec![
-            GeometryHandleId(401),
-            GeometryHandleId(402),
-            GeometryHandleId(403),
-        ];
-        let mut kernel = CountingKernel::new()
-            .with_edges(edge_ids.clone())
-            .with_response(edge_ids[0], Value::String("{\"x\":0,\"y\":0,\"z\":1}".into()))
-            .with_response(edge_ids[1], Value::String("{\"x\":1,\"y\":0,\"z\":0}".into()))
-            .with_response(edge_ids[2], Value::String("{\"x\":0,\"y\":1,\"z\":0}".into()));
-        let sv = SelectorValue::leaf(
-            SelectorKind::Edge,
-            target_ref(1),
-            LeafQuery::ByPerpendicular {
-                axis: [0.0, 0.0, 1.0],
-                tol_rad: 1f64.to_radians(),
-            },
-        )
-        .expect("leaf");
-        let mut diags = Vec::new();
-        let got = resolve(&sv, &mut kernel, &mut diags).expect("resolve ok");
-        assert_eq!(
-            got,
-            vec![edge_ids[1], edge_ids[2]],
-            "ByPerpendicular/Edge selects the two edges with tangents ⊥ +Z"
-        );
-    }
-
-    #[test]
-    fn resolve_leaf_by_surface_kind_delegates_to_faces_by_surface_kind() {
-        // Three faces classified Plane / Cylinder / Plane. A `BySurfaceKind(Plane)`
-        // leaf dispatches to `faces_by_surface_kind` and keeps the two planes.
-        let face_ids = vec![
-            GeometryHandleId(311),
-            GeometryHandleId(312),
-            GeometryHandleId(313),
-        ];
-        let mut kernel = CountingKernel::new()
-            .with_faces(face_ids.clone())
-            .with_response(face_ids[0], Value::String("Plane".into()))
-            .with_response(face_ids[1], Value::String("Cylinder".into()))
-            .with_response(face_ids[2], Value::String("Plane".into()));
-        let sv = SelectorValue::leaf(
-            SelectorKind::Face,
-            target_ref(1),
-            LeafQuery::BySurfaceKind(reify_ir::FaceSurfaceKind::Plane),
-        )
-        .expect("leaf");
-        let mut diags = Vec::new();
-        let got = resolve(&sv, &mut kernel, &mut diags).expect("resolve ok");
-        assert_eq!(
-            got,
-            vec![face_ids[0], face_ids[2]],
-            "BySurfaceKind(Plane) keeps the two planar faces in extract order"
-        );
-    }
-
-    #[test]
-    fn resolve_leaf_by_curve_kind_delegates_to_edges_by_curve_kind() {
-        // Three edges classified Line / Circle / Line. A `ByCurveKind(Line)`
-        // leaf dispatches to `edges_by_curve_kind` and keeps the two lines.
-        let edge_ids = vec![
-            GeometryHandleId(411),
-            GeometryHandleId(412),
-            GeometryHandleId(413),
-        ];
-        let mut kernel = CountingKernel::new()
-            .with_edges(edge_ids.clone())
-            .with_response(edge_ids[0], Value::String("Line".into()))
-            .with_response(edge_ids[1], Value::String("Circle".into()))
-            .with_response(edge_ids[2], Value::String("Line".into()));
-        let sv = SelectorValue::leaf(
-            SelectorKind::Edge,
-            target_ref(1),
-            LeafQuery::ByCurveKind(reify_ir::EdgeCurveKind::Line),
-        )
-        .expect("leaf");
-        let mut diags = Vec::new();
-        let got = resolve(&sv, &mut kernel, &mut diags).expect("resolve ok");
-        assert_eq!(
-            got,
-            vec![edge_ids[0], edge_ids[2]],
-            "ByCurveKind(Line) keeps the two line edges in extract order"
-        );
-    }
-
-    #[test]
-    fn resolve_leaf_by_extremal_bbox_delegates_to_extremal_by_bbox() {
-        // Three faces with bbox zmax = 10mm / 5mm / 0mm. `ByExtremalBbox`
-        // {axis_index:2 (Z), max:true} extracts the parent's faces and
-        // delegates to `extremal_by_bbox`, which (with a tight tol) returns
-        // only the single face at the global +Z extreme.
-        let face_ids = vec![
-            GeometryHandleId(321),
-            GeometryHandleId(322),
-            GeometryHandleId(323),
-        ];
-        let bbox = |zmax: f64| -> Value {
-            Value::String(format!(
-                "{{\"xmin\":0,\"ymin\":0,\"zmin\":0,\"xmax\":1,\"ymax\":1,\"zmax\":{zmax}}}"
-            ))
-        };
-        let mut kernel = CountingKernel::new()
-            .with_faces(face_ids.clone())
-            .with_response(face_ids[0], bbox(0.010))
-            .with_response(face_ids[1], bbox(0.005))
-            .with_response(face_ids[2], bbox(0.0));
-        let sv = SelectorValue::leaf(
-            SelectorKind::Face,
-            target_ref(1),
-            LeafQuery::ByExtremalBbox {
-                axis_index: 2,
-                max: true,
-                tol_m: 1e-6,
-            },
-        )
-        .expect("leaf");
-        let mut diags = Vec::new();
-        let got = resolve(&sv, &mut kernel, &mut diags).expect("resolve ok");
-        assert_eq!(
-            got,
-            vec![face_ids[0]],
-            "ByExtremalBbox(Z,Max) selects the single highest-bbox face"
-        );
-        assert_eq!(
-            kernel.extract_faces_calls(),
-            1,
-            "extremal leaf extracts the parent's faces exactly once"
-        );
-    }
-
-    #[test]
-    fn resolve_leaf_by_extremal_centroid_delegates_to_extremal_by_centroid() {
-        // Three faces with centroid z = 10mm / 5mm / 0mm. `ByExtremalCentroid`
-        // {axis_index:2 (Z), max:true} extracts the parent's faces and
-        // delegates to `extremal_by_centroid`, returning the single face whose
-        // centroid is at the global +Z extreme.
-        let face_ids = vec![
-            GeometryHandleId(331),
-            GeometryHandleId(332),
-            GeometryHandleId(333),
-        ];
-        let centroid = |z: f64| -> Value {
-            Value::String(format!("{{\"x\":0,\"y\":0,\"z\":{z}}}"))
-        };
-        let mut kernel = CountingKernel::new()
-            .with_faces(face_ids.clone())
-            .with_response(face_ids[0], centroid(0.010))
-            .with_response(face_ids[1], centroid(0.005))
-            .with_response(face_ids[2], centroid(0.0));
-        let sv = SelectorValue::leaf(
-            SelectorKind::Face,
-            target_ref(1),
-            LeafQuery::ByExtremalCentroid {
-                axis_index: 2,
-                max: true,
-                tol_m: 1e-6,
-            },
-        )
-        .expect("leaf");
-        let mut diags = Vec::new();
-        let got = resolve(&sv, &mut kernel, &mut diags).expect("resolve ok");
-        assert_eq!(
-            got,
-            vec![face_ids[0]],
-            "ByExtremalCentroid(Z,Max) selects the single highest-centroid face"
-        );
-        assert_eq!(
-            kernel.extract_faces_calls(),
-            1,
-            "extremal leaf extracts the parent's faces exactly once"
-        );
-    }
-
-    // (b) All leaves extract every sub-shape of the kind ─────────────────────
-
-    #[test]
-    fn resolve_leaf_all_faces_extracts_all_faces() {
-        let face_ids = vec![GeometryHandleId(301), GeometryHandleId(302)];
-        let mut kernel = CountingKernel::new().with_faces(face_ids.clone());
-        let sv =
-            SelectorValue::leaf(SelectorKind::Face, target_ref(1), LeafQuery::All).expect("leaf");
-        let mut diags = Vec::new();
-        let got = resolve(&sv, &mut kernel, &mut diags).expect("resolve ok");
-        assert_eq!(got, face_ids, "All/Face yields the extract_faces order");
-        assert!(diags.is_empty());
-    }
-
-    #[test]
-    fn resolve_leaf_all_edges_extracts_all_edges() {
-        let edge_ids = vec![
-            GeometryHandleId(101),
-            GeometryHandleId(102),
-            GeometryHandleId(103),
-        ];
-        let mut kernel = CountingKernel::new().with_edges(edge_ids.clone());
-        let sv =
-            SelectorValue::leaf(SelectorKind::Edge, target_ref(1), LeafQuery::All).expect("leaf");
-        let mut diags = Vec::new();
-        let got = resolve(&sv, &mut kernel, &mut diags).expect("resolve ok");
-        assert_eq!(got, edge_ids, "All/Edge yields the extract_edges order");
-    }
-
-    // ── SelectorKind::Vertex resolve + SubKind::Vertex tests (step-5 RED / task 4368) ──
-    // Mirrors resolve_leaf_all_faces_extracts_all_faces above.
-    // Fails to compile: SubKind::Vertex missing, resolve_leaf All-arm
-    // non-exhaustive for Vertex.
+    // ── SubKind::Vertex (task 4368) ───────────────────────────────────────────
 
     #[test]
     fn subkind_vertex_as_byte_is_0x04() {
@@ -3530,791 +2314,5 @@ mod tests {
         assert_ne!(SubKind::Vertex.as_byte(), SubKind::Edge.as_byte());
         assert_ne!(SubKind::Vertex.as_byte(), SubKind::Face.as_byte());
         assert_ne!(SubKind::Vertex.as_byte(), SubKind::Solid.as_byte());
-    }
-
-    #[test]
-    fn resolve_leaf_all_vertices_extracts_all_vertices() {
-        let vertex_ids = vec![GeometryHandleId(401), GeometryHandleId(402), GeometryHandleId(403)];
-        let mut kernel = CountingKernel::new().with_vertices(vertex_ids.clone());
-        let sv =
-            SelectorValue::leaf(SelectorKind::Vertex, target_ref(1), LeafQuery::All).expect("leaf");
-        let mut diags = Vec::new();
-        let got = resolve(&sv, &mut kernel, &mut diags).expect("resolve ok");
-        assert_eq!(got, vertex_ids, "All/Vertex yields the extract_vertices order");
-        assert!(diags.is_empty(), "no diagnostics expected");
-        assert_eq!(
-            kernel.extract_vertices_calls(),
-            1,
-            "resolve of Vertex All-leaf must call extract_vertices exactly once"
-        );
-    }
-
-    /// Interim D8 Named-leaf contract for the kind-generic `LeafQuery::Named`
-    /// arm, instantiated with `SelectorKind::Vertex`: `resolve()` must return
-    /// `Ok(Vec::new())` (empty selection) and push exactly one
-    /// `TopologyTagStale` WARNING diagnostic.  The Named arm in `resolve_leaf`
-    /// is kind-generic (it does NOT inspect `kind`), so the test name reflects
-    /// the arm's generic behavior rather than any Vertex-specific logic; the
-    /// Vertex kind is the instantiation vehicle, not the subject under test.
-    ///
-    /// The test specifically pins that the arm never issues a kernel
-    /// `extract_vertices` call (the label is unresolvable without
-    /// persistent-naming-v2, so the arm short-circuits before any kernel
-    /// query).
-    ///
-    /// Characterization test: GREEN against the pre-existing kind-generic Named
-    /// arm (topology_selectors.rs `LeafQuery::Named`, task 4368 / interim D8).
-    /// A future persistent-naming-v2 implementation that changes this contract
-    /// (empty→resolved, warning→none/different) will see this test fail and be
-    /// reminded to update the characterization.
-    #[test]
-    fn resolve_leaf_named_kind_generic_arm_warns_stale_and_resolves_empty() {
-        use reify_core::Severity;
-        // No staged vertices needed — the Named arm is kernel-free (short-circuits
-        // before any extract_vertices call).
-        let mut kernel = CountingKernel::new();
-        let sv = SelectorValue::leaf(SelectorKind::Vertex, target_ref(1), LeafQuery::Named("tip".into()))
-            .expect("leaf");
-        let mut diags = Vec::new();
-        let result = resolve(&sv, &mut kernel, &mut diags);
-
-        // (1) resolve must succeed (Ok), not panic.
-        let got = result.expect("resolve(Named/Vertex) must return Ok (not Err)");
-
-        // (2) Interim D8 contract: empty selection.
-        assert!(
-            got.is_empty(),
-            "Named/Vertex must resolve to empty (interim D8 contract before persistent-naming-v2); \
-             got: {got:?}"
-        );
-
-        // (3) Exactly one TopologyTagStale warning pushed.
-        assert_eq!(
-            diags.len(),
-            1,
-            "Named/Vertex must push exactly one diagnostic (TopologyTagStale warning); \
-             got {}: {diags:#?}",
-            diags.len()
-        );
-        let diag = &diags[0];
-        assert_eq!(
-            diag.severity,
-            Severity::Warning,
-            "Named/Vertex diagnostic must be Warning severity"
-        );
-        assert_eq!(
-            diag.code,
-            Some(DiagnosticCode::TopologyTagStale),
-            "Named/Vertex diagnostic must carry TopologyTagStale code"
-        );
-
-        // (4) No kernel queries issued — the Named arm short-circuits before any
-        //     extract_vertices call (kernel-free interim D8 path).
-        assert_eq!(
-            kernel.extract_vertices_calls(),
-            0,
-            "Named/Vertex must NOT call extract_vertices (Named arm is kernel-free)"
-        );
-    }
-
-    // (b') ByRole leaves resolve against the TopologyAttributeTable ───────────
-    //
-    // Task 4536: `resolve_with_attributes()` is the table-threaded twin of
-    // `resolve()`. A `ByRole(role)` leaf filters the attribute table by role
-    // (kernel-free — the synthetic mid-surface ids are not enumerable via
-    // `extract_faces`) and returns the matching ids sorted by
-    // `(local_index, id)`. The legacy `resolve()` wrapper delegates with an
-    // empty default table, so a `ByRole` leaf resolves to empty there.
-
-    /// Build a `TopologyAttribute` with the given role + local_index, keyed to
-    /// a fixed feature so only `role`/`local_index` vary across a fixture.
-    fn role_attr(role: Role, local_index: u32) -> TopologyAttribute {
-        TopologyAttribute {
-            feature_id: FeatureId::realization("body", 0),
-            role,
-            local_index,
-            user_label: None,
-            mod_history: vec![],
-        }
-    }
-
-    #[test]
-    fn resolve_with_attributes_byrole_filters_table_kernel_free() {
-        // Two MidSurfaceFace entries (recorded in REVERSE local_index order),
-        // one MidSurfaceEdge, one unrelated Side role.
-        let face_a = GeometryHandleId(5001); // local_index 0
-        let face_b = GeometryHandleId(5002); // local_index 1
-        let edge = GeometryHandleId(5003);
-        let other = GeometryHandleId(5004);
-        let mut table = TopologyAttributeTable::default();
-        // Record face_b (local_index 1) BEFORE face_a (local_index 0) so the
-        // output order is governed by the (local_index, id) sort, not by the
-        // (unspecified) HashMap iteration / insertion order.
-        table.record(KernelHandle { kernel: KernelId::Occt, id: face_b }, role_attr(Role::MidSurfaceFace, 1));
-        table.record(KernelHandle { kernel: KernelId::Occt, id: face_a }, role_attr(Role::MidSurfaceFace, 0));
-        table.record(KernelHandle { kernel: KernelId::Occt, id: edge }, role_attr(Role::MidSurfaceEdge, 0));
-        table.record(KernelHandle { kernel: KernelId::Occt, id: other }, role_attr(Role::Side, 0));
-
-        // Disjoint sentinel sub-shapes: if the ByRole arm wrongly fell through
-        // to extract_faces/extract_edges, the result would contain these.
-        let mut kernel = CountingKernel::new()
-            .with_faces(vec![GeometryHandleId(9001)])
-            .with_edges(vec![GeometryHandleId(9002)]);
-
-        let sv = SelectorValue::leaf(
-            SelectorKind::Face,
-            target_ref(1),
-            LeafQuery::ByRole(Role::MidSurfaceFace),
-        )
-        .expect("leaf");
-        let mut diags = Vec::new();
-        let got = resolve_with_attributes(&sv, &mut kernel, &table, &mut diags)
-            .expect("resolve_with_attributes ok");
-
-        assert_eq!(
-            got,
-            vec![face_a, face_b],
-            "ByRole(MidSurfaceFace) returns exactly the two MidSurfaceFace ids, \
-             ordered by (local_index, id) — excludes the edge/other-role ids"
-        );
-        assert!(
-            diags.is_empty(),
-            "the kernel-free table filter pushes no diagnostics"
-        );
-        assert_eq!(
-            kernel.extract_faces_calls(),
-            0,
-            "ByRole must not call extract_faces"
-        );
-        assert_eq!(
-            kernel.extract_edges_calls(),
-            0,
-            "ByRole must not call extract_edges"
-        );
-        assert_eq!(kernel.query_calls(), 0, "ByRole issues no kernel query");
-        assert_eq!(
-            kernel.query_many_calls(),
-            0,
-            "ByRole issues no kernel query_many"
-        );
-    }
-
-    #[test]
-    fn resolve_with_attributes_byrole_empty_table_is_empty_ok() {
-        let table = TopologyAttributeTable::default();
-        let mut kernel = CountingKernel::new();
-        let sv = SelectorValue::leaf(
-            SelectorKind::Face,
-            target_ref(1),
-            LeafQuery::ByRole(Role::MidSurfaceFace),
-        )
-        .expect("leaf");
-        let mut diags = Vec::new();
-        let got = resolve_with_attributes(&sv, &mut kernel, &table, &mut diags)
-            .expect("resolve_with_attributes ok");
-        assert!(
-            got.is_empty(),
-            "ByRole over an empty table resolves to empty"
-        );
-        assert!(
-            diags.is_empty(),
-            "the empty→Undef decision lives in resolve_selector_to_list, not in resolve_leaf"
-        );
-    }
-
-    #[test]
-    fn resolve_backcompat_wrapper_byrole_resolves_empty() {
-        // The legacy resolve() (no table param) delegates with an empty default
-        // table, so a ByRole leaf resolves to empty — harmless for the
-        // external/legacy callers (tests/selector_boundary_gate.rs,
-        // eval_selector_feature_datum), which never build ByRole leaves.
-        let mut kernel = CountingKernel::new();
-        let sv = SelectorValue::leaf(
-            SelectorKind::Face,
-            target_ref(1),
-            LeafQuery::ByRole(Role::MidSurfaceFace),
-        )
-        .expect("leaf");
-        let mut diags = Vec::new();
-        let got = resolve(&sv, &mut kernel, &mut diags).expect("resolve ok");
-        assert!(
-            got.is_empty(),
-            "back-compat resolve() sees the empty default table for a ByRole leaf"
-        );
-        assert!(diags.is_empty());
-    }
-
-    // (b'') CreatedByFeature/SplitByFeature leaves resolve against the
-    // TopologyAttributeTable (task 4831, P3β) ────────────────────────────────
-    //
-    // Same kernel-free table-walk model as ByRole, gated to face-kind roles
-    // AND filtered by FeatureId equality (CreatedByFeature) / mod_history
-    // membership (SplitByFeature) rather than by Role.
-
-    /// Build a `TopologyAttribute` for an explicit feature/role/local_index,
-    /// with an optional mod_history postfix (for SplitByFeature fixtures).
-    fn feature_attr(
-        feature_id: FeatureId,
-        role: Role,
-        local_index: u32,
-        mod_history: Vec<ModEntry>,
-    ) -> TopologyAttribute {
-        TopologyAttribute { feature_id, role, local_index, user_label: None, mod_history }
-    }
-
-    #[test]
-    fn resolve_with_attributes_created_by_feature_filters_by_feature_and_face_kind() {
-        let f1 = FeatureId::realization("f1", 0);
-        let f2 = FeatureId::realization("f2", 0);
-
-        let f1_face_a = GeometryHandleId(6001); // local_index 0
-        let f1_face_b = GeometryHandleId(6002); // local_index 1
-        let f1_edge = GeometryHandleId(6003); // face-gated out
-        let f2_face_a = GeometryHandleId(6004); // local_index 0
-        let f2_face_b = GeometryHandleId(6005); // local_index 1
-
-        let mut table = TopologyAttributeTable::default();
-        // f1's faces recorded OUT OF ORDER (local_index 1 before 0) so the
-        // output order is governed by the (local_index, id) sort.
-        table.record(KernelHandle { kernel: KernelId::Occt, id: f1_face_b }, feature_attr(f1.clone(), Role::Cap(CapKind::Top), 1, vec![]));
-        table.record(KernelHandle { kernel: KernelId::Occt, id: f1_face_a }, feature_attr(f1.clone(), Role::Side, 0, vec![]));
-        table.record(KernelHandle { kernel: KernelId::Occt, id: f1_edge }, feature_attr(f1.clone(), Role::NewEdge, 0, vec![]));
-        table.record(KernelHandle { kernel: KernelId::Occt, id: f2_face_b }, feature_attr(f2.clone(), Role::Cap(CapKind::Bottom), 1, vec![]));
-        table.record(KernelHandle { kernel: KernelId::Occt, id: f2_face_a }, feature_attr(f2.clone(), Role::Side, 0, vec![]));
-
-        // Disjoint sentinel sub-shapes: if the arm wrongly fell through to
-        // extract_faces/extract_edges, the result would contain these.
-        let mut kernel = CountingKernel::new()
-            .with_faces(vec![GeometryHandleId(9001)])
-            .with_edges(vec![GeometryHandleId(9002)]);
-
-        let sv_f1 = SelectorValue::leaf(
-            SelectorKind::Face,
-            target_ref(1),
-            LeafQuery::CreatedByFeature(f1),
-        )
-        .expect("leaf");
-        let mut diags = Vec::new();
-        let got_f1 = resolve_with_attributes(&sv_f1, &mut kernel, &table, &mut diags)
-            .expect("resolve_with_attributes ok");
-        assert_eq!(
-            got_f1,
-            vec![f1_face_a, f1_face_b],
-            "CreatedByFeature(f1) returns exactly f1's 2 face ids, ordered by \
-             (local_index, id) — excludes f1's edge entry and all of f2's entries"
-        );
-        assert!(diags.is_empty(), "the kernel-free table filter pushes no diagnostics");
-
-        let sv_f2 = SelectorValue::leaf(
-            SelectorKind::Face,
-            target_ref(1),
-            LeafQuery::CreatedByFeature(f2),
-        )
-        .expect("leaf");
-        let got_f2 = resolve_with_attributes(&sv_f2, &mut kernel, &table, &mut diags)
-            .expect("resolve_with_attributes ok");
-        assert_eq!(
-            got_f2,
-            vec![f2_face_a, f2_face_b],
-            "CreatedByFeature(f2) returns exactly f2's 2 face ids"
-        );
-
-        // Invariants 3+4: both non-empty, and disjoint from each other.
-        assert!(!got_f1.is_empty());
-        assert!(!got_f2.is_empty());
-        let f1_set: HashSet<_> = got_f1.iter().copied().collect();
-        let f2_set: HashSet<_> = got_f2.iter().copied().collect();
-        assert!(
-            f1_set.is_disjoint(&f2_set),
-            "CreatedByFeature(f1) and CreatedByFeature(f2) must resolve to disjoint face sets"
-        );
-
-        assert_eq!(kernel.extract_faces_calls(), 0, "CreatedByFeature must not call extract_faces");
-        assert_eq!(kernel.extract_edges_calls(), 0, "CreatedByFeature must not call extract_edges");
-    }
-
-    #[test]
-    fn resolve_with_attributes_split_by_feature_filters_by_mod_history_and_face_kind() {
-        let f3 = FeatureId::realization("f3", 0);
-        let other_feature = FeatureId::realization("other", 0);
-
-        let split_face_a = GeometryHandleId(6101); // local_index 0
-        let split_face_b = GeometryHandleId(6102); // local_index 1
-        let split_edge = GeometryHandleId(6103); // face-gated out despite matching mod_history
-        let unsplit_face = GeometryHandleId(6104); // no f3 mod_history entry
-
-        let split_entry = ModEntry { splitting_feature_id: f3.clone(), split_index: 0 };
-        let other_entry = ModEntry { splitting_feature_id: other_feature.clone(), split_index: 0 };
-
-        let mut table = TopologyAttributeTable::default();
-        // Recorded OUT OF ORDER (local_index 1 before 0).
-        table.record(
-            KernelHandle { kernel: KernelId::Occt, id: split_face_b },
-            feature_attr(other_feature.clone(), Role::Cap(CapKind::Top), 1, vec![split_entry.clone()]),
-        );
-        table.record(
-            KernelHandle { kernel: KernelId::Occt, id: split_face_a },
-            feature_attr(other_feature.clone(), Role::Side, 0, vec![split_entry.clone()]),
-        );
-        table.record(
-            KernelHandle { kernel: KernelId::Occt, id: split_edge },
-            feature_attr(other_feature.clone(), Role::NewEdge, 0, vec![split_entry]),
-        );
-        table.record(
-            KernelHandle { kernel: KernelId::Occt, id: unsplit_face },
-            feature_attr(other_feature, Role::Side, 2, vec![other_entry]),
-        );
-
-        let mut kernel = CountingKernel::new()
-            .with_faces(vec![GeometryHandleId(9001)])
-            .with_edges(vec![GeometryHandleId(9002)]);
-
-        let sv = SelectorValue::leaf(
-            SelectorKind::Face,
-            target_ref(1),
-            LeafQuery::SplitByFeature(f3),
-        )
-        .expect("leaf");
-        let mut diags = Vec::new();
-        let got = resolve_with_attributes(&sv, &mut kernel, &table, &mut diags)
-            .expect("resolve_with_attributes ok");
-        assert_eq!(
-            got,
-            vec![split_face_a, split_face_b],
-            "SplitByFeature(f3) returns exactly the face entries whose mod_history \
-             contains a ModEntry{{splitting_feature_id: f3}}, ordered by (local_index, id) \
-             — excludes the edge entry and the entry split by a different feature"
-        );
-        assert!(diags.is_empty());
-        assert_eq!(kernel.extract_faces_calls(), 0, "SplitByFeature must not call extract_faces");
-        assert_eq!(kernel.extract_edges_calls(), 0, "SplitByFeature must not call extract_edges");
-    }
-
-    #[test]
-    fn resolve_with_attributes_provenance_leaves_empty_table_is_empty_ok() {
-        let table = TopologyAttributeTable::default();
-        let mut kernel = CountingKernel::new();
-        let fid = FeatureId::realization("f1", 0);
-
-        let sv_created = SelectorValue::leaf(
-            SelectorKind::Face,
-            target_ref(1),
-            LeafQuery::CreatedByFeature(fid.clone()),
-        )
-        .expect("leaf");
-        let mut diags = Vec::new();
-        let got = resolve_with_attributes(&sv_created, &mut kernel, &table, &mut diags)
-            .expect("resolve_with_attributes ok");
-        assert!(got.is_empty(), "CreatedByFeature over an empty table resolves to empty");
-        assert!(
-            diags.is_empty(),
-            "the empty→Undef decision lives in resolve_selector_to_list, not in resolve_leaf"
-        );
-
-        let sv_split = SelectorValue::leaf(
-            SelectorKind::Face,
-            target_ref(1),
-            LeafQuery::SplitByFeature(fid),
-        )
-        .expect("leaf");
-        let got = resolve_with_attributes(&sv_split, &mut kernel, &table, &mut diags)
-            .expect("resolve_with_attributes ok");
-        assert!(got.is_empty(), "SplitByFeature over an empty table resolves to empty");
-        assert!(diags.is_empty());
-    }
-
-    // role_is_face classification (task 4831): wildcard-free over every `Role`
-    // variant, so a future Role addition is a compile error here until
-    // classified.
-    #[test]
-    fn role_is_face_classifies_face_vs_edge_vertex_roles() {
-        for role in [
-            Role::Cap(CapKind::Top),
-            Role::Cap(CapKind::Bottom),
-            Role::Cap(CapKind::Start),
-            Role::Cap(CapKind::End),
-            Role::Side,
-            Role::RevolvedFace,
-            Role::AxisFace,
-            Role::SweptFace,
-            Role::LoftedFace,
-            Role::MidSurfaceFace,
-            Role::LocalFeatureFace,
-        ] {
-            assert!(role_is_face(role), "{role:?} must classify as a face role");
-        }
-        for role in [
-            Role::NewEdge,
-            Role::MidSurfaceEdge,
-            Role::CornerVertex {
-                x: reify_ir::AxisSign::Pos,
-                y: reify_ir::AxisSign::Pos,
-                z: reify_ir::AxisSign::Pos,
-            },
-            Role::CapCornerVertex { face: CapKind::Top },
-        ] {
-            assert!(!role_is_face(role), "{role:?} must NOT classify as a face role");
-        }
-    }
-
-    // (c) composites set-combine with K3 dedup in first-seen order ───────────
-
-    /// Shared 4-edge fixture: lengths 5,10,15,20 mm at ids 101..=104.
-    fn four_edge_kernel() -> (Vec<GeometryHandleId>, CountingKernel) {
-        let edge_ids = vec![
-            GeometryHandleId(101),
-            GeometryHandleId(102),
-            GeometryHandleId(103),
-            GeometryHandleId(104),
-        ];
-        let kernel = CountingKernel::new()
-            .with_edges(edge_ids.clone())
-            .with_response(edge_ids[0], Value::Real(0.005))
-            .with_response(edge_ids[1], Value::Real(0.010))
-            .with_response(edge_ids[2], Value::Real(0.015))
-            .with_response(edge_ids[3], Value::Real(0.020));
-        (edge_ids, kernel)
-    }
-
-    /// An edge `ByLength` leaf over the shared 4-edge fixture.
-    fn len_leaf(min_m: f64, max_m: f64) -> SelectorValue {
-        SelectorValue::leaf(
-            SelectorKind::Edge,
-            target_ref(1),
-            LeafQuery::ByLength { min_m, max_m },
-        )
-        .expect("leaf")
-    }
-
-    #[test]
-    fn resolve_union_is_set_union_first_seen_order() {
-        let (edge_ids, mut kernel) = four_edge_kernel();
-        // A = {101,102} (4–12mm), B = {102,103} (8–16mm).
-        let sv = SelectorValue::union(vec![len_leaf(0.004, 0.012), len_leaf(0.008, 0.016)])
-            .expect("union");
-        let mut diags = Vec::new();
-        let got = resolve(&sv, &mut kernel, &mut diags).expect("resolve ok");
-        assert_eq!(
-            got,
-            vec![edge_ids[0], edge_ids[1], edge_ids[2]],
-            "union dedups 102 and preserves first-seen order"
-        );
-    }
-
-    #[test]
-    fn resolve_intersect_is_set_intersection() {
-        let (edge_ids, mut kernel) = four_edge_kernel();
-        let sv = SelectorValue::intersect(vec![
-            len_leaf(0.004, 0.012), // {101,102}
-            len_leaf(0.008, 0.016), // {102,103}
-        ])
-        .expect("intersect");
-        let mut diags = Vec::new();
-        let got = resolve(&sv, &mut kernel, &mut diags).expect("resolve ok");
-        assert_eq!(
-            got,
-            vec![edge_ids[1]],
-            "intersect keeps only the shared 102"
-        );
-    }
-
-    #[test]
-    fn resolve_difference_is_set_difference() {
-        let (edge_ids, mut kernel) = four_edge_kernel();
-        let sv = SelectorValue::difference(
-            len_leaf(0.004, 0.012), // {101,102}
-            len_leaf(0.008, 0.016), // {102,103}
-        )
-        .expect("difference");
-        let mut diags = Vec::new();
-        let got = resolve(&sv, &mut kernel, &mut diags).expect("resolve ok");
-        assert_eq!(
-            got,
-            vec![edge_ids[0]],
-            "difference A−B drops 102, keeps 101"
-        );
-    }
-
-    #[test]
-    fn resolve_intersect_empty_when_disjoint() {
-        let (_edge_ids, mut kernel) = four_edge_kernel();
-        let sv = SelectorValue::intersect(vec![
-            len_leaf(0.004, 0.006), // {101}
-            len_leaf(0.014, 0.016), // {103}
-        ])
-        .expect("intersect");
-        let mut diags = Vec::new();
-        let got = resolve(&sv, &mut kernel, &mut diags).expect("resolve ok");
-        assert!(got.is_empty(), "disjoint intersection resolves to []");
-    }
-
-    // ── region_query_capability / region_selector_display_name (task #4812) ──
-    //
-    // `region_query_capability(sv) -> Option<QueryCapability>` maps a selector's
-    // first leaf's intent to the capability the gate needs.  The match is
-    // EXHAUSTIVE — every LeafQuery variant must be covered, so a future variant
-    // addition is a compile error here.
-    //
-    // Classification:
-    //   - geometric-predicate/bulk leaves + All → Some(BRepAndMesh)
-    //   - ByRole(_)                             → Some(BRepOnly)
-    //   - Named(_)                              → None (un-gated, PRD §7)
-    //
-    // RED: `region_query_capability` does not yet exist; tests compile-fail.
-
-    /// Helper: a SelectorValue leaf with a synthetic body handle.
-    fn body_sv(kind: SelectorKind, query: LeafQuery) -> SelectorValue {
-        SelectorValue::leaf(kind, target_ref(1), query).expect("leaf")
-    }
-
-    #[test]
-    fn region_query_capability_all_face_is_brep_and_mesh() {
-        use reify_ir::QueryCapability;
-        let sv = body_sv(SelectorKind::Face, LeafQuery::All);
-        assert_eq!(
-            super::region_query_capability(&sv),
-            Some(QueryCapability::BRepAndMesh),
-            "All-leaf selectors should be BRepAndMesh (resolves on BRep and Mesh)"
-        );
-    }
-
-    #[test]
-    fn region_query_capability_all_edge_is_brep_and_mesh() {
-        use reify_ir::QueryCapability;
-        let sv = body_sv(SelectorKind::Edge, LeafQuery::All);
-        assert_eq!(
-            super::region_query_capability(&sv),
-            Some(QueryCapability::BRepAndMesh)
-        );
-    }
-
-    #[test]
-    fn region_query_capability_all_vertex_is_brep_and_mesh() {
-        use reify_ir::QueryCapability;
-        let sv = body_sv(SelectorKind::Vertex, LeafQuery::All);
-        assert_eq!(
-            super::region_query_capability(&sv),
-            Some(QueryCapability::BRepAndMesh)
-        );
-    }
-
-    #[test]
-    fn region_query_capability_all_body_is_brep_and_mesh() {
-        use reify_ir::QueryCapability;
-        let sv = body_sv(SelectorKind::Body, LeafQuery::All);
-        assert_eq!(
-            super::region_query_capability(&sv),
-            Some(QueryCapability::BRepAndMesh)
-        );
-    }
-
-    #[test]
-    fn region_query_capability_by_normal_is_brep_and_mesh() {
-        use reify_ir::QueryCapability;
-        let sv = body_sv(
-            SelectorKind::Face,
-            LeafQuery::ByNormal { dir: [0.0, 0.0, 1.0], tol_rad: 0.01 },
-        );
-        assert_eq!(
-            super::region_query_capability(&sv),
-            Some(QueryCapability::BRepAndMesh)
-        );
-    }
-
-    #[test]
-    fn region_query_capability_by_area_is_brep_and_mesh() {
-        use reify_ir::QueryCapability;
-        let sv = body_sv(SelectorKind::Face, LeafQuery::ByArea { min_m2: 0.0, max_m2: 1.0 });
-        assert_eq!(
-            super::region_query_capability(&sv),
-            Some(QueryCapability::BRepAndMesh)
-        );
-    }
-
-    #[test]
-    fn region_query_capability_by_length_is_brep_and_mesh() {
-        use reify_ir::QueryCapability;
-        let sv = body_sv(SelectorKind::Edge, LeafQuery::ByLength { min_m: 0.0, max_m: 1.0 });
-        assert_eq!(
-            super::region_query_capability(&sv),
-            Some(QueryCapability::BRepAndMesh)
-        );
-    }
-
-    #[test]
-    fn region_query_capability_by_height_is_brep_and_mesh() {
-        use reify_ir::QueryCapability;
-        let sv = body_sv(SelectorKind::Edge, LeafQuery::ByHeight { z_m: 0.0, tol_m: 0.001 });
-        assert_eq!(
-            super::region_query_capability(&sv),
-            Some(QueryCapability::BRepAndMesh)
-        );
-    }
-
-    #[test]
-    fn region_query_capability_by_parallel_is_brep_and_mesh() {
-        use reify_ir::QueryCapability;
-        let sv = body_sv(
-            SelectorKind::Edge,
-            LeafQuery::ByParallel { axis: [1.0, 0.0, 0.0], tol_rad: 0.01 },
-        );
-        assert_eq!(
-            super::region_query_capability(&sv),
-            Some(QueryCapability::BRepAndMesh)
-        );
-    }
-
-    #[test]
-    fn region_query_capability_by_perpendicular_is_brep_and_mesh() {
-        use reify_ir::QueryCapability;
-        let sv = body_sv(
-            SelectorKind::Face,
-            LeafQuery::ByPerpendicular { axis: [0.0, 1.0, 0.0], tol_rad: 0.01 },
-        );
-        assert_eq!(
-            super::region_query_capability(&sv),
-            Some(QueryCapability::BRepAndMesh)
-        );
-    }
-
-    #[test]
-    fn region_query_capability_by_surface_kind_is_brep_and_mesh() {
-        use reify_ir::{FaceSurfaceKind, QueryCapability};
-        let sv = body_sv(SelectorKind::Face, LeafQuery::BySurfaceKind(FaceSurfaceKind::Plane));
-        assert_eq!(
-            super::region_query_capability(&sv),
-            Some(QueryCapability::BRepAndMesh)
-        );
-    }
-
-    #[test]
-    fn region_query_capability_by_curve_kind_is_brep_and_mesh() {
-        use reify_ir::{EdgeCurveKind, QueryCapability};
-        let sv = body_sv(SelectorKind::Edge, LeafQuery::ByCurveKind(EdgeCurveKind::Line));
-        assert_eq!(
-            super::region_query_capability(&sv),
-            Some(QueryCapability::BRepAndMesh)
-        );
-    }
-
-    #[test]
-    fn region_query_capability_by_extremal_bbox_is_brep_and_mesh() {
-        use reify_ir::QueryCapability;
-        let sv = body_sv(
-            SelectorKind::Face,
-            LeafQuery::ByExtremalBbox { axis_index: 2, max: true, tol_m: 0.001 },
-        );
-        assert_eq!(
-            super::region_query_capability(&sv),
-            Some(QueryCapability::BRepAndMesh)
-        );
-    }
-
-    #[test]
-    fn region_query_capability_by_extremal_centroid_is_brep_and_mesh() {
-        use reify_ir::QueryCapability;
-        let sv = body_sv(
-            SelectorKind::Face,
-            LeafQuery::ByExtremalCentroid { axis_index: 1, max: false, tol_m: 0.001 },
-        );
-        assert_eq!(
-            super::region_query_capability(&sv),
-            Some(QueryCapability::BRepAndMesh)
-        );
-    }
-
-    #[test]
-    fn region_query_capability_by_role_is_brep_only() {
-        use reify_ir::{QueryCapability, Role};
-        let sv = body_sv(SelectorKind::Face, LeafQuery::ByRole(Role::MidSurfaceFace));
-        assert_eq!(
-            super::region_query_capability(&sv),
-            Some(QueryCapability::BRepOnly),
-            "ByRole is history-dependent; resolves on BRep only (task 4262 / PRD §5)"
-        );
-    }
-
-    // task 4831 (P3β): D3 fail-closed sub-case (a) — non-BRep reprs gated off.
-    #[test]
-    fn region_query_capability_created_by_feature_is_brep_only() {
-        use reify_ir::QueryCapability;
-        let fid = FeatureId::realization("f1", 0);
-        let sv = body_sv(SelectorKind::Face, LeafQuery::CreatedByFeature(fid));
-        assert_eq!(
-            super::region_query_capability(&sv),
-            Some(QueryCapability::BRepOnly),
-            "CreatedByFeature is history-dependent; resolves on BRep only (PRD §3 D3)"
-        );
-    }
-
-    #[test]
-    fn region_query_capability_split_by_feature_is_brep_only() {
-        use reify_ir::QueryCapability;
-        let fid = FeatureId::realization("f1", 0);
-        let sv = body_sv(SelectorKind::Face, LeafQuery::SplitByFeature(fid));
-        assert_eq!(
-            super::region_query_capability(&sv),
-            Some(QueryCapability::BRepOnly),
-            "SplitByFeature is history-dependent; resolves on BRep only (PRD §3 D3)"
-        );
-    }
-
-    #[test]
-    fn region_selector_display_name_names_the_edge_class_sugar_the_user_wrote() {
-        let boundary = |dir| {
-            let sv = body_sv(
-                SelectorKind::Edge,
-                LeafQuery::BoundaryOfFacesByNormal { dir, tol_rad: 0.01 },
-            );
-            super::region_selector_display_name(&sv)
-        };
-        assert_eq!(boundary([0.0, 0.0, 1.0]), "top_edges");
-        assert_eq!(boundary([0.0, 0.0, -1.0]), "bottom_edges");
-        assert_eq!(boundary([1.0, 0.0, 0.0]), "edges_bounding_faces_by_normal");
-    }
-
-    #[test]
-    fn region_selector_display_name_created_by_feature_contains_name() {
-        let fid = FeatureId::realization("f1", 0);
-        let sv = body_sv(SelectorKind::Face, LeafQuery::CreatedByFeature(fid));
-        assert!(super::region_selector_display_name(&sv).contains("created_by_feature"));
-    }
-
-    #[test]
-    fn region_selector_display_name_split_by_feature_contains_name() {
-        let fid = FeatureId::realization("f1", 0);
-        let sv = body_sv(SelectorKind::Face, LeafQuery::SplitByFeature(fid));
-        assert!(super::region_selector_display_name(&sv).contains("split_by_feature"));
-    }
-
-    #[test]
-    fn region_query_capability_named_is_none_ungated() {
-        // Named → None (un-gated): PRD §7 forbids P0 from touching the Named
-        // substrate (task 3523 / P2 owns it); its existing TopologyTagStale+empty
-        // path is preserved.
-        let sv = body_sv(SelectorKind::Face, LeafQuery::Named("top".into()));
-        assert_eq!(
-            super::region_query_capability(&sv),
-            None,
-            "Named leaf must return None (un-gated, PRD §7)"
-        );
-    }
-
-    #[test]
-    fn region_query_capability_composite_union_uses_first_leaf() {
-        // A Union(faces_by_normal(a), …) must classify by the FIRST leaf —
-        // matching first_leaf_target's left-most walk.
-        use reify_ir::QueryCapability;
-        let first = body_sv(
-            SelectorKind::Face,
-            LeafQuery::ByNormal { dir: [0.0, 0.0, 1.0], tol_rad: 0.01 },
-        );
-        let second = body_sv(SelectorKind::Face, LeafQuery::All);
-        let sv = SelectorValue::union(vec![first, second]).expect("union");
-        assert_eq!(
-            super::region_query_capability(&sv),
-            Some(QueryCapability::BRepAndMesh),
-            "composite Union must classify by first leaf (ByNormal → BRepAndMesh)"
-        );
     }
 }

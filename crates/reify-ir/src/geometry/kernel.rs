@@ -532,7 +532,7 @@ pub enum KernelCapability {
 }
 
 /// Whether `kernel` serves `capability`: its accessor returns `Some`.
-// G-allow: the one KernelCapability→accessor map; named consumers are the KernelCapability::iter() sweeps of #8966 (forward_kernel_capabilities! test) and #8998 (descriptor_accessor_parity), both tests; no S10 leaf names a production caller yet
+// G-allow: the one KernelCapability→accessor map; its consumers are KernelCapability::iter() sweeps, all in tests: reify-test-support's served_capabilities, reify-geometry's forward_kernel_capabilities_serves_every_capability_of_its_field, and #8998 (descriptor_accessor_parity); no S10 leaf names a production caller yet
 pub fn has_capability<K: GeometryKernel + ?Sized>(
     kernel: &mut K,
     capability: KernelCapability,

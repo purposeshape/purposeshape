@@ -64,14 +64,14 @@ what = '''
 
 [[file]]
 path = 'crates/reify-eval-core/src/task.rs'
-blob = 'aa612b55c7e5a337a46c01202cab7b256ad36116'
+blob = 'f3e40770d04ba4a3bfa15f634c43025a399cb2d9'
 what = '''
 `Task::answer_read`: the dependence flags of a read through a view, hashed into
 the chain; `Task::filed_at`'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/in_progress.rs'
-blob = '702254addb9c5b798b9e121846bb382ad1aff78e'
+blob = '6a5371aa6b026f73e185b43f00c9ecee785d3bb9'
 what = '''
 `InProgress`, the runs in flight as the part of the store's tree of keys not
 filed yet: the request each run made at each key, which a lookup at a key where
@@ -109,7 +109,7 @@ what = '''
 
 [[file]]
 path = 'crates/reify-eval-core/src/finish.rs'
-blob = '6063bb3b6e85fc9fa3e89881db90ad6cb978dc71'
+blob = '0168d3f44acfc2b537e64f2106ea22044f2cdab1'
 what = '''
 `filed`, with what a view-opener's views read outside them, and since #10576
 the members of its record as the places they are at (`Trials`), beside its
@@ -175,7 +175,7 @@ steps to paths), `dropped`'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/index.rs'
-blob = '84c02e84d43b249a3d65ebb626ee8cbb7a138937'
+blob = '175622a92291d5908dcc99fab56b295a266f33ad'
 what = '''
 what is kept and inherited: `Indexes::inherit`, `Entry::is_inheritable` (a
 declarer is inherited, and so is what lies at and under its children; a
@@ -196,7 +196,7 @@ walks judge them, P9)'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/requests.rs'
-blob = '874fa8344050e70c0d877ea5c5d346492923ea0f'
+blob = '9f13e789f25edab2e8f1b1e60701814ec49347bd'
 what = '''
 what is kept: a request's demand, as `evaluate` sets it and
 `Requests::replace_demand` replaces it'''
@@ -209,7 +209,7 @@ what = '''
 
 [[file]]
 path = 'crates/reify-eval-core/src/executor.rs'
-blob = '1e42635f316c4dd10a0e0478cadfa6483e19e629'
+blob = 'aa70430fa560b3f5fa0182b5dd877b3a6dc3387f'
 what = '''
 `step_lookup`, `follow` (a record reached in a view decides as the node's body
 would on opening its first view there, `serve::view_read::opens`: `defer` or
@@ -247,7 +247,7 @@ what = '''
 
 [[file]]
 path = 'crates/reify-eval-core/src/host.rs'
-blob = 'cc2a16963ad7c26146e7f0162d1efe65d0d4028a'
+blob = 'c76b2d0d11551990941dfd15a87e0cce565156c2'
 what = '''
 `Core::reads` and `readers` (since #10576; no walk of this check calls them),
 `Core::selected_store` (with the host's obligation that a result holding a

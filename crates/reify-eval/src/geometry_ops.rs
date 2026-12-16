@@ -6681,7 +6681,7 @@ fn build_edge_class_leaf(
 /// `Value::Selector(kind)` pairing the parent solid handle (`target`) with a
 /// `LeafQuery` describing the predicate. NO kernel query is issued here — the
 /// `Selector → List<Geometry>` resolution is deferred to the compiler-inserted
-/// `ResolveSelector` coercion node, executed by `topology_selectors::resolve`
+/// `ResolveSelector` coercion node, executed by `selector_resolve::resolve`
 /// (K2/BT7: zero kernel queries during construction).
 ///
 /// `kind` and `query.required_kind()` are statically matched at every call site
@@ -7210,7 +7210,7 @@ pub(crate) fn mint_symbolic_topology_selectors_into_values(
 /// `ResolveSelector { selector }` → reconstruct the inner `Value::Selector`
 /// (PREFERRED: inline from a nested selector `FunctionCall`, sidestepping
 /// value-cell ordering; else a `ValueRef` to an already-patched selector cell),
-/// call the single `topology_selectors::resolve` executor, and wrap the
+/// call the single `selector_resolve::resolve` executor, and wrap the
 /// canonical-order handle ids as a `Value::List` of `Value::GeometryHandle`
 /// sub-handles via `make_sub_handle`.
 ///

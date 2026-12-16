@@ -283,7 +283,10 @@ fn declares_a_section(decl: &Decl) -> bool {
         Bind::Constant(value) => holds_a_section(value),
         _ => false,
     });
-    matches!(decl.kind, ToyKind::Shape(_) | ToyKind::Measure) || bound
+    matches!(
+        decl.kind,
+        ToyKind::Shape(_) | ToyKind::Measure | ToyKind::Slow
+    ) || bound
 }
 
 /// `path` as its root and each step's name, bracketed index or chain,

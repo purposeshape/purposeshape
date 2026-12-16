@@ -14,7 +14,7 @@ use super::families::{
     a_measure_over_a_shape, a_member_reading_through_its_scope_s_binding,
     a_picker_beside_a_held_shape, a_picker_leaving_a_costly_arm,
     a_picker_leaving_an_arm_over_a_shape, a_reader_deferred_behind_an_earlier_read,
-    a_ring_that_an_input_opens, a_solve_its_solved_part_and_a_probe,
+    a_ring_that_an_input_opens, a_slow_node_read_by_a_cell, a_solve_its_solved_part_and_a_probe,
     a_solve_whose_trials_read_a_member_past_a_depth_setting, two_cells_apart,
     two_cells_one_reading_the_other, two_solves_on_a_ring_while_g_is_present,
 };
@@ -53,6 +53,7 @@ pub(crate) fn two_cells_one_reading_the_other_as_a_chain() -> GateWalk {
         Count::BoundOfNothing,
         Count::QuietTurn,
         Count::RanTogether,
+        Count::LastFinalGiven,
     ];
     GateWalk::new(walk, &required).runs_judged_one_move_shorter()
 }
@@ -1485,4 +1486,73 @@ fn the_two_cells_chain_finds_x_again_without_inheriting() {
         Move::Run,
     ];
     assert!(walk_of.enumerates(&found_again));
+}
+
+/// The slow family as a chain over [r], with turns and waits: a turn leaves
+/// p's section running with r shown intermediate on p's partial, from a
+/// display run of r's body (contract 9), and an edit may then be asked on.
+pub(crate) fn a_slow_node_read_by_a_cell_as_a_chain() -> GateWalk {
+    let family = a_slow_node_read_by_a_cell();
+    let alphabet = Alphabet {
+        demands: demands(&family, &["[r]"]),
+        ..Alphabet::chain(&family)
+    };
+    let walk = Walk {
+        alphabet,
+        family,
+        setup: Vec::new(),
+        longest: 4,
+    };
+    let required = [
+        Count::IntermediateTold,
+        Count::UnfinishedSource,
+        Count::SourceWithSectionInFlight,
+        Count::LastFinalGiven,
+        Count::LastFinalBesideAnIntermediate,
+    ];
+    GateWalk::new(walk, &required)
+}
+
+#[test]
+fn a_slow_node_read_by_a_cell_walked_as_a_chain() {
+    a_slow_node_read_by_a_cell_as_a_chain().walked();
+}
+
+/// The slow family as the chain over [r] above, with the kernel armed for
+/// one transient fault, once, at any point of a session: a slow section
+/// meets it and fails outside the inputs, so r is told pending, carrying
+/// the last final result r had where it had one, and then the final, once
+/// another request on its snapshot works r out, the closing probe's
+/// among them (contract 9, as Leo ruled Q-C10, esc-10574-4: "Told the
+/// final"). A later snapshot runs p again, since a transient failure does
+/// not survive. P11 judges what `Core::last_final` gives beside each
+/// answer, pending answers among them.
+pub(crate) fn a_slow_node_read_by_a_cell_with_a_fault() -> GateWalk {
+    let family = a_slow_node_read_by_a_cell();
+    let alphabet = Alphabet {
+        name: "chain with a fault",
+        demands: demands(&family, &["[r]"]),
+        fault: true,
+        ..Alphabet::chain(&family)
+    };
+    let walk = Walk {
+        alphabet,
+        family,
+        setup: Vec::new(),
+        longest: 4,
+    };
+    let required = [
+        Count::PendingTold,
+        Count::FinalAfterPending,
+        Count::IntermediateTold,
+        Count::LastFinalGiven,
+        Count::LastFinalBesideAnIntermediate,
+        Count::LastFinalBesideAPending,
+    ];
+    GateWalk::new(walk, &required)
+}
+
+#[test]
+fn a_slow_node_read_by_a_cell_walked_with_a_fault() {
+    a_slow_node_read_by_a_cell_with_a_fault().walked();
 }

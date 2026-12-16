@@ -15,11 +15,12 @@
 //! kernels.rs holds the three resource kernels and the kind that makes a
 //! value on each, which the tests of children and of what an answer read
 //! share; answer_reads.rs holds the tests of what an answer read and what
-//! read it; tally.rs holds the resource that counts the sections run on
-//! it, which the sectioned kinds of several modules share; every_order.rs
-//! holds the permutations several tests ask in; each other
-//! module holds the tests of one subject, with any kind only one of its
-//! tests uses.
+//! read it; slow.rs holds the toy kind that works long, does its last step
+//! on the toy kernel and may meet a transient fault there; tally.rs holds
+//! the resource that counts the sections run on it, which the sectioned
+//! kinds of several modules share; every_order.rs holds the permutations
+//! several tests ask in; each other module holds the tests of one subject,
+//! with any kind only one of its tests uses.
 
 mod adverse_designs;
 mod answer_reads;
@@ -39,6 +40,8 @@ mod ending;
 mod every_order;
 mod failures;
 mod fold;
+mod freshness;
+mod freshness_questions;
 mod growth;
 mod hash;
 mod how_groups_are_formed;
@@ -71,6 +74,9 @@ mod roots;
 mod sections;
 mod seeding;
 mod sequences;
+mod shown_now;
+mod shown_while_joined;
+mod slow;
 mod snapshot_function;
 mod snapshot_function_wider;
 mod snapshots;
@@ -82,6 +88,7 @@ mod store_validity_wider;
 mod structure;
 mod t_model;
 mod tally;
+mod told_for_a_node;
 mod toy;
 mod trial_truth;
 mod trial_truth_wider;

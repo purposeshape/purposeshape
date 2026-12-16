@@ -5,8 +5,8 @@
 use std::collections::{BTreeMap, HashMap};
 
 use reify_compiler::{
-    CompilationScope, CompiledPort, GuardedDeclGroup, SubComponentDecl, TopologyTemplate,
-    TraitContracts, UnitRegistry, ValueCellDecl, assoc_fn_keys,
+    CompilationScope, CompiledField, CompiledPort, GuardedDeclGroup, SubComponentDecl,
+    TopologyTemplate, TraitContracts, UnitRegistry, ValueCellDecl, assoc_fn_keys,
 };
 use reify_core::{DefinitionName, SourceSpan, Type};
 
@@ -29,6 +29,18 @@ pub(crate) struct DefinitionNames<'t, 'm> {
     /// The contracts of the module that declares `own`, where its type
     /// parameters' bounds are written.
     bounds: &'t TraitContracts,
+    /// The top-level fields a bare name binds to in the module whose scope
+    /// the unit compiles in, as `calls` is chosen: a definition's own unit
+    /// names its module's fields, an inherited member the conformer's, not
+    /// the trait's, and a sub's braces the writer's.
+    fields: &'t [&'m CompiledField],
+    /// The meta block a `meta.key` read resolves against: the existing
+    /// compile's record of `own`'s block (`TopologyTemplate::meta`) for a
+    /// unit of `own`'s own text or a member it inherits, as the existing
+    /// compile reads the conformer's block; `None` in a sub's braces, where
+    /// the existing compile reads the writer's block but the read would name
+    /// the sub's definition, and in a purpose's body, which has no block.
+    meta: Option<&'t HashMap<String, String>>,
     /// The definition each bare name binds to: as a constructor call's
     /// definition, or as the target a read through a sub walks into.
     bound: HashMap<String, SubTarget<'m>>,
@@ -79,7 +91,10 @@ impl<'t, 'm> DefinitionNames<'t, 'm> {
         subs: &'m ResolvedSubs<'m>,
     ) -> Self {
         let (bound, sub_keys) = own_bindings(own, module, subs);
-        Self::over(Own::Definition(own), module, module, bound, sub_keys)
+        Self {
+            meta: Some(&own.meta),
+            ..Self::over(Own::Definition(own), module, module, bound, sub_keys)
+        }
     }
 
     /// The names of a unit written in the body of the purpose `name`,
@@ -171,6 +186,8 @@ impl<'t, 'm> DefinitionNames<'t, 'm> {
             units: text.unit_registry(),
             calls: text.trait_contracts(),
             bounds: declaring.trait_contracts(),
+            fields: text.fields(),
+            meta: None,
             bound,
             registry,
             sub_keys,
@@ -178,10 +195,27 @@ impl<'t, 'm> DefinitionNames<'t, 'm> {
     }
 
     /// The scope the unit's expressions compile in.
+    ///
+    /// A definition's scope binds the fields of [`Self::fields`] as the
+    /// existing compile binds them in an entity's scope, under each member it
+    /// registers: the existing compile registers its fields first and lets a
+    /// member of the same name replace one, so a field is registered here
+    /// last, where no member holds its name. A purpose's body binds none, as
+    /// the existing compile's purpose compile binds none.
+    ///
+    /// Where [`Self::meta`] is a block, the scope has it, so a `meta.key`
+    /// read of a key it holds compiles as the existing compile compiles it;
+    /// an empty block reads as none, since the template does not tell an
+    /// empty `meta {}` from no block.
     pub(crate) fn scope(&self) -> CompilationScope<'_> {
         let mut scope = match self.own {
             Own::Definition(own) => {
                 let mut scope = scope_over(own, &self.registry, &self.sub_keys, self.units);
+                register_fields(&mut scope, self.fields);
+                if let Some(meta) = self.meta {
+                    scope.meta_entries = meta.clone();
+                    scope.has_meta_block = !meta.is_empty();
+                }
                 self.bounds.apply_bounds(&mut scope, type_param_bounds(own));
                 scope
             }
@@ -405,6 +439,17 @@ pub(crate) fn template_cell_type<'t>(
                 .and_then(|group| group.arms.first())
                 .map(|arm| &arm.arm_type)
         })
+}
+
+/// Register each of `fields` in `scope` as [`CompiledField::scope_binding`]
+/// gives it, where `scope` holds no name of it.
+fn register_fields(scope: &mut CompilationScope<'_>, fields: &[&CompiledField]) {
+    for field in fields {
+        if !scope.names.contains_key(&field.name) {
+            let (id, ty) = field.scope_binding();
+            scope.names.insert(field.name.clone(), (id, ty, None));
+        }
+    }
 }
 
 /// The scope the expressions of the purpose `name` compile in, over
