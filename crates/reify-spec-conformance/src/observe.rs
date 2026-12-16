@@ -90,6 +90,7 @@ impl RunnerSet {
 mod tests {
     use super::*;
     use crate::fixture::Driver;
+    use reify_core::{Diagnostic, DiagnosticLabel, SourceSpan};
 
     struct Silent;
     impl Runner for Silent {
@@ -106,15 +107,71 @@ mod tests {
                 let reason = set
                     .lookup(*tier, *driver)
                     .err()
-                    .expect("nothing registered at C1");
+                    .expect("the bins register no runner");
                 assert!(!reason.is_empty());
                 assert!(
-                    ["#6908", "#6912", "#6913"]
+                    ["#12143", "#6912", "#6913"]
                         .iter()
                         .any(|t| reason.contains(t)),
                     "{tier:?}: {reason}"
                 );
             }
+        }
+        let fast = unavailable_reason(Tier::Fast);
+        for needle in ["check-faithful", "dev-only", "test targets"] {
+            assert!(
+                fast.contains(needle),
+                "the fast reason must say the runner is reify-test-support's dev-only \
+                 check-faithful rung, registered by the crate's test targets; missing \
+                 `{needle}`: {fast}"
+            );
+        }
+    }
+
+    fn at(start: u32, end: u32) -> DiagnosticLabel {
+        DiagnosticLabel::new(SourceSpan::new(start, end), "here")
+    }
+
+    const SOURCE: &str = "line one\nline two\nline three\n";
+
+    #[test]
+    fn from_diagnostic_takes_the_line_of_the_primary_labels_start() {
+        let third = SOURCE.find("three").unwrap() as u32;
+        let first = SOURCE.find("one").unwrap() as u32;
+        let d = Diagnostic::error("boom")
+            .with_code(DiagnosticCode::ModulePathMismatch)
+            .with_label(at(third, third + 5))
+            .with_label(at(first, first + 3));
+        let observed = ObservedDiagnostic::from_diagnostic(Phase::Check, &d, SOURCE);
+        assert_eq!(
+            observed,
+            ObservedDiagnostic {
+                severity: Severity::Error,
+                code: Some(DiagnosticCode::ModulePathMismatch),
+                phase: Phase::Check,
+                line: Some(3),
+                message: "boom".to_string(),
+            }
+        );
+        let at_start = Diagnostic::warning("w").with_label(at(0, 4));
+        let observed = ObservedDiagnostic::from_diagnostic(Phase::Parse, &at_start, SOURCE);
+        assert_eq!(observed.line, Some(1));
+        assert_eq!(observed.severity, Severity::Warning);
+        assert_eq!(observed.code, None);
+        assert_eq!(observed.phase, Phase::Parse);
+    }
+
+    #[test]
+    fn from_diagnostic_has_no_line_without_a_label_in_the_source() {
+        let unlabelled = Diagnostic::error("no label");
+        let prelude = Diagnostic::error("prelude")
+            .with_label(DiagnosticLabel::new(SourceSpan::prelude(), "std"));
+        let past_end = SOURCE.len() as u32 + 1;
+        let out_of_range = Diagnostic::error("elsewhere").with_label(at(past_end, past_end + 2));
+        for d in [&unlabelled, &prelude, &out_of_range] {
+            let observed = ObservedDiagnostic::from_diagnostic(Phase::Check, d, SOURCE);
+            assert_eq!(observed.line, None, "{d:?}");
+            assert_eq!(observed.message, d.message);
         }
     }
 
