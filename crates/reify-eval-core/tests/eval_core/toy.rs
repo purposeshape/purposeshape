@@ -265,6 +265,10 @@ pub const CALL_SPACE: Space = Space::Named("toy.call");
 /// blocked by its child, whose step its description holds.
 pub const CHILD_FAILED: &str = "blocked by its child";
 
+/// The call's binding a site with `beside` reads in the request that
+/// declares each of its children.
+pub const BESIDE: &str = "beside";
+
 /// One site of a call: where it declares children, and what each is.
 #[derive(Debug, Clone, PartialEq)]
 pub struct CallSite {
@@ -278,6 +282,9 @@ pub struct CallSite {
     /// The callee's binding the argument is bound at.
     pub argument: String,
     pub callee: Declaration,
+    /// Whether each request that declares one of the site's children first
+    /// reads the call's binding `BESIDE`, in that same request.
+    pub beside: bool,
 }
 
 /// A call's sites, in the order it declares their children.
@@ -297,12 +304,20 @@ impl Contented for Calls {
             bytes.extend_from_slice(&site.argument.len().to_le_bytes());
             bytes.extend_from_slice(site.argument.as_bytes());
             bytes.extend_from_slice(&site.callee.content().as_u128().to_le_bytes());
+            bytes.push(u8::from(site.beside));
         }
         Hash128::of_bytes(&bytes)
     }
 }
 
 impl CallSite {
+    /// The site, each request that declares one of its children first
+    /// reading the call's binding `BESIDE`.
+    pub fn reading_beside(mut self) -> Self {
+        self.beside = true;
+        self
+    }
+
     /// The step and the argument of each child the site declares, for a
     /// call whose terms are `terms` and whose sum is `sum`.
     fn children(&self, terms: &[i64], sum: i64) -> Vec<(Step, i64)> {
@@ -423,6 +438,7 @@ pub fn site(sites: &[u64], each: bool, offset: i64, callee: Declaration) -> Call
         offset,
         argument: String::from("0"),
         callee,
+        beside: false,
     }
 }
 
