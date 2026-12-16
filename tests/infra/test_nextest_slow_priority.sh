@@ -1382,6 +1382,18 @@ assert "K-neg (xviii) control: a module-only path landing in a file with a #[tes
 assert "K-neg (xviii): a module-only path landing in a file that defines no test does NOT resolve" \
     _test_clause_rejects_under "$_KL_FIX/clause-root" 'package(fixture-pkg) & binary(fixture_bin) & test(/^without_tests::/)'
 
+# (xix) a final segment that is a MODULE-NAME PREFIX (`test(/^a::gate/)`, no
+#       trailing `::`), the shape that keeps a family's gate* modules in one tier
+#       (task 12055). Same fixture crate as (xviii).
+assert "K-neg (xix) control: a name prefix resolves to a declared module of that prefix that carries a #[test] [test(/^with_t/)]" \
+    _test_clause_resolves_under "$_KL_FIX/clause-root" 'package(fixture-pkg) & binary(fixture_bin) & test(/^with_t/)'
+
+assert "K-neg (xix): a name prefix matching only a module that carries no #[test] does NOT resolve [test(/^witho/)]" \
+    _test_clause_rejects_under "$_KL_FIX/clause-root" 'package(fixture-pkg) & binary(fixture_bin) & test(/^witho/)'
+
+assert "K-neg (xix): a name prefix matching no module and no test fn does NOT resolve [test(/^nomodule/)]" \
+    _test_clause_rejects_under "$_KL_FIX/clause-root" 'package(fixture-pkg) & binary(fixture_bin) & test(/^nomodule/)'
+
 # Positive control: the SAME checker accepts the real file, so the rejections
 # above are attributable to the seeded drift and not to a checker that rejects
 # everything.
