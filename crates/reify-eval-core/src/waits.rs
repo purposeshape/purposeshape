@@ -7,6 +7,8 @@
 //! released or forgotten, each wait `awaits` and `waiters` give, and each
 //! node a walk visits and each wait it follows.
 
+mod demanded;
+
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::counters::Bookkeeping;
