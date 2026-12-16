@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import dataclasses
 import enum
+import re
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 
@@ -52,6 +53,10 @@ REMEDY = {
 }
 
 STANDARD_RETIRED_REASON = "E3 standard-retired rollback target (PRD sec.11)"
+COARSE_REASON = ("E3 coarse-arm producer (composite prd_task_label / x_e3_arm coarse)"
+                 " — no coarse sidecar by design")
+
+SIDECAR_SUFFIX = ".capability-manifest.yaml"
 
 
 # ── records ──────────────────────────────────────────────────────────────────
@@ -98,6 +103,7 @@ class Coverage:
     external_blocks: int = 0
     tasks_compared: int = 0
     pairs_compared: int = 0
+    reverse_population: int = 0
     skipped_cancelled: int = 0
 
 
@@ -134,11 +140,20 @@ SKIP = Ruling(None)
 
 # ── disposition ──────────────────────────────────────────────────────────────
 
-def rule(record: TaskRecord) -> Ruling:
-    """The single disposition rule for every finding."""
+def is_coarse_producer(metadata: Mapping) -> bool:
+    label = metadata.get("prd_task_label")
+    composite = isinstance(label, str) and ("=" in label or "+" in label)
+    return metadata.get("x_e3_arm") == "coarse" or composite
+
+
+def rule(record: TaskRecord, *, unbound: bool = False) -> Ruling:
+    """The single disposition rule for every finding. `unbound` admits the
+    reverse-only coarse exemption: a coarse task a block binds stays compared."""
     metadata = record.metadata
     if record.status == "cancelled":
         return SKIP
+    if unbound and is_coarse_producer(metadata):
+        return Ruling(None, COARSE_REASON)
     if record.status == "deferred" and metadata.get("x_e3_arm") == "standard-retired":
         return Ruling(None, STANDARD_RETIRED_REASON)
     if record.status == "done":
@@ -208,10 +223,13 @@ class _Tally:
     external_blocks: int = 0
     tasks_compared: int = 0
     pairs_compared: int = 0
-    skipped_cancelled: int = 0
+    reverse_population: int = 0
+    skipped: set = dataclasses.field(default_factory=set)
 
     def freeze(self) -> Coverage:
-        return Coverage(**dataclasses.asdict(self))
+        counts = {f.name: getattr(self, f.name) for f in dataclasses.fields(self)
+                  if f.name != "skipped"}
+        return Coverage(**counts, skipped_cancelled=len(self.skipped))
 
 
 def collect_bindings(sidecars: Sequence[Sidecar], tally: _Tally) -> dict[str, list[Binding]]:
@@ -303,13 +321,79 @@ def forward_pass(by_task: dict[str, list[Binding]], tasks: Mapping[str, TaskReco
             continue
         ruling = rule(record)
         if ruling.skipped:
-            tally.skipped_cancelled += 1
+            tally.skipped.add(task_id)
         elif ruling.exempt_reason is not None:
             exemptions += [Exemption(b.sidecar, task_id, b.label, ruling.exempt_reason)
                            for b in bindings]
         else:
             tally.tasks_compared += 1
             findings += compare_task(bindings, record, ruling.disposition, tally)
+    return findings, exemptions
+
+
+# ── the reverse comparison ───────────────────────────────────────────────────
+
+def derived_sidecar(prd_path: object, root: Path) -> str | None:
+    """The stamper's rule: the PRD path minus '.md' plus the sidecar suffix,
+    as a root-relative POSIX path; None for a non-path or an escape."""
+    if not isinstance(prd_path, str) or not prd_path or "\0" in prd_path:
+        return None
+    base = Path(root).resolve()
+    candidate = (base / (re.sub(r"\.md$", "", prd_path) + SIDECAR_SUFFIX)).resolve()
+    try:
+        return candidate.relative_to(base).as_posix()
+    except ValueError:
+        return None
+
+
+def _nonempty_str(value: object) -> bool:
+    return isinstance(value, str) and bool(value)
+
+
+def _reverse_sidecar(record: TaskRecord, root: Path) -> str | None:
+    """The derived sidecar of a task in the stamper's admission population."""
+    metadata = record.metadata
+    checks = metadata.get("delivered_checks")
+    admitted = (_nonempty_str(metadata.get("prd_path"))
+                and _nonempty_str(metadata.get("prd_task_label"))
+                and isinstance(checks, list) and bool(checks))
+    return derived_sidecar(metadata["prd_path"], root) if admitted else None
+
+
+def _label_owner(sidecar: Sidecar, label: str) -> str:
+    for block in _blocks(sidecar):
+        if block.get("label") == label:
+            owner = _task_id_of(block) or block.get("external_task_id")
+            return (f"label {label!r} is declared by a block bound to {owner}" if owner
+                    else f"label {label!r} is declared by a block with no task_id")
+    return f"no block of this sidecar declares label {label!r}"
+
+
+def reverse_pass(sidecars: Sequence[Sidecar], by_task: dict[str, list[Binding]],
+                 tasks: Mapping[str, TaskRecord], root: Path,
+                 tally: _Tally) -> tuple[list[Finding], list[Exemption]]:
+    """Tasks that name a swept sidecar (prd_path) which binds them nowhere."""
+    readable = {s.relpath: s for s in sidecars if s.error is None}
+    bound = {(b.sidecar, task_id) for task_id, bs in by_task.items() for b in bs}
+    findings: list[Finding] = []
+    exemptions: list[Exemption] = []
+    for record in tasks.values():
+        relpath = _reverse_sidecar(record, root)
+        if relpath not in readable:
+            continue
+        tally.reverse_population += 1
+        if (relpath, record.task_id) in bound:
+            continue
+        label = record.metadata["prd_task_label"]
+        ruling = rule(record, unbound=True)
+        if ruling.skipped:
+            tally.skipped.add(record.task_id)
+        elif ruling.exempt_reason is not None:
+            exemptions.append(Exemption(relpath, record.task_id, label, ruling.exempt_reason))
+        else:
+            findings.append(Finding(DriftKind.UNBOUND_TASK, ruling.disposition, relpath,
+                                    record.task_id, label, None, (),
+                                    _label_owner(readable[relpath], label)))
     return findings, exemptions
 
 
@@ -334,6 +418,9 @@ def audit(sidecars: Sequence[Sidecar], tasks: Mapping[str, TaskRecord], root: Pa
     tally = _Tally(sidecars_swept=len(sidecars))
     by_task = collect_bindings(sidecars, tally)
     findings, exemptions = forward_pass(by_task, tasks, tally)
+    unbound, coarse = reverse_pass(sidecars, by_task, tasks, root, tally)
+    findings += unbound
+    exemptions += coarse
     return AuditReport(sorted(findings, key=_finding_order),
                        sorted(exemptions, key=_exemption_order),
                        tally.freeze())
