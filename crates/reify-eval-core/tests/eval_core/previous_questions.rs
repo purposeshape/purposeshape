@@ -802,7 +802,7 @@ fn a_non_deterministic_solve_answer_filed_nowhere_is_still_handed_to_a_fresh_cor
     );
     assert_eq!(
         told_by_fresh_core(&core, solve_over_warm_opened_inside(&[3, 4, 5], -5), &["s"]),
-        [s.clone()],
+        std::slice::from_ref(&s),
         "before any trim the answer is not handed, and the fresh core's own trials agree"
     );
     let trimmed = core.counters().results_trimmed();
