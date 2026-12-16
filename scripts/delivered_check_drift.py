@@ -4,19 +4,34 @@ delivered_check_drift.py — report drift between PRD capability-manifest
 sidecars and task metadata.delivered_checks.
 
 The dispatch gate executes each producer task's metadata.delivered_checks.
-The .capability-manifest.yaml sidecar is the authoring record commit_planning
-copies from once; nothing re-synchronises the two afterwards. This tool pairs
-them by (task id, capability name) and names every disagreement.
+The tracked docs/prds/**/*.capability-manifest.yaml sidecar is the authoring
+record commit_planning copies from once. This tool pairs every sidecar block's
+mechanical capabilities (delivered_check.kind != 'manual') with the bound
+task's metadata entries by (task id, capability name), and lists tasks whose
+prd_path names a sidecar that binds them nowhere.
 
-Read-only: it writes nothing.
+Findings on a done task are SETTLED; cancelled tasks are skipped; E3
+standard-retired leaves and coarse-arm producers are listed as exemptions.
+
+Exit codes: 0 no LIVE finding; 1 at least one LIVE finding; 2 could not run.
+
+Read-only: it writes nothing, and reads tasks only through --tasks-file or
+fused-memory MCP, never the task database.
+
+    python3 scripts/delivered_check_drift.py [--json] [--tasks-file SNAPSHOT]
 """
 
 from __future__ import annotations
 
+import argparse
 import dataclasses
 import enum
+import json
+import os
 import re
-from collections.abc import Mapping, Sequence
+import subprocess
+import sys
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 
 
@@ -57,6 +72,25 @@ COARSE_REASON = ("E3 coarse-arm producer (composite prd_task_label / x_e3_arm co
                  " — no coarse sidecar by design")
 
 SIDECAR_SUFFIX = ".capability-manifest.yaml"
+SIDECAR_DIR = "docs/prds/"
+
+EXIT_CLEAN, EXIT_DRIFT, EXIT_UNRUNNABLE = 0, 1, 2
+
+
+class DiscoveryError(RuntimeError):
+    """The tracked sidecars could not be listed."""
+
+
+class SnapshotError(ValueError):
+    """A --tasks-file snapshot could not be read as task records."""
+
+
+class TaskSourceError(RuntimeError):
+    """The live task source failed."""
+
+    def __init__(self, tool: str, detail: str):
+        super().__init__(f"{tool}: {detail}")
+        self.tool = tool
 
 
 # ── records ──────────────────────────────────────────────────────────────────
@@ -413,14 +447,206 @@ def _exemption_order(exemption: Exemption) -> tuple:
     return (exemption.sidecar, _task_order(exemption.task_id), exemption.label or "")
 
 
+def unreadable_findings(sidecars: Sequence[Sidecar]) -> list[Finding]:
+    return [Finding(DriftKind.UNREADABLE_SIDECAR, Disposition.LIVE, s.relpath, None, None,
+                    None, (), s.error) for s in sidecars if s.error is not None]
+
+
 def audit(sidecars: Sequence[Sidecar], tasks: Mapping[str, TaskRecord], root: Path) -> AuditReport:
     """Compare every swept sidecar against the task records. Pure: no I/O."""
     tally = _Tally(sidecars_swept=len(sidecars))
     by_task = collect_bindings(sidecars, tally)
     findings, exemptions = forward_pass(by_task, tasks, tally)
+    findings += unreadable_findings(sidecars)
     unbound, coarse = reverse_pass(sidecars, by_task, tasks, root, tally)
     findings += unbound
     exemptions += coarse
     return AuditReport(sorted(findings, key=_finding_order),
                        sorted(exemptions, key=_exemption_order),
                        tally.freeze())
+
+
+# ── sidecar discovery ────────────────────────────────────────────────────────
+
+_SCRUBBED_GIT_ENV = ("GIT_DIR", "GIT_INDEX_FILE", "GIT_WORK_TREE", "GIT_COMMON_DIR")
+
+
+def _git_env() -> dict[str, str]:
+    """The caller's environment minus the variables a git hook exports, which
+    would point a child git at the hook's repository instead of `root`'s."""
+    return {k: v for k, v in os.environ.items() if k not in _SCRUBBED_GIT_ENV}
+
+
+def _git(root: Path, *args: str) -> str:
+    try:
+        result = subprocess.run(["git", "--literal-pathspecs", "-C", str(root), *args],
+                                capture_output=True, env=_git_env(), check=False)
+    except OSError as exc:
+        raise DiscoveryError(f"git could not run: {exc}") from exc
+    if result.returncode != 0:
+        stderr = result.stderr.decode("utf-8", "replace").strip()
+        raise DiscoveryError(f"git {args[0]} failed in {root} (exit {result.returncode}): {stderr}")
+    return result.stdout.decode("utf-8", "surrogateescape")
+
+
+def tracked_sidecar_paths(root: Path) -> list[str]:
+    listed = _git(root, "ls-files", "-z", "--", SIDECAR_DIR).split("\0")
+    return sorted(path for path in listed if path.endswith(SIDECAR_SUFFIX))
+
+
+def _one_line(exc: BaseException) -> str:
+    return f"{type(exc).__name__}: {' '.join(str(exc).split())}"
+
+
+def parse_sidecar(root: Path, relpath: str, yaml) -> Sidecar:
+    try:
+        doc = yaml.safe_load((Path(root) / relpath).read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, yaml.YAMLError) as exc:
+        return Sidecar(relpath, None, _one_line(exc))
+    if not isinstance(doc, Mapping) or not isinstance(doc.get("tasks"), list):
+        return Sidecar(relpath, None, "not a mapping with a 'tasks' list")
+    return Sidecar(relpath, doc, None)
+
+
+def load_sidecars(root: Path) -> list[Sidecar]:
+    """Every tracked sidecar under docs/prds/, sorted by relpath; one that
+    cannot be read or parsed carries `error` instead of a doc."""
+    relpaths = tracked_sidecar_paths(root)
+    try:
+        import yaml
+    except ImportError as exc:
+        raise DiscoveryError(f"PyYAML is not importable: {exc}") from exc
+    return [parse_sidecar(root, relpath, yaml) for relpath in relpaths]
+
+
+# ── task records ─────────────────────────────────────────────────────────────
+
+def record_from_row(row: object) -> TaskRecord:
+    """A task row ({id or task_id, status, metadata}) as a TaskRecord."""
+    if not isinstance(row, Mapping):
+        raise ValueError(f"task row is not an object: {row!r:.80}")
+    task_id = row.get("id", row.get("task_id"))
+    if isinstance(task_id, bool) or not isinstance(task_id, (int, str)) or task_id == "":
+        raise ValueError(f"task row has no usable id: {row!r:.80}")
+    status, metadata = row.get("status"), row.get("metadata")
+    if not isinstance(status, str):
+        raise ValueError(f"task {task_id} has no status string")
+    if metadata is None:
+        metadata = {}
+    if not isinstance(metadata, Mapping):
+        raise ValueError(f"task {task_id} metadata is not an object")
+    return TaskRecord(str(task_id), status, metadata)
+
+
+def load_snapshot(path: Path) -> dict[str, TaskRecord]:
+    """A --tasks-file snapshot {"tasks": [row, ...]} keyed by str(id)."""
+    try:
+        payload = json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, ValueError) as exc:
+        raise SnapshotError(f"cannot read task snapshot {path}: {_one_line(exc)}") from exc
+    rows = payload.get("tasks") if isinstance(payload, Mapping) else None
+    if not isinstance(rows, list):
+        raise SnapshotError(f"task snapshot {path} has no 'tasks' list")
+    try:
+        records = [record_from_row(row) for row in rows]
+    except ValueError as exc:
+        raise SnapshotError(f"task snapshot {path}: {exc}") from exc
+    return {record.task_id: record for record in records}
+
+
+# ── report ───────────────────────────────────────────────────────────────────
+
+def _finding_line(finding: Finding) -> str:
+    where = [finding.sidecar]
+    if finding.label is not None:
+        where.append(finding.label)
+    if finding.task_id is not None:
+        where.append(f"task #{finding.task_id}")
+    if finding.capability is not None:
+        where.append(finding.capability)
+    if finding.differing_fields:
+        where.append(f"fields: {', '.join(finding.differing_fields)}")
+    head = f"  {finding.disposition.value.upper()} {finding.kind.value} {' '.join(where)}"
+    return f"{head}\n      {finding.detail}\n      remedy: {REMEDY[finding.kind]}"
+
+
+def render_text(report: AuditReport) -> str:
+    live = [f for f in report.findings if f.disposition is Disposition.LIVE]
+    settled = [f for f in report.findings if f.disposition is Disposition.SETTLED]
+    lines = [f"delivered-check drift: {len(live)} live, {len(settled)} settled, "
+             f"{len(report.exemptions)} exempt"]
+    for title, findings in (("LIVE findings", live), ("SETTLED findings (done tasks)", settled)):
+        if findings:
+            lines += ["", f"{title}:"] + [_finding_line(f) for f in findings]
+    if report.exemptions:
+        lines += ["", "Exemptions:"] + [
+            f"  {e.sidecar} {e.label or '-'} task #{e.task_id} — {e.reason}"
+            for e in report.exemptions]
+    coverage = dataclasses.asdict(report.coverage)
+    lines += ["", "Coverage: " + " ".join(f"{k}={v}" for k, v in coverage.items())]
+    return "\n".join(lines)
+
+
+def _json_default(value: object) -> object:
+    if isinstance(value, enum.Enum):
+        return value.value
+    raise TypeError(f"not JSON serialisable: {value!r}")
+
+
+def render_json(report: AuditReport) -> str:
+    return json.dumps(dataclasses.asdict(report), default=_json_default,
+                      ensure_ascii=False, indent=2)
+
+
+# ── CLI ──────────────────────────────────────────────────────────────────────
+
+CallTool = Callable[[str, dict], object]
+
+
+def _parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        description="Report drift between capability-manifest sidecars and task "
+                    "metadata.delivered_checks (read-only).")
+    parser.add_argument("--root", type=Path, default=Path(__file__).resolve().parent.parent,
+                        help="checkout whose tracked sidecars are swept (default: this repo)")
+    parser.add_argument("--tasks-file", type=Path,
+                        help="read tasks from a JSON snapshot {\"tasks\": [row, ...]} "
+                             "instead of fused-memory")
+    parser.add_argument("--json", action="store_true", help="emit the report as JSON")
+    parser.add_argument("--fused-memory-url",
+                        help="fused-memory MCP URL (default: $FUSED_MEMORY_URL, else "
+                             "http://127.0.0.1:8002/mcp)")
+    parser.add_argument("--project-root",
+                        help="task-store project root (default: the main checkout of --root)")
+    return parser
+
+
+def load_tasks(args: argparse.Namespace, sidecars: Sequence[Sidecar],
+               open_call_tool: Callable[[str], CallTool] | None) -> dict[str, TaskRecord]:
+    if args.tasks_file is not None:
+        return load_snapshot(args.tasks_file)
+    raise TaskSourceError("fused-memory", "the live task source is not wired yet; use --tasks-file")
+
+
+def main(argv: Sequence[str] | None = None,
+         open_call_tool: Callable[[str], CallTool] | None = None) -> int:
+    args = _parser().parse_args(argv)
+    reconfigure = getattr(sys.stdout, "reconfigure", None)
+    if reconfigure is not None:
+        reconfigure(errors="backslashreplace")
+    try:
+        sidecars = load_sidecars(args.root)
+        if not sidecars:
+            raise DiscoveryError(f"no tracked *{SIDECAR_SUFFIX} under {SIDECAR_DIR} in {args.root}")
+        tasks = load_tasks(args, sidecars, open_call_tool)
+    except (DiscoveryError, SnapshotError, TaskSourceError) as exc:
+        print(f"delivered_check_drift: {exc}", file=sys.stderr)
+        return EXIT_UNRUNNABLE
+    report = audit(sidecars, tasks, args.root)
+    print(render_json(report) if args.json else render_text(report))
+    live = any(f.disposition is Disposition.LIVE for f in report.findings)
+    return EXIT_DRIFT if live else EXIT_CLEAN
+
+
+if __name__ == "__main__":
+    sys.exit(main())
