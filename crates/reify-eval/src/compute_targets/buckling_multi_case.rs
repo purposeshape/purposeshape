@@ -157,7 +157,9 @@ pub fn solve_buckling_multi_case_trampoline(
 mod tests {
     use reify_core::{Diagnostic, DiagnosticCode, DimensionVector, Severity};
     use reify_ir::Value;
-    use reify_test_support::stdlib_defaults::{stdlib_default_instance, with_fields};
+    use reify_test_support::stdlib_defaults::{
+        stdlib_default_instance, stdlib_instance, with_fields,
+    };
 
     use super::{
         BUCKLING_MULTI_CASE_LOAD_CASE_HONORED_SET, BUCKLING_MULTI_CASE_OPTIONS_HONORED_SET, SWEEP,
@@ -170,22 +172,34 @@ mod tests {
     use crate::compute_targets::{length, scalar, structure};
     use crate::{CancellationHandle, ComputeOutcome};
 
-    /// A `LoadCase` named `name`: a 1 N downward point load with the `z_min`
-    /// face fixed, and `options` as its `options` field (absent when `None`).
+    /// The tiny column's loads: one 1 N downward point load.
+    fn tiny_column_loads() -> Value {
+        Value::List(vec![point_load(
+            scalar(1.0, DimensionVector::FORCE),
+            down(),
+        )])
+    }
+
+    /// The tiny column's supports: the `z_min` face fixed.
+    fn tiny_column_supports() -> Value {
+        Value::List(vec![fixed_support(named_target("z_min"))])
+    }
+
+    /// The tiny column's material: steel's elastic constants.
+    fn tiny_column_material() -> Value {
+        hand_built_material(vec![
+            ("youngs_modulus", steel_youngs_modulus()),
+            ("poisson_ratio", Value::Real(0.29)),
+        ])
+    }
+
+    /// A `LoadCase` named `name` with the tiny column's loads and supports,
+    /// and `options` as its `options` field (absent when `None`).
     fn load_case(name: &str, options: Option<Value>) -> Value {
         let mut fields = vec![
             ("name", Value::String(name.to_string())),
-            (
-                "loads",
-                Value::List(vec![point_load(
-                    scalar(1.0, DimensionVector::FORCE),
-                    down(),
-                )]),
-            ),
-            (
-                "supports",
-                Value::List(vec![fixed_support(named_target("z_min"))]),
-            ),
+            ("loads", tiny_column_loads()),
+            ("supports", tiny_column_supports()),
         ];
         fields.extend(options.map(|options| ("options", options)));
         structure("LoadCase", fields)
@@ -210,13 +224,9 @@ mod tests {
     /// `buckling_option_unsupported.rs` (1 × 10 × 10 mm), every case solved
     /// with the shared `buckling_options`.
     fn sweep(cases: Vec<Value>, buckling_options: Value) -> ComputeOutcome {
-        let material = hand_built_material(vec![
-            ("youngs_modulus", steel_youngs_modulus()),
-            ("poisson_ratio", Value::Real(0.29)),
-        ]);
         solve_buckling_multi_case_trampoline(
             &[
-                material,
+                tiny_column_material(),
                 length(0.001),
                 length(0.01),
                 length(0.01),
@@ -400,5 +410,109 @@ mod tests {
     #[test]
     fn the_buckling_options_declaration_partitions_buckling_options() {
         assert_partitions_its_structure(&BUCKLING_MULTI_CASE_OPTIONS_HONORED_SET);
+    }
+
+    /// A `.ri` spelling of a value off its declared default for each
+    /// `BucklingOptions` param, each one a value the tiny column solves at.
+    fn off_default_spelling(param: &str) -> &'static str {
+        match param {
+            "n_modes" => "1",
+            "tol" => "0.0001",
+            "max_iters" => "500",
+            "element_order" => "ElementOrder.P2",
+            // Past the tiny column's first mode: see a_non_default_sigma_reaches_every_case.
+            "sigma" => "800000.0",
+            "mode" => "\"dense\"",
+            "auto_dense" => "false",
+            other => panic!(
+                "BucklingOptions.{other} is declared but has no off-default spelling here: add one"
+            ),
+        }
+    }
+
+    /// `param`'s value in `BucklingOptions(<param>: <spelling>)`, evaluated
+    /// from the `.ri`, checked to depart from its declared default.
+    fn off_default_value(param: &str) -> Value {
+        let field = |instance: &Value| {
+            let Value::StructureInstance(data) = instance else {
+                panic!("BucklingOptions evaluates to a structure, got {instance:?}");
+            };
+            data.fields.get(&param.to_string()).cloned()
+        };
+        let spelling = off_default_spelling(param);
+        let value = field(&stdlib_instance(&format!(
+            "BucklingOptions({param}: {spelling})"
+        )))
+        .unwrap_or_else(|| panic!("BucklingOptions({param}: {spelling}) has no {param}"));
+        assert_ne!(
+            Some(&value),
+            field(&stdlib_default_instance("BucklingOptions")).as_ref(),
+            "{param}: {spelling} is its declared default"
+        );
+        value
+    }
+
+    /// The `W_BucklingOptionUnsupported` warnings of one `solve_buckling`
+    /// (the trampoline every case runs) on the tiny column with `param` set
+    /// off its default.
+    fn solve_buckling_unsupported_warnings(param: &str) -> Vec<Diagnostic> {
+        let outcome = crate::compute_targets::buckling::solve_buckling_trampoline(
+            &[
+                tiny_column_material(),
+                length(0.001),
+                length(0.01),
+                length(0.01),
+                tiny_column_loads(),
+                tiny_column_supports(),
+                tiny_column_options(&[(param, off_default_value(param))]),
+            ],
+            &[],
+            &Value::Undef,
+            None,
+            &CancellationHandle::new(),
+        );
+        let ComputeOutcome::Completed { diagnostics, .. } = outcome else {
+            panic!("solve_buckling with {param} off its default must complete, got {outcome:?}");
+        };
+        diagnostics
+            .into_iter()
+            .filter(|d| d.code == Some(DiagnosticCode::BucklingOptionUnsupported))
+            .collect()
+    }
+
+    /// Every case forwards the shared `BucklingOptions` verbatim to
+    /// `solve_buckling`, so this sweep's declaration must say what that
+    /// trampoline does: each ignored param, set off its default, draws a
+    /// `W_BucklingOptionUnsupported` naming it there, and no honored one
+    /// draws any. A change that honors an ignored param in `solve_buckling`
+    /// fails this test until the declaration moves the param to `honored`.
+    #[test]
+    fn the_buckling_options_declaration_matches_what_solve_buckling_honors() {
+        let decl = &BUCKLING_MULTI_CASE_OPTIONS_HONORED_SET;
+        assert!(decl.not_applicable.is_empty(), "{:?}", decl.not_applicable);
+        for ignored in decl.ignored {
+            let param = ignored.param;
+            let warnings = solve_buckling_unsupported_warnings(param);
+            let [warning] = warnings.as_slice() else {
+                panic!(
+                    "{param} is declared ignored: solve_buckling must warn once that it is \
+                     unsupported, got {warnings:?}"
+                );
+            };
+            let path = format!("BucklingOptions.{param}");
+            assert!(
+                warning.message.contains(&path),
+                "{path}: {:?}",
+                warning.message
+            );
+        }
+        for &param in decl.honored {
+            let warnings = solve_buckling_unsupported_warnings(param);
+            assert!(
+                warnings.is_empty(),
+                "{param} is declared honored, but solve_buckling warns it is unsupported: \
+                 {warnings:?}"
+            );
+        }
     }
 }
