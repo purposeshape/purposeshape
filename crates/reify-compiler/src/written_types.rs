@@ -16,7 +16,7 @@ use crate::compile_builder::resolution_context::{ResolutionContext, resolution_c
 use crate::name_env;
 use crate::prelude_context::PreludeContext;
 use crate::type_resolution::{
-    EnumFallback, EnumShadowScope, EnumTable, ResolutionCtx, TypeAliasRegistry, resolve_type_expr,
+    EnumFallback, EnumShadow, EnumTable, ResolutionCtx, TypeAliasRegistry, resolve_type_expr,
 };
 
 /// What one module's written types resolve against.
@@ -28,8 +28,9 @@ pub struct WrittenTypes {
     /// The enums the module may name, the enum fallback.
     enum_fallback: EnumFallback,
     /// The user enums (local or imported) that shadow a lower-tier structure
-    /// of their name.
-    enum_shadow: HashSet<String>,
+    /// of their name; none of them counted generic, since a written type
+    /// lowers no type-parameter head.
+    enum_shadow: EnumShadow,
 }
 
 impl WrittenTypes {
@@ -49,8 +50,10 @@ impl WrittenTypes {
                 .collect(),
         ));
         let structures = structure_names(&resolution);
-        let enum_shadow =
-            enums_phase::build_enum_shadow_set(&resolution.ctx, resolution.prelude_refs);
+        let enum_shadow = EnumShadow::new(
+            enums_phase::build_enum_shadow_set(&resolution.ctx, resolution.prelude_refs),
+            HashSet::new(),
+        );
         let ctx = resolution.ctx;
         Self {
             aliases: ctx.alias_registry,
@@ -64,11 +67,15 @@ impl WrittenTypes {
     /// The type `written` names, in a definition whose type parameters are
     /// `type_params`; `None` when it does not resolve.
     pub fn resolve(&self, written: &TypeExpr, type_params: &HashSet<String>) -> Option<Type> {
-        let _shadow = EnumShadowScope::new(self.enum_shadow.clone());
         resolve_type_expr(
             written,
-            &ResolutionCtx::module(&self.aliases, &self.structures, &self.traits)
-                .with_enum_fallback(&self.enum_fallback)
+            &ResolutionCtx::module(
+                &self.aliases,
+                &self.structures,
+                &self.traits,
+                &self.enum_shadow,
+            )
+            .with_enum_fallback(&self.enum_fallback)
                 .with_plain_type_params(type_params),
             &mut Vec::new(),
         )

@@ -286,7 +286,7 @@ pub(crate) fn resolve_fn_signature(
         params,
         param_type_resolved,
         return_type,
-        type_params: convert_type_params(&fn_def.type_params),
+        type_params: convert_type_params(&fn_def.type_params, rctx),
         annotations,
         optimized_target,
     }
@@ -925,7 +925,7 @@ pub(crate) fn compile_assoc_function(
         content_hash,
         annotations,
         optimized_target: opt_target,
-        type_params: convert_type_params(&fn_def.type_params),
+        type_params: convert_type_params(&fn_def.type_params, rctx),
     };
     reconcile_fn_return(fn_def, FnOwner::Conformer, &compiled, diagnostics);
     Some(compiled)

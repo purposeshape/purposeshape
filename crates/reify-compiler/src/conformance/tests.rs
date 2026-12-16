@@ -56,6 +56,7 @@ fn conform(
             &alias_registry,
             structure_names,
             trait_names,
+            &crate::type_resolution::EnumShadow::default(),
         ),
         &mut scope,
         &mut value_cells,

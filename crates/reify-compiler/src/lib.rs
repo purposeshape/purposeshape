@@ -635,14 +635,12 @@ fn compile_module_body(
     compile_builder::purpose_application::validate_module(parsed, &mut compile_ctx.diagnostics);
 
     // The resolution context, the same one `module_trait_contracts` builds.
-    // The enum-shadow guard is bound to a leading-underscore NAME, never
-    // `_` (which would drop it at the end of this statement): it stays live
-    // to the end of this function.
+    // Its `ctx.enum_shadow` is the module's enum shadow, which every phase
+    // below resolves with.
     let compile_builder::resolution_context::ResolutionContext {
         ctx: mut compile_ctx,
         decl_refs,
         prelude_refs,
-        enum_shadow_scope: _enum_shadow_scope,
     } = compile_builder::resolution_context::resolution_context(compile_ctx, parsed, ctx);
 
     // Resolve each enum variant's named-field payload TypeExprs into the IR
@@ -894,6 +892,7 @@ pub fn module_trait_contracts(
             &resolution.ctx.alias_registry,
             &structure_names,
             &resolution.ctx.resolution_trait_names,
+            &resolution.ctx.enum_shadow,
         ),
         |_| true,
     )

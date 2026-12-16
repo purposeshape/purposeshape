@@ -109,11 +109,11 @@ pub(crate) fn phase_entities(
     // and every prelude module's exported templates. See task 1876.
     //
     // The `enum N` shadowing rule that reinterprets a name in this
-    // set as `Type::Enum` (task #5429) is NOT installed here: it is installed once
-    // for the whole phase sequence in `compile_with_prelude_context_checked_with_config`,
+    // set as `Type::Enum` (task #5429) is NOT built here: `ctx.enum_shadow` is
+    // built once for the whole phase sequence, in `resolution_context`,
     // because `phase_fn_signatures`/`phase_traits` run earlier and must agree with this
     // phase on what the name means (esc-5429-1). See
-    // `enums_phase::enum_shadow_scope`.
+    // `enums_phase::enum_shadow`.
     //
     // task 5867: split out the LOCAL half first. `structure_names` is the union
     // (local ∪ prelude) its own consumers want, but sub-target resolution needs
@@ -130,7 +130,12 @@ pub(crate) fn phase_entities(
         )
         .collect();
     // The names every type in this phase resolves against.
-    let rctx = ResolutionCtx::module(&ctx.alias_registry, &structure_names, trait_names);
+    let rctx = ResolutionCtx::module(
+        &ctx.alias_registry,
+        &structure_names,
+        trait_names,
+        &ctx.enum_shadow,
+    );
 
     // Lazily build the set of dotted import paths that are already resolved
     // in the prelude (e.g. "std.units", "a", "shapes.bolts"). Initialised on

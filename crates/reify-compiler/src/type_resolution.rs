@@ -1,4 +1,3 @@
-use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::{Arc, LazyLock};
 
@@ -15,62 +14,6 @@ use crate::types::{
 use crate::units::{
     UnitEntry, UnitRegistry, resolve_unit_expr, unit_resolve_error_to_diagnostic, unit_to_scalar,
 };
-
-thread_local! {
-    /// Ambient set of USER enum names (local or imported) that SHADOW a
-    /// same-named `structure def` in param positions: each outranks every
-    /// same-named template's tier — see
-    /// [`crate::name_env::enums_shadowing_templates`] (task #5429; PRD
-    /// `docs/prds/v0_6/uniform-member-access.md` §4 M5 / D8).
-    ///
-    /// Motivating defect: `std.tolerancing` (default prelude) declares
-    /// `structure def Fit` (`stdlib/tolerancing.ri:268`), so a user module that
-    /// declares its own `enum Fit` and a `param fit : Fit` had that param lowered
-    /// to `Type::StructureRef("Fit")` — the structure-name arm of
-    /// [`resolve_type_with_aliases`] wins over both enum fallbacks — and the ctor
-    /// conformance walker then rejected an `Enum(Fit)` argument against a
-    /// "structure type Fit" param.
-    ///
-    /// How this differs from [`RESOLUTION_ENUM_NAMES`] — the two are
-    /// deliberately separate, not one hoisted collection:
-    /// - **Membership.** This set holds only user enums (local, or an import's
-    ///   pub enum) that outrank every same-named template's tier, whereas
-    ///   `RESOLUTION_ENUM_NAMES` is installed from `ctx.resolution_enums` =
-    ///   prelude ++ local. A STD enum must never shadow a user structure —
-    ///   otherwise a user's own `structure def ThreadSystem` would be silently
-    ///   retyped to the stdlib `enum ThreadSystem`
-    ///   (`stdlib/ports_mechanical.ri:35`).
-    /// - **Precedence.** This set is consulted BEFORE the structure-name arm wins
-    ///   (as an override of its result); `RESOLUTION_ENUM_NAMES` is a LAST-RESORT
-    ///   fallback consulted only after that arm has already failed.
-    ///
-    /// Same thread-local rationale as `RESOLUTION_ENUM_NAMES` above (threading an
-    /// argument through ~100 call sites for a narrow rule is churn with no
-    /// behavioural change at the sites that would pass it empty), and the same
-    /// scoping discipline: installed via [`EnumShadowScope`] ONLY around the
-    /// compile-phase sequence of a single module
-    /// (`lib.rs::compile_with_prelude_context_checked_with_config`), empty
-    /// everywhere else — so every other type position is unaffected.
-    ///
-    /// The scope is MODULE-WIDE rather than per-phase on purpose: every phase that
-    /// lowers a declared type name must agree on what a shadowed name means.
-    /// Scoping it to `phase_entities` alone left `phase_traits`/`phase_fn_signatures`
-    /// (which run earlier) resolving the same name to `Type::StructureRef` while
-    /// entity params resolved to `Type::Enum`, so trait conformance and overload
-    /// resolution rejected the mismatched pair — a warning-to-error regression on
-    /// previously-valid modules (esc-5429-1).
-    static RESOLUTION_SHADOWING_ENUM_NAMES: RefCell<HashSet<String>> = RefCell::new(HashSet::new());
-
-    /// Ambient set of the GENERIC members of the shadow set, installed by the same
-    /// [`EnumShadowScope`] as [`RESOLUTION_SHADOWING_ENUM_NAMES`] and read
-    /// only by [`convert_type_params`]. A type-parameter default naming one keeps
-    /// the `StructureRef` fallback: a bare `Type::Enum` would fill none of the
-    /// enum's defaults and check no arity, so a declaration whose direct spelling
-    /// is rejected would pass silently (#6399). Lowering such a default through
-    /// the full resolver is #5994's.
-    static RESOLUTION_GENERIC_SHADOWING_ENUM_NAMES: RefCell<HashSet<String>> =
-        RefCell::new(HashSet::new());
-}
 
 /// A module's enum table: every enum it can resolve, plus the names among them it may
 /// not SPELL (resolution-unification D-5: a direct import's non-pub enums, which the
@@ -144,6 +87,46 @@ impl EnumFallback {
     }
 }
 
+/// The user enums (local or imported) that SHADOW a same-named lower-tier
+/// `structure def` in declared-type positions, and which of them are generic
+/// (task #5429; PRD `docs/prds/v0_6/uniform-member-access.md` §4 M5 / D8). The
+/// membership rule is [`crate::name_env::enums_shadowing_templates`].
+///
+/// Motivating defect: `std.tolerancing` (default prelude) declares
+/// `structure def Fit`, so a user module that declares its own `enum Fit` and a
+/// `param fit : Fit` had that param lowered to `Type::StructureRef("Fit")`.
+///
+/// How this differs from the [`EnumFallback`]:
+/// - **Membership.** Only user enums that outrank every same-named template's
+///   tier, whereas the fallback holds every nameable enum, prelude included. A
+///   STD enum must never shadow a user structure.
+/// - **Precedence.** The shadow OVERRIDES the structure-name arm's result; the
+///   fallback is a LAST RESORT consulted only after that arm has failed.
+///
+/// A module's compile has ONE shadow, on its `CompilationCtx`, and every phase
+/// resolves with it: every phase that lowers a declared type name must agree on
+/// what a shadowed name means, or trait conformance and overload resolution
+/// reject the mismatched pair (esc-5429-1).
+///
+/// The generic members are read only by [`convert_type_params`]: a
+/// type-parameter default naming one keeps the `StructureRef` fallback, because
+/// a bare `Type::Enum` would fill none of the enum's defaults and check no
+/// arity, so a declaration whose direct spelling is rejected would pass
+/// silently (#6399). Lowering such a default through the full resolver is
+/// #5994's.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct EnumShadow {
+    names: HashSet<String>,
+    generic: HashSet<String>,
+}
+
+impl EnumShadow {
+    /// The shadow of `names`, of which the `generic` names are generic enums.
+    pub(crate) fn new(names: HashSet<String>, generic: HashSet<String>) -> Self {
+        EnumShadow { names, generic }
+    }
+}
+
 /// The names a type expression resolves against: the module's aliases,
 /// structures and traits, and the type and dimension-kinded parameters in
 /// scope (#8643).
@@ -162,6 +145,8 @@ pub(crate) struct ResolutionCtx<'a> {
     /// The enums a bare name falls back to; `None` means not installed:
     /// see [`Self::with_enum_fallback`].
     enum_fallback: Option<&'a EnumFallback>,
+    /// The user enums that shadow a same-named structure.
+    shadow: &'a EnumShadow,
     /// The alias entries whose bodies are being resolved, innermost first:
     /// see [`Self::alias_frame`].
     alias_stack: Option<&'a AliasFrame<'a>>,
@@ -181,9 +166,11 @@ pub(crate) struct AliasFrame<'a> {
 
 static NO_NAMES: LazyLock<HashSet<String>> = LazyLock::new(HashSet::new);
 static NO_ALIASES: LazyLock<TypeAliasRegistry> = LazyLock::new(TypeAliasRegistry::new);
+static NO_SHADOW: LazyLock<EnumShadow> = LazyLock::new(EnumShadow::default);
 
 impl<'a> ResolutionCtx<'a> {
-    /// Builtins only: no alias, structure, trait or parameter is in scope.
+    /// Builtins only: no alias, structure, trait or parameter is in scope, and
+    /// no enum shadows a name.
     pub(crate) fn empty() -> ResolutionCtx<'static> {
         ResolutionCtx {
             aliases: &NO_ALIASES,
@@ -192,15 +179,18 @@ impl<'a> ResolutionCtx<'a> {
             type_params: &NO_NAMES,
             dim_params: &NO_NAMES,
             enum_fallback: None,
+            shadow: &NO_SHADOW,
             alias_stack: None,
         }
     }
 
-    /// A module's declared names, with no parameter in scope.
+    /// A module's declared names and its enum shadow, with no parameter in
+    /// scope.
     pub(crate) fn module(
         aliases: &'a TypeAliasRegistry,
         structures: &'a HashSet<String>,
         traits: &'a HashSet<String>,
+        shadow: &'a EnumShadow,
     ) -> Self {
         ResolutionCtx {
             aliases,
@@ -209,6 +199,7 @@ impl<'a> ResolutionCtx<'a> {
             type_params: &NO_NAMES,
             dim_params: &NO_NAMES,
             enum_fallback: None,
+            shadow,
             alias_stack: None,
         }
     }
@@ -264,6 +255,21 @@ impl<'a> ResolutionCtx<'a> {
             enum_fallback: Some(fallback),
             ..*self
         }
+    }
+
+    /// This context with `shadow` as its enum shadow, replacing any it had.
+    pub(crate) fn with_enum_shadow<'b>(&self, shadow: &'b EnumShadow) -> ResolutionCtx<'b>
+    where
+        'a: 'b,
+    {
+        ResolutionCtx { shadow, ..*self }
+    }
+
+    /// Whether a user enum (local or imported) shadows `name` here. The
+    /// resolver override and conformance's shadowed-obligation check both ask
+    /// through here, so both see the same set.
+    pub(crate) fn is_shadowing_enum_name(&self, name: &str) -> bool {
+        self.shadow.names.contains(name)
     }
 
     /// A frame for resolving `entry`'s body under this context, or `None` when
@@ -337,70 +343,6 @@ fn resolve_ambient_bare_enum(
         diagnostics,
         span,
     ))
-}
-
-/// RAII guard that installs an ambient shadowing-enum-name set into
-/// [`RESOLUTION_SHADOWING_ENUM_NAMES`] for its lifetime, restoring the prior set
-/// on drop so nested scopes compose (task #5429). Modelled on [`EnumNameScope`];
-/// see that type and `RESOLUTION_SHADOWING_ENUM_NAMES` for why the two are
-/// separate.
-///
-/// Construct one around a region of type resolution where a user enum (local
-/// or imported) `enum N` should outrank a same-named lower-tier
-/// `structure def N` — today exactly one site,
-/// `lib.rs::compile_with_prelude_context_checked_with_config`, which wraps the
-/// whole phase sequence so every phase agrees on the name. Build the scope
-/// with `compile_builder::enums_phase::enum_shadow_scope`, or the set alone
-/// with `compile_builder::enums_phase::build_enum_shadow_set` (both adapters
-/// over the membership rule, `name_env::enums_shadowing_templates`), rather
-/// than inlining the filter.
-///
-/// It also installs [`RESOLUTION_GENERIC_SHADOWING_ENUM_NAMES`]: [`Self::new`] installs
-/// it empty, for a region that lowers no type-parameter head;
-/// [`Self::with_generic_enums`] installs the shadow set's generic enums, for a
-/// module's phase sequence.
-///
-/// Contract pinned by `tests::shadow_scope_restores_prior_set_on_drop`.
-pub(crate) struct EnumShadowScope {
-    prev: HashSet<String>,
-    prev_generic: HashSet<String>,
-}
-
-impl EnumShadowScope {
-    pub(crate) fn new(enum_names: HashSet<String>) -> Self {
-        Self::with_generic_enums(enum_names, HashSet::new())
-    }
-
-    /// Installs `enum_names` as the shadow set and `generic_enum_names` as the
-    /// shadow set's generic enums; `compile_builder::enums_phase::enum_shadow_scope`
-    /// builds both from one result.
-    pub(crate) fn with_generic_enums(
-        enum_names: HashSet<String>,
-        generic_enum_names: HashSet<String>,
-    ) -> Self {
-        let prev = RESOLUTION_SHADOWING_ENUM_NAMES
-            .with(|s| std::mem::replace(&mut *s.borrow_mut(), enum_names));
-        let prev_generic = RESOLUTION_GENERIC_SHADOWING_ENUM_NAMES
-            .with(|s| std::mem::replace(&mut *s.borrow_mut(), generic_enum_names));
-        EnumShadowScope { prev, prev_generic }
-    }
-}
-
-impl Drop for EnumShadowScope {
-    fn drop(&mut self) {
-        let prev = std::mem::take(&mut self.prev);
-        RESOLUTION_SHADOWING_ENUM_NAMES.with(|s| *s.borrow_mut() = prev);
-        let prev_generic = std::mem::take(&mut self.prev_generic);
-        RESOLUTION_GENERIC_SHADOWING_ENUM_NAMES.with(|s| *s.borrow_mut() = prev_generic);
-    }
-}
-
-/// Whether a user enum (local or imported) shadows `name` in the
-/// [`EnumShadowScope`] installed now; `false` outside one. The one reader of
-/// [`RESOLUTION_SHADOWING_ENUM_NAMES`]: the resolver override and conformance's
-/// shadowed-obligation check ask through here, so both see the same set.
-pub(crate) fn is_shadowing_enum_name(name: &str) -> bool {
-    RESOLUTION_SHADOWING_ENUM_NAMES.with(|s| s.borrow().contains(name))
 }
 
 /// A registry entry's identity for the alias cycle checks: its address.
@@ -1152,8 +1094,8 @@ pub(crate) fn resolve_type_with_params(
 ///
 /// Caller-side override (task #5429): this function itself is unconditional, but
 /// [`resolve_type_expr`] may REPLACE a `Type::StructureRef`
-/// result with `Type::Enum` for a bare name held by an active
-/// [`EnumShadowScope`] — a user enum (local or imported) `enum N` shadowing
+/// result with `Type::Enum` for a bare name held by the context's
+/// [`EnumShadow`] — a user enum (local or imported) `enum N` shadowing
 /// a same-named lower-tier `structure def N`. Only the structure arm is
 /// overridable; the builtin / type-param / alias arms return before it and the
 /// trait arm is not eligible, so the documented chain above is otherwise
@@ -1900,12 +1842,17 @@ fn propagate_inner_diags_if_needed(
 /// When `resolve_parameterized_builtin_type` returns `None` (failed resolution),
 /// `inner_diag_policy` controls whether inner-arg diagnostics are surfaced —
 /// see [`AliasInnerDiagPolicy`] for the two variants and their rationale.
+///
+/// `rctx` is the alias DFS's context: the registry being built and the
+/// module's enum shadow, with no structure, trait or parameter in scope (a
+/// deferral, documented in the arms below).
 pub(crate) fn resolve_type_alias_expr(
     type_expr: &reify_ast::TypeExpr,
-    alias_registry: &TypeAliasRegistry,
+    rctx: &ResolutionCtx,
     diagnostics: &mut Vec<Diagnostic>,
     inner_diag_policy: AliasInnerDiagPolicy,
 ) -> Option<Type> {
+    let alias_registry = rctx.aliases;
     match &type_expr.kind {
         reify_ast::TypeExprKind::DimensionalOp { op, left, right } => {
             // Dimensional binary operator: left OP right.
@@ -1965,7 +1912,7 @@ pub(crate) fn resolve_type_alias_expr(
                 if let Some(ty) = resolve_parameterized_builtin_type(
                     name,
                     type_args,
-                    &ResolutionCtx::empty().with_aliases(alias_registry),
+                    rctx,
                     &mut tmp_diags,
                 ) {
                     diagnostics.extend(tmp_diags);
@@ -2000,7 +1947,7 @@ pub(crate) fn resolve_type_alias_expr(
                 if let Some(ty) = resolve_parameterized_alias(
                     alias_entry,
                     type_args,
-                    &ResolutionCtx::empty().with_aliases(alias_registry),
+                    rctx,
                     &mut tmp_diags,
                     0,
                     // The DFS resolves a body of THIS module, so this
@@ -2040,7 +1987,7 @@ pub(crate) fn resolve_type_alias_expr(
             // at each use site, where all four namespaces are finally in scope.
             // So do NOT "fix" this by threading name sets in — that would require
             // reordering `phase_aliases` against the names/enums phases.
-            resolve_type_with_aliases(name, &ResolutionCtx::empty().with_aliases(alias_registry))
+            resolve_type_with_aliases(name, rctx)
         }
         reify_ast::TypeExprKind::IntegerLiteral(n) => {
             diagnostics.push(
@@ -2065,14 +2012,14 @@ pub(crate) fn resolve_type_alias_expr(
             for p in params {
                 resolved_params.push(resolve_type_alias_expr(
                     p,
-                    alias_registry,
+                    rctx,
                     diagnostics,
                     inner_diag_policy,
                 )?);
             }
             let resolved_return = resolve_type_alias_expr(
                 return_type,
-                alias_registry,
+                rctx,
                 diagnostics,
                 inner_diag_policy,
             )?;
@@ -2165,8 +2112,12 @@ pub(crate) fn resolve_type_alias_expr_to_dimension(
 /// Whether `name<type_args>` is a bare name in the module's enum shadow set:
 /// the membership half of step 4 of [`resolve_entity_name_with_shadowing`],
 /// whose doc says why each conjunct exists.
-fn names_shadowing_enum(name: &str, type_args: &[reify_ast::TypeExpr]) -> bool {
-    type_args.is_empty() && is_shadowing_enum_name(name)
+fn names_shadowing_enum(
+    name: &str,
+    type_args: &[reify_ast::TypeExpr],
+    rctx: &ResolutionCtx,
+) -> bool {
+    type_args.is_empty() && rctx.is_shadowing_enum_name(name)
 }
 
 /// Resolve a type NAME against all four entity namespaces, applying the
@@ -2249,8 +2200,8 @@ fn names_shadowing_enum(name: &str, type_args: &[reify_ast::TypeExpr]) -> bool {
 ///      free (a local `enum Length` cannot shadow the builtin LENGTH
 ///      dimension); trait objects are deliberately left alone
 ///      (local-enum-vs-prelude-TRAIT collisions are out of #5429's scope).
-///    - set membership — the set is empty outside an `EnumShadowScope`,
-///      so every caller that installs no scope is unaffected.
+///    - set membership — a context built without a shadow has an empty one,
+///      so the override is inert there.
 ///
 /// 5. Enum-name fallback (task 2998): an enum used as an inner type arg of a
 ///    parameterized builtin (e.g. the `QoIDescriptor` in
@@ -2379,7 +2330,7 @@ fn resolve_entity_name_with_shadowing(
 
     // Step 3 — builtins, type params, resolved aliases, structures, traits.
     if let Some(ty) = resolve_type_with_aliases(name, rctx) {
-        if matches!(ty, Type::StructureRef(_)) && names_shadowing_enum(name, type_args) {
+        if matches!(ty, Type::StructureRef(_)) && names_shadowing_enum(name, type_args, rctx) {
             return Some(
                 resolve_ambient_bare_enum(name, rctx, diagnostics, span)
                     .unwrap_or_else(|| Type::Enum(name.to_string())),
@@ -4507,13 +4458,18 @@ pub(crate) fn collect_type_expr_names(type_expr: &reify_ast::TypeExpr) -> Vec<St
 /// - If already in the registry → skip (already resolved).
 /// - If in the resolving set → emit circular error, register with None.
 /// - Otherwise: resolve dependencies first, then resolve this alias.
+///
+/// The bodies and type-parameter heads resolve with the module's enum
+/// `shadow` and no structure, trait or parameter in scope.
 pub(crate) fn resolve_alias_dfs(
     name: &str,
     alias_decls: &HashMap<String, &reify_ast::TypeAliasDecl>,
     alias_registry: &mut TypeAliasRegistry,
+    shadow: &EnumShadow,
     resolving: &mut HashSet<String>,
     diagnostics: &mut Vec<Diagnostic>,
 ) {
+    let shadow_only = ResolutionCtx::empty().with_enum_shadow(shadow);
     // Already resolved (or registered as cycle-error placeholder)
     if alias_registry.lookup(name).is_some() {
         return;
@@ -4529,7 +4485,7 @@ pub(crate) fn resolve_alias_dfs(
                 .with_label(DiagnosticLabel::new(decl.span, "forms a cycle")),
         );
         // Register placeholder to prevent re-processing
-        let type_params = convert_type_params(&decl.type_params);
+        let type_params = convert_type_params(&decl.type_params, &shadow_only);
         let entry = TypeAliasEntry {
             name: name.to_string(),
             resolved_type: None,
@@ -4548,7 +4504,14 @@ pub(crate) fn resolve_alias_dfs(
     let dep_names = collect_type_expr_names(&decl.type_expr);
     for dep in &dep_names {
         if alias_decls.contains_key(dep.as_str()) {
-            resolve_alias_dfs(dep, alias_decls, alias_registry, resolving, diagnostics);
+            resolve_alias_dfs(
+                dep,
+                alias_decls,
+                alias_registry,
+                shadow,
+                resolving,
+                diagnostics,
+            );
         }
     }
 
@@ -4563,11 +4526,11 @@ pub(crate) fn resolve_alias_dfs(
     };
     let resolved = resolve_type_alias_expr(
         &decl.type_expr,
-        alias_registry,
+        &shadow_only.with_aliases(alias_registry),
         diagnostics,
         inner_diag_policy,
     );
-    let type_params = convert_type_params(&decl.type_params);
+    let type_params = convert_type_params(&decl.type_params, &shadow_only);
     let entry = TypeAliasEntry {
         name: name.to_string(),
         resolved_type: resolved,
@@ -4586,18 +4549,18 @@ pub(crate) fn resolve_alias_dfs(
 
 /// The lowering of a type-parameter default naming no builtin: the shadowing
 /// enum when the shadow set holds the bare name, the enum is not generic (see
-/// [`RESOLUTION_GENERIC_SHADOWING_ENUM_NAMES`]) and no sibling parameter in `params`
+/// [`EnumShadow`]) and no sibling parameter in `params`
 /// takes the name (a type parameter outranks the shadow, as in the resolver),
 /// else a `StructureRef`.
 fn non_builtin_default(
     name: &str,
     type_args: &[reify_ast::TypeExpr],
     params: &[reify_ast::TypeParamDecl],
+    rctx: &ResolutionCtx,
 ) -> Type {
     let is_sibling = params.iter().any(|p| p.name == name);
-    let is_generic_shadowing_enum =
-        RESOLUTION_GENERIC_SHADOWING_ENUM_NAMES.with(|s| s.borrow().contains(name));
-    if !is_sibling && !is_generic_shadowing_enum && names_shadowing_enum(name, type_args) {
+    let is_generic_shadowing_enum = rctx.shadow.generic.contains(name);
+    if !is_sibling && !is_generic_shadowing_enum && names_shadowing_enum(name, type_args, rctx) {
         Type::Enum(name.to_string())
     } else {
         Type::StructureRef(name.to_string())
@@ -4605,7 +4568,10 @@ fn non_builtin_default(
 }
 
 /// Convert parsed TypeParamDecl to compiled TypeParam structs.
-pub(crate) fn convert_type_params(decls: &[reify_ast::TypeParamDecl]) -> Vec<reify_ir::TypeParam> {
+pub(crate) fn convert_type_params(
+    decls: &[reify_ast::TypeParamDecl],
+    rctx: &ResolutionCtx,
+) -> Vec<reify_ir::TypeParam> {
     decls
         .iter()
         .map(|d| {
@@ -4630,7 +4596,7 @@ pub(crate) fn convert_type_params(decls: &[reify_ast::TypeParamDecl]) -> Vec<rei
             let default = d.default.as_ref().and_then(|te| match &te.kind {
                 reify_ast::TypeExprKind::Named { name, type_args } => Some(
                     resolve_type_name(name)
-                        .unwrap_or_else(|| non_builtin_default(name, type_args, decls)),
+                        .unwrap_or_else(|| non_builtin_default(name, type_args, decls, rctx)),
                 ),
                 reify_ast::TypeExprKind::DimensionalOp { .. } => {
                     unreachable!(
@@ -5049,6 +5015,15 @@ pub(crate) fn validate_pub_parametric_alias_def_site(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A module context over the given names, with no enum shadow.
+    fn module_ctx<'a>(
+        aliases: &'a TypeAliasRegistry,
+        structures: &'a HashSet<String>,
+        traits: &'a HashSet<String>,
+    ) -> ResolutionCtx<'a> {
+        ResolutionCtx::module(aliases, structures, traits, &NO_SHADOW)
+    }
 
     /// Minimal helper: build a Named TypeExpr with a synthetic zero span.
     fn named_type_expr(name: &str) -> reify_ast::TypeExpr {
@@ -5486,7 +5461,7 @@ mod tests {
         let reg = TypeAliasRegistry::new();
         let result = resolve_type_with_aliases(
             "FaceSelector",
-            &ResolutionCtx::module(&reg, &HashSet::new(), &HashSet::new()),
+            &module_ctx(&reg, &HashSet::new(), &HashSet::new()),
         );
         assert_eq!(
             result,
@@ -5502,7 +5477,7 @@ mod tests {
         let reg = TypeAliasRegistry::new();
         let result = resolve_type_with_aliases(
             "EdgeSelector",
-            &ResolutionCtx::module(&reg, &HashSet::new(), &HashSet::new()),
+            &module_ctx(&reg, &HashSet::new(), &HashSet::new()),
         );
         assert_eq!(
             result,
@@ -5518,7 +5493,7 @@ mod tests {
         let reg = TypeAliasRegistry::new();
         let result = resolve_type_with_aliases(
             "BodySelector",
-            &ResolutionCtx::module(&reg, &HashSet::new(), &HashSet::new()),
+            &module_ctx(&reg, &HashSet::new(), &HashSet::new()),
         );
         assert_eq!(
             result,
@@ -5616,7 +5591,7 @@ mod tests {
         let reg = one_entry_alias_registry("Velocity", DimensionVector::MASS, true);
         let result = resolve_type_with_aliases(
             "Velocity",
-            &ResolutionCtx::module(&reg, &HashSet::new(), &HashSet::new()),
+            &module_ctx(&reg, &HashSet::new(), &HashSet::new()),
         );
         assert_eq!(
             result,
@@ -5634,7 +5609,7 @@ mod tests {
         let non_builtin_reg = one_entry_alias_registry("Foo", DimensionVector::MASS, true);
         let non_builtin_result = resolve_type_with_aliases(
             "Foo",
-            &ResolutionCtx::module(&non_builtin_reg, &HashSet::new(), &HashSet::new()),
+            &module_ctx(&non_builtin_reg, &HashSet::new(), &HashSet::new()),
         );
         assert_eq!(
             non_builtin_result,
@@ -5727,7 +5702,7 @@ mod tests {
         let reg = TypeAliasRegistry::new();
         let result = resolve_type_with_aliases(
             "Selector",
-            &ResolutionCtx::module(&reg, &HashSet::new(), &HashSet::new()),
+            &module_ctx(&reg, &HashSet::new(), &HashSet::new()),
         );
         assert_eq!(
             result,
@@ -5783,7 +5758,7 @@ mod tests {
         let reg = TypeAliasRegistry::new();
         let result = resolve_type_with_aliases(
             "Transform3",
-            &ResolutionCtx::module(&reg, &HashSet::new(), &HashSet::new()),
+            &module_ctx(&reg, &HashSet::new(), &HashSet::new()),
         );
         assert_eq!(
             result,
@@ -5862,7 +5837,7 @@ mod tests {
         let reg = TypeAliasRegistry::new();
         let result = resolve_type_with_aliases(
             "Orientation",
-            &ResolutionCtx::module(&reg, &HashSet::new(), &HashSet::new()),
+            &module_ctx(&reg, &HashSet::new(), &HashSet::new()),
         );
         assert_eq!(
             result,
@@ -5901,7 +5876,7 @@ mod tests {
             let structure_names: HashSet<String> = [spelling.to_string()].into_iter().collect();
             let result = resolve_type_with_aliases(
                 spelling,
-                &ResolutionCtx::module(&reg, &structure_names, &HashSet::new()),
+                &module_ctx(&reg, &structure_names, &HashSet::new()),
             );
             assert_eq!(
                 result,
@@ -5918,7 +5893,7 @@ mod tests {
         let rotor_alias = one_entry_alias_registry("Rotor", DimensionVector::MASS, true);
         let from_alias = resolve_type_with_aliases(
             "Rotor",
-            &ResolutionCtx::module(&rotor_alias, &HashSet::new(), &HashSet::new()),
+            &module_ctx(&rotor_alias, &HashSet::new(), &HashSet::new()),
         );
         assert_eq!(
             from_alias,
@@ -5934,7 +5909,7 @@ mod tests {
         let rotor_structs: HashSet<String> = ["Rotor".to_string()].into_iter().collect();
         let from_struct = resolve_type_with_aliases(
             "Rotor",
-            &ResolutionCtx::module(&TypeAliasRegistry::new(), &rotor_structs, &HashSet::new()),
+            &module_ctx(&TypeAliasRegistry::new(), &rotor_structs, &HashSet::new()),
         );
         assert_eq!(
             from_struct,
@@ -5960,7 +5935,7 @@ mod tests {
         let keyed = resolve_parameterized_builtin_type(
             "Keyed",
             &args,
-            &ResolutionCtx::module(&reg, &structure_names, &trait_names),
+            &module_ctx(&reg, &structure_names, &trait_names),
             &mut diags,
         );
         assert_eq!(
@@ -5975,7 +5950,7 @@ mod tests {
         let list = resolve_parameterized_builtin_type(
             "List",
             &args,
-            &ResolutionCtx::module(&reg, &structure_names, &trait_names),
+            &module_ctx(&reg, &structure_names, &trait_names),
             &mut list_diags,
         );
         assert_eq!(
@@ -6002,7 +5977,7 @@ mod tests {
         // through the substitution map instead, which is exactly what this
         // resolver variant exists to exercise: `Keyed<T>` with `T := Vent`.
         let no_entities = HashSet::new();
-        let use_site = ResolutionCtx::module(&reg, &no_entities, &no_entities);
+        let use_site = module_ctx(&reg, &no_entities, &no_entities);
         let mut subst = HashMap::new();
         subst.insert("T".to_string(), Type::StructureRef("Vent".into()));
         let args = [named_type_expr("T")];
@@ -6069,7 +6044,7 @@ mod tests {
         let keyed = resolve_parameterized_builtin_type(
             "Keyed",
             &args,
-            &ResolutionCtx::module(&reg, &structure_names, &trait_names),
+            &module_ctx(&reg, &structure_names, &trait_names),
             &mut diags,
         );
         assert_eq!(
@@ -6366,7 +6341,7 @@ mod tests {
         let result = resolve_parameterized_builtin_type(
             "Range",
             &args,
-            &ResolutionCtx::module(&reg, &HashSet::new(), &HashSet::new()),
+            &module_ctx(&reg, &HashSet::new(), &HashSet::new()),
             &mut diags,
         );
         assert_eq!(
@@ -6387,7 +6362,7 @@ mod tests {
         let result = resolve_parameterized_builtin_type(
             "Range",
             &args,
-            &ResolutionCtx::module(&reg, &HashSet::new(), &HashSet::new()),
+            &module_ctx(&reg, &HashSet::new(), &HashSet::new()),
             &mut diags,
         );
         assert_eq!(
@@ -6406,7 +6381,7 @@ mod tests {
         let result = resolve_parameterized_builtin_type(
             "Range",
             &[],
-            &ResolutionCtx::module(&reg, &HashSet::new(), &HashSet::new()),
+            &module_ctx(&reg, &HashSet::new(), &HashSet::new()),
             &mut diags,
         );
         assert_eq!(
@@ -6424,7 +6399,7 @@ mod tests {
         let result = resolve_parameterized_builtin_type(
             "Range",
             &args,
-            &ResolutionCtx::module(&reg, &HashSet::new(), &HashSet::new()),
+            &module_ctx(&reg, &HashSet::new(), &HashSet::new()),
             &mut diags,
         );
         assert_eq!(
@@ -6663,7 +6638,7 @@ mod tests {
         let vec3_real = resolve_parameterized_builtin_type(
             "Vector3",
             &args_real,
-            &ResolutionCtx::module(&reg, &HashSet::new(), &HashSet::new()),
+            &module_ctx(&reg, &HashSet::new(), &HashSet::new()),
             &mut diags_v3_real,
         );
 
@@ -6671,7 +6646,7 @@ mod tests {
         let vec3_dim = resolve_parameterized_builtin_type(
             "Vector3",
             &args_dim,
-            &ResolutionCtx::module(&reg, &HashSet::new(), &HashSet::new()),
+            &module_ctx(&reg, &HashSet::new(), &HashSet::new()),
             &mut diags_v3_dim,
         );
 
@@ -6694,7 +6669,7 @@ mod tests {
         let scalar_real = resolve_parameterized_builtin_type(
             "Scalar",
             &args_real,
-            &ResolutionCtx::module(&reg, &HashSet::new(), &HashSet::new()),
+            &module_ctx(&reg, &HashSet::new(), &HashSet::new()),
             &mut diags_sc_real,
         );
 
@@ -6702,7 +6677,7 @@ mod tests {
         let scalar_dim = resolve_parameterized_builtin_type(
             "Scalar",
             &args_dim,
-            &ResolutionCtx::module(&reg, &HashSet::new(), &HashSet::new()),
+            &module_ctx(&reg, &HashSet::new(), &HashSet::new()),
             &mut diags_sc_dim,
         );
 
@@ -6773,7 +6748,7 @@ mod tests {
 
         let result = resolve_type_expr(
             &te,
-            &ResolutionCtx::module(&reg, &HashSet::new(), &HashSet::new()),
+            &module_ctx(&reg, &HashSet::new(), &HashSet::new()),
             &mut diagnostics,
         );
 
@@ -6825,7 +6800,7 @@ mod tests {
 
         let _result = resolve_type_expr(
             &te,
-            &ResolutionCtx::module(&reg, &HashSet::new(), &HashSet::new()),
+            &module_ctx(&reg, &HashSet::new(), &HashSet::new()),
             &mut diagnostics,
         );
 
@@ -6958,7 +6933,14 @@ mod tests {
         let mut resolving = HashSet::new();
         let mut diags: Vec<Diagnostic> = Vec::new();
 
-        resolve_alias_dfs("Rate", &map, &mut reg, &mut resolving, &mut diags);
+        resolve_alias_dfs(
+            "Rate",
+            &map,
+            &mut reg,
+            &EnumShadow::default(),
+            &mut resolving,
+            &mut diags,
+        );
 
         // (a) ZERO Severity::Error diagnostics — unbound 'Q' must be deferred, not surfaced.
         let errors: Vec<_> = diags
@@ -7039,7 +7021,14 @@ mod tests {
         let mut resolving = HashSet::new();
         let mut diags: Vec<Diagnostic> = Vec::new();
 
-        resolve_alias_dfs("Velocity", &map, &mut reg, &mut resolving, &mut diags);
+        resolve_alias_dfs(
+            "Velocity",
+            &map,
+            &mut reg,
+            &EnumShadow::default(),
+            &mut resolving,
+            &mut diags,
+        );
 
         // Under Propagate policy (non-parametric alias), a genuinely unresolvable
         // operand must surface at least one Error diagnostic.
@@ -7137,7 +7126,7 @@ mod tests {
         shadow: Option<&EnumShadow>,
     ) -> Option<Type> {
         let mut diagnostics: Vec<Diagnostic> = Vec::new();
-        let base = ResolutionCtx::module(alias_registry, structure_names, trait_names);
+        let base = module_ctx(alias_registry, structure_names, trait_names);
         let rctx = match shadow {
             Some(shadow) => base.with_enum_shadow(shadow),
             None => base,
@@ -7374,7 +7363,7 @@ mod tests {
         let outer = shadow_of(&["Outer"]);
         let inner = shadow_of(&["Inner"]);
         let parent =
-            ResolutionCtx::module(&reg, &structure_names, &traits).with_enum_shadow(&outer);
+            module_ctx(&reg, &structure_names, &traits).with_enum_shadow(&outer);
         let child = parent.with_enum_shadow(&inner);
 
         assert_eq!(
@@ -7487,7 +7476,7 @@ mod tests {
         assert_eq!(
             resolve_type_expr(
                 &named_type_expr("Bracket"),
-                &ResolutionCtx::module(&reg, &structs, &traits),
+                &module_ctx(&reg, &structs, &traits),
                 &mut diags
             ),
             Some(Type::StructureRef("Bracket".to_string())),
@@ -7500,7 +7489,7 @@ mod tests {
         let reg = TypeAliasRegistry::new();
         let structs = name_set(&[]);
         let traits = name_set(&[]);
-        let base = ResolutionCtx::module(&reg, &structs, &traits);
+        let base = module_ctx(&reg, &structs, &traits);
         let type_params = name_set(&["T"]);
         let dim_params = name_set(&[]);
         let child = base.with_type_params(&type_params, &dim_params);
@@ -7521,7 +7510,7 @@ mod tests {
         let reg = TypeAliasRegistry::new();
         let structs = name_set(&[]);
         let traits = name_set(&[]);
-        let base = ResolutionCtx::module(&reg, &structs, &traits);
+        let base = module_ctx(&reg, &structs, &traits);
         let q = name_set(&["Q"]);
         let kinded = base.with_type_params(&q, &q);
 
@@ -7554,7 +7543,7 @@ mod tests {
         let reg = one_entry_alias_registry("X", DimensionVector::MASS, false);
         let structs = name_set(&[]);
         let traits = name_set(&[]);
-        let rctx = ResolutionCtx::module(&reg, &structs, &traits);
+        let rctx = module_ctx(&reg, &structs, &traits);
         let e = reg.lookup("X").expect("registered");
 
         let frame = rctx
@@ -7579,7 +7568,7 @@ mod tests {
         let b = reg_b.lookup("X").expect("registered");
         let structs = name_set(&[]);
         let traits = name_set(&[]);
-        let rctx = ResolutionCtx::module(&reg_a, &structs, &traits);
+        let rctx = module_ctx(&reg_a, &structs, &traits);
 
         let frame_a = rctx.alias_frame(a).expect("a is not on the stack");
         let child = rctx.entering(&frame_a);

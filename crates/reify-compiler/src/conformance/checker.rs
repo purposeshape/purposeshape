@@ -1183,6 +1183,7 @@ pub(super) fn check_phase_check_members_against_requirements(
     // the `RequirementKind::AssocType` arm to check satisfaction. (task 3972)
     structure_assoc_type_bindings: &HashMap<String, Type>,
     provenance: &ObligationProvenance<'_>,
+    rctx: &ResolutionCtx,
     diagnostics: &mut Vec<Diagnostic>,
 ) {
     for req in &ctx.requirements {
@@ -1349,7 +1350,7 @@ pub(super) fn check_phase_check_members_against_requirements(
             AvailableDefaultKind::Param => structure_param_members,
             AvailableDefaultKind::Let => structure_let_members,
         };
-        let shadowed = shadowed_structure_name(expected_type);
+        let shadowed = shadowed_structure_name(expected_type, rctx);
         let obligation_error = |shadowed: &str| {
             provenance.obligation_error(
                 structure,
@@ -1513,7 +1514,7 @@ pub(super) fn check_phase_check_members_against_requirements(
             .or_else(|| structure_let_members.get(name));
         // An omitted member takes the trait default, which is fine unless the default's
         // type is a shadowed structure: then the obligation is unwritable either way.
-        let diagnostic = match (conformer_type, shadowed_structure_name(trait_declared_type)) {
+        let diagnostic = match (conformer_type, shadowed_structure_name(trait_declared_type, rctx)) {
             (Some(conformer_type), _)
                 if implicitly_converts_to(conformer_type, trait_declared_type) =>
             {

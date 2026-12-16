@@ -112,7 +112,12 @@ pub(crate) fn phase_traits(
         let compiled_trait = compile_trait(
             trait_decl,
             &ctx.resolution_enums,
-            &ResolutionCtx::module(&ctx.alias_registry, structure_names, &trait_names),
+            &ResolutionCtx::module(
+                &ctx.alias_registry,
+                structure_names,
+                &trait_names,
+                &ctx.enum_shadow,
+            ),
             &mut ctx.diagnostics,
         );
         ctx.trait_defs.push(compiled_trait);
@@ -183,6 +188,7 @@ fn register_trait_static_fns(
                 &ctx.alias_registry,
                 &ctx.resolution_structure_names,
                 trait_names,
+                &ctx.enum_shadow,
             ),
             &declared_callables,
             None, // v1: no prelude template registry for static fn bodies

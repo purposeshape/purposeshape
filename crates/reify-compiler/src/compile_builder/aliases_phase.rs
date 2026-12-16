@@ -148,6 +148,7 @@ pub(crate) fn phase_aliases(
             &alias_decl.name,
             &alias_decl_map,
             &mut ctx.alias_registry,
+            &ctx.enum_shadow,
             &mut resolving,
             &mut ctx.diagnostics,
         );
@@ -233,6 +234,7 @@ pub(crate) fn phase_validate_pub_parametric_alias_defs(
                 &ctx.alias_registry,
                 &ctx.resolution_structure_names,
                 &trait_names_for_guard,
+                &ctx.enum_shadow,
             ),
             &ctx.resolution_enums,
             &template_registry,

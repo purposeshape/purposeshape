@@ -319,7 +319,7 @@ pub(crate) fn compile_trait(
     let content_hash = trait_decl.content_hash;
 
     // Convert parsed type parameters to compiled TypeParam structs
-    let type_params = convert_type_params(&trait_decl.type_params);
+    let type_params = convert_type_params(&trait_decl.type_params, rctx);
 
     let annotations = lower_annotations(&trait_decl.annotations, diagnostics);
     validate_annotations(&annotations, "trait", diagnostics);
@@ -1025,6 +1025,7 @@ mod tests {
                 &alias_registry,
                 &structure_names,
                 &trait_names,
+                &crate::type_resolution::EnumShadow::default(),
             ),
             &mut diagnostics,
         );
@@ -1129,6 +1130,7 @@ mod tests {
                 &alias_registry,
                 &structure_names,
                 &trait_names,
+                &crate::type_resolution::EnumShadow::default(),
             ),
             &mut diagnostics,
         );

@@ -20,7 +20,7 @@ use crate::call_table::PendingDefaults;
 use crate::connect::PendingConnectAutoParam;
 use crate::entity::{AutoResolutionRequest, PendingBoundCheck, PendingSubOverrideAuto};
 use crate::functions::{FnParamDefaults, FnSignature};
-use crate::type_resolution::{EnumTable, TypeAliasRegistry};
+use crate::type_resolution::{EnumShadow, EnumTable, TypeAliasRegistry};
 use crate::types::{
     AutoTypeSubstitution, CompiledConstraintDef, CompiledField, CompiledImport, CompiledModule,
     CompiledPurpose, CompiledTrait, CompiledUnit, EntityKind, TopologyTemplate,
@@ -136,6 +136,11 @@ pub(crate) struct CompilationCtx {
     /// names: a direct import's non-pub enums.
     /// Populated by `enums_phase::bind_resolution_enums`.
     pub(crate) resolution_enums: EnumTable,
+    /// The user enums that shadow a same-named lower-tier structure in this
+    /// module's compile. Set by `resolution_context` right after
+    /// `collect_decl_refs`, and borrowed by every context the phases after it
+    /// resolve with; empty before that.
+    pub(crate) enum_shadow: EnumShadow,
     /// Function table available for resolution: user functions merged with
     /// prelude functions via `functions_phase::build_resolution_functions`.
     /// Seeded with signature stubs by `functions_phase::phase_fn_param_defaults`,
@@ -204,6 +209,7 @@ impl CompilationCtx {
             unit_registry: UnitRegistry::new(),
             alias_registry: TypeAliasRegistry::new(),
             resolution_enums: EnumTable::default(),
+            enum_shadow: EnumShadow::default(),
             resolution_functions: Vec::new(),
             resolution_trait_names: HashSet::new(),
             resolution_structure_names: HashSet::new(),

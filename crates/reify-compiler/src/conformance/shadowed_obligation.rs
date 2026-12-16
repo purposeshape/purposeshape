@@ -22,18 +22,21 @@ use reify_core::{Diagnostic, DiagnosticCode, DiagnosticLabel, SourceSpan, Type};
 
 use crate::entity_def_ref::EntityDefRef;
 use crate::name_env;
-use crate::type_resolution::is_shadowing_enum_name;
+use crate::type_resolution::ResolutionCtx;
 use crate::types::{CompiledModule, TopologyTemplate};
 
 /// The structure name `declared` obliges a conformer to write, when this
-/// module's enum shadow makes that name unwritable.
+/// module's enum shadow (`rctx`'s) makes that name unwritable.
 ///
 /// Top-level `StructureRef` only: every type lowered in this module's compile
 /// already sees the shadow, so a shadowed name survives as a `StructureRef`
 /// only in an obligation another compile fixed.
-pub(crate) fn shadowed_structure_name(declared: &Type) -> Option<&str> {
+pub(crate) fn shadowed_structure_name<'t>(
+    declared: &'t Type,
+    rctx: &ResolutionCtx,
+) -> Option<&'t str> {
     match declared {
-        Type::StructureRef(name) if is_shadowing_enum_name(name) => Some(name),
+        Type::StructureRef(name) if rctx.is_shadowing_enum_name(name) => Some(name),
         _ => None,
     }
 }

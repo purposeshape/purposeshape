@@ -19,7 +19,7 @@ use reify_ir::{EnumDef, EnumVariantDef, VariantPayload};
 use crate::compile_builder::ctx::CompilationCtx;
 use crate::name_env;
 use crate::type_resolution::{
-    EnumShadowScope, EnumTable, ResolutionCtx, convert_type_params, resolve_enum_type_with_args,
+    EnumShadow, EnumTable, ResolutionCtx, convert_type_params, resolve_enum_type_with_args,
     resolve_type_expr, unresolved_alias_body_name,
 };
 use crate::types::CompiledModule;
@@ -53,18 +53,15 @@ fn enum_decls_aligned_with<'p>(
     enum_decls
 }
 
-/// Re-lower each local enum's type-parameter head while `_shadow_scope` is live.
-/// `collect_decl_refs` seeds the heads before the shadow set exists (the set is
-/// built from that scan), so a default naming a local enum is lowered here
-/// (#6399).
-pub(crate) fn relower_enum_type_params(
-    ctx: &mut CompilationCtx,
-    parsed: &ParsedModule,
-    _shadow_scope: &EnumShadowScope,
-) {
+/// Re-lower each local enum's type-parameter head with the module's enum shadow
+/// (`ctx.enum_shadow`). `collect_decl_refs` seeds the heads before the shadow
+/// set exists (the set is built from that scan), so a default naming a local
+/// enum is lowered here (#6399).
+pub(crate) fn relower_enum_type_params(ctx: &mut CompilationCtx, parsed: &ParsedModule) {
     let enum_decls = enum_decls_aligned_with(parsed, &ctx.enum_defs);
+    let rctx = ResolutionCtx::empty().with_enum_shadow(&ctx.enum_shadow);
     for (enum_decl, enum_def) in enum_decls.into_iter().zip(ctx.enum_defs.iter_mut()) {
-        enum_def.type_params = convert_type_params(&enum_decl.type_params);
+        enum_def.type_params = convert_type_params(&enum_decl.type_params, &rctx);
     }
 }
 
@@ -173,6 +170,7 @@ pub(crate) fn resolve_enum_variant_payloads(
                             &ctx.alias_registry,
                             &ctx.resolution_structure_names,
                             &ctx.resolution_trait_names,
+                            &ctx.enum_shadow,
                         )
                         .with_plain_type_params(&type_param_names);
                         let ty = resolve_type_expr(type_expr, &payload_ctx, &mut ctx.diagnostics)
@@ -190,10 +188,9 @@ pub(crate) fn resolve_enum_variant_payloads(
                                     if type_args.is_empty() =>
                                 {
                                     // `enum_names` is this phase's PRIVATE enum
-                                    // namespace — the ambient `RESOLUTION_ENUM_NAMES`
-                                    // set (which the deferred alias arm in
-                                    // `resolve_type_expr` consults)
-                                    // is NOT installed here. So `type AL = Zq` reaches
+                                    // namespace — `payload_ctx` carries no enum
+                                    // fallback (which the deferred alias arm in
+                                    // `resolve_type_expr` consults). So `type AL = Zq` reaches
                                     // this arm still spelled `AL`, and a raw
                                     // `enum_names.contains("AL")` misses the enum-ness
                                     // of its body. Hop the unresolved-alias chain to the
@@ -341,11 +338,10 @@ pub(crate) fn bind_resolution_enums(ctx: &mut CompilationCtx, prelude: &[&Compil
     ctx.resolution_enums = EnumTable::new(bound.winners().cloned().collect(), hidden);
 }
 
-/// The enum shadow of this module's compile, installed for the returned
-/// guard's lifetime. It holds two sets drawn from ONE [`enums_shadowing`]
-/// result: the shadow set ([`build_enum_shadow_set`]'s names), and its generic
-/// members, which a type-parameter default does not lower to the bare enum
-/// (#6399; see [`EnumShadowScope::with_generic_enums`]).
+/// The enum shadow of this module's compile. It holds two sets drawn from ONE
+/// [`enums_shadowing`] result: the shadow set ([`build_enum_shadow_set`]'s
+/// names), and its generic members, which a type-parameter default does not
+/// lower to the bare enum (#6399; see [`EnumShadow`]).
 ///
 /// **Generic enums are shadow-set members.** A bare generic name shadows like a
 /// plain one and takes the arity check in
@@ -355,19 +351,16 @@ pub(crate) fn bind_resolution_enums(ctx: &mut CompilationCtx, prelude: &[&Compil
 /// and #8013's binder row.
 ///
 /// **Every input is final from `pre_pass::collect_decl_refs` onward**, so the
-/// caller may install the scope at ANY point after that phase and get the same
+/// caller may build it at ANY point after that phase and get the same
 /// sets: `collect_decl_refs` seeds both `ctx.enum_defs` and
 /// `ctx.seen_entity_names`, the only later phase that touches `ctx.enum_defs`
 /// — [`resolve_enum_variant_payloads`] — rewrites PAYLOADS, never names, and
 /// `prelude` is fixed before the install. [`relower_enum_type_params`]
 /// re-lowers a head's defaults, never its arity, so the generic members are
-/// final too. `ctx.resolution_enums` is still EMPTY at install time, which is
+/// final too. `ctx.resolution_enums` is still EMPTY when it is built, which is
 /// why the imported enums are bound from `prelude` through [`name_env`] rather
 /// than read from `ctx`.
-pub(crate) fn enum_shadow_scope(
-    ctx: &CompilationCtx,
-    prelude: &[&CompiledModule],
-) -> EnumShadowScope {
+pub(crate) fn enum_shadow(ctx: &CompilationCtx, prelude: &[&CompiledModule]) -> EnumShadow {
     let shadowing: Vec<&EnumDef> = enums_shadowing(ctx, prelude).collect();
     let generic = shadowing
         .iter()
@@ -375,13 +368,13 @@ pub(crate) fn enum_shadow_scope(
         .map(|e| e.name.clone())
         .collect();
     let names = shadowing.into_iter().map(|e| e.name.clone()).collect();
-    EnumShadowScope::with_generic_enums(names, generic)
+    EnumShadow::new(names, generic)
 }
 
 /// The shadow set alone: the names of the enums a bare type name means over a
 /// same-named template, for a region that lowers no type-parameter head. The
 /// membership rule is [`name_env::enums_shadowing_templates`]; this adapts
-/// [`CompilationCtx`] to it, as [`enum_shadow_scope`] does.
+/// [`CompilationCtx`] to it, as [`enum_shadow`] does.
 pub(crate) fn build_enum_shadow_set(
     ctx: &CompilationCtx,
     prelude: &[&CompiledModule],

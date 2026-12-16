@@ -12,7 +12,7 @@ use reify_core::{Diagnostic, DiagnosticCode, DiagnosticLabel, ModulePath, Source
 
 use crate::annotations::is_known_module_pragma;
 use crate::compile_builder::ctx::{CompilationCtx, EntityNameKind};
-use crate::type_resolution::convert_type_params;
+use crate::type_resolution::{ResolutionCtx, convert_type_params};
 use crate::types::{CompiledModule, EntityKind};
 
 /// Forward every entry in `parsed.errors` as an ERROR diagnostic on `ctx`.
@@ -244,7 +244,10 @@ pub(crate) fn collect_decl_refs<'a>(
                     // A shadow-less seed: `enums_phase::relower_enum_type_params` lowers it
                     // again under the module's local-enum shadow. Harnesses that call
                     // collect_decl_refs directly rely on this populated head.
-                    type_params: convert_type_params(&e.type_params),
+                    // Before the module's enum shadow exists (it is built
+                    // from this scan): `relower_enum_type_params` lowers
+                    // these heads again with it.
+                    type_params: convert_type_params(&e.type_params, &ResolutionCtx::empty()),
                     is_pub: e.is_pub,
                 });
             }

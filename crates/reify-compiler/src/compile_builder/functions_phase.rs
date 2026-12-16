@@ -53,6 +53,7 @@ pub(crate) fn phase_fn_signatures(ctx: &mut CompilationCtx, fn_refs: &[&FnDef]) 
                 &ctx.alias_registry,
                 &ctx.resolution_structure_names,
                 &ctx.resolution_trait_names,
+                &ctx.enum_shadow,
             ),
             &mut ctx.diagnostics,
         );

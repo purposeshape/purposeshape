@@ -181,6 +181,7 @@ pub(crate) fn check_trait_conformance(
         &structure_fn_sigs,
         &structure_assoc_type_bindings,
         provenance,
+        rctx,
         diagnostics,
     );
 

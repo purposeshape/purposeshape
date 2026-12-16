@@ -40,6 +40,7 @@ pub(crate) fn phase_fields(
                 &ctx.alias_registry,
                 &ctx.resolution_structure_names,
                 trait_names,
+                &ctx.enum_shadow,
             ),
             module_dir,
             &mut ctx.diagnostics,

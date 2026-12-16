@@ -77,7 +77,7 @@ fn compile_constraint_def(
     validate_pragmas(&c.pragmas, "constraint_def", diagnostics);
 
     // Convert syntax TypeParamDecls to compiled TypeParams.
-    let type_params = convert_type_params(&c.type_params);
+    let type_params = convert_type_params(&c.type_params, rctx);
 
     // Build a set of type parameter names so param type resolution can accept them.
     let type_param_names: std::collections::HashSet<String> =
@@ -208,6 +208,7 @@ pub(crate) fn phase_constraint_defs(
                     &ctx.alias_registry,
                     &ctx.resolution_structure_names,
                     trait_names,
+                    &ctx.enum_shadow,
                 )
                 .with_enum_fallback(fallback),
                 &ctx.resolution_enums,
