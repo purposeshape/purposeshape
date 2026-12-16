@@ -173,10 +173,6 @@ fn face_normals_empty_slice_resolves_to_empty() {
 // of the kind, and composites (`Union`/`Intersect`/`Difference`)
 // set-combine the children's id lists with K3 dedup in canonical
 // first-seen (`TopExp::MapShapes`) order.
-//
-// `SelectorKind`, `LeafQuery`, `SelectorValue`, and `GeometryHandleRef`
-// come in via `use super::*` (they are module-level imports used by
-// `resolve`).
 
 /// Build a `GeometryHandleRef` target with the given ephemeral kernel id.
 /// `CountingKernel::extract_edges`/`extract_faces` ignore the handle

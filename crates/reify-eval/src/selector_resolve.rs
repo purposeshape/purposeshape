@@ -113,21 +113,15 @@ where
 /// (the .ri-language `Selector → List<Geometry>` bridge) and by downstream
 /// kernel consumers (e.g. the FEA path / task 4092).
 ///
-/// Dispatch on the [`SelectorNode`] tree:
-/// * `Leaf { target, query }` → delegates each [`LeafQuery`] to the existing
-///   predicate fn (verbatim reuse), passing `target.kernel_handle`:
-///   `ByNormal`→[`faces_by_normal`], `ByArea`→[`faces_by_area`],
-///   `ByLength`→[`edges_by_length`], `ByHeight`→[`edges_at_height`],
-///   `ByParallel`→[`edges_parallel_to`]; `All` → `extract_faces` /
-///   `extract_edges` per the selector's [`SelectorKind`]; `Named` → interim
-///   D8 stub (full name→handle resolution is δ / persistent-naming-v2).
-/// * `Union` → set-union of child results, first-seen order.
-/// * `Intersect` → set-intersection (membership in every child), preserving
-///   the first child's canonical order.
-/// * `Difference(a, b)` → `a` minus `b` by [`GeometryHandleId`].
+/// Each `Leaf { target, query }` delegates its [`LeafQuery`] to the existing
+/// predicate fn (verbatim reuse), passing `target.kernel_handle`:
+/// `ByNormal`→[`faces_by_normal`], `ByArea`→[`faces_by_area`],
+/// `ByLength`→[`edges_by_length`], `ByHeight`→[`edges_at_height`],
+/// `ByParallel`→[`edges_parallel_to`]; `All` → `extract_faces` /
+/// `extract_edges` per the selector's [`SelectorKind`]; `Named` → interim
+/// D8 stub (full name→handle resolution is δ / persistent-naming-v2).
 ///
-/// All composite combinators dedup by [`GeometryHandleId`] so a sub-shape that
-/// appears under multiple children is emitted at most once (K3).
+/// Set composition is [`compose`].
 ///
 /// # Errors
 ///
