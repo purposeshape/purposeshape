@@ -56,6 +56,7 @@ mod nested_views;
 mod outside;
 mod outside_kinds;
 mod past_the_core;
+mod path_in_a_result;
 mod previous;
 mod previous_questions;
 mod probe;
