@@ -126,13 +126,13 @@ pub struct Cell;
 /// What a cell's read of an i64 at `r` gives it: the value, or none where
 /// it reads absent; a failure is the cell's answer.
 async fn read_term(cx: &Cx, r: &Ref) -> Result<Option<i64>, Failure> {
-    term_read(cx.read::<i64>(r).await, r)
+    term_of(cx.read::<i64>(r).await, r)
 }
 
-/// What a cell's read of an i64 at `r` gives it once `read` is what it
-/// read there, by `read_term`'s rule.
-fn term_read(read: Outcome<i64>, r: &Ref) -> Result<Option<i64>, Failure> {
-    match read {
+/// The term `outcome`, already read at `r`, gives a cell, by `read_term`'s
+/// rule; it reads nothing itself.
+fn term_of(outcome: Outcome<i64>, r: &Ref) -> Result<Option<i64>, Failure> {
+    match outcome {
         Outcome::Value(value) => Ok(Some(*value)),
         Outcome::Absent => Ok(None),
         Outcome::Failure(wrong @ Failure::WrongType { .. }) => Err(wrong),
@@ -418,7 +418,7 @@ async fn called(cx: &Cx) -> Result<i64, Failure> {
                     .await
                     .try_into()
                     .expect("an outcome per item asked");
-                total += term_read(read, &beside)?.unwrap_or(0);
+                total += term_of(read, &beside)?.unwrap_or(0);
                 child
             } else {
                 cx.child::<i64>(step.clone(), declaration).await

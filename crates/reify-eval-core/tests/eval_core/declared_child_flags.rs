@@ -1,15 +1,24 @@
-//! Whether finding a child a body declared depended, read through a view
-//! (contract 6). Leo's ruling of 2026-12-16 (esc-11412-1, Q2): it depended
-//! exactly when finding the body's own place depended, or an answer the
-//! body had already been given when it first declared the child depended;
-//! an answer to the request that declares the child is not yet given then.
+//! Whether finding a child a body declared depended, read through a view:
+//! the core against the rule for a child's declaration that
+//! `sequences::dependence` states (contract 6 once Leo's wording of
+//! 2026-12-16 lands there). And what a call answers where the read in the
+//! request that declares a child fails or reads nothing: the core against
+//! the reference.
+
+use std::any::type_name;
 
 use reify_eval_core::{
-    Binding, Builder, Core, Cx, Declaration, Hash128, Input, InputKey, Kind, KindId, Outcome,
-    Produced, Ref, Step,
+    Binding, Builder, Core, Cx, Declaration, Failure, Hash128, Input, InputKey, Kind, KindId,
+    Outcome, Produced, Ref, Step,
 };
 
-use crate::probe::{self, Log, Probe, Saw};
+use crate::probe::{self, Log, Probe, Saw, Sight};
+use crate::sequences::design::{self as model, Bind, Decl};
+use crate::sequences::edited_snapshot::fresh_core;
+use crate::sequences::edited_trials::sight;
+use crate::sequences::expected::{Typed, typed_int};
+use crate::sequences::reference::Reference;
+use crate::sequences::under_r;
 use crate::toy::{self, Cell, Contented, Part};
 
 fn builder() -> Builder {
@@ -186,4 +195,106 @@ fn children_a_deferring_opener_declared_before_its_view_did_not_depend_on_the_vi
         "x/c over a constant and x/d over t did not depend, x declared both before it \
          depended on anything, and x answers as in the snapshot"
     );
+}
+
+/// What the core and the reference each answer at r/m, in that order: m is
+/// a call over the constant 3 whose one site [1] declares `callee` given
+/// the sum, in a request that first reads m's binding `toy::BESIDE`, bound
+/// to `beside` or left unbound. Beside m, r holds d, a cell over 1 divided
+/// by 0, and the input "flag" is a bool.
+fn beside_answers(beside: Option<Bind>, callee: Decl) -> [Sight; 2] {
+    let mut m = model::call([model::constant(model::int(3))], model::input("sites"));
+    if let Some(beside) = beside {
+        m.bindings.insert(String::from(toy::BESIDE), beside);
+    }
+    let over_zero = |cell: Decl| model::divided(cell, model::constant(model::int(0)));
+    let site = model::site(&[1], false, 0, callee).reading_beside();
+    let design = under_r::r(
+        [
+            ("m", m),
+            (
+                "d",
+                over_zero(model::cell([model::constant(model::int(1))])),
+            ),
+        ],
+        [
+            (model::named("sites"), model::calls_value([site])),
+            (model::named("flag"), model::flag(true)),
+        ],
+    );
+    let at = under_r::at(&["m"]);
+    let expected = Reference::new(design.clone())
+        .answer(&at)
+        .expect("the design is valid");
+    let expected = match typed_int(expected.outcome) {
+        Typed::Value(value) => Sight::Int(value),
+        Typed::Absent => Sight::Absent,
+        Typed::Failure(failure) => Sight::Failed(failure),
+    };
+    let mut core = fresh_core();
+    let snapshot = core.snapshot(model::to_core(&design));
+    let answered = sight(toy::answer_alone(&mut core, &snapshot, &at.to_core()));
+    [answered, expected]
+}
+
+#[test]
+fn a_call_whose_read_beside_a_child_fails_or_reads_nothing_answers_alike_in_the_core_and_the_reference()
+ {
+    let child = model::cell([]);
+    let failing_child = model::divided(model::cell([]), model::constant(model::int(0)));
+    let wrong_type = Sight::Failed(Failure::WrongType {
+        expected: type_name::<i64>(),
+        found: type_name::<bool>(),
+    });
+    let cases = [
+        (
+            "beside unbound: it reads absent and adds nothing to 3 and the child's 3",
+            None,
+            child.clone(),
+            Sight::Int(6),
+        ),
+        (
+            "beside bound to a place that does not exist: it adds nothing",
+            Some(under_r::read(&["nothing"])),
+            child.clone(),
+            Sight::Int(6),
+        ),
+        (
+            "beside bound to the constant 4: it adds 4",
+            Some(model::constant(model::int(4))),
+            child.clone(),
+            Sight::Int(10),
+        ),
+        (
+            "beside bound to a bool: the wrong type is the call's answer",
+            Some(model::input("flag")),
+            child.clone(),
+            wrong_type.clone(),
+        ),
+        (
+            "beside bound to d, which fails: the call is blocked by its binding",
+            Some(under_r::read(&["d"])),
+            child,
+            Sight::Failed(Failure::BlockedBy {
+                at: Ref::binding(toy::BESIDE),
+            }),
+        ),
+        (
+            "beside a bool and the child failing: the read's failure comes first",
+            Some(model::input("flag")),
+            failing_child.clone(),
+            wrong_type,
+        ),
+        (
+            "beside unbound and the child failing: the call is blocked by its child",
+            None,
+            failing_child,
+            Sight::Failed(toy::blocked_by_child(toy::call_step(&[1], None))),
+        ),
+    ];
+    for (what, beside, callee, wanted) in cases {
+        let [core, reference] = beside_answers(beside, callee);
+        assert_eq!(core, reference, "{what}: the core and the reference differ");
+        assert_eq!(core, wanted, "{what}");
+    }
 }
