@@ -76,14 +76,12 @@ pub fn walk(sessions: &[Vec<Move>]) -> Result<Reached, Box<Breached>> {
     Ok(reached)
 }
 
-/// The rules a drain and the end of a resource's life must keep, and Q7.
+/// The rules of a drain, among them those the end of a resource's life
+/// must keep, and Q7.
 fn judged(session: &Session, model: &HeldBy, place: Place<'_>) -> Result<(), Box<Breached>> {
     let host = thread::current().id();
     let (record, core) = session.read();
     let mut broken = breached::after_the_step(&record, &core, host, true);
-    broken.extend(breached::broken(
-        rules::of_resources_dead_or_past_their_core(&record),
-    ));
     broken.extend(breached::held_otherwise(
         &record,
         &core,
@@ -217,10 +215,7 @@ pub fn released_behind_the_dying_section() -> Result<Reached, Box<Breached>> {
     .to_vec();
     let record = world.record();
     let core_threads: Vec<ThreadId> = watch.home().into_iter().collect();
-    let mut broken = breached::after_the_step(&record, &core_threads, host, true);
-    broken.extend(breached::broken(
-        rules::of_resources_dead_or_past_their_core(&record),
-    ));
+    let broken = breached::after_the_step(&record, &core_threads, host, true);
     place(&words, When::AfterMove(5)).judged(broken, &record)?;
     reached.add(Count::DrainsJudged, 1);
     let queued_before = queued_before_the_death_unreleased(&record);

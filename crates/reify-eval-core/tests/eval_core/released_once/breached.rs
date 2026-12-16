@@ -61,6 +61,9 @@ pub struct Breached {
     pub when: When,
     pub broken: Vec<Broken>,
     pub record: Reading,
+    /// The record of a second world, where the session has one: a breach
+    /// may name an event there.
+    pub other_world: Option<Reading>,
 }
 
 impl fmt::Display for Breached {
@@ -73,7 +76,11 @@ impl fmt::Display for Breached {
         for broken in &self.broken {
             writeln!(f, "{broken}")?;
         }
-        write!(f, "the record:\n{}", self.record)
+        write!(f, "the record:\n{}", self.record)?;
+        match &self.other_world {
+            Some(other) => write!(f, "\nthe record of the other world:\n{other}"),
+            None => Ok(()),
+        }
     }
 }
 
@@ -87,6 +94,17 @@ pub struct Place<'a> {
 impl Place<'_> {
     /// `broken` as a breach of this place, if any rule broke.
     pub fn judged(&self, broken: Vec<Broken>, record: &Reading) -> Result<(), Box<Breached>> {
+        self.judged_in_two_worlds(broken, record, None)
+    }
+
+    /// As `judged`, in a session with a second world, whose record
+    /// `other_world` is printed with the breach.
+    pub fn judged_in_two_worlds(
+        &self,
+        broken: Vec<Broken>,
+        record: &Reading,
+        other_world: Option<&Reading>,
+    ) -> Result<(), Box<Breached>> {
         if broken.is_empty() {
             return Ok(());
         }
@@ -96,6 +114,7 @@ impl Place<'_> {
             when: self.when.clone(),
             broken,
             record: record.clone(),
+            other_world: other_world.cloned(),
         }))
     }
 }

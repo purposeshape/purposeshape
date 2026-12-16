@@ -298,7 +298,8 @@ impl fmt::Display for Fault {
     }
 }
 
-/// What must hold after every step: Q1, Q2, Q3 and Q5.
+/// What must hold after every step: Q1, Q2, Q3 and Q5, and Q8's and Q9's
+/// clauses of a resource dead or past its core.
 pub fn after_any_step(reading: &Reading) -> Vec<Breach> {
     let lives = reading.lives();
     let resources = reading.resources();
@@ -307,6 +308,7 @@ pub fn after_any_step(reading: &Reading) -> Vec<Breach> {
         released_at_most_once(&lives),
         released_where_it_must_be(&lives, &resources),
         never_used_after(&lives),
+        of_resources_dead_or_past_their_core(&lives, &resources),
     ]
     .concat()
 }
@@ -369,13 +371,12 @@ pub fn when_the_drop_returned(reading: &Reading, core: &[ThreadId]) -> Vec<Breac
         .collect()
 }
 
-/// Q8's and Q9's clauses that hold after every step where a resource may
-/// die or outlive its core: no release runs on a resource after it died,
-/// and none is torn down while a thing it made is held.
-pub fn of_resources_dead_or_past_their_core(reading: &Reading) -> Vec<Breach> {
-    let lives = reading.lives();
+/// Q8's and Q9's clauses that hold after every step: no release runs on a
+/// resource after it died, and none is torn down while a thing it made is
+/// held.
+fn of_resources_dead_or_past_their_core(lives: &[Life], resources: &[ResourceLife]) -> Vec<Breach> {
     let mut breaches = Vec::new();
-    for resource in reading.resources() {
+    for resource in resources {
         let made_here = lives
             .iter()
             .filter(|life| life.made.is_some_and(|made| made.on == resource.home));
@@ -412,9 +413,10 @@ pub fn of_resources_dead_or_past_their_core(reading: &Reading) -> Vec<Breach> {
 }
 
 /// Q9: what must hold once every holder of every thing of the core has
-/// let go, the core's own drop included, whenever that came.
+/// let go, the core's own drop included, whenever that came, beside what
+/// holds after any step.
 pub fn once_every_holder_let_go(reading: &Reading, core: &[ThreadId]) -> Vec<Breach> {
-    let mut breaches = of_resources_dead_or_past_their_core(reading);
+    let mut breaches = Vec::new();
     let resources = reading.resources();
     for life in of_the_core(reading, core) {
         let made = life.made.expect("a thing of the core was made");

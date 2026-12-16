@@ -2,7 +2,7 @@
 //! breach or on a count it must reach left at zero.
 
 use super::breached::Breached;
-use super::held_by::{HeldBy, Kept};
+use super::held_by::{HeldBy, Kept, Move};
 use super::reached::{Count, Reached};
 use super::{dead, holders, in_flight, past_core, reach, two_resources};
 
@@ -26,8 +26,9 @@ pub const EVERY_ORDER: [Count; 13] = [
     Count::BoxesMadeAtSetUp,
 ];
 
-/// What every order of letting go with the answer of `rf` kept must reach:
-/// the box last held through the result that refers to it.
+/// What every order of letting go with the answer of `rf` kept, and let go
+/// last, must reach: the box last held through the result that refers to
+/// it.
 pub const KEPT_THROUGH_REFERS: [Count; 5] = [
     Count::Sessions,
     Count::JudgedByQ7,
@@ -136,7 +137,8 @@ fn in_every_order_of_letting_go_the_box_is_held_exactly_while_a_named_holder_hol
 #[test]
 fn the_box_kept_only_through_the_result_that_refers_to_it_goes_at_the_trim_after_its_answer() {
     let start = HeldBy::at_rest().keeping(Kept::Refers);
-    let walked = holders::walk(&holders::every_order_trimmed_after_each(), start);
+    let sessions = holders::every_order_ending_with(Move::DropKeptAnswer);
+    let walked = holders::walk(&sessions, start);
     reached_every("kept through refers", walked, &KEPT_THROUGH_REFERS);
 }
 

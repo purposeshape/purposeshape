@@ -10,9 +10,7 @@
 //! (finding F1), so wherever B lets go last the walk waits on the record.
 //! And finding F1 itself, held in place by one test.
 
-use std::sync::mpsc::channel;
 use std::thread::{self, ThreadId};
-use std::time::Duration;
 
 use reify_eval_core::{Budget, Builder, Core, Input, InputKey, Path, Request, Snapshot};
 
@@ -338,15 +336,18 @@ fn set_up(plan: &Plan, words: &[String], reached: &mut Reached) -> Result<Sessio
             broken
         }
     };
-    place(words, When::AfterSetUp).judged(breached::broken(broken), &record)?;
+    place(words, When::AfterSetUp).judged_in_two_worlds(
+        breached::broken(broken),
+        &record,
+        b_record.as_ref(),
+    )?;
     session.b = Some(b);
     session.b_snapshot = Some(snapshot);
     Ok(session)
 }
 
-/// The rules of any step in both worlds' records, Q8's and Q9's clauses
-/// for a resource gone, the box held exactly while `holding` says, and,
-/// where B drained, the rules of B's drain.
+/// The rules of any step in both worlds' records, the box held exactly
+/// while `holding` says, and, where B drained, the rules of B's drain.
 fn after_the_step(session: &Session, plan: &Plan, step: Step, holding: Holding) -> Vec<Broken> {
     let host = thread::current().id();
     let (record, b_record) = session.records(plan.worlds);
@@ -358,9 +359,6 @@ fn after_the_step(session: &Session, plan: &Plan, step: Step, holding: Holding) 
             &session.b_kernel(),
             host,
             b_drained,
-        ));
-        broken.extend(breached::broken(
-            rules::of_resources_dead_or_past_their_core(record),
         ));
     }
     let a_kernel = session.a_kernel();
@@ -386,9 +384,10 @@ fn played(plan: &Plan, reached: &mut Reached) -> Result<(), Box<Breached>> {
         session.play(*step);
         let was_held = !holding.holders().is_empty();
         holding = holding.after(*step);
-        let (record, _) = session.records(plan.worlds);
+        let (record, b_record) = session.records(plan.worlds);
         let when = When::AfterMoveUndrained(before + at + 1);
-        place(&words, when).judged(after_the_step(&session, plan, *step, holding), &record)?;
+        let broken = after_the_step(&session, plan, *step, holding);
+        place(&words, when).judged_in_two_worlds(broken, &record, b_record.as_ref())?;
         reached.add(Count::MovesJudged, 1);
         let kept_by_two = *step == Step::BTrims && holding.a && !holding.b_index;
         reached.add(Count::KeptByTwoLiveCores, u64::from(kept_by_two));
@@ -451,16 +450,20 @@ fn last_let_go(
     Ok(())
 }
 
-/// How long B's drain may take before the test takes it to be waiting for
-/// the release held on A's kernel, and lets that release run so that the
-/// drain can return and the test fail in words. Today's drain returns at
-/// once; this bounds only the failure.
-const A_DRAIN_THAT_WAITS: Duration = Duration::from_secs(300);
+/// What a run of the F1 test that does not end means, printed before B's
+/// drain, so that a runner that reports a timed-out test's output shows it.
+const IF_THE_DRAIN_DOES_NOT_RETURN: &str = "If this test does not end, B's drain is waiting for \
+     the release of a box A's kernel made, which the test holds until the drain returns: finding \
+     F1 is fixed (decision #12205). Rule Q4 can now be judged for another core's boxes: give \
+     rules::after_a_drain the boxes B let go wherever they were made, judge it after B's drain in \
+     released_once/reach.rs's walk in place of its wait on the record, and turn this test into \
+     that rule.";
 
 /// Finding F1, held in place (introduced with decision #12205): B, built
 /// on the store A was turned into, is the box's last holder, and its trim
 /// lets the box go. The release goes to A's kernel, which the test holds
 /// inside that release, and B's drain returns with the release not yet run.
+/// On a core whose drain waits for that release, the test does not end.
 #[test]
 fn another_core_s_drain_returns_before_the_release_of_a_box_it_let_go_last() {
     let world = World::default();
@@ -476,15 +479,10 @@ fn another_core_s_drain_returns_before_the_release_of_a_box_it_let_go_last() {
     b.trim();
     releases.reached();
 
-    let (read, was_read) = channel::<()>();
-    let opener = thread::spawn(move || {
-        let _ = was_read.recv_timeout(A_DRAIN_THAT_WAITS);
-        releases.open();
-    });
+    println!("{IF_THE_DRAIN_DOES_NOT_RETURN}");
     b.drain();
     let at_the_drain = world.record();
-    let _ = read.send(());
-    opener.join().expect("the opener does not panic");
+    releases.open();
 
     let life = &at_the_drain.lives()[0];
     assert!(

@@ -217,8 +217,8 @@ fn place(words: &[String], when: When) -> Place<'_> {
     }
 }
 
-/// The rules of any step, Q8's and Q9's clauses for a resource gone, and
-/// the box held exactly while `holders` hold it.
+/// The rules of any step, Q8's and Q9's clauses for a resource gone among
+/// them, and the box held exactly while `holders` hold it.
 fn after_any_step(
     record: &Reading,
     outside: &Outside,
@@ -228,9 +228,6 @@ fn after_any_step(
     let host = thread::current().id();
     let drained = outside.core.is_some();
     let mut broken = breached::after_the_step(record, &kernel, host, drained);
-    broken.extend(breached::broken(
-        rules::of_resources_dead_or_past_their_core(record),
-    ));
     broken.extend(breached::held_otherwise(
         record,
         &kernel,

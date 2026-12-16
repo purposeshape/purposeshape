@@ -1357,23 +1357,28 @@ impl Point {
 struct PointKeeper {
     reached: Receiver<()>,
     open: Sender<()>,
+    /// What the kernel holds at the point: a section, or a release.
+    holds: &'static str,
 }
 
 impl PointKeeper {
     fn reached(&self) {
-        self.reached
-            .recv()
-            .expect("the kernel lives while a section is expected");
+        let holds = self.holds;
+        self.reached.recv().unwrap_or_else(|_| {
+            panic!("the kernel's thread ended while the test expected a {holds} at its point")
+        });
     }
 
     fn open(&self) {
-        self.open
-            .send(())
-            .expect("the kernel lives while a section waits");
+        let holds = self.holds;
+        self.open.send(()).unwrap_or_else(|_| {
+            panic!("the kernel's thread ended while the test meant to let a {holds} through")
+        });
     }
 }
 
-fn point() -> (Point, PointKeeper) {
+/// A point where the kernel holds what `holds` names.
+fn point(holds: &'static str) -> (Point, PointKeeper) {
     let (reached_in, reached) = channel();
     let (open, open_out) = channel();
     (
@@ -1381,7 +1386,11 @@ fn point() -> (Point, PointKeeper) {
             reached: reached_in,
             open: open_out,
         },
-        PointKeeper { reached, open },
+        PointKeeper {
+            reached,
+            open,
+            holds,
+        },
     )
 }
 
@@ -1658,7 +1667,7 @@ pub fn ungated_holding_releases_in(
     watch: &Watch,
     world: &World,
 ) -> (Core, ReleaseKeeper) {
-    let (point, keeper) = point();
+    let (point, keeper) = point("release");
     let core = with_kernel(builder, watch, world, None, Some(point), &Faults::default());
     (core, ReleaseKeeper(keeper))
 }
@@ -1685,7 +1694,7 @@ pub fn ungated_with_faults(builder: Builder, watch: &Watch) -> (Core, Faults) {
 /// The keeper and the switch come after the core, so they are dropped
 /// first.
 pub fn gated_with_faults(builder: Builder, watch: &Watch) -> (Core, GateKeeper, Faults) {
-    let (entry, entry_keeper) = point();
+    let (entry, entry_keeper) = point("section");
     let gate = Gate {
         entry,
         after_progress: None,
@@ -1707,7 +1716,7 @@ pub fn gated(builder: Builder, watch: &Watch) -> (Core, GateKeeper) {
 
 /// As `gated`, its kernel in `world`.
 pub fn gated_in(builder: Builder, watch: &Watch, world: &World) -> (Core, GateKeeper) {
-    let (entry, entry_keeper) = point();
+    let (entry, entry_keeper) = point("section");
     let gate = Gate {
         entry,
         after_progress: None,
@@ -1723,7 +1732,7 @@ pub fn gated_in(builder: Builder, watch: &Watch, world: &World) -> (Core, GateKe
 
 /// As `gated`, and each section is held again after its progress note.
 pub fn gated_after_progress(builder: Builder, watch: &Watch) -> (Core, GateKeeper) {
-    let ((entry, entry_keeper), (after, after_keeper)) = (point(), point());
+    let ((entry, entry_keeper), (after, after_keeper)) = (point("section"), point("section"));
     let gate = Gate {
         entry,
         after_progress: Some(after),

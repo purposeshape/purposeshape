@@ -117,16 +117,16 @@ pub fn forgetting_a_request() -> Vec<Vec<Move>> {
     sessions
 }
 
-/// The letting-go moves in every order, each followed by a trim: the walk
-/// in which the host keeps the answer of `rf`, so that the box is last held
-/// through the result that refers to it.
-pub fn every_order_trimmed_after_each() -> Vec<Vec<Move>> {
+/// The letting-go moves in every order whose last move is `last`, each
+/// move followed by a trim: the walk in which the host keeps the answer of
+/// `rf` and lets it go last, so that the box is last held through the
+/// result that refers to it.
+pub fn every_order_ending_with(last: Move) -> Vec<Vec<Move>> {
     orders(LETTING_GO.len())
         .into_iter()
-        .map(|order| {
-            let letting_go: Vec<Move> = order.iter().map(|at| LETTING_GO[*at]).collect();
-            with_a_trim_after_each(&letting_go)
-        })
+        .map(|order| order.iter().map(|at| LETTING_GO[*at]).collect::<Vec<_>>())
+        .filter(|letting_go| letting_go.last() == Some(&last))
+        .map(|letting_go| with_a_trim_after_each(&letting_go))
         .collect()
 }
 
