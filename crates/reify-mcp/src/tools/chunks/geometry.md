@@ -207,10 +207,10 @@ rule and why it is a rejection rather than a default; this section says which po
 | Constructor | Length-semantic arguments | Stays dimensionless |
 |---|---|---|
 | `translate` | all three components | — |
-| `rotate_around` | the pivot point | axis direction, angle |
-| `revolve` | the axis origin (a point3) | axis direction (a dir), angle |
+| `rotate_around` | the pivot point | axis direction (a dir); the angle is not dimensionless but an `Angle`, e.g. `45deg` |
+| `revolve` | the axis origin (a point3) | axis direction (a dir); the angle is an `Angle`, e.g. `360deg` |
 | `line_segment` | both endpoints, every coordinate | — |
-| `arc` | the centre (a point3) and radius | normal (a dir), start/end angles |
+| `arc` | the centre (a point3) and radius | normal (a dir); the start and end angles are `Angle`s, e.g. `0deg` and `90deg` |
 | `helix` | **all three arguments** — `helix(radius, pitch, height)` | — |
 | `interp` / `bezier` | **every argument**: variadic coordinate triples, at least 6 and always a multiple of 3 | — |
 | `nurbs` | the control-point coordinates in the middle only | leading `degree` and `n_points` counts; trailing weights and knots |
@@ -263,6 +263,10 @@ A `Direction`-typed argument is a typed slot, not a dimensionless one: the four 
 direction of `revolve`, `revolve_full`,
 `extrude_infinite` and `extrude_infinite_symmetric` take a typed operand, so a `vec3(…)` there, dimensioned or not, is rejected (at check for all but
 `offset_curve`, at eval for `offset_curve`); write `dir(x, y, z)`.
+An angle argument is neither a length nor dimensionless: it is an `Angle`, written `45deg` or
+`1.5rad`, and a bare number there is rejected. The `units` chunk — topic `units` of
+`reify_language_reference` — states that rule, with every position it covers, under "Writing an
+Angle".
 
 The rejected forms and their migrations are tabulated once, in the `units` chunk under "What it
 looks like when you get it wrong" — one row per form, each row executed by
