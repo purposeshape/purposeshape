@@ -19,6 +19,7 @@ use crate::toy::{self, GateKeeper, Watch, World};
 
 use super::breached::{self, Breached, Place, When};
 use super::carries::{self, Carried, Carries, Noted, Phase};
+use super::choices::every_sequence;
 use super::flight::{Asking, Flight, Move, Owner, Seen};
 use super::reached::{Count, Reached};
 
@@ -77,20 +78,8 @@ pub const USED_ONCE_EVERY_REQUEST_ENDED: [Move; 8] = [
 /// until the first breach.
 pub fn walk(length: usize) -> Result<Reached, Box<Breached>> {
     let mut reached = Reached::default();
-    let mut choices: Vec<usize> = Vec::new();
-    loop {
-        let offered = played(&choices, length, &mut reached)?;
-        choices.resize(offered.len(), 0);
-        while let Some(last) = choices.pop() {
-            if last + 1 < offered[choices.len()] {
-                choices.push(last + 1);
-                break;
-            }
-        }
-        if choices.is_empty() {
-            return Ok(reached);
-        }
-    }
+    every_sequence(|choices| played(choices, length, &mut reached))?;
+    Ok(reached)
 }
 
 /// A gated core with the design's snapshot, and what the host holds. The

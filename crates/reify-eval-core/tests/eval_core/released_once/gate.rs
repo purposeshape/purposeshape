@@ -4,7 +4,7 @@
 use super::breached::Breached;
 use super::held_by::{HeldBy, Kept, Move};
 use super::reached::{Count, Reached};
-use super::{dead, holders, in_flight, past_core, reach, two_resources};
+use super::{bookkeeping, dead, holders, in_flight, past_core, reach, two_resources};
 
 /// What every order of letting go must reach: each holder a host's move
 /// lets go as the last before the box goes, the store letting go last at a
@@ -110,6 +110,41 @@ pub const ANOTHER_REACH: [Count; 9] = [
     Count::KeptByTwoLiveCores,
     Count::ReleasedAfterTheOtherCoresDrain,
     Count::ReleasedAfterTheOtherCoresDrop,
+];
+
+/// The length of the bookkeeping walk's sequences of moves.
+const BOOKKEEPING_LENGTH: usize = 7;
+
+/// What the bookkeeping walk must reach: a run of `Stamped` started while
+/// a dropped run's first section waited at each place, a product and a
+/// note of a dropped run reaching nobody, and a reading of two nodes
+/// answered once both were. A successor while the second section waits,
+/// and two requests on one run, take eight moves: named sessions reach
+/// them.
+pub const BOOKKEEPING: [Count; 10] = [
+    Count::Sessions,
+    Count::MovesJudged,
+    Count::DrainsJudged,
+    Count::ProductsGivenToTheirOwnRun,
+    Count::SuccessorWhileFirstSectionAtEntry,
+    Count::SuccessorWhileFirstSectionAfterTheNote,
+    Count::SuccessorWhileFirstSectionUndelivered,
+    Count::ProductDroppedUndelivered,
+    Count::NoteOfADroppedRunAfterItsSuccessor,
+    Count::ReadingResumedOnceBothWereAnswered,
+];
+
+/// The length of the bookkeeping walk's sequences where every claim is
+/// re-run.
+const WITH_RERUNS_LENGTH: usize = 5;
+
+/// What the bookkeeping walk with every claim re-run must reach: re-runs,
+/// given their own sections' products.
+pub const WITH_RERUNS: [Count; 4] = [
+    Count::Sessions,
+    Count::MovesJudged,
+    Count::ProductsGivenToTheirOwnRun,
+    Count::ReRuns,
 ];
 
 /// What dropping a request handle without `end` must reach, failing on a breach or on a
@@ -222,4 +257,35 @@ fn things_of_two_resource_types_on_one_core_are_each_released_once_where_they_we
         Count::ReleasedOnTheSecondResourcesThread,
     ];
     reached_every("two resource types", two_resources::walk(), &required);
+}
+
+#[test]
+fn products_and_notes_reach_only_the_run_that_started_their_section_and_polls_are_owed() {
+    let walked = bookkeeping::walk(bookkeeping::PLAIN, BOOKKEEPING_LENGTH);
+    reached_every("bookkeeping", walked, &BOOKKEEPING);
+}
+
+#[test]
+fn a_re_run_is_given_only_its_own_sections_products() {
+    let walked = bookkeeping::walk(bookkeeping::RERUNS, WITH_RERUNS_LENGTH);
+    reached_every("bookkeeping with every claim re-run", walked, &WITH_RERUNS);
+}
+
+#[test]
+fn a_run_started_while_its_predecessor_s_second_section_waits_is_given_only_its_own_products() {
+    let moves = bookkeeping::SUCCESSOR_WHILE_THE_SECOND_SECTION_WAITS;
+    let walked = bookkeeping::session(bookkeeping::PLAIN, &moves);
+    let required = [Count::Sessions, Count::SuccessorWhileSecondSectionWaited];
+    reached_every(
+        "successor while the second section waits",
+        walked,
+        &required,
+    );
+}
+
+#[test]
+fn two_requests_for_one_node_start_one_run_which_completes() {
+    let walked = bookkeeping::session(bookkeeping::PLAIN, &bookkeeping::TWO_REQUESTS_ONE_RUN);
+    let required = [Count::Sessions, Count::TwoRequestsOneRun];
+    reached_every("two requests, one run", walked, &required);
 }

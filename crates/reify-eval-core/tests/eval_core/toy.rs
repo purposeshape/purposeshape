@@ -1732,6 +1732,15 @@ pub fn gated_in(builder: Builder, watch: &Watch, world: &World) -> (Core, GateKe
 
 /// As `gated`, and each section is held again after its progress note.
 pub fn gated_after_progress(builder: Builder, watch: &Watch) -> (Core, GateKeeper) {
+    gated_after_progress_in(builder, watch, &World::default())
+}
+
+/// As `gated_after_progress`, its kernel in `world`.
+pub fn gated_after_progress_in(
+    builder: Builder,
+    watch: &Watch,
+    world: &World,
+) -> (Core, GateKeeper) {
     let ((entry, entry_keeper), (after, after_keeper)) = (point("section"), point("section"));
     let gate = Gate {
         entry,
@@ -1742,14 +1751,7 @@ pub fn gated_after_progress(builder: Builder, watch: &Watch) -> (Core, GateKeepe
         after_progress: Some(after_keeper),
     };
     (
-        with_kernel(
-            builder,
-            watch,
-            &World::default(),
-            Some(gate),
-            None,
-            &Faults::default(),
-        ),
+        with_kernel(builder, watch, world, Some(gate), None, &Faults::default()),
         keeper,
     )
 }

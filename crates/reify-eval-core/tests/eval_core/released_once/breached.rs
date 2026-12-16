@@ -1,6 +1,6 @@
 //! A session of a walk of this check that broke a rule, printed in words:
 //! the session's moves, when the record was read, each rule broken with
-//! the box and what the model expected, and the whole record.
+//! the box or the runs and what was expected, and the whole record.
 
 use std::fmt;
 use std::thread::ThreadId;
@@ -10,12 +10,15 @@ use crate::held_record::{Reading, Thing};
 use super::held_as_named::{HeldOtherwise, held_as_named};
 use super::held_by::Holder;
 use super::rules::{self, Breach};
+use super::run_rules::RunBreach;
 
-/// A rule broken: one of the rules of a reading alone, or Q7.
+/// A rule broken: one of the rules of a reading alone, Q7, or a rule of
+/// runs.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Broken {
     Rule(Breach),
     HeldOtherwise(HeldOtherwise),
+    Run(RunBreach),
 }
 
 impl fmt::Display for Broken {
@@ -23,6 +26,7 @@ impl fmt::Display for Broken {
         match self {
             Broken::Rule(breach) => write!(f, "{breach}"),
             Broken::HeldOtherwise(held) => write!(f, "{held}"),
+            Broken::Run(breach) => write!(f, "{breach}"),
         }
     }
 }
@@ -72,7 +76,7 @@ impl fmt::Display for Breached {
         for (at, step) in self.moves.iter().enumerate() {
             writeln!(f, "  {:>2}. {step}", at + 1)?;
         }
-        writeln!(f, "{}, the toy kernel's record breaks:", self.when)?;
+        writeln!(f, "{}, these rules break:", self.when)?;
         for broken in &self.broken {
             writeln!(f, "{broken}")?;
         }

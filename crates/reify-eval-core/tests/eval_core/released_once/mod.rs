@@ -12,10 +12,15 @@
 //! outside its reach, and holds finding F1 in place; `two_resources` puts a
 //! second resource type beside the toy kernel; `gate` runs each walk and
 //! fails on a breach or on a count it must reach left at zero;
-//! `shown_to_fail` shows Q7 failing against a wrong model.
+//! `bookkeeping` walks the executor's own bookkeeping (B1 to B4) with the
+//! kinds of `stamped`, guarded by its ledger `ledger` and judged by
+//! `run_rules`; `choices` enumerates every sequence of a walk's moves;
+//! `shown_to_fail` shows the rules failing inside the test binary.
 
+mod bookkeeping;
 mod breached;
 mod carries;
+mod choices;
 mod dead;
 mod flight;
 mod gate;
@@ -23,9 +28,12 @@ mod held_as_named;
 mod held_by;
 mod holders;
 mod in_flight;
+mod ledger;
 mod past_core;
 mod reach;
 mod reached;
 pub mod rules;
+mod run_rules;
 mod shown_to_fail;
+mod stamped;
 mod two_resources;

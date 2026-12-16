@@ -94,6 +94,23 @@ pub enum Count {
     ReleasedAfterTheOtherCoresDrop,
     /// A thing released on the thread of a resource of the second type.
     ReleasedOnTheSecondResourcesThread,
+    /// A run of `Stamped` started while a dropped run's section waited, or
+    /// was let through and not delivered: by which section, and where.
+    SuccessorWhileFirstSectionAtEntry,
+    SuccessorWhileFirstSectionAfterTheNote,
+    SuccessorWhileFirstSectionUndelivered,
+    SuccessorWhileSecondSectionWaited,
+    /// A dropped run's first section let past the kernel's note, so that it
+    /// sent its own note, once a later run had started.
+    NoteOfADroppedRunAfterItsSuccessor,
+    /// A rest with two requests on the node of `Stamped` and one run of it.
+    TwoRequestsOneRun,
+    /// `ReadsBoth` answered once both nodes of its one reading were.
+    ReadingResumedOnceBothWereAnswered,
+    /// A product given to the run that started its section.
+    ProductsGivenToTheirOwnRun,
+    /// A run re-run to check its claim of determinism.
+    ReRuns,
 }
 
 impl Count {
@@ -164,6 +181,27 @@ impl Count {
             Count::ReleasedOnTheSecondResourcesThread => {
                 "things released on the second resource's thread"
             }
+            Count::SuccessorWhileFirstSectionAtEntry => {
+                "successors started while a dropped run's first section waited at its entry"
+            }
+            Count::SuccessorWhileFirstSectionAfterTheNote => {
+                "successors started while a dropped run's first section waited after the note"
+            }
+            Count::SuccessorWhileFirstSectionUndelivered => {
+                "successors started while a dropped run's first section, let through, was undelivered"
+            }
+            Count::SuccessorWhileSecondSectionWaited => {
+                "successors started while a dropped run's second section waited"
+            }
+            Count::NoteOfADroppedRunAfterItsSuccessor => {
+                "notes a dropped run's section sent after its successor started"
+            }
+            Count::TwoRequestsOneRun => "rests with two requests on Stamped and one run",
+            Count::ReadingResumedOnceBothWereAnswered => {
+                "readings of two nodes answered once both were"
+            }
+            Count::ProductsGivenToTheirOwnRun => "products given to the run that started them",
+            Count::ReRuns => "re-runs",
         }
     }
 }
