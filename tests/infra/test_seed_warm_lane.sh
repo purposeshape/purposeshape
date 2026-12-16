@@ -656,12 +656,15 @@ CAP_BASE_FLAGS=(-h --help --fresh-checkout --reset-in-place --lane-lock --base-c
 # _cap_parser_flags <script>: the flag labels of <script>'s argv parser, one per
 # line, `|` alternatives split. These are the case arms between the column-0
 # `while [ $# -gt 0 ]; do` and the next column-0 `done`; `-*)` and `*)` are
-# skipped by construction (the label pattern admits only [-a-z0-9|]).
+# skipped by construction (the label pattern admits only [-a-z0-9|]). The label
+# is everything up to the first `)`, with nothing required after it, so a
+# one-line arm (`--flag) X=1; shift ;;`) and an arm with a trailing comment are
+# extracted as well as the multi-line arms.
 _cap_parser_flags() {
     awk '/^while \[ \$# -gt 0 \]; do$/ {p=1; next}
          p && /^done$/ {exit}
-         p && /^[[:space:]]*-[-a-z0-9|]*\)[[:space:]]*$/ {
-             sub(/^[[:space:]]*/, ""); sub(/\)[[:space:]]*$/, "")
+         p && /^[[:space:]]*-[-a-z0-9|]*\)/ {
+             sub(/^[[:space:]]*/, ""); sub(/\).*$/, "")
              n = split($0, a, "|"); for (i = 1; i <= n; i++) print a[i]
          }' "$1"
 }
@@ -759,19 +762,39 @@ assert "CAP-B9e: parser arms minus the base flags equal the --capabilities outpu
 
 # CAP-B9f: mutation controls proving the matcher can go red. (i) a TEXT copy
 # of the script with one extra parser arm, read and never run, so no sibling
-# lib needs staging. (ii) a phantom entry in the listed side.
+# lib needs staging; one copy per arm shape the extractor must see (multi-line,
+# single-line, and trailing-comment), because an arm shape the extractor misses
+# would leave B9e green for exactly the change it guards (a new capability arm
+# left out of CAPABILITIES). (ii) a phantom entry in the listed side.
 CAP_MUT_DIR="$(mktemp -d /tmp/test-seed-CAPB9-XXXXXX)"
 _TMPDIRS+=("$CAP_MUT_DIR")
-awk '/^while \[ \$# -gt 0 \]; do$/ {p=1}
-     p && !done && /^[[:space:]]*-h\|--help\)[[:space:]]*$/ {
-         print "        --cap-b9-unlisted)"; print "            ;;"; done=1
-     }
-     {print}' "$SCRIPT" > "$CAP_MUT_DIR/seed-with-extra-arm.sh"
-assert "CAP-B9f: control: the injected arm is visible to the extractor" \
-    bash -c 'printf "%s\n" "$1" | grep -qxF -- --cap-b9-unlisted' _ \
-    "$(_cap_parser_flags "$CAP_MUT_DIR/seed-with-extra-arm.sh")"
-assert "CAP-B9f: an extra parser arm missing from the list reds the matcher" \
-    _cap_not _cap_arms_match "$CAP_MUT_DIR/seed-with-extra-arm.sh" "$CAP_OUT"
+# _cap_inject_arm <out> <line>...: copy $SCRIPT to <out> with the given lines
+# inserted immediately before the parser's `-h|--help)` arm.
+_cap_inject_arm() {
+    local out="$1"; shift
+    local lines
+    lines="$(printf '%s\n' "$@")"
+    awk -v lines="$lines" '/^while \[ \$# -gt 0 \]; do$/ {p=1}
+         p && !done && /^[[:space:]]*-h\|--help\)[[:space:]]*$/ {
+             print lines; done=1
+         }
+         {print}' "$SCRIPT" > "$out"
+}
+_cap_inject_arm "$CAP_MUT_DIR/seed-with-extra-arm.sh" \
+    "        --cap-b9-unlisted)" "            ;;"
+_cap_inject_arm "$CAP_MUT_DIR/seed-with-oneline-arm.sh" \
+    "        --cap-b9-oneline) CAP_B9_X=1; shift ;;"
+_cap_inject_arm "$CAP_MUT_DIR/seed-with-commented-arm.sh" \
+    "        --cap-b9-commented)  # gated on lane vintage" "            ;;"
+for cap_mut in unlisted:extra oneline:oneline commented:commented; do
+    cap_mut_flag="--cap-b9-${cap_mut%%:*}"
+    cap_mut_file="$CAP_MUT_DIR/seed-with-${cap_mut##*:}-arm.sh"
+    assert "CAP-B9f: control: the injected $cap_mut_flag arm is visible to the extractor" \
+        bash -c 'printf "%s\n" "$1" | grep -qxF -- "$2"' _ \
+        "$(_cap_parser_flags "$cap_mut_file")" "$cap_mut_flag"
+    assert "CAP-B9f: an extra parser arm ($cap_mut_flag) missing from the list reds the matcher" \
+        _cap_not _cap_arms_match "$cap_mut_file" "$CAP_OUT"
+done
 assert "CAP-B9f: a listed capability with no parser arm reds the matcher" \
     _cap_not _cap_arms_match "$SCRIPT" "$CAP_OUT"$'\n--cap-b9-phantom'
 
