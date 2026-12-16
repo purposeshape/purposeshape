@@ -135,7 +135,7 @@ pub(crate) fn classify_geometry_operand(
 
 struct Classifier<'c, 's> {
     scope: &'c CompilationScope<'s>,
-    enum_defs: &'c crate::type_resolution::EnumTable,
+    enum_defs: &'c crate::type_resolution::EnumTable<'c>,
     functions: &'c [CompiledFunction],
     geometry_lets: &'c HashMap<&'c str, &'c reify_ast::Expr>,
 }

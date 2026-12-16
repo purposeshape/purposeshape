@@ -135,7 +135,7 @@ pub(crate) struct CompilationCtx {
     /// Name-directed lookups ([`EnumTable::nameable`]) skip the table's hidden
     /// names: a direct import's non-pub enums.
     /// Populated by `enums_phase::bind_resolution_enums`.
-    pub(crate) resolution_enums: EnumTable,
+    pub(crate) resolution_enums: EnumTable<'static>,
     /// The user enums that shadow a same-named lower-tier structure in this
     /// module's compile. Set by `resolution_context` right after
     /// `collect_decl_refs`, and borrowed by every context the phases after it

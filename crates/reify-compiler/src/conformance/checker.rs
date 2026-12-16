@@ -505,7 +505,7 @@ pub(super) fn check_phase_pre_register_default_types(
             continue;
         }
         let inferred = {
-            let origin = trait_origin_scope(ctx, idx, trait_home_enums, enum_defs);
+            let origin = trait_origin_enum_table(ctx, idx, trait_home_enums, enum_defs);
             let enum_defs = origin.as_ref().unwrap_or(enum_defs);
             compile_inferred_let(&let_decl.value, scope, enum_defs, functions, diagnostics)
         };
@@ -906,7 +906,7 @@ pub(super) fn check_phase_resolve_assoc_fns(
         // requirements loop can skip this (fn_name, params) combination, and
         // (b) reuse for the override sig-lock below.
         let default_sig = {
-            let origin = trait_origin_scope(ctx, idx, trait_home_enums, enum_defs);
+            let origin = trait_origin_enum_table(ctx, idx, trait_home_enums, enum_defs);
             let fallback = origin.as_ref().map(EnumFallback::of);
             derive_assoc_fn_sig_silent(default_fn_def, &origin_rctx(rctx, fallback.as_ref()))
         };
@@ -935,7 +935,7 @@ pub(super) fn check_phase_resolve_assoc_fns(
         // conformer's own code, so only the default body is trait-origin.
         let compiled = {
             let origin = (!is_override)
-                .then(|| trait_origin_scope(ctx, idx, trait_home_enums, enum_defs))
+                .then(|| trait_origin_enum_table(ctx, idx, trait_home_enums, enum_defs))
                 .flatten();
             let enum_defs = origin.as_ref().unwrap_or(enum_defs);
             let fallback = origin.as_ref().map(EnumFallback::of);
@@ -1619,7 +1619,7 @@ pub(super) fn check_phase_inject_defaults(
                 };
 
                 let default_expr = default_decl.default.as_ref().map(|expr| {
-                    let origin = trait_origin_scope(ctx, idx, trait_home_enums, enum_defs);
+                    let origin = trait_origin_enum_table(ctx, idx, trait_home_enums, enum_defs);
                     let enum_defs = origin.as_ref().unwrap_or(enum_defs);
                     compile_expr(expr, scope, enum_defs, functions, diagnostics)
                 });
@@ -1659,7 +1659,7 @@ pub(super) fn check_phase_inject_defaults(
 
                 let compiled_expr = match cell_type {
                     Some(_) => {
-                        let origin = trait_origin_scope(ctx, idx, trait_home_enums, enum_defs);
+                        let origin = trait_origin_enum_table(ctx, idx, trait_home_enums, enum_defs);
                         let enum_defs = origin.as_ref().unwrap_or(enum_defs);
                         compile_expr(&let_decl.value, scope, enum_defs, functions, diagnostics)
                     }
@@ -1728,7 +1728,7 @@ pub(super) fn check_phase_inject_defaults(
                 let already_has = label.is_some_and(|l| structure_constraint_labels.contains(l));
                 if !already_has {
                     let compiled_expr = {
-                        let origin = trait_origin_scope(ctx, idx, trait_home_enums, enum_defs);
+                        let origin = trait_origin_enum_table(ctx, idx, trait_home_enums, enum_defs);
                         let enum_defs = origin.as_ref().unwrap_or(enum_defs);
                         compile_expr(
                             &constraint_decl.expr,
@@ -1775,20 +1775,20 @@ pub(super) fn check_phase_inject_defaults(
 /// unattributed (ambient) one. Every compile of that default takes the narrowed table, and
 /// every type resolution in it takes [`origin_rctx`], whose enum fallback is rebuilt over
 /// that table.
-fn trait_origin_scope(
+fn trait_origin_enum_table<'t>(
     ctx: &MergeContext,
     idx: usize,
     trait_home_enums: &HashMap<String, HashSet<String>>,
-    enum_defs: &EnumTable,
-) -> Option<EnumTable> {
+    enum_defs: &EnumTable<'t>,
+) -> Option<EnumTable<'t>> {
     let home = trait_home_enums.get(ctx.default_trait_by_idx.get(&idx)?)?;
     Some(enum_defs.revealing(home))
 }
 
 /// `rctx` with its enum fallback replaced by `fallback`, the one over a trait-origin
-/// default's narrowed table ([`trait_origin_scope`]); `rctx` itself when there is none. A
-/// replacement, not a merge: the conformer's fallback, derived in `entity.rs`, does not
-/// reach the default's code.
+/// default's narrowed table ([`trait_origin_enum_table`]); `rctx` itself when there is
+/// none. A replacement, not a merge: the conformer's fallback, derived in `entity.rs`,
+/// does not reach the default's code.
 fn origin_rctx<'a>(
     rctx: &ResolutionCtx<'a>,
     fallback: Option<&'a EnumFallback>,

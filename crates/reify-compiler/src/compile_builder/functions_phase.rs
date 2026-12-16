@@ -144,7 +144,7 @@ pub(crate) fn phase_fn_param_defaults(
 /// compiles against, built once by `entities_phase::phase_entities` before its
 /// declaration loop.
 pub(crate) struct SourceOrderFnEnv<'a> {
-    enum_defs: &'a crate::type_resolution::EnumTable,
+    enum_defs: &'a crate::type_resolution::EnumTable<'a>,
     prelude_ctor_view: &'a HashMap<String, &'a TopologyTemplate>,
     /// The module's order-INDEPENDENT callable vocabulary (task #5371): the
     /// companion to the order-dependent `calls_above` each fn body resolves
@@ -156,7 +156,7 @@ pub(crate) struct SourceOrderFnEnv<'a> {
 
 impl<'a> SourceOrderFnEnv<'a> {
     pub(crate) fn new(
-        enum_defs: &'a crate::type_resolution::EnumTable,
+        enum_defs: &'a crate::type_resolution::EnumTable<'a>,
         prelude_ctor_view: &'a HashMap<String, &'a TopologyTemplate>,
         declared_callable_names: HashSet<String>,
         local_structure_def_names: HashSet<String>,

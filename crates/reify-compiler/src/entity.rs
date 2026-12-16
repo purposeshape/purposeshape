@@ -525,7 +525,7 @@ fn dimension_display_name(dim: DimensionVector) -> String {
 struct ParamTypeResolver<'a> {
     /// The module's names with the structure's type parameters in scope.
     rctx: ResolutionCtx<'a>,
-    enum_defs: &'a crate::type_resolution::EnumTable,
+    enum_defs: &'a crate::type_resolution::EnumTable<'a>,
     assoc_type_scope: &'a HashMap<String, Type>,
     declared_assoc_names: &'a HashSet<String>,
     entity_template_registry: &'a HashMap<String, &'a TopologyTemplate>,
@@ -5259,7 +5259,7 @@ fn collect_geometry_exprs<'a>(
 struct GeometryRealizationDeps<'a> {
     entity_name: &'a str,
     scope: &'a CompilationScope<'a>,
-    enum_defs: &'a crate::type_resolution::EnumTable,
+    enum_defs: &'a crate::type_resolution::EnumTable<'a>,
     functions: &'a [CompiledFunction],
     kinds: &'a MemberKinds<'a>,
     geometry_lets: &'a HashMap<&'a str, &'a reify_ast::Expr>,

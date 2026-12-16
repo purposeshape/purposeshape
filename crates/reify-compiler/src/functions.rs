@@ -297,7 +297,7 @@ pub(crate) fn resolve_fn_signature(
 /// One bundle, so the default scope and the body scope are configured from the
 /// same fields and cannot drift (task 5494).
 pub(crate) struct FnCompileEnv<'a> {
-    pub(crate) enum_defs: &'a crate::type_resolution::EnumTable,
+    pub(crate) enum_defs: &'a crate::type_resolution::EnumTable<'a>,
     pub(crate) calls: CallTable<'a>,
     /// The ctor view, so a structure-def constructor call — e.g. `Widget()` —
     /// lowers to `CompiledExprKind::StructureInstanceCtor` rather than a

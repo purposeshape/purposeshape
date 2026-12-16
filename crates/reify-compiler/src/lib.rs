@@ -133,7 +133,7 @@ pub fn compile_expr(
     functions: &[CompiledFunction],
     diagnostics: &mut Vec<reify_core::Diagnostic>,
 ) -> reify_ir::CompiledExpr {
-    let enum_defs = type_resolution::EnumTable::all_nameable(enum_defs.to_vec());
+    let enum_defs = type_resolution::EnumTable::all_nameable_borrowed(enum_defs);
     expr::compile_expr(expr, scope, &enum_defs, functions, diagnostics)
 }
 pub use trait_bounds::satisfies_trait_bound;

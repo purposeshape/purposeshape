@@ -87,8 +87,8 @@ pub fn compile_materialization_annotation_args(
 ) -> Vec<MaterializationAnnotationArg> {
     let mut result = Vec::new();
     // Called after a module's compile, where no enum is hidden: every enum is
-    // nameable. Built on the first `Expr` arg, so a template without one pays nothing.
-    let mut enum_table: Option<crate::type_resolution::EnumTable> = None;
+    // nameable.
+    let enum_table = crate::type_resolution::EnumTable::all_nameable_borrowed(enum_defs);
 
     for ann in &template.annotations {
         let Some(schema) = schema::lookup_schema(&ann.name) else {
@@ -112,10 +112,7 @@ pub fn compile_materialization_annotation_args(
             // materialization time, triggering AnnotationEvalFailed there.
             let scope = CompilationScope::new(&template.name);
             let mut throwaway: Vec<reify_core::Diagnostic> = Vec::new();
-            let enum_table = enum_table.get_or_insert_with(|| {
-                crate::type_resolution::EnumTable::all_nameable(enum_defs.to_vec())
-            });
-            let compiled = compile_expr(ast_expr, &scope, enum_table, functions, &mut throwaway);
+            let compiled = compile_expr(ast_expr, &scope, &enum_table, functions, &mut throwaway);
 
             result.push(MaterializationAnnotationArg {
                 annotation: ann.name.clone(),

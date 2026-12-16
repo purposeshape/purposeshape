@@ -25,16 +25,32 @@ use crate::units::{
 /// reader that receives the table also receives the hide set; an imported trait's default
 /// code compiles against a [`Self::revealing`] copy (esc-5525-9).
 #[derive(Debug, Clone, Default)]
-pub(crate) struct EnumTable {
-    defs: Arc<[reify_ir::EnumDef]>,
+pub(crate) struct EnumTable<'a> {
+    defs: EnumDefs<'a>,
     hidden: HashSet<String>,
 }
 
-impl EnumTable {
+/// An [`EnumTable`]'s enums: owned by a module's compile, or borrowed from the
+/// caller of a seam that compiles one expression after it, so that seam copies
+/// nothing. Cloning either is cheap, so a [`EnumTable::revealing`] copy shares
+/// them.
+#[derive(Debug, Clone)]
+enum EnumDefs<'a> {
+    Owned(Arc<[reify_ir::EnumDef]>),
+    Borrowed(&'a [reify_ir::EnumDef]),
+}
+
+impl Default for EnumDefs<'_> {
+    fn default() -> Self {
+        EnumDefs::Borrowed(&[])
+    }
+}
+
+impl EnumTable<'static> {
     /// `defs`, of which the `hidden` names may not be spelled.
     pub(crate) fn new(defs: Vec<reify_ir::EnumDef>, hidden: HashSet<String>) -> Self {
         EnumTable {
-            defs: defs.into(),
+            defs: EnumDefs::Owned(defs.into()),
             hidden,
         }
     }
@@ -43,27 +59,40 @@ impl EnumTable {
     pub(crate) fn all_nameable(defs: Vec<reify_ir::EnumDef>) -> Self {
         Self::new(defs, HashSet::new())
     }
+}
+
+impl<'a> EnumTable<'a> {
+    /// `defs`, every one of them nameable, borrowed rather than copied.
+    pub(crate) fn all_nameable_borrowed(defs: &'a [reify_ir::EnumDef]) -> Self {
+        EnumTable {
+            defs: EnumDefs::Borrowed(defs),
+            hidden: HashSet::new(),
+        }
+    }
 
     /// The enums the module may spell by name: every one but the hidden ones. Every
     /// name-directed enum lookup goes through here.
     pub(crate) fn nameable(&self) -> impl Iterator<Item = &reify_ir::EnumDef> {
-        self.defs.iter().filter(|e| !self.hidden.contains(&e.name))
+        self.iter().filter(|e| !self.hidden.contains(&e.name))
     }
 
     /// The same table with `names` no longer hidden. A new value: `self` is unchanged.
-    pub(crate) fn revealing(&self, names: &HashSet<String>) -> EnumTable {
+    pub(crate) fn revealing(&self, names: &HashSet<String>) -> EnumTable<'a> {
         EnumTable {
-            defs: Arc::clone(&self.defs),
+            defs: self.defs.clone(),
             hidden: self.hidden.difference(names).cloned().collect(),
         }
     }
 }
 
-impl std::ops::Deref for EnumTable {
+impl std::ops::Deref for EnumTable<'_> {
     type Target = [reify_ir::EnumDef];
 
     fn deref(&self) -> &[reify_ir::EnumDef] {
-        &self.defs
+        match &self.defs {
+            EnumDefs::Owned(defs) => defs,
+            EnumDefs::Borrowed(defs) => defs,
+        }
     }
 }
 
@@ -77,7 +106,7 @@ pub(crate) struct EnumFallback(HashMap<String, Vec<reify_ir::TypeParam>>);
 impl EnumFallback {
     /// The fallback over `table`'s nameable enums; a later same-named enum
     /// wins.
-    pub(crate) fn of(table: &EnumTable) -> Self {
+    pub(crate) fn of(table: &EnumTable<'_>) -> Self {
         EnumFallback(
             table
                 .nameable()
