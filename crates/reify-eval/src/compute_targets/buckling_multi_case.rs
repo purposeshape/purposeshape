@@ -31,16 +31,36 @@
 //! decision DD-4; task #7082 owns honouring or rejecting the override).
 
 use reify_core::Diagnostic;
+use reify_ir::honored_set::{HonoredSetDeclaration, InapplicableParam};
 use reify_ir::{OpaqueState, Value};
 
 use super::load_cases::{LoadCaseParts, LoadCaseSweep, run_load_cases};
 use crate::{CancellationHandle, ComputeOutcome, RealizationReadHandle};
+
+/// INV-PD-1's C1 declaration of what `solver::buckling_multi_case` does with
+/// each `LoadCase` param: a case's `options` is an `ElasticOptions`, which no
+/// buckling solve reads.
+#[rustfmt::skip]
+pub(crate) const BUCKLING_MULTI_CASE_LOAD_CASE_HONORED_SET: HonoredSetDeclaration = HonoredSetDeclaration {
+    trampoline: "solver::buckling_multi_case",
+    structure: "LoadCase",
+    honored: &[
+        "name",
+        "loads",
+        "supports",
+    ],
+    ignored: &[],
+    not_applicable: &[
+        InapplicableParam { param: "options", reason: "it holds ElasticOptions, the static solve's knobs, while a buckling solve is configured only by the shared BucklingOptions argument of solve_buckling_load_cases, which governs every case" },
+    ],
+};
 
 const SWEEP: LoadCaseSweep = LoadCaseSweep {
     label: "solve_buckling_load_cases (solver::buckling_multi_case)",
     empty_cases_message: "Multi-load-case buckling analysis requires at least one LoadCase. \
                           Use solve_buckling for single-case analysis.",
     solve_case: super::buckling::solve_buckling_trampoline,
+    load_case: &BUCKLING_MULTI_CASE_LOAD_CASE_HONORED_SET,
 };
 
 /// Trampoline for `solver::buckling_multi_case`.
@@ -74,6 +94,9 @@ pub fn solve_buckling_multi_case_trampoline(
     run_load_cases(
         &SWEEP,
         &value_inputs[4],
+        // A case's options override is not applicable here: the sweep's
+        // LoadCase declaration warns for it, and every case gets the shared
+        // BucklingOptions.
         |LoadCaseParts {
              loads,
              supports,

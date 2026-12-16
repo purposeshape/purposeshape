@@ -58,16 +58,34 @@
 //! than `reify-stdlib` (cycle-free dependency graph).
 
 use reify_core::Diagnostic;
+use reify_ir::honored_set::HonoredSetDeclaration;
 use reify_ir::{OpaqueState, Value};
 
 use super::load_cases::{LoadCaseSweep, run_load_cases};
 use crate::{CancellationHandle, ComputeOutcome, RealizationReadHandle};
+
+/// INV-PD-1's C1 declaration of what `solver::multi_case` does with each
+/// `LoadCase` param: `options` is the case's own `ElasticOptions` override.
+#[rustfmt::skip]
+pub(crate) const MULTI_CASE_LOAD_CASE_HONORED_SET: HonoredSetDeclaration = HonoredSetDeclaration {
+    trampoline: "solver::multi_case",
+    structure: "LoadCase",
+    honored: &[
+        "name",
+        "loads",
+        "supports",
+        "options",
+    ],
+    ignored: &[],
+    not_applicable: &[],
+};
 
 const SWEEP: LoadCaseSweep = LoadCaseSweep {
     label: "solve_load_cases (solver::multi_case)",
     empty_cases_message: "Multi-load case analysis requires at least one LoadCase. \
                           Use solve_elastic_static for single-case analysis.",
     solve_case: super::elastic_static::solve_elastic_static_trampoline,
+    load_case: &MULTI_CASE_LOAD_CASE_HONORED_SET,
 };
 
 /// Trampoline for `solver::multi_case`.

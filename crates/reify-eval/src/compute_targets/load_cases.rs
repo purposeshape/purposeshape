@@ -1,5 +1,6 @@
-//! Runs a single-case trampoline over a `List<LoadCase>` and gathers the
-//! per-case outcomes into one multi-case outcome.
+//! Runs a single-case trampoline over a `List<LoadCase>`, checking each case
+//! against the sweep's `LoadCase` declaration (INV-PD-1) before it solves, and
+//! gathers the per-case outcomes into one multi-case outcome.
 //!
 //! `CaseResults::completed` is the one site that builds the
 //! `Value::Map{"cases" -> Map}` result; S15 τ (#9291) replaces it there.
@@ -8,17 +9,23 @@ use std::collections::BTreeMap;
 
 use reify_core::Diagnostic;
 use reify_ir::Value;
+use reify_ir::honored_set::HonoredSetDeclaration;
 
+use super::stdlib_inputs::check_honored_set;
 use crate::{
     CancellationHandle, ComputeFn, ComputeOutcome, RealizationReadHandle, StructuredComputeDetail,
 };
 
 /// What distinguishes one multi-case target: the prefix of its diagnostics,
-/// its empty-cases message and the single-case trampoline it sweeps.
+/// its empty-cases message, the single-case trampoline it sweeps and what it
+/// does with each `LoadCase` param.
 pub(super) struct LoadCaseSweep {
     pub(super) label: &'static str,
     pub(super) empty_cases_message: &'static str,
     pub(super) solve_case: ComputeFn,
+    /// What this sweep's trampoline does with each `LoadCase` param (INV-PD-1
+    /// C1).
+    pub(super) load_case: &'static HonoredSetDeclaration,
 }
 
 /// The fields of one `LoadCase` that its single-case inputs are built from.
@@ -34,11 +41,15 @@ pub(super) struct LoadCaseParts {
 /// `realization_inputs`. Every sub-solve is cold: cross-case warm-state reuse
 /// is task 4152.
 ///
+/// Before a case solves, it is checked against `sweep.load_case`: a
+/// not-applicable param set off its default warns, and an ignored one so set
+/// fails the sweep at that case.
+///
 /// Returns `Completed` with every case's result keyed by its name (a
 /// duplicate name keeps the later result and warns), or `Cancelled` as soon as
 /// cancellation is observed. Any other outcome is `Failed`, and a `Failed`
 /// reached after the first case carries the diagnostics and structured detail
-/// of every case solved before it.
+/// of every case checked or solved before it.
 pub(super) fn run_load_cases(
     sweep: &LoadCaseSweep,
     cases_val: &Value,
@@ -64,6 +75,13 @@ pub(super) fn run_load_cases(
             Ok(parsed) => parsed,
             Err(diagnostic) => return results.failed(vec![diagnostic], vec![]),
         };
+        match check_honored_set(case_val, sweep.load_case) {
+            Ok(warnings) => results.warn(warnings),
+            Err(err) => {
+                let diagnostics = err.to_diagnostic(sweep.label).into_iter().collect();
+                return results.failed(diagnostics, vec![]);
+            }
+        }
         let inputs = per_case_inputs(parts);
         match (sweep.solve_case)(
             &inputs,
@@ -151,6 +169,11 @@ struct CaseResults {
 }
 
 impl CaseResults {
+    /// Carries `warnings` on whatever outcome the sweep reaches.
+    fn warn(&mut self, warnings: Vec<Diagnostic>) {
+        self.diagnostics.extend(warnings);
+    }
+
     fn record(
         &mut self,
         label: &str,
