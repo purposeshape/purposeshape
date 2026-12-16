@@ -1580,7 +1580,7 @@ ptodo_liveness_sweep_enabled: true
 
 merge_deep:
   chain_cap: 6
-  # Leo's ruling 4C (esc-3190-1 follow-up, 2026-10-30): deep chain tips run on the laptop only; a local reify tip's median is 5729 s warm / 8504 s cold vs 1592 s on the laptop.
+  # Leo's ruling 4C (dark_factory esc-3190-1 follow-up, 2026-10-30): deep chain tips run on the laptop only; a local reify tip's median is 5729 s warm / 8504 s cold vs 1592 s on the laptop.
   chain_tip_hosts: remote_only
 
 # Leo 2026-11-29, gate esc-10458-1 ruling 4 (rules gate 11490 early): main-tip sweep off
