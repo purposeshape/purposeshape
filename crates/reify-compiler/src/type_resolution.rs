@@ -7597,4 +7597,49 @@ mod tests {
         );
         assert!(diags.is_empty(), "no diagnostics expected, got: {diags:?}");
     }
+
+    // ── The context's alias stack (#8643 step-6) ──
+
+    #[test]
+    fn entering_same_entry_twice_is_a_cycle() {
+        let reg = one_entry_alias_registry("X", DimensionVector::MASS, false);
+        let structs = name_set(&[]);
+        let traits = name_set(&[]);
+        let rctx = ResolutionCtx::module(&reg, &structs, &traits);
+        let e = reg.lookup("X").expect("registered");
+
+        let frame = rctx
+            .alias_frame(e)
+            .expect("an entry not on the stack yields a frame");
+        let child = rctx.entering(&frame);
+        assert!(
+            child.alias_frame(e).is_none(),
+            "re-entering an entry already on the stack is a cycle"
+        );
+        // The stack is persistent: entering derived a child, the parent is
+        // unchanged.
+        assert!(rctx.alias_frame(e).is_some());
+    }
+
+    #[test]
+    fn same_name_distinct_entries_are_not_a_cycle() {
+        // The #10354 rule: identity is the ENTRY, not the alias name.
+        let reg_a = one_entry_alias_registry("X", DimensionVector::MASS, false);
+        let reg_b = one_entry_alias_registry("X", DimensionVector::MASS, false);
+        let a = reg_a.lookup("X").expect("registered");
+        let b = reg_b.lookup("X").expect("registered");
+        let structs = name_set(&[]);
+        let traits = name_set(&[]);
+        let rctx = ResolutionCtx::module(&reg_a, &structs, &traits);
+
+        let frame_a = rctx.alias_frame(a).expect("a is not on the stack");
+        let child = rctx.entering(&frame_a);
+        let frame_b = child
+            .alias_frame(b)
+            .expect("a same-named entry of another registry is not a cycle");
+        // Deeper down the stack, the first entry is still on it.
+        let grandchild = child.entering(&frame_b);
+        assert!(grandchild.alias_frame(a).is_none());
+        assert!(grandchild.alias_frame(b).is_none());
+    }
 }
