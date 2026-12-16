@@ -195,6 +195,54 @@ A row whose change is not one of the kinds, or whose answer no ruling gives.
   needs a `Length` with no value): `let gap : Length = undef`, which is not
   one of the kinds. Neither reading is this leaf's to pick.
 
+## (f) Numbers a test pins that the default by stretch changes
+
+The old engine's default, where no objective is written, is centrality: the
+point of greatest smallest slack, each constraint's slack measured in its own
+residual. The new default is the midpoint of the widest unbroken stretch of
+values that fit, measured in the unknown's own value (specification 2.2,
+"Third"; "By what fits", 2026-12-14). The two agree for one unknown bounded
+only by lines `x op constant` with unit coefficient; they differ where a
+constraint scales the unknown, is not linear in it, ties two unknowns, or
+where an `!=` or an `==` shapes the stretch.
+
+**Method.** (1) Tracked sources: every structure of a tracked `.ri` outside
+the corpus with a value `auto` (plain or `free`) and no `minimize` or
+`maximize` (81 structures in all, by a script over the comment-stripped
+text), split by whether each constraint reading one of its unknowns is a
+unit-coefficient bound; the 32 with another constraint and the 32 with none
+were read, and for each a test that pins a value was looked for
+(`git grep -n -F <file stem>` in `*.rs`, `*.sh`, `*.py`). (2) Rust tests on
+inline sources: the 21 test files `git grep -liE 'centrality|max.min.slack|min_slack|default objective' -- '*/tests/*.rs' '*/tests/**/*.rs'`
+gives, `crates/reify-eval/tests/centrality_default.rs` first, were read for a
+pinned number of an unknown no objective reads; and every test source was
+searched for a scaled, tied or `!=` constraint
+(`git grep -n -E 'constraint [a-z_.]+ ?[*] ?[0-9.]+ ?[<>]|constraint [0-9.]+ ?[*] ?[a-z_.]+ ?[<>]|constraint [a-z_]+ [+-] [a-z_]+ [<>]|constraint [a-z_.]+ != [0-9]'`).
+
+**Rows** (only where the two numbers differ):
+
+| test | unknown | old → new | why |
+|---|---|---|---|
+| `crates/reify-eval/tests/cost_robustness_tradeoff_example_e2e.rs::example_lambda_sweep_cost_optimum_blend_centre` | `CentralityReference.thickness` of `examples/cost_robustness_tradeoff.ri` | 31/3 mm → 8 mm | `thickness > 1mm` and `thickness * 2 < 30mm`: centrality equalises the residuals, t − 1 mm = 30 mm − 2t, so t = 31/3 mm; the stretch that fits is (1 mm, 15 mm), whose midpoint is 8 mm. The test and the file go with the tradeoff form (section "The sources"), so no entry holds it |
+
+**What the search found that is not a row.** Every other pinned default is
+of a unit-coefficient box, where the two agree: `centrality_default.rs`
+(`CentredBar.x` 5 mm in [2 mm, 8 mm]), the backcompat goldens BT2 and BT7
+read by `crates/reify-cli/tests/harness_cli/cli_objective_inheritance_golden.rs`
+(boxes [1 mm, 5 mm], [2 mm, 9 mm], [2 mm, 8 mm]),
+`crates/reify-cli/tests/fixtures/test_auto_resolves.ri` (`x > 1mm && x < 10mm`),
+`crates/reify-cli/tests/fixtures/registry_determinism_multi_component.ri` (`w`,
+`h` pinned by two `==`; `d` in [3 mm, 4 mm]), and the solver-level problems of
+`crates/reify-constraints/tests/solver_integration.rs` (27.5 mm in [5 mm,
+50 mm]) and `solver_integration/solves.rs` (5 mm in [2 mm, 8 mm]).
+`tests/prd-gate/fixtures/discrete_let_cont.ri` (6 and 4) is pinned by two
+`==`. The tied pair `AutoFreeMulti` of `examples/integration_corner_cases.ri`
+is in "The sources" already (its tests pin verdicts and states, no value).
+`crates/reify-constraints/tests/solver_toleranced_acceptance.rs::optimizer_is_pushed_out_of_an_ne_band_around_the_centre`
+has an `!=` inside a box but pins no number (it asserts the checker accepts the
+solved point). No class-(f) tracked source was found, so no `solve-sources`
+entry is added for this class.
+
 ## Changed by a ruling outside this list
 
 Found while reading the 46 objective lines; not a survey of these rulings (PRD
