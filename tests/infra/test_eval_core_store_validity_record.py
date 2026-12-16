@@ -321,6 +321,14 @@ class RecordAgainstAFixtureTree(unittest.TestCase):
                 _entry("src/../src/alpha.rs", alpha),
                 "src/../src/alpha.rs",
             ),
+            # Two spellings of one path would slip past the listed-once check.
+            "a path with a leading ./": (_entry("./src/alpha.rs", alpha), "./src/alpha.rs"),
+            "a path with a doubled /": (_entry("src//alpha.rs", alpha), "src//alpha.rs"),
+            "a top-level key beside the [[file]] tables": (
+                "sync_commit = 'cb26128316'\n" + _entry("src/alpha.rs", alpha),
+                "sync_commit",
+            ),
+            "a file entry that is not a table": ("file = ['src/alpha.rs']\n", "src/alpha.rs"),
         }
         for case, (text, offending) in cases.items():
             with self.subTest(case=case):
