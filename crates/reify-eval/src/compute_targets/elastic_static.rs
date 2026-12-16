@@ -10974,8 +10974,8 @@ mod tests {
     /// requires AT LEAST 7 elements (`list.len() < 7`), so a `Value::List`
     /// with MORE than 7 elements silently uses just the first seven — this
     /// pins that lenient over-arity behavior as an intentional, documented
-    /// contract rather than an untested accident, mirroring
-    /// `extract_point3_si_ignores_trailing_components_past_three`. A future
+    /// contract rather than an untested accident. (The AABB corners do not
+    /// share it: `extract_point3_si` reads exactly 3 components.) A future
     /// task that tightens the arity to exactly 7 must update this test
     /// deliberately.
     #[test]
@@ -11002,21 +11002,75 @@ mod tests {
         );
     }
 
-    /// Amendment (task #5080 review round 3, suggestion 2): `extract_point3_si`
-    /// (via its `comps.len() < 3` arity guard) only
-    /// requires AT LEAST 3 components, so a `Value::Point` with MORE than 3
-    /// silently uses just the first three — this pins that lenient over-arity
-    /// behavior as an intentional, documented contract rather than an
-    /// untested accident. A future task that tightens the arity to exactly 3
-    /// must update this test deliberately.
+    /// `res` is a `WrongShape` at `AsPrintedZones.aabb_min`.
+    fn is_wrong_shape_at_aabb_min<T>(res: &Result<T, InputDecodeError>) -> bool {
+        matches!(
+            res,
+            Err(InputDecodeError {
+                input: "AsPrintedZones",
+                field: Some("aabb_min"),
+                failure: DecodeFailure::WrongShape { .. },
+            })
+        )
+    }
+
+    /// Task #8251 (coordinate-target-fea α): `extract_point3_si` is the strict
+    /// triple reader every `Point3<Length>` shares, so a `Value::Point` with
+    /// MORE than 3 components is the wrong arity, not three components and
+    /// some trailing noise. Replaces the lenient
+    /// `extract_point3_si_ignores_trailing_components_past_three`.
     #[test]
-    fn extract_point3_si_ignores_trailing_components_past_three() {
+    fn extract_point3_si_rejects_trailing_components_past_three() {
         let scalar = |v: f64| Value::Scalar {
             si_value: v,
             dimension: DimensionVector::LENGTH,
         };
         let point = Value::Point(vec![scalar(1.0), scalar(2.0), scalar(3.0), scalar(4.0)]);
-        assert_eq!(extract_point3_si(&point, "aabb_min"), Ok([1.0, 2.0, 3.0]));
+        let res = extract_point3_si(&point, "aabb_min");
+        assert!(
+            is_wrong_shape_at_aabb_min(&res),
+            "expected a WrongShape at AsPrintedZones.aabb_min for a 4-component Point, \
+             got: {res:?}"
+        );
+    }
+
+    /// Task #8251: a non-finite corner component is a `WrongShape`, never a
+    /// corner `reify_fdm::AxisAlignedBox` is built from.
+    #[test]
+    fn extract_point3_si_rejects_a_non_finite_component() {
+        let scalar = |v: f64| Value::Scalar {
+            si_value: v,
+            dimension: DimensionVector::LENGTH,
+        };
+        for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            let point = Value::Point(vec![scalar(1.0), scalar(bad), scalar(3.0)]);
+            let res = extract_point3_si(&point, "aabb_min");
+            assert!(
+                is_wrong_shape_at_aabb_min(&res),
+                "expected a WrongShape at AsPrintedZones.aabb_min for a y component of \
+                 {bad}, got: {res:?}"
+            );
+        }
+    }
+
+    /// Task #8251: the AsPrintedZones lambda is a Rust-minted payload, so an
+    /// `Undef` in it — a component or the whole corner — is a producer defect
+    /// and a `WrongShape`, never the quiet `Unresolved` a user input's
+    /// `Undef` is.
+    #[test]
+    fn extract_point3_si_keeps_an_undef_component_a_wrong_shape() {
+        let scalar = |v: f64| Value::Scalar {
+            si_value: v,
+            dimension: DimensionVector::LENGTH,
+        };
+        let undef_component = Value::Point(vec![scalar(1.0), Value::Undef, scalar(3.0)]);
+        for corner in [undef_component, Value::Undef] {
+            let res = extract_point3_si(&corner, "aabb_min");
+            assert!(
+                is_wrong_shape_at_aabb_min(&res),
+                "expected a WrongShape at AsPrintedZones.aabb_min for {corner:?}, got: {res:?}"
+            );
+        }
     }
 
     // ── task #5084 (PRD compute-fea-hardening D5): anisotropic_material_from_value
