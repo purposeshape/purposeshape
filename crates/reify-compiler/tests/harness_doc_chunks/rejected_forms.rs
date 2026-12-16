@@ -168,10 +168,10 @@ pub(crate) fn error_messages(form: &str, chunk: &str) -> Vec<String> {
 /// right after the name of the slot it blames, and the migration hint it must
 /// carry. The slot's dimension is the one axis on which the LENGTH and ANGLE
 /// rejection blocks differ, so it is a parameter of
-/// [`assert_rejected_as_documented`] rather than a second copy of it.
+/// [`assert_rejected_as_documented`] rather than a second copy of it. Which
+/// chunk documents the rows is not part of the contract: like every other
+/// helper here, the assertion takes the chunk as its own argument.
 pub(crate) struct SlotRejection {
-    /// The chunk whose rejected-forms block this slot kind's rows live in.
-    pub(crate) chunk: &'static str,
     /// The phrase after the blamed slot's name; one of reify-test-support's
     /// `*_SLOT_DIAGNOSTIC_MARKER` constants, the one place tests spell it.
     pub(crate) marker: &'static str,
@@ -180,15 +180,11 @@ pub(crate) struct SlotRejection {
     pub(crate) hint: &'static str,
 }
 
-/// Assert `form` is REJECTED the way the chunk promises: at least one Error,
+/// Assert `form` is REJECTED the way `chunk` promises: at least one Error,
 /// whose message names the offending ARGUMENT of `slot`'s kind and carries
 /// `slot`'s shared migration hint.
-pub(crate) fn assert_rejected_as_documented(form: &str, slot: &SlotRejection) {
-    let SlotRejection {
-        chunk,
-        marker,
-        hint,
-    } = slot;
+pub(crate) fn assert_rejected_as_documented(form: &str, chunk: &str, slot: &SlotRejection) {
+    let SlotRejection { marker, hint } = slot;
     let messages = error_messages(form, chunk);
 
     assert!(

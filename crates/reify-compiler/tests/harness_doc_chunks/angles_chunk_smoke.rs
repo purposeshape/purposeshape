@@ -70,7 +70,6 @@ use crate::rejected_forms::{
 
 /// The ANGLE slot: the ```` ```reify-rejected-angle ```` block's contract.
 const ANGLE_SLOT: SlotRejection = SlotRejection {
-    chunk: ANGLES_CHUNK_PATH,
     marker: ANGLE_SLOT_DIAGNOSTIC_MARKER,
     hint: ANGLE_MIGRATION_HINT,
 };
@@ -190,7 +189,7 @@ fn documented_bare_angle_forms_are_actually_rejected() {
             "{ANGLES_CHUNK_PATH} has a bare-angle row whose two columns are IDENTICAL, so it \
              teaches no migration and would pass any assertion trivially"
         );
-        assert_rejected_as_documented(rejected, &ANGLE_SLOT);
+        assert_rejected_as_documented(rejected, ANGLES_CHUNK_PATH, &ANGLE_SLOT);
         assert_module_compiles(
             ANGLES_CHUNK_PATH,
             &format!("accepted migration for `{rejected}`"),

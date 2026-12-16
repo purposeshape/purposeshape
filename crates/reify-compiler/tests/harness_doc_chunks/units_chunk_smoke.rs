@@ -154,7 +154,6 @@ const BARE_ZERO_FORM: &str = "box(0, 0, 0)";
 
 /// The LENGTH slot: the ```` ```reify-rejected ```` block's contract.
 const LENGTH_SLOT: SlotRejection = SlotRejection {
-    chunk: UNITS_CHUNK_PATH,
     marker: LENGTH_SLOT_DIAGNOSTIC_MARKER,
     hint: LENGTH_MIGRATION_HINT,
 };
@@ -354,7 +353,7 @@ fn documented_rejected_forms_are_actually_rejected() {
             "{UNITS_CHUNK_PATH} has a rejected-forms row whose two columns are IDENTICAL, so it \
              teaches no migration and would pass any assertion trivially"
         );
-        assert_rejected_as_documented(rejected, &LENGTH_SLOT);
+        assert_rejected_as_documented(rejected, UNITS_CHUNK_PATH, &LENGTH_SLOT);
         assert_module_compiles(
             UNITS_CHUNK_PATH,
             &format!("accepted migration for `{rejected}`"),
@@ -389,7 +388,7 @@ fn bare_zero_is_not_special_cased() {
          assumes is exempt, so it is the row the table most needs. Rows seen: {rows:?}"
     );
 
-    assert_rejected_as_documented(BARE_ZERO_FORM, &LENGTH_SLOT);
+    assert_rejected_as_documented(BARE_ZERO_FORM, UNITS_CHUNK_PATH, &LENGTH_SLOT);
 }
 
 /// The line that opens units.md's list of named dimensions — the LAST
