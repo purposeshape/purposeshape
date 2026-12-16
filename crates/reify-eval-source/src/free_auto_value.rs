@@ -13,6 +13,7 @@ use reify_ast::{Declaration, Expr, ExprKind, FnDef, MemberDecl};
 use reify_core::{Diagnostic, DiagnosticCode, DiagnosticLabel};
 
 use crate::expression_children::subexpressions;
+use crate::function_expressions::function_expressions;
 use crate::written_members::each_member;
 
 /// The coded error of each `auto(free)` the declarations of one module write
@@ -49,26 +50,7 @@ fn is_placement(member: &MemberDecl, auto: &Expr) -> bool {
 
 /// The refusals in a function's parameters' defaults and its body.
 fn in_function(function: &FnDef) -> Vec<Diagnostic> {
-    let defaults = function
-        .params
-        .iter()
-        .filter_map(|parameter| parameter.default.as_ref());
-    let body = function.body.iter().flat_map(|written| {
-        written
-            .let_bindings
-            .iter()
-            .flat_map(|binding| {
-                std::iter::once(&binding.value).chain(
-                    binding
-                        .where_clause
-                        .as_ref()
-                        .map(|clause| &clause.condition),
-                )
-            })
-            .chain(std::iter::once(&written.result_expr))
-    });
-    defaults
-        .chain(body)
+    function_expressions(function)
         .flat_map(free_autos)
         .map(refusal)
         .collect()

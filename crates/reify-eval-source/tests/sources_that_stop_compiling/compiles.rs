@@ -16,7 +16,8 @@ use reify_eval_source::{SourceOutput, SourceRefusal, compile_entry};
 use reify_ir::Satisfaction;
 use reify_test_support::MockConstraintChecker;
 
-const STACK_BYTES: usize = 256 * 1024 * 1024;
+/// The stack of each thread a compile of a tracked source runs on.
+pub const STACK_BYTES: usize = 256 * 1024 * 1024;
 
 /// Which of the two compiles.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

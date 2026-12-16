@@ -15,7 +15,7 @@ use reify_core::DiagnosticCode;
 use reify_test_support::strict_compile::compile_entry_source;
 use reify_test_support::workspace_root::workspace_root;
 
-use crate::compiles::panic_message;
+use crate::compiles::{STACK_BYTES, panic_message};
 use crate::tracked::{in_corpus, tracked_ri_paths};
 
 /// The codes only the second output reports.
@@ -23,8 +23,6 @@ const SECOND_OUTPUT_ONLY: [DiagnosticCode; 2] = [
     DiagnosticCode::FreeAutoOnValue,
     DiagnosticCode::CostRobustnessTradeoffNotAccepted,
 ];
-
-const STACK_BYTES: usize = 256 * 1024 * 1024;
 
 /// What the old compile made of one file.
 enum Outcome {
