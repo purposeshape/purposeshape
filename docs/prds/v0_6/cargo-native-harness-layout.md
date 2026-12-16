@@ -1,8 +1,16 @@
 # PRD: Cargo-native harness layout — `tests/harness_x/main.rs`, an explicit `[[test]]` list, one Python guard over cargo's own data
 
-**Status:** active. Authored 2026-10-18/19 by the gap-fill stream session for **cargo-native-harness-layout**
+**Status:** SHIPPED — all decomposition leaves landed: α #9396, β₁ #9397, β₂ #9398, β₃ #9399, β₄ #9400, β₅ #9401, γ #9402, δ #9403, ε₁ #9404, ε₂ #9405; this close leaf is Ω #9406. Authored 2026-10-18/19 by the gap-fill stream session for **cargo-native-harness-layout**
 (`plans/gap-fill-deliberation-reify-20261016.md` §D-K8-1, with the stream's halves of §D-K8-2, §Uncontested
-block → D-K8-3 and §Uncontested block → D-K8-10 (4)). Decomposed in the same session (2026-10-19): α #9396, β₁ #9397, β₂ #9398, β₃ #9399, β₄ #9400, β₅ #9401, γ #9402, δ #9403, ε₁ #9404, ε₂ #9405, Ω #9406.
+block → D-K8-3 and §Uncontested block → D-K8-10 (4)). Decomposed in the same session (2026-10-19). Shipped-status recorded 2026-12-16.
+
+**The body below is the AS-AUTHORED design record.** The §2 measurements (taken at main `3f9015b3b5`), the §2.6 premise corrections, the §3 pre-conditions, the §5 design decisions, the §7 boundary-test sketch, the §9 decomposition plan and leaf detail, and the §12 open questions are dated pre-implementation statements, retained as provenance for why the decomposition was shaped as it was. Their present-tense descriptions ("a 3,308-line bash test", "the baseline manifest", "the diff gate", "autotests" being on) describe the tree **before this PRD's own leaves changed it**, and they are not current statements of fact about the code.
+
+**Which half of this document is live.**
+- **LIVE:** nothing in the body is maintained as a current statement. The normative home of the layout and anti-re-accretion rules is `docs/contributor/harness-layout-contract.md` (C1 layout, C2 rules (a)–(e), and its "Where each rule is enforced" table). The engine is `scripts/harness_layout.py`, with its stdlib-unittest member `tests/infra/test_harness_layout.py` behind the `.sh` wrapper `tests/infra/test_harness_layout.sh`. Read those, not this PRD, for what is enforced today.
+- **AS-AUTHORED:** every section of this document, §6.1 included. §6.1 was LIVE only until the contract doc became its sole home; it now is, so §6.1 is frozen with the rest, and §6.2–§6.4 and §7 with it.
+- **Leaf rows cite task IDs, never task status.** Resolve a leaf's state from the task record.
+
 Shape: **B+H** (contract §6, boundary-test sketch §7): the blast radius is five crates plus the verify pipeline.
 Milestone: v0_6.
 
