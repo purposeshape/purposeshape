@@ -15,16 +15,6 @@ use reify_spec_conformance::fixture::{Driver, Fixture, Phase, Tier};
 use reify_spec_conformance::observe::{Observation, ObservedDiagnostic, Runner, RunnerSet};
 use reify_test_support::check_faithful::{self, FaithfulPhase};
 
-/// The repo root, from the run-time `CARGO_MANIFEST_DIR`, never baked with a
-/// compile-time macro: a baked path relinks the test on every warm-lane seed
-/// (adoption-ratchet row `test-path-baked-at-compile-time`).
-pub fn repo_root() -> PathBuf {
-    let dir = std::env::var_os("CARGO_MANIFEST_DIR")
-        .filter(|v| !v.is_empty())
-        .expect("CARGO_MANIFEST_DIR is set at run time by cargo test / nextest");
-    PathBuf::from(dir).join("../..")
-}
-
 /// The fast-tier `check` runner: `reify check`'s front end on the fixture
 /// file at its own path, through `check_faithful::check_file`.
 struct FaithfulRunner {
@@ -46,11 +36,8 @@ impl Runner for FaithfulRunner {
             .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
         let check = catch_unwind(AssertUnwindSafe(|| check_faithful::check_file(&path))).map_err(
             |panic| {
-                let what = panic
-                    .downcast_ref::<String>()
-                    .map(String::as_str)
-                    .or_else(|| panic.downcast_ref::<&str>().copied())
-                    .unwrap_or("a non-string payload");
+                let what = reify_core::panic_payload_str(panic.as_ref())
+                    .unwrap_or("a payload that is neither &str nor String");
                 format!("the compiler panicked checking {}: {what}", fixture.path)
             },
         )?;

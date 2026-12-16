@@ -3,16 +3,17 @@
 //! A [`Runner`] runs one fixture through the driver it stands for and reports
 //! typed diagnostics, or the reason it could not observe the fixture at all.
 //! A [`RunnerSet`] maps each (tier, [`fixture::Driver`]) pair to a registered
-//! runner, or to the reason none exists. At C1 (#6907) [`RunnerSet::in_tree`]
-//! registers NO runner: wiring today's unfaithful in-process rungs would
-//! produce false verdicts, so every tier is honestly unavailable with a reason
-//! naming the task that builds it. #6908 (the check-faithful rung) and #6909
-//! (the §9.2 slice) register through [`RunnerSet::register`]; tests register
-//! doubles the same way.
+//! runner, or to the reason none exists. [`RunnerSet::in_tree`] — what the
+//! bins use — registers NO runner, so every tier is honestly unavailable to
+//! them with a reason naming the task that builds it. The fast-tier `check`
+//! runner, over reify-test-support's check-faithful rung (introduced by
+//! #6908), is registered through [`RunnerSet::register`] by this crate's test
+//! targets (`tests/support/mod.rs`), the only targets that may depend on that
+//! dev-only crate; tests register doubles the same way.
 
 use std::collections::BTreeMap;
 
-use reify_core::{DiagnosticCode, Severity};
+use reify_core::{Diagnostic, DiagnosticCode, Severity, byte_offset_to_line_col};
 
 use crate::fixture::{self, Fixture, Phase, Tier};
 
@@ -26,6 +27,29 @@ pub struct ObservedDiagnostic {
     /// 1-based source line, when the diagnostic carries a span.
     pub line: Option<usize>,
     pub message: String,
+}
+
+impl ObservedDiagnostic {
+    /// `d`, raised in `phase` compiling `source`. The line is that of the
+    /// primary (first) label's start; a diagnostic with no label, a prelude
+    /// span, or an offset past the end of `source` (a span into another file)
+    /// has none.
+    pub fn from_diagnostic(phase: Phase, d: &Diagnostic, source: &str) -> ObservedDiagnostic {
+        let line = d
+            .labels
+            .first()
+            .filter(|label| !label.span.is_prelude())
+            .map(|label| label.span.start as usize)
+            .filter(|&offset| offset <= source.len())
+            .map(|offset| byte_offset_to_line_col(source, offset).0);
+        ObservedDiagnostic {
+            severity: d.severity,
+            code: d.code,
+            phase,
+            line,
+            message: d.message.clone(),
+        }
+    }
 }
 
 /// Everything a runner observed running one fixture.
@@ -52,7 +76,9 @@ pub struct RunnerSet {
 fn unavailable_reason(tier: Tier) -> &'static str {
     match tier {
         Tier::Fast => {
-            "no fast-tier driver: the in-process check-faithful rung is not built yet (#6908)"
+            "no fast-tier runner in the bins: the fast tier compiles through reify-test-support's \
+             check-faithful rung, a dev-only crate, so only this crate's test targets register \
+             it; bringing the measured fast tier to the bins is #12143"
         }
         Tier::Cli | Tier::CrossDriver => {
             "no cli/cross-driver runner: external-driver runners are not built yet (#6913)"
@@ -64,7 +90,7 @@ fn unavailable_reason(tier: Tier) -> &'static str {
 }
 
 impl RunnerSet {
-    /// The runners this tree provides. At C1: none (see the module doc).
+    /// The runners the bins provide: none (see the module doc).
     pub fn in_tree() -> RunnerSet {
         RunnerSet {
             runners: BTreeMap::new(),
@@ -72,7 +98,7 @@ impl RunnerSet {
     }
 
     /// Register `runner` for (`tier`, `driver`), replacing any earlier one.
-    // G-allow: the runner seam: #6908's check-faithful rung registers the fast/check runner through it and #6909's §9.2 slice runs fixtures on that set; no non-test caller until then
+    // G-allow: the runner seam: the crate's test targets register the check-faithful fast/check runner through it (tests/support/mod.rs); a [[bin]] cannot depend on the dev-only rung, so there is no non-test caller
     pub fn register(&mut self, tier: Tier, driver: fixture::Driver, runner: Box<dyn Runner>) {
         self.runners.insert((tier, driver), runner);
     }

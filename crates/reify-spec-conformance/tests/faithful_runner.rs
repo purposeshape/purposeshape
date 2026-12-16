@@ -86,12 +86,12 @@ fn the_faithful_runner_judges_check_phase_cases_and_refuses_eval_phase_ones() {
         ),
         (
             "silent_accept",
-            "//@ mode: reject\n//@ phase: check\n",
+            "//@ mode: reject\n//@ phase: check\n//@ code: E_FALLBACK_TYPE\n",
             CLEAN_BODY,
         ),
         (
             "eval_reject",
-            "//@ mode: reject\n//@ phase: eval\n",
+            "//@ mode: reject\n//@ phase: eval\n//@ code: E_FALLBACK_TYPE\n",
             CLEAN_BODY,
         ),
     ]);

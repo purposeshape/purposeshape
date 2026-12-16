@@ -32,7 +32,10 @@
 //! * [`anchors`] — live and tombstoned spec anchors.
 //! * [`fixture`] — typed fixtures; the ONE home of the directive vocabulary.
 //! * [`layout`] — where the suite's files live, and the corpus walk.
-//! * [`observe`] — the runner seam and the runners this tree registers.
+//! * [`observe`] — the runner seam. The bins register no runner; the fast-tier
+//!   `check` runner over reify-test-support's check-faithful rung lives in the
+//!   test targets' shared `tests/support/mod.rs`, since only they may depend on
+//!   that dev-only crate.
 //! * [`verdict`] — the judge and mismatch fingerprints.
 //! * [`baseline`] — the divergence-baseline row grammar and marker.
 //! * [`run`] / [`results`] — the runner and `results.json`.

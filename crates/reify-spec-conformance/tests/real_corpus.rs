@@ -7,6 +7,8 @@
 
 mod support;
 
+use std::path::PathBuf;
+
 use reify_spec_conformance::baseline::BaselineFile;
 use reify_spec_conformance::fixture::{Driver, Mode, Phase, Tier};
 use reify_spec_conformance::gate;
@@ -16,7 +18,17 @@ use reify_spec_conformance::results;
 use reify_spec_conformance::run::{CaseResult, run_case};
 use reify_spec_conformance::seeding::SeedState;
 use reify_spec_conformance::verdict::VerdictKind;
-use support::{faithful_runner_set, repo_root};
+use support::faithful_runner_set;
+
+/// Read from the run-time `CARGO_MANIFEST_DIR`, never baked with a
+/// compile-time macro: a baked path relinks this test on every warm-lane
+/// seed (adoption-ratchet row `test-path-baked-at-compile-time`).
+fn repo_root() -> PathBuf {
+    let dir = std::env::var_os("CARGO_MANIFEST_DIR")
+        .filter(|v| !v.is_empty())
+        .expect("CARGO_MANIFEST_DIR is set at run time by cargo test / nextest");
+    PathBuf::from(dir).join("../..")
+}
 
 fn layout() -> Layout {
     Layout::for_repo(&repo_root())
