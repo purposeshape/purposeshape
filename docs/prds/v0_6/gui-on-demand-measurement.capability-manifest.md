@@ -410,3 +410,11 @@ S1 ε #9043 moves `Engine::reset_per_build_state` into `crates/reify-eval/src/pe
 |---|---|---|---|
 | reset-choke-point-must-absorb-the-new-flag | `capture_repr_tol: _` | `crates/reify-eval/src/per_build_state.rs` | #6740, #6898 |
 | session-measurement-store-cannot-be-achieved-repr-tol | `achieved_repr_tol\.clear\(\)` | `crates/reify-eval/src/per_build_state.rs` | #6741, #6898 |
+
+## check-surface λ split of tolerance_combine.rs (2026-12-16)
+
+Check-surface λ #9019 (`docs/prds/v0_6/check-surface-subject-and-measurement-context.md` D15) moves the two forward-looking `#6171` docstrings out of `crates/reify-eval/src/tolerance_combine.rs` into `crates/reify-eval/src/representation_within.rs`. `refine-flag-and-refine-loop-are-genuinely-absent` was demoted to `manual` rather than widened: its grep already matched at main while its producer was open, and the polarity gate refuses a widening of such a row (`vacuous_present`). Three writes: the `.yaml`, this twin, and the task records of #6740 and #6898, which #12056 wrote on 2026-12-16 (esc-9019-1). This is a later demotion than the three recorded in "Verification method" above.
+
+| check | pattern | disposition | producer tasks |
+|---|---|---|---|
+| refine-flag-and-refine-loop-are-genuinely-absent | `#6171` | manual; dropped from records | #6740, #6898 |
