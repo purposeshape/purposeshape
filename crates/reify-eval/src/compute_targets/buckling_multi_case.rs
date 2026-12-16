@@ -89,7 +89,7 @@ const SWEEP: LoadCaseSweep = LoadCaseSweep {
     empty_cases_message: "Multi-load-case buckling analysis requires at least one LoadCase. \
                           Use solve_buckling for single-case analysis.",
     solve_case: super::buckling::solve_buckling_trampoline,
-    load_case: &BUCKLING_MULTI_CASE_LOAD_CASE_HONORED_SET,
+    load_case_honored_set: &BUCKLING_MULTI_CASE_LOAD_CASE_HONORED_SET,
 };
 
 /// Trampoline for `solver::buckling_multi_case`.

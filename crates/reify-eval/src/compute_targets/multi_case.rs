@@ -87,7 +87,7 @@ const SWEEP: LoadCaseSweep = LoadCaseSweep {
     empty_cases_message: "Multi-load case analysis requires at least one LoadCase. \
                           Use solve_elastic_static for single-case analysis.",
     solve_case: super::elastic_static::solve_elastic_static_trampoline,
-    load_case: &MULTI_CASE_LOAD_CASE_HONORED_SET,
+    load_case_honored_set: &MULTI_CASE_LOAD_CASE_HONORED_SET,
 };
 
 /// Trampoline for `solver::multi_case`.

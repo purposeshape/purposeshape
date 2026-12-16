@@ -25,7 +25,7 @@ pub(super) struct LoadCaseSweep {
     pub(super) solve_case: ComputeFn,
     /// What this sweep's trampoline does with each `LoadCase` param (INV-PD-1
     /// C1).
-    pub(super) load_case: &'static HonoredSetDeclaration,
+    pub(super) load_case_honored_set: &'static HonoredSetDeclaration,
 }
 
 /// The fields of one `LoadCase` that its single-case inputs are built from.
@@ -41,9 +41,9 @@ pub(super) struct LoadCaseParts {
 /// `realization_inputs`. Every sub-solve is cold: cross-case warm-state reuse
 /// is task 4152.
 ///
-/// Before a case solves, it is checked against `sweep.load_case`: a
-/// not-applicable param set off its default warns, and an ignored one so set
-/// fails the sweep at that case.
+/// Before a case solves, it is checked against
+/// `sweep.load_case_honored_set`: a not-applicable param set off its default
+/// warns, and an ignored one so set fails the sweep at that case.
 ///
 /// `pre_sweep_diagnostics` were raised before the sweep; every outcome it
 /// reaches carries them first.
@@ -77,7 +77,7 @@ pub(super) fn run_load_cases(
             Ok(parsed) => parsed,
             Err(diagnostic) => return results.failed(vec![diagnostic], vec![]),
         };
-        match check_honored_set(case_val, sweep.load_case) {
+        match check_honored_set(case_val, sweep.load_case_honored_set) {
             Ok(warnings) => results.warn(warnings),
             Err(err) => {
                 let diagnostics = err.to_diagnostic(sweep.label).into_iter().collect();
@@ -284,7 +284,7 @@ mod tests {
         label: "test_fn (solver::test)",
         empty_cases_message: "test_fn needs at least one LoadCase.",
         solve_case: stub_solve_case,
-        load_case: &STUB_LOAD_CASE,
+        load_case_honored_set: &STUB_LOAD_CASE,
     };
 
     /// The stub's `LoadCase` declaration with `options` ignored instead,
@@ -305,7 +305,7 @@ mod tests {
     };
 
     const SWEEP_IGNORING_OPTIONS: LoadCaseSweep = LoadCaseSweep {
-        load_case: &STUB_LOAD_CASE_IGNORING_OPTIONS,
+        load_case_honored_set: &STUB_LOAD_CASE_IGNORING_OPTIONS,
         ..SWEEP
     };
 
