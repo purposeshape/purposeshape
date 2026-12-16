@@ -160,7 +160,7 @@ mod tests {
 
     use super::super::design::*;
     use super::super::reference::{Reference, Trial};
-    use super::{declaration_depended, depended};
+    use super::{declaration_depended, declared_beside_a_read_that_depended, depended};
     use crate::toy;
 
     /// The path `steps` down from the root r, each step named.
@@ -308,11 +308,17 @@ mod tests {
             "the run first depended once it had reached [1] and [2], so only [3] was declared \
              after it did"
         );
+        let beside =
+            |site: u64| declared_beside_a_read_that_depended(trial.reference(), &own, &child(site));
+        assert_eq!(
+            [1, 2, 3].map(beside),
+            [false, false, false],
+            "each child was declared in a request of its own, [3] after a read that depended"
+        );
     }
 
-    /// Leo's ruling of 2026-12-16 (esc-11412-1, Q2): an answer to the
-    /// request that declares a child is not yet given when the run declares
-    /// it, so a read in that request does not count for the child.
+    /// The module's rule for a child's declaration where the run reads a
+    /// place in the request that declares the child.
     #[test]
     fn a_child_declared_in_the_request_of_a_read_that_depended_did_not_depend() {
         let mut over_n = call([input("t")], input("sites"));
@@ -366,6 +372,13 @@ mod tests {
             declaration_depended(trial.reference(), &own, &trial.own_seeds(), &child(site))
         };
         assert_eq!([1, 2].map(declaration_on_trial), [false, true]);
+        let beside =
+            |site: u64| declared_beside_a_read_that_depended(trial.reference(), &own, &child(site));
+        assert_eq!(
+            [1, 2].map(beside),
+            [true, false],
+            "[1] was declared in the request that read n; [2] in a request of its own, after it"
+        );
     }
 
     #[test]

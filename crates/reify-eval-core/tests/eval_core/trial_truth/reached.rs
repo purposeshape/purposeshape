@@ -541,14 +541,8 @@ impl Shown<'_> {
     /// run having depended on the trial and the child's declaration not,
     /// in the same request as a read whose answer depended on the trial.
     fn child_declared_in_the_request_of_a_read_that_depended(&self, place: &ModelPath) -> bool {
-        let trace = self.trial.reference();
-        let Some((call, _)) = trace.declaring_run(place) else {
-            return false;
-        };
-        let seeds = self.trial.own_seeds();
-        self.own.contains(call)
-            && !declaration_depended(trace, self.own, &seeds, place)
-            && declared_beside_a_read_that_depended(trace, self.own, place)
+        self.child_declared_after_its_run_depended(place) == Some(false)
+            && declared_beside_a_read_that_depended(self.trial.reference(), self.own, place)
     }
 
     /// Where `place` depended on the trial and read a passed binding
