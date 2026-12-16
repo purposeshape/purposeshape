@@ -263,8 +263,9 @@ and **auditable** — the drift-guard lists exactly what is deferred.
 
   The wider snapshot-function walks, `snapshot_function_wider::*` (the heavy filterset's tenth atom,
   task 11502), are heavy members **measured within the tier's 3x false-kill floor** since tasks 11648
-  and 11810 split four of the slowest walks. By the estimate below, the slowest test not split,
-  `two_cells_one_reading_the_other_walked_with_edits_alone`, is at 508s, 212s (29%) under the floor.
+  and 11810 split four of the slowest walks. By the two estimates below, from runs on 2026-12-14 and
+  2026-12-15, the slowest test not split, `two_cells_one_reading_the_other_walked_with_edits_alone`,
+  is at 508 to 563s, 157 to 212s (22% to 29%) under the floor.
   They are `#[ignore]`d, so of the offline lane's two heavy passes only the
   release one runs them. Task 11502 ran all eighteen in release under nextest in one invocation on the
   main host, twice on 2026-12-10. In the first run, `two_cells_one_reading_the_other_walked_as_requests`
@@ -352,20 +353,35 @@ and **auditable** — the drift-guard lists exactly what is deferred.
   CPU-seconds against the chain walk's 235.1s and 56.5: 717s x 184.6/235.1 = 563s (CPU ratio 0.71),
   within the floor. In task 11810's nextest invocation of all 41 wider tests (above) it took 134.7s
   beside the chain walk's 190.1s: A x 134.7/190.1 = 508s. Since task 11810 split the chain and ring
-  requests walks, it is the slowest test not split by that estimate. A run-check increase of
-  720/508 = 1.42 times its CPU would put it over the floor, inside T9's 1.07 to 1.9 (1.4 at the
-  median). The next, `a_measure_over_a_shape_walked_as_requests`, is at 461s (factor 1.56); in the
-  46-test run the two took 112.5s and 106.7s, so their order is within run-to-run noise.
+  requests walks, it is the slowest test not split, at 508 to 563s by the two runs on record. The
+  563s is from the more loaded run of 2026-12-14; the 508s is from the same nextest invocation as the
+  chain walk, at about 3.4 cores, whose walls are not loaded walls. A run-check increase of 720/563
+  to 720/508 = 1.28 to 1.42 times its CPU would put it over the floor, inside T9's 1.07 to 1.9. One
+  at T9's median, 1.4, puts it at 711 to 788s: under the floor by the lower estimate, over it by the
+  higher. The next, `a_measure_over_a_shape_walked_as_requests`, is at 461s by the 41-test run
+  (factor 1.56). In the 46-test run the measure-requests walk took 112.5s and the edits-alone walk
+  106.7s, so there the measure-requests walk was the slower, and which of the two is the slowest test
+  not split is within run-to-run noise.
 
   These runs were made from a task agent's session. The lane runs its heavy passes under
   `nice -n 19 ionice -c3` (`DF_VERIFY_ROLE=offline scripts/verify.sh test --scope all --print-plan`),
   so the runs measured the walks and not the lane: no runtime in the lane itself has been measured
-  yet. If a wider test's measured wall, or its estimate by this method, comes over the 3x floor
-  (720s), narrow or split it (its extension in `snapshot_function_wider.rs`, its alphabet, or its parts
+  yet. If a wider test's measured wall, or its estimate (above, or by CPU as below), comes over the
+  3x floor (720s), narrow or split it (its extension in `snapshot_function_wider.rs`, its alphabet, or its parts
   by `GateWalk::opening`). Do not raise the ceiling. The change that makes a wider test slower owns
   this: a longer walk, a wider alphabet, a new wider twin, a new run check or a new observation such as
-  P9 or P10 re-estimates the slowest test not split by this method, and splits or narrows it within
-  that change, as task 11810 did for the walk DA6 had named next to split.
+  P9 or P10 re-estimates the slowest tests not split, and splits or narrows one that comes over the
+  floor within that change, as task 11810 did for the walk DA6 had named next to split. The
+  wall-ratio estimate cannot be re-applied as it stands, because the chain walk it scales by is now
+  walked in parts: no run has the whole walk's wall, and neither one part nor the three summed stands
+  in for it (in the 46-test run they would put the edits-alone walk at 717s x 106.7/88.0 = 869s and
+  717s x 106.7/258.1 = 297s). So the change re-estimates by CPU, as the re-anchor above did. It runs
+  the two slowest tests not split, the edits-alone and measure-requests walks, alone in release, each
+  in its own process with the test binary run directly, on the tree before the change and after it,
+  and scales each one's estimate above (508 to 563s, and 461s) by its CPU ratio, after over before.
+  CPU-seconds vary by a tenth or more with load, so the two runs are best made side by side. A
+  recorded figure can stand in for the before run, as 2026-12-14's did for the re-anchor: the
+  edits-alone walk's is 38.7 CPU-seconds (2026-12-15), and the measure-requests walk has none yet.
 
   The wider trial-truth walks, `trial_truth_wider::*` (the heavy filterset's eleventh atom, task
   11620), are heavy members **measured within the tier's 3x false-kill floor**. They are `#[ignore]`d,
