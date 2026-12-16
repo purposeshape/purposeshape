@@ -51,10 +51,6 @@ impl RiSource {
     }
 }
 
-fn context(output: &Output) -> String {
-    describe(output)
-}
-
 fn stderr_of(output: &Output) -> String {
     String::from_utf8_lossy(&output.stderr).into_owned()
 }
@@ -92,14 +88,17 @@ struct BareAngleRow {
     lets: &'static str,
 }
 
+/// The bare rotate/3 row, named so the B4 test can use it directly.
+const BARE_ROTATE: BareAngleRow = BareAngleRow {
+    stem: "bare_rotate",
+    builtin: "rotate",
+    arg: "angle",
+    got: "Int",
+    lets: "    let g = rotate(box(10mm, 10mm, 10mm), dir(0, 0, 1), 45)\n    param geometry : Solid = g",
+};
+
 const BARE_ANGLE_ROWS: &[BareAngleRow] = &[
-    BareAngleRow {
-        stem: "bare_rotate",
-        builtin: "rotate",
-        arg: "angle",
-        got: "Int",
-        lets: "    let g = rotate(box(10mm, 10mm, 10mm), dir(0, 0, 1), 45)\n    param geometry : Solid = g",
-    },
+    BARE_ROTATE,
     BareAngleRow {
         stem: "bare_rotate_around",
         builtin: "rotate_around",
@@ -168,7 +167,7 @@ fn bare_angle_exits_1_naming_angle_and_the_hint_at_every_gated_producer() {
             failures.push(format!(
                 "{}: expected exit 1 AND the stderr line `{expected}`\n{}",
                 row.stem,
-                context(&out)
+                describe(&out)
             ));
         }
     }
@@ -234,7 +233,7 @@ fn dimensioned_angles_exit_0_with_no_angle_line() {
         if !out.status.success() || !rejections.is_empty() {
             failures.push(format!(
                 "{stem}: expected exit 0 and no rejection line; rejection lines: {rejections:?}\n{}",
-                context(&out)
+                describe(&out)
             ));
         }
     }
@@ -256,20 +255,16 @@ fn revolve_full_exits_0_with_no_angle_line() {
     .eval();
     let blame = "a failure here means the TAU that the revolve_full lowering synthesizes \
                  is no longer ANGLE-typed (PRD D10 / PRD 1 task 5742)";
-    let angle_lines: Vec<String> = stderr_of(&out)
-        .lines()
-        .filter(|l| l.contains("expects Angle") || l.contains(ANGLE_MIGRATION_HINT))
-        .map(str::to_owned)
-        .collect();
+    let rejections = rejection_lines(&out);
     assert!(
-        out.status.success() && angle_lines.is_empty(),
-        "revolve_full must exit 0 with no angle line; {blame}; angle lines: {angle_lines:?}\n{}",
-        context(&out)
+        out.status.success() && rejections.is_empty(),
+        "revolve_full must exit 0 with no rejection line; {blame}; rejection lines: {rejections:?}\n{}",
+        describe(&out)
     );
     assert!(
         stdout_of(&out).lines().any(|l| l.starts_with("S.g = ")),
         "revolve_full's realization must be built and printed as `S.g = ...`; {blame}\n{}",
-        context(&out)
+        describe(&out)
     );
 }
 
@@ -280,26 +275,18 @@ fn unit_vector_components_stay_bare_at_eval() {
         "    let g = revolve(rectangle(20mm, 10mm), point3(-10mm, 0mm, 0mm), dir(0.0, 1.0, 0.0), 2 * pi * 1rad)\n    param geometry : Solid = g",
     )
     .eval();
-    let rejections: Vec<String> = stderr_of(&out)
-        .lines()
-        .filter(|l| l.contains("argument expects"))
-        .map(str::to_owned)
-        .collect();
+    let rejections = rejection_lines(&out);
     assert!(
         out.status.success() && rejections.is_empty(),
         "the bare components inside dir(...) must not be gated (C1 inv. 4); \
          rejection lines: {rejections:?}\n{}",
-        context(&out)
+        describe(&out)
     );
 }
 
 #[test]
 fn bare_rotate_is_stopped_by_the_compile_slot_before_eval() {
-    let bare = &BARE_ANGLE_ROWS[0];
-    assert_eq!(
-        bare.stem, "bare_rotate",
-        "row 0 is the bare rotate/3 fixture"
-    );
+    let bare = &BARE_ROTATE;
     let out = RiSource::structure(bare.stem, bare.lets).eval();
     let expected = angle_rejection_line(bare.builtin, bare.arg, bare.got);
     let hits = stderr_of(&out)
@@ -316,7 +303,7 @@ fn bare_rotate_is_stopped_by_the_compile_slot_before_eval() {
         "a bare rotate angle must exit 1 with `{expected}` printed exactly once (got {hits}) \
          and no `S.` cell on stdout: the compile slot fires and `reify eval` returns before \
          the build, so the eval gate is never reached; cells: {cells:?}\n{}",
-        context(&out)
+        describe(&out)
     );
 
     let orientation = RiSource::structure(
@@ -329,7 +316,7 @@ fn bare_rotate_is_stopped_by_the_compile_slot_before_eval() {
         orientation.status.success() && rejections.is_empty(),
         "the 2-arg orientation form of rotate must not draw an angle rejection; \
          rejection lines: {rejections:?}\n{}",
-        context(&orientation)
+        describe(&orientation)
     );
 }
 
@@ -383,7 +370,7 @@ fn middot_is_a_unit_multiply_only_inside_a_unit_expression() {
             "{stem}: `{}` must be a parse error at the `·` ({line}:{col}), not a unit \
              multiply\n{}",
             lets.trim(),
-            context(&out)
+            describe(&out)
         );
     }
 
@@ -396,7 +383,7 @@ fn middot_is_a_unit_multiply_only_inside_a_unit_expression() {
     assert!(
         out.status.success() && x.is_some() && x == y,
         "`5N·m` must parse and print what `5N*m` prints; S.x = {x:?}, S.y = {y:?}\n{}",
-        context(&out)
+        describe(&out)
     );
 }
 
@@ -423,7 +410,7 @@ fn energy_and_torque_are_named_and_taught_in_both_directions() {
             && teaching_line(&energy_at_torque, ENERGY_AT_TORQUE_HINT).is_some(),
         "an Energy initializer at a Torque param must exit 1 naming both dimensions \
          and ending with the C4 hint\n{}",
-        context(&energy_at_torque)
+        describe(&energy_at_torque)
     );
 
     let torque_at_energy =
@@ -432,20 +419,19 @@ fn energy_and_torque_are_named_and_taught_in_both_directions() {
         torque_at_energy.status.code() == Some(1)
             && teaching_line(&torque_at_energy, TORQUE_AT_ENERGY_HINT).is_some(),
         "a Torque initializer at an Energy param must exit 1 with the reverse hint\n{}",
-        context(&torque_at_energy)
+        describe(&torque_at_energy)
     );
 
     let torque = prelude_structure("torque_from_nm", "    param t : Torque = 5Nm").eval();
     assert!(
         torque.status.success(),
         "`5Nm` is a Torque\n{}",
-        context(&torque)
+        describe(&torque)
     );
 }
 
 #[test]
-#[allow(non_snake_case)]
-fn nm_and_Nm_are_distinct_and_case_is_significant() {
+fn newton_metre_and_nanometre_are_distinct_and_unit_case_is_significant() {
     let out = prelude_structure(
         "newton_metre_vs_nanometre",
         "    let t = 5Nm\n    let u = 5N*m/rad\n    let n = 5nm",
@@ -464,7 +450,7 @@ fn nm_and_Nm_are_distinct_and_case_is_significant() {
             && t != n,
         "`5Nm` must print the torque `5N*m/rad` prints and `5nm` must print \
          `0.000000005 m`; S.t = {t:?}, S.u = {u:?}, S.n = {n:?}\n{}",
-        context(&out)
+        describe(&out)
     );
 
     for (stem, unit) in [("upper_case_nm", "NM"), ("mixed_case_nm", "nM")] {
@@ -473,7 +459,7 @@ fn nm_and_Nm_are_distinct_and_case_is_significant() {
         assert!(
             out.status.code() == Some(1) && has_stderr_line(&out, &expected),
             "`5{unit}` must exit 1 with `{expected}`: unit symbols are case-sensitive\n{}",
-            context(&out)
+            describe(&out)
         );
     }
 }
@@ -509,7 +495,7 @@ fn stdlib_torque_alias_retired_without_regression() {
         out.status.success() && max_torque.is_some() && max_torque == reference,
         "a RotaryPort conformer's `max_torque : Torque = 5Nm` must resolve and print \
          what `5N*m/rad` prints; max_torque = {max_torque:?}, reference = {reference:?}\n{}",
-        context(&out)
+        describe(&out)
     );
 
     let energy = rotary_conformer("rotary_conformer_energy", "5N*m").eval();
@@ -519,7 +505,7 @@ fn stdlib_torque_alias_retired_without_regression() {
             && line.as_deref().is_some_and(|l| l.contains("'max_torque'")),
         "an Energy `max_torque` on the stdlib RotaryPort must exit 1 with the B8 \
          teaching line naming `max_torque`; line = {line:?}\n{}",
-        context(&energy)
+        describe(&energy)
     );
 
     let flexures = RiSource::module(
@@ -530,6 +516,6 @@ fn stdlib_torque_alias_retired_without_regression() {
     assert!(
         flexures.status.success(),
         "a module importing std.flexures must still compile and evaluate\n{}",
-        context(&flexures)
+        describe(&flexures)
     );
 }
