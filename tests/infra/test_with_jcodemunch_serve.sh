@@ -26,18 +26,22 @@
 # `capstone-must-not-become-gate-resident` resolution applies to ε, and the same
 # split β's tests/infra/test_jcodemunch_index_reify.sh already makes.
 #
-# COST: 134 s wall MEASURED at 122 assertions (4.7 s user, 15.5 s sys — almost
-# all of it sleeping rather than burning CPU), against 130 s at 104 and ~135 s
-# quiet / ~185 s under a loaded pool when this suite carried 87. The wall clock
-# has not moved with the count because everything added since is a file read
-# costing milliseconds. The sleeping is the readiness
+# COST: 258 s wall MEASURED at 127 assertions, on a host whose load average was
+# 170-230 on 32 cores (5.6 s user, 17.0 s sys — almost all of it sleeping rather
+# than burning CPU), against 134 s at 122, 130 s at 104 and ~135 s quiet / ~185 s
+# under a loaded pool when this suite carried 87. The count has not moved the
+# wall clock: of the six assertions added since, the only ones that cost time
+# are the two runs behind them, the `jammed` leak run (a 4 s teardown cap) and
+# the `stall-teardown` run (the wrapper is frozen for 7 s), which add roughly
+# 13 s between them; the rest are file reads costing milliseconds. The sleeping
+# is the readiness
 # poll interval, the never-ready deadlines and the deliberate-leak runs'
 # teardown free-waits, which by construction always run to their cap.
 # Measured against siblings in the same bucket: test_warm_lane_audit.sh 143 s,
 # test_jcodemunch_index_reify.sh 37 s. The leak runs are where the remaining
 # sleeping lives, and the cost there was real coverage — the -KILL escalation
 # fires at the 5 s mark, so merely SHORTENING the deadline would stop exercising
-# it. Two of the three therefore SCALE THE PAIR instead
+# it. Three of the four therefore SCALE THE PAIR instead
 # (REIFY_JC_SERVE_TEARDOWN_DEADLINE / _KILL_AFTER, the wrapper's test-only
 # overrides): 4 s deadline with the escalation at 2 s still crosses the
 # threshold and still reaps through -KILL, while one leak run and the `lingerer`
@@ -266,19 +270,29 @@ PY
 
 # port_is_free <port> — the suite's own probe, deliberately NOT the wrapper's.
 # A shared implementation could agree with the script while both were wrong.
+#
+# A REFUSED connect is the only evidence of a free port. On loopback a closed
+# port refuses at once, so a connect that merely times out is a listener whose
+# accept queue is full (or a starved probe), and any other failure is no evidence
+# either way: all of them answer "not free". Only ConnectionRefusedError is
+# "free".
 port_is_free() {
     local port="$1"
     ! python3 - "$port" <<'PY'
 import socket, sys
 s = socket.socket()
 s.settimeout(0.5)
+free = False
 try:
     s.connect(("127.0.0.1", int(sys.argv[1])))
-except OSError:
-    sys.exit(1)
+except ConnectionRefusedError:
+    free = True
+except Exception:
+    pass
 finally:
     s.close()
-sys.exit(0)
+# Exit 1 is "free" because the shell function negates this command.
+sys.exit(1 if free else 0)
 PY
 }
 
