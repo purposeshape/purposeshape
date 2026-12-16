@@ -6104,7 +6104,7 @@ mod tests {
             }),
             span,
         };
-        let result = convert_type_params(&[decl]);
+        let result = convert_type_params(&[decl], &ResolutionCtx::empty());
         assert_eq!(result.len(), 1, "expected one TypeParam");
         assert_eq!(result[0].name, "T");
         assert_eq!(
@@ -7104,9 +7104,8 @@ mod tests {
     // `resolve_type_expr`:
     //   builtin → type-param → alias → [shadowing local enum] → structure → trait,
     // and that it is inert for the applied `N<Args>` form and for every
-    // non-`StructureRef` result. They are RED until `LocalEnumShadowScope` (since
-    // renamed `EnumShadowScope`, #5969) exists
-    // (the type does not compile today — that is the RED signal).
+    // non-`StructureRef` result. The shadow reaches the resolver as the
+    // context's [`EnumShadow`] (#8643).
 
     /// Build a `HashSet<String>` from string literals — used for the shadow set,
     /// `structure_names`, `trait_names`, and `type_param_names` fixtures below.
@@ -7126,24 +7125,36 @@ mod tests {
         }
     }
 
-    /// Resolve `type_expr` through the resolver with the given name sets, discarding diagnostics (none of these cases asserts on them).
+    /// Resolve `type_expr` through the resolver with the given name sets and,
+    /// when `shadow` is `Some`, that enum shadow, discarding diagnostics (none
+    /// of these cases asserts on them).
     fn resolve_kinded(
         type_expr: &reify_ast::TypeExpr,
         type_param_names: &HashSet<String>,
         alias_registry: &TypeAliasRegistry,
         structure_names: &HashSet<String>,
         trait_names: &HashSet<String>,
+        shadow: Option<&EnumShadow>,
     ) -> Option<Type> {
         let mut diagnostics: Vec<Diagnostic> = Vec::new();
+        let base = ResolutionCtx::module(alias_registry, structure_names, trait_names);
+        let rctx = match shadow {
+            Some(shadow) => base.with_enum_shadow(shadow),
+            None => base,
+        };
         resolve_type_expr(
             type_expr,
-            &ResolutionCtx::module(alias_registry, structure_names, trait_names)
-                .with_plain_type_params(type_param_names),
+            &rctx.with_plain_type_params(type_param_names),
             &mut diagnostics,
         )
     }
 
-    /// Case 1 — the defect itself. With a live `EnumShadowScope` holding
+    /// An enum shadow of `names`, none of them generic.
+    fn shadow_of(names: &[&str]) -> EnumShadow {
+        EnumShadow::new(name_set(names), HashSet::new())
+    }
+
+    /// Case 1 — the defect itself. With a context whose shadow holds
     /// `"Fit"`, a bare `Fit` resolves to `Type::Enum("Fit")` even though `"Fit"`
     /// is in `structure_names` (standing in for the prelude
     /// `std.tolerancing.Fit` structure def).
@@ -7151,7 +7162,7 @@ mod tests {
     fn local_enum_shadows_prelude_structure_name() {
         let reg = TypeAliasRegistry::new();
         let structure_names = name_set(&["Fit"]);
-        let _shadow = EnumShadowScope::new(name_set(&["Fit"]));
+        let shadow = shadow_of(&["Fit"]);
 
         let result = resolve_kinded(
             &named_type_expr("Fit"),
@@ -7159,6 +7170,7 @@ mod tests {
             &reg,
             &structure_names,
             &HashSet::new(),
+            Some(&shadow),
         );
 
         assert_eq!(
@@ -7169,11 +7181,11 @@ mod tests {
         );
     }
 
-    /// Case 2 — inertness. With NO guard installed the shadow set is empty, so the
-    /// identical input keeps today's `StructureRef` resolution. This is what makes
-    /// the change a no-op at the ~100 resolver call sites that install no scope.
+    /// Case 2 — inertness. A context built WITHOUT a shadow has an empty one, so
+    /// the identical input keeps today's `StructureRef` resolution. This is what
+    /// makes the override a no-op wherever a context carries no shadow.
     #[test]
-    fn no_shadow_scope_leaves_structure_resolution_unchanged() {
+    fn no_shadow_leaves_structure_resolution_unchanged() {
         let reg = TypeAliasRegistry::new();
         let structure_names = name_set(&["Fit"]);
 
@@ -7183,12 +7195,13 @@ mod tests {
             &reg,
             &structure_names,
             &HashSet::new(),
+            None,
         );
 
         assert_eq!(
             result,
             Some(Type::StructureRef("Fit".to_string())),
-            "with no EnumShadowScope installed the shadow set is empty and \
+            "a context without a shadow has an empty shadow set and \
              structure-name resolution must be untouched; got {result:?}"
         );
     }
@@ -7208,7 +7221,7 @@ mod tests {
     #[test]
     fn applied_form_is_not_shadowed() {
         let reg = TypeAliasRegistry::new();
-        let _shadow = EnumShadowScope::new(name_set(&["Result"]));
+        let shadow = shadow_of(&["Result"]);
         let applied = applied_type_expr("Result", &["Length"]);
 
         // (a) generic-enum shape: not a structure name.
@@ -7218,6 +7231,7 @@ mod tests {
             &reg,
             &HashSet::new(),
             &HashSet::new(),
+            Some(&shadow),
         );
         assert!(
             result.is_none(),
@@ -7232,6 +7246,7 @@ mod tests {
             &reg,
             &name_set(&["Result"]),
             &HashSet::new(),
+            Some(&shadow),
         );
         assert!(
             matches!(structure_result, Some(Type::Applied { ref name, .. }) if name == "Result"),
@@ -7247,7 +7262,7 @@ mod tests {
     #[test]
     fn builtin_wins_over_shadowing_enum() {
         let reg = TypeAliasRegistry::new();
-        let _shadow = EnumShadowScope::new(name_set(&["Length"]));
+        let shadow = shadow_of(&["Length"]);
 
         let result = resolve_kinded(
             &named_type_expr("Length"),
@@ -7255,6 +7270,7 @@ mod tests {
             &reg,
             &name_set(&["Length"]),
             &HashSet::new(),
+            Some(&shadow),
         );
 
         assert_eq!(
@@ -7272,7 +7288,7 @@ mod tests {
     #[test]
     fn type_param_wins_over_shadowing_enum() {
         let reg = TypeAliasRegistry::new();
-        let _shadow = EnumShadowScope::new(name_set(&["T"]));
+        let shadow = shadow_of(&["T"]);
 
         let result = resolve_kinded(
             &named_type_expr("T"),
@@ -7280,6 +7296,7 @@ mod tests {
             &reg,
             &name_set(&["T"]),
             &HashSet::new(),
+            Some(&shadow),
         );
 
         assert_eq!(
@@ -7295,7 +7312,7 @@ mod tests {
     #[test]
     fn alias_wins_over_shadowing_enum() {
         let reg = one_entry_alias_registry("Foo", DimensionVector::MASS, false);
-        let _shadow = EnumShadowScope::new(name_set(&["Foo"]));
+        let shadow = shadow_of(&["Foo"]);
 
         let result = resolve_kinded(
             &named_type_expr("Foo"),
@@ -7303,6 +7320,7 @@ mod tests {
             &reg,
             &name_set(&["Foo"]),
             &HashSet::new(),
+            Some(&shadow),
         );
 
         assert_eq!(
@@ -7322,7 +7340,7 @@ mod tests {
     #[test]
     fn trait_object_is_not_shadowed() {
         let reg = TypeAliasRegistry::new();
-        let _shadow = EnumShadowScope::new(name_set(&["Spec"]));
+        let shadow = shadow_of(&["Spec"]);
 
         let result = resolve_kinded(
             &named_type_expr("Spec"),
@@ -7330,6 +7348,7 @@ mod tests {
             &reg,
             &HashSet::new(),
             &name_set(&["Spec"]),
+            Some(&shadow),
         );
 
         assert_eq!(
@@ -7340,56 +7359,44 @@ mod tests {
         );
     }
 
-    /// Case 8 — the RAII contract, mirroring `EnumNameScope`: a nested scope
-    /// REPLACES the ambient set for its lifetime and restores the outer set on
-    /// drop, and the set is empty again once every guard has dropped.
+    /// Case 8 — derivation never mutates: a context derived with another shadow
+    /// REPLACES the shadow for the derived context only, and the context it was
+    /// derived from keeps its own.
     #[test]
-    fn shadow_scope_restores_prior_set_on_drop() {
+    fn derived_shadow_ctx_leaves_parent_unchanged() {
         let reg = TypeAliasRegistry::new();
         let structure_names = name_set(&["Outer", "Inner"]);
-        let resolve = |name: &str| {
-            resolve_kinded(
-                &named_type_expr(name),
-                &HashSet::new(),
-                &reg,
-                &structure_names,
-                &HashSet::new(),
-            )
+        let traits = HashSet::new();
+        let resolve = |rctx: &ResolutionCtx, name: &str| {
+            resolve_type_expr(&named_type_expr(name), rctx, &mut Vec::new())
         };
 
-        let outer = EnumShadowScope::new(name_set(&["Outer"]));
+        let outer = shadow_of(&["Outer"]);
+        let inner = shadow_of(&["Inner"]);
+        let parent =
+            ResolutionCtx::module(&reg, &structure_names, &traits).with_enum_shadow(&outer);
+        let child = parent.with_enum_shadow(&inner);
+
         assert_eq!(
-            resolve("Outer"),
-            Some(Type::Enum("Outer".to_string())),
-            "the outer scope's set must be live"
+            resolve(&child, "Inner"),
+            Some(Type::Enum("Inner".to_string())),
+            "the derived context's shadow must be live under it"
         );
-
-        {
-            let _inner = EnumShadowScope::new(name_set(&["Inner"]));
-            assert_eq!(
-                resolve("Inner"),
-                Some(Type::Enum("Inner".to_string())),
-                "the inner scope's set must be live while it is held"
-            );
-            assert_eq!(
-                resolve("Outer"),
-                Some(Type::StructureRef("Outer".to_string())),
-                "the inner scope REPLACES the ambient set — the outer name must not \
-                 still shadow while the inner guard is held"
-            );
-        }
-
         assert_eq!(
-            resolve("Outer"),
-            Some(Type::Enum("Outer".to_string())),
-            "dropping the inner scope must restore the outer scope's set"
-        );
-
-        drop(outer);
-        assert_eq!(
-            resolve("Outer"),
+            resolve(&child, "Outer"),
             Some(Type::StructureRef("Outer".to_string())),
-            "dropping every scope must leave the ambient shadow set empty"
+            "the derived shadow REPLACES the parent's — the outer name must not \
+             still shadow under the child"
+        );
+        assert_eq!(
+            resolve(&parent, "Outer"),
+            Some(Type::Enum("Outer".to_string())),
+            "deriving the child must leave the parent's shadow in place"
+        );
+        assert_eq!(
+            resolve(&parent, "Inner"),
+            Some(Type::StructureRef("Inner".to_string())),
+            "the child's shadow must not leak into the parent"
         );
     }
 
@@ -7677,6 +7684,50 @@ mod tests {
                 .iter()
                 .map(|d| d.message.clone())
                 .collect::<Vec<_>>(),
+        );
+    }
+
+    // ── The enum shadow as a context value (#8643 step-10) ──
+
+    /// A type parameter `name`, defaulted to the bare name `default` when given.
+    fn type_param_decl(name: &str, default: Option<&str>) -> reify_ast::TypeParamDecl {
+        reify_ast::TypeParamDecl {
+            name: name.into(),
+            bounds: vec![],
+            default: default.map(named_type_expr),
+            span: reify_core::SourceSpan::new(0, 0),
+        }
+    }
+
+    /// #6399's rule, which reads the shadow's GENERIC members: a type-parameter
+    /// default naming a non-generic shadowing enum lowers to the enum, one naming
+    /// a generic shadowing enum keeps the `StructureRef` fallback, and a sibling
+    /// type parameter outranks the shadow.
+    #[test]
+    fn convert_type_params_generic_shadowing_default_keeps_structure_ref() {
+        let shadow = EnumShadow::new(name_set(&["G", "P"]), name_set(&["G"]));
+        let rctx = ResolutionCtx::empty().with_enum_shadow(&shadow);
+        let defaults = |decls: &[reify_ast::TypeParamDecl]| {
+            convert_type_params(decls, &rctx)
+                .into_iter()
+                .map(|tp| tp.default)
+                .collect::<Vec<_>>()
+        };
+
+        assert_eq!(
+            defaults(&[
+                type_param_decl("A", Some("P")),
+                type_param_decl("B", Some("G")),
+            ]),
+            vec![
+                Some(Type::Enum("P".to_string())),
+                Some(Type::StructureRef("G".to_string())),
+            ],
+        );
+        assert_eq!(
+            defaults(&[type_param_decl("A", Some("P")), type_param_decl("P", None)]),
+            vec![Some(Type::StructureRef("P".to_string())), None],
+            "a sibling type parameter named P outranks the shadowing enum P"
         );
     }
 }
