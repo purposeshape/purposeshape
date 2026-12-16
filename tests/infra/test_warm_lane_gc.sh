@@ -487,6 +487,25 @@ assert "A9: missing sibling lib_live_refs.sh exits 2 (wiring error, not runtime 
 assert "A9: stderr names the missing library (fail LOUD, not silent)" \
     bash -c 'printf "%s\n" "$1" | grep -qF "lib_live_refs.sh not found"' _ "$A9_ERR"
 
+# A9b (task 8624): gc takes the lane lock through scripts/lib_lane_lock.sh, and
+# a copy carrying every OTHER sibling lib (lib_live_refs.sh, and task 9611's
+# lib_lane_seed.sh) but not that one is the same wiring error. Its guard sits
+# AFTER theirs, which is why A9's bare copy above still names lib_live_refs.sh
+# first — and why this copy must stage both: without lib_lane_seed.sh the
+# exit 2 below would come from ITS guard and pass for the wrong reason.
+A9B_DIR="$(mktemp -d /tmp/test-gc-a9b-XXXXXX)"
+_TMPDIRS+=("$A9B_DIR")
+cp "$SCRIPT" "$A9B_DIR/warm-lane-gc.sh"
+cp "$REPO_ROOT/scripts/lib_live_refs.sh" "$REPO_ROOT/scripts/lib_lane_seed.sh" "$A9B_DIR/"
+assert "A9b: fixture — the copy has lib_live_refs.sh and lib_lane_seed.sh but no lib_lane_lock.sh" \
+    bash -c '[ -f "$1/lib_live_refs.sh" ] && [ -f "$1/lib_lane_seed.sh" ] && [ ! -e "$1/lib_lane_lock.sh" ]' _ "$A9B_DIR"
+A9B_RC=0
+A9B_ERR="$(bash "$A9B_DIR/warm-lane-gc.sh" --help 2>&1 >/dev/null)" || A9B_RC=$?
+assert "A9b: missing sibling lib_lane_lock.sh exits 2 (wiring error, even for --help)" \
+    test "$A9B_RC" -eq 2
+assert "A9b: stderr names the missing lane-lock library" \
+    bash -c 'printf "%s\n" "$1" | grep -qF "lib_lane_lock.sh not found"' _ "$A9B_ERR"
+
 # A10: a MISSING sibling scripts/lib_lane_seed.sh is the same fail-LOUD wiring
 # error (task 9611), with lib_live_refs.sh present so only the new guard fires.
 A10_DIR="$(mktemp -d /tmp/test-gc-a10-XXXXXX)"
@@ -539,11 +558,12 @@ assert "B3: seed-script received resolved gen path (not symlink)" \
     bash -c 'grep -q "target.gen.1" "$1"' _ "$B_SEED_LOG"
 assert "B4: seed-script received --fresh-checkout" \
     bash -c 'grep -q -- "--fresh-checkout" "$1"' _ "$B_SEED_LOG"
-# gc holds the lane flock on FD 8 (line 417) AND the gen lock (flock -s) on
-# FD 9 (line 461) itself across the seed call, so the seed must NOT re-acquire
-# the lane lock on FD 9 — that would both self-refuse against gc's FD-8 lane
-# lock and clobber gc's FD-9 gen lock. gc therefore passes --assume-lane-lock-held
-# so the seed skips its own (now default-on) acquire (esc-5214/task 5354).
+# gc holds the lane flock on LANE_LOCK_FD 8 (lane_lock_acquire, scripts/
+# lib_lane_lock.sh) AND the gen lock (flock -s) on FD 9 itself across the seed
+# call, so the seed must NOT take the lane lock again — its own acquire would
+# re-open FD 8 and self-refuse against gc's held lane lock. gc therefore passes
+# --assume-lane-lock-held, which seed verifies rather than trusts (task 8624),
+# instead of its default-on acquire (esc-5214/task 5354).
 assert "B4b: seed-script received --assume-lane-lock-held (gc already holds the lane+gen locks; task 5354)" \
     bash -c 'grep -q -- "--assume-lane-lock-held" "$1"' _ "$B_SEED_LOG"
 assert "B5: divergent target marker removed (thinned)" \
@@ -794,6 +814,59 @@ assert "F6: dirty+ahead live-consumer lane _lane-5 divergent marker intact" \
 # Release the locks
 kill "$F4_LOCK_PID" "$F5_LOCK_PID" 2>/dev/null || true
 _BGPIDS=()  # clear so cleanup doesn't double-kill
+
+# ── F-lockdir (task 8624, S20 L1): an UNOPENABLE lane lock is a per-entry
+# PRESERVE, never a sweep abort. A lane lock that cannot even be opened for
+# writing (here: <lane>.lock is a DIRECTORY, so the open fails with EISDIR)
+# proves nothing about the lane's consumer, so gc must keep its hands off that
+# entry — and only that entry: the rest of the pool is still swept. Before the
+# lib, gc's bare `exec 8>` on the lock aborted the WHOLE reclaim under set -e.
+# _lane-1 (lock is a dir) must be preserved; _lane-2 (ordinary, divergent,
+# FREE) must still be reset; task-9998 is a clean, landed ORPHAN that Pass 2
+# would remove (Block C), but its lock is a dir too, so it is preserved.
+FL_ROOT="$F_ROOT/lockdir"
+make_gc_fixture "$FL_ROOT"
+FL_REPO="$FL_ROOT/repo"
+FL_WORKTREES="$FL_ROOT/worktrees"
+FL_BASE="$FL_ROOT/base"
+
+git -C "$FL_REPO" worktree add -q "$FL_WORKTREES/_lane-1"
+mkdir -p "$FL_WORKTREES/_lane-1/target"
+touch "$FL_WORKTREES/_lane-1/target/DIVERGENT_MARKER"
+mkdir "$FL_WORKTREES/_lane-1.lock"
+
+git -C "$FL_REPO" worktree add -q "$FL_WORKTREES/_lane-2"
+mkdir -p "$FL_WORKTREES/_lane-2/target"
+touch "$FL_WORKTREES/_lane-2/target/DIVERGENT_MARKER"
+
+git -C "$FL_REPO" worktree add -q "$FL_WORKTREES/task-9998"
+mkdir "$FL_WORKTREES/task-9998.lock"
+
+FL_SEED_LOG="$FL_ROOT/seed_calls.log"
+FL_SEED_STUB="$FL_ROOT/seed_stub.sh"
+_seed_stub_body > "$FL_SEED_STUB"
+chmod +x "$FL_SEED_STUB"
+export SEED_LOG="$FL_SEED_LOG"
+
+run_helper reclaim \
+    --worktrees-dir "$FL_WORKTREES" \
+    --base-target "$FL_BASE/target" \
+    --seed-script "$FL_SEED_STUB"
+
+assert "F7: an unopenable lane lock does not abort the sweep (exit 0)" \
+    test "$RC" -eq 0
+assert "F8: summary counts _lane-1 and the orphan preserved, _lane-2 reset (reset=1 removed=0 preserved=2)" \
+    bash -c 'printf "%s\n" "$1" | grep -qE "reset=1 removed=0 preserved=2 "' _ "$OUT"
+assert "F9: _lane-2 (ordinary lock) was still reset — its seed stub ran" \
+    bash -c 'test -f "$1" && grep -q "_lane-2" "$1"' _ "$FL_SEED_LOG"
+assert "F10: _lane-1 (lock unopenable) was NOT reset — no seed call, divergent marker intact" \
+    bash -c '{ [ ! -f "$1" ] || ! grep -q "_lane-1" "$1"; } && [ -f "$2" ]' \
+    _ "$FL_SEED_LOG" "$FL_WORKTREES/_lane-1/target/DIVERGENT_MARKER"
+assert "F11: stderr names _lane-1 with a lock-unavailable preserve warn" \
+    bash -c 'printf "%s\n" "$1" | grep -qF "preserving _lane-1: lane lock unavailable"' _ "$ERR_OUT"
+assert "F12: Pass 2 — the orphan task-9998 with an unopenable lock is PRESERVED, not removed" \
+    bash -c '[ -d "$1" ] && printf "%s\n" "$2" | grep -qF "preserving task-9998: lane lock unavailable"' \
+    _ "$FL_WORKTREES/task-9998" "$ERR_OUT"
 
 # ──────────────────────────────────────────────────────────────────────────────
 # Block G — combined PRD δ signal under always-reclaim (task 5326)

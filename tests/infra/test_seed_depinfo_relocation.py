@@ -154,6 +154,9 @@ class SeedWiringFailsClosed(unittest.TestCase):
         self.scripts = tmp / "scripts"
         self.scripts.mkdir()
         shutil.copy2(SEED, self.scripts / SEED.name)
+        # seed sources this lib before anything else, so a copy without it
+        # would refuse on the missing lib, not on the helper under test.
+        shutil.copy2(SEED.parent / "lib_lane_lock.sh", self.scripts / "lib_lane_lock.sh")
         self.lane = self.pool.add_lane("_lane-1")
 
     def assert_seed_refused_naming_the_helper(self):

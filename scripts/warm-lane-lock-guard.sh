@@ -194,7 +194,9 @@ fi
 # scripts/warm-lane-gc.sh:120-136 documents for its own WORKTREES_DIR
 # assignment. On the real host: --mount=/home/leo/src/warm-lanes/worktrees, so
 # the _merge-verify lock is /home/leo/src/warm-lanes/worktrees/_merge-verify.lock.
-LOCK="${LOCK_PATH:-$MOUNT/$LANE.lock}"
+# The path is derived by scripts/lib_lane_lock.sh's lane_lock_path, the one
+# owner of the lane-lock path (task 8624); LOCK_PATH stays the test seam.
+LOCK="${LOCK_PATH:-$(lane_lock_path "$MOUNT/$LANE")}"
 
 # ── check subcommand ───────────────────────────────────────────────────────────
 # The pre-probe line reports only the inputs that were actually consulted: under
