@@ -3,8 +3,9 @@
 //! written as the objective itself, and any margin as a constraint where it
 //! is wanted. The form is recognised as the existing compile recognises it,
 //! an objective whose own expression is a call of that name, under
-//! `minimize` or `maximize`, wherever the objective is written. A call of the
-//! name anywhere else is only an unknown function.
+//! `minimize` or `maximize`, wherever in a definition the objective is
+//! written; one in a purpose's body is the purpose rules' to refuse. A call
+//! of the name anywhere else is only an unknown function.
 
 use reify_ast::{Declaration, ExprKind, MemberDecl};
 use reify_core::{Diagnostic, DiagnosticCode, DiagnosticLabel};

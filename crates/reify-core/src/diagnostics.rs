@@ -6099,7 +6099,9 @@ pub enum DiagnosticCode {
     /// `let`'s value, an assignment in a sub's braces or a keyed entry's, a
     /// named argument of a call or of a sub, or a connect parameter. A type
     /// argument written `auto(free)` and a placement `at auto(free)` are not
-    /// refused. The existing compile accepts the form, and it is not changed.
+    /// refused. An `auto(free)` inside a purpose's body is not given this
+    /// code: the purpose rules refuse every `auto` there (`AutoInPurpose`).
+    /// The existing compile accepts the form, and it is not changed.
     ///
     /// Canonical message: ``"`auto(free)` is not accepted for a value; write
     /// `auto`, and where several values are equally good, add a constraint or
@@ -6113,8 +6115,10 @@ pub enum DiagnosticCode {
     /// Emitted for a `minimize` or `maximize` whose expression is a call of
     /// `cost_robustness_tradeoff`, recognised by name: a cost objective is an
     /// objective like any other, and a margin is written as a constraint
-    /// where it is wanted. The existing compile still accepts the form under
-    /// `minimize`, and it is not changed.
+    /// where it is wanted. An objective inside a purpose's body is not given
+    /// this code: the purpose rules refuse every objective there
+    /// (`ObjectiveInPurpose`). The existing compile still accepts the form
+    /// under `minimize`, and it is not changed.
     ///
     /// Canonical message: ``"`cost_robustness_tradeoff` is not accepted;
     /// write the cost itself as the objective, and any margin as a constraint

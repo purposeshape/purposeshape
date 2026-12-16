@@ -5,7 +5,9 @@
 //! sub's placement, `at auto(free)`: that `auto` is the sub's `pose_expr`
 //! itself, so it is told apart by its slot, not its kind. A type argument
 //! written `auto(free)` is a type expression, never an [`Expr`], so no walk
-//! here sees it. An `auto(free)` another rule refuses is refused here too.
+//! here sees it. An `auto(free)` another rule refuses is refused here too,
+//! except in a purpose's body, which this rule does not walk: the purpose
+//! rules refuse every `auto` there.
 
 use reify_ast::{Declaration, Expr, ExprKind, FnDef, MemberDecl};
 use reify_core::{Diagnostic, DiagnosticCode, DiagnosticLabel};
