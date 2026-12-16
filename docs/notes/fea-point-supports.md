@@ -52,7 +52,11 @@ three finite `Length` components.
     `FeaPointTargetFieldInvalid`. The message names `PointSupport #<i>:
     <field>`, with `i` the support's 0-based position in its list (`supports`
     for the static solve, `ModalOptions.boundary_conditions` for modal), and
-    the Error is labelled at the support's construction site.
+    the Error is labelled at the support's construction site. From `.ri`
+    source the compiler's type check already refuses a `Point2` or `Vector3`
+    for `at : Point3<Length>`, so the decoder's arity check is a backstop; a
+    non-finite `at` does reach it (a `Length` product that overflows
+    evaluates to `inf m`).
   - A component or radius that is not a `Length` stays
     `DimensionedArgRejected`.
   - An unresolved (`Undef`) field fails quietly, as every unresolved input

@@ -143,20 +143,33 @@ Delivered checks:
   Repointed from `extract_point3_si\(` in node_patch.rs by esc-8251-2 (2026-12-16). Accepted gap: a
   rename false-FAILs; the field-error e2e rows are the cover. **PASS**. Check: grep `read_point3\(`
   present in `crates/reify-eval/src/compute_targets/stdlib_inputs/point_target.rs`.
-- `reader-keeps-7189-strictness` — producer-self (F5, seat C surprise 3) — extract_point3_si today
-  accepts >=3 components (pinned by extract_point3_si_ignores_trailing_components_past_three),
-  checks no finiteness and errors with FeaValueShapeError naming no field, index or span;
-  read_length_point3 is exact-3, finite, and names 'PointSupport #i: at'. α adopts 7189's rules and
-  retires the trailing-components test. **PASS**. Check: manual — behavioural: α's unit tests plus
-  point_support_e2e rows for a 2-component at, a non-finite coordinate and a negative radius, each
-  naming 'PointSupport #i: <field>'.
-- `radius-nonnegative-at-rust-boundary` — G6 branch 4, producer-self (Q-D) — the .ri 'constraint
-  radius >= 0mm' is inert (F2: a template constraint is evaluated against the template default only;
-  radius -1mm/-10mm -> OK, exit 0; seat A rows 4/5c/5d; #5765 pending, #6609 deferred). 7189's
-  point_support.rs::read_radius already rejects radius < 0; α moves it into the shared reader and
-  drops the .ri constraint from PointSupport. **PASS**. Check: manual — observed by α's
-  negative-radius e2e row (coded FeaPointTargetFieldInvalid); removing the inert .ri line is not
-  grep-checkable without matching documentation prose.
+- `reader-keeps-7189-strictness` — producer-self (F5, seat C surprise 3) — at α's branch base
+  PointSupport already read `at` through stdlib_inputs::read_point3 (exact 3, finite, Length), since
+  #7189 landed recut onto the S15 typed decoder; the read_length_point3 this row first cited belonged
+  to task/7189's 676fde4c10 shape and never landed. The lax reader was
+  elastic_static.rs::extract_point3_si: it accepted >=3 components (pinned by
+  extract_point3_si_ignores_trailing_components_past_three) and checked no finiteness. α makes
+  extract_point3_si the AABB adapter over read_point3, retires that test for
+  extract_point3_si_rejects_trailing_components_past_three and
+  extract_point3_si_rejects_a_non_finite_component, and labels a placement fault
+  'PointSupport #i: <field>' (FeaPointTargetFieldInvalid) through
+  stdlib_inputs/point_target.rs::decode_point_target. **PASS**. Check: manual — behavioural. A
+  2-component or Vector3 `at` is unreachable from .ri source: the compiler's type check refuses it
+  for `at : Point3<Length>` (measured 2026-12-16 with `reify eval`), so the wrong-arity case is
+  unit-covered only, by stdlib_inputs/point_target.rs's tests and extract_point3_si's exact-3 tests.
+  A non-finite `at` is reachable (`1e300mm * 1e300` evaluates to `inf m`) and has the static
+  point_support_e2e row static_non_finite_at_point_support_is_a_field_error; a negative radius has
+  static and modal rows. Each names 'PointSupport #i: <field>'.
+- `radius-nonnegative-at-rust-boundary` — G6 branch 4, producer-self (Q-D) — a .ri 'constraint
+  radius >= 0mm' would be inert (F2: a template constraint is evaluated against the template default
+  only; radius -1mm/-10mm -> OK, exit 0; seat A rows 4/5c/5d; #5765 pending, #6609 deferred). The
+  constraint was already absent from the stdlib PointSupport at α's branch base (fea_multi_case.ri
+  states the decoder refuses a negative radius), and #7189's decoder already refused radius < 0. α
+  moves that refusal into the shared placement read,
+  stdlib_inputs/point_target.rs::decode_point_target, coded FeaPointTargetFieldInvalid. **PASS**.
+  Check: manual — observed by α's static and modal negative-radius e2e rows (coded
+  FeaPointTargetFieldInvalid); the constraint's absence from the .ri is not grep-checkable without
+  matching documentation prose.
 - `code-FeaPointOffBody` — producer-self (C9; Q-A: under recommendation (1) #7189 mints it during
   its rebase — present either way) — Error; message names the kind, at, the distance and h_max.
   Replaces the code-less point_support.rs::labelled_error site through which off-body Errors flow

@@ -325,6 +325,40 @@ structure PointSupportNegativeRadius {
     );
 }
 
+/// A non-finite `at` reaches the decoder from `.ri` source (a Length
+/// product that overflows evaluates to `inf m`) and fails the solve as a
+/// field error at its list index. A wrong-arity `at` never gets here: the
+/// compiler's type check refuses a `Point2` or `Vector3` for
+/// `at : Point3<Length>`, so that case is covered by the decoder's unit
+/// tests only.
+#[test]
+fn static_non_finite_at_point_support_is_a_field_error() {
+    let eval = eval_source(
+        r#"
+structure PointSupportNonFiniteAt {
+    param length : Length = 200mm
+    let width  = 20mm
+    let height = 10mm
+    let overflow = 1e300mm * 1e300
+    let supports = [
+        PointSupport(at: point3(10mm, 0mm, 5mm)),
+        PointSupport(at: point3(overflow, 0mm, 5mm))
+    ]
+    let result = solve_elastic_static(
+        Steel_AISI_1045(), length, width, height, [Gravity()], supports,
+        ElasticOptions(deterministic: true)
+    )
+}
+"#,
+    );
+    assert_failed_with(
+        &eval,
+        "PointSupportNonFiniteAt",
+        DiagnosticCode::FeaPointTargetFieldInvalid,
+        &["PointSupport #1: at", "a finite number", "inf"],
+    );
+}
+
 // ── static: the shell route never silently drops point supports ──────────────
 
 /// A thin steel plate (H / min(L, W) = 0.02 < shell_threshold 0.2, so `Auto`
