@@ -9,8 +9,8 @@
 //! something or not, is not deterministic.
 
 use reify_eval_core::{
-    Budget, Builder, Core, Cx, Declaration, Event, Failure, Hash128, Input, InputKey, Kind, KindId,
-    Outcome, Path, Previous, Produced, Ref, Request, Value, Wanted,
+    Binding, Budget, Builder, Core, Cx, Declaration, Event, Failure, Hash128, Input, InputKey,
+    Kind, KindId, Outcome, Path, Previous, Produced, Ref, Request, Step, Value, Wanted,
 };
 
 use crate::toy::{self, Contented, Got};
@@ -351,15 +351,17 @@ fn warm_answers_stay_within_tolerance_of_cold_along_a_chain_of_small_edits() {
 /// the input "offset", where w is a warm node of tolerance 1 whose target
 /// is u.
 fn solve_over_warm(problem: &[i64], offset: i64) -> Vec<(InputKey, Input)> {
-    solve_through(problem, offset, warm::warm(toy::sibling(&["u"]), 1), [])
+    solve_through(problem, offset, warm::warm(toy::sibling(&["u"]), 1), [], [])
 }
 
-/// `solve_over_warm`'s root scope "r" with `w` declared as `w` says, and
+/// `solve_over_warm`'s root scope "r" with `w` declared as `w` says, the
+/// cell k reading the terms `k_terms` after w and the input "offset", and
 /// the members `more` beside the others.
 fn solve_through<'a>(
     problem: &[i64],
     offset: i64,
     w: Declaration,
+    k_terms: impl IntoIterator<Item = Binding>,
     more: impl IntoIterator<Item = (&'a str, Declaration)>,
 ) -> Vec<(InputKey, Input)> {
     let members = [
@@ -375,7 +377,11 @@ fn solve_through<'a>(
         ("w", w),
         (
             "k",
-            toy::cell_over([toy::sibling(&["w"]), toy::input("offset")]),
+            toy::cell_over(
+                [toy::sibling(&["w"]), toy::input("offset")]
+                    .into_iter()
+                    .chain(k_terms),
+            ),
         ),
     ];
     let mut inputs = toy::root_scope("r", toy::members(members.into_iter().chain(more))).to_vec();
@@ -393,12 +399,76 @@ fn with_w2(problem: &[i64], offset: i64, t2: i64) -> Vec<(InputKey, Input)> {
         problem,
         offset,
         warm::warm(toy::sibling(&["u"]), 1),
+        [],
         [
             ("c2", toy::cell_over([toy::input("t2")])),
             ("w2", warm::warm(toy::sibling(&["c2"]), 1)),
         ],
     );
     inputs.push(toy::named("t2", t2));
+    inputs
+}
+
+/// What makes a toy solve over the unknown u of a root scope "r" open its
+/// view inside an outer solve's trial over u, so that the outer solve's run
+/// is filed nowhere (contract 6, "When nothing is filed"): a collection e of
+/// u elements, each a scope holding a toy solve t over its own unknown v
+/// (the problem v = 0, one constraint, the cell d over v). Element 0 is
+/// declared by e's answer, which depends on u, so under a trial over u its
+/// solve t opens its view inside the trial's. A term reading e/0/v is always
+/// 0.
+struct NestedOpener {
+    /// The member "e" of the root scope.
+    member: (&'static str, Declaration),
+    /// The host inputs the elements read.
+    inputs: Vec<(InputKey, Input)>,
+    /// A binding to element 0's v, to read as a term of the cell k.
+    term: Binding,
+}
+
+fn nested_opener() -> NestedOpener {
+    let element_members = toy::members([
+        ("v", toy::solved_int(toy::sibling(&["t"]), 0)),
+        (
+            "t",
+            toy::solve(
+                toy::input("v.problem"),
+                [toy::sibling(&["v"])],
+                [toy::sibling(&["d"])],
+            ),
+        ),
+        ("d", toy::cell_over([toy::sibling(&["v"])])),
+    ]);
+    NestedOpener {
+        member: (
+            "e",
+            toy::collection(toy::sibling(&["u"]), toy::input("element")),
+        ),
+        inputs: vec![
+            toy::named("element", toy::scope("element.members")),
+            toy::named("element.members", element_members),
+            toy::named("v.problem", toy::ints([0], 1)),
+        ],
+        term: Binding::Declarer(vec![Step::named("e"), Step::index(0), Step::named("v")]),
+    }
+}
+
+/// `solve_over_warm`'s root scope "r" whose cell k also reads e/0/v of a
+/// `nested_opener`, always 0: s is a view-opener whose run is filed nowhere.
+fn solve_over_warm_opened_inside(problem: &[i64], offset: i64) -> Vec<(InputKey, Input)> {
+    let NestedOpener {
+        member,
+        inputs: opener_inputs,
+        term,
+    } = nested_opener();
+    let mut inputs = solve_through(
+        problem,
+        offset,
+        warm::warm(toy::sibling(&["u"]), 1),
+        [term],
+        [member],
+    );
+    inputs.extend(opener_inputs);
     inputs
 }
 
@@ -655,6 +725,66 @@ fn a_displaced_non_deterministic_solve_answer_is_still_handed_to_a_fresh_core() 
     );
     assert_eq!(
         told_by_fresh_core(&core, solve_over_warm(&[3, 4, 5], -5), &["s"]),
+        [s],
+        "a fresh core handed the session's non-deterministic results answers s as the session \
+         did; the session's w = {w:?} and k = {k:?} ({trimmed} results trimmed)"
+    );
+}
+
+/// A FINDING put to Leo under PRD section 6 (task #11997), not a ruled
+/// answer; it FAILS on this branch by design, and stays failing as written
+/// until Leo rules and a later change lands. The model of
+/// `a_displaced_non_deterministic_solve_answer_is_still_handed_to_a_fresh_core`
+/// with the solve's run filed nowhere instead of displaced, and no limit on
+/// alternatives: `solve_over_warm_opened_inside`, whose cell k also reads
+/// e/0/v, so that under the outer solve's trial the inner solve t opens its
+/// view inside the outer view (contract 6, "When nothing is filed"). S1,
+/// offset -4, is told s, u, w and k (4, 4, 4, 0), and no non-deterministic
+/// solve result is stored. S2, offset -5, is asked s alone and its request
+/// is left live: s answers u = 5, and still none is stored, since the outer
+/// solve's run is in no store. Before any trim a fresh core handed the
+/// session's non-deterministic results answers s = 5 as well, as it runs
+/// the trials itself: the answer is not handed, and G0 holds. After a trim
+/// removes the trials' results, S2 is asked s, w and k again and the session
+/// still answers s = 5, while the fresh core's trials find no candidate
+/// holds.
+#[test]
+fn a_non_deterministic_solve_answer_filed_nowhere_is_still_handed_to_a_fresh_core() {
+    let mut core = builder().build();
+    let s1 = core.snapshot(solve_over_warm_opened_inside(&[3, 4, 5], -4));
+    assert_eq!(
+        told(&mut core, &s1, &[&r("s"), &r("u"), &r("w"), &r("k")]),
+        [Got::solution(4), Got::Int(4), Got::Int(4), Got::Int(0)]
+    );
+    assert_eq!(not_deterministic(&core, toy::Solve::ID), 0);
+    let s2 = toy::edited(&s1, [toy::named("offset", -5_i64)]);
+    let (solving, events) = toy::evaluate_to_idle(&mut core, &s2, &[&r("s")]);
+    let s = toy::got(toy::answer_at(&events, &solving, &r("s")));
+    assert_eq!(s, Got::solution(5), "the trials are cold, w = u");
+    assert_eq!(
+        not_deterministic(&core, toy::Solve::ID),
+        0,
+        "the outer solve's run is filed nowhere, and the inner solves' results claim determinism"
+    );
+    assert_eq!(
+        told_by_fresh_core(&core, solve_over_warm_opened_inside(&[3, 4, 5], -5), &["s"]),
+        [s.clone()],
+        "before any trim the answer is not handed, and the fresh core's own trials agree"
+    );
+    let trimmed = core.counters().results_trimmed();
+
+    core.trim();
+
+    let trimmed = core.counters().results_trimmed() - trimmed;
+    assert!(trimmed > 0, "the trials' results, which nothing holds");
+    let (reading, events) = toy::evaluate_to_idle(&mut core, &s2, &[&r("s"), &r("w"), &r("k")]);
+    let [session_s, w, k] =
+        [r("s"), r("w"), r("k")].map(|path| toy::got(toy::answer_at(&events, &reading, &path)));
+    core.end(reading);
+    core.end(solving);
+    assert_eq!(session_s, s, "the live index still answers with the same s");
+    assert_eq!(
+        told_by_fresh_core(&core, solve_over_warm_opened_inside(&[3, 4, 5], -5), &["s"]),
         [s],
         "a fresh core handed the session's non-deterministic results answers s as the session \
          did; the session's w = {w:?} and k = {k:?} ({trimmed} results trimmed)"
@@ -981,7 +1111,7 @@ impl Kind for AsksChanged {
 fn a_solve_whose_trial_ran_a_node_that_asked_only_what_changed_is_not_deterministic() {
     let mut core = builder().build();
     let w = Declaration::new(AsksChanged::ID).bind("target", toy::sibling(&["u"]));
-    let snapshot = core.snapshot(solve_through(&[5], -5, w, []));
+    let snapshot = core.snapshot(solve_through(&[5], -5, w, [], []));
     assert_eq!(told(&mut core, &snapshot, &[&r("s")]), [Got::solution(5)]);
     assert_eq!(not_deterministic(&core, AsksChanged::ID), 0);
     assert_eq!(not_deterministic(&core, toy::Solve::ID), 1);
@@ -994,7 +1124,7 @@ fn a_solve_whose_trial_ran_a_node_that_asked_only_what_changed_is_not_determinis
 fn a_solve_whose_trials_ran_only_kinds_that_never_ask_keeps_its_claim() {
     let mut core = builder().build();
     let w = toy::cell_over([toy::sibling(&["u"])]);
-    let snapshot = core.snapshot(solve_through(&[3, 4, 5], -5, w, []));
+    let snapshot = core.snapshot(solve_through(&[3, 4, 5], -5, w, [], []));
     assert_eq!(told(&mut core, &snapshot, &[&r("s")]), [Got::solution(5)]);
     assert_eq!(not_deterministic(&core, toy::Solve::ID), 0);
 }
