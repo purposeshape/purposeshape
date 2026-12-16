@@ -8,7 +8,9 @@ use std::path::Path;
 
 use reify_test_support::workspace_root::workspace_root;
 
-use crate::fixture_sources::{Fixture, census, part_one, part_two, union};
+use crate::fixture_sources::{
+    Fixture, both_refuse_by_a_ruling, census, part_one, part_two, union,
+};
 use crate::fixture_tree::fixture_repo;
 use crate::report;
 use crate::sweep::{Category, Sweep, sweep};
@@ -61,7 +63,7 @@ fn assert_every_tracked_file_counted(root: &Path, sweep: &Sweep) {
 }
 
 fn the_fixture_list() {
-    let files = union([census(), part_one(), part_two()]);
+    let files = union([census(), part_one(), both_refuse_by_a_ruling(), part_two()]);
     let repo = fixture_repo(&files.iter().map(Fixture::source).collect::<Vec<_>>());
     let sweep = sweep(repo.path());
     assert_every_tracked_file_counted(repo.path(), &sweep);
