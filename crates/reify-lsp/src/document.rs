@@ -655,32 +655,44 @@ mod tests {
         );
     }
 
+    /// The only source of `Pulley` for [`FEATURE_GATED_ENTRY`].
+    const PULLEY_PARTS: &str =
+        "module parts\npub structure def Pulley {\n    param d : Length = 10mm\n}\n";
+
+    /// An entry whose `#cfg(feature = "pulleys")`-gated import is the only
+    /// source of `Pulley`, referenced in type position: an unknown-type Error
+    /// under the host default, none under `feature=pulleys`.
+    const FEATURE_GATED_ENTRY: &str = "module main\n#cfg(feature = \"pulleys\")\nimport parts\n\nstructure def Rig {\n    param marker : Pulley\n}\n";
+
+    /// Write [`PULLEY_PARTS`] as `parts.ri` and [`FEATURE_GATED_ENTRY`] as
+    /// `main.ri` into a fresh tempdir. Return the guard that keeps the
+    /// directory on disk, and the entry's URI.
+    fn feature_gated_entry_on_disk() -> (reify_test_support::temp_dirs::TempDir, Url) {
+        let guard = reify_test_support::prefixed_tempdir("reify-lsp-document-cfg-");
+        std::fs::write(guard.path().join("parts.ri"), PULLEY_PARTS).expect("write parts.ri");
+        let entry = guard.path().join("main.ri");
+        std::fs::write(&entry, FEATURE_GATED_ENTRY).expect("write main.ri");
+        let uri = Url::from_file_path(&entry).expect("file uri");
+        (guard, uri)
+    }
+
+    /// The messages of `analysis`'s compile Errors that name `Pulley`.
+    fn errors_naming_pulley(analysis: &Analysis) -> Vec<String> {
+        analysis
+            .compiled()
+            .diagnostics
+            .iter()
+            .filter(|d| d.severity == reify_core::Severity::Error && d.message.contains("Pulley"))
+            .map(|d| d.message.clone())
+            .collect()
+    }
+
     /// The memo compiles under the store's session cfg, and changing that cfg
     /// re-stamps every open document; setting the same cfg again is a no-op
     /// that keeps the warm memo.
     #[test]
     fn analysis_memo_compiles_under_the_session_cfg() {
-        use reify_compiler::cfg::CfgSet;
-        use reify_core::Severity;
-
-        const PARTS: &str =
-            "module parts\npub structure def Pulley {\n    param d : Length = 10mm\n}\n";
-        const FEATURE_GATED_ENTRY: &str = "module main\n#cfg(feature = \"pulleys\")\nimport parts\n\nstructure def Rig {\n    param marker : Pulley\n}\n";
-        let errors_naming_pulley = |analysis: &crate::analysis::Analysis| -> Vec<String> {
-            analysis
-                .compiled()
-                .diagnostics
-                .iter()
-                .filter(|d| d.severity == Severity::Error && d.message.contains("Pulley"))
-                .map(|d| d.message.clone())
-                .collect()
-        };
-
-        let guard = reify_test_support::prefixed_tempdir("reify-lsp-document-cfg-");
-        std::fs::write(guard.path().join("parts.ri"), PARTS).expect("write parts.ri");
-        let entry = guard.path().join("main.ri");
-        std::fs::write(&entry, FEATURE_GATED_ENTRY).expect("write main.ri");
-        let uri = Url::from_file_path(&entry).expect("file uri");
+        let (_guard, uri) = feature_gated_entry_on_disk();
 
         let mut store = DocumentStore::new();
         store.open(uri.clone(), FEATURE_GATED_ENTRY.to_string(), 1);
@@ -710,6 +722,31 @@ mod tests {
         assert!(
             Arc::ptr_eq(&selected, &kept),
             "an unchanged cfg must keep the document's warm analysis memo"
+        );
+    }
+
+    /// `state_for` builds the state the store would hold for a text at a URI,
+    /// stamped with the session cfg, without storing it: what the server
+    /// diagnoses an unopened URI with (defect review:9326:76f8424fd8a5).
+    #[test]
+    fn state_for_stamps_the_session_cfg_without_storing() {
+        let (_guard, uri) = feature_gated_entry_on_disk();
+
+        let mut store = DocumentStore::new();
+        assert!(
+            store.set_session_cfg(CfgSet::from_args(["feature=pulleys"]).expect("valid cfg")),
+            "precondition: feature=pulleys differs from the host default"
+        );
+        let state = store.state_for(uri.clone(), FEATURE_GATED_ENTRY.to_string(), 1);
+        let errors = errors_naming_pulley(&state.analysis());
+        assert!(
+            errors.is_empty(),
+            "state_for must stamp the session cfg, under which the import is live; \
+             expected no Pulley error, got {errors:?}"
+        );
+        assert!(
+            store.get(&uri).is_none(),
+            "state_for must not store the state it builds"
         );
     }
 
