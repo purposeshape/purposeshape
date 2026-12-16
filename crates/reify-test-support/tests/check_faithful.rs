@@ -100,9 +100,12 @@ pub structure def Assembly { sub b = Bearing<auto: Seal>() }
 fn the_real_checker_rejects_infeasible_auto_candidates() {
     let faithful = check_source_as("bearing", INFEASIBLE_AUTO);
     assert!(
-        faithful.diagnostics.iter().any(|d| d.phase == FaithfulPhase::Check
-            && d.diagnostic.severity == Severity::Error
-            && d.diagnostic.code == Some(DiagnosticCode::AutoTypeParamNoCandidate)),
+        faithful
+            .diagnostics
+            .iter()
+            .any(|d| d.phase == FaithfulPhase::Check
+                && d.diagnostic.severity == Severity::Error
+                && d.diagnostic.code == Some(DiagnosticCode::AutoTypeParamNoCandidate)),
         "the real checker must reject the constant-false candidate with \
          E_AUTO_TYPE_PARAM_NO_CANDIDATE, got: {:?}",
         faithful.diagnostics

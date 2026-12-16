@@ -3,28 +3,41 @@
 //! module header against the file's location, and re-homes import diagnostics
 //! onto the entry. The one difference from `reify check` is the constraint
 //! checker: every constraint is Indeterminate, as at compile time.
+//!
+//! [`compile_as_check`] is the one derivation of `reify check`'s front end
+//! (reify-cli `parse_and_compile_program`); this module and the check-faithful
+//! rung (`crate::check_faithful`) both compile through it and differ only in
+//! the checker they pass and the shape they report parse errors in.
 
 use std::path::Path;
 
+use reify_ast::ParseError;
 use reify_compiler::cfg::CfgSet;
 use reify_compiler::parse_with_stdlib;
 use reify_compiler::program::{self, CompiledProgram};
 use reify_core::ModulePath;
-use reify_ir::Satisfaction;
+use reify_ir::{ConstraintChecker, Satisfaction};
 
 use crate::mocks::MockConstraintChecker;
 
-/// Compile `source` as if it were the file at `path`. A source that does not
-/// parse is `Err` with its parse error messages.
-pub fn compile_entry_source(path: &Path, source: &str) -> Result<CompiledProgram, Vec<String>> {
+/// `reify check`'s front end on `source` as the file at `path`: parse with the
+/// stdlib's names under the module path the file stem names (`unnamed` for a
+/// stem that is not UTF-8, as the CLI does), stop at the parse errors if there
+/// are any, otherwise run the strict program compile with user imports
+/// resolved from `path`'s directory, the host cfg (the CLI's default with no
+/// `--cfg`) and `checker`.
+pub(crate) fn compile_as_check(
+    path: &Path,
+    source: &str,
+    checker: &dyn ConstraintChecker,
+) -> Result<CompiledProgram, Vec<ParseError>> {
     let stem = path
         .file_stem()
-        .unwrap_or_default()
-        .to_string_lossy()
-        .into_owned();
-    let parsed = parse_with_stdlib(source, ModulePath::single(&stem));
+        .and_then(|s| s.to_str())
+        .unwrap_or("unnamed");
+    let parsed = parse_with_stdlib(source, ModulePath::single(stem));
     if !parsed.errors.is_empty() {
-        return Err(parsed.errors.iter().map(|e| e.message.clone()).collect());
+        return Err(parsed.errors);
     }
     Ok(program::compile_program_with_parsed_entry(
         path,
@@ -32,8 +45,19 @@ pub fn compile_entry_source(path: &Path, source: &str) -> Result<CompiledProgram
         &parsed,
         &program::entry_dir_resolver(path),
         &CfgSet::host_default(),
-        &MockConstraintChecker::new().with_default(Satisfaction::Indeterminate),
+        checker,
     ))
+}
+
+/// Compile `source` as if it were the file at `path`. A source that does not
+/// parse is `Err` with its parse error messages.
+pub fn compile_entry_source(path: &Path, source: &str) -> Result<CompiledProgram, Vec<String>> {
+    compile_as_check(
+        path,
+        source,
+        &MockConstraintChecker::new().with_default(Satisfaction::Indeterminate),
+    )
+    .map_err(|errors| errors.into_iter().map(|e| e.message).collect())
 }
 
 /// [`compile_entry_source`] over the file's own contents.

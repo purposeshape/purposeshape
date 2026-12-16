@@ -8,6 +8,9 @@ pub mod adoption_ratchet;
 pub mod bare_scalar;
 pub mod bin_run;
 pub mod builders;
+// The check-faithful rung needs the real SimpleConstraintChecker.
+#[cfg(feature = "check-faithful")]
+pub mod check_faithful;
 mod compile;
 mod compiled_problem;
 pub mod ctor_conformance;
@@ -64,6 +67,7 @@ pub mod workspace_sweep;
 // E0659 ambiguity at every such use site. Their readers spell the module path.
 // - `adoption_ratchet`
 // - `bin_run`
+// - `check_faithful`
 // - `ctor_conformance_debt`
 // - `design_files`
 // - `examples_corpus`
