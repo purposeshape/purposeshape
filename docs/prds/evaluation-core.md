@@ -535,7 +535,7 @@ The crate has two boundaries: with a node kind, and with a host. In this PRD the
 | H7 | A request runs out of its budget | a paths budget smaller than the demand needs | one error for the request; nothing stored for it; a second request is not stopped | η |
 | H8 | A limit setting changes | a design legal at depth 3, with the depth setting lowered to 2 and raised again | the failure appears at exactly the paths too deep, and goes when the setting is raised | ξ₃ |
 | H9 | Two demands of different priority | what is displayed, and a summary | among bodies ready together, what the first needs runs first | τ |
-| H10 | "Why" and "what depends on this" | any answered path with a deterministic result | the debug mode's re-run of its body asks for exactly what `reads` lists and gives its result; `readers` is the inverse of `reads` | υ |
+| H10 | "Why" and "what depends on this" | any answered path with a deterministic result | for a node that opened no view, the debug mode's re-run of its body asks for exactly what `reads` lists, in that order, and gives its result; for a node that opened a view, `reads` lists its reads before the view and then the members its trials rested on, and its re-run asks as its first run did; `readers` is the inverse of `reads` | υ |
 | H11 | The same snapshot, evaluated fresh and after a history | any sequence of section 5.5 | the answers are equal (G0) | γ onward |
 
 ## 11. Tasks, holds and priority
@@ -716,7 +716,7 @@ Signals are named tests that run in the merge gate. A name in `code font` is a t
 - **υ (#10576). What an answer read, and what read it** (contract 2.4).
   `core.reads(snapshot, path)`, which includes each child the answer declared, and `core.readers(snapshot, path)`. The form of `Read` is this leaf's: `reads` lists, in the order they were made, the paths the answer read, the declaration reads made while turning a ref into a path, and each child the answer declared with its step; for a node that opened a view, its reads before the view and then the members of what its trials rested on (contract 6). The reference interpreter records reads in the same form.
   *Edits:* `index`, `host`.
-  *Signal:* on generated designs, with the debug mode re-running every body that claimed determinism (leaf ο), each re-run asks for exactly what `reads` lists, in that order, and reproduces its result; `readers` is the inverse of `reads` over the answered paths; for a node that opened no view, `reads` equals the reads the reference interpreter made; `read_all_of_child_declarations_starts_every_child_before_waiting`, whose last clause (the children are recorded in the order given) needs `reads`.
+  *Signal:* on generated designs, with the debug mode re-running every body that claimed determinism (leaf ο), each re-run of a node that opened no view asks for exactly what `reads` lists, in that order, and reproduces its result, and each re-run of a node that opened a view asks as its first run did and reproduces its result; `readers` is the inverse of `reads` over the answered paths; for a node that opened no view, `reads` equals the reads the reference interpreter made; `read_all_of_child_declarations_starts_every_child_before_waiting`, whose last clause (the children are recorded in the order given) needs `reads`.
   *Prereqs:* π. *Unlocks:* φ.
 
 **Phase 5. Acceptance and close.**

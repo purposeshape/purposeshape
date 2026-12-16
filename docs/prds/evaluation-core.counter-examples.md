@@ -569,7 +569,7 @@ Kinds of test: a *named regression* is one test with the model as written; a *co
 - **Model:** Toy solver whose start is previous's point when given, else a fixed cold start, visiting a start-dependent trial sequence; constraint cells c2 and c3 are guarded on x so different trials read different constraints.
 - **Sequence:** S1: evaluate demand {solve} (cold, no previous) → S2 = S1.edit(c3's source); evaluate {solve} (warm, previous = run 1) → S3 = S2.edit(revert c3); evaluate {solve} → an identical solve instance with no previous is demanded in S2
 - **What went wrong in the draft reviewed:** B2 required the same requests in the same order given the same answers and the store was a decision tree over ordered reads; warm-started trials read in a different order, so one prefix needed two 'next read' entries: an orphaned branch, or a solve that was never reused.
-- **What the contract requires:** S2: the solve body runs once and its result is filed beside R1 without displacing it. S3: no solve body run. Every answer equals a fresh evaluation handed the same non-deterministic result. Not determined by the text: which alternative is returned when two apply.
+- **What the contract requires:** S2: the solve body runs once and its result is filed beside R1 without displacing it. S3: no solve body run. Every answer equals a fresh evaluation handed the same non-deterministic result. When two alternatives apply, the lookup tries them oldest first and any that applies is acceptable (contract 6, "Alternatives").
 
 ## Leaf ρ: Ownership, trimming and release
 
