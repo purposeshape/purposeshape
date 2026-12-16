@@ -2182,6 +2182,7 @@ fn parent_handles_for_op(op: &GeometryOp) -> ParentHandles<'_> {
             | GeometryOp::ArbitraryPattern { target, .. }
             | GeometryOp::Draft { target, .. }
             | GeometryOp::Thicken { target, .. }
+            | GeometryOp::ThickenAsymmetric { target, .. }
             | GeometryOp::OffsetCurve { target, .. }
             | GeometryOp::OffsetSolid { target, .. }
             | GeometryOp::OffsetSurface { target, .. }
@@ -2295,6 +2296,7 @@ fn substitute_op_parents(
             | GeometryOp::ArbitraryPattern { target, .. }
             | GeometryOp::Draft { target, .. }
             | GeometryOp::Thicken { target, .. }
+            | GeometryOp::ThickenAsymmetric { target, .. }
             | GeometryOp::OffsetCurve { target, .. }
             | GeometryOp::OffsetSolid { target, .. }
             | GeometryOp::OffsetSurface { target, .. }
@@ -2581,6 +2583,8 @@ fn compiled_geometry_op_to_operation(op: &CompiledGeometryOp) -> Operation {
             ModifyKind::Shell => Operation::ModifyShell,
             ModifyKind::Draft => Operation::ModifyDraft,
             ModifyKind::Thicken => Operation::ModifyThicken,
+            // Same BRep capability row as Thicken; see GEOMETRY_OP_DESCRIPTORS.
+            ModifyKind::ThickenAsymmetric => Operation::ModifyThicken,
             ModifyKind::ZoneSlab => Operation::ModifyZoneSlab,
             ModifyKind::OffsetSolid => Operation::ModifyOffsetSolid,
             ModifyKind::OffsetSurface => Operation::ModifyOffsetSurface,

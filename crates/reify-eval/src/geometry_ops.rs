@@ -3095,6 +3095,26 @@ fn modify_thicken(
     })
 }
 
+fn modify_thicken_asymmetric(
+    kind: &reify_compiler::ModifyKind,
+    target_id: GeometryHandleId,
+    args: &[(String, reify_ir::CompiledExpr)],
+    env: &OpEnv<'_>,
+    diagnostics: &mut Vec<Diagnostic>,
+) -> Result<reify_ir::GeometryOp, String> {
+    // R7 LENGTH chokepoint (task 5744, units-length gamma). ONE group read, not
+    // two `?`-chained single-slot calls: a bare `above`/`below` pair is written
+    // as one gesture, so both must be diagnosed in the SAME build (mirrors
+    // `modify_chamfer_asymmetric`'s `d1`/`d2` group read).
+    let [above, below] =
+        required_length_values(["above", "below"], kind, args, env, diagnostics)?;
+    Ok(reify_ir::GeometryOp::ThickenAsymmetric {
+        target: target_id,
+        above,
+        below,
+    })
+}
+
 fn modify_zone_slab(
     kind: &reify_compiler::ModifyKind,
     target_id: GeometryHandleId,
@@ -4741,6 +4761,10 @@ static MODIFY_COMPILERS: &[(reify_compiler::ModifyKind, ModifyCompileFn)] = &[
     (reify_compiler::ModifyKind::Shell, modify_shell),
     (reify_compiler::ModifyKind::Draft, modify_draft),
     (reify_compiler::ModifyKind::Thicken, modify_thicken),
+    (
+        reify_compiler::ModifyKind::ThickenAsymmetric,
+        modify_thicken_asymmetric,
+    ),
     (reify_compiler::ModifyKind::ZoneSlab, modify_zone_slab),
     (reify_compiler::ModifyKind::OffsetSolid, modify_offset_solid),
     (reify_compiler::ModifyKind::OffsetSurface, modify_offset_surface),

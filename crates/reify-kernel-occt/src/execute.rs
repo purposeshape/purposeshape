@@ -588,6 +588,22 @@ pub(crate) fn execute(
                 .map_err(FfiFault::from)?;
             ArmOutcome::New(built, ReprPolicy::Classify)
         }
+        GeometryOp::ThickenAsymmetric {
+            target,
+            above,
+            below,
+        } => {
+            let shape = store.get(*target)?;
+            let above = extract_length_f64(above, op, "above")?;
+            let below = extract_length_f64(below, op, "below")?;
+            validate_all_positive_finite(
+                &[above, below],
+                "asymmetric thicken offsets must be finite positive values",
+            )?;
+            let built = ffi::ffi::make_thicken_asymmetric(shape, above, below)
+                .map_err(FfiFault::from)?;
+            ArmOutcome::New(built, ReprPolicy::Classify)
+        }
         GeometryOp::OffsetCurve {
             target,
             distance,

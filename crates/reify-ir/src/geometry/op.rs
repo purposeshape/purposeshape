@@ -546,6 +546,19 @@ pub enum GeometryOp {
         target: GeometryHandleId,
         offset: Value,
     },
+    /// Thicken a single planar face asymmetrically: `above` on the side of its
+    /// outward normal, `below` on the other (κ, task 4194). Distinct from
+    /// `Thicken` because it carries two independent setbacks rather than one
+    /// symmetric offset, as `ChamferAsymmetric` is to `Chamfer`; unlike
+    /// `ChamferAsymmetric` it has no `edges` selector, since the whole face is
+    /// thickened. It shares `Thicken`'s capability row
+    /// (`Operation::ModifyThicken`) although the OCCT kernel builds it by a
+    /// different primitive: a prism of the face, not an offset shape.
+    ThickenAsymmetric {
+        target: GeometryHandleId,
+        above: Value,
+        below: Value,
+    },
     /// Offset a planar curve (wire) by `distance`, producing a fresh curve.
     ///
     /// Three overloads share this single variant; the optional `reference`
@@ -743,6 +756,7 @@ macro_rules! project_parents {
             | GeometryOp::ArbitraryPattern { target, .. }
             | GeometryOp::Draft { target, .. }
             | GeometryOp::Thicken { target, .. }
+            | GeometryOp::ThickenAsymmetric { target, .. }
             | GeometryOp::OffsetCurve { target, .. }
             | GeometryOp::OffsetSolid { target, .. }
             | GeometryOp::OffsetSurface { target, .. }
@@ -998,6 +1012,13 @@ pub static GEOMETRY_OP_DESCRIPTORS: &[OpDescriptor] = &[
         parent_role: ParentRole::SingleTarget,
         kind_token: "Thicken",
         names: &["thicken"],
+    },
+    OpDescriptor {
+        disc: GeometryOpDiscriminants::ThickenAsymmetric,
+        operation: Some(Operation::ModifyThicken),
+        parent_role: ParentRole::SingleTarget,
+        kind_token: "ThickenAsymmetric",
+        names: &["thicken_asymmetric"],
     },
     OpDescriptor {
         disc: GeometryOpDiscriminants::OffsetCurve,
