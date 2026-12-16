@@ -10,4 +10,5 @@ mod can_read;
 mod free_auto_value;
 mod instance_making;
 mod sub_placement;
+mod tradeoff_objective;
 mod unknowns;
