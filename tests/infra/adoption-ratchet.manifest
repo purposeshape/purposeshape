@@ -204,6 +204,8 @@ g-allow-strip | strip_prefix[(]"G-allow:"[)] | crates/reify-audit/src/**/*.rs | 
 ptodo-child-parent-reach | ^(pub[^ ]* )?use super::|super::[A-Za-z_] | crates/reify-audit/src/ptodo/**/*.rs | 0 | κ #8816
 # p5-child-parent-reach: a P5 child imports a lower sibling or a crate-level module, never its parent. The ceiling admits pre_done.rs's two column-0 sibling imports (corroboration, gitignore); indented test-module `use super::*` lines do not match. crates/reify-audit/tests/p5_child_boundary.rs holds the region-aware case and which sibling each child may import.
 p5-child-parent-reach | ^(pub[^ ]* )?use super::|super::[A-Za-z_] | crates/reify-audit/src/p5_phantom_done/**/*.rs | 2 | μ #8818
+# pdoccover-child-parent-reach: a pdoccover child imports a lower sibling or a crate-level module, never its parent. The ceiling admits oracle.rs's one column-0 `use super::registry::` import; indented test-module `use super::*` lines do not match. crates/reify-audit/tests/pdoccover_child_boundary.rs holds the region-aware case.
+pdoccover-child-parent-reach | ^(pub[^ ]* )?use super::|super::[A-Za-z_] | crates/reify-audit/src/pdoccover/**/*.rs | 1 | λ #8817
 # check-and-lower-macro: one leaf-refusal combinator, Lowering::lower_guarded (docs/prds/v0_6/syntax-lowering-contract.md §6.2).
 check-and-lower-macro | check_and_lower![(] | crates/reify-syntax/src/ts_parser.rs | 0 | γ #9346
 # pending-annotations-bookkeeping: member-list annotation bookkeeping lives once, in Lowering::lower_member_list (syntax-lowering-contract.md §6.3); lower_source_file keeps its own.
