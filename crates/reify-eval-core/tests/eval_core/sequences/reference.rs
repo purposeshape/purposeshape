@@ -365,8 +365,9 @@ pub struct Reference {
     /// The distinct steps each call's furthest run declared a child at, in
     /// the order it first declared them.
     run_children: BTreeMap<ModelPath, Vec<Step>>,
-    /// Each child a call's run declared, with the call and how many places
-    /// the call's work had reached when it first declared it.
+    /// Each child a call's run declared, with the call and how many of the
+    /// places the call's work reached it had been given the answers of when
+    /// it first declared it: those its earlier requests reached.
     declaring_runs: BTreeMap<ModelPath, (ModelPath, usize)>,
     /// Every place a read named.
     read: BTreeSet<ModelPath>,
@@ -1250,10 +1251,13 @@ impl Reference {
     /// site's argument bound to a constant: one at the chain of the site's
     /// numbers given the sum plus the offset, or, for a site that loops,
     /// one per term at that chain then the term's index, given the term.
-    /// It answers the sum plus every child's i64: a child absent adds
-    /// nothing, a child's wrong type is its answer, any other failure of a
-    /// child blocks it by that child, and a second, different declaration
-    /// at one step is a conflict.
+    /// A site with `beside` asks each child in a request that first reads
+    /// the i64 at `toy::BESIDE`, as a cell reads a term: what it reads is
+    /// added before the child's i64, absent adds nothing, a failure is its
+    /// answer as a cell's term failure is. It answers the sum plus every
+    /// child's i64: a child absent adds nothing, a child's wrong type is
+    /// its answer, any other failure of a child blocks it by that child,
+    /// and a second, different declaration at one step is a conflict.
     fn call(&mut self, at: &ModelPath, decl: &Rc<Decl>) -> Result<Expect, Halt> {
         let mut terms = Vec::new();
         for term in 0_u32.. {
@@ -1279,7 +1283,7 @@ impl Reference {
             Typed::Failure(failure) => return Ok(Expect::Failure(failure)),
         };
         let mut run = Vec::new();
-        let called = self.call_children(at, &sites, &terms, sum, &mut run);
+        let called = self.call_children(at, decl, &sites, &terms, sum, &mut run);
         let steps: Vec<Step> = run.into_iter().map(|(step, _)| step).collect();
         let earlier = self.steps_declared_by(at);
         debug_assert!(
@@ -1293,10 +1297,15 @@ impl Reference {
     /// The call at `at`'s sum plus what the children of `sites` add, each
     /// declared and read in turn; `run` holds the children its run has
     /// declared, with their steps, in order. The run stops at a child that
-    /// is resolving, as soon as it has declared it.
+    /// is resolving, as soon as it has declared it. A request that also
+    /// reads `toy::BESIDE` is taken as the core takes it: the child is
+    /// declared before any of the request's items is answered, so the
+    /// declaration notes neither the read nor its level; then the read and
+    /// the child are answered in item order, and only then are both folded.
     fn call_children(
         &mut self,
         at: &ModelPath,
+        decl: &Rc<Decl>,
         sites: &[Site],
         terms: &[i64],
         sum: i64,
@@ -1320,10 +1329,19 @@ impl Reference {
                 if self.resolving.contains(&child) {
                     return Err(Halt::Dropped);
                 }
+                let beside = match site.beside {
+                    true => self.term(at, decl, &bare(toy::BESIDE))?,
+                    false => Typed::Absent,
+                };
                 self.reach(at, Reached::Child(child.clone()));
                 self.note_reads(at, [Read::Child(step.clone())]);
                 let answered = self.shared(&child)?;
                 self.raise(answered.level);
+                match beside {
+                    Typed::Value(value) => total = add(total, value, at)?,
+                    Typed::Absent => {}
+                    Typed::Failure(failure) => return Ok(Expect::Failure(failure)),
+                }
                 match typed_int(answered.expected.outcome.clone()) {
                     Typed::Value(value) => total = add(total, value, at)?,
                     Typed::Absent => {}
@@ -1693,7 +1711,9 @@ impl Reference {
     /// Enters the child the run of the call at `call` declared `decl` at
     /// `path` in the memo of declarations, as a path resolved: a node, or
     /// the depth failure of a node too deep; at the level the run has
-    /// reached. The first time, notes how far the call's work had reached.
+    /// reached. The first time, notes how many places the call's work had
+    /// been given the answers of: a child is declared before any item of
+    /// its own request is answered, so those its earlier requests reached.
     fn declare_child(&mut self, call: &ModelPath, path: &ModelPath, decl: Decl) {
         let declared = match self.too_deep(path) {
             Some(failure) => Declared::Settled(Expect::Failure(failure)),

@@ -980,6 +980,7 @@ fn example_7_with_a_child() -> Vec<(InputKey, Input)> {
         offset: 420,
         argument: String::from("n"),
         callee: Declaration::new(Slow::ID),
+        beside: false,
     };
     let mut inputs = vec![
         toy::named("calls", Calls(vec![fea])),

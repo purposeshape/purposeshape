@@ -126,7 +126,13 @@ pub struct Cell;
 /// What a cell's read of an i64 at `r` gives it: the value, or none where
 /// it reads absent; a failure is the cell's answer.
 async fn read_term(cx: &Cx, r: &Ref) -> Result<Option<i64>, Failure> {
-    match cx.read::<i64>(r).await {
+    term_of(cx.read::<i64>(r).await, r)
+}
+
+/// The term `outcome`, already read at `r`, gives a cell, by `read_term`'s
+/// rule; it reads nothing itself.
+fn term_of(outcome: Outcome<i64>, r: &Ref) -> Result<Option<i64>, Failure> {
+    match outcome {
         Outcome::Value(value) => Ok(Some(*value)),
         Outcome::Absent => Ok(None),
         Outcome::Failure(wrong @ Failure::WrongType { .. }) => Err(wrong),
@@ -265,6 +271,10 @@ pub const CALL_SPACE: Space = Space::Named("toy.call");
 /// blocked by its child, whose step its description holds.
 pub const CHILD_FAILED: &str = "blocked by its child";
 
+/// The call's binding a site with `beside` reads in the request that
+/// declares each of its children.
+pub const BESIDE: &str = "beside";
+
 /// One site of a call: where it declares children, and what each is.
 #[derive(Debug, Clone, PartialEq)]
 pub struct CallSite {
@@ -278,6 +288,10 @@ pub struct CallSite {
     /// The callee's binding the argument is bound at.
     pub argument: String,
     pub callee: Declaration,
+    /// Whether each request that declares one of the site's children first
+    /// reads the call's binding `BESIDE`, in that same request: the call
+    /// adds what it reads there once per such request.
+    pub beside: bool,
 }
 
 /// A call's sites, in the order it declares their children.
@@ -297,12 +311,20 @@ impl Contented for Calls {
             bytes.extend_from_slice(&site.argument.len().to_le_bytes());
             bytes.extend_from_slice(site.argument.as_bytes());
             bytes.extend_from_slice(&site.callee.content().as_u128().to_le_bytes());
+            bytes.push(u8::from(site.beside));
         }
         Hash128::of_bytes(&bytes)
     }
 }
 
 impl CallSite {
+    /// The site, each request that declares one of its children first
+    /// reading the call's binding `BESIDE`.
+    pub fn reading_beside(mut self) -> Self {
+        self.beside = true;
+        self
+    }
+
     /// The step and the argument of each child the site declares, for a
     /// call whose terms are `terms` and whose sum is `sum`.
     fn children(&self, terms: &[i64], sum: i64) -> Vec<(Step, i64)> {
@@ -337,10 +359,13 @@ impl CallSite {
 /// numbers as `Link::Site`, given the sum plus `offset`; with `each` true
 /// one child per term i at that chain then `Link::Iteration(i)`, given
 /// term i. A child is the callee with `argument` bound to what it is given,
-/// as a constant. It answers the sum plus each child's i64: a child that
-/// answers absent adds nothing, a child's wrong type is its answer, and any
-/// other failure of a child makes it blocked by that child
-/// (`blocked_by_child`).
+/// as a constant. A site with `beside` asks each child in a request with
+/// `cx.read_all` that first reads the i64 at `BESIDE`, by the cell's rule
+/// for a read: so the read is in the request that declares the child, and
+/// each such request adds what it read there before the child's i64. It
+/// answers the sum plus each child's i64: a child that answers absent adds
+/// nothing, a child's wrong type is its answer, and any other failure of a
+/// child makes it blocked by that child (`blocked_by_child`).
 pub struct Call;
 
 impl Kind for Call {
@@ -381,7 +406,24 @@ async fn called(cx: &Cx) -> Result<i64, Failure> {
     let mut total = sum;
     for site in &calls.0 {
         for (step, argument) in site.children(&terms, sum) {
-            match cx.child::<i64>(step.clone(), site.child(argument)).await {
+            let declaration = site.child(argument);
+            let child = if site.beside {
+                let beside = Ref::binding(BESIDE);
+                let wanted = [
+                    Wanted::from(beside.clone()),
+                    Wanted::child(step.clone(), declaration),
+                ];
+                let [read, child]: [Outcome<i64>; 2] = cx
+                    .read_all::<i64>(&wanted)
+                    .await
+                    .try_into()
+                    .expect("an outcome per item asked");
+                total += term_of(read, &beside)?.unwrap_or(0);
+                child
+            } else {
+                cx.child::<i64>(step.clone(), declaration).await
+            };
+            match child {
                 Outcome::Value(value) => total += *value,
                 Outcome::Absent => {}
                 Outcome::Failure(wrong @ Failure::WrongType { .. }) => return Err(wrong),
@@ -423,6 +465,7 @@ pub fn site(sites: &[u64], each: bool, offset: i64, callee: Declaration) -> Call
         offset,
         argument: String::from("0"),
         callee,
+        beside: false,
     }
 }
 
