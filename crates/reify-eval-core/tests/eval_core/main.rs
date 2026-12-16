@@ -21,8 +21,10 @@
 //! kinds of several modules share; every_order.rs holds the permutations
 //! several tests ask in; held_record.rs holds the record a world keeps of
 //! what happens to the things its resources make, which the toy kernel
-//! notes and the rules of released_once judge; each other module holds the
-//! tests of one subject, with any kind only one of its tests uses.
+//! notes and the rules of released_once judge; kernel_notes.rs holds the
+//! tests of what the toy kernel notes in that record through a real core;
+//! each other module holds the tests of one subject, with any kind only
+//! one of its tests uses.
 
 mod adverse_designs;
 mod answer_reads;
@@ -53,6 +55,7 @@ mod inherited_children;
 mod inherited_unfinished;
 mod inherited_view_openers;
 mod joining;
+mod kernel_notes;
 mod kernels;
 mod last_waiter;
 mod limit_changes;
