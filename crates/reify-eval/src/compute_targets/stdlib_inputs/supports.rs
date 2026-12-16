@@ -298,32 +298,11 @@ mod tests {
     }
 
     #[test]
-    fn a_point_support_without_at_is_missing_at_its_own_structure() {
-        assert_eq!(
-            decode_error(without_field(point_support([0.0; 3], 0.0), "at")),
-            InputDecodeError::missing("PointSupport", "at")
-        );
-    }
-
-    #[test]
     fn an_undef_at_is_unresolved() {
         assert!(
             decode_error(with_field(point_support([0.0; 3], 0.0), "at", Value::Undef))
                 .is_unresolved()
         );
-    }
-
-    /// `err` is a `WrongShape` at `PointSupport.<field>`; returns what it
-    /// expected.
-    fn wrong_shape_expected(err: InputDecodeError, field: &'static str) -> &'static str {
-        match err {
-            InputDecodeError {
-                input: "PointSupport",
-                field: Some(got_field),
-                failure: DecodeFailure::WrongShape { expected, .. },
-            } if got_field == field => expected,
-            other => panic!("expected WrongShape at PointSupport.{field}, got {other:?}"),
-        }
     }
 
     /// `err` is `Rejected` at `PointSupport.<field>`, and its coded failure
@@ -347,42 +326,12 @@ mod tests {
     }
 
     #[test]
-    fn an_at_that_is_not_a_three_component_point_is_a_wrong_shape() {
-        let as_vector = Value::Vector(vec![length(0.0), length(0.0), length(0.0)]);
-        let two_components = Value::Point(vec![length(0.0), length(0.0)]);
-        for at in [as_vector, two_components] {
-            let err = decode_error(with_field(point_support([0.0; 3], 0.0), "at", at));
-            assert_eq!(wrong_shape_expected(err, "at"), "Point3");
-        }
-    }
-
-    #[test]
     fn a_dimensionless_at_component_is_rejected() {
         let at = Value::Point(vec![length(0.0), Value::Real(0.0), length(0.0)]);
         assert_rejected_at(
             decode_error(with_field(point_support([0.0; 3], 0.0), "at", at)),
             "at",
         );
-    }
-
-    #[test]
-    fn a_non_finite_at_component_is_a_wrong_shape() {
-        for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
-            let err = decode_error(point_support([0.0, bad, 0.0], 0.0));
-            assert_eq!(wrong_shape_expected(err, "at"), "a finite number", "{bad}");
-        }
-    }
-
-    #[test]
-    fn a_negative_or_non_finite_radius_is_a_wrong_shape() {
-        for bad in [-0.001, f64::NAN, f64::INFINITY] {
-            let err = decode_error(point_support([0.0; 3], bad));
-            let expected = wrong_shape_expected(err, "radius");
-            assert!(
-                expected.contains("non-negative") && expected.contains("finite"),
-                "radius {bad}: expected must name a non-negative finite Length, got {expected:?}"
-            );
-        }
     }
 
     #[test]
@@ -400,6 +349,131 @@ mod tests {
             )),
             "radius",
         );
+    }
+
+    // ── FeaPointTargetFieldInvalid: kind, list index and field ──────────────
+
+    /// The construction-site span every field-invalid fixture carries.
+    fn bad_item_span() -> SourceSpan {
+        SourceSpan::new(57, 101)
+    }
+
+    /// The one decode error of `[FixedSupport, bad]`: `bad`, a PointSupport
+    /// fixture given [`bad_item_span`], sits at list index 1.
+    fn second_item_error(bad: Value) -> InputDecodeError {
+        let Value::StructureInstance(data) = bad else {
+            unreachable!("the PointSupport fixtures are StructureInstances")
+        };
+        let spanned =
+            Value::StructureInstance(Box::new(data.with_source_span(Some(bad_item_span()))));
+        decode(vec![fixed_support(named_target("root")), spanned.clone()])
+            .expect_err(&format!("{spanned:?} must be refused"))
+    }
+
+    /// `PointSupport #1: <field>` refused with `fault`, at the item's span.
+    fn field_invalid(field: &'static str, fault: DecodeFailure) -> InputDecodeError {
+        InputDecodeError::new(
+            "PointSupport",
+            Some(field),
+            DecodeFailure::PointTargetFieldInvalid {
+                index: 1,
+                span: Some(bad_item_span()),
+                fault: Box::new(fault),
+            },
+        )
+    }
+
+    fn wrong_shape(expected: &'static str, got: impl Into<String>) -> DecodeFailure {
+        DecodeFailure::WrongShape {
+            expected,
+            got: got.into(),
+        }
+    }
+
+    #[test]
+    fn a_missing_at_or_radius_is_a_field_error_at_its_list_index() {
+        for field in ["at", "radius"] {
+            assert_eq!(
+                second_item_error(without_field(point_support([0.0; 3], 0.0), field)),
+                field_invalid(field, DecodeFailure::Missing),
+                "{field}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_at_that_is_not_a_three_component_point_is_a_field_error() {
+        let as_vector = Value::Vector(vec![length(0.0), length(0.0), length(0.0)]);
+        assert_eq!(
+            second_item_error(with_field(
+                point_support([0.0; 3], 0.0),
+                "at",
+                as_vector.clone()
+            )),
+            field_invalid("at", wrong_shape("Point3", format!("{as_vector:?}")))
+        );
+        let two_components = Value::Point(vec![length(0.0), length(0.0)]);
+        assert_eq!(
+            second_item_error(with_field(
+                point_support([0.0; 3], 0.0),
+                "at",
+                two_components
+            )),
+            field_invalid("at", wrong_shape("Point3", "2 components"))
+        );
+    }
+
+    #[test]
+    fn a_non_finite_at_component_is_a_field_error() {
+        for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            assert_eq!(
+                second_item_error(point_support([0.0, bad, 0.0], 0.0)),
+                field_invalid("at", wrong_shape("a finite number", bad.to_string())),
+                "{bad}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_negative_or_non_finite_radius_is_a_field_error() {
+        for bad in [-0.001, f64::NAN, f64::INFINITY] {
+            assert_eq!(
+                second_item_error(point_support([0.0; 3], bad)),
+                field_invalid(
+                    "radius",
+                    wrong_shape("a non-negative finite Length", bad.to_string())
+                ),
+                "{bad}"
+            );
+        }
+    }
+
+    /// The field error fails as one `FeaPointTargetFieldInvalid` Error that
+    /// names the kind, the list index and the field, labelled at the item.
+    #[test]
+    fn a_field_error_fails_coded_naming_its_kind_index_and_field_at_its_span() {
+        let cases = [
+            (
+                second_item_error(without_field(point_support([0.0; 3], 0.0), "at")),
+                "PointSupport #1: at",
+            ),
+            (
+                second_item_error(point_support([0.0; 3], -0.001)),
+                "PointSupport #1: radius",
+            ),
+        ];
+        for (err, path) in cases {
+            let outcome = err.into_failed(TARGET);
+            let error =
+                assert_one_coded_error(&outcome, DiagnosticCode::FeaPointTargetFieldInvalid, path);
+            assert!(
+                error
+                    .labels
+                    .iter()
+                    .any(|label| label.span == bad_item_span()),
+                "the error is labelled at the item's span: {error:?}"
+            );
+        }
     }
 
     #[test]
