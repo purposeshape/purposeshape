@@ -4,15 +4,19 @@
 //! body had already been given when it first declared the child depended;
 //! an answer to the request that declares the child is not yet given then.
 
-use reify_eval_core::{Binding, Builder, Core, Declaration, Input, InputKey, Kind, Step};
+use reify_eval_core::{
+    Binding, Builder, Core, Cx, Declaration, Hash128, Input, InputKey, Kind, KindId, Outcome,
+    Produced, Ref, Step,
+};
 
 use crate::probe::{self, Log, Probe, Saw};
-use crate::toy::{self, Cell, Part};
+use crate::toy::{self, Cell, Contented, Part};
 
 fn builder() -> Builder {
     toy::with_calls()
         .kind::<Probe>()
-        .expect("the probe's kind id is its own")
+        .and_then(|builder| builder.kind::<ChildrenThenView>())
+        .expect("the kinds of this module have ids of their own")
 }
 
 /// A binding to the place `steps` down from the bound node's declarer,
@@ -82,5 +86,104 @@ fn a_child_declared_in_the_request_that_reads_the_supposed_place_did_not_depend_
         *call,
         Saw::int(3 + 5 + 3 + 3, true),
         "m adds its sum, n as the view supposes it and both children's values, and it read n"
+    );
+}
+
+/// Declares and reads, each in a request of its own, the child "c", a
+/// cell over the constant 1, and the child "d", a cell over what its own
+/// binding "v" names, passed down. Only then, since a body that has opened
+/// a view reads only through its views (O9), it opens a view supposing its
+/// unknown "u0" to be 7 and reads the i64 at "w" through it. It answers
+/// the sum of the three, or the first of them that is not a value.
+struct ChildrenThenView;
+
+impl Kind for ChildrenThenView {
+    type Out = i64;
+    const ID: KindId = KindId("declared_child_flags.children_then_view");
+    const VERSION: u32 = 1;
+
+    async fn run(cx: &Cx) -> Produced<i64> {
+        let c = toy::cell_over([toy::constant(1)]);
+        let c = cx.child::<i64>(Step::named("c"), c).await;
+        let d = toy::cell_over([Binding::Passed(Ref::binding("v"))]);
+        let d = cx.child::<i64>(Step::named("d"), d).await;
+        let view = cx.suppose(toy::supposing(&[Part::Int(7)]));
+        let w = view.read::<i64>(&Ref::binding("w")).await.outcome;
+        let mut sum = 0;
+        for read in [c, d, w] {
+            match read {
+                Outcome::Value(value) => sum += *value,
+                other => return Produced::Deterministic(other),
+            }
+        }
+        Produced::Deterministic(Outcome::of(sum))
+    }
+
+    fn content(out: &i64) -> Option<Hash128> {
+        Some(out.content())
+    }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
+    }
+}
+
+/// Under root "root": u, t and s are cells over inputs; x declares c and
+/// d by its run, d over x's binding v (naming t), then opens a view
+/// supposing its u0 (naming u) and reads its w (naming u) through it; p is
+/// a probe supposing s to be 9 and reading x/c, x/d and x through its
+/// view. Under p's view, x takes in nothing that depended on p's own
+/// substitution before it opens its view, so it defers to its answer in
+/// the snapshot (contract 6, `Executor::defer`); the children its run
+/// declared under p's view before it got there stay declared.
+///
+/// This pins point 2 of task #12207: the flag of a child a deferring
+/// opener declared, read through the view it was met under, is the ruled
+/// one (it did not depend). An opener cannot declare a child after its
+/// view (O9), so its work under the view declares every child its run
+/// declares before it gets to its view and defers; those children are
+/// then served as that work declared them, with what it had been given.
+#[test]
+fn children_a_deferring_opener_declared_before_its_view_did_not_depend_on_the_view_it_was_met_under()
+ {
+    let x = Declaration::new(ChildrenThenView::ID)
+        .bind("u0", toy::sibling(&["u"]))
+        .bind("w", toy::sibling(&["u"]))
+        .bind("v", toy::sibling(&["t"]));
+    let below_x = |name: &str| toy::sibling(&["x", name]);
+    let p = probe::probe(
+        toy::input("problem"),
+        [toy::sibling(&["s"])],
+        [below_x("c"), below_x("d"), toy::sibling(&["x"])],
+    );
+    let [members, root] = toy::root_scope(
+        "root",
+        toy::members([
+            ("u", toy::cell(&["u.in"])),
+            ("t", toy::cell(&["t.in"])),
+            ("s", toy::cell(&["s.in"])),
+            ("x", x),
+            ("p", p),
+        ]),
+    );
+    let inputs = vec![
+        members,
+        root,
+        toy::named("u.in", 4_i64),
+        toy::named("t.in", 2_i64),
+        toy::named("s.in", 0_i64),
+        toy::named("problem", toy::problem([vec![Part::Int(9)]], 3)),
+    ];
+
+    let Log(trials) = probed(&mut builder().build(), inputs);
+    assert_eq!(
+        trials,
+        vec![vec![
+            Saw::int(1, false),
+            Saw::int(2, false),
+            Saw::int(1 + 2 + 7, false),
+        ]],
+        "x/c over a constant and x/d over t did not depend, x declared both before it \
+         depended on anything, and x answers as in the snapshot"
     );
 }
