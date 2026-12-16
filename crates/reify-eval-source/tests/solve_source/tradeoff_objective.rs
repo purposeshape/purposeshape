@@ -14,15 +14,24 @@ use crate::common::accepted;
 const MESSAGE: &str = "`cost_robustness_tradeoff` is not accepted; write the cost itself as the \
                        objective, and any margin as a constraint where it is wanted";
 
-/// The refusals of the tradeoff compiling `source` reports.
-fn refused(source: &str) -> Vec<Diagnostic> {
-    accepted(Path::new("tradeoff_objective.ri"), source)
-        .diagnostics
+/// The diagnostics compiling `source` reports.
+fn compiled(source: &str) -> Vec<Diagnostic> {
+    accepted(Path::new("tradeoff_objective.ri"), source).diagnostics
+}
+
+/// The refusals of the tradeoff among `diagnostics`.
+fn refusals(diagnostics: Vec<Diagnostic>) -> Vec<Diagnostic> {
+    diagnostics
         .into_iter()
         .filter(|diagnostic| {
             diagnostic.code == Some(DiagnosticCode::CostRobustnessTradeoffNotAccepted)
         })
         .collect()
+}
+
+/// The refusals of the tradeoff compiling `source` reports.
+fn refused(source: &str) -> Vec<Diagnostic> {
+    refusals(compiled(source))
 }
 
 /// The text of `source` that the one refusal `source` reports marks, after
@@ -83,7 +92,14 @@ fn an_objective_of_another_expression_is_not_refused() {
     for objective in ["minimize c", "maximize c"] {
         let source =
             format!("structure def Asm {{\n    param c : Real = 2.0\n    {objective}\n}}\n");
-        let refused = refused(&source);
+        let diagnostics = compiled(&source);
+        assert!(
+            diagnostics
+                .iter()
+                .all(|diagnostic| diagnostic.severity != Severity::Error),
+            "{source}\nreported {diagnostics:#?}"
+        );
+        let refused = refusals(diagnostics);
         assert!(refused.is_empty(), "{source}\nreported {refused:#?}");
     }
 }
