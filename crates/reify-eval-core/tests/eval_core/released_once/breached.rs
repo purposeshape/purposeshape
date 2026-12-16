@@ -5,9 +5,10 @@
 use std::fmt;
 use std::thread::ThreadId;
 
-use crate::held_record::Reading;
+use crate::held_record::{Reading, Thing};
 
-use super::held_as_named::HeldOtherwise;
+use super::held_as_named::{HeldOtherwise, held_as_named};
+use super::held_by::Holder;
 use super::rules::{self, Breach};
 
 /// A rule broken: one of the rules of a reading alone, or Q7.
@@ -33,6 +34,10 @@ pub enum When {
     AfterSetUp,
     /// After the move at this place in the session's moves (from 1).
     AfterMove(usize),
+    /// After the move at this place, which no drain followed.
+    AfterMoveUndrained(usize),
+    /// Once the record showed what a wait on it was for.
+    WaitedFor(&'static str),
     /// At the session's close, after `what`.
     Closing(&'static str),
 }
@@ -42,6 +47,8 @@ impl fmt::Display for When {
         match self {
             When::AfterSetUp => write!(f, "after the setup"),
             When::AfterMove(at) => write!(f, "after move {at} and the drain that follows it"),
+            When::AfterMoveUndrained(at) => write!(f, "after move {at}"),
+            When::WaitedFor(what) => write!(f, "once the record showed {what}"),
             When::Closing(what) => write!(f, "at the close, {what}"),
         }
     }
@@ -91,6 +98,23 @@ impl Place<'_> {
             record: record.clone(),
         }))
     }
+}
+
+/// Q7's breaches: `the_box` held otherwise than by `holders`, or another
+/// box of the core held at all.
+pub fn held_otherwise(
+    record: &Reading,
+    core: &[ThreadId],
+    the_box: Thing,
+    holders: &[Holder],
+) -> Vec<Broken> {
+    let otherwise = held_as_named(record, core, the_box, holders);
+    otherwise.into_iter().map(Broken::HeldOtherwise).collect()
+}
+
+/// `breaches` as `Broken`.
+pub fn broken(breaches: Vec<Breach>) -> Vec<Broken> {
+    breaches.into_iter().map(Broken::Rule).collect()
 }
 
 /// The breaches of the rules that hold after every step and, if `drained`,

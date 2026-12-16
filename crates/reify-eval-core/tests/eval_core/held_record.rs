@@ -410,6 +410,16 @@ impl Reading {
         resources
     }
 
+    /// Whether every resource whose home is among `homes` is torn down.
+    pub fn torn_down(&self, homes: &[ThreadId]) -> bool {
+        let resources = self.resources();
+        homes.iter().all(|home| {
+            resources
+                .iter()
+                .any(|resource| resource.home == *home && resource.torn_down.is_some())
+        })
+    }
+
     fn things_where(&self, keep: fn(&Life) -> bool) -> Vec<Thing> {
         self.lives()
             .into_iter()

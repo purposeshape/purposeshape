@@ -3,14 +3,13 @@
 use std::thread::{self, ThreadId};
 
 use reify_eval_core::{
-    Budget, Core, Cx, Declaration, Input, InputKey, Kind, KindId, Outcome, OutsideFailure,
-    Produced, Request, Snapshot, Turn,
+    Budget, Core, Declaration, Input, InputKey, Kind, OutsideFailure, Request, Snapshot, Turn,
 };
 
 use crate::held_record::{Happened, Reading};
 use crate::released_once::rules;
 use crate::toy::{
-    ToyKernel, Watch, World, at, demand, gated_in, measure, member, members, named, pending, root,
+    Dies, Watch, World, at, demand, gated_in, measure, member, members, named, pending, root,
     root_scope, roots, shape, sibling, the_answer, ungated_in, with_every_kind, with_toys,
 };
 
@@ -174,26 +173,6 @@ fn a_box_another_core_let_go_of_last_is_released_on_the_thread_that_made_it() {
     assert_ne!(used.on, made.on, "the second core's kernel used it");
     assert_eq!(released.on, made.on);
     assert_eq!(rules::after_any_step(&reading), [], "{reading}");
-}
-
-/// Kills the toy kernel in its section.
-struct Dies;
-
-impl Kind for Dies {
-    type Out = i64;
-    const ID: KindId = KindId("toy.dies");
-    const VERSION: u32 = 1;
-
-    async fn run(cx: &Cx) -> Produced<i64> {
-        let never = cx
-            .exclusive(|kernel: &mut ToyKernel, _| -> i64 { kernel.die() })
-            .await;
-        Produced::Deterministic(Outcome::of(never))
-    }
-
-    fn size(_out: &Self::Out) -> u64 {
-        1
-    }
 }
 
 #[test]

@@ -1087,6 +1087,9 @@ pub struct BoxHandle(pub u32);
 
 impl Release<ToyKernel> for BoxHandle {
     fn release(self, kernel: &mut ToyKernel) {
+        if let Some(point) = &kernel.holds_releases {
+            point.pass();
+        }
         let mut boxes = kernel.world.boxes();
         boxes.volumes.remove(&self.0);
         boxes.marked.remove(&self.0);
@@ -1207,6 +1210,30 @@ impl Kind for Measure {
 /// A measure of the box `shape` names.
 pub fn measure(shape: Binding) -> Declaration {
     Declaration::new(Measure::ID).bind("shape", shape)
+}
+
+/// Kills the toy kernel in its section, once the section passes the gate
+/// where the kernel is gated.
+pub struct Dies;
+
+impl Kind for Dies {
+    type Out = i64;
+    const ID: KindId = KindId("toy.dies");
+    const VERSION: u32 = 1;
+
+    async fn run(cx: &Cx) -> Produced<i64> {
+        let never = cx
+            .exclusive(|kernel: &mut ToyKernel, _| -> i64 {
+                kernel.pass_gate();
+                kernel.die()
+            })
+            .await;
+        Produced::Deterministic(Outcome::of(never))
+    }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
+    }
 }
 
 pub fn with_toys() -> Builder {
@@ -1402,10 +1429,27 @@ impl GateKeeper {
     }
 }
 
+/// Holds each release of a box at a point until the test lets it through,
+/// so that the kernel is busy in it while the test looks.
+pub struct ReleaseKeeper(PointKeeper);
+
+impl ReleaseKeeper {
+    /// Blocks until a release has reached the point.
+    pub fn reached(&self) {
+        self.0.reached();
+    }
+
+    /// Lets one release that reached the point through.
+    pub fn open(&self) {
+        self.0.open();
+    }
+}
+
 pub struct ToyKernel {
     world: World,
     watch: Watch,
     gate: Option<Gate>,
+    holds_releases: Option<Point>,
     faults: Faults,
     home: ThreadId,
 }
@@ -1575,6 +1619,7 @@ fn with_kernel(
     watch: &Watch,
     world: &World,
     gate: Option<Gate>,
+    holds_releases: Option<Point>,
     faults: &Faults,
 ) -> Core {
     let mut core = builder.build();
@@ -1587,6 +1632,7 @@ fn with_kernel(
             world,
             watch,
             gate,
+            holds_releases,
             faults,
             home,
         }
@@ -1602,7 +1648,19 @@ pub fn ungated(builder: Builder, watch: &Watch) -> Core {
 
 /// A core whose toy kernel is in `world` and makes boxes without waiting.
 pub fn ungated_in(builder: Builder, watch: &Watch, world: &World) -> Core {
-    with_kernel(builder, watch, world, None, &Faults::default())
+    with_kernel(builder, watch, world, None, None, &Faults::default())
+}
+
+/// As `ungated_in`, and each release of a box waits at a point until the
+/// keeper lets it through, so that the test, not the scheduler, orders it.
+pub fn ungated_holding_releases_in(
+    builder: Builder,
+    watch: &Watch,
+    world: &World,
+) -> (Core, ReleaseKeeper) {
+    let (point, keeper) = point();
+    let core = with_kernel(builder, watch, world, None, Some(point), &Faults::default());
+    (core, ReleaseKeeper(keeper))
 }
 
 /// As `ungated_in`, its kernel's switch of transient faults `faults`.
@@ -1612,14 +1670,14 @@ pub fn ungated_in_with_faults(
     world: &World,
     faults: &Faults,
 ) -> Core {
-    with_kernel(builder, watch, world, None, faults)
+    with_kernel(builder, watch, world, None, None, faults)
 }
 
 /// As `ungated`, with the switch of its kernel's transient faults,
 /// disarmed.
 pub fn ungated_with_faults(builder: Builder, watch: &Watch) -> (Core, Faults) {
     let faults = Faults::default();
-    let core = with_kernel(builder, watch, &World::default(), None, &faults);
+    let core = with_kernel(builder, watch, &World::default(), None, None, &faults);
     (core, faults)
 }
 
@@ -1633,7 +1691,7 @@ pub fn gated_with_faults(builder: Builder, watch: &Watch) -> (Core, GateKeeper, 
         after_progress: None,
     };
     let faults = Faults::default();
-    let core = with_kernel(builder, watch, &World::default(), Some(gate), &faults);
+    let core = with_kernel(builder, watch, &World::default(), Some(gate), None, &faults);
     let keeper = GateKeeper {
         entry: entry_keeper,
         after_progress: None,
@@ -1655,7 +1713,7 @@ pub fn gated_in(builder: Builder, watch: &Watch, world: &World) -> (Core, GateKe
         after_progress: None,
     };
     (
-        with_kernel(builder, watch, world, Some(gate), &Faults::default()),
+        with_kernel(builder, watch, world, Some(gate), None, &Faults::default()),
         GateKeeper {
             entry: entry_keeper,
             after_progress: None,
@@ -1680,6 +1738,7 @@ pub fn gated_after_progress(builder: Builder, watch: &Watch) -> (Core, GateKeepe
             watch,
             &World::default(),
             Some(gate),
+            None,
             &Faults::default(),
         ),
         keeper,

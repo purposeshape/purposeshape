@@ -5,10 +5,11 @@
 //! record after every move.
 //!
 //! The box lives in the shape's result. That result is held by the store,
-//! by the index of each snapshot that answered it, by the answer the host
-//! keeps, by the store the host took, by the events not yet taken, and by
-//! the `refers` result, which itself is held by the store, both indexes,
-//! the taken store and the events. An index lets go at the first pruning
+//! by the index of each snapshot that answered it, by the store the host
+//! took, by the events not yet taken, and by the `refers` result, which
+//! itself is held by the store, both indexes, the taken store and the
+//! events. The answer the host keeps holds one of the two: the shape's, or
+//! the `refers` result's, through which it holds the shape. An index lets go at the first pruning
 //! call (the drain after every move is one) made while the host holds no
 //! value of its snapshot and no live request is on it; a request handle
 //! dropped without `end` stays live for the core's life. One trim removes
@@ -45,7 +46,8 @@ impl fmt::Display for Snap {
     }
 }
 
-/// A holder of the shape's result.
+/// A holder of the shape's result. The last five are holders the families
+/// past one core name, which this model does not follow.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Holder {
     Store,
@@ -54,6 +56,11 @@ pub enum Holder {
     TakenStore,
     Events,
     Refers,
+    TheCore,
+    TakenEvents,
+    GivenStore,
+    OtherCoresIndex,
+    OtherCoresStore,
 }
 
 impl Holder {
@@ -73,8 +80,20 @@ impl fmt::Display for Holder {
             Holder::TakenStore => write!(f, "the store the host took"),
             Holder::Events => write!(f, "the events not yet taken"),
             Holder::Refers => write!(f, "the stored result that refers to it"),
+            Holder::TheCore => write!(f, "the core that made it"),
+            Holder::TakenEvents => write!(f, "the events the host took"),
+            Holder::GivenStore => write!(f, "the store into_store gave"),
+            Holder::OtherCoresIndex => write!(f, "the other core's index"),
+            Holder::OtherCoresStore => write!(f, "the other core's store"),
         }
     }
+}
+
+/// Whose answer the host keeps.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kept {
+    Shape,
+    Refers,
 }
 
 /// A move of the holders family: a holder let go, or a trim.
@@ -130,6 +149,7 @@ impl OfSnapshot {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct HeldBy {
     snapshots: [OfSnapshot; 2],
+    kept: Kept,
     kept_answer: bool,
     taken_store: bool,
     events: bool,
@@ -147,12 +167,23 @@ impl HeldBy {
         };
         Self {
             snapshots: [held; 2],
+            kept: Kept::Shape,
             kept_answer: true,
             taken_store: true,
             events: true,
             stored_shape: true,
             stored_refers: true,
         }
+    }
+
+    /// This model with the host keeping the answer of `kept`.
+    pub fn keeping(mut self, kept: Kept) -> Self {
+        self.kept = kept;
+        self
+    }
+
+    pub fn kept(&self) -> Kept {
+        self.kept
     }
 
     /// This model with `holder` left out from the start: a wrong model,
@@ -165,6 +196,11 @@ impl HeldBy {
             Holder::TakenStore => self.taken_store = false,
             Holder::Events => self.events = false,
             Holder::Refers => self.stored_refers = false,
+            Holder::TheCore
+            | Holder::TakenEvents
+            | Holder::GivenStore
+            | Holder::OtherCoresIndex
+            | Holder::OtherCoresStore => panic!("this model does not follow {holder}"),
         }
         self
     }
@@ -193,6 +229,17 @@ impl HeldBy {
         if self.stored_shape {
             holders.insert(0, Holder::Store);
         }
+        holders
+    }
+
+    /// The holders a host's move lets go that hold the box, directly or
+    /// through the `refers` result.
+    pub fn let_go_by_the_host(&self) -> Vec<Holder> {
+        let mut holders = self.outside_holders_of_the_shape();
+        holders.extend(self.outside_holders_of_refers());
+        holders.retain(|holder| holder.let_go_by_the_host());
+        holders.sort();
+        holders.dedup();
         holders
     }
 
@@ -226,8 +273,8 @@ impl HeldBy {
         }
     }
 
-    /// The holders of the `refers` result but the store.
-    fn outside_holders_of_refers(&self) -> Vec<Holder> {
+    /// The holders, but the store and the kept answer, of both results.
+    fn holding_both(&self) -> Vec<Holder> {
         let indexes = Snap::BOTH
             .into_iter()
             .filter(|snap| self.snapshots[snap.index()].index)
@@ -241,13 +288,23 @@ impl HeldBy {
             .collect()
     }
 
+    /// The kept answer, if it holds the result `of`.
+    fn kept_answer_of(&self, of: Kept) -> Option<Holder> {
+        (self.kept_answer && self.kept == of).then_some(Holder::KeptAnswer)
+    }
+
+    /// The holders of the `refers` result but the store.
+    fn outside_holders_of_refers(&self) -> Vec<Holder> {
+        let mut holders = self.holding_both();
+        holders.extend(self.kept_answer_of(Kept::Refers));
+        holders
+    }
+
     /// The holders of the shape's result but the store.
     fn outside_holders_of_the_shape(&self) -> Vec<Holder> {
         let refers_held = self.stored_refers || !self.outside_holders_of_refers().is_empty();
-        let mut holders = self.outside_holders_of_refers();
-        if self.kept_answer {
-            holders.push(Holder::KeptAnswer);
-        }
+        let mut holders = self.holding_both();
+        holders.extend(self.kept_answer_of(Kept::Shape));
         if refers_held {
             holders.push(Holder::Refers);
         }
@@ -324,6 +381,28 @@ mod tests {
 
         moves.extend([Move::DropKeptAnswer, Move::Trim]);
         assert_eq!(after(&moves).holders(), []);
+    }
+
+    #[test]
+    fn a_kept_answer_of_the_refers_result_holds_the_box_through_it_until_the_trim_after_its_drop() {
+        let mut moves = vec![
+            Move::End(Snap::A),
+            Move::DropValue(Snap::A),
+            Move::End(Snap::B),
+            Move::DropValue(Snap::B),
+            Move::DropTakenStore,
+            Move::TakeEvents,
+            Move::Trim,
+        ];
+        let start = HeldBy::at_rest().keeping(Kept::Refers);
+        let kept = moves.iter().fold(start, |model, step| model.after(*step));
+        assert_eq!(kept.holders(), [Holder::Store, Holder::Refers]);
+        assert_eq!(kept.let_go_by_the_host(), [Holder::KeptAnswer]);
+
+        moves.push(Move::DropKeptAnswer);
+        let dropped = moves.iter().fold(start, |model, step| model.after(*step));
+        assert_eq!(dropped.holders(), [Holder::Store, Holder::Refers]);
+        assert_eq!(dropped.after(Move::Trim).holders(), []);
     }
 
     #[test]

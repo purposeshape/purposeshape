@@ -46,6 +46,33 @@ fn path(member: &str) -> Path {
     toy::below("r", &[member])
 }
 
+/// A body that holds its boxes across its own section and comes back from
+/// it: both shapes made and delivered, `Carries`'s section let through and
+/// delivered.
+pub const ACROSS_ITS_SECTION: [Move; 8] = [
+    Move::Open(Asking::Carries),
+    Move::Turn,
+    Move::LetThrough,
+    Move::LetThrough,
+    Move::Wait,
+    Move::Wait,
+    Move::LetThrough,
+    Move::Wait,
+];
+
+/// `Carries`'s section, queued at the gate, let through to use its boxes
+/// once its request was ended.
+pub const USED_ONCE_EVERY_REQUEST_ENDED: [Move; 8] = [
+    Move::Open(Asking::Carries),
+    Move::Turn,
+    Move::LetThrough,
+    Move::LetThrough,
+    Move::Wait,
+    Move::Wait,
+    Move::End(Asking::Carries),
+    Move::LetThrough,
+];
+
 /// Every sequence of at most `length` moves, each played from a fresh core,
 /// until the first breach.
 pub fn walk(length: usize) -> Result<Reached, Box<Breached>> {
@@ -66,15 +93,16 @@ pub fn walk(length: usize) -> Result<Reached, Box<Breached>> {
     }
 }
 
-/// A gated core with the design's snapshot, and what the host holds.
-struct Session {
-    core: Core,
-    keeper: GateKeeper,
-    world: World,
-    watch: Watch,
+/// A gated core with the design's snapshot, and what the host holds. The
+/// family past the core drops it from where a session left it.
+pub struct Session {
+    pub core: Core,
+    pub keeper: GateKeeper,
+    pub world: World,
+    pub watch: Watch,
     snapshot: Option<Snapshot>,
     requests: [Option<Request>; 2],
-    flight: Flight,
+    pub flight: Flight,
 }
 
 impl Session {
@@ -164,7 +192,7 @@ impl Session {
     }
 
     /// The record, and the kernel's thread, read after it.
-    fn read(&self) -> (Reading, Vec<ThreadId>) {
+    pub fn read(&self) -> (Reading, Vec<ThreadId>) {
         let record = self.world.record();
         (record, self.watch.home().into_iter().collect())
     }
@@ -236,7 +264,6 @@ fn played(
     length: usize,
     reached: &mut Reached,
 ) -> Result<Vec<usize>, Box<Breached>> {
-    let host = thread::current().id();
     let mut session = Session::start();
     let mut words: Vec<String> = Vec::new();
     let mut offered_counts = Vec::new();
@@ -246,24 +273,66 @@ fn played(
             break;
         };
         offered_counts.push(offered.len());
-        words.push(step.to_string());
-        let played = session.play(step);
-        let (record, core) = session.read();
-        let drained = step == Move::Drain;
-        let broken = breached::after_the_step(&record, &core, host, drained);
-        let place = Place {
-            walk: WALK,
-            moves: &words,
-            when: When::AfterMove(at + 1),
-        };
-        place.judged(broken, &record)?;
-        reached.add(Count::MovesJudged, 1);
-        reached.add(Count::DrainsJudged, u64::from(drained));
-        count_holders(&session, &played, &record, reached);
+        moved(&mut session, step, &mut words, reached)?;
     }
-    closed(session, &words, host, reached)?;
+    closed(session, &words, thread::current().id(), reached)?;
     reached.add(Count::Sessions, 1);
     Ok(offered_counts)
+}
+
+/// The fixed session of `moves`, played by the walk's own code and closed
+/// as the walk closes its sessions.
+pub fn session(moves: &[Move]) -> Result<Reached, Box<Breached>> {
+    let mut reached = Reached::default();
+    let (session, words) = after(moves, &mut reached)?;
+    closed(session, &words, thread::current().id(), &mut reached)?;
+    reached.add(Count::Sessions, 1);
+    Ok(reached)
+}
+
+/// A session that played `moves`, judged and counted after each, and the
+/// moves in words. Each move must be one the walk offers where it is
+/// played.
+pub fn after(
+    moves: &[Move],
+    reached: &mut Reached,
+) -> Result<(Session, Vec<String>), Box<Breached>> {
+    let mut session = Session::start();
+    let mut words: Vec<String> = Vec::new();
+    for step in moves {
+        assert!(
+            session.flight.offered().contains(step),
+            "{WALK}: \"{step}\" is not offered after {words:?}"
+        );
+        moved(&mut session, *step, &mut words, reached)?;
+    }
+    Ok((session, words))
+}
+
+/// Plays `step`, adds it to `words`, judges the record after it, and counts
+/// what it reached.
+fn moved(
+    session: &mut Session,
+    step: Move,
+    words: &mut Vec<String>,
+    reached: &mut Reached,
+) -> Result<(), Box<Breached>> {
+    let host = thread::current().id();
+    words.push(step.to_string());
+    let played = session.play(step);
+    let (record, core) = session.read();
+    let drained = step == Move::Drain;
+    let broken = breached::after_the_step(&record, &core, host, drained);
+    let place = Place {
+        walk: WALK,
+        moves: words,
+        when: When::AfterMove(words.len()),
+    };
+    place.judged(broken, &record)?;
+    reached.add(Count::MovesJudged, 1);
+    reached.add(Count::DrainsJudged, u64::from(drained));
+    count_holders(session, &played, &record, reached);
+    Ok(())
 }
 
 /// Counts the holders the move `played` showed a box held by, or let go.

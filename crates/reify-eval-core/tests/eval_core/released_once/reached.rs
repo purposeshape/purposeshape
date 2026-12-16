@@ -29,6 +29,9 @@ pub enum Count {
     LastHeldByTheKeptAnswer,
     LastHeldByTheTakenStore,
     LastHeldByTheEvents,
+    /// The box last held through the `refers` result the host's kept
+    /// answer kept alive.
+    LastHeldThroughTheRefersResult,
     /// The box let go only by the core's drop, the index of a request
     /// handle dropped without `end` its last holder.
     LastHeldByAForgottenRequest,
@@ -49,6 +52,48 @@ pub enum Count {
     BodyDroppedWhileItsSectionWaited,
     /// A box `Carries`'s section used once every request was ended.
     UsedAfterEveryRequestEnded,
+    /// Past the core: the box released once its last outside holder let go,
+    /// that holder being each of these.
+    PastTheCoreLastHeldByTheKeptAnswer,
+    PastTheCoreLastHeldByTheTakenStore,
+    PastTheCoreLastHeldByTheTakenEvents,
+    PastTheCoreLastHeldByTheGivenStore,
+    /// A kernel past its core torn down after its last release, on its own
+    /// thread.
+    TornDownAfterItsLastReleasePastTheCore,
+    /// A kernel that died, past its core, torn down once the last holder of
+    /// its boxes let go, its boxes unreleased.
+    DeadTornDownAfterItsLastHolderPastTheCore,
+    /// A core dropped after every outside holder had let go, clean when the
+    /// drop returned.
+    DroppedWithNoHolderOutside,
+    /// A core dropped while a section's closure, queued at the gate, held
+    /// the boxes last.
+    DroppedWithAQueuedSectionTheLastHolder,
+    /// A core dropped while a section's product, taken in by a turn, was
+    /// not delivered.
+    DroppedWithAProductTakenInUndelivered,
+    /// A box let go after its kernel died, its release skipped.
+    SkippedLetGoAfterTheDeath,
+    /// A box let go while its release queued behind the dying section, its
+    /// release skipped.
+    SkippedQueuedBeforeTheDeath,
+    /// A section asked of a dead kernel, its node ended with the death.
+    EndedWithTheKernelsDeath,
+    /// A box read on a kernel outside its reach, refused before any use.
+    RefusedOutsideItsReach,
+    /// A box used on the other core's kernel, inside its reach.
+    UsedOnTheOtherCoresKernel,
+    /// Another core's trim kept the box while the core that made it lived.
+    KeptByTwoLiveCores,
+    /// The box released on its maker's kernel after the other core, its
+    /// last holder, drained: waited for on the record.
+    ReleasedAfterTheOtherCoresDrain,
+    /// The box released on its maker's kernel after the other core, its
+    /// last holder, was dropped: waited for on the record.
+    ReleasedAfterTheOtherCoresDrop,
+    /// A thing released on the thread of a resource of the second type.
+    ReleasedOnTheSecondResourcesThread,
 }
 
 impl Count {
@@ -76,6 +121,49 @@ impl Count {
             Count::ProductDroppedUndelivered => "products dropped undelivered",
             Count::BodyDroppedWhileItsSectionWaited => "bodies dropped while their section waited",
             Count::UsedAfterEveryRequestEnded => "uses after every request was ended",
+            Count::LastHeldThroughTheRefersResult => {
+                "last held through the result that refers to it"
+            }
+            Count::PastTheCoreLastHeldByTheKeptAnswer => {
+                "past the core, last held by the kept answer"
+            }
+            Count::PastTheCoreLastHeldByTheTakenStore => {
+                "past the core, last held by the taken store"
+            }
+            Count::PastTheCoreLastHeldByTheTakenEvents => {
+                "past the core, last held by the taken events"
+            }
+            Count::PastTheCoreLastHeldByTheGivenStore => {
+                "past the core, last held by the store into_store gave"
+            }
+            Count::TornDownAfterItsLastReleasePastTheCore => {
+                "kernels torn down after their last release past the core"
+            }
+            Count::DeadTornDownAfterItsLastHolderPastTheCore => {
+                "dead kernels torn down after their last holder past the core"
+            }
+            Count::DroppedWithNoHolderOutside => "cores dropped with no holder outside",
+            Count::DroppedWithAQueuedSectionTheLastHolder => {
+                "cores dropped with a queued section the last holder"
+            }
+            Count::DroppedWithAProductTakenInUndelivered => {
+                "cores dropped with a product taken in and undelivered"
+            }
+            Count::SkippedLetGoAfterTheDeath => "releases skipped, let go after the death",
+            Count::SkippedQueuedBeforeTheDeath => "releases skipped, queued before the death",
+            Count::EndedWithTheKernelsDeath => "sections ended with the kernel's death",
+            Count::RefusedOutsideItsReach => "refusals outside the reach",
+            Count::UsedOnTheOtherCoresKernel => "uses on the other core's kernel",
+            Count::KeptByTwoLiveCores => "boxes kept by two live cores",
+            Count::ReleasedAfterTheOtherCoresDrain => {
+                "releases after the other core's drain, waited for on the record"
+            }
+            Count::ReleasedAfterTheOtherCoresDrop => {
+                "releases after the other core's drop, waited for on the record"
+            }
+            Count::ReleasedOnTheSecondResourcesThread => {
+                "things released on the second resource's thread"
+            }
         }
     }
 }

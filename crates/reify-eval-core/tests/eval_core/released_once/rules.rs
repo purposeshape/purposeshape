@@ -6,6 +6,8 @@
 use std::fmt;
 use std::thread::ThreadId;
 
+use reify_eval_core::{Answer, Erased, Outcome, OutsideFailure};
+
 use crate::held_record::{Life, Moment, Reading, ResourceLife, Thing};
 
 /// Every rule of the check, the one list a judgement names.
@@ -17,6 +19,9 @@ pub enum Rule {
     NothingLetGoStays,
     NeverUsedAfter,
     EverythingLetGoInTheEnd,
+    SkippedWhenDead,
+    ReleasedPastTheCore,
+    RefusedOutsideItsReach,
     CleanWhenTheDropReturns,
 }
 
@@ -42,6 +47,21 @@ impl Rule {
             Rule::EverythingLetGoInTheEnd => {
                 "Q6: once the host has let go of everything, trimmed and drained, no thing of \
                  the core is held, and every one whose resource did not die is released"
+            }
+            Rule::SkippedWhenDead => {
+                "Q8: once a resource died, no release runs on it, and a section asked of it \
+                 ends its node with its death"
+            }
+            Rule::ReleasedPastTheCore => {
+                "Q9: a resource is torn down only once every thing it made was let go, and once \
+                 every holder of a thing let go, its core's drop included, the thing is \
+                 released unless its resource died, and its resource torn down"
+            }
+            Rule::RefusedOutsideItsReach => {
+                "Q10: a thing read on a resource of its type outside its reach is neither used \
+                 nor released there, and the reading node ends with a failure outside the \
+                 inputs, as each later section on that resource does; inside its reach it is \
+                 used on the reading resource's thread and gives its own volume"
             }
             Rule::CleanWhenTheDropReturns => {
                 "Q11: once the drop of a core no one outside holds from has returned, every \
@@ -123,6 +143,71 @@ pub enum Fault {
     NotTornDown {
         home: ThreadId,
     },
+    ReleasedAfterDeath {
+        thing: Thing,
+        died: Moment,
+        released: Moment,
+    },
+    TornDownWhileHeld {
+        thing: Thing,
+        made: Moment,
+        torn_down: Moment,
+    },
+    UsedOutsideItsReach {
+        thing: Thing,
+        used: Moment,
+    },
+    NotUsedOn {
+        thing: Thing,
+        on: ThreadId,
+    },
+    ToldOtherwise {
+        expected: Told,
+        told: Told,
+    },
+}
+
+/// What a node that reads a box was told, as far as a rule asks.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Told {
+    Volume(i64),
+    SectionPanicked,
+    ResourceDead,
+    /// Anything else, as the answer prints.
+    Otherwise(String),
+}
+
+impl Told {
+    /// What `answer`, a measure's, told its node.
+    pub fn of(answer: &Answer<Erased>) -> Self {
+        if let Answer::Final(Outcome::Value(volume)) = answer.clone().downcast::<i64>() {
+            return Told::Volume(*volume);
+        }
+        match answer {
+            Answer::Pending {
+                failure: OutsideFailure::SectionPanicked { .. },
+                ..
+            } => Told::SectionPanicked,
+            Answer::Pending {
+                failure: OutsideFailure::ResourceDead { .. },
+                ..
+            } => Told::ResourceDead,
+            other => Told::Otherwise(format!("{other:?}")),
+        }
+    }
+}
+
+impl fmt::Display for Told {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Told::Volume(volume) => write!(f, "the volume {volume}"),
+            Told::SectionPanicked => {
+                write!(f, "a failure outside the inputs, its section panicked")
+            }
+            Told::ResourceDead => write!(f, "a failure outside the inputs, its resource dead"),
+            Told::Otherwise(answer) => write!(f, "{answer}"),
+        }
+    }
 }
 
 impl fmt::Display for Fault {
@@ -185,6 +270,29 @@ impl fmt::Display for Fault {
             Fault::Unreleased { thing, made } => write!(f, "{thing}, made {made}, is not released"),
             Fault::NotTornDown { home } => {
                 write!(f, "the resource of {home:?} is not torn down")
+            }
+            Fault::ReleasedAfterDeath {
+                thing,
+                died,
+                released,
+            } => write!(
+                f,
+                "{thing} was released {released}, after its resource died {died}"
+            ),
+            Fault::TornDownWhileHeld {
+                thing,
+                made,
+                torn_down,
+            } => write!(
+                f,
+                "{thing}, made {made}, was still held when its resource was torn down {torn_down}"
+            ),
+            Fault::UsedOutsideItsReach { thing, used } => {
+                write!(f, "{thing} was used {used}, outside its reach")
+            }
+            Fault::NotUsedOn { thing, on } => write!(f, "{thing} was never used on {on:?}"),
+            Fault::ToldOtherwise { expected, told } => {
+                write!(f, "the node was told {told}, not {expected}")
             }
         }
     }
@@ -259,6 +367,159 @@ pub fn when_the_drop_returned(reading: &Reading, core: &[ThreadId]) -> Vec<Breac
         .chain(standing)
         .map(|fault| breach(Rule::CleanWhenTheDropReturns, fault))
         .collect()
+}
+
+/// Q8's and Q9's clauses that hold after every step where a resource may
+/// die or outlive its core: no release runs on a resource after it died,
+/// and none is torn down while a thing it made is held.
+pub fn of_resources_dead_or_past_their_core(reading: &Reading) -> Vec<Breach> {
+    let lives = reading.lives();
+    let mut breaches = Vec::new();
+    for resource in reading.resources() {
+        let made_here = lives
+            .iter()
+            .filter(|life| life.made.is_some_and(|made| made.on == resource.home));
+        for life in made_here {
+            let made = life.made.expect("filtered on its making");
+            if let Some(died) = resource.died {
+                let after_death = life
+                    .released
+                    .iter()
+                    .filter(|released| released.at > died.at);
+                breaches.extend(after_death.map(|released| {
+                    let fault = Fault::ReleasedAfterDeath {
+                        thing: life.thing,
+                        died,
+                        released: *released,
+                    };
+                    breach(Rule::SkippedWhenDead, fault)
+                }));
+            }
+            let Some(torn_down) = resource.torn_down else {
+                continue;
+            };
+            if life.let_go.is_none_or(|let_go| let_go.at > torn_down.at) {
+                let fault = Fault::TornDownWhileHeld {
+                    thing: life.thing,
+                    made,
+                    torn_down,
+                };
+                breaches.push(breach(Rule::ReleasedPastTheCore, fault));
+            }
+        }
+    }
+    breaches
+}
+
+/// Q9: what must hold once every holder of every thing of the core has
+/// let go, the core's own drop included, whenever that came.
+pub fn once_every_holder_let_go(reading: &Reading, core: &[ThreadId]) -> Vec<Breach> {
+    let mut breaches = of_resources_dead_or_past_their_core(reading);
+    let resources = reading.resources();
+    for life in of_the_core(reading, core) {
+        let made = life.made.expect("a thing of the core was made");
+        let fault = if life.let_go.is_none() {
+            Fault::StillHeld {
+                thing: life.thing,
+                made,
+            }
+        } else if life.released.is_empty() && !died(&resources, made.on) {
+            Fault::Unreleased {
+                thing: life.thing,
+                made,
+            }
+        } else {
+            continue;
+        };
+        breaches.push(breach(Rule::ReleasedPastTheCore, fault));
+    }
+    let standing = core.iter().filter(|home| {
+        !resources
+            .iter()
+            .any(|resource| resource.home == **home && resource.torn_down.is_some())
+    });
+    breaches.extend(standing.map(|home| {
+        breach(
+            Rule::ReleasedPastTheCore,
+            Fault::NotTornDown { home: *home },
+        )
+    }));
+    breaches
+}
+
+/// Q10 inside the reach: `thing` was used on `on`, the reading resource's
+/// thread, and the node was told the thing's own volume.
+pub fn used_inside_its_reach(
+    reading: &Reading,
+    thing: Thing,
+    on: ThreadId,
+    told: &Told,
+) -> Vec<Breach> {
+    let life = reading.lives().into_iter().find(|life| life.thing == thing);
+    let mut faults = Vec::new();
+    if !life
+        .as_ref()
+        .is_some_and(|life| life.used.iter().any(|used| used.on == on))
+    {
+        faults.push(Fault::NotUsedOn { thing, on });
+    }
+    let side = life.and_then(|life| life.side);
+    let expected = Told::Volume(side.map_or(0, |side| side * side * side));
+    if *told != expected {
+        faults.push(Fault::ToldOtherwise {
+            expected,
+            told: told.clone(),
+        });
+    }
+    faults
+        .into_iter()
+        .map(|fault| breach(Rule::RefusedOutsideItsReach, fault))
+        .collect()
+}
+
+/// Q10 outside the reach, judged as the reading node ends: neither the
+/// record of the world that made `thing` nor the record of the reading
+/// resource's world shows a use of it, and the node was told a failure
+/// outside the inputs.
+pub fn refused_outside_its_reach(
+    maker: &Reading,
+    reader: &Reading,
+    thing: Thing,
+    told: &Told,
+) -> Vec<Breach> {
+    let used = |reading: &Reading| -> Vec<Moment> {
+        reading
+            .lives()
+            .into_iter()
+            .filter(|life| life.thing == thing)
+            .flat_map(|life| life.used)
+            .collect()
+    };
+    let mut faults: Vec<Fault> = used(maker)
+        .into_iter()
+        .chain(used(reader))
+        .map(|used| Fault::UsedOutsideItsReach { thing, used })
+        .collect();
+    faults.extend(told_otherwise(&Told::SectionPanicked, told));
+    faults
+        .into_iter()
+        .map(|fault| breach(Rule::RefusedOutsideItsReach, fault))
+        .collect()
+}
+
+/// `rule`'s breach if a node was told other than `expected`.
+pub fn told_as(rule: Rule, expected: &Told, told: &Told) -> Vec<Breach> {
+    told_otherwise(expected, told)
+        .into_iter()
+        .map(|fault| breach(rule, fault))
+        .collect()
+}
+
+fn told_otherwise(expected: &Told, told: &Told) -> Option<Fault> {
+    (told != expected).then(|| Fault::ToldOtherwise {
+        expected: expected.clone(),
+        told: told.clone(),
+    })
 }
 
 fn never_released_while_held(lives: &[Life]) -> Vec<Breach> {

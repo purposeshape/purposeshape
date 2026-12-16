@@ -14,11 +14,10 @@ use reify_eval_core::{
 use crate::every_order::orders;
 use crate::held_record::{Reading, Thing};
 use crate::toy::{self, BoxShape, Watch, World};
-use crate::trim_kinds;
+use crate::trim_kinds::{self, Referring};
 
-use super::breached::{self, Breached, Broken, Place, When};
-use super::held_as_named::held_as_named;
-use super::held_by::{HeldBy, Holder, Move, Snap};
+use super::breached::{self, Breached, Place, When};
+use super::held_by::{HeldBy, Holder, Kept, Move, Snap};
 use super::reached::{Count, Reached};
 
 const WALK: &str = "the holders family";
@@ -118,6 +117,24 @@ pub fn forgetting_a_request() -> Vec<Vec<Move>> {
     sessions
 }
 
+/// The letting-go moves in every order, each followed by a trim: the walk
+/// in which the host keeps the answer of `rf`, so that the box is last held
+/// through the result that refers to it.
+pub fn every_order_trimmed_after_each() -> Vec<Vec<Move>> {
+    orders(LETTING_GO.len())
+        .into_iter()
+        .map(|order| {
+            let letting_go: Vec<Move> = order.iter().map(|at| LETTING_GO[*at]).collect();
+            with_a_trim_after_each(&letting_go)
+        })
+        .collect()
+}
+
+/// `letting_go` with a `Trim` after each move.
+pub fn with_a_trim_after_each(letting_go: &[Move]) -> Vec<Move> {
+    Trims::AfterEvery.among(letting_go)
+}
+
 /// Plays each of `sessions` on a fresh core, judged against the model that
 /// starts as `start`, until the first breach.
 pub fn walk(sessions: &[Vec<Move>], start: HeldBy) -> Result<Reached, Box<Breached>> {
@@ -165,29 +182,34 @@ fn every_path() -> Vec<Path> {
     steps.iter().map(|steps| toy::below("r", steps)).collect()
 }
 
-/// A core at rest with every holder of the shape's box holding it.
-struct Session {
-    core: Core,
-    world: World,
-    watch: Watch,
+/// A core at rest with every holder of the shape's box holding it. The
+/// families past the core and of a dead kernel start from it too.
+pub struct Session {
+    pub core: Core,
+    pub world: World,
+    pub watch: Watch,
     snapshots: [Option<Snapshot>; 2],
     requests: [Option<Request>; 2],
-    kept_answer: Option<Answer<Erased>>,
-    taken_store: Option<Store>,
-    the_box: Thing,
+    pub kept_answer: Option<Answer<Erased>>,
+    pub taken_store: Option<Store>,
+    pub the_box: Thing,
 }
 
 impl Session {
-    /// Every path answered on A and on B, the answer of `sh` kept, a store
-    /// taken, and B's events left untaken.
-    fn set_up() -> Self {
+    /// Every path answered on A and on B, the answer of `kept` kept, a
+    /// store taken, and B's events left untaken. The core can also run the
+    /// kind that kills its kernel.
+    pub fn set_up(kept: Kept) -> Self {
         let (watch, world) = (Watch::default(), World::default());
-        let mut core = toy::ungated_in(trim_kinds::with_shapes_from(), &watch, &world);
+        let kinds = trim_kinds::with_shapes_from().kind::<toy::Dies>();
+        let kinds = kinds.expect("the dying kind's id is its own");
+        let mut core = toy::ungated_in(kinds, &watch, &world);
         let paths = every_path();
         let a = core.snapshot(design());
         let on_a = core.evaluate(&a, toy::demand(&paths), Budget::unlimited());
         core.run();
-        let kept_answer = toy::answer_at(&core.take_events(), &on_a, &toy::below("r", &["sh"]));
+        let kept_path = toy::below("r", &[kept_member(kept)]);
+        let kept_answer = toy::answer_at(&core.take_events(), &on_a, &kept_path);
         let b = toy::edited(&a, [toy::named(UNREAD, 1_i64)]);
         let on_b = core.evaluate(&b, toy::demand(&paths), Budget::unlimited());
         core.run();
@@ -207,7 +229,7 @@ impl Session {
     }
 
     /// Plays `step`, then drains.
-    fn play(&mut self, step: Move) {
+    pub fn play(&mut self, step: Move) {
         match step {
             Move::End(snap) => {
                 let request = self.requests[snap.index()].take();
@@ -224,17 +246,28 @@ impl Session {
     }
 
     /// The record, and the kernel's thread, read after it.
-    fn read(&self) -> (Reading, Vec<thread::ThreadId>) {
+    pub fn read(&self) -> (Reading, Vec<thread::ThreadId>) {
         let record = self.world.record();
         (record, self.watch.home().into_iter().collect())
     }
 }
 
-/// The box the kept answer's shape lives in.
+fn kept_member(kept: Kept) -> &'static str {
+    match kept {
+        Kept::Shape => "sh",
+        Kept::Refers => "rf",
+    }
+}
+
+/// The box the kept answer's shape lives in, directly or through the
+/// result that refers to it.
 fn box_of(answer: &Answer<Erased>) -> Thing {
+    if let Answer::Final(Outcome::Value(referring)) = answer.clone().downcast::<Referring>() {
+        return Thing(referring.0.handle.0);
+    }
     match answer.clone().downcast::<BoxShape>() {
         Answer::Final(Outcome::Value(shape)) => Thing(shape.handle.0),
-        other => panic!("the kept answer is a final shape, not {other:?}"),
+        other => panic!("the kept answer is a final shape or refers to one, not {other:?}"),
     }
 }
 
@@ -247,9 +280,9 @@ fn held(record: &Reading, thing: Thing) -> bool {
 fn played(moves: &[Move], start: HeldBy, reached: &mut Reached) -> Result<(), Box<Breached>> {
     let host = thread::current().id();
     let words: Vec<String> = moves.iter().map(Move::to_string).collect();
-    let mut session = Session::set_up();
+    let mut session = Session::set_up(start.kept());
     let (record, core) = session.read();
-    let broken = held_otherwise(&record, &core, session.the_box, &start);
+    let broken = breached::held_otherwise(&record, &core, session.the_box, &start.holders());
     place(&words, When::AfterSetUp).judged(broken, &record)?;
     reached.add(Count::BoxesMadeAtSetUp, record.lives().len() as u64);
 
@@ -259,7 +292,12 @@ fn played(moves: &[Move], start: HeldBy, reached: &mut Reached) -> Result<(), Bo
         let model = followed.model.after(*step);
         let (record, core) = session.read();
         let mut broken = breached::after_the_step(&record, &core, host, true);
-        broken.extend(held_otherwise(&record, &core, session.the_box, &model));
+        broken.extend(breached::held_otherwise(
+            &record,
+            &core,
+            session.the_box,
+            &model.holders(),
+        ));
         place(&words, When::AfterMove(at + 1)).judged(broken, &record)?;
         reached.add(Count::MovesJudged, 1);
         reached.add(Count::DrainsJudged, 1);
@@ -275,17 +313,6 @@ fn place(words: &[String], when: When) -> Place<'_> {
         moves: words,
         when,
     }
-}
-
-/// Q7's breaches, the model being `model`.
-fn held_otherwise(
-    record: &Reading,
-    core: &[thread::ThreadId],
-    the_box: Thing,
-    model: &HeldBy,
-) -> Vec<Broken> {
-    let otherwise = held_as_named(record, core, the_box, &model.holders());
-    otherwise.into_iter().map(Broken::HeldOtherwise).collect()
 }
 
 /// Closes a session whose moves were all played: Q6, unless a request
@@ -349,12 +376,12 @@ impl Followed {
     /// Follows the box past `step`, after which `model` is the model and
     /// the record shows it `held` or not; counts how it was let go there.
     fn moved(&mut self, step: Move, model: HeldBy, held: bool, reached: &mut Reached) {
-        let after = model.holders();
+        let after = model.let_go_by_the_host();
         let gone = self
             .model
-            .holders()
+            .let_go_by_the_host()
             .into_iter()
-            .find(|holder| holder.let_go_by_the_host() && !after.contains(holder));
+            .find(|holder| !after.contains(holder));
         self.last_let_go_by_the_host = gone.or(self.last_let_go_by_the_host);
         if self.held && !held {
             self.count_let_go(step, &model, reached);
@@ -374,10 +401,13 @@ impl Followed {
         let last = match self.last_let_go_by_the_host {
             Some(Holder::IndexOf(Snap::A)) => Count::LastHeldByTheIndexOfA,
             Some(Holder::IndexOf(Snap::B)) => Count::LastHeldByTheIndexOfB,
+            Some(Holder::KeptAnswer) if model.kept() == Kept::Refers => {
+                Count::LastHeldThroughTheRefersResult
+            }
             Some(Holder::KeptAnswer) => Count::LastHeldByTheKeptAnswer,
             Some(Holder::TakenStore) => Count::LastHeldByTheTakenStore,
             Some(Holder::Events) => Count::LastHeldByTheEvents,
-            Some(Holder::Store | Holder::Refers) | None => return,
+            _ => return,
         };
         reached.add(last, 1);
     }
