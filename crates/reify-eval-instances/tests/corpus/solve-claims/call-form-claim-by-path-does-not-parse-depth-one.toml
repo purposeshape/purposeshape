@@ -1,0 +1,17 @@
+tests = '''at depth one the call form claims as today: `auto` in a constructor call's argument held in a `let` is the holder's unknown, and a part that holds its child in a `let` keeps the child's decisions. This file is `TopV0`; `TopV1`, the call form by path, which does not parse, is `solve-claims/call-form-claim-by-path-does-not-parse`.'''
+rule = '''the amendment rulings, 2026-12-15, "Later, with a task (Recommended)": "A value one level down works today (`Leaf(t: auto)`)." The language specification's 2.9 (`let d = Plate(t: auto)` is the holder's unknown) and the corpus entry `unknowns/auto-in-constructor-argument-is-holders-unknown`.'''
+provenance = '''solve catalogue (docs/prds/solve-on-the-core.corpus.md), `call-form-claim-by-path-does-not-parse`, the file `TopV0`, from seat design-claim, section 4 (the depth-one form of the language specification's 2.9). Turned into this file by the solve plan's leaf α₂ (#12081).'''
+needs = ["counts", "measure", "reference", "objective", "solve-report", "real-search"]
+answer_basis = '''FOLLOWS (`TopV0`: `TopV0`'s unknown; `Leaf`'s bounds count; `minimize 2·t`, 3 mm).'''
+note = '''Existing entry: related, `unknowns/auto-in-constructor-argument-is-holders-unknown` (depth one). Needs: the catalogue's line for `TopV0`; the catalogue as amended added `solve-report` (what settled the value). Parse: exit 0 (it writes no path), so the whole-corpus scenarios compile it today.'''
+options_not_picked = '''none for this file: under "Now" and "Never" (the call form by path) `TopV0` answers the same.'''
+candidates_line = { holds = "no-real-valued", text = '''no: real-valued (`minimize` at a bound); illustrative 3mm, 6mm, 9mm.''' }
+
+[[candidates.unknown]]
+path = "TopV0/auto[p#0.t]"
+values = ["3mm", "6mm", "9mm"]
+
+[[expect]]
+path = "TopV0.p/made[0].t"
+decision = { word = "decided", value = "3 mm", settled_by = { by = "objective", rank = 0, line = "minimize p.mass" } }
+as_written = '''3 mm (decided, `TopV0`'s unknown; settled by `minimize p.mass`, rank 0); with the searches, within the tolerance the search states'''

@@ -59,8 +59,8 @@ pub use identity::{
     ScopeId, SnapshotId, SourceNodeId, ValueCellId, VersionId,
 };
 pub use instance_path::{
-    AutoAnchor, AutoSite, AutoSiteSegment, CallChain, DefinitionName, InstancePath,
-    InstancePathError, ModuleName, PathElement, PathKey, PathName, PathStep,
+    AutoAnchor, AutoSite, AutoSiteSegment, CallChain, ChainLink, DefinitionName, ElementKey,
+    InstancePath, InstancePathError, ModuleName, PathElement, PathKey, PathName, PathStep,
 };
 pub use instance_path_text::{PathTextError, PathTextProblem};
 pub use primitives::{

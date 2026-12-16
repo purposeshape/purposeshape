@@ -26345,68 +26345,6 @@
     // `TopologySelectorHelper::Split` (added in step-8), so the crate fails
     // to compile until step-8 is done → RED.
 
-    /// Thin wrapper around `MockGeometryKernel` that overrides `execute_split`
-    /// to return a configurable success result.  All other trait methods
-    /// delegate to the inner mock.
-    ///
-    /// Required because `MockGeometryKernel` does not expose `execute_split`
-    /// configuration (it is not in the mock's in-scope file list for this
-    /// task), so we define a minimal delegating wrapper inline.
-    struct SplitMockKernel {
-        inner: reify_test_support::mocks::MockGeometryKernel,
-        /// Returned by every `execute_split` call (cloned on each call).
-        split_ids: Vec<GeometryHandleId>,
-    }
-
-    impl SplitMockKernel {
-        fn new(
-            inner: reify_test_support::mocks::MockGeometryKernel,
-            split_ids: Vec<GeometryHandleId>,
-        ) -> Self {
-            Self { inner, split_ids }
-        }
-    }
-
-    impl reify_ir::GeometryKernel for SplitMockKernel {
-        fn execute(
-            &mut self,
-            op: &reify_ir::GeometryOp,
-        ) -> Result<reify_ir::GeometryHandle, reify_ir::GeometryError> {
-            self.inner.execute(op)
-        }
-
-        fn query(
-            &self,
-            query: &reify_ir::GeometryQuery,
-        ) -> Result<reify_ir::Value, reify_ir::QueryError> {
-            self.inner.query(query)
-        }
-
-        fn export(
-            &self,
-            handle: GeometryHandleId,
-            format: reify_ir::ExportFormat,
-            writer: &mut dyn std::io::Write,
-        ) -> Result<(), reify_ir::ExportError> {
-            self.inner.export(handle, format, writer)
-        }
-
-        fn tessellate(
-            &self,
-            handle: GeometryHandleId,
-            tolerance: f64,
-        ) -> Result<reify_ir::Mesh, reify_ir::TessError> {
-            self.inner.tessellate(handle, tolerance)
-        }
-
-        fn execute_split(
-            &mut self,
-            _op: &reify_ir::GeometryOp,
-        ) -> Result<Vec<GeometryHandleId>, reify_ir::GeometryError> {
-            Ok(self.split_ids.clone())
-        }
-    }
-
     /// Build a `Value::Plane` with a z=0 normal (z-axis cutting plane) for use
     /// as the plane argument in split dispatch tests.
     fn z_plane_value() -> reify_ir::Value {
@@ -26441,10 +26379,8 @@
         let parent_hash: [u8; 32] = [0xAB; 32];
 
         let piece_ids = vec![GeometryHandleId(5), GeometryHandleId(6)];
-        let mut kernel = SplitMockKernel::new(
-            reify_test_support::mocks::MockGeometryKernel::new(),
-            piece_ids.clone(),
-        );
+        let mut kernel = reify_test_support::mocks::MockGeometryKernel::new()
+            .with_split_result(parent_handle, piece_ids.clone());
 
         let mut named_steps = HashMap::new();
         named_steps.insert("solid".to_string(), kh(parent_handle));
@@ -26626,10 +26562,8 @@
         let parent_handle = GeometryHandleId(1);
         // A kernel that WOULD succeed if it were ever reached — so a green
         // `None` here proves the gate stopped the dispatch, not the kernel.
-        let mut kernel = SplitMockKernel::new(
-            reify_test_support::mocks::MockGeometryKernel::new(),
-            vec![GeometryHandleId(5), GeometryHandleId(6)],
-        );
+        let mut kernel = reify_test_support::mocks::MockGeometryKernel::new()
+            .with_split_result(parent_handle, vec![GeometryHandleId(5), GeometryHandleId(6)]);
 
         let mut named_steps = HashMap::new();
         named_steps.insert("solid".to_string(), kh(parent_handle));
@@ -26725,8 +26659,8 @@
         use reify_test_support::mocks::MockGeometryKernel;
 
         let parent_handle = GeometryHandleId(1);
-        // Default MockGeometryKernel inherits the trait default for execute_split:
-        // Err(GeometryError::OperationFailed("execute_split not supported by this kernel")).
+        // A MockGeometryKernel with no split fixture answers execute_split with
+        // Err(GeometryError::OperationFailed("no split fixture for …")).
         let mut kernel = MockGeometryKernel::new();
 
         let mut named_steps = HashMap::new();

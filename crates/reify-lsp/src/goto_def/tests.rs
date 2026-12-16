@@ -1376,8 +1376,7 @@ fn innermost_member_scope_at_integration_scoped_member_in_second_decl() {
     use crate::decl_oracle::innermost_member_scope_at;
     let source = "structure A {\n    param x: Length = 5mm\n}\nstructure B {\n    param x: Bool = true\n    let y = x\n}";
     let uri = test_uri();
-    let module_name = crate::decl_oracle::module_name_from_uri(&uri);
-    let parsed = reify_syntax::parse(source, reify_core::ModulePath::single(module_name));
+    let parsed = reify_syntax::parse(source, crate::document::document_module_path(&uri));
 
     let offset = source.find("let y").unwrap();
     let scope = innermost_member_scope_at(&parsed.declarations, offset)
@@ -1402,8 +1401,7 @@ fn innermost_member_scope_at_integration_cursor_outside_returns_none() {
     use crate::decl_oracle::innermost_member_scope_at;
     let source = "structure A {\n    param x: Length = 5mm\n}\nx\nstructure B {\n    param y: Length = 20mm\n}";
     let uri = test_uri();
-    let module_name = crate::decl_oracle::module_name_from_uri(&uri);
-    let parsed = reify_syntax::parse(source, reify_core::ModulePath::single(module_name));
+    let parsed = reify_syntax::parse(source, crate::document::document_module_path(&uri));
 
     let offset = source.find("\nx\n").unwrap() + 1;
     assert!(
@@ -1426,8 +1424,7 @@ fn innermost_member_scope_at_integration_missing_member_does_not_resolve() {
     use crate::decl_oracle::innermost_member_scope_at;
     let source = "structure A {\n    param x: Length = 5mm\n    let z = y\n}\nstructure B {\n    param y: Length = 20mm\n}";
     let uri = test_uri();
-    let module_name = crate::decl_oracle::module_name_from_uri(&uri);
-    let parsed = reify_syntax::parse(source, reify_core::ModulePath::single(module_name));
+    let parsed = reify_syntax::parse(source, crate::document::document_module_path(&uri));
 
     let offset = source.find("let z").unwrap();
     let scope = innermost_member_scope_at(&parsed.declarations, offset)
@@ -1455,10 +1452,7 @@ fn compute_goto_definition_with_parsed_matches_wrapper() {
     // 'thickness' in 'constraint thickness > 2mm' (line 9) → param on line 3.
     let position = Position::new(9, 15);
 
-    let parsed = reify_compiler::parse_with_stdlib(
-        source,
-        reify_core::ModulePath::single(crate::decl_oracle::module_name_from_uri(&uri)),
-    );
+    let parsed = parse_document(source, &uri);
 
     let via_parsed = compute_goto_definition_with_parsed(&parsed, source, &uri, position);
     let via_wrapper = compute_goto_definition(source, &uri, position);
@@ -1494,10 +1488,7 @@ fn compute_goto_definition_cross_file_with_parsed_matches_wrapper() {
     // Cursor on 'Hole' in 'sub hole = Hole' (line 2, col 16).
     let position = Position::new(2, 16);
 
-    let parsed = reify_compiler::parse_with_stdlib(
-        source,
-        reify_core::ModulePath::single(crate::decl_oracle::module_name_from_uri(&uri)),
-    );
+    let parsed = parse_document(source, &uri);
 
     let via_parsed =
         compute_goto_definition_cross_file_with_parsed(&parsed, source, &uri, position, &resolver);

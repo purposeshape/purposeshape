@@ -1,8 +1,9 @@
 //! The runner's cores run in the core's debug mode (contract 4.4,
 //! docs/prds/instances-on-the-core.md section 12.2 φ): every final answer
-//! is re-derived from its snapshot's index. What the core reports of itself
-//! is never silent: in a corpus flow each report is a problem naming the
-//! entry, and a scenario host asserts it heard none.
+//! is re-derived from its snapshot's index, and every body that claims its
+//! result deterministic is run again (contract 5.6). What the core reports
+//! of itself is never silent: in a corpus flow each report is a problem
+//! naming the entry, and a scenario host asserts it heard none.
 
 use reify_eval_instances::{CoreReport, Host, HostAnswer, MemberKinds, Settings};
 
@@ -83,25 +84,40 @@ fn asks_a_value(host: &mut Host, kinds: &MemberKinds, built_by: &str) {
 fn the_runners_cores_run_in_debug_mode() {
     for (built_by, (mut host, kinds)) in runners_hosts() {
         asks_a_value(&mut host, &kinds, built_by);
+        let counts = host.counts();
         assert!(
-            host.counts().answers_rederived > 0,
+            counts.answers_rederived > 0,
             "the core of the host {built_by} builds re-derives its final answers, as the \
              debug mode does; it re-derived none"
+        );
+        assert!(
+            counts.determinism_reruns > 0,
+            "the core of the host {built_by} builds re-runs the bodies that claimed their \
+             results deterministic, as the runner's debug mode does; it re-ran none"
+        );
+        assert_eq!(
+            counts.reruns_not_compared_by_bits, 0,
+            "every kind the host {built_by} builds hashes its result by value, so each \
+             re-run compares bits, not requests alone"
         );
     }
 }
 
 /// The contrast of `the_runners_cores_run_in_debug_mode`: the production
 /// host's core is in plain mode, since the debug mode is off unless asked
-/// for (contract 4.4), so it re-derives nothing.
+/// for (contract 4.4), so it re-derives nothing and re-runs nothing.
 #[test]
 fn the_production_hosts_core_runs_in_plain_mode() {
     let mut host = Host::new();
     asks_a_value(&mut host, &MemberKinds::built(), "Host::new");
+    let counts = host.counts();
     assert_eq!(
-        host.counts().answers_rederived,
-        0,
+        counts.answers_rederived, 0,
         "the core of the host Host::new builds re-derives no final answer"
+    );
+    assert_eq!(
+        counts.determinism_reruns, 0,
+        "the core of the host Host::new builds re-runs no body"
     );
 }
 

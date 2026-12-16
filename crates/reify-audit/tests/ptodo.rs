@@ -250,6 +250,94 @@ mod tests {
         assert!(orphaned.summary().contains("done"), "summary: {}", orphaned.summary());
     }
 
+    /// The spec-conformance divergence baseline, a registered cite ledger.
+    const DIVERGENCE_LEDGER: &str = "crates/reify-spec-conformance/divergence-baseline.txt";
+
+    /// A ledger whose header comment names #4444 (line 1) and whose two data
+    /// rows are owned by #4444 (line 3) and #4445 (line 4).
+    fn seed_divergence_ledger(root: &Path) {
+        write_file(
+            root,
+            DIVERGENCE_LEDGER,
+            "# Divergence baseline; this comment naming #4444 is prose.\n\
+             #\n\
+             crates/reify-spec-conformance/fixtures/9.2/a.ri@silent-accept:check :: sc-f3d1cd :: #4444 :: undef comparison accepted silently\n\
+             crates/reify-spec-conformance/fixtures/9.2/b.ri@silent-accept:check :: sc-f3d1cd :: #4445 :: another divergence\n",
+        );
+    }
+
+    /// Lane (c) of the spec-conformance divergence baseline (spec-conformance
+    /// PRD §8.4): a row whose owner task is terminal is PTODO's `orphaned`
+    /// finding, at the ROW's line. A `.txt` is no swept extension, so the
+    /// ledger reaches the liveness lane only as a registered cite ledger; a
+    /// live owner (#4445) and the header comment that merely names #4444 stay
+    /// silent.
+    #[test]
+    fn divergence_ledger_terminal_owner_is_orphaned_at_its_row() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path();
+        seed_divergence_ledger(root);
+
+        let git = MockGitOps::new();
+        let tracked = listing(vec![DIVERGENCE_LEDGER.to_string()]);
+        let jc = MockJCodemunchOps::new();
+        let ctx = AuditContext::new(root.to_path_buf(), &git, &jc)
+            .with_status_source(task_store::open(&[("4444", "done"), ("4445", "pending")]));
+
+        let (findings, stats) = reify_audit::ptodo::check_with_stats(&ctx, &tracked);
+
+        let ledger: Vec<&Finding> = findings
+            .iter()
+            .filter(|f| f.subject_key() == DIVERGENCE_LEDGER)
+            .collect();
+        assert_eq!(
+            ledger.len(),
+            1,
+            "exactly the #4444 row is orphaned; nothing for #4445 or the comment; findings={findings:?}"
+        );
+        let orphaned = ledger[0];
+        assert_eq!(orphaned.pattern(), Pattern::PTodo);
+        assert_eq!(orphaned.kind(), Kind::PTodo(PtodoKind::Orphaned), "{orphaned:?}");
+        assert_eq!(orphaned.severity(), Severity::High, "{orphaned:?}");
+        assert_eq!(
+            orphaned.evidence()[0],
+            EvidenceRef::FileLine { path: DIVERGENCE_LEDGER.to_string(), line: 3, symbol: None },
+            "the finding sits on the #4444 ROW, not the header comment"
+        );
+        assert!(orphaned.summary().contains("#4444"), "summary: {}", orphaned.summary());
+        assert!(orphaned.summary().contains("done"), "summary: {}", orphaned.summary());
+
+        // The ledger is read and its two owner cites examined.
+        assert_eq!(stats.files_scanned, 1, "{stats:?}");
+        assert_eq!(stats.markers_examined, 2, "{stats:?}");
+        assert_eq!(stats.tasks_db, DbUse::Read, "{stats:?}");
+    }
+
+    /// DB-absent (the merge gate's mode, PTODO PRD §19): liveness never reds a
+    /// commit gate, so the ledger yields no finding even with a terminal owner.
+    #[test]
+    fn divergence_ledger_is_silent_without_a_status_source() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path();
+        seed_divergence_ledger(root);
+
+        let git = MockGitOps::new();
+        let tracked = listing(vec![DIVERGENCE_LEDGER.to_string()]);
+        let jc = MockJCodemunchOps::new();
+        let ctx = AuditContext::new(root.to_path_buf(), &git, &jc);
+
+        let (findings, stats) = reify_audit::ptodo::check_with_stats(&ctx, &tracked);
+
+        assert!(
+            findings.iter().all(|f| f.subject_key() != DIVERGENCE_LEDGER),
+            "no ledger finding without a status source; findings={findings:?}"
+        );
+        assert_eq!(stats.tasks_db, DbUse::NotRead, "{stats:?}");
+        // Still read: the ledger is part of the sweep's RUN evidence.
+        assert_eq!(stats.files_scanned, 1, "{stats:?}");
+        assert_eq!(stats.markers_examined, 2, "{stats:?}");
+    }
+
     /// End-to-end `check()` with a parked anchor: a file citing #42 (deferred
     /// in the statuses, do_not_complete:true in the corpus) must yield a `parked-on-anchor` Medium
     /// finding; an untracked file must still yield the structural `untracked` High

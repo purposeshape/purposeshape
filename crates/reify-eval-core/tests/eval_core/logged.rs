@@ -38,6 +38,10 @@ impl<K: Kind> Kind for Logged<K> {
     fn steps(out: &K::Out) -> impl Iterator<Item = Step> {
         K::steps(out)
     }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
+    }
 }
 
 /// Every kind wrapped as `Logged`.

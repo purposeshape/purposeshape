@@ -1,0 +1,3 @@
+structure def Rib  { param t : Length = auto   constraint t >= 2mm   constraint t <= 10mm   pub let mass = t * 2 }
+structure def Deck { sub ribs : List<Rib>   constraint ribs.count == 3 }
+structure def TopR { sub d : Deck { ribs.t = auto } }

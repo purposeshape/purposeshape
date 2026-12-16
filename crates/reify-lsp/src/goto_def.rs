@@ -4,7 +4,8 @@ use tower_lsp::lsp_types::{Location, Position, Range, Url};
 
 use crate::convert::{position_to_offset, span_to_range};
 use crate::cursor::{CursorTarget, ValueBinding, resolve_cursor, resolve_member_segment};
-use crate::decl_oracle::{decl_name_token, module_name_from_uri};
+use crate::decl_oracle::decl_name_token;
+use crate::document::parse_document;
 
 /// Compute go-to-definition for the symbol at the given position.
 ///
@@ -16,8 +17,7 @@ pub fn compute_goto_definition(source: &str, uri: &Url, position: Position) -> O
     // Only needs ParsedModule for declaration spans (compiler discards them).
     // Use prelude-aware parse for AST-shape consistency with the rest of
     // reify-lsp (diagnostics + analysis); see task 2525.
-    let module_name = module_name_from_uri(uri);
-    let parsed = reify_compiler::parse_with_stdlib(source, ModulePath::single(module_name));
+    let parsed = parse_document(source, uri);
     compute_goto_definition_with_parsed(&parsed, source, uri, position)
 }
 
@@ -144,10 +144,9 @@ pub fn compute_goto_definition_cross_file(
     position: Position,
     resolve_import: &dyn Fn(&str) -> Option<(Url, String)>,
 ) -> Option<Location> {
-    let module_name = module_name_from_uri(uri);
     // Prelude-aware parse for AST-shape consistency across reify-lsp;
     // see task 2525.
-    let parsed = reify_compiler::parse_with_stdlib(source, ModulePath::single(module_name));
+    let parsed = parse_document(source, uri);
     compute_goto_definition_cross_file_with_parsed(&parsed, source, uri, position, resolve_import)
 }
 

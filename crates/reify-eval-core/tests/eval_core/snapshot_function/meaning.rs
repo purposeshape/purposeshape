@@ -10,8 +10,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::iter;
 
-use reify_eval_core::KindId;
+use reify_eval_core::{KindId, Read};
 
+use crate::sequences::answer_reads::agrees;
 use crate::sequences::design::{Decl, Inputs, Key, ModelPath};
 use crate::sequences::expected::{Expect, Expected, Out};
 use crate::sequences::reference::Reference;
@@ -139,6 +140,24 @@ impl Meaning {
         }
         let reference = self.answering.get_mut(inputs).expect("kept above");
         Seen::of_expected(&answered(reference, path).outcome)
+    }
+
+    /// Whether `told`, what `Core::reads` gave at the answer at `path` for
+    /// `inputs`, agrees with the record of what its node read in the
+    /// reference that answers there (`answer_reads::agrees`); that record
+    /// where it does not.
+    pub fn reads_agree(
+        &mut self,
+        inputs: &Inputs,
+        path: &ModelPath,
+        told: &[Read],
+    ) -> Result<(), Vec<Read>> {
+        let _worked_out = self.answer(inputs, path);
+        let reference = &self.answering[inputs];
+        match agrees(told, reference, path) {
+            true => Ok(()),
+            false => Err(reference.reads_of(path).to_vec()),
+        }
     }
 
     /// How many paths a fresh reference resolves answering `demand` for

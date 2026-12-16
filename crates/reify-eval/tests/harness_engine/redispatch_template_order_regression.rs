@@ -452,6 +452,12 @@ impl GeometryKernel for SwitchableKernel {
         }
         Ok(mesh)
     }
+
+    fn reset(&mut self) {
+        self.inner.reset()
+    }
+
+    reify_ir::forward_kernel_capabilities!(inner);
 }
 
 /// Build the module, register the probe, and run `build()` against `kernel`.

@@ -1,5 +1,5 @@
 //! How a chunk's markdown divides into fenced code blocks, the sections those
-//! fences cannot end, and the catalogue tables a section carries.
+//! fences cannot end, and the tables a section carries.
 
 use std::collections::HashSet;
 
@@ -405,6 +405,56 @@ pub(crate) fn catalogue_table_names(rows: &[Vec<String>]) -> Vec<String> {
         }
     }
     out
+}
+
+/// Every DATA row of every `|`-leading pipe table in `section`, in document
+/// order, as its full list of cells — each trimmed, with its backticks removed.
+/// Each table's delimiter row (cells of `-`/`:` runs) and the header row
+/// directly above it are dropped. A sibling of [`catalogue_table_rows`], not a
+/// generalisation of it: that scan reads only the first cell, for catalogues
+/// whose rows name registry entries, while this one is for tables whose LATER
+/// columns are claims a smoke test verifies (the trait, module and member a
+/// name collides through), so it must keep every cell.
+///
+/// Limits: it is not fence-aware, so a `|`-leading line inside a code fence in
+/// `section` is read as a row; and it splits on every `|`, so an escaped `\|`
+/// inside a cell splits that cell. Call it only on a section whose tables and
+/// fences avoid both.
+pub(crate) fn table_rows(section: &str) -> Vec<Vec<String>> {
+    fn cells(line: &str) -> Option<Vec<String>> {
+        let inner = line.trim().strip_prefix('|')?;
+        let inner = inner.strip_suffix('|').unwrap_or(inner);
+        Some(
+            inner
+                .split('|')
+                .map(|cell| cell.replace('`', "").trim().to_string())
+                .collect(),
+        )
+    }
+
+    fn is_delimiter(row: &[String]) -> bool {
+        row.iter()
+            .all(|cell| cell.contains('-') && cell.chars().all(|c| c == '-' || c == ':'))
+    }
+
+    let mut rows: Vec<Vec<String>> = Vec::new();
+    let mut previous_line_was_row = false;
+    for line in section.lines() {
+        match cells(line) {
+            Some(row) if is_delimiter(&row) => {
+                if previous_line_was_row {
+                    rows.pop();
+                }
+                previous_line_was_row = false;
+            }
+            Some(row) => {
+                rows.push(row);
+                previous_line_was_row = true;
+            }
+            None => previous_line_was_row = false,
+        }
+    }
+    rows
 }
 
 // ---------------------------------------------------------------------------
@@ -1054,4 +1104,101 @@ fn catalogue_table_names_flattens_in_document_order_without_repeats() {
         "the second `bezier` is the same claim as the first, and the surviving order is the \
          order a reader scans the table in"
     );
+}
+
+// ---------------------------------------------------------------------------
+// Hermetic full-row table tests
+// ---------------------------------------------------------------------------
+
+/// Every cell of a data row is read, trimmed, with its backticks removed.
+///
+/// The later columns are the point of this reader: they carry claims (a trait, a
+/// module, a member) a smoke test verifies against the compiler, so a cell that
+/// kept its backticks or padding would compare unequal to the name it spells.
+#[test]
+fn table_rows_reads_every_cell_trimmed_and_unticked() {
+    let table = "\
+| Name | Trait | Import | Member | If omitted |
+|---|---|---|---|---|
+| `Appearance` | `Visual` | `std.materials.appearance` | `appearance` | defaulted, still an Error |
+|  `Material`  |`Physical`| `std.structural.physical` | `material` | required |
+";
+    assert_eq!(
+        table_rows(table),
+        vec![
+            vec![
+                "Appearance".to_string(),
+                "Visual".to_string(),
+                "std.materials.appearance".to_string(),
+                "appearance".to_string(),
+                "defaulted, still an Error".to_string(),
+            ],
+            vec![
+                "Material".to_string(),
+                "Physical".to_string(),
+                "std.structural.physical".to_string(),
+                "material".to_string(),
+                "required".to_string(),
+            ],
+        ]
+    );
+}
+
+/// The header row and the delimiter row are not data rows.
+///
+/// A header that slipped through would be verified as a claim (`Name` collides
+/// with `Trait`?) and fail for a reason no reader of the table would guess; the
+/// delimiter row would do the same with `---`. Alignment colons are still a
+/// delimiter.
+#[test]
+fn table_rows_drops_the_header_and_an_aligned_delimiter_row() {
+    let table = "\
+| Name | Member |
+|:---|---:|
+| `Coating` | `coating` |
+";
+    assert_eq!(
+        table_rows(table),
+        vec![vec!["Coating".to_string(), "coating".to_string()]],
+        "only the one data row may survive"
+    );
+}
+
+/// Prose around and between tables is skipped, and two tables in one section
+/// yield their data rows in document order, each table's header and delimiter
+/// dropped.
+#[test]
+fn table_rows_reads_two_tables_in_document_order_and_skips_prose() {
+    let section = "\
+Some prose before the first table.
+
+| A | B |
+|---|---|
+| `a1` | b1 |
+| a2 | `b2` |
+
+Prose between the tables.
+
+| C | D |
+| --- | --- |
+| c1 | d1 |
+Trailing prose.
+";
+    assert_eq!(
+        table_rows(section),
+        vec![
+            vec!["a1".to_string(), "b1".to_string()],
+            vec!["a2".to_string(), "b2".to_string()],
+            vec!["c1".to_string(), "d1".to_string()],
+        ],
+        "both tables' data rows, in order; neither header nor delimiter, and no prose"
+    );
+}
+
+/// A section without a table reads as no rows, so the caller's anti-vacuity
+/// check is what reports a removed table.
+#[test]
+fn table_rows_of_a_section_without_a_table_is_empty() {
+    let section = "Just prose.\n\n```reify\nenum E { A, B }\n```\n";
+    assert!(table_rows(section).is_empty());
 }

@@ -3,41 +3,56 @@
 
 use reify_core::hash::ContentHash;
 use reify_ir::{
-    AttributeHistory, BRepProbe, BatchQuery, DenseSdfGrid, ElementOrderTag, ExportError,
-    ExportFormat, ExportOptions, ExportWarning, GeometryError, GeometryHandle, GeometryHandleId,
-    GeometryKernel, GeometryOp, GeometryQuery, ImplicitOptions, KernelAttributeHook, Mesh,
-    MeshIngest, MultiBody, OpControl, OpHistory, OptionedExport, QueryError, SampledField,
-    ShapeRelease, TessError, TessellatedBody, TopologyExtraction, TopologyTessellation, Value,
-    VolumeMesh, VolumeMeshing, VoxelResolution, VoxelSurfacing, Voxelization,
+    AttributeHistory, DenseSdfGrid, ElementOrderTag, ExportError, ExportFormat, ExportOptions,
+    ExportWarning, GeometryError, GeometryHandle, GeometryHandleId, GeometryKernel, GeometryOp,
+    GeometryQuery, ImplicitOptions, Mesh, OpControl, QueryError, SampledField, TessError,
+    TessellatedBody, Value, VolumeMesh, VoxelResolution,
 };
 
 /// Generates a `GeometryKernel` impl for `$ty` whose four required methods
 /// all refuse with their generic error variant carrying `$msg`: `execute`
 /// `OperationFailed`, `query` `QueryFailed`, `export` `FormatError` and
-/// `tessellate` `TessellationFailed`. Every other method keeps its trait
-/// default.
+/// `tessellate` `TessellationFailed`. Its `reset` is a no-op, and its flat
+/// capability methods keep their trait defaults.
 ///
-/// An optional `extra { .. }` block is spliced into the same `impl`, so a
-/// double that adds or overrides other trait methods does not repeat the
-/// four refusals. The generated bodies spell every path fully qualified, so
-/// an invocation needs no imports; an `extra` block is ordinary code in the
-/// caller's scope.
+/// By default it serves no capability. An optional `capabilities { .. }`
+/// block replaces that default `::reify_ir::no_kernel_capabilities!();`: it
+/// holds the accessors the double writes by hand (`Some(self)` beside its
+/// sub-trait impl) and a `no_kernel_capabilities!(..)` naming the rest.
+///
+/// An optional `extra { .. }` block, after any `capabilities` block, is
+/// spliced into the same `impl`, so a double that adds or overrides other
+/// trait methods does not repeat the four refusals. The generated bodies
+/// spell every path fully qualified, so an invocation needs no imports; the
+/// `capabilities` and `extra` blocks are ordinary code in the caller's scope.
 ///
 /// ```ignore
 /// struct NoEdges;
 ///
-/// reify_test_support::impl_all_error_kernel!(NoEdges, "NoEdges refuses", extra {
+/// reify_test_support::impl_all_error_kernel!(NoEdges, "NoEdges refuses", capabilities {
+///     fn topology_extraction(&mut self) -> Option<&mut dyn reify_ir::TopologyExtraction> {
+///         Some(self)
+///     }
+///     reify_ir::no_kernel_capabilities!(
+///         multi_body, op_history, mesh_ingest, voxelization, shape_release,
+///         voxel_surfacing, volume_meshing, brep_probe, batch_query, optioned_export,
+///         topology_tessellation, attribute_hook,
+///     );
+/// });
+///
+/// impl reify_ir::TopologyExtraction for NoEdges {
 ///     fn extract_edges(
 ///         &mut self,
 ///         _handle: reify_ir::GeometryHandleId,
 ///     ) -> Result<Vec<reify_ir::GeometryHandleId>, reify_ir::QueryError> {
 ///         Ok(Vec::new())
 ///     }
-/// });
+///     // extract_faces and extract_vertices likewise.
+/// }
 /// ```
 #[macro_export]
 macro_rules! impl_all_error_kernel {
-    ($ty:ty, $msg:expr $(, extra { $($extra:tt)* })?) => {
+    ($ty:ty, $msg:expr, capabilities { $($capabilities:tt)* } $(, extra { $($extra:tt)* })?) => {
         impl ::reify_ir::GeometryKernel for $ty {
             fn execute(
                 &mut self,
@@ -74,8 +89,67 @@ macro_rules! impl_all_error_kernel {
                 ))
             }
 
+            fn reset(&mut self) {}
+
+            $($capabilities)*
+
             $($($extra)*)?
         }
+    };
+    ($ty:ty, $msg:expr $(, extra { $($extra:tt)* })?) => {
+        $crate::impl_all_error_kernel!(
+            $ty,
+            $msg,
+            capabilities { ::reify_ir::no_kernel_capabilities!(); }
+            $(, extra { $($extra)* })?
+        );
+    };
+}
+
+/// The capability accessors of a double that serves only
+/// [`reify_ir::TopologyExtraction`], which it implements itself:
+/// `topology_extraction` answers `Some(self)` and every other accessor
+/// answers `None`. Invoke it inside the double's `impl GeometryKernel`, or as
+/// the `capabilities { .. }` block of [`impl_all_error_kernel!`].
+///
+/// It is the one place that lists the other accessors for such a double, so
+/// a new capability is added here rather than at each double. The generated
+/// code spells every path fully qualified, so an invocation needs no imports.
+///
+/// ```ignore
+/// struct EdgesOnly;
+///
+/// reify_test_support::impl_all_error_kernel!(EdgesOnly, "EdgesOnly refuses", capabilities {
+///     reify_test_support::serves_topology_extraction_only!();
+/// });
+///
+/// impl reify_ir::TopologyExtraction for EdgesOnly {
+///     // extract_edges, extract_faces and extract_vertices.
+/// }
+/// ```
+#[macro_export]
+macro_rules! serves_topology_extraction_only {
+    () => {
+        fn topology_extraction(
+            &mut self,
+        ) -> ::std::option::Option<&mut dyn ::reify_ir::TopologyExtraction> {
+            ::std::option::Option::Some(self)
+        }
+
+        ::reify_ir::no_kernel_capabilities!(
+            multi_body,
+            op_history,
+            mesh_ingest,
+            voxelization,
+            shape_release,
+            voxel_surfacing,
+            volume_meshing,
+            brep_probe,
+            batch_query,
+            optioned_export,
+            topology_tessellation,
+            attribute_hook
+        );
     };
 }
 
@@ -323,43 +397,11 @@ impl<K: GeometryKernel + ?Sized> GeometryKernel for ObservingKernel<K> {
         self.inner.tessellate_with_topology(handle, tolerance)
     }
 
-    fn extract_edges(
-        &mut self,
-        handle: GeometryHandleId,
-    ) -> Result<Vec<GeometryHandleId>, QueryError> {
-        self.inner.extract_edges(handle)
-    }
-
-    fn extract_faces(
-        &mut self,
-        handle: GeometryHandleId,
-    ) -> Result<Vec<GeometryHandleId>, QueryError> {
-        self.inner.extract_faces(handle)
-    }
-
-    fn extract_vertices(
-        &mut self,
-        handle: GeometryHandleId,
-    ) -> Result<Vec<GeometryHandleId>, QueryError> {
-        self.inner.extract_vertices(handle)
-    }
-
     fn densify_grid_to_sampled(
         &mut self,
         handle: GeometryHandleId,
     ) -> Result<SampledField, QueryError> {
         self.inner.densify_grid_to_sampled(handle)
-    }
-
-    fn execute_split(&mut self, op: &GeometryOp) -> Result<Vec<GeometryHandleId>, GeometryError> {
-        self.inner.execute_split(op)
-    }
-
-    fn make_compound(
-        &mut self,
-        handles: &[GeometryHandleId],
-    ) -> Result<GeometryHandle, GeometryError> {
-        self.inner.make_compound(handles)
     }
 
     fn ingest_mesh(&mut self, mesh: &Mesh) -> Result<GeometryHandle, GeometryError> {
@@ -388,10 +430,6 @@ impl<K: GeometryKernel + ?Sized> GeometryKernel for ObservingKernel<K> {
         opts: &ImplicitOptions,
     ) -> Result<GeometryHandle, GeometryError> {
         self.inner.ingest_dense_sdf(grid, opts)
-    }
-
-    fn attribute_hook(&self) -> Option<&dyn KernelAttributeHook> {
-        self.inner.attribute_hook()
     }
 
     fn measure_mesh_deviation(&self, handle: GeometryHandleId, mesh: &Mesh) -> Option<f64> {
@@ -455,51 +493,5 @@ impl<K: GeometryKernel + ?Sized> GeometryKernel for ObservingKernel<K> {
         self.inner.surface_options_content_hash(iso_level, adaptive)
     }
 
-    fn topology_extraction(&mut self) -> Option<&mut dyn TopologyExtraction> {
-        self.inner.topology_extraction()
-    }
-
-    fn multi_body(&mut self) -> Option<&mut dyn MultiBody> {
-        self.inner.multi_body()
-    }
-
-    fn op_history(&mut self) -> Option<&mut dyn OpHistory> {
-        self.inner.op_history()
-    }
-
-    fn mesh_ingest(&mut self) -> Option<&mut dyn MeshIngest> {
-        self.inner.mesh_ingest()
-    }
-
-    fn voxelization(&mut self) -> Option<&mut dyn Voxelization> {
-        self.inner.voxelization()
-    }
-
-    fn shape_release(&mut self) -> Option<&mut dyn ShapeRelease> {
-        self.inner.shape_release()
-    }
-
-    fn voxel_surfacing(&self) -> Option<&dyn VoxelSurfacing> {
-        self.inner.voxel_surfacing()
-    }
-
-    fn volume_meshing(&self) -> Option<&dyn VolumeMeshing> {
-        self.inner.volume_meshing()
-    }
-
-    fn brep_probe(&self) -> Option<&dyn BRepProbe> {
-        self.inner.brep_probe()
-    }
-
-    fn batch_query(&self) -> Option<&dyn BatchQuery> {
-        self.inner.batch_query()
-    }
-
-    fn optioned_export(&self) -> Option<&dyn OptionedExport> {
-        self.inner.optioned_export()
-    }
-
-    fn topology_tessellation(&self) -> Option<&dyn TopologyTessellation> {
-        self.inner.topology_tessellation()
-    }
+    reify_ir::forward_kernel_capabilities!(inner);
 }

@@ -18,6 +18,7 @@ mod diagnostics;
 #[cfg(feature = "eval-helpers")]
 mod eval_helpers;
 pub mod examples_corpus;
+pub mod field_honesty;
 pub mod finite_difference;
 pub mod fixtures;
 pub mod ignore_hygiene;

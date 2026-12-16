@@ -36,6 +36,9 @@ pub(crate) trait ErasedKind: Send + Sync {
     /// Whether `out` is of this kind's `Out`: a value a body produced is,
     /// and a value a view supposes may not be.
     fn is_out(&self, out: &Erased) -> bool;
+
+    /// What `out`, a value this kind produced, costs the store.
+    fn size(&self, out: &Erased) -> u64;
 }
 
 pub(crate) struct Of<K>(PhantomData<fn() -> K>);
@@ -73,6 +76,10 @@ impl<K: Kind> ErasedKind for Of<K> {
     fn is_out(&self, out: &Erased) -> bool {
         let out: &dyn Any = out;
         out.is::<K::Out>()
+    }
+
+    fn size(&self, out: &Erased) -> u64 {
+        K::size(typed::<K>(out))
     }
 }
 

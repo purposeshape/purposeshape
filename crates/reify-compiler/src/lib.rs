@@ -3,6 +3,7 @@
 // `PartialEq`/`Ord`/`Hash`/`content_hash`) that nonetheless triggers
 // `mutable_key_type` on every `BTreeMap<Value, _>` site.
 #![allow(clippy::mutable_key_type)]
+#![deny(clippy::wildcard_imports)]
 
 mod ambient_defaults;
 mod annotations;
@@ -11,6 +12,7 @@ mod ast_substitution;
 pub mod auto_type_param;
 pub mod cfg;
 mod coerce;
+mod collection_literal_pushdown;
 mod compile_builder;
 mod conformance;
 mod connect;
@@ -56,18 +58,22 @@ mod ice;
 pub mod import_headers;
 mod joint_self_check;
 mod joint_signatures;
+mod let_kind;
 mod list_helpers;
 mod math_signatures;
+mod member_access;
 mod member_cell_decls;
 mod member_path;
 // `pub` so reify-lsp can reach `is_relation_typed_fn` / `relation_contract_for_call`
 // to surface the relation ΔDOF contract on hover (geometric-relations γ, task 4383).
 pub mod module_dag;
+mod module_dir;
 mod module_pragmas;
 pub mod name_env;
 mod operator_typing;
 mod orientation_signatures;
 mod overload_resolution;
+mod poison;
 mod port_path;
 pub mod prelude_context;
 pub mod program;
@@ -76,6 +82,7 @@ mod re_exports;
 pub(crate) mod recursion_guard;
 mod rejected_param_defaults;
 pub mod relation_signatures;
+mod reserved_names;
 mod scc;
 mod scope;
 pub mod si_units;
@@ -109,6 +116,7 @@ pub use annotations::materialize::{
     MaterializationAnnotationArg, MaterializationArgType, compile_materialization_annotation_args,
 };
 pub use compile_builder::pre_pass::check_module_path_decl;
+pub use module_dag::module_path_for_entry;
 pub use compile_builder::units_phase::seed_prelude_units;
 #[doc(hidden)]
 // G-allow: reify-eval-source's purpose-body constraint units desugar with this, reached in production from the session layer (#10551); the corpus runner exercises it until then
@@ -119,7 +127,7 @@ pub use entity::{instantiate_constraint_predicates, unbound_required_params};
 pub use expr::compile_expr;
 pub use trait_bounds::satisfies_trait_bound;
 #[doc(hidden)]
-pub const WILDCARD_STRUCTURE_KIND: &str = expr::WILDCARD_STRUCTURE_KIND;
+pub const WILDCARD_STRUCTURE_KIND: &str = reserved_names::WILDCARD_STRUCTURE_KIND;
 pub use port_path::{ElementIndex, PortPath, PortRoot};
 pub use prelude_context::PreludeContext;
 #[doc(hidden)]
@@ -143,45 +151,6 @@ pub use types::*;
 // G-allow: reify-eval-source's ModuleContext types the lets of a sub's braces with this, reached in production from the session layer (#10551); the corpus runner exercises it until then
 pub use written_types::WrittenTypes;
 
-// Re-export submodule items for internal cross-module access via `use super::*;`
-pub(crate) use annotations::*;
-pub(crate) use arg_check::*;
-pub(crate) use builtin_families::*;
-pub(crate) use conformance::*;
-pub(crate) use connect::*;
-#[allow(unused_imports)]
-pub(crate) use entity::*;
-pub(crate) use expr::*;
-pub(crate) use flexure_signatures::*;
-#[allow(unused_imports)]
-pub(crate) use forall_elaborate::*;
-#[allow(unused_imports)]
-pub(crate) use functions::*;
-pub(crate) use geometry::*;
-#[allow(unused_imports)]
-pub(crate) use geometry_boolean::*;
-#[allow(unused_imports)]
-pub(crate) use geometry_curve::*;
-pub(crate) use geometry_list::*;
-#[allow(unused_imports)]
-pub(crate) use geometry_modify::*;
-#[allow(unused_imports)]
-pub(crate) use geometry_transform::*;
-pub(crate) use guards::*;
-pub(crate) use ice::*;
-pub(crate) use joint_signatures::*;
-pub(crate) use list_helpers::*;
-pub(crate) use math_signatures::*;
-pub(crate) use orientation_signatures::*;
-#[allow(unused_imports)]
-pub(crate) use termination::*;
-#[allow(unused_imports)]
-pub(crate) use trait_requirements::*;
-#[allow(unused_imports)]
-pub(crate) use traits::*;
-#[allow(unused_imports)]
-pub(crate) use type_compat::*;
-pub(crate) use type_resolution::*;
 // The cross-crate re-exports below (name families and result-type fns,
 // widened from `pub(crate)`) exist so `reify-eval`'s
 // `registry_drift_tests` module can compare the compiler-side builtin-name
@@ -206,19 +175,11 @@ pub use units::{UnitEntry, UnitRegistry, UnitResolveError, resolve_unit_expr};
 /// the union of every builtin-name family.
 pub use unresolved_function::is_known_builtin;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::sync::OnceLock;
 
-use reify_core::{
-    ConstraintNodeId, ContentHash, Diagnostic, DiagnosticCode, DiagnosticLabel, DimensionVector,
-    FIELD_ENTITY_PREFIX, RealizationNodeId, Severity, SourceSpan, Type, ValueCellId,
-};
-use reify_ir::{
-    BinOp, CompiledExpr, CompiledExprKind, ConstraintChecker, DeterminacyPredicateKind,
-    ObjectiveCombination, ObjectiveSense, ObjectiveSet, ObjectiveTerm, ResolvedFunction,
-    SelectorKind, TAG_CONDITIONAL, TAG_FUNCTION_CALL, TAG_MATCH, TAG_USER_FUNCTION_CALL, UnOp,
-    Value,
-};
+use reify_core::SourceSpan;
+use reify_ir::ConstraintChecker;
 
 /// Test-visible mirror of the `pub(crate)` `OverloadResolution` discriminants.
 ///
@@ -339,11 +300,15 @@ pub fn __registry_owns_for_test(name: &str) -> bool {
 /// # Warning
 ///
 /// This function compiles with **no prelude** — it will **not** resolve any
-/// standard library definitions. In particular, the nine previously
-/// hard-coded units (`mm`, `cm`, `m`, `in`, `deg`, `rad`, `kg`, `g`, `s`),
-/// standard traits (`MaterialSpec`, `Physical`, etc.), and all stdlib enum
-/// types are absent from the compilation environment. Source code that
-/// references any of those names will produce unresolved-name diagnostics.
+/// standard library definitions. Unit literals over the builtin unit table
+/// (`mm`, `m`, `deg`, `kg`, `s`, … — `reify_core::units::BUILTIN_UNITS`) still
+/// resolve, because every module sees that table with no import
+/// (`units::lookup_unit_atom` falls back to
+/// `reify_core::units::unit_symbol_to_si`). What is absent is everything the
+/// stdlib declares: standard traits (`MaterialSpec`, `Physical`, etc.), stdlib
+/// enum types, and units a std module defines rather than the builtin table,
+/// such as `GPa`. Source code that references any of those names will produce
+/// unresolved-name diagnostics.
 ///
 /// This entry point is intended only for **prelude-module bootstrapping**:
 /// compiling a module whose output will itself be used as a prelude, at a
@@ -441,8 +406,9 @@ pub fn parse_with_stdlib(
 /// `prelude` counts as the module's declared imports, whatever it holds, the
 /// whole [`stdlib_loader::load_stdlib`] included: a user module shadowing one
 /// of its std modules' names gets the D-2 Error
-/// ([`DiagnosticCode::StdlibNameShadowed`]). The ambient whole-stdlib compile,
-/// where that is a Warning, is [`compile_with_stdlib`].
+/// ([`DiagnosticCode::StdlibNameShadowed`](reify_core::DiagnosticCode::StdlibNameShadowed)).
+/// The ambient whole-stdlib compile, where that is a Warning, is
+/// [`compile_with_stdlib`].
 ///
 /// **Performance note:** this wrapper allocates a `Vec<&CompiledModule>` on
 /// every call. For the typical call site with a small prelude this is
@@ -468,7 +434,7 @@ pub fn compile_with_prelude_checked(
     checker: &dyn ConstraintChecker,
 ) -> CompiledModule {
     let refs: Vec<&CompiledModule> = prelude.iter().collect();
-    compile_with_prelude_refs_checked(parsed, &refs, checker)
+    compile_with_prelude_refs_checked(parsed, &refs, checker, None)
 }
 
 /// Merge user functions with an already-ordered FLAT list of prelude functions:
@@ -564,10 +530,13 @@ pub fn merge_prelude_purposes(
 /// stub. External callers that need to inject a real checker use
 /// [`compile_with_prelude_context_checked`] directly.
 ///
-/// This is also the single phase-orchestration body shared with
-/// [`compile_with_prelude_refs`] (which builds an ad-hoc [`PreludeContext`]
-/// and delegates here). Keeping a single orchestrator guarantees the two
-/// paths stay in sync across future phase additions.
+/// The phase orchestration itself lives in the private `compile_module_body`.
+/// This chain reaches it through
+/// [`compile_with_prelude_context_checked_with_config`], and
+/// [`compile_with_prelude_refs_checked`] (which builds an ad-hoc
+/// [`PreludeContext`] and is the file-backed loaders' route) calls it
+/// directly. Keeping a single orchestrator guarantees the paths stay in sync
+/// across future phase additions.
 ///
 /// For the stdlib hot-path, prefer [`compile_with_stdlib`] which already
 /// delegates to a `&'static PreludeContext` after the refactor in step-9.
@@ -612,19 +581,31 @@ pub fn compile_with_prelude_context_checked(
 /// [`reify_config::AutoTypeParamsConfig`] that overrides the `auto:` type-param
 /// resolver's `max_depth` and `max_cross_product_size` caps.
 ///
-/// This is the real phase-orchestration body. Every other compiler entry
-/// point ultimately delegates here (via the wrapper chain). The `checker`
-/// is threaded into [`compile_builder::auto_type_param_phase::phase_auto_type_param_resolution`]
-/// and nowhere else — all other phases are unaffected.
-///
 /// Callers that need project-config–driven resolver limits use this directly
 /// (e.g. `compile_with_stdlib_with_config`). Callers that just need a custom
 /// checker with default limits use [`compile_with_prelude_context_checked`].
+/// The module has no file here, so imported-field paths stay as written.
 pub fn compile_with_prelude_context_checked_with_config(
     parsed: &reify_ast::ParsedModule,
     ctx: &PreludeContext,
     checker: &dyn ConstraintChecker,
     auto_cfg: &reify_config::AutoTypeParamsConfig,
+) -> CompiledModule {
+    compile_module_body(parsed, ctx, checker, auto_cfg, None)
+}
+
+/// This is the real phase-orchestration body. Every other compiler entry
+/// point ultimately delegates here (via the wrapper chain). The `checker`
+/// is threaded into [`compile_builder::auto_type_param_phase::phase_auto_type_param_resolution`]
+/// and nowhere else — all other phases are unaffected. `module_dir` is the
+/// module's file directory when it has one: relative imported-field paths
+/// resolve against it.
+fn compile_module_body(
+    parsed: &reify_ast::ParsedModule,
+    ctx: &PreludeContext,
+    checker: &dyn ConstraintChecker,
+    auto_cfg: &reify_config::AutoTypeParamsConfig,
+    module_dir: Option<&module_dir::ModuleDir>,
 ) -> CompiledModule {
     let mut compile_ctx = compile_builder::ctx::CompilationCtx::new();
     compile_ctx.auto_type_params = auto_cfg.clone();
@@ -650,7 +631,7 @@ pub fn compile_with_prelude_context_checked_with_config(
         ctx: mut compile_ctx,
         decl_refs,
         prelude_refs,
-        local_enum_shadow_scope: _local_enum_shadow_scope,
+        enum_shadow_scope: _enum_shadow_scope,
     } = compile_builder::resolution_context::resolution_context(compile_ctx, parsed, ctx);
 
     // Resolve each enum variant's named-field payload TypeExprs into the IR
@@ -697,6 +678,7 @@ pub fn compile_with_prelude_context_checked_with_config(
         &mut compile_ctx,
         &trait_names,
         &decl_refs.field_refs,
+        module_dir,
     );
 
     compile_builder::defs_phase::phase_constraint_defs(
@@ -918,14 +900,19 @@ pub fn module_trait_contracts(
 /// [`compile_with_prelude_refs_checked`] directly.
 ///
 /// External callers should use [`compile_with_prelude`] instead.
+///
+/// `module_dir` is the module's file directory when it has one: relative
+/// imported-field paths resolve against it.
 pub(crate) fn compile_with_prelude_refs(
     parsed: &reify_ast::ParsedModule,
     prelude: &[&CompiledModule],
+    module_dir: Option<&module_dir::ModuleDir>,
 ) -> CompiledModule {
     compile_with_prelude_refs_checked(
         parsed,
         prelude,
         &compile_builder::auto_type_param_phase::CompileTimeIndeterminateChecker,
+        module_dir,
     )
 }
 
@@ -936,7 +923,13 @@ pub(crate) fn compile_with_prelude_refs_checked(
     parsed: &reify_ast::ParsedModule,
     prelude: &[&CompiledModule],
     checker: &dyn ConstraintChecker,
+    module_dir: Option<&module_dir::ModuleDir>,
 ) -> CompiledModule {
-    let ctx = PreludeContext::new(prelude);
-    compile_with_prelude_context_checked(parsed, &ctx, checker)
+    compile_module_body(
+        parsed,
+        &PreludeContext::new(prelude),
+        checker,
+        &reify_config::AutoTypeParamsConfig::default(),
+        module_dir,
+    )
 }

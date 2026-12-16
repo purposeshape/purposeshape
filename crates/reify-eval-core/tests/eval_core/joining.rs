@@ -552,6 +552,10 @@ impl Kind for PanicsTheFirstTime {
     fn content(out: &i64) -> Option<Hash128> {
         Some(out.content())
     }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
+    }
 }
 
 /// Roots a and b are equal, so b's lookup joins a's run, whose body panics:
@@ -680,6 +684,10 @@ impl Kind for BoxThenRead {
 
     fn content(out: &i64) -> Option<Hash128> {
         Some(out.content())
+    }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
     }
 }
 

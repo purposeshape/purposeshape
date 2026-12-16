@@ -133,12 +133,12 @@ On a task-tier run, each changed path is looked up in `scripts/verify-pipeline-i
 Symbol: `scripts/reify_verify/selection.py::select_infra`
 Guard: `tests/infra/test_verify_scope.sh` (VS-pos, VS-neg, VS-incl, VS-coverage, DS-pos, DS-neg)
 
-### The harness-kLOC guard fires on a branch that grows a harness
+### The harness-layout member fires on a branch that grows a harness
 
-`tests/infra/test_harness_kloc_cap.sh` has no map row, because its trigger is not one artifact: it is growing a harness in a consolidatable crate (task 5328). Under `--scope branch` it is selected when the merge-base diff adds or modifies a `crates/<c>/tests/harness_*.rs` root or a file under a `harness_*/` module directory, or adds a top-level standalone `crates/<c>/tests/*.rs`. Roots and module files accept A and M: the cap measures the root plus its module directory, and a modified root is the only trace a rename-based consolidation leaves, since the diff filter drops R entries. A standalone file accepts only A, because re-accretion is an add by construction and an edit to a grandfathered file carries no signal. The same trigger selects the harness-layout member, `tests/infra/test_harness_layout.sh`. A separate trigger, a changed `crates/<c>/Cargo.toml` of a consolidatable crate under any scope, selects that member alone: the manifest's `[[test]]` entries are the test-target list, and the kLOC guard never reads it. The crate set is read from its one owner, `tests/infra/harness-layout-lib.sh`, for both triggers, so no infra-map row restates it. The test-unit trigger is branch scope only: an introducer sees the violation on their own lane in seconds instead of at the merge gate, which stays the wholesale authority, so a miss here costs latency, never coverage.
+`tests/infra/test_harness_layout.sh` is selected by two triggers besides its infra-map rows, neither of them one artifact. Under `--scope branch`, a merge-base diff that adds or modifies a `crates/<c>/tests/harness_*.rs` root or a file under a `harness_*/` unit directory, or adds a top-level standalone `crates/<c>/tests/*.rs`, of a consolidatable crate selects it (introduced by task 5328 for the since-deleted kLOC guard, and moved to this member by #9405). Roots and unit files accept A and M: an edit there can break a unit's registration, membership or a selector naming it, and a modified root is the only trace a rename-based consolidation leaves, since the diff filter drops R entries. A standalone file accepts only A, because re-accretion is an add by construction and an edit to a grandfathered file carries no signal. Under any scope, a changed `crates/<c>/Cargo.toml` of a consolidatable crate selects it too: the manifest's `[[test]]` entries are the test-target list. Both triggers select the same one leaf. The crate set is read from its one owner, `tests/infra/harness-layout-lib.sh`, for both, so no infra-map row restates it. The cap and membership rules are not this member's: they are the merge gate's `check-dep-info` step (below). The test-unit trigger is branch scope only: an introducer sees the violation on their own lane in seconds instead of at the merge gate, which stays the wholesale authority, so a miss here costs latency, never coverage.
 
 Symbol: `scripts/reify_verify/selection.py::_harness_layout_triggers`
-Guard: `tests/infra/test_verify_scope.sh` (B-KLOC, B-KLOC-rename, B-KLOC-merge), `tests/infra/test_verify_narrowing_selection.py` (the consolidatable-crate scenarios)
+Guard: `tests/infra/test_verify_scope.sh` (B-LAYOUT, B-LAYOUT-rename, B-LAYOUT-merge), `tests/infra/test_verify_narrowing_selection.py` (the consolidatable-crate scenarios)
 
 ### The cheap PTODO ratchet runs on the staged hook path
 
@@ -374,6 +374,13 @@ Among the early static gates, `python3 -I -B scripts/harness_layout.py check-reg
 Symbol: `scripts/reify_verify/build.py::STATIC_GATES`
 Guard: `tests/infra/test_harness_layout.sh`
 
+### The harness-layout dep-info step runs right after the debug nextest pass
+
+At the merge and background roles, `python3 -I -B scripts/harness_layout.py check-dep-info` runs immediately after the debug nextest pass, inside the test region, before the release pass (task 9404). It reads each harness unit's rustc dep-info, proves it fresh, and reds a tracked `.rs` under a unit's directory that rustc never read (`undeclared-member`) and a unit over the code-line cap (`exceeds-cap`). The position is the point: dark-factory runs lint concurrently with the test process, so no clippy build precedes the infra pool, and warm-lane seeding leaves seeded dep-info stale; only that pass, a `--workspace` build at the roles that force `--scope all`, has just compiled every test target, so every `.d` the step reads is fresh by construction. The role table carries it as `RolePolicy.harness_dep_info_check`, and the policy refuses that field without `force_scope_all`, since a narrower debug pass would leave the units it skipped stale. It fails closed: a missing or stale dep-info is a FAIL naming the unit, never a skip, and the step runs no build of its own. Holding the test slot for its few seconds is cheap; the step is a TOOL step, run with `close_fds`, so it cannot leak the slot.
+
+Symbol: `scripts/reify_verify/build.py::_dep_info_check`
+Guard: `tests/infra/test_harness_layout.sh`
+
 ### Force a tree-sitter parser rebuild before any cargo step
 
 The static gate `scripts/tree-sitter-freshness.sh ensure` runs before the compile gate and every cargo step. cargo re-runs a build script only when a watched path's mtime moves, and warm-lane seeding rewinds source mtimes, so without it the gate could link a parser archive built from different `grammar.js` or `src/scanner.c` bytes than the tree it verifies: a false GREEN (task 5629, esc-5392-1). `ensure` repairs, bumping the watched inputs' mtimes so cargo must rebuild, rather than failing. Its position is load-bearing: a bump applied after the compile repairs nothing.
@@ -452,6 +459,45 @@ On a task-tier test run, each selected infra glob becomes one loop step that run
 
 Symbol: `scripts/reify_verify/build.py::_selective_infra`, `scripts/reify_verify/build.py::EMITTERS`, `scripts/reify_verify/render.py::_infra_leaf_loop`
 Guard: `tests/infra/test_verify_plan_structure.py` (`TestSelectiveInfraSteps`), `tests/infra/test_verify_plan_cases.py` (`TestSelectiveInfraLeafWalls`)
+
+## Test-count attestation
+
+When dark-factory names a path in `DF_VERIFY_TEST_COUNTS`, verify writes there how many tests the run selected and how many it reported (task 11975). Dark-factory's verify cache records a tree green only when the two agree. The contract (schema `df.verify-test-counts/1`, exactly the fields `schema`, `selected` and `reported`, both non-negative ints) lives in dark-factory's `orchestrator/src/orchestrator/verify_cache/attested_counts.py`; its policy refuses a non-zero exit first, then unknown counts, then `reported != selected`. A missing file is dark-factory's safe refusal, so whenever verify cannot vouch for the counts it writes nothing.
+
+### Only a run that executed every step attests, and no step sees the variable
+
+The attestation is written at the natural end of the plan, held deferred failures included, and for the empty "nothing to verify" plan as 0/0. An early stop on a failing step, a refusal to plan and a signal write nothing: steps that never started have no knowable selection, so a partial sum could understate `selected` and claim equality for a truncated run, the one outcome the contract forbids. Both dark-factory roles that read the attestation (task, merge) fail fast, so a red step ends the plan anyway, and dark-factory checks the exit status before the counts. Any counted step whose counts are unknown withholds the whole attestation, with one `no test-count attestation: step N (<phase>) …` line on stderr naming the step and why. Counting never changes verify's exit status: the readers return an unknown instead of raising, the write is atomic (a temporary file in the target's directory, then a rename), and a failed write is one WARNING line. The variable is read once, from verify's own environment, and dropped from every step's: steps run verify itself (psi-gate and compile-gate are `verify.sh` children, and infra members run verify fixtures), and a nested verify that inherited the path would overwrite the leg's attestation with its own counts. Dark-factory makes the same cut on its side (a leg never inherits an enclosing verify's variable).
+
+Symbol: `scripts/reify_verify/execute.py::_run_plan`, `scripts/reify_verify/environment.py::STEP_DROPPED_ENV`, `scripts/reify_verify/testcounts.py::TestTally.attest`, `scripts/reify_verify/attestation.py::write`
+Guard: `tests/infra/test_verify_test_counts.py` (`TestAttestedRuns`, `TestAttestationContract`)
+
+### A nextest pass counts its JUnit testcases, vouched for by exit 0
+
+Every pass writes its JUnit report to one shared path (`REIFY_VERIFY_CONFIRM_JUNIT`), so the tally deletes the report before each pass and reads it straight after. The report holds only the tests that ran (a probe on nextest 0.9.136: `tests="1"` for a 3-test fail-fast run), so it never states the selection by itself. A pass that exited 0 is counted with selected = reported = its testcases, because nextest's exit 0 is its own statement that every selected test finished (cancellation exits 100, a kill exits non-zero); a red pass is unknown, and its leg is refused on its exit status anyway. The independent alternative, a `cargo nextest list --message-format json` per pass, was costed from the ledger's `pre_exec_secs` floors on 1500 recent merge records at 34s debug, 57s gui-feature and 78s release, a cost every green merge verify would pay for a cache in log mode. Parsing nextest's `Summary … X/Y tests run` line was rejected too: verify would have to relay each step's stderr through a pipe instead of passing fd 2 on, which risks a hang on a leaked writer, and it routes on human text.
+
+Symbol: `scripts/reify_verify/testcounts.py::nextest_counts`, `scripts/reify_verify/testcounts.py::TestTally.step_began`
+Guard: `tests/infra/test_verify_test_counts.py` (`TestNextestCounts`, `TestAttestedRuns`)
+
+### vitest is counted per test by reify's own reporter, the latest run of a module winning
+
+When verify names `REIFY_VITEST_TEST_COUNTS` on the gui vitest step, `gui/vitest-test-counts-reporter.ts` appends one JSON line per vitest run, one entry per module: its project, module, whether it was collected, and its selected and reported tests. The reporter's docblock is the line schema's home. vitest's selection is known only once each file is collected, and `scripts/gui-vitest-run.sh` may re-run a narrowed set of suites after a classified RPC-starvation flake, so the reader folds the lines keyed on (project, module) and the latest entry for a module wins: the honest union, with no change to the runner script. A module whose latest entry was never collected (an import failure, a module the run never finished, a planned module never reported) has an unknowable test count, so the attestation is withheld rather than guessed. vitest's built-in json reporter was rejected: the retry overwrites its output file, and the union would mean parsing its jest-shaped schema. Drift between producer and reader fails safe: an unreadable line or a missing file is unknown, never a wrong count.
+
+Symbol: `gui/vitest-test-counts-reporter.ts` (`VitestTestCountsReporter`), `scripts/reify_verify/testcounts.py::vitest_counts`
+Guard: `gui/src/__tests__/vitestTestCountsReporter.test.ts`, `tests/infra/test_verify_test_counts.py` (`TestVitestCounts`)
+
+### Infra tests count one per member
+
+The run_all pool is counted from run_all.sh's own C2 event records in its `REIFY_RUN_ALL_TIMING_OUT` copy: selected is the first run's `run_start.discovered` (which already excludes content-skipped members), reported is the distinct members with a `member_finish`, a member-subset SKIP counting as reported. An interrupted pool therefore reports itself honestly short. The tally reads the journal's per-step file when the run keeps a journal, which gives each step a fresh one, and otherwise names its own, replacing any `REIFY_RUN_ALL_TIMING_OUT` inherited from verify's caller, which may already hold another run's records; `verify_events_lib.first_run` is the one rule for which records in that file are this run's, shared with the verify ledger. A selective leaf counts the regular files its glob matches (the loop's own `[ -f ]` filter), reported only when the loop exited 0: it stops at its first failing member and prints no machine-readable record, so a red loop's reported count is unknowable. The static test check (`tests/sync_comments_test.sh`) is one member when its guard file exists.
+
+Symbol: `scripts/reify_verify/testcounts.py::run_all_counts`, `scripts/reify_verify/testcounts.py::infra_leaf_counts`, `scripts/reify_verify/testcounts.py::infra_script_counts`, `scripts/verify_events_lib.py::first_run`
+Guard: `tests/infra/test_verify_test_counts.py` (`TestRunAllCounts`, `TestInfraLeafCounts`, `TestInfraScriptCounts`, `TestFirstRun`)
+
+### The planner declares which steps run tests and how they are counted
+
+The emitter that composes a test-running step marks it with how its tests are counted (`Step.counted_by`), and a table checks at construction that the step holds a command that way of counting can read. Phase cannot carry the fact: the gui node phase holds the vitest gui project beside the sidecar and tree-sitter typecheck projects, and the static infra phase holds the test check beside the lint checks; matching on command text such as the vitest runner's path would route on strings. The field is executor-facing and stays out of the `--print-plan=json` projection, which dark-factory's PRD and reify's parity members read byte for byte.
+
+Symbol: `scripts/reify_verify/plan.py::CountedBy`, `scripts/reify_verify/plan.py::COUNTED_COMMANDS`, `scripts/reify_verify/plan.py::Step`
+Guard: `tests/infra/test_verify_plan_model.py` (`TestCountedByInvariant`, `TestCountedSteps`)
 
 ## Ledgers
 

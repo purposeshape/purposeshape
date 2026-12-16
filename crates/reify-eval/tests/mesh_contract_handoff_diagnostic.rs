@@ -136,6 +136,12 @@ impl reify_ir::GeometryKernel for CountingManifoldKernel {
         self.next_ingest_id += 1;
         Ok(reify_ir::GeometryHandle { id, repr: None })
     }
+
+    fn reset(&mut self) {
+        self.inner.reset()
+    }
+
+    reify_ir::forward_kernel_capabilities!(inner);
 }
 
 /// Build the `MyDesign` template carrying ONE terminal realization whose ops

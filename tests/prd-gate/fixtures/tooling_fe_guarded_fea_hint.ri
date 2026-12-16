@@ -1,0 +1,56 @@
+// /prd S27 tooling-front-end evidence (B7): the fea-not-evaluated hint on a
+// constraint inside a `where` block and on a top-level constraint whose only
+// FEA path is a where-guarded let. GuardedFeaOn's guard is true, so both
+// constraints get the hint; GuardedFeaOff's is false, so neither does.
+module tooling_fe_guarded_fea_hint
+
+import std.fea.multi_case
+import std.materials.fea
+import std.si_units
+import std.solver.elastic
+
+structure GuardedFeaOn {
+    param use_fea : Bool = true
+    param length : Length = 1000mm
+    param width  : Length = 100mm
+    param height : Length = 100mm
+
+    let material = Steel_AISI_1045()
+    let tip_load = PointLoad(point: vertex(body, "tip"), force: 1000.0N)
+    let mount = FixedSupport(target: face(body, "root"))
+
+    let result = solve_elastic_static(
+        material, length, width, height, [tip_load], [mount], ElasticOptions()
+    )
+
+    where use_fea {
+        let peak_stress = result.max_von_mises
+        constraint result.max_von_mises < 100MPa
+    }
+
+    constraint peak_stress < 1MPa
+    let body = box(length, width, height)
+}
+
+structure GuardedFeaOff {
+    param use_fea : Bool = false
+    param length : Length = 1000mm
+    param width  : Length = 100mm
+    param height : Length = 100mm
+
+    let material = Steel_AISI_1045()
+    let tip_load = PointLoad(point: vertex(body, "tip"), force: 1000.0N)
+    let mount = FixedSupport(target: face(body, "root"))
+
+    let result = solve_elastic_static(
+        material, length, width, height, [tip_load], [mount], ElasticOptions()
+    )
+
+    where use_fea {
+        let peak_stress = result.max_von_mises
+        constraint result.max_von_mises < 100MPa
+    }
+
+    constraint peak_stress < 1MPa
+    let body = box(length, width, height)
+}

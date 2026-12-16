@@ -1,0 +1,3 @@
+structure def WallD { param t : Length = auto   constraint t >= 3mm   constraint t <= 9mm }
+structure def Chk   { sub a : WallD   constraint self.a.t <= 10mm }
+structure def ChkU  { param load : Force   sub a : WallD   constraint load / (self.a.t * 20mm) <= 200MPa }

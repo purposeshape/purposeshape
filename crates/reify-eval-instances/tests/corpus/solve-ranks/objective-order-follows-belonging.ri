@@ -1,0 +1,11 @@
+structure def LeafC { param t : Length   constraint t >= 3mm   constraint t <= 9mm   minimize t }
+structure def MidC  { param g : Length   sub leaf : LeafC { t = g }   maximize g }
+structure def TopC  { sub m : MidC { g = auto } }
+
+structure def FlangeO { param d : Length   constraint d >= 1mm   minimize d }
+structure def MotorO  { param shaft_d : Length = auto   constraint shaft_d >= 4mm   constraint shaft_d <= 10mm   param mount : FlangeO }
+structure def RigO    { sub m : MotorO { mount = FlangeO(d: shaft_d) } }
+
+structure def PlateS { param t : Length   constraint t >= 3mm   constraint t <= 9mm   minimize t }
+structure def AsmS   { sub p : PlateS { t = auto } }
+structure def AsmV   { let v = PlateS(t: auto) }

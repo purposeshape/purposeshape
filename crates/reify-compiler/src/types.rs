@@ -4,7 +4,9 @@ use reify_core::{
     ConstraintNodeId, ContentHash, Diagnostic, DiagnosticCode, DiagnosticLabel, DimensionVector,
     KernelId, RealizationNodeId, SourceSpan, Type, ValueCellId,
 };
-use reify_ir::{CompiledExpr, ConstraintDomain, ObjectiveSet, ReflectiveQueryKind};
+use reify_ir::{
+    CompiledExpr, ConstraintDomain, ObjectiveSet, ReflectiveQueryKind, Value, ValueMap,
+};
 
 use crate::conformance::ObligationProvenance;
 use crate::port_path::PortPath;
@@ -232,6 +234,8 @@ pub enum CompiledFieldSource {
     Composed { expr: CompiledExpr },
     /// Imported field: externally-sourced field data (e.g. OpenVDB file).
     Imported {
+        /// Absolute, resolved against the declaring `.ri` file's directory,
+        /// when the module was compiled from a file; otherwise as written.
         path: Option<String>,
         format: Option<String>,
         grid: Option<String>,
@@ -825,12 +829,26 @@ impl TopologyTemplate {
         self.value_cells.iter().chain(self.guarded_member_decls())
     }
 
+    /// The template's value cells that are live under the guard values in
+    /// `values`: `value_cells`, then for each guarded group the members of the
+    /// arm its guard cell's value selects (see
+    /// [`CompiledGuardedGroup::guard_expr`]). Port members are not included.
+    pub fn active_value_cells<'a>(
+        &'a self,
+        values: &ValueMap,
+    ) -> impl Iterator<Item = &'a ValueCellDecl> {
+        let selected = self.guarded_groups.iter().flat_map(move |group| {
+            GuardArm::selected_by(values.get(&group.guard_value_cell))
+                .map_or(&[][..], |arm| group.arm_members(arm))
+        });
+        self.value_cells.iter().chain(selected)
+    }
+
     /// Every constraint of the template, each with the guard it is conditional
     /// on: the top-level `constraints` (unguarded), then for each guarded group
     /// its `constraints` ([`GuardArm::Where`]) and `else_constraints`
     /// ([`GuardArm::Else`]). Port constraints (`ports[].constraints`) are not
     /// included.
-    // G-allow: consumed by S27 ζ #8771 (guard-aware fea-not-evaluated hint); exercised by guard_compilation.rs
     pub fn all_constraints(&self) -> impl Iterator<Item = TemplateConstraint<'_>> {
         let top_level = self
             .constraints
@@ -1262,6 +1280,18 @@ pub enum GuardArm {
     Else,
 }
 
+impl GuardArm {
+    /// The arm a guard value selects: `true` selects `Where`, `false` selects
+    /// `Else`, and any other value, or none, selects neither.
+    fn selected_by(guard_value: Option<&Value>) -> Option<GuardArm> {
+        match guard_value {
+            Some(Value::Bool(true)) => Some(GuardArm::Where),
+            Some(Value::Bool(false)) => Some(GuardArm::Else),
+            _ => None,
+        }
+    }
+}
+
 /// The guard a guarded-group constraint is conditional on.
 #[derive(Debug, Clone, Copy)]
 pub struct ConstraintGuard<'a> {
@@ -1281,6 +1311,13 @@ impl CompiledGuardedGroup {
     /// The declared members of both branches: `members`, then `else_members`.
     pub fn member_decls(&self) -> impl Iterator<Item = &ValueCellDecl> {
         self.members.iter().chain(&self.else_members)
+    }
+
+    fn arm_members(&self, arm: GuardArm) -> &[ValueCellDecl] {
+        match arm {
+            GuardArm::Where => &self.members,
+            GuardArm::Else => &self.else_members,
+        }
     }
 
     /// Every cell this group owns, in contribution order: the guard cell,

@@ -1,0 +1,3 @@
+structure def Tree    { param span : Length   constraint span >= 1mm
+                        sub child : Tree where span > 10mm { span = self.span / 2 } }
+structure def TopTree { let s : Length = auto   constraint s <= 1000mm   sub tree = Tree(span: s) }

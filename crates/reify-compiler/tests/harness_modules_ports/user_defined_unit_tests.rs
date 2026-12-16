@@ -230,7 +230,7 @@ fn cross_module_pub_unit_visible_via_module_dag() {
     )
     .unwrap();
 
-    let resolver = reify_compiler::module_dag::ModuleResolver::new(&dir, dir.join("stdlib"));
+    let resolver = reify_compiler::module_dag::ModuleResolver::new(&dir);
     let mut dag = reify_compiler::module_dag::ModuleDag::new();
     let result = dag.compile_module("user", &resolver);
     assert!(result.is_ok(), "expected Ok, got {:?}", result.unwrap_err());
@@ -263,7 +263,7 @@ fn cross_module_private_unit_not_visible_via_module_dag() {
     )
     .unwrap();
 
-    let resolver = reify_compiler::module_dag::ModuleResolver::new(&dir, dir.join("stdlib"));
+    let resolver = reify_compiler::module_dag::ModuleResolver::new(&dir);
     let mut dag = reify_compiler::module_dag::ModuleDag::new();
     // compile_module succeeds (parse is fine), but user module has semantic errors
     let result = dag.compile_module("user", &resolver);
@@ -299,7 +299,7 @@ fn compile_project_entry_sees_imported_pub_unit() {
     )
     .unwrap();
 
-    let resolver = reify_compiler::module_dag::ModuleResolver::new(&dir, dir.join("stdlib"));
+    let resolver = reify_compiler::module_dag::ModuleResolver::new(&dir);
     let result = reify_compiler::module_dag::compile_project(&dir.join("entry.ri"), &resolver);
     assert!(result.is_ok(), "expected Ok, got {:?}", result.unwrap_err());
 
@@ -332,7 +332,7 @@ fn compile_project_entry_does_not_see_imported_private_unit() {
     )
     .unwrap();
 
-    let resolver = reify_compiler::module_dag::ModuleResolver::new(&dir, dir.join("stdlib"));
+    let resolver = reify_compiler::module_dag::ModuleResolver::new(&dir);
     let result = reify_compiler::module_dag::compile_project(&dir.join("entry.ri"), &resolver);
     // Parse succeeds; semantic errors are attached to the module, not returned as Err.
     assert!(
@@ -464,7 +464,7 @@ fn transitive_pub_unit_not_visible_via_module_dag() {
     let dir = guard.path().to_path_buf();
     write_transitive_unit_chain(&dir);
 
-    let resolver = reify_compiler::module_dag::ModuleResolver::new(&dir, dir.join("stdlib"));
+    let resolver = reify_compiler::module_dag::ModuleResolver::new(&dir);
     let mut dag = reify_compiler::module_dag::ModuleDag::new();
     // compile_module succeeds (no parse errors); semantic errors appear in the module.
     let result = dag.compile_module("c", &resolver);
@@ -491,7 +491,7 @@ fn transitive_pub_unit_not_visible_via_compile_project() {
     let dir = guard.path().to_path_buf();
     write_transitive_unit_chain(&dir);
 
-    let resolver = reify_compiler::module_dag::ModuleResolver::new(&dir, dir.join("stdlib"));
+    let resolver = reify_compiler::module_dag::ModuleResolver::new(&dir);
     let result = reify_compiler::module_dag::compile_project(&dir.join("c.ri"), &resolver);
     // Parse succeeds; semantic errors are attached to the module, not returned as Err.
     assert!(

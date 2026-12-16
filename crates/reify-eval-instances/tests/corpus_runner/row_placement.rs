@@ -6,11 +6,14 @@
 //! An entry that lists candidates is run with the reference. An entry that
 //! needs a search's word is also run with the searches, its candidates
 //! ignored. An entry that does neither has one run. Rows are placed by
-//! derivation and two keys: a row about a root that lists no candidates,
-//! a row marked `run = "searches"` and a row marked
-//! `nested_point = "unbuilt"` are left out of the reference run; in the
-//! run with the searches, a `nested_point = "built"` row is compared only
-//! once `nested-point` is built and an `"unbuilt"` row only until then.
+//! derivation and row keys: a row about a root that lists no candidates,
+//! a row marked `run = "searches"` and a row gated `"unbuilt"` on a word
+//! that gates rows (`nested_point`, `rooms_search`) are left out of the
+//! reference run, as is a row gated `"built"` on `rooms-search` until that
+//! word is built (its leaf builds the reference's side of the rooms
+//! answers; expectation.rs `ROW_GATES`); in the run with the searches, a
+//! row gated `"built"` is compared only once its word is built and an
+//! `"unbuilt"` row only until then.
 //! The single run compares every row but one marked for the searches. A
 //! row about no path (the compile outcome, the roots) is the entry's, and
 //! is compared once: in the reference where the entry has one, else in its
@@ -19,14 +22,17 @@
 //! such a row is compared once whichever runs are ready. A row is compared
 //! exactly in every run, but
 //! for a number in the run with the searches of an entry needing a search
-//! that states a tolerance, which is compared within that tolerance.
+//! that states a tolerance, which is compared within that tolerance, and
+//! for a number about a root whose candidate list is marked `by_halving`
+//! in the reference run, which is compared within the tolerance of the
+//! reference's stretch finder (section 5.6 step 1).
 
 use std::collections::HashSet;
 use std::fmt;
 
 use reify_core::DefinitionName;
 
-use crate::expectation::{Expectation, Form, NestedPointGate, RowRun};
+use crate::expectation::{Expectation, Form, GateState, RowRun};
 use crate::needs::Need;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -53,7 +59,37 @@ impl fmt::Display for Run {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ReadyRun {
     pub run: Run,
-    pub nested_point_built: bool,
+    pub built_gates: BuiltGates,
+}
+
+const _: () = assert!(
+    Need::ALL.len() <= u64::BITS as usize,
+    "BuiltGates holds one bit per word"
+);
+
+/// The words that gate rows (`Need::gates_rows`) that are built: a set of
+/// words, one bit per word.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct BuiltGates(u64);
+
+impl BuiltGates {
+    /// The words among `words` that gate rows.
+    pub fn of(words: impl IntoIterator<Item = Need>) -> BuiltGates {
+        BuiltGates(
+            words
+                .into_iter()
+                .filter(|word| word.gates_rows())
+                .fold(0, |bits, word| bits | BuiltGates::bit(word)),
+        )
+    }
+
+    pub fn contains(self, word: Need) -> bool {
+        self.0 & BuiltGates::bit(word) != 0
+    }
+
+    fn bit(word: Need) -> u64 {
+        1 << word as u32
+    }
 }
 
 /// The runs of an entry needing `needs` whose candidates are listed for
@@ -84,31 +120,33 @@ pub fn compared_in(
         Run::Single => row.run != Some(RowRun::Searches),
         Run::Reference => {
             row.run != Some(RowRun::Searches)
-                && row.nested_point != Some(NestedPointGate::Unbuilt)
+                && row.gate.is_none_or(|gate| {
+                    gate.compared_in_reference(ready.built_gates.contains(gate.word))
+                })
                 && candidate_roots.contains(path.root())
         }
-        Run::Searches => match row.nested_point {
+        Run::Searches => match row.gate {
             None => true,
-            Some(NestedPointGate::Built) => ready.nested_point_built,
-            Some(NestedPointGate::Unbuilt) => !ready.nested_point_built,
+            Some(gate) => ready.built_gates.contains(gate.word) == (gate.state == GateState::Built),
         },
     }
 }
 
 /// Whether some run of an entry needing `needs`, with candidates listed for
-/// `candidate_roots`, compares `row` while `nested-point` is built or while
-/// it is not.
+/// `candidate_roots`, compares `row` under some set of the words that gate
+/// rows: the row names one word at most, so with it built or not.
 pub fn compared_in_some_run(
     row: &Expectation,
     needs: &[Need],
     candidate_roots: &HashSet<DefinitionName>,
 ) -> bool {
+    let gate_sets = [
+        BuiltGates::default(),
+        BuiltGates::of(row.gate.map(|gate| gate.word)),
+    ];
     runs_for(needs, candidate_roots).into_iter().any(|run| {
-        [false, true].into_iter().any(|nested_point_built| {
-            let ready = ReadyRun {
-                run,
-                nested_point_built,
-            };
+        gate_sets.into_iter().any(|built_gates| {
+            let ready = ReadyRun { run, built_gates };
             compared_in(row, ready, candidate_roots)
         })
     })
@@ -121,18 +159,28 @@ pub enum Comparison {
     /// Within the tolerance a real search states (docs/prds/solve-on-the-core.md
     /// section 5.6), which leaf λ compares.
     WithinSearchTolerance,
+    /// Within the tolerance of the reference's stretch finder, which halves
+    /// between listed values to find the default's stretch (section 5.6
+    /// step 1, decision D15), which leaf ζ (#11842) compares.
+    WithinHalvingTolerance,
 }
 
-/// How `run` of an entry needing `needs` compares a row of `form`: within
-/// the search's tolerance where the run is the one with the searches, some
-/// word the entry needs is a search that states a tolerance, and the form
-/// pins a number; exactly otherwise.
-pub fn comparison(form: &Form, run: Run, needs: &[Need]) -> Comparison {
-    let states_a_tolerance = needs.iter().any(|need| need.states_a_tolerance());
-    if run == Run::Searches && states_a_tolerance && form.pins_a_number() {
-        Comparison::WithinSearchTolerance
-    } else {
-        Comparison::Exact
+/// How `run` of an entry needing `needs` compares a row of `form` about a
+/// root whose candidate list is marked `by_halving` (`halved`) or not:
+/// where the form pins a number, within the search's tolerance in the run
+/// with the searches of an entry needing a search that states a
+/// tolerance, and within the halving tolerance in the reference run about
+/// a halved root; exactly otherwise.
+pub fn comparison(form: &Form, run: Run, needs: &[Need], halved: bool) -> Comparison {
+    if !form.pins_a_number() {
+        return Comparison::Exact;
+    }
+    match run {
+        Run::Searches if needs.iter().any(|need| need.states_a_tolerance()) => {
+            Comparison::WithinSearchTolerance
+        }
+        Run::Reference if halved => Comparison::WithinHalvingTolerance,
+        _ => Comparison::Exact,
     }
 }
 
@@ -143,7 +191,7 @@ mod tests {
     use reify_core::{DefinitionName, PathName};
     use serde::Deserialize;
 
-    use super::{Comparison, ReadyRun, Run, compared_in, comparison};
+    use super::{BuiltGates, Comparison, ReadyRun, Run, compared_in, comparison};
     use crate::expectation::{Expectation, Form};
     use crate::needs::Need;
 
@@ -208,29 +256,20 @@ nested_point = "built"
 
     #[test]
     fn the_reference_leaves_out_rows_for_the_searches_and_rows_of_unlisted_roots() {
-        for nested_point_built in [false, true] {
-            let run = ReadyRun {
-                run: Run::Reference,
-                nested_point_built,
-            };
+        for built in [&[][..], &[Need::NestedPoint]] {
+            let run = under(Run::Reference, built);
             assert_eq!(kept(&rows(PLACED_ROWS), run, &asm_listed()), [0, 4]);
         }
     }
 
     #[test]
     fn the_searches_compare_a_nested_point_row_by_whether_its_word_is_built() {
-        let before = ReadyRun {
-            run: Run::Searches,
-            nested_point_built: false,
-        };
+        let before = under(Run::Searches, &[]);
         assert_eq!(
             kept(&rows(PLACED_ROWS), before, &asm_listed()),
             [0, 1, 2, 3]
         );
-        let after = ReadyRun {
-            run: Run::Searches,
-            nested_point_built: true,
-        };
+        let after = under(Run::Searches, &[Need::NestedPoint]);
         assert_eq!(kept(&rows(PLACED_ROWS), after, &asm_listed()), [0, 1, 3, 4]);
     }
 
@@ -241,25 +280,16 @@ nested_point = "built"
              [[expect]]\npath = \"Rig.gap\"\nverdict = \"satisfied\"\n\n\
              [[expect]]\ncompile = \"ok\"\n",
         );
-        let run = ReadyRun {
-            run: Run::Single,
-            nested_point_built: false,
-        };
+        let run = under(Run::Single, &[]);
         assert_eq!(kept(&rows, run, &HashSet::new()), [0, 1, 2]);
     }
 
     #[test]
     fn the_entrys_own_rows_are_compared_in_the_reference_where_it_has_one() {
         let rows = rows("[[expect]]\nroots = [\"Asm\"]\n\n[[expect]]\ncompile = \"ok\"\n");
-        for nested_point_built in [false, true] {
-            let reference = ReadyRun {
-                run: Run::Reference,
-                nested_point_built,
-            };
-            let searches = ReadyRun {
-                run: Run::Searches,
-                nested_point_built,
-            };
+        for built in [&[][..], &[Need::NestedPoint]] {
+            let reference = under(Run::Reference, built);
+            let searches = under(Run::Searches, built);
             assert_eq!(kept(&rows, reference, &asm_listed()), [0, 1]);
             assert_eq!(
                 kept(&rows, searches, &asm_listed()),
@@ -270,6 +300,93 @@ nested_point = "built"
                 kept(&rows, searches, &HashSet::new()),
                 [0, 1],
                 "with no candidates listed, the run with the searches is the entry's one run"
+            );
+        }
+    }
+
+    /// Rows about `Asm`, gated on `rooms-search` and on `nested-point`.
+    const ROOMS_ROWS: &str = r#"
+[[expect]]
+path = "Asm.x"
+value = "1 mm"
+
+[[expect]]
+path = "Asm.a.len"
+failure = { code = "not-built-yet", task = 12086 }
+rooms_search = "unbuilt"
+
+[[expect]]
+path = "Asm.a.len"
+decision = { word = "decided", value = "48 mm" }
+rooms_search = "built"
+
+[[expect]]
+path = "Asm.b.len"
+decision = { word = "none-found" }
+nested_point = "unbuilt"
+"#;
+
+    /// A ready run `run` under the row-gating words `built`.
+    fn under(run: Run, built: &[Need]) -> ReadyRun {
+        ReadyRun {
+            run,
+            built_gates: BuiltGates::of(built.iter().copied()),
+        }
+    }
+
+    #[test]
+    fn the_searches_compare_a_rooms_search_row_by_whether_its_word_is_built() {
+        let rows = rows(ROOMS_ROWS);
+        let listed = asm_listed();
+        assert_eq!(
+            kept(&rows, under(Run::Searches, &[]), &listed),
+            [0, 1, 3],
+            "until `rooms-search` is built, its \"unbuilt\" row is compared"
+        );
+        assert_eq!(
+            kept(&rows, under(Run::Searches, &[Need::RoomsSearch]), &listed),
+            [0, 2, 3],
+            "once `rooms-search` is built, its \"built\" row is compared, and the \
+             `nested_point` row is compared as before"
+        );
+        assert_eq!(
+            kept(&rows, under(Run::Searches, &[Need::NestedPoint]), &listed),
+            [0, 1],
+            "`nested-point` built leaves the `rooms_search` rows as they were"
+        );
+        assert_eq!(
+            kept(
+                &rows,
+                under(Run::Searches, &[Need::NestedPoint, Need::RoomsSearch]),
+                &listed
+            ),
+            [0, 2]
+        );
+    }
+
+    /// The reference leaves out a row written `rooms_search = "unbuilt"`,
+    /// and compares a `"built"` one only once `rooms-search` is built: the
+    /// rooms answers need leaf μ₂'s reference side, which ranks each listed
+    /// candidate's rooms. A `nested_point = "built"` row it compares
+    /// whatever is built, finding the nested point by listing candidates.
+    #[test]
+    fn the_reference_compares_a_rooms_search_row_only_once_its_word_is_built() {
+        let rows = rows(ROOMS_ROWS);
+        for built in [&[][..], &[Need::NestedPoint]] {
+            assert_eq!(
+                kept(&rows, under(Run::Reference, built), &asm_listed()),
+                [0],
+                "under {built:?}"
+            );
+        }
+        for built in [
+            &[Need::RoomsSearch][..],
+            &[Need::NestedPoint, Need::RoomsSearch],
+        ] {
+            assert_eq!(
+                kept(&rows, under(Run::Reference, built), &asm_listed()),
+                [0, 2],
+                "under {built:?}"
             );
         }
     }
@@ -286,7 +403,7 @@ nested_point = "built"
     fn the_reference_compares_a_number_exactly() {
         let form = one_form(A_NUMBER);
         assert_eq!(
-            comparison(&form, Run::Reference, &needs(SEARCHED)),
+            comparison(&form, Run::Reference, &needs(SEARCHED), false),
             Comparison::Exact
         );
     }
@@ -301,7 +418,7 @@ nested_point = "built"
             r#"value = "Plate{t: 3 mm}""#,
         ] {
             assert_eq!(
-                comparison(&one_form(body), Run::Searches, &needs(SEARCHED)),
+                comparison(&one_form(body), Run::Searches, &needs(SEARCHED), false),
                 Comparison::WithinSearchTolerance,
                 "{body}"
             );
@@ -316,7 +433,7 @@ nested_point = "built"
             r#"value = "undefined""#,
         ] {
             assert_eq!(
-                comparison(&one_form(body), Run::Searches, &needs(SEARCHED)),
+                comparison(&one_form(body), Run::Searches, &needs(SEARCHED), false),
                 Comparison::Exact,
                 "{body}"
             );
@@ -327,7 +444,61 @@ nested_point = "built"
     fn with_the_discrete_search_alone_a_number_is_compared_exactly() {
         let needs = needs(&["instance", "discrete-search"]);
         assert_eq!(
-            comparison(&one_form(A_NUMBER), Run::Searches, &needs),
+            comparison(&one_form(A_NUMBER), Run::Searches, &needs, false),
+            Comparison::Exact
+        );
+    }
+
+    /// Number-pinning forms of a row about `Asm.x`.
+    const NUMBERS: &[&str] = &[
+        A_NUMBER,
+        r#"decision = { word = "decided", value = "3 mm" }"#,
+        r#"decision = { word = "decided", range = { above = "1 mm", at_most = "2 mm" } }"#,
+        r#"decision = { word = "decided", near = { value = "3.06", within = "0.000001" } }"#,
+    ];
+
+    const HALVED: &[&str] = &["instance", "unknown", "reference", "objective"];
+
+    #[test]
+    fn in_the_reference_a_number_about_a_root_the_default_halves_is_compared_within_its_tolerance()
+    {
+        for body in NUMBERS {
+            assert_eq!(
+                comparison(&one_form(body), Run::Reference, &needs(HALVED), true),
+                Comparison::WithinHalvingTolerance,
+                "{body}"
+            );
+            assert_eq!(
+                comparison(&one_form(body), Run::Reference, &needs(HALVED), false),
+                Comparison::Exact,
+                "a root with no halving list, or an entry with none: {body}"
+            );
+        }
+        assert_eq!(
+            comparison(
+                &one_form(r#"value = "true""#),
+                Run::Reference,
+                &needs(HALVED),
+                true
+            ),
+            Comparison::Exact,
+            "a row pinning no number is compared exactly"
+        );
+    }
+
+    #[test]
+    fn with_the_searches_a_halving_root_changes_nothing() {
+        assert_eq!(
+            comparison(&one_form(A_NUMBER), Run::Searches, &needs(SEARCHED), true),
+            Comparison::WithinSearchTolerance
+        );
+        assert_eq!(
+            comparison(
+                &one_form(A_NUMBER),
+                Run::Searches,
+                &needs(&["instance", "objective", "discrete-search"]),
+                true
+            ),
             Comparison::Exact
         );
     }

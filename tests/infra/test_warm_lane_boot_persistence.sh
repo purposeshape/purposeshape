@@ -333,6 +333,9 @@ assert "F6: sed applied twice (no cp reset) still yields exactly one --img occur
 # and enabled, the gc service ExecStart carries the pinned --mount path, and
 # the installer is idempotent across two runs. Also asserts fail-closed pre-flight
 # when the new GC unit source files are absent.
+# Task 5613: the installed ExecStart runs dark-factory's relocated sweep (G9/G10/G8);
+# a unit reverted to reify's sweep is refused, and the refusal replaces no
+# installed file (G12) nor leaves staging debris (G12, G13).
 # ──────────────────────────────────────────────────────────────────────────────
 echo ""
 echo "--- Block G: installer installs the GC timer (task 4863) ---"
@@ -387,6 +390,45 @@ assert "G6b: exactly one --mount in gc service ExecStart after re-install" \
         [ "$count" -eq 1 ]
     ' _ "$G_XDG2"
 
+# G8 (tasks 9611, 5613): the timer arm's mode switch, emergency floor and seed
+# script are Environment= lines precisely so the installer's ExecStart sed
+# cannot strip them; pin each against the real installer, once and after the
+# double install.
+G8_ENV_LINES=(
+    "Environment=REIFY_WARM_LANE_GC_SWEEP_MODE=trash-and-emergency"
+    "Environment=REIFY_WARM_LANE_GC_SWEEP_CRITICAL_FREE_GIB=200"
+    "Environment=REIFY_WARM_LANE_GC_SEED_SCRIPT=/home/leo/src/reify/scripts/seed-warm-lane.sh"
+)
+for _g8_line in "${G8_ENV_LINES[@]}"; do
+    _g8_var="${_g8_line#Environment=}"
+    _g8_var="${_g8_var%%=*}"
+    assert "G8: installed gc service keeps exactly one $_g8_line" \
+        bash -c '[ "$(grep -cxF -- "$2" "$1/systemd/user/reify-warm-lane-gc.service")" -eq 1 ]' \
+        _ "$G_XDG" "$_g8_line"
+    assert "G8: still exactly one Environment=$_g8_var line after re-install" \
+        bash -c '[ "$(grep -cxF -- "$2" "$1/systemd/user/reify-warm-lane-gc.service")" -eq 1 ]' \
+        _ "$G_XDG2" "$_g8_line"
+done
+assert "G8: ...beside the pinned --mount ExecStart" \
+    bash -c 'grep "^ExecStart=" "$1/systemd/user/reify-warm-lane-gc.service" \
+             | grep -qF -- "--mount /home/leo/src/warm-lanes/worktrees"' _ "$G_XDG"
+
+# G9 (task 5613): the installed ExecStart runs dark-factory's relocated sweep,
+# with the installer-pinned --mount, after one install and after a re-install.
+G9_EXECSTART="ExecStart=/home/leo/src/dark-factory/orchestrator/scripts/warm-lane/warm-lane-gc-sweep.sh --mount /home/leo/src/warm-lanes/worktrees"
+for _g9_xdg in "$G_XDG" "$G_XDG2"; do
+    _g9_label="single install"
+    [ "$_g9_xdg" = "$G_XDG2" ] && _g9_label="after re-install"
+    assert "G9: installed gc service ExecStart is dark-factory's sweep + pinned --mount ($_g9_label)" \
+        bash -c '[ "$(grep -cxF -- "$2" "$1/systemd/user/reify-warm-lane-gc.service")" -eq 1 ]' \
+        _ "$_g9_xdg" "$G9_EXECSTART"
+    # G10 (task 5613): no line of the installed unit names reify's own sweep, so
+    # a re-install does not revert the repoint.
+    assert "G10: installed gc service names no reify-side warm-lane-gc-sweep.sh ($_g9_label)" \
+        bash -c '! grep -qF -- "/home/leo/src/reify/scripts/warm-lane-gc-sweep.sh" \
+                   "$1/systemd/user/reify-warm-lane-gc.service"' _ "$_g9_xdg"
+done
+
 # G7 (fail-closed pre-flight): missing GC timer source file → installer exits non-zero.
 # Set up a tree where the PROVISION unit + drop-in ARE present (so existing pre-flight
 # passes) but the GC timer is absent — specifically testing the NEW GC pre-flight.
@@ -407,6 +449,84 @@ REIFY_TEST_REPO_ROOT="$G_REPO_PF" run_installer "$G_XDG_PF"
 
 assert "G7: installer exits non-zero when GC timer source is absent (fail-closed)" \
     test "$RC" -ne 0
+
+# G12 (task 5613, fail-closed pin): a tracked GC unit whose ExecStart reverted to
+# reify's own sweep must fail the install loudly, before any daemon-reload or
+# enable, rather than install silently. All five sources are present; only the
+# fixture GC service's ExecStart is rewritten. A comment carrying the mount-flag
+# token is put beside it (as the unit's comments carried before task 5613) so a
+# whole-file post-condition cannot pass on the comment alone.
+G_REPO_RV="$(mktemp -d /tmp/test-warm-lane-persist-g-rv-XXXXXX)"
+_TMPDIRS+=("$G_REPO_RV")
+G_XDG_RV="$(mktemp -d /tmp/test-warm-lane-persist-g-rv-xdg-XXXXXX)"
+_TMPDIRS+=("$G_XDG_RV")
+mkdir -p "$G_REPO_RV/deploy/systemd/orchestrator-reify.service.d"
+cp "$UNIT_SRC"        "$G_REPO_RV/deploy/systemd/"
+cp "$DROPIN_SRC"      "$G_REPO_RV/deploy/systemd/orchestrator-reify.service.d/"
+cp "$GC_SERVICE_SRC"  "$G_REPO_RV/deploy/systemd/"
+cp "$GC_TIMER_SRC"    "$G_REPO_RV/deploy/systemd/"
+cp "$HEALTH_UNIT_SRC" "$G_REPO_RV/deploy/systemd/"
+G_RV_GC="$G_REPO_RV/deploy/systemd/reify-warm-lane-gc.service"
+sed -i -E 's|^ExecStart=.*|# The installed copy carries --mount <worktrees_base>, pinned by the installer.\nExecStart=/home/leo/src/reify/scripts/warm-lane-gc-sweep.sh|' \
+    "$G_RV_GC"
+
+assert "G12: fixture GC ExecStart really names reify's own sweep (non-vacuity)" \
+    bash -c '[ "$(grep "^ExecStart=" "$1")" = "ExecStart=/home/leo/src/reify/scripts/warm-lane-gc-sweep.sh" ]' \
+    _ "$G_RV_GC"
+assert "G12: fixture GC unit has a comment carrying the --mount token (non-vacuity)" \
+    bash -c 'grep "^#" "$1" | grep -qF -- "--mount "' _ "$G_RV_GC"
+
+reset_calls
+REIFY_TEST_REPO_ROOT="$G_REPO_RV" run_installer "$G_XDG_RV"
+
+assert "G12a: installer exits non-zero when the tracked GC ExecStart names reify's sweep" \
+    test "$RC" -ne 0
+assert "G12b: installer stderr names orchestrator/scripts/warm-lane/warm-lane-gc-sweep.sh" \
+    bash -c 'printf "%s\n" "$1" | grep -qF "orchestrator/scripts/warm-lane/warm-lane-gc-sweep.sh"' \
+    _ "$ERR_OUT"
+assert "G12c: no systemctl daemon-reload and no enable ran (pin fails before reload/enable)" \
+    bash -c '! grep -qE "daemon-reload|enable" "$1"' _ "$CALLS_FILE"
+# G12d/G12e: the refusal is transactional. Into an empty config dir it installs
+# nothing at all, not even the units whose pins passed before the GC pin failed,
+# and it leaves no staging entry behind in the unit dir.
+assert "G12d: a refused install into an empty config dir installs no file" \
+    bash -c '[ -z "$(find "$1" -mindepth 1 ! -type d)" ]' _ "$G_XDG_RV"
+assert "G12e: a refused install leaves no hidden staging entry in the unit dir" \
+    bash -c '[ -z "$(find "$1/systemd/user" -mindepth 1 -maxdepth 1 -name ".*" 2>/dev/null)" ]' \
+    _ "$G_XDG_RV"
+
+# G12f: over a previous good install, a refused install replaces nothing: every
+# installed file (all five units, the drop-in included) stays byte-identical, so
+# no later daemon-reload or reboot can put the reverted GC unit live.
+G_XDG_RV2="$(mktemp -d /tmp/test-warm-lane-persist-g-rv2-xdg-XXXXXX)"
+_TMPDIRS+=("$G_XDG_RV2")
+_g12_snapshot() {
+    (cd "$1" && find . ! -type d -print0 | LC_ALL=C sort -z | xargs -0 -r sha256sum)
+}
+reset_calls
+run_installer "$G_XDG_RV2"
+assert "G12f: the previous good install succeeded (non-vacuity)" test "$RC" -eq 0
+G12_BEFORE="$(_g12_snapshot "$G_XDG_RV2")"
+assert "G12f: the previous good install holds the GC unit (non-vacuity)" \
+    bash -c 'printf "%s\n" "$1" | grep -qF "/systemd/user/reify-warm-lane-gc.service"' \
+    _ "$G12_BEFORE"
+reset_calls
+REIFY_TEST_REPO_ROOT="$G_REPO_RV" run_installer "$G_XDG_RV2"
+assert "G12f: the install over it is refused (non-vacuity)" test "$RC" -ne 0
+G12_AFTER="$(_g12_snapshot "$G_XDG_RV2")"
+assert "G12f: a refused install leaves every previously installed file byte-identical" \
+    test "$G12_BEFORE" = "$G12_AFTER"
+assert "G12f: ...and leaves no hidden staging entry in the unit dir" \
+    bash -c '[ -z "$(find "$1/systemd/user" -mindepth 1 -maxdepth 1 -name ".*")" ]' \
+    _ "$G_XDG_RV2"
+
+# G13: a successful install, single and repeated, leaves no hidden staging entry
+# in the unit dir either.
+for _g13_xdg in "$G_XDG" "$G_XDG2"; do
+    assert "G13: a successful install leaves no hidden staging entry in the unit dir ($(basename "$_g13_xdg"))" \
+        bash -c '[ -z "$(find "$1/systemd/user" -mindepth 1 -maxdepth 1 -name ".*")" ]' \
+        _ "$_g13_xdg"
+done
 
 # ──────────────────────────────────────────────────────────────────────────────
 # Block H — tracked warm-base-health oneshot unit (task 4988)

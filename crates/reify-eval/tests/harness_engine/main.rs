@@ -28,6 +28,8 @@ mod solver_posture_construction;
 mod viewport_unmeasured_attribution;
 mod first_class_frame_datum_eval;
 mod stdlib_material_preset_density_e2e;
+mod program_support;
+mod stdlib_trait_identity;
 mod stdlib_fn_in_user_fn_body_e2e;
 mod def_env;
 mod engine_load;

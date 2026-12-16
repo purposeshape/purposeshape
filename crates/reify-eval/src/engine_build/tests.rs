@@ -176,12 +176,11 @@
             self.inner.tessellate(handle, tolerance)
         }
 
-        fn make_compound(
-            &mut self,
-            handles: &[reify_ir::GeometryHandleId],
-        ) -> Result<reify_ir::GeometryHandle, reify_ir::GeometryError> {
-            self.inner.make_compound(handles)
+        fn reset(&mut self) {
+            self.inner.reset()
         }
+
+        reify_ir::forward_kernel_capabilities!(inner);
     }
 
     /// step-07 (RED): `build_outputs` drives a single `STLOutput` occurrence to
@@ -784,7 +783,7 @@ structure Assembly {
         );
 
         // STEPInput (an `Input`, not an `Output`) produces NO diagnostic of any
-        // kind — it is filtered out by the conforms_to_output gate before any
+        // kind — it is filtered out by the Output-conformance gate before any
         // spec read.
         let input_diags = artifacts
             .iter()
@@ -859,12 +858,11 @@ structure Assembly {
             self.inner.tessellate(handle, tolerance)
         }
 
-        fn make_compound(
-            &mut self,
-            handles: &[reify_ir::GeometryHandleId],
-        ) -> Result<reify_ir::GeometryHandle, reify_ir::GeometryError> {
-            self.inner.make_compound(handles)
+        fn reset(&mut self) {
+            self.inner.reset()
         }
+
+        reify_ir::forward_kernel_capabilities!(inner);
     }
 
     /// step-13 (RED): a per-occurrence export failure must be ISOLATED — it
@@ -2406,6 +2404,12 @@ structure Assembly {
         ) -> Result<reify_ir::Mesh, reify_ir::TessError> {
             self.inner.tessellate(handle, tolerance)
         }
+
+        fn reset(&mut self) {
+            self.inner.reset()
+        }
+
+        reify_ir::forward_kernel_capabilities!(inner);
     }
 
     /// Two BRep kernels — `"aaa"` (lex-min) and `"default"` — both supporting
@@ -2685,26 +2689,11 @@ structure Assembly {
             Ok(reify_test_support::mocks::minimal_valid_mesh(false))
         }
 
-        fn extract_faces(
-            &mut self,
-            handle: reify_ir::GeometryHandleId,
-        ) -> Result<Vec<reify_ir::GeometryHandleId>, reify_ir::QueryError> {
-            self.inner.extract_faces(handle)
+        fn reset(&mut self) {
+            self.inner.reset()
         }
 
-        fn extract_edges(
-            &mut self,
-            handle: reify_ir::GeometryHandleId,
-        ) -> Result<Vec<reify_ir::GeometryHandleId>, reify_ir::QueryError> {
-            self.inner.extract_edges(handle)
-        }
-
-        fn extract_vertices(
-            &mut self,
-            handle: reify_ir::GeometryHandleId,
-        ) -> Result<Vec<reify_ir::GeometryHandleId>, reify_ir::QueryError> {
-            self.inner.extract_vertices(handle)
-        }
+        reify_ir::forward_kernel_capabilities!(inner);
     }
 
     /// manifold-like counting kernel: `ingest_mesh` bumps a shared counter and
@@ -2763,6 +2752,12 @@ structure Assembly {
             self.next_ingest_id += 1;
             Ok(reify_ir::GeometryHandle { id, repr: None })
         }
+
+        fn reset(&mut self) {
+            self.inner.reset()
+        }
+
+        reify_ir::forward_kernel_capabilities!(inner);
     }
 
     /// openvdb-like counting kernel: `ingest_mesh` bumps a shared counter and
@@ -2824,6 +2819,12 @@ structure Assembly {
             self.next_ingest_id += 1;
             Ok(reify_ir::GeometryHandle { id, repr: None })
         }
+
+        fn reset(&mut self) {
+            self.inner.reset()
+        }
+
+        reify_ir::forward_kernel_capabilities!(inner);
     }
 
     /// Return value of [`cross_kernel_convert_fixture`] — see that fn's
@@ -5199,6 +5200,10 @@ structure Assembly {
             self.next_ingest_id += 1;
             Ok(reify_ir::GeometryHandle { id, repr: None })
         }
+
+        fn reset(&mut self) {}
+
+        reify_ir::no_kernel_capabilities!();
     }
 
     /// step-13 (RED): atomic intermediate-cache rollback. A Mesh-demanding
@@ -6329,6 +6334,12 @@ structure Assembly {
             self.recorded_tolerances.lock().unwrap().push(tolerance);
             self.inner.tessellate(handle, tolerance)
         }
+
+        fn reset(&mut self) {
+            self.inner.reset()
+        }
+
+        reify_ir::forward_kernel_capabilities!(inner);
     }
 
     /// Build a CompiledModule with one Box-primitive realization, suitable for

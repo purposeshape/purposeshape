@@ -32,6 +32,10 @@ impl Kind for List {
         }
         Produced::Deterministic(Outcome::of(list))
     }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
+    }
 }
 
 /// The i64 at "arg", or where that reads absent, the one at "default".
@@ -49,6 +53,10 @@ impl Kind for Fallback {
             }
             read => Produced::Deterministic(read),
         }
+    }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
     }
 }
 

@@ -86,14 +86,11 @@ impl reify_ir::GeometryKernel for MeshKernel {
         Ok(reify_ir::GeometryHandle { id, repr: None })
     }
 
-    /// Every product body is a translate, so this kernel owns them all and
-    /// assembles the multi-body export.
-    fn make_compound(
-        &mut self,
-        handles: &[GeometryHandleId],
-    ) -> Result<reify_ir::GeometryHandle, reify_ir::GeometryError> {
-        self.inner.make_compound(handles)
+    fn reset(&mut self) {
+        self.inner.reset()
     }
+
+    reify_ir::forward_kernel_capabilities!(inner);
 }
 
 fn engine_over_brep_and_mesh_kernels(tessellated: &Tessellated) -> Engine {

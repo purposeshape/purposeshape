@@ -9,9 +9,9 @@
 //!   registers, plus one kind a test defines, counted as they are (first
 //!   used by scenario G3, #10652);
 //! - `debugging`: a core built with every kind `new` registers, in the
-//!   core's debug mode (contract 4.4), set through the one builder step
-//!   `Registered::debugging`; `new` stays in plain mode (first used by φ,
-//!   #10665);
+//!   core's debug mode with every claim of determinism re-run (contract 4.4,
+//!   5.6), set through the one builder step `Registered::debugging` (φ,
+//!   #10665; the re-run #10667); `new` stays in plain mode;
 //! - `debugging_with_test_solver`, under the `test-solver` feature: a core
 //!   built with every kind `new` registers, plus the test solver's three
 //!   kinds (decision D8), each added through `Registered::kind`, so
@@ -43,6 +43,7 @@
 //! whatever was asked before.
 
 use std::collections::BTreeMap;
+use std::num::NonZeroU64;
 
 use reify_eval_core::{
     Answer, Budget, Builder, Core, Demand, DuplicateKind, Erased, Event, Failure, Input, InputKey,
@@ -104,20 +105,12 @@ impl Registered {
         })
     }
 
-    /// The same kinds, the core built in its debug mode.
+    /// The same kinds, the core built in its debug mode set to run again
+    /// every body that claims its result deterministic, given the answers
+    /// its first run was given (contract 4.4, 5.6).
     fn debugging(self) -> Self {
         Self {
-            builder: self.builder.debug_mode(),
-            kinds: self.kinds,
-        }
-    }
-
-    /// The same kinds, the core built in its debug mode set to run again
-    /// every body that claims its result deterministic (contract 5.6).
-    #[cfg(test)]
-    fn rerunning_every_claim(self) -> Self {
-        Self {
-            builder: self.builder.rerun_claims(std::num::NonZeroU64::MIN),
+            builder: self.builder.rerun_claims(NonZeroU64::MIN),
             kinds: self.kinds,
         }
     }
@@ -203,6 +196,8 @@ impl OnCore {
             store_lookups: counters.store_lookups(),
             index_entries_touched: counters.index_entries_touched(),
             answers_rederived: counters.answers_rederived(),
+            determinism_reruns: counters.determinism_reruns(),
+            reruns_not_compared_by_bits: counters.reruns_not_compared_by_bits(),
         }
     }
 
@@ -362,18 +357,25 @@ mod tests {
         fn content(out: &CellResult) -> Option<Hash128> {
             Some(out.content())
         }
+
+        fn size(out: &CellResult) -> u64 {
+            let bytes =
+                std::mem::size_of_val(out) + std::mem::size_of_val(out.diagnostics.as_slice());
+            u64::try_from(bytes).unwrap_or(u64::MAX)
+        }
     }
 
     const SOURCE: &str = "structure def Tool { param r : Length = 2mm  let body = box(r, r, r) }\n";
 
-    /// A false claim of determinism the core tells while a path is answered
-    /// is kept as a report naming that path and the kind, and taking the
-    /// reports leaves none.
+    /// A core built as the runner builds its cores re-runs a body that
+    /// claimed its result deterministic, and the `ClaimFailed` it tells
+    /// while a path is answered is kept as a report naming that path and the
+    /// kind; taking the reports leaves none.
     #[test]
-    fn a_false_claim_the_core_tells_is_kept_as_a_report() {
+    fn a_false_claim_on_a_core_the_runner_builds_is_caught_and_kept_as_a_report() {
         let registered = this_crates_kinds()
             .and_then(Registered::kind::<DishonestGeometryKind>)
-            .map(Registered::rerunning_every_claim)
+            .map(Registered::debugging)
             .expect("a test's kind id is distinct from this crate's");
         let mut on_core = OnCore::built(registered);
         let member_kinds =

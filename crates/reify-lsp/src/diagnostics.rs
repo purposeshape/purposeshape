@@ -2,11 +2,10 @@ use std::collections::HashMap;
 
 use reify_compiler::cfg::CfgSet;
 use reify_constraints::SimpleConstraintChecker;
-use reify_core::{ConstraintNodeId, ContentHash, Diagnostic, DiagnosticCode, ModulePath, VersionId};
+use reify_core::{ConstraintNodeId, ContentHash, Diagnostic, DiagnosticCode, VersionId};
 use reify_ir::{Freshness, Satisfaction};
 use tower_lsp::lsp_types::{self, Url};
 
-use crate::decl_oracle::module_name_from_uri;
 use crate::convert;
 
 mod document_compile;
@@ -318,7 +317,12 @@ pub fn compute_diagnostics_with_state(
         &check_result,
         source,
     ));
-    diagnostics.extend(freshness_diagnostics(&state.engine, &document, source));
+    diagnostics.extend(freshness_diagnostics(
+        &state.engine,
+        &document,
+        &check_result.values,
+        source,
+    ));
 
     // Record the eval-cache key so the next call can choose incremental vs cold-start.
     state.last_eval_cache_key = Some(document.eval_cache_key());
@@ -340,8 +344,7 @@ fn parse_stage(
     source: &str,
     uri: &Url,
 ) -> Result<reify_ast::ParsedModule, Vec<lsp_types::Diagnostic>> {
-    let module_name = module_name_from_uri(uri);
-    let parsed = reify_compiler::parse_with_stdlib(source, ModulePath::single(module_name));
+    let parsed = crate::document::parse_document(source, uri);
     if parsed.errors.is_empty() {
         Ok(parsed)
     } else {
@@ -669,12 +672,15 @@ fn violation_diagnostics(
 ///   paths that intentionally omit a cause; see cache.rs:482-513).
 /// Failed → ERROR with code "computation-failed" (this cell's computation broke).
 ///
+/// A `where`/`else` member is walked while `guard_values` selects its arm.
+///
 /// Constraint violations are intentionally NOT emitted here — they route through
 /// `Satisfaction::Violated` (arch §9.3), not `Freshness::Failed`. The separation
 /// regression test `constraint_violation_does_not_produce_computation_failed` pins this.
 fn freshness_diagnostics(
     engine: &reify_eval::Engine,
     document: &CompiledDocument,
+    guard_values: &reify_ir::ValueMap,
     source: &str,
 ) -> Vec<lsp_types::Diagnostic> {
     // Iterate the compiled templates Vec directly (not a HashMap) so diagnostic
@@ -683,7 +689,7 @@ fn freshness_diagnostics(
     // snapshot tests and non-deterministic output for the user.
     let mut diagnostics = Vec::new();
     for (template_index, template) in document.module().templates.iter().enumerate() {
-        for vc in &template.value_cells {
+        for vc in template.active_value_cells(guard_values) {
             match engine.freshness(&reify_eval::cache::NodeId::Value(vc.id.clone())) {
                 Freshness::Failed { error } => {
                     let range = document.template_span_range(source, template_index, vc.span);
@@ -753,6 +759,9 @@ fn constraint_violated_message(entry: &reify_eval::ConstraintCheckEntry) -> Stri
 /// [`auto_type_param_fixtures`] for why they live outside this module.
 #[cfg(test)]
 pub(crate) mod auto_type_param_fixtures;
+
+#[cfg(test)]
+mod guarded_member_tests;
 
 #[cfg(test)]
 mod module_header_tests;

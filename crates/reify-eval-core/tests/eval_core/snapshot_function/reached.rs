@@ -45,6 +45,8 @@ pub enum Count {
     PausedConfirmationResumed,
     /// Requests opened on inputs that had an index earlier and have none.
     IndexMadeAgain,
+    /// A `Trim` that removed a result from the store (leaf ρ).
+    Trimmed,
     /// Edits onto a snapshot that has an index, which inherits nothing.
     EditOntoIndexedSnapshot,
     /// First requests on a snapshot the host's value of which was edited
@@ -133,10 +135,20 @@ pub enum Count {
     /// `Open`s that inherited from a source that itself inherited, in
     /// sessions R4 judged.
     TickFromAnInheritingSource,
+    /// Answers told whose `Core::reads` P9 compared with the reference's
+    /// record of what their node read, which listed a read.
+    ReadsCompared,
+    /// Snapshots the host held at a session's end on which P9 checked
+    /// `Core::readers` as the inverse of `Core::reads`, some read among
+    /// them naming a path.
+    ReadersChecked,
+    /// `Trim` moves that removed a result, after which P10 recounted the
+    /// store's size with the store still holding a result.
+    StoreSizeRecounted,
 }
 
 impl Count {
-    pub const ALL: [Count; 42] = [
+    pub const ALL: [Count; 46] = [
         Count::Sessions,
         Count::Moves,
         Count::AnswersCompared,
@@ -148,6 +160,7 @@ impl Count {
         Count::EndThatMattered,
         Count::PausedConfirmationResumed,
         Count::IndexMadeAgain,
+        Count::Trimmed,
         Count::EditOntoIndexedSnapshot,
         Count::EditedFromNoIndex,
         Count::BudgetEndBesideLiveRequest,
@@ -179,6 +192,9 @@ impl Count {
         Count::SolveNotRunAgain,
         Count::SolveJoinedAtFailedRecords,
         Count::TickFromAnInheritingSource,
+        Count::ReadsCompared,
+        Count::ReadersChecked,
+        Count::StoreSizeRecounted,
     ];
 }
 
@@ -196,6 +212,7 @@ impl fmt::Display for Count {
             Count::EndThatMattered => "an end that mattered",
             Count::PausedConfirmationResumed => "a paused confirmation resumed",
             Count::IndexMadeAgain => "an index dropped and made again",
+            Count::Trimmed => "a trim that removed a result",
             Count::EditOntoIndexedSnapshot => "an edit onto a snapshot that has an index",
             Count::EditedFromNoIndex => "a first request on an edit of a snapshot with no index",
             Count::BudgetEndBesideLiveRequest => "a budget end beside a live request",
@@ -244,6 +261,11 @@ impl fmt::Display for Count {
             Count::SolveNotRunAgain => "for R7, a solve not run again beside a cell that ran",
             Count::SolveJoinedAtFailedRecords => "a solve joined at records none of which applied",
             Count::TickFromAnInheritingSource => "for R4, a tick whose source itself inherited",
+            Count::ReadsCompared => "for P9, an answer's reads compared",
+            Count::ReadersChecked => "for P9, readers checked as the inverse of reads",
+            Count::StoreSizeRecounted => {
+                "for P10, the store's size recounted after a trim that removed a result"
+            }
         })
     }
 }
@@ -571,13 +593,21 @@ impl Census {
                     request,
                     path,
                     seen,
-                } => counting.answered(*request, path, seen),
+                    reads,
+                } => {
+                    counting.answered(*request, path, seen);
+                    let compared = reads.as_ref().is_some_and(|reads| !reads.is_empty());
+                    counting.reached.add_if(Count::ReadsCompared, compared);
+                }
                 Told::Ended { request, .. } => counting.ended_by_core(at, *request),
             }
         }
         if let Step::Move(Move::End { request }) = played.step {
             counting.ended_by_host(request);
         }
+        let trimmed = played.after.trimmed > played.before.trimmed;
+        let trim = matches!(played.step, Step::Move(Move::Trim));
+        counting.reached.add_if(Count::Trimmed, trim && trimmed);
         counting.ends_answered();
     }
 }

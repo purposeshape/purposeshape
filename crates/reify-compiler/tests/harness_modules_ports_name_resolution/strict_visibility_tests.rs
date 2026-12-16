@@ -253,7 +253,7 @@ fn a_failed_user_import_draws_no_std_fixit_on_the_entry() {
         let program = compile_program(
             &dir.path().join("main.ri"),
             &format!("module main\n\nimport parts\n\n{RIG_USING_PART}"),
-            &ModuleResolver::new(dir.path(), dir.path().join("stdlib")),
+            &ModuleResolver::new(dir.path()),
             &linux(),
             &MockConstraintChecker::new().with_default(Satisfaction::Indeterminate),
         );
@@ -299,7 +299,7 @@ fn compile_main(source: &str, cfg: &CfgSet) -> CompiledProgram {
     compile_program(
         &dir.path().join("main.ri"),
         source,
-        &ModuleResolver::new(dir.path(), dir.path().join("stdlib")),
+        &ModuleResolver::new(dir.path()),
         cfg,
         &MockConstraintChecker::new().with_default(Satisfaction::Indeterminate),
     )
@@ -546,7 +546,7 @@ fn an_import_unit_importing_bare_std_is_refused_on_the_entry_naming_the_units_fi
     let program = compile_program(
         &dir.path().join("main.ri"),
         "module main\n\nimport parts\n\nstructure def Rig {\n    sub p = Part()\n}\n",
-        &ModuleResolver::new(dir.path(), dir.path().join("stdlib")),
+        &ModuleResolver::new(dir.path()),
         &linux(),
         &MockConstraintChecker::new().with_default(Satisfaction::Indeterminate),
     );
@@ -650,7 +650,7 @@ fn an_import_unit_shadowing_a_std_name_it_imports_surfaces_the_error_rehomed() {
     let program = compile_program(
         &dir.path().join("main.ri"),
         "module main\n\nimport parts\n\nstructure def Rig {\n    param q : Real = 1\n}\n",
-        &ModuleResolver::new(dir.path(), dir.path().join("stdlib")),
+        &ModuleResolver::new(dir.path()),
         &linux(),
         &MockConstraintChecker::new().with_default(Satisfaction::Indeterminate),
     );

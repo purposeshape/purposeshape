@@ -674,11 +674,13 @@ fn compute_hover_in_context_matches_wrapper() {
     let uri = test_uri();
     let position = Position::new(1, 10); // on 'width'
 
-    let parsed = std::sync::Arc::new(reify_compiler::parse_with_stdlib(
+    let parsed = std::sync::Arc::new(crate::document::parse_document(source, &uri));
+    let ctx = AnalysisContext::from_parsed(
+        parsed,
         source,
-        reify_core::ModulePath::single("test"),
-    ));
-    let ctx = AnalysisContext::from_parsed(parsed);
+        &uri,
+        &reify_compiler::cfg::CfgSet::host_default(),
+    );
 
     let via_context = compute_hover_in_context(&ctx, source, position);
     let via_wrapper = compute_hover(source, &uri, position);
@@ -738,10 +740,9 @@ fn hover_on_concentric_relation_shows_delta_dof_contract() {
 }
 
 /// The arity-3 metric DRIVE relation `distance(p1, p2, 5mm)` is a relation
-/// (it removes 1 DOF), even though `distance` is an arity-gated shared verb
-/// excluded from `RELATION_FN_NAMES`. Hover must surface its ΔDOF contract —
-/// the gate is widened with `is_relation_shared_verb` so the DRIVE form is
-/// reachable, and the Point operands render as bare `Point`.
+/// (it removes 1 DOF): `distance` is a Relation row, and the hover gate admits
+/// its arity-3 DRIVE form. Hover must surface its ΔDOF contract, with the
+/// Point operands rendered as bare `Point`.
 #[test]
 fn hover_on_distance_drive_relation_shows_delta_dof_contract() {
     let source = "structure S {\n    param p1: Point3<Length>\n    param p2: Point3<Length>\n    let r = distance(p1, p2, 5mm)\n}";
@@ -756,8 +757,8 @@ fn hover_on_distance_drive_relation_shows_delta_dof_contract() {
 }
 
 /// The arity-2 `distance(p1, p2)` DERIVE form is a geometry query, NOT a
-/// relation: the widened hover gate still must not surface a relation
-/// contract for it. `relation_contract` returns `None` for the arity-2 form,
+/// relation: the hover gate admits the name `distance`, yet must not surface
+/// a relation contract for it. `relation_contract` returns `None` for the arity-2 form,
 /// so the branch falls through (to the query/keyword path) rather than
 /// rendering `-> Relation removes …`.
 #[test]
@@ -1300,16 +1301,26 @@ fn hover_on_affine_unit_shows_factor_and_offset() {
 fn hover_on_prelude_duplicate_unit_degrades_to_signature() {
     // `mm` is a PRELUDE unit symbol: `si_units.rs` emits `pub unit <prefix><base>`
     // for every SI prefix/base pair, so the prelude names are symbols
-    // (`m`, `mm`, `kg`, `Pa`), never spelled-out words like `meter`.
-    let source = "unit mm : Length\n";
+    // (`m`, `mm`, `kg`, `Pa`), never spelled-out words like `meter`. Under
+    // strict stdlib visibility (NS-V1) the std module declaring it reaches the
+    // entry's prelude only through its import.
+    let source = "import std.si_units\nunit mm : Length\n";
     let ctx = AnalysisContext::new(source, &test_uri());
     assert!(
         ctx.find_unit("mm").is_none(),
         "fixture must actually hit the prelude-duplicate path, or this test \
              exercises the ordinary lookup instead"
     );
+    assert!(
+        ctx.compiled
+            .diagnostics
+            .iter()
+            .any(|d| d.message.contains("duplicate unit declaration 'mm'")),
+        "the local `mm` must be rejected as a duplicate of the imported unit, got: {:?}",
+        ctx.compiled.diagnostics
+    );
 
-    let position = Position::new(0, 5); // on 'mm'
+    let position = Position::new(1, 5); // on 'mm'
     let md = hover_markdown(source, position)
         .expect("hover must still return Some when the compiled entry is absent");
     assert!(

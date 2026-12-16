@@ -29,7 +29,9 @@ censuses (PRDs `docs/prds/v0_6/trampoline-param-drop-closure.md` and
 `docs/prds/v0_6/result-field-vacuity-closure.md`). A fourth family, the
 **architecture family** (INV-ARCH-1), was appended 2026-10-12 from
 review-all program `review-all-reify-20261010`, stream S3 (PRD
-`docs/prds/v0_6/dependency-invalidation-stratum.md`, D11). Other
+`docs/prds/v0_6/dependency-invalidation-stratum.md`, D11). A fifth
+family, the **kernel-seam family** (INV-GEO-5), was appended 2026-12-15
+from PRD `docs/prds/v0_6/kernel-interface-typed-seam.md` §11. Other
 invariant families may be appended later; keep slugs stable.
 
 ## The umbrella principle — `nothing-vacuous-and-unowned`
@@ -79,7 +81,8 @@ requires a census row in the same change.**
 | `dimensionless_scalar()` reintroduction | PDSSENTINEL | shipped |
 | layer-rule imports | PLAYER retired; crate layering is gated on declared Cargo edges by `scripts/assert-crate-dag.sh` and `scripts/assert-crate-strata.py` (`docs/notes/jcodemunch-player-determination.md`) | retired (task 6116) |
 | intra-crate module import cycles | module_scc_ratchet (INV-ARCH-1; reify-compiler excluded until S7 κ) | shipped |
-| tracked integration-test files are cargo test targets (INV-TEST-1) | `scripts/harness_layout.py check` (registered, test-entry-shape) via `tests/infra/test_harness_layout.sh` at every tier, plus the task-tier selector; the standalone set's growth held by the `check-registration` planner step | shipped (registration half); member half chartered (#9404) |
+| delegating GeometryKernel impls' capability accessors | the delegation lint (INV-GEO-5) | shipped (flat capability methods unchecked until ε₅) |
+| tracked integration-test files are cargo test targets (INV-TEST-1) | `scripts/harness_layout.py check` (registered, test-entry-shape) via `tests/infra/test_harness_layout.sh` at every tier, plus the task-tier selector; the standalone set's growth held by the `check-registration` planner step; every `.rs` under a harness unit's directory held a dep-info prerequisite by the `scripts/harness_layout.py check-dep-info` planner step right after the debug nextest pass at merge/background | shipped |
 | code-less `Diagnostic::error`/`warning` sites | PDIAG | shipped |
 | PRD terminal-status markers | PPRDSTATUS (#6346) | chartered |
 | old-core hold edge on tasks listing held files; holder state | POLDCORE | shipped |
@@ -634,23 +637,31 @@ declared field set; a written-but-undeclared field is itself a
 finding. A degraded field holds `Undef` (with an `UndefCause` where
 the channel exists, INV-SF-1) — never a plausible well-formed fake.
 
-**Enforcement**: planned:#7102; test:crates/reify-eval/src/compute_targets/elastic_result/tests.rs::build_elastic_result_mints_a_registry_free_instance_writing_the_declared_fields; test:crates/reify-eval/tests/harness_fea_solver_e2e/elastic_result_parity.rs::elastic_result_written_equals_declared; test:crates/reify-eval/src/compute_targets/buckling.rs::rehydrated_pre_stress_writes_every_declared_elastic_result_field; test:crates/reify-eval/src/compute_targets/modal_result/tests.rs::built_modal_results_write_exactly_the_declared_fields; test:crates/reify-eval/src/modal_ops.rs::free_vibration_modal_result_writes_exactly_the_declared_fields; test:crates/reify-eval/src/modal_ops.rs::mechanism_modal_result_writes_exactly_the_declared_fields; test:crates/reify-eval/tests/harness_dynamics/mass_properties_parity.rs::mass_properties_written_equals_declared; planned:#7100
+**Enforcement**: planned:#7102; test:crates/reify-eval/src/compute_targets/elastic_result/tests.rs::build_elastic_result_mints_a_registry_free_instance_writing_the_declared_fields; test:crates/reify-eval/tests/harness_fea_solver_e2e/elastic_result_parity.rs::elastic_result_written_equals_declared; test:crates/reify-eval/src/compute_targets/buckling.rs::rehydrated_pre_stress_writes_every_declared_elastic_result_field; test:crates/reify-eval/src/compute_targets/modal_result/tests.rs::built_modal_results_write_exactly_the_declared_fields; test:crates/reify-eval/src/modal_ops.rs::free_vibration_modal_result_writes_exactly_the_declared_fields; test:crates/reify-eval/src/modal_ops.rs::mechanism_modal_result_writes_exactly_the_declared_fields; test:crates/reify-eval/tests/harness_dynamics/mass_properties_parity.rs::mass_properties_written_equals_declared; test:crates/reify-eval/src/modal_ops.rs::mechanism_modal_degraded_fields_are_undef_on_the_production_path; test:crates/reify-eval/src/modal_ops.rs::free_vibration_populated_fields_hold_the_solves_values; test:crates/reify-eval/src/modal_ops.rs::mechanism_modal_populated_fields_hold_the_solves_values; test:crates/reify-eval/src/modal_ops.rs::transient_response_populated_fields_hold_the_solves_values; test:crates/reify-eval/src/modal_ops.rs::transient_response_displacement_history_dispositions_hold
 
 The static half is PVAC (#7102, chartered; not yet a `reify-audit`
 pattern), which will also red on dead or absent owners; per the S15 OQ1
 ruling (`plans/review-all-program-reify-20261012.md`, §Resolved
 decisions — pass 1 open questions), PVAC, not the parity tests, is
 INV-PD-2's static gate. The runtime half
-covers the C3 builders only: each test above asserts, through
+covers the C3 builders only: each C4 parity test above asserts, through
 `key_set_parity` in `crates/reify-test-support/src/result_parity.rs`,
 that the fields its Rust builder writes equal the fields the Engine's
 registry declares. **LIVE**: `key_set_parity` admits an undeclared
-write only from its interim list `UNDECLARED_WRITES` (today
-`ModalResult.topology`, under #7097), and it reds on an entry that has
-gone stale; no check covers an entry's owner liveness until #7102
-lands. **AS-AUTHORED**: PVAC's registry is the one undeclared-write
-home, and `UNDECLARED_WRITES` is interim until PVAC β (#7100) replaces
-it, so there is no second list.
+write only from the registry entries its caller passes, each declared
+beside the builder that writes it; today that is `ModalResult.topology`'s
+entry, `MODAL_RESULT_TOPOLOGY_UNDECLARED_WRITE` beside
+`build_modal_result`, under #7097. It reds on an entry that has gone
+stale; no check covers an entry's owner liveness until #7102 lands.
+PVAC β (#7100) replaced the interim `UNDECLARED_WRITES` list with that
+entry, so there is no second list. The V7/V8 tests (#7100) check values
+against each modal producer's C1′ declaration through
+`reify_test_support::field_honesty`: every degraded field is `Undef`,
+and every populated field meets a named witness that the historical
+fakes fail. `transient_response_displacement_history_dispositions_hold`
+checks, through `disposition_partition`, that the
+`DisplacementTimeHistory` declaration partitions the fields the prelude
+declares and names a registered producer.
 
 **Checkable design question(s)**: Does this feature declare a result
 field its producer leaves empty or sentinel — and if so, which bucket,
@@ -713,6 +724,42 @@ and a 5-module one. The other crates' rows live in
 over `scripts/module-scc-baseline.json`. The merge gate always runs it;
 a per-task lane runs it only when reify-build-utils is affected (PRD
 D11).
+
+## Kernel-seam family (INV-GEO-5)
+
+The `GeometryKernel` seam between the evaluator and the kernels. Its
+other invariants, INV-GEO-1..4, live only in `docs/invariants.md`.
+
+## INV-GEO-5 `delegating-kernels-forward-every-capability`
+
+**Rule**: A `GeometryKernel` impl whose core methods forward to a field
+forwards every capability accessor to that same field, by
+`reify_ir::forward_kernel_capabilities!(<field>);` or by a single-call
+hand forward. A kernel that serves a capability itself writes its `Some`
+accessor and answers the rest with `no_kernel_capabilities!`. The core
+methods and the accessors have no trait default, so an omitted one does
+not compile. A delegating impl masks an accessor only with a
+`/// INV-GEO-5 masked: <reason>` doc line, counted against the lint's
+`MASKED_ACCESSOR_CEILING`. The flat capability methods keep their defaults until ε₃–ε₅
+remove them.
+
+**Checkable design question(s)**: Does a new `GeometryKernel` impl
+forward a core method to a field, and if so does it invoke
+`forward_kernel_capabilities!(that field)` or forward every accessor to
+it? Does it hand-write `None`, or use `no_kernel_capabilities!`,
+instead?
+
+**Evidence**: the holder's nine missing forwarders (#8533), where
+`SingleKernelHolder` answered nine trait methods with the trait default
+instead of its kernel; and the three 16-method recorder doubles that
+δ₇ (#8964) retired.
+
+**Enforcement**: the delegation lint
+`crates/reify-geometry/tests/kernel_wrappers_forward_every_capability.rs`,
+a syntactic walk of every `impl GeometryKernel for` under `crates/*/src`
+and `crates/*/tests`, beside the compiler for an omitted accessor. The
+merge gate always runs it; a task lane runs it only when reify-geometry
+is affected, like INV-ARCH-1.
 
 ## Census seam
 

@@ -43,6 +43,10 @@ fn geometry_kernel_query_many_default_forwards_to_query() {
         ) -> Result<Mesh, TessError> {
             unimplemented!("CountingKernel only supports query") // ptodo:allow exhaustiveness/stub arm - not tracked debt
         }
+
+        fn reset(&mut self) {}
+
+        crate::no_kernel_capabilities!();
     }
 
     let kernel = CountingKernel {
@@ -136,6 +140,10 @@ fn geometry_kernel_query_many_default_fails_fast_on_first_error() {
         ) -> Result<Mesh, TessError> {
             unimplemented!("FailAfterKernel only supports query") // ptodo:allow exhaustiveness/stub arm - not tracked debt
         }
+
+        fn reset(&mut self) {}
+
+        crate::no_kernel_capabilities!();
     }
 
     // Three queries; the kernel returns Ok on call #1 and Err on call #2.
@@ -247,6 +255,10 @@ fn geometry_kernel_execute_with_history_default_returns_none_history() {
         ) -> Result<Mesh, TessError> {
             unimplemented!() // ptodo:allow exhaustiveness/stub arm - not tracked debt
         }
+
+        fn reset(&mut self) {}
+
+        crate::no_kernel_capabilities!();
     }
 
     let mut kernel = ExecuteOnlyKernel { next_id: 1 };
@@ -315,6 +327,10 @@ fn geometry_kernel_execute_with_history_default_propagates_execute_error() {
         ) -> Result<Mesh, TessError> {
             unimplemented!() // ptodo:allow exhaustiveness/stub arm - not tracked debt
         }
+
+        fn reset(&mut self) {}
+
+        crate::no_kernel_capabilities!();
     }
 
     let mut kernel = AlwaysFailKernel;
@@ -369,6 +385,10 @@ fn geometry_kernel_execute_with_history_default_returns_none_for_sweep_loft_ops(
         ) -> Result<Mesh, TessError> {
             unimplemented!() // ptodo:allow exhaustiveness/stub arm - not tracked debt
         }
+
+        fn reset(&mut self) {}
+
+        crate::no_kernel_capabilities!();
     }
 
     let mut kernel = ExecuteOnlyKernel { next_id: 1 };
@@ -443,6 +463,10 @@ impl GeometryKernel for HistoryOnlyKernel {
             "not used by this test".into(),
         ))
     }
+
+    fn reset(&mut self) {}
+
+    crate::no_kernel_capabilities!();
 }
 
 #[test]
@@ -480,16 +504,16 @@ fn execute_with_history_controlled_default_does_not_itself_refuse_a_cancelled_co
     assert_eq!(history, HistoryOnlyKernel::history());
 }
 
-/// Minimal `GeometryKernel` impl that uses every default trait method.
-/// Used by `geometry_kernel_default_attribute_hook_returns_none` to pin the
-/// PRD line 70 contract that "Fidget/OpenVDB don't implement
-/// `KernelAttributeHook` — selectors fall through to computed selectors"
-/// is structurally enforced by the trait DEFAULT, not by per-kernel code.
+/// Minimal `GeometryKernel` impl: the required methods, a no-op `reset`,
+/// `no_kernel_capabilities!()` and every flat method's default. The
+/// flat-default tests below run against it, and
+/// `no_kernel_capabilities_serves_no_capability` pins that it serves no
+/// capability.
 ///
 /// We define this locally rather than depending on
-/// `reify_test_support::FailingMockGeometryKernel` because `reify-types`
+/// `reify_test_support::FailingMockGeometryKernel` because `reify-ir`
 /// has no `dev-dependency` on `reify-test-support` (and adding one would
-/// invert the layering — `reify-test-support` depends on `reify-types`).
+/// invert the layering — `reify-test-support` depends on `reify-ir`).
 struct DefaultsOnlyKernel;
 
 impl GeometryKernel for DefaultsOnlyKernel {
@@ -514,48 +538,12 @@ impl GeometryKernel for DefaultsOnlyKernel {
             "not used by this test".into(),
         ))
     }
+    crate::no_kernel_capabilities!();
+
+    fn reset(&mut self) {}
 }
 
-/// PRD docs/prds/v0_2/persistent-naming-v2.md line 70 says "Fidget/OpenVDB
-/// don't implement the trait — selectors over SDF or voxel reps fall
-/// through to computed selectors." This contract is structurally enforced
-/// by the trait DEFAULT for `attribute_hook()` returning `None`: any kernel
-/// that does NOT explicitly override the accessor inherits the `None`
-/// fall-through. This test pins the default behaviour against
-/// `DefaultsOnlyKernel` (a kernel that overrides nothing), so a future
-/// regression that flips the default to `Some(...)` would force the
-/// non-overriding kernels (Fidget, OpenVDB, mocks, stubs) to claim a hook
-/// they don't implement — and this test fails immediately.
-#[test]
-fn geometry_kernel_default_attribute_hook_returns_none() {
-    let kernel = DefaultsOnlyKernel;
-    let kernel_ref: &dyn GeometryKernel = &kernel;
-    assert!(
-        kernel_ref.attribute_hook().is_none(),
-        "GeometryKernel::attribute_hook() default must return None — \
-         enforces PRD line 70 'Fidget/OpenVDB selectors fall through to computed selectors' \
-         without per-kernel opt-out code",
-    );
-}
-
-/// Mirror of `extract_edges` / `extract_faces` default-impl test (PRD task α):
-/// any kernel that does NOT explicitly override `extract_vertices` must
-/// inherit the trait default and return `Err(QueryError::QueryFailed(_))`.
-/// The exact message text is informational and not part of the public contract —
-/// callers that need to branch on "topology extraction unsupported" should use
-/// a dedicated `QueryError` variant rather than substring matching.
-#[test]
-fn default_geometry_kernel_extract_vertices_returns_topology_not_supported_error() {
-    let mut kernel = DefaultsOnlyKernel;
-    let result = kernel.extract_vertices(GeometryHandleId(1));
-    assert!(
-        matches!(result, Err(QueryError::QueryFailed(_))),
-        "expected Err(QueryError::QueryFailed(_)), got: {result:?}",
-    );
-}
-
-/// Mirror of the `extract_edges` / `extract_vertices` default-impl tests
-/// (realization-read task γ): any kernel that does NOT explicitly override
+/// Realization-read task γ: any kernel that does NOT explicitly override
 /// `volume_mesh` must inherit the trait default and return
 /// `Err(QueryError::QueryFailed(_))`. The absence of an override IS the
 /// "volume-mesh projection not supported by this kernel" contract, so
@@ -747,6 +735,10 @@ fn volume_mesh_override_returns_ok() {
                 boundary: None,
             })
         }
+
+        fn reset(&mut self) {}
+
+        crate::no_kernel_capabilities!();
     }
 
     let kernel = VolumeMeshOverrideKernel;
@@ -768,29 +760,6 @@ fn volume_mesh_override_returns_ok() {
         vm.tet_indices().expect("tet mesh has tet_indices").len() % 4,
         0,
         "a P1 tet mesh has a multiple-of-4 index count"
-    );
-}
-
-/// RED step-1 (task 4190): the default `execute_split` impl on
-/// `GeometryKernel` must return `Err(GeometryError::OperationFailed(_))`.
-///
-/// `DefaultsOnlyKernel` overrides nothing, so it inherits the default.
-/// Mirrors the pattern of `default_geometry_kernel_extract_vertices_returns_topology_not_supported_error`
-/// but for `execute_split`.
-///
-/// RED until step-2 adds `GeometryKernel::execute_split` with a default Err impl.
-#[test]
-fn default_geometry_kernel_execute_split_returns_operation_failed_error() {
-    let op = GeometryOp::Split {
-        target: GeometryHandleId(1),
-        plane_origin: [0.0, 0.0, 0.0],
-        plane_normal: [0.0, 0.0, 1.0],
-    };
-    let mut kernel = DefaultsOnlyKernel;
-    let result = kernel.execute_split(&op);
-    assert!(
-        matches!(result, Err(GeometryError::OperationFailed(_))),
-        "expected Err(GeometryError::OperationFailed(_)), got: {result:?}",
     );
 }
 
@@ -824,6 +793,10 @@ fn ingest_mesh_default_returns_does_not_accept_via_trait_object() {
         ) -> Result<Mesh, TessError> {
             Err(TessError::TessellationFailed("stub".into()))
         }
+
+        fn reset(&mut self) {}
+
+        crate::no_kernel_capabilities!();
     }
 
     let mut boxed: Box<dyn GeometryKernel> = Box::new(StubKernel);
@@ -898,6 +871,10 @@ fn ingest_mesh_at_resolution_default_delegates_to_ingest_mesh() {
                 repr: None,
             })
         }
+
+        fn reset(&mut self) {}
+
+        crate::no_kernel_capabilities!();
     }
 
     // One request of each variant. Binding all three by value and reusing
@@ -1006,6 +983,10 @@ impl GeometryKernel for EchoExportKernel {
             "not used by this test".into(),
         ))
     }
+
+    fn reset(&mut self) {}
+
+    crate::no_kernel_capabilities!();
 }
 
 /// The trait DEFAULT `export_with_options` must delegate to `export`:
@@ -1050,17 +1031,20 @@ fn default_export_with_options_delegates_to_export() {
     assert!(warnings_ap203.is_empty());
 }
 
-/// Every capability accessor's transitional default is `None`, so a kernel
-/// that overrides nothing serves no capability.
+/// `no_kernel_capabilities!()` answers `None` from every accessor, so the
+/// kernel serves no capability.
 #[test]
-fn defaults_only_kernel_serves_no_capability() {
+fn no_kernel_capabilities_serves_no_capability() {
     use strum::IntoEnumIterator;
 
     let mut kernel = DefaultsOnlyKernel;
     let served: Vec<KernelCapability> = KernelCapability::iter()
         .filter(|&capability| has_capability(&mut kernel, capability))
         .collect();
-    assert!(served.is_empty(), "accessor defaults must all be None; served {served:?}");
+    assert!(
+        served.is_empty(),
+        "no_kernel_capabilities!() must answer None from every accessor; served {served:?}"
+    );
 }
 
 /// Serves one `&self` capability and one `&mut self` capability, and answers
@@ -1091,6 +1075,21 @@ impl GeometryKernel for TwoCapabilityKernel {
     fn mesh_ingest(&mut self) -> Option<&mut dyn MeshIngest> {
         Some(self)
     }
+    crate::no_kernel_capabilities!(
+        topology_extraction,
+        multi_body,
+        op_history,
+        voxelization,
+        shape_release,
+        voxel_surfacing,
+        volume_meshing,
+        brep_probe,
+        batch_query,
+        optioned_export,
+        attribute_hook
+    );
+
+    fn reset(&mut self) {}
 }
 
 impl TopologyTessellation for TwoCapabilityKernel {

@@ -59,7 +59,7 @@ fn cfg_gating_linux_includes_linux_and_common() {
     let dir = _tmp.path().to_path_buf();
     write_gating_fixtures(&dir);
 
-    let resolver = ModuleResolver::new(&dir, dir.join("stdlib"));
+    let resolver = ModuleResolver::new(&dir);
     let entry_path = dir.join("main.ri");
     let entry_src = fs::read_to_string(&entry_path).unwrap();
     let cfg = target_cfg("linux");
@@ -93,7 +93,7 @@ fn cfg_gating_wasm_includes_wasm_and_common() {
     let dir = _tmp.path().to_path_buf();
     write_gating_fixtures(&dir);
 
-    let resolver = ModuleResolver::new(&dir, dir.join("stdlib"));
+    let resolver = ModuleResolver::new(&dir);
     let entry_path = dir.join("main.ri");
     let entry_src = fs::read_to_string(&entry_path).unwrap();
     let cfg = target_cfg("wasm");
@@ -145,7 +145,7 @@ fn cfg_gating_via_with_cfg_entrypoint() {
     )
     .unwrap();
 
-    let resolver = ModuleResolver::new(&dir, dir.join("stdlib"));
+    let resolver = ModuleResolver::new(&dir);
     let cfg = target_cfg("linux");
 
     let mut dag = ModuleDag::with_cfg(cfg);
@@ -189,7 +189,7 @@ fn cfg_gating_transitive_two_levels() {
     )
     .unwrap();
 
-    let resolver = ModuleResolver::new(&dir, dir.join("stdlib"));
+    let resolver = ModuleResolver::new(&dir);
     let entry_path = dir.join("entry.ri");
     let entry_src = fs::read_to_string(&entry_path).unwrap();
     let cfg = target_cfg("linux");
@@ -240,7 +240,7 @@ fn cfg_gating_stacked_predicates_and_semantics() {
     .unwrap();
     fs::write(dir.join("always.ri"), "structure Always { param x: Real }").unwrap();
 
-    let resolver = ModuleResolver::new(&dir, dir.join("stdlib"));
+    let resolver = ModuleResolver::new(&dir);
     let entry_path = dir.join("main_stacked.ri");
 
     // Under target=linux: first predicate is satisfied but second (#cfg(target="wasm")) is not.
@@ -295,7 +295,7 @@ fn cfg_gating_unsatisfied_import_never_resolved() {
     fs::write(dir.join("anchor.ri"), "structure Anchor { param x: Real }").unwrap();
     // Note: ghost.ri is deliberately NOT created.
 
-    let resolver = ModuleResolver::new(&dir, dir.join("stdlib"));
+    let resolver = ModuleResolver::new(&dir);
     let entry_path = dir.join("main_nr.ri");
 
     // Under linux: #cfg(target="wasm") is unsatisfied → ghost is skipped entirely,
@@ -342,7 +342,7 @@ fn cfg_gating_out_module_not_in_entry_prelude() {
 
     write_gating_fixtures(&dir);
 
-    let resolver = ModuleResolver::new(&dir, dir.join("stdlib"));
+    let resolver = ModuleResolver::new(&dir);
     let entry_path = dir.join("main.ri");
     let entry_src = fs::read_to_string(&entry_path).unwrap();
     let cfg = target_cfg("linux");

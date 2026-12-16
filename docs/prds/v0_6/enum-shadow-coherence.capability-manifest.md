@@ -1,5 +1,15 @@
 # Capability manifest — `enum-shadow-coherence.md`
 
+> **AS-AUTHORED GATE ARTIFACT (2026-08-20) — do not refresh.** This manifest records the
+> decompose-time evidence check that cleared this PRD's leaves to queue; its `PASS` verdicts
+> are statements about *binding quality at decompose time*, not about landed state. The leaves
+> have since landed (α #6394; β+γ through #6955; δ+ω through #6978) — see the parent PRD's
+> SHIPPED header. The β rows carry the 2026-12-13 esc-6955-5 amendment. γ1's obligation table
+> (it lists `Frame3`, deleted by #9639), ω2's #5493 pin (the D7 question is now tracked by
+> #6959) and the 17-chunk / zero-hit δ1/δ2 measurements are 2026-08-20 provenance that has
+> since drifted. Rewriting them would destroy the record of what was actually gated. Parent:
+> `docs/prds/v0_6/enum-shadow-coherence.md`.
+
 Mechanizes G3 + G6 per leaf for `docs/prds/v0_6/enum-shadow-coherence.md`.
 Built at decompose, 2026-08-20. Machine-readable twin:
 `docs/prds/v0_6/enum-shadow-coherence.capability-manifest.yaml`.

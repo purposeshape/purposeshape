@@ -1,0 +1,18 @@
+tests = '''a `Money` objective on a region where points fit is decided like any objective, here just inside a strict bound, and never answers "no value fits".'''
+rule = '''objectives rulings, question 5, 2026-12-15, "Remove both (Recommended, held loosely)": "A cost objective is an objective like any other". The second dialog of 2026-12-13, "Just inside the bound (Recommended)": "Decided: a value that fits and lies within the tolerance the solve states for its values ... The decision carries a note that the bound is strict". Specification Part 3, C2 ("A reason given is true").'''
+provenance = '''solve catalogue (docs/prds/solve-on-the-core.corpus.md), `money-objective-on-a-feasible-region-is-decided-just-inside`, from task #7632, its measured case (constraints `2*x > 60mm AND 2*x < HI` with `minimize 5 USD * (x / 1mm)`, one length `auto`; at `HI` from 62.5 mm to 200 mm the old floored solve held a point meeting every constraint and the floor, and returned `Infeasible`). The source is that case at `HI` = 200 mm. Was `floored-cost-objective-on-a-feasible-region-is-not-no-value`: the floor is gone (question 5), so the defect of #7632 cannot arise on the new engine; the entry stays as that case's regression, with the answer the rulings now give. Turned into this file by the solve plan's leaf α (#11834). Rewritten by the solve plan's leaf α₂ (#12081).'''
+needs = ["measure", "objective", "solve-report", "real-search"]
+answer_basis = '''FOLLOWS. The values that fit are `x` above 30 mm and below 100 mm (2·`x` > 60 mm, 2·`x` < 200 mm); the objective 5 USD · `x`/mm rises with `x`, so it presses on the strict bound 30 mm (seat catalogue-tracer, Part 2, #49).'''
+today = '''the old engine answers `Infeasible`, with the message `crates/reify-constraints/tests/robustness_floor.rs::wide_underivable_bracket_does_not_blame_a_satisfiable_margin` pins (task #7632).'''
+note = '''Existing entry: none. Compile not checked: the `and` of two comparisons is the task's own form; specification 2.6 proposes that writing it as two constraints changes no answer. "Never "no value fits"" is pinned by the decision's word, `decided`. The solve plan's leaf α₂ dropped the word `cost-forms` (leaf ν, cancelled).'''
+options_not_picked = '''question 5, "Keep both": the frozen version's answer, "not "no value fits" (decided, or "none found" with its best point)", by the plan's leaf ν, which is cancelled.'''
+candidates_line = { holds = "no-real-valued", text = '''no: real-valued. None listed, as `objective-on-a-strict-bound-decided-just-inside`.''' }
+
+[[expect]]
+path = "Floored.x"
+decision = { word = "decided", range = { above = "30 mm", at_most = "30.001 mm" }, settled_by = { by = "objective", rank = 0, line = "minimize unit_cost * (x / 1mm)" }, notes = [{ kind = "strict-bound" }] }
+as_written = '''decided: above 30 mm and at most 30.001 mm (settled by `minimize unit_cost * (x / 1mm)`, rank 0); the decision carries the note that the bound is strict (`strict-bound`); never "no value fits"'''
+
+[[expect]]
+path = "Floored/constraint[0]"
+verdict = "satisfied"

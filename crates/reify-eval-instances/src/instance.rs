@@ -355,6 +355,11 @@ impl Kind for InstanceKind {
             .chain(step_map::structural_query_steps())
             .chain(constrained)
     }
+
+    fn size(out: &PresentInstance) -> u64 {
+        let bytes = std::mem::size_of_val(out) + std::mem::size_of_val(out.given.as_slice());
+        u64::try_from(bytes).unwrap_or(u64::MAX)
+    }
 }
 
 impl PresentInstance {

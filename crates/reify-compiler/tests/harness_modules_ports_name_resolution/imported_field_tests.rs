@@ -34,7 +34,7 @@ fn compile_in(dir: &Path, modules: &[(&str, &str)], main_src: &str) -> CompiledP
     compile_program(
         &entry_path,
         main_src,
-        &ModuleResolver::new(dir, dir.join("stdlib")),
+        &ModuleResolver::new(dir),
         &CfgSet::default(),
         &MockConstraintChecker::new().with_default(Satisfaction::Indeterminate),
     )

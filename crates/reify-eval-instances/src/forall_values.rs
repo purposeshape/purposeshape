@@ -183,7 +183,6 @@ impl Kind for ForallValuesKind {
             Ended::Unsupplied(unbuilt) => {
                 core_seam::failed(Self::ID, &InstanceFailure::NotBuilt(unbuilt))
             }
-            Ended::Failed(failure) => core_seam::failed(Self::ID, &failure),
         }
     }
 
@@ -208,6 +207,14 @@ impl Kind for ForallValuesKind {
 
     fn steps(out: &BlockValues) -> impl Iterator<Item = Step> {
         out.values.steps().chain([step_map::summary()])
+    }
+
+    fn size(out: &BlockValues) -> u64 {
+        let listed = match &out.values {
+            Values::Range { .. } => 0,
+            Values::List(values) => std::mem::size_of_val(values.as_slice()),
+        };
+        u64::try_from(std::mem::size_of_val(out) + listed).unwrap_or(u64::MAX)
     }
 }
 

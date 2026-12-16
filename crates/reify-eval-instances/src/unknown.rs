@@ -75,6 +75,11 @@ impl Kind for UnknownKind {
     fn steps(out: &CellResult) -> impl Iterator<Item = Step> {
         open::opens(&out.value).then(step_map::open).into_iter()
     }
+
+    fn size(out: &CellResult) -> u64 {
+        let bytes = std::mem::size_of_val(out) + std::mem::size_of_val(out.diagnostics.as_slice());
+        u64::try_from(bytes).unwrap_or(u64::MAX)
+    }
 }
 
 /// Whether the unknown is present under the braces guard it is written

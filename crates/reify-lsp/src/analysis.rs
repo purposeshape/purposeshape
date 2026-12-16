@@ -1,14 +1,16 @@
 use std::sync::Arc;
 
+use reify_compiler::cfg::CfgSet;
+use reify_compiler::program;
 use reify_compiler::{CompiledModule, CompiledTypeAlias, CompiledUnit, EntityKind, ValueCellKind};
 use reify_constraints::SimpleConstraintChecker;
 use reify_eval::CheckResult;
 use reify_ast::ParsedModule;
-use reify_core::{ModulePath, Type, ValueCellId};
+use reify_core::{Type, ValueCellId};
 use reify_ir::Value;
 use tower_lsp::lsp_types::Url;
 
-use crate::decl_oracle::{innermost_member_scope_at, module_name_from_uri};
+use crate::decl_oracle::innermost_member_scope_at;
 
 /// The compiled value cell of an entity member: its kind and resolved type.
 pub struct ValueCellInfo<'a> {
@@ -36,7 +38,14 @@ pub struct EntitySummary<'a> {
 /// and provides structured accessors for hover, goto-def, and completions.
 pub struct AnalysisContext {
     pub parsed: Arc<ParsedModule>,
-    pub compiled: CompiledModule,
+    /// The document's module as the engine evaluates it: the evaluation
+    /// module `Engine::load` returned for the document's program. It carries
+    /// the entry's own diagnostics, units and type aliases, and the program's
+    /// user templates, so an imported template's members are visible too.
+    ///
+    /// The very `Arc` `load` returned: only that module resolves in the loaded
+    /// program's environment, so `check` and every later trace run on it.
+    pub compiled: Arc<CompiledModule>,
     pub check_result: CheckResult,
     /// Retained post-`check` engine with `set_capture_undef_causes(true)` enabled.
     ///
@@ -53,40 +62,66 @@ pub struct AnalysisContext {
 
 impl AnalysisContext {
     /// Build a new analysis context by parsing `source` and running the full
-    /// compile + check pipeline.
+    /// compile + check pipeline under the host's default cfg.
     pub fn new(source: &str, uri: &Url) -> Self {
-        let module_name = module_name_from_uri(uri);
         // Prelude-aware parse so stdlib enum references like `CorrosionClass.C5`
-        // disambiguate to `EnumAccess`; pairs with `compile_with_stdlib_checked`
-        // in `from_parsed`. See task 2525.
-        let parsed = reify_compiler::parse_with_stdlib(source, ModulePath::single(module_name));
-        Self::from_parsed(Arc::new(parsed))
+        // disambiguate to `EnumAccess`. See task 2525.
+        let parsed = crate::document::parse_document(source, uri);
+        Self::from_parsed(Arc::new(parsed), source, uri, &CfgSet::host_default())
     }
 
-    /// Build an analysis context from an already-parsed module, running only the
-    /// compile + constraint-check stages.
+    /// Build an analysis context for the document at `uri`, whose text is
+    /// `source` and whose parse is `parsed`, compiling it as a program under
+    /// `cfg` and running the constraint check.
     ///
     /// This is the shared entry point for the LSP providers: the per-document
     /// parse cache (see [`crate::document::DocumentState::parsed_module`]) hands
     /// the same `Arc<ParsedModule>` to every request for a given document
-    /// version, so hover and completion compile + check the cached parse instead
-    /// of re-parsing. [`AnalysisContext::new`] delegates here after parsing.
+    /// version, and every span and doc lookup reads it.
+    /// [`AnalysisContext::new`] delegates here after parsing.
+    ///
+    /// **The program compile.** A document backed by a file compiles through
+    /// [`program::compile_program`] from `source`, with its imports resolved
+    /// from the file's directory, whether or not it imports anything: the
+    /// canonical compile `reify check` and the diagnostics pipeline report, so
+    /// hover and completion see imported templates, strict stdlib visibility
+    /// (NS-V1) and the module-header rule. That call parses `source` again;
+    /// its entry path is [`crate::document::document_module_path`]'s, so both
+    /// parses describe one module. A document with no file compiles through
+    /// [`program::compile_detached_entry`] over `parsed`.
     ///
     /// **Real constraint checker (task #6798, PRD `driver-contract-implementation.md`
-    /// leaf pi).** The compile stage below uses the real `SimpleConstraintChecker`
-    /// — matching `reify check`'s `parse_and_compile` and the GUI's
-    /// `compile_single_file_with_stdlib` instead of the compile-time
-    /// `CompileTimeIndeterminateChecker` stub — so hover/completion/goto-def/symbols
-    /// see the same `auto:` candidate-feasibility verdicts the CLI does. Full
-    /// rationale: `crate::diagnostics::compute_diagnostics_with_state`'s "##
-    /// Compile-time checker" doc section.
-    pub fn from_parsed(parsed: Arc<ParsedModule>) -> Self {
-        // `&parsed` (`&Arc<ParsedModule>`) deref-coerces to the `&ParsedModule`
-        // the compiler expects.
-        let compiled =
-            reify_compiler::compile_with_stdlib_checked(&parsed, &SimpleConstraintChecker);
+    /// leaf pi).** The compile uses the real `SimpleConstraintChecker`, not the
+    /// compile-time `CompileTimeIndeterminateChecker` stub, so
+    /// hover/completion/goto-def/symbols see the same `auto:`
+    /// candidate-feasibility verdicts the CLI does. Full rationale:
+    /// `crate::diagnostics::compute_diagnostics_with_state`'s "## Compile-time
+    /// checker" doc section.
+    pub fn from_parsed(parsed: Arc<ParsedModule>, source: &str, uri: &Url, cfg: &CfgSet) -> Self {
+        // `parsed` and `source` must describe one document: the file route
+        // compiles `source` while every lookup reads `parsed`. A parse under
+        // another module path than the document's is the cheap tell that the
+        // pair came from different places.
+        debug_assert_eq!(
+            parsed.path,
+            crate::document::document_module_path(uri),
+            "from_parsed: `parsed` must be the parse of the document at `uri`"
+        );
+        let compiled_program = match uri.to_file_path() {
+            Ok(entry_path) => program::compile_program(
+                &entry_path,
+                source,
+                &program::entry_dir_resolver(&entry_path),
+                cfg,
+                &SimpleConstraintChecker,
+            ),
+            Err(()) => program::compile_detached_entry(&parsed, cfg, &SimpleConstraintChecker),
+        };
         let checker = SimpleConstraintChecker;
         let mut engine = reify_eval::Engine::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), None);
+        // The module the engine evaluates the program as. `check`, the
+        // eval-readiness guard and every later trace run on this very `Arc`.
+        let compiled = engine.load(reify_eval::LoadedProgram::new(compiled_program));
         // Enable undef-cause capture BEFORE `check` so the post-eval snapshot
         // and last_undef_causes side-map are populated by the eval pass that
         // `check` calls internally.  Capture is additive (PRD A1 transparency):
@@ -174,14 +209,8 @@ impl AnalysisContext {
     /// Returns `None` if no such template or value cell exists.
     pub fn value_cell(&self, owner: &str, member: &str) -> Option<ValueCellInfo<'_>> {
         let template = self.compiled.templates.iter().find(|t| t.name == owner)?;
-        let guarded = template
-            .guarded_groups
-            .iter()
-            .flat_map(|group| group.members.iter().chain(group.else_members.iter()));
         template
-            .value_cells
-            .iter()
-            .chain(guarded)
+            .all_value_cells()
             .find(|vc| vc.id.member == member)
             .map(|vc| ValueCellInfo {
                 kind: vc.kind,
@@ -233,7 +262,7 @@ impl AnalysisContext {
     ///
     /// Scoped to the OPEN DOCUMENT's own declarations, the same way
     /// [`Self::find_type_alias`] is, and for a directly verifiable reason:
-    /// `compile_builder/units_phase.rs` seeds every stdlib prelude unit into
+    /// `compile_builder/units_phase.rs` seeds the entry's imported std units into
     /// `ctx.unit_registry` and pushes only the module's OWN `unit` declarations
     /// onto `compiled_units`, so no LSP surface built on this can leak a stdlib
     /// unit.
@@ -255,15 +284,8 @@ impl AnalysisContext {
             if template.name != name {
                 continue;
             }
-            for vc in &template.value_cells {
+            for vc in template.all_value_cells() {
                 result.push((vc.id.member.as_str(), vc.kind, &vc.cell_type));
-            }
-            // Flat iteration: the compiler flattens nested `where` blocks into a
-            // flat Vec using parent_guard pointers for nesting relationships.
-            for group in &template.guarded_groups {
-                for vc in group.members.iter().chain(group.else_members.iter()) {
-                    result.push((vc.id.member.as_str(), vc.kind, &vc.cell_type));
-                }
             }
         }
         result
@@ -273,15 +295,8 @@ impl AnalysisContext {
     pub fn member_names(&self) -> Vec<(&str, ValueCellKind, &Type)> {
         let mut result = Vec::new();
         for template in &self.compiled.templates {
-            for vc in &template.value_cells {
+            for vc in template.all_value_cells() {
                 result.push((vc.id.member.as_str(), vc.kind, &vc.cell_type));
-            }
-            // Flat iteration: the compiler flattens nested `where` blocks into a
-            // flat Vec using parent_guard pointers for nesting relationships.
-            for group in &template.guarded_groups {
-                for vc in group.members.iter().chain(group.else_members.iter()) {
-                    result.push((vc.id.member.as_str(), vc.kind, &vc.cell_type));
-                }
             }
         }
         result
@@ -443,11 +458,14 @@ pub fn format_value(value: &Value) -> String {
 }
 
 #[cfg(test)]
+mod multi_file_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::test_fixtures::test_uri;
     use reify_ast::find_named_member_span;
-    use reify_core::{DiagnosticCode, DimensionVector, Severity};
+    use reify_core::{DiagnosticCode, DimensionVector, ModulePath, Severity};
     use tower_lsp::lsp_types::Url;
 
     /// BT8 forward (task #6798, PRD `driver-contract-implementation.md`
@@ -748,7 +766,13 @@ mod tests {
     // moment_of_inertia is now auto-derived (task 4229 Option A — no longer a
     // required param). Dimensioned density (7850kg/m^3) required so body_density
     // let resolves to a clean Density (avoids resolve_density_arg Warning).
-    const STDLIB_PROBE_SRC: &str = r#"structure S : Rigid {
+    // Strict stdlib visibility (NS-V1): the source imports the std modules that
+    // define Material, GPa and Rigid, as diagnostics/tests.rs's probe does.
+    const STDLIB_PROBE_SRC: &str = r#"import std.materials.mechanical
+import std.si_units
+import std.structural.physical
+
+structure S : Rigid {
     param geometry: Solid = box(10mm, 20mm, 30mm)
     param material: Material = Material(name: "steel", density: 7850kg/m^3, youngs_modulus: 200GPa)
 }"#;
@@ -772,20 +796,18 @@ mod tests {
     }
 
     /// `from_parsed` must produce an `AnalysisContext` observably equivalent to
-    /// `new` when fed the same parse — it just skips the parse step and reuses a
-    /// shared `Arc<ParsedModule>`. Equivalence is asserted on the public
+    /// `new` when fed the same parse. The shared `Arc<ParsedModule>` serves the
+    /// span and doc lookups; a file document's compile still re-parses `source`
+    /// through `compile_program`. Equivalence is asserted on the public
     /// accessors hover/completion/goto-def actually rely on (compiled templates,
     /// `value_cell`, `entity_names`), not on private fields.
     #[test]
     fn analysis_context_from_parsed_matches_new() {
         let source = reify_test_support::bracket_source();
         let uri = test_uri();
-        let parsed = std::sync::Arc::new(reify_compiler::parse_with_stdlib(
-            source,
-            ModulePath::single("test"),
-        ));
+        let parsed = Arc::new(crate::document::parse_document(source, &uri));
 
-        let ctx_fp = AnalysisContext::from_parsed(parsed.clone());
+        let ctx_fp = AnalysisContext::from_parsed(parsed, source, &uri, &CfgSet::host_default());
         let ctx_new = AnalysisContext::new(source, &uri);
 
         // compile ran: templates are present.
@@ -1463,6 +1485,34 @@ mod tests {
         );
     }
 
+    #[test]
+    fn member_names_for_structure_includes_guarded_where_and_else_members() {
+        let source = r#"structure A {
+    param cond_flag : Bool = true
+    param top : Length = 1mm
+    where cond_flag {
+        param inner : Length = 2mm
+    } else {
+        param outer : Length = 3mm
+    }
+}
+structure B {
+    param y : Bool = true
+}"#;
+        let ctx = AnalysisContext::new(source, &test_uri());
+        let declared_names = |structure: &str| -> Vec<String> {
+            ctx.member_names_for_structure(structure)
+                .into_iter()
+                .map(|(name, _, _)| name)
+                .filter(|name| !name.starts_with("__"))
+                .map(str::to_owned)
+                .collect()
+        };
+
+        assert_eq!(declared_names("A"), ["cond_flag", "top", "inner", "outer"]);
+        assert_eq!(declared_names("B"), ["y"]);
+    }
+
     // --- format_value tests ---
 
     #[test]
@@ -1772,9 +1822,10 @@ mod tests {
 
     #[test]
     fn analysis_context_resolves_stdlib_types() {
-        // Source references Rigid trait and Material struct from stdlib.
+        // Source references Rigid trait and Material struct from stdlib,
+        // through the std imports that make them visible to user code.
         // With the empty-prelude compile() these produce ERROR diagnostics;
-        // after swapping to compile_with_stdlib the module must be error-free.
+        // the program compile resolves them, so the module must be error-free.
         let uri = Url::parse("file:///test.ri").unwrap();
         let ctx = AnalysisContext::new(STDLIB_PROBE_SRC, &uri);
         let errors: Vec<_> = ctx

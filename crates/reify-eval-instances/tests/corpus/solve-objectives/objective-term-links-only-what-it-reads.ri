@@ -36,3 +36,12 @@ structure def FrameProd {
     constraint post <= 10mm
     minimize rail * post
 }
+structure def FrameScaled {
+    param rail : Length = auto
+    param post : Length = auto
+    constraint rail >= 5mm
+    constraint rail <= 3mm
+    constraint post >= 2mm
+    constraint post <= 10mm
+    minimize 2 * (rail + post)
+}

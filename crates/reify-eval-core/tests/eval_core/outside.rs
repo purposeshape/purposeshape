@@ -22,6 +22,10 @@ impl Kind for Spent {
     async fn run(_: &Cx) -> Produced<i64> {
         Produced::Outside(SPENT)
     }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
+    }
 }
 
 /// A core with the toy kinds, `Spent` and `Pair`, and a snapshot of root

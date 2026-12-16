@@ -1206,7 +1206,7 @@ fn corpus() -> Vec<ChunkDoc> {
 /// file therefore forces a floor entry in the same diff, which is what makes
 /// the aggregate check unable to mask a loss.
 const REIFY_FENCE_FLOORS: &[(&str, usize)] = &[
-    ("enums", 2),
+    ("enums", 4),
     ("functions", 1),
     ("geometry", 6),
     ("measurement", 1),
@@ -1231,7 +1231,7 @@ const REIFY_FENCE_FLOORS: &[(&str, usize)] = &[
 /// separately-named test, `total_fence_count_is_exact_not_slack`, so a diff that
 /// legitimately adds a fence gets a message telling it to re-measure rather
 /// than a vacuity warning describing a bug that did not happen.
-const TOTAL_FENCE_COUNT: usize = 91;
+const TOTAL_FENCE_COUNT: usize = 95;
 
 /// The corpus-wide floor on ```` ```reify-invalid ```` fences.
 ///
@@ -1242,7 +1242,7 @@ const TOTAL_FENCE_COUNT: usize = 91;
 /// `reify` one: the tag is rare enough that a corpus total still attributes a
 /// loss unambiguously, and a per-file entry would freeze WHICH chunk gets to
 /// teach by counterexample.
-const REIFY_INVALID_FENCE_FLOOR: usize = 4;
+const REIFY_INVALID_FENCE_FLOOR: usize = 5;
 
 /// ANTI-VACUITY. Asserted BEFORE every corpus check.
 ///

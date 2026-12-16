@@ -80,7 +80,9 @@ impl Host {
     }
 
     /// A host whose core runs in the core's debug mode (contract 4.4):
-    /// every final answer it tells is re-derived from its snapshot's index.
+    /// every final answer it tells is re-derived from its snapshot's index,
+    /// and every body that claims its result deterministic is run again
+    /// (contract 5.6); a false claim is kept as a report (`take_reports`).
     /// `new` is the same host in plain mode.
     // G-allow: the corpus runner builds every scenario host with it, so each runs in the debug mode
     pub fn debugging() -> Self {

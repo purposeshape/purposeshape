@@ -25,6 +25,7 @@ use reify_eval_core::{
     RequestError, RequestId, Snapshot, SnapshotId, Space, Step, StepKey, Store,
 };
 
+use super::answer_reads;
 use super::case::{Case, HostEvent, Then};
 use super::charge::charged;
 use super::design::{Claim, Inputs, Key, ModelPath, ModelRef, ToyKind, Val, to_core};
@@ -207,13 +208,15 @@ enum FreshCheck {
 /// order check's is in a world of its own.
 pub fn check(case: &Case, make_core: &MakeCore) -> Result<Reach, Mismatch> {
     let world = toy::World::default();
-    let mut session = Session::new(case, make_core(Store::default(), &world));
+    let core = make_core(Store::default(), &world);
+    let mut session = Session::new(case, core, world.clone());
     for (at, event) in case.events.iter().enumerate() {
         session.host_event(at, event)?;
     }
     session.finish(case.events.len())?;
     session.fresh_check(FreshCheck::Selection, make_core, &world)?;
     session.fresh_check(FreshCheck::Order, make_core, &toy::World::default())?;
+    session.trimmed_bare(case.events.len())?;
     Ok(session.reach)
 }
 
@@ -321,11 +324,13 @@ struct Session {
     warm_told: WarmTold,
     /// The last host event at which the core took a turn.
     turned_at: Option<usize>,
+    /// Where the core's toy kernel keeps its boxes.
+    world: toy::World,
     reach: Reach,
 }
 
 impl Session {
-    fn new(case: &Case, mut core: Core) -> Self {
+    fn new(case: &Case, mut core: Core, world: toy::World) -> Self {
         let models = case.snapshots();
         let initial = core.snapshot(to_core(&models[0]));
         let edits = case.events.iter().filter_map(|event| match event {
@@ -346,6 +351,7 @@ impl Session {
             told_solves: Vec::new(),
             warm_told: WarmTold::default(),
             turned_at: None,
+            world,
             reach: Reach::default(),
         }
     }
@@ -402,7 +408,68 @@ impl Session {
                 self.take_events(at)
             }
             HostEvent::Replace { of, paths } => self.replace(at, *of, paths),
+            HostEvent::Trim => self.trim(at),
         }
+    }
+
+    /// Trims the store and drains the core (contract 5.5); counts a trim
+    /// that removed a result, and checks the kernel census.
+    fn trim(&mut self, at: usize) -> Result<(), Mismatch> {
+        let trimmed = self.core.counters().results_trimmed();
+        self.core.trim();
+        self.core.drain();
+        self.turned_at = Some(at);
+        self.take_events(at)?;
+        if self.core.counters().results_trimmed() > trimmed {
+            self.reach.reached(Shape::TrimRemovedResult);
+        }
+        self.kernel_census(at)
+    }
+
+    /// Checks that the toy kernel holds a box for each stored result of
+    /// the toy shape kinds, in either mode, and no other: every generated
+    /// shape result holds one box of its own, and every generated kind
+    /// reads a shape only to measure it in a section, so after a drain the
+    /// two counts are equal.
+    fn kernel_census(&self, at: usize) -> Result<(), Mismatch> {
+        let mut stored = 0;
+        let _ = self.core.selected_store(|result| {
+            if [toy::Shape::ID, toy::NondetShape::ID].contains(&result.kind()) {
+                stored += 1;
+            }
+            false
+        });
+        let live = self.world.live_boxes();
+        if u64::try_from(live).expect("a count of boxes fits a u64") == stored {
+            Ok(())
+        } else {
+            Err(Mismatch::Kernel {
+                event: at,
+                live,
+                stored,
+            })
+        }
+    }
+
+    /// After the fresh checks, whose cores are gone: drops every snapshot
+    /// the session holds (`finish` ended every request), trims and drains,
+    /// and checks that the kernel holds no box and the store no result.
+    fn trimmed_bare(&mut self, at: usize) -> Result<(), Mismatch> {
+        self.snapshots.clear();
+        self.core.trim();
+        self.core.drain();
+        self.kernel_census(at)?;
+        let mut stored = 0;
+        let _ = self.core.selected_store(|_| {
+            stored += 1;
+            false
+        });
+        assert_eq!(
+            (self.world.live_boxes(), stored),
+            (0, 0),
+            "with no snapshot and no request left, a trim leaves no box and no result"
+        );
+        Ok(())
     }
 
     /// Replaces the demand of the request event `of` opened with `paths`,
@@ -450,12 +517,13 @@ impl Session {
         counters.body_runs(toy::Solve::ID) + counters.body_runs(warm::WarmSolve::ID)
     }
 
-    /// After the last event: runs what is left, checks it, and ends every
-    /// live request.
+    /// After the last event: runs what is left, checks it and what each
+    /// told answer read, and ends every live request.
     fn finish(&mut self, at: usize) -> Result<(), Mismatch> {
         self.core.run();
         self.take_events(at)?;
         self.complete(at, None)?;
+        self.reads_check()?;
         let live: Vec<_> = self.requests.keys().copied().collect();
         for request in live {
             self.close(request, Then::End);
@@ -466,6 +534,27 @@ impl Session {
         let (rederived, reruns) = (counters.answers_rederived(), counters.determinism_reruns());
         self.reach.reached_times(Shape::AnswerRederived, rederived);
         self.reach.reached_times(Shape::DeterminismRerun, reruns);
+        Ok(())
+    }
+
+    /// The reads check on each snapshot with told answers
+    /// (`answer_reads`).
+    fn reads_check(&mut self) -> Result<(), Mismatch> {
+        let mut told: BTreeMap<usize, BTreeMap<Path, ModelPath>> = BTreeMap::new();
+        for (snapshot, path) in &self.answered {
+            let on = told.entry(*snapshot).or_default();
+            on.insert(path.clone(), self.model_path(path));
+        }
+        for (snapshot, told) in told {
+            let reference = self.references[snapshot]
+                .as_mut()
+                .expect("check 1 made the reference of each snapshot answers were told on");
+            let at = (snapshot, &self.snapshots[snapshot]);
+            let shapes = answer_reads::check(&self.core, at, reference, &told)?;
+            for shape in shapes {
+                self.reach.reached(shape);
+            }
+        }
         Ok(())
     }
 

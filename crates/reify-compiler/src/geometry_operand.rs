@@ -22,6 +22,7 @@ use crate::expr::compile_expr;
 use crate::member_path::{self, MemberPathError, Receiver, Resolved, TerminalKind};
 use crate::scope::CompilationScope;
 use crate::types::{GeomRef, InstanceMemberRef};
+use crate::unresolved_function::is_known_builtin;
 
 /// How an operand in a geometry position is accepted, and how it lowers.
 #[derive(Debug, Clone, PartialEq)]
@@ -195,7 +196,7 @@ impl Classifier<'_, '_> {
                 ty => by_static_type(ty),
             };
         }
-        if crate::is_known_builtin(name) {
+        if is_known_builtin(name) {
             // A Geometry-typed non-constructor builtin keeps the wildcard
             // `unsupported geometry function` path as its reporter.
             return match self.static_type(call) {
@@ -399,7 +400,7 @@ pub(crate) fn try_resolve_cross_sub_geom_ref(
         && !scope.collection_sub_names.contains(sub_name)
     {
         // Single source of truth shared with
-        // `expr.rs::try_resolve_cross_sub_geometry_value_ref` (task 3455) — the
+        // `member_access.rs::try_resolve_cross_sub_geometry_value_ref` (task 3455) — the
         // value-ref / GeomRef::Sub handshake stays in lockstep by construction.
         if scope.sub_member_is_cross_sub_geometry_or_forward_declared(sub_name, member) {
             return Some(GeomRef::Sub(format!("{}.{}", sub_name, member)));

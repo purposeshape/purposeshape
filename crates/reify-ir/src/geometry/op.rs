@@ -613,7 +613,7 @@ pub enum GeometryOp {
     /// be unit-length; the C++ implementation normalises it before constructing
     /// the `gp_Pln`.
     ///
-    /// This variant is dispatched via [`GeometryKernel::execute_split`], NOT
+    /// This variant is dispatched via [`MultiBody::execute_split`], NOT
     /// [`GeometryKernel::execute`].  Calling `execute` with this variant returns
     /// `Err(GeometryError::OperationFailed(_))` to preserve the single-handle
     /// return contract.
@@ -621,9 +621,9 @@ pub enum GeometryOp {
     /// Joins the topology-selector family (GEOMETRY_TOPOLOGY_SELECTOR_NAMES in
     /// `reify-compiler`): `let pieces = split(solid, plane)` is typed as
     /// `List<Geometry>` at compile time and evaluated via
-    /// `GeometryKernel::execute_split` at eval time.
+    /// `MultiBody::execute_split` at eval time.
     ///
-    /// [`GeometryKernel::execute_split`]: crate::geometry::GeometryKernel::execute_split
+    /// [`MultiBody::execute_split`]: crate::geometry::MultiBody::execute_split
     /// [`GeometryKernel::execute`]: crate::geometry::GeometryKernel::execute
     Split {
         target: GeometryHandleId,

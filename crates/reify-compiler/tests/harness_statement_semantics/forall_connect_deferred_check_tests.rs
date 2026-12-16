@@ -89,6 +89,8 @@ fn deferred_form_reports_the_endpoint_errors_the_resolved_form_reports() {
         "connect hub <-> v.inlet",
         "connect v.nosuch -> air_channel",
         "connect vents[0].outlet -> v.inlet",
+        "connect v.inlet -> ghost.feed",
+        "connect vents.outlet -> air_channel",
     ];
     for connect_line in connect_lines {
         let resolved = endpoint_errors(&error_messages(&fixture(RESOLVED, connect_line)));

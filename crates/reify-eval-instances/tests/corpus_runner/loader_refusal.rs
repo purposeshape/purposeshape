@@ -124,7 +124,7 @@ fn a_compile_error_row_carries_a_real_code() {
 
 /// The words an entry of the solve plan needs for every form below to
 /// load.
-const EVERY_SOLVE_WORD: &str = r#""instance", "constraint", "unknown", "counts", "gap-origins", "groups", "measure", "reference", "objective", "solve-report", "settings", "real-search", "cost-forms", "nested-point", "result-in-solve""#;
+const EVERY_SOLVE_WORD: &str = r#""instance", "constraint", "unknown", "counts", "gap-origins", "groups", "measure", "reference", "objective", "solve-report", "settings", "real-search", "rooms-search", "nested-point", "result-in-solve", "path-argument", "claim", "decided-below""#;
 
 /// An entry of the solve plan needing `needs`, with `head` after its prose
 /// keys and `rows` as its rows.
@@ -155,17 +155,20 @@ discrete_combinations = 100000
 integer_domain_values = 1000
 mixed_discrete_combinations = 64
 real_range = { length = { low = "0.001 mm", high = "10 m" }, angle = { low = "-360 deg", high = "360 deg" }, other = { low = "-1000000", high = "1000000" } }
-cost_margin = { fraction = 0.02, floor = 1e-9 }
+default_scan_steps = 32
+default_scan_steps_per_decade = 8
+default_stretch_ends = 64
 
 [[candidates.unknown]]
 path = "Asm/auto[a.len]"
 values = ["40mm", "48mm"]
+by_halving = true
 "#;
 
 const ACCEPTED_ROWS: &str = r#"
 [[expect]]
 path = "Asm.a.len"
-decision = { word = "decided", value = "48 mm", terms = "own-objective", notes = [{ kind = "strict-bound" }, { kind = "container-objective-not-applied", objective = "minimize u", task = 11678 }, { kind = "robustness-floor-applied" }], warnings = ["free-took-one"] }
+decision = { word = "decided", value = "48 mm", settled_by = { by = "objective", rank = 0 }, notes = [{ kind = "strict-bound" }] }
 nested_point = "built"
 tolerance = { of = "Asm/auto[a.len]", times = 0.25 }
 as_written = "48 mm (decided)"
@@ -177,20 +180,46 @@ nested_point = "unbuilt"
 
 [[expect]]
 path = "Asm.n"
-decision = { word = "decided", one_of = ["1", "2", "3", "4"], terms = "default" }
+decision = { word = "decided", one_of = ["1", "2", "3", "4"], settled_by = { by = "default" } }
+
+[[expect]]
+path = "Asm.p"
+failure = { code = "not-built-yet", task = 12086, kind = "several tied real unknowns" }
+rooms_search = "unbuilt"
+
+[[expect]]
+path = "Asm.p"
+decision = { word = "decided", value = "4 mm" }
+rooms_search = "built"
 
 [[expect]]
 path = "Rig.gap"
-decision = { word = "decided", range = { above = "1 mm", at_most = "1.001 mm" }, terms = "parameter-objective" }
+decision = { word = "decided", range = { above = "1 mm", at_most = "1.001 mm" }, settled_by = { by = "objective", rank = 1 } }
 run = "searches"
 
 [[expect]]
 path = "Asm.t"
-decision = { word = "decided", near = { value = "3.06", within = "0.000001" }, terms = "pinned" }
+decision = { word = "decided", near = { value = "3.06", within = "0.000001" }, settled_by = { by = "pinned" } }
 
 [[expect]]
 path = "Asm.b"
 decision = { word = "decided", range = { at_least = "2 mm", below = "3 mm" } }
+
+[[expect]]
+path = "Asm.m"
+decision = { word = "decided", value = "3 mm", settled_by = { by = "objective", rank = 0, line = "minimize self.m.leaf.mass" } }
+
+[[expect]]
+path = "Asm.m"
+decision = { word = "decided", settled_by = { by = "default", stretch = { low = "3 mm", high = "9 mm" } } }
+
+[[expect]]
+path = "Asm.c"
+decision = { word = "objectives-conflict", conflict = { rank = 0, objectives = [{ writer = "Asm.a", line = "minimize len" }, { writer = "Asm.p", line = "maximize h" }] } }
+
+[[expect]]
+path = "Asm.e"
+decision = { word = "objective-undetermined", undetermined_term = { rank = 0, term = "self.rate * len", cause = "Asm.rate" } }
 
 [[expect]]
 path = "Asm.x"
@@ -212,6 +241,19 @@ settings = { integer_domain_values = 10 }
 [[expect]]
 path = "Asm.s"
 decision = { word = "none-found", stopped_by = "no-candidates" }
+
+[[expect]]
+path = "Asm.q"
+value = "10.5 mm"
+settings = { default_scan_steps = 16 }
+
+[[expect]]
+path = "Asm.q"
+decision = { word = "none-found", stopped_by = { setting = "default_stretch_ends", value = 64 } }
+
+[[expect]]
+path = "Asm.r"
+decision = { word = "none-found", stopped_by = { setting = "path_depth", value = 5 } }
 
 [[expect]]
 path = "Asm.b.len"
@@ -274,14 +316,6 @@ path = "Asm"
 check = "passes-with-partial-flag"
 
 [[expect]]
-path = "Asm.u"
-differs_from = { path = "Asm.v", by_more_than = "1 mm" }
-
-[[expect]]
-path = "Asm.v"
-near_path = { path = "Asm.w", within = "0.001 mm" }
-
-[[expect]]
 path = "Asm/solves"
 not_failed = {}
 
@@ -293,6 +327,30 @@ value = "220/3 mm"
 path = "Text.s"
 value = '"acme"'
 run = "searches"
+
+[[expect]]
+path = "TopUser/solves"
+ranks = { part = ["TopUser.m.leaf.t"], ranks = [{ did = "narrowed", terms = [{ writer = "TopUser", line = "maximize self.m.leaf.t", sense = "maximize" }] }, { did = "not-reached", terms = [{ writer = "TopUser.m.leaf", line = "minimize t", sense = "minimize", in_braces_of = "TopUser.m" }] }] }
+
+[[expect]]
+path = "AsmUnclaimed/constraint[0]"
+hint = [{ unknown = "AsmUnclaimed.a.t", decided_in = "Wall", claim_line = "sub a : Wall { rho = 2   t = auto }" }]
+
+[[expect]]
+path = "Chk/constraint[0]"
+hint = []
+
+[[expect]]
+path = "Top.m.leaf"
+problem = { unknowns = [] }
+
+[[expect]]
+path = "Root8.c.m"
+identical_to = "Root8.d.m"
+
+[[expect]]
+path = "Root8.a.m"
+not_identical_to = "Root8.c.m"
 
 [[expect]]
 path = "Asm.t"
@@ -350,22 +408,12 @@ fn an_unknown_form_key_in_a_solve_row_is_refused_by_name() {
 }
 
 #[test]
-fn an_unknown_note_warning_or_terms_case_is_refused_by_name() {
+fn an_unknown_note_kind_or_note_key_is_refused_by_name() {
     for (case, decision, name) in [
         (
             "an unknown note kind",
             r#"decision = { word = "decided", notes = [{ kind = "loose-bound" }] }"#,
             "loose-bound",
-        ),
-        (
-            "an unknown warning",
-            r#"decision = { word = "decided", warnings = ["took-two"] }"#,
-            "took-two",
-        ),
-        (
-            "an unknown terms case",
-            r#"decision = { word = "decided", terms = "inherited" }"#,
-            "inherited",
         ),
         (
             "an unknown key of a note",
@@ -376,6 +424,116 @@ fn an_unknown_note_warning_or_terms_case_is_refused_by_name() {
         let text = solve_entry(EVERY_SOLVE_WORD, "", &single_row(decision));
         refused_naming(case, &text, &[name]);
     }
+}
+
+/// The cost margin a `Money` objective once carried, which the amendment of
+/// 2026-12-15 retired with the word `cost-forms`.
+const RETIRED_COST_MARGIN: &str = "cost_margin = { fraction = 0.02, floor = 1e-9 }";
+
+#[test]
+fn each_name_the_amendment_removed_is_refused_by_name() {
+    let strict_bound = solve_entry(
+        EVERY_SOLVE_WORD,
+        "",
+        &single_row(r#"decision = { word = "decided", notes = [{ kind = "strict-bound" }] }"#),
+    );
+    if let Err(error) = EntryRecord::from_toml(&strict_bound) {
+        panic!("the note `strict-bound` is kept, so a decision carrying it must load: {error}");
+    }
+
+    let every_word = EVERY_SOLVE_WORD;
+    let cost_forms = r#""instance", "constraint", "unknown", "reference", "cost-forms""#;
+    let in_settings = format!("[settings]\n{RETIRED_COST_MARGIN}\n");
+    let in_a_row = format!("verdict = \"satisfied\"\nsettings = {{ {RETIRED_COST_MARGIN} }}");
+    let cases: [(&str, &str, &str, &str, &[&str]); 9] = [
+        (
+            "a decision pinning `terms`",
+            every_word,
+            "",
+            r#"decision = { word = "decided", terms = "own-objective" }"#,
+            &["`terms`", "`settled_by`"],
+        ),
+        (
+            "a decision pinning `warnings`",
+            every_word,
+            "",
+            r#"decision = { word = "decided", warnings = ["free-took-one"] }"#,
+            &["`warnings`", "free-took-one"],
+        ),
+        (
+            "the note `container-objective-not-applied`",
+            every_word,
+            "",
+            r#"decision = { word = "decided", notes = [{ kind = "container-objective-not-applied", objective = "minimize u", task = 11678 }] }"#,
+            &["container-objective-not-applied"],
+        ),
+        (
+            "the note `robustness-floor-applied`",
+            every_word,
+            "",
+            r#"decision = { word = "decided", notes = [{ kind = "robustness-floor-applied" }] }"#,
+            &["robustness-floor-applied"],
+        ),
+        (
+            "`cost_margin` in `[settings]`",
+            every_word,
+            &in_settings,
+            r#"verdict = "satisfied""#,
+            &["`cost_margin`"],
+        ),
+        (
+            "`cost_margin` in a row's `settings`",
+            every_word,
+            "",
+            &in_a_row,
+            &["`cost_margin`"],
+        ),
+        (
+            "`needs` listing `cost-forms`",
+            cost_forms,
+            "",
+            r#"verdict = "satisfied""#,
+            &["`cost-forms`"],
+        ),
+        (
+            "a `differs_from` row",
+            every_word,
+            "",
+            r#"differs_from = { path = "Asm.v", by_more_than = "1 mm" }"#,
+            &["`differs_from`"],
+        ),
+        (
+            "a `near_path` row",
+            every_word,
+            "",
+            r#"near_path = { path = "Asm.w", within = "0.001 mm" }"#,
+            &["`near_path`"],
+        ),
+    ];
+
+    let mut still_read: Vec<String> = Vec::new();
+    for (case, needs, head, row, named) in cases {
+        let text = solve_entry(needs, head, &single_row(row));
+        match EntryRecord::from_toml(&text) {
+            Ok(_) => still_read.push(format!("{case}: the entry loads")),
+            Err(error) => {
+                let message = error.to_string();
+                for name in named {
+                    if !message.contains(name) {
+                        still_read.push(format!(
+                            "{case}: the refusal does not name {name}: {message}"
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    assert!(
+        still_read.is_empty(),
+        "every name the amendment removed (docs/prds/solve-on-the-core.md section 5.11, \
+         \"As amended (α₂)\") must be refused by name:\n{}",
+        still_read.join("\n")
+    );
 }
 
 #[test]
@@ -409,6 +567,16 @@ fn an_unknown_setting_is_refused_by_name() {
 }
 
 #[test]
+fn a_row_asks_solve_settings_only_so_a_row_level_path_depth_is_refused() {
+    let text = solve_entry(
+        EVERY_SOLVE_WORD,
+        "",
+        &single_row("verdict = \"satisfied\"\nsettings = { path_depth = 5 }"),
+    );
+    refused_naming("a row-level `path_depth`", &text, &["path_depth"]);
+}
+
+#[test]
 fn only_an_unknown_settings_key_is_refused_offering_path_depth() {
     let unknown = solve_entry(
         EVERY_SOLVE_WORD,
@@ -418,17 +586,17 @@ fn only_an_unknown_settings_key_is_refused_offering_path_depth() {
     refused_naming(
         "an unknown `[settings]` key",
         &unknown,
-        &["real_steps", "`cost_margin`", "`path_depth`"],
+        &["real_steps", "`real_range`", "`path_depth`"],
     );
 
     let malformed = solve_entry(
         EVERY_SOLVE_WORD,
-        "[settings]\ncost_margin = \"x\"\n",
+        "[settings]\nreal_range = \"x\"\n",
         &single_row(r#"verdict = "satisfied""#),
     );
     let message = refusal(&malformed);
     assert!(
-        message.contains("`cost_margin`"),
+        message.contains("`real_range`"),
         "a malformed value of a known setting is refused naming the setting, got: {message}"
     );
     assert!(
@@ -509,17 +677,56 @@ fn a_nested_point_gate_needs_its_word_and_a_none_found_for_unbuilt() {
 }
 
 #[test]
+fn a_rooms_search_gate_needs_its_word_and_a_not_built_yet_for_unbuilt() {
+    let without_word = solve_entry(
+        r#""instance", "constraint", "real-search""#,
+        "",
+        &single_row("verdict = \"satisfied\"\nrooms_search = \"built\""),
+    );
+    refused_naming(
+        "`rooms_search` with no `rooms-search` need",
+        &without_word,
+        &["`rooms-search`"],
+    );
+
+    let unbuilt_on_a_value = solve_entry(
+        EVERY_SOLVE_WORD,
+        "",
+        &single_row(
+            "decision = { word = \"decided\", value = \"48 mm\" }\nrooms_search = \"unbuilt\"",
+        ),
+    );
+    refused_naming(
+        "`rooms_search = \"unbuilt\"` on a decided row",
+        &unbuilt_on_a_value,
+        &["`rooms_search = \"unbuilt\"`", "not-built-yet"],
+    );
+}
+
+#[test]
+fn a_row_gated_on_both_row_gating_words_is_refused_naming_both_keys() {
+    let text = solve_entry(
+        EVERY_SOLVE_WORD,
+        "",
+        &single_row(
+            "decision = { word = \"none-found\" }\nnested_point = \"unbuilt\"\n\
+             rooms_search = \"unbuilt\"",
+        ),
+    );
+    refused_naming(
+        "a row writing both `nested_point` and `rooms_search`",
+        &text,
+        &["`nested_point`", "`rooms_search`", "one word at most"],
+    );
+}
+
+#[test]
 fn what_a_decision_carries_needs_solve_report() {
     let needs = r#""instance", "constraint", "unknown", "reference", "objective", "settings", "real-search""#;
     for (key, decision) in [
-        ("terms", r#"{ word = "decided", terms = "default" }"#),
         (
             "notes",
             r#"{ word = "decided", notes = [{ kind = "strict-bound" }] }"#,
-        ),
-        (
-            "warnings",
-            r#"{ word = "decided", warnings = ["free-took-one"] }"#,
         ),
         (
             "named",
@@ -546,12 +753,40 @@ fn what_a_decision_carries_needs_solve_report() {
             "cause",
             r#"{ word = "presence-undetermined", cause = "Asm.use_b" }"#,
         ),
+        (
+            "settled_by",
+            r#"{ word = "decided", settled_by = { by = "pinned" } }"#,
+        ),
+        (
+            "conflict",
+            r#"{ word = "objectives-conflict", conflict = { rank = 0, objectives = [{ writer = "Asm.a", line = "minimize len" }, { writer = "Asm.p", line = "maximize h" }] } }"#,
+        ),
+        (
+            "undetermined_term",
+            r#"{ word = "objective-undetermined", undetermined_term = { rank = 0, term = "self.rate * len", cause = "Asm.rate" } }"#,
+        ),
     ] {
         let text = solve_entry(needs, "", &single_row(&format!("decision = {decision}")));
         refused_naming(
             &format!("a decision carrying `{key}` with no `solve-report`"),
             &text,
             &[key, "`solve-report`"],
+        );
+    }
+}
+
+#[test]
+fn a_decision_word_of_a_written_objective_needs_objective() {
+    for word in ["objectives-conflict", "objective-undetermined"] {
+        let text = solve_entry(
+            r#""instance", "constraint", "unknown", "reference""#,
+            "",
+            &single_row(&format!("decision = {{ word = \"{word}\" }}")),
+        );
+        refused_naming(
+            &format!("a bare `{word}` with no `objective`"),
+            &text,
+            &[word, "`objective`"],
         );
     }
 }
@@ -627,7 +862,7 @@ fn each_relation_measure_and_groups_form_needs_its_owners_word() {
 }
 
 #[test]
-fn each_report_failure_and_cost_form_needs_its_owners_word() {
+fn each_report_failure_and_tolerance_form_needs_its_owners_word() {
     for (key, row, word) in [
         (
             "check",
@@ -661,16 +896,6 @@ fn each_report_failure_and_cost_form_needs_its_owners_word() {
         ),
         ("not_failed", "not_failed = {}", "`objective`"),
         (
-            "differs_from",
-            r#"differs_from = { path = "Asm.v", by_more_than = "1 mm" }"#,
-            "`cost-forms`",
-        ),
-        (
-            "near_path",
-            r#"near_path = { path = "Asm.w", within = "0.001 mm" }"#,
-            "`cost-forms`",
-        ),
-        (
             "tolerance",
             "value = \"3 mm\"\ntolerance = { of = \"Asm.x\", times = 0.25 }",
             "`real-search`",
@@ -695,6 +920,208 @@ fn each_report_failure_and_cost_form_needs_its_owners_word() {
         "a failure pinning `objectives` and `task`, needing only `objective`",
         &objectives_and_task,
         &["task", "`groups`"],
+    );
+}
+
+#[test]
+fn each_form_of_the_objectives_rulings_needs_its_owners_word() {
+    for (form, row, word) in [
+        (
+            "ranks",
+            r#"ranks = { part = ["Asm.t"], ranks = [{ did = "narrowed", terms = [{ writer = "Asm", line = "minimize self.t", sense = "minimize" }] }] }"#,
+            "`objective`",
+        ),
+        (
+            "hint",
+            r#"hint = [{ unknown = "Asm.a.t", claim_line = "sub a : Wall { t = auto }" }]"#,
+            "`decided-below`",
+        ),
+        ("problem", "problem = { unknowns = [] }", "`claim`"),
+        (
+            "identical_to",
+            r#"identical_to = "Asm.d""#,
+            "`path-argument`",
+        ),
+        (
+            "not_identical_to",
+            r#"not_identical_to = "Asm.d""#,
+            "`path-argument`",
+        ),
+    ] {
+        let text = solve_entry(
+            r#""instance", "constraint", "unknown""#,
+            "",
+            &single_row(row),
+        );
+        refused_naming(&format!("`{form}` without its word"), &text, &[form, word]);
+    }
+}
+
+#[test]
+fn a_part_s_ranks_are_refused_naming_what_is_wrong() {
+    for (case, ranks, named) in [
+        (
+            "an unknown outcome of a rank",
+            r#"ranks = { part = ["Asm.t"], ranks = [{ did = "stalled", terms = [{ writer = "Asm", line = "minimize self.t", sense = "minimize" }] }] }"#,
+            "stalled",
+        ),
+        (
+            "an unknown sense of a term",
+            r#"ranks = { part = ["Asm.t"], ranks = [{ did = "narrowed", terms = [{ writer = "Asm", line = "minimize self.t", sense = "reduce" }] }] }"#,
+            "reduce",
+        ),
+        (
+            "no rank",
+            r#"ranks = { part = ["Asm.t"], ranks = [] }"#,
+            "no rank",
+        ),
+        (
+            "a rank with no term",
+            r#"ranks = { part = ["Asm.t"], ranks = [{ did = "flat", terms = [] }] }"#,
+            "no term",
+        ),
+    ] {
+        let text = solve_entry(EVERY_SOLVE_WORD, "", &single_row(ranks));
+        refused_naming(case, &text, &[named]);
+    }
+}
+
+/// An entry needing `needs` whose one row is `row`, written with no path.
+fn entry_row(needs: &str, row: &str) -> String {
+    solve_entry(needs, "", &format!("\n[[expect]]\n{row}\n"))
+}
+
+#[test]
+fn a_compile_warning_row_names_the_leaf_that_raises_it() {
+    for (case, needs, row) in [
+        (
+            "a compile warning raised by `path-argument`",
+            r#""instance", "path-argument""#,
+            "compile_warning = \"naming the second w = 6mm\"\nraised_by = \"path-argument\"",
+        ),
+        (
+            "a compile warning with a declared code",
+            r#""instance", "path-argument""#,
+            "compile_warning = \"naming the second w = 6mm\"\nraised_by = \"path-argument\"\n\
+             code = \"ObjectiveInert\"",
+        ),
+        (
+            "no error and no warning, about `decided-below`'s warning",
+            r#""instance", "decided-below""#,
+            "compile = \"no-warning\"\nraised_by = \"decided-below\"",
+        ),
+    ] {
+        if let Err(error) = EntryRecord::from_toml(&entry_row(needs, row)) {
+            panic!("{case} must load: {error}");
+        }
+    }
+
+    for (case, needs, row, named) in [
+        (
+            "a compile warning with no `raised_by`",
+            r#""instance", "path-argument""#,
+            "compile_warning = \"naming the second w = 6mm\"",
+            &["`raised_by`"][..],
+        ),
+        (
+            "a compile warning raised by a word whose leaf raises none",
+            r#""instance", "claim""#,
+            "compile_warning = \"naming the second w = 6mm\"\nraised_by = \"claim\"",
+            &["`claim`", "`path-argument`", "`decided-below`"],
+        ),
+        (
+            "a compile warning whose entry does not need its `raised_by` word",
+            r#""instance", "claim""#,
+            "compile_warning = \"naming the second w = 6mm\"\nraised_by = \"path-argument\"",
+            &["`path-argument`"],
+        ),
+        (
+            "`code` beside a verdict",
+            r#""instance", "constraint""#,
+            "path = \"Asm/constraint[0]\"\nverdict = \"satisfied\"\ncode = \"ObjectiveInert\"",
+            &["`code`", "`compile_warning`"],
+        ),
+    ] {
+        refused_naming(case, &entry_row(needs, row), named);
+    }
+
+    let beside_a_verdict = solve_entry(
+        r#""instance", "constraint", "path-argument""#,
+        "",
+        &single_row("verdict = \"satisfied\"\nraised_by = \"path-argument\""),
+    );
+    refused_naming(
+        "`raised_by` beside a verdict",
+        &beside_a_verdict,
+        &["`raised_by`", "`compile_warning`"],
+    );
+}
+
+#[test]
+fn a_not_parsed_row_takes_no_path_and_needs_no_word() {
+    let row = "not_parsed = \"does not parse: the second output refuses it (NotParsed)\"";
+    if let Err(error) = EntryRecord::from_toml(&entry_row(r#""instance""#, row)) {
+        panic!("a `not_parsed` row with no path must load: {error}");
+    }
+    let with_path = entry_row(r#""instance""#, &format!("path = \"Asm\"\n{row}"));
+    refused_naming(
+        "a `not_parsed` row with a path",
+        &with_path,
+        &["`not_parsed`", "path"],
+    );
+}
+
+/// An entry file that must not parse answers nothing else, so the compile
+/// step compares a `not_parsed` row alone: any other row beside it would
+/// load and never be compared.
+#[test]
+fn a_not_parsed_row_is_its_entrys_only_row() {
+    let not_parsed = "\n[[expect]]\nnot_parsed = \"does not parse: the second output refuses it \
+                      (NotParsed)\"\n";
+    for (case, other, key) in [
+        (
+            "beside acceptance",
+            "\n[[expect]]\ncompile = \"ok\"\n",
+            "`compile`",
+        ),
+        (
+            "beside a compile error",
+            "\n[[expect]]\ncompile_error = \"an error\"\ncode = \"UnknownSubStructure\"\n",
+            "`compile_error`",
+        ),
+        (
+            "beside a verdict",
+            "\n[[expect]]\npath = \"Asm/constraint[0]\"\nverdict = \"satisfied\"\n",
+            "`verdict`",
+        ),
+        (
+            "beside a second `not_parsed` row",
+            not_parsed,
+            "`not_parsed`",
+        ),
+    ] {
+        for rows in [
+            format!("{not_parsed}{other}"),
+            format!("{other}{not_parsed}"),
+        ] {
+            let text = solve_entry(r#""instance", "constraint", "compile-error""#, "", &rows);
+            refused_naming(
+                &format!("a `not_parsed` row {case}"),
+                &text,
+                &["`not_parsed`", key, "only row"],
+            );
+        }
+    }
+
+    let after_an_edit = solve_entry(
+        r#""instance""#,
+        "[[edits]]\ndefinition = \"A\"\nreplace = \"1mm\"\nby = \"2mm\"\n",
+        &format!("{not_parsed}after_edit = 1\n"),
+    );
+    refused_naming(
+        "a `not_parsed` row after an edit",
+        &after_an_edit,
+        &["`not_parsed`", "`after_edit`", "as written"],
     );
 }
 
@@ -765,6 +1192,42 @@ fn an_unknown_duty_is_refused_by_name() {
             &single_row(row),
         );
         refused_naming(case, &text, &[named]);
+    }
+}
+
+#[test]
+fn a_halving_list_marks_its_root_and_needs_objective() {
+    let accepted = EntryRecord::from_toml(&accepted_entry())
+        .unwrap_or_else(|error| panic!("the accepted entry loads: {error}"));
+    let asm = reify_core::PathName::new("Asm").expect("an identifier");
+    assert_eq!(
+        accepted.halving_roots(),
+        std::collections::HashSet::from([reify_core::DefinitionName::new(None, asm)])
+    );
+
+    let head = "\n[[candidates.unknown]]\npath = \"Asm/auto[a.len]\"\n\
+                values = [\"40mm\", \"48mm\"]\nby_halving = true\n";
+    let text = solve_entry(
+        r#""instance", "constraint", "unknown", "reference""#,
+        head,
+        &single_row(r#"value = "44 mm""#),
+    );
+    refused_naming(
+        "a halving list with no `objective`",
+        &text,
+        &["`by_halving`", "`objective`"],
+    );
+}
+
+#[test]
+fn a_candidates_line_may_hold_yes_by_halving() {
+    let text = solve_entry(
+        EVERY_SOLVE_WORD,
+        r#"candidates_line = { holds = "yes-by-halving", text = "yes, by halving [GATE θ₁, point 19]." }"#,
+        &single_row(r#"verdict = "satisfied""#),
+    );
+    if let Err(error) = EntryRecord::from_toml(&text) {
+        panic!("a candidates line holding `yes-by-halving` must load: {error}");
     }
 }
 

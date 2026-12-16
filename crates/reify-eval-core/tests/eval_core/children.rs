@@ -10,6 +10,7 @@ use reify_eval_core::{
     Step, StepKey, Turn, Wanted,
 };
 
+use crate::kernels::{Kernel, Made};
 use crate::toy::{self, Call, Calls, Cell, Contented, Members};
 
 /// A cell child given its argument at "0".
@@ -256,6 +257,10 @@ impl Kind for Both {
     fn steps(out: &Members) -> impl Iterator<Item = Step> {
         out.0.keys().cloned()
     }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
+    }
 }
 
 #[test]
@@ -356,6 +361,10 @@ impl Kind for ScopeFirst {
     fn content(out: &i64) -> Option<Hash128> {
         Some(out.content())
     }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
+    }
 }
 
 /// Answers the i64 at "y", or 0 where that read fails.
@@ -375,6 +384,10 @@ impl Kind for OrZero {
 
     fn content(out: &i64) -> Option<Hash128> {
         Some(out.content())
+    }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
     }
 }
 
@@ -406,6 +419,10 @@ impl Kind for ChildWithX {
 
     fn content(out: &i64) -> Option<Hash128> {
         Some(out.content())
+    }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
     }
 }
 
@@ -551,6 +568,10 @@ impl Kind for SumOrZero {
     fn content(out: &i64) -> Option<Hash128> {
         Some(out.content())
     }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
+    }
 }
 
 /// Reads the i64 at "offset"; then declares, at `declared_step`, a
@@ -589,6 +610,10 @@ impl Kind for OffsetChildWithX {
 
     fn content(out: &i64) -> Option<Hash128> {
         Some(out.content())
+    }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
     }
 }
 
@@ -766,30 +791,6 @@ fn a_body_declared_child_is_charged_to_the_paths_budget() {
     assert!(toy::answers(&events, request.id()).is_empty(), "{events:?}");
 }
 
-/// A resource of its own for each `N`.
-struct Kernel<const N: usize>;
-
-/// Makes, on resource `Kernel<N>`, the i64 at "side" times `N + 1`.
-struct Made<const N: usize>;
-
-impl<const N: usize> Kind for Made<N> {
-    type Out = i64;
-    const ID: KindId = KindId(["test.made.0", "test.made.1", "test.made.2"][N]);
-    const VERSION: u32 = 1;
-
-    async fn run(cx: &Cx) -> Produced<i64> {
-        let side = match cx.read::<i64>(&Ref::binding("side")).await {
-            Outcome::Value(side) => *side,
-            other => return Produced::Deterministic(other),
-        };
-        let factor = i64::try_from(N + 1).expect("a small factor");
-        let made = cx
-            .exclusive(move |_: &mut Kernel<N>, _| side * factor)
-            .await;
-        Produced::Deterministic(Outcome::of(made))
-    }
-}
-
 /// Declares one `Made` child on each of the three kernels, in one
 /// `read_all`, and answers the sum of what they make.
 struct Three;
@@ -815,6 +816,10 @@ impl Kind for Three {
             }
         }
         Produced::Deterministic(Outcome::of(sum))
+    }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
     }
 }
 
@@ -897,6 +902,10 @@ impl Kind for Twice {
 
     fn content(out: &i64) -> Option<Hash128> {
         Some(out.content())
+    }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
     }
 }
 
@@ -1089,6 +1098,10 @@ impl Kind for Spin {
             done += 1;
         }
     }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
+    }
 }
 
 #[test]
@@ -1241,6 +1254,10 @@ impl Kind for Same {
 
     fn steps(out: &Members) -> impl Iterator<Item = Step> {
         out.0.keys().cloned()
+    }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
     }
 }
 

@@ -1,0 +1,2 @@
+structure def PegFit { param d : Length   param fit : Length = auto   constraint fit == d + 0.1mm   pub let area = fit * fit }
+structure def Board  { sub p : PegFit { d = 5mm }   minimize self.p.area }

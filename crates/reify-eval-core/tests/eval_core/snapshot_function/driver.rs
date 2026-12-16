@@ -8,8 +8,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use reify_eval_core::{
-    Budget, Builder, Core, Event, Kind, KindId, Path, Request, RequestError, RequestId, Snapshot,
-    Store, Turn,
+    Budget, Builder, Core, Event, Kind, KindId, Path, Read, Request, RequestError, RequestId,
+    Snapshot, Store, Turn,
 };
 
 use super::family::{Asks, DemandId, EditId, Family, Made, SnapshotNo};
@@ -95,6 +95,9 @@ pub enum Told {
         request: RequestNo,
         path: Path,
         seen: Seen,
+        /// What `Core::reads` gave at the path when the host was told,
+        /// none where it held no value of the request's snapshot then.
+        reads: Option<Vec<Read>>,
     },
     Ended {
         request: RequestNo,
@@ -119,6 +122,8 @@ pub struct Counts {
     pub work: toy::Work,
     pub sections: u64,
     pub runs: Option<Runs>,
+    /// The results trimming has removed from the store.
+    pub trimmed: u64,
 }
 
 impl Counts {
@@ -129,6 +134,7 @@ impl Counts {
             work: self.work.since(&before.work),
             sections: self.sections - before.sections,
             runs: runs.map(|(now, before)| now.since(before)),
+            trimmed: self.trimmed - before.trimmed,
         }
     }
 }
@@ -263,6 +269,10 @@ pub struct Driver<'f> {
     held_demands: Vec<HeldDemand>,
     /// Whether the closing probe has started.
     probing: bool,
+    /// The results of each kind the `Trim` moves took from the store.
+    trimmed_away: toy::Filed,
+    /// The paths an answer was told at on each snapshot.
+    told_on: BTreeMap<SnapshotNo, BTreeSet<Path>>,
 }
 
 impl<'f> Driver<'f> {
@@ -309,6 +319,8 @@ impl<'f> Driver<'f> {
             logs_runs,
             held_demands: Vec::new(),
             probing: false,
+            trimmed_away: toy::Filed::default(),
+            told_on: BTreeMap::new(),
         }
     }
 
@@ -323,9 +335,28 @@ impl<'f> Driver<'f> {
         &self.held_demands
     }
 
+    /// The core, for calls that take `&self` and so change nothing a later
+    /// call sees.
+    pub fn core(&self) -> &Core {
+        &self.core
+    }
+
+    /// Each snapshot the host holds that an answer was told on, with the
+    /// host's value of it and the paths told there.
+    pub fn told_on_held(&self) -> impl Iterator<Item = (SnapshotNo, &Snapshot, &BTreeSet<Path>)> {
+        let told_on = self.told_on.iter();
+        told_on.filter_map(|(snapshot, told)| Some((*snapshot, self.values.get(snapshot)?, told)))
+    }
+
     /// The results of each kind the core's store holds.
     pub fn filed(&self) -> toy::Filed {
         toy::Filed::in_store(&self.core)
+    }
+
+    /// The results of each kind the core has ever filed: those its store
+    /// holds, and those each `Trim` took from it, its cascade among them.
+    pub fn filed_ever(&self) -> toy::Filed {
+        self.filed().and(&self.trimmed_away)
     }
 
     /// A copy of the core's store, without the toy shapes, to build
@@ -469,6 +500,12 @@ impl<'f> Driver<'f> {
             }
             Step::Move(Move::Edit { from, edit }) => {
                 self.edit(from, edit);
+            }
+            Step::Move(Move::Trim) => {
+                let before = self.filed();
+                self.turning(Core::trim);
+                let gone = self.filed().gone_since(&before);
+                self.trimmed_away = self.trimmed_away.and(&gone);
             }
         }
         (opened, turned)
@@ -626,11 +663,16 @@ impl<'f> Driver<'f> {
                 } => {
                     let request = self.number(request);
                     self.note_told(request, &path);
+                    let on = self.requests[request.0].live.on;
+                    let value = self.values.get(&on);
+                    let reads = value.map(|value| self.core.reads(value, &path));
+                    self.told_on.entry(on).or_default().insert(path.clone());
                     let seen = Seen::of_answer(answer);
                     told.push(Told::Answered {
                         request,
                         path,
                         seen,
+                        reads,
                     });
                 }
                 Event::Ended { request, error, .. } => {
@@ -681,12 +723,13 @@ impl<'f> Driver<'f> {
             work: toy::Work::of(&self.core, &kinds_counted()),
             sections: self.core.counters().sections(),
             runs: self.logs_runs.then(Runs::logged),
+            trimmed: self.core.counters().results_trimmed(),
         }
     }
 
     /// The moves a host is offered now: those that can do something, by
     /// what it has seen, narrowed by `alphabet`, in the order opens, edits
-    /// alone, turns, ends, replacements, drops.
+    /// alone, turns, ends, replacements, drops, trims.
     pub fn offered(&self, alphabet: &Alphabet) -> Vec<Move> {
         let mut offered = self.opens(alphabet);
         offered.extend(self.edits_alone(alphabet));
@@ -696,6 +739,9 @@ impl<'f> Driver<'f> {
         if alphabet.forget && !self.requests.is_empty() {
             let held = self.values.keys();
             offered.extend(held.map(|&snapshot| Move::Forget { snapshot }));
+        }
+        if alphabet.trim && !self.requests.is_empty() {
+            offered.push(Move::Trim);
         }
         offered
     }
@@ -1029,6 +1075,19 @@ mod tests {
         driver.play(Step::Move(Move::Forget {
             snapshot: SnapshotNo(1),
         }));
+    }
+
+    /// R2's instrument: a result a trim took still counts as filed.
+    #[test]
+    fn a_result_a_trim_took_counts_among_those_ever_filed() {
+        let family = two_cells_one_reading_the_other();
+        let mut driver = Driver::new(&family, toy::with_every_kind());
+        second_snapshot_dropped(&mut driver);
+        let before = driver.filed();
+        let played = driver.play(Step::Move(Move::Trim));
+        assert!(played.after.trimmed > played.before.trimmed);
+        assert!(driver.filed().of(toy::Cell::ID) < before.of(toy::Cell::ID));
+        assert_eq!(driver.filed_ever(), before);
     }
 
     fn told_at_once(played: &Played) -> usize {

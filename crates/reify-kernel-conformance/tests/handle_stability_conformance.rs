@@ -262,7 +262,7 @@ fn manifold_extract_faces_returns_stable_ids() {
         .expect("ingest_mesh should accept a validated real OCCT box mesh");
 
     let runs = run_thrice("manifold extract_faces", || {
-        manifold.extract_faces(handle.id)
+        reify_ir::kernel_calls::extract_faces(&mut manifold, handle.id)
     });
 
     assert!(
@@ -311,7 +311,7 @@ fn manifold_extract_edges_returns_stable_ids() {
         .expect("ingest_mesh should accept a validated real OCCT box mesh");
 
     let runs = run_thrice("manifold extract_edges", || {
-        manifold.extract_edges(handle.id)
+        reify_ir::kernel_calls::extract_edges(&mut manifold, handle.id)
     });
 
     assert!(

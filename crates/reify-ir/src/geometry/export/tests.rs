@@ -974,3 +974,45 @@ fn from_spelling_refuses_a_spelling_no_format_has() {
         assert_eq!(ExportFormat::from_spelling(s), None, "{s:?}");
     }
 }
+
+// ── Zero-triangle precondition for mesh exports ──────────────────────────
+
+/// A mesh with no triangle is refused for every mesh format, as a contract
+/// violation naming zero triangles and the format.
+#[test]
+fn require_triangles_for_export_refuses_an_empty_mesh() {
+    let empty = Mesh {
+        vertices: Vec::new(),
+        indices: Vec::new(),
+        normals: None,
+    };
+    for format in [ExportFormat::Stl, ExportFormat::ThreeMF] {
+        match require_triangles_for_export(&empty, format) {
+            Err(crate::ExportError::Kernel(crate::KernelFault::ContractViolation { detail })) => {
+                assert!(
+                    detail.contains("zero triangles"),
+                    "{format:?}: expected a detail naming zero triangles, got: {detail}"
+                );
+                assert!(
+                    detail.contains(&format!("{format:?}")),
+                    "{format:?}: expected a detail naming the format, got: {detail}"
+                );
+            }
+            other => panic!("{format:?}: expected Kernel(ContractViolation), got {other:?}"),
+        }
+    }
+}
+
+#[test]
+fn require_triangles_for_export_accepts_a_one_triangle_mesh() {
+    let one_triangle = Mesh {
+        vertices: vec![0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0],
+        indices: vec![0, 1, 2],
+        normals: None,
+    };
+    for format in [ExportFormat::Stl, ExportFormat::ThreeMF] {
+        if let Err(e) = require_triangles_for_export(&one_triangle, format) {
+            panic!("{format:?}: a one-triangle mesh must be exportable, got {e:?}");
+        }
+    }
+}

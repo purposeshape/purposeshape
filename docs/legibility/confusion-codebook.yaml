@@ -9609,6 +9609,13 @@ entries:
     manifested_phase: unknown
     note: The per-lane task-meta iterations file is absent at the path the agent expected, and the cat fails with no such file or directory.
     evidence_quote: 'cat: .task/iterations.jsonl: No such file or directory'
+  - date: '2026-12-14'
+    project: reify
+    session: bba84280-3651-4f93-9a5d-0ec07ebf5fa0
+    origin_phase: unknown
+    manifested_phase: unknown
+    note: The digest shows an iteration artifact probed at an expected path and reported missing. The path here is .task/iterations.jsonl rather than the .task-meta/<lane>/ path the entry names, so this is a close match on mechanism, not an exact path match.
+    evidence_quote: 'cat: .task/iterations.jsonl: No such file or directory'
   last_seen_runs:
   - census-reify-20261022
   - census-reify-20261106
@@ -9953,6 +9960,48 @@ entries:
     manifested_phase: unknown
     note: Agent chained sleep 60 with ls and pgrep in one Bash call; the anti-chaining guard blocked it and redirected to Monitor or run_in_background. The digest has no phase signal, so both phases are unknown.
     evidence_quote: '<tool_use_error>Blocked: sleep 60 followed by: ls -la /tmp/solidcore-arch-scripts/kernel_counts2.json pgrep -fa count2.py head -3.'
+  - date: '2026-12-14'
+    project: reify
+    session: 941b15e2-f3a9-4228-aa83-3c1967801cbb/subagents/agent-acc1591c7f075fd0e
+    origin_phase: verify
+    manifested_phase: verify
+    note: A background build/test run was polled with a chained sleep+tail/grep command, and the anti-chaining guard blocked it.
+    evidence_quote: '<tool_use_error>Blocked: sleep 45 followed by: cd /tmp/rf11515/builder tail -n 1 05-shapes-one.log grep -E ''test result|cargo exit'' 04-shapes-plain.log 05-shapes-one.log.'
+  - date: '2026-12-14'
+    project: reify
+    session: 73cc801e-1e8d-4b3e-80f7-e1dbb5245aa3
+    origin_phase: unknown
+    manifested_phase: unknown
+    note: A sleep-based wait was chained with a log read and tripped the anti-chaining guard. The guard's own message says to use Monitor or run_in_background instead.
+    evidence_quote: 'Blocked: sleep 240 followed by: cat /tmp/wl11516/m12.log /tmp/wl11516/run2.log uptime. To wait for a condition, use Monitor with an until-loop'
+  - date: '2026-12-14'
+    project: reify
+    session: 941b15e2-f3a9-4228-aa83-3c1967801cbb
+    origin_phase: implement
+    manifested_phase: implement
+    note: The agent chained sleep with a tail poll on a build log, and the anti-chaining guard blocked the chain with an instruction to use Monitor or run_in_background. The digest shows the blocked sleep+tail chain itself, which is the mechanism the title names.
+    evidence_quote: '<tool_use_error>Blocked: sleep 100 followed by: tail -15 /tmp/rf11515/base_build.log cut -c1-330. To wait for a condition, use Monitor with an until-loop'
+  - date: '2026-12-14'
+    project: reify
+    session: 73cc801e-1e8d-4b3e-80f7-e1dbb5245aa3/subagents/agent-a3e1ac55e377bc193
+    origin_phase: unknown
+    manifested_phase: unknown
+    note: Agent chained sleep with tail/cat to poll a background build log, and the anti-chaining guard blocked it. The digest shows the guard firing twice on the same sleep-chain pattern.
+    evidence_quote: 'Blocked: sleep 240 followed by: tail -3 /tmp/wl11516/build.log cat /proc/loadavg. To wait for a condition, use Monitor with an until-loop (e.g. `until <check>; do sleep 2; done`). To wait for a command you started, use run_in_background: true. Do not chain shorter sleeps to work around this block.'
+  - date: '2026-12-14'
+    project: reify
+    session: 1cb64e3e-870a-4069-a3c1-518a80257268
+    origin_phase: unknown
+    manifested_phase: unknown
+    note: A sleep-then-grep poll on background test-run logs was blocked by the anti-chaining guard, which told the agent to use Monitor or run_in_background instead.
+    evidence_quote: 'Blocked: sleep 60 followed by: grep -n ''test result\|FAILED\|panicked'''
+  - date: '2026-12-14'
+    project: reify
+    session: 13832b80-8b8d-4c21-823e-3c5ff975aefe
+    origin_phase: unknown
+    manifested_phase: unknown
+    note: The agent chained sleep 60 with a cat of a background task's output file, and the sandbox anti-chaining guard blocked the command. The digest shows the sleep-chain-tripped-by-guard mechanism the entry names. The digest does not establish a phase.
+    evidence_quote: 'Blocked: sleep 60 followed by: cat /tmp/claude-1000/-home-leo-src-warm-lanes-worktrees--lane-6/13832b80-8b8d-4c21-823e-3c5ff975aefe/tasks/bia5jalwi.output.'
   last_seen_runs:
   - census-reify-20261022
   - census-reify-20261206
@@ -12095,6 +12144,20 @@ entries:
     manifested_phase: unknown
     note: A deferred MCP tool (mcp__fused-memory__get_status) was called with guessed parameter names before its schema was loaded, so the call failed with a wrong-parameter error. The digest's own schema notice confirms the schema was not in the prompt at call time.
     evidence_quote: 'get_status was called with argument(s) it does not declare: id, project_root'
+  - date: '2026-12-14'
+    project: reify
+    session: c89c36e8-c280-43d2-a510-9e512ca6baf7
+    origin_phase: unknown
+    manifested_phase: unknown
+    note: A deferred MCP tool was called with argument names the agent guessed, before its input schema was loaded. The tool rejected the call with unknown_argument errors, and the error text says the schema was not in the prompt.
+    evidence_quote: 'get_statuses was called with argument(s) it does not declare: project_id, task_ids'
+  - date: '2026-12-14'
+    project: reify
+    session: 9b1ce52b-6d10-436f-bff9-ba6311100be5/subagents/agent-a47ae26047eaa0140
+    origin_phase: unknown
+    manifested_phase: unknown
+    note: The digest shows a deferred fused-memory tool (get_status) called with arguments (id, project_root) that its schema does not declare, and the harness notes the schema was not in the prompt at call time. The error is an unknown_argument rejection from the MCP server rather than the InputValidationError named in the title, so this is a close but not exact match.
+    evidence_quote: 'get_status was called with argument(s) it does not declare: id, project_root", "code": "unknown_argument" ... This tool''s input schema was not in your prompt when you called it.'
   filed_tickets:
   - ticket: null
     project_root: /home/leo/src/reify
@@ -12748,6 +12811,20 @@ entries:
     manifested_phase: unknown
     note: pkill -f is given a pattern ("find / -path /proc") that appears verbatim in the same Bash command line, so the pkill match can hit the invoking shell itself; the digest records exit 144 for that call.
     evidence_quote: 'Bash({"command": "pkill -f \"find / -path /proc\" ; grep 11729 /tmp/claude-1000/-home-leo-src-reify/93cbbfdb-d3c0-401b-8842-317cc35571ed/tasks/bcp960ljq.output | head; grep -n \"ARTIFACT_ROOTS\" -A15 /home...) -> [exit 144] Exit code 144'
+  - date: '2026-12-14'
+    project: reify
+    session: 941b15e2-f3a9-4228-aa83-3c1967801cbb/subagents/agent-acc1591c7f075fd0e
+    origin_phase: verify
+    manifested_phase: verify
+    note: A pkill -f pattern matched the text of its own invoking command, so the shell killed itself and exited 144.
+    evidence_quote: pkill -f 'readerfirst-11515/target/debug/deps/eval_core' ; sed -n 1340,1432p tests/eval_core/toy.rs", "description...) -> [exit 144] Exit code 144
+  - date: '2026-12-14'
+    project: reify
+    session: 36a14b2c-8b9e-43d9-a818-3ef8e6fa897e
+    origin_phase: verify
+    manifested_phase: verify
+    note: pkill -f was given a pattern that appears in its own command line; the call exited 144 (SIGTERM to the shell), which is the self-kill signature the entry names.
+    evidence_quote: 'Bash({"command": "pkill -f ''qc11-probe/target/debug/deps/eval_core'' ; sleep 1; cd /home/leo/src/warm-lanes/worktrees/_iact-qc11-probe && cp /tmp/qc11-scratch-all2.log /home/leo/src/reify/data/escalation-ev...) -> [exit 144] Exit code 144'
   filed_tickets:
   - ticket: null
     project_root: /home/leo/src/reify
@@ -13612,6 +13689,13 @@ entries:
     manifested_phase: ops
     note: The agent called a tool name that does not exist in its toolset (mcp__clever_Bash) instead of the real Bash tool.
     evidence_quote: 'mcp__clever_Bash({"command": "git -C /home/leo/src/reify rev-list --count main..task/11577; ... -> <tool_use_error>Error: No such tool available: mcp__clever_Bash</tool_use_error>'
+  - date: '2026-12-14'
+    project: reify
+    session: 3e1b0e5e-c824-4542-b0c6-9d46e4b92310/subagents/agent-aa5a0fd41c1d2cfe5
+    origin_phase: recon
+    manifested_phase: recon
+    note: The digest shows repeated calls to tool names that do not exist in the session's toolset (mcp__clever_Bash, mcp__clever_Bash_placeholder_skip), each returning 'No such tool available'. That is the mechanism the entry names. The digest does not show the substitution to the harness's Read/Grep tools that the title mentions.
+    evidence_quote: '(record 54) mcp__clever_Bash_placeholder_skip({}) -> <tool_use_error>Error: No such tool available: mcp__clever_Bash_placeholder_skip</tool_use_error>'
   last_seen_runs:
   - census-reify-20261022
   - census-reify-20261030
@@ -14214,6 +14298,13 @@ entries:
     manifested_phase: unknown
     note: Both the .task/plan.json and .task/iterations.jsonl reads fail with 'File does not exist' in the warm-lane worktree at session start, matching the title's missing plan.json or task-meta iteration artifact at bootstrap. The digest gives no phase evidence.
     evidence_quote: 'Read({"file_path": "/home/leo/src/warm-lanes/worktrees/_lane-33/.task/plan.json"}) -> File does not exist. Note: your current working directory is /home/leo/src/warm-lanes/worktrees/_lane-33.'
+  - date: '2026-12-14'
+    project: reify
+    session: 56063c73-8058-4232-b730-be66fbac87b2
+    origin_phase: unknown
+    manifested_phase: unknown
+    note: The warm-lane .task/plan.json is a symlink whose target under .task-meta/task-6584/ does not exist, so the plan.json artifact is missing at bootstrap.
+    evidence_quote: 'FileNotFoundError: [Errno 2] No such file or directory: ''/home/leo/src/warm-lanes/worktrees/.task-meta/task-6584/plan.json'''
   filed_tickets:
   - ticket: null
     project_root: /home/leo/src/reify
@@ -14359,6 +14450,13 @@ entries:
     origin_phase: review
     manifested_phase: implement
     evidence_quote: 'Tool call rejected: it carries raw MCP envelope markup in ''decision'', which means the caller serialized part of its own tool-call envelope into the payload... matched_pattern: ''</decision>'''
+  - date: '2026-12-14'
+    project: reify
+    session: e2529309-bd83-494c-9833-dbcf474e3032
+    origin_phase: unknown
+    manifested_phase: unknown
+    note: The agent's record_step_deviation call put a leaked closing tag (</observed>) into the observed field, and the mcp_markup_detected guard rejected the call. This matches the entry's mechanism of raw MCP envelope markup embedded in tool parameter values. The digest does not show the phase.
+    evidence_quote: 'Tool call rejected: it carries raw MCP envelope markup in ''observed'', which means the caller serialized part of its own tool-call envelope into the payload.'
 - id: entry-cand-20260818-1
   title: Cross-project escalation-watcher missing implicit host context for watcher-rearm script discovery
   severity: medium
@@ -35719,6 +35817,32 @@ candidates:
     origin_phase: unknown
     manifested_phase: merge
     evidence_quote: 'tests/infra/test_verify_nextest_absent_suites.sh does not exist on this base. It was deleted by ad90d39720 "feat(11182 step-2): an absent cargo-nextest refuses; the absent-host simulations go".'
+- id: cand-20261214-1
+  title: Build-root sentinel .reify-build-root assumed present in warm-lane target directories but absent at each guessed location
+  cause: The agent reads a .reify-build-root sentinel file from several guessed warm-lane target directories, and it is absent from each one, so the agent has no reliable way to locate the build root.
+  area: warm-lane build tooling
+  first_seen: '2026-12-14'
+  disposition: pending
+  sightings:
+  - date: '2026-12-14'
+    project: reify
+    session: 93cbbfdb-d3c0-401b-8842-317cc35571ed/subagents/agent-aa648dcae1d29fb6b
+    origin_phase: unknown
+    manifested_phase: unknown
+    evidence_quote: 'cat: /home/leo/src/warm-lanes/worktrees/_merge-verify/target/.reify-build-root: No such file or directory'
+- id: cand-20261214-2
+  title: Task spec describes a code exit already replaced by a landed change, so its premise is stale
+  cause: The task spec lists three exits, including one that a previously landed change (#7456) had already replaced with a runtime constructor node. The agent had to find and correct the stale premise mid-task, which risks building against a superseded design.
+  area: task-spec
+  first_seen: '2026-12-14'
+  disposition: pending
+  sightings:
+  - date: '2026-12-14'
+    project: reify
+    session: c89c36e8-c280-43d2-a510-9e512ca6baf7
+    origin_phase: unknown
+    manifested_phase: unknown
+    evidence_quote: 'Premise correction: the task describes three exits, including a "non-constant-payload placeholder". #7456 replaced that exit with a runtime constructor node that already reads the same type variable.'
 historical_backfill:
   run_id: census-reify-20261022
   unmatched_task_ids:

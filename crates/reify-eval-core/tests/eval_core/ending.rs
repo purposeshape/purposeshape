@@ -64,6 +64,10 @@ impl Kind for Witnessed {
             .await;
         Produced::Deterministic(Outcome::of(1))
     }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
+    }
 }
 
 #[test]
@@ -112,6 +116,10 @@ impl Kind for TwoBoxes {
             .exclusive(|kernel: &mut ToyKernel, section| kernel.make_box(2, section))
             .await;
         Produced::Deterministic(Outcome::of([first, second]))
+    }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
     }
 }
 
@@ -249,6 +257,10 @@ impl Kind for Volume {
             Outcome::Failure(failure) => Produced::Deterministic(Outcome::Failure(failure)),
             Outcome::Absent => Produced::Deterministic(Outcome::Absent),
         }
+    }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
     }
 }
 

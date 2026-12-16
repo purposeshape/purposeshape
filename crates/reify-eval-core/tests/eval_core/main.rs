@@ -6,9 +6,22 @@
 //! share; logged.rs holds the wrapper kind that logs runs; constant.rs
 //! holds the constant kind the edited snapshots share; warm.rs holds the
 //! toy kinds that start from what was there last time, and the host-side
-//! helpers the tests of that subject share; each other module holds the
-//! tests of one subject, with any kind only one of its tests uses.
+//! helpers the tests of that subject share; trim_kinds.rs holds the kinds
+//! and the census the tests of trimming, of the store's budget and of what
+//! the store charges share;
+//! adverse_designs.rs holds the bench of adverse designs, every design of
+//! the PRD evaluation-core-one-cheap-look's designs file, with the toy
+//! kinds only the bench uses;
+//! kernels.rs holds the three resource kernels and the kind that makes a
+//! value on each, which the tests of children and of what an answer read
+//! share; answer_reads.rs holds the tests of what an answer read and what
+//! read it; tally.rs holds the resource that counts the sections run on
+//! it, which the sectioned kinds of several modules share; each other
+//! module holds the tests of one subject, with any kind only one of its
+//! tests uses.
 
+mod adverse_designs;
+mod answer_reads;
 mod belonging;
 mod bindings;
 mod bodies;
@@ -31,6 +44,7 @@ mod inherited_children;
 mod inherited_unfinished;
 mod inherited_view_openers;
 mod joining;
+mod kernels;
 mod last_waiter;
 mod limit_changes;
 mod limits;
@@ -56,13 +70,18 @@ mod snapshot_function;
 mod snapshot_function_wider;
 mod snapshots;
 mod store;
+mod store_budget;
+mod store_charge;
 mod store_validity;
 mod store_validity_wider;
 mod structure;
 mod t_model;
+mod tally;
 mod toy;
 mod trial_truth;
 mod trial_truth_wider;
+mod trim_kinds;
+mod trimming;
 mod two_places;
 mod views;
 mod warm;
