@@ -8,6 +8,16 @@
 //! .toml .yaml .yml`, the closed set of the decision record's grammar
 //! section.
 //!
+//! It reads the comments of every tracked code tree outside this crate
+//! (`scanned_syntax`, the one scope boundary): crate Rust sources, tests,
+//! benches and build scripts, every `.ri` under `crates/`, the shell and
+//! Python of `scripts/` and `tests/infra/`, the git hooks, and the GUI's
+//! TypeScript and Rust. Each file is read in its own comment syntax
+//! ([`CommentSyntax`]): a comment line is a [`CodeView`] line whose code is
+//! blank and whose comment is not, so `//` and `#` leaders and block-comment
+//! lines are in, while a comment trailing code and a string literal are not.
+//! Cites and `plinecite:allow` markers are read from that comment text alone.
+//!
 //! It reports and never certifies. The grammar (`comment_cites`) is
 //! deliberately decline-only: prefix prose (`line N of foo.rs`), line-wrapped
 //! and string-literal cites go unseen, so a clean run does not prove a file
@@ -32,6 +42,7 @@
 use crate::plinecite_baseline::{BASELINE_PATH, CiteRow, REGENERATE_COMMAND, parse_baseline};
 use crate::ratchet_ledger::{Ledger, committed_rows};
 use crate::scan_util::{allow_marker_body, find_word_boundary_token, is_word_byte};
+use crate::source_shape::{CodeView, CommentSyntax};
 use crate::kind::{Kind, PlineCiteKind};
 use crate::{AuditContext, Finding, Severity, TrackedFiles};
 use std::collections::BTreeMap;
@@ -39,8 +50,6 @@ use std::fmt;
 
 /// The per-line escape hatch: `plinecite:allow — <reason>`.
 const ALLOW_TOKEN: &str = "plinecite:allow";
-
-const STDLIB_ROOT: &str = "crates/reify-compiler/stdlib/";
 
 /// The detector's own crate: self-match and fixture-provenance records.
 const EXCLUDED_PREFIXES: &[&str] = &["crates/reify-audit/"];
@@ -61,27 +70,81 @@ const TARGET_EXTENSIONS: &[&[u8]] = &[
 /// `docs/prds/reify-audit-stale-line-cite-detector.md` §4.
 const LINE_NUMBER_LEADS: &[&[u8]] = &[b":", b":~", b" ~", b" (~", b" line ", b" lines "];
 
-/// Whether PLINECITE scans the tracked file `path` — the lane's single scope
-/// boundary: the bundled stdlib's `.ri` files, and every `.rs` under a
-/// crate's `src/` outside `EXCLUDED_PREFIXES`.
-// G-allow: pub for the cross-crate real-tree smoke in tests/plinecite.rs; the production caller, check(), is same-file, and the orphan audit counts only cross-file call sites
-pub fn in_scope(path: &str) -> bool {
-    let stdlib_ri = path.ends_with(".ri") && path.starts_with(STDLIB_ROOT);
-    let crate_src_rs = path.ends_with(".rs")
-        && !EXCLUDED_PREFIXES
-            .iter()
-            .any(|prefix| path.starts_with(prefix))
-        && is_under_a_crate_src(path);
-    stdlib_ri || crate_src_rs
+/// The trees PLINECITE reads, each a `(root, extensions)` row: a tracked
+/// file at any depth under `root` whose extension is listed. The two
+/// exact-depth shapes — `crates/<crate>/build.rs` and the direct children of
+/// `hooks/` — are [`scanned_syntax`]'s own arms.
+const SCOPE_TREES: &[(&str, &[&str])] = &[
+    ("crates/", &["ri"]),
+    ("scripts/", &["sh", "py"]),
+    ("tests/infra/", &["sh", "py"]),
+    ("gui/src/", &["ts", "tsx"]),
+    ("gui/src-tauri/src/", &["rs"]),
+];
+
+/// The directories of a crate whose `.rs` files, at any depth, are read.
+const CRATE_RUST_DIRS: &[&str] = &["src", "tests", "benches"];
+
+const HOOKS_ROOT: &str = "hooks/";
+
+/// The comment syntax PLINECITE reads the tracked file `path` in, or `None`
+/// when the file is out of scope — the lane's single scope boundary, so a
+/// file is never in scope without a syntax. In scope: the `.rs` files under a
+/// crate's `src/`, `tests/` and `benches/`, a crate's `build.rs`, every `.ri`
+/// under `crates/`, the `SCOPE_TREES` rows, and the direct children of
+/// `hooks/` — all outside `EXCLUDED_PREFIXES`. The syntax is
+/// [`CommentSyntax::for_path`]'s, except that an extension-less hook is a
+/// shell script and reads as [`CommentSyntax::Hash`].
+fn scanned_syntax(path: &str) -> Option<CommentSyntax> {
+    if EXCLUDED_PREFIXES
+        .iter()
+        .any(|prefix| path.starts_with(prefix))
+    {
+        return None;
+    }
+    let extension = path
+        .rsplit('/')
+        .next()
+        .and_then(|file| file.rsplit_once('.'))
+        .map(|(_, ext)| ext);
+    if let Some(hook) = path.strip_prefix(HOOKS_ROOT) {
+        if hook.contains('/') {
+            return None;
+        }
+        return match extension {
+            None => Some(CommentSyntax::Hash),
+            Some(_) => CommentSyntax::for_path(path),
+        };
+    }
+    let in_tree = SCOPE_TREES.iter().any(|(root, extensions)| {
+        path.starts_with(root) && extension.is_some_and(|ext| extensions.contains(&ext))
+    });
+    if in_tree || is_crate_rust(path) {
+        CommentSyntax::for_path(path)
+    } else {
+        None
+    }
 }
 
-/// Whether `path` is `crates/<crate>/src/<rest>`, at any depth under `src/`.
-fn is_under_a_crate_src(path: &str) -> bool {
+/// Whether `path` is `crates/<crate>/build.rs`, or a `.rs` at any depth under
+/// one of a crate's `CRATE_RUST_DIRS`.
+fn is_crate_rust(path: &str) -> bool {
+    if !path.ends_with(".rs") {
+        return false;
+    }
     let mut parts = path.splitn(4, '/');
-    matches!(
-        [parts.next(), parts.next(), parts.next(), parts.next()],
-        [Some("crates"), Some(_), Some("src"), Some(_)]
-    )
+    match [parts.next(), parts.next(), parts.next(), parts.next()] {
+        [Some("crates"), Some(_), Some("build.rs"), None] => true,
+        [Some("crates"), Some(_), Some(dir), Some(_)] => CRATE_RUST_DIRS.contains(&dir),
+        _ => false,
+    }
+}
+
+/// Whether PLINECITE scans the tracked file `path`: [`scanned_syntax`] names
+/// a syntax for it.
+// G-allow: pub for the cross-crate real-tree smoke in tests/plinecite.rs; the production caller, check(), is same-file, and the orphan audit counts only cross-file call sites
+pub fn in_scope(path: &str) -> bool {
+    scanned_syntax(path).is_some()
 }
 
 /// Every line cite the committed ledger lacks ([`Ledger::new_debt`]), one
@@ -140,18 +203,18 @@ struct Audit {
 }
 
 fn audit(ctx: &AuditContext<'_>, tracked: &TrackedFiles) -> Result<Audit, ScopeEmpty> {
-    let scanned: Vec<&String> = tracked
+    let scanned: Vec<(&String, CommentSyntax)> = tracked
         .paths()
         .iter()
-        .filter(|path| in_scope(path))
+        .filter_map(|path| scanned_syntax(path).map(|syntax| (path, syntax)))
         .collect();
     if scanned.is_empty() {
         return Err(ScopeEmpty);
     }
     let mut scan = Scan::default();
-    for path in scanned {
+    for (path, syntax) in scanned {
         if let Some(content) = ctx.read_relative(path) {
-            scan.file(path, &content);
+            scan.file(path, &content, syntax);
         }
     }
     let ledger = Ledger {
@@ -172,19 +235,25 @@ struct Scan {
 }
 
 impl Scan {
-    fn file(&mut self, path: &str, content: &str) {
-        for (idx, line) in content.lines().enumerate() {
+    /// Read `path`'s comment lines under `syntax`: a line whose code is blank
+    /// and whose comment is not. Allow markers and cites are read from the
+    /// comment text alone, so a trailing comment and a string literal are
+    /// never in grammar.
+    fn file(&mut self, path: &str, content: &str, syntax: CommentSyntax) {
+        let view = CodeView::new(content, syntax);
+        for (idx, line) in view.lines().iter().enumerate() {
             let line_no = idx + 1;
-            if !line.trim_start().starts_with("//") {
+            let comment = line.comment();
+            if comment.is_empty() || !line.code().trim().is_empty() {
                 continue;
             }
-            if find_word_boundary_token(line, ALLOW_TOKEN).is_some() {
-                if allow_marker_body(line, ALLOW_TOKEN).is_some() {
+            if find_word_boundary_token(comment, ALLOW_TOKEN).is_some() {
+                if allow_marker_body(comment, ALLOW_TOKEN).is_some() {
                     continue;
                 }
                 self.findings.push(allow_missing_reason(path, line_no));
             }
-            for cite in comment_cites(line) {
+            for cite in comment_cites(comment) {
                 let row = CiteRow {
                     path: path.to_string(),
                     cite: cite.to_string(),

@@ -74,10 +74,6 @@ const LEDGER: &str = "crates/reify-audit/plinecite-baseline.txt";
 const STDLIB: &str = "crates/reify-compiler/stdlib/a.ri";
 const OTHER_STDLIB: &str = "crates/reify-compiler/stdlib/b.ri";
 const NESTED_STDLIB: &str = "crates/reify-compiler/stdlib/sub/x.ri";
-/// A tracked in-scope file with no cite, so a fixture asserting "nothing
-/// reported" is not instead reporting an empty scope.
-const CLEAN_STDLIB: &str = "crates/reify-compiler/stdlib/clean.ri";
-const CLEAN: &str = "// no line cite here\nstructure Clean {}\n";
 
 const CITING: &str = "structure S {}\n// header\n// see cache.rs:617-621 for the rule\n";
 
@@ -338,7 +334,10 @@ fn trees_outside_d16_stay_out() {
          file are never scanned; got {findings:#?}"
     );
     for path in out_of_scope {
-        assert!(!reify_audit::plinecite::in_scope(path), "{path} is out of scope");
+        assert!(
+            !reify_audit::plinecite::in_scope(path),
+            "{path} is out of scope"
+        );
     }
 }
 
