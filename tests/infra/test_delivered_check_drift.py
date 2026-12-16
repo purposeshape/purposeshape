@@ -315,5 +315,192 @@ class DispositionTest(unittest.TestCase):
         self.assertEqual(report.exemptions, [])
 
 
+
+# ── step-3: the reverse direction and the E3 granularity experiment ─────────
+
+SSC_PRD = "docs/prds/v0_6/solution-set-completeness.md"
+SSC_RELPATH = "docs/prds/v0_6/solution-set-completeness.capability-manifest.yaml"
+
+SSC_ALPHA = ("completeness-vocabulary-carried", grep_check("Completeness::", ["crates/reify-eval/src"]))
+SSC_GAMMA = ("two-root-solutions-enumerated", grep_check("enumerate_roots", ["crates/reify-solver/src"]))
+SSC_EPSILON = ("branch-choice-surfaced", grep_check("BranchChoice", ["crates/reify-eval/src"]))
+SSC_MU = ("co-tenancy-binding-honoured", grep_check("co_tenant", ["crates/reify-gui/src"]))
+E3C2_CHECK = {"name": "two-root-fixtures-committed", "kind": "grep",
+              "pattern": "ssc_two_roots_strict", "expect": "present",
+              "paths": ["tests/prd-gate/fixtures"]}
+
+
+def ssc_sidecar():
+    """A subset of the 12-leaf E3 A/B sidecar, built inline: the committed
+    file belongs to a running experiment and will be terminal-stamped."""
+    return sidecar(SSC_RELPATH, [
+        block("α", 6706, [cap(*SSC_ALPHA), cap("alpha-judgement", manual_check())]),
+        block("γ", 6708, [cap(*SSC_GAMMA)]),
+        block("ε", 6710, [cap(*SSC_EPSILON)]),
+        block("μ", 6719, [cap(*SSC_MU)]),
+    ], prd=SSC_PRD)
+
+
+def ssc_tasks(**overrides):
+    """The E3 task records; `overrides` maps a str id to replacement fields
+    (status / metadata keys, None deleting a key)."""
+    records = {
+        6706: ("done", dict(x_e3_arm="coarse", x_e3_reused=True, prd_path=SSC_PRD,
+                            prd_task_label="α", delivered_checks=[meta_entry(*SSC_ALPHA)])),
+        6708: ("deferred", dict(x_e3_arm="standard-retired", prd_path=SSC_PRD,
+                                prd_task_label="γ", delivered_checks=[meta_entry(*SSC_GAMMA)])),
+        6710: ("deferred", dict(x_e3_arm="standard-retired", prd_path=SSC_PRD,
+                                prd_task_label="ε")),
+        6719: ("pending", dict(x_e3_arm="coarse", prd_path=SSC_PRD, prd_task_label="μ",
+                               delivered_checks=[meta_entry(*SSC_MU)])),
+        6900: ("pending", dict(x_e3_arm="coarse", prd_path=SSC_PRD,
+                               prd_task_label="E3C2=γ+ε+λ", delivered_checks=[dict(E3C2_CHECK)])),
+        6901: ("pending", dict(x_e3_arm="coarse", prd_path=SSC_PRD, prd_task_label="E3C3=β+δ")),
+    }
+    out = {}
+    for task_id, (status, metadata) in records.items():
+        change = dict(overrides.get(str(task_id), {}))
+        status = change.pop("status", status)
+        metadata = dict(metadata)
+        for key, value in change.items():
+            if value is None:
+                metadata.pop(key, None)
+            else:
+                metadata[key] = value
+        out[str(task_id)] = dcd.TaskRecord(str(task_id), status, metadata)
+    return out
+
+
+def exemption_index(report):
+    return {(e.task_id, e.reason) for e in report.exemptions}
+
+
+class SolutionSetCompletenessTest(unittest.TestCase):
+    def test_the_experiment_as_it_stands_yields_zero_findings(self):
+        report = run([ssc_sidecar()], ssc_tasks())
+        self.assertEqual(report.findings, [])
+        exempt = exemption_index(report)
+        self.assertIn(("6708", dcd.STANDARD_RETIRED_REASON), exempt)
+        self.assertIn(("6710", dcd.STANDARD_RETIRED_REASON), exempt)
+        self.assertIn(("6900", dcd.COARSE_REASON), exempt)
+        self.assertNotIn("6901", {e.task_id for e in report.exemptions})
+        coarse = [e for e in report.exemptions if e.task_id == "6900"]
+        self.assertEqual(len(coarse), 1)
+        self.assertEqual(coarse[0].sidecar, SSC_RELPATH)
+        self.assertEqual(coarse[0].label, "E3C2=γ+ε+λ")
+
+    def test_fired_rollback_makes_a_retired_leaf_comparable_again(self):
+        drifted = dict(meta_entry(*SSC_GAMMA), pattern="enumerate_all_roots")
+        report = run([ssc_sidecar()], ssc_tasks(**{
+            "6708": {"status": "pending", "delivered_checks": [drifted]}}))
+        self.assertEqual(kinds(report), [Kind.DESCRIPTOR_MISMATCH])
+        finding = report.findings[0]
+        self.assertEqual(finding.task_id, "6708")
+        self.assertIs(finding.disposition, Disp.LIVE)
+
+    def test_composite_label_alone_keeps_a_coarse_producer_exempt(self):
+        report = run([ssc_sidecar()], ssc_tasks(**{"6900": {"x_e3_arm": None}}))
+        self.assertEqual(report.findings, [])
+        self.assertIn(("6900", dcd.COARSE_REASON), exemption_index(report))
+
+    def test_without_either_coarse_mark_the_producer_is_unbound(self):
+        report = run([ssc_sidecar()], ssc_tasks(**{
+            "6900": {"x_e3_arm": None, "prd_task_label": "γ2"}}))
+        self.assertEqual(kinds(report), [Kind.UNBOUND_TASK])
+        finding = report.findings[0]
+        self.assertEqual(finding.task_id, "6900")
+        self.assertEqual(finding.sidecar, SSC_RELPATH)
+        self.assertIs(finding.disposition, Disp.LIVE)
+        self.assertNotIn("6900", {e.task_id for e in report.exemptions})
+
+    def test_a_bound_coarse_task_stays_compared(self):
+        # The coarse exemption is reverse-only: #6719 is bound by block μ.
+        drifted = dict(meta_entry(*SSC_MU), paths=["crates/elsewhere"])
+        report = run([ssc_sidecar()], ssc_tasks(**{"6719": {"delivered_checks": [drifted]}}))
+        self.assertEqual(kinds(report), [Kind.DESCRIPTOR_MISMATCH])
+        self.assertEqual(report.findings[0].task_id, "6719")
+        self.assertEqual(report.findings[0].differing_fields, ("paths",))
+
+
+X_PRD = "docs/prds/x.md"
+X_RELPATH = "docs/prds/x.capability-manifest.yaml"
+X_CHECK = ("x-check", grep_check("needle", ["src/x.rs"]))
+
+
+def x_sidecar():
+    return sidecar(X_RELPATH, [block("α", 55, [cap(*X_CHECK)])], prd=X_PRD)
+
+
+def x_tasks(candidate):
+    return tasks_of(task(55, delivered_checks=[meta_entry(*X_CHECK)]), candidate)
+
+
+def unbound_candidate(status="pending", **overrides):
+    metadata = dict(prd_path=X_PRD, prd_task_label="β",
+                    delivered_checks=[meta_entry("beta-check", grep_check("b", ["src/b.rs"]))])
+    for key, value in overrides.items():
+        if value is None:
+            metadata.pop(key, None)
+        else:
+            metadata[key] = value
+    return task(77, status, **metadata)
+
+
+class ReverseTest(unittest.TestCase):
+    def test_task_naming_a_swept_sidecar_that_binds_it_nowhere_is_unbound(self):
+        report = run([x_sidecar()], x_tasks(unbound_candidate()))
+        self.assertEqual(kinds(report), [Kind.UNBOUND_TASK])
+        finding = report.findings[0]
+        self.assertEqual(finding.task_id, "77")
+        self.assertEqual(finding.sidecar, X_RELPATH)
+        self.assertEqual(finding.label, "β")
+        self.assertIs(finding.disposition, Disp.LIVE)
+
+    def test_task_without_prd_task_label_is_outside_the_population(self):
+        report = run([x_sidecar()], x_tasks(unbound_candidate(prd_task_label=None)))
+        self.assertEqual(report.findings, [])
+
+    def test_task_with_empty_delivered_checks_is_outside_the_population(self):
+        report = run([x_sidecar()], x_tasks(unbound_candidate(delivered_checks=[])))
+        self.assertEqual(report.findings, [])
+
+    def test_sidecar_not_swept_means_no_finding(self):
+        report = run([x_sidecar()], x_tasks(unbound_candidate(prd_path="docs/prds/other.md")))
+        self.assertEqual(report.findings, [])
+
+    def test_escaping_prd_path_means_no_finding(self):
+        report = run([x_sidecar()], x_tasks(unbound_candidate(prd_path="../docs/prds/x.md")))
+        self.assertEqual(report.findings, [])
+
+    def test_absolute_prd_path_under_root_derives_the_same_sidecar(self):
+        absolute = str(ROOT / X_PRD)
+        report = run([x_sidecar()], x_tasks(unbound_candidate(prd_path=absolute)))
+        self.assertEqual(kinds(report), [Kind.UNBOUND_TASK])
+        self.assertEqual(report.findings[0].sidecar, X_RELPATH)
+
+    def test_derived_sidecar_rule(self):
+        self.assertEqual(dcd.derived_sidecar(X_PRD, ROOT), X_RELPATH)
+        self.assertEqual(dcd.derived_sidecar(str(ROOT / X_PRD), ROOT), X_RELPATH)
+        for bad in (None, "", 7, "docs/\0x.md", "../x.md", "/elsewhere/x.md"):
+            with self.subTest(prd_path=bad):
+                self.assertIsNone(dcd.derived_sidecar(bad, ROOT))
+
+    def test_cancelled_unbound_task_is_skipped(self):
+        report = run([x_sidecar()], x_tasks(unbound_candidate("cancelled")))
+        self.assertEqual(report.findings, [])
+        self.assertEqual(report.exemptions, [])
+
+    def test_done_unbound_task_is_settled(self):
+        report = run([x_sidecar()], x_tasks(unbound_candidate("done")))
+        self.assertEqual(kinds(report), [Kind.UNBOUND_TASK])
+        self.assertIs(report.findings[0].disposition, Disp.SETTLED)
+
+    def test_bound_task_is_not_unbound(self):
+        bound = task(55, prd_path=X_PRD, prd_task_label="α",
+                     delivered_checks=[meta_entry(*X_CHECK)])
+        report = run([x_sidecar()], tasks_of(bound))
+        self.assertEqual(report.findings, [])
+
+
 if __name__ == "__main__":
     unittest.main()
