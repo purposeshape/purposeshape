@@ -9,7 +9,6 @@ use std::collections::HashSet;
 
 use reify_ast::{ParsedModule, TypeExpr};
 use reify_core::Type;
-use reify_ir::EnumDef;
 
 use crate::compile_builder::ctx::CompilationCtx;
 use crate::compile_builder::enums_phase;
@@ -17,6 +16,7 @@ use crate::compile_builder::resolution_context::{ResolutionContext, resolution_c
 use crate::name_env;
 use crate::prelude_context::PreludeContext;
 use crate::type_resolution::{
+    EnumTable,
     EnumNameScope, EnumShadowScope, TypeAliasRegistry, resolve_type_expr_with_aliases,
 };
 
@@ -27,7 +27,7 @@ pub struct WrittenTypes {
     structures: HashSet<String>,
     traits: HashSet<String>,
     /// The enums the module may name, the ambient fallback.
-    enums: Vec<EnumDef>,
+    enums: EnumTable,
     /// The user enums (local or imported) that shadow a lower-tier structure
     /// of their name.
     enum_shadow: HashSet<String>,
@@ -42,10 +42,13 @@ impl WrittenTypes {
             parsed,
             resolution.prelude_refs,
         );
-        let enums = name_env::bind_visible(&resolution.ctx.enum_defs, resolution.prelude_refs)
-            .winners()
-            .cloned()
-            .collect();
+        // Outside a module compile no enum is hidden: every winner is nameable.
+        let enums = EnumTable::all_nameable(
+            name_env::bind_visible(&resolution.ctx.enum_defs, resolution.prelude_refs)
+                .winners()
+                .cloned()
+                .collect(),
+        );
         let structures = structure_names(&resolution);
         let enum_shadow =
             enums_phase::build_enum_shadow_set(&resolution.ctx, resolution.prelude_refs);

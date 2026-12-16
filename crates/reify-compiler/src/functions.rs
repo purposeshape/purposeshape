@@ -136,7 +136,7 @@ pub(crate) enum FnParamDefaults {
 /// [`compile_function`] is the thin wrapper that runs all three back to back.
 pub(crate) fn resolve_fn_signature(
     fn_def: &reify_ast::FnDef,
-    enum_defs: &[reify_ir::EnumDef],
+    enum_defs: &crate::type_resolution::EnumTable,
     alias_registry: &TypeAliasRegistry,
     structure_names: &HashSet<String>,
     trait_names: &HashSet<String>,
@@ -320,7 +320,7 @@ pub(crate) fn resolve_fn_signature(
 /// One bundle, so the default scope and the body scope are configured from the
 /// same fields and cannot drift (task 5494).
 pub(crate) struct FnCompileEnv<'a> {
-    pub(crate) enum_defs: &'a [reify_ir::EnumDef],
+    pub(crate) enum_defs: &'a crate::type_resolution::EnumTable,
     pub(crate) calls: CallTable<'a>,
     /// The ctor view, so a structure-def constructor call — e.g. `Widget()` —
     /// lowers to `CompiledExprKind::StructureInstanceCtor` rather than a
@@ -554,7 +554,7 @@ pub(crate) fn compile_fn_body(
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn compile_function(
     fn_def: &reify_ast::FnDef,
-    enum_defs: &[reify_ir::EnumDef],
+    enum_defs: &crate::type_resolution::EnumTable,
     calls: CallTable<'_>,
     alias_registry: &TypeAliasRegistry,
     structure_names: &HashSet<String>,
@@ -778,7 +778,7 @@ pub(crate) fn compile_assoc_function(
     fn_def: &reify_ast::FnDef,
     conformer_name: &str,
     conformer_members: &HashSet<String>,
-    enum_defs: &[reify_ir::EnumDef],
+    enum_defs: &crate::type_resolution::EnumTable,
     calls: CallTable<'_>,
     alias_registry: &TypeAliasRegistry,
     structure_names: &HashSet<String>,
@@ -1074,7 +1074,7 @@ fn field_codomain_compatible(body_ty: &Type, codomain_ty: &Type) -> bool {
 #[allow(clippy::too_many_arguments)] // debt: task 11285
 pub(crate) fn compile_field(
     field_def: &reify_ast::FieldDef,
-    enum_defs: &[reify_ir::EnumDef],
+    enum_defs: &crate::type_resolution::EnumTable,
     calls: CallTable<'_>,
     alias_registry: &TypeAliasRegistry,
     structure_names: &HashSet<String>,
@@ -2039,7 +2039,7 @@ mod tests {
             &fn_def,
             "Conformer",
             &HashSet::new(),
-            &[],
+            &crate::type_resolution::EnumTable::default(),
             CallTable::complete(&[]),
             &TypeAliasRegistry::new(),
             &HashSet::new(),
@@ -2074,7 +2074,7 @@ mod tests {
             let mut diags: Vec<Diagnostic> = Vec::new();
             let compiled = compile_field(
                 &field,
-                &[],
+                &crate::type_resolution::EnumTable::default(),
                 CallTable::complete(&[]),
                 &TypeAliasRegistry::new(),
                 &HashSet::new(),
@@ -2118,7 +2118,7 @@ mod tests {
             let mut diags: Vec<Diagnostic> = Vec::new();
             let compiled = compile_field(
                 &field,
-                &[],
+                &crate::type_resolution::EnumTable::default(),
                 CallTable::complete(&[]),
                 &TypeAliasRegistry::new(),
                 &HashSet::new(),
@@ -2167,7 +2167,7 @@ mod tests {
         let mut diags: Vec<Diagnostic> = Vec::new();
         let compiled = compile_field(
             &field,
-            &[],
+            &crate::type_resolution::EnumTable::default(),
             CallTable::complete(&[]),
             &TypeAliasRegistry::new(),
             &HashSet::new(),
@@ -2186,7 +2186,7 @@ mod tests {
         let mut diags: Vec<Diagnostic> = Vec::new();
         let compiled = compile_field(
             &field,
-            &[],
+            &crate::type_resolution::EnumTable::default(),
             CallTable::complete(&[]),
             &TypeAliasRegistry::new(),
             &HashSet::new(),

@@ -135,7 +135,7 @@ fn walk_param_against_arg_recurses_into_reflective_cell_list_elements() {
         ConformanceRegistries {
             templates: &template_registry,
             traits: &trait_registry,
-            enum_defs: &[],
+            enum_defs: &crate::type_resolution::EnumTable::default(),
         },
         &mut diagnostics,
     );
@@ -255,7 +255,7 @@ fn fn_arg_conformance_non_conforming_emits_diagnostic() {
         ConformanceRegistries {
             templates: &template_registry,
             traits: &trait_registry,
-            enum_defs: &[],
+            enum_defs: &crate::type_resolution::EnumTable::default(),
         },
         &mut diagnostics,
     );
@@ -307,7 +307,7 @@ fn fn_arg_conformance_conforming_emits_no_diagnostic() {
         ConformanceRegistries {
             templates: &template_registry,
             traits: &trait_registry,
-            enum_defs: &[],
+            enum_defs: &crate::type_resolution::EnumTable::default(),
         },
         &mut diagnostics,
     );
@@ -335,7 +335,7 @@ fn fn_arg_conformance_error_arg_no_cascade() {
         ConformanceRegistries {
             templates: &template_registry,
             traits: &trait_registry,
-            enum_defs: &[],
+            enum_defs: &crate::type_resolution::EnumTable::default(),
         },
         &mut diagnostics,
     );
@@ -376,7 +376,7 @@ fn fn_arg_conformance_type_param_arg_skipped() {
         ConformanceRegistries {
             templates: &template_registry,
             traits: &trait_registry,
-            enum_defs: &[],
+            enum_defs: &crate::type_resolution::EnumTable::default(),
         },
         &mut diagnostics,
     );
@@ -416,7 +416,7 @@ fn fn_arg_conformance_wrapped_type_param_arg_skipped() {
         ConformanceRegistries {
             templates: &template_registry,
             traits: &trait_registry,
-            enum_defs: &[],
+            enum_defs: &crate::type_resolution::EnumTable::default(),
         },
         &mut diagnostics,
     );
@@ -451,7 +451,7 @@ fn structureref_param_rejects_string_arg() {
         ConformanceRegistries {
             templates: &template_registry,
             traits: &trait_registry,
-            enum_defs: &[],
+            enum_defs: &crate::type_resolution::EnumTable::default(),
         },
         &mut diagnostics,
     );
@@ -492,7 +492,7 @@ fn structureref_param_accepts_same_structureref_arg() {
         ConformanceRegistries {
             templates: &template_registry,
             traits: &trait_registry,
-            enum_defs: &[],
+            enum_defs: &crate::type_resolution::EnumTable::default(),
         },
         &mut diagnostics,
     );
@@ -525,7 +525,7 @@ fn structureref_param_rejects_different_structureref_arg() {
         ConformanceRegistries {
             templates: &template_registry,
             traits: &trait_registry,
-            enum_defs: &[],
+            enum_defs: &crate::type_resolution::EnumTable::default(),
         },
         &mut diagnostics,
     );
@@ -568,7 +568,7 @@ fn structureref_param_skips_typeparam_and_error_args() {
         ConformanceRegistries {
             templates: &template_registry,
             traits: &trait_registry,
-            enum_defs: &[],
+            enum_defs: &crate::type_resolution::EnumTable::default(),
         },
         &mut diagnostics,
     );
@@ -592,7 +592,7 @@ fn structureref_param_skips_typeparam_and_error_args() {
         ConformanceRegistries {
             templates: &template_registry,
             traits: &trait_registry,
-            enum_defs: &[],
+            enum_defs: &crate::type_resolution::EnumTable::default(),
         },
         &mut diagnostics2,
     );
@@ -747,7 +747,7 @@ fn param_default_diagnostics(
         ConformanceRegistries {
             templates: &template_registry,
             traits: &trait_registry,
-            enum_defs: &[],
+            enum_defs: &crate::type_resolution::EnumTable::default(),
         },
         rejected_at_declaration,
         &mut diagnostics,
@@ -830,7 +830,7 @@ fn vector_param_rejects_scalar_arg() {
         ConformanceRegistries {
             templates: &template_registry,
             traits: &trait_registry,
-            enum_defs: &[],
+            enum_defs: &crate::type_resolution::EnumTable::default(),
         },
         &mut diagnostics,
     );
@@ -913,7 +913,7 @@ fn vector_param_rejects_wrong_arity_vector_arg() {
         ConformanceRegistries {
             templates: &template_registry,
             traits: &trait_registry,
-            enum_defs: &[],
+            enum_defs: &crate::type_resolution::EnumTable::default(),
         },
         &mut diagnostics,
     );
@@ -1066,7 +1066,7 @@ fn quantity_slot_diags(param_type: Type, arg_ty: Type, arg_name: &str) -> Vec<Di
         ConformanceRegistries {
             templates: &template_registry,
             traits: &trait_registry,
-            enum_defs: &[],
+            enum_defs: &crate::type_resolution::EnumTable::default(),
         },
         &mut diagnostics,
     );
@@ -1624,7 +1624,7 @@ fn point_param_rejects_wrong_arity_point_arg() {
         ConformanceRegistries {
             templates: &template_registry,
             traits: &trait_registry,
-            enum_defs: &[],
+            enum_defs: &crate::type_resolution::EnumTable::default(),
         },
         &mut diagnostics,
     );
@@ -1683,7 +1683,7 @@ fn matrix_param_rejects_matrix_arg_of_other_arity() {
         ConformanceRegistries {
             templates: &template_registry,
             traits: &trait_registry,
-            enum_defs: &[],
+            enum_defs: &crate::type_resolution::EnumTable::default(),
         },
         &mut diagnostics,
     );
@@ -1735,7 +1735,7 @@ fn field_param_does_not_judge_real_domain_function_arg() {
         ConformanceRegistries {
             templates: &template_registry,
             traits: &trait_registry,
-            enum_defs: &[],
+            enum_defs: &crate::type_resolution::EnumTable::default(),
         },
         &mut diagnostics,
     );

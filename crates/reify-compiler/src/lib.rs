@@ -123,8 +123,19 @@ pub use compile_builder::units_phase::seed_prelude_units;
 pub use determinacy_intrinsic::{DeterminacyDesugar, desugar_determinacy_intrinsic};
 #[doc(hidden)]
 pub use entity::{instantiate_constraint_predicates, unbound_required_params};
+/// [`expr::compile_expr`] over `enum_defs`, every one of them nameable: the entry for
+/// callers outside a module's compile, where no enum is hidden.
 #[doc(hidden)]
-pub use expr::compile_expr;
+pub fn compile_expr(
+    expr: &reify_ast::Expr,
+    scope: &CompilationScope,
+    enum_defs: &[reify_ir::EnumDef],
+    functions: &[CompiledFunction],
+    diagnostics: &mut Vec<reify_core::Diagnostic>,
+) -> reify_ir::CompiledExpr {
+    let enum_defs = type_resolution::EnumTable::all_nameable(enum_defs.to_vec());
+    expr::compile_expr(expr, scope, &enum_defs, functions, diagnostics)
+}
 pub use trait_bounds::satisfies_trait_bound;
 #[doc(hidden)]
 pub const WILDCARD_STRUCTURE_KIND: &str = reserved_names::WILDCARD_STRUCTURE_KIND;

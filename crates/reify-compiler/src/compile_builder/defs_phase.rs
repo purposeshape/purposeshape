@@ -64,7 +64,7 @@ pub(crate) fn format_shadow_warning(name: &str, winner: &str, loser: &str) -> St
 fn compile_constraint_def(
     c: &reify_ast::ConstraintDef,
     alias_registry: &TypeAliasRegistry,
-    enum_defs: &[reify_ir::EnumDef],
+    enum_defs: &crate::type_resolution::EnumTable,
     trait_names: &HashSet<String>,
     structure_names: &HashSet<String>,
     diagnostics: &mut Vec<Diagnostic>,

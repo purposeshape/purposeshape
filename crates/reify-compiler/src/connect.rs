@@ -173,7 +173,7 @@ pub(crate) struct ConnectContext<'a> {
     pub(crate) entity_name: &'a str,
     pub(crate) ports: &'a [CompiledPort],
     pub(crate) scope: &'a CompilationScope<'a>,
-    pub(crate) enum_defs: &'a [reify_ir::EnumDef],
+    pub(crate) enum_defs: &'a crate::type_resolution::EnumTable,
     pub(crate) functions: &'a [CompiledFunction],
     /// Trait registry for transitive LocatedPort checking.
     pub(crate) trait_registry: &'a HashMap<String, &'a CompiledTrait>,

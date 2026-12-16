@@ -159,7 +159,7 @@ fn resolve_forall_elements(
     sub_components: &[SubComponentDecl],
     value_cells: &[ValueCellDecl],
     scope: &CompilationScope,
-    enum_defs: &[reify_ir::EnumDef],
+    enum_defs: &crate::type_resolution::EnumTable,
     functions: &[CompiledFunction],
     diagnostics: &mut Vec<Diagnostic>,
 ) -> ResolveForallOutcome {
@@ -296,7 +296,7 @@ fn resolve_forall_elements(
 fn diagnose_non_iterable_or_skip(
     collection: &reify_ast::Expr,
     scope: &CompilationScope,
-    enum_defs: &[reify_ir::EnumDef],
+    enum_defs: &crate::type_resolution::EnumTable,
     functions: &[CompiledFunction],
     diagnostics: &mut Vec<Diagnostic>,
 ) {
@@ -461,7 +461,7 @@ pub(crate) fn elaborate_forall_constraint(
     decl: &reify_ast::ForallConstraintDecl,
     entity_name: &str,
     scope: &mut CompilationScope,
-    enum_defs: &[reify_ir::EnumDef],
+    enum_defs: &crate::type_resolution::EnumTable,
     functions: &[CompiledFunction],
     constraint_def_registry: &HashMap<String, &CompiledConstraintDef>,
     value_cells: &[ValueCellDecl],
@@ -720,7 +720,7 @@ pub(crate) fn elaborate_forall_connect(
     entity_name: &str,
     ports: &[CompiledPort],
     scope: &CompilationScope,
-    enum_defs: &[reify_ir::EnumDef],
+    enum_defs: &crate::type_resolution::EnumTable,
     functions: &[CompiledFunction],
     trait_registry: &HashMap<String, &CompiledTrait>,
     value_cells: &mut Vec<ValueCellDecl>,

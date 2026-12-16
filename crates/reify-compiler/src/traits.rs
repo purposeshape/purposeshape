@@ -49,7 +49,7 @@ use crate::units::UnitRegistry;
 fn resolve_trait_member_type_annotation(
     type_expr: &reify_ast::TypeExpr,
     trait_decl: &reify_ast::TraitDecl,
-    enum_defs: &[reify_ir::EnumDef],
+    enum_defs: &crate::type_resolution::EnumTable,
     empty_params: &HashSet<String>,
     alias_registry: &TypeAliasRegistry,
     structure_names: &HashSet<String>,
@@ -152,7 +152,7 @@ fn resolve_trait_member_type_annotation(
 fn assoc_fn_sig(
     fn_def: &reify_ast::FnDef,
     trait_decl: &reify_ast::TraitDecl,
-    enum_defs: &[reify_ir::EnumDef],
+    enum_defs: &crate::type_resolution::EnumTable,
     empty_params: &HashSet<String>,
     alias_registry: &TypeAliasRegistry,
     structure_names: &HashSet<String>,
@@ -204,7 +204,7 @@ fn assoc_fn_sig(
 
 pub(crate) fn compile_trait(
     trait_decl: &reify_ast::TraitDecl,
-    enum_defs: &[reify_ir::EnumDef],
+    enum_defs: &crate::type_resolution::EnumTable,
     alias_registry: &TypeAliasRegistry,
     structure_names: &HashSet<String>,
     trait_names: &HashSet<String>,
@@ -413,7 +413,7 @@ pub(crate) fn compile_trait(
 fn compile_constraint_expr_desugared(
     expr: &reify_ast::Expr,
     scope: &CompilationScope,
-    enum_defs: &[reify_ir::EnumDef],
+    enum_defs: &crate::type_resolution::EnumTable,
     functions: &[CompiledFunction],
     diagnostics: &mut Vec<Diagnostic>,
 ) -> CompiledExpr {
@@ -436,7 +436,7 @@ fn compile_constraint_expr_desugared(
 /// Compile a parsed purpose declaration into a CompiledPurpose.
 pub(crate) fn compile_purpose(
     purpose_def: &reify_ast::PurposeDef,
-    enum_defs: &[reify_ir::EnumDef],
+    enum_defs: &crate::type_resolution::EnumTable,
     functions: &[CompiledFunction],
     template_registry: &HashMap<String, &TopologyTemplate>,
     unit_registry: &UnitRegistry,
@@ -1058,14 +1058,14 @@ mod tests {
 
     /// Run `compile_trait` with empty enum/alias/name registries.
     fn run(decl: &reify_ast::TraitDecl) -> (CompiledTrait, Vec<Diagnostic>) {
-        run_with_enums(decl, &[])
+        run_with_enums(decl, &crate::type_resolution::EnumTable::default())
     }
 
     /// Run `compile_trait` with `enums` as its enum table and empty
     /// alias/name registries.
     fn run_with_enums(
         decl: &reify_ast::TraitDecl,
-        enums: &[reify_ir::EnumDef],
+        enums: &crate::type_resolution::EnumTable,
     ) -> (CompiledTrait, Vec<Diagnostic>) {
         let alias_registry = TypeAliasRegistry::new();
         let structure_names = HashSet::new();
@@ -1169,7 +1169,7 @@ mod tests {
         decl: &reify_ast::TraitDecl,
         structure_names: HashSet<String>,
     ) -> (CompiledTrait, Vec<Diagnostic>) {
-        let enums: Vec<reify_ir::EnumDef> = vec![];
+        let enums = crate::type_resolution::EnumTable::default();
         let alias_registry = TypeAliasRegistry::new();
         let trait_names = HashSet::new();
         let mut diagnostics = Vec::new();
@@ -1360,7 +1360,10 @@ mod tests {
     fn a_trait_member_type_cannot_spell_an_enum_its_module_hides() {
         let decl = trait_decl(vec![ds_param_member(named_type("Pick"))]);
 
-        let (compiled, diags) = run_with_enums(&decl, &non_pub_pick());
+        let (compiled, diags) = run_with_enums(
+            &decl,
+            &crate::type_resolution::EnumTable::all_nameable(non_pub_pick()),
+        );
         assert_eq!(
             required_param_type(&compiled),
             Type::Enum("Pick".to_string())
@@ -1370,9 +1373,11 @@ mod tests {
             "an unhidden enum resolves cleanly, got: {diags:?}"
         );
 
-        let _hidden =
-            crate::type_resolution::HiddenEnumNameScope::new(HashSet::from(["Pick".to_string()]));
-        let (compiled, diags) = run_with_enums(&decl, &non_pub_pick());
+        let hidden = crate::type_resolution::EnumTable::new(
+            non_pub_pick(),
+            HashSet::from(["Pick".to_string()]),
+        );
+        let (compiled, diags) = run_with_enums(&decl, &hidden);
         assert!(required_param_type(&compiled).is_error());
         assert!(
             diags

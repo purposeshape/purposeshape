@@ -14,7 +14,7 @@ use crate::scope::CompilationScope;
 use crate::trait_requirements::{MergeContext, collect_all_requirements};
 use crate::type_compat::{implicitly_converts_to, type_compatible};
 use crate::type_resolution::{
-    EnumNameScope, HiddenEnumNameScope, TypeAliasRegistry, resolve_assoc_type_name,
+    EnumNameScope, EnumTable, TypeAliasRegistry, resolve_assoc_type_name,
     resolve_type_expr_with_aliases,
 };
 use crate::types::{
@@ -117,7 +117,7 @@ pub(super) fn check_phase_resolve_structure_members(
     structure: &EntityDefRef<'_>,
     structure_names: &HashSet<String>,
     trait_names: &HashSet<String>,
-    enum_defs: &[reify_ir::EnumDef],
+    enum_defs: &EnumTable,
     alias_registry: &TypeAliasRegistry,
     // task 3973 ιγ: assoc-type scope for resolving `param x : AssocTypeName`.
     // Contains own bindings (from `type X = T` in the structure body) merged
@@ -463,7 +463,7 @@ pub(super) fn check_phase_pre_register_default_types(
     structure_name: &str,
     scope: &mut CompilationScope,
     trait_home_enums: &HashMap<String, HashSet<String>>,
-    enum_defs: &[reify_ir::EnumDef],
+    enum_defs: &EnumTable,
     functions: &[CompiledFunction],
     diagnostics: &mut Vec<Diagnostic>,
 ) -> PreRegisterOutput {
@@ -524,7 +524,9 @@ pub(super) fn check_phase_pre_register_default_types(
             continue;
         }
         let inferred = {
-            let _trait_origin = trait_origin_scope(ctx, idx, trait_home_enums, enum_defs);
+            let origin = trait_origin_scope(ctx, idx, trait_home_enums, enum_defs);
+            let enum_defs = origin.as_ref().unwrap_or(enum_defs);
+            let _enum_scope = origin.as_ref().map(EnumNameScope::new);
             compile_inferred_let(&let_decl.value, scope, enum_defs, functions, diagnostics)
         };
         let Some(compiled_expr) = inferred else {
@@ -577,7 +579,7 @@ pub(super) fn check_phase_pre_register_default_types(
 fn compile_inferred_let(
     expr: &reify_ast::Expr,
     scope: &CompilationScope,
-    enum_defs: &[reify_ir::EnumDef],
+    enum_defs: &EnumTable,
     functions: &[CompiledFunction],
     diagnostics: &mut Vec<Diagnostic>,
 ) -> Option<CompiledExpr> {
@@ -915,7 +917,7 @@ pub(super) fn check_phase_resolve_assoc_fns(
     // desugar bare member refs in assoc-fn bodies to `self.member`.
     conformer_members: &HashSet<String>,
     trait_home_enums: &HashMap<String, HashSet<String>>,
-    enum_defs: &[reify_ir::EnumDef],
+    enum_defs: &EnumTable,
     calls: crate::functions::CallTable<'_>,
     alias_registry: &TypeAliasRegistry,
     structure_names: &HashSet<String>,
@@ -955,7 +957,8 @@ pub(super) fn check_phase_resolve_assoc_fns(
         // requirements loop can skip this (fn_name, params) combination, and
         // (b) reuse for the override sig-lock below.
         let default_sig = {
-            let _trait_origin = trait_origin_scope(ctx, idx, trait_home_enums, enum_defs);
+            let origin = trait_origin_scope(ctx, idx, trait_home_enums, enum_defs);
+            let _enum_scope = origin.as_ref().map(EnumNameScope::new);
             derive_assoc_fn_sig_silent(default_fn_def, alias_registry, structure_names, trait_names)
         };
         covered_by_default.insert((fn_name.to_string(), default_sig.params.clone()));
@@ -982,9 +985,11 @@ pub(super) fn check_phase_resolve_assoc_fns(
         // keeps the override out of the table below. An override is the
         // conformer's own code, so only the default body is trait-origin.
         let compiled = {
-            let _trait_origin = (!is_override)
+            let origin = (!is_override)
                 .then(|| trait_origin_scope(ctx, idx, trait_home_enums, enum_defs))
                 .flatten();
+            let enum_defs = origin.as_ref().unwrap_or(enum_defs);
+            let _enum_scope = origin.as_ref().map(EnumNameScope::new);
             compile_assoc_function(
                 fn_def_to_compile,
                 conformer,
@@ -1636,7 +1641,7 @@ pub(super) fn check_phase_inject_defaults(
     constraints: &mut Vec<CompiledConstraint>,
     constraint_index: &mut u32,
     trait_home_enums: &HashMap<String, HashSet<String>>,
-    enum_defs: &[reify_ir::EnumDef],
+    enum_defs: &EnumTable,
     functions: &[CompiledFunction],
     diagnostics: &mut Vec<Diagnostic>,
 ) {
@@ -1665,7 +1670,9 @@ pub(super) fn check_phase_inject_defaults(
                 };
 
                 let default_expr = default_decl.default.as_ref().map(|expr| {
-                    let _trait_origin = trait_origin_scope(ctx, idx, trait_home_enums, enum_defs);
+                    let origin = trait_origin_scope(ctx, idx, trait_home_enums, enum_defs);
+                    let enum_defs = origin.as_ref().unwrap_or(enum_defs);
+                    let _enum_scope = origin.as_ref().map(EnumNameScope::new);
                     compile_expr(expr, scope, enum_defs, functions, diagnostics)
                 });
 
@@ -1704,8 +1711,9 @@ pub(super) fn check_phase_inject_defaults(
 
                 let compiled_expr = match cell_type {
                     Some(_) => {
-                        let _trait_origin =
-                            trait_origin_scope(ctx, idx, trait_home_enums, enum_defs);
+                        let origin = trait_origin_scope(ctx, idx, trait_home_enums, enum_defs);
+                        let enum_defs = origin.as_ref().unwrap_or(enum_defs);
+                        let _enum_scope = origin.as_ref().map(EnumNameScope::new);
                         compile_expr(&let_decl.value, scope, enum_defs, functions, diagnostics)
                     }
                     None => match pre.take_inferred_let(name) {
@@ -1773,8 +1781,9 @@ pub(super) fn check_phase_inject_defaults(
                 let already_has = label.is_some_and(|l| structure_constraint_labels.contains(l));
                 if !already_has {
                     let compiled_expr = {
-                        let _trait_origin =
-                            trait_origin_scope(ctx, idx, trait_home_enums, enum_defs);
+                        let origin = trait_origin_scope(ctx, idx, trait_home_enums, enum_defs);
+                        let enum_defs = origin.as_ref().unwrap_or(enum_defs);
+                        let _enum_scope = origin.as_ref().map(EnumNameScope::new);
                         compile_expr(
                             &constraint_decl.expr,
                             scope,
@@ -1813,21 +1822,21 @@ pub(super) fn check_phase_inject_defaults(
     }
 }
 
-/// The name visibility default `idx`'s code compiles under when an imported trait supplies
-/// it: the conformer's hidden enums minus those the trait's defining module declares, since
-/// code written in a module may spell that module's own enums wherever it compiles
-/// (esc-5525-9). `None` keeps the conformer's full hidden set: a local trait's default, or an
-/// unattributed (ambient) one. `EnumNameScope` reads the hidden set when it is built, so it is
-/// rebuilt after the narrowing, over the one `entity.rs` installed for the conformer.
+/// The enum table default `idx`'s code compiles against when an imported trait supplies
+/// it: the conformer's table with the enums the trait's defining module declares revealed,
+/// since code written in a module may spell that module's own enums wherever it compiles
+/// (esc-5525-9). `None` keeps the conformer's table: a local trait's default, or an
+/// unattributed (ambient) one. Every compile of that default takes the narrowed table, and
+/// the enum fallback is rebuilt over it, replacing the one `entity.rs` installed for the
+/// conformer.
 fn trait_origin_scope(
     ctx: &MergeContext,
     idx: usize,
     trait_home_enums: &HashMap<String, HashSet<String>>,
-    enum_defs: &[reify_ir::EnumDef],
-) -> Option<(HiddenEnumNameScope, EnumNameScope)> {
+    enum_defs: &EnumTable,
+) -> Option<EnumTable> {
     let home = trait_home_enums.get(ctx.default_trait_by_idx.get(&idx)?)?;
-    let hidden = HiddenEnumNameScope::revealing(home);
-    Some((hidden, EnumNameScope::new(enum_defs)))
+    Some(enum_defs.revealing(home))
 }
 
 /// Whether the named default of `kind` is injected: exactly when its disposition is

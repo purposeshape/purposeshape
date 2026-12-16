@@ -31,7 +31,7 @@ use std::collections::{HashMap, HashSet};
 
 use reify_ast::ParsedModule;
 use reify_core::{Diagnostic, DiagnosticCode, DiagnosticLabel, SourceSpan, Type};
-use reify_ir::{CompiledExpr, CompiledExprKind, CompiledFunction, EnumDef};
+use reify_ir::{CompiledExpr, CompiledExprKind, CompiledFunction};
 
 use crate::ambient_defaults::{AmbientDefaults, AmbientValue, ResolvedAmbientDefault};
 use crate::call_table::CallTable;
@@ -532,7 +532,7 @@ fn collect_ambient_defaults(
     prelude_template_registry: &HashMap<String, &TopologyTemplate>,
     structure_names: &HashSet<String>,
     trait_names: &HashSet<String>,
-    enum_defs: &[EnumDef],
+    enum_defs: &crate::type_resolution::EnumTable,
     calls: CallTable<'_>,
     unit_registry: &UnitRegistry,
     alias_registry: &TypeAliasRegistry,
@@ -660,7 +660,7 @@ fn admit_ambient_entry(
 fn resolve_ambient_default(
     decl: &reify_ast::DefaultDecl,
     scope: &CompilationScope<'_>,
-    enum_defs: &[EnumDef],
+    enum_defs: &crate::type_resolution::EnumTable,
     functions: &[CompiledFunction],
     alias_registry: &TypeAliasRegistry,
     structure_names: &HashSet<String>,
@@ -777,7 +777,7 @@ fn compile_joint_self_check(
     structure_names: &HashSet<String>,
     trait_names: &HashSet<String>,
     alias_registry: &TypeAliasRegistry,
-    enum_defs: &[EnumDef],
+    enum_defs: &crate::type_resolution::EnumTable,
     calls: CallTable<'_>,
     diagnostics: &mut Vec<Diagnostic>,
 ) {
@@ -904,7 +904,7 @@ fn compile_joint_self_check(
 fn compile_entity_decl(
     entity_ref: EntityDefRef<'_>,
     kind: EntityKind,
-    resolution_enums: &[EnumDef],
+    resolution_enums: &crate::type_resolution::EnumTable,
     calls: CallTable<'_>,
     trait_registry: &HashMap<String, &CompiledTrait>,
     structure_names: &HashSet<String>,
@@ -1482,7 +1482,7 @@ pub(crate) fn phase_fn_arg_conformance(
     // D1/F-Mono enum erasure (see `WalkCtx.enum_defs`). Bound here next to
     // `resolution_functions` because the `walk` closure below borrows `ctx`
     // immutably while `new_diagnostics` is borrowed mutably.
-    let resolution_enums: &[EnumDef] = &ctx.resolution_enums;
+    let resolution_enums: &crate::type_resolution::EnumTable = &ctx.resolution_enums;
 
     // The templates/traits/enums trio the conformance entry points all take.
     // Built ONCE here rather than unbundled into three trailing arguments at

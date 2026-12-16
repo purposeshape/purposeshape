@@ -31,7 +31,7 @@ struct ConformanceRun {
 fn conform(
     traits: &[CompiledTrait],
     structure_def: &reify_ast::StructureDef,
-    enum_defs: &[reify_ir::EnumDef],
+    enum_defs: &crate::type_resolution::EnumTable,
     structure_names: &HashSet<String>,
     trait_names: &HashSet<String>,
 ) -> ConformanceRun {

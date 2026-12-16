@@ -527,7 +527,7 @@ struct ParamTypeResolver<'a> {
     alias_registry: &'a TypeAliasRegistry,
     structure_names: &'a HashSet<String>,
     trait_names: &'a HashSet<String>,
-    enum_defs: &'a [reify_ir::EnumDef],
+    enum_defs: &'a crate::type_resolution::EnumTable,
     assoc_type_scope: &'a HashMap<String, Type>,
     declared_assoc_names: &'a HashSet<String>,
     entity_template_registry: &'a HashMap<String, &'a TopologyTemplate>,
@@ -704,7 +704,7 @@ fn resolve_param_types<'a>(
 fn compile_let_value(
     let_decl: &reify_ast::LetDecl,
     scope: &CompilationScope<'_>,
-    enum_defs: &[reify_ir::EnumDef],
+    enum_defs: &crate::type_resolution::EnumTable,
     functions: &[CompiledFunction],
     type_param_names: &HashSet<String>,
     alias_registry: &TypeAliasRegistry,
@@ -819,7 +819,7 @@ fn register_selector_let_types(
 pub(crate) fn compile_entity(
     structure: &EntityDefRef<'_>,
     entity_kind: EntityKind,
-    enum_defs: &[reify_ir::EnumDef],
+    enum_defs: &crate::type_resolution::EnumTable,
     calls: crate::call_table::CallTable<'_>,
     trait_registry: &HashMap<String, &CompiledTrait>,
     structure_names: &HashSet<String>,
@@ -4462,7 +4462,7 @@ fn compile_match_arm_decl_group(
     entity_name: &str,
     m: &reify_ast::MatchArmDeclGroupDecl,
     scope: &mut CompilationScope,
-    enum_defs: &[reify_ir::EnumDef],
+    enum_defs: &crate::type_resolution::EnumTable,
     functions: &[CompiledFunction],
     diagnostics: &mut Vec<Diagnostic>,
     guarded_groups: &mut Vec<CompiledGuardedGroup>,
@@ -4901,7 +4901,7 @@ struct MatchArmDiscriminant {
 fn resolve_match_arm_discriminant(
     discriminant: &reify_ast::Expr,
     scope: &CompilationScope,
-    enum_defs: &[reify_ir::EnumDef],
+    enum_defs: &crate::type_resolution::EnumTable,
     diagnostics: &mut Vec<Diagnostic>,
 ) -> Option<MatchArmDiscriminant> {
     match &discriminant.kind {
@@ -4977,7 +4977,7 @@ fn resolve_match_arm_discriminant(
 fn check_relate_relations(
     relations: &[reify_ast::Expr],
     scope: &CompilationScope,
-    enum_defs: &[reify_ir::EnumDef],
+    enum_defs: &crate::type_resolution::EnumTable,
     functions: &[CompiledFunction],
     diagnostics: &mut Vec<Diagnostic>,
 ) -> Vec<CompiledExpr> {
@@ -5341,7 +5341,7 @@ fn collect_geometry_exprs<'a>(
 struct GeometryRealizationDeps<'a> {
     entity_name: &'a str,
     scope: &'a CompilationScope<'a>,
-    enum_defs: &'a [reify_ir::EnumDef],
+    enum_defs: &'a crate::type_resolution::EnumTable,
     functions: &'a [CompiledFunction],
     kinds: &'a MemberKinds<'a>,
     geometry_lets: &'a HashMap<&'a str, &'a reify_ast::Expr>,
@@ -5559,7 +5559,7 @@ pub(crate) fn expand_constraint_inst(
     constraint_def_registry: &HashMap<String, &CompiledConstraintDef>,
     hoists: &InstantiationHoists,
     scope: &mut CompilationScope,
-    enum_defs: &[reify_ir::EnumDef],
+    enum_defs: &crate::type_resolution::EnumTable,
     functions: &[CompiledFunction],
     constraints: &mut Vec<CompiledConstraint>,
     constraint_index: &mut u32,

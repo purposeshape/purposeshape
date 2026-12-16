@@ -111,14 +111,6 @@ thread_local! {
     /// the full resolver is #5994's.
     static RESOLUTION_GENERIC_SHADOWING_ENUM_NAMES: RefCell<HashSet<String>> =
         RefCell::new(HashSet::new());
-
-    /// The enums the module being compiled knows the type of but may not
-    /// spell: a direct import's non-pub enums (resolution-unification D-5).
-    /// Name-directed lookups ([`nameable_enums`]) skip them; type-directed ones
-    /// (a `match` on a value of that type) still read the whole enum table.
-    /// Installed for one module's compile by [`HiddenEnumNameScope`], empty
-    /// everywhere else; narrowed while an imported trait's default code compiles.
-    static HIDDEN_ENUM_NAMES: RefCell<HashSet<String>> = RefCell::new(HashSet::new());
 }
 
 /// RAII guard that installs the given enums into [`RESOLUTION_ENUM_NAMES`]
@@ -132,9 +124,10 @@ pub(crate) struct EnumNameScope {
 }
 
 impl EnumNameScope {
-    /// Installs the [`nameable_enums`] of `enum_defs`.
-    pub(crate) fn new(enum_defs: &[reify_ir::EnumDef]) -> Self {
-        let enums = nameable_enums(enum_defs)
+    /// Installs the [`EnumTable::nameable`] enums of `enum_defs`.
+    pub(crate) fn new(enum_defs: &EnumTable) -> Self {
+        let enums = enum_defs
+            .nameable()
             .map(|e| (e.name.clone(), e.type_params.clone()))
             .collect();
         let prev = RESOLUTION_ENUM_NAMES.with(|s| std::mem::replace(&mut *s.borrow_mut(), enums));
@@ -149,40 +142,56 @@ impl Drop for EnumNameScope {
     }
 }
 
-/// RAII guard that installs [`HIDDEN_ENUM_NAMES`] for its lifetime, restoring
-/// the prior set on drop.
-pub(crate) struct HiddenEnumNameScope {
-    prev: HashSet<String>,
+/// A module's enum table: every enum it can resolve, plus the names among them it may
+/// not SPELL (resolution-unification D-5: a direct import's non-pub enums, which the
+/// module knows the type of but cannot name).
+///
+/// Name-directed lookups go through [`Self::nameable`], which skips the hidden names;
+/// type-directed ones (a `match` on a value of that type) read the whole table through
+/// `Deref<Target = [EnumDef]>`. The hide set travels with the table it filters, so every
+/// reader that receives the table also receives the hide set; an imported trait's default
+/// code compiles against a [`Self::revealing`] copy (esc-5525-9).
+#[derive(Debug, Clone, Default)]
+pub(crate) struct EnumTable {
+    defs: Arc<[reify_ir::EnumDef]>,
+    hidden: HashSet<String>,
 }
 
-impl HiddenEnumNameScope {
-    pub(crate) fn new(hidden: HashSet<String>) -> Self {
-        let prev = HIDDEN_ENUM_NAMES.with(|s| std::mem::replace(&mut *s.borrow_mut(), hidden));
-        HiddenEnumNameScope { prev }
+impl EnumTable {
+    /// `defs`, of which the `hidden` names may not be spelled.
+    pub(crate) fn new(defs: Vec<reify_ir::EnumDef>, hidden: HashSet<String>) -> Self {
+        EnumTable {
+            defs: defs.into(),
+            hidden,
+        }
     }
 
-    /// Installs the current hidden set minus `names`.
-    pub(crate) fn revealing(names: &HashSet<String>) -> Self {
-        let narrowed = HIDDEN_ENUM_NAMES.with(|s| s.borrow().difference(names).cloned().collect());
-        Self::new(narrowed)
+    /// `defs`, every one of them nameable.
+    pub(crate) fn all_nameable(defs: Vec<reify_ir::EnumDef>) -> Self {
+        Self::new(defs, HashSet::new())
+    }
+
+    /// The enums the module may spell by name: every one but the hidden ones. Every
+    /// name-directed enum lookup goes through here.
+    pub(crate) fn nameable(&self) -> impl Iterator<Item = &reify_ir::EnumDef> {
+        self.defs.iter().filter(|e| !self.hidden.contains(&e.name))
+    }
+
+    /// The same table with `names` no longer hidden. A new value: `self` is unchanged.
+    pub(crate) fn revealing(&self, names: &HashSet<String>) -> EnumTable {
+        EnumTable {
+            defs: Arc::clone(&self.defs),
+            hidden: self.hidden.difference(names).cloned().collect(),
+        }
     }
 }
 
-impl Drop for HiddenEnumNameScope {
-    fn drop(&mut self) {
-        let prev = std::mem::take(&mut self.prev);
-        HIDDEN_ENUM_NAMES.with(|s| *s.borrow_mut() = prev);
-    }
-}
+impl std::ops::Deref for EnumTable {
+    type Target = [reify_ir::EnumDef];
 
-/// The enums of `enum_defs` the module may spell by name: every one but the
-/// [`HIDDEN_ENUM_NAMES`]. Every name-directed enum lookup goes through here.
-pub(crate) fn nameable_enums(
-    enum_defs: &[reify_ir::EnumDef],
-) -> impl Iterator<Item = &reify_ir::EnumDef> {
-    enum_defs
-        .iter()
-        .filter(|e| !HIDDEN_ENUM_NAMES.with(|s| s.borrow().contains(&e.name)))
+    fn deref(&self) -> &[reify_ir::EnumDef] {
+        &self.defs
+    }
 }
 
 /// The ambient enum named `name` (see [`RESOLUTION_ENUM_NAMES`]) resolved as an
@@ -1639,7 +1648,7 @@ pub(crate) fn resolve_qualified_assoc_type(
     ))
 }
 
-/// Resolve a simple name to a `Type::Enum` if it names one of the [`nameable_enums`];
+/// Resolve a simple name to a `Type::Enum` if it names one of the [`EnumTable::nameable`] enums;
 /// `None` otherwise.
 ///
 /// Does NOT perform builtin/alias/trait fallback — use `resolve_type_with_aliases` first
@@ -1653,8 +1662,8 @@ pub(crate) fn resolve_qualified_assoc_type(
 /// before the loop and use `set.contains(name).then(|| Type::Enum(name.to_string()))`
 /// directly — the same lookup but O(1) per call.  This helper remains the right choice
 /// at callsites that resolve a single name.
-pub(crate) fn resolve_enum_type(name: &str, enum_defs: &[reify_ir::EnumDef]) -> Option<Type> {
-    if nameable_enums(enum_defs).any(|e| e.name == name) {
+pub(crate) fn resolve_enum_type(name: &str, enum_defs: &EnumTable) -> Option<Type> {
+    if enum_defs.nameable().any(|e| e.name == name) {
         Some(Type::Enum(name.to_string()))
     } else {
         None
@@ -1729,7 +1738,7 @@ fn fill_type_param_defaults(type_params: &[reify_ir::TypeParam]) -> Option<Vec<T
 /// Resolve an enum name with optional type arguments to a `Type`.
 ///
 /// Four cases:
-/// 1. `name` is not one of the [`nameable_enums`] → `None` (caller falls through to
+/// 1. `name` is not one of the [`EnumTable::nameable`] enums → `None` (caller falls through to
 ///    other resolution).
 /// 2. `type_args` is empty → `resolve_argless_enum_annotation` (plain enum
 ///    unchanged; generic: defaults fill or arity error).
@@ -1743,7 +1752,7 @@ fn fill_type_param_defaults(type_params: &[reify_ir::TypeParam]) -> Option<Vec<T
 pub(crate) fn resolve_enum_type_with_args(
     name: &str,
     type_args: &[reify_ast::TypeExpr],
-    enum_defs: &[reify_ir::EnumDef],
+    enum_defs: &EnumTable,
     type_param_names: &HashSet<String>,
     alias_registry: &TypeAliasRegistry,
     diagnostics: &mut Vec<Diagnostic>,
@@ -1751,7 +1760,7 @@ pub(crate) fn resolve_enum_type_with_args(
     trait_names: &HashSet<String>,
     span: SourceSpan,
 ) -> Option<Type> {
-    let enum_def = nameable_enums(enum_defs).find(|e| e.name == name)?;
+    let enum_def = enum_defs.nameable().find(|e| e.name == name)?;
     if type_args.is_empty() {
         return Some(resolve_argless_enum_annotation(
             name,
@@ -5109,7 +5118,7 @@ pub(crate) fn validate_pub_parametric_alias_def_site(
     alias_registry: &TypeAliasRegistry,
     structure_names: &HashSet<String>,
     trait_names: &HashSet<String>,
-    enum_defs: &[reify_ir::EnumDef],
+    enum_defs: &EnumTable,
     template_registry: &HashMap<String, &TopologyTemplate>,
     trait_registry: &HashMap<String, &CompiledTrait>,
     diagnostics: &mut Vec<Diagnostic>,
@@ -5516,13 +5525,13 @@ mod tests {
 
     #[test]
     fn resolve_enum_type_returns_some_for_matching_name() {
-        let enum_defs = vec![reify_ir::EnumDef {
+        let enum_defs = EnumTable::all_nameable(vec![reify_ir::EnumDef {
             name: "Direction".to_string(),
             variants: vec!["In".into(), "Out".into()],
             doc: None,
             type_params: vec![],
             is_pub: true,
-        }];
+        }]);
         assert_eq!(
             resolve_enum_type("Direction", &enum_defs),
             Some(Type::Enum("Direction".to_string())),
@@ -5531,19 +5540,19 @@ mod tests {
 
     #[test]
     fn resolve_enum_type_returns_none_for_non_matching_name() {
-        let enum_defs = vec![reify_ir::EnumDef {
+        let enum_defs = EnumTable::all_nameable(vec![reify_ir::EnumDef {
             name: "Direction".to_string(),
             variants: vec!["In".into(), "Out".into()],
             doc: None,
             type_params: vec![],
             is_pub: true,
-        }];
+        }]);
         assert_eq!(resolve_enum_type("Missing", &enum_defs), None);
     }
 
     #[test]
     fn resolve_enum_type_returns_none_for_empty_slice() {
-        assert_eq!(resolve_enum_type("Direction", &[]), None);
+        assert_eq!(resolve_enum_type("Direction", &crate::type_resolution::EnumTable::default()), None);
     }
 
     /// Regression lock: the unknown-name diagnostic for `resolve_dimension_type` must expose

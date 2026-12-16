@@ -23,7 +23,7 @@ use std::collections::{HashMap, HashSet};
 
 use reify_ast::FnDef;
 use reify_core::{Diagnostic, DiagnosticCode};
-use reify_ir::{CompiledFunction, EnumDef};
+use reify_ir::CompiledFunction;
 
 use crate::call_table::{CallTable, PendingDefaults};
 use crate::compile_builder::ctx::{CompilationCtx, signature_stub};
@@ -140,7 +140,7 @@ pub(crate) fn phase_fn_param_defaults(
 /// compiles against, built once by `entities_phase::phase_entities` before its
 /// declaration loop.
 pub(crate) struct SourceOrderFnEnv<'a> {
-    enum_defs: &'a [EnumDef],
+    enum_defs: &'a crate::type_resolution::EnumTable,
     prelude_ctor_view: &'a HashMap<String, &'a TopologyTemplate>,
     /// The module's order-INDEPENDENT callable vocabulary (task #5371): the
     /// companion to the order-dependent `calls_above` each fn body resolves
@@ -152,7 +152,7 @@ pub(crate) struct SourceOrderFnEnv<'a> {
 
 impl<'a> SourceOrderFnEnv<'a> {
     pub(crate) fn new(
-        enum_defs: &'a [EnumDef],
+        enum_defs: &'a crate::type_resolution::EnumTable,
         prelude_ctor_view: &'a HashMap<String, &'a TopologyTemplate>,
         declared_callable_names: HashSet<String>,
         local_structure_def_names: HashSet<String>,
@@ -573,14 +573,14 @@ mod tests {
             };
             let sig = resolve_fn_signature(
                 fn_def,
-                &[],
+                &crate::type_resolution::EnumTable::default(),
                 &crate::type_resolution::TypeAliasRegistry::new(),
                 &HashSet::new(),
                 &HashSet::new(),
                 &mut Vec::new(),
             );
             let prelude_view = HashMap::new();
-            SourceOrderFnEnv::new(&[], &prelude_view, HashSet::new(), HashSet::new())
+            SourceOrderFnEnv::new(&crate::type_resolution::EnumTable::default(), &prelude_view, HashSet::new(), HashSet::new())
                 .compile_function_decl(
                     fn_def,
                     &sig,
