@@ -666,7 +666,7 @@ D5_SEED_STUB="$(mktemp /tmp/test-thin-warm-lane-d5-seedstub-XXXXXX)"
 _TMPDIRS+=("$D5_SEED_STUB")
 cat > "$D5_SEED_STUB" << 'STUB_EOF'
 #!/usr/bin/env bash
-sleep 60 </dev/null >/dev/null 2>&1 &
+sleep 300 </dev/null >/dev/null 2>&1 &
 echo "$!" > "$D5_PID_FILE"
 exit 0
 STUB_EOF
