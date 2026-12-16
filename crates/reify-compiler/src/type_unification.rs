@@ -3,107 +3,27 @@
 use std::collections::{HashMap, HashSet};
 
 use reify_core::Type;
+use reify_core::overload::merge_modulo_placeholders;
 
-/// Returns `true` when `t` (or any type nested within it) is a
-/// `Type::TypeParam` whose name is a member of `conflicted`.
+/// Returns `true` when `t` (or any type nested within it, per
+/// [`Type::children`]) is a `Type::TypeParam` whose name is a member of
+/// `conflicted`.
 ///
-/// Sibling of [`type_carries_type_param`](reify_core::overload::type_carries_type_param) — walks the identical
-/// inner-Type-bearing constructor set (List/Set/Keyed/Option/Complex/Range;
-/// Point/Vector/Tensor/Matrix quantity slot; Map; Field; Function
-/// params+return; Union; Applied args; Projection base) but tests membership
-/// in a caller-supplied name set rather than "carries any type param at all".
+/// Sibling of [`type_carries_type_param`](reify_core::overload::type_carries_type_param),
+/// testing membership in a caller-supplied name set rather than "carries any
+/// type param at all".
 ///
-/// **Why this exists (task γ #4031 amendment).** `compile_variant_construct`'s
-/// anti-cascade skip must not re-check a declared field type against an
-/// already-conflicted type parameter: once a param has conflicted,
-/// `subst`'s binding for it is an arbitrary first-writer-wins artifact (see
-/// `unify`), so substituting it into a declared type and comparing would
-/// emit a second, misleading diagnostic for the same root cause already
-/// reported as `EnumTypeArgConflict`. A BARE `Type::TypeParam(p)` declared
-/// field is easy to detect with a direct pattern match, but a COMPOUND
-/// declared type that merely *mentions* a conflicted param somewhere inside
-/// it (e.g. `c: List<T>` when sibling fields `a: T` / `b: T` already
-/// conflicted on `T`) needs the identical skip — this predicate answers that
-/// in one call regardless of nesting depth or constructor.
-///
-/// The match is intentionally exhaustive (no `_` wildcard), in lock-step with
-/// `type_carries_type_param`, `unify`, and `substitute_type_params`, so a
-/// future `Type` variant forces a compile-time decision here too.
+/// **Why this exists.** `compile_variant_construct`'s anti-cascade skip must
+/// not re-check a declared field type against an already-conflicted type
+/// parameter: once a param has conflicted, `subst`'s binding for it is an
+/// arbitrary first-writer-wins artifact (see `unify`), so substituting it into
+/// a declared type and comparing would emit a second, misleading diagnostic for
+/// the same root cause already reported as `EnumTypeArgConflict`. A compound
+/// declared type that merely *mentions* a conflicted param (e.g. `c: List<T>`
+/// when sibling fields `a: T` / `b: T` already conflicted on `T`) needs the
+/// same skip as a bare `T`, at any nesting depth.
 pub(crate) fn type_mentions_conflicted_param(t: &Type, conflicted: &HashSet<String>) -> bool {
-    match t {
-        // The type-parameter leaf itself.
-        Type::TypeParam(p) => conflicted.contains(p),
-
-        // Single-inner-Type wrappers: recurse on the child.
-        Type::List(inner)
-        | Type::Set(inner)
-        | Type::Keyed(inner)
-        | Type::Option(inner)
-        | Type::Complex(inner)
-        | Type::Range(inner) => type_mentions_conflicted_param(inner, conflicted),
-
-        // Quantity-bearing aggregates: recurse into the quantity slot.
-        Type::Point { quantity, .. }
-        | Type::Vector { quantity, .. }
-        | Type::Tensor { quantity, .. }
-        | Type::Matrix { quantity, .. } => type_mentions_conflicted_param(quantity, conflicted),
-
-        // Two-inner-Type wrappers.
-        Type::Map(key, val) => {
-            type_mentions_conflicted_param(key, conflicted)
-                || type_mentions_conflicted_param(val, conflicted)
-        }
-        Type::Field { domain, codomain } => {
-            type_mentions_conflicted_param(domain, conflicted)
-                || type_mentions_conflicted_param(codomain, conflicted)
-        }
-
-        // Function: any param, or the return type.
-        Type::Function {
-            params,
-            return_type,
-        } => {
-            params
-                .iter()
-                .any(|p| type_mentions_conflicted_param(p, conflicted))
-                || type_mentions_conflicted_param(return_type, conflicted)
-        }
-
-        // Union: any arm.
-        Type::Union(arms) => arms
-            .iter()
-            .any(|arm| type_mentions_conflicted_param(arm, conflicted)),
-
-        // task 4602 β: Applied — recurse into type args; Projection — recurse into base.
-        Type::Applied { args, .. } => args
-            .iter()
-            .any(|arg| type_mentions_conflicted_param(arg, conflicted)),
-        Type::Projection { base, .. } => type_mentions_conflicted_param(base, conflicted),
-
-        // All remaining leaves carry no inner `Type`.
-        Type::Bool
-        | Type::Int
-        | Type::String
-        | Type::Scalar { .. }
-        | Type::Enum(_)
-        | Type::StructureRef(_)
-        | Type::TraitObject(_)
-        | Type::Geometry
-        | Type::Feature
-        | Type::Orientation(_)
-        | Type::Frame(_)
-        | Type::Transform(_)
-        | Type::AffineMap(_)
-        | Type::Plane
-        | Type::Axis
-        | Type::Direction
-        | Type::Relation
-        | Type::BoundingBox
-        | Type::Selector(_)
-        | Type::AnySelector
-        | Type::ScalarParam(_)
-        | Type::Error => false,
-    }
+    t.any_descendant(&|ty| matches!(ty, Type::TypeParam(p) if conflicted.contains(p)))
 }
 
 /// A call-site type-argument inference conflict: the same type parameter was
@@ -138,6 +58,16 @@ pub(crate) struct TypeArgConflict {
 /// Pure and side-effect-free apart from mutating `subst`: it takes no
 /// diagnostics sink, leaving emission to the call site.
 ///
+/// **R1 placeholders** ([`Type::unbound_placeholder`], PRD
+/// docs/prds/v0_6/generic-enum-type-arg-retention.md §6 R1(c)) unify with
+/// anything, another placeholder included, and never conflict. A declared-side
+/// placeholder binds nothing. A binding and an incoming type that agree once
+/// placeholder slots are read as unknown, at any depth, become their
+/// [`merge_modulo_placeholders`]: each slot keeps its known side, so a
+/// placeholder binding yields to any other incoming type and an incoming
+/// placeholder never displaces a binding. User type params keep the conflict
+/// rule. Pinned by the `unify_*placeholder*` tests in `type_unification/tests.rs`.
+///
 /// **β note — `Applied` vs `StructureRef` (task 4602):** `Applied{"C", [T]}`
 /// unified against a bare `StructureRef("C")` hits the
 /// `(Type::Applied { .. }, _) => Ok(())` fallthrough arm and binds **nothing**
@@ -151,19 +81,25 @@ pub(crate) fn unify(
     subst: &mut HashMap<String, Type>,
 ) -> Result<(), TypeArgConflict> {
     match (declared, arg) {
+        // An R1 placeholder is no type parameter of the generic being
+        // instantiated, so it binds nothing.
+        (placeholder, _) if placeholder.is_unbound_placeholder() => Ok(()),
+
         // Type-parameter leaf: bind if absent; re-bind to the same type is Ok;
         // re-bind to a different type conflicts — EXCEPT when exactly one side
         // is itself a bare `TypeParam` (an ERASED/unknown type). An erased
         // binding is provisional: a bare `TypeParam` arg carries no concrete
-        // information (it arises inside generic fn bodies, or leaks out of
-        // composing generics over a headless-`Enum` builtin — the
-        // `or_else(parse_length_r(x), parse_length_r(y))` chain in task #4038 δ,
-        // whose erased-arg result is `Applied{"Result", [T, E]}`). Binding a
-        // param to such an erased arg must not later HARD-conflict with the
-        // real concrete arg for the same param: concrete information wins, the
-        // erased side yields. Two differing CONCRETE bindings (a genuine
-        // type-arg conflict) and two differing ERASED bindings (e.g. `pair(a:A,
-        // b:B)` with distinct generic params) still conflict as before.
+        // information. It arises inside generic fn bodies, and in generics
+        // composed over bare-`Enum` values such as variant constructor results
+        // before δ (#8018): `or_else(Ok { value: 5mm }, Ok { value: 6mm })`
+        // types as the leaky `Applied{"Result", [T, E]}`. Task #4038 δ met
+        // that leak through `parse_length_r`, registered headless until #8021
+        // gave it its args. Binding a param to such an erased arg must not
+        // later HARD-conflict with the real concrete arg for the same param:
+        // concrete information wins, the erased side yields. Two differing
+        // CONCRETE bindings (a genuine type-arg conflict) and two differing
+        // ERASED bindings (e.g. `pair(a:A, b:B)` with distinct generic params)
+        // still conflict as before.
         //
         // Design precedent: this mirrors the existing generic-body-permissive
         // posture (task 4232 γ D4, `fn_generic_body_permissive_tests.rs`) of
@@ -176,33 +112,32 @@ pub(crate) fn unify(
         // still hard-conflict even when one of them is such a headed type.
         // `type_unification/tests.rs::unify_concrete_vs_headed_concrete_still_conflicts`
         // pins that boundary with a negative-path proof.
-        (Type::TypeParam(p), _) => match subst.get(p) {
-            None => {
+        (Type::TypeParam(p), _) => {
+            let Some(existing) = subst.get(p) else {
                 subst.insert(p.clone(), arg.clone());
-                Ok(())
+                return Ok(());
+            };
+            // Identity and R1 at any depth: one walk decides that the two
+            // sides agree and builds the binding they agree on.
+            if let Some(merged) = merge_modulo_placeholders(existing, arg) {
+                subst.insert(p.clone(), merged);
+                return Ok(());
             }
-            Some(existing) if existing == arg => Ok(()),
-            // Erased existing yields to concrete incoming: upgrade the binding.
-            Some(existing)
-                if matches!(existing, Type::TypeParam(_))
-                    && !matches!(arg, Type::TypeParam(_)) =>
-            {
-                subst.insert(p.clone(), arg.clone());
-                Ok(())
+            match (existing, arg) {
+                // Erased existing yields to concrete incoming: upgrade the binding.
+                (Type::TypeParam(_), incoming) if !matches!(incoming, Type::TypeParam(_)) => {
+                    subst.insert(p.clone(), arg.clone());
+                    Ok(())
+                }
+                // Concrete existing absorbs an erased incoming: keep the concrete.
+                (known, Type::TypeParam(_)) if !matches!(known, Type::TypeParam(_)) => Ok(()),
+                _ => Err(TypeArgConflict {
+                    param: p.clone(),
+                    existing: existing.clone(),
+                    incoming: arg.clone(),
+                }),
             }
-            // Concrete existing absorbs an erased incoming: keep the concrete.
-            Some(existing)
-                if !matches!(existing, Type::TypeParam(_))
-                    && matches!(arg, Type::TypeParam(_)) =>
-            {
-                Ok(())
-            }
-            Some(existing) => Err(TypeArgConflict {
-                param: p.clone(),
-                existing: existing.clone(),
-                incoming: arg.clone(),
-            }),
-        },
+        }
 
         // Single-inner-Type constructors: recurse on the child.
         (Type::List(d), Type::List(a))

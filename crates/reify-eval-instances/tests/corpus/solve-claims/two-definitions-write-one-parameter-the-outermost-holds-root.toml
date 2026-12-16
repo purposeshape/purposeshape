@@ -1,0 +1,26 @@
+tests = '''where a definition in between already set or claimed a parameter and an outer definition writes it again, the argument written furthest out holds, plain or `auto`, and what it replaces decides nothing in that instance. This file is `Root`.'''
+rule = '''the amendment rulings, 2026-12-15, "The outermost line holds (Recommended)". The option: "For one parameter the argument written furthest out is used, plain or `auto`; what it replaces decides nothing there. Root: 7 mm, its limit met, Top's `minimize` still used. Claims compose: a library assembly that claims its parts' unknowns does not bar an assembly above it. A part that needs a value to hold writes a constraint, which still counts." Shown: `Root` over `Top` (here `TopD`), `t` = 7 mm, decided by `Root`; "`Mid5 { sub leaf : Leaf { t = 5mm } }` used as `sub m : Mid5 { leaf.t = auto }` under the same `minimize`: 3 mm" (here `TopS1`). Specification 2.8, "Written twice". `Root`'s `TopD` objective is used for `Root`'s unknown by 2a.'''
+provenance = '''solve catalogue (docs/prds/solve-on-the-core.corpus.md), `two-definitions-write-one-parameter-the-outermost-holds`, from seat design-claim, section 3 and its question 1 (`Root` over `TopD`; `TopS1` over `Mid5`). Both roots write `auto` by path and are leaf ψ₄'s. The plain-value root `TopS4` (an outer `leaf.t = 4mm` over `Mid5`'s `t = 5mm`: 4 mm) is leaf ψ₃'s and moved to `solve-claims/plain-value-by-path-written-twice`, so that ψ₃'s signal does not wait on ψ₄. The entry has two files, one per root (kept as written before the ruling; each answers alike under the option picked), each a corpus entry: `two-definitions-write-one-parameter-the-outermost-holds-root` (`Root`) and `two-definitions-write-one-parameter-the-outermost-holds-mid5` (`TopS1`). Turned into this file by the solve plan's leaf α₂ (#12081).'''
+needs = ["counts", "measure", "reference", "objective", "solve-report", "real-search", "path-argument", "claim"]
+answer_basis = '''RULED (as shown: `Root` 7 mm, its limit met; `TopS1`, the `Mid5` model, 3 mm). FOLLOWS (`Root.top`'s `problem`: not shown). Traces (seat design-claim, section 3): `Root`: the unknown is `Root`'s; `Leaf`'s bounds and `TopD`'s `minimize` are inside `Root`; least `t` with `t` ≥ 7 mm is 7 mm. `TopS1`: `TopS1`'s unknown; `Mid5`'s `t = 5mm` is replaced; `minimize 2·t` over 3 mm to 9 mm, 3 mm.'''
+note = '''Existing entry: none. Needs: the catalogue's line, the same for both files; the catalogue as amended added `solve-report` (what settled each value). Parse: the source writes an argument by path in a sub's braces, which does not parse until leaf ψ₂ (#12082) lands (ruled 2026-12-15); the catalogue's run gave exit 1, and exit 0 with the dotted assignments removed. No check of the runner parses it while `path-argument` is unbuilt (docs/prds/solve-on-the-core.md section 15, point 10).'''
+options_not_picked = '''"Already written is an error": `Root` a compile error naming `TopD`'s `leaf.t = auto`, and without `Root`'s line 3 mm with `Root/constraint[0]` violated though 7 mm to 9 mm fit; `TopS1` a compile error naming `Mid5`'s `t = 5mm`. "Only an auto can be taken over": `Root` 7 mm; `TopS1` a compile error (seat design-claim, section 3 table).'''
+candidates_line = { holds = "no-real-valued", text = '''no: real-valued (`minimize` at a bound). Illustrative `Root/auto[top.m.leaf.t]`: 6mm, 7mm, 9mm.''' }
+
+[[candidates.unknown]]
+path = "Root/auto[top.m.leaf.t]"
+values = ["6mm", "7mm", "9mm"]
+
+[[expect]]
+path = "Root.top.m.leaf.t"
+decision = { word = "decided", value = "7 mm", settled_by = { by = "objective", rank = 0, line = "minimize self.m.leaf.mass" } }
+as_written = '''7 mm (decided, `Root`'s unknown; settled by `TopD`'s `minimize self.m.leaf.mass`, rank 0); with the searches, within the tolerance the search states'''
+
+[[expect]]
+path = "Root/constraint[0]"
+verdict = "satisfied"
+
+[[expect]]
+path = "Root.top"
+problem = { unknowns = [] }
+as_written = '''Root.top, problem: lists no unknown for `m.leaf.t`: `TopD`'s claim decides nothing in that instance'''

@@ -18,8 +18,9 @@
 #     SEED_LANE_LOCK_SOAK held=<n> iters=<N> workers=<w>
 #
 # THE MECHANISM, THE ARGUMENT AND THE MEASURED RATES ARE NOT RESTATED HERE.
-# They live in exactly one place — the LANE-LOCK RELEASE CONTRACT block at the
-# flock acquire in scripts/seed-warm-lane.sh — and this file is the instrument
+# They live in exactly one place — the LANE-LOCK RELEASE CONTRACT block in
+# scripts/lib_lane_lock.sh, the lib seed acquires and releases the lane lock
+# (FD 8) through — and this file is the instrument
 # for RE-measuring them, which is the strongest possible reason not to keep a
 # copy that a re-measurement would have to remember to update in lockstep.
 #
@@ -110,8 +111,7 @@ _skip() {
 # background flock holder's acquisition is causally guaranteed complete before
 # the caller's next statement runs. A fixed sleep races the holder under load —
 # the exact bug class this harness exists to measure. Mirrors the
-# identically-named helper in test_seed_warm_lane.sh / test_thin_warm_lane.sh /
-# test_warm_lane_gc.sh.
+# identically-named helper in test_thin_warm_lane.sh.
 _wait_for_reader_lock() {
     local ready_marker="$1"
     local deadline_s="$2"
@@ -325,12 +325,10 @@ chmod +x "$SOAK_STUB_DIR/cp"
 
 # Shared base fixture: an empty .warm-base-meta sidecar so the RUSTFLAGS and
 # invocation-fingerprint guards pass.
-SOAK_BASE_PARENT="$(mktemp -d /tmp/test-seed-lock-soak-base-XXXXXX)"
-_TMPDIRS+=("$SOAK_BASE_PARENT")
+SOAK_BASE_PARENT="$(_make_base lock-soak)"
 SOAK_BASE="$SOAK_BASE_PARENT/target"
 mkdir -p "$SOAK_BASE/debug"
 echo "base artifact" > "$SOAK_BASE/debug/base_artifact.a"
-printf 'RUSTFLAGS=\nINVOCATION=\n' > "$SOAK_BASE_PARENT/.warm-base-meta"
 
 SOAK_OUT_FILE="$(mktemp /tmp/test-seed-lock-soak-out-XXXXXX)"
 _TMPDIRS+=("$SOAK_OUT_FILE")

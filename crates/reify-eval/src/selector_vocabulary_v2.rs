@@ -69,6 +69,7 @@
 
 use std::collections::HashSet;
 
+use reify_ir::kernel_calls;
 use reify_ir::value::EdgeConvexity;
 use reify_ir::{
     DEFAULT_CONTAINS_TOLERANCE_M, EdgeCurveKind, FaceSurfaceKind, FeatureId, GeometryHandleId,
@@ -77,7 +78,7 @@ use reify_ir::{
 };
 
 use crate::topology_selectors::{
-    dot3, filter_by_value, normalize3, parse_bbox_axis_extents, parse_xyz_value,
+    angle_within, dot3, filter_by_value, normalize3, parse_bbox_axis_extents, parse_xyz_value,
     query_per_subshape, validate_angular_tol,
 };
 
@@ -262,7 +263,7 @@ pub fn faces_perpendicular_to<K: GeometryKernel + ?Sized>(
     })?;
     // |n · axis| <= sin(tol) means n is perpendicular to axis within `tol` of π/2.
     let sin_tol = angular_tol_rad.sin();
-    let faces = kernel.extract_faces(handle)?;
+    let faces = kernel_calls::extract_faces(kernel, handle)?;
     filter_by_value(
         kernel,
         &faces,
@@ -321,7 +322,7 @@ pub fn edges_perpendicular_to<K: GeometryKernel + ?Sized>(
         )
     })?;
     let sin_tol = angular_tol_rad.sin();
-    let edges = kernel.extract_edges(handle)?;
+    let edges = kernel_calls::extract_edges(kernel, handle)?;
     filter_by_value(
         kernel,
         &edges,
@@ -609,7 +610,7 @@ pub fn faces_by_surface_kind<K: GeometryKernel + ?Sized>(
     handle: GeometryHandleId,
     kind: FaceSurfaceKind,
 ) -> Result<Vec<GeometryHandleId>, QueryError> {
-    let faces = kernel.extract_faces(handle)?;
+    let faces = kernel_calls::extract_faces(kernel, handle)?;
     filter_by_value(
         kernel,
         &faces,
@@ -642,7 +643,7 @@ pub fn edges_by_curve_kind<K: GeometryKernel + ?Sized>(
     handle: GeometryHandleId,
     kind: EdgeCurveKind,
 ) -> Result<Vec<GeometryHandleId>, QueryError> {
-    let edges = kernel.extract_edges(handle)?;
+    let edges = kernel_calls::extract_edges(kernel, handle)?;
     filter_by_value(
         kernel,
         &edges,
@@ -805,7 +806,7 @@ pub fn adjacent_to_face<K: GeometryKernel + ?Sized>(
     parent: GeometryHandleId,
     face_handle: GeometryHandleId,
 ) -> Result<Vec<GeometryHandleId>, QueryError> {
-    let faces = kernel.extract_faces(parent)?;
+    let faces = kernel_calls::extract_faces(kernel, parent)?;
     let face_index = faces.iter().position(|id| *id == face_handle).ok_or_else(|| {
         QueryError::QueryFailed(format!(
             "adjacent_to_face: face {face_handle:?} is not a child of parent {parent:?} (was extract_faces(parent) called?)"
@@ -883,7 +884,7 @@ pub fn ancestor_faces_of_edge<K: GeometryKernel + ?Sized>(
     parent: GeometryHandleId,
     edge_handle: GeometryHandleId,
 ) -> Result<Vec<GeometryHandleId>, QueryError> {
-    let edges = kernel.extract_edges(parent)?;
+    let edges = kernel_calls::extract_edges(kernel, parent)?;
     let edge_index = edges.iter().position(|id| *id == edge_handle).ok_or_else(|| {
         QueryError::QueryFailed(format!(
             "ancestor_faces_of_edge: edge {edge_handle:?} is not a child of parent {parent:?} (was extract_edges(parent) called?)"
@@ -892,7 +893,7 @@ pub fn ancestor_faces_of_edge<K: GeometryKernel + ?Sized>(
     // Faces are needed to map the kernel's integer indices back to
     // `GeometryHandleId`s; do this before issuing the kernel query so any
     // extraction error surfaces ahead of the FFI roundtrip.
-    let faces = kernel.extract_faces(parent)?;
+    let faces = kernel_calls::extract_faces(kernel, parent)?;
     ancestor_faces_at(kernel, parent, edge_index, &faces)
 }
 
@@ -957,8 +958,8 @@ fn edges_with_ancestor_faces<K: GeometryKernel + ?Sized>(
     kernel: &mut K,
     parent: GeometryHandleId,
 ) -> Result<Vec<(GeometryHandleId, Vec<GeometryHandleId>)>, QueryError> {
-    let edges = kernel.extract_edges(parent)?;
-    let faces = kernel.extract_faces(parent)?;
+    let edges = kernel_calls::extract_edges(kernel, parent)?;
+    let faces = kernel_calls::extract_faces(kernel, parent)?;
     edges
         .into_iter()
         .enumerate()
@@ -989,7 +990,7 @@ pub fn siblings_of_face<K: GeometryKernel + ?Sized>(
     parent: GeometryHandleId,
     face_handle: GeometryHandleId,
 ) -> Result<Vec<GeometryHandleId>, QueryError> {
-    let faces = kernel.extract_faces(parent)?;
+    let faces = kernel_calls::extract_faces(kernel, parent)?;
     if !faces.contains(&face_handle) {
         return Err(QueryError::QueryFailed(format!(
             "siblings_of_face: face {face_handle:?} is not a child of parent {parent:?} (was extract_faces(parent) called?)"
@@ -999,8 +1000,8 @@ pub fn siblings_of_face<K: GeometryKernel + ?Sized>(
 }
 
 /// Recover the parent body handle of a sub-shape produced by
-/// [`reify_types::GeometryKernel::extract_edges`] /
-/// [`reify_types::GeometryKernel::extract_faces`].
+/// [`kernel_calls::extract_edges`] /
+/// [`kernel_calls::extract_faces`].
 ///
 /// Implements PRD line 81's `owner_body(sub)` topological walk. The
 /// kernel records the parent on every `extract_*` call (the OCCT kernel
@@ -1182,7 +1183,7 @@ fn classify_edge<K: GeometryKernel + ?Sized>(
     let p = point_on_edge(kernel, edge)?;
     let n1 = outward_normal_at(kernel, faces[0], p)?;
     let n2 = outward_normal_at(kernel, faces[1], p)?;
-    if dot3(n1, n2).clamp(-1.0, 1.0).acos() <= angular_tol_rad {
+    if angle_within(n1, n2, angular_tol_rad) {
         return Ok(None);
     }
     let chord = [n1[0] - n2[0], n1[1] - n2[1], n1[2] - n2[2]];

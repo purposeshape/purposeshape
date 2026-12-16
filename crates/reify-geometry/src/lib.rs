@@ -1,5 +1,5 @@
 use reify_core::hash::ContentHash;
-use reify_ir::{AttributeHistory, BRepProbe, BatchQuery, DenseSdfGrid, ElementOrderTag, ExportError, ExportFormat, ExportOptions, ExportWarning, GeometryError, GeometryHandle, GeometryHandleId, GeometryKernel, GeometryOp, GeometryQuery, ImplicitOptions, KernelAttributeHook, Mesh, MeshIngest, MultiBody, OpHistory, OptionedExport, QueryError, SampledField, ShapeRelease, TessError, TessellatedBody, TopologyExtraction, TopologyTessellation, Value, VolumeMesh, VolumeMeshing, VoxelResolution, VoxelSurfacing, Voxelization};
+use reify_ir::{AttributeHistory, BRepProbe, BatchQuery, DenseSdfGrid, ElementOrderTag, ExportError, ExportFormat, ExportOptions, ExportWarning, GeometryError, GeometryHandle, GeometryHandleId, GeometryKernel, GeometryOp, GeometryQuery, ImplicitOptions, KernelAttributeHook, Mesh, MeshIngest, MultiBody, OpControl, OpHistory, OptionedExport, QueryError, SampledField, ShapeRelease, TessError, TessellatedBody, TopologyExtraction, TopologyTessellation, Value, VolumeMesh, VolumeMeshing, VoxelResolution, VoxelSurfacing, Voxelization};
 
 /// A single-kernel holder that wraps an optional geometry kernel.
 ///
@@ -63,10 +63,11 @@ impl SingleKernelHolder {
 }
 
 // INVARIANT: every `GeometryKernel` method, capability accessors included, is
-// forwarded to the inner kernel, and each `None` arm returns exactly what the
-// trait default returns for this holder. A missing forward is silent: the trait default answers in place of
-// the inner kernel, or reroutes to a different method of it (as
-// `register_mesh_handle`'s default does through `ingest_mesh`). Guarded by
+// forwarded to the inner kernel; with no kernel each accessor answers `None`
+// and each flat method's `None` arm returns exactly what its trait default
+// returns for this holder. A missing flat forward is silent: the trait default
+// answers in place of the inner kernel, or reroutes to a different method of
+// it (as `register_mesh_handle`'s default does through `ingest_mesh`). Guarded by
 // `tests/forwards_every_kernel_method.rs`, which enumerates the trait's methods
 // from reify-ir's source, so a new trait method fails it until it is forwarded
 // here.
@@ -80,14 +81,9 @@ impl GeometryKernel for SingleKernelHolder {
         }
     }
 
-    /// Delegating override for the whole-file-reload teardown (task 5212).
-    ///
-    /// Required by this impl's delegate-EVERY-method invariant: the trait
-    /// default is a silent no-op, so without this the holder would swallow the
-    /// reload reset and leave the inner kernel's native shapes resident — the
-    /// exact unbounded growth `GeometryKernel::reset` exists to bound. The
-    /// `None` arm reproduces the trait default's no-kernel output (nothing to
-    /// reset).
+    /// Forwards the whole-file-reload teardown (task 5212), so the inner
+    /// kernel's native shapes do not stay resident. With no kernel there is
+    /// nothing to reset.
     fn reset(&mut self) {
         if let Some(k) = self.kernel.as_mut() {
             k.reset();
@@ -147,18 +143,6 @@ impl GeometryKernel for SingleKernelHolder {
         }
     }
 
-    fn make_compound(
-        &mut self,
-        handles: &[GeometryHandleId],
-    ) -> Result<reify_ir::GeometryHandle, GeometryError> {
-        match self.kernel.as_mut() {
-            Some(k) => k.make_compound(handles),
-            None => Err(GeometryError::OperationFailed(
-                "make_compound not supported by this kernel".into(),
-            )),
-        }
-    }
-
     fn measure_mesh_deviation(&self, handle: GeometryHandleId, mesh: &Mesh) -> Option<f64> {
         match self.kernel.as_ref() {
             Some(k) => k.measure_mesh_deviation(handle, mesh),
@@ -178,6 +162,19 @@ impl GeometryKernel for SingleKernelHolder {
             None => Err(GeometryError::OperationFailed(
                 "no geometry kernel registered".to_string(),
             )),
+        }
+    }
+
+    fn execute_with_history_controlled(
+        &mut self,
+        op: &GeometryOp,
+        control: &OpControl,
+    ) -> Result<(GeometryHandle, AttributeHistory), GeometryError> {
+        match self.kernel.as_mut() {
+            Some(k) => k.execute_with_history_controlled(op, control),
+            // The trait default reaches this holder's execute_with_history,
+            // whose no-kernel arm is this.
+            None => self.execute_with_history(op),
         }
     }
 
@@ -206,42 +203,6 @@ impl GeometryKernel for SingleKernelHolder {
         }
     }
 
-    fn extract_edges(
-        &mut self,
-        handle: GeometryHandleId,
-    ) -> Result<Vec<GeometryHandleId>, QueryError> {
-        match self.kernel.as_mut() {
-            Some(k) => k.extract_edges(handle),
-            None => Err(QueryError::QueryFailed(
-                "topology extraction not supported by this kernel".into(),
-            )),
-        }
-    }
-
-    fn extract_faces(
-        &mut self,
-        handle: GeometryHandleId,
-    ) -> Result<Vec<GeometryHandleId>, QueryError> {
-        match self.kernel.as_mut() {
-            Some(k) => k.extract_faces(handle),
-            None => Err(QueryError::QueryFailed(
-                "topology extraction not supported by this kernel".into(),
-            )),
-        }
-    }
-
-    fn extract_vertices(
-        &mut self,
-        handle: GeometryHandleId,
-    ) -> Result<Vec<GeometryHandleId>, QueryError> {
-        match self.kernel.as_mut() {
-            Some(k) => k.extract_vertices(handle),
-            None => Err(QueryError::QueryFailed(
-                "topology extraction not supported by this kernel".into(),
-            )),
-        }
-    }
-
     fn densify_grid_to_sampled(
         &mut self,
         handle: GeometryHandleId,
@@ -250,18 +211,6 @@ impl GeometryKernel for SingleKernelHolder {
             Some(k) => k.densify_grid_to_sampled(handle),
             None => Err(QueryError::QueryFailed(
                 "densify_grid_to_sampled not supported by this kernel".into(),
-            )),
-        }
-    }
-
-    fn execute_split(
-        &mut self,
-        op: &GeometryOp,
-    ) -> Result<Vec<GeometryHandleId>, GeometryError> {
-        match self.kernel.as_mut() {
-            Some(k) => k.execute_split(op),
-            None => Err(GeometryError::OperationFailed(
-                "execute_split not supported by this kernel".into(),
             )),
         }
     }

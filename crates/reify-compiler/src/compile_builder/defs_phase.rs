@@ -17,17 +17,16 @@ use std::collections::{HashMap, HashSet};
 use reify_ast::ParsedModule;
 use reify_core::{Diagnostic, DiagnosticLabel, Type};
 
-use crate::CompiledModule;
 use crate::annotations::{
     lower_annotations, optimized_target, validate_annotations, validate_pragmas,
 };
 use crate::compile_builder::ctx::CompilationCtx;
 use crate::name_env;
 use crate::type_resolution::{
-    EnumNameScope, TypeAliasRegistry, convert_type_params, resolve_enum_type,
-    resolve_type_expr_with_aliases, unresolved_alias_body_name,
+    EnumFallback, ResolutionCtx, convert_type_params, resolve_enum_type, resolve_type_expr,
+    unresolved_alias_body_name,
 };
-use crate::types::{CompiledConstraintDef, CompiledConstraintParam};
+use crate::types::{CompiledConstraintDef, CompiledConstraintParam, CompiledModule};
 
 /// Format a constraint-def shadow-warning message for a name collision between two prelude modules.
 ///
@@ -47,27 +46,25 @@ pub(crate) fn format_shadow_warning(name: &str, winner: &str, loser: &str) -> St
 /// resolves param types where possible, and caches the `@optimized` target so
 /// instantiation sites can read it without re-scanning annotations.
 ///
-/// `structure_names` is the set of structure/occurrence names in scope (both
+/// `rctx`'s structures are the structure/occurrence names in scope (both
 /// local and imported via the prelude). A param type name in this set suppresses
 /// the "unknown type" diagnostic for that structure/occurrence spelling. The
 /// resolved type is NOT discarded: it is stored on `CompiledConstraintParam.ty`
 /// and consumed by `expand_constraint_inst`'s arg type check at instantiation
 /// time (task 4546), which skips any param whose `ty` is `None`.
 ///
-/// # Precondition: a live [`EnumNameScope`]
+/// # Precondition: `rctx` carries the enum fallback
 ///
-/// An enum-typed param resolves only while an [`EnumNameScope`] is installed
-/// over the ambient `RESOLUTION_ENUM_NAMES` map; the sole caller,
-/// [`phase_constraint_defs`], installs one across its whole loop (task 6416).
+/// An enum-typed param resolves only when `rctx` carries an enum fallback
+/// ([`ResolutionCtx::with_enum_fallback`]); the sole caller,
+/// [`phase_constraint_defs`], derives one for its whole loop (task 6416).
 /// Without it every such param silently stores `ty: None`, which is the defect
-/// 6416 fixed. Why the scope reaches what it does — and what it does NOT reach
-/// — is argued once, on [`unresolved_alias_body_name`].
+/// 6416 fixed. Why the fallback reaches what it does — and what it does NOT
+/// reach — is argued once, on [`unresolved_alias_body_name`].
 fn compile_constraint_def(
     c: &reify_ast::ConstraintDef,
-    alias_registry: &TypeAliasRegistry,
-    enum_defs: &[reify_ir::EnumDef],
-    trait_names: &HashSet<String>,
-    structure_names: &HashSet<String>,
+    rctx: &ResolutionCtx,
+    enum_defs: &crate::type_resolution::EnumTable,
     diagnostics: &mut Vec<Diagnostic>,
 ) -> CompiledConstraintDef {
     // Extract @optimized target from raw syntax annotations BEFORE lowering so the
@@ -80,7 +77,7 @@ fn compile_constraint_def(
     validate_pragmas(&c.pragmas, "constraint_def", diagnostics);
 
     // Convert syntax TypeParamDecls to compiled TypeParams.
-    let type_params = convert_type_params(&c.type_params);
+    let type_params = convert_type_params(&c.type_params, rctx);
 
     // Build a set of type parameter names so param type resolution can accept them.
     let type_param_names: std::collections::HashSet<String> =
@@ -103,13 +100,10 @@ fn compile_constraint_def(
             // Hoist the resolve call: bind the result so we can (a) check it for
             // the typo diagnostic and (b) store it on CompiledConstraintParam.ty.
             let resolved_ty: Option<Type> = param.type_expr.as_ref().and_then(|te| {
-                resolve_type_expr_with_aliases(
+                resolve_type_expr(
                     te,
-                    &type_param_names,
-                    alias_registry,
+                    &rctx.with_plain_type_params(&type_param_names),
                     diagnostics,
-                    structure_names,
-                    trait_names,
                 )
             });
 
@@ -130,9 +124,9 @@ fn compile_constraint_def(
             if let Some(te) = &param.type_expr
                 && resolved_ty.is_none()
                 && let reify_ast::TypeExprKind::Named { name, .. } = &te.kind
-                && !structure_names.contains(name.as_str())
+                && !rctx.structures().contains(name.as_str())
                 && resolve_enum_type(
-                    &unresolved_alias_body_name(name, alias_registry)
+                    &unresolved_alias_body_name(name, rctx.aliases())
                         .unwrap_or_else(|| name.clone()),
                     enum_defs,
                 )
@@ -149,7 +143,7 @@ fn compile_constraint_def(
                 );
             }
             // Store resolved_ty as None if Type::Error (should not happen in
-            // practice — resolve_type_expr_with_aliases returns None on failure,
+            // practice — resolve_type_expr returns None on failure,
             // not Type::Error — but guard defensively so type_compatible's
             // debug_assert!(!param_ty.is_error()) can never fire via this path).
             let ty = resolved_ty.filter(|t| !t.is_error());
@@ -188,41 +182,36 @@ fn compile_constraint_def(
 pub(crate) fn phase_constraint_defs(
     ctx: &mut CompilationCtx,
     parsed: &ParsedModule,
-    prelude: &[&crate::CompiledModule],
+    prelude: &[&CompiledModule],
     trait_names: &HashSet<String>,
 ) {
-    // Ambient enum scope for constraint-def param type resolution (task
-    // 6416), mirroring entity.rs's struct-param scope and functions.rs's
-    // fn-param/return scopes. Held in this binding for the whole loop: it is an
-    // RAII guard, so dropping it early would uninstall the enums that
-    // `compile_constraint_def`'s params loop depends on.
+    // Enum fallback for constraint-def param type resolution (task 6416),
+    // mirroring entity.rs's struct-param fallback and functions.rs's
+    // fn-param/return ones; `compile_constraint_def`'s params loop depends on
+    // it.
     //
     // Built here, once for the whole loop, rather than inside
-    // `compile_constraint_def`: the scope is the same for every def in the module,
-    // and constructing it clones every name and type-param list in
+    // `compile_constraint_def`: it is the same for every def in the module,
+    // and building it clones every name and type-param list in
     // `ctx.resolution_enums` (prelude ++ local — 38 enums from stdlib alone).
     // Lazily, on the first `Declaration::Constraint`, so a module with zero
     // constraint defs allocates nothing.
-    //
-    // Widening its reach from one def to the whole loop is behaviour-preserving:
-    // the only thing that reads `RESOLUTION_ENUM_NAMES` is type resolution, and
-    // the only type resolution in this phase is the params loop inside
-    // `compile_constraint_def`. `emit_constraint_def_shadow_warnings` below,
-    // which the guard now also spans, compares def NAMES only.
-    let mut enum_scope: Option<EnumNameScope> = None;
+    let mut enum_fallback: Option<EnumFallback> = None;
 
     for decl in &parsed.declarations {
         if let reify_ast::Declaration::Constraint(c) = decl {
-            // Install on first use; the returned reference is not needed — the
-            // guard acts through the thread-local, and `compile_constraint_def`
-            // documents the precondition it satisfies.
-            enum_scope.get_or_insert_with(|| EnumNameScope::new(&ctx.resolution_enums));
+            let fallback =
+                enum_fallback.get_or_insert_with(|| EnumFallback::of(&ctx.resolution_enums));
             let compiled = compile_constraint_def(
                 c,
-                &ctx.alias_registry,
+                &ResolutionCtx::module(
+                    &ctx.alias_registry,
+                    &ctx.resolution_structure_names,
+                    trait_names,
+                    &ctx.enum_shadow,
+                )
+                .with_enum_fallback(fallback),
                 &ctx.resolution_enums,
-                trait_names,
-                &ctx.resolution_structure_names,
                 &mut ctx.diagnostics,
             );
             ctx.constraint_defs.push(compiled);
@@ -240,10 +229,7 @@ pub(crate) fn phase_constraint_defs(
 ///
 /// The entity phase rebuilds the registry fresh without re-emitting these
 /// warnings — they are only reported here, at phase-10.
-fn emit_constraint_def_shadow_warnings(
-    ctx: &mut CompilationCtx,
-    prelude: &[&crate::CompiledModule],
-) {
+fn emit_constraint_def_shadow_warnings(ctx: &mut CompilationCtx, prelude: &[&CompiledModule]) {
     let bindings = name_env::bind::<CompiledConstraintDef, _>(&[], prelude.iter().copied());
     for shadowing in bindings.shadowings() {
         let (Some(winner), Some(shadowed)) = (
@@ -289,8 +275,7 @@ pub(crate) fn build_constraint_def_registry<'a>(
 #[cfg(test)]
 mod tests {
     use super::build_constraint_def_registry;
-    use crate::CompiledModule;
-    use crate::types::{AutoTypeSubstitution, CompiledConstraintDef};
+    use crate::types::{AutoTypeSubstitution, CompiledConstraintDef, CompiledModule};
     use reify_core::{ContentHash, ModulePath, SourceSpan};
 
     fn mk_cd(name: &str, is_pub: bool, span: SourceSpan) -> CompiledConstraintDef {

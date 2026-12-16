@@ -5,6 +5,7 @@ mod fdm_correlations_stdlib_compile;
 mod fdm_stdlib_compile;
 mod geometry_arg_count_span_tests;
 mod geometry_centered_primitives_tests;
+mod geometry_let_order_free_classification;
 mod geometry_let_value_cell_lowering;
 mod geometry_profile_precondition_tests;
 mod geometry_query_inline_arg_tests;

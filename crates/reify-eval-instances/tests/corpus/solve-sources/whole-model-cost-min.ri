@@ -1,0 +1,30 @@
+module whole_model_cost_min
+
+import std.io
+import std.units
+
+structure def Plate : Costed {
+    param supplier          : String = "Acme Sheet Metal"
+    param part_number       : String = "P-1180"
+    param unit_cost         : Money  = 0.50USD
+    param lead_time         : Time   = 48h
+    param quantity_produced : Real   = auto
+    constraint quantity_produced >= 0.0
+    constraint quantity_produced <= 100.0
+}
+
+structure def Spacer : Costed {
+    param supplier          : String = "Misumi"
+    param part_number       : String = "S-2240"
+    param unit_cost         : Money  = 2.25USD
+    param lead_time         : Time   = 72h
+    param quantity_produced : Real   = auto
+    constraint quantity_produced >= 0.0
+    constraint quantity_produced <= 40.0
+}
+
+structure CostAssembly {
+    sub plate : Plate { quantity_produced = auto }
+    sub spacer : Spacer { quantity_produced = auto }
+    minimize cost(self.descendants)
+}

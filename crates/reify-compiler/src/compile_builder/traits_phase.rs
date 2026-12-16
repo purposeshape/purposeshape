@@ -13,7 +13,6 @@ use std::collections::{HashMap, HashSet};
 
 use reify_ast::{FnDef, TraitDecl};
 
-use crate::CompiledModule;
 use crate::annotations::{deprecation_message, emit_deprecation_warning};
 use crate::call_table::CallTable;
 use crate::compile_builder::ctx::CompilationCtx;
@@ -22,7 +21,8 @@ use crate::expr::trait_static_fn_symbol;
 use crate::functions::compile_function;
 use crate::name_env;
 use crate::traits::compile_trait;
-use crate::types::{CompiledTrait, DefaultKind};
+use crate::type_resolution::ResolutionCtx;
+use crate::types::{CompiledModule, CompiledTrait, DefaultKind};
 
 /// Build the trait registry — every trait name bound by [`crate::name_env`]
 /// (NS-P1: local, then imports, then std modules, first wins) — used by
@@ -112,9 +112,12 @@ pub(crate) fn phase_traits(
         let compiled_trait = compile_trait(
             trait_decl,
             &ctx.resolution_enums,
-            &ctx.alias_registry,
-            structure_names,
-            &trait_names,
+            &ResolutionCtx::module(
+                &ctx.alias_registry,
+                structure_names,
+                &trait_names,
+                &ctx.enum_shadow,
+            ),
             &mut ctx.diagnostics,
         );
         ctx.trait_defs.push(compiled_trait);
@@ -181,9 +184,12 @@ fn register_trait_static_fns(
             &namespaced_fn,
             &ctx.resolution_enums,
             CallTable::with_pending(calls_above.functions(), &ctx.fns_with_pending_defaults),
-            &ctx.alias_registry,
-            &ctx.resolution_structure_names,
-            trait_names,
+            &ResolutionCtx::module(
+                &ctx.alias_registry,
+                &ctx.resolution_structure_names,
+                trait_names,
+                &ctx.enum_shadow,
+            ),
             &declared_callables,
             None, // v1: no prelude template registry for static fn bodies
             &mut ctx.diagnostics,

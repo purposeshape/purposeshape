@@ -7,7 +7,7 @@ use std::thread;
 
 use reify_eval_core::{
     Answer, Budget, Builder, Cx, Declaration, Event, Held, Kind, KindId, Outcome, OutsideFailure,
-    Path, Produced, Release, ResourceDeath, Root, Turn,
+    Path, Produced, Ref, Release, ResourceDeath, Root, Turn,
 };
 
 use crate::toy::{self, BoxHandle, BoxShape, Cell, ToyKernel, Watch};
@@ -163,6 +163,10 @@ impl Kind for Fragile {
             .await;
         Produced::Deterministic(Outcome::of(made))
     }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
+    }
 }
 
 fn with_fragile() -> Builder {
@@ -307,6 +311,10 @@ impl Kind for OnUnmade {
         let made = cx.exclusive(|_: &mut Unmade, _| 1_i64).await;
         Produced::Deterministic(Outcome::of(made))
     }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
+    }
 }
 
 #[test]
@@ -355,6 +363,10 @@ impl Kind for MakeShard {
             .await;
         Produced::Deterministic(Outcome::of(shard))
     }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
+    }
 }
 
 /// Makes a shard in `Brittle`, lets it go, and answers 1.
@@ -371,6 +383,10 @@ impl Kind for ThrowShard {
             .await;
         drop(shard);
         Produced::Deterministic(Outcome::of(1))
+    }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
     }
 }
 
@@ -437,5 +453,66 @@ fn a_body_never_observes_an_unready_read() {
     let value = toy::the_value::<i64>(&core.take_events(), &request, &c);
     assert_eq!(*value, 8 + 1);
     assert_eq!(core.counters().body_runs(Cell::ID), 1);
+    core.drain();
+}
+
+/// A resource of its own, beside the toy kernel.
+struct Abacus;
+
+/// Reads the box at "shape" and answers its handle number, read in a
+/// section on `Abacus`.
+struct HandleOnAbacus;
+
+impl Kind for HandleOnAbacus {
+    type Out = i64;
+    const ID: KindId = KindId("toy.handle_on_abacus");
+    const VERSION: u32 = 1;
+
+    async fn run(cx: &Cx) -> Produced<i64> {
+        let shape = match cx.read::<BoxShape>(&Ref::binding("shape")).await {
+            Outcome::Value(shape) => shape,
+            Outcome::Failure(failure) => return Produced::Deterministic(Outcome::Failure(failure)),
+            Outcome::Absent => return Produced::Deterministic(Outcome::Absent),
+        };
+        let handle = cx
+            .exclusive(move |_: &mut Abacus, _| i64::from(shape.handle.0))
+            .await;
+        Produced::Deterministic(Outcome::of(handle))
+    }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
+    }
+}
+
+/// A box is held in the toy kernel, and a handle means something only in
+/// a resource of its type, so a section on a resource of another type is
+/// not refused it, whatever reach that resource is in.
+#[test]
+fn a_thing_held_in_the_toy_kernel_is_not_refused_in_a_section_on_another_resource_type() {
+    let builder = toy::with_every_kind()
+        .kind::<HandleOnAbacus>()
+        .expect("distinct kinds");
+    let mut core = toy::ungated(builder, &Watch::default());
+    core.add_resource(|| Abacus);
+    let mut inputs = vec![toy::named("side", 2_i64)];
+    inputs.extend(toy::root_scope(
+        "root",
+        toy::members([
+            ("s", toy::shape("side")),
+            (
+                "h",
+                Declaration::new(HandleOnAbacus::ID).bind("shape", toy::sibling(&["s"])),
+            ),
+        ]),
+    ));
+    let snapshot = core.snapshot(inputs);
+    let h = toy::member("h");
+
+    let request = core.evaluate(&snapshot, toy::demand([&h]), Budget::unlimited());
+    core.run();
+
+    let answer = toy::the_answer(&core.take_events(), &request, &h);
+    assert_eq!(answer.downcast::<i64>(), Answer::Final(Outcome::of(1)));
     core.drain();
 }

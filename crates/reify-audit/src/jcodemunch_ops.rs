@@ -19,9 +19,9 @@ pub struct DeclSuppression {
     pub has_cfg_test: bool,
     /// The reason text of a `// G-allow:` marker on the declaration, if any.
     /// A `Some` with non-blank content suppresses the finding; `Some("")` /
-    /// whitespace does NOT (mirrors `scripts/audit-orphan-producers.sh`'s
-    /// `G_ALLOW_RE` pattern, `//\s*G-allow:\s*(.+)`, where `(.+)` requires
-    /// content).
+    /// whitespace does NOT. The grammar is
+    /// [`crate::source_shape::g_allow_marker_for`]'s, which
+    /// `scripts/audit-orphan-producers.sh` applies identically.
     pub g_allow_marker: Option<String>,
 }
 
@@ -503,7 +503,7 @@ impl JCodemunchOps for MockJCodemunchOps {
 /// P1 (`p1_producer_orphan`) calls [`ChangedSymbol::opts_out`] on its own, so
 /// the stdlib clause below is the whole of the difference between the two
 /// detectors. Per `f-infra-design.md` §5 P1/P5.
-// G-allow: shared suppression predicate; callers are intra-crate (p5_phantom_done::check_live_path_stranded) — orphan-audit script counts only inter-crate call sites
+// G-allow: shared suppression predicate; callers are intra-crate (p5_phantom_done::live_path::check_live_path_stranded) — orphan-audit script counts only inter-crate call sites
 pub(crate) fn is_symbol_suppressed(symbol: &ChangedSymbol) -> bool {
     symbol.file.starts_with("crates/reify-stdlib/") || symbol.opts_out()
 }

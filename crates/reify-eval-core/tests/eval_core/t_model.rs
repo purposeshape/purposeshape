@@ -36,6 +36,10 @@ impl Kind for Positive {
     fn content(out: &bool) -> Option<Hash128> {
         Some(out.content())
     }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
+    }
 }
 
 /// Reads the bool at "l" first: false answers 1; true answers the sum of
@@ -75,6 +79,10 @@ impl Kind for Fold {
 
     fn content(out: &i64) -> Option<Hash128> {
         Some(out.content())
+    }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
     }
 }
 

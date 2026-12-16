@@ -21,5 +21,6 @@ mod relate_at_auto_lowering_tests;
 mod sketch_block_lowering_tests;
 mod trait_assoc_fn_call_lowering_tests;
 mod trait_assoc_fn_member_lowering_tests;
+mod unexpected_expression_kind_lowering_tests;
 mod unit_expr_lowering_tests;
 mod value_pow_lowering_tests;

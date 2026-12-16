@@ -236,7 +236,10 @@ fn tensegrity_load_result_written_equals_declared() {
         other => panic!("expected ComputeOutcome::Completed, got {other:?}"),
     };
     let engine = reify_test_support::make_engine();
-    assert_eq!(key_set_parity(engine.structure_registry(), &result), Ok(()));
+    assert_eq!(
+        key_set_parity(engine.structure_registry(), &result, &[]),
+        Ok(())
+    );
 }
 
 // ── step-11: slack-mask encoding + failure-path coverage ─────────────────────

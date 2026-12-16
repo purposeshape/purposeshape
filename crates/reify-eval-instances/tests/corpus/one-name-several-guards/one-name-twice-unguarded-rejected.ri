@@ -1,0 +1,4 @@
+structure def Asm {
+    let k : Length = 1mm
+    let k : Length = 2mm
+}

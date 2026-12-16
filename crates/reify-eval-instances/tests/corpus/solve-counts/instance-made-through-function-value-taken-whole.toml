@@ -1,0 +1,17 @@
+tests = '''where the source cannot tell what an instance is given (it is made through a function value), every constraint inside it counts, so a fault the unknown cannot affect takes the unknown's value away.'''
+rule = '''Q1, 2026-12-08: "Also shown: an instance made through a function value is taken whole."'''
+provenance = '''solve catalogue (docs/prds/solve-on-the-core.corpus.md), `instance-made-through-function-value-taken-whole`, from sitting Q1, "What each costs", option 1 ("Where the source cannot tell (an instance made through a function value) the constraint counts, so there, and only in a design that already has a fault the unknown cannot affect, the value form can answer "no value" where the sub form answers a value."); rulings Q1, "Also shown"; specification 1, "Counts" ("Where the source cannot tell (an instance made through a function value), it counts"). The source is the models seat's: the documents give the rule and no source. Turned into this file by the solve plan's leaf α (#11834).'''
+needs = ["counts", "measure", "reference", "solve-report", "real-search"]
+answer_basis = '''FOLLOWS (the statement was shown; the model and its answer were not).'''
+note = '''Existing entry: none. Compile not checked: no tracked `.ri` calls a `let`-bound lambda by name. If `mk(u)` does not compile, the nearest form is a built-in applying the lambda, as `made-instances/instances-made-via-function-and-lambda-counted` does with `generate`. The decision names no path: the instance plan gives no path form for the plate made inside a `let`-bound lambda's body, so the constraint the report names is kept in `as_written`.'''
+options_not_picked = '''not stated.'''
+candidates_line = { holds = "yes", text = '''yes. `AsmF.u`: 10mm, 20mm. Both are turned down (20 mm by the plate's `w >= 2mm`, which counts).''' }
+
+[[candidates.unknown]]
+path = "AsmF.u"
+values = ["10mm", "20mm"]
+
+[[expect]]
+path = "AsmF.u"
+decision = { word = "no-value-fits" }
+as_written = '''value undefined (no value fits); the report names `Plate`'s `w >= 2mm`'''

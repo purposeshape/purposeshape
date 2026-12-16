@@ -1,0 +1,3 @@
+module lib
+fn helper(x: Real) -> Real { x * 10.0 }
+pub fn api(x: Real, k: Real = helper(3.0)) -> Real { x * k }

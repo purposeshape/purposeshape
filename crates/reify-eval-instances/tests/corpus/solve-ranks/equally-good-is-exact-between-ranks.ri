@@ -1,0 +1,5 @@
+structure def BeamL    { param len : Length   constraint len >= 10mm   constraint len <= 100mm   minimize len }
+structure def AsmTilt  { sub a : BeamL { len = auto }   let y : Length = auto
+                         constraint y >= 0mm   constraint y <= 50mm + self.a.len / 1000000   maximize y }
+structure def AsmTiltK { sub a : BeamL { len = auto }   let y : Length = auto
+                         constraint y >= 0mm   constraint y <= 50mm + self.a.len / 1000000   maximize 1000 * y }

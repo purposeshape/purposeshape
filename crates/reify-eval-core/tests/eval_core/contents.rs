@@ -84,11 +84,30 @@ fn a_chain_step_s_links_and_space_enter_a_declaration_s_content() {
         chain(call, &[Link::Site(1), Link::Iteration(2)]).content(),
         chain(call, &[Link::Site(1), Link::Iteration(2)]).content()
     );
+    assert_eq!(
+        chain(call, &[Link::Site(1), Link::Element(7)]).content(),
+        chain(call, &[Link::Site(1), Link::Element(7)]).content()
+    );
     let differing = [
         (
             "a site and an iteration",
             chain(call, &[Link::Site(1)]),
             chain(call, &[Link::Iteration(1)]),
+        ),
+        (
+            "an element and a site",
+            chain(call, &[Link::Element(1)]),
+            chain(call, &[Link::Site(1)]),
+        ),
+        (
+            "an element and an iteration",
+            chain(call, &[Link::Element(1)]),
+            chain(call, &[Link::Iteration(1)]),
+        ),
+        (
+            "two elements",
+            chain(call, &[Link::Element(1)]),
+            chain(call, &[Link::Element(2)]),
         ),
         (
             "the order of the links",

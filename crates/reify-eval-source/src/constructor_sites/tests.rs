@@ -3,7 +3,7 @@
 
 use std::path::Path;
 
-use reify_core::{DefinitionName, InstancePath, ModuleName, PathName, Severity};
+use reify_core::{ChainLink, DefinitionName, InstancePath, ModuleName, PathName, Severity};
 use reify_ir::{CompiledExpr, CompiledExprKind};
 
 use crate::{Definition, SourceOutput, Unit, compile_entry};
@@ -165,14 +165,18 @@ fn a_site_is_chained_by_its_number_and_a_call_in_a_lambda_or_a_quantifiers_predi
          }\n";
     let output = accepted(Path::new("sites.ri"), source);
     let top = definition(&output, &entry("Top"));
-    let chains = |member: &str| -> Vec<Option<Vec<u64>>> {
+    let chains = |member: &str| -> Vec<Option<Vec<ChainLink>>> {
         unit_of(top, member)
             .sites
             .iter()
-            .map(|site| site.chain.as_ref().map(|chain| chain.indices().to_vec()))
+            .map(|site| site.chain.as_ref().map(|chain| chain.links().to_vec()))
             .collect()
     };
-    assert_eq!(chains("e"), [Some(vec![1])], "`f(1mm)` is site 0");
+    assert_eq!(
+        chains("e"),
+        [Some(vec![ChainLink::Number(1)])],
+        "`f(1mm)` is site 0"
+    );
     assert_eq!(
         chains("g"),
         [None],

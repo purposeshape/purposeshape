@@ -97,6 +97,10 @@ impl GeometryKernel for VolumeMeshProducerKernel {
             .and_then(|index| self.stored().get(index as usize).cloned())
             .ok_or(QueryError::InvalidHandle(handle))
     }
+
+    fn reset(&mut self) {}
+
+    reify_ir::no_kernel_capabilities!();
 }
 
 #[cfg(test)]

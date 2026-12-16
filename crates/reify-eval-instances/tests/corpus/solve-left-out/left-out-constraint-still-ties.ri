@@ -1,0 +1,9 @@
+structure def Tie {
+    param load : Force
+    let a : Length = auto
+    let b : Length = auto
+    constraint a >= 5mm
+    constraint a <= 3mm
+    constraint b == 7mm
+    constraint load / (a * b) <= 200MPa
+}

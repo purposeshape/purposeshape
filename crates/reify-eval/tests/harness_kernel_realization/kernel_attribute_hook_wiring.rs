@@ -2,9 +2,9 @@
 //! wiring (task 2875).
 //!
 //! Uses a synthetic `CompiledModule` (two Box primitives + one Union boolean op)
-//! and a `HookKernel<RecordingHookStub>` (a wrapper around `MockGeometryKernel`
-//! that advertises a `KernelAttributeHook` recording every `propagate_attributes`
-//! call) to assert:
+//! and a `MockGeometryKernel` serving a `RecordingHookStub` (a
+//! `KernelAttributeHook` recording every `propagate_attributes` call, set with
+//! `with_attribute_hook`) to assert:
 //!
 //! - The engine dispatches through the hook exactly **once** per
 //!   parent-having op (the Union), passing the correct
@@ -25,7 +25,7 @@ use std::sync::{Arc, Mutex};
 use reify_compiler::{BooleanOp, CompiledGeometryOp, CurveKind, GeomRef, PrimitiveKind, SweepKind};
 use reify_core::{ModulePath, RealizationNodeId, Severity, Type};
 use reify_ir::{
-    AttributeHistory, CompiledExpr, ExportFormat, FeatureId, GeometryError, GeometryHandle,
+    AttributeHistory, BRepKind, CompiledExpr, ExportFormat, FeatureId, GeometryError, GeometryHandle,
     GeometryHandleId, GeometryKernel, GeometryOp, GeometryQuery, KernelAttributeHook,
     KernelAttributeOutcome, Mesh, QueryError, SweepOpHistoryRecords, TessError,
     TopologyAttributeTable, Value,
@@ -46,7 +46,7 @@ struct RecordedCall {
 
 /// `KernelAttributeHook` impl that records every `propagate_attributes` call
 /// into a shared `Arc<Mutex<Vec<RecordedCall>>>` and returns
-/// `Ok(Propagated)`.  Used by `HookRecordingKernel` to assert engine-level
+/// `Ok(Propagated)`.  A `MockGeometryKernel` serves it to assert engine-level
 /// wiring without depending on `ManifoldKernel`.
 struct RecordingHookStub {
     calls: Arc<Mutex<Vec<RecordedCall>>>,
@@ -74,7 +74,7 @@ impl KernelAttributeHook for RecordingHookStub {
 // ─── FailingHookStub ─────────────────────────────────────────────────────────
 
 /// `KernelAttributeHook` impl that always returns a synthetic `QueryError`.
-/// Used by `FailingHookKernel` to assert that hook errors surface as
+/// A `MockGeometryKernel` serves it to assert that hook errors surface as
 /// `Diagnostic::warning` without regressing the realization to Failed.
 struct FailingHookStub;
 
@@ -88,68 +88,6 @@ impl KernelAttributeHook for FailingHookStub {
         _splitting_feature_id: &FeatureId,
     ) -> Result<KernelAttributeOutcome, QueryError> {
         Err(QueryError::QueryFailed("synthetic hook failure".into()))
-    }
-}
-
-// ─── HookKernel<H> — generic hook wrapper ────────────────────────────────────
-
-/// Generic wrapper around [`MockGeometryKernel`] that:
-/// - Overrides `attribute_hook()` to return `Some(&self.hook)`.
-/// - Overrides `execute_with_history` to return `(handle, AttributeHistory::None)`
-///   so the engine reaches the post-`populate_attribute_history` dispatcher slot.
-/// - Forwards all other `GeometryKernel` methods to the inner `MockGeometryKernel`.
-///
-/// Parametrized over the hook type `H: KernelAttributeHook`, so a single
-/// struct covers both the recording (ok) and failing (error) test scenarios
-/// — eliminating the near-identical `HookRecordingKernel` and `FailingHookKernel`
-/// boilerplate.  `OrderingKernel` is kept separate because it requires
-/// distinct `extract_faces`/`extract_edges` overrides.
-struct HookKernel<H: KernelAttributeHook> {
-    inner: MockGeometryKernel,
-    hook: H,
-}
-
-impl<H: KernelAttributeHook> HookKernel<H> {
-    fn new(hook: H) -> Self {
-        Self {
-            inner: MockGeometryKernel::new(),
-            hook,
-        }
-    }
-}
-
-impl<H: KernelAttributeHook> GeometryKernel for HookKernel<H> {
-    fn execute(&mut self, op: &GeometryOp) -> Result<GeometryHandle, GeometryError> {
-        self.inner.execute(op)
-    }
-
-    fn execute_with_history(
-        &mut self,
-        op: &GeometryOp,
-    ) -> Result<(GeometryHandle, AttributeHistory), GeometryError> {
-        let handle = self.inner.execute(op)?;
-        Ok((handle, AttributeHistory::None))
-    }
-
-    fn query(&self, q: &GeometryQuery) -> Result<Value, QueryError> {
-        self.inner.query(q)
-    }
-
-    fn export(
-        &self,
-        handle: GeometryHandleId,
-        format: ExportFormat,
-        writer: &mut dyn std::io::Write,
-    ) -> Result<(), reify_ir::ExportError> {
-        self.inner.export(handle, format, writer)
-    }
-
-    fn tessellate(&self, handle: GeometryHandleId, tolerance: f64) -> Result<Mesh, TessError> {
-        self.inner.tessellate(handle, tolerance)
-    }
-
-    fn attribute_hook(&self) -> Option<&dyn KernelAttributeHook> {
-        Some(&self.hook)
     }
 }
 
@@ -216,7 +154,7 @@ fn wiring_test_module() -> reify_compiler::CompiledModule {
 fn engine_build_invokes_kernel_attribute_hook_for_parent_having_ops_and_skips_primitives() {
     let module = wiring_test_module();
     let calls: Arc<Mutex<Vec<RecordedCall>>> = Arc::new(Mutex::new(Vec::new()));
-    let kernel = HookKernel::new(RecordingHookStub {
+    let kernel = MockGeometryKernel::new().with_attribute_hook(RecordingHookStub {
         calls: Arc::clone(&calls),
     });
     let mut engine = reify_eval::Engine::new(
@@ -283,8 +221,8 @@ fn engine_build_invokes_kernel_attribute_hook_for_parent_having_ops_and_skips_pr
 /// `propagate_attributes` must surface as a `Diagnostic::warning` without
 /// regressing the realization's `geometry_output` to `None`.
 ///
-/// Uses the same `[Box, Box, Union]` module but with `FailingHookKernel`
-/// (every `propagate_attributes` call returns
+/// Uses the same `[Box, Box, Union]` module but with a mock serving
+/// `FailingHookStub` (every `propagate_attributes` call returns
 /// `Err(QueryError::QueryFailed("synthetic hook failure"))`).
 ///
 /// **Red step**: fails until the `Err(e) →  Diagnostic::warning(...)` arm
@@ -293,7 +231,7 @@ fn engine_build_invokes_kernel_attribute_hook_for_parent_having_ops_and_skips_pr
 fn engine_build_kernel_attribute_hook_query_error_surfaces_diagnostic_warning_without_failing_realization()
  {
     let module = wiring_test_module();
-    let kernel = HookKernel::new(FailingHookStub);
+    let kernel = MockGeometryKernel::new().with_attribute_hook(FailingHookStub);
     let mut engine = reify_eval::Engine::new(
         reify_eval::SolverPosture::SolverFree,
         Box::new(MockConstraintChecker::new()),
@@ -343,8 +281,8 @@ fn engine_build_kernel_attribute_hook_query_error_surfaces_diagnostic_warning_wi
 // ─── BRep-first ordering test fixtures ────────────────────────────────────────
 
 /// `KernelAttributeHook` impl that records a "propagate_attributes" event in
-/// the shared event log when `propagate_attributes` is called.  Used by
-/// `OrderingKernel` to assert that `populate_attribute_history`'s
+/// the shared event log when `propagate_attributes` is called.  `OrderingKernel`'s
+/// inner mock serves it, to assert that `populate_attribute_history`'s
 /// `extract_faces` call is recorded **before** this hook fires.
 struct OrderingHookStub {
     event_log: Arc<Mutex<Vec<&'static str>>>,
@@ -369,27 +307,34 @@ impl KernelAttributeHook for OrderingHookStub {
 /// 1. Returns `AttributeHistory::Extrude(SweepOpHistoryRecords::default())`
 ///    for `GeometryOp::Extrude` ops — this triggers `populate_attribute_history`
 ///    to call `kernel.extract_faces` (the BRep population path).
-/// 2. Records a "extract_faces" event in the shared log on each `extract_faces`
-///    call (and returns `Ok(vec![])` so the BRep path proceeds without error).
-/// 3. Returns `Ok(vec![])` from `extract_edges` (needed by
-///    `populate_single_parent_sweep_op` which calls both `extract_faces` and
-///    `extract_edges`).
-/// 4. Advertises `OrderingHookStub` as its hook — so the hook fires for each
-///    parent-having op after `populate_attribute_history` completes.
+/// 2. Forwards every capability accessor to its inner mock, whose topology
+///    extractor records an "extract_faces" event in the shared log on each
+///    face extraction and answers `Ok(vec![])` for faces and edges (both are
+///    called by `populate_single_parent_sweep_op`), so the BRep path proceeds
+///    without error. The inner mock also serves `OrderingHookStub`, so the
+///    hook fires for each parent-having op after `populate_attribute_history`
+///    completes.
 struct OrderingKernel {
     inner: MockGeometryKernel,
-    event_log: Arc<Mutex<Vec<&'static str>>>,
-    hook: OrderingHookStub,
 }
 
 impl OrderingKernel {
     fn new(event_log: Arc<Mutex<Vec<&'static str>>>) -> Self {
+        let extract_log = Arc::clone(&event_log);
         Self {
-            inner: MockGeometryKernel::new(),
-            hook: OrderingHookStub {
-                event_log: Arc::clone(&event_log),
-            },
-            event_log,
+            inner: MockGeometryKernel::new()
+                .with_attribute_hook(OrderingHookStub { event_log })
+                .with_topology_extractor(move |kind, _handle| match kind {
+                    BRepKind::Face => {
+                        // Record that the BRep population path has entered the kernel.
+                        extract_log.lock().unwrap().push("extract_faces");
+                        Ok(vec![])
+                    }
+                    BRepKind::Edge => Ok(vec![]),
+                    other => Err(QueryError::QueryFailed(format!(
+                        "OrderingKernel extracts no {other:?} sub-shapes"
+                    ))),
+                }),
         }
     }
 }
@@ -415,24 +360,6 @@ impl GeometryKernel for OrderingKernel {
         Ok((handle, history))
     }
 
-    fn extract_faces(
-        &mut self,
-        _handle: GeometryHandleId,
-    ) -> Result<Vec<GeometryHandleId>, QueryError> {
-        // Record that the BRep population path has entered the kernel.
-        self.event_log.lock().unwrap().push("extract_faces");
-        Ok(vec![])
-    }
-
-    fn extract_edges(
-        &mut self,
-        _handle: GeometryHandleId,
-    ) -> Result<Vec<GeometryHandleId>, QueryError> {
-        // populate_single_parent_sweep_op calls both extract_faces and extract_edges;
-        // return empty vec so the call succeeds without noise in the event log.
-        Ok(vec![])
-    }
-
     fn query(&self, q: &GeometryQuery) -> Result<Value, QueryError> {
         self.inner.query(q)
     }
@@ -450,9 +377,11 @@ impl GeometryKernel for OrderingKernel {
         self.inner.tessellate(handle, tolerance)
     }
 
-    fn attribute_hook(&self) -> Option<&dyn KernelAttributeHook> {
-        Some(&self.hook)
+    fn reset(&mut self) {
+        self.inner.reset()
     }
+
+    reify_ir::forward_kernel_capabilities!(inner);
 }
 
 /// Synthesised `CompiledModule` with two ops in a single realization:

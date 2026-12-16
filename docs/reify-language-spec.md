@@ -169,34 +169,29 @@ none                // Option<T>: absent value
 
 `undef`, `auto`, `some`, `none` are keywords, not identifiers (§2.10). `undef` can appear anywhere a value expression is expected. `some(value)` and `none` are the constructors for `Option<T>`.
 
-`auto` and `auto(free)` are valid only where an `auto` is the whole value of something the source declares:
+`auto` is valid only where it is the whole value of something the source declares (`auto(free)` is not accepted for a value; see "`auto` is strict" below):
 
 - a `param` default (`param wall_thickness : Length = auto`),
-- an argument of a sub, in its braces (`sub b : Bearing { bore = auto }`) or in its call form,
+- an argument of a sub, in its braces (`sub b : Bearing { bore = auto }`) or in its call form. In the braces the parameter may be named by path through the sub's own subs, to any depth (`sub m : Mid { leaf.t = auto }`, §8.7); a path in the call form is not accepted yet,
 - a typed `let` (`let m : Length = auto`); the annotation is required (§4.7),
 - a placement (`at auto`),
 - an argument of a keyed entry, and an argument written for a collection's elements,
 - a connect-parameter assignment (`connect a -> b { gain = auto }`),
 - a constructor argument (`Bolt(length: auto)`), but only where the call is evaluated exactly once: not inside a lambda, a function body or a quantifier's body, and not in an arm of an `if` or a `match`. `let d = Plate(t: auto)` means `let u : Length = auto` followed by `let d = Plate(t: u)`.
 
-Each such `auto` is one unknown per instance of the declaration, and it belongs to the instance of the definition whose text contains it. An `auto` cannot sit where evaluation may skip it or repeat it an undeclared number of times, so an `auto` in an arm of an `if` or a `match`, in a lambda, in a function body or in a quantifier's body is a compile error. The fix is to put the member under `where`, to use a collection, or to write a typed `let` outside and pass it in.
+Each such `auto` is one unknown per instance of the declaration, and it belongs to the instance of the definition whose text contains it. So an `auto` written as an argument, by name or by path, is its writer's: the sub that receives it decides nothing for that parameter, and everything inside the writer that the unknown can affect counts for it and is used for it, the receiving sub's own constraints and objectives among them (§10.5). A decision moves in no other way: it is never handed down, and never taken by reading it. Where more than one definition writes an argument for the same parameter of the same instance, the one written furthest out holds, plain or `auto`, and what it replaces decides nothing in that instance. A path through a sub under a guard compiles. Where a sub on the path is absent, the built-in verdict on the arguments of the sub the braces are written on is violated, and says to write the assignment under the same guard; written so (`leaf.t = auto where has_leaf`), nothing is given where the sub is absent, and there is no unknown. An `auto` cannot sit where evaluation may skip it or repeat it an undeclared number of times, so an `auto` in an arm of an `if` or a `match`, in a lambda, in a function body or in a quantifier's body is a compile error. The fix is to put the member under `where`, to use a collection, or to write a typed `let` outside and pass it in.
 
 Two more placements are compile errors:
 
 - An `auto` at any binding site in a purpose's body, because a purpose decides nothing (§4.4).
-- In a sub's braces, `let x : T = auto`, and an `auto` as a constructor argument inside a member written there. The `auto` would be in the parent's text while the member is the sub's, so it would have no single owner. Write the `let` in the parent and pass it in. An assignment `bore = auto` in the braces stays valid: it is an argument written by the parent (§8.7).
+- In a sub's braces, `let x : T = auto`, and an `auto` as a constructor argument inside a member written there. For the `let`, the `auto` would be in the parent's text while the member is the sub's, so it would have no single owner: write the `let` in the parent and pass it in. The constructor argument is not accepted yet. An assignment `bore = auto` in the braces stays valid: it is an argument written by the parent (§8.7).
 
 `auto` is **not** a general expression operand. It may not appear as a function-call argument, inside an arithmetic or logical expression, in a `constraint`/`minimize`/`maximize` body, in a field `source`, or in a collection literal. These are parse errors, except a named function-call argument (`clamp(x: auto)`), which parses and is a compile error (`E_AUTO_NOT_AT_BINDING_SITE`). To bound a solver-delegated value, attach a constraint to the binding rather than embedding `auto` in an expression: write `length = auto, length > 2mm`, not `length = auto + 2mm`. (Reconciled 2026-05-26 with the grammar, which admits `auto` only at binding sites; see `docs/prds/auto-binding-site-positions.md`. The prior "anywhere a value expression is expected" wording over-promised relative to the parser.)
 
-**`auto` modes:**
+**`auto` is strict:**
 
-- **Strict `auto` (default):** Resolution requires the resolved value is well-determined -- either uniquely determined by constraints or uniquely optimal under the applicable objective. If the system cannot determine a unique best resolution, strict `auto` is an error.
-- **Free `auto`:** Explicit opt-in for exploration. Returns a feasible solution and triggers a warning that the result is not uniquely determined.
-
-```
-param wall_thickness : Length = auto           // Strict (default)
-param wall_thickness : Length = auto(free)     // Free -- exploration mode
-```
+- **Strict `auto` (default):** Resolution requires the resolved value is well-determined -- either uniquely determined by constraints or uniquely optimal under the applicable objective. If several values are equally good, a strict `auto` has no value, and two of them are reported.
+- **`auto(free)` is not accepted for a value.** A `param` default, a typed `let`, an argument, a constructor argument or a connect parameter written `auto(free)` is a compile error. Where several values are equally good, the writer adds a constraint or an objective. Two forms keep the word: a type argument, `Bearing<auto(free): Seal>`, where the compiler takes the first candidate by fully qualified name and warns (§3.9, §9.3); and a placement, `at auto(free)`.
 
 ### 2.10 Keywords (Complete Post-Review List)
 
@@ -849,6 +844,8 @@ constraint def Coaxial {
 
 Bare expressions in a constraint body are assertions (predicate lines). Default connective between predicate lines is `and` (conjunction). Constraints are first-class entities: named, parameterized, composed, inherited, collected into libraries.
 
+Applying a definition (`constraint Name(param: value, ...)`) substitutes each argument for its parameter in the definition's predicates. The substitution is capture-avoiding: a name in an argument keeps referring to the applying scope even when the definition's body binds the same name with a `forall`/`exists` variable, a lambda parameter or a match-arm binder. The body's binder is renamed; the application is not rejected. For example, a definition `AllAbove` whose body is `forall x in xs: x > limit`, applied with `limit: x`, compares each element with the applying structure's own `x`.
+
 #### 4.1.4 Field Declarations
 
 ```
@@ -1276,7 +1273,8 @@ structure def Fixture {
 | `Tensor<0, N, Q>` | a scalar | legal when its quantity matches `Q`, since a rank-0 tensor is a single scalar value (§3.3.1 "Tensor conversion"): `5m` at `Tensor<0, 3, Length>` is legal and `5kg` is illegal; a bare number is legal only at a dimensionless `Q`; a dimension-generic `Scalar<Q>` is legal, since its dimension is decided only at instantiation |
 | `Field<D, C>` | a field value or a one-parameter lambda | legal when its domain is legal at `D` and its codomain at `C`: a field declared `Length -> Real` at `Field<Point3<Length>, Real>` is illegal (see Known limitations) |
 | `Field<D, C>` | a value that is neither a field nor a lambda | illegal |
-| enum `E` | a value of `E` (generic arguments are not compared) | legal |
+| enum `E` | a value of `E` whose generic arguments agree argument by argument wherever both the field and the argument spell them. An argument not known at compile time, such as a generic `T`, is not compared. A value of `E` whose type carries no arguments is accepted by name; today that includes every variant construction such as `Ok { value: 5mm }` | legal |
+| enum `E` | a value of `E` whose spelled arguments disagree: a `Result<Length, String>` value at a `Result<Force, String>` field or parameter default | illegal |
 | enum `E` | a value of another enum, or a non-enum | illegal |
 | `Selector` (kind-agnostic, §8.12) | a `FaceSelector`, `EdgeSelector`, `VertexSelector` or `BodySelector` | legal (one-way) |
 | `FaceSelector` (or any single-kind selector) | a selector of another kind, or a kind-agnostic `Selector` value | illegal |
@@ -1295,6 +1293,8 @@ structure def Fixture {
 | `String` / `Int` / `Bool` | any type not compatible with it | illegal |
 | `Direction` / `Axis` / `Plane` / `Frame` | any other type, a `Vector3` and another datum type included | illegal: only the same datum type is accepted; a `Vector3` at a `Direction` field is written `dir(x, y, z)` |
 | any field | an argument whose type is unknown at compile time: the result of an earlier error, an unresolved generic `T`, a geometry value, or a trait-typed value | **skipped**, never rejected. The collection-shape check still applies: such a value at a `List`/`Set`/`Map` field is illegal |
+
+The table governs constructor arguments and parameter defaults only. A `let` annotation does not compare an enum's generic arguments: `let b : Result<Force, String> = a`, with `a` a `Result<Length, String>`, is accepted.
 
 The bare-trait row in practice:
 
@@ -1876,7 +1876,7 @@ sub head : SocketHead where head_type == HeadType.Socket { ... }
 // ...
 ```
 
-**Same-name guarded declarations:** The desugaring produces multiple declarations with the same name (`head`) but different types. The declarations are treated as a single logical entity -- external references use the shared name (`self.head`), and the type at any reference site is the union of the possible types, narrowed by the active guard. This exception to the normal "one name per scope" rule does not depend on the guards being provably exclusive (an exhaustive `match` guarantees it, but nothing requires it): one name may be declared under guards the compiler cannot prove exclusive, and it compiles. At run time the name is present, as the declaration whose guard is true, when every other guard is false. Two present at once is a failure that names both. If all are false it is absent. An undefined guard leaves its presence undetermined.
+**Same-name guarded declarations:** The desugaring produces multiple declarations with the same name (`head`) but different types. The declarations are treated as a single logical entity -- external references use the shared name (`self.head`), and the type at any reference site is the union of the possible types, narrowed by the active guard. This exception to the normal "one name per scope" rule does not depend on the guards being provably exclusive (an exhaustive `match` guarantees it, but nothing requires it): one name may be declared under guards the compiler cannot prove exclusive, and it compiles. Two declarations of one name in the same context are a compile error (`OneNameDeclaredTwiceInOneContext`): in one guarded block, under guards whose conditions are the same expression once compiled (for nested guards, the whole chain of guards), or both with no guard. An unguarded declaration beside a guarded one is not in the same context, and two traits' declarations of one cell are governed by §8.8. At run time the name is present, as the declaration whose guard is true, when every other guard is false. Two present at once is a failure that names both. If all are false it is absent. An undefined guard leaves its presence undetermined.
 
 Two declarations of one name that give different kinds of member (a collection and a single sub) are a compile error. A read of a member that only some arms' definitions have compiles, and gives `undef` where the chosen arm lacks it (§6.3).
 
@@ -2137,12 +2137,12 @@ When a sub-entity is instantiated within a parent body, its braces are a special
 
 | Member kind | Meaning |
 |-------------|---------|
-| Parameter assignments | `thickness = 3mm`, optionally guarded: `t = 6mm where thick`. An argument written by the parent; under a false guard the parameter takes its default. `bore = auto` gives the parent an unknown (§2.9) |
+| Parameter assignments | `thickness = 3mm`, optionally guarded: `t = 6mm where thick`. An argument written by the parent; under a false guard the parameter takes its default. `bore = auto` gives the parent an unknown (§2.9). The parameter may be named by path through the sub's own subs, `leaf.t = 4mm`: every hop is a single sub and the last name is a parameter. `leaf.t = auto` gives the parent that unknown at any depth, and the sub it names decides nothing for it. Where a definition in between writes an argument for the same parameter, the one written furthest out holds. Where a sub on the path is absent, the verdict on the arguments of this sub is violated: write the assignment under the same guard |
 | `constraint` | An applied constraint definition and a `forall` block of constraints included. A member of the sub's instance; it bears on that instance's own `auto`, as a constraint of its definition does |
 | `let` without `auto` | A member of the sub's instance, read only by members in the same braces. A name that repeats a member of the sub's definition is a compile error |
 | `connect` | Connect the instance's ports |
 | `where` guards | A guard on the members inside the block |
-| `minimize` / `maximize` | Recorded as objectives of the instance. What they do is the solve design's (§10.5–10.8) |
+| `minimize` / `maximize` | An objective of the sub's instance, written by the parent. It is used for every unknown of the sub's instance, and of the parent, that can affect it, and it ranks as the parent's: before the objectives the sub's own definition writes (§10.5) |
 
 **Not permitted** (each is a compile error):
 - `let x : T = auto`: write the `let` in the parent and pass it in.
@@ -2204,13 +2204,13 @@ structure def TreeBracket {
 
 **`undef` is NOT a valid termination mechanism.** `undef` means "not yet decided," not "structurally absent."
 
-**Resolution order:** Resolution does not cross recursive instance boundaries. Each instance resolves its own `auto` parameters independently. The evaluation graph resolves in dependency order (typically leaves first).
+**Resolution order:** Each instance resolves its own `auto` parameters independently. The evaluation graph resolves in dependency order (typically leaves first).
 
 **Candidate evaluation errors for `auto` resolution (three-category taxonomy):**
 
-1. **Candidate violates a constraint:** Normal solver operation. The candidate is pruned silently.
-2. **All candidates exhausted / no feasible region:** Resolution failure. Propagates as indeterminate with a diagnostic explaining which constraints could not be jointly satisfied.
-3. **Candidate triggers structural or type error:** Propagates as an error. This is a definition error, not a bad candidate -- it indicates a problem in the design itself rather than an infeasible parameter value.
+1. **Candidate violates a constraint:** Normal solver operation. A candidate that violates a constraint that counts is turned down, and a constraint the unknown cannot affect is checked against the result and reported.
+2. **All candidates exhausted / no feasible region:** The unknown has no value, with the constraints that stopped it named.
+3. **Candidate triggers structural or type error:** Propagates as an error. This is a definition error, not a bad candidate -- it indicates a problem in the design itself rather than an infeasible parameter value. A candidate whose trial runs into the limit on the depth of a path is turned down.
 
 ### 8.10 Guarded Declaration Reference Safety
 
@@ -2448,16 +2448,16 @@ This is a tooling/implementation concern, not a language semantics concern: the 
 ### 9.3 `auto` Resolution
 
 - A decision, not an absence.
-- **Strict `auto` (default):** Resolved value must be uniquely determined or uniquely optimal. If not, resolution failure with diagnostic.
-- **Free `auto`:** Returns a feasible solution, warns about non-uniqueness.
+- **Strict `auto` (default):** Resolved value must be uniquely determined or uniquely optimal. If not, the unknown has no value and the report says why.
+- **`auto(free)`** is not accepted for a value (§2.9). As a type argument it keeps its meaning (§3.9 and the tiebreaking rule below).
 
-**Which commands resolve `auto`:** every CLI subcommand that evaluates a model (`reify check` with or without `--strict`, `test`, `build`, `eval` / `run`, `report` and `explain`) and the GUI viewport; the other drivers are covered in §10.2. A driver that does not resolve shows the value as `undef` (`AwaitingSolve`, §9.2.9). A strict `auto` that its constraints bound on one side only is a compile-time error naming the missing bound (e.g. ``no constraint bounds `Flange.radius` above``): the solve could only return the edge of the solver's internal default domain.
+**Which commands resolve `auto`:** every CLI subcommand that evaluates a model (`reify check` with or without `--strict`, `test`, `build`, `eval` / `run`, `report` and `explain`) and the GUI viewport; the other drivers are covered in §10.2. A driver that does not resolve shows the value as `undef` (`AwaitingSolve`, §9.2.9). A strict `auto` that its constraints bound on one side only is a compile-time error naming the missing bound (e.g. ``no constraint bounds `Flange.radius` above``): the solve could only return the edge of the solver's internal default domain. An objective that presses on a strict bound gives a value just inside it. An objective that runs to a side no constraint bounds gives no value.
 
 **`auto` for type parameters:** Valid -- means "pick a type that satisfies the bounds." See §3.9 and `docs/auto-type-param-resolution.md` for the resolution algorithm (per-parameter BFS, cap of 10, lexicographic tiebreak by FQN).
 
 **Interaction with `undef`:** If some parameters are `undef` (not `auto`), the optimizer's result for `auto` parameters is conditional on the `undef` parameters. When `undef` parameters later become determined, dependent `auto` resolutions are invalidated and re-resolved.
 
-**Tiebreaking rule:** When multiple values are equally optimal, a deterministic tiebreaking rule applies (e.g., lexicographic ordering, closest to conventional default). The specific rule matters less than it being deterministic and documented.
+**Tiebreaking rule:** When several values are equally good, an `auto` takes none: it has no value, and two of them are reported (§2.9). A type argument written `auto(free)` is the one exception: the compiler takes the first candidate by fully qualified name, and warns.
 
 ### 9.4 Determinacy Predicates
 
@@ -2565,51 +2565,52 @@ structure def LightweightBracket : Rigid {
 }
 ```
 
-**Multi-objective:** Weighted sum is the default. Lexicographic ordering is an explicit extension. Pareto exploration is a tooling concern, not a language-level construct.
+**Several objectives:** objectives come in ranks, the user's before the used part's (§10.5). Within one definition, objectives of one sense and one dimension are added into one sum. A rank that holds a `minimize` beside a `maximize`, or objectives of two dimensions, keeps the candidates that are best for every objective in it at once; where there are none, the unknowns that rank would choose have no value, and the report says the objectives conflict and names them. Lexicographic ordering within one definition stays an explicit extension. Pareto exploration is a tooling concern, not a language-level construct.
 
 **Discrete, continuous, and mixed problems:** All supported. `auto` may search continuous (wall thickness), discrete (bolt selection), or both. Solver orchestrator dispatches based on parameter types.
 
 ### 10.5 Scope-Level Objectives
 
-Optimization objectives are scoped to the containing entity. Narrowest scope wins.
+An objective chooses only among unknowns whose owner it is inside (§2.9 says whose an unknown is). It is used for every such unknown that can affect it, by any route, the answer of a solve below included, as a constraint inside counts. Nothing is inherited: a sub that writes no objective does not take its container's. Nothing is taken by reading: an objective that reads a value decided below it does not decide that value.
+
+A container that is to choose a value below it takes the decision, by writing `auto` for it in the sub's braces, by path at any depth (§8.7):
 
 ```
-structure def System {
-    minimize total_cost                      // System-level
-    sub bracket : Bracket {
-        minimize mass                        // Subsystem-level
-    }
-    sub housing : Housing {
-        // No local objective -- inherits system-level
-    }
+structure def Leaf { param t : Length = auto   constraint t >= 3mm   constraint t <= 9mm   pub let mass = t * 2 }
+structure def Mid  { sub leaf : Leaf }
+structure def Top {
+    sub m : Mid { leaf.t = auto }      // Top decides leaf.t
+    minimize self.m.leaf.mass          // 3mm
 }
 ```
+
+Without the line in the braces, `Top`'s objective can choose nothing. That is a compile error, which names each unknown the objective reads and the line that would take it. An objective that reads an unknown decided below beside unknowns it can choose is a warning that names the line. An objective that reads no unknown anywhere is a compile error. A constraint that reads an unknown decided below only checks it.
+
+Where objectives from several definitions bear on one unknown, the one written by the user of a part comes before the part's own, and one written in a sub's braces counts as its writer's. Each chooses only among the candidates the earlier ones leave with exactly the same value. Objectives of one rank are combined as §10.4 says.
 
 ### 10.6 Bottom-Up Resolution
 
 Default resolution strategy:
 
 1. Resolve `auto` parameters in leaf scopes using local objectives.
-2. Treat resolved leaf scopes as fixed.
-3. Resolve `auto` parameters in parent scopes using parent's objectives.
+2. An inner instance decides its own unknowns from what it is given, afresh under each value an outer instance tries.
+3. Resolve the parent's own unknowns, those it writes by name or by path, using every objective inside the parent that they can affect, the parent's before its parts' (§10.5).
 4. Continue upward to root.
 
-Bottom-up is an approximation when scopes are coupled. Implementation should detect coupling and surface diagnostics.
+That nesting is the meaning, not an approximation. Where two solves each need the other's answer before either can try anything, the two are a loop. Each answers "cycle", the same whichever is asked for first, and the report names the solves and the reads that close the loop, and says how to decide both in one place. An engine may answer values instead only where exactly one set of values fits, a set fitting when each solve's answer is what its own trials give with the others' held (`docs/evaluation-core-contract.md`, sections 6 and 8).
 
 ### 10.7 Default Objectives
 
-If no objective is specified, the default objective applies (provided by the standard library); a purpose never supplies one, since it only checks (§4.4). Expected default: robustness-oriented -- among feasible values, prefer those maximizing distance from constraint boundaries (centrality in the feasible region).
+The default chooses a real-valued unknown only where no objective the solve uses reads it directly; an unknown such an objective reads and leaves with several values has no value, and two are reported. A purpose never supplies an objective, since it only checks (§4.4). For one such unknown, with the others held, the default is the midpoint of the widest unbroken stretch of values that fit. An `==` is met first and never ends a stretch; a `!=` ends one; a strict and a non-strict bound give the same default. Two widest stretches of equal width leave the unknown with no value, and both midpoints are reported. A stretch that ends only at the edge of the range a search looks in gives no value, naming the missing bound. The default never ranks two candidates that differ in an integer, boolean or enumeration unknown. For several such unknowns tied together, the default is the candidate whose smallest room (how far one unknown can move alone before the candidate stops fitting) is largest, then the next; rooms of different dimensions are never compared.
 
-**Legibility:** Designer can always query what objective governs a given `auto` resolution.
-**Override:** Any scope can override with a local `minimize`/`maximize`.
+**Legibility:** Designer can always query what objective governs a given `auto` resolution: a solve's result records the objectives it used, rank by rank.
+**Order:** an objective written by the user of a part comes before the part's own, and one written in a sub's braces counts as its writer's (§10.5). A written objective narrows the choice first; the default chooses only what no objective reads.
 
 **Domain library smart defaults via `@solver_hint`:** Domain libraries can register smarter defaults for specific parameter types via the `@solver_hint` annotation (e.g., bolt length snaps to next standard size, sheet thickness snaps to available stock). Unlike `@optimized` (which provides a semantically equivalent fast path), `@solver_hint` changes solver behavior -- it provides domain-specific guidance about feasible values, preferred search strategies, or discrete candidate sets. See Section 12.1.
 
-**Conflicting objectives:** Two objectives in the same scope that conflict without weighting = error. Designer must combine into weighted objective or establish lexicographic priority.
+**Conflicting objectives:** a `minimize` beside a `maximize`, or objectives of two dimensions, in one rank conflict only where no candidate left is best for all of them at once; the unknowns that rank would choose then have no value, and the report names both (§10.4).
 
-**See also:** a `Money`-dimensioned objective gets a dedicated robustness floor by default, plus the `cost_robustness_tradeoff` dial to override it -- see §10.8.
-
-### 10.8 Cost Objectives and the Robustness Floor
+### 10.8 Cost Objectives
 
 **Cost-as-objective.** Cost introduces no new aggregation construct: it is an ordinary `Money`-dimensioned `minimize` objective over the scope's own continuous auto parameters (and constants / material-property literals), e.g.:
 
@@ -2617,27 +2618,19 @@ If no objective is specified, the default objective applies (provided by the sta
 minimize price_per_kg * density * volume_expr(self.thickness)
 ```
 
-`cost(<collection-expr>)` is the cost-aggregation builtin (M-WHOLE γ): it sums the `line_cost` of every `Costed`-conforming element of a collection expression -- typically `self.descendants` -- into a single `Scalar<Money>`. Non-`Costed` elements are filtered out before any `line_cost` lookup happens, so they are safely excluded rather than erroring on an absent `line_cost`. `cost(...)` reaches DEPTH-1 descendants only: direct `sub`s and top-level collection elements. A `Costed` cell nested a further level down is a different, v1-boundary case, not a silent exclusion: it still passes the conformance filter, but its `line_cost` does not resolve at that nested instance path, so the unresolved reference is `Undef` and poisons the whole aggregate to `Undef` rather than just omitting that one line -- keep `Costed` cells at depth-1 when using `cost(...)` in this slice. `cost(filter(self.descendants, Costed))` is an equivalent explicit passthrough. See `examples/cost_subtree_aggregate.ri`, covered end-to-end by `crates/reify-eval/tests/cost_subtree_aggregate_eval.rs`. Bound to a plain expression (e.g. via `let`), `cost(...)` is purely observational: it is intended to read already-resolved child cost (subject to the resolution boundary below) and does not by itself put a parent objective in joint control of child `auto` parameters -- that distinct, separately-gated capability is described under "Subtree / whole-model cost" below.
+`cost(<collection-expr>)` is the cost-aggregation builtin (M-WHOLE γ): it sums the `line_cost` of every `Costed`-conforming element of a collection expression -- typically `self.descendants` -- into a single `Scalar<Money>`. Non-`Costed` elements are filtered out before any `line_cost` lookup happens, so they are safely excluded rather than erroring on an absent `line_cost`. `cost(...)` reaches DEPTH-1 descendants only: direct `sub`s and top-level collection elements. A `Costed` cell nested a further level down is a different, v1-boundary case, not a silent exclusion: it still passes the conformance filter, but its `line_cost` does not resolve at that nested instance path, so the unresolved reference is `Undef` and poisons the whole aggregate to `Undef` rather than just omitting that one line -- keep `Costed` cells at depth-1 when using `cost(...)` in this slice. `cost(filter(self.descendants, Costed))` is an equivalent explicit passthrough. See `examples/cost_subtree_aggregate.ri`, covered end-to-end by `crates/reify-eval/tests/cost_subtree_aggregate_eval.rs`. `cost(...)` is a read like any other: an objective over it chooses only what its owner decides (§10.5), as "Subtree / whole-model cost" below says.
 
 **Known limitation (#5835).** One boundary applies to that observational form regardless of coupling: when the aggregated child cell is itself resolved by the solver in a cross-sub scope (a child `auto` feeding `line_cost`), a parent-scope `let` reading that cost stays `Undef` post-solve today -- in BOTH the merged and the no-cluster frozen-cascade shapes -- so read the child's own cells instead. That is an engine gap, not a language rule. See the known-limitation pin `crates/reify-eval/tests/joint_drive_expansion_boundary.rs::parent_let_total_cost_is_declared_but_stays_unresolved_in_both_halves`, which asserts exactly that in both halves, and the "Reading the result" section of `examples/whole_model_joint_drive.ri`. A `let` over children whose `line_cost` folds from constants alone is unaffected -- `examples/cost_subtree_aggregate.ri` resolves its `subtree_cost` to 42.64 USD.
 
 A scope that is itself `Costed` (the BOM cost-rollup trait -- see `docs/prds/v0_6/io-lifecycle-bom-cost.md`) may instead write `minimize self.line_cost` whenever `line_cost` is closed-form in the scope's own auto parameters. See `examples/continuous_cost_min.ri` for a runnable end-to-end example.
 
-**Subtree / whole-model cost.** A parent's `minimize cost(self.descendants)`, written INLINED in the `minimize` -- never behind a `let` -- forms a merged solve cluster spanning parent and child, so the child's `auto` parameters are jointly resolved under the parent's cost objective rather than treated as frozen constants read bottom-up (M-WHOLE β/δ + the joint-drive seam). See `docs/prds/v0_6/whole-model-objective-coupling.md` (M-WHOLE) and `docs/prds/v0_6/whole-model-joint-drive-seam.md` for the coupling mechanism. Worked example: `examples/whole_model_joint_drive.ri`, asserted end-to-end by `crates/reify-eval/tests/joint_drive_expansion_boundary.rs::bt5_parent_objective_drives_child_auto_strictly_below_the_frozen_cascade` (the child auto resolves strictly below its frozen-cascade freeze; the merged whole-assembly cost strictly below the frozen baseline). This is a v1 slice with real boundaries, not an aspirational note: the aggregate must stay inlined in the `minimize` to couple -- an unexpanded `let subtree = cost(...)` followed by `minimize subtree` forms no cluster at all (the example file's header works this boundary case in detail); only depth-1 `Costed` descendants participate (as above); the coupled structure must be reachable by exactly one non-collection instance path for the parent-side surfacing to resolve; and a cluster wider than a fixed auto-dimension cap degrades to the ordinary bottom-up frozen-approximate solve plus a `W_COUPLING_APPROXIMATED` diagnostic instead of failing outright.
+**Subtree / whole-model cost.** A parent may minimise the cost of its parts: `minimize cost(self.descendants)`. Like any objective it chooses only the unknowns whose owner it is inside (§10.5), so each quantity it is to choose is claimed in the parent: in the sub's braces by name or by path (`sub plate : Plate { quantity_produced = auto }`), or as a constructor argument one level down (`sub plate = Plate(quantity_produced: auto)`). Nothing is merged. The parent's solve chooses the claimed unknowns, and an unknown left to a part is decided by that part, afresh under each value the parent tries (§10.6). An aggregate named first (`let subtree = cost(self.descendants)`, then `minimize subtree`) is the same objective, since a `let` is transparent. There is no cap on the number of unknowns, and nothing is approximated. With no claim the objective can choose nothing: that is the compile error of §10.5, naming each part's unknown and the line to write.
 
-**The robustness floor.** When a scope's resolved objective is `Money`-dimensioned and the scope has at least one inequality constraint, the solver synthesizes a **robustness floor**: every inequality's signed slack must be at least a margin `m` (`slack_i >= m`), and cost is minimized subject to that floor. This holds the resolved value strictly off the binding constraint -- pure cost-minimization would otherwise park the value exactly on the boundary, a fragile, zero-margin design. Non-`Money` objectives are unchanged by this default: the dimension trigger confines the new behavior to cost objectives, so existing objectives (e.g. a mass/stiffness weighted sum) produce byte-for-byte the same problem as before.
+**A `Money` objective is an objective like any other.** No margin is added. A margin is written in the constraint where it is wanted, and an objective that presses on a strict bound gives a value just inside it (§9.3).
 
-Applying the floor is loud, not silent: it emits a `RobustnessFloorApplied` Info diagnostic naming `cost_robustness_tradeoff(cost_expr, lambda)` (below) as the override. When the floor cannot be satisfied -- no point in the feasible region has slack >= `m` -- the solver reports the distinct `E_ROBUSTNESS_FLOOR_INFEASIBLE` diagnostic ("infeasible under robustness floor ...; relax opposing constraints or widen the tolerance margin") instead of the ordinary "constraints could not be satisfied" diagnostic every other infeasible solve reports. The margin `m` is a configurable default today; deriving it from the per-purpose tolerance scope is a deferred enhancement. See `examples/continuous_cost_min.ri`: a wall-thickness parameter is held off its 2mm stress/clearance boundary, with exactly one `RobustnessFloorApplied` Info diagnostic.
+`minimize cost_robustness_tradeoff(...)` is not accepted: it is a compile error.
 
-**The `cost_robustness_tradeoff` override.** `minimize cost_robustness_tradeoff(<money-expr>, <lambda>)` is recognized by the compiler as a special objective form, where `lambda` must be a compile-time-known `Real` in `[0, 1]`. Its semantics are a normalized two-anchor blend: the solver solves the two anchor points (minimum cost, maximum robustness), normalizes each term to `[0, 1]` over its own anchor range, and minimizes `lambda * cost_hat + (1 - lambda) * (-robustness_hat)`. `lambda = 1` resolves to pure cost -- the argmin of the cost expression, which is the constraint boundary only when the cost is MONOTONE; `lambda = 0` resolves to the robustness-oriented centrality default (§10.7) -- the max-min-slack point, which is the *geometric* Chebyshev centre only when every constraint has unit gradient. Both qualifications are spelled out two paragraphs below. Intermediate values resolve to a normalized blend between the two. Normalization keeps `lambda` a true dimensionless dial and avoids the `USD + length` incoherence a naive weighted sum would have. When `cost_robustness_tradeoff` is present in a scope's objective, it replaces that scope's robustness-floor default above -- the user has taken explicit control.
-
-Malformed calls report a diagnostic, never a panic: `E_COST_TRADEOFF_NON_MONEY` when the first argument is not `Money`-dimensioned, `E_COST_TRADEOFF_INVALID_LAMBDA` when `lambda` is outside `[0, 1]` or not compile-time-known, and `E_COST_TRADEOFF_ARITY` for the wrong number of arguments. See `examples/cost_robustness_tradeoff.ri`: one `Money` cost and one constraint set swept across `lambda = 1`, `lambda = 0.5`, and `lambda = 0`. Two features of that example are deliberate, and each pins one anchor to an independently-derived target. Its cost has a closed-form INTERIOR optimum (`5USD * (t/1mm + 25mm/t)`, minimised at `sqrt(1mm * 25mm) = 5mm`), so `lambda = 1` resolves there; and its constraints are ASYMMETRIC (`t > 1mm`, `t < 25mm`, `t * 2 < 30mm`), so the centrality default's argmax `31/3 mm` is a different point from the solver's constraint-derived starting midpoint -- and `lambda = 0` resolves there, matched by an objectiveless `CentralityReference` structure in the same file. `lambda = 0.5` lands strictly between, and all three are separated from the seed.
-
-Two qualifications on those anchor names. **(1) Naming.** The `lambda = 0` target is the max-min-SLACK point, not the *geometric* Chebyshev centre of the feasible region (the largest ball inscribed in `(1mm, 15mm)` is centred at `8mm`): `collect_slack_terms` folds each inequality's signed slack un-normalised by that constraint's gradient, so a scaled constraint such as `t * 2 < 30mm` weighs double its geometric distance. The two coincide when every constraint has unit gradient -- the usual case, and the reason "Chebyshev centre" is the customary shorthand for the §10.7 default -- but `lambda = 0` is defined to reduce to the ENGINE's centrality objective, so the max-min-slack point is contract-correct whenever they differ. **(2) Layer.** BOTH `lambda = 1` forms are observable at today's eval layer -- the general one (the argmin of the cost) and the zero-margin *boundary* special case. `.ri`-compiled `auto` params still get `bounds: None`, so `effective_bounds` supplies only the wide `Length` default `[1um, 10m]`; the tradeoff form therefore derives its clamp box from the constraints themselves, strict bounds included, because the boundary is precisely this form's contracted `lambda = 1` answer. A floor-free monotone `lambda = 1` consequently reaches that boundary instead of drifting infeasible into the solver's seed-reporting safety net (task #6465). Measured at the eval layer, monotone `5USD * (t / 1mm)` under `1mm < t < 4mm`: `lambda = 1` resolves the nearest representable value above `1mm` regardless of seed, so the strict `t > 1mm` holds and `reify check` passes; `lambda = 0` resolves the `2.5mm` centre. The example nonetheless uses an interior optimum, for an independent reason: an interior `lambda = 1` target is a *different point* from the `lambda = 0` centrality argmax, which is what makes the sweep's two anchors distinguishable. Both forms are also verified at the solver layer (`crates/reify-constraints/tests/cost_robustness_tradeoff_blend.rs`).
-
-The derivations behind both qualifications -- and the measured values -- are OWNED by that example file's header, not restated here or in the PRD (`docs/prds/v0_6/continuous-cost-minimisation.md` §2.4 carries the PRD-side citation).
-
-**Deferred capabilities -- where the rest lives.** This section covers only single-aspect, closed-form, in-scope cost objectives. Three extensions are named successors to the owning PRD, `docs/prds/v0_6/continuous-cost-minimisation.md`, and remain deferred. (A fourth, subtree/whole-model cost, was originally scoped here too; it has since landed -- see "Subtree / whole-model cost" above.)
+**Deferred capabilities -- where the rest lives.** This section covers only single-aspect, closed-form, in-scope cost objectives. Three extensions are named successors to the owning PRD, `docs/prds/v0_6/continuous-cost-minimisation.md`, and remain deferred. (A fourth, a parent's objective over its parts' cost, is "Subtree / whole-model cost" above.)
 
 - **Discrete / mixed cost.** Supplier, stock-size, or count selection needs an enumeration/decomposition harness and a ranked-result carrier, `docs/prds/v0_6/ranked-solve-result.md` (F-result). The discrete cost-selection PRD itself, `docs/prds/v0_6/discrete-cost-minimisation.md` (PRD 2), is queued and not yet authored.
 - **Geometry-dependent (material / waste) cost.** Cost that depends on realized kernel geometry (volume times density, offcut/nesting) can't be evaluated in the solver's inner loop, which sees only the parameter value map, never kernel output. Tracked at `docs/prds/v0_6/material-waste-cost-minimisation.md` (M-WASTE).
@@ -3332,4 +3325,4 @@ where
 | 15 | Complex number literal syntax | Deferred | `3.2 + 4.1j` sugar |
 | 16 | `AffineMap` type for non-rigid transforms | Realized (v0.6) | Non-rigid affine maps (non-uniform scale, shear, reflection): `affine_scale` / `affine_shear_*` / `affine_map` / `affine_from_transform` constructors, `affine_compose` / `affine_inverse` / `determinant` algebra, `affine_apply` kernel application (`gp_GTrsf`). See docs/prds/v0_6/affine-map-type.md. |
 | 17 | Differential operators full implementation | v0.1+ | `@optimized`; may be partial in early versions |
-| 18 | Continuous closed-form cost minimization | Realized (v0.6) | `Money`-dimensioned objectives get a robustness-floor default plus the `cost_robustness_tradeoff(cost_expr, lambda)` override (§10.8); subtree/whole-model cost (joint parent/child coupling) has since landed too (§10.8), leaving discrete, geometry-dependent, and multi-aspect cost deferred to named successors. See docs/prds/v0_6/continuous-cost-minimisation.md. |
+| 18 | Continuous closed-form cost minimization | Realized (v0.6) | `Money`-dimensioned objectives are objectives like any other (§10.8); a parent's objective over its parts' cost chooses what the parent claims (§10.5, §10.8), leaving discrete, geometry-dependent, and multi-aspect cost deferred to named successors. See docs/prds/v0_6/continuous-cost-minimisation.md. |

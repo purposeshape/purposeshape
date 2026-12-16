@@ -1,0 +1,10 @@
+import libs
+
+structure def Plate { param u : Length = 700mm }
+
+fn thick(x: Sq) -> Length { x.u }
+
+structure def S {
+    sub p : Plate
+    let tt = thick(p)
+}

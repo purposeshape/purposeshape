@@ -1,0 +1,8 @@
+module libc
+
+unit blip : Length = 0.01
+
+pub constraint def BigU {
+    param v: Length
+    v > 1blip
+}

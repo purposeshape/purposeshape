@@ -29,6 +29,7 @@ tree-sitter.workspace = true
 tree-sitter-reify.workspace = true
 reify-test-support.workspace = true
 reify-ast.workspace = true
+tempfile.workspace = true
 # Self-pull with the test-solver feature so the corpus runner can load its
 # entries with the test solver registered.
 reify-eval-instances = { path = ".", features = ["test-solver"] }

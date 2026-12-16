@@ -5,7 +5,7 @@ use crate::geometry_traits_inference::{
     InferredTraits, LetBindingEnv, SubRefEnv, infer_traits_for_expr_in_env,
     infer_traits_for_op_in_env,
 };
-use crate::{TopologyTemplate, ValueCellKind};
+use crate::types::{TopologyTemplate, ValueCellKind};
 use reify_core::ValueCellId;
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -241,7 +241,7 @@ impl SubRefEnv for SiblingSubEnv<'_, '_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{
+    use crate::types::{
         CompiledGeometryOp, EntityKind, PrimitiveKind, RealizationDecl, ValueCellDecl, Visibility,
     };
     use reify_core::{ContentHash, RealizationNodeId, SourceSpan, Type};

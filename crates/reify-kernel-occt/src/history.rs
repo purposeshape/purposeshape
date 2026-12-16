@@ -17,6 +17,7 @@ use crate::op_args::{
     validate_extrude_distance, validate_loft_profile_count, validate_positive_finite,
     validate_revolve_params,
 };
+use crate::boolean_progress::BooleanProgressPort;
 use crate::shape_store::{ReprPolicy, ShapeStore, SubShapeKind};
 use crate::sweep_pose::validate_sweep_pose;
 
@@ -24,13 +25,14 @@ pub(crate) fn boolean_fuse_with_history(
     store: &mut ShapeStore,
     left: GeometryHandleId,
     right: GeometryHandleId,
+    port: &BooleanProgressPort,
 ) -> Result<(GeometryHandle, BooleanOpHistoryRecords), GeometryError> {
     // Run the FFI call inside a scope that drops the shared borrow of the
     // store before we insert into it.
     let (result_shape, records) = {
         let l = store.get(left)?;
         let r = store.get(right)?;
-        let history = ffi::ffi::boolean_fuse_with_history(l, r)
+        let history = ffi::ffi::boolean_fuse_with_history(l, r, port)
             .map_err(FfiFault::from)?;
         decode_boolean_history(history)
     };
@@ -42,11 +44,12 @@ pub(crate) fn boolean_cut_with_history(
     store: &mut ShapeStore,
     left: GeometryHandleId,
     right: GeometryHandleId,
+    port: &BooleanProgressPort,
 ) -> Result<(GeometryHandle, BooleanOpHistoryRecords), GeometryError> {
     let (result_shape, records) = {
         let l = store.get(left)?;
         let r = store.get(right)?;
-        let history = ffi::ffi::boolean_cut_with_history(l, r)
+        let history = ffi::ffi::boolean_cut_with_history(l, r, port)
             .map_err(FfiFault::from)?;
         decode_boolean_history(history)
     };
@@ -58,11 +61,12 @@ pub(crate) fn boolean_common_with_history(
     store: &mut ShapeStore,
     left: GeometryHandleId,
     right: GeometryHandleId,
+    port: &BooleanProgressPort,
 ) -> Result<(GeometryHandle, BooleanOpHistoryRecords), GeometryError> {
     let (result_shape, records) = {
         let l = store.get(left)?;
         let r = store.get(right)?;
-        let history = ffi::ffi::boolean_common_with_history(l, r)
+        let history = ffi::ffi::boolean_common_with_history(l, r, port)
             .map_err(FfiFault::from)?;
         decode_boolean_history(history)
     };

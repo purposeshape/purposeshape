@@ -1,0 +1,7 @@
+module lib
+
+type Score = Length
+
+pub trait Scored {
+    fn g(self, x: Score) -> Length { x }
+}

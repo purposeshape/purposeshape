@@ -1,5 +1,7 @@
 use super::*;
 use crate::convert::offset_to_position;
+use crate::cursor::parse_error_fixtures::{MEMBER_CONTINUATION_SRC, assert_parse_error_spans};
+use crate::references::prepare_rename;
 use crate::references::test_support::apply_edits;
 use crate::test_fixtures::{NAMED_DECL_SNIPPETS, occurrences, parse_one_clean, span_of};
 use reify_ast::MemberDecl;
@@ -30,6 +32,11 @@ const PARTS_SRC: &str = "structure Hole {\n    param diameter: Length = 10mm\n}"
 /// `sub hole = Bore()` re-parses clean (Invariant 5).
 #[allow(dead_code)]
 const MAIN_SRC: &str = "import parts.Hole\nstructure Assembly {\n    sub hole = Hole()\n}";
+
+/// main.ri with the paren-less `sub hole = Hole`: a syntax error, so error
+/// recovery drops the statement and the AST holds nothing at the second
+/// `Hole`.
+const LOST_MAIN_SRC: &str = "import parts.Hole\nstructure Assembly {\n    sub hole = Hole\n}";
 
 /// URI of the home module (`parts.ri`).
 #[allow(dead_code)]
@@ -637,8 +644,8 @@ fn cross_file_declaration_kind_admission_tracks_use_site_coverage() {
     //     That is a LEAF to `collect_idents_in_expr`, and its
     //     `UnitExpr::Unit(String)` (ast.rs:196) carries NO span, so there is
     //     nothing in the AST for any collector to push.
-    //   - Even a spanned suffix would not help the user: `find_word_at_offset`
-    //     FUSES `5meter` into the single word `"5meter"`, pinned by
+    //   - Even a spanned suffix would not help the user: the cursor's word
+    //     scan FUSES `5meter` into the single word `"5meter"`, pinned by
     //     `goto_def::tests::
     //     goto_def_unit_suffixed_literal_does_not_resolve_to_its_unit_declaration`,
     //     so goto-def and rename cannot be INVOKED from that position at all.
@@ -1259,4 +1266,134 @@ fn compute_rename_cross_file_rejects_invalid_new_names() {
             "illegal new_name {bad:?} must be refused"
         );
     }
+}
+
+// --- task #9325: a declaration name inside a comment is no reference ---
+
+#[test]
+fn cross_file_producers_refuse_a_declaration_name_inside_a_comment() {
+    let source = "structure Bolt {\n    param d : Length = 1mm // mentions Bolt here\n}";
+    let parsed = parse_one_clean(source, "test");
+    let in_comment = crate::test_fixtures::word_occurrences(source, "Bolt")[1];
+    let pos = offset_to_position(source, in_comment as u32);
+    let uri = Url::parse("file:///test.ri").unwrap();
+    let no_import = |_: &str| -> Option<(Url, String)> { None };
+    assert_eq!(
+        prepare_rename_cross_file(source, &parsed, &uri, pos, &no_import),
+        None
+    );
+    assert_eq!(
+        compute_references_cross_file(source, &parsed, &uri, pos, true, &[], &no_import),
+        None
+    );
+}
+
+#[test]
+fn cross_file_references_from_a_name_in_a_statement_the_parse_lost_reach_its_declaration() {
+    let docs = workspace_docs(&[(parts_uri(), PARTS_SRC), (main_uri(), LOST_MAIN_SRC)]);
+    let mut map = HashMap::new();
+    map.insert("parts".to_string(), (parts_uri(), PARTS_SRC.to_string()));
+    let resolver = mock_resolver(map);
+    let parsed_main = reify_syntax::parse(LOST_MAIN_SRC, ModulePath::single("main"));
+    let lost = occurrences(LOST_MAIN_SRC, "Hole")[1];
+    assert_parse_error_spans(&parsed_main, lost);
+
+    let got = compute_references_cross_file(
+        LOST_MAIN_SRC,
+        &parsed_main,
+        &main_uri(),
+        offset_to_position(LOST_MAIN_SRC, lost as u32),
+        true,
+        &docs,
+        &resolver,
+    )
+    .expect("a name in lost text reaches its cross-file reference set");
+    // The set is collected from the AST, so it holds the home declaration and
+    // the import entity token but not the lost `Hole` under the cursor. That
+    // absence is why a cross-file rename refuses to start there (see
+    // `cross_file_rename_refuses_to_start_in_text_the_parse_lost`): a change
+    // that starts collecting lost tokens shows up here first.
+    let expected = sorted_locations(vec![
+        loc_at(
+            parts_uri(),
+            PARTS_SRC,
+            occurrences(PARTS_SRC, "Hole")[0],
+            "Hole",
+        ),
+        loc_at(
+            main_uri(),
+            LOST_MAIN_SRC,
+            occurrences(LOST_MAIN_SRC, "Hole")[0],
+            "Hole",
+        ),
+    ]);
+    assert_eq!(sorted_locations(got), expected);
+}
+
+#[test]
+fn cross_file_rename_refuses_to_start_in_text_the_parse_lost() {
+    let (_docs, resolver) = canonical_workspace();
+    let parsed_main = reify_syntax::parse(MAIN_SRC, ModulePath::single("main"));
+    let main_use = occurrences(MAIN_SRC, "Hole")[1];
+    assert!(
+        prepare_rename_cross_file(
+            MAIN_SRC,
+            &parsed_main,
+            &main_uri(),
+            offset_to_position(MAIN_SRC, main_use as u32),
+            &resolver,
+        )
+        .is_some(),
+        "contrast: the parsed `Hole()` use is a rename start"
+    );
+
+    // The token under the cursor is not in the AST, so it cannot be in the
+    // edit set: a rename from it would leave it unrenamed.
+    let docs = workspace_docs(&[(parts_uri(), PARTS_SRC), (main_uri(), LOST_MAIN_SRC)]);
+    let parsed_lost = reify_syntax::parse(LOST_MAIN_SRC, ModulePath::single("main"));
+    let lost = occurrences(LOST_MAIN_SRC, "Hole")[1];
+    assert_parse_error_spans(&parsed_lost, lost);
+    let pos = offset_to_position(LOST_MAIN_SRC, lost as u32);
+    assert_eq!(
+        prepare_rename_cross_file(LOST_MAIN_SRC, &parsed_lost, &main_uri(), pos, &resolver),
+        None,
+        "prepare refuses a rename started in lost text"
+    );
+    assert_eq!(
+        compute_rename_cross_file(
+            LOST_MAIN_SRC,
+            &parsed_lost,
+            &main_uri(),
+            pos,
+            "Bore",
+            &docs,
+            &resolver,
+        ),
+        None,
+        "rename refuses to start in lost text"
+    );
+}
+
+#[test]
+fn cross_file_rename_starts_on_a_member_continuation_row() {
+    // A `MemberContinuationAmbiguity` is reported on a clean tree, so the
+    // row-leading `b` it spans is still in the AST: no text was lost, and both
+    // rename paths the server picks between admit it.
+    let source = MEMBER_CONTINUATION_SRC;
+    let parsed = reify_syntax::parse(source, ModulePath::single("main"));
+    let b = crate::test_fixtures::word_occurrences(source, "b")[1];
+    assert_parse_error_spans(&parsed, b);
+    let pos = offset_to_position(source, b as u32);
+    let resolver = mock_resolver(HashMap::new());
+
+    let single_file = prepare_rename(source, &parsed, pos);
+    assert!(
+        single_file.is_some(),
+        "contrast: the single-file path admits the row-leading `b`"
+    );
+    assert_eq!(
+        prepare_rename_cross_file(source, &parsed, &main_uri(), pos, &resolver),
+        single_file,
+        "the cross-file path admits it too, at the same token"
+    );
 }

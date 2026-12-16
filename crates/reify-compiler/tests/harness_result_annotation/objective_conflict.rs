@@ -443,9 +443,7 @@ fn assert_purpose_has_objective(compiled: &reify_compiler::CompiledModule, name:
 ///
 /// Follows `harness_modules_ports/module_dag_tests.rs`'s established idiom
 /// (tempdir + `ModuleResolver` + `ModuleDag::compile_module`) rather than a new
-/// entry point. The stdlib root deliberately points at a directory that does not
-/// exist: `ModuleResolver` falls back to the embedded stdlib for `std.*`
-/// imports, and these fixtures import nothing from it anyway.
+/// entry point. These fixtures import nothing from the stdlib.
 fn compile_child_and_main(child_src: &str, main_src: &str) -> reify_compiler::module_dag::ModuleDag {
     use reify_compiler::module_dag::{ModuleDag, ModuleResolver};
 
@@ -454,7 +452,7 @@ fn compile_child_and_main(child_src: &str, main_src: &str) -> reify_compiler::mo
     std::fs::write(dir.join("child.ri"), child_src).expect("write child.ri");
     std::fs::write(dir.join("main.ri"), main_src).expect("write main.ri");
 
-    let resolver = ModuleResolver::new(&dir, dir.join("nonexistent_stdlib"));
+    let resolver = ModuleResolver::new(&dir);
     let mut dag = ModuleDag::new();
     dag.compile_module("main", &resolver)
         .unwrap_or_else(|errors| panic!("the two-module DAG must compile: {errors:#?}"));

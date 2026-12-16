@@ -1,0 +1,10 @@
+module cdef
+constraint def Big {
+    param v : Real
+    v > extra
+}
+structure def S {
+    param a : Real = 5.0
+    param extra : Real = 7.0
+    constraint Big(v: a)
+}

@@ -89,10 +89,12 @@ producer and was removed (PRD §13 Q3).
   kind tag `"nelder-mead"` (`SolverKind::NelderMead.tag()`), the running Nelder-Mead iteration count
   of the whole solve call (every multistart start and re-solve), and the best Nelder-Mead penalty
   cost of the current run. It reports once per `ITERATIONS_PER_REPORT` (100) iterations.
-- **Not yet on this channel:** no production path hands the constraint solver a callback today.
-  The solve kind of the new evaluation engine (#10610) will hand it one, and the hop from the core
-  to this channel belongs to the session layer (#10551). How `best_cost` maps onto the wire's
-  `residual` is that adapter's decision.
+- **Not on this channel, and not planned to be:** no production path hands the constraint solver a
+  callback, and none is planned. Leo ruled on 2026-12-13 that the new evaluation engine does not
+  host `DimensionalSolver`'s loop (`docs/prds/solve-on-the-core.md` §5.9); the new engine's own
+  searches report progress through the core (#11856). This callback goes with the old path at the
+  switch, which the session layer (#10551) owns, together with the hop from the core to this
+  channel.
 
 ---
 
@@ -112,9 +114,8 @@ producer and was removed (PRD §13 Q3).
 - **Reveal latency:** the overlay, and its Cancel button, appear at the first tick at least 1 s
   into the window, so the reveal can lag 1 s by up to one producer report interval. The CG producer
   ticks on iterations 1, 10, 20, … (§3), so the first tick able to reveal is iteration 10's. On a
-  model where one CG iteration takes 0.5–1 s, that tick comes about 4.5–9 s into the window. The
-  constraint producer reports every `ITERATIONS_PER_REPORT` (100) iterations and lags in the same
-  way. This is the cost of revealing on a tick. A timer would reveal sooner, but it cannot tell a
+  model where one CG iteration takes 0.5–1 s, that tick comes about 4.5–9 s into the window. This
+  is the cost of revealing on a tick. A timer would reveal sooner, but it cannot tell a
   running solve from a finished one.
 - **Subscription pattern:** store-owned subscription, props-driven panel (the
   `FeaCasePickerDropdown` precedent — PRD §7 convention).

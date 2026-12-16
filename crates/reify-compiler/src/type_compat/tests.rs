@@ -421,3 +421,229 @@ fn constraint_arg_type_conforms_string_for_length_is_false() {
         "String passed as Length param must be rejected"
     );
 }
+
+// ── enum_types_compatible: the args-aware enum-compat oracle (PRD §7 C-2) ──
+
+fn oracle_enum_def(name: &str, type_params: &[&str]) -> EnumDef {
+    EnumDef {
+        name: name.to_string(),
+        variants: vec![],
+        doc: None,
+        type_params: type_params
+            .iter()
+            .map(|p| reify_ir::TypeParam {
+                name: p.to_string(),
+                bounds: vec![],
+                default: None,
+            })
+            .collect(),
+        is_pub: true,
+    }
+}
+
+fn oracle_enum_defs() -> Vec<EnumDef> {
+    vec![
+        oracle_enum_def("Result", &["T", "E"]),
+        oracle_enum_def("Tree", &["T"]),
+        oracle_enum_def("Hue", &[]),
+    ]
+}
+
+fn applied(name: &str, args: Vec<Type>) -> Type {
+    Type::Applied {
+        name: name.to_string(),
+        args,
+    }
+}
+
+fn result_of(value: Type, error: Type) -> Type {
+    applied("Result", vec![value, error])
+}
+
+fn force_ty() -> Type {
+    Type::Scalar {
+        dimension: reify_core::DimensionVector::FORCE,
+    }
+}
+
+#[test]
+fn enum_types_compatible_compares_spelled_args_and_tolerates_unknowns() {
+    use crate::type_test_fixtures::tp;
+    let bare = |name: &str| Type::Enum(name.to_string());
+    let rows: Vec<(&str, Type, Type, bool)> = vec![
+        (
+            "identical applied enum",
+            result_of(Type::length(), Type::String),
+            result_of(Type::length(), Type::String),
+            true,
+        ),
+        (
+            "S-2: spelled args disagree",
+            result_of(force_ty(), Type::String),
+            result_of(Type::length(), Type::String),
+            false,
+        ),
+        (
+            "arity mismatch",
+            applied("Result", vec![Type::length()]),
+            result_of(Type::length(), Type::String),
+            false,
+        ),
+        (
+            "D-3: bare declared <- applied supplied",
+            bare("Result"),
+            result_of(Type::length(), Type::String),
+            true,
+        ),
+        (
+            "D-3: applied declared <- bare supplied",
+            result_of(Type::length(), Type::String),
+            bare("Result"),
+            true,
+        ),
+        (
+            "other enum, bare",
+            bare("Hue"),
+            result_of(Type::length(), Type::String),
+            false,
+        ),
+        (
+            "other enum, both applied",
+            applied("Tree", vec![Type::length()]),
+            applied("Result", vec![Type::length()]),
+            false,
+        ),
+        (
+            "R1 placeholder in the supplied arg",
+            result_of(Type::length(), Type::String),
+            result_of(Type::length(), Type::unbound_placeholder("E")),
+            true,
+        ),
+        (
+            "R1 placeholder in the declared arg",
+            result_of(Type::length(), Type::unbound_placeholder("E")),
+            result_of(Type::length(), Type::String),
+            true,
+        ),
+        (
+            "user type param in the declared arg",
+            result_of(tp("T"), Type::String),
+            result_of(Type::length(), Type::String),
+            true,
+        ),
+        (
+            "user type param in the supplied arg",
+            result_of(Type::length(), Type::String),
+            result_of(tp("T"), Type::String),
+            true,
+        ),
+        (
+            "Int widens to a dimensionless declared arg",
+            result_of(Type::dimensionless_scalar(), Type::String),
+            result_of(Type::Int, Type::String),
+            true,
+        ),
+        (
+            "D-3 at depth: nested bare supplied enum",
+            result_of(result_of(Type::length(), Type::String), Type::String),
+            result_of(bare("Result"), Type::String),
+            true,
+        ),
+        (
+            "nested spelled args disagree",
+            result_of(result_of(Type::length(), Type::String), Type::String),
+            result_of(result_of(force_ty(), Type::String), Type::String),
+            false,
+        ),
+        (
+            "applied generic structure is not an enum",
+            applied("Coupling", vec![Type::dimensionless_scalar()]),
+            applied("Coupling", vec![Type::dimensionless_scalar()]),
+            false,
+        ),
+        (
+            "error in the declared arg",
+            result_of(Type::Error, Type::String),
+            result_of(Type::length(), Type::String),
+            true,
+        ),
+        (
+            "error in the supplied arg",
+            result_of(Type::length(), Type::String),
+            result_of(Type::Error, Type::String),
+            true,
+        ),
+    ];
+    let enum_defs = oracle_enum_defs();
+    for (label, declared, supplied, expected) in rows {
+        assert_eq!(
+            enum_types_compatible(&declared, &supplied, &enum_defs),
+            expected,
+            "{label}: declared '{declared}' <- supplied '{supplied}'"
+        );
+    }
+}
+
+// ── R1 placeholder rule at the identity sites (PRD §4 step 5) ───────────────
+
+#[test]
+fn identity_sites_treat_an_r1_placeholder_slot_as_unknown() {
+    let with_placeholder = result_of(Type::length(), Type::unbound_placeholder("E"));
+    let concrete = result_of(Type::length(), Type::String);
+    let other_value = result_of(force_ty(), Type::String);
+    for (label, a, b, expected) in [
+        (
+            "placeholder -> concrete",
+            &with_placeholder,
+            &concrete,
+            true,
+        ),
+        (
+            "concrete -> placeholder",
+            &concrete,
+            &with_placeholder,
+            true,
+        ),
+        (
+            "placeholder -> concrete, value slot disagrees",
+            &with_placeholder,
+            &other_value,
+            false,
+        ),
+    ] {
+        assert_eq!(
+            implicitly_converts_to(a, b),
+            expected,
+            "implicitly_converts_to, {label}: '{a}' -> '{b}'"
+        );
+        assert_eq!(
+            type_compatible(a, b),
+            expected,
+            "type_compatible, {label}: '{a}' <- '{b}'"
+        );
+    }
+}
+
+#[test]
+fn fn_param_default_compatible_treats_an_r1_placeholder_slot_as_unknown() {
+    let concrete = result_of(Type::length(), Type::String);
+    assert!(
+        fn_param_default_compatible(
+            &concrete,
+            &result_of(Type::length(), Type::unbound_placeholder("E"))
+        ),
+        "a Result<Length, ?E> default must be accepted at a Result<Length, String> param"
+    );
+    assert!(
+        !fn_param_default_compatible(
+            &concrete,
+            &result_of(force_ty(), Type::unbound_placeholder("E"))
+        ),
+        "a Result<Force, ?E> default must be rejected at a Result<Length, String> param"
+    );
+    assert!(
+        !fn_param_default_compatible(&Type::Int, &Type::unbound_placeholder("T")),
+        "a bare placeholder default must be rejected at a concrete Int param: an explicit \
+         call with that argument is rejected at tier 3"
+    );
+}

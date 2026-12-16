@@ -29,7 +29,12 @@
 #     tests are run and how.
 #   - scripts/verify-ledger.py: run (not imported) by the executor's journal
 #     (scripts/reify_verify/journal.py::VERIFY_LEDGER) at run-begin, cargo step
-#     boundaries and teardown.
+#     boundaries and teardown. It imports scripts/reify_verify/journalplan.py
+#     (task 9035), which reads the plan file and validates each step's phase
+#     tag against scripts/reify_verify/phase.py, so any copy of
+#     verify-ledger.py must ship scripts/reify_verify/ (__init__.py,
+#     journalplan.py and phase.py) with it. Those modules need no row:
+#     --print-gates derives the package's modules.
 #   - scripts/canon_run.py: the canonical-build-path primitive (task 10229).
 #     It decides at which path a build runs, and the PRD's design routes verify
 #     legs and their cargo through it. Invoked, not sourced: no auto-derivation
@@ -174,6 +179,15 @@ tests/infra/adoption-ratchet.manifest
 #   diff would red main. The engine (source_count_ratchet.py) and the member
 #   need no entry here: the glob already routes them to the full gate.
 tests/infra/compiler-namespace-ratchet-baseline.txt
+#
+# tests/infra/type-walker-ratchet-baseline.txt: the exact count (task #8638,
+#   PRD compiler-module-namespace §4 C7) read only by
+#   tests/infra/test_type_walker_adoption_ratchet.py. A .txt falls outside the
+#   tests/infra/*.{sh,py} glob, so without this entry a baseline-only diff could
+#   take the merge-worker config fast-path; the baseline is exact, so such a
+#   diff would red main. The member needs no entry here: the glob already
+#   routes it to the full gate.
+tests/infra/type-walker-ratchet-baseline.txt
 #
 # scripts/check-nan-safe-ordering.sh / scripts/check-compute-trampoline-
 #   registration.sh (task 6243): the two INV-FEA lint gates, hand-registered

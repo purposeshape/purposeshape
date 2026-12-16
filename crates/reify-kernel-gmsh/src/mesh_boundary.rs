@@ -627,11 +627,10 @@ fn run_meshing_with_entity_queries(
     )?;
 
     // Element order
-    let order_value: f64 = match element_order {
-        ElementOrderTag::P1 => 1.0,
-        ElementOrderTag::P2 => 2.0,
-    };
-    ffi::option_set_number("Mesh.ElementOrder", order_value)?;
+    ffi::option_set_number(
+        "Mesh.ElementOrder",
+        f64::from(element_order.polynomial_degree()),
+    )?;
 
     ffi::model_add("reify_attribution_mesh")?;
     let surf_tag = ffi::add_discrete_entity(2, &[])?;

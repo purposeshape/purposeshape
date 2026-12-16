@@ -1,0 +1,9 @@
+module nmod
+
+fn helper(x: Real) -> Real { x * 10.0 }
+
+pub fn api(x: Real) -> Real { helper(x) }
+
+pub structure def S {
+    let v = helper(1.0)
+}

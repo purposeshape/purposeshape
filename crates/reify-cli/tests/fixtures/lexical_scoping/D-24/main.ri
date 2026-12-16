@@ -1,0 +1,5 @@
+module main
+import lib
+structure def Pad : Fielded { param fl : Real = 5.0 }
+structure def Entry { sub pad = Pad()
+  let v = pad.ff }

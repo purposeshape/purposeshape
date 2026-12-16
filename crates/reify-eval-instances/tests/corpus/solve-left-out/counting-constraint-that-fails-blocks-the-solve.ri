@@ -1,0 +1,7 @@
+structure def S {
+    param x : Length = auto
+    let blank = box(10mm, 10mm, 10mm)
+    constraint x >= 3mm
+    constraint x <= 9mm
+    constraint x * 100mm * 1mm <= volume(blank)
+}

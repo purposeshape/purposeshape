@@ -1,0 +1,75 @@
+tests = '''a tracked source as it will read after the switch: six Boolean unknowns of one part, tied by three `==` lines that two assignments meet, under an objective the writer adds; every Bool is decided and the three constraints are satisfied.'''
+rule = '''objectives rulings, 2026-12-14 and 2026-12-15, "Change to: remove it": "`auto(free)` is no longer accepted for a value; every `auto` is plain, and a tie is reported with two candidates until the writer adds a constraint or an objective." The source gains the objective the ruling asks the writer to add. The default never ranks candidates that differ in a discrete unknown (the plan's 5.7, "The default for one real unknown"; "All four stand", 2026-12-14), so only the objective ends the tie.'''
+provenance = '''`tests/prd-gate/fixtures/discrete_balance_inline.ri` at main 76e793ee5d, copied without its comments, `auto(free)` written `auto` on all six Bools, and the objective `maximize (if up1 then 1.0 else -1.0)` added after the last constraint; listed in docs/notes/sources-the-objectives-rulings-change.md. Added by the solve plan's leaf ψ₆ (#12088).'''
+needs = ["counts", "measure", "reference", "objective", "discrete-search", "tracked-sources"]
+answer_basis = '''FOLLOWS (this source was not shown to Leo). Trace: of the 64 assignments of the six Bools exactly two meet the three `==` lines, (true, false, true, false, true, false) and (false, true, false, true, false, true) (enumerated over all 64; each `if` term is ±1, so the sums are exact); they differ in every Bool. `maximize (if up1 then 1.0 else -1.0)` is +1 under the first and −1 under the second, so it leaves (true, false, true, false, true, false); every Bool is decided by the objective, rank 0.'''
+today = '''No test reads the tracked file; it writes `auto(free)` today, which the second output refuses with `FreeAutoOnValue`, and has no objective. It changes at the switch (the plan's decision D14).'''
+note = '''Existing entry: none. The three constraints tie all six Bools into one part, so the answer turns on what counts (`counts`).'''
+options_not_picked = '''the 2026-12-09 rule "`auto(free)` takes one and says so", which "Change to: remove it" overtook: one of the two balancing assignments, with a note that `free` took one. Plain and without the added objective: not unique, the two assignments shown.'''
+candidates_line = { holds = "yes", text = '''yes. Every unknown is a Bool, listed exhaustively: `N1.up1` to `N1.up6`: true, false.''' }
+
+[[candidates.unknown]]
+path = "N1.up1"
+values = ["true", "false"]
+
+[[candidates.unknown]]
+path = "N1.up2"
+values = ["true", "false"]
+
+[[candidates.unknown]]
+path = "N1.up3"
+values = ["true", "false"]
+
+[[candidates.unknown]]
+path = "N1.up4"
+values = ["true", "false"]
+
+[[candidates.unknown]]
+path = "N1.up5"
+values = ["true", "false"]
+
+[[candidates.unknown]]
+path = "N1.up6"
+values = ["true", "false"]
+
+[[expect]]
+path = "N1.up1"
+decision = { word = "decided", value = "true" }
+as_written = '''decided: true (by `maximize (if up1 then 1.0 else -1.0)`, rank 0)'''
+
+[[expect]]
+path = "N1.up2"
+decision = { word = "decided", value = "false" }
+as_written = '''decided: false (by `maximize (if up1 then 1.0 else -1.0)`, rank 0)'''
+
+[[expect]]
+path = "N1.up3"
+decision = { word = "decided", value = "true" }
+as_written = '''decided: true (by `maximize (if up1 then 1.0 else -1.0)`, rank 0)'''
+
+[[expect]]
+path = "N1.up4"
+decision = { word = "decided", value = "false" }
+as_written = '''decided: false (by `maximize (if up1 then 1.0 else -1.0)`, rank 0)'''
+
+[[expect]]
+path = "N1.up5"
+decision = { word = "decided", value = "true" }
+as_written = '''decided: true (by `maximize (if up1 then 1.0 else -1.0)`, rank 0)'''
+
+[[expect]]
+path = "N1.up6"
+decision = { word = "decided", value = "false" }
+as_written = '''decided: false (by `maximize (if up1 then 1.0 else -1.0)`, rank 0)'''
+
+[[expect]]
+path = "N1/constraint[0]"
+verdict = "satisfied"
+
+[[expect]]
+path = "N1/constraint[1]"
+verdict = "satisfied"
+
+[[expect]]
+path = "N1/constraint[2]"
+verdict = "satisfied"

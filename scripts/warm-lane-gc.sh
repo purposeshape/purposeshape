@@ -48,10 +48,20 @@
 #                          Explicit --worktrees-dir / --base-target override the derived
 #                          defaults, so all existing callers that pass both explicit
 #                          flags are unchanged.
+#                          Default: $REIFY_WARM_LANE_WORKTREES, else
+#                          $REIFY_WARM_LANE_MOUNT/worktrees (task 8635).
+#                          DESTRUCTIVE AMBIENT DEFAULT: with REIFY_WARM_LANE_WORKTREES
+#                          or REIFY_WARM_LANE_MOUNT exported (provision instructs the
+#                          latter), `reclaim` without --mount reclaims that live pool
+#                          instead of exiting 2. The env default never fills HALF of
+#                          the explicit pair: an explicit --worktrees-dir or
+#                          --base-target flag switches it off, so naming one of
+#                          them without the other (and without a --mount flag)
+#                          still exits 2.
 #   --worktrees-dir DIR    Directory holding lane/worktree entries.
-#                          Required unless --mount is given (or env override set).
+#                          Required unless --mount (or its env default) is given.
 #   --base-target SYMLINK  Symlink at <base>/target → <base>/target.gen.N.
-#                          Required unless --mount is given (or env override set).
+#                          Required unless --mount (or its env default) is given.
 #                          Resolved to its concrete .gen.N dir per lane,
 #                          immediately before each α reseed.
 #   --main-ref REF         Git ref for "main" branch (default: main).
@@ -99,14 +109,20 @@
 #   0  — Completed sweep (best-effort; per-candidate failures warn + continue).
 #   1  — Runtime error: could not resolve required argument (e.g. base-target symlink).
 #   2  — Usage/WIRING error: unknown flag, missing subcommand, missing required
-#        option, or a missing sibling library (scripts/lib_live_refs.sh). The
+#        option, a retired worktrees env name set (REIFY_WARM_LANE_GC_MOUNT,
+#        REIFY_WARM_LANE_GC_WORKTREES_DIR, REIFY_WARM_LANE_GC_SWEEP_MOUNT,
+#        REIFY_LANE_LEAK_WORKTREES), or a missing sibling library
+#        (scripts/lib_live_refs.sh, scripts/lib_lane_seed.sh,
+#        scripts/lib_lane_lock.sh or scripts/lib_warm_lane_worktrees.sh). The
 #        library case is a wiring error, not a runtime one: nothing about the
 #        invocation could have avoided it and no retry will fix it — the
 #        deployment is incomplete. Same class as an unknown flag, hence 2.
 #
 # Env knobs (all overridable by flags):
-#   REIFY_WARM_LANE_GC_MOUNT            — default --mount (worktree_base)
-#   REIFY_WARM_LANE_GC_WORKTREES_DIR    — default --worktrees-dir
+#   REIFY_WARM_LANE_WORKTREES           — default --mount (the worktrees dir;
+#                                         else $REIFY_WARM_LANE_MOUNT/worktrees).
+#                                         The retired REIFY_WARM_LANE_GC_MOUNT /
+#                                         REIFY_WARM_LANE_GC_WORKTREES_DIR exit 2.
 #   REIFY_WARM_LANE_GC_BASE_TARGET      — default --base-target
 #   REIFY_WARM_LANE_GC_MAIN_REF         — default --main-ref (default: main)
 #   REIFY_WARM_LANE_GC_LANE_GLOB        — default --lane-glob
@@ -227,9 +243,13 @@
 #     not pinnable. If no gen can be pinned the seed is not invoked and the lane
 #     is left cold (reset_cold). Rationale for the per-lane pin and the re-check
 #     once locked: test_warm_lane_gc.sh Block T.
+#   - Skip-unchanged gate (Pass 1, task 9611): a FREE lane whose seed stamp names
+#     the gen the base resolves to now, and whose target/ is unwritten since that
+#     seed exited, is skipped rather than reset (lib_lane_seed.sh); off under
+#     --disk-pressure. Rationale: docs/prds/warm-lane-pool-space-safety.md §8.4.
 #   - Safety-ranked order: reset lanes first (cheap), then remove orphans (destructive).
 #   - Stdout: machine-readable summary line only —
-#     `reclaim: reset=N removed=N preserved=N preserved_live_ref=N reset_cold=N`.
+#     `reclaim: reset=N removed=N preserved=N preserved_live_ref=N reset_cold=N skipped_unchanged=N`.
 #     New fields are APPENDED so prefix-matching consumers keep working.
 #     Stderr: all diagnostics (info/ok/warn/err).
 
@@ -247,6 +267,35 @@ if [ ! -f "$SCRIPT_DIR/lib_live_refs.sh" ]; then
 fi
 # shellcheck source=scripts/lib_live_refs.sh
 source "$SCRIPT_DIR/lib_live_refs.sh"
+
+# Pass 1's skip-unchanged probe (lane_seed_unchanged); same fail-loud wiring rule.
+if [ ! -f "$SCRIPT_DIR/lib_lane_seed.sh" ]; then
+    echo "warm-lane-gc.sh: ERROR — scripts/lib_lane_seed.sh not found next to warm-lane-gc.sh" >&2
+    exit 2
+fi
+# shellcheck source=scripts/lib_lane_seed.sh
+source "$SCRIPT_DIR/lib_lane_seed.sh"
+
+# Both passes' lane lock (lane_lock_path / lane_lock_acquire / lane_lock_release
+# on LANE_LOCK_FD 8), shared with seed-warm-lane.sh and thin-warm-lane.sh; same
+# fail-loud wiring rule, sited after the two guards above so a copy missing
+# several libs still names lib_live_refs.sh first (A9; A9b pins this one).
+if [ ! -f "$SCRIPT_DIR/lib_lane_lock.sh" ]; then
+    echo "warm-lane-gc.sh: ERROR — scripts/lib_lane_lock.sh not found next to warm-lane-gc.sh" >&2
+    exit 2
+fi
+# shellcheck source=scripts/lib_lane_lock.sh
+source "$SCRIPT_DIR/lib_lane_lock.sh"
+
+# The worktrees-dir input contract (env defaulting, the retired alias names);
+# same fail-loud wiring rule, sited after the three guards above so A9/A9b/A10
+# keep naming their own lib (A11 pins this one).
+if [ ! -f "$SCRIPT_DIR/lib_warm_lane_worktrees.sh" ]; then
+    echo "warm-lane-gc.sh: ERROR — scripts/lib_warm_lane_worktrees.sh not found next to warm-lane-gc.sh" >&2
+    exit 2
+fi
+# shellcheck source=scripts/lib_warm_lane_worktrees.sh
+source "$SCRIPT_DIR/lib_warm_lane_worktrees.sh"
 
 # ── log helpers (all write to stderr) ─────────────────────────────────────────
 info()  { printf '\033[1;34m[info]\033[0m  %s\n' "$*" >&2; }
@@ -270,9 +319,17 @@ Usage: $(basename "$0") reclaim --mount WORKTREE_BASE [OPTIONS]
   Required options (one of):
     --mount WORKTREE_BASE  Worktrees base dir (DF consumer interface); derives
                            --worktrees-dir and --base-target automatically.
+                           Default: \$REIFY_WARM_LANE_WORKTREES, else
+                           \$REIFY_WARM_LANE_MOUNT/worktrees.
+                           DESTRUCTIVE AMBIENT DEFAULT: with REIFY_WARM_LANE_WORKTREES
+                           or REIFY_WARM_LANE_MOUNT exported (provision instructs
+                           the latter), \`reclaim\` without --mount reclaims that
+                           live pool instead of exiting 2.
     --worktrees-dir DIR    Directory holding lane/worktree entries (explicit).
     --base-target SYMLINK  Symlink <base>/target → <base>/target.gen.N (explicit).
-    Validation: --mount OR (both --worktrees-dir AND --base-target).
+    Validation: --mount OR (both --worktrees-dir AND --base-target). Either
+    explicit flag switches the env default off, so one of them without the
+    other and without --mount exits 2 even with the env exported.
 
   Optional options:
     --main-ref REF        Git ref for 'main' (default: main).
@@ -298,24 +355,38 @@ Usage: $(basename "$0") reclaim --mount WORKTREE_BASE [OPTIONS]
   Exit codes:
     0  — Completed sweep (per-candidate failures warn + continue).
     1  — Runtime error (e.g. base-target symlink unresolvable).
-    2  — Usage/wiring error (incl. a missing sibling scripts/lib_live_refs.sh).
+    2  — Usage/wiring error (incl. a retired worktrees env name set:
+         REIFY_WARM_LANE_GC_MOUNT, REIFY_WARM_LANE_GC_WORKTREES_DIR,
+         REIFY_WARM_LANE_GC_SWEEP_MOUNT, REIFY_LANE_LEAK_WORKTREES; and a
+         missing sibling scripts/lib_live_refs.sh, scripts/lib_lane_seed.sh,
+         scripts/lib_lane_lock.sh or scripts/lib_warm_lane_worktrees.sh).
 
   Output:
     stdout: machine-readable summary:
-            reclaim: reset=N removed=M preserved=K preserved_live_ref=L reset_cold=C
+            reclaim: reset=N removed=M preserved=K preserved_live_ref=L reset_cold=C skipped_unchanged=S
             (L is the share of K held back by a live process reference — the
              only preserve reason that can shield an entry indefinitely;
              C is the share of N left COLD because the α seed REFUSED — its
              uncertified target/ discarded here, or nothing staged to discard —
              or because no base generation could be pinned to seed from;
-             PRD docs/prds/warm-lane-pool-cow-seeding.md §9.5 inv.13)
+             PRD docs/prds/warm-lane-pool-cow-seeding.md §9.5 inv.13;
+             S counts lanes skipped as unchanged since their last seed on the
+             current base generation, disjoint from N and K)
     stderr: all diagnostics.
 EOF
 }
 
 # ── defaults ───────────────────────────────────────────────────────────────────
-MOUNT="${REIFY_WARM_LANE_GC_MOUNT:-}"
-WORKTREES_DIR="${REIFY_WARM_LANE_GC_WORKTREES_DIR:-}"
+# The --mount default is the worktrees dir the env names (task 8635): the
+# DESTRUCTIVE AMBIENT DEFAULT the header and --help state. It is held apart from
+# a --mount flag (MOUNT_FLAG) so that an explicit --worktrees-dir or
+# --base-target flag can switch it off: the ambient value never fills HALF of
+# the explicit pair (see "apply --mount derivation" below).
+MOUNT_ENV="$(warm_lane_worktrees_resolve "${REIFY_WARM_LANE_WORKTREES:-}" "${REIFY_WARM_LANE_MOUNT:-}")"
+MOUNT_FLAG=""
+MOUNT_FLAG_GIVEN=""
+PAIR_FLAG_GIVEN=""
+WORKTREES_DIR=""
 BASE_TARGET="${REIFY_WARM_LANE_GC_BASE_TARGET:-}"
 MAIN_REF="${REIFY_WARM_LANE_GC_MAIN_REF:-main}"
 LANE_GLOB="${REIFY_WARM_LANE_GC_LANE_GLOB:-}"
@@ -339,13 +410,13 @@ while [ $# -gt 0 ]; do
             _usage; exit 0 ;;
         --mount)
             [ $# -ge 2 ] || { err "--mount requires a value"; exit 2; }
-            MOUNT="$2"; shift 2 ;;
+            MOUNT_FLAG="$2"; MOUNT_FLAG_GIVEN=1; shift 2 ;;
         --worktrees-dir)
             [ $# -ge 2 ] || { err "--worktrees-dir requires a value"; exit 2; }
-            WORKTREES_DIR="$2"; shift 2 ;;
+            WORKTREES_DIR="$2"; PAIR_FLAG_GIVEN=1; shift 2 ;;
         --base-target)
             [ $# -ge 2 ] || { err "--base-target requires a value"; exit 2; }
-            BASE_TARGET="$2"; shift 2 ;;
+            BASE_TARGET="$2"; PAIR_FLAG_GIVEN=1; shift 2 ;;
         --main-ref)
             [ $# -ge 2 ] || { err "--main-ref requires a value"; exit 2; }
             MAIN_REF="$2"; shift 2 ;;
@@ -376,6 +447,10 @@ while [ $# -gt 0 ]; do
     esac
 done
 
+# A retired alias name is refused before the subcommand is validated and before
+# anything is reset or removed (--help has already exited 0 inside the loop).
+warm_lane_worktrees_refuse_retired || exit 2
+
 # ── validate subcommand ────────────────────────────────────────────────────────
 if [ -z "$SUBCOMMAND" ]; then
     err "Missing subcommand. Expected: reclaim"
@@ -386,6 +461,19 @@ fi
 # ── apply --mount derivation (before required-options validation) ──────────────
 # --mount sets WORKTREES_DIR and BASE_TARGET when not already set by explicit flags.
 # Explicit --worktrees-dir / --base-target always override the derived values.
+# The AMBIENT default (MOUNT_ENV) applies only when neither --worktrees-dir nor
+# --base-target was given as a flag: a caller who names one half of the explicit
+# pair must name both (exit 2 otherwise), exported env or not. Without this, an
+# exported REIFY_WARM_LANE_MOUNT would turn a lone `--base-target X` into
+# "reset the live pool's FREE lanes from base X", and a lone `--worktrees-dir D`
+# into "seed D from the live pool's base" (task 8635 review).
+if [ -n "$MOUNT_FLAG_GIVEN" ]; then
+    MOUNT="$MOUNT_FLAG"
+elif [ -z "$PAIR_FLAG_GIVEN" ]; then
+    MOUNT="$MOUNT_ENV"
+else
+    MOUNT=""
+fi
 if [ -n "$MOUNT" ]; then
     [ -n "$WORKTREES_DIR" ] || WORKTREES_DIR="$MOUNT"
     [ -n "$BASE_TARGET"   ] || BASE_TARGET="$(dirname "$MOUNT")/base/target"
@@ -395,12 +483,12 @@ fi
 # Valid: --mount (derives both) OR both --worktrees-dir AND --base-target explicit.
 # Invalid: exactly one of --worktrees-dir / --base-target without --mount.
 if [ -z "$WORKTREES_DIR" ]; then
-    err "Missing required option: --mount WORKTREE_BASE or --worktrees-dir DIR"
+    err "Missing required option: --mount WORKTREE_BASE (or REIFY_WARM_LANE_WORKTREES / REIFY_WARM_LANE_MOUNT) or --worktrees-dir DIR"
     err "Run '$(basename "$0") --help' for usage."
     exit 2
 fi
 if [ -z "$BASE_TARGET" ]; then
-    err "Missing required option: --mount WORKTREE_BASE or --base-target SYMLINK"
+    err "Missing required option: --mount WORKTREE_BASE (or REIFY_WARM_LANE_WORKTREES / REIFY_WARM_LANE_MOUNT) or --base-target SYMLINK"
     err "Run '$(basename "$0") --help' for usage."
     exit 2
 fi
@@ -550,6 +638,9 @@ _do_reclaim() {
     # becoming visible; the per-lane warns on stderr name WHICH lanes and carry
     # the seed's own [error] lines, which name the offending paths.
     local reset_cold_count=0
+    # Lanes skipped as unchanged since their seed on the current gen. Disjoint
+    # from reset and preserved: an unchanged lane has nothing to reclaim.
+    local skipped_unchanged_count=0
 
     info "warm-lane-gc.sh reclaim: worktrees_dir=$WORKTREES_DIR  base_target=$BASE_TARGET  main_ref=$MAIN_REF"
 
@@ -601,18 +692,41 @@ _do_reclaim() {
     local lane
     for lane in "${lane_candidates[@]+${lane_candidates[@]}}"; do
         name="$(basename "$lane")"
-        local lane_lock="${WORKTREES_DIR}/${name}.lock"
 
         # Acquire the lane lock NON-BLOCKING in the PARENT shell so the same
         # file description (and advisory lock) spans the reclaimability check
         # AND the seed-script call — no check→act race window.
         # Mirror: refresh-warm-base.sh §GC (flock held across the rm).
-        exec 8>"$lane_lock"
-        if ! flock -n 8; then
-            exec 8>&-
+        # 75 is contention (a live consumer). Any other failure (the lock
+        # cannot be opened, flock is broken) proves nothing about the lane's
+        # consumer, so it too PRESERVES — this entry only; the sweep goes on.
+        # The lib's own stderr line (LANE_LOCK_CONTENDED:, or the open/flock
+        # fault) is left visible ahead of each warn.
+        local _acq_rc=0
+        lane_lock_acquire "$lane" 0 || _acq_rc=$?
+        if [ "$_acq_rc" -eq 75 ]; then
             warn "preserving $name: live consumer (flock held)"
             preserved_count=$((preserved_count + 1))
             continue
+        elif [ "$_acq_rc" -ne 0 ]; then
+            warn "preserving $name: lane lock unavailable (lane_lock_acquire rc $_acq_rc)"
+            preserved_count=$((preserved_count + 1))
+            continue
+        fi
+
+        # Skip-unchanged gate (task 9611): the cheapest decisive check, so first.
+        # A skip is non-destructive, so it needs no liveness proof. Off under
+        # --disk-pressure so the emergency rm never waits on a heuristic.
+        # Rationale: docs/prds/warm-lane-pool-space-safety.md §8.4.
+        if [ -z "$DISK_PRESSURE" ]; then
+            if lane_seed_unchanged "$lane" "$(_resolve_base_gen)"; then
+                lane_lock_release
+                info "  skipping unchanged lane: $name ($LANE_SEED_REASON)"
+                skipped_unchanged_count=$((skipped_unchanged_count + 1))
+                continue
+            elif [ -n "$LANE_SEED_REASON" ]; then
+                info "  $name: not skipped — $LANE_SEED_REASON"
+            fi
         fi
 
         # Live-reference gate (task 5572). The flock above proves no consumer is
@@ -643,7 +757,7 @@ _do_reclaim() {
         # process, and a lingering reference is reclaimed on the next pass once
         # it clears. Under-preserving corrupts a live build.
         if live_ref_present "$lane"; then
-            exec 8>&-
+            lane_lock_release
             warn "preserving $name: live consumer (process reference)"
             preserved_count=$((preserved_count + 1))
             preserved_live_ref_count=$((preserved_live_ref_count + 1))
@@ -686,16 +800,20 @@ _do_reclaim() {
                 preserved_count=$((preserved_count + 1))
             fi
         else
-            # Invoke α while the lane lock is held in the parent shell (FD 8;
-            # the helper's subshell inherits it, the parent still owns the lock)
-            # AND a shared gen lock is held on FD 9 (flock -s; D8 reader-refcount
-            # seam) — both via _reseed_lane_pinned, which passes
-            # --assume-lane-lock-held: seed-warm-lane.sh acquires the
-            # lane lock BY DEFAULT under --fresh-checkout (esc-5214/task 5354
-            # fail-safe), and its own FD-9 acquire would BOTH self-refuse against
-            # gc's FD-8 lane lock AND clobber gc's FD-9 gen lock. The opt-out
-            # makes seed skip its own acquire; gc's held locks already provide the
-            # inv.2 one-consumer exclusivity + the gen reader-refcount.
+            # Invoke α while the lane lock is held in the parent shell
+            # (LANE_LOCK_FD 8; the helper's subshell inherits it, the parent
+            # still owns the lock) AND a shared gen lock is held on FD 9
+            # (flock -s; D8 reader-refcount seam) — both via _reseed_lane_pinned,
+            # which passes --assume-lane-lock-held: seed-warm-lane.sh acquires
+            # the lane lock BY DEFAULT under --fresh-checkout (esc-5214/task 5354
+            # fail-safe), and its own acquire would re-open LANE_LOCK_FD 8 and
+            # self-refuse against gc's held lane lock. The opt-out makes seed take
+            # none of its own; gc's held locks provide the inv.2 one-consumer
+            # exclusivity + the gen reader-refcount. Seed VERIFIES the lane-lock
+            # hold (lane_lock_assert_held, task 8624): a missing hold reaches gc
+            # as seed exit 70, which takes the reset_cold discard path below like
+            # any other non-zero α exit, with seed's LANE_LOCK_NOT_HELD: line
+            # forwarded through the [seed] warn loop.
             info "  resetting lane: $name"
             if _reseed_lane_pinned "$lane" 2>&1 | while IFS= read -r line; do warn "  [seed] $line"; done; then
                 ok "  reset lane: $name"
@@ -766,21 +884,28 @@ _do_reclaim() {
                 fi
             fi
         fi
-        exec 8>&-  # release lane lock; NOT removed — persists as per-lane mutex
+        lane_lock_release  # release lane lock; NOT removed — persists as per-lane mutex
     done
 
     # ── Pass 2: remove reclaimable orphans ────────────────────────────────────
     local orphan
     for orphan in "${orphan_candidates[@]+${orphan_candidates[@]}}"; do
         name="$(basename "$orphan")"
-        local orphan_lock="${WORKTREES_DIR}/${name}.lock"
+        # Kept only for the post-remove `rm -f` of the orphan's lock file.
+        local orphan_lock
+        orphan_lock="$(lane_lock_path "$orphan")"
 
-        # Same single-acquisition pattern as Pass 1: non-blocking exclusive
-        # acquire in the parent shell held across reclaimability check + remove.
-        exec 8>"$orphan_lock"
-        if ! flock -n 8; then
-            exec 8>&-
+        # Same single-acquisition pattern as Pass 1, with the same two preserve
+        # verdicts: non-blocking exclusive acquire in the parent shell held
+        # across reclaimability check + remove.
+        local _acq_rc=0
+        lane_lock_acquire "$orphan" 0 || _acq_rc=$?
+        if [ "$_acq_rc" -eq 75 ]; then
             warn "preserving $name: live consumer (flock held)"
+            preserved_count=$((preserved_count + 1))
+            continue
+        elif [ "$_acq_rc" -ne 0 ]; then
+            warn "preserving $name: lane lock unavailable (lane_lock_acquire rc $_acq_rc)"
             preserved_count=$((preserved_count + 1))
             continue
         fi
@@ -799,7 +924,7 @@ _do_reclaim() {
         # is naming liveness on an orphan that git would have preserved regardless,
         # which changes no outcome.)
         if ! _is_reclaimable "$orphan"; then
-            exec 8>&-
+            lane_lock_release
             preserved_count=$((preserved_count + 1))
             continue
         fi
@@ -810,7 +935,7 @@ _do_reclaim() {
         # (see that comment), and immediately before the remove so no snapshot
         # can go stale between verdict and action.
         if live_ref_present "$orphan"; then
-            exec 8>&-
+            lane_lock_release
             warn "preserving $name: live consumer (process reference)"
             preserved_count=$((preserved_count + 1))
             preserved_live_ref_count=$((preserved_live_ref_count + 1))
@@ -824,7 +949,7 @@ _do_reclaim() {
         local primary
         primary="$(git -C "$orphan" worktree list --porcelain 2>/dev/null \
             | awk '/^worktree /{print substr($0,10); exit}')" || {
-            exec 8>&-
+            lane_lock_release
             warn "  cannot determine primary worktree for $name; skipping"
             preserved_count=$((preserved_count + 1))
             continue
@@ -845,16 +970,17 @@ _do_reclaim() {
             warn "  remove failed for $name; continuing"
             preserved_count=$((preserved_count + 1))
         fi
-        exec 8>&-  # release orphan lock
+        lane_lock_release  # release orphan lock
     done
 
     # ── Summary ───────────────────────────────────────────────────────────────
-    # preserved_live_ref and reset_cold are APPENDED, never interposed: existing
-    # consumers match the reset=/removed=/preserved= prefix, so trailing fields
-    # extend the line without breaking them.
-    printf 'reclaim: reset=%d removed=%d preserved=%d preserved_live_ref=%d reset_cold=%d\n' \
-        "$reset_count" "$removed_count" "$preserved_count" "$preserved_live_ref_count" "$reset_cold_count"
-    ok "reclaim complete: reset=$reset_count removed=$removed_count preserved=$preserved_count preserved_live_ref=$preserved_live_ref_count reset_cold=$reset_cold_count"
+    # preserved_live_ref, reset_cold and skipped_unchanged are APPENDED, never
+    # interposed: existing consumers match the reset=/removed=/preserved=
+    # prefix, so trailing fields extend the line without breaking them.
+    printf 'reclaim: reset=%d removed=%d preserved=%d preserved_live_ref=%d reset_cold=%d skipped_unchanged=%d\n' \
+        "$reset_count" "$removed_count" "$preserved_count" "$preserved_live_ref_count" "$reset_cold_count" \
+        "$skipped_unchanged_count"
+    ok "reclaim complete: reset=$reset_count removed=$removed_count preserved=$preserved_count preserved_live_ref=$preserved_live_ref_count reset_cold=$reset_cold_count skipped_unchanged=$skipped_unchanged_count"
 }
 
 # ── dispatch ───────────────────────────────────────────────────────────────────

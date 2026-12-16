@@ -10,11 +10,10 @@
 use reify_ast::UnitDecl;
 use reify_core::{Diagnostic, DiagnosticLabel};
 
-use crate::CompiledModule;
 use crate::compile_builder::ctx::CompilationCtx;
 use crate::name_env;
 use crate::type_resolution::compile_unit;
-use crate::types::CompiledUnit;
+use crate::types::{CompiledModule, CompiledUnit};
 use crate::units::{UnitEntry, UnitRegistry};
 
 /// Seed the `pub` unit each name binds in `prelude` into `registry`,

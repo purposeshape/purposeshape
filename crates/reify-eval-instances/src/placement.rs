@@ -1,54 +1,52 @@
-//! Where a member of a table is written: the guard cells enclosing it,
-//! outermost first, and whether that is at or below an alternative.
+//! Where a member of a table is written: the guard tests enclosing it,
+//! outermost first. A member written in a group's branch is under the
+//! group's guard read as that branch's condition: a `where` block's
+//! then-branch under its guard true, its else branch under its guard false,
+//! and a match arm under the match's discriminant being one of the arm's
+//! variants. A member's own trailing guard is read true.
 
-use reify_eval_core::Step;
 use reify_eval_source::{Guard, Member, MemberTable};
 
+use crate::guards::GuardTest;
 use crate::table_site::TableSite;
 
-/// Where a member is written: the guard cells enclosing it, outermost
-/// first, and whether that is at or below an else branch or a match arm,
-/// which θ₂ (#10648) evaluates; no guard of an alternative is among them.
+/// Where a member is written: the tests of the groups enclosing it,
+/// outermost first.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Placement {
-    pub(crate) guards: Vec<Step>,
-    pub(crate) in_alternative: bool,
+    pub(crate) tests: Vec<GuardTest>,
 }
 
 impl Placement {
-    /// The guard cells a member written here at `site` with `guard` is
-    /// under: these, then its own, which an alternative's member does not
-    /// add.
-    pub(crate) fn under(&self, site: TableSite<'_>, guard: Option<Guard>) -> Vec<Step> {
-        let own = guard.filter(|_| !self.in_alternative);
-        self.guards
+    /// The tests a member written here at `site` with `guard` is under:
+    /// these, then its own guard true.
+    pub(crate) fn under(&self, site: TableSite<'_>, guard: Option<Guard>) -> Vec<GuardTest> {
+        self.tests
             .iter()
             .cloned()
-            .chain(own.map(|guard| site.guard_step(guard.index)))
+            .chain(guard.map(|guard| GuardTest::holding(site.guard_step(guard.index))))
             .collect()
     }
 
     /// Where the members of the branch `branch` of the group `member`,
-    /// written here at `site`, are written: in an alternative where the
-    /// member table says the branch is one, else under the group's guard.
+    /// written here at `site`, are written: under these tests, then the
+    /// group's guard read as the condition the member table gives the
+    /// branch.
+    ///
+    /// # Panics
+    ///
+    /// If the group has no guard: every group has one, a `where` block's
+    /// condition or a match's discriminant.
     pub(crate) fn inside(&self, site: TableSite<'_>, member: &Member, branch: usize) -> Placement {
-        if member.branch_is_alternative(branch) {
-            Placement {
-                guards: self.guards.clone(),
-                in_alternative: true,
-            }
-        } else {
-            Placement {
-                guards: self.under(site, member.guard),
-                in_alternative: self.in_alternative,
-            }
-        }
-    }
-
-    /// Whether `member`, written here, is under any guard or in an
-    /// alternative.
-    pub(crate) fn is_guarded(&self, member: &Member) -> bool {
-        self.in_alternative || member.guard.is_some() || !self.guards.is_empty()
+        let guard = member
+            .guard
+            .expect("every group has a guard: a where block's condition or a match's discriminant");
+        let mut tests = self.tests.clone();
+        tests.push(GuardTest {
+            guard: site.guard_step(guard.index),
+            condition: member.branch_condition(branch),
+        });
+        Placement { tests }
     }
 }
 

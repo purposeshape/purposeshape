@@ -1,0 +1,3 @@
+module liba
+fn helper(x: Real) -> Real { x * 10.0 }
+pub fn api(x: Real) -> Real { helper(x) }

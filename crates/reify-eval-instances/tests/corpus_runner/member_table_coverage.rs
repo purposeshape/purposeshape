@@ -1,5 +1,7 @@
 //! Scenario C6, first half (docs/prds/instances-on-the-core.md section 10):
-//! every member written in a corpus source that parses is in its
+//! every member written in a corpus source that parses, of every entry but
+//! a disputed one and one whose source waits on `path-argument`
+//! (scenario_corpus.rs::scenario_entries), is in its
 //! definition's member table, with the name its form gives and a kind its
 //! form allows. A module lists only its first definition of a name (section
 //! 5.2), so a repeat, a compile error, has no table to compare. The oracle is
@@ -15,6 +17,7 @@ use reify_eval_source::{MemberKind, MemberOrigin, MemberTable, SourceOutput, com
 use crate::compile_step::entry_file;
 use crate::corpus_tree::{self, LoadedEntry, Problem, SourceFile};
 use crate::parse_check::first_parse_fault;
+use crate::scenario_corpus::scenario_corpus;
 use crate::written_units::braces_members;
 
 /// The name a written member gives itself; `None` for a form that names
@@ -101,9 +104,25 @@ fn braces_problems(decl: &MemberDecl, member: &reify_eval_source::Member) -> Vec
     }
 }
 
+/// How the body table of the entry `member` departs from the body the
+/// member `decl` writes when it is a port, which it lowers one to one and
+/// in order. A port the braces it is written in reject lists no body.
+fn port_problems(decl: &MemberDecl, member: &reify_eval_source::Member) -> Vec<String> {
+    match (decl, &member.port) {
+        (MemberDecl::Port(port), Some(body)) => {
+            let listed: Vec<&reify_eval_source::Member> = body.cells.iter().collect();
+            correspondence_problems(&port.members, &listed)
+        }
+        (MemberDecl::Port(_), None) if member.rejected => Vec::new(),
+        (MemberDecl::Port(_), None) => vec!["writes a port, its entry lists no body".to_string()],
+        (_, Some(_)) => vec!["writes no port, its entry lists a port body".to_string()],
+        (_, None) => Vec::new(),
+    }
+}
+
 /// How the table entries `table` differ from the members `written`, which
-/// they lower one to one and in order. A sub's braces table is checked the
-/// same way against its braces.
+/// they lower one to one and in order. A sub's braces table and a port's
+/// body are checked the same way against what they write.
 fn correspondence_problems(
     written: &[MemberDecl],
     table: &[&reify_eval_source::Member],
@@ -140,6 +159,11 @@ fn correspondence_problems(
             braces_problems(decl, member)
                 .into_iter()
                 .map(|what| format!("in the braces of member {at} ({expected_name:?}): {what}")),
+        );
+        problems.extend(
+            port_problems(decl, member)
+                .into_iter()
+                .map(|what| format!("in the body of member {at} ({expected_name:?}): {what}")),
         );
         let branches = written_branches(decl);
         if branches.len() != member.branches.len() {
@@ -261,7 +285,7 @@ fn file_problems(
 #[test]
 fn scenario_c6_member_in_table() {
     let root = corpus_tree::corpus_root();
-    let (entries, mut problems) = corpus_tree::load_corpus(&root);
+    let (entries, mut problems) = scenario_corpus();
     let mut parsing = 0usize;
     let mut compared = 0usize;
     for entry in &entries {

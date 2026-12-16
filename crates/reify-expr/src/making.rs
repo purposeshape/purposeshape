@@ -10,18 +10,22 @@
 //!
 //! The walk keeps the chain in the `crate::call_sites::Chain` its round
 //! reader holds, entering and leaving its links here: a site link for each
-//! call site the walk is inside, an index link for each element of an
-//! iteration and each lambda application (with no index when no site
-//! numbers the application), and the numbering of the tree whose sites it
-//! is meeting. Under the old engine's reader there is no round
-//! reader, every call-out here is skipped or a no-op, and a constructor
-//! builds its value as it always has.
+//! call site the walk is inside, an iteration link for each element of a
+//! quantifier's collection (a list's element by its index, a set's by its
+//! key) and each lambda application (with no index when no site numbers
+//! the application), and the numbering of the tree whose sites it is
+//! meeting. Under the old engine's reader there is no round reader, every
+//! call-out here is skipped or a no-op, and a constructor builds its value
+//! as it always has.
 
-use reify_core::ValueCellId;
-use reify_ir::{CompiledExpr, CompiledExprKind, CompiledFunction, Value, ValueMap};
+use std::ops::ControlFlow;
+
+use reify_core::{ChainLink, ValueCellId};
+use reify_ir::{
+    CompiledExpr, CompiledExprKind, CompiledFunction, Value, ValueMap, members_by_element_key,
+};
 
 use crate::argument_origin::ArgumentOrigin;
-use crate::call_sites::{ChainOrder, iteration_order};
 use crate::reader::{MadeArgument, MakeRequest, RoundReader, UncalledFunction};
 use crate::{EvalContext, apply_lambda, eval_compiled_function_with_values, eval_expr};
 
@@ -121,7 +125,7 @@ pub(crate) fn in_function_body(
         .map(|(parameter, _)| ValueCellId::new(&function.name, parameter))
         .zip(origins)
         .collect();
-    round.chain.enter_site(call, None);
+    round.chain.enter_site(call);
     round.chain.enter_function(function);
     round.origins.enter_function(parameters);
     let value = eval_compiled_function_with_values(function, args, ctx);
@@ -184,27 +188,61 @@ pub(crate) fn function_not_called(function: &str, ctx: &EvalContext) -> Value {
     round.function_not_called(function, why)
 }
 
-/// Enter the iterating site `site` of a quantifier over its collection,
-/// `iterated`. A no-op under the old engine's reader.
-pub(crate) fn enter_iteration(site: &CompiledExpr, iterated: &[Value], ctx: &EvalContext) {
-    if let Some(round) = round(ctx) {
-        round
-            .chain
-            .enter_site(site, Some(iteration_order(iterated)));
-    }
-}
-
-/// Enter the element `index` of the iteration the walk is directly inside.
-pub(crate) fn enter_element(index: usize, ctx: &EvalContext) {
-    if let Some(round) = round(ctx) {
-        round.chain.enter_element(index as u64);
-    }
-}
-
-/// Leave an element, or an iteration, entered above.
-pub(crate) fn leave(ctx: &EvalContext) {
-    if let Some(round) = round(ctx) {
+/// `visit` each element of `collection`, the list or set the quantifier
+/// `quantifier` iterates, until it breaks. Under the new engine's reader the
+/// elements are visited inside the quantifier's site, each at its own link:
+/// a list's element at its index, a set's at its key
+/// (`reify_ir::members_by_element_key`), so what the predicate makes or opens
+/// for an element is named by it (contract 7.1). They are visited in the
+/// order of their links: a set's never in the order the evaluator keeps it
+/// in, so the order a node makes in (its made list), which of two failures
+/// it reports, and the order of the refs in a cause are functions of the
+/// steps. Under the old engine's reader the elements are visited in the
+/// order they are kept and nothing is entered. Anything but a list or a set
+/// has no element.
+#[inline(never)]
+pub(crate) fn for_each_element(
+    quantifier: &CompiledExpr,
+    collection: &Value,
+    ctx: &EvalContext,
+    visit: &mut dyn FnMut(&Value) -> ControlFlow<()>,
+) {
+    let Some(round) = round(ctx) else {
+        let _ = kept_elements(collection).try_for_each(visit);
+        return;
+    };
+    round.chain.enter_iterating_site(quantifier);
+    for (link, element) in linked_elements(collection) {
+        round.chain.enter_element(link);
+        let flow = visit(element);
         round.chain.leave_link();
+        if flow.is_break() {
+            break;
+        }
+    }
+    round.chain.leave_link();
+}
+
+/// The elements of `collection` in the order it keeps them: none unless it
+/// is a list or a set.
+fn kept_elements(collection: &Value) -> Box<dyn Iterator<Item = &Value> + '_> {
+    match collection {
+        Value::List(items) => Box::new(items.iter()),
+        Value::Set(items) => Box::new(items.iter()),
+        _ => Box::new(std::iter::empty()),
+    }
+}
+
+/// The elements of `collection`, each with the link it stands at, in the
+/// order of the links.
+fn linked_elements(collection: &Value) -> Vec<(ChainLink, &Value)> {
+    match collection {
+        Value::List(items) => (0..).map(ChainLink::Number).zip(items.iter()).collect(),
+        Value::Set(members) => members_by_element_key(members)
+            .into_iter()
+            .map(|(key, member)| (ChainLink::Element(key), member))
+            .collect(),
+        _ => Vec::new(),
     }
 }
 
@@ -228,9 +266,9 @@ pub(crate) fn at_built_in_site(
 
 /// `lambda` applied to `args` once, at the site of the call `call` of a
 /// function written in source that applies its one lambda itself (`map_or`,
-/// `map_err`): the application is index 0 of that site. The site iterates no
-/// set: the lambda is applied to one payload. Under the old engine's reader
-/// it is the application alone.
+/// `map_err`): the application is index 0 of that site, which applies the
+/// lambda to one payload. Under the old engine's reader it is the
+/// application alone.
 #[inline(never)]
 pub(crate) fn apply_at_site(
     call: &CompiledExpr,
@@ -241,7 +279,7 @@ pub(crate) fn apply_at_site(
     let Some(round) = round(ctx) else {
         return apply_lambda(lambda, args, ctx);
     };
-    round.chain.enter_site(call, Some(ChainOrder::Ordered));
+    round.chain.enter_iterating_site(call);
     let value = apply_lambda(lambda, args, ctx);
     round.chain.leave_link();
     value

@@ -1,0 +1,34 @@
+tests = '''a constraint of the owner that reads what a child decides, where the child is given the unknown, counts through the child's own solve.'''
+rule = '''Q1, 2026-12-08, "By source, per constraint (Recommended)". Shown with it: "a constraint on what a child decides (`k == 100mm - len`, the parent's `k <= 40mm`), `u` = 60 mm and `k` = 40 mm".'''
+provenance = '''solve catalogue (docs/prds/solve-on-the-core.corpus.md), `owner-constraint-on-child-decision-counts`, from sitting Q1 model F; turned into this file by the solve plan's leaf α (#11834).'''
+needs = ["counts", "measure", "reference", "objective", "real-search"]
+answer_basis = '''RULED.'''
+note = '''Existing entry: related, `unknowns/owner-constraint-bears-through-child-solve` (same `Beam`; the parent there writes `len = auto` at the use site and `self.a.k == 40mm`, no objective; pins 60 mm and 40 mm).'''
+options_not_picked = '''60 mm and 40 mm under options 2 and 3 (sitting Q1).'''
+candidates_line = { holds = "no-real-valued", text = '''no: real-valued (`minimize u` at the edge `k <= 40mm` makes). Illustrative: `Asm.u`: 50mm (then `k` = 50 mm, violated: turned down), 60mm, 70mm; `Asm.a.k`: 30mm, 40mm, 50mm (the inner list must hold `100mm - u` for each listed `u`).''' }
+
+[[candidates.unknown]]
+path = "Asm.u"
+values = ["50mm", "60mm", "70mm"]
+
+[[candidates.unknown]]
+path = "Asm.a.k"
+values = ["30mm", "40mm", "50mm"]
+
+[[expect]]
+path = "Asm.u"
+decision = { word = "decided", value = "60 mm" }
+as_written = '''60 mm (decided); with the searches, within the tolerance the search states'''
+
+[[expect]]
+path = "Asm.a.k"
+decision = { word = "decided", value = "40 mm" }
+as_written = '''40 mm (decided, by `a`'s own solve); with the searches, within the tolerance the search states'''
+
+[[expect]]
+path = "Asm/constraint[2]"
+verdict = "satisfied"
+
+[[expect]]
+path = "Asm.a/constraint[0]"
+verdict = "satisfied"

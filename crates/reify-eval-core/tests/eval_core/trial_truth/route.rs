@@ -522,11 +522,14 @@ fn final_at(
     let asked = asked.expect("a request is told only at the paths it asked for");
     match answer {
         Answer::Final(outcome) => Ok((asked.clone(), outcome)),
-        Answer::Pending(failure) => Err(Broken::Pending {
+        Answer::Pending { failure, .. } => Err(Broken::Pending {
             call,
             path: shown(asked),
             failure: format!("{failure:?}"),
         }),
+        Answer::Intermediate(outcome) => {
+            panic!("no kind of a trial-truth family emits a partial: {outcome:?}")
+        }
     }
 }
 

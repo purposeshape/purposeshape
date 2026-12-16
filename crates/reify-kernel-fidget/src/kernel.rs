@@ -484,6 +484,14 @@ impl GeometryKernel for FidgetKernel {
         }
     }
 
+    /// Drop every SDF tree, keeping `next_id` so an id is never reused.
+    fn reset(&mut self) {
+        // Exhaustive (no `..`): a new field is a compile error here until it
+        // is classified as cleared or kept.
+        let Self { trees, next_id: _ } = self;
+        trees.clear();
+    }
+
     /// A dangling primary handle is `InvalidHandle` (PRD L6); every query on a
     /// live Sdf handle is unsupported, since queries need meshing first.
     fn query(&self, query: &GeometryQuery) -> Result<Value, QueryError> {
@@ -523,6 +531,8 @@ impl GeometryKernel for FidgetKernel {
     }
     // extract_edges, extract_faces, execute_with_history, query_many all use
     // the trait defaults — they error in the standard "not supported" fashion.
+
+    reify_ir::no_kernel_capabilities!();
 }
 
 #[cfg(test)]

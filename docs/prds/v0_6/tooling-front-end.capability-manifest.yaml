@@ -38,13 +38,13 @@ tasks:
   task_id: 8757
   title: 'tooling-front-end ψ: partition reify-lsp references.rs into references/{walk,local,rename,decl_uses,cross_file}'
   capabilities:
-  - name: walk-leaf-module
-    binding: 'producer-self — unit list from the review record h14 entry for crates/reify-lsp/src/references.rs; subsumes #8611'
+  - name: references-module-partition
+    binding: 'producer-self — unit list from the review record h14 entry for crates/reify-lsp/src/references.rs; subsumes #8611. η #8772 deleted references/walk.rs (its last item, entity_members, became Declaration::member_scopes) and repathed this check to references/mod.rs (esc-8772-1)'
     verdict: PASS
     delivered_check:
       kind: path
       paths:
-      - crates/reify-lsp/src/references/walk.rs
+      - crates/reify-lsp/src/references/mod.rs
       expect: present
 - label: τ
   task_id: 8758
@@ -128,11 +128,11 @@ tasks:
       - crates/reify-lsp/src
       expect: present
   - name: guarded-fea-hint-fixture
-    binding: 'B7 fixture authored by ζ; guard-aware (amended 2026-10-20, retro-critic R3 MAJ-6): ζ reads the guard cell value from check_result and walks guarded constraints through all_constraints(), a widening of S9 ν #8743; the guard-false half stands. Verdict closes in-leaf with the measured outcome of both halves'
-    verdict: OPEN
+    binding: 'B7 fixture authored by ζ; guard-aware (amended 2026-10-20, retro-critic R3 MAJ-6): ζ reads the guard cell value from check_result and walks guarded constraints through all_constraints(), a widening of S9 ν #8743; the guard-false half stands. Measured on tests/prd-gate/fixtures/tooling_fe_guarded_fea_hint.ri through compute_diagnostics_with_state: the fea-not-evaluated hint is present on GuardedFeaOn''s inside-guard and top-level constraints and absent on both of GuardedFeaOff''s. The inside-guard constraint reads the top-level FEA result, because a constraint inside a where block cannot yet read a guarded let (#6847); the top-level constraint reaches FEA only through the guarded let. The freshness walk now covers active guarded members, but Engine::eval records no freshness for guarded lets, so in production the reported state is still Final (#11884)'
+    verdict: PASS
     delivered_check:
       kind: manual
-      reason: fixture is the leaf's own deliverable; ζ probes both B7 halves in-leaf and closes this verdict with the measured outcome
+      reason: pinned by diagnostics::guarded_member_tests::b7_fea_hint_reaches_a_where_guarded_let_only_while_its_guard_is_true in reify-lsp
 - label: η
   task_id: 8772
   title: 'tooling-front-end η: Declaration::member_scopes() and the five LSP member lookups through it'

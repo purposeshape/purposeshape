@@ -3,6 +3,7 @@
 mod best_practices_clearance_oracle;
 mod best_practices_feature_datum_as_op_arg;
 mod fixture_scaffolding;
+mod holder_forwards_real_occt;
 mod kernel_attribute_hook_wiring;
 mod kernel_failure_diagnostic;
 mod kernel_pin_enforcement;
@@ -23,6 +24,7 @@ mod kernel_registry_inventory;
 mod kernel_version_enforcement;
 mod medial_alignment_invariance_e2e;
 mod occt_repr_policy_fixtures_e2e;
+mod realization_boolean_operand_preservation;
 mod realization_input_cone_hash_pinning;
 mod realization_kernel_provenance;
 mod realization_produced_repr_pinning;

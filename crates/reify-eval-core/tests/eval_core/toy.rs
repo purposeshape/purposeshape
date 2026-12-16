@@ -14,8 +14,8 @@ use std::thread::{self, ThreadId};
 use reify_eval_core::{
     Answer, Binding, Budget, Builder, Core, Cx, Declaration, Demand, Description, DuplicateKind,
     Erased, Event, Failure, Hash128, Held, Input, InputKey, Kind, KindId, Limit, Link, Outcome,
-    OutsideFailure, Path, Produced, Ref, Release, Request, RequestId, Root, Section, Snapshot,
-    Space, Step, StepKey, Store, Substitution, Turn, Value, Wanted,
+    OutsideFailure, Path, Produced, Ref, Release, Request, RequestId, ResourceReach, Root, Section,
+    Snapshot, Space, Step, StepKey, Store, Substitution, Turn, Value, Wanted,
 };
 
 /// The content a test gives the core for one of its values: a hash of
@@ -69,11 +69,12 @@ pub fn step_bytes(step: &Step) -> Vec<u8> {
             let mut bytes = [&b"c"[..], &links.len().to_le_bytes()].concat();
             for link in links.iter() {
                 let (tag, number) = match link {
-                    Link::Site(site) => (b's', site),
-                    Link::Iteration(index) => (b't', index),
+                    Link::Site(site) => (b's', site.to_le_bytes().to_vec()),
+                    Link::Iteration(index) => (b't', index.to_le_bytes().to_vec()),
+                    Link::Element(key) => (b'e', key.to_le_bytes().to_vec()),
                 };
                 bytes.push(tag);
-                bytes.extend_from_slice(&number.to_le_bytes());
+                bytes.extend_from_slice(&number);
             }
             bytes
         }
@@ -125,7 +126,13 @@ pub struct Cell;
 /// What a cell's read of an i64 at `r` gives it: the value, or none where
 /// it reads absent; a failure is the cell's answer.
 async fn read_term(cx: &Cx, r: &Ref) -> Result<Option<i64>, Failure> {
-    match cx.read::<i64>(r).await {
+    term_of(cx.read::<i64>(r).await, r)
+}
+
+/// The term `outcome`, already read at `r`, gives a cell, by `read_term`'s
+/// rule; it reads nothing itself.
+fn term_of(outcome: Outcome<i64>, r: &Ref) -> Result<Option<i64>, Failure> {
+    match outcome {
         Outcome::Value(value) => Ok(Some(*value)),
         Outcome::Absent => Ok(None),
         Outcome::Failure(wrong @ Failure::WrongType { .. }) => Err(wrong),
@@ -184,6 +191,10 @@ impl Kind for Cell {
     fn content(out: &i64) -> Option<Hash128> {
         Some(out.content())
     }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
+    }
 }
 
 /// The toy cell one version on, with another meaning: the cell's body,
@@ -207,6 +218,10 @@ impl Kind for NegatedCell {
 
     fn content(out: &i64) -> Option<Hash128> {
         Some(out.content())
+    }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
     }
 }
 
@@ -233,6 +248,10 @@ impl Kind for Pair {
     fn content(out: &i64) -> Option<Hash128> {
         Some(out.content())
     }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
+    }
 }
 
 /// A cell that adds what `terms` name, bound at "0", "1", … in order.
@@ -252,6 +271,10 @@ pub const CALL_SPACE: Space = Space::Named("toy.call");
 /// blocked by its child, whose step its description holds.
 pub const CHILD_FAILED: &str = "blocked by its child";
 
+/// The call's binding a site with `beside` reads in the request that
+/// declares each of its children.
+pub const BESIDE: &str = "beside";
+
 /// One site of a call: where it declares children, and what each is.
 #[derive(Debug, Clone, PartialEq)]
 pub struct CallSite {
@@ -265,6 +288,10 @@ pub struct CallSite {
     /// The callee's binding the argument is bound at.
     pub argument: String,
     pub callee: Declaration,
+    /// Whether each request that declares one of the site's children first
+    /// reads the call's binding `BESIDE`, in that same request: the call
+    /// adds what it reads there once per such request.
+    pub beside: bool,
 }
 
 /// A call's sites, in the order it declares their children.
@@ -284,12 +311,20 @@ impl Contented for Calls {
             bytes.extend_from_slice(&site.argument.len().to_le_bytes());
             bytes.extend_from_slice(site.argument.as_bytes());
             bytes.extend_from_slice(&site.callee.content().as_u128().to_le_bytes());
+            bytes.push(u8::from(site.beside));
         }
         Hash128::of_bytes(&bytes)
     }
 }
 
 impl CallSite {
+    /// The site, each request that declares one of its children first
+    /// reading the call's binding `BESIDE`.
+    pub fn reading_beside(mut self) -> Self {
+        self.beside = true;
+        self
+    }
+
     /// The step and the argument of each child the site declares, for a
     /// call whose terms are `terms` and whose sum is `sum`.
     fn children(&self, terms: &[i64], sum: i64) -> Vec<(Step, i64)> {
@@ -324,10 +359,13 @@ impl CallSite {
 /// numbers as `Link::Site`, given the sum plus `offset`; with `each` true
 /// one child per term i at that chain then `Link::Iteration(i)`, given
 /// term i. A child is the callee with `argument` bound to what it is given,
-/// as a constant. It answers the sum plus each child's i64: a child that
-/// answers absent adds nothing, a child's wrong type is its answer, and any
-/// other failure of a child makes it blocked by that child
-/// (`blocked_by_child`).
+/// as a constant. A site with `beside` asks each child in a request with
+/// `cx.read_all` that first reads the i64 at `BESIDE`, by the cell's rule
+/// for a read: so the read is in the request that declares the child, and
+/// each such request adds what it read there before the child's i64. It
+/// answers the sum plus each child's i64: a child that answers absent adds
+/// nothing, a child's wrong type is its answer, and any other failure of a
+/// child makes it blocked by that child (`blocked_by_child`).
 pub struct Call;
 
 impl Kind for Call {
@@ -344,6 +382,10 @@ impl Kind for Call {
 
     fn content(out: &i64) -> Option<Hash128> {
         Some(out.content())
+    }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
     }
 }
 
@@ -364,7 +406,24 @@ async fn called(cx: &Cx) -> Result<i64, Failure> {
     let mut total = sum;
     for site in &calls.0 {
         for (step, argument) in site.children(&terms, sum) {
-            match cx.child::<i64>(step.clone(), site.child(argument)).await {
+            let declaration = site.child(argument);
+            let child = if site.beside {
+                let beside = Ref::binding(BESIDE);
+                let wanted = [
+                    Wanted::from(beside.clone()),
+                    Wanted::child(step.clone(), declaration),
+                ];
+                let [read, child]: [Outcome<i64>; 2] = cx
+                    .read_all::<i64>(&wanted)
+                    .await
+                    .try_into()
+                    .expect("an outcome per item asked");
+                total += term_of(read, &beside)?.unwrap_or(0);
+                child
+            } else {
+                cx.child::<i64>(step.clone(), declaration).await
+            };
+            match child {
                 Outcome::Value(value) => total += *value,
                 Outcome::Absent => {}
                 Outcome::Failure(wrong @ Failure::WrongType { .. }) => return Err(wrong),
@@ -406,6 +465,7 @@ pub fn site(sites: &[u64], each: bool, offset: i64, callee: Declaration) -> Call
         offset,
         argument: String::from("0"),
         callee,
+        beside: false,
     }
 }
 
@@ -496,6 +556,10 @@ impl Kind for Scope {
     fn steps(out: &Members) -> impl Iterator<Item = Step> {
         out.0.keys().cloned()
     }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
+    }
 }
 
 /// A scope whose members are the host-named input `members`, and nothing
@@ -543,6 +607,10 @@ impl Kind for ScopeDeclaringByRun {
     fn steps(out: &Members) -> impl Iterator<Item = Step> {
         out.0.keys().cloned()
     }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
+    }
 }
 
 /// A `ScopeDeclaringByRun` over `u`, whose members are the host-named
@@ -581,6 +649,10 @@ impl Kind for Guard {
 
     fn steps(out: &Members) -> impl Iterator<Item = Step> {
         out.0.keys().cloned()
+    }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
     }
 }
 
@@ -638,6 +710,10 @@ impl Kind for Collection {
 
     fn steps(out: &Elements) -> impl Iterator<Item = Step> {
         (0..out.count).map(Step::index)
+    }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
     }
 }
 
@@ -798,6 +874,10 @@ impl Kind for Solve {
     fn content(out: &Solution) -> Option<Hash128> {
         Some(out.content())
     }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
+    }
 }
 
 /// What a toy solve's view supposes for `candidate`: the unknowns "u0",
@@ -931,6 +1011,10 @@ impl<T: SolvedPart> Kind for Solved<T> {
     fn content(out: &T) -> Option<Hash128> {
         Some(out.content())
     }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
+    }
 }
 
 /// Part `index` of `parts` as `T`, as a solved kind answers it: past the
@@ -1024,6 +1108,10 @@ impl Kind for Choose {
     fn content(out: &i64) -> Option<Hash128> {
         Some(out.content())
     }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
+    }
 }
 
 /// `if flag then then_ else else_`.
@@ -1106,6 +1194,10 @@ impl<const DETERMINISTIC: bool> Kind for ShapeIn<DETERMINISTIC> {
             built_on,
         }))
     }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
+    }
 }
 
 /// A shape whose side is the host-named input `side`.
@@ -1142,6 +1234,10 @@ impl Kind for Measure {
 
     fn content(out: &i64) -> Option<Hash128> {
         Some(out.content())
+    }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
     }
 }
 
@@ -1341,18 +1437,58 @@ pub struct ToyKernel {
     world: World,
     watch: Watch,
     gate: Option<Gate>,
+    faults: Faults,
+}
+
+/// The switch of one core's toy kernel for transient faults: armed for a
+/// number of faults, each spent by the section that asks for one, which
+/// then fails outside the inputs. A core built without handing it out
+/// never fails so, so every fresh core is disarmed.
+#[derive(Clone, Default)]
+pub struct Faults(Arc<AtomicUsize>);
+
+impl Faults {
+    /// Arms the switch for the next `faults` sections that ask for one.
+    pub fn arm(&self, faults: usize) {
+        self.0.store(faults, Ordering::SeqCst);
+    }
+
+    /// How many faults the switch is still armed for: those armed less
+    /// those the sections that asked have spent.
+    pub fn left(&self) -> usize {
+        self.0.load(Ordering::SeqCst)
+    }
+
+    /// Spends one fault, if the switch is armed for any.
+    fn spend(&self) -> bool {
+        let spent = self
+            .0
+            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |left| {
+                left.checked_sub(1)
+            });
+        spent.is_ok()
+    }
 }
 
 /// Where the toy kernel keeps its boxes: every kernel made in one world
 /// reaches every box made in it, and hands out handles unique in it, so a
-/// core handed a shape another core made can measure it. A kernel locks
-/// its world only inside a section.
+/// core handed a shape another core made can measure it. Every kernel made
+/// in one world is added in one reach, so the core lets each use the
+/// others' boxes. A kernel locks its world only inside a section.
 #[derive(Clone, Default)]
-pub struct World(Arc<Mutex<Boxes>>);
+pub struct World {
+    boxes: Arc<Mutex<Boxes>>,
+    reach: ResourceReach,
+}
 
 impl World {
     fn boxes(&self) -> MutexGuard<'_, Boxes> {
-        self.0.lock().expect("no holder panics")
+        self.boxes.lock().expect("no holder panics")
+    }
+
+    /// The boxes alive in the world, whichever of its kernels made them.
+    pub fn live_boxes(&self) -> usize {
+        self.boxes().volumes.len()
     }
 }
 
@@ -1417,12 +1553,48 @@ impl ToyKernel {
     pub fn is_marked(&self, handle: u32) -> bool {
         self.world.boxes().marked.contains(&handle)
     }
+
+    /// Holds the section on the gate's entry, where the kernel is gated, as
+    /// `make_box` is held.
+    pub fn pass_gate(&self) {
+        if let Some(gate) = &self.gate {
+            gate.entry.pass();
+        }
+    }
+
+    /// Whether `section` reads `cancelled` as true, which the watch then
+    /// shows.
+    pub fn cancelled(&self, section: &Section<ToyKernel>) -> bool {
+        let cancelled = section.cancelled();
+        if cancelled {
+            self.watch.saw_cancelled.store(true, Ordering::SeqCst);
+        }
+        cancelled
+    }
+
+    /// Whether the work of this section meets a transient fault: true while
+    /// the core's switch is armed, spending one fault.
+    pub fn transient_fault(&self) -> bool {
+        self.faults.spend()
+    }
 }
 
-fn with_kernel(builder: Builder, watch: &Watch, world: &World, gate: Option<Gate>) -> Core {
+fn with_kernel(
+    builder: Builder,
+    watch: &Watch,
+    world: &World,
+    gate: Option<Gate>,
+    faults: &Faults,
+) -> Core {
     let mut core = builder.build();
-    let (world, watch) = (world.clone(), watch.clone());
-    core.add_resource(move || ToyKernel { world, watch, gate });
+    let (reach, world, watch) = (world.reach, world.clone(), watch.clone());
+    let faults = faults.clone();
+    core.add_resource_in(&reach, move || ToyKernel {
+        world,
+        watch,
+        gate,
+        faults,
+    });
     core
 }
 
@@ -1434,7 +1606,43 @@ pub fn ungated(builder: Builder, watch: &Watch) -> Core {
 
 /// A core whose toy kernel is in `world` and makes boxes without waiting.
 pub fn ungated_in(builder: Builder, watch: &Watch, world: &World) -> Core {
-    with_kernel(builder, watch, world, None)
+    with_kernel(builder, watch, world, None, &Faults::default())
+}
+
+/// As `ungated_in`, its kernel's switch of transient faults `faults`.
+pub fn ungated_in_with_faults(
+    builder: Builder,
+    watch: &Watch,
+    world: &World,
+    faults: &Faults,
+) -> Core {
+    with_kernel(builder, watch, world, None, faults)
+}
+
+/// As `ungated`, with the switch of its kernel's transient faults,
+/// disarmed.
+pub fn ungated_with_faults(builder: Builder, watch: &Watch) -> (Core, Faults) {
+    let faults = Faults::default();
+    let core = with_kernel(builder, watch, &World::default(), None, &faults);
+    (core, faults)
+}
+
+/// As `gated`, with the switch of its kernel's transient faults, disarmed.
+/// The keeper and the switch come after the core, so they are dropped
+/// first.
+pub fn gated_with_faults(builder: Builder, watch: &Watch) -> (Core, GateKeeper, Faults) {
+    let (entry, entry_keeper) = point();
+    let gate = Gate {
+        entry,
+        after_progress: None,
+    };
+    let faults = Faults::default();
+    let core = with_kernel(builder, watch, &World::default(), Some(gate), &faults);
+    let keeper = GateKeeper {
+        entry: entry_keeper,
+        after_progress: None,
+    };
+    (core, keeper, faults)
 }
 
 /// A core whose toy kernel holds each section on entry. The keeper comes
@@ -1446,7 +1654,13 @@ pub fn gated(builder: Builder, watch: &Watch) -> (Core, GateKeeper) {
         after_progress: None,
     };
     (
-        with_kernel(builder, watch, &World::default(), Some(gate)),
+        with_kernel(
+            builder,
+            watch,
+            &World::default(),
+            Some(gate),
+            &Faults::default(),
+        ),
         GateKeeper {
             entry: entry_keeper,
             after_progress: None,
@@ -1466,7 +1680,13 @@ pub fn gated_after_progress(builder: Builder, watch: &Watch) -> (Core, GateKeepe
         after_progress: Some(after_keeper),
     };
     (
-        with_kernel(builder, watch, &World::default(), Some(gate)),
+        with_kernel(
+            builder,
+            watch,
+            &World::default(),
+            Some(gate),
+            &Faults::default(),
+        ),
         keeper,
     )
 }
@@ -1522,6 +1742,18 @@ pub fn evaluate_to_idle(
     evaluate_within(core, snapshot, paths, Budget::unlimited())
 }
 
+/// A fresh request for `paths` on `snapshot`, run until no section is
+/// running (`Core::run`), and the events given meanwhile.
+pub fn evaluate_to_rest(
+    core: &mut Core,
+    snapshot: &Snapshot,
+    paths: &[&Path],
+) -> (Request, Vec<Event>) {
+    let request = core.evaluate(snapshot, demand(paths.iter().copied()), Budget::unlimited());
+    core.run();
+    (request, core.take_events())
+}
+
 /// A fresh request for `paths` on `snapshot` under `budget`, run to idle,
 /// and the events of that turn.
 pub fn evaluate_within(
@@ -1563,6 +1795,14 @@ pub fn live_i64(core: &mut Core, snapshot: &Snapshot, at: &Path) -> (Request, An
     let request = core.evaluate(snapshot, demand([at]), Budget::unlimited());
     assert_eq!(core.turn(), Turn::Idle);
     let answer = the_answer(&core.take_events(), &request, at);
+    (request, answer.downcast())
+}
+
+/// A request for `at` alone on `snapshot`, run to rest (`Core::run`) and
+/// left live for the caller to end, with the i64 answer it was told.
+pub fn rested_i64(core: &mut Core, snapshot: &Snapshot, at: &Path) -> (Request, Answer<i64>) {
+    let (request, events) = evaluate_to_rest(core, snapshot, &[at]);
+    let answer = the_answer(&events, &request, at);
     (request, answer.downcast())
 }
 
@@ -1648,7 +1888,8 @@ impl Got {
 /// `answer` rendered as a `Got`.
 pub fn got(answer: Answer<Erased>) -> Got {
     let value = match answer {
-        Answer::Pending(failure) => return Got::Pending(failure),
+        Answer::Pending { failure, .. } => return Got::Pending(failure),
+        Answer::Intermediate(outcome) => panic!("a final or pending answer, not {outcome:?}"),
         Answer::Final(Outcome::Absent) => return Got::Absent,
         Answer::Final(Outcome::Failure(failure)) => return Got::Failed(failure),
         Answer::Final(value) => value,
@@ -1664,13 +1905,14 @@ pub fn got(answer: Answer<Erased>) -> Got {
 
 /// The counters G1 asserts on (contract 11), at one moment or between
 /// two: the body runs of each kind counted, store lookups, index entries
-/// touched and paths resolved.
+/// touched, paths resolved and sections started.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Work {
     runs: BTreeMap<KindId, u64>,
     pub lookups: u64,
     pub touched: u64,
     pub resolved: u64,
+    pub sections: u64,
 }
 
 impl Work {
@@ -1685,6 +1927,7 @@ impl Work {
             lookups: counters.store_lookups(),
             touched: counters.index_entries_touched(),
             resolved: counters.paths_resolved(),
+            sections: counters.sections(),
         }
     }
 
@@ -1700,6 +1943,7 @@ impl Work {
             lookups: self.lookups - before.lookups,
             touched: self.touched - before.touched,
             resolved: self.resolved - before.resolved,
+            sections: self.sections - before.sections,
         }
     }
 
@@ -1736,6 +1980,26 @@ impl Filed {
     pub fn of(&self, kind: KindId) -> u64 {
         self.by_kind.get(&kind).copied().unwrap_or(0)
     }
+
+    /// These results and `more`, kind by kind.
+    pub fn and(&self, more: &Filed) -> Filed {
+        let mut by_kind = self.by_kind.clone();
+        for (kind, count) in &more.by_kind {
+            *by_kind.entry(*kind).or_default() += count;
+        }
+        Filed { by_kind }
+    }
+
+    /// What `before` held of each kind that these results no longer do.
+    pub fn gone_since(&self, before: &Filed) -> Filed {
+        let gone = before.by_kind.iter().map(|(kind, count)| {
+            let gone = count.saturating_sub(self.of(*kind));
+            (*kind, gone)
+        });
+        Filed {
+            by_kind: gone.filter(|(_, gone)| *gone > 0).collect(),
+        }
+    }
 }
 
 /// A copy of `core`'s store to build another core on: every result but
@@ -1756,6 +2020,12 @@ pub fn assert_same_at_every_size(
     what: &str,
 ) {
     let at_each: Vec<_> = works.iter().map(part).collect();
+    assert_same_figure(sizes, &at_each, what);
+}
+
+/// The figure `at_each`, one at each of `sizes`, must be the same at
+/// every size: it must not grow with N.
+pub fn assert_same_figure<S: Debug>(sizes: &[S], at_each: &[u64], what: &str) {
     assert!(
         at_each.iter().all(|at| *at == at_each[0]),
         "{what} grows with N: {at_each:?} at N = {sizes:?}"
@@ -1850,17 +2120,40 @@ pub fn answers_to(core: &mut Core, snapshot: &Snapshot, paths: &[&Path]) -> Vec<
         .collect()
 }
 
-/// Every answer among `events` that went to `request`, in the order given.
+/// Every final or pending answer among `events` that went to `request`, in
+/// the order given: what the request was told for good at each path. An
+/// intermediate answer told before one is left out.
 pub fn answers(events: &[Event], request: RequestId) -> Vec<(Path, Answer<Erased>)> {
     events
         .iter()
         .filter_map(|event| match event {
+            Event::Answered {
+                answer: Answer::Intermediate(_),
+                ..
+            } => None,
             Event::Answered {
                 request: to,
                 path,
                 answer,
                 ..
             } if *to == request => Some((path.clone(), answer.clone())),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Every intermediate answer among `events` that went to `request`, in the
+/// order given, with the outcome it showed.
+pub fn intermediates(events: &[Event], request: RequestId) -> Vec<(Path, Outcome<Erased>)> {
+    events
+        .iter()
+        .filter_map(|event| match event {
+            Event::Answered {
+                request: to,
+                path,
+                answer: Answer::Intermediate(outcome),
+                ..
+            } if *to == request => Some((path.clone(), outcome.clone())),
             _ => None,
         })
         .collect()
@@ -1943,7 +2236,7 @@ pub fn failed(answer: Answer<Erased>) -> Failure {
 /// The failure outside the inputs a pending answer carries.
 pub fn pending(answer: Answer<Erased>) -> OutsideFailure {
     match answer {
-        Answer::Pending(failure) => failure,
+        Answer::Pending { failure, .. } => failure,
         other => panic!("expected a pending answer, got {other:?}"),
     }
 }

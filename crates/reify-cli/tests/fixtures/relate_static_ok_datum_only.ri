@@ -1,0 +1,20 @@
+module relate_static_ok_datum_only
+// The satisfied twin of relate_static_violated_datum_only.ri: the fixed bore's
+// axis coincides with the fixed pin's, so the static arm verifies the relation
+// and check must pass. Every relate operand is a pure datum, with no
+// realization op and no Geometry-typed cell, so `module_has_geometry` is false.
+// Adding geometry would route the module kernel-backed anyway and make the test
+// non-discriminating.
+structure Pin {
+    let shank_axis : Axis = axis_z(point3(0mm, 0mm, 0mm))
+}
+structure Bore {
+    let hole_axis : Axis = axis_z(point3(0mm, 0mm, 0mm))
+}
+structure PinBesideBore {
+    sub pin : Pin
+    sub bore : Bore
+    relate {
+        concentric(pin.shank_axis, bore.hole_axis)
+    }
+}

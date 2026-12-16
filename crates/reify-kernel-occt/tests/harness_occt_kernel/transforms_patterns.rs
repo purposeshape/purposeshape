@@ -486,6 +486,27 @@ fn mirror_near_zero_normal_rejected() {
     assert_operation_fails_with(result, "zero");
 }
 
+#[test]
+fn mirror_non_finite_normal_rejected() {
+    let mut kernel = OcctKernel::new();
+    let box_h = kernel
+        .execute(&GeometryOp::Box {
+            size_x: Value::Real(10.0),
+            size_y: Value::Real(10.0),
+            size_z: Value::Real(10.0),
+        })
+        .unwrap();
+    let result = kernel.execute(&GeometryOp::Mirror {
+        target: box_h.id,
+        plane_origin: [0.0, 0.0, 0.0],
+        plane_normal: [f64::NAN, 0.0, 1.0],
+    });
+    assert_operation_fails_with(
+        result,
+        "mirror plane normal must be a finite non-zero vector",
+    );
+}
+
 // --- Scale tests (task-311 step-5) ---
 
 #[test]

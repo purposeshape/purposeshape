@@ -1,0 +1,75 @@
+tests = '''a tracked source as it will read after the switch: six Boolean unknowns of one part, tied by three `==` lines that two assignments meet, under an objective the writer adds; every Bool is decided and the three constraints are satisfied.'''
+rule = '''objectives rulings, 2026-12-14 and 2026-12-15, "Change to: remove it": "`auto(free)` is no longer accepted for a value; every `auto` is plain, and a tie is reported with two candidates until the writer adds a constraint or an objective." The source gains the objective the ruling asks the writer to add. The default never ranks candidates that differ in a discrete unknown (the plan's 5.7, "The default for one real unknown"; "All four stand", 2026-12-14), so only the objective ends the tie.'''
+provenance = '''`tests/prd-gate/fixtures/discrete_balance_lets.ri` at main 76e793ee5d, copied without its comments, `auto(free)` written `auto` on all six Bools, and the objective `maximize f1` added after the last constraint; listed in docs/notes/sources-the-objectives-rulings-change.md. Added by the solve plan's leaf ψ₆ (#12088).'''
+needs = ["counts", "measure", "reference", "objective", "discrete-search", "tracked-sources"]
+answer_basis = '''FOLLOWS (this source was not shown to Leo). Trace: of the 64 assignments of the six Bools exactly two meet the three `==` lines, (true, false, true, false, true, false) and (false, true, false, true, false, true) (enumerated over all 64; each `if` term is ±1, so the sums are exact); they differ in every Bool. `maximize f1` is +1 under the first and −1 under the second, so it leaves (true, false, true, false, true, false); every Bool is decided by the objective, rank 0.'''
+today = '''`crates/reify-eval/tests/harness_engine/discrete_default_on_e2e.rs::discrete_balance_lets_fixture_resolves_to_exact_balancing_bools` and `::discrete_balance_lets_fixture_resolves_identically_across_evals` read the tracked file (`BALANCE_FIXTURE_PATH`) and pin `[true, false, true, false, true, false]` on the old engine, the first balancing assignment in declaration order; the same values follow here from the added objective. The file writes `auto(free)` today, which the second output refuses with `FreeAutoOnValue`. It changes at the switch (the plan's decision D14).'''
+note = '''Existing entry: none. The three constraints tie all six Bools into one part, so the answer turns on what counts (`counts`).'''
+options_not_picked = '''the 2026-12-09 rule "`auto(free)` takes one and says so", which "Change to: remove it" overtook: one of the two balancing assignments, with a note that `free` took one. Plain and without the added objective: not unique, the two assignments shown.'''
+candidates_line = { holds = "yes", text = '''yes. Every unknown is a Bool, listed exhaustively: `N2.up1` to `N2.up6`: true, false.''' }
+
+[[candidates.unknown]]
+path = "N2.up1"
+values = ["true", "false"]
+
+[[candidates.unknown]]
+path = "N2.up2"
+values = ["true", "false"]
+
+[[candidates.unknown]]
+path = "N2.up3"
+values = ["true", "false"]
+
+[[candidates.unknown]]
+path = "N2.up4"
+values = ["true", "false"]
+
+[[candidates.unknown]]
+path = "N2.up5"
+values = ["true", "false"]
+
+[[candidates.unknown]]
+path = "N2.up6"
+values = ["true", "false"]
+
+[[expect]]
+path = "N2.up1"
+decision = { word = "decided", value = "true" }
+as_written = '''decided: true (by `maximize f1`, rank 0)'''
+
+[[expect]]
+path = "N2.up2"
+decision = { word = "decided", value = "false" }
+as_written = '''decided: false (by `maximize f1`, rank 0)'''
+
+[[expect]]
+path = "N2.up3"
+decision = { word = "decided", value = "true" }
+as_written = '''decided: true (by `maximize f1`, rank 0)'''
+
+[[expect]]
+path = "N2.up4"
+decision = { word = "decided", value = "false" }
+as_written = '''decided: false (by `maximize f1`, rank 0)'''
+
+[[expect]]
+path = "N2.up5"
+decision = { word = "decided", value = "true" }
+as_written = '''decided: true (by `maximize f1`, rank 0)'''
+
+[[expect]]
+path = "N2.up6"
+decision = { word = "decided", value = "false" }
+as_written = '''decided: false (by `maximize f1`, rank 0)'''
+
+[[expect]]
+path = "N2/constraint[0]"
+verdict = "satisfied"
+
+[[expect]]
+path = "N2/constraint[1]"
+verdict = "satisfied"
+
+[[expect]]
+path = "N2/constraint[2]"
+verdict = "satisfied"

@@ -1,0 +1,9 @@
+module dic_min_unread
+
+structure DicMinUnread {
+    param a : Real = auto
+    param k : Real = 3.0
+    constraint a >= 1.0
+    constraint a <= 5.0
+    minimize k * k
+}

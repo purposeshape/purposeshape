@@ -51,6 +51,10 @@ impl GeometryKernel for StagedErrorKernel {
             "should not reach: execute always fails".into(),
         ))
     }
+
+    fn reset(&mut self) {}
+
+    reify_ir::no_kernel_capabilities!();
 }
 
 /// A single-realization module whose one op is a Box primitive, so the

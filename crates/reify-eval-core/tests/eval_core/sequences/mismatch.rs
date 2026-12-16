@@ -3,7 +3,7 @@
 
 use std::fmt;
 
-use reify_eval_core::{Answer, ClaimFailure, KindId, Path, Rederived, RequestError, Step};
+use reify_eval_core::{Answer, ClaimFailure, KindId, Path, Read, Rederived, RequestError, Step};
 
 use super::design::ModelPath;
 use super::edited_trials::Contradiction;
@@ -60,11 +60,48 @@ pub enum Mismatch {
         snapshot: usize,
         path: Path,
     },
-    /// A second answer at one path of one request.
+    /// A second answer at one path of one request, other than a final
+    /// told after the pending it was told there (contract 9, as ruled,
+    /// esc-10574-4).
     Twice {
         event: usize,
         snapshot: usize,
         path: ModelPath,
+    },
+    /// An intermediate answer at a path of a request already told its
+    /// final answer there, or ended by its budget (contract 9).
+    ShownAfterFinal {
+        event: usize,
+        snapshot: usize,
+        path: ModelPath,
+    },
+    /// An intermediate answer at a path of a request told pending there and
+    /// not told the final since: "it is not told the intermediate answers on
+    /// the way" (contract 9, as ruled, esc-10574-4).
+    ShownAfterPending {
+        event: usize,
+        snapshot: usize,
+        path: ModelPath,
+    },
+    /// A live request told pending at a path it still demands was not told
+    /// the final answer there by the end of the host call `event`, in which
+    /// another request on its snapshot was told it after that pending: "it
+    /// is told that path's final answer once its snapshot has one"
+    /// (contract 9, as ruled, esc-10574-4).
+    NotToldFinal {
+        event: usize,
+        snapshot: usize,
+        path: ModelPath,
+    },
+    /// A pending answer whose last final result, `last`, is neither a final
+    /// answer told at its path before nor what the reference answers there
+    /// on any snapshot made so far (contract 9: "the last result this path
+    /// had").
+    LastNotFinal {
+        event: usize,
+        snapshot: usize,
+        path: ModelPath,
+        last: Box<Seen>,
     },
     /// The core ended a request otherwise than by the budget it was given.
     Ended {
@@ -158,6 +195,44 @@ pub enum Mismatch {
         snapshot: usize,
         contradiction: Box<Contradiction>,
     },
+    /// The core told at the warm node or warm-started solve at `path` an
+    /// answer outside the node's tolerance of its cold value, as the
+    /// reference works it out (contract 5.6; PRD 5.5 check 1).
+    OutsideTolerance {
+        event: usize,
+        snapshot: usize,
+        path: ModelPath,
+        cold: Box<Seen>,
+        told: Box<Seen>,
+    },
+    /// After a trim and a drain, the toy kernel holds `live` boxes where
+    /// the store holds `stored` results of the toy shape kinds, each of
+    /// which holds one box of its own: a box no stored result holds was
+    /// not released, or one a stored result holds was (contract 5.5).
+    Kernel {
+        event: usize,
+        live: usize,
+        stored: u64,
+    },
+    /// After the last event, `Core::reads` at the told answer at `path`,
+    /// whose node ran no trial, is not the reference's record of what its
+    /// work read; or, for a view-opener, does not start with what it read
+    /// before its first view (leaf υ).
+    Reads {
+        snapshot: usize,
+        path: ModelPath,
+        core: Vec<Read>,
+        reference: Vec<Read>,
+    },
+    /// After the last event, `Core::readers` at `path` is not the inverse
+    /// of `Core::reads`: it lists `reader`, whose reads have no read at
+    /// `path`, or, not `listed`, omits it though they have one (leaf υ).
+    Readers {
+        snapshot: usize,
+        path: Path,
+        reader: Path,
+        listed: bool,
+    },
 }
 
 /// Which check a mismatch failed, for keeping a shrunk case on the same
@@ -168,6 +243,10 @@ pub enum MismatchKind {
     Unanswered,
     Unasked,
     Twice,
+    ShownAfterFinal,
+    ShownAfterPending,
+    NotToldFinal,
+    LastNotFinal,
     Ended,
     AnsweredAfterEnd,
     Budget,
@@ -179,6 +258,10 @@ pub enum MismatchKind {
     Disagreed,
     ClaimFailed,
     EditedSnapshot,
+    OutsideTolerance,
+    Kernel,
+    Reads,
+    Readers,
 }
 
 impl Mismatch {
@@ -188,6 +271,10 @@ impl Mismatch {
             Mismatch::Unanswered { .. } => MismatchKind::Unanswered,
             Mismatch::Unasked { .. } => MismatchKind::Unasked,
             Mismatch::Twice { .. } => MismatchKind::Twice,
+            Mismatch::ShownAfterFinal { .. } => MismatchKind::ShownAfterFinal,
+            Mismatch::ShownAfterPending { .. } => MismatchKind::ShownAfterPending,
+            Mismatch::NotToldFinal { .. } => MismatchKind::NotToldFinal,
+            Mismatch::LastNotFinal { .. } => MismatchKind::LastNotFinal,
             Mismatch::Ended { .. } => MismatchKind::Ended,
             Mismatch::AnsweredAfterEnd { .. } => MismatchKind::AnsweredAfterEnd,
             Mismatch::Budget { .. } => MismatchKind::Budget,
@@ -199,6 +286,10 @@ impl Mismatch {
             Mismatch::Disagreed { .. } => MismatchKind::Disagreed,
             Mismatch::ClaimFailed { .. } => MismatchKind::ClaimFailed,
             Mismatch::EditedSnapshot { .. } => MismatchKind::EditedSnapshot,
+            Mismatch::OutsideTolerance { .. } => MismatchKind::OutsideTolerance,
+            Mismatch::Kernel { .. } => MismatchKind::Kernel,
+            Mismatch::Reads { .. } => MismatchKind::Reads,
+            Mismatch::Readers { .. } => MismatchKind::Readers,
         }
     }
 }
@@ -243,6 +334,45 @@ impl fmt::Display for Mismatch {
                 f,
                 "after event {event}, a second answer at {path:?} on snapshot {snapshot} to one \
                  request"
+            ),
+            Mismatch::ShownAfterFinal {
+                event,
+                snapshot,
+                path,
+            } => write!(
+                f,
+                "after event {event}, an intermediate answer at {path:?} on snapshot {snapshot} \
+                 to a request already told its answer there"
+            ),
+            Mismatch::ShownAfterPending {
+                event,
+                snapshot,
+                path,
+            } => write!(
+                f,
+                "after event {event}, an intermediate answer at {path:?} on snapshot {snapshot} \
+                 to a request told pending there and not told the final since"
+            ),
+            Mismatch::NotToldFinal {
+                event,
+                snapshot,
+                path,
+            } => write!(
+                f,
+                "after event {event}, a live request on snapshot {snapshot} told pending at \
+                 {path:?} was not told the final answer another request on its snapshot was \
+                 told there"
+            ),
+            Mismatch::LastNotFinal {
+                event,
+                snapshot,
+                path,
+                last,
+            } => write!(
+                f,
+                "after event {event}, a pending answer at {path:?} on snapshot {snapshot} gave \
+                 {last:?} as the last final result, which no final told there and no snapshot \
+                 made so far answers"
             ),
             Mismatch::Ended {
                 event,
@@ -351,6 +481,57 @@ impl fmt::Display for Mismatch {
             } => write!(
                 f,
                 "after event {event}, on snapshot {snapshot}: {contradiction}"
+            ),
+            Mismatch::OutsideTolerance {
+                event,
+                snapshot,
+                path,
+                cold,
+                told,
+            } => write!(
+                f,
+                "after event {event}, at {path:?} on snapshot {snapshot}: the core told the \
+                 warm node or warm-started solve {told:?}, outside its tolerance of its cold \
+                 value {cold:?}"
+            ),
+            Mismatch::Kernel {
+                event,
+                live,
+                stored,
+            } => write!(
+                f,
+                "after event {event}, trimmed and drained: the toy kernel holds {live} boxes, the \
+                 store {stored} toy shapes"
+            ),
+            Mismatch::Reads {
+                snapshot,
+                path,
+                core,
+                reference,
+            } => write!(
+                f,
+                "after the last event, at {path:?} on snapshot {snapshot}: the core says the \
+                 answer read {core:?}, the reference interpreter {reference:?}"
+            ),
+            Mismatch::Readers {
+                snapshot,
+                path,
+                reader,
+                listed: true,
+            } => write!(
+                f,
+                "after the last event, at {path:?} on snapshot {snapshot}: the core lists \
+                 {reader:?} among the readers, and its reads have no read there"
+            ),
+            Mismatch::Readers {
+                snapshot,
+                path,
+                reader,
+                listed: false,
+            } => write!(
+                f,
+                "after the last event, at {path:?} on snapshot {snapshot}: the core does not \
+                 list {reader:?} among the readers, and its reads have a read there"
             ),
         }
     }

@@ -17,11 +17,12 @@ use std::collections::HashMap;
 use reify_core::{Diagnostic, DiagnosticCode, DiagnosticLabel, SourceSpan, Type};
 use reify_ir::CompiledFunction;
 
+use crate::builtin_families::is_geometry_function;
 use crate::expr::compile_expr;
 use crate::member_path::{self, MemberPathError, Receiver, Resolved, TerminalKind};
 use crate::scope::CompilationScope;
 use crate::types::{GeomRef, InstanceMemberRef};
-use crate::units::is_geometry_function;
+use crate::unresolved_function::is_known_builtin;
 
 /// How an operand in a geometry position is accepted, and how it lowers.
 #[derive(Debug, Clone, PartialEq)]
@@ -116,7 +117,7 @@ impl GeometryOperand {
 pub(crate) fn classify_geometry_operand(
     arg: &reify_ast::Expr,
     scope: &CompilationScope,
-    enum_defs: &[reify_ir::EnumDef],
+    enum_defs: &crate::type_resolution::EnumTable,
     functions: &[CompiledFunction],
     geometry_lets: &HashMap<&str, &reify_ast::Expr>,
 ) -> GeometryOperand {
@@ -134,7 +135,7 @@ pub(crate) fn classify_geometry_operand(
 
 struct Classifier<'c, 's> {
     scope: &'c CompilationScope<'s>,
-    enum_defs: &'c [reify_ir::EnumDef],
+    enum_defs: &'c crate::type_resolution::EnumTable<'c>,
     functions: &'c [CompiledFunction],
     geometry_lets: &'c HashMap<&'c str, &'c reify_ast::Expr>,
 }
@@ -195,7 +196,7 @@ impl Classifier<'_, '_> {
                 ty => by_static_type(ty),
             };
         }
-        if crate::is_known_builtin(name) {
+        if is_known_builtin(name) {
             // A Geometry-typed non-constructor builtin keeps the wildcard
             // `unsupported geometry function` path as its reporter.
             return match self.static_type(call) {
@@ -399,7 +400,7 @@ pub(crate) fn try_resolve_cross_sub_geom_ref(
         && !scope.collection_sub_names.contains(sub_name)
     {
         // Single source of truth shared with
-        // `expr.rs::try_resolve_cross_sub_geometry_value_ref` (task 3455) — the
+        // `member_access.rs::try_resolve_cross_sub_geometry_value_ref` (task 3455) — the
         // value-ref / GeomRef::Sub handshake stays in lockstep by construction.
         if scope.sub_member_is_cross_sub_geometry_or_forward_declared(sub_name, member) {
             return Some(GeomRef::Sub(format!("{}.{}", sub_name, member)));

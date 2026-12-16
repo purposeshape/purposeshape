@@ -12,3 +12,5 @@ reify-ir.workspace = true
 
 [dev-dependencies]
 reify-test-support.workspace = true
+strum.workspace = true
+syn = { version = "2", features = ["full"] }

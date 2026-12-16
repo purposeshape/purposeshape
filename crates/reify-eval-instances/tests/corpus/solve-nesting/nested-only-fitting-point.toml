@@ -1,0 +1,38 @@
+tests = '''an owner's unknown given to a child whose own solve finds a value at one argument only is decided at that argument.'''
+rule = '''Q8, first dialog of 2026-12-12: Leo picked "Nesting is the meaning (Recommended)". Shown: "beam N, 48 mm and 2 mm nested and merged". F1, 2026-12-09, shown: "the beam model, 48 mm and 2 mm or a report naming the coupling". Q13, second dialog of 2026-12-12, "That line (Recommended)": "Reported at first, found by a later leaf: nesting whose only fitting point cannot be found by trying values (48 mm and 2 mm)."'''
+provenance = '''solve catalogue (docs/prds/solve-on-the-core.corpus.md), `nested-only-fitting-point`, from sitting Q8 model N and Q13 (the row "Nesting where the only feasible point cannot be found by trying values"); addendum F1 (the beam model); design draft, table row "Beam N"; rulings, "By building the reference" (shown: "48 mm and 2 mm"); the plan's 5.6 step 4. Turned into this file by the solve plan's leaf α (#11834).'''
+needs = ["measure", "reference", "solve-report", "real-search", "nested-point"]
+answer_basis = '''RULED. One answer for the reference, another for the searches (the plan's 5.11): the reference, handed 48 mm, decides it; the searches answer "none found" naming the tie until the word `nested-point` is built (leaf τ), whose signal is that they answer 48 mm and 2 mm too. So `Asm.a.len` 48 mm and `Asm.a/constraint[1]` satisfied are compared in the search run only once `nested-point` is built (before it, a.len is none found, so the coupling cannot hold), and the none-found row only until then.'''
+note = '''Existing entry: same, `unknowns/owner-unknown-found-where-child-feasible` (same source, pinned 48 mm and 2 mm). That entry runs today, so it is left untouched and this entry is its own file (the solve plan's leaf α, design decision 3).'''
+options_not_picked = '''merge: 48 mm and 2 mm (sitting Q8). F1 option B: every `len` passes, "not unique" (addendum F1 table).'''
+candidates_line = { holds = "yes", text = '''yes. `Asm/auto[a.len]`: 40mm, 48mm; `Asm.a.k`: 10mm, 2mm. The answer meets both `==` exactly.''' }
+
+[[candidates.unknown]]
+path = "Asm/auto[a.len]"
+values = ["40mm", "48mm"]
+
+[[candidates.unknown]]
+path = "Asm.a.k"
+values = ["10mm", "2mm"]
+
+[[expect]]
+path = "Asm.a.len"
+decision = { word = "decided", value = "48 mm" }
+nested_point = "built"
+as_written = '''48 mm (decided), by the definition and the reference; with the searches once `nested-point` is built, within the tolerance the search states'''
+
+[[expect]]
+path = "Asm.a.k"
+decision = { word = "decided", value = "2 mm" }
+as_written = '''2 mm (decided, by `a`'s own solve); with the searches, within the tolerance the search states'''
+
+[[expect]]
+path = "Asm.a/constraint[1]"
+verdict = "satisfied"
+nested_point = "built"
+
+[[expect]]
+path = "Asm.a.len"
+decision = { word = "none-found", tie = ["Asm.a/constraint[1]"] }
+nested_point = "unbuilt"
+as_written = '''none found, naming the coupling `len + k == 50mm` (the plan's 5.6 step 4 and leaf λ's signal; sitting Q13; addendum F3 says this is a "not decided" value, not a declined shape)'''

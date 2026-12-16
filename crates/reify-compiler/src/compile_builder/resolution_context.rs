@@ -8,18 +8,14 @@ use reify_ast::ParsedModule;
 use crate::compile_builder::ctx::CompilationCtx;
 use crate::compile_builder::pre_pass::DeclRefs;
 use crate::prelude_context::PreludeContext;
-use crate::type_resolution::LocalEnumShadowScope;
 use crate::types::CompiledModule;
 
-/// A module's resolution context, with the module-local enum shadow installed
-/// for as long as the caller keeps `local_enum_shadow_scope`.
+/// A module's resolution context; `ctx.enum_shadow` holds its enum shadow.
 pub(crate) struct ResolutionContext<'a> {
     pub(crate) ctx: CompilationCtx,
     pub(crate) decl_refs: DeclRefs<'a>,
     /// The prelude, or none under `#no_prelude`.
     pub(crate) prelude_refs: &'a [&'a CompiledModule],
-    /// The module-local enum shadow; it is uninstalled when this drops.
-    pub(crate) local_enum_shadow_scope: LocalEnumShadowScope,
 }
 
 /// The resolution context of `parsed`, compiled against `prelude`, built on
@@ -35,15 +31,17 @@ pub(crate) fn resolution_context<'a>(
 
     let decl_refs = crate::compile_builder::pre_pass::collect_decl_refs(&mut compile_ctx, parsed);
 
-    // #5429 / PRD docs/prds/v0_6/uniform-member-access.md §4 M5, D8: a MODULE-LOCAL
-    // `enum N` shadows a PRELUDE `structure def N` in declared-type positions, so
-    // `enum Fit` + `param fit : Fit` lowers to Type::Enum("Fit") rather than being
-    // conflated with std.tolerancing's `structure def Fit` (`stdlib/tolerancing.ri`).
-    // The set-construction rules (local-only, minus local structure names) live in ONE
-    // place — see `enums_phase::build_local_enum_shadow_set`. Oracles:
+    // #5429 / PRD docs/prds/v0_6/uniform-member-access.md §4 M5, D8: a user enum
+    // (local, or a direct/re-exported import's pub enum) `enum N` shadows a same-named
+    // LOWER-tier `structure def N` in declared-type positions, so `enum Fit` +
+    // `param fit : Fit` lowers to Type::Enum("Fit") rather than being conflated with
+    // std.tolerancing's `structure def Fit` (`stdlib/tolerancing.ri`). A structure of
+    // the same or a higher tier wins. The membership rule lives in ONE
+    // place — `name_env::enums_shadowing_templates`, adapted by
+    // `enums_phase::enum_shadow`. Oracles:
     // tests/harness_langcore/enum_ctor_param_binding_tests.rs.
     //
-    // WHOLE-MODULE RAII binding, deliberately not per-phase. Every phase below that
+    // WHOLE-MODULE, deliberately not per-phase. Every phase below that
     // lowers a declared type name must agree on what `Fit` means: `phase_fn_signatures`
     // and `phase_traits` run BEFORE `phase_entities`, so scoping this to
     // `phase_entities` alone made a trait requirement / fn signature param keep
@@ -51,24 +49,21 @@ pub(crate) fn resolution_context<'a>(
     // `Type::Enum("Fit")` — conformance and overload resolution then rejected the
     // pair, turning a previously-WARNING module into a hard ERROR (esc-5429-1).
     //
-    // Installed immediately after `collect_decl_refs`, the earliest point at which
-    // both set inputs are final, so the scope also covers `resolve_enum_variant_payloads`:
+    // Set immediately after `collect_decl_refs`, the earliest point at which
+    // both set inputs are final, so it also covers `resolve_enum_variant_payloads`:
     // outside it a payload field typed by a shadowed name lowers to
     // `Type::StructureRef(N)` (#6394; PRD docs/prds/v0_6/enum-shadow-coherence.md §2 R4,
-    // §3 D1). Interim policy: stdlib-namespace α #5493 folds this install into its
-    // shared policy point (same PRD §3 D8, §5 C4).
-    //
-    // Bound to a NAME, never `let _ = …` (which would drop the guard immediately
-    // and make the scope a silent no-op), and returned in the context: it drops
-    // with the caller's binding of it, leaving the ambient set empty for every
-    // other caller. This is
-    // orthogonal to the `EnumNameScope` guards that `functions.rs`/`entity.rs`
-    // install: that set is a LAST-RESORT fallback consulted only after the
-    // structure-name arm fails, whereas this one OVERRIDES that arm's result — they
-    // are separate thread-locals and compose without interfering.
-    let local_enum_shadow_scope = crate::type_resolution::LocalEnumShadowScope::new(
-        crate::compile_builder::enums_phase::build_local_enum_shadow_set(&compile_ctx),
-    );
+    // §3 D1). It also covers the enum type-parameter heads, which `collect_decl_refs`
+    // seeded without it and `relower_enum_type_params` lowers again with it (#6399).
+    // It also holds the module's generic enums, which a type-parameter
+    // default does not lower to the shadowing enum (#6399; see
+    // `type_resolution::EnumShadow`). Both sets derive from
+    // ONE call to the name-environment policy point, `name_env::enums_shadowing_templates`
+    // (same PRD §3 D8, §5 C4). Whether a local structure outranks a local enum belongs
+    // to #5920.
+    compile_ctx.enum_shadow =
+        crate::compile_builder::enums_phase::enum_shadow(&compile_ctx, prelude_refs);
+    crate::compile_builder::enums_phase::relower_enum_type_params(&mut compile_ctx, parsed);
 
     crate::compile_builder::units_phase::phase_units(
         &mut compile_ctx,
@@ -115,6 +110,5 @@ pub(crate) fn resolution_context<'a>(
         ctx: compile_ctx,
         decl_refs,
         prelude_refs,
-        local_enum_shadow_scope,
     }
 }

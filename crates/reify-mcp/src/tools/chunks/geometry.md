@@ -207,10 +207,10 @@ rule and why it is a rejection rather than a default; this section says which po
 | Constructor | Length-semantic arguments | Stays dimensionless |
 |---|---|---|
 | `translate` | all three components | — |
-| `rotate_around` | the pivot point | axis direction, angle |
-| `revolve` | the axis origin (a point3) | axis direction (a dir), angle |
+| `rotate_around` | the pivot point | axis direction (a dir); the angle is not dimensionless but an `Angle`, e.g. `45deg` |
+| `revolve` | the axis origin (a point3) | axis direction (a dir); the angle is an `Angle`, e.g. `360deg` |
 | `line_segment` | both endpoints, every coordinate | — |
-| `arc` | the centre (a point3) and radius | normal (a dir), start/end angles |
+| `arc` | the centre (a point3) and radius | normal (a dir); the start and end angles are `Angle`s, e.g. `0deg` and `90deg` |
 | `helix` | **all three arguments** — `helix(radius, pitch, height)` | — |
 | `interp` / `bezier` | **every argument**: variadic coordinate triples, at least 6 and always a multiple of 3 | — |
 | `nurbs` | the control-point coordinates in the middle only | leading `degree` and `n_points` counts; trailing weights and knots |
@@ -252,16 +252,23 @@ structure def LengthArguments {
 }
 ```
 
-**The dimensionless column is an authoring rule you uphold, not one the compiler enforces.** The
-gate runs in one direction only: a bare number in a length slot is rejected, but a unit in a
-dimensionless slot generally is not. Measured 2026-08-30: `scale(g, 2mm)` is accepted. Write a
-dimensionless argument bare because it is what you mean — nothing will tell you otherwise.
-A `Direction`-typed argument is the exception: the four directional selectors, `angle`'s operands,
-`rotate`'s and `rotate_around`'s axis, `mirror`'s, `half_space`'s and `arc`'s normal,
+**A `scale` factor and a pattern count are checked in both directions.** A unit on one (on each
+component of a per-axis `vec3` too) is rejected at eval as `DimensionedArgRejected`, so
+`scale(g, 2mm)` is an error rather than a scale by 0.002, and a count is a plain number. `nurbs`'
+degree, `n_points`, weights and knots are not checked yet (#9256): write them bare because that is
+what you mean.
+A `Direction`-typed argument is a typed slot, not a dimensionless one: the four directional selectors,
+`angle`'s operands, `rotate`'s and `rotate_around`'s axis, `mirror`'s, `half_space`'s and `arc`'s normal,
 `offset_curve`'s and `linear_pattern`'s direction, `linear_pattern_2d`'s two directions and the
 direction of `revolve`, `revolve_full`,
 `extrude_infinite` and `extrude_infinite_symmetric` take a typed operand, so a `vec3(…)` there, dimensioned or not, is rejected (at check for all but
 `offset_curve`, at eval for `offset_curve`); write `dir(x, y, z)`.
+
+<!-- ANGLES-XREF -->
+An angle argument is neither a length nor dimensionless: it is an `Angle`, written `45deg` or
+`1.5rad`, and a bare number there is rejected. The `angles` chunk — topic `angles` of
+`reify_language_reference` — states that rule, with every position it covers, under "Writing an
+Angle".
 
 The rejected forms and their migrations are tabulated once, in the `units` chunk under "What it
 looks like when you get it wrong" — one row per form, each row executed by

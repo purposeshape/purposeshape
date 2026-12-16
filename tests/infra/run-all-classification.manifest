@@ -51,16 +51,9 @@ test_reify_audit_ptodo.sh intra-run-serial
 # test_reify_audit_pdoccover.sh (task #6931): same reason — reify_audit_guard
 # rebuild-budget-safe may fork cargo build and mutate the lane-shared CoW target/.
 test_reify_audit_pdoccover.sh intra-run-serial
-# test_tree_sitter_build_rs.sh (task #8725) holds every cold cargo build of a
-# fixture crate under a 300 s per-build bound; the serial phase keeps pool
-# contention from turning those into INFRA verdicts. Its top fetch also writes
-# the host-shared CARGO_HOME.
-test_tree_sitter_build_rs.sh intra-run-serial
-# test_tree_sitter_generate_stamp.sh (task #8725) moves the lane's tracked
-# grammar.js aside (test_generate_script_fails_without_grammar) and regenerates
-# the lane's src/ (test_generate_script_succeeds_normally): the lane mutation the
-# parent test_tree_sitter_pipeline.sh row had carried this bucket for.
-test_tree_sitter_generate_stamp.sh intra-run-serial
+# test_reify_audit_plinecite.sh (task #8822): same reason — reify_audit_guard
+# rebuild-budget-safe may fork cargo build and mutate the lane-shared CoW target/.
+test_reify_audit_plinecite.sh intra-run-serial
 test_verify_semaphore_e2e.sh intra-run-serial
 # test_live_refs_namespace.sh (task #10228) enters mount namespaces with
 # /usr/bin/bwrap and runs whole-/proc liveness scans against holder processes it
@@ -107,8 +100,10 @@ test_agent_cargo_shim.sh pool
 test_amendment_rounds_default_restored.sh pool
 test_analysis_stratum_ratchet.sh pool
 test_audit_orphan_producers.sh pool
+test_audit_orphan_producers_g_allow.sh pool
 test_await_merge_landing.sh pool
 test_bundle_closure.sh pool
+test_canon_cache_fixture.sh pool
 test_canon_cache_units.sh pool
 test_canon_run_units.sh pool
 test_canon_store_units.sh pool
@@ -117,6 +112,7 @@ test_cargo_inputs_lib.sh pool
 test_cargo_metadata_replay.sh pool
 test_cargo_test_tally.sh pool
 test_check_event_inventory.sh pool
+test_check_merge_verify_cpu_program.sh pool
 test_check_surface_ratchets.sh pool
 test_cited_test_paths_resolve.sh pool
 test_compiler_decl_pass_ratchets.sh pool
@@ -128,6 +124,7 @@ test_cpu_governance_config.sh pool
 test_cpu_governed_exec.sh pool
 # pool: static reads of gui/src-tauri/src plus one --print-plan capture with cargo stubbed; no cargo, no build.
 test_debug_server_gating_boundary.sh pool
+test_delivered_check_drift.sh pool
 # pool: the real deploy script against a temp unit file, a stub cargo, a stub systemctl and a stub MCP server; HOME in its own temp dir.
 test_deploy_reify_audit_predone_hook.sh pool
 test_docker_create_probe.sh pool
@@ -139,6 +136,7 @@ test_e3_analysis.sh pool
 test_engine_hash_closure.sh pool
 test_ensure_gui_sidecar_placeholder.sh pool
 test_ensure_warm_base.sh pool
+test_eval_core_store_validity_record.sh pool
 test_event_inventory_wired.sh pool
 test_evict_dirty_target_units.sh pool
 test_fd_probe_self_reference.sh pool
@@ -155,8 +153,7 @@ test_gui_dist_gitignored.sh pool
 test_gui_test_script.sh pool
 test_gui_typecheck_test_side.sh pool
 test_gui_vitest_rpc_hardening.sh pool
-test_harness_baseline_registration_gate.sh pool
-test_harness_kloc_cap.sh pool
+test_harness_layout.sh pool
 test_heavy_filter_atoms.sh pool
 test_hooks_armed_guard.sh pool
 test_hooks_call_verify.sh pool
@@ -179,6 +176,7 @@ test_lane_lock_probe.sh pool
 test_lane_task_status.sh pool
 test_lane_x_flock.sh pool
 test_lean_debuginfo_profile.sh pool
+test_lib_lane_seed.sh pool
 test_lib_task_citation.sh pool
 test_linker_config.sh pool
 test_load_tolerance_lib.sh pool
@@ -222,6 +220,7 @@ test_prd_gate_objective_inheritance.sh pool
 test_prd_gate_struct_ctor_conformance.sh pool
 test_prd_gate_substrate_guard.sh pool
 test_pre_commit_ts_guard.sh pool
+test_printer_v01_check_clean.sh pool
 test_proc_reaper.sh pool
 test_project_checks_typecheck.sh pool
 test_provision_warm_lane_fs.sh pool
@@ -230,6 +229,7 @@ test_pycache_gitignored.sh pool
 test_queue_db_gitignored.sh pool
 test_reclaim_test_slice_dropins.sh pool
 test_reconciliation_db_gitignored.sh pool
+test_redeploy_jobserver_unit.sh pool
 test_reference_transaction_gate.sh pool
 test_refresh_warm_base.sh pool
 test_refresh_warm_base_built_tree.sh pool
@@ -287,6 +287,7 @@ test_rust_production_view_lib.sh pool
 test_sandbox_cache_writability_seam.sh pool
 test_scope_boundary.sh pool
 test_seed_depinfo_relocation.sh pool
+test_seed_timing_record.sh pool
 test_seed_warm_base_initial.sh pool
 test_seed_warm_lane.sh pool
 test_seed_warm_lane_canon_stamp.sh pool
@@ -315,18 +316,36 @@ test_thin_warm_lane.sh pool
 test_tooling_front_end_ratchet.sh pool
 test_trampoline_decode_ratchet.sh pool
 test_tree_sitter_abi_pin.sh pool
-# test_tree_sitter_freshness.sh (task #8725): every case works on mktemp fixtures
-# through REIFY_TS_FRESHNESS_TARGET_DIR/TS_DIR and only READS the lane's tracked
-# inputs; the lane mutators are the intra-run-serial generate cases, which run in
-# run_all's serial phase after the pool phase ends.
+# test_tree_sitter_build_rs.sh (task #11181): every case builds its own
+# mk_ts_build_fixture crate in its own mktemp target. Its top `cargo fetch
+# --locked` writes only the host-shared CARGO_HOME, under cargo's own
+# package-cache lock, as the pool member test_run_gui_scripts.sh's fetch does.
+# A long pool member, weighted in run-all-spawn-weights.manifest.
+# ts_case (tree_sitter_test_lib.sh) FAILs any case that moves, rewrites or
+# replaces a lane build input.
+test_tree_sitter_build_rs.sh pool
+# test_tree_sitter_freshness.sh (tasks #8725, #11181): every case works on mktemp
+# fixtures through REIFY_TS_FRESHNESS_TARGET_DIR/TS_DIR and only READS the lane's
+# tracked inputs; the one case that runs `ensure` on the lane's own TS_DIR
+# (test_freshness_target_dir_override_is_a_clean_noop) points it at an empty
+# mktemp target and asserts the lane's input mtimes and target/ epoch unmoved.
 test_tree_sitter_freshness.sh pool
+# test_tree_sitter_generate_stamp.sh (task #11181): every case drives the real
+# tree-sitter-generate.sh in a mk_ts_generate_fixture copy, or reads the lane's
+# git index and .gitignore. None writes a tracked file, the lane's target/ or
+# tree-sitter-reify/src.
+# ts_case (tree_sitter_test_lib.sh) FAILs any case that moves, rewrites or
+# replaces a lane build input.
+test_tree_sitter_generate_stamp.sh pool
 test_tree_sitter_generate_without_cli.sh pool
 test_tree_sitter_parse_isolation.sh pool
-# test_tree_sitter_pipeline.sh (task #8725): every remaining case reads verify.sh
-# plans or fixture copies; its lane mutators left with the generate cases.
+# test_tree_sitter_pipeline.sh (tasks #8725, #11181): every case reads verify.sh
+# --print-plan text, the infra-test routing map, or a mk_verify_fixture copy;
+# none writes the lane's tree.
 test_tree_sitter_pipeline.sh pool
 test_tree_sitter_stale_run_eviction.sh pool
 test_tree_sitter_test_lib.sh pool
+test_type_walker_adoption_ratchet.sh pool
 test_typecheck_compiles_tests.sh pool
 test_unlimited_holder_lock_pins.sh pool
 test_verify_admission_knob_parity.sh pool
@@ -367,8 +386,10 @@ test_verify_selective_infra_event_log_isolation.sh pool
 test_verify_selective_infra_member_exit_record.sh pool
 test_verify_selector_copies.sh pool
 test_verify_semaphore_wiring.sh pool
+test_verify_test_counts.sh pool
 test_verify_test_threads.sh pool
 test_verify_throughput.sh pool
+test_wallclock_rust_guard_lib.sh pool
 test_warm_base_coherence.sh pool
 test_warm_lane_audit.sh pool
 test_warm_lane_boot_persistence.sh pool

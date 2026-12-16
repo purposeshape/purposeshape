@@ -96,6 +96,8 @@ pub mod kernel_registry;
 pub use engine_eval::ASSERT_MSG_PREFIX;
 #[doc(hidden)]
 pub use engine_eval::is_representable_cell_type;
+mod eval_readiness;
+pub use eval_readiness::{UnrepresentableCell, first_unrepresentable_cell};
 // Task 5791 (PRD docs/prds/v0_6/dimension-checked-readers.md §3 Leg A):
 // `arg_acceptance` was RELOCATED to `crates/reify-ir/src/arg_acceptance.rs`
 // so `reify-stdlib` — which cannot depend on `reify-eval` — shares the same
@@ -164,6 +166,8 @@ pub(crate) mod tolerance_format;
 pub mod tolerance_gate;
 pub mod tolerance_promise;
 pub(crate) mod tolerance_scope;
+mod trait_registry;
+pub use trait_registry::{StdlibTrait, TraitRegistry, trait_registry};
 pub use morph_stage_b::{
     BijectionFailure, CorrespondenceMap, NamingLayerErrorReason, SubShapeKind, SubShapeSide,
     stage_b_eligible,
@@ -191,6 +195,7 @@ pub mod relate_solve;
 pub mod topology_attribute_propagation;
 pub mod topology_attribute_resolver;
 pub mod topology_selectors;
+pub mod selector_resolve;
 mod unfold;
 pub mod warm_pool;
 pub use dispatcher::{

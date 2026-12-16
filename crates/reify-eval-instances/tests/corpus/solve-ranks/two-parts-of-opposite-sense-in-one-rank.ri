@@ -1,0 +1,7 @@
+structure def BeamL { param len : Length   constraint len >= 10mm   constraint len <= 100mm   minimize len }
+structure def Peg   { param h : Length     constraint h >= 0mm      constraint h <= 50mm      maximize h }
+structure def AsmBP     { sub a : BeamL { len = auto }   sub p : Peg { h = auto }
+                          constraint self.p.h <= self.a.len
+                          maximize self.p.h }
+structure def AsmBPBare { sub a : BeamL { len = auto }   sub p : Peg { h = auto }
+                          constraint self.p.h <= self.a.len }

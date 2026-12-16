@@ -1,0 +1,6 @@
+module main
+import nmod
+structure def Entry {
+    sub s : S
+    let m = match s.e { A => 1.0 }
+}

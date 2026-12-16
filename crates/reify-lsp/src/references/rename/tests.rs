@@ -643,7 +643,7 @@ fn member_access_field_segment_refusal_descends_into_port_body() {
     // Complements `member_access_field_segment_refusal_descends_into_nested_scopes`,
     // which only exercises the GuardedGroup (`where`) descent.  This fixture
     // places `h.diameter` inside a Port body, the child scope
-    // `MemberDecl::child_scopes` yields for a port to `cursor_on_member_segment`.
+    // `MemberDecl::child_scopes` yields for a port to the cursor's expression walk.
     // A regression that dropped port bodies while keeping guarded branches
     // would pass the existing nested-scope test but fail here.
     //
@@ -1075,5 +1075,101 @@ fn compute_rename_of_a_mirror_plane_let_edits_the_derivation_operand() {
         renamed_buffer(source, &parsed, decl_at, "hinge_plane"),
         source.replace("fold_plane", "hinge_plane"),
         "renaming `let fold_plane` must also rename the mirror plane operand"
+    );
+}
+
+// --- task #9325: rename refuses non-member binders and trivia ---
+
+/// Parse `source`, asserting it parses clean.
+fn parse_clean_fixture(source: &str) -> ParsedModule {
+    let parsed = reify_compiler::parse_with_stdlib(source, ModulePath::single("test"));
+    assert!(
+        parsed.errors.is_empty(),
+        "fixture must parse clean: {:?}",
+        parsed.errors
+    );
+    parsed
+}
+
+#[test]
+fn rename_refuses_lambda_and_fn_params() {
+    // (label, source, name, the whole-word occurrences that are the binder
+    // and its use)
+    let rows: [(&str, &str, &str, [usize; 2]); 2] = [
+        (
+            "lambda param shadowing an entity param",
+            "structure S {\n    param x : Real = 1\n    let f = |x| x * 2\n    let y = x\n}",
+            "x",
+            [1, 2],
+        ),
+        (
+            "function param",
+            "fn f(area: Length) -> Length { area }",
+            "area",
+            [0, 1],
+        ),
+    ];
+    let uri = Url::parse("file:///test.ri").unwrap();
+    for (label, source, name, binder_occurrences) in rows {
+        let parsed = parse_clean_fixture(source);
+        let sites = crate::test_fixtures::word_occurrences(source, name);
+        for site in binder_occurrences.map(|n| sites[n]) {
+            let pos = offset_to_position(source, site as u32);
+            assert_eq!(
+                prepare_rename(source, &parsed, pos),
+                None,
+                "{label}: prepare_rename at {site}"
+            );
+            assert_eq!(
+                compute_rename(source, &parsed, &uri, pos, "renamed"),
+                None,
+                "{label}: compute_rename at {site}"
+            );
+        }
+    }
+}
+
+#[test]
+fn prepare_rename_refuses_a_member_name_inside_a_comment() {
+    let source = "structure S {\n    param width : Length = 1mm // the width\n}";
+    let parsed = parse_clean_fixture(source);
+    let in_comment = crate::test_fixtures::word_occurrences(source, "width")[1];
+    let pos = offset_to_position(source, in_comment as u32);
+    assert_eq!(prepare_rename(source, &parsed, pos), None);
+}
+
+// --- task #12003: a trait-inherited member is neither referenced nor renamed ---
+
+#[test]
+fn an_inherited_trait_member_is_neither_referenced_nor_renamed() {
+    // S inherits `x` from T. Its uses span T's body (`constraint x > 0.0`) and
+    // every conformer, which a unit-confined reference set cannot hold, so
+    // every producer refuses rather than rename T's declaration and leave T's
+    // own use stale. Cross-file, the use must not home on the same-named
+    // `fn x` either.
+    let source = "fn x(a: Real) -> Real { a }\ntrait T {\n    param x : Real = 0.5\n    constraint x > 0.0\n}\nstructure def S : T {\n    let y = x\n}";
+    let parsed = parse_clean_fixture(source);
+    let uri = Url::parse("file:///test.ri").unwrap();
+    let use_site = source.find("let y = x").unwrap() + "let y = ".len();
+    let pos = offset_to_position(source, use_site as u32);
+    assert_all_producers_refuse(source, &parsed, pos, "on a trait-inherited member");
+    let no_import = |_: &str| None;
+    assert_eq!(
+        crate::references::compute_references_cross_file(
+            source,
+            &parsed,
+            &uri,
+            pos,
+            true,
+            &[],
+            &no_import
+        ),
+        None,
+        "cross-file references must not home an inherited member on `fn x`"
+    );
+    assert!(
+        crate::references::prepare_rename_cross_file(source, &parsed, &uri, pos, &no_import)
+            .is_none(),
+        "cross-file prepare_rename must refuse a trait-inherited member"
     );
 }

@@ -1,0 +1,3 @@
+module p
+
+pub trait Base { let k = 1.0 }

@@ -16,20 +16,20 @@ use reify_ast::{Declaration, ImportBinding, ParsedModule};
 use reify_core::SourceSpan;
 use tower_lsp::lsp_types::{Location, Position, TextEdit, Url, WorkspaceEdit};
 
+use crate::convert::{position_to_offset, span_to_range};
+use crate::cursor::bindings::Binding;
+use crate::cursor::{CursorTarget, ValueBinding, lost_to_recovery, resolve_cursor};
+use crate::decl_name_uses::collect_decl_name_uses_in_decl;
 use crate::decl_oracle::name_token_span;
-use crate::convert::{find_word_at_offset, position_to_offset, span_to_range};
 
-use super::decl_uses::{
-    collect_decl_name_spans, collect_decl_name_uses_in_decl, import_exposes_entity,
-};
-use super::local::{RefSymbolKind, RenameTarget, collect_references_at, compute_references};
-use super::rename::{is_renameable, is_valid_rename_identifier, prepare_rename};
+use super::decl_uses::{collect_decl_name_spans, import_exposes_entity};
+use super::local::{RefSymbolKind, RenameTarget, locations_of, reference_set};
+use super::rename::{is_renameable, is_valid_rename_identifier};
 
 /// What the cursor resolves to for the κ cross-file producers.
-enum CrossFileHome {
-    /// A local value-member binding (`param`/`let`/`auto`/`sub`/`port`) — the
-    /// single-file producers own it unchanged.
-    ValueMember,
+enum CrossFileHome<'a> {
+    /// A local binding — the single-file producers own it unchanged.
+    LocalBinding(Binding<'a>),
     /// A DECLARATION named `name`, homed in document `uri` whose full `source`
     /// is carried so the home-file collector can run over it.
     ///
@@ -43,69 +43,95 @@ enum CrossFileHome {
     Declaration { uri: Url, name: String, source: String },
 }
 
-/// Resolve the cursor (`offset` + the identifier `word` under it) to a cross-file
-/// home (κ step-4): a local value-member binding, a declaration in THIS
+/// Resolve the cursor `target` to a cross-file home (κ step-4), paired with
+/// the token under the cursor: a local binding, a declaration in THIS
 /// document, or a declaration reached through an `import`.
 ///
-/// Resolution order is deliberate: value-member bindings win first (so the
-/// single-file semantics of `param`/`let`/`auto`/`sub`/`port` are untouched),
-/// then a same-file declaration name, then an imported entity name resolved via
-/// the injected `resolve_import` closure. The import arm covers BOTH the cursor
-/// sitting on an `import` entity token and on a `sub _ = Name` construction site,
-/// since both carry the same `word`. Returns `None` when the word names none of
-/// these (keyword, literal, unresolved/cross-module word).
+/// A local binding keeps its single-file semantics. A declaration's own name
+/// token homes in this document. A module-level value name or a
+/// declaration-namespace use site (a type position, a `sub _ = Name`
+/// construction, an `import` entity token) homes in this document when it
+/// declares the name, else in the module a non-aliased import of it resolves
+/// to through the injected `resolve_import` closure. A member inherited from
+/// a conformed trait, a member segment, a keyword, a comment or string
+/// literal, and nothing resolve to `None`: an inherited member's uses span the
+/// trait and every conformer, and it must not home on a same-named
+/// declaration.
 ///
-/// DIRECTIONAL ALIAS GAP — step 3 gates on [`import_exposes_entity`], which is
-/// `false` for ALIASED imports (`import m.Name as Alias`). So resolution cannot
-/// START from an aliased import's entity token: invoking references/rename with
-/// the cursor exactly on the `Name` in `import parts.Hole as Bore` returns
-/// `None`. This is asymmetric with [`collect_importer_decl_name_references`],
-/// which DOES emit that aliased entity token into the reference set when
-/// resolution starts elsewhere (e.g. the home declaration) — so the token is
-/// part of the set yet is not a valid starting cursor. The asymmetry is
-/// internally consistent with the κ step-6 boundary (an aliased entity binds a
-/// distinct local name; only its entity token, not the alias or alias uses,
-/// names the renamed entity). Allowing the start by resolving the ENTITY (not
-/// the alias) through `resolve_import` here would restore symmetry; it is left
-/// as a follow-up to keep κ's start-position contract test-covered.
-fn resolve_cross_file_home(
+/// DIRECTIONAL ALIAS GAP — the import step gates on [`import_exposes_entity`],
+/// which is `false` for ALIASED imports (`import m.Name as Alias`). So
+/// resolution cannot START from an aliased import's entity token: invoking
+/// references/rename with the cursor exactly on the `Name` in
+/// `import parts.Hole as Bore` returns `None`. This is asymmetric with
+/// [`collect_importer_decl_name_references`], which DOES emit that aliased
+/// entity token into the reference set when resolution starts elsewhere (e.g.
+/// the home declaration) — so the token is part of the set yet is not a valid
+/// starting cursor. The asymmetry is internally consistent with the κ step-6
+/// boundary (an aliased entity binds a distinct local name; only its entity
+/// token, not the alias or alias uses, names the renamed entity). Allowing the
+/// start by resolving the ENTITY (not the alias) through `resolve_import` here
+/// would restore symmetry; it is left as a follow-up to keep κ's
+/// start-position contract test-covered.
+fn resolve_cross_file_home<'a>(
     primary_source: &str,
     primary_parsed: &ParsedModule,
     primary_uri: &Url,
-    offset: usize,
-    word: &str,
+    target: CursorTarget<'a>,
     resolve_import: &dyn Fn(&str) -> Option<(Url, String)>,
-) -> Option<CrossFileHome> {
-    // 1. A local value-member binding keeps its exact single-file semantics.
-    if collect_references_at(primary_source, primary_parsed, offset, word, true).is_some() {
-        return Some(CrossFileHome::ValueMember);
-    }
-    // 2. A declaration of any admitted kind in THIS document → home is the
-    //    current file. Scanned through `primary_parsed`, which the server
-    //    already parsed for this edit, rather than `find_declaration_name_span`
-    //    — that helper is this same scan preceded by its own
-    //    `parse_with_stdlib`, i.e. a second full parse of the primary buffer on
-    //    an interactive path, and the server's cached parse is that same
-    //    prelude-aware flavour.
-    if crate::goto_def::decl_name_span_in(primary_parsed, primary_source, word).is_some() {
-        return Some(CrossFileHome::Declaration {
+) -> Option<(CrossFileHome<'a>, SourceSpan)> {
+    let (name, token) = match target {
+        CursorTarget::ValueUse {
+            binding: ValueBinding::Local(binding),
+            token,
+        } => return Some((CrossFileHome::LocalBinding(binding), token)),
+        CursorTarget::DeclName { decl } => {
+            let home = CrossFileHome::Declaration {
+                uri: primary_uri.clone(),
+                name: decl.name.to_string(),
+                source: primary_source.to_string(),
+            };
+            return Some((home, decl.token));
+        }
+        CursorTarget::ValueUse {
+            binding: ValueBinding::ModuleLevel { name },
+            token,
+        }
+        | CursorTarget::TypeUse { name, token } => (name, token),
+        CursorTarget::ValueUse {
+            binding: ValueBinding::Inherited(_),
+            token: _,
+        }
+        | CursorTarget::MemberSegment { .. }
+        | CursorTarget::Keyword { .. }
+        | CursorTarget::Trivia(_)
+        | CursorTarget::None => return None,
+    };
+    // A declaration of any admitted kind in THIS document → home is the
+    // current file. Scanned through `primary_parsed`, which the server already
+    // parsed for this edit, rather than `find_declaration_name_span` — that
+    // helper is this same scan preceded by its own `parse_with_stdlib`, i.e. a
+    // second full parse of the primary buffer on an interactive path.
+    if crate::goto_def::decl_name_span_in(primary_parsed, primary_source, name).is_some() {
+        let home = CrossFileHome::Declaration {
             uri: primary_uri.clone(),
-            name: word.to_string(),
+            name: name.to_string(),
             source: primary_source.to_string(),
-        });
+        };
+        return Some((home, token));
     }
-    // 3. An imported (non-aliased) entity → resolve to its home module via the
-    //    injected closure.
+    // An imported (non-aliased) entity → resolve to its home module via the
+    // injected closure.
     for decl in &primary_parsed.declarations {
         if let Declaration::Import(import) = decl
-            && import_exposes_entity(&import.kind, word)
+            && import_exposes_entity(&import.kind, name)
             && let Some((home_uri, home_source)) = resolve_import(&import.path)
         {
-            return Some(CrossFileHome::Declaration {
+            let home = CrossFileHome::Declaration {
                 uri: home_uri,
-                name: word.to_string(),
+                name: name.to_string(),
                 source: home_source,
-            });
+            };
+            return Some((home, token));
         }
     }
     None
@@ -205,13 +231,13 @@ fn collect_importer_decl_name_references(
 /// fan-out described on `collect_decl_name_spans`, so "use site" means the
 /// same thing in every document. Each span is mapped to an LSP [`Location`] in
 /// its document. `include_declaration` controls whether the home declaration
-/// token is part of the set, mirroring the single-file [`compute_references`]
-/// contract.
+/// token is part of the set, mirroring the single-file
+/// [`compute_references`](super::compute_references) contract.
 ///
-/// When the cursor is on a local VALUE-member binding the call delegates to the
-/// single-file [`compute_references`] (value members keep single-file scope).
-/// Returns `None` when the cursor resolves to neither a value member nor a
-/// resolvable declaration — and, since #6972, also when it resolves to a home
+/// When the cursor is on a local binding the answer is its single-file
+/// reference set (local bindings keep single-file scope). Returns `None` when
+/// the cursor resolves to neither a local binding nor a resolvable
+/// declaration — and, since #6972, also when it resolves to a home
 /// the DECLARATION-TOKEN oracle declines (a `Unit` reached through an import),
 /// rather than reporting a set from which the declaration itself is missing.
 /// The refusal is stated at the check.
@@ -229,24 +255,27 @@ pub fn compute_references_cross_file(
     resolve_import: &dyn Fn(&str) -> Option<(Url, String)>,
 ) -> Option<Vec<Location>> {
     let offset = position_to_offset(primary_source, pos);
-    let (_word_start, word) = find_word_at_offset(primary_source, offset)?;
-
-    match resolve_cross_file_home(
+    let target = resolve_cursor(primary_parsed, primary_source, offset);
+    let (home, _token) = resolve_cross_file_home(
         primary_source,
         primary_parsed,
         primary_uri,
-        offset,
-        word,
+        target,
         resolve_import,
-    )? {
-        // A local value-member binding keeps exact single-file semantics.
-        CrossFileHome::ValueMember => compute_references(
-            primary_source,
-            primary_parsed,
-            primary_uri,
-            pos,
-            include_declaration,
-        ),
+    )?;
+
+    match home {
+        // A local binding keeps exact single-file semantics.
+        CrossFileHome::LocalBinding(binding) => {
+            let refset = reference_set(
+                primary_source,
+                primary_parsed,
+                offset,
+                &binding,
+                include_declaration,
+            )?;
+            Some(locations_of(primary_source, primary_uri, &refset))
+        }
         CrossFileHome::Declaration {
             uri: home_uri,
             name,
@@ -436,7 +465,7 @@ fn classify_decl_name(source: &str, name: &str) -> Option<RefSymbolKind> {
 ///   declaration in the set.
 ///
 /// The one residual inside an ADMITTED kind is `TypeParamDecl.bounds`, stated
-/// in [`collect_decl_name_spans`]' CAVEAT: a `T: Numeric` bound carries no span,
+/// in [`collect_decl_name_uses_in_decl`]'s CAVEAT: a `T: Numeric` bound carries no span,
 /// so renaming the TRAIT `Numeric` would leave it stale — which is part of why
 /// `Trait` is refused above.
 fn is_renameable_cross_file(kind: RefSymbolKind) -> bool {
@@ -457,16 +486,19 @@ fn is_renameable_cross_file(kind: RefSymbolKind) -> bool {
 /// Lifts the single-file cross-module refusal: a declaration name reached through
 /// an `import` (its import entity token or a `sub _ = Name` construction site),
 /// or the home declaration token itself, becomes a rename target — whereas the
-/// single-file [`prepare_rename`] returns `None` for it (declaration/imported
-/// kinds are not single-file renameable).
+/// single-file [`prepare_rename`](super::prepare_rename) returns `None` for it
+/// (declaration/imported kinds are not single-file renameable).
 ///
-/// Resolution order mirrors [`compute_references_cross_file`]: try the
-/// single-file [`prepare_rename`] first (value members keep their exact
-/// semantics), then resolve a cross-file declaration home and admit it only when
-/// its kind is renameable ([`is_renameable_cross_file`], which states the rule
-/// and the per-kind verdicts). Refuses keywords, literals, type-annotation
-/// positions, and words resolving to neither a local binding nor a resolvable
-/// declaration.
+/// Resolution mirrors [`compute_references_cross_file`]: a local binding keeps
+/// the single-file renameability gate ([`is_renameable`]), and a cross-file
+/// declaration home is admitted only when its kind is renameable
+/// ([`is_renameable_cross_file`], which states the rule and the per-kind
+/// verdicts). Refuses keywords, literals, comments and strings, and words
+/// resolving to neither a local binding nor a resolvable declaration. Also
+/// refuses a start inside text the parse lost: the reference set is collected
+/// from the AST and cannot hold that token, so the rename would leave the
+/// token under the cursor unrenamed. [`compute_references_cross_file`] keeps
+/// the lost-text fallback, since find-references only reads.
 ///
 /// PURE: target resolution arrives as the injected `resolve_import` closure
 /// (mirroring goto_def), so the cross-file path is unit-testable with a mock
@@ -478,44 +510,42 @@ pub fn prepare_rename_cross_file(
     pos: Position,
     resolve_import: &dyn Fn(&str) -> Option<(Url, String)>,
 ) -> Option<RenameTarget> {
-    // 1. Single-file value-member rename keeps its exact semantics.
-    if let Some(target) = prepare_rename(primary_source, primary_parsed, pos) {
-        return Some(target);
-    }
-
-    // 2. Cross-file declaration home — lift the single-file cross-module refusal.
     let offset = position_to_offset(primary_source, pos);
-    let (word_start, word) = find_word_at_offset(primary_source, offset)?;
-    let CrossFileHome::Declaration { name, source, .. } = resolve_cross_file_home(
+    if lost_to_recovery(primary_parsed, offset) {
+        return None;
+    }
+    let target = resolve_cursor(primary_parsed, primary_source, offset);
+    let (home, token) = resolve_cross_file_home(
         primary_source,
         primary_parsed,
         primary_uri,
-        offset,
-        word,
+        target,
         resolve_import,
-    )?
-    else {
-        // A value-member home was already handled by `prepare_rename` above
-        // (every value-member kind is single-file renameable); reaching here
-        // with one would mean it was non-renameable, so refuse uniformly.
-        return None;
+    )?;
+    let placeholder = match home {
+        // A local binding keeps the single-file renameability gate.
+        CrossFileHome::LocalBinding(binding) => {
+            if !is_renameable(RefSymbolKind::from(binding.kind)) {
+                return None;
+            }
+            binding.name.to_string()
+        }
+        // Admit only the renameable declaration kinds; `is_renameable_cross_file`
+        // owns the rule and the per-kind verdicts.
+        CrossFileHome::Declaration { name, source, .. } => {
+            if !is_renameable_cross_file(classify_decl_name(&source, &name)?) {
+                return None;
+            }
+            name
+        }
     };
 
-    // Admit only the renameable declaration kinds; `is_renameable_cross_file`
-    // owns the rule and the per-kind verdicts.
-    if !is_renameable_cross_file(classify_decl_name(&source, &name)?) {
-        return None;
-    }
-
-    // The rename target is the identifier token UNDER THE CURSOR — the home decl
-    // token, an import entity token, or a `sub _ = Name` construction token.
-    let range = span_to_range(
-        primary_source,
-        SourceSpan::new(word_start as u32, (word_start + word.len()) as u32),
-    );
+    // The rename target is the identifier token UNDER THE CURSOR — a local
+    // binding's token or use, the home decl token, an import entity token, or
+    // a `sub _ = Name` construction token.
     Some(RenameTarget {
-        range,
-        placeholder: word.to_string(),
+        range: span_to_range(primary_source, token),
+        placeholder,
     })
 }
 

@@ -1,0 +1,50 @@
+tests = '''down a chain of definitions the user's objective comes before the used part's; an instance an argument expression makes belongs to the expression's writer, so its objective is not used for the receiving sub's own unknown; a sub and a structure value answer the same.'''
+rule = '''objectives rulings, 2b, 2026-12-13, "User before used (Recommended)"; the ruling of 2026-12-09, "The writer's: 4 mm (Recommended)": "An instance made by any expression written in braces ... belongs to the writer, by where its text is"; 2a: an objective is used only where it is "inside the owner"; the ruling of 2026-12-01 that a sub and a structure value answer the same. Specification 2.2, "Before". `RigO`: GATE θ₁, specification 2.2, "Before" (PROPOSED): "a part made by an argument written in braces stands beside the sub that receives it, and its objective is not used for that sub's own unknowns, as its constraints do not count for them" (Part 5, point 23).'''
+provenance = '''solve catalogue (docs/prds/solve-on-the-core.corpus.md), `objective-order-follows-belonging`, from seat design-order, section 1 (the chain `LeafC`/`MidC`/`TopC`; the `Flange` model, the critic's B2; sub and value). Turned into this file by the solve plan's leaf α₂ (#12081).'''
+needs = ["counts", "measure", "reference", "objective", "solve-report", "real-search", "default-search"]
+answer_basis = '''FOLLOWS (`TopC`, `AsmS`, `AsmV`). GATE [GATE θ₁, point 23] (`RigO`). Traces (seat design-order, section 1): `TopC`: `g` is `TopC`'s; `MidC`'s `maximize g` (writer `TopC.m`) before `LeafC`'s `minimize t` (writer `TopC.m.leaf`, inside `m`): 9 mm. `RigO`: `shaft_d` is `m`'s; the flange belongs to `RigO` and is not inside `m`, so its `minimize d` is not used; no objective reads `shaft_d`: the default, (4 + 10) / 2 = 7 mm. `AsmS`, `AsmV`: both plates belong to the assembly, `t` is the assembly's, `minimize t`: 3 mm. `RigO.m.shaft_d`'s list: [GATE θ₁, point 19].'''
+note = '''Existing entry: none. Close to this catalogue's `solve-braces/instance-made-in-braces-belongs-to-writer` (the same shape with a constraint, 4 mm). Parse: exit 0, so the whole-corpus scenarios compile it today. What the result says of the flange's objective, which no solve uses, is open (seat design-order, section "Not settled", item 4): by the words of specification 2.8, "The reports", it raises neither E1 nor W1, since `m` is not below the flange's instance. The catalogue's row "RigO.m, ranks of the part {`shaft_d`}: none: the flange's `minimize d` is not inside `m` [GATE θ₁, point 23]" has no row of its own: a `ranks` row of no rank pins none, so the solve plan's leaf α₂ (#12081) carries it in `RigO.m.shaft_d`'s row, whose decision is settled by the default and not by an objective, and in that row's `as_written`.'''
+options_not_picked = '''the other reading of `[GATE θ₁, point 23]` (reading "user" by path, so the flange made in `m`'s braces counts as inside `m`): the flange's `minimize d` is used for `shaft_d`; `d` = `shaft_d`, so it is least at the low end of 4 mm to 10 mm: `shaft_d` = 4 mm, settled by `minimize d`, rank 0 (seat design-order, section 1; seat catalogue-tracer, Part 4, D5). The other readings of `TopC`: ranking it by "two levels" (the owner's own lines, then everything below at one rank): `MidC`'s `maximize` beside `LeafC`'s `minimize`, a conflict; not offered, as it reverses 2b.'''
+candidates_line = { holds = "partly", text = '''partly. `TopC`, `AsmS`, `AsmV`: no: real-valued (objectives at bounds); illustrative 3mm, 6mm, 9mm. `RigO.m.shaft_d` (`m`'s own unknown): yes, by halving [GATE θ₁, point 19]: 3mm, 4mm, 7mm, 10mm, 11mm.''', roots_yes = ["RigO"] }
+
+[[candidates.unknown]]
+path = "TopC/auto[m.g]"
+values = ["3mm", "6mm", "9mm"]
+
+[[candidates.unknown]]
+path = "RigO.m.shaft_d"
+values = ["3mm", "4mm", "7mm", "10mm", "11mm"]
+by_halving = true
+
+[[candidates.unknown]]
+path = "AsmS/auto[p.t]"
+values = ["3mm", "6mm", "9mm"]
+
+[[candidates.unknown]]
+path = "AsmV/auto[v#0.t]"
+values = ["3mm", "6mm", "9mm"]
+
+[[expect]]
+path = "TopC.m.g"
+decision = { word = "decided", value = "9 mm", settled_by = { by = "objective", rank = 0, line = "maximize g" } }
+as_written = '''9 mm (decided; settled by `MidC`'s `maximize g`, rank 0); with the searches, within the tolerance the search states'''
+
+[[expect]]
+path = "TopC/solves"
+ranks = { part = ["TopC.m.g"], ranks = [{ did = "narrowed", terms = [{ writer = "TopC.m", line = "maximize g", sense = "maximize" }] }, { did = "not-reached", terms = [{ writer = "TopC.m.leaf", line = "minimize t", sense = "minimize" }] }] }
+as_written = '''TopC, ranks of the part {`m.g`}: rank 0: `maximize g`, writer `TopC.m`, narrowed; rank 1: `minimize t`, writer `TopC.m.leaf`, not reached'''
+
+[[expect]]
+path = "RigO.m.shaft_d"
+decision = { word = "decided", value = "7 mm", settled_by = { by = "default", stretch = { low = "4 mm", high = "10 mm" } } }
+as_written = '''7 mm (decided, by `m`'s own solve; settled by the default, stretch 4 mm to 10 mm) [GATE θ₁, point 23]; with the searches, within the tolerance the search states. RigO.m, ranks of the part {`shaft_d`}: none: the flange's `minimize d` is not inside `m` [GATE θ₁, point 23]'''
+
+[[expect]]
+path = "AsmS.p.t"
+decision = { word = "decided", value = "3 mm", settled_by = { by = "objective", rank = 0, line = "minimize t" } }
+as_written = '''3 mm (decided; settled by `PlateS`'s `minimize t`, rank 0); with the searches, within the tolerance the search states'''
+
+[[expect]]
+path = "AsmV.v/made[0].t"
+decision = { word = "decided", value = "3 mm" }
+as_written = '''3 mm, as `AsmS.p.t`'''

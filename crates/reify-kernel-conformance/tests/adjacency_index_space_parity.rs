@@ -189,11 +189,9 @@ fn with_box_on_both_kernels(check: impl FnOnce(&BoxView, &BoxView)) {
         .ingest_mesh(&common::occt_box())
         .expect("Manifold must ingest the OCCT box tessellation")
         .id;
-    let manifold_faces = manifold
-        .extract_faces(manifold_body)
+    let manifold_faces = reify_ir::kernel_calls::extract_faces(&mut manifold, manifold_body)
         .expect("Manifold extract_faces");
-    let manifold_edges = manifold
-        .extract_edges(manifold_body)
+    let manifold_edges = reify_ir::kernel_calls::extract_edges(&mut manifold, manifold_body)
         .expect("Manifold extract_edges");
 
     let occt_query = |q: &GeometryQuery| occt.query(q);

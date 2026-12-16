@@ -1,0 +1,13 @@
+tests = "a `forall` block over a set that has no value is itself of undetermined presence, and the summary counts it once."
+rule = "decisions E28 (a `forall` block over a collection whose count is undefined is `presence-undetermined` and counts once), applied to a set; Part 5"
+provenance = "esc-11459-1 (Leo's approval of 2026-12-10); task 11685, modelled on undefined-range-makes-forall-block-presence-undetermined."
+needs = ["instance", "collection", "constraint", "summary"]
+answer_basis = "traced. `s` has no value at the root, so the set is undefined and the block's presence is undetermined, as a `forall` block over a range whose bound is undefined is (decisions E28, applied to a set). The block is `constraint[0]`; nothing below it is counted. Undetermined 1."
+
+[[expect]]
+path = "Asm/constraint[0]"
+presence = "undetermined"
+
+[[expect]]
+path = "Asm/summary"
+summary = { violated = 0, undetermined = 1, failed = 0 }

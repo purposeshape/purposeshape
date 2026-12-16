@@ -1,0 +1,27 @@
+tests = '''the default never ranks two candidates that differ in a real unknown an objective reads and leaves tied, so an unknown the default chooses beside it is not unique too.'''
+rule = '''PROPOSED. Specification 2.2, "Third": "The default never ranks two candidates that differ in an integer, boolean or enumeration unknown (ruled, the same, point 3). PROPOSED: nor two that differ in a real-valued unknown that an objective reads directly; where such an unknown is not unique, an unknown tied to it is not unique either". 2c's option: "a tied objective is never settled by an unrelated bound".'''
+provenance = '''solve catalogue (docs/prds/solve-on-the-core.corpus.md), `default-never-ranks-across-a-real-unknown-an-objective-leaves-tied`, from seat design-default, section 1, sentence 12 (`S2`); seat design-order, section 4 ("Also needed"); specification 2.2, "Third". Turned into this file by the solve plan's leaf α₂ (#12081).'''
+needs = ["counts", "measure", "reference", "objective", "solve-report", "real-search", "default-search"]
+answer_basis = '''PROPOSED. Trace (seat design-default, section 1): `r` is 2 or 8 (model 9 as ruled). `x` with `r` held at 2 fits 0 to 2, 1; at 8, 0 to 8, 4. Ranking across `r` would pick (8, 4) and settle `r` by `x`'s bound. `S2.x`'s list: [GATE θ₁, point 19].'''
+note = '''Existing entry: none. Parse: exit 0, so the whole-corpus scenarios compile it today. `S2.r` is chosen by the objective, so only `S2.x`'s list, the default's, is marked `by_halving`.'''
+options_not_picked = '''the reading not proposed (the default ranks across `r`): (8, 4), both decided.'''
+candidates_line = { holds = "yes-by-halving", text = '''yes, by halving [GATE θ₁, point 19]. `S2.r`: 2, 5, 8 (2 and 8 both give 0, visible in the source). `S2.x`: −1, 0, 1, 4, 9; with `r` held at 2 or at 8 the list holds a value that does not fit beyond each end, and the verdict changes at most once between adjacent listed values.''' }
+
+[[candidates.unknown]]
+path = "S2.r"
+values = ["2", "5", "8"]
+
+[[candidates.unknown]]
+path = "S2.x"
+values = ["-1", "0", "1", "4", "9"]
+by_halving = true
+
+[[expect]]
+path = "S2.r"
+decision = { word = "not-unique", shown = ["2", "8"] }
+as_written = '''no value: not unique; 2 and 8 shown'''
+
+[[expect]]
+path = "S2.x"
+decision = { word = "not-unique", shown = ["1", "4"] }
+as_written = '''no value: not unique; 1 and 4 shown (the default with `r` held at 2 and at 8)'''

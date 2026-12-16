@@ -21,6 +21,33 @@ pub fn optional_path<'de, D: Deserializer<'de>>(
         .map_err(D::Error::custom)
 }
 
+/// A list of paths, each read as `path` reads one.
+pub fn paths<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<InstancePath>, D::Error> {
+    Vec::<String>::deserialize(deserializer)?
+        .iter()
+        .map(|text| read(text))
+        .collect::<Result<_, _>>()
+        .map_err(D::Error::custom)
+}
+
+/// A list of paths where one is written; none where none is.
+pub fn optional_paths<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<Vec<InstancePath>>, D::Error> {
+    paths(deserializer).map(Some)
+}
+
+/// Lists of paths, each read as `path` reads one.
+pub fn path_lists<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Vec<Vec<InstancePath>>, D::Error> {
+    Vec::<Vec<String>>::deserialize(deserializer)?
+        .iter()
+        .map(|list| list.iter().map(|text| read(text)).collect())
+        .collect::<Result<_, _>>()
+        .map_err(D::Error::custom)
+}
+
 fn read(text: &str) -> Result<InstancePath, String> {
     let path: InstancePath = text
         .parse()

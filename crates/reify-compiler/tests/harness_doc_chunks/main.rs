@@ -1,6 +1,7 @@
 //! Harness layout, membership and placement: docs/contributor/harness-layout-contract.md.
 
 mod angle_crossings_diagnostics_smoke;
+mod angles_chunk_smoke;
 mod arity_gate_probe;
 mod call_arity_gate;
 mod call_scan;
@@ -12,6 +13,7 @@ mod chunk_prose;
 mod construction_boundary_chunk_smoke;
 mod doc_forms;
 mod enums_chunk_option_smoke;
+mod enums_chunk_shadowing_smoke;
 mod fence_builtin_shadowing_gate;
 mod fence_gate;
 mod functions_chunk_overloading_smoke;
@@ -20,6 +22,8 @@ mod measurement_chunk_smoke;
 mod module_compile;
 mod oracle_xref_smoke;
 mod prose_idiom_gate;
+mod quoted_diagnostics;
+mod rejected_forms;
 mod schematic_listing_gate;
 mod signature_fixtures;
 mod solving_chunk_smoke;

@@ -1363,6 +1363,10 @@ mod tests {
         }
         // densify_grid_to_sampled: inherits default →
         // Err(QueryError::QueryFailed("densify_grid_to_sampled not supported by this kernel"))
+
+        fn reset(&mut self) {}
+
+        reify_ir::no_kernel_capabilities!();
     }
 
     /// δ DEGRADATION (densify Err): kernel registered but `densify_grid_to_sampled`

@@ -201,6 +201,10 @@ impl Kind for Place {
     fn declares(out: &toy::Members, step: &Step) -> Option<Declaration> {
         out.0.get(step).cloned()
     }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
+    }
 }
 
 fn place(members: &str) -> Declaration {
@@ -333,6 +337,10 @@ impl Kind for LeakyShape {
             volume: side * side * side,
             _built_on: built_on,
         }))
+    }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
     }
 }
 

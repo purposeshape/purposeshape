@@ -20,6 +20,9 @@ pub enum Move {
     Wait,
     /// `core.run`: to rest.
     Run,
+    /// `core.drain`: to rest, every section delivered and every release
+    /// taken in.
+    Drain,
     /// `core.end`.
     End { request: RequestNo },
     /// `core.replace_demand`.
@@ -29,6 +32,16 @@ pub enum Move {
     },
     /// The host drops its value of a snapshot.
     Forget { snapshot: SnapshotNo },
+    /// `core.trim`.
+    Trim,
+    /// `Snapshot::edit` alone: the host holds the snapshot an edit of a
+    /// held one makes, and opens no request on it in the same move.
+    Edit { from: SnapshotNo, edit: EditId },
+    /// The toy kernel's switch of transient faults armed for one fault:
+    /// the next slow section to ask for one fails outside the inputs
+    /// (contract 9, "a section that ran out of memory"). No host call: what
+    /// a kernel's failure does to a session (leaf σ).
+    Fault,
 }
 
 /// The snapshot an `Open` is on: one the host holds, or the one an edit of
@@ -57,6 +70,39 @@ pub enum Step {
     Probe(SnapshotNo),
     /// `core.drain`.
     Drain,
+}
+
+/// What a step gives the core time to do. A host's `Drain` and the closing
+/// probe's `Drain` make the same call, and differ only in what is live: the
+/// closing drain follows the end of every request, so it is entered quiet
+/// and takes in what those ends released. It rests and delivers as any
+/// drain does, but it is no turn.
+impl Step {
+    /// A turn, wait, run or drain with the session's requests live over it:
+    /// every one but the closing drain.
+    pub fn turns(self) -> bool {
+        matches!(
+            self,
+            Step::Move(Move::Turn | Move::Wait | Move::Run | Move::Drain)
+        )
+    }
+
+    /// One that `turns`, and turns before it delivers any section: all but
+    /// a wait, which delivers one first.
+    pub fn turns_before_delivering(self) -> bool {
+        self.turns() && self != Step::Move(Move::Wait)
+    }
+
+    /// A wait, or one that `rests`: the steps that deliver sections.
+    pub fn delivers_sections(self) -> bool {
+        self == Step::Move(Move::Wait) || self.rests()
+    }
+
+    /// A run or a drain, the closing drain among them: the steps that leave
+    /// the core at rest.
+    pub fn rests(self) -> bool {
+        matches!(self, Step::Move(Move::Run | Move::Drain) | Step::Drain)
+    }
 }
 
 /// A session in words: each step, and each snapshot it made by the edits
@@ -109,12 +155,19 @@ fn step_in_words(family: &Family, made: &mut Made, opened: &mut usize, step: Ste
         Step::Move(Move::Turn) => String::from("take a turn"),
         Step::Move(Move::Wait) => String::from("wait for a section, then take a turn"),
         Step::Move(Move::Run) => String::from("run to rest"),
+        Step::Move(Move::Drain) => String::from("drain the core"),
         Step::Move(Move::End { request }) => format!("end {request}"),
         Step::Move(Move::Replace { request, demand }) => {
             let asked = family.asked(Asks::Demand(demand));
             format!("replace the demand of {request} with {asked}")
         }
         Step::Move(Move::Forget { snapshot }) => format!("drop the host's value of {snapshot}"),
+        Step::Move(Move::Trim) => String::from("trim the store"),
+        Step::Move(Move::Edit { from, edit }) => {
+            let to = made.edited(family, from, edit);
+            format!("make {to}, {from} edited by {}", family.edit(edit).label)
+        }
+        Step::Move(Move::Fault) => String::from("arm the kernel for one transient fault"),
         Step::Probe(snapshot) => {
             format!("open {} for every compared path on {snapshot}", open())
         }
@@ -137,11 +190,20 @@ pub struct Alphabet {
     pub turn: bool,
     pub wait: bool,
     pub run: bool,
+    pub drain: bool,
     pub ends: Ends,
     /// Whether the host may end a request the core's budget ended.
     pub ends_what_a_budget_ended: bool,
     pub replace: bool,
     pub forget: bool,
+    /// Whether the host may trim the store (leaf ρ).
+    pub trim: bool,
+    /// Whether an edit is offered as a move of its own, as well as with
+    /// the request opened on what it makes.
+    pub edits_alone: bool,
+    /// Whether the host may arm the kernel for one transient fault, once
+    /// in a session, while no section may be running (leaf σ).
+    pub fault: bool,
     /// The most requests live at once.
     pub most_live: usize,
     /// The most snapshots a session makes, the initial one among them.
@@ -181,10 +243,14 @@ impl Alphabet {
             turn: sections,
             wait: sections,
             run: true,
+            drain: false,
             ends: Ends::Oldest,
             ends_what_a_budget_ended: false,
             replace: false,
             forget: false,
+            trim: false,
+            edits_alone: false,
+            fault: false,
             most_live: 3,
             most_snapshots: 4,
         }
@@ -200,6 +266,17 @@ impl Alphabet {
             ends: Ends::Any,
             forget: true,
             ..Self::chain(family)
+        }
+    }
+
+    /// `branches`, with each edit offered as a move of its own too: a
+    /// snapshot first asked on after the index of the one it was edited
+    /// from was dropped, or before that one had an index.
+    pub fn edits_alone(family: &Family) -> Self {
+        Self {
+            name: "edits alone",
+            edits_alone: true,
+            ..Self::branches(family)
         }
     }
 
@@ -234,6 +311,18 @@ mod tests {
     use super::{Move, On, RequestNo, Step, in_words};
     use crate::snapshot_function::families::two_cells_one_reading_the_other;
     use crate::snapshot_function::family::{DemandId, EditId, SnapshotNo};
+
+    #[test]
+    fn the_closing_drain_rests_and_delivers_as_a_host_s_drain_does_but_is_no_turn() {
+        let host_s = Step::Move(Move::Drain);
+        let wait = Step::Move(Move::Wait);
+        assert!(host_s.turns() && host_s.turns_before_delivering());
+        assert!(host_s.rests() && host_s.delivers_sections());
+        assert!(!Step::Drain.turns() && !Step::Drain.turns_before_delivering());
+        assert!(Step::Drain.rests() && Step::Drain.delivers_sections());
+        assert!(wait.turns() && wait.delivers_sections());
+        assert!(!wait.turns_before_delivering() && !wait.rests());
+    }
 
     #[test]
     fn a_session_in_words_numbers_its_requests_and_names_each_snapshot_by_its_edits() {

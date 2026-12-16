@@ -26,4 +26,9 @@ impl Kind for MemberTableKind {
     fn content(out: &MemberTable) -> Option<Hash128> {
         Some(member_table_content(out))
     }
+
+    fn size(out: &MemberTable) -> u64 {
+        let bytes = std::mem::size_of_val(out) + std::mem::size_of_val(out.iter().as_slice());
+        u64::try_from(bytes).unwrap_or(u64::MAX)
+    }
 }

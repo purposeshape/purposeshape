@@ -5,6 +5,7 @@
 // (`assert_kernel_contract!`'s generators) use
 // fully-qualified `::reify_ir::` paths instead, since macro-generated code
 // expands in the caller's scope.
+use reify_ir::kernel_calls;
 use reify_ir::{
     ExportFormat, GeometryError, GeometryHandle, GeometryHandleId, GeometryKernel, GeometryOp,
     GeometryQuery, QueryError,
@@ -142,9 +143,12 @@ pub(super) fn extract_all<K: GeometryKernel + ?Sized>(
     handle: GeometryHandleId,
 ) -> [(&'static str, Result<Vec<GeometryHandleId>, QueryError>); 3] {
     [
-        ("extract_edges", kernel.extract_edges(handle)),
-        ("extract_faces", kernel.extract_faces(handle)),
-        ("extract_vertices", kernel.extract_vertices(handle)),
+        ("extract_edges", kernel_calls::extract_edges(kernel, handle)),
+        ("extract_faces", kernel_calls::extract_faces(kernel, handle)),
+        (
+            "extract_vertices",
+            kernel_calls::extract_vertices(kernel, handle),
+        ),
     ]
 }
 

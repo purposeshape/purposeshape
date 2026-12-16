@@ -1,0 +1,87 @@
+# The known-failures baseline of the cross-module lexical-scoping cells
+# (docs/prds/v0_6/cross-module-lexical-scoping.md §7, §8).
+#
+# One row per cell that does not meet its expectation in cells.toml yet,
+# `"<ID>" = { owner = "#NNNN" }`, naming the live task that owns the cell.
+# Delete a cell's row in the diff that makes the cell meet its expectation.
+# cli_lexical_scoping_cells fails while a listed cell meets its expectation or
+# an unlisted cell misses it.
+
+"A-01" = { owner = "#11492" }
+"A-02" = { owner = "#11492" }
+"A-03" = { owner = "#11492" }
+"A-04" = { owner = "#11492" }
+"A-05" = { owner = "#11492" }
+"A-06" = { owner = "#11492" }
+"A-07" = { owner = "#11492" }
+"A-08" = { owner = "#11492" }
+"A-10" = { owner = "#11492" }
+"A-12" = { owner = "#11492" }
+"D-01" = { owner = "#11486" }
+"D-02" = { owner = "#11486" }
+"D-03" = { owner = "#11486" }
+"D-04" = { owner = "#11486" }
+"D-05" = { owner = "#11490" }
+"D-06" = { owner = "#11490" }
+"D-07" = { owner = "#11490" }
+"D-08" = { owner = "#11490" }
+"D-09" = { owner = "#11490" }
+"D-10" = { owner = "#11490" }
+"D-11" = { owner = "#11490" }
+"D-12" = { owner = "#11490" }
+"D-13" = { owner = "#11490" }
+"D-14" = { owner = "#11490" }
+"D-15" = { owner = "#11490" }
+"D-16" = { owner = "#11490" }
+"D-19" = { owner = "#11490" }
+"D-20" = { owner = "#11490" }
+"D-21" = { owner = "#11490" }
+"D-22" = { owner = "#11490" }
+"D-24" = { owner = "#11490" }
+"D-25" = { owner = "#11490" }
+"D-26" = { owner = "#11490" }
+"F-01" = { owner = "#11484" }
+"F-02" = { owner = "#11484" }
+"F-03" = { owner = "#11484" }
+"F-04" = { owner = "#11484" }
+"F-05" = { owner = "#11484" }
+"F-06" = { owner = "#11484" }
+"F-07" = { owner = "#11484" }
+"F-08" = { owner = "#11484" }
+"F-09" = { owner = "#11484" }
+"F-10" = { owner = "#11484" }
+"F-11" = { owner = "#11484" }
+"K-01" = { owner = "#11491" }
+"K-02" = { owner = "#11491" }
+"K-03" = { owner = "#11491" }
+"K-04" = { owner = "#11491" }
+"K-05" = { owner = "#11491" }
+"K-06" = { owner = "#11491" }
+"K-07" = { owner = "#11491" }
+"K-08" = { owner = "#11491" }
+"K-09" = { owner = "#11491" }
+"K-10" = { owner = "#11491" }
+"N-01" = { owner = "#11493" }
+"N-02" = { owner = "#11493" }
+"P-01" = { owner = "#10456" }
+"P-02" = { owner = "#10456" }
+"P-03" = { owner = "#10456" }
+"P-04" = { owner = "#10456" }
+"P-05" = { owner = "#10456" }
+"S-01" = { owner = "#11494" }
+"S-02" = { owner = "#10580" }
+"S-03" = { owner = "#10580" }
+"S-05" = { owner = "#11494" }
+"T-01" = { owner = "#11339" }
+"T-02" = { owner = "#11339" }
+"T-03" = { owner = "#11485" }
+"T-04" = { owner = "#11485" }
+"T-05" = { owner = "#11485" }
+"T-06" = { owner = "#11485" }
+"T-07" = { owner = "#11485" }
+"T-08" = { owner = "#11485" }
+"T-09" = { owner = "#11490" }
+"T-10" = { owner = "#11490" }
+"T-11" = { owner = "#11339" }
+"T-12" = { owner = "#11339" }
+"T-13" = { owner = "#11339" }

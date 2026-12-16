@@ -1,0 +1,48 @@
+tests = '''a plain value by path through a guarded sub is given where the sub is present, violates the built-in verdict on the arguments where it is absent, and is silent under the same guard.'''
+rule = '''PROPOSED. The path form for a plain value is the STEP assembly import plan's ("every hop but the last is a sub, the last is a parameter, an unknown hop is an error"); on the new engine it is leaf ψ₃'s, its grammar leaf ψ₂'s (the plan's decision D17 and 12.2, leaves ψ₂ and ψ₃; specification 2.8, "What a path names"). Who builds the grammar, the amendment rulings, 2026-12-15, "A leaf of the solve plan, now (Recommended)": "A new leaf builds the grammar, the editor's grammar and the syntax tree for a dotted path in braces now." The objectives rulings' question 1 option: "Stands on task #8061, which builds the path form for plain values." `TopP1`, `TopP1off`, `TopP1guarded`: the amendment rulings, 2026-12-15, "Checked when evaluated (Recommended)": "Where the sub is absent, the built-in verdict on the sub's arguments is violated and says to guard the claim. Written `leaf.t = auto where has_leaf` it is silent. The same for a plain value by path." `TopS4`: the amendment rulings, 2026-12-15, "The outermost line holds (Recommended)": "For one parameter the argument written furthest out is used, plain or `auto`; what it replaces decides nothing there." Specification 2.8, "Through a guarded sub" and "Written twice".'''
+provenance = '''solve catalogue (docs/prds/solve-on-the-core.corpus.md), `plain-value-by-path`, from the STEP assembly import plan (`docs/prds/v0_6/step-assembly-import.md`, decision D10; task #8061), the path form for a plain value; seat design-claim, section C, P1 (its signal). `TopP1`, `TopP1off` and `TopP1guarded` were roots of `claim-through-a-guarded-sub`, written by the amendment for the option's "The same for a plain value by path"; `TopS4` was a root of `two-definitions-write-one-parameter-the-outermost-holds` (seat design-claim, section 3). They moved here so that leaf ψ₃'s signal does not wait on leaf ψ₄. The entry has four files, each a corpus entry: this one holds `TopP1`, `TopP1off` and `TopP1guarded`; the others are `plain-value-by-path`, `plain-value-by-path-bad-hop` and `plain-value-by-path-written-twice`. Turned into this file by the solve plan's leaf α₂ (#12081).'''
+needs = ["path-argument"]
+answer_basis = '''FOLLOWS (`TopP1`, `TopP1off`, `TopP1guarded`: "The same for a plain value by path", not shown on a model). Traces: `TopP1`: `m.has_leaf` is its default, true, so `m.leaf` is present and is given `t` = 5 mm; 5 mm lies in 3 mm to 9 mm, so both of `Leaf`'s constraints hold and there is no unknown. `TopP1off`: `m.has_leaf` is false, so `m.leaf` is absent; the argument by path is given to a member that is absent, so `m`'s verdict on its arguments is violated (the instance plan's D10(a), applied to a path); nothing else is violated (`MidG` and `TopP1off` write no constraint; `Leaf`'s are absent with it): violated 1. `TopP1guarded`: the guard `has_leaf` in `m`'s braces reads `m`'s own parameter, false, so the argument is not given and the verdict skips it; violated 0.'''
+note = '''The three guarded roots compile. The path form of the verdict and of an absent member is the corpus's own, as in `claim-through-a-guarded-sub`: the verdict holds no string, and the message rows are the session layer's wording (task #10551), so the runner compares the verdict and what it is about. "No error and no warning" is pinned as `compile = "no-warning"` raised by `path-argument`, the one leaf whose warning this entry's needs reach. Every file needs `path-argument` only, leaf ψ₃'s signal (catalogue, Part 6's opening). Existing entry: none. One tracked fixture already writes the form (the objectives sheet, question 1, "What each costs"). Related: `instances-and-arguments/argument-to-absent-parameter-violates-arguments-verdict` (an argument to an absent parameter, one level). Parse: the source writes an argument by path in a sub's braces, which does not parse until leaf ψ₂ (#12082) lands (ruled 2026-12-15); the catalogue's run gave exit 1, and exit 0 with the dotted assignments removed. No check of the runner parses it while `path-argument` is unbuilt (docs/prds/solve-on-the-core.md section 15, point 10).'''
+options_not_picked = '''on who builds the path form ("Wait for #8061"): the same answers, once #8061 lands, after the switch. For a guarded sub (2026-12-15): "Compile error unless same guard": `TopP1` and `TopP1off` are compile errors at their path line, which is not under the guard of `leaf`; `TopP1guarded` compiles and answers as above. "Present with the sub, silently": `TopP1off` compiles with `m.leaf` absent, `m/arguments` satisfied, nothing reported. For a parameter written twice (2026-12-15): "Already written is an error" and "Only an auto can be taken over": `TopS4` a compile error naming `Mid5`'s `t = 5mm` (seat design-claim, section 3 table).'''
+candidates_line = { holds = "no-other-reason", text = '''no: other reason (nothing is solved).''' }
+
+[[expect]]
+compile = "no-warning"
+raised_by = "path-argument"
+as_written = '''(file `TopP1`, `TopP1off`, `TopP1guarded`), compile: no error and no warning: every root compiles'''
+
+[[expect]]
+path = "TopP1.m.leaf.t"
+value = "5 mm"
+as_written = '''5 mm (given; no unknown)'''
+
+[[expect]]
+path = "TopP1.m/arguments"
+verdict = "satisfied"
+
+[[expect]]
+path = "TopP1off.m.leaf"
+presence = "absent"
+
+[[expect]]
+path = "TopP1off.m/arguments"
+verdict = "violated"
+as_written = '''violated, about the absent `leaf`; its message says to write `leaf.t = 5mm where has_leaf`'''
+
+[[expect]]
+path = "TopP1off/summary"
+summary = { violated = 1, undetermined = 0, failed = 0 }
+
+[[expect]]
+path = "TopP1guarded.m.leaf"
+presence = "absent"
+
+[[expect]]
+path = "TopP1guarded.m/arguments"
+verdict = "satisfied"
+as_written = '''satisfied (the argument's own guard is false, so it is not given)'''
+
+[[expect]]
+path = "TopP1guarded/summary"
+summary = { violated = 0, undetermined = 0, failed = 0 }

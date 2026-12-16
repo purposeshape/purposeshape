@@ -11,13 +11,16 @@ tasks:
       off the "sampled facet deviation <X> m exceeds bound" message) is executable today —
       eval_representation_within at crates/reify-eval/src/tolerance_combine.rs:266 returns
       (Satisfaction, Option<Diagnostic>) and the violation message carries the sampled value.
-      Shipped by tasks 4198/4199, both done.
+      Shipped by tasks 4198/4199, both done. Widened 2026-12-16 (#12056, esc-9019-1) to gain
+      crates/reify-eval/src/representation_within.rs, where check-surface λ (#9019) moves this
+      construct; tolerance_combine.rs is kept, so the verdict on today's tree is unchanged.
     verdict: PASS
     delivered_check:
       kind: grep
       pattern: sampled facet deviation
       paths:
       - crates/reify-eval/src/tolerance_combine.rs
+      - crates/reify-eval/src/representation_within.rs
       expect: present
   - name: precision-threaded-bit-exact-no-reify-prescale
     binding: The measured achieved/requested ratio is attributable to OCCT, not to a reify-side
@@ -60,36 +63,47 @@ tasks:
   capabilities:
   - name: shape-matcher-exists-and-is-wired
     binding: crates/reify-eval/src/tolerance_combine.rs:116 pub(crate) fn match_representation_within_shape
-      — wired, called at :220, :273, :443. β scans module constraints through it.
+      — wired, called at :220, :273, :443. β scans module constraints through it. Widened
+      2026-12-16 (#12056, esc-9019-1) to gain crates/reify-eval/src/representation_within.rs,
+      where check-surface λ (#9019) moves this construct; tolerance_combine.rs is kept, so
+      the verdict on today's tree is unchanged.
     verdict: PASS
     delivered_check:
       kind: grep
       pattern: fn match_representation_within_shape
       paths:
       - crates/reify-eval/src/tolerance_combine.rs
+      - crates/reify-eval/src/representation_within.rs
       expect: present
   - name: struct-name-available-pre-tessellation
     binding: tolerance_combine.rs:116-196 — struct_name comes from arg0.result_type = Type::StructureRef(name),
       i.e. the subject's DECLARED type, statically available before any mesh exists. The bound
-      table can therefore be built as a pre-pass.
+      table can therefore be built as a pre-pass. Widened 2026-12-16 (#12056, esc-9019-1)
+      to gain crates/reify-eval/src/representation_within.rs, where check-surface λ (#9019)
+      moves this construct; tolerance_combine.rs is kept, so the verdict on today's tree is
+      unchanged.
     verdict: PASS
     delivered_check:
       kind: grep
       pattern: Type::StructureRef
       paths:
       - crates/reify-eval/src/tolerance_combine.rs
+      - crates/reify-eval/src/representation_within.rs
       expect: present
   - name: type-name-fallback-is-extractable
     binding: tolerance_combine.rs:320 fn resolve_repr_tol_key — value-based path first, then
       the "{struct_name}#realization[" prefix scan with max over matches. Present and wired
       (called at :276); realization_belongs_to is extracted from it so loop and assertion
-      share one predicate (C-BOUND-1).
+      share one predicate (C-BOUND-1). Widened 2026-12-16 (#12056, esc-9019-1) to gain
+      crates/reify-eval/src/representation_within.rs, where check-surface λ (#9019) moves this
+      construct; tolerance_combine.rs is kept, so the verdict on today's tree is unchanged.
     verdict: PASS
     delivered_check:
       kind: grep
       pattern: fn resolve_repr_tol_key
       paths:
       - crates/reify-eval/src/tolerance_combine.rs
+      - crates/reify-eval/src/representation_within.rs
       expect: present
   - name: drift-guarantee-is-tested-downstream-not-upstream
     binding: BT-1 (task μ) asserts refined-set == evaluated-set. μ DEPENDS ON the chain containing
@@ -201,14 +215,17 @@ tasks:
   - name: zero-bound-comparator-unchanged
     binding: 'C-ZERO reuses the shipped comparator verbatim: tolerance_combine.rs:285 `let
       eff = if bound <= 0.0 { PLANAR_FLOOR } else { bound };` with PLANAR_FLOOR = 1e-5 at
-      :232.'
+      :232. Demoted to manual 2026-12-16 (#12056).'
     verdict: PASS
     delivered_check:
-      kind: grep
-      pattern: 'pub const PLANAR_FLOOR: f64 = 1e-5'
-      paths:
-      - crates/reify-eval/src/tolerance_combine.rs
-      expect: present
+      kind: manual
+      reason: 'premise row, not a delivery check — `pub const PLANAR_FLOOR: f64 = 1e-5` already
+        matched at main while the producer was open, so the grep gated nothing (polarity code
+        vacuous_present). Check-surface λ #9019 moves PLANAR_FLOOR out of tolerance_combine.rs
+        into crates/reify-eval/src/representation_within.rs, after which the grep would have
+        gated its dependents forever. Dropped from the #6171 and #6923 task records on 2026-12-16
+        by #12056 (esc-9019-1). The premise itself, that C-ZERO reuses the shipped comparator,
+        still holds.'
   - name: reset-choke-point-exists-for-repr-refine-log
     binding: engine_build.rs:3171 destructures achieved_repr_tol in the per-build reset; :3251
       clears it; INV-BUILD-1 documented at :3112. repr_refine_log lands as a sibling field
@@ -266,14 +283,17 @@ tasks:
     binding: 'eval_representation_within''s return type widens Option<Diagnostic> -> Vec<Diagnostic>.
       Sole PRODUCTION caller is engine_constraints.rs:365 (inside dispatch_constraints); every
       remaining caller is tolerance_combine.rs''s own #[cfg(test)] block (:1351 :1374 :1403
-      :1425 :1446). No foreign consumer breaks.'
+      :1425 :1446). No foreign consumer breaks. Demoted to manual 2026-12-16 (#12056).'
     verdict: PASS
     delivered_check:
-      kind: grep
-      pattern: tolerance_combine::eval_representation_within
-      paths:
-      - crates/reify-eval/src/engine_constraints.rs
-      expect: present
+      kind: manual
+      reason: 'premise row, not a delivery check — the `tolerance_combine::eval_representation_within`
+        import in crates/reify-eval/src/engine_constraints.rs already matched at main while the
+        producer was open, so the grep gated nothing (polarity code vacuous_present). Check-surface
+        λ #9019 re-points that import to the new representation_within module, after which the
+        grep would have gated its dependents forever. Dropped from the #6172 and #6923 task records
+        on 2026-12-16 by #12056 (esc-9019-1). The premise itself, that the signature widening
+        breaks no consumer outside reify-eval, still holds.'
   - name: cap-hit-rejection-is-observed-not-assumed
     binding: 'D3-MEASURED, not merely derived. `reify check examples/representation_within.ri`
       -> exit 1, `sampled facet deviation 6.006e-2 m exceeds bound 1.000e-6 m`. Reaching 1um
@@ -359,13 +379,17 @@ tasks:
     binding: resolve_repr_tol_key only ever reads keys matching "{struct_name}#realization["
       for a struct_name that HAS a bound (tolerance_combine.rs:320-360), so unbounded keys
       are unreadable by construction. Strictly less work, strictly the same verdicts (§4.7).
+      Demoted to manual 2026-12-16 (#12056).
     verdict: PASS
     delivered_check:
-      kind: grep
-      pattern: '#realization\['
-      paths:
-      - crates/reify-eval/src/tolerance_combine.rs
-      expect: present
+      kind: manual
+      reason: 'premise row, not a delivery check — the `#realization[` prefix scan already matched
+        at main while the producer was open, so the grep gated nothing (polarity code vacuous_present).
+        Check-surface λ #9019 moves resolve_repr_tol_key and its `#realization[` lines out of
+        tolerance_combine.rs into crates/reify-eval/src/representation_within.rs, after which
+        the grep would have gated its dependents forever. Dropped from the #6168 and #6923 task
+        records on 2026-12-16 by #12056 (esc-9019-1). The premise itself, that unbounded keys
+        are unreadable by construction, still holds.'
   - name: no-production-reader-depends-on-unbounded-keys
     binding: Only doc reference found is crates/reify-eval/src/lib.rs:1061; no production
       caller of Engine::achieved_repr_tol(). Confirming this before landing is PRD Open Question

@@ -129,6 +129,24 @@ pub(crate) fn validate_extrude_distance(
     Ok(())
 }
 
+/// Validate a datum plane's normal: every component finite, then not
+/// zero-length ([`RUST_AXIS_MAG_SQ_MIN`]). `op_label` names the op in the
+/// message (`"mirror"`, `"draft"`).
+pub(crate) fn validate_plane_normal(normal: [f64; 3], op_label: &str) -> Result<(), GeometryError> {
+    if !normal.iter().all(|c| c.is_finite()) {
+        return Err(GeometryError::OperationFailed(format!(
+            "{op_label} plane normal must be a finite non-zero vector"
+        )));
+    }
+    let mag_sq = normal[0] * normal[0] + normal[1] * normal[1] + normal[2] * normal[2];
+    if mag_sq < RUST_AXIS_MAG_SQ_MIN {
+        return Err(GeometryError::OperationFailed(format!(
+            "{op_label} plane normal must not be zero-length"
+        )));
+    }
+    Ok(())
+}
+
 /// Validate revolve parameters, in order: origin finite, axis finite, angle
 /// finite, angle non-zero ([`RUST_ANGLE_ABS_MIN`]), axis non-zero-length
 /// ([`RUST_AXIS_MAG_SQ_MIN`]).

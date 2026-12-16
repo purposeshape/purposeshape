@@ -1,0 +1,11 @@
+module nmod
+
+structure def Inner {
+    param k : Real = 10.0
+    let tag = k + 1.0
+}
+
+pub structure def Outer {
+    let i = Inner()
+    let got = i.tag
+}

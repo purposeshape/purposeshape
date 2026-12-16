@@ -120,6 +120,10 @@ impl<R: Rule, W: WalkOfReads> Kind for ReadingSolve<R, W> {
         };
         Produced::Deterministic(Outcome::of(Decided { decision, log }))
     }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
+    }
 }
 
 /// Whether every read of `row` whose index has its bit set in `deciding`
@@ -171,6 +175,10 @@ impl<T: SolvedPart> Kind for ReadingSolved<T> {
     fn content(out: &T) -> Option<Hash128> {
         Some(out.content())
     }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
+    }
 }
 
 fn blocked_by<T>(solve: Ref) -> Produced<T> {
@@ -195,6 +203,10 @@ impl<W: WalkOfReads> Kind for ProbeWalking<W> {
             Outcome::Absent => Produced::Deterministic(Outcome::Absent),
             Outcome::Failure(failure) => Produced::Deterministic(Outcome::Failure(failure)),
         }
+    }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
     }
 }
 
@@ -305,6 +317,10 @@ impl<S: Supposing> Kind for SupposingAny<S> {
             log.extend(rows);
         }
         Produced::Deterministic(Outcome::of(Log(log)))
+    }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
     }
 }
 

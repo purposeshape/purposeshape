@@ -1,0 +1,16 @@
+tests = '''a stretch ended by a limit met under a trial (path depth), and by no constraint, gives no value, "none found", naming that setting.'''
+rule = '''GATE θ₂, specification 2.3, "No bound on that side" (PROPOSED): "the same where a limit met under a trial, and no constraint, ends a stretch, the reason then naming that setting" (here the path depth). The candidate is still turned down (Q9, 2026-12-10: "a trial that runs into the depth limit is turned down like any other"); the default's point 4 ("none found" at the range edge) and the seven smaller points of 2026-12-12 ("Limits are settings ... running out is a stored reason that names the setting"). Specification 2.3, "No bound on that side", and Part 5, point 14.'''
+provenance = '''solve catalogue (docs/prds/solve-on-the-core.corpus.md), `default-stretch-a-limit-ends`, from seat design-default, section 1, sentence 10, and its question 2 (`Tree` under `TopTree`); specification 2.3, "No bound on that side", and Part 5, point 14. Turned into this file by the solve plan's leaf α₂ (#12081).'''
+needs = ["counts", "measure", "solve-report", "settings", "real-search", "default-search"]
+answer_basis = '''GATE [GATE θ₂, point 14]. Trace (seat design-default, section 1, question 2): a child exists while `span` > 10 mm, so `s` > 160 mm makes a sixth level; with the path-depth setting set so that five levels exist, `s` fits from 1 mm to 160 mm and is turned down above.'''
+note = '''Existing entry: none. Close to `solve-nesting/recursion-levels-count-for-outer-unknown`. Parse: exit 0, so the whole-corpus scenarios compile it today. Run: the catalogue's "path depth: five levels" is `[settings] path_depth = 5`, the instance layer's key, counted as `guards-and-presence/recursion-deeper-than-path-limit-fails-limit` counts it (one step per sub level under the root): `TopTree` is level 0 and `tree` level 1, so the five `Tree` levels are 1 to 5 and a sixth, at level 6, is too deep. The decision's `stopped_by` names that setting and its value.'''
+options_not_picked = '''the other reading of `[GATE θ₂, point 14]` (the limit ends the stretch like a constraint): `TopTree.s` = 80.5 mm, (1 + 160) / 2; with six levels, 160.5 mm (seat design-default, section 1, question 2).'''
+candidates_line = { holds = "no-other-reason", text = '''no: other reason (the answer turns on what ended the stretch; the entry runs with the searches).''' }
+
+[settings]
+path_depth = 5
+
+[[expect]]
+path = "TopTree.s"
+decision = { word = "none-found", stopped_by = { setting = "path_depth", value = 5 } }
+as_written = '''path depth: five levels | TopTree.s: value undefined: none found; the decision carries the path-depth setting and its value [GATE θ₂, point 14]'''

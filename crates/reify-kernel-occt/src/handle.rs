@@ -27,7 +27,7 @@ use crate::{
     SweepOpHistoryRecords,
 };
 use reify_core::panic_payload_to_string;
-use reify_ir::{AttributeHistory, ExportError, ExportFormat, ExportOptions, ExportWarning, GeometryError, GeometryHandle, GeometryHandleId, GeometryKernel, GeometryOp, GeometryQuery, KernelFault, Mesh, OpaqueState, QueryError, TessError, TessellatedBody, Value, WarmStartable, debug_assert_query_many_invariant};
+use reify_ir::{AttributeHistory, ExportError, ExportFormat, ExportOptions, ExportWarning, GeometryError, GeometryHandle, GeometryHandleId, GeometryKernel, GeometryOp, GeometryQuery, KernelFault, Mesh, OpControl, OpaqueState, QueryError, TessError, TessellatedBody, Value, WarmStartable, debug_assert_query_many_invariant};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use tokio::sync::{mpsc, oneshot};
@@ -707,6 +707,29 @@ impl OcctKernelHandle {
         })?
     }
 
+    /// [`OcctKernelHandle::execute_with_history`] under `control`, on the
+    /// kernel thread: forwards to `OcctKernel::execute_with_history_controlled`.
+    ///
+    /// `control` is cloned onto the kernel thread, so its clones keep sharing
+    /// the cancel latch and progress cell: a cancel from any thread reaches
+    /// the running Build, and progress the kernel thread publishes is read on
+    /// the caller's.
+    ///
+    /// # Panics
+    ///
+    /// Panics if called from within a tokio async execution context.
+    pub fn execute_with_history_controlled(
+        &self,
+        op: &GeometryOp,
+        control: &OpControl,
+    ) -> Result<(GeometryHandle, AttributeHistory), GeometryError> {
+        let op = op.clone();
+        let control = control.clone();
+        self.call("execute_with_history_controlled", move |kernel| {
+            kernel.execute_with_history_controlled(&op, &control)
+        })?
+    }
+
     /// Reset the kernel thread's `OcctKernel`: evict every resident native
     /// shape and clear the derived caches while keeping `next_id` monotonic
     /// (see `OcctKernel::reset`), bounding OCCT native memory across GUI
@@ -1148,7 +1171,7 @@ impl OcctKernelHandle {
 }
 
 /// Test fixtures, compiled only with the `test-fixtures` cargo feature; each
-/// mirrors one `OcctKernel::*_for_test` helper in `lib.rs` across the channel.
+/// mirrors one `OcctKernel::*_for_test` helper in `fixtures.rs` across the channel.
 #[cfg(feature = "test-fixtures")]
 impl OcctKernelHandle {
     /// Test-fixture: build a `width × height` rect_face profile on the
@@ -1257,6 +1280,27 @@ impl OcctKernelHandle {
             kernel.face_outward_unit_normal_for_test(face)
         })?
     }
+
+    /// Mirrors [`OcctKernel::tolerance_and_pcurve_census_for_test`] on the
+    /// dedicated kernel thread.
+    ///
+    /// # Errors
+    ///
+    /// Propagates the kernel call's `QueryError`, and [`ChannelDied`]
+    /// (converted to a `QueryError`) if the kernel thread has exited.
+    ///
+    /// # Panics
+    ///
+    /// Panics if called from within a tokio async execution context.
+    #[doc(hidden)]
+    pub fn tolerance_and_pcurve_census_for_test(
+        &self,
+        handle: GeometryHandleId,
+    ) -> Result<crate::ToleranceAndPcurveCensus, QueryError> {
+        self.call("tolerance_and_pcurve_census_for_test", move |kernel| {
+            kernel.tolerance_and_pcurve_census_for_test(handle)
+        })?
+    }
 }
 
 /// The kernel thread's `OcctKernel` is stateless across warm starts, so the
@@ -1275,10 +1319,9 @@ impl GeometryKernel for OcctKernelHandle {
         OcctKernelHandle::execute(self, op)
     }
 
-    /// Override the trait no-op default: `OcctKernel` owns a growing table of
-    /// native B-rep shapes that must be freed on whole-file reload. Delegates
-    /// to the channel-routed inherent `OcctKernelHandle::reset` (which only
-    /// needs `&self`).
+    /// Free every native B-rep shape `OcctKernel` holds, on whole-file reload.
+    /// Delegates to the channel-routed inherent `OcctKernelHandle::reset`
+    /// (which only needs `&self`).
     fn reset(&mut self) {
         OcctKernelHandle::reset(self)
     }
@@ -1338,46 +1381,19 @@ impl GeometryKernel for OcctKernelHandle {
         <Self as reify_ir::TopologyTessellation>::tessellate_with_topology(self, handle, tolerance)
     }
 
-    fn make_compound(
-        &mut self,
-        handles: &[GeometryHandleId],
-    ) -> Result<GeometryHandle, GeometryError> {
-        <Self as reify_ir::MultiBody>::make_compound(self, handles)
-    }
-
-    fn execute_split(
-        &mut self,
-        op: &GeometryOp,
-    ) -> Result<Vec<GeometryHandleId>, GeometryError> {
-        <Self as reify_ir::MultiBody>::execute_split(self, op)
-    }
-
-    fn extract_edges(
-        &mut self,
-        handle: GeometryHandleId,
-    ) -> Result<Vec<GeometryHandleId>, QueryError> {
-        <Self as reify_ir::TopologyExtraction>::extract_edges(self, handle)
-    }
-
-    fn extract_faces(
-        &mut self,
-        handle: GeometryHandleId,
-    ) -> Result<Vec<GeometryHandleId>, QueryError> {
-        <Self as reify_ir::TopologyExtraction>::extract_faces(self, handle)
-    }
-
-    fn extract_vertices(
-        &mut self,
-        handle: GeometryHandleId,
-    ) -> Result<Vec<GeometryHandleId>, QueryError> {
-        <Self as reify_ir::TopologyExtraction>::extract_vertices(self, handle)
-    }
-
     fn execute_with_history(
         &mut self,
         op: &GeometryOp,
     ) -> Result<(GeometryHandle, AttributeHistory), GeometryError> {
         <Self as reify_ir::OpHistory>::execute_with_history(self, op)
+    }
+
+    fn execute_with_history_controlled(
+        &mut self,
+        op: &GeometryOp,
+        control: &OpControl,
+    ) -> Result<(GeometryHandle, AttributeHistory), GeometryError> {
+        <Self as reify_ir::OpHistory>::execute_with_history_controlled(self, op, control)
     }
 
     fn measure_mesh_deviation(
@@ -1419,6 +1435,14 @@ impl GeometryKernel for OcctKernelHandle {
     fn topology_tessellation(&self) -> Option<&dyn reify_ir::TopologyTessellation> {
         Some(self)
     }
+
+    reify_ir::no_kernel_capabilities!(
+        mesh_ingest,
+        voxelization,
+        voxel_surfacing,
+        volume_meshing,
+        attribute_hook,
+    );
 }
 
 impl reify_ir::TopologyExtraction for OcctKernelHandle {
@@ -1479,6 +1503,16 @@ impl reify_ir::OpHistory for OcctKernelHandle {
         op: &GeometryOp,
     ) -> Result<(GeometryHandle, AttributeHistory), GeometryError> {
         OcctKernelHandle::execute_with_history(self, op)
+    }
+
+    /// Channel-routed; delegates to the inherent
+    /// `execute_with_history_controlled`.
+    fn execute_with_history_controlled(
+        &mut self,
+        op: &GeometryOp,
+        control: &OpControl,
+    ) -> Result<(GeometryHandle, AttributeHistory), GeometryError> {
+        OcctKernelHandle::execute_with_history_controlled(self, op, control)
     }
 }
 

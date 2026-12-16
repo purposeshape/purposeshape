@@ -1,0 +1,5 @@
+module libq
+
+import libp
+
+pub type Fq = Zq

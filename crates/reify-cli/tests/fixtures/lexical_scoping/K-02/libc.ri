@@ -1,0 +1,8 @@
+module libc
+
+fn limit(x: Length) -> Length { x * 10.0 }
+
+pub constraint def Big {
+    param v: Length
+    v > limit(1mm)
+}

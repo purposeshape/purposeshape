@@ -10,6 +10,7 @@
 
 use crate::store_validity::families::{
     a_call_declaring_its_child_only_when_on, a_call_with_too_many_children_under_a_trial,
+    a_cell_over_a_slow_node,
     a_constraint_over_a_binding_passed_through_a_child_an_independent_call_declared,
     a_constraint_over_a_call_s_child, a_constraint_over_a_child_an_independent_call_declared,
     a_grandchild_under_a_call_declaring_its_child_only_when_on, a_member_over_a_cell_over_an_input,
@@ -158,4 +159,10 @@ fn a_solve_under_a_scope_whose_run_declares_the_child_its_trials_read_is_found_o
         &a_solve_under_a_scope_whose_run_declares_the_child_its_trials_read(),
         &Extent::WIDER,
     );
+}
+
+#[test]
+#[ignore = "wider store-validity walk, minutes of CPU: the offline deep-test lane runs it, or run it with --ignored"]
+fn a_cell_over_a_slow_node_is_found_only_where_a_fresh_run_gives_it() {
+    walked(&a_cell_over_a_slow_node(), &Extent::WIDER);
 }

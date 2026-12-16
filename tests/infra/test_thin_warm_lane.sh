@@ -220,6 +220,23 @@ assert "A12: missing sibling lib_live_refs.sh exits 2 (wiring error, not runtime
 assert "A12: stderr names the missing library (fail LOUD, not silent)" \
     bash -c 'printf "%s\n" "$1" | grep -qF "lib_live_refs.sh not found"' _ "$A12_ERR"
 
+# A12b (task 8624): the lane lock is taken through scripts/lib_lane_lock.sh,
+# and a copy carrying lib_live_refs.sh but not that lib is the same wiring
+# error. Its guard sits AFTER the lib_live_refs.sh one, which is why A12's
+# bare copy above still names lib_live_refs.sh first.
+A12B_DIR="$(mktemp -d /tmp/test-thin-warm-lane-a12b-XXXXXX)"
+_TMPDIRS+=("$A12B_DIR")
+cp "$SCRIPT" "$A12B_DIR/thin-warm-lane.sh"
+cp "$REPO_ROOT/scripts/lib_live_refs.sh" "$A12B_DIR/lib_live_refs.sh"
+assert "A12b: fixture — the copy has lib_live_refs.sh but no lib_lane_lock.sh" \
+    bash -c '[ -f "$1/lib_live_refs.sh" ] && [ ! -e "$1/lib_lane_lock.sh" ]' _ "$A12B_DIR"
+A12B_RC=0
+A12B_ERR="$(bash "$A12B_DIR/thin-warm-lane.sh" --help 2>&1 >/dev/null)" || A12B_RC=$?
+assert "A12b: missing sibling lib_lane_lock.sh exits 2 (wiring error, even for --help)" \
+    test "$A12B_RC" -eq 2
+assert "A12b: stderr names the missing lane-lock library" \
+    bash -c 'printf "%s\n" "$1" | grep -qF "lib_lane_lock.sh not found"' _ "$A12B_ERR"
+
 # ──────────────────────────────────────────────────────────────────────────────
 # Block B — precondition-refusal + T3 flock guard
 # ──────────────────────────────────────────────────────────────────────────────
@@ -546,11 +563,12 @@ assert "D2: --reseed run exits 0" test "$RC" -eq 0
 assert "D2: seed-script WAS invoked" bash -c '[ -s "$1" ]' _ "$D_SEED_LOG"
 assert "D2: seed-script argv includes --fresh-checkout" \
     bash -c 'grep -q -- "--fresh-checkout" "$1"' _ "$D_SEED_LOG"
-# thin holds ${LANE_DIR}.lock on FD 9 (T3, the `flock -n 9` acquire) across the seed call, so
-# the seed must NOT re-acquire it — else it self-refuses under seed-warm-lane.sh's
-# fail-safe lane-lock default (esc-5214/task 5354). thin therefore passes
-# --assume-lane-lock-held so the seed skips its own acquire.
-assert "D2: seed-script argv includes --assume-lane-lock-held (thin already holds the lane lock on FD 9; task 5354)" \
+# thin holds the lane lock on LANE_LOCK_FD 8 (T3, lane_lock_acquire in
+# scripts/lib_lane_lock.sh) across the seed call, so the seed must NOT
+# re-acquire it — else it self-refuses under seed-warm-lane.sh's fail-safe
+# lane-lock default (esc-5214/task 5354). thin therefore passes
+# --assume-lane-lock-held, which seed verifies rather than trusts (D4, E4).
+assert "D2: seed-script argv includes --assume-lane-lock-held (thin already holds the lane lock on FD 8; task 5354)" \
     bash -c 'grep -q -- "--assume-lane-lock-held" "$1"' _ "$D_SEED_LOG"
 assert "D2: seed-script argv includes the lane_dir" \
     bash -c 'grep -qF "$2" "$1"' _ "$D_SEED_LOG" "$D_LANE_B"
@@ -585,6 +603,86 @@ assert "D3: target/ is still gone despite the reseed failure" \
 # happened. The post-clone counterpart is E1.
 assert "D3: stderr reports there was NOTHING to discard (no false 'discarded' claim)" \
     bash -c 'printf "%s\n" "$1" | grep -qi "nothing to discard"' _ "$ERR_OUT"
+
+# ── D4 (task 8624, S20 L1): thin holds the lane lock on LANE_LOCK_FD 8 across
+# the --reseed seed call — the lock seed's --assume-lane-lock-held then
+# VERIFIES. The stub seed, running INSIDE that hold, records two things:
+#   · what its inherited FD 8 resolves to (thin's lock must be on FD 8, the
+#     one number seed, thin and gc share through scripts/lib_lane_lock.sh);
+#   · whether a FRESH open-file-description of <lane>.lock can take an
+#     exclusive flock. It must be REFUSED: that refusal is exactly what seed's
+#     lane_lock_assert_held observes as BUSY (the reify face of B4). The probe
+#     opens the file anew on FD 7 — flocking the inherited FD 8 instead would
+#     share thin's OFD and succeed regardless.
+D_LANE_D="$(mktemp -d /tmp/test-thin-warm-lane-d-d-XXXXXX)"
+_TMPDIRS+=("$D_LANE_D" "${D_LANE_D}.lock")
+mkdir -p "$D_LANE_D/target"
+touch "$D_LANE_D/target/MARKER"
+
+D4_SEED_LOG="$(mktemp /tmp/test-thin-warm-lane-d4-seedlog-XXXXXX)"
+_TMPDIRS+=("$D4_SEED_LOG")
+D4_SEED_STUB="$(mktemp /tmp/test-thin-warm-lane-d4-seedstub-XXXXXX)"
+_TMPDIRS+=("$D4_SEED_STUB")
+cat > "$D4_SEED_STUB" << 'STUB_EOF'
+#!/usr/bin/env bash
+lock="${2%/}.lock"
+{
+    echo "FD8: $(readlink /proc/self/fd/8 2>/dev/null || echo NONE)"
+    if ( exec 7>"$lock" && flock -n -x 7 ); then
+        echo "FRESH_OFD: ACQUIRED"
+    else
+        echo "FRESH_OFD: REFUSED"
+    fi
+} >> "$D4_SEED_LOG"
+exit 0
+STUB_EOF
+chmod +x "$D4_SEED_STUB"
+
+D4_SEED_LOG="$D4_SEED_LOG" \
+    run_helper "$D_LANE_D" --reseed --base "$D_BASE" --seed-script "$D4_SEED_STUB"
+assert "D4: --reseed with a stub seed observing the hold exits 0" \
+    test "$RC" -eq 0
+assert "D4: the seed's inherited FD 8 resolves to THIS lane's lock file (thin holds it on LANE_LOCK_FD 8)" \
+    bash -c 'grep -qxF "FD8: $(realpath -m "$2.lock")" "$1"' _ "$D4_SEED_LOG" "$D_LANE_D"
+assert "D4: a fresh-OFD exclusive flock on <lane>.lock is REFUSED inside the seed call (what seed's assert sees as BUSY)" \
+    bash -c 'grep -qxF "FRESH_OFD: REFUSED" "$1"' _ "$D4_SEED_LOG"
+
+# ── D5: thin drops the lane lock with an explicit lane_lock_release on exit,
+# not by process exit. Under --reseed, seed's detached jobs inherit a dup of
+# thin's FD 8 open file description until their own _close_inherited_fds
+# runs; a flock lives on the OFD, so only `flock -u` frees it while such a dup
+# survives (scripts/lib_lane_lock.sh, LANE-LOCK RELEASE CONTRACT). The stub
+# seed widens that fork window on purpose: it leaves a detached child that
+# KEEPS the inherited FD 8, so the lock is free after thin exits only if thin
+# unlocked it.
+D_LANE_E="$(mktemp -d /tmp/test-thin-warm-lane-d-e-XXXXXX)"
+_TMPDIRS+=("$D_LANE_E" "${D_LANE_E}.lock")
+mkdir -p "$D_LANE_E/target"
+touch "$D_LANE_E/target/MARKER"
+
+D5_PID_FILE="$(mktemp /tmp/test-thin-warm-lane-d5-pid-XXXXXX)"
+_TMPDIRS+=("$D5_PID_FILE")
+D5_SEED_STUB="$(mktemp /tmp/test-thin-warm-lane-d5-seedstub-XXXXXX)"
+_TMPDIRS+=("$D5_SEED_STUB")
+cat > "$D5_SEED_STUB" << 'STUB_EOF'
+#!/usr/bin/env bash
+sleep 300 </dev/null >/dev/null 2>&1 &
+echo "$!" > "$D5_PID_FILE"
+exit 0
+STUB_EOF
+chmod +x "$D5_SEED_STUB"
+
+D5_PID_FILE="$D5_PID_FILE" \
+    run_helper "$D_LANE_E" --reseed --base "$D_BASE" --seed-script "$D5_SEED_STUB"
+D5_PID="$(cat "$D5_PID_FILE")"
+_BGPIDS+=("$D5_PID")
+assert "D5: --reseed with a stub seed that leaves a detached FD-8 holder exits 0" \
+    test "$RC" -eq 0
+assert "D5: control — the detached child still holds a dup of <lane>.lock on FD 8 after thin exited" \
+    bash -c '[ "$(readlink "/proc/$1/fd/8" 2>/dev/null)" = "$(realpath -m "$2.lock")" ]' _ "$D5_PID" "$D_LANE_E"
+assert "D5: <lane>.lock is FREE once thin has exited, despite the surviving dup (thin unlocked it explicitly)" \
+    bash -c 'exec 7>"$1" && flock -n -x 7' _ "${D_LANE_E}.lock"
+kill "$D5_PID" 2>/dev/null || true
 
 # ──────────────────────────────────────────────────────────────────────────────
 # Block E — seed fail-closed abort ⇒ discard the uncertified lane target/
@@ -709,6 +807,38 @@ else
     echo "  SKIP: E3 discard-failure asserts (running as uid 0; DAC write checks are bypassed)"
 fi
 
+# ── E4 (task 8624, R7 M6): seed exit 70 is the ONE exception to the
+# best-effort reseed rule. Seed exits 70 (LANE_LOCK_NOT_HELD) when
+# --assume-lane-lock-held finds no exclusive holder — i.e. thin's own lock
+# handshake is broken, a wiring fault rather than a failed reseed — so thin
+# must surface 70 rather than report success. Seed refuses before touching the
+# lane, so the discard is a no-op and the lane is still left freed; stdout is
+# EMPTY (the lane is not handed back). The stub is SILENT on purpose: the
+# LANE_LOCK_NOT_HELD naming asserted below must come from thin, not be echoed
+# through from the seed. Contrast D3: a stub exiting 1 still yields exit 0.
+E_LANE_D="$(mktemp -d /tmp/test-thin-warm-lane-e-d-XXXXXX)"
+_TMPDIRS+=("$E_LANE_D" "${E_LANE_D}.lock")
+mkdir -p "$E_LANE_D/target"
+touch "$E_LANE_D/target/MARKER"
+
+E70_STUB="$(mktemp /tmp/test-thin-warm-lane-e-70stub-XXXXXX)"
+_TMPDIRS+=("$E70_STUB")
+cat > "$E70_STUB" << 'STUB_EOF'
+#!/usr/bin/env bash
+exit 70
+STUB_EOF
+chmod +x "$E70_STUB"
+
+run_helper "$E_LANE_D" --reseed --base "$E_BASE" --seed-script "$E70_STUB"
+assert "E4: a seed exiting 70 (LANE_LOCK_NOT_HELD) makes thin exit 70, not the best-effort 0" \
+    test "$RC" -eq 70
+assert "E4: STDOUT is EMPTY — the lane is not handed back on a broken lock handshake" \
+    test -z "$OUT"
+assert "E4: <lane>/target does not exist (freed; the no-op discard ran)" \
+    bash -c '[ ! -e "$1" ]' _ "$E_LANE_D/target"
+assert "E4: a stderr [error] line from thin names LANE_LOCK_NOT_HELD and exit 70" \
+    bash -c 'printf "%s\n" "$1" | grep -F "[error]" | grep -F "LANE_LOCK_NOT_HELD" | grep -qw "70"' _ "$ERR_OUT"
+
 # ──────────────────────────────────────────────────────────────────────────────
 # Block F — live-process-reference gate (task 5823)
 #
@@ -716,7 +846,7 @@ fi
 # liveness oracle. <lane>.lock is held only across the ACQUIRE reseed (task 5354)
 # and across dark-factory's run_scoped_verification (DF 3027) — NEVER across the
 # implement phase, where an agent runs cargo build/test for tens of minutes. So
-# Block B's `flock -n 9` gate is BLIND for most of an ASSIGNED lane's life, and
+# Block B's T3 flock gate is BLIND for most of an ASSIGNED lane's life, and
 # thin would happily `rm -rf <lane>/target` out from under a live build (the
 # _lane-5 218-target "No such file or directory" storm of 2026-07-25, on the
 # sibling gc path task 5572 closed).
@@ -924,18 +1054,5 @@ assert "F-reseed2: target/DIVERGENT_MARKER byte-intact (the refusal precedes the
     test -f "$FRS_LANE/target/DIVERGENT_MARKER"
 assert "F-reseed3: seed-script log is EMPTY (the refusal precedes the stage AND the post-abort discard)" \
     bash -c '[ ! -s "$1" ]' _ "$F_SEED_LOG"
-
-# ─────────────────────────────────────────────────────────────────────────────
-# Block TRASH: shared-trash litter guard (task 5612). Two asserts, deliberately
-# kept as two independently-reported signals: TRASH2 can realistically only ever
-# report "clean", which is indistinguishable from a checker that stopped working
-# — TRASH1 is the hermetic control proving the instrument still fires.
-# Full rationale and honest scope: the CANONICAL WIRING CONTRACT comment in
-# tests/infra/test_helpers.sh.
-# ─────────────────────────────────────────────────────────────────────────────
-assert "TRASH1: shared-trash litter detector is live (self-test fires on a synthetic bare-/tmp lane)" \
-    assert_shared_trash_litter_detector_live
-assert "TRASH2: no lane in this suite littered the machine-shared /tmp/.reseed-trash" \
-    assert_no_shared_trash_litter
 
 test_summary

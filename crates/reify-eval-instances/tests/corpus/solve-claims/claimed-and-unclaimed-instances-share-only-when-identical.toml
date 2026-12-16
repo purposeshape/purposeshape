@@ -1,0 +1,67 @@
+tests = '''a claimed and an unclaimed `Mid` differ in content and do not share; two claims are two unknowns; two identical unclaimed instances share one solve.'''
+rule = '''PROPOSED. The plan's section 10, scenario P1, and leaf ψ₃ (12.2): an instance given a path argument differs in content from one that is not, so a claimed and an unclaimed `Mid` do not share a result; two claims are two unknowns, each its writer's (leaf ψ₄); two `Mid`s given the same path argument still share. The language specification's 2.9: "one unknown per instance of the declaration". The objectives rulings, question 1's option: "Kept: ... identical parts share a solve".'''
+provenance = '''solve catalogue (docs/prds/solve-on-the-core.corpus.md), `claimed-and-unclaimed-instances-share-only-when-identical`, from seat design-claim, section 8 (`Root8`); the plan's section 10, scenario P1. Turned into this file by the solve plan's leaf α₂ (#12081).'''
+needs = ["counts", "measure", "reference", "objective", "solve-report", "real-search", "default-search", "path-argument", "claim"]
+answer_basis = '''PROPOSED (the sharing). FOLLOWS (the values: least and greatest of 2·`t` over 3 mm to 9 mm; the midpoint; two `==`). `c` and `d`'s lists: [GATE θ₁, point 19].'''
+note = '''Existing entry: none. The catalogue leaves the form of "one solve answers both" to leaf α₂: it is an `identical_to` row (and "not identical" a `not_identical_to` row) at one instance, naming the other, compared by leaf ψ₃ (`path-argument`). The one root `Root8` holds lists for `c`, `d` and `e` only: the rows of `a` and `b`, which are real-valued with no list, are marked `run = "searches"`. Parse: the source writes an argument by path in a sub's braces, which does not parse until leaf ψ₂ (#12082) lands (ruled 2026-12-15); the catalogue's run gave exit 1, and exit 0 with the dotted assignments removed. No check of the runner parses it while `path-argument` is unbuilt (docs/prds/solve-on-the-core.md section 15, point 10).'''
+candidates_line = { holds = "partly", text = '''partly. `e`: yes, `Root8.e/auto[m1.leaf.t]`: 3mm, 4mm; `Root8.e/auto[m2.leaf.t]`: 7mm, 8mm. `a`, `b`: no: real-valued (objectives at bounds). `c`, `d`: yes, by halving [GATE θ₁, point 19]: 2mm, 3mm, 6mm, 9mm, 10mm. How the runner pins "one solve answers both" is leaf α₂'s form to choose.''' }
+
+[[candidates.unknown]]
+path = "Root8.c.m.leaf.t"
+values = ["2mm", "3mm", "6mm", "9mm", "10mm"]
+by_halving = true
+
+[[candidates.unknown]]
+path = "Root8.d.m.leaf.t"
+values = ["2mm", "3mm", "6mm", "9mm", "10mm"]
+by_halving = true
+
+[[candidates.unknown]]
+path = "Root8.e/auto[m1.leaf.t]"
+values = ["3mm", "4mm"]
+
+[[candidates.unknown]]
+path = "Root8.e/auto[m2.leaf.t]"
+values = ["7mm", "8mm"]
+
+[[expect]]
+path = "Root8.a.m.leaf.t"
+decision = { word = "decided", value = "3 mm", settled_by = { by = "objective", rank = 0, line = "minimize self.m.leaf.mass" } }
+run = "searches"
+as_written = '''3 mm (decided, `Root8.a`'s unknown; settled by `minimize self.m.leaf.mass`, rank 0)'''
+
+[[expect]]
+path = "Root8.b.m.leaf.t"
+decision = { word = "decided", value = "9 mm", settled_by = { by = "objective", rank = 0, line = "maximize self.m.leaf.mass" } }
+run = "searches"
+as_written = '''9 mm (decided, `Root8.b`'s unknown; settled by `maximize self.m.leaf.mass`, rank 0)'''
+
+[[expect]]
+path = "Root8.c.m.leaf.t"
+decision = { word = "decided", value = "6 mm", settled_by = { by = "default", stretch = { low = "3 mm", high = "9 mm" } } }
+as_written = '''6 mm (decided, by its leaf's own solve; settled by the default, stretch 3 mm to 9 mm)'''
+
+[[expect]]
+path = "Root8.d.m.leaf.t"
+decision = { word = "decided", value = "6 mm", settled_by = { by = "default", stretch = { low = "3 mm", high = "9 mm" } } }
+as_written = '''6 mm (decided, by its leaf's own solve; settled by the default, stretch 3 mm to 9 mm)'''
+
+[[expect]]
+path = "Root8.c.m"
+identical_to = "Root8.d.m"
+as_written = '''Root8.c.m, Root8.d.m: identical: one solve answers both'''
+
+[[expect]]
+path = "Root8.a.m"
+not_identical_to = "Root8.c.m"
+as_written = '''Root8.a.m, Root8.c.m: not identical: the claimed `Mid` carries the argument down, so the two do not share'''
+
+[[expect]]
+path = "Root8.e.m1.leaf.t"
+decision = { word = "decided", value = "4 mm", settled_by = { by = "pinned" } }
+as_written = '''4 mm (decided, one of two unknowns of `Root8.e`; settled: pinned)'''
+
+[[expect]]
+path = "Root8.e.m2.leaf.t"
+decision = { word = "decided", value = "8 mm", settled_by = { by = "pinned" } }
+as_written = '''8 mm (decided, one of two unknowns of `Root8.e`; settled: pinned)'''

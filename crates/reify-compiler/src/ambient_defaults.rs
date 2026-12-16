@@ -52,7 +52,7 @@ impl AmbientValue {
 /// A resolved ambient-default entry.
 ///
 /// Carries the declaration's value, the type the default was declared against
-/// (resolved via `resolve_type_expr_with_aliases`), and the declaration span
+/// (resolved via `resolve_type_expr`), and the declaration span
 /// (used to anchor the declaration-site type-mismatch and duplicate
 /// diagnostics — DD4/DD5).
 #[derive(Debug, Clone)]

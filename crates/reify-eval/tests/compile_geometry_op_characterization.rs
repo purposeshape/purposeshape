@@ -1693,9 +1693,7 @@ fn characterize_transform_family() {
 // Thicken/ThickenAsymmetric/ZoneSlab/OffsetSolid/OffsetSurface/OffsetCurve
 // ---------------------------------------------------------------------------
 
-/// Single step handle backing the Modify `target = GeomRef::Step(0)`. For Draft
-/// the production arm derives the neutral plane from `step_handles.last()`, so
-/// this same handle also serves as the Draft plane.
+/// Single step handle backing the Modify `target = GeomRef::Step(0)`.
 fn modify_step_handles() -> Vec<GeometryHandleId> {
     vec![GeometryHandleId(50)]
 }
@@ -1742,7 +1740,13 @@ fn modify_case(k: ModifyKind) -> CompiledGeometryOp {
         ModifyKind::Shell => vec![("thickness".to_string(), length_literal(0.002))],
         // `Draft`'s `angle` is an ANGLE position, dimensioned via `angle_literal`
         // (`docs/prds/v0_6/angle-units-surface-convergence.md` leaf δ).
-        ModifyKind::Draft => vec![("angle".to_string(), angle_literal(0.1))],
+        ModifyKind::Draft => vec![
+            ("angle".to_string(), angle_literal(0.1)),
+            (
+                "plane".to_string(),
+                lit_raw(plane_value([0.0, 0.0, -0.01], [0.0, 0.0, 1.0])),
+            ),
+        ],
         ModifyKind::Thicken => vec![("offset".to_string(), length_literal(0.003))],
         ModifyKind::ThickenAsymmetric => vec![
             ("above".to_string(), length_literal(0.001)),
@@ -2097,9 +2101,16 @@ fn modify_golden(k: ModifyKind) -> &'static str {
                 ],
             ),
         },
-        plane: GeometryHandleId(
-            50,
-        ),
+        plane_origin: [
+            0.0,
+            0.0,
+            -0.01,
+        ],
+        plane_normal: [
+            0.0,
+            0.0,
+            1.0,
+        ],
     },
 )"#,
         ModifyKind::Thicken => r#"Ok(

@@ -78,6 +78,15 @@ previous jsdom's values over the new environment.
 - **Write module-registry `vi` calls in the test file itself.** That is what
   routes the file to `fresh-modules`. A helper module that calls `vi.mock` is
   invisible to the classifier.
+- **Import the module under test statically at top level, never with
+  `await import()` in a test body**; vitest hoists `vi.mock` above it. An
+  in-body import charges the cold worker→host fetch, queued behind every other
+  worker's collection under load, to the first test's `testTimeout`
+  (`gui/vitest.config.ts`); on a timeout the body resumes after cleanup and
+  renders into the next test's DOM
+  (task 12228). Import in a body only after `vi.doMock` / `vi.resetModules`. To
+  reproduce, merge `vitest.config.ts` with a scratch `enforce: 'pre'` plugin
+  whose `transform` awaits a timer longer than `testTimeout` for the subject.
 - **In `shared-modules`, do not rely on fresh module-level state.** A module
   imported by an earlier file in the same worker is already evaluated.
 - **Remove globals you set yourself** (`window.foo = …`, `globalThis.bar = …`)

@@ -173,11 +173,12 @@ use reify_core::SourceSpan;
 /// because the container is simply never visited. Both directions are caught
 /// by:
 ///   - `member_list_containers_cover_every_member_repeat_in_the_grammar`
-///     (`crates/reify-syntax/tests/harness_syntax_grammar/member_continuation_ambiguity_tests.rs`),
-///     which re-derives the sites from `grammar.js` and requires each to be
-///     covered here or excluded below with a reason.
-///   - a per-container test in the same file for EVERY entry below, which
-///     catches a removed one. Each is a must-error fixture, except the two
+///     (`crates/reify-syntax/tests/harness_syntax_grammar/grammar_contract_tests.rs`),
+///     which re-derives the sites from the generated grammar.json and requires
+///     each to be covered here or excluded below with a reason.
+///   - a per-container test in `member_continuation_ambiguity_tests.rs`, in the
+///     same directory, for EVERY entry below, which catches a removed one.
+///     Each is a must-error fixture, except the two
 ///     containers where no join can form: `keyed_member_block` (every entry
 ///     ends in `}`) and `match_arm_decl_block` (`,`-separated arms with no
 ///     expression tail) instead pin that fact as a negative — and
@@ -371,7 +372,7 @@ pub(crate) fn member_bodies<'t>(container: tree_sitter::Node<'t>) -> Vec<MemberB
         match (child.kind(), open.as_mut()) {
             ("{", None) => open = Some(Vec::new()),
             ("}", Some(_)) => bodies.extend(open.take().map(|members| MemberBody { members })),
-            (_, Some(members)) if is_body_member(child) => members.push(child),
+            (_, Some(members)) if is_significant_child(child) => members.push(child),
             _ => {}
         }
     }
@@ -379,10 +380,14 @@ pub(crate) fn member_bodies<'t>(container: tree_sitter::Node<'t>) -> Vec<MemberB
     bodies
 }
 
-/// Whether `child` is a member of the body (or body item) it sits in: any named node except
-/// an extra (a comment). An `ERROR` counts although recovery may mark it extra, so its body
-/// reports it rather than skipping it.
-pub(crate) fn is_body_member(child: tree_sitter::Node<'_>) -> bool {
+/// Whether `child` is significant where it sits: any named node except an extra (a comment).
+/// An `ERROR` counts although recovery may mark it extra, so it is reported, not skipped.
+///
+/// The one predicate for two positions. In a member body it picks the members
+/// ([`member_bodies`], and the member a wrapped body item stands for). In expression position
+/// it decides whether `lower_expr` reports a kind it has no row for, and which child a
+/// parenthesized expression unwraps.
+pub(crate) fn is_significant_child(child: tree_sitter::Node<'_>) -> bool {
     child.is_named() && (child.is_error() || !child.is_extra())
 }
 

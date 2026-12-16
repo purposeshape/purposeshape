@@ -1,5 +1,6 @@
 //! Harness layout, membership and placement: docs/contributor/harness-layout-contract.md.
 
+mod angle_units_boundary_gate;
 #[cfg(unix)]
 mod cli_broken_pipe;
 mod cli_cache;

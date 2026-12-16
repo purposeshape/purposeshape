@@ -21,14 +21,20 @@
 //! since only an instance declares the `constrained` node they read. Of
 //! anything else, an instance read as a value, a structural query or
 //! presence test of one, or a `let` of a sub's braces, they are refused.
+//! A read of a top-level field by name is refused: no reference names it,
+//! and the reader would answer it undefined (#11899).
 //! A call the existing compile
 //! left a built-in's although it names a function written in source, which
 //! the second output finds ([`Unit::unresolved_call`]), is refused after
-//! every form: evaluated, it would answer undefined.
+//! every form: evaluated, it would answer undefined. After that, a unit
+//! reaching two functions with one name and the same parameter types,
+//! which the second output finds too
+//! ([`Unit::indistinguishable_functions`]), is refused: evaluated, one of
+//! them would be called for both.
 
 use std::ops::ControlFlow;
 
-use reify_core::{PathStep, Type};
+use reify_core::{FIELD_ENTITY_PREFIX, PathStep, Type};
 use reify_eval_source::{Reference, ReferenceRead, ReferenceTable, Unit};
 use reify_ir::{CompiledExpr, CompiledExprKind, CompiledFunction, DeterminacyPredicateKind};
 
@@ -36,10 +42,16 @@ use crate::failure::Unbuilt;
 
 /// The first form of `unit`'s tree, in pre-order, then of each of its
 /// reached functions' parameter defaults, `let`s and result in turn, that no
-/// kind evaluates yet; failing that, a call the compile left unresolved.
+/// kind evaluates yet; failing that, a call the compile left unresolved;
+/// failing that, two reached functions with one name and the same
+/// parameter types.
 pub(crate) fn census(unit: &Unit) -> Option<Unbuilt> {
     forms(&unit.tree, &unit.functions, &unit.references)
         .or_else(|| unit.unresolved_call().map(|_| Unbuilt::UnresolvedCall))
+        .or_else(|| {
+            unit.indistinguishable_functions()
+                .map(|_| Unbuilt::IndistinguishableFunctions)
+        })
 }
 
 fn forms(
@@ -105,6 +117,9 @@ fn unbuilt_form(
         CompiledExprKind::PurposeReflectiveAggregation { .. }
         | CompiledExprKind::ReflectiveCellList(_) => Some(Unbuilt::PurposeReflection),
         CompiledExprKind::MetaAccess { .. } => Some(Unbuilt::MetaAccess),
+        CompiledExprKind::ValueRef(id) if id.entity == FIELD_ENTITY_PREFIX => {
+            Some(Unbuilt::FieldRead)
+        }
         CompiledExprKind::Literal(_)
         | CompiledExprKind::StructureInstanceCtor { .. }
         | CompiledExprKind::UserFunctionCall { .. }
@@ -147,7 +162,7 @@ pub(super) fn names_a_member_of_an_instance(reference: &Reference) -> bool {
 mod tests {
     use super::census;
     use crate::failure::Unbuilt;
-    use crate::test_support::{compiled, in_entry, member_of, member_unit};
+    use crate::test_support::{compiled, compiled_with_imports, in_entry, member_of, member_unit};
 
     const SOURCE: &str = "structure def Plate { param t : Length = 1mm }\n\
                           fn twice(x : Length) -> Length { x * 2 }\n\
@@ -280,5 +295,43 @@ mod tests {
             assert_eq!(unit.unresolved_call(), None, "{member}");
             assert_eq!(census(unit), None, "{member}");
         }
+    }
+
+    /// A read of a top-level field, which the second output lowers as the
+    /// existing compile does, answers this crate's failure: no reference
+    /// names it, and the reader would answer it undefined.
+    #[test]
+    fn a_read_of_a_top_level_field_is_not_built() {
+        let definitions = compiled(
+            "import std.fields\n\
+             field def f_double : Real -> Real { source = analytical { |x| 2.0 * x } }\n\
+             structure def A { let v = sample(f_double, 3.0)  let w = 2.0 }\n",
+        );
+        assert_eq!(
+            census(member_unit(&definitions, "A", "v")),
+            Some(Unbuilt::FieldRead)
+        );
+        assert_eq!(census(member_unit(&definitions, "A", "w")), None);
+    }
+
+    /// Two library modules' private `helper`s, one name and the same
+    /// parameter types: `both` reaches the two, `one` reaches a's only.
+    #[test]
+    fn two_functions_the_evaluator_cannot_tell_apart_are_not_built() {
+        let main = "module main\nimport a\nimport b\n\
+                    structure def A { param t : Length = 1mm  \
+                    let both = doubled(t) + tripled(t)  let one = doubled(t) }\n";
+        let a = "module a\n\
+                 fn helper(x : Length) -> Length { x * 2 }\n\
+                 pub fn doubled(x : Length) -> Length { helper(x) }\n";
+        let b = "module b\n\
+                 fn helper(x : Length) -> Length { x * 3 }\n\
+                 pub fn tripled(x : Length) -> Length { helper(x) }\n";
+        let definitions = compiled_with_imports(main, &[("a.ri", a), ("b.ri", b)]);
+        assert_eq!(
+            census(member_unit(&definitions, "A", "both")),
+            Some(Unbuilt::IndistinguishableFunctions)
+        );
+        assert_eq!(census(member_unit(&definitions, "A", "one")), None);
     }
 }

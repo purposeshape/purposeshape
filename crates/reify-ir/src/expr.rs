@@ -195,7 +195,7 @@ pub enum CompiledExprKind {
         /// declaration order.  These reference template-local `ValueCellId`s
         /// (`entity == type_name`) and are NOT children
         /// (`CompiledExpr::try_for_each_child`), so the child accessors and
-        /// every pass built on them (`walk`, `try_for_each_value_ref`,
+        /// every pass built on them (`walk`, `try_for_each_dependency`,
         /// `remap_entity`, `remap_cell`, …) skip them — those passes act on
         /// surrounding-scope refs only.
         lets: Vec<(String, CompiledExpr)>,
@@ -213,7 +213,7 @@ pub enum CompiledExprKind {
         /// restarts and identical across solves of the same geometry
         /// regardless of source position. Injected into the evaluated
         /// `Value::StructureInstance` as the `@@source_span` overlay key
-        /// (`StructureInstanceData::with_source_span`, value.rs), which is
+        /// (`StructureInstanceData::with_source_span`, value/value_type.rs), which is
         /// likewise excluded from value-level identity via `user_fields()`.
         span: Option<SourceSpan>,
     },
@@ -254,6 +254,17 @@ pub enum DeterminacyPredicateKind {
     Undetermined,
     Constrained,
     PartiallyDetermined,
+}
+
+/// How an expression depends on a cell it reports, as
+/// `CompiledExpr::for_each_dependency` sees it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum CellDependency {
+    /// The cell's value is read: a `ValueRef`, a `CrossSubGeometryRef`, or a
+    /// lambda capture, which is a value read whatever the lambda's body asks.
+    Value,
+    /// A determinacy predicate of this kind asks about the cell.
+    Determinacy(DeterminacyPredicateKind),
 }
 
 /// A pattern in a compiled match arm (γ §7.1).
@@ -1149,7 +1160,7 @@ impl CompiledExpr {
                 // that every ValueRef inside a let expr has entity == type_name.
                 // This makes the "no-traverse" contract visible and loud (rather than
                 // silently-wrong) if a future let ever captures a surrounding-scope ref.
-                // Walk + try_for_each_value_ref skip `lets` because lets are not
+                // Walk + try_for_each_dependency skip `lets` because lets are not
                 // children, so any cross-scope ref there would be missed by dependency
                 // analysis and remapping — this assert fires before that can happen.
                 #[cfg(debug_assertions)]
@@ -1211,24 +1222,21 @@ impl CompiledExpr {
     }
 
     /// Every cell this expression depends on, in visit order with duplicates
-    /// kept — the cells `try_for_each_value_ref` reports.
+    /// kept — the cells `try_for_each_dependency` reports.
     pub fn collect_value_refs(&self) -> Vec<ValueCellId> {
         let mut refs = Vec::new();
-        let _ = self.try_for_each_value_ref(&mut |id| {
-            refs.push(id.clone());
-            ControlFlow::Continue(())
-        });
+        self.for_each_dependency(|id, _| refs.push(id.clone()));
         refs
     }
 
     /// Whether this expression depends on a cell satisfying `f`, under the
-    /// dependency semantics of `try_for_each_value_ref`. Short-circuits on the
-    /// first match and allocates nothing.
+    /// dependency semantics of `try_for_each_dependency`. Short-circuits on
+    /// the first match and allocates nothing.
     ///
     /// This, not `walk`, is the reachability question a proof that a subtree
     /// cannot move with some set of cells must ask.
     pub fn contains_value_ref_matching(&self, mut f: impl FnMut(&ValueCellId) -> bool) -> bool {
-        self.try_for_each_value_ref(&mut |id| {
+        self.try_for_each_dependency(&mut |id, _| {
             if f(id) {
                 ControlFlow::Break(())
             } else {
@@ -1238,8 +1246,18 @@ impl CompiledExpr {
         .is_break()
     }
 
-    /// Report each cell this expression depends on to `f`, stopping at the
-    /// first `Break`.
+    /// Report each cell this expression depends on to `f`, with how it is
+    /// depended on, in visit order with duplicates kept — the cells
+    /// `collect_value_refs` returns.
+    pub fn for_each_dependency(&self, mut f: impl FnMut(&ValueCellId, CellDependency)) {
+        let _ = self.try_for_each_dependency(&mut |id, dependency| {
+            f(id, dependency);
+            ControlFlow::Continue(())
+        });
+    }
+
+    /// Report each cell this expression depends on to `f`, with how it is
+    /// depended on, stopping at the first `Break`.
     ///
     /// Dependency semantics, deliberately different from a `walk` over
     /// `ValueRef` nodes:
@@ -1247,31 +1265,40 @@ impl CompiledExpr {
     /// - a `Quantifier` depends on every ref in its `collection`, and on the
     ///   refs in its `predicate` other than its bound `variable_id` (hidden at
     ///   every depth below, including nested lambda captures);
-    /// - a `DeterminacyPredicate` depends on the `cell` it probes;
+    /// - a `DeterminacyPredicate` depends on the `cell` it probes, as
+    ///   `CellDependency::Determinacy` of its kind;
     /// - a `StructureInstanceCtor` depends on its `ordered_args` and
     ///   `defaults`, never on its template-local `lets`.
     ///
+    /// Every other dependency is a `CellDependency::Value`.
+    ///
     /// `dyn` because the quantifier arm recurses with a wrapping closure.
-    fn try_for_each_value_ref(
+    fn try_for_each_dependency(
         &self,
-        f: &mut dyn FnMut(&ValueCellId) -> ControlFlow<()>,
+        f: &mut dyn FnMut(&ValueCellId, CellDependency) -> ControlFlow<()>,
     ) -> ControlFlow<()> {
         match &self.kind {
-            CompiledExprKind::ValueRef(id) | CompiledExprKind::CrossSubGeometryRef(id) => f(id),
-            CompiledExprKind::DeterminacyPredicate { cell, .. } => f(cell),
-            CompiledExprKind::Lambda { captures, .. } => captures.iter().try_for_each(&mut *f),
+            CompiledExprKind::ValueRef(id) | CompiledExprKind::CrossSubGeometryRef(id) => {
+                f(id, CellDependency::Value)
+            }
+            CompiledExprKind::DeterminacyPredicate { kind, cell } => {
+                f(cell, CellDependency::Determinacy(*kind))
+            }
+            CompiledExprKind::Lambda { captures, .. } => captures
+                .iter()
+                .try_for_each(|id| f(id, CellDependency::Value)),
             CompiledExprKind::Quantifier {
                 variable_id,
                 collection,
                 predicate,
                 ..
             } => {
-                collection.try_for_each_value_ref(f)?;
-                predicate.try_for_each_value_ref(&mut |id| {
+                collection.try_for_each_dependency(f)?;
+                predicate.try_for_each_dependency(&mut |id, dependency| {
                     if id == variable_id {
                         ControlFlow::Continue(())
                     } else {
-                        f(id)
+                        f(id, dependency)
                     }
                 })
             }
@@ -1299,7 +1326,7 @@ impl CompiledExpr {
             | CompiledExprKind::StructureInstanceCtor { .. }
             | CompiledExprKind::VariantCtor { .. }
             | CompiledExprKind::ResolveSelector { .. } => {
-                self.try_for_each_child(&mut |child| child.try_for_each_value_ref(f))
+                self.try_for_each_child(&mut |child| child.try_for_each_dependency(f))
             }
         }
     }
@@ -3302,7 +3329,7 @@ mod tests {
     // The construction-site `span` must be excluded from `content_hash` —
     // mirrors the existing `type_id` exclusion (cache-key stability across
     // Engine restarts) and the value-level `@@source_span` overlay exclusion
-    // in `StructureInstanceData::source_span` (value.rs). This test fails to
+    // in `StructureInstanceData::source_span` (value/value_type.rs). This test fails to
     // COMPILE on base because `structure_instance_ctor` accepts no `span`
     // parameter and the variant has no `span` field. Fails until step-4.
     #[test]

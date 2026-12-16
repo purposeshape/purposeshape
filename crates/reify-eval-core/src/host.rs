@@ -7,6 +7,10 @@ use crate::demand::Demand;
 use crate::event::Event;
 use crate::executor::{Executor, Turn};
 use crate::input::{Input, InputKey};
+use crate::outcome::{Erased, Outcome};
+use crate::path::Path;
+use crate::reach::ResourceReach;
+use crate::read::Read;
 use crate::requests::Request;
 use crate::snapshot::Snapshot;
 use crate::store::{Store, StoredResult};
@@ -29,7 +33,17 @@ impl Core {
     /// resolves is charged to every live request whose demand needs it. A
     /// request that needs more paths than its budget allows is ended, told
     /// as one `Event::Ended` with `RequestError::PathsBudgetExhausted`, and
-    /// the work no other live request waits on is dropped.
+    /// the work no other live request waits on is dropped. A store budget
+    /// (`Budget::with_store_memory`) bounds the whole store while the
+    /// request is live, whichever request filed what: when the request
+    /// opens and after each result is filed, the store trims what nothing
+    /// live holds (`trim`), results reached only from trials first (contract
+    /// 5.5) and then, as the store chooses, those least recently reached,
+    /// until it fits. Where trimming all it may would not be enough, the
+    /// request is ended and nothing is trimmed for it, the tightest budget
+    /// first, then in the order the requests were opened, told as one
+    /// `Event::Ended` with `RequestError::StoreBudgetExhausted`, as a paths
+    /// budget ends one.
     ///
     /// A request keeps its demand, and what its answers read, until the
     /// host or its budget ends it or its demand is replaced
@@ -88,7 +102,18 @@ impl Core {
 
     /// The answers, progress notes and request endings given since the last
     /// call, in the order they were given; in the debug mode, also each
-    /// disagreement found re-deriving an answer told.
+    /// disagreement found re-deriving an answer told. An answer is final;
+    /// pending, where the core gave the path up for a failure outside the
+    /// inputs, with the last final result the path had; or intermediate,
+    /// before either of those (`Answer`). A request told a path pending,
+    /// while it still demands it, is told its final answer when its
+    /// snapshot comes to have one, and nothing else there before that. A
+    /// partial and a progress note a body or its section sends are told for
+    /// its node and for each lookup joined to its run, each at its own
+    /// path, where that node is in a snapshot's own state, and for nothing
+    /// under a view. Told for a node, a note goes to every live request
+    /// that wants it or a node waiting on it, directly or through other
+    /// waits, a joined lookup's wait on its run not being such a wait.
     pub fn take_events(&mut self) -> Vec<Event> {
         self.executor.take_events()
     }
@@ -119,23 +144,126 @@ impl Core {
     }
 
     /// Adds resource `R` on a thread of its own; `make` runs there, so `R`
-    /// need not be `Send`.
+    /// need not be `Send`. The resource is in a reach of its own, so it
+    /// reaches only the things it made (see `add_resource_in`).
     ///
     /// # Panics
     ///
     /// If the core already has a resource of type `R`.
     pub fn add_resource<R: 'static>(&mut self, make: impl FnOnce() -> R + Send + 'static) {
-        self.executor.add_resource(make);
+        self.executor.add_resource(&ResourceReach::new(), make);
+    }
+
+    /// Adds resource `R` as `add_resource` does, in `reach`: it reaches
+    /// every thing held in a resource of type `R` added in `reach`, on any
+    /// core, so a section on it may use such a thing.
+    ///
+    /// # Panics
+    ///
+    /// If the core already has a resource of type `R`.
+    pub fn add_resource_in<R: 'static>(
+        &mut self,
+        reach: &ResourceReach,
+        make: impl FnOnce() -> R + Send + 'static,
+    ) {
+        self.executor.add_resource(reach, make);
+    }
+
+    /// Trims the store (contract 2.4, 5.5): every result that nothing holds
+    /// leaves it, with the steps of the store's lookup and the records of
+    /// what a view-opener's trials rested on that lead only to it, and so
+    /// does a result that only another result the trim removes held. A
+    /// value is held by an entry of a live snapshot's index, or of a view
+    /// open there, by a running body that read it, by another stored result
+    /// that refers to it, by an answer the host keeps, or by another store
+    /// sharing it (`selected_store`); a failure or an absent outcome, by
+    /// such an entry answering with its content.
+    /// A thing a trimmed result held inside a resource goes back to the
+    /// resource's thread and is released there (`drain` waits for it). A
+    /// later request finds no trimmed result, and runs its body again.
+    pub fn trim(&mut self) {
+        self.executor.trim();
     }
 
     pub fn counters(&self) -> &Counters {
         self.executor.counters()
     }
 
+    /// What the store holds costs it, in estimated bytes (contract 2.4,
+    /// 7.6): the unit of a request's store budget. Each value counts at
+    /// its kind's `size` and each state kept beside a result at the bytes
+    /// given to `Cx::keep`, once however many stored results share it; a
+    /// failure or an absent outcome counts the bytes the store holds for
+    /// it; the requests and records that lead to results count nothing. It
+    /// does no evaluation and moves no counter.
+    pub fn store_size(&self) -> u64 {
+        self.executor.store_size()
+    }
+
+    /// What the answer at `path` in `snapshot` read, in the order it was
+    /// read (PRD 5.2, 12.2): each place its body asked for, or the stored
+    /// requests a lookup that found it followed, resolved, the declaration
+    /// of each declarer a passed binding walked through before the place
+    /// the binding reached. Among these, a child the answer's run or lookup
+    /// declared is told as `Read::Child` at its step, not as the answer at
+    /// its path, and the path's own declaration, which the core reads to
+    /// work the path out, is not listed. For a node that opened a view,
+    /// what it read through its views is not listed: the places it read
+    /// itself come first, then each member of what its trials rested on
+    /// (contract 6) as the place it names, once, in the order first read,
+    /// a member that can name its own declaration; none follows where that
+    /// was not recorded. Nothing is listed for a path with no final answer
+    /// in `snapshot`: one never asked there, or whose inherited answer is
+    /// not confirmed yet (contract 4.4). It does no evaluation and moves no
+    /// counter.
+    ///
+    /// # Panics
+    ///
+    /// If another core made `snapshot`.
+    pub fn reads(&self, snapshot: &Snapshot, path: &Path) -> Vec<Read> {
+        self.executor.reads(snapshot, path)
+    }
+
+    /// The last final result the path at `path` had, for display
+    /// (contract 9: a pending answer carries "the last result this path
+    /// had, if any, for display"; contract 2.4): the outcome of the most
+    /// recent final answer the core gave there, in any snapshot of the
+    /// session, outside any view, if the core still holds its result. It is
+    /// what `Answer::Pending` carries as `last`. The core holds it weakly,
+    /// so it is none where the result was trimmed, as for a path never
+    /// answered, answered only under a view, or never met; it is never an
+    /// intermediate outcome. A typed read is the outcome's `downcast`, as
+    /// for answers. It does no evaluation, moves no counter and tells no
+    /// event.
+    pub fn last_final(&self, path: &Path) -> Option<Outcome<Erased>> {
+        self.executor.last_final(path)
+    }
+
+    /// The paths of the answers in `snapshot` that read the place at
+    /// `path`, each once, sorted: the inverse of `reads` over the paths
+    /// answered in `snapshot`. An answer whose `reads` has an `Answer` or a
+    /// `Declaration` naming `path`, or a `Child` at the step from it down
+    /// to `path`, read it; a path with no final answer in `snapshot` reads
+    /// nothing. It does no evaluation and moves no counter. Its cost grows
+    /// with the answers of `snapshot`, which it scans (PRD 12.1 rule 1),
+    /// not with the readers it finds.
+    ///
+    /// # Panics
+    ///
+    /// If another core made `snapshot`.
+    pub fn readers(&self, snapshot: &Snapshot, path: &Path) -> Vec<Path> {
+        self.executor.readers(snapshot, path)
+    }
+
     /// The core's results, as a store another core can be built on
     /// (`Builder::on_store`); the core is gone. A result that holds a thing
     /// inside a resource stays good only beside this core's resource, which
-    /// goes with it.
+    /// stays on its thread while the store holds its things (contract 5.5),
+    /// or beside a resource of the same type in the same reach
+    /// (`add_resource_in`): a section that reads the thing through its
+    /// `Held` on a resource of its type outside that reach panics, naming
+    /// both cores, and that resource is dead from then on (Leo's ruling of
+    /// esc-10571-3, contract 5.5).
     pub fn into_store(self) -> Store {
         self.executor.into_store()
     }
@@ -149,9 +277,13 @@ impl Core {
     /// that is not deterministic is not deterministic, whatever its body
     /// claims, so it is among them. A result that holds a thing inside a
     /// resource stays good only where a resource can reach that thing, as
-    /// with `into_store`: a host that hands such a result to another core
-    /// gives that core such a resource, or leaves the result out. The core
-    /// does not check this (Leo's ruling of esc-10571-3, contract Part C).
+    /// with `into_store`: the thing names the core and the reach of the
+    /// resource that made it, so a host that hands such a result to another
+    /// core adds that core's resource of the same type in the same reach
+    /// (`add_resource_in`), or leaves the result out. A section that reads
+    /// the thing through its `Held` on a resource of its type outside that
+    /// reach panics, naming both cores, and that resource is dead from then
+    /// on (Leo's ruling of esc-10571-3, contract 5.5).
     pub fn selected_store(&self, keep: impl FnMut(&StoredResult) -> bool) -> Store {
         self.executor.selected_store(keep)
     }

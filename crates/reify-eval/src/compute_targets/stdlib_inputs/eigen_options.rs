@@ -28,6 +28,7 @@
 //! / row B6): every other position, the options value included, is
 //! `Unresolved` on `Undef`, so a trampoline fails quietly through `into_failed`.
 
+use reify_ir::honored_set::{HonoredSetDeclaration, IgnoredParam};
 use reify_ir::{StructureInstanceData, UnitVec3, Value};
 use reify_solver_elastic::ElementOrder;
 use reify_stdlib::modal::free_vibration::frequency_hz_to_eigenvalue;
@@ -35,7 +36,8 @@ use reify_stdlib::modal::free_vibration::frequency_hz_to_eigenvalue;
 use super::{
     DecodeStdlibInput, InputDecodeError, SupportSpec, closed_set_member, decode_supports,
     required_bool, required_direction, required_enum, required_field, required_field_or_bare,
-    required_finite_field, required_positive_count, required_string, spellings_of,
+    required_finite_field, required_positive_count, required_positive_finite_field,
+    required_string, spellings_of,
 };
 use crate::arg_acceptance::{dimensionless_spec, frequency_spec, time_spec};
 
@@ -144,6 +146,30 @@ impl BucklingMode {
     }
 }
 
+/// INV-PD-1's C1 declaration of what `solver::buckling_multi_case` does with
+/// its shared `BucklingOptions`: every case forwards them to
+/// `solver::buckling`, whose kernel reads the honored params (the `sigma`
+/// shift was introduced by #7260). Enforced once, before any case solves.
+/// It lives beside the decoder because a param's name is spelled only in
+/// `stdlib_inputs` (`tests/infra/test_trampoline_decode_ratchet.py`).
+#[rustfmt::skip]
+pub(crate) const BUCKLING_MULTI_CASE_OPTIONS_HONORED_SET: HonoredSetDeclaration = HonoredSetDeclaration {
+    trampoline: "solver::buckling_multi_case",
+    structure: "BucklingOptions",
+    honored: &[
+        "n_modes",
+        "tol",
+        "max_iters",
+        "element_order",
+        "sigma",
+    ],
+    ignored: &[
+        IgnoredParam { param: "mode", owner: 7179 },
+        IgnoredParam { param: "auto_dense", owner: 7179 },
+    ],
+    not_applicable: &[],
+};
+
 /// The `BucklingOptions` params `solver::buckling` reads.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct BucklingOptions {
@@ -152,7 +178,7 @@ pub(crate) struct BucklingOptions {
     pub(crate) max_iters: usize,
     pub(crate) element_order: ElementOrder,
     pub(crate) mode: BucklingMode,
-    /// The dimensionless load-multiplier shift.
+    /// The dimensionless load-multiplier shift; a non-finite value is refused.
     pub(crate) sigma: f64,
     pub(crate) auto_dense: bool,
 }
@@ -173,7 +199,7 @@ impl DecodeStdlibInput for BucklingOptions {
                 &BUCKLING_MODES,
                 &BUCKLING_MODE_NAMES,
             )?,
-            sigma: required_field(data, BUCKLING, "sigma", &dimensionless_spec())?,
+            sigma: required_finite_field(data, BUCKLING, "sigma", &dimensionless_spec())?,
             auto_dense: required_bool(data, BUCKLING, "auto_dense")?,
         })
     }
@@ -191,18 +217,7 @@ fn positive_count(
 /// The eigensolver tolerance, a finite ratio its declaration constrains
 /// `> 0`.
 fn tolerance(data: &StructureInstanceData, input: &'static str) -> Result<f64, InputDecodeError> {
-    const KEY: &str = "tol";
-    let tol = required_finite_field(data, input, KEY, &dimensionless_spec())?;
-    if tol > 0.0 {
-        Ok(tol)
-    } else {
-        Err(InputDecodeError::wrong_shape(
-            input,
-            Some(KEY),
-            "a positive number",
-            tol.to_string(),
-        ))
-    }
+    required_positive_finite_field(data, input, "tol", &dimensionless_spec())
 }
 
 fn element_order(
@@ -724,6 +739,24 @@ mod tests {
             )),
             "BucklingOptions.sigma",
         );
+    }
+
+    #[test]
+    fn an_integer_buckling_sigma_reads_as_its_real_value() {
+        let decoded = BucklingOptions::decode(&buckling_with("sigma", Value::Int(2)))
+            .expect("an integer sigma is a dimensionless value");
+        assert_eq!(decoded.sigma, 2.0);
+    }
+
+    #[test]
+    fn a_non_finite_buckling_sigma_is_refused() {
+        for non_finite in [f64::INFINITY, f64::NAN] {
+            assert_wrong_shape_at(
+                BucklingOptions::decode(&buckling_with("sigma", Value::Real(non_finite))),
+                BUCKLING,
+                "sigma",
+            );
+        }
     }
 
     // ── (d) shift_frequency is a finite Hz scalar whose λ is finite ─────────
