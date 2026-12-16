@@ -349,7 +349,9 @@ fn parse_stage(document: &DocumentState) -> Result<(), Vec<lsp_types::Diagnostic
 /// (task #6798, PRD leaf pi) — see [`compute_document_diagnostics`]'s
 /// "## Compile-time checker" doc section for the full rationale — under the
 /// cfg the document was stamped with, and its converted compile diagnostics.
-fn compile_stage(document: &DocumentState) -> (std::sync::Arc<Analysis>, Vec<lsp_types::Diagnostic>) {
+fn compile_stage(
+    document: &DocumentState,
+) -> (std::sync::Arc<Analysis>, Vec<lsp_types::Diagnostic>) {
     let analysis = document.analysis();
     let diagnostics = analysis
         .compiled()

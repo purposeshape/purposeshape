@@ -249,7 +249,8 @@ fn a_cfg_gated_import_is_followed_only_under_the_documents_cfg() {
         1,
         cfg,
     );
-    let selected = crate::diagnostics::compute_document_diagnostics(&mut EvalState::new(), &document);
+    let selected =
+        crate::diagnostics::compute_document_diagnostics(&mut EvalState::new(), &document);
     let errors: Vec<_> = selected
         .diagnostics
         .iter()

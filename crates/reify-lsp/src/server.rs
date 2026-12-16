@@ -617,7 +617,9 @@ impl LanguageServer for ReifyLanguageServer {
         // stored document shares its compile with the providers; an unknown
         // URI is diagnosed from its text alone.
         let diagnostics = self.evaluate_and_forward_logs(|eval_state| match &document {
-            Some(document) => crate::diagnostics::compute_document_diagnostics(eval_state, document),
+            Some(document) => {
+                crate::diagnostics::compute_document_diagnostics(eval_state, document)
+            }
             None => crate::diagnostics::compute_diagnostics_with_state(eval_state, &text, &uri),
         });
 

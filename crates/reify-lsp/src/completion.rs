@@ -1321,7 +1321,7 @@ mod tests {
         /// The row's Length positions have no compile slot, so its gate
         /// fires only from inside `reify-eval`'s realization loop
         /// (`engine_build.rs`), under `build()`/`realize_for_check()` — which
-        /// `AnalysisContext::from_parsed` never calls (the "C2" lightweight
+        /// `crate::analysis::analyse` never calls (the "C2" lightweight
         /// path). It is structurally invisible to reify-lsp either way —
         /// reaching it here would mean linking `reify-kernel-occt` into
         /// reify-lsp's dev-deps purely to prove a doc string — so these rows

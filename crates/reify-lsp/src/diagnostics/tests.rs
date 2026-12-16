@@ -406,7 +406,7 @@ fn auto_resolution_failure_does_not_panic_diagnostics_entry_points() {
 /// claim under which the guard is at its most consequential: on these
 /// inputs the file is valid `.ri` that the compiler accepted, and the user
 /// silently loses every eval-time diagnostic, every constraint result and
-/// (via the same guard in `AnalysisContext::from_parsed`) every
+/// (via the same `Analysis::skipped` verdict the `AnalysisContext` view reads) every
 /// hover/completion computed value for the whole document.
 ///
 /// So this test pins, through [`assert_contained_and_reported`], three

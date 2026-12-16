@@ -73,13 +73,16 @@ fn b7_fea_hint_reaches_a_where_guarded_let_only_while_its_guard_is_true() {
     let result = compute_diagnostics_with_state(&mut EvalState::new(), B7_SRC, &uri);
 
     let cfg = CfgSet::host_default();
-    let analysis = analyse(DocumentInput::parse(B7_SRC, &uri, &cfg), EngineMode::Untraced);
+    let analysis = analyse(
+        DocumentInput::parse(B7_SRC, &uri, &cfg),
+        EngineMode::Untraced,
+    );
     let document = analysis.document();
     let (on_inside, on_inside_range) =
-        constraint_at(&document, B7_SRC, "GuardedFeaOn", INSIDE_GUARD);
-    let (on_top, on_top_range) = constraint_at(&document, B7_SRC, "GuardedFeaOn", TOP_LEVEL);
-    let (off_inside, _) = constraint_at(&document, B7_SRC, "GuardedFeaOff", INSIDE_GUARD);
-    let (off_top, _) = constraint_at(&document, B7_SRC, "GuardedFeaOff", TOP_LEVEL);
+        constraint_at(document, B7_SRC, "GuardedFeaOn", INSIDE_GUARD);
+    let (on_top, on_top_range) = constraint_at(document, B7_SRC, "GuardedFeaOn", TOP_LEVEL);
+    let (off_inside, _) = constraint_at(document, B7_SRC, "GuardedFeaOff", INSIDE_GUARD);
+    let (off_top, _) = constraint_at(document, B7_SRC, "GuardedFeaOff", TOP_LEVEL);
 
     let errors: Vec<_> = result
         .diagnostics

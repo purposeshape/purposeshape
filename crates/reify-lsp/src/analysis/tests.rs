@@ -5,8 +5,8 @@ use reify_core::{DiagnosticCode, DimensionVector, ModulePath, Severity};
 use tower_lsp::lsp_types::Url;
 
 /// BT8 forward (task #6798, PRD `driver-contract-implementation.md`
-/// leaf pi): `AnalysisContext::from_parsed` — the third and last LSP
-/// production compile site — must agree with `reify check`'s
+/// leaf pi): `analyse` — reify-lsp's one production compile site, read
+/// by hover, completion and the diagnostics pass — must agree with `reify check`'s
 /// real-checker verdict on a CONSTANT `auto:` constraint, not the
 /// compile-time stub's. Reuses
 /// [`crate::diagnostics::auto_type_param_fixtures::BT8_CONSTANT_CONSTRAINT_SRC`] rather than
@@ -54,7 +54,7 @@ fn analysis_context_uses_real_constraint_checker() {
         .any(|d| d.code == Some(DiagnosticCode::AutoTypeParamAmbiguous));
     assert!(
         has_no_candidate && !has_ambiguous,
-        "BT8 forward (AnalysisContext::from_parsed): must agree with \
+        "BT8 forward (analyse): must agree with \
          `reify check`'s real-checker AutoTypeParamNoCandidate verdict \
          on a constant constraint, not the compile-time stub's \
          AutoTypeParamAmbiguous; got (severity, code, message) \
@@ -63,9 +63,8 @@ fn analysis_context_uses_real_constraint_checker() {
     );
 }
 
-/// Containment regression lock for the THIRD LSP production entry point,
-/// `AnalysisContext::from_parsed`, which backs hover, completion,
-/// goto-definition and document-symbols.
+/// Containment regression lock for the `AnalysisContext` view over
+/// `analyse`, which backs hover and completion.
 ///
 /// A failed `auto:` type-parameter resolution leaves the `param seal : T`
 /// member carrying `cell_type = Type::TypeParam("T")` into the evaluation
@@ -135,7 +134,7 @@ fn auto_resolution_failure_does_not_panic_analysis_context() {
                 .iter()
                 .any(|d| d.severity == Severity::Error
                     && d.code == Some(DiagnosticCode::AutoTypeParamNoCandidate)),
-            "containment (AnalysisContext::from_parsed, {shape}): a failed \
+            "containment (AnalysisContext view, {shape}): a failed \
              `auto:` resolution must still surface the compile-stage \
              AutoTypeParamNoCandidate error, so hover/completion/goto-def \
              report the real problem. Reaching this assertion at all means \
@@ -231,7 +230,7 @@ fn compile_clean_unrepresentable_graph_yields_empty_check_result() {
                 == Some(tower_lsp::lsp_types::NumberOrString::String(
                     "EvalSkippedUnrepresentableCell".to_string()
                 ))),
-            "containment (AnalysisContext::from_parsed, {shape}): hover and \
+            "containment (AnalysisContext view, {shape}): hover and \
              completion show no computed values for this document, so the \
              diagnostics path over the same document must tell the user \
              why. Without it this entry point degrades mutely on a file \
@@ -240,9 +239,8 @@ fn compile_clean_unrepresentable_graph_yields_empty_check_result() {
     }
 }
 
-/// The containment guard's NARROWNESS at the THIRD production entry
-/// point, `AnalysisContext::from_parsed` — which backs hover, completion,
-/// goto-definition and document-symbols.
+/// The containment guard's NARROWNESS at the `AnalysisContext` view over
+/// `analyse` — which backs hover and completion.
 ///
 /// This site's degradation is quieter than `diagnostics.rs`'s and so needs
 /// its own lock: skipping the eval/check pass here empties

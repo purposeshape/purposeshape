@@ -327,8 +327,8 @@ fn constraint_depends_on_unregistered_optimized_compute(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::convert::span_to_range;
     use crate::analysis::{DocumentInput, EngineMode, analyse};
+    use crate::convert::span_to_range;
     use crate::test_fixtures::{FEA_BEARING_SRC, FEA_WITH_AUTO_PARAM_SRC, test_uri};
     use reify_compiler::cfg::CfgSet;
     use reify_core::{Severity, VersionId};
