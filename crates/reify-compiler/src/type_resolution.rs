@@ -7766,4 +7766,94 @@ mod tests {
         );
         assert_eq!(names_of(EnumTable::default().nameable()), Vec::<String>::new());
     }
+
+    // ── ResolutionCtx: one context argument for the resolution name sets (#8643 step-4) ──
+
+    #[test]
+    fn empty_ctx_resolves_builtins_only() {
+        let mut diags = Vec::new();
+        assert_eq!(
+            resolve_type_expr(
+                &named_type_expr("Length"),
+                &ResolutionCtx::empty(),
+                &mut diags
+            ),
+            resolve_type_name("Length"),
+        );
+        assert!(resolve_type_name("Length").is_some());
+        // A structure name is unknown to the empty context...
+        assert_eq!(
+            resolve_type_expr(
+                &named_type_expr("Bracket"),
+                &ResolutionCtx::empty(),
+                &mut diags
+            ),
+            None,
+        );
+        // ...and known to a module context that declares it.
+        let reg = TypeAliasRegistry::new();
+        let structs = name_set(&["Bracket"]);
+        let traits = name_set(&[]);
+        assert_eq!(
+            resolve_type_expr(
+                &named_type_expr("Bracket"),
+                &ResolutionCtx::module(&reg, &structs, &traits),
+                &mut diags
+            ),
+            Some(Type::StructureRef("Bracket".to_string())),
+        );
+        assert!(diags.is_empty(), "no diagnostics expected, got: {diags:?}");
+    }
+
+    #[test]
+    fn with_type_params_binds_type_param_and_leaves_parent_unchanged() {
+        let reg = TypeAliasRegistry::new();
+        let structs = name_set(&[]);
+        let traits = name_set(&[]);
+        let base = ResolutionCtx::module(&reg, &structs, &traits);
+        let type_params = name_set(&["T"]);
+        let dim_params = name_set(&[]);
+        let child = base.with_type_params(&type_params, &dim_params);
+        let mut diags = Vec::new();
+        assert_eq!(
+            resolve_type_expr(&named_type_expr("T"), &child, &mut diags),
+            Some(Type::TypeParam("T".to_string())),
+        );
+        // Deriving never mutates the parent.
+        assert_eq!(
+            resolve_type_expr(&named_type_expr("T"), &base, &mut diags),
+            None
+        );
+    }
+
+    #[test]
+    fn dim_params_default_empty_and_kinded_entry_collapses() {
+        let reg = TypeAliasRegistry::new();
+        let structs = name_set(&[]);
+        let traits = name_set(&[]);
+        let base = ResolutionCtx::module(&reg, &structs, &traits);
+        let q = name_set(&["Q"]);
+        let kinded = base.with_type_params(&q, &q);
+
+        // A bare dimension-kinded param is a kind error, poisoned.
+        let mut diags = Vec::new();
+        assert_eq!(
+            resolve_type_expr(&named_type_expr("Q"), &kinded, &mut diags),
+            Some(Type::Error),
+        );
+        assert!(
+            diags
+                .iter()
+                .any(|d| d.code == Some(DiagnosticCode::DimParamKind)),
+            "expected a DimParamKind diagnostic, got: {diags:?}"
+        );
+
+        // In a dimension slot it is a ScalarParam.
+        let mut diags = Vec::new();
+        assert_eq!(
+            resolve_type_expr(&applied_type_expr("Scalar", &["Q"]), &kinded, &mut diags),
+            Some(Type::ScalarParam("Q".to_string())),
+        );
+        assert!(diags.is_empty(), "no diagnostics expected, got: {diags:?}");
+    }
 }
