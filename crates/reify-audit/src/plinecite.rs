@@ -23,23 +23,29 @@
 //! and string-literal cites go unseen, so a clean run does not prove a file
 //! free of line cites.
 //!
-//! Every finding is [`Severity::Medium`], so the lane is report-only and
-//! exit-neutral. Kinds, carried as the summary prefix:
+//! The gate is one-directional: new debt reds and burn-down never does.
+//! `severity` is the one home of that policy, and the merge gate
+//! `tests/infra/test_reify_audit_plinecite.sh` holds the High count at zero
+//! on every merge. Kinds, carried as the summary prefix:
 //!
-//! - `line-cite:` — one per citing file and cite, at its first line, unless
-//!   the committed ledger ([`crate::plinecite_baseline`]) holds that
-//!   `(file, cite)` row;
-//! - `stale-baseline-entry:` — a ledger row no live cite matches;
-//! - `allow-missing-reason:` — a `plinecite:allow` marker with no reason,
-//!   which exempts nothing;
-//! - `scope-empty:` — no tracked file is in [`in_scope`] ([`ScopeEmpty`]):
-//!   the run's only finding, so a tree that was never read cannot report
-//!   clean.
+//! - `line-cite:` (High) — one per citing file and cite, at its first line,
+//!   unless the committed ledger ([`crate::plinecite_baseline`]) holds that
+//!   `(file, cite)` row. Its detail also names the generator's `--rename`,
+//!   which carries a moved file's rows to its new path;
+//! - `stale-baseline-entry:` (Medium) — a ledger row no live cite matches;
+//! - `allow-missing-reason:` (Medium) — a `plinecite:allow` marker with no
+//!   reason, which exempts nothing (any cite on its line is already a
+//!   line-cite);
+//! - `scope-empty:` (High) — no tracked file is in [`in_scope`]
+//!   ([`ScopeEmpty`]): the run's only finding, so a tree that was never read
+//!   cannot pass.
 //!
 //! Rationale, scope, measured surface and the normative grammar:
 //! `docs/prds/reify-audit-stale-line-cite-detector.md`.
 
-use crate::plinecite_baseline::{BASELINE_PATH, CiteRow, REGENERATE_COMMAND, parse_baseline};
+use crate::plinecite_baseline::{
+    BASELINE_PATH, CiteRow, REGENERATE_COMMAND, parse_baseline, rename_command,
+};
 use crate::ratchet_ledger::{Ledger, committed_rows};
 use crate::scan_util::{allow_marker_body, find_word_boundary_token, is_word_byte};
 use crate::source_shape::{CodeView, CommentSyntax};
@@ -266,6 +272,16 @@ impl Scan {
     }
 }
 
+/// The one home of the kind→severity policy: new debt and a tree never read
+/// are High, so they red the merge gate; burn-down (a stale row) and a
+/// reasonless marker are Medium, so they never do.
+fn severity(kind: PlineCiteKind) -> Severity {
+    match kind {
+        PlineCiteKind::LineCite | PlineCiteKind::ScopeEmpty => Severity::High,
+        PlineCiteKind::StaleBaselineEntry | PlineCiteKind::AllowMissingReason => Severity::Medium,
+    }
+}
+
 /// A finding with its `(category, name, path)` sort key.
 struct Keyed {
     kind: PlineCiteKind,
@@ -292,7 +308,7 @@ fn line_keyed(
 ) -> Keyed {
     let finding = Finding::at_line(
         Kind::PLineCite(kind),
-        Severity::Medium,
+        severity(kind),
         path,
         line,
         symbol.map(str::to_string),
@@ -311,7 +327,9 @@ fn line_cite(path: &str, line: usize, cite: &str) -> Keyed {
         &format!(
             "{path}:{line} cites code by line number, which rots silently; cite \
              the enclosing symbol instead, or mark a deliberate dated cite \
-             `{ALLOW_TOKEN} — <reason>`"
+             `{ALLOW_TOKEN} — <reason>`; if `{path}` was moved here from a \
+             ledgered path, carry its rows instead: `{}`",
+            rename_command(path)
         ),
     )
 }
@@ -334,7 +352,7 @@ fn allow_missing_reason(path: &str, line: usize) -> Keyed {
 fn ledger_finding(kind: PlineCiteKind, name: String, detail: &str) -> Keyed {
     let finding = Finding::at_path(
         Kind::PLineCite(kind),
-        Severity::Medium,
+        severity(kind),
         BASELINE_PATH,
         format!("{name} — {detail}"),
     );

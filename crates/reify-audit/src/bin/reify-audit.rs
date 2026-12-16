@@ -2739,9 +2739,11 @@ mod tests {
     // PLINECITE (task #6935) — hard line cites in source comments
     // -------------------------------------------------------------------
 
-    /// PLINECITE is OPT-IN although it cannot move the exit code (Medium
-    /// only): new cites accrue weekly, so a pattern-less sweep would turn
-    /// every bare run into follow-up traffic.
+    /// PLINECITE is OPT-IN although its High line-cite and scope-empty
+    /// findings move the exit code: its enforcement point is the merge-time
+    /// infra gate `tests/infra/test_reify_audit_plinecite.sh`, which holds
+    /// new debt at zero on main, so a pattern-less sweep would only repeat
+    /// that gate's verdict as follow-up traffic.
     #[test]
     fn plinecite_is_opt_in_not_in_default_sweep() {
         assert!(

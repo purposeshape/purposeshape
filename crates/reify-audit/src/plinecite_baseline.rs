@@ -32,6 +32,19 @@ macro_rules! regenerate_command {
 /// stale-baseline-entry remedy and [`BASELINE_HEADER`] quote it.
 pub const REGENERATE_COMMAND: &str = regenerate_command!();
 
+/// The command that carries a moved file's rows to `new_path`, with the old
+/// path left as the `<old-path>` placeholder for the mover to fill in. The
+/// line-cite remedy quotes it. The `--rename` spelling here is one of two
+/// homes; the other is `plinecite-baseline-gen`'s lane flag, and
+/// `tests/plinecite_baseline.rs` runs this command verbatim to hold the two
+/// equal.
+pub fn rename_command(new_path: &str) -> String {
+    format!(
+        concat!(generator_invocation!(), " --rename <old-path>={} --write"),
+        new_path
+    )
+}
+
 /// The preamble [`render_baseline`] writes above the rows. Every line is a
 /// `#` comment, so [`parse_baseline`] reads none of it as a row.
 pub const BASELINE_HEADER: &str = concat!(
