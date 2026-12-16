@@ -6,7 +6,9 @@
 //! compares every answer told with a fresh evaluation: a new core on an
 //! empty store asked for that one path alone on a snapshot of the same
 //! inputs. The twin's counts show that the scenario reached the path of
-//! the core it is named for.
+//! the core it is named for. Where the other order costs reuse (a lookup
+//! that misses, a joined run in flight), the rotating mode's own counts
+//! show that the core saw that order.
 
 use std::cell::Cell as Counted;
 
@@ -319,6 +321,12 @@ fn a_kind_asking_in_another_order_on_each_run_is_answered_as_fresh_through_looku
         [1, 1, 0, 0],
         "the steady twin answers the third and fourth snapshots from the store"
     );
+    assert_eq!(
+        rotating.runs,
+        [1, 1, 0, 1],
+        "the core saw the other order: the rotating mode misses the fourth snapshot and runs \
+         again, its result at b = 20 not found again where its twin's was"
+    );
 }
 
 #[test]
@@ -349,6 +357,12 @@ fn a_kind_asking_in_another_order_on_each_run_is_answered_as_fresh_through_a_joi
         [1, 1, 1],
         "the steady twin runs once for two instances demanded together, on a fresh core and after \
          a chain filed with another b"
+    );
+    assert_eq!(
+        rotating.runs,
+        [1, 1, 2],
+        "the core saw the other order: after the chain filed in another order the rotating mode \
+         runs for both instances demanded together, where its twin runs once"
     );
 }
 
