@@ -17,3 +17,12 @@ catalogue_answer = "compiles: the catalogue's rows read paths of it"
 believed_answer = "refused: the second output reports the error DimensionMismatch, \"dimension mismatch in comparison: Scalar[m] vs Scalar[kg·m^-1·s^-2]\" (scenarios C1, C2 and C3)"
 rests_on = "the catalogue's From line: \"`peak_stress` is the documents' made-up FEA result, good to within 1 MPa; no such function exists.\""
 escalation = "esc-11834-1"
+
+[[disputed]]
+entry = "solve-sources/integration-full-v01"
+plan = "solve-on-the-core"
+path = "(source)"
+catalogue_answer = "compiles: a tracked source as it will read after the switch, whose rows read `Assembly.load_free`"
+believed_answer = "compiles, but the second output's units for `Assembly` differ from those of a copy under another name (scenario C1: \"its copy differs in its units\"); with the `meta` block and the two lets reading `meta.project` and `meta.version` removed, C1 passes"
+rests_on = "docs/notes/sources-the-objectives-rulings-change.md, the row of `examples/integration_full_v01.ri` and the section \"Refused by the second output for a reason not of these rulings\"; the objectives rulings change only `load_free`'s `auto(free)`"
+escalation = "esc-12088-1"
