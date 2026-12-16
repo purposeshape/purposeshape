@@ -21,6 +21,8 @@
 //! since only an instance declares the `constrained` node they read. Of
 //! anything else, an instance read as a value, a structural query or
 //! presence test of one, or a `let` of a sub's braces, they are refused.
+//! A read of a top-level field by name is refused: no reference names it,
+//! and the reader would answer it undefined (#11899).
 //! A call the existing compile
 //! left a built-in's although it names a function written in source, which
 //! the second output finds ([`Unit::unresolved_call`]), is refused after
@@ -32,7 +34,7 @@
 
 use std::ops::ControlFlow;
 
-use reify_core::{PathStep, Type};
+use reify_core::{FIELD_ENTITY_PREFIX, PathStep, Type};
 use reify_eval_source::{Reference, ReferenceRead, ReferenceTable, Unit};
 use reify_ir::{CompiledExpr, CompiledExprKind, CompiledFunction, DeterminacyPredicateKind};
 
@@ -115,6 +117,9 @@ fn unbuilt_form(
         CompiledExprKind::PurposeReflectiveAggregation { .. }
         | CompiledExprKind::ReflectiveCellList(_) => Some(Unbuilt::PurposeReflection),
         CompiledExprKind::MetaAccess { .. } => Some(Unbuilt::MetaAccess),
+        CompiledExprKind::ValueRef(id) if id.entity == FIELD_ENTITY_PREFIX => {
+            Some(Unbuilt::FieldRead)
+        }
         CompiledExprKind::Literal(_)
         | CompiledExprKind::StructureInstanceCtor { .. }
         | CompiledExprKind::UserFunctionCall { .. }
@@ -290,6 +295,23 @@ mod tests {
             assert_eq!(unit.unresolved_call(), None, "{member}");
             assert_eq!(census(unit), None, "{member}");
         }
+    }
+
+    /// A read of a top-level field, which the second output lowers as the
+    /// existing compile does, answers this crate's failure: no reference
+    /// names it, and the reader would answer it undefined.
+    #[test]
+    fn a_read_of_a_top_level_field_is_not_built() {
+        let definitions = compiled(
+            "import std.fields\n\
+             field def f_double : Real -> Real { source = analytical { |x| 2.0 * x } }\n\
+             structure def A { let v = sample(f_double, 3.0)  let w = 2.0 }\n",
+        );
+        assert_eq!(
+            census(member_unit(&definitions, "A", "v")),
+            Some(Unbuilt::FieldRead)
+        );
+        assert_eq!(census(member_unit(&definitions, "A", "w")), None);
     }
 
     /// Two library modules' private `helper`s, one name and the same

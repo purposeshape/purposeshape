@@ -25,7 +25,9 @@
 
 use std::collections::HashSet;
 
-use reify_core::{Diagnostic, DiagnosticCode, DiagnosticLabel, SourceSpan, Type};
+use reify_core::{
+    Diagnostic, DiagnosticCode, DiagnosticLabel, FIELD_ENTITY_PREFIX, SourceSpan, Type,
+};
 use reify_ir::{CompiledExpr, CompiledFunction, MemberKey, ReflectiveQueryKind, Value};
 
 use crate::datum_projection::{DatumProjectionResolution, datum_projection_result_type};
@@ -602,11 +604,16 @@ fn declared_member<'s>(
 /// Whether `name` is a binder of the unit's own expression (a lambda's, a
 /// quantifier's or a match arm's). A binder is told from a member by its
 /// id: binders are minted in an entity of their own, members in the
-/// definition's.
+/// definition's. A top-level field, minted in [`FIELD_ENTITY_PREFIX`], is no
+/// binder: [`root_target`] then looks its name up as any other, so a `let`
+/// of the braces, a subject or a member a definition declares (the sub's
+/// definition's, then the writer's) of the same name wins, and only a name
+/// none of them declares falls through to the existing compile, which reads
+/// the field.
 fn is_binder(name: &str, scope: &CompilationScope) -> bool {
     scope
         .resolve(name)
-        .is_some_and(|(id, _)| id.entity != scope.entity_name)
+        .is_some_and(|(id, _)| id.entity != scope.entity_name && id.entity != FIELD_ENTITY_PREFIX)
 }
 
 fn next_target<'s>(
