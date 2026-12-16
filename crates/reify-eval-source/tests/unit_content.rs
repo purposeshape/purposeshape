@@ -250,3 +250,49 @@ fn twins_in_two_modules_constructing_one_imported_definition_keep_equal_contents
          makes, not the module it is written in or the definition the unit belongs to"
     );
 }
+
+/// Two definitions with the same text, each reading its own meta block's
+/// `project`: the reading unit's content names neither definition.
+#[test]
+fn a_meta_read_holds_no_definition_name() {
+    let output = lowered(
+        "structure def A {\n    meta { project = \"p\" }\n    let label = meta.project\n}\n\
+         structure def B {\n    meta { project = \"p\" }\n    let label = meta.project\n}\n",
+    );
+    assert_eq!(
+        member_content(&output, "A", "label"),
+        member_content(&output, "B", "label"),
+        "two definitions with the same text read the same meta string"
+    );
+}
+
+/// A `let` a trait gives two conformers reads each conformer's meta block:
+/// the inherited unit's content names neither conformer.
+#[test]
+fn an_inherited_meta_read_holds_no_definition_name() {
+    let output = lowered(
+        "trait Labelled { let label = meta.material }\n\
+         structure def A : Labelled {\n    meta { material = \"steel\" }\n}\n\
+         structure def B : Labelled {\n    meta { material = \"steel\" }\n}\n",
+    );
+    assert_eq!(
+        member_content(&output, "A", "label"),
+        member_content(&output, "B", "label"),
+        "two conformers whose blocks give `material` the same string read the same string"
+    );
+}
+
+/// A meta read's content holds the string its block gives the key, so two
+/// blocks that give it another string make reading units of another content.
+#[test]
+fn a_meta_read_holds_the_value_it_reads() {
+    let output = lowered(
+        "structure def A {\n    meta { project = \"p\" }\n    let label = meta.project\n}\n\
+         structure def C {\n    meta { project = \"q\" }\n    let label = meta.project\n}\n",
+    );
+    assert_ne!(
+        member_content(&output, "A", "label"),
+        member_content(&output, "C", "label"),
+        "the blocks give `project` another string, so the reads compute another string"
+    );
+}
