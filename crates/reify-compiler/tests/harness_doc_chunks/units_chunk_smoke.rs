@@ -50,7 +50,11 @@
 //! ```` ```reify-rejected-angle ```` rows through the same rejection assertion,
 //! parameterised by `SlotRejection` — plus one more: every diagnostic line it
 //! quotes is one the compiler emits for those rows
-//! (`quoted_angle_diagnostic_is_one_the_compiler_emits`).
+//! (`quoted_angle_diagnostic_is_one_the_compiler_emits`). The torque section,
+//! opened by `<!-- TORQUE-SECTION -->`, is held to that same scrape rule for
+//! the energy/torque diagnostics it quotes beside its ```` ```reify-invalid ````
+//! sample
+//! (`torque_energy_diagnostics_quoted_in_the_chunk_are_what_the_compiler_prints`).
 //!
 //! # What is NOT established
 //!
@@ -850,6 +854,85 @@ fn quoted_angle_diagnostic_is_one_the_compiler_emits() {
              block makes the compiler emit that line. Either the wording moved or the quote was \
              edited by hand; quote a message the rows produce. Messages emitted: {emitted:#?}",
             angle_args_label()
+        );
+    }
+}
+
+/// The line under units.md's torque heading that opens its region.
+const TORQUE_MARKER: &str = "<!-- TORQUE-SECTION -->";
+
+/// What [`TORQUE_MARKER`]'s region is called in a failure message.
+const TORQUE_TITLE: &str = "Torque, Energy and the Angle Dimension";
+
+/// Info string of the deliberately-invalid samples the torque region quotes
+/// the compiler's verdict on: the fence gate requires every such fence to fail.
+const INVALID_TAG: &str = "reify-invalid";
+
+/// Every diagnostic line units.md's torque region quotes is one the compiler
+/// really prints for that region's own ```` ```reify-invalid ```` samples.
+///
+/// The torque/energy teaching hints are the diagnostics an author who writes
+/// `5N*m` for a torque meets, so the chunk quotes them to be recognised. This
+/// test holds the quote to what ships: each ```` ```reify-invalid ```` body is
+/// compiled VERBATIM as a complete module, and every non-blank line of the
+/// region's ```` ```text ```` fences must be one of the messages it produced.
+/// Their wording is pinned where it is built (the param-default type-mismatch
+/// tests the chunk cites); no message or hint is written here, so this test
+/// only proves that what the chunk quotes is what the compiler prints.
+///
+/// The floor of two quoted lines is the two directions of the hint — a torque
+/// written as an energy, and an energy written as a torque.
+#[test]
+fn torque_energy_diagnostics_quoted_in_the_chunk_are_what_the_compiler_prints() {
+    let region = section_body(
+        &read_chunk(UNITS_CHUNK_PATH),
+        TORQUE_MARKER,
+        UNITS_CHUNK_PATH,
+        TORQUE_TITLE,
+    );
+    let label = format!("{UNITS_CHUNK_PATH} § {TORQUE_TITLE}");
+
+    let invalid = tagged_fence_bodies(&region, INVALID_TAG, UNITS_CHUNK_PATH);
+    assert!(
+        !invalid.is_empty(),
+        "{label} carries no ```{INVALID_TAG} fence, so the diagnostics it quotes are checked \
+         against nothing. The sample that produces them must stay beside the quote."
+    );
+
+    let mut emitted: BTreeSet<String> = BTreeSet::new();
+    for (ordinal, body) in invalid.iter().enumerate() {
+        match compile_module(body) {
+            ModuleCompile::SemanticErrors(messages) => emitted.extend(messages),
+            ModuleCompile::ParseRejected(messages) => panic!(
+                "{label}'s ```{INVALID_TAG} fence #{} does not even PARSE:\n{}\nIts point is \
+                 the compiler's dimension check, which a parse error never reaches.\n--- fence \
+                 ---\n{body}\n--- end fence ---",
+                ordinal + 1,
+                ModuleCompile::rendered(&messages)
+            ),
+            ModuleCompile::Clean => panic!(
+                "{label}'s ```{INVALID_TAG} fence #{} compiles CLEAN, so the diagnostics the \
+                 section quotes for it are not produced at all.\n--- fence ---\n{body}\n--- end \
+                 fence ---",
+                ordinal + 1
+            ),
+        }
+    }
+
+    let quoted = quoted_text_lines(&region);
+    assert!(
+        quoted.len() >= 2,
+        "{label} quotes {} diagnostic line(s) in ```{QUOTED_OUTPUT_TAG} fences, expected at \
+         least 2 — one for each direction of the torque/energy hint. Quoted: {quoted:?}",
+        quoted.len()
+    );
+    for line in &quoted {
+        assert!(
+            emitted.contains(line),
+            "{label} quotes the diagnostic\n  {line}\nbut its ```{INVALID_TAG} samples do not \
+             make the compiler print that line. Either the wording moved or the quote was edited \
+             by hand; quote what the compiler prints, one message per line. Messages emitted: \
+             {emitted:#?}"
         );
     }
 }
