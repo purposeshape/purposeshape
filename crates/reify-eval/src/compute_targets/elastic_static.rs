@@ -233,8 +233,8 @@ use super::stdlib_inputs::{
     ELASTIC_STATIC_HONORED_SET, ElasticOptions, ExecutionParams, FaceSupportSpec, GravitySpec,
     InputDecodeError, LoadPath, LoadSpec, PartitionedSupports, PointLoadSpec, PressureDirection,
     PressureLoadSpec, ShellRouteParams, Target, check_honored_set, decode_loads, decode_supports,
-    material_density, partition_supports, read_component, read_positional, required_field,
-    structure_fields, support_structure_name, declared_cg_solver_options,
+    material_density, partition_supports, read_component, read_point3, read_positional,
+    required_field, structure_fields, support_structure_name, declared_cg_solver_options,
 };
 use crate::arg_acceptance::{dimensionless_spec, length_spec, pressure_spec};
 use reify_solver_elastic::{
@@ -4433,11 +4433,14 @@ fn classify_material_as_printed_zones(lambda: &Value) -> Result<MaterialModel, I
     Ok(MaterialModel::Heterogeneous(field))
 }
 
-/// Per-component reader for a DIMENSIONED triple — `aabb_min`/`aabb_max`'s
-/// `Point3<Length>`. A bare `Value::Real`/`Value::Int` component there is a
-/// genuinely missing dimension, so it must fail (task #5080's contract, pinned
-/// by `extract_point3_si_rejects_non_scalar_component`): a bare or
-/// non-numeric component is `Rejected` at its path, not a `WrongShape`.
+/// Per-component reader for a DIMENSIONED `Length` slot of the AsPrintedZones
+/// lambda — the `params` band widths (`layer_height`, `line_width`), read by
+/// the same `length_spec` rule as the `Point3<Length>` AABB corners, which
+/// [`extract_point3_si`] reads through [`read_point3`]. A bare
+/// `Value::Real`/`Value::Int` there is a genuinely missing dimension, so it
+/// must fail (task #5080's contract, pinned for the corners by
+/// `extract_point3_si_rejects_non_scalar_component`): a bare or non-numeric
+/// component is `Rejected` at its path, not a `WrongShape`.
 ///
 /// Task #7019: a thin adapter over `reify_ir::arg_acceptance::length_spec`,
 /// the single definition of this acceptance set (`Scalar{LENGTH}` only —
@@ -4448,60 +4451,35 @@ fn classify_material_as_printed_zones(lambda: &Value) -> Result<MaterialModel, I
 /// having its SI magnitude reinterpreted as metres.
 ///
 /// Returns the three-way [`ComponentRead`], not a `Result`: this reader has
-/// no Undef policy of its own — its caller, [`extract_point3_si`], decides it.
+/// no Undef policy of its own — its caller, [`extract_zone_process_params`],
+/// decides it.
 fn dimensioned_component(v: &Value, input: &'static str, field: &'static str) -> ComponentRead {
     read_component(v, input, Some(field), &length_spec())
 }
 
-/// Extract `[f64; 3]` SI values from a `Value::Point([Scalar<Length>, ...])`.
+/// The AsPrintedZones AABB corner `field` (`aabb_min` / `aabb_max`), a
+/// `Point3<Length>`, read by the one strict reader every `Point3<Length>`
+/// shares, [`read_point3`]: exactly 3 finite `Length` components; a wrong
+/// container or arity, or a non-finite component, is a `WrongShape`, and a
+/// component of the wrong dimension is `Rejected`.
 ///
-/// Used to parse `aabb_min` and `aabb_max` from the AsPrintedZones lambda.
-/// Those corners are `Point3<Length>`: a bare `Value::Real`/`Value::Int` or
-/// non-numeric component is a genuinely missing dimension and is `Rejected`,
-/// not a `WrongShape` (task #5080), and (task #7019) a `Value::Scalar`
-/// carrying any dimension OTHER than LENGTH is now rejected too, instead of
-/// having its SI magnitude
-/// reinterpreted as metres — see [`dimensioned_component`], a thin adapter
-/// over the canonical `reify_ir::arg_acceptance::length_spec` (PRD
-/// `dimension-checked-readers.md` invariant I3, "strict equality").
-///
-/// A `Value::Undef` component is a `WrongShape`, deliberately: unlike a
-/// load's `direction`, this position does not degrade quietly, because
-/// the lambda is a Rust-minted payload and an `Undef` in it is a producer
-/// defect (see [`ComponentRead`] for why the caller, not the component
-/// reader, decides).
+/// An `Undef`, for the corner or a component, is a `WrongShape` here, never
+/// the quiet `Unresolved` [`read_point3`] gives it: the lambda is a
+/// Rust-minted payload, so an `Undef` in it is a producer defect, not a value
+/// still resolving.
 fn extract_point3_si(val: &Value, field: &'static str) -> Result<[f64; 3], InputDecodeError> {
-    const EXPECTED: &str = "Point3<Length>";
-    let comps = match val {
-        Value::Point(v) => v,
-        other => {
-            return Err(InputDecodeError::wrong_shape(
+    read_point3(val, AS_PRINTED_ZONES, Some(field), &length_spec()).map_err(|err| {
+        if err.is_unresolved() {
+            InputDecodeError::wrong_shape(
                 AS_PRINTED_ZONES,
                 Some(field),
-                EXPECTED,
-                format!("{other:?}"),
-            ))
+                "Point3<Length>",
+                format!("{val:?}"),
+            )
+        } else {
+            err
         }
-    };
-    if comps.len() < 3 {
-        return Err(InputDecodeError::wrong_shape(
-            AS_PRINTED_ZONES,
-            Some(field),
-            EXPECTED,
-            format!("Point with {} components", comps.len()),
-        ));
-    }
-    let comp = |v: &Value| match dimensioned_component(v, AS_PRINTED_ZONES, field) {
-        ComponentRead::Accepted(x) => Ok(x),
-        ComponentRead::Undefined => Err(InputDecodeError::wrong_shape(
-            AS_PRINTED_ZONES,
-            Some(field),
-            "Length",
-            format!("{v:?}"),
-        )),
-        ComponentRead::Rejected(e) => Err(e),
-    };
-    Ok([comp(&comps[0])?, comp(&comps[1])?, comp(&comps[2])?])
+    })
 }
 
 /// Extract `ZoneProcessParams` from the 7-element `params` list in the
@@ -10720,7 +10698,7 @@ mod tests {
     }
 
     /// `extract_point3_si` reads `aabb_min`/`aabb_max` at a `Point3<Length>`
-    /// position; [`dimensioned_component`] narrows to `length_spec()`, so a
+    /// position; [`read_point3`] narrows each component to `length_spec()`, so a
     /// MASS-dimensioned corner is rejected instead of having its SI
     /// magnitude silently read as metres. These corners feed
     /// `reify_fdm::AxisAlignedBox` and drive `classify_point`'s
