@@ -87,3 +87,168 @@ pub fn solve_buckling_multi_case_trampoline(
         cancellation,
     )
 }
+
+#[cfg(test)]
+mod tests {
+    use reify_core::{Diagnostic, DiagnosticCode, DimensionVector, Severity};
+    use reify_ir::Value;
+    use reify_test_support::stdlib_defaults::{stdlib_default_instance, with_fields};
+
+    use super::{BUCKLING_MULTI_CASE_LOAD_CASE_HONORED_SET, solve_buckling_multi_case_trampoline};
+    use crate::compute_targets::stdlib_inputs::test_support::{
+        assert_partitions_its_structure, down, fixed_support, hand_built_material, named_target,
+        point_load, steel_youngs_modulus,
+    };
+    use crate::compute_targets::{length, scalar, structure};
+    use crate::{CancellationHandle, ComputeOutcome};
+
+    /// A `LoadCase` named `name`: a 1 N downward point load with the `z_min`
+    /// face fixed, and `options` as its `options` field (absent when `None`).
+    fn load_case(name: &str, options: Option<Value>) -> Value {
+        let mut fields = vec![
+            ("name", Value::String(name.to_string())),
+            (
+                "loads",
+                Value::List(vec![point_load(
+                    scalar(1.0, DimensionVector::FORCE),
+                    down(),
+                )]),
+            ),
+            (
+                "supports",
+                Value::List(vec![fixed_support(named_target("z_min"))]),
+            ),
+        ];
+        fields.extend(options.map(|options| ("options", options)));
+        structure("LoadCase", fields)
+    }
+
+    /// `BucklingOptions()` evaluated from the `.ri` with the tiny column's
+    /// solve knobs (one mode, the eigensolve limits of
+    /// `buckling_option_unsupported.rs`), then `overrides`.
+    fn tiny_column_options(overrides: &[(&str, Value)]) -> Value {
+        let harness = with_fields(
+            stdlib_default_instance("BucklingOptions"),
+            &[
+                ("n_modes", Value::Int(1)),
+                ("tol", Value::Real(1e-4)),
+                ("max_iters", Value::Int(500)),
+            ],
+        );
+        with_fields(harness, overrides)
+    }
+
+    /// The trampoline's outcome for `cases` on the tiny debug-fast column of
+    /// `buckling_option_unsupported.rs` (1 × 10 × 10 mm), every case solved
+    /// with the shared `buckling_options`.
+    fn sweep(cases: Vec<Value>, buckling_options: Value) -> ComputeOutcome {
+        let material = hand_built_material(vec![
+            ("youngs_modulus", steel_youngs_modulus()),
+            ("poisson_ratio", Value::Real(0.29)),
+        ]);
+        solve_buckling_multi_case_trampoline(
+            &[
+                material,
+                length(0.001),
+                length(0.01),
+                length(0.01),
+                Value::List(cases),
+                buckling_options,
+            ],
+            &[],
+            &Value::Undef,
+            None,
+            &CancellationHandle::new(),
+        )
+    }
+
+    /// The case names of a Completed sweep, and its diagnostics.
+    fn expect_completed(outcome: ComputeOutcome) -> (Vec<String>, Vec<Diagnostic>) {
+        let ComputeOutcome::Completed {
+            result,
+            diagnostics,
+            ..
+        } = outcome
+        else {
+            panic!("expected Completed, got {outcome:?}");
+        };
+        let Value::Map(outer) = &result else {
+            panic!("expected a Map result, got {result:?}");
+        };
+        let Some(Value::Map(cases)) = outer.get(&Value::String("cases".to_string())) else {
+            panic!("expected a \"cases\" Map, got {result:?}");
+        };
+        let names = cases
+            .keys()
+            .map(|name| match name {
+                Value::String(name) => name.clone(),
+                other => panic!("case names are strings, got {other:?}"),
+            })
+            .collect();
+        (names, diagnostics)
+    }
+
+    fn with_code(diagnostics: &[Diagnostic], code: DiagnosticCode) -> Vec<&Diagnostic> {
+        diagnostics
+            .iter()
+            .filter(|d| d.code == Some(code))
+            .collect()
+    }
+
+    #[test]
+    fn a_case_with_options_completes_with_one_not_applicable_warning() {
+        // A default ElasticOptions() still departs from LoadCase.options'
+        // declared default `none`.
+        let elastic_options =
+            Value::Option(Some(Box::new(stdlib_default_instance("ElasticOptions"))));
+        let outcome = sweep(
+            vec![
+                load_case("with", Some(elastic_options)),
+                load_case("without", Some(Value::Option(None))),
+            ],
+            tiny_column_options(&[]),
+        );
+
+        let (names, diagnostics) = expect_completed(outcome);
+        assert_eq!(names, ["with", "without"]);
+        let not_applicable = with_code(&diagnostics, DiagnosticCode::ParamNotApplicable);
+        let [warning] = not_applicable.as_slice() else {
+            panic!("expected one not-applicable warning, got {diagnostics:?}");
+        };
+        assert_eq!(warning.severity, Severity::Warning, "{warning:?}");
+        for needle in [
+            "W_PARAM_NOT_APPLICABLE",
+            "LoadCase.options",
+            "solver::buckling_multi_case",
+            "ElasticOptions",
+            "BucklingOptions",
+        ] {
+            assert!(
+                warning.message.contains(needle),
+                "{needle:?}: {:?}",
+                warning.message
+            );
+        }
+    }
+
+    #[test]
+    fn cases_without_options_are_silent() {
+        let outcome = sweep(
+            vec![
+                load_case("absent", None),
+                load_case("none", Some(Value::Option(None))),
+            ],
+            tiny_column_options(&[]),
+        );
+
+        let (names, diagnostics) = expect_completed(outcome);
+        assert_eq!(names, ["absent", "none"]);
+        let not_applicable = with_code(&diagnostics, DiagnosticCode::ParamNotApplicable);
+        assert!(not_applicable.is_empty(), "{diagnostics:?}");
+    }
+
+    #[test]
+    fn the_load_case_declaration_partitions_load_case() {
+        assert_partitions_its_structure(&BUCKLING_MULTI_CASE_LOAD_CASE_HONORED_SET);
+    }
+}

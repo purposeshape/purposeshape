@@ -727,4 +727,11 @@ mod tests {
             "the broken case's rejected PointLoad.force must be reported, got {diagnostics:?}"
         );
     }
+
+    #[test]
+    fn the_load_case_declaration_partitions_load_case() {
+        crate::compute_targets::stdlib_inputs::test_support::assert_partitions_its_structure(
+            &MULTI_CASE_LOAD_CASE_HONORED_SET,
+        );
+    }
 }

@@ -204,7 +204,8 @@ mod tests {
     use std::collections::BTreeMap;
 
     use reify_compute_contract::{ElementId, FeaDetail};
-    use reify_core::{Diagnostic, Severity};
+    use reify_core::{Diagnostic, DiagnosticCode, Severity};
+    use reify_ir::honored_set::{HonoredSetDeclaration, IgnoredParam, InapplicableParam};
     use reify_ir::{OpaqueState, PersistentMap, StructureInstanceData, StructureTypeId, Value};
 
     use super::{LoadCaseParts, LoadCaseSweep, run_load_cases};
@@ -238,10 +239,49 @@ mod tests {
         }
     }
 
+    /// The stub's `LoadCase` declaration: `options` has no effect on it.
+    #[rustfmt::skip]
+    const STUB_LOAD_CASE: HonoredSetDeclaration = HonoredSetDeclaration {
+        trampoline: "test::load_cases_stub",
+        structure: "LoadCase",
+        honored: &[
+            "name",
+            "loads",
+            "supports",
+        ],
+        ignored: &[],
+        not_applicable: &[
+            InapplicableParam { param: "options", reason: "test reason" },
+        ],
+    };
+
     const SWEEP: LoadCaseSweep = LoadCaseSweep {
         label: "test_fn (solver::test)",
         empty_cases_message: "test_fn needs at least one LoadCase.",
         solve_case: stub_solve_case,
+        load_case: &STUB_LOAD_CASE,
+    };
+
+    /// The stub's `LoadCase` declaration with `options` ignored instead,
+    /// honoring it owned by a made-up task.
+    #[rustfmt::skip]
+    const STUB_LOAD_CASE_IGNORING_OPTIONS: HonoredSetDeclaration = HonoredSetDeclaration {
+        trampoline: "test::load_cases_stub",
+        structure: "LoadCase",
+        honored: &[
+            "name",
+            "loads",
+            "supports",
+        ],
+        ignored: &[
+            IgnoredParam { param: "options", owner: 1234 },
+        ],
+        not_applicable: &[],
+    };
+
+    const SWEEP_IGNORING_OPTIONS: LoadCaseSweep = LoadCaseSweep {
+        load_case: &STUB_LOAD_CASE_IGNORING_OPTIONS,
+        ..SWEEP
     };
 
     fn problem(id: u32) -> StructuredComputeDetail {
@@ -483,5 +523,114 @@ mod tests {
 
         expect_completed(outcome);
         assert_eq!(seen.into_inner(), vec![Some(Value::Int(7)), None, None]);
+    }
+
+    /// `Some(x)` options, as a set `LoadCase.options` field holds them.
+    fn some_options() -> Option<Value> {
+        Some(Value::Option(Some(Box::new(Value::Int(7)))))
+    }
+
+    /// `diagnostic` is the stub declaration's not-applicable warning for
+    /// `LoadCase.options`.
+    fn assert_options_not_applicable(diagnostic: &Diagnostic) {
+        assert_eq!(diagnostic.severity, Severity::Warning, "{diagnostic:?}");
+        assert_eq!(
+            diagnostic.code,
+            Some(DiagnosticCode::ParamNotApplicable),
+            "{diagnostic:?}"
+        );
+        for needle in ["LoadCase.options", "test reason"] {
+            assert!(
+                diagnostic.message.contains(needle),
+                "{needle:?}: {:?}",
+                diagnostic.message
+            );
+        }
+    }
+
+    #[test]
+    fn a_not_applicable_option_warns_before_that_case_solves() {
+        let cases = Value::List(vec![
+            load_case_with("a", Some(Value::Int(1)), some_options()),
+            load_case("b", Some(Value::Int(2))),
+        ]);
+
+        let (result, diagnostics, _) = expect_completed(run(&cases));
+
+        let [not_applicable, rest @ ..] = diagnostics.as_slice() else {
+            panic!("expected diagnostics, got none");
+        };
+        assert_options_not_applicable(not_applicable);
+        assert_eq!(summary(rest), vec![warning("case 1"), warning("case 2")]);
+        assert_eq!(
+            result,
+            cases_map(&[("a", Value::Int(1)), ("b", Value::Int(2))])
+        );
+    }
+
+    #[test]
+    fn a_not_applicable_warning_is_carried_on_a_later_failure() {
+        let cases = Value::List(vec![
+            load_case_with("a", Some(Value::Int(1)), some_options()),
+            load_case("b", Some(Value::Real(0.0))),
+        ]);
+
+        let (diagnostics, _) = expect_failed(run(&cases));
+
+        let [not_applicable, rest @ ..] = diagnostics.as_slice() else {
+            panic!("expected diagnostics, got none");
+        };
+        assert_options_not_applicable(not_applicable);
+        assert_eq!(
+            summary(rest),
+            vec![warning("case 1"), error("stub failure")]
+        );
+    }
+
+    #[test]
+    fn an_ignored_load_case_param_off_its_default_fails_the_sweep_at_that_case() {
+        let cases = Value::List(vec![
+            load_case("a", Some(Value::Int(1))),
+            load_case_with("b", Some(Value::Int(2)), some_options()),
+        ]);
+        let solved: RefCell<Vec<Value>> = RefCell::new(Vec::new());
+
+        let outcome = run_load_cases(
+            &SWEEP_IGNORING_OPTIONS,
+            &cases,
+            |parts: LoadCaseParts| {
+                solved.borrow_mut().push(parts.loads.clone());
+                vec![parts.loads, parts.supports]
+            },
+            &[],
+            &CancellationHandle::new(),
+        );
+
+        let (diagnostics, _) = expect_failed(outcome);
+        let [case_a, not_honored] = diagnostics.as_slice() else {
+            panic!("expected case a's warning then one error, got {diagnostics:?}");
+        };
+        assert_eq!(
+            summary(std::slice::from_ref(case_a)),
+            vec![warning("case 1")]
+        );
+        assert_eq!(not_honored.severity, Severity::Error, "{not_honored:?}");
+        assert_eq!(
+            not_honored.code,
+            Some(DiagnosticCode::ParamNotHonored),
+            "{not_honored:?}"
+        );
+        for needle in ["LoadCase.options", "#1234"] {
+            assert!(
+                not_honored.message.contains(needle),
+                "{needle:?}: {:?}",
+                not_honored.message
+            );
+        }
+        assert_eq!(
+            solved.into_inner(),
+            vec![Value::Int(1)],
+            "case b must not reach its solve"
+        );
     }
 }
