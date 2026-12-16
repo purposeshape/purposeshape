@@ -5,8 +5,10 @@
 //!
 //! - it is a place the substitution supposes and that exists in the trial;
 //! - its declaration depended: for a child a call's run declared, when the
-//!   call's declaration did or a place the run reached before it first
-//!   declared the child did; for any other path but a root, when its
+//!   call's declaration did or a place whose answer the run had been given
+//!   before it first declared the child did: a place read in the request
+//!   that declares the child is not yet given then (Leo's ruling of
+//!   2026-12-16, esc-11412-1, Q2); for any other path but a root, when its
 //!   parent did, whose answer declared it;
 //! - a place its work reached depended, or is the path of the view-opener
 //!   whose substitution it is, in progress outside the trial;
@@ -33,8 +35,9 @@ pub trait Trace {
     fn read_through(&self, path: &ModelPath) -> impl Iterator<Item = &ModelPath>;
 
     /// The call whose run declared the child at `path`, if a run did, and
-    /// how many places the call's work had reached when it first declared
-    /// it.
+    /// how many of the places the call's work reached it had been given the
+    /// answers of when it first declared it: those its earlier requests
+    /// reached.
     fn declaring_run(&self, path: &ModelPath) -> Option<(&ModelPath, usize)>;
 }
 
@@ -68,9 +71,9 @@ impl On<'_> {
         }
     }
 
-    /// How many places the run of the call at `call` had reached when it
-    /// first depended: none if its declaration did; nothing if it never
-    /// did.
+    /// How many places the run of the call at `call` had been given the
+    /// answers of once it first depended: none if its declaration did;
+    /// nothing if it never did.
     fn run_depended_after<T: Trace>(&self, trace: &T, call: &ModelPath) -> Option<usize> {
         if self.declaration(trace, call) {
             return Some(0);
