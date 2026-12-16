@@ -13,6 +13,7 @@ mod fixture_sources;
 mod fixture_tree;
 mod lines;
 mod meaning;
+mod old_compile_untouched;
 mod own_diagnostics;
 mod part_one_tests;
 mod part_two_tests;
