@@ -364,13 +364,13 @@ mod tests {
 
     #[test]
     fn a_cite_token_stops_at_its_first_digit_run() {
-        assert_eq!(line_cites("// see cache.rs:617-621"), vec!["cache.rs:617"]);
+        assert_eq!(comment_cites("// see cache.rs:617-621"), vec!["cache.rs:617"]);
     }
 
     #[test]
     fn a_ri_target_is_a_cite_too() {
         assert_eq!(
-            line_cites("// (units.ri:116) composes"),
+            comment_cites("// (units.ri:116) composes"),
             vec!["units.ri:116"]
         );
     }
@@ -378,7 +378,7 @@ mod tests {
     #[test]
     fn a_path_qualified_cite_is_delimited_by_backticks() {
         assert_eq!(
-            line_cites("/// `crates/reify-eval/src/unfold.rs:292-358` populates"),
+            comment_cites("/// `crates/reify-eval/src/unfold.rs:292-358` populates"),
             vec!["crates/reify-eval/src/unfold.rs:292"]
         );
     }
@@ -386,33 +386,71 @@ mod tests {
     #[test]
     fn several_cites_on_one_line_come_back_in_line_order() {
         assert_eq!(
-            line_cites("// orientation.rs:264, orientation.rs:440"),
+            comment_cites("// orientation.rs:264, orientation.rs:440"),
             vec!["orientation.rs:264", "orientation.rs:440"]
         );
     }
 
     #[test]
     fn doc_comment_lines_and_indented_comment_lines_are_comment_lines() {
-        assert_eq!(line_cites("    /// see a.rs:1"), vec!["a.rs:1"]);
-        assert_eq!(line_cites("//! see b.ri:2"), vec!["b.ri:2"]);
-        assert_eq!(line_cites("\t// see c.rs:3"), vec!["c.rs:3"]);
+        assert_eq!(comment_cites("    /// see a.rs:1"), vec!["a.rs:1"]);
+        assert_eq!(comment_cites("//! see b.ri:2"), vec!["b.ri:2"]);
+        assert_eq!(comment_cites("\t// see c.rs:3"), vec!["c.rs:3"]);
+    }
+
+    /// The closed target set of the decision record's grammar section: one
+    /// cite per extension, under either comment leader, in line order.
+    #[test]
+    fn every_target_extension_is_a_cite() {
+        let cites = [
+            "a.rs:1",
+            "b.ri:2",
+            "run_all.sh:711",
+            "verify.py:3",
+            "bridge.ts:4",
+            "App.tsx:5",
+            "Cargo.toml:6",
+            "ci.yaml:7",
+            "ci.yml:8",
+        ];
+        for leader in ["//", "#"] {
+            let comment = format!("{leader} see {}", cites.join(", "));
+            assert_eq!(comment_cites(&comment), cites.to_vec(), "{comment:?}");
+        }
+        assert_eq!(comment_cites("# see run_all.sh:711"), vec!["run_all.sh:711"]);
+    }
+
+    /// `.ts` is a prefix of `.tsx`: a lead must follow the extension
+    /// directly, so the two never read as each other.
+    #[test]
+    fn ts_and_tsx_are_told_apart_by_the_lead() {
+        assert_eq!(comment_cites("// foo.tsx:12"), vec!["foo.tsx:12"]);
+        assert_eq!(comment_cites("// foo.ts:12"), vec!["foo.ts:12"]);
+        assert_eq!(comment_cites("// foo.tsx ~3"), vec!["foo.tsx ~3"]);
+        assert_eq!(comment_cites("// foo.ts ~3"), vec!["foo.ts ~3"]);
     }
 
     #[test]
-    fn a_line_that_is_not_a_comment_line_cites_nothing() {
-        for line in [
-            "let at = lookup(\"cache.rs:561\");",
-            "assert!(ok, \"sanity (cache.rs:561)\");",
-            "let x = 1; // cache.rs:561",
-        ] {
-            assert_eq!(line_cites(line), NONE, "{line:?} is not a comment line");
+    fn every_lead_composes_with_every_new_extension() {
+        for ext in ["sh", "py", "ts", "tsx", "toml", "yaml", "yml"] {
+            for lead in LINE_NUMBER_LEADS {
+                let lead = std::str::from_utf8(lead).expect("every lead is ASCII");
+                for anchor in ["", " esc-4026-121"] {
+                    let cite = format!("target.{ext}{anchor}{lead}80");
+                    assert_eq!(
+                        comment_cites(&format!("# see {cite}-91 precedent")),
+                        vec![cite.as_str()],
+                        "extension {ext:?}, anchor {anchor:?}, lead {lead:?}"
+                    );
+                }
+            }
         }
     }
 
     #[test]
     fn the_esc_anchored_form_reports_through_its_line_number() {
         assert_eq!(
-            line_cites("// (units.ri esc-4026-121:80-91 precedent)"),
+            comment_cites("// (units.ri esc-4026-121:80-91 precedent)"),
             vec!["units.ri esc-4026-121:80"]
         );
     }
@@ -420,7 +458,7 @@ mod tests {
     #[test]
     fn a_tilde_lead_is_a_cite_reported_verbatim() {
         assert_eq!(
-            line_cites("// The guards (graph.rs ~429, unfold.rs ~308)"),
+            comment_cites("// The guards (graph.rs ~429, unfold.rs ~308)"),
             vec!["graph.rs ~429", "unfold.rs ~308"]
         );
     }
@@ -428,7 +466,7 @@ mod tests {
     #[test]
     fn a_parenthesised_tilde_lead_is_a_cite() {
         assert_eq!(
-            line_cites("// args lookup in entity.rs (~2726-2790):"),
+            comment_cites("// args lookup in entity.rs (~2726-2790):"),
             vec!["entity.rs (~2726"]
         );
     }
@@ -436,7 +474,7 @@ mod tests {
     #[test]
     fn a_colon_tilde_lead_is_a_cite() {
         assert_eq!(
-            line_cites("/// pre-pass (entity.rs:~531) and (guards.rs:~183)."),
+            comment_cites("/// pre-pass (entity.rs:~531) and (guards.rs:~183)."),
             vec!["entity.rs:~531", "guards.rs:~183"]
         );
     }
@@ -444,15 +482,15 @@ mod tests {
     #[test]
     fn line_and_lines_leads_are_cites() {
         assert_eq!(
-            line_cites("/// The inline arm (lib.rs line 444) guards"),
+            comment_cites("/// The inline arm (lib.rs line 444) guards"),
             vec!["lib.rs line 444"]
         );
         assert_eq!(
-            line_cites("/// (kernel.rs lines 178–215): x"),
+            comment_cites("/// (kernel.rs lines 178–215): x"),
             vec!["kernel.rs lines 178"]
         );
         assert_eq!(
-            line_cites("// see units.ri line 12"),
+            comment_cites("// see units.ri line 12"),
             vec!["units.ri line 12"]
         );
     }
@@ -463,7 +501,7 @@ mod tests {
             let lead = std::str::from_utf8(lead).expect("every lead is ASCII");
             let cite = format!("units.ri esc-4026-121{lead}80");
             assert_eq!(
-                line_cites(&format!("// see {cite}-91 precedent")),
+                comment_cites(&format!("// see {cite}-91 precedent")),
                 vec![cite.as_str()],
                 "the esc anchor followed by {lead:?}"
             );
@@ -473,7 +511,7 @@ mod tests {
     #[test]
     fn colon_and_spelled_cites_on_one_line_come_back_in_line_order() {
         assert_eq!(
-            line_cites("// a.rs:1 then b.rs ~2 and c.rs line 3"),
+            comment_cites("// a.rs:1 then b.rs ~2 and c.rs line 3"),
             vec!["a.rs:1", "b.rs ~2", "c.rs line 3"]
         );
     }
@@ -495,8 +533,14 @@ mod tests {
             "// foo.rs (~)",
             "// foo.rs:~",
             "// foo.rsx ~1",
+            "// foo.tsv:1",
+            "// foo.pyc:1",
+            "// foo.shx:1",
+            "// foo.tomlx:1",
+            "// foo.ymlx:1",
+            "# x.yam:1",
         ] {
-            assert_eq!(line_cites(line), NONE, "{line:?} carries no hard cite");
+            assert_eq!(comment_cites(line), NONE, "{line:?} carries no hard cite");
         }
     }
 
@@ -510,8 +554,11 @@ mod tests {
             "// foo.rsx:1",
             "// foo.rib:2",
             "// .rs:1",
+            "# .sh:1",
+            "# run_all.sh",
+            "# Cargo.toml: see",
         ] {
-            assert_eq!(line_cites(line), NONE, "{line:?} carries no hard cite");
+            assert_eq!(comment_cites(line), NONE, "{line:?} carries no hard cite");
         }
     }
 
@@ -522,21 +569,23 @@ mod tests {
             "// documented in (structural_physical.ri:",
             "// see widget.js:12",
             "// see occt.h:30",
+            "# see widget.js:12",
+            "# see occt.h:30",
         ] {
-            assert_eq!(line_cites(line), NONE, "{line:?} is out of grammar");
+            assert_eq!(comment_cites(line), NONE, "{line:?} is out of grammar");
         }
     }
 
     #[test]
     fn non_ascii_text_neither_panics_nor_hides_a_cite() {
-        assert_eq!(line_cites("// µm °C — foo.rs:12"), vec!["foo.rs:12"]);
-        assert_eq!(line_cites("// é.rs:1 ü"), NONE);
+        assert_eq!(comment_cites("// µm °C — foo.rs:12"), vec!["foo.rs:12"]);
+        assert_eq!(comment_cites("// é.rs:1 ü"), NONE);
     }
 
     #[test]
     fn the_grammar_is_pure_an_allow_marker_does_not_suppress_here() {
         assert_eq!(
-            line_cites("// foo.rs:12 plinecite:allow — dated"),
+            comment_cites("// foo.rs:12 plinecite:allow — dated"),
             vec!["foo.rs:12"],
             "suppression is check()'s job, so the marker report stays \
              independent of this grammar"
