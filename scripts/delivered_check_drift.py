@@ -34,6 +34,12 @@ import sys
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 
+_SCRIPTS_DIR = Path(__file__).resolve().parent
+if str(_SCRIPTS_DIR) not in sys.path:
+    sys.path.insert(0, str(_SCRIPTS_DIR))
+
+import escalation_mcp  # noqa: E402  (the sibling MCP client, stdlib-only)
+
 
 # ── vocabulary ───────────────────────────────────────────────────────────────
 
@@ -554,6 +560,115 @@ def load_snapshot(path: Path) -> dict[str, TaskRecord]:
     return {record.task_id: record for record in records}
 
 
+# ── the live task source (fused-memory MCP) ──────────────────────────────────
+
+DEFAULT_FUSED_MEMORY_URL = "http://127.0.0.1:8002/mcp"
+FIND_PAGE_LIMIT = 100
+_FIND = "find_tasks_by_metadata"
+_SOURCE_FAILURES = (escalation_mcp.EscalationError, *escalation_mcp.TRANSPORT_ERRORS)
+
+CallTool = Callable[[str, dict], object]
+
+
+def needed_task_ids(sidecars: Sequence[Sidecar]) -> set[str]:
+    """Bound task ids whose blocks carry at least one mechanical capability."""
+    by_task = collect_bindings(sidecars, _Tally())
+    return {task_id for task_id, bindings in by_task.items()
+            if any(binding.capabilities for binding in bindings)}
+
+
+def _call(call_tool: CallTool, tool: str, arguments: dict) -> Mapping:
+    try:
+        payload = call_tool(tool, arguments)
+    except _SOURCE_FAILURES as exc:
+        raise TaskSourceError(tool, _one_line(exc)) from exc
+    if not isinstance(payload, Mapping):
+        raise TaskSourceError(tool, f"payload is not an object: {payload!r:.120}")
+    return payload
+
+
+def _record(tool: str, row: object) -> TaskRecord:
+    try:
+        return record_from_row(row)
+    except ValueError as exc:
+        raise TaskSourceError(tool, str(exc)) from exc
+
+
+def _get_task(call_tool: CallTool, project_root: str, task_id: object) -> TaskRecord:
+    row = _call(call_tool, "get_task", {"id": str(task_id), "project_root": project_root})
+    return _record("get_task", row)
+
+
+def _carrier_rows(call_tool: CallTool, project_root: str) -> list:
+    """Every task carrying metadata.delivered_checks, paged by 'returned'."""
+    rows, offset = [], 0
+    while True:
+        payload = _call(call_tool, _FIND, {
+            "project_root": project_root, "key": "delivered_checks", "include_rows": True,
+            "limit": FIND_PAGE_LIMIT, "offset": offset})
+        results, pagination = payload.get("results"), payload.get("pagination") or {}
+        if not isinstance(results, list) or not isinstance(pagination, Mapping):
+            raise TaskSourceError(_FIND, "payload lacks a results list or pagination object")
+        rows += results
+        if not pagination.get("has_more"):
+            return rows
+        returned = pagination.get("returned")
+        if isinstance(returned, bool) or not isinstance(returned, int) or returned <= 0:
+            raise TaskSourceError(_FIND, f"pagination made no progress at offset {offset}")
+        offset += returned
+
+
+def _census(call_tool: CallTool, project_root: str, ids: list[str]) -> Mapping:
+    payload = _call(call_tool, "get_statuses", {"ids": ids, "project_root": project_root})
+    statuses = payload.get("statuses")
+    if not isinstance(statuses, Mapping):
+        raise TaskSourceError("get_statuses", "payload lacks a statuses object")
+    return statuses
+
+
+def load_live_tasks(call_tool: CallTool, project_root: str,
+                    needed_ids: set[str]) -> dict[str, TaskRecord]:
+    """Every delivered_checks carrier, plus each needed id that exists but
+    carries none. An id get_statuses omits stays absent (MISSING_TASK)."""
+    records: dict[str, TaskRecord] = {}
+    for row in _carrier_rows(call_tool, project_root):
+        truncated = isinstance(row, Mapping) and row.get("truncated_row")
+        record = (_get_task(call_tool, project_root, row.get("task_id")) if truncated
+                  else _record(_FIND, row))
+        records[record.task_id] = record
+    absent = sorted(set(needed_ids) - records.keys(), key=_task_order)
+    if absent:
+        known = _census(call_tool, project_root, absent)
+        for task_id in absent:
+            if task_id in known:
+                records[task_id] = _get_task(call_tool, project_root, task_id)
+    return records
+
+
+def default_project_root(root: Path) -> Path:
+    """The main checkout of `root`: the parent of its git common dir."""
+    common = _git(root, "rev-parse", "--path-format=absolute", "--git-common-dir").strip()
+    return Path(common).resolve().parent
+
+
+def fused_memory_url(cli_value: str | None, environ: Mapping[str, str]) -> str:
+    return cli_value or environ.get("FUSED_MEMORY_URL") or DEFAULT_FUSED_MEMORY_URL
+
+
+def open_fused_memory(url: str) -> CallTool:
+    """A call_tool bound to an initialized fused-memory MCP session."""
+    session = escalation_mcp.McpSession(url, "delivered-check-drift")
+    try:
+        session.open()
+    except _SOURCE_FAILURES as exc:
+        raise TaskSourceError("initialize", f"{url}: {_one_line(exc)}") from exc
+
+    def call_tool(name: str, arguments: dict) -> object:
+        return session.call_tool(name, arguments)
+
+    return call_tool
+
+
 # ── report ───────────────────────────────────────────────────────────────────
 
 def _finding_line(finding: Finding) -> str:
@@ -600,8 +715,6 @@ def render_json(report: AuditReport) -> str:
 
 # ── CLI ──────────────────────────────────────────────────────────────────────
 
-CallTool = Callable[[str, dict], object]
-
 
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
@@ -625,7 +738,11 @@ def load_tasks(args: argparse.Namespace, sidecars: Sequence[Sidecar],
                open_call_tool: Callable[[str], CallTool] | None) -> dict[str, TaskRecord]:
     if args.tasks_file is not None:
         return load_snapshot(args.tasks_file)
-    raise TaskSourceError("fused-memory", "the live task source is not wired yet; use --tasks-file")
+    project_root = args.project_root or str(default_project_root(args.root))
+    needed = needed_task_ids(sidecars)
+    opener = open_call_tool or open_fused_memory
+    call_tool = opener(fused_memory_url(args.fused_memory_url, os.environ))
+    return load_live_tasks(call_tool, project_root, needed)
 
 
 def main(argv: Sequence[str] | None = None,
