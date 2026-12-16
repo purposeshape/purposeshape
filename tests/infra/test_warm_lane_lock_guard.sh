@@ -29,7 +29,7 @@
 #
 # Blocks:
 #   A — CLI contract: --help, unknown flag, missing/unknown subcommand,
-#       missing mount; every exit-2 path is actionable on stderr.
+#       missing worktrees dir; every exit-2 path is actionable on stderr.
 #   B — IDLE path and the NON-CREATING invariant: absent / unheld / shared-held
 #       lock all read IDLE with empty stdout, and the probe never creates,
 #       truncates, or re-inodes the lock file.
@@ -44,6 +44,10 @@
 #       SIBLING of the lane dir (`<mount>/<lane>.lock`, byte-matching DF's
 #       lane_lock_path()), with a decoy proving the nested misinterpretation
 #       is NOT what is probed; plus the --lock-path explicit override.
+#   F — the worktrees-dir input contract (task 8635): REIFY_WARM_LANE_MOUNT
+#       (the XFS mount) derives <mount>/worktrees, REIFY_WARM_LANE_WORKTREES
+#       wins over it and --mount over both, the four retired alias names exit
+#       2 naming REIFY_WARM_LANE_WORKTREES, and a mount-shaped --mount warns.
 #
 # Auto-discovered by tests/infra/run_all.sh via the test_*.sh glob.
 
@@ -66,13 +70,20 @@ echo "=== scripts/warm-lane-lock-guard.sh hermetic tests (task 5608) ==="
 # Ambient-env hygiene
 # ──────────────────────────────────────────────────────────────────────────────
 # Every knob this guard reads is scrubbed from the suite's OWN environment
-# before the first invocation. An ambient REIFY_WARM_LANE_MOUNT (the
-# orchestrator exports one on real verify runs) would silently satisfy the
-# "mount required" validation and turn Block A's missing-mount assertion into a
-# vacuous pass; an ambient --lane/--lock-path knob would redirect every probe.
+# before the first invocation. No orchestrator producer exports the worktrees
+# names, but an operator shell may (provision instructs exporting
+# REIFY_WARM_LANE_MOUNT): an inherited value would silently satisfy the
+# "worktrees dir required" validation and turn Block A's missing-input assertion
+# into a vacuous pass, and an inherited retired name would make every case exit
+# 2. An ambient --lane/--lock-path knob would redirect every probe.
 # Caller-side prefixes (`REIFY_..._LANE=x run_guard ...`) are unaffected: they
 # are set at call time, after this scrub.
+unset REIFY_WARM_LANE_WORKTREES || true
 unset REIFY_WARM_LANE_MOUNT || true
+unset REIFY_WARM_LANE_GC_MOUNT || true
+unset REIFY_WARM_LANE_GC_WORKTREES_DIR || true
+unset REIFY_WARM_LANE_GC_SWEEP_MOUNT || true
+unset REIFY_LANE_LEAK_WORKTREES || true
 unset REIFY_WARM_LANE_LOCK_GUARD_LANE || true
 unset REIFY_WARM_LANE_LOCK_GUARD_LOCK_PATH || true
 unset REIFY_WARM_LANE_LOCK_GUARD_FLOCK || true
@@ -110,14 +121,15 @@ run_guard() {
 }
 
 # ── run_guard_no_mount_env ────────────────────────────────────────────────────
-# run_guard with REIFY_WARM_LANE_MOUNT removed from the child's environment
-# outright (`env -u`), not merely unset in this shell. Belt-and-braces for the
-# "no mount anywhere" assertion: it holds even if some future ambient injection
-# re-exports the var after the scrub above.
+# run_guard with REIFY_WARM_LANE_MOUNT and REIFY_WARM_LANE_WORKTREES removed
+# from the child's environment outright (`env -u`), not merely unset in this
+# shell. Belt-and-braces for the "no worktrees dir anywhere" assertion: it holds
+# even if some future ambient injection re-exports either var after the scrub
+# above.
 run_guard_no_mount_env() {
     local rc=0
     > "$ERR_FILE"
-    OUT="$(env -u REIFY_WARM_LANE_MOUNT bash "$SCRIPT" "$@" 2>"$ERR_FILE")" || rc=$?
+    OUT="$(env -u REIFY_WARM_LANE_MOUNT -u REIFY_WARM_LANE_WORKTREES bash "$SCRIPT" "$@" 2>"$ERR_FILE")" || rc=$?
     ERR_OUT="$(cat "$ERR_FILE")"
     RC=$rc
 }
@@ -289,15 +301,15 @@ run_guard frobnicate
 assert "A4: unknown subcommand exits 2" test "$RC" -eq 2
 assert "A4: unknown subcommand explains itself on stderr" test -n "$ERR_OUT"
 
-# A5: `check` with no mount anywhere. Invoked through run_guard_no_mount_env so
-# an ambient REIFY_WARM_LANE_MOUNT (the orchestrator exports one on real verify
-# runs) cannot mask the missing-mount validation and turn this into a vacuous
-# pass.
+# A5: `check` with no worktrees dir anywhere. Invoked through
+# run_guard_no_mount_env so an inherited REIFY_WARM_LANE_MOUNT or
+# REIFY_WARM_LANE_WORKTREES (an operator shell may export one) cannot mask the
+# missing-input validation and turn this into a vacuous pass.
 run_guard_no_mount_env check
-assert "A5: check with neither --mount nor REIFY_WARM_LANE_MOUNT exits 2" \
+assert "A5: check with no --mount, REIFY_WARM_LANE_WORKTREES or REIFY_WARM_LANE_MOUNT exits 2" \
     test "$RC" -eq 2
-assert "A5: the missing-mount error names the knob on stderr" \
-    bash -c 'printf "%s\n" "$1" | grep -q "REIFY_WARM_LANE_MOUNT"' _ "$ERR_OUT"
+assert "A5: the missing-input error names REIFY_WARM_LANE_WORKTREES on stderr" \
+    bash -c 'printf "%s\n" "$1" | grep -q "REIFY_WARM_LANE_WORKTREES"' _ "$ERR_OUT"
 
 # A6: no exit-2 path writes to stdout. Same reason as A1 — a caller reading
 # stdout for the sentinel must never see usage-error text there.
@@ -430,23 +442,24 @@ assert "C3: BUSY explains itself on stderr" test -n "$ERR_OUT"
 assert "C3: the stderr message reports this lane as BUSY" \
     bash -c 'printf "%s\n" "$1" | grep -qF "_merge-verify'"'"' is BUSY"' _ "$ERR_OUT"
 
-# C7: the MOUNT env form. Block A only pins it negatively (A5: absent => exit 2),
-# and REIFY_WARM_LANE_MOUNT is the form dark-factory actually exports on real
-# verify runs — so "the flag works" is not enough evidence that the wiring DF
-# will use works. Asserted positively here, against the live holder.
-REIFY_WARM_LANE_MOUNT="$C_MOUNT" run_guard check
-assert "C7: REIFY_WARM_LANE_MOUNT is honoured as the mount (exit 3)" test "$RC" -eq 3
-assert "C7: the env-mount form derives the same lock= path" \
+# C7: the worktrees-dir env form. Block A only pins it negatively (A5: absent =>
+# exit 2), so "the flag works" is not enough evidence that the env wiring works.
+# Asserted positively here, against the live holder. C_MOUNT is a WORKTREES dir,
+# so the env that names it is REIFY_WARM_LANE_WORKTREES: REIFY_WARM_LANE_MOUNT
+# names the XFS mount and would derive C_MOUNT/worktrees (Block F pins that).
+REIFY_WARM_LANE_WORKTREES="$C_MOUNT" run_guard check
+assert "C7: REIFY_WARM_LANE_WORKTREES is honoured as the worktrees dir (exit 3)" test "$RC" -eq 3
+assert "C7: the env form derives the same lock= path" \
     bash -c 'printf "%s\n" "$1" | grep -qF "$2"' _ "$OUT" "lock=$C_MOUNT/_merge-verify.lock"
 
 # ...and --mount WINS over it, matching the --lane (C6) and --lock-path (E5)
-# ordering. The env points at a mount whose _merge-verify lock does not exist at
-# all, so a guard that let env win would answer 0 instead of 3.
+# ordering. The env points at a worktrees dir whose _merge-verify lock does not
+# exist at all, so a guard that let env win would answer 0 instead of 3.
 C_WRONG_MOUNT="$(mktemp -d /tmp/test-warm-lane-lock-guard-c-wrong-XXXXXX)"
 _TMPDIRS+=("$C_WRONG_MOUNT")
 mkdir -p "$C_WRONG_MOUNT/_merge-verify"
-REIFY_WARM_LANE_MOUNT="$C_WRONG_MOUNT" run_guard check --mount "$C_MOUNT"
-assert "C7: an explicit --mount overrides REIFY_WARM_LANE_MOUNT" test "$RC" -eq 3
+REIFY_WARM_LANE_WORKTREES="$C_WRONG_MOUNT" run_guard check --mount "$C_MOUNT"
+assert "C7: an explicit --mount overrides REIFY_WARM_LANE_WORKTREES" test "$RC" -eq 3
 assert "C7: the overriding flag's mount is the one that reached the derivation" \
     bash -c 'printf "%s\n" "$1" | grep -qF "$2"' _ "$OUT" "lock=$C_MOUNT/_merge-verify.lock"
 
@@ -718,14 +731,14 @@ _release_lane_lock
 #
 # E3 covers --lock-path with a VALID mount and E4 covers it with NO mount; the
 # combination — a --lock-path caller carrying a mount value that does not exist —
-# was the untested gap, and it is the one dark-factory will actually be in:
-# REIFY_WARM_LANE_MOUNT is exported ambiently on every real verify run, so a
-# consumer that names its lock explicitly still inherits whatever mount the
-# environment happens to hold. If the mount-existence fail-open ran regardless of
+# was the untested gap. No producer exports the worktrees names, but an operator
+# shell may (provision instructs exporting REIFY_WARM_LANE_MOUNT), so a consumer
+# that names its lock explicitly can still inherit whatever value that
+# environment happens to hold. If the existence fail-open ran regardless of
 # --lock-path, this readable, genuinely-held lock would degrade to a silent IDLE:
 # a false green light on a BUSY lane, from a guard that never warns it stopped
-# measuring. Both spellings of the bad mount are exercised, because the flag and
-# the ambient env reach MOUNT by different routes.
+# measuring. Every spelling of the bad input is exercised — the flag and both
+# env names — because each reaches the worktrees dir by a different route.
 E_STALE_MOUNT="$E_MOUNT/not-a-real-mount"
 _hold_lane_lock_at "$E_EXPLICIT_LOCK"
 
@@ -741,7 +754,121 @@ assert "E6: an ambient stale REIFY_WARM_LANE_MOUNT does not degrade it either (e
 assert "E6: ...and that sentinel names the explicit lock too" \
     test "$(_sentinel_lock_field "$OUT")" = "$E_EXPLICIT_LOCK"
 
+REIFY_WARM_LANE_WORKTREES="$E_STALE_MOUNT" run_guard check --lock-path "$E_EXPLICIT_LOCK"
+assert "E6: an ambient stale REIFY_WARM_LANE_WORKTREES does not degrade it either (exit 3)" \
+    test "$RC" -eq 3
+assert "E6: ...and that sentinel names the explicit lock as well" \
+    test "$(_sentinel_lock_field "$OUT")" = "$E_EXPLICIT_LOCK"
+
 assert "E6: the bogus mount was still never created" test ! -e "$E_STALE_MOUNT"
+_release_lane_lock
+
+# ──────────────────────────────────────────────────────────────────────────────
+# Block F — the worktrees-dir input contract (task 8635; PRD
+# docs/prds/v0_6/warm-lane-scripts-one-lock-one-env-one-oracle.md L2, D4/D5)
+#
+# REIFY_WARM_LANE_MOUNT names the XFS mount (the dir holding base/ and
+# worktrees/), as it does for every other warm-lane script. This guard needs the
+# WORKTREES dir, so the mount env derives <mount>/worktrees;
+# REIFY_WARM_LANE_WORKTREES names the worktrees dir outright and wins over it,
+# and --mount (still spelled --mount, D5) wins over both. Before L2 the guard
+# read REIFY_WARM_LANE_MOUNT AS the worktrees dir, so the provision-instructed
+# export probed <mount>/_merge-verify.lock — a path that never exists — and
+# answered IDLE on a BUSY lane (F1 is that signal).
+# ──────────────────────────────────────────────────────────────────────────────
+echo ""
+echo "--- Block F: worktrees-dir input contract ---"
+
+F_XFS="$(mktemp -d /tmp/test-warm-lane-lock-guard-f-XXXXXX)"
+_TMPDIRS+=("$F_XFS")
+mkdir -p "$F_XFS/worktrees/_merge-verify" "$F_XFS/base"
+F_LOCK="$F_XFS/worktrees/_merge-verify.lock"
+
+# A decoy XFS-shaped root whose _merge-verify lock exists but is never held: any
+# input that reaches the derivation through the decoy answers IDLE (exit 0).
+F_DECOY="$(mktemp -d /tmp/test-warm-lane-lock-guard-f-decoy-XXXXXX)"
+_TMPDIRS+=("$F_DECOY")
+mkdir -p "$F_DECOY/worktrees/_merge-verify" "$F_DECOY/base"
+touch "$F_DECOY/worktrees/_merge-verify.lock"
+
+_hold_lane_lock "$F_XFS/worktrees" _merge-verify
+
+# F1 (the PRD signal): the XFS mount in REIFY_WARM_LANE_MOUNT, no --mount.
+REIFY_WARM_LANE_MOUNT="$F_XFS" run_guard check
+assert "F1: REIFY_WARM_LANE_MOUNT=<XFS mount> sees the holder on <mount>/worktrees (exit 3)" \
+    test "$RC" -eq 3
+assert "F1: the sentinel's lock= is EXACTLY <mount>/worktrees/_merge-verify.lock" \
+    test "$(_sentinel_lock_field "$OUT")" = "$F_LOCK"
+
+# F2: precedence. REIFY_WARM_LANE_WORKTREES beats REIFY_WARM_LANE_MOUNT (the
+# decoy), so a guard that let the mount env win would answer 0...
+REIFY_WARM_LANE_WORKTREES="$F_XFS/worktrees" REIFY_WARM_LANE_MOUNT="$F_DECOY" run_guard check
+assert "F2: REIFY_WARM_LANE_WORKTREES wins over REIFY_WARM_LANE_MOUNT (exit 3)" \
+    test "$RC" -eq 3
+assert "F2: ...and the held lock is the one named" \
+    test "$(_sentinel_lock_field "$OUT")" = "$F_LOCK"
+
+# ...and --mount beats REIFY_WARM_LANE_WORKTREES (pointed at the decoy).
+REIFY_WARM_LANE_WORKTREES="$F_DECOY/worktrees" run_guard check --mount "$F_XFS/worktrees"
+assert "F2: an explicit --mount wins over REIFY_WARM_LANE_WORKTREES (exit 3)" \
+    test "$RC" -eq 3
+assert "F2: ...and the flag's lock is the one named" \
+    test "$(_sentinel_lock_field "$OUT")" = "$F_LOCK"
+
+# F3: the four retired alias names. Each one set non-empty is refused (exit 2,
+# stdout empty) even alongside a valid --mount whose lane is BUSY: the refusal
+# fires before the probe, and stderr names both the retired name and its
+# replacement so an operator who exported an old alias is told what to set.
+for F_RETIRED in REIFY_WARM_LANE_GC_MOUNT REIFY_WARM_LANE_GC_WORKTREES_DIR \
+                 REIFY_WARM_LANE_GC_SWEEP_MOUNT REIFY_LANE_LEAK_WORKTREES; do
+    export "$F_RETIRED=x"
+    run_guard check --mount "$F_XFS/worktrees"
+    unset "$F_RETIRED"
+    assert "F3: $F_RETIRED set exits 2" test "$RC" -eq 2
+    assert "F3: $F_RETIRED set writes nothing to stdout" test -z "$OUT"
+    assert "F3: $F_RETIRED set names that name on stderr" \
+        bash -c 'printf "%s\n" "$1" | grep -qF "$2"' _ "$ERR_OUT" "$F_RETIRED"
+    assert "F3: $F_RETIRED set names REIFY_WARM_LANE_WORKTREES on stderr" \
+        bash -c 'printf "%s\n" "$1" | grep -qF REIFY_WARM_LANE_WORKTREES' _ "$ERR_OUT"
+done
+
+# F4 (D5 note): --mount given the XFS mount itself (a worktrees/ child, no *.lock
+# lane locks) is still taken literally — no lock there, so IDLE — but stderr
+# says it looks like the mount, so the operator learns why the answer is IDLE.
+run_guard check --mount "$F_XFS"
+assert "F4: a mount-shaped --mount is still a verdict (exit 0)" test "$RC" -eq 0
+assert "F4: ...with no sentinel on stdout" test -z "$OUT"
+assert "F4: stderr warns the --mount looks like the XFS mount" \
+    bash -c 'printf "%s\n" "$1" | grep -qF "looks like the XFS mount"' _ "$ERR_OUT"
+
+# Negative controls. A real worktrees dir gets no note: it has no worktrees/
+# child, so the predicate's FIRST arm silences it (its lane lock plays no part).
+# Neither does a mount-shaped --mount that --lock-path made irrelevant.
+run_guard check --mount "$F_XFS/worktrees"
+assert "F4: a real worktrees dir is probed (exit 3)" test "$RC" -eq 3
+assert "F4: ...and carries no looks-like-mount note" \
+    bash -c '! printf "%s\n" "$1" | grep -qF "looks like the XFS mount"' _ "$ERR_OUT"
+run_guard check --mount "$F_XFS" --lock-path "$F_LOCK"
+assert "F4: --lock-path with a mount-shaped --mount probes the named lock (exit 3)" \
+    test "$RC" -eq 3
+assert "F4: ...and carries no looks-like-mount note (the mount is not consulted)" \
+    bash -c '! printf "%s\n" "$1" | grep -qF "looks like the XFS mount"' _ "$ERR_OUT"
+
+# The lane-lock arm: a dir that HAS a worktrees/ child but also holds a lane lock
+# (`<lane>.lock`) is a worktrees dir that happens to contain an entry named
+# worktrees, not the XFS mount, so it gets no note. Only the lane lock tells it
+# apart from F4's mount-shaped dir above, so this is the case that fails if the
+# predicate stops looking for lane locks.
+F_WT_WITH_CHILD="$(mktemp -d /tmp/test-warm-lane-lock-guard-f-wtchild-XXXXXX)"
+_TMPDIRS+=("$F_WT_WITH_CHILD")
+mkdir -p "$F_WT_WITH_CHILD/worktrees" "$F_WT_WITH_CHILD/_lane-0"
+touch "$F_WT_WITH_CHILD/_lane-0.lock"
+run_guard check --mount "$F_WT_WITH_CHILD"
+assert "F4: a worktrees/ child beside a lane lock is still a verdict (exit 0)" \
+    test "$RC" -eq 0
+assert "F4: ...and the lane lock silences the looks-like-mount note" \
+    bash -c '! printf "%s\n" "$1" | grep -qF "looks like the XFS mount"' _ "$ERR_OUT"
+
 _release_lane_lock
 
 test_summary

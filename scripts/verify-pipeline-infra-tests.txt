@@ -1048,6 +1048,16 @@ scripts/lib_lane_lock.sh    tests/infra/test_seed_timing_record.sh
 # no infra test at all.
 tests/infra/test_lane_lock_probe.py    tests/infra/test_lane_lock_probe.sh
 
+# Task 8635 (S20 L2): scripts/lib_warm_lane_worktrees.sh owns the warm-lane
+# worktrees-dir input contract (env defaulting, retired names); a row per consumer suite.
+scripts/lib_warm_lane_worktrees.sh    tests/infra/test_warm_lane_lock_guard.sh
+scripts/lib_warm_lane_worktrees.sh    tests/infra/test_warm_lane_audit.sh
+scripts/lib_warm_lane_worktrees.sh    tests/infra/test_warm_lane_sizing_lifecycle.sh
+scripts/lib_warm_lane_worktrees.sh    tests/infra/test_warm_lane_gc.sh
+scripts/lib_warm_lane_worktrees.sh    tests/infra/test_warm_lane_gc_sweep.sh
+scripts/lib_warm_lane_worktrees.sh    tests/infra/test_warm_lane_preflight.sh
+scripts/lib_warm_lane_worktrees.sh    tests/infra/test_warm_lane_pool.sh
+
 # Task 7044 (Gap 1, discovered while planning task 6889): the worktree
 # core.hooksPath re-pinning helper had no row anywhere in this map, so a
 # task-scope verify whose diff touched ONLY scripts/setup-main-gate-worktree-config.sh
