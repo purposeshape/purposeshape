@@ -117,10 +117,13 @@ mod tests {
     use reify_ir::Value;
     use reify_test_support::stdlib_defaults::{stdlib_default_instance, with_fields};
 
-    use super::{BUCKLING_MULTI_CASE_LOAD_CASE_HONORED_SET, solve_buckling_multi_case_trampoline};
+    use super::{
+        BUCKLING_MULTI_CASE_LOAD_CASE_HONORED_SET, BUCKLING_MULTI_CASE_OPTIONS_HONORED_SET, SWEEP,
+        solve_buckling_multi_case_trampoline,
+    };
     use crate::compute_targets::stdlib_inputs::test_support::{
-        assert_partitions_its_structure, down, fixed_support, hand_built_material, named_target,
-        point_load, steel_youngs_modulus,
+        assert_one_coded_error, assert_partitions_its_structure, down, fixed_support,
+        hand_built_material, named_target, point_load, steel_youngs_modulus,
     };
     use crate::compute_targets::{length, scalar, structure};
     use crate::{CancellationHandle, ComputeOutcome};
@@ -273,5 +276,86 @@ mod tests {
     #[test]
     fn the_load_case_declaration_partitions_load_case() {
         assert_partitions_its_structure(&BUCKLING_MULTI_CASE_LOAD_CASE_HONORED_SET);
+    }
+
+    #[test]
+    fn an_unhonored_buckling_option_off_its_default_fails_before_any_case_solves() {
+        for (param, value, owner) in [
+            ("mode", Value::String("dense".to_string()), 7179),
+            ("auto_dense", Value::Bool(false), 7179),
+        ] {
+            let outcome = sweep(
+                vec![load_case("a", None), load_case("b", None)],
+                tiny_column_options(&[(param, value)]),
+            );
+
+            // Exactly one diagnostic: no case solved, or its own diagnostics
+            // would be carried too.
+            let diagnostic = assert_one_coded_error(
+                &outcome,
+                DiagnosticCode::ParamNotHonored,
+                &format!("BucklingOptions.{param}"),
+            );
+            for needle in [
+                "E_PARAM_NOT_HONORED".to_string(),
+                "solver::buckling_multi_case".to_string(),
+                format!("#{owner}"),
+            ] {
+                assert!(
+                    diagnostic.message.contains(&needle),
+                    "{param}: {needle:?}: {:?}",
+                    diagnostic.message
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_non_default_sigma_reaches_every_case() {
+        // tiny_column_inputs_at_sigma in buckling.rs: sigma = 800000 lies
+        // past this column's first mode, so each solve skips it and warns.
+        let outcome = sweep(
+            vec![load_case("a", None), load_case("b", None)],
+            tiny_column_options(&[("sigma", Value::Real(800000.0))]),
+        );
+
+        let (names, diagnostics) = expect_completed(outcome);
+        assert_eq!(names, ["a", "b"]);
+        let not_honored = with_code(&diagnostics, DiagnosticCode::ParamNotHonored);
+        assert!(not_honored.is_empty(), "{diagnostics:?}");
+        let windows = with_code(&diagnostics, DiagnosticCode::ShiftSkippedModes);
+        assert_eq!(
+            windows.len(),
+            2,
+            "one shift window warning per case: {diagnostics:?}"
+        );
+        assert!(
+            windows.iter().all(|d| d.severity == Severity::Warning),
+            "{windows:?}"
+        );
+    }
+
+    #[test]
+    fn a_malformed_buckling_option_is_malformed_not_unhonored() {
+        let outcome = sweep(
+            vec![load_case("a", None)],
+            tiny_column_options(&[("mode", Value::String("bogus".to_string()))]),
+        );
+
+        let diagnostic = assert_one_coded_error(
+            &outcome,
+            DiagnosticCode::ComputeInputMalformed,
+            "BucklingOptions.mode",
+        );
+        assert!(
+            diagnostic.message.starts_with(SWEEP.label),
+            "the sweep refuses it before any case solves: {:?}",
+            diagnostic.message
+        );
+    }
+
+    #[test]
+    fn the_buckling_options_declaration_partitions_buckling_options() {
+        assert_partitions_its_structure(&BUCKLING_MULTI_CASE_OPTIONS_HONORED_SET);
     }
 }

@@ -342,6 +342,7 @@ mod tests {
         run_load_cases(
             &SWEEP,
             cases,
+            Vec::new(),
             |parts: LoadCaseParts| vec![parts.loads, parts.supports],
             &[],
             &CancellationHandle::new(),
@@ -487,6 +488,7 @@ mod tests {
         let outcome = run_load_cases(
             &SWEEP,
             &cases,
+            Vec::new(),
             |parts: LoadCaseParts| vec![parts.loads, parts.supports],
             &[],
             &cancellation,
@@ -536,6 +538,7 @@ mod tests {
         let outcome = run_load_cases(
             &SWEEP,
             &cases,
+            Vec::new(),
             |parts: LoadCaseParts| {
                 seen.borrow_mut().push(parts.options_override.clone());
                 vec![parts.loads, parts.supports]
@@ -621,6 +624,7 @@ mod tests {
         let outcome = run_load_cases(
             &SWEEP_IGNORING_OPTIONS,
             &cases,
+            Vec::new(),
             |parts: LoadCaseParts| {
                 solved.borrow_mut().push(parts.loads.clone());
                 vec![parts.loads, parts.supports]
@@ -654,6 +658,44 @@ mod tests {
             solved.into_inner(),
             vec![Value::Int(1)],
             "case b must not reach its solve"
+        );
+    }
+
+    #[test]
+    fn pre_sweep_diagnostics_lead_every_outcome() {
+        let sentinel = || vec![Diagnostic::warning("pre-sweep sentinel")];
+        let run_with_sentinel = |cases: &Value| {
+            run_load_cases(
+                &SWEEP,
+                cases,
+                sentinel(),
+                |parts: LoadCaseParts| vec![parts.loads, parts.supports],
+                &[],
+                &CancellationHandle::new(),
+            )
+        };
+
+        let completed = Value::List(vec![load_case("a", Some(Value::Int(1)))]);
+        let (_, diagnostics, _) = expect_completed(run_with_sentinel(&completed));
+        assert_eq!(
+            summary(&diagnostics),
+            vec![warning("pre-sweep sentinel"), warning("case 1")]
+        );
+
+        let failing = Value::List(vec![load_case("a", Some(Value::Real(0.0)))]);
+        let (diagnostics, _) = expect_failed(run_with_sentinel(&failing));
+        assert_eq!(
+            summary(&diagnostics),
+            vec![warning("pre-sweep sentinel"), error("stub failure")]
+        );
+
+        let (diagnostics, _) = expect_failed(run_with_sentinel(&Value::List(vec![])));
+        assert_eq!(
+            summary(&diagnostics),
+            vec![
+                warning("pre-sweep sentinel"),
+                error(SWEEP.empty_cases_message)
+            ]
         );
     }
 }
