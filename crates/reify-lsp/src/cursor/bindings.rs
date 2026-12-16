@@ -5,8 +5,8 @@ use std::collections::HashSet;
 
 use reify_ast::{
     ConstraintDef, Declaration, DefaultDecl, Expr, ExprKind, FieldDef, FieldSource, FnDef,
-    JointDef, MAX_MEMBER_NESTING_DEPTH, MatchPattern, MemberDecl, MemberScope, ParsedModule,
-    PurposeParam, ScopeOrigin, TraitBoundRef, TraitDecl, TypeExpr, UnitDecl,
+    JointDef, MAX_MEMBER_NESTING_DEPTH, MatchPattern, MemberDecl, ParsedModule, PurposeParam,
+    ScopeOrigin, TraitBoundRef, TraitDecl, TypeExpr, UnitDecl,
 };
 use reify_core::SourceSpan;
 
@@ -98,9 +98,9 @@ enum UnitBody<'a> {
         members: &'a [MemberDecl],
         purpose_params: &'a [PurposeParam],
         span: SourceSpan,
-        /// The member lists of the same-file traits the body conforms to, in
-        /// merge order: what [`BindingUnit::inherited_binding`] reads.
-        inherited: Vec<&'a [MemberDecl]>,
+        /// Where the body's conformance is written: read only by
+        /// [`BindingUnit::inherited_binding`].
+        conformer: Conformer<'a>,
     },
     Function(&'a FnDef),
     Constraint(&'a ConstraintDef),
@@ -108,6 +108,16 @@ enum UnitBody<'a> {
     Field(&'a FieldDef),
     Unit(&'a UnitDecl),
     Default(&'a DefaultDecl),
+}
+
+/// A member body's declaration, which of its member lists the body is, and
+/// the document its traits are looked up in. It only borrows, so a unit pays
+/// for walking its conformance closure only when a use asks
+/// [`BindingUnit::inherited_binding`] for an inherited member.
+struct Conformer<'a> {
+    parsed: &'a ParsedModule,
+    decl: &'a Declaration,
+    origin: ScopeOrigin,
 }
 
 /// The binding unit holding `offset`, or `None` outside every declaration
@@ -162,36 +172,43 @@ fn member_unit<'a>(
     } else {
         &[]
     };
-    let roots = conformed_trait_names(decl, &scope);
-    let inherited = conformed_trait_members(parsed, scope.owner, &roots);
     Some(BindingUnit {
         owner: scope.owner,
         body: UnitBody::Members {
             members: scope.members,
             purpose_params,
             span: scope.span,
-            inherited,
+            conformer: Conformer {
+                parsed,
+                decl,
+                origin: scope.origin,
+            },
         },
     })
 }
 
-/// The names of the traits the member body `scope` of `decl` conforms to, in
-/// bound order: a structure's or an occurrence's trait bounds, including a
-/// purpose-nested structure's own, and a trait's refinements, since a trait's
-/// defaults are compiled at the conformer, where its parents' members exist.
-/// Any other body conforms to none.
-fn conformed_trait_names<'a>(decl: &'a Declaration, scope: &MemberScope<'_>) -> Vec<&'a str> {
+/// The names of the traits a member body of `decl` conforms to, in bound
+/// order; `origin` and `span` (the body's statement) pick which of its member
+/// lists the body is. That is a structure's or an occurrence's trait bounds,
+/// including a purpose-nested structure's own, and a trait's refinements,
+/// since a trait's defaults are compiled at the conformer, where its parents'
+/// members exist. Any other body conforms to none.
+fn conformed_trait_names<'a>(
+    decl: &'a Declaration,
+    origin: ScopeOrigin,
+    span: SourceSpan,
+) -> Vec<&'a str> {
     let bound_names = |bounds: &'a [TraitBoundRef]| -> Vec<&'a str> {
         bounds.iter().map(|bound| bound.name.as_str()).collect()
     };
     match decl {
         Declaration::Structure(s) => bound_names(&s.trait_bounds),
         Declaration::Occurrence(o) => bound_names(&o.trait_bounds),
-        Declaration::Purpose(p) => match scope.origin {
+        Declaration::Purpose(p) => match origin {
             ScopeOrigin::NestedStructure => p
                 .structures
                 .iter()
-                .find(|s| s.span == scope.span)
+                .find(|s| s.span == span)
                 .map_or_else(Vec::new, |s| bound_names(&s.trait_bounds)),
             ScopeOrigin::DeclarationBody => Vec::new(),
         },
@@ -281,27 +298,33 @@ impl<'a> BindingUnit<'a> {
     /// The member `name` the unit inherits from a same-file trait it conforms
     /// to: a top-level param, let or auto of the first such trait declaring
     /// it, owned by the conformer and visible across its body. `None` for a
-    /// unit that is no member body.
+    /// unit that is no member body. The conformance closure is walked here,
+    /// per call, rather than when the unit is built.
     pub(crate) fn inherited_binding(&self, name: &str, source: &str) -> Option<Binding<'a>> {
         match &self.body {
             UnitBody::Members {
                 members: _,
                 purpose_params: _,
                 span,
-                inherited,
-            } => inherited.iter().find_map(|trait_members| {
-                collect_bindings(trait_members, self.owner, name, source)
+                conformer,
+            } => {
+                let roots = conformed_trait_names(conformer.decl, conformer.origin, *span);
+                conformed_trait_members(conformer.parsed, self.owner, &roots)
                     .into_iter()
-                    .rev()
-                    .find(|b| {
-                        b.depth == 0
-                            && matches!(
-                                b.kind,
-                                BindingKind::Param | BindingKind::Let | BindingKind::Auto
-                            )
+                    .find_map(|trait_members| {
+                        collect_bindings(trait_members, self.owner, name, source)
+                            .into_iter()
+                            .rev()
+                            .find(|b| {
+                                b.depth == 0
+                                    && matches!(
+                                        b.kind,
+                                        BindingKind::Param | BindingKind::Let | BindingKind::Auto
+                                    )
+                            })
+                            .map(|b| Binding { region: *span, ..b })
                     })
-                    .map(|b| Binding { region: *span, ..b })
-            }),
+            }
             UnitBody::Function(_)
             | UnitBody::Constraint(_)
             | UnitBody::Joint(_)
@@ -384,7 +407,7 @@ impl<'a> BindingUnit<'a> {
                 members,
                 purpose_params,
                 span,
-                inherited: _,
+                conformer: _,
             } => {
                 for p in purpose_params.iter().filter(|p| p.name == name) {
                     let token = name_token_span(source, p.span, name);
