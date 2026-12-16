@@ -330,7 +330,7 @@ chased.
 - **No task-tier selector yet.** A branch-tier run would let a task lane fail
   fast instead of at its merge, but a selector is a verify-pipeline change with
   its own drift guards and a third copy of the scope predicate; it is
-  separate work.
+  separate work, #12184.
 - **Not the docs-truth sweep.** `docs/notes/docs-truth-sweep.md` admits only
   detectors whose findings arise *outside* the doc's own diff. A syntactic
   cite is a finding in the diff that writes it, and PLINECITE's corpus is
@@ -359,4 +359,4 @@ chased.
 - The ledger shrinks as S23 de-numbers cites; regenerate it with the default,
   shrink-only generator.
 - A task-tier selector that runs the gate on a task lane before its merge
-  (§8) is filed as a follow-up of #8822.
+  (§8) is #12184, filed as a follow-up of #8822.
