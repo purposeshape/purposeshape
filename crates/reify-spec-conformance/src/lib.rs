@@ -48,11 +48,14 @@
 //! # Obligation 1: the OCCT crate set is a hand-synced pair
 //!
 //! The crate's dependencies are `reify-core`, `reify-git-env`, `serde`,
-//! `serde_json` and `workspace-feature-union` (dev: `tempfile`), so
+//! `serde_json` and `workspace-feature-union` (dev: `tempfile`, and
+//! `reify-test-support` with its `check-faithful` feature only — the fast-tier
+//! runner's compile rung), so
 //! `cargo tree -p reify-spec-conformance -e normal,dev` still reaches no
 //! `reify-kernel-occt` and the crate is NOT occt-touching. The moment it takes a
 //! dependency on `reify-cli`, `reify-eval`, `reify-config`, or
-//! `reify-test-support`-via-eval, it becomes occt-touching and BOTH
+//! `reify-test-support`-via-eval (its `eval-helpers` feature), it becomes
+//! occt-touching and BOTH
 //! `scripts/occt-touching-crates.txt` AND the `package(...)` filter literal in
 //! `.config/nextest.toml`'s occt-group override must be updated in that same
 //! diff — `tests/infra/test_occt_gated_scope.sh` Test 3 asserts the declared
