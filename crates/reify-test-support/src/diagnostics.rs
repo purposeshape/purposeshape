@@ -164,21 +164,35 @@ pub fn assert_no_diagnostics(diagnostics: &[Diagnostic], context: &str) {
 
 /// The phrase a compile-layer LENGTH-slot rejection carries right after the
 /// name of the slot it blames, as in `reify_compiler::builtin_signatures`'
-/// documented template `"box: size_x argument expects Length, got Int; …"`.
+/// documented template `"{builtin}: {arg} argument expects {Type}, got {got};
+/// {hint}"`, e.g. `"box: size_x argument expects Length, got Int; …"`.
 ///
 /// The compile layer exports no constant for this phrase (the module that
-/// emits it is private to `reify-compiler`), so this is the one place tests
-/// spell it. A rewording of the diagnostic surfaces as tests that read
-/// LENGTH-slot names suddenly finding none; update this constant, not the
-/// tests that read it.
+/// emits it is private to `reify-compiler`), so this constant and
+/// [`ANGLE_SLOT_DIAGNOSTIC_MARKER`] beside it are the one place tests spell
+/// it. A rewording of the diagnostic surfaces as tests that read slot names
+/// suddenly finding none; update these constants, not the tests that read
+/// them.
 pub const LENGTH_SLOT_DIAGNOSTIC_MARKER: &str = " argument expects Length";
+
+/// The ANGLE-slot twin of [`LENGTH_SLOT_DIAGNOSTIC_MARKER`], from the same
+/// template: `"rotate: angle argument expects Angle, got Int; …"`.
+pub const ANGLE_SLOT_DIAGNOSTIC_MARKER: &str = " argument expects Angle";
+
+/// The slot name a slot rejection blames, or `None` if `message` does not
+/// carry `marker`: the last whitespace token before `marker`, so
+/// `"rotate: angle argument expects Angle, got Int"` read with
+/// [`ANGLE_SLOT_DIAGNOSTIC_MARKER`] yields `angle`.
+pub fn named_slot_argument<'a>(message: &'a str, marker: &str) -> Option<&'a str> {
+    let (before, _) = message.split_once(marker)?;
+    before.split_whitespace().next_back()
+}
 
 /// The slot name a LENGTH-slot rejection blames, or `None` if `message` is not
 /// one: the token immediately before [`LENGTH_SLOT_DIAGNOSTIC_MARKER`], so
 /// `"box: size_x argument expects Length, got Int"` yields `size_x`.
 pub fn named_length_argument(message: &str) -> Option<&str> {
-    let (before, _) = message.split_once(LENGTH_SLOT_DIAGNOSTIC_MARKER)?;
-    before.split_whitespace().next_back()
+    named_slot_argument(message, LENGTH_SLOT_DIAGNOSTIC_MARKER)
 }
 
 /// Assert that some `Severity::Error` diagnostic carries `code`.
