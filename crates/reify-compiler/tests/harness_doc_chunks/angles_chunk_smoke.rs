@@ -398,13 +398,14 @@ fn torque_energy_diagnostics_quoted_in_the_chunk_are_what_the_compiler_prints() 
 }
 
 /// Cite floors for [`cited_test_paths_in_the_angles_chunk_resolve`]:
-/// `<path>::<fn>` cites, then distinct `.rs` files. angles.md cites no `.ri`
-/// exemplar, so its `.ri` floor is zero. The EXACT live counts, never round
-/// numbers under them — why exact, and how to re-measure one, is stated once
-/// next to `geometry_chunk_smoke.rs`'s `MINIMUM_FN_CITES`. Raise them WITH the
-/// chunk; never lower one to go green.
+/// `<path>::<fn>` cites, distinct `.rs` files, then distinct `.ri` files (the
+/// one exemplar, [`ANGLES_EXEMPLAR_PATH`], which both sections name). The
+/// EXACT live counts, never round numbers under them — why exact, and how to
+/// re-measure one, is stated once next to `geometry_chunk_smoke.rs`'s
+/// `MINIMUM_FN_CITES`. Raise them WITH the chunk; never lower one to go green.
 const MINIMUM_FN_CITES: usize = 18;
 const MINIMUM_RS_FILES: usize = 6;
+const MINIMUM_RI_FILES: usize = 1;
 
 /// Every test angles.md cites as PINNING a claim must still exist.
 ///
@@ -423,6 +424,6 @@ fn cited_test_paths_in_the_angles_chunk_resolve() {
         &read_chunk(ANGLES_CHUNK_PATH),
         MINIMUM_FN_CITES,
         MINIMUM_RS_FILES,
-        0,
+        MINIMUM_RI_FILES,
     );
 }
