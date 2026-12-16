@@ -1,6 +1,8 @@
 //! The lexical binding model: which value bindings a declaration opens, where
 //! each is visible, and which one a use at a given offset resolves to.
 
+use std::collections::HashSet;
+
 use reify_ast::{
     ConstraintDef, Declaration, DefaultDecl, Expr, ExprKind, FieldDef, FieldSource, FnDef,
     JointDef, MAX_MEMBER_NESTING_DEPTH, MatchPattern, MemberDecl, MemberScope, ParsedModule,
@@ -160,11 +162,8 @@ fn member_unit<'a>(
     } else {
         &[]
     };
-    let inherited = conformed_trait_names(decl, &scope)
-        .into_iter()
-        .filter_map(|name| same_file_trait(parsed, name))
-        .map(|trait_decl| trait_decl.members.as_slice())
-        .collect();
+    let roots = conformed_trait_names(decl, &scope);
+    let inherited = conformed_trait_members(parsed, scope.owner, &roots);
     Some(BindingUnit {
         owner: scope.owner,
         body: UnitBody::Members {
@@ -178,21 +177,26 @@ fn member_unit<'a>(
 
 /// The names of the traits the member body `scope` of `decl` conforms to, in
 /// bound order: a structure's or an occurrence's trait bounds, including a
-/// purpose-nested structure's own. Any other body conforms to none.
+/// purpose-nested structure's own, and a trait's refinements, since a trait's
+/// defaults are compiled at the conformer, where its parents' members exist.
+/// Any other body conforms to none.
 fn conformed_trait_names<'a>(decl: &'a Declaration, scope: &MemberScope<'_>) -> Vec<&'a str> {
-    let bounds: &[TraitBoundRef] = match decl {
-        Declaration::Structure(s) => &s.trait_bounds,
-        Declaration::Occurrence(o) => &o.trait_bounds,
+    let bound_names = |bounds: &'a [TraitBoundRef]| -> Vec<&'a str> {
+        bounds.iter().map(|bound| bound.name.as_str()).collect()
+    };
+    match decl {
+        Declaration::Structure(s) => bound_names(&s.trait_bounds),
+        Declaration::Occurrence(o) => bound_names(&o.trait_bounds),
         Declaration::Purpose(p) => match scope.origin {
             ScopeOrigin::NestedStructure => p
                 .structures
                 .iter()
                 .find(|s| s.span == scope.span)
-                .map_or(&[], |s| s.trait_bounds.as_slice()),
-            ScopeOrigin::DeclarationBody => &[],
+                .map_or_else(Vec::new, |s| bound_names(&s.trait_bounds)),
+            ScopeOrigin::DeclarationBody => Vec::new(),
         },
-        Declaration::Trait(_)
-        | Declaration::Import(_)
+        Declaration::Trait(t) => t.refinements.iter().map(|r| r.name.as_str()).collect(),
+        Declaration::Import(_)
         | Declaration::Enum(_)
         | Declaration::Function(_)
         | Declaration::Field(_)
@@ -201,9 +205,49 @@ fn conformed_trait_names<'a>(decl: &'a Declaration, scope: &MemberScope<'_>) -> 
         | Declaration::TypeAlias(_)
         | Declaration::Default(_)
         | Declaration::Module(_)
-        | Declaration::Joint(_) => &[],
+        | Declaration::Joint(_) => Vec::new(),
+    }
+}
+
+/// The member lists of the same-file traits named by `roots`, and of the
+/// traits they refine transitively, in the order the compiler merges a
+/// conformance (`trait_requirements::collect_all_requirements`): roots left to
+/// right, each trait's refinements before the trait itself.
+///
+/// A trait is marked visited on entry, and the conformer `owner` from the
+/// start, so a refinement cycle or a diamond visits each trait once; the walk
+/// keeps an explicit stack rather than recursing. A name no same-file trait
+/// declares contributes nothing.
+fn conformed_trait_members<'a>(
+    parsed: &'a ParsedModule,
+    owner: &'a str,
+    roots: &[&'a str],
+) -> Vec<&'a [MemberDecl]> {
+    let mut out = Vec::new();
+    let mut visited = HashSet::from([owner]);
+    let mut stack: Vec<(&'a TraitDecl, usize)> = Vec::new();
+    let mut enter = |name: &'a str, stack: &mut Vec<(&'a TraitDecl, usize)>| {
+        if visited.insert(name)
+            && let Some(trait_decl) = same_file_trait(parsed, name)
+        {
+            stack.push((trait_decl, 0));
+        }
     };
-    bounds.iter().map(|bound| bound.name.as_str()).collect()
+    for &root in roots {
+        enter(root, &mut stack);
+        while let Some(top) = stack.last_mut() {
+            let (trait_decl, next) = *top;
+            top.1 += 1;
+            match trait_decl.refinements.get(next) {
+                Some(refinement) => enter(&refinement.name, &mut stack),
+                None => {
+                    out.push(trait_decl.members.as_slice());
+                    stack.pop();
+                }
+            }
+        }
+    }
+    out
 }
 
 /// The first trait declared in this document under `name`, or `None` when
