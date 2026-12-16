@@ -43,7 +43,8 @@ pub(super) struct LoadCaseParts {
 ///
 /// Before a case solves, it is checked against
 /// `sweep.load_case_honored_set`: a not-applicable param set off its default
-/// warns, and an ignored one so set fails the sweep at that case.
+/// warns, and an ignored one so set fails the sweep at that case. Either
+/// diagnostic names the case it was raised for.
 ///
 /// `pre_sweep_diagnostics` were raised before the sweep; every outcome it
 /// reaches carries them first.
@@ -78,9 +79,9 @@ pub(super) fn run_load_cases(
             Err(diagnostic) => return results.failed(vec![diagnostic], vec![]),
         };
         match check_honored_set(case_val, sweep.load_case_honored_set) {
-            Ok(warnings) => results.warn(warnings),
+            Ok(warnings) => results.warn(in_case(&name, warnings)),
             Err(err) => {
-                let diagnostics = err.to_diagnostic(sweep.label).into_iter().collect();
+                let diagnostics = in_case(&name, err.to_diagnostic(sweep.label));
                 return results.failed(diagnostics, vec![]);
             }
         }
@@ -124,6 +125,19 @@ fn non_empty_cases<'a>(
             std::mem::discriminant(other)
         ))),
     }
+}
+
+/// `diagnostics` located in the `LoadCase` named `name`: each keeps its code,
+/// severity and wording, and its message gains ` (in LoadCase "<name>")` at
+/// the end, so the shared honored-set wording still opens it.
+fn in_case(name: &str, diagnostics: impl IntoIterator<Item = Diagnostic>) -> Vec<Diagnostic> {
+    diagnostics
+        .into_iter()
+        .map(|mut diagnostic| {
+            diagnostic.message = format!("{} (in LoadCase \"{name}\")", diagnostic.message);
+            diagnostic
+        })
+        .collect()
 }
 
 /// The `name` and [`LoadCaseParts`] of one `LoadCase` value.
@@ -559,13 +573,19 @@ mod tests {
     }
 
     /// `diagnostic` is the stub declaration's not-applicable warning for
-    /// `LoadCase.options`.
-    fn assert_options_not_applicable(diagnostic: &Diagnostic) {
+    /// `LoadCase.options`, raised for the case named `case`: its message
+    /// opens with the shared honored-set wording and ends naming the case.
+    fn assert_options_not_applicable(diagnostic: &Diagnostic, case: &str) {
         assert_eq!(diagnostic.severity, Severity::Warning, "{diagnostic:?}");
         assert_eq!(
             diagnostic.code,
             Some(DiagnosticCode::ParamNotApplicable),
             "{diagnostic:?}"
+        );
+        assert!(
+            diagnostic.message.starts_with("W_PARAM_NOT_APPLICABLE: "),
+            "{:?}",
+            diagnostic.message
         );
         for needle in ["LoadCase.options", "test reason"] {
             assert!(
@@ -574,6 +594,13 @@ mod tests {
                 diagnostic.message
             );
         }
+        assert!(
+            diagnostic
+                .message
+                .ends_with(&format!("(in LoadCase \"{case}\")")),
+            "names case {case:?}: {:?}",
+            diagnostic.message
+        );
     }
 
     #[test]
@@ -588,7 +615,7 @@ mod tests {
         let [not_applicable, rest @ ..] = diagnostics.as_slice() else {
             panic!("expected diagnostics, got none");
         };
-        assert_options_not_applicable(not_applicable);
+        assert_options_not_applicable(not_applicable, "a");
         assert_eq!(summary(rest), vec![warning("case 1"), warning("case 2")]);
         assert_eq!(
             result,
@@ -608,7 +635,7 @@ mod tests {
         let [not_applicable, rest @ ..] = diagnostics.as_slice() else {
             panic!("expected diagnostics, got none");
         };
-        assert_options_not_applicable(not_applicable);
+        assert_options_not_applicable(not_applicable, "a");
         assert_eq!(
             summary(rest),
             vec![warning("case 1"), error("stub failure")]
@@ -649,6 +676,11 @@ mod tests {
             Some(DiagnosticCode::ParamNotHonored),
             "{not_honored:?}"
         );
+        assert!(
+            not_honored.message.starts_with("E_PARAM_NOT_HONORED: "),
+            "{:?}",
+            not_honored.message
+        );
         for needle in ["LoadCase.options", "#1234"] {
             assert!(
                 not_honored.message.contains(needle),
@@ -656,6 +688,11 @@ mod tests {
                 not_honored.message
             );
         }
+        assert!(
+            not_honored.message.ends_with("(in LoadCase \"b\")"),
+            "names case b: {:?}",
+            not_honored.message
+        );
         assert_eq!(
             solved.into_inner(),
             vec![Value::Int(1)],

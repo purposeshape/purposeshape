@@ -290,6 +290,7 @@ mod tests {
             "solver::buckling_multi_case",
             "ElasticOptions",
             "BucklingOptions",
+            "(in LoadCase \"with\")",
         ] {
             assert!(
                 warning.message.contains(needle),

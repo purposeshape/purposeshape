@@ -2,7 +2,7 @@
 //! (docs/prds/v0_6/trampoline-param-drop-closure.md, restated onto
 //! `reify eval`): on a `solve_buckling_load_cases` sweep a `LoadCase` that
 //! sets `options` (an `ElasticOptions`, which no buckling solve reads) still
-//! solves but warns that the param has no effect on
+//! solves but warns, naming the case, that the param has no effect on
 //! `solver::buckling_multi_case`; a case leaving it at its default `none` is
 //! silent; and a shared `BucklingOptions` param the trampoline declares but
 //! does not honor yet, set off its default, fails the sweep naming the param
@@ -90,6 +90,7 @@ fn eval_warns_that_a_case_options_has_no_effect_on_a_buckling_sweep() {
         "W_PARAM_NOT_APPLICABLE",
         "LoadCase.options",
         "solver::buckling_multi_case",
+        r#"(in LoadCase "a")"#,
     ] {
         assert!(
             stderr.contains(name),
