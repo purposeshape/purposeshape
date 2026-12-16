@@ -471,9 +471,69 @@ it as radians. Write the unit there anyway: it says what you mean.
     measured with the 2026-12-15 release binary on every row.
   `orient_axis_angle` / `orient_euler` read a bare angle as radians — UNPINNED, measured. -->
 
-## Angle as Base Dimension
+## Torque, Energy and the Angle Dimension
+<!-- TORQUE-SECTION -->
 
-Angle is the 8th base dimension (not dimensionless). Catches `torque + energy` as a type error. Trig functions are typed: `sin : Angle → Dimensionless`.
+Angle is the 8th base dimension, not dimensionless. That is what keeps a torque apart from an
+energy: both are a force times a length, and a torque is that per radian of turn. Trig functions
+are typed the same way: `sin : Angle → Dimensionless`.
+
+**How to write a torque:** `5Nm` or `5N*m/rad`, which are the same value. `Nm` is case-distinct
+from `nm`, so `5nm` is five nanometres, a Length.
+
+**Why `5N*m` is not a torque.** Work is `tau * theta`, and `theta` carries `rad`, so `tau` must
+carry `rad^-1` for the product to be an Energy. `5N*m` has no angle divisor, so it IS an Energy,
+the same value as `5J`. Adding a torque to an energy is a type error, and so is declaring one as the
+other:
+
+```reify-invalid
+import std.prelude
+
+structure def MotorRating {
+    param rated  : Torque = 5N*m        // an Energy: no angle divisor
+    param stored : Energy = 5N*m/rad    // a Torque: the reverse mistake
+}
+```
+
+```text
+parameter 'rated' declared `Scalar[Torque]` but its initializer evaluates to `Scalar[Energy]`; declared type and initializer dimension must agree; torque in Reify carries an angle divisor — write `5N*m/rad` or `5Nm`, not `5N*m` (which is Energy)
+parameter 'stored' declared `Scalar[Energy]` but its initializer evaluates to `Scalar[Torque]`; declared type and initializer dimension must agree; `N*m/rad` is Torque; an energy is `N*m` (or `J`)
+```
+
+Each names both dimensions and then the spelling to write instead.
+
+`N`, `J` and `Nm` are standard-library units, so a file that writes them needs `import std.prelude`,
+which brings in both `std.si_units` (`N`, `J`) and `std.units` (`Nm`). Without it, `reify check`
+names the import to add. The dimension names `Torque` and `Energy` are built in and need no import.
+
+```reify
+import std.prelude
+
+structure def Motor {
+    param rated : Torque = 5Nm
+    param peak  : Torque = 12N*m/rad
+
+    // A torque times the angle it turns through is an energy.
+    let work : Energy = rated * 90deg
+    let lift : Energy = 5J
+}
+```
+
+<!-- SYNC: which claim in this section is pinned by an executable test, and which is prose.
+     Same format as the SYNC notes above: every cite WHOLE on ONE line as `<path>::<fn_name>`.
+
+  the quoted diagnostics are what the compiler prints for the invalid sample — PINNED by
+    units_chunk_smoke.rs::torque_energy_diagnostics_quoted_in_the_chunk_are_what_the_compiler_prints
+  the two teaching hints, and that every spelling they teach compiles — PINNED by
+    crates/reify-compiler/tests/harness_diagnostics_robustness/param_default_type_mismatch_tests.rs::energy_at_torque_param_names_both_dimensions_and_teaches_the_angle_divisor
+    crates/reify-compiler/tests/harness_diagnostics_robustness/param_default_type_mismatch_tests.rs::torque_at_energy_param_names_both_dimensions_and_teaches_the_energy_spelling
+    crates/reify-compiler/tests/harness_diagnostics_robustness/param_default_type_mismatch_tests.rs::every_spelling_the_energy_torque_hints_teach_compiles_clean
+  `Nm` is a Torque equal to `N*m/rad`, case-distinct from `nm` — PINNED by
+    crates/reify-compiler/tests/harness_units/torque_unit_tests.rs::nm_torque_is_case_distinct_from_nm_nanometre
+    crates/reify-compiler/tests/harness_units/torque_unit_tests.rs::nm_equals_n_times_m_per_rad_and_is_not_energy
+  a file writing `N`, `J` or `Nm` needs `import std.prelude` — UNPINNED for these fences: the
+    fence gate compiles with the whole stdlib in scope, so it cannot see a missing import.
+    Measured with `reify check`. -->
 
 ## Turning a Ratio into an Angle (and Back)
 
@@ -533,6 +593,6 @@ No field or tensor operator manufactures `rad` from a derivative — gradient, d
 
 **Angular frequency is a different crossing** — the one to reach for to get from a frequency in `Hz` to an angular velocity in `rad/s`. `omega = 2*pi * f * 1rad` carries 2π rad/cycle, not the η = 1 rad above, and there is no `cycle` unit to write. `Frequency` and `AngularVelocity` are distinct types, so neither silently stands in for the other. See "The 2π rad/cycle distinction (D4)" in `docs/legibility/design-invariants.md`.
 
-**Torque is `N·m/rad`** by the same crossing: work is `tau * theta` and `theta` carries `rad`, so `tau` must carry `rad^-1` for the product to close on Energy — see "Angle-crossing family (INV-AD-1..4)" in `docs/legibility/design-invariants.md`. How to *spell* a torque literal is not taught here.
+**Torque is `N·m/rad`** by the same crossing: work is `tau * theta` and `theta` carries `rad`, so `tau` must carry `rad^-1` for the product to close on Energy — see "Angle-crossing family (INV-AD-1..4)" in `docs/legibility/design-invariants.md`. How to *spell* a torque literal (`5Nm`, or `5N*m/rad`) is under "Torque, Energy and the Angle Dimension" above.
 
 Worked, compile-gated exemplar: `examples/best_practices/angle_crossings.ri`.
