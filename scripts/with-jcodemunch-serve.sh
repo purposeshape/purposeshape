@@ -558,20 +558,34 @@ cleanup() {
     # worst in exactly the state teardown exists for — a leak, where the loop
     # always runs to the cap. $SECONDS makes the 10 s deadline and the 5 s -KILL
     # escalation the real values the comment above claims they are.
-    local started=$SECONDS escalated=0
+    #
+    # THE LOOP HAS THREE PROPERTIES, and its order is what gives it them:
+    #   * It ends only right after an observation, so the verdict is never older
+    #     than the last thing this loop did.
+    #   * The deadline never ends it before -KILL has been sent.
+    #   * The -KILL grace, DEADLINE - KILL_AFTER, is measured from the moment
+    #     -KILL was actually sent, so a stall cannot spend it. Unstalled that is
+    #     exactly the deadline.
+    local started=$SECONDS elapsed kill_at=""
     TEARDOWN_PORT_FREE=0
     TEARDOWN_PORT_PROBE=2
     TEARDOWN_GROUP_GONE=0
-    while [ $((SECONDS - started)) -lt "$TEARDOWN_DEADLINE_SECS" ]; do
+    while :; do
         if port_proven_free "$PORT"; then TEARDOWN_PORT_FREE=1; else TEARDOWN_PORT_FREE=0; fi
         TEARDOWN_PORT_PROBE="$PORT_PROBE_STATUS"
         if group_gone; then TEARDOWN_GROUP_GONE=1; else TEARDOWN_GROUP_GONE=0; fi
         if [ "$TEARDOWN_PORT_FREE" -eq 1 ] && [ "$TEARDOWN_GROUP_GONE" -eq 1 ]; then
             break
         fi
-        if [ "$escalated" -eq 0 ] && [ $((SECONDS - started)) -ge "$TEARDOWN_KILL_AFTER_SECS" ]; then
-            KILL_STATUS="$(signal_group -KILL)"
-            escalated=1
+        elapsed=$((SECONDS - started))
+        if [ -z "$kill_at" ]; then
+            if [ "$elapsed" -ge "$TEARDOWN_KILL_AFTER_SECS" ] || [ "$elapsed" -ge "$TEARDOWN_DEADLINE_SECS" ]; then
+                KILL_STATUS="$(signal_group -KILL)"
+                kill_at=$SECONDS
+            fi
+        elif [ "$elapsed" -ge "$TEARDOWN_DEADLINE_SECS" ] \
+            && [ $((SECONDS - kill_at)) -ge $((TEARDOWN_DEADLINE_SECS - TEARDOWN_KILL_AFTER_SECS)) ]; then
+            break
         fi
         sleep 0.1
     done

@@ -1448,9 +1448,11 @@ if FLAG == "--stall-parent-on-term":
             time.sleep(int(os.environ.get("REIFY_JC_SERVE_TEARDOWN_DEADLINE", "10")) + 1)
         finally:
             # In a `finally` so that nothing which goes wrong above can leave
-            # the wrapper frozen.
-            os.kill(pp, signal.SIGCONT)
+            # the wrapper frozen. NOTED BEFORE THE SIGNAL, not after it: the
+            # thawed wrapper may find this process alive and send -KILL at once,
+            # and a note written after the signal is then lost to that race.
             note("stub-resumed-parent=[1]")
+            os.kill(pp, signal.SIGCONT)
         # Then behave like --linger-on-term: the port is already free, and only
         # -KILL removes this process.
         while True:
