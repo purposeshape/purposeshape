@@ -22,9 +22,14 @@ struct Built {
 
 /// Compiles `source` LENIENTLY (compile errors are returned, not panicked on,
 /// so the eval gate is still reached) and builds it against a mock kernel.
+///
+/// The mock answers every sub-shape extract with no sub-shapes. Without that
+/// answer it has no topology fixture for a `box`, so primitive attribute
+/// seeding emits a `topology-attribute seeding failed` Warning on every box
+/// fixture. That Warning comes from the test double, not from the angle path.
 fn build(source: &str) -> Built {
     let compiled = compile_source_with_stdlib(source);
-    let kernel = MockGeometryKernel::new();
+    let kernel = MockGeometryKernel::new().with_topology_extractor(|_, _| Ok(Vec::new()));
     let ops_ref = kernel.operations_ref();
     let mut engine = Engine::new(
         SolverPosture::SolverFree,
@@ -399,4 +404,194 @@ fn angle_slot_arity_forms_do_not_misfire() {
         messages(&retired.compile),
         messages(&retired.build)
     );
+}
+
+/// One degree in SI radians, computed the way the unit table defines `deg`
+/// (stdlib `units.ri` `deg : Angle = 3.141592653589793 / 180`, reify-core
+/// `units.rs` `PI / 180.0`).
+const DEG: f64 = std::f64::consts::PI / 180.0;
+
+/// The four dimensioned spellings, as (label, preamble lets, angle expression,
+/// expected SI radians).
+const SPELLINGS: [(&str, &str, &str, f64); 4] = [
+    ("45deg", "", "45deg", 45.0 * DEG),
+    ("1.5rad", "", "1.5rad", 1.5),
+    ("let-bound", "    let a : Angle = 45deg\n", "a", 45.0 * DEG),
+    (
+        "30deg + 15deg",
+        "",
+        "30deg + 15deg",
+        30.0 * DEG + 15.0 * DEG,
+    ),
+];
+
+type AngleExtractor = fn(&GeometryOp) -> Option<f64>;
+
+/// Each angle producer, as (label, lets template with an `{ANGLE}` placeholder,
+/// the extractor reading the angle off the producer's op variant).
+const PRODUCERS: [(&str, &str, AngleExtractor); 7] = [
+    (
+        "rotate/3",
+        "    let g = rotate(box(10mm, 10mm, 10mm), dir(0, 0, 1), {ANGLE})",
+        |op| match op {
+            GeometryOp::Rotate { angle_rad, .. } => Some(*angle_rad),
+            _ => None,
+        },
+    ),
+    (
+        "rotate_around/4",
+        "    let g = rotate_around(box(10mm, 10mm, 10mm), point3(0mm, 0mm, 0mm), dir(0, 0, 1), {ANGLE})",
+        |op| match op {
+            GeometryOp::RotateAround { angle_rad, .. } => Some(*angle_rad),
+            _ => None,
+        },
+    ),
+    (
+        "revolve/4",
+        "    let g = revolve(rectangle(20mm, 10mm), point3(-10mm, 0mm, 0mm), dir(0.0, 1.0, 0.0), {ANGLE})",
+        |op| match op {
+            GeometryOp::Revolve { angle_rad, .. } => Some(*angle_rad),
+            _ => None,
+        },
+    ),
+    (
+        "revolve/3",
+        "    let g = revolve(rectangle(20mm, 10mm), axis_y(point3(-10mm, 0mm, 0mm)), {ANGLE})",
+        |op| match op {
+            GeometryOp::Revolve { angle_rad, .. } => Some(*angle_rad),
+            _ => None,
+        },
+    ),
+    (
+        "arc end_angle",
+        "    let c = arc(point3(0mm, 0mm, 0mm), 5mm, 0deg, {ANGLE}, dir(0, 0, 1))",
+        |op| match op {
+            GeometryOp::Arc { end_angle, .. } => Some(*end_angle),
+            _ => None,
+        },
+    ),
+    (
+        "draft/3",
+        "    let g = draft(box(20mm, 20mm, 20mm), {ANGLE}, plane_xy(-10mm))",
+        |op| match op {
+            GeometryOp::Draft { angle, .. } => angle.as_f64(),
+            _ => None,
+        },
+    ),
+    (
+        "circular_pattern/4",
+        "    let g = circular_pattern(box(10mm, 10mm, 10mm), axis_z(point3(0mm, 0mm, 0mm)), 4, {ANGLE})",
+        |op| match op {
+            GeometryOp::CircularPattern { angle, .. } => angle.as_f64(),
+            _ => None,
+        },
+    ),
+];
+
+#[test]
+fn dimensioned_angles_build_clean_with_unchanged_angle_rad() {
+    let mut failures = Vec::new();
+    for (spelling, preamble, angle, golden) in SPELLINGS {
+        for (producer, template, extract) in PRODUCERS {
+            let label = format!("{producer} with {spelling}");
+            let lets = format!("{preamble}{}", template.replace("{ANGLE}", angle));
+            let built = build(&structure(&lets));
+            let noisy_compile = at_least_warning(&built.compile);
+            if !noisy_compile.is_empty() {
+                failures.push(format!(
+                    "{label}: compile Warning/Error {:#?}",
+                    messages(&built.compile)
+                ));
+            }
+            let noisy_build = at_least_warning(&built.build);
+            if !noisy_build.is_empty() {
+                failures.push(format!(
+                    "{label}: build Warning/Error {:#?}",
+                    messages(&built.build)
+                ));
+            }
+            let rejections = rejection_lines(&built);
+            if !rejections.is_empty() {
+                failures.push(format!("{label}: rejection diagnostic {rejections:#?}"));
+            }
+            let angles: Vec<f64> = built.ops.iter().filter_map(extract).collect();
+            if angles != [golden] {
+                failures.push(format!(
+                    "{label}: expected exactly one op with angle {golden:?}, got {angles:?}"
+                ));
+            }
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "{} failure(s) across the dimensioned-angle rows (B2):\n\n{}",
+        failures.len(),
+        failures.join("\n\n")
+    );
+}
+
+#[test]
+fn unit_vector_direction_components_stay_bare() {
+    let revolve = build(&structure(
+        "    let g = revolve(rectangle(20mm, 10mm), point3(-10mm, 0mm, 0mm), dir(0.0, 1.0, 0.0), 2 * pi * 1rad)",
+    ));
+    let noisy: Vec<&Diagnostic> = at_least_warning(&revolve.compile)
+        .into_iter()
+        .chain(at_least_warning(&revolve.build))
+        .collect();
+    assert!(
+        noisy.is_empty(),
+        "revolve with bare dir(...) components must have no Warning or Error; got: {noisy:#?}"
+    );
+    let rejections: Vec<&Diagnostic> = revolve
+        .compile
+        .iter()
+        .chain(revolve.build.iter())
+        .filter(|d| d.message.contains("argument expects"))
+        .collect();
+    assert!(
+        rejections.is_empty(),
+        "bare direction components must not be gated in any dimension (C1 inv. 4); \
+         got: {rejections:#?}"
+    );
+    let revolves: Vec<([f64; 3], f64)> = revolve
+        .ops
+        .iter()
+        .filter_map(|op| match op {
+            GeometryOp::Revolve {
+                axis_dir,
+                angle_rad,
+                ..
+            } => Some((*axis_dir, *angle_rad)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        revolves,
+        [([0.0, 1.0, 0.0], std::f64::consts::TAU)],
+        "one Revolve about +Y through exactly TAU (2·π·1 is exact in f64)"
+    );
+
+    let rotate = build(&structure(
+        "    let g = rotate(box(10mm, 10mm, 10mm), dir(0, 0, 1), 45deg)",
+    ));
+    let rejections: Vec<&Diagnostic> = rotate
+        .compile
+        .iter()
+        .chain(rotate.build.iter())
+        .filter(|d| d.message.contains("argument expects"))
+        .collect();
+    assert!(
+        rejections.is_empty(),
+        "rotate's integer dir(...) components must not be gated; got: {rejections:#?}"
+    );
+    let axes: Vec<[f64; 3]> = rotate
+        .ops
+        .iter()
+        .filter_map(|op| match op {
+            GeometryOp::Rotate { axis, .. } => Some(*axis),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(axes, [[0.0, 0.0, 1.0]], "one Rotate about +Z");
 }
