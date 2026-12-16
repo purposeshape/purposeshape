@@ -8,12 +8,10 @@ use std::path::Path;
 
 use reify_test_support::workspace_root::workspace_root;
 
-use crate::fixture_sources::{
-    Fixture, both_refuse_by_a_ruling, census, part_one, part_two, union,
-};
+use crate::fixture_sources::{Fixture, both_refuse_by_a_ruling, census, part_one, part_two, union};
 use crate::fixture_tree::fixture_repo;
 use crate::report;
-use crate::sweep::{Category, Sweep, sweep};
+use crate::sweep::{Category, RulingRow, Sweep, sweep};
 use crate::tracked;
 
 const OUT_VARIABLE: &str = "REIFY_SOURCES_SWEEP_OUT";
@@ -102,6 +100,23 @@ fn sections(rendering: &str) -> Vec<(&str, Vec<&str>)> {
     sections
 }
 
+/// The sections of one part: its own, headed by the `## ` line `heading`,
+/// and those after it up to the next `## ` line.
+fn part<'r>(
+    sections: &'r [(&'r str, Vec<&'r str>)],
+    heading: &str,
+) -> &'r [(&'r str, Vec<&'r str>)] {
+    let start = sections
+        .iter()
+        .position(|(line, _)| *line == heading)
+        .unwrap_or_else(|| panic!("the rendering has the part `{heading}`"));
+    let end = sections[start + 1..]
+        .iter()
+        .position(|(line, _)| line.starts_with("## "))
+        .map_or(sections.len(), |offset| start + 1 + offset);
+    &sections[start..end]
+}
+
 /// The one section whose heading holds `text`.
 fn section<'r>(sections: &'r [(&'r str, Vec<&'r str>)], text: &str) -> &'r (&'r str, Vec<&'r str>) {
     let found: Vec<_> = sections
@@ -129,35 +144,11 @@ fn assert_rendering(sweep: &Sweep, rendering: &str) {
         );
     }
 
-    let mut rulings: BTreeMap<_, Vec<_>> = BTreeMap::new();
-    for row in &sweep.part_one {
-        rulings.entry(row.ruling).or_default().push(row);
-    }
-    for (ruling, rows) in rulings {
-        let (heading, body) = section(&sections, ruling.text());
-        let refusals: usize = rows.iter().map(|row| row.refusals.len()).sum();
-        assert!(
-            heading.contains(&format!("{} file", rows.len()))
-                && heading.contains(&format!("{refusals} refusal")),
-            "{ruling:?}'s heading counts its files and refusals: {heading}"
-        );
-        for row in rows {
-            for refusal in &row.refusals {
-                let code = format!("{:?}", refusal.code.expect("a part-1 refusal has a code"));
-                let line = refusal
-                    .line
-                    .expect("a fixture's refusal has a line")
-                    .to_string();
-                assert!(
-                    body.iter().any(|text| text.contains(&row.path)
-                        && text.contains(&code)
-                        && text.contains(&line)),
-                    "{ruling:?}'s section lists {} {code} at line {line}",
-                    row.path
-                );
-            }
-        }
-    }
+    assert_by_ruling(part(&sections, report::PART_ONE), &sweep.part_one);
+    assert_by_ruling(
+        part(&sections, report::REFUSED_BY_BOTH),
+        &sweep.refused_by_both,
+    );
 
     let mut tests: BTreeMap<_, Vec<_>> = BTreeMap::new();
     for row in &sweep.part_two {
@@ -190,4 +181,45 @@ fn assert_rendering(sweep: &Sweep, rendering: &str) {
         unexplained.iter().any(|line| line.contains("none")),
         "an empty Unexplained section says so"
     );
+}
+
+/// Each ruling of `rows` heads one section of `part`, counting its files and
+/// refusals, and the section lists each refusal with its path, code and line.
+fn assert_by_ruling(part: &[(&str, Vec<&str>)], rows: &[RulingRow]) {
+    let mut rulings: BTreeMap<_, Vec<_>> = BTreeMap::new();
+    for row in rows {
+        rulings.entry(row.ruling).or_default().push(row);
+    }
+    if rulings.is_empty() {
+        let (heading, body) = &part[0];
+        assert!(
+            body.iter().any(|line| line.contains("none")),
+            "an empty part says so: {heading}"
+        );
+    }
+    for (ruling, rows) in rulings {
+        let (heading, body) = section(part, ruling.text());
+        let refusals: usize = rows.iter().map(|row| row.refusals.len()).sum();
+        assert!(
+            heading.contains(&format!("{} file", rows.len()))
+                && heading.contains(&format!("{refusals} refusal")),
+            "{ruling:?}'s heading counts its files and refusals: {heading}"
+        );
+        for row in rows {
+            for refusal in &row.refusals {
+                let code = format!("{:?}", refusal.code.expect("a ruling's refusal has a code"));
+                let line = refusal
+                    .line
+                    .expect("a fixture's refusal has a line")
+                    .to_string();
+                assert!(
+                    body.iter().any(|text| text.contains(&row.path)
+                        && text.contains(&code)
+                        && text.contains(&line)),
+                    "{ruling:?}'s section lists {} {code} at line {line}",
+                    row.path
+                );
+            }
+        }
+    }
 }
