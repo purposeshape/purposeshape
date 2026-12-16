@@ -1,13 +1,138 @@
 #!/usr/bin/env bash
 # tests/infra/wallclock_rust_guard_lib.sh -- the ENGINE of the Rust wall-clock
-# guard: the two rules, the fingerprint ratchet and the root-set checks.
+# guard: the two rules, the fingerprint ratchet and the root-set checks. The
+# rules are stated here, at the engine, and nowhere else.
 #
 # CONSUMERS. Two files source this lib, and nothing else does:
 #   * tests/infra/test_no_new_wallclock_rust_deadlines.sh -- the LIVE GATE
 #     (its Section 3): the ratchet over every Rust test root, the root-set
-#     completeness check, the file-count floor and the escape allowlist.
+#     completeness check, the file-count floor and the escape allowlist. What
+#     the live scan covers and why (the root list, the baseline, production
+#     code, the remaining blind spot) is argued in that file's header.
 #   * tests/infra/test_wallclock_rust_guard_lib.sh -- the HERMETIC member:
 #     every function below, driven through mktemp fixtures only.
+# Fixture ids cited in this lib's comments (2a through 4g-9), and Sections 1,
+# 2 and 4a-4g, name cases in tests/infra/test_wallclock_rust_guard_lib.sh;
+# "Section 3" and "the live gate" mean
+# tests/infra/test_no_new_wallclock_rust_deadlines.sh.
+#
+# ---------------------------------------------------------------------------
+# WHY THIS IS A SIBLING OF test_no_new_wallclock_upper_bounds.sh AND NOT AN
+# EXTENSION OF IT.
+#
+# The obvious question a reviewer should ask is why the existing wall-clock
+# guard was not simply pointed at the Rust tests. It cannot be. That guard
+# STRUCTURALLY cannot reach gui/src-tauri/src/tests/*.rs, for three
+# independent reasons, any ONE of which is disqualifying:
+#
+#   (1) SCOPE. Its detector iterates `"$dir"/*.sh`, and its Section-3 live
+#       scan is hard-scoped to SCRIPT_DIR, i.e. tests/infra. It never sees a
+#       .rs file, and never looks outside tests/infra.
+#
+#   (2) GRAMMAR. Its match conditions are pure SHELL: the `assert` shell-helper
+#       keyword, and the `test`/`[` integer operators -le / -lt against an
+#       integer literal. Rust has neither. A Rust upper bound on elapsed time
+#       is `<` against a `Duration` value -- a construct that guard's grammar
+#       cannot express at all, not merely one it happens not to look for.
+#
+#   (3) LINE JOINER. Its logical-line reconstruction is a bash quote-state
+#       machine (single/double-quote tracking, #-comment handling, backslash
+#       continuation). Rust's lexical grammar -- `//`, `/* */`, raw strings,
+#       paren-balanced macro invocations -- is a different language. Reusing
+#       that awk against Rust would be WRONG, not merely imprecise.
+#
+# Hence: a sibling with its own two rules, not a widened scope on the old one.
+# The two guards share a spelling for their escape comment, and nothing else.
+# ---------------------------------------------------------------------------
+#
+# THE TWO RULES, one line each. The canonical statement is the comment block
+# on `_wallclock_fingerprints` below -- the ENGINE, which is where the regexes
+# actually live and the only place they appear: it carries every spelling
+# matched and every spelling deliberately not matched, and the reason for each.
+# It sits with the code it describes, so it is the copy to read and the copy to
+# keep true -- this summary is deliberately not a second one.
+# `_detect_rust_wallclock_deadline` is a reporting wrapper and states no rules
+# of its own.
+#   Rule A -- the raw clock used as a deadline: `Instant::now()` offset by hand
+#             (`+` or `.checked_add`) rather than taken through the WaitClock
+#             seam watcher_tests.rs provides, or compared against a deadline,
+#             in either operand order.
+#   Rule B -- an UPPER bound on elapsed time: against a `Duration`, or against
+#             a plain number after a scalar accessor (`.as_millis()` and
+#             friends), in either operand order. Upper bounds invert under
+#             descheduling; LOWER bounds are monotone-safe and are NOT matched.
+# Both rules are single-physical-line by construction.
+#
+# Escape: a same-line comment carrying the token `wallclock` immediately
+# followed by `:allow`. It is written apart HERE on purpose -- see SELF-MATCH
+# SAFETY below -- and appears contiguously only on the line it actually
+# annotates, so `grep -rn` for it counts real escapes and nothing else. The
+# form mirrors the sibling guard's `#`-comment escape and the PTODO detector's
+# `// ptodo:allow`. Every escape in the Rust test roots is counted against the
+# live gate's ALLOWLIST (`_ESC_ALLOWLIST_SIZE`), for equality.
+#
+# FALSE NEGATIVES, i.e. shapes that get past it by construction:
+#   * A named constant: `assert!(elapsed < TIMEOUT_BUDGET)` carries neither a
+#     `Duration::` token nor a scalar accessor on the line, so Rule B cannot
+#     see it. Chasing it would need type resolution (or a const-name index),
+#     which is out of proportion to a grep.
+#   * The raw clock bound to a variable BEFORE the comparison:
+#     `let now = Instant::now();` ... `if now >= deadline`. Rule A's
+#     comparison half sees `Instant::now()` next to an operator, not a
+#     variable that once held it -- one hop of dataflow, the same blind spot
+#     as the named constant above. Note the hop has to be taken deliberately:
+#     the natural spellings of both halves ARE matched, so this is a shape you
+#     write around the guard, not one you fall into.
+#   * A construct split across physical lines, since neither rule joins lines
+#     (see NO LINE JOINER at the engine for why that is deliberate). rustfmt
+#     keeps every shape above on one line at any realistic width, so this
+#     bites a hand-wrapped site.
+#
+# FALSE POSITIVE -- exactly one, and it is deliberate:
+#   * PROSE IS NOT EXEMPT. Both rules scan every physical line, comments
+#     included, so a doc comment that QUOTES a forbidden shape (e.g.
+#     `/// e.g. assert!(elapsed < Duration::from_secs(2))`) is reported as a
+#     violation. Fixture 2z pins that, rather than leaving it as folklore for
+#     the next author to discover from a red run. `//` lines are not exempted,
+#     because exempting them is the first step toward the Rust-grammar
+#     joiner this guard deliberately does not have (`/* */`, raw strings, a
+#     `//` inside a string literal), and the remedy is already cheap --
+#     annotate that one line with the escape, or describe the shape without
+#     writing it out, as this header's own rule descriptions do.
+#
+# Neither gap is silent: the REAL-CLOCK LEDGER in watcher_tests.rs is the prose
+# half that covers what a grep cannot, and review is the backstop for both.
+#
+# SCOPE IS CARGO'S TARGET MODEL. A root is in scope when its CONTENTS are tests,
+# and Cargo's target kinds decide that without parsing Rust: test, bench and
+# example targets are harness code no artifact ships; lib, bin and build targets
+# are shipped code and stay out (the live gate's PRODUCTION CODE IS EXCLUDED
+# paragraph). Cargo finds the three harness kinds in tests/, benches/ and
+# examples/ by name, and a `path` key on `[[test]]`, `[[bench]]` or
+# `[[example]]` can put any of them elsewhere, so ground truth is both:
+# `_wallclock_candidate_test_roots` derives the first and
+# `_wallclock_declared_target_dirs` the second. Benches are in because the
+# production argument rests on code that asserts nothing, and an elapsed upper
+# bound is the assert most natural in a benchmark: it inverts under load
+# wherever it runs, the gate compiles benches, and `test = true` runs one under
+# nextest. Examples share that door and are in so each kind gets one rule. A
+# genuinely real-time measurement window takes the argued escape. A bench or
+# example root cannot be pre-listed in the live gate's `_LIVE_ROOTS` (a glob
+# matching nothing is a hard error), so the check names it the day it lands.
+#
+# SELF-MATCH SAFETY, as it applies to this lib:
+#   * The escape token is spelled ONCE, as `_ESC_TOKEN`, assembled from two
+#     adjacent single-quoted parts, so this file contains no contiguous copy
+#     of it -- writing one would silently annotate that line for the sibling
+#     guard and would pollute any in-tree "count the escapes" audit.
+#   * The SIBLING guard scans this file (its live scan covers all of
+#     tests/infra except its own basename) with a shell quote-state line
+#     joiner that knows nothing of heredocs. So the Python heredoc in
+#     `_wallclock_declared_target_dirs` holds no single-quote character,
+#     comments included, and no line here pairs `assert` with a `-le`/`-lt`
+#     integer bound -- the lib calls no `assert` at all.
+#   * This guard never scans .sh files, so the Rust shapes quoted in this
+#     lib's comments are invisible to it.
 #
 # FUNCTIONS (defined when sourced; "rc" is the return status):
 #   _fixture <dir> <basename> <line>...
@@ -67,10 +192,8 @@
 # a function that reached for one would abort it with "unbound variable".
 
 # The escape token: its ONE spelling, read by the engine, the remediation hint
-# and the escape counter alike. It is assembled from two adjacent single-quoted
-# parts, so this file holds no contiguous copy of it: a contiguous copy would
-# annotate its own line for the sibling guard and would pollute any in-tree
-# "count the escapes" audit.
+# and the escape counter alike, and assembled from parts (see SELF-MATCH SAFETY
+# in the header above).
 _ESC_TOKEN='wallcl''ock:allow'
 
 # _fixture <dir> <basename> <line>...
@@ -222,7 +345,7 @@ _wallclock_files_scanned() {
 # root yields repo-relative records (what the baseline file holds) and an
 # absolute mktemp root yields absolute ones (what the fixtures assert). The
 # function itself knows nothing about the repo; fixing the cwd is the caller's
-# job, and Section 3 does it once for the whole script.
+# job, and the live gate does it once, at the top of its script.
 #
 # OUTPUT IS SORTED, GLOBALLY and under LC_ALL=C. Both halves matter. The
 # ratchet compares two streams with `comm`, which is only correct if they were
@@ -246,13 +369,12 @@ _wallclock_files_scanned() {
 #           offsetting from it, instead of going through the WaitClock seam --
 #           or, in the trailing alternatives, CHECKING such a deadline by
 #           comparing the raw clock against it. Those comparison alternatives
-#           were added in the #6438 review pass, and they close the one gap
-#           that mattered: the offset half is defeated by a line break alone.
-#           `let start = Instant::now();` on one line and
+#           close the one gap that matters: the offset half is defeated by a
+#           line break alone. `let start = Instant::now();` on one line and
 #           `let deadline = start + Duration::from_secs(5);` on the next puts
 #           `Instant::now()` adjacent to nothing, and no Rule B token appears
-#           anywhere either -- so the entire construct #6438 deleted could
-#           have been rewritten straight past the guard without one
+#           anywhere either -- so without them the entire construct #6438
+#           deleted could be rewritten straight past the guard without one
 #           deliberate evasion. A deadline is inert until it is compared
 #           against the clock, so the comparison line is where an otherwise
 #           invisible one resurfaces. BOTH operand orders are matched
@@ -260,15 +382,13 @@ _wallclock_files_scanned() {
 #           BOTH directions: unlike Rule B, direction carries no safety
 #           meaning here -- comparing the raw clock against a deadline is the
 #           hand-rolled poll loop whichever way round it is written.
-#           BOTH offset spellings are matched too. `checked_add` was originally left out
-#           on the theory that it signals deliberate intent -- but intent is
-#           not the property being guarded, and leaving it out meant
-#           `Instant::now().checked_add(Duration::from_secs(5)).unwrap()` was
-#           a completely invisible way to write the very deadline this rule
-#           exists to catch. It is now matched, and the one legitimate site it
-#           then found (far_future_stamp in watcher_tests.rs, since removed by
-#           #9285) carried an escape that argued its case at the site -- the
-#           reviewable outcome, and
+#           BOTH offset spellings are matched too. `checked_add` does not
+#           signal deliberate intent in any way the guard can use -- intent is
+#           not the property being guarded -- and sparing it would make
+#           `Instant::now().checked_add(Duration::from_secs(5)).unwrap()` a
+#           completely invisible way to write the very deadline this rule
+#           exists to catch. A genuinely legitimate site takes an escape that
+#           argues its case at the site -- the reviewable outcome, and
 #           strictly better than a spelling nobody can see.
 #           The rule deliberately spares:
 #             * `let t0 = Instant::now();`          -- a synthetic-clock seed
@@ -296,8 +416,8 @@ _wallclock_files_scanned() {
 #           rule are mirror images on purpose -- the operand order decides which
 #           direction a comparison bounds, so `Duration::` on the left with `>`
 #           means the same thing as `Duration::` on the right with `<`.
-#           THE SCALAR FAMILY (the two trailing alternatives, added in the
-#           #6438 review pass) is that same bound with the TYPE ERASED:
+#           THE SCALAR FAMILY (the two trailing alternatives) is that same
+#           bound with the TYPE ERASED:
 #           `assert!(start.elapsed().as_millis() < 500)` and
 #           `assert!(elapsed.as_secs_f64() <= 2.0)` state exactly the
 #           starvation-invertible claim the Duration alternatives exist to
@@ -466,18 +586,16 @@ _wallclock_remediation_hint() {
 # IT IS NOT ON THE LIVE GATE PATH, and that is worth saying plainly rather
 # than leaving a reader to discover it: Section 3 goes through
 # _wallclock_baseline_check, which needs the RECORDS, not a boolean. What this
-# wrapper is actually for is Sections 1 and 2 -- the ~30 hermetic fixtures that
+# wrapper is actually for is Sections 1 and 2 -- the hermetic fixtures that
 # ask whether a planted line matches Rule A or Rule B, a yes/no question that
 # reads far better as an rc than as a string comparison against an expected
 # record -- plus a human pointing it at a directory by hand.
 #
-# This function USED to be the whole guard, carrying its own copy of both
-# regexes and a per-line bash read loop over `"$dir"/*.rs`. Both are gone. The
-# regex copy went because two statements of the only thing this file knows is
-# exactly how the ratchet and the detector drift apart without either looking
-# wrong; the loop went because it was NON-RECURSIVE -- which silently misses
-# the 5 baselined sites that live in a subdirectory -- and ~400x slower than
-# one grep at the widened scope.
+# It carries no regex and no scanning loop of its own. A second statement of
+# the rules is exactly how the ratchet and the detector drift apart without
+# either looking wrong; a per-line bash read loop over `"$dir"/*.rs` is
+# NON-RECURSIVE -- it silently misses every baselined site that lives in a
+# subdirectory -- and far slower than the engine's one grep at this scope.
 # ---------------------------------------------------------------------------
 _detect_rust_wallclock_deadline() {
     local _records _rc=0
@@ -597,9 +715,9 @@ _wallclock_baseline_check() {
     # The legend deliberately does NOT begin a line with the record prefixes it
     # describes. A reported record and the prose about it must be tellable
     # apart, by a reader skimming and by anything counting them -- fixtures
-    # 4d-3/4d-4/4d-5 count `^  + ` and `^  - ` lines, and an earlier draft that
-    # opened these paragraphs with `  + <record>` was scored as three extra
-    # records by its own report.
+    # 4d-3/4d-4/4d-5 count `^  + ` and `^  - ` lines, so a legend paragraph
+    # opening with `  + <record>` would be scored as an extra record by its own
+    # report.
     if [ -n "$_new" ]; then
         echo "" >&2
         # ONLY the part that is specific to being a baseline row lives here;
@@ -632,15 +750,13 @@ _wallclock_baseline_check() {
 # one exception is a bad root, which returns the validator's 2: it is not an
 # answer of any kind, and a zero there could match the allowlist by luck.
 #
-# WHY THIS EXISTS AT ALL (#6438 review). The detector above `continue`s on an
-# escaped line without counting it, so its rc is 0 whether the tree holds one
-# escape or twenty. The header's ALLOWLIST paragraph and Section 3's prose
-# both claimed exactly ONE escape exists; nothing checked it, so a second
-# could be added silently -- precisely the failure mode the allowlist says a
-# second escape must not have ("a deliberate, reviewable act rather than
-# pre-existing noise"). Counting turns that prose into an assertion: adding an
-# escape now also requires editing _ESC_ALLOWLIST_SIZE below, which is a
-# one-line diff a reviewer cannot miss.
+# WHY THIS EXISTS AT ALL. The engine drops an escaped line without counting
+# it, so the detector's rc is 0 whether the tree holds one escape or twenty,
+# and an escape could otherwise be added silently -- precisely the failure mode
+# an allowlist exists to prevent. Counting turns the live gate's ALLOWLIST
+# prose into an assertion: adding an escape also requires editing
+# _ESC_ALLOWLIST_SIZE in tests/infra/test_no_new_wallclock_rust_deadlines.sh,
+# a one-line diff a reviewer cannot miss.
 #
 # It counts LINES, not sites, which is the same unit the detector skips on --
 # so the two can never disagree about what an escape is.
@@ -684,12 +800,12 @@ _count_rust_wallclock_escapes() {
 # list into a green and a non-empty one into a named red; this function has no
 # opinion about either.
 #
-# WHAT IT IS FOR: `_LIVE_ROOTS` is the one input every other assertion in this
-# file trusts. Naming members one at a time can only pin the roots someone
-# thought of, and the root the #6597 review found missing was one nobody had
-# (gui/src-tauri/src/debug_server/tests). Deriving ground truth from the tree
-# and diffing it against the list is what makes the header's "EVERY Rust TEST
-# root" a checked claim rather than a promise.
+# WHAT IT IS FOR: the live gate's `_LIVE_ROOTS` is the one input every other
+# check of the live scan trusts. Naming members one at a time can only pin the
+# roots someone thought of, and the root that goes missing is the one nobody
+# thought of. Deriving ground truth from the tree and diffing it against the
+# list is what makes the live gate's "EVERY Rust TEST root" a checked claim
+# rather than a promise.
 #
 # COVERED means EQUAL TO an argument, or a DESCENDANT of one. Prefix coverage
 # rather than equality, because every root is scanned RECURSIVELY: a nested

@@ -13,92 +13,43 @@
 #   than blessed.
 #   See SCOPE under KNOWN LIMITS for what that does and does not cover.
 #
+# THIS FILE IS THE LIVE GATE, one of three files:
+#   * tests/infra/wallclock_rust_guard_lib.sh -- the ENGINE, which this file
+#     sources. Its header states the two rules, the escape, the false
+#     negatives and the one false positive, and what counts as a test root
+#     (SCOPE IS CARGO'S TARGET MODEL). Read it for the rules: nothing here
+#     restates them.
+#   * tests/infra/test_wallclock_rust_guard_lib.sh -- the engine's hermetic
+#     fixtures, over mktemp dirs only.
+#   * this file -- what the live scan covers and why: the root list, the
+#     baseline, the escape allowlist, and Section 3, which runs the engine
+#     over the tree.
+#
 # The guard itself is a LOAD-INDEPENDENT static grep -- it is NOT a wall-clock
 # test, it runs no cargo, no npm and no watcher, and it stays instant at the
 # widened scope.
 #
-# NO COUNT IS RECITED IN THIS FILE'S PROSE -- a rule, not an omission. The
-# floors guarding the scan's size are deliberately loose, so a figure written
-# into a comment goes stale in silence while the gate stays green. Section 3
-# PRINTS every live count instead; the one timing measurement sits at the
-# engine's perf note, dated to the change that made it.
-#
-# ---------------------------------------------------------------------------
-# WHY THIS IS A SIBLING OF test_no_new_wallclock_upper_bounds.sh AND NOT AN
-# EXTENSION OF IT.
-#
-# The obvious question a reviewer should ask is why the existing wall-clock
-# guard was not simply pointed at the Rust tests. It cannot be. That guard
-# STRUCTURALLY cannot reach gui/src-tauri/src/tests/*.rs, for three
-# independent reasons, any ONE of which is disqualifying:
-#
-#   (1) SCOPE. Its detector iterates `"$dir"/*.sh`, and its Section-3 live
-#       scan is hard-scoped to SCRIPT_DIR, i.e. tests/infra. It never sees a
-#       .rs file, and never looks outside this directory.
-#
-#   (2) GRAMMAR. Its match conditions are pure SHELL: the `assert` shell-helper
-#       keyword, and the `test`/`[` integer operators -le / -lt against an
-#       integer literal. Rust has neither. A Rust upper bound on elapsed time
-#       is `<` against a `Duration` value -- a construct that guard's grammar
-#       cannot express at all, not merely one it happens not to look for.
-#
-#   (3) LINE JOINER. Its logical-line reconstruction is a bash quote-state
-#       machine (single/double-quote tracking, #-comment handling, backslash
-#       continuation). Rust's lexical grammar -- `//`, `/* */`, raw strings,
-#       paren-balanced macro invocations -- is a different language. Reusing
-#       that awk against Rust would be WRONG, not merely imprecise.
-#
-# Hence: a sibling with its own two rules, not a widened scope on the old one.
-# The two guards share a spelling for their escape comment, and nothing else.
-# ---------------------------------------------------------------------------
-#
-# THE TWO RULES, one line each. The canonical statement is the comment block
-# on `_wallclock_fingerprints` below -- the ENGINE, which is where the regexes
-# actually live and the only place they appear: it carries every spelling
-# matched and every spelling deliberately not matched, and the reason for each.
-# It sits with the code it describes, so it is the copy to read and the copy to
-# keep true -- this summary is deliberately not a second one. (#6597 moved it
-# there from `_detect_rust_wallclock_deadline`, which is now a reporting
-# wrapper and states no rules of its own.)
-#   Rule A -- the raw clock used as a deadline: `Instant::now()` offset by hand
-#             (`+` or `.checked_add`) rather than taken through the WaitClock
-#             seam watcher_tests.rs provides, or compared against a deadline,
-#             in either operand order.
-#   Rule B -- an UPPER bound on elapsed time: against a `Duration`, or against
-#             a plain number after a scalar accessor (`.as_millis()` and
-#             friends), in either operand order. Upper bounds invert under
-#             descheduling; LOWER bounds are monotone-safe and are NOT matched.
-# Both rules are single-physical-line by construction.
-#
-# Escape: a same-line comment carrying the token `wallclock` immediately
-# followed by `:allow`. It is written apart HERE on purpose -- see SELF-MATCH
-# SAFETY below -- and appears contiguously only on the line it actually
-# annotates, so `grep -rn` for it counts real escapes and nothing else. (The
-# shipped header spelled it out twice in this paragraph, which quietly
-# falsified the no-contiguous-copy claim four lines down and put two
-# non-escapes into every such audit; fixed in the #6438 review pass.) The form
-# mirrors the sibling guard's `#`-comment escape and the PTODO detector's
-# `// ptodo:allow`.
+# NO COUNT IS RECITED IN THIS GUARD'S PROSE -- a rule, not an omission, and it
+# holds for all three files. The floors guarding the scan's size are
+# deliberately loose, so a figure written into a comment goes stale in silence
+# while the gate stays green. Section 3 PRINTS every live count instead; the one
+# timing measurement sits at the engine's perf note in the lib, dated to the
+# change that made it.
 #
 # ALLOWLIST: NO escape exists in tree. The last one, `far_future_stamp()` in
 # watcher_tests.rs, was removed by #9285 when FileWatcher gained an injectable
 # clock. That count is CHECKED, not merely asserted here: Section 3 counts escape-annotated lines
 # across ALL of `_LIVE_ROOTS`, recursively, and compares them against
 # `_ESC_ALLOWLIST_SIZE`, because the detector skips an escaped line without
-# counting it and so returns 0 for one escape and for twenty alike. Since #6597
-# that claim covers the whole Rust test tree rather than one directory, and it
-# survived the widening unchanged: scanning ~44x more files admitted no second
-# escape, and the pre-existing sites went to the baseline, NOT to escapes.
-# (An earlier draft of
-# this guard spelled that site with `checked_add` specifically BECAUSE Rule A
-# did not match it. That was a documented bypass masquerading as house style:
-# it made the one site invisible AND blessed an undetectable spelling for
-# every future one. Rule A now matches both spellings and the site took the
-# escape instead.) A new escape should be argued for on its own merits, in
-# a review, not added quietly.
+# counting it and so returns 0 for one escape and for twenty alike. The claim
+# covers the whole Rust test tree, and the pre-existing sites are in the
+# baseline, NOT escaped. A new escape should be argued for on its own merits,
+# in a review, not added quietly.
 #
 # KNOWN LIMITS, stated rather than hidden -- this is a lexical guard, not a
 # type-aware one, and it covers every Rust TEST root but no production code.
+# The LEXICAL limits (the false negatives and the one false positive) are
+# stated with the rules, in the lib's header. The SCOPE limits are stated here.
 #
 # SCOPE, stated first because it bounds every other claim here. `_LIVE_ROOTS`
 # is the glob expansion of crates/*/tests plus gui/src-tauri/src/tests,
@@ -111,29 +62,12 @@
 #
 # "EVERY TEST ROOT" IS CHECKED, NOT PROMISED. The three enumerated roots are the
 # part no glob covers, and an enumeration is exactly where a root goes missing:
-# the #6597 review found gui/src-tauri/src/debug_server/tests unscanned -- 31
-# test fns, a CHILD of debug_server::tests, so recursing gui/src-tauri/src/tests
-# never reaches it -- in the very crate that produced all four flakes. (Those
-# tests have since moved under gui/src-tauri/src/tests, task #6964.) So the
-# claim is derived rather than trusted. Section 3 builds ground truth from the
-# tree (see SCOPE IS CARGO'S TARGET MODEL below) and reds on any root this list
-# does not cover, naming it. A test directory split out tomorrow therefore reds
-# the gate instead of quietly becoming a second blind spot.
-#
-# SCOPE IS CARGO'S TARGET MODEL. A root is in scope when its CONTENTS are tests,
-# and Cargo's target kinds decide that without parsing Rust: test, bench and
-# example targets are harness code no artifact ships; lib, bin and build targets
-# are shipped code and stay out (PRODUCTION CODE IS EXCLUDED, below). Cargo finds
-# the three harness kinds in tests/, benches/ and examples/ by name, and a `path`
-# key on `[[test]]`, `[[bench]]` or `[[example]]` can put any of them elsewhere,
-# so ground truth is both. Benches are in because the production argument rests
-# on code that asserts nothing, and an elapsed upper bound is the assert most
-# natural in a benchmark: it inverts under load wherever it runs, the gate
-# compiles benches, and `test = true` runs one under nextest. Examples share
-# that door and are in so each kind gets one rule. A genuinely real-time
-# measurement window takes the argued escape. A bench or example root cannot be
-# pre-listed in `_LIVE_ROOTS` (a glob matching nothing is a hard error), so the
-# check names it the day it lands.
+# a tests directory that is the CHILD of a production module under src/, rather
+# than of a scanned root, is reached by no root's recursion. So the claim is
+# derived rather than trusted. Section 3 builds ground truth from the tree (see
+# SCOPE IS CARGO'S TARGET MODEL in the lib's header) and reds on any root this
+# list does not cover, naming it. A test directory split out tomorrow therefore
+# reds the gate instead of quietly becoming a second blind spot.
 #
 # THE BASELINE, AND THE DISTINCTION A READER MUST NOT BLUR. Widening the scan
 # could not be a one-line change: violating lines already existed across
@@ -145,10 +79,8 @@
 #     site". There is none today (#9285 removed the last, far_future_stamp() in
 #     watcher_tests.rs), and adding one also takes a diff to _ESC_ALLOWLIST_SIZE.
 #   * a ROW says "PRE-EXISTING DEBT that MUST NOT GROW". Nothing in that file is
-#     blessed. Annotating those sites with escapes instead was considered and
-#     rejected: it would have edited six files across five crates plus
-#     tree-sitter-reify, and it would have blessed every one of them as
-#     legitimate.
+#     blessed. Annotating those sites with escapes instead would bless every
+#     one of them as legitimate, so they are rows.
 # The ratchet runs in TWO DIRECTIONS, which is what makes it shrink-only. A live
 # record absent from the baseline is `+` and reds; a baseline row matching
 # nothing live is `-` and ALSO reds, so a fixed site must be drained in the same
@@ -180,74 +112,33 @@
 # than a hopeful one. An inline `#[cfg(test)]` module inside a production
 # src/ file is NOT scanned, even though its contents genuinely are tests.
 # Finding one lexically needs brace nesting -- i.e. the Rust grammar this guard
-# deliberately refuses to grow (see NO LINE JOINER at the engine). One instance
+# deliberately refuses to grow (see NO LINE JOINER at the engine, in the lib).
+# One instance
 # is known and measured: crates/reify-eval/src/compute_targets/fdm_slice.rs:821
 # (`elapsed < Duration::from_secs(10)`), inside the #[cfg(test)] mod that starts
 # at line 480. It is uncovered. A reader should not assume otherwise, and the
 # honest fix is to move such tests to a tests/ root rather than to teach this
 # grep to parse Rust.
 #
-# WHAT MAKES "ONE" TRUE is the completeness check above -- an earlier draft of
-# this widening left a test root out, and with it there were TWO uncovered
-# locations, not one, with nothing here able to see the second.
+# WHAT MAKES "ONE" TRUE is the completeness check above: a test root missing
+# from `_LIVE_ROOTS` would be a SECOND uncovered location, and that check is
+# what reds on it, naming the root.
 #
-# FALSE NEGATIVES, i.e. shapes that get past it by construction:
-#   * A named constant: `assert!(elapsed < TIMEOUT_BUDGET)` carries neither a
-#     `Duration::` token nor a scalar accessor on the line, so Rule B cannot
-#     see it. Chasing it would need type resolution (or a const-name index),
-#     which is out of proportion to a grep.
-#   * The raw clock bound to a variable BEFORE the comparison:
-#     `let now = Instant::now();` ... `if now >= deadline`. Rule A's
-#     comparison half sees `Instant::now()` next to an operator, not a
-#     variable that once held it -- one hop of dataflow, the same blind spot
-#     as the named constant above. Note the hop has to be taken deliberately:
-#     the natural spellings of both halves ARE matched, so this is a shape you
-#     write around the guard, not one you fall into.
-#   * A construct split across physical lines, since neither rule joins lines
-#     (see the detector for why that is deliberate). rustfmt keeps every shape
-#     above on one line at any realistic width, so this bites a hand-wrapped
-#     site.
-#
-# FALSE POSITIVE -- exactly one, and it is deliberate:
-#   * PROSE IS NOT EXEMPT. Both rules scan every physical line, comments
-#     included, so a doc comment that QUOTES a forbidden shape (e.g.
-#     `/// e.g. assert!(elapsed < Duration::from_secs(2))`) is reported as a
-#     violation. Fixture 2z pins that, rather than leaving it as folklore for
-#     the next author to discover from a red run. Exempting `//` lines was
-#     considered and rejected: it is the first step toward the Rust-grammar
-#     joiner this guard deliberately does not have (`/* */`, raw strings, a
-#     `//` inside a string literal), and the remedy is already cheap --
-#     annotate that one line with the escape, or describe the shape without
-#     writing it out, as this header's own rule descriptions do.
-#
-# Neither gap is silent: the REAL-CLOCK LEDGER in watcher_tests.rs is the prose
-# half that covers what a grep cannot, and review is the backstop for both.
-#
-# SELF-MATCH SAFETY (two directions, do not conflate them):
-#   * This guard never scans .sh files, so the Rust fixture strings below can
-#     be written as plain literals -- readable, and impossible for this guard
-#     to see. Do NOT "helpfully" apply the sibling guard's variable-assembly
-#     convention to them; that convention exists because that guard scans its
-#     own directory, and this one does not.
-#   * The SIBLING guard DOES scan this file (its live scan covers all of
-#     tests/infra except its own basename). So no line here may carry
-#     `assert` + a `-le`/`-lt <int>` upper bound + a time lexeme. No assertion
-#     below uses either operator: rc checks use `-eq`, and the few that are not
-#     equalities use `-ne` (a root list is non-empty, a bad root is non-zero) or
-#     `-ge` (the file-count floor). `-ge` in particular is not a slip -- a floor
-#     is a LOWER bound, and a lower bound is both the only direction that means
-#     anything there and the direction that guard is deliberately blind to.
-#     Verified: the sibling guard is green on this file.
+# SELF-MATCH SAFETY, as it applies to this file:
+#   * The SIBLING guard, test_no_new_wallclock_upper_bounds.sh, scans this file
+#     (its live scan covers all of tests/infra except its own basename). So no
+#     line here may carry `assert` + a `-le`/`-lt <int>` upper bound + a time
+#     lexeme. No assertion below uses either operator: rc checks use `-eq`, the
+#     root list's non-emptiness uses `-ne`, and the floors use `-ge`. `-ge` in
+#     particular is not a slip -- a floor is a LOWER bound, and a lower bound is
+#     both the only direction that means anything there and the direction that
+#     guard is deliberately blind to.
 #   * THE BASELINE FILE, tests/infra/wallclock-rust-deadline-baseline.txt, holds
 #     verbatim copies of forbidden shapes -- and is invisible to BOTH guards
-#     by file type: this one scans *.rs (fixture 4a-4 pins that), the sibling
-#     scans *.sh. So it needs no escapes, no assembly convention, and it cannot
-#     fingerprint itself into permanent self-reference. Keep it a .txt.
-#
-# The escape token itself IS assembled from two adjacent single-quoted parts,
-# so this file contains no contiguous copy of it -- writing one would silently
-# annotate this line for the sibling guard and would pollute any in-tree
-# "count the escapes" audit.
+#     by file type: this one scans *.rs (fixture 4a-4 in the hermetic member
+#     pins that), the sibling scans *.sh. So it needs no escapes, no assembly
+#     convention, and it cannot fingerprint itself into permanent
+#     self-reference. Keep it a .txt.
 #
 # Auto-discovered by tests/infra/run_all.sh via the test_*.sh glob; declared
 # `pool` in run-all-classification.manifest (hermetic, load-independent).
@@ -279,8 +170,6 @@ echo "=== Rust real-clock deadline / upper-bound regression guard ==="
 # which is what the committed baseline holds, and what keeps it portable
 # across machines and worktrees. Absolute roots would bake this checkout's
 # path into every row.
-#
-# Sections 1, 2 and 4 are unaffected: their roots are absolute mktemp dirs.
 cd "$REPO_ROOT" || {
     echo "ERROR: cannot cd to REPO_ROOT ($REPO_ROOT)" >&2
     exit 1
@@ -304,9 +193,8 @@ trap '[ "${#_TMPDIRS[@]}" -gt 0 ] && rm -rf "${_TMPDIRS[@]}"' EXIT
 #   (1) THE ROOT LIST IS REAL, AND COMPLETE. Every entry exists; the list names
 #       the roots known to hold baselined sites; and it is diffed against ground
 #       truth derived from the tree, so a test root NOBODY thought of cannot sit
-#       unscanned -- the failure the #6597 review found. A glob that expanded to
-#       nothing would otherwise leave a shorter list that still passes
-#       everything else.
+#       unscanned. A glob that expanded to nothing would otherwise leave a
+#       shorter list that still passes everything else.
 #   (2) THE RATCHET HOLDS, in both directions -- no new violation, and no
 #       stale row.
 #   (3) THE FLOOR. Files were actually scanned. A subset oracle is trivially
@@ -354,11 +242,8 @@ assert "live scan: every _LIVE_ROOTS entry exists on disk" \
 # The named members are the ones that would make a collapsed glob obvious: a
 # `crates/*/tests` that matched nothing still leaves the enumerated roots
 # behind, and the list would look plausible. Naming two crates known to hold
-# baselined sites means the list cannot shrink silently.
-# The root the #6597 review found MISSING, gui/src-tauri/src/debug_server/tests,
-# is gone: its tests moved under gui/src-tauri/src/tests (task #6964), which
-# recursion reaches. A root like it reappearing is the general completeness
-# check's job below.
+# baselined sites means the list cannot shrink silently. A root that nobody
+# named is the general completeness check's job below.
 for _s3_want in gui/src-tauri/src/tests \
                 gui/src-tauri/tests \
                 crates/reify-audit/tests crates/reify-fdm/tests \
@@ -372,10 +257,10 @@ for _s3_want in gui/src-tauri/src/tests \
 done
 
 # THE LIST IS COMPLETE -- checked against the tree, not asserted in the header.
-# Naming members one at a time can only pin the roots someone thought of; the
-# failure the #6597 review actually found was a root NOBODY thought of
-# (gui/src-tauri/src/debug_server/tests). So ground truth is DERIVED, from the
-# two sources the header's SCOPE IS CARGO'S TARGET MODEL paragraph names:
+# Naming members one at a time can only pin the roots someone thought of, and
+# the root that goes missing is the one NOBODY thought of. So ground truth is
+# DERIVED, from the two sources named by the SCOPE IS CARGO'S TARGET MODEL
+# paragraph of tests/infra/wallclock_rust_guard_lib.sh's header:
 # directory names first, then Cargo-declared target paths. `git ls-files` is the
 # right source for both precisely because it is TRACKED-only -- an untracked
 # scratch directory must not red the gate.
@@ -439,9 +324,10 @@ if [ -n "$_s3_uncovered" ]; then
     echo "an elapsed upper bound can land there unseen. Add it to _LIVE_ROOTS above." >&2
     echo "A target whose path sits in production code (src/) is the exception: move it to" >&2
     echo "a tests/, benches/ or examples/ root rather than widening the scan into shipped" >&2
-    echo "code. If a root is genuinely not a test root, say why in the header's SCOPE IS" >&2
-    echo "CARGO'S TARGET MODEL paragraph rather than quietly narrowing the derivation --" >&2
-    echo "an unexplained exclusion is how the gap this check exists to catch got here." >&2
+    echo "code. If a root is genuinely not a test root, say why in the SCOPE IS CARGO'S" >&2
+    echo "TARGET MODEL paragraph of tests/infra/wallclock_rust_guard_lib.sh's header" >&2
+    echo "rather than quietly narrowing the derivation -- an unexplained exclusion is how" >&2
+    echo "the gap this check exists to catch got here." >&2
 fi
 
 assert "live scan: _LIVE_ROOTS covers EVERY tracked Rust test root" \
@@ -465,11 +351,9 @@ assert "live scan: no NEW hand-rolled deadlines or elapsed upper bounds, and no 
 #
 # RC IS CAPTURED, NOT INHERITED. A bad root returns the validator's 2, and an
 # unguarded command substitution under `set -euo pipefail` would abort the
-# whole script on it -- taking Sections 4a-4f and the "Results:" summary with
-# it, so the run that found the problem could not report anything, including
-# the problem. Verified before this was fixed: breaking the glob to
-# `crates/*/testsXX` exited 2 here and printed no summary line at all. The two
-# live calls above already capture rc this way; these two did not.
+# whole script on it -- taking the rest of Section 3 and the "Results:" summary
+# with it, so the run that found the problem could not report anything,
+# including the problem. The live calls above capture rc the same way.
 _s3_files_rc=0
 _s3_files="$(_wallclock_files_scanned "${_LIVE_ROOTS[@]}")" || _s3_files_rc=$?
 assert "live scan: the floor runs -- every root was scannable (returns 0)" \

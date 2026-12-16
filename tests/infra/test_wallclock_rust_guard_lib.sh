@@ -1,9 +1,40 @@
 #!/usr/bin/env bash
 # tests/infra/test_wallclock_rust_guard_lib.sh
 #
-# Hermetic fixtures for the Rust wall-clock guard's engine,
-# tests/infra/wallclock_rust_guard_lib.sh. (Placeholder header: the full one
-# lands with the prose pass.)
+# Hermetic fixtures for the Rust wall-clock guard's ENGINE,
+# tests/infra/wallclock_rust_guard_lib.sh. Every engine function is pinned
+# here, through mktemp fixtures only -- never the real tree:
+#   Section 1      the detector flags a planted Rule A deadline;
+#   Section 2      precision: each case stays clean, or still fires (2a-2af);
+#   Section 4a     fingerprint emission;
+#   Section 4b     fingerprints are a multiset, not a set;
+#   Section 4c     the baseline ratchet's NEW direction;
+#   Section 4d     the ratchet's STALE direction, and the multiset either way;
+#   Section 4e     the vacuity floor, bad roots, overlapping roots and an
+#                  unreadable baseline;
+#   Section 4f     root-set completeness and candidate-root derivation;
+#   Section 4g     Cargo-declared target dirs.
+# Section 3, the live scan of the real tree, is the live gate,
+# tests/infra/test_no_new_wallclock_rust_deadlines.sh. The rules these
+# fixtures pin are stated in the lib's header and at `_wallclock_fingerprints`.
+#
+# SELF-MATCH SAFETY, as it applies to this file:
+#   * The Rust guard never scans .sh files, so the Rust fixture strings below
+#     are written as plain literals -- readable, and impossible for this guard
+#     to see. Do NOT "helpfully" apply the sibling guard's variable-assembly
+#     convention to them; that convention exists because that guard scans its
+#     own directory, and this one does not.
+#   * The SIBLING guard, test_no_new_wallclock_upper_bounds.sh, DOES scan this
+#     file (its live scan covers all of tests/infra except its own basename).
+#     So no line here may carry `assert` + a `-le`/`-lt <int>` upper bound + a
+#     time lexeme, and no assertion below uses either operator: rc checks use
+#     `-eq`, and the few that are not equalities use `-ne` (a bad root is
+#     non-zero).
+#   * An escape-annotated fixture line spells the token through the lib's
+#     `_ESC_TOKEN`, so this file holds no contiguous copy of it either.
+#
+# Auto-discovered by tests/infra/run_all.sh via the test_*.sh glob; declared
+# `pool` in run-all-classification.manifest (hermetic, load-independent).
 
 set -euo pipefail
 
@@ -43,10 +74,9 @@ _fixture "$_s1_tmpdir" "fixture_pos.rs" \
     '    let deadline = Instant::now() + Duration::from_secs(5);' \
     '}'
 
-# RED: _detect_rust_wallclock_deadline is not yet defined in this file. Run
-# without the implementation, bash reports "command not found" (rc 127) and
-# this assertion fails. The next step defines the function and turns it green.
-# Same two-step shape the sibling guard documents at its own Section 1.
+# The assertion is on rc 1 EXACTLY, so a lib that failed to define the
+# detector -- bash's "command not found", rc 127 -- reds here rather than
+# passing as "flagged".
 _s1_rc=0
 _detect_rust_wallclock_deadline "$_s1_tmpdir" 2>/dev/null || _s1_rc=$?
 assert "Rule A: planted hand-rolled real-clock deadline is flagged (returns 1, not 127/cmd-not-found)" \
@@ -255,12 +285,10 @@ assert "2m: a directory with no .rs files is clean, not an error (returns 0)" \
 
 # ---------------------------------------------------------------------------
 # 2n: Rule A positive, CHECKED_ADD form -- also flagged. `checked_add` is an
-#     equally natural spelling of "build a deadline off the raw clock", and it
-#     was a false negative until this fixture existed: the reviewer of #6438
-#     verified `Instant::now().checked_add(Duration::from_secs(5)).unwrap()`
-#     returned rc 0 from the shipped detector, i.e. the guard's headline claim
-#     ("the fifth instance cannot land silently") was false for anyone who
-#     happened to write it this way.
+#     equally natural spelling of "build a deadline off the raw clock". If
+#     `Instant::now().checked_add(Duration::from_secs(5)).unwrap()` returned
+#     rc 0, the guard's headline claim ("the fifth instance cannot land
+#     silently") would be false for anyone who happened to write it this way.
 # ---------------------------------------------------------------------------
 _s2n_tmpdir="$(mktemp -d)"; _TMPDIRS+=("$_s2n_tmpdir")
 _fixture "$_s2n_tmpdir" "fixture.rs" \
@@ -456,8 +484,8 @@ assert "2y: scalar LOWER bounds in both orders, and non-time accessors, stay cle
 # ---------------------------------------------------------------------------
 # 2z: THE ONE DELIBERATE FALSE POSITIVE, pinned rather than left as folklore.
 #     Both rules scan every physical line, comments included, so a doc comment
-#     that QUOTES a forbidden shape is reported like the real thing. See KNOWN
-#     LIMITS in the header for why exempting `//` lines was rejected: this
+#     that QUOTES a forbidden shape is reported like the real thing. See FALSE
+#     POSITIVE in the lib's header for why `//` lines are not exempted: this
 #     assertion is the checked half of that argument, and it also means a
 #     future decision to exempt them turns THIS fixture red -- a deliberate
 #     choice -- instead of silently widening the guard's blind spot.
@@ -867,7 +895,7 @@ assert "4c-2: the already-baselined record is NOT reported as new" \
 
 # ---------------------------------------------------------------------------
 # 4c-3: BASELINE COMMENTS AND BLANK LINES ARE IGNORED. The committed baseline
-#       opens with a ~55-line `#` header explaining what a row means; if the
+#       opens with a `#` header explaining what a row means; if the
 #       loader counted those as rows, every one of them would be a permanent
 #       stale record and the gate could never be green. Blank lines likewise.
 #       Same stripping rule as tests/infra/run-all-classification.manifest
@@ -1336,15 +1364,12 @@ assert "4e-11: src2 is NOT nested in src -- a string prefix is not a parent" \
 #        exactly this reason -- one rc, so grep's error 2 ("cannot read the
 #        baseline") stays distinguishable from its 1 ("the baseline has no
 #        rows") -- and its doc comment argues at length that a blanket
-#        `|| true` there would collapse the first into a clean pass. Nothing
-#        pinned it. 4e-6 covers a bad ROOT through the ratchet; 4c-3/4c-4 only
-#        ever hand it a readable file.
-#
-#        Verified against the regression it exists to catch, rather than
-#        assumed: replacing the loader's rc handling with a blanket `|| true`
-#        turns this fixture and 4e-13 RED and leaves the other 108 assertions
-#        in this file green -- so the pair is the only thing standing between
-#        that refactor and a guard that passes while reading nothing.
+#        `|| true` there would collapse the first into a clean pass. 4e-6
+#        covers a bad ROOT through the ratchet; 4c-3/4c-4 only ever hand it a
+#        readable file. So this fixture and 4e-13 are the pair that reds when
+#        the loader's rc handling is replaced with a blanket `|| true`, and
+#        they stand between that refactor and a guard that passes while
+#        reading nothing.
 # ---------------------------------------------------------------------------
 _s4e12_tmpdir="$(mktemp -d)"; _TMPDIRS+=("$_s4e12_tmpdir")
 mkdir -p "$_s4e12_tmpdir/src"
@@ -1381,17 +1406,15 @@ assert "4e-13: a missing baseline over a CLEAN tree is rc 2, never a vacuous 0" 
 # ===========================================================================
 # Section 4f: ROOT-SET COMPLETENESS -- is the root LIST itself right?
 #
-# WHY THIS SECTION EXISTS (#6597 review). Every other assertion in this file
-# takes `_LIVE_ROOTS` as given and checks what happens INSIDE it. That left one
-# failure nothing here could see: a genuine Rust test root simply MISSING from
-# the list. The review found exactly that -- gui/src-tauri/src/debug_server/tests,
-# 31 #[test]/#[tokio::test] fns split out of debug_server.rs's `mod tests` for
-# size alone, and a CHILD of debug_server::tests, so recursing
-# gui/src-tauri/src/tests never reaches it -- in the very crate that produced
-# all four historical flakes. Adding one path by hand is how that gap got here,
-# so the fix is the move this guard already made for _ESC_ALLOWLIST_SIZE: the
-# header's "EVERY Rust TEST root" claim becomes CHECKED against the tree
-# (Section 3), and this section pins the primitive that checks it.
+# WHY THIS SECTION EXISTS. Every other check of the live scan takes the live
+# gate's `_LIVE_ROOTS` as given and checks what happens INSIDE it. That leaves
+# one failure none of them can see: a genuine Rust test root simply MISSING
+# from the list -- for example a tests directory that is the CHILD of a
+# production module under src/, which no root's recursion reaches. Adding one
+# path by hand cannot close that, so the fix is the move this guard already
+# makes for _ESC_ALLOWLIST_SIZE: the live gate's "EVERY Rust TEST root" claim
+# is CHECKED against the tree (Section 3), and this section pins the
+# primitive that checks it.
 #
 # `_wallclock_uncovered_test_roots <root>...` reads candidate roots on stdin and
 # prints the UNCOVERED ones on stdout. COVERAGE IS BY PREFIX, not string
@@ -1487,10 +1510,9 @@ assert "4f-5: coverage is tested against every argument, not only the first" \
 c/tests"
 
 # ---------------------------------------------------------------------------
-# 4f-6: TODAY'S BEHAVIOUR, pinned before the scope widens. A tests/ directory
-#       is derived ONCE however many files or levels sit under it, and a
-#       TOP-LEVEL `tests/` is derived too: its path has no leading `/`, which
-#       is the case the first draft of this derivation dropped.
+# 4f-6: A tests/ directory is derived ONCE however many files or levels sit
+#       under it, and a TOP-LEVEL `tests/` is derived too: its path has no
+#       leading `/`, so a derivation keyed on `/tests/` alone would drop it.
 # ---------------------------------------------------------------------------
 _s4f6_rc=0
 _s4f6_out="$(printf '%s\n' 'a/tests/x.rs' 'a/tests/sub/y.rs' 'tests/z.rs' \
@@ -1502,9 +1524,10 @@ assert "4f-6: each tests/ root is derived once, the top-level one included" \
 tests"
 
 # ---------------------------------------------------------------------------
-# 4f-7: THE NEW SCOPE. benches/ and examples/ are candidate roots exactly as
-#       tests/ is -- nested or top-level, one entry per directory. The header's
-#       SCOPE IS CARGO'S TARGET MODEL paragraph argues why; this pins that the
+# 4f-7: BENCHES AND EXAMPLES. benches/ and examples/ are candidate roots
+#       exactly as tests/ is -- nested or top-level, one entry per directory.
+#       The lib header's SCOPE IS CARGO'S TARGET MODEL paragraph argues why;
+#       this pins that the
 #       derivation follows it. C order, like every other list in this file.
 # ---------------------------------------------------------------------------
 _s4f7_rc=0
@@ -1644,7 +1667,8 @@ assert "4g-3: a target under an existing tests/ root is covered (nothing printed
 # 4g-4: only a RELOCATED test, bench or example target is a candidate. A
 #       [[test]] with no `path` defaults to the auto-discovered tests/ (which
 #       the name derivation already covers), and lib, bin and build-script
-#       sources are shipped code, excluded by the header's argument.
+#       sources are shipped code, excluded by the lib header's SCOPE IS
+#       CARGO'S TARGET MODEL paragraph.
 # ---------------------------------------------------------------------------
 _fixture "$_s4g_tmp/pkg" "Cargo.toml" \
     '[package]' \
