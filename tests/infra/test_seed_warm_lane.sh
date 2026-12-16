@@ -3332,9 +3332,7 @@ _q_release_lane_lock
 # BEHAVIOUR: the exit code with and without the flag, on both refusal arms,
 # and the paths where the flag must be inert.
 #
-# The flag string is spelled once here and reused by every case below. In
-# seed's own arg parser it must stay a LITERAL, because dark-factory's
-# capability probe text-greps the lane's copy of the script for it.
+# The flag string is spelled once here and reused by every case below.
 Q11_FLAG="--distinct-lock-refusal-rc"
 # The stderr marker Q13 pins, hoisted here because Q11c doubles as Q13's
 # non-vacuity control (the token must be ABSENT on a success run).

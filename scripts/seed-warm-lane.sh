@@ -367,9 +367,6 @@ Seed mode: CoW-clone a warm base target/ into a pool lane.
                       (--assume-lane-lock-held, --record-base, WAIT=unlimited) --
                       never a usage error, so a caller may pass it unconditionally
                       without replicating this script's internal mode logic.
-                      The flag string above is what dark-factory's capability probe
-                      text-greps the lane's own copy of this script for, so it must
-                      stay a literal in the arg parser.
                       INDEPENDENT of this flag, both refusal arms ALWAYS prefix
                       `LANE_LOCK_CONTENDED:` onto the first stderr line, so
                       `grep LANE_LOCK_CONTENDED` separates lock contention from disk
@@ -461,11 +458,6 @@ while [ $# -gt 0 ]; do
             ASSUME_LANE_LOCK_HELD=1
             shift
             ;;
-        # NOTE: this flag string must stay a LITERAL here. dark-factory's
-        # capability probe text-greps the LANE's own copy of this script for
-        # it (the proven _seed_script_supports_assume_lane_lock_held
-        # mechanism), so a value synthesised from a variable would be
-        # invisible to the probe and the flag would never be passed.
         --distinct-lock-refusal-rc)
             DISTINCT_LOCK_REFUSAL_RC=1
             shift
