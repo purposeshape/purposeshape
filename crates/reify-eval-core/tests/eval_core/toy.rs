@@ -126,7 +126,13 @@ pub struct Cell;
 /// What a cell's read of an i64 at `r` gives it: the value, or none where
 /// it reads absent; a failure is the cell's answer.
 async fn read_term(cx: &Cx, r: &Ref) -> Result<Option<i64>, Failure> {
-    match cx.read::<i64>(r).await {
+    term_read(cx.read::<i64>(r).await, r)
+}
+
+/// What a cell's read of an i64 at `r` gives it once `read` is what it
+/// read there, by `read_term`'s rule.
+fn term_read(read: Outcome<i64>, r: &Ref) -> Result<Option<i64>, Failure> {
+    match read {
         Outcome::Value(value) => Ok(Some(*value)),
         Outcome::Absent => Ok(None),
         Outcome::Failure(wrong @ Failure::WrongType { .. }) => Err(wrong),
@@ -283,7 +289,8 @@ pub struct CallSite {
     pub argument: String,
     pub callee: Declaration,
     /// Whether each request that declares one of the site's children first
-    /// reads the call's binding `BESIDE`, in that same request.
+    /// reads the call's binding `BESIDE`, in that same request: the call
+    /// adds what it reads there once per such request.
     pub beside: bool,
 }
 
@@ -352,10 +359,13 @@ impl CallSite {
 /// numbers as `Link::Site`, given the sum plus `offset`; with `each` true
 /// one child per term i at that chain then `Link::Iteration(i)`, given
 /// term i. A child is the callee with `argument` bound to what it is given,
-/// as a constant. It answers the sum plus each child's i64: a child that
-/// answers absent adds nothing, a child's wrong type is its answer, and any
-/// other failure of a child makes it blocked by that child
-/// (`blocked_by_child`).
+/// as a constant. A site with `beside` asks each child in a request with
+/// `cx.read_all` that first reads the i64 at `BESIDE`, by the cell's rule
+/// for a read: so the read is in the request that declares the child, and
+/// each such request adds what it read there before the child's i64. It
+/// answers the sum plus each child's i64: a child that answers absent adds
+/// nothing, a child's wrong type is its answer, and any other failure of a
+/// child makes it blocked by that child (`blocked_by_child`).
 pub struct Call;
 
 impl Kind for Call {
@@ -396,7 +406,24 @@ async fn called(cx: &Cx) -> Result<i64, Failure> {
     let mut total = sum;
     for site in &calls.0 {
         for (step, argument) in site.children(&terms, sum) {
-            match cx.child::<i64>(step.clone(), site.child(argument)).await {
+            let declaration = site.child(argument);
+            let child = if site.beside {
+                let beside = Ref::binding(BESIDE);
+                let wanted = [
+                    Wanted::from(beside.clone()),
+                    Wanted::child(step.clone(), declaration),
+                ];
+                let [read, child]: [Outcome<i64>; 2] = cx
+                    .read_all::<i64>(&wanted)
+                    .await
+                    .try_into()
+                    .expect("an outcome per item asked");
+                total += term_read(read, &beside)?.unwrap_or(0);
+                child
+            } else {
+                cx.child::<i64>(step.clone(), declaration).await
+            };
+            match child {
                 Outcome::Value(value) => total += *value,
                 Outcome::Absent => {}
                 Outcome::Failure(wrong @ Failure::WrongType { .. }) => return Err(wrong),
