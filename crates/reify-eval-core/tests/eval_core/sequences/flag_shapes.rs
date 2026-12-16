@@ -9,7 +9,9 @@
 
 use std::collections::BTreeSet;
 
-use super::dependence::{Trace, declaration_depended, depended};
+use super::dependence::{
+    Trace, declaration_depended, declared_beside_a_read_that_depended, depended,
+};
 use super::design::ModelPath;
 use super::expected::{Expect, Out};
 use super::reach::Shape;
@@ -60,6 +62,9 @@ fn trial_shapes(trial: &Trial) -> BTreeSet<Shape> {
                 true => Shape::ViewReadChildDeclaredAfterRunDepended,
                 false => Shape::ViewReadChildDeclaredBeforeRunDepended,
             });
+            if !declaration && declared_beside_a_read_that_depended(worked, &own, place) {
+                reached.insert(Shape::ViewReadChildDeclaredBesideARead);
+            }
         }
         let through_passed = worked.read_through_by(place).next().is_some();
         if own.contains(place) && through_passed && !declaration {

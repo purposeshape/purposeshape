@@ -132,6 +132,29 @@ pub fn declaration_depended<T: Trace>(
     on.declaration(trace, path)
 }
 
+/// Whether a call's run declared the child at `path` in the same request
+/// as a read whose answer depended, `depended` being what depended in
+/// `trace`: the places the call's work reached after those it had been
+/// given the answers of when it first declared the child, up to the child
+/// itself, are that request's reads. False where no run declared it, or
+/// the call's work never reached it.
+pub fn declared_beside_a_read_that_depended<T: Trace>(
+    trace: &T,
+    depended: &BTreeSet<ModelPath>,
+    path: &ModelPath,
+) -> bool {
+    let Some((call, given_before)) = trace.declaring_run(path) else {
+        return false;
+    };
+    let request: Vec<&ModelPath> = trace.places_reached(call).skip(given_before).collect();
+    let Some(child) = request.iter().position(|place| *place == path) else {
+        return false;
+    };
+    request[..child]
+        .iter()
+        .any(|place| depended.contains(*place))
+}
+
 mod tests {
     use std::collections::BTreeSet;
 
