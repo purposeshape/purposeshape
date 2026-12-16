@@ -7,6 +7,10 @@
 //! and crate rule `reify-test-support-is-dev-only` keeps that crate a
 //! dev-dependency, which a `[[bin]]` cannot use. The test targets — where the
 //! fast-tier gate runs — register it through `RunnerSet::register`.
+//!
+//! Items a consumer may not use carry `#[allow(dead_code)]`: each test target
+//! compiles its own copy of this module and uses a subset of it
+//! (`parity_gate.rs` needs only [`phase_of`]).
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
@@ -17,6 +21,7 @@ use reify_test_support::check_faithful::{self, FaithfulPhase};
 
 /// The fast-tier `check` runner: `reify check`'s front end on the fixture
 /// file at its own path, through `check_faithful::check_file`.
+#[allow(dead_code)]
 struct FaithfulRunner {
     repo_root: PathBuf,
 }
@@ -63,6 +68,7 @@ pub fn phase_of(phase: FaithfulPhase) -> Phase {
 
 /// The bins' runner set plus the fast-tier `check` runner over the fixtures
 /// under `repo_root`.
+#[allow(dead_code)]
 pub fn faithful_runner_set(repo_root: &Path) -> RunnerSet {
     let mut set = RunnerSet::in_tree();
     set.register(
