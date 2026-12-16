@@ -37,6 +37,7 @@ pub mod panic_capture;
 pub mod prd_gate_probe_set;
 pub mod ptodo_cite_marker;
 pub mod result_parity;
+pub mod rung_ratchet;
 pub mod rust_fixture_scan;
 pub mod sampled_field_fixtures;
 pub mod selector_fixtures;
@@ -75,6 +76,7 @@ pub mod workspace_sweep;
 // - `kernel_doubles`
 // - `mesh_fixtures`, all but `mesh_aabb`, which is re-exported by name below
 // - `result_parity`
+// - `rung_ratchet`
 // - `rust_fixture_scan`
 // - `selector_fixtures`
 // - `stdlib_defaults`
