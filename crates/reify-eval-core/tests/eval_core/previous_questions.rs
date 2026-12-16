@@ -596,6 +596,71 @@ fn a_solve_s_answer_still_holds_after_the_trial_result_it_accepted_is_trimmed() 
     );
 }
 
+/// A FINDING put to Leo under PRD section 6 (task #11997), not a ruled
+/// answer; it FAILS on this branch by design, and stays failing as written
+/// until Leo rules and a later change lands. The model, with the core
+/// keeping one rested-on alternative: S1, the solve over u = 3, 4, 5 with
+/// offset -4, is told s, u and w (4, 4, 4); its solve result is not
+/// deterministic, since its trials ran w, which asked for last time. S2,
+/// offset -5, is asked s alone, and its request is left live: s answers u =
+/// 5, and S2's record displaces S1's. S3, offset -3, is asked s with S2 and
+/// its request still held: s answers u = 3, and S3's record displaces S2's,
+/// with S2's result, though S2's live index points at it (contract 6
+/// "Alternatives": "dropping the oldest together with its result"; contract
+/// 5.5: a result is kept while a live snapshot's index points at it). A
+/// trim removes the results nothing holds. S2 is asked s, w and k again:
+/// the live index still answers with the displaced result, s = 5. Both
+/// requests end, and a fresh core handed the session's non-deterministic
+/// results (contract 5.6, and G0) is asked s on S2's inputs: the displaced
+/// result is not among them, and its trials, handed none of the solve's
+/// own, find no candidate holds.
+#[test]
+fn a_displaced_non_deterministic_solve_answer_is_still_handed_to_a_fresh_core() {
+    let mut core = builder().rested_on_alternatives(1).build();
+    let s1 = core.snapshot(solve_over_warm(&[3, 4, 5], -4));
+    assert_eq!(
+        told(&mut core, &s1, &[&r("s"), &r("u"), &r("w")]),
+        [Got::solution(4), Got::Int(4), Got::Int(4)]
+    );
+    let s2 = toy::edited(&s1, [toy::named("offset", -5_i64)]);
+    let (solving, events) = toy::evaluate_to_idle(&mut core, &s2, &[&r("s")]);
+    let s = toy::got(toy::answer_at(&events, &solving, &r("s")));
+    assert_eq!(s, Got::solution(5), "the trials are cold, w = u");
+    assert_eq!(
+        not_deterministic(&core, toy::Solve::ID),
+        1,
+        "S2's record displaced S1's, with its result"
+    );
+    let s3 = toy::edited(&s2, [toy::named("offset", -3_i64)]);
+    assert_eq!(told(&mut core, &s3, &[&r("s")]), [Got::solution(3)]);
+    assert_eq!(
+        not_deterministic(&core, toy::Solve::ID),
+        1,
+        "S3's record displaced S2's, with its result, though S2 and its request are held"
+    );
+    let trimmed = core.counters().results_trimmed();
+
+    core.trim();
+
+    let trimmed = core.counters().results_trimmed() - trimmed;
+    assert!(trimmed > 0, "the trials' results, which nothing holds");
+    let (reading, events) = toy::evaluate_to_idle(&mut core, &s2, &[&r("s"), &r("w"), &r("k")]);
+    let [session_s, w, k] =
+        [r("s"), r("w"), r("k")].map(|path| toy::got(toy::answer_at(&events, &reading, &path)));
+    core.end(reading);
+    core.end(solving);
+    assert_eq!(
+        session_s, s,
+        "the live index still answers with the displaced result"
+    );
+    assert_eq!(
+        told_by_fresh_core(&core, solve_over_warm(&[3, 4, 5], -5), &["s"]),
+        [s],
+        "a fresh core handed the session's non-deterministic results answers s as the session \
+         did; the session's w = {w:?} and k = {k:?} ({trimmed} results trimmed)"
+    );
+}
+
 /// Whether `request` was ended among `events`.
 fn ended(events: &[Event], request: &Request) -> bool {
     events
