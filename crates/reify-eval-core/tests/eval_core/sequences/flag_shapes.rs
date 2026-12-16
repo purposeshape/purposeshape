@@ -117,12 +117,14 @@ mod tests {
     use super::super::reach::Shape;
     use super::super::reference::Reference;
     use super::shapes;
+    use crate::toy;
 
     /// The shapes this census counts.
-    const FLAGS: [Shape; 9] = [
+    const FLAGS: [Shape; 10] = [
         Shape::ViewReadDidNotDepend,
         Shape::ViewReadChildDeclaredBeforeRunDepended,
         Shape::ViewReadChildDeclaredAfterRunDepended,
+        Shape::ViewReadChildDeclaredBesideARead,
         Shape::ViewReadFailure,
         Shape::ViewReadAbsent,
         Shape::ViewReadArgumentOnTrial,
@@ -154,7 +156,9 @@ mod tests {
 
     /// Every read of the probe root's probe, the nested ones if `nested`:
     /// free, a cell over an input; the first and last children of call,
-    /// whose middle child reads n through the binding x; div, n over zero;
+    /// the first declared in the request that reads n at the call's
+    /// "beside", whose middle child reads n through the binding x; div, n
+    /// over zero;
     /// list/[1], past the count when n is below 2; none, which nothing
     /// declares; sub/m, which reads n only through its scope's argument;
     /// the probe of elems' first element; and the probe of d.
@@ -177,11 +181,12 @@ mod tests {
 
     /// The probe root as the generator draws it, by hand: the root r, a
     /// scope holding the probe over flat/n trying 0 and 2, reading
-    /// `reads`; free; flat; and, if `nested`, elems, a collection counting
-    /// flat/n of scopes passing the count as arg, each holding q, a probe
-    /// over its own k reading own (k and an input), outer (arg and an
-    /// input) and both; and d, holding dq, a probe over its own dk reading
-    /// dc, a cell over dk.
+    /// `reads`; free; flat, whose call reads n at "beside" in the request
+    /// that declares its first child; and, if `nested`, elems, a
+    /// collection counting flat/n of scopes passing the count as arg, each
+    /// holding q, a probe over its own k reading own (k and an input),
+    /// outer (arg and an input) and both; and d, holding dq, a probe over
+    /// its own dk reading dc, a cell over dk.
     fn probe_root(reads: Vec<Bind>, nested: bool) -> Inputs {
         let constraints = u64::try_from(reads.len()).expect("a few reads");
         let mut held = vec![
@@ -194,6 +199,8 @@ mod tests {
         ];
         let mut call = call([input("term")], input("sites"));
         call.bindings.insert(String::from("x"), read(&["n"]));
+        call.bindings
+            .insert(String::from(toy::BESIDE), read(&["n"]));
         let mut sub = scope("sub.m");
         sub.bindings.insert(String::from("arg"), read(&["n"]));
         let flat = members([
@@ -205,7 +212,7 @@ mod tests {
         ]);
         let callee = |more: Option<Bind>| cell(iter::once(constant(int(0))).chain(more));
         let sites = calls_value([
-            site(&[1], false, 0, callee(None)),
+            site(&[1], false, 0, callee(None)).reading_beside(),
             site(&[2], false, 0, callee(Some(passed("x", [])))),
             site(&[3], false, 0, callee(None)),
         ]);
