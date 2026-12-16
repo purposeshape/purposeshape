@@ -1269,6 +1269,11 @@ assert "a complete PATH produces no missing-tool refusal (control)"        b3c_n
 #   jammed      as escapee, but after readiness the listener stops accepting
 #               while staying bound with a full accept queue: every later
 #               connect hangs instead of being refused
+#   stall-teardown
+#               on -TERM it waits for teardown's first port probe, releases
+#               the port, FREEZES the wrapper (SIGSTOP) for longer than the
+#               wrapper's whole teardown deadline, thaws it, then lingers
+#               until -KILL: a teardown stalled mid-free-wait
 #
 # Writes TWO files: <path> (the bash entry point) and <path>.py (the responder).
 # The responder is a separate file rather than a heredoc so the entry point can
@@ -1420,6 +1425,39 @@ if FLAG == "--jam-after-ready":
     # bound.
     _server.socket.listen(0)
 
+if FLAG == "--stall-parent-on-term":
+    # A TEARDOWN STALL, INJECTED INSTEAD OF WAITED FOR. Starvation can freeze the
+    # wrapper between two of its own steps for longer than its whole deadline;
+    # freezing it from here does the same thing deterministically. The wrapper is
+    # this process's PARENT: the entry point `exec`s this file and the wrapper
+    # `setsid`s the serve as a background job of its own.
+    def _stall_parent_then_linger(signum, frame):
+        # THE TRIGGER IS A CONDITION, NOT A SLEEP: the next connection to this
+        # port is teardown's first free-wait probe, so the loop has already
+        # started and its clock is already running.
+        _server.socket.settimeout(None)
+        _conn, _ = _server.socket.accept()
+        _conn.close()
+        _server.server_close()
+        pp = os.getppid()
+        os.kill(pp, signal.SIGSTOP)
+        note("stub-stalled-parent=[%d]" % pp)
+        try:
+            # Longer than the wrapper's whole teardown deadline, which the stub
+            # inherits from the wrapper's environment.
+            time.sleep(int(os.environ.get("REIFY_JC_SERVE_TEARDOWN_DEADLINE", "10")) + 1)
+        finally:
+            # In a `finally` so that nothing which goes wrong above can leave
+            # the wrapper frozen.
+            os.kill(pp, signal.SIGCONT)
+            note("stub-resumed-parent=[1]")
+        # Then behave like --linger-on-term: the port is already free, and only
+        # -KILL removes this process.
+        while True:
+            time.sleep(3600)
+
+    signal.signal(signal.SIGTERM, _stall_parent_then_linger)
+
 if FLAG == "--linger-on-term":
     # CLOSES THE LISTENER ON TERM BUT KEEPS RUNNING. The blind spot a port-only
     # teardown verdict cannot see: the port comes free immediately, so teardown
@@ -1527,6 +1565,10 @@ STUB
             # so this suite's cleanup can still reap it.
             echo 'setsid bash -c '"'"'printf "stub-escapee-pgid=[%s]\n" "$$" >> "$REIFY_JC_SERVE_WITNESS"; exec python3 "$1" "$2" "$3"'"'"' _ "$0.py" "$STUB_PORT" jcodemunch-mcp &' >> "$path"
             echo 'exec sleep 600' >> "$path" ;;
+        stall-teardown)
+            # exec, so the python IS the group leader and its parent is the
+            # wrapper that --stall-parent-on-term freezes.
+            echo 'exec python3 "$0.py" "$STUB_PORT" jcodemunch-mcp --stall-parent-on-term' >> "$path" ;;
         jammed)
             # `escapee`'s shape exactly — the listener is in a session of its
             # own, so it outlives both signals and shares the witness key
@@ -2140,6 +2182,45 @@ b6_lingerer_is_reaped() {
     wait_gone "$pgid" "$RW_PORT" 2
 }
 assert "a serve that frees the port but keeps running is still reaped"     b6_lingerer_is_reaped
+
+# -- a teardown that is itself stalled ----------------------------------------
+#
+# The free-wait's verdict has to come from an observation taken AFTER its last
+# action. A stall — CPU starvation, or a wall-clock step in $SECONDS — can carry
+# the loop's elapsed time past its deadline between two steps. Measured under a
+# loaded host that left a loop holding the observation from BEFORE its own -KILL
+# (reported as a leak with "-KILL: 0"), or, when the stall landed before the
+# escalation point, exiting without ever having sent -KILL.
+#
+# The stub injects that stall rather than waiting for it: see
+# --stall-parent-on-term. THE RUN IS FOREGROUND ON PURPOSE: the suite runs with
+# job control off, so the shell's wait does not return when the wrapper is
+# STOPPED, and it resumes when the stub thaws it. A job-control shell returns
+# from `wait` on a stop.
+#
+# SCALED PAIR: 3 s leaves margin for the stub's STOP to land before the
+# escalation point, and the 3 s -KILL grace leaves margin for kill-to-reap under
+# load. Both are reset on every return path.
+b6_stalled_teardown_observes_its_kill() {
+    local pgid run_rc=0
+    RW_TEARDOWN_DEADLINE=6
+    RW_TEARDOWN_KILL_AFTER=3
+    rw_run stall-teardown true || run_rc=$?
+    RW_TEARDOWN_DEADLINE=""
+    RW_TEARDOWN_KILL_AFTER=""
+    [ "$run_rc" -eq 0 ] || return 1
+    # ANTI-VACUITY: the wrapper really was frozen, for longer than its whole
+    # deadline, and thawed. A LOWER bound only.
+    has_line "$RW_WITNESS" "stub-stalled-parent=" || return 1
+    has_line "$RW_WITNESS" "stub-resumed-parent=[1]" || return 1
+    [ "$RW_ELAPSED" -ge 7 ] || { echo "the run took ${RW_ELAPSED}s: the injected stall (longer than the 6 s deadline) did not happen"; return 1; }
+    [ "$RW_RC" = "0" ] || { printf '%s\n' "the stalled-teardown run exited $RW_RC, expected 0" "$(cat "$RW_ERR")"; return 1; }
+    lacks_line "$RW_ERR" "$M_LEAKED" || return 1
+    pgid="$(witness_field "$RW_WITNESS" stub-pgid)"
+    require_nonempty "recorded stub pgid" "$pgid" || return 1
+    wait_gone "$pgid" "$RW_PORT" 2
+}
+assert "a teardown stalled past its deadline still observes its -KILL before the verdict"  b6_stalled_teardown_observes_its_kill
 
 # -- exits 5-6: the wrapper itself is signalled -------------------------------
 #
