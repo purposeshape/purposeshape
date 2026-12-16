@@ -6,9 +6,7 @@
 //! reads more under a stand-in fails its own test.
 
 use std::cell::RefCell;
-use std::collections::hash_map::DefaultHasher;
-use std::collections::{BTreeSet, HashMap};
-use std::hash::{Hash, Hasher};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use reify_core::{CallChain, DimensionVector, PathName, ValueCellId};
 use reify_eval_core::Ref;
@@ -74,6 +72,10 @@ struct World {
     xs: Vec<f64>,
     /// `Round { radius }` where present, else `Bare`.
     o: Option<f64>,
+    /// Each chain a plate has been made at, numbered in the order the world
+    /// was first shown it. One world answers a case's rounds and then its
+    /// full pass, so both are given the same plate at a chain.
+    plates: RefCell<BTreeMap<CallChain, usize>>,
 }
 
 impl World {
@@ -88,6 +90,7 @@ impl World {
             lo: 1.0,
             xs: vec![1.0, 3.0],
             o: Some(2.0),
+            plates: RefCell::default(),
         }
     }
 
@@ -102,6 +105,7 @@ impl World {
             lo: 1.0,
             xs: vec![4.0],
             o: None,
+            plates: RefCell::default(),
         }
     }
 
@@ -138,14 +142,16 @@ impl World {
             .unwrap_or_else(|| panic!("{} answers only `S`'s parameters, not {at:?}", self.name))
     }
 
-    /// The value of the plate made at `chain`, its thickness its own, so
-    /// distinct calls make distinct values.
+    /// The value of the plate made at `chain`. Its thickness is the
+    /// chain's number, so plates made at distinct chains are distinct
+    /// values, and a set of them never collapses to fewer elements.
     fn made(&self, chain: &CallChain) -> Value {
-        let mut hasher = DefaultHasher::new();
-        chain.hash(&mut hasher);
+        let mut plates = self.plates.borrow_mut();
+        let next = plates.len();
+        let number = *plates.entry(chain.clone()).or_insert(next);
         let t = PathName::new("t").expect("an identifier");
         StructureValue::new(in_entry("Plate"))
-            .with_field(t, length(1.0 + (hasher.finish() % 1000) as f64))
+            .with_field(t, length(1.0 + number as f64))
             .into_value()
     }
 
