@@ -24,6 +24,12 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+// Only its remedy extractor is used here; `run_cargo_run` serves
+// plinecite_baseline.rs, which runs the quoted remedy verbatim.
+#[path = "common/remedy_command.rs"]
+#[allow(dead_code)]
+mod remedy_command;
+
 fn write_file(root: &Path, path: &str, content: &str) {
     let full = root.join(path);
     if let Some(parent) = full.parent() {
@@ -92,15 +98,6 @@ fn expected_severity(category: &str) -> Severity {
         "stale-baseline-entry" | "allow-missing-reason" => Severity::Medium,
         other => panic!("unknown PLINECITE category {other:?}"),
     }
-}
-
-/// The first backticked span of `text` that starts with `cargo run ` — the
-/// extraction `common/remedy_command.rs::quoted_cargo_run` performs.
-fn quoted_cargo_run(text: &str) -> Option<&str> {
-    text.split('`')
-        .skip(1)
-        .step_by(2)
-        .find(|span| span.starts_with("cargo run "))
 }
 
 /// The handle before the ` — ` that opens the rest of the detail. An
@@ -300,24 +297,17 @@ fn a_deleted_ledgered_cite_is_one_medium_stale_row_and_nothing_high() {
 
 /// A moved file's cites are new debt under its new path; the High's detail
 /// names the generator's `--rename` remedy with the citing path filled in.
+/// That the quoted command really carries the rows is
+/// plinecite_baseline.rs's verbatim-run test; this one pins only the token.
 #[test]
 fn a_line_cite_names_the_rename_remedy() {
     let findings = check_fixture(&[(STDLIB, CITING)], &[STDLIB]);
     assert_eq!(findings.len(), 1, "got {findings:#?}");
     let detail = findings[0].detail();
-    let command = quoted_cargo_run(detail)
-        .unwrap_or_else(|| panic!("no backticked `cargo run …` remedy in:\n{detail}"));
-    assert_eq!(
-        command,
-        format!(
-            "cargo run -p reify-audit --bin plinecite-baseline-gen -- --project-root . \
-             --rename <old-path>={STDLIB} --write"
-        ),
-        "the first quoted cargo command is the rename remedy: {detail}"
-    );
+    let command = remedy_command::quoted_cargo_run(detail);
     assert!(
-        detail.contains(&format!("--rename <old-path>={STDLIB}")),
-        "{detail}"
+        command.contains(&format!("--rename <old-path>={STDLIB}")),
+        "the first quoted cargo command is the rename remedy: {detail}"
     );
     assert!(
         detail.contains("`plinecite:allow — <reason>`"),
