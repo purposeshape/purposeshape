@@ -1,9 +1,13 @@
-use reify_ast::{ExprKind, ParsedModule};
+use reify_ast::{ExprKind, ParseErrorKind, ParsedModule};
 use reify_core::{ModulePath, SourceSpan};
 
 use super::bindings::{Binding, BindingKind};
-use super::parse_error_fixtures::{assert_parse_error_spans, parse_error_spans};
-use super::{CursorTarget, DeclOrigin, Trivia, ValueBinding, resolve_cursor, typing_anchor};
+use super::parse_error_fixtures::{
+    MEMBER_CONTINUATION_SRC, assert_parse_error_spans, parse_error_spans,
+};
+use super::{
+    CursorTarget, DeclOrigin, Trivia, ValueBinding, lost_to_recovery, resolve_cursor, typing_anchor,
+};
 use crate::decl_oracle::{decl_name_and_span, name_token_span};
 use crate::test_fixtures::{
     NAMED_DECL_SNIPPETS, PURPOSE_NESTED_MEMBERS, occurrences, span_of, word_occurrences,
@@ -516,6 +520,72 @@ fn the_lost_text_fallback_reads_only_names_inside_a_parse_error() {
     let chain = word_occurrences(source, "chain")[0];
     assert_parse_error_spans(&parsed, chain);
     assert_none("`chain` in lost text", source, &parsed, chain);
+}
+
+#[test]
+fn lost_to_recovery_holds_inside_a_recovery_error_span_and_nowhere_else() {
+    // A recovery error's span is half-open: its start byte is lost text, its
+    // end byte is not.
+    let parsed = parse(LOST_IMPORTED_SUB);
+    let [error] = parsed.errors.as_slice() else {
+        panic!(
+            "fixture: one parse error, the lost statement, got {:?}",
+            parsed.errors
+        );
+    };
+    let (start, end) = (error.span.start as usize, error.span.end as usize);
+    assert!(start < end, "fixture: the error spans text, got {error:?}");
+    assert!(lost_to_recovery(&parsed, start), "the span's start byte");
+    assert!(lost_to_recovery(&parsed, end - 1), "the span's last byte");
+    assert!(!lost_to_recovery(&parsed, end), "the span's end byte");
+
+    // A zero-width error span, as the half-typed `chain a ->` leaves, holds
+    // no offset.
+    let half_typed = "structure def S {\n    param a : Length = 1mm\n    chain a ->\n}\n";
+    let parsed = parse(half_typed);
+    let zero_width = parsed
+        .errors
+        .iter()
+        .find(|error| error.span.start == error.span.end)
+        .unwrap_or_else(|| panic!("fixture: a zero-width error span, got {:?}", parsed.errors));
+    assert!(
+        !lost_to_recovery(&parsed, zero_width.span.start as usize),
+        "a zero-width error span at {:?}",
+        zero_width.span
+    );
+
+    // A clean parse loses nothing anywhere.
+    let clean = "structure S {\n    param d : Length = 2mm\n    let v = d\n}";
+    let parsed = parse_clean(clean);
+    for offset in 0..=clean.len() {
+        assert!(
+            !lost_to_recovery(&parsed, offset),
+            "clean parse at {offset}"
+        );
+    }
+}
+
+#[test]
+fn a_member_continuation_ambiguity_is_no_lost_text() {
+    let source = MEMBER_CONTINUATION_SRC;
+    let parsed = parse(source);
+    let b = word_occurrences(source, "b");
+    assert_eq!(b.len(), 2, "param b, the row-leading use");
+    assert!(
+        parsed
+            .errors
+            .iter()
+            .all(|error| error.kind == ParseErrorKind::MemberContinuationAmbiguity),
+        "fixture: a clean tree, so only continuation errors, got {:?}",
+        parsed.errors
+    );
+    assert_parse_error_spans(&parsed, b[1]);
+
+    assert!(
+        !lost_to_recovery(&parsed, b[1]),
+        "the joined row is in the AST, so nothing was lost"
+    );
+    assert_local(source, &parsed, b[1], "b", BindingKind::Param, b[0]);
 }
 
 // --- typing_anchor ---

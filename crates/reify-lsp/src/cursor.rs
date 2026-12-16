@@ -9,7 +9,7 @@ pub(crate) mod bindings;
 
 use reify_ast::{
     ChainDecl, Declaration, Expr, ExprKind, ForallConnectBody, ImportBinding,
-    MAX_MEMBER_NESTING_DEPTH, MemberDecl, ParsedModule, walk_all_member_bodies,
+    MAX_MEMBER_NESTING_DEPTH, MemberDecl, ParseErrorKind, ParsedModule, walk_all_member_bodies,
 };
 use reify_core::SourceSpan;
 use reify_syntax::{LexicalContext, lexical_context_at};
@@ -80,7 +80,8 @@ pub(crate) enum ValueBinding<'a> {
     /// No local binding captures the name, so it is read as a module-level
     /// name. The binding model does not hold the members a conforming
     /// structure inherits from a trait, so a use of one of those lands here
-    /// as well.
+    /// as well. A name inside text the parse lost (see [`lost_to_recovery`])
+    /// is read as module-level too, without a local-binding lookup.
     ModuleLevel {
         name: &'a str,
     },
@@ -147,15 +148,16 @@ pub(crate) fn resolve_cursor<'a>(
     recovery_tail(parsed, lexical, word, token, offset)
 }
 
-/// Whether the parse lost the text at byte `offset`: some parse error spans
-/// it. Error spans are narrowed to the first fault, so this holds for a
+/// Whether the parse lost the text at byte `offset`: some error that error
+/// recovery raised spans it. A `MemberContinuationAmbiguity` does not count:
+/// it is raised only on a clean tree, whose AST still holds the joined text.
+/// Error spans are narrowed to the first fault, so this holds for a
 /// statement whose error starts at its first token (a paren-less
 /// `sub hole = Hole`, top-level debris), not for every dropped statement.
 pub(crate) fn lost_to_recovery(parsed: &ParsedModule, offset: usize) -> bool {
-    parsed
-        .errors
-        .iter()
-        .any(|error| contains(error.span, offset))
+    parsed.errors.iter().any(|error| {
+        error.kind != ParseErrorKind::MemberContinuationAmbiguity && contains(error.span, offset)
+    })
 }
 
 /// The member a [`CursorTarget::MemberSegment`] names: `member` of the

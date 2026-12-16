@@ -1,6 +1,6 @@
 use super::*;
 use crate::convert::offset_to_position;
-use crate::cursor::parse_error_fixtures::assert_parse_error_spans;
+use crate::cursor::parse_error_fixtures::{MEMBER_CONTINUATION_SRC, assert_parse_error_spans};
 use crate::references::prepare_rename;
 use crate::references::test_support::apply_edits;
 use crate::test_fixtures::{NAMED_DECL_SNIPPETS, occurrences, parse_one_clean, span_of};
@@ -1371,5 +1371,29 @@ fn cross_file_rename_refuses_to_start_in_text_the_parse_lost() {
         ),
         None,
         "rename refuses to start in lost text"
+    );
+}
+
+#[test]
+fn cross_file_rename_starts_on_a_member_continuation_row() {
+    // A `MemberContinuationAmbiguity` is reported on a clean tree, so the
+    // row-leading `b` it spans is still in the AST: no text was lost, and both
+    // rename paths the server picks between admit it.
+    let source = MEMBER_CONTINUATION_SRC;
+    let parsed = reify_syntax::parse(source, ModulePath::single("main"));
+    let b = crate::test_fixtures::word_occurrences(source, "b")[1];
+    assert_parse_error_spans(&parsed, b);
+    let pos = offset_to_position(source, b as u32);
+    let resolver = mock_resolver(HashMap::new());
+
+    let single_file = prepare_rename(source, &parsed, pos);
+    assert!(
+        single_file.is_some(),
+        "contrast: the single-file path admits the row-leading `b`"
+    );
+    assert_eq!(
+        prepare_rename_cross_file(source, &parsed, &main_uri(), pos, &resolver),
+        single_file,
+        "the cross-file path admits it too, at the same token"
     );
 }
