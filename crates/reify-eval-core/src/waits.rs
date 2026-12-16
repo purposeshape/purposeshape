@@ -6,6 +6,12 @@
 //! where it is read, so no reader outside has to count: each wait added,
 //! released or forgotten, each wait `awaits` and `waiters` give, and each
 //! node a walk visits and each wait it follows.
+//!
+//! It also owns the roots of demand, as marks (`Mark`), and keeps up to
+//! date which nodes a demanded path waits on (`demanded`): the reach from
+//! the roots along the waits, asked with a lookup (`is_demanded`,
+//! `awaits_work_on`). Each change that can end a node's demand hands back
+//! the nodes it loosened (`Loosened`).
 
 mod demanded;
 
@@ -13,45 +19,60 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::counters::Bookkeeping;
 use crate::index::NodeKey;
+use crate::snapshot::SnapshotId;
+
+use demanded::{Awaits, Demanded};
+pub(crate) use demanded::{Loosened, Mark};
 
 pub(crate) struct Waits {
-    awaits: BTreeMap<NodeKey, BTreeSet<NodeKey>>,
+    awaits: Awaits,
     awaited_by: BTreeMap<NodeKey, BTreeSet<NodeKey>>,
+    /// Which nodes a demanded path waits on, kept with the waits.
+    demanded: Demanded,
     bookkeeping: Bookkeeping,
 }
 
 impl Waits {
-    /// No waits, each step taken in them counted in `bookkeeping`.
+    /// No waits and no roots, each step taken in them counted in
+    /// `bookkeeping`.
     pub fn new(bookkeeping: Bookkeeping) -> Self {
         Waits {
             awaits: BTreeMap::new(),
             awaited_by: BTreeMap::new(),
+            demanded: Demanded::new(bookkeeping.clone()),
             bookkeeping,
         }
     }
 
-    pub fn add(&mut self, waiter: NodeKey, awaited: NodeKey) {
+    /// Adds the wait of `waiter` on `awaited`. Where `waiter` is not
+    /// demanded, `awaited` is handed back: the wait pulls work no demanded
+    /// path waits on.
+    pub fn add(&mut self, waiter: NodeKey, awaited: NodeKey) -> Loosened {
         self.bookkeeping.count(1);
         self.awaits.entry(waiter).or_default().insert(awaited);
         self.awaited_by.entry(awaited).or_default().insert(waiter);
+        self.demanded.added(&self.awaits, waiter, awaited)
     }
 
     /// Ends every wait on `awaited`, which has been answered, returning the
-    /// waiters that now await nothing.
-    pub fn release(&mut self, awaited: NodeKey) -> Vec<NodeKey> {
+    /// waiters that now await nothing, and what the waits ending loosened.
+    pub fn release(&mut self, awaited: NodeKey) -> (Vec<NodeKey>, Loosened) {
         let mut freed = Vec::new();
-        for waiter in self.awaited_by.remove(&awaited).unwrap_or_default() {
+        let waiters = self.awaited_by.remove(&awaited).unwrap_or_default();
+        for waiter in &waiters {
             self.bookkeeping.count(1);
-            let Some(rest) = self.awaits.get_mut(&waiter) else {
+            let Some(rest) = self.awaits.get_mut(waiter) else {
                 continue;
             };
             rest.remove(&awaited);
             if rest.is_empty() {
-                self.awaits.remove(&waiter);
-                freed.push(waiter);
+                self.awaits.remove(waiter);
+                freed.push(*waiter);
             }
         }
-        freed
+        let ended = waiters.into_iter().map(|waiter| (waiter, awaited));
+        let loosened = self.demanded.ended(&self.awaits, ended);
+        (freed, loosened)
     }
 
     /// The nodes `waiter` awaits.
@@ -118,17 +139,60 @@ impl Waits {
         waiters
     }
 
-    /// Ends every wait of `waiter`, which has been dropped.
-    pub fn forget(&mut self, waiter: NodeKey) {
-        for key in self.awaits.remove(&waiter).unwrap_or_default() {
-            self.bookkeeping.count(1);
-            if let Some(waiters) = self.awaited_by.get_mut(&key) {
-                waiters.remove(&waiter);
-                if waiters.is_empty() {
-                    self.awaited_by.remove(&key);
+    /// Ends every wait of `waiter`, which has been dropped, handing back
+    /// what that loosened.
+    pub fn forget(&mut self, waiter: NodeKey) -> Loosened {
+        self.forget_all([waiter])
+    }
+
+    /// Ends every wait of each of `waiters`, which have been dropped
+    /// together, handing back what that loosened. The waits are cut as
+    /// one, so a part several of them stood over is orphaned once.
+    pub fn forget_all(&mut self, waiters: impl IntoIterator<Item = NodeKey>) -> Loosened {
+        let mut ended = Vec::new();
+        for waiter in waiters {
+            for key in self.awaits.remove(&waiter).unwrap_or_default() {
+                self.bookkeeping.count(1);
+                if let Some(waiters) = self.awaited_by.get_mut(&key) {
+                    waiters.remove(&waiter);
+                    if waiters.is_empty() {
+                        self.awaited_by.remove(&key);
+                    }
                 }
+                ended.push((waiter, key));
             }
         }
+        self.demanded.ended(&self.awaits, ended)
+    }
+
+    /// Puts `mark` on each of `keys`, which are roots of demand while it is
+    /// on them.
+    pub fn mark(&mut self, mark: Mark, keys: impl IntoIterator<Item = NodeKey>) {
+        self.demanded.mark(&self.awaits, mark, keys);
+    }
+
+    /// Takes `mark` off each of `keys`, as one cut, handing back what that
+    /// loosened.
+    pub fn unmark(&mut self, mark: Mark, keys: impl IntoIterator<Item = NodeKey>) -> Loosened {
+        self.demanded.unmark(&self.awaits, mark, keys)
+    }
+
+    /// Makes `keys` the nodes `mark` is on, in place of those it was on,
+    /// handing back what that loosened.
+    pub fn set_marks(&mut self, mark: Mark, keys: impl IntoIterator<Item = NodeKey>) -> Loosened {
+        self.demanded.set_marks(&self.awaits, mark, keys)
+    }
+
+    /// Whether a demanded path waits on `key`: a mark is on it, or a node
+    /// a demanded path waits on awaits it. A lookup.
+    pub fn is_demanded(&self, key: NodeKey) -> bool {
+        self.demanded.is_demanded(key)
+    }
+
+    /// Whether a node a demanded path waits on is on `snapshot`, in any of
+    /// its states. A lookup.
+    pub fn awaits_work_on(&self, snapshot: SnapshotId) -> bool {
+        self.demanded.is_on(snapshot)
     }
 }
 

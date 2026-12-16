@@ -295,7 +295,8 @@ pub(crate) fn released(
     waiting: Waiting<'_>,
 ) -> Answered {
     let (mut resolve, mut follow, mut resume) = (Vec::new(), Vec::new(), Vec::new());
-    for waiter in waits.release(key) {
+    let (freed, _) = waits.release(key);
+    for waiter in freed {
         if waiting.resolving.remove(&waiter) {
             resolve.push(waiter);
         } else if waiting.deferring.remove(&waiter).is_some() {
@@ -336,10 +337,10 @@ pub(crate) fn failed_outside(
     waits: &mut Waits,
     requests: &mut Requests,
 ) -> FailedOutside {
-    waits.forget(key);
+    let _ = waits.forget(key);
     let dropped = waits.waiters(key);
     for waiter in &dropped {
-        waits.forget(*waiter);
+        let _ = waits.forget(*waiter);
     }
     let mut tell = requests.settle(&key);
     tell.retain(|request| !requests.is_owed_final(*request, key));

@@ -590,7 +590,7 @@ impl Executor {
                 break;
             }
             self.resolving.insert(at);
-            self.waits.add(at, parent);
+            let _ = self.waits.add(at, parent);
             if self.in_progress(parent) {
                 return;
             }
@@ -822,7 +822,7 @@ impl Executor {
             path: key.path,
         };
         self.resolving.insert(key);
-        self.waits.add(key, opener);
+        let _ = self.waits.add(key, opener);
     }
 
     /// Works out the child at `path`, which the reader at `reader`, its
@@ -896,7 +896,7 @@ impl Executor {
         let rechecking = self.confirming.end_recheck(key);
         let took_over = self.resolving.remove(&key) || rechecking;
         if took_over {
-            self.waits.forget(key);
+            let _ = self.waits.forget(key);
             self.drop_work_if_unwanted(reader);
         }
         if let Some(work) = self.work_out_declared_by_run(key, declared) {
@@ -943,7 +943,7 @@ impl Executor {
             return self.recheck(key, false);
         }
         if self.waits.awaits(key).any(|awaited| awaited == declarer) {
-            self.waits.forget(key);
+            let _ = self.waits.forget(key);
             self.queue(key);
             self.drop_work_if_unwanted(declarer);
         }
@@ -1082,7 +1082,7 @@ impl Executor {
     /// ruled, esc-10574-4); nobody is told so.
     fn release_joined(&mut self, joiners: Vec<NodeKey>) {
         for joiner in joiners {
-            self.waits.forget(joiner);
+            let _ = self.waits.forget(joiner);
             self.intermediates.forget(joiner);
             self.queue(joiner);
         }
@@ -1143,7 +1143,7 @@ impl Executor {
         recorder::dropped(key, dependence, recipe, indexes, paths, openers);
         self.resolving.remove(&key);
         self.deferring.remove(&key);
-        self.waits.forget(key);
+        let _ = self.waits.forget(key);
         self.intermediates.forget(key);
         let task = self.remove_reader(key);
         self.confirming.dropped(key, &self.indexes);
@@ -1173,7 +1173,7 @@ impl Executor {
     /// forgets it.
     fn miss(&mut self, key: NodeKey) {
         self.readings.remove(&key);
-        self.waits.forget(key);
+        let _ = self.waits.forget(key);
         self.intermediates.forget(key);
         let lookup = self
             .remove_lookup(key)
@@ -1234,7 +1234,7 @@ impl Executor {
                     state: key.state,
                     path,
                 };
-                self.waits.add(key, node);
+                let _ = self.waits.add(key, node);
                 self.ensure(node);
             }
         }
@@ -1247,7 +1247,7 @@ impl Executor {
     /// too, as a lookup there misses.
     fn answer_again(&mut self, key: NodeKey) {
         self.confirming.end_recheck(key);
-        self.waits.forget(key);
+        let _ = self.waits.forget(key);
         let parent = self.paths.parent(key.path).map(|(parent, _)| NodeKey {
             state: key.state,
             path: parent,
@@ -1257,7 +1257,7 @@ impl Executor {
         match parent {
             Some(parent) if !self.answered(parent) && !declared_by_run => {
                 self.resolving.insert(key);
-                self.waits.add(key, parent);
+                let _ = self.waits.add(key, parent);
                 self.ensure(parent);
             }
             _ => self.work(Work::Resolve(key)),
@@ -1699,7 +1699,7 @@ impl Executor {
             path: key.path,
         };
         self.deferring.insert(key, reached);
-        self.waits.add(key, there);
+        let _ = self.waits.add(key, there);
         self.ensure(there);
     }
 
@@ -1822,7 +1822,7 @@ impl Executor {
         let Some(run) = self.in_progress.joinable(at, key, &self.waits) else {
             return self.miss(key);
         };
-        self.waits.add(key, run);
+        let _ = self.waits.add(key, run);
         self.in_progress.join(key, run);
         if key.state.view.is_some() {
             return;
@@ -2010,7 +2010,7 @@ impl Executor {
         declaration: &Arc<Declaration>,
     ) {
         for node in &nodes {
-            self.waits.add(key, *node);
+            let _ = self.waits.add(key, *node);
         }
         for (path, child) in to_declare {
             if !self.is_reader(key) {
