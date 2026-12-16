@@ -126,7 +126,7 @@ entry that holds it as it will read.
 | `examples/best_practices/discrete_choice.ri` | (a) 81 `param side : Real = auto(free)` | drop the word `free`; a bound: `    constraint side > 0` after line 82 (`constraint side * side == 1` has the two roots ±1) | `crates/reify-eval/tests/harness_corpus_gates/best_practices_constraint_gate.rs::best_practices_corpus_satisfies_every_constraint` (its `EXPECTED_INDETERMINATE` row for `discrete_choice.ri` keeps its place; its reason text names `auto(free)` and the SHARP EDGE paragraph and is reworded). `examples/best_practices/INDEX.md` line 59 (the row quotes `param b : Bool = auto(free)`). `.claude/skills/reify-design/SKILL.md` lines 95-97. Manifest `solution-set-completeness` grep `what CP-SAT will bring` expect absent: stays true. GUI pin: yes | `FreeAutoOnValue` line 81 |  `solve-sources/discrete-choice` |
 | `examples/continuous_cost_min.ri` | (a) 70; (c) 81 `minimize unit_cost * (thickness / 1mm)` beside `thickness > 2mm` | drop the word `free`; a number that changes: `CostMinBracket.thickness` 2.040 mm → above 2 mm and at most 2.001 mm, with the note that the bound is strict | `crates/reify-eval/tests/continuous_cost_min_example_e2e.rs::continuous_cost_min_example_resolves_off_boundary_and_emits_info` (its range 2 mm < t < 2.5 mm stands; its `RobustnessFloorApplied` asserts go). GUI pin: yes | `FreeAutoOnValue` line 70 | carried: `solve-searches/cost-objective-on-a-strict-bound-decided-just-inside` (`CostMinBracket` verbatim, plain `auto`) |
 | `examples/cost_robustness_tradeoff.ri` | (a) 154, 164, 174, 187; (b) 160, 170, 180; (c) 160, 170, 180 | deleted, with the tests that read it | `crates/reify-eval/tests/cost_robustness_tradeoff_example_e2e.rs` (every test reads `EXAMPLE_PATH` or asserts the form). GUI pin: yes | `FreeAutoOnValue` lines 154, 164, 174, 187; `CostRobustnessTradeoffNotAccepted` lines 160, 170, 180 | none (deleted) |
-| `examples/fea_bracket_minimize_mass.ri` | (a) 90 | drop the word `free` | `crates/reify-compiler/tests/harness_compilation_surface/fea_bracket_minimize_mass_example.rs::fea_bracket_minimize_mass_example_compiles_and_pins_the_design_loop` (zero Errors; the template found): stands. `crates/reify-eval/tests/harness_fea_solver_e2e/fea_bracket_minimize_mass_e2e.rs::fea_bracket_minimize_mass_example_converges_to_an_interior_thickness` (thickness strictly interior): stands. `crates/reify-eval/tests/no_stale_undef_invariant_gate.rs` (names its template at line 1255). `scripts/heavy-test-filter-lib.sh` and `tests/infra/test_heavy_filter_atoms.sh` name the e2e module only. GUI pin: yes | `FreeAutoOnValue` line 90 |  `solve-sources/fea-bracket-minimize-mass` |
+| `examples/fea_bracket_minimize_mass.ri` | (a) 90 | drop the word `free` | `crates/reify-compiler/tests/harness_compilation_surface/fea_bracket_minimize_mass_example.rs::fea_bracket_minimize_mass_example_compiles_and_pins_the_design_loop` (zero Errors; the template found; `thickness.kind.is_auto_free()`): that assertion goes, the rest stands (section "Rust tests"). `crates/reify-eval/tests/harness_fea_solver_e2e/fea_bracket_minimize_mass_e2e.rs::fea_bracket_minimize_mass_example_converges_to_an_interior_thickness` (thickness strictly interior): stands. `crates/reify-eval/tests/no_stale_undef_invariant_gate.rs` (names its template at line 1255). `scripts/heavy-test-filter-lib.sh` and `tests/infra/test_heavy_filter_atoms.sh` name the e2e module only. GUI pin: yes | `FreeAutoOnValue` line 90 |  `solve-sources/fea-bracket-minimize-mass` |
 | `examples/integration_corner_cases.ri` | (a) 174, 175 (`AutoFreeMulti.x`, `.y`) | drop the word `free` (lines 174 and 175); its other features keep their tests | `crates/reify-eval/tests/integration_corner_cases.rs::auto_free_multiple_solutions` and `crates/reify-eval/tests/m11_full_integration.rs::corner_auto_free` (at least two `Satisfied` results for `AutoFreeMulti`, the `constrained(x)`/`constrained(y)` lines); `m11_full_integration.rs::corner_determinacy_states` (`AutoFreeMulti.x`, `.y` are `DeterminacyState::Auto`). Both run the solver-less checker, where a plain `auto` is `Auto` too. GUI pin: yes | `FreeAutoOnValue` lines 174, 175 |  `solve-sources/integration-corner-cases` |
 | `examples/integration_full_v01.ri` | (a) 137 `param load_free : Length = auto(free)` | drop the word `free` | `crates/reify-eval/tests/integration_full_v01.rs`, `incremental_integration.rs` and `m11_full_integration.rs` read the whole file (`full_v01_determinacy_auto_cells`: `load_auto`, `load_free` are `Auto`; `full_v01_all_constraints_satisfied`: the `load_free` brackets are the expected Indeterminates of the solver-less checker), and `crates/reify-cli/tests/harness_cli/cli_integration_smoke.rs::check_integration_full_v01_succeeds`, `::build_integration_full_v01_compiles_without_panic`. `crates/reify-doc/tests/fmt_html_tests.rs` and `fmt_markdown_tests.rs` mirror its structure inline and do not read it. GUI pin: yes; `gui/src/__tests__/reifyGrammarCorpus.test.ts` cites its line numbers in comments | `FreeAutoOnValue` line 137 |  `solve-sources/integration-full-v01` (disputed, esc-12088-1) |
 | `examples/interpolation.ri` | (a) 33 `let gap : Length = auto(free)` | OPEN (section "Open") | `crates/reify-cli/tests/harness_cli/cli_string_interp_eval.rs` (`Demo.undef_demo = "gap is undef"`, exit 0). GUI pin: yes | `FreeAutoOnValue` line 33 | none (open) |
@@ -366,3 +366,127 @@ and a line in braces counted as its writer's change an answer, not a
 compile. The reports of an objective that reaches below, including the port
 of `ObjectiveInert`, are leaf ψ₅'s (#12089), not yet built; the class (c) to
 (e) sources in the table say what each would meet.
+
+## Rust tests
+
+What each Rust test the rulings change needs at the switch. Granularity:
+one row per test function for an integration test (`crates/*/tests/**`,
+`gui/src-tauri/src/tests/`) that reads a listed source or asserts a removed
+thing; one row per file for the `#[cfg(test)]` unit tests inside the old
+code that implements a removed form, which leave with that code (task
+#10551's, not this leaf's); one row per file for tests whose subject is only
+the syntax of `auto(free)` or the type-argument and placement forms, which
+are unchanged (the form still parses, and the refusal of a value written
+`auto(free)` is the second output's, decision D14). Each test was found at
+`76e793ee5d` and read; the seat return's Part 3 was the starting list.
+
+Searches, over `*.rs` outside the corpus tree, each hit mapped to the test
+function that holds it (directly, or through a `const` source or a helper
+it calls): the path and stem of every source of "The sources" (path
+strings, `include_str!`, consts such as `BALANCE_FIXTURE_PATH`,
+`MONEY_FIXTURE_PATH`, `whole_model_cost_min_example_path`); for
+`auto(free)`, `git grep -n -E 'auto\s*\(\s*free\s*\)|auto_param_free|is_auto_free|resolved via auto|free:\s*true' -- '*.rs'`;
+for the margin, `RobustnessFloor|robustness_floor|ROBUSTNESS_FLOOR|floored_lo`
+and the numbers 1.02, 2.04, 3.06; for the tradeoff form,
+`cost_robustness_tradeoff|COST_TRADEOFF|CostTradeoff`; for inheritance and
+the sub-body warning, `inherited from|INHERIT_AMBIGUOUS|InheritAmbiguous|SUBBODY_OBJECTIVE|SubbodyObjective|objective_inherit`;
+for the merged problem, `merged_cluster|mwhole|bt4|bt5|whole_model`. Hits in
+comments only, and hits of the same words in unrelated senses (a
+snapshot's inheritance in `reify-eval-core`, topology attributes, a
+relation's `free` degree count), are not rows.
+
+"Code" is the second output's refusal of the source the test reads, from
+"The generator's check"; blank where the test reads no source or the second
+output accepts it.
+
+### Readers of a class (a) source
+
+| test | what it reads or asserts | what it needs at the switch | code |
+|---|---|---|---|
+| `crates/reify-cli/tests/harness_cli_check/cli_check.rs::check_objective_no_conflict_exits_success_without_mnemonic` | `objective_no_conflict.ri`: `reify check` exits 0 and stderr holds no `E_OBJECTIVE_CONFLICT` | stands, with the source's `free` dropped (`S.mass`, `S.cost` 1 mm each, one rank) | `FreeAutoOnValue` 11, 12 |
+| `crates/reify-eval/tests/harness_corpus_gates/best_practices_constraint_gate.rs::best_practices_corpus_satisfies_every_constraint` | every `examples/best_practices/` file; its `EXPECTED_INDETERMINATE` row for `discrete_choice.ri` gives the reason "`DiscreteChoice.side` (an `auto(free)` param) is undefined on this check surface" and cites the SHARP EDGE paragraph | the row keeps its place; its reason text is reworded with the source (a bound added, `free` dropped); the rest stands | `FreeAutoOnValue` 81 |
+| `crates/reify-compiler/tests/harness_compilation_surface/fea_bracket_minimize_mass_example.rs::fea_bracket_minimize_mass_example_compiles_and_pins_the_design_loop` | `fea_bracket_minimize_mass.ri`: zero Errors, the template found, `thickness.kind.is_auto()`, and `thickness.kind.is_auto_free()` ("must be `auto(free)`, not strict `auto`", a runtime-cost contract) | an assertion goes: `thickness.kind.is_auto_free()`, with its cost rationale; the rest stands (`is_auto()` holds of a plain `auto`). The measured cost of the e2e atom in `scripts/heavy-test-filter-lib.sh` is premised on the free form and is re-measured with it | `FreeAutoOnValue` 90 |
+| `crates/reify-eval/tests/harness_fea_solver_e2e/fea_bracket_minimize_mass_e2e.rs::fea_bracket_minimize_mass_example_converges_to_an_interior_thickness` | the example: thickness converges strictly inside its bounds | stands (decided by its objective) | `FreeAutoOnValue` 90 |
+| `crates/reify-eval/tests/no_stale_undef_invariant_gate.rs` (its list of example templates, line 1255) | names the template `fea_bracket_minimize_mass` | stands: the edit keeps the template | |
+| `crates/reify-eval/tests/integration_corner_cases.rs::auto_free_multiple_solutions` | `integration_corner_cases.ri`: at least two `Satisfied` results for `AutoFreeMulti` under the solver-less checker | stands (a plain `auto` is unresolved under that checker too); its name and messages name `auto(free)` and are reworded | `FreeAutoOnValue` 174, 175 |
+| `crates/reify-eval/tests/m11_full_integration.rs::corner_auto_free` | the same, through the m11 harness | stands, as above | `FreeAutoOnValue` 174, 175 |
+| `crates/reify-eval/tests/m11_full_integration.rs::corner_determinacy_states` | `AutoFreeMulti.x`, `.y` are `DeterminacyState::Auto` | stands: a plain `auto` is `Auto` too | `FreeAutoOnValue` 174, 175 |
+| `crates/reify-eval/tests/integration_full_v01.rs::all_constraints_satisfied`, `::total_constraint_count_meets_threshold` (through `check_canonical`) | `integration_full_v01.ri`: no `Violated`, exactly the two `load_free` brackets `Indeterminate` under the solver-less engine, at least 40 results | stands: a plain `auto` is unresolved under that engine too; the comment that explains the two brackets by `auto(free)` is reworded | `FreeAutoOnValue` 137 |
+| `crates/reify-eval/tests/m11_full_integration.rs::full_v01_determinacy_auto_cells` | `Assembly.load_auto` and `Assembly.load_free` are `Auto` | stands | `FreeAutoOnValue` 137 |
+| `crates/reify-eval/tests/m11_full_integration.rs::full_v01_all_constraints_satisfied`; `crates/reify-eval/tests/incremental_integration.rs::edit_height_inrange_still_satisfied`, `::edit_height_below_width_triggers_ordering_violation`, `::edit_position_x_determinacy_predicates_hold` | the whole file; the comments explain the `load_free` brackets by `auto(free)` | stands; the comments are reworded | `FreeAutoOnValue` 137 |
+| `crates/reify-cli/tests/harness_cli/cli_integration_smoke.rs::check_integration_full_v01_succeeds`, `::build_integration_full_v01_compiles_without_panic` | the file checks and builds | stands | `FreeAutoOnValue` 137 |
+| `crates/reify-cli/tests/harness_cli/cli_string_interp_eval.rs::eval_interpolation_all_checkpoints` | `interpolation.ri`: stdout holds `Demo.undef_demo = "gap is undef"` | OPEN, with its source (section "Open") | `FreeAutoOnValue` 33 |
+| `crates/reify-eval/tests/harness_fea_solver_e2e/multi_aspect_objective_example_e2e.rs::multi_aspect_objective_positive_resolves_and_is_dimension_coherent` | `multi_aspect_objective.ri`: no Errors, no `ObjectiveDimensionIncoherent`, thickness finite and strictly above 2 mm | stands: the new answer, above 2 mm and at most 2.001 mm, is strictly above 2 mm | `FreeAutoOnValue` 67 |
+| `crates/reify-eval/tests/harness_engine/discrete_default_on_e2e.rs::discrete_balance_lets_fixture_resolves_to_exact_balancing_bools` | `discrete_balance_lets.ri`: `[true, false, true, false, true, false]` | the number stands; what picks it changes from declaration order to the added `maximize f1` | `FreeAutoOnValue` 9-14 |
+| `crates/reify-eval/tests/harness_engine/discrete_default_on_e2e.rs::discrete_balance_lets_fixture_resolves_identically_across_evals` | the same answer on every eval | stands, as above | `FreeAutoOnValue` 9-14 |
+| `crates/reify-compiler/tests/harness_auto_binding/one_sided_auto_tests.rs::f2_one_sided_auto_free_fixture_compiles_clean` | `driver_parity_one_sided_auto_free.ri` (`include_str!`): compiles with no one-sided refusal | deleted, with `driver_parity_one_sided_auto_free.ri` | `FreeAutoOnValue` 16 |
+| `crates/reify-eval/tests/harness_auto_resolution/one_sided_auto_refusal_e2e.rs::f2_one_sided_auto_free_is_not_refused` | the same file (`include_str!`): not refused, and the "resolved via auto(free)" warning | deleted, with the same file | `FreeAutoOnValue` 16 |
+| `crates/reify-cli/tests/harness_cli/cli_one_sided_auto.rs::check_accepts_the_one_sided_auto_free_twin` | the same file (`ONE_SIDED_FREE`): `reify check` exits 0 | deleted, with the same file; the file's three other tests, on `driver_parity_one_sided_auto.ri`, stand | `FreeAutoOnValue` 16 |
+
+### Tests that assert `auto(free)` for a value
+
+Inline sources and problems built in Rust; none reads a listed source.
+
+| test | what it asserts | what it needs at the switch |
+|---|---|---|
+| `crates/reify-eval/tests/resolution.rs::auto_free_threads_to_solver_and_warns` | `problem.auto_params[0].free` ("expected AutoParam.free=true for auto(free) cell") and a warning containing "resolved via auto(free)" | deleted, with the free mode for a value |
+| `crates/reify-eval/tests/resolution.rs::auto_free_emits_warning_diagnostic` | a warning containing "resolved via auto(free)" and naming `thickness` | deleted, with the free mode for a value |
+| `crates/reify-eval/tests/underdetermined.rs::no_double_emit_for_unconstrained_auto_free_param_with_unique_false_solver` | an `auto(free)` cell is not flagged `W_UNDERDETERMINED` (the `is_auto_free()` gate) | deleted, with the free mode for a value |
+| `crates/reify-eval/tests/underdetermined.rs::an_auto_free_cell_is_still_never_flagged_under_the_closure` | the same under the closure | deleted, with the free mode for a value |
+| `crates/reify-eval/tests/underdetermined.rs::no_double_emit_for_unconstrained_auto_param_with_active_solver` | for a plain `auto`, one `W_UNDERDETERMINED` and zero "resolved via auto(free)" warnings | an assertion goes: the count of "resolved via auto(free)" warnings, vacuous once the warning is gone; the rest stands |
+| `crates/reify-eval/tests/harness_auto_resolution/auto_binding_sites_remaining_resolution.rs::connect_param_auto_free_resolves_determined` | `connect a -> b : ConnType { gain = auto(free) }`: no Errors, a non-unique warning, `gain` Determined | deleted, with the free mode for a value; its strict twin stands |
+| `crates/reify-eval/tests/harness_auto_resolution/auto_binding_sites_remaining_resolution.rs::let_auto_free_underdetermined_emits_warning_and_scalar` | `let m : Length = auto(free)` with no constraint: a non-unique warning and a Determined scalar | deleted, with the free mode for a value; its strict twin `let_auto_strict_underdetermined_emits_error` stands |
+| `crates/reify-eval/tests/harness_auto_resolution/auto_sub_override_resolution.rs::sub_override_auto_free_non_unique_emits_warning` | `bore = auto(free)` in a sub's braces: a non-unique warning, `A.b.bore` Determined | deleted, with the free mode for a value; its strict twin stands |
+| `crates/reify-eval/tests/solver_optimality_unproven.rs::engine_does_not_derive_unique_from_completeness_at_alpha` | an objective model whose `x` is `auto(free)` (the doc comment: "`auto(free)` is what makes the candidate's `unique` flag OBSERVABLE"), and "not uniquely determined" | deleted, with the free mode for a value: its subject is the `unique` flag of a free-mode candidate |
+| `crates/reify-eval/tests/stdlib_prelude_tests.rs::prelude_function_resolves_in_constraint_solver_path` | `param x : Length = auto(free)` under `x < symmetric_tolerance(15mm, 5mm).upper_limit` (20 mm); no Errors ("only the auto(free) non-unique warning is expected") | the inline source drops `free` and needs a bound: with `x < 20mm` alone, "By what fits" answers "none found"; with `constraint x > 0mm` added, `x` is 10 mm. Its subject, a prelude function in a constraint, stands |
+| `crates/reify-eval/tests/harness_engine/stdlib_material_preset_density_e2e.rs::minimize_objective_reading_defaulted_preset_density_resolves_auto_thickness` | `DENSITY_OBJECTIVE_SRC` (`thickness = auto(free)`, `thickness > 3mm`, `minimize mass`): thickness resolved through the preset density | the inline source drops `free`; the answer is just above 3 mm (a strict bound); the assertions (finite, above 3 mm, below the test's upper bound, the mass coherent) stand |
+| `crates/reify-eval/tests/harness_fea_solver_e2e/fea_in_the_loop_producer.rs::solve_elastic_static_dispatches_real_result_inside_minimize_where_loop` | an FEA result inside a `minimize ... where` loop over an `auto(free)` thickness (chosen to skip the uniqueness re-solve) | the inline source drops `free`; the assertions (a real result dispatched in the loop) stand |
+| `crates/reify-cli/tests/harness_cli_check/cli_check.rs::check_gates_geometry_fed_by_an_unresolved_auto_on_both_arms` | `param t : Length = auto(free)` feeding `box(t, ...)`, with only a purpose's `t >= 2mm`: the box's argument is unresolved on `eval` and `check` | the inline source drops `free`; the assertion stands: `t` has no objective and one bound, so it answers "none found" and stays unresolved |
+| `crates/reify-eval/tests/joint_drive_expansion_boundary.rs::bt3_objective_and_constraint_position_cost_is_expanded` | `budget : Money = auto(free)`: `cost(...)` expanded in the objective and the constraint | the inline source drops `free`; the assertions (expansion) stand |
+| `crates/reify-eval/tests/joint_drive_expansion_boundary.rs::bt6a_intra_template_let_cycle_with_an_auto_and_an_objective_still_errors` | `t : Length = auto(free)` in a let cycle: "circular let-binding dependency" | the inline source drops `free`; the assertion stands |
+| `crates/reify-eval/tests/harness_constraint_verdicts/objective_consumption_e2e.rs::no_progress_solve_with_a_dropped_objective_reports_nothing`, `::dropped_objective_in_a_failing_scope_reports_nothing`, `::unconstrained_objective_reports_unconsumed`, `::unconstrained_objective_leaves_the_undef_classification_alone` | inline `param a : Real = auto(free)` models: the old engine's `E_OBJECTIVE_UNCONSUMED` reported or not | the inline sources drop `free`; what they assert is the old engine's `E_OBJECTIVE_UNCONSUMED`, which no ruling of this list changes |
+| `crates/reify-compiler/tests/harness_doc_chunks/solving_chunk_smoke.rs::the_objective_caveats_the_solving_chunk_documents_still_hold` | the solving chunk's cases, two of them "auto(free), two-sided [2mm, 6mm], minimize/maximize thickness": 4 mm with the free-mode warning | two cases go with the free mode for a value, together with the chunk's free-mode paragraph (`crates/reify-mcp/src/tools/chunks/solving.md`); the strict cases pin the old engine's answers to an objective over a closed bracket, which the switch re-checks under the solve plan (no ruling of this list) |
+| `crates/reify-compiler/tests/harness_result_annotation/objective_conflict.rs::inert_objective_with_an_unrelated_auto_in_scope_errors`, `::objective_reading_an_auto_directly_is_compile_clean`, `::objective_through_a_let_that_reads_an_auto_is_not_inert`, `::guarded_auto_free_let_read_by_an_objective_is_compile_clean` | inline mirrors of `dic_min_unread.ri` and `dic_min_unconstrained.ri` (`pg-drift:allow`) and their variants, writing `auto(free)`: the old compiler's `E_OBJECTIVE_INERT` or its absence | the inline sources drop `free`; each verdict stands (an objective that reads no unknown is still `ObjectiveInert`) |
+| `crates/reify-compiler/tests/harness_auto_binding/auto_binding_sites_remaining_tests.rs::let_auto_free_emits_auto_free_cell`, `::construction_named_arg_auto_free_emits_scoped_auto_free_cell`, `::connect_param_auto_free_emits_scoped_auto_free_cell` | the old compiler mints an `AutoFree` cell for a value written `auto(free)` | deleted, with the free mode for a value; each strict twin stands |
+| `crates/reify-compiler/tests/harness_auto_binding/auto_sub_override_tests.rs::sub_override_auto_free_emits_scoped_auto_free_cell`, `::sub_override_auto_free_forward_declared_child_emits_scoped_cell` | the same for `auto(free)` in a sub's braces | deleted, with the free mode for a value; each strict twin stands |
+| `crates/reify-compiler/tests/harness_auto_binding/guarded_auto_let_tests.rs::guarded_free_auto_let_mints_auto_free_cell` | the same for a guarded `let` | deleted, with the free mode for a value; the strict twin stands |
+| `crates/reify-compiler/tests/harness_diagnostics_robustness/boundary2_producer.rs::compile_auto_free_param`, `::compile_mixed_auto_and_auto_free`, `::compile_auto_free_in_port_param`, `::compile_auto_free_in_guarded_param`, `::compile_priv_auto_free_param_is_private_and_auto` | a value written `auto(free)` compiles to a free `auto` cell (in a port, under a guard, `priv`) | deleted, with the free mode for a value; the strict producers beside them stand |
+| `crates/reify-compiler/tests/harness_structure_declarations/struct_ctor_field_conformance_tests.rs::named_argument_for_an_auto_free_param_is_not_an_unknown_field`, `::arity_ceiling_counts_auto_free_params_too`, `::g_i8_dimensionless_real_given_int_stays_silent` | inline sources with an `auto(free)` param or argument: no unknown-field or over-arity diagnostic | the inline sources drop `free`; the assertions stand (the first two then repeat their strict twins and may go as duplicates) |
+| `crates/reify-compiler/tests/harness_langcore/priv_member_visibility_tests.rs::priv_auto_param_in_port_compiles_to_visibility_private` | `priv param aux : Length = auto(free)` in a port: `Visibility::Private` | the inline source drops `free`; the assertion stands |
+| `crates/reify-compiler/tests/harness_auto_binding/auto_not_at_binding_site_tests.rs::function_call_free_auto_emits_auto_not_at_binding_site`, `::trait_static_call_free_auto_emits_auto_not_at_binding_site`, `::ad_hoc_selector_free_auto_emits_auto_not_at_binding_site` | `auto(free)` outside a binding site is refused | unchanged: a refusal stays a refusal |
+| `crates/reify-constraints/tests/solver_integration.rs::free_auto_skips_uniqueness_returns_unique_false`, `::free_auto_resolves_underdetermined_system`; `crates/reify-constraints/tests/one_sided_auto_refusal.rs::r4_one_sided_free_auto_is_not_refused` | the old solver's free mode, set in Rust (`free: true`): uniqueness skipped, an underdetermined system resolved, a one-sided free unknown not refused | no value source reaches the free mode after the switch; each goes or stays with the old solver's `free` flag, which the placement form also uses (task #10551) |
+
+**Unchanged, one row per file.** Solver-level problems built in Rust that
+set `free: true` incidentally, so as not to test uniqueness: no source is
+read and no form of the language is asserted, so no ruling of this list
+changes them (whether the old solver's flag outlives the value form is
+#10551's): `crates/reify-constraints/tests/{component_routing_tests.rs, implication_solve.rs, registry_tests.rs, resolution_seam_determinism.rs, solver_toleranced_acceptance.rs}`,
+`solver_integration.rs` (its other 23 tests),
+`solver_integration/{objective_validation.rs, solves.rs}`. The type-argument
+form (ruling "Keep both as they are"):
+`crates/reify-compiler/tests/harness_auto_binding/{auto_type_arg_lowering_tests.rs, auto_type_param_backtracking_tests.rs, auto_type_param_monomorphize_tests.rs, auto_type_param_multi_param_tests.rs, auto_type_param_phase_c_tests.rs, auto_fallback_soundness.rs, auto_backjumping_real_source.rs}`,
+`crates/reify-eval/tests/harness_auto_resolution/{auto_backtracking_e2e.rs, auto_type_param_value_population_e2e.rs, auto_type_param_topology_trigger_tests.rs}`,
+`crates/reify-eval-source/tests/definition_list/specialisations.rs`. The
+placement form: `crates/reify-constraints/tests/{relate_solve_tests.rs, relate_scaling_tests.rs}`,
+`crates/reify-eval/tests/{relate_solve_e2e.rs, relate_mount_origin_e2e.rs}`,
+`crates/reify-compiler/tests/harness_relate/relate_threading_tests.rs`. The
+syntax of `auto(free)` only (parse, lower, display, hover):
+`crates/reify-syntax/tests/harness_syntax/{boundary1_producer.rs, derived_sub_arm_parser_tests.rs}`,
+`crates/reify-syntax/tests/harness_syntax_grammar/{auto_binding_sites_grammar_tests.rs, auto_type_arg_tests.rs}`,
+`crates/reify-syntax/tests/harness_syntax_lowering/{auto_binding_sites_lowering_tests.rs, relate_at_auto_lowering_tests.rs}`,
+`tree-sitter-reify/tests/{derived_sub_grammar_tests.rs, relate_at_auto_grammar_tests.rs, sketch_grammar_tests.rs}`,
+`crates/reify-lsp/src/hover/tests.rs` (`hover_on_auto_free_param_shows_auto_free`),
+`crates/reify-ast/tests/child_enumeration.rs`,
+`gui/src-tauri/src/tests/engine_tests.rs` (`unit_hint_from_default_literal_returns_none_for_a_non_dimensioned_default`,
+a lexical case list). The ruling's own tests on the second output:
+`crates/reify-eval-source/tests/solve_source/free_auto_value.rs` and this
+leaf's generator fixtures under `sources_that_stop_compiling/`.
+
+**Unit tests inside the old code, one row per file.** The `#[cfg(test)]`
+tests of the old code's free `auto` cell and flag go with that code at the
+switch (task #10551's, not this leaf's): `crates/reify-ir/src/constraint.rs`
+(`auto_param_with_free_flag`), `crates/reify-compiler/src/member_cell_decls.rs`
+(`build_param_value_cell_decl_auto_branch_skips_compile_default`, over
+`free` in `[true, false]`) and `crates/reify-eval/src/graph.rs`
+(`is_auto_cell_predicate`). The other `src` unit tests the search finds set
+`free: false` on a struct literal or use the word in another sense.
