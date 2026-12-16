@@ -1,17 +1,18 @@
 //! Group E of the designs file, "The core's own bookkeeping": designs whose
 //! cost lies in the core's own bookkeeping between bodies, which no counter
-//! of main sees. Each test asserts that every answer told is a fresh
-//! core's, and index entries touched where that is meaningful; the bound on
-//! bookkeeping steps is added by the leaf the designs file names, the first
-//! that can show it, and each test's doc comment says which: leaf β (task
-//! #11524), which adds the counter, for what main does today; leaf γ (task
-//! #11515) for what only the rule's test at a costly step exercises. Each
-//! design has a protocol of its own, written in its test.
+//! of main saw. Each test asserts that every answer told is a fresh core's,
+//! and index entries touched where that is meaningful; the bound on
+//! bookkeeping steps (`Counters::bookkeeping_steps`) is added by the leaf
+//! the designs file names, the first that can show it, and each test's doc
+//! comment says which: leaf β (task #11524), which adds the counter, for
+//! what main does today; leaf γ (task #11515) for what only the rule's test
+//! at a costly step exercises. Each design has a protocol of its own,
+//! written in its test.
 //!
 //! The row "Nothing waits, N paths demanded" names group A's designs S4,
 //! S7, S8, S9 and WIDTH, which nothing_costly.rs already holds: there is no
-//! new test for it here, and β adds its bound (at most a constant for each
-//! demanded path) to those tests.
+//! new test for it here, and β asserts its bound (at most a constant for
+//! each demanded path) in those tests (`nothing_costly::nothing_waits`).
 
 use std::collections::BTreeMap;
 
@@ -181,15 +182,18 @@ fn wide_end(k: u64, s: u64) -> (Vec<(InputKey, Input)>, Vec<Path>) {
 /// turn it is ended, or, with `replace`, its demand is replaced by nothing.
 /// There is no edit. No answer is told to that request, `drain` leaves
 /// nothing running, and a later request for the same K children answers as
-/// a fresh core does.
+/// a fresh core does. The bookkeeping steps taken from the end or the
+/// replacement through the drain are linear in K and in s
+/// (`Figure::Linear`), as leaf β, task #11524, asserts here.
 fn ended_before_any_turn(points: &[Point], replace: bool) {
-    bench::owned_by(Owner::Beta, BOOKKEEPING_BOUND);
+    let mut taken = Vec::new();
     for point in points {
         let (inputs, wanted) = wide_end(point.n, point.m());
         let (mut core, _) = Kinds::BENCH.core();
         let snapshot = core.snapshot(inputs.clone());
         let request = core.evaluate(&snapshot, toy::demand(&wanted), Budget::unlimited());
         let id = request.id();
+        let before = core.counters().bookkeeping_steps();
         let kept = match replace {
             true => {
                 core.replace_demand(&request, Demand::default());
@@ -201,6 +205,7 @@ fn ended_before_any_turn(points: &[Point], replace: bool) {
             }
         };
         core.drain();
+        taken.push(core.counters().bookkeeping_steps() - before);
         let told = toy::answers(&core.take_events(), id).len();
         assert_eq!(told, 0, "no answer is told to the request, at {point:?}");
         assert_eq!(
@@ -215,22 +220,30 @@ fn ended_before_any_turn(points: &[Point], replace: bool) {
         let fresh = bench::fresh_at(&Kinds::BENCH, inputs, &wanted);
         bench::assert_as_fresh(*point, &wanted, &told, &fresh);
     }
+    let linear = Meets(Figure::Linear);
+    bench::expect_counts(points, &taken, "bookkeeping steps", linear);
 }
 
 /// WIDE-END's points (K, s): the designs file's halved, at which each test
-/// took 14.5 s and 15.4 s alone in the dev profile.
-const WIDE_END: [Point; 3] = [pair(500, 5), pair(500, 500), pair(5000, 5)];
+/// took 14.5 s and 15.4 s alone in the dev profile; and (5,000, 50), which
+/// leaf β adds. From (500, 5) each axis grows tenfold to it, so a count
+/// with a term in K times s, which grows linearly along each axis alone,
+/// grows a hundredfold there and fails `Figure::Linear`: ending the K
+/// children one at a time, each re-hanging the path of s above them, is
+/// such a count.
+const WIDE_END: [Point; 4] = [pair(500, 5), pair(500, 500), pair(5000, 5), pair(5000, 50)];
 
 /// WIDE-END, the request ended before any turn, at (K, s). The bound on
 /// bookkeeping steps (linear in K and in s; 2K + 2s + 1 as scratched) is
-/// added by leaf β, task #11524.
+/// asserted here, by leaf β, task #11524.
 #[test]
 fn wide_end_a_request_for_k_children_ended_before_any_turn() {
     ended_before_any_turn(&WIDE_END, false);
 }
 
 /// WIDE-END, the request's demand replaced by nothing before any turn, at
-/// (K, s). The bound on bookkeeping steps is added by leaf β, task #11524.
+/// (K, s). The bound on bookkeeping steps is asserted here, by leaf β,
+/// task #11524.
 #[test]
 fn wide_end_a_demand_for_k_children_replaced_by_nothing_before_any_turn() {
     ended_before_any_turn(&WIDE_END, true);
@@ -265,12 +278,14 @@ fn fail_fan(k: u64, s: u64) -> (Vec<(InputKey, Input)>, Vec<Path>) {
 /// request, a pending one included, is a fresh core's, whose request is run
 /// to rest at once.
 ///
-/// The bound on bookkeeping steps (linear; K + 2s + 3 as scratched) is
-/// added by leaf β, task #11524.
+/// The bookkeeping steps taken across that `wait` and `run` are linear in K
+/// and in s (`Figure::Linear`; K + 2s + 3 as scratched), as leaf β, task
+/// #11524, asserts here.
 #[test]
 fn fail_fan_k_readers_of_a_node_that_fails_outside_the_inputs() {
-    bench::owned_by(Owner::Beta, BOOKKEEPING_BOUND);
-    for point in [pair(100, 100), pair(1000, 10), pair(1000, 1000)] {
+    let points = [pair(100, 100), pair(1000, 10), pair(1000, 1000)];
+    let mut taken = Vec::new();
+    for point in points {
         let (inputs, readers) = fail_fan(point.n, point.m());
         let (mut core, _) = Kinds::BENCH.core();
         let snapshot = core.snapshot(inputs.clone());
@@ -281,8 +296,10 @@ fn fail_fan_k_readers_of_a_node_that_fails_outside_the_inputs() {
             Turn::SectionsRunning(2),
             "gate and slow run, at {point:?}"
         );
+        let before = core.counters().bookkeeping_steps();
         core.wait();
         core.run();
+        taken.push(core.counters().bookkeeping_steps() - before);
         let told = told_all(&core.take_events(), &request, &readers);
         core.end(request);
         core.drain();
@@ -305,6 +322,8 @@ fn fail_fan_k_readers_of_a_node_that_fails_outside_the_inputs() {
             "every reader is told, at {point:?}"
         );
     }
+    let linear = Meets(Figure::Linear);
+    bench::expect_counts(&points, &taken, "bookkeeping steps", linear);
 }
 
 /// DEMANDED-CHAIN: elements, which reads a count and declares and reads
