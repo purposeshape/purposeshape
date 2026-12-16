@@ -14,6 +14,9 @@
 //! instance it is passed the subjects, and passes them on to each
 //! constraint ([`crate::subject_bindings`]).
 
+use std::ops::RangeInclusive;
+use std::slice;
+
 use reify_core::{ElementKey, PathElement};
 use reify_eval_core::{Cx, Declaration, Hash128, Kind, KindId, Produced, Ref, Step};
 use reify_eval_source::Unit;
@@ -100,24 +103,6 @@ impl Values {
         )
     }
 
-    /// The position of the last value; none where there is no value, and
-    /// for a set, whose members are at their keys.
-    fn last_position(&self) -> Option<u64> {
-        match self {
-            Values::Range { first, last } => Some(last.abs_diff(*first)),
-            Values::List(values) => (values.len() as u64).checked_sub(1),
-            Values::Set(_) => None,
-        }
-    }
-
-    /// A set's members at their keys; none for a range or a list.
-    fn members(&self) -> &[(ElementKey, CellResult)] {
-        match self {
-            Values::Set(members) => members,
-            Values::Range { .. } | Values::List(_) => &[],
-        }
-    }
-
     /// The value at `element`: for a range or a list the one at its
     /// position, none past the last; for a set the member at its key, none
     /// for a key it does not hold; none for any other element.
@@ -141,17 +126,14 @@ impl Values {
 
     /// The step of each value, yielded in order without being built up
     /// front: a range's and a list's by position, a set's by key.
-    fn steps(&self) -> impl Iterator<Item = Step> + '_ {
-        let positions = self
-            .last_position()
-            .into_iter()
-            .flat_map(|last| 0..=last)
-            .map(|position| step_map::element(&PathElement::Index(position)));
-        let members = self
-            .members()
-            .iter()
-            .map(|(key, _)| step_map::element(&PathElement::SetMember(*key)));
-        positions.chain(members)
+    fn steps(&self) -> Steps<'_> {
+        match self {
+            Values::Range { first, last } => Steps::Positions(Some(0..=last.abs_diff(*first))),
+            Values::List(values) => {
+                Steps::Positions((values.len() as u64).checked_sub(1).map(|last| 0..=last))
+            }
+            Values::Set(members) => Steps::Members(members.iter()),
+        }
     }
 
     fn content(&self) -> Hash128 {
@@ -169,6 +151,27 @@ impl Values {
                 content_of(&(2u8, contents))
             }
         }
+    }
+}
+
+/// The steps of a block's values ([`Values::steps`]).
+enum Steps<'a> {
+    /// A range's or a list's, one per position from the first to the last;
+    /// none where there is no value.
+    Positions(Option<RangeInclusive<u64>>),
+    /// A set's, one per member at its key, in the order of the keys.
+    Members(slice::Iter<'a, (ElementKey, CellResult)>),
+}
+
+impl Iterator for Steps<'_> {
+    type Item = Step;
+
+    fn next(&mut self) -> Option<Step> {
+        let element = match self {
+            Steps::Positions(positions) => PathElement::Index(positions.as_mut()?.next()?),
+            Steps::Members(members) => PathElement::SetMember(members.next()?.0),
+        };
+        Some(step_map::element(&element))
     }
 }
 
@@ -278,7 +281,7 @@ mod tests {
     use reify_eval_core::{Kind, Step};
     use reify_ir::{Value, members_by_element_key};
 
-    use super::{BlockValues, ForallValuesKind, Values};
+    use super::{BlockValues, ForallValuesKind, Steps, Values};
     use crate::cause::Undefined;
     use crate::cell_result::CellResult;
     use crate::declarations::{self, SummaryReads};
@@ -349,7 +352,10 @@ mod tests {
     #[test]
     fn the_widest_range_is_held_by_its_ends() {
         let widest = Values::range(i64::MIN, true, i64::MAX, true);
-        assert_eq!(widest.last_position(), Some(u64::MAX));
+        let Steps::Positions(Some(positions)) = widest.steps() else {
+            panic!("a range's steps are by position");
+        };
+        assert_eq!(positions, 0..=u64::MAX);
         assert_eq!(
             widest.at(&PathElement::Index(u64::MAX)),
             Some(int(i64::MAX))
