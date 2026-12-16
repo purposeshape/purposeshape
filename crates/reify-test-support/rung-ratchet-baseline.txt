@@ -47,7 +47,9 @@ crates/reify-compiler/tests/harness_auto_binding/auto_type_param_phase_a_tests.r
 crates/reify-compiler/tests/harness_auto_binding/guarded_auto_let_tests.rs
 crates/reify-compiler/tests/harness_auto_binding/one_sided_auto_tests.rs
 crates/reify-compiler/tests/harness_compilation_surface/compile_builder_smoke_tests.rs
+crates/reify-compiler/tests/harness_compilation_surface/design_trees_smoke.rs
 crates/reify-compiler/tests/harness_compilation_surface/doc_propagation_tests.rs
+crates/reify-compiler/tests/harness_compilation_surface/examples_smoke.rs
 crates/reify-compiler/tests/harness_compilation_surface/meta_compile_tests.rs
 crates/reify-compiler/tests/harness_compilation_surface/pragma_compile_tests.rs
 crates/reify-compiler/tests/harness_compilation_surface/purpose_compile_tests.rs
@@ -73,6 +75,7 @@ crates/reify-compiler/tests/harness_doc_chunks/arity_gate_probe.rs
 crates/reify-compiler/tests/harness_doc_chunks/call_arity_gate.rs
 crates/reify-compiler/tests/harness_doc_chunks/construction_boundary_chunk_smoke.rs
 crates/reify-compiler/tests/harness_doc_chunks/enums_chunk_option_smoke.rs
+crates/reify-compiler/tests/harness_doc_chunks/enums_chunk_shadowing_smoke.rs
 crates/reify-compiler/tests/harness_doc_chunks/geometry_chunk_smoke.rs
 crates/reify-compiler/tests/harness_doc_chunks/module_compile.rs
 crates/reify-compiler/tests/harness_doc_chunks/signature_fixtures.rs
@@ -90,6 +93,7 @@ crates/reify-compiler/tests/harness_geometry_solver/geometry_traits_sweep_infere
 crates/reify-compiler/tests/harness_geometry_solver/geometry_traits_tests.rs
 crates/reify-compiler/tests/harness_geometry_solver/geometry_traits_user_asserted_tests.rs
 crates/reify-compiler/tests/harness_geometry_solver/solver_elastic_static_stdlib_compile.rs
+crates/reify-compiler/tests/harness_geometry_solver/solver_elastic_tests.rs
 crates/reify-compiler/tests/harness_geometry_solver/solver_hint_payload_tests.rs
 crates/reify-compiler/tests/harness_geometry_solver/solver_hint_tests.rs
 crates/reify-compiler/tests/harness_geometry_solver/structural_physical_spec_shape.rs
@@ -128,6 +132,7 @@ crates/reify-compiler/tests/harness_mechanics/modal_analysis_stdlib_compile.rs
 crates/reify-compiler/tests/harness_mechanics/modal_direction_conformance.rs
 crates/reify-compiler/tests/harness_mechanics/modal_mechanism_compile.rs
 crates/reify-compiler/tests/harness_mechanics/modal_options_validation_tests.rs
+crates/reify-compiler/tests/harness_mechanics/rotational_closure_dimension_types.rs
 crates/reify-compiler/tests/harness_mechanics/tensegrity_stdlib_tests.rs
 crates/reify-compiler/tests/harness_mechanics/trajectory_stdlib_compile.rs
 crates/reify-compiler/tests/harness_mechanics/world_sentinel_typing_tests.rs
@@ -146,6 +151,7 @@ crates/reify-compiler/tests/harness_modules_ports/task_1570_tests.rs
 crates/reify-compiler/tests/harness_modules_ports/user_defined_unit_tests.rs
 crates/reify-compiler/tests/harness_modules_ports_name_resolution/name_env_policy_tests.rs
 crates/reify-compiler/tests/harness_modules_ports_name_resolution/ns_p4_parity_tests.rs
+crates/reify-compiler/tests/harness_modules_ports_stdlib/ports_prelude_test.rs
 crates/reify-compiler/tests/harness_modules_ports_stdlib/ports_stdlib_compile.rs
 crates/reify-compiler/tests/harness_modules_ports_stdlib/standard_joint_library_tests.rs
 crates/reify-compiler/tests/harness_patterns/enum_unknown_type_param_tests.rs
