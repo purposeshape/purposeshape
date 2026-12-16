@@ -55,7 +55,11 @@ fn alias_cycle_reports_cycle_then_unresolved() {
     assert_eq!(
         diagnostics(&module),
         vec![
-            (Severity::Error, None, "circular type alias 'C1'".to_string()),
+            (
+                Severity::Error,
+                None,
+                "circular type alias 'C1'".to_string()
+            ),
             (
                 Severity::Error,
                 Some(DiagnosticCode::UnresolvedType),
