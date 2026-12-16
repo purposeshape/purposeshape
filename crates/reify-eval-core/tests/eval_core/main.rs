@@ -41,6 +41,7 @@ mod failures;
 mod fold;
 mod growth;
 mod hash;
+mod how_groups_are_formed;
 mod inheritance;
 mod inherited_children;
 mod inherited_unfinished;
