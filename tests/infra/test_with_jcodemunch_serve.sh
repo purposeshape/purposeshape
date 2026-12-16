@@ -2544,4 +2544,18 @@ assert "a listener whose accept queue is full is reported $M_LEAKED, not taken f
 assert "the jammed-listener leak report names the port"                      b7_jam_names_port
 assert "a jammed-listener leak on an otherwise-successful run exits non-zero" b7_jam_nonzero
 
+# The suite's own probe is not the wrapper's (see port_is_free), so it has to be
+# held to the same standard on its own: a listener that is bound but not
+# accepting is a HELD port. Run while the jammed escapee is still alive, which it
+# is until _reap_stub_groups at suite exit, with its accept queue already full
+# from the wrapper's teardown probes.
+b7_jam_is_not_free_to_the_suite_probe() {
+    if port_is_free "$B7J_PORT"; then
+        echo "the suite's own port_is_free reported port $B7J_PORT as free while the jammed listener still holds it"
+        return 1
+    fi
+    return 0
+}
+assert "the suite's own free-probe does not mistake the jammed listener for a free port"  b7_jam_is_not_free_to_the_suite_probe
+
 test_summary
