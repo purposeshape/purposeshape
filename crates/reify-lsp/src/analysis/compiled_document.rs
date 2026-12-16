@@ -11,11 +11,13 @@ use reify_core::{ContentHash, SourceSpan};
 use reify_eval::LoadedProgram;
 use tower_lsp::lsp_types::Range;
 
-/// A compiled document, immutable once built.
+/// A compiled document, immutable once built: always a program, whether it
+/// was compiled from a file (`program::compile_program`) or as a detached
+/// entry (`program::compile_detached_entry`).
 pub(crate) struct CompiledDocument {
     /// The module the document is evaluated as: a program's evaluation module.
     module: Arc<CompiledModule>,
-    program: Option<LoadedProgram>,
+    program: LoadedProgram,
     eval_cache_key: ContentHash,
     /// How many of `module.templates`, from the front, the document itself
     /// declares (its program entry's templates); the rest are imported, and
@@ -24,22 +26,13 @@ pub(crate) struct CompiledDocument {
 }
 
 impl CompiledDocument {
-    pub(crate) fn single_file(module: CompiledModule) -> Self {
-        Self {
-            eval_cache_key: module.content_hash,
-            declared_templates: module.templates.len(),
-            module: Arc::new(module),
-            program: None,
-        }
-    }
-
     pub(crate) fn program(parsed: &ParsedModule, program: CompiledProgram) -> Self {
         let loaded = LoadedProgram::new(program);
         Self {
             eval_cache_key: program_eval_cache_key(&parsed.path.0.join("."), loaded.program()),
             declared_templates: loaded.program().entry().templates.len(),
             module: Arc::clone(loaded.evaluated()),
-            program: Some(loaded),
+            program: loaded,
         }
     }
 
@@ -47,11 +40,10 @@ impl CompiledDocument {
         &self.module
     }
 
-    /// The program this document was compiled as, `None` for a single-file
-    /// compile.
+    /// The program this document was compiled as.
     #[cfg(test)]
-    pub(crate) fn loaded_program(&self) -> Option<&LoadedProgram> {
-        self.program.as_ref()
+    pub(crate) fn loaded_program(&self) -> &LoadedProgram {
+        &self.program
     }
 
     /// This document as `engine` evaluates it. A program is loaded into
@@ -62,19 +54,11 @@ impl CompiledDocument {
     /// document keeps its copy, and every engine it is loaded into gets its
     /// own (the program is behind an `Arc`, so the copy is cheap).
     pub(crate) fn loaded_into(&self, engine: &mut reify_eval::Engine) -> Self {
-        match &self.program {
-            Some(program) => Self {
-                module: engine.load(program.clone()),
-                program: Some(program.clone()),
-                eval_cache_key: self.eval_cache_key,
-                declared_templates: self.declared_templates,
-            },
-            None => Self {
-                module: Arc::clone(&self.module),
-                program: None,
-                eval_cache_key: self.eval_cache_key,
-                declared_templates: self.declared_templates,
-            },
+        Self {
+            module: engine.load(self.program.clone()),
+            program: self.program.clone(),
+            eval_cache_key: self.eval_cache_key,
+            declared_templates: self.declared_templates,
         }
     }
 
@@ -151,10 +135,7 @@ mod tests {
             ),
         );
 
-        let program = document
-            .loaded_program()
-            .expect("an importing document compiles as a program")
-            .program();
+        let program = document.loaded_program().program();
         assert!(
             !program.entry().templates.iter().any(|t| t.name == "Pulley"),
             "the entry holds only its own templates"

@@ -328,20 +328,22 @@ fn constraint_depends_on_unregistered_optimized_compute(
 mod tests {
     use super::*;
     use crate::convert::span_to_range;
-    use crate::diagnostics::document_compile::compile_document;
+    use crate::analysis::{DocumentInput, EngineMode, analyse};
     use crate::test_fixtures::{FEA_BEARING_SRC, FEA_WITH_AUTO_PARAM_SRC, test_uri};
     use reify_compiler::cfg::CfgSet;
-    use reify_constraints::SimpleConstraintChecker;
-    use reify_core::{ModulePath, Severity, VersionId};
+    use reify_core::{Severity, VersionId};
 
-    /// `source` compiled by the production route and evaluated once on the
-    /// engine `EvalState::new()` builds: solver-free, with no compute
-    /// trampoline registered.
+    /// `source` compiled by the production route (`analyse`), loaded into
+    /// the engine `EvalState::new()` builds (solver-free, with no compute
+    /// trampoline registered), and evaluated once there.
     fn compile_and_eval(source: &str) -> (CompiledDocument, reify_eval::Engine) {
-        let parsed = reify_compiler::parse_with_stdlib(source, ModulePath::single("test"));
-        let document = compile_document(&parsed, source, &test_uri(), &CfgSet::host_default());
-        let compile_errors: Vec<_> = document
-            .module()
+        let cfg = CfgSet::host_default();
+        let analysis = analyse(
+            DocumentInput::parse(source, &test_uri(), &cfg),
+            EngineMode::Untraced,
+        );
+        let compile_errors: Vec<_> = analysis
+            .compiled()
             .diagnostics
             .iter()
             .filter(|d| d.severity == Severity::Error)
@@ -350,11 +352,8 @@ mod tests {
             compile_errors.is_empty(),
             "fixture sanity: the source must compile without errors; got: {compile_errors:#?}"
         );
-        let mut engine = reify_eval::Engine::new(
-            reify_eval::SolverPosture::SolverFree,
-            Box::new(SimpleConstraintChecker),
-            None,
-        );
+        let mut engine = crate::analysis::new_engine(EngineMode::Untraced);
+        let document = analysis.document().loaded_into(&mut engine);
         let _ = engine.eval(document.module());
         (document, engine)
     }

@@ -180,9 +180,16 @@ impl DocumentStore {
         Self::default()
     }
 
-    pub fn open(&mut self, uri: Url, text: String, version: i32) {
-        let state = DocumentState::new(uri.clone(), text, version, self.session_cfg.clone());
-        self.documents.insert(uri, Arc::new(state));
+    /// Open the document at `uri` and return its state, as stored.
+    pub fn open(&mut self, uri: Url, text: String, version: i32) -> Arc<DocumentState> {
+        let state = Arc::new(DocumentState::new(
+            uri.clone(),
+            text,
+            version,
+            self.session_cfg.clone(),
+        ));
+        self.documents.insert(uri, Arc::clone(&state));
+        state
     }
 
     pub fn update(&mut self, uri: &Url, text: String, version: i32) -> bool {

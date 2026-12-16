@@ -315,8 +315,8 @@ impl ReifyLanguageServer {
         })
     }
 
-    /// Run the diagnostics pipeline for `text`/`uri` and forward the log
-    /// lines it returns, yielding the diagnostics to publish.
+    /// Run the diagnostics pipeline `run` on the eval state and forward the
+    /// log lines it returns, yielding the diagnostics to publish.
     ///
     /// The one spelling of what `did_open` and `did_change` both do between
     /// their two brief [`ServerState`] write-lock scopes. Extracted so the
@@ -335,11 +335,13 @@ impl ReifyLanguageServer {
     /// This runs on the handler's own task, not through `blocking_work`:
     /// awaiting the pool here would let the next edit notification run first
     /// and reorder edits. See PRD `docs/prds/v0_6/tooling-front-end.md` §12 Q2.
-    fn evaluate_and_forward_logs(&self, text: &str, uri: &Url) -> Vec<Diagnostic> {
+    fn evaluate_and_forward_logs(
+        &self,
+        run: impl FnOnce(&mut EvalState) -> crate::diagnostics::DiagnosticsResult,
+    ) -> Vec<Diagnostic> {
         let (diagnostics, log_messages) = {
             let mut eval_state = self.lock_eval_state();
-            let result =
-                crate::diagnostics::compute_diagnostics_with_state(&mut eval_state, text, uri);
+            let result = run(&mut eval_state);
             (result.diagnostics, result.log_messages)
         };
         for line in log_messages {
@@ -476,7 +478,7 @@ impl LanguageServer for ReifyLanguageServer {
             state.documents.set_session_cfg(cfg.clone())
         };
         if cfg_changed {
-            self.lock_eval_state().adopt_session_cfg(cfg);
+            *self.lock_eval_state() = EvalState::new();
         }
 
         Ok(InitializeResult {
@@ -511,16 +513,19 @@ impl LanguageServer for ReifyLanguageServer {
         let text = params.text_document.text;
         let version = params.text_document.version;
 
-        // Brief write lock: store the document
-        {
+        // Brief write lock: store the document, keeping the stored state so the
+        // diagnostics pass fills the very caches the providers read.
+        let document = {
             let mut state = self.state.write().await;
-            state.documents.open(uri.clone(), text.clone(), version);
-        }
+            state.documents.open(uri.clone(), text, version)
+        };
 
         // Eval and the forwarding of its log lines run outside the RwLock,
         // using only the eval_state Mutex — see `evaluate_and_forward_logs`,
         // which is the single spelling of this step for both handlers.
-        let diagnostics = self.evaluate_and_forward_logs(&text, &uri);
+        let diagnostics = self.evaluate_and_forward_logs(|eval_state| {
+            crate::diagnostics::compute_document_diagnostics(eval_state, &document)
+        });
 
         // Brief write lock: capture diagnostics
         {
@@ -556,11 +561,15 @@ impl LanguageServer for ReifyLanguageServer {
         // today `TauriNotificationSink`, which re-enters the GUI event bus.
         // Holding this lock across it would queue every other
         // did_open/did_change/did_close behind third-party code.
-        let known = {
+        let document = {
             let mut state = self.state.write().await;
-            state.documents.update(&uri, text.clone(), version)
+            if state.documents.update(&uri, text.clone(), version) {
+                state.documents.get(&uri)
+            } else {
+                None
+            }
         };
-        if !known {
+        if document.is_none() {
             // The channel is a `window/logMessage` notification on the same
             // stdout JSON-RPC stream the client must already drain to receive
             // responses (task #6329). `ClientSink` hands it to a spawned
@@ -587,16 +596,12 @@ impl LanguageServer for ReifyLanguageServer {
             // call site.
             //
             // ONE DELIBERATE RESIDUAL: diagnostics/eval_guard.rs's
-            // `SkippedEval::report_to_log` still writes to stderr. Out of
-            // scope for #6329 because `skip_reason` has two production
-            // entry points and one of them (`AnalysisContext::from_parsed`)
-            // has no channel to route to — deciding how a sinkless pure
-            // entry point reports is a separate design question. The hazard
-            // class above is already absent there regardless: that site is
-            // throttled by `LAST_REPORTED_SKIP` to one line per distinct
-            // (content hash, offending cell), so client-controlled unbounded
-            // repetition cannot occur. Tracked by follow-up ticket
-            // tkt_0RTP61GCD8ZNWFYCPH9Q3AZYCR.
+            // `SkippedEval::report_to_log` still writes to stderr, out of
+            // scope for #6329. The hazard class above is absent there
+            // regardless: that site is throttled by `LAST_REPORTED_SKIP` to
+            // one line per distinct (content hash, offending cell), so
+            // client-controlled unbounded repetition cannot occur. Tracked by
+            // follow-up ticket tkt_0RTP61GCD8ZNWFYCPH9Q3AZYCR.
             self.sink.log_message(LogLine {
                 typ: MessageType::WARNING,
                 message: format!(
@@ -608,8 +613,13 @@ impl LanguageServer for ReifyLanguageServer {
 
         // Eval and the forwarding of its log lines run outside the RwLock,
         // using only the eval_state Mutex — see `evaluate_and_forward_logs`,
-        // which is the single spelling of this step for both handlers.
-        let diagnostics = self.evaluate_and_forward_logs(&text, &uri);
+        // which is the single spelling of this step for both handlers. A
+        // stored document shares its compile with the providers; an unknown
+        // URI is diagnosed from its text alone.
+        let diagnostics = self.evaluate_and_forward_logs(|eval_state| match &document {
+            Some(document) => crate::diagnostics::compute_document_diagnostics(eval_state, document),
+            None => crate::diagnostics::compute_diagnostics_with_state(eval_state, &text, &uri),
+        });
 
         // Brief write lock: capture diagnostics
         {

@@ -1663,3 +1663,82 @@ fn analyse_compiles_once_and_builds_its_check_lazily_once() {
     assert_eq!(census::checks_of(&text), 1, "the check is built once");
     assert_eq!(census::compiles_of(&text), 1, "checking does not recompile");
 }
+
+// ── analyse's two compile routes under strict stdlib visibility ─────────────
+//
+// Ported from the retired diagnostics/document_compile.rs (γ₂ #9326): the
+// diagnostics pass now reads `analyse`'s compile, so its routing is pinned here.
+
+const GPA_BODY: &str = "structure def Plate {\n    param e : Pressure = 200GPa\n}\n";
+
+fn compile_errors(analysis: &Analysis) -> Vec<&reify_core::Diagnostic> {
+    analysis
+        .compiled()
+        .diagnostics
+        .iter()
+        .filter(|d| d.severity == Severity::Error)
+        .collect()
+}
+
+/// Strict visibility (stdlib-namespace κ #5503): an import-free file writing
+/// a std unit draws the NS-V2 fix-it Error.
+#[test]
+fn an_import_free_document_writing_a_std_unit_gets_the_fixit() {
+    let uri = Url::parse("file:///reify-lsp-routing/plate.ri").expect("uri");
+    let cfg = CfgSet::host_default();
+
+    let analysis = analyse(
+        DocumentInput::parse(GPA_BODY, &uri, &cfg),
+        EngineMode::Untraced,
+    );
+
+    assert!(
+        compile_errors(&analysis)
+            .iter()
+            .any(|d| d.code == Some(DiagnosticCode::StdNameNotImported)),
+        "{:#?}",
+        analysis.compiled().diagnostics
+    );
+}
+
+/// A file-backed document whose only import is a std module follows it and
+/// compiles clean.
+#[test]
+fn a_document_importing_its_std_unit_module_compiles_clean() {
+    let guard = reify_test_support::prefixed_tempdir("reify-lsp-analyse-");
+    let source = format!("module plate\nimport std.si_units\n{GPA_BODY}");
+    let uri = Url::from_file_path(guard.path().join("plate.ri")).expect("uri");
+    let cfg = CfgSet::host_default();
+
+    let analysis = analyse(
+        DocumentInput::parse(&source, &uri, &cfg),
+        EngineMode::Untraced,
+    );
+
+    assert!(
+        compile_errors(&analysis).is_empty(),
+        "{:#?}",
+        analysis.compiled().diagnostics
+    );
+}
+
+/// A document with no file follows its std imports and never a user import:
+/// `import std.prelude` brings `GPa` in, and `import parts` is not resolved,
+/// so neither draws an Error.
+#[test]
+fn an_untitled_document_follows_only_its_std_imports() {
+    let uri = Url::parse("untitled:Untitled-1").expect("uri");
+    let source = format!("import std.prelude\nimport parts\n{GPA_BODY}");
+    let cfg = CfgSet::host_default();
+
+    let analysis = analyse(
+        DocumentInput::parse(&source, &uri, &cfg),
+        EngineMode::Untraced,
+    );
+
+    assert!(
+        compile_errors(&analysis).is_empty(),
+        "{:#?}",
+        analysis.compiled().diagnostics
+    );
+}

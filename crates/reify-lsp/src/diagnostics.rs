@@ -1,77 +1,51 @@
 use std::collections::HashMap;
 
 use reify_compiler::cfg::CfgSet;
-use reify_constraints::SimpleConstraintChecker;
 use reify_core::{ConstraintNodeId, ContentHash, Diagnostic, DiagnosticCode, VersionId};
 use reify_ir::{Freshness, Satisfaction};
 use tower_lsp::lsp_types::{self, Url};
 
+use crate::analysis::{Analysis, CompiledDocument, EngineMode};
 use crate::convert;
-
-mod document_compile;
+use crate::document::DocumentState;
 
 /// The `fea-not-evaluated` constraint hint the pipeline appends to its diagnostics.
 mod fea_hint;
 
-use crate::analysis::CompiledDocument;
-
-/// The eval/check-pass containment guard shared by both LSP production
-/// entry points: the LSP's reporting of
+/// The eval/check-pass containment guard: the LSP's reporting of
 /// [`reify_eval::first_unrepresentable_cell`]'s eval-readiness answer.
 pub(crate) mod eval_guard;
 
 /// Persistent evaluation state maintained across edits.
 ///
-/// Holds the Engine and last compiled module so the server can incrementally
-/// update diagnostics when the source changes.
-///
-/// It compiles every document under the one [`CfgSet`] it was built with: the
-/// LSP session's cfg, the host default unless `initializationOptions.cfg`
-/// selects another. Binding the cfg to the state's lifetime is what keeps the
-/// eval cache sound, since the eval-cache key does not cover the cfg.
+/// Holds the incremental Engine and the last evaluated document's eval-cache
+/// key, so the server can incrementally update diagnostics when the source
+/// changes. It compiles nothing: every document's compile is its
+/// [`DocumentState::analysis`], under the cfg the document was stamped with.
+/// The eval-cache key does not cover that cfg, so the server starts a fresh
+/// `EvalState` whenever the session cfg changes.
 pub struct EvalState {
     engine: reify_eval::Engine,
-    cfg: CfgSet,
     version_counter: u64,
     /// The last evaluated document's eval-cache key.
     last_eval_cache_key: Option<ContentHash>,
 }
 
 impl EvalState {
-    /// Create a new evaluation state with SimpleConstraintChecker and no
-    /// geometry kernel.
+    /// Create a new evaluation state over an untraced engine from
+    /// [`crate::analysis::new_engine`]: the real `SimpleConstraintChecker` at
+    /// eval time, no geometry kernel, no compute trampoline.
     ///
-    /// This is the **EVAL-time** checker fed to `reify_eval::Engine::new` —
-    /// a separate instance from the **COMPILE-time** checker that
-    /// [`compute_diagnostics_with_state`] now injects into its document
-    /// compile (task #6798, PRD leaf pi). The two are
-    /// deliberately independent values of the same zero-sized
-    /// `SimpleConstraintChecker` type: one feeds constraint-satisfaction
-    /// evaluation after eval, the other feeds `auto:` candidate feasibility
-    /// during compile. Collapsing them into a single shared instance would
-    /// obscure that the compile-time injection is the thing task #6798
-    /// changes.
+    /// The **EVAL-time** checker is independent of the **COMPILE-time**
+    /// checker `crate::analysis::analyse` injects into the document compile
+    /// (task #6798, PRD leaf pi): one feeds constraint-satisfaction evaluation
+    /// after eval, the other feeds `auto:` candidate feasibility during
+    /// compile.
     pub fn new() -> Self {
-        Self::with_session_cfg(CfgSet::host_default())
-    }
-
-    /// Like [`EvalState::new`], compiling every document under `cfg`.
-    pub fn with_session_cfg(cfg: CfgSet) -> Self {
-        let checker = SimpleConstraintChecker;
         Self {
-            engine: reify_eval::Engine::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), None),
-            cfg,
+            engine: crate::analysis::new_engine(EngineMode::Untraced),
             version_counter: 0,
             last_eval_cache_key: None,
-        }
-    }
-
-    /// Compile later documents under `cfg`. A cfg other than the one held
-    /// starts a fresh state, since the eval-cache key does not cover the cfg;
-    /// the cfg already held keeps the warm engine and eval-cache key.
-    pub(crate) fn adopt_session_cfg(&mut self, cfg: CfgSet) {
-        if self.cfg != cfg {
-            *self = Self::with_session_cfg(cfg);
         }
     }
 
@@ -136,7 +110,7 @@ pub struct DiagnosticsResult {
     /// may be used, so every log site in the server is forwarded from the
     /// same place, spelled the same way, for the same reason (task #6329).
     pub log_messages: Vec<LogLine>,
-    /// None when parse errors or the eval-readiness predicate (`eval_guard::skip_reason`) stopped the pipeline.
+    /// None when parse errors or the analysis's eval-readiness verdict (`eval_guard::skip_reason`) stopped the pipeline.
     pub check_result: Option<reify_eval::CheckResult>,
 }
 
@@ -153,27 +127,44 @@ impl DiagnosticsResult {
     }
 }
 
-/// Run the stateful parse → compile → eval → check pipeline.
+/// Run the stateful pipeline over the text `source` of the document at `uri`,
+/// compiled under the host-default cfg: [`compute_document_diagnostics`] over
+/// a transient [`DocumentState`] holding that text.
+///
+/// The entry point for a document the server does not hold (a didChange for
+/// an unknown URI) and for tests; the server's own documents go through
+/// [`compute_document_diagnostics`] with their stored state, so the
+/// diagnostics pass and every provider share one compile per version.
+pub fn compute_diagnostics_with_state(
+    state: &mut EvalState,
+    source: &str,
+    uri: &Url,
+) -> DiagnosticsResult {
+    let document = DocumentState::new(uri.clone(), source.to_string(), 0, CfgSet::host_default());
+    compute_document_diagnostics(state, &document)
+}
+
+/// Run the stateful parse → compile → eval → check pipeline over `document`.
 ///
 /// Maintains a persistent Engine in EvalState across calls. On each call:
-/// re-parse, re-compile, then either incremental `eval_cached` (when the
-/// content hash is unchanged) or a fresh cold-start `eval` (when the content
-/// changed), then `check_snapshot` for constraint results, and convert to
-/// LSP diagnostics. Each of those steps is a private stage function —
-/// `parse_stage`, `compile_stage`, `guard_stage`, `eval_stage`, `check_stage`,
-/// then the stages that each return the diagnostics they own — and this
-/// function is their sequence.
+/// read the document's cached parse and its per-version analysis (the one
+/// compile and eval-readiness verdict that hover and completion share), then
+/// either incremental `eval_cached` (when the eval-cache key is unchanged) or
+/// a fresh cold-start `eval` (when it changed), then `check_snapshot` for
+/// constraint results, and convert to LSP diagnostics. Each of those steps is
+/// a private stage function — `parse_stage`, `compile_stage`, `guard_stage`,
+/// `eval_stage`, `check_stage`, then the stages that each return the
+/// diagnostics they own — and this function is their sequence. Only the
+/// evaluation runs on `state`'s warm engine.
 ///
 /// ## Compile-time checker: real `SimpleConstraintChecker`, not a stub (task #6798)
 ///
-/// `compile_stage` compiles via `document_compile::compile_document`
-/// under strict stdlib visibility: a program compile
-/// (`program::compile_program_with_parsed_entry`) for a file-backed entry that
-/// follows an import, `document_compile::compile_import_free_file` (the
-/// single-file compile plus the module-header check) for a file-backed one
-/// that follows none, and `program::compile_detached_entry` for a document
-/// with no file, with the same real `SimpleConstraintChecker` every way. That
-/// checker matches `reify check`'s compile path (`parse_and_compile` /
+/// `compile_stage` reads the document's [`Analysis`], compiled by
+/// `crate::analysis::analyse` under strict stdlib visibility:
+/// `program::compile_program` for a file-backed document and
+/// `program::compile_detached_entry` for a document with no file, with the
+/// real `SimpleConstraintChecker` both ways. That checker matches
+/// `reify check`'s compile path (`parse_and_compile` /
 /// `program::compile_program_with_parsed_entry` in
 /// `crates/reify-cli/src/main.rs`) and the GUI (`compile_buffer` in
 /// `gui/src-tauri/src/engine.rs`) instead of the compile-time
@@ -188,7 +179,7 @@ impl DiagnosticsResult {
 ///
 /// This is a **compile-time change only**. The eval-time Engine built by
 /// [`EvalState::new`] is untouched: still a bare
-/// `Engine::new(SimpleConstraintChecker, None)`, with no
+/// `Engine::new(SimpleConstraintChecker, None)` (`crate::analysis::new_engine`), with no
 /// `register_compute_fns` / `register_compute_trampolines` call, so no
 /// keystroke-time FEA/buckling/form-find solve ever runs — the Leo-ratified
 /// subtraction described in the next section stands unchanged. Locked by one
@@ -200,13 +191,12 @@ impl DiagnosticsResult {
 /// candidate feasibility at compile time is exactly what leaves an
 /// unsubstituted `Type::TypeParam` value cell in the graph, which panics eval
 /// in debug builds (root cause owned by task **#6851**; mechanism in
-/// [`reify_eval::first_unrepresentable_cell`]'s doc). Both LSP
-/// production entry points — this function and
-/// `AnalysisContext::from_parsed` — therefore ask `eval_guard::skip_reason`
-/// after collecting the compile-stage diagnostics, skip the eval/check pass
-/// when it answers `Some`, and report which cell forced the skip — to the
-/// server log at both, and additionally as an editor-visible Warning at the
-/// one that owns a diagnostics list, this function. The user still gets the `E_AUTO_TYPE_PARAM_*`
+/// [`reify_eval::first_unrepresentable_cell`]'s doc). `analyse` asks that
+/// predicate once per document version ([`Analysis::skipped`]); every
+/// consumer of the analysis skips its eval/check pass on it, and this
+/// function, after collecting the compile-stage diagnostics, reports which
+/// cell forced the skip through `eval_guard::skip_reason` — to the server log,
+/// and as an editor-visible Warning. The user still gets the `E_AUTO_TYPE_PARAM_*`
 /// error this section is about where there is one, and the server stays
 /// alive. The guard tests the graph for an unrepresentable cell,
 /// NOT the diagnostics for an error: a compile error that leaves the graph
@@ -259,19 +249,20 @@ impl DiagnosticsResult {
 /// missing-trampoline diagnostic the engine reports is a Warning, which the
 /// engine picks only when its compute registry is empty — changing this
 /// posture requires updating that test intentionally.
-pub fn compute_diagnostics_with_state(
+pub fn compute_document_diagnostics(
     state: &mut EvalState,
-    source: &str,
-    uri: &Url,
+    document: &DocumentState,
 ) -> DiagnosticsResult {
+    let source = document.text.as_str();
+    let uri = document.uri();
     // Early-return on parse errors: the partial AST fed to compile/eval produces
     // misleading secondary diagnostics. Match the behaviour of
-    // Engine::load_from_source's early-return on parse errors.
-    let parsed = match parse_stage(source, uri) {
-        Ok(parsed) => parsed,
-        Err(parse_diagnostics) => return DiagnosticsResult::stopped(parse_diagnostics),
-    };
-    let (document, mut diagnostics) = compile_stage(&parsed, source, uri, &state.cfg);
+    // Engine::load_from_source's early-return on parse errors. Checked on the
+    // cached parse, before the analysis memo is touched.
+    if let Err(parse_diagnostics) = parse_stage(document) {
+        return DiagnosticsResult::stopped(parse_diagnostics);
+    }
+    let (analysis, mut diagnostics) = compile_stage(document);
 
     // Containment (task #6851): a FAILED `auto:` resolution leaves an
     // unsubstituted `Type::TypeParam` value cell that panics eval in debug
@@ -291,7 +282,7 @@ pub fn compute_diagnostics_with_state(
     // stale-cache bug the `content_unchanged` comment in `eval_stage` warns
     // about: `eval_cached` returns empty diagnostics by construction, so a
     // module that was never evaluated would silently report none.
-    if let Some(skip_warning) = guard_stage(document.module()) {
+    if let Some(skip_warning) = guard_stage(&analysis) {
         diagnostics.push(skip_warning);
         return DiagnosticsResult::stopped(diagnostics);
     }
@@ -300,7 +291,7 @@ pub fn compute_diagnostics_with_state(
         document,
         eval_diagnostics,
         mut log_messages,
-    } = eval_stage(state, document);
+    } = eval_stage(state, analysis.document());
     let Checked {
         check_result,
         eval_diagnostics,
@@ -335,45 +326,38 @@ pub fn compute_diagnostics_with_state(
     }
 }
 
-/// Parse `source`, prelude-aware so stdlib enum references like
-/// `CorrosionClass.C5` disambiguate to `EnumAccess` rather than `MemberAccess`;
-/// pairs with [`compile_stage`]. See task 2525.
+/// The document's cached parse ([`DocumentState::parsed_module`], prelude-aware
+/// so stdlib enum references like `CorrosionClass.C5` disambiguate to
+/// `EnumAccess` rather than `MemberAccess`; see task 2525), checked for parse
+/// errors.
 ///
 /// `Err` carries the converted parse errors when there are any.
-fn parse_stage(
-    source: &str,
-    uri: &Url,
-) -> Result<reify_ast::ParsedModule, Vec<lsp_types::Diagnostic>> {
-    let parsed = crate::document_parse::parse_document(source, uri);
+fn parse_stage(document: &DocumentState) -> Result<(), Vec<lsp_types::Diagnostic>> {
+    let parsed = document.parsed_module();
     if parsed.errors.is_empty() {
-        Ok(parsed)
+        Ok(())
     } else {
         Err(parsed
             .errors
             .iter()
-            .map(|err| convert::convert_parse_error(err, source, uri))
+            .map(|err| convert::convert_parse_error(err, &document.text, document.uri()))
             .collect())
     }
 }
 
-/// Compile `parsed` with the real checker (task #6798, PRD leaf pi) — see
-/// [`compute_diagnostics_with_state`]'s "## Compile-time checker" doc section
-/// for the full rationale — under the session `cfg` held by [`EvalState`], and
-/// convert the compile diagnostics.
-fn compile_stage(
-    parsed: &reify_ast::ParsedModule,
-    source: &str,
-    uri: &Url,
-    cfg: &CfgSet,
-) -> (CompiledDocument, Vec<lsp_types::Diagnostic>) {
-    let document = document_compile::compile_document(parsed, source, uri, cfg);
-    let diagnostics = document
-        .module()
+/// The document's per-version [`Analysis`], compiled with the real checker
+/// (task #6798, PRD leaf pi) — see [`compute_document_diagnostics`]'s
+/// "## Compile-time checker" doc section for the full rationale — under the
+/// cfg the document was stamped with, and its converted compile diagnostics.
+fn compile_stage(document: &DocumentState) -> (std::sync::Arc<Analysis>, Vec<lsp_types::Diagnostic>) {
+    let analysis = document.analysis();
+    let diagnostics = analysis
+        .compiled()
         .diagnostics
         .iter()
-        .map(|diag| convert::convert_diagnostic(diag, source, uri))
+        .map(|diag| convert::convert_diagnostic(diag, &document.text, document.uri()))
         .collect();
-    (document, diagnostics)
+    (analysis, diagnostics)
 }
 
 /// The editor-visible Warning for a document the eval guard skips, if any.
@@ -384,8 +368,8 @@ fn compile_stage(
 /// the log line (throttled); the Warning is what a user sees on
 /// the shapes that carry NO compile diagnostic of their own — see
 /// `SkippedEval::diagnostic`.
-fn guard_stage(compiled: &reify_compiler::CompiledModule) -> Option<lsp_types::Diagnostic> {
-    eval_guard::skip_reason(compiled).map(|skipped| skipped.diagnostic())
+fn guard_stage(analysis: &Analysis) -> Option<lsp_types::Diagnostic> {
+    eval_guard::skip_reason(analysis).map(|skipped| skipped.diagnostic())
 }
 
 /// A compiled document after the engine evaluated it.
@@ -404,8 +388,8 @@ struct Evaluated {
 /// `state.engine`; [`check_stage`]'s full-check fallback also mutates that
 /// engine. It leaves `state.last_eval_cache_key` for the caller to advance once
 /// the later stages have run — see the final statement of
-/// [`compute_diagnostics_with_state`].
-fn eval_stage(state: &mut EvalState, document: CompiledDocument) -> Evaluated {
+/// [`compute_document_diagnostics`].
+fn eval_stage(state: &mut EvalState, document: &CompiledDocument) -> Evaluated {
     state.version_counter += 1;
 
     // Use the incremental eval_cached path only when content is unchanged AND
@@ -444,8 +428,7 @@ fn eval_stage(state: &mut EvalState, document: CompiledDocument) -> Evaluated {
     };
 
     if !content_unchanged {
-        let checker = SimpleConstraintChecker;
-        state.engine = reify_eval::Engine::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), None);
+        state.engine = crate::analysis::new_engine(EngineMode::Untraced);
     }
     let document = document.loaded_into(&mut state.engine);
     let compiled = document.module();

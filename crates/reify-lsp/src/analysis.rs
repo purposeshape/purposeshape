@@ -37,7 +37,7 @@ pub enum EngineMode {
 
 /// A new engine for the LSP: solver-free, the real `SimpleConstraintChecker`
 /// at eval time, no geometry kernel and no compute trampoline (the posture
-/// `crate::diagnostics::compute_diagnostics_with_state` documents), with
+/// `crate::diagnostics::compute_document_diagnostics` documents), with
 /// undef-cause capture as `mode` says.
 ///
 /// The one place reify-lsp builds an engine.
@@ -149,7 +149,7 @@ struct Evaluation {
 /// leaf pi).** The compile uses the real `SimpleConstraintChecker`, not the
 /// compile-time `CompileTimeIndeterminateChecker` stub, so every LSP surface
 /// sees the same `auto:` candidate-feasibility verdicts the CLI does. Full
-/// rationale: `crate::diagnostics::compute_diagnostics_with_state`'s
+/// rationale: `crate::diagnostics::compute_document_diagnostics`'s
 /// "## Compile-time checker" doc section.
 ///
 /// **Eval readiness (containment, root cause owned by task #6851).** A FAILED
@@ -207,6 +207,12 @@ impl Analysis {
     /// template's members are visible too.
     pub fn compiled(&self) -> &Arc<CompiledModule> {
         self.compiled.module()
+    }
+
+    /// The compiled document: the module, its program and its eval-cache key,
+    /// which the diagnostics pass loads into its own incremental engine.
+    pub(crate) fn document(&self) -> &CompiledDocument {
+        &self.compiled
     }
 
     /// The cell that keeps this document's graph from being evaluated, if any.
