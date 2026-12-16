@@ -498,6 +498,11 @@ const PARSE_LENGTH_MATCH: &str = "structure def ParseLengthMatchProbe {
 fn a_typed_let_the_existing_compile_types_error_has_its_written_type() {
     let output = accepted(PARSE_LENGTH_MATCH);
     assert!(
+        error_codes(&output).is_empty(),
+        "the source is accepted, under no code: {:#?}",
+        output.diagnostics
+    );
+    assert!(
         !error_codes(&output).contains(&Some(DiagnosticCode::UnresolvedType)),
         "the written type resolves: {:#?}",
         output.diagnostics

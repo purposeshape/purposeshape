@@ -11,7 +11,6 @@ use reify_compiler::cfg::CfgSet;
 use reify_compiler::{CompiledModule, program};
 use reify_core::{
     DefinitionName, Diagnostic, DiagnosticCode, FIELD_ENTITY_PREFIX, PathStep, Severity, Type,
-    ValueCellId,
 };
 use reify_eval_source::{
     ArgumentScope, DeclaredType, Definition, Member, MemberKind, ReferenceRoot, SourceOutput, Unit,
@@ -535,17 +534,34 @@ fn a_defaulted_call_reads_the_default_in_the_module_that_wrote_the_function() {
 const F_DOUBLE: &str = "import std.fields\n\
      field def f_double : Real -> Real { source = analytical { |x| 2.0 * x } }\n";
 
-/// Whether `tree` holds a read of the top-level field `field`, as the
-/// existing compile compiles a field's bare name.
-fn reads_field(tree: &CompiledExpr, field: &str) -> bool {
-    let id = ValueCellId::new(FIELD_ENTITY_PREFIX, field);
-    let mut found = false;
+/// The name of each top-level field `tree` reads, in pre-order: a read the
+/// existing compile compiles from a field's bare name, a `ValueRef` to
+/// `ValueCellId::new(FIELD_ENTITY_PREFIX, <name>)`.
+fn field_reads(tree: &CompiledExpr) -> Vec<String> {
+    let mut fields = Vec::new();
     tree.walk(&mut |node| {
-        if matches!(&node.kind, CompiledExprKind::ValueRef(read) if *read == id) {
-            found = true;
+        if let CompiledExprKind::ValueRef(read) = &node.kind
+            && read.entity == FIELD_ENTITY_PREFIX
+        {
+            fields.push(read.member.clone());
         }
     });
-    found
+    fields
+}
+
+/// The unit of the braces assignment to `parameter` in the sub `sub` of
+/// `definition`.
+fn braces_unit<'d>(definition: &'d Definition, sub: &str, parameter: &str) -> &'d Unit {
+    let argument = member(definition, sub)
+        .arguments
+        .iter()
+        .find(|argument| {
+            argument.written == ArgumentScope::Braces && argument.parameter.as_str() == parameter
+        })
+        .unwrap_or_else(|| panic!("`{sub}`'s braces write `{parameter}`"));
+    definition
+        .units
+        .get(argument.unit.expect("the braces assignment is a unit"))
 }
 
 /// Whether `diagnostics` hold an Error coded `UnresolvedName`.
@@ -570,8 +586,9 @@ fn a_structures_unit_reads_a_top_level_field_of_its_module() {
     let s = definition(&output, &entry_definition("S"));
     let v = member(s, "v");
     let unit = s.units.get(v.unit.expect("`v`'s value is a unit"));
-    assert!(
-        reads_field(&unit.tree, "f_double"),
+    assert_eq!(
+        field_reads(&unit.tree),
+        ["f_double"],
         "`v` reads the field as the existing compile does: {:#?}",
         unit.tree
     );
@@ -594,8 +611,9 @@ fn an_inherited_member_reads_a_top_level_field() {
     let local = definition(&output, &entry_definition("Local"));
     let ff = member(local, "ff");
     let unit = local.units.get(ff.unit.expect("`ff`'s value is a unit"));
-    assert!(
-        reads_field(&unit.tree, "fl"),
+    assert_eq!(
+        field_reads(&unit.tree),
+        ["fl"],
         "the inherited `ff` reads the field: {:#?}",
         unit.tree
     );
@@ -623,10 +641,17 @@ fn a_braces_assignment_reads_a_top_level_field_of_the_writers_module() {
         vec![("g", true)],
         "the braces assignment is a unit"
     );
+    let braces = braces_unit(w, "p", "g");
+    assert_eq!(
+        field_reads(&braces.tree),
+        ["f_double"],
+        "the braces assignment reads the writer module's field: {:#?}",
+        braces.tree
+    );
 }
 
-/// The existing compile binds no field in a purpose's body, so the second
-/// output's acceptance of a purpose reading one is the existing compile's.
+/// The existing compile binds no field in a purpose's body, so neither output
+/// resolves a purpose's read of one.
 #[test]
 fn a_purpose_body_binds_a_field_as_the_existing_compile_does() {
     let source = format!(
@@ -637,13 +662,15 @@ fn a_purpose_body_binds_a_field_as_the_existing_compile_does() {
     );
     let path = Path::new("purpose_field.ri");
     let existing = existing_compile(path, &source);
-    let output = accepted(path, &source);
-    assert_eq!(
-        has_unresolved_name(&output.diagnostics),
+    assert!(
         has_unresolved_name(&existing.diagnostics),
-        "the second output resolves the field in a purpose's body iff the existing \
-         compile does:\nexisting: {:#?}\nsecond: {:#?}",
-        existing.diagnostics,
+        "the existing compile leaves a field unbound in a purpose's body: {:#?}",
+        existing.diagnostics
+    );
+    let output = accepted(path, &source);
+    assert!(
+        has_unresolved_name(&output.diagnostics),
+        "so does the second output: {:#?}",
         output.diagnostics
     );
 }
@@ -672,8 +699,9 @@ fn an_imports_pub_field_binds() {
     let unit = m
         .units
         .get(member(m, "v").unit.expect("`v`'s value is a unit"));
-    assert!(
-        reads_field(&unit.tree, "lf"),
+    assert_eq!(
+        field_reads(&unit.tree),
+        ["lf"],
         "`v` reads lib's field: {:#?}",
         unit.tree
     );
@@ -698,18 +726,6 @@ fn an_imports_field_that_is_not_pub_stays_unbound() {
         "so does the second output: {:#?}",
         output.diagnostics
     );
-}
-
-/// Whether `tree` holds a read of any top-level field.
-fn reads_a_field(tree: &CompiledExpr) -> bool {
-    let mut found = false;
-    tree.walk(&mut |node| {
-        if matches!(&node.kind, CompiledExprKind::ValueRef(read) if read.entity == FIELD_ENTITY_PREFIX)
-        {
-            found = true;
-        }
-    });
-    found
 }
 
 /// Whether `unit` reads, from `root`, a path that ends at the member `last`.
@@ -740,23 +756,14 @@ fn a_member_named_like_a_field_wins_over_the_field() {
         errors(&output)
     );
     let w = definition(&output, &entry_definition("W"));
-    let g = member(w, "p")
-        .arguments
-        .iter()
-        .find(|argument| {
-            argument.written == ArgumentScope::Braces && argument.parameter.as_str() == "g"
-        })
-        .expect("`p`'s braces write `g`");
-    let braces = w
-        .units
-        .get(g.unit.expect("the braces assignment is a unit"));
+    let braces = braces_unit(w, "p", "g");
     assert!(
         reads_member_from(braces, &ReferenceRoot::Writer, "fl"),
         "the braces' `fl` is the writer's member: {:#?}",
         braces.references
     );
     assert!(
-        !reads_a_field(&braces.tree),
+        field_reads(&braces.tree).is_empty(),
         "the braces' `fl` is not the field: {:#?}",
         braces.tree
     );
@@ -769,7 +776,7 @@ fn a_member_named_like_a_field_wins_over_the_field() {
         own.references
     );
     assert!(
-        !reads_a_field(&own.tree),
+        field_reads(&own.tree).is_empty(),
         "`r`'s `fl` is not the field: {:#?}",
         own.tree
     );
