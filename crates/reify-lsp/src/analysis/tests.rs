@@ -1501,3 +1501,146 @@ structure Gadget {
         "find_match_arm_group_union scoped to 'Widget' should find the 'head' cluster"
     );
 }
+
+// ── analyse: one compile, and at most one check, per document version ──────
+//
+// γ₂ #9326. These drive only analyse's public seam: `analyse`, `EngineMode`,
+// the `Analysis` accessors and `AnalysisContext::view`.
+
+/// `body` made unique by a leading comment, so the census in
+/// [`super::census`], which is keyed by the document text, counts only this
+/// test's compiles and checks, whatever other tests run beside it.
+fn nonce_text(nonce: &str, body: &str) -> String {
+    format!("// census nonce: {nonce}\n{body}")
+}
+
+/// A file-backed document that imports a sibling file compiles as a program:
+/// its evaluation module holds the entry's template and the imported one, the
+/// eval-readiness verdict lets it evaluate, and the check it then runs
+/// evaluates the imported sub.
+#[test]
+fn analyse_compiles_a_file_document_as_a_program_and_checks_it() {
+    let guard = reify_test_support::prefixed_tempdir("reify-lsp-analyse-");
+    std::fs::write(
+        guard.path().join("parts.ri"),
+        "module parts\npub structure def Pulley {\n    param d : Length = 10mm\n}\n",
+    )
+    .expect("write parts.ri");
+    let text = "module main\nimport parts\nstructure def Rig {\n    sub p = Pulley()\n    let dd = p.d\n}\n";
+    let uri = Url::from_file_path(guard.path().join("main.ri")).expect("file uri");
+    let cfg = CfgSet::host_default();
+
+    let analysis = analyse(DocumentInput::parse(text, &uri, &cfg), EngineMode::Traced);
+
+    let names: Vec<&str> = analysis
+        .compiled()
+        .templates
+        .iter()
+        .map(|t| t.name.as_str())
+        .collect();
+    assert!(
+        names.contains(&"Rig") && names.contains(&"Pulley"),
+        "the evaluation module must hold the entry's template and the imported one, got {names:?}"
+    );
+    assert!(
+        analysis.skipped().is_none(),
+        "a representable graph must not be skipped: {:?}",
+        analysis.skipped().map(|cell| &cell.id)
+    );
+    let check = analysis
+        .check()
+        .expect("an unskipped analysis must have a check");
+    assert!(
+        !check.values.is_empty(),
+        "the check must populate values, got constraint_results {:#?}",
+        check.constraint_results
+    );
+}
+
+/// A compile-clean graph carrying an unrepresentable cell is skipped: the
+/// verdict is `reify_eval::first_unrepresentable_cell`'s own answer for the
+/// analysis's module, and no check is ever built for it.
+#[test]
+fn analyse_skips_an_unrepresentable_graph_with_the_predicates_cell() {
+    use crate::diagnostics::auto_type_param_fixtures as fixtures;
+
+    fixtures::assert_compile_clean_typeparam_fixtures_carry_no_error();
+    let cfg = CfgSet::host_default();
+
+    let analysis = analyse(
+        DocumentInput::parse(
+            fixtures::DECLARED_ONLY_GENERIC_TYPEPARAM_SRC,
+            &test_uri(),
+            &cfg,
+        ),
+        EngineMode::Traced,
+    );
+
+    let skipped = analysis
+        .skipped()
+        .expect("a graph carrying a TypeParam cell must be skipped");
+    let expected = reify_eval::first_unrepresentable_cell(analysis.compiled())
+        .expect("anti-vacuity: the predicate must still find the fixture's cell");
+    assert_eq!(skipped.id, expected.id);
+    assert!(
+        analysis.check().is_none(),
+        "a skipped analysis must never build a check"
+    );
+}
+
+/// The engine mode decides undef-cause capture: the traced mode's check
+/// explains an unbound param, the untraced mode's cannot.
+#[test]
+fn engine_mode_decides_undef_cause_capture() {
+    let source = "structure S {\n    param outer_d: Length\n}";
+    let cfg = CfgSet::host_default();
+    let view = |mode| {
+        AnalysisContext::view(Arc::new(analyse(
+            DocumentInput::parse(source, &test_uri(), &cfg),
+            mode,
+        )))
+    };
+
+    assert!(
+        view(EngineMode::Traced)
+            .undef_cause_line("S", "outer_d")
+            .is_some(),
+        "the traced mode must capture why `outer_d` is undef"
+    );
+    assert_eq!(
+        view(EngineMode::Untraced).undef_cause_line("S", "outer_d"),
+        None,
+        "the untraced mode must not capture undef causes"
+    );
+}
+
+/// `analyse` compiles once and checks nothing; the check is built on the
+/// first `check()` and reused by every later one.
+#[test]
+fn analyse_compiles_once_and_builds_its_check_lazily_once() {
+    let text = nonce_text(
+        "analyse-compiles-once",
+        "structure S {\n    param x : Length = 1mm\n}\n",
+    );
+    let cfg = CfgSet::host_default();
+
+    let analysis = analyse(DocumentInput::parse(&text, &test_uri(), &cfg), EngineMode::Traced);
+    let _ = analysis.compiled();
+    let _ = analysis.skipped();
+
+    assert_eq!(census::compiles_of(&text), 1, "analyse compiles exactly once");
+    assert_eq!(
+        census::checks_of(&text),
+        0,
+        "analyse must not check until a view asks"
+    );
+
+    let first = analysis.check().expect("an unskipped analysis checks");
+    let second = analysis.check().expect("an unskipped analysis checks");
+    assert!(
+        std::ptr::eq(first, second),
+        "every check() must return the one memoised CheckResult"
+    );
+    assert_eq!(census::checks_of(&text), 1, "the check is built once");
+    assert_eq!(census::compiles_of(&text), 1, "checking does not recompile");
+}
