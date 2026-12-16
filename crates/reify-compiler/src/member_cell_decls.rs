@@ -195,7 +195,6 @@ pub(crate) fn build_param_value_cell_decl(
 ///
 /// A `Keyed<T>` annotation is poisoned to `Type::Error` rather than suppressed,
 /// so the cell is still minted and no Keyed value reaches the eval graph.
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn resolve_auto_let_cell_type(
     name: &str,
     type_expr: Option<&reify_ast::TypeExpr>,

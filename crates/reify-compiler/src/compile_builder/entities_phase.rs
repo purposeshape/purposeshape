@@ -522,7 +522,6 @@ fn fn_tables_misaligned(fn_def: &reify_ast::FnDef, idx: usize, mismatch: &str) -
 /// purpose-level map with the SAME per-scope checks, keyed under their purpose
 /// name (duplicate detection is per purpose body). Structures nested in that
 /// purpose resolve against it first (task 4639).
-#[allow(clippy::too_many_arguments)]
 fn collect_ambient_defaults(
     parsed: &ParsedModule,
     prelude_template_registry: &HashMap<String, &TopologyTemplate>,
@@ -636,7 +635,6 @@ fn admit_ambient_entry(
 ///
 /// Shared by both scope arms of [`collect_ambient_defaults`]; the caller owns
 /// scope-specific duplicate detection + table insertion.
-#[allow(clippy::too_many_arguments)]
 fn resolve_ambient_default(
     decl: &reify_ast::DefaultDecl,
     scope: &CompilationScope<'_>,

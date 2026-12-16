@@ -111,7 +111,6 @@ pub(crate) fn resolve_guarded_param_type(
 ///
 /// A name registered in a `where` branch stays visible while the `else` branch
 /// is registered, as `scope` is shared across both.
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn register_guarded_names(
     members: &[reify_ast::MemberDecl],
     scope: &mut CompilationScope,

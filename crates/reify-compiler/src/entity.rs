@@ -681,7 +681,6 @@ fn resolve_param_types<'a>(
 /// The one home of how a top-level let's value type is computed: pass 2 calls
 /// it with its real sink, and `register_selector_let_types` pre-types forward
 /// selector aliases through it with a throwaway one, so the two agree.
-#[allow(clippy::too_many_arguments)]
 fn compile_let_value(
     let_decl: &reify_ast::LetDecl,
     scope: &CompilationScope<'_>,

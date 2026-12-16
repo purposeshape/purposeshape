@@ -45,7 +45,6 @@ use crate::units::UnitRegistry;
 ///
 /// All resolution-failure paths return `Type::Error` (poison) so downstream trait
 /// machinery short-circuits via `is_error()` instead of cascading off a silent `Real`.
-#[allow(clippy::too_many_arguments)]
 fn resolve_trait_member_type_annotation(
     type_expr: &reify_ast::TypeExpr,
     trait_decl: &reify_ast::TraitDecl,
@@ -127,7 +126,6 @@ fn resolve_trait_member_type_annotation(
 /// same diagnostics). A missing return type defaults to `Type::dimensionless_scalar()`, matching
 /// `compile_function`'s convention; a bodyless one is reported by
 /// `require_bodyless_return_annotation`. Added by task 3939 δ.
-#[allow(clippy::too_many_arguments)]
 fn assoc_fn_sig(
     fn_def: &reify_ast::FnDef,
     trait_decl: &reify_ast::TraitDecl,

@@ -528,7 +528,6 @@ pub(crate) fn compile_fn_body(
 /// (trait static fns, tests).  The source-order pipeline calls the pieces
 /// separately so signatures and template-free defaults are available before
 /// any structure template exists.
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn compile_function(
     fn_def: &reify_ast::FnDef,
     enum_defs: &crate::type_resolution::EnumTable,
@@ -741,7 +740,6 @@ fn desugar_self_members(
 /// required, body = None member never reaches this path: the resolver compiles
 /// the structure override or the default body, both of which carry a body).
 /// Added by task 3939 δ; bare-member desugar added by task 3941 ζ.
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn compile_assoc_function(
     fn_def: &reify_ast::FnDef,
     conformer_name: &str,
@@ -1004,7 +1002,6 @@ fn field_codomain_compatible(body_ty: &Type, codomain_ty: &Type) -> bool {
 ///
 /// `module_dir` is the declaring module's file directory, if it has a file: a
 /// relative imported `path` resolves against it.
-#[allow(clippy::too_many_arguments)] // debt: task 11285
 pub(crate) fn compile_field(
     field_def: &reify_ast::FieldDef,
     enum_defs: &crate::type_resolution::EnumTable,
