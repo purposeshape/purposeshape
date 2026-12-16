@@ -22,7 +22,8 @@
 #   V — the worktrees-dir input contract (task 8635): REIFY_WARM_LANE_MOUNT
 #       (the XFS mount) derives <mount>/worktrees, REIFY_WARM_LANE_WORKTREES
 #       wins over it and --mount over both, the four retired alias names exit
-#       2, and a mount-shaped --mount warns "looks like the XFS mount".
+#       2, a mount-shaped --mount warns "looks like the XFS mount", and
+#       nothing resolving still exits 0 but warns "no worktrees dir resolved".
 #
 # Auto-discovered by tests/infra/run_all.sh via the test_*.sh glob.
 
@@ -3474,5 +3475,26 @@ assert "V4: a worktrees/ child beside a lane lock exits 0 with resident=1" \
     bash -c '[ "$1" -eq 0 ] && [ "$2" = "1" ]' _ "$RC" "$(_headroom_field "$OUT" resident)"
 assert "V4: ...and the lane lock silences the looks-like-mount note" \
     bash -c '! printf "%s\n" "$1" | grep -qF "looks like the XFS mount"' _ "$ERR_OUT"
+
+# V5: nothing resolves — no --mount, and neither env name set (the suite scrubbed
+# both at the top). The audit is advisory, so it still exits 0, but it walks
+# nothing; resident=0 must not read as a measured empty pool, so stderr says no
+# worktrees dir resolved and names the three inputs that would supply one.
+ORACLE_MAP="$V_MAP" run_helper --status-cmd "$V_ORACLE"
+assert "V5: nothing resolved still exits 0 (advisory)" test "$RC" -eq 0
+assert "V5: ...and reads resident=0" \
+    bash -c '[ "$1" = "0" ]' _ "$(_headroom_field "$OUT" resident)"
+assert "V5: ...but stderr warns that no worktrees dir resolved" \
+    bash -c 'printf "%s\n" "$1" | grep -qF "no worktrees dir resolved"' _ "$ERR_OUT"
+for V5_INPUT in --mount REIFY_WARM_LANE_WORKTREES REIFY_WARM_LANE_MOUNT; do
+    assert "V5: ...naming $V5_INPUT as an input that would supply one" \
+        bash -c 'printf "%s\n" "$1" | grep "no worktrees dir resolved" | grep -qF -- "$2"' \
+        _ "$ERR_OUT" "$V5_INPUT"
+done
+
+# Negative control: any one input resolving silences it, the mount env included.
+REIFY_WARM_LANE_MOUNT="$V_XFS" ORACLE_MAP="$V_MAP" run_helper --status-cmd "$V_ORACLE"
+assert "V5: REIFY_WARM_LANE_MOUNT alone carries no unresolved-dir warning" \
+    bash -c '! printf "%s\n" "$1" | grep -qF "no worktrees dir resolved"' _ "$ERR_OUT"
 
 test_summary

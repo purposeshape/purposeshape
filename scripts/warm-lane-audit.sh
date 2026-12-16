@@ -406,6 +406,15 @@ if [ -n "$WORKTREES" ] && [ -d "$WORKTREES" ]; then
     fi
 fi
 
+# Nothing resolved: no --mount, and neither env name set. The audit is advisory,
+# so this stays exit 0, but it walks nothing, and every count it prints
+# (resident=0, plan_stranded=0, ...) would otherwise read as "nothing found"
+# when nothing was measured. The sweep, lock-guard and gc refuse this input
+# outright; the audit says so instead.
+if [ -z "$WORKTREES" ]; then
+    warn "no worktrees dir resolved (no --mount, REIFY_WARM_LANE_WORKTREES or REIFY_WARM_LANE_MOUNT): nothing is walked, so every count below measures nothing"
+fi
+
 info "warm-lane-audit.sh: worktrees=$WORKTREES format=$FORMAT stale_age_min=$STALE_AGE_MIN main_ref=$MAIN_REF safety=$SAFETY state_dir=$STATE_DIR"
 
 # ── helper: is this dir a git worktree? ───────────────────────────────────────

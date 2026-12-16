@@ -66,7 +66,7 @@ scripts/warm-lane-audit.sh [--mount DIR] [--format table|json] [--status-cmd CMD
 
 | Flag | Env override | Default | Meaning |
 |---|---|---|---|
-| `--mount DIR` | `REIFY_WARM_LANE_WORKTREES` | `$REIFY_WARM_LANE_MOUNT/worktrees` when the mount is set, else unset | The warm-lane **worktrees** dir, NOT the XFS mount (the flag keeps its `--mount` spelling). A value shaped like the mount (a `worktrees/` child, no `*.lock` lane locks) is still used as given, with a stderr warning that it "looks like the XFS mount". A nonexistent/empty dir reports `resident=0` — **not an error** (advisory-only). |
+| `--mount DIR` | `REIFY_WARM_LANE_WORKTREES` | `$REIFY_WARM_LANE_MOUNT/worktrees` when the mount is set, else unset | The warm-lane **worktrees** dir, NOT the XFS mount (the flag keeps its `--mount` spelling). A value shaped like the mount (a `worktrees/` child, no `*.lock` lane locks) is still used as given, with a stderr warning that it "looks like the XFS mount". A nonexistent/empty dir reports `resident=0` — **not an error** (advisory-only). With no `--mount` and neither env name set, the audit still exits 0 but walks nothing, and stderr warns "no worktrees dir resolved". |
 | `--format table\|json` | — | `table` | Output format. |
 | `--status-cmd CMD` | `REIFY_LANE_LEAK_STATUS_CMD` | (unset → `unknown`) | Backing-task status oracle, invoked as `<cmd> <task_id>`; expected to print a status (`done`/`cancelled`/`pending`/…) to stdout. Non-zero exit or empty output = `unknown`. Same oracle `warm-lane-preflight.sh` Check 6 and `warm-lane-degenerate-ref-check.sh` consume (D6 — no new status-lookup plumbing; `warm-lane-gc.sh` dropped this consumer in task 5326). |
 | `--stale-age-min N` | `REIFY_WARM_LANE_AUDIT_STALE_AGE_MIN` | `60` | Minutes; a LEAKED candidate must have `age_min >= N`. |
@@ -488,9 +488,12 @@ rather than assuming the file is absent:
 
 Safe to run at any time — read-only, never gates, exit 0 regardless of what it finds.
 
-With `REIFY_WARM_LANE_MOUNT` (the XFS mount) exported, the audit derives `<mount>/worktrees` itself,
-so no `--mount` is needed; passing the mount as `--mount` would walk `base/` and `worktrees/` and read
-`resident=0`.
+The recipe below needs ONE of `REIFY_WARM_LANE_MOUNT` (the XFS mount) or `REIFY_WARM_LANE_WORKTREES`
+(the worktrees dir) exported, or a `--mount <worktrees dir>` added to each command. With the mount
+exported, the audit derives `<mount>/worktrees` itself, so no `--mount` is needed; passing the mount
+itself as `--mount` would walk `base/` and `worktrees/` and read `resident=0`. With none of the three,
+the audit still exits 0 but walks nothing: every counter reads 0, and stderr says "no worktrees dir
+resolved". That is an unmeasured pool, not a clean one.
 
 ```bash
 # Pool-wide counters (the four cross-cuts):
