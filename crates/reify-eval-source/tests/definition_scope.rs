@@ -774,3 +774,98 @@ fn a_member_named_like_a_field_wins_over_the_field() {
         own.tree
     );
 }
+
+/// The key of each meta access `tree` holds, in pre-order.
+fn meta_keys(tree: &CompiledExpr) -> Vec<String> {
+    let mut keys = Vec::new();
+    tree.walk(&mut |node| {
+        if let CompiledExprKind::MetaAccess { key, .. } = &node.kind {
+            keys.push(key.clone());
+        }
+    });
+    keys
+}
+
+/// Reproduces defect `followup:10663:esc-10663-1-g1-g3-g6-unlowered-constructs`:
+/// a `meta.key` read in a definition's own unit compiles against its meta
+/// block, as the existing compile compiles it.
+#[test]
+fn a_definitions_own_unit_reads_its_meta_block() {
+    let source = "structure def M {\n    \
+                      meta { project = \"p\", version = \"0.1\" }\n    \
+                      let proj = meta.project\n    \
+                      let ver = meta.version\n\
+                  }\n";
+    let output = lowered(Path::new("meta_read.ri"), source);
+    assert!(
+        errors(&output).is_empty(),
+        "the second output accepts what the existing compile does: {:#?}",
+        errors(&output)
+    );
+    let m = definition(&output, &entry_definition("M"));
+    for (cell, key) in [("proj", "project"), ("ver", "version")] {
+        let unit = m
+            .units
+            .get(member(m, cell).unit.expect("the read is a unit"));
+        assert_eq!(
+            meta_keys(&unit.tree),
+            vec![key.to_string()],
+            "`{cell}` reads the meta key `{key}`: {:#?}",
+            unit.tree
+        );
+    }
+}
+
+/// Reproduces defect `followup:10663:esc-10663-1-g1-g3-g6-unlowered-constructs`:
+/// a `let` a trait gives a definition reads the conformer's meta block, as
+/// the existing compile reads it (the m9_combined.ri shape).
+#[test]
+fn an_inherited_member_reads_the_conformers_meta_block() {
+    let source = "trait Labelled { let label = meta.material }\n\
+                  structure def B : Labelled {\n    \
+                      meta { material = \"steel\" }\n\
+                  }\n";
+    let output = lowered(Path::new("inherited_meta_read.ri"), source);
+    assert!(
+        errors(&output).is_empty(),
+        "the second output accepts what the existing compile does: {:#?}",
+        errors(&output)
+    );
+    let b = definition(&output, &entry_definition("B"));
+    let unit = b
+        .units
+        .get(member(b, "label").unit.expect("the read is a unit"));
+    assert_eq!(
+        meta_keys(&unit.tree),
+        vec!["material".to_string()],
+        "the inherited `label` reads B's meta key: {:#?}",
+        unit.tree
+    );
+}
+
+/// A meta read the existing compile refuses, with no meta block or with no
+/// such key, the second output refuses too.
+#[test]
+fn a_meta_read_the_existing_compile_refuses_stays_refused() {
+    for (file, source) in [
+        ("no_meta_block.ri", "structure def N { let k = meta.key }\n"),
+        (
+            "absent_meta_key.ri",
+            "structure def K {\n    meta { a = \"x\" }\n    let k = meta.b\n}\n",
+        ),
+    ] {
+        let path = Path::new(file);
+        let existing = existing_compile(path, source);
+        assert!(
+            !error_diagnostics(&existing.diagnostics).is_empty(),
+            "the existing compile refuses {file}: {:#?}",
+            existing.diagnostics
+        );
+        let output = accepted(path, source);
+        assert!(
+            !errors(&output).is_empty(),
+            "so does the second output, {file}: {:#?}",
+            output.diagnostics
+        );
+    }
+}
