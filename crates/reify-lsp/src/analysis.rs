@@ -71,7 +71,12 @@ impl<'a> DocumentInput<'a> {
 
     /// The document at `uri` whose text is `text` and whose parse is `parsed`,
     /// as a per-version parse cache hands it over.
-    pub fn with_parse(text: &'a str, uri: &Url, parsed: Arc<ParsedModule>, cfg: &'a CfgSet) -> Self {
+    pub fn with_parse(
+        text: &'a str,
+        uri: &Url,
+        parsed: Arc<ParsedModule>,
+        cfg: &'a CfgSet,
+    ) -> Self {
         // `parsed` and `text` must describe one document: the file route
         // compiles `text` while every lookup reads `parsed`. A parse under
         // another module path than the document's is the cheap tell that the
@@ -202,11 +207,6 @@ impl Analysis {
     /// template's members are visible too.
     pub fn compiled(&self) -> &Arc<CompiledModule> {
         self.compiled.module()
-    }
-
-    /// The compiled document: the module, its program and its eval-cache key.
-    pub(crate) fn document(&self) -> &CompiledDocument {
-        &self.compiled
     }
 
     /// The cell that keeps this document's graph from being evaluated, if any.

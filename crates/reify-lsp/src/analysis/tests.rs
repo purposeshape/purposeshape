@@ -151,16 +151,16 @@ fn auto_resolution_failure_does_not_panic_analysis_context() {
         // assertion above while re-introducing exactly the cell #6851 is about
         // into the engine. This assertion is what keeps the test about
         // CONTAINMENT rather than about absence-of-crash.
+        let check = ctx.check_result();
         assert!(
-            ctx.check_result.constraint_results.is_empty()
-                && ctx.check_result.diagnostics.is_empty(),
-            "containment (AnalysisContext::from_parsed, {shape}): the \
-             eval/check pass must be SKIPPED on a failed `auto:` resolution, \
-             leaving an empty CheckResult — a populated one means the \
-             unsubstituted TypeParam graph reached the engine after all (task \
-             #6851). Got constraint_results: {:#?}, diagnostics: {:#?}",
-            ctx.check_result.constraint_results,
-            ctx.check_result.diagnostics
+            check.is_none(),
+            "containment (AnalysisContext, {shape}): the eval/check pass \
+             must be SKIPPED on a failed `auto:` resolution, leaving no \
+             CheckResult — a present one means the unsubstituted TypeParam \
+             graph reached the engine after all (task #6851). Got \
+             constraint_results: {:#?}, diagnostics: {:#?}",
+            check.map(|c| &c.constraint_results),
+            check.map(|c| &c.diagnostics)
         );
     }
 }
@@ -199,19 +199,18 @@ fn compile_clean_unrepresentable_graph_yields_empty_check_result() {
     ] {
         let ctx = AnalysisContext::new(src, &test_uri());
 
+        let check = ctx.check_result();
         assert!(
-            ctx.check_result.constraint_results.is_empty()
-                && ctx.check_result.diagnostics.is_empty()
-                && ctx.check_result.values.is_empty(),
-            "containment (AnalysisContext::from_parsed, {shape}): the \
-             eval/check pass must be SKIPPED on a graph carrying an \
-             unrepresentable cell, even though this document compiles \
-             CLEAN — a populated CheckResult means that graph reached the \
-             engine after all, which panics in debug builds and yields a \
-             wrong TypeKindMismatch/Undef in release (task #6851). Got \
+            check.is_none(),
+            "containment (AnalysisContext, {shape}): the eval/check pass \
+             must be SKIPPED on a graph carrying an unrepresentable cell, \
+             even though this document compiles CLEAN — a present \
+             CheckResult means that graph reached the engine after all, \
+             which panics in debug builds and yields a wrong \
+             TypeKindMismatch/Undef in release (task #6851). Got \
              constraint_results: {:#?}, diagnostics: {:#?}",
-            ctx.check_result.constraint_results,
-            ctx.check_result.diagnostics
+            check.map(|c| &c.constraint_results),
+            check.map(|c| &c.diagnostics)
         );
 
         // The user-facing consequence is not silent:
@@ -282,15 +281,18 @@ fn failed_auto_resolution_with_unused_type_param_still_populates_check_values() 
         ctx.compiled.diagnostics
     );
 
+    let check = ctx
+        .check_result()
+        .expect("over-fire (AnalysisContext): a failed `auto:` resolution whose type parameter is UNUSED leaves no unrepresentable cell, so the eval/check pass must not be skipped");
     assert!(
-        !ctx.check_result.values.is_empty(),
-        "over-fire (AnalysisContext::from_parsed): a failed `auto:` \
+        !check.values.is_empty(),
+        "over-fire (AnalysisContext): a failed `auto:` \
          resolution whose type parameter is UNUSED leaves no \
          unrepresentable cell, so the eval/check pass is safe and MUST \
-         run — an empty `check_result.values` means hover and completion \
+         run — empty `check_result()` values mean hover and completion \
          silently show no computed values for the whole document. \
          constraint_results: {:#?}",
-        ctx.check_result.constraint_results
+        check.constraint_results
     );
 }
 
@@ -1624,11 +1626,18 @@ fn analyse_compiles_once_and_builds_its_check_lazily_once() {
     );
     let cfg = CfgSet::host_default();
 
-    let analysis = analyse(DocumentInput::parse(&text, &test_uri(), &cfg), EngineMode::Traced);
+    let analysis = analyse(
+        DocumentInput::parse(&text, &test_uri(), &cfg),
+        EngineMode::Traced,
+    );
     let _ = analysis.compiled();
     let _ = analysis.skipped();
 
-    assert_eq!(census::compiles_of(&text), 1, "analyse compiles exactly once");
+    assert_eq!(
+        census::compiles_of(&text),
+        1,
+        "analyse compiles exactly once"
+    );
     assert_eq!(
         census::checks_of(&text),
         0,

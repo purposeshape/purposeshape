@@ -1278,13 +1278,13 @@ mod tests {
     // it (G7).
 
     /// Evaluate a single `.ri` expression through the same parse → compile →
-    /// check pipeline `AnalysisContext` runs for the LSP (`AnalysisContext::new`
-    /// delegating to `AnalysisContext::from_parsed`), and return every
+    /// check pipeline `AnalysisContext` runs for the LSP (`AnalysisContext::new`,
+    /// a view over `analysis::analyse`), and return every
     /// diagnostic message from BOTH layers Contract C spans.
     /// `AnalysisContext` keeps `compiled` (COMPILE-time diagnostics — where
     /// box/cylinder/sphere/... are gated, per reify-compiler::builtin_signatures)
-    /// and `check_result` (the lightweight EVAL-time `check()` diagnostics)
-    /// as separate fields, mirroring reify-lsp/src/diagnostics.rs's own
+    /// and `check_result()` (the lightweight EVAL-time `check()` diagnostics)
+    /// apart, mirroring reify-lsp/src/diagnostics.rs's own
     /// two-source merge for published diagnostics; a caller wanting the full
     /// picture a user would see must combine them, same as here. Neither
     /// field observes polygon's variadic route or rounded_box/rounded_rect's
@@ -1298,7 +1298,11 @@ mod tests {
         ctx.compiled
             .diagnostics
             .iter()
-            .chain(ctx.check_result.diagnostics.iter())
+            .chain(
+                ctx.check_result()
+                    .into_iter()
+                    .flat_map(|check| check.diagnostics.iter()),
+            )
             .map(|d| d.message.clone())
             .collect()
     }
