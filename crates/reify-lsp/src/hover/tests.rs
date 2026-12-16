@@ -1,5 +1,6 @@
 use super::*;
 use crate::convert::offset_to_position;
+use crate::cursor::parse_error_fixtures::assert_parse_error_spans;
 use crate::test_fixtures::{NAMED_DECL_SNIPPETS, occurrences};
 use tower_lsp::lsp_types::Url;
 
@@ -1863,13 +1864,8 @@ structure S {
     sub b = Bracket
     let v = d
 }";
-    assert!(
-        !crate::document::parse_document(source, &test_uri())
-            .errors
-            .is_empty(),
-        "fixture must not parse: the paren-less sub is the lost statement"
-    );
     let lost = occurrences(source, "Bracket")[1];
+    assert_parse_error_spans(&crate::document::parse_document(source, &test_uri()), lost);
     let md = hover_markdown(source, offset_to_position(source, lost as u32))
         .expect("hover on a structure name in lost text renders the structure");
     assert!(

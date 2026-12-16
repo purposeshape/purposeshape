@@ -2,6 +2,7 @@ use reify_ast::{ExprKind, ParsedModule};
 use reify_core::{ModulePath, SourceSpan};
 
 use super::bindings::{Binding, BindingKind};
+use super::parse_error_fixtures::{assert_parse_error_spans, parse_error_spans};
 use super::{CursorTarget, DeclOrigin, Trivia, ValueBinding, resolve_cursor, typing_anchor};
 use crate::decl_oracle::{decl_name_and_span, name_token_span};
 use crate::test_fixtures::{
@@ -430,25 +431,6 @@ fn a_caret_after_a_declaration_colon_on_incomplete_input_is_an_empty_type_use() 
 
 // --- The error-recovery tail: text the parse lost ---
 
-/// Whether some parse error of `parsed` spans byte `offset`.
-fn spanned_by_an_error(parsed: &ParsedModule, offset: usize) -> bool {
-    parsed
-        .errors
-        .iter()
-        .any(|error| (error.span.start as usize..error.span.end as usize).contains(&offset))
-}
-
-/// Assert the fixture is broken at `offset`: a parse error spans it, so a
-/// fixture that stops being broken there fails here instead of passing
-/// vacuously.
-fn assert_lost(label: &str, source: &str, parsed: &ParsedModule, offset: usize) {
-    assert!(
-        spanned_by_an_error(parsed, offset),
-        "{label}: fixture must hold a parse error spanning byte {offset}, got {:?} for: {source}",
-        parsed.errors
-    );
-}
-
 const LOST_IMPORTED_SUB: &str = "import parts.Hole\nstructure Assembly {\n    sub hole = Hole\n}";
 
 #[test]
@@ -457,7 +439,7 @@ fn a_name_in_a_statement_the_parse_lost_is_a_module_level_use() {
     let source = LOST_IMPORTED_SUB;
     let parsed = parse(source);
     let hole = occurrences(source, "Hole")[1];
-    assert_lost("the lost `Hole`", source, &parsed, hole);
+    assert_parse_error_spans(&parsed, hole);
     assert_module_level(source, &parsed, hole, "Hole");
     let sub = source.find("sub hole").unwrap();
     match resolve_cursor(&parsed, source, sub) {
@@ -478,7 +460,7 @@ structure S {
 }";
     let parsed = parse(source);
     let bracket = occurrences(source, "Bracket")[1];
-    assert_lost("the lost same-file `Bracket`", source, &parsed, bracket);
+    assert_parse_error_spans(&parsed, bracket);
     assert_module_level(source, &parsed, bracket, "Bracket");
     let d = word_occurrences(source, "d");
     assert_eq!(d.len(), 2, "param d, the use in `let v = d`");
@@ -488,7 +470,7 @@ structure S {
     let source = "structure Bracket {\n    param w : Length = 1mm\n}\nfoo Bracket bar\n";
     let parsed = parse(source);
     let bracket = occurrences(source, "Bracket")[1];
-    assert_lost("`Bracket` in top-level debris", source, &parsed, bracket);
+    assert_parse_error_spans(&parsed, bracket);
     assert_module_level(source, &parsed, bracket, "Bracket");
 }
 
@@ -499,7 +481,7 @@ fn the_lost_text_fallback_reads_only_names_inside_a_parse_error() {
     let parsed = parse(source);
     let parts = source.find("parts").unwrap();
     assert!(
-        !spanned_by_an_error(&parsed, parts),
+        !parse_error_spans(&parsed, parts),
         "fixture: no parse error spans the import path, got {:?}",
         parsed.errors
     );
@@ -517,8 +499,8 @@ fn the_lost_text_fallback_reads_only_names_inside_a_parse_error() {
     let parsed = parse(source);
     let suffix = source.find("5mm").unwrap() + "5".len();
     let space = suffix + "mm".len();
-    assert_lost("the unit suffix of `5mm`", source, &parsed, suffix);
-    assert_lost("the space after `5mm`", source, &parsed, space);
+    assert_parse_error_spans(&parsed, suffix);
+    assert_parse_error_spans(&parsed, space);
     assert_none(
         "the unit suffix of `5mm` in lost text",
         source,
@@ -532,7 +514,7 @@ fn the_lost_text_fallback_reads_only_names_inside_a_parse_error() {
     let source = "structure S {\n    sub b = chain\n}";
     let parsed = parse(source);
     let chain = word_occurrences(source, "chain")[0];
-    assert_lost("`chain` in the lost statement", source, &parsed, chain);
+    assert_parse_error_spans(&parsed, chain);
     assert_none("`chain` in lost text", source, &parsed, chain);
 }
 

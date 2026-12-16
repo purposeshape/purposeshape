@@ -1,4 +1,5 @@
 use super::*;
+use crate::cursor::parse_error_fixtures::assert_parse_error_spans;
 use crate::cursor::{CursorTarget, resolve_cursor};
 use crate::decl_oracle::name_token_span;
 use crate::test_fixtures::test_uri;
@@ -1076,9 +1077,11 @@ fn cross_file_goto_def_resolves_an_imported_name_in_a_statement_the_parse_lost()
     // The paren-less `sub hole = Hole` is a syntax error, so recovery drops the
     // statement and the AST holds nothing at the cursor.
     let source = "import parts.Hole\nstructure Assembly {\n    sub hole = Hole\n}";
-    assert!(
-        !parse_document(source, &test_uri()).errors.is_empty(),
-        "fixture must not parse: the paren-less sub is the lost statement"
+    // Cursor on `Hole` in `sub hole = Hole` (line 2, col 16).
+    let position = Position::new(2, 16);
+    assert_parse_error_spans(
+        &parse_document(source, &test_uri()),
+        crate::convert::position_to_offset(source, position),
     );
     let target_source = "structure Hole {\n    param diameter: Length = 10mm\n}";
     let mut map = std::collections::HashMap::new();
@@ -1088,10 +1091,8 @@ fn cross_file_goto_def_resolves_an_imported_name_in_a_statement_the_parse_lost()
     );
     let resolver = mock_resolver(map);
 
-    // Cursor on `Hole` in `sub hole = Hole` (line 2, col 16).
-    let loc =
-        compute_goto_definition_cross_file(source, &test_uri(), Position::new(2, 16), &resolver)
-            .expect("goto-def on an imported name in lost text should reach its declaration");
+    let loc = compute_goto_definition_cross_file(source, &test_uri(), position, &resolver)
+        .expect("goto-def on an imported name in lost text should reach its declaration");
     assert_eq!(loc.uri, parts_uri(), "should point to the target file");
     assert_eq!(loc.range.start.line, 0, "the `structure Hole` line");
     assert_eq!(loc.range.start.character, 10, "the `Hole` name token");
@@ -1108,11 +1109,8 @@ structure S {
     sub b = Bracket
     let v = d
 }";
-    assert!(
-        !parse_document(source, &test_uri()).errors.is_empty(),
-        "fixture must not parse: the paren-less sub is the lost statement"
-    );
     let lost = occurrences(source, "Bracket")[1];
+    assert_parse_error_spans(&parse_document(source, &test_uri()), lost);
     let position = crate::convert::offset_to_position(source, lost as u32);
     let loc = compute_goto_definition(source, &test_uri(), position)
         .expect("goto-def on a same-file structure name in lost text should resolve");

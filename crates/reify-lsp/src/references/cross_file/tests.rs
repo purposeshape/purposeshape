@@ -1,5 +1,6 @@
 use super::*;
 use crate::convert::offset_to_position;
+use crate::cursor::parse_error_fixtures::assert_parse_error_spans;
 use crate::references::prepare_rename;
 use crate::references::test_support::apply_edits;
 use crate::test_fixtures::{NAMED_DECL_SNIPPETS, occurrences, parse_one_clean, span_of};
@@ -36,19 +37,6 @@ const MAIN_SRC: &str = "import parts.Hole\nstructure Assembly {\n    sub hole = 
 /// recovery drops the statement and the AST holds nothing at the second
 /// `Hole`.
 const LOST_MAIN_SRC: &str = "import parts.Hole\nstructure Assembly {\n    sub hole = Hole\n}";
-
-/// Assert a parse error of `parsed` spans byte `offset`, so a fixture that
-/// stops being broken there fails loudly instead of passing vacuously.
-fn assert_lost_to_recovery(parsed: &ParsedModule, offset: usize) {
-    assert!(
-        parsed
-            .errors
-            .iter()
-            .any(|e| (e.span.start as usize..e.span.end as usize).contains(&offset)),
-        "fixture: a parse error must span byte {offset}, got {:?}",
-        parsed.errors
-    );
-}
 
 /// URI of the home module (`parts.ri`).
 #[allow(dead_code)]
@@ -1308,7 +1296,7 @@ fn cross_file_references_from_a_name_in_a_statement_the_parse_lost_reach_its_dec
     let resolver = mock_resolver(map);
     let parsed_main = reify_syntax::parse(LOST_MAIN_SRC, ModulePath::single("main"));
     let lost = occurrences(LOST_MAIN_SRC, "Hole")[1];
-    assert_lost_to_recovery(&parsed_main, lost);
+    assert_parse_error_spans(&parsed_main, lost);
 
     let got = compute_references_cross_file(
         LOST_MAIN_SRC,
@@ -1354,7 +1342,7 @@ fn cross_file_rename_refuses_to_start_in_text_the_parse_lost() {
     let docs = workspace_docs(&[(parts_uri(), PARTS_SRC), (main_uri(), LOST_MAIN_SRC)]);
     let parsed_lost = reify_syntax::parse(LOST_MAIN_SRC, ModulePath::single("main"));
     let lost = occurrences(LOST_MAIN_SRC, "Hole")[1];
-    assert_lost_to_recovery(&parsed_lost, lost);
+    assert_parse_error_spans(&parsed_lost, lost);
     let pos = offset_to_position(LOST_MAIN_SRC, lost as u32);
     assert_eq!(
         prepare_rename_cross_file(LOST_MAIN_SRC, &parsed_lost, &main_uri(), pos, &resolver),

@@ -512,4 +512,6 @@ mod agreement_tests;
 #[cfg(test)]
 mod compiler_cross_check_tests;
 #[cfg(test)]
+pub(crate) mod parse_error_fixtures;
+#[cfg(test)]
 mod tests;
