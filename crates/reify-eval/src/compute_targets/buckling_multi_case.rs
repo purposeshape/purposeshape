@@ -37,34 +37,14 @@
 //! solves.
 
 use reify_core::Diagnostic;
-use reify_ir::honored_set::{HonoredSetDeclaration, IgnoredParam, InapplicableParam};
+use reify_ir::honored_set::{HonoredSetDeclaration, InapplicableParam};
 use reify_ir::{OpaqueState, Value};
 
 use super::load_cases::{LoadCaseParts, LoadCaseSweep, run_load_cases};
-use super::stdlib_inputs::{BucklingOptions, DecodeStdlibInput, check_honored_set};
-use crate::{CancellationHandle, ComputeOutcome, RealizationReadHandle};
-
-/// INV-PD-1's C1 declaration of what `solver::buckling_multi_case` does with
-/// its shared `BucklingOptions`: every case forwards them to
-/// `solver::buckling`, whose kernel reads the honored params (the `sigma`
-/// shift was introduced by #7260). Enforced once, before any case solves.
-#[rustfmt::skip]
-pub(crate) const BUCKLING_MULTI_CASE_OPTIONS_HONORED_SET: HonoredSetDeclaration = HonoredSetDeclaration {
-    trampoline: "solver::buckling_multi_case",
-    structure: "BucklingOptions",
-    honored: &[
-        "n_modes",
-        "tol",
-        "max_iters",
-        "element_order",
-        "sigma",
-    ],
-    ignored: &[
-        IgnoredParam { param: "mode", owner: 7179 },
-        IgnoredParam { param: "auto_dense", owner: 7179 },
-    ],
-    not_applicable: &[],
+use super::stdlib_inputs::{
+    BUCKLING_MULTI_CASE_OPTIONS_HONORED_SET, BucklingOptions, DecodeStdlibInput, check_honored_set,
 };
+use crate::{CancellationHandle, ComputeOutcome, RealizationReadHandle};
 
 /// INV-PD-1's C1 declaration of what `solver::buckling_multi_case` does with
 /// each `LoadCase` param: a case's `options` is an `ElasticOptions`, which no
