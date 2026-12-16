@@ -227,6 +227,28 @@ const PART_ONE_WITH_A_FUNCTION: &str = "structure def A {\n    \
                                             let y = a.x\n\
                                         }\n";
 
+/// A value written `auto(free)`, refused on line 1: the catalogue's `Pins`.
+const FREE_AUTO_ON_A_VALUE: &str =
+    "structure def Pins { param n : Int = auto(free)   constraint n >= 1   constraint n <= 4 }\n";
+
+/// An objective of `cost_robustness_tradeoff`, refused on line 12: the
+/// corpus file of `cost-robustness-tradeoff-is-not-accepted`, whose module
+/// line matches this fixture's file stem.
+const COST_ROBUSTNESS_TRADEOFF: &str = "module cost_robustness_tradeoff\n\
+                                        \n\
+                                        import std.units\n\
+                                        \n\
+                                        structure TradeoffBlend {\n    \
+                                            param thickness : Length = auto\n    \
+                                            param unit_cost : Money = 5USD\n\
+                                        \n    \
+                                            constraint thickness > 1mm\n    \
+                                            constraint thickness * 2 < 30mm\n\
+                                        \n    \
+                                            minimize cost_robustness_tradeoff(unit_cost * \
+                                            (thickness / 1mm + 25mm / thickness), 0.5)\n\
+                                        }\n";
+
 /// The first registered stdlib module that is not generated, at a path of
 /// its own and with its text.
 fn stdlib_copy() -> (String, String) {
@@ -275,6 +297,8 @@ pub fn part_one() -> Vec<Fixture> {
         ("objective_in_purpose.ri", OBJECTIVE_IN_PURPOSE),
         ("imports/lib.ri", LIB),
         ("imports/main.ri", MAIN),
+        ("free_auto_on_a_value.ri", FREE_AUTO_ON_A_VALUE),
+        ("cost_robustness_tradeoff.ri", COST_ROBUSTNESS_TRADEOFF),
     ]
     .into_iter()
     .map(|(path, text)| Fixture::new(path, text, Category::PartOne))

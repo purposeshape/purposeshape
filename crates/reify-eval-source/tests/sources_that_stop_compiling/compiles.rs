@@ -16,7 +16,8 @@ use reify_eval_source::{SourceOutput, SourceRefusal, compile_entry};
 use reify_ir::Satisfaction;
 use reify_test_support::MockConstraintChecker;
 
-const STACK_BYTES: usize = 256 * 1024 * 1024;
+/// The stack of each thread a compile of a tracked source runs on.
+pub const STACK_BYTES: usize = 256 * 1024 * 1024;
 
 /// Which of the two compiles.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -44,7 +45,8 @@ pub fn guarded<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> Gua
     }
 }
 
-fn panic_message(payload: &(dyn std::any::Any + Send)) -> String {
+/// The message a caught panic carried.
+pub fn panic_message(payload: &(dyn std::any::Any + Send)) -> String {
     if let Some(message) = payload.downcast_ref::<&str>() {
         (*message).to_owned()
     } else if let Some(message) = payload.downcast_ref::<String>() {

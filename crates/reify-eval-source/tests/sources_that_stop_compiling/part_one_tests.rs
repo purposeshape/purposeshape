@@ -33,6 +33,19 @@ fn each_file_is_listed_under_its_ruling_with_only_its_own_refusals() {
         rows,
         vec![
             (
+                "cost_robustness_tradeoff.ri".to_owned(),
+                Ruling::CostRobustnessTradeoff,
+                vec![(
+                    Some(DiagnosticCode::CostRobustnessTradeoffNotAccepted),
+                    Some(12)
+                )]
+            ),
+            (
+                "free_auto_on_a_value.ri".to_owned(),
+                Ruling::FreeAutoOnValue,
+                vec![(Some(DiagnosticCode::FreeAutoOnValue), Some(1))]
+            ),
+            (
                 "imports/lib.ri".to_owned(),
                 Ruling::PrivateLet,
                 vec![(private_let, Some(8))]

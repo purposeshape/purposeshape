@@ -9,3 +9,4 @@ candidates_line = { holds = "no-other-reason", text = '''no: other reason (a com
 
 [[expect]]
 compile_error = "compile error of the second output: `auto(free)` is not accepted for a value; it names `param n : Int = auto(free)` and says to write `auto` and a constraint or an objective that leaves one value"
+code = "FreeAutoOnValue"

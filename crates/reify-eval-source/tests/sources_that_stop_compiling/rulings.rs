@@ -1,5 +1,6 @@
-//! The ruling of docs/prds/instances-on-the-core.md that a second-output
-//! refusal rests on, routed by its diagnostic code.
+//! The ruling of docs/prds/instances-on-the-core.md or
+//! docs/prds/solve-on-the-core.md that a second-output refusal rests on,
+//! routed by its diagnostic code.
 //!
 //! A code the existing compile reuses is mapped only once every instance the
 //! workspace sweep finds has been read and shown to rest on one ruling;
@@ -31,6 +32,8 @@ pub enum Ruling {
     ConnectionEnds,
     UntypedAuto,
     PurposeApplication,
+    FreeAutoOnValue,
+    CostRobustnessTradeoff,
 }
 
 impl Ruling {
@@ -102,6 +105,12 @@ impl Ruling {
                 "D2: a purpose line names a purpose in scope and gives each of its parameters one \
                  argument"
             }
+            Self::FreeAutoOnValue => {
+                "solve-on-the-core 5.7 and D14: `auto(free)` written for a value is a compile error"
+            }
+            Self::CostRobustnessTradeoff => {
+                "solve-on-the-core 5.7 and D14: `cost_robustness_tradeoff` is not accepted"
+            }
         }
     }
 }
@@ -135,6 +144,8 @@ pub fn ruling(code: DiagnosticCode) -> Option<Ruling> {
         C::UnknownPurpose | C::PurposeArgumentUnknown | C::PurposeArgumentMissing => {
             Ruling::PurposeApplication
         }
+        C::FreeAutoOnValue => Ruling::FreeAutoOnValue,
+        C::CostRobustnessTradeoffNotAccepted => Ruling::CostRobustnessTradeoff,
         _ => return None,
     })
 }

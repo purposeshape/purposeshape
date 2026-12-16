@@ -25,6 +25,8 @@ mod definition_units;
 mod determinacy_intrinsic;
 mod expression_children;
 mod forall_range;
+mod free_auto_value;
+mod function_expressions;
 mod group;
 mod guard;
 mod inherited_members;
@@ -55,6 +57,7 @@ mod subject_path;
 mod subject_reads;
 mod table_collections;
 mod table_reads;
+mod tradeoff_objective;
 mod type_arguments;
 mod unit;
 mod unit_content;
@@ -62,6 +65,7 @@ mod unit_id;
 mod uses;
 mod value_member_reads;
 mod written_auto;
+mod written_members;
 
 use std::path::Path;
 
