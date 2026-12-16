@@ -14,9 +14,12 @@
 //! alone: only this gate observes parity.
 //!
 //! A binary side that cannot be observed is UNPROVABLE with its reason, never
-//! PASS.
+//! PASS. [`TrustedReifyCheck`] is that binary side.
 
 use std::collections::HashMap;
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
+use std::process::Command;
 
 use reify_core::{Diagnostic, DiagnosticCode, Severity};
 
@@ -38,6 +41,7 @@ pub struct ParityKey {
 
 impl ParityKey {
     /// The key of `d`, raised in `phase`.
+    // G-allow: test-facing pub fn (sole external caller: tests/parity_gate.rs builds the library side through it); the bins have no in-process library rung (it is dev-only)
     pub fn new(phase: Phase, d: &Diagnostic) -> ParityKey {
         ParityKey {
             severity: d.severity,
@@ -62,6 +66,7 @@ impl ParityKey {
 
 /// Judge parity on the fixture at repo-relative `fixture`: `library`'s keys
 /// against the `binary`'s, or the reason the binary could not be observed.
+// G-allow: the parity gate's judge (sole external caller: tests/parity_gate.rs, where the library rung is available); a [[bin]] cannot host the dev-only library side
 pub fn compare(
     fixture: &str,
     library: &[ParityKey],
@@ -93,6 +98,80 @@ pub fn compare(
         return Verdict::Pass;
     }
     apply_baseline(fixture, mismatches, baseline).0
+}
+
+/// The binary side: a `reify check` binary trusted for this tree, or the
+/// reason there is none.
+///
+/// Trust is decided by `scripts/reify-bin-freshness.sh resolve`, the trust
+/// rule's one home (built-time HEAD recorded in `target/.reify-bin-sha`,
+/// compared against HEAD), run as a process. A binary that is not built or
+/// not vouched for is never executed, so its stale output can never become a
+/// verdict.
+///
+/// Even a vouched binary is not run today: `reify check` prints each
+/// diagnostic as `<severity>: <message>` only, with no code, phase or span,
+/// so there is nothing to compare a [`ParityKey`] against. The follow-up
+/// #12143 parses the structured `--json` envelope of #6800 into keys once it
+/// lands; until then every real-tree parity case is UNPROVABLE with a reason.
+#[derive(Debug, Clone)]
+pub struct TrustedReifyCheck {
+    /// `scripts/reify-bin-freshness.sh`.
+    pub script: PathBuf,
+    /// The checkout the binary must be vouched for.
+    pub repo_root: PathBuf,
+    /// The explicit `REIFY_BIN` handoff (trusted outright by the script), or
+    /// `None` to auto-discover `target/{release,debug}/reify`. Passed
+    /// explicitly, so an ambient `REIFY_BIN` reaches the resolver only
+    /// through [`Self::from_env`].
+    pub reify_bin: Option<OsString>,
+}
+
+impl TrustedReifyCheck {
+    /// The observer for `repo_root`, with this process's `REIFY_BIN` (read
+    /// once, here).
+    // G-allow: test-facing pub fn (sole external caller: tests/parity_gate.rs's real-tree gate)
+    pub fn from_env(repo_root: &Path) -> TrustedReifyCheck {
+        TrustedReifyCheck {
+            script: repo_root.join("scripts/reify-bin-freshness.sh"),
+            repo_root: repo_root.to_path_buf(),
+            reify_bin: std::env::var_os("REIFY_BIN").filter(|v| !v.is_empty()),
+        }
+    }
+
+    /// What the trusted binary reports for the fixture at repo-relative
+    /// `fixture`, or why it cannot be observed: the resolver's reason when
+    /// the binary is not built (exit 2) or not vouched for (exit 1), the
+    /// resolver's own failure, or — for a trusted binary — the missing
+    /// structured egress.
+    // G-allow: the parity gate's binary side (sole external caller: tests/parity_gate.rs); #12143 parses #6800's envelope here
+    pub fn observe(&self, fixture: &str) -> Result<Vec<ParityKey>, String> {
+        let mut resolve = Command::new("bash");
+        resolve
+            .arg(&self.script)
+            .arg("resolve")
+            .arg(&self.repo_root)
+            .env_remove("REIFY_BIN");
+        if let Some(bin) = &self.reify_bin {
+            resolve.env("REIFY_BIN", bin);
+        }
+        let out = resolve
+            .output()
+            .map_err(|e| format!("freshness resolver failed to start: {e}"))?;
+        let line = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        match out.status.code() {
+            Some(0) => Err(format!(
+                "`reify check` ({line}) emits no diagnostic code, phase or span for {fixture} \
+                 (only `<severity>: <message>` lines); the structured `--json` egress is #6800"
+            )),
+            Some(1) | Some(2) => Err(line),
+            code => Err(format!(
+                "freshness resolver failed: exit {}: {}",
+                code.map_or_else(|| "by signal".to_string(), |c| c.to_string()),
+                String::from_utf8_lossy(&out.stderr).trim()
+            )),
+        }
+    }
 }
 
 #[cfg(test)]

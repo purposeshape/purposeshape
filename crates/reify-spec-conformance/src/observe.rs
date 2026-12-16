@@ -34,6 +34,7 @@ impl ObservedDiagnostic {
     /// primary (first) label's start; a diagnostic with no label, a prelude
     /// span, or an offset past the end of `source` (a span into another file)
     /// has none.
+    // G-allow: test-facing pub fn (sole external caller: the fast-tier runner in tests/support/mod.rs, a separate crate); a [[bin]] cannot host that runner, since the check-faithful rung is dev-only
     pub fn from_diagnostic(phase: Phase, d: &Diagnostic, source: &str) -> ObservedDiagnostic {
         let line = d
             .labels
