@@ -52,8 +52,11 @@ enum CrossFileHome<'a> {
 /// declaration-namespace use site (a type position, a `sub _ = Name`
 /// construction, an `import` entity token) homes in this document when it
 /// declares the name, else in the module a non-aliased import of it resolves
-/// to through the injected `resolve_import` closure. A member segment, a
-/// keyword, a comment or string literal, and nothing resolve to `None`.
+/// to through the injected `resolve_import` closure. A member inherited from
+/// a conformed trait, a member segment, a keyword, a comment or string
+/// literal, and nothing resolve to `None`: an inherited member's uses span the
+/// trait and every conformer, and it must not home on a same-named
+/// declaration.
 ///
 /// DIRECTIONAL ALIAS GAP — the import step gates on [`import_exposes_entity`],
 /// which is `false` for ALIASED imports (`import m.Name as Alias`). So
@@ -94,7 +97,11 @@ fn resolve_cross_file_home<'a>(
             token,
         }
         | CursorTarget::TypeUse { name, token } => (name, token),
-        CursorTarget::MemberSegment { .. }
+        CursorTarget::ValueUse {
+            binding: ValueBinding::Inherited(_),
+            token: _,
+        }
+        | CursorTarget::MemberSegment { .. }
         | CursorTarget::Keyword { .. }
         | CursorTarget::Trivia(_)
         | CursorTarget::None => return None,

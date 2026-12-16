@@ -111,7 +111,9 @@ pub struct RenameTarget {
 /// Returns `None` for every other cursor target: a module-level name, a
 /// declaration name, a member segment, a keyword, a comment or string, or
 /// nothing. When `include_declaration` is `true` the declaration name-token
-/// span is merged into `references`.
+/// span is merged into `references`. A member inherited from a conformed trait
+/// is refused too: its uses span the trait and every conformer, which a
+/// unit-confined set cannot hold.
 pub fn collect_references(
     source: &str,
     parsed: &ParsedModule,
@@ -168,7 +170,7 @@ pub(super) fn local_binding_at<'a>(
             token,
         } => Some((binding, token)),
         CursorTarget::ValueUse {
-            binding: ValueBinding::ModuleLevel { .. },
+            binding: ValueBinding::Inherited(_) | ValueBinding::ModuleLevel { .. },
             token: _,
         }
         | CursorTarget::DeclName { .. }

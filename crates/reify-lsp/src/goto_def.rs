@@ -34,15 +34,18 @@ pub fn compute_goto_definition(source: &str, uri: &Url, position: Position) -> O
 ///   joint param, a function-body let, a lambda param, a quantifier variable,
 ///   a match binder) lands on its site: the whole member statement for an
 ///   entity member, the binder token otherwise;
-/// - a value name no local binding captures, and a declaration-namespace use
-///   site, land on the NAME TOKEN of the module-level declaration of that
-///   name ([`resolve_decl_name`]);
+/// - a member the enclosing body inherits from a same-file trait it conforms
+///   to lands on the trait's member statement;
+/// - a value name no local or inherited binding captures, and a
+///   declaration-namespace use site, land on the NAME TOKEN of the
+///   module-level declaration of that name ([`resolve_decl_name`]);
 /// - a member segment lands on the member of the structure its `sub` base
 ///   instantiates;
 /// - a keyword, a comment, a string literal or nothing resolves to `None`.
 ///
-/// A name is never resolved to a member of another entity: cross-entity
-/// member references are not valid Reify.
+/// A bare name resolves only to a binding of its own unit or to a member that
+/// unit inherits from a conformed same-file trait, never to a same-named
+/// member of an unrelated entity.
 pub fn compute_goto_definition_with_parsed(
     parsed: &reify_ast::ParsedModule,
     source: &str,
@@ -67,7 +70,7 @@ fn definition_of(
     match target {
         CursorTarget::DeclName { decl } => Some(decl.token),
         CursorTarget::ValueUse {
-            binding: ValueBinding::Local(binding),
+            binding: ValueBinding::Local(binding) | ValueBinding::Inherited(binding),
             token: _,
         } => Some(binding.site),
         CursorTarget::ValueUse {
@@ -179,7 +182,7 @@ pub fn compute_goto_definition_cross_file_with_parsed(
         | CursorTarget::TypeUse { name, token: _ } => Some(*name),
         CursorTarget::DeclName { .. }
         | CursorTarget::ValueUse {
-            binding: ValueBinding::Local(_),
+            binding: ValueBinding::Local(_) | ValueBinding::Inherited(_),
             token: _,
         }
         | CursorTarget::MemberSegment { .. }

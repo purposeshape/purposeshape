@@ -1,10 +1,12 @@
 //! The lexical binding model: which value bindings a declaration opens, where
 //! each is visible, and which one a use at a given offset resolves to.
 
+use std::collections::HashSet;
+
 use reify_ast::{
     ConstraintDef, Declaration, DefaultDecl, Expr, ExprKind, FieldDef, FieldSource, FnDef,
     JointDef, MAX_MEMBER_NESTING_DEPTH, MatchPattern, MemberDecl, ParsedModule, PurposeParam,
-    ScopeOrigin, TypeExpr, UnitDecl,
+    ScopeOrigin, TraitBoundRef, TraitDecl, TypeExpr, UnitDecl,
 };
 use reify_core::SourceSpan;
 
@@ -96,6 +98,9 @@ enum UnitBody<'a> {
         members: &'a [MemberDecl],
         purpose_params: &'a [PurposeParam],
         span: SourceSpan,
+        /// Where the body's conformance is written: read only by
+        /// [`BindingUnit::inherited_binding`].
+        conformer: Conformer<'a>,
     },
     Function(&'a FnDef),
     Constraint(&'a ConstraintDef),
@@ -103,6 +108,16 @@ enum UnitBody<'a> {
     Field(&'a FieldDef),
     Unit(&'a UnitDecl),
     Default(&'a DefaultDecl),
+}
+
+/// A member body's declaration, which of its member lists the body is, and
+/// the document its traits are looked up in. It only borrows, so a unit pays
+/// for walking its conformance closure only when a use asks
+/// [`BindingUnit::inherited_binding`] for an inherited member.
+struct Conformer<'a> {
+    parsed: &'a ParsedModule,
+    decl: &'a Declaration,
+    origin: ScopeOrigin,
 }
 
 /// The binding unit holding `offset`, or `None` outside every declaration
@@ -116,9 +131,9 @@ pub(crate) fn unit_at(parsed: &ParsedModule, offset: usize) -> Option<BindingUni
     let decl = enclosing_decl_at(&parsed.declarations, offset)?;
     let (owner, body) = match decl {
         Declaration::Structure(_) | Declaration::Occurrence(_) | Declaration::Trait(_) => {
-            return member_unit(parsed, offset, &[]);
+            return member_unit(parsed, decl, offset, &[]);
         }
-        Declaration::Purpose(p) => return member_unit(parsed, offset, &p.params),
+        Declaration::Purpose(p) => return member_unit(parsed, decl, offset, &p.params),
         Declaration::Function(f) => (f.name.as_str(), UnitBody::Function(f)),
         Declaration::Constraint(c) => (c.name.as_str(), UnitBody::Constraint(c)),
         Declaration::Joint(j) => (j.name.as_str(), UnitBody::Joint(j)),
@@ -133,10 +148,11 @@ pub(crate) fn unit_at(parsed: &ParsedModule, offset: usize) -> Option<BindingUni
     Some(BindingUnit { owner, body })
 }
 
-/// The unit of the member scope holding `offset`, or of the associated
-/// function holding it.
+/// The unit of the member scope of `decl` holding `offset`, or of the
+/// associated function holding it.
 fn member_unit<'a>(
     parsed: &'a ParsedModule,
+    decl: &'a Declaration,
     offset: usize,
     purpose_params: &'a [PurposeParam],
 ) -> Option<BindingUnit<'a>> {
@@ -162,7 +178,106 @@ fn member_unit<'a>(
             members: scope.members,
             purpose_params,
             span: scope.span,
+            conformer: Conformer {
+                parsed,
+                decl,
+                origin: scope.origin,
+            },
         },
+    })
+}
+
+/// The names of the traits a member body of `decl` conforms to, in bound
+/// order; `origin` and `span` (the body's statement) pick which of its member
+/// lists the body is. That is a structure's or an occurrence's trait bounds,
+/// including a purpose-nested structure's own, and a trait's refinements,
+/// since a trait's defaults are compiled at the conformer, where its parents'
+/// members exist. Any other body conforms to none.
+fn conformed_trait_names<'a>(
+    decl: &'a Declaration,
+    origin: ScopeOrigin,
+    span: SourceSpan,
+) -> Vec<&'a str> {
+    let bound_names = |bounds: &'a [TraitBoundRef]| -> Vec<&'a str> {
+        bounds.iter().map(|bound| bound.name.as_str()).collect()
+    };
+    match decl {
+        Declaration::Structure(s) => bound_names(&s.trait_bounds),
+        Declaration::Occurrence(o) => bound_names(&o.trait_bounds),
+        Declaration::Purpose(p) => match origin {
+            ScopeOrigin::NestedStructure => p
+                .structures
+                .iter()
+                .find(|s| s.span == span)
+                .map_or_else(Vec::new, |s| bound_names(&s.trait_bounds)),
+            ScopeOrigin::DeclarationBody => Vec::new(),
+        },
+        Declaration::Trait(t) => t.refinements.iter().map(|r| r.name.as_str()).collect(),
+        Declaration::Import(_)
+        | Declaration::Enum(_)
+        | Declaration::Function(_)
+        | Declaration::Field(_)
+        | Declaration::Constraint(_)
+        | Declaration::Unit(_)
+        | Declaration::TypeAlias(_)
+        | Declaration::Default(_)
+        | Declaration::Module(_)
+        | Declaration::Joint(_) => Vec::new(),
+    }
+}
+
+/// The member lists of the same-file traits named by `roots`, and of the
+/// traits they refine transitively, in the order the compiler merges a
+/// conformance (`trait_requirements::collect_all_requirements`): roots left to
+/// right, each trait's refinements before the trait itself.
+///
+/// A trait is marked visited on entry, and the conformer `owner` from the
+/// start, so a refinement cycle or a diamond visits each trait once; the walk
+/// keeps an explicit stack rather than recursing. A name no same-file trait
+/// declares contributes nothing.
+fn conformed_trait_members<'a>(
+    parsed: &'a ParsedModule,
+    owner: &'a str,
+    roots: &[&'a str],
+) -> Vec<&'a [MemberDecl]> {
+    let mut out = Vec::new();
+    let mut visited = HashSet::from([owner]);
+    let mut stack: Vec<(&'a TraitDecl, usize)> = Vec::new();
+    let mut enter = |name: &'a str, stack: &mut Vec<(&'a TraitDecl, usize)>| {
+        if visited.insert(name)
+            && let Some(trait_decl) = same_file_trait(parsed, name)
+        {
+            stack.push((trait_decl, 0));
+        }
+    };
+    for &root in roots {
+        enter(root, &mut stack);
+        while let Some(top) = stack.last_mut() {
+            let (trait_decl, next) = *top;
+            top.1 += 1;
+            match trait_decl.refinements.get(next) {
+                Some(refinement) => enter(&refinement.name, &mut stack),
+                None => {
+                    out.push(trait_decl.members.as_slice());
+                    stack.pop();
+                }
+            }
+        }
+    }
+    out
+}
+
+/// The first trait declared in this document under `name`, or `None` when
+/// none is (an imported or misspelled trait).
+fn same_file_trait<'a>(parsed: &'a ParsedModule, name: &str) -> Option<&'a TraitDecl> {
+    parsed.declarations.iter().find_map(|decl| {
+        if let Declaration::Trait(t) = decl
+            && t.name == name
+        {
+            Some(t)
+        } else {
+            None
+        }
     })
 }
 
@@ -177,6 +292,45 @@ impl<'a> BindingUnit<'a> {
             | UnitBody::Field(_)
             | UnitBody::Unit(_)
             | UnitBody::Default(_) => &[],
+        }
+    }
+
+    /// The member `name` the unit inherits from a same-file trait it conforms
+    /// to: a top-level param, let or auto of the first such trait declaring
+    /// it, owned by the conformer and visible across its body. `None` for a
+    /// unit that is no member body. The conformance closure is walked here,
+    /// per call, rather than when the unit is built.
+    pub(crate) fn inherited_binding(&self, name: &str, source: &str) -> Option<Binding<'a>> {
+        match &self.body {
+            UnitBody::Members {
+                members: _,
+                purpose_params: _,
+                span,
+                conformer,
+            } => {
+                let roots = conformed_trait_names(conformer.decl, conformer.origin, *span);
+                conformed_trait_members(conformer.parsed, self.owner, &roots)
+                    .into_iter()
+                    .find_map(|trait_members| {
+                        collect_bindings(trait_members, self.owner, name, source)
+                            .into_iter()
+                            .rev()
+                            .find(|b| {
+                                b.depth == 0
+                                    && matches!(
+                                        b.kind,
+                                        BindingKind::Param | BindingKind::Let | BindingKind::Auto
+                                    )
+                            })
+                            .map(|b| Binding { region: *span, ..b })
+                    })
+            }
+            UnitBody::Function(_)
+            | UnitBody::Constraint(_)
+            | UnitBody::Joint(_)
+            | UnitBody::Field(_)
+            | UnitBody::Unit(_)
+            | UnitBody::Default(_) => None,
         }
     }
 
@@ -253,6 +407,7 @@ impl<'a> BindingUnit<'a> {
                 members,
                 purpose_params,
                 span,
+                conformer: _,
             } => {
                 for p in purpose_params.iter().filter(|p| p.name == name) {
                     let token = name_token_span(source, p.span, name);
