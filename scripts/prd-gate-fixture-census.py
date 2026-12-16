@@ -25,8 +25,10 @@ import os
 import subprocess
 import sys
 import tomllib
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
+from types import MappingProxyType
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
@@ -48,8 +50,12 @@ REFERENCE_CLASSES = (
 CITATION_PATTERN = r"[A-Za-z0-9_./-]+\.ri\b"
 
 # GIT_LITERAL_PATHSPECS would turn the class pathspecs literal and silently
-# empty a class.
-_GIT_ENV_SCRUBBED = GIT_ENV_REMOVED + ("GIT_LITERAL_PATHSPECS",)
+# empty a class. The tests import this tuple rather than restate it.
+GIT_ENV_SCRUBBED = GIT_ENV_REMOVED + ("GIT_LITERAL_PATHSPECS",)
+
+# A user's grep.lineNumber, grep.column or color.grep would prefix or wrap
+# every `git grep -o` token, and a wrapped token resolves to nothing.
+_GREP_OUTPUT_PINNED = ("--no-line-number", "--no-column", "--no-color")
 
 KEEP_KEYS = frozenset({"fixture", "reason"})
 
@@ -70,14 +76,13 @@ class KeepEntry:
 
 @dataclass(frozen=True)
 class Census:
-    fixtures: tuple
-    referenced: dict  # fixture -> tuple of class names
-    kept: tuple
-    orphans: tuple
-    dangling: tuple
-    stale: tuple  # (fixture, tuple of class names)
+    fixtures: tuple[str, ...]
+    referenced: Mapping[str, tuple[str, ...]]  # fixture -> class names
+    kept: tuple[str, ...]
+    orphans: tuple[str, ...]
+    dangling: tuple[str, ...]
+    stale: tuple[tuple[str, tuple[str, ...]], ...]  # (fixture, class names)
 
-    @property
     def findings(self):
         lines = [f"orphan: {path}" for path in self.orphans]
         lines += [f"dangling keep entry: {path}" for path in self.dangling]
@@ -98,7 +103,7 @@ class Census:
 
 def git_env():
     env = dict(os.environ)
-    for name in _GIT_ENV_SCRUBBED:
+    for name in GIT_ENV_SCRUBBED:
         env.pop(name, None)
     return env
 
@@ -156,7 +161,8 @@ def resolve(token, index):
 
 def class_tokens(repo, pathspecs):
     proc = run_git(
-        repo, "grep", "-I", "-h", "-o", "-E", CITATION_PATTERN, "--", *pathspecs,
+        repo, "grep", *_GREP_OUTPUT_PINNED, "-I", "-h", "-o", "-E", CITATION_PATTERN,
+        "--", *pathspecs,
         ok_codes=(0, 1),
     )
     out = proc.stdout.decode("utf-8", "surrogateescape")
@@ -241,7 +247,7 @@ def take_census(repo, keep_list_path):
     ))
     return Census(
         fixtures=fixtures,
-        referenced=referenced,
+        referenced=MappingProxyType(referenced),
         kept=kept,
         orphans=orphans,
         dangling=dangling,
@@ -280,7 +286,7 @@ def main(argv=None):
     except CensusError as exc:
         print(f"{PROG}: {exc}", file=sys.stderr)
         return EXIT_ERROR
-    findings = census.findings
+    findings = census.findings()
     for line in findings:
         print(line)
     print(census.summary())

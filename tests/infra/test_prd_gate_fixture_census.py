@@ -15,12 +15,13 @@ member is the thin wrapper tests/infra/test_prd_gate_fixture_census.sh, which
 invokes this file.
 
 GIT ISOLATION: every git call and every census spawn gets an environment with
-reify_audit_build_record.GIT_ENV_REMOVED stripped, plus GIT_LITERAL_PATHSPECS
-(which would turn the census's glob pathspecs literal). Nothing here points
-any GIT_* variable at a real checkout; the hostile-environment case points
+the census's own GIT_ENV_SCRUBBED list stripped (imported, not restated), and
+with the global and system git config switched off. Nothing here points any
+GIT_* variable at a real checkout; the hostile-environment case points
 GIT_INDEX_FILE at a SEPARATE throwaway repo only.
 """
 
+import importlib.util
 import os
 import subprocess
 import sys
@@ -32,11 +33,11 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 SCRIPTS_DIR = REPO_ROOT / "scripts"
 CENSUS = SCRIPTS_DIR / "prd-gate-fixture-census.py"
 
-sys.path.insert(0, str(SCRIPTS_DIR))
-
-from reify_audit_build_record import GIT_ENV_REMOVED  # noqa: E402  (after sys.path manipulation)
-
-_SCRUBBED = GIT_ENV_REMOVED + ("GIT_LITERAL_PATHSPECS",)
+# The census's filename is hyphenated, so it is loaded by path.
+_spec = importlib.util.spec_from_file_location("prd_gate_fixture_census", CENSUS)
+_census_module = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(_census_module)
+_SCRUBBED = _census_module.GIT_ENV_SCRUBBED
 
 FIX = "tests/prd-gate/fixtures"
 KEEP_LIST = "tests/prd-gate/fixtures-keep-list.toml"
@@ -340,7 +341,11 @@ class Robustness(CensusCase):
     def test_not_a_git_repo_exits_2(self):
         bare_dir = Path(self._tmp.name) / "plain"
         bare_dir.mkdir()
-        proc = run_census(bare_dir)
+        # The ceiling stops git from finding a repo that encloses TMPDIR, so
+        # the git-failure path is the only way to exit 2 here.
+        env = clean_env()
+        env["GIT_CEILING_DIRECTORIES"] = self._tmp.name
+        proc = run_census(bare_dir, env=env)
         self.assertEqual(proc.returncode, 2, proc.stdout + proc.stderr)
         # The census's own error, not the interpreter's exit 2.
         self.assertIn("prd-gate-fixture-census: ", proc.stderr)
@@ -369,6 +374,31 @@ class Robustness(CensusCase):
         hostile["GIT_INDEX_FILE"] = str(decoy.root / ".git" / "index")
         hostile["GIT_LITERAL_PATHSPECS"] = "1"
         proc = self.census(env=hostile)
+        self.assertEqual(proc.returncode, baseline.returncode, proc.stdout + proc.stderr)
+        self.assertEqual(proc.stdout, baseline.stdout)
+
+    def test_user_git_config_cannot_reshape_grep_output(self):
+        # A user's git config reaches the census when it is run by hand.
+        # Line numbers, columns or colour in `git grep -o` output would turn
+        # every citation token into one that resolves to nothing.
+        self.repo.write(f"{FIX}/a.ri")
+        self.repo.write(f"{FIX}/b.ri")
+        self.repo.write(f"{FIX}/o.ri")
+        self.repo.write("docs/x.md", f"Evidence: `{FIX}/a.ri`.\n")
+        self.repo.write("crates/c/src/t.rs", "// reads b.ri for the probe\n")
+        self.repo.stage()
+
+        baseline = self.census()
+        self.assertFindings(baseline, [f"orphan: {FIX}/o.ri"])
+
+        config = Path(self._tmp.name) / "user.gitconfig"
+        config.write_text(
+            "[grep]\n\tlineNumber = true\n\tcolumn = true\n"
+            "[color]\n\tgrep = always\n\tui = always\n"
+        )
+        configured = clean_env()
+        configured["GIT_CONFIG_GLOBAL"] = str(config)
+        proc = self.census(env=configured)
         self.assertEqual(proc.returncode, baseline.returncode, proc.stdout + proc.stderr)
         self.assertEqual(proc.stdout, baseline.stdout)
 
