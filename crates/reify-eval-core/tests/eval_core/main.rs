@@ -9,12 +9,18 @@
 //! helpers the tests of that subject share; trim_kinds.rs holds the kinds
 //! and the census the tests of trimming, of the store's budget and of what
 //! the store charges share;
+//! adverse_designs.rs holds the bench of adverse designs, every design of
+//! the PRD evaluation-core-one-cheap-look's designs file, with the toy
+//! kinds only the bench uses;
 //! kernels.rs holds the three resource kernels and the kind that makes a
 //! value on each, which the tests of children and of what an answer read
 //! share; answer_reads.rs holds the tests of what an answer read and what
-//! read it; each other module holds the tests of one subject, with any
-//! kind only one of its tests uses.
+//! read it; tally.rs holds the resource that counts the sections run on
+//! it, which the sectioned kinds of several modules share; each other
+//! module holds the tests of one subject, with any kind only one of its
+//! tests uses.
 
+mod adverse_designs;
 mod answer_reads;
 mod belonging;
 mod bindings;
@@ -70,6 +76,7 @@ mod store_validity;
 mod store_validity_wider;
 mod structure;
 mod t_model;
+mod tally;
 mod toy;
 mod trial_truth;
 mod trial_truth_wider;
