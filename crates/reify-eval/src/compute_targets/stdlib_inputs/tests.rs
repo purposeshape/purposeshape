@@ -155,6 +155,52 @@ fn an_unsupported_kind_fails_as_one_unsupported_kind_error_naming_it() {
     );
 }
 
+/// A coordinate kind's placement fault renders as `"{input} #{index}:
+/// {field}: {reason}"`, its reason worded exactly as the unwrapped
+/// `Missing` / `WrongShape` it replaces, and fails coded and labelled at
+/// the item's span.
+#[test]
+fn a_point_target_field_error_reads_as_its_unwrapped_fault_at_its_index() {
+    let span = reify_core::SourceSpan::new(3, 9);
+    let cases = [
+        (DecodeFailure::Missing, PlacementFault::Missing),
+        (
+            DecodeFailure::WrongShape {
+                expected: "Point3",
+                got: "2 components".to_string(),
+            },
+            PlacementFault::WrongShape {
+                expected: "Point3",
+                got: "2 components".to_string(),
+            },
+        ),
+    ];
+    for (unwrapped, fault) in cases {
+        let unwrapped = InputDecodeError::new("PointMass", Some("at"), unwrapped).to_string();
+        let reason = unwrapped
+            .strip_prefix("PointMass.at: ")
+            .unwrap_or_else(|| panic!("the unwrapped path: {unwrapped:?}"));
+        let err = InputDecodeError::new(
+            "PointMass",
+            Some("at"),
+            DecodeFailure::PointTargetFieldInvalid {
+                index: 4,
+                span: Some(span),
+                fault,
+            },
+        );
+        assert_eq!(err.to_string(), format!("PointMass #4: at: {reason}"));
+        let d = only_diagnostic(err.into_failed(TARGET));
+        assert_eq!(d.severity, Severity::Error);
+        assert_eq!(d.code, Some(DiagnosticCode::FeaPointTargetFieldInvalid));
+        assert_eq!(d.message, format!("{TARGET}: PointMass #4: at: {reason}"));
+        assert!(
+            d.labels.iter().any(|label| label.span == span),
+            "labelled at the item's span: {d:?}"
+        );
+    }
+}
+
 /// Undef in, Undef out, quietly: an unresolved input is no Error.
 #[test]
 fn an_unresolved_input_fails_quietly() {
