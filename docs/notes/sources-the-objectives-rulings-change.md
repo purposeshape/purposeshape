@@ -195,6 +195,9 @@ A row whose change is not one of the kinds, or whose answer no ruling gives.
   needs a `Length` with no value): `let gap : Length = undef`, which is not
   one of the kinds. Neither reading is this leaf's to pick.
 
+Escalated once, as PRD section 6 asks, with `escalate_info` (design
+concern): esc-12088-2. The leaf went on.
+
 ## (f) Numbers a test pins that the default by stretch changes
 
 The old engine's default, where no objective is written, is centrality: the
