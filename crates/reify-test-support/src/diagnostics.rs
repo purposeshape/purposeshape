@@ -841,4 +841,51 @@ mod tests {
         );
         assert_eq!(super::named_length_argument(""), None);
     }
+
+    /// The slot reader is parameterised over the slot's marker, so an ANGLE
+    /// rejection yields the angle slot it blames, again pinned on SYNTHETIC
+    /// messages in the documented template.
+    #[test]
+    fn named_slot_argument_reads_the_angle_argument_out_of_a_message() {
+        assert_eq!(
+            super::named_slot_argument(
+                "rotate: angle argument expects Angle, got Int; pass a dimensioned angle such as `45deg` or `1.5rad`",
+                super::ANGLE_SLOT_DIAGNOSTIC_MARKER,
+            ),
+            Some("angle")
+        );
+        assert_eq!(
+            super::named_slot_argument(
+                "arc: end_angle argument expects Angle, got Int; pass a dimensioned angle such as `45deg` or `1.5rad`",
+                super::ANGLE_SLOT_DIAGNOSTIC_MARKER,
+            ),
+            Some("end_angle")
+        );
+    }
+
+    /// The two markers do not cross-read: an ANGLE rejection read for a LENGTH
+    /// slot (or the reverse) yields `None`, never the other slot's name, and an
+    /// empty message yields `None` under either marker.
+    #[test]
+    fn named_slot_argument_markers_do_not_cross_read() {
+        let angle = "rotate: angle argument expects Angle, got Int; pass a dimensioned angle such as `45deg` or `1.5rad`";
+        let length =
+            "box: size_x argument expects Length, got Int; pass a dimensioned length such as `5mm`";
+        assert_eq!(
+            super::named_slot_argument(angle, super::LENGTH_SLOT_DIAGNOSTIC_MARKER),
+            None
+        );
+        assert_eq!(
+            super::named_slot_argument(length, super::ANGLE_SLOT_DIAGNOSTIC_MARKER),
+            None
+        );
+        assert_eq!(
+            super::named_slot_argument("", super::ANGLE_SLOT_DIAGNOSTIC_MARKER),
+            None
+        );
+        assert_eq!(
+            super::named_slot_argument("", super::LENGTH_SLOT_DIAGNOSTIC_MARKER),
+            None
+        );
+    }
 }
