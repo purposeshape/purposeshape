@@ -1214,7 +1214,7 @@ const REIFY_FENCE_FLOORS: &[(&str, usize)] = &[
     ("solving", 3),
     ("traits", 3),
     ("types", 1),
-    ("units", 3),
+    ("units", 4),
 ];
 
 /// The EXACT number of fences across the whole chunk corpus.
@@ -1231,7 +1231,7 @@ const REIFY_FENCE_FLOORS: &[(&str, usize)] = &[
 /// separately-named test, `total_fence_count_is_exact_not_slack`, so a diff that
 /// legitimately adds a fence gets a message telling it to re-measure rather
 /// than a vacuity warning describing a bug that did not happen.
-const TOTAL_FENCE_COUNT: usize = 95;
+const TOTAL_FENCE_COUNT: usize = 98;
 
 /// The corpus-wide floor on ```` ```reify-invalid ```` fences.
 ///

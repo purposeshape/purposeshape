@@ -484,15 +484,14 @@ fn units_reify_fences_call_the_migration_idiom_sentinels() {
 /// each with its justification.
 ///
 /// The migration idiom's `box`, `mirror` and `translate` are all
-/// `GEOMETRY_FUNCTION_NAMES` entries; `mirror`'s origin and normal are built
-/// with the two constructors below, which are real but unreachable from
-/// `reify_compiler`'s crate root (see `CALLABLE_NAME_REGISTRIES`). An entry here
-/// is a CLAIM that a name is real-but-unreachable, so write why next to it.
+/// `GEOMETRY_FUNCTION_NAMES` entries, and `mirror`'s `dir` normal a
+/// `DATUM_CONSTRUCTOR_NAMES` one; `mirror`'s origin is built with the
+/// constructor below, which is real but unreachable from `reify_compiler`'s
+/// crate root (see `CALLABLE_NAME_REGISTRIES`). An entry here is a CLAIM that a
+/// name is real-but-unreachable, so write why next to it.
 const UNITS_FENCE_NAME_ALLOWLIST: &[&str] = &[
     // `math_signatures::MATH_CONSTRUCTION_NAMES`, a private module.
     "point3",
-    // `units::DATUM_CONSTRUCTOR_NAMES`, `pub(crate)`.
-    "dir",
 ];
 
 /// Every call name in the ```` ```reify ```` fences of units.md's
@@ -867,9 +866,9 @@ fn quoted_angle_diagnostic_is_one_the_compiler_emits() {
 /// a lowered floor is a SYNC row that has quietly stopped claiming anything. How
 /// to re-measure one — and why a batched sweep under-reports — is stated once,
 /// next to `geometry_chunk_smoke.rs::MINIMUM_FN_CITES`, not repeated here.
-const MINIMUM_FN_CITES: usize = 17;
-const MINIMUM_RS_FILES: usize = 11;
-const MINIMUM_RI_FILES: usize = 2;
+const MINIMUM_FN_CITES: usize = 31;
+const MINIMUM_RS_FILES: usize = 15;
+const MINIMUM_RI_FILES: usize = 3;
 
 /// Every test units.md cites as PINNING a claim must still exist.
 ///

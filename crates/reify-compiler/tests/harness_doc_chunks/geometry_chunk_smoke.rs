@@ -582,15 +582,14 @@ const MINIMUM_SECTION_CALL_NAMES: usize = 9;
 /// justification.
 ///
 /// Every constructor the catalogue names is a `GEOMETRY_FUNCTION_NAMES` entry.
-/// The fence's `rotate_around` builds its pivot and axis with the two
-/// constructors below, which are real but unreachable from the crate root; see
+/// The fence's `rotate_around` builds its axis with `dir`, a
+/// `DATUM_CONSTRUCTOR_NAMES` entry, and its pivot with the constructor below,
+/// which is real but unreachable from the crate root; see
 /// `CALLABLE_NAME_REGISTRIES`. Adding an entry here is a claim that a name is
 /// real-but-unreachable, so write the justification next to it.
 const LENGTH_SECTION_NAME_ALLOWLIST: &[&str] = &[
     // `math_signatures::MATH_CONSTRUCTION_NAMES`, a private module.
     "point3",
-    // `units::DATUM_CONSTRUCTOR_NAMES`, `pub(crate)`.
-    "dir",
 ];
 
 /// NEGATIVE CONTROL for the fence guard — pins the part of it that discriminates.

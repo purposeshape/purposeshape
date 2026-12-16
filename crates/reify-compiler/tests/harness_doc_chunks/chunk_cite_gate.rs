@@ -360,7 +360,7 @@ pub(crate) fn note_violations(chunk_path: &str, markdown: &str) -> Vec<String> {
 /// read across every chunk, and the chunks carrying at least one. EXACT live
 /// values — re-measure them by the protocol stated once next to
 /// `geometry_chunk_smoke.rs`'s `MINIMUM_FN_CITES`.
-const MINIMUM_CORPUS_CITES: usize = 87;
+const MINIMUM_CORPUS_CITES: usize = 111;
 const MINIMUM_CITING_CHUNKS: usize = 8;
 
 /// Every repo path any chunk cites must exist — a `docs/…md` pointer, a
@@ -419,7 +419,7 @@ const SYNC_NOTE_FLOORS: &[(&str, usize)] = &[
     ("measurement", 1),
     ("stdlib", 1),
     ("topology", 1),
-    ("units", 2),
+    ("units", 3),
 ];
 
 /// Every maintainer note in every chunk must be WHOLE, and every SYNC note must
