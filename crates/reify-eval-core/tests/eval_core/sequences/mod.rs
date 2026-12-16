@@ -32,6 +32,7 @@ mod probe_draws;
 mod reach;
 mod reduce;
 pub(crate) mod reference;
+mod released;
 mod rng;
 pub mod seen;
 pub(crate) mod session;
