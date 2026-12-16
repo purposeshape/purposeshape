@@ -14,9 +14,18 @@
 //! into the ledger itself hands the run a file the shell has already
 //! truncated, and a shrink-only render of it keeps nothing.
 //!
+//! Argv: `[--project-root <path>] [--admit-new] [--write]`, plus, for a lane
+//! whose rows are keyed by a tracked file's path, its [`RenameFlag`]
+//! (`--rename <old>=<new>`, repeatable). A rename re-keys the COMMITTED rows
+//! before the settlement, so the shrink-only default, `--admit-new` and
+//! `--write` then run unchanged over the carried ledger.
+//!
 //! Exit codes: `0` after rendering a ledger; `2` on `-h`/`--help` or a bad
-//! argument, which render none (under a redirect the shell has already
-//! truncated the target, so no such path may report success); `3`, with
+//! argument — a lane's rename flag with no value, no `=`, an empty side or
+//! `<old>` equal to `<new>`, a rename flag the lane does not offer, or a
+//! rename that re-keys no committed row — which render none (under a
+//! redirect the shell has already truncated the target, so no such path may
+//! report success); `3`, with
 //! NOTHING rendered, when `git ls-files` cannot enumerate the tree, when the
 //! lane's derivation refuses its tree, when a shrink-only run finds the
 //! ledger file zero bytes long — a rendered ledger always carries its header,
@@ -29,6 +38,17 @@ use std::collections::BTreeSet;
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+
+/// A lane whose rows are keyed by a tracked file's path offers
+/// `<flag> <old>=<new>`, repeatable, to carry a moved file's committed rows
+/// to its new path.
+pub struct RenameFlag<R> {
+    /// The flag's spelling, e.g. `--rename`.
+    pub flag: &'static str,
+    /// `rekey(row, old, new)` is `row` re-keyed under `new` when it is keyed
+    /// by `old`, else `None`.
+    pub rekey: fn(&R, &str, &str) -> Option<R>,
+}
 
 /// What one lane's regenerator binary does not share with the others.
 pub struct Regenerator<R: Ord + Clone, E: fmt::Display> {
@@ -50,12 +70,16 @@ pub struct Regenerator<R: Ord + Clone, E: fmt::Display> {
     pub describe_rows: fn(&BTreeSet<R>) -> String,
     /// How to clear new debt instead of admitting it.
     pub remedy: &'static str,
+    /// The lane's rename flag, or `None` when its rows are not keyed by a
+    /// file's path; the flag is then an unknown argument.
+    pub rename: Option<RenameFlag<R>>,
 }
 
 impl<R: Ord + Clone, E: fmt::Display> Regenerator<R, E> {
     /// The binary's whole `main`, over the process's own argv.
     pub fn main(&self) -> ExitCode {
-        match parse_args(std::env::args().skip(1)) {
+        let rename_flag = self.rename.as_ref().map(|rename| rename.flag);
+        match parse_args(std::env::args().skip(1), rename_flag) {
             Ok(args) => self.regenerate(&args),
             Err(NoRun::Help) => {
                 eprintln!("{}", self.usage);
@@ -88,12 +112,16 @@ impl<R: Ord + Clone, E: fmt::Display> Regenerator<R, E> {
         // `AuditContext` requires the seam.
         let ctx = AuditContext::new(args.project_root.clone(), &git, &NoopJCodemunchOps);
 
-        let ledger = match (self.derive)(&ctx, &tracked) {
+        let mut ledger = match (self.derive)(&ctx, &tracked) {
             Ok(ledger) => ledger,
             Err(refusal) => {
                 eprintln!("{}: {refusal}", self.name);
                 return ExitCode::from(3);
             }
+        };
+        let carried = match self.carry(&mut ledger, &args.renames) {
+            Ok(carried) => carried,
+            Err(refused) => return refused,
         };
 
         let (rows, not_admitted) = if args.admit_new {
@@ -110,6 +138,9 @@ impl<R: Ord + Clone, E: fmt::Display> Regenerator<R, E> {
         } else {
             print!("{rendered}");
         }
+        for line in carried {
+            eprintln!("{}: {line}", self.name);
+        }
         eprintln!(
             "{}: wrote {}; dropped {} stale row(s); {not_admitted} new-debt row(s) NOT \
              admitted — {}; `--admit-new` ledgers new debt, and every added row must \
@@ -120,6 +151,44 @@ impl<R: Ord + Clone, E: fmt::Display> Regenerator<R, E> {
             self.remedy,
         );
         ExitCode::SUCCESS
+    }
+
+    /// Re-key `ledger`'s committed rows through each `(old, new)` pair in
+    /// order, returning one "carried" summary per pair. A pair that re-keys
+    /// no row is a typo or a reversed pair: refused (exit 2) before anything
+    /// is rendered.
+    fn carry(
+        &self,
+        ledger: &mut Ledger<R>,
+        renames: &[(String, String)],
+    ) -> Result<Vec<String>, ExitCode> {
+        let Some(rename) = &self.rename else {
+            return Ok(Vec::new());
+        };
+        let mut carried = Vec::new();
+        for (old, new) in renames {
+            let mut count = 0;
+            ledger.committed = std::mem::take(&mut ledger.committed)
+                .into_iter()
+                .map(|row| match (rename.rekey)(&row, old, new) {
+                    Some(moved) => {
+                        count += 1;
+                        moved
+                    }
+                    None => row,
+                })
+                .collect();
+            if count == 0 {
+                eprintln!(
+                    "{}: {} {old}={new} re-keys no row of {} — check the old path \
+                     and the order (<old>=<new>); nothing rendered",
+                    self.name, rename.flag, self.ledger,
+                );
+                return Err(ExitCode::from(2));
+            }
+            carried.push(format!("carried {count} row(s) from {old} to {new}"));
+        }
+        Ok(carried)
     }
 }
 
@@ -165,6 +234,8 @@ struct Args {
     project_root: PathBuf,
     admit_new: bool,
     write: bool,
+    /// `(old, new)` pairs of the lane's rename flag, in argv order.
+    renames: Vec<(String, String)>,
 }
 
 /// Why argv names no regeneration.
@@ -174,14 +245,24 @@ enum NoRun {
 }
 
 /// Only `--project-root <path>` names the root: a stray positional is refused
-/// like an unknown flag, never silently taken as a different tree.
-fn parse_args(mut argv: impl Iterator<Item = String>) -> Result<Args, NoRun> {
+/// like an unknown flag, never silently taken as a different tree. The lane's
+/// `rename_flag`, when it offers one, takes an `<old>=<new>` value; without
+/// one, that spelling is an unknown argument.
+fn parse_args(
+    mut argv: impl Iterator<Item = String>,
+    rename_flag: Option<&str>,
+) -> Result<Args, NoRun> {
     let mut args = Args {
         project_root: PathBuf::from("."),
         admit_new: false,
         write: false,
+        renames: Vec::new(),
     };
     while let Some(arg) = argv.next() {
+        if rename_flag == Some(arg.as_str()) {
+            args.renames.push(rename_pair(&arg, argv.next())?);
+            continue;
+        }
         match arg.as_str() {
             "--project-root" => match argv.next() {
                 Some(root) => args.project_root = PathBuf::from(root),
@@ -194,4 +275,23 @@ fn parse_args(mut argv: impl Iterator<Item = String>) -> Result<Args, NoRun> {
         }
     }
     Ok(args)
+}
+
+/// The `(old, new)` pair `flag`'s `value` names: split at the first `=`, both
+/// sides non-empty and different.
+fn rename_pair(flag: &str, value: Option<String>) -> Result<(String, String), NoRun> {
+    let refuse = |why: &str| Err(NoRun::Refused(format!("{flag} {why}")));
+    let Some(value) = value else {
+        return refuse("requires a value <old>=<new>");
+    };
+    let Some((old, new)) = value.split_once('=') else {
+        return refuse(&format!("{value:?} is not <old>=<new>"));
+    };
+    if old.is_empty() || new.is_empty() {
+        return refuse(&format!("{value:?} names an empty path"));
+    }
+    if old == new {
+        return refuse(&format!("{value:?} names the same path twice"));
+    }
+    Ok((old.to_string(), new.to_string()))
 }

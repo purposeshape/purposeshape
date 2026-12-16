@@ -112,6 +112,18 @@ impl CiteRow {
     }
 }
 
+impl CiteRow {
+    /// This row re-keyed under `new` when it is keyed by exactly `old` —
+    /// a moved file's row carried to its new path — else `None`. The cite
+    /// text is untouched.
+    pub fn moved(&self, old: &str, new: &str) -> Option<CiteRow> {
+        (self.path == old).then(|| CiteRow {
+            path: new.to_string(),
+            cite: self.cite.clone(),
+        })
+    }
+}
+
 impl fmt::Display for CiteRow {
     /// The row's line, so a stale row is named by the text to delete.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
