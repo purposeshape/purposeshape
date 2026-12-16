@@ -6,12 +6,14 @@
 //! cannot block for ever. Events are taken after every move. After each,
 //! B1 to B3; B4 while no request was ended or replaced since the first run
 //! of `Stamped` started; the release rules of any step, and those of a
-//! drain after each `Drain`. Each session closes with every request ended,
-//! every section let through and delivered, the snapshot dropped, a drain,
-//! a trim and a drain: Q6; then the core's drop: Q11. Once more with every
-//! claim re-run (`Builder::rerun_claims`), whose re-runs start sections of
-//! their own under the first run's node: there only B1's first clause and
-//! the release rules are judged, and a panic of the core is still B3's.
+//! drain after each `Drain`. Each session closes by playing out what is in
+//! flight with its requests still live, so that a product or note a
+//! dropped run left behind arrives while its successor runs; then every
+//! request ended, the snapshot dropped, a drain, a trim and a drain: Q6;
+//! then the core's drop: Q11. Once more with every claim re-run
+//! (`Builder::rerun_claims`), whose re-runs start sections of their own
+//! under the first run's node: there only B1's first clause and the release
+//! rules are judged, and a panic of the core is still B3's.
 
 use std::any::Any;
 use std::num::NonZeroU64;
@@ -524,28 +526,52 @@ fn notes_after_a_successor(books: &Books, played: &Played, reached: &mut Reached
     );
 }
 
-/// Closes the session: every request ended, then every section let through
-/// and delivered, one wait at a time, judged as moves; the snapshot
-/// dropped and the events taken; a drain, a trim and a drain, judged by the
-/// rules of runs and Q6; then the core's drop, Q11.
+/// Closes the session. First a turn, and every section let through and
+/// delivered, one wait at a time, with the requests still live, so that
+/// what a dropped run left in flight is delivered while its successor
+/// runs; then every request ended, and again every section delivered; each
+/// judged as a move. Then the rest (`rested_and_dropped`).
 fn closed(
     mut session: Session,
     words: &mut Vec<String>,
     reached: &mut Reached,
 ) -> Result<(), Box<Breached>> {
+    moved(&mut session, Move::Turn, words, reached)?;
+    played_out(&mut session, words, reached)?;
     for asking in session.ledger.live_requests() {
         moved(&mut session, Move::End(asking), words, reached)?;
     }
+    played_out(&mut session, words, reached)?;
+    rested_and_dropped(session, words, reached)
+}
+
+/// Lets every section through and delivers it, one wait at a time, until
+/// none is left: a wait that gives a run its product may start its next.
+fn played_out(
+    session: &mut Session,
+    words: &mut Vec<String>,
+    reached: &mut Reached,
+) -> Result<(), Box<Breached>> {
     loop {
         let step = if session.ledger.at_a_gate_point().is_some() {
             Move::LetOn
         } else if session.ledger.wait_delivers() {
             Move::Wait
         } else {
-            break;
+            return Ok(());
         };
-        moved(&mut session, step, words, reached)?;
+        moved(session, step, words, reached)?;
     }
+}
+
+/// The end of a session with nothing in flight and no request: the
+/// snapshot dropped and the events taken; a drain, a trim and a drain,
+/// judged by the rules of runs and Q6; then the core's drop, Q11.
+fn rested_and_dropped(
+    mut session: Session,
+    words: &mut Vec<String>,
+    reached: &mut Reached,
+) -> Result<(), Box<Breached>> {
     drop(session.snapshot.take());
     let host = thread::current().id();
     let place = |what| Place {
