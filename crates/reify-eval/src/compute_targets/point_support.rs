@@ -10,7 +10,7 @@ use std::collections::BTreeSet;
 
 use reify_core::{Diagnostic, DiagnosticCode, DiagnosticLabel, SourceSpan};
 
-use super::node_patch::{OffBody, PointTarget, check_on_body, patch_nodes};
+use super::node_patch::{OffBody, PointTarget, check_on_body, distance2, patch_nodes};
 
 /// The stdlib structure a [`PointTarget`] is decoded from, as its
 /// diagnostics name it.
@@ -150,11 +150,6 @@ fn cross(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
         a[2] * b[0] - a[0] * b[2],
         a[0] * b[1] - a[1] * b[0],
     ]
-}
-
-/// Squared Euclidean distance, for [`centre_and_scale`].
-fn distance2(p: &[f64; 3], q: &[f64; 3]) -> f64 {
-    (0..3).map(|k| (p[k] - q[k]) * (p[k] - q[k])).sum()
 }
 
 #[cfg(test)]

@@ -88,7 +88,8 @@ pub(crate) fn check_on_body(
     }
 }
 
-fn distance2(p: &[f64; 3], q: &[f64; 3]) -> f64 {
+/// Squared Euclidean distance between `p` and `q`.
+pub(crate) fn distance2(p: &[f64; 3], q: &[f64; 3]) -> f64 {
     (0..3).map(|k| (p[k] - q[k]) * (p[k] - q[k])).sum()
 }
 
@@ -100,22 +101,17 @@ fn distance2(p: &[f64; 3], q: &[f64; 3]) -> f64 {
 /// non-finite node/target coordinate can never win an [`f64::total_cmp`]
 /// pick, and emits a WARN as telemetry. Assumes coordinates stay within a
 /// non-overflowing range — an extreme but finite coordinate that overflows
-/// `dist2` to `+INFINITY` trips the same guard/WARN. See the tests below for
-/// the NaN-sign-bit and infinite-coordinate edge cases this covers.
+/// the squared distance to `+INFINITY` trips the same guard/WARN. See the
+/// tests below for the NaN-sign-bit and infinite-coordinate edge cases this
+/// covers.
 pub(crate) fn nearest_node(nodes: &[[f64; 3]], target: [f64; 3]) -> usize {
-    let dist2 = |p: &[f64; 3]| -> f64 {
-        let dx = p[0] - target[0];
-        let dy = p[1] - target[1];
-        let dz = p[2] - target[2];
-        dx * dx + dy * dy + dz * dz
-    };
-
-    // Latches on any non-finite dist2 (NaN, or +INFINITY from a non-finite
-    // or overflowing coordinate) for the WARN below, and normalizes NaN to
-    // +INFINITY so it can never win the total_cmp pick (see doc comment).
+    // Latches on any non-finite squared distance (NaN, or +INFINITY from a
+    // non-finite or overflowing coordinate) for the WARN below, and
+    // normalizes NaN to +INFINITY so it can never win the total_cmp pick
+    // (see doc comment).
     let saw_non_finite = std::cell::Cell::new(false);
     let key = |p: &[f64; 3]| -> f64 {
-        let d = dist2(p);
+        let d = distance2(p, &target);
         if !d.is_finite() {
             saw_non_finite.set(true);
         }
@@ -324,14 +320,11 @@ mod tests {
 
     // ── nearest_node (moved from modal_ops with its edge cases) ─────────────
 
-    /// step-1 (RED → GREEN in step-2): a NaN node coordinate must not win the
-    /// `min_by` pick. Node 0's distance² to `target` is NaN (poisoned by its
-    /// NaN x-coordinate); the true finite nearest is node 2 (dist² = 0.0 vs.
-    /// node 1's dist² = 16.0). Before the `total_cmp` swap,
-    /// `partial_cmp(...).unwrap_or(Ordering::Equal)` treats the NaN distance
-    /// as equal-to-everything and `min_by` returns the NaN node (index 0)
-    /// instead — this assertion is RED until step-2 lands. Also asserts
-    /// repeated calls are deterministic (not a silently-arbitrary pick).
+    /// A NaN node coordinate never wins the pick, and repeated calls agree.
+    /// Node 0's distance² to `target` is NaN (poisoned by its NaN
+    /// x-coordinate); the true finite nearest is node 2 (dist² = 0.0 vs.
+    /// node 1's dist² = 16.0). A comparator that read the NaN distance as
+    /// equal-to-everything would return node 0.
     #[test]
     fn nearest_node_picks_true_finite_nearest_over_nan_deterministically() {
         let nodes = [[f64::NAN, 0.0, 0.0], [5.0, 0.0, 0.0], [1.0, 0.0, 0.0]];
@@ -354,9 +347,9 @@ mod tests {
         }
     }
 
-    /// step-1 (positive characterization): on all-finite node coordinates,
-    /// `nearest_node` still picks the true nearest node by Euclidean
-    /// distance — dist² = [3.61, 0.81, 0.01], so node 2 wins.
+    /// On all-finite node coordinates, `nearest_node` picks the true nearest
+    /// node by Euclidean distance — dist² = [3.61, 0.81, 0.01], so node 2
+    /// wins.
     #[test]
     fn nearest_node_picks_true_nearest_on_finite_nodes() {
         let nodes = [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [2.0, 0.0, 0.0]];
@@ -365,10 +358,9 @@ mod tests {
         assert_eq!(nearest_node(&nodes, target), 2);
     }
 
-    /// step-3 (RED → GREEN in step-4): a non-finite node/target coordinate
-    /// must emit a WARN (telemetry only — the pick itself is already
-    /// deterministic via `total_cmp` after step-2). Clean, all-finite input
-    /// must stay quiet (no spurious warn).
+    /// A non-finite node/target coordinate emits one WARN (telemetry only —
+    /// the pick itself is deterministic via `total_cmp`). Clean, all-finite
+    /// input stays quiet (no spurious warn).
     #[test]
     fn nearest_node_warns_once_on_non_finite_and_is_quiet_on_finite() {
         use reify_test_support::warn_capturing_subscriber;
@@ -387,8 +379,8 @@ mod tests {
         capture.assert_count(0);
     }
 
-    /// Amendment (suggestion 1): a *negatively*-signed NaN node coordinate
-    /// (e.g. the x86_64 "real indefinite" QNaN bit pattern
+    /// A *negatively*-signed NaN node coordinate (e.g. the x86_64 "real
+    /// indefinite" QNaN bit pattern
     /// `0xFFF8_0000_0000_0000`) must not win the pick either. `total_cmp`
     /// alone ranks a negative-signed NaN below every finite value (and below
     /// `-infinity`), so without the `key` helper's explicit NaN → `+INFINITY`
@@ -416,10 +408,9 @@ mod tests {
         );
     }
 
-    /// Amendment (suggestion 2): non-finite `+infinity`/`-infinity` node
-    /// coordinates must not win the pick either, pinning the "non-finite
-    /// never wins" contract for the infinite case alongside the NaN cases
-    /// above.
+    /// Non-finite `+infinity`/`-infinity` node coordinates never win the
+    /// pick either: the "non-finite never wins" contract for the infinite
+    /// case, alongside the NaN cases above.
     #[test]
     fn nearest_node_picks_true_finite_nearest_over_infinite_coordinates() {
         let nodes = [
