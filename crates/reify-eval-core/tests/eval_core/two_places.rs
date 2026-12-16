@@ -5,13 +5,13 @@ use std::collections::BTreeSet;
 use std::thread::ThreadId;
 
 use reify_eval_core::{
-    Answer, Binding, Budget, Builder, Core, Cx, Declaration, Erased, Held, Input, InputKey, Kind,
-    KindId, Outcome, Path, Produced, Ref, Snapshot, Step, Value,
+    Answer, Binding, Budget, Builder, Core, Cx, Declaration, Erased, Input, InputKey, Kind, KindId,
+    Outcome, Path, Produced, Ref, Snapshot, Step, Value,
 };
 
 use crate::toy::{
-    self, BoxHandle, Call, Cell, Collection, Guard, Measure, NondetShape, Part, Scope, Shape,
-    Solve, Solved, ToyKernel, Watch,
+    self, Call, Cell, Collection, Guard, HeldBox, Measure, NondetShape, Part, Scope, Shape, Solve,
+    Solved, ToyKernel, Watch,
 };
 
 /// One kind's case: the subject's declaration, the members beside it it
@@ -301,7 +301,7 @@ fn the_two_places_test_holds_for_every_toy_kind() {
 /// which its equality compares: it contains where it was made.
 #[derive(Debug)]
 pub struct LeakyBox {
-    _handle: Held<ToyKernel, BoxHandle>,
+    _handle: HeldBox,
     minted: u32,
     volume: i64,
     _built_on: ThreadId,

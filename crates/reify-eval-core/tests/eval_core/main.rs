@@ -19,8 +19,10 @@
 //! on the toy kernel and may meet a transient fault there; tally.rs holds
 //! the resource that counts the sections run on it, which the sectioned
 //! kinds of several modules share; every_order.rs holds the permutations
-//! several tests ask in; each other module holds the tests of one subject,
-//! with any kind only one of its tests uses.
+//! several tests ask in; held_record.rs holds the record a world keeps of
+//! what happens to the things its resources make, which the toy kernel
+//! notes and the rules of released_once judge; each other module holds the
+//! tests of one subject, with any kind only one of its tests uses.
 
 mod adverse_designs;
 mod answer_reads;
@@ -44,6 +46,7 @@ mod freshness;
 mod freshness_questions;
 mod growth;
 mod hash;
+mod held_record;
 mod how_groups_are_formed;
 mod inheritance;
 mod inherited_children;
@@ -65,6 +68,7 @@ mod previous;
 mod previous_questions;
 mod probe;
 mod reading;
+mod released_once;
 mod reordered_reads;
 mod rested_on;
 mod rested_on_check;

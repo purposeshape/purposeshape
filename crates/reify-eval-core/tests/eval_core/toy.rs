@@ -8,15 +8,17 @@ use std::fmt::Debug;
 use std::marker::PhantomData;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex};
 use std::thread::{self, ThreadId};
 
 use reify_eval_core::{
     Answer, Binding, Budget, Builder, Core, Cx, Declaration, Demand, Description, DuplicateKind,
-    Erased, Event, Failure, Hash128, Held, Input, InputKey, Kind, KindId, Limit, Link, Outcome,
+    Erased, Event, Failure, Hash128, Input, InputKey, Kind, KindId, Limit, Link, Outcome,
     OutsideFailure, Path, Produced, Ref, Release, Request, RequestId, ResourceReach, Root, Section,
     Snapshot, Space, Step, StepKey, Store, Substitution, Turn, Value, Wanted,
 };
+
+use crate::held_record::{Locked, Reading, Record, Thing, Witnessed};
 
 /// The content a test gives the core for one of its values: a hash of
 /// everything a reader can see of it (O7). The core tags it with the
@@ -1088,13 +1090,17 @@ impl Release<ToyKernel> for BoxHandle {
         let mut boxes = kernel.world.boxes();
         boxes.volumes.remove(&self.0);
         boxes.marked.remove(&self.0);
+        boxes.note_released(Thing(self.0));
         kernel.watch.live_boxes.fetch_sub(1, Ordering::SeqCst);
     }
 }
 
+/// A box held, witnessed in its world's record.
+pub type HeldBox = Witnessed<ToyKernel, BoxHandle>;
+
 #[derive(Debug)]
 pub struct BoxShape {
-    pub handle: Held<ToyKernel, BoxHandle>,
+    pub handle: HeldBox,
     pub volume: i64,
     pub built_on: ThreadId,
 }
@@ -1395,6 +1401,13 @@ pub struct ToyKernel {
     watch: Watch,
     gate: Option<Gate>,
     faults: Faults,
+    home: ThreadId,
+}
+
+impl Drop for ToyKernel {
+    fn drop(&mut self) {
+        self.world.boxes().note_torn_down(self.home);
+    }
 }
 
 /// The switch of one core's toy kernel for transient faults: armed for a
@@ -1431,21 +1444,31 @@ impl Faults {
 /// reaches every box made in it, and hands out handles unique in it, so a
 /// core handed a shape another core made can measure it. Every kernel made
 /// in one world is added in one reach, so the core lets each use the
-/// others' boxes. A kernel locks its world only inside a section.
+/// others' boxes. The world keeps its boxes in its record of what happens
+/// to them (`held_record`).
 #[derive(Clone, Default)]
 pub struct World {
-    boxes: Arc<Mutex<Boxes>>,
+    record: Record<Boxes>,
     reach: ResourceReach,
 }
 
 impl World {
-    fn boxes(&self) -> MutexGuard<'_, Boxes> {
-        self.boxes.lock().expect("no holder panics")
+    fn boxes(&self) -> Locked<'_, Boxes> {
+        self.record.lock()
     }
 
     /// The boxes alive in the world, whichever of its kernels made them.
     pub fn live_boxes(&self) -> usize {
         self.boxes().volumes.len()
+    }
+
+    pub fn record(&self) -> Reading {
+        self.record.reading()
+    }
+
+    /// Blocks until a reading of the record satisfies `done`.
+    pub fn wait_until(&self, done: impl Fn(&Reading) -> bool) -> Reading {
+        self.record.wait_until(done)
     }
 }
 
@@ -1458,11 +1481,7 @@ struct Boxes {
 }
 
 impl ToyKernel {
-    pub fn make_box(
-        &mut self,
-        side: i64,
-        section: &Section<ToyKernel>,
-    ) -> (Held<ToyKernel, BoxHandle>, ThreadId) {
+    pub fn make_box(&mut self, side: i64, section: &Section<ToyKernel>) -> (HeldBox, ThreadId) {
         if let Some(gate) = &self.gate {
             gate.entry.pass();
         }
@@ -1477,38 +1496,47 @@ impl ToyKernel {
         if section.cancelled() {
             self.watch.saw_cancelled.store(true, Ordering::SeqCst);
         }
-        let made = {
-            let mut boxes = self.world.boxes();
-            boxes.made += 1;
-            let made = boxes.made;
-            boxes.volumes.insert(made, side * side * side);
-            made
-        };
         self.watch.live_boxes.fetch_add(1, Ordering::SeqCst);
         self.watch
             .sides_in_order
             .lock()
             .expect("no holder panics")
             .push(side);
-        (section.hold(BoxHandle(made)), thread::current().id())
+        let mut boxes = self.world.boxes();
+        boxes.made += 1;
+        let made = boxes.made;
+        boxes.volumes.insert(made, side * side * side);
+        let held = section.hold(BoxHandle(made));
+        let handle = boxes.note_made(Thing(made), Some(side), held);
+        (handle, thread::current().id())
     }
 
     /// The volume of the live box `handle`.
     pub fn measure(&self, handle: u32) -> i64 {
-        *self
-            .world
-            .boxes()
-            .volumes
-            .get(&handle)
-            .expect("a held box is live")
+        let volume = self.used(handle).volumes.get(&handle).copied();
+        volume.expect("a held box is live")
     }
 
     pub fn mark(&mut self, handle: u32) {
-        self.world.boxes().marked.insert(handle);
+        self.used(handle).marked.insert(handle);
     }
 
     pub fn is_marked(&self, handle: u32) -> bool {
-        self.world.boxes().marked.contains(&handle)
+        self.used(handle).marked.contains(&handle)
+    }
+
+    /// The world's boxes, locked, once the use of `handle` is noted.
+    fn used(&self, handle: u32) -> Locked<'_, Boxes> {
+        let mut boxes = self.world.boxes();
+        boxes.note_used(Thing(handle));
+        boxes
+    }
+
+    /// Notes that the kernel dies, then panics in its section, which kills
+    /// it.
+    pub fn die(&self) -> ! {
+        self.world.boxes().note_died(self.home);
+        panic!("the toy kernel dies")
     }
 
     /// Holds the section on the gate's entry, where the kernel is gated, as
@@ -1551,6 +1579,7 @@ fn with_kernel(
         watch,
         gate,
         faults,
+        home: thread::current().id(),
     });
     core
 }
@@ -1605,19 +1634,18 @@ pub fn gated_with_faults(builder: Builder, watch: &Watch) -> (Core, GateKeeper, 
 /// A core whose toy kernel holds each section on entry. The keeper comes
 /// second so that, bound as `let (core, keeper)`, it is dropped first.
 pub fn gated(builder: Builder, watch: &Watch) -> (Core, GateKeeper) {
+    gated_in(builder, watch, &World::default())
+}
+
+/// As `gated`, its kernel in `world`.
+pub fn gated_in(builder: Builder, watch: &Watch, world: &World) -> (Core, GateKeeper) {
     let (entry, entry_keeper) = point();
     let gate = Gate {
         entry,
         after_progress: None,
     };
     (
-        with_kernel(
-            builder,
-            watch,
-            &World::default(),
-            Some(gate),
-            &Faults::default(),
-        ),
+        with_kernel(builder, watch, world, Some(gate), &Faults::default()),
         GateKeeper {
             entry: entry_keeper,
             after_progress: None,
@@ -2195,5 +2223,234 @@ pub fn pending(answer: Answer<Erased>) -> OutsideFailure {
     match answer {
         Answer::Pending { failure, .. } => failure,
         other => panic!("expected a pending answer, got {other:?}"),
+    }
+}
+
+/// What the toy kernel notes in its world's record, through a real core.
+#[cfg(test)]
+mod noted {
+    use super::*;
+    use crate::held_record::Happened;
+    use crate::released_once::rules;
+
+    fn a_box_and_a_measure() -> Vec<(InputKey, Input)> {
+        let mut inputs = vec![named("side", 2_i64)];
+        inputs.extend(root_scope(
+            "root",
+            members([("s", shape("side")), ("m", measure(sibling(&["s"])))]),
+        ));
+        inputs
+    }
+
+    /// The home of the one kernel `reading` names.
+    fn the_kernel(reading: &Reading) -> ThreadId {
+        let resources = reading.resources();
+        assert_eq!(resources.len(), 1, "one kernel in:\n{reading}");
+        resources[0].home
+    }
+
+    /// Lets go of everything the host holds of `request` on `snapshot`,
+    /// then trims and drains.
+    fn let_go_of_all(core: &mut Core, request: Request, snapshot: Snapshot) {
+        drop(core.take_events());
+        core.end(request);
+        drop(snapshot);
+        core.trim();
+        core.drain();
+    }
+
+    /// The one box in `reading` was made off the host's thread, let go,
+    /// then released once on the thread that made it, and no rule a drain
+    /// or the end judges is broken.
+    fn assert_released_once_where_made(reading: &Reading) {
+        let host = thread::current().id();
+        let lives = reading.lives();
+        assert_eq!(lives.len(), 1, "one box in:\n{reading}");
+        let made = lives[0].made.expect("the box was made");
+        let let_go = lives[0].let_go.expect("the box was let go");
+        let [released] = lives[0].released[..] else {
+            panic!("the box released once in:\n{reading}");
+        };
+        assert_ne!(made.on, host);
+        assert_eq!(released.on, made.on);
+        assert!(let_go.at < released.at, "let go, then released:\n{reading}");
+        assert_eq!(reading.held(), [], "{reading}");
+        let judged = [
+            rules::after_a_drain(reading, &[made.on], host),
+            rules::in_the_end(reading, &[made.on]),
+        ]
+        .concat();
+        assert_eq!(judged, [], "{reading}");
+    }
+
+    #[test]
+    fn a_box_answered_on_an_ungated_kernel_then_let_go_is_released_once_where_it_was_made() {
+        let world = World::default();
+        let mut core = ungated_in(with_toys(), &Watch::default(), &world);
+        let snapshot = core.snapshot([named("side", 2_i64), root("box", shape("side"))]);
+        let request = core.evaluate(&snapshot, roots(&["box"]), Budget::unlimited());
+        core.run();
+
+        let_go_of_all(&mut core, request, snapshot);
+
+        assert_released_once_where_made(&world.record());
+    }
+
+    #[test]
+    fn a_box_answered_on_a_gated_kernel_then_let_go_is_released_once_where_it_was_made() {
+        let world = World::default();
+        let (mut core, keeper) = gated_in(with_toys(), &Watch::default(), &world);
+        let snapshot = core.snapshot([named("side", 2_i64), root("box", shape("side"))]);
+        let request = core.evaluate(&snapshot, roots(&["box"]), Budget::unlimited());
+        assert_eq!(core.turn(), Turn::SectionsRunning(1));
+        keeper.let_one_through();
+        core.run();
+
+        let_go_of_all(&mut core, request, snapshot);
+
+        assert_released_once_where_made(&world.record());
+    }
+
+    #[test]
+    fn a_measure_is_one_use_of_a_live_box_on_the_kernel_s_thread() {
+        let world = World::default();
+        let mut core = ungated_in(with_every_kind(), &Watch::default(), &world);
+        let snapshot = core.snapshot(a_box_and_a_measure());
+        let request = core.evaluate(&snapshot, demand([&member("m")]), Budget::unlimited());
+        core.run();
+
+        let reading = world.record();
+        let lives = reading.lives();
+        assert_eq!(lives.len(), 1, "one box in:\n{reading}");
+        let made = lives[0].made.expect("the box was made");
+        let [used] = lives[0].used[..] else {
+            panic!("the box used once in:\n{reading}");
+        };
+        assert_eq!(used.on, made.on);
+        assert_eq!(reading.held(), [lives[0].thing], "{reading}");
+        assert!(lives[0].released.is_empty(), "{reading}");
+        assert_eq!(rules::after_any_step(&reading), [], "{reading}");
+        drop((request, snapshot));
+    }
+
+    #[test]
+    fn a_core_dropped_tears_its_kernel_down_last_on_the_kernel_s_thread() {
+        let world = World::default();
+        let mut core = ungated_in(with_toys(), &Watch::default(), &world);
+        let snapshot = core.snapshot([named("side", 2_i64), root("box", shape("side"))]);
+        let request = core.evaluate(&snapshot, roots(&["box"]), Budget::unlimited());
+        core.run();
+        let_go_of_all(&mut core, request, snapshot);
+
+        drop(core);
+
+        let reading = world.record();
+        let kernel = the_kernel(&reading);
+        let torn_down = Happened::TornDown { home: kernel };
+        assert_eq!(
+            reading
+                .events()
+                .last()
+                .map(|event| (event.happened, event.on)),
+            Some((torn_down, kernel)),
+            "{reading}"
+        );
+        let judged = [
+            rules::after_any_step(&reading),
+            rules::when_the_drop_returned(&reading, &[kernel]),
+        ]
+        .concat();
+        assert_eq!(judged, [], "{reading}");
+    }
+
+    /// The second core is the box's last holder, and its drain does not
+    /// wait for a release on the first core's kernel, so the test waits on
+    /// the record.
+    #[test]
+    fn a_box_another_core_let_go_of_last_is_released_on_the_thread_that_made_it() {
+        let world = World::default();
+        let mut first = ungated_in(with_every_kind(), &Watch::default(), &world);
+        let on_first = first.snapshot(a_box_and_a_measure());
+        let request = first.evaluate(&on_first, demand([&member("s")]), Budget::unlimited());
+        first.run();
+        drop(first.take_events());
+        first.end(request);
+        let seeded = with_every_kind().on_store(first.selected_store(|_| true));
+        let mut second = ungated_in(seeded, &Watch::default(), &world);
+        let on_second = second.snapshot(a_box_and_a_measure());
+        let request = second.evaluate(&on_second, demand([&member("m")]), Budget::unlimited());
+        second.run();
+        drop((on_first, first));
+        let_go_of_all(&mut second, request, on_second);
+
+        let reading = world.wait_until(|reading| reading.unreleased().is_empty());
+        let lives = reading.lives();
+        assert_eq!(lives.len(), 1, "one box in:\n{reading}");
+        let made = lives[0].made.expect("the box was made");
+        let ([used], [released]) = (&lives[0].used[..], &lives[0].released[..]) else {
+            panic!("the box used once and released once in:\n{reading}");
+        };
+        assert_ne!(used.on, made.on, "the second core's kernel used it");
+        assert_eq!(released.on, made.on);
+        assert_eq!(rules::after_any_step(&reading), [], "{reading}");
+    }
+
+    /// Kills the toy kernel in its section.
+    struct Dies;
+
+    impl Kind for Dies {
+        type Out = i64;
+        const ID: KindId = KindId("toy.dies");
+        const VERSION: u32 = 1;
+
+        async fn run(cx: &Cx) -> Produced<i64> {
+            let never = cx
+                .exclusive(|kernel: &mut ToyKernel, _| -> i64 { kernel.die() })
+                .await;
+            Produced::Deterministic(Outcome::of(never))
+        }
+
+        fn size(_out: &Self::Out) -> u64 {
+            1
+        }
+    }
+
+    #[test]
+    fn a_kernel_that_dies_is_noted_dead_then_torn_down_its_box_unreleased() {
+        let world = World::default();
+        let builder = with_toys().kind::<Dies>().expect("distinct kinds");
+        let mut core = ungated_in(builder, &Watch::default(), &world);
+        let snapshot = core.snapshot([
+            named("side", 2_i64),
+            root("box", shape("side")),
+            root("dies", Declaration::new(Dies::ID)),
+        ]);
+        let made = core.evaluate(&snapshot, roots(&["box"]), Budget::unlimited());
+        core.run();
+        let dying = core.evaluate(&snapshot, roots(&["dies"]), Budget::unlimited());
+        core.run();
+        let answer = the_answer(&core.take_events(), &dying, &at("dies"));
+        assert!(
+            matches!(pending(answer), OutsideFailure::SectionPanicked { .. }),
+            "the section that killed the kernel ends its node with the kernel's death"
+        );
+        core.end(made);
+        let_go_of_all(&mut core, dying, snapshot);
+        drop(core);
+
+        let reading = world.record();
+        let kernel = the_kernel(&reading);
+        let resource = &reading.resources()[0];
+        let died = resource.died.expect("the kernel died");
+        let torn_down = resource.torn_down.expect("the kernel was torn down");
+        assert_eq!((died.on, torn_down.on), (kernel, kernel));
+        assert!(died.at < torn_down.at, "{reading}");
+        assert_eq!(reading.unreleased().len(), 1, "{reading}");
+        let judged = [
+            rules::after_a_drain(&reading, &[kernel], thread::current().id()),
+            rules::when_the_drop_returned(&reading, &[kernel]),
+        ]
+        .concat();
+        assert_eq!(judged, [], "{reading}");
     }
 }
