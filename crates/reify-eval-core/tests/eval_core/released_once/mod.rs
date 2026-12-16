@@ -2,5 +2,23 @@
 //! on that resource's thread, after its last holder lets go, and is never
 //! used after (statement T10), judged from a world's record of what
 //! happens to the things its resources make (`held_record`).
+//!
+//! `rules` holds the rules of a reading; `holders` walks every order in
+//! which the named holders of one box let go, judged also by Q7 against
+//! the model `held_by`; `in_flight` walks the host's moves while a node of
+//! `carries` holds its boxes in flight, guarded by the walk's own model
+//! `flight`; `gate` runs each walk and fails on a breach or on a count it
+//! must reach left at zero; `shown_to_fail` shows Q7 failing against a
+//! wrong model.
 
+mod breached;
+mod carries;
+mod flight;
+mod gate;
+mod held_as_named;
+mod held_by;
+mod holders;
+mod in_flight;
+mod reached;
 pub mod rules;
+mod shown_to_fail;

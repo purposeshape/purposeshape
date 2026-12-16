@@ -1,0 +1,128 @@
+//! A session of a walk of this check that broke a rule, printed in words:
+//! the session's moves, when the record was read, each rule broken with
+//! the box and what the model expected, and the whole record.
+
+use std::fmt;
+use std::thread::ThreadId;
+
+use crate::held_record::Reading;
+
+use super::held_as_named::HeldOtherwise;
+use super::rules::{self, Breach};
+
+/// A rule broken: one of the rules of a reading alone, or Q7.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Broken {
+    Rule(Breach),
+    HeldOtherwise(HeldOtherwise),
+}
+
+impl fmt::Display for Broken {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Broken::Rule(breach) => write!(f, "{breach}"),
+            Broken::HeldOtherwise(held) => write!(f, "{held}"),
+        }
+    }
+}
+
+/// When in a session the record was read.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum When {
+    /// Once the session's setup is at rest, before any move.
+    AfterSetUp,
+    /// After the move at this place in the session's moves (from 1).
+    AfterMove(usize),
+    /// At the session's close, after `what`.
+    Closing(&'static str),
+}
+
+impl fmt::Display for When {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            When::AfterSetUp => write!(f, "after the setup"),
+            When::AfterMove(at) => write!(f, "after move {at} and the drain that follows it"),
+            When::Closing(what) => write!(f, "at the close, {what}"),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Breached {
+    pub walk: &'static str,
+    pub moves: Vec<String>,
+    pub when: When,
+    pub broken: Vec<Broken>,
+    pub record: Reading,
+}
+
+impl fmt::Display for Breached {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        writeln!(f, "{}: a session's moves:", self.walk)?;
+        for (at, step) in self.moves.iter().enumerate() {
+            writeln!(f, "  {:>2}. {step}", at + 1)?;
+        }
+        writeln!(f, "{}, the toy kernel's record breaks:", self.when)?;
+        for broken in &self.broken {
+            writeln!(f, "{broken}")?;
+        }
+        write!(f, "the record:\n{}", self.record)
+    }
+}
+
+/// Where a session is, for a breach found there.
+pub struct Place<'a> {
+    pub walk: &'static str,
+    pub moves: &'a [String],
+    pub when: When,
+}
+
+impl Place<'_> {
+    /// `broken` as a breach of this place, if any rule broke.
+    pub fn judged(&self, broken: Vec<Broken>, record: &Reading) -> Result<(), Box<Breached>> {
+        if broken.is_empty() {
+            return Ok(());
+        }
+        Err(Box::new(Breached {
+            walk: self.walk,
+            moves: self.moves.to_vec(),
+            when: self.when.clone(),
+            broken,
+            record: record.clone(),
+        }))
+    }
+}
+
+/// The breaches of the rules that hold after every step and, if `drained`,
+/// after a drain, as `Broken`.
+pub fn after_the_step(
+    record: &Reading,
+    core: &[ThreadId],
+    host: ThreadId,
+    drained: bool,
+) -> Vec<Broken> {
+    let breaches = if drained {
+        rules::after_a_drain(record, core, host)
+    } else {
+        rules::after_any_step(record)
+    };
+    breaches.into_iter().map(Broken::Rule).collect()
+}
+
+/// The breaches of Q6, the host having let go of everything, trimmed and
+/// drained, with every rule of a drain.
+pub fn in_the_end(record: &Reading, core: &[ThreadId], host: ThreadId) -> Vec<Broken> {
+    let mut breaches = rules::after_a_drain(record, core, host);
+    breaches.extend(rules::in_the_end(record, core));
+    breaches.into_iter().map(Broken::Rule).collect()
+}
+
+/// The breaches of Q11 once the core's drop returned, with every rule of
+/// any step and Q6, which a session whose host dropped a request handle
+/// without ending it meets only now.
+pub fn when_the_drop_returned(record: &Reading, core: &[ThreadId]) -> Vec<Broken> {
+    let mut breaches = rules::after_any_step(record);
+    breaches.extend(rules::in_the_end(record, core));
+    breaches.extend(rules::when_the_drop_returned(record, core));
+    breaches.into_iter().map(Broken::Rule).collect()
+}
