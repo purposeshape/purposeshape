@@ -18,7 +18,7 @@ use tower_lsp::lsp_types::{Location, Position, TextEdit, Url, WorkspaceEdit};
 
 use crate::convert::{position_to_offset, span_to_range};
 use crate::cursor::bindings::Binding;
-use crate::cursor::{CursorTarget, ValueBinding, resolve_cursor};
+use crate::cursor::{CursorTarget, ValueBinding, lost_to_recovery, resolve_cursor};
 use crate::decl_name_uses::collect_decl_name_uses_in_decl;
 use crate::decl_oracle::name_token_span;
 
@@ -487,7 +487,11 @@ fn is_renameable_cross_file(kind: RefSymbolKind) -> bool {
 /// declaration home is admitted only when its kind is renameable
 /// ([`is_renameable_cross_file`], which states the rule and the per-kind
 /// verdicts). Refuses keywords, literals, comments and strings, and words
-/// resolving to neither a local binding nor a resolvable declaration.
+/// resolving to neither a local binding nor a resolvable declaration. Also
+/// refuses a start inside text the parse lost: the reference set is collected
+/// from the AST and cannot hold that token, so the rename would leave the
+/// token under the cursor unrenamed. [`compute_references_cross_file`] keeps
+/// the lost-text fallback, since find-references only reads.
 ///
 /// PURE: target resolution arrives as the injected `resolve_import` closure
 /// (mirroring goto_def), so the cross-file path is unit-testable with a mock
@@ -500,6 +504,9 @@ pub fn prepare_rename_cross_file(
     resolve_import: &dyn Fn(&str) -> Option<(Url, String)>,
 ) -> Option<RenameTarget> {
     let offset = position_to_offset(primary_source, pos);
+    if lost_to_recovery(primary_parsed, offset) {
+        return None;
+    }
     let target = resolve_cursor(primary_parsed, primary_source, offset);
     let (home, token) = resolve_cross_file_home(
         primary_source,
