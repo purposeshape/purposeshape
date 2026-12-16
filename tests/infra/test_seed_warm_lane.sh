@@ -2934,8 +2934,9 @@ assert "Q7: base_artifact.a present in <lane>/target (clone from base succeeded)
     test -f "$Q_LANE12/target/debug/base_artifact.a"
 assert "Q7: cp invoked with --reflink=always" \
     bash -c 'grep "^cp" "$1" | grep -q -- "--reflink=always"' _ "$CALLS_FILE"
-# B1 (task 8624): a hold by a separate process passes the verification.
-assert "B1 (Q7): a held lock passes the --assume-lane-lock-held verification (no LANE_LOCK_NOT_HELD on stderr)" \
+# LH-B1 (task 8624; PRD L1 boundary B1): a hold by a separate process passes
+# the verification.
+assert "LH-B1 (Q7): a held lock passes the --assume-lane-lock-held verification (no LANE_LOCK_NOT_HELD on stderr)" \
     bash -c '! printf "%s\n" "$1" | grep -q "LANE_LOCK_NOT_HELD"' _ "$ERR_OUT"
 
 _q_release_lane_lock
@@ -2951,13 +2952,9 @@ _q_release_lane_lock
 # bug being fixed, so it gets its own pinned test.
 #
 # MUTATION NOTE (R7): Q7b reds when release is unconditional, i.e. when
-# lane_lock_release ignores the owner record AND seed's trap is installed on
-# every path: the caller's lock is then released and the probe acquires it.
-# Measured (task 8624) on a lib+seed copy: with ONLY the trap moved onto every
-# path, the owner record still keeps the caller's lock held, but the trap
-# announces a release it does not own, so the marker assertion reds; with ONLY
-# the owner record ignored, the acquire-only trap never runs here and Q7b
-# stays green.
+# lane_lock_release ignores the owner record AND seed's trap runs on every
+# path. Per-guard measured rows: the message of the task 8624 commit "seed
+# acquires, releases and asserts the lane lock through lib_lane_lock.sh".
 #
 # WHY Q7 ABOVE DOES NOT COVER THIS: Q7 holds the lock in a BACKGROUNDED
 # SUBSHELL (`( flock -x 9 ... ) 9>"$LOCK" &`), so its descriptor belongs to
@@ -3016,12 +3013,14 @@ exec 8>&-
 assert "Q7b: ... and that same probe SUCCEEDS once the test shell drops FD 8 (a detector, not a constant refusal)" \
     _q7b_probe_acquired "$Q_LOCK12B"
 
-# ── B2/B3 (task 8624, S20 L1): --assume-lane-lock-held is VERIFIED, not
-# trusted. A caller that claims a hold it does not have must not get a reseed:
-# seed checks with lane_lock_assert_held BEFORE any target mutation and refuses
-# with exit 70 and a `LANE_LOCK_NOT_HELD:` line (dark-factory maps 70 to
-# FAULT). B2: the lock file exists but nobody holds it. B3: there is no lock
-# file at all, and the check must not create one (A1). ──────────────────────
+# ── LH-B2/LH-B3 (task 8624, S20 L1 boundaries B2/B3; the LH- prefix keeps
+# them apart from Block B's RUSTFLAGS B1-B3): --assume-lane-lock-held is
+# VERIFIED, not trusted. A caller that claims a hold it does not have must not
+# get a reseed: seed checks with lane_lock_assert_held BEFORE any target
+# mutation and refuses with exit 70 and a `LANE_LOCK_NOT_HELD:` line
+# (dark-factory maps 70 to FAULT). LH-B2: the lock file exists but nobody
+# holds it. LH-B3: there is no lock file at all, and the check must not create
+# one (A1). ─────────────────────────────────────────────────────────────────
 Q_LANE_B2="$(make_isolated_lane Q-laneB2)"
 mkdir -p "$Q_LANE_B2/target"
 echo "sentinel content" > "$Q_LANE_B2/target/SENTINEL.txt"
@@ -3033,15 +3032,15 @@ reset_calls
 RUSTFLAGS="" REIFY_TEST_REFLINK_OK=1 \
     run_helper_real "$Q_BASE" "$Q_LANE_B2" --fresh-checkout --assume-lane-lock-held
 
-assert "B2: --assume-lane-lock-held with an UNHELD lock → exit 70" \
+assert "LH-B2: --assume-lane-lock-held with an UNHELD lock → exit 70" \
     test "$RC" -eq 70
-assert "B2: stderr carries LANE_LOCK_NOT_HELD:" \
+assert "LH-B2: stderr carries LANE_LOCK_NOT_HELD:" \
     bash -c 'printf "%s\n" "$1" | grep -qF "LANE_LOCK_NOT_HELD:"' _ "$ERR_OUT"
-assert "B2: STDOUT is EMPTY (fail-closed, no path emitted)" \
+assert "LH-B2: STDOUT is EMPTY (fail-closed, no path emitted)" \
     bash -c '[ -z "$1" ]' _ "$OUT"
-assert "B2: sentinel file in <lane>/target still present (lane NOT touched)" \
+assert "LH-B2: sentinel file in <lane>/target still present (lane NOT touched)" \
     test -f "$Q_LANE_B2/target/SENTINEL.txt"
-assert "B2: cp NEVER invoked (refused before clone)" \
+assert "LH-B2: cp NEVER invoked (refused before clone)" \
     bash -c '! grep -q "^cp" "$1"' _ "$CALLS_FILE"
 
 Q_LANE_B3="$(make_isolated_lane Q-laneB3)"
@@ -3052,15 +3051,15 @@ reset_calls
 RUSTFLAGS="" REIFY_TEST_REFLINK_OK=1 \
     run_helper_real "$Q_BASE" "$Q_LANE_B3" --fresh-checkout --assume-lane-lock-held
 
-assert "B3: --assume-lane-lock-held with NO lock file → exit 70" \
+assert "LH-B3: --assume-lane-lock-held with NO lock file → exit 70" \
     test "$RC" -eq 70
-assert "B3: stderr carries LANE_LOCK_NOT_HELD:" \
+assert "LH-B3: stderr carries LANE_LOCK_NOT_HELD:" \
     bash -c 'printf "%s\n" "$1" | grep -qF "LANE_LOCK_NOT_HELD:"' _ "$ERR_OUT"
-assert "B3: STDOUT is EMPTY (fail-closed, no path emitted)" \
+assert "LH-B3: STDOUT is EMPTY (fail-closed, no path emitted)" \
     bash -c '[ -z "$1" ]' _ "$OUT"
-assert "B3: the check did NOT create the lock file" \
+assert "LH-B3: the check did NOT create the lock file" \
     bash -c '[ ! -e "$1.lock" ]' _ "$Q_LANE_B3"
-assert "B3: sentinel file in <lane>/target still present (lane NOT touched)" \
+assert "LH-B3: sentinel file in <lane>/target still present (lane NOT touched)" \
     test -f "$Q_LANE_B3/target/SENTINEL.txt"
 
 # ── Q8: --assume-lane-lock-held + --lane-lock is a CONTRADICTION → usage error
