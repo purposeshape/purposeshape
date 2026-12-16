@@ -385,23 +385,16 @@ fn every_d16_tree_is_in_scope() {
 
 #[test]
 fn trees_outside_d16_stay_out() {
-    let out_of_scope = [
-        "crates/reify-audit/src/c.rs",
-        "crates/reify-audit/tests/t.rs",
-        "crates/reify-audit/x.ri",
-        "docs/notes/n.md",
-        "docs/prds/fixtures/p.ri",
-        "README.md",
-        "tests/prd-gate/fixtures/x.ri",
-        "examples/e.ri",
-        "crates/reify-eval/examples/e.rs",
-        "gui/src-tauri/build.rs",
-        "gui/src/a.js",
-        "gui/src-tauri/sandbox/landlock.py",
-        "hooks/sub/x.sh",
-        "scripts/x.rs",
-        "tests/infra/x.rs",
-    ];
+    // The path list lives in a fixture, not inline: its `examples/` entries
+    // would otherwise read as an examples/*.ri corpus reader to
+    // test_affected_crates_lib.sh's RI-CORPUS-DRIFT grep (precedent: the
+    // pprdstatus data-carrying-enums fixture).
+    let out_of_scope: Vec<&str> =
+        include_str!("fixtures/plinecite/out-of-scope-paths.txt")
+            .lines()
+            .filter(|l| !l.is_empty())
+            .collect();
+    assert_eq!(out_of_scope.len(), 15, "fixture path list read whole");
     let untracked = "scripts/untracked.sh";
     let clean = "scripts/clean.sh";
     let mut files: Vec<(&str, &str)> = out_of_scope.iter().map(|p| (*p, BOTH_CITING)).collect();
