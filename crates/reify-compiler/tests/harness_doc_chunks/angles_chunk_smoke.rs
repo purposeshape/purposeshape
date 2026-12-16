@@ -113,20 +113,28 @@ fn angle_args_fence_callee_names() -> Vec<String> {
 
 /// Minimum rows the ```` ```reify-rejected-angle ```` block must carry.
 ///
-/// The EXACT set the chunk is required to document, one row per gated
-/// position family: `rotate`, `rotate_around`, `revolve`, `arc` (both angles
-/// and the bare `0`), the 4-arg `draft`, `circular_pattern` (whose bare number
-/// was once read as degrees), a directional selector (`faces_by_normal`) and
-/// an edge-class selector (`top_edges`). At a lower floor one family's row
-/// could be deleted while this still passed. Raise it with the block; never
-/// lower it to go green. [`ANGLE_GATED_CALLEES`] pins WHICH families.
-const MINIMUM_REJECTED_ANGLE_ROWS: usize = 8;
+/// The EXACT set the chunk is required to document, one row per entry of
+/// [`ANGLE_GATED_CALLEES`]: `rotate`, `rotate_around`, `revolve`, `arc` (both
+/// angles and the bare `0`), the 4-arg `draft`, `circular_pattern` (whose bare
+/// number was once read as degrees), the two directional-selector arms
+/// (`faces_by_normal`, `edges_parallel_to`) and the edge-class arm
+/// (`top_edges`). At a lower floor one row could be deleted while this still
+/// passed. Raise it with the block; never lower it to go green.
+/// [`ANGLE_GATED_CALLEES`] pins WHICH calls.
+const MINIMUM_REJECTED_ANGLE_ROWS: usize = 9;
 
 /// Every call whose angle position angles.md documents as rejecting a bare
 /// number must open some row of the ```` ```reify-rejected-angle ```` block,
-/// so the rule's position list is executable rather than prose. One
-/// directional selector and one edge-class selector stand for their families,
-/// since each family shares one `angle_arg` arm in `builtin_signatures.rs`.
+/// so the rule's position list is executable rather than prose.
+///
+/// The selectors are sampled one per `angle_arg` ARM of
+/// `builtin_signatures.rs`, never one per family, because the directional
+/// family spans two arms: `faces_by_normal` has an arm of its own (its
+/// direction slot is `dir`), and `edges_parallel_to` stands for the arm it
+/// shares with `faces_perpendicular_to` and `edges_perpendicular_to` (slot
+/// `axis`). `top_edges` stands for the one arm all five edge-class selectors
+/// share. A selector added to a shared arm is covered by that arm's row; a new
+/// arm needs a row and an entry here.
 const ANGLE_GATED_CALLEES: &[&str] = &[
     "rotate",
     "rotate_around",
@@ -135,6 +143,7 @@ const ANGLE_GATED_CALLEES: &[&str] = &[
     "draft",
     "circular_pattern",
     "faces_by_normal",
+    "edges_parallel_to",
     "top_edges",
 ];
 

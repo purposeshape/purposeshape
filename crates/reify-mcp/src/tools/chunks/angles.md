@@ -71,6 +71,7 @@ arc(point3(0mm, 0mm, 0mm), 10mm, 0, 90, dir(0, 0, 1))                     -->  a
 draft(g, faces_by_normal(g, dir(1, 0, 0), 1deg), 5, plane_xy(-5mm))       -->  draft(g, faces_by_normal(g, dir(1, 0, 0), 1deg), 5deg, plane_xy(-5mm))
 circular_pattern(g, axis_z(point3(20mm, 0mm, 0mm)), 6, 360)               -->  circular_pattern(g, axis_z(point3(20mm, 0mm, 0mm)), 6, 360deg)  // no longer read as degrees
 faces_by_normal(g, dir(0, 0, 1), 0.01)                                    -->  faces_by_normal(g, dir(0, 0, 1), 0.01rad)
+edges_parallel_to(g, dir(0, 0, 1), 0.01)                                  -->  edges_parallel_to(g, dir(0, 0, 1), 0.01rad)
 top_edges(g, 2)                                                           -->  top_edges(g, 2deg)
 ```
 
