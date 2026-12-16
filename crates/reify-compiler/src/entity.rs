@@ -4486,6 +4486,7 @@ fn compile_match_arm_decl_group(
     // emit (we do not return), so that downstream compilation can continue and
     // surface follow-on issues in one pass.
     let known_enum_variants: Option<&[reify_ir::EnumVariantDef]> = enum_defs
+        .all_including_hidden()
         .iter()
         .find(|e| e.name == enum_type_name)
         .map(|e| e.variants.as_slice());
@@ -4824,7 +4825,7 @@ fn resolve_match_arm_discriminant(
 ) -> Option<MatchArmDiscriminant> {
     match &discriminant.kind {
         reify_ast::ExprKind::Ident(name) => match scope.resolve(name) {
-            Some((cell_id, ty)) => match base_enum_name(ty, enum_defs) {
+            Some((cell_id, ty)) => match base_enum_name(ty, enum_defs.all_including_hidden()) {
                 Some(enum_name) => Some(MatchArmDiscriminant {
                     cell_id: cell_id.clone(),
                     enum_name: enum_name.to_string(),

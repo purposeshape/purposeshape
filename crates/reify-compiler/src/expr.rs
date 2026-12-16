@@ -4832,11 +4832,17 @@ fn compile_expr_guarded_with_expected_inner(
                 std::collections::HashMap<String, Type>,
             ) = match &compiled_discriminant.result_type {
                 Type::Enum(enum_name) => (
-                    enum_defs.iter().find(|e| e.name == *enum_name),
+                    enum_defs
+                        .all_including_hidden()
+                        .iter()
+                        .find(|e| e.name == *enum_name),
                     std::collections::HashMap::new(),
                 ),
                 Type::Applied { name, args } => {
-                    let enum_def = enum_defs.iter().find(|e| e.name == *name);
+                    let enum_def = enum_defs
+                        .all_including_hidden()
+                        .iter()
+                        .find(|e| e.name == *name);
                     let subst = enum_def
                         .map(|e| {
                             e.type_params
@@ -5044,7 +5050,10 @@ fn compile_expr_guarded_with_expected_inner(
                 _ => None,
             };
             if let Some(enum_name) = exhaustiveness_enum_name
-                && let Some(enum_def) = enum_defs.iter().find(|e| e.name == enum_name)
+                && let Some(enum_def) = enum_defs
+                    .all_including_hidden()
+                    .iter()
+                    .find(|e| e.name == enum_name)
             {
                 let has_wildcard = compiled_arms
                     .iter()

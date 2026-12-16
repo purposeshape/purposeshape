@@ -21,7 +21,8 @@ use crate::units::{
 ///
 /// Name-directed lookups go through [`Self::nameable`], which skips the hidden names;
 /// type-directed ones (a `match` on a value of that type) read the whole table through
-/// `Deref<Target = [EnumDef]>`. The hide set travels with the table it filters, so every
+/// [`Self::all_including_hidden`]. There is no `Deref` to a slice, so every read names
+/// which of the two it means. The hide set travels with the table it filters, so every
 /// reader that receives the table also receives the hide set; an imported trait's default
 /// code compiles against a [`Self::revealing`] copy (esc-5525-9).
 #[derive(Debug, Clone, Default)]
@@ -73,7 +74,19 @@ impl<'a> EnumTable<'a> {
     /// The enums the module may spell by name: every one but the hidden ones. Every
     /// name-directed enum lookup goes through here.
     pub(crate) fn nameable(&self) -> impl Iterator<Item = &reify_ir::EnumDef> {
-        self.iter().filter(|e| !self.hidden.contains(&e.name))
+        self.all_including_hidden()
+            .iter()
+            .filter(|e| !self.hidden.contains(&e.name))
+    }
+
+    /// Every enum in the table, the hidden ones included: for a TYPE-directed read,
+    /// which looks up the enum a value already has. A lookup of a name the source
+    /// SPELLS goes through [`Self::nameable`] instead.
+    pub(crate) fn all_including_hidden(&self) -> &[reify_ir::EnumDef] {
+        match &self.defs {
+            EnumDefs::Owned(defs) => defs,
+            EnumDefs::Borrowed(defs) => defs,
+        }
     }
 
     /// The same table with `names` no longer hidden. A new value: `self` is unchanged.
@@ -81,17 +94,6 @@ impl<'a> EnumTable<'a> {
         EnumTable {
             defs: self.defs.clone(),
             hidden: self.hidden.difference(names).cloned().collect(),
-        }
-    }
-}
-
-impl std::ops::Deref for EnumTable<'_> {
-    type Target = [reify_ir::EnumDef];
-
-    fn deref(&self) -> &[reify_ir::EnumDef] {
-        match &self.defs {
-            EnumDefs::Owned(defs) => defs,
-            EnumDefs::Borrowed(defs) => defs,
         }
     }
 }
@@ -7438,10 +7440,10 @@ mod tests {
             HashSet::from(["B".to_string()]),
         );
         assert_eq!(names_of(table.nameable()), vec!["A".to_string()]);
-        // Type-directed reads keep the whole table through deref.
-        assert_eq!(table.len(), 2);
+        // Type-directed reads keep the whole table.
+        assert_eq!(table.all_including_hidden().len(), 2);
         assert_eq!(
-            names_of(table.iter()),
+            names_of(table.all_including_hidden().iter()),
             vec!["A".to_string(), "B".to_string()]
         );
     }

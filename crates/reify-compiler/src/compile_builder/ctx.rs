@@ -664,7 +664,7 @@ mod tests {
             "auto_type_substitution should be empty"
         );
         assert!(
-            ctx.resolution_enums.is_empty(),
+            ctx.resolution_enums.all_including_hidden().is_empty(),
             "resolution_enums should be empty"
         );
         assert!(

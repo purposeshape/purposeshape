@@ -1015,7 +1015,7 @@ pub(crate) fn phase_pending_bound_checks(ctx: &mut CompilationCtx, prelude: &[&C
                     ConformanceRegistries {
                         templates: &template_registry,
                         traits: &trait_registry,
-                        enum_defs: &ctx.resolution_enums,
+                        enum_defs: ctx.resolution_enums.all_including_hidden(),
                     },
                     &mut ctx.diagnostics,
                 );
@@ -1446,7 +1446,7 @@ pub(crate) fn phase_fn_arg_conformance(
     let registries = ConformanceRegistries {
         templates: &template_registry,
         traits: &trait_registry,
-        enum_defs: resolution_enums,
+        enum_defs: resolution_enums.all_including_hidden(),
     };
 
     // Fast-path gate for type-param bound checking (task-4232 γ D5):

@@ -134,7 +134,15 @@ pub(super) fn check_phase_resolve_structure_members(
     // Collect all structure member names for conformance checking.
     // Build a HashSet of enum names once (O(E)) so the filter_map below performs
     // O(1) membership checks per member instead of a fresh O(E) scan each time.
-    let enum_names: HashSet<&str> = enum_defs.iter().map(|e| e.name.as_str()).collect();
+    // This is a NAME-directed read that still includes the hidden enums: an annotation
+    // spelling a hidden enum resolves through it, where `nameable()` would refuse the
+    // name. It predates the hide set moving onto the table, and narrowing it changes
+    // diagnostics, so it is left as found.
+    let enum_names: HashSet<&str> = enum_defs
+        .all_including_hidden()
+        .iter()
+        .map(|e| e.name.as_str())
+        .collect();
 
     // Shared resolution logic for Param and Let type annotations in the filter_map.
     // Receives `diagnostics` as an explicit parameter (rather than capturing it) so

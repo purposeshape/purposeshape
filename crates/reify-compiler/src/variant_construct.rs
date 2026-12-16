@@ -389,7 +389,11 @@ pub(crate) fn compile_variant_construct(
                 continue;
             }
             if !type_compatible(&substituted, &value.result_type)
-                && !enum_types_compatible(&substituted, &value.result_type, enum_defs)
+                && !enum_types_compatible(
+                    &substituted,
+                    &value.result_type,
+                    enum_defs.all_including_hidden(),
+                )
             {
                 diagnostics.push(
                     Diagnostic::error(format!(
