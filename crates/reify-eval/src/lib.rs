@@ -195,6 +195,7 @@ pub mod relate_solve;
 pub mod topology_attribute_propagation;
 pub mod topology_attribute_resolver;
 pub mod topology_selectors;
+pub mod selector_resolve;
 mod unfold;
 pub mod warm_pool;
 pub use dispatcher::{

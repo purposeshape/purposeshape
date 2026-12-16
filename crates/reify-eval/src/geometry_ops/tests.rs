@@ -17875,7 +17875,7 @@
     // compiler-inserted `ResolveSelector` coercion node (and `IndexAccess` over a
     // selector). It reconstructs the inner `Value::Selector` INLINE from the
     // nested selector FunctionCall (sidestepping value-cell ordering), calls the
-    // single `topology_selectors::resolve` executor, and wraps the resulting
+    // single `selector_resolve::resolve` executor, and wraps the resulting
     // canonical-order handle ids as `Value::List(Value::GeometryHandle)`
     // sub-handles via `make_sub_handle`. RED until step-6 adds the function.
 
@@ -18077,7 +18077,7 @@
     // ── step-5 (task 4119 δ): composition-algebra eval + resolve tests ─────────
     //
     // These tests pin `try_eval_topology_selector` for the three combinator names
-    // (union/intersect/difference) and `topology_selectors::resolve` for their
+    // (union/intersect/difference) and `selector_resolve::resolve` for their
     // K3 set semantics. RED until step-6 adds the composition arms to
     // try_eval_topology_selector; the resolve-semantics assertions are only
     // reachable once the eval arm returns Some(Value::Selector(..)).
@@ -18112,7 +18112,7 @@
     }
 
     /// `union(faces(b), faces(c))` evaluates to `Value::Selector(Union([sv_b, sv_c]))`
-    /// of kind Face, and resolving via `topology_selectors::resolve` yields the
+    /// of kind Face, and resolving via `selector_resolve::resolve` yields the
     /// canonical-order set-union of all face handles. BT2.
     ///
     /// RED until step-6 adds the `union` arm to `try_eval_topology_selector`.
@@ -18208,7 +18208,7 @@
         );
 
         // Resolve set semantics: union = set-union of children (BT2).
-        let resolved = crate::topology_selectors::resolve(&sv, &mut kernel, &mut diagnostics)
+        let resolved = crate::selector_resolve::resolve(&sv, &mut kernel, &mut diagnostics)
             .expect("union resolve must not error");
         assert_eq!(
             resolved,
@@ -18319,7 +18319,7 @@
         );
 
         // Resolve set semantics: intersect of disjoint sets = [] (BT3).
-        let resolved = crate::topology_selectors::resolve(&sv, &mut kernel, &mut diagnostics)
+        let resolved = crate::selector_resolve::resolve(&sv, &mut kernel, &mut diagnostics)
             .expect("intersect resolve must not error");
         assert!(
             resolved.is_empty(),
@@ -18435,7 +18435,7 @@
         );
 
         // Resolve set semantics: difference = a \ b (BT3).
-        let resolved = crate::topology_selectors::resolve(&sv, &mut kernel, &mut diagnostics)
+        let resolved = crate::selector_resolve::resolve(&sv, &mut kernel, &mut diagnostics)
             .expect("difference resolve must not error");
         assert_eq!(
             resolved,
@@ -18581,7 +18581,7 @@
         );
 
         // Resolve: union of 3 disjoint single-face sets = all three handles.
-        let resolved = crate::topology_selectors::resolve(&sv, &mut kernel, &mut diagnostics)
+        let resolved = crate::selector_resolve::resolve(&sv, &mut kernel, &mut diagnostics)
             .expect("3-arg union resolve must not error");
         assert_eq!(
             resolved,
@@ -20113,7 +20113,7 @@
         );
 
         // Step 2: resolve the Named leaf — resolves to [] + exactly one TopologyTagStale.
-        let resolved = crate::topology_selectors::resolve(&sv, &mut kernel, &mut diagnostics)
+        let resolved = crate::selector_resolve::resolve(&sv, &mut kernel, &mut diagnostics)
             .expect("resolve must not return QueryError for Named leaf");
         assert_eq!(
             resolved,
@@ -22951,7 +22951,7 @@
     }
 
     /// `s.axis` where `s : FaceSelector` is backed by a hydrated `Value::Selector`
-    /// that `topology_selectors::resolve` expands to a single cylindrical face,
+    /// that `selector_resolve::resolve` expands to a single cylindrical face,
     /// whose `FaceAnalyticDatum` is an Axis on the world-Z line, must evaluate to
     /// `Some(Value::Axis{..})` on Z with zero `FeatureDatumAmbiguous` errors.
     ///
@@ -23199,7 +23199,7 @@
         );
     }
 
-    /// `s.axis` where the selector's `topology_selectors::resolve` returns `Err`
+    /// `s.axis` where the selector's `selector_resolve::resolve` returns `Err`
     /// (e.g. `extract_faces` on the parent handle fails) must push a
     /// `Severity::Warning` and return `Some(Value::Undef)` — not a hard error, not
     /// `None`.

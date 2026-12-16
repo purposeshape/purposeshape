@@ -31,6 +31,12 @@ KERNEL_DOUBLE_MESH_MORPH_ROW = "bespoke-kernel-double-mesh-morph"
 EOF_TRASH_GUARD_ROW = "eof-trash-guard-call"
 SEED_BASE_MKTEMP_ROW = "seed-base-mktemp"
 Q_HOLDER_COPY_ROW = "q-holder-copy"
+# selector-resolution-factoring α (#8747): PRD
+# docs/prds/v0_6/selector-resolution-factoring.md §5 rows 1-3.
+SET_COMPOSITION_ROW = "selector-resolution-set-composition"
+NORMAL_CONE_ROW = "selector-resolution-normal-cone"
+ATTRIBUTE_TABLE_WALK_ROW = "selector-resolution-attribute-table-walk"
+SELECTOR_RESOLUTION_ROWS = (SET_COMPOSITION_ROW, NORMAL_CONE_ROW, ATTRIBUTE_TABLE_WALK_ROW)
 # The crate each bespoke-kernel-double row scans.
 KERNEL_DOUBLE_ROW_CRATES = {
     KERNEL_DOUBLE_EVAL_ROW: "reify-eval",
@@ -445,6 +451,56 @@ class RealManifest(TempRoot):
                     fh.write("impl GeometryKernel for Extra {\n")
                 (after,) = ar.evaluate((row,), self.root)
                 self.assertEqual(after.count, before.count + 1)
+
+    def test_selector_resolution_rows_hold_one_home_each(self):
+        for pattern_id in SELECTOR_RESOLUTION_ROWS:
+            with self.subTest(pattern_id):
+                row = self.real_row(pattern_id)
+                self.assertEqual(row.ceiling, 1)
+                self.assertEqual(row.owner, "α #8747")
+
+    def test_selector_resolution_eres_match_their_historical_duplicates(self):
+        shapes = {
+            SET_COMPOSITION_ROW: ("        SelectorNode::Difference(a, b) => {",),
+            NORMAL_CONE_ROW: ("let cos = dot3(normal, target).clamp(-1.0, 1.0);",
+                              "if dot3(n1, n2).clamp(-1.0, 1.0).acos() <= angular_tol_rad {"),
+            ATTRIBUTE_TABLE_WALK_ROW: (
+                ".map(|(kernel_handle, attr)| (attr.local_index, kernel_handle.id))",),
+        }
+        for pattern_id, lines in shapes.items():
+            pattern = self.real_row(pattern_id).pattern
+            for line in lines:
+                with self.subTest(pattern_id=pattern_id, line=line):
+                    self.assertEqual(ar.code_line_hits(line, pattern), (1,))
+
+    def test_set_composition_ere_ignores_a_first_leaf_walk(self):
+        pattern = self.real_row(SET_COMPOSITION_ROW).pattern
+        self.assertEqual(
+            ar.code_line_hits("SelectorNode::Difference(a, _) => first_leaf(a)", pattern), ())
+
+    def test_selector_file_rows_cover_the_three_selector_modules(self):
+        for pattern_id in (SET_COMPOSITION_ROW, NORMAL_CONE_ROW):
+            with self.subTest(pattern_id):
+                (result,) = ar.evaluate((self.real_row(pattern_id),), REPO_ROOT)
+                for rel in ("crates/reify-eval/src/topology_selectors.rs",
+                            "crates/reify-eval/src/selector_vocabulary_v2.rs",
+                            "crates/reify-eval/src/selector_resolve.rs"):
+                    self.assertIn(rel, result.files)
+
+    def test_re_adding_a_composition_arm_reds_the_row(self):
+        row = self.real_row(SET_COMPOSITION_ROW)
+        rel = "crates/reify-eval/src/selector_resolve.rs"
+        target = self.root / rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(REPO_ROOT / rel, target)
+        (before,) = ar.evaluate((row,), self.root)
+        self.assertEqual(before.count, 1)
+        self.assertIsNone(before.violation)
+        with target.open("a") as fh:
+            fh.write("        SelectorNode::Difference(a, b) => {\n")
+        (after,) = ar.evaluate((row,), self.root)
+        self.assertEqual(after.count, 2)
+        self.assertIsNotNone(after.violation)
 
 
 class LiveTree(unittest.TestCase):

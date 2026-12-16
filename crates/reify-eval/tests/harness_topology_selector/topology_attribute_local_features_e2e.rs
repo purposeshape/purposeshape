@@ -42,7 +42,7 @@
 //! - Total with propagation: 44
 
 use reify_core::ModulePath;
-use reify_eval::topology_selectors::role_is_face;
+use reify_eval::selector_resolve::role_is_face;
 use reify_ir::{ExportFormat, KernelHandle, Role};
 
 /// Run a source string through parse → compile → Engine::build and return
