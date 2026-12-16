@@ -390,3 +390,17 @@ The S2 realization-pipeline decompose (`docs/prds/v0_6/realization-pipeline-one-
 S1 ε #9043 moves `Engine::reset_per_build_state` into `crates/reify-eval/src/per_build_state.rs` as `PerBuildState::reset(BuildSurface)`. `reset-choke-point-exists-for-repr-refine-log` (`achieved_repr_tol\.clear\(\)`, present) keeps `crates/reify-eval/src/engine_build.rs` and gains `crates/reify-eval/src/per_build_state.rs`; pattern unchanged, verdict on today's tree unchanged. Three writes: the `.yaml`, this twin, and the producer tasks' `metadata.delivered_checks` (#6171, #6923).
 
 Pattern correction (2026-10-15): `metric-wired-on-production-path-and-takes-no-tolerance-arg` and `tessellate-closure-holds-kernel-placedid-mesh-entitypath` (#6171, #6923) were corrected from the never-matching `placed_id` spelling to `placed[._]id` (`kernel\.measure_mesh_deviation\(placed[._]id`, `kernel\.tessellate\(placed[._]id, budget\)`); paths unchanged. The substrate verdict PASS was re-measured at main with git grep: count 1 each (`geometry_ops.rs:13212`, `:13197`).
+
+## check-surface λ split of tolerance_combine.rs (2026-12-16)
+
+Check-surface λ #9019 (`docs/prds/v0_6/check-surface-subject-and-measurement-context.md` D15) moves the RepresentationWithin group out of `crates/reify-eval/src/tolerance_combine.rs` into `crates/reify-eval/src/representation_within.rs` and re-points its importers. Three writes per check: the `.yaml`, this twin, and the producer tasks' `metadata.delivered_checks`; the task records were written on 2026-12-16 by #12056 (esc-9019-1). Done producers' rows were widened: they keep `tolerance_combine.rs` and gain the destination, so each verdict on today's tree is unchanged, the polarity gate does not judge done tasks, and these checks keep gating dependents. Open producers' rows already matched at main, so a widening was refused as `vacuous_present`; they were dropped from the records and demoted to `manual` here. Dropping is the safe direction: a dependent is dispatched ungated rather than wedged once the grep stops matching.
+
+| check | pattern | disposition | producer tasks |
+|---|---|---|---|
+| violation-message-carries-the-achieved-value | `sampled facet deviation` | gains representation_within.rs | #6166 |
+| shape-matcher-exists-and-is-wired | `fn match_representation_within_shape` | gains representation_within.rs | #6167 |
+| struct-name-available-pre-tessellation | `Type::StructureRef` | gains representation_within.rs | #6167 |
+| type-name-fallback-is-extractable | `fn resolve_repr_tol_key` | gains representation_within.rs | #6167 |
+| zero-bound-comparator-unchanged | `pub const PLANAR_FLOOR: f64 = 1e-5` | manual; dropped from records | #6171, #6923 |
+| narrowing-cannot-change-a-verdict | `#realization\[` | manual; dropped from records | #6168, #6923 |
+| signature-widening-blast-radius-is-one-crate | `tolerance_combine::eval_representation_within` | manual; dropped from records | #6172, #6923 |
