@@ -1,4 +1,4 @@
-use super::document_compile::CompiledDocument;
+use crate::analysis::CompiledDocument;
 use super::fea_hint::{FEA_NOT_EVALUATED_CODE, FEA_NOT_EVALUATED_HINT};
 use super::{
     DiagnosticsResult, EvalState, compute_diagnostics_with_state, constraint_violated_message,

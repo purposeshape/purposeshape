@@ -8,7 +8,7 @@ use reify_core::{ConstraintNodeId, ValueCellId};
 use reify_ir::Satisfaction;
 use tower_lsp::lsp_types;
 
-use super::document_compile::CompiledDocument;
+use crate::analysis::CompiledDocument;
 
 /// Task 5078 (PRD `compute-fea-hardening.md` C2): hint diagnostics for
 /// FEA-dependent constraints that go unevaluated under

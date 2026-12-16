@@ -13,7 +13,7 @@ mod document_compile;
 /// The `fea-not-evaluated` constraint hint the pipeline appends to its diagnostics.
 mod fea_hint;
 
-use document_compile::CompiledDocument;
+use crate::analysis::CompiledDocument;
 
 /// The eval/check-pass containment guard shared by both LSP production
 /// entry points: the LSP's reporting of

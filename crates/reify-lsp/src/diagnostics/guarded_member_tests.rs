@@ -10,7 +10,8 @@ use reify_eval::deps::DependencyTrace;
 use reify_ir::{DeterminacyState, ErrorRef, Satisfaction, Value};
 use tower_lsp::lsp_types::{DiagnosticSeverity, NumberOrString, Range, Url};
 
-use crate::diagnostics::document_compile::{CompiledDocument, compile_document};
+use crate::analysis::CompiledDocument;
+use crate::diagnostics::document_compile::compile_document;
 use crate::diagnostics::fea_hint::FEA_NOT_EVALUATED_CODE;
 use crate::diagnostics::{EvalState, compute_diagnostics_with_state, freshness_diagnostics};
 use crate::test_fixtures::test_uri;
