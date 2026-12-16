@@ -255,8 +255,12 @@ ledger, `crates/reify-audit/plinecite-baseline.txt`:
   `plinecite-baseline-gen --rename <old>=<new>` (repeatable, one per moved
   file) re-keys the committed rows keyed by exactly `<old>` before the
   settlement, so the shrink-only default, `--admit-new` and `--write` then run
-  unchanged. A pair that re-keys no committed row is refused (exit 2) as a typo
-  or a reversed pair. The flag is a lane option of the shared
+  unchanged. Each pair is checked on both sides, and refused (exit 2, nothing
+  rendered) when it re-keys no committed row (a wrong `<old>`: a typo or a
+  reversed pair) or when no live cite matches any row it carried (a wrong
+  `<new>`: a typo, or an untracked or out-of-scope file, whose rows the
+  shrink-only default would otherwise drop as stale). The flag is a lane
+  option of the shared
   `ratchet_ledger::regenerator` driver; PDOCCOVER, whose rows are not
   path-keyed, does not offer it.
 - **Settlement.** `check()` reports new debt, stale rows

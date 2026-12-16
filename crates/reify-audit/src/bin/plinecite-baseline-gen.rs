@@ -16,9 +16,10 @@
 //! A MOVED file's cites are new debt under its new path and its old rows go
 //! stale. `--rename <old>=<new>` (repeatable, one per moved file) carries the
 //! committed rows keyed by exactly `<old>` to `<new>` before the settlement,
-//! so the moved file adds no debt; a pair that re-keys no committed row is
-//! refused (exit `2`). The High line-cite finding quotes this command with
-//! the citing path filled in.
+//! so the moved file adds no debt. A pair that re-keys no committed row (a
+//! wrong `<old>`), or none of whose carried rows a live cite matches (a wrong
+//! `<new>`), is refused (exit `2`) with nothing rendered. The High line-cite
+//! finding quotes this command with the citing path filled in.
 //!
 //! The rows are `plinecite::baseline_ledger`, the same derivation
 //! `plinecite::check` settles; the bytes are

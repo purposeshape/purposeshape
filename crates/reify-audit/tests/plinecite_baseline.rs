@@ -555,6 +555,70 @@ fn a_rename_keying_no_committed_row_is_refused() {
     assert_eq!(ledger_bytes(dir.path()), before, "nothing may be written");
 }
 
+/// A pair whose `<new>` holds none of the carried cites — a typo, or an
+/// untracked or out-of-scope file — is refused too: carried, its rows would
+/// all be stale, and the shrink-only default would silently drop them.
+#[test]
+fn a_rename_whose_new_path_matches_no_carried_cite_is_refused() {
+    if !git_available("a_rename_whose_new_path_matches_no_carried_cite_is_refused") {
+        return;
+    }
+    let dir = moved_fixture();
+    let before = ledger_bytes(dir.path());
+    let typo = "crates/demo/src/neww.rs";
+
+    for write in [false, true] {
+        let pair = format!("{OLD}={typo}");
+        let mut args = vec!["--rename", pair.as_str()];
+        if write {
+            args.push("--write");
+        }
+        let out = run_generator(dir.path(), &args);
+
+        let stderr = stderr_of(&out);
+        assert_eq!(out.status.code(), Some(2), "{args:?}: stderr:\n{stderr}");
+        assert!(out.stdout.is_empty(), "{args:?}: got:\n{}", stdout_of(&out));
+        assert!(
+            stderr.contains(&pair),
+            "{args:?}: stderr names the pair; got:\n{stderr}"
+        );
+        assert_eq!(
+            ledger_bytes(dir.path()),
+            before,
+            "{args:?} wrote the ledger"
+        );
+    }
+}
+
+/// Pairs apply in order, so a file moved twice is carried by a chain, and
+/// the chain is judged where its rows end up.
+#[test]
+fn a_chained_rename_carries_rows_to_the_last_path() {
+    if !git_available("a_chained_rename_carries_rows_to_the_last_path") {
+        return;
+    }
+    let mid = "crates/demo/src/mid.rs";
+    let dir = moved_fixture();
+    let root = dir.path();
+
+    let out = run_generator(
+        root,
+        &[
+            "--rename",
+            &format!("{OLD}={mid}"),
+            "--rename",
+            &format!("{mid}={NEW}"),
+            "--write",
+        ],
+    );
+
+    assert_eq!(out.status.code(), Some(0), "stderr:\n{}", stderr_of(&out));
+    assert_eq!(
+        std::fs::read_to_string(root.join(BASELINE_PATH)).expect("the ledger is written"),
+        render_baseline(&moved_rows(NEW))
+    );
+}
+
 /// The High line-cite's quoted `--rename` remedy, typed exactly as the
 /// finding quotes it with `<old-path>` filled in, carries the rows. This is
 /// the test that holds `plinecite_baseline::rename_command`'s flag spelling

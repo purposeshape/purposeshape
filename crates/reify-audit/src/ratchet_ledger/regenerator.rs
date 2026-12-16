@@ -22,8 +22,9 @@
 //!
 //! Exit codes: `0` after rendering a ledger; `2` on `-h`/`--help` or a bad
 //! argument — a lane's rename flag with no value, no `=`, an empty side or
-//! `<old>` equal to `<new>`, a rename flag the lane does not offer, or a
-//! rename that re-keys no committed row — which render none (under a
+//! `<old>` equal to `<new>`, a rename flag the lane does not offer, a
+//! rename that re-keys no committed row, or one none of whose carried rows
+//! a live cite matches — which render none (under a
 //! redirect the shell has already truncated the target, so no such path may
 //! report success); `3`, with
 //! NOTHING rendered, when `git ls-files` cannot enumerate the tree, when the
@@ -154,9 +155,14 @@ impl<R: Ord + Clone, E: fmt::Display> Regenerator<R, E> {
     }
 
     /// Re-key `ledger`'s committed rows through each `(old, new)` pair in
-    /// order, returning one "carried" summary per pair. A pair that re-keys
-    /// no row is a typo or a reversed pair: refused (exit 2) before anything
-    /// is rendered.
+    /// order, returning one "carried" summary per pair. Each pair is checked
+    /// on both sides, and a failing one is refused (exit 2) before anything
+    /// is rendered: a pair that re-keys no committed row names a wrong
+    /// `<old>` (a typo, or a reversed pair), and a pair none of whose carried
+    /// rows a live cite matches names a wrong `<new>` (a typo, or a file that
+    /// is untracked or out of scope), whose rows the shrink-only default
+    /// would otherwise drop as stale. A pair's rows are followed through the
+    /// later pairs, so a chained `a=b`, `b=c` is checked at `c`.
     fn carry(
         &self,
         ledger: &mut Ledger<R>,
@@ -165,19 +171,22 @@ impl<R: Ord + Clone, E: fmt::Display> Regenerator<R, E> {
         let Some(rename) = &self.rename else {
             return Ok(Vec::new());
         };
-        let mut carried = Vec::new();
-        for (old, new) in renames {
+        // Each committed row, with the indices of the pairs that carried it.
+        let mut rows: Vec<(R, Vec<usize>)> = ledger
+            .committed
+            .iter()
+            .map(|row| (row.clone(), Vec::new()))
+            .collect();
+        let mut counts = Vec::with_capacity(renames.len());
+        for (pair, (old, new)) in renames.iter().enumerate() {
             let mut count = 0;
-            ledger.committed = std::mem::take(&mut ledger.committed)
-                .into_iter()
-                .map(|row| match (rename.rekey)(&row, old, new) {
-                    Some(moved) => {
-                        count += 1;
-                        moved
-                    }
-                    None => row,
-                })
-                .collect();
+            for (row, carriers) in &mut rows {
+                if let Some(moved) = (rename.rekey)(row, old, new) {
+                    *row = moved;
+                    carriers.push(pair);
+                    count += 1;
+                }
+            }
             if count == 0 {
                 eprintln!(
                     "{}: {} {old}={new} re-keys no row of {} — check the old path \
@@ -186,9 +195,28 @@ impl<R: Ord + Clone, E: fmt::Display> Regenerator<R, E> {
                 );
                 return Err(ExitCode::from(2));
             }
-            carried.push(format!("carried {count} row(s) from {old} to {new}"));
+            counts.push(count);
         }
-        Ok(carried)
+        for (pair, ((old, new), count)) in renames.iter().zip(&counts).enumerate() {
+            let lands = rows
+                .iter()
+                .any(|(row, carriers)| carriers.contains(&pair) && ledger.live.contains(row));
+            if !lands {
+                eprintln!(
+                    "{}: {} {old}={new} carried {count} row(s) of {}, but no live cite \
+                     matches any of them — check the new path (a typo, or a file that \
+                     is untracked or out of scope); nothing rendered",
+                    self.name, rename.flag, self.ledger,
+                );
+                return Err(ExitCode::from(2));
+            }
+        }
+        ledger.committed = rows.into_iter().map(|(row, _)| row).collect();
+        Ok(renames
+            .iter()
+            .zip(counts)
+            .map(|((old, new), count)| format!("carried {count} row(s) from {old} to {new}"))
+            .collect())
     }
 }
 
