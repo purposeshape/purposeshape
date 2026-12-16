@@ -53,7 +53,7 @@ dimensioned. `g` stands for any let-bound geometry.
      the LENGTH slot's diagnostic and hint, and these to the ANGLE slot's, so an angle row there
      would fail for the wrong reason.
 
-     units_chunk_smoke.rs::documented_bare_angle_forms_are_actually_rejected scrapes these rows and
+     angles_chunk_smoke.rs::documented_bare_angle_forms_are_actually_rejected scrapes these rows and
      runs the real compiler over BOTH columns: the left must produce an Error that names its angle
      argument and carries the angle migration hint, and the right must compile CLEAN. It also
      requires a row opening with each gated call its ANGLE_GATED_CALLEES lists, so the position
@@ -93,13 +93,13 @@ it as radians. Write the unit there anyway: it says what you mean.
 
 <!-- SYNC: which claim in this section is pinned by an executable test, and which is prose.
      Same format as the units chunk's SYNC notes: every cite WHOLE on ONE line as `<path>::<fn_name>`,
-     resolved by units_chunk_smoke.rs::cited_test_paths_in_the_angles_chunk_resolve.
+     resolved by angles_chunk_smoke.rs::cited_test_paths_in_the_angles_chunk_resolve.
 
   every documented bare angle rejected, naming its argument, with the angle hint, and every
     migration compiles clean — PINNED by
-    units_chunk_smoke.rs::documented_bare_angle_forms_are_actually_rejected
+    angles_chunk_smoke.rs::documented_bare_angle_forms_are_actually_rejected
   the quoted diagnostic is one the compiler emits for those rows — PINNED by
-    units_chunk_smoke.rs::quoted_angle_diagnostic_is_one_the_compiler_emits
+    angles_chunk_smoke.rs::quoted_angle_diagnostic_is_one_the_compiler_emits
   each producer's bare angle rejected at the compile layer — PINNED by
     crates/reify-compiler/tests/harness_type_checking/builtin_arg_signature_tests.rs::rotate_bare_angle_is_rejected_naming_the_angle
     crates/reify-compiler/tests/harness_type_checking/builtin_arg_signature_tests.rs::rotate_around_bare_angle_is_rejected_naming_the_angle
@@ -168,7 +168,7 @@ structure def Motor {
      Same format as the SYNC note above: every cite WHOLE on ONE line as `<path>::<fn_name>`.
 
   the quoted diagnostics are what the compiler prints for the invalid sample — PINNED by
-    units_chunk_smoke.rs::torque_energy_diagnostics_quoted_in_the_chunk_are_what_the_compiler_prints
+    angles_chunk_smoke.rs::torque_energy_diagnostics_quoted_in_the_chunk_are_what_the_compiler_prints
   the two teaching hints, and that every spelling they teach compiles — PINNED by
     crates/reify-compiler/tests/harness_diagnostics_robustness/param_default_type_mismatch_tests.rs::energy_at_torque_param_names_both_dimensions_and_teaches_the_angle_divisor
     crates/reify-compiler/tests/harness_diagnostics_robustness/param_default_type_mismatch_tests.rs::torque_at_energy_param_names_both_dimensions_and_teaches_the_energy_spelling
