@@ -14,7 +14,7 @@ use crate::scope::CompilationScope;
 use crate::trait_requirements::{MergeContext, collect_all_requirements};
 use crate::type_compat::{implicitly_converts_to, type_compatible};
 use crate::type_resolution::{
-    EnumNameScope, EnumTable, ResolutionCtx, resolve_assoc_type_name, resolve_type_expr,
+    EnumFallback, EnumTable, ResolutionCtx, resolve_assoc_type_name, resolve_type_expr,
 };
 use crate::types::{
     CompiledAssocFn, CompiledAssocFnSig, CompiledAssocType, CompiledConstraint, CompiledTrait,
@@ -508,7 +508,6 @@ pub(super) fn check_phase_pre_register_default_types(
         let inferred = {
             let origin = trait_origin_scope(ctx, idx, trait_home_enums, enum_defs);
             let enum_defs = origin.as_ref().unwrap_or(enum_defs);
-            let _enum_scope = origin.as_ref().map(EnumNameScope::new);
             compile_inferred_let(&let_decl.value, scope, enum_defs, functions, diagnostics)
         };
         let Some(compiled_expr) = inferred else {
@@ -909,8 +908,8 @@ pub(super) fn check_phase_resolve_assoc_fns(
         // (b) reuse for the override sig-lock below.
         let default_sig = {
             let origin = trait_origin_scope(ctx, idx, trait_home_enums, enum_defs);
-            let _enum_scope = origin.as_ref().map(EnumNameScope::new);
-            derive_assoc_fn_sig_silent(default_fn_def, rctx)
+            let fallback = origin.as_ref().map(EnumFallback::of);
+            derive_assoc_fn_sig_silent(default_fn_def, &origin_rctx(rctx, fallback.as_ref()))
         };
         covered_by_default.insert((fn_name.to_string(), default_sig.params.clone()));
         let trait_name = ctx
@@ -940,14 +939,14 @@ pub(super) fn check_phase_resolve_assoc_fns(
                 .then(|| trait_origin_scope(ctx, idx, trait_home_enums, enum_defs))
                 .flatten();
             let enum_defs = origin.as_ref().unwrap_or(enum_defs);
-            let _enum_scope = origin.as_ref().map(EnumNameScope::new);
+            let fallback = origin.as_ref().map(EnumFallback::of);
             compile_assoc_function(
                 fn_def_to_compile,
                 conformer,
                 conformer_members,
                 enum_defs,
                 calls,
-                rctx,
+                &origin_rctx(rctx, fallback.as_ref()),
                 diagnostics,
             )
         };
@@ -1619,7 +1618,6 @@ pub(super) fn check_phase_inject_defaults(
                 let default_expr = default_decl.default.as_ref().map(|expr| {
                     let origin = trait_origin_scope(ctx, idx, trait_home_enums, enum_defs);
                     let enum_defs = origin.as_ref().unwrap_or(enum_defs);
-                    let _enum_scope = origin.as_ref().map(EnumNameScope::new);
                     compile_expr(expr, scope, enum_defs, functions, diagnostics)
                 });
 
@@ -1660,7 +1658,6 @@ pub(super) fn check_phase_inject_defaults(
                     Some(_) => {
                         let origin = trait_origin_scope(ctx, idx, trait_home_enums, enum_defs);
                         let enum_defs = origin.as_ref().unwrap_or(enum_defs);
-                        let _enum_scope = origin.as_ref().map(EnumNameScope::new);
                         compile_expr(&let_decl.value, scope, enum_defs, functions, diagnostics)
                     }
                     None => match pre.take_inferred_let(name) {
@@ -1730,7 +1727,6 @@ pub(super) fn check_phase_inject_defaults(
                     let compiled_expr = {
                         let origin = trait_origin_scope(ctx, idx, trait_home_enums, enum_defs);
                         let enum_defs = origin.as_ref().unwrap_or(enum_defs);
-                        let _enum_scope = origin.as_ref().map(EnumNameScope::new);
                         compile_expr(
                             &constraint_decl.expr,
                             scope,
@@ -1774,8 +1770,8 @@ pub(super) fn check_phase_inject_defaults(
 /// since code written in a module may spell that module's own enums wherever it compiles
 /// (esc-5525-9). `None` keeps the conformer's table: a local trait's default, or an
 /// unattributed (ambient) one. Every compile of that default takes the narrowed table, and
-/// the enum fallback is rebuilt over it, replacing the one `entity.rs` installed for the
-/// conformer.
+/// every type resolution in it takes [`origin_rctx`], whose enum fallback is rebuilt over
+/// that table.
 fn trait_origin_scope(
     ctx: &MergeContext,
     idx: usize,
@@ -1784,6 +1780,20 @@ fn trait_origin_scope(
 ) -> Option<EnumTable> {
     let home = trait_home_enums.get(ctx.default_trait_by_idx.get(&idx)?)?;
     Some(enum_defs.revealing(home))
+}
+
+/// `rctx` with its enum fallback replaced by `fallback`, the one over a trait-origin
+/// default's narrowed table ([`trait_origin_scope`]); `rctx` itself when there is none. A
+/// replacement, not a merge: the conformer's fallback, derived in `entity.rs`, does not
+/// reach the default's code.
+fn origin_rctx<'a>(
+    rctx: &ResolutionCtx<'a>,
+    fallback: Option<&'a EnumFallback>,
+) -> ResolutionCtx<'a> {
+    match fallback {
+        Some(fallback) => rctx.with_enum_fallback(fallback),
+        None => *rctx,
+    }
 }
 
 /// Whether the named default of `kind` is injected: exactly when its disposition is

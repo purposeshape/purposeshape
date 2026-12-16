@@ -1090,14 +1090,17 @@ pub(crate) fn compile_entity(
     }
     // ─────────────────────────────────────────────────────────────────────────
 
-    // Install the enums the module may name as the ambient fallback for type
-    // resolution of this structure's members (task 2998), so an enum may appear as an inner
+    // The enums the module may name are the enum fallback for type resolution
+    // of this structure's members (task 2998), so an enum may appear as an inner
     // type arg of a parameterized builtin in a `param` type — e.g.
     // `target_quantity_of_interest : Option<QoIDescriptor>` in std.solver.elastic.
     // Bare enum params (e.g. `element_order : ElementOrder`) resolve through the
-    // same scope, which also holds a bare generic enum to R2(b)/R3.
-    // Dropped at end of this function.
-    let _enum_scope = crate::type_resolution::EnumNameScope::new(enum_defs);
+    // same fallback, which also holds a bare generic enum to R2(b)/R3.
+    // Everything from here to the end of this function resolves under it:
+    // `rctx` and `entity_ctx` are shadowed by the derived contexts.
+    let enum_fallback = crate::type_resolution::EnumFallback::of(enum_defs);
+    let rctx = &rctx.with_enum_fallback(&enum_fallback);
+    let entity_ctx = entity_ctx.with_enum_fallback(&enum_fallback);
 
     // Every param type resolves BEFORE pass 1, top-level and guarded alike: the
     // let classifier takes them as input (a geometry param can be typed through

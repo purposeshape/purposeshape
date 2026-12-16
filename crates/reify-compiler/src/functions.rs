@@ -167,16 +167,16 @@ pub(crate) fn resolve_fn_signature(
     let mut params: Vec<(String, Type)> = Vec::new();
     let mut param_type_resolved: Vec<bool> = Vec::new();
     {
-        // Install the enum names the module may spell as the ambient fallback
-        // set for type resolution of this fn's params (mirrors entity.rs's
-        // struct-param resolution, task 2998), so an enum may appear as an
-        // inner type arg of a parameterized builtin in a param type (e.g.
-        // `Option<Color>`). Scoped to this block — dropped before default
-        // expressions are compiled, so that path is byte-for-byte unchanged.
-        // The return-type resolution below installs its own separately-
-        // scoped `EnumNameScope` (result-fallback Layer-B substrate,
-        // return-position sibling of this param-position scope).
-        let _enum_scope = crate::type_resolution::EnumNameScope::new(enum_defs);
+        // The enum names the module may spell are the enum fallback for type
+        // resolution of this fn's params (mirrors entity.rs's struct-param
+        // resolution, task 2998), so an enum may appear as an inner type arg
+        // of a parameterized builtin in a param type (e.g. `Option<Color>`).
+        // Scoped to this block: default expressions are compiled under the
+        // received context, so that path is byte-for-byte unchanged. The
+        // return-type resolution below derives its own (result-fallback
+        // Layer-B substrate, return-position sibling of this one).
+        let enum_fallback = crate::type_resolution::EnumFallback::of(enum_defs);
+        let sig_ctx = sig_ctx.with_enum_fallback(&enum_fallback);
         for p in &fn_def.params {
             let (ty, resolved) = match resolve_type_expr(&p.type_expr, &sig_ctx, diagnostics) {
                 Some(t) => (t, true),
@@ -219,14 +219,15 @@ pub(crate) fn resolve_fn_signature(
 
     // Resolve return type
     let return_type = {
-        // Install the enum names the module may spell as the ambient fallback
-        // set for type resolution of this fn's return type (return-position sibling of the
-        // param-position scope above), so an enum may appear as an inner type
-        // arg of a parameterized builtin in the return type (e.g.
-        // `Option<Color>`). Scoped to this block — dropped before the function
-        // body is compiled below — so body compilation is byte-for-byte
-        // unchanged.
-        let _enum_scope = crate::type_resolution::EnumNameScope::new(enum_defs);
+        // The enum names the module may spell are the enum fallback for type
+        // resolution of this fn's return type (return-position sibling of the
+        // param-position fallback above), so an enum may appear as an inner
+        // type arg of a parameterized builtin in the return type (e.g.
+        // `Option<Color>`). Scoped to this block: the function body is
+        // compiled under the received context, so body compilation is
+        // byte-for-byte unchanged.
+        let enum_fallback = crate::type_resolution::EnumFallback::of(enum_defs);
+        let sig_ctx = sig_ctx.with_enum_fallback(&enum_fallback);
         match &fn_def.return_type {
             Some(te) => {
                 match resolve_type_expr(te, &sig_ctx, diagnostics) {

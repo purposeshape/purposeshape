@@ -17,46 +17,6 @@ use crate::units::{
 };
 
 thread_local! {
-    /// Ambient map from each in-scope enum's name to its declared type params
-    /// (empty for a non-generic enum), consulted by
-    /// [`resolve_type_expr`] as a LAST-RESORT fallback for a
-    /// bare `Named` type that resolves as neither a builtin, alias, structure, nor
-    /// trait (task 2998). The params let a bare GENERIC name be held to R2(b)/R3
-    /// via [`resolve_argless_enum_annotation`].
-    ///
-    /// Why a thread-local rather than an explicit `enum_names` argument: enum names
-    /// must be visible at the INNER type-arg resolution of a parameterized builtin
-    /// so that `Option<QoIDescriptor>` resolves its `QoIDescriptor` arg to
-    /// `Type::Enum`. That inner resolution sits behind
-    /// `resolve_parameterized_builtin_type`, which — with
-    /// `resolve_type_expr` — has ~100 call sites across the
-    /// crate (including unit tests). Threading a new argument through all of them
-    /// for a narrow fallback would be large churn with no behavioural change at the
-    /// many sites that would pass it empty. Instead the resolver reads this ambient
-    /// map, installed (via [`EnumNameScope`]) at these sites, each of which has the
-    /// module's `enum_defs` in scope:
-    ///
-    ///   * `entity.rs`    — struct-param resolution (task 2998);
-    ///   * `functions.rs` — fn param resolution;
-    ///   * `functions.rs` — fn return-type resolution;
-    ///   * `compile_builder/defs_phase.rs::phase_constraint_defs` —
-    ///     constraint-def param resolution, installed once for the whole
-    ///     declaration loop; `compile_constraint_def` documents the
-    ///     precondition it relies on (task 6416);
-    ///   * `written_types.rs` — `WrittenTypes::resolve`;
-    ///   * `validate_pub_parametric_alias_def_site` — its name-existence check;
-    ///   * `conformance/checker.rs::trait_origin_scope` — `entity.rs`'s scope
-    ///     rebuilt under a narrowed hidden set for an imported trait's default code.
-    ///
-    /// It is empty everywhere else, so type positions outside those sites are
-    /// unaffected — the same param-position scoping precedent as qualified-assoc
-    /// resolution (`entity.rs`). Keep this list in sync: `grep -rn
-    /// 'EnumNameScope::new' crates/` is the authority.
-    /// Type resolution is single-threaded per module and the map lives only for the
-    /// lifetime of an `EnumNameScope` guard.
-    static RESOLUTION_ENUM_NAMES: RefCell<HashMap<String, Vec<reify_ir::TypeParam>>> =
-        RefCell::new(HashMap::new());
-
     /// Ambient set of USER enum names (local or imported) that SHADOW a
     /// same-named `structure def` in param positions: each outranks every
     /// same-named template's tier — see
@@ -112,35 +72,6 @@ thread_local! {
         RefCell::new(HashSet::new());
 }
 
-/// RAII guard that installs the given enums into [`RESOLUTION_ENUM_NAMES`]
-/// for its lifetime, restoring the prior map on drop so nested scopes compose
-/// (task 2998). Construct one around a region of type resolution that should
-/// recognise enum names as inner type args of parameterized builtins (e.g. the
-/// `Option<EnumT>` in a struct `param` type); see `entity.rs` struct-param
-/// resolution.
-pub(crate) struct EnumNameScope {
-    prev: HashMap<String, Vec<reify_ir::TypeParam>>,
-}
-
-impl EnumNameScope {
-    /// Installs the [`EnumTable::nameable`] enums of `enum_defs`.
-    pub(crate) fn new(enum_defs: &EnumTable) -> Self {
-        let enums = enum_defs
-            .nameable()
-            .map(|e| (e.name.clone(), e.type_params.clone()))
-            .collect();
-        let prev = RESOLUTION_ENUM_NAMES.with(|s| std::mem::replace(&mut *s.borrow_mut(), enums));
-        EnumNameScope { prev }
-    }
-}
-
-impl Drop for EnumNameScope {
-    fn drop(&mut self) {
-        let prev = std::mem::take(&mut self.prev);
-        RESOLUTION_ENUM_NAMES.with(|s| *s.borrow_mut() = prev);
-    }
-}
-
 /// A module's enum table: every enum it can resolve, plus the names among them it may
 /// not SPELL (resolution-unification D-5: a direct import's non-pub enums, which the
 /// module knows the type of but cannot name).
@@ -193,6 +124,26 @@ impl std::ops::Deref for EnumTable {
     }
 }
 
+/// The enums a bare type name falls back to when it names no builtin, alias,
+/// structure or trait (task 2998): each [`EnumTable::nameable`] enum's name,
+/// mapped to its declared type params so a bare GENERIC name is held to
+/// R2(b)/R3 by [`resolve_argless_enum_annotation`].
+#[derive(Debug, Clone, Default)]
+pub(crate) struct EnumFallback(HashMap<String, Vec<reify_ir::TypeParam>>);
+
+impl EnumFallback {
+    /// The fallback over `table`'s nameable enums; a later same-named enum
+    /// wins.
+    pub(crate) fn of(table: &EnumTable) -> Self {
+        EnumFallback(
+            table
+                .nameable()
+                .map(|e| (e.name.clone(), e.type_params.clone()))
+                .collect(),
+        )
+    }
+}
+
 /// The names a type expression resolves against: the module's aliases,
 /// structures and traits, and the type and dimension-kinded parameters in
 /// scope (#8643).
@@ -208,6 +159,9 @@ pub(crate) struct ResolutionCtx<'a> {
     traits: &'a HashSet<String>,
     type_params: &'a HashSet<String>,
     dim_params: &'a HashSet<String>,
+    /// The enums a bare name falls back to; `None` means not installed:
+    /// see [`Self::with_enum_fallback`].
+    enum_fallback: Option<&'a EnumFallback>,
     /// The alias entries whose bodies are being resolved, innermost first:
     /// see [`Self::alias_frame`].
     alias_stack: Option<&'a AliasFrame<'a>>,
@@ -237,6 +191,7 @@ impl<'a> ResolutionCtx<'a> {
             traits: &NO_NAMES,
             type_params: &NO_NAMES,
             dim_params: &NO_NAMES,
+            enum_fallback: None,
             alias_stack: None,
         }
     }
@@ -253,6 +208,7 @@ impl<'a> ResolutionCtx<'a> {
             traits,
             type_params: &NO_NAMES,
             dim_params: &NO_NAMES,
+            enum_fallback: None,
             alias_stack: None,
         }
     }
@@ -292,6 +248,22 @@ impl<'a> ResolutionCtx<'a> {
         'a: 'b,
     {
         ResolutionCtx { aliases, ..*self }
+    }
+
+    /// This context with `fallback` as its enum fallback, replacing any it had.
+    ///
+    /// The fallback is present only inside the dynamic extents listed in PRD
+    /// `docs/prds/v0_6/compiler-module-namespace.md` D7, each derived at the
+    /// extent's entry and passed to everything that runs in it. Whether it
+    /// should be present everywhere is undecided there.
+    pub(crate) fn with_enum_fallback<'b>(&self, fallback: &'b EnumFallback) -> ResolutionCtx<'b>
+    where
+        'a: 'b,
+    {
+        ResolutionCtx {
+            enum_fallback: Some(fallback),
+            ..*self
+        }
     }
 
     /// A frame for resolving `entry`'s body under this context, or `None` when
@@ -349,18 +321,22 @@ impl<'a> ResolutionCtx<'a> {
     }
 }
 
-/// The ambient enum named `name` (see [`RESOLUTION_ENUM_NAMES`]) resolved as an
-/// argument-less annotation, or `None` when no in-scope enum has that name.
+/// The fallback enum named `name` (see [`ResolutionCtx::with_enum_fallback`])
+/// resolved as an argument-less annotation, or `None` when `rctx` has no
+/// fallback or no enum of that name.
 fn resolve_ambient_bare_enum(
     name: &str,
+    rctx: &ResolutionCtx,
     diagnostics: &mut Vec<Diagnostic>,
     span: SourceSpan,
 ) -> Option<Type> {
-    RESOLUTION_ENUM_NAMES.with(|s| {
-        s.borrow().get(name).map(|type_params| {
-            resolve_argless_enum_annotation(name, type_params, diagnostics, span)
-        })
-    })
+    let type_params = rctx.enum_fallback?.0.get(name)?;
+    Some(resolve_argless_enum_annotation(
+        name,
+        type_params,
+        diagnostics,
+        span,
+    ))
 }
 
 /// RAII guard that installs an ambient shadowing-enum-name set into
@@ -2255,8 +2231,8 @@ fn names_shadowing_enum(name: &str, type_args: &[reify_ast::TypeExpr]) -> bool {
 ///    `enum Fit` +
 ///    `param fit : Fit` lowers to `Type::Enum("Fit")` rather than being
 ///    conflated with std.tolerancing's `structure def Fit`. A bare GENERIC
-///    shadowing enum goes through `resolve_argless_enum_annotation` when an
-///    `EnumNameScope` holds it, exactly as in step 5.
+///    shadowing enum goes through `resolve_argless_enum_annotation` when the
+///    context's enum fallback holds it, exactly as in step 5.
 ///
 ///    Each conjunct earns its place:
 ///
@@ -2279,10 +2255,9 @@ fn names_shadowing_enum(name: &str, type_args: &[reify_ast::TypeExpr]) -> bool {
 /// 5. Enum-name fallback (task 2998): an enum used as an inner type arg of a
 ///    parameterized builtin (e.g. the `QoIDescriptor` in
 ///    `Option<QoIDescriptor>`) reaches here because step 1 resolves builtins /
-///    aliases / structures / traits but NOT enums. Consult the ambient enums
-///    installed by `EnumNameScope` (non-empty around struct-param, fn
-///    param/return and constraint-def param resolution; empty otherwise — see
-///    `RESOLUTION_ENUM_NAMES` for the authoritative install-site list). A bare
+///    aliases / structures / traits but NOT enums. Consult the context's enum
+///    fallback (see [`ResolutionCtx::with_enum_fallback`] for where it is
+///    present; absent otherwise). A bare
 ///    GENERIC enum goes through `resolve_argless_enum_annotation`: defaults
 ///    fill it, or it is an arity error. Bare names only, for the same reason
 ///    as step 4: an `Enum<Args>` form keeps `type_args` non-empty and falls
@@ -2406,7 +2381,7 @@ fn resolve_entity_name_with_shadowing(
     if let Some(ty) = resolve_type_with_aliases(name, rctx) {
         if matches!(ty, Type::StructureRef(_)) && names_shadowing_enum(name, type_args) {
             return Some(
-                resolve_ambient_bare_enum(name, diagnostics, span)
+                resolve_ambient_bare_enum(name, rctx, diagnostics, span)
                     .unwrap_or_else(|| Type::Enum(name.to_string())),
             );
         }
@@ -2414,7 +2389,7 @@ fn resolve_entity_name_with_shadowing(
     }
 
     if type_args.is_empty()
-        && let Some(ty) = resolve_ambient_bare_enum(name, diagnostics, span)
+        && let Some(ty) = resolve_ambient_bare_enum(name, rctx, diagnostics, span)
     {
         return Some(ty);
     }
@@ -2431,13 +2406,13 @@ fn resolve_entity_name_with_shadowing(
 /// Defined BY that resolver rather than beside it, and that is the point: task
 /// #6477 exists because the def-site guard's own hand-written disjunction and
 /// the resolver's namespace list DRIFTED — the guard had no enum arm while the
-/// resolver had `RESOLUTION_ENUM_NAMES` — so an alias body naming a plainly
+/// resolver had its enum fallback — so an alias body naming a plainly
 /// declared `enum` was rejected at its own definition site. Asking the resolver
 /// makes the next namespace a single-site addition instead of two copies that
 /// must be kept in step by hand.
 ///
-/// Enums answer through the ambient `RESOLUTION_ENUM_NAMES` map, so a caller
-/// that cares about them must install an [`EnumNameScope`] first — the same
+/// Enums answer through the context's enum fallback, so a caller that cares
+/// about them must derive one ([`ResolutionCtx::with_enum_fallback`]) — the same
 /// channel the `resolve_type_expr` and alias-body tails read, rather than a second
 /// plumbing axis for the same question.
 ///
@@ -2598,7 +2573,7 @@ pub(crate) fn resolve_type_expr(
     //
     // Resolve it HERE instead, at the use site, where all four namespaces are
     // finally in scope: `structure_names` / `trait_names` as arguments, enums
-    // via the ambient `RESOLUTION_ENUM_NAMES` fallback just above. This is the
+    // via the context's enum fallback just above. This is the
     // same deferral the parametric-alias path already performs — and it needs
     // no producer-side change, because `resolve_alias_dfs` stores
     // `type_expr: Some(..)` unconditionally for EVERY alias, parametric or not.
@@ -2729,12 +2704,12 @@ pub(crate) fn resolve_type_expr(
 ///
 /// The deferred use-site arm in [`resolve_type_expr`]
 /// resolves an entity-bodied alias by RECURSING into that same function, so the
-/// body's ENUM-ness is only visible where the ambient [`RESOLUTION_ENUM_NAMES`]
-/// map is live. [`EnumNameScope`] installs it at four places — struct-param
-/// resolution (`entity.rs`), fn param and fn return resolution (`functions.rs`),
-/// and, since task 6416, constraint-def param resolution (`defs_phase.rs`).
+/// body's ENUM-ness is only visible where the context carries an enum fallback
+/// ([`ResolutionCtx::with_enum_fallback`]): struct-param resolution
+/// (`entity.rs`), fn param and fn return resolution (`functions.rs`), and,
+/// since task 6416, constraint-def param resolution (`defs_phase.rs`).
 ///
-/// TWO declared-type positions still install no such scope (task 6259 described
+/// TWO declared-type positions still derive no such fallback (task 6259 described
 /// three; 6416 converted the constraint-def one). Each remaining position owns a
 /// PRIVATE enum namespace, consulted by a post-hoc fallback AFTER
 /// `resolve_type_expr` has already returned `None`, and keyed on
@@ -2748,7 +2723,7 @@ pub(crate) fn resolve_type_expr(
 /// `unresolved_alias_body_name(name, reg).unwrap_or_else(|| name.to_string())`,
 /// so the lookup sees `Zq` and matches the direct spelling exactly.
 ///
-/// # Why NOT install `EnumNameScope` at the two remaining sites instead
+/// # Why NOT derive an enum fallback at the two remaining sites instead
 ///
 /// That uniform-looking alternative perturbs the DIRECT path. Whether the
 /// perturbation is WANTED is a per-site judgement, and the constraint-def site
@@ -3829,8 +3804,8 @@ pub(crate) fn resolve_type_alias_expr_with_subst(
             // The alias-DFS pre-pass passes empty sets and so is unaffected;
             // the emptiness there is a deferral, not a gap.
             //
-            // Enum names are not in `rctx` — they come from the ambient
-            // `RESOLUTION_ENUM_NAMES` fallback below, the same channel the
+            // Enum names come from `rctx`'s enum fallback below, the same
+            // channel the
             // non-parametric `resolve_type_expr` tail uses.
             //
             // The span handed to the resolver is the USE SITE's, not this
@@ -4879,9 +4854,9 @@ pub(crate) fn check_applied_type_arg_bounds(
 /// The question "which namespaces exist here?" is answered by the RESOLVER,
 /// not by a list maintained here — see [`type_name_is_known`].  Task #6477
 /// exists because the two drifted: this guard had no enum arm while the
-/// resolver had `RESOLUTION_ENUM_NAMES`, so `pub type G<T> = Option<SomeEnum>`
+/// resolver had its enum fallback, so `pub type G<T> = Option<SomeEnum>`
 /// failed its own definition site with "references unknown name" for a plainly
-/// declared name.  The enums arrive through an [`EnumNameScope`] rather than
+/// declared name.  The enums arrive through the context's enum fallback rather than
 /// a lookup of this guard's own for exactly that reason.
 ///
 /// Resolving names in isolation (rather than re-resolving the whole body)
@@ -4940,14 +4915,15 @@ pub(crate) fn validate_pub_parametric_alias_def_site(
     // own type param and is known in no namespace.  Track seen names (as owned
     // Strings) to suppress duplicate errors for the same name across the body.
     //
-    // The scope is what puts ENUMS in front of `type_name_is_known`: the
-    // resolver reads enums from the ambient map, so installing
-    // `enum_defs` here is how this guard asks about them through the same
+    // The enum fallback is what puts ENUMS in front of `type_name_is_known`:
+    // the resolver reads enums from the context's fallback, so deriving one
+    // from `enum_defs` here is how this guard asks about them through the same
     // channel every other caller uses instead of keeping its own arm. It is
     // scoped to case (a) alone — case (b) below deliberately keeps its existing
     // "body did not reduce to a Type ⇒ skip the bound check" behaviour.
     {
-        let _enum_scope = EnumNameScope::new(enum_defs);
+        let enum_fallback = EnumFallback::of(enum_defs);
+        let rctx = &rctx.with_enum_fallback(&enum_fallback);
         let mut seen: HashSet<String> = HashSet::new();
         for name in collect_type_expr_names(body) {
             if !seen.insert(name.clone()) {

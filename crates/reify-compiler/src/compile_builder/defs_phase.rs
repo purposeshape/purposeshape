@@ -23,7 +23,7 @@ use crate::annotations::{
 use crate::compile_builder::ctx::CompilationCtx;
 use crate::name_env;
 use crate::type_resolution::{
-    EnumNameScope, ResolutionCtx, convert_type_params, resolve_enum_type, resolve_type_expr,
+    EnumFallback, ResolutionCtx, convert_type_params, resolve_enum_type, resolve_type_expr,
     unresolved_alias_body_name,
 };
 use crate::types::{CompiledConstraintDef, CompiledConstraintParam, CompiledModule};
@@ -53,14 +53,14 @@ pub(crate) fn format_shadow_warning(name: &str, winner: &str, loser: &str) -> St
 /// and consumed by `expand_constraint_inst`'s arg type check at instantiation
 /// time (task 4546), which skips any param whose `ty` is `None`.
 ///
-/// # Precondition: a live [`EnumNameScope`]
+/// # Precondition: `rctx` carries the enum fallback
 ///
-/// An enum-typed param resolves only while an [`EnumNameScope`] is installed
-/// over the ambient `RESOLUTION_ENUM_NAMES` map; the sole caller,
-/// [`phase_constraint_defs`], installs one across its whole loop (task 6416).
+/// An enum-typed param resolves only when `rctx` carries an enum fallback
+/// ([`ResolutionCtx::with_enum_fallback`]); the sole caller,
+/// [`phase_constraint_defs`], derives one for its whole loop (task 6416).
 /// Without it every such param silently stores `ty: None`, which is the defect
-/// 6416 fixed. Why the scope reaches what it does — and what it does NOT reach
-/// — is argued once, on [`unresolved_alias_body_name`].
+/// 6416 fixed. Why the fallback reaches what it does — and what it does NOT
+/// reach — is argued once, on [`unresolved_alias_body_name`].
 fn compile_constraint_def(
     c: &reify_ast::ConstraintDef,
     rctx: &ResolutionCtx,
@@ -185,39 +185,31 @@ pub(crate) fn phase_constraint_defs(
     prelude: &[&CompiledModule],
     trait_names: &HashSet<String>,
 ) {
-    // Ambient enum scope for constraint-def param type resolution (task
-    // 6416), mirroring entity.rs's struct-param scope and functions.rs's
-    // fn-param/return scopes. Held in this binding for the whole loop: it is an
-    // RAII guard, so dropping it early would uninstall the enums that
-    // `compile_constraint_def`'s params loop depends on.
+    // Enum fallback for constraint-def param type resolution (task 6416),
+    // mirroring entity.rs's struct-param fallback and functions.rs's
+    // fn-param/return ones; `compile_constraint_def`'s params loop depends on
+    // it.
     //
     // Built here, once for the whole loop, rather than inside
-    // `compile_constraint_def`: the scope is the same for every def in the module,
-    // and constructing it clones every name and type-param list in
+    // `compile_constraint_def`: it is the same for every def in the module,
+    // and building it clones every name and type-param list in
     // `ctx.resolution_enums` (prelude ++ local — 38 enums from stdlib alone).
     // Lazily, on the first `Declaration::Constraint`, so a module with zero
     // constraint defs allocates nothing.
-    //
-    // Widening its reach from one def to the whole loop is behaviour-preserving:
-    // the only thing that reads `RESOLUTION_ENUM_NAMES` is type resolution, and
-    // the only type resolution in this phase is the params loop inside
-    // `compile_constraint_def`. `emit_constraint_def_shadow_warnings` below,
-    // which the guard now also spans, compares def NAMES only.
-    let mut enum_scope: Option<EnumNameScope> = None;
+    let mut enum_fallback: Option<EnumFallback> = None;
 
     for decl in &parsed.declarations {
         if let reify_ast::Declaration::Constraint(c) = decl {
-            // Install on first use; the returned reference is not needed — the
-            // guard acts through the thread-local, and `compile_constraint_def`
-            // documents the precondition it satisfies.
-            enum_scope.get_or_insert_with(|| EnumNameScope::new(&ctx.resolution_enums));
+            let fallback =
+                enum_fallback.get_or_insert_with(|| EnumFallback::of(&ctx.resolution_enums));
             let compiled = compile_constraint_def(
                 c,
                 &ResolutionCtx::module(
                     &ctx.alias_registry,
                     &ctx.resolution_structure_names,
                     trait_names,
-                ),
+                )
+                .with_enum_fallback(fallback),
                 &ctx.resolution_enums,
                 &mut ctx.diagnostics,
             );

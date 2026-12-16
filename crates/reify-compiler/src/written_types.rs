@@ -1,6 +1,6 @@
 //! A module's resolver of the type a `let` is written with, resolved as
 //! `compile_entity` resolves a let annotation: over the module's resolution
-//! context, with its enums the ambient fallback and its user enums (local or
+//! context, with its enums the enum fallback and its user enums (local or
 //! imported) shadowing lower-tier structures. The existing compile does not call it; the
 //! second output types the lets written in a sub's braces with it, which no
 //! template carries.
@@ -16,8 +16,7 @@ use crate::compile_builder::resolution_context::{ResolutionContext, resolution_c
 use crate::name_env;
 use crate::prelude_context::PreludeContext;
 use crate::type_resolution::{
-    EnumTable,
-    EnumNameScope, EnumShadowScope, ResolutionCtx, TypeAliasRegistry, resolve_type_expr,
+    EnumFallback, EnumShadowScope, EnumTable, ResolutionCtx, TypeAliasRegistry, resolve_type_expr,
 };
 
 /// What one module's written types resolve against.
@@ -26,8 +25,8 @@ pub struct WrittenTypes {
     aliases: TypeAliasRegistry,
     structures: HashSet<String>,
     traits: HashSet<String>,
-    /// The enums the module may name, the ambient fallback.
-    enums: EnumTable,
+    /// The enums the module may name, the enum fallback.
+    enum_fallback: EnumFallback,
     /// The user enums (local or imported) that shadow a lower-tier structure
     /// of their name.
     enum_shadow: HashSet<String>,
@@ -43,12 +42,12 @@ impl WrittenTypes {
             resolution.prelude_refs,
         );
         // Outside a module compile no enum is hidden: every winner is nameable.
-        let enums = EnumTable::all_nameable(
+        let enum_fallback = EnumFallback::of(&EnumTable::all_nameable(
             name_env::bind_visible(&resolution.ctx.enum_defs, resolution.prelude_refs)
                 .winners()
                 .cloned()
                 .collect(),
-        );
+        ));
         let structures = structure_names(&resolution);
         let enum_shadow =
             enums_phase::build_enum_shadow_set(&resolution.ctx, resolution.prelude_refs);
@@ -57,7 +56,7 @@ impl WrittenTypes {
             aliases: ctx.alias_registry,
             structures,
             traits: ctx.resolution_trait_names,
-            enums,
+            enum_fallback,
             enum_shadow,
         }
     }
@@ -66,10 +65,10 @@ impl WrittenTypes {
     /// `type_params`; `None` when it does not resolve.
     pub fn resolve(&self, written: &TypeExpr, type_params: &HashSet<String>) -> Option<Type> {
         let _shadow = EnumShadowScope::new(self.enum_shadow.clone());
-        let _enums = EnumNameScope::new(&self.enums);
         resolve_type_expr(
             written,
             &ResolutionCtx::module(&self.aliases, &self.structures, &self.traits)
+                .with_enum_fallback(&self.enum_fallback)
                 .with_plain_type_params(type_params),
             &mut Vec::new(),
         )

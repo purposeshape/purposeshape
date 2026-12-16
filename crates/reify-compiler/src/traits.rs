@@ -79,10 +79,9 @@ fn resolve_trait_member_type_annotation(
     match resolve_type_expr(type_expr, rctx, diagnostics) {
         Some(t) => t,
         None => {
-            // `enum_defs` is this site's PRIVATE enum namespace — no
-            // `EnumNameScope` is installed around trait-member resolution, so
-            // the ambient set the deferred alias arm in
-            // `resolve_type_expr` consults is empty here.
+            // `enum_defs` is this site's PRIVATE enum namespace — `rctx`
+            // carries no enum fallback for trait-member resolution, so the
+            // deferred alias arm in `resolve_type_expr` finds no enum here.
             // `type AL = Zq` therefore arrives still spelled `AL`, and looking
             // `AL` up in `enum_defs` misses the enum-ness of its body. Hop the
             // unresolved-alias chain to the name the body ultimately spells
