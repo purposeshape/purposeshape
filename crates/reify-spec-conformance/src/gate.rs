@@ -388,6 +388,26 @@ mod tests {
     }
 
     #[test]
+    fn a_parity_row_is_not_stale_on_a_passing_judge_run() {
+        let parity = row(
+            &format!("{}@parity-divergence:ERROR:E_FALLBACK_TYPE:check", fx("a")),
+            "sc-f3d1cd",
+        );
+        let r = report(std::slice::from_ref(&parity), &[]);
+        assert!(
+            r.cases
+                .iter()
+                .any(|c| c.fixture == fx("a") && c.fired_fingerprints.is_some()),
+            "control: fixture a's judge run is observed"
+        );
+        assert!(
+            r.violations.is_empty(),
+            "a parity row's staleness is the parity gate's, never the judge run's: {:#?}",
+            r.violations
+        );
+    }
+
+    #[test]
     fn rows_on_unprovable_or_waived_fixtures_are_neither_stale_nor_live() {
         let r = report(
             &[

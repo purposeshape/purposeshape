@@ -130,6 +130,7 @@ pub mod gate;
 pub mod layout;
 pub mod manifest;
 pub mod observe;
+pub mod parity;
 pub mod results;
 pub mod run;
 pub mod seeding;
