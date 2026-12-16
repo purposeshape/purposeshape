@@ -23,8 +23,8 @@
 //! comment or a literal never counts. A name the file defines itself
 //! (`fn compile_source`) or reaches through another module
 //! (`common::make_engine`) is that other item, not the rung, except where it
-//! is spelt `reify_test_support::<name>`. The rungs' own home, [`DEFINING_DIR`],
-//! is never a census subject.
+//! is spelt `reify_test_support::<name>` or `strict_compile::<name>`. The
+//! rungs' own home, [`DEFINING_DIR`], is never a census subject.
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -47,9 +47,11 @@ pub const LEGACY_FIELD: &str = "legacy-names";
 /// crosses directories).
 pub const CENSUS_PATHSPECS: &[&str] = &["crates/*.rs", "gui/src-tauri/*.rs"];
 
-/// The qualifier under which a name is the rung even where the file
-/// defines or imports a same-named item of its own.
-const HOME_QUALIFIER: &str = "reify_test_support";
+/// The path segments a rung is reached through (the crate, and its
+/// `strict_compile` module, which the root glob does not re-export): a name
+/// qualified by one of them is the rung even where the file defines or
+/// imports a same-named item of its own.
+const HOME_QUALIFIERS: &[&str] = &["reify_test_support", "strict_compile"];
 
 /// One way a rung is unfaithful to `reify check`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -249,6 +251,14 @@ pub fn census(files: &[(&str, &str)], names: &Names) -> Census {
 }
 
 fn census_file(text: &str, names: &Names) -> FileCensus {
+    // Most files mention no counted name and no marker: skip lexing them.
+    let mentions = |n: &String| text.contains(n.as_str());
+    if !names.loud.iter().any(mentions)
+        && !names.legacy.iter().any(mentions)
+        && !text.contains(ALLOW_MARKER)
+    {
+        return FileCensus::default();
+    }
     let lexed = lex(text);
     let code: String = lexed
         .lines
@@ -256,22 +266,30 @@ fn census_file(text: &str, names: &Names) -> FileCensus {
         .map(|l| l.code.as_str())
         .collect::<Vec<_>>()
         .join("\n");
-    let tokens = identifier_tokens(&code);
+    // One pass over the tokens: each counted name's sites.
+    let mut sites: BTreeMap<&str, Vec<Site>> = names
+        .loud
+        .iter()
+        .chain(&names.legacy)
+        .map(|n| (n.as_str(), Vec::new()))
+        .collect();
+    for (at, token) in identifier_tokens(&code) {
+        if let Some(list) = sites.get_mut(token) {
+            list.push(site(&code, at));
+        }
+    }
     let count = |name: &str| -> usize {
-        let sites: Vec<Site> = tokens
-            .iter()
-            .filter(|(_, t)| *t == name)
-            .map(|&(at, _)| site(&code, at))
-            .collect();
+        let sites = &sites[name];
+        let home = |q: &str| HOME_QUALIFIERS.contains(&q);
         let shadowed = sites.iter().any(|s| match s {
             Site::Definition => true,
-            Site::Qualified(q) => q != HOME_QUALIFIER,
+            Site::Qualified(q) => !home(q),
             _ => false,
         });
         sites
             .iter()
             .filter(|s| match s {
-                Site::Qualified(q) => q == HOME_QUALIFIER,
+                Site::Qualified(q) => home(q),
                 Site::Bare => !shadowed,
                 Site::Definition | Site::Method => false,
             })
@@ -858,6 +876,18 @@ mod tests {
         let qualified = "fn t() {\n    let e = reify_test_support::make_engine();\n}\n";
         let c = census_of(&[(A, qualified)]);
         assert_eq!(legacy(&c, A, "make_engine"), 1);
+    }
+
+    #[test]
+    fn a_rung_reached_through_its_strict_compile_module_counts() {
+        let names = Names::new(&["bootstrap_compile_entry_file"], &[]);
+        for text in [
+            "fn t(p: &Path) {\n    strict_compile::bootstrap_compile_entry_file(p);\n}\n",
+            "fn t(p: &Path) {\n    reify_test_support::strict_compile::bootstrap_compile_entry_file(p);\n}\n",
+        ] {
+            let c = census(&[(A, text)], &names);
+            assert_eq!(loud(&c, A, "bootstrap_compile_entry_file"), 1, "{text}");
+        }
     }
 
     #[test]
