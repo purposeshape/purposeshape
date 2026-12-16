@@ -1,11 +1,14 @@
 //! PLINECITE — hard line cites in source comments.
 //!
-//! A comment that cites a `.rs` or `.ri` file by line number (`cache.rs:617`,
-//! or any other lead-in in `LINE_NUMBER_LEADS`) rots silently: any edit above
-//! the target moves it and nothing re-checks the number. PLINECITE reports
-//! each such cite so the author cites the enclosing symbol instead.
+//! A comment that cites a code file by line number (`cache.rs:617`, or any
+//! other lead-in in `LINE_NUMBER_LEADS`) rots silently: any edit above the
+//! target moves it and nothing re-checks the number. PLINECITE reports each
+//! such cite so the author cites the enclosing symbol instead. A target is a
+//! file with one of the `TARGET_EXTENSIONS` — `.rs .ri .sh .py .ts .tsx
+//! .toml .yaml .yml`, the closed set of the decision record's grammar
+//! section.
 //!
-//! It reports and never certifies. The grammar (`line_cites`) is
+//! It reports and never certifies. The grammar (`comment_cites`) is
 //! deliberately decline-only: prefix prose (`line N of foo.rs`), line-wrapped
 //! and string-literal cites go unseen, so a clean run does not prove a file
 //! free of line cites.
@@ -45,6 +48,13 @@ const EXCLUDED_PREFIXES: &[&str] = &["crates/reify-audit/"];
 /// The escalation anchor a cite may carry between its extension and its line
 /// number.
 const ESC_ANCHOR: &[u8] = b" esc-";
+
+/// The extensions a cite's target may carry, without the dot — the closed
+/// set of `docs/prds/reify-audit-stale-line-cite-detector.md` §4. A lead
+/// must follow the extension directly, so `.ts` never reads a `.tsx` cite.
+const TARGET_EXTENSIONS: &[&[u8]] = &[
+    b"rs", b"ri", b"sh", b"py", b"ts", b"tsx", b"toml", b"yaml", b"yml",
+];
 
 /// The literal lead-ins a cite's line number may follow, each matched as
 /// written and followed directly by a digit — the closed set of
@@ -165,13 +175,16 @@ impl Scan {
     fn file(&mut self, path: &str, content: &str) {
         for (idx, line) in content.lines().enumerate() {
             let line_no = idx + 1;
+            if !line.trim_start().starts_with("//") {
+                continue;
+            }
             if find_word_boundary_token(line, ALLOW_TOKEN).is_some() {
                 if allow_marker_body(line, ALLOW_TOKEN).is_some() {
                     continue;
                 }
                 self.findings.push(allow_missing_reason(path, line_no));
             }
-            for cite in line_cites(line) {
+            for cite in comment_cites(line) {
                 let row = CiteRow {
                     path: path.to_string(),
                     cite: cite.to_string(),
@@ -276,22 +289,19 @@ fn stale_baseline_entry(row: &CiteRow) -> Keyed {
     )
 }
 
-/// The hard cite tokens `line` carries, in line order; none unless `line` is
-/// a comment line. Each token runs from its stem through the first digit run
-/// of its line number. The grammar is pure: allow markers are the caller's
-/// business.
-fn line_cites(line: &str) -> Vec<&str> {
-    if !line.trim_start().starts_with("//") {
-        return Vec::new();
-    }
-    let bytes = line.as_bytes();
+/// The hard cite tokens a comment's text carries, in order. Each token runs
+/// from its stem through the first digit run of its line number. The grammar
+/// is pure: which text is comment text, and allow markers, are the caller's
+/// business — the comment leader is read as ordinary text.
+fn comment_cites(comment: &str) -> Vec<&str> {
+    let bytes = comment.as_bytes();
     let mut cites = Vec::new();
     let mut floor = 0;
     let mut at = 0;
     while at < bytes.len() {
         match cite_at(bytes, at, floor) {
             Some((start, end)) => {
-                cites.push(&line[start..end]);
+                cites.push(&comment[start..end]);
                 floor = end;
                 at = end;
             }
@@ -305,14 +315,15 @@ fn line_cites(line: &str) -> Vec<&str> {
 /// `dot`, with its stem reaching back no further than `floor`. Every byte the
 /// span starts or ends next to is ASCII, so both offsets are char boundaries.
 fn cite_at(bytes: &[u8], dot: usize, floor: usize) -> Option<(usize, usize)> {
-    let extension = bytes.get(dot..dot + 3)?;
-    if extension != b".rs" && extension != b".ri" {
+    if bytes.get(dot) != Some(&b'.') || dot == floor || !is_word_byte(bytes[dot - 1]) {
         return None;
     }
-    if dot == floor || !is_word_byte(bytes[dot - 1]) {
-        return None;
-    }
-    let end = line_number_end(bytes, dot + 3)?;
+    let after_dot = dot + 1;
+    let end = TARGET_EXTENSIONS.iter().find_map(|ext| {
+        let ext_end = after_dot + ext.len();
+        (bytes.get(after_dot..ext_end) == Some(ext)).then_some(())?;
+        line_number_end(bytes, ext_end)
+    })?;
     let mut start = dot;
     while start > floor && is_stem_byte(bytes[start - 1]) {
         start -= 1;
@@ -364,7 +375,10 @@ mod tests {
 
     #[test]
     fn a_cite_token_stops_at_its_first_digit_run() {
-        assert_eq!(comment_cites("// see cache.rs:617-621"), vec!["cache.rs:617"]);
+        assert_eq!(
+            comment_cites("// see cache.rs:617-621"),
+            vec!["cache.rs:617"]
+        );
     }
 
     #[test]
@@ -417,7 +431,10 @@ mod tests {
             let comment = format!("{leader} see {}", cites.join(", "));
             assert_eq!(comment_cites(&comment), cites.to_vec(), "{comment:?}");
         }
-        assert_eq!(comment_cites("# see run_all.sh:711"), vec!["run_all.sh:711"]);
+        assert_eq!(
+            comment_cites("# see run_all.sh:711"),
+            vec!["run_all.sh:711"]
+        );
     }
 
     /// `.ts` is a prefix of `.tsx`: a lead must follow the extension
