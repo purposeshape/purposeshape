@@ -972,7 +972,9 @@ _gate_resident_priority_ok() {
 # resolved to: `mod <seg>;` (then <seg>.rs or <seg>/mod.rs) or an inline
 # `mod <seg> {`. The file the last module lands in must DEFINE a test whose name
 # starts with the final segment, as a `fn` or a macro arm (`<n> => <name>`, the
-# shape of reduce.rs's gate_shards!). A module-only path (`test(/^a::b::/)`)
+# shape of reduce.rs's gate_shards!), or DECLARE a module whose name starts with
+# it and whose code carries a `#[test]` (a module-name prefix such as
+# `test(/^a::gate/)`, task 12055). A module-only path (`test(/^a::b::/)`)
 # must land in a file that carries at least one `#[test]`. A filter without a
 # test() clause passes; one whose clause is not a plain `::` path fails closed.
 # Not proved: that the definition sits inside the inline module's braces.
@@ -982,9 +984,47 @@ _test_clause_path() {
     sed -nE 's#.*test\(/\^([A-Za-z0-9_:]+)/\).*#\1#p' <<<"$1"
 }
 
+# The one parser of `mod` declarations: the resolver and the K-walks guard both
+# go through these, so they cannot disagree about which modules exist.
+# _MOD_VIS — the visibility a declaration may carry (`pub`, `pub(crate)`, ...).
+_MOD_VIS='(pub(\([^)]*\))?[[:space:]]+)?'
+
+# _resolve_mod <file> <dir> <m> — prints the file module <m>, declared in
+# <file>, lives in: `mod <m>;` => <dir>/<m>.rs, else <dir>/<m>/mod.rs; an inline
+# `mod <m> {` => <file> itself. Fails if <file> declares no module <m>. <dir> is
+# the directory <file>'s child modules live in.
+_resolve_mod() {
+    local file="$1" dir="$2" m="$3"
+    if grep -qE "^[[:space:]]*${_MOD_VIS}mod[[:space:]]+${m}[[:space:]]*;" "$file"; then
+        if [ -f "$dir/$m.rs" ]; then printf '%s\n' "$dir/$m.rs"
+        elif [ -f "$dir/$m/mod.rs" ]; then printf '%s\n' "$dir/$m/mod.rs"
+        else return 1
+        fi
+    elif grep -qE "^[[:space:]]*${_MOD_VIS}mod[[:space:]]+${m}[[:space:]]*\{" "$file"; then
+        printf '%s\n' "$file"
+    else
+        return 1
+    fi
+}
+
+# _declared_mods <file> — the name of every module <file> declares, `mod x;` or
+# inline `mod x {`, one per line, deduplicated.
+_declared_mods() {
+    sed -nE "s/^[[:space:]]*${_MOD_VIS}mod[[:space:]]+([A-Za-z0-9_]+)[[:space:]]*[;{].*/\\3/p" "$1" | sort -u
+}
+
+# _mod_carries_test <file> <dir> <m> — true iff module <m>, declared in <file>,
+# has a `#[test]` in its code: the file it resolves to (<file> itself for an
+# inline module), or any .rs under <dir>/<m>/, where its child modules live.
+_mod_carries_test() {
+    local f
+    f="$(_resolve_mod "$1" "$2" "$3")" || return 1
+    grep -qE '^[[:space:]]*#\[test\]' "$f" && return 0
+    [ -d "$2/$3" ] && grep -rqE --include='*.rs' '^[[:space:]]*#\[test\]' "$2/$3"
+}
+
 _test_clause_resolves() {
-    local filter="$1" path pkg bin dir file seg mods prefix
-    local vis='(pub(\([^)]*\))?[[:space:]]+)?'
+    local filter="$1" path pkg bin dir file seg mods prefix m
     local -a segs=()
     [[ "$filter" == *'test('* ]] || return 0
     path="$(_test_clause_path "$filter")"
@@ -1006,21 +1046,18 @@ _test_clause_resolves() {
     esac
     IFS=: read -r -a segs <<<"${mods//::/:}"
     for seg in ${segs+"${segs[@]}"}; do
-        if grep -qE "^[[:space:]]*${vis}mod[[:space:]]+${seg}[[:space:]]*;" "$file"; then
-            if [ -f "$dir/$seg.rs" ]; then file="$dir/$seg.rs"
-            elif [ -f "$dir/$seg/mod.rs" ]; then file="$dir/$seg/mod.rs"
-            else return 1
-            fi
-        elif ! grep -qE "^[[:space:]]*${vis}mod[[:space:]]+${seg}[[:space:]]*\{" "$file"; then
-            return 1
-        fi
+        file="$(_resolve_mod "$file" "$dir" "$seg")" || return 1
         dir="$dir/$seg"
     done
     if [ -z "$prefix" ]; then
         grep -qE '^[[:space:]]*#\[test\]' "$file"
         return
     fi
-    grep -qE "^[[:space:]]*([0-9]+[[:space:]]*=>|(pub[[:space:]]+)?(async[[:space:]]+)?fn)[[:space:]]+${prefix}" "$file"
+    grep -qE "^[[:space:]]*([0-9]+[[:space:]]*=>|(pub[[:space:]]+)?(async[[:space:]]+)?fn)[[:space:]]+${prefix}" "$file" && return 0
+    while IFS= read -r m; do
+        [[ "$m" == "$prefix"* ]] && _mod_carries_test "$file" "$dir" "$m" && return 0
+    done < <(_declared_mods "$file")
+    return 1
 }
 
 _test_clause_rejects() { ! _test_clause_resolves "$1"; }
