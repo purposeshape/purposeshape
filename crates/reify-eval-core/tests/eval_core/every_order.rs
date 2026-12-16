@@ -17,3 +17,24 @@ pub fn orders(count: usize) -> Vec<Vec<usize>> {
         })
         .collect()
 }
+
+#[test]
+fn orders_gives_each_permutation_once() {
+    assert_eq!(orders(0), vec![Vec::<usize>::new()], "one order of nothing");
+    for count in 1..=5 {
+        let every = orders(count);
+        let factorial: usize = (1..=count).product();
+        assert_eq!(every.len(), factorial, "{count}! orders of {count}");
+        let distinct: std::collections::BTreeSet<&Vec<usize>> = every.iter().collect();
+        assert_eq!(distinct.len(), every.len(), "no order of {count} twice");
+        for order in &every {
+            let mut sorted = order.clone();
+            sorted.sort_unstable();
+            assert_eq!(
+                sorted,
+                (0..count).collect::<Vec<_>>(),
+                "{order:?} is an order of 0..{count}"
+            );
+        }
+    }
+}
