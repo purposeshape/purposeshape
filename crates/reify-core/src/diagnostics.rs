@@ -4207,6 +4207,21 @@ pub enum DiagnosticCode {
     /// (severity convention: `W_*` → Warning, `E_*` → Error).
     FeaAdaptiveDeclinedPointTarget,
 
+    /// Origin: `crates/reify-eval/src/compute_targets/stdlib_inputs/point_target.rs`
+    /// (#8251; coordinate-target-fea C9). `Severity::Error`, emitted when a
+    /// coordinate kind's placement field cannot place it: `at` missing, not a
+    /// 3-component point, or with a non-finite component, or `radius` missing,
+    /// negative or non-finite. Both the static and the modal solve refuse
+    /// before solving. The message names the kind, the item's 0-based list
+    /// index and the field (`PointSupport #1: radius: ...`); the error is
+    /// labelled at the item's construction site. A component or radius of the
+    /// wrong dimension is `DimensionedArgRejected` instead.
+    ///
+    /// The PRD-prose mnemonic for this code is
+    /// `E_FEA_POINT_TARGET_FIELD_INVALID`
+    /// (severity convention: `W_*` → Warning, `E_*` → Error).
+    FeaPointTargetFieldInvalid,
+
 
     /// Origin: `crates/reify-compiler/src/compile_builder/entities_phase.rs`
     /// (ambient-default collection pre-pass — ambient-default-material task B).
@@ -6570,6 +6585,10 @@ impl DiagnosticCode {
         (
             DiagnosticCode::FeaAdaptiveDeclinedPointTarget,
             "W_FEA_ADAPTIVE_DECLINED_POINT_TARGET",
+        ),
+        (
+            DiagnosticCode::FeaPointTargetFieldInvalid,
+            "E_FEA_POINT_TARGET_FIELD_INVALID",
         ),
         (
             DiagnosticCode::DuplicateAmbientDefault,

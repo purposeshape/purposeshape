@@ -8,7 +8,7 @@
 //! a `ComputeOutcome::Failed`. Dimension policy comes only from
 //! `arg_acceptance` spec constructors, passed down by the caller.
 
-use reify_core::{Diagnostic, DiagnosticCode};
+use reify_core::{Diagnostic, DiagnosticCode, DiagnosticLabel, SourceSpan};
 use reify_ir::{StructureInstanceData, UnitVec3, Value};
 
 use crate::ComputeOutcome;
@@ -23,6 +23,7 @@ mod elastic_options;
 mod fdm;
 mod honored_set;
 mod loads;
+mod point_target;
 mod supports;
 mod target;
 #[cfg(test)]
@@ -139,6 +140,15 @@ pub(crate) enum DecodeFailure {
     /// INV-PD-1 C2: a declared param the trampoline ignores, set off its
     /// declared default.
     NotHonored(Box<reify_ir::honored_set::ParamNotHonored>),
+    /// A coordinate kind's placement field that cannot place it
+    /// (coordinate-target-fea C9): `fault`, a `Missing` or `WrongShape`, at
+    /// the item `index` (0-based) of its list, built at `span`. Built only by
+    /// [`InputDecodeError::at_list_index`].
+    PointTargetFieldInvalid {
+        index: usize,
+        span: Option<SourceSpan>,
+        fault: Box<DecodeFailure>,
+    },
 }
 
 /// Who honours a refused kind later: `task`, the live task that owns
@@ -193,12 +203,32 @@ impl InputDecodeError {
         self.failure == DecodeFailure::Unresolved
     }
 
+    /// This error, raised reading the item `index` (0-based) of a coordinate
+    /// kinds' list, built at `span`: a `Missing` or `WrongShape` placement
+    /// field becomes [`DecodeFailure::PointTargetFieldInvalid`]. Every other
+    /// failure is returned unchanged: `Unresolved` stays quiet, and a
+    /// refused dimension stays `Rejected` (`DimensionedArgRejected`).
+    pub(crate) fn at_list_index(self, index: usize, span: Option<SourceSpan>) -> Self {
+        match self.failure {
+            fault @ (DecodeFailure::Missing | DecodeFailure::WrongShape { .. }) => Self {
+                failure: DecodeFailure::PointTargetFieldInvalid {
+                    index,
+                    span,
+                    fault: Box::new(fault),
+                },
+                ..self
+            },
+            _ => self,
+        }
+    }
+
     /// The `Failed` outcome of `target` for this error: a value its
     /// position's spec refuses is `DimensionedArgRejected` in the shared
     /// rejection wording, an unsupported kind `FeaLoadKindUnsupported`, a
-    /// declared param left unhonored `ParamNotHonored` in its own wording, any
-    /// other defined fault `ComputeInputMalformed`, and an unresolved input
-    /// fails quietly, with no diagnostic.
+    /// declared param left unhonored `ParamNotHonored` in its own wording, a
+    /// coordinate kind's unplaceable field `FeaPointTargetFieldInvalid`
+    /// labelled at the item, any other defined fault `ComputeInputMalformed`,
+    /// and an unresolved input fails quietly, with no diagnostic.
     pub(crate) fn into_failed(self, target: &str) -> ComputeOutcome {
         let diagnostic = match &self.failure {
             DecodeFailure::Unresolved => None,
@@ -208,6 +238,15 @@ impl InputDecodeError {
                 Diagnostic::error(format!("{target}: {self}"))
                     .with_code(DiagnosticCode::FeaLoadKindUnsupported),
             ),
+            DecodeFailure::PointTargetFieldInvalid { span, .. } => {
+                let message = format!("{target}: {self}");
+                let error = Diagnostic::error(message.clone())
+                    .with_code(DiagnosticCode::FeaPointTargetFieldInvalid);
+                Some(match span {
+                    Some(span) => error.with_label(DiagnosticLabel::new(*span, message)),
+                    None => error,
+                })
+            }
             DecodeFailure::NotAStructure { .. }
             | DecodeFailure::Missing
             | DecodeFailure::WrongShape { .. }
@@ -225,41 +264,63 @@ impl InputDecodeError {
 }
 
 /// `"{input}[.{field}]: {reason}"`; a rejection renders in the shared
-/// rejection wording, which names its own path.
+/// rejection wording, which names its own path, and a coordinate kind's
+/// field error as `"{input} #{index}[: {field}]: {reason}"`.
 impl std::fmt::Display for InputDecodeError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match &self.failure {
-            DecodeFailure::Rejected(rejection) => return write!(f, "{rejection}"),
-            DecodeFailure::NotHonored(not_honored) => return write!(f, "{not_honored}"),
-            _ => {}
-        }
-        f.write_str(self.input)?;
-        if let Some(field) = self.field {
-            write!(f, ".{field}")?;
-        }
-        match &self.failure {
-            DecodeFailure::NotAStructure { got } => write!(f, ": expected a structure, got {got}"),
-            DecodeFailure::Missing => f.write_str(": missing"),
-            DecodeFailure::Unresolved => f.write_str(": unresolved (Undef)"),
-            DecodeFailure::WrongShape { expected, got } => {
-                write!(f, ": expected {expected}, got {got}")
-            }
-            DecodeFailure::DatumRefused(error) => write!(f, ": {error}"),
-            DecodeFailure::UnsupportedKind { kind, owner } => {
-                write!(f, ": unsupported kind '{kind}'")?;
-                match owner {
-                    Some(HonourOwner { on, task }) => {
-                        write!(f, " on {on}; honouring it there is owned by #{task}")
-                    }
-                    None => Ok(()),
+            DecodeFailure::Rejected(rejection) => write!(f, "{rejection}"),
+            DecodeFailure::NotHonored(not_honored) => write!(f, "{not_honored}"),
+            DecodeFailure::PointTargetFieldInvalid { index, fault, .. } => {
+                write!(f, "{} #{index}", self.input)?;
+                if let Some(field) = self.field {
+                    write!(f, ": {field}")?;
                 }
+                f.write_str(": ")?;
+                write_reason(fault, f)
             }
-            DecodeFailure::UnknownVariant { got, supported } => write!(
-                f,
-                ": unknown variant {got:?}, expected one of {}",
-                supported.join(", ")
-            ),
-            DecodeFailure::Rejected(_) | DecodeFailure::NotHonored(_) => Ok(()),
+            failure => {
+                f.write_str(self.input)?;
+                if let Some(field) = self.field {
+                    write!(f, ".{field}")?;
+                }
+                f.write_str(": ")?;
+                write_reason(failure, f)
+            }
+        }
+    }
+}
+
+/// Why `failure` refused its value, as [`InputDecodeError`]'s `Display`
+/// renders it after the path, so a wrapped fault reads exactly as it would
+/// unwrapped. A rejection or unhonored param renders whole, in its own
+/// wording.
+fn write_reason(failure: &DecodeFailure, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    match failure {
+        DecodeFailure::NotAStructure { got } => write!(f, "expected a structure, got {got}"),
+        DecodeFailure::Missing => f.write_str("missing"),
+        DecodeFailure::Unresolved => f.write_str("unresolved (Undef)"),
+        DecodeFailure::WrongShape { expected, got } => write!(f, "expected {expected}, got {got}"),
+        DecodeFailure::DatumRefused(error) => write!(f, "{error}"),
+        DecodeFailure::UnsupportedKind { kind, owner } => {
+            write!(f, "unsupported kind '{kind}'")?;
+            match owner {
+                Some(HonourOwner { on, task }) => {
+                    write!(f, " on {on}; honouring it there is owned by #{task}")
+                }
+                None => Ok(()),
+            }
+        }
+        DecodeFailure::UnknownVariant { got, supported } => write!(
+            f,
+            "unknown variant {got:?}, expected one of {}",
+            supported.join(", ")
+        ),
+        DecodeFailure::Rejected(rejection) => write!(f, "{rejection}"),
+        DecodeFailure::NotHonored(not_honored) => write!(f, "{not_honored}"),
+        DecodeFailure::PointTargetFieldInvalid { index, fault, .. } => {
+            write!(f, "item #{index}: ")?;
+            write_reason(fault, f)
         }
     }
 }

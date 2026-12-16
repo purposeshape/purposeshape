@@ -9,17 +9,18 @@
 //! realize, modal refuses it with the quiet `Failed`.
 //!
 //! A `PointSupport` is placed by a typed point, never a `target`
-//! (coordinate-target-fea D1), so it decodes to a [`PointTarget`] and borrows
-//! neither face support kind.
+//! (coordinate-target-fea D1), so it decodes to a [`PointTarget`] through
+//! the placement read every coordinate kind shares
+//! ([`decode_point_target`]) and borrows neither face support kind. A
+//! placement field that cannot place it fails as
+//! `FeaPointTargetFieldInvalid`, naming `PointSupport #<i>: <field>` with
+//! `i` its 0-based position in the list.
 
-use reify_ir::{StructureInstanceData, Value};
+use reify_ir::Value;
 use reify_solver_elastic::SupportKind;
 
-use super::{
-    DecodeFailure, InputDecodeError, Target, decode_target, read_point3, required_field,
-    required_value, structure_fields,
-};
-use crate::arg_acceptance::length_spec;
+use super::point_target::decode_point_target;
+use super::{DecodeFailure, InputDecodeError, Target, decode_target, structure_fields};
 use crate::compute_targets::node_patch::PointTarget;
 use crate::compute_targets::point_support::POINT_SUPPORT;
 
@@ -97,7 +98,11 @@ pub(crate) fn partition_supports(specs: Vec<SupportSpec>) -> PartitionedSupports
 /// The positional `supports` input, one [`SupportSpec`] per item in order.
 pub(crate) fn decode_supports(value: &Value) -> Result<Vec<SupportSpec>, InputDecodeError> {
     match value {
-        Value::List(items) => items.iter().map(decode_support).collect(),
+        Value::List(items) => items
+            .iter()
+            .enumerate()
+            .map(|(index, item)| decode_support(item, index))
+            .collect(),
         Value::Undef => Err(InputDecodeError::new(
             "supports",
             None,
@@ -121,10 +126,11 @@ pub(crate) fn support_structure_name(kind: SupportKind) -> &'static str {
         .expect("SUPPORT_KINDS lists every SupportKind")
 }
 
-fn decode_support(item: &Value) -> Result<SupportSpec, InputDecodeError> {
+/// The support `item`, at `index` (0-based) of its list.
+fn decode_support(item: &Value, index: usize) -> Result<SupportSpec, InputDecodeError> {
     let data = structure_fields(item, SUPPORT)?;
     if data.type_name == POINT_SUPPORT {
-        return decode_point_support(data).map(SupportSpec::Point);
+        return decode_point_target(data, POINT_SUPPORT, index).map(SupportSpec::Point);
     }
     let (structure, kind) = SUPPORT_KINDS
         .iter()
@@ -144,35 +150,6 @@ fn decode_support(item: &Value) -> Result<SupportSpec, InputDecodeError> {
         kind,
         target: decode_target(data, structure, TARGET_FIELD)?,
     }))
-}
-
-/// A `PointSupport`: `at` a finite `Point3<Length>`, `radius` a finite,
-/// non-negative `Length`. The stdlib declares no radius constraint (a
-/// template constraint checks only the template default), so the refusal
-/// of a negative radius lives here.
-fn decode_point_support(data: &StructureInstanceData) -> Result<PointTarget, InputDecodeError> {
-    const AT: &str = "at";
-    const RADIUS: &str = "radius";
-    let at = read_point3(
-        required_value(data, POINT_SUPPORT, AT)?,
-        POINT_SUPPORT,
-        Some(AT),
-        &length_spec(),
-    )?;
-    let radius = required_field(data, POINT_SUPPORT, RADIUS, &length_spec())?;
-    if !(radius.is_finite() && radius >= 0.0) {
-        return Err(InputDecodeError::wrong_shape(
-            POINT_SUPPORT,
-            Some(RADIUS),
-            "a non-negative finite Length",
-            radius.to_string(),
-        ));
-    }
-    Ok(PointTarget {
-        at,
-        radius,
-        span: data.source_span(),
-    })
 }
 
 #[cfg(test)]
