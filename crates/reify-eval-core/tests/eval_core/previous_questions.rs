@@ -472,6 +472,40 @@ fn solve_over_warm_opened_inside(problem: &[i64], offset: i64) -> Vec<(InputKey,
     inputs
 }
 
+/// Root scope "r": the warm-started toy solve s of the problem u = 3 or 5
+/// over the unknown u, its solved part, whose one constraint is the cell k,
+/// u plus the input "offset", plus, where `opened_inside`, e/0/v of a
+/// `nested_opener` (always 0), so that s is a view-opener whose run is
+/// filed nowhere. There is no warm node.
+fn warm_solve_over_u(offset: i64, opened_inside: bool) -> Vec<(InputKey, Input)> {
+    let mut members = vec![
+        (
+            "s",
+            warm::warm_solve(
+                toy::input("problem"),
+                [toy::sibling(&["u"])],
+                [toy::sibling(&["k"])],
+            ),
+        ),
+        ("u", toy::solved_int(toy::sibling(&["s"]), 0)),
+    ];
+    let mut terms = vec![toy::sibling(&["u"]), toy::input("offset")];
+    let mut inputs = vec![
+        toy::named("problem", toy::ints([3, 5], 1)),
+        toy::named("offset", offset),
+    ];
+    if opened_inside {
+        let opener = nested_opener();
+        members.push(opener.member);
+        terms.push(opener.term);
+        inputs.extend(opener.inputs);
+    }
+    members.push(("k", toy::cell_over(terms)));
+    let mut all = toy::root_scope("r", toy::members(members)).to_vec();
+    all.extend(inputs);
+    all
+}
+
 fn r(step: &str) -> Path {
     toy::below("r", &[step])
 }
@@ -788,6 +822,62 @@ fn a_non_deterministic_solve_answer_filed_nowhere_is_still_handed_to_a_fresh_cor
         [s],
         "a fresh core handed the session's non-deterministic results answers s as the session \
          did; the session's w = {w:?} and k = {k:?} ({trimmed} results trimmed)"
+    );
+}
+
+/// A FINDING put to Leo under PRD section 6 (task #11997), not a ruled
+/// answer; it FAILS on this branch by design, and stays failing as written
+/// until Leo rules and a later change lands. The smallest form of the case
+/// of `a_non_deterministic_solve_answer_filed_nowhere_is_still_handed_to_a_fresh_core`,
+/// with no trim and no warm node: `warm_solve_over_u` opened inside a
+/// `nested_opener`. S1, offset -4, is told s = 5: the candidate 3 gives k =
+/// -1, and 5 holds. S2, offset -3: `WarmSolve` is handed last time's 5 and
+/// tries it first; it holds, and s answers 5, though 3 holds now too. The
+/// run is filed nowhere, so no non-deterministic result is stored. A fresh
+/// core handed the session's non-deterministic results has no 5 to be
+/// handed, and answers 3.
+#[test]
+fn a_warm_started_solve_answer_filed_nowhere_is_still_handed_to_a_fresh_core() {
+    let mut core = builder().build();
+    let s1 = core.snapshot(warm_solve_over_u(-4, true));
+    assert_eq!(told(&mut core, &s1, &[&r("s")]), [Got::solution(5)]);
+    let s2 = toy::edited(&s1, [toy::named("offset", -3_i64)]);
+    assert_eq!(
+        told(&mut core, &s2, &[&r("s")]),
+        [Got::solution(5)],
+        "handed 5, which still holds, it is tried first"
+    );
+    assert_eq!(
+        not_deterministic(&core, warm::WarmSolve::ID),
+        0,
+        "the outer solve's run is filed nowhere"
+    );
+    assert_eq!(
+        told_by_fresh_core(&core, warm_solve_over_u(-3, true), &["s"]),
+        [Got::solution(5)],
+        "a fresh core handed the session's non-deterministic results answers s as the session did"
+    );
+}
+
+/// The control of `a_warm_started_solve_answer_filed_nowhere_is_still_handed_to_a_fresh_core`,
+/// which passes: the same design without the term e/0/v, so s opens no view
+/// inside another and its run is filed. S2's `WarmSolve` result, not
+/// deterministic, is stored, and a fresh core handed it answers s = 5.
+#[test]
+fn a_warm_started_solve_answer_that_is_filed_is_handed_to_a_fresh_core() {
+    let mut core = builder().build();
+    let s1 = core.snapshot(warm_solve_over_u(-4, false));
+    assert_eq!(told(&mut core, &s1, &[&r("s")]), [Got::solution(5)]);
+    let s2 = toy::edited(&s1, [toy::named("offset", -3_i64)]);
+    assert_eq!(told(&mut core, &s2, &[&r("s")]), [Got::solution(5)]);
+    assert_eq!(
+        not_deterministic(&core, warm::WarmSolve::ID),
+        1,
+        "the outer solve's run is filed"
+    );
+    assert_eq!(
+        told_by_fresh_core(&core, warm_solve_over_u(-3, false), &["s"]),
+        [Got::solution(5)]
     );
 }
 
