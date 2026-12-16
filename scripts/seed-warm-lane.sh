@@ -301,6 +301,7 @@ Usage:
       [--base-commit <sha>] [--touch <path>]... [--lane-lock] [--assume-lane-lock-held] \
       [--distinct-lock-refusal-rc]
   seed-warm-lane.sh --record-base <base_target_dir>
+  seed-warm-lane.sh --capabilities
 
 Seed mode: CoW-clone a warm base target/ into a pool lane.
   <base_target_dir>   Path to the warm base target/ directory to clone.
@@ -377,6 +378,11 @@ Seed mode: CoW-clone a warm base target/ into a pool lane.
 Record-base mode: stamp provenance beside the base target dir.
   --record-base dir   Write sidecar at $(dirname dir)/.warm-base-meta; print path on stdout.
 
+Capabilities mode: print the optional flags a caller must probe per lane vintage.
+  --capabilities      Print the capability-gated flags, one per line, on stdout and
+                      exit 0, ignoring every other argument.  The base flags every
+                      vintage accepts are not listed.
+
 Options:
   -h, --help          Print this message and exit (0).
 
@@ -405,6 +411,23 @@ EOF
 }
 
 # ── arg parsing ───────────────────────────────────────────────────────────────
+# CAPABILITIES: the capability-gated flags -- optional flags an older checkout's
+# parser rejects, so a caller must probe each lane's own copy before passing
+# one. `--capabilities` prints this list; B9 in tests/infra/test_seed_warm_lane.sh
+# holds it equal to the parser arms below (rule: PRD
+# docs/prds/v0_6/warm-lane-scripts-one-lock-one-env-one-oracle.md D10).
+readonly CAPABILITIES=(--assume-lane-lock-held --distinct-lock-refusal-rc)
+
+# Answer the probe before argv parsing, so that no other argument can fail it.
+for _arg in "$@"; do
+    case "$_arg" in
+        --capabilities)
+            printf '%s\n' "${CAPABILITIES[@]}"
+            exit 0
+            ;;
+    esac
+done
+
 MODE=""             # set to "seed" or "record-base" after validation
 FRESH_CHECKOUT=""
 RESET_IN_PLACE=""
