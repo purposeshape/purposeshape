@@ -152,9 +152,8 @@ fn the_cell_k(sites: Sites) -> Member {
 /// probe family an int; and as a probe family the child m/<1>, supposed
 /// two ints. It is for a child a body declares under the trial, declared
 /// before and after its run first depended, and declared in the same
-/// request as a read that depended (Leo's ruling of 2026-12-16,
-/// esc-11412-1, Q2: an answer to that request is not yet given when the
-/// child is declared); a child that exists only under the trial.
+/// request as a read that depended (the rule of `sequences::dependence`;
+/// contract 6 once landed); a child that exists only under the trial.
 ///
 /// A child a call declared cannot be held in an edited snapshot, so a
 /// trial supposing m/<1> has none, and K2 to K4 alone judge its reads.
