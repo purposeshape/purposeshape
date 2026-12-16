@@ -126,14 +126,14 @@ fn gravity_resolves_to_acceleration_si_value() {
     assert_scalar("gravity", 9.81, DimensionVector::ACCELERATION);
 }
 
-/// `torque = 5kN*m` → si_value ≈ 5000.0, dim ENERGY (kg·m²·s⁻²)
+/// `torque = 5kN*m/rad` → si_value ≈ 5000.0, dim TORQUE (kg·m²·s⁻²·rad⁻¹)
 ///
-/// 5 kN·m = 5 × 1000 N·m = 5000 kg·m²·s⁻².  Dimensionally identical to ENERGY
-/// in SI; the `Energy` type annotation is used because `Torque` is not a named
-/// alias in `NAMED_DIMENSIONS` (see design decision in plan.json).
+/// 5 kN·m/rad = 5 × 1000 N·m/rad = 5000 kg·m²·s⁻²·rad⁻¹; `rad`'s SI factor is
+/// exactly 1. Written `5kN*m` alone, with no angle divisor, it would be an
+/// Energy.
 #[test]
-fn torque_resolves_to_energy_dimension_si_value() {
-    assert_scalar("torque", 5000.0, DimensionVector::ENERGY);
+fn torque_resolves_to_torque_dimension_si_value() {
+    assert_scalar("torque", 5000.0, DimensionVector::TORQUE);
 }
 
 /// `area = 25mm^2` → si_value ≈ 2.5e-5, dim AREA (m²)
