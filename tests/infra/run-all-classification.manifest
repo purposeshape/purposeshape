@@ -51,6 +51,9 @@ test_reify_audit_ptodo.sh intra-run-serial
 # test_reify_audit_pdoccover.sh (task #6931): same reason — reify_audit_guard
 # rebuild-budget-safe may fork cargo build and mutate the lane-shared CoW target/.
 test_reify_audit_pdoccover.sh intra-run-serial
+# test_reify_audit_plinecite.sh (task #8822): same reason — reify_audit_guard
+# rebuild-budget-safe may fork cargo build and mutate the lane-shared CoW target/.
+test_reify_audit_plinecite.sh intra-run-serial
 test_verify_semaphore_e2e.sh intra-run-serial
 # test_live_refs_namespace.sh (task #10228) enters mount namespaces with
 # /usr/bin/bwrap and runs whole-/proc liveness scans against holder processes it
