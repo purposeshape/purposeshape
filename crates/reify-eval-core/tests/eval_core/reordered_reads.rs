@@ -125,12 +125,15 @@ fn reads<const ROTATES: bool>(zero: Binding, one: Binding) -> Declaration {
         .bind("1", one)
 }
 
+/// One answer told: the inputs of its snapshot, its path and what it was
+/// told there.
+type Told = (Vec<(InputKey, Input)>, Path, Got);
+
 /// What one scenario was told, and what it cost.
 #[derive(Debug, Default)]
 struct Session {
-    /// Each answer told: the inputs of its snapshot, its path and what it
-    /// was told there.
-    told: Vec<(Vec<(InputKey, Input)>, Path, Got)>,
+    /// Each answer told, in order.
+    told: Vec<Told>,
     /// The body runs of the kind in each step of the scenario, in order.
     runs: Vec<u64>,
     /// The body runs of the toy cell in each step, in order.
@@ -616,8 +619,11 @@ fn a_kind_asking_in_another_order_on_each_run_is_answered_as_fresh_when_its_body
     let steady = dropped_and_run_again::<false>();
     let rotating = dropped_and_run_again::<true>();
     assert_as_fresh_in_both_modes(&steady, &rotating, |inputs, at| {
-        let (told, _) =
-            toy::fresh_on_kernel(with_every_kind_and_reads(), inputs.to_vec(), &[at.clone()]);
+        let (told, _) = toy::fresh_on_kernel(
+            with_every_kind_and_reads(),
+            inputs.to_vec(),
+            std::slice::from_ref(at),
+        );
         Got::Int(told[0])
     });
     assert_eq!(
