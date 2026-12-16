@@ -50,6 +50,10 @@ const SOURCE: &str = concat!(
     "  let exists_over_a_pending_collection = exists x in xs: x > lo\n",
     "  let exists_over_a_set_opens_each_element = \
      exists p in set{Plate(t: a), Plate(t: b)}: p.w > lo\n",
+    "  let user_function_with_a_pending_argument = width(if flag then mk(a) else mk(b))\n",
+    "  let method_call_on_a_pending_receiver = if xs.count > 1 then a else b\n",
+    "  let constructor_call_with_a_pending_argument = Plate(t: if flag then a else b)\n",
+    "  let member_read_opens_a_made_instance = Plate(t: if flag then a else b).w\n",
     "}\n",
 );
 
@@ -355,4 +359,24 @@ fn exists_over_a_pending_collection() {
 #[test]
 fn exists_over_a_set_opens_each_element() {
     rounds_read_no_place_the_full_pass_does_not("exists_over_a_set_opens_each_element")
+}
+
+#[test]
+fn user_function_with_a_pending_argument() {
+    rounds_read_no_place_the_full_pass_does_not("user_function_with_a_pending_argument")
+}
+
+#[test]
+fn method_call_on_a_pending_receiver() {
+    rounds_read_no_place_the_full_pass_does_not("method_call_on_a_pending_receiver")
+}
+
+#[test]
+fn constructor_call_with_a_pending_argument() {
+    rounds_read_no_place_the_full_pass_does_not("constructor_call_with_a_pending_argument")
+}
+
+#[test]
+fn member_read_opens_a_made_instance() {
+    rounds_read_no_place_the_full_pass_does_not("member_read_opens_a_made_instance")
 }
