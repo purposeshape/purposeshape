@@ -382,21 +382,28 @@ fn angle_slot_arity_forms_do_not_misfire() {
     ] {
         let built = build(&structure(lets));
         let mismatches = arg_type_mismatches(&built.compile);
-        // Unfiltered: a fixture that stops compiling (a retired arity form, a
-        // renamed helper) draws some other Error and no ArgTypeMismatch, which
-        // would leave the code-filtered check above green and vacuous.
-        let compile_errors = errors(&built.compile);
-        if !mismatches.is_empty() || !compile_errors.is_empty() {
+        // Unfiltered: a fixture that stops compiling draws some other
+        // diagnostic and no ArgTypeMismatch, which would leave the
+        // code-filtered check green and vacuous. Errors alone are not enough:
+        // an arity mistake is a compile Error, but an unresolved function (a
+        // renamed helper such as `faces_by_normal`) is only a compile Warning.
+        // The build layer is not asserted clean here: the mock's empty
+        // topology resolves draft/4's face selector to zero faces, a
+        // build-layer Error from the test double. The four forms the mock can
+        // build are held build-clean by dimensioned_angles_build_clean_with_unchanged_angle_rad.
+        let noisy_compile = at_least_warning(&built.compile);
+        if !mismatches.is_empty() || !noisy_compile.is_empty() {
             failures.push(format!(
-                "{label}: expected no ArgTypeMismatch and no compile Error; compile: {:#?}",
+                "{label}: expected no compile Warning or Error, ArgTypeMismatch included; \
+                 compile: {:#?}",
                 messages(&built.compile)
             ));
         }
     }
     assert!(
         failures.is_empty(),
-        "a dimensioned angle in every arity form must compile with no Error, \
-         ArgTypeMismatch included:\n\n{}",
+        "a dimensioned angle in every arity form must compile with no Warning or \
+         Error, ArgTypeMismatch included:\n\n{}",
         failures.join("\n\n")
     );
 
