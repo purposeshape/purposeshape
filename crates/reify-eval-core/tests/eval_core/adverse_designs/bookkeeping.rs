@@ -58,23 +58,21 @@ fn joined_runs(n: u64) -> (Vec<(InputKey, Input)>, Vec<Path>) {
     (inputs, r_each("p", n))
 }
 
-/// Task #11524's shape, at N nodes. S1's request demands every p_i and
-/// takes one turn, which leaves each p_i in its section. S2 is S1 with the
-/// unrelated input edited; its request demands the same N paths, so that
-/// each of its lookups joins p_i's run on S1. S1's request is ended, S1
-/// let go of, and the core drained. Every answer told to S2's request is a
-/// fresh core's.
-///
-/// The bound on bookkeeping steps (linear in N: the step from 1,000 to
-/// 10,000 adds at most ten times the step from 100 to 1,000) is added by
-/// leaf β, task #11524, which owns it. Main is quadratic in time here (the
-/// drain took 0.79 s at N = 250 and 208.8 s at 4,000 by that task's
-/// record), so the sizes are small: 10 / 100 / 1,000 took 13.0 s alone in
-/// the dev profile, so they are halved.
-#[test]
-fn task_11524_runs_joined_from_an_edited_snapshot_outlive_their_own() {
-    bench::owned_by(Owner::Beta, BOOKKEEPING_BOUND);
-    for point in [at(5), at(50), at(500)] {
+/// Task #11524's sizes: the designs file's 100 / 1,000 / 10,000 lowered
+/// twentyfold. Main is quadratic in time here (the drain took 0.79 s at
+/// N = 250 and 208.8 s at 4,000 by that task's record): 10 / 100 / 1,000
+/// took 13.0 s alone in the dev profile, so they were halved.
+const TASK_11524: [Point; 3] = [at(5), at(50), at(500)];
+
+/// Task #11524's shape at each of `points`. S1's request demands every p_i
+/// and takes one turn, which leaves each p_i in its section. S2 is S1 with
+/// the unrelated input edited; its request demands the same N paths, so
+/// that each of its lookups joins p_i's run on S1. S1's request is ended;
+/// with `let_go`, S1 is let go of; and the core is drained. Every answer
+/// told to S2's request is a fresh core's. At each point, the bookkeeping
+/// steps taken from the end of S1's request through the drain.
+fn joined_runs_ended(points: &[Point], let_go: bool) -> Vec<u64> {
+    let measured = points.iter().map(|point| {
         let (inputs, paths) = joined_runs(point.n);
         let (mut core, _) = Kinds::BENCH.core();
         let s1 = core.snapshot(inputs.clone());
@@ -94,16 +92,56 @@ fn task_11524_runs_joined_from_an_edited_snapshot_outlive_their_own() {
             point.n,
             "{joined}, at {point:?}"
         );
+        let before = core.counters().bookkeeping_steps();
         core.end(earlier);
-        drop(s1);
+        let held = match let_go {
+            true => {
+                drop(s1);
+                None
+            }
+            false => Some(s1),
+        };
         core.drain();
+        let taken = core.counters().bookkeeping_steps() - before;
         let events = core.take_events();
         let told = bench::told(&events, &later, &paths);
         core.end(later);
         core.drain();
+        drop(held);
         let fresh = bench::fresh_at(&Kinds::BENCH, toy::with_changed(&inputs, &changed), &paths);
-        bench::assert_as_fresh(point, &paths, &told, &fresh);
-    }
+        bench::assert_as_fresh(*point, &paths, &told, &fresh);
+        taken
+    });
+    measured.collect()
+}
+
+/// Task #11524's shape, at N nodes, S1 let go of before the drain
+/// (`joined_runs_ended`).
+///
+/// The bound on bookkeeping steps (linear in N: the step from 1,000 to
+/// 10,000 adds at most ten times the step from 100 to 1,000) is added by
+/// leaf β, task #11524, which owns it.
+#[test]
+fn task_11524_runs_joined_from_an_edited_snapshot_outlive_their_own() {
+    bench::owned_by(Owner::Beta, BOOKKEEPING_BOUND);
+    joined_runs_ended(&TASK_11524, true);
+}
+
+/// Task #11524's shape, at N nodes, with S1 held throughout
+/// (`joined_runs_ended`). With S1 held, no prune finds S1 unused, so this
+/// isolates the work dropped at each run's request: as each run delivers
+/// its section and asks its next read, it lets its joiner go and loses its
+/// last waiter. The bookkeeping steps taken from the end of S1's request
+/// through the drain are linear in N.
+///
+/// This variant is leaf β's own (task #11524), not a row of the designs
+/// file: with it, the drop made at a run's request and the prune each have
+/// a test that is red without their fix.
+#[test]
+fn task_11524_runs_joined_from_a_held_snapshot_are_dropped_at_their_requests() {
+    let taken = joined_runs_ended(&TASK_11524, false);
+    let linear = Meets(Figure::Linear);
+    bench::expect_counts(&TASK_11524, &taken, "bookkeeping steps", linear);
 }
 
 /// WIDE-END's model: a path s steps below root scope R, each step a scope

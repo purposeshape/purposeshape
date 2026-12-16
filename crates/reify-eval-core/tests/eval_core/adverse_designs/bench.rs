@@ -134,6 +134,11 @@ pub fn lookups(cost: &Cost) -> u64 {
     cost.work.lookups
 }
 
+/// Bookkeeping steps for S2 (`Counters::bookkeeping_steps`).
+pub fn bookkeeping(cost: &Cost) -> u64 {
+    cost.work.bookkeeping
+}
+
 /// `paths`, borrowed.
 pub fn refs(paths: &[Path]) -> Vec<&Path> {
     paths.iter().collect()
@@ -264,15 +269,20 @@ impl Measured {
     /// The count `what`, read from each cost by `count`, holds `expect`.
     pub fn expect(&self, what: &str, count: impl Fn(&Cost) -> u64, expect: Expect) {
         let counts: Vec<u64> = self.costs.iter().map(count).collect();
-        eprintln!("{what}: {counts:?} at {:?}", self.points);
-        match expect {
-            Expect::Meets(figure) => figure.assert(&self.points, &counts, what, ""),
-            Expect::Pinned { shown, owner, then } => {
-                let pinned = format!(
-                    " (the figure main shows, pinned to {owner}, which brings it to: {then})"
-                );
-                shown.assert(&self.points, &counts, what, &pinned);
-            }
+        expect_counts(&self.points, &counts, what, expect);
+    }
+}
+
+/// The count `what`, which is `counts` at `points`, holds `expect`: for a
+/// design whose protocol is its own rather than a `Design`'s.
+pub fn expect_counts(points: &[Point], counts: &[u64], what: &str, expect: Expect) {
+    eprintln!("{what}: {counts:?} at {points:?}");
+    match expect {
+        Expect::Meets(figure) => figure.assert(points, counts, what, ""),
+        Expect::Pinned { shown, owner, then } => {
+            let pinned =
+                format!(" (the figure main shows, pinned to {owner}, which brings it to: {then})");
+            shown.assert(points, counts, what, &pinned);
         }
     }
 }
@@ -303,6 +313,18 @@ pub enum Figure {
     Grows(Growth),
     /// The count is exactly the growth at every size.
     Is(Growth),
+    /// The count grows no faster than its sizes do. At three sizes of one
+    /// parameter, each ten times the last, it is the designs file's form:
+    /// the step from the middle size to the largest adds at most ten times
+    /// the step from the smallest to the middle, which a count `a·N + b`
+    /// meets exactly at the bound. At points of two parameters (N, M), it
+    /// is the same per axis: wherever one point is at least another in both
+    /// parameters, and the larger of its two ratios to that point is `f`,
+    /// the count there is at most `f` times the count at the other. A count
+    /// `a·N + b·M + c`, with none of `a`, `b`, `c` below zero, meets it; one
+    /// that grows along an axis faster than that axis does not. Both forms
+    /// are ratios of the sizes, with no constant taken from a measurement.
+    Linear,
 }
 
 impl Figure {
@@ -331,8 +353,69 @@ impl Figure {
                     growth.name
                 );
             }
+            Figure::Linear => match points.iter().all(|point| point.second.is_none()) {
+                true => assert_linear_in_one(points, counts, what, pinned),
+                false => assert_linear_per_axis(points, counts, what, pinned),
+            },
         }
     }
+}
+
+/// `Figure::Linear` at three sizes of one parameter, each ten times the
+/// last.
+fn assert_linear_in_one(points: &[Point], counts: &[u64], what: &str, pinned: &str) {
+    let tenfold = points.len() == 3 && points.windows(2).all(|two| two[1].n == 10 * two[0].n);
+    assert!(
+        tenfold,
+        "the linear form of one parameter takes three sizes, each ten times the last: {points:?}"
+    );
+    let step = |from: usize| {
+        let (low, high) = (counts[from], counts[from + 1]);
+        high.checked_sub(low).unwrap_or_else(|| {
+            panic!("{what} {counts:?} falls between {points:?}{pinned}");
+        })
+    };
+    let (first, second) = (step(0), step(1));
+    assert!(
+        second <= 10 * first,
+        "{what} {counts:?} at {points:?} is not linear: the step from {:?} to {:?} adds \
+         {second}, more than ten times the {first} the step from {:?} to {:?} adds{pinned}",
+        points[1],
+        points[2],
+        points[0],
+        points[1],
+    );
+}
+
+/// `Figure::Linear` at points of two parameters.
+fn assert_linear_per_axis(points: &[Point], counts: &[u64], what: &str, pinned: &str) {
+    let sizes = |point: &Point| [point.n, point.m()];
+    let mut compared = 0;
+    for (low, low_count) in points.iter().zip(counts) {
+        for (high, high_count) in points.iter().zip(counts) {
+            let (from, to) = (sizes(low), sizes(high));
+            if from == to || from.iter().zip(&to).any(|(from, to)| to < from) {
+                continue;
+            }
+            compared += 1;
+            // The larger ratio to / from, as the fraction `grown / base`.
+            let (grown, base) = match to[0] * from[1] >= to[1] * from[0] {
+                true => (to[0], from[0]),
+                false => (to[1], from[1]),
+            };
+            assert!(
+                u128::from(*high_count) * u128::from(base)
+                    <= u128::from(*low_count) * u128::from(grown),
+                "{what} {counts:?} at {points:?} is not linear: from {low:?} to {high:?} the \
+                 sizes grow at most {grown}/{base}-fold, and {what} from {low_count} to \
+                 {high_count}{pinned}"
+            );
+        }
+    }
+    assert!(
+        compared > 0,
+        "the linear form of two parameters needs a point at least another in both: {points:?}"
+    );
 }
 
 /// The task that owns a pinned figure: the leaf that flips it.
