@@ -443,7 +443,12 @@ case "$_acq_rc" in
         ;;
 esac
 unset _acq_rc
-# FD 8 stays open (lock held) for the rest of the run; bash releases it on exit.
+# FD 8 stays open (lock held) for the rest of the run, and is dropped by an
+# explicit lane_lock_release from an EXIT trap installed HERE, on the acquire
+# path only: under --reseed, seed's detached jobs inherit a dup of this OFD, so
+# process exit alone can leave the lock held. Why: scripts/lib_lane_lock.sh,
+# LANE-LOCK RELEASE CONTRACT (task #5705). The script has no other trap.
+trap lane_lock_release EXIT
 
 # ── T4: live-process-reference gate (task 5823) ───────────────────────────────
 # The flock above proves no consumer is mid-ACQUIRE; it does NOT prove no

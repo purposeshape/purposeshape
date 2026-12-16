@@ -647,6 +647,43 @@ assert "D4: the seed's inherited FD 8 resolves to THIS lane's lock file (thin ho
 assert "D4: a fresh-OFD exclusive flock on <lane>.lock is REFUSED inside the seed call (what seed's assert sees as BUSY)" \
     bash -c 'grep -qxF "FRESH_OFD: REFUSED" "$1"' _ "$D4_SEED_LOG"
 
+# ── D5: thin drops the lane lock with an explicit lane_lock_release on exit,
+# not by process exit. Under --reseed, seed's detached jobs inherit a dup of
+# thin's FD 8 open file description until their own _close_inherited_fds
+# runs; a flock lives on the OFD, so only `flock -u` frees it while such a dup
+# survives (scripts/lib_lane_lock.sh, LANE-LOCK RELEASE CONTRACT). The stub
+# seed widens that fork window on purpose: it leaves a detached child that
+# KEEPS the inherited FD 8, so the lock is free after thin exits only if thin
+# unlocked it.
+D_LANE_E="$(mktemp -d /tmp/test-thin-warm-lane-d-e-XXXXXX)"
+_TMPDIRS+=("$D_LANE_E" "${D_LANE_E}.lock")
+mkdir -p "$D_LANE_E/target"
+touch "$D_LANE_E/target/MARKER"
+
+D5_PID_FILE="$(mktemp /tmp/test-thin-warm-lane-d5-pid-XXXXXX)"
+_TMPDIRS+=("$D5_PID_FILE")
+D5_SEED_STUB="$(mktemp /tmp/test-thin-warm-lane-d5-seedstub-XXXXXX)"
+_TMPDIRS+=("$D5_SEED_STUB")
+cat > "$D5_SEED_STUB" << 'STUB_EOF'
+#!/usr/bin/env bash
+sleep 60 </dev/null >/dev/null 2>&1 &
+echo "$!" > "$D5_PID_FILE"
+exit 0
+STUB_EOF
+chmod +x "$D5_SEED_STUB"
+
+D5_PID_FILE="$D5_PID_FILE" \
+    run_helper "$D_LANE_E" --reseed --base "$D_BASE" --seed-script "$D5_SEED_STUB"
+D5_PID="$(cat "$D5_PID_FILE")"
+_BGPIDS+=("$D5_PID")
+assert "D5: --reseed with a stub seed that leaves a detached FD-8 holder exits 0" \
+    test "$RC" -eq 0
+assert "D5: control — the detached child still holds a dup of <lane>.lock on FD 8 after thin exited" \
+    bash -c '[ "$(readlink "/proc/$1/fd/8" 2>/dev/null)" = "$(realpath -m "$2.lock")" ]' _ "$D5_PID" "$D_LANE_E"
+assert "D5: <lane>.lock is FREE once thin has exited, despite the surviving dup (thin unlocked it explicitly)" \
+    bash -c 'exec 7>"$1" && flock -n -x 7' _ "${D_LANE_E}.lock"
+kill "$D5_PID" 2>/dev/null || true
+
 # ──────────────────────────────────────────────────────────────────────────────
 # Block E — seed fail-closed abort ⇒ discard the uncertified lane target/
 # (task 5635; PRD docs/prds/warm-lane-pool-cow-seeding.md §9.5 inv.13,
