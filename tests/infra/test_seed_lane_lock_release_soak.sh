@@ -18,8 +18,9 @@
 #     SEED_LANE_LOCK_SOAK held=<n> iters=<N> workers=<w>
 #
 # THE MECHANISM, THE ARGUMENT AND THE MEASURED RATES ARE NOT RESTATED HERE.
-# They live in exactly one place — the LANE-LOCK RELEASE CONTRACT block at the
-# flock acquire in scripts/seed-warm-lane.sh — and this file is the instrument
+# They live in exactly one place — the LANE-LOCK RELEASE CONTRACT block in
+# scripts/lib_lane_lock.sh, the lib seed acquires and releases the lane lock
+# (FD 8) through — and this file is the instrument
 # for RE-measuring them, which is the strongest possible reason not to keep a
 # copy that a re-measurement would have to remember to update in lockstep.
 #

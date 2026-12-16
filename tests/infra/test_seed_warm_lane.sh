@@ -2952,7 +2952,12 @@ _q_release_lane_lock
 #
 # MUTATION NOTE (R7): Q7b reds when release is unconditional, i.e. when
 # lane_lock_release ignores the owner record AND seed's trap is installed on
-# every path. Either guard alone keeps it green, which is why both exist.
+# every path: the caller's lock is then released and the probe acquires it.
+# Measured (task 8624) on a lib+seed copy: with ONLY the trap moved onto every
+# path, the owner record still keeps the caller's lock held, but the trap
+# announces a release it does not own, so the marker assertion reds; with ONLY
+# the owner record ignored, the acquire-only trap never runs here and Q7b
+# stays green.
 #
 # WHY Q7 ABOVE DOES NOT COVER THIS: Q7 holds the lock in a BACKGROUNDED
 # SUBSHELL (`( flock -x 9 ... ) 9>"$LOCK" &`), so its descriptor belongs to

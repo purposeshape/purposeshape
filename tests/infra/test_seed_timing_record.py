@@ -276,11 +276,13 @@ class SeedEmitsOneRecord(unittest.TestCase):
                 f"\n--- stderr ---\n{result.stderr}")
 
     def seed_copy(self, failing):
-        """A copy of the seed beside the siblings it runs, `failing` stubbed to
-        exit 1 and the dropper, whose import closure is not staged, to exit 0."""
+        """A copy of the seed beside the siblings it sources and runs (the
+        lane-lock lib included), `failing` stubbed to exit 1 and the dropper,
+        whose import closure is not staged, to exit 0."""
         copy_dir = self.tmp / "seed-copy"
         copy_dir.mkdir()
-        for name in (seed_harness.SEED.name, "relocate-depinfo-paths.py", "cargo_depinfo.py", CODEC.name):
+        for name in (seed_harness.SEED.name, "lib_lane_lock.sh", "relocate-depinfo-paths.py",
+                     "cargo_depinfo.py", CODEC.name):
             shutil.copy2(seed_harness.SEED.parent / name, copy_dir / name)
         for name, status in ((DROPPER, 0), (failing, 1)):
             (copy_dir / name).write_text(f"raise SystemExit({status})\n")
