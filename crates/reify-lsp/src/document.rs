@@ -485,4 +485,148 @@ mod tests {
             );
         }
     }
+
+    // --- γ₂ #9326: the per-version analysis memo ---
+
+    /// Two `analysis()` calls on one document version return the SAME `Arc`,
+    /// and the document was compiled once: the memo is per version, like the
+    /// parse cache. The text carries a nonce comment so the census, keyed by
+    /// the text, counts only this test's compiles.
+    #[test]
+    fn analysis_memo_compiles_once_per_version() {
+        let mut store = DocumentStore::new();
+        let uri = test_uri("analysis-memo");
+        let text = "// census nonce: analysis_memo_compiles_once_per_version\n\
+                    structure A {\n    param x: Length = 1mm\n}\n";
+        store.open(uri.clone(), text.to_string(), 1);
+        let doc = store.get(&uri).expect("document should exist");
+
+        let a = doc.analysis();
+        let b = doc.analysis();
+
+        assert!(
+            Arc::ptr_eq(&a, &b),
+            "a second analysis() on one version must return the memoised Arc"
+        );
+        assert_eq!(
+            crate::analysis::census::compiles_of(text),
+            1,
+            "one document version compiles once"
+        );
+    }
+
+    /// A version bump replaces the whole `DocumentState`, so the new version's
+    /// analysis is a different `Arc` that reflects the new text, as
+    /// `update_invalidates_parse_cache` pins for the parse.
+    #[test]
+    fn update_invalidates_analysis_memo() {
+        let mut store = DocumentStore::new();
+        let uri = test_uri("analysis-invalidate");
+        store.open(
+            uri.clone(),
+            "structure A {\n    param x: Length = 1mm\n}".to_string(),
+            1,
+        );
+        let v1 = store.get(&uri).expect("document at v1").analysis();
+        assert!(
+            v1.compiled().templates.iter().all(|t| t.name != "B"),
+            "v1 declares no B"
+        );
+
+        assert!(store.update(
+            &uri,
+            "structure A {\n    param x: Length = 1mm\n}\nstructure B {\n    param y: Length = 2mm\n}"
+                .to_string(),
+            2,
+        ));
+        let v2 = store.get(&uri).expect("document at v2").analysis();
+
+        assert!(
+            !Arc::ptr_eq(&v1, &v2),
+            "a version bump must invalidate the analysis memo"
+        );
+        assert!(
+            v2.compiled().templates.iter().any(|t| t.name == "B"),
+            "the new version's analysis must reflect the new text"
+        );
+    }
+
+    /// The memo compiles under the store's session cfg, and changing that cfg
+    /// re-stamps every open document; setting the same cfg again is a no-op
+    /// that keeps the warm memo.
+    #[test]
+    fn analysis_memo_compiles_under_the_session_cfg() {
+        use reify_compiler::cfg::CfgSet;
+        use reify_core::Severity;
+
+        const PARTS: &str =
+            "module parts\npub structure def Pulley {\n    param d : Length = 10mm\n}\n";
+        const FEATURE_GATED_ENTRY: &str = "module main\n#cfg(feature = \"pulleys\")\nimport parts\n\nstructure def Rig {\n    param marker : Pulley\n}\n";
+        let errors_naming_pulley = |analysis: &crate::analysis::Analysis| -> Vec<String> {
+            analysis
+                .compiled()
+                .diagnostics
+                .iter()
+                .filter(|d| d.severity == Severity::Error && d.message.contains("Pulley"))
+                .map(|d| d.message.clone())
+                .collect()
+        };
+
+        let guard = reify_test_support::prefixed_tempdir("reify-lsp-document-cfg-");
+        std::fs::write(guard.path().join("parts.ri"), PARTS).expect("write parts.ri");
+        let entry = guard.path().join("main.ri");
+        std::fs::write(&entry, FEATURE_GATED_ENTRY).expect("write main.ri");
+        let uri = Url::from_file_path(&entry).expect("file uri");
+
+        let mut store = DocumentStore::new();
+        store.open(uri.clone(), FEATURE_GATED_ENTRY.to_string(), 1);
+        let host_default = store.get(&uri).expect("opened").analysis();
+        assert!(
+            !errors_naming_pulley(&host_default).is_empty(),
+            "under the host default the gated import is inert, so Pulley must be unknown"
+        );
+
+        let pulleys = CfgSet::from_args(["feature=pulleys"]).expect("valid cfg");
+        assert!(
+            store.set_session_cfg(pulleys.clone()),
+            "a different cfg must re-stamp the open documents"
+        );
+        let selected = store.get(&uri).expect("still open").analysis();
+        let errors = errors_naming_pulley(&selected);
+        assert!(
+            errors.is_empty(),
+            "under feature=pulleys the import is live, expected no Pulley error, got {errors:?}"
+        );
+
+        assert!(
+            !store.set_session_cfg(pulleys),
+            "the same cfg again must not re-stamp anything"
+        );
+        let kept = store.get(&uri).expect("still open").analysis();
+        assert!(
+            Arc::ptr_eq(&selected, &kept),
+            "an unchanged cfg must keep the document's warm analysis memo"
+        );
+    }
+
+    /// `peek_analysis` observes the memo without filling it.
+    #[test]
+    fn peek_analysis_observes_the_memo_without_filling_it() {
+        let mut store = DocumentStore::new();
+        let uri = test_uri("analysis-peek");
+        store.open(
+            uri.clone(),
+            "structure A {\n    param x: Length = 1mm\n}".to_string(),
+            1,
+        );
+        let doc = store.get(&uri).expect("document should exist");
+
+        assert!(
+            doc.peek_analysis().is_none(),
+            "a fresh document's memo is cold"
+        );
+        let analysis = doc.analysis();
+        let peeked = doc.peek_analysis().expect("analysis() fills the memo");
+        assert!(Arc::ptr_eq(&analysis, &peeked));
+    }
 }
