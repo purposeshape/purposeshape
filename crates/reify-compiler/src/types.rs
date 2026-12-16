@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use reify_core::{
     ConstraintNodeId, ContentHash, Diagnostic, DiagnosticCode, DiagnosticLabel, DimensionVector,
-    KernelId, RealizationNodeId, SourceSpan, Type, ValueCellId,
+    FIELD_ENTITY_PREFIX, KernelId, RealizationNodeId, SourceSpan, Type, ValueCellId,
 };
 use reify_ir::{
     CompiledExpr, ConstraintDomain, ObjectiveSet, ReflectiveQueryKind, Value, ValueMap,
@@ -253,6 +253,21 @@ pub struct CompiledField {
     pub content_hash: ContentHash,
     /// Compiled annotations carried over from the parsed declaration.
     pub annotations: Vec<reify_ir::Annotation>,
+}
+
+impl CompiledField {
+    /// The id and type the field's bare name compiles to in an entity's
+    /// scope: a cell of no entity of its own (`FIELD_ENTITY_PREFIX`), typed
+    /// as a field from its domain to its codomain.
+    pub fn scope_binding(&self) -> (ValueCellId, Type) {
+        (
+            ValueCellId::new(FIELD_ENTITY_PREFIX, &self.name),
+            Type::Field {
+                domain: Box::new(self.domain_type.clone()),
+                codomain: Box::new(self.codomain_type.clone()),
+            },
+        )
+    }
 }
 
 /// A compiled purpose parameter — binds an entity reference.

@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use reify_core::{
     ConstraintNodeId, ContentHash, Diagnostic, DiagnosticCode, DiagnosticLabel, DimensionVector,
-    FIELD_ENTITY_PREFIX, RealizationNodeId, Severity, SourceSpan, Type, ValueCellId,
+    RealizationNodeId, Severity, SourceSpan, Type, ValueCellId,
 };
 use reify_ir::{
     BinOp, CompiledExpr, CompiledFunction, ObjectiveCombination, ObjectiveSense, ObjectiveSet,
@@ -999,13 +999,10 @@ pub(crate) fn compile_entity(
     }
 
     // Register field names into the scope so expressions can reference fields
-    // (e.g., `sample(my_field, point)`). Fields use the FIELD_ENTITY_PREFIX.
+    // (e.g., `sample(my_field, point)`), each as `CompiledField::scope_binding`
+    // gives it (the FIELD_ENTITY_PREFIX id).
     for (field_name, field) in field_registry {
-        let field_id = ValueCellId::new(FIELD_ENTITY_PREFIX, *field_name);
-        let field_type = Type::Field {
-            domain: Box::new(field.domain_type.clone()),
-            codomain: Box::new(field.codomain_type.clone()),
-        };
+        let (field_id, field_type) = field.scope_binding();
         scope
             .names
             .insert(field_name.to_string(), (field_id, field_type, None));

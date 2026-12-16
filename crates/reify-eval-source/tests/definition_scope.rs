@@ -668,7 +668,9 @@ fn an_imports_pub_field_binds() {
         errors(&output)
     );
     let m = definition(&output, &entry_definition("M"));
-    let unit = m.units.get(member(m, "v").unit.expect("`v`'s value is a unit"));
+    let unit = m
+        .units
+        .get(member(m, "v").unit.expect("`v`'s value is a unit"));
     assert!(
         reads_field(&unit.tree, "lf"),
         "`v` reads lib's field: {:#?}",

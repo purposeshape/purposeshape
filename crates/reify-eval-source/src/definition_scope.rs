@@ -5,8 +5,8 @@
 use std::collections::{BTreeMap, HashMap};
 
 use reify_compiler::{
-    CompilationScope, CompiledPort, GuardedDeclGroup, SubComponentDecl, TopologyTemplate,
-    TraitContracts, UnitRegistry, ValueCellDecl, assoc_fn_keys,
+    CompilationScope, CompiledField, CompiledPort, GuardedDeclGroup, SubComponentDecl,
+    TopologyTemplate, TraitContracts, UnitRegistry, ValueCellDecl, assoc_fn_keys,
 };
 use reify_core::{DefinitionName, SourceSpan, Type};
 
@@ -29,6 +29,11 @@ pub(crate) struct DefinitionNames<'t, 'm> {
     /// The contracts of the module that declares `own`, where its type
     /// parameters' bounds are written.
     bounds: &'t TraitContracts,
+    /// The top-level fields a bare name binds to in the module whose text
+    /// the unit is, as `calls` is chosen: a definition's own unit names its
+    /// module's fields, an inherited member the conformer's, and a sub's
+    /// braces the writer's.
+    fields: &'t [&'m CompiledField],
     /// The definition each bare name binds to: as a constructor call's
     /// definition, or as the target a read through a sub walks into.
     bound: HashMap<String, SubTarget<'m>>,
@@ -171,6 +176,7 @@ impl<'t, 'm> DefinitionNames<'t, 'm> {
             units: text.unit_registry(),
             calls: text.trait_contracts(),
             bounds: declaring.trait_contracts(),
+            fields: text.fields(),
             bound,
             registry,
             sub_keys,
@@ -178,10 +184,18 @@ impl<'t, 'm> DefinitionNames<'t, 'm> {
     }
 
     /// The scope the unit's expressions compile in.
+    ///
+    /// A definition's scope binds the fields of [`Self::fields`] as the
+    /// existing compile binds them in an entity's scope, under each member it
+    /// registers: the existing compile registers its fields first and lets a
+    /// member of the same name replace one, so a field is registered here
+    /// last, where no member holds its name. A purpose's body binds none, as
+    /// the existing compile's purpose compile binds none.
     pub(crate) fn scope(&self) -> CompilationScope<'_> {
         let mut scope = match self.own {
             Own::Definition(own) => {
                 let mut scope = scope_over(own, &self.registry, &self.sub_keys, self.units);
+                register_fields(&mut scope, self.fields);
                 self.bounds.apply_bounds(&mut scope, type_param_bounds(own));
                 scope
             }
@@ -405,6 +419,17 @@ pub(crate) fn template_cell_type<'t>(
                 .and_then(|group| group.arms.first())
                 .map(|arm| &arm.arm_type)
         })
+}
+
+/// Register each of `fields` in `scope` as [`CompiledField::scope_binding`]
+/// gives it, where `scope` holds no name of it.
+fn register_fields(scope: &mut CompilationScope<'_>, fields: &[&CompiledField]) {
+    for field in fields {
+        if !scope.names.contains_key(&field.name) {
+            let (id, ty) = field.scope_binding();
+            scope.names.insert(field.name.clone(), (id, ty, None));
+        }
+    }
 }
 
 /// The scope the expressions of the purpose `name` compile in, over
