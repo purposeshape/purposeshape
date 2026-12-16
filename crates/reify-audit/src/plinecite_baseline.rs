@@ -69,6 +69,13 @@ pub const BASELINE_HEADER: &str = concat!(
 # `plinecite:allow — <reason>`. Re-numbering a cite is not a fix: the new
 # number is new debt.
 #
+# A new cite reds the merge gate tests/infra/test_reify_audit_plinecite.sh; a
+# stale row never does. A file you MOVE leaves its rows behind, so its cites
+# read as new debt: carry them, one flag per moved file, with
+#   ",
+    generator_invocation!(),
+    " --rename <old>=<new> --write
+#
 # A row that matches no live cite is STALE, and `reify-audit --pattern
 # PLINECITE` reports it as `stale-baseline-entry`: delete it, or rerun the
 # default generator.
