@@ -78,6 +78,7 @@ requires a census row in the same change.**
 | untested symbols | PUNTESTED | shipped |
 | producer-orphan symbols | P1 | shipped |
 | doc-chunk ↔ registry truth | PDOCCOVER | shipped |
+| line cites in tracked code comments (INV-DOC-1) | PLINECITE ledger ratchet (audit:PLINECITE; tests/infra/test_reify_audit_plinecite.sh) | shipped |
 | `dimensionless_scalar()` reintroduction | PDSSENTINEL | shipped |
 | layer-rule imports | PLAYER retired; crate layering is gated on declared Cargo edges by `scripts/assert-crate-dag.sh` and `scripts/assert-crate-strata.py` (`docs/notes/jcodemunch-player-determination.md`) | retired (task 6116) |
 | intra-crate module import cycles | module_scc_ratchet (INV-ARCH-1) | shipped |
