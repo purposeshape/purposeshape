@@ -1,9 +1,8 @@
-//! The bookkeeping walk's own ledger of where its session stands (design
-//! section 7, after section 5's model of the kernel's queue): the sections
-//! the gated kernel has started, in order, each with the run that started
-//! it, which of its two it is and the gate points it has passed; which
-//! were delivered; each of the three requests; and the last request each
-//! live run of `Stamped` made. A value advanced by a pure function of each
+//! The bookkeeping walk's own ledger of where its session stands: the
+//! sections the gated kernel has started, in order, each with the run that
+//! started it, which of its two it is and the gate points it has passed;
+//! which were delivered; each of the three requests; and the last request
+//! each live run of `Stamped` made. A value advanced by a pure function of each
 //! move and of what the move was seen to do. The moves it offers are those
 //! that cannot block for ever on a correct core: it never infers a section
 //! at the gate from `Turn::SectionsRunning`, which counts sections already

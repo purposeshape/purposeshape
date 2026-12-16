@@ -1,20 +1,19 @@
-//! Who holds the one box of the holders family (design section 5), as
-//! contract 5.5 and the holders reader's map say (design section 3, Q7): a
-//! value of its own, advanced by a pure function of each letting-go move.
-//! It reads neither the core nor the record; the walk compares it with the
-//! record after every move.
+//! Who holds the one box of the holders family, as contract 5.5 names its
+//! holders and rule Q7 judges them: a value of its own, advanced by a pure
+//! function of each letting-go move. It reads neither the core nor the
+//! record; the walk compares it with the record after every move.
 //!
 //! The box lives in the shape's result. That result is held by the store,
 //! by the index of each snapshot that answered it, by the store the host
 //! took, by the events not yet taken, and by the `refers` result, which
 //! itself is held by the store, both indexes, the taken store and the
 //! events. The answer the host keeps holds one of the two: the shape's, or
-//! the `refers` result's, through which it holds the shape. An index lets go at the first pruning
-//! call (the drain after every move is one) made while the host holds no
-//! value of its snapshot and no live request is on it; a request handle
-//! dropped without `end` stays live for the core's life. One trim removes
-//! every stored result nothing else holds, again and again until it
-//! removes none.
+//! the `refers` result's, through which it holds the shape. An index lets go
+//! at the first pruning call (the drain after every move is one) made while
+//! the host holds no value of its snapshot and no live request is on it; a
+//! request handle dropped without `end` stays live for the core's life. One
+//! trim removes every stored result nothing else holds, again and again
+//! until it removes none.
 
 use std::fmt;
 

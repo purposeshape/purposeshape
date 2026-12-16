@@ -1,4 +1,4 @@
-//! A second resource type on one core (design section 6): a lathe of the
+//! A second resource type on one core: a lathe of the
 //! check's own, with a record of its own, beside the toy kernel. A box and
 //! a part are made, then let go in both orders, each followed by a trim and
 //! a drain: each is released once on the thread that made it (Q3, and Q4

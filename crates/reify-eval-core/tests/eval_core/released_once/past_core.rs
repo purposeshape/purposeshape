@@ -1,4 +1,4 @@
-//! Past the core (design section 6, rules Q9 and Q11): from the holders
+//! Past the core (rules Q9 and Q11): from the holders
 //! family's setup, the core dropped or turned into a store, and the
 //! holders left outside it let go, in every order and with the core's end
 //! at every place among them, on a live kernel and on one a section

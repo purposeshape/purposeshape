@@ -1,4 +1,4 @@
-//! Another reach (design section 6, rule Q10): core A makes the box; core
+//! Another reach (rule Q10): core A makes the box; core
 //! B is built on A's store, turned into a store or selected while A lives,
 //! with its kernel in A's world (A's reach) or in a world of its own; B
 //! measures the box; A is dropped before or after; and A's and B's holders

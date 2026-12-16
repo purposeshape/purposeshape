@@ -1,4 +1,4 @@
-//! The kinds of the bookkeeping family (design section 7). `Stamped` makes
+//! The kinds of the bookkeeping family. `Stamped` makes
 //! a box in a first section and measures it in a second, each on the toy
 //! kernel, and every product, progress note and partial its sections send
 //! carries the ordinal of the run that started them (`logged::Ordinal`).

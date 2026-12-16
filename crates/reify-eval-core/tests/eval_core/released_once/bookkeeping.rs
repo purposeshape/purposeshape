@@ -1,4 +1,4 @@
-//! The executor's bookkeeping family (design section 7, rules B1 to B4):
+//! The executor's bookkeeping family (rules B1 to B4):
 //! on a toy kernel gated at its entry and after its note
 //! (`toy::gated_after_progress_in`), a node of `Stamped`, a cell, and a
 //! node of `ReadsBoth` reading both; every sequence of the host's moves up

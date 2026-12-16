@@ -1,4 +1,4 @@
-//! `Carries`, the kind of the in-flight walk (design section 5): it reads
+//! `Carries`, the kind of the in-flight walk: it reads
 //! two shapes in one `read_all`, publishes what it read as a partial, then
 //! runs a section of its own that waits at the toy kernel's gate and
 //! measures both boxes through their `HeldBox`es. So its boxes are held in

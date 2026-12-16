@@ -1,4 +1,4 @@
-//! A dead resource (design section 6, rule Q8): the holders family's box
+//! A dead resource (rule Q8): the holders family's box
 //! made and held, then the kernel killed by a section of `toy::Dies`; then
 //! every order of letting go, a trim and a drain after each, judged by the
 //! rules of a drain, Q7 and Q8; then a section asked of the dead kernel;

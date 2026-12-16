@@ -1,4 +1,4 @@
-//! The in-flight walk (design section 5, second half): on a gated toy
+//! The in-flight walk: on a gated toy
 //! kernel, a node of `Carries` over two shapes, every sequence of the
 //! host's moves up to a length, each move offered only where the walk's own
 //! model (`Flight`) says it cannot block for ever. After every move the

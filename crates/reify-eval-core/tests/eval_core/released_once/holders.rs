@@ -1,4 +1,4 @@
-//! The holders family (design section 5, first half): one design, one box,
+//! The holders family: one design, one box,
 //! every holder named, every order of their letting go. After every move
 //! and the drain that follows it, the rules of a drain and Q7 against the
 //! model `HeldBy`; after the last, Q6; then the core's drop and Q11. And

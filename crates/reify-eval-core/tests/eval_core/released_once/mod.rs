@@ -16,6 +16,11 @@
 //! kinds of `stamped`, guarded by its ledger `ledger` and judged by
 //! `run_rules`; `choices` enumerates every sequence of a walk's moves;
 //! `shown_to_fail` shows the rules failing inside the test binary.
+//!
+//! What each rule says is in `rules::Rule::says` and
+//! `run_rules::RunRule::says`.
+//! What the check covers, its bounds, finding F1 and how to read a failure:
+//! .claude/skills/eval-core-released-once/SKILL.md.
 
 mod bookkeeping;
 mod breached;

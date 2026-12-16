@@ -1,5 +1,5 @@
-//! The in-flight walk's own model of where its session is (design section
-//! 5): which sections the gated kernel has started, in order and by whom;
+//! The in-flight walk's own model of where its session is: which
+//! sections the gated kernel has started, in order and by whom;
 //! how many the walk has let through the gate and how many a wait or a
 //! drain delivered; the two requests; the snapshot; and the phase of the
 //! live run of `Carries`. A value advanced by a pure function of each move

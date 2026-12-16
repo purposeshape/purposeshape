@@ -1,7 +1,7 @@
-//! The rules of the executor's own bookkeeping (design section 3, B1 to
-//! B4), each a pure function of the books a walk keeps of its session's
-//! runs (`Books`: the run log, what the runs noted, and the host calls
-//! during which each was alive) and of what one host call told the host.
+//! The rules of the executor's own bookkeeping (B1 to B4), each a pure
+//! function of the books a walk keeps of its session's runs (`Books`: the
+//! run log, what the runs noted, and the host calls during which each was
+//! alive) and of what one host call told the host.
 //! A rule returns the breaches it finds; none is a pass.
 
 use std::collections::BTreeMap;
