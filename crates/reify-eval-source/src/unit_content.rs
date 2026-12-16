@@ -13,6 +13,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
+use std::ops::ControlFlow;
 use std::rc::Rc;
 
 use reify_compiler::{TopologyTemplate, assoc_fn_symbol, is_known_builtin};
@@ -88,7 +89,7 @@ pub(crate) fn content<'p, 'm>(
     callees.visit(tree, text);
     let parts = [
         ContentHash::of_u64(BUILT_IN_CODE_VERSION),
-        own.by_meaning(meta_reads_by_meaning(tree.clone(), roots.instance, modules))
+        own.by_meaning(meta_reads_by_meaning(tree, roots.instance, modules))
             .content_hash,
     ]
     .into_iter()
@@ -318,20 +319,28 @@ fn drop_copied_members(expr: &mut CompiledExpr) {
 /// a purpose's body refuse a meta read. So a read naming another definition,
 /// or a key the block lacks, is a defect of this crate, and panics.
 fn meta_reads_by_meaning(
-    mut expr: CompiledExpr,
+    expr: &CompiledExpr,
     instance: &DefinitionName,
     modules: &ModuleSet<'_, '_>,
 ) -> CompiledExpr {
-    let mut reads_meta = false;
-    expr.walk(&mut |node| {
-        reads_meta |= matches!(node.kind, CompiledExprKind::MetaAccess { .. });
-    });
-    if !reads_meta {
-        return expr;
+    if !reads_meta(expr) {
+        return expr.clone();
     }
     let template = template_of(instance, modules);
+    let mut expr = expr.clone();
     meta_reads_to_literals(&mut expr, template, instance);
     expr.map_value_refs(&mut |id| id)
+}
+
+/// Whether a meta read occurs anywhere in `expr`, stopping at the first.
+fn reads_meta(expr: &CompiledExpr) -> bool {
+    fn visit(expr: &CompiledExpr) -> ControlFlow<()> {
+        if matches!(expr.kind, CompiledExprKind::MetaAccess { .. }) {
+            return ControlFlow::Break(());
+        }
+        expr.try_for_each_child(&mut visit)
+    }
+    visit(expr).is_break()
 }
 
 fn meta_reads_to_literals(
