@@ -1,0 +1,9 @@
+module ssc_single_root_free
+pub structure Rod {
+    param length : Length = 5mm
+    let body = translate(cylinder(3mm, length), 0mm, 0mm, 0mm - length)
+}
+pub structure SscSingleRootFree {
+    sub rod = Rod(length: auto)
+    constraint self.rod.length == 10mm
+}

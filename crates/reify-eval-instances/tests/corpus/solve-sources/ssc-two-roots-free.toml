@@ -1,0 +1,26 @@
+tests = '''a tracked source as it will read after the switch: an `==` with two roots and a bound the writer adds that turns one down; the writer's unknown, written as a sub's argument, takes the other.'''
+rule = '''objectives rulings, 2026-12-14 and 2026-12-15, "Change to: remove it": "`auto(free)` is no longer accepted for a value; every `auto` is plain, and a tie is reported with two candidates until the writer adds a constraint or an objective." The source gains the constraint the ruling asks the writer to add. Specification 2.2: an unknown the `==` comparison leaves with two or more separate values is not unique ("Change to: remove it", shown with `side * side == 1`), so without the bound it would be.'''
+provenance = '''`tests/prd-gate/fixtures/ssc_two_roots_free.ri` at main 76e793ee5d, copied without its comments, `auto(free)` written `auto` in `Rod(length: auto(free))`, and `constraint self.rod.length > 12mm` added after the last constraint; listed in docs/notes/sources-the-objectives-rulings-change.md. Added by the solve plan's leaf ψ₆ (#12088).'''
+needs = ["counts", "measure", "reference", "real-search", "geometry", "tracked-sources"]
+answer_basis = '''FOLLOWS (this source was not shown to Leo). Trace: `abs(self.rod.length - 12mm) == 2mm` holds at 10 mm and 14 mm; `self.rod.length > 12mm` turns 10 mm down, so 14 mm is the only value meeting both.'''
+today = '''No test reads the tracked file; the manifest of `docs/prds/v0_6/solution-set-completeness.md` names it in prose (a grammar fixture). It writes `auto(free)` today, which the second output refuses with `FreeAutoOnValue`; on the old engine `auto(free)` takes one of the two roots with a warning. It changes at the switch (the plan's decision D14).'''
+note = '''Existing entry: related, `solve-default/two-roots-of-an-equality-are-not-unique` (the form without a bound). `geometry`: `Rod`'s `let body` is a shape, so evaluating `rod` waits on the geometry kinds (#10611).'''
+options_not_picked = '''the 2026-12-09 rule "`auto(free)` takes one and says so", which "Change to: remove it" overtook: one of 10 mm and 14 mm, with a note that `free` took one, and no bound added.'''
+candidates_line = { holds = "yes", text = '''yes. `SscTwoRootsFree/auto[rod.length]`: 9mm, 10mm, 14mm, 15mm (14 mm is the only point meeting the `==`, and 10 mm, the other, is turned down by the bound, a reason visible in the source).''' }
+
+[[candidates.unknown]]
+path = "SscTwoRootsFree/auto[rod.length]"
+values = ["9mm", "10mm", "14mm", "15mm"]
+
+[[expect]]
+path = "SscTwoRootsFree.rod.length"
+decision = { word = "decided", value = "14 mm" }
+as_written = '''decided: 14 mm (the `==` and the bound leave one value)'''
+
+[[expect]]
+path = "SscTwoRootsFree/constraint[0]"
+verdict = "satisfied"
+
+[[expect]]
+path = "SscTwoRootsFree/constraint[1]"
+verdict = "satisfied"
