@@ -9,7 +9,7 @@ pub(crate) mod bindings;
 
 use reify_ast::{
     ChainDecl, Declaration, Expr, ExprKind, ForallConnectBody, ImportBinding,
-    MAX_MEMBER_NESTING_DEPTH, MemberDecl, ParsedModule, walk_all_member_bodies,
+    MAX_MEMBER_NESTING_DEPTH, MemberDecl, ParseErrorKind, ParsedModule, walk_all_member_bodies,
 };
 use reify_core::SourceSpan;
 use reify_syntax::{LexicalContext, lexical_context_at};
@@ -80,7 +80,8 @@ pub(crate) enum ValueBinding<'a> {
     /// No local binding captures the name, so it is read as a module-level
     /// name. The binding model does not hold the members a conforming
     /// structure inherits from a trait, so a use of one of those lands here
-    /// as well.
+    /// as well. A name inside text the parse lost (see [`lost_to_recovery`])
+    /// is read as module-level too, without a local-binding lookup.
     ModuleLevel {
         name: &'a str,
     },
@@ -100,7 +101,9 @@ pub(crate) enum Trivia {
 /// segment is `MemberSegment`; a declaration-namespace use site is `TypeUse`;
 /// a keyword is `Keyword`. Last comes the error-recovery tail, for input the
 /// AST lost: right after a member `.` is `MemberSegment`, right after a
-/// declaration's type `:` is `TypeUse`. Anything else is `None`.
+/// declaration's type `:` is `TypeUse`, and a name inside text the parse lost
+/// (a parse error spans it, in code) is a module-level `ValueUse`. Anything
+/// else is `None`.
 pub(crate) fn resolve_cursor<'a>(
     parsed: &'a ParsedModule,
     source: &'a str,
@@ -111,7 +114,13 @@ pub(crate) fn resolve_cursor<'a>(
         return CursorTarget::Trivia(trivia);
     }
     let Some((start, word)) = word_at(source, offset) else {
-        return recovery_tail(parsed, lexical, "", SourceSpan::empty(offset as u32));
+        return recovery_tail(
+            parsed,
+            lexical,
+            "",
+            SourceSpan::empty(offset as u32),
+            offset,
+        );
     };
     let token = SourceSpan::new(start as u32, (start + word.len()) as u32);
 
@@ -136,7 +145,19 @@ pub(crate) fn resolve_cursor<'a>(
     if reify_syntax::lookup_keyword(word).is_some() && is_keyword_use(parsed, word, start) {
         return CursorTarget::Keyword { word };
     }
-    recovery_tail(parsed, lexical, word, token)
+    recovery_tail(parsed, lexical, word, token, offset)
+}
+
+/// Whether the parse lost the text at byte `offset`: some error that error
+/// recovery raised spans it. A `MemberContinuationAmbiguity` does not count:
+/// it is raised only on a clean tree, whose AST still holds the joined text.
+/// Error spans are narrowed to the first fault, so this holds for a
+/// statement whose error starts at its first token (a paren-less
+/// `sub hole = Hole`, top-level debris), not for every dropped statement.
+pub(crate) fn lost_to_recovery(parsed: &ParsedModule, offset: usize) -> bool {
+    parsed.errors.iter().any(|error| {
+        error.kind != ParseErrorKind::MemberContinuationAmbiguity && contains(error.span, offset)
+    })
 }
 
 /// The member a [`CursorTarget::MemberSegment`] names: `member` of the
@@ -389,12 +410,13 @@ fn decl_name_use_at(
 }
 
 /// The error-recovery tail: what the lexical context says when the AST has
-/// nothing at the cursor.
+/// nothing at the cursor at byte `offset`.
 fn recovery_tail<'a>(
     parsed: &'a ParsedModule,
     lexical: LexicalContext,
     word: &'a str,
     token: SourceSpan,
+    offset: usize,
 ) -> CursorTarget<'a> {
     match lexical {
         LexicalContext::AfterMemberDot { dot } => CursorTarget::MemberSegment {
@@ -403,10 +425,27 @@ fn recovery_tail<'a>(
             token,
         },
         LexicalContext::AfterDeclTypeColon => CursorTarget::TypeUse { name: word, token },
+        LexicalContext::Code if lost_to_recovery(parsed, offset) && can_be_a_name(word) => {
+            CursorTarget::ValueUse {
+                binding: ValueBinding::ModuleLevel { name: word },
+                token,
+            }
+        }
         LexicalContext::Comment | LexicalContext::String | LexicalContext::Code => {
             CursorTarget::None
         }
     }
+}
+
+/// Whether `word` can be a name: it starts with an ASCII letter or `_` (not a
+/// digit, so a fused quantity such as `5mm` is not one) and spells no
+/// keyword. In text the parse lost, a keyword spelling cannot be told apart
+/// from an identifier, so it names nothing.
+fn can_be_a_name(word: &str) -> bool {
+    word.as_bytes()
+        .first()
+        .is_some_and(|first| first.is_ascii_alphabetic() || *first == b'_')
+        && reify_syntax::lookup_keyword(word).is_none()
 }
 
 /// Whether `word`, read at byte offset `start`, is the keyword it spells rather
@@ -474,5 +513,7 @@ fn chain_statement_of(member: &MemberDecl) -> Option<&ChainDecl> {
 mod agreement_tests;
 #[cfg(test)]
 mod compiler_cross_check_tests;
+#[cfg(test)]
+pub(crate) mod parse_error_fixtures;
 #[cfg(test)]
 mod tests;
