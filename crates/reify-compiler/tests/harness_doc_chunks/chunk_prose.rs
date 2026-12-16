@@ -13,6 +13,11 @@
 //! defect [`stray_comment_terminators`] reports. Code spans pair within one
 //! block, as CommonMark scopes them ([`LineRole`]), so a stray backtick cannot
 //! reach past its own paragraph, table row, list item or heading.
+//!
+//! One helper here drops positions on purpose: [`collapse_whitespace`], the
+//! binary's one whitespace normaliser for text a reader has already scraped,
+//! from a chunk or from an exemplar's `//` comments, so that text compares word
+//! by word.
 
 use std::ops::Range;
 
@@ -382,9 +387,23 @@ fn span_content(raw: &str) -> String {
     }
 }
 
+/// `text` with every whitespace run collapsed to one space and the ends trimmed.
+pub(crate) fn collapse_whitespace(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
 // ---------------------------------------------------------------------------
 // Hermetic tests — synthetic markdown only; no chunk file is read.
 // ---------------------------------------------------------------------------
+
+#[test]
+fn collapse_whitespace_joins_runs_of_any_whitespace_with_one_space_and_trims_the_ends() {
+    assert_eq!(
+        collapse_whitespace("  let   theta\n\t: Angle \n"),
+        "let theta : Angle"
+    );
+    assert_eq!(collapse_whitespace(" \n\t "), "");
+}
 
 #[test]
 fn unfenced_prose_blanks_every_fence_with_both_delimiters_and_keeps_prose_lines() {
