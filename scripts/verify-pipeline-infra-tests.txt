@@ -1030,6 +1030,17 @@ scripts/lib_lane_lock.sh    tests/infra/test_warm_lane_lock_guard.sh
 # omitted this row would leave those assertions unrun on the very edit that can
 # move them.
 scripts/lib_lane_lock.sh    tests/infra/test_warm_lane_sizing_lifecycle.sh
+# Task 8624 (S20 L1): the lib also owns the lane-lock path, acquire, release and
+# held-assertion that seed, thin and gc now take through it, so each of their
+# suites, the fork guard whose Cycle 3 scans `cat lib seed`, and every suite
+# whose fixture copies the lib beside a seed copy, gets a row too.
+scripts/lib_lane_lock.sh    tests/infra/test_seed_warm_lane.sh
+scripts/lib_lane_lock.sh    tests/infra/test_thin_warm_lane.sh
+scripts/lib_lane_lock.sh    tests/infra/test_warm_lane_gc.sh
+scripts/lib_lane_lock.sh    tests/infra/test_flock_detached_fork_guard.sh
+scripts/lib_lane_lock.sh    tests/infra/test_drop_canon_invocation_files.sh
+scripts/lib_lane_lock.sh    tests/infra/test_seed_depinfo_relocation.sh
+scripts/lib_lane_lock.sh    tests/infra/test_seed_timing_record.sh
 # The lib's assertions live in a .py, and this map is keyed on EXACT changed-path
 # equality with no auto-run-a-changed-infra-test fallback. The thin .sh wrapper
 # closes run_all.sh's `test_*.sh` DISCOVERY hole; it does not close this SELECTION
