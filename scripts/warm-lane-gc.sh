@@ -251,9 +251,10 @@
 #     --disk-pressure. Rationale: docs/prds/warm-lane-pool-space-safety.md §8.4.
 #   - Per-entry gate (task 8668): every lane (Pass 1) and orphan (Pass 2) goes
 #     through _with_entry_gate — lane lock → precheck → live-ref → act — and
-#     yields exactly ONE outcome token (reset, reset_cold, removed, preserved,
-#     preserved_live_ref, skipped or skipped_unchanged); _print_reclaim_summary
-#     is the single tally that turns the tokens into the summary line below.
+#     yields exactly ONE outcome token, from the _OUTCOME_TOKENS array;
+#     _print_reclaim_summary is the single tally that turns the tokens into the
+#     summary line below. Pass 1's (precheck, act) pair is chosen once per run
+#     from --disk-pressure (see _do_reclaim).
 #   - Safety-ranked order: reset lanes first (cheap), then remove orphans (destructive).
 #   - Stdout: machine-readable summary line only —
 #     `reclaim: reset=N removed=N preserved=N preserved_live_ref=N reset_cold=N skipped_unchanged=N`.
@@ -639,7 +640,11 @@ _reseed_lane_pinned() (
 # still aborts gc with no summary. The precheck and live_ref_present sit in `if`
 # conditions, where errexit never applies. lane_lock_release keys on $BASHPID,
 # which is this subshell's, and the lock FD dies with the subshell, so it cannot
-# outlive its entry.
+# outlive its entry. A known consequence of the per-entry subshell:
+# lib_live_refs.sh's once-per-process scan-environment probe starts unprobed in
+# every entry, so on a degraded /proc (hidepid, or not mounted) its `live-ref
+# scan DEGRADED` warning repeats once per entry that reaches the live-reference
+# check, not once per run. That is log noise; no verdict changes.
 #
 # Live-reference gate (task 5572). The flock proves no consumer is mid-ACQUIRE;
 # it does NOT prove no consumer is mid-BUILD, because the inv.2 flock is released
@@ -662,9 +667,9 @@ _reseed_lane_pinned() (
 #     reintroduce the up-front-snapshot TOCTOU this gate removes: one verdict
 #     computed once, then consumed across a 25-40 minute entry-by-entry
 #     traversal, leaving any entry that goes live mid-pass unprotected.
-#   - Before EVERY act: both Pass-1 reset branches (--disk-pressure rm and the α
-#     reseed) and Pass 2's `git worktree remove --force`, the last gate before
-#     it, so no path can bypass it.
+#   - Before EVERY act: both Pass-1 acts (_rm_lane_target under --disk-pressure,
+#     the α _reseed_lane otherwise) and Pass 2's `git worktree remove --force`,
+#     the last gate before it, so no path can bypass it.
 #
 # Bias toward OVER-preserving: a genuinely FREE entry has no referencing process,
 # and a lingering reference is reclaimed on the next pass once it clears.
@@ -699,12 +704,12 @@ _with_entry_gate() {
 # ── per-entry prechecks: return 0 to go on, else print the stop token ─────────
 # _skip_if_seed_unchanged <lane> — Pass 1's precheck, the skip-unchanged gate
 # (task 9611): the cheapest decisive check, so it runs first after the lock. A
-# skip is non-destructive, so it needs no liveness proof. Off under
-# --disk-pressure so the emergency rm never waits on a heuristic.
+# skip is non-destructive, so it needs no liveness proof. Never used under
+# --disk-pressure, where _do_reclaim passes `true` instead, so the emergency rm
+# never waits on a heuristic.
 # Rationale: docs/prds/warm-lane-pool-space-safety.md §8.4.
 _skip_if_seed_unchanged() {
     local lane="$1" name="${1##*/}"
-    [ -z "$DISK_PRESSURE" ] || return 0
     if lane_seed_unchanged "$lane" "$(_resolve_base_gen)"; then
         info "  skipping unchanged lane: $name ($LANE_SEED_REASON)"
         echo skipped_unchanged
@@ -737,8 +742,10 @@ _preserve_if_unreclaimable() {
 }
 
 # ── per-entry acts: print exactly one token ────────────────────────────────────
-# _reset_lane <lane> — Pass 1's act, run under the gate's lane lock once no live
-# process references the lane. Prints reset, reset_cold or preserved.
+# Pass 1 has one act per mode, and _do_reclaim picks the (precheck, act) pair
+# once per run from --disk-pressure: _rm_lane_target under pressure,
+# _reseed_lane otherwise. Both run under the gate's lane lock once no live
+# process references the lane.
 #
 # Always-reclaim (task 5326): once the live-consumer flock is held (acquired by
 # the gate ⇒ no live consumer) and no live process references the lane, a FREE
@@ -754,27 +761,32 @@ _preserve_if_unreclaimable() {
 # and only accretes disk. The flock (inv.2) and the live process reference are
 # the two Pass-1 preserve gates; Pass 2 (destructive orphan removal) keeps the
 # conservative clean+landed _is_reclaimable rule.
-_reset_lane() {
-    local lane="$1" name="${1##*/}" rm_err
-    if [ -n "$DISK_PRESSURE" ]; then
-        # Disk-pressure fast-path (task 5167): delete target/ outright instead of
-        # invoking the α reflink-reseed clone — no transient 2×-space requirement
-        # (the clone briefly needs old+new to coexist; a straight rm never does).
-        # Valid because acquire_lane ALWAYS re-seeds from base (D10 §9.5), so an
-        # empty/missing target/ is a legal lane state. No gen-lock needed here:
-        # unlike α, this path never reads the base/gen tree. Still under the
-        # gate's lane lock, mirroring the manual 2026-07-10 remediation.
-        info "  resetting lane (disk-pressure): $name"
-        if rm_err="$(rm -rf "$lane/target" 2>&1)"; then
-            ok "  reset lane (disk-pressure): $name"
-            echo reset
-        else
-            warn "  disk-pressure reset failed for $name: ${rm_err:-<rm produced no output>}; continuing"
-            echo preserved
-        fi
-        return 0
-    fi
 
+# _rm_lane_target <lane> — Pass 1's act under --disk-pressure: delete target/
+# outright. Prints reset, or preserved when the rm fails.
+#
+# Disk-pressure fast-path (task 5167): no α reflink-reseed clone, so no transient
+# 2×-space requirement (the clone briefly needs old+new to coexist; a straight
+# rm never does). Valid because acquire_lane ALWAYS re-seeds from base (D10
+# §9.5), so an empty/missing target/ is a legal lane state. No gen-lock needed
+# here: unlike α, this path never reads the base/gen tree. Still under the gate's
+# lane lock, mirroring the manual 2026-07-10 remediation.
+_rm_lane_target() {
+    local lane="$1" name="${1##*/}" rm_err
+    info "  resetting lane (disk-pressure): $name"
+    if rm_err="$(rm -rf "$lane/target" 2>&1)"; then
+        ok "  reset lane (disk-pressure): $name"
+        echo reset
+    else
+        warn "  disk-pressure reset failed for $name: ${rm_err:-<rm produced no output>}; continuing"
+        echo preserved
+    fi
+}
+
+# _reseed_lane <lane> — Pass 1's act outside --disk-pressure: re-seed target/
+# warm from the base gen (α). Prints reset, reset_cold or preserved.
+_reseed_lane() {
+    local lane="$1" name="${1##*/}"
     # Invoke α while the gate holds the lane lock (LANE_LOCK_FD 8; the helper's
     # subshell inherits it, the gate still owns the lock) AND a shared gen lock is
     # held on FD 9 (flock -s; D8 reader-refcount seam) — both via
@@ -848,7 +860,7 @@ _discard_uncertified_target() {
     else
         # The discard we just took on as an obligation did not happen, so the
         # clone survives. `preserved`, and the sweep continues — the same
-        # accounting the disk-pressure rm-failure branch uses, for the same
+        # accounting _rm_lane_target's rm-failure branch uses, for the same
         # reason: the lane was left untouched, so calling it reset would be a lie.
         # Deliberately NOT reset/reset_cold, and deliberately not an abort
         # (per-candidate failures warn + continue).
@@ -890,6 +902,12 @@ _remove_orphan() {
 }
 
 # ── the one tally ──────────────────────────────────────────────────────────────
+# The outcome-token vocabulary, spelled here and nowhere else: every entry yields
+# exactly one of these. _print_reclaim_summary's `case` has one arm per token,
+# and its invariant message reads the list from this array, so a new token is
+# this edit plus its arm.
+readonly -a _OUTCOME_TOKENS=(reset reset_cold removed preserved preserved_live_ref skipped skipped_unchanged)
+
 # _print_reclaim_summary [token...] — turns every entry's outcome token into the
 # stdout summary line and the stderr `reclaim complete` echo. Each counter is
 # DISJOINT and incremented at exactly one site (tests/infra/test_warm_lane_gc.sh
@@ -941,7 +959,7 @@ _print_reclaim_summary() {
             skipped_unchanged)  skipped_unchanged_count=$((skipped_unchanged_count + 1)) ;;
             skipped)            ;;
             *)
-                err "outcome-token invariant: got '$token'; each entry must yield exactly one of: reset reset_cold removed preserved preserved_live_ref skipped skipped_unchanged"
+                err "outcome-token invariant: got '$token'; each entry must yield exactly one of: ${_OUTCOME_TOKENS[*]}"
                 return 1 ;;
         esac
     done
@@ -1013,9 +1031,17 @@ _do_reclaim() {
     # aborts still fails this assignment and stops gc with no summary.
 
     # ── Pass 1: reset reclaimable lanes ───────────────────────────────────────
+    # --disk-pressure is decided ONCE, here, by choosing the (precheck, act)
+    # pair: under pressure no skip-unchanged heuristic and an outright rm of
+    # target/; otherwise the skip-unchanged gate and the α reseed.
+    local lane_precheck=_skip_if_seed_unchanged lane_act=_reseed_lane
+    if [ -n "$DISK_PRESSURE" ]; then
+        lane_precheck=true
+        lane_act=_rm_lane_target
+    fi
     local lane
     for lane in "${lane_candidates[@]+"${lane_candidates[@]}"}"; do
-        outcome="$(_with_entry_gate "$lane" _skip_if_seed_unchanged _reset_lane)"
+        outcome="$(_with_entry_gate "$lane" "$lane_precheck" "$lane_act")"
         outcomes+=("$outcome")
     done
 
