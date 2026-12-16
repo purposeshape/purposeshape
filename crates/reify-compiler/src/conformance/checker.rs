@@ -137,7 +137,7 @@ pub(super) fn check_phase_resolve_structure_members(
     // This is a NAME-directed read that still includes the hidden enums: an annotation
     // spelling a hidden enum resolves through it, where `nameable()` would refuse the
     // name. It predates the hide set moving onto the table, and narrowing it changes
-    // diagnostics, so it is left as found.
+    // diagnostics, so it is left as found: #12223 will probe it and narrow it.
     let enum_names: HashSet<&str> = enum_defs
         .all_including_hidden()
         .iter()
