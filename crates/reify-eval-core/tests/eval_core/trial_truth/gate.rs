@@ -200,9 +200,10 @@ pub const FAILURE_AS_A_SOLVE_FAMILY: [Count; 12] = [
 
 /// What the family "a call declaring a child" as a probe family must
 /// reach: a child declared under the trial before its run depended, and
-/// after; and trials supposing m/<1>, which have no edited snapshot, with
-/// reads K2 judges there.
-pub const CALL_AS_A_PROBE_FAMILY: [Count; 13] = [
+/// after, and one declared in the request of a read that depended; and
+/// trials supposing m/<1>, which have no edited snapshot, with reads K2
+/// judges there.
+pub const CALL_AS_A_PROBE_FAMILY: [Count; 14] = [
     Count::Cases,
     Count::Trials,
     Count::ReadsJudged,
@@ -213,6 +214,7 @@ pub const CALL_AS_A_PROBE_FAMILY: [Count; 13] = [
     Count::PlaceWhereNothingIsDeclared,
     Count::ChildDeclaredBeforeItsRunDepended,
     Count::ChildDeclaredAfterItsRunDepended,
+    Count::ChildDeclaredInTheRequestOfAReadThatDepended,
     Count::DependedOfAPlaceAnsweredEarlier,
     Count::TrialsWithNoEdit,
     Count::NotDependedInATrialWithNoEdit,
@@ -220,9 +222,10 @@ pub const CALL_AS_A_PROBE_FAMILY: [Count; 13] = [
 
 /// What the family "a call declaring a child" as a solve family must
 /// reach: a child declared under the trial before its run depended, and
-/// after, and the counts of a solve deciding past its first candidate and
-/// of none holding.
-pub const CALL_AS_A_SOLVE_FAMILY: [Count; 13] = [
+/// after, and one declared in the request of a read that depended; and the
+/// counts of a solve deciding past its first candidate and of none
+/// holding.
+pub const CALL_AS_A_SOLVE_FAMILY: [Count; 14] = [
     Count::Cases,
     Count::Trials,
     Count::ReadsJudged,
@@ -231,6 +234,7 @@ pub const CALL_AS_A_SOLVE_FAMILY: [Count; 13] = [
     Count::NotDepended,
     Count::ChildDeclaredBeforeItsRunDepended,
     Count::ChildDeclaredAfterItsRunDepended,
+    Count::ChildDeclaredInTheRequestOfAReadThatDepended,
     Count::Decided,
     Count::DecidedNotAtTheFirst,
     Count::NoCandidateHolds,

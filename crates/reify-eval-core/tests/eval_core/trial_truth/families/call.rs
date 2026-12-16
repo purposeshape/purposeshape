@@ -13,6 +13,8 @@ use crate::trial_truth::template::{
     Family, Filling, K1Bound, Member, OnTrial, Scope, Seat, Slot, Template,
 };
 
+use crate::toy;
+
 use super::shared::{every_filling, hole, no_swap, reads};
 
 /// The call's terms, in order.
@@ -32,13 +34,18 @@ enum Sites {
     /// call as "x": a child declared before the run reads a, one that reads
     /// it, and one declared after.
     Three,
+    /// Two sites, the first declaring its child in the request that also
+    /// reads a, bound at the call's "beside": a child declared in the
+    /// request of a read that depends, and one declared after.
+    BesideA,
 }
 
-const SITES: [Sites; 4] = [
+const SITES: [Sites; 5] = [
     Sites::DeclaringAlways,
     Sites::WhileF,
     Sites::OnePerTerm,
     Sites::Three,
+    Sites::BesideA,
 ];
 
 /// What the first site gives its one child beside the call's sum, so that
@@ -67,6 +74,7 @@ impl Sites {
                     site(&[3], false, 0, cell([])),
                 ]
             }
+            Sites::BesideA => vec![first.reading_beside(), site(&[2], false, 0, cell([]))],
         }
     }
 
@@ -75,6 +83,7 @@ impl Sites {
         match self {
             Sites::WhileF => vec![("when", read(&["f"]))],
             Sites::Three => vec![("x", read(&["a"]))],
+            Sites::BesideA => vec![(toy::BESIDE, read(&["a"]))],
             Sites::DeclaringAlways | Sites::OnePerTerm => Vec::new(),
         }
     }
@@ -97,6 +106,11 @@ impl Sites {
             Sites::Three => {
                 "<1> declaring cell[] given the sum - 1; <2> declaring cell[given, x] given the \
                  sum, x being a passed down by m; <3> declaring cell[] given the sum"
+            }
+            Sites::BesideA => {
+                "<1> declaring cell[] given the sum - 1 in the request that also reads a, bound \
+                 at the call's \"beside\"; <2> declaring cell[] given the sum, in a request of \
+                 its own"
             }
         }
     }
@@ -131,12 +145,16 @@ fn the_cell_k(sites: Sites) -> Member {
 /// m = call([Tm], sites) and k = cell[m's first child]: Tm is a, i, a then
 /// i, or i then a; the sites one declaring always, one declaring only
 /// while the flag slot f, bound at the call's "when", holds, one child per
-/// term, or three sites, the middle one's callee reading a through a
-/// binding the call passes down. The slots: a, supposed 0, 1 and 2; f,
-/// supposed true or false, and as a probe family an int; and as a probe
-/// family the child m/<1>, supposed two ints. It is for a child a body
-/// declares under the trial, declared before and after its run first
-/// depended; a child that exists only under the trial.
+/// term, three sites, the middle one's callee reading a through a
+/// binding the call passes down, or two sites, the first declaring its
+/// child in the request that also reads a, bound at the call's "beside".
+/// The slots: a, supposed 0, 1 and 2; f, supposed true or false, and as a
+/// probe family an int; and as a probe family the child m/<1>, supposed
+/// two ints. It is for a child a body declares under the trial, declared
+/// before and after its run first depended, and declared in the same
+/// request as a read that depended (Leo's ruling of 2026-12-16,
+/// esc-11412-1, Q2: an answer to that request is not yet given when the
+/// child is declared); a child that exists only under the trial.
 ///
 /// A child a call declared cannot be held in an edited snapshot, so a
 /// trial supposing m/<1> has none, and K2 to K4 alone judge its reads.
