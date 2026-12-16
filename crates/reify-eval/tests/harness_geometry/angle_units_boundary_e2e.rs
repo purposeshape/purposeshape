@@ -8,7 +8,7 @@
 
 use reify_constraints::SimpleConstraintChecker;
 use reify_core::units::ANGLE_MIGRATION_HINT;
-use reify_core::{Diagnostic, Severity};
+use reify_core::{Diagnostic, DiagnosticCode, Severity};
 use reify_eval::{BuildScheduler, Engine, SolverPosture};
 use reify_ir::{ExportFormat, GeometryOp};
 use reify_test_support::{MockGeometryKernel, compile_source_with_stdlib};
@@ -171,4 +171,232 @@ fn the_gate_under_revolve_full_rejects_a_dimensionless_or_length_tau() {
             built.ops
         );
     }
+}
+
+/// One gated producer called with a bare angle.
+struct BareAngleCase {
+    label: &'static str,
+    builtin: &'static str,
+    arg: &'static str,
+    got: &'static str,
+    lets: &'static str,
+    /// Matches the op the rejected call must NOT hand the kernel.
+    dropped: fn(&GeometryOp) -> bool,
+}
+
+fn bare_angle_cases() -> [BareAngleCase; 9] {
+    [
+        BareAngleCase {
+            label: "rotate/3",
+            builtin: "rotate",
+            arg: "angle",
+            got: "Int",
+            lets: "    let g = rotate(box(10mm, 10mm, 10mm), dir(0, 0, 1), 45)",
+            dropped: |op| matches!(op, GeometryOp::Rotate { .. }),
+        },
+        BareAngleCase {
+            label: "rotate_around/4",
+            builtin: "rotate_around",
+            arg: "angle",
+            got: "Int",
+            lets: "    let g = rotate_around(box(10mm, 10mm, 10mm), point3(0mm, 0mm, 0mm), dir(0, 0, 1), 45)",
+            dropped: |op| matches!(op, GeometryOp::RotateAround { .. }),
+        },
+        BareAngleCase {
+            label: "revolve/4",
+            builtin: "revolve",
+            arg: "angle",
+            got: "Real",
+            lets: "    let g = revolve(rectangle(20mm, 10mm), point3(-10mm, 0mm, 0mm), dir(0.0, 1.0, 0.0), 6.28)",
+            dropped: |op| matches!(op, GeometryOp::Revolve { .. }),
+        },
+        BareAngleCase {
+            label: "revolve/3",
+            builtin: "revolve",
+            arg: "angle",
+            got: "Int",
+            lets: "    let g = revolve(rectangle(20mm, 10mm), axis_y(point3(-10mm, 0mm, 0mm)), 90)",
+            dropped: |op| matches!(op, GeometryOp::Revolve { .. }),
+        },
+        BareAngleCase {
+            label: "arc start_angle",
+            builtin: "arc",
+            arg: "start_angle",
+            got: "Int",
+            lets: "    let c = arc(point3(0mm, 0mm, 0mm), 5mm, 0, 90deg, dir(0, 0, 1))",
+            dropped: |op| matches!(op, GeometryOp::Arc { .. }),
+        },
+        BareAngleCase {
+            label: "arc end_angle",
+            builtin: "arc",
+            arg: "end_angle",
+            got: "Real",
+            lets: "    let c = arc(point3(0mm, 0mm, 0mm), 5mm, 0deg, 1.57, dir(0, 0, 1))",
+            dropped: |op| matches!(op, GeometryOp::Arc { .. }),
+        },
+        BareAngleCase {
+            label: "draft/3",
+            builtin: "draft",
+            arg: "angle",
+            got: "Int",
+            lets: "    let g = draft(box(20mm, 20mm, 20mm), 5, plane_xy(-10mm))",
+            dropped: |op| matches!(op, GeometryOp::Draft { .. }),
+        },
+        BareAngleCase {
+            label: "draft/4",
+            builtin: "draft",
+            arg: "angle",
+            got: "Int",
+            lets: "    let b = box(20mm, 20mm, 20mm)\n    let g = draft(b, faces_by_normal(b, dir(1, 0, 0), 1deg), 5, plane_xy(-10mm))",
+            dropped: |op| matches!(op, GeometryOp::Draft { .. }),
+        },
+        BareAngleCase {
+            label: "circular_pattern/4",
+            builtin: "circular_pattern",
+            arg: "angle",
+            got: "Int",
+            lets: "    let g = circular_pattern(box(10mm, 10mm, 10mm), axis_z(point3(0mm, 0mm, 0mm)), 4, 360)",
+            dropped: |op| matches!(op, GeometryOp::CircularPattern { .. }),
+        },
+    ]
+}
+
+fn messages(diagnostics: &[Diagnostic]) -> Vec<String> {
+    diagnostics
+        .iter()
+        .map(|d| format!("{}: {}", d.severity, d.message))
+        .collect()
+}
+
+#[test]
+fn every_gated_producer_rejects_a_bare_angle_at_both_layers() {
+    let cases = bare_angle_cases();
+    let mut failures = Vec::new();
+    for case in &cases {
+        let expected = angle_rejection_line(case.builtin, case.arg, case.got);
+        let built = build(&structure(case.lets));
+        // B4, the compile slot.
+        if !built.compile.iter().any(|d| {
+            d.severity == Severity::Error
+                && d.code == Some(DiagnosticCode::ArgTypeMismatch)
+                && d.message == expected
+        }) {
+            failures.push(format!(
+                "{}: COMPILE layer has no ArgTypeMismatch Error `{expected}`; compile: {:#?}",
+                case.label,
+                messages(&built.compile)
+            ));
+        }
+        // B1, the eval gate, reached because the compile was lenient.
+        if !built
+            .build
+            .iter()
+            .any(|d| d.severity == Severity::Error && d.message == expected)
+        {
+            failures.push(format!(
+                "{}: EVAL layer has no Error `{expected}`; build: {:#?}",
+                case.label,
+                messages(&built.build)
+            ));
+        }
+        let leaked: Vec<&GeometryOp> = built.ops.iter().filter(|op| (case.dropped)(op)).collect();
+        if !leaked.is_empty() {
+            failures.push(format!(
+                "{}: the rejected op still reached the kernel: {leaked:?}",
+                case.label
+            ));
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "{} failure(s) across {} bare-angle rows (B1/B4):\n\n{}",
+        failures.len(),
+        cases.len(),
+        failures.join("\n\n")
+    );
+}
+
+fn arg_type_mismatches(diagnostics: &[Diagnostic]) -> Vec<&Diagnostic> {
+    diagnostics
+        .iter()
+        .filter(|d| d.code == Some(DiagnosticCode::ArgTypeMismatch))
+        .collect()
+}
+
+#[test]
+fn angle_slot_arity_forms_do_not_misfire() {
+    let orientation = build(&structure(
+        "    let g = rotate(box(10mm, 10mm, 10mm), orient_identity())",
+    ));
+    let mismatches = arg_type_mismatches(&orientation.compile);
+    let compile_errors = errors(&orientation.compile);
+    assert!(
+        mismatches.is_empty() && compile_errors.is_empty(),
+        "rotate's 2-arg orientation form must draw no ArgTypeMismatch and no compile \
+         Error; compile: {:#?}",
+        messages(&orientation.compile)
+    );
+    assert!(
+        orientation
+            .ops
+            .iter()
+            .any(|op| matches!(op, GeometryOp::Rotate { .. })),
+        "rotate's 2-arg orientation form must emit a Rotate; ops: {:#?}",
+        orientation.ops
+    );
+
+    let mut failures = Vec::new();
+    for (label, lets) in [
+        (
+            "revolve/3 90deg",
+            "    let g = revolve(rectangle(20mm, 10mm), axis_y(point3(-10mm, 0mm, 0mm)), 90deg)",
+        ),
+        (
+            "revolve/4 90deg",
+            "    let g = revolve(rectangle(20mm, 10mm), point3(-10mm, 0mm, 0mm), dir(0.0, 1.0, 0.0), 90deg)",
+        ),
+        (
+            "draft/3 5deg",
+            "    let g = draft(box(20mm, 20mm, 20mm), 5deg, plane_xy(-10mm))",
+        ),
+        (
+            "draft/4 5deg",
+            "    let b = box(20mm, 20mm, 20mm)\n    let g = draft(b, faces_by_normal(b, dir(1, 0, 0), 1deg), 5deg, plane_xy(-10mm))",
+        ),
+        (
+            "circular_pattern/4 360deg",
+            "    let g = circular_pattern(box(10mm, 10mm, 10mm), axis_z(point3(0mm, 0mm, 0mm)), 4, 360deg)",
+        ),
+    ] {
+        let built = build(&structure(lets));
+        let mismatches = arg_type_mismatches(&built.compile);
+        if !mismatches.is_empty() {
+            failures.push(format!("{label}: drew ArgTypeMismatch {mismatches:#?}"));
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "a dimensioned angle in every arity form must draw no ArgTypeMismatch:\n\n{}",
+        failures.join("\n\n")
+    );
+
+    // The retired 9-arg circular_pattern is taught by its arity error. Its slot
+    // line (the `oz` Length at index 3) is accepted migration noise and is not
+    // asserted absent (builtin_signatures.rs `circular_pattern_slots_only_its_angle`).
+    let retired = build(&structure(
+        "    let g = circular_pattern(box(10mm, 10mm, 10mm), 0mm, 0mm, 0mm, 0, 0, 1, 4, 360deg)",
+    ));
+    let arity =
+        "circular_pattern() expects 4 arguments: circular_pattern(geo, axis, count, angle), got 9";
+    assert!(
+        retired
+            .compile
+            .iter()
+            .chain(retired.build.iter())
+            .any(|d| d.severity == Severity::Error && d.message == arity),
+        "a retired 9-arg circular_pattern must carry the Error `{arity}`; compile: {:#?}; \
+         build: {:#?}",
+        messages(&retired.compile),
+        messages(&retired.build)
+    );
 }
