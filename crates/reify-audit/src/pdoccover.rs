@@ -42,106 +42,10 @@
 //! compiler/stdlib sources. Names that do not are fabrications, unless the
 //! line is allow-marked or the ledger carries a `<chunk path>:<name>` row.
 //!
-//! ### The existence oracle is deliberately asymmetric
-//!
-//! It is much BROADER than the omission census: the union of every `*_NAMES`
-//! registry entry, every identifier-shaped double-quoted string literal under
-//! `crates/reify-compiler/src/**/*.rs` and `crates/reify-stdlib/src/**/*.rs`,
-//! and every `.ri` declaration in the bundled stdlib. Using the omission
-//! census as the oracle would false-flag legitimate builtins wholesale —
-//! `clamp`, `lerp` and `dot` are real and documented, but live in
-//! `math_signatures.rs`, not `builtin_families.rs`.
-//!
-//! The asymmetry is the design: a false NEGATIVE (a fabricated name that
-//! happens to collide with an unrelated string literal) costs one missed
-//! finding, while a false POSITIVE accuses a working builtin and makes the
-//! lane untrustworthy. When the two trade off, take the miss.
-//!
-//! ### Known imprecision — the mention side, not the oracle
-//!
-//! The oracle is broad, but the *mention* side is only syntactically
-//! selective, and that is where the residual noise lives. FIVE syntactic
-//! filters are applied in [`chunk_call_mentions`], each decidable from the
-//! line alone or from the chunk's own declaration set, each able only to
-//! REMOVE an accusation, never add one:
-//!
-//! 1. **`.` left delimiter** — `solid.volume()` is member access on a
-//!    value; the lane has no oracle for methods.
-//! 2. **`@` left delimiter** — `pipe@region(outer)` is an ad-hoc port/region
-//!    designator on a value (connect.md:52; docs/reify-language-spec.md:1488,
-//!    §D5); the same rule as (1), a different delimiter for the same shape.
-//! 3. **[`reify_syntax::KEYWORDS`] membership** — the language's full keyword
-//!    table (spec §2.10), not just declaration keywords: `Trait::fn(args)` reads
-//!    as a call to `fn`, `auto(free)` reads as a call to `auto`; no keyword
-//!    is ever a builtin.
-//! 4. **file-scoped [`ri_declared_name`]** — a name this chunk's own
-//!    example source declares ANYWHERE in it (`fn lateral_area(self)`, or a
-//!    trait body declaring `fn make_default()` a few lines above a call to
-//!    it) is example-local, not a claim that the compiler provides it,
-//!    however far from the declaration the call sits.
-//! 5. **elided `(...)` argument list** — geometry.md:126's
-//!    `translate(primitive(...), 0, 0, -h/2)` names `primitive` as a
-//!    metavariable for "any primitive constructor", not a claim; a fixed
-//!    five-byte compare, deliberately a false negative on a real builtin
-//!    documented only as `fillet(...)`.
-//!
-//! ### What #5647 left behind
-//!
-//! What survives all five needs prose-vs-example-source context that no
-//! syntactic rule can decide. Measured against the real corpus at
-//! HEAD=4fdfd18513 — an ancestor of this commit, so the run below is
-//! reproducible from branch history — exactly two SHAPES survive (not a
-//! count to hold onto — see below):
-//!
-//! - a user-defined name CALLED inside example source that the chunk never
-//!   DECLARES at all (`compute_moi(...)` in traits.md) — arguably a genuine
-//!   defect rather than detector imprecision: the chunk names a function
-//!   that exists nowhere in the compiler or stdlib and gives the reader no
-//!   signal that it is a placeholder;
-//! - a grammar metavariable that is not a reserved word (`predicate` in
-//!   `forall x in collection: predicate(x)`, constraints.md:50-51 — the
-//!   `forall` and `exists` productions both use it; the finding cites the
-//!   first, 50, because the lane dedupes per (file, name)).
-//!
-//! Both are prose-vs-example-source judgements, and this detector must not
-//! make them. Two rejected approaches, both measured rather than assumed,
-//! are recorded here so they are not retried:
-//!
-//! - a fence-vs-prose / markdown-structure context model is forbidden
-//!   outright — it reintroduces the exact silent-blindness failure
-//!   `chunk_call_mention_floor_guard_against_real_chunks` exists to convert
-//!   into a RED test: a blind extractor makes the fabrication lane report
-//!   clean, not RED;
-//! - a "single-character argument" metavariable rule (to catch
-//!   `predicate(x)` specifically) was measured to ALSO drop `determined`,
-//!   `constrained`, `undetermined` and `partially_determined` — FOUR names,
-//!   exactly those of spec §2.10's ten-name carve-out that this corpus
-//!   documents in the `f(x)` shape, and every one of them a standard
-//!   library FUNCTION the spec is explicit is not a keyword, so filter 3
-//!   deliberately leaves all four claimable. Blinding the lane to four real
-//!   builtins to win one metavariable is the wrong trade. (`some(spec)` is
-//!   dropped by the rejected rule too, but is NOT part of that cost and
-//!   must not be counted as a fifth: `some` is a §2.10 value-literal
-//!   KEYWORD, filter 3 already drops it unconditionally, and
-//!   `keyword_filter_excludes_the_spec_carve_outs` omits it from the carve-out
-//!   list for exactly that reason.)
-//!
-//! Do not add a context-modelling filter to [`chunk_call_mentions`] without
-//! updating this section and the floor guard's anchor set. A residual false
-//! positive is settled by a `pdoccover:allow — <reason>` marker on its line
-//! or a `<chunk path>:<name>` ledger row, never by widening a filter — so
-//! the gate covers every category.
-//!
-//! **No residual count is pinned in this comment as an invariant.** The two
-//! SHAPES above are the invariant; any site or count cited is a dated
-//! measurement, not an assertion — it would be wrong within a single chunk
-//! edit, and there is no test behind it (the floor guards deliberately
-//! assert floors, never exact counts — see below). Re-measure:
-//!
-//! ```text
-//! reify-audit --pattern PDOCCOVER --project-root . --no-jcodemunch \
-//!             --tasks-file <file holding []> --runs-db <scratch path>
-//! ```
+//! Why the existence oracle is deliberately broader than the census, the five
+//! syntactic filters on the mention side, and what those filters leave behind
+//! are documented with the scanners themselves, in the [`oracle`] module
+//! header.
 //!
 //! ## Finding categories
 //!
@@ -209,10 +113,11 @@
 //! any of them. [`extract_registries`] is line-level for the same reason.
 //!
 //! This still holds with all FIVE mention-side filters in force (see "Known
-//! imprecision" above) — a reader arriving at five filters will reasonably
-//! ask. Every one is either a fixed-length byte test at the mention site
-//! itself (the `.`/`@` left delimiter, the `(...)` elision) or a whole-
-//! `content` set built from the SAME line-level [`ri_declared_name`] grammar
+//! imprecision" in the [`oracle`] module header) — a reader arriving at five
+//! filters will reasonably ask. Every one is either a fixed-length byte test
+//! at the mention site itself (the `.`/`@` left delimiter, the `(...)`
+//! elision) or a whole-`content` set built from the SAME line-level
+//! `oracle::ri_declared_name` grammar
 //! the oracle already uses (the file-scoped declaration filter), or a static
 //! set membership test ([`reify_syntax::KEYWORDS`]). None inspects a heading, a fence
 //! tag, a table pipe or any other markdown structure, so a chunk reformat
@@ -241,14 +146,11 @@
 pub mod oracle;
 pub mod registry;
 
-use crate::source_shape::{CodeView, CommentSyntax};
 use crate::pdoccover_baseline::{BASELINE_PATH, BaselineRow, REGENERATE_COMMAND, parse_baseline};
 use crate::ratchet_ledger::{Ledger, committed_rows};
-use crate::scan_util::{contains_word, is_identifier_shaped, is_word_byte};
-use registry::{
-    ALLOW_TOKEN, Registry, allow_marker_present, allow_marker_reason, extract_registries,
-    quoted_tokens,
-};
+use crate::scan_util::is_identifier_shaped;
+use oracle::{call_shape_sites, chunk_call_mentions, documented_names, known_name_index};
+use registry::{ALLOW_TOKEN, Registry, allow_marker_present, allow_marker_reason, extract_registries};
 use crate::kind::{Kind, PdocCoverKind};
 use crate::{AuditContext, Finding, Severity, TrackedFiles};
 use std::collections::{BTreeMap, BTreeSet};
@@ -265,159 +167,6 @@ pub const REGISTRY_CENSUS_PATH: &str = "crates/reify-compiler/src/builtin_famili
 /// The documentation chunk corpus directory prefix.
 pub const CHUNKS_PREFIX: &str = "crates/reify-mcp/src/tools/chunks/";
 
-/// Subset of `names` that is word-boundary-mentioned in ≥1 chunk source.
-///
-/// `chunk_sources` are pre-read `(path, content)` pairs so the matcher stays
-/// pure and unit-testable without disk access.
-///
-/// Matching is [`crate::scan_util::contains_word`]'s; see its doc for the
-/// boundary alphabet, the case-sensitivity and the UTF-8 contract. This lane
-/// is where each of the three is exercised rather than assumed: `content` is
-/// chunk prose (`§`, `→`, em dashes), `name` is whatever a `*_NAMES` registry
-/// holds — for a units registry, routinely `µm` or `°C` — and the names are
-/// snake_case builtins, so a prose `Union` must not vouch for `union`.
-///
-/// Deliberately format-agnostic: no markdown parser, no heading/fence/table
-/// awareness. A name mentioned anywhere in any chunk — code span, fence,
-/// heading, table cell, bold-prefixed prose, bare prose — counts as
-/// documented. PRD §(b) disposition 1 asks for exactly that, and it is what
-/// makes the index immune to a chunk reformat.
-// G-allow: consumed by check()/baseline_ledger() in-module and by unit tests.
-pub fn documented_names(names: &[String], chunk_sources: &[(String, String)]) -> BTreeSet<String> {
-    names
-        .iter()
-        .filter(|name| {
-            chunk_sources
-                .iter()
-                .any(|(_, content)| contains_word(content, name))
-        })
-        .cloned()
-        .collect()
-}
-
-/// Leading `[A-Za-z0-9_]` run of `tok` — the identifier at the head of a token
-/// like `revolute(a:` or `MaterialFrame`.
-fn leading_ident(tok: &str) -> &str {
-    let end = tok
-        .bytes()
-        .position(|b| !is_word_byte(b))
-        .unwrap_or(tok.len());
-    &tok[..end]
-}
-
-/// Declaration keywords that introduce a name in `.ri` source.
-///
-/// `structure` and `occurrence` are the two-word forms (`structure def X`) and
-/// are handled by consuming the `def` token before the name.
-///
-/// ## Deliberately narrower than [`reify_syntax::KEYWORDS`]
-///
-/// This list drives [`ri_declared_name`], which feeds the existence ORACLE
-/// ([`known_name_index`]) for `.ri` stdlib sources. Widening it to the full
-/// keyword table would make `let foo`, `param foo`, `port foo` and `sub foo`
-/// parse as declarations of `foo`, admitting local bindings into the oracle
-/// and vouching for names the compiler never provides — turning the
-/// fabrication lane into a false-negative machine. The mention side has the
-/// opposite polarity (a keyword before `(` is grammar, never a claim), so
-/// [`chunk_call_mentions`] filters on the full table, and ONLY there. Do not
-/// fold the two together.
-const RI_DECL_KEYWORDS: &[&str] = &[
-    "fn",
-    "unit",
-    "type",
-    "constraint",
-    "purpose",
-    "enum",
-    "trait",
-    "joint",
-    "structure",
-    "occurrence",
-];
-
-/// Name declared by a `.ri` line, if it is a declaration at all.
-///
-/// `[pub] <keyword> [def] <name>…`, where the name is the leading identifier
-/// run of the following token — `joint revolute(a: Axis)` declares `revolute`.
-fn ri_declared_name(code: &str) -> Option<&str> {
-    let mut toks = code.split_whitespace();
-    let mut kw = toks.next()?;
-    if kw == "pub" {
-        kw = toks.next()?;
-    }
-    if !RI_DECL_KEYWORDS.contains(&kw) {
-        return None;
-    }
-    if (kw == "structure" || kw == "occurrence") && toks.next()? != "def" {
-        return None;
-    }
-    let ident = leading_ident(toks.next()?);
-    if is_identifier_shaped(ident) {
-        Some(ident)
-    } else {
-        None
-    }
-}
-
-/// Existence oracle for the fabrication direction: every name that the
-/// compiler/stdlib sources evidence as real.
-///
-/// ## Deliberately broader than the omission census
-///
-/// The census is the PRD-pinned [`REGISTRY_CENSUS_PATH`] registries; the oracle is every
-/// shred of evidence across the compiler and the stdlib. It HAS to be broader:
-/// `clamp`, `lerp` and `dot` are legitimately documented builtins declared in
-/// `math_signatures.rs`, not in any `*_NAMES` registry, and flagging them as
-/// fabrications would make the gate unusable. The trade is one-way and
-/// intentional — a false NEGATIVE (a fabricated name colliding with an
-/// unrelated literal) is acceptable; a false POSITIVE is not.
-///
-/// ## Two lanes, by source language
-///
-/// - **`.rs`** — every identifier-shaped double-quoted literal outside a
-///   comment. This strictly SUBSUMES the `*_NAMES` registry entries (each is
-///   such a literal in an in-scope file), so there is one code path rather
-///   than a union that could drift. It also admits attribute arguments and
-///   unrelated literals; that is over-broadness in the acceptable direction.
-/// - **`.ri`** — declaration lines, because the language's own grammar has no
-///   Rust literal to harvest.
-///
-/// Comments are excluded in both lanes: a name discussed in a doc-comment
-/// ("formerly known as `offset_surface`") is precisely the fabrication case,
-/// and letting the discussion vouch for it would disarm the lane for exactly
-/// the names people write about.
-///
-/// Panics on a path whose extension has no [`CommentSyntax`]: the oracle
-/// scope admits only `.rs` and `.ri`, so such a path means the scope widened
-/// without choosing how its comments are read.
-// G-allow: consumed by check() in-module and by unit tests.
-pub fn known_name_index(sources: &[(String, String)]) -> BTreeSet<String> {
-    let mut out = BTreeSet::new();
-    for (path, content) in sources {
-        let is_ri = path.ends_with(".ri");
-        let syntax = CommentSyntax::for_path(path).unwrap_or_else(|| {
-            panic!(
-                "known_name_index: {path} has no comment syntax; \
-                 in_oracle_scope admits only .rs and .ri sources"
-            )
-        });
-        for line in CodeView::new(content, syntax).lines() {
-            let code = line.code();
-            if is_ri {
-                if let Some(name) = ri_declared_name(code) {
-                    out.insert(name.to_string());
-                }
-            } else {
-                for tok in quoted_tokens(code) {
-                    if is_identifier_shaped(&tok) {
-                        out.insert(tok);
-                    }
-                }
-            }
-        }
-    }
-    out
-}
-
 /// `true` when `path` may carry evidence that a builtin name exists.
 ///
 /// Three roots, and the exclusions matter as much as the inclusions:
@@ -431,197 +180,6 @@ fn in_oracle_scope(path: &str) -> bool {
     (path.starts_with("crates/reify-compiler/src/") && path.ends_with(".rs"))
         || (path.starts_with("crates/reify-compiler/stdlib/") && path.ends_with(".ri"))
         || (path.starts_with("crates/reify-stdlib/src/") && path.ends_with(".rs"))
-}
-
-/// Call-shaped API mentions in one chunk: `(name, 1-based line)`.
-///
-/// A mention is an identifier immediately followed by `(` — the shape of a
-/// claim that the compiler provides a callable of that name. Backticked tokens
-/// with no parens are types, modules, units or constants (`Angle`, `std.math`,
-/// `pi`); admitting them would flood the lane with every prose noun. The left
-/// delimiter must not be `.` or `@`: `solid.volume()` is member access on a
-/// value, and `pipe@region(outer)` (connect.md:52, "The `@` operator creates
-/// ad-hoc ports by designating geometric regions"; docs/reify-language-spec.md:1488,
-/// §D5) is an ad-hoc port/region designator on a value. Both are the same
-/// rule, not a special case for `@`: the lane has no oracle for a selector on
-/// a value, whichever delimiter introduces it, only for free-function claims.
-///
-/// **Format-agnostic by construction** — a byte walk over each line, with no
-/// awareness of headings, fence tags, indented fences, table pipes,
-/// bold-prefixed lists (`**Modify:** `fillet(...)`, `chamfer(...)``), nested
-/// backticks or trailing whitespace. All of those shapes appear in the real
-/// corpus and all of them fall out for free, because nothing here parses
-/// markdown. That is what makes the chunk-path drift guard satisfiable at all:
-/// a structure-aware extractor would go silently blind the first time someone
-/// reflowed a table, and a silently-blind fabrication lane reports clean.
-/// `chunk_call_mention_floor_guard_against_real_chunks` is what defends the
-/// property (module header, "Both scanners are deliberately format-agnostic").
-///
-/// Chunk-side escape: a line carrying a well-formed `pdoccover:allow —
-/// <reason>` documents something deliberately ahead of the implementation, and
-/// its mentions are dropped. A REASONLESS marker drops nothing here — but do
-/// not rely on that alone to keep it reportable, because the five filters
-/// below can still drop the only call-shaped token on the marked line.
-/// [`fabrication_findings`] therefore derives its `allow-missing-reason:`
-/// verdict from the RAW shapes ([`call_shape_sites`]) rather than from this
-/// function's output, so no filter added here can ever narrow that category
-/// (PRD design decision 7 — the escape hatch can never become un-reviewable).
-///
-/// ## The five filters
-///
-/// The MODULE HEADER is canonical for the filter set, its numbering and its
-/// rationale ("Known imprecision — the mention side, not the oracle"). The
-/// same five numbers are used here, and only the implementation notes that
-/// do not belong in the header are spelled out — keep it that way rather
-/// than re-deriving the rationale in both places, which is how the two
-/// drifted to different counts once already.
-///
-/// 1. **`.` left delimiter** and 2. **`@` left delimiter** — one rule with
-///    two delimiters, described above.
-/// 3. **[`reify_syntax::KEYWORDS`] membership** — the language's FULL keyword
-///    table (spec §2.10), not just the declaration keywords [`ri_declared_name`]
-///    parses with: `Trait::fn(args)` in prose about static dispatch reads as
-///    a call to `fn`, and `auto(free)` reads as a call to `auto`; no keyword
-///    is ever a builtin.
-/// 4. **file-scoped [`ri_declared_name`]** — collected over EVERY line of
-///    `content` in a first pass, so a trait body declaring
-///    `fn make_default()` also suppresses the call to it fifteen lines
-///    below. Reuses the ORACLE lane's own grammar rather than re-deriving
-///    one, so `pub fn`, `purpose` and the two-word `structure def` /
-///    `occurrence def` forms are all covered by a function that already has
-///    tests. A name the content never declares AT ALL is untouched — `fn
-///    area(self) { rect_area(w, h) }` still yields `rect_area` as a claim.
-///
-///    FILE scope, not CORPUS scope: a name declared in chunk A and called in
-///    chunk B is a cross-chunk reference to a documented API, not an
-///    example-local definition, so `content` (one chunk) is the unit —
-///    corpus scope would let one chunk's throwaway example silently disarm
-///    every other chunk's claims about that name.
-/// 5. **elided `(...)` argument list** — a fixed five-byte compare: the list
-///    must be EXACTLY `(...)`, not `(..)` or `(..., x)`, with no scanning
-///    for a matching close paren and no nesting awareness. That fixed shape
-///    is exactly why geometry.md:126's `translate(primitive(...), 0, 0,
-///    -h/2)` resolves correctly — the outer `(` is followed by
-///    `primitive(...` so `translate` survives, the inner one by exactly
-///    `(...)` so `primitive` is dropped as the metavariable it is.
-///    Deliberately a false NEGATIVE: a real builtin documented only as
-///    `fillet(...)` stops being seen, accepted under this lane's stated
-///    asymmetry ("take the miss"), and backstopped by
-///    `CHUNK_MENTION_ANCHORS` in tests/pdoccover.rs, which goes RED if the
-///    corpus ever drifts wholesale to the elided form.
-///
-/// All five are syntactic, none models context, and every one can only
-/// REMOVE an accusation, never add one — the safe direction for this lane
-/// (module header, "the existence oracle is deliberately asymmetric").
-///
-/// **Precision beyond that is deliberately deferred.** What remains needs
-/// prose-vs-example-source context that no syntactic rule — line-local or
-/// file-scoped — can decide: a grammar metavariable (`predicate(x)` in a
-/// grammar production), and a user-defined name CALLED inside example
-/// source that the chunk never declares AT ALL (`compute_moi(...)`, unlike
-/// the now-handled `make_default`/`scaled` case above). Do not add a
-/// context-modelling filter here without updating the floor guard's anchor
-/// set. See the module header for the full, dated accounting of what
-/// #5647 narrowed.
-///
-/// Line numbers are 1-based over `str::lines()`, which strips a trailing `\r`,
-/// so CRLF chunks behave identically to LF ones.
-// G-allow: consumed by check() in-module, and by the chunk-path brittle-parse floor guard in tests/pdoccover.rs — a separate crate, so pub is required.
-pub fn chunk_call_mentions(content: &str) -> Vec<(String, usize)> {
-    // Pass 1: every name this chunk's own example source declares, ANYWHERE
-    // in the content — not just on the line currently being scanned in pass
-    // 2. Borrowed from `content`, so no allocation per name.
-    let declared_names: BTreeSet<&str> = content.lines().filter_map(ri_declared_name).collect();
-
-    let mut out = Vec::new();
-    for (idx, line) in content.lines().enumerate() {
-        // A well-formed allow marker suppresses the whole line; a reasonless
-        // one suppresses nothing here, and is reported by
-        // `fabrication_findings` from the RAW sites instead — so none of the
-        // filters below can hide a malformed marker.
-        if allow_marker_reason(line).is_some() {
-            continue;
-        }
-        let bytes = line.as_bytes();
-        for (name, start, end) in call_shape_sites(line) {
-            // `.foo(` is member access, `@foo(` is an ad-hoc port/region
-            // designator — neither is a builtin call.
-            if start > 0 && matches!(bytes[start - 1], b'.' | b'@') {
-                continue;
-            }
-            // A keyword is never a builtin (`Trait::fn(args)`,
-            // `auto(free)`), and a name this CHUNK declares anywhere is
-            // defined by its own example source, not claimed of the
-            // compiler.
-            if reify_syntax::lookup_keyword(name).is_some() || declared_names.contains(name) {
-                continue;
-            }
-            // An argument list that is literally `(...)` is a schematic
-            // placeholder ("any argument of this shape"), not a concrete
-            // call — geometry.md:126's `translate(primitive(...), 0, 0,
-            // -h/2)` names `primitive` as a metavariable, not a claim that
-            // the compiler provides a function literally named `primitive`.
-            // Fixed five-byte compare, no scanning for a matching close
-            // paren, no nesting awareness — deliberately a false NEGATIVE on
-            // a real builtin documented only as `fillet(...)` (module
-            // header, "take the miss").
-            if bytes[end..].starts_with(b"(...)") {
-                continue;
-            }
-            out.push((name.to_string(), idx + 1));
-        }
-    }
-    out
-}
-
-/// Every `ident(` site on one line: `(name, start, end)` byte offsets into
-/// `line`, where `start` is the first byte of the name and `end` the offset of
-/// the `(`.
-///
-/// The raw call SHAPE — the walk-back that finds a name at all, and nothing
-/// else. None of the five narrowing filters [`chunk_call_mentions`] layers on
-/// top is applied here; only [`is_identifier_shaped`], which decides whether
-/// there is a NAME, not whether that name is a claim.
-///
-/// Shared with the reasonless-marker pre-pass in [`fabrication_findings`],
-/// which must see this UNNARROWED view. A malformed `pdoccover:allow` marker
-/// has to stay reportable even when the only call-shaped token on its line is
-/// one the filters drop (`auto(free)`, `pipe@region(x)`,
-/// `translate(primitive(...))`, or a name the chunk declares elsewhere) —
-/// otherwise widening the filters silently shrinks coverage of a category
-/// the gate hard-gates, and PRD design decision 7's guarantee that "the escape
-/// hatch can never become un-reviewable" quietly stops holding. One function
-/// rather than two walks, so the narrowed and raw views can never disagree
-/// about what a call site IS.
-///
-/// Format-agnostic, like everything else on this path: a byte walk, no
-/// markdown awareness.
-fn call_shape_sites(line: &str) -> Vec<(&str, usize, usize)> {
-    let bytes = line.as_bytes();
-    let mut out = Vec::new();
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] != b'(' {
-            i += 1;
-            continue;
-        }
-        // Walk back over the identifier immediately preceding the paren.
-        let end = i;
-        let mut start = end;
-        while start > 0 && is_word_byte(bytes[start - 1]) {
-            start -= 1;
-        }
-        i += 1;
-        if start == end {
-            continue; // `(` not preceded by an identifier
-        }
-        let name = &line[start..end];
-        if !is_identifier_shaped(name) {
-            continue;
-        }
-        out.push((name, start, end));
-    }
-    out
 }
 
 // -----------------------------------------------------------------------
@@ -662,7 +220,7 @@ struct CensusName {
 /// legitimately satisfy — the same "no correct resolution" defect the
 /// `#[cfg(test)]` exclusion exists to prevent — and, being possibly non-ASCII
 /// (`"µm"`, `"°C"` are entirely plausible tokens in a *units* file), it would
-/// then be matched against ~8MB of chunk prose by [`contains_word`], whose
+/// then be matched against ~8MB of chunk prose by [`contains_word`](crate::scan_util::contains_word), whose
 /// boundary alphabet is ASCII and which can therefore never report such a token
 /// documented anyway.
 ///
