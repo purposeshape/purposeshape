@@ -177,6 +177,7 @@ impl Executor {
     ) -> Self {
         let core = CoreId::fresh();
         store.recount();
+        let counters = Counters::default();
         Self {
             core,
             kinds,
@@ -189,18 +190,18 @@ impl Executor {
             debug_mode,
             reruns: Reruns::new(rerun_claims),
             lookups: BTreeMap::new(),
-            confirming: Confirming::default(),
+            confirming: Confirming::new(counters.bookkeeping()),
             tasks: BTreeMap::new(),
             resolving: BTreeSet::new(),
             deferring: BTreeMap::new(),
-            waits: Waits::default(),
+            waits: Waits::new(counters.bookkeeping()),
             restarted: Vec::new(),
             in_progress: InProgress::default(),
             readings: BTreeMap::new(),
             intermediates: Intermediates::default(),
             ready: ReadyQueue::default(),
             requests: Requests::new(core),
-            counters: Counters::default(),
+            counters,
             events: Vec::new(),
             in_flight: InFlight::default(),
             resources: Resources::new(core),
@@ -537,13 +538,16 @@ impl Executor {
 
     /// Every node in progress: a lookup, a body, a path waiting on its
     /// parent's answer, or a node deferring to its path in another state.
+    /// Each node it gives is a bookkeeping step.
     fn nodes_in_progress(&self) -> impl Iterator<Item = &NodeKey> {
+        let counters = &self.counters;
         self.lookups
             .keys()
             .chain(self.confirming.rechecks())
             .chain(self.tasks.keys())
             .chain(&self.resolving)
             .chain(self.deferring.keys())
+            .inspect(move |_| counters.count_bookkeeping_steps(1))
     }
 
     /// Whether `key` is among `nodes_in_progress`, found without walking
@@ -2383,7 +2387,7 @@ impl Drop for Executor {
         }
         self.reruns.clear();
         self.lookups.clear();
-        self.confirming = Confirming::default();
+        self.confirming = Confirming::new(self.counters.bookkeeping());
         self.readings.clear();
         self.intermediates.clear();
         self.indexes.clear();

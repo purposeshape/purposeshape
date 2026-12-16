@@ -235,9 +235,12 @@ fn ending_a_request_counts_a_bookkeeping_step_for_each_node_in_progress_it_withd
     let names: Vec<_> = (0..N)
         .map(|at| (format!("side{at}"), format!("box{at}")))
         .collect();
-    let inputs = names.iter().zip(1_i64..).flat_map(|((side, name), length)| {
-        [toy::named(side, length), toy::root(name, toy::shape(side))]
-    });
+    let inputs = names
+        .iter()
+        .zip(1_i64..)
+        .flat_map(|((side, name), length)| {
+            [toy::named(side, length), toy::root(name, toy::shape(side))]
+        });
     let snapshot = core.snapshot(inputs);
     let roots: Vec<_> = names.iter().map(|(_, name)| name.as_str()).collect();
     let request = core.evaluate(&snapshot, toy::roots(&roots), Budget::unlimited());

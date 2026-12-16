@@ -1,6 +1,8 @@
 //! What the core counts, for tests to assert on in place of time.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::kind_id::KindId;
 
@@ -16,6 +18,7 @@ pub struct Counters {
     determinism_reruns: u64,
     reruns_not_compared_by_bits: u64,
     results_trimmed: u64,
+    bookkeeping: Bookkeeping,
 }
 
 impl Counters {
@@ -106,6 +109,26 @@ impl Counters {
         self.results_trimmed
     }
 
+    /// How many steps the core has taken in its own bookkeeping between
+    /// bodies that no other counter counts: each wait followed and each
+    /// node visited to keep track of which work in progress is still
+    /// awaited and to withdraw work that is not; and each entry or recorded
+    /// read examined to decide what a confirmation does next, beyond those
+    /// that index entries touched already counts.
+    pub fn bookkeeping_steps(&self) -> u64 {
+        self.bookkeeping.steps()
+    }
+
+    /// The tally `bookkeeping_steps` reads, for a reader that takes such
+    /// steps to count them where it reads.
+    pub(crate) fn bookkeeping(&self) -> Bookkeeping {
+        self.bookkeeping.clone()
+    }
+
+    pub(crate) fn count_bookkeeping_steps(&self, count: u64) {
+        self.bookkeeping.count(count);
+    }
+
     pub(crate) fn count_body_run(&mut self, kind: KindId) {
         *self.body_runs.entry(kind).or_default() += 1;
     }
@@ -152,6 +175,24 @@ impl Counters {
 
     pub(crate) fn count_results_trimmed(&mut self, count: u64) {
         self.results_trimmed += count;
+    }
+}
+
+/// The one tally of `Counters::bookkeeping_steps`. Each reader of the
+/// core's bookkeeping holds a clone of it and counts each step where it
+/// takes it, so no caller has to remember to count what it asked for. It
+/// is shared through an atomic, so a core stays `Send`.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Bookkeeping(Arc<AtomicU64>);
+
+impl Bookkeeping {
+    /// Counts `steps` bookkeeping steps.
+    pub fn count(&self, steps: u64) {
+        self.0.fetch_add(steps, Ordering::Relaxed);
+    }
+
+    fn steps(&self) -> u64 {
+        self.0.load(Ordering::Relaxed)
     }
 }
 
