@@ -29,10 +29,10 @@ pub(crate) struct DefinitionNames<'t, 'm> {
     /// The contracts of the module that declares `own`, where its type
     /// parameters' bounds are written.
     bounds: &'t TraitContracts,
-    /// The top-level fields a bare name binds to in the module whose text
-    /// the unit is, as `calls` is chosen: a definition's own unit names its
-    /// module's fields, an inherited member the conformer's, and a sub's
-    /// braces the writer's.
+    /// The top-level fields a bare name binds to in the module whose scope
+    /// the unit compiles in, as `calls` is chosen: a definition's own unit
+    /// names its module's fields, an inherited member the conformer's, not
+    /// the trait's, and a sub's braces the writer's.
     fields: &'t [&'m CompiledField],
     /// The meta block a `meta.key` read resolves against: the existing
     /// compile's record of `own`'s block (`TopologyTemplate::meta`) for a
