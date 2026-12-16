@@ -45,7 +45,8 @@
 //!
 //! It also pins the eval-only block (forms no compile-layer slot sees), the
 //! named-dimension list against `reify_core::NAMED_DIMENSIONS`, the chunk's cite
-//! floors, and the `<!-- LENGTH-ARGS-XREF -->` pointer to the geometry chunk.
+//! floors, and the topics its two pointers name: `<!-- LENGTH-ARGS-XREF -->` the
+//! geometry chunk's, `<!-- ANGLES-XREF -->` the angles chunk's.
 //!
 //! The angle and torque sections live in angles.md; their checks are
 //! `angles_chunk_smoke.rs`.
@@ -59,9 +60,10 @@
 //!   (```` ```reify ```` / ```` ```reify-rejected ```` /
 //!   ```` ```reify-rejected-at-eval ````), the one-cite-per-line format, the
 //!   inert HTML-comment marker that opens the named-dimension list
-//!   (`<!-- NAMED-DIMENSIONS -->`), and the `<!-- LENGTH-ARGS-XREF -->` marker
-//!   with the backticked topic its region must name, all of which are house
-//!   convention precisely so the surrounding wording stays free to change.
+//!   (`<!-- NAMED-DIMENSIONS -->`), and the `<!-- LENGTH-ARGS-XREF -->` and
+//!   `<!-- ANGLES-XREF -->` markers with the backticked topic each region must
+//!   name, all of which are house convention precisely so the surrounding
+//!   wording stays free to change.
 //! - **Compile-acceptance is a parse/shape/slot result, not a full signature
 //!   check.** A `structure def` body types an unresolved call from its FIRST
 //!   argument's `result_type`, so an unknown call NAME is not itself an error —
@@ -75,7 +77,6 @@
 //!   those cites resolve.
 
 use std::collections::BTreeSet;
-use std::path::Path;
 
 use reify_core::NAMED_DIMENSIONS;
 use reify_core::units::LENGTH_MIGRATION_HINT;
@@ -83,7 +84,9 @@ use reify_test_support::LENGTH_SLOT_DIAGNOSTIC_MARKER;
 
 use crate::callable_registries::{phantom_name_panic, registry_family};
 use crate::chunk_cite_gate::assert_cited_paths_resolve;
-use crate::chunk_io::{GEOMETRY_CHUNK_PATH, UNITS_CHUNK_PATH, read_chunk};
+use crate::chunk_io::{
+    ANGLES_CHUNK_PATH, GEOMETRY_CHUNK_PATH, UNITS_CHUNK_PATH, assert_region_names_topic, read_chunk,
+};
 use crate::chunk_markdown::section_body;
 use crate::doc_forms::{callee_names, fence_call_forms, unfenced_code_spans};
 use crate::rejected_forms::{
@@ -492,33 +495,46 @@ const LENGTH_ARGS_XREF_MARKER: &str = "<!-- LENGTH-ARGS-XREF -->";
 /// What [`LENGTH_ARGS_XREF_MARKER`]'s region is called in a failure message.
 const LENGTH_ARGS_XREF_TITLE: &str = "length-argument catalogue cross-reference";
 
-/// The topic that retrieves the chunk holding the length-argument catalogue:
-/// [`GEOMETRY_CHUNK_PATH`]'s filename stem, which `fence_gate`'s check 4 holds
-/// equal to the topic serving that file.
-fn length_args_catalogue_topic() -> &'static str {
-    Path::new(GEOMETRY_CHUNK_PATH)
-        .file_stem()
-        .and_then(|stem| stem.to_str())
-        .unwrap_or_else(|| panic!("{GEOMETRY_CHUNK_PATH} must have a UTF-8 filename stem"))
+/// Line that opens units.md's pointer to the chunk the angle and torque
+/// sections were split into.
+const ANGLES_XREF_MARKER: &str = "<!-- ANGLES-XREF -->";
+
+/// What [`ANGLES_XREF_MARKER`]'s region is called in a failure message.
+const ANGLES_XREF_TITLE: &str = "Angles and Torque cross-reference";
+
+/// Assert units.md's region opened by `marker` names the topic that retrieves
+/// the chunk at `destination`.
+fn assert_units_xref_names_topic(marker: &str, title: &str, destination: &'static str) {
+    let region = section_body(
+        &read_chunk(UNITS_CHUNK_PATH),
+        marker,
+        UNITS_CHUNK_PATH,
+        title,
+    );
+    assert_region_names_topic(
+        &region,
+        &format!("{UNITS_CHUNK_PATH}'s `{marker}` region"),
+        destination,
+    );
 }
 
 /// units.md routes a reader to the length-argument catalogue's topic (scope: module header).
 #[test]
 fn units_chunk_points_at_the_geometry_length_argument_catalogue() {
-    let region = section_body(
-        &read_chunk(UNITS_CHUNK_PATH),
+    assert_units_xref_names_topic(
         LENGTH_ARGS_XREF_MARKER,
-        UNITS_CHUNK_PATH,
         LENGTH_ARGS_XREF_TITLE,
+        GEOMETRY_CHUNK_PATH,
     );
+}
 
-    let topic_key = format!("`{}`", length_args_catalogue_topic());
-    assert!(
-        region.contains(&topic_key),
-        "{UNITS_CHUNK_PATH}'s `{LENGTH_ARGS_XREF_MARKER}` region never names topic {topic_key}, \
-         which retrieves {GEOMETRY_CHUNK_PATH} — a pointer that names no destination points \
-         nowhere. FIX: route the reader to topic {topic_key} of `reify_language_reference`."
-    );
+/// units.md routes a reader to the topic holding the angle rule and the torque
+/// spelling, which were split out of it (scope: module header). A rename or
+/// merge of that topic moves [`ANGLES_CHUNK_PATH`], so the pointer reds here
+/// instead of sending the reader to a topic that no longer exists.
+#[test]
+fn units_chunk_points_at_the_angles_chunk() {
+    assert_units_xref_names_topic(ANGLES_XREF_MARKER, ANGLES_XREF_TITLE, ANGLES_CHUNK_PATH);
 }
 
 /// The constructors units.md names as caught only at build/eval time really are

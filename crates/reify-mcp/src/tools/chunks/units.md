@@ -428,11 +428,12 @@ dimensioning an unfamiliar signature.
 Worked, compile-gated exemplar: `examples/best_practices/dimensioned_arguments.ri`.
 
 ## Angles and Torque
+<!-- ANGLES-XREF -->
 
-An angle argument takes an `Angle`: write `45deg` or `1.5rad`, never a bare number, which is
-rejected. A torque is `5Nm` or `5N*m/rad`; `5N*m` is an Energy. Both rules, every angle position
-they cover and the diagnostics they print are in the `angles` chunk — topic `angles` of
-`reify_language_reference`.
+At a geometry-operation or topology-selector angle position, write `45deg` or `1.5rad`; a bare
+number there is rejected. A torque is `5Nm` or `5N*m/rad`; `5N*m` is an Energy. Every angle
+position the rule covers, where a bare angle is still accepted, and the diagnostics both rules
+print are in the `angles` chunk — topic `angles` of `reify_language_reference`.
 
 ## Turning a Ratio into an Angle (and Back)
 

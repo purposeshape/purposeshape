@@ -34,8 +34,9 @@
 //!
 //! This file owns the rest: the interference/clearance oracle checked against
 //! the compiler's registries with its documented arities cross-checked against
-//! the worked fences, the length-argument catalogue's names, and the GD&T
-//! section's worked-example claim. The measurement queries and the topology
+//! the worked fences, the length-argument catalogue's names, the
+//! `<!-- ANGLES-XREF -->` pointer's topic, and the GD&T section's
+//! worked-example claim. The measurement queries and the topology
 //! selectors have their own chunks and their own modules,
 //! `measurement_chunk_smoke.rs` and `topology_chunk_smoke.rs`.
 //!
@@ -94,7 +95,10 @@ use reify_test_support::{compile_source_with_stdlib, errors_only};
 
 use crate::callable_registries::{phantom_name_panic, registry_family};
 use crate::chunk_cite_gate::{assert_cited_paths_resolve, cited_source_paths};
-use crate::chunk_io::{GEOMETRY_CHUNK_PATH as CHUNK_PATH, read_chunk, repo_root, report};
+use crate::chunk_io::{
+    ANGLES_CHUNK_PATH, GEOMETRY_CHUNK_PATH as CHUNK_PATH, assert_region_names_topic, read_chunk,
+    repo_root, report,
+};
 use crate::chunk_markdown::{catalogue_table_names, catalogue_table_rows, section_body};
 use crate::doc_forms::{
     arity_drift, call_forms, callee_names, documented_signature_arities, fence_arities,
@@ -559,6 +563,29 @@ fn documented_call_names_in_the_length_section_are_real_registry_entries() {
             )
         );
     }
+}
+
+/// Line that opens geometry.md's pointer to the chunk holding the angle rule.
+const ANGLES_XREF_MARKER: &str = "<!-- ANGLES-XREF -->";
+
+/// geometry.md routes a reader who meets an angle argument to the topic that
+/// states the angle rule. A rename or merge of that topic moves
+/// [`ANGLES_CHUNK_PATH`], so the pointer reds here instead of sending the
+/// reader to a topic that no longer exists. Topic routing only: what the angle
+/// rule says is `angles_chunk_smoke.rs`'s.
+#[test]
+fn geometry_chunk_points_at_the_angles_chunk() {
+    let region = section_body(
+        &read_chunk(CHUNK_PATH),
+        ANGLES_XREF_MARKER,
+        CHUNK_PATH,
+        "angle-argument cross-reference",
+    );
+    assert_region_names_topic(
+        &region,
+        &format!("{CHUNK_PATH}'s `{ANGLES_XREF_MARKER}` region"),
+        ANGLES_CHUNK_PATH,
+    );
 }
 
 /// Minimum distinct CALL names the LENGTH-ARGUMENTS section's ```reify fence
