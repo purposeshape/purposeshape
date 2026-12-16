@@ -1266,6 +1266,9 @@ assert "a complete PATH produces no missing-tool refusal (control)"        b3c_n
 #   lingerer    releases the PORT on -TERM and keeps running
 #   grandchild  a separate forked python holds the port, not the spawned child
 #   escapee     the listener escapes the process group entirely (a real leak)
+#   jammed      as escapee, but after readiness the listener stops accepting
+#               while staying bound with a full accept queue: every later
+#               connect hangs instead of being refused
 #
 # Writes TWO files: <path> (the bash entry point) and <path>.py (the responder).
 # The responder is a separate file rather than a heredoc so the entry point can
@@ -1283,6 +1286,7 @@ import os
 import signal
 import socket
 import sys
+import threading
 import time
 
 PORT = int(sys.argv[1])
@@ -1396,10 +1400,25 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+        if FLAG == "--jam-after-ready":
+            # THE READINESS ANSWER WAS THE LAST THING THIS LISTENER ACCEPTS. The
+            # shutdown runs on its OWN thread: shutdown() blocks until
+            # serve_forever() returns, and this handler runs on a thread
+            # serve_forever() spawned, so calling it inline deadlocks.
+            threading.Thread(target=_server.shutdown, daemon=True).start()
+
     do_GET = do_POST
 
 
 _server = http.server.ThreadingHTTPServer(("127.0.0.1", PORT), Handler)
+
+if FLAG == "--jam-after-ready":
+    # A BACKLOG OF 0 QUEUES EXACTLY ONE CONNECT. Once nothing accepts from it
+    # any more, that one slot fills and every later SYN is dropped, so a client
+    # connect neither succeeds nor is refused: it hangs until the client's own
+    # timeout. That is the loopback shape of a serve that is wedged but still
+    # bound.
+    _server.socket.listen(0)
 
 if FLAG == "--linger-on-term":
     # CLOSES THE LISTENER ON TERM BUT KEEPS RUNNING. The blind spot a port-only
@@ -1418,6 +1437,14 @@ if FLAG == "--linger-on-term":
     signal.signal(signal.SIGTERM, _close_and_linger)
 
 _server.serve_forever()
+
+if FLAG == "--jam-after-ready":
+    # serve_forever() returned because the shutdown thread asked it to. No
+    # server_close(): the socket stays BOUND and LISTENING and is never accepted
+    # from again, which is the whole fixture.
+    note("stub-jammed=[1]")
+    while True:
+        time.sleep(3600)
 STUBPY
 
     cat > "$path" <<'STUB'
@@ -1499,6 +1526,13 @@ STUB
             # also the realistic one. Records its own pgid under a distinct key
             # so this suite's cleanup can still reap it.
             echo 'setsid bash -c '"'"'printf "stub-escapee-pgid=[%s]\n" "$$" >> "$REIFY_JC_SERVE_WITNESS"; exec python3 "$1" "$2" "$3"'"'"' _ "$0.py" "$STUB_PORT" jcodemunch-mcp &' >> "$path"
+            echo 'exec sleep 600' >> "$path" ;;
+        jammed)
+            # `escapee`'s shape exactly — the listener is in a session of its
+            # own, so it outlives both signals and shares the witness key
+            # `_reap_stub_groups` sweeps — but the responder stops accepting
+            # once it has answered the readiness probe. See --jam-after-ready.
+            echo 'setsid bash -c '"'"'printf "stub-escapee-pgid=[%s]\n" "$$" >> "$REIFY_JC_SERVE_WITNESS"; exec python3 "$1" "$2" "$3" "$4"'"'"' _ "$0.py" "$STUB_PORT" jcodemunch-mcp --jam-after-ready &' >> "$path"
             echo 'exec sleep 600' >> "$path" ;;
         *)
             echo "mk_stub_serve: unknown mode '$mode'" >&2; return 1 ;;
@@ -2385,5 +2419,46 @@ assert "a leak on an otherwise-successful run exits non-zero"                b7_
 assert "a leak does not mask the wrapped command's own failing status"       b7_leak_preserves_status
 assert "a leak is still reported when the wrapped command failed"            b7_leak_still_reported
 assert "a leak does not overwrite the 143 a SIGTERM already committed to"   b7_leak_preserves_signal_status
+
+# -- a listener that is bound but no longer accepting -------------------------
+#
+# A port that does not ANSWER is not a port that is FREE. The `jammed` stub keeps
+# its listener bound after readiness and never accepts again, so its accept
+# queue fills and every later connect hangs until the probe's own bound expires.
+# A teardown that reads "the probe did not connect" as "nothing is listening"
+# walks away from a serve that is still holding the port. Driven against the
+# scaled RW_TEARDOWN_* pair set above, which b7_leak_preserves_signal_status's
+# run has just exercised.
+rw_run jammed true
+B7J_ERR="$RW_ERR"; B7J_RC="$RW_RC"; B7J_PORT="$RW_PORT"; B7J_WITNESS="$RW_WITNESS"
+# Observed IMMEDIATELY after the run, like B7L_STILL_HELD, and by process group
+# rather than by port: this suite's own port probe is not what is on trial here.
+B7J_STILL_RUNNING=0
+B7J_PGID="$(witness_field "$B7J_WITNESS" stub-escapee-pgid)"
+if [ -n "$B7J_PGID" ] && kill -0 -- "-$B7J_PGID" 2>/dev/null; then
+    B7J_STILL_RUNNING=1
+fi
+
+# ANTI-VACUITY, structural on purpose: the stub really stopped accepting while
+# still bound, and it outlived teardown. Neither fact is read off the wrapper's
+# own output.
+b7_jam_fixture_real() {
+    has_line "$B7J_WITNESS" "stub-jammed=[1]" || return 1
+    [ "$B7J_STILL_RUNNING" = "1" ] && return 0
+    echo "the jammed stub did not outlive teardown, so there is no leak to report and the jammed assertions are vacuous"
+    return 1
+}
+b7_jam_reported()   { has_line "$B7J_ERR" "$M_LEAKED"; }
+b7_jam_names_port() { leak_report_has "$B7J_ERR" "$B7J_PORT"; }
+b7_jam_nonzero() {
+    [ "$B7J_RC" -ne 0 ] && return 0
+    printf '%s\n' "a run that left a jammed listener holding the port still exited 0" "$(cat "$B7J_ERR")"
+    return 1
+}
+
+assert "the jammed stub stops accepting yet stays bound past teardown (anti-vacuity)"  b7_jam_fixture_real
+assert "a listener whose accept queue is full is reported $M_LEAKED, not taken for a free port"  b7_jam_reported
+assert "the jammed-listener leak report names the port"                      b7_jam_names_port
+assert "a jammed-listener leak on an otherwise-successful run exits non-zero" b7_jam_nonzero
 
 test_summary
