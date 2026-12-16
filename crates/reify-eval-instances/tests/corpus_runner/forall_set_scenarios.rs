@@ -9,51 +9,29 @@
 
 use std::fs;
 
-use reify_core::{InstancePath, PathElement, PathStep};
-use reify_eval_instances::{Host, HostAnswer, MemberKinds, Settings, VerdictAnswer};
-use reify_eval_source::DefinitionList;
+use reify_core::{PathElement, PathStep};
+use reify_eval_instances::{HostAnswer, MemberKinds, VerdictAnswer};
 use reify_ir::Value;
 
 use crate::corpus_tree::corpus_root;
-use crate::debug_mode::assert_quiet;
-use crate::ordered_answers::{satisfied, violated};
-use crate::scenario_builders::{compiled, in_entry, path};
+use crate::ordered_answers::{answers, assert_in_both_orders, satisfied, violated};
+use crate::scenario_builders::path;
 
 /// The corpus entry whose block over a set of plates these scenarios ask.
 const PLATES_ENTRY: &str = "collections/forall-block-over-a-set-gives-one-verdict-per-element.ri";
 
-/// What a fresh host, loaded with `definitions` at `Asm`, answers at each
-/// of `paths`, asked in that order.
-fn asked(definitions: &DefinitionList, paths: &[InstancePath]) -> Vec<HostAnswer> {
-    let mut host = Host::debugging();
-    let loaded = host.load(
-        definitions,
-        &MemberKinds::built(),
-        &[in_entry("Asm")],
-        &Settings::default(),
-    );
-    let answers = paths
-        .iter()
-        .map(|at| {
-            host.answer(&loaded, at)
-                .unwrap_or_else(|error| panic!("`{at}` can be asked: {error}"))
-        })
-        .collect();
-    assert_quiet(&mut host);
-    answers
-}
-
-/// The path of the verdict of the block `block` about the set's member
-/// `member`: the block's path, then the member by its element key. Its text
-/// parses back to it.
-fn verdict_about(block: &str, member: &Value) -> InstancePath {
+/// The text of the path of the verdict of the block `block` about the set's
+/// member `member`: the block's path, then the member by its element key.
+/// The text parses back to that path.
+fn verdict_about(block: &str, member: &Value) -> String {
     let at = path(block)
         .then(PathStep::Element(PathElement::SetMember(
             member.element_key(),
         )))
         .expect("an element may follow a constraint");
-    assert_eq!(path(&at.to_string()), at, "`{at}` parses back");
-    at
+    let text = at.to_string();
+    assert_eq!(path(&text), at, "`{text}` parses back");
+    text
 }
 
 /// A plate's thickness `t`, in millimetres.
@@ -75,35 +53,31 @@ fn thickness_mm(plate: &Value) -> f64 {
 fn a_forall_blocks_verdicts_over_a_set_are_addressed_by_their_elements() {
     let source = fs::read_to_string(corpus_root().join(PLATES_ENTRY))
         .unwrap_or_else(|error| panic!("`{PLATES_ENTRY}` is readable: {error}"));
-    let definitions = compiled(&source);
-    let [HostAnswer::Value(Value::Set(members))] = &asked(&definitions, &[path("Asm.s")])[..]
+    let built = MemberKinds::built();
+    let [HostAnswer::Value(Value::Set(members))] =
+        &answers(&source, "Asm", &built, None, &["Asm.s"])[..]
     else {
         panic!("`Asm.s` is a set of plates");
     };
     assert_eq!(members.len(), 2, "{members:?}");
 
-    let expected: Vec<(InstancePath, HostAnswer)> = members
+    let paths: Vec<String> = members
         .iter()
-        .map(|plate| {
+        .map(|plate| verdict_about("Asm/constraint[0]", plate))
+        .collect();
+    let expected: Vec<(&str, HostAnswer)> = members
+        .iter()
+        .zip(&paths)
+        .map(|(plate, at)| {
             let answer = match thickness_mm(plate).round() as i64 {
                 1 => violated(),
                 2 => satisfied(),
                 other => panic!("the set holds the 1 mm and 2 mm plates, not {other} mm"),
             };
-            (verdict_about("Asm/constraint[0]", plate), answer)
+            (at.as_str(), answer)
         })
         .collect();
-    let in_order: Vec<InstancePath> = expected.iter().map(|(at, _)| at.clone()).collect();
-    let reversed: Vec<InstancePath> = in_order.iter().rev().cloned().collect();
-    let forward = asked(&definitions, &in_order);
-    let backward = asked(&definitions, &reversed);
-    for ((at, answer), (forward, backward)) in expected
-        .iter()
-        .zip(forward.iter().zip(backward.iter().rev()))
-    {
-        assert_eq!(forward, answer, "`{at}` asked in order");
-        assert_eq!(backward, answer, "`{at}` asked in reverse");
-    }
+    assert_in_both_orders(&source, "Asm", &built, None, &expected);
 }
 
 /// A verdict's state, an undetermined one whatever its class.
@@ -131,46 +105,77 @@ fn conjunction(states: &[State]) -> State {
     states.iter().copied().max().unwrap_or(State::Satisfied)
 }
 
-/// `Asm`, with a set of two `Int`s, a block over it whose constraint is
-/// `predicate` and the expression form of the same quantifier, `before`
-/// written first.
-fn block_and_expression(before: &str, predicate: &str) -> String {
+/// Text spliced into `Asm`'s source besides its set and its two forms of
+/// the quantifier.
+#[derive(Clone, Copy)]
+struct Splice {
+    /// Definitions written before `Asm`.
+    before: &'static str,
+    /// Subs declared in `Asm`, before its set.
+    subs: &'static str,
+}
+
+/// Nothing besides the set and the two forms.
+const PLAIN: Splice = Splice {
+    before: "",
+    subs: "",
+};
+
+/// A ring of two `Node`s, each one's `inp` the other's `out`, so a read of
+/// `a.out` reads a cycle.
+const RING: Splice = Splice {
+    before: "structure def Node { param inp : Int = 0   pub let out : Int = inp }\n",
+    subs: "    sub a : Node { inp = self.b.out }\n    sub b : Node { inp = self.a.out }\n",
+};
+
+/// `Asm`, with a param `n` and no value for it, a set of two `Int`s, a
+/// block over the set whose constraint is `predicate` and the expression
+/// form of the same quantifier, `splice` spliced in.
+fn block_and_expression(splice: Splice, predicate: &str) -> String {
+    let Splice { before, subs } = splice;
     format!(
         "{before}structure def Asm {{\n    param n : Int\n{subs}    let s = set{{1, 2}}\n    \
-         forall x in s : constraint {predicate}\n    constraint forall x in s: {predicate}\n}}\n",
-        subs = if before.is_empty() {
-            ""
-        } else {
-            "    sub a : Node { inp = self.b.out }\n    sub b : Node { inp = self.a.out }\n"
-        },
+         forall x in s : constraint {predicate}\n    constraint forall x in s: {predicate}\n}}\n"
     )
 }
 
 /// Property I10: the conjunction of a block's per-element verdicts over a
-/// set is the verdict of the expression form over the same set, when every
+/// set is the verdict of the expression form over the same set: when every
 /// element holds, when one does not, when none can be decided because `n`
-/// has no value, and when each reads a cycle.
+/// has no value, when each reads a cycle, when one does not hold and the
+/// other cannot be decided, and when one cannot be decided and the other
+/// holds. Each case gives the block's verdicts about `1` and `2`, then the
+/// expression form's.
 #[test]
 fn the_conjunction_of_a_forall_blocks_verdicts_over_a_set_is_the_expression_forms_verdict() {
-    let ring = "structure def Node { param inp : Int = 0   pub let out : Int = inp }\n";
+    use State::{Failed, Satisfied, Undetermined, Violated};
     let cases = [
-        ("", "x > 0", State::Satisfied),
-        ("", "x > 1", State::Violated),
-        ("", "x > n", State::Undetermined),
-        (ring, "x > a.out", State::Failed),
+        (PLAIN, "x > 0", [Satisfied, Satisfied], Satisfied),
+        (PLAIN, "x > 1", [Violated, Satisfied], Violated),
+        (PLAIN, "x > n", [Undetermined, Undetermined], Undetermined),
+        (RING, "x > a.out", [Failed, Failed], Failed),
+        (PLAIN, "x > 1 and x > n", [Violated, Undetermined], Violated),
+        (
+            PLAIN,
+            "x > 1 or x > n",
+            [Undetermined, Satisfied],
+            Undetermined,
+        ),
     ];
     let members = [Value::Int(1), Value::Int(2)];
-    for (before, predicate, expected) in cases {
-        let source = block_and_expression(before, predicate);
-        let definitions = compiled(&source);
-        let mut paths: Vec<InstancePath> = members
+    let built = MemberKinds::built();
+    for (splice, predicate, block_states, expected) in cases {
+        let source = block_and_expression(splice, predicate);
+        let mut texts: Vec<String> = members
             .iter()
             .map(|member| verdict_about("Asm/constraint[0]", member))
             .collect();
-        paths.push(path("Asm/constraint[1]"));
-        let answers = asked(&definitions, &paths);
+        texts.push("Asm/constraint[1]".to_owned());
+        let paths: Vec<&str> = texts.iter().map(String::as_str).collect();
+        let answers = answers(&source, "Asm", &built, None, &paths);
         let (expression, per_element) = answers.split_last().expect("the expression form's");
         let states: Vec<State> = per_element.iter().map(state).collect();
+        assert_eq!(states, block_states, "`{predicate}`: {per_element:?}");
         assert_eq!(
             conjunction(&states),
             state(expression),
