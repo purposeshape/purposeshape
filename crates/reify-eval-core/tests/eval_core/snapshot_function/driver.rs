@@ -8,8 +8,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use reify_eval_core::{
-    Budget, Builder, Core, Event, Kind, KindId, Path, Read, Request, RequestError, RequestId,
-    Snapshot, Store, Turn,
+    Answer, Budget, Builder, Core, DisplayRuns, Event, Kind, KindId, Path, Read, Request,
+    RequestError, RequestId, Snapshot, Store, Turn,
 };
 
 use super::family::{Asks, DemandId, EditId, Family, Made, SnapshotNo};
@@ -18,6 +18,7 @@ use crate::logged::{Logging, Runs, start_log};
 use crate::probe::Probe;
 use crate::sequences::design::{Inputs, ModelPath, Val, to_core};
 use crate::sequences::seen::Seen;
+use crate::slow::Slow;
 use crate::toy::{self, Plain, Wrap};
 
 /// What one step showed the host, with the host's account around it.
@@ -64,8 +65,23 @@ impl Played {
     pub fn ended_before(&self, at: usize, request: RequestNo) -> bool {
         self.told[..at].iter().any(|told| match told {
             Told::Ended { request: ended, .. } => *ended == request,
-            Told::Answered { .. } => false,
+            Told::Answered { .. } | Told::Shown { .. } => false,
         })
+    }
+
+    /// What `request` was told at `path` among the first `at` things the
+    /// step showed, final and pending answers, in order.
+    pub fn seen_before(&self, at: usize, request: RequestNo, path: &Path) -> Vec<&Seen> {
+        let told = self.told[..at].iter().filter_map(|told| match told {
+            Told::Answered {
+                request: to,
+                path: answered,
+                seen,
+                ..
+            } if *to == request && answered == path => Some(seen),
+            Told::Answered { .. } | Told::Ended { .. } | Told::Shown { .. } => None,
+        });
+        told.collect()
     }
 
     /// Whether `request` was told `path` among the first `at` things the
@@ -77,7 +93,7 @@ impl Played {
                 path: answered,
                 ..
             } => *to == request && answered == path,
-            Told::Ended { .. } => false,
+            Told::Ended { .. } | Told::Shown { .. } => false,
         })
     }
 }
@@ -99,6 +115,9 @@ pub enum Told {
         /// none where it held no value of the request's snapshot then.
         reads: Option<Vec<Read>>,
     },
+    /// An intermediate answer (contract 9): recorded apart, never judged
+    /// as an answer told.
+    Shown { request: RequestNo, path: Path },
     Ended {
         request: RequestNo,
         error: RequestError,
@@ -115,26 +134,41 @@ pub struct Disagreement {
 
 /// What a step is measured by, at one moment or between two: the core's
 /// work, with the body runs of each kind `kinds_counted` names; the
-/// sections it started; and, where the session's runs are logged, the run
-/// log.
+/// display runs of each of those kinds, which are never body runs (as
+/// ruled, esc-10574-4); the sections it started; and, where the session's
+/// runs are logged, the run log, which a display run passes through too.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Counts {
     pub work: toy::Work,
+    pub displays: BTreeMap<KindId, DisplayRuns>,
     pub sections: u64,
     pub runs: Option<Runs>,
     /// The results trimming has removed from the store.
     pub trimmed: u64,
+    /// The transient faults slow sections met, each failing its run
+    /// outside the inputs (`Move::Fault`).
+    pub faults_met: u64,
 }
 
 impl Counts {
     /// What was counted from `before` to this.
     pub fn since(&self, before: &Counts) -> Counts {
         let runs = self.runs.as_ref().zip(before.runs.as_ref());
+        let displays = self.displays.iter().map(|(kind, now)| {
+            let then = before.displays.get(kind).copied().unwrap_or_default();
+            let since = DisplayRuns {
+                started: now.started - then.started,
+                ran_to_end: now.ran_to_end - then.ran_to_end,
+            };
+            (*kind, since)
+        });
         Counts {
             work: self.work.since(&before.work),
+            displays: displays.collect(),
             sections: self.sections - before.sections,
             runs: runs.map(|(now, before)| now.since(before)),
             trimmed: self.trimmed - before.trimmed,
+            faults_met: self.faults_met - before.faults_met,
         }
     }
 }
@@ -147,18 +181,19 @@ pub struct HeldDemand {
     pub asks: Asks,
 }
 
-/// Every kind whose body runs a session counts: the toy kinds and the
-/// probe.
+/// Every kind whose body runs a session counts: the toy kinds, the probe
+/// and slow.
 pub fn kinds_counted() -> Vec<KindId> {
     let toys = toy::TOY_KINDS.iter().map(|(kind, _)| *kind);
-    toys.chain([Probe::ID]).collect()
+    toys.chain([Probe::ID, Slow::ID]).collect()
 }
 
-/// `kinds` and the probe, registered as `W` wraps it.
+/// `kinds`, the probe and slow, registered as `W` wraps each.
 pub fn with_probe<W: Wrap>(kinds: Builder) -> Builder {
     kinds
         .kind::<W::Of<Probe>>()
-        .expect("the probe's id is not a toy kind's")
+        .and_then(|kinds| kinds.kind::<W::Of<Slow>>())
+        .expect("the probe's and slow's ids are not a toy kind's")
 }
 
 /// A request as the host holds it.
@@ -173,6 +208,9 @@ pub struct Live {
     /// Each path it demands that it was told since that path last entered
     /// its demand.
     pub told: BTreeSet<ModelPath>,
+    /// Each path of `told` it was told pending at and not told the final
+    /// since: owed the final there (contract 9, as ruled, esc-10574-4).
+    pub pending: BTreeSet<ModelPath>,
 }
 
 /// A request a step opened: its snapshot, what the host accounts that
@@ -273,6 +311,10 @@ pub struct Driver<'f> {
     trimmed_away: toy::Filed,
     /// The paths an answer was told at on each snapshot.
     told_on: BTreeMap<SnapshotNo, BTreeSet<Path>>,
+    /// The switch of the toy kernel's transient faults, and how many
+    /// faults the `Fault` moves armed it for.
+    faults: toy::Faults,
+    armed: u64,
 }
 
 impl<'f> Driver<'f> {
@@ -296,7 +338,7 @@ impl<'f> Driver<'f> {
         let builder = with_probe::<W>(kinds)
             .debug_mode()
             .on_store(Store::default());
-        let mut core = toy::ungated(builder, &watch);
+        let (mut core, faults) = toy::ungated_with_faults(builder, &watch);
         let made = Made::new(family);
         let initial = core.snapshot(to_core(made.inputs(SnapshotNo(0))));
         Self {
@@ -321,6 +363,8 @@ impl<'f> Driver<'f> {
             probing: false,
             trimmed_away: toy::Filed::default(),
             told_on: BTreeMap::new(),
+            faults,
+            armed: 0,
         }
     }
 
@@ -376,6 +420,12 @@ impl<'f> Driver<'f> {
 
     pub fn inputs(&self, snapshot: SnapshotNo) -> &Inputs {
         self.made.inputs(snapshot)
+    }
+
+    /// Each snapshot that has had an index, by the host's account: those
+    /// a request was opened on, in the order made.
+    pub fn indexed(&self) -> impl Iterator<Item = SnapshotNo> + '_ {
+        self.indexes.keys().copied()
     }
 
     /// Each snapshot the host holds a value of, in the order made.
@@ -507,6 +557,10 @@ impl<'f> Driver<'f> {
                 let gone = self.filed().gone_since(&before);
                 self.trimmed_away = self.trimmed_away.and(&gone);
             }
+            Step::Move(Move::Fault) => {
+                self.faults.arm(1);
+                self.armed += 1;
+            }
         }
         (opened, turned)
     }
@@ -556,6 +610,7 @@ impl<'f> Driver<'f> {
                 budget,
                 replaced: false,
                 told: BTreeSet::new(),
+                pending: BTreeSet::new(),
             },
             handle: Some(handle),
             ended_by_core: false,
@@ -646,6 +701,7 @@ impl<'f> Driver<'f> {
         live.asks = asks;
         live.replaced = true;
         live.told.retain(|path| paths.contains(path));
+        live.pending.retain(|path| paths.contains(path));
         self.prune();
     }
 
@@ -658,16 +714,25 @@ impl<'f> Driver<'f> {
                 Event::Answered {
                     request,
                     path,
+                    answer: Answer::Intermediate(_),
+                    ..
+                } => {
+                    let request = self.number(request);
+                    told.push(Told::Shown { request, path });
+                }
+                Event::Answered {
+                    request,
+                    path,
                     answer,
                     ..
                 } => {
                     let request = self.number(request);
-                    self.note_told(request, &path);
+                    let seen = Seen::of_answer(answer);
+                    self.note_told(request, &path, &seen);
                     let on = self.requests[request.0].live.on;
                     let value = self.values.get(&on);
                     let reads = value.map(|value| self.core.reads(value, &path));
                     self.told_on.entry(on).or_default().insert(path.clone());
-                    let seen = Seen::of_answer(answer);
                     told.push(Told::Answered {
                         request,
                         path,
@@ -709,27 +774,48 @@ impl<'f> Driver<'f> {
             .expect("the core tells only requests this host opened")
     }
 
-    fn note_told(&mut self, request: RequestNo, path: &Path) {
+    fn note_told(&mut self, request: RequestNo, path: &Path, seen: &Seen) {
         let family = self.family;
         let live = &mut self.requests[request.0].live;
         if let Some(model) = family.demanded(live.asks, path) {
             live.told.insert(model.clone());
+            match seen {
+                Seen::Pending(_) => live.pending.insert(model.clone()),
+                _ => live.pending.remove(model),
+            };
         }
     }
 
     /// What the core has done so far.
     pub fn counts(&self) -> Counts {
+        let counters = self.core.counters();
+        let kinds = kinds_counted();
+        let displays = kinds
+            .iter()
+            .map(|kind| (*kind, counters.display_runs(*kind)));
         Counts {
-            work: toy::Work::of(&self.core, &kinds_counted()),
+            work: toy::Work::of(&self.core, &kinds),
+            displays: displays.collect(),
             sections: self.core.counters().sections(),
             runs: self.logs_runs.then(Runs::logged),
             trimmed: self.core.counters().results_trimmed(),
+            faults_met: self.faults_met(),
         }
+    }
+
+    /// The faults armed that a section has spent.
+    fn faults_met(&self) -> u64 {
+        let left = u64::try_from(self.faults.left()).expect("a count fits u64");
+        self.armed - left
     }
 
     /// The moves a host is offered now: those that can do something, by
     /// what it has seen, narrowed by `alphabet`, in the order opens, edits
-    /// alone, turns, ends, replacements, drops, trims.
+    /// alone, turns, ends, replacements, drops, trims, a fault: one a
+    /// session, where the alphabet offers it, and only while no section
+    /// may be running, since a section in flight on the kernel's thread
+    /// may or may not have asked for a fault yet, and the session would
+    /// then turn on the thread's timing, not on the host's calls.
     pub fn offered(&self, alphabet: &Alphabet) -> Vec<Move> {
         let mut offered = self.opens(alphabet);
         offered.extend(self.edits_alone(alphabet));
@@ -742,6 +828,9 @@ impl<'f> Driver<'f> {
         }
         if alphabet.trim && !self.requests.is_empty() {
             offered.push(Move::Trim);
+        }
+        if alphabet.fault && self.armed == 0 && !self.pace.sections_running {
+            offered.push(Move::Fault);
         }
         offered
     }

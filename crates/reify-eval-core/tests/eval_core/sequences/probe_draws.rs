@@ -543,6 +543,7 @@ mod tests {
                     paths: outside(paths),
                 },
                 HostEvent::Trim => HostEvent::Trim,
+                HostEvent::Fault { runs } => HostEvent::Fault { runs: *runs },
             })
             .collect();
         Case { inputs, events }

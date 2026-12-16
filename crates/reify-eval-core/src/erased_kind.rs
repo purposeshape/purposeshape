@@ -1,6 +1,6 @@
 //! A kind as the core holds it: every kind behind one interface.
 
-use std::any::Any;
+use std::any::{Any, type_name};
 use std::future::Future;
 use std::marker::PhantomData;
 use std::pin::Pin;
@@ -36,6 +36,9 @@ pub(crate) trait ErasedKind: Send + Sync {
     /// Whether `out` is of this kind's `Out`: a value a body produced is,
     /// and a value a view supposes may not be.
     fn is_out(&self, out: &Erased) -> bool;
+
+    /// The name of the kind's result type.
+    fn out_name(&self) -> &'static str;
 
     /// What `out`, a value this kind produced, costs the store.
     fn size(&self, out: &Erased) -> u64;
@@ -76,6 +79,10 @@ impl<K: Kind> ErasedKind for Of<K> {
     fn is_out(&self, out: &Erased) -> bool {
         let out: &dyn Any = out;
         out.is::<K::Out>()
+    }
+
+    fn out_name(&self) -> &'static str {
+        type_name::<K::Out>()
     }
 
     fn size(&self, out: &Erased) -> u64 {

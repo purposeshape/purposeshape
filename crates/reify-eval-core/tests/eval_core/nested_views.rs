@@ -271,7 +271,8 @@ enum Got {
 
 fn got(answer: Answer<Erased>) -> Got {
     let value = match answer {
-        Answer::Pending(failure) => return Got::Pending(failure),
+        Answer::Pending { failure, .. } => return Got::Pending(failure),
+        Answer::Intermediate(outcome) => panic!("a final or pending answer, not {outcome:?}"),
         Answer::Final(Outcome::Absent) => return Got::Absent,
         Answer::Final(Outcome::Failure(failure)) => return Got::Failed(failure),
         Answer::Final(value) => value,

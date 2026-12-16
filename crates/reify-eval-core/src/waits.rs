@@ -61,6 +61,24 @@ impl Waits {
         .collect()
     }
 
+    /// `from`, and every node that waits on it, directly or through other
+    /// waits, passing no wait that `skip` names by its waiter and the node
+    /// it awaits.
+    pub fn reach_waiters_but(
+        &self,
+        from: NodeKey,
+        skip: impl Fn(NodeKey, NodeKey) -> bool,
+    ) -> BTreeSet<NodeKey> {
+        let skip = &skip;
+        walk([from], |awaited| {
+            let waiters = self.awaited_by.get(&awaited).into_iter().flatten();
+            waiters
+                .copied()
+                .filter(move |waiter| !skip(*waiter, awaited))
+        })
+        .collect()
+    }
+
     /// Whether any node waits on `awaited`.
     pub fn is_awaited(&self, awaited: NodeKey) -> bool {
         self.awaited_by.contains_key(&awaited)

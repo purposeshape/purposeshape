@@ -21,10 +21,11 @@
 //! - `edit`: the snapshot made from `previous` by `changes` (contract 2.4),
 //!   each `Some` set and each `None` removed; it is of `previous`'s core,
 //!   and `previous` is unchanged and still answers;
-//! - `answer`: the answer at one path, in a request of its own, run to idle
-//!   and ended; every `Disagreed` and `ClaimFailed` the core tells meanwhile,
-//!   while it runs or as the request ends, of this request or of any run, is
-//!   kept as a `CoreReport` (φ, #10665);
+//! - `answer`: the final or pending answer at one path, in a request of its
+//!   own, run to idle and ended; an intermediate answer told before it is
+//!   not taken (σ, #10574); every `Disagreed` and `ClaimFailed` the core
+//!   tells meanwhile, while it runs or as the request ends, of this request
+//!   or of any run, is kept as a `CoreReport` (φ, #10665);
 //! - `take_reports`: every report kept since they were last taken, in the
 //!   order the core told them; none is kept after, so a long-lived host
 //!   whose reader takes them holds none it has read;
@@ -32,8 +33,10 @@
 //!   registers, through the one `Registered::kind` call that adds it; a
 //!   later kind leaf adds its kind with one more
 //!   `.and_then(Registered::kind::<NewKind>)`;
-//! - `counts`: every counter of the core's `Counters`, read at one moment;
-//!   `body_runs` as `body_runs` promises;
+//! - `counts`: every counter of the core's `Counters`, read at one moment,
+//!   but the display runs of each kind (`Counters::display_runs`, σ),
+//!   which #12103 carries into `CoreCounts`; `body_runs` as `body_runs`
+//!   promises;
 //! - `stored_results`: how many results the core's store holds of each kind
 //!   `new` registers, counted by walking the store with
 //!   `Core::selected_store`, keeping none, since `Counters` has no count of
@@ -229,7 +232,13 @@ impl OnCore {
                     path: at,
                     answer: told,
                     ..
-                } if to == id && at == path && answer.is_none() => answer = Some(told),
+                } if to == id
+                    && at == path
+                    && answer.is_none()
+                    && !matches!(told, Answer::Intermediate(_)) =>
+                {
+                    answer = Some(told)
+                }
                 other => self.keep_report(other),
             }
         }
@@ -279,7 +288,8 @@ fn host_answer(answer: Answer<Erased>) -> HostAnswer {
         Answer::Final(Outcome::Value(value)) => answer::of_value(&*value),
         Answer::Final(Outcome::Absent) => HostAnswer::Absent,
         Answer::Final(Outcome::Failure(failure)) => HostAnswer::Failed(answer_failure(failure)),
-        Answer::Pending(failure) => HostAnswer::Pending(format!("{failure:?}")),
+        Answer::Pending { failure, .. } => HostAnswer::Pending(format!("{failure:?}")),
+        Answer::Intermediate(_) => unreachable!("`answer` takes a final or pending answer"),
     }
 }
 

@@ -23,13 +23,24 @@ pub struct RequestId {
 
 #[derive(Debug)]
 pub enum Event {
+    /// An answer at `path`, which the request demands (contract 9). A
+    /// final answer is the last told there. A pending one, for a failure
+    /// outside the inputs, is followed by the final answer when the
+    /// request's snapshot comes to have one, while the request still
+    /// demands the path, and by nothing else there before that. An
+    /// intermediate one may come before either, and again as what it was
+    /// computed from moves on. `Core::take_events` states the whole rule.
     Answered {
         request: RequestId,
         snapshot: SnapshotId,
         path: Path,
         answer: Answer<Erased>,
     },
-    /// A note a section sent while it ran, for a path the request needs.
+    /// A note of progress a body or its section sent while its run
+    /// worked, told for the node at `path`: the run's own node or a lookup
+    /// joined to the run, which the request wants, or which a node it
+    /// wants waits on, directly or through other waits (contract 9).
+    /// `Core::take_events` states the whole rule.
     Progress {
         request: RequestId,
         snapshot: SnapshotId,

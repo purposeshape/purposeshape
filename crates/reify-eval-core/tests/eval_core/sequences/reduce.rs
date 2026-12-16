@@ -165,6 +165,7 @@ fn event_size(event: &HostEvent) -> u64 {
         HostEvent::Drive { paths, then, .. } => 3 + request(paths, then),
         HostEvent::Replace { paths, .. } => 1 + paths_size(paths),
         HostEvent::Trim => 1,
+        HostEvent::Fault { runs } => 1 + u64::from(*runs),
     }
 }
 
@@ -230,7 +231,7 @@ fn without_event(case: &Case, at: usize) -> Case {
             let named = match event {
                 HostEvent::Edit { from, .. } => from,
                 HostEvent::Evaluate { on, .. } | HostEvent::Drive { on, .. } => on,
-                HostEvent::Replace { .. } | HostEvent::Trim => continue,
+                HostEvent::Replace { .. } | HostEvent::Trim | HostEvent::Fault { .. } => continue,
             };
             if *named == made {
                 *named = from;
@@ -285,7 +286,7 @@ fn demanded(event: &HostEvent) -> Option<&Vec<ModelPath>> {
         HostEvent::Evaluate { paths, .. }
         | HostEvent::Drive { paths, .. }
         | HostEvent::Replace { paths, .. } => Some(paths),
-        HostEvent::Edit { .. } | HostEvent::Trim => None,
+        HostEvent::Edit { .. } | HostEvent::Trim | HostEvent::Fault { .. } => None,
     }
 }
 
@@ -308,7 +309,7 @@ fn with_paths(event: &HostEvent, paths: Vec<ModelPath>) -> HostEvent {
             then: *then,
         },
         HostEvent::Replace { of, .. } => HostEvent::Replace { of: *of, paths },
-        HostEvent::Edit { .. } | HostEvent::Trim => {
+        HostEvent::Edit { .. } | HostEvent::Trim | HostEvent::Fault { .. } => {
             unreachable!("only a request demands paths")
         }
     }
@@ -708,7 +709,8 @@ mod tests {
             HostEvent::Edit { .. }
             | HostEvent::Drive { .. }
             | HostEvent::Replace { .. }
-            | HostEvent::Trim => false,
+            | HostEvent::Trim
+            | HostEvent::Fault { .. } => false,
         })
     }
 
