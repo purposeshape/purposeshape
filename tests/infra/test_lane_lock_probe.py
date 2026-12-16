@@ -417,6 +417,23 @@ class LaneLockAcquireTestCase(LaneFixtures):
         self.make_stub(f"{stub_dir.name}/flock", exit_code)
         return {**os.environ, "PATH": f"{stub_dir}:{os.environ['PATH']}"}
 
+    def recording_stub_path(self, exit_code):
+        """Like stub_path, but the stub also appends its argv, one call per
+        line, to a log. Returns (env, log path)."""
+        stub_dir = self.tmpdir / f"rec-flock-{exit_code}"
+        stub_dir.mkdir()
+        argv_log = self.tmpdir / f"rec-flock-{exit_code}.argv"
+        stub = stub_dir / "flock"
+        stub.write_text(
+            "#!/usr/bin/env bash\n"
+            'printf "%s\\n" "$*" >> "$TEST_FLOCK_ARGV_LOG"\n'
+            f"exit {exit_code}\n"
+        )
+        stub.chmod(0o755)
+        env = {**os.environ, "PATH": f"{stub_dir}:{os.environ['PATH']}",
+               "TEST_FLOCK_ARGV_LOG": str(argv_log)}
+        return env, argv_log
+
     def test_a1_free_lane_without_a_lock_file_is_acquired_on_fd_8(self):
         self.assertFalse(self.lock.exists())
         kv, _ = self.acquire("0")
@@ -441,15 +458,42 @@ class LaneLockAcquireTestCase(LaneFixtures):
         )
 
     def test_a3_contention_after_a_bounded_wait_is_75_naming_the_wait(self):
-        self.lock.write_text("")
-        self.hold(self.lock)
-        kv, done = self.acquire("1")
+        # No holder and no wall-clock wait: a PATH-stub flock records its argv
+        # and answers with the conflict status, which pins the `-w N` arm's
+        # dispatch, the 75 mapping and the CONTENDED wording together.
+        env, argv_log = self.recording_stub_path(124)
+        kv, done = self.acquire("1", env=env, observe=False)
         self.assertEqual("75", kv["rc"])
+        calls = argv_log.read_text().splitlines()
+        self.assertEqual(1, len(calls), calls)
+        argv = calls[0].split()
+        for flag in ("-x", "-w", "-E"):
+            self.assertIn(flag, argv)
+        self.assertEqual("1", argv[argv.index("-w") + 1], argv)
+        self.assertEqual("124", argv[argv.index("-E") + 1], argv)
+        self.assertEqual("8", argv[-1], argv)
         lines = contended_lines(done.stderr)
         self.assertEqual(1, len(lines), done.stderr)
         self.assertIn("waiting 1s", lines[0])
         self.assertIn(str(self.lock), lines[0])
         self.assertEqual("closed", kv["fd"])
+
+    def test_a3b_deadline_under_test_a_real_holder_outlasts_a_bounded_wait(self):
+        # DEADLINE UNDER TEST: this case deliberately spends ~1s of wall clock.
+        # It is the one bounded-wait case against a REAL holder, and pins what
+        # A3's stub cannot: real `flock -w N -E 124` reports an expired
+        # deadline with the conflict status, so the 75 mapping holds against
+        # the real tool. It asserts no elapsed-time bound.
+        self.lock.write_text("")
+        self.hold(self.lock)
+        kv, done = self.acquire("1")
+        self.assertEqual("75", kv["rc"])
+        self.assertEqual(1, len(contended_lines(done.stderr)), done.stderr)
+        self.assertEqual("closed", kv["fd"])
+        self.assertFalse(
+            self.exclusive_lock_is_takeable(self.lock),
+            "the holder lost its lock across the timed-out acquire",
+        )
 
     def test_a4_unlimited_wait_on_a_free_lane_is_acquired(self):
         kv, _ = self.acquire("unlimited")

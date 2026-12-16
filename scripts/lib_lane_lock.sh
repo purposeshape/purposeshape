@@ -276,6 +276,8 @@ lane_lock_acquire() {
         return 1
     }
 
+    # LANE_LOCK_PROBE_CONFLICT_RC is this lib's one would-block status, the
+    # acquire's as well as the probe's despite its name (THE -E 124 RATIONALE).
     if [ "$wait" = unlimited ]; then
         flock -x 8 || rc=$?
     elif [ "$wait" = 0 ]; then
