@@ -85,6 +85,7 @@
 use std::collections::BTreeSet;
 use std::path::Path;
 
+use reify_core::NAMED_DIMENSIONS;
 use reify_core::units::{ANGLE_MIGRATION_HINT, LENGTH_MIGRATION_HINT};
 use reify_test_support::{
     ANGLE_SLOT_DIAGNOSTIC_MARKER, LENGTH_SLOT_DIAGNOSTIC_MARKER, named_slot_argument,
@@ -94,7 +95,7 @@ use crate::callable_registries::{phantom_name_panic, registry_family};
 use crate::chunk_cite_gate::assert_cited_paths_resolve;
 use crate::chunk_io::{GEOMETRY_CHUNK_PATH, UNITS_CHUNK_PATH, read_chunk};
 use crate::chunk_markdown::{section_body, tagged_fence_bodies};
-use crate::doc_forms::{callee_names, fence_call_forms, span_callee};
+use crate::doc_forms::{callee_names, fence_call_forms, span_callee, unfenced_code_spans};
 use crate::module_compile::{ModuleCompile, compile_module};
 
 /// Info string of the fences that MUST compile clean.
@@ -935,6 +936,60 @@ fn torque_energy_diagnostics_quoted_in_the_chunk_are_what_the_compiler_prints() 
              {emitted:#?}"
         );
     }
+}
+
+/// The line that opens units.md's list of named dimensions — the LAST
+/// paragraph of its section, so the region holds the list and nothing else.
+const NAMED_DIMENSIONS_MARKER: &str = "<!-- NAMED-DIMENSIONS -->";
+
+/// units.md's list of named dimensions is EXACTLY `reify_core::NAMED_DIMENSIONS`
+/// — every registry name listed, and nothing listed that is not one.
+///
+/// The list replaced a count ("35 standard named dimensions") that had rotted
+/// against a registry of more, and pointed at a module that does not exist. A
+/// count tells an author nothing about WHICH names exist, and any count goes
+/// stale on the next added dimension; a list held to the registry in both
+/// directions reds on omission (how the count rotted) and on fabrication.
+/// The registry is iterated, never counted or copied here, and two names that
+/// share one dimension (`Impulse` / `Momentum`) are two names to list.
+#[test]
+fn named_dimension_list_is_exactly_the_registry() {
+    let region = section_body(
+        &read_chunk(UNITS_CHUNK_PATH),
+        NAMED_DIMENSIONS_MARKER,
+        UNITS_CHUNK_PATH,
+        "named-dimension list",
+    );
+    let listed: Vec<String> = unfenced_code_spans(&region)
+        .unwrap_or_else(|e| panic!("{UNITS_CHUNK_PATH}'s named-dimension list: {e}"))
+        .into_iter()
+        .map(|span| span.text)
+        .collect();
+    assert!(
+        !listed.is_empty(),
+        "{UNITS_CHUNK_PATH}'s `{NAMED_DIMENSIONS_MARKER}` region lists no backticked name, so \
+         the catalogue of named dimensions is gone or was rewritten as plain prose."
+    );
+
+    let registry: BTreeSet<&str> = NAMED_DIMENSIONS.iter().map(|(_, name)| *name).collect();
+    let mut seen: BTreeSet<&str> = BTreeSet::new();
+    let duplicated: BTreeSet<&str> = listed
+        .iter()
+        .map(String::as_str)
+        .filter(|name| !seen.insert(*name))
+        .collect();
+    let missing: BTreeSet<&str> = registry.difference(&seen).copied().collect();
+    let extra: BTreeSet<&str> = seen.difference(&registry).copied().collect();
+
+    assert!(
+        duplicated.is_empty() && missing.is_empty() && extra.is_empty(),
+        "{UNITS_CHUNK_PATH}'s named-dimension list no longer equals \
+         reify_core::NAMED_DIMENSIONS.\n  missing (in the registry, not listed): {missing:?}\n  \
+         extra (listed, not in the registry): {extra:?}\n  listed twice: {duplicated:?}\nList \
+         every NAMED_DIMENSIONS name once, backticked. The `{NAMED_DIMENSIONS_MARKER}` region \
+         must hold ONLY that list, as the last paragraph of its section, so any other \
+         backticked text in it reads as an extra name."
+    );
 }
 
 /// Cites units.md must carry, as the anti-vacuity floors for
