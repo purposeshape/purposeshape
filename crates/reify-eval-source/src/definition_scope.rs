@@ -34,6 +34,13 @@ pub(crate) struct DefinitionNames<'t, 'm> {
     /// module's fields, an inherited member the conformer's, and a sub's
     /// braces the writer's.
     fields: &'t [&'m CompiledField],
+    /// The meta block a `meta.key` read resolves against: the existing
+    /// compile's record of `own`'s block (`TopologyTemplate::meta`) for a
+    /// unit of `own`'s own text or a member it inherits, as the existing
+    /// compile reads the conformer's block; `None` in a sub's braces, where
+    /// the existing compile reads the writer's block but the read would name
+    /// the sub's definition, and in a purpose's body, which has no block.
+    meta: Option<&'t HashMap<String, String>>,
     /// The definition each bare name binds to: as a constructor call's
     /// definition, or as the target a read through a sub walks into.
     bound: HashMap<String, SubTarget<'m>>,
@@ -84,7 +91,10 @@ impl<'t, 'm> DefinitionNames<'t, 'm> {
         subs: &'m ResolvedSubs<'m>,
     ) -> Self {
         let (bound, sub_keys) = own_bindings(own, module, subs);
-        Self::over(Own::Definition(own), module, module, bound, sub_keys)
+        Self {
+            meta: Some(&own.meta),
+            ..Self::over(Own::Definition(own), module, module, bound, sub_keys)
+        }
     }
 
     /// The names of a unit written in the body of the purpose `name`,
@@ -177,6 +187,7 @@ impl<'t, 'm> DefinitionNames<'t, 'm> {
             calls: text.trait_contracts(),
             bounds: declaring.trait_contracts(),
             fields: text.fields(),
+            meta: None,
             bound,
             registry,
             sub_keys,
@@ -191,11 +202,20 @@ impl<'t, 'm> DefinitionNames<'t, 'm> {
     /// member of the same name replace one, so a field is registered here
     /// last, where no member holds its name. A purpose's body binds none, as
     /// the existing compile's purpose compile binds none.
+    ///
+    /// Where [`Self::meta`] is a block, the scope has it, so a `meta.key`
+    /// read of a key it holds compiles as the existing compile compiles it;
+    /// an empty block reads as none, since the template does not tell an
+    /// empty `meta {}` from no block.
     pub(crate) fn scope(&self) -> CompilationScope<'_> {
         let mut scope = match self.own {
             Own::Definition(own) => {
                 let mut scope = scope_over(own, &self.registry, &self.sub_keys, self.units);
                 register_fields(&mut scope, self.fields);
+                if let Some(meta) = self.meta {
+                    scope.meta_entries = meta.clone();
+                    scope.has_meta_block = !meta.is_empty();
+                }
                 self.bounds.apply_bounds(&mut scope, type_param_bounds(own));
                 scope
             }
