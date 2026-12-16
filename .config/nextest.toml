@@ -281,9 +281,9 @@ test-group = 'occt'
 #   the critical path; must start FIRST, before everything else.
 # fea_diagnostics_e2e (reify-eval-fea-tests), representation_within_assertion
 # (reify-eval), analytical_validation, determinism (reify-solver-elastic), the
-# reduce gate shards and the snapshot-function gate walks (both reify-eval-core's
-# eval_core, test-scoped; their blocks sit below with the other eval_core
-# overrides):
+# reduce gate shards and the eval_core gate walks of snapshot_function,
+# trial_truth and store_validity (all reify-eval-core's eval_core, test-scoped;
+# their blocks sit below with the other eval_core overrides):
 # secondary tier (priority = 50) — still schedule early but yield the first
 #   slot to the straggler.
 #
@@ -455,13 +455,26 @@ filter = 'package(reify-eval-core) & binary(eval_core) & test(/^sequences::reduc
 priority = 50
 slow-timeout = { period = "120s", terminate-after = 15 }
 
-# The snapshot-function gate walks: TEST-scoped by module, same eval_core binary.
-# Gate-resident like the reduce shards: the 1800s ceiling plus LPT tier 50.
-# Raised from the 1200s default after a walk was CPU-starved past it under host
-# load (task 11591). The evidence, and what to do if a walk nears the ceiling,
-# are in DA6.
+# The eval_core gate walks: gate-resident by FAMILY, like the reduce shards the
+# 1800s ceiling plus LPT tier 50. Each block scopes its test() clause by a
+# module-name PREFIX (no trailing ::), so every module of the family named gate*
+# is in the tier and a file split cannot drop a walk. Raised from the 1200s
+# default by task 11591 (snapshot_function::gate::), widened to the families by
+# task 12055; the K-walks guard in tests/infra/test_nextest_slow_priority.sh reds
+# on any gate* module no block covers. The evidence, and what to do if a walk
+# nears the ceiling, are in DA6.
 [[profile.default.overrides]]
-filter = 'package(reify-eval-core) & binary(eval_core) & test(/^snapshot_function::gate::/)'
+filter = 'package(reify-eval-core) & binary(eval_core) & test(/^snapshot_function::gate/)'
+priority = 50
+slow-timeout = { period = "120s", terminate-after = 15 }
+
+[[profile.default.overrides]]
+filter = 'package(reify-eval-core) & binary(eval_core) & test(/^trial_truth::gate/)'
+priority = 50
+slow-timeout = { period = "120s", terminate-after = 15 }
+
+[[profile.default.overrides]]
+filter = 'package(reify-eval-core) & binary(eval_core) & test(/^store_validity::gate/)'
 priority = 50
 slow-timeout = { period = "120s", terminate-after = 15 }
 
