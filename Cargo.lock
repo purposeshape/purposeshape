@@ -4303,6 +4303,7 @@ version = "0.1.0"
 dependencies = [
  "reify-audit",
  "reify-git-env",
+ "reify-spec-conformance",
  "reify-syntax",
  "reify-test-support",
  "rusqlite",
@@ -4931,6 +4932,11 @@ dependencies = [
 name = "reify-spec-conformance"
 version = "0.1.0"
 dependencies = [
+ "reify-core",
+ "reify-git-env",
+ "serde",
+ "serde_json",
+ "tempfile",
  "workspace-feature-union",
 ]
 
