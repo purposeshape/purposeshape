@@ -32,6 +32,24 @@ const PARTS_SRC: &str = "structure Hole {\n    param diameter: Length = 10mm\n}"
 #[allow(dead_code)]
 const MAIN_SRC: &str = "import parts.Hole\nstructure Assembly {\n    sub hole = Hole()\n}";
 
+/// main.ri with the paren-less `sub hole = Hole`: a syntax error, so error
+/// recovery drops the statement and the AST holds nothing at the second
+/// `Hole`.
+const LOST_MAIN_SRC: &str = "import parts.Hole\nstructure Assembly {\n    sub hole = Hole\n}";
+
+/// Assert a parse error of `parsed` spans byte `offset`, so a fixture that
+/// stops being broken there fails loudly instead of passing vacuously.
+fn assert_lost_to_recovery(parsed: &ParsedModule, offset: usize) {
+    assert!(
+        parsed
+            .errors
+            .iter()
+            .any(|e| (e.span.start as usize..e.span.end as usize).contains(&offset)),
+        "fixture: a parse error must span byte {offset}, got {:?}",
+        parsed.errors
+    );
+}
+
 /// URI of the home module (`parts.ri`).
 #[allow(dead_code)]
 fn parts_uri() -> Url {
@@ -1284,29 +1302,19 @@ fn cross_file_producers_refuse_a_declaration_name_inside_a_comment() {
 
 #[test]
 fn cross_file_references_from_a_name_in_a_statement_the_parse_lost_reach_its_declaration() {
-    // The paren-less `sub hole = Hole` is a syntax error, so recovery drops the
-    // statement and the AST holds nothing at the cursor.
-    let lost_main_src = "import parts.Hole\nstructure Assembly {\n    sub hole = Hole\n}";
-    let docs = workspace_docs(&[(parts_uri(), PARTS_SRC), (main_uri(), lost_main_src)]);
+    let docs = workspace_docs(&[(parts_uri(), PARTS_SRC), (main_uri(), LOST_MAIN_SRC)]);
     let mut map = HashMap::new();
     map.insert("parts".to_string(), (parts_uri(), PARTS_SRC.to_string()));
     let resolver = mock_resolver(map);
-    let parsed_main = reify_syntax::parse(lost_main_src, ModulePath::single("main"));
-    let lost = occurrences(lost_main_src, "Hole")[1];
-    assert!(
-        parsed_main
-            .errors
-            .iter()
-            .any(|e| (e.span.start as usize..e.span.end as usize).contains(&lost)),
-        "fixture: a parse error must span the lost `Hole`, got {:?}",
-        parsed_main.errors
-    );
+    let parsed_main = reify_syntax::parse(LOST_MAIN_SRC, ModulePath::single("main"));
+    let lost = occurrences(LOST_MAIN_SRC, "Hole")[1];
+    assert_lost_to_recovery(&parsed_main, lost);
 
     let got = compute_references_cross_file(
-        lost_main_src,
+        LOST_MAIN_SRC,
         &parsed_main,
         &main_uri(),
-        offset_to_position(lost_main_src, lost as u32),
+        offset_to_position(LOST_MAIN_SRC, lost as u32),
         true,
         &docs,
         &resolver,
@@ -1321,5 +1329,49 @@ fn cross_file_references_from_a_name_in_a_statement_the_parse_lost_reach_its_dec
     assert!(
         got.contains(&home),
         "the set holds the home declaration token, got {got:?}"
+    );
+}
+
+#[test]
+fn cross_file_rename_refuses_to_start_in_text_the_parse_lost() {
+    let (_docs, resolver) = canonical_workspace();
+    let parsed_main = reify_syntax::parse(MAIN_SRC, ModulePath::single("main"));
+    let main_use = occurrences(MAIN_SRC, "Hole")[1];
+    assert!(
+        prepare_rename_cross_file(
+            MAIN_SRC,
+            &parsed_main,
+            &main_uri(),
+            offset_to_position(MAIN_SRC, main_use as u32),
+            &resolver,
+        )
+        .is_some(),
+        "contrast: the parsed `Hole()` use is a rename start"
+    );
+
+    // The token under the cursor is not in the AST, so it cannot be in the
+    // edit set: a rename from it would leave it unrenamed.
+    let docs = workspace_docs(&[(parts_uri(), PARTS_SRC), (main_uri(), LOST_MAIN_SRC)]);
+    let parsed_lost = reify_syntax::parse(LOST_MAIN_SRC, ModulePath::single("main"));
+    let lost = occurrences(LOST_MAIN_SRC, "Hole")[1];
+    assert_lost_to_recovery(&parsed_lost, lost);
+    let pos = offset_to_position(LOST_MAIN_SRC, lost as u32);
+    assert_eq!(
+        prepare_rename_cross_file(LOST_MAIN_SRC, &parsed_lost, &main_uri(), pos, &resolver),
+        None,
+        "prepare refuses a rename started in lost text"
+    );
+    assert_eq!(
+        compute_rename_cross_file(
+            LOST_MAIN_SRC,
+            &parsed_lost,
+            &main_uri(),
+            pos,
+            "Bore",
+            &docs,
+            &resolver,
+        ),
+        None,
+        "rename refuses to start in lost text"
     );
 }
