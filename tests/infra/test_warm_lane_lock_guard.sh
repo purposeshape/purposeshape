@@ -66,13 +66,20 @@ echo "=== scripts/warm-lane-lock-guard.sh hermetic tests (task 5608) ==="
 # Ambient-env hygiene
 # ──────────────────────────────────────────────────────────────────────────────
 # Every knob this guard reads is scrubbed from the suite's OWN environment
-# before the first invocation. An ambient REIFY_WARM_LANE_MOUNT (the
-# orchestrator exports one on real verify runs) would silently satisfy the
-# "mount required" validation and turn Block A's missing-mount assertion into a
-# vacuous pass; an ambient --lane/--lock-path knob would redirect every probe.
+# before the first invocation. No orchestrator producer exports the worktrees
+# names, but an operator shell may (provision instructs exporting
+# REIFY_WARM_LANE_MOUNT): an inherited value would silently satisfy the
+# "worktrees dir required" validation and turn Block A's missing-input assertion
+# into a vacuous pass, and an inherited retired name would make every case exit
+# 2. An ambient --lane/--lock-path knob would redirect every probe.
 # Caller-side prefixes (`REIFY_..._LANE=x run_guard ...`) are unaffected: they
 # are set at call time, after this scrub.
+unset REIFY_WARM_LANE_WORKTREES || true
 unset REIFY_WARM_LANE_MOUNT || true
+unset REIFY_WARM_LANE_GC_MOUNT || true
+unset REIFY_WARM_LANE_GC_WORKTREES_DIR || true
+unset REIFY_WARM_LANE_GC_SWEEP_MOUNT || true
+unset REIFY_LANE_LEAK_WORKTREES || true
 unset REIFY_WARM_LANE_LOCK_GUARD_LANE || true
 unset REIFY_WARM_LANE_LOCK_GUARD_LOCK_PATH || true
 unset REIFY_WARM_LANE_LOCK_GUARD_FLOCK || true
@@ -110,14 +117,15 @@ run_guard() {
 }
 
 # ── run_guard_no_mount_env ────────────────────────────────────────────────────
-# run_guard with REIFY_WARM_LANE_MOUNT removed from the child's environment
-# outright (`env -u`), not merely unset in this shell. Belt-and-braces for the
-# "no mount anywhere" assertion: it holds even if some future ambient injection
-# re-exports the var after the scrub above.
+# run_guard with REIFY_WARM_LANE_MOUNT and REIFY_WARM_LANE_WORKTREES removed
+# from the child's environment outright (`env -u`), not merely unset in this
+# shell. Belt-and-braces for the "no worktrees dir anywhere" assertion: it holds
+# even if some future ambient injection re-exports either var after the scrub
+# above.
 run_guard_no_mount_env() {
     local rc=0
     > "$ERR_FILE"
-    OUT="$(env -u REIFY_WARM_LANE_MOUNT bash "$SCRIPT" "$@" 2>"$ERR_FILE")" || rc=$?
+    OUT="$(env -u REIFY_WARM_LANE_MOUNT -u REIFY_WARM_LANE_WORKTREES bash "$SCRIPT" "$@" 2>"$ERR_FILE")" || rc=$?
     ERR_OUT="$(cat "$ERR_FILE")"
     RC=$rc
 }

@@ -100,6 +100,17 @@ source "$SCRIPT_DIR/test_helpers.sh"
 
 echo "=== scripts/warm-lane-gc-sweep.sh hermetic tests (task 4863) ==="
 
+# Ambient-env hygiene (task 8635): scrub every warm-lane worktrees name, current
+# and retired, before the first invocation. Once gc reclaim gains an ambient
+# default, an inherited value would point a no-mount CLI case at a real pool.
+# Caller-side inline prefixes are set after this scrub and are unaffected.
+unset REIFY_WARM_LANE_WORKTREES || true
+unset REIFY_WARM_LANE_MOUNT || true
+unset REIFY_WARM_LANE_GC_MOUNT || true
+unset REIFY_WARM_LANE_GC_WORKTREES_DIR || true
+unset REIFY_WARM_LANE_GC_SWEEP_MOUNT || true
+unset REIFY_LANE_LEAK_WORKTREES || true
+
 # ──────────────────────────────────────────────────────────────────────────────
 # Shared temp state + cleanup
 # ──────────────────────────────────────────────────────────────────────────────
