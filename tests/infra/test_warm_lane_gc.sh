@@ -33,8 +33,9 @@
 #       ahead orphan + live-consumer lane + protect-glob preserved + summary line
 #   H — --mount derivation (the DF consumer contract), plus the worktrees-dir
 #       env contract (task 8635): REIFY_WARM_LANE_MOUNT / REIFY_WARM_LANE_WORKTREES
-#       are reclaim's AMBIENT default (H8/H9) and the two retired gc names exit
-#       2 before anything is reset (H7)
+#       are reclaim's AMBIENT default (H8/H9) but never fill half of the
+#       explicit --worktrees-dir/--base-target pair (H10), and the two retired
+#       gc names exit 2 before anything is reset (H7)
 #   K — disk-pressure fast-path: rm -rf target/ instead of an alpha reseed clone
 #       (--disk-pressure / REIFY_WARM_LANE_GC_DISK_PRESSURE); lanes reclaim via
 #       always-reclaim, no --status-cmd needed (task 5167, 5326). K5 pins that
@@ -1200,6 +1201,48 @@ assert "H9: ...the --mount pool's lane was reset (marker gone)" \
     test ! -e "$H9M_ROOT/worktrees/_lane-1/target/DIVERGENT_MARKER"
 assert "H9: ...and the REIFY_WARM_LANE_WORKTREES decoy was not (marker kept)" \
     test -f "$H9_DECOY_MARKER"
+
+# H10: the ambient default never fills HALF of the explicit pair. A5/A6 rerun
+# with the mount exported: a lone --base-target or a lone --worktrees-dir FLAG
+# still exits 2. If the env-derived value filled the missing half, a lone
+# --base-target would reset the exported pool's FREE lanes from that base, and a
+# lone --worktrees-dir would seed the named dir from the exported pool's base.
+# Each half is checked against BOTH env names, and the exported pool's lane must
+# keep its marker (the seed log stays absent).
+H10_ROOT="$(mktemp -d /tmp/test-gc-h10-XXXXXX)"
+_TMPDIRS+=("$H10_ROOT")
+make_gc_fixture "$H10_ROOT"
+make_task_lane "$H10_ROOT/repo" "$H10_ROOT/worktrees" "_lane-1" "task/8635"
+_seed_stub_body > "$H10_ROOT/seed_stub.sh"
+chmod +x "$H10_ROOT/seed_stub.sh"
+export SEED_LOG="$H10_ROOT/seed_calls.log"
+H10_OTHER="$(mktemp -d /tmp/test-gc-h10-other-XXXXXX)"
+_TMPDIRS+=("$H10_OTHER")
+make_gc_fixture "$H10_OTHER"
+
+for H10_ENV in mount worktrees; do
+    for H10_HALF in base-target worktrees-dir; do
+        if [ "$H10_HALF" = "base-target" ]; then
+            H10_ARGS=(--base-target "$H10_OTHER/base/target")
+        else
+            H10_ARGS=(--worktrees-dir "$H10_OTHER/worktrees")
+        fi
+        rm -f "$SEED_LOG"
+        if [ "$H10_ENV" = "mount" ]; then
+            REIFY_WARM_LANE_MOUNT="$H10_ROOT" \
+                run_helper reclaim "${H10_ARGS[@]}" --seed-script "$H10_ROOT/seed_stub.sh"
+        else
+            REIFY_WARM_LANE_WORKTREES="$H10_ROOT/worktrees" \
+                run_helper reclaim "${H10_ARGS[@]}" --seed-script "$H10_ROOT/seed_stub.sh"
+        fi
+        assert "H10 ($H10_ENV env, lone --$H10_HALF): still exits 2 (no half-fill)" \
+            test "$RC" -eq 2
+        assert "H10 ($H10_ENV env, lone --$H10_HALF): ...the seed was never invoked" \
+            test ! -e "$SEED_LOG"
+    done
+done
+assert "H10: the exported pool's lane was never reset (marker kept)" \
+    test -f "$H10_ROOT/worktrees/_lane-1/target/DIVERGENT_MARKER"
 
 # ──────────────────────────────────────────────────────────────────────────────
 # Block K — disk-pressure fast-path

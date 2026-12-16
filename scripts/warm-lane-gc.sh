@@ -53,7 +53,11 @@
 #                          DESTRUCTIVE AMBIENT DEFAULT: with REIFY_WARM_LANE_WORKTREES
 #                          or REIFY_WARM_LANE_MOUNT exported (provision instructs the
 #                          latter), `reclaim` without --mount reclaims that live pool
-#                          instead of exiting 2.
+#                          instead of exiting 2. The env default never fills HALF of
+#                          the explicit pair: an explicit --worktrees-dir or
+#                          --base-target flag switches it off, so naming one of
+#                          them without the other (and without a --mount flag)
+#                          still exits 2.
 #   --worktrees-dir DIR    Directory holding lane/worktree entries.
 #                          Required unless --mount (or its env default) is given.
 #   --base-target SYMLINK  Symlink at <base>/target → <base>/target.gen.N.
@@ -323,7 +327,9 @@ Usage: $(basename "$0") reclaim --mount WORKTREE_BASE [OPTIONS]
                            live pool instead of exiting 2.
     --worktrees-dir DIR    Directory holding lane/worktree entries (explicit).
     --base-target SYMLINK  Symlink <base>/target → <base>/target.gen.N (explicit).
-    Validation: --mount OR (both --worktrees-dir AND --base-target).
+    Validation: --mount OR (both --worktrees-dir AND --base-target). Either
+    explicit flag switches the env default off, so one of them without the
+    other and without --mount exits 2 even with the env exported.
 
   Optional options:
     --main-ref REF        Git ref for 'main' (default: main).
@@ -372,8 +378,14 @@ EOF
 
 # ── defaults ───────────────────────────────────────────────────────────────────
 # The --mount default is the worktrees dir the env names (task 8635): the
-# DESTRUCTIVE AMBIENT DEFAULT the header and --help state.
-MOUNT="$(warm_lane_worktrees_resolve "${REIFY_WARM_LANE_WORKTREES:-}" "${REIFY_WARM_LANE_MOUNT:-}")"
+# DESTRUCTIVE AMBIENT DEFAULT the header and --help state. It is held apart from
+# a --mount flag (MOUNT_FLAG) so that an explicit --worktrees-dir or
+# --base-target flag can switch it off: the ambient value never fills HALF of
+# the explicit pair (see "apply --mount derivation" below).
+MOUNT_ENV="$(warm_lane_worktrees_resolve "${REIFY_WARM_LANE_WORKTREES:-}" "${REIFY_WARM_LANE_MOUNT:-}")"
+MOUNT_FLAG=""
+MOUNT_FLAG_GIVEN=""
+PAIR_FLAG_GIVEN=""
 WORKTREES_DIR=""
 BASE_TARGET="${REIFY_WARM_LANE_GC_BASE_TARGET:-}"
 MAIN_REF="${REIFY_WARM_LANE_GC_MAIN_REF:-main}"
@@ -398,13 +410,13 @@ while [ $# -gt 0 ]; do
             _usage; exit 0 ;;
         --mount)
             [ $# -ge 2 ] || { err "--mount requires a value"; exit 2; }
-            MOUNT="$2"; shift 2 ;;
+            MOUNT_FLAG="$2"; MOUNT_FLAG_GIVEN=1; shift 2 ;;
         --worktrees-dir)
             [ $# -ge 2 ] || { err "--worktrees-dir requires a value"; exit 2; }
-            WORKTREES_DIR="$2"; shift 2 ;;
+            WORKTREES_DIR="$2"; PAIR_FLAG_GIVEN=1; shift 2 ;;
         --base-target)
             [ $# -ge 2 ] || { err "--base-target requires a value"; exit 2; }
-            BASE_TARGET="$2"; shift 2 ;;
+            BASE_TARGET="$2"; PAIR_FLAG_GIVEN=1; shift 2 ;;
         --main-ref)
             [ $# -ge 2 ] || { err "--main-ref requires a value"; exit 2; }
             MAIN_REF="$2"; shift 2 ;;
@@ -449,6 +461,19 @@ fi
 # ── apply --mount derivation (before required-options validation) ──────────────
 # --mount sets WORKTREES_DIR and BASE_TARGET when not already set by explicit flags.
 # Explicit --worktrees-dir / --base-target always override the derived values.
+# The AMBIENT default (MOUNT_ENV) applies only when neither --worktrees-dir nor
+# --base-target was given as a flag: a caller who names one half of the explicit
+# pair must name both (exit 2 otherwise), exported env or not. Without this, an
+# exported REIFY_WARM_LANE_MOUNT would turn a lone `--base-target X` into
+# "reset the live pool's FREE lanes from base X", and a lone `--worktrees-dir D`
+# into "seed D from the live pool's base" (task 8635 review).
+if [ -n "$MOUNT_FLAG_GIVEN" ]; then
+    MOUNT="$MOUNT_FLAG"
+elif [ -z "$PAIR_FLAG_GIVEN" ]; then
+    MOUNT="$MOUNT_ENV"
+else
+    MOUNT=""
+fi
 if [ -n "$MOUNT" ]; then
     [ -n "$WORKTREES_DIR" ] || WORKTREES_DIR="$MOUNT"
     [ -n "$BASE_TARGET"   ] || BASE_TARGET="$(dirname "$MOUNT")/base/target"
