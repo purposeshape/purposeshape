@@ -7700,4 +7700,61 @@ mod tests {
             "dropping every scope must leave the ambient shadow set empty"
         );
     }
+
+    // ── EnumTable: the hide set travels with the enum table (#8643 step-2) ──
+
+    /// A non-generic, private test enum named `name`.
+    fn table_enum(name: &str) -> reify_ir::EnumDef {
+        reify_ir::EnumDef {
+            name: name.to_string(),
+            variants: vec!["V".into()],
+            doc: None,
+            type_params: vec![],
+            is_pub: false,
+        }
+    }
+
+    fn names_of<'a>(it: impl Iterator<Item = &'a reify_ir::EnumDef>) -> Vec<String> {
+        it.map(|e| e.name.clone()).collect()
+    }
+
+    #[test]
+    fn enum_table_nameable_skips_hidden() {
+        let table = EnumTable::new(
+            vec![table_enum("A"), table_enum("B")],
+            HashSet::from(["B".to_string()]),
+        );
+        assert_eq!(names_of(table.nameable()), vec!["A".to_string()]);
+        // Type-directed reads keep the whole table through deref.
+        assert_eq!(table.len(), 2);
+        assert_eq!(
+            names_of(table.iter()),
+            vec!["A".to_string(), "B".to_string()]
+        );
+    }
+
+    #[test]
+    fn enum_table_revealing_narrows_hide_set() {
+        let table = EnumTable::new(
+            vec![table_enum("A"), table_enum("B")],
+            HashSet::from(["B".to_string()]),
+        );
+        let revealed = table.revealing(&HashSet::from(["B".to_string()]));
+        assert_eq!(
+            names_of(revealed.nameable()),
+            vec!["A".to_string(), "B".to_string()]
+        );
+        // A value, not a mutation: the original still hides B.
+        assert_eq!(names_of(table.nameable()), vec!["A".to_string()]);
+    }
+
+    #[test]
+    fn enum_table_all_nameable_hides_nothing() {
+        let table = EnumTable::all_nameable(vec![table_enum("A"), table_enum("B")]);
+        assert_eq!(
+            names_of(table.nameable()),
+            vec!["A".to_string(), "B".to_string()]
+        );
+        assert_eq!(names_of(EnumTable::default().nameable()), Vec::<String>::new());
+    }
 }
