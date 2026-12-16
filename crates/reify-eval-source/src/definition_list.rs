@@ -20,6 +20,7 @@ use crate::purpose_parameters::PurposeParameters;
 use crate::refusal::SourceRefusal;
 use crate::specialisation::Substitution;
 use crate::specialisation_reports::report_unrepeated;
+use crate::tradeoff_objective;
 use crate::unit::Units;
 
 /// One structure or occurrence definition, or one purpose.
@@ -198,8 +199,8 @@ pub(crate) struct LoweredDefinition {
 /// The definitions and purposes `module` declares, in source order, the
 /// first of each name only; the traits they conform to may be declared in
 /// any of `modules`. Each `auto` the module writes where evaluation may skip
-/// or repeat it, and each `auto(free)` it writes for a value, is reported
-/// first.
+/// or repeat it, each `auto(free)` it writes for a value and each objective
+/// of `cost_robustness_tradeoff` it writes is reported first.
 pub(crate) fn lower_module<'p, 'm>(
     module: &'p ModuleContext<'m>,
     modules: &ModuleSet<'p, 'm>,
@@ -207,6 +208,7 @@ pub(crate) fn lower_module<'p, 'm>(
 ) -> Result<Vec<LoweredDefinition>, SourceRefusal> {
     diagnostics.extend(auto_placement::rejections(&module.parsed().declarations));
     diagnostics.extend(free_auto_value::rejections(&module.parsed().declarations));
+    diagnostics.extend(tradeoff_objective::rejections(&module.parsed().declarations));
     diagnostics.extend(purpose_body::trait_rejections(
         &module.parsed().declarations,
     ));

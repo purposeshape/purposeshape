@@ -6107,6 +6107,21 @@ pub enum DiagnosticCode {
     ///
     /// Severity: Error.
     FreeAutoOnValue,
+    /// Origin: the second output, `reify-eval-source`
+    /// (docs/prds/solve-on-the-core.md, section 5.7 and decision D14).
+    ///
+    /// Emitted for a `minimize` or `maximize` whose expression is a call of
+    /// `cost_robustness_tradeoff`, recognised by name: a cost objective is an
+    /// objective like any other, and a margin is written as a constraint
+    /// where it is wanted. The existing compile still accepts the form under
+    /// `minimize`, and it is not changed.
+    ///
+    /// Canonical message: ``"`cost_robustness_tradeoff` is not accepted;
+    /// write the cost itself as the objective, and any margin as a constraint
+    /// where it is wanted"``, labelled at the objective.
+    ///
+    /// Severity: Error.
+    CostRobustnessTradeoffNotAccepted,
     /// Origin: `reify_ast::ParseErrorKind::Syntax` (task #8742). A parse error the
     /// lowering reported with no more specific kind.
     ParseSyntaxError,

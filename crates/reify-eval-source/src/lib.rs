@@ -56,6 +56,7 @@ mod subject_path;
 mod subject_reads;
 mod table_collections;
 mod table_reads;
+mod tradeoff_objective;
 mod type_arguments;
 mod unit;
 mod unit_content;
