@@ -1382,10 +1382,10 @@ assert "a complete PATH produces no missing-tool refusal (control)"        b3c_n
 #               while staying bound with a full accept queue: every later
 #               connect hangs instead of being refused
 #   stall-teardown
-#               on -TERM it waits for teardown's first port probe, releases
-#               the port, FREEZES the wrapper (SIGSTOP) for longer than the
-#               wrapper's whole teardown deadline, thaws it, then lingers
-#               until -KILL: a teardown stalled mid-free-wait
+#               on -TERM it waits for teardown's first port probe, FREEZES the
+#               wrapper (SIGSTOP), then releases the port, and thaws the
+#               wrapper only after longer than its whole teardown deadline,
+#               then lingers until -KILL: a teardown stalled mid-free-wait
 #   stall-teardown-held
 #               as stall-teardown, but the released port is re-bound at once by
 #               a listener in a session of its own that nothing signals, so the
@@ -1434,7 +1434,7 @@ if FLAG == "--hold-port":
     _holder.bind(("127.0.0.1", PORT))
     _holder.listen(16)
     note("stub-escapee-pgid=[%d]" % os.getpid())
-    # Tell the spawner the bind is done: it must not freeze the wrapper before
+    # Tell the spawner the bind is done: it must not THAW the wrapper before
     # the port has an owner again.
     sys.stdout.write("bound\n")
     sys.stdout.flush()
@@ -1585,17 +1585,20 @@ if FLAG in ("--stall-parent-on-term", "--stall-parent-then-hold"):
     def _stall_parent_then_linger(signum, frame):
         # THE TRIGGER IS A CONDITION, NOT A SLEEP: the next connection to this
         # port is teardown's first free-wait probe, so the loop has already
-        # started and its clock is already running.
+        # started and its clock is already running. Only this accept/close
+        # stands between that probe and the freeze: the wrapper's -KILL can
+        # follow the probe by little more than (KILL_AFTER - 1) s, so every
+        # slower step runs inside the freeze.
         _server.socket.settimeout(None)
         _conn, _ = _server.socket.accept()
         _conn.close()
-        _server.server_close()
-        if FLAG == "--stall-parent-then-hold":
-            _hand_port_to_holder()
         pp = os.getppid()
         os.kill(pp, signal.SIGSTOP)
-        note("stub-stalled-parent=[%d]" % pp)
         try:
+            note("stub-stalled-parent=[%d]" % pp)
+            _server.server_close()
+            if FLAG == "--stall-parent-then-hold":
+                _hand_port_to_holder()
             # Longer than the wrapper's whole teardown deadline, which the stub
             # inherits from the wrapper's environment.
             time.sleep(int(os.environ.get("REIFY_JC_SERVE_TEARDOWN_DEADLINE", "10")) + 1)
@@ -2397,9 +2400,10 @@ assert "a teardown stalled past its deadline still observes its -KILL before the
 #
 # SCALED PAIR 4/2: the grace is 2 s. The wrapper's clock counts whole seconds, so
 # the real wait after the -KILL is longer than ONE second, and that is the lower
-# bound asserted. A LOWER bound only: starvation can lengthen the wait and never
-# shortens it, so the assertion cannot flake on load. Both are reset on every
-# return path.
+# bound asserted. A LOWER bound only: starvation can only lengthen the measured
+# interval. The fixture's own precondition, a freeze landing before the
+# escalation point, depends only on the stub's accept, close and kill, the same as
+# the 6/3 run. Both are reset on every return path.
 b6_stalled_teardown_waits_out_its_kill_grace() {
     local pgid resumed_at run_rc=0
     RW_TEARDOWN_DEADLINE=4
