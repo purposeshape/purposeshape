@@ -90,6 +90,9 @@ fn enum_inside_option_param_resolves() {
 /// control has teeth through the member's presence and type, not through a diagnostic. The
 /// guarded `param` pair carries the diagnostic-side teeth: there an unresolved
 /// `Option<NotAType>` is reported.
+///
+/// Known gap: the silent drop is a defect, and #8183 flips the let's negative control to
+/// expect an `unresolved type` error.
 #[test]
 fn guarded_let_option_enum_auto_resolves() {
     // Positive: the guarded auto let resolves `Option<E>`.
@@ -105,7 +108,7 @@ fn guarded_let_option_enum_auto_resolves() {
     );
 
     // Negative control: an unresolvable inner name leaves no member (and, observed, no
-    // diagnostic).
+    // diagnostic: the defect #8183 fixes).
     let module = compile_source_with_stdlib(
         "enum E { A, B }\n\
          structure def S { param on : Bool = true  where on { let x : Option<NotAType> = auto } }\n",
@@ -146,8 +149,11 @@ fn guarded_let_option_enum_auto_resolves() {
 /// error, while the TRAIT's own declaration of `Option<E>` is resolved outside every
 /// enum-fallback extent and reports `unresolved type in trait 'T': Option<E>`. The rewrite
 /// is behaviour-preserving, so both halves are pinned.
+///
+/// Known gap: the trait-side error is a defect, and #12211 flips this assertion to expect
+/// no diagnostic.
 #[test]
-fn trait_conformance_option_enum_member_resolves() {
+fn trait_side_option_enum_unresolved_conformer_side_resolves() {
     let module = compile_source_with_stdlib(
         "enum E { A, B }\n\
          trait T { param m : Option<E> }\n\
