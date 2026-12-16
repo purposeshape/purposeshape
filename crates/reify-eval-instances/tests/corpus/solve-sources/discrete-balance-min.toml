@@ -1,0 +1,75 @@
+tests = '''a tracked source as it will read after the switch: six Boolean unknowns of one part, tied by three `==` lines that two assignments meet, under the objective the source already writes; every Bool is decided and the three constraints are satisfied.'''
+rule = '''objectives rulings, 2026-12-14 and 2026-12-15, "Change to: remove it": "`auto(free)` is no longer accepted for a value; every `auto` is plain, and a tie is reported with two candidates until the writer adds a constraint or an objective." The source already writes an objective, so dropping the word is the whole change. The default never ranks candidates that differ in a discrete unknown (the plan's 5.7, "The default for one real unknown"; "All four stand", 2026-12-14), so only the objective ends the tie.'''
+provenance = '''`tests/prd-gate/fixtures/discrete_balance_min.ri` at main 76e793ee5d, copied without its comments, `auto(free)` written `auto` on all six Bools; listed in docs/notes/sources-the-objectives-rulings-change.md. Added by the solve plan's leaf ψ₆ (#12088).'''
+needs = ["counts", "measure", "reference", "objective", "discrete-search", "tracked-sources"]
+answer_basis = '''FOLLOWS (this source was not shown to Leo). Trace: of the 64 assignments of the six Bools exactly two meet the three `==` lines, (true, false, true, false, true, false) and (false, true, false, true, false, true) (enumerated over all 64; each `if` term is ±1, so the sums are exact); they differ in every Bool. `minimize (if up1 then 1.0 else -1.0)` is +1 under the first and −1 under the second, and it minimises, so it leaves (false, true, false, true, false, true); every Bool is decided by the objective, rank 0.'''
+today = '''No test reads the tracked file; it writes `auto(free)` today, which the second output refuses with `FreeAutoOnValue`. It changes at the switch (the plan's decision D14).'''
+note = '''Existing entry: none. The three constraints tie all six Bools into one part, so the answer turns on what counts (`counts`).'''
+options_not_picked = '''none for this source: the objective the source writes leaves one assignment, so the 2026-12-09 rule "`auto(free)` takes one and says so" never applied.'''
+candidates_line = { holds = "yes", text = '''yes. Every unknown is a Bool, listed exhaustively: `N3.up1` to `N3.up6`: true, false.''' }
+
+[[candidates.unknown]]
+path = "N3.up1"
+values = ["true", "false"]
+
+[[candidates.unknown]]
+path = "N3.up2"
+values = ["true", "false"]
+
+[[candidates.unknown]]
+path = "N3.up3"
+values = ["true", "false"]
+
+[[candidates.unknown]]
+path = "N3.up4"
+values = ["true", "false"]
+
+[[candidates.unknown]]
+path = "N3.up5"
+values = ["true", "false"]
+
+[[candidates.unknown]]
+path = "N3.up6"
+values = ["true", "false"]
+
+[[expect]]
+path = "N3.up1"
+decision = { word = "decided", value = "false" }
+as_written = '''decided: false (by `minimize (if up1 then 1.0 else -1.0)`, rank 0)'''
+
+[[expect]]
+path = "N3.up2"
+decision = { word = "decided", value = "true" }
+as_written = '''decided: true (by `minimize (if up1 then 1.0 else -1.0)`, rank 0)'''
+
+[[expect]]
+path = "N3.up3"
+decision = { word = "decided", value = "false" }
+as_written = '''decided: false (by `minimize (if up1 then 1.0 else -1.0)`, rank 0)'''
+
+[[expect]]
+path = "N3.up4"
+decision = { word = "decided", value = "true" }
+as_written = '''decided: true (by `minimize (if up1 then 1.0 else -1.0)`, rank 0)'''
+
+[[expect]]
+path = "N3.up5"
+decision = { word = "decided", value = "false" }
+as_written = '''decided: false (by `minimize (if up1 then 1.0 else -1.0)`, rank 0)'''
+
+[[expect]]
+path = "N3.up6"
+decision = { word = "decided", value = "true" }
+as_written = '''decided: true (by `minimize (if up1 then 1.0 else -1.0)`, rank 0)'''
+
+[[expect]]
+path = "N3/constraint[0]"
+verdict = "satisfied"
+
+[[expect]]
+path = "N3/constraint[1]"
+verdict = "satisfied"
+
+[[expect]]
+path = "N3/constraint[2]"
+verdict = "satisfied"

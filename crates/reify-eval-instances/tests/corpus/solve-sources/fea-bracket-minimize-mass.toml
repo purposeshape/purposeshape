@@ -1,0 +1,15 @@
+tests = '''a tracked source as it will read after the switch: an objective over a shape's mass, bounded by a constraint over an FEA result, decides the unknown; what settled it is the objective.'''
+rule = '''objectives rulings, 2026-12-14 and 2026-12-15, "Change to: remove it": "`auto(free)` is no longer accepted for a value; every `auto` is plain". Specification 2.2, "Second": the objective is written by the unknown's own definition and reads it, so it decides it ("Only what no objective reads", 2026-12-14: the default does not apply).'''
+provenance = '''`examples/fea_bracket_minimize_mass.ri` at main 76e793ee5d (its `import` lines and the structure `FeaBracketMinimizeMass`), copied without its comments, `auto(free)` written `auto`; listed in docs/notes/sources-the-objectives-rulings-change.md. Added by the solve plan's leaf ψ₆ (#12088).'''
+needs = ["measure", "objective", "solve-report", "real-search", "geometry", "tracked-sources"]
+answer_basis = '''FOLLOWS (this source was not shown to Leo). Trace: `mass` grows with `thickness` (density · length · width · thickness), and `minimize mass` reads `thickness` through it, so the objective settles the value, rank 0. The value is where the stress constraint stops thinner plates, which only an FEA solve gives: no hand trace reaches it, so the row pins the decision and what settled it, and no number (the plan's rule (6): no approximation).'''
+today = '''`crates/reify-eval/tests/harness_fea_solver_e2e/fea_bracket_minimize_mass_e2e.rs::fea_bracket_minimize_mass_example_converges_to_an_interior_thickness` asserts a strictly interior thickness, and `crates/reify-compiler/tests/harness_compilation_surface/fea_bracket_minimize_mass_example.rs::fea_bracket_minimize_mass_example_compiles_and_pins_the_design_loop` zero Errors. The file writes `auto(free)` today, which the second output refuses with `FreeAutoOnValue`; it changes at the switch (the plan's decision D14).'''
+note = '''Existing entry: none. `geometry`: `body` is a shape and the constraint reads an FEA result (#10611).'''
+not_pinned = '''the value of `thickness`, and whether the decision carries the note `strict-bound` (the stress constraint is strict and the objective presses toward thinner plates, so it would if the stress falls as the plate thickens over the whole range searched; no trace here shows that).'''
+options_not_picked = '''none for this source: the objective leaves one best point, so the 2026-12-09 rule "`auto(free)` takes one and says so" never applied.'''
+candidates_line = { holds = "no-real-valued", text = '''no: real-valued. None listed: the answer is a written objective's best point over a continuum, bounded by an FEA result. The entry runs with the searches only.''' }
+
+[[expect]]
+path = "FeaBracketMinimizeMass.thickness"
+decision = { word = "decided", settled_by = { by = "objective", rank = 0, line = "minimize mass" } }
+as_written = '''decided (settled by `minimize mass`, rank 0); the value is not pinned'''

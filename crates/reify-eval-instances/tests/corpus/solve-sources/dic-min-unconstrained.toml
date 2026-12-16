@@ -1,0 +1,14 @@
+tests = '''a tracked source as it will read after the switch: one real unknown that no constraint bounds, under an objective whose best point is interior, is decided at that point by the objective.'''
+rule = '''objectives rulings, 2026-12-14 and 2026-12-15, "Change to: remove it": "`auto(free)` is no longer accepted for a value; every `auto` is plain". The objective is written by the unknown's own definition and reads it directly, so the default does not apply ("Only what no objective reads", 2026-12-14); specification 2.2, "Second".'''
+provenance = '''`tests/prd-gate/fixtures/dic_min_unconstrained.ri` at main 76e793ee5d, copied without its comments, `auto(free)` written `auto`; listed in docs/notes/sources-the-objectives-rulings-change.md. Added by the solve plan's leaf ψ₆ (#12088).'''
+needs = ["measure", "objective", "real-search", "tracked-sources"]
+answer_basis = '''FOLLOWS (this source was not shown to Leo). Trace: `(a - 3.0) * (a - 3.0)` is 0 at `a` = 3 and positive everywhere else, so `minimize` has one best point, 3, inside the range setting; no constraint turns it down.'''
+today = '''No test reads the tracked file. Comment-stripped mirrors in `crates/reify-compiler/tests/harness_result_annotation/objective_conflict.rs` and `crates/reify-eval/tests/harness_constraint_verdicts/objective_consumption_e2e.rs` pin the old engine's handling (the objective compiles clean; on the old engine the objective is reported unconsumed, `E_OBJECTIVE_UNCONSUMED` naming `DicMinUnconstrained.a`). The file writes `auto(free)` today, which the second output refuses with `FreeAutoOnValue`; it changes at the switch (the plan's decision D14).'''
+note = '''Existing entry: none.'''
+options_not_picked = '''none offered for this source.'''
+candidates_line = { holds = "no-real-valued", text = '''no: real-valued. None listed: the answer is a written objective's best point over a continuum. The entry runs with the searches only.''' }
+
+[[expect]]
+path = "DicMinUnconstrained.a"
+decision = { word = "decided", value = "3" }
+as_written = '''decided: 3 (by `minimize (a - 3.0) * (a - 3.0)`); with the searches, within the tolerance the search states'''

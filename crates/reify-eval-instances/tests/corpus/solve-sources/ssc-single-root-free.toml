@@ -1,0 +1,22 @@
+tests = '''a tracked source as it will read after the switch: an `auto` written as a sub's argument is the writer's unknown, and the writer's `==` constraint, with one root, decides it.'''
+rule = '''objectives rulings, 2026-12-14 and 2026-12-15, "Change to: remove it": "`auto(free)` is no longer accepted for a value; every `auto` is plain". "Claim by path", 2026-12-13: an `auto` written as an argument is its writer's unknown (specification 1, "Unknown").'''
+provenance = '''`tests/prd-gate/fixtures/ssc_single_root_free.ri` at main 76e793ee5d, copied without its comments, `auto(free)` written `auto` in `Rod(length: auto(free))`; listed in docs/notes/sources-the-objectives-rulings-change.md. Added by the solve plan's leaf ψ₆ (#12088).'''
+needs = ["counts", "measure", "reference", "real-search", "geometry", "tracked-sources"]
+answer_basis = '''FOLLOWS (this source was not shown to Leo). Trace: `Rod(length: auto)` gives `SscSingleRootFree` an unknown at `SscSingleRootFree/auto[rod.length]`; `self.rod.length == 10mm` is its only constraint and 10 mm the only value meeting it.'''
+today = '''No test reads the tracked file; the manifest of `docs/prds/v0_6/solution-set-completeness.md` names it in prose. It writes `auto(free)` today, which the second output refuses with `FreeAutoOnValue`; it changes at the switch (the plan's decision D14).'''
+note = '''Existing entry: none. `geometry`: `Rod`'s `let body` is a shape, so evaluating `rod` waits on the geometry kinds (#10611).'''
+options_not_picked = '''none for this source: the `==` leaves one value, so the 2026-12-09 rule "`auto(free)` takes one and says so" never applied.'''
+candidates_line = { holds = "yes", text = '''yes. `SscSingleRootFree/auto[rod.length]`: 5mm, 10mm, 15mm (10 mm is the only point meeting the `==` exactly).''' }
+
+[[candidates.unknown]]
+path = "SscSingleRootFree/auto[rod.length]"
+values = ["5mm", "10mm", "15mm"]
+
+[[expect]]
+path = "SscSingleRootFree.rod.length"
+decision = { word = "decided", value = "10 mm" }
+as_written = '''decided: 10 mm (the `==` leaves one value)'''
+
+[[expect]]
+path = "SscSingleRootFree/constraint[0]"
+verdict = "satisfied"
