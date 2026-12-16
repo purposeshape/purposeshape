@@ -90,6 +90,10 @@ pub enum Unbuilt {
     /// A meta access, which the evaluator cannot answer without the meta
     /// blocks no cell is given (#10865).
     MetaAccess,
+    /// A read of a module-level `field def` by name, which the second output
+    /// lowers as the existing compile does but which no reference names and
+    /// no cell supplies (#11899).
+    FieldRead,
     /// An instance read as a value where no `as-value` is read: a read the
     /// second output's walk did not type as an instance, such as a bare
     /// read of a cluster that the walk types opaque; an argument the
