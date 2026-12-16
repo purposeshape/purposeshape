@@ -1,7 +1,7 @@
 //! The process-boundary half of the angle-units §9 boundary gate
 //! (`docs/prds/v0_6/angle-units-surface-convergence.md`, task 5796): rows B1, B2,
-//! B2b, B3 and B4 as `reify eval` reports them (PRD D8), read from its exit code
-//! and its rendered stderr lines.
+//! B2b, B3 and B4, and the units-surface rows B7, B8, B9 and B10, as `reify eval`
+//! reports them (PRD D8), read from its exit code and its printed lines.
 //!
 //! The in-process twin, which reads the emitted `GeometryOp`s and the
 //! compile-vs-eval layer split, is
@@ -25,12 +25,17 @@ struct RiSource {
 }
 
 impl RiSource {
-    /// A module `stem` holding `structure def S { <lets> }`.
-    fn structure(stem: &'static str, lets: &str) -> Self {
+    /// A module `stem` whose body, after the `module` line, is `body`.
+    fn module(stem: &'static str, body: &str) -> Self {
         Self {
             stem,
-            source: format!("module {stem}\n\nstructure def S {{\n{lets}\n}}\n"),
+            source: format!("module {stem}\n\n{body}"),
         }
+    }
+
+    /// A module `stem` holding `structure def S { <lets> }`.
+    fn structure(stem: &'static str, lets: &str) -> Self {
+        Self::module(stem, &format!("structure def S {{\n{lets}\n}}\n"))
     }
 
     /// Writes the source as `<stem>.ri` into a fresh temp dir and runs
@@ -325,5 +330,206 @@ fn bare_rotate_is_stopped_by_the_compile_slot_before_eval() {
         "the 2-arg orientation form of rotate must not draw an angle rejection; \
          rejection lines: {rejections:?}\n{}",
         context(&orientation)
+    );
+}
+
+// ── The units-surface rows: B7, B8, B9, B10 ─────────────────────────────────
+
+/// Spelled once here: the compiler's own copies are private consts in
+/// reify-compiler/src/entity.rs.
+const ENERGY_AT_TORQUE_HINT: &str = "; torque in Reify carries an angle divisor — write \
+     `5N*m/rad` or `5Nm`, not `5N*m` (which is Energy)";
+const TORQUE_AT_ENERGY_HINT: &str = "; `N*m/rad` is Torque; an energy is `N*m` (or `J`)";
+
+/// A module `stem` that imports `std.prelude` (where `N`, `m`, `Nm` and `J`
+/// live) and holds `structure def S { <lets> }`.
+fn prelude_structure(stem: &'static str, lets: &str) -> RiSource {
+    RiSource::module(
+        stem,
+        &format!("import std.prelude\n\nstructure def S {{\n{lets}\n}}\n"),
+    )
+}
+
+/// The printed value of `cell` (`S.x`, say): the text after `S.x = ` on its
+/// stdout line.
+fn cell_value(output: &Output, cell: &str) -> Option<String> {
+    let prefix = format!("{cell} = ");
+    stdout_of(output)
+        .lines()
+        .find_map(|line| line.strip_prefix(prefix.as_str()).map(str::to_owned))
+}
+
+/// The 1-based line and char column of the `·` in `source`.
+fn middot_position(source: &str) -> (usize, usize) {
+    source
+        .lines()
+        .enumerate()
+        .find_map(|(i, line)| line.chars().position(|c| c == '·').map(|c| (i + 1, c + 1)))
+        .expect("the fixture holds a `·`")
+}
+
+#[test]
+fn middot_is_a_unit_multiply_only_inside_a_unit_expression() {
+    for (stem, lets) in [
+        ("middot_between_numbers", "    let x = 5 · 3"),
+        ("middot_before_spaced_unit", "    let x = 5N· m"),
+    ] {
+        let source = prelude_structure(stem, lets);
+        let (line, col) = middot_position(&source.source);
+        let expected = format!("Parse error: {line}:{col}:");
+        let out = source.eval();
+        assert!(
+            !out.status.success() && stderr_of(&out).lines().any(|l| l.starts_with(&expected)),
+            "{stem}: `{}` must be a parse error at the `·` ({line}:{col}), not a unit \
+             multiply\n{}",
+            lets.trim(),
+            context(&out)
+        );
+    }
+
+    let out = prelude_structure(
+        "middot_inside_unit_expression",
+        "    let x = 5N·m\n    let y = 5N*m",
+    )
+    .eval();
+    let (x, y) = (cell_value(&out, "S.x"), cell_value(&out, "S.y"));
+    assert!(
+        out.status.success() && x.is_some() && x == y,
+        "`5N·m` must parse and print what `5N*m` prints; S.x = {x:?}, S.y = {y:?}\n{}",
+        context(&out)
+    );
+}
+
+/// The stderr line that names both `Scalar[...]` dimensions and ends with
+/// `hint`, if any.
+fn teaching_line(output: &Output, hint: &str) -> Option<String> {
+    stderr_of(output)
+        .lines()
+        .find(|l| {
+            l.starts_with("error: ")
+                && l.contains("`Scalar[Torque]`")
+                && l.contains("`Scalar[Energy]`")
+                && l.ends_with(hint)
+        })
+        .map(str::to_owned)
+}
+
+#[test]
+fn energy_and_torque_are_named_and_taught_in_both_directions() {
+    let energy_at_torque =
+        prelude_structure("energy_at_torque", "    param t : Torque = 5N*m").eval();
+    assert!(
+        energy_at_torque.status.code() == Some(1)
+            && teaching_line(&energy_at_torque, ENERGY_AT_TORQUE_HINT).is_some(),
+        "an Energy initializer at a Torque param must exit 1 naming both dimensions \
+         and ending with the C4 hint\n{}",
+        context(&energy_at_torque)
+    );
+
+    let torque_at_energy =
+        prelude_structure("torque_at_energy", "    param e : Energy = 5N*m/rad").eval();
+    assert!(
+        torque_at_energy.status.code() == Some(1)
+            && teaching_line(&torque_at_energy, TORQUE_AT_ENERGY_HINT).is_some(),
+        "a Torque initializer at an Energy param must exit 1 with the reverse hint\n{}",
+        context(&torque_at_energy)
+    );
+
+    let torque = prelude_structure("torque_from_nm", "    param t : Torque = 5Nm").eval();
+    assert!(
+        torque.status.success(),
+        "`5Nm` is a Torque\n{}",
+        context(&torque)
+    );
+}
+
+#[test]
+#[allow(non_snake_case)]
+fn nm_and_Nm_are_distinct_and_case_is_significant() {
+    let out = prelude_structure(
+        "newton_metre_vs_nanometre",
+        "    let t = 5Nm\n    let u = 5N*m/rad\n    let n = 5nm",
+    )
+    .eval();
+    let (t, u, n) = (
+        cell_value(&out, "S.t"),
+        cell_value(&out, "S.u"),
+        cell_value(&out, "S.n"),
+    );
+    assert!(
+        out.status.success()
+            && t.is_some()
+            && t == u
+            && n.as_deref() == Some("0.000000005 m")
+            && t != n,
+        "`5Nm` must print the torque `5N*m/rad` prints and `5nm` must print \
+         `0.000000005 m`; S.t = {t:?}, S.u = {u:?}, S.n = {n:?}\n{}",
+        context(&out)
+    );
+
+    for (stem, unit) in [("upper_case_nm", "NM"), ("mixed_case_nm", "nM")] {
+        let out = prelude_structure(stem, &format!("    let t = 5{unit}")).eval();
+        let expected = format!("error: unknown unit: {unit}");
+        assert!(
+            out.status.code() == Some(1) && has_stderr_line(&out, &expected),
+            "`5{unit}` must exit 1 with `{expected}`: unit symbols are case-sensitive\n{}",
+            context(&out)
+        );
+    }
+}
+
+/// A `RotaryPort` conformer whose `max_torque` initializer is `max_torque`,
+/// beside a `Reference` structure printing a `5N*m/rad` literal.
+fn rotary_conformer(stem: &'static str, max_torque: &str) -> RiSource {
+    RiSource::module(
+        stem,
+        &format!(
+            "import std.prelude\nimport std.ports\nimport std.ports.mechanical\n\n\
+             structure def RotaryConformer : RotaryPort {{\n\
+             \x20   param frame : Frame = frame_at(point3(0mm, 0mm, 0mm), dir(1, 0, 0), dir(0, 0, 1))\n\
+             \x20   param max_speed : AngularVelocity = 1rad / 1s\n\
+             \x20   param max_torque : Torque = {max_torque}\n\
+             \x20   param axis : Direction = dir(0, 0, 1)\n\
+             }}\n\n\
+             structure def Reference {{\n\
+             \x20   let u = 5N*m/rad\n\
+             }}\n"
+        ),
+    )
+}
+
+#[test]
+fn stdlib_torque_alias_retired_without_regression() {
+    let out = rotary_conformer("rotary_conformer_nm", "5Nm").eval();
+    let (max_torque, reference) = (
+        cell_value(&out, "RotaryConformer.max_torque"),
+        cell_value(&out, "Reference.u"),
+    );
+    assert!(
+        out.status.success() && max_torque.is_some() && max_torque == reference,
+        "a RotaryPort conformer's `max_torque : Torque = 5Nm` must resolve and print \
+         what `5N*m/rad` prints; max_torque = {max_torque:?}, reference = {reference:?}\n{}",
+        context(&out)
+    );
+
+    let energy = rotary_conformer("rotary_conformer_energy", "5N*m").eval();
+    let line = teaching_line(&energy, ENERGY_AT_TORQUE_HINT);
+    assert!(
+        energy.status.code() == Some(1)
+            && line.as_deref().is_some_and(|l| l.contains("'max_torque'")),
+        "an Energy `max_torque` on the stdlib RotaryPort must exit 1 with the B8 \
+         teaching line naming `max_torque`; line = {line:?}\n{}",
+        context(&energy)
+    );
+
+    let flexures = RiSource::module(
+        "flexures_consumer",
+        "import std.prelude\nimport std.flexures\n\nstructure def S {\n    param t : Torque = 0Nm\n}\n",
+    )
+    .eval();
+    assert!(
+        flexures.status.success(),
+        "a module importing std.flexures must still compile and evaluate\n{}",
+        context(&flexures)
     );
 }
