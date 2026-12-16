@@ -330,7 +330,7 @@ impl<'a> ResolutionCtx<'a> {
 /// The fallback enum named `name` (see [`ResolutionCtx::with_enum_fallback`])
 /// resolved as an argument-less annotation, or `None` when `rctx` has no
 /// fallback or no enum of that name.
-fn resolve_ambient_bare_enum(
+fn resolve_fallback_bare_enum(
     name: &str,
     rctx: &ResolutionCtx,
     diagnostics: &mut Vec<Diagnostic>,
@@ -2325,7 +2325,7 @@ fn resolve_entity_name_with_shadowing(
     if let Some(ty) = resolve_type_with_aliases(name, rctx) {
         if matches!(ty, Type::StructureRef(_)) && names_shadowing_enum(name, type_args, rctx) {
             return Some(
-                resolve_ambient_bare_enum(name, rctx, diagnostics, span)
+                resolve_fallback_bare_enum(name, rctx, diagnostics, span)
                     .unwrap_or_else(|| Type::Enum(name.to_string())),
             );
         }
@@ -2333,7 +2333,7 @@ fn resolve_entity_name_with_shadowing(
     }
 
     if type_args.is_empty()
-        && let Some(ty) = resolve_ambient_bare_enum(name, rctx, diagnostics, span)
+        && let Some(ty) = resolve_fallback_bare_enum(name, rctx, diagnostics, span)
     {
         return Some(ty);
     }
@@ -2522,7 +2522,7 @@ pub(crate) fn resolve_type_expr(
     // no producer-side change, because `resolve_alias_dfs` stores
     // `type_expr: Some(..)` unconditionally for EVERY alias, parametric or not.
     //
-    // Placement: after the ambient-enum fallback (so a same-named enum still
+    // Placement: after the enum fallback (so a same-named enum still
     // wins, matching `resolve_type_with_aliases`'s builtin-before-alias
     // precedence) and before the E_BARE_SCALAR guard (so `type S = Scalar<Q>`
     // used as `S` resolves rather than tripping the bare-`Scalar` error).
@@ -2649,12 +2649,10 @@ pub(crate) fn resolve_type_expr(
 /// The deferred use-site arm in [`resolve_type_expr`]
 /// resolves an entity-bodied alias by RECURSING into that same function, so the
 /// body's ENUM-ness is only visible where the context carries an enum fallback
-/// ([`ResolutionCtx::with_enum_fallback`]): struct-param resolution
-/// (`entity.rs`), fn param and fn return resolution (`functions.rs`), and,
-/// since task 6416, constraint-def param resolution (`defs_phase.rs`).
+/// (see [`ResolutionCtx::with_enum_fallback`] for where that is).
 ///
-/// TWO declared-type positions still derive no such fallback (task 6259 described
-/// three; 6416 converted the constraint-def one). Each remaining position owns a
+/// TWO declared-type positions carry no such fallback (task 6259 described
+/// three; 6416 gave the constraint-def one a fallback). Each remaining position owns a
 /// PRIVATE enum namespace, consulted by a post-hoc fallback AFTER
 /// `resolve_type_expr` has already returned `None`, and keyed on
 /// the OUTER name — which for `type AL = Zq` is `AL`, never `Zq`. The body's
@@ -2682,18 +2680,18 @@ pub(crate) fn resolve_type_expr(
 /// diagnostics, and an `Int` arg at the instantiation site now raises exactly
 /// one `ConstraintArgTypeMismatch` through both spellings.
 ///
-/// So: do not read the paragraph above as a blanket prohibition. Before adding
-/// a scope at `enums_phase.rs` or `traits.rs`, work out what the DIRECT path at
+/// So: do not read the paragraph above as a blanket prohibition. Before deriving
+/// a fallback at `enums_phase.rs` or `traits.rs`, work out what the DIRECT path at
 /// that site would start storing and who consumes it; the constraint-def
 /// precedent says a deliberate, tested change of that consumer is legitimate,
 /// while an incidental one is not.
 ///
 /// This helper is still load-bearing at all three of its call sites, INCLUDING
-/// the constraint-def one where a scope is now installed, because the ambient
+/// the constraint-def one where a fallback is now derived, because the enum
 /// fallback is gated on `type_args.is_empty()` while this hop is not. MEASURED
 /// at `defs_phase.rs` after 6416: with the hop removed, `param g : AL<Int>`
 /// starts emitting a spurious "unknown type 'AL'", while the bare `param g : AL`
-/// stays clean via the ambient fallback. Its remaining reach there is therefore
+/// stays clean via the enum fallback. Its remaining reach there is therefore
 /// exactly the PARAMETERISED alias form. Do not delete it as newly redundant.
 ///
 /// # Contract
@@ -5294,7 +5292,10 @@ mod tests {
 
     #[test]
     fn resolve_enum_type_returns_none_for_empty_slice() {
-        assert_eq!(resolve_enum_type("Direction", &crate::type_resolution::EnumTable::default()), None);
+        assert_eq!(
+            resolve_enum_type("Direction", &crate::type_resolution::EnumTable::default()),
+            None
+        );
     }
 
     /// Regression lock: the unknown-name diagnostic for `resolve_dimension_type` must expose
@@ -7435,7 +7436,10 @@ mod tests {
             names_of(table.nameable()),
             vec!["A".to_string(), "B".to_string()]
         );
-        assert_eq!(names_of(EnumTable::default().nameable()), Vec::<String>::new());
+        assert_eq!(
+            names_of(EnumTable::default().nameable()),
+            Vec::<String>::new()
+        );
     }
 
     // ── ResolutionCtx: one context argument for the resolution name sets (#8643 step-4) ──

@@ -1795,14 +1795,13 @@ mod alias_to_entity_type_other_emit_sites {
 
 // ─── task 6259: the positions that own a PRIVATE enum namespace ────────────
 //
-// The deferred use-site arm (`resolve_type_expr_with_aliases_kinded`) resolves
+// The deferred use-site arm (`resolve_type_expr`) resolves
 // an unresolved non-parametric alias's body by RECURSING into itself, so the
-// body's ENUM-ness is only visible where the ambient enum set
-// (`RESOLUTION_ENUM_NAMES`, installed by `EnumNameScope`) is live. Which sites
-// install one, and which own a PRIVATE enum namespace instead, is inventoried
-// once on `unresolved_alias_body_name` in `type_resolution.rs`; `grep -rn
-// 'EnumNameScope::new' crates/` is the authority. Do not restate it here — this
-// module only needs the two facts below.
+// body's ENUM-ness is only visible where the resolution context carries an enum
+// fallback. Which sites derive one, and which own a PRIVATE enum namespace
+// instead, is inventoried once on `unresolved_alias_body_name` in
+// `type_resolution.rs`; `grep -rn 'with_enum_fallback' crates/` is the
+// authority. Do not restate it here — this module only needs the two facts below.
 //
 // TWO positions install no scope, and their private namespace is consulted by a
 // post-hoc `.or_else(..)` fallback keyed on the OUTER name — the ALIAS name
@@ -1866,8 +1865,8 @@ mod alias_to_entity_type_other_emit_sites {
 //
 // Do NOT weaken those to parity comparisons, and do not delete them as
 // duplicating this module — they are the only thing that fails if the scope
-// install is removed. Rationale for the install itself lives with the
-// `RESOLUTION_ENUM_NAMES` thread-local in `type_resolution.rs`; it is not
+// install is removed. Rationale for the install itself lives with
+// `ResolutionCtx::with_enum_fallback` in `type_resolution.rs`; it is not
 // repeated here.
 //
 // For the two REMAINING scope-free positions (enum variant payload, trait member

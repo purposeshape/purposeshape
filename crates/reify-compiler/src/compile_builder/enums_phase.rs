@@ -345,7 +345,7 @@ pub(crate) fn bind_resolution_enums(ctx: &mut CompilationCtx, prelude: &[&Compil
 ///
 /// **Generic enums are shadow-set members.** A bare generic name shadows like a
 /// plain one and takes the arity check in
-/// `type_resolution::resolve_ambient_bare_enum` (spec §3.9.2, ruling
+/// `type_resolution::resolve_fallback_bare_enum` (spec §3.9.2, ruling
 /// esc-6955-5). Oracles:
 /// `enum_ctor_param_binding_tests::generic_local_enum_shadows_prelude_structure`
 /// and #8013's binder row.
@@ -355,7 +355,7 @@ pub(crate) fn bind_resolution_enums(ctx: &mut CompilationCtx, prelude: &[&Compil
 /// sets: `collect_decl_refs` seeds both `ctx.enum_defs` and
 /// `ctx.seen_entity_names`, the only later phase that touches `ctx.enum_defs`
 /// — [`resolve_enum_variant_payloads`] — rewrites PAYLOADS, never names, and
-/// `prelude` is fixed before the install. [`relower_enum_type_params`]
+/// `prelude` is fixed before it is built. [`relower_enum_type_params`]
 /// re-lowers a head's defaults, never its arity, so the generic members are
 /// final too. `ctx.resolution_enums` is still EMPTY when it is built, which is
 /// why the imported enums are bound from `prelude` through [`name_env`] rather

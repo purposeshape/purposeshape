@@ -729,7 +729,13 @@ fn joint_ctor_calls_resolve_to_function_calls_returning_nominal_struct_types() {
     let check = |name: &str, n_args: usize, expected_type: Type| {
         let args: Vec<reify_ast::Expr> = (0..n_args).map(|_| num_expr(1.0)).collect();
         let mut diags: Vec<Diagnostic> = vec![];
-        let result = compile_expr(&call_expr(name, args), &scope, &crate::type_resolution::EnumTable::default(), &[], &mut diags);
+        let result = compile_expr(
+            &call_expr(name, args),
+            &scope,
+            &crate::type_resolution::EnumTable::default(),
+            &[],
+            &mut diags,
+        );
         match &result.kind {
             CompiledExprKind::FunctionCall { function, .. } => {
                 assert_eq!(
