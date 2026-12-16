@@ -23,8 +23,8 @@ use crate::annotations::{
 use crate::compile_builder::ctx::CompilationCtx;
 use crate::name_env;
 use crate::type_resolution::{
-    EnumNameScope, TypeAliasRegistry, convert_type_params, resolve_enum_type,
-    resolve_type_expr_with_aliases, unresolved_alias_body_name,
+    EnumNameScope, ResolutionCtx, convert_type_params, resolve_enum_type, resolve_type_expr,
+    unresolved_alias_body_name,
 };
 use crate::types::{CompiledConstraintDef, CompiledConstraintParam, CompiledModule};
 
@@ -46,7 +46,7 @@ pub(crate) fn format_shadow_warning(name: &str, winner: &str, loser: &str) -> St
 /// resolves param types where possible, and caches the `@optimized` target so
 /// instantiation sites can read it without re-scanning annotations.
 ///
-/// `structure_names` is the set of structure/occurrence names in scope (both
+/// `rctx`'s structures are the structure/occurrence names in scope (both
 /// local and imported via the prelude). A param type name in this set suppresses
 /// the "unknown type" diagnostic for that structure/occurrence spelling. The
 /// resolved type is NOT discarded: it is stored on `CompiledConstraintParam.ty`
@@ -63,10 +63,8 @@ pub(crate) fn format_shadow_warning(name: &str, winner: &str, loser: &str) -> St
 /// — is argued once, on [`unresolved_alias_body_name`].
 fn compile_constraint_def(
     c: &reify_ast::ConstraintDef,
-    alias_registry: &TypeAliasRegistry,
+    rctx: &ResolutionCtx,
     enum_defs: &crate::type_resolution::EnumTable,
-    trait_names: &HashSet<String>,
-    structure_names: &HashSet<String>,
     diagnostics: &mut Vec<Diagnostic>,
 ) -> CompiledConstraintDef {
     // Extract @optimized target from raw syntax annotations BEFORE lowering so the
@@ -102,13 +100,10 @@ fn compile_constraint_def(
             // Hoist the resolve call: bind the result so we can (a) check it for
             // the typo diagnostic and (b) store it on CompiledConstraintParam.ty.
             let resolved_ty: Option<Type> = param.type_expr.as_ref().and_then(|te| {
-                resolve_type_expr_with_aliases(
+                resolve_type_expr(
                     te,
-                    &type_param_names,
-                    alias_registry,
+                    &rctx.with_plain_type_params(&type_param_names),
                     diagnostics,
-                    structure_names,
-                    trait_names,
                 )
             });
 
@@ -129,9 +124,9 @@ fn compile_constraint_def(
             if let Some(te) = &param.type_expr
                 && resolved_ty.is_none()
                 && let reify_ast::TypeExprKind::Named { name, .. } = &te.kind
-                && !structure_names.contains(name.as_str())
+                && !rctx.structures().contains(name.as_str())
                 && resolve_enum_type(
-                    &unresolved_alias_body_name(name, alias_registry)
+                    &unresolved_alias_body_name(name, rctx.aliases())
                         .unwrap_or_else(|| name.clone()),
                     enum_defs,
                 )
@@ -148,7 +143,7 @@ fn compile_constraint_def(
                 );
             }
             // Store resolved_ty as None if Type::Error (should not happen in
-            // practice — resolve_type_expr_with_aliases returns None on failure,
+            // practice — resolve_type_expr returns None on failure,
             // not Type::Error — but guard defensively so type_compatible's
             // debug_assert!(!param_ty.is_error()) can never fire via this path).
             let ty = resolved_ty.filter(|t| !t.is_error());
@@ -218,10 +213,12 @@ pub(crate) fn phase_constraint_defs(
             enum_scope.get_or_insert_with(|| EnumNameScope::new(&ctx.resolution_enums));
             let compiled = compile_constraint_def(
                 c,
-                &ctx.alias_registry,
+                &ResolutionCtx::module(
+                    &ctx.alias_registry,
+                    &ctx.resolution_structure_names,
+                    trait_names,
+                ),
                 &ctx.resolution_enums,
-                trait_names,
-                &ctx.resolution_structure_names,
                 &mut ctx.diagnostics,
             );
             ctx.constraint_defs.push(compiled);

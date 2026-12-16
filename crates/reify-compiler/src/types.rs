@@ -2140,7 +2140,7 @@ pub struct CompiledConstraintParam {
     pub default: Option<reify_ast::Expr>,
     pub span: SourceSpan,
     /// Resolved declared parameter type, populated by `compile_constraint_def`
-    /// via `resolve_type_expr_with_aliases`. `None` when the parameter has no
+    /// via `resolve_type_expr`. `None` when the parameter has no
     /// type annotation or when type resolution fails (typo already diagnosed).
     /// `Type::Error` is NEVER stored here — use `None` instead, so
     /// `constraint_arg_type_conforms`'s anti-cascade guard (which checks for

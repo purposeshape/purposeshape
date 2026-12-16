@@ -19,8 +19,8 @@ use reify_ir::{EnumDef, EnumVariantDef, VariantPayload};
 use crate::compile_builder::ctx::CompilationCtx;
 use crate::name_env;
 use crate::type_resolution::{
-    EnumShadowScope, EnumTable, convert_type_params, resolve_enum_type_with_args,
-    resolve_type_expr_with_aliases, unresolved_alias_body_name,
+    EnumShadowScope, EnumTable, ResolutionCtx, convert_type_params, resolve_enum_type_with_args,
+    resolve_type_expr, unresolved_alias_body_name,
 };
 use crate::types::CompiledModule;
 
@@ -75,7 +75,7 @@ pub(crate) fn relower_enum_type_params(
 /// to `EnumVariantDef::unit` — the AST named-field payload is dropped — because
 /// the alias registry and the structure/trait name sets do not yet exist when
 /// it runs (payload field types such as `Length` are stdlib type aliases that
-/// need [`resolve_type_expr_with_aliases`]).
+/// need [`resolve_type_expr`]).
 ///
 /// This phase, called after `aliases_phase::phase_aliases` +
 /// `names_phase::build_resolution_names` (so `ctx.alias_registry`,
@@ -87,7 +87,7 @@ pub(crate) fn relower_enum_type_params(
 ///   - `VariantPayload::Named` resolves every field `TypeExpr`. A field type
 ///     may name a builtin, alias, structure, trait, **or another enum**
 ///     (e.g. `NotConverged { reason: BudgetReason }`): enum names are not known
-///     to `resolve_type_expr_with_aliases` (it returns `None` silently for an
+///     to `resolve_type_expr` (it returns `None` silently for an
 ///     unknown bare `Named`), so they are resolved by a chained `enum_names`
 ///     lookup that mirrors the struct-param (`entity.rs`) / trait-member
 ///     (`traits.rs`) enum fallback via `resolve_enum_type`. A type that resolves
@@ -169,18 +169,17 @@ pub(crate) fn resolve_enum_variant_payloads(
                         // Direct field accesses on `ctx` borrow disjoint fields,
                         // so `&ctx.alias_registry` and `&mut ctx.diagnostics`
                         // coexist (split borrows).
-                        let ty = resolve_type_expr_with_aliases(
-                            type_expr,
-                            &type_param_names,
+                        let payload_ctx = ResolutionCtx::module(
                             &ctx.alias_registry,
-                            &mut ctx.diagnostics,
                             &ctx.resolution_structure_names,
                             &ctx.resolution_trait_names,
                         )
+                        .with_plain_type_params(&type_param_names);
+                        let ty = resolve_type_expr(type_expr, &payload_ctx, &mut ctx.diagnostics)
                         .or_else(|| {
                             // Enum-typed payload field (e.g.
                             // `NotConverged { reason: BudgetReason }`):
-                            // `resolve_type_expr_with_aliases` resolves builtins,
+                            // `resolve_type_expr` resolves builtins,
                             // aliases, structures, and traits but NOT enum names
                             // (it returns `None` silently — no diagnostic — for an
                             // unknown bare `Named`). Chain enum resolution here,
@@ -193,7 +192,7 @@ pub(crate) fn resolve_enum_variant_payloads(
                                     // `enum_names` is this phase's PRIVATE enum
                                     // namespace — the ambient `RESOLUTION_ENUM_NAMES`
                                     // set (which the deferred alias arm in
-                                    // `resolve_type_expr_with_aliases_kinded` consults)
+                                    // `resolve_type_expr` consults)
                                     // is NOT installed here. So `type AL = Zq` reaches
                                     // this arm still spelled `AL`, and a raw
                                     // `enum_names.contains("AL")` misses the enum-ness
@@ -204,7 +203,7 @@ pub(crate) fn resolve_enum_variant_payloads(
                                     // spelling's (task 6259).
                                     //
                                     // Strictly additive: this runs only after
-                                    // `resolve_type_expr_with_aliases` above already
+                                    // `resolve_type_expr` above already
                                     // returned `None`, a branch the direct spelling
                                     // never reaches. `unresolved_alias_body_name`
                                     // returns `None` for a non-alias (and for a
@@ -254,11 +253,8 @@ pub(crate) fn resolve_enum_variant_payloads(
                                         name,
                                         type_args,
                                         resolution_enum_defs,
-                                        &type_param_names,
-                                        &ctx.alias_registry,
+                                        &payload_ctx,
                                         &mut ctx.diagnostics,
-                                        &ctx.resolution_structure_names,
-                                        &ctx.resolution_trait_names,
                                         type_expr.span,
                                     )
                                 }

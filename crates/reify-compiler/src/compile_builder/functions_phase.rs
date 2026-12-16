@@ -32,6 +32,7 @@ use crate::functions::{
     resolve_fn_signature,
 };
 use crate::name_env::{self, Definition, FunctionSignature, Origin};
+use crate::type_resolution::ResolutionCtx;
 use crate::types::{CompiledModule, TopologyTemplate};
 
 /// Resolve every `fn` declaration's SIGNATURE, in source order.
@@ -48,9 +49,11 @@ pub(crate) fn phase_fn_signatures(ctx: &mut CompilationCtx, fn_refs: &[&FnDef]) 
         let sig = resolve_fn_signature(
             fn_def,
             &ctx.resolution_enums,
-            &ctx.alias_registry,
-            &ctx.resolution_structure_names,
-            &ctx.resolution_trait_names,
+            &ResolutionCtx::module(
+                &ctx.alias_registry,
+                &ctx.resolution_structure_names,
+                &ctx.resolution_trait_names,
+            ),
             &mut ctx.diagnostics,
         );
         ctx.fn_signatures.push(sig);
@@ -574,9 +577,7 @@ mod tests {
             let sig = resolve_fn_signature(
                 fn_def,
                 &crate::type_resolution::EnumTable::default(),
-                &crate::type_resolution::TypeAliasRegistry::new(),
-                &HashSet::new(),
-                &HashSet::new(),
+                &ResolutionCtx::empty(),
                 &mut Vec::new(),
             );
             let prelude_view = HashMap::new();

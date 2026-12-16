@@ -890,11 +890,11 @@ pub fn module_trait_contracts(
     );
     TraitContracts::build(
         &trait_registry,
-        trait_contracts::ResolutionNames {
-            aliases: &resolution.ctx.alias_registry,
-            structures: &structure_names,
-            traits: &resolution.ctx.resolution_trait_names,
-        },
+        &type_resolution::ResolutionCtx::module(
+            &resolution.ctx.alias_registry,
+            &structure_names,
+            &resolution.ctx.resolution_trait_names,
+        ),
         |_| true,
     )
 }

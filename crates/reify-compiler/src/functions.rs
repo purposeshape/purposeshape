@@ -14,8 +14,7 @@ use crate::module_dir::ModuleDir;
 use crate::scope::CompilationScope;
 use crate::type_compat::{fn_param_default_compatible, implicitly_converts_to};
 use crate::type_resolution::{
-    TypeAliasRegistry, convert_type_params, resolve_enum_type_with_args,
-    resolve_type_expr_with_aliases, resolve_type_expr_with_aliases_kinded,
+    ResolutionCtx, convert_type_params, resolve_enum_type_with_args, resolve_type_expr,
     resolve_type_with_aliases,
 };
 use crate::types::{CompiledField, CompiledFieldSource, TopologyTemplate};
@@ -137,12 +136,10 @@ pub(crate) enum FnParamDefaults {
 pub(crate) fn resolve_fn_signature(
     fn_def: &reify_ast::FnDef,
     enum_defs: &crate::type_resolution::EnumTable,
-    alias_registry: &TypeAliasRegistry,
-    structure_names: &HashSet<String>,
-    trait_names: &HashSet<String>,
+    rctx: &ResolutionCtx,
     diagnostics: &mut Vec<Diagnostic>,
 ) -> FnSignature {
-    // Build the set of declared type-parameter names so `resolve_type_expr_with_aliases`
+    // Build the set of declared type-parameter names so `resolve_type_expr`
     // can map a bare `T` → `Type::TypeParam("T")`. Mirror of entity.rs:560-563.
     let type_param_names: HashSet<String> = fn_def
         .type_params
@@ -159,6 +156,7 @@ pub(crate) fn resolve_fn_signature(
         .filter(|tp| tp.bounds.iter().any(|b| b == "Dimension"))
         .map(|tp| tp.name.clone())
         .collect();
+    let sig_ctx = rctx.with_type_params(&type_param_names, &dim_param_names);
     // Resolve parameter types.
     //
     // `param_type_resolved[i]` is `true` when the i-th param's declared type resolved
@@ -180,15 +178,7 @@ pub(crate) fn resolve_fn_signature(
         // return-position sibling of this param-position scope).
         let _enum_scope = crate::type_resolution::EnumNameScope::new(enum_defs);
         for p in &fn_def.params {
-            let (ty, resolved) = match resolve_type_expr_with_aliases_kinded(
-                &p.type_expr,
-                &type_param_names,
-                &dim_param_names,
-                alias_registry,
-                diagnostics,
-                structure_names,
-                trait_names,
-            ) {
+            let (ty, resolved) = match resolve_type_expr(&p.type_expr, &sig_ctx, diagnostics) {
                 Some(t) => (t, true),
                 None => {
                     // Check if it's a (possibly generic) enum type defined in
@@ -203,11 +193,8 @@ pub(crate) fn resolve_fn_signature(
                             name,
                             type_args,
                             enum_defs,
-                            &type_param_names,
-                            alias_registry,
+                            &sig_ctx,
                             diagnostics,
-                            structure_names,
-                            trait_names,
                             p.type_expr.span,
                         )
                     {
@@ -242,15 +229,7 @@ pub(crate) fn resolve_fn_signature(
         let _enum_scope = crate::type_resolution::EnumNameScope::new(enum_defs);
         match &fn_def.return_type {
             Some(te) => {
-                match resolve_type_expr_with_aliases_kinded(
-                    te,
-                    &type_param_names,
-                    &dim_param_names,
-                    alias_registry,
-                    diagnostics,
-                    structure_names,
-                    trait_names,
-                ) {
+                match resolve_type_expr(te, &sig_ctx, diagnostics) {
                     Some(t) => t,
                     None => {
                         // Check if it's a (possibly generic) enum type defined in the
@@ -265,11 +244,8 @@ pub(crate) fn resolve_fn_signature(
                                 name,
                                 type_args,
                                 enum_defs,
-                                &type_param_names,
-                                alias_registry,
+                                &sig_ctx,
                                 diagnostics,
-                                structure_names,
-                                trait_names,
                                 te.span,
                             )
                         {
@@ -556,21 +532,12 @@ pub(crate) fn compile_function(
     fn_def: &reify_ast::FnDef,
     enum_defs: &crate::type_resolution::EnumTable,
     calls: CallTable<'_>,
-    alias_registry: &TypeAliasRegistry,
-    structure_names: &HashSet<String>,
-    trait_names: &HashSet<String>,
+    rctx: &ResolutionCtx,
     declared_callable_names: &HashSet<String>,
     prelude_template_registry: Option<&HashMap<String, &TopologyTemplate>>,
     diagnostics: &mut Vec<Diagnostic>,
 ) -> Option<CompiledFunction> {
-    let sig = resolve_fn_signature(
-        fn_def,
-        enum_defs,
-        alias_registry,
-        structure_names,
-        trait_names,
-        diagnostics,
-    );
+    let sig = resolve_fn_signature(fn_def, enum_defs, rctx, diagnostics);
     let env = FnCompileEnv {
         enum_defs,
         calls,
@@ -780,9 +747,7 @@ pub(crate) fn compile_assoc_function(
     conformer_members: &HashSet<String>,
     enum_defs: &crate::type_resolution::EnumTable,
     calls: CallTable<'_>,
-    alias_registry: &TypeAliasRegistry,
-    structure_names: &HashSet<String>,
-    trait_names: &HashSet<String>,
+    rctx: &ResolutionCtx,
     diagnostics: &mut Vec<Diagnostic>,
 ) -> Option<CompiledFunction> {
     let functions = calls.functions;
@@ -800,6 +765,7 @@ pub(crate) fn compile_assoc_function(
         .filter(|tp| tp.bounds.iter().any(|b| b == "Dimension"))
         .map(|tp| tp.name.clone())
         .collect();
+    let sig_ctx = rctx.with_type_params(&type_param_names, &dim_param_names);
     let receiver_type = Type::StructureRef(conformer_name.to_string());
 
     // Resolve parameter types. The leading `is_self` receiver maps to the
@@ -811,15 +777,7 @@ pub(crate) fn compile_assoc_function(
             params.push((p.name.clone(), receiver_type.clone()));
             continue;
         }
-        let ty = match resolve_type_expr_with_aliases_kinded(
-            &p.type_expr,
-            &type_param_names,
-            &dim_param_names,
-            alias_registry,
-            diagnostics,
-            structure_names,
-            trait_names,
-        ) {
+        let ty = match resolve_type_expr(&p.type_expr, &sig_ctx, diagnostics) {
             Some(t) => t,
             None => {
                 push_signature_type_error(
@@ -847,7 +805,7 @@ pub(crate) fn compile_assoc_function(
     //
     // Borrowed outright rather than merged with an empty fn set: the merge
     // would reproduce `structure_names` byte-for-byte at every call.
-    let declared_callables = Some(structure_names);
+    let declared_callables = Some(rctx.structures());
 
     // Compile default expressions in a neutral scope (definition-time semantics,
     // matching `compile_function`). The `self` receiver never carries a default.
@@ -866,15 +824,7 @@ pub(crate) fn compile_assoc_function(
 
     // Resolve return type (defaults to Real when unannotated).
     let return_type = match &fn_def.return_type {
-        Some(te) => match resolve_type_expr_with_aliases_kinded(
-            te,
-            &type_param_names,
-            &dim_param_names,
-            alias_registry,
-            diagnostics,
-            structure_names,
-            trait_names,
-        ) {
+        Some(te) => match resolve_type_expr(te, &sig_ctx, diagnostics) {
             Some(t) => t,
             None => {
                 push_signature_type_error(
@@ -988,25 +938,15 @@ pub(crate) fn compile_assoc_function(
 /// name that does not resolve is an error and poisons to `Type::Error`.
 pub(crate) fn resolve_field_type_name(
     type_expr: &reify_ast::TypeExpr,
-    alias_registry: &TypeAliasRegistry,
-    structure_names: &HashSet<String>,
-    trait_names: &HashSet<String>,
+    rctx: &ResolutionCtx,
     diagnostics: &mut Vec<Diagnostic>,
 ) -> Type {
     let reify_ast::TypeExprKind::Named { name, type_args } = &type_expr.kind else {
         push_unresolved_field_type_error(type_expr, diagnostics);
         return Type::Error;
     };
-    let empty_params = HashSet::new();
     if type_args.is_empty() {
-        return resolve_type_with_aliases(
-            name,
-            &empty_params,
-            alias_registry,
-            structure_names,
-            trait_names,
-        )
-        .unwrap_or_else(|| {
+        return resolve_type_with_aliases(name, rctx).unwrap_or_else(|| {
             diagnostics.push(
                 Diagnostic::warning(format!(
                     "unresolved field type '{}', treating as structure reference",
@@ -1018,15 +958,7 @@ pub(crate) fn resolve_field_type_name(
         });
     }
     let diagnostics_before = diagnostics.len();
-    resolve_type_expr_with_aliases(
-        type_expr,
-        &empty_params,
-        alias_registry,
-        diagnostics,
-        structure_names,
-        trait_names,
-    )
-    .unwrap_or_else(|| {
+    resolve_type_expr(type_expr, rctx, diagnostics).unwrap_or_else(|| {
         let already_reported = diagnostics[diagnostics_before..]
             .iter()
             .any(|d| d.severity == Severity::Error);
@@ -1076,9 +1008,7 @@ pub(crate) fn compile_field(
     field_def: &reify_ast::FieldDef,
     enum_defs: &crate::type_resolution::EnumTable,
     calls: CallTable<'_>,
-    alias_registry: &TypeAliasRegistry,
-    structure_names: &HashSet<String>,
-    trait_names: &HashSet<String>,
+    rctx: &ResolutionCtx,
     module_dir: Option<&ModuleDir>,
     diagnostics: &mut Vec<Diagnostic>,
 ) -> CompiledField {
@@ -1091,13 +1021,9 @@ pub(crate) fn compile_field(
     // the Function/arrow arms keep Type::dimensionless_scalar() — the arrow type
     // resolves fine, it is merely disallowed in this position (see those arms below).
     let domain_type = match &field_def.domain_type.kind {
-        reify_ast::TypeExprKind::Named { .. } => resolve_field_type_name(
-            &field_def.domain_type,
-            alias_registry,
-            structure_names,
-            trait_names,
-            diagnostics,
-        ),
+        reify_ast::TypeExprKind::Named { .. } => {
+            resolve_field_type_name(&field_def.domain_type, rctx, diagnostics)
+        }
         reify_ast::TypeExprKind::DimensionalOp { .. } => {
             diagnostics.push(
                 Diagnostic::error(format!("unresolved field type: {}", field_def.domain_type))
@@ -1172,13 +1098,9 @@ pub(crate) fn compile_field(
         }
     };
     let codomain_type = match &field_def.codomain_type.kind {
-        reify_ast::TypeExprKind::Named { .. } => resolve_field_type_name(
-            &field_def.codomain_type,
-            alias_registry,
-            structure_names,
-            trait_names,
-            diagnostics,
-        ),
+        reify_ast::TypeExprKind::Named { .. } => {
+            resolve_field_type_name(&field_def.codomain_type, rctx, diagnostics)
+        }
         reify_ast::TypeExprKind::DimensionalOp { .. } => {
             diagnostics.push(
                 Diagnostic::error(format!(
@@ -2041,9 +1963,7 @@ mod tests {
             &HashSet::new(),
             &crate::type_resolution::EnumTable::default(),
             CallTable::complete(&[]),
-            &TypeAliasRegistry::new(),
-            &HashSet::new(),
-            &HashSet::new(),
+            &ResolutionCtx::empty(),
             &mut diags,
         )
         .expect("compile_assoc_function should return Some for a fn with a body");
@@ -2076,9 +1996,7 @@ mod tests {
                 &field,
                 &crate::type_resolution::EnumTable::default(),
                 CallTable::complete(&[]),
-                &TypeAliasRegistry::new(),
-                &HashSet::new(),
-                &HashSet::new(),
+                &ResolutionCtx::empty(),
                 None,
                 &mut diags,
             );
@@ -2120,9 +2038,7 @@ mod tests {
                 &field,
                 &crate::type_resolution::EnumTable::default(),
                 CallTable::complete(&[]),
-                &TypeAliasRegistry::new(),
-                &HashSet::new(),
-                &HashSet::new(),
+                &ResolutionCtx::empty(),
                 None,
                 &mut diags,
             );
@@ -2169,9 +2085,7 @@ mod tests {
             &field,
             &crate::type_resolution::EnumTable::default(),
             CallTable::complete(&[]),
-            &TypeAliasRegistry::new(),
-            &HashSet::new(),
-            &HashSet::new(),
+            &ResolutionCtx::empty(),
             None,
             &mut diags,
         );
@@ -2188,9 +2102,7 @@ mod tests {
             &field,
             &crate::type_resolution::EnumTable::default(),
             CallTable::complete(&[]),
-            &TypeAliasRegistry::new(),
-            &HashSet::new(),
-            &HashSet::new(),
+            &ResolutionCtx::empty(),
             None,
             &mut diags,
         );

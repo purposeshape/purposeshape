@@ -43,7 +43,7 @@ fn conform(
     let mut constraints: Vec<CompiledConstraint> = vec![];
     let mut constraint_index = 0u32;
     let functions: &[CompiledFunction] = &[];
-    let alias_registry = TypeAliasRegistry::new();
+    let alias_registry = crate::type_resolution::TypeAliasRegistry::new();
     let mut diagnostics: Vec<Diagnostic> = vec![];
     let mut assoc_fns: Vec<CompiledAssocFn> = vec![];
     let mut assoc_types: Vec<CompiledAssocType> = vec![];
@@ -52,15 +52,17 @@ fn conform(
         &entity_ref,
         &trait_registry,
         &HashMap::new(),
-        structure_names,
-        trait_names,
+        &crate::type_resolution::ResolutionCtx::module(
+            &alias_registry,
+            structure_names,
+            trait_names,
+        ),
         &mut scope,
         &mut value_cells,
         &mut constraints,
         &mut constraint_index,
         enum_defs,
         crate::call_table::CallTable::complete(functions),
-        &alias_registry,
         // task 4497: empty table — these conformance unit tests exercise
         // trait-default behavior, not ambient injection.
         &AmbientDefaults::default(),

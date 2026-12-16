@@ -45,8 +45,8 @@ use crate::scope::{ArmMemberMap, CompilationScope, SubClusterEntry};
 use crate::sketch_unsupported;
 use crate::type_compat::{base_enum_name, constraint_arg_type_conforms, type_compatible};
 use crate::type_resolution::{
-    TypeAliasRegistry, convert_type_params, resolve_assoc_type_name, resolve_enum_type_with_args,
-    resolve_qualified_assoc_type, resolve_type_expr_with_aliases, resolve_type_name,
+    ResolutionCtx, convert_type_params, resolve_assoc_type_name, resolve_enum_type_with_args,
+    resolve_qualified_assoc_type, resolve_type_expr, resolve_type_name,
 };
 use crate::types::{
     AutoPoseSpec, CompiledAssocFn, CompiledAssocType, CompiledConnection, CompiledConstraint,
@@ -523,10 +523,8 @@ fn dimension_display_name(dim: DimensionVector) -> String {
 /// builtin / alias / structure / trait names, then enums, then the structure's
 /// associated-type names, then qualified associated types.
 struct ParamTypeResolver<'a> {
-    type_param_names: &'a HashSet<String>,
-    alias_registry: &'a TypeAliasRegistry,
-    structure_names: &'a HashSet<String>,
-    trait_names: &'a HashSet<String>,
+    /// The module's names with the structure's type parameters in scope.
+    rctx: ResolutionCtx<'a>,
     enum_defs: &'a crate::type_resolution::EnumTable,
     assoc_type_scope: &'a HashMap<String, Type>,
     declared_assoc_names: &'a HashSet<String>,
@@ -545,14 +543,7 @@ impl ParamTypeResolver<'_> {
             // inferred from its default expression, so dimensionless is correct.
             return Type::dimensionless_scalar();
         };
-        if let Some(t) = resolve_type_expr_with_aliases(
-            type_expr,
-            self.type_param_names,
-            self.alias_registry,
-            diagnostics,
-            self.structure_names,
-            self.trait_names,
-        ) {
+        if let Some(t) = resolve_type_expr(type_expr, &self.rctx, diagnostics) {
             return t;
         }
         // Check if it's an enum type defined in the same module or prelude.
@@ -563,11 +554,8 @@ impl ParamTypeResolver<'_> {
                 name,
                 type_args,
                 self.enum_defs,
-                self.type_param_names,
-                self.alias_registry,
+                &self.rctx,
                 diagnostics,
-                self.structure_names,
-                self.trait_names,
                 type_expr.span,
             )
         {
@@ -619,7 +607,7 @@ impl ParamTypeResolver<'_> {
                 type_expr.span,
                 self.entity_template_registry,
                 self.trait_registry,
-                self.type_param_names,
+                &self.rctx,
                 diagnostics,
             )
             .unwrap_or(Type::Error);
@@ -652,14 +640,7 @@ fn resolve_param_types<'a>(
         for member in members {
             match member {
                 reify_ast::MemberDecl::Param(param) => {
-                    let ty = resolve_guarded_param_type(
-                        param,
-                        resolver.type_param_names,
-                        resolver.alias_registry,
-                        resolver.structure_names,
-                        resolver.trait_names,
-                        diagnostics,
-                    );
+                    let ty = resolve_guarded_param_type(param, &resolver.rctx, diagnostics);
                     types.insert(member, ty);
                 }
                 reify_ast::MemberDecl::GuardedGroup(g) => {
@@ -706,22 +687,13 @@ fn compile_let_value(
     scope: &CompilationScope<'_>,
     enum_defs: &crate::type_resolution::EnumTable,
     functions: &[CompiledFunction],
-    type_param_names: &HashSet<String>,
-    alias_registry: &TypeAliasRegistry,
-    structure_names: &HashSet<String>,
-    trait_names: &HashSet<String>,
+    rctx: &ResolutionCtx,
     diagnostics: &mut Vec<Diagnostic>,
 ) -> (Option<Type>, CompiledExpr) {
-    let expected_ty: Option<Type> = let_decl.type_expr.as_ref().and_then(|te| {
-        resolve_type_expr_with_aliases(
-            te,
-            type_param_names,
-            alias_registry,
-            &mut Vec::new(),
-            structure_names,
-            trait_names,
-        )
-    });
+    let expected_ty: Option<Type> = let_decl
+        .type_expr
+        .as_ref()
+        .and_then(|te| resolve_type_expr(te, rctx, &mut Vec::new()));
     let mut compiled_expr = compile_expr_with_expected(
         &let_decl.value,
         scope,
@@ -733,10 +705,7 @@ fn compile_let_value(
     fixup_option_none_for_let(
         &mut compiled_expr,
         let_decl.type_expr.as_ref(),
-        type_param_names,
-        alias_registry,
-        structure_names,
-        trait_names,
+        rctx,
         diagnostics,
     );
     (expected_ty, compiled_expr)
@@ -822,12 +791,10 @@ pub(crate) fn compile_entity(
     enum_defs: &crate::type_resolution::EnumTable,
     calls: crate::call_table::CallTable<'_>,
     trait_registry: &HashMap<String, &CompiledTrait>,
-    structure_names: &HashSet<String>,
-    trait_names: &HashSet<String>,
+    rctx: &ResolutionCtx,
     field_registry: &HashMap<&str, &CompiledField>,
     constraint_def_registry: &HashMap<String, &CompiledConstraintDef>,
     unit_registry: &UnitRegistry,
-    alias_registry: &TypeAliasRegistry,
     // task 4497 (ambient-default-material B): file-level ambient-default table,
     // passed to `check_trait_conformance` so a top-level structure's unfilled
     // `Param(StructureRef(T))` members are injected from file scope (DD6).
@@ -924,15 +891,10 @@ pub(crate) fn compile_entity(
         .iter()
         .flat_map(|tp| tp.bounds.iter().map(|b| b.as_str()))
         .collect();
-    let contracts = crate::trait_contracts::TraitContracts::build(
-        trait_registry,
-        crate::trait_contracts::ResolutionNames {
-            aliases: alias_registry,
-            structures: structure_names,
-            traits: trait_names,
-        },
-        |trait_name| bound_trait_names.contains(trait_name),
-    );
+    let contracts =
+        crate::trait_contracts::TraitContracts::build(trait_registry, rctx, |trait_name| {
+            bound_trait_names.contains(trait_name)
+        });
     contracts.apply(
         &mut scope,
         structure
@@ -968,6 +930,8 @@ pub(crate) fn compile_entity(
         .iter()
         .map(|tp| tp.name.clone())
         .collect();
+    // The module's names with this structure's type parameters in scope.
+    let entity_ctx = rctx.with_plain_type_params(&type_param_names);
 
     // Reject user-declared type-params whose name collides with the
     // `__auto_` synthetic-placeholder prefix. The placeholder lives in the
@@ -1057,7 +1021,7 @@ pub(crate) fn compile_entity(
     // Build the assoc-type scope BEFORE the first pass so that `param mass :
     // Material` can resolve `Material` to the bound concrete type.  Member TYPE
     // annotations resolve in the first pass (the `Param` arm calls
-    // `resolve_type_expr_with_aliases` at line 662); the authoritative
+    // `resolve_type_expr` at line 662); the authoritative
     // conformance table (`TopologyTemplate.assoc_types`) is populated only at
     // entity.rs:1109 — AFTER the first pass.  Recomputing the scope early from
     // two sources avoids reordering conformance before the first pass (which
@@ -1079,7 +1043,6 @@ pub(crate) fn compile_entity(
     // step-6: populated below after the own-binding walk
     let mut declared_assoc_names: HashSet<String> = HashSet::new();
     {
-        let empty_params: HashSet<String> = HashSet::new();
         // Throwaway sink: authoritative diagnostics for bad RHS types are
         // emitted by the conformance call at entity.rs:1109.
         let mut sink: Vec<Diagnostic> = Vec::new();
@@ -1088,15 +1051,7 @@ pub(crate) fn compile_entity(
             if let reify_ast::MemberDecl::AssociatedType(at) = m
                 && let Some(type_expr) = &at.default_type
             {
-                let ty = resolve_type_expr_with_aliases(
-                    type_expr,
-                    &empty_params,
-                    alias_registry,
-                    &mut sink,
-                    structure_names,
-                    trait_names,
-                )
-                .unwrap_or(Type::Error);
+                let ty = resolve_type_expr(type_expr, rctx, &mut sink).unwrap_or(Type::Error);
                 assoc_type_scope.insert(at.name.clone(), ty);
             }
         }
@@ -1151,10 +1106,7 @@ pub(crate) fn compile_entity(
     let param_types = resolve_param_types(
         structure.members,
         &ParamTypeResolver {
-            type_param_names: &type_param_names,
-            alias_registry,
-            structure_names,
-            trait_names,
+            rctx: entity_ctx,
             enum_defs,
             assoc_type_scope: &assoc_type_scope,
             declared_assoc_names: &declared_assoc_names,
@@ -1290,10 +1242,7 @@ pub(crate) fn compile_entity(
                     &mut scope,
                     &param_types,
                     &kinds,
-                    &type_param_names,
-                    alias_registry,
-                    structure_names,
-                    trait_names,
+                    &entity_ctx,
                     diagnostics,
                 );
                 register_guarded_names(
@@ -1301,10 +1250,7 @@ pub(crate) fn compile_entity(
                     &mut scope,
                     &param_types,
                     &kinds,
-                    &type_param_names,
-                    alias_registry,
-                    structure_names,
-                    trait_names,
+                    &entity_ctx,
                     diagnostics,
                 );
             }
@@ -1487,27 +1433,21 @@ pub(crate) fn compile_entity(
                         reify_ast::MemberDecl::Param(param) => {
                             let composite_name = format!("{}.{}", port_decl.name, param.name);
                             let ty = if let Some(type_expr) = &param.type_expr {
-                                resolve_type_expr_with_aliases(
-                                    type_expr,
-                                    &type_param_names,
-                                    alias_registry,
-                                    diagnostics,
-                                    structure_names,
-                                    trait_names,
-                                )
-                                .unwrap_or_else(|| {
-                                    diagnostics.push(
-                                        Diagnostic::error(format!(
-                                            "unresolved type name '{}' in port parameter",
-                                            type_expr
-                                        ))
-                                        .with_code(DiagnosticCode::UnresolvedType)
-                                        .with_label(
-                                            DiagnosticLabel::new(type_expr.span, "unknown type"),
-                                        ),
-                                    );
-                                    Type::Error // unknown name: poison sentinel (task #4645)
-                                })
+                                resolve_type_expr(type_expr, &entity_ctx, diagnostics)
+                                    .unwrap_or_else(|| {
+                                        diagnostics.push(
+                                            Diagnostic::error(format!(
+                                                "unresolved type name '{}' in port parameter",
+                                                type_expr
+                                            ))
+                                            .with_code(DiagnosticCode::UnresolvedType)
+                                            .with_label(DiagnosticLabel::new(
+                                                type_expr.span,
+                                                "unknown type",
+                                            )),
+                                        );
+                                        Type::Error // unknown name: poison sentinel (task #4645)
+                                    })
                             } else {
                                 // ds-sentinel:allow unannotated port param defaults to Real (language default, not an error fallback)
                                 Type::dimensionless_scalar()
@@ -1751,15 +1691,13 @@ pub(crate) fn compile_entity(
             structure,
             trait_registry,
             prelude.trait_home_enums,
-            structure_names,
-            trait_names,
+            rctx,
             &mut scope,
             &mut value_cells,
             &mut constraints,
             &mut constraint_index,
             enum_defs,
             calls,
-            alias_registry,
             // task 4497: the real file-level ambient-default table threaded from
             // entities_phase. Top-level structures resolve at file scope (DD6 →
             // `purpose = None`); purpose-nested structures pass `Some(name)`
@@ -1881,10 +1819,7 @@ pub(crate) fn compile_entity(
             scope,
             enum_defs,
             functions,
-            &type_param_names,
-            alias_registry,
-            structure_names,
-            trait_names,
+            &entity_ctx,
             &mut Vec::new(),
         );
         compiled_expr.result_type
@@ -2104,10 +2039,7 @@ pub(crate) fn compile_entity(
                         &let_decl.name,
                         let_decl.type_expr.as_ref(),
                         let_decl.span,
-                        &type_param_names,
-                        alias_registry,
-                        structure_names,
-                        trait_names,
+                        &entity_ctx,
                         diagnostics,
                     ) else {
                         continue;
@@ -2152,10 +2084,7 @@ pub(crate) fn compile_entity(
                     &scope,
                     enum_defs,
                     functions,
-                    &type_param_names,
-                    alias_registry,
-                    structure_names,
-                    trait_names,
+                    &entity_ctx,
                     diagnostics,
                 );
 
@@ -3134,10 +3063,7 @@ pub(crate) fn compile_entity(
                     &mut structure_controlling,
                     &mut guard_index,
                     &mut constraint_index,
-                    &type_param_names,
-                    alias_registry,
-                    structure_names,
-                    trait_names,
+                    &entity_ctx,
                     &kinds,
                 );
             }
@@ -3280,17 +3206,10 @@ pub(crate) fn compile_entity(
                             // Both are cheap (type-expr resolution is O(depth)), and the alternative
                             // of threading a result through `fixup_option_none_for_let`'s interface
                             // would add complexity for negligible gain.
-                            let expected_ty: Option<Type> =
-                                let_decl.type_expr.as_ref().and_then(|te| {
-                                    resolve_type_expr_with_aliases(
-                                        te,
-                                        &type_param_names,
-                                        alias_registry,
-                                        &mut Vec::new(),
-                                        structure_names,
-                                        trait_names,
-                                    )
-                                });
+                            let expected_ty: Option<Type> = let_decl
+                                .type_expr
+                                .as_ref()
+                                .and_then(|te| resolve_type_expr(te, &entity_ctx, &mut Vec::new()));
                             let mut compiled_expr = compile_expr(
                                 &let_decl.value,
                                 &scope,
@@ -3301,10 +3220,7 @@ pub(crate) fn compile_entity(
                             fixup_option_none_for_let(
                                 &mut compiled_expr,
                                 let_decl.type_expr.as_ref(),
-                                &type_param_names,
-                                alias_registry,
-                                structure_names,
-                                trait_names,
+                                &entity_ctx,
                                 diagnostics,
                             );
                             // Site 2: port-member let annotation-vs-initializer check.

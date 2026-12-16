@@ -19,6 +19,7 @@ use crate::compile_builder::ctx::CompilationCtx;
 use crate::functions::compile_field;
 use crate::module_dir::ModuleDir;
 use crate::name_env;
+use crate::type_resolution::ResolutionCtx;
 use crate::types::{CompiledField, CompiledModule};
 
 /// Run phase-9 (fields). Compiles each `field_def` into a `CompiledField`
@@ -35,9 +36,11 @@ pub(crate) fn phase_fields(
             field_def,
             &ctx.resolution_enums,
             CallTable::with_pending(&ctx.resolution_functions, &ctx.fns_with_pending_defaults),
-            &ctx.alias_registry,
-            &ctx.resolution_structure_names,
-            trait_names,
+            &ResolutionCtx::module(
+                &ctx.alias_registry,
+                &ctx.resolution_structure_names,
+                trait_names,
+            ),
             module_dir,
             &mut ctx.diagnostics,
         );

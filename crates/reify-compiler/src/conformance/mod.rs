@@ -30,7 +30,7 @@ use reify_core::{Diagnostic, Type};
 use crate::ambient_defaults::AmbientDefaults;
 use crate::entity_def_ref::EntityDefRef;
 use crate::scope::CompilationScope;
-use crate::type_resolution::TypeAliasRegistry;
+use crate::type_resolution::ResolutionCtx;
 use crate::types::{
     CompiledAssocFn, CompiledAssocType, CompiledConstraint, CompiledTrait, DefaultKind,
     RequirementKind, ValueCellDecl,
@@ -43,15 +43,13 @@ pub(crate) fn check_trait_conformance(
     // esc-5525-9: each imported trait's defining-module enum names, by trait
     // name, which that trait's default code may spell.
     trait_home_enums: &HashMap<String, HashSet<String>>,
-    structure_names: &HashSet<String>,
-    trait_names: &HashSet<String>,
+    rctx: &ResolutionCtx,
     scope: &mut CompilationScope,
     value_cells: &mut Vec<ValueCellDecl>,
     constraints: &mut Vec<CompiledConstraint>,
     constraint_index: &mut u32,
     enum_defs: &crate::type_resolution::EnumTable,
     calls: crate::call_table::CallTable<'_>,
-    alias_registry: &TypeAliasRegistry,
     // task 4497 (ambient-default-material B): the ambient-default table resolved
     // for this structure's scope. Top-level structures are fed the file-level
     // table and resolve at file scope (DD6 → `purpose = None`).
@@ -83,13 +81,8 @@ pub(crate) fn check_trait_conformance(
     //   (c) declared_assoc_names for the anti-cascade poison sentinel.
     // This also moves the collect_structure_assoc_type_bindings call early so it
     // is not called twice (the result is reused below for phase 5).
-    let structure_assoc_type_bindings = collect_structure_assoc_type_bindings(
-        structure,
-        alias_registry,
-        structure_names,
-        trait_names,
-        diagnostics,
-    );
+    let structure_assoc_type_bindings =
+        collect_structure_assoc_type_bindings(structure, rctx, diagnostics);
     // Build assoc_type_scope = own bindings + trait defaults (own wins).
     let mut assoc_type_scope: HashMap<String, Type> = structure_assoc_type_bindings.clone();
     let mut declared_assoc_names: HashSet<String> = HashSet::new();
@@ -116,10 +109,8 @@ pub(crate) fn check_trait_conformance(
     let (structure_param_members, structure_let_members, structure_constraint_labels) =
         check_phase_resolve_structure_members(
             structure,
-            structure_names,
-            trait_names,
+            rctx,
             enum_defs,
-            alias_registry,
             &assoc_type_scope,
             &declared_assoc_names,
             diagnostics,
@@ -140,8 +131,7 @@ pub(crate) fn check_trait_conformance(
 
     // Derive the structure's own assoc-fn signatures (task 3939 δ) so phase 5
     // can exact-match a provided `fn` override against its trait requirement.
-    let structure_fn_sigs =
-        collect_structure_assoc_fn_sigs(structure, alias_registry, structure_names, trait_names);
+    let structure_fn_sigs = collect_structure_assoc_fn_sigs(structure, rctx);
 
     // (structure_assoc_type_bindings was already collected above — before the
     // check_phase_resolve_structure_members call — so it is in scope for phase 5.)
@@ -231,9 +221,7 @@ pub(crate) fn check_trait_conformance(
         trait_home_enums,
         enum_defs,
         calls,
-        alias_registry,
-        structure_names,
-        trait_names,
+        rctx,
         &structure_fn_sigs,
         diagnostics,
         assoc_fns_out,

@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 use reify_core::{
     ConstraintNodeId, Diagnostic, DiagnosticCode, DiagnosticLabel, SourceSpan, Type, ValueCellId,
@@ -18,8 +18,8 @@ use crate::expr::compile_expr;
 use crate::fn_return_check::require_bodyless_return_annotation;
 use crate::scope::CompilationScope;
 use crate::type_resolution::{
-    TypeAliasRegistry, convert_type_params, resolve_enum_type_with_args,
-    resolve_type_expr_with_aliases, unresolved_alias_body_name,
+    ResolutionCtx, convert_type_params, resolve_enum_type_with_args, resolve_type_expr,
+    unresolved_alias_body_name,
 };
 use crate::types::{
     CompiledAssocFnSig, CompiledConstraint, CompiledPurpose, CompiledPurposeLet,
@@ -34,11 +34,11 @@ use crate::units::UnitRegistry;
 ///   1. Early-reject `DimensionalOp` with the historical "unexpected dimensional
 ///      expression" wording (the resolver silently returns None for it; pinned by
 ///      `type_expr_kind_dispatch_tests::dim_op_in_trait_param_emits_diagnostic`).
-///   2. Early-reject `IntegerLiteral` — `resolve_type_expr_with_aliases` pushes its
+///   2. Early-reject `IntegerLiteral` — `resolve_type_expr` pushes its
 ///      own "integer literal `N` is only allowed as a type argument of Tensor or
 ///      Matrix" diagnostic and returns None; without an early skip we would emit a
 ///      second, less-useful "unknown type name" cascade.
-///   3. Otherwise call `resolve_type_expr_with_aliases` (handles parameterized
+///   3. Otherwise call `resolve_type_expr` (handles parameterized
 ///      builtins `Option<T>`/`List<T>`/`Set<T>`/`Map<K,V>`, parametric aliases,
 ///      structures, traits). On `None`, fall back to enum lookup, then the
 ///      "unresolved type in trait" diagnostic.
@@ -50,10 +50,7 @@ fn resolve_trait_member_type_annotation(
     type_expr: &reify_ast::TypeExpr,
     trait_decl: &reify_ast::TraitDecl,
     enum_defs: &crate::type_resolution::EnumTable,
-    empty_params: &HashSet<String>,
-    alias_registry: &TypeAliasRegistry,
-    structure_names: &HashSet<String>,
-    trait_names: &HashSet<String>,
+    rctx: &ResolutionCtx,
     diagnostics: &mut Vec<Diagnostic>,
 ) -> Type {
     match &type_expr.kind {
@@ -74,51 +71,34 @@ fn resolve_trait_member_type_annotation(
         reify_ast::TypeExprKind::IntegerLiteral(_) => {
             // Let the resolver emit its specific diagnostic by calling it once for
             // its side effect, then return Real without adding a cascade.
-            let _ = resolve_type_expr_with_aliases(
-                type_expr,
-                empty_params,
-                alias_registry,
-                diagnostics,
-                structure_names,
-                trait_names,
-            );
+            let _ = resolve_type_expr(type_expr, rctx, diagnostics);
             return Type::Error;
         }
         _ => {}
     }
-    match resolve_type_expr_with_aliases(
-        type_expr,
-        empty_params,
-        alias_registry,
-        diagnostics,
-        structure_names,
-        trait_names,
-    ) {
+    match resolve_type_expr(type_expr, rctx, diagnostics) {
         Some(t) => t,
         None => {
             // `enum_defs` is this site's PRIVATE enum namespace — no
             // `EnumNameScope` is installed around trait-member resolution, so
             // the ambient set the deferred alias arm in
-            // `resolve_type_expr_with_aliases_kinded` consults is empty here.
+            // `resolve_type_expr` consults is empty here.
             // `type AL = Zq` therefore arrives still spelled `AL`, and looking
             // `AL` up in `enum_defs` misses the enum-ness of its body. Hop the
             // unresolved-alias chain to the name the body ultimately spells
             // (task 6259).
             //
             // Strictly additive: this fallback runs only after
-            // `resolve_type_expr_with_aliases` above already returned `None`, so
+            // `resolve_type_expr` above already returned `None`, so
             // it cannot perturb the direct spelling.
             if let reify_ast::TypeExprKind::Named { name, type_args } = &type_expr.kind
                 && let Some(t) = resolve_enum_type_with_args(
-                    &unresolved_alias_body_name(name, alias_registry)
+                    &unresolved_alias_body_name(name, rctx.aliases())
                         .unwrap_or_else(|| name.clone()),
                     type_args,
                     enum_defs,
-                    empty_params,
-                    alias_registry,
+                    rctx,
                     diagnostics,
-                    structure_names,
-                    trait_names,
                     type_expr.span,
                 )
             {
@@ -153,10 +133,7 @@ fn assoc_fn_sig(
     fn_def: &reify_ast::FnDef,
     trait_decl: &reify_ast::TraitDecl,
     enum_defs: &crate::type_resolution::EnumTable,
-    empty_params: &HashSet<String>,
-    alias_registry: &TypeAliasRegistry,
-    structure_names: &HashSet<String>,
-    trait_names: &HashSet<String>,
+    rctx: &ResolutionCtx,
     diagnostics: &mut Vec<Diagnostic>,
 ) -> CompiledAssocFnSig {
     let mut has_self = false;
@@ -173,25 +150,15 @@ fn assoc_fn_sig(
             &p.type_expr,
             trait_decl,
             enum_defs,
-            empty_params,
-            alias_registry,
-            structure_names,
-            trait_names,
+            rctx,
             diagnostics,
         );
         params.push(ty);
     }
     let return_type = match &fn_def.return_type {
-        Some(te) => resolve_trait_member_type_annotation(
-            te,
-            trait_decl,
-            enum_defs,
-            empty_params,
-            alias_registry,
-            structure_names,
-            trait_names,
-            diagnostics,
-        ),
+        Some(te) => {
+            resolve_trait_member_type_annotation(te, trait_decl, enum_defs, rctx, diagnostics)
+        }
         None => Type::dimensionless_scalar(),
     };
     CompiledAssocFnSig {
@@ -205,12 +172,9 @@ fn assoc_fn_sig(
 pub(crate) fn compile_trait(
     trait_decl: &reify_ast::TraitDecl,
     enum_defs: &crate::type_resolution::EnumTable,
-    alias_registry: &TypeAliasRegistry,
-    structure_names: &HashSet<String>,
-    trait_names: &HashSet<String>,
+    rctx: &ResolutionCtx,
     diagnostics: &mut Vec<Diagnostic>,
 ) -> CompiledTrait {
-    let empty_params = HashSet::new();
     let mut required_members = Vec::new();
     let mut defaults = Vec::new();
 
@@ -222,10 +186,7 @@ pub(crate) fn compile_trait(
                         type_expr,
                         trait_decl,
                         enum_defs,
-                        &empty_params,
-                        alias_registry,
-                        structure_names,
-                        trait_names,
+                        rctx,
                         diagnostics,
                     )
                 } else {
@@ -263,10 +224,7 @@ pub(crate) fn compile_trait(
                         type_expr,
                         trait_decl,
                         enum_defs,
-                        &empty_params,
-                        alias_registry,
-                        structure_names,
-                        trait_names,
+                        rctx,
                         diagnostics,
                     )
                 });
@@ -308,16 +266,7 @@ pub(crate) fn compile_trait(
                 // Associated function (task 3939 δ). A bodyless fn is a required
                 // member the conformer must provide; a fn with a body is a
                 // default-providing member injected when not overridden.
-                let sig = assoc_fn_sig(
-                    fn_def,
-                    trait_decl,
-                    enum_defs,
-                    &empty_params,
-                    alias_registry,
-                    structure_names,
-                    trait_names,
-                    diagnostics,
-                );
+                let sig = assoc_fn_sig(fn_def, trait_decl, enum_defs, rctx, diagnostics);
                 if fn_def.body.is_none() {
                     require_bodyless_return_annotation(fn_def, &trait_decl.name, diagnostics);
                     required_members.push(TraitRequirement {
@@ -351,10 +300,7 @@ pub(crate) fn compile_trait(
                             te,
                             trait_decl,
                             enum_defs,
-                            &empty_params,
-                            alias_registry,
-                            structure_names,
-                            trait_names,
+                            rctx,
                             diagnostics,
                         );
                         defaults.push(TraitDefault {
@@ -991,6 +937,8 @@ mod tests {
     //!
     //! `compile_trait` is `pub(crate)`, so these tests must live in-crate.
     use super::*;
+    use crate::type_resolution::TypeAliasRegistry;
+    use std::collections::HashSet;
 
     fn span() -> reify_core::SourceSpan {
         reify_core::SourceSpan::new(0, 0)
@@ -1074,9 +1022,11 @@ mod tests {
         let compiled = compile_trait(
             decl,
             enums,
-            &alias_registry,
-            &structure_names,
-            &trait_names,
+            &crate::type_resolution::ResolutionCtx::module(
+                &alias_registry,
+                &structure_names,
+                &trait_names,
+            ),
             &mut diagnostics,
         );
         (compiled, diagnostics)
@@ -1176,9 +1126,11 @@ mod tests {
         let compiled = compile_trait(
             decl,
             &enums,
-            &alias_registry,
-            &structure_names,
-            &trait_names,
+            &crate::type_resolution::ResolutionCtx::module(
+                &alias_registry,
+                &structure_names,
+                &trait_names,
+            ),
             &mut diagnostics,
         );
         (compiled, diagnostics)

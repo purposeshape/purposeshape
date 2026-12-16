@@ -61,8 +61,7 @@ use crate::type_arg_bounds::{
 };
 use crate::type_compat::implicitly_converts_to;
 use crate::type_resolution::{
-    TypeAliasRegistry, check_applied_type_arg_bounds, resolve_type_expr_with_aliases,
-    walk_type_for_applied,
+    ResolutionCtx, check_applied_type_arg_bounds, resolve_type_expr, walk_type_for_applied,
 };
 use crate::type_unification::unify;
 use crate::types::{
@@ -130,6 +129,8 @@ pub(crate) fn phase_entities(
                 .flat_map(|m| m.templates.iter().map(|t| t.name.clone())),
         )
         .collect();
+    // The names every type in this phase resolves against.
+    let rctx = ResolutionCtx::module(&ctx.alias_registry, &structure_names, trait_names);
 
     // Lazily build the set of dotted import paths that are already resolved
     // in the prelude (e.g. "std.units", "a", "shapes.bolts"). Initialised on
@@ -186,12 +187,10 @@ pub(crate) fn phase_entities(
     let ambient_defaults = collect_ambient_defaults(
         parsed,
         &prelude_template_registry,
-        &structure_names,
-        trait_names,
+        &rctx,
         &ctx.resolution_enums,
         CallTable::with_pending(&ctx.resolution_functions, &ctx.fns_with_pending_defaults),
         &ctx.unit_registry,
-        &ctx.alias_registry,
         &mut ctx.diagnostics,
     );
 
@@ -251,12 +250,10 @@ pub(crate) fn phase_entities(
                         &ctx.resolution_enums,
                         CallTable::with_pending(&resolution_functions, &pending),
                         &trait_registry,
-                        &structure_names,
-                        trait_names,
+                        &rctx,
                         &field_registry,
                         &constraint_def_registry,
                         &ctx.unit_registry,
-                        &ctx.alias_registry,
                         &ambient_defaults,
                         None, // file scope
                         &mut ctx.pending_bound_checks,
@@ -361,12 +358,10 @@ pub(crate) fn phase_entities(
                         &ctx.resolution_enums,
                         CallTable::with_pending(&resolution_functions, &pending),
                         &trait_registry,
-                        &structure_names,
-                        trait_names,
+                        &rctx,
                         &field_registry,
                         &constraint_def_registry,
                         &ctx.unit_registry,
-                        &ctx.alias_registry,
                         &ambient_defaults,
                         None, // file scope
                         &mut ctx.pending_bound_checks,
@@ -407,12 +402,10 @@ pub(crate) fn phase_entities(
                             &ctx.resolution_enums,
                             CallTable::with_pending(&resolution_functions, &pending),
                             &trait_registry,
-                            &structure_names,
-                            trait_names,
+                            &rctx,
                             &field_registry,
                             &constraint_def_registry,
                             &ctx.unit_registry,
-                            &ctx.alias_registry,
                             &ambient_defaults,
                             Some(p.name.as_str()), // innermost-wins: resolve at purpose scope
                             &mut ctx.pending_bound_checks,
@@ -454,9 +447,7 @@ pub(crate) fn phase_entities(
                 // distinct fields, so the borrow checker accepts them together.
                 compile_joint_self_check(
                     joint,
-                    &structure_names,
-                    trait_names,
-                    &ctx.alias_registry,
+                    &rctx,
                     &ctx.resolution_enums,
                     CallTable::with_pending(&resolution_functions, &pending),
                     &mut ctx.diagnostics,
@@ -530,12 +521,10 @@ fn fn_tables_misaligned(fn_def: &reify_ast::FnDef, idx: usize, mismatch: &str) -
 fn collect_ambient_defaults(
     parsed: &ParsedModule,
     prelude_template_registry: &HashMap<String, &TopologyTemplate>,
-    structure_names: &HashSet<String>,
-    trait_names: &HashSet<String>,
+    rctx: &ResolutionCtx,
     enum_defs: &crate::type_resolution::EnumTable,
     calls: CallTable<'_>,
     unit_registry: &UnitRegistry,
-    alias_registry: &TypeAliasRegistry,
     diagnostics: &mut Vec<Diagnostic>,
 ) -> AmbientDefaults {
     let functions = calls.functions;
@@ -558,16 +547,9 @@ fn collect_ambient_defaults(
         match decl {
             // ── File scope: a top-level `default <TypeName> = <expr>`. ──
             reify_ast::Declaration::Default(decl) => {
-                let Some((type_name, entry)) = resolve_ambient_default(
-                    decl,
-                    &scope,
-                    enum_defs,
-                    functions,
-                    alias_registry,
-                    structure_names,
-                    trait_names,
-                    diagnostics,
-                ) else {
+                let Some((type_name, entry)) =
+                    resolve_ambient_default(decl, &scope, enum_defs, functions, rctx, diagnostics)
+                else {
                     continue;
                 };
                 if admit_ambient_entry(&mut file_first_seen, &type_name, &entry, diagnostics) {
@@ -583,16 +565,9 @@ fn collect_ambient_defaults(
             reify_ast::Declaration::Purpose(p) => {
                 let mut purpose_first_seen: HashMap<String, SourceSpan> = HashMap::new();
                 for d in &p.defaults {
-                    let Some((type_name, entry)) = resolve_ambient_default(
-                        d,
-                        &scope,
-                        enum_defs,
-                        functions,
-                        alias_registry,
-                        structure_names,
-                        trait_names,
-                        diagnostics,
-                    ) else {
+                    let Some((type_name, entry)) =
+                        resolve_ambient_default(d, &scope, enum_defs, functions, rctx, diagnostics)
+                    else {
                         continue;
                     };
                     if admit_ambient_entry(&mut purpose_first_seen, &type_name, &entry, diagnostics)
@@ -662,24 +637,14 @@ fn resolve_ambient_default(
     scope: &CompilationScope<'_>,
     enum_defs: &crate::type_resolution::EnumTable,
     functions: &[CompiledFunction],
-    alias_registry: &TypeAliasRegistry,
-    structure_names: &HashSet<String>,
-    trait_names: &HashSet<String>,
+    rctx: &ResolutionCtx,
     diagnostics: &mut Vec<Diagnostic>,
 ) -> Option<(String, ResolvedAmbientDefault)> {
     // (1) Resolve the declared type. An unresolved (`None`) or `Type::Error`
     //     type already drew a resolver diagnostic — skip silently
     //     (anti-cascade). Guarding Error here also keeps it off the `to` side of
     //     `implicitly_converts_to`, which debug-asserts a non-Error target.
-    let no_type_params: HashSet<String> = HashSet::new();
-    let declared_type = resolve_type_expr_with_aliases(
-        &decl.type_expr,
-        &no_type_params,
-        alias_registry,
-        diagnostics,
-        structure_names,
-        trait_names,
-    )?;
+    let declared_type = resolve_type_expr(&decl.type_expr, rctx, diagnostics)?;
     if declared_type == Type::Error {
         return None;
     }
@@ -774,9 +739,7 @@ fn resolve_ambient_default(
 ///      COUNT/KIND verdict and both of its gradualism gates.
 fn compile_joint_self_check(
     joint: &reify_ast::JointDef,
-    structure_names: &HashSet<String>,
-    trait_names: &HashSet<String>,
-    alias_registry: &TypeAliasRegistry,
+    rctx: &ResolutionCtx,
     enum_defs: &crate::type_resolution::EnumTable,
     calls: CallTable<'_>,
     diagnostics: &mut Vec<Diagnostic>,
@@ -792,13 +755,10 @@ fn compile_joint_self_check(
     let mut scope = CompilationScope::new(&joint.name);
     scope.mark_pending_stubs(calls);
     for param in &joint.params {
-        let ty = resolve_type_expr_with_aliases(
+        let ty = resolve_type_expr(
             &param.type_expr,
-            &type_param_names,
-            alias_registry,
+            &rctx.with_plain_type_params(&type_param_names),
             diagnostics,
-            structure_names,
-            trait_names,
         )
         .unwrap_or(Type::Error);
         scope.register(&param.name, ty);
@@ -826,13 +786,10 @@ fn compile_joint_self_check(
         .dof
         .iter()
         .map(|f| {
-            let ty = resolve_type_expr_with_aliases(
+            let ty = resolve_type_expr(
                 &f.type_expr,
-                &type_param_names,
-                alias_registry,
+                &rctx.with_plain_type_params(&type_param_names),
                 diagnostics,
-                structure_names,
-                trait_names,
             )
             .unwrap_or(Type::Error);
             (f.name.as_str(), ty, f.span)
@@ -907,12 +864,10 @@ fn compile_entity_decl(
     resolution_enums: &crate::type_resolution::EnumTable,
     calls: CallTable<'_>,
     trait_registry: &HashMap<String, &CompiledTrait>,
-    structure_names: &HashSet<String>,
-    trait_names: &HashSet<String>,
+    rctx: &ResolutionCtx,
     field_registry: &HashMap<&str, &CompiledField>,
     constraint_def_registry: &HashMap<String, &CompiledConstraintDef>,
     unit_registry: &UnitRegistry,
-    alias_registry: &TypeAliasRegistry,
     // task 4497 (ambient-default-material B): file-level ambient-default table,
     // forwarded into `compile_entity` → `check_trait_conformance` so a
     // structure's unfilled Material-typed params are injected from the
@@ -940,12 +895,10 @@ fn compile_entity_decl(
         resolution_enums,
         calls,
         trait_registry,
-        structure_names,
-        trait_names,
+        rctx,
         field_registry,
         constraint_def_registry,
         unit_registry,
-        alias_registry,
         ambient,
         purpose,
         pending_bound_checks,

@@ -17,7 +17,7 @@ use crate::member_cell_decls::{
 };
 use crate::scope::CompilationScope;
 use crate::sketch_unsupported;
-use crate::type_resolution::{TypeAliasRegistry, resolve_type_expr_with_aliases};
+use crate::type_resolution::{ResolutionCtx, resolve_type_expr};
 use crate::types::{
     CompiledConstraint, CompiledGuardedGroup, GuardedDeclArm, ValueCellDecl, ValueCellKind,
     Visibility,
@@ -90,24 +90,13 @@ pub(crate) fn collect_body_refs_inner(expr: &CompiledExpr, refs: &mut Vec<ValueC
 /// back to dimensionless.
 pub(crate) fn resolve_guarded_param_type(
     param: &reify_ast::ParamDecl,
-    type_param_names: &HashSet<String>,
-    alias_registry: &TypeAliasRegistry,
-    structure_names: &HashSet<String>,
-    trait_names: &HashSet<String>,
+    rctx: &ResolutionCtx,
     diagnostics: &mut Vec<Diagnostic>,
 ) -> Type {
     let Some(type_expr) = &param.type_expr else {
         return Type::dimensionless_scalar();
     };
-    resolve_type_expr_with_aliases(
-        type_expr,
-        type_param_names,
-        alias_registry,
-        diagnostics,
-        structure_names,
-        trait_names,
-    )
-    .unwrap_or_else(|| {
+    resolve_type_expr(type_expr, rctx, diagnostics).unwrap_or_else(|| {
         diagnostics.push(
             Diagnostic::error(format!("unresolved type: {}", type_expr))
                 .with_code(DiagnosticCode::UnresolvedType)
@@ -128,10 +117,7 @@ pub(crate) fn register_guarded_names(
     scope: &mut CompilationScope,
     param_types: &ResolvedParamTypes<'_>,
     kinds: &MemberKinds<'_>,
-    type_param_names: &HashSet<String>,
-    alias_registry: &TypeAliasRegistry,
-    structure_names: &HashSet<String>,
-    trait_names: &HashSet<String>,
+    rctx: &ResolutionCtx,
     diagnostics: &mut Vec<Diagnostic>,
 ) {
     for member in members {
@@ -177,10 +163,7 @@ pub(crate) fn register_guarded_names(
                             &let_decl.name,
                             let_decl.type_expr.as_ref(),
                             let_decl.span,
-                            type_param_names,
-                            alias_registry,
-                            structure_names,
-                            trait_names,
+                            rctx,
                             &mut throwaway,
                         )
                     });
@@ -191,26 +174,13 @@ pub(crate) fn register_guarded_names(
                 }
             },
             reify_ast::MemberDecl::GuardedGroup(g) => {
-                register_guarded_names(
-                    &g.members,
-                    scope,
-                    param_types,
-                    kinds,
-                    type_param_names,
-                    alias_registry,
-                    structure_names,
-                    trait_names,
-                    diagnostics,
-                );
+                register_guarded_names(&g.members, scope, param_types, kinds, rctx, diagnostics);
                 register_guarded_names(
                     &g.else_members,
                     scope,
                     param_types,
                     kinds,
-                    type_param_names,
-                    alias_registry,
-                    structure_names,
-                    trait_names,
+                    rctx,
                     diagnostics,
                 );
             }
@@ -265,10 +235,7 @@ pub(crate) fn compile_block_guard(
     structure_controlling: &mut HashSet<ValueCellId>,
     guard_index: &mut u32,
     constraint_index: &mut u32,
-    type_param_names: &HashSet<String>,
-    alias_registry: &TypeAliasRegistry,
-    structure_names: &HashSet<String>,
-    trait_names: &HashSet<String>,
+    rctx: &ResolutionCtx,
     kinds: &MemberKinds<'_>,
 ) {
     let inner_condition = compile_expr(&g.condition, scope, enum_defs, functions, diagnostics);
@@ -308,10 +275,7 @@ pub(crate) fn compile_block_guard(
         structure_controlling,
         guard_index,
         constraint_index,
-        type_param_names,
-        alias_registry,
-        structure_names,
-        trait_names,
+        rctx,
         kinds,
     );
 
@@ -337,10 +301,7 @@ pub(crate) fn compile_block_guard(
             structure_controlling,
             guard_index,
             constraint_index,
-            type_param_names,
-            alias_registry,
-            structure_names,
-            trait_names,
+            rctx,
             kinds,
         );
     }
@@ -399,10 +360,7 @@ pub(crate) fn compile_guarded_members(
     structure_controlling: &mut HashSet<ValueCellId>,
     guard_index: &mut u32,
     constraint_index: &mut u32,
-    type_param_names: &HashSet<String>,
-    alias_registry: &TypeAliasRegistry,
-    structure_names: &HashSet<String>,
-    trait_names: &HashSet<String>,
+    rctx: &ResolutionCtx,
     kinds: &MemberKinds<'_>,
 ) {
     let guard_ctx = Some(enclosing.guard);
@@ -503,10 +461,7 @@ pub(crate) fn compile_guarded_members(
                         &let_decl.name,
                         let_decl.type_expr.as_ref(),
                         let_decl.span,
-                        type_param_names,
-                        alias_registry,
-                        structure_names,
-                        trait_names,
+                        rctx,
                         diagnostics,
                     ) else {
                         continue;
@@ -538,10 +493,7 @@ pub(crate) fn compile_guarded_members(
                 fixup_option_none_for_let(
                     &mut compiled_expr,
                     let_decl.type_expr.as_ref(),
-                    type_param_names,
-                    alias_registry,
-                    structure_names,
-                    trait_names,
+                    rctx,
                     diagnostics,
                 );
                 let cell_type = compiled_expr.result_type.clone();
@@ -622,10 +574,7 @@ pub(crate) fn compile_guarded_members(
                     structure_controlling,
                     guard_index,
                     constraint_index,
-                    type_param_names,
-                    alias_registry,
-                    structure_names,
-                    trait_names,
+                    rctx,
                     kinds,
                 );
             }

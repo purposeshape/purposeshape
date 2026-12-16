@@ -17,7 +17,7 @@ use crate::name_env;
 use crate::prelude_context::PreludeContext;
 use crate::type_resolution::{
     EnumTable,
-    EnumNameScope, EnumShadowScope, TypeAliasRegistry, resolve_type_expr_with_aliases,
+    EnumNameScope, EnumShadowScope, ResolutionCtx, TypeAliasRegistry, resolve_type_expr,
 };
 
 /// What one module's written types resolve against.
@@ -67,13 +67,11 @@ impl WrittenTypes {
     pub fn resolve(&self, written: &TypeExpr, type_params: &HashSet<String>) -> Option<Type> {
         let _shadow = EnumShadowScope::new(self.enum_shadow.clone());
         let _enums = EnumNameScope::new(&self.enums);
-        resolve_type_expr_with_aliases(
+        resolve_type_expr(
             written,
-            type_params,
-            &self.aliases,
+            &ResolutionCtx::module(&self.aliases, &self.structures, &self.traits)
+                .with_plain_type_params(type_params),
             &mut Vec::new(),
-            &self.structures,
-            &self.traits,
         )
     }
 }
