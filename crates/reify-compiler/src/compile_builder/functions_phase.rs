@@ -25,7 +25,6 @@ use reify_ast::FnDef;
 use reify_core::{Diagnostic, DiagnosticCode};
 use reify_ir::{CompiledFunction, EnumDef};
 
-use crate::CompiledModule;
 use crate::call_table::{CallTable, PendingDefaults};
 use crate::compile_builder::ctx::{CompilationCtx, signature_stub};
 use crate::functions::{
@@ -33,7 +32,7 @@ use crate::functions::{
     resolve_fn_signature,
 };
 use crate::name_env::{self, Definition, FunctionSignature, Origin};
-use crate::types::TopologyTemplate;
+use crate::types::{CompiledModule, TopologyTemplate};
 
 /// Resolve every `fn` declaration's SIGNATURE, in source order.
 ///

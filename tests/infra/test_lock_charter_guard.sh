@@ -652,9 +652,15 @@ else
     # because $1 is now the whole "<mode> SP <sha> SP <stage>" prefix.
     _tracked_extless="$(
         git -C "$REPO_ROOT" ls-files -s -z \
-            | awk 'BEGIN { RS = "\0"; FS = "\t" }
-                   $1 !~ /^160000 / { n = split($2, s, "/"); print s[n] }' \
-            | grep -v '\.' \
+            | while IFS= read -r -d '' _entry; do
+                _meta="${_entry%%$'\t'*}"
+                _path="${_entry#*$'\t'}"
+                _mode="${_meta%% *}"
+                [ "$_mode" = "160000" ] && continue
+                [ "$_mode" = "120000" ] && [ -d "$REPO_ROOT/$_path" ] && continue
+                _seg="${_path##*/}"
+                case "$_seg" in *.*) ;; *) printf '%s\n' "$_seg" ;; esac
+            done \
             | LC_ALL=C sort -u
     )"
 
@@ -887,8 +893,14 @@ else
     # back only stdout.
     _tracked_paths="$(
         git -C "$REPO_ROOT" ls-files -s -z \
-            | awk 'BEGIN { RS = "\0"; FS = "\t" }
-                   $1 !~ /^160000 / { print $2 }'
+            | while IFS= read -r -d '' _entry; do
+                _meta="${_entry%%$'\t'*}"
+                _path="${_entry#*$'\t'}"
+                _mode="${_meta%% *}"
+                [ "$_mode" = "160000" ] && continue
+                [ "$_mode" = "120000" ] && [ -d "$REPO_ROOT/$_path" ] && continue
+                printf '%s\n' "$_path"
+            done
     )"
     assert "live-corpus: sweep fed at least one tracked path" test -n "$_tracked_paths"
 
@@ -907,11 +919,20 @@ else
     # final-segment split; only the terminal branch differs.
     _tracked_exts="$(
         git -C "$REPO_ROOT" ls-files -s -z \
-            | awk 'BEGIN { RS = "\0"; FS = "\t" }
-                   $1 !~ /^160000 / {
-                       n = split($2, s, "/"); seg = s[n]
-                       if (seg ~ /\./) { sub(/^.*\./, "", seg); if (seg != "") print seg }
-                   }' \
+            | while IFS= read -r -d '' _entry; do
+                _meta="${_entry%%$'\t'*}"
+                _path="${_entry#*$'\t'}"
+                _mode="${_meta%% *}"
+                [ "$_mode" = "160000" ] && continue
+                [ "$_mode" = "120000" ] && [ -d "$REPO_ROOT/$_path" ] && continue
+                _seg="${_path##*/}"
+                case "$_seg" in
+                    *.*)
+                        _ext="${_seg##*.}"
+                        [ -n "$_ext" ] && printf '%s\n' "$_ext"
+                        ;;
+                esac
+            done \
             | LC_ALL=C sort -u
     )"
 

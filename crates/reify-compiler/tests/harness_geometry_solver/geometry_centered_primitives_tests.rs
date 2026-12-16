@@ -357,9 +357,8 @@ fn cylinder_centered_lowers_to_cylinder_plus_translate() {
 /// leaf, all four functions" — even though all OTHER angle gating belongs to
 /// `docs/prds/v0_6/angle-units-surface-convergence.md` (PRD 3). Co-located in
 /// this file rather than a new `tests/*.rs` on purpose: a new standalone
-/// integration binary trips both the harness KLOC cap and the
-/// harness-baseline registration guard unless a row is added to the
-/// explicitly-SHRINKING `harness-layout-baseline.manifest`.
+/// integration binary is a [[test]] entry the registration step refuses
+/// (docs/contributor/harness-layout-contract.md).
 ///
 /// This is the ONLY assertion anywhere on `revolve_full`'s synthesized `angle`
 /// arg; nothing else covers it.

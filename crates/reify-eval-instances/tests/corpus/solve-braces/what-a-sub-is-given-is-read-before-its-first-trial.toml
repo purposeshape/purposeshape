@@ -1,0 +1,58 @@
+tests = '''everything a sub's solve is given, arguments and the writer's names that its braces constraints read, is read before its first trial, so a dependence on the sub's own answer is a cycle, and a dependence on the parent's unknown nests.'''
+rule = '''Q3, 2026-12-08. Leo: "Reported Cycle." The option: "Everything a sub's solve is given, arguments and the writer's names alike, is read before its first trial. What depends on the solve's own answer is a cycle and is reported." Shown: "`RigA` a cycle (pinned), `RigB` a cycle, `Rig` 10 mm and 15 mm (pinned)".'''
+provenance = '''solve catalogue (docs/prds/solve-on-the-core.corpus.md), `what-a-sub-is-given-is-read-before-its-first-trial`, from sitting Q3 (`RigA`, `RigB`, `Rig`); design draft, table rows `RigA`/`RigB` and `Rig`; rulings, "By building the reference" (shown: "cycle for `RigA` and `RigB`"); specification 1, "Given" and "Cycle" (which names this entry). Turned into this file by the solve plan's leaf α (#11834).'''
+needs = ["measure", "reference", "real-search"]
+answer_basis = '''RULED.'''
+note = '''Existing entry: same, `braces/braces-constraint-reads-writer-scope` (`Motor`, `RigA`, `RigB` with this source; `RigA` pinned cycle, `RigB` open, given in Last part A; its own `Rig` is a different model with `bore`); `braces/braces-constraint-reads-parent-unknown` (this `Rig` with the shaft definition named `Motor`; pins 10 mm and 15 mm). Its roots span an entry of Last part A and an entry that runs today, so this entry is its own file and the running entry is left untouched (the solve plan's leaf α, design decision 3).'''
+options_not_picked = '''"under each trial": `RigA` cycle, `RigB` 10 mm with `half` 5 mm, `Rig` cycle (changes a pinned answer). "Split": `RigA` cycle, `RigB` 10 mm and 5 mm, `Rig` 10 mm and 15 mm (sitting Q3 table).'''
+candidates_line = { holds = "yes", text = '''yes. `RigA.m.d`: 10mm and `RigB.m.d`: 5mm, 10mm (none is tried: the ring is met before the first trial). `Rig.w`: 5mm, 10mm; `Rig.m.shaft_d`: 10mm, 15mm.''' }
+
+[[candidates.unknown]]
+path = "RigA.m.d"
+values = ["10mm"]
+
+[[candidates.unknown]]
+path = "RigB.m.d"
+values = ["5mm", "10mm"]
+
+[[candidates.unknown]]
+path = "Rig.w"
+values = ["5mm", "10mm"]
+
+[[candidates.unknown]]
+path = "Rig.m.shaft_d"
+values = ["10mm", "15mm"]
+
+[[expect]]
+path = "RigA.m.d"
+failure = "cycle"
+
+[[expect]]
+path = "RigA.half"
+failure = "cycle"
+
+[[expect]]
+path = "RigA.m.floor"
+failure = "cycle"
+
+[[expect]]
+path = "RigB.m.d"
+failure = "cycle"
+
+[[expect]]
+path = "RigB.half"
+failure = "cycle"
+
+[[expect]]
+path = "Rig.w"
+decision = { word = "decided", value = "10 mm" }
+as_written = '''10 mm (decided); with the searches, within the tolerance the search states'''
+
+[[expect]]
+path = "Rig.m.shaft_d"
+decision = { word = "decided", value = "15 mm" }
+as_written = '''15 mm (decided, by `m`'s solve under `Rig`'s trial); with the searches, within the tolerance the search states'''
+
+[[expect]]
+path = "Rig.m/braces/constraint[0]"
+verdict = "satisfied"

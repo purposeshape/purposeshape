@@ -1,0 +1,3 @@
+module main
+import nmod
+structure def Entry { let c = helper(1.0) }

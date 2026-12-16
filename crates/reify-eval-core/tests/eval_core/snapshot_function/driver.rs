@@ -8,8 +8,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use reify_eval_core::{
-    Budget, Builder, Core, Event, Kind, KindId, Path, Request, RequestError, RequestId, Snapshot,
-    Store, Turn,
+    Budget, Builder, Core, Event, Kind, KindId, Path, Read, Request, RequestError, RequestId,
+    Snapshot, Store, Turn,
 };
 
 use super::family::{Asks, DemandId, EditId, Family, Made, SnapshotNo};
@@ -51,8 +51,7 @@ impl Played {
     /// Whether the step leaves the core idle: a run to rest, a drain, or a
     /// `Turn` or `Wait` that returned idle.
     pub fn leaves_idle(&self) -> bool {
-        let runs = matches!(self.step, Step::Move(Move::Run) | Step::Drain);
-        runs || self.turned == Some(Turn::Idle)
+        self.step.rests() || self.turned == Some(Turn::Idle)
     }
 
     /// `request`, if it was live in the step.
@@ -96,6 +95,9 @@ pub enum Told {
         request: RequestNo,
         path: Path,
         seen: Seen,
+        /// What `Core::reads` gave at the path when the host was told,
+        /// none where it held no value of the request's snapshot then.
+        reads: Option<Vec<Read>>,
     },
     Ended {
         request: RequestNo,
@@ -120,6 +122,8 @@ pub struct Counts {
     pub work: toy::Work,
     pub sections: u64,
     pub runs: Option<Runs>,
+    /// The results trimming has removed from the store.
+    pub trimmed: u64,
 }
 
 impl Counts {
@@ -130,6 +134,7 @@ impl Counts {
             work: self.work.since(&before.work),
             sections: self.sections - before.sections,
             runs: runs.map(|(now, before)| now.since(before)),
+            trimmed: self.trimmed - before.trimmed,
         }
     }
 }
@@ -171,13 +176,15 @@ pub struct Live {
 }
 
 /// A request a step opened: its snapshot, what the host accounts that
-/// snapshot's index to have been then, and, if the request is the first
-/// on a new index that inherits, the snapshot it inherits from.
+/// snapshot's index to have been then, the snapshot the host's value of
+/// it was edited from, if an edit made that value, and, if the request is
+/// the first on a new index that inherits, the snapshot it inherits from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Opened {
     pub request: RequestNo,
     pub on: SnapshotNo,
     pub index: Index,
+    pub edited_from: Option<SnapshotNo>,
     pub inherited_from: Option<SnapshotNo>,
 }
 
@@ -222,7 +229,7 @@ impl Pace {
             Step::Move(Move::Open { .. } | Move::Replace { .. }) | Step::Probe(_) => {
                 self.known_idle = false;
             }
-            Step::Move(Move::Run) | Step::Drain => {
+            _ if step.rests() => {
                 self.known_idle = true;
                 self.sections_running = false;
             }
@@ -243,6 +250,9 @@ pub struct Driver<'f> {
     made: Made,
     /// The host's value of each snapshot it holds.
     values: BTreeMap<SnapshotNo, Snapshot>,
+    /// What the host's value of each snapshot it holds was edited from,
+    /// where an edit made that value.
+    sources: BTreeMap<SnapshotNo, SnapshotNo>,
     /// Each snapshot's index that is not `Index::Never`.
     indexes: BTreeMap<SnapshotNo, Index>,
     /// What each snapshot's index inherited from, where it did.
@@ -259,6 +269,10 @@ pub struct Driver<'f> {
     held_demands: Vec<HeldDemand>,
     /// Whether the closing probe has started.
     probing: bool,
+    /// The results of each kind the `Trim` moves took from the store.
+    trimmed_away: toy::Filed,
+    /// The paths an answer was told at on each snapshot.
+    told_on: BTreeMap<SnapshotNo, BTreeSet<Path>>,
 }
 
 impl<'f> Driver<'f> {
@@ -291,6 +305,7 @@ impl<'f> Driver<'f> {
             watch,
             made,
             values: BTreeMap::from([(SnapshotNo(0), initial)]),
+            sources: BTreeMap::new(),
             indexes: BTreeMap::new(),
             inherited: BTreeMap::new(),
             requests: Vec::new(),
@@ -304,6 +319,8 @@ impl<'f> Driver<'f> {
             logs_runs,
             held_demands: Vec::new(),
             probing: false,
+            trimmed_away: toy::Filed::default(),
+            told_on: BTreeMap::new(),
         }
     }
 
@@ -318,9 +335,28 @@ impl<'f> Driver<'f> {
         &self.held_demands
     }
 
+    /// The core, for calls that take `&self` and so change nothing a later
+    /// call sees.
+    pub fn core(&self) -> &Core {
+        &self.core
+    }
+
+    /// Each snapshot the host holds that an answer was told on, with the
+    /// host's value of it and the paths told there.
+    pub fn told_on_held(&self) -> impl Iterator<Item = (SnapshotNo, &Snapshot, &BTreeSet<Path>)> {
+        let told_on = self.told_on.iter();
+        told_on.filter_map(|(snapshot, told)| Some((*snapshot, self.values.get(snapshot)?, told)))
+    }
+
     /// The results of each kind the core's store holds.
     pub fn filed(&self) -> toy::Filed {
         toy::Filed::in_store(&self.core)
+    }
+
+    /// The results of each kind the core has ever filed: those its store
+    /// holds, and those each `Trim` took from it, its cascade among them.
+    pub fn filed_ever(&self) -> toy::Filed {
+        self.filed().and(&self.trimmed_away)
     }
 
     /// A copy of the core's store, without the toy shapes, to build
@@ -427,8 +463,7 @@ impl<'f> Driver<'f> {
     /// probe starts.
     fn note_held(&mut self, step: Step, live: &[Live]) {
         self.probing |= matches!(step, Step::Probe(_));
-        let turns = matches!(step, Step::Move(Move::Turn | Move::Wait | Move::Run));
-        if self.probing || !turns {
+        if self.probing || !step.turns() {
             return;
         }
         for live in live {
@@ -456,11 +491,21 @@ impl<'f> Driver<'f> {
             Step::Move(Move::Turn) => turned = Some(self.turning(Core::turn)),
             Step::Move(Move::Wait) => turned = Some(self.turning(Core::wait)),
             Step::Move(Move::Run) => self.turning(Core::run),
-            Step::Drain => self.turning(Core::drain),
+            Step::Move(Move::Drain) | Step::Drain => self.turning(Core::drain),
             Step::Move(Move::End { request }) => self.end(request),
             Step::Move(Move::Replace { request, demand }) => self.replace(request, demand),
             Step::Move(Move::Forget { snapshot }) => {
                 self.values.remove(&snapshot);
+                self.sources.remove(&snapshot);
+            }
+            Step::Move(Move::Edit { from, edit }) => {
+                self.edit(from, edit);
+            }
+            Step::Move(Move::Trim) => {
+                let before = self.filed();
+                self.turning(Core::trim);
+                let gone = self.filed().gone_since(&before);
+                self.trimmed_away = self.trimmed_away.and(&gone);
             }
         }
         (opened, turned)
@@ -472,15 +517,19 @@ impl<'f> Driver<'f> {
         call(&mut self.core)
     }
 
+    /// Opens a request on `on`. A new index inherits from the snapshot the
+    /// host's value was edited from, however long ago that edit was made,
+    /// where that snapshot offers it then (`Executor::inheriting`).
     fn open(&mut self, on: On, asks: Asks, budget: Option<u64>) -> Opened {
-        let (snapshot, from) = match on {
-            On::Held(snapshot) => (snapshot, None),
-            On::Edited { from, edit } => (self.edit(from, edit), Some(from)),
+        let snapshot = match on {
+            On::Held(snapshot) => snapshot,
+            On::Edited { from, edit } => self.edit(from, edit),
         };
         self.prune();
         let index = self.index(snapshot);
+        let edited_from = self.sources.get(&snapshot).copied();
         let inherited_from =
-            from.filter(|from| index != Index::Open && self.offers_inheritance(*from));
+            edited_from.filter(|from| index != Index::Open && self.offers_inheritance(*from));
         if index != Index::Open {
             match inherited_from {
                 Some(from) => self.inherited.insert(snapshot, from),
@@ -515,6 +564,7 @@ impl<'f> Driver<'f> {
             request,
             on: snapshot,
             index,
+            edited_from,
             inherited_from,
         }
     }
@@ -530,8 +580,8 @@ impl<'f> Driver<'f> {
         self.live().any(|live| live.on == snapshot)
     }
 
-    /// Makes `from` edited by `edit` and holds its value; the snapshot it
-    /// is.
+    /// Makes `from` edited by `edit` and holds its value, which records
+    /// that it was edited from `from`; the snapshot it is.
     fn edit(&mut self, from: SnapshotNo, edit: EditId) -> SnapshotNo {
         let source = self
             .values
@@ -542,6 +592,7 @@ impl<'f> Driver<'f> {
         let value = source.edit(changes);
         let made = self.made.edited(self.family, from, edit);
         self.values.insert(made, value);
+        self.sources.insert(made, from);
         self.latest = made;
         made
     }
@@ -612,11 +663,16 @@ impl<'f> Driver<'f> {
                 } => {
                     let request = self.number(request);
                     self.note_told(request, &path);
+                    let on = self.requests[request.0].live.on;
+                    let value = self.values.get(&on);
+                    let reads = value.map(|value| self.core.reads(value, &path));
+                    self.told_on.entry(on).or_default().insert(path.clone());
                     let seen = Seen::of_answer(answer);
                     told.push(Told::Answered {
                         request,
                         path,
                         seen,
+                        reads,
                     });
                 }
                 Event::Ended { request, error, .. } => {
@@ -667,20 +723,25 @@ impl<'f> Driver<'f> {
             work: toy::Work::of(&self.core, &kinds_counted()),
             sections: self.core.counters().sections(),
             runs: self.logs_runs.then(Runs::logged),
+            trimmed: self.core.counters().results_trimmed(),
         }
     }
 
     /// The moves a host is offered now: those that can do something, by
-    /// what it has seen, narrowed by `alphabet`, in the order opens, turns,
-    /// ends, replacements, drops.
+    /// what it has seen, narrowed by `alphabet`, in the order opens, edits
+    /// alone, turns, ends, replacements, drops, trims.
     pub fn offered(&self, alphabet: &Alphabet) -> Vec<Move> {
         let mut offered = self.opens(alphabet);
+        offered.extend(self.edits_alone(alphabet));
         offered.extend(self.paced(alphabet));
         offered.extend(self.ends(alphabet));
         offered.extend(self.replacements(alphabet));
         if alphabet.forget && !self.requests.is_empty() {
             let held = self.values.keys();
             offered.extend(held.map(|&snapshot| Move::Forget { snapshot }));
+        }
+        if alphabet.trim && !self.requests.is_empty() {
+            offered.push(Move::Trim);
         }
         offered
     }
@@ -696,7 +757,9 @@ impl<'f> Driver<'f> {
             true => vec![On::Held(SnapshotNo(0))],
             false => {
                 let held = self.chosen(alphabet.opened_on).into_iter().map(On::Held);
-                held.chain(self.edits(alphabet)).collect()
+                let edits = self.edits(alphabet).into_iter();
+                held.chain(edits.map(|(from, edit)| On::Edited { from, edit }))
+                    .collect()
             }
         };
         let mut opens = Vec::new();
@@ -720,10 +783,28 @@ impl<'f> Driver<'f> {
         }
     }
 
+    /// Each `Edit` alone the alphabet offers, once a request is opened:
+    /// each edit `edits` gives that makes a snapshot with no index, since
+    /// a later request on one that has an index inherits nothing.
+    fn edits_alone(&self, alphabet: &Alphabet) -> Vec<Move> {
+        if !alphabet.edits_alone || self.requests.is_empty() {
+            return Vec::new();
+        }
+        let edits = self.edits(alphabet).into_iter();
+        let onto_no_index = edits.filter(|(from, edit)| {
+            let edited = self.family.edited(self.made.inputs(*from), *edit);
+            let made = self.made.find(&edited);
+            made.is_none_or(|made| self.index(made) != Index::Open)
+        });
+        onto_no_index
+            .map(|(from, edit)| Move::Edit { from, edit })
+            .collect()
+    }
+
     /// Each edit of the alphabet's, from a snapshot it lets an edit start
     /// from, that changes something there and makes no snapshot past the
     /// alphabet's most.
-    fn edits(&self, alphabet: &Alphabet) -> Vec<On> {
+    fn edits(&self, alphabet: &Alphabet) -> Vec<(SnapshotNo, EditId)> {
         let mut edits = Vec::new();
         for from in self.chosen(alphabet.edited_from) {
             let inputs = self.made.inputs(from);
@@ -732,15 +813,15 @@ impl<'f> Driver<'f> {
                 let fits = self.made.find(&edited).is_some()
                     || self.made.count() < alphabet.most_snapshots;
                 if edited != *inputs && fits {
-                    edits.push(On::Edited { from, edit });
+                    edits.push((from, edit));
                 }
             }
         }
         edits
     }
 
-    /// `Turn`, `Wait` and `Run` where offered: none while the core is
-    /// known idle; no `Turn` straight after a `Turn` or `Wait`; a `Wait`
+    /// `Turn`, `Wait`, `Run` and `Drain` where offered: none while the core
+    /// is known idle; no `Turn` straight after a `Turn` or `Wait`; a `Wait`
     /// only while sections may be running.
     fn paced(&self, alphabet: &Alphabet) -> Vec<Move> {
         let Pace {
@@ -752,6 +833,7 @@ impl<'f> Driver<'f> {
             (Move::Turn, alphabet.turn && !known_idle && !just_turned),
             (Move::Wait, alphabet.wait && sections_running),
             (Move::Run, alphabet.run && !known_idle),
+            (Move::Drain, alphabet.drain && !known_idle),
         ];
         offered
             .into_iter()
@@ -995,6 +1077,19 @@ mod tests {
         }));
     }
 
+    /// R2's instrument: a result a trim took still counts as filed.
+    #[test]
+    fn a_result_a_trim_took_counts_among_those_ever_filed() {
+        let family = two_cells_one_reading_the_other();
+        let mut driver = Driver::new(&family, toy::with_every_kind());
+        second_snapshot_dropped(&mut driver);
+        let before = driver.filed();
+        let played = driver.play(Step::Move(Move::Trim));
+        assert!(played.after.trimmed > played.before.trimmed);
+        assert!(driver.filed().of(toy::Cell::ID) < before.of(toy::Cell::ID));
+        assert_eq!(driver.filed_ever(), before);
+    }
+
     fn told_at_once(played: &Played) -> usize {
         played.told.len()
     }
@@ -1049,6 +1144,74 @@ mod tests {
         assert_eq!(opened.on, FIRST);
         assert_eq!((opened.index, opened.inherited_from), (Index::Open, None));
         assert_eq!(told_at_once(&edited_back), 1, "{edited_back:?}");
+    }
+
+    fn edit_alone(from: SnapshotNo, edit: EditId) -> Step {
+        Step::Move(Move::Edit { from, edit })
+    }
+
+    #[test]
+    fn an_edit_alone_inherits_at_its_first_request_from_a_source_with_a_live_request() {
+        let family = two_cells_one_reading_the_other();
+        let mut driver = Driver::new(&family, toy::with_every_kind());
+        driver.play(open(On::Held(FIRST)));
+        driver.play(Step::Move(Move::Run));
+        driver.play(edit_alone(FIRST, A_IS_2));
+        assert_eq!(driver.index(SnapshotNo(1)), Index::Never);
+        let opened = driver.play(open(On::Held(SnapshotNo(1)))).opened;
+        let opened = opened.expect("a request opened");
+        let account = (opened.index, opened.edited_from, opened.inherited_from);
+        assert_eq!(account, (Index::Never, Some(FIRST), Some(FIRST)));
+        assert_eq!(driver.inherited(SnapshotNo(1)), Some(FIRST));
+    }
+
+    #[test]
+    fn an_edit_alone_whose_source_s_index_is_dropped_before_its_first_request_inherits_nothing() {
+        let family = two_cells_one_reading_the_other();
+        let mut driver = Driver::new(&family, toy::with_every_kind());
+        driver.play(open(On::Held(FIRST)));
+        driver.play(Step::Move(Move::Run));
+        driver.play(edit_alone(FIRST, A_IS_2));
+        driver.play(Step::Move(Move::End {
+            request: RequestNo(0),
+        }));
+        driver.play(Step::Move(Move::Forget { snapshot: FIRST }));
+        let played = driver.play(open(On::Held(SnapshotNo(1))));
+        let opened = played.opened.expect("a request opened");
+        assert_eq!(driver.index(FIRST), Index::Dropped);
+        let account = (opened.index, opened.edited_from, opened.inherited_from);
+        assert_eq!(account, (Index::Never, Some(FIRST), None));
+        assert_eq!(driver.inherited(SnapshotNo(1)), None);
+        driver.play(Step::Move(Move::Run));
+        let x = driver.request(RequestNo(1));
+        assert!(driver.answered_in_full(x.request), "{played:?}");
+    }
+
+    #[test]
+    fn an_edit_alone_is_offered_only_where_it_makes_a_snapshot_with_no_index() {
+        let family = two_cells_one_reading_the_other();
+        let alphabet = Alphabet {
+            demands: vec![X],
+            ..Alphabet::edits_alone(&family)
+        };
+        let mut driver = Driver::new(&family, toy::with_every_kind());
+        let alone = Move::Edit {
+            from: FIRST,
+            edit: A_IS_2,
+        };
+        assert!(
+            !driver.offered(&alphabet).contains(&alone),
+            "no request yet"
+        );
+        driver.play(open(On::Held(FIRST)));
+        assert!(driver.offered(&alphabet).contains(&alone));
+        driver.play(open(a_is_2_from(FIRST)));
+        let offered = driver.offered(&alphabet);
+        assert!(!offered.contains(&alone), "snapshot 2 has an index");
+        assert!(offered.contains(&Move::Edit {
+            from: SnapshotNo(1),
+            edit: U_IS_1,
+        }));
     }
 
     #[test]

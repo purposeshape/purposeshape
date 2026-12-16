@@ -28,6 +28,15 @@ UNPIPED_CAPTURE_ROW = "unpiped-print-plan-capture"
 KERNEL_DOUBLE_EVAL_ROW = "bespoke-kernel-double-eval"
 KERNEL_DOUBLE_GEOMETRY_ROW = "bespoke-kernel-double-geometry"
 KERNEL_DOUBLE_MESH_MORPH_ROW = "bespoke-kernel-double-mesh-morph"
+EOF_TRASH_GUARD_ROW = "eof-trash-guard-call"
+SEED_BASE_MKTEMP_ROW = "seed-base-mktemp"
+Q_HOLDER_COPY_ROW = "q-holder-copy"
+# selector-resolution-factoring α (#8747): PRD
+# docs/prds/v0_6/selector-resolution-factoring.md §5 rows 1-3.
+SET_COMPOSITION_ROW = "selector-resolution-set-composition"
+NORMAL_CONE_ROW = "selector-resolution-normal-cone"
+ATTRIBUTE_TABLE_WALK_ROW = "selector-resolution-attribute-table-walk"
+SELECTOR_RESOLUTION_ROWS = (SET_COMPOSITION_ROW, NORMAL_CONE_ROW, ATTRIBUTE_TABLE_WALK_ROW)
 # The crate each bespoke-kernel-double row scans.
 KERNEL_DOUBLE_ROW_CRATES = {
     KERNEL_DOUBLE_EVAL_ROW: "reify-eval",
@@ -348,6 +357,63 @@ class RealManifest(TempRoot):
     def kernel_double_rows(self):
         return {pattern_id: self.real_row(pattern_id) for pattern_id in KERNEL_DOUBLE_ROW_CRATES}
 
+    def test_eof_trash_guard_row_holds_every_infra_shell_file_at_zero(self):
+        row = self.real_row(EOF_TRASH_GUARD_ROW)
+        self.assertEqual(row.path_glob, "tests/infra/*.sh")
+        self.assertEqual(row.ceiling, 0)
+
+    def test_eof_trash_guard_row_matches_every_hand_placed_shape(self):
+        pattern = self.real_row(EOF_TRASH_GUARD_ROW).pattern
+        for shape in ("    assert_no_shared_trash_litter",
+                      "    assert_shared_trash_litter_detector_live",
+                      'assert "TRASH2: x" assert_no_shared_trash_litter'):
+            with self.subTest(shape):
+                self.assertIsNotNone(pattern.search(shape))
+
+    def test_eof_trash_guard_row_ignores_definitions_registrations_and_captures(self):
+        pattern = self.real_row(EOF_TRASH_GUARD_ROW).pattern
+        for shape in ("assert_no_shared_trash_litter() {",
+                      "    test_register_finalizer assert_no_shared_trash_litter",
+                      '    _assert_no_shared_trash_litter "$_SHARED_TRASH_DIR" "$R8_SNAP" "$R8_STEM"',
+                      '_out_clean="$(assert_no_shared_trash_litter 2>&1)"; _rc_clean=$?'):
+            with self.subTest(shape):
+                self.assertIsNone(pattern.search(shape))
+
+    def test_seed_base_mktemp_row_holds_every_infra_shell_file_at_zero(self):
+        row = self.real_row(SEED_BASE_MKTEMP_ROW)
+        self.assertEqual(row.path_glob, "tests/infra/*.sh")
+        self.assertEqual(row.ceiling, 0)
+
+    def test_seed_base_mktemp_row_matches_every_historical_base_parent(self):
+        pattern = self.real_row(SEED_BASE_MKTEMP_ROW).pattern
+        for shape in ('B_BASE_PARENT="$(mktemp -d /tmp/test-seed-B-parent-XXXXXX)"',
+                      'J5_PARENT="$(mktemp -d /tmp/test-seed-J5-parent-XXXXXX)"',
+                      'SOAK_BASE_PARENT="$(mktemp -d /tmp/test-seed-lock-soak-base-XXXXXX)"'):
+            with self.subTest(shape):
+                self.assertIsNotNone(pattern.search(shape))
+
+    def test_seed_base_mktemp_row_ignores_the_constructor_and_other_mktemps(self):
+        pattern = self.real_row(SEED_BASE_MKTEMP_ROW).pattern
+        for shape in ('R2_BASE_PARENT="$(_make_base R2)"',
+                      'STUB_DIR="$(mktemp -d /tmp/test-seed-warm-lane-stub-XXXXXX)"'):
+            with self.subTest(shape):
+                self.assertIsNone(pattern.search(shape))
+
+    def test_q_holder_copy_row_holds_every_infra_shell_file_at_zero(self):
+        row = self.real_row(Q_HOLDER_COPY_ROW)
+        self.assertEqual(row.path_glob, "tests/infra/*.sh")
+        self.assertEqual(row.ceiling, 0)
+
+    def test_q_holder_copy_row_matches_the_historical_hand_copy(self):
+        pattern = self.real_row(Q_HOLDER_COPY_ROW).pattern
+        self.assertIsNotNone(pattern.search(
+            '( flock -x 9 && touch "$Q_READY1" && sleep 300 ) 9>"$Q_LOCK1" &'))
+
+    def test_q_holder_copy_row_ignores_the_helpers_own_holder(self):
+        pattern = self.real_row(Q_HOLDER_COPY_ROW).pattern
+        self.assertIsNone(pattern.search(
+            '    ( flock -x 9 && touch "$ready" && sleep 300 ) 9>"$lock" &'))
+
     def test_kernel_double_rows_scan_one_crate_each_with_one_ere(self):
         rows = self.kernel_double_rows()
         for pattern_id, crate in KERNEL_DOUBLE_ROW_CRATES.items():
@@ -385,6 +451,56 @@ class RealManifest(TempRoot):
                     fh.write("impl GeometryKernel for Extra {\n")
                 (after,) = ar.evaluate((row,), self.root)
                 self.assertEqual(after.count, before.count + 1)
+
+    def test_selector_resolution_rows_hold_one_home_each(self):
+        for pattern_id in SELECTOR_RESOLUTION_ROWS:
+            with self.subTest(pattern_id):
+                row = self.real_row(pattern_id)
+                self.assertEqual(row.ceiling, 1)
+                self.assertEqual(row.owner, "α #8747")
+
+    def test_selector_resolution_eres_match_their_historical_duplicates(self):
+        shapes = {
+            SET_COMPOSITION_ROW: ("        SelectorNode::Difference(a, b) => {",),
+            NORMAL_CONE_ROW: ("let cos = dot3(normal, target).clamp(-1.0, 1.0);",
+                              "if dot3(n1, n2).clamp(-1.0, 1.0).acos() <= angular_tol_rad {"),
+            ATTRIBUTE_TABLE_WALK_ROW: (
+                ".map(|(kernel_handle, attr)| (attr.local_index, kernel_handle.id))",),
+        }
+        for pattern_id, lines in shapes.items():
+            pattern = self.real_row(pattern_id).pattern
+            for line in lines:
+                with self.subTest(pattern_id=pattern_id, line=line):
+                    self.assertEqual(ar.code_line_hits(line, pattern), (1,))
+
+    def test_set_composition_ere_ignores_a_first_leaf_walk(self):
+        pattern = self.real_row(SET_COMPOSITION_ROW).pattern
+        self.assertEqual(
+            ar.code_line_hits("SelectorNode::Difference(a, _) => first_leaf(a)", pattern), ())
+
+    def test_selector_file_rows_cover_the_three_selector_modules(self):
+        for pattern_id in (SET_COMPOSITION_ROW, NORMAL_CONE_ROW):
+            with self.subTest(pattern_id):
+                (result,) = ar.evaluate((self.real_row(pattern_id),), REPO_ROOT)
+                for rel in ("crates/reify-eval/src/topology_selectors.rs",
+                            "crates/reify-eval/src/selector_vocabulary_v2.rs",
+                            "crates/reify-eval/src/selector_resolve.rs"):
+                    self.assertIn(rel, result.files)
+
+    def test_re_adding_a_composition_arm_reds_the_row(self):
+        row = self.real_row(SET_COMPOSITION_ROW)
+        rel = "crates/reify-eval/src/selector_resolve.rs"
+        target = self.root / rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(REPO_ROOT / rel, target)
+        (before,) = ar.evaluate((row,), self.root)
+        self.assertEqual(before.count, 1)
+        self.assertIsNone(before.violation)
+        with target.open("a") as fh:
+            fh.write("        SelectorNode::Difference(a, b) => {\n")
+        (after,) = ar.evaluate((row,), self.root)
+        self.assertEqual(after.count, 2)
+        self.assertIsNotNone(after.violation)
 
 
 class LiveTree(unittest.TestCase):

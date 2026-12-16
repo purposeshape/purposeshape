@@ -1,0 +1,6 @@
+structure def Balance {
+    param r : Real = auto
+    constraint r >= -1
+    constraint r <= 1
+    minimize r * r
+}

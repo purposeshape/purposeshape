@@ -139,8 +139,8 @@ def describe(proc):
     return f"rc={proc.returncode}\nstdout:\n{proc.stdout}\nstderr:\n{proc.stderr}"
 
 
-# A tree module outside the package that the package imports (scope.py).
-IMPORTED_TREE_MODULES = frozenset({"scripts/reify_path_attribution.py"})
+# The tree modules outside the package that the package imports (scope.py, testcounts.py).
+IMPORTED_TREE_MODULES = frozenset({"scripts/reify_path_attribution.py", "scripts/verify_events_lib.py"})
 
 
 def planner_modules(root):

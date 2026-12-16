@@ -3,8 +3,8 @@
 //! the verdict of each constraint its declaration names, into the
 //! constraints group, with the verdict on arguments, a fixed child of
 //! every instance, into the arguments group; the summary of each member
-//! that is an instance or a collection, merged below that member's step,
-//! or that member failed; the summary of each forall block, merged below
+//! that is an instance, a collection or a port, merged below that member's
+//! step, or that member failed; the summary of each forall block, merged below
 //! the block's step, or the block failed, in the constraints group; and
 //! every other member, counted failed where it failed, whether or not a
 //! verdict reads it (D13 item 1), with each cell that is no member, a guard
@@ -75,6 +75,24 @@ impl Kind for SummaryKind {
 
     fn content(out: &SummaryResult) -> Option<Hash128> {
         Some(out.content())
+    }
+
+    fn size(out: &SummaryResult) -> u64 {
+        let groups = [
+            &out.constraints,
+            &out.purposes,
+            &out.arguments,
+            &out.members,
+        ];
+        let listed: usize = groups
+            .iter()
+            .map(|group| {
+                std::mem::size_of_val(group.violated.as_slice())
+                    + std::mem::size_of_val(group.undetermined.as_slice())
+                    + std::mem::size_of_val(group.failed.as_slice())
+            })
+            .sum();
+        u64::try_from(std::mem::size_of_val(out) + listed).unwrap_or(u64::MAX)
     }
 }
 

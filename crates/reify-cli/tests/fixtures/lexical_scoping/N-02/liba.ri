@@ -1,0 +1,7 @@
+module liba
+
+fn helper(x: Real) -> Real { x * 10.0 }
+
+@test_eval(helper(3.0)) pub structure def Foo {
+    param dummy : Real = 0
+}

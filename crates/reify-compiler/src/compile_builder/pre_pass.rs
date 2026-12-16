@@ -10,11 +10,10 @@ use reify_ast::{
 };
 use reify_core::{Diagnostic, DiagnosticCode, DiagnosticLabel, ModulePath, SourceSpan};
 
-use crate::CompiledModule;
 use crate::annotations::is_known_module_pragma;
 use crate::compile_builder::ctx::{CompilationCtx, EntityNameKind};
 use crate::type_resolution::convert_type_params;
-use crate::types::EntityKind;
+use crate::types::{CompiledModule, EntityKind};
 
 /// Forward every entry in `parsed.errors` as an ERROR diagnostic on `ctx`.
 ///
@@ -242,8 +241,9 @@ pub(crate) fn collect_decl_refs<'a>(
                         .collect(),
                     doc: e.doc.clone(),
                     // β: lower the declared type-param head via the shared converter (INV-1).
-                    // enums_phase builds its own type_param_names from the AST directly,
-                    // so there is no cross-phase ordering dependency here.
+                    // A shadow-less seed: `enums_phase::relower_enum_type_params` lowers it
+                    // again under the module's local-enum shadow. Harnesses that call
+                    // collect_decl_refs directly rely on this populated head.
                     type_params: convert_type_params(&e.type_params),
                     is_pub: e.is_pub,
                 });

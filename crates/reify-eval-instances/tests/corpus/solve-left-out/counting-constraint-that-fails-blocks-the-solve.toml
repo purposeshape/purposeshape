@@ -1,0 +1,42 @@
+tests = '''a constraint that counts for an unknown and answers a failure, for a cause the unknown cannot affect, blocks the solve; it is not counted as turning every candidate down.'''
+rule = '''third dialog of 2026-12-13: Leo picked "Blocked (Recommended)". The option: "The solve answers the failure "blocked", naming `blank` and its failure. `x` has no answer, and what reads `x` is blocked. A failure is contagious everywhere else in the engine: what reads a failed thing is blocked." Shown on this model.'''
+provenance = '''solve catalogue (docs/prds/solve-on-the-core.corpus.md), `counting-constraint-that-fails-blocks-the-solve`, from the plan's decision D10 and 5.5 step 5; specification 2.1. Found by the second critic: before it, the two documents gave three answers. Turned into this file by the solve plan's leaf α (#11834).'''
+needs = ["counts", "gap-origins", "reference", "solve-report"]
+answer_basis = '''RULED.'''
+note = '''Existing entry: none. Note on the source: the model needs a cell that answers a failure for a cause `x` cannot affect. `blank` is a geometry member, and on a host that supplies no geometry kinds it answers the failure `no-kind-supplied` (the instance plan's scenario G1). That is the corpus host until task #10611 lands, and it is the case of every tracked solve with a constraint over a shape until then. When the geometry kinds are supplied, the plan's leaf υ moves this entry onto a member of a stand-in kind that fails, so that what it tests does not go away.'''
+options_not_picked = '''("Left out, and reported"): the third constraint is left out and its fault reported; `S.x` is 6 mm, the middle of 3 mm to 9 mm.'''
+candidates_line = { holds = "yes", text = '''yes for the answer as written (no candidate is ever judged). `S.x`: 4mm, 6mm.''' }
+
+[[candidates.unknown]]
+path = "S.x"
+values = ["4mm", "6mm"]
+
+[[expect]]
+path = "S.blank"
+failure = "no-kind-supplied"
+as_written = '''failure `no-kind-supplied` (today)'''
+
+[[expect]]
+path = "S.x"
+failure = { code = "blocked", blocked_by = "S.blank" }
+as_written = '''failure "blocked", naming `blank` and its failure (as written)'''
+
+[[expect]]
+path = "S/constraint[0]"
+failure = { code = "blocked", blocked_by = "S.x" }
+as_written = '''blocked: they read `x`'''
+
+[[expect]]
+path = "S/constraint[1]"
+failure = { code = "blocked", blocked_by = "S.x" }
+as_written = '''blocked: they read `x`'''
+
+[[expect]]
+path = "S/constraint[2]"
+failure = { code = "blocked", blocked_by = "S.blank" }
+as_written = '''blocked by the failure of `blank`'''
+
+[[expect]]
+path = "S/summary"
+counts_failure = "S.x"
+as_written = '''failed counts `x`'s solve'''

@@ -1,0 +1,54 @@
+tests = '''an objective written by the user of a part comes before the part's own, and the part's chooses only among what the user's leaves equally good.'''
+rule = '''objectives rulings, 2b, 2026-12-13, "User before used (Recommended)": "An objective written by the user of a part comes before the part's own; an objective in a sub's braces counts as its writer's. Each chooses only among what the earlier ones leave equally good." Shown with it: "`Beam` with `minimize len` under `Asm` with `maximize y`, `y <= self.a.len`: `y` = `len` = 100 mm; the same with `y <= 50mm`: `y` = 50 mm, then `len` = 50 mm". Both objectives are used for the part {`a.len`, `y`}, tied by `y <= self.a.len` (2a). The result records them in order (smaller point 3).'''
+provenance = '''solve catalogue (docs/prds/solve-on-the-core.corpus.md), `user-objective-ranks-before-the-used-parts-own`, from sitting Q6 (the model with `maximize y`); the objectives sheet, 2b, models 4 and 6. Was `objectives-from-two-places-on-one-solve-refused`; the refusal is gone, and model 6 (`Asm6`) is added. Turned into this file by the solve plan's leaf α (#11834). Rewritten by the solve plan's leaf α₂ (#12081).'''
+needs = ["counts", "measure", "reference", "objective", "solve-report", "real-search"]
+answer_basis = '''RULED (both roots).'''
+note = '''Existing entry: none. The solve plan's leaf α₂ replaced the failure "not built yet" naming #11678, which the frozen version pinned, by the answers of 2b, added the root `Asm6`, and pinned each part's ranks; the word `groups`, which the failure's task needed, goes.'''
+options_not_picked = '''2b: "Used before user": `len` = 10 mm, `y` = 10 mm on both roots. "Refused": an error. "Added": `minimize len - y`, zero wherever `y` = `len`: not unique (the objectives sheet, 2b table). The frozen version pinned the failure "not built yet", by the interim rule of 2026-12-09, which Leo's pick replaced. On "equally good" (the amendment rulings, 2026-12-15, picked "Exact (Recommended)"; not picked, "Within a tolerance of the value", 1 µm of the objective's value): `Asm6` gives 49.999 mm and 49.999 mm, within the tolerance the search states of the answer above (seat design-order, section 3), so the rows hold under either reading.'''
+candidates_line = { holds = "no-real-valued", text = '''no: real-valued (objectives at bounds). Illustrative: `Asm/auto[a.len]`: 10mm, 50mm, 100mm; `Asm.y`: 0mm, 50mm, 100mm; the same lists for `Asm6`, where (50 mm, 50 mm) and (100 mm, 50 mm) are best at rank 0 and `minimize len` takes the first.''' }
+
+[[candidates.unknown]]
+path = "Asm/auto[a.len]"
+values = ["10mm", "50mm", "100mm"]
+
+[[candidates.unknown]]
+path = "Asm.y"
+values = ["0mm", "50mm", "100mm"]
+
+[[candidates.unknown]]
+path = "Asm6/auto[a.len]"
+values = ["10mm", "50mm", "100mm"]
+
+[[candidates.unknown]]
+path = "Asm6.y"
+values = ["0mm", "50mm", "100mm"]
+
+[[expect]]
+path = "Asm.y"
+decision = { word = "decided", value = "100 mm", settled_by = { by = "objective", rank = 0, line = "maximize y" } }
+as_written = '''100 mm (decided; settled by `maximize y`, rank 0): the largest `y` with `y` ≤ `len` ≤ 100 mm is 100 mm, reached only at `len` = 100 mm; with the searches, within the tolerance the search states'''
+
+[[expect]]
+path = "Asm.a.len"
+decision = { word = "decided", value = "100 mm", settled_by = { by = "objective", rank = 0, line = "maximize y" } }
+as_written = '''100 mm (decided; settled by `maximize y`, rank 0); with the searches, within the tolerance the search states'''
+
+[[expect]]
+path = "Asm/solves"
+ranks = { part = ["Asm.a.len", "Asm.y"], ranks = [{ did = "narrowed", terms = [{ writer = "Asm", line = "maximize y", sense = "maximize" }] }, { did = "not-reached", terms = [{ writer = "Asm.a", line = "minimize len", sense = "minimize" }] }] }
+as_written = '''Asm, ranks of the part {`a.len`, `y`}: rank 0: `maximize y`, writer `Asm`, narrowed; rank 1: `minimize len`, writer `Asm.a`, not reached'''
+
+[[expect]]
+path = "Asm6.y"
+decision = { word = "decided", value = "50 mm", settled_by = { by = "objective", rank = 0, line = "maximize y" } }
+as_written = '''50 mm (decided; settled by `maximize y`, rank 0): `y` ≤ min(`len`, 50 mm), so the largest `y` is 50 mm, for every `len` from 50 mm to 100 mm; with the searches, within the tolerance the search states'''
+
+[[expect]]
+path = "Asm6.a.len"
+decision = { word = "decided", value = "50 mm", settled_by = { by = "objective", rank = 1, line = "minimize len" } }
+as_written = '''50 mm (decided; settled by `minimize len`, rank 1): least `len` among 50 mm to 100 mm; with the searches, within the tolerance the search states'''
+
+[[expect]]
+path = "Asm6/solves"
+ranks = { part = ["Asm6.a.len", "Asm6.y"], ranks = [{ did = "narrowed", terms = [{ writer = "Asm6", line = "maximize y", sense = "maximize" }] }, { did = "narrowed", terms = [{ writer = "Asm6.a", line = "minimize len", sense = "minimize" }] }] }
+as_written = '''Asm6, ranks of the part {`a.len`, `y`}: rank 0: `maximize y`, writer `Asm6`, narrowed; rank 1: `minimize len`, writer `Asm6.a`, narrowed'''

@@ -5,11 +5,12 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
-use reify_compiler::module_dag::{ModuleResolver, dev_stdlib_root};
+use reify_compiler::module_dag::{ModuleResolver, dev_stdlib_root, is_std_import_path};
 use tower_lsp::lsp_types::Url;
 
-/// The directories a workspace's imports resolve from: user imports from
-/// `root`, `std.*` imports from `stdlib_root`.
+/// The directories a workspace's import paths are navigated to: user modules
+/// under `root`, `std.*` sources under `stdlib_root`. They serve navigation
+/// only; a compile takes `std.*` from the embedded stdlib.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct WorkspaceRoots {
     pub(crate) root: PathBuf,
@@ -23,6 +24,20 @@ impl WorkspaceRoots {
     pub(crate) fn resolve(root: PathBuf, stdlib_path: Option<PathBuf>) -> Self {
         let stdlib_root = stdlib_path.unwrap_or_else(|| dev_stdlib_root(&root));
         Self { root, stdlib_root }
+    }
+
+    /// The file `import_path` names: a `std.*` path's remainder under
+    /// `stdlib_root`, any other path under `root`. `None` for a bare `std`,
+    /// which names no module, and for a path that resolves to no file.
+    pub(crate) fn locate(&self, import_path: &str) -> Option<PathBuf> {
+        let (base, module_path) = if is_std_import_path(import_path) {
+            (&self.stdlib_root, import_path.split_once('.')?.1)
+        } else {
+            (&self.root, import_path)
+        };
+        ModuleResolver::new(base)
+            .resolve_import_path(module_path)
+            .ok()
     }
 }
 
@@ -43,9 +58,8 @@ impl WorkspaceSnapshot {
     /// buffer over its disk copy so unsaved edits are seen. `None` when the
     /// path resolves to no readable file.
     pub(crate) fn import_resolver(&self) -> impl Fn(&str) -> Option<(Url, String)> + '_ {
-        let resolver = ModuleResolver::new(self.roots.root.clone(), self.roots.stdlib_root.clone());
         move |import_path: &str| {
-            let path = resolver.resolve_import_path(import_path).ok()?;
+            let path = self.roots.locate(import_path)?;
             let source = self
                 .open_docs
                 .get(&path)
@@ -191,6 +205,30 @@ mod tests {
             at(custom_std.join("mymod.ri"), "std mymod")
         );
         assert_eq!(resolve("missing"), None);
+    }
+
+    #[test]
+    fn locate_finds_std_under_the_stdlib_root_and_never_in_the_workspace() {
+        let guard = reify_test_support::prefixed_tempdir("reify-lsp-ws-locate-");
+        let root = guard.path().join("root");
+        let custom_std = guard.path().join("custom-std");
+        std::fs::create_dir_all(root.join("std")).unwrap();
+        std::fs::create_dir_all(&custom_std).unwrap();
+        std::fs::write(root.join("parts.ri"), "parts").unwrap();
+        std::fs::write(root.join("std").join("units.ri"), "workspace std units").unwrap();
+        std::fs::write(custom_std.join("mymod.ri"), "std mymod").unwrap();
+        std::fs::write(custom_std.join("mod.ri"), "std root").unwrap();
+
+        let roots = WorkspaceRoots::resolve(root.clone(), Some(custom_std.clone()));
+
+        assert_eq!(roots.locate("std.mymod"), Some(custom_std.join("mymod.ri")));
+        assert_eq!(roots.locate("parts"), Some(root.join("parts.ri")));
+        assert_eq!(
+            roots.locate("std.units"),
+            None,
+            "a std path never lands in the workspace"
+        );
+        assert_eq!(roots.locate("std"), None, "a bare std names no module");
     }
 
     /// `documents()` walks the workspace root recursively, collects only *.ri

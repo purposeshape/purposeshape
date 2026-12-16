@@ -18,26 +18,25 @@
 //!
 //! A make asked at a chain the rounds have the made value of reads that
 //! value, and is recorded answered; any other is recorded missing, once a
-//! chain, and is not here yet ([`super::make`]). A make through an
-//! iteration over a set is not here yet, and is recorded, never missing:
-//! the rounds end refused (Q-I11). A make through an evaluation no call
+//! chain, and is not here yet ([`super::make`]). Inside an iteration over
+//! a set the chain holds the element's link where a list's index would
+//! stand, and is read as any other. A make through an evaluation no call
 //! site numbers is not here yet, and is recorded as a make no kind builds,
 //! never missing: the rounds end unsupplied.
 //!
 //! An open of a value met in mid-expression is read as a make is, by the
 //! chain of its member read: answered where the rounds have the member's
 //! value there, else recorded missing once a chain ([`super::open`]).
-//! Through an iteration over a set, or an evaluation no call site numbers,
-//! it is not here yet, and is recorded as an open no kind builds, never
-//! missing (`Unbuilt::OpenInSetIteration`, `Unbuilt::UnnumberedOpen`): the
-//! rounds end unsupplied. Each field the value holds undefined is of the
+//! Through an evaluation no call site numbers it is not here yet, and is
+//! recorded as an open no kind builds, never missing
+//! (`Unbuilt::UnnumberedOpen`): the rounds end unsupplied. Each field the value holds undefined is of the
 //! class the arguments of a make of the unit that answered an equal value
 //! were made with, taken together, else other (D10(h)).
 
 use std::cell::RefCell;
 use std::collections::HashMap;
 
-use reify_core::{PathName, PathStep, ValueCellId};
+use reify_core::{CallChain, PathName, PathStep, ValueCellId};
 use reify_eval_core::Ref;
 use reify_eval_source::{
     ConstructorAuto, Reference, ReferenceRead, ReferenceRoot, ReferenceTable, Unit,
@@ -108,12 +107,12 @@ impl Autos {
             return;
         };
         for (read, anchored) in &self.0 {
-            let named = anchored.auto.chain.indices();
+            let named = anchored.auto.chain.links();
             let given = given_alone(request, &anchored.auto.argument, read);
-            let drifted = if at.as_slice() == named {
+            let drifted = if at.links() == named {
                 !given
             } else {
-                given && at.as_slice() > named
+                given && at.links() > named
             };
             assert!(
                 !drifted,
@@ -144,7 +143,7 @@ pub(super) struct Answers<'r> {
     /// Each instance made.
     pub(super) made: &'r Made,
     /// The value of each member read of an opened value, by its chain.
-    pub(super) opened: &'r HashMap<Vec<u64>, Value>,
+    pub(super) opened: &'r HashMap<CallChain, Value>,
     /// The class of each reference answered undefined.
     pub(super) classes: &'r HashMap<ValueCellId, Class>,
 }
@@ -167,24 +166,17 @@ pub(super) struct Asked {
     /// Each make missing, in first-asked order, once a chain.
     pub(super) makes: Vec<Make>,
     /// The chain of each make answered, in asked order.
-    pub(super) answered_makes: Vec<Vec<u64>>,
+    pub(super) answered_makes: Vec<CallChain>,
     /// Each open missing, in first-asked order, once a chain.
     pub(super) opens: Vec<Open>,
-    /// Whether a make was asked through an iteration over a set.
-    pub(super) made_in_set_iteration: bool,
 }
 
 impl Asked {
     /// The chain `at` names, for `asking`; none, recorded, where it names
     /// none.
-    fn chain<'a>(&mut self, at: &'a MadeAt, asking: Asking) -> Option<&'a Vec<u64>> {
+    fn chain<'a>(&mut self, at: &'a MadeAt, asking: Asking) -> Option<&'a CallChain> {
         let unbuilt = match (at, asking) {
             (MadeAt::Chain(chain), _) => return Some(chain),
-            (MadeAt::InASetIteration, Asking::Make) => {
-                self.made_in_set_iteration = true;
-                return None;
-            }
-            (MadeAt::InASetIteration, Asking::Open) => Unbuilt::OpenInSetIteration,
             (MadeAt::Unnumbered, Asking::Make) => Unbuilt::UnnumberedMake,
             (MadeAt::Unnumbered, Asking::Open) => Unbuilt::UnnumberedOpen,
         };
@@ -406,6 +398,7 @@ fn walked(root: &ReferenceRoot, steps: &[PathStep]) -> Ref {
             | PathStep::Arguments
             | PathStep::Guard(_)
             | PathStep::At(_)
+            | PathStep::Connect(_)
             | PathStep::Auto(_)
             | PathStep::MadeList
             | PathStep::Made(_)

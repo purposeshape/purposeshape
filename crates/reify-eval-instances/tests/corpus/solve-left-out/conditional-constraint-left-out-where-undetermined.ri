@@ -1,0 +1,16 @@
+structure def BracketElseFalse {
+    param load : Force
+    param t : Length = auto
+    constraint t >= 3mm
+    constraint t <= 12mm
+    constraint load / (t * 20mm) <= 200MPa
+    constraint if t > 5mm then load <= 100N else false
+}
+structure def BracketElseTrue {
+    param load : Force
+    param t : Length = auto
+    constraint t >= 3mm
+    constraint t <= 12mm
+    constraint load / (t * 20mm) <= 200MPa
+    constraint if t > 5mm then load <= 100N else true
+}

@@ -3,9 +3,9 @@
 //! Tests for compiling where-clauses and guarded blocks into
 //! CompiledGuardedGroup entries in TopologyTemplate.
 
-use reify_compiler::{CompiledGuardedGroup, GuardedGroupCell};
+use reify_compiler::{CompiledGuardedGroup, GuardArm, GuardedGroupCell};
 use reify_core::*;
-use reify_ir::{CompiledExpr, CompiledExprKind, Value};
+use reify_ir::{CompiledExpr, CompiledExprKind, Value, ValueMap};
 use reify_test_support::{
     assert_no_diagnostics, compile_first_template, try_get_value_cell_in_template,
 };
@@ -477,6 +477,234 @@ structure S {
         .collect();
     assert_eq!(guard_payloads.len(), 1);
     assert!(std::ptr::eq(guard_payloads[0], group));
+}
+
+#[test]
+fn all_value_cells_yields_value_cells_then_each_groups_members_then_else_members() {
+    let source = r#"
+structure S {
+    param cond : Bool = true
+    param flag : Bool = false
+    param top : Length = 1mm
+    where cond {
+        param a : Length = 1mm
+        param c : Length = 3mm
+    } else {
+        param b : Length = 2mm
+    }
+    where flag {
+        param d : Length = 4mm
+    } else {
+        param e : Length = 5mm
+    }
+}
+"#;
+
+    let (template, diagnostics) = compile_first_template(source);
+
+    let errors: Vec<_> = diagnostics
+        .iter()
+        .filter(|d| d.severity == Severity::Error)
+        .collect();
+    assert!(errors.is_empty(), "unexpected errors: {:?}", errors);
+    let declared: Vec<&str> = template
+        .value_cells
+        .iter()
+        .map(|d| d.id.member.as_str())
+        .filter(|name| !name.starts_with("__"))
+        .collect();
+    assert_eq!(declared, ["cond", "flag", "top"]);
+    assert_eq!(template.guarded_groups.len(), 2);
+
+    let guarded: Vec<&str> = template
+        .guarded_member_decls()
+        .map(|d| d.id.member.as_str())
+        .collect();
+    assert_eq!(guarded, ["a", "c", "b", "d", "e"]);
+
+    let all: Vec<&str> = template
+        .all_value_cells()
+        .map(|d| d.id.member.as_str())
+        .collect();
+    let expected: Vec<&str> = template
+        .value_cells
+        .iter()
+        .map(|d| d.id.member.as_str())
+        .chain(["a", "c", "b", "d", "e"])
+        .collect();
+    assert_eq!(all, expected);
+}
+
+#[test]
+fn active_value_cells_yields_value_cells_then_the_members_of_each_groups_selected_arm() {
+    let source = r#"
+structure S {
+    param cond : Bool = true
+    param flag : Bool = false
+    param top : Length = 1mm
+    where cond {
+        param a : Length = 1mm
+        param c : Length = 3mm
+    } else {
+        param b : Length = 2mm
+    }
+    where flag {
+        param d : Length = 4mm
+    } else {
+        param e : Length = 5mm
+    }
+}
+"#;
+
+    let (template, diagnostics) = compile_first_template(source);
+
+    let errors: Vec<_> = diagnostics
+        .iter()
+        .filter(|d| d.severity == Severity::Error)
+        .collect();
+    assert!(errors.is_empty(), "unexpected errors: {:?}", errors);
+    assert_eq!(template.guarded_groups.len(), 2);
+    let first_guard = &template.guarded_groups[0].guard_value_cell;
+    let second_guard = &template.guarded_groups[1].guard_value_cell;
+
+    let active_names = |values: &ValueMap| -> Vec<String> {
+        template
+            .active_value_cells(values)
+            .map(|d| d.id.member.to_string())
+            .collect()
+    };
+    let value_cells_then = |members: &[&str]| -> Vec<String> {
+        template
+            .value_cells
+            .iter()
+            .map(|d| d.id.member.to_string())
+            .chain(members.iter().map(|m| m.to_string()))
+            .collect()
+    };
+
+    let mut where_then_else = ValueMap::new();
+    where_then_else.insert(first_guard.clone(), Value::Bool(true));
+    where_then_else.insert(second_guard.clone(), Value::Bool(false));
+    assert_eq!(
+        active_names(&where_then_else),
+        value_cells_then(&["a", "c", "e"])
+    );
+
+    let mut else_then_where = ValueMap::new();
+    else_then_where.insert(first_guard.clone(), Value::Bool(false));
+    else_then_where.insert(second_guard.clone(), Value::Bool(true));
+    assert_eq!(
+        active_names(&else_then_where),
+        value_cells_then(&["b", "d"])
+    );
+
+    let mut undef_and_absent = ValueMap::new();
+    undef_and_absent.insert(first_guard.clone(), Value::Undef);
+    assert_eq!(active_names(&undef_and_absent), value_cells_then(&[]));
+}
+
+#[test]
+fn active_value_cells_selects_by_arm_when_both_arms_declare_the_same_member() {
+    let source = r#"
+structure S {
+    param cond : Bool = true
+    where cond {
+        let x = 1
+    } else {
+        let x = 2
+    }
+}
+"#;
+
+    let (template, diagnostics) = compile_first_template(source);
+
+    let errors: Vec<_> = diagnostics
+        .iter()
+        .filter(|d| d.severity == Severity::Error)
+        .collect();
+    assert!(errors.is_empty(), "unexpected errors: {:?}", errors);
+    assert_eq!(template.guarded_groups.len(), 1);
+    let group = &template.guarded_groups[0];
+    assert_eq!(group.members[0].id, group.else_members[0].id);
+
+    let yielded_x = |guard: bool| -> Vec<&reify_compiler::ValueCellDecl> {
+        let mut values = ValueMap::new();
+        values.insert(group.guard_value_cell.clone(), Value::Bool(guard));
+        template
+            .active_value_cells(&values)
+            .filter(|d| d.id.member == "x")
+            .collect::<Vec<_>>()
+    };
+
+    let when_true = yielded_x(true);
+    assert_eq!(when_true.len(), 1);
+    assert!(std::ptr::eq(when_true[0], &group.members[0]));
+
+    let when_false = yielded_x(false);
+    assert_eq!(when_false.len(), 1);
+    assert!(std::ptr::eq(when_false[0], &group.else_members[0]));
+}
+
+#[test]
+fn all_constraints_yields_top_level_then_each_groups_where_then_else_constraints_with_their_guard()
+{
+    let source = r#"
+structure S {
+    param cond : Bool = true
+    param flag : Bool = false
+    param x : Length = 3mm
+    constraint x > 1mm
+    where cond {
+        constraint x > 2mm
+    } else {
+        constraint x < 10mm
+    }
+    where flag {
+        constraint x > 0mm
+    } else {
+        constraint x < 20mm
+    }
+}
+"#;
+
+    let (template, diagnostics) = compile_first_template(source);
+
+    let errors: Vec<_> = diagnostics
+        .iter()
+        .filter(|d| d.severity == Severity::Error)
+        .collect();
+    assert!(errors.is_empty(), "unexpected errors: {:?}", errors);
+    assert_eq!(template.constraints.len(), 1);
+    assert_eq!(template.guarded_groups.len(), 2);
+    let (first, second) = (&template.guarded_groups[0], &template.guarded_groups[1]);
+    for group in [first, second] {
+        assert_eq!(group.constraints.len(), 1);
+        assert_eq!(group.else_constraints.len(), 1);
+    }
+
+    let yielded: Vec<_> = template
+        .all_constraints()
+        .map(|item| {
+            (
+                &item.constraint.id,
+                item.guard.map(|g| (g.arm, std::ptr::from_ref(g.group))),
+            )
+        })
+        .collect();
+    let guard = |arm, group: &CompiledGuardedGroup| Some((arm, std::ptr::from_ref(group)));
+    assert_eq!(
+        yielded,
+        [
+            (&template.constraints[0].id, None),
+            (&first.constraints[0].id, guard(GuardArm::Where, first)),
+            (&first.else_constraints[0].id, guard(GuardArm::Else, first)),
+            (&second.constraints[0].id, guard(GuardArm::Where, second)),
+            (
+                &second.else_constraints[0].id,
+                guard(GuardArm::Else, second)
+            ),
+        ]
+    );
 }
 
 /// Reference safety: unguarded `let y = x` referencing guarded `param x` should

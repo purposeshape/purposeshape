@@ -1,0 +1,11 @@
+module main
+import grades
+
+enum Grade { Soft, Medium, Hard }
+
+structure def Pad : Graded { }
+structure def Entry {
+    sub pad = Pad()
+    let c = pad.code
+    let v = pad.(Graded::grade)()
+}

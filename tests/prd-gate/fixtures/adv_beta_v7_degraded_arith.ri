@@ -4,15 +4,27 @@ import std.materials.fea
 import std.modal.analysis
 
 // Fixture (β ADVERSARY, docs/prds/v0_6/result-field-vacuity-closure.md leaf β).
+// Header rewritten by #7100 on 2026-12-15; body unchanged.
 //
-// V7 asserts "every degraded-declared field of a degenerate/degraded modal
-// result is Value::Undef on the production path".  The β signal names
-// Mode.shape / Mode.participation_mass (cited to #7012) as degraded-declared.
+// V7 asserts every degraded-declared field is Value::Undef on the production
+// path. On the mechanism-modal path Mode.shape, Mode.participation_mass and
+// ModalResult.boundary_conditions are DEGRADED (α #7099's declarations in
+// crates/reify-eval/src/compute_targets/modal_result.rs, ruled by #7012), and
+// mass_matrix_norm / stiffness_matrix_norm are POPULATED with the Frobenius
+// norms of the physical lumped M and K.
 //
-// This fixture does ARITHMETIC on Mode.participation_mass on the
-// mechanism-modal production path.  If V7 held, the value would be
-// Value::Undef and the multiply would propagate/raise undef; measured on main
-// it is Value::Real(0.0) and the eval completes with exit 0.
+// This fixture does arithmetic on those fields on the mechanism-modal
+// production path. Measured 2026-12-15 (release `reify` built from main
+// e8c71d9346 plus #7100 steps 1-6, task/7100 pre-rebase), `reify eval`
+// exits 0 with
+//   pm = undef, pm_plus_one = undef, bc_count = undef
+//   norm_ratio = 64063   (a sum, despite its name: mass_matrix_norm 0.5 +
+//                         stiffness_matrix_norm 64062.5, the real norms)
+// i.e. the degraded fields are honest Undef and the norms are the solve's own.
+//
+// AS-AUTHORED pre-state (2026-08-31), superseded by #7012: "If V7 held, the
+// value would be Value::Undef and the multiply would propagate/raise undef;
+// measured on main it is Value::Real(0.0) and the eval completes with exit 0."
 structure def AdvBetaV7DegradedArith {
     let steel = Steel_AISI_1045()
     let z_carriage_mass = 0.5kg

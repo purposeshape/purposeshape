@@ -154,7 +154,7 @@ impl fmt::Display for Severity {
 /// match exhaustiveness. The serde derives are feature-gated to mirror the
 /// `Severity` enum, and `rename_all = "PascalCase"` keeps the wire identifier
 /// stable (e.g. `"TraitNotImplemented"`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, strum::VariantArray)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "serde", serde(rename_all = "PascalCase"))]
 #[non_exhaustive]
@@ -195,6 +195,27 @@ pub enum DiagnosticCode {
     /// Origin: `crates/reify-compiler/src/conformance` (forward-completeness; not yet wired).
     /// Reserved for the conformance-checker producer that emits "type mismatch for trait member …".
     TypeMismatchForTraitMember,
+    /// Origin: `crates/reify-compiler/src/conformance/shadowed_obligation.rs`.
+    ///
+    /// Canonical message form:
+    /// `"structure '<S>' cannot conform to trait '<T>': member '<m>' must have
+    /// structure type '<N>' from module '<M>', but enum '<N>' declared in this
+    /// module shadows that name; rename the local enum"`. When no prelude module
+    /// declares `<N>`, the `from module '<M>'` clause reads `declared outside
+    /// this module`.
+    ///
+    /// Emitted as a `Severity::Error` when conformance checks a value-bearing
+    /// trait obligation (requirement or default, param or let) whose declared
+    /// type is structure `<N>`, and a module-local enum `<N>` shadows that name,
+    /// so no conformer can meet it without renaming the enum (PRD
+    /// `docs/prds/v0_6/enum-shadow-coherence.md` §5 C2). It REPLACES
+    /// `TypeMismatchForTraitMember` / `MissingRequiredMember` for that
+    /// obligation: one Error per (structure, member). The primary label sits at
+    /// the conforming structure; a secondary label marks the local enum
+    /// declaration when this module declares it.
+    ///
+    /// The PRD-prose mnemonic for this code is `E_SHADOWED_NAME_TRAIT_OBLIGATION`.
+    ShadowedNameTraitObligation,
     /// Origin: `crates/reify-compiler/src/conformance` (forward-completeness; not yet wired).
     /// Reserved for the conformance-checker producer that emits "type does not conform to trait …".
     TypeNotConformingToTrait,
@@ -506,7 +527,11 @@ pub enum DiagnosticCode {
     /// Origin: `crates/reify-compiler/src/entity.rs::check_param_default_type`.
     ///
     /// Canonical message form:
-    /// `"parameter '<name>' declared `<declared>` but its initializer evaluates to `<init>`; declared type and initializer dimension must agree"`.
+    /// `"parameter '<name>' declared `<declared>` but its initializer evaluates to `<init>`; declared type and initializer dimension must agree<hint>"`,
+    /// where `<declared>` and `<init>` are `Type::diagnostic_label` renderings
+    /// (`Scalar[Torque]`, not the raw exponent vector) and `<hint>` is empty unless
+    /// the pair is Torque vs Energy, when it is the teaching suffix chosen by
+    /// `crates/reify-compiler/src/entity.rs::energy_torque_hint`.
     ///
     /// Emitted when a structure `param` has an explicit type annotation whose
     /// dimension is incompatible with the compiled initializer's `result_type`.
@@ -536,7 +561,10 @@ pub enum DiagnosticCode {
     /// Origin: `crates/reify-compiler/src/entity.rs::check_let_annotation_type`.
     ///
     /// Canonical message form:
-    /// `"let binding '<name>' declared `<declared>` but its initializer evaluates to `<init>`; declared type and initializer type must agree"`.
+    /// `"let binding '<name>' declared `<declared>` but its initializer evaluates to `<init>`; declared type and initializer type must agree<hint>"`,
+    /// where `<declared>`, `<init>` and `<hint>` are as for `ParamDefaultTypeMismatch`
+    /// (`Type::diagnostic_label` renderings; the Torque-vs-Energy teaching suffix from
+    /// `crates/reify-compiler/src/entity.rs::energy_torque_hint`, else empty).
     ///
     /// Emitted when a structure `let` binding has an explicit type annotation that is
     /// incompatible with the compiled initializer's `result_type`. This is the let
@@ -715,6 +743,21 @@ pub enum DiagnosticCode {
     ///
     /// The PRD-prose mnemonic for this code is `W_DEFINITION_COLLISION`.
     DefinitionCollision,
+    /// Origin: `crates/reify-compiler/src/program.rs` (`CompiledProgram`'s
+    /// field-name check).
+    /// Emitted as an `Error` when two modules of a program's evaluated field
+    /// set (the entry and every import-tier unit) declare a field of one name:
+    /// evaluation keys a field by its bare name, so the program cannot hold
+    /// both.
+    ///
+    /// Canonical message form:
+    /// `"field '<name>' is declared in both '<first module>' and '<second module>'; a program's fields share one namespace when it is evaluated, so rename one of them"`.
+    ///
+    /// One label: the prelude sentinel span (`"duplicate program field"`),
+    /// since a compiled field carries no span.
+    ///
+    /// The PRD-prose mnemonic for this code is `E_DUPLICATE_PROGRAM_FIELD`.
+    DuplicateProgramField,
     /// Origin: `crates/reify-compiler/src/entity.rs` (trait_bound iteration).
     /// Canonical message form:
     /// `"geometry trait '<TraitName>' on '<EntityName>' is treated as a user assertion; runtime conformance check is suppressed"`.
@@ -4017,12 +4060,14 @@ pub enum DiagnosticCode {
     FeaSingularStiffness,
 
     /// Origin: `crates/reify-eval/src/compute_targets/fea_diagnostics.rs`
-    /// (task 2929). Emitted when the CG solver reaches its iteration limit
-    /// without converging. The result is returned but may be inaccurate.
+    /// (task 8244). Emitted when an elastic-static conjugate-gradient solve
+    /// uses its whole `ElasticOptions.max_iter` cap without its relative
+    /// residual reaching `ElasticOptions.cg_tolerance`. Error severity: the
+    /// solve fails, `ComputeOutcome::Failed`, and no result is returned.
     ///
-    /// The PRD-prose mnemonic for this code is `W_FEA_NON_CONVERGENCE`
+    /// The PRD-prose mnemonic for this code is `E_FEA_CG_CAP_EXHAUSTED`
     /// (severity convention: `W_*` → Warning, `E_*` → Error).
-    FeaNonConvergence,
+    FeaCgCapExhausted,
 
     /// Origin: `crates/reify-eval/src/compute_targets/fea_diagnostics.rs`
     /// (task 2929). Emitted when no loads are applied to the model (all
@@ -4860,6 +4905,26 @@ pub enum DiagnosticCode {
     /// (illustrative, per `docs/prds/v0_6/data-carrying-enums.md` §11 Q1 —
     /// codes are tactical; this one is additive to the three illustrative codes).
     VariantDuplicateField,
+    /// Origin: `crates/reify-compiler/src/variant_construct.rs` — brace-form
+    ///          variant-head resolution under a binding annotation (task #8879).
+    /// Severity: `Error` (set at the construction site in the variant checker).
+    ///
+    /// Emitted when a brace-form variant construction `Variant { ... }` is the
+    /// value of a binding whose annotation names an enum that does not declare
+    /// the variant, e.g. `let p : A = W { x: 1mm }` where only `B` declares
+    /// `W`. The annotation decides the enum, so the construction is rejected
+    /// rather than silently building a different enum that happens to declare
+    /// the variant. The construction is poisoned, so the binding site reports
+    /// no second type mismatch.
+    /// Canonical message form:
+    /// `"variant '<variant>' is not declared by enum '<enum>', the binding's annotated type"`.
+    ///
+    /// See also: `VariantMissingField`, `VariantUnknownField`,
+    /// `VariantPayloadType`, and `VariantDuplicateField` (the construction
+    /// field-set / type checks, which run once the head has resolved).
+    ///
+    /// The PRD-prose mnemonic for this code is `E_VARIANT_NOT_IN_ANNOTATED_ENUM`.
+    VariantNotInAnnotatedEnum,
     /// Origin: `crates/reify-compiler/src/expr.rs` — named-field enum-variant
     ///          match pattern field-set check (task ε #3944).
     /// Severity: `Error` (set at the match-arm site in the pattern compiler).
@@ -5333,7 +5398,7 @@ pub enum DiagnosticCode {
     /// PRD-prose mnemonic: `E_ChainPortNotUnique` (severity convention:
     /// `E_*` → Error).
     ChainPortNotUnique,
-    /// Origin: `crates/reify-compiler/src/connect.rs::resolve_chain_endpoint`
+    /// Origin: `crates/reify-compiler/src/connect.rs::denotes_one_occurrence`
     /// (spec §6.2 "a chain element must denote exactly one occurrence").
     ///
     /// Canonical message: `"chain element '<name>' names a whole collection,
@@ -5348,6 +5413,24 @@ pub enum DiagnosticCode {
     /// PRD-prose mnemonic: `E_ChainElementNotAnOccurrence` (severity
     /// convention: `E_*` → Error).
     ChainElementNotAnOccurrence,
+    /// Origin: `crates/reify-compiler/src/connect.rs::check_connect_endpoints`
+    /// (a connect endpoint must denote one occurrence).
+    ///
+    /// Canonical message: `"connect endpoint '<name>' names a whole
+    /// collection, not one occurrence; connect its elements, e.g. 'forall v in
+    /// <sub>: connect v.<member> ...'"`.
+    ///
+    /// Distinct from `ChainElementNotAnOccurrence`: the same rule, but at the
+    /// `connect` entry point, where the endpoint dots a member onto the
+    /// collection (`vents.outlet`) and the remedy is a per-element `connect`.
+    /// The connect is refused, so no connection is compiled for it.
+    ///
+    /// The second output, `reify-eval-source`, refuses the same shape (a
+    /// collection with no element) as `ConnectEndNotAPort`.
+    ///
+    /// PRD-prose mnemonic: `E_ConnectEndpointNotAnOccurrence` (severity
+    /// convention: `E_*` → Error).
+    ConnectEndpointNotAnOccurrence,
     /// Origin: `crates/reify-compiler/src/connect.rs::compile_frame_alignment`
     /// (introduced by #5419, DIC ε; INV-SF-4).
     ///
@@ -5755,6 +5838,34 @@ pub enum DiagnosticCode {
     /// Severity: Error.
     ConnectEndNotAPlace,
     /// Origin: the second output, `reify-eval-source`
+    /// (docs/prds/instances-on-the-core.md, section 5.2; section 15 item 7).
+    ///
+    /// Emitted when an end of a `connect` written in a sub's braces is
+    /// reached through the writer, `self`: it is then a port of a sibling of
+    /// the sub or of the writer, not of the sub's instance or of one of its
+    /// subs or elements.
+    ///
+    /// Canonical message: ``"a connect written in the braces of `<sub>` must
+    /// join ports of `<sub>` or of its subs or elements; `<end>` is reached
+    /// through `self`; write the connect in `<Parent>`"``.
+    ///
+    /// Severity: Error.
+    ConnectEndOutsideDeclarer,
+    /// Origin: the second output, `reify-eval-source`
+    /// (docs/prds/instances-on-the-core.md, section 5.2; design decision 9).
+    ///
+    /// Emitted when an end of a `connect` names a place, or a member of one,
+    /// that is not a port: a sub or element written without its port, a
+    /// member of a port, or a member of a sub's definition that is not a
+    /// port. An end rooted at a value held in a cell is
+    /// `ConnectEndNotAPlace`.
+    ///
+    /// Canonical message: ``"a connect end must be a port of this instance or of
+    /// one of its subs or elements; `<end>` is <what it is>, not a port"``.
+    ///
+    /// Severity: Error.
+    ConnectEndNotAPort,
+    /// Origin: the second output, `reify-eval-source`
     /// (docs/prds/instances-on-the-core.md, section 5.7).
     ///
     /// Emitted when a guard's condition reads the very member it guards. A
@@ -5791,6 +5902,21 @@ pub enum DiagnosticCode {
     ///
     /// Severity: Error.
     OneNameDifferentMemberKinds,
+    /// Origin: the second output, `reify-eval-source`
+    /// (docs/prds/instances-on-the-core.md, section 5.7; rule E; Leo's ruling
+    /// esc-10648-3).
+    ///
+    /// Emitted when one name is declared twice in the same context: in one
+    /// guarded block, under guards whose conditions are the same expression
+    /// once compiled (for nested guards, the whole chain), or with no guard.
+    /// Declarations under different conditions compile, and rule E answers
+    /// which is present at run time.
+    ///
+    /// Canonical message: ``"`<name>` is declared twice under the same guards;
+    /// declare it once, or under guards whose conditions differ"``.
+    ///
+    /// Severity: Error.
+    OneNameDeclaredTwiceInOneContext,
     /// Origin: the second output, `reify-eval-source`
     /// (docs/prds/instances-on-the-core.md, section 5.7; design decision 10).
     ///
@@ -5975,6 +6101,573 @@ pub enum DiagnosticCode {
     /// Origin: `reify_ast::ParseErrorKind::UnattributedFault` (task #8742). A CST fault no
     /// lowering error touched, reported by the module-level backstop.
     UnattributedParseFault,
+}
+
+impl DiagnosticCode {
+    /// The E_*/W_* mnemonic bridge: the ONE table mapping the PRD-prose
+    /// mnemonics to typed codes (spec-conformance ι, #6907).
+    ///
+    /// Rows are grouped per code, primary spelling first. A code may carry
+    /// several rows (a severity-dependent spelling such as `ShellTooThick`'s
+    /// `E_SHELL_TOO_THICK` / `W_SHELL_TOO_THICK`), but a mnemonic names exactly
+    /// one code. Codes whose doc names no mnemonic have no row.
+    ///
+    /// The rows are seeded from each variant's doc comment, not derived from
+    /// its name (`Shadowing` is `W_SHADOW`). `tests/diagnostic_mnemonic_bridge.rs`
+    /// reconciles the two: a row whose mnemonic its variant's doc does not name,
+    /// or a doc mnemonic with no row, reds it. A new variant whose doc names a
+    /// mnemonic therefore adds its row here.
+    pub const MNEMONICS: &'static [(DiagnosticCode, &'static str)] = &[
+        (
+            DiagnosticCode::ShadowedNameTraitObligation,
+            "E_SHADOWED_NAME_TRAIT_OBLIGATION",
+        ),
+        (DiagnosticCode::GeometryUnbounded, "E_GEOMETRY_UNBOUNDED"),
+        (DiagnosticCode::EmptyEdgeSelection, "E_EMPTY_SELECTION"),
+        (DiagnosticCode::SolverInfeasible, "E_SOLVER_INFEASIBLE"),
+        (
+            DiagnosticCode::SolverBudgetExhausted,
+            "E_SOLVER_BUDGET_EXHAUSTED",
+        ),
+        (
+            DiagnosticCode::ConstraintArgTypeMismatch,
+            "E_CONSTRAINT_ARG_TYPE",
+        ),
+        (DiagnosticCode::FieldImportFailed, "E_FIELD_IMPORT_FAILED"),
+        (DiagnosticCode::FieldOutOfBounds, "W_FIELD_OUT_OF_BOUNDS"),
+        (
+            DiagnosticCode::FieldSampledInvalidConfig,
+            "W_FIELD_SAMPLED_INVALID_CONFIG",
+        ),
+        (
+            DiagnosticCode::FieldSamplesNotGrid,
+            "E_FIELD_SAMPLES_NOT_GRID",
+        ),
+        (
+            DiagnosticCode::FieldCodomainMismatch,
+            "E_FIELD_CODOMAIN_MISMATCH",
+        ),
+        (
+            DiagnosticCode::FnParamDefaultTypeMismatch,
+            "E_FN_PARAM_DEFAULT_TYPE_MISMATCH",
+        ),
+        (
+            DiagnosticCode::FnReturnTypeMismatch,
+            "E_FN_RETURN_TYPE_MISMATCH",
+        ),
+        (
+            DiagnosticCode::FnReturnTypeUnannotated,
+            "E_FN_RETURN_TYPE_UNANNOTATED",
+        ),
+        (
+            DiagnosticCode::ParamDefaultTypeMismatch,
+            "E_PARAM_DEFAULT_TYPE_MISMATCH",
+        ),
+        (
+            DiagnosticCode::CollectionLiteralKindMismatch,
+            "E_COLLECTION_LITERAL_KIND_MISMATCH",
+        ),
+        (
+            DiagnosticCode::LetAnnotationTypeMismatch,
+            "E_LET_ANNOTATION_TYPE_MISMATCH",
+        ),
+        (
+            DiagnosticCode::InterpolationDeferred,
+            "W_INTERPOLATION_DEFERRED",
+        ),
+        (
+            DiagnosticCode::InterpMethodUnsupported,
+            "E_INTERP_METHOD_UNSUPPORTED",
+        ),
+        (DiagnosticCode::BareScalarType, "E_BARE_SCALAR"),
+        (DiagnosticCode::Shadowing, "W_SHADOW"),
+        (DiagnosticCode::StdlibNameShadowed, "W_STDLIB_NAME_SHADOWED"),
+        (
+            DiagnosticCode::StdNameNotImported,
+            "E_STD_NAME_NOT_IMPORTED",
+        ),
+        (DiagnosticCode::UnknownStdModule, "E_UNKNOWN_STD_MODULE"),
+        (DiagnosticCode::BareStdImport, "E_BARE_STD_IMPORT"),
+        (
+            DiagnosticCode::DefinitionCollision,
+            "W_DEFINITION_COLLISION",
+        ),
+        (
+            DiagnosticCode::DuplicateProgramField,
+            "E_DUPLICATE_PROGRAM_FIELD",
+        ),
+        (DiagnosticCode::TraitUserAsserted, "W_TRAIT_USER_ASSERTED"),
+        (DiagnosticCode::TopologyTagStale, "W_TOPOLOGY_TAG_STALE"),
+        (
+            DiagnosticCode::SelectorKindMismatch,
+            "E_SELECTOR_KIND_MISMATCH",
+        ),
+        (DiagnosticCode::NoMatchingOverload, "E_NO_MATCHING_OVERLOAD"),
+        (DiagnosticCode::ArgTypeMismatch, "E_ARG_TYPE_MISMATCH"),
+        (DiagnosticCode::CtorUnknownField, "E_CTOR_UNKNOWN_FIELD"),
+        (DiagnosticCode::CtorArity, "E_CTOR_ARITY"),
+        (
+            DiagnosticCode::TopologyAttributeStale,
+            "W_TOPOLOGY_ATTRIBUTE_STALE",
+        ),
+        (
+            DiagnosticCode::TopologyAttributeAmbiguousAfterSplit,
+            "W_TOPOLOGY_ATTRIBUTE_AMBIGUOUS_AFTER_SPLIT",
+        ),
+        (
+            DiagnosticCode::TopologyAttributeLocalIndexReassigned,
+            "W_TOPOLOGY_ATTRIBUTE_LOCAL_INDEX_REASSIGNED",
+        ),
+        (
+            DiagnosticCode::TopologyCorrespondenceDropped,
+            "W_TOPOLOGY_CORRESPONDENCE_DROPPED",
+        ),
+        (
+            DiagnosticCode::SpecializationForbiddenDecl,
+            "E_SPECIALIZATION_FORBIDDEN_DECL",
+        ),
+        (
+            DiagnosticCode::AutoTypeParamPoolOverflow,
+            "E_AUTO_TYPE_PARAM_POOL_OVERFLOW",
+        ),
+        (
+            DiagnosticCode::AutoTypeParamNoCandidate,
+            "E_AUTO_TYPE_PARAM_NO_CANDIDATE",
+        ),
+        (
+            DiagnosticCode::AutoTypeParamAmbiguous,
+            "E_AUTO_TYPE_PARAM_AMBIGUOUS",
+        ),
+        (
+            DiagnosticCode::AutoTypeParamNonUnique,
+            "W_AUTO_TYPE_PARAM_NON_UNIQUE",
+        ),
+        (
+            DiagnosticCode::AutoTypeParamDepthBoundExceeded,
+            "W_AUTO_TYPE_PARAM_DEPTH_BOUND_EXCEEDED",
+        ),
+        (
+            DiagnosticCode::AutoTypeParamCrossProductSizeExceeded,
+            "W_AUTO_TYPE_PARAM_CROSS_PRODUCT_SIZE_EXCEEDED",
+        ),
+        (
+            DiagnosticCode::AutoTypeParamBoundedInfeasible,
+            "E_AUTO_TYPE_PARAM_BOUNDED_INFEASIBLE",
+        ),
+        (
+            DiagnosticCode::AutoTypeParamCandidateNotConstructible,
+            "E_AUTO_TYPE_PARAM_CANDIDATE_NOT_CONSTRUCTIBLE",
+        ),
+        (
+            DiagnosticCode::AutoTypeParamConstraintUnevaluated,
+            "W_AUTO_TYPE_PARAM_CONSTRAINT_UNEVALUATED",
+        ),
+        (
+            DiagnosticCode::KinematicClosedChain,
+            "E_KINEMATIC_CLOSED_CHAIN",
+        ),
+        (
+            DiagnosticCode::MechanismDuplicateSolid,
+            "E_MECHANISM_DUPLICATE_SOLID",
+        ),
+        (
+            DiagnosticCode::MechanismNonDrivingJoint,
+            "E_MECHANISM_NONDRIVING_JOINT",
+        ),
+        (
+            DiagnosticCode::KinematicSingularity,
+            "W_KINEMATIC_SINGULARITY",
+        ),
+        (
+            DiagnosticCode::KinematicOverconstrained,
+            "E_KINEMATIC_OVERCONSTRAINED",
+        ),
+        (
+            DiagnosticCode::KinematicUnderconstrained,
+            "W_KINEMATIC_UNDERCONSTRAINED",
+        ),
+        (
+            DiagnosticCode::ImportedTolerancePromiseInsufficient,
+            "W_IMPORTED_TOLERANCE_INSUFFICIENT",
+        ),
+        (
+            DiagnosticCode::InputTolerancePromiseIsZero,
+            "W_INPUT_TOLERANCE_PROMISE_IS_ZERO",
+        ),
+        (
+            DiagnosticCode::LongChainRealization,
+            "W_LONG_CHAIN_REALIZATION",
+        ),
+        (DiagnosticCode::NoKernelChain, "E_NO_KERNEL_CHAIN"),
+        (
+            DiagnosticCode::KernelPragmaUnsatisfiable,
+            "W_KERNEL_PRAGMA_UNSATISFIABLE",
+        ),
+        (
+            DiagnosticCode::PinnedKernelMissing,
+            "E_PINNED_KERNEL_MISSING",
+        ),
+        (
+            DiagnosticCode::UnpinnedKernelLoaded,
+            "W_UNPINNED_KERNEL_LOADED",
+        ),
+        (
+            DiagnosticCode::KernelVersionMismatch,
+            "E_KERNEL_VERSION_MISMATCH",
+        ),
+        (
+            DiagnosticCode::QueryNotSupportedOnRepr,
+            "E_QUERY_NOT_SUPPORTED_ON_REPR",
+        ),
+        (DiagnosticCode::UnresolvedType, "E_UNRESOLVED_TYPE"),
+        (
+            DiagnosticCode::FnUnknownTypeParam,
+            "E_FN_UNKNOWN_TYPE_PARAM",
+        ),
+        (
+            DiagnosticCode::EnumUnknownTypeParam,
+            "E_ENUM_UNKNOWN_TYPE_PARAM",
+        ),
+        (DiagnosticCode::DimParamKind, "E_DIM_PARAM_KIND"),
+        (DiagnosticCode::FnTypeArgConflict, "E_FN_TYPE_ARG_CONFLICT"),
+        (DiagnosticCode::FallbackType, "E_FALLBACK_TYPE"),
+        (
+            DiagnosticCode::FnTypeArgUnresolved,
+            "E_FN_TYPE_ARG_UNRESOLVED",
+        ),
+        (DiagnosticCode::UnresolvedName, "E_UNRESOLVED_NAME"),
+        (DiagnosticCode::UnresolvedFunction, "W_UNRESOLVED_FUNCTION"),
+        (
+            DiagnosticCode::BuiltinArgShapeUnrecognized,
+            "W_BUILTIN_ARG_SHAPE",
+        ),
+        (DiagnosticCode::ShellBadThreshold, "E_SHELL_BAD_THRESHOLD"),
+        (DiagnosticCode::ShellNoVoxelGrid, "E_SHELL_NO_VOXEL_GRID"),
+        (
+            DiagnosticCode::ShellMedialMaskOob,
+            "E_SHELL_MEDIAL_MASK_OOB",
+        ),
+        (DiagnosticCode::ShellPruneFailed, "E_SHELL_PRUNE_FAILED"),
+        (DiagnosticCode::ShellMeshQuality, "E_SHELL_MESH_QUALITY"),
+        (DiagnosticCode::ShellTooThick, "E_SHELL_TOO_THICK"),
+        (DiagnosticCode::ShellTooThick, "W_SHELL_TOO_THICK"),
+        (DiagnosticCode::ShellNoMedial, "E_SHELL_NO_MEDIAL"),
+        (DiagnosticCode::ShellNoBodySdf, "E_SHELL_NO_BODY_SDF"),
+        (
+            DiagnosticCode::ShellMalformedVoxelGrid,
+            "E_SHELL_MALFORMED_VOXEL_GRID",
+        ),
+        (
+            DiagnosticCode::ShellPipelineInvariantViolated,
+            "E_SHELL_PIPELINE_INVARIANT_VIOLATED",
+        ),
+        (DiagnosticCode::AtOnCollectionSub, "E_AT_ON_COLLECTION_SUB"),
+        (
+            DiagnosticCode::NonIntegerExponentOnDimensioned,
+            "E_NONINT_EXP_ON_DIMENSIONED",
+        ),
+        (DiagnosticCode::ModuloRequiresInt, "E_MODULO_REQUIRES_INT"),
+        (
+            DiagnosticCode::TraitFnNotSatisfied,
+            "E_TRAIT_FN_NOT_SATISFIED",
+        ),
+        (
+            DiagnosticCode::TraitFnSignatureMismatch,
+            "E_TRAIT_FN_SIGNATURE_MISMATCH",
+        ),
+        (DiagnosticCode::TraitMethodUnknown, "E_TRAIT_METHOD_UNKNOWN"),
+        (DiagnosticCode::AmbiguousCall, "E_AMBIGUOUS_CALL"),
+        (
+            DiagnosticCode::TraitAssocTypeNotBound,
+            "E_TRAIT_ASSOC_TYPE_NOT_BOUND",
+        ),
+        (
+            DiagnosticCode::ConflictingTraitAssocType,
+            "E_CONFLICTING_TRAIT_ASSOC_TYPE",
+        ),
+        (DiagnosticCode::AmbiguousAssocType, "E_AMBIGUOUS_ASSOC_TYPE"),
+        (DiagnosticCode::TypeArgArity, "E_TYPE_ARG_ARITY"),
+        (DiagnosticCode::TypeArgBound, "E_TYPE_ARG_BOUND"),
+        (DiagnosticCode::TypeArgOnTrait, "E_TYPE_ARG_ON_TRAIT"),
+        (
+            DiagnosticCode::ExponentOutOfRange,
+            "E_EXPONENT_OUT_OF_RANGE",
+        ),
+        (
+            DiagnosticCode::DimensionExponentOverflow,
+            "E_DIMENSION_EXPONENT_OVERFLOW",
+        ),
+        (DiagnosticCode::UnknownUnit, "E_UNKNOWN_UNIT"),
+        (
+            DiagnosticCode::AffineUnitInCompound,
+            "E_AFFINE_UNIT_IN_COMPOUND",
+        ),
+        (
+            DiagnosticCode::UnitExponentOutOfRange,
+            "E_UNIT_EXPONENT_OUT_OF_RANGE",
+        ),
+        (
+            DiagnosticCode::UnitDimensionOverflow,
+            "E_UNIT_DIMENSION_OVERFLOW",
+        ),
+        (
+            DiagnosticCode::AutoNotAtBindingSite,
+            "E_AUTO_NOT_AT_BINDING_SITE",
+        ),
+        (DiagnosticCode::FlexureYielding, "W_FLEXURE_YIELDING"),
+        (
+            DiagnosticCode::FlexurePrbOutOfRange,
+            "W_FLEXURE_PRB_OUT_OF_RANGE",
+        ),
+        (
+            DiagnosticCode::FlexureFatigueCheckMissing,
+            "W_FLEXURE_FATIGUE_CHECK_MISSING",
+        ),
+        (
+            DiagnosticCode::FlexureGeometryInvalid,
+            "E_FLEXURE_GEOMETRY_INVALID",
+        ),
+        (
+            DiagnosticCode::FlexureNonJointArg,
+            "W_FLEXURE_NON_JOINT_ARG",
+        ),
+        (DiagnosticCode::ObjectiveConflict, "E_OBJECTIVE_CONFLICT"),
+        (
+            DiagnosticCode::ObjectiveDimensionIncoherent,
+            "E_OBJECTIVE_MIXED_DIMENSION",
+        ),
+        (DiagnosticCode::ObjectiveInert, "E_OBJECTIVE_INERT"),
+        (
+            DiagnosticCode::ObjectiveUnconsumed,
+            "E_OBJECTIVE_UNCONSUMED",
+        ),
+        (DiagnosticCode::ScopeCoupling, "W_SCOPE_COUPLING"),
+        (
+            DiagnosticCode::CouplingApproximated,
+            "W_COUPLING_APPROXIMATED",
+        ),
+        (
+            DiagnosticCode::ObjectiveInheritAmbiguous,
+            "W_OBJECTIVE_INHERIT_AMBIGUOUS",
+        ),
+        (DiagnosticCode::ParamNotHonored, "E_PARAM_NOT_HONORED"),
+        (DiagnosticCode::ParamNotApplicable, "W_PARAM_NOT_APPLICABLE"),
+        (DiagnosticCode::DuplicateMemberKey, "E_DUP_MEMBER_KEY"),
+        (
+            DiagnosticCode::DeterminacyIntrinsicScope,
+            "E_DETERMINACY_INTRINSIC_SCOPE",
+        ),
+        (
+            DiagnosticCode::DeterminacyIntrinsicArg,
+            "E_DETERMINACY_INTRINSIC_ARG",
+        ),
+        (DiagnosticCode::EvalCycle, "E_EVAL_CYCLE"),
+        (DiagnosticCode::EvalUnresolved, "E_EVAL_UNRESOLVED"),
+        (
+            DiagnosticCode::DatumProjectionUnavailable,
+            "E_DATUM_PROJECTION_UNAVAILABLE",
+        ),
+        (
+            DiagnosticCode::DatumProjectionAmbiguous,
+            "E_DATUM_PROJECTION_AMBIGUOUS",
+        ),
+        (
+            DiagnosticCode::RelateExpectsRelation,
+            "E_RELATE_EXPECTS_RELATION",
+        ),
+        (
+            DiagnosticCode::TangentOperandsUnsupported,
+            "E_TANGENT_OPERANDS_UNSUPPORTED",
+        ),
+        (
+            DiagnosticCode::AssemblyGlobalFloat,
+            "E_ASSEMBLY_GLOBAL_FLOAT",
+        ),
+        (
+            DiagnosticCode::RelateStaticViolated,
+            "E_RELATE_STATIC_VIOLATED",
+        ),
+        (
+            DiagnosticCode::RelateStaticUnverifiable,
+            "W_RELATE_STATIC_UNVERIFIABLE",
+        ),
+        (
+            DiagnosticCode::FeatureDatumAmbiguous,
+            "E_FEATURE_DATUM_AMBIGUOUS",
+        ),
+        (DiagnosticCode::JointDofMismatch, "E_JOINT_DOF_MISMATCH"),
+        (
+            DiagnosticCode::FeaUnderConstrained,
+            "W_FEA_UNDER_CONSTRAINED",
+        ),
+        (
+            DiagnosticCode::FeaSingularStiffness,
+            "E_FEA_SINGULAR_STIFFNESS",
+        ),
+        (DiagnosticCode::FeaCgCapExhausted, "E_FEA_CG_CAP_EXHAUSTED"),
+        (DiagnosticCode::FeaNoLoads, "W_FEA_NO_LOADS"),
+        (DiagnosticCode::FeaLoadOnInterior, "E_FEA_LOAD_ON_INTERIOR"),
+        (
+            DiagnosticCode::FeaSelectorNoMatch,
+            "E_FEA_SELECTOR_NO_MATCH",
+        ),
+        (DiagnosticCode::FeaThinBody, "W_FEA_THIN_BODY"),
+        (
+            DiagnosticCode::FeaShellSupportDropped,
+            "W_FEA_SHELL_SUPPORT_DROPPED",
+        ),
+        (
+            DiagnosticCode::FeaPressureFaceUnresolved,
+            "W_FEA_PRESSURE_FACE_UNRESOLVED",
+        ),
+        (DiagnosticCode::FeaPointOffBody, "E_FEA_POINT_OFF_BODY"),
+        (
+            DiagnosticCode::FeaPointSupportsUnderRestrained,
+            "E_FEA_POINT_SUPPORTS_UNDER_RESTRAINED",
+        ),
+        (
+            DiagnosticCode::FeaPointTargetRequiresTet,
+            "E_FEA_POINT_TARGET_REQUIRES_TET",
+        ),
+        (
+            DiagnosticCode::FeaPointTargetShellFallback,
+            "W_FEA_POINT_TARGET_SHELL_FALLBACK",
+        ),
+        (
+            DiagnosticCode::FeaAdaptiveDeclinedPointTarget,
+            "W_FEA_ADAPTIVE_DECLINED_POINT_TARGET",
+        ),
+        (
+            DiagnosticCode::DuplicateAmbientDefault,
+            "E_DUP_AMBIENT_DEFAULT",
+        ),
+        (
+            DiagnosticCode::AmbientDefaultTypeMismatch,
+            "E_AMBIENT_DEFAULT_TYPE_MISMATCH",
+        ),
+        (DiagnosticCode::OpContractViolation, "E_OP_CONTRACT"),
+        (
+            DiagnosticCode::GenerateNegativeCount,
+            "E_GENERATE_NEGATIVE_COUNT",
+        ),
+        (
+            DiagnosticCode::TypeParamMemberNotInBound,
+            "E_TYPE_PARAM_MEMBER_NOT_IN_BOUND",
+        ),
+        (DiagnosticCode::ReservedTypeName, "W_RESERVED_TYPE_NAME"),
+        (
+            DiagnosticCode::AggregationReceiverNotCollection,
+            "E_AGGREGATION_RECEIVER_NOT_COLLECTION",
+        ),
+        (
+            DiagnosticCode::StructureMemberNotFound,
+            "E_STRUCTURE_MEMBER_NOT_FOUND",
+        ),
+        (
+            DiagnosticCode::ProgressiveInvariantViolated,
+            "W_PROGRESSIVE_INVARIANT_VIOLATED",
+        ),
+        (DiagnosticCode::TypeUndetermined, "E_TYPE_UNDETERMINED"),
+        (DiagnosticCode::PrivMemberAccess, "E_PRIV_MEMBER_ACCESS"),
+        (DiagnosticCode::PrivRedundant, "E_PRIV_REDUNDANT"),
+        (
+            DiagnosticCode::SubbodyObjectiveIgnored,
+            "W_SUBBODY_OBJECTIVE_IGNORED",
+        ),
+        (DiagnosticCode::UnknownColorName, "W_UNKNOWN_COLOR_NAME"),
+        (
+            DiagnosticCode::FdmSlicerUnavailable,
+            "W_FDM_SLICER_UNAVAILABLE",
+        ),
+        (
+            DiagnosticCode::SolverOptimalityUnproven,
+            "W_SOLVER_OPTIMALITY_UNPROVEN",
+        ),
+        (DiagnosticCode::Underdetermined, "W_UNDERDETERMINED"),
+        (
+            DiagnosticCode::RobustnessFloorInfeasible,
+            "E_ROBUSTNESS_FLOOR_INFEASIBLE",
+        ),
+        (
+            DiagnosticCode::CostTradeoffNonMoneyArg,
+            "E_COST_TRADEOFF_NON_MONEY",
+        ),
+        (
+            DiagnosticCode::CostTradeoffInvalidLambda,
+            "E_COST_TRADEOFF_INVALID_LAMBDA",
+        ),
+        (
+            DiagnosticCode::VariantMissingField,
+            "E_VARIANT_MISSING_FIELD",
+        ),
+        (
+            DiagnosticCode::VariantUnknownField,
+            "E_VARIANT_UNKNOWN_FIELD",
+        ),
+        (DiagnosticCode::VariantPayloadType, "E_VARIANT_PAYLOAD_TYPE"),
+        (
+            DiagnosticCode::VariantDuplicateField,
+            "E_VARIANT_DUPLICATE_FIELD",
+        ),
+        (
+            DiagnosticCode::VariantNotInAnnotatedEnum,
+            "E_VARIANT_NOT_IN_ANNOTATED_ENUM",
+        ),
+        (
+            DiagnosticCode::PatternUnknownField,
+            "E_PATTERN_UNKNOWN_FIELD",
+        ),
+        (
+            DiagnosticCode::PatternMissingField,
+            "E_PATTERN_MISSING_FIELD",
+        ),
+        (
+            DiagnosticCode::AnnotationEvalFailed,
+            "E_ANNOTATION_EVAL_FAILED",
+        ),
+        (
+            DiagnosticCode::EnumTypeArgConflict,
+            "E_ENUM_TYPE_ARG_CONFLICT",
+        ),
+        (
+            DiagnosticCode::ExpressionNestingTooDeep,
+            "E_EXPR_NESTING_TOO_DEEP",
+        ),
+        (
+            DiagnosticCode::DimensionedArgRejected,
+            "E_DIMENSIONED_ARG_REJECTED",
+        ),
+        (
+            DiagnosticCode::RepresentationBoundUnenforcedOnExport,
+            "E_REPR_BOUND_UNENFORCED_ON_EXPORT",
+        ),
+        (DiagnosticCode::ConstraintInert, "E_CONSTRAINT_INERT"),
+        (
+            DiagnosticCode::UnknownSubStructure,
+            "E_UNKNOWN_SUB_STRUCTURE",
+        ),
+        (DiagnosticCode::ModulePathMismatch, "E_MODULE_PATH_MISMATCH"),
+        (DiagnosticCode::ModuleDeclMissing, "W_MODULE_DECL_MISSING"),
+    ];
+
+    /// This code's primary mnemonic (its first [`Self::MNEMONICS`] row), or
+    /// `None` when its doc names none. Reads the one bridge table, so it can
+    /// never disagree with [`Self::from_mnemonic`].
+    pub fn mnemonic(self) -> Option<&'static str> {
+        Self::MNEMONICS
+            .iter()
+            .find(|(code, _)| *code == self)
+            .map(|(_, m)| *m)
+    }
+
+    /// The code a mnemonic names, accepting any row of [`Self::MNEMONICS`]
+    /// (primary or severity alias), or `None` for an unknown mnemonic.
+    pub fn from_mnemonic(s: &str) -> Option<DiagnosticCode> {
+        Self::MNEMONICS
+            .iter()
+            .find(|(_, m)| *m == s)
+            .map(|(code, _)| *code)
+    }
 }
 
 /// A diagnostic message with location and optional labels.
@@ -6559,13 +7252,14 @@ mod tests {
     // rejection reason reuses the shipped `DimensionedArgRejected` — so there
     // is deliberately no test for it here.
     //
-    // No exhaustiveness test is written over `DiagnosticCode`. MEASURED: the
-    // enum is `#[non_exhaustive]`, there is no `impl DiagnosticCode` anywhere
-    // in the workspace, no `as_str`/`Display`/`FromStr`, no exhaustiveness
-    // test, no docs registry and no mirrored GUI enum
-    // (`crates/reify-lsp/src/convert.rs:435-459` is a deliberate 4-variant
-    // representative spread, not a census). A variant addition therefore has
-    // exactly zero other update obligations.
+    // No exhaustiveness test is written over `DiagnosticCode`. MEASURED (at
+    // task 5791): the enum is `#[non_exhaustive]`, there was no
+    // `impl DiagnosticCode` anywhere in the workspace, no `as_str`/`Display`/
+    // `FromStr`, no exhaustiveness test, no docs registry and no mirrored GUI
+    // enum (`crates/reify-lsp/src/convert.rs:435-459` is a deliberate 4-variant
+    // representative spread, not a census). Since #6907 one obligation exists:
+    // a variant whose doc names an E_*/W_* mnemonic adds its
+    // `DiagnosticCode::MNEMONICS` row (tests/diagnostic_mnemonic_bridge.rs).
 
     /// Under `feature = "serde"`, `DiagnosticCode::FeaLoadKindUnsupported`
     /// serializes as `"FeaLoadKindUnsupported"` (PascalCase, from

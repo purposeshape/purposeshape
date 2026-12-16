@@ -11,12 +11,12 @@
 //! the same way, so that a read of a `let` a sub's braces declare, from
 //! outside them, is reported as that (PRD D10(f)).
 //!
-//! The rule sees only what the walk types. A member with no unit, one in an
-//! else branch or a match arm say, is not walked at all, so a read of a
-//! private `let` there is not reported yet: it is once the member has a unit,
-//! since that reaches [`typed`]. A guarded member has its units, so its reads
-//! are walked. A member read the unit's tree keeps, of a value no place holds,
-//! is no reference; `crate::value_member_reads` checks it.
+//! The rule sees only what the walk types: a member's units, wherever it is
+//! written, under a guard, in an else branch or in a match arm alike. A
+//! member with no unit, one the braces it is written in reject say, is not
+//! walked at all, so a read of a private `let` there is not reported. A
+//! member read the unit's tree keeps, of a value no place holds, is no
+//! reference; `crate::value_member_reads` checks it.
 
 use std::collections::{BTreeMap, HashMap};
 

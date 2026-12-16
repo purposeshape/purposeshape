@@ -113,6 +113,7 @@ fn follow(
                     declaration: Some(declaration),
                     children_declared: children.into_record(),
                     claim: Some(result.claim),
+                    asked_last_time: result.asked_last_time,
                     ..Entry::settled(result.outcome.clone(), result.content, entry.dependence)
                 };
                 let found = limit_check::children(found, index.limits(), kinds);

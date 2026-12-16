@@ -5,25 +5,28 @@
 use reify_eval_instances::{AnswerFailure, Host, HostAnswer, MemberKinds, Settings};
 use reify_ir::Value;
 
+use crate::debug_mode::assert_quiet;
 use crate::scenario_builders::{compiled, failed, in_entry, path};
 
 /// The answers at `paths` of the root `A` of `source`.
 fn answers(source: &str, paths: &[&str]) -> Vec<HostAnswer> {
     let definitions = compiled(source);
-    let mut host = Host::new();
+    let mut host = Host::debugging();
     let loaded = host.load(
         &definitions,
         &MemberKinds::built(),
         &[in_entry("A")],
         &Settings::default(),
     );
-    paths
+    let answers = paths
         .iter()
         .map(|at| {
             host.answer(&loaded, &path(at))
                 .unwrap_or_else(|error| panic!("`{at}` can be asked: {error}"))
         })
-        .collect()
+        .collect();
+    assert_quiet(&mut host);
+    answers
 }
 
 /// What `A.k` of `source` answers.
@@ -82,6 +85,51 @@ fn a_sub_s_constraint_counts_through_the_argument_it_is_given() {
     assert_eq!(k(&source("sub a = P(x: t) where on")), boolean(false));
 }
 
+/// A constraint written in the braces of a guarded sub is there as the
+/// sub is: undefined where its guard is, false where the sub is absent, true
+/// where it is present.
+#[test]
+fn a_braces_constraint_of_a_guarded_sub_counts_as_the_sub_is_present() {
+    let source = |g: &str| {
+        format!(
+            "structure def Q {{ param y : Length = 1mm }}\n\
+             structure def A {{ param t : Length = 1mm  param g : Bool{g}  \
+             sub b : Q where g {{ constraint self.t >= 1mm }}  let k = constrained(t) }}\n"
+        )
+    };
+    assert_eq!(k(&source("")), HostAnswer::Value(Value::Undef));
+    assert_eq!(k(&source(" = false")), boolean(false));
+    assert_eq!(k(&source(" = true")), boolean(true));
+}
+
+/// A keyed entry written outside any branch counts through the argument it
+/// is given, as a single sub does.
+#[test]
+fn a_keyed_entry_counts_through_the_argument_it_is_given() {
+    let source = format!(
+        "{P}structure def A {{ param t : Length = 1mm  \
+         sub ks : Keyed<P> {{ \"k\" => {{ x = self.t }} }}  let k = constrained(t) }}\n"
+    );
+    assert_eq!(k(&source), boolean(true));
+}
+
+/// A sub's argument counts as the node below answers for the parameter it
+/// is given: undefined where the only constraint reading it there has an
+/// unset guard, true where that guard holds.
+#[test]
+fn a_sub_s_argument_counts_as_the_node_below_answers() {
+    let source = |g: &str| {
+        format!(
+            "structure def G {{ param x : Length = 1mm  param g : Bool{g}  \
+             constraint x >= 1mm where g }}\n\
+             structure def A {{ param t : Length = 1mm  sub a = G(x: t)  \
+             let k = constrained(t) }}\n"
+        )
+    };
+    assert_eq!(k(&source("")), HostAnswer::Value(Value::Undef));
+    assert_eq!(k(&source(" = true")), boolean(true));
+}
+
 /// No constraint of an absent instance is present.
 #[test]
 fn a_member_of_an_absent_holder_is_not_constrained() {
@@ -92,15 +140,18 @@ fn a_member_of_an_absent_holder_is_not_constrained() {
     assert_eq!(k(&source), boolean(false));
 }
 
-/// A member at or below an alternative is θ₂'s (#10648): a constraint, an
-/// instance written there and a unit that may make one are each refused,
-/// and so blocking, unless another counting constraint is present.
+/// A member written in an else branch is there while its block's guard is
+/// false: with `c` false each form there that can read `t` makes it
+/// constrained, a constraint, an instance written there and its braces
+/// alike; with `c` true none is there. A unit that may make an instance
+/// stays refused wherever it is written (#11501), and so blocks, unless
+/// another counting constraint is present.
 #[test]
-fn a_member_below_an_alternative_is_refused_unless_another_counts() {
-    let source = |member: &str, more: &str| {
+fn a_member_in_an_else_branch_counts_where_its_guard_is_false() {
+    let source = |c: bool, member: &str, more: &str| {
         format!(
             "{P}structure def Q {{ param x : Length = 1mm }}\n\
-             structure def A {{ param t : Length = 1mm  param c : Bool = false  \
+             structure def A {{ param t : Length = 1mm  param c : Bool = {c}  \
              where c {{ let w = 1mm }} else {{ {member} }}  {more}  \
              let k = constrained(t) }}\n"
         )
@@ -110,30 +161,28 @@ fn a_member_below_an_alternative_is_refused_unless_another_counts() {
         "sub a = P(x: t)",
         "sub b : Q { constraint self.t >= 1mm }",
         "sub ks : Keyed<P> { \"k\" => { x = self.t } }",
-        "let m = P(x: t)",
     ] {
-        assert_eq!(
-            k(&source(member, "")),
-            failed(AnswerFailure::Blocked),
-            "{member}"
-        );
-        assert_eq!(
-            k(&source(member, "constraint t >= 0mm")),
-            boolean(true),
-            "{member}"
-        );
+        assert_eq!(k(&source(false, member, "")), boolean(true), "{member}");
+        assert_eq!(k(&source(true, member, "")), boolean(false), "{member}");
     }
+    let made = "let m = P(x: t)";
+    assert_eq!(k(&source(false, made, "")), failed(AnswerFailure::Blocked));
+    assert_eq!(
+        k(&source(false, made, "constraint t >= 0mm")),
+        boolean(true)
+    );
 }
 
 /// A node below that refuses is read as failed, so it blocks the holder at
 /// once, before a candidate after it: which of blocked and true the holder
-/// answers turns on the order its subs are declared in.
+/// answers turns on the order its subs are declared in. `R`'s `constrained`
+/// node of `x` refuses, since a unit of `R` that may make an instance reads
+/// `x` (#11501).
 #[test]
 fn a_refusal_below_blocks_the_holder_before_a_later_candidate() {
     let source = |subs: &str| {
         format!(
-            "structure def R {{ param x : Length = 1mm  param c : Bool = false  \
-             where c {{ let w = 1mm }} else {{ constraint x >= 1mm }} }}\n\
+            "{P}structure def R {{ param x : Length = 1mm  let m = P(x: x) }}\n\
              structure def Q {{ param y : Length = 1mm  constraint y >= 1mm }}\n\
              structure def A {{ param t : Length = 1mm  {subs}  let k = constrained(t) }}\n"
         )

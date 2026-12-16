@@ -1,0 +1,9 @@
+structure def Both    { param x : Length = auto   constraint x >= 0mm   constraint x <= 10mm   minimize x   maximize x }
+structure def TwoDims { param t : Length = auto   param a : Angle = auto
+                        constraint t >= 1mm   constraint t <= 9mm   constraint a >= 0.1rad   constraint a <= 1rad
+                        constraint t / 1mm + a / 1rad <= 8
+                        minimize t   minimize a }
+structure def TwoDimsPull { param t : Length = auto   param a : Angle = auto
+                            constraint t >= 1mm   constraint t <= 9mm   constraint a >= 0.1rad   constraint a <= 1rad
+                            constraint t / 1mm + a / 1rad >= 5
+                            minimize t   minimize a }

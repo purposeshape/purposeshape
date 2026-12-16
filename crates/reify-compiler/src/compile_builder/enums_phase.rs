@@ -11,18 +11,62 @@
 
 use std::collections::HashSet;
 
-use reify_ast::{Declaration, ParsedModule};
+use reify_ast::{Declaration, EnumDecl, ParsedModule};
 use reify_core::ty::Type;
 use reify_core::{Diagnostic, DiagnosticCode, DiagnosticLabel};
 use reify_ir::{EnumDef, EnumVariantDef, VariantPayload};
 
-use crate::CompiledModule;
 use crate::compile_builder::ctx::CompilationCtx;
 use crate::name_env;
 use crate::type_resolution::{
-    HiddenEnumNameScope, resolve_enum_type_with_args, resolve_type_expr_with_aliases,
-    unresolved_alias_body_name,
+    EnumShadowScope, HiddenEnumNameScope, convert_type_params, resolve_enum_type_with_args,
+    resolve_type_expr_with_aliases, unresolved_alias_body_name,
 };
+use crate::types::CompiledModule;
+
+/// The module's enum declarations, the `i`th declaring `enum_defs[i]`.
+///
+/// `pre_pass::collect_decl_refs` pushes one `EnumDef` per enum declaration, in
+/// declaration order, so `ctx.enum_defs` aligns 1:1 with the parsed enums. Every
+/// pass that pairs the two goes through here, which panics if they do not align
+/// rather than let a `zip` truncate or mis-pair them.
+fn enum_decls_aligned_with<'p>(
+    parsed: &'p ParsedModule,
+    enum_defs: &[EnumDef],
+) -> Vec<&'p EnumDecl> {
+    let enum_decls: Vec<&EnumDecl> = parsed
+        .declarations
+        .iter()
+        .filter_map(|d| match d {
+            Declaration::Enum(e) => Some(e),
+            _ => None,
+        })
+        .collect();
+    let decl_names = enum_decls.iter().map(|e| e.name.as_str());
+    let def_names = enum_defs.iter().map(|e| e.name.as_str());
+    assert!(
+        decl_names.eq(def_names),
+        "ctx.enum_defs {:?} must align 1:1 with the parsed enum declarations {:?}",
+        enum_defs.iter().map(|e| &e.name).collect::<Vec<_>>(),
+        enum_decls.iter().map(|e| &e.name).collect::<Vec<_>>(),
+    );
+    enum_decls
+}
+
+/// Re-lower each local enum's type-parameter head while `_shadow_scope` is live.
+/// `collect_decl_refs` seeds the heads before the shadow set exists (the set is
+/// built from that scan), so a default naming a local enum is lowered here
+/// (#6399).
+pub(crate) fn relower_enum_type_params(
+    ctx: &mut CompilationCtx,
+    parsed: &ParsedModule,
+    _shadow_scope: &EnumShadowScope,
+) {
+    let enum_decls = enum_decls_aligned_with(parsed, &ctx.enum_defs);
+    for (enum_decl, enum_def) in enum_decls.into_iter().zip(ctx.enum_defs.iter_mut()) {
+        enum_def.type_params = convert_type_params(&enum_decl.type_params);
+    }
+}
 
 /// Resolve each enum variant's named-field payload `TypeExpr`s into the IR's
 /// `VariantPayload::Named(Vec<(String, Type)>)` (task δ #3942).
@@ -50,8 +94,8 @@ use crate::type_resolution::{
 ///     to nothing draws an Error and becomes `Type::Error`, keeping the field
 ///     NAME so the downstream construction field-set check still sees it.
 ///
-/// The AST enum declarations are iterated in the same order
-/// `collect_decl_refs` pushed them, so they align 1:1 with `ctx.enum_defs`.
+/// The AST enum declarations come from [`enum_decls_aligned_with`], so the
+/// `i`th resolved variant list is written back to `ctx.enum_defs[i]`.
 ///
 /// `prelude` is the effective prelude (empty under `#no_prelude`) so a payload
 /// field may reference a prelude enum, exactly as a `param` type can. The enums
@@ -74,10 +118,7 @@ pub(crate) fn resolve_enum_variant_payloads(
     let enums_in_scope = name_env::bind_visible(&enum_defs, prelude);
     let enum_names: HashSet<String> = enums_in_scope.winners().map(|e| e.name.clone()).collect();
 
-    let enum_decls = parsed.declarations.iter().filter_map(|d| match d {
-        Declaration::Enum(e) => Some(e),
-        _ => None,
-    });
+    let enum_decls = enum_decls_aligned_with(parsed, &enum_defs);
 
     // The in-scope `EnumDef`s as one slice, used to resolve a
     // generic-enum-with-type-args payload reference (e.g. `inner: Result<T,
@@ -108,11 +149,7 @@ pub(crate) fn resolve_enum_variant_payloads(
     // `type_params` arity) to build `Type::Applied`. That is incompatible
     // with also holding a mutable borrow of the same slice via `iter_mut`.
     let mut new_variants_by_enum: Vec<Vec<EnumVariantDef>> = Vec::with_capacity(enum_defs.len());
-    for (enum_decl, enum_def) in enum_decls.zip(enum_defs.iter()) {
-        debug_assert_eq!(
-            enum_decl.name, enum_def.name,
-            "ctx.enum_defs must align 1:1 with parsed enum declarations"
-        );
+    for enum_decl in enum_decls {
         // Type parameters declared on the enum head (`enum Maybe<T>`) are in
         // scope for the variant field types (`Some { value: T }`); empty for the
         // common non-generic enum.
@@ -309,39 +346,68 @@ pub(crate) fn bind_resolution_enums(ctx: &mut CompilationCtx, prelude: &[&Compil
     ctx.hidden_enum_scope = Some(HiddenEnumNameScope::new(hidden));
 }
 
-/// Build the MODULE-LOCAL enum shadow set installed via
-/// [`crate::type_resolution::LocalEnumShadowScope`] (task #5429; PRD
-/// `docs/prds/v0_6/uniform-member-access.md` §4 M5 / D8): every module-local
-/// `enum N` whose name is NOT also a module-local structure/occurrence name.
+/// The enum shadow of this module's compile, installed for the returned
+/// guard's lifetime. It holds two sets drawn from ONE [`enums_shadowing`]
+/// result: the shadow set ([`build_enum_shadow_set`]'s names), and its generic
+/// members, which a type-parameter default does not lower to the bare enum
+/// (#6399; see [`EnumShadowScope::with_generic_enums`]).
 ///
-/// The two halves each carry a rule:
-/// - **`ctx.enum_defs`, not `ctx.resolution_enums`.** The former is module-local
-///   only; the latter also carries the prelude's enums. A PRELUDE enum must never shadow a
-///   LOCAL structure, or a user's own `structure def ThreadSystem` would be
-///   silently retyped to the stdlib `enum ThreadSystem`
-///   (`stdlib/ports_mechanical.ri:35`). Oracle:
-///   `enum_ctor_param_binding_tests::prelude_enum_does_not_shadow_local_structure`.
-/// - **Local structure/occurrence names subtracted.** A same-module
-///   `structure def N` still beats a same-module `enum N`, so the
-///   most-local-declaration-wins rule is applied conservatively — no behaviour
-///   change where today's answer is at least defensible. Oracle:
-///   `enum_ctor_param_binding_tests::local_structure_wins_over_same_named_local_enum`.
+/// **Generic enums are shadow-set members.** A bare generic name shadows like a
+/// plain one and takes the arity check in
+/// `type_resolution::resolve_ambient_bare_enum` (spec §3.9.2, ruling
+/// esc-6955-5). Oracles:
+/// `enum_ctor_param_binding_tests::generic_local_enum_shadows_prelude_structure`
+/// and #8013's binder row.
 ///
-/// **Both inputs are final from `pre_pass::collect_decl_refs` onward**, so the
-/// caller may install the resulting scope at ANY point after that phase and get
-/// the same set: `collect_decl_refs` seeds both `ctx.enum_defs` and
-/// `ctx.seen_entity_names`, and the only later phase that touches `ctx.enum_defs`
-/// — [`resolve_enum_variant_payloads`] — rewrites PAYLOADS, never names.
-///
-/// Called once, by [`crate::compile_with_prelude_context_checked_with_config`], whose
-/// install-site comment states where the scope is installed and why it is module-wide.
-pub(crate) fn build_local_enum_shadow_set(ctx: &CompilationCtx) -> HashSet<String> {
-    let local_structure_names: HashSet<&str> = ctx.local_template_name_iter().collect();
-    ctx.enum_defs
+/// **Every input is final from `pre_pass::collect_decl_refs` onward**, so the
+/// caller may install the scope at ANY point after that phase and get the same
+/// sets: `collect_decl_refs` seeds both `ctx.enum_defs` and
+/// `ctx.seen_entity_names`, the only later phase that touches `ctx.enum_defs`
+/// — [`resolve_enum_variant_payloads`] — rewrites PAYLOADS, never names, and
+/// `prelude` is fixed before the install. [`relower_enum_type_params`]
+/// re-lowers a head's defaults, never its arity, so the generic members are
+/// final too. `ctx.resolution_enums` is still EMPTY at install time, which is
+/// why the imported enums are bound from `prelude` through [`name_env`] rather
+/// than read from `ctx`.
+pub(crate) fn enum_shadow_scope(
+    ctx: &CompilationCtx,
+    prelude: &[&CompiledModule],
+) -> EnumShadowScope {
+    let shadowing: Vec<&EnumDef> = enums_shadowing(ctx, prelude).collect();
+    let generic = shadowing
         .iter()
+        .filter(|e| !e.type_params.is_empty())
         .map(|e| e.name.clone())
-        .filter(|n| !local_structure_names.contains(n.as_str()))
+        .collect();
+    let names = shadowing.into_iter().map(|e| e.name.clone()).collect();
+    EnumShadowScope::with_generic_enums(names, generic)
+}
+
+/// The shadow set alone: the names of the enums a bare type name means over a
+/// same-named template, for a region that lowers no type-parameter head. The
+/// membership rule is [`name_env::enums_shadowing_templates`]; this adapts
+/// [`CompilationCtx`] to it, as [`enum_shadow_scope`] does.
+pub(crate) fn build_enum_shadow_set(
+    ctx: &CompilationCtx,
+    prelude: &[&CompiledModule],
+) -> HashSet<String> {
+    enums_shadowing(ctx, prelude)
+        .map(|e| e.name.clone())
         .collect()
+}
+
+/// The local template names come from `CompilationCtx::local_template_name_iter`
+/// (introduced by #10070), never `ctx.resolution_structure_names`: that set
+/// also holds the prelude's template names, which
+/// [`name_env::enums_shadowing_templates`] ranks by tier itself. Passed as local,
+/// they would outrank every enum and empty the shadow set for exactly the
+/// motivating cases (`Fit`, `Appearance`), silently undoing #5429.
+fn enums_shadowing<'a>(
+    ctx: &'a CompilationCtx,
+    prelude: &[&'a CompiledModule],
+) -> impl Iterator<Item = &'a EnumDef> {
+    let local_template_names: HashSet<&str> = ctx.local_template_name_iter().collect();
+    name_env::enums_shadowing_templates(&ctx.enum_defs, &local_template_names, prelude).into_iter()
 }
 
 #[cfg(test)]
@@ -394,5 +460,33 @@ mod tests {
         let (field, errors) = importer_payload_field("enum Pick { Left, Right }\n");
         assert_eq!(field, Type::Error);
         assert_eq!(errors, ["unresolved type: Pick"]);
+    }
+
+    /// `relower_enum_type_params` lowers an enum head's defaults under the
+    /// module's shadow: a default naming a local enum becomes that enum, except a
+    /// generic one, which keeps the `StructureRef` fallback. With no prelude the
+    /// shadow set still holds every local enum.
+    #[test]
+    fn an_enum_head_default_naming_a_local_enum_is_relowered_under_the_shadow() {
+        let module = compile_at(
+            "entry",
+            "enum Fit { A }\n\
+             enum Opt<U> { S { v: U }, N }\n\
+             enum Holder<T = Fit, G = Opt> { H { v: T }, Empty }\n",
+            &[],
+        );
+        let holder = module
+            .enum_defs
+            .iter()
+            .find(|e| e.name == "Holder")
+            .expect("the module compiles its own enum");
+        let defaults: Vec<_> = holder.type_params.iter().map(|p| &p.default).collect();
+        assert_eq!(
+            defaults,
+            [
+                &Some(Type::Enum("Fit".into())),
+                &Some(Type::StructureRef("Opt".into())),
+            ]
+        );
     }
 }

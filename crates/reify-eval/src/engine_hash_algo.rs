@@ -158,6 +158,7 @@ pub(crate) const WORKSPACE_CRATE_COVERAGE: &[WorkspaceCrateCoverage] = &[
             "src/compute_targets",
             "src/engine_purposes.rs",
             "src/engine_tolerance.rs",
+            "src/selector_resolve.rs",
             "src/selector_vocabulary_v2.rs",
             "src/shell_extract_compute.rs",
             "src/tolerance_bucket.rs",

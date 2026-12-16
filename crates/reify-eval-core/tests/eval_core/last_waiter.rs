@@ -52,6 +52,10 @@ impl Kind for DeclaresTwoChildren {
     fn content(out: &i64) -> Option<Hash128> {
         Some(out.content())
     }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
+    }
 }
 
 #[test]

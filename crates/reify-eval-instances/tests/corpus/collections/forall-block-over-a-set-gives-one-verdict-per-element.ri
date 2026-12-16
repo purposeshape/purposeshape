@@ -1,0 +1,9 @@
+structure def Plate {
+    param t : Length
+    pub let area = t * 10mm
+}
+structure def Asm {
+    let s = set{Plate(t: 1mm), Plate(t: 2mm)}
+    forall p in s : constraint p.area > 15mm^2
+    constraint forall p in s: p.area > 15mm^2
+}

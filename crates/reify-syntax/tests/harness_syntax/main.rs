@@ -21,6 +21,7 @@ mod guard_tests;
 mod import_tests;
 mod interpolated_string_tests;
 mod lambda_tests;
+mod lexical_context_tests;
 mod match_decl_block_tests;
 mod match_tests;
 mod member_span_tests;

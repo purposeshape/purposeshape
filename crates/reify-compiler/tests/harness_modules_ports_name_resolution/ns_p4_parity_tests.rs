@@ -234,7 +234,7 @@ fn compile_project(row: &str, entry: &str, imports: &[(&str, &str)]) -> Compiled
         "[{row}] entry parse errors: {:?}",
         parsed.errors
     );
-    let resolver = ModuleResolver::new(dir, dir.join("stdlib"));
+    let resolver = ModuleResolver::new(dir);
     compile_program_with_parsed_entry(
         &dir.join("main.ri"),
         entry,
@@ -401,7 +401,7 @@ fn kind_rows() -> Vec<KindRow> {
             entry: "import std.surface_finish\nimport a\n\nstructure def Main {\n    param v : ArealCostRate = PROBE\n}\n",
             winner_probe: "3mm",
             loser_probe: "2USD/m^2",
-            loser_error: "declared `Scalar[m]`",
+            loser_error: "declared `Scalar[Length]`",
         },
         KindRow {
             // std.dynamics declares `ramp_profile(Real, Real, Real, Real) ->

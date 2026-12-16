@@ -221,7 +221,8 @@ proactive soft floor (ε). See the amendment notes in §8.3, §11, and §12 belo
 - `reclaim` runs two passes:
   - **Pass 1 — FREE pool lanes (`_lane-*`/`_spec-*`).** Reset `target/` to thin (via the α
     primitive) for **every** lane whose per-lane `flock -n` is free — **regardless of dirty tracked
-    changes, an ahead-of-`main` tip, or backing-task status**. Pass 1 has exactly **two** preserve
+    changes, an ahead-of-`main` tip, or backing-task status** — except one the skip-unchanged gate
+    below finds unchanged since its seed (task 9611). Pass 1 has exactly **two** preserve
     gates, checked in this order: (1) the live-consumer flock (inv.2), and (2) — since task 5572 —
     a live **process reference** at or under the lane dir (see the live-reference gate bullet
     below). Safe because `acquire_lane` always re-seeds from base
@@ -309,9 +310,35 @@ proactive soft floor (ε). See the amendment notes in §8.3, §11, and §12 belo
   always-reclaim policy the Pass-1 preserve gates are the live-consumer flock and — since task 5572
   — the live process reference (see the first §8.4 bullet); the trigger fires only on a positive
   low-water measurement — a df failure or
-  unparseable output falls back to the plain (α) `reclaim` invocation unchanged (fail-to-α), so a
+  unparseable output falls back to the plain (α) `reclaim` invocation unchanged (fail-to-α) in mode
+  `full`, and to no reclaim at all in mode `trash-and-emergency` (the timer arm's, below), so a
   benign df misconfiguration in steady state never silently cold-ifies every reclaimable lane on
   every periodic sweep. `warm-lane-gc.sh reclaim` itself is untouched by this trigger.
+- **Skip-unchanged gate (Pass 1, task 9611; 2026-12).** A FREE lane is skipped, not reset, when its
+  `<realpath lane>.seed-stamp.json` is schema `reify.lane-seed/1`, names a `base_gen` **exactly**
+  equal to `readlink -f` of the base symlink (re-resolved for each lane), has a finite, non-future
+  `exited_at`, **and** every probed dir under `target/` (`target`, `target/*/`,
+  `target/*/{deps,.fingerprint,build,incremental}`, `target/*/*/{deps,.fingerprint}`) has an mtime
+  strictly older than `exited_at`. Every other reading resets, including no stamp, no `base_gen`
+  and no `target/`. Placement: after the lane flock, before the live-reference walk (a skip is
+  non-destructive, so it needs no liveness proof); off under `--disk-pressure`. Counted as
+  `skipped_unchanged=N`, appended after `reset_cold` and disjoint from `reset`/`preserved`. Not keyed
+  on `target/.reify-cargo-starts.jsonl`. Blind spot: in-place overwrites and writes deep inside an
+  existing subdir; a compile replaces its outputs, so it always bumps `<profile>/deps`. The clone
+  keeps the base's old mtimes, so a seed drops the older stamp's `base_gen` just before it clones:
+  a seed that fails after its clone leaves a lane that resets. Probe:
+  `scripts/lib_lane_seed.sh`; writer: `scripts/verify-ledger.py::write_seed_stamp`. dark-factory's
+  copy of the lib reads the same field; measurements, and the evidence that 92% of resets free
+  nothing: dark-factory `orchestrator/scripts/warm-lane/README.md` "Delta 14".
+- **Timer arm is trash-and-emergency only (task 9611; 2026-12).** `reify-warm-lane-gc.service` sets
+  `REIFY_WARM_LANE_GC_SWEEP_MODE=trash-and-emergency`: the sweep reaps stale trash and measures the
+  floor as before, and invokes `gc.sh` only when the floor engages `--disk-pressure`. Routine reclaim
+  belongs to the orchestrator arm. Values: `full` (default) | `trash-and-emergency`; anything else
+  exits 2. It is an `Environment=` line, not a flag, because `install-warm-lane-units.sh` rewrites
+  `ExecStart`. **Stop rule:** if `df` free on the warm-lanes mount falls under 1 TB in the first week
+  after cutover, restore the timer's Pass 1 (drop the `Environment=` line, or set it to `full`) and
+  escalate. The tracked unit's line is pinned by `test_warm_lane_gc_sweep.sh` D9 and
+  `test_warm_lane_boot_persistence.sh` G8, so that edit updates both.
 
 ## 9. Boundary-test sketch (two-way; B+H, closes G2 for η)
 

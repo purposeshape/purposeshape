@@ -516,10 +516,10 @@ post-extraction count.
 
 ## Compiler namespace ratchet (`compiler-namespace-ratchet-baseline.txt`)
 
-`test_compiler_namespace_ratchet.sh` holds reify-compiler's glob re-exports and
-glob imports at an exact baseline, so each leaf of PRD
-`docs/prds/v0_6/compiler-module-namespace.md` lowers its row in the same diff.
-Contract: that PRD's §4 C7. The counters are `COUNTERS` in
+`test_compiler_namespace_ratchet.sh` holds reify-compiler's glob re-exports,
+glob imports and crate-root re-export paths at an exact baseline, so each leaf
+of PRD `docs/prds/v0_6/compiler-module-namespace.md` lowers its row in the same
+diff. Contract: that PRD's §4 C7. The counters are `counters()` in
 `test_compiler_namespace_ratchet.py`; the counting rules are the module
 docstring of the engine, `source_count_ratchet.py`.
 
@@ -527,6 +527,22 @@ A new count ratchet picks its engine by shape: an exact two-way baseline over
 Rust production code, skipping `#[cfg(test)]` child files, is
 `source_count_ratchet.py`; a one-way ceiling over any path glob is
 `adoption_ratchet.py` (above).
+
+## Type walker adoption ratchet (`type-walker-ratchet-baseline.txt`)
+
+`test_type_walker_adoption_ratchet.sh` holds the hand-written descent walkers
+over `reify_core::Type` in every `crates/*/src` at an exact baseline. A counted
+walker has a `Type::Projection { base, .. }` arm that opens with a call on
+`base`, inline (`=> f(base`) or as a block's first statement (`=> { f(base`).
+An arm that binds `member` too, or binds `base` under another name, is not
+counted. That leaves out the transforming walkers (`unify`,
+`substitute_type_params`, `normalize_type_guarded`, `Display`), which the PRD
+puts out of scope (D-OOS-2). Contract: PRD
+`docs/prds/v0_6/compiler-module-namespace.md` §4 C7 (INV candidate 5). The
+member widens C7's inline-arm pattern to the block arm. The counter is
+`COUNTERS` in `test_type_walker_adoption_ratchet.py`. A new walker over `Type`
+uses `Type::children` / `Type::any_descendant` instead of restating which
+variants carry inner types.
 
 ## Verify event channel
 
@@ -633,8 +649,9 @@ python3 -I tests/infra/verify_events.py wait PATH [--event E] [--where K=V ...] 
 `summary` prints `key=value` scalars, `query` prints matching records as JSON
 lines, and `wait` exits 0 once enough records match or 1 when the timeout
 passes. Imported, `verify_events_lib` offers `read_events(path)` (a frozen
-`Events` with `records`, `skipped_lines` and `channel_present`), and
-`verify_events` offers `select`, `summarize` and `wait_for` over it. The
+`Events` with `records`, `skipped_lines` and `channel_present`) and
+`first_run(records)` (the first run's own records, the fold the ledger and
+verify's test-count tally share), and `verify_events` offers `select`, `summarize` and `wait_for` over it. The
 parser applies C3 rule 1: a line that is not a v1 JSON object (it fails
 `json.loads`, or its `v` is not the integer 1) is skipped and counted, and a
 file with no `run_start` is "channel absent".
@@ -834,9 +851,13 @@ runs every adopting member with an empty `CARGO_HOME` and
 | `test_infra_adoption_ratchet.sh` | Regression guard: no adoption-ratchet row exceeds its ceiling |
 | `test_infra_adoption_ratchet.py` | Its stdlib-unittest body, driving `adoption_ratchet.py` |
 | `source_count_ratchet.py` | Shared engine: counts line constructs in Rust production files against an exact baseline |
+| `source_count_ratchet_fixtures.py` | Shared fixture for its suites: `ScratchRoot`, a per-test temp dir standing in for the repo root |
 | `compiler-namespace-ratchet-baseline.txt` | Exact counts for the compiler namespace ratchet |
-| `test_compiler_namespace_ratchet.sh` | Regression guard: reify-compiler glob re-exports and glob imports match their exact baseline |
+| `test_compiler_namespace_ratchet.sh` | Regression guard: reify-compiler glob re-exports, glob imports and crate-root re-export paths match their exact baseline |
 | `test_compiler_namespace_ratchet.py` | Its stdlib-unittest body, driving `source_count_ratchet.py` |
+| `type-walker-ratchet-baseline.txt` | Exact count for the type walker adoption ratchet |
+| `test_type_walker_adoption_ratchet.sh` | Regression guard: hand-written descent walkers over `reify_core::Type` (a `Projection` arm opening with a call on `base`) match their exact baseline |
+| `test_type_walker_adoption_ratchet.py` | Its stdlib-unittest body, driving `source_count_ratchet.py` |
 | `test_helpers.sh` | Shared library: `assert()` and `test_summary()`, plus the infrastructure verdict `assert_infra_input()` / `test_summary_infra_unavailable()` |
 | `cargo_inputs_lib.sh` | Shared library: `cargo_inputs_fetch`, a suite's locked cargo inputs classified as present, unavailable (75) or a tree defect |
 | `test_cargo_inputs_lib.sh` | Tests `cargo_inputs_lib.sh` and that every member sourcing it stops at its fetch on a cold, offline registry |

@@ -17,10 +17,6 @@ build = "build.rs"
 # so this feature does NOT need `["dep:reify-mesh-morph"]` — depending on
 # `reify-mesh-morph` here would form a Cargo cycle through
 # `reify-mesh-morph` → `reify-eval` → `reify-solver-elastic` → this crate.
-# Unlike `reify-kernel-occt`, which needs the `Projector` trait for
-# `OcctProjector` and therefore must depend on `reify-mesh-morph`, the gmsh
-# adapter only needs the data types and the `reify-eval → ...` chain blocks
-# the equivalent OCCT pattern here.
 mesh-morph = []
 
 [dependencies]

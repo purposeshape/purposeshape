@@ -414,6 +414,7 @@ fn every_path_cited_by_any_chunk_resolves() {
 /// `REIFY_FENCE_FLOORS` idiom. Re-measure by the protocol stated once next to
 /// `geometry_chunk_smoke.rs`'s `MINIMUM_FN_CITES`.
 const SYNC_NOTE_FLOORS: &[(&str, usize)] = &[
+    ("enums", 1),
     ("geometry", 3),
     ("measurement", 1),
     ("stdlib", 1),

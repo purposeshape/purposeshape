@@ -83,6 +83,11 @@ impl Kind for TestSolveKind {
     fn steps(out: &Decisions) -> impl Iterator<Item = Step> {
         out.0.iter().map(|(step, _)| step.clone())
     }
+
+    fn size(out: &Decisions) -> u64 {
+        let bytes = std::mem::size_of_val(out) + std::mem::size_of_val(out.0.as_slice());
+        u64::try_from(bytes).unwrap_or(u64::MAX)
+    }
 }
 
 /// Where an unknown stands for its instance's solve.
@@ -205,23 +210,16 @@ async fn presence(cx: &Cx, unknown: &ProblemUnknown) -> Result<Presence, Produce
     })
 }
 
-/// Whether the guard cell at `guard` holds; none where it is undefined.
-/// `Err` blocks the solve where it failed.
+/// Whether the guard cell at `guard` holds under its condition; none where
+/// it is undefined. `Err` blocks the solve where it failed.
 ///
 /// # Panics
 ///
 /// If its last step is no guard cell's, which no problem lists; or as
-/// [`guards::reading`] says.
+/// [`guards::test_reading`] says.
 async fn holds(cx: &Cx, guard: &GuardAt) -> Result<Option<bool>, Produced<Decisions>> {
-    let last = guard
-        .steps
-        .last()
-        .expect("a guard cell is a step or more below its instance");
-    let k = step_map::guard_index(last)
-        .or_else(|| step_map::braces_guard_index(last))
-        .expect("a problem's guards are guard cells");
     let at = below_instance(&guard.steps);
-    match guards::reading(&at, k, guards::read(cx, &at).await) {
+    match guards::test_reading(&at, &guard.test(), guards::read(cx, &at).await) {
         GuardReading::Holds => Ok(Some(true)),
         GuardReading::DoesNotHold => Ok(Some(false)),
         GuardReading::Undetermined(_) => Ok(None),

@@ -55,8 +55,10 @@ def rows(root):
                 construct=MODULE_PATH_FROM_NAME,
                 view=rcr.View.CODE,
                 paths=production(root, (LSP_SOURCES,)),
-                baseline=7, target=0,
-                lowered_by="γ #8778 (reify_compiler::module_path_for_entry)"),
+                baseline=0, target=0,
+                lowered_by="γ #8778: document::document_module_path over "
+                           "reify_compiler::module_path_for_entry is reify-lsp's one "
+                           "URI-to-ModulePath home"),
         rcr.Row(row_id="front-end-module-path-cli",
                 construct=MODULE_PATH_FROM_NAME,
                 view=rcr.View.CODE,
@@ -89,9 +91,9 @@ def rows(root):
                 construct=MEMBER_LIST_ARM,
                 view=rcr.View.CODE,
                 paths=production(root, (LSP_SOURCES,)),
-                baseline=23, target=0,
-                lowered_by="η #8772 (Declaration::member_scopes; it also replaces "
-                           "hover.rs member_bodies, the same member list)"),
+                baseline=0, target=0,
+                lowered_by="η #8772: Declaration::member_scopes; reify-lsp holds no "
+                           "member-list arm"),
     )
 
 

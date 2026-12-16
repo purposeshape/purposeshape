@@ -14,8 +14,8 @@ use std::thread::{self, ThreadId};
 use reify_eval_core::{
     Answer, Binding, Budget, Builder, Core, Cx, Declaration, Demand, Description, DuplicateKind,
     Erased, Event, Failure, Hash128, Held, Input, InputKey, Kind, KindId, Limit, Link, Outcome,
-    OutsideFailure, Path, Produced, Ref, Release, Request, RequestId, Root, Section, Snapshot,
-    Space, Step, StepKey, Store, Substitution, Turn, Value, Wanted,
+    OutsideFailure, Path, Produced, Ref, Release, Request, RequestId, ResourceReach, Root, Section,
+    Snapshot, Space, Step, StepKey, Store, Substitution, Turn, Value, Wanted,
 };
 
 /// The content a test gives the core for one of its values: a hash of
@@ -69,11 +69,12 @@ pub fn step_bytes(step: &Step) -> Vec<u8> {
             let mut bytes = [&b"c"[..], &links.len().to_le_bytes()].concat();
             for link in links.iter() {
                 let (tag, number) = match link {
-                    Link::Site(site) => (b's', site),
-                    Link::Iteration(index) => (b't', index),
+                    Link::Site(site) => (b's', site.to_le_bytes().to_vec()),
+                    Link::Iteration(index) => (b't', index.to_le_bytes().to_vec()),
+                    Link::Element(key) => (b'e', key.to_le_bytes().to_vec()),
                 };
                 bytes.push(tag);
-                bytes.extend_from_slice(&number.to_le_bytes());
+                bytes.extend_from_slice(&number);
             }
             bytes
         }
@@ -184,6 +185,10 @@ impl Kind for Cell {
     fn content(out: &i64) -> Option<Hash128> {
         Some(out.content())
     }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
+    }
 }
 
 /// The toy cell one version on, with another meaning: the cell's body,
@@ -207,6 +212,10 @@ impl Kind for NegatedCell {
 
     fn content(out: &i64) -> Option<Hash128> {
         Some(out.content())
+    }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
     }
 }
 
@@ -232,6 +241,10 @@ impl Kind for Pair {
 
     fn content(out: &i64) -> Option<Hash128> {
         Some(out.content())
+    }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
     }
 }
 
@@ -344,6 +357,10 @@ impl Kind for Call {
 
     fn content(out: &i64) -> Option<Hash128> {
         Some(out.content())
+    }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
     }
 }
 
@@ -496,6 +513,10 @@ impl Kind for Scope {
     fn steps(out: &Members) -> impl Iterator<Item = Step> {
         out.0.keys().cloned()
     }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
+    }
 }
 
 /// A scope whose members are the host-named input `members`, and nothing
@@ -543,6 +564,10 @@ impl Kind for ScopeDeclaringByRun {
     fn steps(out: &Members) -> impl Iterator<Item = Step> {
         out.0.keys().cloned()
     }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
+    }
 }
 
 /// A `ScopeDeclaringByRun` over `u`, whose members are the host-named
@@ -581,6 +606,10 @@ impl Kind for Guard {
 
     fn steps(out: &Members) -> impl Iterator<Item = Step> {
         out.0.keys().cloned()
+    }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
     }
 }
 
@@ -638,6 +667,10 @@ impl Kind for Collection {
 
     fn steps(out: &Elements) -> impl Iterator<Item = Step> {
         (0..out.count).map(Step::index)
+    }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
     }
 }
 
@@ -798,6 +831,10 @@ impl Kind for Solve {
     fn content(out: &Solution) -> Option<Hash128> {
         Some(out.content())
     }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
+    }
 }
 
 /// What a toy solve's view supposes for `candidate`: the unknowns "u0",
@@ -931,6 +968,10 @@ impl<T: SolvedPart> Kind for Solved<T> {
     fn content(out: &T) -> Option<Hash128> {
         Some(out.content())
     }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
+    }
 }
 
 /// Part `index` of `parts` as `T`, as a solved kind answers it: past the
@@ -1024,6 +1065,10 @@ impl Kind for Choose {
     fn content(out: &i64) -> Option<Hash128> {
         Some(out.content())
     }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
+    }
 }
 
 /// `if flag then then_ else else_`.
@@ -1106,6 +1151,10 @@ impl<const DETERMINISTIC: bool> Kind for ShapeIn<DETERMINISTIC> {
             built_on,
         }))
     }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
+    }
 }
 
 /// A shape whose side is the host-named input `side`.
@@ -1142,6 +1191,10 @@ impl Kind for Measure {
 
     fn content(out: &i64) -> Option<Hash128> {
         Some(out.content())
+    }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
     }
 }
 
@@ -1345,14 +1398,23 @@ pub struct ToyKernel {
 
 /// Where the toy kernel keeps its boxes: every kernel made in one world
 /// reaches every box made in it, and hands out handles unique in it, so a
-/// core handed a shape another core made can measure it. A kernel locks
-/// its world only inside a section.
+/// core handed a shape another core made can measure it. Every kernel made
+/// in one world is added in one reach, so the core lets each use the
+/// others' boxes. A kernel locks its world only inside a section.
 #[derive(Clone, Default)]
-pub struct World(Arc<Mutex<Boxes>>);
+pub struct World {
+    boxes: Arc<Mutex<Boxes>>,
+    reach: ResourceReach,
+}
 
 impl World {
     fn boxes(&self) -> MutexGuard<'_, Boxes> {
-        self.0.lock().expect("no holder panics")
+        self.boxes.lock().expect("no holder panics")
+    }
+
+    /// The boxes alive in the world, whichever of its kernels made them.
+    pub fn live_boxes(&self) -> usize {
+        self.boxes().volumes.len()
     }
 }
 
@@ -1421,8 +1483,8 @@ impl ToyKernel {
 
 fn with_kernel(builder: Builder, watch: &Watch, world: &World, gate: Option<Gate>) -> Core {
     let mut core = builder.build();
-    let (world, watch) = (world.clone(), watch.clone());
-    core.add_resource(move || ToyKernel { world, watch, gate });
+    let (reach, world, watch) = (world.reach, world.clone(), watch.clone());
+    core.add_resource_in(&reach, move || ToyKernel { world, watch, gate });
     core
 }
 
@@ -1522,6 +1584,18 @@ pub fn evaluate_to_idle(
     evaluate_within(core, snapshot, paths, Budget::unlimited())
 }
 
+/// A fresh request for `paths` on `snapshot`, run until no section is
+/// running (`Core::run`), and the events given meanwhile.
+pub fn evaluate_to_rest(
+    core: &mut Core,
+    snapshot: &Snapshot,
+    paths: &[&Path],
+) -> (Request, Vec<Event>) {
+    let request = core.evaluate(snapshot, demand(paths.iter().copied()), Budget::unlimited());
+    core.run();
+    (request, core.take_events())
+}
+
 /// A fresh request for `paths` on `snapshot` under `budget`, run to idle,
 /// and the events of that turn.
 pub fn evaluate_within(
@@ -1563,6 +1637,14 @@ pub fn live_i64(core: &mut Core, snapshot: &Snapshot, at: &Path) -> (Request, An
     let request = core.evaluate(snapshot, demand([at]), Budget::unlimited());
     assert_eq!(core.turn(), Turn::Idle);
     let answer = the_answer(&core.take_events(), &request, at);
+    (request, answer.downcast())
+}
+
+/// A request for `at` alone on `snapshot`, run to rest (`Core::run`) and
+/// left live for the caller to end, with the i64 answer it was told.
+pub fn rested_i64(core: &mut Core, snapshot: &Snapshot, at: &Path) -> (Request, Answer<i64>) {
+    let (request, events) = evaluate_to_rest(core, snapshot, &[at]);
+    let answer = the_answer(&events, &request, at);
     (request, answer.downcast())
 }
 
@@ -1664,13 +1746,14 @@ pub fn got(answer: Answer<Erased>) -> Got {
 
 /// The counters G1 asserts on (contract 11), at one moment or between
 /// two: the body runs of each kind counted, store lookups, index entries
-/// touched and paths resolved.
+/// touched, paths resolved and sections started.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Work {
     runs: BTreeMap<KindId, u64>,
     pub lookups: u64,
     pub touched: u64,
     pub resolved: u64,
+    pub sections: u64,
 }
 
 impl Work {
@@ -1685,6 +1768,7 @@ impl Work {
             lookups: counters.store_lookups(),
             touched: counters.index_entries_touched(),
             resolved: counters.paths_resolved(),
+            sections: counters.sections(),
         }
     }
 
@@ -1700,6 +1784,7 @@ impl Work {
             lookups: self.lookups - before.lookups,
             touched: self.touched - before.touched,
             resolved: self.resolved - before.resolved,
+            sections: self.sections - before.sections,
         }
     }
 
@@ -1736,6 +1821,26 @@ impl Filed {
     pub fn of(&self, kind: KindId) -> u64 {
         self.by_kind.get(&kind).copied().unwrap_or(0)
     }
+
+    /// These results and `more`, kind by kind.
+    pub fn and(&self, more: &Filed) -> Filed {
+        let mut by_kind = self.by_kind.clone();
+        for (kind, count) in &more.by_kind {
+            *by_kind.entry(*kind).or_default() += count;
+        }
+        Filed { by_kind }
+    }
+
+    /// What `before` held of each kind that these results no longer do.
+    pub fn gone_since(&self, before: &Filed) -> Filed {
+        let gone = before.by_kind.iter().map(|(kind, count)| {
+            let gone = count.saturating_sub(self.of(*kind));
+            (*kind, gone)
+        });
+        Filed {
+            by_kind: gone.filter(|(_, gone)| *gone > 0).collect(),
+        }
+    }
 }
 
 /// A copy of `core`'s store to build another core on: every result but
@@ -1756,6 +1861,12 @@ pub fn assert_same_at_every_size(
     what: &str,
 ) {
     let at_each: Vec<_> = works.iter().map(part).collect();
+    assert_same_figure(sizes, &at_each, what);
+}
+
+/// The figure `at_each`, one at each of `sizes`, must be the same at
+/// every size: it must not grow with N.
+pub fn assert_same_figure<S: Debug>(sizes: &[S], at_each: &[u64], what: &str) {
     assert!(
         at_each.iter().all(|at| *at == at_each[0]),
         "{what} grows with N: {at_each:?} at N = {sizes:?}"

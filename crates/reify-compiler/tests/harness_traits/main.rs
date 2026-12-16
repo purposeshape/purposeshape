@@ -1,6 +1,7 @@
 //! Harness layout, membership and placement: docs/contributor/harness-layout-contract.md.
 
 mod assoc_type_projection_reduction_tests;
+mod builtin_type_arg_bound_tests;
 mod euler_convention_arg_types;
 mod fn_arg_trait_conformance_tests;
 mod fn_enum_param_resolution_tests;

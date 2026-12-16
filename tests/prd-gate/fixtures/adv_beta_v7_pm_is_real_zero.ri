@@ -4,17 +4,37 @@ import std.materials.fea
 import std.modal.analysis
 
 // Fixture (β ADVERSARY, docs/prds/v0_6/result-field-vacuity-closure.md leaf β).
+// Header rewritten by #7100 on 2026-12-15.
 //
-// DISCRIMINATING probe for V7.  β declares `Mode.participation_mass` DEGRADED
-// (citing #7012) and V7 asserts every degraded-declared field is `Value::Undef`
-// on the production path.  Measured on main, `run_mechanism_modal` writes
-// `Value::Real(0.0)` (crates/reify-eval/src/modal_ops.rs, step (5) Mode-record
-// construction).
+// Probe for V7 on Mode.participation_mass, which is DEGRADED on the
+// mechanism-modal path: declared by α #7099 (MECHANISM_MODAL_MODE_DISPOSITIONS
+// in crates/reify-eval/src/compute_targets/modal_result.rs) as ruled by #7012;
+// the degraded entry cites no task. V7 asserts every degraded-declared field is
+// Value::Undef on the production path; its Rust-side test is modal_ops'
+// mechanism_modal_degraded_fields_are_undef_on_the_production_path.
 //
-// Dividing by the field discriminates the two worlds:
-//   participation_mass == Value::Real(0.0)  -> division-by-zero eval error
-//   participation_mass == Value::Undef      -> undef propagation, exit 0
-// So an eval ERROR here is PRE-state evidence that V7 does NOT hold on main.
+// Dividing by a Real 0.0 is NOT an eval error: it yields undef with an
+// OpContractViolation note, and `reify eval` exits 0 in both worlds. The
+// discriminators are pm's printed value (`undef` vs `0`) and whether recip
+// carries that note. recip_of_real_zero is the in-file control: it shows the
+// note a division by a real zero prints.
+//
+// Measured 2026-12-15 (release `reify` built from main e8c71d9346 plus #7100
+// steps 1-6, task/7100 pre-rebase): `reify eval` exits 0 with
+//   pm = undef
+//   recip = undef                       (no note: an undef operand propagates)
+//   real_zero = 0
+//   recip_of_real_zero = undef
+//   note: AdvBetaV7PmIsRealZero.recip_of_real_zero is undef (because: op
+//         contract failed (OpContractViolation))
+// i.e. the post-#7012 world: participation_mass is the honest Undef.
+//
+// AS-AUTHORED (2026-08-31), superseded: "Measured on main, run_mechanism_modal
+// writes Value::Real(0.0)", and its discrimination "participation_mass ==
+// Value::Real(0.0) -> division-by-zero eval error; an eval ERROR here is
+// PRE-state evidence that V7 does NOT hold on main". #7012 has since made
+// participation_mass Undef, and the control cell shows a division by a Real
+// 0.0 does not raise an eval error.
 structure def AdvBetaV7PmIsRealZero {
     let steel = Steel_AISI_1045()
     let z_carriage_mass = 0.5kg
@@ -25,4 +45,6 @@ structure def AdvBetaV7PmIsRealZero {
     let z_modal = mechanism_modal_analysis(carriage, ModalOptions())
     let pm = z_modal.modes[0].participation_mass
     let recip = 1.0 / pm
+    let real_zero = 0.0
+    let recip_of_real_zero = 1.0 / real_zero
 }

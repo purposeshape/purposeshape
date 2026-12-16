@@ -1,7 +1,8 @@
 use super::*;
 use crate::convert::offset_to_position;
 use crate::references::derived_fixture::parse_derived_fixture;
-use crate::test_fixtures::{find_sub, occurrences, span_of};
+use crate::test_fixtures::{PURPOSE_NESTED_MEMBERS, find_sub, occurrences, span_of};
+use reify_ast::MemberDecl;
 use reify_core::ModulePath;
 
 /// Whether `span` lies fully within the byte range `[lo, hi)`.
@@ -80,6 +81,34 @@ fn collect_references_basic_single_binding_width() {
         !refset.references.contains(&refset.declaration),
         "include_declaration=false must exclude the declaration token"
     );
+}
+
+#[test]
+fn collect_references_on_a_purpose_nested_member_returns_both_sites() {
+    let source = PURPOSE_NESTED_MEMBERS;
+    let parsed = reify_syntax::parse(
+        source,
+        ModulePath::single("tooling_fe_purpose_nested_members"),
+    );
+    assert!(
+        parsed.errors.is_empty(),
+        "fixture must parse clean, got {:?}",
+        parsed.errors
+    );
+    let decl_at = source.find("param depth").unwrap() + "param ".len();
+    let use_at = source.find("depth * 2").unwrap();
+    let expected_decl = span_of(decl_at, "depth");
+    let expected_refs = vec![expected_decl, span_of(use_at, "depth")];
+
+    for (label, cursor) in [("use", use_at), ("declaration", decl_at)] {
+        let pos = offset_to_position(source, cursor as u32);
+        let refset = collect_references(source, &parsed, pos, true)
+            .unwrap_or_else(|| panic!("cursor on the `depth` {label} inside Probe must resolve"));
+        assert_eq!(refset.name, "depth", "{label}");
+        assert_eq!(refset.kind, RefSymbolKind::Param, "{label}");
+        assert_eq!(refset.declaration, expected_decl, "{label}");
+        assert_eq!(refset.references, expected_refs, "{label}");
+    }
 }
 
 // --- step-5: include_declaration toggle (Boundary row 6) ---
@@ -244,8 +273,8 @@ fn collect_references_reaches_inline_relate_block_use() {
     // above, but for `SubDecl::relate_relations` instead of
     // `index_domain` — this is the positive reachability counterpart to
     // `member_access_field_segment_refuses_in_inline_relate_block`, which
-    // only exercises the separate `cursor_on_member_segment` refusal
-    // guard and would stay green even if the sub's direct expressions, as
+    // only exercises the separate member-segment refusal and would stay
+    // green even if the sub's direct expressions, as
     // `MemberDecl::for_each_direct_expr` yields them, dropped
     // `relate_relations`.
     let source = "\
@@ -443,7 +472,7 @@ fn collect_references_reaches_sub_keyed_param_override_use() {
     // from `collect_references_reaches_sub_spec_param_override_use` above,
     // which covers the sub-level `spec_param_overrides` of a plain
     // (non-keyed) specialization body. Before this fix, neither
-    // the sub use-walk nor `cursor_on_member_segment`'s
+    // the sub use-walk nor the member-segment refusal's
     // `MemberDecl::Sub` arm walked any keyed entry's `param_overrides` —
     // the identical silent find-references/rename miss this task closes
     // for `index_domain`, just one level deeper (inside `keyed_members`).
@@ -1424,5 +1453,66 @@ structure S {
             .map(|&at| span_of(at, "armed"))
             .collect::<Vec<_>>(),
         "the guard of each port form is a use of `armed`"
+    );
+}
+
+// --- task #9325: references follow the cursor's binding model ---
+
+/// The reference set (declaration included) at the `nth` whole-word
+/// occurrence of `word` in the parse-clean `source`.
+fn refs_at_word(source: &str, word: &str, nth: usize) -> Option<ReferenceSet> {
+    let parsed = reify_compiler::parse_with_stdlib(source, ModulePath::single("test"));
+    assert!(
+        parsed.errors.is_empty(),
+        "fixture must parse clean: {:?}",
+        parsed.errors
+    );
+    let at = crate::test_fixtures::word_occurrences(source, word)[nth];
+    collect_references(source, &parsed, offset_to_position(source, at as u32), true)
+}
+
+/// The name-token spans of the whole-word occurrences `nths` of `word`.
+fn word_spans(source: &str, word: &str, nths: &[usize]) -> Vec<SourceSpan> {
+    let all = crate::test_fixtures::word_occurrences(source, word);
+    nths.iter()
+        .map(|&n| SourceSpan::new(all[n] as u32, (all[n] + word.len()) as u32))
+        .collect()
+}
+
+#[test]
+fn references_on_a_fn_param_use_are_the_param_and_its_uses() {
+    // #7607 case 1: inside `f`, `area` is f's parameter, not `fn area`.
+    let source = "fn f(area: Length) -> Length { area }\nfn area(x: Length) -> Length { x }";
+    let set = refs_at_word(source, "area", 1).expect("f's body `area` has references");
+    assert_eq!(set.kind, RefSymbolKind::FnParam);
+    assert_eq!(set.declaration, SourceSpan::new(5, 9));
+    assert_eq!(set.references, word_spans(source, "area", &[0, 1]));
+}
+
+#[test]
+fn references_on_a_quantifier_variable_are_its_predicate_uses_only() {
+    let source =
+        "structure S {\n    param x : Real = 0\n    constraint forall x in [x, 2]: x > 0\n}";
+    let variable = refs_at_word(source, "x", 3).expect("the predicate `x` has references");
+    assert_eq!(variable.kind, RefSymbolKind::QuantifierVar);
+    assert_eq!(variable.references, word_spans(source, "x", &[1, 3]));
+    let param = refs_at_word(source, "x", 0).expect("the param `x` has references");
+    assert_eq!(param.kind, RefSymbolKind::Param);
+    assert_eq!(
+        param.references,
+        word_spans(source, "x", &[0, 2]),
+        "the collection is outside the variable's region; the predicate is inside it"
+    );
+}
+
+#[test]
+fn references_on_an_entity_param_exclude_a_shadowing_lambda_body() {
+    let source = "structure S {\n    param x : Real = 1\n    let f = |x| x * 2\n    let y = x\n}";
+    let param = refs_at_word(source, "x", 0).expect("the param `x` has references");
+    assert_eq!(param.kind, RefSymbolKind::Param);
+    assert_eq!(
+        param.references,
+        word_spans(source, "x", &[0, 3]),
+        "the lambda body's `x` is the lambda parameter, not the entity param"
     );
 }

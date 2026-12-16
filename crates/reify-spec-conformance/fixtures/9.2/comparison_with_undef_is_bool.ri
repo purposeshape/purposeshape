@@ -1,0 +1,15 @@
+//@ anchors: sc-f3d1cd
+//@ tier: fast
+//@ driver: check
+//@ mode: accept
+//
+// Spec 9.2.2: a comparison with an undef operand produces undef of type Bool.
+// `w` is never assigned, so `w < 5mm` compares an undef Length; the result is
+// still a Bool, and binding it to a `Bool` let must type-check cleanly.
+
+module comparison_with_undef_is_bool
+
+structure def ComparisonWithUndefIsBool {
+    param w : Length
+    let narrow : Bool = w < 5mm
+}

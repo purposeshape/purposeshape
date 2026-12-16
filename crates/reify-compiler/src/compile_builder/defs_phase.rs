@@ -17,7 +17,6 @@ use std::collections::{HashMap, HashSet};
 use reify_ast::ParsedModule;
 use reify_core::{Diagnostic, DiagnosticLabel, Type};
 
-use crate::CompiledModule;
 use crate::annotations::{
     lower_annotations, optimized_target, validate_annotations, validate_pragmas,
 };
@@ -27,7 +26,7 @@ use crate::type_resolution::{
     EnumNameScope, TypeAliasRegistry, convert_type_params, resolve_enum_type,
     resolve_type_expr_with_aliases, unresolved_alias_body_name,
 };
-use crate::types::{CompiledConstraintDef, CompiledConstraintParam};
+use crate::types::{CompiledConstraintDef, CompiledConstraintParam, CompiledModule};
 
 /// Format a constraint-def shadow-warning message for a name collision between two prelude modules.
 ///
@@ -188,7 +187,7 @@ fn compile_constraint_def(
 pub(crate) fn phase_constraint_defs(
     ctx: &mut CompilationCtx,
     parsed: &ParsedModule,
-    prelude: &[&crate::CompiledModule],
+    prelude: &[&CompiledModule],
     trait_names: &HashSet<String>,
 ) {
     // Ambient enum scope for constraint-def param type resolution (task
@@ -240,10 +239,7 @@ pub(crate) fn phase_constraint_defs(
 ///
 /// The entity phase rebuilds the registry fresh without re-emitting these
 /// warnings — they are only reported here, at phase-10.
-fn emit_constraint_def_shadow_warnings(
-    ctx: &mut CompilationCtx,
-    prelude: &[&crate::CompiledModule],
-) {
+fn emit_constraint_def_shadow_warnings(ctx: &mut CompilationCtx, prelude: &[&CompiledModule]) {
     let bindings = name_env::bind::<CompiledConstraintDef, _>(&[], prelude.iter().copied());
     for shadowing in bindings.shadowings() {
         let (Some(winner), Some(shadowed)) = (
@@ -289,8 +285,7 @@ pub(crate) fn build_constraint_def_registry<'a>(
 #[cfg(test)]
 mod tests {
     use super::build_constraint_def_registry;
-    use crate::CompiledModule;
-    use crate::types::{AutoTypeSubstitution, CompiledConstraintDef};
+    use crate::types::{AutoTypeSubstitution, CompiledConstraintDef, CompiledModule};
     use reify_core::{ContentHash, ModulePath, SourceSpan};
 
     fn mk_cd(name: &str, is_pub: bool, span: SourceSpan) -> CompiledConstraintDef {

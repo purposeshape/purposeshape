@@ -33,6 +33,16 @@ fn cancellation_handle_reexport_is_identity_not_duplicate() {
     _cc_identity(reify_eval::CancellationHandle::new());
 }
 
+/// Identity seam one layer down: the contract's handle IS reify-ir's, the
+/// type a geometry kernel's per-evaluation `OpControl` carries.
+fn _ir_identity(_: reify_ir::CancellationHandle) {}
+
+#[test]
+fn cancellation_handle_is_the_reify_ir_type() {
+    _ir_identity(reify_compute_contract::CancellationHandle::new());
+    _ir_identity(reify_eval::CancellationHandle::new());
+}
+
 #[test]
 fn cancellation_handle_new_is_not_cancelled() {
     let h = reify_eval::CancellationHandle::new();

@@ -1,0 +1,6 @@
+module libg
+
+fn helper(x: Real) -> Real { x * 10.0 }
+
+pub fn calc() -> Real { helper(3.0) }
+pub fn gen<T>(a: T) -> Real { helper(3.0) }

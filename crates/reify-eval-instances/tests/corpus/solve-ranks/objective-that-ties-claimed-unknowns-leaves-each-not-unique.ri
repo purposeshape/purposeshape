@@ -1,0 +1,8 @@
+structure def Rib { param t : Length = auto   constraint t >= 2mm   constraint t <= 10mm   pub let mass = t * 2 }
+structure def Web { param t : Length = auto   constraint t >= 2mm   constraint t <= 40mm   pub let mass = t * 2 }
+structure def AsmRibs { sub r1 : Rib { t = auto }   sub r2 : Rib { t = auto }   sub r3 : Rib { t = auto }
+                        constraint self.r1.t + self.r2.t + self.r3.t >= 21mm
+                        minimize self.r1.mass + self.r2.mass + self.r3.mass }
+structure def AsmWeb  { sub r1 : Rib { t = auto }   sub r2 : Rib { t = auto }   sub r3 : Web { t = auto }
+                        constraint self.r1.t + self.r2.t + self.r3.t >= 21mm
+                        minimize self.r1.mass + self.r2.mass + self.r3.mass }

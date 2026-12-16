@@ -1,0 +1,10 @@
+module lib
+import p
+
+pub trait Graded {
+    param pp : Real = ph(3.0)
+    let lu = ph(3.0)
+    let la : Real = ph(3.0)
+    constraint ph(3.0) < 100.0
+    fn f(self) -> Real { ph(3.0) }
+}

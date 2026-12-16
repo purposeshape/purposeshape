@@ -53,6 +53,10 @@ pub enum GeometryError {
     ContractViolation { detail: String },
     /// See [`KernelFault::KernelFailure`]: Display never shows `op`.
     KernelFailure { op: String, detail: String },
+    /// The operation was cancelled through its
+    /// [`OpControl`](crate::OpControl). Not a failure: callers must not cache
+    /// it or report it as a diagnostic.
+    Cancelled,
 }
 
 impl fmt::Display for GeometryError {
@@ -87,6 +91,7 @@ impl fmt::Display for GeometryError {
             GeometryError::CorruptHandle(id) => write_corrupt_handle(f, "", *id),
             GeometryError::ContractViolation { detail } => write_contract_violation(f, "", detail),
             GeometryError::KernelFailure { op: _, detail } => write_kernel_failure(f, "", detail),
+            GeometryError::Cancelled => write!(f, "geometry operation cancelled"),
         }
     }
 }
@@ -182,7 +187,8 @@ impl TryFrom<GeometryError> for KernelFault {
             | GeometryError::OperationFailed(_)
             | GeometryError::InitFailed(_)
             | GeometryError::MeshContractViolation { .. }
-            | GeometryError::TopologyBuildFailed { .. }) => Err(other),
+            | GeometryError::TopologyBuildFailed { .. }
+            | GeometryError::Cancelled) => Err(other),
         }
     }
 }

@@ -70,12 +70,12 @@ fn elastic_result_written_equals_declared() {
     let engine = reify_test_support::make_engine();
     let registry = engine.structure_registry();
     assert_eq!(
-        key_set_parity(registry, &tet_arm_result()),
+        key_set_parity(registry, &tet_arm_result(), &[]),
         Ok(()),
         "tet arm"
     );
     assert_eq!(
-        key_set_parity(registry, &shell_arm_result()),
+        key_set_parity(registry, &shell_arm_result(), &[]),
         Ok(()),
         "shell arm"
     );
@@ -87,7 +87,7 @@ fn a_registry_lacking_warm_started_names_it_undeclared() {
     let seeded = registry_with_layout(engine.structure_registry(), "ElasticResult", |layout| {
         layout.retain(|(name, _)| name != "warm_started")
     });
-    let mismatch = key_set_parity(&seeded, &shell_arm_result())
+    let mismatch = key_set_parity(&seeded, &shell_arm_result(), &[])
         .expect_err("a .ri lacking warm_started must break parity");
     assert_eq!(mismatch.undeclared_written, ["warm_started"]);
     assert!(mismatch.declared_unwritten.is_empty(), "{mismatch:?}");
@@ -99,7 +99,7 @@ fn a_registry_declaring_an_extra_field_names_it_unwritten() {
     let seeded = registry_with_layout(engine.structure_registry(), "ElasticResult", |layout| {
         layout.push(("reaction_forces".to_string(), Type::Bool))
     });
-    let mismatch = key_set_parity(&seeded, &shell_arm_result())
+    let mismatch = key_set_parity(&seeded, &shell_arm_result(), &[])
         .expect_err("a declared field the builder never writes must break parity");
     assert_eq!(mismatch.declared_unwritten, ["reaction_forces"]);
     assert!(mismatch.undeclared_written.is_empty(), "{mismatch:?}");

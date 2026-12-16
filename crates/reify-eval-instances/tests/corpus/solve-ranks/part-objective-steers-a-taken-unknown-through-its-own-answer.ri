@@ -1,0 +1,8 @@
+structure def Plate { param t : Length = auto   param w : Length = auto
+                      constraint t >= 3mm   constraint t <= 9mm   constraint w >= 1mm   constraint w <= 9mm
+                      constraint w >= 12mm - t
+                      minimize t + 2 * w }
+structure def AsmP  { sub p : Plate { t = auto } }
+structure def BeamB { param len : Length   param k : Length = auto
+                      constraint k >= len / 2   constraint k <= len   minimize k }
+structure def Asm2  { sub a : BeamB { len = auto }   constraint self.a.len >= 10mm   constraint self.a.len <= 100mm }

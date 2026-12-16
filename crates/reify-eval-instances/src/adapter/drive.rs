@@ -19,7 +19,7 @@ use super::rounds::{Next, Rounds, UnitEnd};
 use crate::auto_sites::AutosAt;
 use crate::core_seam::{self, Declared};
 use crate::declarations::{self, MadeList};
-use crate::failure::{InstanceFailure, Unbuilt};
+use crate::failure::Unbuilt;
 use crate::step_map;
 
 /// How a unit's rounds ended.
@@ -29,8 +29,6 @@ pub(crate) enum Ended {
     Blocked(Ref),
     /// The unit asks something no kind evaluates yet.
     Unsupplied(Unbuilt),
-    /// The unit asks something this crate refuses.
-    Failed(InstanceFailure),
 }
 
 /// Drives `unit`, the constructor `auto`s it writes named at `autos_at`
@@ -76,7 +74,6 @@ async fn to_the_end(
             Next::Finished(end) => return Ended::Finished(end),
             Next::Blocked(at) => return Ended::Blocked(at),
             Next::Unsupplied(unbuilt) => return Ended::Unsupplied(unbuilt),
-            Next::Failed(failure) => return Ended::Failed(failure),
         }
     }
 }

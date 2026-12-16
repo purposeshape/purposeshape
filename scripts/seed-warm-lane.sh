@@ -125,6 +125,8 @@
 #
 # Stdout (record mode): resolved sidecar path on success.
 # Stderr:               all diagnostics, progress messages, and errors.
+#   Every successful seed ends with one `REIFY_SEED_TIMING {json}` stderr line
+#   (task 11508); fields, grammar and reader: scripts/seed_timing_record.py.
 #
 # Guards (seed mode, checked before any work):
 #   D4/B5: ${RUSTFLAGS:-} must match the RUSTFLAGS recorded in the sidecar beside
@@ -219,7 +221,8 @@ fi
 # shellcheck source=scripts/lib_lane_lock.sh
 source "$_SCRIPT_DIR/lib_lane_lock.sh"
 
-# Seed start, for the lane seed stamp written at the successful end of seed mode.
+# Seed start, for the lane seed stamp and the seed timing record written at the
+# successful end of seed mode.
 _SEED_STARTED_AT="${EPOCHREALTIME/,/.}"
 
 # ── log helpers (all write to stderr) ────────────────────────────────────────
@@ -1515,16 +1518,30 @@ else
     fi
 fi
 
+# ── revoke the older seed stamp's gen (task 9611) ─────────────────────────────
+# The clone below keeps the base's old mtimes, so an older stamp still naming
+# this gen would let warm-lane-gc.sh's skip gate (scripts/lib_lane_seed.sh)
+# certify a clone that a failing seed leaves behind. Drop its base_gen first;
+# its timing fields stay for the ledger, and the tail stamp write restores
+# base_gen on success. FAIL-OPEN like that write. >/dev/null keeps this
+# script's single-use stdout.
+if command -v python3 >/dev/null 2>&1 && [ -f "$_SCRIPT_DIR/verify-ledger.py" ]; then
+    python3 "$_SCRIPT_DIR/verify-ledger.py" seed-stamp-revoke --lane-dir "$LANE_DIR" >/dev/null \
+        || warn "older lane seed stamp's base_gen not revoked — seed continues"
+fi
+
 # Remove an empty lane target/ if present (cp -a SRC DEST requires DEST to not exist
 # to create DEST as a copy of SRC; otherwise it creates DEST/basename(SRC))
 [ -d "$LANE_TARGET" ] && rmdir "$LANE_TARGET" 2>/dev/null || true
 
+_CLONE_STARTED_AT="${EPOCHREALTIME/,/.}"
 info "Cloning $BASE_TARGET_DIR → $LANE_TARGET (--reflink=always) ..."
 if ! cp -a --reflink=always "$BASE_TARGET_DIR" "$LANE_TARGET"; then
     err "Reflink clone FAILED: cp -a --reflink=always $BASE_TARGET_DIR $LANE_TARGET"
     err "The filesystem does not support reflinks — seeding aborted (S2: no silent full-copy fallback)."
     exit 1
 fi
+_CLONE_ENDED_AT="${EPOCHREALTIME/,/.}"
 info "Clone complete: $LANE_TARGET"
 
 # ── mtime normalization (D5) ──────────────────────────────────────────────────
@@ -1848,16 +1865,31 @@ fi
 # ── lane seed stamp (task 7424) ──────────────────────────────────────────────
 # Writes ${LANE_DIR}.seed-stamp.json, which the verify instrumentation ledger
 # reads to time seed → first build (docs/notes/verify-instrumentation-ledger.md).
-# Reached only by a seed that succeeded; a refused or failed seed leaves any
-# older stamp untouched. FAIL-OPEN like the two blocks above: telemetry never
+# Reached only by a seed that succeeded. A seed refused before its clone leaves
+# any older stamp untouched; one that fails after the revoke block above leaves
+# it without base_gen. FAIL-OPEN like the two blocks above: telemetry never
 # fails an acquire. >/dev/null keeps this script's single-use stdout.
+if [ -n "$FRESH_CHECKOUT" ]; then _seed_mode="fresh-checkout"; else _seed_mode="reset-in-place"; fi
 if command -v python3 >/dev/null 2>&1 && [ -f "$_SCRIPT_DIR/verify-ledger.py" ]; then
-    if [ -n "$FRESH_CHECKOUT" ]; then _seed_mode="fresh-checkout"; else _seed_mode="reset-in-place"; fi
     python3 "$_SCRIPT_DIR/verify-ledger.py" seed-stamp --lane-dir "$LANE_DIR" \
-        --mode "$_seed_mode" --started-at "$_SEED_STARTED_AT" >/dev/null \
+        --mode "$_seed_mode" --started-at "$_SEED_STARTED_AT" \
+        --base-gen "$BASE_TARGET_DIR" >/dev/null \
         || warn "lane seed stamp not written — seed continues"
-    unset _seed_mode
 fi
+
+# ── seed timing record (task 11508) ──────────────────────────────────────────
+# One REIFY_SEED_TIMING line on stderr per successful seed; its grammar and its
+# reader live in scripts/seed_timing_record.py. FAIL-OPEN like the blocks above.
+# >&2 keeps this script's single-use stdout.
+if [ -f "$_SCRIPT_DIR/seed_timing_record.py" ]; then
+    python3 "$_SCRIPT_DIR/seed_timing_record.py" emit \
+        --started-at "$_SEED_STARTED_AT" \
+        --clone-started-at "$_CLONE_STARTED_AT" --clone-ended-at "$_CLONE_ENDED_AT" \
+        --ended-at "${EPOCHREALTIME/,/.}" \
+        --lane "$LANE_DIR" --base "$BASE_TARGET_DIR" --mode "$_seed_mode" >&2 \
+        || warn "seed timing record not emitted — seed continues"
+fi
+unset _seed_mode
 
 ok "Warm lane seeded at $LANE_TARGET"
 echo "$LANE_TARGET"

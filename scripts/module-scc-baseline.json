@@ -33,10 +33,7 @@
       ],
       [
         "compute_targets",
-        "dynamics_ops",
-        "modal_ops",
-        "selector_vocabulary_v2",
-        "topology_selectors"
+        "modal_ops"
       ]
     ],
     "reify-gui": [

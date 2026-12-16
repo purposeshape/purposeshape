@@ -105,10 +105,6 @@ fn multi_module_import() {
     let guard = reify_test_support::prefixed_tempdir("reify_m5_test-multi_mod-");
     let dir = guard.path().to_path_buf();
 
-    // Create stdlib dir (required by ModuleResolver)
-    let stdlib = dir.join("stdlib");
-    fs::create_dir_all(&stdlib).unwrap();
-
     // shapes.ri — defines a structure
     fs::write(
         dir.join("shapes.ri"),
@@ -135,7 +131,7 @@ structure def Assembly {
     )
     .unwrap();
 
-    let resolver = ModuleResolver::new(&dir, &stdlib);
+    let resolver = ModuleResolver::new(&dir);
     let result = compile_project(&dir.join("main.ri"), &resolver);
 
     match result {
@@ -771,10 +767,6 @@ fn multi_module_import_with_sub() {
     let guard = reify_test_support::prefixed_tempdir("reify_m5_test-multi_sub-");
     let dir = guard.path().to_path_buf();
 
-    // Create stdlib dir (required by ModuleResolver)
-    let stdlib = dir.join("stdlib");
-    fs::create_dir_all(&stdlib).unwrap();
-
     // lib.ri — defines Circle structure
     fs::write(
         dir.join("lib.ri"),
@@ -802,7 +794,7 @@ structure def Assembly {
     )
     .unwrap();
 
-    let resolver = ModuleResolver::new(&dir, &stdlib);
+    let resolver = ModuleResolver::new(&dir);
     let result = compile_project(&dir.join("main.ri"), &resolver);
 
     match result {

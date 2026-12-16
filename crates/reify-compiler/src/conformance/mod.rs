@@ -11,6 +11,9 @@ use checker::{
 
 mod realization_let_env;
 
+mod shadowed_obligation;
+pub(crate) use shadowed_obligation::ObligationProvenance;
+
 pub(super) mod sub_component_validation;
 
 pub(crate) mod walk_ctx;
@@ -25,7 +28,7 @@ use std::collections::{HashMap, HashSet};
 use reify_core::{Diagnostic, Type};
 
 use crate::ambient_defaults::AmbientDefaults;
-use crate::entity::EntityDefRef;
+use crate::entity_def_ref::EntityDefRef;
 use crate::scope::CompilationScope;
 use crate::type_resolution::TypeAliasRegistry;
 use crate::types::{
@@ -57,6 +60,9 @@ pub(crate) fn check_trait_conformance(
     // for top-level structures (file scope); `Some(name)` for structures
     // nested inside a purpose body.
     purpose: Option<&str>,
+    // Where a shadowed obligation name comes from, for the one Error
+    // `shadowed_obligation` reports in place of a generic mismatch.
+    provenance: &ObligationProvenance<'_>,
     diagnostics: &mut Vec<Diagnostic>,
     // task 3939 δ: out-param receiving the resolved assoc-fn table, populated by
     // `check_phase_resolve_assoc_fns` (step-8). entity.rs stores it on the
@@ -184,6 +190,7 @@ pub(crate) fn check_trait_conformance(
         &available_defaults,
         &structure_fn_sigs,
         &structure_assoc_type_bindings,
+        provenance,
         diagnostics,
     );
 

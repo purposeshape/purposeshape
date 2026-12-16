@@ -1,0 +1,3 @@
+module mid
+import base
+pub trait Derived : Timed { }

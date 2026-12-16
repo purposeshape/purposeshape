@@ -62,7 +62,9 @@ Every instrument is fail-open: it never changes the plan, stdout or the exit
 code. A failure lands in the record's `instrument_errors`. A failure no record
 can carry goes to verify.sh's stderr as a `verify-ledger.py:` line instead.
 That covers a failed finalize: an unwritable ledger, a crash composing the
-record, or a missing `meta.json` after a failed run-begin. verify.sh deletes
+record, or a missing `meta.json` after a failed run-begin. A failed run-begin
+includes a plan step whose phase tag is unknown: such a run writes no record,
+and its stderr names the tag. verify.sh deletes
 the journal right after finalize, so a failed finalize reports there along
 with the journal errors its unwritten record would have carried.
 
@@ -131,9 +133,9 @@ One JSON object per line.
 ### `release_pass`
 
 - `decision` is `skipped-delta-clean` when the plan carries the
-  `RELEASE-PASS: skipped (delta-clean)` marker. It is `planned` when a release
-  test phase is in the plan, and `absent` otherwise (for example a debug-only
-  profile).
+  `RELEASE-PASS: skipped (delta-clean)` marker. It is `planned` when a
+  `release_nextest` step is in the plan, and `absent` otherwise (for example a
+  debug-only profile).
 - `release_delta_skip_raw` is verify.sh's own `_RELEASE_DELTA_SKIP` decision
   (`"0"` or `"1"`), not the input knob.
 
@@ -142,26 +144,31 @@ One JSON object per line.
 | Field | Meaning |
 |---|---|
 | `index`, `cmd` | Position in the plan, and the plan line verbatim. |
-| `phase` | Classifier output (below). |
+| `phase` | The step's typed phase, as the planner tagged it (below). |
 | `began_at`, `ended_at`, `wall_secs`, `rc` | Per-step timing. All are `null` for a step that never ran, because the executor stops at the first failure. |
 | `sccache` | `{before, after}`, raw `sccache --show-stats --stats-format=json` objects. Present on cargo-bearing steps only. When the wrapper is not sccache, or the call fails, the value is `{available: false, reason}` instead. |
 | `concurrency` | `{before, after}`, one per sccache snapshot. Contents are described below. |
 | `nextest` | The JUnit split, on nextest steps only. |
 | `run_all` | `run_all.sh`'s run, phase and member timing, folded from the event records it copied to the step file. Present on any step whose process tree ran it (normally `infra_pool`). |
 
-**Phases.** The normative definition is `Phase` / `PHASE_RULES` in
-`scripts/verify-ledger.py`. The first matching rule wins.
+**Phases.** The normative definition is `Phase` in
+`scripts/reify_verify/phase.py`, with its `cargo_bearing` and `nextest`
+properties. Each plan step carries its phase (`Step.phase`). The executor
+writes it with the step's render to `<journal>/plan.json`, whose format
+`scripts/reify_verify/journalplan.py` owns, and run-begin rejects any tag that
+is not a `Phase` value. A step of kind `cargo`, and only
+such a step, carries a cargo-bearing phase.
 
 - **Cargo-bearing** (these carry sccache and concurrency snapshots):
   `debug_nextest`, `release_nextest`, `gui_feature_nextest`,
-  `debug_cargo_test`, `release_cargo_test`, `gui_feature_cargo_test`,
-  `clippy`, `gui_feature_check`, `cargo_check`, `release_prebuild`,
-  `cargo_other`.
+  `clippy`, `gui_feature_check`, `cargo_check`, `release_prebuild`.
 - **Other phases:** `test_slot_acquire` and `test_slot_release` (the semaphore
   markers), `release_skip_marker`, `infra_pool`, `infra_selective`,
   `infra_static`, `psi_gate`, `compile_gate`, `gui_node_launch`,
-  `gui_node_join`, `gui_node`, `postflight`, `bookkeeping`, `preflight`,
-  `other`.
+  `gui_node_join`, `gui_node`, `postflight`, `bookkeeping`, `preflight`.
+
+Records written before task 9035 may still carry `debug_cargo_test`,
+`release_cargo_test`, `gui_feature_cargo_test`, `cargo_other` or `other`.
 
 **Concurrency** fields:
 
@@ -229,15 +236,22 @@ The serial-phase wall is `phases.serial.ended_at − phases.serial.began_at`.
 **The stamp.** `scripts/seed-warm-lane.sh` writes
 `<realpath(lane_dir)>.seed-stamp.json` atomically, as a **sibling** of the
 lane next to `<lane>.lock`. It is written only at the end of a successful
-seed: a refused or failed seed leaves any older stamp untouched, and a reseed
-replaces it with a new `seed_id`. Fields:
+seed, and a reseed replaces it with a new `seed_id`. A seed refused before its
+clone leaves any older stamp untouched. Just before the clone, the seed drops
+`base_gen` from the older stamp (`verify-ledger.py seed-stamp-revoke`) and
+keeps every other field, so a seed that fails after that leaves the older
+timing with no `base_gen`. Fields:
 
 - `schema`: `"reify.lane-seed/1"`;
 - `seed_id`: 16 hex characters;
 - `lane_dir`: the realpath;
 - `mode`: `fresh-checkout` or `reset-in-place`;
 - `started_at`: taken at the seed script's startup;
-- `exited_at` (S): just before the stamp write.
+- `exited_at` (S): just before the stamp write;
+- `base_gen`: the realpath of the concrete base dir the seed cloned from. It
+  is absent when the seed was handed a symlink, and on stamps written before
+  task 9611. `scripts/warm-lane-gc.sh`'s skip gate resets any lane whose stamp
+  lacks it.
 
 Being a sibling, the stamp survives dark-factory's rmtree of `<lane>/target`,
 stays outside `git status`, and is invisible to lane enumerators that glob

@@ -238,7 +238,7 @@ fn compile_program_checked_parity() {
         stub.diagnostics.push(diag);
     }
     let dir = tempfile::TempDir::new().expect("tempdir");
-    let resolver = ModuleResolver::new(dir.path(), dir.path().join("stdlib"));
+    let resolver = ModuleResolver::new(dir.path());
     let checked = compile_program(
         &dir.path().join(format!("{stem}.ri")),
         CELL_DEP_SEAL_SOURCE,
@@ -369,7 +369,7 @@ fn compile_program_import_uses_stub() {
     fs::write(dir.path().join("bearing.ri"), bearing_source).expect("write bearing.ri");
     fs::write(dir.path().join("assembly.ri"), assembly_source).expect("write assembly.ri");
 
-    let resolver = ModuleResolver::new(dir.path(), dir.path().join("stdlib"));
+    let resolver = ModuleResolver::new(dir.path());
     let cfg = CfgSet::default();
 
     // Part A: compile bearing.ri AS THE ENTRY with AlwaysViolated.

@@ -42,10 +42,9 @@
 use reify_core::Diagnostic;
 use reify_ir::EnumDef;
 
-use crate::CompiledModule;
 use crate::compile_builder::enums_phase::bind_prelude_enum_defs;
 use crate::name_env;
-use crate::types::CompiledTypeAlias;
+use crate::types::{CompiledModule, CompiledTypeAlias};
 
 /// How the std modules a [`PreludeContext`] holds came into scope for the
 /// module compiled against it.

@@ -59,8 +59,8 @@
 #      be `mod`-declared in the harness root -- without it, deleting or
 #      renaming the tests would satisfy G1 vacuously and silently re-open the
 #      very coverage hole #6630 closed (an undeclared member compiles into
-#      nothing, the same hazard rule (d) of tests/infra/test_harness_kloc_cap.sh
-#      mechanizes). "Declared" throughout G means an ACTIVE `#[test]`: an
+#      nothing, the same hazard the merge gate's `scripts/harness_layout.py
+#      check-dep-info` step reds as undeclared-member). "Declared" throughout G means an ACTIVE `#[test]`: an
 #      `#[ignore]`d guard is evicted too (the offline role alone runs
 #      `--run-ignored all`), so it must fail G2 rather than pass it. G3 guards
 #      G1 against iterating an empty name list, and G4 proves G1's two atom

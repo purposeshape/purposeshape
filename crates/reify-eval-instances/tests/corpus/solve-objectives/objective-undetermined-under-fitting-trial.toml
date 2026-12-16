@@ -1,0 +1,37 @@
+tests = '''an objective that cannot be evaluated under any fitting candidate, for a cause no unknown can affect, is not left out: the unknowns it would choose have no value, with the reason "objective undetermined" naming the term and its cause.'''
+rule = '''objectives rulings, smaller point 2, 2026-12-15, "All six stand": "**An objective that cannot be evaluated**, under a candidate that fits, for a cause no unknown can affect (`minimize t * load` with `load` missing): the unknowns it reads have no value, with that reason. It is not left out, because the value the rest would give is best for no value of `load`. Today the solve plan answers "not built yet" here." The amendment rulings, 2026-12-15, "Only a real conflict (Recommended)", narrow it: the objective "takes a value only from an unknown still open when its turn comes"; here it is the only rank, so `t` is open and the answer is unchanged (specification 2.2, "A rank that cannot compare"). The form, a reason on the unknown and never a failure of the solve: the plan's decision D16 and 5.8 (the reason's name and what it carries; seat design-order, section 6(b)).'''
+provenance = '''solve catalogue (docs/prds/solve-on-the-core.corpus.md), `objective-undetermined-under-fitting-trial`, from specification Part 5 point 4 ("`minimize t * load` with `load` missing"); the objectives rulings' smaller point 2, which takes this model as its example. Source is the models seat's, on the `Bracket` of Q2. The narrowing to the unknowns still open when the objective's rank comes, and an unknown it does not read, are in `solve-ranks/objective-undetermined-takes-only-what-is-still-open`. Turned into this file by the solve plan's leaf α (#11834). Rewritten by the solve plan's leaf α₂ (#12081).'''
+needs = ["gap-origins", "measure", "reference", "objective", "solve-report"]
+answer_basis = '''RULED (no value, with that reason). PROPOSED (the reason's name, "objective undetermined", and what it carries).'''
+note = '''Existing entry: none. The solve plan's leaf α₂ replaced the failure "not built yet", which the frozen version pinned by specification Part 5 point 4 as it then stood, by the reason "objective undetermined" (smaller point 2; the amendment ruling B3), and added the verdict, ranks and `check` rows.'''
+options_not_picked = '''the frozen version's answer, by specification Part 5 point 4 as it then stood: the failure "not built yet". Left out, as the point says it is not: the default would give 7.5 mm, the midpoint of 3 mm to 12 mm.'''
+candidates_line = { holds = "yes", text = '''yes. `Bracket.t`: 3mm, 7.5mm, 12mm. Every listed candidate fits and the objective is undefined under each, for a cause visible in the source (`load` is a root parameter with no value).''' }
+
+[[candidates.unknown]]
+path = "Bracket.t"
+values = ["3mm", "7.5mm", "12mm"]
+
+[[expect]]
+path = "Bracket.t"
+decision = { word = "objective-undetermined", undetermined_term = { rank = 0, term = "t * load", cause = "Bracket.load" } }
+as_written = '''value undefined (objective undetermined: the term `t * load` of `minimize t * load`, rank 0, cannot be evaluated; cause `load`, which has no value). Every `t` from 3 mm to 12 mm fits (specification 2.1: no constraint reads `load`), and the objective is undefined under every trial'''
+
+[[expect]]
+path = "Bracket/constraint[0]"
+verdict = "undetermined"
+as_written = '''undetermined (they read `t`)'''
+
+[[expect]]
+path = "Bracket/constraint[1]"
+verdict = "undetermined"
+as_written = '''undetermined (they read `t`)'''
+
+[[expect]]
+path = "Bracket/solves"
+ranks = { part = ["Bracket.t"], ranks = [{ did = "undetermined", terms = [{ writer = "Bracket", line = "minimize t * load", sense = "minimize" }] }] }
+as_written = '''Bracket, ranks of the part {`t`}: rank 0: `minimize t * load`, writer `Bracket`, undetermined'''
+
+[[expect]]
+path = "Bracket"
+check = "fails"
+as_written = '''fails (the reason is of the class "other", the plan's 5.8)'''

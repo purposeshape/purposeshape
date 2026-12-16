@@ -1,0 +1,4 @@
+module main
+import lib
+
+structure def Pad : Fielded { }

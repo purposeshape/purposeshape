@@ -45,7 +45,7 @@ const GEOMETRY_QUERY_HOIST_PREFIX: &str = "__geoq_";
 /// `true` iff a call `name(args…)` is a whole-handle geometry query whose
 /// arg[0] is an inline geometry-producing call and therefore should be hoisted:
 ///   - `name` ∈ {volume, area, centroid, bounding_box}
-///     ([`crate::units::is_whole_handle_geometry_query`]),
+///     ([`crate::builtin_families::is_whole_handle_geometry_query`]),
 ///   - exactly one argument (mirrors eval's `is_geometry_query_call`
 ///     `args.len() == 1` gate), and
 ///   - arg[0] is a geometry-producing `FunctionCall` — a primitive / boolean /
@@ -60,7 +60,7 @@ fn is_hoistable_query_call(
     args: &[reify_ast::Expr],
     functions: &[CompiledFunction],
 ) -> bool {
-    crate::units::is_whole_handle_geometry_query(name)
+    crate::builtin_families::is_whole_handle_geometry_query(name)
         && args.len() == 1
         && matches!(args[0].kind, reify_ast::ExprKind::FunctionCall { .. })
         && is_geometry_let(&args[0], functions, &HashSet::new(), &HashSet::new())
@@ -143,7 +143,7 @@ fn reads_any_name(expr: &reify_ast::Expr, names: &HashSet<String>) -> bool {
         _ => false,
     };
     let mut found = read_here;
-    for_each_child(expr, &mut |child| {
+    expr.for_each_child(&mut |child| {
         found = found || reads_any_name(child, names);
     });
     found
@@ -234,232 +234,6 @@ pub(crate) fn label_unhoisted_queries_at_instantiation(
     }
 }
 
-/// Apply `f` to each DIRECT child expression of `expr` (read-only). Structural
-/// enumeration; the mutable mirror is [`for_each_child_mut`] — keep the two arms
-/// in lockstep. Modelled on `compile_builder::dot_chain_lint::walk_expr_depth`
-/// (the authoritative current AST-child enumeration).
-fn for_each_child<'e>(expr: &'e reify_ast::Expr, f: &mut dyn FnMut(&'e reify_ast::Expr)) {
-    use reify_ast::{ExprKind, StringPart};
-    match &expr.kind {
-        ExprKind::MemberAccess { object, .. } => f(object),
-        ExprKind::BinOp { left, right, .. } => {
-            f(left);
-            f(right);
-        }
-        ExprKind::UnOp { operand, .. } => f(operand),
-        ExprKind::FunctionCall { args, .. } => {
-            for a in args {
-                f(a);
-            }
-        }
-        ExprKind::Conditional {
-            condition,
-            then_branch,
-            else_branch,
-        } => {
-            f(condition);
-            f(then_branch);
-            f(else_branch);
-        }
-        ExprKind::ListLiteral(elems) | ExprKind::SetLiteral(elems) => {
-            for e in elems {
-                f(e);
-            }
-        }
-        ExprKind::MapLiteral(entries) => {
-            for (k, v) in entries {
-                f(k);
-                f(v);
-            }
-        }
-        ExprKind::IndexAccess { object, index } => {
-            f(object);
-            f(index);
-        }
-        ExprKind::Match { discriminant, arms } => {
-            f(discriminant);
-            for arm in arms {
-                f(&arm.body);
-            }
-        }
-        ExprKind::Lambda { body, .. } => f(body),
-        ExprKind::Quantifier {
-            collection,
-            predicate,
-            ..
-        } => {
-            f(collection);
-            f(predicate);
-        }
-        ExprKind::AdHocSelector { base, args, .. } => {
-            f(base);
-            for a in args {
-                f(a);
-            }
-        }
-        ExprKind::QualifiedAccess { qualifier, .. } => f(qualifier),
-        ExprKind::InstanceQualifiedAccess { object, qualified } => {
-            f(object);
-            f(qualified);
-        }
-        ExprKind::Range { lower, upper, .. } => {
-            if let Some(l) = lower {
-                f(l);
-            }
-            if let Some(u) = upper {
-                f(u);
-            }
-        }
-        ExprKind::TraitMethodCall { object, args, .. } => {
-            f(object);
-            for a in args {
-                f(a);
-            }
-        }
-        ExprKind::TraitStaticCall { args, .. } => {
-            for a in args {
-                f(a);
-            }
-        }
-        ExprKind::VariantConstruct { fields, .. } => {
-            for (_, v) in fields {
-                f(v);
-            }
-        }
-        ExprKind::InterpolatedString(parts) => {
-            for part in parts {
-                if let StringPart::Hole(e) = part {
-                    f(e);
-                }
-            }
-        }
-        ExprKind::Auto { params, .. } => {
-            for (_, v) in params {
-                f(v);
-            }
-        }
-        ExprKind::NumberLiteral { .. }
-        | ExprKind::QuantityLiteral { .. }
-        | ExprKind::StringLiteral(_)
-        | ExprKind::BoolLiteral(_)
-        | ExprKind::Undef
-        | ExprKind::EnumAccess { .. }
-        | ExprKind::Ident(_) => {}
-    }
-}
-
-/// Apply `f` to each DIRECT child expression of `expr` (mutable). Structural
-/// enumeration mirror of [`for_each_child`] — keep the two arms in lockstep.
-fn for_each_child_mut(expr: &mut reify_ast::Expr, f: &mut dyn FnMut(&mut reify_ast::Expr)) {
-    use reify_ast::{ExprKind, StringPart};
-    match &mut expr.kind {
-        ExprKind::MemberAccess { object, .. } => f(object),
-        ExprKind::BinOp { left, right, .. } => {
-            f(left);
-            f(right);
-        }
-        ExprKind::UnOp { operand, .. } => f(operand),
-        ExprKind::FunctionCall { args, .. } => {
-            for a in args {
-                f(a);
-            }
-        }
-        ExprKind::Conditional {
-            condition,
-            then_branch,
-            else_branch,
-        } => {
-            f(condition);
-            f(then_branch);
-            f(else_branch);
-        }
-        ExprKind::ListLiteral(elems) | ExprKind::SetLiteral(elems) => {
-            for e in elems {
-                f(e);
-            }
-        }
-        ExprKind::MapLiteral(entries) => {
-            for (k, v) in entries {
-                f(k);
-                f(v);
-            }
-        }
-        ExprKind::IndexAccess { object, index } => {
-            f(object);
-            f(index);
-        }
-        ExprKind::Match { discriminant, arms } => {
-            f(discriminant);
-            for arm in arms {
-                f(&mut arm.body);
-            }
-        }
-        ExprKind::Lambda { body, .. } => f(body),
-        ExprKind::Quantifier {
-            collection,
-            predicate,
-            ..
-        } => {
-            f(collection);
-            f(predicate);
-        }
-        ExprKind::AdHocSelector { base, args, .. } => {
-            f(base);
-            for a in args {
-                f(a);
-            }
-        }
-        ExprKind::QualifiedAccess { qualifier, .. } => f(qualifier),
-        ExprKind::InstanceQualifiedAccess { object, qualified } => {
-            f(object);
-            f(qualified);
-        }
-        ExprKind::Range { lower, upper, .. } => {
-            if let Some(l) = lower {
-                f(l);
-            }
-            if let Some(u) = upper {
-                f(u);
-            }
-        }
-        ExprKind::TraitMethodCall { object, args, .. } => {
-            f(object);
-            for a in args {
-                f(a);
-            }
-        }
-        ExprKind::TraitStaticCall { args, .. } => {
-            for a in args {
-                f(a);
-            }
-        }
-        ExprKind::VariantConstruct { fields, .. } => {
-            for (_, v) in fields {
-                f(v);
-            }
-        }
-        ExprKind::InterpolatedString(parts) => {
-            for part in parts {
-                if let StringPart::Hole(e) = part {
-                    f(e);
-                }
-            }
-        }
-        ExprKind::Auto { params, .. } => {
-            for (_, v) in params {
-                f(v);
-            }
-        }
-        ExprKind::NumberLiteral { .. }
-        | ExprKind::QuantityLiteral { .. }
-        | ExprKind::StringLiteral(_)
-        | ExprKind::BoolLiteral(_)
-        | ExprKind::Undef
-        | ExprKind::EnumAccess { .. }
-        | ExprKind::Ident(_) => {}
-    }
-}
-
 /// Does `expr` introduce a name binding over its own sub-expressions?
 ///
 /// Exactly three `ExprKind` variants do: `Lambda` (its `LambdaParam` names bind
@@ -486,9 +260,9 @@ fn for_each_child_mut(expr: &mut reify_ast::Expr, f: &mut dyn FnMut(&mut reify_a
 /// add a whole scope-tracking surface for an exotic payoff.
 ///
 /// The `false` arm is written out EXHAUSTIVELY with no `_ =>` catch-all (the
-/// style [`for_each_child`] already uses): a future binder-introducing
-/// `ExprKind` must then fail to compile until someone classifies it here, rather
-/// than silently reopening this hole.
+/// style [`reify_ast::Expr::for_each_child`] already uses): a future
+/// binder-introducing `ExprKind` must then fail to compile until someone
+/// classifies it here, rather than silently reopening this hole.
 fn expr_introduces_binder(expr: &reify_ast::Expr) -> bool {
     use reify_ast::ExprKind;
     match &expr.kind {
@@ -540,7 +314,7 @@ fn expr_has_hoistable_query(expr: &reify_ast::Expr, scope: LiftScope<'_>) -> boo
         return true;
     }
     let mut found = false;
-    for_each_child(expr, &mut |child| {
+    expr.for_each_child(&mut |child| {
         found = found || expr_has_hoistable_query(child, scope);
     });
     found
@@ -551,8 +325,8 @@ fn expr_has_hoistable_query(expr: &reify_ast::Expr, scope: LiftScope<'_>) -> boo
 /// `__geoq_<*counter>` let carrying arg[0] verbatim), replacing arg[0] with an
 /// `Ident` to it. Children are visited first so both leaves of e.g.
 /// `volume(a) + area(b)` are hoisted. In-place mutation: an `ExprKind` not
-/// enumerated by [`for_each_child_mut`] is left untouched — a missed nested
-/// query reaches compilation un-hoisted and is refused there
+/// enumerated by [`reify_ast::Expr::for_each_child_mut`] is left untouched — a
+/// missed nested query reaches compilation un-hoisted and is refused there
 /// ([`unhoisted_query_error`]), never silent corruption.
 ///
 /// A binder-introducing node ([`expr_introduces_binder`]) is OPAQUE: neither
@@ -573,7 +347,7 @@ fn hoist_queries_in_expr(
     if expr_introduces_binder(expr) {
         return;
     }
-    for_each_child_mut(expr, &mut |child| {
+    expr.for_each_child_mut(&mut |child| {
         hoist_queries_in_expr(child, counter, scope, out, minted);
     });
     if let reify_ast::ExprKind::FunctionCall { name, args, .. } = &mut expr.kind

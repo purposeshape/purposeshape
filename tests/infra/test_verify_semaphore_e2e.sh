@@ -138,7 +138,9 @@ trap cleanup EXIT
 #                 `timeout … cargo nextest run … 9<&-` (= stub cargo), then
 #                 releases (@@SEMAPHORE_RELEASE@@) — so the slot is held for
 #                 the stub sleep duration.  This is the serialization signal.
-#   npm         — instant exit 0: neutralizes the GUI node lane
+#                 `cargo metadata` instead prints an empty workspace (no
+#                 packages), which the post-nextest check-dep-info step reads.
+#   npm        — instant exit 0: neutralizes the GUI node lane
 #                 (`npm ci && npm run typecheck && ../scripts/gui-vitest-run.sh`) without any
 #                 network/install/build activity.
 #   tree-sitter — satisfies tree-sitter-generate.sh's `command -v` guard.
@@ -451,8 +453,17 @@ make_stub_bin() {
     # Keeps Section A's >=3000ms hold-serialization discriminator valid:
     #   serialized  ≈ preamble + 2×2s (second run waits behind first's slot-hold)
     #   non-held    ≈ preamble + 2s   (both overlapping)
+    # `cargo metadata` answers an EMPTY workspace whose target dir lies under
+    # the stub dir: a cargo that builds nothing has no test targets, so the
+    # merge/background post-nextest `harness_layout.py check-dep-info` step
+    # checks zero units and passes, never reading the lane's real target/.
     cat > "$dir/cargo" <<'STUB_CARGO'
 #!/usr/bin/env bash
+if [ "${1-}" = metadata ]; then
+    printf '{"packages":[],"workspace_root":"%s","target_directory":"%s"}\n' \
+        "$PWD" "${0%/*}/cargo-target"
+    exit 0
+fi
 sleep "${REIFY_E2E_CARGO_SLEEP:-0}"
 exit 0
 STUB_CARGO

@@ -35,10 +35,10 @@
 # whole block would be wrong.  KNOB_TABLE below is the closed set for the
 # test-run semaphore family, and section (C) guards its COMPLETENESS so a
 # future semaphore knob cannot be added to the yaml without a parity row here.
-# The PSI gate family (REIFY_PSI_GATE_*) is verify's own: its defaults are what
-# `verify.py --print-knobs` reports, and the same rule -- with its own
-# completeness and vacuity guards -- is
-# tests/infra/test_verify_plan_structure.py TestPsiGateKnobParity.
+# The PSI and compile gate families (REIFY_PSI_GATE_*, REIFY_COMPILE_GATE_*)
+# are verify's own: their defaults are what `verify.py --print-knobs` reports,
+# and the same rule -- with its own completeness and vacuity guards -- is
+# tests/infra/test_verify_plan_structure.py TestAdmissionGateKnobParity.
 #
 # NO SKIP PATH BY CONSTRUCTION: pure bash + awk + sed, no python/PyYAML.  A
 # guard that can silently degrade to SKIP is a guard that reads green while
@@ -167,8 +167,8 @@ done <<< "$KNOB_TABLE"
 #     a KNOB_TABLE row above.  Without this, adding a 3rd semaphore knob to the
 #     yaml would silently escape the parity rule.
 #     The other admission wait docs/prds/verify-admission-wait-clock-stop.md §1
-#     names, the PSI gate, is covered by test_verify_plan_structure.py
-#     TestPsiGateKnobParity.
+#     names, the PSI gate, is covered with the compile gate by
+#     test_verify_plan_structure.py TestAdmissionGateKnobParity.
 # ---------------------------------------------------------------------------
 echo ""
 echo "--- (C) KNOB_TABLE completeness over the test-run semaphore family ---"

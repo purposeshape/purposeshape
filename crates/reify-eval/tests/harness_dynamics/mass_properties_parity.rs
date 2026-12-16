@@ -72,6 +72,6 @@ fn mass_properties_written_equals_declared() {
             matches!(value, Value::StructureInstance(_)),
             "{entry} must mint a MassProperties instance, got {value:?}"
         );
-        assert_eq!(key_set_parity(registry, value), Ok(()), "{entry}");
+        assert_eq!(key_set_parity(registry, value, &[]), Ok(()), "{entry}");
     }
 }

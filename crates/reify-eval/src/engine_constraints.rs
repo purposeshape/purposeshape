@@ -3,9 +3,7 @@
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-use reify_compiler::{
-    CompiledConstraint, CompiledModule, TopologyTemplate, satisfies_trait_bound,
-};
+use reify_compiler::{CompiledConstraint, CompiledModule, TopologyTemplate};
 use reify_core::{
     ConstraintNodeId, Diagnostic, DiagnosticCode, DiagnosticLabel, DimensionVector, Severity,
     SourceSpan, ValueCellId,
@@ -24,7 +22,7 @@ use crate::unmeasured_attribution::{
     MeasurementCapability, UnmeasuredMeasurement, measurement_unavailable,
     unmeasured_constraint_attribution, unmeasured_reason,
 };
-use crate::{CheckResult, ConstraintCheckEntry, Engine, EngineError};
+use crate::{CheckResult, ConstraintCheckEntry, Engine, EngineError, StdlibTrait};
 
 // ── DFM auto-measurement types (task 4408 γ) ─────────────────────────────────
 
@@ -283,7 +281,7 @@ pub(crate) fn dfm_thickness_spec(v: &Value) -> Option<DfmThicknessSpec> {
 
     // Require `subject` to be a live `Value::GeometryHandle`.
     let subject_ref = match data.fields.get("subject") {
-        Some(gh) => reify_ir::value::GeometryHandleRef::from_geometry_handle(gh)?,
+        Some(gh) => gh.as_geometry_handle_ref()?,
         None => return None,
     };
 
@@ -1437,7 +1435,7 @@ impl Engine {
         // engine_eval.rs and the purpose precedent in engine_purposes.rs).
         let env_scope = self.env_of(module);
         let env = env_scope.env();
-        let sq_trait_registry = crate::structural_query::build_trait_registry(env.traits());
+        let sq_trait_registry = crate::trait_registry(&env).into_by_name();
 
         for template in &module.templates {
             let active_constraints = Self::collect_active_constraints(template, values);
@@ -2035,7 +2033,7 @@ impl Engine {
             // `enumerate_gdt_callouts` so the GeometricTolerance walk is identical.
             let env_scope = self.env_of(module);
             let env = env_scope.env();
-            let trait_registry = crate::structural_query::build_trait_registry(env.traits());
+            let traits = crate::trait_registry(&env);
 
             // Augment the eval value map with live realization handles before
             // evaluating the captured arg-bindings. A fresh `eval()` does NOT
@@ -2116,11 +2114,7 @@ impl Engine {
                         let conforms = env
                             .resolve_template(&data.type_name)
                             .map(|t| {
-                                satisfies_trait_bound(
-                                    &t.trait_bounds,
-                                    "GeometricTolerance",
-                                    &trait_registry,
-                                )
+                                traits.conforms(&t.trait_bounds, StdlibTrait::GeometricTolerance)
                             })
                             .unwrap_or(false);
                         if !conforms {
@@ -2348,9 +2342,9 @@ impl Engine {
     /// Enumerate all GD&T callout instances in the module.
     ///
     /// A callout is a [`Value::StructureInstance`] in the post-eval `values` map
-    /// whose declared structure template transitively conforms to the
-    /// `GeometricTolerance` trait (via the canonical `satisfies_trait_bound` walk
-    /// over `module.trait_defs`).
+    /// whose declared structure template transitively conforms to the stdlib
+    /// `GeometricTolerance` trait (via [`crate::TraitRegistry::conforms`] over
+    /// the module's environment).
     ///
     /// Returned in declaration order (template order, then value-cell order within
     /// each template).  Dead / guard-inactive branches are naturally skipped because
@@ -2385,7 +2379,7 @@ impl Engine {
         // etc.) live in the prelude, not in the module.
         let env_scope = self.env_of(module);
         let env = env_scope.env();
-        let trait_registry = crate::structural_query::build_trait_registry(env.traits());
+        let traits = crate::trait_registry(&env);
 
         // Fast-path: if no evaluated StructureInstance value conforms to
         // GeometricTolerance, there are no GD&T callouts to collect.
@@ -2395,9 +2389,7 @@ impl Engine {
         let has_gdt_instance = values.iter().any(|(_, v)| match v {
             Value::StructureInstance(data) => env
                 .resolve_template(&data.type_name)
-                .map(|t| {
-                    satisfies_trait_bound(&t.trait_bounds, "GeometricTolerance", &trait_registry)
-                })
+                .map(|t| traits.conforms(&t.trait_bounds, StdlibTrait::GeometricTolerance))
                 .unwrap_or(false),
             _ => false,
         });
@@ -2429,11 +2421,7 @@ impl Engine {
                 };
 
                 // Check if the instance conforms to GeometricTolerance.
-                if !satisfies_trait_bound(
-                    &instance_tmpl.trait_bounds,
-                    "GeometricTolerance",
-                    &trait_registry,
-                ) {
+                if !traits.conforms(&instance_tmpl.trait_bounds, StdlibTrait::GeometricTolerance) {
                     continue;
                 }
 

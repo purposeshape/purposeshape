@@ -32,7 +32,7 @@ pub(crate) use eigen_options::{BucklingOptions, DampingKind, MechanismModalOptio
 pub(crate) use elastic_material::{DensityNeed, material_density};
 pub(crate) use elastic_options::{
     AdaptiveParams, ELASTIC_STATIC_HONORED_SET, ElasticOptions, ExecutionParams,
-    ShellExtractOptions, ShellRouteParams,
+    ShellExtractOptions, ShellRouteParams, declared_cg_solver_options,
 };
 pub(crate) use fdm::{AsPrintedOptions, FdmProcess};
 pub(crate) use honored_set::check_honored_set;
@@ -302,6 +302,27 @@ pub(crate) fn required_finite_field(
             input,
             Some(key),
             "a finite number",
+            si.to_string(),
+        ))
+    }
+}
+
+/// [`required_finite_field`] that also refuses a value that is not
+/// positive as a `WrongShape`.
+pub(crate) fn required_positive_finite_field(
+    data: &StructureInstanceData,
+    input: &'static str,
+    key: &'static str,
+    spec: &ArgSpec,
+) -> Result<f64, InputDecodeError> {
+    let si = required_finite_field(data, input, key, spec)?;
+    if si > 0.0 {
+        Ok(si)
+    } else {
+        Err(InputDecodeError::wrong_shape(
+            input,
+            Some(key),
+            "a positive number",
             si.to_string(),
         ))
     }

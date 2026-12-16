@@ -44,7 +44,7 @@ rows carry no delivered check: the fixtures land with the PRD and would be green
 | α | ratchet member exists | producer-self; registered by `# run-all-bucket:` pragma if S19 υ #9303 has landed, else a manifest row (R3 MAJ-5) | PASS | path `tests/infra/test_tooling_front_end_ratchet.py` present |
 | α | rows on the shared construct engine | producer #8730 (S9 α), upstream edge; the member imports `rust_construct_ratchet`, no engine of its own (R3 MAJ-5) | PASS | grep `rust_construct_ratchet` in `tests/infra/test_tooling_front_end_ratchet.py` present |
 | χ | decl-oracle module | producer-self; record h14 unit list | PASS | path `crates/reify-lsp/src/decl_oracle.rs` present |
-| ψ | walk leaf module | producer-self; record h14 unit list | PASS | path `crates/reify-lsp/src/references/walk.rs` present |
+| ψ | references module partition | producer-self; record h14 unit list; η #8772 deleted walk.rs and repathed the check (esc-8772-1) | PASS | path `crates/reify-lsp/src/references/mod.rs` present |
 | τ | check-verdict module | producer-self; record h14 unit list | PASS | path `crates/reify-cli/src/check_verdict.rs` present |
 | υ | cmd modules | producer-self; after τ and #6665 | PASS | path `crates/reify-cli/src/cmd/check.rs` present |
 | φ | engine-config module (HELD S1) | `KNOWN_SITES` in `scripts/check-compute-trampoline-registration.sh` pins `crates/reify-cli/src/main.rs` (S1-owned) | PASS | path `crates/reify-cli/src/engine_config.rs` present |
@@ -52,7 +52,7 @@ rows carry no delivered check: the fixtures land with the PRD and would be green
 | ε | wrapper, not a second pipeline | behavioural, PRD §5 B6 | PASS | manual |
 | ω | tests module | producer-self; after ε | PASS | path `crates/reify-lsp/src/diagnostics/tests.rs` present |
 | ζ | accessor substrate | producer #8743 (S9 ν), upstream edge; absent at main; ζ lowers S9 R4's reify-lsp/reify-cli rows (#8730 member) | PASS | grep `\.all_value_cells\(\)` in `crates/reify-lsp/src` present |
-| ζ | guarded FEA-hint fixture | ζ's own deliverable; guard-aware (R3 MAJ-6): guard cell value from `check_result`, guarded constraints via S9 ν #8743's `all_constraints()`; guard-false half stands; closes in-leaf with the measured outcome | OPEN | manual |
+| ζ | guarded FEA-hint fixture | ζ's own deliverable; guard-aware (R3 MAJ-6): guard cell value from `check_result`, guarded constraints via S9 ν #8743's `all_constraints()`; guard-false half stands. Measured on `tests/prd-gate/fixtures/tooling_fe_guarded_fea_hint.ri`: hint present on `GuardedFeaOn`'s inside-guard and top-level constraints, absent on `GuardedFeaOff`'s; the inside-guard constraint reads the top-level FEA result (#6847). Freshness walks active guarded members, but `Engine::eval` records no freshness for guarded `let`s, so production still reports Final (#11884) | PASS | manual: `diagnostics::guarded_member_tests::b7_fea_hint_reaches_a_where_guarded_let_only_while_its_guard_is_true` |
 | η | `member_scopes` on `Declaration` | absent at main; `PurposeDef.structures` exists | PASS | grep `fn member_scopes` in `crates/reify-ast/src` present |
 | η | purpose-nested fixture | `tooling_fe_purpose_nested_members.ri` parses, checks clean | PASS | — |
 | θ | hover names `Joint` | no Joint/Field/Purpose/Constraint arm in `hover.rs` | PASS | grep `Declaration::Joint` in `crates/reify-lsp/src/hover.rs` present |

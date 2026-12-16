@@ -283,8 +283,20 @@ fn a_trial_that_makes_a_box() -> Vec<(InputKey, Input)> {
     inputs
 }
 
-#[test]
-fn a_lookup_joined_to_a_run_under_a_trial_view_that_closes_resumes_its_own_lookup() {
+/// What R2 was told at R/b, what it cost, and whether a section read
+/// `cancelled`.
+struct ClosedUnderAJoin {
+    volume: i64,
+    sections: u64,
+    saw_cancelled: bool,
+}
+
+/// On a snapshot of `a_trial_that_makes_a_box`, R1 demands R/w, whose
+/// trial's run of b holds its box in a section; R2 then demands R/b, whose
+/// lookup in the snapshot joins that run. That join is a wait on the run,
+/// so when R1 ends, its drop pass keeps the run and withdraws s, and only
+/// closing s's view can withdraw the run under it.
+fn trial_view_closed_under_a_joined_run() -> ClosedUnderAJoin {
     let watch = Watch::default();
     let (mut core, keeper) = toy::gated(toy::with_every_kind(), &watch);
     let snapshot = core.snapshot(a_trial_that_makes_a_box());
@@ -308,12 +320,31 @@ fn a_lookup_joined_to_a_run_under_a_trial_view_that_closes_resumes_its_own_looku
     core.drain();
 
     let events = core.take_events();
-    assert_eq!(toy::the_value::<BoxShape>(&events, &reader, &b).volume, 8);
+    ClosedUnderAJoin {
+        volume: toy::the_value::<BoxShape>(&events, &reader, &b).volume,
+        sections: core.counters().sections(),
+        saw_cancelled: watch.saw_cancelled(),
+    }
+}
+
+#[test]
+fn a_lookup_joined_to_a_run_under_a_trial_view_that_closes_resumes_its_own_lookup() {
+    let closed = trial_view_closed_under_a_joined_run();
+    assert_eq!(closed.volume, 8);
     assert_eq!(
-        core.counters().sections(),
-        2,
+        closed.sections, 2,
         "closing the trial's view withdrew the run the lookup had joined, which then ran \
          its own body"
+    );
+}
+
+#[test]
+fn closing_a_trial_view_tells_a_section_running_for_a_body_under_it_that_it_is_cancelled() {
+    let closed = trial_view_closed_under_a_joined_run();
+    assert!(
+        closed.saw_cancelled,
+        "closing the trial's view dropped the run under it without telling its running \
+         section that it is cancelled"
     );
 }
 
@@ -521,6 +552,10 @@ impl Kind for PanicsTheFirstTime {
     fn content(out: &i64) -> Option<Hash128> {
         Some(out.content())
     }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
+    }
 }
 
 /// Roots a and b are equal, so b's lookup joins a's run, whose body panics:
@@ -649,6 +684,10 @@ impl Kind for BoxThenRead {
 
     fn content(out: &i64) -> Option<Hash128> {
         Some(out.content())
+    }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
     }
 }
 

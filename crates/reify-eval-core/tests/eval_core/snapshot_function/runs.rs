@@ -201,7 +201,7 @@ impl RunsCheck {
         }
         let at_rest = Rest {
             counts: driver.counts(),
-            filed: driver.filed(),
+            filed: driver.filed_ever(),
             fresh: oracle.fresh.cold(&pairs).clone(),
         };
         judging.each_completion_files(&at_rest)?;
@@ -428,20 +428,26 @@ fn joined_at_records(opened: &Uninherited, played: &Played, judging: &mut Judgin
     );
 }
 
-/// Whether `played` took demand away.
+/// Whether `played` took demand away, or, by a trim, results a later
+/// body may need again.
 fn is_cause(played: &Played) -> bool {
-    let moved = matches!(
-        played.step,
-        Step::Move(Move::End { .. } | Move::Replace { .. } | Move::Forget { .. })
-    );
     let ended = played
         .told
         .iter()
         .any(|told| matches!(told, Told::Ended { .. }));
-    moved || ended
+    moved_work_away(played.step) || ended
 }
 
-/// What a session shows at the rest: its counts, its store, and what fresh
+/// Whether the host's `step` took demand or stored results away.
+fn moved_work_away(step: Step) -> bool {
+    matches!(
+        step,
+        Step::Move(Move::End { .. } | Move::Replace { .. } | Move::Forget { .. } | Move::Trim)
+    )
+}
+
+/// What a session shows at the rest: its counts, the results it ever
+/// filed (its store, and what trims took from it), and what fresh
 /// evaluations of its held demands file.
 struct Rest {
     counts: Counts,
@@ -506,12 +512,21 @@ fn unlike_the_reference(
 
 /// R1: fresh evaluations of the held demands file as many results of
 /// `kind` on the session's store as on an empty one; shapes are left out.
+/// Where the session `trimmed` its store, only more is a fault: trimming
+/// only removes results, and a fresh evaluation may need fewer of them
+/// again (a solve found by its record does not refile the trials' results
+/// that record vouches for).
 fn filed_past_fresh(
     kind: KindId,
     on_the_session_s_store: u64,
     on_an_empty_store: u64,
+    trimmed: bool,
 ) -> Option<Fault> {
-    let excess = kind != Shape::ID && on_the_session_s_store != on_an_empty_store;
+    let past = match trimmed {
+        true => on_the_session_s_store > on_an_empty_store,
+        false => on_the_session_s_store != on_an_empty_store,
+    };
+    let excess = kind != Shape::ID && past;
     excess.then_some(Fault::FiledPastFresh {
         kind,
         on_the_session_s_store,
@@ -597,8 +612,7 @@ impl Need {
         if let Step::Move(Move::Replace { request, .. }) = played.step {
             self.held_at_turn.remove(&request);
         }
-        let turning = matches!(played.step, Step::Move(Move::Turn | Move::Wait | Move::Run));
-        if turning {
+        if played.step.turns() {
             let each = played.live.iter().map(|live| (live.request, live.asks));
             self.held_at_turn = each.collect();
             for live in &played.live {
@@ -805,6 +819,7 @@ impl<'a, 'f> Judging<'a, 'f> {
         caused: bool,
     ) -> Result<(), Fault> {
         let differs = |kind: &KindId| at_rest.filed.of(*kind) != at_rest.fresh.filed.of(*kind);
+        let trimmed = at_rest.counts.trimmed > 0;
         let fault = match caused || self.kinds.iter().any(differs) {
             false => None,
             true => {
@@ -812,7 +827,7 @@ impl<'a, 'f> Judging<'a, 'f> {
                 self.first_fault(|kind| {
                     let on_the_session_s_store = on_the_store.filed.of(*kind);
                     let on_an_empty_store = at_rest.fresh.filed.of(*kind);
-                    filed_past_fresh(*kind, on_the_session_s_store, on_an_empty_store)
+                    filed_past_fresh(*kind, on_the_session_s_store, on_an_empty_store, trimmed)
                 })
             }
         };
@@ -880,8 +895,7 @@ impl<'a, 'f> Judging<'a, 'f> {
     /// R5: a turn, wait or run entered quiet does nothing, and a step that
     /// leaves the core quiet leaves no body alive.
     fn quiet(&mut self, played: &Played, entered: bool, left: bool) -> Result<(), Fault> {
-        let turning = matches!(played.step, Step::Move(Move::Turn | Move::Wait | Move::Run));
-        if entered && turning {
+        if entered && played.step.turns() {
             let running = matches!(played.turned, Some(Turn::SectionsRunning(_)));
             self.reached.add(Count::QuietTurn, 1);
             self.reached
@@ -924,12 +938,14 @@ mod tests {
 
     use super::{
         ColdKind, KindAtRest, KindRuns, PastNeed, alive_while_quiet, box_made_again,
-        completed_without_filing, filed_past_fresh, most_past_need, not_the_bodies_needed,
-        run_lost, solve_runs_unlike_said, spent_while_quiet, unlike_the_reference,
+        completed_without_filing, filed_past_fresh, most_past_need, moved_work_away,
+        not_the_bodies_needed, run_lost, solve_runs_unlike_said, spent_while_quiet,
+        unlike_the_reference,
     };
     use crate::snapshot_function::driver::Counts;
     use crate::snapshot_function::family::{Rule, SnapshotNo};
     use crate::snapshot_function::judge::{Check, Fault, QuietWork};
+    use crate::snapshot_function::moves::{Move, Step};
     use crate::toy::{Cell, Shape};
 
     /// Asserts that `found` is `expected`, a fault of `rule`.
@@ -989,12 +1005,25 @@ mod tests {
             on_the_session_s_store: 3,
             on_an_empty_store: 2,
         };
-        assert_breaks(Rule::R1, filed_past_fresh(Cell::ID, 3, 2), expected);
+        assert_breaks(Rule::R1, filed_past_fresh(Cell::ID, 3, 2, false), expected);
         assert_eq!(
-            filed_past_fresh(Shape::ID, 3, 2),
+            filed_past_fresh(Shape::ID, 3, 2, false),
             None,
             "shapes are left out"
         );
+    }
+
+    #[test]
+    fn after_a_trim_r1_faults_a_cell_filed_past_fresh_but_not_one_trimmed_away() {
+        let expected = Fault::FiledPastFresh {
+            kind: Cell::ID,
+            on_the_session_s_store: 3,
+            on_an_empty_store: 2,
+        };
+        assert_breaks(Rule::R1, filed_past_fresh(Cell::ID, 3, 2, true), expected);
+        assert_eq!(filed_past_fresh(Cell::ID, 1, 3, true), None);
+        let untrimmed = filed_past_fresh(Cell::ID, 1, 3, false);
+        assert!(untrimmed.is_some(), "with no trim, fewer is still a fault");
     }
 
     #[test]
@@ -1011,6 +1040,14 @@ mod tests {
         };
         assert_breaks(Rule::R2, completed_without_filing(at_rest, false), expected);
         assert_eq!(completed_without_filing(at_rest, true), None);
+    }
+
+    /// A trim is a cause: a session with one is not judged by R3 or R4,
+    /// since a body a later step needed again may run legitimately.
+    #[test]
+    fn a_trim_is_a_cause_and_a_turn_is_not() {
+        assert!(moved_work_away(Step::Move(Move::Trim)));
+        assert!(!moved_work_away(Step::Move(Move::Turn)));
     }
 
     #[test]

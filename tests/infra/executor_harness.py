@@ -34,7 +34,8 @@ a recording run leaves them. confirm_state is the setup of a --confirm-failed
 run: a planted recording of one profile (debug unless named) and a nextest
 stub reporting two failures. nextest_reports_red_in reports those two
 failures in one profile's pass alone, and an all-pass report, or a failed
-build, in the other's.
+build, in the other's. nextest_reports_per_pass plants, in every pass, an
+all-pass report of that pass's own testcase count (junit_of).
 
 Every outcome is normalised: pids, the side's scratch root, generated temp
 names, timestamps and the seconds a slot acquire waited are replaced by
@@ -43,7 +44,8 @@ placeholders.
 A scenario that executes steps runs on the stub farm (stubbed()): PATH is a
 stub directory, then /usr/bin and /bin, and HOME has no ~/.cargo/env. Every
 stub is driven by STUB_* knobs (see _stub_body), and apply_overlay replaces
-each repo script an executed step runs with the same kind of stub, so no
+each repo script an executed step runs with the same kind of stub (for a
+script the step launches under python3, a Python file that execs it), so no
 executed step does real work or changes the clone another run reads.
 """
 
@@ -691,10 +693,14 @@ def executed_renders(records: list[dict]) -> list[str]:
     return [step["render"] for step in executed_steps(records)]
 
 
-def _script_paths(command) -> Iterator[str]:
+PYTHON_LAUNCHER = "python"
+
+
+def _script_paths(command) -> Iterator[tuple[str, str]]:
+    """Each Script node's (path, launcher) in a step's command tree."""
     match command:
         case {"type": "Script", "path": str() as path}:
-            yield path
+            yield path, command.get("launcher", "exec")
         case dict():
             for value in command.values():
                 yield from _script_paths(value)
@@ -707,14 +713,31 @@ def _planning_input(path: str) -> bool:
     return path in PLANNING_INPUTS or _LIB_NAME.match(Path(path).name) is not None
 
 
-def overlay_paths(records: list[dict]) -> set[str]:
-    """Every repo script an executed step runs, and NODE_RUNNER, less the planning inputs."""
+def overlay_paths(records: list[dict]) -> dict[str, str]:
+    """Every repo script an executed step runs, and NODE_RUNNER, less the planning inputs, by launcher."""
     named = {
-        path
+        path: launcher
         for step in executed_steps(records)
-        for path in _script_paths(step["command"])
+        for path, launcher in _script_paths(step["command"])
     }
-    return {path for path in named | {NODE_RUNNER} if not _planning_input(path)}
+    named.setdefault(NODE_RUNNER, "exec")
+    return {path: launcher for path, launcher in named.items() if not _planning_input(path)}
+
+
+def _python_stub(label: str, key: str) -> str:
+    """A Python file that execs the shell stub `_stub_body(label, key)` with its own argv."""
+    body = _stub_body(label, key)
+    return (
+        "import os, sys\n"
+        f'os.execv("/bin/sh", ["sh", "-c", {body!r}, {label!r}, *sys.argv[1:]])\n'
+    )
+
+
+def _write_overlay_stub(path: Path, label: str, launcher: str) -> None:
+    if launcher == PYTHON_LAUNCHER:
+        path.write_text(_python_stub(label, _tool_key(label)), encoding="utf-8")
+    else:
+        write_stub(path, _stub_body(label, _tool_key(label)))
 
 
 def apply_overlay(scenarios, clone: Clone | None = None) -> tuple[str, ...]:
@@ -724,12 +747,12 @@ def apply_overlay(scenarios, clone: Clone | None = None) -> tuple[str, ...]:
     file's existence. Returns the replaced paths, sorted.
     """
     clone = the_clone() if clone is None else clone
-    paths = set()
+    paths = {}
     for scenario in scenarios:
-        paths |= overlay_paths(json_plan(scenario, clone))
+        paths.update(overlay_paths(json_plan(scenario, clone)))
     replaced = sorted(path for path in paths if (clone.root / path).is_file())
     for path in replaced:
-        write_stub(clone.root / path, _stub_body(path, _tool_key(path)))
+        _write_overlay_stub(clone.root / path, path, paths[path])
     return tuple(replaced)
 
 
@@ -840,6 +863,51 @@ def nextest_reports_red_in(profile: str, other_builds: bool = True) -> Setup:
             'mkdir -p "$(dirname "$REIFY_VERIFY_CONFIRM_JUNIT")"\n'
             'cp "$_report" "$REIFY_VERIFY_CONFIRM_JUNIT"\n'
             'exit "$_rc"\n',
+        )
+        return {cargo_knob("nextest", "EXEC"): str(stub)}
+
+    return setup
+
+
+def junit_of(passed: int) -> str:
+    """A nextest JUnit report of `passed` passing testcases, in ALL_PASS_JUNIT's shape."""
+    cases = "".join(
+        f'        <testcase name="tests::probe_{n}" classname="junitprobe" '
+        'timestamp="2026-09-18T06:40:07.302+01:00" time="0.010">\n'
+        "        </testcase>\n"
+        for n in range(passed)
+    )
+    return (
+        '<?xml version="1.0" encoding="UTF-8"?>\n'
+        f'<testsuites name="nextest-run" tests="{passed}" failures="0" errors="0" '
+        'uuid="00000000-0000-0000-0000-000000000003" timestamp="2026-09-18T06:40:07.301+01:00" time="0.010">\n'
+        f'    <testsuite name="junitprobe" tests="{passed}" disabled="0" errors="0" failures="0">\n'
+        + cases
+        + "    </testsuite>\n</testsuites>\n"
+    )
+
+
+NEXTEST_PASSES = ("debug", "release", "gui_feature")
+
+
+def nextest_reports_per_pass(passed: Mapping[str, int]) -> Setup:
+    """A setup making the farm's `cargo nextest run` plant junit_of(`passed[pass]`) at
+    REIFY_VERIFY_CONFIRM_JUNIT and exit 0, the pass told by its argv: the gui-feature pass carries
+    `--features gui`, the release pass `--release`, the debug pass neither. `passed` names every
+    one of NEXTEST_PASSES."""
+    if set(passed) != set(NEXTEST_PASSES):
+        raise ValueError(f"nextest_reports_per_pass: name each of {NEXTEST_PASSES}, not {sorted(passed)}")
+
+    def setup(inputs: Path) -> dict[str, str]:
+        for name, count in passed.items():
+            (inputs / f"{name}.xml").write_text(junit_of(count), encoding="utf-8")
+        stub = inputs / "nextest-run"
+        write_stub(
+            stub,
+            'case " $* " in *" --features gui "*) _pass=gui_feature ;; *" --release "*) _pass=release ;;'
+            " *) _pass=debug ;; esac\n"
+            'mkdir -p "$(dirname "$REIFY_VERIFY_CONFIRM_JUNIT")"\n'
+            f'cp {shlex.quote(str(inputs))}/"$_pass".xml "$REIFY_VERIFY_CONFIRM_JUNIT"\n',
         )
         return {cargo_knob("nextest", "EXEC"): str(stub)}
 

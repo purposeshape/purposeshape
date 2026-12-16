@@ -1,0 +1,4 @@
+structure def LeafW { param w : Length = 3mm }
+structure def MidW  { sub leaf : LeafW }
+structure def Outer { sub mid : MidW }
+structure def UsePath { sub s : Outer { mid.leaf.w = 7mm } }

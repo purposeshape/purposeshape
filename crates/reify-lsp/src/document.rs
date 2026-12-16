@@ -6,7 +6,35 @@ use reify_ast::ParsedModule;
 use reify_core::ModulePath;
 use tower_lsp::lsp_types::Url;
 
-use crate::decl_oracle::module_name_from_uri;
+/// The module path a document parses as.
+///
+/// A document backed by a file takes the path `compile_program` compiles that
+/// file as ([`reify_compiler::module_path_for_entry`]), so the LSP's parse and
+/// the program compile describe one module. A document with no file (an
+/// `untitled:` buffer) has nothing to derive a path from and takes the fixed
+/// name `unnamed`; its compile applies no module-header rule, so that name is
+/// inert.
+pub(crate) fn document_module_path(uri: &Url) -> ModulePath {
+    match uri.to_file_path() {
+        Ok(path) => reify_compiler::module_path_for_entry(&path),
+        Err(()) => ModulePath::single("unnamed"),
+    }
+}
+
+/// The prelude-aware parse of `source` under the module path of the document
+/// at `uri` ([`document_module_path`]).
+pub(crate) fn parse_document(source: &str, uri: &Url) -> ParsedModule {
+    parse_under(source, document_module_path(uri))
+}
+
+/// The document parse policy: a prelude-aware parse of `text` under `path`.
+///
+/// The one spelling of it, shared by [`parse_document`] and the per-version
+/// cache in [`DocumentState::parsed_module`], so a cached parse and a fresh
+/// one cannot drift apart.
+fn parse_under(text: &str, path: ModulePath) -> ParsedModule {
+    reify_compiler::parse_with_stdlib(text, path)
+}
 
 /// State of a single open document.
 pub struct DocumentState {
@@ -56,7 +84,8 @@ impl DocumentState {
     /// The parse uses the document's own [`ModulePath`] (fixed at construction),
     /// so repeated calls always describe the same module — there is no per-call
     /// module argument that a cache hit could silently ignore. The first call
-    /// parses `text` via [`reify_compiler::parse_with_stdlib`] and stores the
+    /// parses `text` under the document parse policy (the one
+    /// [`parse_document`] applies) and stores the
     /// result behind an `Arc`; later calls return a clone of the SAME `Arc` (a
     /// cache hit — deterministically verifiable with `Arc::ptr_eq`). Lock
     /// poisoning is recovered rather than propagated, matching the crate's
@@ -74,10 +103,7 @@ impl DocumentState {
         if let Some(parsed) = cache.as_ref() {
             return Arc::clone(parsed);
         }
-        let parsed = Arc::new(reify_compiler::parse_with_stdlib(
-            &self.text,
-            self.module_path.clone(),
-        ));
+        let parsed = Arc::new(parse_under(&self.text, self.module_path.clone()));
         *cache = Some(Arc::clone(&parsed));
         parsed
     }
@@ -110,7 +136,7 @@ impl DocumentStore {
     }
 
     pub fn open(&mut self, uri: Url, text: String, version: i32) {
-        let module_path = ModulePath::single(module_name_from_uri(&uri));
+        let module_path = document_module_path(&uri);
         self.documents
             .insert(uri, Arc::new(DocumentState::new(text, version, module_path)));
     }
@@ -122,7 +148,7 @@ impl DocumentStore {
             // document version). This is the invalidation point. The module
             // path is re-derived from the (unchanged) URI so the fresh state
             // parses under the same module identity.
-            let module_path = ModulePath::single(module_name_from_uri(uri));
+            let module_path = document_module_path(uri);
             *slot = Arc::new(DocumentState::new(text, version, module_path));
             true
         } else {
@@ -442,5 +468,49 @@ mod tests {
             2,
             "post-update cached parse should reflect the new text (two declarations)"
         );
+    }
+
+    /// R3: the module path a file document's cached parse carries is the one
+    /// `compile_program` compiles that file as, at both derivation points
+    /// (`open` and `update`). Covers a non-`.ri` extension and a file name
+    /// that percent-encodes in its URI.
+    #[test]
+    fn cached_parse_module_path_is_compile_programs_entry_path() {
+        use reify_compiler::cfg::CfgSet;
+        use reify_compiler::program;
+        use reify_constraints::SimpleConstraintChecker;
+
+        let guard = reify_test_support::prefixed_tempdir("reify-lsp-document-path-");
+        let text = "structure def Plate {\n    param w : Length = 10mm\n}\n";
+        for file_name in ["gear.ri", "notes.reify", "two words.ri"] {
+            let path = guard.path().join(file_name);
+            std::fs::write(&path, text).expect("write entry");
+            let uri = Url::from_file_path(&path).expect("file uri");
+            let expected = program::compile_program(
+                &path,
+                text,
+                &program::entry_dir_resolver(&path),
+                &CfgSet::host_default(),
+                &SimpleConstraintChecker,
+            )
+            .entry()
+            .path
+            .clone();
+
+            let mut store = DocumentStore::new();
+            store.open(uri.clone(), text.to_string(), 1);
+            let opened = store.get(&uri).expect("opened").parsed_module().path.clone();
+            assert_eq!(
+                opened, expected,
+                "{file_name}: open's cached parse must name compile_program's entry module"
+            );
+
+            assert!(store.update(&uri, text.to_string(), 2));
+            let updated = store.get(&uri).expect("updated").parsed_module().path.clone();
+            assert_eq!(
+                updated, expected,
+                "{file_name}: update's cached parse must name compile_program's entry module"
+            );
+        }
     }
 }

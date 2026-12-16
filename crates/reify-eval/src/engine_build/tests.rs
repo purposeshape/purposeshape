@@ -176,12 +176,11 @@
             self.inner.tessellate(handle, tolerance)
         }
 
-        fn make_compound(
-            &mut self,
-            handles: &[reify_ir::GeometryHandleId],
-        ) -> Result<reify_ir::GeometryHandle, reify_ir::GeometryError> {
-            self.inner.make_compound(handles)
+        fn reset(&mut self) {
+            self.inner.reset()
         }
+
+        reify_ir::forward_kernel_capabilities!(inner);
     }
 
     /// step-07 (RED): `build_outputs` drives a single `STLOutput` occurrence to
@@ -784,7 +783,7 @@ structure Assembly {
         );
 
         // STEPInput (an `Input`, not an `Output`) produces NO diagnostic of any
-        // kind — it is filtered out by the conforms_to_output gate before any
+        // kind — it is filtered out by the Output-conformance gate before any
         // spec read.
         let input_diags = artifacts
             .iter()
@@ -859,12 +858,11 @@ structure Assembly {
             self.inner.tessellate(handle, tolerance)
         }
 
-        fn make_compound(
-            &mut self,
-            handles: &[reify_ir::GeometryHandleId],
-        ) -> Result<reify_ir::GeometryHandle, reify_ir::GeometryError> {
-            self.inner.make_compound(handles)
+        fn reset(&mut self) {
+            self.inner.reset()
         }
+
+        reify_ir::forward_kernel_capabilities!(inner);
     }
 
     /// step-13 (RED): a per-occurrence export failure must be ISOLATED — it
@@ -2406,6 +2404,12 @@ structure Assembly {
         ) -> Result<reify_ir::Mesh, reify_ir::TessError> {
             self.inner.tessellate(handle, tolerance)
         }
+
+        fn reset(&mut self) {
+            self.inner.reset()
+        }
+
+        reify_ir::forward_kernel_capabilities!(inner);
     }
 
     /// Two BRep kernels — `"aaa"` (lex-min) and `"default"` — both supporting
@@ -2685,26 +2689,11 @@ structure Assembly {
             Ok(reify_test_support::mocks::minimal_valid_mesh(false))
         }
 
-        fn extract_faces(
-            &mut self,
-            handle: reify_ir::GeometryHandleId,
-        ) -> Result<Vec<reify_ir::GeometryHandleId>, reify_ir::QueryError> {
-            self.inner.extract_faces(handle)
+        fn reset(&mut self) {
+            self.inner.reset()
         }
 
-        fn extract_edges(
-            &mut self,
-            handle: reify_ir::GeometryHandleId,
-        ) -> Result<Vec<reify_ir::GeometryHandleId>, reify_ir::QueryError> {
-            self.inner.extract_edges(handle)
-        }
-
-        fn extract_vertices(
-            &mut self,
-            handle: reify_ir::GeometryHandleId,
-        ) -> Result<Vec<reify_ir::GeometryHandleId>, reify_ir::QueryError> {
-            self.inner.extract_vertices(handle)
-        }
+        reify_ir::forward_kernel_capabilities!(inner);
     }
 
     /// manifold-like counting kernel: `ingest_mesh` bumps a shared counter and
@@ -2763,6 +2752,12 @@ structure Assembly {
             self.next_ingest_id += 1;
             Ok(reify_ir::GeometryHandle { id, repr: None })
         }
+
+        fn reset(&mut self) {
+            self.inner.reset()
+        }
+
+        reify_ir::forward_kernel_capabilities!(inner);
     }
 
     /// openvdb-like counting kernel: `ingest_mesh` bumps a shared counter and
@@ -2824,6 +2819,12 @@ structure Assembly {
             self.next_ingest_id += 1;
             Ok(reify_ir::GeometryHandle { id, repr: None })
         }
+
+        fn reset(&mut self) {
+            self.inner.reset()
+        }
+
+        reify_ir::forward_kernel_capabilities!(inner);
     }
 
     /// Return value of [`cross_kernel_convert_fixture`] — see that fn's
@@ -5199,6 +5200,10 @@ structure Assembly {
             self.next_ingest_id += 1;
             Ok(reify_ir::GeometryHandle { id, repr: None })
         }
+
+        fn reset(&mut self) {}
+
+        reify_ir::no_kernel_capabilities!();
     }
 
     /// step-13 (RED): atomic intermediate-cache rollback. A Mesh-demanding
@@ -6329,6 +6334,12 @@ structure Assembly {
             self.recorded_tolerances.lock().unwrap().push(tolerance);
             self.inner.tessellate(handle, tolerance)
         }
+
+        fn reset(&mut self) {
+            self.inner.reset()
+        }
+
+        reify_ir::forward_kernel_capabilities!(inner);
     }
 
     /// Build a CompiledModule with one Box-primitive realization, suitable for
@@ -6577,13 +6588,13 @@ structure Assembly {
                     target: GeometryHandleId(70),
                     faces: vec![],
                     angle: Value::angle(0.1),
-                    plane: GeometryHandleId(71),
+                    plane_origin: [0.0, 0.0, 0.0],
+                    plane_normal: [0.0, 0.0, 1.0],
                 },
                 expected: vec![GeometryHandleId(70)],
-                // Draft's `plane` is a reference geometry / constraint, not a
-                // parent whose sub-shapes propagate — analogous to SweepGuided's
-                // guide.
-                label: "Draft → [target] only; plane excluded (reference constraint, not a parent)",
+                // Draft's neutral plane is a datum (origin + normal), not a
+                // handle, so it can never be a parent.
+                label: "Draft → [target] only; neutral plane is a datum, not a parent",
             },
             // ── Single-profile sweep ops (path / spine excluded) ──────────────
             Case {
@@ -6980,9 +6991,11 @@ structure Assembly {
     /// builds an op with known handle ids, applies `substitute_op_parents` with
     /// a mapping that remaps those ids, and asserts that only the PARENT fields
     /// are rewritten — non-parent fields (Pipe.path, Sweep.path, SweepGuided.path
-    /// + .guide, Draft.plane, OffsetCurve.reference, LoftGuided.guides) are
-    ///   deliberately placed in the map but must NOT be rewritten. Handles absent
-    ///   from the map are left as-is (tested via Union left absent from map).
+    /// + .guide, OffsetCurve.reference, LoftGuided.guides) are
+    ///   deliberately placed in the map but must NOT be rewritten. Draft's
+    ///   neutral plane is a datum with no handle, so it survives unchanged.
+    ///   Handles absent from the map are left as-is (tested via Union left
+    ///   absent from map).
     ///
     /// All expected values are hardcoded independently of the L1 table, so
     /// full 48-variant coverage gives full validation of the table's
@@ -7261,15 +7274,23 @@ structure Assembly {
             10, 110, "ZoneSlab"
         );
 
-        // Draft.plane is a constraint, not a parent — must NOT be remapped
+        // Draft's neutral plane is a datum (origin + normal), not a handle — an
+        // unrelated handle in the map must not leak into it
         {
-            let mut op = GeometryOp::Draft { target: h(10), faces: vec![], angle: Value::angle(0.1), plane: h(20) };
+            let mut op = GeometryOp::Draft {
+                target: h(10),
+                faces: vec![],
+                angle: Value::angle(0.1),
+                plane_origin: [0.0, 0.0, -0.01],
+                plane_normal: [0.0, 0.0, 1.0],
+            };
             seen.insert(GeometryOpDiscriminants::from(&op));
             substitute_op_parents(&mut op, &make_map(&[(10, 110), (20, 220)]));
             match &op {
-                GeometryOp::Draft { target, angle, plane, .. } => {
+                GeometryOp::Draft { target, angle, plane_origin, plane_normal, .. } => {
                     assert_eq!(*target, h(110), "Draft.target must be remapped");
-                    assert_eq!(*plane, h(20), "Draft.plane must NOT be remapped (reference constraint)");
+                    assert_eq!(*plane_origin, [0.0, 0.0, -0.01], "Draft.plane_origin is a datum and must survive parent remapping unchanged");
+                    assert_eq!(*plane_normal, [0.0, 0.0, 1.0], "Draft.plane_normal is a datum and must survive parent remapping unchanged");
                     assert_eq!(*angle, Value::angle(0.1), "Draft.angle must be an ANGLE-dimensioned Value and must survive parent remapping unchanged (task 5777)");
                 }
                 _ => panic!("op must still be Draft"),
@@ -7684,7 +7705,8 @@ structure Assembly {
                     // shared with the LENGTH-semantic Chamfer/Shell/Thicken cases
                     // in this same table, so it must stay as it is (task 5777).
                     angle: Value::angle(0.1),
-                    plane: h(2),
+                    plane_origin: [0.0, 0.0, 0.0],
+                    plane_normal: [0.0, 0.0, 1.0],
                 },
                 expected: Operation::ModifyDraft,
                 label: "Draft → ModifyDraft",

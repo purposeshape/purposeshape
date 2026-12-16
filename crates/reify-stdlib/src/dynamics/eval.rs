@@ -657,7 +657,7 @@ fn snapshot_inverse_dynamics(
     // ── per-body motion subspaces (drive DOF counts + the τ reshape) ──
     let mut subspaces: Vec<Vec<SpatialVector6>> = Vec::with_capacity(n);
     for &at in &at_joints {
-        subspaces.push(motion_subspace_columns(at)?);
+        subspaces.push(motion_subspace_columns(at).ok()?);
     }
     let dof_counts: Vec<usize> = subspaces.iter().map(|s| s.len()).collect();
 
@@ -1264,7 +1264,7 @@ fn closed_chain_inverse_dynamics(
     // ── per-body motion subspaces and DOF counts ──────────────────────────────
     let mut subspaces: Vec<Vec<SpatialVector6>> = Vec::with_capacity(n_tree);
     for &at in &at_joints {
-        subspaces.push(motion_subspace_columns(at)?);
+        subspaces.push(motion_subspace_columns(at).ok()?);
     }
     let dof_counts: Vec<usize> = subspaces.iter().map(|s| s.len()).collect();
 
@@ -2827,11 +2827,11 @@ mod tests {
     //
     // Two mechanisms, because the assertions split by joint kind:
     //   • COUPLING body → snapshot-level (a)/(b). A coupling has NO single motion
-    //     subspace (`motion_subspace_columns` → None, joints.rs:1019, "out of
-    //     scope for v0.3"), so the end-to-end RNEA cannot run for it — assertion
-    //     (c) lives on the fixed mechanism instead.
+    //     subspace (`Joint::motion_subspace` → Err(JointError::Unsupported)), so
+    //     the end-to-end RNEA cannot run for it — assertion (c) lives on the
+    //     fixed mechanism instead.
     //   • FIXED body → end-to-end (c). `fixed` is 0-DOF and RNEA-supported
-    //     (`motion_subspace_columns` → Some(empty), joints.rs:1018), so the full
+    //     (`Joint::motion_subspace` → Ok(empty)), so the full
     //     per-sample seam recovers to `Some`. It is still non-driving, so the
     //     same pre-step-12 bind-guard regression collapses its snapshot.
     //
@@ -3266,29 +3266,23 @@ mod tests {
     /// them its `spring_rate`/`damping` would be dropped silently.
     #[test]
     fn every_one_dof_joint_kind_has_compliance_specs() {
-        let axis = reify_test_support::direction_val;
-        for &kind in crate::joints::JOINT_KINDS {
-            let joint = joint_map(
-                kind,
-                vec![
-                    ("axis", axis(0.0, 0.0, 1.0)),
-                    ("axis_x", axis(1.0, 0.0, 0.0)),
-                    ("axis_y", axis(0.0, 1.0, 0.0)),
-                ],
-            );
-            let columns = motion_subspace_columns(&joint);
+        for kind in reify_ir::JointKind::ALL {
+            let joint = crate::test_fixtures::joint_of_kind(kind);
+            let columns = motion_subspace_columns(&joint).ok();
             assert!(
-                columns.is_some() || !crate::joints::DRIVING_JOINT_KINDS.contains(&kind),
-                "the fixture must give the driving kind {kind} a motion subspace"
+                columns.is_some() || !kind.is_driving(),
+                "the fixture must give the driving kind {} a motion subspace",
+                kind.as_str()
             );
             let one_dof = columns.is_some_and(|c| c.len() == 1);
             let Value::Map(m) = &joint else {
-                unreachable!("joint_map builds a Map");
+                unreachable!("joint_of_kind builds a Map");
             };
             assert_eq!(
                 compliance_specs(m).is_some(),
                 one_dof,
-                "{kind}: compliance specs exist exactly for a 1-DOF kind"
+                "{}: compliance specs exist exactly for a 1-DOF kind",
+                kind.as_str()
             );
         }
     }

@@ -4,10 +4,11 @@ use reify_eval_core::Failure;
 
 use super::super::case::{Case, HostEvent, Then};
 use super::super::child_draws::ChildDraws;
-use super::super::design::{Bind, Claim, Decl, Key, ModelPath, PartType, ToyKind, Val};
+use super::super::design::{Bind, Claim, Decl, Key, ModelPath, PartType, Start, ToyKind, Val};
 use super::super::expected::{Expect, Invalid};
 use super::super::reference::{Reference, first_invalid};
 use super::super::trials_rested_on::at_sibling_instances;
+use super::super::warm_solve_draws::without_revert_tail;
 use super::{
     BLOCKED_PAIR_ZERO, DEMAND_EVENTS, Features, GATE_EVENTS, GATE_SEEDS, INHERITING_EVENTS,
     LIMIT_EVENTS, UNFINISHED_EVENTS, gate_case, gate_cases, generate, is_group_step,
@@ -62,8 +63,13 @@ fn gate_cases_name_made_snapshots_edit_after_each_drive_and_are_valid() {
     for (seed, case) in gate_cases() {
         let tail =
             GATE_EVENTS + INHERITING_EVENTS + UNFINISHED_EVENTS + DEMAND_EVENTS + LIMIT_EVENTS;
+        let reverts = case.events.len() - without_revert_tail(case.clone()).events.len();
+        let trims = case
+            .events
+            .iter()
+            .filter(|event| **event == HostEvent::Trim);
         assert!(
-            (tail..=tail + 3).contains(&case.events.len()),
+            (tail..=tail + 3).contains(&(case.events.len() - reverts - trims.count())),
             "seed {seed}: {} events",
             case.events.len()
         );
@@ -112,6 +118,9 @@ fn the_gate_runs_every_feature() {
         on_trial: true,
         demand_changes: true,
         limit_changes: true,
+        warm: true,
+        warm_solve: true,
+        trim: true,
     };
     assert_eq!(Features::every(), every);
     assert!(!Features::structure().cycles);
@@ -126,6 +135,8 @@ fn the_gate_runs_every_feature() {
     assert!(!Features::structure().on_trial);
     assert!(!Features::structure().demand_changes);
     assert!(!Features::structure().limit_changes);
+    assert!(!Features::structure().warm);
+    assert!(!Features::structure().warm_solve);
     for seed in GATE_SEEDS {
         let case = generate(seed, every, GATE_EVENTS);
         assert_eq!(gate_case(seed), case, "seed {seed}");
@@ -145,8 +156,10 @@ fn allows(features: Features, kind: ToyKind) -> bool {
             features.kernel && features.nondeterministic_shapes
         }
         ToyKind::Call => features.call || features.toggled_child,
-        ToyKind::Solve | ToyKind::Solved(_) => features.solve,
+        ToyKind::Solve(Start::Cold) | ToyKind::Solved(_) => features.solve,
+        ToyKind::Solve(Start::Warm) => features.solve && features.warm_solve,
         ToyKind::Probe => features.probe || features.on_trial,
+        ToyKind::Warm => features.warm,
     }
 }
 
@@ -172,6 +185,9 @@ fn a_feature_that_is_off_puts_no_declaration_of_its_kind_in_a_case() {
         on_trial: false,
         demand_changes: false,
         limit_changes: false,
+        warm: false,
+        warm_solve: false,
+        trim: false,
     };
     let every = Features::every();
     let some_off = [
@@ -209,6 +225,14 @@ fn a_feature_that_is_off_puts_no_declaration_of_its_kind_in_a_case() {
         },
         Features {
             on_trial: false,
+            ..every
+        },
+        Features {
+            warm: false,
+            ..every
+        },
+        Features {
+            warm_solve: false,
             ..every
         },
     ];
@@ -251,7 +275,7 @@ fn a_feature_that_is_off_puts_no_declaration_of_its_kind_in_a_case() {
 /// draws nothing until the events before it are drawn. The triple
 /// follows the drawn events, after the edit a trailing Drive is owed.
 /// Demand and limit changes are off in both, as their chains follow
-/// everything.
+/// everything but the revert tail, which is taken out of each.
 #[test]
 fn with_inherit_or_unfinished_off_a_case_is_the_gate_case_without_what_it_draws() {
     let inherit_off = Features {
@@ -267,10 +291,14 @@ fn with_inherit_or_unfinished_off_a_case_is_the_gate_case_without_what_it_draws(
         ..Features::every()
     };
     for (seed, case) in gate_cases() {
-        let drawn = generate(seed, inherit_off, GATE_EVENTS);
+        let drawn = without_revert_tail(generate(seed, inherit_off, GATE_EVENTS));
         assert_eq!(drawn.inputs, case.inputs, "seed {seed}");
-        assert_eq!(drawn.events, case.events[..GATE_EVENTS], "seed {seed}");
-        let triple_last = generate(seed, unfinished_off, GATE_EVENTS).events;
+        assert_eq!(
+            drawn.events,
+            case.events[..drawn.events.len()],
+            "seed {seed}"
+        );
+        let triple_last = without_revert_tail(generate(seed, unfinished_off, GATE_EVENTS)).events;
         assert_eq!(triple_last, case.events[..triple_last.len()], "seed {seed}");
         let triple = &triple_last[triple_last.len() - INHERITING_EVENTS..];
         let (kept_on, edit) = match triple {
@@ -290,15 +318,15 @@ fn with_inherit_or_unfinished_off_a_case_is_the_gate_case_without_what_it_draws(
     }
 }
 
-/// The gate case at `seed` drawn with demand and limit changes off: what
-/// precedes its demand chain.
+/// The gate case at `seed` drawn with demand and limit changes off, its
+/// revert tail taken out: what precedes its demand chain.
 fn without_demand_chain(seed: u64) -> Case {
     let demand_off = Features {
         demand_changes: false,
         limit_changes: false,
         ..Features::every()
     };
-    generate(seed, demand_off, GATE_EVENTS)
+    without_revert_tail(generate(seed, demand_off, GATE_EVENTS))
 }
 
 /// Where the demand chain of a gate case starts, if it holds one: at the
@@ -369,7 +397,8 @@ fn with_limit_changes_off_a_case_is_the_gate_case_without_its_limit_chain() {
         ..Features::every()
     };
     for (seed, case) in gate_cases() {
-        let before = generate(seed, limit_off, GATE_EVENTS);
+        let case = without_revert_tail(case);
+        let before = without_revert_tail(generate(seed, limit_off, GATE_EVENTS));
         assert_eq!(before.inputs, case.inputs, "seed {seed}");
         let drawn = before.events.len();
         assert_eq!(before.events, case.events[..drawn], "seed {seed}");
@@ -550,6 +579,7 @@ fn without_solve(case: &Case) -> Case {
                 of: *of,
                 paths: outside(paths),
             },
+            HostEvent::Trim => HostEvent::Trim,
         })
         .collect();
     Case { inputs, events }
@@ -567,7 +597,7 @@ fn with_solve_on_the_other_features_draw_as_they_do_with_it_off() {
     };
     let mut with_a_group = 0;
     for seed in GATE_SEEDS {
-        let case = generate(seed, Features::every(), GATE_EVENTS);
+        let case = without_revert_tail(generate(seed, Features::every(), GATE_EVENTS));
         with_a_group += usize::from(!groups(&case).is_empty());
         assert_eq!(
             without_solve(&case),
@@ -624,7 +654,7 @@ fn the_gate_cases_demand_the_solves_of_sibling_instances_declared_otherwise_in_e
                 let Some((instance, _)) = path.parent() else {
                     continue;
                 };
-                if answer.node == Some(ToyKind::Solve) {
+                if matches!(answer.node, Some(ToyKind::Solve(_))) {
                     let declared = reference.declaration_at(&instance);
                     solves.push((path.clone(), declared.expect("the case is valid")));
                 }
@@ -674,7 +704,7 @@ fn with_nested_off_every_view_opener_the_gate_seeds_draw_is_one_view_deep() {
             for trial in reference.every_trial() {
                 trials += 1;
                 let opener = trial.answers().find(|(_, answer)| {
-                    matches!(answer.node, Some(ToyKind::Solve | ToyKind::Probe))
+                    matches!(answer.node, Some(ToyKind::Solve(_) | ToyKind::Probe))
                 });
                 assert!(
                     opener.is_none(),
@@ -769,7 +799,10 @@ fn with_limits_off_no_case_holds_a_limit_key_or_answers_a_limit_failure() {
 fn budgets(case: &Case) -> impl Iterator<Item = Option<u64>> {
     case.events.iter().filter_map(|event| match event {
         HostEvent::Evaluate { budget, .. } => Some(*budget),
-        HostEvent::Edit { .. } | HostEvent::Drive { .. } | HostEvent::Replace { .. } => None,
+        HostEvent::Edit { .. }
+        | HostEvent::Drive { .. }
+        | HostEvent::Replace { .. }
+        | HostEvent::Trim => None,
     })
 }
 
@@ -851,7 +884,7 @@ fn the_gate_cases_reach_every_kind_binding_and_event_shape() {
                     then: Then::End,
                     ..
                 } => zero_ended += 1,
-                HostEvent::Drive { .. } => {}
+                HostEvent::Drive { .. } | HostEvent::Trim => {}
                 HostEvent::Replace { .. } => replaced += 1,
             }
         }
@@ -875,10 +908,12 @@ fn the_gate_cases_reach_every_kind_binding_and_event_shape() {
         ToyKind::Shape(Claim::NotDeterministic),
         ToyKind::Measure,
         ToyKind::Call,
-        ToyKind::Solve,
+        ToyKind::Solve(Start::Cold),
+        ToyKind::Solve(Start::Warm),
         ToyKind::Solved(PartType::Int),
         ToyKind::Solved(PartType::Flag),
         ToyKind::Probe,
+        ToyKind::Warm,
     ];
     assert_eq!(kinds, BTreeSet::from(all));
     let counts = [
