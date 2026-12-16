@@ -4,14 +4,28 @@ import type { FeaDiagnosticInfo, MeshData } from '../../types';
 import { createViewportStore } from '../../stores/viewportStore';
 import type { ViewportState } from '../../stores/viewportStore';
 import { createFeaModeStore } from '../../stores/feaModeStore';
-import type { PaneConfig } from '../../viewport/MultiViewport';
+// Static import: vitest hoists the vi.mock calls below above every import, so
+// MultiViewport binds the mocked Viewport and Splitter. The module is loaded
+// during file collection, never inside a test body under testTimeout.
+import { MultiViewport, type PaneConfig } from '../../viewport/MultiViewport';
+
+// ── Mock capture state ───────────────────────────────────────────────────────
+// Held in vi.hoisted so the maps are initialised before the hoisted vi.mock
+// factories that close over them.
+const {
+  // Capture rendered instances by viewportId so tests can assert prop threading.
+  capturedViewportPropsByid,
+  // Capture inner ref fns by viewportId for ref-forwarding tests.
+  capturedInnerFnsByViewportId,
+  // Capture Splitter props keyed by data-testid so tests can invoke onResize etc.
+  capturedSplitterPropsByTestId,
+} = vi.hoisted(() => ({
+  capturedViewportPropsByid: {} as Record<string, any>,
+  capturedInnerFnsByViewportId: {} as Record<string, { fitToView: ReturnType<typeof vi.fn>; flyToEntity: ReturnType<typeof vi.fn> }>,
+  capturedSplitterPropsByTestId: {} as Record<string, any>,
+}));
 
 // ── Mock Viewport ────────────────────────────────────────────────────────────
-// Capture rendered instances by viewportId so tests can assert prop threading.
-const capturedViewportPropsByid: Record<string, any> = {};
-// Capture inner ref fns by viewportId for ref-forwarding tests.
-const capturedInnerFnsByViewportId: Record<string, { fitToView: ReturnType<typeof vi.fn>; flyToEntity: ReturnType<typeof vi.fn> }> = {};
-
 vi.mock('../../viewport/Viewport', () => ({
   Viewport: (props: any) => {
     capturedViewportPropsByid[props.viewportId] = props;
@@ -28,9 +42,6 @@ vi.mock('../../viewport/Viewport', () => ({
 }));
 
 // ── Mock Splitter ────────────────────────────────────────────────────────────
-// Capture props keyed by data-testid so tests can invoke onResize etc.
-const capturedSplitterPropsByTestId: Record<string, any> = {};
-
 vi.mock('../../components/Splitter', () => ({
   Splitter: (props: any) => {
     capturedSplitterPropsByTestId[props['data-testid'] ?? 'splitter'] = props;
@@ -93,16 +104,10 @@ afterEach(() => {
   vi.clearAllMocks();
 });
 
-// Lazy import so vi.mock hoisting is already in place when the module loads.
-async function importMultiViewport() {
-  return import('../../viewport/MultiViewport');
-}
-
 // ── Tests ────────────────────────────────────────────────────────────────────
 
 describe('MultiViewport', () => {
-  it('(empty) empty panes array renders placeholder, no Viewport', async () => {
-    const { MultiViewport } = await importMultiViewport();
+  it('(empty) empty panes array renders placeholder, no Viewport', () => {
     const viewportStore = makeViewportStore();
 
     render(() => <MultiViewport panes={[]} viewportStore={viewportStore} />);
@@ -111,8 +116,7 @@ describe('MultiViewport', () => {
     expect(screen.queryByTestId('viewport-design-main')).toBeNull();
   });
 
-  it('(render-n) renders one Viewport per pane config entry', async () => {
-    const { MultiViewport } = await importMultiViewport();
+  it('(render-n) renders one Viewport per pane config entry', () => {
     const viewportStore = makeViewportStore();
     const panes = [
       makePaneConfig('design-main'),
@@ -136,9 +140,7 @@ describe('MultiViewport', () => {
     expect(screen.getByTestId('multi-viewport-pane-pane-2')).toBeTruthy();
   });
 
-  it('(grid-cols) column count follows ceil(sqrt(N)) heuristic; N=4 produces 2 rows', async () => {
-    const { MultiViewport } = await importMultiViewport();
-
+  it('(grid-cols) column count follows ceil(sqrt(N)) heuristic; N=4 produces 2 rows', () => {
     // N → expected_cols: 1→1, 2→2, 4→2, 5→3
     const cases: Array<[number, number]> = [
       [1, 1],
@@ -172,8 +174,7 @@ describe('MultiViewport', () => {
     }
   });
 
-  it('(passthrough) each Viewport receives its pane meshes, passthrough props, refs, and the shared store', async () => {
-    const { MultiViewport } = await importMultiViewport();
+  it('(passthrough) each Viewport receives its pane meshes, passthrough props, refs, and the shared store', () => {
     const viewportStore = makeViewportStore();
 
     // Build strongly-typed passthrough values so reference equality is unambiguous.
@@ -228,8 +229,7 @@ describe('MultiViewport', () => {
     expect(captured.flyToEntityRef).toBe(flyToEntityRef);
   });
 
-  it('(fea-passthrough) FEA props reach the pane that carries them; panes that omit them get undefined', async () => {
-    const { MultiViewport } = await importMultiViewport();
+  it('(fea-passthrough) FEA props reach the pane that carries them; panes that omit them get undefined', () => {
     const viewportStore = makeViewportStore();
 
     // Held in local consts so reference equality below is unambiguous.
@@ -274,8 +274,7 @@ describe('MultiViewport', () => {
     expect(otherPane.feaConvergence).toBeUndefined();
   });
 
-  it('(edges) a pane config with showEdges forwards it to that pane\'s Viewport', async () => {
-    const { MultiViewport } = await importMultiViewport();
+  it('(edges) a pane config with showEdges forwards it to that pane\'s Viewport', () => {
     const viewportStore = makeViewportStore();
 
     const panes = [makePaneConfig('design-main', ['design/A'], { showEdges: true }), makePaneConfig('pane-1')];
@@ -286,9 +285,7 @@ describe('MultiViewport', () => {
     expect(capturedViewportPropsByid['pane-1'].showEdges).toBeUndefined();
   });
 
-  it('(size-fr) column tracks are weighted by per-pane sizeWeight from the store', async () => {
-    const { MultiViewport } = await importMultiViewport();
-
+  it('(size-fr) column tracks are weighted by per-pane sizeWeight from the store', () => {
     const DEFAULT_CAMERA_STATE = {
       position: [5, 5, 5] as [number, number, number],
       target: [0, 0, 0] as [number, number, number],
@@ -342,9 +339,7 @@ describe('MultiViewport', () => {
     expect(root2.style.gridTemplateColumns).toBe('1fr 1fr');
   });
 
-  it('(splitters) C-1 vertical splitters; dragging calls setSizeWeight with current+delta/width', async () => {
-    const { MultiViewport } = await importMultiViewport();
-
+  it('(splitters) C-1 vertical splitters; dragging calls setSizeWeight with current+delta/width', () => {
     // ── (i) N=1 → no splitter ─────────────────────────────────────────────
     {
       const viewportStore = makeViewportStore();
@@ -429,8 +424,7 @@ describe('MultiViewport', () => {
     }
   });
 
-  it('(degenerate-2up) two equal panes render as a single-row side-by-side grid (back-compat)', async () => {
-    const { MultiViewport } = await importMultiViewport();
+  it('(degenerate-2up) two equal panes render as a single-row side-by-side grid (back-compat)', () => {
     const viewportStore = makeViewportStore(); // design-main + def-preview in store, both sizeWeight=1
     const panes = [makePaneConfig('design-main'), makePaneConfig('pane-1')];
 
@@ -454,9 +448,7 @@ describe('MultiViewport', () => {
     expect(rowTracks).toHaveLength(1);
   });
 
-  it('(multi-row-col-weight) N=4 column tracks driven by first-row panes; resize mutates first-row pane', async () => {
-    const { MultiViewport } = await importMultiViewport();
-
+  it('(multi-row-col-weight) N=4 column tracks driven by first-row panes; resize mutates first-row pane', () => {
     const DEFAULT_CAMERA_STATE = {
       position: [5, 5, 5] as [number, number, number],
       target: [0, 0, 0] as [number, number, number],
