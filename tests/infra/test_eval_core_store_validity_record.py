@@ -28,6 +28,7 @@ import tomllib
 import unittest
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
+from typing import NoReturn
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
@@ -80,7 +81,7 @@ def load_record(record_path: Path) -> tuple[CoveredFile, ...]:
 def _validated(record_path: Path, data: dict) -> tuple[CoveredFile, ...]:
     """Every invariant of a record, in one place."""
 
-    def refuse(invariant, value):
+    def refuse(invariant, value) -> NoReturn:
         raise RecordError(f"{record_path}: {invariant}: {value!r}")
 
     extra = sorted(set(data) - {"file"})
@@ -182,13 +183,11 @@ class CoveredCodeMatchesItsRecord(unittest.TestCase):
     def test_every_listed_file_has_its_recorded_blob(self):
         for record_path in RECORDS:
             with self.subTest(record=_shown(record_path)):
-                refused = None
                 try:
                     record = load_record(record_path)
                 except RecordError as err:
-                    refused = str(err)
-                if refused:
-                    self.fail(refused)
+                    # A failure that is the refusal alone, with no chained traceback.
+                    raise self.failureException(str(err)) from None
                 drifts = drifted(REPO_ROOT, record)
                 if drifts:
                     self.fail(report(record_path, drifts))
