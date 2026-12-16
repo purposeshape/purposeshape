@@ -246,6 +246,26 @@ mod tests {
         assert_eq!(parse_baseline(&render_baseline(&ledger)), ledger);
     }
 
+    /// A move re-keys a row only on an EXACT path match: a sibling sharing a
+    /// prefix, a backup copy and an extension-less stem are other files.
+    #[test]
+    fn a_row_moves_only_on_an_exact_path_match() {
+        let old = "crates/x/src/a.rs";
+        let new = "crates/y/src/a.rs";
+        assert_eq!(
+            row(old, "foo.rs:12").moved(old, new),
+            Some(row(new, "foo.rs:12")),
+            "the cite text is untouched"
+        );
+        for other in [
+            "crates/x/src/ab.rs",
+            "crates/x/src/a.rs.bak",
+            "crates/x/src/a",
+        ] {
+            assert_eq!(row(other, "foo.rs:12").moved(old, new), None, "{other}");
+        }
+    }
+
     #[test]
     fn an_empty_ledger_renders_the_header_alone() {
         assert_eq!(render_baseline(&BTreeSet::new()), BASELINE_HEADER);

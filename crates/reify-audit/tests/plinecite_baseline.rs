@@ -10,7 +10,7 @@
 //! needs `--admit-new`.
 
 use reify_audit::plinecite_baseline::{BASELINE_PATH, CiteRow, render_baseline};
-use reify_audit::{AuditContext, Finding, GitOps, MockJCodemunchOps, RealGitOps};
+use reify_audit::{AuditContext, Finding, GitOps, MockJCodemunchOps, RealGitOps, Severity};
 use reify_test_support::test_package;
 use std::collections::BTreeSet;
 use std::path::Path;
@@ -346,5 +346,250 @@ fn the_stale_entry_remedy_run_verbatim_clears_the_stale_row() {
     assert!(
         still_stale.is_empty(),
         "after `{command}` no row may be stale; got {still_stale:#?}"
+    );
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// --rename — carrying a moved file's rows to its new path
+// ─────────────────────────────────────────────────────────────────────────────
+
+const OLD: &str = "crates/demo/src/old.rs";
+const NEW: &str = "crates/demo/src/new.rs";
+
+fn row_at(path: &str, cite: &str) -> CiteRow {
+    CiteRow {
+        path: path.to_string(),
+        cite: cite.to_string(),
+    }
+}
+
+fn moved_rows(path: &str) -> BTreeSet<CiteRow> {
+    [row_at(path, "foo.rs:12"), row_at(path, "bar.rs:3")].into()
+}
+
+/// A file ledgered at `OLD` and now tracked ONLY at `NEW`, carrying both
+/// cites — what `git mv` leaves behind.
+fn moved_fixture() -> tempfile::TempDir {
+    staged_fixture(&[
+        (NEW, "// see foo.rs:12\nfn f() {}\n// see bar.rs:3\n"),
+        (BASELINE_PATH, &render_baseline(&moved_rows(OLD))),
+    ])
+}
+
+fn ledger_bytes(root: &Path) -> Vec<u8> {
+    std::fs::read(root.join(BASELINE_PATH)).expect("the ledger is readable")
+}
+
+/// B17: a move is new debt under the new path plus stale rows under the old.
+#[test]
+fn before_a_rename_the_moved_file_is_new_debt_and_its_old_rows_are_stale() {
+    if !git_available("before_a_rename_the_moved_file_is_new_debt_and_its_old_rows_are_stale") {
+        return;
+    }
+    let dir = moved_fixture();
+    let findings = check_real(dir.path());
+    let mut seen: Vec<(&str, &str)> = findings
+        .iter()
+        .map(|f| (f.kind().token(), f.subject_key()))
+        .collect();
+    seen.sort();
+    assert_eq!(
+        seen,
+        vec![
+            ("line-cite", NEW),
+            ("line-cite", NEW),
+            ("stale-baseline-entry", BASELINE_PATH),
+            ("stale-baseline-entry", BASELINE_PATH),
+        ],
+        "got {findings:#?}"
+    );
+    for f in &findings {
+        let expected = match f.kind().token() {
+            "line-cite" => Severity::High,
+            _ => Severity::Medium,
+        };
+        assert_eq!(f.severity(), expected, "{f:#?}");
+    }
+    for row in moved_rows(OLD) {
+        assert!(
+            findings
+                .iter()
+                .any(|f| f.detail().starts_with(&format!("{row} — "))),
+            "the old row {row} is named stale; got {findings:#?}"
+        );
+    }
+}
+
+/// `--rename` re-keys the committed rows, and the ledger it writes is one
+/// the ratchet accepts: the moved file adds no High (B17).
+#[test]
+fn rename_carries_a_moved_files_rows_and_the_ratchet_accepts_it() {
+    if !git_available("rename_carries_a_moved_files_rows_and_the_ratchet_accepts_it") {
+        return;
+    }
+    let dir = moved_fixture();
+    let root = dir.path();
+
+    let pair = format!("{OLD}={NEW}");
+    let out = run_generator(root, &["--rename", &pair, "--write"]);
+
+    let stderr = stderr_of(&out);
+    assert_eq!(out.status.code(), Some(0), "stderr:\n{stderr}");
+    assert!(out.stdout.is_empty(), "got:\n{}", stdout_of(&out));
+    assert_eq!(
+        std::fs::read_to_string(root.join(BASELINE_PATH)).expect("the ledger is written"),
+        render_baseline(&moved_rows(NEW))
+    );
+    assert!(
+        stderr.contains("2 row(s)") && stderr.contains(OLD) && stderr.contains(NEW),
+        "stderr reports the carried count and both paths; got:\n{stderr}"
+    );
+    git_in(root, &["add", "-A"]);
+    let findings = check_real(root);
+    assert!(findings.is_empty(), "got {findings:#?}");
+}
+
+#[test]
+fn rename_without_write_prints_the_carried_ledger() {
+    if !git_available("rename_without_write_prints_the_carried_ledger") {
+        return;
+    }
+    let dir = moved_fixture();
+    let before = ledger_bytes(dir.path());
+
+    let out = run_generator(dir.path(), &["--rename", &format!("{OLD}={NEW}")]);
+
+    assert_eq!(out.status.code(), Some(0), "stderr:\n{}", stderr_of(&out));
+    assert_eq!(stdout_of(&out), render_baseline(&moved_rows(NEW)));
+    assert_eq!(ledger_bytes(dir.path()), before, "no --write, no write");
+}
+
+#[test]
+fn rename_is_repeatable() {
+    if !git_available("rename_is_repeatable") {
+        return;
+    }
+    let (a, b) = ("crates/demo/src/a.rs", "crates/demo/src/b.rs");
+    let (c, d) = ("scripts/c.sh", "scripts/d.sh");
+    let committed: BTreeSet<CiteRow> = [row_at(a, "foo.rs:1"), row_at(c, "bar.rs:2")].into();
+    let dir = staged_fixture(&[
+        (b, "// see foo.rs:1\n"),
+        (d, "# see bar.rs:2\n"),
+        (BASELINE_PATH, &render_baseline(&committed)),
+    ]);
+    let root = dir.path();
+
+    let out = run_generator(
+        root,
+        &[
+            "--rename",
+            &format!("{a}={b}"),
+            "--rename",
+            &format!("{c}={d}"),
+            "--write",
+        ],
+    );
+
+    assert_eq!(out.status.code(), Some(0), "stderr:\n{}", stderr_of(&out));
+    let carried: BTreeSet<CiteRow> = [row_at(b, "foo.rs:1"), row_at(d, "bar.rs:2")].into();
+    assert_eq!(
+        std::fs::read_to_string(root.join(BASELINE_PATH)).expect("the ledger is written"),
+        render_baseline(&carried)
+    );
+    git_in(root, &["add", "-A"]);
+    let findings = check_real(root);
+    assert!(findings.is_empty(), "got {findings:#?}");
+}
+
+/// A malformed pair is a bad argument: refused before anything is rendered.
+#[test]
+fn a_malformed_rename_is_refused_and_renders_nothing() {
+    if !git_available("a_malformed_rename_is_refused_and_renders_nothing") {
+        return;
+    }
+    let dir = moved_fixture();
+    let before = ledger_bytes(dir.path());
+
+    for args in [
+        &["--rename"][..],
+        &["--rename", "old.rs"],
+        &["--rename", "=new.rs"],
+        &["--rename", "old.rs="],
+        &["--rename", "a.rs=a.rs"],
+        &["--rename", "old.rs", "--write"],
+    ] {
+        let out = run_generator(dir.path(), args);
+        assert_eq!(out.status.code(), Some(2), "{args:?}: {}", stderr_of(&out));
+        assert!(out.stdout.is_empty(), "{args:?}: got:\n{}", stdout_of(&out));
+        assert_eq!(
+            ledger_bytes(dir.path()),
+            before,
+            "{args:?} wrote the ledger"
+        );
+    }
+}
+
+/// A pair that re-keys no committed row is a typo or a reversed pair:
+/// refused, never a silent success.
+#[test]
+fn a_rename_keying_no_committed_row_is_refused() {
+    if !git_available("a_rename_keying_no_committed_row_is_refused") {
+        return;
+    }
+    let dir = moved_fixture();
+    let before = ledger_bytes(dir.path());
+    let nope = "crates/demo/src/nope.rs";
+
+    let out = run_generator(
+        dir.path(),
+        &["--rename", &format!("{nope}={NEW}"), "--write"],
+    );
+
+    let stderr = stderr_of(&out);
+    assert_eq!(out.status.code(), Some(2), "stderr:\n{stderr}");
+    assert!(out.stdout.is_empty(), "got:\n{}", stdout_of(&out));
+    assert!(
+        stderr.contains(nope),
+        "stderr names the pair; got:\n{stderr}"
+    );
+    assert_eq!(ledger_bytes(dir.path()), before, "nothing may be written");
+}
+
+/// The High line-cite's quoted `--rename` remedy, typed exactly as the
+/// finding quotes it with `<old-path>` filled in, carries the rows. This is
+/// the test that holds `plinecite_baseline::rename_command`'s flag spelling
+/// equal to the generator's.
+#[test]
+fn the_high_line_cites_rename_remedy_run_verbatim_carries_the_rows() {
+    if !git_available("the_high_line_cites_rename_remedy_run_verbatim_carries_the_rows") {
+        return;
+    }
+    let dir = moved_fixture();
+    let root = dir.path();
+    let findings = check_real(root);
+    let high = findings
+        .iter()
+        .find(|f| f.kind().token() == "line-cite" && f.severity() == Severity::High)
+        .unwrap_or_else(|| panic!("the moved file's cite is a High line-cite; got {findings:#?}"));
+
+    let quoted = remedy_command::quoted_cargo_run(high.detail());
+    let command = quoted.replace("<old-path>", OLD);
+    assert_ne!(
+        command, quoted,
+        "the remedy carries an <old-path> placeholder"
+    );
+    let out = remedy_command::run_cargo_run(&command, root);
+
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "`{command}`: {}",
+        stderr_of(&out)
+    );
+    git_in(root, &["add", "-A"]);
+    let after = check_real(root);
+    assert!(
+        after.is_empty(),
+        "after `{command}` the moved file adds nothing; got {after:#?}"
     );
 }
