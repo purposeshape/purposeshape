@@ -1308,16 +1308,26 @@ fn cross_file_references_from_a_name_in_a_statement_the_parse_lost_reach_its_dec
         &resolver,
     )
     .expect("a name in lost text reaches its cross-file reference set");
-    let home = loc_at(
-        parts_uri(),
-        PARTS_SRC,
-        occurrences(PARTS_SRC, "Hole")[0],
-        "Hole",
-    );
-    assert!(
-        got.contains(&home),
-        "the set holds the home declaration token, got {got:?}"
-    );
+    // The set is collected from the AST, so it holds the home declaration and
+    // the import entity token but not the lost `Hole` under the cursor. That
+    // absence is why a cross-file rename refuses to start there (see
+    // `cross_file_rename_refuses_to_start_in_text_the_parse_lost`): a change
+    // that starts collecting lost tokens shows up here first.
+    let expected = sorted_locations(vec![
+        loc_at(
+            parts_uri(),
+            PARTS_SRC,
+            occurrences(PARTS_SRC, "Hole")[0],
+            "Hole",
+        ),
+        loc_at(
+            main_uri(),
+            LOST_MAIN_SRC,
+            occurrences(LOST_MAIN_SRC, "Hole")[0],
+            "Hole",
+        ),
+    ]);
+    assert_eq!(sorted_locations(got), expected);
 }
 
 #[test]
