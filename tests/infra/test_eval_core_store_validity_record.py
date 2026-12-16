@@ -115,15 +115,21 @@ def _validated(record_path: Path, data: dict) -> tuple[CoveredFile, ...]:
     return tuple(record)
 
 
-def blob_id(root: Path, rel: str) -> str | None:
-    """`git hash-object` of `root/rel`; None where that is not a file."""
-    if not (root / rel).is_file():
-        return None
+def blob_ids(root: Path, rels) -> dict[str, str | None]:
+    """`git hash-object` of each `root/rel`; None where that is not a file.
+
+    One git call for all of them, which prints one id per path in argument
+    order, so the cost of a record does not grow by a fork per covered file.
+    """
+    ids: dict[str, str | None] = dict.fromkeys(rels)
+    files = [rel for rel in ids if (root / rel).is_file()]
+    if not files:
+        return ids
     # A hook's GIT_DIR / GIT_INDEX_FILE must not reach git (the task #7106 class).
     env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
     try:
         done = subprocess.run(
-            ["git", "hash-object", "--", rel],
+            ["git", "hash-object", "--", *files],
             cwd=root,
             env=env,
             capture_output=True,
@@ -132,19 +138,25 @@ def blob_id(root: Path, rel: str) -> str | None:
         )
     except subprocess.CalledProcessError as err:
         raise RuntimeError(
-            f"git hash-object -- {rel} (in {root}) failed: {err.stderr.strip()}"
+            f"git hash-object of {len(files)} file(s) in {root} failed: {err.stderr.strip()}"
         ) from err
-    return done.stdout.strip()
+    printed = done.stdout.splitlines()
+    if len(printed) != len(files):
+        raise RuntimeError(
+            f"git hash-object printed {len(printed)} id(s) for {len(files)} file(s) in {root}"
+        )
+    ids.update(zip(files, printed))
+    return ids
 
 
 def drifted(root: Path, record) -> tuple[Drift, ...]:
     """Each listed file whose id under `root` is not its recorded blob."""
-    drifts = []
-    for covered in record:
-        current = blob_id(root, covered.path)
-        if current != covered.blob:
-            drifts.append(Drift(covered.path, covered.blob, current))
-    return tuple(drifts)
+    current = blob_ids(root, [covered.path for covered in record])
+    return tuple(
+        Drift(covered.path, covered.blob, current[covered.path])
+        for covered in record
+        if current[covered.path] != covered.blob
+    )
 
 
 def _shown(path: Path) -> str:
@@ -278,6 +290,16 @@ class RecordAgainstAFixtureTree(unittest.TestCase):
         self.assertEqual(len(drifts), 1, drifts)
         self.assertEqual(drifts[0].path, "src/gamma/delta.rs")
         self.assertEqual(drifts[0].recorded, self.ids["src/gamma/delta.rs"])
+        self.assertIsNone(drifts[0].current)
+
+    def test_a_gone_file_between_two_listed_files_leaves_their_ids_in_place(self):
+        # The ids of the files on either side are read with the gone one skipped.
+        (self.root / "src/beta.rs").unlink()
+
+        drifts = self.drifts()
+
+        self.assertEqual(len(drifts), 1, drifts)
+        self.assertEqual(drifts[0].path, "src/beta.rs")
         self.assertIsNone(drifts[0].current)
 
     def test_the_report_names_the_record_and_each_drifted_file_with_both_ids(self):
