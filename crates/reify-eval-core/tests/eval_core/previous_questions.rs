@@ -700,8 +700,8 @@ fn a_solve_s_answer_still_holds_after_the_trial_result_it_accepted_is_trimmed() 
     );
 }
 
-/// A FINDING put to Leo under PRD section 6 (task #11997), not a ruled
-/// answer; it FAILS on this branch by design, and stays failing as written
+/// A FINDING put to Leo under PRD section 6 (task #11997, esc-11997-1), not
+/// a ruled answer; it FAILS on this branch by design, and stays failing as written
 /// until Leo rules and a later change lands. The model, with the core
 /// keeping one rested-on alternative: S1, the solve over u = 3, 4, 5 with
 /// offset -4, is told s, u and w (4, 4, 4); its solve result is not
@@ -717,7 +717,9 @@ fn a_solve_s_answer_still_holds_after_the_trial_result_it_accepted_is_trimmed() 
 /// requests end, and a fresh core handed the session's non-deterministic
 /// results (contract 5.6, and G0) is asked s on S2's inputs: the displaced
 /// result is not among them, and its trials, handed none of the solve's
-/// own, find no candidate holds.
+/// own, find no candidate holds. The two counts of stored non-deterministic
+/// solve results pin the displacement as built; a rule that spares held
+/// records changes them, and not the last assertion (G0).
 #[test]
 fn a_displaced_non_deterministic_solve_answer_is_still_handed_to_a_fresh_core() {
     let mut core = builder().rested_on_alternatives(1).build();
@@ -765,8 +767,8 @@ fn a_displaced_non_deterministic_solve_answer_is_still_handed_to_a_fresh_core() 
     );
 }
 
-/// A FINDING put to Leo under PRD section 6 (task #11997), not a ruled
-/// answer; it FAILS on this branch by design, and stays failing as written
+/// A FINDING put to Leo under PRD section 6 (task #11997, esc-11997-1), not
+/// a ruled answer; it FAILS on this branch by design, and stays failing as written
 /// until Leo rules and a later change lands. The model of
 /// `a_displaced_non_deterministic_solve_answer_is_still_handed_to_a_fresh_core`
 /// with the solve's run filed nowhere instead of displaced, and no limit on
@@ -825,8 +827,8 @@ fn a_non_deterministic_solve_answer_filed_nowhere_is_still_handed_to_a_fresh_cor
     );
 }
 
-/// A FINDING put to Leo under PRD section 6 (task #11997), not a ruled
-/// answer; it FAILS on this branch by design, and stays failing as written
+/// A FINDING put to Leo under PRD section 6 (task #11997, esc-11997-1), not
+/// a ruled answer; it FAILS on this branch by design, and stays failing as written
 /// until Leo rules and a later change lands. The smallest form of the case
 /// of `a_non_deterministic_solve_answer_filed_nowhere_is_still_handed_to_a_fresh_core`,
 /// with no trim and no warm node: `warm_solve_over_u` opened inside a
