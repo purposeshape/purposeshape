@@ -809,7 +809,7 @@ assert "E4: a stderr [error] line from thin names LANE_LOCK_NOT_HELD and exit 70
 # liveness oracle. <lane>.lock is held only across the ACQUIRE reseed (task 5354)
 # and across dark-factory's run_scoped_verification (DF 3027) — NEVER across the
 # implement phase, where an agent runs cargo build/test for tens of minutes. So
-# Block B's `flock -n 9` gate is BLIND for most of an ASSIGNED lane's life, and
+# Block B's T3 flock gate is BLIND for most of an ASSIGNED lane's life, and
 # thin would happily `rm -rf <lane>/target` out from under a live build (the
 # _lane-5 218-target "No such file or directory" storm of 2026-07-25, on the
 # sibling gc path task 5572 closed).
