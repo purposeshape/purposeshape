@@ -264,7 +264,7 @@ direction of `revolve`, `revolve_full`,
 `extrude_infinite` and `extrude_infinite_symmetric` take a typed operand, so a `vec3(…)` there, dimensioned or not, is rejected (at check for all but
 `offset_curve`, at eval for `offset_curve`); write `dir(x, y, z)`.
 An angle argument is neither a length nor dimensionless: it is an `Angle`, written `45deg` or
-`1.5rad`, and a bare number there is rejected. The `units` chunk — topic `units` of
+`1.5rad`, and a bare number there is rejected. The `angles` chunk — topic `angles` of
 `reify_language_reference` — states that rule, with every position it covers, under "Writing an
 Angle".
 

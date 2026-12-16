@@ -1206,6 +1206,7 @@ fn corpus() -> Vec<ChunkDoc> {
 /// file therefore forces a floor entry in the same diff, which is what makes
 /// the aggregate check unable to mask a loss.
 const REIFY_FENCE_FLOORS: &[(&str, usize)] = &[
+    ("angles", 2),
     ("enums", 4),
     ("functions", 1),
     ("geometry", 6),
@@ -1214,7 +1215,7 @@ const REIFY_FENCE_FLOORS: &[(&str, usize)] = &[
     ("solving", 3),
     ("traits", 3),
     ("types", 1),
-    ("units", 6),
+    ("units", 4),
 ];
 
 /// The EXACT number of fences across the whole chunk corpus.

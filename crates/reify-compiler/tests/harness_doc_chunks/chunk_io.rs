@@ -39,6 +39,9 @@ pub(crate) const STDLIB_CHUNK_PATH: &str = concat!(chunks_dir!(), "/stdlib.md");
 /// `enums.md` — including the `## Option Type` section.
 pub(crate) const ENUMS_CHUNK_PATH: &str = concat!(chunks_dir!(), "/enums.md");
 
+/// `angles.md` — the angle rule's rejected forms and the torque spelling.
+pub(crate) const ANGLES_CHUNK_PATH: &str = concat!(chunks_dir!(), "/angles.md");
+
 /// `units.md` — dimensioned literals and the rejected forms.
 pub(crate) const UNITS_CHUNK_PATH: &str = concat!(chunks_dir!(), "/units.md");
 
@@ -57,7 +60,7 @@ pub(crate) const CONSTRAINTS_CHUNK_PATH: &str = concat!(chunks_dir!(), "/constra
 /// named `chunk_file_count_is_exact_not_slack`, so a diff that legitimately
 /// adds a chunk gets a message telling it to re-measure rather than a vacuity
 /// warning describing a bug that did not happen.
-pub(crate) const CHUNK_FILE_COUNT: usize = 20;
+pub(crate) const CHUNK_FILE_COUNT: usize = 21;
 
 /// The running checkout's repo root — what every repo-relative path in this
 /// binary resolves against.
