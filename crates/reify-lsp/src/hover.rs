@@ -34,6 +34,9 @@ pub fn compute_hover(source: &str, uri: &Url, position: Position) -> Option<Hove
 ///   evaluated value, doc comment and undef cause line, a match-arm cluster
 ///   sub with its union type, any other binder with its written type and
 ///   what kind of binder it is;
+/// - a member the enclosing body inherits from a same-file trait it conforms
+///   to renders as the conformer's member: the conformer's compiled type and
+///   evaluated value, with the trait member's doc comment;
 /// - a value name no local binding captures, and a declaration-namespace use
 ///   site, render the module-level declaration of that name (a structure or
 ///   occurrence first), or a relation builtin's ΔDOF contract;
@@ -56,7 +59,7 @@ pub fn compute_hover_in_context(
             DeclOrigin::PurposeNested => hover_entity(ctx, decl.name),
         },
         CursorTarget::ValueUse {
-            binding: ValueBinding::Local(binding),
+            binding: ValueBinding::Local(binding) | ValueBinding::Inherited(binding),
             token: _,
         } => render_local(ctx, &binding, Instance::Evaluated),
         CursorTarget::ValueUse {

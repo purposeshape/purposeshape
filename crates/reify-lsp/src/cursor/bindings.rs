@@ -3,8 +3,8 @@
 
 use reify_ast::{
     ConstraintDef, Declaration, DefaultDecl, Expr, ExprKind, FieldDef, FieldSource, FnDef,
-    JointDef, MAX_MEMBER_NESTING_DEPTH, MatchPattern, MemberDecl, ParsedModule, PurposeParam,
-    ScopeOrigin, TypeExpr, UnitDecl,
+    JointDef, MAX_MEMBER_NESTING_DEPTH, MatchPattern, MemberDecl, MemberScope, ParsedModule,
+    PurposeParam, ScopeOrigin, TraitBoundRef, TraitDecl, TypeExpr, UnitDecl,
 };
 use reify_core::SourceSpan;
 
@@ -96,6 +96,9 @@ enum UnitBody<'a> {
         members: &'a [MemberDecl],
         purpose_params: &'a [PurposeParam],
         span: SourceSpan,
+        /// The member lists of the same-file traits the body conforms to, in
+        /// merge order: what [`BindingUnit::inherited_binding`] reads.
+        inherited: Vec<&'a [MemberDecl]>,
     },
     Function(&'a FnDef),
     Constraint(&'a ConstraintDef),
@@ -116,9 +119,9 @@ pub(crate) fn unit_at(parsed: &ParsedModule, offset: usize) -> Option<BindingUni
     let decl = enclosing_decl_at(&parsed.declarations, offset)?;
     let (owner, body) = match decl {
         Declaration::Structure(_) | Declaration::Occurrence(_) | Declaration::Trait(_) => {
-            return member_unit(parsed, offset, &[]);
+            return member_unit(parsed, decl, offset, &[]);
         }
-        Declaration::Purpose(p) => return member_unit(parsed, offset, &p.params),
+        Declaration::Purpose(p) => return member_unit(parsed, decl, offset, &p.params),
         Declaration::Function(f) => (f.name.as_str(), UnitBody::Function(f)),
         Declaration::Constraint(c) => (c.name.as_str(), UnitBody::Constraint(c)),
         Declaration::Joint(j) => (j.name.as_str(), UnitBody::Joint(j)),
@@ -133,10 +136,11 @@ pub(crate) fn unit_at(parsed: &ParsedModule, offset: usize) -> Option<BindingUni
     Some(BindingUnit { owner, body })
 }
 
-/// The unit of the member scope holding `offset`, or of the associated
-/// function holding it.
+/// The unit of the member scope of `decl` holding `offset`, or of the
+/// associated function holding it.
 fn member_unit<'a>(
     parsed: &'a ParsedModule,
+    decl: &'a Declaration,
     offset: usize,
     purpose_params: &'a [PurposeParam],
 ) -> Option<BindingUnit<'a>> {
@@ -156,13 +160,63 @@ fn member_unit<'a>(
     } else {
         &[]
     };
+    let inherited = conformed_trait_names(decl, &scope)
+        .into_iter()
+        .filter_map(|name| same_file_trait(parsed, name))
+        .map(|trait_decl| trait_decl.members.as_slice())
+        .collect();
     Some(BindingUnit {
         owner: scope.owner,
         body: UnitBody::Members {
             members: scope.members,
             purpose_params,
             span: scope.span,
+            inherited,
         },
+    })
+}
+
+/// The names of the traits the member body `scope` of `decl` conforms to, in
+/// bound order: a structure's or an occurrence's trait bounds, including a
+/// purpose-nested structure's own. Any other body conforms to none.
+fn conformed_trait_names<'a>(decl: &'a Declaration, scope: &MemberScope<'_>) -> Vec<&'a str> {
+    let bounds: &[TraitBoundRef] = match decl {
+        Declaration::Structure(s) => &s.trait_bounds,
+        Declaration::Occurrence(o) => &o.trait_bounds,
+        Declaration::Purpose(p) => match scope.origin {
+            ScopeOrigin::NestedStructure => p
+                .structures
+                .iter()
+                .find(|s| s.span == scope.span)
+                .map_or(&[], |s| s.trait_bounds.as_slice()),
+            ScopeOrigin::DeclarationBody => &[],
+        },
+        Declaration::Trait(_)
+        | Declaration::Import(_)
+        | Declaration::Enum(_)
+        | Declaration::Function(_)
+        | Declaration::Field(_)
+        | Declaration::Constraint(_)
+        | Declaration::Unit(_)
+        | Declaration::TypeAlias(_)
+        | Declaration::Default(_)
+        | Declaration::Module(_)
+        | Declaration::Joint(_) => &[],
+    };
+    bounds.iter().map(|bound| bound.name.as_str()).collect()
+}
+
+/// The first trait declared in this document under `name`, or `None` when
+/// none is (an imported or misspelled trait).
+fn same_file_trait<'a>(parsed: &'a ParsedModule, name: &str) -> Option<&'a TraitDecl> {
+    parsed.declarations.iter().find_map(|decl| {
+        if let Declaration::Trait(t) = decl
+            && t.name == name
+        {
+            Some(t)
+        } else {
+            None
+        }
     })
 }
 
@@ -177,6 +231,39 @@ impl<'a> BindingUnit<'a> {
             | UnitBody::Field(_)
             | UnitBody::Unit(_)
             | UnitBody::Default(_) => &[],
+        }
+    }
+
+    /// The member `name` the unit inherits from a same-file trait it conforms
+    /// to: a top-level param, let or auto of the first such trait declaring
+    /// it, owned by the conformer and visible across its body. `None` for a
+    /// unit that is no member body.
+    pub(crate) fn inherited_binding(&self, name: &str, source: &str) -> Option<Binding<'a>> {
+        match &self.body {
+            UnitBody::Members {
+                members: _,
+                purpose_params: _,
+                span,
+                inherited,
+            } => inherited.iter().find_map(|trait_members| {
+                collect_bindings(trait_members, self.owner, name, source)
+                    .into_iter()
+                    .rev()
+                    .find(|b| {
+                        b.depth == 0
+                            && matches!(
+                                b.kind,
+                                BindingKind::Param | BindingKind::Let | BindingKind::Auto
+                            )
+                    })
+                    .map(|b| Binding { region: *span, ..b })
+            }),
+            UnitBody::Function(_)
+            | UnitBody::Constraint(_)
+            | UnitBody::Joint(_)
+            | UnitBody::Field(_)
+            | UnitBody::Unit(_)
+            | UnitBody::Default(_) => None,
         }
     }
 
@@ -253,6 +340,7 @@ impl<'a> BindingUnit<'a> {
                 members,
                 purpose_params,
                 span,
+                inherited: _,
             } => {
                 for p in purpose_params.iter().filter(|p| p.name == name) {
                     let token = name_token_span(source, p.span, name);

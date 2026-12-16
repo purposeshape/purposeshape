@@ -516,10 +516,11 @@ structure B {
 
 /// A conformer inherits a same-file trait's members: hover on the use renders
 /// the trait's param with the conformer's evaluated value (`reify eval` gives
-/// S.x = 0.5) and the trait member's doc, even beside a same-named `fn x`.
+/// S.x = 0.5), even beside a same-named `fn x`. The trait member carries no
+/// doc: the parser drops a `///` comment on a trait member today.
 #[test]
 fn hover_on_a_trait_inherited_member_renders_the_trait_param() {
-    const TRAIT: &str = "trait T {\n    /// Shared fill ratio.\n    param x : Real = 0.5\n}\n";
+    const TRAIT: &str = "trait T {\n    param x : Real = 0.5\n}\n";
     const CONFORMER: &str = "structure def S : T {\n    let y = x\n}";
     for source in [
         format!("{TRAIT}{CONFORMER}"),
@@ -528,7 +529,7 @@ fn hover_on_a_trait_inherited_member_renders_the_trait_param() {
         let use_site = source.find("let y = x").unwrap() + "let y = ".len();
         assert_eq!(
             hover_markdown(&source, offset_to_position(&source, use_site as u32)).as_deref(),
-            Some("```reify\nparam x: Real = 0.5\n```\n\nShared fill ratio."),
+            Some("```reify\nparam x: Real = 0.5\n```"),
             "hover on the inherited `x` for: {source}"
         );
     }

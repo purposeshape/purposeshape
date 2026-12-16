@@ -77,11 +77,14 @@ pub(crate) enum DeclOrigin<'a> {
 #[derive(Debug)]
 pub(crate) enum ValueBinding<'a> {
     Local(Binding<'a>),
-    /// No local binding captures the name, so it is read as a module-level
-    /// name. The binding model does not hold the members a conforming
-    /// structure inherits from a trait, so a use of one of those lands here
-    /// as well. A name inside text the parse lost (see [`lost_to_recovery`])
-    /// is read as module-level too, without a local-binding lookup.
+    /// A member the enclosing body inherits from a same-file trait it conforms
+    /// to, which no binding of its own captures: owned by the conformer, sited
+    /// in the trait.
+    Inherited(Binding<'a>),
+    /// No local or inherited binding captures the name, so it is read as a
+    /// module-level name. A name inside text the parse lost (see
+    /// [`lost_to_recovery`]) is read as module-level too, without a
+    /// local-binding lookup.
     ModuleLevel {
         name: &'a str,
     },
@@ -263,7 +266,9 @@ fn decl_name_at<'a>(
 
 /// What the identifier at `offset` is inside a binding unit's expressions:
 /// the innermost expression there decides, and a derived sub's prototype
-/// token is a use of the sub it names.
+/// token is a use of the sub it names. A value use resolves to the unit's own
+/// binding first, then to a member it inherits from a conformed trait, and
+/// only then to a module-level name.
 fn value_use_at<'a>(
     unit: &BindingUnit<'a>,
     source: &str,
@@ -275,7 +280,10 @@ fn value_use_at<'a>(
     let value_use = || CursorTarget::ValueUse {
         binding: match resolve_use(offset, bindings) {
             Some(index) => ValueBinding::Local(bindings[index].clone()),
-            None => ValueBinding::ModuleLevel { name: word },
+            None => match unit.inherited_binding(word, source) {
+                Some(inherited) => ValueBinding::Inherited(inherited),
+                None => ValueBinding::ModuleLevel { name: word },
+            },
         },
         token,
     };
