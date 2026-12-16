@@ -45,6 +45,69 @@ and no `type` declaration, `Torque` included. Two pairs are two names for one di
 <!-- NAMED-DIMENSIONS -->
 `Length`, `Mass`, `Time`, `Current`, `Temperature`, `AmountOfSubstance`, `LuminousIntensity`, `Angle`, `SolidAngle`, `Money`, `Area`, `Volume`, `Frequency`, `Force`, `Energy`, `Power`, `Pressure`, `Voltage`, `Charge`, `Capacitance`, `Resistance`, `Conductance`, `Inductance`, `MagneticFlux`, `MagneticFluxDensity`, `LuminousFlux`, `Illuminance`, `AbsorbedDose`, `AngularVelocity`, `DynamicViscosity`, `MomentOfInertia`, `Density`, `Velocity`, `Acceleration`, `ForceDensity`, `ThermalConductivity`, `SpecificHeat`, `ThermalExpansion`, `ElectricResistivity`, `ElectricalConductivity`, `DielectricStrength`, `Stiffness`, `TranslationalStiffness`, `RotationalStiffness`, `Torque`, `RotationalDamping`, `TranslationalDamping`, `AbsorptionCoeff`, `Curvature`, `FractureToughness`, `Impulse`, `Momentum`, `AngularAcceleration`.
 
+## What Reify Prints, Reify Reads
+
+Every unit label Reify prints, whether in `reify eval` output, in a diagnostic or in the GUI's unit
+picker, reads back as the same dimension and scale. `reify eval` prints a torque as
+`5 m^2·kg·s^-2·rad^-1`. Glued to its number with no space, `5m^2·kg·s^-2·rad^-1` is the same torque,
+so a printed value can be pasted back into a file.
+
+`·` (U+00B7, the middle dot) is accepted as unit multiplication, so a pasted `5N·m/rad` is
+`5N*m/rad`. It is a unit operator only: `5 · 3` is a syntax error. Write `*` between numbers.
+
+The curated labels, meaning the GUI's unit ladders and the `@display` vocabulary, are plain ASCII:
+`mm^2`, `kg/m^3`, `g/cm^3`, and `L` for litres. Superscript characters are not read there.
+
+**`@display` labels changed spelling.** `@display("mm^2")` is now the accepted spelling.
+`@display("mm²")`, which was accepted before the labels became ASCII, is now an error that names the
+fix:
+
+```text
+@display("mm²") is not a valid display unit for dimension Area; did you mean "mm^2"?
+```
+
+No `.ri` file in this repository used a superscript label, so nothing shipped needed changing.
+
+```reify
+import std.prelude
+
+structure def Tank {
+    @display("mm^2")
+    let port_area : Area = 20mm * 30mm
+    @display("kg/m^3")
+    param density : Density = 7850kg/m^3
+    @display("L")
+    param capacity : Volume = 2L
+
+    // A pasted middle dot, and a label exactly as `reify eval` prints it.
+    param pasted  : Torque = 5N·m/rad
+    param printed : Torque = 5m^2·kg·s^-2·rad^-1
+}
+```
+
+```reify-invalid
+structure def OldLabel {
+    @display("mm²")
+    let port_area : Area = 20mm * 30mm
+}
+```
+
+<!-- SYNC: which claim in this section is pinned by an executable test, and which is prose.
+     Same format as the SYNC notes above: every cite WHOLE on ONE line as `<path>::<fn_name>`.
+
+  every label a unit surface emits reads back to its dimension and scale — PINNED by
+    crates/reify-compiler/tests/harness_units/unit_label_round_trip.rs::every_label_a_unit_surface_emits_reads_back_to_its_dimension_and_scale
+  `·` is unit multiplication, matching its `*` twin — PINNED by
+    crates/reify-compiler/tests/harness_units/unit_middot_mul_tests.rs::middot_shapes_no_other_layer_covers_match_their_star_twins
+  `L` is a Volume unit — PINNED by
+    crates/reify-compiler/tests/harness_units/volume_unit_tests.rs::l_litre_unit_resolves_to_volume
+  the ASCII @display vocabulary, and the did-you-mean hint on a superscript label — PINNED by
+    crates/reify-compiler/src/annotations/display.rs::display_label_vocabulary_is_ascii_after_the_curated_relabel
+    crates/reify-compiler/src/annotations/display.rs::superscript_display_label_error_hints_the_ascii_spelling
+  the whole quoted @display message as `reify check` renders it, `5 · 3` being a syntax error,
+    and the `reify eval` rendering of a torque — UNPINNED here; measured with the 2026-12-15
+    release binary. -->
+
 ## Temperature Handling
 
 `degC` and `degF` are offset units:

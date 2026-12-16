@@ -1004,8 +1004,8 @@ fn named_dimension_list_is_exactly_the_registry() {
 /// a lowered floor is a SYNC row that has quietly stopped claiming anything. How
 /// to re-measure one — and why a batched sweep under-reports — is stated once,
 /// next to `geometry_chunk_smoke.rs::MINIMUM_FN_CITES`, not repeated here.
-const MINIMUM_FN_CITES: usize = 37;
-const MINIMUM_RS_FILES: usize = 17;
+const MINIMUM_FN_CITES: usize = 42;
+const MINIMUM_RS_FILES: usize = 21;
 const MINIMUM_RI_FILES: usize = 3;
 
 /// Every test units.md cites as PINNING a claim must still exist.
