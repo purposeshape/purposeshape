@@ -317,6 +317,35 @@ fn a_trait_inherited_member_resolves_to_the_trait_member_owned_by_the_conformer(
     let xs = word_occurrences(source, "x");
     assert_eq!(xs.len(), 3, "T's param x, S's guarded param x, S's use");
     assert_local(source, &parsed, xs[2], "x", BindingKind::Param, xs[1]);
+
+    // g. Merge order, as `reify eval` answers it: of two bounds declaring the
+    // name, the first bound's wins (`S : A + B` evaluates S.y = 1, `S : B + A`
+    // S.y = 2), whatever order the traits are declared in.
+    for (bounds, winner) in [("A + B", 0), ("B + A", 1)] {
+        let source = format!(
+            "trait A {{\n    param x : Real = 1.0\n}}\ntrait B {{\n    param x : Real = 2.0\n}}\nstructure def S : {bounds} {{\n    let y = x\n}}"
+        );
+        let parsed = parse_clean(&source);
+        let xs = word_occurrences(&source, "x");
+        assert_eq!(xs.len(), 3, "{bounds}: A's x, B's x, S's use");
+        assert_inherited(
+            &source,
+            &parsed,
+            xs[2],
+            "x",
+            BindingKind::Param,
+            xs[winner],
+            "S",
+        );
+    }
+
+    // h. A refinement's member comes before the refining trait's own
+    // redeclaration (`reify eval` answers S.y = 1, U's default).
+    let source = "trait U {\n    param x : Real = 1.0\n}\ntrait T : U {\n    param x : Real = 2.0\n}\nstructure def S : T {\n    let y = x\n}";
+    let parsed = parse_clean(source);
+    let xs = word_occurrences(source, "x");
+    assert_eq!(xs.len(), 3, "U's x, T's x, S's use");
+    assert_inherited(source, &parsed, xs[2], "x", BindingKind::Param, xs[0], "S");
 }
 
 // --- ValueUse: names no local binding captures ---
