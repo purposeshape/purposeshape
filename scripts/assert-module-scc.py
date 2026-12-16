@@ -40,9 +40,15 @@ Blind spots, where a real dependency is not measured:
     - a module reached without a crate-root path: through a glob import
       (`use crate::*`, or `use super::*` in a top-level file), or through a
       path a macro writes (`$crate::m` counts in the defining file only);
+    - a module reached through a crate-root `pub use` re-export: a
+      `crate::Item` path where lib.rs re-exports Item from m (including a
+      `pub use m::*` glob) has the item, not m, as its head, so no edge to
+      m is measured;
     - a production `#[path = "…"] mod m;`, whose file is attributed by its
       location on disk rather than to m.
-reify-compiler is excluded for the first reason until S7 κ.
+In reify-compiler, clippy::wildcard_imports denies new globs and the
+`crate_root_reexport_paths` count in tests/infra/test_compiler_namespace_ratchet.py
+holds re-export paths at 0.
 
 The gate runs `check` from crates/reify-build-utils/tests/module_scc_ratchet.rs:
 always in the merge gate, but in a per-task lane only when reify-build-utils is

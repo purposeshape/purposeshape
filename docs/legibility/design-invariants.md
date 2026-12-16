@@ -80,7 +80,7 @@ requires a census row in the same change.**
 | doc-chunk ↔ registry truth | PDOCCOVER | shipped |
 | `dimensionless_scalar()` reintroduction | PDSSENTINEL | shipped |
 | layer-rule imports | PLAYER retired; crate layering is gated on declared Cargo edges by `scripts/assert-crate-dag.sh` and `scripts/assert-crate-strata.py` (`docs/notes/jcodemunch-player-determination.md`) | retired (task 6116) |
-| intra-crate module import cycles | module_scc_ratchet (INV-ARCH-1; reify-compiler excluded until S7 κ) | shipped |
+| intra-crate module import cycles | module_scc_ratchet (INV-ARCH-1) | shipped |
 | delegating GeometryKernel impls' capability accessors | the delegation lint (INV-GEO-5) | shipped (flat capability methods unchecked until ε₅) |
 | tracked integration-test files are cargo test targets (INV-TEST-1) | `scripts/harness_layout.py check` (registered, test-entry-shape) via `tests/infra/test_harness_layout.sh` at every tier, plus the task-tier selector; the standalone set's growth held by the `check-registration` planner step; every `.rs` under a harness unit's directory held a dep-info prerequisite by the `scripts/harness_layout.py check-dep-info` planner step right after the debug nextest pass at merge/background | shipped |
 | code-less `Diagnostic::error`/`warning` sites | PDIAG | shipped |
@@ -698,8 +698,8 @@ that reach the crate root) appears or grows. A shrink
 or dissolution lowers the committed baseline in the same diff, so it is
 recorded, not silent. Universe, edges and production text: PRD
 `docs/prds/v0_6/dependency-invalidation-stratum.md` §5.1 (not restated
-here). reify-compiler is excluded until S7 κ: its glob imports hide
-edges from the rule.
+here). reify-compiler has been measured since #8657, after κ #8636
+removed its crate-root globs; its rows live in the baseline file.
 
 **Checkable design question(s)**: Does this change add a `crate::<m>`
 reference to `<m>` from a module that `<m>` already reaches, so that an

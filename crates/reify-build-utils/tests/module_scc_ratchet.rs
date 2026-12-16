@@ -736,4 +736,13 @@ fn workspace_module_sccs_match_the_committed_baseline() {
          and how to lower a baseline row.\n{}",
         describe(&out)
     );
+    assert!(
+        stdout_of(&out).contains("excluded: none"),
+        "INV-ARCH-1's row in docs/invariants.md states that the ratchet measures \
+         every workspace crate, so an `excluded` entry in \
+         scripts/module-scc-baseline.json makes that row false. Measure the crate \
+         instead (empty its `excluded` entry and add its row with `print`, recipe \
+         in `--help`), or change this assertion and that row in the same diff.\n{}",
+        describe(&out)
+    );
 }
