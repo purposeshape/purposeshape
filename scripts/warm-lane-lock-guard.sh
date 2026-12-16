@@ -205,8 +205,9 @@ fi
 #
 # `--mount` is the WORKTREES DIR. That is the value dark-factory passes to every
 # warm-lane script (str(self.worktree_base)) — the same convention
-# scripts/warm-lane-gc.sh:120-136 documents for its own WORKTREES_DIR
-# assignment. On the real host: --mount=/home/leo/src/warm-lanes/worktrees, so
+# scripts/warm-lane-gc.sh's header documents for its own WORKTREES_DIR
+# assignment (its "Design notes": "--mount is the dark-factory consumer
+# interface"). On the real host: --mount=/home/leo/src/warm-lanes/worktrees, so
 # the _merge-verify lock is /home/leo/src/warm-lanes/worktrees/_merge-verify.lock.
 # The path is derived by scripts/lib_lane_lock.sh's lane_lock_path, the one
 # owner of the lane-lock path (task 8624); LOCK_PATH stays the test seam.

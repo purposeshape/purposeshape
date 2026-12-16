@@ -363,7 +363,8 @@ which is throttle, not requeue.
 **Lock derivation** is `<mount>/<lane>.lock`, a **sibling** of the lane dir,
 byte-matching DF's `lane_lock_path()`. `--mount` is the *worktrees dir* — the
 value DF already passes to every warm-lane script (`str(self.worktree_base)`;
-see `scripts/warm-lane-gc.sh:120-136`). Getting this wrong yields a guard that
+see `scripts/warm-lane-gc.sh`'s header, "Design notes": "--mount is the
+dark-factory consumer interface"). Getting this wrong yields a guard that
 reports IDLE forever, so it is pinned by exact string equality plus a decoy test
 (`tests/infra/test_warm_lane_lock_guard.sh`, block E). The derivation goes
 through `scripts/lib_lane_lock.sh`'s `lane_lock_path`, and the guard warns on
