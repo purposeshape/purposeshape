@@ -31,11 +31,34 @@
 //! decision DD-4; task #7082 owns honouring or rejecting the override).
 
 use reify_core::Diagnostic;
-use reify_ir::honored_set::{HonoredSetDeclaration, InapplicableParam};
+use reify_ir::honored_set::{HonoredSetDeclaration, IgnoredParam, InapplicableParam};
 use reify_ir::{OpaqueState, Value};
 
 use super::load_cases::{LoadCaseParts, LoadCaseSweep, run_load_cases};
+use super::stdlib_inputs::{BucklingOptions, DecodeStdlibInput, check_honored_set};
 use crate::{CancellationHandle, ComputeOutcome, RealizationReadHandle};
+
+/// INV-PD-1's C1 declaration of what `solver::buckling_multi_case` does with
+/// its shared `BucklingOptions`: every case forwards them to
+/// `solver::buckling`, whose kernel reads the honored params (`sigma` since
+/// #7260). Enforced once, before any case solves.
+#[rustfmt::skip]
+pub(crate) const BUCKLING_MULTI_CASE_OPTIONS_HONORED_SET: HonoredSetDeclaration = HonoredSetDeclaration {
+    trampoline: "solver::buckling_multi_case",
+    structure: "BucklingOptions",
+    honored: &[
+        "n_modes",
+        "tol",
+        "max_iters",
+        "element_order",
+        "sigma",
+    ],
+    ignored: &[
+        IgnoredParam { param: "mode", owner: 7179 },
+        IgnoredParam { param: "auto_dense", owner: 7179 },
+    ],
+    not_applicable: &[],
+};
 
 /// INV-PD-1's C1 declaration of what `solver::buckling_multi_case` does with
 /// each `LoadCase` param: a case's `options` is an `ElasticOptions`, which no
@@ -91,9 +114,20 @@ pub fn solve_buckling_multi_case_trampoline(
 
     let material_and_dims = &value_inputs[0..4];
     let shared_options = &value_inputs[5];
+    // Decode first, so a malformed option is reported as malformed rather
+    // than as not honored; each case still receives the raw value.
+    if let Err(err) = BucklingOptions::decode(shared_options) {
+        return err.into_failed(SWEEP.label);
+    }
+    let pre_sweep =
+        match check_honored_set(shared_options, &BUCKLING_MULTI_CASE_OPTIONS_HONORED_SET) {
+            Ok(warnings) => warnings,
+            Err(err) => return err.into_failed(SWEEP.label),
+        };
     run_load_cases(
         &SWEEP,
         &value_inputs[4],
+        pre_sweep,
         // A case's options override is not applicable here: the sweep's
         // LoadCase declaration warns for it, and every case gets the shared
         // BucklingOptions.

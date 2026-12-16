@@ -61,6 +61,11 @@ fn eval_column(case_options: &str, buckling_options: &str) -> (ExitStatus, Strin
     common::run_subcommand("eval", &path.to_string_lossy())
 }
 
+/// Case "a" solved, as the result line prints it. A bare `BucklingResult`
+/// would also match the enclosing `MultiCaseBucklingResult` of a refused
+/// sweep, which holds no case.
+const SOLVED_CASE: &str = r#""a": BucklingResult"#;
+
 /// The `BucklingMultiCaseOptions.result = ` line of `stdout`.
 fn result_line(stdout: &str) -> &str {
     let cell = "BucklingMultiCaseOptions.result = ";
@@ -93,7 +98,7 @@ fn eval_warns_that_a_case_options_has_no_effect_on_a_buckling_sweep() {
     }
     let result = result_line(&stdout);
     assert!(
-        result.contains("BucklingResult"),
+        result.contains(SOLVED_CASE),
         "the case still solves and prints its BucklingResult: {result}"
     );
 }
@@ -112,7 +117,7 @@ fn eval_is_silent_when_no_case_sets_options() {
     );
     let result = result_line(&stdout);
     assert!(
-        result.contains("BucklingResult"),
+        result.contains(SOLVED_CASE),
         "the case solves and prints its BucklingResult: {result}"
     );
 }
@@ -133,7 +138,7 @@ fn eval_refuses_an_unhonored_buckling_mode_naming_its_owner() {
     }
     let result = result_line(&stdout);
     assert!(
-        !result.contains("BucklingResult"),
+        !result.contains(SOLVED_CASE),
         "a refused sweep prints no solved BucklingResult: {result}"
     );
 }

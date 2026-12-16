@@ -175,6 +175,7 @@ pub fn solve_multi_case_trampoline(
     run_load_cases(
         &SWEEP,
         cases_val,
+        Vec::new(),
         |parts| {
             let effective_options = parts
                 .options_override

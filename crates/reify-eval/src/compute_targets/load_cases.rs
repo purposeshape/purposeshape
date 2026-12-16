@@ -45,6 +45,9 @@ pub(super) struct LoadCaseParts {
 /// not-applicable param set off its default warns, and an ignored one so set
 /// fails the sweep at that case.
 ///
+/// `pre_sweep_diagnostics` were raised before the sweep; every outcome it
+/// reaches carries them first.
+///
 /// Returns `Completed` with every case's result keyed by its name (a
 /// duplicate name keeps the later result and warns), or `Cancelled` as soon as
 /// cancellation is observed. Any other outcome is `Failed`, and a `Failed`
@@ -53,20 +56,19 @@ pub(super) struct LoadCaseParts {
 pub(super) fn run_load_cases(
     sweep: &LoadCaseSweep,
     cases_val: &Value,
+    pre_sweep_diagnostics: Vec<Diagnostic>,
     per_case_inputs: impl Fn(LoadCaseParts) -> Vec<Value>,
     realization_inputs: &[RealizationReadHandle],
     cancellation: &CancellationHandle,
 ) -> ComputeOutcome {
+    let mut results = CaseResults {
+        diagnostics: pre_sweep_diagnostics,
+        ..CaseResults::default()
+    };
     let cases = match non_empty_cases(sweep, cases_val) {
         Ok(cases) => cases,
-        Err(diagnostic) => {
-            return ComputeOutcome::Failed {
-                diagnostics: vec![diagnostic],
-                structured_detail: vec![],
-            };
-        }
+        Err(diagnostic) => return results.failed(vec![diagnostic], vec![]),
     };
-    let mut results = CaseResults::default();
     for case_val in cases {
         if cancellation.is_cancelled() {
             return ComputeOutcome::Cancelled;
