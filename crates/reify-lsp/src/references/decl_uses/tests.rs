@@ -1,5 +1,6 @@
 use super::*;
 use crate::test_fixtures::{occurrences, span_of};
+use reify_ast::{Declaration, MemberDecl};
 use reify_core::ModulePath;
 
 // --- κ step-1 (task 4210): single-file structure-name collector ---

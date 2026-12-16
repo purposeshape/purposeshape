@@ -5,27 +5,19 @@ use reify_compiler::program;
 use reify_compiler::{CompiledModule, CompiledTypeAlias, CompiledUnit, EntityKind, ValueCellKind};
 use reify_constraints::SimpleConstraintChecker;
 use reify_eval::CheckResult;
-use reify_ast::{Declaration, ParsedModule, find_named_member_span};
-use reify_core::{SourceSpan, Type, ValueCellId};
+use reify_ast::ParsedModule;
+use reify_core::{Type, ValueCellId};
 use reify_ir::Value;
 use tower_lsp::lsp_types::Url;
 
 use crate::decl_oracle::innermost_member_scope_at;
 
-/// Information about a member declaration (param, let, or auto).
-pub struct MemberInfo<'a> {
-    /// The member name.
-    pub name: &'a str,
+/// The compiled value cell of an entity member: its kind and resolved type.
+pub struct ValueCellInfo<'a> {
     /// Whether this is a Param, Let, or Auto.
     pub kind: ValueCellKind,
     /// The resolved type from the compiled module.
     pub cell_type: &'a Type,
-    /// Source span from the parsed module (accurate tree-sitter byte offsets).
-    pub span: SourceSpan,
-    /// Doc comment text from the parsed AST, if present.
-    pub doc: Option<&'a str>,
-    /// The name of the owning structure/occurrence declaration.
-    pub decl_name: &'a str,
 }
 
 /// Summary of a top-level entity declaration (structure or occurrence) with member counts.
@@ -206,60 +198,23 @@ impl AnalysisContext {
         }
     }
 
-    /// Find a member declaration by name, returning combined info from
-    /// parsed (span) and compiled (kind, type) modules.
+    /// The compiled value cell of `member` in the template named `owner`.
     ///
-    /// When `enclosing_decl` is `Some`, only the named declaration is searched.
-    /// When `None`, returns the first match across all declarations.
+    /// The compiler separates members into two collections: the template's
+    /// `value_cells` (top-level params, lets and autos) and its
+    /// `guarded_groups` (members declared inside `where cond { ... } else
+    /// { ... }` blocks, flattened with parent-guard pointers, so a flat walk
+    /// visits every nesting depth). Both are searched.
     ///
-    /// Returns `None` if no value cell with that name exists.
-    pub fn find_member_decl(
-        &self,
-        name: &str,
-        enclosing_decl: Option<&str>,
-    ) -> Option<MemberInfo<'_>> {
-        // Get the span, doc, and owning declaration name from the parsed module
-        let (span, doc, decl_name) = self.find_parsed_member_span_and_doc(name, enclosing_decl)?;
-
-        // Find type info from the compiled module, scoped to the same declaration.
-        for template in &self.compiled.templates {
-            if template.name != decl_name {
-                continue;
-            }
-            if let Some(vc) = template.all_value_cells().find(|vc| vc.id.member == name) {
-                return Some(MemberInfo {
-                    name: &vc.id.member,
-                    kind: vc.kind,
-                    cell_type: &vc.cell_type,
-                    span,
-                    doc,
-                    decl_name,
-                });
-            }
-        }
-
-        None
-    }
-
-    /// Find the source span, doc comment, and owning declaration name for a
-    /// named member in the parsed module.
-    ///
-    /// When `enclosing_decl` is `Some`, only the member scope owned by the
-    /// entity of that name is searched; otherwise every member scope is
-    /// searched in order.
-    fn find_parsed_member_span_and_doc(
-        &self,
-        name: &str,
-        enclosing_decl: Option<&str>,
-    ) -> Option<(SourceSpan, Option<&str>, &str)> {
-        self.parsed
-            .declarations
-            .iter()
-            .flat_map(Declaration::member_scopes)
-            .filter(|scope| enclosing_decl.is_none_or(|target| scope.owner == target))
-            .find_map(|scope| {
-                find_named_member_span(scope.members, name)
-                    .map(|info| (info.span, info.doc, scope.owner))
+    /// Returns `None` if no such template or value cell exists.
+    pub fn value_cell(&self, owner: &str, member: &str) -> Option<ValueCellInfo<'_>> {
+        let template = self.compiled.templates.iter().find(|t| t.name == owner)?;
+        template
+            .all_value_cells()
+            .find(|vc| vc.id.member == member)
+            .map(|vc| ValueCellInfo {
+                kind: vc.kind,
+                cell_type: &vc.cell_type,
             })
     }
 
@@ -405,8 +360,7 @@ impl AnalysisContext {
     /// Synthesise the union type for a match-arm cluster member named `name`.
     ///
     /// When `enclosing_decl` is `Some`, only the named template is searched;
-    /// when `None`, returns the first match across all templates (mirrors the
-    /// scoping contract of [`AnalysisContext::find_member_decl`]).
+    /// when `None`, returns the first match across all templates.
     ///
     /// A cluster member's union is a freshly-built `Type::Union(arms[].arm_type.clone())`
     /// with no home in the compiled module, so it is returned by value rather
@@ -417,10 +371,9 @@ impl AnalysisContext {
     /// - `enclosing_decl` is `Some` but the named template doesn't exist, or
     /// - no group with the given `name` is present in `match_arm_groups`.
     ///
-    /// This is the fallback used by `compute_hover_in_context` after
-    /// `find_member_decl` misses — cluster subs live in `sub_components`, not
-    /// `value_cells`/`guarded_groups`, so `find_member_decl` always misses them
-    /// (task #3567).
+    /// Hover renders a `sub` binding through this: cluster subs live in
+    /// `sub_components`, not `value_cells`/`guarded_groups`, so
+    /// [`AnalysisContext::value_cell`] never finds them (task #3567).
     pub fn find_match_arm_group_union(
         &self,
         name: &str,
@@ -511,6 +464,7 @@ mod multi_file_tests;
 mod tests {
     use super::*;
     use crate::test_fixtures::test_uri;
+    use reify_ast::find_named_member_span;
     use reify_core::{DiagnosticCode, DimensionVector, ModulePath, Severity};
     use tower_lsp::lsp_types::Url;
 
@@ -846,7 +800,7 @@ structure S : Rigid {
     /// span and doc lookups; a file document's compile still re-parses `source`
     /// through `compile_program`. Equivalence is asserted on the public
     /// accessors hover/completion/goto-def actually rely on (compiled templates,
-    /// `find_member_decl`, `entity_names`), not on private fields.
+    /// `value_cell`, `entity_names`), not on private fields.
     #[test]
     fn analysis_context_from_parsed_matches_new() {
         let source = reify_test_support::bracket_source();
@@ -862,17 +816,15 @@ structure S : Rigid {
             "from_parsed should compile templates"
         );
 
-        // find_member_decl("width", None): kind + type + span agree with `new`.
+        // value_cell("Bracket", "width"): kind + type agree with `new`.
         let m_fp = ctx_fp
-            .find_member_decl("width", None)
+            .value_cell("Bracket", "width")
             .expect("width via from_parsed");
         let m_new = ctx_new
-            .find_member_decl("width", None)
+            .value_cell("Bracket", "width")
             .expect("width via new");
-        assert_eq!(m_fp.name, m_new.name);
         assert_eq!(m_fp.kind, m_new.kind);
         assert_eq!(*m_fp.cell_type, *m_new.cell_type);
-        assert_eq!(m_fp.span, m_new.span);
 
         // entity_names(): names + member counts agree with `new`.
         let summarize = |ctx: &AnalysisContext| -> Vec<(String, usize, usize, usize)> {
@@ -884,65 +836,112 @@ structure S : Rigid {
         assert_eq!(summarize(&ctx_fp), summarize(&ctx_new));
     }
 
-    // --- find_member_decl tests ---
+    // --- value_cell tests ---
 
     #[test]
-    fn find_member_decl_width_is_param() {
-        let source = reify_test_support::bracket_source();
-        let ctx = AnalysisContext::new(source, &test_uri());
-        let info = ctx
-            .find_member_decl("width", None)
+    fn value_cell_width_is_param() {
+        let ctx = AnalysisContext::new(reify_test_support::bracket_source(), &test_uri());
+        let cell = ctx
+            .value_cell("Bracket", "width")
             .expect("width should exist");
-        assert_eq!(info.name, "width");
-        assert_eq!(info.kind, ValueCellKind::Param);
-        assert_eq!(*info.cell_type, Type::length());
-        // Span starts at the 'p' in 'param width: Length = 80mm'
-        assert_eq!(info.span.start, 28);
-        // Verify span covers the full declaration text
-        let decl_text = &source[info.span.start as usize..info.span.end as usize];
+        assert_eq!(cell.kind, ValueCellKind::Param);
+        assert_eq!(*cell.cell_type, Type::length());
+    }
+
+    #[test]
+    fn value_cell_volume_is_let() {
+        let ctx = AnalysisContext::new(reify_test_support::bracket_source(), &test_uri());
+        let cell = ctx
+            .value_cell("Bracket", "volume")
+            .expect("volume should exist");
+        assert_eq!(cell.kind, ValueCellKind::Let);
+        // Volume is width*height*thickness → Scalar with VOLUME dimension
+        assert!(matches!(cell.cell_type, Type::Scalar { .. }));
+    }
+
+    #[test]
+    fn value_cell_occurrence_param() {
+        let source = "occurrence def Joint {\n    param diameter: Length = 10mm\n}";
+        let ctx = AnalysisContext::new(source, &test_uri());
+        let cell = ctx
+            .value_cell("Joint", "diameter")
+            .expect("diameter should exist in occurrence");
+        assert_eq!(cell.kind, ValueCellKind::Param);
+        assert!(matches!(cell.cell_type, Type::Scalar { .. }));
+    }
+
+    #[test]
+    fn value_cell_nonexistent_member_returns_none() {
+        let ctx = AnalysisContext::new(reify_test_support::bracket_source(), &test_uri());
+        assert!(ctx.value_cell("Bracket", "nonexistent").is_none());
+    }
+
+    #[test]
+    fn value_cell_nonexistent_owner_returns_none() {
+        let ctx = AnalysisContext::new(reify_test_support::bracket_source(), &test_uri());
+        assert!(ctx.value_cell("NonExistent", "width").is_none());
+    }
+
+    #[test]
+    fn value_cell_is_scoped_to_its_owner() {
+        let source = "structure A {\n    param x: Length = 5mm\n}\nstructure B {\n    param x: Bool = true\n    param y: Length = 10mm\n}";
+        let ctx = AnalysisContext::new(source, &test_uri());
+        let a_x = ctx.value_cell("A", "x").expect("x should exist in A");
+        assert_eq!(*a_x.cell_type, Type::length(), "A's x is a Length");
+        let b_x = ctx.value_cell("B", "x").expect("x should exist in B");
+        assert_eq!(*b_x.cell_type, Type::Bool, "B's x is a Bool");
         assert!(
-            decl_text.contains("width") && decl_text.contains("80mm"),
-            "span should cover full param declaration, got: {decl_text:?}"
+            ctx.value_cell("A", "y").is_none(),
+            "a member of B is not a member of A"
+        );
+        assert_eq!(
+            ctx.value_cell("B", "y").map(|cell| cell.kind),
+            Some(ValueCellKind::Param)
         );
     }
 
+    /// Members declared inside `where` / `else` blocks live in the
+    /// template's flattened guarded groups, not its value cells.
     #[test]
-    fn find_member_decl_volume_is_let() {
-        let source = reify_test_support::bracket_source();
-        let ctx = AnalysisContext::new(source, &test_uri());
-        let info = ctx
-            .find_member_decl("volume", None)
-            .expect("volume should exist");
-        assert_eq!(info.name, "volume");
-        assert_eq!(info.kind, ValueCellKind::Let);
-        // Volume is width*height*thickness → Scalar with VOLUME dimension
-        assert!(matches!(info.cell_type, Type::Scalar { .. }));
-    }
-
-    #[test]
-    fn find_member_decl_occurrence_param() {
-        let source = "occurrence def Joint {\n    param diameter: Length = 10mm\n}";
-        let ctx = AnalysisContext::new(source, &test_uri());
-        let info = ctx
-            .find_member_decl("diameter", None)
-            .expect("diameter should exist in occurrence");
-        assert_eq!(info.name, "diameter");
-        assert_eq!(info.kind, ValueCellKind::Param);
-        assert!(matches!(info.cell_type, Type::Scalar { .. }));
-    }
-
-    #[test]
-    fn find_member_decl_nonexistent_returns_none() {
-        let source = reify_test_support::bracket_source();
-        let ctx = AnalysisContext::new(source, &test_uri());
-        assert!(ctx.find_member_decl("nonexistent", None).is_none());
-    }
-
-    #[test]
-    fn find_member_decl_nonexistent_decl_returns_none() {
-        let source = reify_test_support::bracket_source();
-        let ctx = AnalysisContext::new(source, &test_uri());
-        assert!(ctx.find_member_decl("width", Some("NonExistent")).is_none());
+    fn value_cell_finds_guarded_members() {
+        let rows: [(&str, &str, &str, ValueCellKind, Type); 4] = [
+            (
+                "param inside a where block",
+                "structure S {\n    param cond : Bool = true\n    where cond {\n        param guarded_x : Length = 5mm\n    }\n}",
+                "guarded_x",
+                ValueCellKind::Param,
+                Type::length(),
+            ),
+            (
+                "param inside nested where blocks",
+                "structure S {\n    param a : Bool = true\n    param b : Bool = true\n    where a {\n        where b {\n            param deep_x : Length = 1mm\n        }\n    }\n}",
+                "deep_x",
+                ValueCellKind::Param,
+                Type::length(),
+            ),
+            (
+                "let inside an else block",
+                "structure S {\n    param cond : Bool = true\n    where cond {\n        param a : Length = 1mm\n    } else {\n        let fallback = 2\n    }\n}",
+                "fallback",
+                ValueCellKind::Let,
+                Type::Int,
+            ),
+            (
+                "param declared only in the else branch",
+                "structure S {\n    param cond : Bool = true\n    where cond {\n        param only_when_true : Length = 1mm\n    } else {\n        param only_in_else : Length = 7mm\n    }\n}",
+                "only_in_else",
+                ValueCellKind::Param,
+                Type::length(),
+            ),
+        ];
+        for (label, source, member, kind, cell_type) in rows {
+            let ctx = AnalysisContext::new(source, &test_uri());
+            let cell = ctx
+                .value_cell("S", member)
+                .unwrap_or_else(|| panic!("{label}: {member} should be found"));
+            assert_eq!(cell.kind, kind, "{label}");
+            assert_eq!(*cell.cell_type, cell_type, "{label}");
+        }
     }
 
     // --- member_names tests ---
@@ -1354,241 +1353,6 @@ structure S : Rigid {
         assert_eq!(ctx.find_entity_doc("Joint"), None);
     }
 
-    #[test]
-    fn member_info_includes_doc_for_documented_param() {
-        let source = "structure Bracket {\n    /// The width.\n    param width: Length = 80mm\n}";
-        let ctx = AnalysisContext::new(source, &test_uri());
-        let info = ctx
-            .find_member_decl("width", None)
-            .expect("width should exist");
-        assert_eq!(info.doc, Some("The width."));
-    }
-
-    // --- find_member_decl inside guarded groups ---
-
-    #[test]
-    fn find_member_decl_param_inside_where_block() {
-        let source = r#"structure S {
-    param cond : Bool = true
-    where cond {
-        param guarded_x : Length = 5mm
-    }
-}"#;
-        let ctx = AnalysisContext::new(source, &test_uri());
-        let info = ctx
-            .find_member_decl("guarded_x", None)
-            .expect("guarded_x inside where block should be found");
-        assert_eq!(info.name, "guarded_x");
-        assert_eq!(info.kind, ValueCellKind::Param);
-        assert_eq!(
-            *info.cell_type,
-            Type::length(),
-            "guarded_x should have length type"
-        );
-        // Exact byte-position assertions: span must start at the 'p' in
-        // 'param guarded_x' and end immediately after '5mm'.
-        let expected_start = source.find("param guarded_x").unwrap() as u32;
-        let expected_end = (source.find("5mm").unwrap() + "5mm".len()) as u32;
-        assert_eq!(
-            info.span.start, expected_start,
-            "span.start should point at 'param guarded_x'"
-        );
-        assert_eq!(
-            info.span.end, expected_end,
-            "span.end should end after '5mm'"
-        );
-        assert_eq!(info.decl_name, "S");
-    }
-
-    #[test]
-    fn find_member_decl_nested_where_blocks() {
-        let source = r#"structure S {
-    param a : Bool = true
-    param b : Bool = true
-    where a {
-        where b {
-            param deep_x : Length = 1mm
-        }
-    }
-}"#;
-        let ctx = AnalysisContext::new(source, &test_uri());
-        let info = ctx
-            .find_member_decl("deep_x", None)
-            .expect("deep_x inside nested where blocks should be found");
-        assert_eq!(info.name, "deep_x");
-        assert_eq!(info.kind, ValueCellKind::Param);
-        assert_eq!(
-            *info.cell_type,
-            Type::length(),
-            "deep_x should have length type"
-        );
-        // Exact byte-position assertions: span must start at the 'p' in
-        // 'param deep_x' and end immediately after '1mm'. This closes
-        // the depth-2 nesting coverage gap.
-        let expected_start = source.find("param deep_x").unwrap() as u32;
-        let expected_end = (source.find("1mm").unwrap() + "1mm".len()) as u32;
-        assert_eq!(
-            info.span.start, expected_start,
-            "span.start should point at 'param deep_x'"
-        );
-        assert_eq!(
-            info.span.end, expected_end,
-            "span.end should end after '1mm'"
-        );
-        assert_eq!(info.decl_name, "S");
-    }
-
-    #[test]
-    fn find_member_decl_let_inside_else_block() {
-        let source = r#"structure S {
-    param cond : Bool = true
-    where cond {
-        param a : Length = 1mm
-    } else {
-        let fallback = 2
-    }
-}"#;
-        let ctx = AnalysisContext::new(source, &test_uri());
-        let info = ctx
-            .find_member_decl("fallback", None)
-            .expect("fallback inside else block should be found");
-        assert_eq!(info.name, "fallback");
-        assert_eq!(info.kind, ValueCellKind::Let);
-        assert_eq!(
-            *info.cell_type,
-            Type::Int,
-            "fallback (literal 2) should have Int type"
-        );
-        // Exact byte-position assertions: span must start at the 'l' in
-        // 'let fallback' and end immediately after the RHS literal '2'.
-        // Using "= 2".len() (instead of + 1) makes the literal width
-        // explicit and keeps the assertion resilient if the literal is
-        // ever widened (e.g. "= 22") during a future edit.
-        let expected_start = source.find("let fallback").unwrap() as u32;
-        let expected_end = (source.find("= 2").unwrap() + "= 2".len()) as u32;
-        assert_eq!(
-            info.span.start, expected_start,
-            "span.start should point at 'let fallback'"
-        );
-        assert_eq!(
-            info.span.end, expected_end,
-            "span.end should end after the '2' literal"
-        );
-        assert_eq!(info.decl_name, "S");
-    }
-
-    #[test]
-    fn find_member_decl_param_only_in_else_branch() {
-        // Covers the else-only-branch lookup path explicitly: a where-block
-        // whose `else` contains the only occurrence of a named `param`.
-        let source = r#"structure S {
-    param cond : Bool = true
-    where cond {
-        param only_when_true : Length = 1mm
-    } else {
-        param only_in_else : Length = 7mm
-    }
-}"#;
-        let ctx = AnalysisContext::new(source, &test_uri());
-        let info = ctx
-            .find_member_decl("only_in_else", None)
-            .expect("only_in_else declared only in else branch should be found");
-        assert_eq!(info.name, "only_in_else");
-        assert_eq!(info.kind, ValueCellKind::Param);
-        assert_eq!(
-            *info.cell_type,
-            Type::length(),
-            "only_in_else should have length type"
-        );
-        let expected_start = source.find("param only_in_else").unwrap() as u32;
-        let expected_end = (source.find("7mm").unwrap() + "7mm".len()) as u32;
-        assert_eq!(
-            info.span.start, expected_start,
-            "span.start should point at 'param only_in_else'"
-        );
-        assert_eq!(
-            info.span.end, expected_end,
-            "span.end should end after '7mm'"
-        );
-        assert_eq!(info.decl_name, "S");
-    }
-
-    // --- refactor regression: top-level + guarded-group lookup coexistence ---
-
-    #[test]
-    fn find_parsed_member_span_and_doc_top_level_after_refactor_regression() {
-        // Pins the contract that the refactored private
-        // `find_parsed_member_span_and_doc` preserves top-level resolution
-        // and did not accidentally divert all lookups through the
-        // guarded-group path. Source contains BOTH a top-level param/let
-        // AND a guarded-group param; every MemberInfo field is asserted.
-        let source = r#"structure S {
-    /// top-level param
-    param top_p : Length = 3mm
-    /// top-level let
-    let top_l = 9
-    param cond : Bool = true
-    where cond {
-        /// guarded param
-        param guarded_p : Length = 4mm
-    }
-}"#;
-        let ctx = AnalysisContext::new(source, &test_uri());
-
-        // --- top-level param ---
-        let top_p = ctx
-            .find_member_decl("top_p", None)
-            .expect("top-level param 'top_p' must still resolve after refactor");
-        assert_eq!(top_p.name, "top_p");
-        assert_eq!(top_p.kind, ValueCellKind::Param);
-        assert_eq!(*top_p.cell_type, Type::length());
-        assert_eq!(top_p.doc, Some("top-level param"));
-        assert_eq!(top_p.decl_name, "S");
-        let top_p_start = source.find("param top_p").unwrap() as u32;
-        let top_p_end = (source.find("3mm").unwrap() + "3mm".len()) as u32;
-        assert_eq!(top_p.span.start, top_p_start);
-        assert_eq!(top_p.span.end, top_p_end);
-
-        // --- top-level let ---
-        let top_l = ctx
-            .find_member_decl("top_l", None)
-            .expect("top-level let 'top_l' must still resolve after refactor");
-        assert_eq!(top_l.name, "top_l");
-        assert_eq!(top_l.kind, ValueCellKind::Let);
-        assert_eq!(*top_l.cell_type, Type::Int);
-        assert_eq!(top_l.doc, Some("top-level let"));
-        assert_eq!(top_l.decl_name, "S");
-        let top_l_start = source.find("let top_l").unwrap() as u32;
-        let nine_pos = source.find("= 9").unwrap() + "= ".len();
-        let top_l_end = (nine_pos + 1) as u32;
-        assert_eq!(top_l.span.start, top_l_start);
-        assert_eq!(top_l.span.end, top_l_end);
-
-        // --- guarded-group param (different code path) ---
-        let guarded = ctx
-            .find_member_decl("guarded_p", None)
-            .expect("guarded-group param 'guarded_p' must resolve");
-        assert_eq!(guarded.name, "guarded_p");
-        assert_eq!(guarded.kind, ValueCellKind::Param);
-        assert_eq!(*guarded.cell_type, Type::length());
-        assert_eq!(guarded.doc, Some("guarded param"));
-        assert_eq!(guarded.decl_name, "S");
-        let guarded_start = source.find("param guarded_p").unwrap() as u32;
-        let guarded_end = (source.find("4mm").unwrap() + "4mm".len()) as u32;
-        assert_eq!(guarded.span.start, guarded_start);
-        assert_eq!(guarded.span.end, guarded_end);
-    }
-
-    // --- decl_name field tests ---
-
-    #[test]
-    fn find_member_decl_decl_name_populated() {
-        let source = "structure Foo {\n    param x: Length = 1mm\n}";
-        let ctx = AnalysisContext::new(source, &test_uri());
-        let info = ctx.find_member_decl("x", None).expect("x should exist");
-        assert_eq!(info.decl_name, "Foo");
-    }
-
     // --- enclosing_decl_name_at tests ---
 
     #[test]
@@ -1697,89 +1461,6 @@ structure S : Rigid {
         // Offset outside
         let between_offset = source.find("\nstructure B").unwrap();
         assert_eq!(ctx.enclosing_decl_name_at(between_offset), None,);
-    }
-
-    #[test]
-    fn find_member_decl_scoped_to_second_structure() {
-        let source = "structure A {\n    param x: Length = 5mm\n}\nstructure B {\n    param x: Bool = true\n}";
-        let ctx = AnalysisContext::new(source, &test_uri());
-        let info = ctx
-            .find_member_decl("x", Some("B"))
-            .expect("x should exist in B");
-        assert_eq!(
-            *info.cell_type,
-            Type::Bool,
-            "expected Bool type from structure B, got {:?}",
-            info.cell_type
-        );
-        assert_eq!(info.decl_name, "B");
-        // Span should be within B's byte range
-        let b_start = source.find("structure B").unwrap() as u32;
-        assert!(
-            info.span.start >= b_start,
-            "span should be within B's range"
-        );
-    }
-
-    // --- ambiguous member name regression tests ---
-
-    #[test]
-    fn find_member_decl_ambiguous_name_returns_first_decl_consistently() {
-        // Two structures with identically-named params but different types.
-        // find_member_decl must return span AND type from the same declaration.
-        let source = "structure A {\n    param x: Length = 5mm\n}\nstructure B {\n    param x: Bool = true\n}";
-        let ctx = AnalysisContext::new(source, &test_uri());
-        let info = ctx.find_member_decl("x", None).expect("x should exist");
-        // Should return type from A (first match) — Scalar with LENGTH dimension
-        assert!(
-            matches!(info.cell_type, Type::Scalar { .. }),
-            "expected Scalar type from first declaration A, got {:?}",
-            info.cell_type
-        );
-        // Span should be within A's byte range (before B starts)
-        let b_start = source.find("structure B").unwrap() as u32;
-        assert!(
-            info.span.end <= b_start,
-            "span should be within structure A's byte range, span.end={} but B starts at {}",
-            info.span.end,
-            b_start
-        );
-    }
-
-    #[test]
-    fn find_member_decl_ambiguous_name_second_decl_type_not_leaked() {
-        // Verify the returned cell_type is NOT Bool (proving type didn't leak from B).
-        let source = "structure A {\n    param x: Length = 5mm\n}\nstructure B {\n    param x: Bool = true\n}";
-        let ctx = AnalysisContext::new(source, &test_uri());
-        let info = ctx.find_member_decl("x", None).expect("x should exist");
-        assert_ne!(
-            *info.cell_type,
-            Type::Bool,
-            "type should not leak from second declaration B"
-        );
-    }
-
-    #[test]
-    fn find_member_decl_non_first_decl_propagates_decl_name() {
-        // "y" exists only in B (the second declaration).
-        // find_member_decl("y", None) must iterate past A and find y in B,
-        // returning decl_name="B" (not "A") and a span within B's byte range.
-        let source = "structure A {\n    param x: Length = 5mm\n}\nstructure B {\n    param y: Length = 10mm\n}";
-        let ctx = AnalysisContext::new(source, &test_uri());
-        let info = ctx
-            .find_member_decl("y", None)
-            .expect("y should exist in B");
-        assert_eq!(info.name, "y");
-        assert_eq!(info.kind, ValueCellKind::Param);
-        assert_eq!(info.decl_name, "B", "decl_name should be B, not A");
-        // Span should be within B's byte range
-        let b_start = source.find("structure B").unwrap() as u32;
-        assert!(
-            info.span.start >= b_start,
-            "span should be within B's range, span.start={} but B starts at {}",
-            info.span.start,
-            b_start
-        );
     }
 
     // --- member_names_for_structure tests ---
