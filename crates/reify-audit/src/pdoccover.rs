@@ -18,6 +18,21 @@
 //!
 //! Reference: `docs/prds/v0_6/doc-chunk-truth-enforcement.md` §(b) / leaf γ.
 //!
+//! ## Layout
+//!
+//! This file is the detector's entry: the corpus scope (which tracked paths
+//! are read), both lanes, finding emission and the ledger settlement. The pure
+//! `&str` scanners live in two child modules, layered strictly downward
+//! (entry → [`oracle`] → [`registry`]); neither child names anything defined
+//! here:
+//!
+//! - [`registry`] — the census source's `*_NAMES` registry grammar, its
+//!   completeness cross-check, and the `pdoccover:allow` marker grammar that
+//!   registry entry lines and chunk lines share.
+//! - [`oracle`] — the omission lane's documented-name index, the fabrication
+//!   lane's existence oracle and its call-shaped mention scanner, with the
+//!   rationale for the oracle's asymmetry and the mention side's filters.
+//!
 //! ## Direction 1 — omission
 //!
 //! Census: the `*_NAMES` string-slice registries declared in PRODUCTION scope
@@ -150,7 +165,9 @@ use crate::pdoccover_baseline::{BASELINE_PATH, BaselineRow, REGENERATE_COMMAND, 
 use crate::ratchet_ledger::{Ledger, committed_rows};
 use crate::scan_util::is_identifier_shaped;
 use oracle::{call_shape_sites, chunk_call_mentions, documented_names, known_name_index};
-use registry::{ALLOW_TOKEN, Registry, allow_marker_present, allow_marker_reason, extract_registries};
+use registry::{
+    ALLOW_TOKEN, Registry, allow_marker_present, allow_marker_reason, extract_registries,
+};
 use crate::kind::{Kind, PdocCoverKind};
 use crate::{AuditContext, Finding, Severity, TrackedFiles};
 use std::collections::{BTreeMap, BTreeSet};
@@ -798,8 +815,8 @@ pub fn baseline_ledger(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use super::registry::RegistryEntry;
+    use super::*;
 
     /// A non-identifier registry token never reaches the census, so it can
     /// never become an `undocumented-name:` no chunk edit could satisfy.

@@ -134,7 +134,10 @@ use std::collections::BTreeSet;
 /// heading, table cell, bold-prefixed prose, bare prose — counts as
 /// documented. PRD §(b) disposition 1 asks for exactly that, and it is what
 /// makes the index immune to a chunk reformat.
-pub(super) fn documented_names(names: &[String], chunk_sources: &[(String, String)]) -> BTreeSet<String> {
+pub(super) fn documented_names(
+    names: &[String],
+    chunk_sources: &[(String, String)],
+) -> BTreeSet<String> {
     names
         .iter()
         .filter(|name| {
