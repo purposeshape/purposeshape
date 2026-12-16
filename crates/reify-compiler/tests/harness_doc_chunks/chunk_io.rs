@@ -101,7 +101,11 @@ pub(crate) fn chunk_topic(path: &'static str) -> &'static str {
 /// nowhere, and a renamed or merged topic leaves exactly that behind, so the
 /// topic is DERIVED from the destination's path here rather than written down.
 /// `region_label` names the region in the failure message.
-pub(crate) fn assert_region_names_topic(region: &str, region_label: &str, destination: &'static str) {
+pub(crate) fn assert_region_names_topic(
+    region: &str,
+    region_label: &str,
+    destination: &'static str,
+) {
     let topic_key = format!("`{}`", chunk_topic(destination));
     assert!(
         region.contains(&topic_key),
