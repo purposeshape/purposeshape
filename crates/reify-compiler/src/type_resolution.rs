@@ -1,6 +1,5 @@
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::marker::PhantomData;
 use std::sync::{Arc, LazyLock};
 
 use reify_core::{
@@ -209,6 +208,21 @@ pub(crate) struct ResolutionCtx<'a> {
     traits: &'a HashSet<String>,
     type_params: &'a HashSet<String>,
     dim_params: &'a HashSet<String>,
+    /// The alias entries whose bodies are being resolved, innermost first:
+    /// see [`Self::alias_frame`].
+    alias_stack: Option<&'a AliasFrame<'a>>,
+}
+
+/// One alias entry on a [`ResolutionCtx`]'s alias stack: the deferred arm of
+/// [`resolve_type_expr`] is resolving this entry's body, and `parent` is the
+/// stack it was entered from.
+///
+/// The stack is a list of frames on the Rust call stack, linked by shared
+/// borrows: entering an entry derives a child context and never changes the
+/// one entered from, so leaving it needs no cleanup.
+pub(crate) struct AliasFrame<'a> {
+    entry: AliasEntryId,
+    parent: Option<&'a AliasFrame<'a>>,
 }
 
 static NO_NAMES: LazyLock<HashSet<String>> = LazyLock::new(HashSet::new);
@@ -223,6 +237,7 @@ impl<'a> ResolutionCtx<'a> {
             traits: &NO_NAMES,
             type_params: &NO_NAMES,
             dim_params: &NO_NAMES,
+            alias_stack: None,
         }
     }
 
@@ -238,6 +253,7 @@ impl<'a> ResolutionCtx<'a> {
             traits,
             type_params: &NO_NAMES,
             dim_params: &NO_NAMES,
+            alias_stack: None,
         }
     }
 
@@ -253,11 +269,9 @@ impl<'a> ResolutionCtx<'a> {
         'a: 'b,
     {
         ResolutionCtx {
-            aliases: self.aliases,
-            structures: self.structures,
-            traits: self.traits,
             type_params,
             dim_params,
+            ..*self
         }
     }
 
@@ -277,12 +291,41 @@ impl<'a> ResolutionCtx<'a> {
     where
         'a: 'b,
     {
+        ResolutionCtx { aliases, ..*self }
+    }
+
+    /// A frame for resolving `entry`'s body under this context, or `None` when
+    /// `entry` is already on the alias stack, i.e. its body reaches itself: a
+    /// cycle, which the caller must not recurse into. Enter the frame with
+    /// [`Self::entering`].
+    ///
+    /// Identity is the ENTRY ([`AliasEntryId`]), not the alias name: one name
+    /// can denote different entries in an importer's registry and in a
+    /// `body_scope` registry, and a name key reports a false cycle when a body
+    /// reaches the defining module's own same-named alias (#10354).
+    pub(crate) fn alias_frame(&self, entry: &'a TypeAliasEntry) -> Option<AliasFrame<'a>> {
+        let entry = entry.identity();
+        let mut frame = self.alias_stack;
+        while let Some(f) = frame {
+            if f.entry == entry {
+                return None;
+            }
+            frame = f.parent;
+        }
+        Some(AliasFrame {
+            entry,
+            parent: self.alias_stack,
+        })
+    }
+
+    /// This context with `frame` pushed onto its alias stack.
+    pub(crate) fn entering<'b>(&self, frame: &'b AliasFrame<'b>) -> ResolutionCtx<'b>
+    where
+        'a: 'b,
+    {
         ResolutionCtx {
-            aliases,
-            structures: self.structures,
-            traits: self.traits,
-            type_params: self.type_params,
-            dim_params: self.dim_params,
+            alias_stack: Some(frame),
+            ..*self
         }
     }
 
@@ -384,93 +427,13 @@ pub(crate) fn is_shadowing_enum_name(name: &str) -> bool {
     RESOLUTION_SHADOWING_ENUM_NAMES.with(|s| s.borrow().contains(name))
 }
 
-thread_local! {
-    /// Alias registry entries currently being re-resolved by the DEFERRED
-    /// use-site arm of [`resolve_type_expr`] (task 6259).
-    /// Membership means "this entry is already on the resolution stack" —
-    /// re-entering it is a cycle, and the arm bails out instead of recursing.
-    ///
-    /// Why this is mandatory rather than defensive: `type C1 = C2` /
-    /// `type C2 = C1` leaves BOTH registry entries with `resolved_type: None`
-    /// AND `type_expr: Some(..)`, which is exactly the shape the deferred arm
-    /// fires on — a naive recursion would ping-pong between them until the
-    /// compiler's stack overflows.
-    ///
-    /// Why a thread-local rather than a `depth` argument (the mechanism
-    /// `resolve_parameterized_alias` uses): the deferral recurses back through
-    /// `resolve_type_expr` itself — once per link of a
-    /// chain like `A2 = A1 = Zq` — so a counter would have to be threaded
-    /// through that function's signature. That is precisely the signature that
-    /// must stay fixed, for the reason already documented on
-    /// [`RESOLUTION_ENUM_NAMES`] above (~100 transitive call sites across the
-    /// crate). An in-progress set is also cycle-EXACT rather than
-    /// depth-approximate, so a genuine cycle keeps its existing
-    /// `circular type alias 'C1'` diagnostic instead of being replaced by a
-    /// spurious depth-exceeded error.
-    ///
-    /// The key is the ENTRY ([`AliasEntryId`]), not the alias name: one name
-    /// can denote different entries in an importer's registry and in a
-    /// `body_scope` registry, and a name key reports a false cycle when a
-    /// body reaches the defining module's own same-named alias (#10354).
-    /// Module-locally one registry holds one entry per name, so the two keys
-    /// agree there.
-    ///
-    /// Termination needs no depth cap: each nested level consumes a distinct
-    /// entry from the finite set reachable through the caller's registry and
-    /// the `body_scope` registries built once at seed time, and this set
-    /// rejects repeats.
-    ///
-    /// Type resolution is single-threaded per module and every entry is
-    /// removed by its [`AliasDeferScope`] guard's `Drop`.
-    static ALIAS_DEFER_IN_PROGRESS: RefCell<HashSet<AliasEntryId>> = RefCell::new(HashSet::new());
-}
-
-/// RAII guard marking one alias entry as in-progress in
-/// [`ALIAS_DEFER_IN_PROGRESS`] for its lifetime (task 6259).
-///
-/// [`AliasDeferScope::new`] returns `None` when the entry is ALREADY in
-/// progress — i.e. the deferred arm has looped back onto an alias it is still
-/// resolving. Callers must treat `None` as "cycle: do not recurse" and fall
-/// through to their existing unresolved handling, which preserves the
-/// pre-existing `circular type alias` + `unresolved type` output byte-for-byte.
-/// A guard must never exist for an insert it did not make, because its `Drop`
-/// removes the marker that the outer guard still holds.
-///
-/// The guard borrows its entry for `'a`, so it cannot outlive the entry whose
-/// address it holds in the set.
-struct AliasDeferScope<'a> {
-    entry: AliasEntryId,
-    _entry: PhantomData<&'a TypeAliasEntry>,
-}
-
-impl<'a> AliasDeferScope<'a> {
-    fn new(entry: &'a TypeAliasEntry) -> Option<Self> {
-        let entry = entry.identity();
-        if !ALIAS_DEFER_IN_PROGRESS.with(|s| s.borrow_mut().insert(entry)) {
-            return None;
-        }
-        Some(AliasDeferScope {
-            entry,
-            _entry: PhantomData,
-        })
-    }
-}
-
-impl Drop for AliasDeferScope<'_> {
-    fn drop(&mut self) {
-        ALIAS_DEFER_IN_PROGRESS.with(|s| {
-            s.borrow_mut().remove(&self.entry);
-        });
-    }
-}
-
 /// A registry entry's identity for the alias cycle checks: its address.
 ///
 /// Since #10297/#10354 an alias is identified by its scope and its name, and
-/// the entry's address is exactly that pair while the entry is borrowed:
-/// [`AliasDeferScope`] holds that borrow for its lifetime, and the hop walk's
-/// `visited` set lives inside one borrow of its registry. The address is
-/// never dereferenced.
+/// the entry's address is exactly that pair while the entry is borrowed: an
+/// [`AliasFrame`] cannot outlive the borrow of the entry it was made for, and
+/// the hop walk's `visited` set lives inside one borrow of its registry. The
+/// address is never dereferenced.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 struct AliasEntryId(*const TypeAliasEntry);
 
@@ -2648,11 +2611,14 @@ pub(crate) fn resolve_type_expr(
     // Three non-obvious requirements, each pinned by a regression lock in
     // `tests/harness_langcore/type_alias_compile_tests.rs`:
     //
-    //   * `AliasDeferScope` is MANDATORY, not defensive. `type C1 = C2` /
-    //     `type C2 = C1` leaves both entries in exactly this shape, so without
-    //     the cycle guard this recurses until the stack overflows. On `None`
-    //     (cycle) we fall through, preserving the existing `circular type
-    //     alias` + `unresolved type` output.
+    //   * The alias stack check (`alias_frame`) is MANDATORY, not defensive.
+    //     `type C1 = C2` / `type C2 = C1` leaves both entries in exactly this
+    //     shape, so without it this recurses until the stack overflows. On
+    //     `None` (cycle) we fall through, preserving the existing `circular
+    //     type alias` + `unresolved type` output. It needs no depth cap: each
+    //     nested level enters a distinct entry from the finite set reachable
+    //     through the caller's registry and the `body_scope` registries built
+    //     at seed time, and the stack rejects repeats.
     //
     //   * Inner diagnostics go to a SCRATCH vector and are committed only on
     //     success. The definition-site DFS already reported an unresolvable
@@ -2690,12 +2656,13 @@ pub(crate) fn resolve_type_expr(
         && alias_entry.resolved_type.is_none()
         && alias_entry.type_params.is_empty()
         && let Some(body) = alias_entry.type_expr.as_ref()
-        && let Some(_guard) = AliasDeferScope::new(alias_entry)
+        && let Some(frame) = rctx.alias_frame(alias_entry)
     {
         let mut tmp_diags = Vec::new();
         // The alias's own declaration scope — a top-level decl has neither a
         // type nor a dimension parameter in scope (see the third bullet above).
         let body_ctx = rctx
+            .entering(&frame)
             .with_aliases(alias_entry.body_registry(rctx.aliases))
             .without_params();
         if let Some(ty) = resolve_type_expr(body, &body_ctx, &mut tmp_diags) {
@@ -2825,14 +2792,13 @@ pub(crate) fn resolve_type_expr(
 ///   leaves, so an importer's own alias cannot capture a link of an imported
 ///   chain (#10354).
 /// * Carries a `visited` set so `type C1 = C2` / `type C2 = C1` terminates
-///   instead of looping. This is the SAME cycle hazard [`AliasDeferScope`]
-///   guards for the deferred arm, in a second place — mandatory, not defensive:
-///   a circular alias leaves BOTH entries in exactly the shape this walk
-///   follows. It is keyed on [`AliasEntryId`] rather than the name, for the
-///   same false-cycle reason as [`ALIAS_DEFER_IN_PROGRESS`]. A local `HashSet`
-///   is used rather than that shared thread-local because this walk is a plain
-///   loop with no re-entrancy into the resolver, so it needs no ambient state
-///   and must not disturb an enclosing deferral in progress.
+///   instead of looping. This is the SAME cycle hazard the context's alias
+///   stack ([`ResolutionCtx::alias_frame`]) guards for the deferred arm, in a
+///   second place — mandatory, not defensive: a circular alias leaves BOTH
+///   entries in exactly the shape this walk follows. It is keyed on
+///   [`AliasEntryId`] rather than the name, for the same false-cycle reason
+///   (#10354). This walk is a plain loop with no re-entrancy into the
+///   resolver, so a local `HashSet` suffices.
 /// * Returns the TERMINAL name — the first body name that is not itself an
 ///   unresolved non-parametric alias. The caller resolves it against its own,
 ///   use-site entity namespace. That name may still be unknown there, in which
