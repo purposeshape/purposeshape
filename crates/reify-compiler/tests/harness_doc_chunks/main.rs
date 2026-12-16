@@ -22,6 +22,7 @@ mod measurement_chunk_smoke;
 mod module_compile;
 mod oracle_xref_smoke;
 mod prose_idiom_gate;
+mod quoted_diagnostics;
 mod rejected_forms;
 mod schematic_listing_gate;
 mod signature_fixtures;

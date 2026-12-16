@@ -8,8 +8,9 @@
 //! per-topic retrieval ceiling, and this file followed them. Each check feeds
 //! CHUNK-DERIVED BYTES to the real compiler or to a live name registry, through
 //! the binary's shared scanners: rows through `rejected_forms.rs`, fences
-//! through `chunk_markdown.rs`, call names through `doc_forms.rs`, and cites
-//! through `chunk_cite_gate.rs`.
+//! through `chunk_markdown.rs`, call names through `doc_forms.rs`, quoted
+//! diagnostics through `quoted_diagnostics.rs`, and cites through
+//! `chunk_cite_gate.rs`.
 //!
 //! # What this file guards
 //!
@@ -60,9 +61,11 @@ use reify_test_support::ANGLE_SLOT_DIAGNOSTIC_MARKER;
 use crate::callable_registries::{phantom_name_panic, registry_family};
 use crate::chunk_cite_gate::assert_cited_paths_resolve;
 use crate::chunk_io::{ANGLES_CHUNK_PATH, read_chunk};
-use crate::chunk_markdown::{section_body, tagged_fence_bodies};
+use crate::chunk_markdown::section_body;
 use crate::doc_forms::{callee_names, fence_call_forms, span_callee};
-use crate::module_compile::{ModuleCompile, compile_module};
+use crate::quoted_diagnostics::{
+    QUOTED_OUTPUT_TAG, assert_invalid_samples_print_what_is_quoted, quoted_text_lines,
+};
 use crate::rejected_forms::{
     SlotRejection, assert_module_compiles, assert_rejected_as_documented, error_messages,
     rejected_form_rows, wrap_form,
@@ -271,21 +274,6 @@ fn angle_section_fences_call_only_registry_names() {
     }
 }
 
-/// Info string of the fences a section quotes compiler output in.
-const QUOTED_OUTPUT_TAG: &str = "text";
-
-/// The non-blank, trimmed lines of every ```` ```text ```` fence in `region`, a
-/// region of angles.md: the diagnostics that region quotes, one per line.
-fn quoted_text_lines(region: &str) -> Vec<String> {
-    tagged_fence_bodies(region, QUOTED_OUTPUT_TAG, ANGLES_CHUNK_PATH)
-        .join("\n")
-        .lines()
-        .map(str::trim)
-        .filter(|line| !line.is_empty())
-        .map(str::to_string)
-        .collect()
-}
-
 /// Every diagnostic line angles.md's angle region quotes in a ```` ```text ````
 /// fence is one the compiler really emits for that region's own rejected rows.
 ///
@@ -297,7 +285,7 @@ fn quoted_text_lines(region: &str) -> Vec<String> {
 /// the quote from being deleted silently.
 #[test]
 fn quoted_angle_diagnostic_is_one_the_compiler_emits() {
-    let quoted = quoted_text_lines(&angle_args_region());
+    let quoted = quoted_text_lines(&angle_args_region(), ANGLES_CHUNK_PATH);
     assert!(
         !quoted.is_empty(),
         "{} quotes no diagnostic in a ```{QUOTED_OUTPUT_TAG} fence — an author who hits the bare-angle \
@@ -326,24 +314,21 @@ const TORQUE_MARKER: &str = "<!-- TORQUE-SECTION -->";
 /// What [`TORQUE_MARKER`]'s region is called in a failure message.
 const TORQUE_TITLE: &str = "Torque, Energy and the Angle Dimension";
 
-/// Info string of the deliberately-invalid samples the torque region quotes
-/// the compiler's verdict on: the fence gate requires every such fence to fail.
-const INVALID_TAG: &str = "reify-invalid";
+/// The floor on the torque region's quoted lines: the two directions of the
+/// hint, a torque written as an energy and an energy written as a torque.
+const MINIMUM_QUOTED_TORQUE_LINES: usize = 2;
 
 /// Every diagnostic line angles.md's torque region quotes is one the compiler
 /// really prints for that region's own ```` ```reify-invalid ```` samples.
 ///
 /// The torque/energy teaching hints are the diagnostics an author who writes
 /// `5N*m` for a torque meets, so the chunk quotes them to be recognised. This
-/// test holds the quote to what ships: each ```` ```reify-invalid ```` body is
-/// compiled VERBATIM as a complete module, and every non-blank line of the
-/// region's ```` ```text ```` fences must be one of the messages it produced.
+/// test holds the quote to what ships, through
+/// [`assert_invalid_samples_print_what_is_quoted`]: each sample is compiled
+/// VERBATIM, and every quoted line must be one of the messages it produced.
 /// Their wording is pinned where it is built (the param-default type-mismatch
 /// tests the chunk cites); no message or hint is written here, so this test
 /// only proves that what the chunk quotes is what the compiler prints.
-///
-/// The floor of two quoted lines is the two directions of the hint — a torque
-/// written as an energy, and an energy written as a torque.
 #[test]
 fn torque_energy_diagnostics_quoted_in_the_chunk_are_what_the_compiler_prints() {
     let region = section_body(
@@ -352,51 +337,12 @@ fn torque_energy_diagnostics_quoted_in_the_chunk_are_what_the_compiler_prints() 
         ANGLES_CHUNK_PATH,
         TORQUE_TITLE,
     );
-    let label = format!("{ANGLES_CHUNK_PATH} § {TORQUE_TITLE}");
-
-    let invalid = tagged_fence_bodies(&region, INVALID_TAG, ANGLES_CHUNK_PATH);
-    assert!(
-        !invalid.is_empty(),
-        "{label} carries no ```{INVALID_TAG} fence, so the diagnostics it quotes are checked \
-         against nothing. The sample that produces them must stay beside the quote."
+    assert_invalid_samples_print_what_is_quoted(
+        &region,
+        ANGLES_CHUNK_PATH,
+        &format!("{ANGLES_CHUNK_PATH} § {TORQUE_TITLE}"),
+        MINIMUM_QUOTED_TORQUE_LINES,
     );
-
-    let mut emitted: BTreeSet<String> = BTreeSet::new();
-    for (ordinal, body) in invalid.iter().enumerate() {
-        match compile_module(body) {
-            ModuleCompile::SemanticErrors(messages) => emitted.extend(messages),
-            ModuleCompile::ParseRejected(messages) => panic!(
-                "{label}'s ```{INVALID_TAG} fence #{} does not even PARSE:\n{}\nIts point is \
-                 the compiler's dimension check, which a parse error never reaches.\n--- fence \
-                 ---\n{body}\n--- end fence ---",
-                ordinal + 1,
-                ModuleCompile::rendered(&messages)
-            ),
-            ModuleCompile::Clean => panic!(
-                "{label}'s ```{INVALID_TAG} fence #{} compiles CLEAN, so the diagnostics the \
-                 section quotes for it are not produced at all.\n--- fence ---\n{body}\n--- end \
-                 fence ---",
-                ordinal + 1
-            ),
-        }
-    }
-
-    let quoted = quoted_text_lines(&region);
-    assert!(
-        quoted.len() >= 2,
-        "{label} quotes {} diagnostic line(s) in ```{QUOTED_OUTPUT_TAG} fences, expected at \
-         least 2 — one for each direction of the torque/energy hint. Quoted: {quoted:?}",
-        quoted.len()
-    );
-    for line in &quoted {
-        assert!(
-            emitted.contains(line),
-            "{label} quotes the diagnostic\n  {line}\nbut its ```{INVALID_TAG} samples do not \
-             make the compiler print that line. Either the wording moved or the quote was edited \
-             by hand; quote what the compiler prints, one message per line. Messages emitted: \
-             {emitted:#?}"
-        );
-    }
 }
 
 /// Cite floors for [`cited_test_paths_in_the_angles_chunk_resolve`]:

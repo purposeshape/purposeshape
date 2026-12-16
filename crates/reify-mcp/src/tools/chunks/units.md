@@ -46,6 +46,7 @@ and no `type` declaration, `Torque` included. Two pairs are two names for one di
 `Length`, `Mass`, `Time`, `Current`, `Temperature`, `AmountOfSubstance`, `LuminousIntensity`, `Angle`, `SolidAngle`, `Money`, `Area`, `Volume`, `Frequency`, `Force`, `Energy`, `Power`, `Pressure`, `Voltage`, `Charge`, `Capacitance`, `Resistance`, `Conductance`, `Inductance`, `MagneticFlux`, `MagneticFluxDensity`, `LuminousFlux`, `Illuminance`, `AbsorbedDose`, `AngularVelocity`, `DynamicViscosity`, `MomentOfInertia`, `Density`, `Velocity`, `Acceleration`, `ForceDensity`, `ThermalConductivity`, `SpecificHeat`, `ThermalExpansion`, `ElectricResistivity`, `ElectricalConductivity`, `DielectricStrength`, `Stiffness`, `TranslationalStiffness`, `RotationalStiffness`, `Torque`, `RotationalDamping`, `TranslationalDamping`, `AbsorptionCoeff`, `Curvature`, `FractureToughness`, `Impulse`, `Momentum`, `AngularAcceleration`.
 
 ## What Reify Prints, Reify Reads
+<!-- ROUND-TRIP-SECTION -->
 
 Every unit label Reify prints, whether in `reify eval` output, in a diagnostic or in the GUI's unit
 picker, reads back as the same dimension and scale. `reify eval` prints a torque as
@@ -104,9 +105,10 @@ structure def OldLabel {
   the ASCII @display vocabulary, and the did-you-mean hint on a superscript label — PINNED by
     crates/reify-compiler/src/annotations/display.rs::display_label_vocabulary_is_ascii_after_the_curated_relabel
     crates/reify-compiler/src/annotations/display.rs::superscript_display_label_error_hints_the_ascii_spelling
-  the whole quoted @display message as `reify check` renders it, `5 · 3` being a syntax error,
-    and the `reify eval` rendering of a torque — UNPINNED here; measured with the 2026-12-15
-    release binary. -->
+  the quoted @display message is what the compiler prints for the reify-invalid sample — PINNED by
+    units_chunk_smoke.rs::display_label_diagnostic_quoted_in_the_chunk_is_what_the_compiler_prints
+  `5 · 3` being a syntax error, and the `reify eval` rendering of a torque — UNPINNED here;
+    measured with the 2026-12-15 release binary. -->
 
 ## Temperature Handling
 

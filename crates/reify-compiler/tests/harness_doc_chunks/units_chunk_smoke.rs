@@ -44,9 +44,12 @@
 //!    shared migration hint (`documented_rejected_forms_are_actually_rejected`).
 //!
 //! It also pins the eval-only block (forms no compile-layer slot sees), the
-//! named-dimension list against `reify_core::NAMED_DIMENSIONS`, the chunk's cite
-//! floors, and the topics its two pointers name: `<!-- LENGTH-ARGS-XREF -->` the
-//! geometry chunk's, `<!-- ANGLES-XREF -->` the angles chunk's.
+//! named-dimension list against `reify_core::NAMED_DIMENSIONS`, the `@display`
+//! diagnostic the round-trip section quotes against what its
+//! ```` ```reify-invalid ```` sample makes the compiler print (through
+//! `quoted_diagnostics.rs`), the chunk's cite floors, and the topics its two
+//! pointers name: `<!-- LENGTH-ARGS-XREF -->` the geometry chunk's,
+//! `<!-- ANGLES-XREF -->` the angles chunk's.
 //!
 //! The angle and torque sections live in angles.md; their checks are
 //! `angles_chunk_smoke.rs`.
@@ -58,12 +61,13 @@
 //! - **No prose is pinned.** Nothing here matches a sentence, a heading, or an
 //!   ordering. The only structural pins are the byte-exact fence info strings
 //!   (```` ```reify ```` / ```` ```reify-rejected ```` /
-//!   ```` ```reify-rejected-at-eval ````), the one-cite-per-line format, the
-//!   inert HTML-comment marker that opens the named-dimension list
-//!   (`<!-- NAMED-DIMENSIONS -->`), and the `<!-- LENGTH-ARGS-XREF -->` and
-//!   `<!-- ANGLES-XREF -->` markers with the backticked topic each region must
-//!   name, all of which are house convention precisely so the surrounding
-//!   wording stays free to change.
+//!   ```` ```reify-rejected-at-eval ```` / ```` ```reify-invalid ```` /
+//!   ```` ```text ````), the one-cite-per-line format, the inert HTML-comment
+//!   markers that open the named-dimension list (`<!-- NAMED-DIMENSIONS -->`)
+//!   and the round-trip section (`<!-- ROUND-TRIP-SECTION -->`), and the
+//!   `<!-- LENGTH-ARGS-XREF -->` and `<!-- ANGLES-XREF -->` markers with the
+//!   backticked topic each region must name, all of which are house convention
+//!   precisely so the surrounding wording stays free to change.
 //! - **Compile-acceptance is a parse/shape/slot result, not a full signature
 //!   check.** A `structure def` body types an unresolved call from its FIRST
 //!   argument's `result_type`, so an unknown call NAME is not itself an error —
@@ -89,6 +93,7 @@ use crate::chunk_io::{
 };
 use crate::chunk_markdown::section_body;
 use crate::doc_forms::{callee_names, fence_call_forms, unfenced_code_spans};
+use crate::quoted_diagnostics::assert_invalid_samples_print_what_is_quoted;
 use crate::rejected_forms::{
     SlotRejection, assert_module_compiles, assert_rejected_as_documented, error_messages,
     rejected_form_rows, squash_whitespace, wrap_form,
@@ -448,6 +453,46 @@ fn named_dimension_list_is_exactly_the_registry() {
     );
 }
 
+/// The line under units.md's round-trip heading that opens its region, so the
+/// heading's wording stays free to change.
+const ROUND_TRIP_MARKER: &str = "<!-- ROUND-TRIP-SECTION -->";
+
+/// What [`ROUND_TRIP_MARKER`]'s region is called in a failure message.
+const ROUND_TRIP_TITLE: &str = "What Reify Prints, Reify Reads";
+
+/// The floor on the round-trip region's quoted lines: the one `@display`
+/// diagnostic a label spelled with a superscript meets.
+const MINIMUM_QUOTED_DISPLAY_LINES: usize = 1;
+
+/// Every diagnostic line units.md's round-trip region quotes is one the
+/// compiler really prints for that region's own ```` ```reify-invalid ````
+/// sample.
+///
+/// The region quotes the `@display` error an author meets after the curated
+/// labels became ASCII, so they recognise it. The fence gate only requires the
+/// sample to fail for SOME reason, so a regression that made it fail
+/// differently would leave the chunk quoting a message that no longer ships;
+/// this test holds the quote to what the sample makes the compiler print,
+/// through [`assert_invalid_samples_print_what_is_quoted`], the same steps the
+/// angles chunk's torque quote is held to. No message is written here; the
+/// wording is pinned where it is built, by the `annotations/display.rs` tests
+/// the chunk cites.
+#[test]
+fn display_label_diagnostic_quoted_in_the_chunk_is_what_the_compiler_prints() {
+    let region = section_body(
+        &read_chunk(UNITS_CHUNK_PATH),
+        ROUND_TRIP_MARKER,
+        UNITS_CHUNK_PATH,
+        ROUND_TRIP_TITLE,
+    );
+    assert_invalid_samples_print_what_is_quoted(
+        &region,
+        UNITS_CHUNK_PATH,
+        &format!("{UNITS_CHUNK_PATH} § {ROUND_TRIP_TITLE}"),
+        MINIMUM_QUOTED_DISPLAY_LINES,
+    );
+}
+
 /// Cites units.md must carry, as the anti-vacuity floors for
 /// [`cited_test_paths_in_the_units_chunk_resolve`].
 ///
@@ -460,7 +505,7 @@ fn named_dimension_list_is_exactly_the_registry() {
 /// a lowered floor is a SYNC row that has quietly stopped claiming anything. How
 /// to re-measure one — and why a batched sweep under-reports — is stated once,
 /// next to `geometry_chunk_smoke.rs::MINIMUM_FN_CITES`, not repeated here.
-const MINIMUM_FN_CITES: usize = 25;
+const MINIMUM_FN_CITES: usize = 26;
 const MINIMUM_RS_FILES: usize = 17;
 const MINIMUM_RI_FILES: usize = 3;
 
