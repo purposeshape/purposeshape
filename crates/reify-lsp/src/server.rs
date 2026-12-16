@@ -23,7 +23,7 @@ use crate::workspace::{WorkspaceRoots, WorkspaceSnapshot};
 /// them, and re-exported here for the transport that consumes them. Hosting
 /// the type in this module instead made the two mutually dependent: `server`
 /// already depends on `diagnostics` for [`EvalState`] and
-/// `compute_diagnostics_with_state`, so `diagnostics` naming
+/// `compute_document_diagnostics`, so `diagnostics` naming
 /// `crate::server::LogLine` forced the pipeline to name the transport module
 /// it otherwise knows nothing about.
 ///
@@ -549,9 +549,11 @@ impl LanguageServer for ReifyLanguageServer {
             None => return,
         };
 
-        // Brief write lock: update the document. The lock guards ONLY the
-        // store mutation — every log call below runs AFTER this guard drops
-        // (task #6162), enforced by
+        // Brief write lock: update a held document, or stamp an unopened
+        // URI's state with the session cfg without storing it. Neither parses
+        // nor compiles: the diagnostics pass below does that outside the
+        // lock. The lock guards ONLY the store — every log call below runs
+        // AFTER this guard drops (task #6162), enforced by
         // `log_message_is_never_called_while_the_state_write_lock_is_held`
         // in crates/reify-lsp/tests/in_process_bridge.rs.
         //
@@ -561,15 +563,21 @@ impl LanguageServer for ReifyLanguageServer {
         // today `TauriNotificationSink`, which re-enters the GUI event bus.
         // Holding this lock across it would queue every other
         // did_open/did_change/did_close behind third-party code.
-        let document = {
+        let (document, unknown_uri) = {
             let mut state = self.state.write().await;
-            if state.documents.update(&uri, text.clone(), version) {
-                state.documents.get(&uri)
+            if state.documents.get(&uri).is_some() {
+                state.documents.update(&uri, text, version);
+                let stored = state
+                    .documents
+                    .get(&uri)
+                    .expect("update replaced the held document under this same lock");
+                (stored, false)
             } else {
-                None
+                let unopened = state.documents.state_for(uri.clone(), text, version);
+                (Arc::new(unopened), true)
             }
         };
-        if document.is_none() {
+        if unknown_uri {
             // The channel is a `window/logMessage` notification on the same
             // stdout JSON-RPC stream the client must already drain to receive
             // responses (task #6329). `ClientSink` hands it to a spawned
@@ -614,13 +622,11 @@ impl LanguageServer for ReifyLanguageServer {
         // Eval and the forwarding of its log lines run outside the RwLock,
         // using only the eval_state Mutex — see `evaluate_and_forward_logs`,
         // which is the single spelling of this step for both handlers. A
-        // stored document shares its compile with the providers; an unknown
-        // URI is diagnosed from its text alone.
-        let diagnostics = self.evaluate_and_forward_logs(|eval_state| match &document {
-            Some(document) => {
-                crate::diagnostics::compute_document_diagnostics(eval_state, document)
-            }
-            None => crate::diagnostics::compute_diagnostics_with_state(eval_state, &text, &uri),
+        // stored document shares its compile with the providers. An unopened
+        // URI compiles under the session cfg like a stored document, through
+        // `DocumentStore::state_for`, but is not stored.
+        let diagnostics = self.evaluate_and_forward_logs(|eval_state| {
+            crate::diagnostics::compute_document_diagnostics(eval_state, &document)
         });
 
         // Brief write lock: capture diagnostics

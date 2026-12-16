@@ -131,10 +131,17 @@ impl DiagnosticsResult {
 /// compiled under the host-default cfg: [`compute_document_diagnostics`] over
 /// a transient [`DocumentState`] holding that text.
 ///
-/// The entry point for a document the server does not hold (a didChange for
-/// an unknown URI) and for tests; the server's own documents go through
-/// [`compute_document_diagnostics`] with their stored state, so the
-/// diagnostics pass and every provider share one compile per version.
+/// The server never calls this. It diagnoses every document, held or not,
+/// through [`compute_document_diagnostics`] over a state its
+/// `DocumentStore` stamped with the session cfg: a held document's stored
+/// state, shared with every provider so one version compiles once, or
+/// `DocumentStore::state_for` for a didChange on a URI it does not hold.
+///
+/// This is a host-default convenience for callers that hold no
+/// `DocumentStore`: tests, and reify-cli's parity harness. A caller that
+/// reuses one [`EvalState`] across calls must keep to one cfg, since the
+/// eval-cache key does not cover it (see [`EvalState`]); this function always
+/// compiles under the host default, so it keeps to one by construction.
 pub fn compute_diagnostics_with_state(
     state: &mut EvalState,
     source: &str,

@@ -180,35 +180,38 @@ impl DocumentStore {
         Self::default()
     }
 
+    /// The state this store would hold for `text` at `uri`, version
+    /// `version`: stamped with the session cfg, with empty caches. Nothing is
+    /// stored.
+    ///
+    /// [`DocumentStore::open`] and [`DocumentStore::update`] build the state
+    /// they store through this, so a stored document is stamped at this one
+    /// point. The server also diagnoses a `didChange` for a URI it does not
+    /// hold with it, so an unopened URI compiles under the session cfg like
+    /// a stored document, without being stored.
+    pub fn state_for(&self, uri: Url, text: String, version: i32) -> DocumentState {
+        DocumentState::new(uri, text, version, self.session_cfg.clone())
+    }
+
     /// Open the document at `uri` and return its state, as stored.
     pub fn open(&mut self, uri: Url, text: String, version: i32) -> Arc<DocumentState> {
-        let state = Arc::new(DocumentState::new(
-            uri.clone(),
-            text,
-            version,
-            self.session_cfg.clone(),
-        ));
+        let state = Arc::new(self.state_for(uri.clone(), text, version));
         self.documents.insert(uri, Arc::clone(&state));
         state
     }
 
     pub fn update(&mut self, uri: &Url, text: String, version: i32) -> bool {
-        if let Some(slot) = self.documents.get_mut(uri) {
-            // Replace the whole state — and its empty caches — so the prior
-            // version's parse and analysis are structurally invalidated (caches
-            // keyed by document version). This is the invalidation point. The
-            // module path is re-derived from the (unchanged) URI so the fresh
-            // state parses under the same module identity.
-            *slot = Arc::new(DocumentState::new(
-                uri.clone(),
-                text,
-                version,
-                self.session_cfg.clone(),
-            ));
-            true
-        } else {
-            false
+        if !self.documents.contains_key(uri) {
+            return false;
         }
+        // Replace the whole state — and its empty caches — so the prior
+        // version's parse and analysis are structurally invalidated (caches
+        // keyed by document version). This is the invalidation point. The
+        // module path is re-derived from the (unchanged) URI so the fresh
+        // state parses under the same module identity.
+        let state = Arc::new(self.state_for(uri.clone(), text, version));
+        self.documents.insert(uri.clone(), state);
+        true
     }
 
     /// Compile every document under `cfg` from now on. A cfg other than the
@@ -221,6 +224,8 @@ impl DocumentStore {
             return false;
         }
         self.session_cfg = cfg;
+        // `state_for`'s stamp, spelled out on the disjoint field: a `&self`
+        // call cannot borrow inside this `iter_mut`.
         for (uri, slot) in self.documents.iter_mut() {
             *slot = Arc::new(DocumentState::new(
                 uri.clone(),

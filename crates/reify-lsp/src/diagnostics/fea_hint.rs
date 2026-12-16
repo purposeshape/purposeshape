@@ -12,7 +12,7 @@ use crate::analysis::CompiledDocument;
 
 /// Task 5078 (PRD `compute-fea-hardening.md` C2): hint diagnostics for
 /// FEA-dependent constraints that go unevaluated under
-/// `diagnostics::compute_diagnostics_with_state`'s trampoline-free posture.
+/// `diagnostics::compute_document_diagnostics`'s trampoline-free posture.
 /// A constraint reading an `@optimized` FEA result (e.g.
 /// `solve_elastic_static`'s `max_von_mises`) body-inlines to `Value::Undef`
 /// and therefore checks as `Satisfaction::Indeterminate` — neither the
@@ -205,7 +205,7 @@ pub(super) const FEA_NOT_EVALUATED_CODE: &str = "fea-not-evaluated";
 /// value cell it transitively depends on — calls a function whose
 /// `@optimized("target")` annotation names a compute target with no
 /// registered trampoline on `engine`. Under this crate's trampoline-free LSP
-/// posture (see `diagnostics::compute_diagnostics_with_state`'s doc comment)
+/// posture (see `diagnostics::compute_document_diagnostics`'s doc comment)
 /// such a target always body-inlines to `Value::Undef`, so this predicate is
 /// exactly the "is this constraint's `Indeterminate` result caused by an
 /// unevaluated FEA/compute solve, as opposed to some other cause (e.g. a
