@@ -1909,12 +1909,9 @@ pub(crate) fn resolve_type_alias_expr(
             if !type_args.is_empty() {
                 let mut tmp_diags = Vec::new();
                 // Alias DFS: no structure, trait or parameter in scope.
-                if let Some(ty) = resolve_parameterized_builtin_type(
-                    name,
-                    type_args,
-                    rctx,
-                    &mut tmp_diags,
-                ) {
+                if let Some(ty) =
+                    resolve_parameterized_builtin_type(name, type_args, rctx, &mut tmp_diags)
+                {
                     diagnostics.extend(tmp_diags);
                     return Some(ty);
                 }
@@ -2017,12 +2014,8 @@ pub(crate) fn resolve_type_alias_expr(
                     inner_diag_policy,
                 )?);
             }
-            let resolved_return = resolve_type_alias_expr(
-                return_type,
-                rctx,
-                diagnostics,
-                inner_diag_policy,
-            )?;
+            let resolved_return =
+                resolve_type_alias_expr(return_type, rctx, diagnostics, inner_diag_policy)?;
             Some(Type::Function {
                 params: resolved_params,
                 return_type: Box::new(resolved_return),
@@ -7362,8 +7355,7 @@ mod tests {
 
         let outer = shadow_of(&["Outer"]);
         let inner = shadow_of(&["Inner"]);
-        let parent =
-            module_ctx(&reg, &structure_names, &traits).with_enum_shadow(&outer);
+        let parent = module_ctx(&reg, &structure_names, &traits).with_enum_shadow(&outer);
         let child = parent.with_enum_shadow(&inner);
 
         assert_eq!(

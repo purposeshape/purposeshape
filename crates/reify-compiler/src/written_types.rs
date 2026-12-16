@@ -76,7 +76,7 @@ impl WrittenTypes {
                 &self.enum_shadow,
             )
             .with_enum_fallback(&self.enum_fallback)
-                .with_plain_type_params(type_params),
+            .with_plain_type_params(type_params),
             &mut Vec::new(),
         )
     }

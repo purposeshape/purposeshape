@@ -1514,7 +1514,10 @@ pub(super) fn check_phase_check_members_against_requirements(
             .or_else(|| structure_let_members.get(name));
         // An omitted member takes the trait default, which is fine unless the default's
         // type is a shadowed structure: then the obligation is unwritable either way.
-        let diagnostic = match (conformer_type, shadowed_structure_name(trait_declared_type, rctx)) {
+        let diagnostic = match (
+            conformer_type,
+            shadowed_structure_name(trait_declared_type, rctx),
+        ) {
             (Some(conformer_type), _)
                 if implicitly_converts_to(conformer_type, trait_declared_type) =>
             {
