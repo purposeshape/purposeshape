@@ -16,7 +16,8 @@
 //! value on each, which the tests of children and of what an answer read
 //! share; answer_reads.rs holds the tests of what an answer read and what
 //! read it; tally.rs holds the resource that counts the sections run on
-//! it, which the sectioned kinds of several modules share; each other
+//! it, which the sectioned kinds of several modules share; every_order.rs
+//! holds the permutations several tests ask in; each other
 //! module holds the tests of one subject, with any kind only one of its
 //! tests uses.
 
@@ -35,6 +36,7 @@ mod debug_mode;
 mod demand_changes;
 mod determinism;
 mod ending;
+mod every_order;
 mod failures;
 mod fold;
 mod growth;
