@@ -13,10 +13,6 @@
 # --- Cited in a form the census cannot resolve ---------------------------
 
 [[keep]]
-fixture = "tests/prd-gate/fixtures/discrete_balance_min.ri"
-reason = "Cited as the bare stem `discrete_balance_min` in the fixture list of docs/prds/v0_6/discrete-cost-minimisation.capability-manifest.md."
-
-[[keep]]
 fixture = "tests/prd-gate/fixtures/discrete_set_hint.ri"
 reason = "Cited as the bare stem `discrete_set_hint` in the fixture list of docs/prds/v0_6/discrete-cost-minimisation.capability-manifest.md."
 
