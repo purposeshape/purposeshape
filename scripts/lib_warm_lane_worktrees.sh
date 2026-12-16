@@ -31,13 +31,17 @@
 #       exit 2`, right after argument parsing and before acting.
 #
 #   warm_lane_worktrees_warn_if_mount <dir>
-#       When <dir> has a worktrees/ child and no `<dir>/*.lock` entry — the
-#       shape of the XFS mount, not of a worktrees dir — prints a one-line note
-#       on STDOUT and returns 0, so the caller routes it through its own stderr
-#       helper. Otherwise prints nothing and returns 1. A predicate, not a
-#       refusal (D5): the caller still uses <dir> as given. The `*.lock` glob is
-#       an existence test only; lane_lock_path (scripts/lib_lane_lock.sh) still
-#       owns the lane-lock path derivation.
+#       When <dir> has a worktrees/ child and no lane lock among its entries —
+#       the shape of the XFS mount, not of a worktrees dir — prints a one-line
+#       note on STDOUT and returns 0, so the caller routes it through its own
+#       stderr helper. Otherwise prints nothing and returns 1. A predicate, not
+#       a refusal (D5): the caller still uses <dir> as given.
+#       The lane-lock glob is BUILT by lane_lock_path (scripts/lib_lane_lock.sh)
+#       applied to `<dir>/*`, so the lock suffix keeps its one home there and
+#       this check follows any change to it. PRECONDITION: the caller has
+#       sourced scripts/lib_lane_lock.sh (both callers, warm-lane-lock-guard.sh
+#       and warm-lane-audit.sh, do). Without it the predicate writes one stderr
+#       line naming the missing function and returns 2, printing no note.
 #
 # Sourced, never executed: no `set -e`, no `exit`.
 
@@ -74,13 +78,20 @@ warm_lane_worktrees_refuse_retired() {
 }
 
 warm_lane_worktrees_warn_if_mount() {
-    local dir="${1:-}"
+    local dir="${1:-}" lock_glob
     [ -n "$dir" ] || return 1
     [ -d "$dir/worktrees" ] || return 1
-    if compgen -G "${dir%/}/*.lock" >/dev/null; then
+    if ! declare -F lane_lock_path >/dev/null; then
+        printf 'warm_lane_worktrees_warn_if_mount: lane_lock_path is not defined; source scripts/lib_lane_lock.sh first\n' >&2
+        return 2
+    fi
+    # The glob of every lane lock directly under <dir>: lane_lock_path names the
+    # lock of a lane called `*`, which is the lock of any lane.
+    lock_glob="$(lane_lock_path "${dir%/}/*")"
+    if compgen -G "$lock_glob" >/dev/null; then
         return 1
     fi
-    printf '%s looks like the XFS mount (a worktrees/ child, no *.lock lane locks); pass the worktrees dir: --mount %s/worktrees or REIFY_WARM_LANE_WORKTREES\n' \
+    printf '%s looks like the XFS mount (a worktrees/ child, no lane locks); pass the worktrees dir: --mount %s/worktrees or REIFY_WARM_LANE_WORKTREES\n' \
         "$dir" "${dir%/}"
     return 0
 }
