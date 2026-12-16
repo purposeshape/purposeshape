@@ -296,3 +296,32 @@ fn a_meta_read_holds_the_value_it_reads() {
         "the blocks give `project` another string, so the reads compute another string"
     );
 }
+
+/// A generic definition's meta read, in two specialisations and in a
+/// non-generic twin: a specialisation keeps its generic's name, so its
+/// reading unit reads the generic's block, lowers, and names no definition.
+#[test]
+fn a_specialisations_meta_read_holds_no_definition_name() {
+    let output = lowered(
+        "trait Seal {}\n\
+         structure def GasketSeal : Seal { param thickness : Real = 2.0 }\n\
+         structure def GraphiteSeal : Seal { param thickness : Real = 1.0 }\n\
+         structure def Bearing<S: Seal> {\n    meta { project = \"p\" }\n    let label = meta.project\n}\n\
+         structure def Twin {\n    meta { project = \"p\" }\n    let label = meta.project\n}\n\
+         structure def Top {\n    \
+             sub gasket = Bearing<GasketSeal>()\n    \
+             sub graphite = Bearing<GraphiteSeal>()\n    \
+             sub twin = Twin()\n\
+         }\n",
+    );
+    let twin = member_content(&output, "Twin", "label");
+    for seal in ["GasketSeal", "GraphiteSeal"] {
+        let specialisation =
+            entry_definition("Bearing").with_type_arguments(vec![entry_definition(seal)]);
+        assert_eq!(
+            content_of(&output, &specialisation, "label"),
+            twin,
+            "`Bearing<{seal}>` reads its generic's block, the same string as its twin's"
+        );
+    }
+}
