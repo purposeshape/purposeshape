@@ -47,6 +47,12 @@ LSP_METHOD_LITERAL = re.compile(r'"(?:textDocument/[A-Za-z/]*|initialized?|shutd
 # A single-line arm reading its own binding's member list; `\b` keeps
 # `CompiledDeclaration` out, and the lazy `.*?` ends each match at its own arm.
 MEMBER_LIST_ARM = re.compile(r'\bDeclaration::[A-Z]\w*\(\s*(\w+)\s*\)\s*=>.*?\b\1\.members\b')
+# A call of any reify_compiler compile entry. The look-behind keeps a `fn`
+# definition of one of those names out; `\b` keeps a longer name ending in one out.
+COMPILE_ENTRY_CALL = re.compile(
+    r'(?<!\bfn )\b(?:compile_program(?:_with_parsed_entry)?|compile_detached_entry'
+    r'|compile_single_file|compile_with_stdlib(?:_checked)?)\s*\('
+    r'|\breify_compiler::compile\s*\(')
 
 
 def rows(root):
@@ -94,6 +100,13 @@ def rows(root):
                 baseline=0, target=0,
                 lowered_by="η #8772: Declaration::member_scopes; reify-lsp holds no "
                            "member-list arm"),
+        rcr.Row(row_id="front-end-compile-entry-lsp",
+                construct=COMPILE_ENTRY_CALL,
+                view=rcr.View.CODE,
+                paths=production(root, (LSP_SOURCES,)),
+                baseline=2, target=2,
+                lowered_by="γ₂ #9326: analysis::analyse holds reify-lsp's only compile, "
+                           "as its file route and its detached route"),
     )
 
 
@@ -102,6 +115,7 @@ STDLIB_ROOT_JOIN = 'let s = root.join("crates/reify-compiler/stdlib");'
 IMPORT_RESOLVE = "let path = resolver.resolve_import_path(import_path).ok()?;"
 HOVER_ARM = '"textDocument/hover" => handle(params),'
 STRUCTURE_MEMBERS_ARM = "Declaration::Structure(s) => &s.members,"
+COMPILE_PROGRAM_CALL = "let p = program::compile_program(entry, text, &resolver, cfg, &checker);"
 
 FIXTURE_LINES = {
     "front-end-module-path-lsp": "    " + MODULE_PATH_FROM_URI,
@@ -110,6 +124,7 @@ FIXTURE_LINES = {
     "stdlib-import-resolver": "    " + IMPORT_RESOLVE,
     "lsp-method-literal": "            " + HOVER_ARM,
     "member-list-arm": "        " + STRUCTURE_MEMBERS_ARM,
+    "front-end-compile-entry-lsp": "    " + COMPILE_PROGRAM_CALL,
 }
 
 LSP_SRC = "crates/reify-lsp/src/"
@@ -127,7 +142,8 @@ def sample_file(row_id):
             "stdlib-root-literal": LSP_FILE,
             "stdlib-import-resolver": LSP_FILE,
             "lsp-method-literal": LSP_FILE,
-            "member-list-arm": LSP_FILE}[row_id]
+            "member-list-arm": LSP_FILE,
+            "front-end-compile-entry-lsp": LSP_FILE}[row_id]
 
 
 def write_twin(root, short_by=0):
@@ -266,6 +282,15 @@ NOT_COUNTED = {
         Case(rust_fn("    " + STRUCTURE_MEMBERS_ARM), rel=LSP_SRC + "references/local/tests.rs"),
         Case(rust_fn("    " + STRUCTURE_MEMBERS_ARM), rel="crates/reify-compiler/src/demo.rs"),
     ),
+    "front-end-compile-entry-lsp": (
+        Case(rust_fn("    // " + COMPILE_PROGRAM_CALL)),
+        Case(rust_fn('    let s = "program::compile_program(entry, text)";')),
+        Case("pub fn compile_program(entry: &Path) -> Program {\n    Program::new(entry)\n}\n"),
+        Case(rust_fn("    let p = recompile_program(entry);")),
+        Case(cfg_test_module(COMPILE_PROGRAM_CALL)),
+        Case(rust_fn("    " + COMPILE_PROGRAM_CALL), rel=LSP_SRC + "analysis/tests.rs"),
+        Case(rust_fn("    " + COMPILE_PROGRAM_CALL), rel="crates/reify-compiler/src/demo.rs"),
+    ),
 }
 
 MODULE_PATH_COUNTED = (
@@ -307,6 +332,18 @@ COUNTED = {
         # Two arms sharing one binding name still count as two.
         (2, Case(rust_fn("        Declaration::Structure(s) => &s.members, "
                          "Declaration::Purpose(s) => &s.members,"))),
+    ),
+    "front-end-compile-entry-lsp": (
+        (2, Case(rust_fn("    let (a, b) = (program::compile_program(e, t, &r, c, &k), "
+                         "program::compile_detached_entry(&p, c, &k));"))),
+        (1, Case(rust_fn("    let compiled = program::compile_detached_entry(",
+                         "        &parsed,",
+                         "        cfg,",
+                         "        &SimpleConstraintChecker,",
+                         "    );"))),
+        (1, Case(rust_fn("    let module = program::compile_single_file(&parsed, cfg);"))),
+        (1, Case(rust_fn("    let module = reify_compiler::compile(&parsed);"))),
+        (1, Case(rust_fn("    let module = compile_with_stdlib_checked(&parsed, &checker);"))),
     ),
 }
 

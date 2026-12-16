@@ -1761,27 +1761,28 @@ mod tests {
         );
     }
 
-    /// A provider handler must CONSUME the per-document parse cache — i.e. fill
-    /// it as a side effect — rather than re-parsing the document internally.
+    /// A provider handler must CONSUME the per-document caches — the parse and
+    /// the analysis memo — rather than parsing or compiling the document
+    /// internally.
     ///
     /// The big integration test above proves the cache mechanism and that the
     /// providers return correct results, but those are independent: a provider
-    /// that ignored the cache and re-parsed via `AnalysisContext::new` would
-    /// still pass every assertion there. This test ties the wiring to the cache:
-    /// on a freshly-opened document whose cache is cold, running hover must leave
-    /// the cache populated. A regression that reverted hover to internal parsing
-    /// would leave the cache cold here and fail — guarding the refactor's core
-    /// performance goal (one parse per edit shared across providers).
+    /// that ignored the caches and rebuilt via `AnalysisContext::new` would
+    /// still pass every assertion there. This test ties the wiring to the
+    /// caches: the diagnostics pass of did_open already fills both (it reads
+    /// the cached parse and the memo's compile), and hover must then reuse the
+    /// SAME `Arc`s. A regression that reverted hover to its own parse or
+    /// compile would leave different allocations behind and fail — guarding
+    /// the core performance goal (one parse and one compile per edit, shared
+    /// across the diagnostics pass and every provider).
     #[tokio::test]
     async fn hover_handler_consumes_per_document_parse_cache() {
         let (service, _socket) = test_service();
         let server = service.inner();
         let uri = open_bracket_source(server).await;
 
-        // After did_open the per-document cache is cold: diagnostics parse via a
-        // separate path and the cache fills lazily on the first provider request.
-        // `doc` is an Arc clone of the same DocumentState the handler will fetch,
-        // so it observes the interior-mutable cache the handler fills.
+        // `doc` is an Arc clone of the same DocumentState the handler will
+        // fetch, so it observes the interior-mutable caches.
         let doc = {
             let state = server.state().read().await;
             state
@@ -1789,10 +1790,12 @@ mod tests {
                 .get(&uri)
                 .expect("doc present after did_open")
         };
-        assert!(
-            doc.peek_cached_parse().is_none(),
-            "cache must be cold before any provider runs"
-        );
+        let parsed = doc
+            .peek_cached_parse()
+            .expect("did_open's diagnostics pass must fill the parse cache");
+        let analysis = doc
+            .peek_analysis()
+            .expect("did_open's diagnostics pass must fill the analysis memo");
 
         // Exercise a provider through the real handler.
         server
@@ -1806,19 +1809,137 @@ mod tests {
             .await
             .unwrap();
 
-        // The handler must have populated the cache (consumed it) — not re-parsed
-        // internally and discarded the result.
-        let filled = doc.peek_cached_parse();
         assert!(
-            filled.is_some(),
-            "the hover handler must populate the per-document parse cache, not re-parse internally"
+            Arc::ptr_eq(&parsed, &doc.parsed_module()),
+            "hover must reuse the diagnostics pass's cached parse (one parse per edit)"
+        );
+        assert!(
+            Arc::ptr_eq(&analysis, &doc.analysis()),
+            "hover must reuse the diagnostics pass's analysis memo (one compile per edit)"
+        );
+    }
+
+    /// The done criterion of γ₂ #9326: on one document version, the diagnostics
+    /// pass of didChange, a hover and a completion share ONE compile and ONE
+    /// view check.
+    ///
+    /// The version-2 text carries a nonce comment so the census, keyed by the
+    /// text, counts only this test's compiles and checks. Right after
+    /// didChange, before any provider runs, the memo is already warm: the
+    /// diagnostics pass filled it. Hover forces the views' shared check;
+    /// completion reuses it.
+    #[tokio::test]
+    async fn did_change_hover_and_completion_share_one_compile_and_one_check() {
+        let (service, _socket) = test_service();
+        let server = service.inner();
+        let uri = test_uri();
+        let body = "structure S {\n    param a : Length = 5mm\n    constraint a > 10mm\n    constraint a > 1mm\n}\n";
+        let v2 = format!(
+            "// census nonce: did_change_hover_and_completion_share_one_compile_and_one_check\n{body}"
         );
 
-        // And the parse the handler cached is exactly what later reads reuse —
-        // a single shared allocation per edit.
+        server
+            .did_open(DidOpenTextDocumentParams {
+                text_document: TextDocumentItem {
+                    uri: uri.clone(),
+                    language_id: "reify".to_string(),
+                    version: 1,
+                    text: body.to_string(),
+                },
+            })
+            .await;
+        server
+            .did_change(DidChangeTextDocumentParams {
+                text_document: VersionedTextDocumentIdentifier {
+                    uri: uri.clone(),
+                    version: 2,
+                },
+                content_changes: vec![TextDocumentContentChangeEvent {
+                    range: None,
+                    range_length: None,
+                    text: v2.clone(),
+                }],
+            })
+            .await;
+
+        let doc = {
+            let state = server.state().read().await;
+            state
+                .documents
+                .get(&uri)
+                .expect("doc present after did_change")
+        };
+        assert_eq!(doc.version, 2);
         assert!(
-            Arc::ptr_eq(filled.as_ref().unwrap(), &doc.parsed_module()),
-            "subsequent parsed_module() must reuse the handler-populated cache (one parse per edit)"
+            doc.peek_analysis().is_some(),
+            "didChange's diagnostics pass must fill the version's analysis memo"
+        );
+
+        server
+            .hover(HoverParams {
+                text_document_position_params: TextDocumentPositionParams {
+                    text_document: TextDocumentIdentifier { uri: uri.clone() },
+                    position: Position::new(2, 10), // param 'a'
+                },
+                work_done_progress_params: Default::default(),
+            })
+            .await
+            .unwrap();
+        server
+            .completion(CompletionParams {
+                text_document_position: TextDocumentPositionParams {
+                    text_document: TextDocumentIdentifier { uri: uri.clone() },
+                    position: Position::new(2, 0),
+                },
+                work_done_progress_params: Default::default(),
+                partial_result_params: Default::default(),
+                context: None,
+            })
+            .await
+            .unwrap();
+
+        assert_eq!(
+            crate::analysis::census::compiles_of(&v2),
+            1,
+            "didChange, hover and completion on one version must share one compile"
+        );
+        assert_eq!(
+            crate::analysis::census::checks_of(&v2),
+            1,
+            "hover must build the views' check once, and completion reuse it"
+        );
+
+        // Parity lock: the diagnostics the server published for this version
+        // report exactly the constraints the views' check finds violated.
+        let check_violations: Vec<String> = crate::analysis::AnalysisContext::view(doc.analysis())
+            .check_result()
+            .expect("a representable document is checked")
+            .constraint_results
+            .iter()
+            .filter(|entry| entry.satisfaction == reify_ir::Satisfaction::Violated)
+            .map(|entry| format!("constraint {} violated", entry.id))
+            .collect();
+        assert_eq!(
+            check_violations.len(),
+            1,
+            "anti-vacuity: the fixture violates exactly one of its two constraints"
+        );
+        let mut published_violations: Vec<String> = {
+            let state = server.state().read().await;
+            state
+                .last_diagnostics_for(&uri)
+                .expect("didChange published diagnostics")
+                .iter()
+                .filter(|d| {
+                    d.message.starts_with("constraint ") && d.message.ends_with(" violated")
+                })
+                .map(|d| d.message.clone())
+                .collect()
+        };
+        published_violations.sort();
+        assert_eq!(
+            published_violations, check_violations,
+            "the published diagnostics and the views' check must agree on this version's violations"
         );
     }
 
