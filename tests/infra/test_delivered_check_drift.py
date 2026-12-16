@@ -1179,11 +1179,11 @@ class LiveMainTest(RepoFixture):
         self.commit_files({B_REL: B_YAML})
 
         def open_call_tool(url):
-            raise dcd.TaskSourceError("initialize", "connection refused")
+            raise dcd.TaskSourceError("session-open", "connection refused")
 
         code, _, err = self.run_main(self.argv(), open_call_tool)
         self.assertEqual(code, dcd.EXIT_UNRUNNABLE)
-        self.assertIn("initialize", err)
+        self.assertIn("session-open", err)
 
     def test_unreachable_server_through_the_default_opener_exits_two(self):
         self.commit_files({B_REL: B_YAML})
@@ -1193,7 +1193,7 @@ class LiveMainTest(RepoFixture):
             code, out, err = self.run_main(argv, None)
         self.assertEqual(code, dcd.EXIT_UNRUNNABLE)
         self.assertEqual(out, "")
-        self.assertIn("initialize", err)
+        self.assertIn("session-open", err)
 
     def test_snapshot_source_never_opens_the_live_source(self):
         self.commit_files({A_REL: A_YAML})
@@ -1216,10 +1216,10 @@ def direct_connections():
 
 
 class OpenFusedMemoryTest(unittest.TestCase):
-    def test_unreachable_server_is_an_initialize_task_source_error(self):
+    def test_unreachable_server_is_a_session_open_task_source_error(self):
         with direct_connections(), self.assertRaises(dcd.TaskSourceError) as caught:
             dcd.open_fused_memory(REFUSED_URL)
-        self.assertEqual(caught.exception.tool, "initialize")
+        self.assertEqual(caught.exception.tool, "session-open")
         self.assertIn(REFUSED_URL, str(caught.exception))
 
 

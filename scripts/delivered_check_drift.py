@@ -795,7 +795,7 @@ def open_fused_memory(url: str) -> CallTool:
     try:
         session.open()
     except _SOURCE_FAILURES as exc:
-        raise TaskSourceError("initialize", f"{url}: {_one_line(exc)}") from exc
+        raise TaskSourceError("session-open", f"{url}: {_one_line(exc)}") from exc
 
     def call_tool(name: str, arguments: dict) -> object:
         return session.call_tool(name, arguments)
