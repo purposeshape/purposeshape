@@ -11,6 +11,7 @@ use reify_core::{
 };
 
 use crate::auto_placement;
+use crate::free_auto_value;
 use crate::member_table::{self, DefinitionBody, LoweredTable, MemberTable};
 use crate::module_context::{ModuleContext, ModuleSet};
 use crate::purpose_body;
@@ -197,13 +198,15 @@ pub(crate) struct LoweredDefinition {
 /// The definitions and purposes `module` declares, in source order, the
 /// first of each name only; the traits they conform to may be declared in
 /// any of `modules`. Each `auto` the module writes where evaluation may skip
-/// or repeat it is reported first.
+/// or repeat it, and each `auto(free)` it writes for a value, is reported
+/// first.
 pub(crate) fn lower_module<'p, 'm>(
     module: &'p ModuleContext<'m>,
     modules: &ModuleSet<'p, 'm>,
     diagnostics: &mut Vec<Diagnostic>,
 ) -> Result<Vec<LoweredDefinition>, SourceRefusal> {
     diagnostics.extend(auto_placement::rejections(&module.parsed().declarations));
+    diagnostics.extend(free_auto_value::rejections(&module.parsed().declarations));
     diagnostics.extend(purpose_body::trait_rejections(
         &module.parsed().declarations,
     ));

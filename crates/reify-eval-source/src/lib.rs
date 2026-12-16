@@ -25,6 +25,7 @@ mod definition_units;
 mod determinacy_intrinsic;
 mod expression_children;
 mod forall_range;
+mod free_auto_value;
 mod group;
 mod guard;
 mod inherited_members;
@@ -62,6 +63,7 @@ mod unit_id;
 mod uses;
 mod value_member_reads;
 mod written_auto;
+mod written_members;
 
 use std::path::Path;
 
