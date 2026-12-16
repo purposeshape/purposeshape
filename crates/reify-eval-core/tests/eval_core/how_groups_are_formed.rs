@@ -14,7 +14,8 @@ use reify_eval_core::{
 
 use crate::every_order::orders;
 use crate::toy::{
-    self, Cell, Collection, Contented, Got, Guard, Members, Problem, Scope, Solve, Solved, Work,
+    self, Cell, Collection, Contented, Got, Guard, Members, Part, Problem, Scope, Solve, Solved,
+    Work,
 };
 
 /// The bool at `name`: absent counts as false, and a failed read makes the
@@ -416,4 +417,221 @@ fn f1() -> Family {
 #[test]
 fn a_plan_reading_a_value_on_a_ring_answers_cycle_on_the_ring_in_every_order_and_mode() {
     in_every_order_and_mode(&f1());
+}
+
+/// F2, a plan reading a value outside any ring (R64). As F1 without g: P
+/// reads the value h = cell[k] wherever the input breach holds, which it
+/// does on both snapshots. S0 has k = 0, so P keeps its constraint: S =
+/// [2], u = 2, c = 0. S1 has k = -1, so P keeps none: S = [1], u = 1, c =
+/// -1. The live request on S0 keeps R/u, which keeps P, S and u.
+fn f2() -> Family {
+    let p = plan_of(toy::input("problem"))
+        .bind("reads_value", toy::input("breach"))
+        .bind("value", toy::sibling(&["h"]));
+    let members = toy::members([
+        ("P", p),
+        ("h", toy::cell(&["k"])),
+        ("u", toy::solved_int(toy::sibling(&["S"]), 0)),
+        (
+            "S",
+            toy::solve(
+                toy::sibling(&["P"]),
+                [toy::sibling(&["u"])],
+                [toy::sibling(&["c"])],
+            ),
+        ),
+        (
+            "c",
+            toy::cell_over([toy::sibling(&["u"]), toy::constant(-2)]),
+        ),
+    ]);
+    let mut s0 = vec![
+        toy::named("problem", toy::ints([1, 2], 1)),
+        toy::named("breach", true),
+        toy::named("k", 0_i64),
+        toy::named(UNREAD, 1_i64),
+    ];
+    s0.extend(toy::root_scope("R", members));
+    Family {
+        nodes: ["P", "h", "S", "u", "c"]
+            .map(|node| toy::below("R", &[node]))
+            .to_vec(),
+        s0,
+        edit: vec![toy::named("k", -1_i64)],
+        kept: vec![toy::below("R", &["u"])],
+        expected_s0: vec![
+            Told::Problem(toy::ints([1, 2], 1)),
+            int(0),
+            Told::Got(Got::solution(2)),
+            int(2),
+            int(0),
+        ],
+        expected_s1: vec![
+            Told::Problem(toy::ints([1, 2], 0)),
+            int(-1),
+            Told::Got(Got::solution(1)),
+            int(1),
+            int(-1),
+        ],
+    }
+}
+
+#[test]
+fn a_plan_reading_a_value_outside_any_ring_answers_as_an_ordinary_reader_in_every_order_and_mode() {
+    let edited = in_every_order_and_mode(&f2());
+    for work in &edited {
+        assert_eq!(
+            work.runs_of(Planner::ID),
+            1,
+            "the plan runs again when the value it reads changes (contract 11, G1's fourth case): \
+             {work:?}"
+        );
+    }
+}
+
+/// F3, a scope whose result reads its planning node (R65). Root scope R's
+/// one member e is the plan-reading scope over the input "e.members",
+/// reading the input breach and, where it holds, its own member e/plan.
+/// e's members: plan, the planning kind over the input problem, reading no
+/// value; S, a toy solve of plan over u with the constraint c; u = part 0
+/// of S; and c = cell[u, -2]. S0 has breach false: e/S = [2]. S1 has
+/// breach true, a ring at e: e answers "cycle", and so does every path
+/// below it (contract 4.3). The live request on S0 keeps R/e/u.
+fn f3() -> Family {
+    let e_members = toy::members([
+        ("plan", plan_of(toy::input("problem"))),
+        (
+            "S",
+            toy::solve(
+                toy::sibling(&["plan"]),
+                [toy::sibling(&["u"])],
+                [toy::sibling(&["c"])],
+            ),
+        ),
+        ("u", toy::solved_int(toy::sibling(&["S"]), 0)),
+        (
+            "c",
+            toy::cell_over([toy::sibling(&["u"]), toy::constant(-2)]),
+        ),
+    ]);
+    let e = Declaration::new(PlanScope::ID)
+        .bind("reads_plan", toy::input("breach"))
+        .bind("plan", toy::sibling(&["e", "plan"]))
+        .bind("members", toy::input("e.members"));
+    let mut s0 = vec![
+        toy::named("problem", toy::ints([1, 2], 1)),
+        toy::named("breach", false),
+        toy::named("e.members", e_members.clone()),
+        toy::named(UNREAD, 1_i64),
+    ];
+    s0.extend(toy::root_scope("R", toy::members([("e", e)])));
+    let mut nodes = vec![toy::below("R", &["e"])];
+    nodes.extend(["plan", "S", "u", "c"].map(|node| toy::below("R", &["e", node])));
+    Family {
+        nodes,
+        s0,
+        edit: vec![toy::named("breach", true)],
+        kept: vec![toy::below("R", &["e", "u"])],
+        expected_s0: vec![
+            Told::Members(e_members),
+            Told::Problem(toy::ints([1, 2], 1)),
+            Told::Got(Got::solution(2)),
+            int(2),
+            int(0),
+        ],
+        expected_s1: vec![cycle(), cycle(), cycle(), cycle(), cycle()],
+    }
+}
+
+#[test]
+fn a_scope_whose_result_reads_its_planning_node_answers_cycle_at_it_and_below_it_in_every_order_and_mode()
+ {
+    in_every_order_and_mode(&f3());
+}
+
+/// The parts of a candidate of two ints.
+fn two(first: i64, second: i64) -> Vec<Part> {
+    vec![Part::Int(first), Part::Int(second)]
+}
+
+/// F4, a group across two owners (R66), written straight into a toy
+/// solve's declaration as a planning kind that broke R66 would form it.
+/// Root scope R: S, a toy solve of the input problem (the candidates
+/// [1, 1], [1, 2], [2, 1] and [2, 2], two constraints) over the unknowns u
+/// and sub/v, with the constraints c and sub/c2; u = part 0 of S; c =
+/// cell[u, sub/v, need]; and sub, a scope over the input "sub.members"
+/// whose binding "solve" is S. sub's members: v = part 1 of the solve
+/// passed down at "solve", so v takes the parent solve's answer and R46 is
+/// kept; and c2 = cell[v, -1]. S0 has need = -3: S = [1, 2]. S1 has need =
+/// -4: S = [2, 2]. The live request on S0 keeps R/u and R/sub/v.
+fn f4() -> Family {
+    let problem = toy::problem([two(1, 1), two(1, 2), two(2, 1), two(2, 2)], 2);
+    let sub_members = toy::members([
+        (
+            "v",
+            toy::solved_int(Binding::Passed(Ref::binding("solve")), 1),
+        ),
+        (
+            "c2",
+            toy::cell_over([toy::sibling(&["v"]), toy::constant(-1)]),
+        ),
+    ]);
+    let members = toy::members([
+        (
+            "S",
+            toy::solve(
+                toy::input("problem"),
+                [toy::sibling(&["u"]), toy::sibling(&["sub", "v"])],
+                [toy::sibling(&["c"]), toy::sibling(&["sub", "c2"])],
+            ),
+        ),
+        ("u", toy::solved_int(toy::sibling(&["S"]), 0)),
+        (
+            "c",
+            toy::cell_over([
+                toy::sibling(&["u"]),
+                toy::sibling(&["sub", "v"]),
+                toy::input("need"),
+            ]),
+        ),
+        (
+            "sub",
+            toy::scope("sub.members").bind("solve", toy::sibling(&["S"])),
+        ),
+    ]);
+    let mut s0 = vec![
+        toy::named("problem", problem),
+        toy::named("need", -3_i64),
+        toy::named("sub.members", sub_members),
+        toy::named(UNREAD, 1_i64),
+    ];
+    s0.extend(toy::root_scope("R", members));
+    let nodes = [&["S"][..], &["u"], &["c"], &["sub", "v"], &["sub", "c2"]]
+        .map(|steps| toy::below("R", steps))
+        .to_vec();
+    Family {
+        nodes,
+        s0,
+        edit: vec![toy::named("need", -4_i64)],
+        kept: vec![toy::below("R", &["u"]), toy::below("R", &["sub", "v"])],
+        expected_s0: vec![
+            Told::Got(Got::Solved(two(1, 2))),
+            int(1),
+            int(0),
+            int(2),
+            int(1),
+        ],
+        expected_s1: vec![
+            Told::Got(Got::Solved(two(2, 2))),
+            int(2),
+            int(0),
+            int(2),
+            int(1),
+        ],
+    }
+}
+
+#[test]
+fn one_group_across_two_owners_answers_the_same_in_every_order_and_mode() {
+    in_every_order_and_mode(&f4());
 }
