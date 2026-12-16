@@ -13,7 +13,7 @@ use reify_eval_core::{
 use crate::tally::{self, Tallied};
 use crate::toy::{
     self, Call, Calls, Cell, Contented, Members, Scope, Work, after_an_unrelated_edit, edited,
-    fresh_i64, live_i64, rested_i64, told_i64, with_changed,
+    live_i64, rested_i64, told_i64, with_changed,
 };
 
 /// The space of the child a peak check declares.
@@ -340,8 +340,10 @@ impl Kind for SwitchingDeclarer {
 }
 
 /// A builder with the toy cells, scopes and calls and every kind of this
-/// module.
-fn builder() -> Builder {
+/// module, and no tally: a core built from it alone cannot run fea, whose
+/// section runs on fea's tally. Build a core through `core_with_fea`; this
+/// is for the toy helpers that take a builder, on designs with no fea.
+fn untallied_builder() -> Builder {
     toy::with_calls()
         .kind::<Peak>()
         .and_then(|builder| builder.kind::<PeakCheck>())
@@ -355,11 +357,19 @@ fn builder() -> Builder {
         .expect("this module's kind ids are its own")
 }
 
-/// A core built by `builder` with fea's tally, and what reads the tally.
+/// A core with every kind of this module and fea's tally, and what reads
+/// the tally: the one constructor of this module's cores.
 fn core_with_fea() -> (Core, Tallied) {
-    let mut core = builder().build();
+    let mut core = untallied_builder().build();
     let fea = tally::add::<Fea>(&mut core);
     (core, fea)
+}
+
+/// The i64 answers a fresh core of this module gives at `paths` on a
+/// snapshot of `inputs`, its request run to rest.
+fn fresh_with_fea(inputs: Vec<(InputKey, Input)>, paths: &[Path]) -> Vec<i64> {
+    let (fresh, _fea) = core_with_fea();
+    tally::fresh_i64(fresh, inputs, paths)
 }
 
 fn value<T: Send + Sync + 'static>(value: T) -> Answer<T> {
@@ -413,7 +423,7 @@ fn ok_and_x(core: &mut Core, snapshot: &Snapshot) -> (Request, OkAndX) {
 /// What a fresh core tells a request for ok and X on a snapshot of
 /// `inputs`.
 fn fresh_ok_and_x(inputs: Vec<(InputKey, Input)>) -> OkAndX {
-    let mut fresh = builder().build();
+    let (mut fresh, _fea) = core_with_fea();
     let snapshot = fresh.snapshot(inputs);
     ok_and_x(&mut fresh, &snapshot).1
 }
@@ -422,7 +432,7 @@ fn fresh_ok_and_x(inputs: Vec<(InputKey, Input)>) -> OkAndX {
 /// run declares no X and answers true, as before. X is absent in S2.
 #[test]
 fn child_a_rerun_body_stops_declaring_becomes_absent() {
-    let mut core = builder().build();
+    let (mut core, _fea) = core_with_fea();
     let s1 = core.snapshot(ok_design(true));
     let (first, told) = ok_and_x(&mut core, &s1);
     let declared = OkAndX {
@@ -448,7 +458,7 @@ fn child_a_rerun_body_stops_declaring_becomes_absent() {
 /// ok there rather than running its body. X is still absent in S2.
 #[test]
 fn child_of_a_parent_answered_from_the_store_is_absent_when_not_declared() {
-    let mut core = builder().build();
+    let (mut core, _fea) = core_with_fea();
     let ok = toy::member("ok");
     let s0 = core.snapshot(ok_design(false));
     let (zeroth, _) = toy::evaluate_to_idle(&mut core, &s0, &[&ok]);
@@ -479,7 +489,7 @@ fn child_of_a_parent_answered_from_the_store_is_absent_when_not_declared() {
 /// so ok's run declares X and answers true, as before. X is found in S2.
 #[test]
 fn child_appearing_at_a_path_already_answered_absent_is_found() {
-    let mut core = builder().build();
+    let (mut core, _fea) = core_with_fea();
     let s1 = core.snapshot(ok_design(false));
     let (first, told) = ok_and_x(&mut core, &s1);
     let undeclared = OkAndX {
@@ -527,6 +537,7 @@ fn branch_left_by_an_edit_is_not_evaluated_before_its_reader_is_rechecked() {
     let s1 = core.snapshot(analysis_design(150));
     let (first, answer) = rested_i64(&mut core, &s1, &r);
     assert_eq!(answer, value(1050), "r is its fea child");
+    tally::assert_one_section_ran(&core, &fea_tally, "S1 runs r's fea child");
     let sections = core.counters().sections();
     let fea_sections = fea_tally.sections();
 
@@ -543,7 +554,7 @@ fn branch_left_by_an_edit_is_not_evaluated_before_its_reader_is_rechecked() {
         fea_sections,
         "no section of fea starts for S2"
     );
-    let fresh = fresh_i64(builder(), analysis_design(50), std::slice::from_ref(&r));
+    let fresh = fresh_with_fea(analysis_design(50), std::slice::from_ref(&r));
     assert_eq!(fresh, [25], "a fresh core's answer");
 
     let fea = r.child(Step::named("fea"));
@@ -560,7 +571,7 @@ fn branch_left_by_an_edit_is_not_evaluated_before_its_reader_is_rechecked() {
 /// S2 flips flag. X is absent in S2, as a fresh core answers.
 #[test]
 fn a_child_demanded_without_its_declarer_answers_as_the_declarer_now_declares() {
-    let mut core = builder().build();
+    let (mut core, _fea) = core_with_fea();
     let x = x();
     let s1 = core.snapshot(ok_design(true));
     let (first, answer) = live_i64(&mut core, &s1, &x);
@@ -615,7 +626,7 @@ fn branch_and_child(core: &mut Core, snapshot: &Snapshot) -> (Request, BranchAnd
 /// ok's child X. X and w answer as a fresh core does.
 #[test]
 fn a_child_whose_declarer_its_reader_left_answers_as_a_fresh_core_does() {
-    let mut core = builder().build();
+    let (mut core, _fea) = core_with_fea();
     let (either, w) = (toy::member("either"), toy::member("w"));
     let s1 = core.snapshot(ok_read_by_a_branch(true));
     let (first, events) = toy::evaluate_to_idle(&mut core, &s1, &[&either, &w]);
@@ -632,7 +643,7 @@ fn a_child_whose_declarer_its_reader_left_answers_as_a_fresh_core_does() {
         x: absent(),
     };
     assert_eq!(told, left, "S2's ok declares no X");
-    let mut fresh = builder().build();
+    let (mut fresh, _fea) = core_with_fea();
     let snapshot = fresh.snapshot(ok_read_by_a_branch(false));
     assert_eq!(told, branch_and_child(&mut fresh, &snapshot).1);
     core.end(first);
@@ -668,7 +679,7 @@ fn passed_through_a_made_scope(b: Binding) -> Vec<(InputKey, Input)> {
 /// the declarer's content are unchanged.
 #[test]
 fn repointing_a_binding_passed_through_a_declared_child_reaches_its_member() {
-    let mut core = builder().build();
+    let (mut core, _fea) = core_with_fea();
     let m = toy::below("R", &["maker"])
         .child(made_step())
         .child(Step::named("m"));
@@ -680,8 +691,7 @@ fn repointing_a_binding_passed_through_a_declared_child_reaches_its_member() {
     let s2 = edited(&s1, [members]);
     let (second, answer) = live_i64(&mut core, &s2, &m);
     assert_eq!(answer, value(7), "m reads R/p2 now");
-    let fresh = fresh_i64(
-        builder(),
+    let fresh = fresh_with_fea(
         passed_through_a_made_scope(toy::sibling(&["p2"])),
         std::slice::from_ref(&m),
     );
@@ -698,7 +708,7 @@ fn repointing_a_binding_passed_through_a_declared_child_reaches_its_member() {
 /// dirty for the declaration.
 #[test]
 fn a_kept_declarer_s_changed_declaration_reaches_the_member_its_child_passes_it_to() {
-    let mut core = builder().build();
+    let (mut core, _fea) = core_with_fea();
     let maker = toy::below("R", &["maker"]);
     let m = maker.child(made_step()).child(Step::named("m"));
     let demand = [maker.clone(), m.clone()];
@@ -712,7 +722,7 @@ fn a_kept_declarer_s_changed_declaration_reaches_the_member_its_child_passes_it_
     let told = told_i64(&events, &second, &demand);
     assert_eq!(told, [1, 7], "m reads seven now");
     let s2_inputs = passed_through_a_made_scope(toy::input("seven"));
-    let fresh = fresh_i64(builder(), s2_inputs, &demand);
+    let fresh = fresh_with_fea(s2_inputs, &demand);
     assert_eq!(told, fresh, "a fresh core's answers");
     core.end(first);
     core.end(second);
@@ -754,6 +764,7 @@ fn a_call_and_its_child_are_not_kept_by_one_another() {
         toy::value_of::<i64>(toy::answer_at(&events, &wanting, &call)),
         70
     );
+    tally::assert_one_section_ran(&core, &fea_tally, "S1 runs the call's fea child");
     let (staying, _) = toy::evaluate_to_rest(&mut core, &s1, &[&other]);
     core.end(wanting);
 
@@ -774,7 +785,7 @@ fn a_call_and_its_child_are_not_kept_by_one_another() {
     let others = std::slice::from_ref(&other);
     assert_eq!(
         told_i64(&events, &request, others),
-        fresh_i64(builder(), a_call_beside_a_cell(20), others)
+        fresh_with_fea(a_call_beside_a_cell(20), others)
     );
     core.end(staying);
     core.end(request);
@@ -885,8 +896,9 @@ const COUNTED: [KindId; 5] = [Cell::ID, Scope::ID, Call::ID, Maker::ID, Fan::ID]
 /// `toy::after_an_unrelated_edit` on `calls_and_a_maker`, with the i64s
 /// told.
 fn calls_and_a_maker_after_an_unrelated_edit(demand: &[Path], keep: bool) -> (Work, Vec<i64>) {
+    let builder = untallied_builder();
     let (work, told) =
-        after_an_unrelated_edit(builder(), calls_and_a_maker(), &COUNTED, demand, keep);
+        after_an_unrelated_edit(builder, calls_and_a_maker(), &COUNTED, demand, keep);
     (work, told.into_iter().map(toy::value_of::<i64>).collect())
 }
 
@@ -946,7 +958,7 @@ fn fan_inputs(count: usize) -> Vec<(InputKey, Input)> {
 /// `changed`, with the fan demanded and, beside it, its children
 /// `children`; its answers in S2 are a fresh core's.
 fn work_after_a_fan_edit(count: usize, children: &[u64], changed: &[(InputKey, Input)]) -> Work {
-    let mut core = builder().build();
+    let (mut core, _fea) = core_with_fea();
     let fan = toy::below("R", &["fan"]);
     let mut demand = vec![fan.clone()];
     demand.extend(children.iter().map(|i| fan.child(fan_step(*i))));
@@ -958,7 +970,7 @@ fn work_after_a_fan_edit(count: usize, children: &[u64], changed: &[(InputKey, I
     let s2 = edited(&s1, changed.iter().cloned());
     let (second, events) = toy::evaluate_to_idle(&mut core, &s2, &demanded);
     let work = Work::of(&core, &COUNTED).since(&before);
-    let fresh = fresh_i64(builder(), with_changed(&inputs, changed), &demand);
+    let fresh = fresh_with_fea(with_changed(&inputs, changed), &demand);
     assert_eq!(told_i64(&events, &second, &demand), fresh, "N = {count}");
     core.end(first);
     core.end(second);
@@ -1070,7 +1082,7 @@ fn a_grandchild_read_beside_its_declarers(when: bool) -> Vec<(InputKey, Input)> 
 /// answers, and so is w's term.
 #[test]
 fn a_kept_grandchild_under_a_child_no_longer_declared_is_absent() {
-    let mut core = builder().build();
+    let (mut core, _fea) = core_with_fea();
     let top = toy::below("R", &["top"]);
     let w = toy::below("R", &["w"]);
     let demand = [top.clone(), w.clone()];
@@ -1085,11 +1097,7 @@ fn a_kept_grandchild_under_a_child_no_longer_declared_is_absent() {
     let (second, events) = toy::evaluate_to_idle(&mut core, &s2, &[&top, &w]);
     let told = told_i64(&events, &second, &demand);
     assert_eq!(told, [0, 0], "top declares nothing, and w's term is absent");
-    let fresh = fresh_i64(
-        builder(),
-        a_grandchild_read_beside_its_declarers(false),
-        &demand,
-    );
+    let fresh = fresh_with_fea(a_grandchild_read_beside_its_declarers(false), &demand);
     assert_eq!(told, fresh, "a fresh core's answers");
     core.end(first);
     core.end(second);
@@ -1126,7 +1134,7 @@ fn switching_child() -> Path {
 /// reaches K/a through K's value, as a fresh core answers.
 #[test]
 fn a_child_its_declarer_s_run_stops_declaring_follows_the_declarer_s_value_on_a_later_edit() {
-    let mut core = builder().build();
+    let (mut core, _fea) = core_with_fea();
     let (k, a) = (toy::at("K"), switching_child());
     let only_a = std::slice::from_ref(&a);
     let s1 = core.snapshot(switching_design(true, 1));
@@ -1138,15 +1146,12 @@ fn a_child_its_declarer_s_run_stops_declaring_follows_the_declarer_s_value_on_a_
     core.end(first);
     let told = told_i64(&events, &second, only_a);
     assert_eq!(told, [1], "S2's K declares a by its value");
-    assert_eq!(
-        told,
-        fresh_i64(builder(), switching_design(false, 1), only_a)
-    );
+    assert_eq!(told, fresh_with_fea(switching_design(false, 1), only_a));
 
     let s3 = edited(&s2, [child_over(2)]);
     let (third, events) = toy::evaluate_to_idle(&mut core, &s3, &[&k, &a]);
     core.end(second);
-    let fresh = fresh_i64(builder(), switching_design(false, 2), only_a);
+    let fresh = fresh_with_fea(switching_design(false, 2), only_a);
     assert_eq!(fresh, [2], "a fresh core's answer");
     assert_eq!(
         told_i64(&events, &third, only_a),
@@ -1162,7 +1167,7 @@ fn a_child_its_declarer_s_run_stops_declaring_follows_the_declarer_s_value_on_a_
 /// in S3 then costs K no body run, while a request on other stays live.
 #[test]
 fn a_child_its_declarer_s_run_starts_declaring_does_not_keep_its_declarer() {
-    let mut core = builder().build();
+    let (mut core, _fea) = core_with_fea();
     let (k, a, other) = (toy::at("K"), switching_child(), toy::at("other"));
     let only_a = std::slice::from_ref(&a);
     let s1 = core.snapshot(switching_design(false, 1));
@@ -1172,10 +1177,7 @@ fn a_child_its_declarer_s_run_starts_declaring_does_not_keep_its_declarer() {
     let (second, events) = toy::evaluate_to_idle(&mut core, &s2, &[&k, &a]);
     let told = told_i64(&events, &second, only_a);
     assert_eq!(told, [1], "S2's K runs a");
-    assert_eq!(
-        told,
-        fresh_i64(builder(), switching_design(true, 1), only_a)
-    );
+    assert_eq!(told, fresh_with_fea(switching_design(true, 1), only_a));
     core.end(first);
     let (staying, _) = toy::evaluate_to_idle(&mut core, &s2, &[&other]);
     core.end(second);
@@ -1191,7 +1193,7 @@ fn a_child_its_declarer_s_run_starts_declaring_does_not_keep_its_declarer() {
     let others = std::slice::from_ref(&other);
     assert_eq!(
         told_i64(&events, &request, others),
-        fresh_i64(builder(), switching_design(true, 2), others)
+        fresh_with_fea(switching_design(true, 2), others)
     );
     core.end(staying);
     core.end(request);

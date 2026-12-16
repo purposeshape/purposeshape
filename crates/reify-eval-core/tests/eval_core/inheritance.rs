@@ -288,17 +288,21 @@ fn arms_inputs(d: i64, bigsrc: i64) -> Vec<(InputKey, Input)> {
     ]
 }
 
-fn with_big() -> Builder {
-    toy::with_scope()
-        .kind::<Big>()
-        .expect("big's kind id is its own")
-}
-
-/// A core with big's kind and big's tally, and what reads the tally.
+/// A core with big's kind and big's tally, and what reads the tally: the
+/// one constructor of a core that registers big, since big's section runs
+/// on its tally.
 fn core_with_big() -> (Core, Tallied) {
-    let mut core = with_big().build();
+    let builder = toy::with_scope().kind::<Big>();
+    let mut core = builder.expect("big's kind id is its own").build();
     let big = tally::add::<Big>(&mut core);
     (core, big)
+}
+
+/// The i64 answers a fresh core with big gives at `paths` on a snapshot of
+/// `inputs`, its request run to rest.
+fn fresh_with_big(inputs: Vec<(InputKey, Input)>, paths: &[Path]) -> Vec<i64> {
+    let (fresh, _big) = core_with_big();
+    tally::fresh_i64(fresh, inputs, paths)
 }
 
 /// PRD 13.1 point 1: an edit that flips detailed and changes what big read
@@ -313,6 +317,7 @@ fn reader_whose_earlier_read_changed_is_rechecked_before_the_branch_it_leaves() 
     let s1 = core.snapshot(inputs);
     let (first, answer) = rested_i64(&mut core, &s1, &r);
     assert_eq!(answer, Answer::Final(Outcome::of(2000)), "r is big");
+    tally::assert_one_section_ran(&core, &big, "S1 runs big");
     let sections = core.counters().sections();
     let big_sections = big.sections();
 
@@ -362,6 +367,7 @@ fn reader_first_rule_holds_across_successive_inheriting_edits() {
     let s1 = core.snapshot(inputs.clone());
     let (first, answer) = rested_i64(&mut core, &s1, &r);
     assert_eq!(answer, Answer::Final(Outcome::of(2000)), "r is big");
+    tally::assert_one_section_ran(&core, &big, "S1 runs big");
 
     let second_edit = [toy::named("d", 1_i64), toy::named("d2", -1_i64)];
     let s2 = edited(&s1, second_edit.clone());
@@ -391,7 +397,7 @@ fn reader_first_rule_holds_across_successive_inheriting_edits() {
     );
     let s3_inputs = with_changed(&with_changed(&inputs, &second_edit), &third_edit);
     assert_eq!(
-        fresh_i64(with_big(), s3_inputs, std::slice::from_ref(&r)),
+        fresh_with_big(s3_inputs, std::slice::from_ref(&r)),
         [3],
         "r is a fresh core's"
     );
@@ -482,6 +488,7 @@ fn reader_first_rule_holds_after_an_answer_comes_to_read_deeper() {
     let s1 = core.snapshot(deepening_inputs(0, 0, 2));
     let (first, answer) = rested_i64(&mut core, &s1, &r);
     assert_eq!(answer, Answer::Final(Outcome::of(2000)), "r is big");
+    tally::assert_one_section_ran(&core, &big, "S1 runs big");
 
     let s2 = edited(&s1, [toy::named("s", 1_i64)]);
     let (second, answer) = rested_i64(&mut core, &s2, &r);
@@ -504,11 +511,7 @@ fn reader_first_rule_holds_after_an_answer_comes_to_read_deeper() {
         "no section of big starts for S3"
     );
     assert_eq!(
-        fresh_i64(
-            with_big(),
-            deepening_inputs(1, 1, 9),
-            std::slice::from_ref(&r)
-        ),
+        fresh_with_big(deepening_inputs(1, 1, 9), std::slice::from_ref(&r)),
         [3],
         "r is a fresh core's"
     );
@@ -845,6 +848,7 @@ fn inheritance_meets_g1_and_the_reader_first_rule_together() {
             let s1 = core.snapshot(inputs);
             let (kept, events) = toy::evaluate_to_rest(&mut core, &s1, &refs(&paths));
             assert_eq!(told_i64(&events, &kept, &paths)[*parts], 2000, "r is big");
+            tally::assert_one_section_ran(&core, &big, "S1 runs big");
             let before = Work::of(&core, &COUNTED);
             let sections = core.counters().sections();
             let big_sections = big.sections();
@@ -862,7 +866,7 @@ fn inheritance_meets_g1_and_the_reader_first_rule_together() {
                 "no section of big starts for S2"
             );
             let told = told_i64(&events, &request, &paths);
-            let fresh = fresh_i64(with_big(), with_changed(&s1_inputs, &changed), &paths);
+            let fresh = fresh_with_big(with_changed(&s1_inputs, &changed), &paths);
             assert_eq!(told, fresh, "every answer is a fresh core's");
             core.end(kept);
             core.end(request);
