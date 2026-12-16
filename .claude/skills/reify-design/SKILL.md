@@ -108,7 +108,7 @@ One line per idiom. Worked, compile-gated exemplars live in `examples/best_pract
 - **Angles and torque — rotating by an angle, and rating a torque**: an angle argument carries
   `deg` or `rad` (`rotate(g, dir(0, 0, 1), 45deg)`, `circular_pattern(h, ax, n, 360deg)`), and a
   bare number there is rejected, not read as degrees. A torque is `5Nm` or `5N*m/rad`; `5N*m` is
-  an Energy. → `angles_and_torque.ri`
+  an Energy, not a torque: no angle divisor, and work = torque × angle. → `angles_and_torque.ri`
 - **Why a part came out 1000x too big — what units geometry arguments take**: every
   length-semantic argument carries one (`box(20mm, 20mm, 10mm)`, never `box(20, 20, 10)`;
   bare `0` is not exempt), while `scale` factors and counts stay bare (a unit on one is
