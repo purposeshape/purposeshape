@@ -64,7 +64,6 @@ structure S {
 const INHERITED_SOURCE: &str = "\
 fn x(a: Real) -> Real { a }
 trait T {
-    /// Shared fill ratio.
     param x : Real = 0.5
 }
 structure def S : T {

@@ -35,11 +35,15 @@ pub fn compute_hover(source: &str, uri: &Url, position: Position) -> Option<Hove
 ///   sub with its union type, any other binder with its written type and
 ///   what kind of binder it is;
 /// - a member the enclosing body inherits from a same-file trait it conforms
-///   to renders as the conformer's member: the conformer's compiled type and
-///   evaluated value, with the trait member's doc comment;
-/// - a value name no local binding captures, and a declaration-namespace use
-///   site, render the module-level declaration of that name (a structure or
-///   occurrence first), or a relation builtin's ΔDOF contract;
+///   to renders as the conformer's member, with the conformer's compiled type
+///   and evaluated value. A trait body inheriting from a trait it refines has
+///   no compiled cell, so it shows the trait member's written type, if any,
+///   and no value. The trait member's doc comment shows once #12204 lands: the
+///   parser drops a `///` on a trait member today;
+/// - a value name no local or inherited binding captures, and a
+///   declaration-namespace use site, render the module-level declaration of
+///   that name (a structure or occurrence first), or a relation builtin's
+///   ΔDOF contract;
 /// - a member segment renders the member of the structure its `sub` base
 ///   instantiates, without a value: a template default is not the instance's
 ///   value;
