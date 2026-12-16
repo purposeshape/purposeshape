@@ -132,6 +132,7 @@ test_e3_analysis.sh pool
 test_engine_hash_closure.sh pool
 test_ensure_gui_sidecar_placeholder.sh pool
 test_ensure_warm_base.sh pool
+test_eval_core_store_validity_record.sh pool
 test_event_inventory_wired.sh pool
 test_evict_dirty_target_units.sh pool
 test_fd_probe_self_reference.sh pool
