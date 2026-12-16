@@ -38,7 +38,12 @@ compose dimensions — but v1 has no `^` exponent operator in a dimension
 expression, so all three lines above are a syntax error if you copy them.
 Repeat the factor instead: `type Pressure = Force / Length / Length`.
 
-35 standard named dimensions in `std.units.dimensions`.
+The named dimensions below are built in. Each is a type name you write directly, with no import
+and no `type` declaration, `Torque` included. Two pairs are two names for one dimension:
+`Impulse` and `Momentum`, and `Stiffness` and `TranslationalStiffness`.
+
+<!-- NAMED-DIMENSIONS -->
+`Length`, `Mass`, `Time`, `Current`, `Temperature`, `AmountOfSubstance`, `LuminousIntensity`, `Angle`, `SolidAngle`, `Money`, `Area`, `Volume`, `Frequency`, `Force`, `Energy`, `Power`, `Pressure`, `Voltage`, `Charge`, `Capacitance`, `Resistance`, `Conductance`, `Inductance`, `MagneticFlux`, `MagneticFluxDensity`, `LuminousFlux`, `Illuminance`, `AbsorbedDose`, `AngularVelocity`, `DynamicViscosity`, `MomentOfInertia`, `Density`, `Velocity`, `Acceleration`, `ForceDensity`, `ThermalConductivity`, `SpecificHeat`, `ThermalExpansion`, `ElectricResistivity`, `ElectricalConductivity`, `DielectricStrength`, `Stiffness`, `TranslationalStiffness`, `RotationalStiffness`, `Torque`, `RotationalDamping`, `TranslationalDamping`, `AbsorptionCoeff`, `Curvature`, `FractureToughness`, `Impulse`, `Momentum`, `AngularAcceleration`.
 
 ## Temperature Handling
 
