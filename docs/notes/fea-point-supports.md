@@ -1,7 +1,9 @@
 # FEA point supports (`PointSupport`)
 
 Task #7189. The single home of the `PointSupport` rationale. The stdlib
-declaration (`crates/reify-compiler/stdlib/fea_multi_case.ri`) and the resolver
+declaration (`crates/reify-compiler/stdlib/fea_multi_case.ri`), the
+kind-agnostic resolver (`crates/reify-eval/src/compute_targets/node_patch.rs`)
+and the `PointSupport` restraint and diagnostics
 (`crates/reify-eval/src/compute_targets/point_support.rs`) point here.
 
 ## Surface
@@ -34,21 +36,36 @@ that PRD's D2 coordinate follow-up (coordinate-target-fea D1).
 `PointSupport` is a variant of the solvers' typed supports decoder
 (`compute_targets/stdlib_inputs/supports.rs`), which yields
 `SupportSpec::Face(FaceSupportSpec { kind, target })` or
-`SupportSpec::Point(PointTarget { at, radius, span })`.
+`SupportSpec::Point(PointTarget { at, radius, span })`. The placement read
+itself, `at` and `radius`, is
+`compute_targets/stdlib_inputs/point_target.rs::decode_point_target`, the one
+every coordinate kind shares (#8251). It reads `at` through
+`stdlib_inputs::read_point3`, the one strict `Point3<Length>` reader: exactly
+three finite `Length` components.
 
 - `radius >= 0` (and finite) is enforced by that Rust decoder, not by a `.ri`
   constraint: a template constraint checks only the template default, so it
   could not refuse a caller's negative radius.
 - A malformed field fails the solve through the decoder's one refusal path:
-  a component or radius that is not a `Length` is `DimensionedArgRejected`; a
-  missing `at`, an `at` that is not a three-component point, a non-finite `at`
-  component, and a negative or non-finite radius are `ComputeInputMalformed`.
+  - A missing `at` or `radius`, an `at` that is not a three-component point, a
+    non-finite `at` component, and a negative or non-finite radius are
+    `FeaPointTargetFieldInvalid`. The message names `PointSupport #<i>:
+    <field>`, with `i` the support's 0-based position in its list (`supports`
+    for the static solve, `ModalOptions.boundary_conditions` for modal), and
+    the Error is labelled at the support's construction site.
+  - A component or radius that is not a `Length` stays
+    `DimensionedArgRejected`.
+  - An unresolved (`Undef`) field fails quietly, as every unresolved input
+    does.
 
 ## Resolution
 
 A support resolves **by coordinate on whichever mesh drives the solve**: the
 synthetic box, the modal beam mesh (after P2 promotion, when P2), or the
-realized body mesh.
+realized body mesh. The rule lives in `compute_targets/node_patch.rs`
+(`patch_nodes`, `check_on_body`, `nearest_node`), which names no kind, so every
+coordinate kind resolves the same way. It treats every node of the coordinates
+it is given alike, corner or midside.
 
 - The patch is every mesh node within `radius` of `at`, boundary inclusive.
 - When no node is that close (always for `radius = 0`), the patch is the single
@@ -133,6 +150,7 @@ coordinates, the nearest-node distance, and `h_max`.
 
 | Code | Severity | Emitted by |
 |---|---|---|
+| `FeaPointTargetFieldInvalid` | Error | static and modal: a placement field (`at`, `radius`) that cannot place the support |
 | `FeaPointOffBody` | Error | static and modal: a point off the body |
 | `FeaPointSupportsUnderRestrained` | Error | static only: a point-only list leaving rigid-body modes free |
 | `FeaPointTargetRequiresTet` | Error | static only: points on a solve forced onto the shell route |

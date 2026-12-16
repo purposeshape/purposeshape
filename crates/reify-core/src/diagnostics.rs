@@ -4141,14 +4141,15 @@ pub enum DiagnosticCode {
     /// (severity convention: `W_*` → Warning, `E_*` → Error).
     FeaPressureFaceUnresolved,
 
-    /// Origin: `crates/reify-eval/src/compute_targets/point_support.rs`
-    /// (#7189; coordinate-target-fea C9). `Severity::Error`, emitted once per
-    /// `PointSupport` whose nearest mesh node lies farther from `at` than the
-    /// mesh's longest tet edge `h_max`: the point is off the body. Both the
-    /// static and the modal solve refuse before solving. The message names
-    /// the kind, `at`, the distance and `h_max`.
+    /// Origin: `crates/reify-eval/src/compute_targets/point_support.rs`, over
+    /// `node_patch::check_on_body` (#7189, #8251; coordinate-target-fea C9).
+    /// `Severity::Error`, emitted once per `PointSupport` whose nearest mesh
+    /// node lies farther from `at` than the mesh's longest tet edge `h_max`:
+    /// the point is off the body. Both the static and the modal solve refuse
+    /// before solving. The message names the kind, `at`, the distance and
+    /// `h_max`.
     ///
-    /// CT α #8251 / θ #8257 own the later narrowing of this check.
+    /// θ #8257 owns the later narrowing of this check.
     ///
     /// The PRD-prose mnemonic for this code is `E_FEA_POINT_OFF_BODY`
     /// (severity convention: `W_*` → Warning, `E_*` → Error).
@@ -4174,7 +4175,7 @@ pub enum DiagnosticCode {
     /// shell route (`ShellForce::On`): the shell solve cannot restrain a
     /// coordinate patch, so the solve is refused rather than run without it.
     ///
-    /// CT α #8251 / θ #8257 own the later narrowing of this check.
+    /// θ #8257 owns the later narrowing of this check.
     ///
     /// The PRD-prose mnemonic for this code is `E_FEA_POINT_TARGET_REQUIRES_TET`
     /// (severity convention: `W_*` → Warning, `E_*` → Error).
@@ -4186,7 +4187,7 @@ pub enum DiagnosticCode {
     /// `ShellForce::Auto`: the solve falls back to the tet route so the
     /// point supports are honoured.
     ///
-    /// CT α #8251 / θ #8257 own the later narrowing of this check.
+    /// θ #8257 owns the later narrowing of this check.
     ///
     /// The PRD-prose mnemonic for this code is
     /// `W_FEA_POINT_TARGET_SHELL_FALLBACK`
@@ -4200,7 +4201,7 @@ pub enum DiagnosticCode {
     /// point supports across refinements, so the single-shot solve is
     /// returned instead.
     ///
-    /// CT α #8251 / θ #8257 own the later narrowing of this check.
+    /// θ #8257 owns the later narrowing of this check.
     ///
     /// The PRD-prose mnemonic for this code is
     /// `W_FEA_ADAPTIVE_DECLINED_POINT_TARGET`
