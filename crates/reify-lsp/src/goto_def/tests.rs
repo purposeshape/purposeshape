@@ -1072,6 +1072,56 @@ fn cross_file_entity_import_resolves_to_target_structure() {
 }
 
 #[test]
+fn cross_file_goto_def_resolves_an_imported_name_in_a_statement_the_parse_lost() {
+    // The paren-less `sub hole = Hole` is a syntax error, so recovery drops the
+    // statement and the AST holds nothing at the cursor.
+    let source = "import parts.Hole\nstructure Assembly {\n    sub hole = Hole\n}";
+    assert!(
+        !parse_document(source, &test_uri()).errors.is_empty(),
+        "fixture must not parse: the paren-less sub is the lost statement"
+    );
+    let target_source = "structure Hole {\n    param diameter: Length = 10mm\n}";
+    let mut map = std::collections::HashMap::new();
+    map.insert(
+        "parts".to_string(),
+        (parts_uri(), target_source.to_string()),
+    );
+    let resolver = mock_resolver(map);
+
+    // Cursor on `Hole` in `sub hole = Hole` (line 2, col 16).
+    let loc =
+        compute_goto_definition_cross_file(source, &test_uri(), Position::new(2, 16), &resolver)
+            .expect("goto-def on an imported name in lost text should reach its declaration");
+    assert_eq!(loc.uri, parts_uri(), "should point to the target file");
+    assert_eq!(loc.range.start.line, 0, "the `structure Hole` line");
+    assert_eq!(loc.range.start.character, 10, "the `Hole` name token");
+}
+
+#[test]
+fn goto_def_resolves_a_same_file_structure_name_in_a_statement_the_parse_lost() {
+    let source = "\
+structure Bracket {
+    param w : Length = 1mm
+}
+structure S {
+    param d : Length = 2mm
+    sub b = Bracket
+    let v = d
+}";
+    assert!(
+        !parse_document(source, &test_uri()).errors.is_empty(),
+        "fixture must not parse: the paren-less sub is the lost statement"
+    );
+    let lost = occurrences(source, "Bracket")[1];
+    let position = crate::convert::offset_to_position(source, lost as u32);
+    let loc = compute_goto_definition(source, &test_uri(), position)
+        .expect("goto-def on a same-file structure name in lost text should resolve");
+    assert_eq!(loc.uri, test_uri());
+    assert_eq!(loc.range.start.line, 0, "the `structure Bracket` line");
+    assert_eq!(loc.range.start.character, 10, "the `Bracket` name token");
+}
+
+#[test]
 fn cross_file_destructured_import_resolves_to_target_structure() {
     // Main source imports 'parts.{Bolt, Nut}', cursor on 'Bolt' in a constraint.
     let source =

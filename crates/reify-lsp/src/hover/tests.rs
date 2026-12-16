@@ -1851,3 +1851,33 @@ fn hover_on_a_member_shadowed_by_a_later_let_renders_the_let() {
         "must not render the shadowed param, got: {md}"
     );
 }
+
+#[test]
+fn hover_on_a_structure_name_in_a_statement_the_parse_lost_renders_the_structure() {
+    let source = "\
+structure Bracket {
+    param w : Length = 1mm
+}
+structure S {
+    param d : Length = 2mm
+    sub b = Bracket
+    let v = d
+}";
+    assert!(
+        !crate::document::parse_document(source, &test_uri())
+            .errors
+            .is_empty(),
+        "fixture must not parse: the paren-less sub is the lost statement"
+    );
+    let lost = occurrences(source, "Bracket")[1];
+    let md = hover_markdown(source, offset_to_position(source, lost as u32))
+        .expect("hover on a structure name in lost text renders the structure");
+    assert!(
+        md.contains("structure Bracket"),
+        "should render the structure, got: {md}"
+    );
+    assert!(
+        md.contains("1 params"),
+        "should render the structure's counts, got: {md}"
+    );
+}

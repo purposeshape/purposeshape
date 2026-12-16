@@ -1281,3 +1281,45 @@ fn cross_file_producers_refuse_a_declaration_name_inside_a_comment() {
         None
     );
 }
+
+#[test]
+fn cross_file_references_from_a_name_in_a_statement_the_parse_lost_reach_its_declaration() {
+    // The paren-less `sub hole = Hole` is a syntax error, so recovery drops the
+    // statement and the AST holds nothing at the cursor.
+    let lost_main_src = "import parts.Hole\nstructure Assembly {\n    sub hole = Hole\n}";
+    let docs = workspace_docs(&[(parts_uri(), PARTS_SRC), (main_uri(), lost_main_src)]);
+    let mut map = HashMap::new();
+    map.insert("parts".to_string(), (parts_uri(), PARTS_SRC.to_string()));
+    let resolver = mock_resolver(map);
+    let parsed_main = reify_syntax::parse(lost_main_src, ModulePath::single("main"));
+    let lost = occurrences(lost_main_src, "Hole")[1];
+    assert!(
+        parsed_main
+            .errors
+            .iter()
+            .any(|e| (e.span.start as usize..e.span.end as usize).contains(&lost)),
+        "fixture: a parse error must span the lost `Hole`, got {:?}",
+        parsed_main.errors
+    );
+
+    let got = compute_references_cross_file(
+        lost_main_src,
+        &parsed_main,
+        &main_uri(),
+        offset_to_position(lost_main_src, lost as u32),
+        true,
+        &docs,
+        &resolver,
+    )
+    .expect("a name in lost text reaches its cross-file reference set");
+    let home = loc_at(
+        parts_uri(),
+        PARTS_SRC,
+        occurrences(PARTS_SRC, "Hole")[0],
+        "Hole",
+    );
+    assert!(
+        got.contains(&home),
+        "the set holds the home declaration token, got {got:?}"
+    );
+}

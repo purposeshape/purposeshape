@@ -428,6 +428,114 @@ fn a_caret_after_a_declaration_colon_on_incomplete_input_is_an_empty_type_use() 
     }
 }
 
+// --- The error-recovery tail: text the parse lost ---
+
+/// Whether some parse error of `parsed` spans byte `offset`.
+fn spanned_by_an_error(parsed: &ParsedModule, offset: usize) -> bool {
+    parsed
+        .errors
+        .iter()
+        .any(|error| (error.span.start as usize..error.span.end as usize).contains(&offset))
+}
+
+/// Assert the fixture is broken at `offset`: a parse error spans it, so a
+/// fixture that stops being broken there fails here instead of passing
+/// vacuously.
+fn assert_lost(label: &str, source: &str, parsed: &ParsedModule, offset: usize) {
+    assert!(
+        spanned_by_an_error(parsed, offset),
+        "{label}: fixture must hold a parse error spanning byte {offset}, got {:?} for: {source}",
+        parsed.errors
+    );
+}
+
+const LOST_IMPORTED_SUB: &str = "import parts.Hole\nstructure Assembly {\n    sub hole = Hole\n}";
+
+#[test]
+fn a_name_in_a_statement_the_parse_lost_is_a_module_level_use() {
+    // (a) A paren-less construction of an imported structure.
+    let source = LOST_IMPORTED_SUB;
+    let parsed = parse(source);
+    let hole = occurrences(source, "Hole")[1];
+    assert_lost("the lost `Hole`", source, &parsed, hole);
+    assert_module_level(source, &parsed, hole, "Hole");
+    let sub = source.find("sub hole").unwrap();
+    match resolve_cursor(&parsed, source, sub) {
+        CursorTarget::Keyword { word } => assert_eq!(word, "sub"),
+        other => panic!("expected the `sub` keyword of the lost statement, got {other:?}"),
+    }
+
+    // (b) Recovery drops only the broken statement: its siblings keep their
+    // AST answers.
+    let source = "\
+structure Bracket {
+    param w : Length = 1mm
+}
+structure S {
+    param d : Length = 2mm
+    sub b = Bracket
+    let v = d
+}";
+    let parsed = parse(source);
+    let bracket = occurrences(source, "Bracket")[1];
+    assert_lost("the lost same-file `Bracket`", source, &parsed, bracket);
+    assert_module_level(source, &parsed, bracket, "Bracket");
+    let d = word_occurrences(source, "d");
+    assert_eq!(d.len(), 2, "param d, the use in `let v = d`");
+    assert_local(source, &parsed, d[1], "d", BindingKind::Param, d[0]);
+
+    // (c) Top-level debris.
+    let source = "structure Bracket {\n    param w : Length = 1mm\n}\nfoo Bracket bar\n";
+    let parsed = parse(source);
+    let bracket = occurrences(source, "Bracket")[1];
+    assert_lost("`Bracket` in top-level debris", source, &parsed, bracket);
+    assert_module_level(source, &parsed, bracket, "Bracket");
+}
+
+#[test]
+fn the_lost_text_fallback_reads_only_names_inside_a_parse_error() {
+    // (a) Outside every error span the fallback does not apply.
+    let source = LOST_IMPORTED_SUB;
+    let parsed = parse(source);
+    let parts = source.find("parts").unwrap();
+    assert!(
+        !spanned_by_an_error(&parsed, parts),
+        "fixture: no parse error spans the import path, got {:?}",
+        parsed.errors
+    );
+    assert_none(
+        "the import path outside the lost statement",
+        source,
+        &parsed,
+        parts,
+    );
+
+    // (b) A quantity and whitespace in lost text name nothing. The number lexes
+    // as its own token, so the error starts at the unit suffix: the probe sits
+    // there, where the byte-based word under the cursor is still `5mm`.
+    let source = "structure S {\n    sub b = 5mm Bracket\n}";
+    let parsed = parse(source);
+    let suffix = source.find("5mm").unwrap() + "5".len();
+    let space = suffix + "mm".len();
+    assert_lost("the unit suffix of `5mm`", source, &parsed, suffix);
+    assert_lost("the space after `5mm`", source, &parsed, space);
+    assert_none(
+        "the unit suffix of `5mm` in lost text",
+        source,
+        &parsed,
+        suffix,
+    );
+    assert_none("the space after `5mm` in lost text", source, &parsed, space);
+
+    // (c) A keyword spelling in lost text: the parse cannot tell keyword from
+    // identifier there.
+    let source = "structure S {\n    sub b = chain\n}";
+    let parsed = parse(source);
+    let chain = word_occurrences(source, "chain")[0];
+    assert_lost("`chain` in the lost statement", source, &parsed, chain);
+    assert_none("`chain` in lost text", source, &parsed, chain);
+}
+
 // --- typing_anchor ---
 
 #[test]
