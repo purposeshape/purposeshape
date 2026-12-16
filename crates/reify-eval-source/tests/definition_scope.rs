@@ -9,12 +9,15 @@ use std::path::Path;
 
 use reify_compiler::cfg::CfgSet;
 use reify_compiler::{CompiledModule, program};
-use reify_core::{DefinitionName, Diagnostic, DiagnosticCode, Severity, Type};
+use reify_core::{
+    DefinitionName, Diagnostic, DiagnosticCode, FIELD_ENTITY_PREFIX, Severity, Type, ValueCellId,
+};
 use reify_eval_source::{
     ArgumentScope, DeclaredType, Definition, Member, MemberKind, SourceOutput,
 };
 use reify_ir::{
-    ConstraintChecker, ConstraintDiagnostics, ConstraintInput, ConstraintResult, Satisfaction,
+    CompiledExpr, CompiledExprKind, ConstraintChecker, ConstraintDiagnostics, ConstraintInput,
+    ConstraintResult, Satisfaction,
 };
 
 mod common;
@@ -524,5 +527,172 @@ fn a_defaulted_call_reads_the_default_in_the_module_that_wrote_the_function() {
         "`total`'s default is lib's text, where `Foo` is lib's, whose `area` is a `pub let`; \
          it is not `x`'s text: {:#?}",
         errors(&output)
+    );
+}
+
+/// `f_double`, a top-level field of the module whose text holds it.
+const F_DOUBLE: &str = "import std.fields\n\
+     field def f_double : Real -> Real { source = analytical { |x| 2.0 * x } }\n";
+
+/// Whether `tree` holds a read of the top-level field `field`, as the
+/// existing compile compiles a field's bare name.
+fn reads_field(tree: &CompiledExpr, field: &str) -> bool {
+    let id = ValueCellId::new(FIELD_ENTITY_PREFIX, field);
+    let mut found = false;
+    tree.walk(&mut |node| {
+        if matches!(&node.kind, CompiledExprKind::ValueRef(read) if *read == id) {
+            found = true;
+        }
+    });
+    found
+}
+
+/// Whether `diagnostics` hold an Error coded `UnresolvedName`.
+fn has_unresolved_name(diagnostics: &[Diagnostic]) -> bool {
+    error_diagnostics(diagnostics)
+        .iter()
+        .any(|d| d.code == Some(DiagnosticCode::UnresolvedName))
+}
+
+/// Reproduces defect `followup:10663:esc-10663-1-g1-g3-g6-unlowered-constructs`:
+/// a structure's own unit names a top-level field of its module, which the
+/// existing compile binds in every structure's scope.
+#[test]
+fn a_structures_unit_reads_a_top_level_field_of_its_module() {
+    let source = format!("{F_DOUBLE}structure def S {{ let v = sample(f_double, 3.0) }}\n");
+    let output = lowered(Path::new("field_read.ri"), &source);
+    assert!(
+        errors(&output).is_empty(),
+        "the second output accepts what the existing compile does: {:#?}",
+        errors(&output)
+    );
+    let s = definition(&output, &entry_definition("S"));
+    let v = member(s, "v");
+    let unit = s.units.get(v.unit.expect("`v`'s value is a unit"));
+    assert!(
+        reads_field(&unit.tree, "f_double"),
+        "`v` reads the field as the existing compile does: {:#?}",
+        unit.tree
+    );
+}
+
+/// Reproduces defect `followup:10663:esc-10663-1-g1-g3-g6-unlowered-constructs`:
+/// a member a trait gives a structure reads a field of the module whose text
+/// the member is (the lexical-scoping D-16 shape).
+#[test]
+fn an_inherited_member_reads_a_top_level_field() {
+    let source = "field def fl : Real -> Real { source = analytical { |x| 100.0 } }\n\
+                  pub trait Fielded { let ff = fl }\n\
+                  structure def Local : Fielded { }\n";
+    let output = lowered(Path::new("inherited_field.ri"), source);
+    assert!(
+        errors(&output).is_empty(),
+        "the second output accepts what the existing compile does: {:#?}",
+        errors(&output)
+    );
+    let local = definition(&output, &entry_definition("Local"));
+    let ff = member(local, "ff");
+    let unit = local.units.get(ff.unit.expect("`ff`'s value is a unit"));
+    assert!(
+        reads_field(&unit.tree, "fl"),
+        "the inherited `ff` reads the field: {:#?}",
+        unit.tree
+    );
+}
+
+/// Reproduces defect `followup:10663:esc-10663-1-g1-g3-g6-unlowered-constructs`:
+/// an assignment in a sub's braces names a top-level field of the writer's
+/// module.
+#[test]
+fn a_braces_assignment_reads_a_top_level_field_of_the_writers_module() {
+    let source = format!(
+        "{F_DOUBLE}\
+         structure def P {{ param g : Real = 1.0 }}\n\
+         structure def W {{ sub p : P {{ g = sample(f_double, 1.0) }} }}\n"
+    );
+    let output = lowered(Path::new("braces_field.ri"), &source);
+    assert!(
+        errors(&output).is_empty(),
+        "the second output accepts what the existing compile does: {:#?}",
+        errors(&output)
+    );
+    let w = definition(&output, &entry_definition("W"));
+    assert_eq!(
+        braces_units(w, "p"),
+        vec![("g", true)],
+        "the braces assignment is a unit"
+    );
+}
+
+/// The existing compile binds no field in a purpose's body, so the second
+/// output's acceptance of a purpose reading one is the existing compile's.
+#[test]
+fn a_purpose_body_binds_a_field_as_the_existing_compile_does() {
+    let source = format!(
+        "{F_DOUBLE}\
+         purpose sampled(subject : Structure) {{\n    \
+             let v = sample(f_double, 3.0)\n\
+         }}\n"
+    );
+    let path = Path::new("purpose_field.ri");
+    let existing = existing_compile(path, &source);
+    let output = accepted(path, &source);
+    assert_eq!(
+        has_unresolved_name(&output.diagnostics),
+        has_unresolved_name(&existing.diagnostics),
+        "the second output resolves the field in a purpose's body iff the existing \
+         compile does:\nexisting: {:#?}\nsecond: {:#?}",
+        existing.diagnostics,
+        output.diagnostics
+    );
+}
+
+/// main.ri for the imported-field tests: reads `lf`, a field of lib.
+const MAIN_SAMPLES_LIBS_FIELD: &str = "module main\n\
+     import lib\n\
+     import std.fields\n\
+     structure def M { let v = sample(lf, 1.0) }\n";
+
+/// Reproduces defect `followup:10663:esc-10663-1-g1-g3-g6-unlowered-constructs`:
+/// an import's `pub` field binds, as the existing compile binds it (#11472).
+#[test]
+fn an_imports_pub_field_binds() {
+    let lib = "module lib\n\
+               import std.fields\n\
+               pub field def lf : Real -> Real { source = analytical { |x| 3.0 * x } }\n";
+    let (_dir, entry) = two_files(MAIN_SAMPLES_LIBS_FIELD, lib);
+    let output = lowered(&entry, MAIN_SAMPLES_LIBS_FIELD);
+    assert!(
+        errors(&output).is_empty(),
+        "the second output accepts what the existing compile does: {:#?}",
+        errors(&output)
+    );
+    let m = definition(&output, &entry_definition("M"));
+    let unit = m.units.get(member(m, "v").unit.expect("`v`'s value is a unit"));
+    assert!(
+        reads_field(&unit.tree, "lf"),
+        "`v` reads lib's field: {:#?}",
+        unit.tree
+    );
+}
+
+/// An import's field that is not `pub` stays unbound on both outputs.
+#[test]
+fn an_imports_field_that_is_not_pub_stays_unbound() {
+    let lib = "module lib\n\
+               import std.fields\n\
+               field def lf : Real -> Real { source = analytical { |x| 3.0 * x } }\n";
+    let (_dir, entry) = two_files(MAIN_SAMPLES_LIBS_FIELD, lib);
+    let existing = existing_compile(&entry, MAIN_SAMPLES_LIBS_FIELD);
+    assert!(
+        has_unresolved_name(&existing.diagnostics),
+        "the existing compile leaves a non-`pub` imported field unbound: {:#?}",
+        existing.diagnostics
+    );
+    let output = accepted(&entry, MAIN_SAMPLES_LIBS_FIELD);
+    assert!(
+        has_unresolved_name(&output.diagnostics),
+        "so does the second output: {:#?}",
+        output.diagnostics
     );
 }
