@@ -43,7 +43,7 @@ use reify_ir::{
     ExportError, ExportFormat, GeometryError, GeometryHandle, GeometryHandleId, GeometryKernel,
     GeometryOp, GeometryQuery, Mesh, QueryError, Satisfaction, TessError, Value,
 };
-use reify_test_support::{MockGeometryKernel, compile_source, compile_source_with_stdlib};
+use reify_test_support::{MockGeometryKernel, bootstrap_compile_source, bootstrap_compile_source_with_stdlib};
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Build drivers — a FRESH engine per call (the cold-start `eval()` path runs and
@@ -114,9 +114,9 @@ fn fresh_engine(scheduler: BuildScheduler, kernel: Box<dyn GeometryKernel>) -> E
 /// compile-branch site the keep-engine / warm helpers share.
 fn compile_maybe_stdlib(source: &str, needs_stdlib: bool) -> reify_compiler::CompiledModule {
     if needs_stdlib {
-        compile_source_with_stdlib(source)
+        bootstrap_compile_source_with_stdlib(source)
     } else {
-        compile_source(source)
+        bootstrap_compile_source(source)
     }
 }
 
@@ -142,12 +142,12 @@ pub fn build_with_kernel(
     scheduler: BuildScheduler,
     kernel: Box<dyn GeometryKernel>,
 ) -> BuildResult {
-    let compiled = compile_source(source);
+    let compiled = bootstrap_compile_source(source);
     fresh_engine(scheduler, kernel).build(&compiled, ExportFormat::Step)
 }
 
 /// Like [`build_with_kernel`] but compiles `source` through the stdlib prelude
-/// ([`compile_source_with_stdlib`]) so prelude names — DFM builtins
+/// ([`bootstrap_compile_source_with_stdlib`]) so prelude names — DFM builtins
 /// (`fits_build_volume`), geometry types (`Solid`), user `constraint def`s —
 /// resolve. The geometry-backed-constraint boundary cases (4275, auto+geometry)
 /// need this because `fits_build_volume` lives in the `std.process` prelude.
@@ -156,7 +156,7 @@ pub fn build_with_kernel_stdlib(
     scheduler: BuildScheduler,
     kernel: Box<dyn GeometryKernel>,
 ) -> BuildResult {
-    let compiled = compile_source_with_stdlib(source);
+    let compiled = bootstrap_compile_source_with_stdlib(source);
     fresh_engine(scheduler, kernel).build(&compiled, ExportFormat::Step)
 }
 
@@ -1461,7 +1461,7 @@ pub fn warm_eval_cached_with_solver(
     source: &str,
     scheduler: BuildScheduler,
 ) -> (Engine, CachedEvalResult) {
-    let compiled = compile_source(source);
+    let compiled = bootstrap_compile_source(source);
     let mut engine = fresh_engine_with_solver(scheduler);
     // Cold eval — populates eval_state; solver runs and resolves auto cells.
     engine.eval(&compiled);
@@ -1503,7 +1503,7 @@ pub const WARM_PREDICATE_K5_SRC: &str = r#"structure WarmPredicate {
 /// `project_eval_values(&cold_eval_with_solver(src, sched))` to assert that warm
 /// `eval_cached` back-prop matches cold `eval()` under both schedulers.
 pub fn cold_eval_with_solver(source: &str, scheduler: BuildScheduler) -> EvalResult {
-    let compiled = compile_source(source);
+    let compiled = bootstrap_compile_source(source);
     let mut engine = fresh_engine_with_solver(scheduler);
     engine.eval(&compiled)
 }
@@ -1603,7 +1603,7 @@ impl GeometryKernel for RecordingKernel {
 ///
 /// Panics with a descriptive message if any assertion fails.
 pub fn build_snapshot_export_matches_build(source: &str, scheduler: BuildScheduler) {
-    let compiled = compile_source(source);
+    let compiled = bootstrap_compile_source(source);
 
     // Create RecordingKernel and grab the Arc recorders BEFORE moving the kernel.
     let kernel = RecordingKernel::new();

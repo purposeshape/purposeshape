@@ -16,7 +16,7 @@
 use reify_compiler::*;
 use reify_core::*;
 use reify_ir::*;
-use reify_test_support::compile_source_with_stdlib;
+use reify_test_support::bootstrap_compile_source_with_stdlib;
 
 /// Look up a structure template by name within the `std/materials/fea` module.
 ///
@@ -418,7 +418,7 @@ fn damped_mixin_and_damped_material_named_intersection_shape() {
 /// reify-eval/tests/constraint_def_eval.rs and reify-eval/tests/conformance_runtime.rs
 /// against general engine behavior; we do not duplicate those checks here
 /// because (a) the engine helpers `make_simple_engine` /
-/// `check_source_with_stdlib` are gated behind the `eval-helpers` feature,
+/// `bootstrap_check_source_with_stdlib` are gated behind the `eval-helpers` feature,
 /// which is intentionally NOT enabled in `reify-compiler` dev-deps to avoid a
 /// `reify-compiler` ↔ `reify-eval` dev-dep cycle, and (b) the existing
 /// per-trait pattern in `materials_mechanical_tests.rs` checks only
@@ -442,7 +442,7 @@ structure def Conformer : ElasticMaterial {
     param yield_stress : Option<Pressure> = some(250MPa)
 }
 "#;
-    let compiled = compile_source_with_stdlib(source);
+    let compiled = bootstrap_compile_source_with_stdlib(source);
 
     let errors: Vec<_> = compiled
         .diagnostics
@@ -959,7 +959,7 @@ fn prd_gate_damped_material_fixtures_compile_clean() {
         let src = std::fs::read_to_string(&path)
             .unwrap_or_else(|e| panic!("failed to read fixture {}: {}", path.display(), e));
 
-        let module = compile_source_with_stdlib(&src);
+        let module = bootstrap_compile_source_with_stdlib(&src);
         let errors: Vec<_> = module
             .diagnostics
             .iter()
@@ -1030,7 +1030,7 @@ structure ProbeTransitiveConformance {
     let body = box(1000mm, 100mm, 100mm)
 }
 "#;
-    let compiled = compile_source_with_stdlib(satisfies_source);
+    let compiled = bootstrap_compile_source_with_stdlib(satisfies_source);
     let errors: Vec<_> = compiled
         .diagnostics
         .iter()
@@ -1061,7 +1061,7 @@ structure def ProbeMissingLossFactor : DampedMaterial {
     param yield_stress : Option<Pressure> = none
 }
 "#;
-    let compiled = compile_source_with_stdlib(missing_loss_factor);
+    let compiled = bootstrap_compile_source_with_stdlib(missing_loss_factor);
     assert!(
         compiled.diagnostics.iter().any(|d| {
             d.severity == Severity::Error
@@ -1087,7 +1087,7 @@ structure def ProbeAllFive : DampedMaterial {
     param loss_factor : Real = 0.03
 }
 "#;
-    let compiled = compile_source_with_stdlib(all_five);
+    let compiled = bootstrap_compile_source_with_stdlib(all_five);
     let errors: Vec<_> = compiled
         .diagnostics
         .iter()

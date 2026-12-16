@@ -18,7 +18,7 @@
 
 use reify_compiler::CompiledModule;
 use reify_core::{DiagnosticCode, Severity, Type};
-use reify_test_support::{compile_source, get_let_expr, get_let_expr_in};
+use reify_test_support::{bootstrap_compile_source, get_let_expr, get_let_expr_in};
 
 // ── helpers ───────────────────────────────────────────────────────────────────
 
@@ -50,7 +50,7 @@ structure S {
     let broken = (5kg).sum
 }
 "#;
-    let m = compile_source(source);
+    let m = bootstrap_compile_source(source);
 
     // (a) anti-cascade: result_type must be Error
     let expr = get_let_expr(&m, "broken");
@@ -86,7 +86,7 @@ structure S {
     let broken = (5kg).keys
 }
 "#;
-    let m = compile_source(source);
+    let m = bootstrap_compile_source(source);
 
     // (a) anti-cascade: result_type must be Error
     let expr = get_let_expr(&m, "broken");
@@ -122,7 +122,7 @@ structure S {
     let broken = (5kg).values
 }
 "#;
-    let m = compile_source(source);
+    let m = bootstrap_compile_source(source);
 
     // (a) anti-cascade: result_type must be Error
     let expr = get_let_expr(&m, "broken");
@@ -167,7 +167,7 @@ structure S {
     let s = items.sum
 }
 "#;
-    let m = compile_source(source);
+    let m = bootstrap_compile_source(source);
 
     // No errors — valid receiver must not trigger AggregationReceiverNotCollection
     assert_eq!(
@@ -200,7 +200,7 @@ structure S {
     let k = m.keys
 }
 "#;
-    let m = compile_source(source);
+    let m = bootstrap_compile_source(source);
 
     // No errors — valid receiver must not trigger AggregationReceiverNotCollection
     assert_eq!(
@@ -233,7 +233,7 @@ structure S {
     let v = m.values
 }
 "#;
-    let m = compile_source(source);
+    let m = bootstrap_compile_source(source);
 
     // No errors — valid receiver must not trigger AggregationReceiverNotCollection
     assert_eq!(
@@ -271,7 +271,7 @@ structure Holder {
     let broken = w.nonexistent
 }
 "#;
-    let m = compile_source(source);
+    let m = bootstrap_compile_source(source);
 
     // (a) anti-cascade: result_type of the broken access must be Error
     let expr = get_let_expr_in(&m, "Holder", "broken");
@@ -336,7 +336,7 @@ structure Container {
     let x = o.child
 }
 "#;
-    let m = compile_source(source);
+    let m = bootstrap_compile_source(source);
 
     // No StructureMemberNotFound error — sub name must not be poisoned by SIR-α
     let has_false_poison = m.diagnostics.iter().any(|d| {
@@ -370,7 +370,7 @@ structure Container {
     let x = o.p
 }
 "#;
-    let m = compile_source(source);
+    let m = bootstrap_compile_source(source);
 
     // No StructureMemberNotFound error — port name must not be poisoned by SIR-α
     let has_false_poison = m.diagnostics.iter().any(|d| {
@@ -398,7 +398,7 @@ structure Holder {
     let ok = w.mass
 }
 "#;
-    let m = compile_source(source);
+    let m = bootstrap_compile_source(source);
 
     // No "has no member" error — valid member must not be poisoned
     let has_no_member_err = m

@@ -48,7 +48,7 @@ use reify_constraints::{DimensionalSolver, SimpleConstraintChecker};
 use reify_core::{DiagnosticCode, Severity, ValueCellId};
 use reify_eval::Engine;
 use reify_ir::{DeterminacyState, Value};
-use reify_test_support::{parse_and_compile_with_stdlib, scalar_si};
+use reify_test_support::{bootstrap_parse_and_compile_with_stdlib, scalar_si};
 
 // ── Shared fixtures ───────────────────────────────────────────────────────────
 
@@ -98,7 +98,7 @@ fn warnings_only(diagnostics: &[reify_core::Diagnostic]) -> Vec<&reify_core::Dia
 #[test]
 fn sub_override_auto_strict_resolves_determined() {
     let source = bearing_source("auto", "constraint self.b.bore == 10mm");
-    let compiled = parse_and_compile_with_stdlib(&source);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(&source);
 
     let compile_errors = errors_only(&compiled.diagnostics);
     assert!(
@@ -157,7 +157,7 @@ fn sub_override_auto_strict_resolves_determined() {
 fn sub_override_auto_section_4_4_invariant() {
     // Sub-override path.
     let source_a = bearing_source("auto", "constraint self.b.bore == 10mm");
-    let compiled_a = parse_and_compile_with_stdlib(&source_a);
+    let compiled_a = bootstrap_parse_and_compile_with_stdlib(&source_a);
     let mut engine_a = engine_with_solver();
     let result_a = engine_a.eval(&compiled_a);
 
@@ -184,7 +184,7 @@ structure A2 {
     constraint self.bore == 10mm
 }
 "#;
-    let compiled_a2 = parse_and_compile_with_stdlib(source_a2);
+    let compiled_a2 = bootstrap_parse_and_compile_with_stdlib(source_a2);
     let mut engine_a2 = engine_with_solver();
     let result_a2 = engine_a2.eval(&compiled_a2);
 
@@ -226,7 +226,7 @@ structure A2 {
 fn sub_override_auto_strict_underdetermined_emits_error() {
     // No constraint — auto cannot be uniquely determined.
     let source = bearing_source("auto", "// no constraint");
-    let compiled = parse_and_compile_with_stdlib(&source);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(&source);
 
     let compile_errors = errors_only(&compiled.diagnostics);
     assert!(
@@ -268,7 +268,7 @@ fn sub_override_auto_strict_underdetermined_emits_error() {
 fn sub_override_auto_free_non_unique_emits_warning() {
     // auto(free) with no constraint → non-unique feasible solution.
     let source = bearing_source("auto(free)", "// no constraint");
-    let compiled = parse_and_compile_with_stdlib(&source);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(&source);
 
     let compile_errors = errors_only(&compiled.diagnostics);
     assert!(
@@ -335,7 +335,7 @@ fn auto_binding_sites_path() -> std::path::PathBuf {
 ///
 /// Pipeline:
 ///   1. `std::fs::read_to_string(auto_binding_sites_path)` — reads the file.
-///   2. `parse_and_compile_with_stdlib(&source)` — compiles with stdlib.
+///   2. `bootstrap_parse_and_compile_with_stdlib(&source)` — compiles with stdlib.
 ///   3. No compile-time Error diagnostics.
 ///   4. `engine_with_solver().eval(&compiled)` — full eval with DimensionalSolver.
 ///   5. No eval-time Error diagnostics.
@@ -350,7 +350,7 @@ fn example_auto_binding_sites_ri_resolves() {
     let source = std::fs::read_to_string(auto_binding_sites_path())
         .expect("examples/auto_binding_sites.ri should exist (created by step-8)");
 
-    let compiled = parse_and_compile_with_stdlib(&source);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(&source);
 
     let compile_errors = errors_only(&compiled.diagnostics);
     assert!(
@@ -429,7 +429,7 @@ structure A {
 }
 structure Bearing { param bore : Length = 5mm }
 "#;
-    let compiled = parse_and_compile_with_stdlib(source);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(source);
 
     let compile_errors = errors_only(&compiled.diagnostics);
     assert!(
@@ -512,7 +512,7 @@ structure A {
 }
 structure Bearing { param bore : Length = 5mm }
 "#;
-    let compiled = parse_and_compile_with_stdlib(source);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(source);
 
     let compile_errors = errors_only(&compiled.diagnostics);
     assert!(
@@ -600,7 +600,7 @@ structure A {
 }
 structure Bearing { param bore : Length = 10mm }
 "#;
-    let compiled = parse_and_compile_with_stdlib(source);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(source);
 
     // No compile-time errors expected: the forward-declared branch emits a
     // ValueCellRef for any member access, deferring the "does it exist?"

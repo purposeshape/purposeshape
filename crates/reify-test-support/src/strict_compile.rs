@@ -49,9 +49,16 @@ pub(crate) fn compile_as_check(
     ))
 }
 
+/// BOOTSTRAP RUNG, deliberately unfaithful to `reify check` (axis 1): a stub
+/// (Indeterminate) compile-time constraint checker, not `reify check`'s
+/// `SimpleConstraintChecker` (it is otherwise `reify check`'s strict program
+/// compile). Prefer the check-faithful rung (`check_faithful::check_source_as`
+/// / `check_file`); the rung ratchet (`crate::rung_ratchet`) holds this rung's
+/// call sites to its ledger.
+///
 /// Compile `source` as if it were the file at `path`. A source that does not
 /// parse is `Err` with its parse error messages.
-pub fn compile_entry_source(path: &Path, source: &str) -> Result<CompiledProgram, Vec<String>> {
+pub fn bootstrap_compile_entry_source(path: &Path, source: &str) -> Result<CompiledProgram, Vec<String>> {
     compile_as_check(
         path,
         source,
@@ -60,11 +67,18 @@ pub fn compile_entry_source(path: &Path, source: &str) -> Result<CompiledProgram
     .map_err(|errors| errors.into_iter().map(|e| e.message).collect())
 }
 
-/// [`compile_entry_source`] over the file's own contents.
-pub fn compile_entry_file(path: &Path) -> Result<CompiledProgram, Vec<String>> {
+/// BOOTSTRAP RUNG, deliberately unfaithful to `reify check` (axis 1): a stub
+/// (Indeterminate) compile-time constraint checker, not `reify check`'s
+/// `SimpleConstraintChecker` (it is otherwise `reify check`'s strict program
+/// compile). Prefer the check-faithful rung (`check_faithful::check_source_as`
+/// / `check_file`); the rung ratchet (`crate::rung_ratchet`) holds this rung's
+/// call sites to its ledger.
+///
+/// [`bootstrap_compile_entry_source`] over the file's own contents.
+pub fn bootstrap_compile_entry_file(path: &Path) -> Result<CompiledProgram, Vec<String>> {
     let source = std::fs::read_to_string(path)
         .unwrap_or_else(|e| panic!("strict_compile: cannot read '{}': {e}", path.display()));
-    compile_entry_source(path, &source)
+    bootstrap_compile_entry_source(path, &source)
 }
 
 #[cfg(test)]
@@ -116,14 +130,14 @@ structure def Rig {
         let consumer = dir.path().join("consumer.ri");
         std::fs::write(&consumer, CONSUMER).expect("write consumer.ri");
 
-        let alone = compile_entry_file(&consumer).expect("consumer.ri parses");
+        let alone = bootstrap_compile_entry_file(&consumer).expect("consumer.ri parses");
         assert!(
             !errors(&alone.entry().diagnostics).is_empty(),
             "with no producer.ri beside it, `import producer` must not resolve"
         );
 
         std::fs::write(dir.path().join("producer.ri"), PRODUCER).expect("write producer.ri");
-        let program = compile_entry_file(&consumer).expect("consumer.ri parses");
+        let program = bootstrap_compile_entry_file(&consumer).expect("consumer.ri parses");
         let errors = errors(&program.entry().diagnostics);
         assert!(
             errors.is_empty(),
@@ -137,7 +151,7 @@ structure def Rig {
         let path = dir.path().join("actual.ri");
         let body = "structure def S {\n    param w : Length = 1mm\n}\n";
 
-        let matching = compile_entry_source(&path, &format!("module actual\n\n{body}"))
+        let matching = bootstrap_compile_entry_source(&path, &format!("module actual\n\n{body}"))
             .expect("the matching source parses");
         assert!(
             !has_code(
@@ -148,7 +162,7 @@ structure def Rig {
             matching.entry().diagnostics
         );
 
-        let mismatched = compile_entry_source(&path, &format!("module wrong.path\n\n{body}"))
+        let mismatched = bootstrap_compile_entry_source(&path, &format!("module wrong.path\n\n{body}"))
             .expect("the mismatched source parses");
         assert!(
             has_code(
@@ -163,7 +177,7 @@ structure def Rig {
     #[test]
     fn a_source_that_does_not_parse_is_err_with_its_parse_messages() {
         let dir = prefixed_tempdir("strict-compile-parse-");
-        let messages = compile_entry_source(&dir.path().join("broken.ri"), "structure def {")
+        let messages = bootstrap_compile_entry_source(&dir.path().join("broken.ri"), "structure def {")
             .expect_err("an unparsable source must be Err");
         assert!(
             messages.iter().any(|message| !message.is_empty()),
@@ -176,7 +190,7 @@ structure def Rig {
         let dir = prefixed_tempdir("strict-compile-std-");
         let path = dir.path().join("plate.ri");
 
-        let bare = compile_entry_source(&path, &plate_source("")).expect("the bare plate parses");
+        let bare = bootstrap_compile_entry_source(&path, &plate_source("")).expect("the bare plate parses");
         let fixits: Vec<&Diagnostic> = bare
             .entry()
             .diagnostics
@@ -191,7 +205,7 @@ structure def Rig {
             bare.entry().diagnostics
         );
 
-        let imported = compile_entry_source(&path, &plate_source("import std.si_units\n\n"))
+        let imported = bootstrap_compile_entry_source(&path, &plate_source("import std.si_units\n\n"))
             .expect("the importing plate parses");
         let errors = errors(&imported.entry().diagnostics);
         assert!(
@@ -206,7 +220,7 @@ structure def Rig {
         let producer = PRODUCER.replace("10mm", "10mm\n    param e : Pressure = 200GPa");
         std::fs::write(dir.path().join("producer.ri"), producer).expect("write producer.ri");
 
-        let program = compile_entry_source(&dir.path().join("consumer.ri"), CONSUMER)
+        let program = bootstrap_compile_entry_source(&dir.path().join("consumer.ri"), CONSUMER)
             .expect("consumer.ri parses");
         let rehomed: Vec<&Diagnostic> = program.rehomed_from("producer").collect();
         assert!(

@@ -14,7 +14,7 @@
 //! builtin (`Option<Color>`) resolves its inner name.
 
 use reify_core::{Severity, Type};
-use reify_test_support::{compile_source, compile_source_with_stdlib};
+use reify_test_support::{bootstrap_compile_source, bootstrap_compile_source_with_stdlib};
 
 // ── (a) generic-enum return type (Result<T, E>) lowers to Type::Applied ─────
 
@@ -35,7 +35,7 @@ fn generic_enum_return_resolves_to_applied() {
     let source = r#"
 fn probe<T, E>(seed: T, err: E) -> Result<T, E> { true }
 "#;
-    let module = compile_source_with_stdlib(source);
+    let module = bootstrap_compile_source_with_stdlib(source);
 
     let errors: Vec<_> = module
         .diagnostics
@@ -95,7 +95,7 @@ enum Color { RGB { r: Real } }
 
 fn t() -> Option<Color> { true }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
 
     let errors: Vec<_> = module
         .diagnostics

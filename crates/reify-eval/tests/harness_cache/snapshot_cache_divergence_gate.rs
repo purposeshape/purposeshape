@@ -47,7 +47,7 @@ use reify_eval::journal::{
     CacheLegKind, CommitTag, EvalEvent, EventJournal, EventKind, TraceSource,
 };
 use reify_ir::{DeterminacyState, PersistentMap, Value};
-use reify_test_support::{make_engine, parse_and_compile};
+use reify_test_support::{bootstrap_make_engine, bootstrap_parse_and_compile};
 
 /// Builds the shared mismatched state: the snapshot holds `Int(2)` for the
 /// returned cell, while the cache holds `Int(1)` for that same cell — so the
@@ -167,7 +167,7 @@ fn seeded_recorded_after_skip_divergence_is_reported() {
 /// its cache entry keeps the main pass's pre-expansion value.
 #[test]
 fn real_post_pass_skip_divergence_is_exempted_by_its_tag() {
-    let module = parse_and_compile(
+    let module = bootstrap_parse_and_compile(
         r#"
     structure S {
         let ms = self.members
@@ -175,7 +175,7 @@ fn real_post_pass_skip_divergence_is_exempted_by_its_tag() {
     }
 "#,
     );
-    let mut engine = make_engine();
+    let mut engine = bootstrap_make_engine();
     engine.eval(&module);
 
     let ms = ValueCellId::new("S", "ms");

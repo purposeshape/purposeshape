@@ -6,7 +6,7 @@
 
 use reify_compiler::*;
 use reify_core::*;
-use reify_test_support::{compile_first_template, compile_source_with_stdlib};
+use reify_test_support::{bootstrap_compile_first_template, bootstrap_compile_source_with_stdlib};
 use std::path::PathBuf;
 
 // ─── helpers ──────────────────────────────────────────────────────────────────
@@ -399,7 +399,7 @@ structure def Steel : Elastic + Strong {
     param compressive_strength : Real = 250.0
 }
 "#;
-    let (template, diagnostics) = compile_first_template(source);
+    let (template, diagnostics) = bootstrap_compile_first_template(source);
 
     let errors: Vec<_> = diagnostics
         .iter()
@@ -443,7 +443,7 @@ structure def Steel : Strong {
     param compressive_strength : Real = 250.0
 }
 "#;
-    let (template, diagnostics) = compile_first_template(source);
+    let (template, diagnostics) = bootstrap_compile_first_template(source);
 
     let errors: Vec<_> = diagnostics
         .iter()
@@ -470,7 +470,7 @@ structure def S {
     let scale = HardnessScale.Vickers
 }
 "#;
-    let (template, diagnostics) = compile_first_template(source);
+    let (template, diagnostics) = bootstrap_compile_first_template(source);
 
     let errors: Vec<_> = diagnostics
         .iter()
@@ -735,7 +735,7 @@ fn four_refining_traits_without_material_members_is_conformance_error() {
             "structure def TestFoo : {} {{\n{}\n}}\n",
             trait_name, own_members
         );
-        let compiled = compile_source_with_stdlib(&source);
+        let compiled = bootstrap_compile_source_with_stdlib(&source);
 
         let errors: Vec<_> = compiled
             .diagnostics
@@ -796,7 +796,7 @@ fn four_refining_traits_with_all_material_members_conform_cleanly() {
             "structure def Test{} : {} {{\n    param density : Density = 7850kg/m^3\n    param name : String = \"steel\"\n{}\n}}\n",
             trait_name, trait_name, own_members
         );
-        let compiled = compile_source_with_stdlib(&source);
+        let compiled = bootstrap_compile_source_with_stdlib(&source);
 
         let errors: Vec<_> = compiled
             .diagnostics

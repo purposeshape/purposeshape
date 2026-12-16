@@ -11,8 +11,8 @@ use reify_compiler::{
 };
 use reify_core::{DiagnosticCode, DimensionVector, ModulePath, SourceSpan};
 use reify_test_support::{
-    assert_error_code_present, compile_source, compile_source_allow_parse_errors,
-    compile_source_with_stdlib, compile_source_with_stdlib_allow_parse_errors, diags_with_code,
+    assert_error_code_present, bootstrap_compile_source, bootstrap_compile_source_allow_parse_errors,
+    bootstrap_compile_source_with_stdlib, bootstrap_compile_source_with_stdlib_allow_parse_errors, diags_with_code,
     errors_only,
 };
 
@@ -144,7 +144,7 @@ fn seed_prelude_unit_keeps_the_first_entry_on_duplicate() {
 
 #[test]
 fn resolve_dimension_type_length() {
-    let module = compile_source("unit meter : Length");
+    let module = bootstrap_compile_source("unit meter : Length");
     assert!(
         errors_only(&module).is_empty(),
         "errors: {:?}",
@@ -160,7 +160,7 @@ fn resolve_dimension_type_length() {
 
 #[test]
 fn resolve_dimension_type_mass() {
-    let module = compile_source("unit kilogram : Mass");
+    let module = bootstrap_compile_source("unit kilogram : Mass");
     assert!(
         errors_only(&module).is_empty(),
         "errors: {:?}",
@@ -176,7 +176,7 @@ fn resolve_dimension_type_mass() {
 
 #[test]
 fn resolve_dimension_type_time() {
-    let module = compile_source("unit second : Time");
+    let module = bootstrap_compile_source("unit second : Time");
     assert!(
         errors_only(&module).is_empty(),
         "errors: {:?}",
@@ -192,7 +192,7 @@ fn resolve_dimension_type_time() {
 
 #[test]
 fn resolve_dimension_type_temperature() {
-    let module = compile_source("unit kelvin : Temperature");
+    let module = bootstrap_compile_source("unit kelvin : Temperature");
     assert!(
         errors_only(&module).is_empty(),
         "errors: {:?}",
@@ -208,7 +208,7 @@ fn resolve_dimension_type_temperature() {
 
 #[test]
 fn resolve_dimension_type_angle() {
-    let module = compile_source("unit radian : Angle");
+    let module = bootstrap_compile_source("unit radian : Angle");
     assert!(
         errors_only(&module).is_empty(),
         "errors: {:?}",
@@ -224,7 +224,7 @@ fn resolve_dimension_type_angle() {
 
 #[test]
 fn resolve_dimension_type_area() {
-    let module = compile_source("unit sq_meter : Area");
+    let module = bootstrap_compile_source("unit sq_meter : Area");
     assert!(
         errors_only(&module).is_empty(),
         "errors: {:?}",
@@ -240,7 +240,7 @@ fn resolve_dimension_type_area() {
 
 #[test]
 fn resolve_dimension_type_volume() {
-    let module = compile_source("unit cubic_meter : Volume");
+    let module = bootstrap_compile_source("unit cubic_meter : Volume");
     assert!(
         errors_only(&module).is_empty(),
         "errors: {:?}",
@@ -256,7 +256,7 @@ fn resolve_dimension_type_volume() {
 
 #[test]
 fn resolve_dimension_type_force() {
-    let module = compile_source("unit newton : Force");
+    let module = bootstrap_compile_source("unit newton : Force");
     assert!(
         errors_only(&module).is_empty(),
         "errors: {:?}",
@@ -272,7 +272,7 @@ fn resolve_dimension_type_force() {
 
 #[test]
 fn resolve_dimension_type_current() {
-    let module = compile_source("unit ampere : Current");
+    let module = bootstrap_compile_source("unit ampere : Current");
     assert!(
         errors_only(&module).is_empty(),
         "errors: {:?}",
@@ -288,7 +288,7 @@ fn resolve_dimension_type_current() {
 
 #[test]
 fn resolve_dimension_type_unknown_emits_error() {
-    let module = compile_source("unit foo : UnknownDimension");
+    let module = bootstrap_compile_source("unit foo : UnknownDimension");
     let errors = errors_only(&module);
     assert!(
         !errors.is_empty(),
@@ -309,7 +309,7 @@ fn resolve_dimension_type_unknown_emits_error() {
 #[test]
 fn evaluate_const_number_literal() {
     // A unit with a plain number literal as its conversion factor.
-    let module = compile_source("unit cm : Length = 0.01");
+    let module = bootstrap_compile_source("unit cm : Length = 0.01");
     assert!(
         errors_only(&module).is_empty(),
         "errors: {:?}",
@@ -330,7 +330,7 @@ fn evaluate_const_number_literal() {
 #[test]
 fn evaluate_const_binop_multiply() {
     // Conversion factor as a binary multiplication: 25.4 * 0.001
-    let module = compile_source("unit inch_mm : Length = 25.4 * 0.001");
+    let module = bootstrap_compile_source("unit inch_mm : Length = 25.4 * 0.001");
     assert!(
         errors_only(&module).is_empty(),
         "errors: {:?}",
@@ -351,7 +351,7 @@ fn evaluate_const_binop_multiply() {
 #[test]
 fn evaluate_const_binop_divide() {
     // Conversion factor as division: 1 / 1000
-    let module = compile_source("unit milli : Length = 1 / 1000");
+    let module = bootstrap_compile_source("unit milli : Length = 1 / 1000");
     assert!(
         errors_only(&module).is_empty(),
         "errors: {:?}",
@@ -373,7 +373,7 @@ fn evaluate_const_binop_divide() {
 fn evaluate_const_quantity_literal_cross_ref() {
     // thou = 0.0254mm uses a QuantityLiteral referencing mm from registry
     let module =
-        compile_source("unit m : Length\nunit mm : Length = 0.001\nunit thou : Length = 0.0254mm");
+        bootstrap_compile_source("unit m : Length\nunit mm : Length = 0.001\nunit thou : Length = 0.0254mm");
     assert!(
         errors_only(&module).is_empty(),
         "errors: {:?}",
@@ -396,7 +396,7 @@ fn evaluate_const_quantity_literal_cross_ref() {
 #[test]
 fn compile_unit_base_unit_no_conversion() {
     // Base unit with no conversion expression: factor defaults to 1.0.
-    let module = compile_source("unit meter : Length");
+    let module = bootstrap_compile_source("unit meter : Length");
     assert!(
         errors_only(&module).is_empty(),
         "errors: {:?}",
@@ -414,7 +414,7 @@ fn compile_unit_base_unit_no_conversion() {
 
 #[test]
 fn compile_unit_derived_unit_with_factor() {
-    let module = compile_source("unit mm : Length = 0.001");
+    let module = bootstrap_compile_source("unit mm : Length = 0.001");
     assert!(
         errors_only(&module).is_empty(),
         "errors: {:?}",
@@ -432,7 +432,7 @@ fn compile_unit_derived_unit_with_factor() {
 #[test]
 fn compile_unit_affine_with_offset() {
     // degC: factor=1.0, offset=273.15
-    let module = compile_source("unit degC : Temperature = 1 offset 273.15");
+    let module = bootstrap_compile_source("unit degC : Temperature = 1 offset 273.15");
     assert!(
         errors_only(&module).is_empty(),
         "errors: {:?}",
@@ -450,7 +450,7 @@ fn compile_unit_affine_with_offset() {
 
 #[test]
 fn compile_unit_unknown_dimension_emits_error() {
-    let module = compile_source("unit foo : Luminance = 1.0");
+    let module = bootstrap_compile_source("unit foo : Luminance = 1.0");
     let errors = errors_only(&module);
     assert!(!errors.is_empty(), "expected error for unknown dimension");
 }
@@ -459,7 +459,7 @@ fn compile_unit_unknown_dimension_emits_error() {
 
 #[test]
 fn compiled_module_has_units_field() {
-    let module = compile_source("unit mm : Length = 0.001\nunit m : Length");
+    let module = bootstrap_compile_source("unit mm : Length = 0.001\nunit m : Length");
     assert!(
         errors_only(&module).is_empty(),
         "errors: {:?}",
@@ -475,7 +475,7 @@ fn compiled_module_has_units_field() {
 
 #[test]
 fn compiled_units_have_correct_dimensions_and_factors() {
-    let module = compile_source("unit mm : Length = 0.001\nunit m : Length");
+    let module = bootstrap_compile_source("unit mm : Length = 0.001\nunit m : Length");
     assert!(
         errors_only(&module).is_empty(),
         "errors: {:?}",
@@ -501,7 +501,7 @@ fn compiled_units_have_correct_dimensions_and_factors() {
 #[test]
 fn quantity_literal_uses_registry_unit() {
     // Define thou in the source, then use it in a structure param default.
-    let module = compile_source(
+    let module = bootstrap_compile_source(
         "unit thou : Length = 0.0000254\nstructure Bracket { param width : Length = 10thou }",
     );
     assert!(
@@ -536,7 +536,7 @@ fn quantity_literal_uses_registry_unit() {
 fn hardcoded_units_still_work_without_declarations() {
     // All hardcoded units should still work when no unit declarations are present.
     // Covers mm (Length), deg (Angle), and kg (Mass) fallback paths.
-    let module = compile_source(
+    let module = bootstrap_compile_source(
         "structure S { param a : Length = 10mm\n param b : Angle = 90deg\n param c : Mass = 1kg }",
     );
     assert!(
@@ -584,7 +584,7 @@ fn hardcoded_units_still_work_without_declarations() {
 
 #[test]
 fn duplicate_unit_name_emits_error() {
-    let module = compile_source("unit mm : Length = 0.001\nunit mm : Length = 0.001");
+    let module = bootstrap_compile_source("unit mm : Length = 0.001\nunit mm : Length = 0.001");
     let errors = errors_only(&module);
     assert!(!errors.is_empty(), "expected duplicate unit error");
     assert!(
@@ -602,7 +602,7 @@ fn duplicate_unit_name_emits_error() {
 fn unit_cross_ref_in_conversion_expr() {
     // thou = 0.0254mm: should resolve mm from registry -> factor = 0.0254 * 0.001 = 0.0000254
     let module =
-        compile_source("unit m : Length\nunit mm : Length = 0.001\nunit thou : Length = 0.0254mm");
+        bootstrap_compile_source("unit m : Length\nunit mm : Length = 0.001\nunit thou : Length = 0.0254mm");
     assert!(
         errors_only(&module).is_empty(),
         "errors: {:?}",
@@ -624,7 +624,7 @@ fn unit_cross_ref_in_conversion_expr() {
 
 #[test]
 fn pub_unit_has_is_pub_true() {
-    let module = compile_source("pub unit mm : Length = 0.001");
+    let module = bootstrap_compile_source("pub unit mm : Length = 0.001");
     assert!(
         errors_only(&module).is_empty(),
         "errors: {:?}",
@@ -640,7 +640,7 @@ fn pub_unit_has_is_pub_true() {
 
 #[test]
 fn private_unit_has_is_pub_false() {
-    let module = compile_source("unit internal_mm : Length = 0.001");
+    let module = bootstrap_compile_source("unit internal_mm : Length = 0.001");
     assert!(
         errors_only(&module).is_empty(),
         "errors: {:?}",
@@ -658,7 +658,7 @@ fn private_unit_has_is_pub_false() {
 
 #[test]
 fn integration_unit_in_structure_param() {
-    let module = compile_source(
+    let module = bootstrap_compile_source(
         "unit mm : Length = 0.001\nstructure Bracket { param width : Length = 50mm }",
     );
     assert!(
@@ -693,7 +693,7 @@ fn integration_unit_in_structure_param() {
 #[test]
 fn offset_only_unit_has_factor_one() {
     // `unit kelvin : Temperature offset 273.15` -> factor=1.0, offset=Some(273.15)
-    let module = compile_source("unit kelvin : Temperature offset 273.15");
+    let module = bootstrap_compile_source("unit kelvin : Temperature offset 273.15");
     assert!(
         errors_only(&module).is_empty(),
         "errors: {:?}",
@@ -718,7 +718,7 @@ fn offset_only_unit_has_factor_one() {
 #[test]
 fn offset_unit_quantity_literal_applies_offset() {
     // 100kelvin QuantityLiteral: si_value = 100 * 1.0 + 273.15 = 373.15
-    let module = compile_source(
+    let module = bootstrap_compile_source(
         "unit kelvin : Temperature offset 273.15\nstructure S { param t : Temperature = 100kelvin }",
     );
     assert!(
@@ -752,7 +752,7 @@ fn compile_unit_broken_conversion_not_registered() {
     // 'some_var' is an identifier — evaluate_const_expr() returns None for
     // non-constant expressions. compile_unit() should return None, so the unit
     // is NOT added to module.units.
-    let module = compile_source("unit broken : Length = some_var");
+    let module = bootstrap_compile_source("unit broken : Length = some_var");
     // The unit should NOT appear in compiled units
     assert!(
         !module.units.iter().any(|u| u.name == "broken"),
@@ -775,7 +775,7 @@ fn compile_unit_broken_offset_not_registered() {
     // compile_unit() should return None, so the unit is NOT added to module.units.
     // Currently the offset code silently sets offset=None when eval fails,
     // registering the unit as if no offset was declared.
-    let module = compile_source("unit broken_off : Temperature = 1 offset some_var");
+    let module = bootstrap_compile_source("unit broken_off : Temperature = 1 offset some_var");
     // The unit should NOT appear in compiled units
     assert!(
         !module.units.iter().any(|u| u.name == "broken_off"),
@@ -796,7 +796,7 @@ fn compile_unit_broken_offset_not_registered() {
 fn regression_hardcoded_units_all_still_resolve() {
     // All 9 hardcoded units (mm, cm, m, in, deg, rad, kg, g, s) must still work
     // when no unit declarations are present.
-    let module = compile_source(
+    let module = bootstrap_compile_source(
         "structure S {\n\
             param a : Length = 1mm\n\
             param b : Length = 1cm\n\
@@ -858,7 +858,7 @@ fn affine_unit_rejected_in_conversion_expression() {
     // conversion expressions. The offset semantics only make sense for runtime
     // value expressions (e.g., '25degC' → 298.15K), not for defining conversion
     // factors.
-    let module = compile_source(
+    let module = bootstrap_compile_source(
         "unit degC : Temperature = 1 offset 273.15\nunit mytemp : Temperature = 1.0degC",
     );
     // mytemp should NOT be registered (compile_unit returns None)
@@ -883,7 +883,7 @@ fn affine_unit_rejected_in_conversion_expression() {
 fn non_affine_unit_in_conversion_still_works_after_guard() {
     // Non-affine QuantityLiteral in conversion expressions must still work.
     // 'thou = 0.0254mm' references mm (no offset) — should produce factor ≈ 0.0000254.
-    let module = compile_source("unit mm : Length = 0.001\nunit thou : Length = 0.0254mm");
+    let module = bootstrap_compile_source("unit mm : Length = 0.001\nunit thou : Length = 0.0254mm");
     assert!(
         errors_only(&module).is_empty(),
         "errors: {:?}",
@@ -906,7 +906,7 @@ fn affine_unit_still_works_in_runtime_value_expression() {
     // Affine units must still work in runtime value expressions (QuantityLiteral
     // in structure params). '25degC' → si_value = 25*1 + 273.15 = 298.15K.
     // This goes through lookup_unit_in_registry(), NOT evaluate_const_expr().
-    let module = compile_source(
+    let module = bootstrap_compile_source(
         "unit degC : Temperature = 1 offset 273.15\nstructure S { param t : Temperature = 25degC }",
     );
     assert!(
@@ -939,7 +939,7 @@ fn affine_unit_still_works_in_runtime_value_expression() {
 fn overflow_multiplication_rejected() {
     // f64::MAX * 2.0 → inf — must NOT be registered.
     let src = format!("unit huge : Length = {} * 2.0", f64::MAX);
-    let module = compile_source(&src);
+    let module = bootstrap_compile_source(&src);
     assert!(
         !module.units.iter().any(|u| u.name == "huge"),
         "unit with overflow factor should not be registered"
@@ -956,7 +956,7 @@ fn overflow_multiplication_rejected() {
 fn overflow_addition_rejected() {
     // f64::MAX + f64::MAX → inf
     let src = format!("unit huge_add : Length = {} + {}", f64::MAX, f64::MAX);
-    let module = compile_source(&src);
+    let module = bootstrap_compile_source(&src);
     assert!(
         !module.units.iter().any(|u| u.name == "huge_add"),
         "unit with overflow addition should not be registered"
@@ -973,7 +973,7 @@ fn overflow_addition_rejected() {
 fn overflow_division_result_rejected() {
     // f64::MAX / very_small → inf (not div-by-zero, but result is inf)
     let src = format!("unit huge_div : Length = {} / 0.0000000000000001", f64::MAX);
-    let module = compile_source(&src);
+    let module = bootstrap_compile_source(&src);
     assert!(
         !module.units.iter().any(|u| u.name == "huge_div"),
         "unit with overflow division result should not be registered"
@@ -991,7 +991,7 @@ fn overflow_division_result_rejected() {
 #[test]
 fn zero_literal_factor_rejected() {
     // A unit with literal zero factor destroys unit information.
-    let module = compile_source("unit z : Length = 0");
+    let module = bootstrap_compile_source("unit z : Length = 0");
     assert!(
         !module.units.iter().any(|u| u.name == "z"),
         "unit with zero factor should not be registered"
@@ -1009,7 +1009,7 @@ fn zero_literal_factor_rejected() {
 #[test]
 fn zero_from_arithmetic_factor_rejected() {
     // Zero via arithmetic: 0 * 1 → 0.
-    let module = compile_source("unit z2 : Length = 0 * 1");
+    let module = bootstrap_compile_source("unit z2 : Length = 0 * 1");
     assert!(
         !module.units.iter().any(|u| u.name == "z2"),
         "unit with zero arithmetic factor should not be registered"
@@ -1034,7 +1034,7 @@ fn non_finite_offset_rejected() {
         f64::MAX,
         f64::MAX
     );
-    let module = compile_source(&src);
+    let module = bootstrap_compile_source(&src);
     assert!(
         !module.units.iter().any(|u| u.name == "bad_off"),
         "unit with non-finite offset should not be registered"
@@ -1057,7 +1057,7 @@ fn quantity_literal_overflow_rejected() {
         "unit big : Length = 2.0\nunit derived : Length = {}big",
         f64::MAX
     );
-    let module = compile_source(&src);
+    let module = bootstrap_compile_source(&src);
     assert!(
         !module.units.iter().any(|u| u.name == "derived"),
         "unit with quantity-literal overflow should not be registered"
@@ -1075,7 +1075,7 @@ fn quantity_literal_overflow_rejected() {
 #[test]
 fn valid_arithmetic_factor_still_compiles() {
     // 25.4 * 0.001 = 0.0254 — valid, should compile fine.
-    let module = compile_source("unit inch : Length = 25.4 * 0.001");
+    let module = bootstrap_compile_source("unit inch : Length = 25.4 * 0.001");
     assert!(
         errors_only(&module).is_empty(),
         "errors: {:?}",
@@ -1092,7 +1092,7 @@ fn valid_arithmetic_factor_still_compiles() {
 #[test]
 fn valid_offset_still_compiles() {
     // 1 offset 273.15 — valid affine unit.
-    let module = compile_source("unit degC : Temperature = 1 offset 273.15");
+    let module = bootstrap_compile_source("unit degC : Temperature = 1 offset 273.15");
     assert!(
         errors_only(&module).is_empty(),
         "errors: {:?}",
@@ -1109,7 +1109,7 @@ fn valid_offset_still_compiles() {
 #[test]
 fn valid_quantity_literal_cross_ref_still_compiles() {
     // 0.0254mm — valid cross-reference.
-    let module = compile_source("unit mm : Length = 0.001\nunit thou : Length = 0.0254mm");
+    let module = bootstrap_compile_source("unit mm : Length = 0.001\nunit thou : Length = 0.0254mm");
     assert!(
         errors_only(&module).is_empty(),
         "errors: {:?}",
@@ -1127,7 +1127,7 @@ fn valid_quantity_literal_cross_ref_still_compiles() {
 fn valid_negative_factor_still_compiles() {
     // Negative factor is finite and non-zero — should compile.
     // (Semantically odd but not a validation error at this level.)
-    let module = compile_source("unit neg : Length = 0 - 1");
+    let module = bootstrap_compile_source("unit neg : Length = 0 - 1");
     assert!(
         errors_only(&module).is_empty(),
         "errors: {:?}",
@@ -1144,7 +1144,7 @@ fn valid_negative_factor_still_compiles() {
 #[test]
 fn valid_small_factor_still_compiles() {
     // Very small but finite factor.
-    let module = compile_source("unit pico : Length = 0.000000000001");
+    let module = bootstrap_compile_source("unit pico : Length = 0.000000000001");
     assert!(
         errors_only(&module).is_empty(),
         "errors: {:?}",
@@ -1174,7 +1174,7 @@ fn overflow_user_unit_in_structure_param_rejected() {
     // Task #4681 moved out-of-range rejection to the parse layer (the literal
     // overflows f64 → Inf), so use the allow-parse-errors helper to surface the
     // parse diagnostic through the module's diagnostics.
-    let module = compile_source_allow_parse_errors(&src);
+    let module = bootstrap_compile_source_allow_parse_errors(&src);
     let errors = errors_only(&module);
     assert!(
         errors
@@ -1192,7 +1192,7 @@ fn overflow_hardcoded_unit_in_structure_param_rejected() {
     let big_num = "9".repeat(309);
     let src = format!("structure S {{ param y : Length = {}mm }}", big_num);
     // Task #4681: out-of-range literal is rejected at the parse layer.
-    let module = compile_source_allow_parse_errors(&src);
+    let module = bootstrap_compile_source_allow_parse_errors(&src);
     let errors = errors_only(&module);
     assert!(
         errors
@@ -1208,7 +1208,7 @@ fn overflow_hardcoded_unit_in_structure_param_rejected() {
 #[test]
 fn valid_quantity_literal_in_structure_param_still_compiles() {
     // A normal quantity literal in a structure param must still compile without errors.
-    let module = compile_source("structure Foo { param x : Length = 10mm }");
+    let module = bootstrap_compile_source("structure Foo { param x : Length = 10mm }");
     assert!(
         errors_only(&module).is_empty(),
         "expected no errors for valid quantity literal in structure param; got: {:?}",
@@ -1245,7 +1245,7 @@ structure def Bracket {
     param width : Length = 10mm
 }
 "#;
-    let module = compile_source_with_stdlib(source);
+    let module = bootstrap_compile_source_with_stdlib(source);
     let errors = errors_only(&module);
     assert!(
         errors.is_empty(),
@@ -1279,7 +1279,7 @@ structure def Bracket {
 #[test]
 fn prelude_unit_resolves_in_unit_conversion_expr() {
     let source = "unit mylen : Length = 0.0254mm";
-    let module = compile_source_with_stdlib(source);
+    let module = bootstrap_compile_source_with_stdlib(source);
     let errors = errors_only(&module);
     assert!(
         errors.is_empty(),
@@ -1305,7 +1305,7 @@ fn prelude_unit_resolves_in_unit_conversion_expr() {
 #[test]
 fn local_unit_duplicate_of_prelude_emits_error() {
     let source = "unit mm : Length = 0.002";
-    let module = compile_source_with_stdlib(source);
+    let module = bootstrap_compile_source_with_stdlib(source);
     let errors = errors_only(&module);
     assert!(
         errors
@@ -1449,11 +1449,11 @@ structure def TempCheck {
     param bodytemp: Temperature = 98.6degF
 }
 "#;
-    let module = compile_source_with_stdlib(source);
+    let module = bootstrap_compile_source_with_stdlib(source);
     let errors = errors_only(&module);
     assert!(
         errors.is_empty(),
-        "compile_source_with_stdlib should resolve degF without errors, got: {:?}",
+        "bootstrap_compile_source_with_stdlib should resolve degF without errors, got: {:?}",
         errors
     );
 
@@ -1509,7 +1509,7 @@ structure def TempCheck {
 #[test]
 fn prelude_unit_collision_diagnostic_mentions_stdlib() {
     let source = "unit mm : Length = 0.002";
-    let module = compile_source_with_stdlib(source);
+    let module = bootstrap_compile_source_with_stdlib(source);
     let errors = errors_only(&module);
 
     // (1) At least one error mentions 'duplicate' and 'mm'
@@ -1642,7 +1642,7 @@ fn affine_unit_in_conversion_referencing_other_affine_rejected() {
     //   unit myK : Temperature = 1.0degC
     // means "1 myK = 1 degC", which would involve adding an offset to define a
     // conversion factor — that is invalid.
-    let module = compile_source(
+    let module = bootstrap_compile_source(
         "unit degC : Temperature = 1 offset 273.15\nunit myK : Temperature = 1.0degC",
     );
 
@@ -1673,7 +1673,7 @@ fn affine_unit_in_conversion_referencing_other_affine_rejected() {
 fn test_expect_scalar_extracts_si_value_and_dimension() {
     // Compile a simple Length param and verify that common::expect_scalar
     // can extract the si_value and dimension without nested if-let boilerplate.
-    let module = compile_source("structure S { param x : Length = 10mm }");
+    let module = bootstrap_compile_source("structure S { param x : Length = 10mm }");
     assert!(
         errors_only(&module).is_empty(),
         "errors: {:?}",
@@ -1703,7 +1703,7 @@ fn test_expect_scalar_extracts_si_value_and_dimension() {
 fn test_expect_binop_extracts_op_and_operands() {
     // Compile a source with a let-binding BinOp expression and verify that
     // common::expect_binop can extract op/left/right without nested if-let boilerplate.
-    let module = compile_source(
+    let module = bootstrap_compile_source(
         "unit thou : Length = 0.0000254\n\
          structure S {\n\
              param w : Length = 10thou\n\
@@ -2185,7 +2185,7 @@ fn seeded_prelude_unit_carries_prelude_span_and_module_through_registry() {
 /// mm has factor=0.001, so mm^2 has factor=0.001²=1e-6.
 #[test]
 fn evaluate_const_expr_compound_pow_mm2_area_factor() {
-    let module = compile_source_with_stdlib("unit area_u : Area = 1mm^2");
+    let module = bootstrap_compile_source_with_stdlib("unit area_u : Area = 1mm^2");
     assert!(
         errors_only(&module).is_empty(),
         "unit area_u : Area = 1mm^2 should compile cleanly, errors: {:?}",
@@ -2212,7 +2212,7 @@ fn evaluate_const_expr_compound_pow_mm2_area_factor() {
 /// Exercises the `Mul` arm of resolve_unit_expr through evaluate_const_expr.
 #[test]
 fn evaluate_const_expr_compound_mul_kn_m_energy_factor() {
-    let module = compile_source_with_stdlib("unit kj_equiv : Energy = 1kN*m");
+    let module = bootstrap_compile_source_with_stdlib("unit kj_equiv : Energy = 1kN*m");
     assert!(
         errors_only(&module).is_empty(),
         "unit kj_equiv : Energy = 1kN*m should compile cleanly, errors: {:?}",
@@ -2236,7 +2236,7 @@ fn evaluate_const_expr_compound_mul_kn_m_energy_factor() {
 
 /// The Error diagnostics in `source`'s compiled module that carry `code`.
 fn error_messages_with_code(source: &str, code: DiagnosticCode) -> Vec<String> {
-    let module = compile_source_with_stdlib(source);
+    let module = bootstrap_compile_source_with_stdlib(source);
     diags_with_code(&module.diagnostics, code)
         .into_iter()
         .filter(|d| d.severity == reify_core::Severity::Error)
@@ -2284,7 +2284,7 @@ fn evaluate_const_expr_compound_affine_unit_names_offender() {
 /// through evaluate_const_expr's compound arm.
 #[test]
 fn evaluate_const_expr_compound_exponent_out_of_range_error() {
-    let module = compile_source_with_stdlib("unit bad_exp : Area = 1mm^200");
+    let module = bootstrap_compile_source_with_stdlib("unit bad_exp : Area = 1mm^200");
     assert_error_code_present(
         &module.diagnostics,
         DiagnosticCode::UnitExponentOutOfRange,
@@ -2299,7 +2299,7 @@ fn evaluate_const_expr_compound_exponent_out_of_range_error() {
 /// through evaluate_const_expr's compound arm.
 #[test]
 fn evaluate_const_expr_compound_dimension_overflow_is_coded() {
-    let module = compile_source_with_stdlib("unit bad_dim : Length = 1m^1/127*m^1/126*m^1/125");
+    let module = bootstrap_compile_source_with_stdlib("unit bad_dim : Length = 1m^1/127*m^1/126*m^1/125");
     assert_error_code_present(
         &module.diagnostics,
         DiagnosticCode::UnitDimensionOverflow,
@@ -2343,7 +2343,7 @@ fn evaluate_const_expr_compound_overflow_emits_error_and_is_not_registered() {
     // Task #4681: the 309-digit literal is rejected at the parse layer
     // (overflows f64 → Inf). Use the allow-parse-errors helper to surface the
     // parse diagnostic through the module's diagnostics.
-    let module = compile_source_with_stdlib_allow_parse_errors(&src);
+    let module = bootstrap_compile_source_with_stdlib_allow_parse_errors(&src);
     let errors = errors_only(&module);
     assert!(
         errors
@@ -2369,7 +2369,7 @@ fn evaluate_const_expr_compound_overflow_emits_error_and_is_not_registered() {
 fn evaluate_const_expr_compound_dimension_mismatch_accepted_silently() {
     // Area compound (mm^2 → dimension AREA), but declared as Length.
     // No error expected — dimension cross-check is not implemented.
-    let module = compile_source_with_stdlib("unit mismatch_dim : Length = 1mm^2");
+    let module = bootstrap_compile_source_with_stdlib("unit mismatch_dim : Length = 1mm^2");
     let errors = errors_only(&module);
     assert!(
         errors.is_empty(),

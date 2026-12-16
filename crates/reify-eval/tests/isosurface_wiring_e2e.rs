@@ -66,7 +66,7 @@ fn isosurface_wiring_builds_honest_voxel_operand_and_mesh_terminal() {
     use reify_constraints::SimpleConstraintChecker;
     use reify_core::Severity;
     use reify_ir::{ExportFormat, ReprKind};
-    use reify_test_support::parse_and_compile_with_stdlib;
+    use reify_test_support::bootstrap_parse_and_compile_with_stdlib;
 
     if !reify_kernel_occt::OCCT_AVAILABLE {
         eprintln!(
@@ -82,7 +82,7 @@ fn isosurface_wiring_builds_honest_voxel_operand_and_mesh_terminal() {
     let shell = isosurface(solid)
 }"#;
 
-    let compiled = parse_and_compile_with_stdlib(source);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(source);
 
     // Same pairing the fixed `cmd_build` uses (and `ensure_openvdb_kernel.rs`
     // pins): single-pick OCCT default + lazily-acquired OpenVDB.
@@ -205,7 +205,7 @@ fn isosurface_of_union_runs_the_union_on_openvdb_and_surfaces_a_mesh() {
     use reify_constraints::SimpleConstraintChecker;
     use reify_core::Severity;
     use reify_ir::{ExportFormat, KernelId, ReprKind};
-    use reify_test_support::parse_and_compile_with_stdlib;
+    use reify_test_support::bootstrap_parse_and_compile_with_stdlib;
 
     if !reify_kernel_occt::OCCT_AVAILABLE {
         eprintln!(
@@ -222,7 +222,7 @@ fn isosurface_of_union_runs_the_union_on_openvdb_and_surfaces_a_mesh() {
     let shell = isosurface(u)
 }"#;
 
-    let compiled = parse_and_compile_with_stdlib(source);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(source);
 
     let checker = SimpleConstraintChecker;
     let mut engine = reify_eval::Engine::with_registered_kernel(
@@ -344,7 +344,7 @@ fn isosurface_wiring_honors_placement_transform_on_shell_mesh() {
     use reify_constraints::SimpleConstraintChecker;
     use reify_core::Severity;
     use reify_ir::ExportFormat;
-    use reify_test_support::parse_and_compile_with_stdlib;
+    use reify_test_support::bootstrap_parse_and_compile_with_stdlib;
 
     if !reify_kernel_occt::OCCT_AVAILABLE {
         eprintln!(
@@ -364,7 +364,7 @@ structure PlacedAssembly {
     sub wire : IsoWire at transform3(orient_identity(), vec3(100mm, 0mm, 0mm))
 }"#;
 
-    let compiled = parse_and_compile_with_stdlib(source);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(source);
 
     let checker = SimpleConstraintChecker;
     let mut engine = reify_eval::Engine::with_registered_kernel(reify_eval::SolverPosture::SolverFree, Box::new(checker));
@@ -515,7 +515,7 @@ fn isosurface_wiring_degrades_to_warning_without_openvdb_kernel() {
     use reify_constraints::SimpleConstraintChecker;
     use reify_core::Severity;
     use reify_ir::{ExportFormat, ReprKind};
-    use reify_test_support::parse_and_compile_with_stdlib;
+    use reify_test_support::bootstrap_parse_and_compile_with_stdlib;
 
     if !reify_kernel_occt::OCCT_AVAILABLE {
         eprintln!(
@@ -531,7 +531,7 @@ fn isosurface_wiring_degrades_to_warning_without_openvdb_kernel() {
     let shell = isosurface(solid)
 }"#;
 
-    let compiled = parse_and_compile_with_stdlib(source);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(source);
 
     let checker = SimpleConstraintChecker;
     let mut engine = reify_eval::Engine::with_registered_kernel(reify_eval::SolverPosture::SolverFree, Box::new(checker));

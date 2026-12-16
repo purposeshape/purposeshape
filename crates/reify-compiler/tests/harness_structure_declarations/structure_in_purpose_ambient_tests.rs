@@ -10,7 +10,7 @@
 //! eval test (step-7) pins the aluminum density value.
 
 use reify_core::{DiagnosticCode, Severity};
-use reify_test_support::{compile_source_with_stdlib, parse_and_compile_with_stdlib};
+use reify_test_support::{bootstrap_compile_source_with_stdlib, bootstrap_parse_and_compile_with_stdlib};
 
 /// A fully-valid `Material(...)` constructor for steel.
 const STEEL_CTOR: &str = r#"Material(name: "steel", density: 7850kg/m^3, youngs_modulus: 200GPa)"#;
@@ -59,7 +59,7 @@ fn src() -> String {
 /// `material` is injected from the file-level steel default.
 #[test]
 fn purpose_nested_structure_compiles_and_conforms() {
-    let compiled = parse_and_compile_with_stdlib(&src());
+    let compiled = bootstrap_parse_and_compile_with_stdlib(&src());
 
     // (i) The InPurpose template must appear in the compiled module.
     let has_in_purpose = compiled.templates.iter().any(|t| t.name == "InPurpose");
@@ -116,9 +116,9 @@ purpose Exploration() {
 }
 "#;
 
-    // Use compile_source_with_stdlib (non-panicking on errors) because this
+    // Use bootstrap_compile_source_with_stdlib (non-panicking on errors) because this
     // test intentionally expects Error-severity diagnostics.
-    let compiled = compile_source_with_stdlib(NO_AMBIENT_SRC);
+    let compiled = bootstrap_compile_source_with_stdlib(NO_AMBIENT_SRC);
 
     // At least one MissingRequiredMember error expected: the required
     // `param material : Material` is absent because no ambient default is in scope.
@@ -163,8 +163,8 @@ purpose Exploration() {
 }
 "#;
 
-    // compile_source_with_stdlib: non-panicking — we expect a duplicate error.
-    let compiled = compile_source_with_stdlib(SRC);
+    // bootstrap_compile_source_with_stdlib: non-panicking — we expect a duplicate error.
+    let compiled = bootstrap_compile_source_with_stdlib(SRC);
 
     let dup_errors: Vec<_> = compiled
         .diagnostics
@@ -221,8 +221,8 @@ purpose Beta() {
 }
 "#;
 
-    // compile_source_with_stdlib: non-panicking — we expect a duplicate error.
-    let compiled = compile_source_with_stdlib(SRC);
+    // bootstrap_compile_source_with_stdlib: non-panicking — we expect a duplicate error.
+    let compiled = bootstrap_compile_source_with_stdlib(SRC);
 
     let dup_errors: Vec<_> = compiled
         .diagnostics

@@ -40,14 +40,14 @@ use reify_eval::Engine;
 use reify_ir::{ExportFormat, UndefCause};
 use reify_test_support::{
     MockConstraintChecker, MockConstraintSolver, MockGeometryKernel, collect_errors,
-    compile_source_with_stdlib,
+    bootstrap_compile_source_with_stdlib,
 };
 
 // ── fixture helpers ───────────────────────────────────────────────────────────
 
 fn representative_module() -> reify_compiler::CompiledModule {
     let src = include_str!("../fixtures/undef_boundary_representative.ri");
-    let m = compile_source_with_stdlib(src);
+    let m = bootstrap_compile_source_with_stdlib(src);
     let errors = collect_errors(&m.diagnostics);
     assert!(
         errors.is_empty(),
@@ -173,7 +173,7 @@ fn bt8_transparency_representative_design() {
 /// also defines its own local fixture helpers).
 fn layer1_module() -> reify_compiler::CompiledModule {
     let src = include_str!("../fixtures/undef_causes_layer1.ri");
-    let m = compile_source_with_stdlib(src);
+    let m = bootstrap_compile_source_with_stdlib(src);
     let errors = collect_errors(&m.diagnostics);
     assert!(
         errors.is_empty(),
@@ -184,7 +184,7 @@ fn layer1_module() -> reify_compiler::CompiledModule {
 
 fn solve_failed_module() -> reify_compiler::CompiledModule {
     let src = include_str!("../fixtures/undef_cause_solve_failed.ri");
-    let m = compile_source_with_stdlib(src);
+    let m = bootstrap_compile_source_with_stdlib(src);
     let errors = collect_errors(&m.diagnostics);
     assert!(
         errors.is_empty(),

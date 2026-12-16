@@ -11,14 +11,14 @@
 //! - Insulating conformers supplying `dielectric_strength = 0.0V/m` still
 //!   produce `Satisfaction::Violated` + `ConstraintViolated` Error.
 //!
-//! All tests use `check_source_with_stdlib` (gated behind `eval-helpers`,
+//! All tests use `bootstrap_check_source_with_stdlib` (gated behind `eval-helpers`,
 //! which IS enabled in reify-compiler dev-deps via Cargo.toml:28) so that
 //! real constraint evaluation runs via `SimpleConstraintChecker`.
 //!
 //! **RED on base (tests 1 and 2):** Before step-2 lands, `dielectric_constant`,
 //! `dielectric_strength`, and `magnetic_permeability` are *required* members of
 //! `ElectricallyCharacterized`. Omitting them produces a "missing required member"
-//! compile error; `check_source_with_stdlib` panics via `parse_and_compile_with_stdlib`
+//! compile error; `bootstrap_check_source_with_stdlib` panics via `bootstrap_parse_and_compile_with_stdlib`
 //! which asserts no compile errors.
 //!
 //! **Preservation guard (test 3):** Green on base. The conformer supplies all
@@ -28,7 +28,7 @@
 
 use reify_core::{DiagnosticCode, Severity};
 use reify_ir::Satisfaction;
-use reify_test_support::{assert_no_check_errors, check_source_with_stdlib};
+use reify_test_support::{assert_no_check_errors, bootstrap_check_source_with_stdlib};
 
 // ─── (1) Conductive conformer omitting all three optionals → clean ────────────
 
@@ -42,7 +42,7 @@ use reify_test_support::{assert_no_check_errors, check_source_with_stdlib};
 /// - Every `constraint_result` entry is `Satisfaction::Satisfied`.
 ///
 /// RED on base: omitting the three still-required params causes a
-/// "missing required member" compile error; `check_source_with_stdlib` panics.
+/// "missing required member" compile error; `bootstrap_check_source_with_stdlib` panics.
 #[test]
 fn conductive_conformer_omitting_optionals_checks_clean() {
     // Omits dielectric_constant, dielectric_strength, magnetic_permeability.
@@ -54,7 +54,7 @@ structure def CopperLike : Conductive {
     param resistivity : ElectricResistivity = 0.000000017 * 1ohm * 1m
 }
 "#;
-    let result = check_source_with_stdlib(source);
+    let result = bootstrap_check_source_with_stdlib(source);
 
     // (a) No Error-severity diagnostics.
     assert_no_check_errors(&result);
@@ -110,7 +110,7 @@ structure def CopperLike : Conductive {
 ///   (the resistivity constraint, which guards the "constraints unchanged" clause).
 ///
 /// RED on base: omitting the three still-required params causes a
-/// "missing required member" compile error; `check_source_with_stdlib` panics.
+/// "missing required member" compile error; `bootstrap_check_source_with_stdlib` panics.
 #[test]
 fn insulating_conformer_omitting_dielectric_strength_warns_indeterminate() {
     // Omits dielectric_strength, dielectric_constant, magnetic_permeability.
@@ -125,7 +125,7 @@ structure def GlassLike : Insulating {
     param resistivity : ElectricResistivity = 1000000000.0 * 1ohm * 1m
 }
 "#;
-    let result = check_source_with_stdlib(source);
+    let result = bootstrap_check_source_with_stdlib(source);
 
     // (a) No ConstraintViolated Error — Undef degrades to Indeterminate, not Violated.
     assert_no_check_errors(&result);
@@ -215,7 +215,7 @@ structure def GlassLike : Insulating {
     param magnetic_permeability : Real = 1.0
 }
 "#;
-    let result = check_source_with_stdlib(source);
+    let result = bootstrap_check_source_with_stdlib(source);
 
     // (a) At least one ConstraintViolated Error diagnostic.
     let violated_errors: Vec<_> = result

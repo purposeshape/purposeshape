@@ -54,7 +54,7 @@
 
 use reify_compiler::{CompiledGeometryOp, GeomRef, TransformKind};
 use reify_core::Severity;
-use reify_test_support::compile_source;
+use reify_test_support::bootstrap_compile_source;
 
 // ─── helper ───────────────────────────────────────────────────────────────────
 
@@ -87,7 +87,7 @@ pub structure Outer {
     sub inner = Inner()
     let copy = translate(self.inner.body, 0mm, 0mm, 0mm)
 }"#;
-    let compiled = compile_source(source);
+    let compiled = bootstrap_compile_source(source);
 
     // (a) No Error diagnostics — the working path replaces the old diagnostic.
     let errors: Vec<_> = compiled
@@ -169,7 +169,7 @@ pub structure Outer {
     sub inner = Inner()
     let copy = translate(self.inner.body, 0mm, 0mm, 0mm)
 }"#;
-    let compiled = compile_source(source);
+    let compiled = bootstrap_compile_source(source);
 
     let errors: Vec<_> = compiled
         .diagnostics
@@ -244,7 +244,7 @@ structure Outer {
     sub inner = Inner()
     let x = self.inner.nonexistent
 }"#;
-    let compiled = compile_source(source);
+    let compiled = bootstrap_compile_source(source);
     let errors: Vec<_> = compiled
         .diagnostics
         .iter()
@@ -304,7 +304,7 @@ pub structure Rack {
     sub bolts : List<Bolt>
     let first = bolts[0].body
 }"#;
-    let compiled = compile_source(source);
+    let compiled = bootstrap_compile_source(source);
     let errors: Vec<_> = compiled
         .diagnostics
         .iter()
@@ -372,7 +372,7 @@ pub structure Rack {
     sub bolts : List<Bolt>
     let first = self.bolts.body
 }"#;
-    let compiled = compile_source(source);
+    let compiled = bootstrap_compile_source(source);
     let errors: Vec<_> = compiled
         .diagnostics
         .iter()
@@ -436,7 +436,7 @@ pub structure Outer {
     sub inner = Inner()
     let composed = translate(self.inner.body, 10mm, 0mm, 0mm)
 }"#;
-    let compiled = compile_source(source);
+    let compiled = bootstrap_compile_source(source);
     let errors: Vec<_> = compiled
         .diagnostics
         .iter()
@@ -513,7 +513,7 @@ pub structure Outer {
 /// and the bypass warning never fires.  The geometry-let case (Case A) still
 /// fires the warning until step-4 retires the bypass entirely.
 fn assert_no_v01_bare_let_warning(source: &str, case_label: &str) {
-    let compiled = compile_source(source);
+    let compiled = bootstrap_compile_source(source);
 
     let errors: Vec<_> = compiled
         .diagnostics
@@ -598,7 +598,7 @@ pub structure Outer {
     let copy = self.inner.body
     let placed = translate(copy, 10mm, 0mm, 0mm)
 }"#;
-        let compiled = compile_source(source);
+        let compiled = bootstrap_compile_source(source);
 
         let errors: Vec<_> = compiled
             .diagnostics
@@ -643,7 +643,7 @@ pub structure Outer {
     let copy = self.inner.body
     let placed = translate(copy, 10mm, 0mm, 0mm)
 }"#;
-        let compiled = compile_source(source);
+        let compiled = bootstrap_compile_source(source);
 
         let errors: Vec<_> = compiled
             .diagnostics

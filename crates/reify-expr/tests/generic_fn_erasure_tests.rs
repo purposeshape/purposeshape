@@ -7,13 +7,13 @@
 //! These tests PASS immediately (confirming the gate) because the erasure
 //! machinery landed in β. If they ever go RED, it signals an erasure regression.
 //!
-//! Uses the compile_source + get_let_expr + eval_expr pattern, mirroring the
+//! Uses the bootstrap_compile_source + get_let_expr + eval_expr pattern, mirroring the
 //! compile-then-eval structure of
 //! crates/reify-compiler/tests/harness_traits/fn_generic_call_inference_tests.rs.
 
 use reify_core::DimensionVector;
 use reify_ir::{Value, ValueMap};
-use reify_test_support::{compile_source, get_let_expr};
+use reify_test_support::{bootstrap_compile_source, get_let_expr};
 
 /// INV-2: a generic call `id(5mm)` evaluates identically to its monomorphic
 /// equivalent `id_length(5mm)` — the eval trace is type-erased (D1).
@@ -24,7 +24,7 @@ fn generic_call_eval_identical_to_monomorphic() {
     let source = "fn id<T>(x: T) -> T { x } \
                   fn id_length(x: Length) -> Length { x } \
                   structure S { let g = id(5mm)  let m = id_length(5mm) }";
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
 
     let expected = Value::Scalar {
         si_value: 0.005,
@@ -56,7 +56,7 @@ fn generic_call_eval_identical_to_monomorphic() {
 fn generic_call_is_type_arg_agnostic() {
     let source = "fn id<T>(x: T) -> T { x } \
                   structure S { let i = id(3)  let r = id(2.5)  let b = id(true) }";
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
 
     let values = ValueMap::new();
     let ctx = reify_expr::EvalContext::new(&values, &module.functions);

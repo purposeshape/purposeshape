@@ -469,7 +469,7 @@ fn function_type_param_resolves_to_type_function() {
     let source = r#"
 fn apply_it<T, U>(x: T, f: (T) -> U, dflt: U) -> U { dflt }
 "#;
-    let module = reify_test_support::compile_source(source);
+    let module = reify_test_support::bootstrap_compile_source(source);
 
     let errors: Vec<_> = module
         .diagnostics

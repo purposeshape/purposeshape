@@ -10,6 +10,8 @@
 //! Compiled only with the `check-faithful` feature (the workspace build
 //! enables it through `eval-helpers`; on its own:
 //! `cargo test -p reify-test-support --features check-faithful --test check_faithful`).
+
+// bootstrap-rung:allow — each case contrasts the check-faithful rung with the bootstrap rung it replaces
 #![cfg(feature = "check-faithful")]
 
 use reify_core::{Diagnostic, DiagnosticCode, Severity};
@@ -69,7 +71,7 @@ fn the_module_name_is_the_file_stem_the_header_is_checked_against() {
     );
 
     // The ambient rung has no file location, so it never checks the header.
-    let ambient = reify_test_support::compile_source_named(src, "widget");
+    let ambient = reify_test_support::bootstrap_compile_source_named(src, "widget");
     assert!(
         !ambient
             .diagnostics
@@ -111,7 +113,7 @@ fn the_real_checker_rejects_infeasible_auto_candidates() {
         faithful.diagnostics
     );
 
-    let ambient = reify_test_support::compile_source_with_stdlib(INFEASIBLE_AUTO);
+    let ambient = reify_test_support::bootstrap_compile_source_with_stdlib(INFEASIBLE_AUTO);
     assert!(
         !ambient
             .diagnostics
@@ -218,7 +220,7 @@ structure def Plate {
         faithful.entry().diagnostics
     );
 
-    let ambient = reify_test_support::compile_source(src);
+    let ambient = reify_test_support::bootstrap_compile_source(src);
     assert!(
         !errors(&ambient.diagnostics).is_empty(),
         "the ambient empty-prelude rung is expected not to resolve GPa (that is axis 2), \

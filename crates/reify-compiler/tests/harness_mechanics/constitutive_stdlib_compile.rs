@@ -13,7 +13,7 @@
 
 use reify_compiler::*;
 use reify_core::*;
-use reify_test_support::compile_source_with_stdlib;
+use reify_test_support::bootstrap_compile_source_with_stdlib;
 
 // ─── helpers ──────────────────────────────────────────────────────────────────
 
@@ -318,7 +318,7 @@ structure def TestHolder {
     param material : Field<Point3<Length>, AnisotropicMaterial>
 }
 "#;
-    let result = compile_source_with_stdlib(source);
+    let result = bootstrap_compile_source_with_stdlib(source);
     let errors: Vec<_> = result
         .diagnostics
         .iter()
@@ -358,7 +358,7 @@ structure def AnisotropicConstructionProbe {
     let aniso = AnisotropicMaterial(law: ortho_law, frame: mat_frame)
 }
 "#;
-    let result = compile_source_with_stdlib(source);
+    let result = bootstrap_compile_source_with_stdlib(source);
     let errors: Vec<_> = result
         .diagnostics
         .iter()
@@ -398,7 +398,7 @@ structure def TIConstructionProbe {
     )
 }
 "#;
-    let result = compile_source_with_stdlib(source);
+    let result = bootstrap_compile_source_with_stdlib(source);
     let errors: Vec<_> = result
         .diagnostics
         .iter()
@@ -441,7 +441,7 @@ structure def OrthoConstructionProbe {
     )
 }
 "#;
-    let result = compile_source_with_stdlib(source);
+    let result = bootstrap_compile_source_with_stdlib(source);
     let errors: Vec<_> = result
         .diagnostics
         .iter()

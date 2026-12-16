@@ -108,7 +108,7 @@ use crate::fea_design_loop_support::{
     INTERIOR_LOWER_THRESHOLD_SI, INTERIOR_UPPER_THRESHOLD_SI, fea_loop_engine,
 };
 use reify_core::ValueCellId;
-use reify_test_support::{collect_errors, compile_source_with_stdlib, scalar_si};
+use reify_test_support::{collect_errors, bootstrap_compile_source_with_stdlib, scalar_si};
 
 /// Inline bracket-minimize-mass fixture: a 50mm x 30mm footprint under the 750 N tip
 /// load of `examples/fea_bracket_minimize_mass.ri`, whose header comment holds the
@@ -161,7 +161,7 @@ structure FeaOptimizedBracket {
 /// binding (see module doc for the full RED/GREEN mechanics).
 #[test]
 fn solve_elastic_static_dispatches_real_result_inside_minimize_where_loop() {
-    let compiled = compile_source_with_stdlib(SOURCE);
+    let compiled = bootstrap_compile_source_with_stdlib(SOURCE);
     let errors = collect_errors(&compiled.diagnostics);
     assert!(
         errors.is_empty(),

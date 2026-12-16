@@ -23,7 +23,7 @@
 use reify_compiler::*;
 use reify_core::*;
 use reify_ir::*;
-use reify_test_support::compile_source_with_stdlib;
+use reify_test_support::bootstrap_compile_source_with_stdlib;
 
 // ─── helpers ──────────────────────────────────────────────────────────────────
 
@@ -1031,10 +1031,10 @@ fn std_flexures_declares_flexure_joint_marker() {
 /// Compile `source` against the production stdlib and return the `cell_type` of
 /// the named `let` cell inside the named structure.
 ///
-/// Uses `compile_source_with_stdlib` (reify-test-support, already a dev-dep of
+/// Uses `bootstrap_compile_source_with_stdlib` (reify-test-support, already a dev-dep of
 /// this crate) so the call site is typed by the exact production ladder.
 fn user_let_cell_type(source: &str, structure: &str, member: &str) -> Type {
-    let module = compile_source_with_stdlib(source);
+    let module = bootstrap_compile_source_with_stdlib(source);
     let template = module
         .templates
         .iter()
@@ -1163,7 +1163,7 @@ structure def FlexureComplianceBareLength {
 }
 "#;
 
-    let module = compile_source_with_stdlib(source);
+    let module = bootstrap_compile_source_with_stdlib(source);
     let errors: Vec<&Diagnostic> = module
         .diagnostics
         .iter()
@@ -1243,7 +1243,7 @@ structure def FlexureComplianceSiblingJoint {
 }
 "#;
 
-    let module = compile_source_with_stdlib(source);
+    let module = bootstrap_compile_source_with_stdlib(source);
     let coded: Vec<&Diagnostic> = module
         .diagnostics
         .iter()

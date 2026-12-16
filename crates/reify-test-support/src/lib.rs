@@ -24,6 +24,8 @@ pub mod examples_corpus;
 pub mod field_honesty;
 pub mod finite_difference;
 pub mod fixtures;
+// The quiet aliases kept for the files held by #10510 (see the module doc).
+mod held_core_compat;
 pub mod ignore_hygiene;
 pub mod kernel_assertions;
 pub mod kernel_capabilities;
@@ -94,6 +96,7 @@ pub use diagnostics::*;
 #[cfg(feature = "eval-helpers")]
 pub use eval_helpers::*;
 pub use fixtures::*;
+pub use held_core_compat::*;
 pub use lsp_fixtures::*;
 pub use mesh_fixtures::mesh_aabb;
 pub use mocks::*;

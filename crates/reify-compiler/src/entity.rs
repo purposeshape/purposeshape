@@ -5934,7 +5934,7 @@ mod tests {
     /// compile error.
     #[test]
     fn keyed_sub_duplicate_keys_emit_dup_member_key_error() {
-        use reify_test_support::compile_source;
+        use reify_test_support::bootstrap_compile_source;
 
         let source = r#"
 structure def Vent {
@@ -5947,7 +5947,7 @@ structure def Manifold {
     }
 }
 "#;
-        let module = compile_source(source);
+        let module = bootstrap_compile_source(source);
         assert!(
             module
                 .diagnostics
@@ -5989,7 +5989,7 @@ structure def Manifold {
     /// `SubComponentDecl.keyed_members`.
     #[test]
     fn keyed_sub_unique_keys_populate_keyed_members() {
-        use reify_test_support::compile_source;
+        use reify_test_support::bootstrap_compile_source;
 
         let source = r#"
 structure def Vent {
@@ -6002,7 +6002,7 @@ structure def Manifold {
     }
 }
 "#;
-        let module = compile_source(source);
+        let module = bootstrap_compile_source(source);
 
         assert!(
             !module
@@ -6147,7 +6147,7 @@ mod port_param_priv_visibility_tests {
     use crate::types::CompiledModule;
 
     /// Parse + compile `source` using this crate's own (in-build) `compile`,
-    /// never `reify_test_support::compile_source`: that helper links against
+    /// never `reify_test_support::bootstrap_compile_source`: that helper links against
     /// reify-compiler through `reify-test-support`'s own dependency edge, a
     /// *different* compilation of this crate than the one this test runs
     /// inside of, so comparing a `ValueCellKind`/`Visibility` from that build

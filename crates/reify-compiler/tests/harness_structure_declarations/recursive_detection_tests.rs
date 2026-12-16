@@ -12,11 +12,11 @@
 
 use reify_compiler::*;
 use reify_core::*;
-use reify_test_support::compile_source;
+use reify_test_support::bootstrap_compile_source;
 
 /// Helper: compile and destructure into templates + diagnostics.
 fn compile_all(source: &str) -> (Vec<TopologyTemplate>, Vec<Diagnostic>) {
-    let compiled = compile_source(source);
+    let compiled = bootstrap_compile_source(source);
     (compiled.templates, compiled.diagnostics)
 }
 
@@ -875,8 +875,8 @@ structure C {
 }
 "#;
 
-    let cyclic_module = compile_source(cyclic_source);
-    let acyclic_module = compile_source(acyclic_source);
+    let cyclic_module = bootstrap_compile_source(cyclic_source);
+    let acyclic_module = bootstrap_compile_source(acyclic_source);
 
     // The module hashes must differ: the cyclic module has recursive templates
     // whose hashes were remixed, so the aggregated module hash differs.

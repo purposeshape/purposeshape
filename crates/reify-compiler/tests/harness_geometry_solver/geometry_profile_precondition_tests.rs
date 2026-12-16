@@ -14,7 +14,7 @@
 //! markers and the end-to-end consumer-wiring behaviour.
 
 use reify_core::DiagnosticCode;
-use reify_test_support::{compile_source_with_stdlib, errors_only};
+use reify_test_support::{bootstrap_compile_source_with_stdlib, errors_only};
 
 // ─── stdlib markers: Planar + dimensionality (Curve/Surface/Solid) ──────────
 
@@ -38,7 +38,7 @@ fn marker_traits_planar_and_dimensionality_resolve() {
             param d : Solid
         }
     "#;
-    let compiled = compile_source_with_stdlib(source);
+    let compiled = bootstrap_compile_source_with_stdlib(source);
     let errors = errors_only(&compiled);
 
     // (a) No UnresolvedTrait diagnostics whatsoever.
@@ -84,7 +84,7 @@ fn marker_traits_planar_and_dimensionality_resolve() {
 
 /// Count of `GeometryProfileRequired` error diagnostics produced by `source`.
 fn profile_required_count(source: &str) -> usize {
-    let compiled = compile_source_with_stdlib(source);
+    let compiled = bootstrap_compile_source_with_stdlib(source);
     errors_only(&compiled)
         .iter()
         .filter(|d| d.code == Some(DiagnosticCode::GeometryProfileRequired))

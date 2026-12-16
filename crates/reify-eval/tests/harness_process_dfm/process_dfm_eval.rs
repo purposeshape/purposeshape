@@ -12,7 +12,7 @@
 
 use reify_eval::{CheckResult, ConstraintCheckEntry};
 use reify_ir::Satisfaction;
-use reify_test_support::check_source_with_stdlib;
+use reify_test_support::bootstrap_check_source_with_stdlib;
 
 // ─── test helper ──────────────────────────────────────────────────────────────
 
@@ -48,7 +48,7 @@ fn find_constraint_result<'a>(
 /// Pure scalars — no geometry kernel is needed.
 ///
 /// RED: `Manufacturable` does not exist in `process.ri` yet → compile error →
-/// `check_source_with_stdlib` panics at the `parse_and_compile_with_stdlib`
+/// `bootstrap_check_source_with_stdlib` panics at the `bootstrap_parse_and_compile_with_stdlib`
 /// assertion (`"compile errors: [...]"`).
 #[test]
 fn manufacturable_violated_and_satisfied() {
@@ -68,7 +68,7 @@ structure def InSpecWall {
 }
 "#;
 
-    let result = check_source_with_stdlib(source);
+    let result = bootstrap_check_source_with_stdlib(source);
 
     // UnderSpecWall: 0.5mm >= 1mm → false → Violated
     assert_eq!(
@@ -136,7 +136,7 @@ structure def InSpecPart {
 }
 "#;
 
-    let result = check_source_with_stdlib(source);
+    let result = bootstrap_check_source_with_stdlib(source);
 
     // UnderSpecPart violations
     assert_eq!(

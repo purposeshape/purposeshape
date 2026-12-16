@@ -7,8 +7,8 @@
 
 use reify_core::{Diagnostic, DiagnosticCode};
 use reify_test_support::{
-    assert_single_declaration_error, compile_source, compile_source_named,
-    compile_source_with_prelude, compile_source_with_stdlib, errors_only,
+    assert_single_declaration_error, bootstrap_compile_source, bootstrap_compile_source_named,
+    bootstrap_compile_source_with_prelude, bootstrap_compile_source_with_stdlib, errors_only,
 };
 
 /// A structure with `param drum_d : Real = rope_dia * d_ratio` where `rope_dia` has
@@ -53,7 +53,7 @@ structure Valid {
 }
 "#;
 
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let errors = errors_only(&module);
 
     // No error should carry both "declared" and "initializer" in its message.
@@ -171,7 +171,7 @@ structure S {
     port p : out T { param fluid_type = FluidType.Liquid }
 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let errors = errors_only(&module);
 
     let false_positive = errors
@@ -196,7 +196,7 @@ structure S {
     param c = Color.Red
 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let errors = errors_only(&module);
 
     let false_positive = errors
@@ -220,7 +220,7 @@ structure S {
     param x = 5mm
 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let errors = errors_only(&module);
 
     let false_positive = errors
@@ -350,7 +350,7 @@ structure S {
     param p : Bogus = 5kg
 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let errors = errors_only(&module);
 
     // There must be at least one error (the root-cause unresolved type `Bogus`).
@@ -409,7 +409,7 @@ fn param_default_mismatch_is_reported_once() {
 
 /// Assert `source` yields exactly ONE error: a conformance `ArgTypeMismatch`.
 fn assert_single_conformance_arg_type_mismatch(source: &str) {
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let errors = errors_only(&module);
     let shapes: Vec<_> = errors.iter().map(|d| (&d.message, &d.code)).collect();
 
@@ -472,7 +472,7 @@ structure S : T {
     param s : String = 42
 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     assert_one_error_per_param(
         &errors_only(&module),
         &[
@@ -498,8 +498,8 @@ fn trait_injected_default_at_a_rejected_params_offsets_in_another_file_is_still_
     let lib_src = format!("{}{lib_body}", " ".repeat(pad));
     assert_eq!(lib_src.find(injected_member), Some(local_offset));
 
-    let lib = compile_source_named(&lib_src, "lib");
-    let module = compile_source_with_prelude(consumer, &[lib]);
+    let lib = bootstrap_compile_source_named(&lib_src, "lib");
+    let module = bootstrap_compile_source_with_prelude(consumer, &[lib]);
 
     let template = module
         .templates
@@ -538,7 +538,7 @@ structure def ORingSeal : Seal { param d : Real = 10.0 }
 structure def Bearing<T: Seal> { param bore : Length = 5kg }
 structure def Assembly { sub b = Bearing<auto: Seal>() }
 "#;
-    let module = compile_source_with_stdlib(source);
+    let module = bootstrap_compile_source_with_stdlib(source);
 
     let templates_with_bore = module
         .templates
@@ -595,7 +595,7 @@ structure S {
     param i : Int = 3
 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let errors = errors_only(&module);
     assert!(
         errors.is_empty(),

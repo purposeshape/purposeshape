@@ -157,7 +157,7 @@ fn doc_missing_file_exits_one() {
 #[test]
 fn doc_parse_error_exits_one_with_stderr() {
     // Mirrors `doc_compile_error_exits_one_with_stderr` but exercises the
-    // *parse-error* branch of `parse_and_compile`.  Compile errors print
+    // *parse-error* branch of `bootstrap_parse_and_compile`.  Compile errors print
     // `error: ...` (severity tag); parse errors print `Parse error: ...`.
     // Without this test, the parse-error branch of cmd_doc's pipeline is
     // exercised only transitively by other crates.

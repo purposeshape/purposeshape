@@ -23,7 +23,7 @@
 
 use reify_core::{DimensionVector, ValueCellId};
 use reify_ir::Value;
-use reify_test_support::eval_source;
+use reify_test_support::bootstrap_eval_source;
 
 const EPSILON: f64 = 1e-9;
 
@@ -40,7 +40,7 @@ const EPSILON: f64 = 1e-9;
 #[test]
 fn pow_5mm_2_evaluates_to_area() {
     let source = "structure S { param p : Area = 5mm ^ 2 }";
-    let result = eval_source(source);
+    let result = bootstrap_eval_source(source);
     let id = ValueCellId::new("S", "p");
     let val = result
         .values
@@ -75,7 +75,7 @@ fn pow_5mm_2_evaluates_to_area() {
 #[test]
 fn pow_real_real_evaluates_to_8() {
     let source = "structure S { let p = 2.0 ^ 3.0 }";
-    let result = eval_source(source);
+    let result = bootstrap_eval_source(source);
     let id = ValueCellId::new("S", "p");
     let val = result
         .values
@@ -97,7 +97,7 @@ fn pow_real_real_evaluates_to_8() {
 #[test]
 fn pow_int_int_evaluates_to_8() {
     let source = "structure S { let p = 2 ^ 3 }";
-    let result = eval_source(source);
+    let result = bootstrap_eval_source(source);
     let id = ValueCellId::new("S", "p");
     let val = result
         .values
@@ -115,7 +115,7 @@ fn pow_int_int_evaluates_to_8() {
 //
 // These tests are RED until step-6 routes eval_pow's result through
 // sanitize::sanitize_value.  None of these inputs produce a compile error,
-// so eval_source does not panic.
+// so bootstrap_eval_source does not panic.
 //
 // (a) (-2.0) ^ 0.5  → Real(NaN)   → Undef
 // (b) 0.0 ^ -2.0    → Real(+Inf)  → Undef
@@ -133,7 +133,7 @@ fn pow_int_int_evaluates_to_8() {
 #[test]
 fn pow_negative_real_fractional_exp_is_undef() {
     let source = "structure S { let p = (-2.0) ^ 0.5 }";
-    let result = eval_source(source);
+    let result = bootstrap_eval_source(source);
     let id = ValueCellId::new("S", "p");
     let val = result
         .values
@@ -156,7 +156,7 @@ fn pow_negative_real_fractional_exp_is_undef() {
 #[test]
 fn pow_zero_real_negative_exp_is_undef() {
     let source = "structure S { let p = 0.0 ^ -2.0 }";
-    let result = eval_source(source);
+    let result = bootstrap_eval_source(source);
     let id = ValueCellId::new("S", "p");
     let val = result
         .values
@@ -179,7 +179,7 @@ fn pow_zero_real_negative_exp_is_undef() {
 #[test]
 fn pow_zero_scalar_negative_int_exp_is_undef() {
     let source = "structure S { let p = 0mm ^ -2 }";
-    let result = eval_source(source);
+    let result = bootstrap_eval_source(source);
     let id = ValueCellId::new("S", "p");
     let val = result
         .values
@@ -202,7 +202,7 @@ fn pow_zero_scalar_negative_int_exp_is_undef() {
 #[test]
 fn pow_zero_int_negative_exp_is_undef() {
     let source = "structure S { let p = 0 ^ -2 }";
-    let result = eval_source(source);
+    let result = bootstrap_eval_source(source);
     let id = ValueCellId::new("S", "p");
     let val = result
         .values
@@ -228,7 +228,7 @@ fn pow_zero_int_negative_exp_is_undef() {
 #[test]
 fn pow_5mm_neg2_evaluates_to_inv_length_sq() {
     let source = "structure S { let p = 5mm ^ -2 }";
-    let result = eval_source(source);
+    let result = bootstrap_eval_source(source);
     let id = ValueCellId::new("S", "p");
     let val = result
         .values

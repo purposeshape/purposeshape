@@ -18,7 +18,7 @@ use reify_core::{DimensionVector, ValueCellId};
 use reify_eval::{Engine, EvalResult, SolverPosture};
 use reify_ir::{ResolutionProfile, StructureInstanceData, Value, ValueMap};
 use reify_test_support::{
-    MockConstraintChecker, assert_dimensioned, make_simple_engine, parse_and_compile_with_stdlib,
+    MockConstraintChecker, assert_dimensioned, make_simple_engine, bootstrap_parse_and_compile_with_stdlib,
     scalar_si,
 };
 
@@ -108,7 +108,7 @@ fn field<'a>(instance: &'a StructureInstanceData, name: &str) -> &'a Value {
 
 #[test]
 fn defaulted_stdlib_fea_presets_expose_density_as_dimensioned_scalar() {
-    let compiled = parse_and_compile_with_stdlib(PRESET_DENSITIES_SRC);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(PRESET_DENSITIES_SRC);
     let mut engine = make_simple_engine();
     let result = engine.eval(&compiled);
 
@@ -183,7 +183,7 @@ const SOLVING_ENGINES: [NamedEngine; 2] = [
 
 #[test]
 fn minimize_objective_reading_defaulted_preset_density_resolves_auto_thickness() {
-    let compiled = parse_and_compile_with_stdlib(DENSITY_OBJECTIVE_SRC);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(DENSITY_OBJECTIVE_SRC);
 
     for (arm, build_engine) in SOLVING_ENGINES {
         let mut engine = build_engine();

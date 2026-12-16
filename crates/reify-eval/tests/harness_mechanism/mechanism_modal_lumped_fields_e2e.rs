@@ -19,7 +19,7 @@ use reify_core::{Severity, ValueCellId};
 use reify_eval::EvalResult;
 use reify_eval::compute_targets::register_compute_fns;
 use reify_ir::Value;
-use reify_test_support::{errors_only, make_simple_engine, parse_and_compile_with_stdlib};
+use reify_test_support::{errors_only, make_simple_engine, bootstrap_parse_and_compile_with_stdlib};
 
 use crate::numeric_cell::as_f64;
 
@@ -57,7 +57,7 @@ fn probe_result() -> &'static EvalResult {
 
 /// Compile and evaluate [`SOURCE`], asserting neither step reports an error.
 fn eval_probe() -> EvalResult {
-    let compiled = parse_and_compile_with_stdlib(SOURCE);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(SOURCE);
     assert!(
         errors_only(&compiled).is_empty(),
         "the probe source must compile with no error-severity diagnostics, got:\n{:#?}",

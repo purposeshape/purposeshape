@@ -13,7 +13,7 @@ use crate::common;
 
 use reify_core::{DiagnosticCode, DimensionVector, Severity};
 use reify_test_support::{
-    assert_error_code_absent, assert_error_code_present, compile_source_with_stdlib,
+    assert_error_code_absent, assert_error_code_present, bootstrap_compile_source_with_stdlib,
     diags_with_code, errors_only,
 };
 
@@ -164,7 +164,7 @@ fn compound_mm_pow2_is_area_zero() {
 
 /// The Error diagnostics in `source`'s compiled module that carry `code`.
 fn error_messages_with_code(source: &str, code: DiagnosticCode) -> Vec<String> {
-    let module = compile_source_with_stdlib(source);
+    let module = bootstrap_compile_source_with_stdlib(source);
     diags_with_code(&module.diagnostics, code)
         .into_iter()
         .filter(|d| d.severity == Severity::Error)
@@ -205,7 +205,7 @@ fn compound_affine_unit_degc_emits_error_naming_degc() {
 /// `ExponentOutOfRange`.
 #[test]
 fn compound_unit_exponent_out_of_range_is_coded() {
-    let module = compile_source_with_stdlib("structure def S { let v = 5mm^200 }");
+    let module = bootstrap_compile_source_with_stdlib("structure def S { let v = 5mm^200 }");
     assert_error_code_present(
         &module.diagnostics,
         DiagnosticCode::UnitExponentOutOfRange,
@@ -223,7 +223,7 @@ fn compound_unit_exponent_out_of_range_is_coded() {
 /// `DimensionExponentOverflow`.
 #[test]
 fn compound_unit_dimension_overflow_is_coded() {
-    let module = compile_source_with_stdlib("structure def S { let v = 1m^1/127*m^1/126*m^1/125 }");
+    let module = bootstrap_compile_source_with_stdlib("structure def S { let v = 1m^1/127*m^1/126*m^1/125 }");
     assert_error_code_present(
         &module.diagnostics,
         DiagnosticCode::UnitDimensionOverflow,
@@ -242,7 +242,7 @@ fn compound_unit_dimension_overflow_is_coded() {
 /// Since task #4681, overflow is detected at the **parse layer** via
 /// `check_number_range` wired into `lower_quantity_literal`, so the error
 /// surfaces in `parsed.errors` (not in `module.diagnostics`).
-/// `compile_source_with_stdlib` would panic on parse errors, so this test
+/// `bootstrap_compile_source_with_stdlib` would panic on parse errors, so this test
 /// calls `reify_compiler::parse_with_stdlib` directly.
 #[test]
 fn compound_overflow_emits_error_and_discards_value() {
@@ -268,7 +268,7 @@ fn compound_overflow_emits_error_and_discards_value() {
 #[test]
 fn regression_bare_degc_applies_offset_to_kelvin() {
     let source = "structure def S { param temp : Temperature = 20degC }";
-    let module = compile_source_with_stdlib(source);
+    let module = bootstrap_compile_source_with_stdlib(source);
     let errors = errors_only(&module);
     assert!(
         errors.is_empty(),

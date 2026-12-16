@@ -41,7 +41,7 @@ use reify_core::identity::{RealizationNodeId, ValueCellId};
 use reify_eval::Engine;
 use reify_eval::cache::NodeId;
 use reify_ir::{ExportFormat, Freshness, GeometryHandleId, Value};
-use reify_test_support::{MockGeometryKernel, compile_source};
+use reify_test_support::{MockGeometryKernel, bootstrap_compile_source};
 
 /// A single geometry-bearing structure: `geometry` is a `Solid` realization
 /// that reads the scalar param `width`, so the eval graph carries
@@ -57,7 +57,7 @@ const WIDGET_SRC: &str = r#"structure def Widget {
 
 /// Build the Widget fixture with a mock kernel, asserting a clean build.
 fn build_widget() -> Engine {
-    let compiled = compile_source(WIDGET_SRC);
+    let compiled = bootstrap_compile_source(WIDGET_SRC);
     let compile_errors: Vec<_> = compiled
         .diagnostics
         .iter()
@@ -291,7 +291,7 @@ fn realization_change_donates_invalidation_to_backing_geometry_cell() {
     param a : Solid = box(width, 20mm, 30mm)
 }"#;
 
-    let compiled = compile_source(TWO_GEOM_SRC);
+    let compiled = bootstrap_compile_source(TWO_GEOM_SRC);
     let compile_errors: Vec<_> = compiled
         .diagnostics
         .iter()
@@ -343,7 +343,7 @@ fn realization_change_donates_invalidation_to_backing_geometry_cell() {
     // Edit: swap the two geometry params. Realizations Widget#0/Widget#1 change
     // (ops-hash swap → changed_realizations); cells Widget.a/Widget.b do NOT
     // (member name + default_expr unchanged → absent from value-cell `changed`).
-    let compiled2 = compile_source(TWO_GEOM_SRC_REORDERED);
+    let compiled2 = bootstrap_compile_source(TWO_GEOM_SRC_REORDERED);
     let edit = engine
         .edit_source(&compiled2)
         .expect("reorder edit_source must not error");
@@ -399,7 +399,7 @@ fn lazy_revalidation_reresolves_stale_handle_and_undefs_missing_realization() {
     // build's local value map). The Engine's `realization_handles` map, though,
     // DID record `Widget#0 → fresh handle` during the same post-process, which
     // is exactly the oracle revalidation consults.
-    let compiled = compile_source(WIDGET_SRC);
+    let compiled = bootstrap_compile_source(WIDGET_SRC);
     let checker = SimpleConstraintChecker;
     let kernel = MockGeometryKernel::new();
     let mut engine = Engine::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), Some(Box::new(kernel)));
@@ -536,7 +536,7 @@ fn removed_realization_donates_invalidation_to_surviving_geometry_cell() {
     param b : Solid = box(width, 40mm, 50mm)
 }"#;
 
-    let compiled_a = compile_source(SRC_A);
+    let compiled_a = bootstrap_compile_source(SRC_A);
     let a_errors: Vec<_> = compiled_a
         .diagnostics
         .iter()
@@ -590,7 +590,7 @@ fn removed_realization_donates_invalidation_to_surviving_geometry_cell() {
 
     // Edit: drop `a`. Widget#1 disappears (b reindexes to Widget#0) →
     // removed_realizations; Widget.b survives byte-identical as a param.
-    let compiled_b = compile_source(SRC_B);
+    let compiled_b = bootstrap_compile_source(SRC_B);
     let b_errors: Vec<_> = compiled_b
         .diagnostics
         .iter()

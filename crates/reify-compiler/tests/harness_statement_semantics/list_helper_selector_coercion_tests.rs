@@ -16,7 +16,7 @@
 
 use reify_core::Type;
 use reify_ir::{CompiledExpr, CompiledExprKind};
-use reify_test_support::{compile_source_with_stdlib, errors_only};
+use reify_test_support::{bootstrap_compile_source_with_stdlib, errors_only};
 
 /// `single(faces_by_normal(b, dir(0, 0, 1), 1deg))` — a `Selector(Face)` arg fed to
 /// the `single` list-helper. After step-10 this compiles cleanly, the argument
@@ -50,7 +50,7 @@ fn cell_default_expr<'a>(
 /// (a) `single(selector)` compiles WITHOUT any error-severity diagnostic.
 #[test]
 fn single_face_selector_arg_compiles_without_errors() {
-    let compiled = compile_source_with_stdlib(SOURCE_SINGLE_FACE_SELECTOR);
+    let compiled = bootstrap_compile_source_with_stdlib(SOURCE_SINGLE_FACE_SELECTOR);
     let errors = errors_only(&compiled);
     assert!(
         errors.is_empty(),
@@ -63,7 +63,7 @@ fn single_face_selector_arg_compiles_without_errors() {
 /// `single(...)` infers return type `Geometry`.
 #[test]
 fn single_face_selector_arg_is_wrapped_and_returns_geometry() {
-    let compiled = compile_source_with_stdlib(SOURCE_SINGLE_FACE_SELECTOR);
+    let compiled = bootstrap_compile_source_with_stdlib(SOURCE_SINGLE_FACE_SELECTOR);
     let top_expr = cell_default_expr(&compiled, "top");
 
     let CompiledExprKind::FunctionCall { function, args } = &top_expr.kind else {
@@ -115,7 +115,7 @@ structure def SingleNonSelector {
 
 #[test]
 fn single_non_selector_arg_is_not_wrapped() {
-    let compiled = compile_source_with_stdlib(SOURCE_SINGLE_NON_SELECTOR);
+    let compiled = bootstrap_compile_source_with_stdlib(SOURCE_SINGLE_NON_SELECTOR);
     let only_expr = cell_default_expr(&compiled, "only");
 
     let CompiledExprKind::FunctionCall { function, args } = &only_expr.kind else {

@@ -3,14 +3,20 @@
 
 use reify_core::{Diagnostic, Severity};
 
-use crate::compile::{parse_and_compile, parse_and_compile_with_stdlib};
+use crate::compile::{bootstrap_parse_and_compile, bootstrap_parse_and_compile_with_stdlib};
 use crate::diagnostics::{assert_no_error_diagnostics, collect_errors};
 use crate::mocks::{MockConstraintChecker, MockGeometryKernel};
 
+/// BOOTSTRAP RUNG, deliberately unfaithful to `reify check` (axis 4):
+/// `MockConstraintChecker::new()`, which reports every constraint Satisfied
+/// with zero diagnostics. Prefer the check-faithful rung
+/// (`check_faithful::check_source_as` / `check_file`); the rung ratchet
+/// (`crate::rung_ratchet`) holds this rung's call sites to its ledger.
+///
 /// Create a new `Engine` backed by a fresh `MockConstraintChecker` and no
 /// geometry kernel. Suitable for tests that only need to evaluate logic
 /// expressions and constraints without real geometry. Solver-free by contract.
-pub fn make_engine() -> reify_eval::Engine {
+pub fn bootstrap_make_engine() -> reify_eval::Engine {
     let checker = MockConstraintChecker::new();
     reify_eval::Engine::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), None)
 }
@@ -24,7 +30,7 @@ pub fn make_simple_engine() -> reify_eval::Engine {
 }
 
 /// Create a new `Engine` backed by a fresh `MockConstraintChecker` and a fresh
-/// `MockGeometryKernel` — [`make_engine`] plus a mock kernel. Suitable for
+/// `MockGeometryKernel` — [`bootstrap_make_engine`] plus a mock kernel. Suitable for
 /// structural surfacing tests; the mock's `tessellate` returns a canned mesh,
 /// so it pins surface shape but cannot validate placement. Construct the
 /// engine inline instead when a test needs the kernel's `operations_ref()`,
@@ -37,6 +43,15 @@ pub fn make_engine_with_mock_kernel() -> reify_eval::Engine {
     )
 }
 
+/// BOOTSTRAP RUNG, deliberately unfaithful to `reify check` (axes 1, 2, 3, 4):
+/// a stub (Indeterminate) compile-time constraint checker, not `reify check`'s
+/// `SimpleConstraintChecker`; an empty prelude, not `reify check`'s strict
+/// program compile; module identity `test`, not the file stem; it evaluates on
+/// `MockConstraintChecker::new()`, which reports every constraint Satisfied
+/// with zero diagnostics. Prefer the check-faithful rung
+/// (`check_faithful::check_source_as` / `check_file`); the rung ratchet
+/// (`crate::rung_ratchet`) holds this rung's call sites to its ledger.
+///
 /// Parse, compile (asserting no errors), and evaluate `source` using a
 /// `MockConstraintChecker` engine. Returns the `EvalResult`.
 ///
@@ -46,9 +61,9 @@ pub fn make_engine_with_mock_kernel() -> reify_eval::Engine {
 /// # Panics
 /// Panics on parse errors, compile errors, or eval-phase diagnostics.
 #[track_caller]
-pub fn eval_source(source: &str) -> reify_eval::EvalResult {
-    let compiled = parse_and_compile(source);
-    let mut engine = make_engine();
+pub fn bootstrap_eval_source(source: &str) -> reify_eval::EvalResult {
+    let compiled = bootstrap_parse_and_compile(source);
+    let mut engine = bootstrap_make_engine();
     let result = engine.eval(&compiled);
     let eval_errors = collect_errors(&result.diagnostics);
     assert!(
@@ -59,6 +74,14 @@ pub fn eval_source(source: &str) -> reify_eval::EvalResult {
     result
 }
 
+/// BOOTSTRAP RUNG, deliberately unfaithful to `reify check` (axes 1, 2, 3): a
+/// stub (Indeterminate) compile-time constraint checker, not `reify check`'s
+/// `SimpleConstraintChecker`; an empty prelude, not `reify check`'s strict
+/// program compile; module identity `test`, not the file stem. Prefer the
+/// check-faithful rung (`check_faithful::check_source_as` / `check_file`); the
+/// rung ratchet (`crate::rung_ratchet`) holds this rung's call sites to its
+/// ledger.
+///
 /// Parse, compile (asserting no errors), and check `source` using a
 /// `SimpleConstraintChecker` engine. Returns the `CheckResult`.
 ///
@@ -68,23 +91,32 @@ pub fn eval_source(source: &str) -> reify_eval::EvalResult {
 /// # Panics
 /// Panics on parse errors or compile errors.
 #[track_caller]
-pub fn check_source(source: &str) -> reify_eval::CheckResult {
-    let compiled = parse_and_compile(source);
+pub fn bootstrap_check_source(source: &str) -> reify_eval::CheckResult {
+    let compiled = bootstrap_parse_and_compile(source);
     let mut engine = make_simple_engine();
     engine.check(&compiled)
 }
 
+/// BOOTSTRAP RUNG, deliberately unfaithful to `reify check` (axes 1, 2, 3): a
+/// stub (Indeterminate) compile-time constraint checker, not `reify check`'s
+/// `SimpleConstraintChecker`; the ambient whole-stdlib prelude, not `reify
+/// check`'s strict program compile (no NS-V1 visibility, NS-V2 fix-its or D-2
+/// shadowing Error); module identity `test`, not the file stem. Prefer the
+/// check-faithful rung (`check_faithful::check_source_as` / `check_file`); the
+/// rung ratchet (`crate::rung_ratchet`) holds this rung's call sites to its
+/// ledger.
+///
 /// Parse, compile with stdlib (asserting no errors), and check `source`
 /// using a `SimpleConstraintChecker` engine. Returns the `CheckResult`.
 ///
-/// Like [`check_source`] but uses `parse_and_compile_with_stdlib` so that
+/// Like [`bootstrap_check_source`] but uses `bootstrap_parse_and_compile_with_stdlib` so that
 /// stdlib types and traits are available during compilation.
 ///
 /// # Panics
 /// Panics on parse errors or compile errors.
 #[track_caller]
-pub fn check_source_with_stdlib(source: &str) -> reify_eval::CheckResult {
-    let compiled = parse_and_compile_with_stdlib(source);
+pub fn bootstrap_check_source_with_stdlib(source: &str) -> reify_eval::CheckResult {
+    let compiled = bootstrap_parse_and_compile_with_stdlib(source);
     let mut engine = make_simple_engine();
     engine.check(&compiled)
 }
@@ -297,7 +329,7 @@ pub fn members_of(result: &reify_eval::EvalResult, entity: &str) -> Vec<String> 
 
 #[cfg(test)]
 mod tests {
-    use crate::compile::{compile_expecting_only_arg_type_mismatch, parse_and_compile};
+    use crate::compile::{bootstrap_compile_expecting_only_arg_type_mismatch, bootstrap_parse_and_compile};
     use crate::diagnostics::collect_errors;
     use crate::fixtures::{bare_fillet_source, bracket_source};
     use reify_core::{Diagnostic, DiagnosticCode, Severity};
@@ -538,19 +570,19 @@ mod tests {
 
     #[test]
     fn test_eval_source() {
-        let result = super::eval_source(bracket_source());
+        let result = super::bootstrap_eval_source(bracket_source());
         assert!(
             !result.values.is_empty(),
-            "eval_source should produce non-empty values for bracket source"
+            "bootstrap_eval_source should produce non-empty values for bracket source"
         );
     }
 
     #[test]
     fn test_check_source() {
-        let result = super::check_source(bracket_source());
+        let result = super::bootstrap_check_source(bracket_source());
         assert!(
             !result.constraint_results.is_empty(),
-            "check_source should produce non-empty constraint_results for bracket source"
+            "bootstrap_check_source should produce non-empty constraint_results for bracket source"
         );
     }
 
@@ -562,10 +594,10 @@ mod tests {
             param name: String = "Steel"
             constraint density > 0
         }"#;
-        let result = super::check_source_with_stdlib(source);
+        let result = super::bootstrap_check_source_with_stdlib(source);
         assert!(
             !result.constraint_results.is_empty(),
-            "check_source_with_stdlib should produce constraint_results"
+            "bootstrap_check_source_with_stdlib should produce constraint_results"
         );
     }
 
@@ -573,8 +605,8 @@ mod tests {
     fn test_make_engine() {
         // Use a simple non-geometry source to avoid coupling to bracket fixture shape.
         let source = "structure S { param x: Length = 42mm }";
-        let compiled = parse_and_compile(source);
-        let mut engine = super::make_engine();
+        let compiled = bootstrap_parse_and_compile(source);
+        let mut engine = super::bootstrap_make_engine();
         let result = engine.eval(&compiled);
         assert!(
             !result.values.is_empty(),
@@ -585,7 +617,7 @@ mod tests {
     #[test]
     fn test_make_simple_engine() {
         use reify_ir::Satisfaction;
-        let compiled = parse_and_compile(bracket_source());
+        let compiled = bootstrap_parse_and_compile(bracket_source());
         let mut engine = super::make_simple_engine();
         let result = engine.check(&compiled);
         assert!(
@@ -606,7 +638,7 @@ mod tests {
     #[test]
     fn test_make_engine_with_mock_kernel_surfaces_the_mock_kernels_canned_mesh() {
         let compiled =
-            parse_and_compile(r#"structure def OneBox { let body = box(10mm, 10mm, 10mm) }"#);
+            bootstrap_parse_and_compile(r#"structure def OneBox { let body = box(10mm, 10mm, 10mm) }"#);
         let result = super::make_engine_with_mock_kernel().tessellate_realizations(&compiled);
         let errors = collect_errors(&result.diagnostics);
         assert!(
@@ -640,7 +672,7 @@ mod tests {
             constraint a > 2.0
         }"#;
 
-        let result = super::check_source(source);
+        let result = super::bootstrap_check_source(source);
 
         // Must produce exactly 1 constraint result
         assert_eq!(
@@ -662,16 +694,16 @@ mod tests {
     #[test]
     fn test_check_source_satisfied() {
         use reify_ir::Satisfaction;
-        let result = super::check_source(bracket_source());
+        let result = super::bootstrap_check_source(bracket_source());
         assert!(
             !result.constraint_results.is_empty(),
-            "check_source should produce non-empty constraint_results for bracket source"
+            "bootstrap_check_source should produce non-empty constraint_results for bracket source"
         );
         for entry in &result.constraint_results {
             assert_eq!(
                 entry.satisfaction,
                 Satisfaction::Satisfied,
-                "constraint {} should be Satisfied via check_source",
+                "constraint {} should be Satisfied via bootstrap_check_source",
                 entry.id,
             );
         }
@@ -680,13 +712,13 @@ mod tests {
     #[test]
     #[should_panic(expected = "parse errors")]
     fn test_eval_source_panics_on_invalid_source() {
-        super::eval_source("not valid {");
+        super::bootstrap_eval_source("not valid {");
     }
 
     #[test]
     #[should_panic(expected = "parse errors")]
     fn test_check_source_panics_on_invalid_source() {
-        super::check_source("not valid {");
+        super::bootstrap_check_source("not valid {");
     }
 
     // ── build_against_mock_kernel ─────────────────────────────────────────
@@ -699,7 +731,7 @@ mod tests {
     /// cannot satisfy both halves at once.
     #[test]
     fn test_build_against_mock_kernel_returns_build_diagnostics_and_the_emitted_ops() {
-        let (diagnostics, ops) = super::build_against_mock_kernel(parse_and_compile(
+        let (diagnostics, ops) = super::build_against_mock_kernel(bootstrap_parse_and_compile(
             r#"structure def OneBox { let body = box(10mm, 10mm, 10mm) }"#,
         ));
 
@@ -720,7 +752,7 @@ mod tests {
     }
 
     /// build_against_mock_kernel: composed with
-    /// [`compile_expecting_only_arg_type_mismatch`], slot 1 carries the
+    /// [`bootstrap_compile_expecting_only_arg_type_mismatch`], slot 1 carries the
     /// EVAL layer's `DimensionedArgRejected` and NOT the COMPILE layer's
     /// `ArgTypeMismatch`.
     ///
@@ -734,7 +766,7 @@ mod tests {
     #[test]
     fn test_build_against_mock_kernel_returns_eval_layer_diagnostics_not_compile_layer_ones() {
         let (diagnostics, _ops) =
-            super::build_against_mock_kernel(compile_expecting_only_arg_type_mismatch(
+            super::build_against_mock_kernel(bootstrap_compile_expecting_only_arg_type_mismatch(
                 bare_fillet_source(),
                 "modify/sweep magnitude",
             ));

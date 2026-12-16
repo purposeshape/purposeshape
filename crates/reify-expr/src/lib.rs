@@ -9121,7 +9121,7 @@ mod tests {
     //
     // The compile guard (step-2) already rejects out-of-i8-range integer literal
     // exponents on dimensioned bases, so this path is not normally reachable via
-    // `eval_source`/`parse_and_compile`.  It is a defense-in-depth guard tested
+    // `bootstrap_eval_source`/`bootstrap_parse_and_compile`.  It is a defense-in-depth guard tested
     // here by calling `eval_pow` directly from the in-crate `mod tests`
     // (`use super::*`).
 

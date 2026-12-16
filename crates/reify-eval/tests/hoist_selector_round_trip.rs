@@ -24,7 +24,7 @@
 
 use reify_core::ValueCellId;
 use reify_ir::{CompiledExprKind, PersistentMap, Value};
-use reify_test_support::{make_simple_engine, parse_and_compile_with_stdlib};
+use reify_test_support::{make_simple_engine, bootstrap_parse_and_compile_with_stdlib};
 
 const SOURCE: &str = r#"
 structure def Holder {
@@ -53,8 +53,8 @@ fn harness_template(
 #[test]
 fn hoisted_selector_cells_are_deterministic_and_resolve() {
     // Fresh-compile the SAME source twice.
-    let m1 = parse_and_compile_with_stdlib(SOURCE);
-    let m2 = parse_and_compile_with_stdlib(SOURCE);
+    let m1 = bootstrap_parse_and_compile_with_stdlib(SOURCE);
+    let m2 = bootstrap_parse_and_compile_with_stdlib(SOURCE);
 
     let t1 = harness_template(&m1);
     let t2 = harness_template(&m2);

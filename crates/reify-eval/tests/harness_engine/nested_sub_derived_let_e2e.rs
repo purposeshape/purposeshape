@@ -28,7 +28,7 @@ use reify_ir::{BinOp, CompiledExpr, Value};
 use reify_test_support::builders::{binop, gt, literal, value_ref_typed};
 use reify_test_support::{
     CompiledModuleBuilder, TopologyTemplateBuilder, make_simple_engine,
-    parse_and_compile_with_stdlib,
+    bootstrap_parse_and_compile_with_stdlib,
 };
 
 /// Tolerance for SI-value comparisons (all fixtures below are exact binary
@@ -123,7 +123,7 @@ structure def Parent {
     let echo = self.m.relay
 }
 "#;
-    let compiled = parse_and_compile_with_stdlib(SOURCE);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(SOURCE);
     let mut engine = make_simple_engine();
     let result = engine.eval(&compiled);
 
@@ -169,7 +169,7 @@ structure def L3 {
     let d = self.z.c
 }
 "#;
-    let compiled = parse_and_compile_with_stdlib(SOURCE);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(SOURCE);
     let mut engine = make_simple_engine();
     let result = engine.eval(&compiled);
 
@@ -217,7 +217,7 @@ structure def Parent {
     let echo = self.m.relay
 }
 "#;
-    let compiled = parse_and_compile_with_stdlib(SOURCE);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(SOURCE);
     let mut engine = make_simple_engine();
     let result = engine.eval(&compiled);
 
@@ -370,7 +370,7 @@ structure def Parent {
     let echo = self.m.relay
 }
 "#;
-    let compiled = parse_and_compile_with_stdlib(SOURCE);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(SOURCE);
     let mut engine = make_simple_engine();
     let result = engine.eval(&compiled);
 
@@ -428,7 +428,7 @@ structure def Parent {
     let echo = self.m.relay
 }
 "#;
-    let compiled = parse_and_compile_with_stdlib(SOURCE);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(SOURCE);
     let mut engine = make_simple_engine();
     let result = engine.eval(&compiled);
 
@@ -476,7 +476,7 @@ structure def Parent {
     let echo = self.m.relay
 }
 "#;
-    let compiled = parse_and_compile_with_stdlib(SOURCE);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(SOURCE);
     let mut engine = make_simple_engine();
     let result = engine.eval(&compiled);
 
@@ -530,7 +530,7 @@ structure def Parent {
     let echo = self.m.relay
 }
 "#;
-    let compiled = parse_and_compile_with_stdlib(SOURCE);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(SOURCE);
     let mut engine = make_simple_engine();
     let result = engine.eval(&compiled);
 
@@ -582,7 +582,7 @@ structure def Parent {
     let echo = self.m.relay
 }
 "#;
-    let compiled = parse_and_compile_with_stdlib(SOURCE);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(SOURCE);
     let mut engine = make_simple_engine();
     let result = engine.eval(&compiled);
 
@@ -638,7 +638,7 @@ structure def Parent {
     let echo = self.m.a
 }
 "#;
-    let compiled = parse_and_compile_with_stdlib(SOURCE);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(SOURCE);
     let mut engine = make_simple_engine();
     let result = engine.eval(&compiled);
 
@@ -713,7 +713,7 @@ structure def Parent {
     sub m = Mid()
 }
 "#;
-    let compiled = parse_and_compile_with_stdlib(SOURCE);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(SOURCE);
     let mut engine = make_simple_engine();
     let result = engine.eval(&compiled);
 
@@ -797,7 +797,7 @@ structure def Parent {
     let echo = self.m.relay
 }
 "#;
-    let compiled = parse_and_compile_with_stdlib(SOURCE);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(SOURCE);
     let mut engine = make_simple_engine();
     let result = engine.eval(&compiled);
 
@@ -892,7 +892,7 @@ structure def Parent {
     sub m = Mid()
 }
 "#;
-    let compiled = parse_and_compile_with_stdlib(SOURCE);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(SOURCE);
     let mut engine = make_simple_engine();
     let result = engine.eval(&compiled);
 
@@ -959,7 +959,7 @@ structure def Parent {
     let echo = self.m.relay
 }
 "#;
-    let compiled = parse_and_compile_with_stdlib(SOURCE);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(SOURCE);
     let mut engine = make_simple_engine();
     let result = engine.eval(&compiled);
 
@@ -994,7 +994,7 @@ structure def Parent {
 /// now.
 ///
 /// Built via the template builders rather than `.ri` source on purpose:
-/// `parse_and_compile_with_stdlib` asserts zero compile errors, and this shape
+/// `bootstrap_parse_and_compile_with_stdlib` asserts zero compile errors, and this shape
 /// is exactly the one the compiler errors on. The builders model what eval
 /// actually receives — the emitted-anyway template.
 #[test]
@@ -1176,7 +1176,7 @@ structure def Parent {
     sub m = Mid()
 }
 "#;
-    let compiled = parse_and_compile_with_stdlib(SOURCE);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(SOURCE);
     let mut engine = make_simple_engine();
     let result = engine.eval(&compiled);
 
@@ -1222,7 +1222,7 @@ structure def Parent {
     sub m = Mid()
 }
 "#;
-    let compiled = parse_and_compile_with_stdlib(SOURCE);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(SOURCE);
     let mut engine = make_simple_engine();
     let result = engine.eval(&compiled);
 

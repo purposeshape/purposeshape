@@ -22,7 +22,7 @@
 
 use reify_core::ValueCellId;
 use reify_ir::{Value, ValueMap};
-use reify_test_support::{collect_errors, make_simple_engine, parse_and_compile_with_stdlib};
+use reify_test_support::{collect_errors, make_simple_engine, bootstrap_parse_and_compile_with_stdlib};
 
 /// Resolve a binding by name from the eval result.
 fn get_value<'a>(values: &'a ValueMap, name: &str) -> &'a Value {
@@ -59,7 +59,7 @@ structure def Kinematic {
 /// fields, two bodies, body_id_of returns Int(0) for the first solid).
 #[test]
 fn mechanism_builder_happy_path_e2e() {
-    let compiled = parse_and_compile_with_stdlib(HAPPY_SOURCE);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(HAPPY_SOURCE);
     let mut engine = make_simple_engine();
     let result = engine.eval(&compiled);
 
@@ -142,7 +142,7 @@ structure def Kinematic {
 /// valid v0.2 mechanisms. Eval errors are still asserted absent.
 #[test]
 fn mechanism_builder_closed_chain_records_loop_closure_e2e() {
-    let compiled = parse_and_compile_with_stdlib(CLOSED_CHAIN_SOURCE);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(CLOSED_CHAIN_SOURCE);
     let mut engine = make_simple_engine();
     let result = engine.eval(&compiled);
 

@@ -1649,7 +1649,7 @@ mod tests {
             let signature = served_signature(&items, name);
             let served = served_param_names(&signature);
 
-            let compiled = reify_test_support::compile_source(&format!(
+            let compiled = reify_test_support::bootstrap_compile_source(&format!(
                 "structure def S {{\n    let b = {name}(1, 2, 3)\n}}\n"
             ));
             let compiler: Vec<&str> = compiled
@@ -2975,7 +2975,7 @@ type Speed = Length
             let served_params = served_param_names(&signature);
 
             let source = format!("structure def S {{\n    let d = {name}({sample})\n}}\n");
-            let compiled = reify_test_support::compile_source_with_stdlib(&source);
+            let compiled = reify_test_support::bootstrap_compile_source_with_stdlib(&source);
             let compiler_type = reify_test_support::get_value_cell(&compiled, "d")
                 .cell_type
                 .to_string();
@@ -3044,7 +3044,7 @@ type Speed = Length
     /// The compiler's type for the cell `r` of `source`; panics unless `source`
     /// compiles without errors.
     fn compiled_result_type(source: &str, call: &str) -> String {
-        let compiled = reify_test_support::compile_source_with_stdlib(source);
+        let compiled = reify_test_support::bootstrap_compile_source_with_stdlib(source);
         let errors = reify_test_support::errors_only(&compiled);
         assert!(
             errors.is_empty(),
@@ -3334,7 +3334,7 @@ type Speed = Length
             let source = format!(
                 "structure def S {{\n    param f : {field_type}\n    let r = {name}(f)\n}}\n"
             );
-            let compiled = reify_test_support::compile_source_with_stdlib(&source);
+            let compiled = reify_test_support::bootstrap_compile_source_with_stdlib(&source);
             let errors = reify_test_support::errors_only(&compiled);
             assert!(
                 errors.is_empty(),
@@ -3381,7 +3381,7 @@ type Speed = Length
         let signature = served_signature(&items, "sample");
         let source = "structure def S {\n    param f : Field<Point3<Length>, Length>\n    \
                       let r = sample(f, point3(0mm, 0mm, 0mm))\n}\n";
-        let compiled = reify_test_support::compile_source_with_stdlib(source);
+        let compiled = reify_test_support::bootstrap_compile_source_with_stdlib(source);
         let errors = reify_test_support::errors_only(&compiled);
         assert!(
             errors.is_empty(),
@@ -3442,7 +3442,7 @@ type Speed = Length
             };
 
             let source = source_of(&call);
-            let compiled = reify_test_support::compile_source_with_stdlib(&source);
+            let compiled = reify_test_support::bootstrap_compile_source_with_stdlib(&source);
             let errors = reify_test_support::errors_only(&compiled);
             assert!(
                 errors.is_empty(),

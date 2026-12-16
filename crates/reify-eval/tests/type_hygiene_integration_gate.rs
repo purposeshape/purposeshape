@@ -40,8 +40,8 @@ use reify_constraints::SimpleConstraintChecker;
 use reify_core::{DiagnosticCode, DimensionVector, Severity, ValueCellId};
 use reify_ir::{ExportFormat, Satisfaction, Value};
 use reify_test_support::{
-    MockGeometryKernel, check_source, check_source_with_stdlib, compile_source_with_stdlib,
-    eval_source, parse_and_compile_with_stdlib, read_f64,
+    MockGeometryKernel, bootstrap_check_source, bootstrap_check_source_with_stdlib, bootstrap_compile_source_with_stdlib,
+    bootstrap_eval_source, bootstrap_parse_and_compile_with_stdlib, read_f64,
 };
 
 // ── Path constants ────────────────────────────────────────────────────────────
@@ -177,7 +177,7 @@ fn ci_example_compiles_clean_and_evaluates_green() {
 
     // Compile with stdlib — panics on any Error-severity diagnostic; that's the
     // primary green signal (auto-gated by examples_smoke.rs too).
-    let compiled = parse_and_compile_with_stdlib(&source);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(&source);
 
     // Skip OCCT-dependent eval assertions on runners without OCCT.
     if !reify_kernel_occt::OCCT_AVAILABLE {
@@ -224,7 +224,7 @@ fn ci_example_compiles_clean_and_evaluates_green() {
 /// `ci_example_compiles_clean_and_evaluates_green` (row 2-OK).
 #[test]
 fn row_2_mass_constraint_violated() {
-    let result = check_source_with_stdlib(
+    let result = bootstrap_check_source_with_stdlib(
         r#"
 structure def MassViolated {
     param mass : Scalar<Mass> = -1kg
@@ -268,7 +268,7 @@ structure def KleeneRow4b {
     let or_abs  = true or undef_bool
 }
 "#;
-    let result = eval_source(SRC);
+    let result = bootstrap_eval_source(SRC);
 
     // false and undef == false (Kleene AND absorption)
     let and_cell = ValueCellId::new("KleeneRow4b", "and_abs");
@@ -310,10 +310,10 @@ structure def MoiRejection {
     let i = moment_of_inertia(b, 7850.0)
 }
 "#;
-    // compile_source_with_stdlib: ζ emits ArgTypeMismatch at compile time.
+    // bootstrap_compile_source_with_stdlib: ζ emits ArgTypeMismatch at compile time.
     // We tolerate that compile-time error (both layers report it) and proceed
     // to eval to verify the runtime Warning path (ε never-silent).
-    let compiled = compile_source_with_stdlib(SRC);
+    let compiled = bootstrap_compile_source_with_stdlib(SRC);
 
     // Build with MockGeometryKernel so density-arg resolution runs (OCCT-independent).
     let checker = SimpleConstraintChecker;
@@ -354,10 +354,10 @@ structure def BmpPressure {
     let mp = body_mass_props(b, p)
 }
 "#;
-    // compile_source_with_stdlib: non-panicking variant so a future δ/ζ compile-time
+    // bootstrap_compile_source_with_stdlib: non-panicking variant so a future δ/ζ compile-time
     // guard on the Pressure arg does not pre-empt the runtime-Warning assertion.
-    // (Analogous to row_7b which also uses compile_source_with_stdlib for the same reason.)
-    let compiled = compile_source_with_stdlib(SRC);
+    // (Analogous to row_7b which also uses bootstrap_compile_source_with_stdlib for the same reason.)
+    let compiled = bootstrap_compile_source_with_stdlib(SRC);
     let checker = SimpleConstraintChecker;
     let kernel = MockGeometryKernel::new();
     let mut engine = reify_eval::Engine::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), Some(Box::new(kernel)));
@@ -408,8 +408,8 @@ structure def BmpNoMaterial {
     let mp = body_mass_props(body)
 }
 "#;
-    // parse_and_compile_with_stdlib panics on any Error-severity diagnostic.
-    let compiled = parse_and_compile_with_stdlib(SRC);
+    // bootstrap_parse_and_compile_with_stdlib panics on any Error-severity diagnostic.
+    let compiled = bootstrap_parse_and_compile_with_stdlib(SRC);
 
     let checker = SimpleConstraintChecker;
     let kernel = MockGeometryKernel::new();
@@ -480,7 +480,7 @@ fn row_13_distinct_indeterminacy_messages() {
     // `param x : Scalar<Mass>` has no default → Undef at check time.
     // classify_undef sees the leaf cell as Undef → "undefined inputs".
     {
-        let result = check_source_with_stdlib(
+        let result = bootstrap_check_source_with_stdlib(
             r#"
 structure def UndefinedInput {
     param x : Scalar<Mass>
@@ -530,13 +530,13 @@ structure def UndefinedInput {
     // NOTE: We use division-by-zero rather than a cross-dimension comparison
     // because α (task 4490) now fires DimensionMismatch at compile time even
     // without stdlib, which would prevent reaching the runtime classify_undef
-    // branch via `check_source`.  Division by zero is a purely runtime failure
+    // branch via `bootstrap_check_source`.  Division by zero is a purely runtime failure
     // (the compiler cannot statically detect that `k`'s default is 0), so the
     // constraint reaches the evaluator with defined leaves and returns Undef.
     // See `reify_constraints::tests::division_by_zero_no_panic` for the
     // equivalent lower-level characterisation.
     {
-        let result = check_source(
+        let result = bootstrap_check_source(
             r#"
 structure def OperatorUndef {
     param x : Scalar<Length> = 1m
@@ -597,7 +597,7 @@ structure def OperatorUndef {
 /// must not perturb the SI values.
 ///
 /// Drives `examples/dynamics/pendulum_idyn.ri` through
-/// `parse_and_compile_with_stdlib` + `Engine::build` under `MockGeometryKernel`
+/// `bootstrap_parse_and_compile_with_stdlib` + `Engine::build` under `MockGeometryKernel`
 /// (kernel-INDEPENDENT: `inverse_dynamics` reads mass from the body's
 /// MassProperties solid) and asserts the actuator torque equals
 /// `m·g·L·sin(30°) = 1·9.81·0.1·0.5 = 0.4905 N·m` within 1 µN·m.
@@ -610,9 +610,9 @@ fn row_14_rnea_numerically_identical_post_kappa() {
     let source = std::fs::read_to_string(pendulum_idyn_path())
         .expect("examples/dynamics/pendulum_idyn.ri must exist (authored prior to task #4495)");
 
-    // parse_and_compile_with_stdlib panics on any Error-severity diagnostic
+    // bootstrap_parse_and_compile_with_stdlib panics on any Error-severity diagnostic
     // (κ is a type-only change; no new compile errors expected).
-    let compiled = parse_and_compile_with_stdlib(&source);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(&source);
 
     // Kernel-independent: inverse_dynamics reads mass from MassProperties solid.
     let checker = SimpleConstraintChecker;

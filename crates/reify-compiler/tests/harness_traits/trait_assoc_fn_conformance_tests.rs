@@ -1,6 +1,6 @@
 //! Integration tests for task 3939 δ (trait associated functions): the
 //! producer-end signal driven through the FULL compile pipeline via
-//! `reify_test_support::compile_source` (grammar + lowering landed by α/β/γ).
+//! `reify_test_support::bootstrap_compile_source` (grammar + lowering landed by α/β/γ).
 //!
 //! Unlike the in-crate `conformance/mod.rs` unit tests — which hand-build
 //! `CompiledTrait` / `StructureDef` fixtures and call `pub(crate)
@@ -13,7 +13,7 @@
 //! stores an empty `Vec` on every template).
 
 use reify_core::DiagnosticCode;
-use reify_test_support::{compile_source, errors_only};
+use reify_test_support::{bootstrap_compile_source, errors_only};
 
 /// (a) A trait with a bodyless required assoc fn `fn req(self) -> Real` plus a
 /// structure that declares conformance but cannot provide `req` must surface
@@ -28,7 +28,7 @@ trait Shape {
 structure def S : Shape {
 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let errors = errors_only(&module);
 
     let fn_not_satisfied: Vec<_> = errors
@@ -72,7 +72,7 @@ trait Shape {
 structure def S : Shape {
 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
 
     // A default-providing fn imposes no requirement, so conformance is clean:
     // no missing-fn or signature-mismatch diagnostics should fire.

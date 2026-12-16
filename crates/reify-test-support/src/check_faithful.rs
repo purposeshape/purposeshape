@@ -4,7 +4,7 @@
 //!
 //! This is the faithful default for a test that asks "what does `reify check`
 //! say about this source". It closes the four axes on which the bootstrap
-//! rungs (`compile_source` and kin) are deliberately unfaithful to the binary:
+//! rungs (`bootstrap_compile_source` and kin) are deliberately unfaithful to the binary:
 //!
 //! 1. **The constraint checker.** Constraints are judged by the real
 //!    `reify_constraints::SimpleConstraintChecker` that reify-cli injects, not

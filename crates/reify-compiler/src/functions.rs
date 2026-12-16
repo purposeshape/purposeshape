@@ -1897,7 +1897,7 @@ mod tests {
     //
     // The Reify parser only yields `TypeExprKind::Named` in annotation positions,
     // so the DimOp/IntLit/Auto/QualAssoc field arms cannot be reached via
-    // compile_source; they are exercised here by direct AST construction. Each
+    // bootstrap_compile_source; they are exercised here by direct AST construction. Each
     // test asserts `.is_error()` on the RESOLVED TYPE the producer returns — the
     // precise effect of the L1 fix (dimensionless == not-error pre-fix ->
     // Error == is-error post-fix), genuinely RED before the conversion.

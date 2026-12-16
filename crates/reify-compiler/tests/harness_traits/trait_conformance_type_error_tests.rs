@@ -42,7 +42,7 @@
 //! the wildcard call-site that task-1936 targets.
 
 use reify_core::Diagnostic;
-use reify_test_support::{compile_source, errors_only};
+use reify_test_support::{bootstrap_compile_source, errors_only};
 
 // ── Shared assertion helper ───────────────────────────────────────────────────
 
@@ -114,7 +114,7 @@ structure def S : HasX {
     let x : Length = self.unsupported
 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     assert_poisoned_conformance_invariant(&module);
 }
 
@@ -140,7 +140,7 @@ trait HasX {
 }
 structure def S : HasX {}
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     assert_poisoned_conformance_invariant(&module);
 }
 
@@ -156,7 +156,7 @@ structure def S : HasX {}
 ///     `"type mismatch for trait member"` — so a future Warning-severity
 ///     downgrade of the cascade is also caught.
 fn assert_unresolved_annotation_suppresses_cascade(source: &str) {
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let errors = errors_only(&module);
 
     assert!(
@@ -265,7 +265,7 @@ structure def W : T {
     param x
 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let errors = errors_only(&module);
 
     // (a) Anti-cascade pin: NO diagnostic at ANY severity contains "type mismatch
@@ -313,7 +313,7 @@ structure def W : T {
 fn helper_flags_cascade_at_warning_severity() {
     // CompiledModule has many fields; cheapest way to obtain a valid instance
     // is a trivial compile, then overwrite .diagnostics with synthetic entries.
-    let mut module = compile_source("structure def Dummy {}");
+    let mut module = bootstrap_compile_source("structure def Dummy {}");
     module.diagnostics = vec![
         Diagnostic::error("unknown member 'unsupported' in scope S"),
         Diagnostic::warning("type mismatch for trait let x: expected Length, got Error"),

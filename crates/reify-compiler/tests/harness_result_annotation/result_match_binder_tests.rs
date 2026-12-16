@@ -11,7 +11,7 @@
 //!
 //! Mirrors `generic_enum_pattern_binder_tests.rs` (#4032) minus its inline
 //! `RESULT_ENUM_SOURCE` fixture: every source below relies solely on the
-//! PRELUDE Result via `reify_test_support::compile_source_with_stdlib`.
+//! PRELUDE Result via `reify_test_support::bootstrap_compile_source_with_stdlib`.
 //!
 //! Tests in this section:
 //!   (T-axis binder) `Ok { value: v } => v + 1mm, Err { error: m } => 6mm`
@@ -26,7 +26,7 @@
 
 use reify_core::{Severity, Type};
 use reify_ir::{CompiledExpr, CompiledExprKind, CompiledPattern};
-use reify_test_support::{compile_source_with_stdlib, get_let_expr_in};
+use reify_test_support::{bootstrap_compile_source_with_stdlib, get_let_expr_in};
 
 // ═══════════════════════════════════════════════════════════════════════════
 // T-axis binder: `Ok { value: v }` types `v` as the substituted `T` (Length)
@@ -52,7 +52,7 @@ structure def Widget {
     }
 }
 "#;
-    let module = compile_source_with_stdlib(source);
+    let module = bootstrap_compile_source_with_stdlib(source);
     let errors: Vec<_> = module
         .diagnostics
         .iter()
@@ -81,7 +81,7 @@ structure def Widget {
     }
 }
 "#;
-    let module = compile_source_with_stdlib(source);
+    let module = bootstrap_compile_source_with_stdlib(source);
     let errors: Vec<_> = module
         .diagnostics
         .iter()
@@ -114,7 +114,7 @@ structure def Widget {
     }
 }
 "#;
-    let module = compile_source_with_stdlib(source);
+    let module = bootstrap_compile_source_with_stdlib(source);
     let errors: Vec<_> = module
         .diagnostics
         .iter()
@@ -148,7 +148,7 @@ structure def Widget {
     }
 }
 "#;
-    let module = compile_source_with_stdlib(source);
+    let module = bootstrap_compile_source_with_stdlib(source);
     let errors: Vec<_> = module
         .diagnostics
         .iter()
@@ -203,7 +203,7 @@ structure def Widget {
     }
 }
 "#;
-    let module = compile_source_with_stdlib(source);
+    let module = bootstrap_compile_source_with_stdlib(source);
     let errors: Vec<_> = module
         .diagnostics
         .iter()
@@ -240,7 +240,7 @@ structure def Widget {
     }
 }
 "#;
-    let module = compile_source_with_stdlib(source);
+    let module = bootstrap_compile_source_with_stdlib(source);
     let errors: Vec<_> = module
         .diagnostics
         .iter()
@@ -270,7 +270,7 @@ structure def Widget {
     }
 }
 "#;
-    let module = compile_source_with_stdlib(source);
+    let module = bootstrap_compile_source_with_stdlib(source);
     let errors: Vec<_> = module
         .diagnostics
         .iter()
@@ -308,7 +308,7 @@ structure def Widget {
     }
 }
 "#;
-    let module = compile_source_with_stdlib(source);
+    let module = bootstrap_compile_source_with_stdlib(source);
     let errors: Vec<_> = module
         .diagnostics
         .iter()

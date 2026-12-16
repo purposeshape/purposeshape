@@ -69,7 +69,7 @@
 //! feature.
 //!
 //! **Every helper here goes through the `*_with_stdlib` test-support variants on
-//! purpose.** The plain `compile_source` / `eval_source` / `check_source` compile
+//! purpose.** The plain `bootstrap_compile_source` / `bootstrap_eval_source` / `bootstrap_check_source` compile
 //! with an EMPTY prelude, where `Fit` is not a structure name at all and the bug
 //! does not reproduce — a test written on those is green before AND after the
 //! fix, pinning nothing. The one exception is [`compile_entry_importing`], which
@@ -84,8 +84,8 @@ use reify_core::{DiagnosticCode, Severity, Type};
 use reify_ir::{Satisfaction, TypeParam, Value, VariantPayload};
 use reify_test_support::mocks::MockConstraintChecker;
 use reify_test_support::{
-    cell_value, check_source_with_stdlib, compile_source_with_stdlib, errors_only, get_function_in,
-    make_engine, parse_and_compile_with_stdlib,
+    cell_value, bootstrap_check_source_with_stdlib, bootstrap_compile_source_with_stdlib, errors_only, get_function_in,
+    bootstrap_make_engine, bootstrap_parse_and_compile_with_stdlib,
 };
 
 use crate::cell_type_lookup::member_cell_type;
@@ -169,7 +169,7 @@ fn variant_payload_field_type(
 /// module's own `enum Fit`.
 #[test]
 fn enum_ctor_param_lowers_to_enum_type() {
-    let module = compile_source_with_stdlib(FIXTURE);
+    let module = bootstrap_compile_source_with_stdlib(FIXTURE);
     let fit = member_cell_type(&module, "Hole", "fit");
     assert_eq!(
         fit,
@@ -191,7 +191,7 @@ fn enum_ctor_param_lowers_to_enum_type() {
 /// legitimately emits `W_MODULE_DECL_MISSING` (it has no `module` decl).
 #[test]
 fn enum_ctor_emits_no_structure_ref_mismatch() {
-    let module = compile_source_with_stdlib(FIXTURE);
+    let module = bootstrap_compile_source_with_stdlib(FIXTURE);
 
     let mismatches: Vec<_> = module
         .diagnostics
@@ -234,7 +234,7 @@ fn enum_ctor_emits_no_structure_ref_mismatch() {
 /// then both `StructureRef` and still agree.
 #[test]
 fn shadow_payload_field_lowers_to_enum_type() {
-    let module = compile_source_with_stdlib(PAYLOAD_FIXTURE);
+    let module = bootstrap_compile_source_with_stdlib(PAYLOAD_FIXTURE);
     let f = variant_payload_field_type(&module, "Boxed", "B", "f");
     assert_eq!(
         f,
@@ -255,7 +255,7 @@ fn shadow_payload_field_lowers_to_enum_type() {
 /// assert the same way.
 #[test]
 fn shadow_payload_binder_fixture_has_no_errors() {
-    let module = compile_source_with_stdlib(PAYLOAD_FIXTURE);
+    let module = bootstrap_compile_source_with_stdlib(PAYLOAD_FIXTURE);
 
     let errors = errors_only(&module);
     assert!(
@@ -287,7 +287,7 @@ fn shadow_payload_binder_fixture_has_no_errors() {
 /// constraint entry, and it is `Satisfied`.
 #[test]
 fn enum_ctor_fixture_constraint_is_satisfied() {
-    let result = check_source_with_stdlib(FIXTURE);
+    let result = bootstrap_check_source_with_stdlib(FIXTURE);
     assert_eq!(
         result.constraint_results.len(),
         1,
@@ -309,8 +309,8 @@ fn enum_ctor_fixture_constraint_is_satisfied() {
 /// bound as some other representation that happened to select the first arm.
 #[test]
 fn enum_ctor_fixture_binds_the_variant() {
-    let compiled = parse_and_compile_with_stdlib(FIXTURE);
-    let mut engine = make_engine();
+    let compiled = bootstrap_parse_and_compile_with_stdlib(FIXTURE);
+    let mut engine = bootstrap_make_engine();
     let result = engine.eval(&compiled);
 
     match cell_value(&result, "Test", "hd") {
@@ -362,7 +362,7 @@ structure def Consumer {
     param t: ThreadSystem
 }
 "#;
-    let module = compile_source_with_stdlib(SOURCE);
+    let module = bootstrap_compile_source_with_stdlib(SOURCE);
     let t = member_cell_type(&module, "Consumer", "t");
     assert_eq!(
         t,
@@ -384,7 +384,7 @@ structure def Consumer {
     param f: Fit
 }
 "#;
-    let module = compile_source_with_stdlib(SOURCE);
+    let module = bootstrap_compile_source_with_stdlib(SOURCE);
     let f = member_cell_type(&module, "Consumer", "f");
     assert_eq!(
         f,
@@ -414,7 +414,7 @@ structure def Consumer {
     param f: Fit
 }
 "#;
-    let module = compile_source_with_stdlib(SOURCE);
+    let module = bootstrap_compile_source_with_stdlib(SOURCE);
     let f = member_cell_type(&module, "Consumer", "f");
     assert_eq!(
         f,
@@ -457,7 +457,7 @@ structure def Consumer {
 "#;
     const ARITY: &str = "enum `Fit` expects 1 type argument, found 0";
 
-    let bare = compile_source_with_stdlib(BARE);
+    let bare = bootstrap_compile_source_with_stdlib(BARE);
     assert_eq!(
         bare.diagnostics.len(),
         1,
@@ -484,7 +484,7 @@ structure def Consumer {
          got {f:?}"
     );
 
-    let applied = compile_source_with_stdlib(APPLIED);
+    let applied = bootstrap_compile_source_with_stdlib(APPLIED);
     let g = member_cell_type(&applied, "Consumer", "g");
     assert_eq!(
         g,
@@ -535,7 +535,7 @@ structure def ThreadSystem {
 
 enum Boxed { B { t: ThreadSystem } }
 "#;
-    let module = compile_source_with_stdlib(SOURCE);
+    let module = bootstrap_compile_source_with_stdlib(SOURCE);
     let t = variant_payload_field_type(&module, "Boxed", "B", "t");
     assert_eq!(
         t,
@@ -558,7 +558,7 @@ module test.payload_stdlib_fit_structure
 
 enum Boxed { B { f: Fit } }
 "#;
-    let module = compile_source_with_stdlib(SOURCE);
+    let module = bootstrap_compile_source_with_stdlib(SOURCE);
     let f = variant_payload_field_type(&module, "Boxed", "B", "f");
     assert_eq!(
         f,
@@ -588,7 +588,7 @@ structure def Fit {
 
 enum Boxed { B { f: Fit } }
 "#;
-    let module = compile_source_with_stdlib(SOURCE);
+    let module = bootstrap_compile_source_with_stdlib(SOURCE);
     let f = variant_payload_field_type(&module, "Boxed", "B", "f");
     assert_eq!(
         f,
@@ -631,7 +631,7 @@ structure def Box {
     param xs: Fits = []
 }
 "#;
-    let module = compile_source_with_stdlib(SHADOWED);
+    let module = bootstrap_compile_source_with_stdlib(SHADOWED);
     let xs = member_cell_type(&module, "Box", "xs");
     assert_eq!(
         xs,
@@ -656,7 +656,7 @@ structure def Box {
     param xs: Fits = []
 }
 "#;
-    let module = compile_source_with_stdlib(LOCAL_STRUCTURE);
+    let module = bootstrap_compile_source_with_stdlib(LOCAL_STRUCTURE);
     let xs = member_cell_type(&module, "Box", "xs");
     assert_eq!(
         xs,
@@ -700,7 +700,7 @@ structure def C : HasFit {
     param f: Fit = Fit.Close
 }
 "#;
-    let module = compile_source_with_stdlib(SOURCE);
+    let module = bootstrap_compile_source_with_stdlib(SOURCE);
     let errors = errors_only(&module);
     assert!(
         errors.is_empty(),
@@ -742,7 +742,7 @@ structure def Consumer {
     let d = pick(f)
 }
 "#;
-    let module = compile_source_with_stdlib(SOURCE);
+    let module = bootstrap_compile_source_with_stdlib(SOURCE);
     let errors = errors_only(&module);
     assert!(
         errors.is_empty(),
@@ -861,7 +861,7 @@ fn default_mismatches(
     rows.iter()
         .filter_map(|row| {
             let source = format!("module test.{module_name}\n\n{prologue}\n\n{}\n", row.decl);
-            let module = compile_source_with_stdlib(&source);
+            let module = bootstrap_compile_source_with_stdlib(&source);
             let params = type_params_of(&module, row.kind, row.name);
             let default = params.first().and_then(|p| p.default.clone());
             (default.as_ref() != Some(expected)).then(|| {
@@ -974,7 +974,7 @@ structure def S {
     let d = take(a)
 }
 "#;
-    let module = compile_source_with_stdlib(SOURCE);
+    let module = bootstrap_compile_source_with_stdlib(SOURCE);
     assert_binds_cleanly(
         &module,
         &["no matching overload", "requires structure type"],
@@ -1006,7 +1006,7 @@ structure def S {
     let d = unwrap(h)
 }
 "#;
-    let module = compile_source_with_stdlib(SOURCE);
+    let module = bootstrap_compile_source_with_stdlib(SOURCE);
     assert_binds_cleanly(&module, &["expects type Fit", "no matching overload"]);
     let h = member_cell_type(&module, "S", "h");
     assert_eq!(
@@ -1077,7 +1077,7 @@ structure def S {
     let failures: Vec<String> = cases
         .iter()
         .flat_map(|(label, source, member, expected)| {
-            let module = compile_source_with_stdlib(source);
+            let module = bootstrap_compile_source_with_stdlib(source);
             let mut problems = binding_problems(&module, &needles);
             let got = member_cell_type(&module, "S", member);
             if got != *expected {
@@ -1194,7 +1194,7 @@ fn alias_default_naming_generic_local_enum_is_rejected_like_the_direct_spelling(
                 "module test.generic_enum_default_rejected\n\n{PROLOGUE}\n\n\
                  structure def S {{\n    param a : {annotation} = Some1 {{ v: 1mm }}\n}}\n"
             );
-            let module = compile_source_with_stdlib(&source);
+            let module = bootstrap_compile_source_with_stdlib(&source);
             errors_only(&module).is_empty().then(|| {
                 format!(
                     "`param a : {annotation}` ({label}) must draw an Error; got diagnostics {:?}",
@@ -1222,7 +1222,7 @@ structure def D {
     param p : Pair = P { a: 1mm, b: 2mm }
 }
 "#;
-    let module = compile_source_with_stdlib(SOURCE);
+    let module = bootstrap_compile_source_with_stdlib(SOURCE);
     assert_binds_cleanly(&module, &[]);
     let p = member_cell_type(&module, "D", "p");
     assert_eq!(

@@ -52,7 +52,7 @@ use reify_test_support::stdlib_defaults::stdlib_default_instance;
 use reify_test_support::volume_mesh_producer::VolumeMeshProducerKernel;
 use reify_test_support::{
     MockConstraintChecker, assert_has_diagnostic, assert_no_error_diagnostics, make_simple_engine,
-    parse_and_compile_with_stdlib,
+    bootstrap_parse_and_compile_with_stdlib,
 };
 
 use std::sync::Arc;
@@ -920,7 +920,7 @@ fn first_realization_id_and_hash(engine: &Engine) -> (RealizationNodeId, Content
 /// RED until step-16 adds `first_realization_id_and_hash`.
 #[test]
 fn ri_box_realizes_with_nonzero_hash_and_shell_extract_consumes_real_openvdb_sdf() {
-    let compiled = parse_and_compile_with_stdlib(include_str!("../fixtures/realization_read_box.ri"));
+    let compiled = bootstrap_parse_and_compile_with_stdlib(include_str!("../fixtures/realization_read_box.ri"));
 
     let mut engine = make_simple_engine();
     engine.ensure_openvdb_kernel();
@@ -995,7 +995,7 @@ fn ri_box_realizes_with_nonzero_hash_and_shell_extract_consumes_real_openvdb_sdf
 fn compiled_box_with_dimension(dim_mm: f64) -> reify_compiler::CompiledModule {
     let base = include_str!("../fixtures/realization_read_box.ri");
     let source = base.replace("10mm", &format!("{dim_mm}mm"));
-    parse_and_compile_with_stdlib(&source)
+    bootstrap_parse_and_compile_with_stdlib(&source)
 }
 
 /// Return the `(member, content_hash)` of the box dimension param value cells
@@ -1055,7 +1055,7 @@ fn dimension_param_cell_hashes(engine: &Engine) -> Vec<(String, ContentHash)> {
 #[test]
 fn param_edit_changes_realization_content_hash() {
     // Build 1: default dimensions (10mm × 10mm × 10mm) from the include_str! fixture.
-    let module1 = parse_and_compile_with_stdlib(include_str!("../fixtures/realization_read_box.ri"));
+    let module1 = bootstrap_parse_and_compile_with_stdlib(include_str!("../fixtures/realization_read_box.ri"));
     let mut engine1 = make_simple_engine();
     let _ = engine1.eval(&module1);
     let (id1, hash1) = first_realization_id_and_hash(&engine1);
@@ -1148,7 +1148,7 @@ fn hermetic_volume_mesh_engine(volume_mesher: Box<dyn GeometryKernel>) -> Engine
 /// Build `volume_mesh_box.ri` (STEP) on `engine` and return the build's
 /// diagnostics plus the handles the probe captured during the build.
 fn build_volume_mesh_box(engine: &mut Engine) -> (Vec<Diagnostic>, Vec<RealizationReadHandle>) {
-    let compiled = parse_and_compile_with_stdlib(include_str!("../fixtures/volume_mesh_box.ri"));
+    let compiled = bootstrap_parse_and_compile_with_stdlib(include_str!("../fixtures/volume_mesh_box.ri"));
     PROBE_CAPTURED.with(|slot| slot.borrow_mut().clear());
     let result = engine.build(&compiled, ExportFormat::Step);
     let captured = PROBE_CAPTURED.with(|slot| slot.borrow().clone());

@@ -405,8 +405,8 @@ const HEADER: &str = "\
 # (compile_source, compile_source_with_stdlib, parse_and_compile,
 # parse_and_compile_with_stdlib, make_engine): #[doc(hidden)] aliases kept in
 # src/held_core_compat.rs only for the files held by #10510
-# (docs/notes/old-evaluation-core-hold.toml), owned by the follow-up held on
-# #10510 that renames them and deletes the aliases.
+# (docs/notes/old-evaluation-core-hold.toml). #12142 (held on #10510)
+# renames those call sites and deletes the aliases.
 #
 # Regenerating this file is NOT a remediation for a new file. Migrate it to
 # check_faithful or, for a test of the bootstrap rung or compiler internals

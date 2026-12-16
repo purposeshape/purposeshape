@@ -5,7 +5,7 @@
 use reify_compiler::*;
 use reify_core::*;
 use reify_ir::*;
-use reify_test_support::{assert_error_code_present, parse_and_compile};
+use reify_test_support::{assert_error_code_present, bootstrap_parse_and_compile};
 
 // ── Step 9: basic purpose compilation ───────────────────────────
 
@@ -23,7 +23,7 @@ purpose mfg_ready(subject : Structure) {
 }
 "#;
 
-    let module = parse_and_compile(source);
+    let module = bootstrap_parse_and_compile(source);
 
     // Should have 1 template (Bracket) and 1 compiled purpose
     assert_eq!(module.templates.len(), 1, "expected 1 template");
@@ -60,7 +60,7 @@ purpose check_params(subject : Widget) {
 }
 "#;
 
-    let module = parse_and_compile(source);
+    let module = bootstrap_parse_and_compile(source);
 
     assert_eq!(
         module.compiled_purposes.len(),
@@ -111,7 +111,7 @@ purpose broken(subject : Structure) {
 }
 "#;
 
-    let _module = parse_and_compile(source);
+    let _module = bootstrap_parse_and_compile(source);
 }
 
 // ── Step 23 / task 4009 δ: let bindings in purposes compile + storage ────────
@@ -249,7 +249,7 @@ purpose marg(subject : Widget) {
     constraint p > 0mm
 }
 "#;
-    let _module = parse_and_compile(source);
+    let _module = bootstrap_parse_and_compile(source);
 }
 
 /// Helper: recursively check if a `CompiledExpr` contains a `ValueRef` pointing at `id`.
@@ -367,7 +367,7 @@ purpose machining_tolerance(subject : Structure) {
 }
 "#;
 
-    let module = parse_and_compile(source);
+    let module = bootstrap_parse_and_compile(source);
     assert_eq!(
         module.compiled_purposes.len(),
         1,
@@ -447,7 +447,7 @@ purpose hot_enough(subject : Structure) {
 }
 "#;
 
-    let module = parse_and_compile(source);
+    let module = bootstrap_parse_and_compile(source);
     assert_eq!(
         module.compiled_purposes.len(),
         1,
@@ -1838,7 +1838,7 @@ purpose check(subject : Beam) {
 }
 "#;
 
-    let module = parse_and_compile(source);
+    let module = bootstrap_parse_and_compile(source);
 
     assert_eq!(
         module.compiled_purposes.len(),
@@ -1902,7 +1902,7 @@ purpose check(subject : Widget) {
 }
 "#;
 
-    let module = parse_and_compile(source);
+    let module = bootstrap_parse_and_compile(source);
 
     assert_eq!(
         module.compiled_purposes.len(),

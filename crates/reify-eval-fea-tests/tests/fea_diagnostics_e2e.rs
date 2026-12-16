@@ -1,6 +1,6 @@
 //! End-to-end integration tests for FEA diagnostic mapping (task 2929).
 //!
-//! Tests the full `.ri` → parse_and_compile_with_stdlib → make_simple_engine
+//! Tests the full `.ri` → bootstrap_parse_and_compile_with_stdlib → make_simple_engine
 //! → register_compute_fns → engine.eval pipeline for each diagnostic fixture.
 //!
 //! Strategy (per plan):
@@ -25,7 +25,7 @@
 //! original span/label-free convention.
 
 use reify_core::{DiagnosticCode, Severity};
-use reify_test_support::{make_simple_engine, parse_and_compile_with_stdlib};
+use reify_test_support::{make_simple_engine, bootstrap_parse_and_compile_with_stdlib};
 
 // ── step-5: RED — no-loads fixture ───────────────────────────────────────────
 //
@@ -42,7 +42,7 @@ use reify_test_support::{make_simple_engine, parse_and_compile_with_stdlib};
 #[test]
 fn no_loads_fixture_emits_fea_no_loads_warning() {
     let source = include_str!("fixtures/fea_no_loads.ri");
-    let compiled = parse_and_compile_with_stdlib(source);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(source);
 
     let mut engine = make_simple_engine();
     reify_eval::compute_targets::register_compute_fns(&mut engine);
@@ -95,7 +95,7 @@ fn no_loads_fixture_emits_fea_no_loads_warning() {
 #[test]
 fn no_supports_fixture_emits_fea_under_constrained_warning() {
     let source = include_str!("fixtures/fea_no_supports.ri");
-    let compiled = parse_and_compile_with_stdlib(source);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(source);
 
     let mut engine = make_simple_engine();
     reify_eval::compute_targets::register_compute_fns(&mut engine);
@@ -168,7 +168,7 @@ fn no_supports_fixture_emits_fea_under_constrained_warning() {
 #[test]
 fn under_constrained_present_but_unhonored_support_emits_labeled_warning() {
     let source = include_str!("fixtures/fea_under_constrained_support.ri");
-    let compiled = parse_and_compile_with_stdlib(source);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(source);
 
     let mut engine = make_simple_engine();
     reify_eval::compute_targets::register_compute_fns(&mut engine);
@@ -255,7 +255,7 @@ fn under_constrained_present_but_unhonored_support_emits_labeled_warning() {
 #[test]
 fn thin_body_fixture_emits_fea_thin_body_warning() {
     let source = include_str!("fixtures/fea_thin_body.ri");
-    let compiled = parse_and_compile_with_stdlib(source);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(source);
 
     let mut engine = make_simple_engine();
     reify_eval::compute_targets::register_compute_fns(&mut engine);
@@ -286,7 +286,7 @@ fn thin_body_fixture_emits_fea_thin_body_warning() {
 #[test]
 fn cantilever_smoke_does_not_emit_fea_thin_body() {
     let source = include_str!("../../../examples/fea_cantilever_smoke.ri");
-    let compiled = parse_and_compile_with_stdlib(source);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(source);
 
     let mut engine = make_simple_engine();
     reify_eval::compute_targets::register_compute_fns(&mut engine);
@@ -308,7 +308,7 @@ fn cantilever_smoke_does_not_emit_fea_thin_body() {
 
 /// `engine.check` of a CG-cap fixture under the registered trampoline.
 fn check_cg_cap_fixture(source: &str) -> reify_eval::CheckResult {
-    let compiled = parse_and_compile_with_stdlib(source);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(source);
     let mut engine = make_simple_engine();
     reify_eval::compute_targets::register_compute_fns(&mut engine);
     engine.check(&compiled)

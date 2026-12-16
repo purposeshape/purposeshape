@@ -25,7 +25,7 @@
 //!
 //! ## Harness strategy
 //!
-//! - **Compile-only BTs (BT1, BT6):** always-on via `compile_source_with_stdlib`
+//! - **Compile-only BTs (BT1, BT6):** always-on via `bootstrap_compile_source_with_stdlib`
 //!   + `errors_only`.
 //! - **Resolve-semantics BTs (BT2, BT3, BT8):** always-on, deterministic —
 //!   build the fixture with an unstaged `MockGeometryKernel` (kernel-free), read
@@ -46,8 +46,8 @@ use reify_eval::{BuildResult, Engine, topology_selectors};
 use reify_ir::value::{LeafQuery, SelectorNode, SelectorValue};
 use reify_ir::{CompiledExprKind, ExportFormat, GeometryHandleId, Value};
 use reify_test_support::{
-    CountingMockKernel, MockGeometryKernel, compile_source_with_stdlib, errors_only,
-    parse_and_compile_with_stdlib,
+    CountingMockKernel, MockGeometryKernel, bootstrap_compile_source_with_stdlib, errors_only,
+    bootstrap_parse_and_compile_with_stdlib,
 };
 
 // ── Fixture path helper ──────────────────────────────────────────────────────
@@ -141,13 +141,13 @@ fn selector_cell<'a>(
 
 /// Build a fixture source with an unstaged `MockGeometryKernel`.
 ///
-/// The source is compiled with `parse_and_compile_with_stdlib` (panics on
+/// The source is compiled with `bootstrap_parse_and_compile_with_stdlib` (panics on
 /// compile errors). The engine is constructed with a `SimpleConstraintChecker`
 /// and a default (no staged replies) `MockGeometryKernel`. This is the
 /// canonical kernel-free build used by BT2/BT3/BT8 to obtain the
 /// `Value::Selector` cell before calling `topology_selectors::resolve()`.
 fn build_with_unstaged_kernel(source: &str) -> BuildResult {
-    let compiled = parse_and_compile_with_stdlib(source);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(source);
     let checker = SimpleConstraintChecker;
     let kernel: Box<dyn reify_ir::GeometryKernel> = Box::new(MockGeometryKernel::new());
     let mut engine = Engine::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), Some(kernel));
@@ -208,7 +208,7 @@ fn bt4_index_access_coercion_realizes_face() {
     );
 
     // ── (1) compile with zero errors (always-on) ─────────────────────────────
-    let compiled = compile_source_with_stdlib(&source);
+    let compiled = bootstrap_compile_source_with_stdlib(&source);
     let errors = errors_only(&compiled);
     assert!(
         errors.is_empty(),
@@ -320,7 +320,7 @@ structure def BT4Ref {
     let f1 = faces(b)[1]
 }
 "#;
-    let ref_compiled = compile_source_with_stdlib(ref_src);
+    let ref_compiled = bootstrap_compile_source_with_stdlib(ref_src);
     let ref_kernel: Box<dyn reify_ir::GeometryKernel> =
         Box::new(reify_kernel_occt::OcctKernelHandle::spawn());
     let mut ref_engine = Engine::new(reify_eval::SolverPosture::SolverFree, Box::new(SimpleConstraintChecker), Some(ref_kernel));
@@ -388,7 +388,7 @@ fn bt5_single_face_by_normal_coercion() {
     );
 
     // ── (1) compile with zero errors (always-on) ─────────────────────────────
-    let compiled = compile_source_with_stdlib(&source);
+    let compiled = bootstrap_compile_source_with_stdlib(&source);
     let errors = errors_only(&compiled);
     assert!(
         errors.is_empty(),
@@ -462,7 +462,7 @@ structure def BT5Verify {
     let f5  = faces(b)[5]
 }
 "#;
-    let verify_compiled = compile_source_with_stdlib(verify_src);
+    let verify_compiled = bootstrap_compile_source_with_stdlib(verify_src);
     let verify_kernel: Box<dyn reify_ir::GeometryKernel> =
         Box::new(reify_kernel_occt::OcctKernelHandle::spawn());
     let mut verify_engine = Engine::new(reify_eval::SolverPosture::SolverFree, Box::new(SimpleConstraintChecker), Some(verify_kernel));
@@ -526,8 +526,8 @@ fn bt4_fillet_call_site_compiles_transparently() {
     let source = std::fs::read_to_string(fixture_path("bt4_fillet_transparency.ri"))
         .expect("fixture bt4_fillet_transparency.ri must exist (create in step-16 to turn GREEN)");
 
-    // Compile with compile_source_with_stdlib — we assert NO errors.
-    let compiled = compile_source_with_stdlib(&source);
+    // Compile with bootstrap_compile_source_with_stdlib — we assert NO errors.
+    let compiled = bootstrap_compile_source_with_stdlib(&source);
     let errors = errors_only(&compiled);
 
     // D4 transparency: the edge-selector arg is accepted at the fillet call site.
@@ -853,7 +853,7 @@ fn bt7_construction_is_kernel_free() {
         "fixture bt7_kernel_free_construction.ri must exist (create in step-6 to turn GREEN)",
     );
 
-    let compiled = parse_and_compile_with_stdlib(&source);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(&source);
 
     // Wrap MockGeometryKernel in CountingMockKernel; capture the Arc<QueryCounts>
     // BEFORE moving the kernel into Engine::new (Arc survives the move).
@@ -936,8 +936,8 @@ fn bt6_kind_typed_param_rejects_wrong_kind() {
     let source = std::fs::read_to_string(fixture_path("bt6_kind_typed_param.ri"))
         .expect("fixture bt6_kind_typed_param.ri must exist (create it in step-4 to turn GREEN)");
 
-    // Compile via compile_source_with_stdlib — we expect errors.
-    let compiled = compile_source_with_stdlib(&source);
+    // Compile via bootstrap_compile_source_with_stdlib — we expect errors.
+    let compiled = bootstrap_compile_source_with_stdlib(&source);
     let errors: Vec<&Diagnostic> = errors_only(&compiled);
 
     // (a) exactly ONE error-severity diagnostic
@@ -991,9 +991,9 @@ fn bt1_wrong_kind_union_rejected() {
     let source = std::fs::read_to_string(fixture_path("bt1_wrong_kind_union.ri"))
         .expect("fixture bt1_wrong_kind_union.ri must exist (create it in step-2 to turn GREEN)");
 
-    // Compile via compile_source_with_stdlib (NOT parse_and_compile_with_stdlib
+    // Compile via bootstrap_compile_source_with_stdlib (NOT bootstrap_parse_and_compile_with_stdlib
     // which panics on errors — we WANT to check for errors here).
-    let compiled = compile_source_with_stdlib(&source);
+    let compiled = bootstrap_compile_source_with_stdlib(&source);
     let errors: Vec<&Diagnostic> = errors_only(&compiled);
 
     // (a) exactly ONE error-severity diagnostic

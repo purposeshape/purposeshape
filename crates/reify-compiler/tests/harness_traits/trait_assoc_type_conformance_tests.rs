@@ -1,6 +1,6 @@
 //! Integration tests for task 3972 (trait associated types): the
 //! producer-end signal driven through the FULL compile pipeline via
-//! `reify_test_support::compile_source` (grammar + lowering landed by 3971).
+//! `reify_test_support::bootstrap_compile_source` (grammar + lowering landed by 3971).
 //!
 //! Step-7 (RED): the unbound required-assoc-type test fails until step-8 wires
 //! the AssocType satisfaction arm in checker.rs (today the inert arm does
@@ -11,7 +11,7 @@
 //! `TopologyTemplate.assoc_types` (today entity.rs stores an empty Vec).
 
 use reify_core::{DiagnosticCode, Type};
-use reify_test_support::{compile_source, errors_only};
+use reify_test_support::{bootstrap_compile_source, errors_only};
 
 /// A trait with a bodyless required associated type `type Material` plus a
 /// structure that declares conformance but provides NO `type Material = ...`
@@ -31,7 +31,7 @@ structure def Beam : HasMaterial {
     param w : Length = 1mm
 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let errors = errors_only(&module);
 
     let not_bound: Vec<_> = errors
@@ -76,7 +76,7 @@ structure def Bar : HasMaterial {
     param w : Length = 1mm
 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let errors = errors_only(&module);
 
     let not_bound: Vec<_> = errors
@@ -110,7 +110,7 @@ structure def Beam : HasMaterial {
     param w : Length = 1mm
 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let errors = errors_only(&module);
     assert!(
         errors.is_empty(),
@@ -166,7 +166,7 @@ structure def Bar : HasMaterial {
     param w : Length = 1mm
 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let errors = errors_only(&module);
     assert!(
         errors.is_empty(),
@@ -224,7 +224,7 @@ structure def Beam : HasMaterial {
     param w : Length = 1mm
 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let errors = errors_only(&module);
 
     // The binding to the undeclared type "Typo" must produce at least one error.

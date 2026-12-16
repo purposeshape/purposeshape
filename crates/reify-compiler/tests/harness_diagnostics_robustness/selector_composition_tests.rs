@@ -4,7 +4,7 @@
 
 use reify_core::Type;
 use reify_core::{DiagnosticCode, Severity, ty::SelectorKind};
-use reify_test_support::{compile_source_with_stdlib, errors_only};
+use reify_test_support::{bootstrap_compile_source_with_stdlib, errors_only};
 
 // ── Test sources ─────────────────────────────────────────────────────────────
 
@@ -85,7 +85,7 @@ fn cell_default_expr<'a>(
 /// Error diagnostic whose message names BOTH kinds (Face and Edge). BT1.
 #[test]
 fn union_mixed_kind_emits_exactly_one_kind_mismatch_error() {
-    let compiled = compile_source_with_stdlib(SOURCE_UNION_MIXED);
+    let compiled = bootstrap_compile_source_with_stdlib(SOURCE_UNION_MIXED);
     let mismatches: Vec<_> = compiled
         .diagnostics
         .iter()
@@ -128,7 +128,7 @@ fn union_mixed_kind_emits_exactly_one_kind_mismatch_error() {
 /// `intersect(faces(b), edges(b))` must emit EXACTLY ONE `E_SELECTOR_KIND_MISMATCH`.
 #[test]
 fn intersect_mixed_kind_emits_exactly_one_kind_mismatch_error() {
-    let compiled = compile_source_with_stdlib(SOURCE_INTERSECT_MIXED);
+    let compiled = bootstrap_compile_source_with_stdlib(SOURCE_INTERSECT_MIXED);
     let mismatches: Vec<_> = compiled
         .diagnostics
         .iter()
@@ -153,7 +153,7 @@ fn intersect_mixed_kind_emits_exactly_one_kind_mismatch_error() {
 /// `difference(faces(b), edges(b))` must emit EXACTLY ONE `E_SELECTOR_KIND_MISMATCH`.
 #[test]
 fn difference_mixed_kind_emits_exactly_one_kind_mismatch_error() {
-    let compiled = compile_source_with_stdlib(SOURCE_DIFFERENCE_MIXED);
+    let compiled = bootstrap_compile_source_with_stdlib(SOURCE_DIFFERENCE_MIXED);
     let mismatches: Vec<_> = compiled
         .diagnostics
         .iter()
@@ -181,7 +181,7 @@ fn difference_mixed_kind_emits_exactly_one_kind_mismatch_error() {
 /// and the `sel` binding's inferred type must be `Type::Selector(Face)`.
 #[test]
 fn union_same_kind_compiles_clean_with_face_selector_type() {
-    let compiled = compile_source_with_stdlib(SOURCE_UNION_SAME_KIND);
+    let compiled = bootstrap_compile_source_with_stdlib(SOURCE_UNION_SAME_KIND);
     let errors = errors_only(&compiled);
     assert!(
         errors.is_empty(),
@@ -201,7 +201,7 @@ fn union_same_kind_compiles_clean_with_face_selector_type() {
 /// type must be `Type::Selector(Face)`.
 #[test]
 fn intersect_same_kind_compiles_clean_with_face_selector_type() {
-    let compiled = compile_source_with_stdlib(SOURCE_INTERSECT_SAME_KIND);
+    let compiled = bootstrap_compile_source_with_stdlib(SOURCE_INTERSECT_SAME_KIND);
     let errors = errors_only(&compiled);
     assert!(
         errors.is_empty(),
@@ -221,7 +221,7 @@ fn intersect_same_kind_compiles_clean_with_face_selector_type() {
 /// and the result type must be `Type::Selector(Face)`.
 #[test]
 fn difference_same_kind_compiles_clean_with_face_selector_type() {
-    let compiled = compile_source_with_stdlib(SOURCE_DIFFERENCE_SAME_KIND);
+    let compiled = bootstrap_compile_source_with_stdlib(SOURCE_DIFFERENCE_SAME_KIND);
     let errors = errors_only(&compiled);
     assert!(
         errors.is_empty(),
@@ -272,7 +272,7 @@ structure def SolidBodyNamed {
 /// `face(b, "top")` must compile without errors and infer `Type::Selector(Face)`.
 #[test]
 fn face_named_ctor_types_as_face_selector() {
-    let compiled = compile_source_with_stdlib(SOURCE_FACE_NAMED);
+    let compiled = bootstrap_compile_source_with_stdlib(SOURCE_FACE_NAMED);
     let errors = errors_only(&compiled);
     assert!(
         errors.is_empty(),
@@ -290,7 +290,7 @@ fn face_named_ctor_types_as_face_selector() {
 /// `edge(b, "rim")` must compile without errors and infer `Type::Selector(Edge)`.
 #[test]
 fn edge_named_ctor_types_as_edge_selector() {
-    let compiled = compile_source_with_stdlib(SOURCE_EDGE_NAMED);
+    let compiled = bootstrap_compile_source_with_stdlib(SOURCE_EDGE_NAMED);
     let errors = errors_only(&compiled);
     assert!(
         errors.is_empty(),
@@ -310,7 +310,7 @@ fn edge_named_ctor_types_as_edge_selector() {
 /// `body` stays as the RBD mechanism constructor → `StructureRef("Mechanism")`.
 #[test]
 fn solid_body_named_ctor_types_as_body_selector() {
-    let compiled = compile_source_with_stdlib(SOURCE_SOLID_BODY_NAMED);
+    let compiled = bootstrap_compile_source_with_stdlib(SOURCE_SOLID_BODY_NAMED);
     let errors = errors_only(&compiled);
     assert!(
         errors.is_empty(),
@@ -333,7 +333,7 @@ fn solid_body_named_ctor_types_as_body_selector() {
 /// of downstream type errors on an already-diagnosed mismatch.
 #[test]
 fn union_mixed_kind_sel_still_types_as_selector_after_mismatch() {
-    let compiled = compile_source_with_stdlib(SOURCE_UNION_MIXED);
+    let compiled = bootstrap_compile_source_with_stdlib(SOURCE_UNION_MIXED);
     // Confirm the mismatch was emitted (guard against the diagnostic going missing).
     let mismatches: Vec<_> = compiled
         .diagnostics
@@ -370,7 +370,7 @@ structure def UnionThree {
 /// without errors and type as `Type::Selector(Face)`.  Locks the variadic path.
 #[test]
 fn union_three_operands_same_kind_compiles_clean() {
-    let compiled = compile_source_with_stdlib(SOURCE_UNION_THREE);
+    let compiled = bootstrap_compile_source_with_stdlib(SOURCE_UNION_THREE);
     let errors = errors_only(&compiled);
     assert!(
         errors.is_empty(),
@@ -401,7 +401,7 @@ structure def NestedComp {
 /// recursive selector-expr path in `is_selector_expr` and the type-ladder arm.
 #[test]
 fn nested_union_compiles_clean_with_face_selector_type() {
-    let compiled = compile_source_with_stdlib(SOURCE_NESTED_COMPOSITION);
+    let compiled = bootstrap_compile_source_with_stdlib(SOURCE_NESTED_COMPOSITION);
     let errors = errors_only(&compiled);
     assert!(
         errors.is_empty(),
@@ -433,7 +433,7 @@ structure def UnionSingle {
 /// as a deliberate breaking change.
 #[test]
 fn union_single_arg_no_compile_time_arity_error() {
-    let compiled = compile_source_with_stdlib(SOURCE_UNION_SINGLE_ARG);
+    let compiled = bootstrap_compile_source_with_stdlib(SOURCE_UNION_SINGLE_ARG);
     let errors = errors_only(&compiled);
     assert!(
         errors.is_empty(),
@@ -466,7 +466,7 @@ structure def DiffThree {
 
 #[test]
 fn difference_three_args_emits_compile_time_arity_error() {
-    let compiled = compile_source_with_stdlib(SOURCE_DIFFERENCE_THREE_ARGS);
+    let compiled = bootstrap_compile_source_with_stdlib(SOURCE_DIFFERENCE_THREE_ARGS);
     let mismatches: Vec<_> = compiled
         .diagnostics
         .iter()
@@ -558,7 +558,7 @@ structure def ChainedAllIdent {
 /// must compile without errors and `u` must infer `Type::Selector(Face)`.
 #[test]
 fn union_all_ident_operands_compiles_clean_with_face_selector_type() {
-    let compiled = compile_source_with_stdlib(SOURCE_UNION_ALL_IDENT);
+    let compiled = bootstrap_compile_source_with_stdlib(SOURCE_UNION_ALL_IDENT);
     let errors = errors_only(&compiled);
     assert!(
         errors.is_empty(),
@@ -578,7 +578,7 @@ fn union_all_ident_operands_compiles_clean_with_face_selector_type() {
 /// must compile without errors and `u` must infer `Type::Selector(Face)`.
 #[test]
 fn difference_all_ident_operands_compiles_clean_with_face_selector_type() {
-    let compiled = compile_source_with_stdlib(SOURCE_DIFFERENCE_ALL_IDENT);
+    let compiled = bootstrap_compile_source_with_stdlib(SOURCE_DIFFERENCE_ALL_IDENT);
     let errors = errors_only(&compiled);
     assert!(
         errors.is_empty(),
@@ -642,7 +642,7 @@ pub fn make_it() -> PerDeclGuardedBothSelectorLets {
 /// Locks transitive accumulator chaining.
 #[test]
 fn chained_all_ident_operands_compiles_clean_with_face_selector_type() {
-    let compiled = compile_source_with_stdlib(SOURCE_CHAINED_ALL_IDENT);
+    let compiled = bootstrap_compile_source_with_stdlib(SOURCE_CHAINED_ALL_IDENT);
     let errors = errors_only(&compiled);
     assert!(
         errors.is_empty(),
@@ -675,7 +675,7 @@ fn chained_all_ident_operands_compiles_clean_with_face_selector_type() {
 /// Locks the guards.rs all-ident classification path.
 #[test]
 fn guarded_block_union_all_ident_compiles_clean_with_face_selector_type() {
-    let compiled = compile_source_with_stdlib(SOURCE_GUARDED_BLOCK_UNION_ALL_IDENT);
+    let compiled = bootstrap_compile_source_with_stdlib(SOURCE_GUARDED_BLOCK_UNION_ALL_IDENT);
     let errors = errors_only(&compiled);
     assert!(
         errors.is_empty(),
@@ -712,7 +712,7 @@ fn guarded_block_union_all_ident_compiles_clean_with_face_selector_type() {
 /// geometry let.
 #[test]
 fn per_decl_guarded_both_selector_lets_union_compiles_clean() {
-    let compiled = compile_source_with_stdlib(SOURCE_PER_DECL_GUARDED_BOTH_SELECTOR_LETS);
+    let compiled = bootstrap_compile_source_with_stdlib(SOURCE_PER_DECL_GUARDED_BOTH_SELECTOR_LETS);
     let errors = errors_only(&compiled);
     assert!(
         errors.is_empty(),
@@ -756,7 +756,7 @@ structure def UnionVertexFaceMixed {
 /// `selector_composition_result_type` covers the new Vertex kind.
 #[test]
 fn union_mixed_vertex_face_emits_exactly_one_kind_mismatch_error() {
-    let compiled = compile_source_with_stdlib(SOURCE_UNION_VERTEX_FACE_MIXED);
+    let compiled = bootstrap_compile_source_with_stdlib(SOURCE_UNION_VERTEX_FACE_MIXED);
     let mismatches: Vec<_> = compiled
         .diagnostics
         .iter()

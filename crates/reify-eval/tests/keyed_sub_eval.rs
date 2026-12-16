@@ -13,7 +13,7 @@
 use reify_core::{Severity, ValueCellId};
 use reify_ir::Value;
 use reify_test_support::{
-    assert_has_diagnostic, compile_source, make_simple_engine, parse_and_compile_with_stdlib,
+    assert_has_diagnostic, bootstrap_compile_source, make_simple_engine, bootstrap_parse_and_compile_with_stdlib,
 };
 
 /// The canonical keyed-vents module: two keyed members with per-key `area`
@@ -40,7 +40,7 @@ structure def Manifold {
 /// are never created and `a`/`b` resolve to `Undef`. Flips GREEN after step-8.
 #[test]
 fn keyed_member_access_evaluates_to_override_value() {
-    let module = parse_and_compile_with_stdlib(KEYED_VENTS_SRC);
+    let module = bootstrap_parse_and_compile_with_stdlib(KEYED_VENTS_SRC);
     let mut engine = make_simple_engine();
     let result = engine.eval(&module);
 
@@ -90,13 +90,13 @@ structure def Manifold {
 /// Missing-key eval (task 3931 γ, spec §3.4): a `vents["ghost"]` access must NOT
 /// panic the engine; the named missing-key diagnostic is emitted at compile
 /// time and the `b` cell resolves to `Undef`, while the valid `a` still
-/// evaluates to 5mm. Uses the raw `compile_source` + `make_simple_engine().eval`
-/// pipeline (NOT `parse_and_compile_with_stdlib`, which panics on the error).
+/// evaluates to 5mm. Uses the raw `bootstrap_compile_source` + `make_simple_engine().eval`
+/// pipeline (NOT `bootstrap_parse_and_compile_with_stdlib`, which panics on the error).
 #[test]
 fn missing_keyed_key_eval_is_clean_failure_not_panic() {
-    // compile_source does NOT assert no-errors, so the missing-key Error is
+    // bootstrap_compile_source does NOT assert no-errors, so the missing-key Error is
     // retained rather than panicking the test harness.
-    let module = compile_source(MISSING_KEY_SRC);
+    let module = bootstrap_compile_source(MISSING_KEY_SRC);
     assert_has_diagnostic(
         &module.diagnostics,
         Severity::Error,

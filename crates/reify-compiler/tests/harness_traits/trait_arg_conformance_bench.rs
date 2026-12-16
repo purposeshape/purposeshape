@@ -29,7 +29,7 @@ use std::time::{Duration, Instant};
 
 use reify_compiler::CompiledModule;
 use reify_core::Severity;
-use reify_test_support::compile_source_with_stdlib;
+use reify_test_support::bootstrap_compile_source_with_stdlib;
 
 /// Builds the Reify source for a design that embeds `n` `some(Steel())` elements
 /// in a `List<Option<MaterialSpec>>` arg.
@@ -77,7 +77,7 @@ fn assert_no_errors(module: &CompiledModule, n: usize) {
 #[test]
 fn trait_arg_conformance_correctness_small() {
     const N: usize = 4;
-    let module = compile_source_with_stdlib(&make_source(N));
+    let module = bootstrap_compile_source_with_stdlib(&make_source(N));
     assert_no_errors(&module, N);
 }
 
@@ -95,7 +95,7 @@ fn compile_large_literal_trait_arg_conformance_timing() {
     for &n in &[20_usize, 200_usize] {
         let source = make_source(n);
         let t = Instant::now();
-        let module = compile_source_with_stdlib(&source);
+        let module = bootstrap_compile_source_with_stdlib(&source);
         let elapsed = t.elapsed();
         eprintln!("[task-2280] compiled N={n} List<Option<MaterialSpec>> in {elapsed:?}");
         // Verify correctness at each size so a walker regression surfaces here too.

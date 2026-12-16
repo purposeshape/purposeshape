@@ -67,7 +67,7 @@ fn shell_arm_result() -> Value {
 
 #[test]
 fn elastic_result_written_equals_declared() {
-    let engine = reify_test_support::make_engine();
+    let engine = reify_test_support::bootstrap_make_engine();
     let registry = engine.structure_registry();
     assert_eq!(
         key_set_parity(registry, &tet_arm_result(), &[]),
@@ -83,7 +83,7 @@ fn elastic_result_written_equals_declared() {
 
 #[test]
 fn a_registry_lacking_warm_started_names_it_undeclared() {
-    let engine = reify_test_support::make_engine();
+    let engine = reify_test_support::bootstrap_make_engine();
     let seeded = registry_with_layout(engine.structure_registry(), "ElasticResult", |layout| {
         layout.retain(|(name, _)| name != "warm_started")
     });
@@ -95,7 +95,7 @@ fn a_registry_lacking_warm_started_names_it_undeclared() {
 
 #[test]
 fn a_registry_declaring_an_extra_field_names_it_unwritten() {
-    let engine = reify_test_support::make_engine();
+    let engine = reify_test_support::bootstrap_make_engine();
     let seeded = registry_with_layout(engine.structure_registry(), "ElasticResult", |layout| {
         layout.push(("reaction_forces".to_string(), Type::Bool))
     });

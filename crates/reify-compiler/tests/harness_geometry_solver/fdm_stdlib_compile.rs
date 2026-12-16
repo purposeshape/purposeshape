@@ -20,7 +20,7 @@
 use reify_compiler::*;
 use reify_core::*;
 use reify_ir::*;
-use reify_test_support::compile_source_with_stdlib;
+use reify_test_support::bootstrap_compile_source_with_stdlib;
 
 // ─── helpers ──────────────────────────────────────────────────────────────────
 
@@ -604,7 +604,7 @@ structure def TestFDM {
     )
 }
 "#;
-    let compiled = compile_source_with_stdlib(source);
+    let compiled = bootstrap_compile_source_with_stdlib(source);
 
     let errors: Vec<_> = compiled
         .diagnostics
@@ -628,7 +628,7 @@ const DIRECTION_HINT: &str = "write dir(x, y, z)";
 /// The Error diagnostics of `FDMProcess(<args>)` bound inside a structure.
 fn fdm_ctor_errors(args: &str) -> Vec<Diagnostic> {
     let source = format!("structure def TestFDM {{\n    let proc = FDMProcess({args})\n}}\n");
-    compile_source_with_stdlib(&source)
+    bootstrap_compile_source_with_stdlib(&source)
         .diagnostics
         .into_iter()
         .filter(|d| d.severity == Severity::Error)

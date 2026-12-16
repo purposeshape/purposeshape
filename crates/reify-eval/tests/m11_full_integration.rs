@@ -20,7 +20,7 @@ use reify_compiler::CompiledModule;
 use reify_constraints::SimpleConstraintChecker;
 use reify_core::{DimensionVector, ModulePath, Severity, ValueCellId};
 use reify_ir::{DeterminacyState, Satisfaction, Value};
-use reify_test_support::{make_simple_engine, parse_and_compile_with_stdlib};
+use reify_test_support::{make_simple_engine, bootstrap_parse_and_compile_with_stdlib};
 
 // ── Path constants ────────────────────────────────────────────────────────────
 
@@ -47,7 +47,7 @@ fn source_full() -> &'static str {
 /// Parse and compile with stdlib, caching the result. Returns `&'static CompiledModule`.
 fn compiled_full() -> &'static CompiledModule {
     static C: OnceLock<CompiledModule> = OnceLock::new();
-    C.get_or_init(|| parse_and_compile_with_stdlib(source_full()))
+    C.get_or_init(|| bootstrap_parse_and_compile_with_stdlib(source_full()))
 }
 
 /// Evaluate integration_full_v01.ri with a fresh SimpleConstraintChecker engine.
@@ -64,7 +64,7 @@ fn check_full() -> reify_eval::CheckResult {
 
 /// Parse, compile (with stdlib) + check a mutated source string.
 fn check_full_source(src: &str) -> reify_eval::CheckResult {
-    let compiled = parse_and_compile_with_stdlib(src);
+    let compiled = bootstrap_parse_and_compile_with_stdlib(src);
     let mut engine = make_simple_engine();
     engine.check(&compiled)
 }

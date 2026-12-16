@@ -469,7 +469,7 @@ fn smoke_one(path: &Path, rel_key: &str, failures: &mut Vec<(String, String)>) {
     use reify_core::Severity;
 
     // Parse phase — accumulate, do NOT panic on errors.
-    let program = match strict_compile::compile_entry_file(path) {
+    let program = match strict_compile::bootstrap_compile_entry_file(path) {
         Ok(program) => program,
         Err(parse_errors) => {
             failures.push((rel_key.to_owned(), parse_errors.join("\n")));
@@ -671,7 +671,7 @@ fn ctor_conformance_one(
     rel_key: &str,
     violations: &mut Vec<CtorConformanceViolation>,
 ) {
-    let Ok(program) = strict_compile::compile_entry_file(path) else {
+    let Ok(program) = strict_compile::bootstrap_compile_entry_file(path) else {
         return;
     };
 

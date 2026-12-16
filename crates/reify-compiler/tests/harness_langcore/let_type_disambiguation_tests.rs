@@ -14,7 +14,7 @@ use reify_compiler::DefaultKind;
 use reify_core::{Diagnostic, DimensionVector, Type};
 use reify_ir::{CompiledExprKind, Value};
 use reify_test_support::{
-    compile_source, compile_source_allow_parse_errors, errors_only, get_value_cell_in,
+    bootstrap_compile_source, bootstrap_compile_source_allow_parse_errors, errors_only, get_value_cell_in,
 };
 
 // ── helpers ───────────────────────────────────────────────────────────────────
@@ -24,7 +24,7 @@ use reify_test_support::{
 ///
 /// Panics if the trait is not found or has no Let default.
 fn extract_let_cell_type(source: &str, trait_name: &str) -> Option<Type> {
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let trait_def = module
         .trait_defs
         .iter()
@@ -71,7 +71,7 @@ trait HasLength {
     let x : Length = 5mm
 }
     "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     assert!(
         errors_only(&module).is_empty(),
         "expected no errors, got: {:?}",
@@ -95,7 +95,7 @@ trait HasUntyped {
     let x = 5.0
 }
     "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     assert!(
         errors_only(&module).is_empty(),
         "expected no errors, got: {:?}",
@@ -117,7 +117,7 @@ trait HasReal {
     let x : Real = 5.0
 }
     "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     assert!(
         errors_only(&module).is_empty(),
         "expected no errors, got: {:?}",
@@ -148,7 +148,7 @@ trait HasBadType {
     let x : Nonexistent = 5.0
 }
     "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let errors = errors_only(&module);
     assert!(
         !errors.is_empty(),
@@ -189,7 +189,7 @@ trait B {
 structure S : A + B {
 }
     "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let errors = errors_only(&module);
     assert!(
         errors.is_empty(),
@@ -211,7 +211,7 @@ trait HasX {
 structure S : HasX {
 }
     "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let errors = errors_only(&module);
     assert!(errors.is_empty(), "expected no errors, got: {:?}", errors);
 
@@ -249,7 +249,7 @@ trait ProvidesArea {
 structure S : ProvidesLength + ProvidesArea {
 }
     "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let errors = errors_only(&module);
     assert!(
         !errors.is_empty(),
@@ -293,7 +293,7 @@ trait HasX {
 structure S : HasX {
 }
     "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let errors = errors_only(&module);
     assert!(
         !errors.is_empty(),
@@ -340,7 +340,7 @@ trait HasX {
 structure S : HasX {
 }
     "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let errors = errors_only(&module);
     assert!(
         errors.is_empty(),
@@ -372,7 +372,7 @@ trait HasX {
 structure S : HasX {
 }
     "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let errors = errors_only(&module);
     assert!(errors.is_empty(), "expected no errors, got: {:?}", errors);
 
@@ -407,7 +407,7 @@ trait HasR {
 structure S : HasR {
 }
     "#;
-    let real_module = compile_source(real_source);
+    let real_module = bootstrap_compile_source(real_source);
     let real_errors = errors_only(&real_module);
     assert!(
         real_errors.is_empty(),
@@ -423,7 +423,7 @@ trait HasL {
 structure S : HasL {
 }
     "#;
-    let len_module = compile_source(len_source);
+    let len_module = bootstrap_compile_source(len_source);
     let len_errors = errors_only(&len_module);
     assert!(
         len_errors.is_empty(),
@@ -456,7 +456,7 @@ trait B {
     let x : Length
 }
     "#;
-    let module = compile_source_allow_parse_errors(source);
+    let module = bootstrap_compile_source_allow_parse_errors(source);
 
     let errors = errors_only(&module);
     assert_eq!(
@@ -523,7 +523,7 @@ trait MixedLets {
 structure S : MixedLets {
 }
     "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let errors = errors_only(&module);
     assert!(
         errors.is_empty(),
@@ -576,7 +576,7 @@ trait WithParam {
 structure S : WithParam {
 }
     "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let errors = errors_only(&module);
     assert!(
         errors.is_empty(),
@@ -634,7 +634,7 @@ trait T {
 structure S : T {
 }
     "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let errors = errors_only(&module);
     assert!(
         errors.is_empty(),
@@ -699,7 +699,7 @@ trait MutualLets {
 structure S : MutualLets {
 }
     "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let errors = errors_only(&module);
 
     assert!(
@@ -761,7 +761,7 @@ trait HasA {
 structure S : HasA {
 }
     "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let errors = errors_only(&module);
 
     // (a) The root-cause "unresolved `b`" error must be present.
@@ -874,7 +874,7 @@ trait ReverseOrder {
 structure S : ReverseOrder {
 }
     "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let errors = errors_only(&module);
 
     assert!(
@@ -925,7 +925,7 @@ trait T {
 structure S : T {
 }
     "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let errors = errors_only(&module);
 
     // (a) The root-cause "unresolved `b`" error must be present.
@@ -1006,7 +1006,7 @@ trait HasX {
 structure S : HasX {
 }
     "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let errors = errors_only(&module);
     assert!(errors.is_empty(), "expected no errors, got: {:?}", errors);
 
@@ -1065,7 +1065,7 @@ trait HasX {
 structure S : HasX {
 }
     "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let errors = errors_only(&module);
     assert!(
         errors.is_empty(),
@@ -1119,7 +1119,7 @@ structure S : HasX {
 fn assert_let_real_literal(literal: &str, expected_value: f64, label: &str) {
     let source =
         format!("trait HasX {{\n    let x : Real = {literal}\n}}\nstructure S : HasX {{}}\n");
-    let module = compile_source(&source);
+    let module = bootstrap_compile_source(&source);
     let errors = errors_only(&module);
     assert!(
         errors.is_empty(),

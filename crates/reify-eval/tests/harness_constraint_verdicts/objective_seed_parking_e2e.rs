@@ -24,7 +24,7 @@
 //! # What this probe adds over P1–P5
 //!
 //! P1–P5 build a [`reify_ir::ResolutionProblem`] directly. P7 goes through the real
-//! driver — `compile_source_with_stdlib` → `Engine::eval` — so it proves the parking is
+//! driver — `bootstrap_compile_source_with_stdlib` → `Engine::eval` — so it proves the parking is
 //! reachable from ordinary `.ri` source, not an artefact of a hand-built problem. It
 //! reuses the inline-`&str` harness at
 //! `crates/reify-eval/tests/solver_optimality_unproven.rs:79-131` verbatim rather than
@@ -78,7 +78,7 @@ use reify_constraints::DimensionalSolver;
 use reify_core::{DiagnosticCode, Severity, ValueCellId};
 use reify_eval::Engine;
 use reify_ir::Value;
-use reify_test_support::{MockConstraintChecker, compile_source_with_stdlib};
+use reify_test_support::{MockConstraintChecker, bootstrap_compile_source_with_stdlib};
 
 /// P7 source: the two-sided production shape, at the driver level.
 ///
@@ -117,7 +117,7 @@ structure SeedParking {
 /// nothing at all to indicate the objective was never honoured.
 #[test]
 fn p7_ri_driver_minimize_parks_at_seed_silently() {
-    let compiled = compile_source_with_stdlib(TWO_SIDED_SOURCE);
+    let compiled = bootstrap_compile_source_with_stdlib(TWO_SIDED_SOURCE);
 
     let compile_errors: Vec<_> = compiled
         .diagnostics

@@ -14,7 +14,7 @@
 use reify_core::Severity;
 use reify_ir::{ExportFormat, GeometryOp, Value};
 use reify_test_support::{
-    MockConstraintChecker, MockGeometryKernel, compile_source_with_stdlib, mesh_aabb,
+    MockConstraintChecker, MockGeometryKernel, bootstrap_compile_source_with_stdlib, mesh_aabb,
 };
 
 /// `affine_apply(box(10mm,10mm,10mm), affine_scale(1.0, 1.0, 2.0))`: the
@@ -35,7 +35,7 @@ fn affine_apply_non_uniform_scale_occt_acceptance() {
     let source = r#"structure S {
     let g = affine_apply(box(10mm, 10mm, 10mm), affine_scale(1.0, 1.0, 2.0))
 }"#;
-    let compiled = compile_source_with_stdlib(source);
+    let compiled = bootstrap_compile_source_with_stdlib(source);
     let compile_errors: Vec<_> = compiled
         .diagnostics
         .iter()
@@ -124,7 +124,7 @@ fn affine_apply_singular_map_drops_gracefully() {
         affine_map(matrix([[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 0.0]]), vec3(0mm, 0mm, 0mm))
     )
 }"#;
-    let compiled = compile_source_with_stdlib(source);
+    let compiled = bootstrap_compile_source_with_stdlib(source);
     let compile_errors: Vec<_> = compiled
         .diagnostics
         .iter()
@@ -183,7 +183,7 @@ fn affine_apply_reflection_occt_acceptance() {
     let source = r#"structure S {
     let g = affine_apply(box(10mm, 10mm, 10mm), affine_scale(-1.0, 1.0, 1.0))
 }"#;
-    let compiled = compile_source_with_stdlib(source);
+    let compiled = bootstrap_compile_source_with_stdlib(source);
     let compile_errors: Vec<_> = compiled
         .diagnostics
         .iter()

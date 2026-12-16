@@ -13,7 +13,7 @@ use super::MODAL_RESULT_TOPOLOGY_UNDECLARED_WRITE;
 /// exactly the fields `std.modal.analysis` declares, `topology` admitted only
 /// by its registry entry beside `build_modal_result` (#7097).
 pub(crate) fn assert_modal_result_parity(result: &Value) {
-    let engine = reify_test_support::make_engine();
+    let engine = reify_test_support::bootstrap_make_engine();
     let registry = engine.structure_registry();
     let undeclared_writes = [MODAL_RESULT_TOPOLOGY_UNDECLARED_WRITE];
     assert_eq!(
@@ -41,7 +41,7 @@ pub(crate) fn assert_declarations_hold(decls: &[FieldDispositionDeclaration]) {
 /// Asserts the populated, degraded and allowlisted sets of each of `decls`
 /// partition the fields its structure declares in the prelude's registry.
 pub(crate) fn assert_declarations_partition(decls: &[FieldDispositionDeclaration]) {
-    let prelude = reify_test_support::make_engine();
+    let prelude = reify_test_support::bootstrap_make_engine();
     for decl in decls {
         assert_eq!(
             disposition_partition(prelude.structure_registry(), decl),

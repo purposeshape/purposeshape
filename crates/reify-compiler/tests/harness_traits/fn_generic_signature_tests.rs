@@ -11,12 +11,12 @@
 //!     `DiagnosticCode::FnUnknownTypeParam`; a non-generic fn's unknown type still emits
 //!     `DiagnosticCode::UnresolvedType` (INV-6 regression pin).
 //!
-//! All tests use `compile_source` (no stdlib) and minimal bodies (`{ value }`, `{ x }`)
+//! All tests use `bootstrap_compile_source` (no stdlib) and minimal bodies (`{ value }`, `{ x }`)
 //! that reference a param. `compile_function` does NOT type-check the body against the
 //! declared return type, so trivial bodies produce no diagnostics and need no stdlib symbol.
 
 use reify_core::{DiagnosticCode, DimensionVector, Severity, Type};
-use reify_test_support::compile_source;
+use reify_test_support::bootstrap_compile_source;
 
 // ────────────────────────────────────────────────────────────────────────────
 // Step-1 / Step-2: CompiledFunction.type_params lowering
@@ -33,7 +33,7 @@ fn generic_fn_lowers_type_params_and_nongeneric_is_empty() {
         fn constant_field<D, C>(value: C) -> Field<D, C> { value }
         fn plain(x: Real) -> Real { x }
     "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
 
     // constant_field must be present (compile_function returns Some even with
     // unresolved signature types, falling back to Type::dimensionless_scalar()).
@@ -97,7 +97,7 @@ fn generic_fn_lowers_type_params_and_nongeneric_is_empty() {
 #[test]
 fn bare_type_param_resolves_in_param_and_return() {
     let source = r#"fn id<T>(x: T) -> T { x }"#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
 
     let errors: Vec<_> = module
         .diagnostics
@@ -145,7 +145,7 @@ fn type_param_resolves_inside_parameterized_builtin() {
         fn constant_field<D, C>(value: C) -> Field<D, C> { value }
         fn single<T>(x: T) -> List<T> { x }
     "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
 
     let errors: Vec<_> = module
         .diagnostics
@@ -209,7 +209,7 @@ fn type_param_resolves_inside_parameterized_builtin() {
 fn generic_fn_undeclared_signature_param_emits_fn_unknown_type_param() {
     // `U` is not declared in `<T>` — an undeclared type-param name.
     let source = r#"fn f<T>(x: U) -> T { x }"#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
 
     let fn_unknown_diag = module
         .diagnostics
@@ -246,7 +246,7 @@ fn generic_fn_undeclared_signature_param_emits_fn_unknown_type_param() {
 #[test]
 fn nongeneric_unknown_type_keeps_unresolved_type() {
     let source = r#"fn g(x: NoSuchType) -> Real { x }"#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
 
     let unresolved_diag = module
         .diagnostics
@@ -301,7 +301,7 @@ fn dim_kinded_param_scalar_q_resolves_to_scalar_param() {
         fn g<Q: Dimension>(x: Scalar<Q>) -> Scalar<Q> { x }
         fn area(w: Scalar<Length>) -> Scalar<Length> { w }
     "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
 
     // (i) Zero Error-severity diagnostics
     let errors: Vec<_> = module
@@ -388,7 +388,7 @@ fn non_dim_kinded_param_in_scalar_slot_emits_dim_param_kind() {
     let source = r#"
         fn h<T>(x: Scalar<T>) -> Real { 1.0 }
     "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
 
     let dim_kind_errors: Vec<_> = module
         .diagnostics
@@ -436,7 +436,7 @@ fn dim_kinded_param_used_as_ordinary_type_emits_dim_param_kind() {
     let source = r#"
         fn k<Q: Dimension>(x: Q) -> Real { 1.0 }
     "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
 
     let dim_kind_errors: Vec<_> = module
         .diagnostics
@@ -483,7 +483,7 @@ fn dim_kinded_vector3_and_point3_resolve_to_scalar_param_slot() {
         fn gv<Q: Dimension>(v: Vector3<Q>) -> Vector3<Q> { v }
         fn gp<Q: Dimension>(p: Point3<Q>) -> Point3<Q> { p }
     "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
 
     // ── gv: Vector3<Q> ───────────────────────────────────────────────────────
 

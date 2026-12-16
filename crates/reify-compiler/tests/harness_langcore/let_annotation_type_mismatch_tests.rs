@@ -7,7 +7,7 @@
 //! docs/prds/v0_6/dimensioned-construction-strictness.md §0.3).
 
 use reify_core::DiagnosticCode;
-use reify_test_support::{assert_single_declaration_error, compile_source, errors_only};
+use reify_test_support::{assert_single_declaration_error, bootstrap_compile_source, errors_only};
 
 // ─── Step-1 tests ─────────────────────────────────────────────────────────────
 
@@ -75,7 +75,7 @@ structure S {
 }
 "#;
 
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let errors = errors_only(&module);
 
     // No error should carry both "declared" and "initializer" in its message.
@@ -191,7 +191,7 @@ structure S {
     let a : Length = []
 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let errors = errors_only(&module);
 
     // Must have exactly one error.
@@ -235,7 +235,7 @@ structure S {
     let xs : List<Length> = [1N]
 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let errors = errors_only(&module);
 
     let let_mismatch = errors
@@ -260,7 +260,7 @@ structure S {
     let a : Bogus = 5
 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let errors = errors_only(&module);
 
     // There may be an UnresolvedType error, but there must be NO LetAnnotationTypeMismatch.
@@ -317,7 +317,7 @@ structure S {
     }
 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let errors = errors_only(&module);
 
     let let_mismatch = errors
@@ -346,7 +346,7 @@ structure S {
     }
 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let errors = errors_only(&module);
 
     // There may be other errors (e.g. UnresolvedType), but LetAnnotationTypeMismatch
@@ -387,7 +387,7 @@ structure S {
     }
 }
 "#;
-    let module = compile_source(source);
+    let module = bootstrap_compile_source(source);
     let errors = errors_only(&module);
 
     let let_mismatch = errors

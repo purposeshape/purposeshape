@@ -22,7 +22,7 @@ use reify_ir::{OpaqueState, PersistentMap, Value};
 use reify_test_support::tensegrity_fixtures::{
     canonical_triplex_tensegrity, triplex_group_ids, triplex_seeds,
 };
-use reify_test_support::{compile_source_with_stdlib, make_simple_engine, read_real_or_scalar};
+use reify_test_support::{bootstrap_compile_source_with_stdlib, make_simple_engine, read_real_or_scalar};
 
 /// Invoke `solve_form_find_free_trampoline` with the standard no-realization /
 /// no-warm-state args.
@@ -382,7 +382,7 @@ fn crack_form_find_result(v: &Value) -> (&PersistentMap<String, Value>, bool) {
 /// topology and form_find_free call.
 #[test]
 fn e2e_t_prism_lowers_to_compute_node_and_solves() {
-    let compiled = compile_source_with_stdlib(t_prism_source());
+    let compiled = bootstrap_compile_source_with_stdlib(t_prism_source());
 
     let mut engine = make_simple_engine();
     reify_eval::compute_targets::register_compute_fns(&mut engine);

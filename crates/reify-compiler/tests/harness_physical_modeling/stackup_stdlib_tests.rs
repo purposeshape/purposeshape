@@ -215,7 +215,7 @@ fn stackup_result_trait_declares_required_members() {
 /// runtime"). Eval-time violation testing is out of scope for this crate.
 #[test]
 fn eval_file_using_distribution_triangular_and_stackup_result_compiles_clean() {
-    use reify_test_support::compile_source_with_stdlib;
+    use reify_test_support::bootstrap_compile_source_with_stdlib;
 
     let source = r#"
 structure def MyResult : StackupResult {
@@ -227,7 +227,7 @@ structure def MyResult : StackupResult {
 }
 "#;
 
-    let compiled = compile_source_with_stdlib(source);
+    let compiled = bootstrap_compile_source_with_stdlib(source);
 
     // (a) Zero error-severity diagnostics.
     let errors: Vec<_> = compiled
@@ -237,7 +237,7 @@ structure def MyResult : StackupResult {
         .collect();
     assert!(
         errors.is_empty(),
-        "compile_source_with_stdlib should produce no Error diagnostics, got: {:?}",
+        "bootstrap_compile_source_with_stdlib should produce no Error diagnostics, got: {:?}",
         errors
     );
 

@@ -34,7 +34,7 @@ use reify_eval::Engine;
 use reify_ir::{CapabilityDescriptor, ExportFormat, GeometryKernel, Operation, ReprKind};
 use reify_test_support::kernel_doubles::ObservingKernel;
 use reify_test_support::mocks::MockGeometryKernel;
-use reify_test_support::{errors_only, manufacturing_purpose, parse_and_compile_with_stdlib};
+use reify_test_support::{errors_only, manufacturing_purpose, bootstrap_parse_and_compile_with_stdlib};
 
 /// Name-recording kernel: an [`ObservingKernel`] over a `MockGeometryKernel`
 /// that pushes `name` onto the shared `log` on every execute call (which
@@ -89,7 +89,7 @@ fn build_test_kernels(log: Arc<Mutex<Vec<String>>>) -> BTreeMap<String, Box<dyn 
 /// picks "manifold" for the union and the assertion fires.
 #[test]
 fn build_step_routes_union_to_pragma_kernel_occt() {
-    let mut compiled = parse_and_compile_with_stdlib(include_str!(
+    let mut compiled = bootstrap_parse_and_compile_with_stdlib(include_str!(
         "../../../examples/multi_kernel/pragma_override.ri"
     ));
 
@@ -169,7 +169,7 @@ structure PragmaOverrideUnion {
 }
 "#;
 
-    let mut compiled = parse_and_compile_with_stdlib(source);
+    let mut compiled = bootstrap_parse_and_compile_with_stdlib(source);
 
     assert!(
         errors_only(&compiled).is_empty(),
