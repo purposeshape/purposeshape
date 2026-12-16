@@ -404,3 +404,5 @@ Check-surface λ #9019 (`docs/prds/v0_6/check-surface-subject-and-measurement-co
 | zero-bound-comparator-unchanged | `pub const PLANAR_FLOOR: f64 = 1e-5` | manual; dropped from records | #6171, #6923 |
 | narrowing-cannot-change-a-verdict | `#realization\[` | manual; dropped from records | #6168, #6923 |
 | signature-widening-blast-radius-is-one-crate | `tolerance_combine::eval_representation_within` | manual; dropped from records | #6172, #6923 |
+
+**Open forward hazard.** Check-surface ε2 #9020 comes right after λ on the `engine_constraints.rs` chain. Its D9 replaces the string-keyed resolution and deletes `realization_belongs_to`. If ε2 renames, folds or deletes `resolve_repr_tol_key`, the widened `type-name-fallback-is-extractable` row above stops matching, and because #6167 is done that blocks #6167's dependents. #9020's task record carries a dated note (2026-12-16, #12056): re-pattern or widen the row with the same three writes, in the diff that changes the fn.
