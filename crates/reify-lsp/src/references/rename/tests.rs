@@ -1137,3 +1137,39 @@ fn prepare_rename_refuses_a_member_name_inside_a_comment() {
     let pos = offset_to_position(source, in_comment as u32);
     assert_eq!(prepare_rename(source, &parsed, pos), None);
 }
+
+// --- task #12003: a trait-inherited member is neither referenced nor renamed ---
+
+#[test]
+fn an_inherited_trait_member_is_neither_referenced_nor_renamed() {
+    // S inherits `x` from T. Its uses span T's body (`constraint x > 0.0`) and
+    // every conformer, which a unit-confined reference set cannot hold, so
+    // every producer refuses rather than rename T's declaration and leave T's
+    // own use stale. Cross-file, the use must not home on the same-named
+    // `fn x` either.
+    let source = "fn x(a: Real) -> Real { a }\ntrait T {\n    param x : Real = 0.5\n    constraint x > 0.0\n}\nstructure def S : T {\n    let y = x\n}";
+    let parsed = parse_clean_fixture(source);
+    let uri = Url::parse("file:///test.ri").unwrap();
+    let use_site = source.find("let y = x").unwrap() + "let y = ".len();
+    let pos = offset_to_position(source, use_site as u32);
+    assert_all_producers_refuse(source, &parsed, pos, "on a trait-inherited member");
+    let no_import = |_: &str| None;
+    assert_eq!(
+        crate::references::compute_references_cross_file(
+            source,
+            &parsed,
+            &uri,
+            pos,
+            true,
+            &[],
+            &no_import
+        ),
+        None,
+        "cross-file references must not home an inherited member on `fn x`"
+    );
+    assert!(
+        crate::references::prepare_rename_cross_file(source, &parsed, &uri, pos, &no_import)
+            .is_none(),
+        "cross-file prepare_rename must refuse a trait-inherited member"
+    );
+}
