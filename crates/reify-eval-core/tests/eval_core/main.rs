@@ -60,6 +60,7 @@ mod previous;
 mod previous_questions;
 mod probe;
 mod reading;
+mod reordered_reads;
 mod rested_on;
 mod rested_on_check;
 mod rested_on_frame;
