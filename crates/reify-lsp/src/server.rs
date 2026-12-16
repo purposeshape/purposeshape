@@ -144,12 +144,6 @@ pub struct ServerState {
     /// as a stdio server for arbitrary third-party editors (`reify lsp`), so
     /// silence must keep the legacy shape.
     pub client_supports_document_changes: bool,
-    /// The cfg every document of the session compiles under: diagnostics,
-    /// hover and completion alike. `initialize` is its one writer, and writes
-    /// the same value to [`EvalState`], whose copy is the cfg its eval cache
-    /// is bound to. Hover and completion read this copy under the read lock,
-    /// so they never queue behind an evaluation holding the eval-state mutex.
-    session_cfg: CfgSet,
 }
 
 impl ServerState {
@@ -206,7 +200,6 @@ impl ReifyLanguageServer {
                 last_published_diagnostics: HashMap::new(),
                 workspace: None,
                 client_supports_document_changes: false,
-                session_cfg: CfgSet::host_default(),
             })),
             eval_state: Arc::new(Mutex::new(EvalState::new())),
             sink,
@@ -472,13 +465,19 @@ impl LanguageServer for ReifyLanguageServer {
             .and_then(|w| w.workspace_edit.as_ref())
             .and_then(|we| we.document_changes)
             == Some(true);
-        {
+        // The document store holds the session cfg, and re-stamps every open
+        // document only when it changes. The eval state, whose eval-cache key
+        // does not cover the cfg, is reset on exactly that change, so a
+        // re-initialize under the same cfg keeps both warm.
+        let cfg_changed = {
             let mut state = self.state.write().await;
             state.workspace = workspace_root.map(|root| WorkspaceRoots::resolve(root, stdlib_path));
             state.client_supports_document_changes = supports_document_changes;
-            state.session_cfg = cfg.clone();
+            state.documents.set_session_cfg(cfg.clone())
+        };
+        if cfg_changed {
+            self.lock_eval_state().adopt_session_cfg(cfg);
         }
-        self.lock_eval_state().adopt_session_cfg(cfg);
 
         Ok(InitializeResult {
             capabilities: ServerCapabilities {
@@ -643,20 +642,10 @@ impl LanguageServer for ReifyLanguageServer {
         let position = params.text_document_position_params.position;
 
         let hover = self
-            .on_document_with(
-                uri,
-                LspMethod::Hover,
-                |state| state.session_cfg.clone(),
-                move |doc, uri, cfg| {
-                    let ctx = crate::analysis::AnalysisContext::from_parsed(
-                        doc.parsed_module(),
-                        &doc.text,
-                        &uri,
-                        &cfg,
-                    );
-                    crate::hover::compute_hover_in_context(&ctx, &doc.text, position)
-                },
-            )
+            .on_document(uri, LspMethod::Hover, move |doc| {
+                let ctx = crate::analysis::AnalysisContext::view(doc.analysis());
+                crate::hover::compute_hover_in_context(&ctx, &doc.text, position)
+            })
             .await
             .flatten();
         Ok(hover)
@@ -710,20 +699,10 @@ impl LanguageServer for ReifyLanguageServer {
         let position = params.text_document_position.position;
 
         let items = self
-            .on_document_with(
-                uri,
-                LspMethod::Completion,
-                |state| state.session_cfg.clone(),
-                move |doc, uri, cfg| {
-                    let ctx = crate::analysis::AnalysisContext::from_parsed(
-                        doc.parsed_module(),
-                        &doc.text,
-                        &uri,
-                        &cfg,
-                    );
-                    crate::completion::compute_completions_in_context(&ctx, &doc.text, position)
-                },
-            )
+            .on_document(uri, LspMethod::Completion, move |doc| {
+                let ctx = crate::analysis::AnalysisContext::view(doc.analysis());
+                crate::completion::compute_completions_in_context(&ctx, &doc.text, position)
+            })
             .await;
         Ok(items.map(CompletionResponse::Array))
     }

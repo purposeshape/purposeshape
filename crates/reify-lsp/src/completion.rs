@@ -1094,8 +1094,9 @@ mod tests {
 
     // --- step-07: injectable completion core over a shared AnalysisContext ---
 
-    /// `compute_completions_in_context`, fed a context built from a shared
-    /// parse, must return completion items identical to the
+    /// `compute_completions_in_context`, fed a view over a document's
+    /// per-version analysis memo (what the server's completion handler
+    /// builds), must return completion items identical to the
     /// `compute_completions` wrapper — proving the cache-fed core path is
     /// output-equivalent to the per-request path.
     #[test]
@@ -1104,13 +1105,13 @@ mod tests {
         let uri = test_uri();
         let position = Position::new(1, 0); // inside the structure body
 
-        let parsed = std::sync::Arc::new(crate::document_parse::parse_document(source, &uri));
-        let ctx = AnalysisContext::from_parsed(
-            parsed,
-            source,
-            &uri,
-            &reify_compiler::cfg::CfgSet::host_default(),
+        let document = crate::document::DocumentState::new(
+            uri.clone(),
+            source.to_string(),
+            1,
+            reify_compiler::cfg::CfgSet::host_default(),
         );
+        let ctx = AnalysisContext::view(document.analysis());
 
         let via_context = compute_completions_in_context(&ctx, source, position);
         let via_wrapper = compute_completions(source, &uri, position);

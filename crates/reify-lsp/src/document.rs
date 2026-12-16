@@ -1,11 +1,13 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use reify_ast::ParsedModule;
+use reify_compiler::cfg::CfgSet;
 use reify_core::ModulePath;
 use tower_lsp::lsp_types::Url;
 
+use crate::analysis::{Analysis, DocumentInput, EngineMode, analyse};
 use crate::document_parse::{document_module_path, parse_under};
 
 /// State of a single open document.
@@ -22,6 +24,15 @@ pub struct DocumentState {
     /// the footgun of a per-call module path that a cache hit would silently
     /// ignore.
     module_path: ModulePath,
+    /// The URI this document was opened at, fixed at construction: the
+    /// identity [`DocumentState::analysis`] compiles the document as (its
+    /// entry path for a `file:` URI, a detached entry otherwise).
+    uri: Url,
+    /// The cfg this document compiles under, fixed at construction from the
+    /// [`DocumentStore`]'s session cfg. A session-cfg change re-stamps the
+    /// document (a fresh `DocumentState`, fresh caches), so the memo below can
+    /// never hold a compile under a cfg other than this one.
+    cfg: CfgSet,
     /// Lazily-filled, per-version cache of the prelude-aware parse of `text`.
     ///
     /// Filled on the first [`DocumentState::parsed_module`] call after this
@@ -32,21 +43,37 @@ pub struct DocumentState {
     /// data race. The `Mutex` provides interior mutability so the cache can
     /// fill while a caller holds only a shared reference to the document.
     parsed_cache: Mutex<Option<Arc<ParsedModule>>>,
+    /// Lazily-filled, per-version memo of this document's [`Analysis`]: its
+    /// one compile, its eval-readiness verdict, and the check its views share.
+    ///
+    /// Keyed by document version the same way `parsed_cache` is: a version
+    /// bump or a session-cfg change replaces the whole `DocumentState`, and
+    /// with it this memo.
+    analysis: OnceLock<Arc<Analysis>>,
 }
 
 impl DocumentState {
-    /// Create a new document state with an empty parse cache.
+    /// Create the state of the document at `uri`, version `version`, whose
+    /// text is `text`, compiling under `cfg`, with empty caches.
     ///
-    /// `module_path` is the document's module identity (derived from its URI by
-    /// the [`DocumentStore`]); it is stored once and reused for every parse of
-    /// this document, so the cached parse is never keyed by a per-request value.
-    pub fn new(text: String, version: i32, module_path: ModulePath) -> Self {
+    /// The document's module identity is derived from `uri` here, once, and
+    /// reused for every parse of this document, so the cached parse is never
+    /// keyed by a per-request value.
+    pub fn new(uri: Url, text: String, version: i32, cfg: CfgSet) -> Self {
         Self {
             text,
             version,
-            module_path,
+            module_path: document_module_path(&uri),
+            uri,
+            cfg,
             parsed_cache: Mutex::new(None),
+            analysis: OnceLock::new(),
         }
+    }
+
+    /// The URI this document was opened at.
+    pub fn uri(&self) -> &Url {
+        &self.uri
     }
 
     /// Return the prelude-aware parse of this document, parsing once and caching
@@ -94,12 +121,58 @@ impl DocumentState {
             .unwrap_or_else(|e| e.into_inner())
             .clone()
     }
+
+    /// Return this document version's [`Analysis`], compiling once and
+    /// memoising the result for the lifetime of this `DocumentState`.
+    ///
+    /// The compile reads the cached parse ([`DocumentState::parsed_module`]),
+    /// the document's URI and its cfg, all fixed at construction, so there is
+    /// no per-call argument a memo hit could silently ignore. Later calls
+    /// return a clone of the SAME `Arc` (verifiable with `Arc::ptr_eq`). The
+    /// analysis is traced ([`EngineMode::Traced`]): its views explain undef
+    /// members.
+    ///
+    /// Single-flight like `parsed_module`: concurrent callers for this version
+    /// wait for the one in-flight compile and share its `Arc`. A cold call can
+    /// therefore block its thread for one compile, so callers invoke it inside
+    /// their [`BlockingWorkPlacement`](crate::blocking_work::BlockingWorkPlacement)
+    /// work, never inline on an async executor. The check is not run here:
+    /// [`Analysis::check`] builds it on a view's first ask.
+    pub fn analysis(&self) -> Arc<Analysis> {
+        Arc::clone(self.analysis.get_or_init(|| {
+            Arc::new(analyse(
+                DocumentInput::with_parse(&self.text, &self.uri, self.parsed_module(), &self.cfg),
+                EngineMode::Traced,
+            ))
+        }))
+    }
+
+    /// Test-only peek at the analysis memo WITHOUT forcing a compile, the
+    /// memo's counterpart of [`DocumentState::peek_cached_parse`].
+    #[cfg(test)]
+    pub(crate) fn peek_analysis(&self) -> Option<Arc<Analysis>> {
+        self.analysis.get().cloned()
+    }
 }
 
-/// Stores open document contents, keyed by URI.
-#[derive(Default)]
+/// Stores open document contents, keyed by URI, and the session cfg every
+/// one of them compiles under.
 pub struct DocumentStore {
     documents: HashMap<Url, Arc<DocumentState>>,
+    /// The cfg every document of the session compiles under: diagnostics,
+    /// hover and completion alike, since all of them read a document's
+    /// [`DocumentState::analysis`]. The one copy in the server;
+    /// [`DocumentStore::set_session_cfg`] is its one writer.
+    session_cfg: CfgSet,
+}
+
+impl Default for DocumentStore {
+    fn default() -> Self {
+        Self {
+            documents: HashMap::new(),
+            session_cfg: CfgSet::host_default(),
+        }
+    }
 }
 
 impl DocumentStore {
@@ -108,24 +181,48 @@ impl DocumentStore {
     }
 
     pub fn open(&mut self, uri: Url, text: String, version: i32) {
-        let module_path = document_module_path(&uri);
-        self.documents
-            .insert(uri, Arc::new(DocumentState::new(text, version, module_path)));
+        let state = DocumentState::new(uri.clone(), text, version, self.session_cfg.clone());
+        self.documents.insert(uri, Arc::new(state));
     }
 
     pub fn update(&mut self, uri: &Url, text: String, version: i32) -> bool {
         if let Some(slot) = self.documents.get_mut(uri) {
-            // Replace the whole state — and its empty cache — so the prior
-            // version's parse is structurally invalidated (cache keyed by
-            // document version). This is the invalidation point. The module
-            // path is re-derived from the (unchanged) URI so the fresh state
-            // parses under the same module identity.
-            let module_path = document_module_path(uri);
-            *slot = Arc::new(DocumentState::new(text, version, module_path));
+            // Replace the whole state — and its empty caches — so the prior
+            // version's parse and analysis are structurally invalidated (caches
+            // keyed by document version). This is the invalidation point. The
+            // module path is re-derived from the (unchanged) URI so the fresh
+            // state parses under the same module identity.
+            *slot = Arc::new(DocumentState::new(
+                uri.clone(),
+                text,
+                version,
+                self.session_cfg.clone(),
+            ));
             true
         } else {
             false
         }
+    }
+
+    /// Compile every document under `cfg` from now on. A cfg other than the
+    /// one held re-stamps every open document with it (a fresh
+    /// `DocumentState`, same text and version, empty caches) and returns
+    /// `true`; the cfg already held changes nothing, keeps every warm memo,
+    /// and returns `false`.
+    pub fn set_session_cfg(&mut self, cfg: CfgSet) -> bool {
+        if self.session_cfg == cfg {
+            return false;
+        }
+        self.session_cfg = cfg;
+        for (uri, slot) in self.documents.iter_mut() {
+            *slot = Arc::new(DocumentState::new(
+                uri.clone(),
+                slot.text.clone(),
+                slot.version,
+                self.session_cfg.clone(),
+            ));
+        }
+        true
     }
 
     pub fn close(&mut self, uri: &Url) {

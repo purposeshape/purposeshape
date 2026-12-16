@@ -333,31 +333,41 @@ fn analysis_context_builds_on_empty_source() {
     assert!(ctx.compiled.templates.is_empty());
 }
 
-/// `from_parsed` must produce an `AnalysisContext` observably equivalent to
-/// `new` when fed the same parse. The shared `Arc<ParsedModule>` serves the
-/// span and doc lookups; a file document's compile still re-parses `source`
+/// A view over a document's per-version memo (what hover and completion
+/// build) must be observably equivalent to `AnalysisContext::new` over the
+/// same text. The memo's analysis reads the document's cached parse for the
+/// span and doc lookups; a file document's compile still re-parses the text
 /// through `compile_program`. Equivalence is asserted on the public
 /// accessors hover/completion/goto-def actually rely on (compiled templates,
 /// `value_cell`, `entity_names`), not on private fields.
 #[test]
-fn analysis_context_from_parsed_matches_new() {
+fn analysis_context_view_over_the_document_memo_matches_new() {
     let source = reify_test_support::bracket_source();
     let uri = test_uri();
-    let parsed = Arc::new(crate::document_parse::parse_document(source, &uri));
+    let document = crate::document::DocumentState::new(
+        uri.clone(),
+        source.to_string(),
+        1,
+        CfgSet::host_default(),
+    );
 
-    let ctx_fp = AnalysisContext::from_parsed(parsed, source, &uri, &CfgSet::host_default());
+    let ctx_fp = AnalysisContext::view(document.analysis());
     let ctx_new = AnalysisContext::new(source, &uri);
 
     // compile ran: templates are present.
     assert!(
         !ctx_fp.compiled.templates.is_empty(),
-        "from_parsed should compile templates"
+        "the memo's analysis should compile templates"
+    );
+    assert!(
+        Arc::ptr_eq(&ctx_fp.parsed, &document.parsed_module()),
+        "the view must read the document's cached parse"
     );
 
     // value_cell("Bracket", "width"): kind + type agree with `new`.
     let m_fp = ctx_fp
         .value_cell("Bracket", "width")
-        .expect("width via from_parsed");
+        .expect("width via the memo's view");
     let m_new = ctx_new
         .value_cell("Bracket", "width")
         .expect("width via new");

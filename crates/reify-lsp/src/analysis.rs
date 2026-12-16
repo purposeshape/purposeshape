@@ -365,15 +365,6 @@ impl AnalysisContext {
         }
     }
 
-    /// A view over a fresh [`analyse`] of the document at `uri`, whose text
-    /// is `source` and whose parse is `parsed`, under `cfg`.
-    pub fn from_parsed(parsed: Arc<ParsedModule>, source: &str, uri: &Url, cfg: &CfgSet) -> Self {
-        Self::view(Arc::new(analyse(
-            DocumentInput::with_parse(source, uri, parsed, cfg),
-            EngineMode::Traced,
-        )))
-    }
-
     /// The document's constraint check, built on the first call for its
     /// [`Analysis`] and shared by every view of it; `None` exactly when
     /// evaluation was skipped ([`Analysis::skipped`]).
