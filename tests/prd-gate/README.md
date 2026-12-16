@@ -64,7 +64,10 @@ also reports a keep entry that names no tracked fixture (dangling) and one whose
 fixture is now cited (stale), and exits 1 on any finding. A citation counts only when
 it resolves to exactly one tracked `.ri` in the repo, after leading `./` and `../`
 segments are stripped. A bare basename shared with a crate fixture therefore resolves to
-neither file. The census is a **report, not a merge gate**: docs and uncoupled
+neither file. Conversely, a bare basename that is unique among tracked `.ri` counts as a
+citation even when the mention names an unrelated file, such as a temp file a test
+writes, so a **referenced** verdict that rests only on a bare basename is weak evidence.
+The census is a **report, not a merge gate**: docs and uncoupled
 fixtures land without the infra suite running, so a live gate would let one commit
 land green and red every merge after it. Run it when you add, cite or delete a
 fixture.

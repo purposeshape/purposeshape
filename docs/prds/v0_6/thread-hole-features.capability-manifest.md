@@ -73,7 +73,8 @@ stamped by commit_planning).
   test deliverable.
 - `stdlib-enum-ctor-binding` — **PASS** (probe) — stdlib-path enums bind
   (thread_spec_ctor fixture); the user-module wart
-  (`tests/prd-gate/fixtures/member_enum_ctor.ri`, "Enum(Fit)" vs "structure type") is NOT on
+  (`tests/prd-gate/fixtures/member_enum_ctor.ri`, "Enum(Fit)" vs "structure type"; probed as a
+  byte-identical copy of that fixture) is NOT on
   γ's path (all enums stdlib); fix tracked as uniform-member-access ζ = 5429 (no edge).
 - `same-structure-cutter-composition` — **PASS** (probe) —
   `tests/prd-gate/fixtures/hole_same_struct_cutter.ri` checks clean (γ's own tests run pre-5426).
@@ -110,7 +111,7 @@ stamped by commit_planning).
   uniform-member-access γ delivers `difference(plate, h.cutter)` on let-instances
   (its fixtures `member_geom_let_instance.ri`/`member_geom_alias.ri`); today's
   rejection captured in `tests/prd-gate/fixtures/member_geom_let_instance.ri` ("argument 2 must be a
-  geometry expression").
+  geometry expression"; probed as a byte-identical copy of that fixture, before γ landed).
 - `feature-structures` — **producer: task γ** (intra-batch, upstream).
 - `retrofit-volume-invariance` — **PASS** (floor stated) — same-dims bore swap; < 0.1%
   assertion vs identical closed forms.

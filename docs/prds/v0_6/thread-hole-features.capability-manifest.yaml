@@ -144,7 +144,8 @@ tasks:
         asserted by γ's tests
   - name: stdlib-enum-ctor-binding
     binding: signal premise (probe) — stdlib enums bind via ctor (thread_spec fixture);
-      user-module wart (tests/prd-gate/fixtures/member_enum_ctor.ri) NOT on γ's path; fix
+      user-module wart (tests/prd-gate/fixtures/member_enum_ctor.ri, probed as a
+      byte-identical copy of that fixture) NOT on γ's path; fix
       = uniform-member-access 5429, no edge
     verdict: PASS
     delivered_check:
@@ -205,7 +206,8 @@ tasks:
   - name: instance-cutter-consumption
     binding: capability→producer (task-5426, upstream dep) — uniform-member-access
       γ delivers difference(body, h.cutter) on let-instances; today's rejection captured
-      in tests/prd-gate/fixtures/member_geom_let_instance.ri
+      in tests/prd-gate/fixtures/member_geom_let_instance.ri (probed as a byte-identical
+      copy of that fixture, before γ landed)
     verdict: PASS
     delivered_check:
       kind: grep
