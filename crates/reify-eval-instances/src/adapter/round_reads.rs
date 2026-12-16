@@ -41,6 +41,15 @@ const SOURCE: &str = concat!(
     "  param a : Length  param b : Length  param lo : Length\n",
     "  param xs : List<Length>  param o : Outline\n",
     "  let if_takes_one_arm = if flag then a else b\n",
+    "  let match_binds_a_variant_payload = match o { Round { radius: r } => r + a, Bare => b }\n",
+    "  let and_reads_its_decided_right_operand = flag and (if side then a > lo else b > lo)\n",
+    "  let or_reads_its_decided_right_operand = flag or (if side then a > lo else b > lo)\n",
+    "  let implies_reads_its_decided_right_operand = \
+     flag implies (if side then a > lo else b > lo)\n",
+    "  let forall_over_a_list = forall i in [1, 2]: if flag then i * a > lo else b > lo\n",
+    "  let exists_over_a_pending_collection = exists x in xs: x > lo\n",
+    "  let exists_over_a_set_opens_each_element = \
+     exists p in set{Plate(t: a), Plate(t: b)}: p.w > lo\n",
     "}\n",
 );
 
@@ -311,4 +320,39 @@ fn rounds_read_no_place_the_full_pass_does_not(member: &str) {
 #[test]
 fn if_takes_one_arm() {
     rounds_read_no_place_the_full_pass_does_not("if_takes_one_arm")
+}
+
+#[test]
+fn match_binds_a_variant_payload() {
+    rounds_read_no_place_the_full_pass_does_not("match_binds_a_variant_payload")
+}
+
+#[test]
+fn and_reads_its_decided_right_operand() {
+    rounds_read_no_place_the_full_pass_does_not("and_reads_its_decided_right_operand")
+}
+
+#[test]
+fn or_reads_its_decided_right_operand() {
+    rounds_read_no_place_the_full_pass_does_not("or_reads_its_decided_right_operand")
+}
+
+#[test]
+fn implies_reads_its_decided_right_operand() {
+    rounds_read_no_place_the_full_pass_does_not("implies_reads_its_decided_right_operand")
+}
+
+#[test]
+fn forall_over_a_list() {
+    rounds_read_no_place_the_full_pass_does_not("forall_over_a_list")
+}
+
+#[test]
+fn exists_over_a_pending_collection() {
+    rounds_read_no_place_the_full_pass_does_not("exists_over_a_pending_collection")
+}
+
+#[test]
+fn exists_over_a_set_opens_each_element() {
+    rounds_read_no_place_the_full_pass_does_not("exists_over_a_set_opens_each_element")
 }
