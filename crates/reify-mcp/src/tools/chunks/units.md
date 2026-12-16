@@ -293,7 +293,7 @@ that replaces it. `g` stands for any let-bound geometry.
      move a row between the two without moving it in the tests as well.
 
      FORMAT IS LOAD-BEARING: one row per line, the two columns separated by the arrow
-     (units_chunk_smoke.rs's ROW_SEPARATOR), never wrapped.
+     (rejected_forms.rs's ROW_SEPARATOR), never wrapped.
      `//` annotations are stripped before scraping, so a row may carry one. The test binds
      `let g = box(10mm, 10mm, 10mm)` around each form, which is what makes the `g` rows real. -->
 
