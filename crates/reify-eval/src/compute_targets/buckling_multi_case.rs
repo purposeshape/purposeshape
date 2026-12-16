@@ -16,19 +16,25 @@
 //! [5] options  : BucklingOptions   (Value::StructureInstance — shared default)
 //! ```
 //!
-//! Arity < 6 → `Failed`. Otherwise `load_cases::run_load_cases` sweeps the
-//! cases through `buckling::solve_buckling_trampoline` and owns the shared
-//! contract: LoadCase extraction, error propagation and the
+//! Arity < 6 → `Failed`, and so are shared options that do not decode or
+//! that break `BUCKLING_MULTI_CASE_OPTIONS_HONORED_SET`. Otherwise
+//! `load_cases::run_load_cases` sweeps the cases through
+//! `buckling::solve_buckling_trampoline` and owns the shared contract:
+//! LoadCase extraction and its check against
+//! `BUCKLING_MULTI_CASE_LOAD_CASE_HONORED_SET`, error propagation and the
 //! `Value::Map{"cases" -> Value::Map<String, BucklingResult>}` result consumed by
 //! `extract_cases_map`, `worst_buckling_case` and `envelope_critical_load` in
 //! `crates/reify-stdlib/src/fea.rs`.
 //!
 //! Each case is dispatched as
-//! `[material, length, width, height, loads, supports, shared_options]`.
-//! `LoadCase.options` carries `Option<ElasticOptions>` — wrong type for
-//! buckling — so per-case option overrides are not applicable; the shared
-//! `BucklingOptions` (`value_inputs[5]`) governs every case uniformly (design
-//! decision DD-4; task #7082 owns honouring or rejecting the override).
+//! `[material, length, width, height, loads, supports, shared_options]`: the
+//! shared `BucklingOptions` (`value_inputs[5]`) govern every case. A case that
+//! sets `LoadCase.options` (an `ElasticOptions`, which no buckling solve reads)
+//! gets a `W_PARAM_NOT_APPLICABLE` warning
+//! (`BUCKLING_MULTI_CASE_LOAD_CASE_HONORED_SET`). A `BucklingOptions` param
+//! that `BUCKLING_MULTI_CASE_OPTIONS_HONORED_SET` lists as ignored, set off
+//! its default, fails the sweep with `E_PARAM_NOT_HONORED` before any case
+//! solves.
 
 use reify_core::Diagnostic;
 use reify_ir::honored_set::{HonoredSetDeclaration, IgnoredParam, InapplicableParam};
@@ -40,8 +46,8 @@ use crate::{CancellationHandle, ComputeOutcome, RealizationReadHandle};
 
 /// INV-PD-1's C1 declaration of what `solver::buckling_multi_case` does with
 /// its shared `BucklingOptions`: every case forwards them to
-/// `solver::buckling`, whose kernel reads the honored params (`sigma` since
-/// #7260). Enforced once, before any case solves.
+/// `solver::buckling`, whose kernel reads the honored params (the `sigma`
+/// shift was introduced by #7260). Enforced once, before any case solves.
 #[rustfmt::skip]
 pub(crate) const BUCKLING_MULTI_CASE_OPTIONS_HONORED_SET: HonoredSetDeclaration = HonoredSetDeclaration {
     trampoline: "solver::buckling_multi_case",
@@ -88,10 +94,12 @@ const SWEEP: LoadCaseSweep = LoadCaseSweep {
 
 /// Trampoline for `solver::buckling_multi_case`.
 ///
-/// Sweeps the runtime `List<LoadCase>` in `value_inputs[4]` through the
-/// `buckling` trampoline with the shared `BucklingOptions` (`value_inputs[5]`),
-/// and collects the per-case `Completed.result` into a `Value::Map{"cases"→Map}`
-/// matching the `MultiCaseBucklingResult` runtime shape.
+/// Checks the shared `BucklingOptions` (`value_inputs[5]`) against
+/// `BUCKLING_MULTI_CASE_OPTIONS_HONORED_SET`, then sweeps the runtime
+/// `List<LoadCase>` in `value_inputs[4]` through the `buckling` trampoline with
+/// those options, and collects the per-case `Completed.result` into a
+/// `Value::Map{"cases"→Map}` matching the `MultiCaseBucklingResult` runtime
+/// shape.
 ///
 /// See module-level docs for the full contract.
 pub fn solve_buckling_multi_case_trampoline(

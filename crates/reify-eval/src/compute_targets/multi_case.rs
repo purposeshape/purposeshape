@@ -43,7 +43,9 @@
 //!
 //! `load_cases::run_load_cases` sweeps the cases through
 //! `elastic_static::solve_elastic_static_trampoline` and owns the shared
-//! contract: LoadCase extraction, error propagation and the
+//! contract: LoadCase extraction and its check against
+//! `MULTI_CASE_LOAD_CASE_HONORED_SET` (every `LoadCase` param is honored
+//! here), error propagation and the
 //! `Value::Map{"cases" -> Value::Map<String, ElasticResult>}` result. On the dims
 //! path each case is dispatched as
 //! `[material, length, width, height, loads, supports, effective_options]`.
