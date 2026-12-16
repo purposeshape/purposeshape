@@ -317,51 +317,41 @@ require_tools() {
         die "'${SERVE_CMD[0]}' is not on PATH. Install uv (https://docs.astral.sh/uv/) or add its bin dir — on this host uvx lives at /home/leo/.local/bin/uvx. Use --dry-run to see the exact command that would be run."
 }
 
-# port_probe <port> — ONE bounded connect to 127.0.0.1:<port>, three outcomes:
+# port_probe <port> — ONE bounded connect to 127.0.0.1:<port>, three outcomes,
+# returned as the function's status and named by the PROBE_* constants:
 #
-#   0  ACCEPTED       a listener completed the connect
-#   1  REFUSED        nothing is listening (bash's failed /dev/tcp redirection
-#                     exits 1)
-#   2  INDETERMINATE  the probe could not tell: 124 is the connect not completing
-#                     within the bound, 125-127 is timeout or bash failing to run,
-#                     and 128 and up is the probe being killed
-#
-# The status is also left in PORT_PROBE_STATUS, for a caller that reports it.
+#   PROBE_ACCEPTED (0)       a listener completed the connect
+#   PROBE_REFUSED (1)        nothing is listening (bash's failed /dev/tcp
+#                            redirection exits 1)
+#   PROBE_INDETERMINATE (2)  the probe could not tell: 124 is the connect not
+#                            completing within the bound, 125-127 is timeout or
+#                            bash failing to run, and 128 and up is the probe
+#                            being killed
 #
 # A bounded pure-bash /dev/tcp connect, the same primitive α's `Drop for Serve`
 # uses (`TcpStream::connect_timeout`) and deliberately not a second dependency.
-# `timeout 1` bounds it: a bare /dev/tcp open has no ceiling of its own and this
-# must never be the thing that hangs a teardown.
+# `timeout` bounds it, at PORT_PROBE_TIMEOUT_SECS: a bare /dev/tcp open has no
+# ceiling of its own and this must never be the thing that hangs a teardown.
 #
-# Every consumer asks one of the two predicates below and acts only on POSITIVE
-# evidence for the claim it makes. Preflight accuses a listener of existing, so
-# it needs an ACCEPTED connect. Teardown clears the port, so it needs a REFUSED
-# one. On loopback a closed port refuses at once, so a timeout is never evidence
-# of a free port: it is a listener whose accept queue is full, or a probe starved
-# past its bound.
-PORT_PROBE_STATUS=2
+# Every consumer acts only on POSITIVE evidence for the claim it makes.
+# Preflight accuses a listener of existing, so it needs an ACCEPTED connect.
+# Teardown clears the port, so it needs a REFUSED one. On loopback a closed port
+# refuses at once, so a timeout is never evidence of a free port: it is a
+# listener whose accept queue is full, or a probe starved past its bound. A
+# caller that wants the status reads it from the return value (`port_probe "$p"
+# || status=$?`), never from state this function leaves behind.
+PORT_PROBE_TIMEOUT_SECS=1
+PROBE_ACCEPTED=0
+PROBE_REFUSED=1
+PROBE_INDETERMINATE=2
 port_probe() {
     local port="$1" rc=0
-    timeout 1 bash -c "exec 3<>/dev/tcp/127.0.0.1/$port" 2>/dev/null || rc=$?
+    timeout "$PORT_PROBE_TIMEOUT_SECS" bash -c "exec 3<>/dev/tcp/127.0.0.1/$port" 2>/dev/null || rc=$?
     case "$rc" in
-        0) PORT_PROBE_STATUS=0 ;;
-        1) PORT_PROBE_STATUS=1 ;;
-        *) PORT_PROBE_STATUS=2 ;;
+        0) return "$PROBE_ACCEPTED" ;;
+        1) return "$PROBE_REFUSED" ;;
+        *) return "$PROBE_INDETERMINATE" ;;
     esac
-    return "$PORT_PROBE_STATUS"
-}
-
-# port_proven_listening <port> / port_proven_free <port> — the two verdicts
-# derived from port_probe. An indeterminate probe is neither.
-port_proven_listening() {
-    local rc=0
-    port_probe "$1" || rc=$?
-    [ "$rc" -eq 0 ]
-}
-port_proven_free() {
-    local rc=0
-    port_probe "$1" || rc=$?
-    [ "$rc" -eq 1 ]
 }
 
 require_tools
@@ -383,7 +373,15 @@ require_tools
 # The diagnostic names `ss -ltnp` for the same reason α's `finish_teardown`
 # does: the port number alone does not tell an operator WHICH process to
 # reclaim.
-if port_proven_listening "$PORT"; then
+#
+# THE PREFLIGHT PROBE IS REMEMBERED. Only an ACCEPTED connect refuses; a probe
+# that was indeterminate lets the spawn go ahead, because refusing on silence
+# would turn every starved probe into a spurious PORT_BUSY. But a port that was
+# never proven free cannot be proven ours afterwards either, and finish_teardown
+# says so when it reports a port it could not clear.
+PREFLIGHT_PROBE=0
+port_probe "$PORT" || PREFLIGHT_PROBE=$?
+if [ "$PREFLIGHT_PROBE" -eq "$PROBE_ACCEPTED" ]; then
     refuse E_JC_SERVE_PORT_BUSY \
         "something is already accepting on 127.0.0.1:$PORT. This script never adopts a serve it did not spawn (unknown pin, unknown identity lever — it may answer for leodearden/reify instead of local/reify-4ae45bbd) and never kills one either. Find the listener with 'ss -ltnp | grep $PORT' and stop it, or pass --port N to use a different port."
 fi
@@ -420,6 +418,32 @@ READY_POLL_INTERVAL=1
 # E_JC_SERVE_LEAKED against a serve that was merely slow to release the port.
 TEARDOWN_DEADLINE_SECS="${REIFY_JC_SERVE_TEARDOWN_DEADLINE:-10}"
 TEARDOWN_KILL_AFTER_SECS="${REIFY_JC_SERVE_TEARDOWN_KILL_AFTER:-5}"
+
+# THE PAIR IS VALIDATED WHERE IT IS READ, for the same reason --port is. The
+# free-wait in cleanup ends only through an integer comparison against the
+# deadline, and a `[` that errors (a "4.5", a typo) is a condition that is merely
+# false: the loop would never end, in the one place this script must never hang.
+# KILL_AFTER <= DEADLINE is the pair's own invariant, and the loop relies on it
+# (-KILL is sent no later than the deadline, and the grace between the two is
+# never negative), so it is enforced here rather than tolerated there.
+# `10#` forces base 10, so a zero-padded "08" is not read as a bad octal literal.
+require_whole_seconds() {
+    local name="$1" value="$2"
+    case "$value" in
+        ''|*[!0-9]*) ;;
+        *) [ "${#value}" -le 9 ] && return 0 ;;
+    esac
+    echo "with-jcodemunch-serve.sh: $name must be a whole number of seconds (at most 9 digits), got '$value'" >&2
+    exit 64
+}
+require_whole_seconds REIFY_JC_SERVE_TEARDOWN_DEADLINE "$TEARDOWN_DEADLINE_SECS"
+require_whole_seconds REIFY_JC_SERVE_TEARDOWN_KILL_AFTER "$TEARDOWN_KILL_AFTER_SECS"
+TEARDOWN_DEADLINE_SECS=$((10#$TEARDOWN_DEADLINE_SECS))
+TEARDOWN_KILL_AFTER_SECS=$((10#$TEARDOWN_KILL_AFTER_SECS))
+if [ "$TEARDOWN_KILL_AFTER_SECS" -gt "$TEARDOWN_DEADLINE_SECS" ]; then
+    echo "with-jcodemunch-serve.sh: REIFY_JC_SERVE_TEARDOWN_KILL_AFTER ($TEARDOWN_KILL_AFTER_SECS) must not exceed REIFY_JC_SERVE_TEARDOWN_DEADLINE ($TEARDOWN_DEADLINE_SECS): -KILL has to be sent inside the deadline" >&2
+    exit 64
+fi
 
 SERVE_URL="http://127.0.0.1:$PORT/mcp"
 
@@ -464,7 +488,9 @@ serve_output() {
 # diagnostic detail for a leak report.
 #
 # TWO OBSERVATIONS, NOT ONE — the port AND the group. Teardown is complete only
-# when the port has stopped accepting AND the spawned process group is gone:
+# when a connect to the port is REFUSED AND the spawned process group is gone.
+# "Stopped answering" is not "refused": a listener that is still bound with a
+# full accept queue has stopped answering and is reported as a leak:
 #
 #   * The GROUP half closes a blind spot the port alone has. A serve that has
 #     released its listener but is still running — a `uvx` parent whose python
@@ -478,10 +504,19 @@ serve_output() {
 # KNOWN RESIDUAL — the port half cannot say WHO holds the port. If our serve
 # releases it and an unrelated process binds it inside the poll window, this
 # reports a leak that is not ours. Accepted deliberately: the operational claim
-# the message makes ("the next invocation will refuse E_JC_SERVE_PORT_BUSY") is
-# true either way, and attributing the listener would mean an identity probe on
-# the teardown path — a second thing that can hang exactly where hanging is
-# least acceptable.
+# the message makes after an ACCEPTED last probe ("the next invocation will
+# refuse E_JC_SERVE_PORT_BUSY"), or after an indeterminate one ("the next
+# invocation may not get the port"), is true either way, and attributing the
+# listener would mean an identity probe on the teardown path — a second thing
+# that can hang exactly where hanging is least acceptable.
+#
+# THE SAME RESIDUAL HAS A SECOND ENTRANCE, and it is the one the message names:
+# a foreign listener already bound to the port whose accept queue is full. The
+# preflight probe of it is indeterminate, so preflight does not refuse (it
+# accuses only on an ACCEPTED connect), the spawned serve then cannot bind, and
+# teardown never sees the port refuse. Nothing in this run owned that listener,
+# so finish_teardown says the port was not proven free before the spawn either
+# (PREFLIGHT_PROBE) instead of letting the report read as this run's own leak.
 # ARMED BEFORE THE SPAWN, not after it. Two windows close that way rather
 # than one: the obvious one in which a spawned serve has no reaper, and the
 # narrower one in which $SCRATCH exists with nothing to remove it. Both
@@ -525,6 +560,59 @@ group_gone() {
     ! kill -0 -- "-$SERVE_PGID" 2>/dev/null
 }
 
+# free_wait — the bounded wait for the port to refuse and the group to be gone.
+# Leaves its verdict in TEARDOWN_PORT_FREE, TEARDOWN_PORT_PROBE (the last probe's
+# status) and TEARDOWN_GROUP_GONE, and the -KILL's outcome in KILL_STATUS.
+#
+# A 10 s deadline, escalating ONCE to -KILL at the 5 s mark — α's `Drop for
+# Serve` deadlines. Both conditions are re-observed each iteration: -TERM is
+# asynchronous, so the port and the group stop at slightly different moments and
+# either can be the laggard.
+# WALL CLOCK, NOT POLL ITERATIONS — the same accounting correction made in
+# await_ready, and for the same reason. Counting iterations and calling each
+# one 0.1 s undercounts: every pass also forks `port_probe` (a `timeout` /dev/tcp
+# probe) and `group_gone` on top of the `sleep 0.1`, so on a loaded pool host a
+# 100-iteration loop routinely ran 13-15 s, and in the case where the connect
+# probe actually hits its bound it ran to ~100 s. That is worst in exactly the
+# state teardown exists for — a leak, where the loop always runs to the cap.
+# $SECONDS makes the 10 s deadline and the 5 s -KILL escalation the real values
+# the comment above claims they are.
+#
+# THE LOOP HAS THREE PROPERTIES, and its order is what gives it them:
+#   * It ends only right after an observation, so the verdict is never older
+#     than the last thing this loop did.
+#   * The deadline never ends it before -KILL has been sent. That rests on
+#     KILL_AFTER <= DEADLINE, which the overrides' validation enforces: the
+#     escalation point is never later than the deadline.
+#   * The -KILL grace, DEADLINE - KILL_AFTER, is measured from the moment
+#     -KILL was actually sent, so a stall cannot spend it. Unstalled that is
+#     exactly the deadline.
+free_wait() {
+    local started=$SECONDS elapsed kill_at=""
+    local kill_grace=$((TEARDOWN_DEADLINE_SECS - TEARDOWN_KILL_AFTER_SECS))
+    TEARDOWN_PORT_FREE=0
+    TEARDOWN_PORT_PROBE="$PROBE_INDETERMINATE"
+    TEARDOWN_GROUP_GONE=0
+    while :; do
+        TEARDOWN_PORT_PROBE="$PROBE_ACCEPTED"
+        port_probe "$PORT" || TEARDOWN_PORT_PROBE=$?
+        if [ "$TEARDOWN_PORT_PROBE" -eq "$PROBE_REFUSED" ]; then TEARDOWN_PORT_FREE=1; else TEARDOWN_PORT_FREE=0; fi
+        if group_gone; then TEARDOWN_GROUP_GONE=1; else TEARDOWN_GROUP_GONE=0; fi
+        if [ "$TEARDOWN_PORT_FREE" -eq 1 ] && [ "$TEARDOWN_GROUP_GONE" -eq 1 ]; then
+            break
+        fi
+        elapsed=$((SECONDS - started))
+        if [ -z "$kill_at" ] && [ "$elapsed" -ge "$TEARDOWN_KILL_AFTER_SECS" ]; then
+            KILL_STATUS="$(signal_group -KILL)"
+            kill_at=$SECONDS
+        elif [ -n "$kill_at" ] && [ "$elapsed" -ge "$TEARDOWN_DEADLINE_SECS" ] \
+            && [ $((SECONDS - kill_at)) -ge "$kill_grace" ]; then
+            break
+        fi
+        sleep 0.1
+    done
+}
+
 # cleanup — idempotent and re-entrancy-safe. bash EXIT traps do not stack, so
 # this one function is the whole reaper, and the INT/TERM handlers call it
 # before exiting rather than installing a second one.
@@ -545,50 +633,7 @@ cleanup() {
 
     TERM_STATUS="$(signal_group -TERM)"
 
-    # Bounded free-wait to a 10 s deadline, escalating ONCE to -KILL at the 5 s
-    # mark — α's `Drop for Serve` deadlines. Both conditions are re-observed each
-    # iteration: -TERM is asynchronous, so the port and the group stop at
-    # slightly different moments and either can be the laggard.
-    # WALL CLOCK, NOT POLL ITERATIONS — the same accounting correction made in
-    # await_ready, and for the same reason. Counting iterations and calling each
-    # one 0.1 s undercounts: every pass also forks `port_probe` (a `timeout 1`
-    # /dev/tcp probe) and `group_gone` on top of the `sleep 0.1`, so on a loaded
-    # pool host a 100-iteration loop routinely ran 13-15 s, and in the case where
-    # the connect probe actually hits its `timeout 1` it ran to ~100 s. That is
-    # worst in exactly the state teardown exists for — a leak, where the loop
-    # always runs to the cap. $SECONDS makes the 10 s deadline and the 5 s -KILL
-    # escalation the real values the comment above claims they are.
-    #
-    # THE LOOP HAS THREE PROPERTIES, and its order is what gives it them:
-    #   * It ends only right after an observation, so the verdict is never older
-    #     than the last thing this loop did.
-    #   * The deadline never ends it before -KILL has been sent.
-    #   * The -KILL grace, DEADLINE - KILL_AFTER, is measured from the moment
-    #     -KILL was actually sent, so a stall cannot spend it. Unstalled that is
-    #     exactly the deadline.
-    local started=$SECONDS elapsed kill_at=""
-    TEARDOWN_PORT_FREE=0
-    TEARDOWN_PORT_PROBE=2
-    TEARDOWN_GROUP_GONE=0
-    while :; do
-        if port_proven_free "$PORT"; then TEARDOWN_PORT_FREE=1; else TEARDOWN_PORT_FREE=0; fi
-        TEARDOWN_PORT_PROBE="$PORT_PROBE_STATUS"
-        if group_gone; then TEARDOWN_GROUP_GONE=1; else TEARDOWN_GROUP_GONE=0; fi
-        if [ "$TEARDOWN_PORT_FREE" -eq 1 ] && [ "$TEARDOWN_GROUP_GONE" -eq 1 ]; then
-            break
-        fi
-        elapsed=$((SECONDS - started))
-        if [ -z "$kill_at" ]; then
-            if [ "$elapsed" -ge "$TEARDOWN_KILL_AFTER_SECS" ] || [ "$elapsed" -ge "$TEARDOWN_DEADLINE_SECS" ]; then
-                KILL_STATUS="$(signal_group -KILL)"
-                kill_at=$SECONDS
-            fi
-        elif [ "$elapsed" -ge "$TEARDOWN_DEADLINE_SECS" ] \
-            && [ $((SECONDS - kill_at)) -ge $((TEARDOWN_DEADLINE_SECS - TEARDOWN_KILL_AFTER_SECS)) ]; then
-            break
-        fi
-        sleep 0.1
-    done
+    free_wait
 
     # ONLY ONCE THE GROUP IS OBSERVABLY GONE — this guard is load-bearing, not
     # tidiness. `wait` on a still-running child blocks with NO ceiling, and the
@@ -666,14 +711,27 @@ finish_teardown() {
     #
     # THE PORT HALF SAYS ONLY WHAT WAS OBSERVED. "Still accepting" is claimed only
     # after the last probe was ACCEPTED; after an indeterminate probe the port
-    # merely never proved free.
-    local what why port_what port_why
-    if [ "${TEARDOWN_PORT_PROBE:-2}" -eq 0 ]; then
+    # merely never proved free, and the parenthetical states the probe's bound
+    # rather than guessing which of its indeterminate outcomes happened.
+    #
+    # AND IT DOES NOT CLAIM THE LISTENER FOR THIS RUN when preflight could not rule
+    # one out: a port that was not proven free before the spawn is not proven ours
+    # after it (see KNOWN RESIDUAL in the teardown block).
+    local what why port_what port_why leaked_claim="a jcodemunch serve was LEAKED"
+    if [ "${TEARDOWN_PORT_PROBE:-$PROBE_INDETERMINATE}" -eq "$PROBE_ACCEPTED" ]; then
         port_what="port $PORT is still accepting"
         port_why="the next invocation will refuse E_JC_SERVE_PORT_BUSY"
     else
-        port_what="port $PORT never proved free (its connect could not complete within 1 s)"
+        port_what="port $PORT never proved free (a ${PORT_PROBE_TIMEOUT_SECS} s probe of it neither connected nor was refused)"
         port_why="the next invocation may not get the port"
+    fi
+    if [ "${PREFLIGHT_PROBE:-$PROBE_REFUSED}" -ne "$PROBE_REFUSED" ]; then
+        port_why="$port_why. The port was not proven free before the spawn either, so the listener may not be this run's serve"
+        # Only the port half can be foreign: a surviving process group is ours by
+        # construction, so the claim is softened only when that half is clear.
+        if [ "${TEARDOWN_GROUP_GONE:-0}" -eq 1 ]; then
+            leaked_claim="a jcodemunch serve may have been LEAKED"
+        fi
     fi
     if [ "${TEARDOWN_PORT_FREE:-0}" -ne 1 ] && [ "${TEARDOWN_GROUP_GONE:-0}" -ne 1 ]; then
         what="$port_what and process group ${SERVE_PGID:-<none>} is still alive"
@@ -694,8 +752,8 @@ finish_teardown() {
 
     printf 'with-jcodemunch-serve: teardown diagnostics for port %s: pgid %s; -TERM: %s; -KILL: %s\n' \
         "$PORT" "${SERVE_PGID:-<none>}" "$TERM_STATUS" "$KILL_STATUS" >&2
-    printf 'with-jcodemunch-serve: E_JC_SERVE_LEAKED: %s after teardown — a jcodemunch serve was LEAKED: %s and reclaim it by hand.\n' \
-        "$what" "$why" >&2
+    printf 'with-jcodemunch-serve: E_JC_SERVE_LEAKED: %s after teardown — %s: %s and reclaim it by hand.\n' \
+        "$what" "$leaked_claim" "$why" >&2
     return 1
 }
 
