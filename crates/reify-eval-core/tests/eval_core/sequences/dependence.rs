@@ -135,6 +135,7 @@ mod tests {
     use super::super::design::*;
     use super::super::reference::{Reference, Trial};
     use super::{declaration_depended, depended};
+    use crate::toy;
 
     /// The path `steps` down from the root r, each step named.
     fn at(steps: &[&str]) -> ModelPath {
@@ -281,6 +282,64 @@ mod tests {
             "the run first depended once it had reached [1] and [2], so only [3] was declared \
              after it did"
         );
+    }
+
+    /// Leo's ruling of 2026-12-16 (esc-11412-1, Q2): an answer to the
+    /// request that declares a child is not yet given when the run declares
+    /// it, so a read in that request does not count for the child.
+    #[test]
+    fn a_child_declared_in_the_request_of_a_read_that_depended_did_not_depend() {
+        let mut over_n = call([input("t")], input("sites"));
+        over_n
+            .bindings
+            .insert(String::from(toy::BESIDE), read(&["n"]));
+        let child = |site: u64| at(&["call"]).child(call_step(&[site], None));
+        let inputs = under_r(
+            [
+                ("s", solve(input("problem"), [read(&["n"])], [read(&["k"])])),
+                ("n", solved_int(read(&["s"]), 0)),
+                ("call", over_n),
+                (
+                    "k",
+                    cell([
+                        read(&["call"]),
+                        declarer([step("call"), call_step(&[1], None)]),
+                    ]),
+                ),
+            ],
+            [
+                (named("t"), int(0)),
+                (
+                    named("sites"),
+                    calls_value([
+                        site(&[1], false, 0, cell([])).reading_beside(),
+                        site(&[2], false, 0, cell([])),
+                    ]),
+                ),
+                (named("problem"), one_candidate(&[1], 1)),
+            ],
+        );
+        let solve = at(&["s"]);
+        let mut reference = Reference::new(inputs);
+        reference.answer(&solve).expect("the design is valid");
+        let [trial] = reference.trials(&solve) else {
+            panic!("one trial")
+        };
+        let own = own(trial);
+        assert_eq!(
+            own,
+            set([at(&["n"]), at(&["call"]), child(2), at(&["k"])]),
+            "the call read n in [1]'s request, so it depended and [2] was declared after"
+        );
+        assert!(
+            !own.contains(&child(1)),
+            "[1] was declared in the request that read n; an answer to that request was not \
+             yet given"
+        );
+        let declaration_on_trial = |site: u64| {
+            declaration_depended(trial.reference(), &own, &trial.own_seeds(), &child(site))
+        };
+        assert_eq!([1, 2].map(declaration_on_trial), [false, true]);
     }
 
     #[test]
