@@ -30,6 +30,7 @@ use super::driver::{Driver, Live, Played, Shown, Told};
 use super::family::{Asks, Family, Rule, SnapshotNo, shown};
 use super::meaning::Meaning;
 use super::moves::{RequestNo, Step, in_words};
+use super::released::Breached;
 use crate::sequences::answer_reads::{NotInverse, readers_against_reads};
 use crate::sequences::seen::Seen;
 use crate::toy;
@@ -61,6 +62,8 @@ pub enum Check {
     NothingChangedNothingDone,
     /// A rule of the run checks.
     Runs(Rule),
+    /// A rule of T10 (`released`).
+    ReleasedOnce,
 }
 
 impl fmt::Display for Check {
@@ -123,6 +126,10 @@ impl fmt::Display for Check {
                 "R6, a box is made once per stretch of need: one is made again within one"
             }
             Check::Runs(Rule::R7) => "R7, a solve runs as often as its family says: it does not",
+            Check::ReleasedOnce => {
+                "T10, what is held is released once, where it must be, and never used after: the \
+                 toy kernel's record shows otherwise"
+            }
         })
     }
 }
@@ -270,6 +277,7 @@ pub enum Fault {
         last: Box<Seen>,
         meanings: Vec<(SnapshotNo, Seen)>,
     },
+    NotReleasedOnce(Box<Breached>),
 }
 
 /// What a quiet core did (R5): kept a body alive, or worked over a turn.
@@ -318,6 +326,7 @@ impl Fault {
             Fault::Reads { .. } | Fault::NotInverse { .. } => Check::WhatAnAnswerRead,
             Fault::StoreSizeNotRecounted { .. } => Check::StoreSizeRecounted,
             Fault::LastFinal { .. } => Check::LastFinal,
+            Fault::NotReleasedOnce(_) => Check::ReleasedOnce,
         }
     }
 }
@@ -592,6 +601,7 @@ impl fmt::Display for Fault {
                  last final result there, where the reference meanings of that path on the \
                  snapshots that have had an index are {meanings:?}"
             ),
+            Fault::NotReleasedOnce(breached) => write!(f, "{breached}"),
         }
     }
 }
