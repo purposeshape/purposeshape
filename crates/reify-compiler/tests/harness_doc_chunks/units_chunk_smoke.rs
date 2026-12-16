@@ -17,8 +17,9 @@
 //! `assert_module_compiles`, `rejected_form_rows`, `strip_reify_comments`,
 //! `wrap_form`, `squash_whitespace` — the last four pinned directly by the
 //! "Scanner unit tests" block at the bottom. Reading the blamed slot out of a
-//! LENGTH-slot rejection is `reify_test_support::named_length_argument`, shared
-//! with reify-lsp's box-signature differential and unit-tested where it lives.
+//! slot rejection is `reify_test_support::named_slot_argument` (whose LENGTH
+//! form, `named_length_argument`, is shared with reify-lsp's box-signature
+//! differential), unit-tested where it lives.
 //!
 //! # What this file guards
 //!
@@ -44,16 +45,27 @@
 //! 3. Every form the chunk documents as REJECTED is actually rejected, with the
 //!    shared migration hint (`documented_rejected_forms_are_actually_rejected`).
 //!
+//! The angle rule's section, opened by `<!-- ANGLE-ARGS-SECTION -->` (task
+//! 5790), is held to the same three properties at the ANGLE slot — its
+//! ```` ```reify-rejected-angle ```` rows through the same rejection assertion,
+//! parameterised by `SlotRejection` — plus one more: every diagnostic line it
+//! quotes is one the compiler emits for those rows
+//! (`quoted_angle_diagnostic_is_one_the_compiler_emits`).
+//!
 //! # What is NOT established
 //!
 //! THE CANONICAL SCOPE STATEMENT FOR THIS FILE — test docstrings point back here.
 //!
 //! - **No prose is pinned.** Nothing here matches a sentence, a heading, or an
 //!   ordering. The only structural pins are the byte-exact fence info strings
-//!   (```` ```reify ```` / ```` ```reify-rejected ````), the one-cite-per-line
-//!   format, and the inert `<!-- LENGTH-ARGS-XREF -->` marker with the backticked
-//!   topic its region must name, all of which are house convention precisely so
-//!   the surrounding wording stays free to change.
+//!   (```` ```reify ```` / ```` ```reify-rejected ```` /
+//!   ```` ```reify-rejected-angle ```` / ```` ```text ````), the
+//!   one-cite-per-line format, the inert HTML-comment markers that open a
+//!   region (`<!-- ANGLE-ARGS-SECTION -->`), and the `<!-- LENGTH-ARGS-XREF -->`
+//!   marker with the backticked topic its region must name, all of which are
+//!   house convention precisely so the surrounding wording stays free to change.
+//!   A quoted ```` ```text ```` line is compared to what the compiler emits,
+//!   never to a string written here.
 //! - **Compile-acceptance is a parse/shape/slot result, not a full signature
 //!   check.** A `structure def` body types an unresolved call from its FIRST
 //!   argument's `result_type`, so an unknown call NAME is not itself an error —
@@ -66,16 +78,19 @@
 //!   chunk cites, and `cited_test_paths_in_the_units_chunk_resolve` checks that
 //!   those cites resolve.
 
+use std::collections::BTreeSet;
 use std::path::Path;
 
-use reify_core::units::LENGTH_MIGRATION_HINT;
-use reify_test_support::{LENGTH_SLOT_DIAGNOSTIC_MARKER, named_length_argument};
+use reify_core::units::{ANGLE_MIGRATION_HINT, LENGTH_MIGRATION_HINT};
+use reify_test_support::{
+    ANGLE_SLOT_DIAGNOSTIC_MARKER, LENGTH_SLOT_DIAGNOSTIC_MARKER, named_slot_argument,
+};
 
 use crate::callable_registries::{phantom_name_panic, registry_family};
 use crate::chunk_cite_gate::assert_cited_paths_resolve;
 use crate::chunk_io::{GEOMETRY_CHUNK_PATH, UNITS_CHUNK_PATH, read_chunk};
 use crate::chunk_markdown::{section_body, tagged_fence_bodies};
-use crate::doc_forms::{callee_names, fence_call_forms};
+use crate::doc_forms::{callee_names, fence_call_forms, span_callee};
 use crate::module_compile::{ModuleCompile, compile_module};
 
 /// Info string of the fences that MUST compile clean.
@@ -296,25 +311,53 @@ fn error_messages(form: &str) -> Vec<String> {
     }
 }
 
+/// One compile-layer slot kind's rejection contract: what its diagnostic says
+/// right after the name of the slot it blames, and the migration hint it must
+/// carry. The slot's dimension is the one axis on which the LENGTH and ANGLE
+/// rejection blocks differ, so it is a parameter of
+/// [`assert_rejected_as_documented`] rather than a second copy of it.
+struct SlotRejection {
+    /// The phrase after the blamed slot's name; one of reify-test-support's
+    /// `*_SLOT_DIAGNOSTIC_MARKER` constants, the one place tests spell it.
+    marker: &'static str,
+    /// The shared migration hint, one of `reify_core::units`' `*_MIGRATION_HINT`
+    /// constants, asserted BY REFERENCE.
+    hint: &'static str,
+}
+
+/// The LENGTH slot: the ```` ```reify-rejected ```` block's contract.
+const LENGTH_SLOT: SlotRejection = SlotRejection {
+    marker: LENGTH_SLOT_DIAGNOSTIC_MARKER,
+    hint: LENGTH_MIGRATION_HINT,
+};
+
+/// The ANGLE slot: the ```` ```reify-rejected-angle ```` block's contract.
+const ANGLE_SLOT: SlotRejection = SlotRejection {
+    marker: ANGLE_SLOT_DIAGNOSTIC_MARKER,
+    hint: ANGLE_MIGRATION_HINT,
+};
+
 /// Assert `form` is REJECTED the way the chunk promises: at least one Error,
-/// whose message names the offending ARGUMENT and carries the shared migration
-/// hint.
-fn assert_rejected_as_documented(form: &str) {
+/// whose message names the offending ARGUMENT of `slot`'s kind and carries
+/// `slot`'s shared migration hint.
+fn assert_rejected_as_documented(form: &str, slot: &SlotRejection) {
     let messages = error_messages(form);
+    let SlotRejection { marker, hint } = slot;
 
     assert!(
         !messages.is_empty(),
         "{UNITS_CHUNK_PATH} documents `{form}` as REJECTED, but it compiles with ZERO Error \
          diagnostics. Either the gate regressed (a bare number is being accepted at a \
-         length-semantic position again) or the chunk is now teaching a form that is fine. The \
+         dimension-checked position again) or the chunk is now teaching a form that is fine. The \
          chunk is served verbatim to the in-GUI assistant, so a stale rejection row sends a \
          designer to `fix` code that was never broken."
     );
 
     // (a) The message must NAME THE OFFENDING ARGUMENT — the token immediately
-    //     before ` argument expects Length`. A diagnostic that said only "wrong
-    //     type somewhere" would satisfy a naive non-empty check while leaving an
-    //     author with no idea which of six coordinates to fix.
+    //     before the slot's marker (` argument expects Length` / `… Angle`). A
+    //     diagnostic that said only "wrong type somewhere" would satisfy a naive
+    //     non-empty check while leaving an author with no idea which of six
+    //     coordinates to fix.
     //
     //     THIS IS THE ONE DIAGNOSTIC-WORDING PIN IN THIS FILE, and it is a
     //     second-best: see `reify_test_support::LENGTH_SLOT_DIAGNOSTIC_MARKER`
@@ -322,14 +365,15 @@ fn assert_rejected_as_documented(form: &str) {
     //     failure mode a rewording produces here.
     let named: Vec<(&String, &str)> = messages
         .iter()
-        .filter_map(|m| named_length_argument(m).map(|arg| (m, arg)))
+        .filter_map(|m| named_slot_argument(m, marker).map(|arg| (m, arg)))
         .collect();
     assert!(
         !named.is_empty(),
-        "{UNITS_CHUNK_PATH} documents `{form}` as rejected at a LENGTH argument slot, but no \
-         Error message contains `{LENGTH_SLOT_DIAGNOSTIC_MARKER}`. If the gate is working and \
-         only the WORDING moved, this test is what has to follow it — update \
-         LENGTH_SLOT_DIAGNOSTIC_MARKER, do not delete the row. Diagnostics seen: {messages:?}"
+        "{UNITS_CHUNK_PATH} documents `{form}` as rejected at an argument slot whose diagnostic \
+         carries `{marker}`, but no Error message contains it. If the gate is working and only \
+         the WORDING moved, this test is what has to follow it — update the slot marker in \
+         reify-test-support's diagnostics.rs, do not delete the row. Diagnostics seen: \
+         {messages:?}"
     );
     for (message, arg) in &named {
         assert!(
@@ -341,15 +385,15 @@ fn assert_rejected_as_documented(form: &str) {
     }
 
     // (b) The shared migration hint must be present. Asserted BY REFERENCE to
-    //     `reify_core::units::LENGTH_MIGRATION_HINT` and never as a hardcoded
-    //     string, so a PRD-D9 wording change moves the constant, the compile
-    //     layer, the eval layer and this test together — instead of leaving the
-    //     chunk quoting wording that no longer ships.
+    //     the `reify_core::units` constant and never as a hardcoded string, so a
+    //     wording change moves the constant, the compile layer, the eval layer
+    //     and this test together — instead of leaving the chunk quoting wording
+    //     that no longer ships.
     assert!(
-        messages.iter().any(|m| m.contains(LENGTH_MIGRATION_HINT)),
-        "the rejection for `{form}` carries no `{LENGTH_MIGRATION_HINT}` migration hint, which \
-         PRD decision D9 promises on every LENGTH-slot rejection and which the chunk quotes as \
-         the template. Diagnostics seen: {messages:?}"
+        messages.iter().any(|m| m.contains(hint)),
+        "the rejection for `{form}` carries no `{hint}` migration hint, which every rejection \
+         at this slot kind promises and which the chunk quotes as the template. Diagnostics \
+         seen: {messages:?}"
     );
 }
 
@@ -367,16 +411,28 @@ fn geometry_args_label() -> String {
     format!("{UNITS_CHUNK_PATH} § {}", geometry_args_title())
 }
 
+/// The distinct callee names of the ```` ```reify ```` fences in the units.md
+/// section opened by `opener` (a heading line or an HTML-comment marker), read
+/// through [`section_body`]; `title` and `label` name that section in failure
+/// messages.
+fn section_fence_callee_names(opener: &str, title: &str, label: &str) -> Vec<String> {
+    let section = section_body(
+        &read_chunk(UNITS_CHUNK_PATH),
+        opener,
+        UNITS_CHUNK_PATH,
+        title,
+    );
+    callee_names(&fence_call_forms(&section, label))
+}
+
 /// The distinct callee names of the ```` ```reify ```` fences in
 /// [`GEOMETRY_ARGS_SECTION`].
 fn geometry_args_fence_callee_names() -> Vec<String> {
-    let section = section_body(
-        &read_chunk(UNITS_CHUNK_PATH),
+    section_fence_callee_names(
         GEOMETRY_ARGS_SECTION,
-        UNITS_CHUNK_PATH,
         geometry_args_title(),
-    );
-    callee_names(&fence_call_forms(&section, &geometry_args_label()))
+        &geometry_args_label(),
+    )
 }
 
 /// Every form units.md's migration idiom turns on is CALLED, in parsed code, by
@@ -548,7 +604,7 @@ fn documented_rejected_forms_are_actually_rejected() {
             "{UNITS_CHUNK_PATH} has a rejected-forms row whose two columns are IDENTICAL, so it \
              teaches no migration and would pass any assertion trivially"
         );
-        assert_rejected_as_documented(rejected);
+        assert_rejected_as_documented(rejected, &LENGTH_SLOT);
         assert_module_compiles(
             &format!("accepted migration for `{rejected}`"),
             &wrap_form(accepted),
@@ -582,7 +638,221 @@ fn bare_zero_is_not_special_cased() {
          assumes is exempt, so it is the row the table most needs. Rows seen: {rows:?}"
     );
 
-    assert_rejected_as_documented(BARE_ZERO_FORM);
+    assert_rejected_as_documented(BARE_ZERO_FORM, &LENGTH_SLOT);
+}
+
+/// Info string of the ANGLE rejected-forms block. A tag of its own, not rows of
+/// the ```` ```reify-rejected ```` block: [`rejected_form_rows`] selects by
+/// byte-exact tag across the WHOLE chunk, so an angle row in the LENGTH block
+/// would be held to the LENGTH slot's marker and hint and fail for the wrong
+/// reason. Exempt from the fence gate's zero-Error scan for the reason
+/// [`REJECTED_TAG`] states.
+const ANGLE_REJECTED_TAG: &str = "reify-rejected-angle";
+
+/// The line under units.md's angle-argument heading that opens its region, so
+/// the heading's wording stays free to change.
+const ANGLE_ARGS_MARKER: &str = "<!-- ANGLE-ARGS-SECTION -->";
+
+/// What [`ANGLE_ARGS_MARKER`]'s region is called in a failure message.
+const ANGLE_ARGS_TITLE: &str = "Writing an Angle";
+
+/// units.md's angle-argument region, as failure messages name it.
+fn angle_args_label() -> String {
+    format!("{UNITS_CHUNK_PATH} § {ANGLE_ARGS_TITLE}")
+}
+
+/// The body of units.md's angle-argument region, from [`ANGLE_ARGS_MARKER`] to
+/// the next `## ` heading. Panics, naming the marker, when it is absent.
+fn angle_args_region() -> String {
+    section_body(
+        &read_chunk(UNITS_CHUNK_PATH),
+        ANGLE_ARGS_MARKER,
+        UNITS_CHUNK_PATH,
+        ANGLE_ARGS_TITLE,
+    )
+}
+
+/// Minimum rows the ```` ```reify-rejected-angle ```` block must carry.
+///
+/// The EXACT set the chunk is required to document, one row per gated
+/// position family: `rotate`, `rotate_around`, `revolve`, `arc` (both angles
+/// and the bare `0`), the 4-arg `draft`, `circular_pattern` (whose bare number
+/// was once read as degrees), a directional selector (`faces_by_normal`) and
+/// an edge-class selector (`top_edges`). At a lower floor one family's row
+/// could be deleted while this still passed. Raise it with the block; never
+/// lower it to go green. [`ANGLE_GATED_CALLEES`] pins WHICH families.
+const MINIMUM_REJECTED_ANGLE_ROWS: usize = 8;
+
+/// Every call whose angle position units.md documents as rejecting a bare
+/// number must open some row of the ```` ```reify-rejected-angle ```` block,
+/// so the rule's position list is executable rather than prose. One
+/// directional selector and one edge-class selector stand for their families,
+/// since each family shares one `angle_arg` arm in `builtin_signatures.rs`.
+const ANGLE_GATED_CALLEES: &[&str] = &[
+    "rotate",
+    "rotate_around",
+    "revolve",
+    "arc",
+    "draft",
+    "circular_pattern",
+    "faces_by_normal",
+    "top_edges",
+];
+
+/// The `(rejected, accepted)` rows of units.md's
+/// ```` ```reify-rejected-angle ```` block.
+fn angle_rejected_rows() -> Vec<(String, String)> {
+    rejected_form_rows(&read_chunk(UNITS_CHUNK_PATH), ANGLE_REJECTED_TAG)
+}
+
+/// Every form units.md documents as a REJECTED bare angle must actually be
+/// rejected at an ANGLE slot, and its dimensioned migration must compile clean.
+///
+/// The angle twin of [`documented_rejected_forms_are_actually_rejected`],
+/// through the same helpers: the rejected column must produce an Error that
+/// names its ANGLE argument and carries
+/// `reify_core::units::ANGLE_MIGRATION_HINT`, and the accepted column must
+/// compile CLEAN. It also holds the block to cover every gated producer and
+/// selector family in [`ANGLE_GATED_CALLEES`], so the chunk's position list
+/// cannot silently lose a position's executable row.
+///
+/// SCOPE — see "What is NOT established" in the module doc. Where `reify check`
+/// stops on these forms is a CLI property this harness never observes.
+#[test]
+fn documented_bare_angle_forms_are_actually_rejected() {
+    let rows = angle_rejected_rows();
+
+    assert!(
+        rows.len() >= MINIMUM_REJECTED_ANGLE_ROWS,
+        "only {} bare-angle row(s) scraped from {UNITS_CHUNK_PATH} — expected at least \
+         {MINIMUM_REJECTED_ANGLE_ROWS}. Either the ```{ANGLE_REJECTED_TAG} block was deleted \
+         or retagged (the info string is matched BYTE-EXACTLY), or a row was removed while \
+         the angle rule still names its position. Rows seen: {rows:?}",
+        rows.len()
+    );
+
+    // The POSITIVE control, through the same helper: a wrapper that produced
+    // garbage would make every row "reject" for a reason unrelated to angles.
+    assert_module_compiles(
+        "positive control for the bare-angle scan",
+        &wrap_form("rotate(g, dir(0, 0, 1), 45deg)"),
+    );
+
+    for (rejected, accepted) in &rows {
+        assert_ne!(
+            rejected, accepted,
+            "{UNITS_CHUNK_PATH} has a bare-angle row whose two columns are IDENTICAL, so it \
+             teaches no migration and would pass any assertion trivially"
+        );
+        assert_rejected_as_documented(rejected, &ANGLE_SLOT);
+        assert_module_compiles(
+            &format!("accepted migration for `{rejected}`"),
+            &wrap_form(accepted),
+        );
+    }
+
+    let row_callees: BTreeSet<&str> = rows
+        .iter()
+        .filter_map(|(rejected, _)| span_callee(rejected))
+        .collect();
+    for callee in ANGLE_GATED_CALLEES {
+        assert!(
+            row_callees.contains(callee),
+            "{UNITS_CHUNK_PATH}'s ```{ANGLE_REJECTED_TAG} block has no row calling \
+             `{callee}(…)`, so the angle position the rule names for `{callee}` has no \
+             executable rejection behind it. Add the bare form `-->` its dimensioned twin. \
+             Row callees seen: {row_callees:?}"
+        );
+    }
+}
+
+/// Every call name in the ```` ```reify ```` fences of units.md's angle region
+/// must be a REAL registry entry — the phantom-name direction
+/// [`documented_call_names_in_units_chunk_are_real_registry_entries`] closes
+/// for the length section, applied to the section an author copies when a bare
+/// angle was just rejected. The fence gate compiles these fences, but a
+/// `structure def` body types an unknown call from its first argument, so the
+/// compile alone cannot catch a phantom name.
+///
+/// SCOPE — NAMES only; see "What is NOT established" in the module doc.
+#[test]
+fn angle_section_fences_call_only_registry_names() {
+    let label = angle_args_label();
+    let names = section_fence_callee_names(ANGLE_ARGS_MARKER, ANGLE_ARGS_TITLE, &label);
+
+    assert!(
+        !names.is_empty(),
+        "no call names were extracted from the ```{REIFY_TAG} fences of {label} — the registry \
+         check has nothing to verify. Either the fence tag was dropped, or the angle example \
+         was rewritten without call forms."
+    );
+    for sentinel in ["rotate", "circular_pattern"] {
+        assert!(
+            names.iter().any(|n| n == sentinel),
+            "no ```{REIFY_TAG} fence in {label} CALLS `{sentinel}` — the angle example no \
+             longer demonstrates the dimensioned form of a gated position. Names seen: {names:?}"
+        );
+    }
+    for name in &names {
+        assert!(
+            registry_family(name).is_some() || UNITS_FENCE_NAME_ALLOWLIST.contains(&name.as_str()),
+            "{}",
+            phantom_name_panic(
+                UNITS_CHUNK_PATH,
+                &format!("the ```reify fences of its `{ANGLE_ARGS_TITLE}` section"),
+                name
+            )
+        );
+    }
+}
+
+/// Info string of the fences a section quotes compiler output in.
+const QUOTED_OUTPUT_TAG: &str = "text";
+
+/// The non-blank, trimmed lines of every ```` ```text ```` fence in `region`:
+/// the diagnostics a section quotes, one per line.
+fn quoted_text_lines(region: &str) -> Vec<String> {
+    tagged_fence_bodies(region, QUOTED_OUTPUT_TAG, UNITS_CHUNK_PATH)
+        .join("\n")
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .map(str::to_string)
+        .collect()
+}
+
+/// Every diagnostic line units.md's angle region quotes in a ```` ```text ````
+/// fence is one the compiler really emits for that region's own rejected rows.
+///
+/// Scrape, don't curate: the quoted text is held to the SET of messages the
+/// ```` ```reify-rejected-angle ```` rows produce, never to a string written
+/// here, so a rewording of the diagnostic reds the chunk's quote rather than
+/// leaving it teaching wording that no longer ships. A subset check, not a
+/// bijection: the chunk quotes one representative line, and the floor keeps
+/// the quote from being deleted silently.
+#[test]
+fn quoted_angle_diagnostic_is_one_the_compiler_emits() {
+    let quoted = quoted_text_lines(&angle_args_region());
+    assert!(
+        !quoted.is_empty(),
+        "{} quotes no diagnostic in a ```{QUOTED_OUTPUT_TAG} fence — an author who hits the bare-angle \
+         rejection has nothing in the chunk to recognise it by.",
+        angle_args_label()
+    );
+
+    let emitted: BTreeSet<String> = angle_rejected_rows()
+        .iter()
+        .flat_map(|(rejected, _)| error_messages(rejected))
+        .collect();
+    for line in &quoted {
+        assert!(
+            emitted.contains(line),
+            "{} quotes the diagnostic\n  {line}\nbut no row of its ```{ANGLE_REJECTED_TAG} \
+             block makes the compiler emit that line. Either the wording moved or the quote was \
+             edited by hand; quote a message the rows produce. Messages emitted: {emitted:#?}",
+            angle_args_label()
+        );
+    }
 }
 
 /// Cites units.md must carry, as the anti-vacuity floors for
