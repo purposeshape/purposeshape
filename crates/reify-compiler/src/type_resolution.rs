@@ -7608,4 +7608,99 @@ mod tests {
         assert!(grandchild.alias_frame(a).is_none());
         assert!(grandchild.alias_frame(b).is_none());
     }
+
+    // ── The enum fallback as a context field (#8643 step-8) ──
+
+    /// A private test enum named `name` with the type parameters `params`,
+    /// none of them defaulted.
+    fn generic_table_enum(name: &str, params: &[&str]) -> reify_ir::EnumDef {
+        reify_ir::EnumDef {
+            type_params: params
+                .iter()
+                .map(|p| reify_ir::TypeParam {
+                    name: (*p).to_string(),
+                    bounds: vec![],
+                    default: None,
+                })
+                .collect(),
+            ..table_enum(name)
+        }
+    }
+
+    #[test]
+    fn enum_fallback_resolves_enum_inside_option_only_when_present() {
+        let table = EnumTable::all_nameable(vec![table_enum("Mode")]);
+        let fb = EnumFallback::of(&table);
+        let option_mode = applied_type_expr("Option", &["Mode"]);
+
+        let mut diags = Vec::new();
+        assert_eq!(
+            resolve_type_expr(
+                &option_mode,
+                &ResolutionCtx::empty().with_enum_fallback(&fb),
+                &mut diags,
+            ),
+            Some(Type::Option(Box::new(Type::Enum("Mode".to_string())))),
+        );
+        assert!(diags.is_empty(), "no diagnostics expected, got: {diags:?}");
+
+        // An absent fallback means "not installed": the enum is not in scope.
+        let mut diags = Vec::new();
+        assert_eq!(
+            resolve_type_expr(&option_mode, &ResolutionCtx::empty(), &mut diags),
+            None,
+        );
+    }
+
+    #[test]
+    fn enum_fallback_skips_hidden_enums() {
+        let table = EnumTable::new(
+            vec![table_enum("Mode")],
+            HashSet::from(["Mode".to_string()]),
+        );
+        let fb = EnumFallback::of(&table);
+        let mut diags = Vec::new();
+        assert_eq!(
+            resolve_type_expr(
+                &named_type_expr("Mode"),
+                &ResolutionCtx::empty().with_enum_fallback(&fb),
+                &mut diags,
+            ),
+            None,
+            "a hidden enum may not be spelled, even under the fallback"
+        );
+    }
+
+    #[test]
+    fn generic_enum_bare_name_takes_arity_rule() {
+        let table = EnumTable::all_nameable(vec![generic_table_enum("Pair", &["A", "B"])]);
+        let fb = EnumFallback::of(&table);
+        let mut diags = Vec::new();
+        let resolved = resolve_type_expr(
+            &named_type_expr("Pair"),
+            &ResolutionCtx::empty().with_enum_fallback(&fb),
+            &mut diags,
+        );
+        // Exactly what resolve_argless_enum_annotation reports for a generic
+        // enum with no defaults: the arity error, over the bare enum type.
+        let mut expected_diags = Vec::new();
+        let expected = resolve_argless_enum_annotation(
+            "Pair",
+            &generic_table_enum("Pair", &["A", "B"]).type_params,
+            &mut expected_diags,
+            reify_core::SourceSpan::new(0, 0),
+        );
+        assert_eq!(resolved, Some(expected));
+        assert_eq!(
+            diags.iter().map(|d| d.message.clone()).collect::<Vec<_>>(),
+            vec!["enum `Pair` expects 2 type arguments, found 0".to_string()],
+        );
+        assert_eq!(
+            diags.iter().map(|d| d.message.clone()).collect::<Vec<_>>(),
+            expected_diags
+                .iter()
+                .map(|d| d.message.clone())
+                .collect::<Vec<_>>(),
+        );
+    }
 }
