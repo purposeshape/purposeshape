@@ -810,7 +810,7 @@ pub fn baseline_ledger(
 }
 
 // -----------------------------------------------------------------------
-// Unit tests — pure scan grammar
+// Unit tests — census admission and corpus scope
 // -----------------------------------------------------------------------
 
 #[cfg(test)]
