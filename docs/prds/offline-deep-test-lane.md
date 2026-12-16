@@ -278,7 +278,8 @@ and **auditable** — the drift-guard lists exactly what is deferred.
   in `gate_runs`, `two_shapes_of_one_side_walked_as_requests` took 17.8 in 1314.9s of wall, past the
   1200s default, which reproduces Phase 1's shape outside nextest;
   `a_solve_beside_a_cell_an_edit_leaves_as_it_was_walked_as_a_chain` (which offers Trim since #10573)
-  11.9; `two_instances_of_one_solve_walked_as_requests` 6.1; the other thirteen under 5 each. In
+  11.9; `two_instances_of_one_solve_walked_as_requests` 6.1; the module's other thirteen tests (its five
+  other walks and its eight per-walk witnesses) under 5 each. In
   `gate_walk`, at most 5.5. In `trial_truth::gate`, the guard and call-declaring-a-child walks 11.0
   to 11.9; the two cells walks had used 22 to 28 CPU-seconds by about 970 to 1080s of wall when the
   run was stopped unfinished. In `store_validity::gate`, up to 41.6
