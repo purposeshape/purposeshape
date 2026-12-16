@@ -1,6 +1,7 @@
 //! Harness layout, membership and placement: docs/contributor/harness-layout-contract.md.
 
 mod angle_crossings_diagnostics_smoke;
+mod angles_chunk_smoke;
 mod arity_gate_probe;
 mod call_arity_gate;
 mod call_scan;

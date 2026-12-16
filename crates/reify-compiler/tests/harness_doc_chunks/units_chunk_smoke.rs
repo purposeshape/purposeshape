@@ -3,7 +3,8 @@
 //! assistant via `reify_language_reference`.
 //!
 //! Reads units.md through the binary's shared scanners rather than scanners of
-//! its own: fences through `chunk_markdown.rs`'s `tagged_fence_bodies`, cites
+//! its own: sections through `chunk_markdown.rs`'s `section_body`, row blocks
+//! through `rejected_forms.rs`'s `rejected_form_rows`, cites
 //! through `chunk_cite_gate.rs`'s `assert_cited_paths_resolve`, the call names
 //! of its ```` ```reify ```` fences through `doc_forms.rs`'s AST walk
 //! (`fence_call_forms` / `callee_names`), and their registry through
@@ -42,17 +43,12 @@
 //! 3. Every form the chunk documents as REJECTED is actually rejected, with the
 //!    shared migration hint (`documented_rejected_forms_are_actually_rejected`).
 //!
-//! The angle rule's section, opened by `<!-- ANGLE-ARGS-SECTION -->` (task
-//! 5790; split out into angles.md, topic `angles`, to keep units.md under the
-//! per-topic retrieval ceiling), is held to the same three properties at the ANGLE slot — its
-//! ```` ```reify-rejected-angle ```` rows through the same rejection assertion,
-//! parameterised by `SlotRejection` — plus one more: every diagnostic line it
-//! quotes is one the compiler emits for those rows
-//! (`quoted_angle_diagnostic_is_one_the_compiler_emits`). The torque section,
-//! opened by `<!-- TORQUE-SECTION -->`, is held to that same scrape rule for
-//! the energy/torque diagnostics it quotes beside its ```` ```reify-invalid ````
-//! sample
-//! (`torque_energy_diagnostics_quoted_in_the_chunk_are_what_the_compiler_prints`).
+//! It also pins the eval-only block (forms no compile-layer slot sees), the
+//! named-dimension list against `reify_core::NAMED_DIMENSIONS`, the chunk's cite
+//! floors, and the `<!-- LENGTH-ARGS-XREF -->` pointer to the geometry chunk.
+//!
+//! The angle and torque sections live in angles.md; their checks are
+//! `angles_chunk_smoke.rs`.
 //!
 //! # What is NOT established
 //!
@@ -61,13 +57,11 @@
 //! - **No prose is pinned.** Nothing here matches a sentence, a heading, or an
 //!   ordering. The only structural pins are the byte-exact fence info strings
 //!   (```` ```reify ```` / ```` ```reify-rejected ```` /
-//!   ```` ```reify-rejected-angle ```` / ```` ```text ````), the
-//!   one-cite-per-line format, the inert HTML-comment markers that open a
-//!   region (`<!-- ANGLE-ARGS-SECTION -->`), and the `<!-- LENGTH-ARGS-XREF -->`
-//!   marker with the backticked topic its region must name, all of which are
-//!   house convention precisely so the surrounding wording stays free to change.
-//!   A quoted ```` ```text ```` line is compared to what the compiler emits,
-//!   never to a string written here.
+//!   ```` ```reify-rejected-at-eval ````), the one-cite-per-line format, the
+//!   inert HTML-comment marker that opens the named-dimension list
+//!   (`<!-- NAMED-DIMENSIONS -->`), and the `<!-- LENGTH-ARGS-XREF -->` marker
+//!   with the backticked topic its region must name, all of which are house
+//!   convention precisely so the surrounding wording stays free to change.
 //! - **Compile-acceptance is a parse/shape/slot result, not a full signature
 //!   check.** A `structure def` body types an unresolved call from its FIRST
 //!   argument's `result_type`, so an unknown call NAME is not itself an error —
@@ -84,15 +78,14 @@ use std::collections::BTreeSet;
 use std::path::Path;
 
 use reify_core::NAMED_DIMENSIONS;
-use reify_core::units::{ANGLE_MIGRATION_HINT, LENGTH_MIGRATION_HINT};
-use reify_test_support::{ANGLE_SLOT_DIAGNOSTIC_MARKER, LENGTH_SLOT_DIAGNOSTIC_MARKER};
+use reify_core::units::LENGTH_MIGRATION_HINT;
+use reify_test_support::LENGTH_SLOT_DIAGNOSTIC_MARKER;
 
 use crate::callable_registries::{phantom_name_panic, registry_family};
 use crate::chunk_cite_gate::assert_cited_paths_resolve;
-use crate::chunk_io::{ANGLES_CHUNK_PATH, GEOMETRY_CHUNK_PATH, UNITS_CHUNK_PATH, read_chunk};
-use crate::chunk_markdown::{section_body, tagged_fence_bodies};
-use crate::doc_forms::{callee_names, fence_call_forms, span_callee, unfenced_code_spans};
-use crate::module_compile::{ModuleCompile, compile_module};
+use crate::chunk_io::{GEOMETRY_CHUNK_PATH, UNITS_CHUNK_PATH, read_chunk};
+use crate::chunk_markdown::section_body;
+use crate::doc_forms::{callee_names, fence_call_forms, unfenced_code_spans};
 use crate::rejected_forms::{
     SlotRejection, assert_module_compiles, assert_rejected_as_documented, error_messages,
     rejected_form_rows, squash_whitespace, wrap_form,
@@ -166,13 +159,6 @@ const LENGTH_SLOT: SlotRejection = SlotRejection {
     hint: LENGTH_MIGRATION_HINT,
 };
 
-/// The ANGLE slot: the ```` ```reify-rejected-angle ```` block's contract.
-const ANGLE_SLOT: SlotRejection = SlotRejection {
-    chunk: ANGLES_CHUNK_PATH,
-    marker: ANGLE_SLOT_DIAGNOSTIC_MARKER,
-    hint: ANGLE_MIGRATION_HINT,
-};
-
 /// The heading that opens units.md's geometry-argument section, the subject of
 /// the two fence-walk tests below.
 const GEOMETRY_ARGS_SECTION: &str = "## Dimensioned Geometry Arguments";
@@ -187,24 +173,16 @@ fn geometry_args_label() -> String {
     format!("{UNITS_CHUNK_PATH} § {}", geometry_args_title())
 }
 
-/// The distinct callee names of the ```` ```reify ```` fences in the units.md
-/// section opened by `opener` (a heading line or an HTML-comment marker), read
-/// through [`section_body`]; `title` and `label` name that section in failure
-/// messages.
-fn section_fence_callee_names(chunk: &str, opener: &str, title: &str, label: &str) -> Vec<String> {
-    let section = section_body(&read_chunk(chunk), opener, chunk, title);
-    callee_names(&fence_call_forms(&section, label))
-}
-
 /// The distinct callee names of the ```` ```reify ```` fences in
-/// [`GEOMETRY_ARGS_SECTION`].
+/// [`GEOMETRY_ARGS_SECTION`], read through [`section_body`].
 fn geometry_args_fence_callee_names() -> Vec<String> {
-    section_fence_callee_names(
-        UNITS_CHUNK_PATH,
+    let section = section_body(
+        &read_chunk(UNITS_CHUNK_PATH),
         GEOMETRY_ARGS_SECTION,
+        UNITS_CHUNK_PATH,
         geometry_args_title(),
-        &geometry_args_label(),
-    )
+    );
+    callee_names(&fence_call_forms(&section, &geometry_args_label()))
 }
 
 /// Every form units.md's migration idiom turns on is CALLED, in parsed code, by
@@ -414,310 +392,6 @@ fn bare_zero_is_not_special_cased() {
     assert_rejected_as_documented(BARE_ZERO_FORM, &LENGTH_SLOT);
 }
 
-/// Info string of the ANGLE rejected-forms block. A tag of its own, not rows of
-/// the ```` ```reify-rejected ```` block: [`rejected_form_rows`] selects by
-/// byte-exact tag across the WHOLE chunk, so an angle row in the LENGTH block
-/// would be held to the LENGTH slot's marker and hint and fail for the wrong
-/// reason. Exempt from the fence gate's zero-Error scan for the reason
-/// [`REJECTED_TAG`] states.
-const ANGLE_REJECTED_TAG: &str = "reify-rejected-angle";
-
-/// The line under angles.md's angle-argument heading that opens its region, so
-/// the heading's wording stays free to change.
-const ANGLE_ARGS_MARKER: &str = "<!-- ANGLE-ARGS-SECTION -->";
-
-/// What [`ANGLE_ARGS_MARKER`]'s region is called in a failure message.
-const ANGLE_ARGS_TITLE: &str = "Writing an Angle";
-
-/// angles.md's angle-argument region, as failure messages name it.
-fn angle_args_label() -> String {
-    format!("{ANGLES_CHUNK_PATH} § {ANGLE_ARGS_TITLE}")
-}
-
-/// The body of angles.md's angle-argument region, from [`ANGLE_ARGS_MARKER`] to
-/// the next `## ` heading. Panics, naming the marker, when it is absent.
-fn angle_args_region() -> String {
-    section_body(
-        &read_chunk(ANGLES_CHUNK_PATH),
-        ANGLE_ARGS_MARKER,
-        ANGLES_CHUNK_PATH,
-        ANGLE_ARGS_TITLE,
-    )
-}
-
-/// Minimum rows the ```` ```reify-rejected-angle ```` block must carry.
-///
-/// The EXACT set the chunk is required to document, one row per gated
-/// position family: `rotate`, `rotate_around`, `revolve`, `arc` (both angles
-/// and the bare `0`), the 4-arg `draft`, `circular_pattern` (whose bare number
-/// was once read as degrees), a directional selector (`faces_by_normal`) and
-/// an edge-class selector (`top_edges`). At a lower floor one family's row
-/// could be deleted while this still passed. Raise it with the block; never
-/// lower it to go green. [`ANGLE_GATED_CALLEES`] pins WHICH families.
-const MINIMUM_REJECTED_ANGLE_ROWS: usize = 8;
-
-/// Every call whose angle position units.md documents as rejecting a bare
-/// number must open some row of the ```` ```reify-rejected-angle ```` block,
-/// so the rule's position list is executable rather than prose. One
-/// directional selector and one edge-class selector stand for their families,
-/// since each family shares one `angle_arg` arm in `builtin_signatures.rs`.
-const ANGLE_GATED_CALLEES: &[&str] = &[
-    "rotate",
-    "rotate_around",
-    "revolve",
-    "arc",
-    "draft",
-    "circular_pattern",
-    "faces_by_normal",
-    "top_edges",
-];
-
-/// The `(rejected, accepted)` rows of angles.md's
-/// ```` ```reify-rejected-angle ```` block.
-fn angle_rejected_rows() -> Vec<(String, String)> {
-    rejected_form_rows(
-        &read_chunk(ANGLES_CHUNK_PATH),
-        ANGLE_REJECTED_TAG,
-        ANGLES_CHUNK_PATH,
-    )
-}
-
-/// Every form angles.md documents as a REJECTED bare angle must actually be
-/// rejected at an ANGLE slot, and its dimensioned migration must compile clean.
-///
-/// The angle twin of [`documented_rejected_forms_are_actually_rejected`],
-/// through the same helpers: the rejected column must produce an Error that
-/// names its ANGLE argument and carries
-/// `reify_core::units::ANGLE_MIGRATION_HINT`, and the accepted column must
-/// compile CLEAN. It also holds the block to cover every gated producer and
-/// selector family in [`ANGLE_GATED_CALLEES`], so the chunk's position list
-/// cannot silently lose a position's executable row.
-///
-/// SCOPE — see "What is NOT established" in the module doc. Where `reify check`
-/// stops on these forms is a CLI property this harness never observes.
-#[test]
-fn documented_bare_angle_forms_are_actually_rejected() {
-    let rows = angle_rejected_rows();
-
-    assert!(
-        rows.len() >= MINIMUM_REJECTED_ANGLE_ROWS,
-        "only {} bare-angle row(s) scraped from {ANGLES_CHUNK_PATH} — expected at least \
-         {MINIMUM_REJECTED_ANGLE_ROWS}. Either the ```{ANGLE_REJECTED_TAG} block was deleted \
-         or retagged (the info string is matched BYTE-EXACTLY), or a row was removed while \
-         the angle rule still names its position. Rows seen: {rows:?}",
-        rows.len()
-    );
-
-    // The POSITIVE control, through the same helper: a wrapper that produced
-    // garbage would make every row "reject" for a reason unrelated to angles.
-    assert_module_compiles(
-        ANGLES_CHUNK_PATH,
-        "positive control for the bare-angle scan",
-        &wrap_form("rotate(g, dir(0, 0, 1), 45deg)"),
-    );
-
-    for (rejected, accepted) in &rows {
-        assert_ne!(
-            rejected, accepted,
-            "{ANGLES_CHUNK_PATH} has a bare-angle row whose two columns are IDENTICAL, so it \
-             teaches no migration and would pass any assertion trivially"
-        );
-        assert_rejected_as_documented(rejected, &ANGLE_SLOT);
-        assert_module_compiles(
-            ANGLES_CHUNK_PATH,
-            &format!("accepted migration for `{rejected}`"),
-            &wrap_form(accepted),
-        );
-    }
-
-    let row_callees: BTreeSet<&str> = rows
-        .iter()
-        .filter_map(|(rejected, _)| span_callee(rejected))
-        .collect();
-    for callee in ANGLE_GATED_CALLEES {
-        assert!(
-            row_callees.contains(callee),
-            "{ANGLES_CHUNK_PATH}'s ```{ANGLE_REJECTED_TAG} block has no row calling \
-             `{callee}(…)`, so the angle position the rule names for `{callee}` has no \
-             executable rejection behind it. Add the bare form `-->` its dimensioned twin. \
-             Row callees seen: {row_callees:?}"
-        );
-    }
-}
-
-/// Every call name in the ```` ```reify ```` fences of angles.md's angle region
-/// must be a REAL registry entry — the phantom-name direction
-/// [`documented_call_names_in_units_chunk_are_real_registry_entries`] closes
-/// for the length section, applied to the section an author copies when a bare
-/// angle was just rejected. The fence gate compiles these fences, but a
-/// `structure def` body types an unknown call from its first argument, so the
-/// compile alone cannot catch a phantom name.
-///
-/// SCOPE — NAMES only; see "What is NOT established" in the module doc.
-#[test]
-fn angle_section_fences_call_only_registry_names() {
-    let label = angle_args_label();
-    let names = section_fence_callee_names(
-        ANGLES_CHUNK_PATH,
-        ANGLE_ARGS_MARKER,
-        ANGLE_ARGS_TITLE,
-        &label,
-    );
-
-    assert!(
-        !names.is_empty(),
-        "no call names were extracted from the ```{REIFY_TAG} fences of {label} — the registry \
-         check has nothing to verify. Either the fence tag was dropped, or the angle example \
-         was rewritten without call forms."
-    );
-    for sentinel in ["rotate", "circular_pattern"] {
-        assert!(
-            names.iter().any(|n| n == sentinel),
-            "no ```{REIFY_TAG} fence in {label} CALLS `{sentinel}` — the angle example no \
-             longer demonstrates the dimensioned form of a gated position. Names seen: {names:?}"
-        );
-    }
-    for name in &names {
-        assert!(
-            registry_family(name).is_some() || UNITS_FENCE_NAME_ALLOWLIST.contains(&name.as_str()),
-            "{}",
-            phantom_name_panic(
-                ANGLES_CHUNK_PATH,
-                &format!("the ```reify fences of its `{ANGLE_ARGS_TITLE}` section"),
-                name
-            )
-        );
-    }
-}
-
-/// Info string of the fences a section quotes compiler output in.
-const QUOTED_OUTPUT_TAG: &str = "text";
-
-/// The non-blank, trimmed lines of every ```` ```text ```` fence in `region`:
-/// the diagnostics a section quotes, one per line.
-fn quoted_text_lines(region: &str) -> Vec<String> {
-    tagged_fence_bodies(region, QUOTED_OUTPUT_TAG, ANGLES_CHUNK_PATH)
-        .join("\n")
-        .lines()
-        .map(str::trim)
-        .filter(|line| !line.is_empty())
-        .map(str::to_string)
-        .collect()
-}
-
-/// Every diagnostic line angles.md's angle region quotes in a ```` ```text ````
-/// fence is one the compiler really emits for that region's own rejected rows.
-///
-/// Scrape, don't curate: the quoted text is held to the SET of messages the
-/// ```` ```reify-rejected-angle ```` rows produce, never to a string written
-/// here, so a rewording of the diagnostic reds the chunk's quote rather than
-/// leaving it teaching wording that no longer ships. A subset check, not a
-/// bijection: the chunk quotes one representative line, and the floor keeps
-/// the quote from being deleted silently.
-#[test]
-fn quoted_angle_diagnostic_is_one_the_compiler_emits() {
-    let quoted = quoted_text_lines(&angle_args_region());
-    assert!(
-        !quoted.is_empty(),
-        "{} quotes no diagnostic in a ```{QUOTED_OUTPUT_TAG} fence — an author who hits the bare-angle \
-         rejection has nothing in the chunk to recognise it by.",
-        angle_args_label()
-    );
-
-    let emitted: BTreeSet<String> = angle_rejected_rows()
-        .iter()
-        .flat_map(|(rejected, _)| error_messages(rejected, ANGLES_CHUNK_PATH))
-        .collect();
-    for line in &quoted {
-        assert!(
-            emitted.contains(line),
-            "{} quotes the diagnostic\n  {line}\nbut no row of its ```{ANGLE_REJECTED_TAG} \
-             block makes the compiler emit that line. Either the wording moved or the quote was \
-             edited by hand; quote a message the rows produce. Messages emitted: {emitted:#?}",
-            angle_args_label()
-        );
-    }
-}
-
-/// The line under angles.md's torque heading that opens its region.
-const TORQUE_MARKER: &str = "<!-- TORQUE-SECTION -->";
-
-/// What [`TORQUE_MARKER`]'s region is called in a failure message.
-const TORQUE_TITLE: &str = "Torque, Energy and the Angle Dimension";
-
-/// Info string of the deliberately-invalid samples the torque region quotes
-/// the compiler's verdict on: the fence gate requires every such fence to fail.
-const INVALID_TAG: &str = "reify-invalid";
-
-/// Every diagnostic line angles.md's torque region quotes is one the compiler
-/// really prints for that region's own ```` ```reify-invalid ```` samples.
-///
-/// The torque/energy teaching hints are the diagnostics an author who writes
-/// `5N*m` for a torque meets, so the chunk quotes them to be recognised. This
-/// test holds the quote to what ships: each ```` ```reify-invalid ```` body is
-/// compiled VERBATIM as a complete module, and every non-blank line of the
-/// region's ```` ```text ```` fences must be one of the messages it produced.
-/// Their wording is pinned where it is built (the param-default type-mismatch
-/// tests the chunk cites); no message or hint is written here, so this test
-/// only proves that what the chunk quotes is what the compiler prints.
-///
-/// The floor of two quoted lines is the two directions of the hint — a torque
-/// written as an energy, and an energy written as a torque.
-#[test]
-fn torque_energy_diagnostics_quoted_in_the_chunk_are_what_the_compiler_prints() {
-    let region = section_body(
-        &read_chunk(ANGLES_CHUNK_PATH),
-        TORQUE_MARKER,
-        ANGLES_CHUNK_PATH,
-        TORQUE_TITLE,
-    );
-    let label = format!("{ANGLES_CHUNK_PATH} § {TORQUE_TITLE}");
-
-    let invalid = tagged_fence_bodies(&region, INVALID_TAG, ANGLES_CHUNK_PATH);
-    assert!(
-        !invalid.is_empty(),
-        "{label} carries no ```{INVALID_TAG} fence, so the diagnostics it quotes are checked \
-         against nothing. The sample that produces them must stay beside the quote."
-    );
-
-    let mut emitted: BTreeSet<String> = BTreeSet::new();
-    for (ordinal, body) in invalid.iter().enumerate() {
-        match compile_module(body) {
-            ModuleCompile::SemanticErrors(messages) => emitted.extend(messages),
-            ModuleCompile::ParseRejected(messages) => panic!(
-                "{label}'s ```{INVALID_TAG} fence #{} does not even PARSE:\n{}\nIts point is \
-                 the compiler's dimension check, which a parse error never reaches.\n--- fence \
-                 ---\n{body}\n--- end fence ---",
-                ordinal + 1,
-                ModuleCompile::rendered(&messages)
-            ),
-            ModuleCompile::Clean => panic!(
-                "{label}'s ```{INVALID_TAG} fence #{} compiles CLEAN, so the diagnostics the \
-                 section quotes for it are not produced at all.\n--- fence ---\n{body}\n--- end \
-                 fence ---",
-                ordinal + 1
-            ),
-        }
-    }
-
-    let quoted = quoted_text_lines(&region);
-    assert!(
-        quoted.len() >= 2,
-        "{label} quotes {} diagnostic line(s) in ```{QUOTED_OUTPUT_TAG} fences, expected at \
-         least 2 — one for each direction of the torque/energy hint. Quoted: {quoted:?}",
-        quoted.len()
-    );
-    for line in &quoted {
-        assert!(
-            emitted.contains(line),
-            "{label} quotes the diagnostic\n  {line}\nbut its ```{INVALID_TAG} samples do not \
-             make the compiler print that line. Either the wording moved or the quote was edited \
-             by hand; quote what the compiler prints, one message per line. Messages emitted: \
-             {emitted:#?}"
-        );
-    }
-}
-
 /// The line that opens units.md's list of named dimensions — the LAST
 /// paragraph of its section, so the region holds the list and nothing else.
 const NAMED_DIMENSIONS_MARKER: &str = "<!-- NAMED-DIMENSIONS -->";
@@ -810,28 +484,6 @@ fn cited_test_paths_in_the_units_chunk_resolve() {
         MINIMUM_FN_CITES,
         MINIMUM_RS_FILES,
         MINIMUM_RI_FILES,
-    );
-}
-
-/// Cites angles.md must carry, as the anti-vacuity floors for
-/// [`cited_test_paths_in_the_angles_chunk_resolve`]. EXACT live counts, held to
-/// the same rule as [`MINIMUM_FN_CITES`]: raise them with the chunk, never lower
-/// one to go green.
-const MINIMUM_ANGLES_FN_CITES: usize = 18;
-const MINIMUM_ANGLES_RS_FILES: usize = 6;
-
-/// Every test angles.md cites as PINNING a claim must still exist — the twin of
-/// [`cited_test_paths_in_the_units_chunk_resolve`] for the angle and torque
-/// sections split out of units.md, through the same shared helper. angles.md
-/// cites no `.ri` exemplar, so its `.ri` floor is zero.
-#[test]
-fn cited_test_paths_in_the_angles_chunk_resolve() {
-    assert_cited_paths_resolve(
-        ANGLES_CHUNK_PATH,
-        &read_chunk(ANGLES_CHUNK_PATH),
-        MINIMUM_ANGLES_FN_CITES,
-        MINIMUM_ANGLES_RS_FILES,
-        0,
     );
 }
 
