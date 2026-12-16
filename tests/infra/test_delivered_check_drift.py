@@ -14,6 +14,8 @@ Every fixture is built inline or under a tempfile directory; no test reads a
 committed sidecar or contacts a live fused-memory server.
 """
 
+import contextlib
+import io
 import json
 import subprocess
 import sys
@@ -30,6 +32,7 @@ sys.path.insert(0, str(SCRIPTS_DIR))
 sys.path.insert(0, str(INFRA_DIR))
 
 import delivered_check_drift as dcd  # noqa: E402  (after sys.path manipulation)
+import escalation_mcp  # noqa: E402
 from reify_audit_closure_fixture import git  # noqa: E402
 
 Kind = dcd.DriftKind
@@ -783,6 +786,243 @@ class UnreadableSidecarAuditTest(unittest.TestCase):
         self.assertEqual(finding.sidecar, C_REL)
         self.assertIs(finding.disposition, Disp.LIVE)
         self.assertIsNone(finding.task_id)
+
+
+
+# ── step-7: the live fused-memory task source ────────────────────────────────
+
+PROJECT_ROOT = "/fixture/project-root"
+
+
+def carrier_row(task_id, status="pending", **metadata):
+    """A find_tasks_by_metadata(include_rows=True) result row."""
+    return {"task_id": task_id, "title": f"task {task_id}", "status": status,
+            "priority": "medium", "updated_at": "2026-12-16T00:00:00Z",
+            "metadata": metadata, "dependencies": []}
+
+
+def get_task_row(task_id, status="pending", **metadata):
+    return {"id": task_id, "title": f"task {task_id}", "status": status, "metadata": metadata}
+
+
+class FakeFusedMemory:
+    """A recording call_tool(name, arguments) answering from canned data. It
+    serves find_tasks_by_metadata pages of its OWN page size, whatever limit
+    is asked for, so a loop that advances by anything but 'returned' skips
+    or repeats rows."""
+
+    def __init__(self, carriers=(), known=None, page_size=2, fail=None):
+        self.carriers = list(carriers)
+        self.known = dict(known or {})  # str id -> get_task row
+        self.page_size = page_size
+        self.fail = dict(fail or {})
+        self.calls = []
+
+    def __call__(self, name, arguments):
+        self.calls.append((name, dict(arguments)))
+        if name in self.fail:
+            raise self.fail[name]
+        return getattr(self, "_" + name)(arguments)
+
+    def _find_tasks_by_metadata(self, arguments):
+        offset = arguments.get("offset", 0)
+        page = self.carriers[offset:offset + self.page_size]
+        return {"results": page, "tasks_with_key": len(self.carriers),
+                "pagination": {"total": len(self.carriers), "offset": offset,
+                               "page_size": self.page_size, "returned": len(page),
+                               "has_more": offset + len(page) < len(self.carriers)}}
+
+    def _get_statuses(self, arguments):
+        return {"statuses": {i: self.known[i]["status"] for i in arguments["ids"] if i in self.known}}
+
+    def _get_task(self, arguments):
+        task_id = arguments["id"]
+        if task_id not in self.known:
+            raise escalation_mcp.EscalationError(
+                "get_task", escalation_mcp.ReplyFault.REFUSED, f"TaskNotFoundError {task_id}")
+        return self.known[task_id]
+
+    def calls_to(self, name):
+        return [arguments for called, arguments in self.calls if called == name]
+
+
+class NeededTaskIdsTest(unittest.TestCase):
+    def test_bound_ids_whose_blocks_carry_something_mechanical(self):
+        mech = ("m", grep_check("n", ["p"]))
+        sidecars = [
+            sidecar("docs/prds/one.capability-manifest.yaml", [
+                block("α", 11, [cap(*mech)]),
+                block("β", 12, [cap("manual-only", manual_check())]),
+                block("γ", 13, [cap("prose-only")]),
+                block("δ", None, [cap(*mech)], external_task_id="dark_factory:1"),
+                block("ε", None, [cap(*mech)]),
+            ]),
+            sidecar("docs/prds/two.capability-manifest.yaml", [
+                block("μ", 12, [cap(*mech)]),
+                block("ν", "abc", [cap(*mech)]),
+            ]),
+            dcd.Sidecar("docs/prds/broken.capability-manifest.yaml", None, "YAMLError"),
+        ]
+        self.assertEqual(dcd.needed_task_ids(sidecars), {"11", "12", "abc"})
+
+
+class LoadLiveTasksTest(unittest.TestCase):
+    def test_carriers_are_paged_by_returned_until_has_more_is_false(self):
+        rows = [carrier_row(i, delivered_checks=[{"name": f"c{i}"}]) for i in (5, 6, 7, 8, 9)]
+        fake = FakeFusedMemory(rows, page_size=2)
+        tasks = dcd.load_live_tasks(fake, PROJECT_ROOT, set())
+        self.assertEqual(sorted(tasks, key=int), ["5", "6", "7", "8", "9"])
+        self.assertEqual(tasks["7"].metadata["delivered_checks"], [{"name": "c7"}])
+        self.assertEqual(tasks["7"].status, "pending")
+        finds = fake.calls_to("find_tasks_by_metadata")
+        self.assertEqual([call["offset"] for call in finds], [0, 2, 4])
+        for call in finds:
+            self.assertEqual(call["key"], "delivered_checks")
+            self.assertIs(call["include_rows"], True)
+            self.assertEqual(call["project_root"], PROJECT_ROOT)
+        self.assertEqual(fake.calls_to("get_task"), [])
+        self.assertEqual(fake.calls_to("get_statuses"), [])
+
+    def test_truncated_row_is_re_read_with_get_task(self):
+        truncated = {"task_id": 6, "title": "task 6", "status": "pending", "truncated_row": True}
+        fake = FakeFusedMemory(
+            [carrier_row(5, delivered_checks=[{"name": "a"}]), truncated],
+            known={"6": get_task_row(6, delivered_checks=[{"name": "big"}])})
+        tasks = dcd.load_live_tasks(fake, PROJECT_ROOT, set())
+        self.assertEqual(tasks["6"].metadata["delivered_checks"], [{"name": "big"}])
+        self.assertEqual(fake.calls_to("get_task"), [{"id": "6", "project_root": PROJECT_ROOT}])
+
+    def test_needed_non_carriers_go_through_one_census_then_get_task(self):
+        fake = FakeFusedMemory(
+            [carrier_row(5, delivered_checks=[{"name": "a"}])],
+            known={"5": get_task_row(5, delivered_checks=[{"name": "a"}]),
+                   "21": get_task_row(21, "deferred", prd_task_label="γ")})
+        tasks = dcd.load_live_tasks(fake, PROJECT_ROOT, {"5", "21", "404"})
+        self.assertEqual(sorted(tasks, key=int), ["5", "21"])
+        self.assertEqual(tasks["21"].status, "deferred")
+        self.assertNotIn("404", tasks)
+        census = fake.calls_to("get_statuses")
+        self.assertEqual(len(census), 1)
+        self.assertEqual(sorted(census[0]["ids"]), ["21", "404"])
+        self.assertEqual(census[0]["project_root"], PROJECT_ROOT)
+        self.assertEqual(fake.calls_to("get_task"), [{"id": "21", "project_root": PROJECT_ROOT}])
+
+    def test_census_omission_reaches_audit_as_missing_task(self):
+        fake = FakeFusedMemory([])
+        tasks = dcd.load_live_tasks(fake, PROJECT_ROOT, dcd.needed_task_ids([omega_sidecar()]))
+        self.assertEqual(kinds(run([omega_sidecar()], tasks)), [Kind.MISSING_TASK])
+
+    def test_transport_and_refusal_failures_become_task_source_errors(self):
+        failures = [
+            ("find_tasks_by_metadata", escalation_mcp.EscalationError(
+                "find_tasks_by_metadata", escalation_mcp.ReplyFault.REFUSED, "boom")),
+            ("find_tasks_by_metadata", OSError("connection refused")),
+            ("get_statuses", TimeoutError("deadline")),
+            ("get_task", escalation_mcp.EscalationError(
+                "get_task", escalation_mcp.ReplyFault.TOOL_ERROR, "isError")),
+        ]
+        for tool, error in failures:
+            with self.subTest(tool=tool, error=type(error).__name__):
+                fake = FakeFusedMemory(
+                    [carrier_row(5, delivered_checks=[{"name": "a"}])],
+                    known={"21": get_task_row(21)}, fail={tool: error})
+                with self.assertRaises(dcd.TaskSourceError) as caught:
+                    dcd.load_live_tasks(fake, PROJECT_ROOT, {"21"})
+                self.assertEqual(caught.exception.tool, tool)
+                self.assertIn(tool, str(caught.exception))
+
+    def test_malformed_payloads_become_task_source_errors(self):
+        class Stalled(FakeFusedMemory):
+            def _find_tasks_by_metadata(self, arguments):
+                return {"results": [], "pagination": {"returned": 0, "has_more": True}}
+
+        class Shapeless(FakeFusedMemory):
+            def _find_tasks_by_metadata(self, arguments):
+                return {"results": "not-a-list"}
+
+        class BadRow(FakeFusedMemory):
+            def _find_tasks_by_metadata(self, arguments):
+                return {"results": [{"task_id": 5, "status": "pending", "metadata": [1]}],
+                        "pagination": {"returned": 1, "has_more": False}}
+
+        for fake_type in (Stalled, Shapeless, BadRow):
+            with self.subTest(fake=fake_type.__name__):
+                with self.assertRaises(dcd.TaskSourceError) as caught:
+                    dcd.load_live_tasks(fake_type(), PROJECT_ROOT, set())
+                self.assertEqual(caught.exception.tool, "find_tasks_by_metadata")
+
+
+class LiveMainTest(RepoFixture):
+    def run_main(self, argv, open_call_tool):
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = dcd.main(argv, open_call_tool=open_call_tool)
+        return code, out.getvalue(), err.getvalue()
+
+    def argv(self, *extra):
+        return ["--root", str(self.repo), "--project-root", PROJECT_ROOT,
+                "--fused-memory-url", "http://fixture.invalid/mcp", *extra]
+
+    def test_live_source_feeds_the_audit(self):
+        self.commit_files({B_REL: B_YAML})
+        fake = FakeFusedMemory([carrier_row(6739, delivered_checks=[B_TERMINAL_META])])
+        opened = []
+
+        def open_call_tool(url):
+            opened.append(url)
+            return fake
+
+        code, out, _ = self.run_main(self.argv(), open_call_tool)
+        self.assertEqual(code, dcd.EXIT_DRIFT)
+        self.assertEqual(opened, ["http://fixture.invalid/mcp"])
+        self.assertIn("p3-multimodality-slot-cites-6706", out)
+        for call in fake.calls_to("find_tasks_by_metadata"):
+            self.assertEqual(call["project_root"], PROJECT_ROOT)
+        self.assertEqual({name for name, _ in fake.calls},
+                         {"find_tasks_by_metadata"})
+
+    def test_task_source_error_exits_two(self):
+        self.commit_files({B_REL: B_YAML})
+        fake = FakeFusedMemory(fail={"find_tasks_by_metadata": OSError("connection refused")})
+        code, _, err = self.run_main(self.argv(), lambda url: fake)
+        self.assertEqual(code, dcd.EXIT_UNRUNNABLE)
+        self.assertIn("find_tasks_by_metadata", err)
+
+    def test_failing_open_exits_two(self):
+        self.commit_files({B_REL: B_YAML})
+
+        def open_call_tool(url):
+            raise dcd.TaskSourceError("initialize", "connection refused")
+
+        code, _, err = self.run_main(self.argv(), open_call_tool)
+        self.assertEqual(code, dcd.EXIT_UNRUNNABLE)
+        self.assertIn("initialize", err)
+
+    def test_snapshot_source_never_opens_the_live_source(self):
+        self.commit_files({A_REL: A_YAML})
+
+        def open_call_tool(url):
+            raise AssertionError("the live source was opened")
+
+        code, _, _ = self.run_main(
+            self.argv("--tasks-file", str(self.snapshot(full_snapshot()))), open_call_tool)
+        self.assertEqual(code, dcd.EXIT_CLEAN)
+
+
+class LiveDefaultsTest(RepoFixture):
+    def test_default_project_root_of_a_linked_worktree_is_the_main_checkout(self):
+        self.commit_files({A_REL: A_YAML})
+        linked = self.tmp / "linked"
+        git(self.repo, "worktree", "add", "-q", "-b", "side", str(linked))
+        self.assertEqual(dcd.default_project_root(linked), self.repo.resolve())
+        self.assertEqual(dcd.default_project_root(self.repo), self.repo.resolve())
+
+    def test_fused_memory_url_resolution(self):
+        env = {"FUSED_MEMORY_URL": "http://env.invalid/mcp"}
+        self.assertEqual(dcd.fused_memory_url("http://flag.invalid/mcp", env),
+                         "http://flag.invalid/mcp")
+        self.assertEqual(dcd.fused_memory_url(None, env), "http://env.invalid/mcp")
+        self.assertEqual(dcd.fused_memory_url(None, {}), "http://127.0.0.1:8002/mcp")
 
 
 if __name__ == "__main__":
