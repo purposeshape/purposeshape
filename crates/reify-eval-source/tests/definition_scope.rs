@@ -10,10 +10,11 @@ use std::path::Path;
 use reify_compiler::cfg::CfgSet;
 use reify_compiler::{CompiledModule, program};
 use reify_core::{
-    DefinitionName, Diagnostic, DiagnosticCode, FIELD_ENTITY_PREFIX, Severity, Type, ValueCellId,
+    DefinitionName, Diagnostic, DiagnosticCode, FIELD_ENTITY_PREFIX, PathStep, Severity, Type,
+    ValueCellId,
 };
 use reify_eval_source::{
-    ArgumentScope, DeclaredType, Definition, Member, MemberKind, SourceOutput,
+    ArgumentScope, DeclaredType, Definition, Member, MemberKind, ReferenceRoot, SourceOutput, Unit,
 };
 use reify_ir::{
     CompiledExpr, CompiledExprKind, ConstraintChecker, ConstraintDiagnostics, ConstraintInput,
@@ -23,7 +24,7 @@ use reify_ir::{
 mod common;
 #[path = "common/modules.rs"]
 mod modules;
-use common::{accepted, entry_definition};
+use common::{accepted, entry_definition, name};
 use modules::module_definition;
 
 /// Every constraint indeterminate, as the second output's own program compile
@@ -696,5 +697,80 @@ fn an_imports_field_that_is_not_pub_stays_unbound() {
         has_unresolved_name(&output.diagnostics),
         "so does the second output: {:#?}",
         output.diagnostics
+    );
+}
+
+/// Whether `tree` holds a read of any top-level field.
+fn reads_a_field(tree: &CompiledExpr) -> bool {
+    let mut found = false;
+    tree.walk(&mut |node| {
+        if matches!(&node.kind, CompiledExprKind::ValueRef(read) if read.entity == FIELD_ENTITY_PREFIX)
+        {
+            found = true;
+        }
+    });
+    found
+}
+
+/// Whether `unit` reads, from `root`, a path that ends at the member `last`.
+fn reads_member_from(unit: &Unit, root: &ReferenceRoot, last: &str) -> bool {
+    unit.references.iter().any(|reference| {
+        reference.root == *root && reference.steps.last() == Some(&PathStep::Member(name(last)))
+    })
+}
+
+/// A member of the same name wins over a top-level field: in a sub's braces
+/// the writer's member, as the existing compile compiles a braces right side
+/// in the writer's scope, where the member replaces the field; and in a
+/// definition's own unit its own member.
+#[test]
+fn a_member_named_like_a_field_wins_over_the_field() {
+    let source = "import std.fields\n\
+                  field def fl : Real -> Real { source = analytical { |x| 100.0 } }\n\
+                  structure def P { param g : Real = 1.0 }\n\
+                  structure def W {\n    \
+                      let fl : Real = 2.0\n    \
+                      let r = fl\n    \
+                      sub p : P { g = fl }\n\
+                  }\n";
+    let output = lowered(Path::new("member_beats_field.ri"), source);
+    assert!(
+        errors(&output).is_empty(),
+        "the second output accepts what the existing compile does: {:#?}",
+        errors(&output)
+    );
+    let w = definition(&output, &entry_definition("W"));
+    let g = member(w, "p")
+        .arguments
+        .iter()
+        .find(|argument| {
+            argument.written == ArgumentScope::Braces && argument.parameter.as_str() == "g"
+        })
+        .expect("`p`'s braces write `g`");
+    let braces = w
+        .units
+        .get(g.unit.expect("the braces assignment is a unit"));
+    assert!(
+        reads_member_from(braces, &ReferenceRoot::Writer, "fl"),
+        "the braces' `fl` is the writer's member: {:#?}",
+        braces.references
+    );
+    assert!(
+        !reads_a_field(&braces.tree),
+        "the braces' `fl` is not the field: {:#?}",
+        braces.tree
+    );
+    let own = w
+        .units
+        .get(member(w, "r").unit.expect("`r`'s value is a unit"));
+    assert!(
+        reads_member_from(own, &ReferenceRoot::Instance, "fl"),
+        "`r`'s `fl` is W's own member: {:#?}",
+        own.references
+    );
+    assert!(
+        !reads_a_field(&own.tree),
+        "`r`'s `fl` is not the field: {:#?}",
+        own.tree
     );
 }
