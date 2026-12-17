@@ -1,0 +1,7 @@
+//! The two checks every node kind of the evaluation core must pass, offered
+//! to each crate that writes kinds: the two-places test of
+//! docs/evaluation-core-contract.md 5.4 (O3: a result does not depend on
+//! where the node sits) and the order check of 2.2 O6 (an answer does not
+//! depend on the order of requests).
+//!
+//! This crate names only public items of reify-eval-core.

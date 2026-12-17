@@ -4583,6 +4583,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "reify-eval-kind-checks"
+version = "0.1.0"
+dependencies = [
+ "reify-eval-core",
+ "workspace-feature-union",
+]
+
+[[package]]
 name = "reify-eval-solve"
 version = "0.1.0"
 dependencies = [
