@@ -18,8 +18,9 @@ use reify_core::{Diagnostic, DiagnosticCode, DiagnosticLabel, SourceSpan};
 
 /// Pre-pass entry point: walk every specialization scope in `parsed`.
 ///
-/// Iterates entity-style top-level declarations (Structure, Occurrence,
-/// Trait, Purpose) and hands every `MemberDecl::Sub` to
+/// Iterates every member list [`Declaration::member_scopes`] yields (each
+/// declaration's own body, plus each `structure def` nested in a purpose) and
+/// hands every `MemberDecl::Sub` to
 /// [`walk_specialization_scope_members`], which owns the decision of whether
 /// that sub opens a spec §8.7 specialization scope at all. It itself recurses
 /// into nested specialization scopes and `where { … } else { … }` branches.
@@ -86,10 +87,11 @@ fn forbidden_decl_info(member: &MemberDecl) -> Option<(&'static str, &str, Sourc
 /// Iterate every member visited by the specialization-scope walker across
 /// the whole module.
 ///
-/// Walks the entity-body member lists of the four declaration kinds that
-/// can host specialization scopes (Structure / Occurrence / Trait /
-/// Purpose), descending into top-level `where { … } else { … }` branches
-/// to find specialization scopes that live inside a guarded group. For
+/// Walks every member list [`Declaration::member_scopes`] yields: each
+/// declaration's own body, plus each `structure def` nested in a purpose.
+/// `member_scopes` owns the decision of which declaration kinds hold member
+/// lists. Descends into top-level `where { … } else { … }` branches to find
+/// specialization scopes that live inside a guarded group. For
 /// each `MemberDecl::Sub`, [`walk_specialization_scope_members`] is invoked
 /// with `visitor`; it is a no-op for a sub that opens no scope.
 ///
@@ -101,35 +103,12 @@ pub(crate) fn for_each_specialization_member<F>(parsed: &ParsedModule, visitor: 
 where
     F: FnMut(&MemberDecl),
 {
-    for decl in &parsed.declarations {
-        // Exhaustive match (no `_ =>`) — if a future declaration kind grows
-        // a `Vec<MemberDecl>` body, the compiler will force a deliberate
-        // decision here instead of silently skipping the new variant.
-        let members: &[MemberDecl] = match decl {
-            Declaration::Structure(s) => &s.members,
-            Declaration::Occurrence(o) => &o.members,
-            Declaration::Trait(t) => &t.members,
-            Declaration::Purpose(p) => &p.members,
-            // The remaining declaration kinds cannot host a `MemberDecl::Sub`
-            // today: their bodies (if any) are typed as `FnBody`,
-            // `FieldSource`, `Vec<Expr>` predicates, etc. — not
-            // `Vec<MemberDecl>`. Therefore none of them can open a
-            // specialization scope.
-            Declaration::Function(_)
-            | Declaration::Field(_)
-            | Declaration::Constraint(_)
-            | Declaration::Enum(_)
-            | Declaration::Unit(_)
-            | Declaration::TypeAlias(_)
-            | Declaration::Import(_)
-            | Declaration::Module(_)
-            | Declaration::Default(_)
-            // Grammar producer only (task α 4395). Joint bodies are Vec<Expr>,
-            // not Vec<MemberDecl>, so they cannot host a specialization scope.
-            // Semantics deferred to task β.
-            | Declaration::Joint(_) => continue,
-        };
-        find_specialization_scopes(members, visitor, 0);
+    for scope in parsed
+        .declarations
+        .iter()
+        .flat_map(Declaration::member_scopes)
+    {
+        find_specialization_scopes(scope.members, visitor, 0);
     }
 }
 
