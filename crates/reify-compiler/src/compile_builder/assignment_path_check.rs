@@ -11,6 +11,11 @@ use reify_core::{Diagnostic, DiagnosticCode, DiagnosticLabel};
 /// purpose, a guarded branch, a keyed entry or a derived body.
 pub(crate) fn validate_module(parsed: &ParsedModule, diagnostics: &mut Vec<Diagnostic>) {
     for decl in &parsed.declarations {
+        // Exhaustive match (no `_ =>`), as in
+        // `specialization_scope_check::for_each_specialization_member`: a
+        // declaration kind that gains a `Vec<MemberDecl>` body must be
+        // decided here, or its braces paths would reach entity.rs, which
+        // reads one-name assignments only and would drop them unreported.
         match decl {
             Declaration::Structure(s) => validate_members(&s.members, diagnostics),
             Declaration::Occurrence(o) => validate_members(&o.members, diagnostics),
@@ -21,7 +26,18 @@ pub(crate) fn validate_module(parsed: &ParsedModule, diagnostics: &mut Vec<Diagn
                     validate_members(&s.members, diagnostics);
                 }
             }
-            _ => {}
+            // No other declaration kind holds a `Vec<MemberDecl>` body, so
+            // none can hold a sub.
+            Declaration::Import(_)
+            | Declaration::Enum(_)
+            | Declaration::Function(_)
+            | Declaration::Field(_)
+            | Declaration::Constraint(_)
+            | Declaration::Unit(_)
+            | Declaration::TypeAlias(_)
+            | Declaration::Default(_)
+            | Declaration::Module(_)
+            | Declaration::Joint(_) => {}
         }
     }
 }
