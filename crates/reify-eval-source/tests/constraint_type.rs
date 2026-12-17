@@ -135,3 +135,71 @@ fn a_representation_within_constraint_is_a_bool_and_keeps_its_unit() {
         "the RepresentationWithin constraint keeps its unit"
     );
 }
+
+/// The member of `table` that applies a constraint definition: there is one.
+fn applied_constraint(table: &MemberTable) -> &Member {
+    let applied: Vec<&Member> = table
+        .iter()
+        .filter(|m| m.kind == MemberKind::AppliedConstraintDefinition)
+        .collect();
+    let [applied] = applied.as_slice() else {
+        panic!("the table applies one constraint definition: {applied:#?}");
+    };
+    applied
+}
+
+/// An `Adding` conformer with every parameter the trait requires, and a part
+/// that applies the stdlib's `FitsBuildVolume` to it.
+const FITS_BUILD_VOLUME: &str = r#"
+import std.process
+
+structure def FdmPrinter : Adding {
+    param duration           : Time   = 60min
+    param cost               : Money  = 10USD
+    param layer_thickness    : Length = 0.2mm
+    param min_feature_size   : Length = 0.4mm
+    param build_volume       : Solid  = box(200mm, 200mm, 200mm)
+    param max_overhang_angle : Angle  = 45deg
+}
+
+structure def SmallPart {
+    let proc = FdmPrinter()
+    param part : Solid = box(50mm, 50mm, 50mm)
+    constraint FitsBuildVolume(proc: proc, part: part)
+}
+"#;
+
+/// Reproduces defect `followup:10663:esc-10663-3-fitsbuildvolume-notbool`:
+/// the stdlib's `FitsBuildVolume` predicate calls `fits_build_volume`, which
+/// the expression compiler typed as its first argument, a `BoundingBox`, so
+/// every application of it was refused as not a `Bool`. The builtin answers
+/// a `Bool` (docs/prds/v0_6/process-dfm-completion.md section 2.1), and the
+/// application keeps its unit.
+#[test]
+fn an_application_of_fits_build_volume_is_a_bool_and_keeps_its_unit() {
+    let output = accepted(FITS_BUILD_VOLUME);
+    assert_eq!(
+        error_codes(&output),
+        Vec::new(),
+        "an application of FitsBuildVolume reports no error: {:#?}",
+        output.diagnostics
+    );
+    assert!(
+        !output
+            .diagnostics
+            .iter()
+            .any(|d| d.code == Some(DiagnosticCode::ConstraintExpressionNotBool)),
+        "the predicate is a `Bool`: {:#?}",
+        output.diagnostics
+    );
+
+    let listed = output
+        .definitions
+        .get(&entry_definition("SmallPart"))
+        .expect("`SmallPart` is in the list");
+    let applied = applied_constraint(&listed.members);
+    let unit = applied
+        .unit
+        .unwrap_or_else(|| panic!("the application keeps its unit: {applied:#?}"));
+    assert_eq!(listed.units.get(unit).tree.result_type, Type::Bool);
+}
