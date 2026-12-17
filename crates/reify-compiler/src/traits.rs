@@ -78,13 +78,14 @@ fn resolve_trait_member_type_annotation(
     match resolve_type_expr(type_expr, rctx, diagnostics) {
         Some(t) => t,
         None => {
-            // `enum_defs` is this site's PRIVATE enum namespace — `rctx`
-            // carries no enum fallback for trait-member resolution, so the
-            // deferred alias arm in `resolve_type_expr` finds no enum here.
-            // `type AL = Zq` therefore arrives still spelled `AL`, and looking
-            // `AL` up in `enum_defs` misses the enum-ness of its body. Hop the
-            // unresolved-alias chain to the name the body ultimately spells
-            // (task 6259).
+            // `rctx` carries compile_trait's enum fallback, but that fallback
+            // answers bare names only (it is gated on empty type args). This
+            // arm is still the route for the type-args forms it does not
+            // reach: an applied generic enum (`G<Length>`) and a parameterised
+            // alias whose body is an enum (`AL<Int>`). Such an alias arrives
+            // still spelled `AL`, and looking `AL` up in `enum_defs` misses
+            // the enum-ness of its body, so hop the unresolved-alias chain to
+            // the name the body ultimately spells (task 6259).
             //
             // Strictly additive: this fallback runs only after
             // `resolve_type_expr` above already returned `None`, so
@@ -172,6 +173,15 @@ pub(crate) fn compile_trait(
     rctx: &ResolutionCtx,
     diagnostics: &mut Vec<Diagnostic>,
 ) -> CompiledTrait {
+    // The enums the module may name are the enum fallback for every member
+    // annotation of this trait (param, let, assoc-fn signature, assoc-type
+    // default), as they are for a conformer's members in compile_entity, so an
+    // enum may appear as an inner type arg of a parameterized builtin
+    // (`param m : Option<E>`) and trait and conformer resolve it alike (#12211).
+    // `rctx` is shadowed by the derived context for the rest of this function.
+    let enum_fallback = crate::type_resolution::EnumFallback::of(enum_defs);
+    let rctx = &rctx.with_enum_fallback(&enum_fallback);
+
     let mut required_members = Vec::new();
     let mut defaults = Vec::new();
 
@@ -1335,6 +1345,52 @@ mod tests {
                 .iter()
                 .any(|d| d.message == "unresolved type in trait 'T': Pick"),
             "a hidden enum must not type a trait member, got: {diags:?}"
+        );
+    }
+
+    /// `Option<inner>` as a trait-member annotation.
+    fn option_of(inner: reify_ast::TypeExpr) -> reify_ast::TypeExpr {
+        reify_ast::TypeExpr {
+            kind: reify_ast::TypeExprKind::Named {
+                name: "Option".to_string(),
+                type_args: vec![inner],
+            },
+            span: span(),
+        }
+    }
+
+    // #12211: compile_trait resolves its members inside an enum-fallback extent
+    // derived over its module's enums, so an enum nested in a parameterized
+    // builtin types the member; the module's hide set still reaches through it.
+    #[test]
+    fn a_trait_member_type_resolves_a_nameable_enum_inside_option() {
+        let decl = trait_decl(vec![ds_param_member(option_of(named_type("Pick")))]);
+
+        let (compiled, diags) = run_with_enums(
+            &decl,
+            &crate::type_resolution::EnumTable::all_nameable(non_pub_pick()),
+        );
+        assert_eq!(
+            required_param_type(&compiled),
+            Type::Option(Box::new(Type::Enum("Pick".to_string())))
+        );
+        assert!(
+            diags.is_empty(),
+            "a nameable enum inside Option resolves cleanly, got: {diags:?}"
+        );
+
+        // Control: a hidden enum stays unnameable through the builtin.
+        let hidden = crate::type_resolution::EnumTable::new(
+            non_pub_pick(),
+            HashSet::from(["Pick".to_string()]),
+        );
+        let (compiled, diags) = run_with_enums(&decl, &hidden);
+        assert!(required_param_type(&compiled).is_error());
+        assert!(
+            diags
+                .iter()
+                .any(|d| d.message == "unresolved type in trait 'T': Option<Pick>"),
+            "a hidden enum inside Option must not type a trait member, got: {diags:?}"
         );
     }
 }

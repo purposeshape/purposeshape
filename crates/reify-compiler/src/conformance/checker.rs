@@ -10,6 +10,7 @@ use super::shadowed_obligation::{ObligationProvenance, shadowed_structure_name};
 use crate::entity_def_ref::EntityDefRef;
 use crate::expr::compile_expr;
 use crate::functions::compile_assoc_function;
+use crate::member_cell_decls::retype_none_to_declared_option;
 use crate::scope::CompilationScope;
 use crate::trait_requirements::{MergeContext, collect_all_requirements};
 use crate::type_compat::{implicitly_converts_to, type_compatible};
@@ -55,6 +56,26 @@ fn declared_value_type(kind: &DefaultKind) -> Option<&Type> {
         DefaultKind::Let { cell_type, .. } => cell_type.as_ref(),
         DefaultKind::Constraint(_) | DefaultKind::Fn(_) | DefaultKind::AssocType(_) => None,
     }
+}
+
+/// A trait-declared member type that conformance may judge against, or `None` for
+/// `Type::Error`.
+///
+/// compile_trait leaves `Type::Error` only for a member annotation it has already
+/// reported as unresolved. No conformance judgement compares anything against that
+/// type: `type_compat` forbids `Type::Error` on the expected side (task-1918; a debug
+/// build panics in `type_compat::implicitly_converts_to`'s and
+/// `type_compat::type_compatible`'s expected-side debug_asserts), and a mismatch
+/// would only cascade off the root cause. Every site that judges a conformer value
+/// member (`param`, `let`) or an injected default against a trait-declared type goes
+/// through this. Assoc-fn signatures hold the same rule through
+/// [`assoc_fn_sig_has_error`], applied to the trait-side signature as well as the
+/// conformer's at both sites that report a signature mismatch.
+///
+/// Only judgements: the type is still recorded where a default needs a disposition
+/// or a scope slot, which is where `Type::Error` is the anti-cascade sentinel.
+fn resolved_trait_type(declared: &Type) -> Option<&Type> {
+    (!declared.is_error()).then_some(declared)
 }
 
 /// Centralised "annotation wins, else inferred, else Type::Error" rule for let defaults.
@@ -835,6 +856,12 @@ fn render_assoc_fn_sig(sig: &CompiledAssocFnSig) -> String {
 /// `compile_assoc_function` reports the real `UnresolvedType`; this predicate
 /// lets the phase-5 Fn arm skip the spurious `TraitFnSignatureMismatch` so one
 /// root cause yields one diagnostic. (task 3939 δ, reviewer amendment)
+///
+/// Both sites that report a `TraitFnSignatureMismatch` (the phase-5 Fn arm and
+/// the default-override sig-lock in `check_phase_resolve_assoc_fns`) apply it
+/// to BOTH operands: a trait-side signature carries `Type::Error` only for an
+/// annotation compile_trait already reported as `unresolved type in trait`
+/// (#12211).
 fn assoc_fn_sig_has_error(sig: &CompiledAssocFnSig) -> bool {
     sig.return_type == Type::Error || sig.params.contains(&Type::Error)
 }
@@ -967,12 +994,16 @@ pub(super) fn check_phase_resolve_assoc_fns(
         // ζ's dispatch never keys on an entry inconsistent with the diagnostic.
         // The `assoc_fn_sig_has_error` guard suppresses a spurious mismatch when
         // the override's annotation failed to resolve — `compile_assoc_function`
-        // already reported that as `UnresolvedType` (Type::Error anti-cascade).
+        // already reported that as `UnresolvedType` (Type::Error anti-cascade) —
+        // and, on the trait side, when the default's own annotation failed to
+        // resolve, which compile_trait reported as `unresolved type in trait`
+        // (#12211).
         // Reuse `default_sig` derived above — no second call to derive_assoc_fn_sig_silent.
         if is_override
             && let Some(actual_sig) = structure_fn_sigs.get(fn_name)
             && *actual_sig != default_sig
             && !assoc_fn_sig_has_error(actual_sig)
+            && !assoc_fn_sig_has_error(&default_sig)
         {
             diagnostics.push(
                 Diagnostic::error(format!(
@@ -1169,6 +1200,10 @@ pub(super) fn check_phase_resolve_assoc_types(
 /// `type_compat.rs:3–26`), so a single root-cause diagnostic suppresses the cascade
 /// "type mismatch" that would otherwise appear here.
 ///
+/// The trait side is the opposite operand: a trait-declared `Type::Error` may not be
+/// passed as the expected type at all, so the requirements loop and the
+/// defaulted-member collision loop both skip it through [`resolved_trait_type`].
+///
 /// ## Allocation note
 ///
 /// `.get(&(req.name.clone(), kind))` allocates a `String` per lookup because
@@ -1290,7 +1325,15 @@ pub(super) fn check_phase_check_members_against_requirements(
                         // error and mislead (the sig "differs" only because
                         // resolution failed). Mirrors the `Type::Error`
                         // anti-cascade convention documented on this phase.
-                        if actual_sig != expected_sig && !assoc_fn_sig_has_error(actual_sig) {
+                        //
+                        // The trait side is skipped alike: a requirement sig
+                        // carrying `Type::Error` was reported as `unresolved type
+                        // in trait` when the trait compiled, so a mismatch
+                        // against it would only cascade (#12211).
+                        if actual_sig != expected_sig
+                            && !assoc_fn_sig_has_error(actual_sig)
+                            && !assoc_fn_sig_has_error(expected_sig)
+                        {
                             diagnostics.push(
                                 Diagnostic::error(format!(
                                     "associated function '{}' provided by structure '{}' has \
@@ -1338,16 +1381,11 @@ pub(super) fn check_phase_check_members_against_requirements(
                 continue;
             }
         };
-        // Anti-cascade guard: if the requirement's expected type is Type::Error,
-        // the root-cause UnresolvedType diagnostic was already emitted when the
-        // trait was compiled (e.g. `trait T { param x : Bogus }` where `Bogus`
-        // is unknown). Calling `implicitly_converts_to(actual, Error)` would
-        // trigger the debug_assert in type_compat.rs:66 (consumer-side Error
-        // indicates a call-site bug). Skip the conformance check for this
-        // requirement — no secondary "type mismatch for trait member" is useful.
-        if expected_type.is_error() {
+        // An unresolved trait annotation was reported when the trait compiled;
+        // see `resolved_trait_type`.
+        let Some(expected_type) = resolved_trait_type(expected_type) else {
             continue;
-        }
+        };
         // Route the structure-member lookup to the kind-appropriate map.
         // A `param` requirement is satisfied only by a structure `param` member;
         // a `let` requirement only by a structure `let` member.  This prevents a
@@ -1512,8 +1550,11 @@ pub(super) fn check_phase_check_members_against_requirements(
         // An unannotated let has no declared type, and pre-register Pass 2 never infers one
         // for a name the conformer declares — mirroring structure_let_members, which holds
         // only annotated conformer lets. Closing this gap would require compiling the
-        // trait-let expression against the conformer scope — deferred.
-        let Some(trait_declared_type) = declared_value_type(&default.kind) else {
+        // trait-let expression against the conformer scope — deferred. An unresolved
+        // trait annotation is not judged either: see `resolved_trait_type`.
+        let Some(trait_declared_type) =
+            declared_value_type(&default.kind).and_then(resolved_trait_type)
+        else {
             continue;
         };
         let conformer_type = structure_param_members
@@ -1629,7 +1670,9 @@ pub(super) fn check_phase_inject_defaults(
                 let default_expr = default_decl.default.as_ref().map(|expr| {
                     let origin = trait_origin_enum_table(ctx, idx, trait_home_enums, enum_defs);
                     let enum_defs = origin.as_ref().unwrap_or(enum_defs);
-                    compile_expr(expr, scope, enum_defs, functions, diagnostics)
+                    let mut compiled = compile_expr(expr, scope, enum_defs, functions, diagnostics);
+                    retype_none_to_declared_option(&mut compiled, cell_type);
+                    compiled
                 });
 
                 value_cells.push(ValueCellDecl {
@@ -1666,10 +1709,15 @@ pub(super) fn check_phase_inject_defaults(
                 };
 
                 let compiled_expr = match cell_type {
-                    Some(_) => {
+                    Some(annotation_ty) => {
                         let origin = trait_origin_enum_table(ctx, idx, trait_home_enums, enum_defs);
                         let enum_defs = origin.as_ref().unwrap_or(enum_defs);
-                        compile_expr(&let_decl.value, scope, enum_defs, functions, diagnostics)
+                        let mut compiled =
+                            compile_expr(&let_decl.value, scope, enum_defs, functions, diagnostics);
+                        // Before the annotation check below: a `none` takes the
+                        // annotated Option type, as it does on a structure let.
+                        retype_none_to_declared_option(&mut compiled, annotation_ty);
+                        compiled
                     }
                     None => match pre.take_inferred_let(name) {
                         Some(compiled_expr) => compiled_expr,
@@ -1698,8 +1746,9 @@ pub(super) fn check_phase_inject_defaults(
                 // esc-1834-58 for the trade-off; the requirement-vs-member sites inside
                 // `check_phase_check_members_against_requirements` keep the stricter
                 // `implicitly_converts_to` because they compare two annotated types
-                // (no Int-literal source).
-                if let Some(annotation_ty) = cell_type
+                // (no Int-literal source). An unresolved annotation is not judged:
+                // see `resolved_trait_type`.
+                if let Some(annotation_ty) = cell_type.as_ref().and_then(resolved_trait_type)
                     && !type_compatible(annotation_ty, &compiled_expr.result_type)
                 {
                     diagnostics.push(
