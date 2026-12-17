@@ -213,7 +213,7 @@ Until that merge is on main, the probe inside each command prints nothing and `g
 
 Q1, Q2 and Q3's "on the thread that made it" are shown failing only on records fed by hand. The seats that read the core for this check, and the critic of its design, each looked for a small edit of the core that releases a thing twice, early, or on another thread and is recorded so, and found none: a release is sent only from a `Held`'s drop, once, to the thread the section ran on. Q4 and B2 have no wrong kind: a release that never runs, and a poll that is not owed, are the core's doing, so they are shown on broken copies of the core only.
 
-**Broken copies of the core.** Each row below was applied to `crates/reify-eval-core/src/` as a scratch change on 2026-12-16 or 2026-12-17, a test binary was built from it, the check was run (`released_once::`, under a time limit), and the change was dropped. "Does not end" means the named tests were still running at the limit and the run was stopped.
+**Broken copies of the core.** Each row below was applied to `crates/reify-eval-core/src/` as a scratch change on 2026-12-16 or 2026-12-17, a test binary was built from it, the check was run (`released_once::`, under a time limit), and the change was dropped. "Does not end" means the named tests were still running at the limit and the run was stopped. Of the 26 changes, 19 fail a rule, 5 show only as a run that does not end, and 2 pass (the second table).
 
 | Scratch change | Outcome |
 |---|---|
@@ -227,7 +227,7 @@ Q1, Q2 and Q3's "on the thread that made it" are shown failing only on records f
 | `ReleaseHome::send` sends a release without counting it | **Q4 and Q6** where a drain returned before the release ran (which sessions is a matter of timing), then **does not end** |
 | `serve` ends its thread at the stop, without waiting for what it made to be released | **Q3, Q9, Q11 and Q6**: past the core, the two gated drops of a core, the reach walk and the test of finding F1 |
 | `Resources::drop` always waits for its threads | **does not end**: past the core and the reach walk, in the core's drop |
-| `trim::is_kept` lets a result go while one holder beside the store still holds it | **Q7** in the walk of every order: "was let go ..., and the model says the store still hold it" |
+| `trim::is_kept` lets a result go while one holder beside the store still holds it | **Q7** in the walk of every order ("was let go ..., and the model says the store still hold it"), the walk that keeps the referring result's answer, the dead-resource walk and the reach walk |
 | `prune` drops the index of a snapshot the host still holds | **Q7** in the walk of every order and in the dead-resource walk |
 | `Held::deref` makes no reach check | **Q10** in the reach walk: the box was used outside its reach |
 | `refuse_unreached` also refuses a resource of another core in the same reach | **Q10** in the reach walk (never used inside its reach; told a failure, not its volume), and the test of finding F1 fails on its first assertion |
@@ -239,9 +239,9 @@ Q1, Q2 and Q3's "on the thread that made it" are shown failing only on records f
 | `finish` reads an answered node's waits without releasing them | **B3**: the core panics, "a reading is answered once every node it awaits is" |
 | `ensure` starts a second lookup for a node already in progress | **B4** in the bookkeeping walk: two runs started and one dropped while the demand stood |
 | `resources` is no longer the last field of `Executor`, so the resources are stopped before the undelivered products are dropped | **Q11** (with Q9 and Q6) in `a_core_dropped_with_a_product_taken_in_and_undelivered_is_clean_when_the_drop_returns`: the box is released after the drop has returned |
-| `prune` never drops an index | **Q6 and Q7**: a snapshot the host let go of keeps its boxes held |
-| `Intermediates::forget` forgets nothing | **Q6** in the in-flight walk and its named sessions: a partial result that carries boxes keeps them held |
-| `trim::unkept` removes nothing | **Q6 and Q7**: the store never lets go |
+| `prune` never drops an index | **Q6 and Q7** in nine tests: a snapshot the host let go of keeps its boxes held. The test of finding F1 **does not end**: the box it waits to see let go never is |
+| `Intermediates::forget` forgets nothing | **Q6** in the in-flight walk and its named sessions: a partial result that carries boxes keeps them held. **B1** in the bookkeeping walk: "told an intermediate answer stamped run 1, and run 1 was not alive during it" |
+| `trim::unkept` removes nothing | **Q6 and Q7** in nine tests: the store never lets go. The test of finding F1 **does not end**, as above |
 
 Two broken copies pass this check, and are caught by named tests elsewhere, which is why "The rules" claims no more of catalogue entry C31 than it does:
 
