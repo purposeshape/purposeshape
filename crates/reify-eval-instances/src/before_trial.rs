@@ -5,7 +5,10 @@
 //!
 //! Each function gives facts, never what a body answers: a read that failed
 //! is a [`ReadFailed`], which the caller's own `core_seam` turns into its
-//! answer (rule 9 of the solve plan, rule 8 of the instance plan).
+//! answer (rule 9 of the solve plan, rule 8 of the instance plan): the
+//! solve's failure "blocked" naming it ([`ReadFailed::blocked`]), where a
+//! typed step below the instance names it, and otherwise the core's
+//! blocked-by at its ref.
 //!
 //! How an instance is laid out stays this crate's (decision D2). A body
 //! holds its problem as an [`OwnProblem`], which only [`problem`] makes,
@@ -29,6 +32,7 @@ use crate::core_seam::{self, Fate, Read};
 use crate::declarations;
 use crate::guards::{self, GuardReading};
 use crate::problem::{GuardAt, Problem, ProblemUnknown};
+use crate::solve_failure::SolveFailure;
 use crate::step_map;
 
 /// The binding of a solve's declaration that names its own instance.
@@ -48,13 +52,42 @@ pub const BINDINGS: [&str; 2] = [INSTANCE, WRITER];
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReadFailed {
     at: Ref,
+    /// The typed steps of what failed below the solve's instance; none
+    /// where no typed step names it.
+    below: Option<Vec<PathStep>>,
 }
 
 impl ReadFailed {
+    /// The cell at `steps` below the solve's instance failed.
+    fn below(steps: &[Step]) -> Self {
+        Self {
+            at: below_instance(steps),
+            below: Some(steps.iter().flat_map(step_map::typed).collect()),
+        }
+    }
+
+    /// What failed at `at` has no typed step below the solve's instance:
+    /// the instance's own problem, or a name read at its writer.
+    fn untyped(at: Ref) -> Self {
+        Self { at, below: None }
+    }
+
     /// The ref of what failed.
     // G-allow: a solve's body turns it into its answer in its own core_seam (reify-eval-solve, #11840)
     pub fn at(&self) -> &Ref {
         &self.at
+    }
+
+    /// The solve's failure "blocked", naming what failed by its typed steps
+    /// below the solve's instance (PRD 5.8, decision D10): a given
+    /// argument's cell, or a guard's. None where no typed step names it,
+    /// the instance's own problem or a name read at its writer; the body
+    /// then answers the core's blocked-by at [`ReadFailed::at`].
+    // G-allow: a solve's body answers "blocked" with it (reify-eval-solve, #11840)
+    pub fn blocked(&self) -> Option<SolveFailure> {
+        self.below
+            .clone()
+            .map(|by| SolveFailure::Blocked { by })
     }
 }
 
@@ -124,7 +157,9 @@ pub async fn problem(cx: &Cx) -> Result<OwnProblem, ReadFailed> {
         .expect("one read gives one answer")
     {
         Read::Value(problem) => Ok(OwnProblem(problem)),
-        Read::Absent | Read::PresenceUndetermined(_) | Read::Failed => Err(ReadFailed { at }),
+        Read::Absent | Read::PresenceUndetermined(_) | Read::Failed => {
+            Err(ReadFailed::untyped(at))
+        }
     }
 }
 
@@ -150,21 +185,19 @@ pub async fn given(cx: &Cx, problem: &OwnProblem) -> Result<(), ReadFailed> {
         .iter()
         .map(step_map::member)
         .filter(|step| !unknowns.contains(step))
-        .map(|step| below_instance([&step]));
-    let writer = problem
-        .0
-        .outside
-        .writer
-        .iter()
-        .map(|name| Ref::binding(WRITER).step(step_map::member(name)));
-    let at: Vec<Ref> = arguments.chain(writer).collect();
+        .map(|step| ReadFailed::below(&[step]));
+    let writer = problem.0.outside.writer.iter().map(|name| {
+        ReadFailed::untyped(Ref::binding(WRITER).step(step_map::member(name)))
+    });
+    let read: Vec<ReadFailed> = arguments.chain(writer).collect();
+    let at: Vec<Ref> = read.iter().map(|read| read.at.clone()).collect();
     let fates = core_seam::failures_at(cx, &at).await;
-    match at
+    match read
         .into_iter()
         .zip(fates)
         .find(|(_, fate)| *fate == Fate::Failed)
     {
-        Some((failed, _)) => Err(ReadFailed { at: failed }),
+        Some((failed, _)) => Err(failed),
         None => Ok(()),
     }
 }
@@ -214,7 +247,7 @@ async fn holds(cx: &Cx, guard: &GuardAt) -> Held {
             guard: guard.steps.iter().flat_map(step_map::typed).collect(),
             class,
         }),
-        GuardReading::Failed => Held::Other(Presence::Failed(ReadFailed { at })),
+        GuardReading::Failed => Held::Other(Presence::Failed(ReadFailed::below(&guard.steps))),
     }
 }
 
@@ -223,4 +256,55 @@ pub(crate) fn below_instance<'a>(steps: impl IntoIterator<Item = &'a Step>) -> R
     steps
         .into_iter()
         .fold(Ref::binding(INSTANCE), |at, step| at.step(step.clone()))
+}
+
+#[cfg(test)]
+mod tests {
+    use reify_core::{PathName, PathStep};
+    use reify_eval_core::Ref;
+
+    use super::{INSTANCE, ReadFailed, WRITER};
+    use crate::solve_failure::SolveFailure;
+    use crate::step_map;
+    use crate::test_support::member_step;
+
+    /// A given argument's cell and a guard's are named by their typed steps
+    /// below the instance, so a body of the solve crate can answer
+    /// "blocked" naming them without knowing how an instance is laid out.
+    #[test]
+    fn a_failed_cell_below_the_instance_blocks_the_solve_naming_it() {
+        let argument = ReadFailed::below(&[member_step("load")]);
+        assert_eq!(
+            *argument.at(),
+            Ref::binding(INSTANCE).step(member_step("load"))
+        );
+        assert_eq!(
+            argument.blocked(),
+            Some(SolveFailure::Blocked {
+                by: vec![PathStep::Member(PathName::new("load").expect("a name"))],
+            })
+        );
+        let guard = ReadFailed::below(&[member_step("s"), step_map::guard(1)]);
+        assert_eq!(
+            guard.blocked(),
+            Some(SolveFailure::Blocked {
+                by: vec![
+                    PathStep::Member(PathName::new("s").expect("a name")),
+                    PathStep::Guard(1),
+                ],
+            })
+        );
+    }
+
+    /// The instance's own problem and a name read at the writer have no
+    /// typed step below the instance: the body answers the core's
+    /// blocked-by at the ref instead.
+    #[test]
+    fn a_failed_read_no_typed_step_names_gives_no_solve_failure() {
+        let writer = Ref::binding(WRITER).step(member_step("w"));
+        assert_eq!(ReadFailed::untyped(writer.clone()).blocked(), None);
+        assert_eq!(*ReadFailed::untyped(writer.clone()).at(), writer);
+        let problem = Ref::binding(INSTANCE).step(step_map::problem());
+        assert_eq!(ReadFailed::untyped(problem).blocked(), None);
+    }
 }
