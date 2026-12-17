@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 
 use reify_core::{
     ConstraintNodeId, ContentHash, Diagnostic, DiagnosticCode, DiagnosticLabel, DimensionVector,
@@ -42,11 +42,7 @@ use crate::member_cell_decls::{
 };
 use crate::rejected_param_defaults::RejectedParamDefaults;
 use crate::scope::CompilationScope;
-use crate::scope::sub_facts::{
-    ArmMemberMap, SubClusterEntry, cluster_declared_member_names, cluster_port_directions,
-    declared_member_names_from_template, member_type_map_from_template,
-    port_direction_map_from_template, realization_name_set_from_template,
-};
+use crate::scope::sub_facts::{ArmMemberMap, MatchArmSub, SubFacts, member_type_map_from_template};
 use crate::sketch_unsupported;
 use crate::type_compat::{base_enum_name, constraint_arg_type_conforms, type_compatible};
 use crate::type_resolution::{
@@ -986,9 +982,8 @@ pub(crate) fn compile_entity(
     // second MatchArmDeclGroup with the same logical name is skipped wholesale.
     // Mirrors the dup-cluster check in compile_match_arm_decl_group (entity.rs:2038)
     // which keeps the first registration and rejects later same-name clusters.
-    // Without this guard the second cluster's pre-pass would overwrite
-    // scope.sub_component_types / scope.sub_structure_traits / scope.sub_member_types
-    // with the rejected cluster's child-template members — causing spurious
+    // Without this guard the second cluster's pre-pass would overwrite the
+    // scope's sub records with the rejected cluster's child-template members — causing spurious
     // "unknown member" diagnostics on qualified access to the first cluster's sub.
     // (task 2613)
     let mut seen_match_arm_cluster_names: HashSet<String> = HashSet::new();
@@ -1265,9 +1260,8 @@ pub(crate) fn compile_entity(
                 // access) are registered per-arm. Clusters with duplicate logical
                 // names are skipped wholesale — the duplicate-cluster diagnostic is
                 // emitted by compile_match_arm_decl_group in pass 2; skipping the
-                // pre-pass prevents scope.sub_component_types,
-                // scope.sub_structure_traits, and scope.sub_member_types from being
-                // overwritten by the rejected cluster's child-template members.
+                // pre-pass prevents the scope's sub and structure records from
+                // being overwritten by the rejected cluster's child-template members.
                 // "First cluster wins" in the pre-pass is symmetric with "first
                 // cluster wins" in pass 2. (task 2613)
 
@@ -1323,17 +1317,12 @@ pub(crate) fn compile_entity(
                     match_arm_cluster_logical_names.insert(logical_name.to_string(), m.span);
                 }
 
-                let mut arm_children = Vec::with_capacity(m.arms.len());
+                let mut arms: Vec<Option<MatchArmSub<'_>>> = Vec::with_capacity(m.arms.len());
                 for arm in &m.arms {
                     match &*arm.member {
                         reify_ast::MemberDecl::Sub(sub) => {
-                            scope
-                                .sub_component_types
-                                .insert(sub.name.clone(), sub.structure_name.clone());
-                            // Populate sub_structure_traits and sub_member_types so that
-                            // `self.<arm-sub>.<member>` qualified access resolves correctly —
-                            // mirrors the regular Sub pre-pass at entity.rs:594-602.
-                            // (Suggestion 3 from review: match regular Sub pre-pass.)
+                            // Each arm's sub is recorded like a plain sub so that
+                            // `self.<arm-sub>.<member>` qualified access resolves.
                             //
                             // Note: per-arm member-type tracking for match_arm_group_arm_member_types
                             // (task 2373) is now handled inside compile_match_arm_decl_group,
@@ -1343,37 +1332,19 @@ pub(crate) fn compile_entity(
                             // rule as the plain-`Sub` pre-pass below. A bare
                             // `find_template` here is module-only, so an arm sub
                             // targeting a prelude template (`A => sub s :
-                            // DisplayStyle`) left every map below unpopulated.
-                            let child_tmpl = resolve_sub_target_template(
-                                compiled_templates,
-                                prelude,
-                                &sub.structure_name,
-                            );
-                            if let Some(child_tmpl) = child_tmpl {
-                                scope.sub_structure_traits.insert(
-                                    sub.structure_name.clone(),
-                                    child_tmpl.trait_bounds.clone(),
-                                );
-                                // Mirror the regular Sub pre-pass: per-conformer assoc-fn
-                                // keys for the task 3941 ζ dispatch conformance gate.
-                                scope.sub_assoc_fn_keys.insert(
-                                    sub.structure_name.clone(),
-                                    crate::scope::sub_facts::assoc_fn_keys(child_tmpl),
-                                );
-                                scope.sub_member_types.insert(
-                                    sub.name.clone(),
-                                    member_type_map_from_template(child_tmpl),
-                                );
-                                // Populate sub_realization_names for cross-sub geometry diagnostic.
-                                scope.sub_realization_names.insert(
-                                    sub.name.clone(),
-                                    realization_name_set_from_template(child_tmpl),
-                                );
-                            }
-                            arm_children.push(child_tmpl);
+                            // DisplayStyle`) recorded no member facts.
+                            arms.push(Some(MatchArmSub {
+                                sub_name: &sub.name,
+                                structure_name: &sub.structure_name,
+                                child: resolve_sub_target_template(
+                                    compiled_templates,
+                                    prelude,
+                                    &sub.structure_name,
+                                ),
+                            }));
                         }
                         other => {
-                            arm_children.push(None);
+                            arms.push(None);
                             // suggestion 6: only 'sub' arms are supported in task 2372.
                             // Param/Let arms are explicitly rejected here so they are never
                             // inserted into scope.names — preserving the cluster-isolation
@@ -1397,23 +1368,11 @@ pub(crate) fn compile_entity(
                         }
                     }
                 }
-
-                // The maps read to REJECT a dotted connect endpoint — direction
-                // (#7175) and existence (#7880) — are folded over every arm's
-                // child rather than last-write-wins like the per-arm maps above:
-                // no single arm can answer for the cluster. A `None` arm (child
-                // unresolvable, or not a `sub`) reads as "not resolvable here".
-                if let Some(logical_name) = maybe_logical_name {
-                    scope.sub_port_directions.insert(
-                        logical_name.to_string(),
-                        cluster_port_directions(&arm_children),
-                    );
-                    if let Some(names) = cluster_declared_member_names(&arm_children) {
-                        scope
-                            .sub_declared_member_names
-                            .insert(logical_name.to_string(), names);
-                    }
-                }
+                // The port facts read to REJECT a dotted connect endpoint —
+                // direction (#7175) and existence (#7880) — are folded over
+                // every arm's child rather than taken from the last arm:
+                // no single arm can answer for the cluster.
+                scope.record_match_arm_cluster(maybe_logical_name, &arms);
             }
             reify_ast::MemberDecl::Port(port_decl) => {
                 if let Some(first_span) = port_names.get(&port_decl.name) {
@@ -1480,8 +1439,8 @@ pub(crate) fn compile_entity(
                 // `structure_name` (the parser strips the `List` token), and
                 // non-keyed scalar subs use `structure_name` verbatim.
                 //
-                // NOTE: plan premise #5 (3931) asserted `sub_member_types` was
-                // already populated for keyed subs — it was NOT, because
+                // NOTE: plan premise #5 (3931) asserted a keyed sub's member types
+                // were already recorded — they were NOT, because
                 // `find_template("Keyed")` always misses. This resolves the gap.
                 let effective_structure_name = if sub.keyed_members.is_empty() {
                     sub.structure_name.clone()
@@ -1491,24 +1450,17 @@ pub(crate) fn compile_entity(
                         _ => sub.structure_name.clone(),
                     }
                 };
-                // Register sub-component type info for instance qualified access.
-                scope
-                    .sub_component_types
-                    .insert(sub.name.clone(), effective_structure_name.clone());
-                // Single lookup: handle deprecation, sub_structure_traits, and
-                // sub_member_types in one pass over the sub-target templates.
-                //
                 // task 5867: module-first, prelude-fallback. A bare
-                // `find_template` here is module-only, so for a prelude-typed
-                // sub (`sub tol = DimensionalTolerance(…)`) none of the maps
-                // below were populated while `sub_component_types` above always
-                // was — the "forward-declared" shape that makes a relaying
-                // `let` lower to a `RealizationDecl` instead of a value cell.
-                if let Some(child_tmpl) = resolve_sub_target_template(
+                // `find_template` here is module-only, so a prelude-typed sub
+                // (`sub tol = DimensionalTolerance(…)`) was recorded
+                // forward-declared — the shape that makes a relaying `let`
+                // lower to a `RealizationDecl` instead of a value cell.
+                let child = resolve_sub_target_template(
                     compiled_templates,
                     prelude,
                     &effective_structure_name,
-                ) {
+                );
+                if let Some(child_tmpl) = child {
                     // Deprecation check: warn if the referenced structure is @deprecated.
                     if let Some(msg) = deprecation_message(&child_tmpl.annotations) {
                         emit_deprecation_warning(
@@ -1519,92 +1471,20 @@ pub(crate) fn compile_entity(
                             diagnostics,
                         );
                     }
-                    scope.sub_structure_traits.insert(
-                        effective_structure_name.clone(),
-                        child_tmpl.trait_bounds.clone(),
-                    );
-                    // Populate sub_assoc_fn_keys so the TraitMethodCall dispatch arm
-                    // (task 3941 ζ) can verify this conformer actually provides the
-                    // called instance assoc fn before lowering to its per-conformer
-                    // symbol (else a non-conformance → silent Value::Undef). Keyed by
-                    // `effective_structure_name` (the element structure for keyed subs,
-                    // == `sub.structure_name` otherwise) to match the consumer in
-                    // expr.rs, which looks this up by the receiver's resolved conformer
-                    // (StructureRef name == the element structure for `coll["k"]`).
-                    scope.sub_assoc_fn_keys.insert(
-                        effective_structure_name.clone(),
-                        crate::scope::sub_facts::assoc_fn_keys(child_tmpl),
-                    );
-                    // Populate sub_member_types for self.sub.member resolution.
-                    // After GHR-γ (task 3605): geometry-typed params now appear in
-                    // member_type_map_from_template (they have ValueCellDecls), so
-                    // non-collection sub access to a Solid param resolves via the normal
-                    // ValueRef path.  See member_type_map_from_template for details.
-                    scope
-                        .sub_member_types
-                        .insert(sub.name.clone(), member_type_map_from_template(child_tmpl));
-                    // Populate sub_port_directions so a dotted connect endpoint
-                    // (`e1.p`) can be direction-checked against the child's own
-                    // declaration (task #7175). Keyed on the SUB name, like
-                    // sub_member_types — connect.rs resolves from the endpoint's
-                    // base segment, which is the sub name, not the structure name.
-                    scope.sub_port_directions.insert(
-                        sub.name.clone(),
-                        port_direction_map_from_template(child_tmpl),
-                    );
-                    scope.sub_declared_member_names.insert(
-                        sub.name.clone(),
-                        declared_member_names_from_template(child_tmpl),
-                    );
-                    // Populate sub_realization_names for cross-sub geometry diagnostic.
-                    scope.sub_realization_names.insert(
-                        sub.name.clone(),
-                        realization_name_set_from_template(child_tmpl),
-                    );
-                    // External-scope match-arm cluster pre-pass (task 2373):
-                    // copy each cluster from the child template along with
-                    // per-arm member maps so that `<sub>.<cluster>.<inner>`
-                    // can typecheck from outside without re-resolving
-                    // compiled_templates.
-                    if !child_tmpl.match_arm_groups.is_empty() {
-                        let mut clusters: Vec<SubClusterEntry> = Vec::new();
-                        for group in &child_tmpl.match_arm_groups {
-                            let mut per_arm: Vec<ArmMemberMap> =
-                                Vec::with_capacity(group.arms.len());
-                            for arm in &group.arms {
-                                if let Type::StructureRef(arm_struct) = &arm.arm_type {
-                                    // task 5867: module-first, prelude-fallback,
-                                    // so an arm type defined in the prelude does
-                                    // not yield an empty member map here.
-                                    let arm_members: BTreeMap<String, Type> =
-                                        resolve_sub_target_template(
-                                            compiled_templates,
-                                            prelude,
-                                            arm_struct,
-                                        )
-                                        .map(|t| {
-                                            t.value_cells
-                                                .iter()
-                                                .map(|vc| {
-                                                    (vc.id.member.clone(), vc.cell_type.clone())
-                                                })
-                                                .collect()
-                                        })
-                                        .unwrap_or_default();
-                                    per_arm.push((arm_struct.clone(), arm_members));
-                                } else {
-                                    // Non-StructureRef arm types are not produced in v0.1;
-                                    // fall back to an empty entry preserving arm-index alignment.
-                                    per_arm.push((String::new(), BTreeMap::new()));
-                                }
-                            }
-                            clusters.push((group.clone(), per_arm));
-                        }
-                        scope
-                            .sub_match_arm_groups
-                            .insert(sub.name.clone(), clusters);
-                    }
                 }
+                // One record per sub, keyed on the SUB name (connect.rs and
+                // member access resolve from the endpoint's base segment, the
+                // sub name), with the child structure's trait bounds and
+                // assoc-fn keys under `effective_structure_name` — the element
+                // structure for keyed subs, matching the conformer the
+                // TraitMethodCall dispatch arm (task 3941 ζ) looks up for
+                // `coll["k"]`. The child's own match-arm clusters (task 2373)
+                // are copied in so `<sub>.<cluster>.<inner>` typechecks from
+                // outside; their arms resolve module-first, prelude-fallback
+                // too (task 5867).
+                scope.record_sub(&sub.name, &effective_structure_name, child, |name| {
+                    resolve_sub_target_template(compiled_templates, prelude, name)
+                });
                 if sub.is_collection {
                     scope.collection_sub_names.insert(sub.name.clone());
                 }
@@ -2499,14 +2379,12 @@ pub(crate) fn compile_entity(
                 )> = Vec::new();
                 // The *element* structure name for the absent-override diagnostic:
                 // a keyed sub's `sub.structure_name` is the wrapper "Keyed", so use
-                // the resolved element type recorded in the pre-pass
-                // (`sub_component_types` holds `effective_structure_name`, e.g.
+                // the resolved element type recorded in the pre-pass (the sub
+                // record's structure name is `effective_structure_name`, e.g.
                 // "Vent" for `Keyed<Vent>`), falling back to `structure_name`.
                 let element_structure_name = scope
-                    .sub_component_types
-                    .get(&sub.name)
-                    .cloned()
-                    .unwrap_or_else(|| sub.structure_name.clone());
+                    .sub_facts(&sub.name)
+                    .map_or_else(|| sub.structure_name.clone(), |f| f.structure_name().to_owned());
                 for entry in &sub.keyed_members {
                     if !seen_keyed_overrides.insert(entry.key.as_str()) {
                         continue; // keep-first dedupe (mirrors keyed_members)
@@ -2527,7 +2405,7 @@ pub(crate) fn compile_entity(
                         // is silently dropped by `elaborate_child_params_only`
                         // (unfold.rs:336) and the user gets the default with NO
                         // diagnostic (amend, suggestion 1).
-                        match scope.sub_member_types.get(&sub.name) {
+                        match scope.sub_facts(&sub.name).and_then(SubFacts::member_types) {
                             Some(member_map)
                                 if !member_map.contains_key(override_name) =>
                             {
@@ -2605,7 +2483,7 @@ pub(crate) fn compile_entity(
                 //   are reachable.
                 //
                 // Absent-member validation (task 4694, step-6): mirrors the three-case
-                // lookup used by the auto path below (`scope.sub_member_types`):
+                // lookup used by the auto path below (the sub record's member types):
                 //   Case 1 — forward-declared child (None): inject optimistically.
                 //     Typo diagnostics for forward-declared non-auto overrides are
                 //     out of scope — the runtime EFFECT is correct; only the typo
@@ -2637,7 +2515,7 @@ pub(crate) fn compile_entity(
                         );
                         continue;
                     }
-                    match scope.sub_member_types.get(&sub.name) {
+                    match scope.sub_facts(&sub.name).and_then(SubFacts::member_types) {
                         None => {
                             // Case 1: forward-declared child — inject optimistically.
                             let compiled_override = compile_expr(
@@ -2730,7 +2608,7 @@ pub(crate) fn compile_entity(
                     let Some(free) = extract_auto_free(arg_expr) else {
                         continue;
                     };
-                    match scope.sub_member_types.get(&sub.name) {
+                    match scope.sub_facts(&sub.name).and_then(SubFacts::member_types) {
                         None => {
                             // Case 1: forward-declared child — defer to post-pass.
                             pending_sub_override_autos.push(PendingSubOverrideAuto {
@@ -2816,21 +2694,21 @@ pub(crate) fn compile_entity(
                     };
                     // Three-case lookup (task 3806, step 10):
                     //
-                    // Case 1 — forward-declared child: `sub_component_types` contains
-                    //   the sub name (registered unconditionally at line ~836) but
-                    //   `sub_member_types` does NOT (populated only when the child
-                    //   template is already in `compiled_templates`).  Defer: push a
+                    // Case 1 — forward-declared child: the sub has a record (one is
+                    //   recorded for every sub in the pre-pass) but no member types
+                    //   (recorded only when the child template is already in
+                    //   `compiled_templates`).  Defer: push a
                     //   `PendingSubOverrideAuto` so the post-pass can re-resolve once
                     //   all templates are compiled.  Emit NO error here.
                     //
-                    // Case 2 — child present but member absent: `sub_member_types`
-                    //   has the child's map but the member name is not in it.  This is
+                    // Case 2 — child present but member absent: the record has the
+                    //   child's member types but the member name is not in them.  This is
                     //   a genuine "no such param" error — emit it now (once per distinct
                     //   absent member name; duplicates suppressed via `reported_absent`).
                     //
                     // Case 3 — child present and member found: push the scoped Auto
                     //   `ValueCellDecl` inline (original behavior from step 4).
-                    match scope.sub_member_types.get(&sub.name) {
+                    match scope.sub_facts(&sub.name).and_then(SubFacts::member_types) {
                         None => {
                             // Case 1: forward-declared child — defer.
                             pending_sub_override_autos.push(PendingSubOverrideAuto {
@@ -5031,7 +4909,7 @@ pub(crate) struct AutoClause {
 /// when the **child structure is forward-declared** (parent compiled before
 /// child).
 ///
-/// During `compile_entity`, `scope.sub_member_types` is only populated when the
+/// During `compile_entity`, a sub's member types are only recorded when the
 /// child template is already in `compiled_templates`.  When the child is
 /// forward-declared, the member-type lookup returns `None` — but this is NOT a
 /// "no such param" error: the child may well have that param once compiled.

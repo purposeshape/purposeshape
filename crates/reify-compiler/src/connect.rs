@@ -9,6 +9,7 @@ use reify_ir::{CompiledExpr, CompiledFunction, StructuralReason, Value};
 use crate::expr::{compile_expr, extract_auto_free};
 use crate::port_path::{Endpoint, EndpointTarget};
 use crate::scope::CompilationScope;
+use crate::scope::sub_facts::SubFacts;
 use crate::trait_bounds::trait_satisfies;
 use crate::types::{
     CompiledConnection, CompiledConstraint, CompiledPort, CompiledTrait, GuardState,
@@ -198,10 +199,10 @@ pub(crate) struct ConnectInput<'a> {
 ///   undefined-port check in `report_undefined_endpoints`.
 /// * `NamedMember` / `ElementMember` with one member — a port on a sub
 ///   (`sub.p`) or on one element of a collection or keyed sub (`vents[0].inlet`,
-///   `vents["intake"].inlet`, the `forall` element). Read from
-///   `scope.sub_port_directions`, which the entity Sub pre-pass populated from
-///   the sub's resolved child template and keys on the SUB name: every element
-///   shares the sub's child template.
+///   `vents["intake"].inlet`, the `forall` element). Read from the sub's
+///   record (`SubFacts::port_direction`), which the entity Sub pre-pass filled
+///   from the sub's resolved child template and keys on the SUB name: every
+///   element shares the sub's child template.
 /// * `Element`, which names no port, and any deeper member path — `None`.
 ///
 /// `None` means "this compile cannot see the port's declaration", NOT "the
@@ -226,7 +227,7 @@ pub(crate) struct ConnectInput<'a> {
 ///     same sub NAME, so the pre-pass folds the arms to their intersection and
 ///     drops the contested port rather than answering with whichever arm
 ///     happened to compile last — see `cluster_port_directions` in
-///     `entity.rs`. Arms that AGREE resolve normally and are checked.
+///     `scope/sub_facts.rs`. Arms that AGREE resolve normally and are checked.
 fn endpoint_direction(
     ctx: &ConnectContext,
     endpoint: &Endpoint,
@@ -238,7 +239,7 @@ fn endpoint_direction(
             let [port] = members.as_slice() else {
                 return None;
             };
-            ctx.scope.sub_port_directions.get(sub)?.get(port).copied()
+            ctx.scope.sub_facts(sub)?.port_direction(port)
         }
         EndpointTarget::Element => None,
     }
@@ -251,9 +252,9 @@ fn endpoint_direction(
 /// * A member hung off a root that is not declared (see `names_declared_root`):
 ///   `ghost.outlet`, `ghost[0].outlet`, or `s.end` where `s` is a `let`.
 /// * A member below a declared sub or a sub's element that the sub's resolved
-///   child does not declare (#7880). A sub with no `sub_declared_member_names`
-///   entry is NOT a finding — per that map's absence contract its child is not
-///   resolvable here, so the endpoint is left unchecked. A member of an own
+///   child does not declare (#7880). A sub with no declared member names
+///   (`SubFacts::declared_member_names` is `None`) is NOT a finding — its child
+///   is not resolvable here, so the endpoint is left unchecked. A member of an own
 ///   port (`p.d`) is left unchecked too.
 fn names_undefined_port(ctx: &ConnectContext, endpoint: &Endpoint) -> bool {
     match endpoint.target() {
@@ -271,12 +272,12 @@ fn names_undefined_port(ctx: &ConnectContext, endpoint: &Endpoint) -> bool {
 /// Whether `root` is declared on this entity: any sub, or, when
 /// `may_be_own_port`, one of the entity's own ports.
 ///
-/// Reads the entity pre-pass sets (`sub_component_types`, `port_names`), which
+/// Reads what the entity pre-pass records (sub records, `port_names`), which
 /// cover the whole entity before any connect compiles, so a sub whose child is
 /// declared later in the module (#7374), a trait-typed sub and a match-arm
 /// cluster are all declared, whatever their resolution.
 fn names_declared_root(ctx: &ConnectContext, root: &str, may_be_own_port: bool) -> bool {
-    ctx.scope.sub_component_types.contains_key(root)
+    ctx.scope.sub_facts(root).is_some()
         || (may_be_own_port && ctx.scope.port_names.contains(root))
 }
 
@@ -287,8 +288,8 @@ fn names_undeclared_member(ctx: &ConnectContext, sub: &str, members: &[String]) 
         return false;
     };
     ctx.scope
-        .sub_declared_member_names
-        .get(sub)
+        .sub_facts(sub)
+        .and_then(SubFacts::declared_member_names)
         .is_some_and(|declared| !declared.contains(member))
 }
 
@@ -414,7 +415,7 @@ fn denotes_one_occurrence(
 ///   that does not exist;
 /// * a bare collection name, which `chain_hops` has already refused — checked
 ///   again here so this function never infers for one on its own;
-/// * a `sub_port_directions` MISS — per that map's absence contract "not
+/// * a sub with no port facts (`SubFacts::port_directions` is `None`) — "not
 ///   resolvable at this point in the compile", covering a typo and a child
 ///   declared later in the module (#7374), where the silent pass is deliberate.
 ///
@@ -446,7 +447,7 @@ fn resolve_chain_endpoint(
         Some(ChainElementSub::Indexed(sub)) if names_many_occurrences(ctx, sub) => sub,
         _ => return Some(elem.clone()),
     };
-    let Some(child_ports) = ctx.scope.sub_port_directions.get(sub) else {
+    let Some(child_ports) = ctx.scope.sub_facts(sub).and_then(SubFacts::port_directions) else {
         return Some(elem.clone());
     };
     let declared_in = |wanted: reify_core::PortDirection| -> Vec<&str> {

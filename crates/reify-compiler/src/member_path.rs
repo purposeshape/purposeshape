@@ -533,7 +533,7 @@ pub(crate) fn resolve_member_path(
 /// Type the chain's innermost node — the only place this resolver looks at a
 /// non-`MemberAccess` AST form.
 ///
-/// `scope.names` is consulted BEFORE `scope.sub_component_types`: a name
+/// `scope.names` is consulted BEFORE the scope's sub records: a name
 /// registered as a value shadows a same-named sub, matching the lookup order the
 /// existing `expr.rs` identifier arm uses.
 fn root_binding(expr: &reify_ast::Expr, scope: &CompilationScope) -> Option<RootBinding> {
@@ -560,10 +560,9 @@ fn root_binding(expr: &reify_ast::Expr, scope: &CompilationScope) -> Option<Root
         });
     }
     scope
-        .sub_component_types
-        .get(name.as_str())
-        .map(|structure| RootBinding {
-            ty: Type::StructureRef(structure.clone()),
+        .sub_facts(name.as_str())
+        .map(|facts| RootBinding {
+            ty: Type::StructureRef(facts.structure_name().to_owned()),
             // `self.X` ≡ `X` (spec §8.6): a bare sub root names the same scoped
             // entity the `self.`-prefixed form does.
             scoped_entity: Some(format!("{}.{}", scope.entity_name, name)),

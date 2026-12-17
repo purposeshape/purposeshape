@@ -146,7 +146,7 @@ pub const WILDCARD_STRUCTURE_KIND: &str = reserved_names::WILDCARD_STRUCTURE_KIN
 pub use port_path::{ElementIndex, PortPath, PortRoot};
 pub use prelude_context::PreludeContext;
 #[doc(hidden)]
-pub use scope::sub_facts::{ArmMemberMap, ResolvedSub, SubClusterEntry, assoc_fn_keys};
+pub use scope::sub_facts::{ArmMemberMap, ResolvedSub, SubClusterEntry};
 #[doc(hidden)]
 pub use scope::{AssocFnDispatchCandidate, CompilationScope};
 #[doc(hidden)]

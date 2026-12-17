@@ -139,8 +139,8 @@ pub(crate) fn phase_entities(
 
     // task 5867: prelude templates keyed by name for SUB-TARGET resolution
     // (`types::resolve_sub_target_template`), which the `Sub` pre-passes in
-    // `entity.rs` consult to populate `sub_member_types` /
-    // `sub_realization_names` / `sub_structure_traits` / `sub_assoc_fn_keys`.
+    // `entity.rs` consult to record each sub's facts (`CompilationScope::record_sub`,
+    // `record_match_arm_cluster`).
     //
     // This one carries NO `EntityKind` filter, and must not: sub targets may be
     // occurrences — `sub o = STLOutput(…)` is a shipped shape (reify-cli's

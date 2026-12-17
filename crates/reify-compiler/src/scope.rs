@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::rc::Rc;
 
 use reify_core::{DimensionVector, Type, ValueCellId};
@@ -11,9 +11,7 @@ use crate::units::UnitRegistry;
 
 pub(crate) mod sub_facts;
 
-use sub_facts::{
-    ArmMemberMap, MatchArmSub, ResolvedSub, StructureFacts, SubClusterEntry, SubFacts, SubPorts,
-};
+use sub_facts::{ArmMemberMap, MatchArmSub, ResolvedSub, StructureFacts, SubFacts, SubPorts};
 
 // --- Compilation context ---
 
@@ -244,31 +242,6 @@ pub struct CompilationScope<'u> {
     /// intra-trait overloads and two-trait same-name disambiguation.)
     pub trait_assoc_fn_overloads:
         HashMap<String, HashMap<String, Vec<AssocFnDispatchCandidate>>>,
-    /// Sub-component type map: sub_name → structure_name.
-    /// Used to resolve instance qualified access (sub.(Trait::member)).
-    pub sub_component_types: HashMap<String, String>,
-    /// Trait bounds per structure name: structure_name → [trait_names].
-    /// Used to verify a sub-component implements a given trait.
-    pub sub_structure_traits: HashMap<String, Vec<String>>,
-    /// Per-known-sub structure → the set of `(declaring_trait, fn_name)` instance
-    /// associated functions the conformer actually provides — i.e. the exact keys
-    /// of its compiled `TopologyTemplate.assoc_fns` table (task 3941 ζ).
-    ///
-    /// Populated in the entity.rs Sub pre-pass from the child template's
-    /// `assoc_fns`, mirroring `sub_structure_traits` / `sub_member_types`. The
-    /// `ExprKind::TraitMethodCall` dispatch arm consults it to verify the receiver's
-    /// conformer genuinely provides `(trait, method)` BEFORE lowering to the
-    /// per-conformer symbol `instance_assoc_fn_symbol(conformer, trait, method)`.
-    /// Without this gate, `obj.(Trait::m)()` on a structure that does NOT conform to
-    /// `Trait` (even though `Trait::m` exists globally) would lower to a symbol the
-    /// post-entity registration never emits and silently evaluate to `Value::Undef`
-    /// (reviewer amendment, robustness).
-    ///
-    /// Keyed by the **declaring trait** recorded in `CompiledAssocFn.trait_name`
-    /// (which the conformance checker resolves across the refinement chain), so a
-    /// refinement-inherited fn `obj.(Parent::m)()` validates correctly — unlike the
-    /// direct-only `sub_structure_traits` bound list.
-    pub sub_assoc_fn_keys: HashMap<String, std::collections::HashSet<(String, String)>>,
     /// Meta block entries for the current entity: key → value.
     pub meta_entries: HashMap<String, String>,
     /// Whether the entity declared a `meta { }` block (even if empty).
@@ -360,76 +333,6 @@ pub struct CompilationScope<'u> {
     /// Whether this scope is an entity (structure or occurrence) scope where `self` is valid.
     /// False for function and purpose scopes, where `self` must produce an "unresolved name" error.
     pub is_entity_scope: bool,
-    /// Member types for all sub-components: sub_name → { member_name → Type }.
-    /// Populated for both collection and non-collection subs to resolve self.sub.member
-    /// chains and instance qualified access.
-    /// Inner map is BTreeMap so iteration order is lexicographic — this makes bare
-    /// collection-sub identifier resolution (expr.rs: members.iter().next()) deterministic.
-    pub sub_member_types: HashMap<String, BTreeMap<String, Type>>,
-    /// Named realizations (geometry-producing members lowered as `RealizationDecl`s)
-    /// per sub-component: sub_name → set of realization names.
-    ///
-    /// Geometry-typed params (`param x : Solid = <geom>`) and geometry lets
-    /// (`let x = box(...)`) are both lowered as `RealizationDecl`s and therefore
-    /// never appear in `value_cells` — so `sub_member_types[sub][member]` returns
-    /// `None` for them, triggering the "unknown member" fallback.
-    ///
-    /// This side-map lets `member_access.rs` distinguish "the member genuinely does not
-    /// exist" from "the member is a realization on the child template, but
-    /// cross-sub geometry access is not yet supported in v0.1".  When the lookup
-    /// in `sub_member_types` misses but `sub_realization_names[sub]` contains the
-    /// member name, `member_access.rs` emits the specific cross-sub geometry diagnostic via
-    /// `make_poison_literal` rather than the generic "unknown member" fallback.
-    ///
-    /// `BTreeSet` (not `HashSet`) for deterministic iteration, mirroring the
-    /// precedent of `sub_member_types`' inner `BTreeMap`.
-    pub sub_realization_names: HashMap<String, BTreeSet<String>>,
-    /// Declared port directions per sub-component: sub_name → { port_name →
-    /// direction }.
-    ///
-    /// A fifth sibling of `sub_member_types` / `sub_realization_names`,
-    /// populated at both Sub pre-pass sites (plain subs and match-arm subs)
-    /// from the same resolved child template those maps use, so it inherits
-    /// that resolution's module-first/prelude-fallback rule and its `Keyed<T>`
-    /// element unwrapping for free.
-    ///
-    /// Read by `connect.rs` so that a DOTTED connect endpoint (`e1.p`) can be
-    /// direction-checked against the child's declaration. Before this map
-    /// existed, `compile_connection` could only see the own entity's ports, so
-    /// every dotted endpoint was silently unchecked (task #7175).
-    ///
-    /// ABSENCE CONTRACT: a missing sub key, or a missing port key within a
-    /// present sub, means "this port's declaration is not resolvable at this
-    /// point in the compile". Three causes, all silent by design: the child
-    /// structure is declared later in the module (task #7374); the named member
-    /// is not a port at all (a name the child declares as nothing at all is
-    /// diagnosed separately via `sub_declared_member_names`); or the sub is a
-    /// match-arm cluster whose arms disagree about that port's direction, which
-    /// `cluster_port_directions` (entity.rs) folds out rather than answering
-    /// with one arbitrary arm. A miss does NOT mean the direction is `Bidi` —
-    /// consumers must treat it as "unknown" and decline to check, never as a
-    /// default direction.
-    ///
-    /// `BTreeMap` inner for deterministic iteration, matching the
-    /// `sub_member_types` precedent.
-    pub sub_port_directions: HashMap<String, BTreeMap<String, reify_core::PortDirection>>,
-    /// Every member name a sub's resolved child template declares (see
-    /// `declared_member_names_from_template`): sub_name → names. Populated
-    /// beside `sub_port_directions` in the Sub pre-pass and read by
-    /// `connect.rs` to tell a dotted endpoint naming NOTHING (#7880) from one
-    /// naming a non-port member.
-    ///
-    /// ABSENCE CONTRACT: a missing key means the child is not resolvable here,
-    /// so do not check — a child declared later (#7374), a sub typed by a
-    /// trait or type param, or a match-arm cluster with an unresolvable or
-    /// non-`sub` arm. A present key is the COMPLETE set; for a match-arm
-    /// cluster, the union over its arms (`cluster_declared_member_names`).
-    ///
-    /// Complete over what the child template RECORDS, which can fall short of
-    /// its source: a `port` inside the child's `where { }` block is dropped by
-    /// `compile_guarded_members` without a diagnostic, so an endpoint naming it
-    /// reads as undefined here.
-    pub sub_declared_member_names: HashMap<String, BTreeSet<String>>,
     /// Whether the current structure has at least one geometry-producing let binding
     /// (e.g., `let shape = box(...)`). Used to gate @face/@edge selectors at compile time.
     pub has_geometry: bool,
@@ -466,29 +369,15 @@ pub struct CompilationScope<'u> {
     /// template.
     ///
     /// Used by `expr.rs` to type-check nested `self.<cluster>.<inner>`
-    /// access on a per-arm basis: the merged `sub_member_types[group]` map
-    /// only retains the last arm's members (last write wins), so per-arm
-    /// differentiation requires this parallel map.
+    /// access on a per-arm basis: the cluster's sub record
+    /// ([`Self::sub_facts`]) only retains the last resolved arm's members, so
+    /// per-arm differentiation requires this parallel map.
     ///
     /// Populated in `compile_match_arm_decl_group` (entity.rs) on the success
     /// path, atomically with `register_match_arm_group` — the producer-side
     /// invariant `match_arm_groups.keys() == match_arm_group_arm_member_types.keys()`
     /// is enforced by an unconditional `assert!` in `compile_entity` (task 2872).
     pub match_arm_group_arm_member_types: HashMap<String, Vec<ArmMemberMap>>,
-    /// External-scope match-arm clusters declared on each sub's child
-    /// structure (task 2373).
-    ///
-    /// Keyed by sub name (e.g. `bolt`); the value is a list of
-    /// `(GuardedDeclGroup, per_arm_member_maps)` for each cluster on that
-    /// sub's child template. The per-arm member maps are
-    /// `(structure_name, member_types)` in arm-order, mirroring
-    /// `match_arm_group_arm_member_types`.
-    ///
-    /// Used by `expr.rs` to type-check `<sub>.<cluster>` (synthetic Union)
-    /// and `<sub>.<cluster>.<inner>` (common-field lookup, missing-arm
-    /// diagnostics) from outside the sub's structure. Populated in the
-    /// entity.rs Sub pre-pass.
-    pub sub_match_arm_groups: HashMap<String, Vec<SubClusterEntry>>,
     /// Which compile expressions get in this scope. `Existing` from [`Self::new`];
     /// only `source_unit::compile_source_unit` sets the source-unit mode, and
     /// every scope derived from it by a clone inherits it.
@@ -519,9 +408,6 @@ impl<'u> CompilationScope<'u> {
             type_param_bounds: HashMap::new(),
             trait_member_types: HashMap::new(),
             trait_assoc_fn_overloads: HashMap::new(),
-            sub_component_types: HashMap::new(),
-            sub_structure_traits: HashMap::new(),
-            sub_assoc_fn_keys: HashMap::new(),
             meta_entries: HashMap::new(),
             has_meta_block: false,
             unit_registry: None,
@@ -529,14 +415,9 @@ impl<'u> CompilationScope<'u> {
             unavailable_local_template_names: None,
             fns_with_pending_defaults: None,
             is_entity_scope: false,
-            sub_member_types: HashMap::new(),
-            sub_realization_names: HashMap::new(),
-            sub_port_directions: HashMap::new(),
-            sub_declared_member_names: HashMap::new(),
             has_geometry: false,
             match_arm_groups: BTreeMap::new(),
             match_arm_group_arm_member_types: HashMap::new(),
-            sub_match_arm_groups: HashMap::new(),
             purpose_param_names: HashSet::new(),
             expr_mode: ExprMode::Existing,
             subs: HashMap::new(),
@@ -900,13 +781,12 @@ impl<'u> CompilationScope<'u> {
     /// Returns `true` when `self.<sub_name>.<member>` should lower to a
     /// cross-sub geometry handle on the compile side.
     ///
-    /// The predicate is `has_realization || forward_declared` where:
-    /// * `has_realization` — `sub_realization_names[sub_name]` contains `member`.
-    /// * `forward_declared` — the sub is registered in `sub_component_types`
-    ///   but its `sub_member_types` entry has not yet been populated (parent
-    ///   template compiled before child template; see the forward-declared
-    ///   optimism rationale in `try_resolve_cross_sub_geometry_value_ref` and
-    ///   `try_resolve_cross_sub_geom_ref`).
+    /// The predicate holds when `sub_name` has a sub record and either
+    /// [`SubFacts::has_realization`] holds for `member` or the record
+    /// [`SubFacts::is_forward_declared`] (parent template compiled before
+    /// child template; see the forward-declared optimism rationale in
+    /// `try_resolve_cross_sub_geometry_value_ref` and
+    /// `try_resolve_cross_sub_geom_ref`).
     ///
     /// Centralizes the predicate so the two compile-side call sites cannot
     /// drift apart:
@@ -924,13 +804,8 @@ impl<'u> CompilationScope<'u> {
         sub_name: &str,
         member: &str,
     ) -> bool {
-        let has_realization = self
-            .sub_realization_names
-            .get(sub_name)
-            .is_some_and(|s| s.contains(member));
-        let forward_declared = self.sub_component_types.contains_key(sub_name)
-            && !self.sub_member_types.contains_key(sub_name);
-        has_realization || forward_declared
+        self.sub_facts(sub_name)
+            .is_some_and(|f| f.has_realization(member) || f.is_forward_declared())
     }
 }
 

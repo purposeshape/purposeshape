@@ -361,7 +361,7 @@ pub(crate) fn member_type_map_from_template(tmpl: &TopologyTemplate) -> BTreeMap
 /// - Geometry let: [`SubFacts::member_type`] misses but
 ///   [`SubFacts::has_realization`] holds → `CrossSubGeometryRef` path.
 /// - Genuinely missing: neither → "unknown member" error.
-pub(crate) fn realization_name_set_from_template(tmpl: &TopologyTemplate) -> BTreeSet<String> {
+fn realization_name_set_from_template(tmpl: &TopologyTemplate) -> BTreeSet<String> {
     tmpl.realizations
         .iter()
         .filter_map(|r| r.name.clone())
@@ -375,7 +375,7 @@ pub(crate) fn realization_name_set_from_template(tmpl: &TopologyTemplate) -> BTr
 /// Only declared ports are projected. A sub member that is not a port is simply
 /// absent, which [`SubPorts`]' absence contract reads as "not resolvable", not as
 /// a default direction.
-pub(crate) fn port_direction_map_from_template(
+fn port_direction_map_from_template(
     tmpl: &TopologyTemplate,
 ) -> BTreeMap<String, reify_core::PortDirection> {
     tmpl.ports
@@ -394,7 +394,7 @@ pub(crate) fn port_direction_map_from_template(
 /// while under-inclusion is a false "undefined port" error. Fns and associated
 /// types are deliberately excluded: they are not value-bearing members a connect
 /// endpoint can denote.
-pub(crate) fn declared_member_names_from_template(tmpl: &TopologyTemplate) -> BTreeSet<String> {
+fn declared_member_names_from_template(tmpl: &TopologyTemplate) -> BTreeSet<String> {
     tmpl.ports
         .iter()
         .map(|p| p.name.as_str())
@@ -421,7 +421,7 @@ pub(crate) fn declared_member_names_from_template(tmpl: &TopologyTemplate) -> BT
 /// map outright. Anything dropped falls back to [`SubPorts`]' absence
 /// contract — "not resolvable here", hence unchecked — never to a default
 /// direction.
-pub(crate) fn cluster_port_directions(
+fn cluster_port_directions(
     arm_children: &[Option<&TopologyTemplate>],
 ) -> BTreeMap<String, reify_core::PortDirection> {
     arm_children
@@ -442,7 +442,7 @@ pub(crate) fn cluster_port_directions(
 /// read to REJECT source, so each fold keeps only what EVERY arm agrees is
 /// wrong — a contested direction is dropped (unchecked), and a name any arm
 /// declares is kept (not undeclared).
-pub(crate) fn cluster_declared_member_names(
+fn cluster_declared_member_names(
     arm_children: &[Option<&TopologyTemplate>],
 ) -> Option<BTreeSet<String>> {
     arm_children
@@ -464,8 +464,7 @@ pub(crate) fn cluster_declared_member_names(
 /// `CompiledAssocFn.trait_name` (the declaring trait, resolved across
 /// refinement chains by the conformance checker), so refinement-inherited
 /// calls validate correctly.
-// G-allow: reify-eval-source's definition_scope::scope_over calls this, reached in production from the session layer (#10551); the corpus runner exercises it until then
-pub fn assoc_fn_keys(template: &TopologyTemplate) -> HashSet<(String, String)> {
+fn assoc_fn_keys(template: &TopologyTemplate) -> HashSet<(String, String)> {
     template
         .assoc_fns
         .iter()

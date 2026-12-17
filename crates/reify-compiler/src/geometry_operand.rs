@@ -269,9 +269,8 @@ impl Classifier<'_, '_> {
             [] => GeometryOperand::Unsupported(UnsupportedOperand::GeometryValue),
             [sub] => {
                 let realized = scope
-                    .sub_realization_names
-                    .get(sub)
-                    .is_some_and(|names| names.contains(&member));
+                    .sub_facts(sub)
+                    .is_some_and(|facts| facts.has_realization(&member));
                 match (realized, scope.collection_sub_names.contains(sub)) {
                     (true, true) => {
                         GeometryOperand::Deferred(DeferredOperand::CollectionSubMember {
@@ -308,9 +307,8 @@ impl Classifier<'_, '_> {
         }
         let realized = self
             .scope
-            .sub_realization_names
-            .get(sub)
-            .is_some_and(|names| names.contains(member));
+            .sub_facts(sub)
+            .is_some_and(|facts| facts.has_realization(member));
         if realized && self.scope.collection_sub_names.contains(sub) {
             return GeometryOperand::Deferred(DeferredOperand::CollectionSubMember {
                 sub: sub.to_string(),
@@ -378,7 +376,7 @@ fn match_self_sub_member(expr: &reify_ast::Expr) -> Option<(&str, &str)> {
 /// Recognise the cross-sub geometry pattern `self.<sub>.<member>` where
 /// `<sub>` is a non-collection sub of the current entity AND `<member>` is a
 /// geometry realisation on the sub's child template (per
-/// `scope.sub_realization_names[sub].contains(member)`).
+/// `SubFacts::has_realization`).
 ///
 /// On a match, returns `Some(GeomRef::Sub(format!("{}.{}", sub, member)))`.
 /// The compound key `"<sub>.<member>"` is the eval-side handshake: the engine
