@@ -695,6 +695,30 @@ mod tests {
     // (ambient-default-material C, task 4498) so a mis-keyed borrow of "name" or
     // a typo in the type_name fallback is caught immediately.
 
+    /// INV-PD-2 C1′: the `body_mass_props` declaration partitions
+    /// `MassProperties`, and its eval core, the intercept's production entry,
+    /// writes exactly the declared fields on a resolved body.
+    #[test]
+    fn body_mass_props_declaration_partitions_and_its_core_writes_exactly_the_declared_fields() {
+        crate::compute_targets::test_support::assert_declarations_partition(&[
+            super::BODY_MASS_PROPS_MASS_PROPERTIES_DISPOSITIONS,
+        ]);
+        let mut diags = Vec::new();
+        let result = eval_body_mass_props_core(
+            &body(Some(1000.0)),
+            None,
+            |d| uniform_box_inertia(DIMS, d),
+            &mut diags,
+        );
+        assert_matches_geom(&result, 1000.0);
+        let engine = reify_test_support::make_engine();
+        assert_eq!(
+            reify_test_support::result_parity::key_set_parity(engine.structure_registry(), &result, &[]),
+            Ok(()),
+            "body_mass_props' MassProperties"
+        );
+    }
+
     #[test]
     fn body_label_uses_name_field_in_no_density_error() {
         // Build a body carrying an explicit `name` field AND a material with no
@@ -2166,6 +2190,22 @@ mod inverse_dynamics_trampoline_tests {
 
     use super::{InverseDynamicsRun, run_inverse_dynamics};
     use crate::{CancellationHandle, ComputeOutcome};
+
+    /// INV-PD-2 C1′: the `dynamics::inverse_dynamics` declarations, for
+    /// `JointForce` and each `JointForceValue` variant its per-joint reshape
+    /// builds, partition their structures and name a registered compute target.
+    #[test]
+    fn every_dynamics_disposition_declaration_holds() {
+        crate::compute_targets::test_support::assert_declarations_hold(&[
+            super::DYNAMICS_INVERSE_DYNAMICS_JOINT_FORCE_DISPOSITIONS,
+            super::DYNAMICS_INVERSE_DYNAMICS_SCALAR_TORQUE_DISPOSITIONS,
+            super::DYNAMICS_INVERSE_DYNAMICS_SCALAR_FORCE_DISPOSITIONS,
+            super::DYNAMICS_INVERSE_DYNAMICS_CYL_FORCE_DISPOSITIONS,
+            super::DYNAMICS_INVERSE_DYNAMICS_PLANAR_FORCE_DISPOSITIONS,
+            super::DYNAMICS_INVERSE_DYNAMICS_SPHERE_FORCE_DISPOSITIONS,
+            super::DYNAMICS_INVERSE_DYNAMICS_ZERO_FORCE_DISPOSITIONS,
+        ]);
+    }
 
     /// Static single-pendulum ground truth: τ = m·g·L·sin(30°)
     /// = 1·9.81·0.1·0.5 = 0.4905 N·m (validated at <1e-6 by `rnea.rs` and
