@@ -92,8 +92,9 @@ previous jsdom's values over the new environment.
   `vitest.config.ts` with a scratch `enforce: 'pre'` plugin whose `transform`
   awaits a timer longer than `testTimeout` for the subject.
 - **Keep host IO out of test bodies.** Read on-disk fixtures, such as
-  `gui/src-tauri` sources via `gui/src/__tests__/tauriSource.ts`, at module
-  scope, so the cost lands in collection; the offline lane runs gui vitest at
+  `gui/src-tauri` sources via `gui/src/__tests__/tauriSource.ts`, at
+  collection (module scope or a `describe` body), never in a test or hook
+  body; the offline lane runs gui vitest at
   idle IO class (`ionice -c3`), where a synchronous read in a body can outlast
   `testTimeout`. Likewise stub a jsdom not-implemented API the subject probes
   (`vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(null)`,
