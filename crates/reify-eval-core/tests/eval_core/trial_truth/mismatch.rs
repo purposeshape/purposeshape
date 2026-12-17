@@ -64,17 +64,18 @@ impl fmt::Display for Check {
             Check::K2 => {
                 "K2, not depended, so the surrounding state's: a read flagged \"did not \
                  depend\" gives what a fresh core answers on the snapshot itself (contract \
-                 6, fourth bullet)"
+                 6: an answer that did not depend on a view's own substitution is an answer \
+                 of the state the view was opened in)"
             }
             Check::K3 => {
-                "K3, did not depend only if no supposed place was read on the way: the \
-                 trial's working-out of the read reached a place the trial supposed, so the \
-                 flag says \"depended\". The contract does not state this direction"
+                "K3, the flag misses no dependence: by the reference's trace of the trial \
+                 (contract 6, \"What \"depended\" means\"), working out the read depended on \
+                 the trial's substitution, so the flag says \"depended\""
             }
             Check::K4 => {
-                "K4, the flag is not over-cautious: the trial's working-out of the read \
-                 reached no place the trial supposed, so the flag says \"did not depend\". \
-                 The contract does not state this direction"
+                "K4, the flag is not over-cautious: by the reference's trace of the trial \
+                 (contract 6, \"What \"depended\" means\"), working out the read did not \
+                 depend on the trial's substitution, so the flag says \"did not depend\""
             }
             Check::K6 => {
                 "K6, the decision is the one the meaning gives: the solve decides the first \
@@ -125,7 +126,6 @@ impl fmt::Display for Check {
 pub enum Grade {
     Defect,
     NotItsOwnRule,
-    Question,
     TheChecks,
     TheEngines,
 }
@@ -139,10 +139,6 @@ impl fmt::Display for Grade {
                  view); the view does not keep the requirement that it supposes only places \
                  that read its opener, so no claim is made that the answer expected is \
                  ratified meaning"
-            }
-            Grade::Question => {
-                "a question for the project owner: the contract does not state this \
-                 direction of the flag, and no definition of \"depended\" is ratified"
             }
             Grade::TheChecks => {
                 "a fault of the check's own bound: what the family expects of the edited \
@@ -162,12 +158,14 @@ impl fmt::Display for Grade {
 /// What a failure of `check` is, in a family of `kind`. A solve family's
 /// view keeps the requirement that it supposes only places that read its
 /// opener, so there a wrong answer is a defect; a probe family's does
-/// not.
+/// not. A wrong flag (K3, K4) is a defect in both: contract 6, "What
+/// "depended" means", says the core gives flags by the same rule under a
+/// view that breaks the requirement.
 pub fn grade(check: Check, kind: KindOfFamily) -> Grade {
     match (check, kind) {
         (Check::Always, _) => Grade::Defect,
         (Check::K1Bound, _) => Grade::TheChecks,
-        (Check::K3 | Check::K4, _) => Grade::Question,
+        (Check::K3 | Check::K4, _) => Grade::Defect,
         (Check::K6 | Check::K7 | Check::K8 | Check::K9 | Check::NoTrace, _) => Grade::Defect,
         (Check::RingAtTheOpener, _) => Grade::TheEngines,
         (Check::LinesUp | Check::K1 | Check::K2 | Check::NotSupposable, KindOfFamily::Probe) => {
@@ -187,9 +185,10 @@ pub enum Against {
     Edited(Sight),
     /// What a fresh core answers on the snapshot itself.
     Surrounding(Sight),
-    /// Whether the reference's trace of the trial's working-out of the
-    /// read reached a place the trial supposed.
-    Trace { reached: bool },
+    /// Whether, by the reference's trace of the trial (contract 6, "What
+    /// "depended" means"), working out the read depended on the trial's
+    /// substitution.
+    Trace { depended: bool },
 }
 
 impl fmt::Display for Against {
@@ -204,13 +203,13 @@ impl fmt::Display for Against {
                 f,
                 "a fresh core answers {sight:?} there on the snapshot itself"
             ),
-            Against::Trace { reached: true } => f.write_str(
-                "the reference's trace of the trial's working-out of the read reached a \
-                 supposed place",
+            Against::Trace { depended: true } => f.write_str(
+                "by the reference's trace of the trial, working out the read depended on the \
+                 trial's substitution",
             ),
-            Against::Trace { reached: false } => f.write_str(
-                "the reference's trace of the trial's working-out of the read reached no \
-                 supposed place",
+            Against::Trace { depended: false } => f.write_str(
+                "by the reference's trace of the trial, working out the read did not depend \
+                 on the trial's substitution",
             ),
         }
     }
@@ -500,5 +499,23 @@ impl fmt::Display for Failures {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let mismatches: Vec<_> = self.0.values().map(Mismatch::to_string).collect();
         write!(f, "{}", mismatches.join("\n\n"))
+    }
+}
+
+mod tests {
+    use super::{Check, Grade, grade};
+    use crate::trial_truth::template::KindOfFamily;
+
+    #[test]
+    fn k3_and_k4_are_defects_of_the_engine_in_both_kinds_of_family() {
+        for check in [Check::K3, Check::K4] {
+            for kind in [KindOfFamily::Probe, KindOfFamily::Solve] {
+                assert_eq!(
+                    grade(check, kind),
+                    Grade::Defect,
+                    "a failure of {check:?} in a {kind:?} family is a defect of the engine"
+                );
+            }
+        }
     }
 }

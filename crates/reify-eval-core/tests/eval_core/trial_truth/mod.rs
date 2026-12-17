@@ -6,9 +6,10 @@
 //! each read gives what a fresh core with no view answers on the snapshot
 //! edited to hold what the trial supposed (K1); a read flagged "did not
 //! depend" gives the surrounding state's answer (K2); and the flag says
-//! "depended" exactly where the trial's working-out reached a supposed
-//! place (K3, K4). Where the opener is a solve whose parts take its
-//! decision, the decision is the one the edited snapshots give (K6), and
+//! "depended" exactly where the reference's trace finds the read depended,
+//! by the rule of contract 6, "What "depended" means" (K3, K4). Where the
+//! opener is a solve whose parts take its decision, the decision is the
+//! one the edited snapshots give (K6), and
 //! once it decides, the real design holds its constraints (K7) and is what
 //! the accepted trial supposed and saw (K8, K9); where it is a probe, the
 //! trials leave no trace in the real design. Beside the templates, a few
