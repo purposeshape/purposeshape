@@ -1164,6 +1164,19 @@ pub enum DiagnosticCode {
     /// The PRD-prose mnemonic for this code is `E_SPECIALIZATION_FORBIDDEN_DECL`
     /// (see `docs/prds/specialization-scope.md` and spec §8.7).
     SpecializationForbiddenDecl,
+    /// Origin: the old compiler,
+    /// `crates/reify-compiler/src/compile_builder/assignment_path_check.rs`
+    /// (docs/prds/solve-on-the-core.md leaf ψ₂, decision D17).
+    ///
+    /// Emitted for an assignment in a sub's braces (a specialization body, a
+    /// keyed entry, a derived body, a reset included) whose name is a path of
+    /// two or more names; a form that did not parse before ψ₂.
+    ///
+    /// Canonical message: ``"a path in a sub's braces is not supported on this
+    /// engine yet: `<path>` in the braces of `<sub>`"``, labelled at the path.
+    ///
+    /// Severity: Error.
+    AssignmentPathNotSupported,
     /// Origin: `crates/reify-compiler/src/auto_type_param.rs`
     /// (Phase A candidate enumeration — `enumerate_candidates`).
     ///

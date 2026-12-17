@@ -655,6 +655,27 @@ impl SubDecl {
             ),
         )
     }
+
+    /// Every name this sub's braces assign: the specialization body's, then
+    /// each keyed entry's, then the derived body's overrides, then its
+    /// resets; each list in source order.
+    pub fn assignment_names(&self) -> impl Iterator<Item = &AssignmentPath> {
+        let derivation = self.derivation.as_deref();
+        self.spec_param_overrides
+            .iter()
+            .map(|(name, _)| name)
+            .chain(
+                self.keyed_members
+                    .iter()
+                    .flat_map(|entry| entry.param_overrides.iter().map(|(name, _)| name)),
+            )
+            .chain(
+                derivation
+                    .into_iter()
+                    .flat_map(|d| d.param_overrides.iter().map(|o| &o.name)),
+            )
+            .chain(derivation.into_iter().flat_map(|d| d.param_resets.iter()))
+    }
 }
 
 /// Pairs each `(name, value)` override with its guard slot.
