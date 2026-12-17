@@ -776,12 +776,10 @@ const SCOPE_EXCLUDE_PREFIXES: &[&str] = &[
 ///    so `scan_file`'s block skip can never see the attribute from inside the
 ///    file it governs.
 ///
-/// `pub` because the manifest grammar leans on it: [`parse_baseline`] rejects a
-/// row this predicate refuses (no live scan could ever clear it), and the
-/// baseline tests drive that rule directly rather than waiting for a
-/// hand-edited manifest to exhibit it.
-// G-allow: pub for the cross-crate integration test tests/pdiag_baseline.rs, which drives this sweep-scope rule directly; production callers (parse_baseline, live_counts) are same-file, and the orphan audit counts only cross-file call sites
-pub fn is_swept_path(path: &str) -> bool {
+/// The manifest grammar leans on it: [`parse_baseline`] rejects a row this
+/// predicate refuses (no live scan could ever clear it), and the census
+/// sweeps exactly the paths it admits.
+fn is_swept_path(path: &str) -> bool {
     if !path.ends_with(".rs") {
         return false;
     }
@@ -1157,8 +1155,9 @@ fn empty_census_finding(rows: usize) -> Finding {
     )
 }
 
-/// Census the working tree: `swept path -> code-less site count`, for every
-/// tracked file with at least one.
+/// Census the working tree: how many swept files the census reached, and
+/// `swept path -> code-less site count` for every tracked file with at least
+/// one.
 ///
 /// This is the detector's ONE derivation of "how much code-less diagnostic
 /// debt does each file carry", shared by both consumers: [`check`] diffs it
@@ -1186,20 +1185,10 @@ fn empty_census_finding(rows: usize) -> Finding {
 /// Deliberately blind to the manifest: the census must be reconstructible from
 /// the tree alone, or the generator could never regenerate from scratch.
 ///
-/// The count-only face of [`census_summary`], which is what the generator now
-/// calls: it needs the swept-file total as well, to refuse rather than render
-/// over the manifest when the census reaches no swept file.
-// G-allow: the census seam's count-only face — consumed by tests/pdiag_baseline.rs (seam + on-demand byte-identity checks) and pdiag::test_support::Fixture::counts; the generator takes census_summary, whose swept total its degenerate-census refusal needs
-pub fn live_counts(ctx: &AuditContext, tracked: &TrackedFiles) -> BTreeMap<String, u32> {
-    census_summary(ctx, tracked).1
-}
-
-/// [`live_counts`], plus the number of swept files the census actually
-/// reached — the fact that tells "the tree is clean" apart from "the census
-/// reached nothing it could judge".
-///
-/// Exists because BOTH halves of the ratchet have to fail loud on a vanished
-/// census, not just [`check`]. The generator's documented recipe redirects
+/// The swept-file total is the fact that tells "the tree is clean" apart from
+/// "the census reached nothing it could judge". It is reported because BOTH
+/// halves of the ratchet have to fail loud on a vanished census, not just
+/// [`check`]. The generator's documented recipe redirects
 /// stdout straight over the committed manifest
 /// (`… > crates/reify-audit/pdiag-baseline.txt`), so a tree holding no swept
 /// file would otherwise render a header-only file over the ratchet's own
@@ -1222,9 +1211,9 @@ pub fn census_summary(
 /// Render a census as the manifest's bytes: [`BASELINE_HEADER`], then one
 /// `<path> <count>` row per entry, ascending by path.
 ///
-/// The rendering half of the same one-derivation posture [`live_counts`] gives
-/// the census. `src/bin/pdiag-baseline-gen.rs` is now literally
-/// `print!("{}", render_baseline(&live_counts(&ctx)))`, so the bytes the
+/// The rendering half of the same one-derivation posture [`census_summary`]
+/// gives the census. `src/bin/pdiag-baseline-gen.rs` renders
+/// `render_baseline(&census_summary(&ctx, &tracked).1)`, so the bytes the
 /// generator writes, the bytes the round-trip test round-trips, and the bytes
 /// the idempotency check compares against the committed file all come from
 /// here. A format change cannot land in one and not the others.
@@ -1270,13 +1259,13 @@ struct Census {
 /// entry.
 ///
 /// The ONE place the line list collapses to the manifest's `u32`, so
-/// [`live_counts`], [`census_summary`] and [`check`]'s ratchet input can never
+/// [`census_summary`] and [`check`]'s ratchet input can never
 /// disagree about what a row means.
 fn counts_of(sites: &BTreeMap<String, Vec<usize>>) -> BTreeMap<String, u32> {
     sites.iter().map(|(path, lines)| (path.clone(), lines.len() as u32)).collect()
 }
 
-/// The single working-tree pass behind BOTH [`live_counts`] and [`check`],
+/// The single working-tree pass behind BOTH [`census_summary`] and [`check`],
 /// over the listing the caller hands in.
 ///
 /// Split out purely so `check` can see `swept` without a second pass.
@@ -1314,7 +1303,7 @@ fn census(ctx: &AuditContext, tracked: &TrackedFiles) -> Census {
 /// whole side of the comparison goes missing*:
 ///
 /// - An unreadable **source** file (absent from the working tree, non-UTF-8)
-///   is skipped, contributing no count — see [`live_counts`], which owns that
+///   is skipped, contributing no count — see [`census_summary`], which owns that
 ///   half. One file is not the census.
 /// - An unreadable **baseline** is an EMPTY baseline, so every code-less file
 ///   surfaces as a `NewFile` High. The inverse convention — treat a missing
@@ -1365,140 +1354,22 @@ pub fn check(ctx: &AuditContext, tracked: &TrackedFiles) -> Vec<Finding> {
 }
 
 // -----------------------------------------------------------------------
-// Test support — the ONE PDIAG fixture, shared by both suites
+// Test support — PDIAG's content builders, shared by both suites
 // -----------------------------------------------------------------------
 
-/// The tempdir-backed [`check`]/[`live_counts`] fixture.
+/// The diagnostic-site content builders PDIAG's unit tests and
+/// `tests/pdiag_baseline.rs` / `tests/pdiag_wave_protocol.rs` share.
 ///
-/// Shared by this module's unit tests and `tests/pdiag_baseline.rs`, which
-/// previously carried near-identical copies — including the nine-field
-/// [`AuditContext`] literal, which had to be edited in both places whenever
-/// the context gained a field.
+/// The working tree they are written into is the crate's shared
+/// [`crate::test_support::RepoFixture`], which drives [`check`] and
+/// [`census_summary`] through `RepoFixture::run`.
 ///
 /// Gated behind `feature = "test-support"` exactly like [`crate::MockGitOps`],
 /// which the crate self-pulls in its own `[dev-dependencies]` so integration
 /// tests see it.
-///
-/// The fixture BORROWS its root rather than owning a `tempfile::TempDir`:
-/// `tempfile` is a dev-dependency, and a `feature = "test-support"` item in the
-/// library is compiled as an ordinary dependency (where dev-deps are not in
-/// scope) when an integration test pulls the crate in. Each caller therefore
-/// owns the tempdir and passes `tmp.path()`. That is also why the fixture reads
-/// real files: the listing is the fixture's tracked set, but content comes from
-/// the working tree (the `ptodo.rs::check` posture), so the missing-file and
-/// non-UTF-8 fail-safe branches stay reachable rather than mocked away.
 #[cfg(any(test, feature = "test-support"))]
 // G-allow: test-support fixture (feature = "test-support"); not consumed in production builds
 pub mod test_support {
-    use super::{BASELINE_PATH, census_summary, check, live_counts};
-    use crate::{AuditContext, Finding, MockGitOps, MockJCodemunchOps, Severity, TrackedFiles};
-    use std::collections::BTreeMap;
-    use std::path::Path;
-
-    /// A working tree at `root` plus the exact listing the detector is handed.
-    // G-allow: test-support fixture (feature = "test-support"); not consumed in production builds
-    pub struct Fixture<'a> {
-        root: &'a Path,
-        tracked: Vec<String>,
-    }
-
-    impl<'a> Fixture<'a> {
-        /// Empty tree at `root` — caller owns the `tempfile::TempDir`.
-        // G-allow: test-support fixture (feature = "test-support"); not consumed in production builds
-        pub fn new(root: &'a Path) -> Self {
-            Self { root, tracked: Vec::new() }
-        }
-
-        /// The tree root, for tests that assert on the tree itself.
-        // G-allow: test-support fixture (feature = "test-support"); not consumed in production builds
-        pub fn root(&self) -> &Path {
-            self.root
-        }
-
-        /// Write `content` at `path` and track it.
-        // G-allow: test-support fixture (feature = "test-support"); not consumed in production builds
-        pub fn write(&mut self, path: &str, content: &str) -> &mut Self {
-            self.write_bytes(path, content.as_bytes())
-        }
-
-        /// Write raw `bytes` at `path` and track it — the non-UTF-8 lane.
-        // G-allow: test-support fixture (feature = "test-support"); not consumed in production builds
-        pub fn write_bytes(&mut self, path: &str, bytes: &[u8]) -> &mut Self {
-            self.put(path, bytes);
-            self.tracked.push(path.to_string());
-            self
-        }
-
-        /// Write `content` at `path` WITHOUT tracking it — a data file the
-        /// census must be blind to (a planted manifest, a stray artifact).
-        // G-allow: test-support fixture (feature = "test-support"); not consumed in production builds
-        pub fn write_untracked(&mut self, path: &str, content: &str) -> &mut Self {
-            self.put(path, content.as_bytes());
-            self
-        }
-
-        /// Track a path WITHOUT creating it — the listing/working-tree skew
-        /// a mid-rebase or just-deleted file produces.
-        // G-allow: test-support fixture (feature = "test-support"); not consumed in production builds
-        pub fn track_only(&mut self, path: &str) -> &mut Self {
-            self.tracked.push(path.to_string());
-            self
-        }
-
-        /// Plant the baseline manifest at its canonical in-tree location. Not
-        /// tracked: the manifest is data, never a swept source file.
-        // G-allow: test-support fixture (feature = "test-support"); not consumed in production builds
-        pub fn baseline(&mut self, content: &str) -> &mut Self {
-            self.write_untracked(BASELINE_PATH, content)
-        }
-
-        /// [`live_counts`] over this tree — the generator's census seam.
-        // G-allow: test-support fixture (feature = "test-support"); not consumed in production builds
-        pub fn counts(&self) -> BTreeMap<String, u32> {
-            self.with_ctx(live_counts)
-        }
-
-        /// [`census_summary`] over this tree — [`counts`](Self::counts) plus the
-        /// swept-file total the generator's degenerate-census refusal keys on.
-        // G-allow: test-support fixture (feature = "test-support"); not consumed in production builds
-        pub fn summary(&self) -> (usize, BTreeMap<String, u32>) {
-            self.with_ctx(census_summary)
-        }
-
-        /// [`check`] over this tree — the detector end to end.
-        // G-allow: test-support fixture (feature = "test-support"); not consumed in production builds
-        pub fn run(&self) -> Vec<Finding> {
-            self.with_ctx(check)
-        }
-
-        /// `(task_id, severity)` per finding, in emission order.
-        // G-allow: test-support fixture (feature = "test-support"); not consumed in production builds
-        pub fn keys(&self) -> Vec<(String, Severity)> {
-            self.run().into_iter().map(|f| (f.subject_key().to_string(), f.severity())).collect()
-        }
-
-        fn put(&self, path: &str, bytes: &[u8]) {
-            let full = self.root.join(path);
-            std::fs::create_dir_all(full.parent().expect("parent")).expect("mkdir");
-            std::fs::write(&full, bytes).expect("write");
-        }
-
-        /// The `AuditContext` and the listing, spelled ONCE. Everything except
-        /// `project_root` is inert for PDIAG — the detector is purely
-        /// structural, reads the listing it is handed, and never reads git,
-        /// the DB or the jcodemunch seam.
-        fn with_ctx<R>(&self, f: impl FnOnce(&AuditContext, &TrackedFiles) -> R) -> R {
-            let jc = MockJCodemunchOps::new();
-            let git = MockGitOps::new();
-            let tracked = TrackedFiles::new(self.tracked.clone()).expect(
-                "a listing is never empty: track a non-swept file (e.g. README.md) to model \
-                 a census that reaches no swept file",
-            );
-            let ctx = AuditContext::new(self.root.to_path_buf(), &git, &jc);
-            f(&ctx, &tracked)
-        }
-    }
-
     /// `n` code-less constructor sites, one per line — the dominant real shape
     /// (`crates/reify-eval/src/geometry_ops.rs`).
     // G-allow: test-support fixture (feature = "test-support"); not consumed in production builds
