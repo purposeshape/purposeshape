@@ -76,6 +76,7 @@ use crate::member_values::MemberValuesKind;
 use crate::port::PortKind;
 use crate::presence::PresenceUndetermined;
 use crate::problem_node::ProblemKind;
+use crate::solve_failure::SolveFailure;
 use crate::summary::SummaryKind;
 use crate::unknown::UnknownKind;
 use crate::unsupplied::UnsuppliedKind;
@@ -301,6 +302,8 @@ fn answer_failure(failure: Failure) -> AnswerFailure {
         Failure::Described { description, .. } => {
             if let Some(instance) = description.read::<InstanceFailure>() {
                 AnswerFailure::Instance(instance.clone())
+            } else if let Some(solve) = description.read::<SolveFailure>() {
+                AnswerFailure::Solve(solve.clone())
             } else if let Some(undetermined) = description.read::<PresenceUndetermined>() {
                 AnswerFailure::PresenceUndetermined(undetermined.class)
             } else if let Some(ambiguous) = description.read::<AmbiguousDeclaration>() {

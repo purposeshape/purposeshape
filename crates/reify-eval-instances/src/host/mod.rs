@@ -20,9 +20,10 @@ use reify_eval_core::Snapshot;
 use reify_eval_source::DefinitionList;
 
 pub use answer::{
-    AnswerFailure, ChildAnswer, ChildInstancesAnswer, ConstraintAnswer, GroupCounts, HostAnswer,
-    KeyedChildAnswer, ObjectiveAnswer, OutsideReadsAnswer, ProblemAnswer, SummaryAnswer, Totals,
-    UnknownAnswer, VerdictAnswer,
+    AnswerFailure, ChildAnswer, ChildInstancesAnswer, ConstraintAnswer, DecisionAnswer,
+    GroupAnswer, GroupCounts, HostAnswer, InnerReasonAnswer, KeyedChildAnswer, LoopReportAnswer,
+    ObjectiveAnswer, OutsideReadsAnswer, PlanningAnswer, ProblemAnswer, ReasonAnswer, ReportAnswer,
+    SolveAnswer, SummaryAnswer, Totals, UnknownAnswer, VerdictAnswer,
 };
 pub use body_runs::BodyRuns;
 pub use core_counts::CoreCounts;

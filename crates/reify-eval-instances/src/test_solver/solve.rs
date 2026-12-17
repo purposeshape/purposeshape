@@ -28,13 +28,15 @@ use reify_eval_core::{
 
 use super::candidates::{self, CANDIDATES, TestCandidates};
 use super::trial::{self, below_instance};
+use crate::cause::Class;
 use crate::content::content_of;
 use crate::core_seam::{self, Fate};
-use crate::decision::{Decision, Reason};
+use crate::decision::Decision;
 use crate::declarations::{DECISION, WRITER};
 use crate::guards::{self, GuardReading};
 use crate::kind_ids;
 use crate::problem::{GuardAt, Problem, ProblemUnknown, UnknownAt};
+use crate::solve_reason::Reason;
 use crate::step_map;
 
 /// What a solve decided, for each unknown it settles, at the unknown's
@@ -47,6 +49,22 @@ pub(crate) struct Decisions(Vec<(Step, Decision)>);
 enum NotDecided {
     PresenceUndetermined,
     NoCandidateHeld,
+}
+
+impl NotDecided {
+    /// The reason of the closed list the test solver gives (PRD 5.8).
+    fn reason(self) -> Reason {
+        match self {
+            NotDecided::PresenceUndetermined => Reason::PresenceUndetermined {
+                guard: Vec::new(),
+                class: Class::Other,
+            },
+            NotDecided::NoCandidateHeld => Reason::NoValueFits {
+                turned_down: Vec::new(),
+                inner: None,
+            },
+        }
+    }
 }
 
 pub(crate) struct TestSolveKind;
@@ -132,7 +150,7 @@ async fn decided(cx: &Cx) -> Result<Decisions, Produced<Decisions>> {
         match trial::first_holding(cx, &problem, &own, tuples).await {
             Some(tuple) => Decisions(
                 own.into_iter()
-                    .zip(tuple.into_iter().map(Decision::Decided))
+                    .zip(tuple.into_iter().map(Decision::decided))
                     .collect(),
             ),
             None => none_decided(own, NotDecided::NoCandidateHeld),
@@ -141,7 +159,7 @@ async fn decided(cx: &Cx) -> Result<Decisions, Produced<Decisions>> {
 }
 
 fn none_decided(unknowns: impl IntoIterator<Item = Step>, why: NotDecided) -> Decisions {
-    let decision = Decision::NotDecided(Reason::of(why, content_of(&why)));
+    let decision = Decision::NotDecided(why.reason());
     Decisions(
         unknowns
             .into_iter()

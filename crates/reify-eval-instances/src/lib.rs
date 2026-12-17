@@ -17,6 +17,7 @@ mod connectors;
 mod constrained;
 mod constraint;
 mod constraint_form;
+mod constraint_name;
 mod content;
 mod core_seam;
 mod decision;
@@ -47,6 +48,8 @@ mod presence;
 mod problem;
 mod problem_node;
 mod solve_failure;
+mod solve_reason;
+mod solve_results;
 mod step_map;
 mod structure_value;
 mod subject_bindings;
@@ -66,14 +69,20 @@ mod written_braces;
 mod written_port;
 
 pub use cause::Class;
+pub use constraint_name::{ConstraintName, UnknownName};
+pub use decision::{Decided, Decision, Note, Supposed};
 pub use failure::{CountFailure, InstanceFailure, Unbuilt};
 pub use host::{
     AnswerFailure, BodyRuns, ChildAnswer, ChildInstancesAnswer, ConstraintAnswer, CoreCounts,
-    CoreReport, DemandError, GroupCounts, Host, HostAnswer, KeyedChildAnswer, Loaded,
-    ObjectiveAnswer, OutsideReadsAnswer, ProblemAnswer, Settings, StoredResults, SummaryAnswer,
-    Totals, UnknownAnswer, VerdictAnswer,
+    CoreReport, DecisionAnswer, DemandError, GroupAnswer, GroupCounts, Host, HostAnswer,
+    InnerReasonAnswer, KeyedChildAnswer, Loaded, LoopReportAnswer, ObjectiveAnswer,
+    OutsideReadsAnswer, PlanningAnswer, ProblemAnswer, ReasonAnswer, ReportAnswer, Settings,
+    SolveAnswer, StoredResults, SummaryAnswer, Totals, UnknownAnswer, VerdictAnswer,
 };
 pub use member_kinds::MemberKinds;
+pub use solve_failure::{SolveFailure, UnbuiltSolve};
+pub use solve_reason::{Edge, InnerReason, Reason, Side, StoppedBy};
+pub use solve_results::{Group, LoopReport, Planning, SolveReport, SolveResult};
 pub use structure_value::DECIDED_VALUES_FIELD;
 #[cfg(any(test, feature = "test-solver"))]
 pub use test_solver::{CandidatesRefusal, TestCandidates};

@@ -11,7 +11,7 @@
 //! class its maker read that argument as (PRD 5.4, "A cause across a
 //! constructor call"), and so is a read of such a parameter back out of the
 //! value the reading's cell made (D10(h)). An unknown the solve decided no
-//! value for is other.
+//! value for is other, and so is one a trial assigns nothing.
 
 use reify_eval_core::Ref;
 
@@ -49,6 +49,9 @@ pub(crate) enum Cause {
     ArgumentHadNoValue,
     /// The solve decided no value for the unknown.
     SolveFoundNothing,
+    /// The trial being read assigns the unknown nothing: it is of another
+    /// part of its solve's group (PRD 5.5 step 4).
+    NotAssignedInTrial,
     Read(Vec<Ref>),
 }
 
@@ -107,6 +110,16 @@ impl Undefined {
         }
     }
 
+    /// The trial being read assigns the unknown nothing (PRD 5.1, 5.5 step
+    /// 4): other, so the flag for a partial design never excuses a verdict
+    /// that reads it.
+    pub(crate) fn not_assigned_in_trial() -> Self {
+        Self {
+            cause: Cause::NotAssignedInTrial,
+            class: Class::Other,
+        }
+    }
+
     /// The refs of `reads` were undefined, each of its class; none where
     /// nothing read was.
     pub(crate) fn read(reads: Vec<(Ref, Class)>) -> Option<Self> {
@@ -156,6 +169,7 @@ mod tests {
         assert_eq!(Undefined::literal().class(), Class::Partial);
         assert_eq!(Undefined::operation().class(), Class::Other);
         assert_eq!(Undefined::solve_found_nothing().class(), Class::Other);
+        assert_eq!(Undefined::not_assigned_in_trial().class(), Class::Other);
         for class in [Class::Partial, Class::Other] {
             assert_eq!(Undefined::argument(class).class(), class);
         }

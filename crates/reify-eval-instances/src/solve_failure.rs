@@ -1,3 +1,112 @@
+//! A solve's own failures (PRD 5.8): what its body answers in place of a
+//! result. "Cycle" is not here: a body cannot answer it (contract 7.7), and
+//! the core's own failure names it.
+//!
+//! "Not built yet" names the kind of problem, and the kind names the task
+//! that builds it ([`UnbuiltSolve::task`]), so one home says who owns a
+//! kind. The kinds are those PRD 5.4, 5.12 and 12.5 (as amended on
+//! 2026-12-15) answer "not built yet" for; a kind the corpus pins carries
+//! the corpus's own text.
+
+use reify_core::PathStep;
+use reify_eval_core::Hash128;
+
+use crate::content::content_of;
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum SolveFailure {
+    /// Something the solve must read failed: by its typed steps below the
+    /// solve's instance (decision D10).
+    Blocked { by: Vec<PathStep> },
+    /// A kind of problem not built yet.
+    NotBuiltYet { kind: UnbuiltSolve },
+}
+
+/// A kind of problem a solve answers "not built yet" for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum UnbuiltSolve {
+    /// Every solve, before the reference is built (#11840).
+    Solve,
+    /// An unknown inside structure that another unknown of the same solve
+    /// controls (#11864).
+    StructureControlledBySameSolve,
+    /// An unknown whose presence another unknown of its own group can
+    /// affect (#11864).
+    PresenceAffectedInGroup,
+    /// Pose and real unknowns in one part (#11864).
+    PoseAndRealInOnePart,
+    /// Pose unknowns, `at auto` (#11860).
+    PoseUnknowns,
+    /// Several tied real unknowns that no objective reads (#12086).
+    SeveralTiedRealUnknowns,
+    /// A written objective, or the default, over real unknowns (#11842).
+    WrittenObjectiveOrDefault,
+    /// The default over real numbers (#11849).
+    DefaultOverRealNumbers,
+    /// Discrete and real unknowns in one part (#11851).
+    DiscreteAndRealInOnePart,
+}
+
+impl SolveFailure {
+    pub fn code(&self) -> &'static str {
+        match self {
+            SolveFailure::Blocked { .. } => "blocked",
+            SolveFailure::NotBuiltYet { .. } => "not-built-yet",
+        }
+    }
+
+    /// The task that builds what is not built yet; none for any other
+    /// failure.
+    pub fn task(&self) -> Option<u32> {
+        match self {
+            SolveFailure::Blocked { .. } => None,
+            SolveFailure::NotBuiltYet { kind } => Some(kind.task()),
+        }
+    }
+
+    pub fn content(&self) -> Hash128 {
+        content_of(self)
+    }
+}
+
+impl UnbuiltSolve {
+    /// The kind's text, as the corpus spells it where it pins the kind.
+    pub fn text(self) -> &'static str {
+        match self {
+            UnbuiltSolve::Solve => "a solve before the reference",
+            UnbuiltSolve::StructureControlledBySameSolve => {
+                "an unknown inside structure that another unknown of the same solve controls"
+            }
+            UnbuiltSolve::PresenceAffectedInGroup => {
+                "an unknown whose presence another unknown of its own group can affect"
+            }
+            UnbuiltSolve::PoseAndRealInOnePart => "pose and real unknowns in one part",
+            UnbuiltSolve::PoseUnknowns => "pose unknowns",
+            UnbuiltSolve::SeveralTiedRealUnknowns => {
+                "several tied real unknowns that no objective reads"
+            }
+            UnbuiltSolve::WrittenObjectiveOrDefault => "a written objective or the default",
+            UnbuiltSolve::DefaultOverRealNumbers => "the default over real numbers",
+            UnbuiltSolve::DiscreteAndRealInOnePart => "discrete and real unknowns in one part",
+        }
+    }
+
+    /// The task that builds the kind.
+    pub fn task(self) -> u32 {
+        match self {
+            UnbuiltSolve::Solve => 11840,
+            UnbuiltSolve::StructureControlledBySameSolve
+            | UnbuiltSolve::PresenceAffectedInGroup
+            | UnbuiltSolve::PoseAndRealInOnePart => 11864,
+            UnbuiltSolve::PoseUnknowns => 11860,
+            UnbuiltSolve::SeveralTiedRealUnknowns => 12086,
+            UnbuiltSolve::WrittenObjectiveOrDefault => 11842,
+            UnbuiltSolve::DefaultOverRealNumbers => 11849,
+            UnbuiltSolve::DiscreteAndRealInOnePart => 11851,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use reify_core::{PathName, PathStep};

@@ -20,7 +20,8 @@
 //! The `solves` row is apart from the rows keyed by `MemberKind`, since
 //! `solves` is no member: it is the kind of every instance's `/solves`, the
 //! solve its unknowns read their decisions from. It is empty in `built()`,
-//! so `/solves` answers no-kind-supplied naming the solve (#10610); in
+//! so `/solves` answers no-kind-supplied naming the solve, whose kind the
+//! crate reify-eval-solve supplies (leaf ε₂, #11840, builds the solve); in
 //! tests, `with_test_solver` fills it with the test solver of decision D8.
 
 use reify_eval_core::{Hash128, KindId};

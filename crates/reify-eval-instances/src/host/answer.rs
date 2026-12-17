@@ -9,6 +9,8 @@ use reify_eval_source::{Argument, MemberTable, Sense};
 
 use crate::cause::Class;
 use crate::cell_result::CellResult;
+use crate::constraint_name::{ConstraintName, UnknownName};
+use crate::decision::{Decision, Note};
 use crate::elements::Elements;
 use crate::failure::InstanceFailure;
 use crate::forall_block::BlockElements;
@@ -18,6 +20,9 @@ use crate::port::PortGroup;
 use crate::problem::{
     ChildInstances, GuardAt, OutsideReads, Problem, ProblemChild, ProblemUnknown, UnknownAt,
 };
+use crate::solve_failure::SolveFailure;
+use crate::solve_reason::{Reason, StoppedBy};
+use crate::solve_results::{Planning, SolveReport, SolveResult};
 use crate::step_map;
 use crate::summary_result::{Group, SummaryResult};
 use crate::verdict::{Verdict, VerdictState};
@@ -35,6 +40,14 @@ pub enum HostAnswer {
     Summary(SummaryAnswer),
     /// What an instance tells a solve.
     Problem(ProblemAnswer),
+    /// What a solve decided for an unknown.
+    Decision(DecisionAnswer),
+    /// The groups a planning node found.
+    Planning(PlanningAnswer),
+    /// What a solve decided for each unknown of its group.
+    Solve(SolveAnswer),
+    /// A report node's report.
+    Report(ReportAnswer),
     Failed(AnswerFailure),
     /// No answer follows from the inputs: a failure outside them, as text.
     Pending(String),
@@ -176,6 +189,72 @@ pub struct KeyedChildAnswer {
     pub braces: Option<MemberTable>,
 }
 
+/// A decision, each name in it typed and relative to the solve's instance
+/// (PRD 5.8).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DecisionAnswer {
+    Decided {
+        value: reify_ir::Value,
+        notes: Vec<Note>,
+    },
+    NotDecided(ReasonAnswer),
+}
+
+/// A reason, as [`Reason`] gives it, with typed names.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ReasonAnswer {
+    NoValueFits {
+        turned_down: Vec<Vec<PathStep>>,
+        inner: Option<InnerReasonAnswer>,
+    },
+    NotUnique {
+        shown: [reify_ir::Value; 2],
+    },
+    NoneFound {
+        stopped_by: StoppedBy,
+        tie: Vec<Vec<PathStep>>,
+    },
+    PresenceUndetermined {
+        guard: Vec<PathStep>,
+        class: Class,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InnerReasonAnswer {
+    pub unknown: Vec<PathStep>,
+    pub reason: Box<ReasonAnswer>,
+}
+
+/// The groups of a planning node, each by its unknowns' typed steps.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PlanningAnswer {
+    pub groups: Vec<GroupAnswer>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GroupAnswer {
+    pub unknowns: Vec<Vec<PathStep>>,
+}
+
+/// Each unknown of a solve's group, by its typed steps, with its decision.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SolveAnswer {
+    pub decisions: Vec<(Vec<PathStep>, DecisionAnswer)>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReportAnswer {
+    pub for_loop: Option<LoopReportAnswer>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LoopReportAnswer {
+    pub solves: Vec<Vec<PathStep>>,
+    pub closing_reads: Vec<String>,
+    pub auto_at: Vec<Vec<PathStep>>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AnswerFailure {
     Cycle,
@@ -185,6 +264,8 @@ pub enum AnswerFailure {
     Blocked,
     /// This crate's own failure.
     Instance(InstanceFailure),
+    /// A solve's own failure, which an unknown of its group shares.
+    Solve(SolveFailure),
     /// Whether the node is there is undetermined: a guard it is under is
     /// undefined, of this class.
     PresenceUndetermined(Class),
@@ -216,9 +297,74 @@ pub(crate) fn of_value(value: &Erased) -> HostAnswer {
         HostAnswer::Summary(summary_answer(summary))
     } else if let Some(problem) = any.downcast_ref::<Problem>() {
         HostAnswer::Problem(problem_answer(problem))
+    } else if let Some(decision) = any.downcast_ref::<Decision>() {
+        HostAnswer::Decision(decision_answer(decision))
+    } else if let Some(planning) = any.downcast_ref::<Planning>() {
+        HostAnswer::Planning(PlanningAnswer {
+            groups: planning
+                .groups
+                .iter()
+                .map(|group| GroupAnswer {
+                    unknowns: group.unknowns.iter().map(UnknownName::typed).collect(),
+                })
+                .collect(),
+        })
+    } else if let Some(result) = any.downcast_ref::<SolveResult>() {
+        HostAnswer::Solve(SolveAnswer {
+            decisions: result
+                .decisions
+                .iter()
+                .map(|(unknown, decision)| (unknown.typed(), decision_answer(decision)))
+                .collect(),
+        })
+    } else if let Some(report) = any.downcast_ref::<SolveReport>() {
+        HostAnswer::Report(ReportAnswer {
+            for_loop: report.for_loop.as_ref().map(|report| LoopReportAnswer {
+                solves: report.solves.clone(),
+                closing_reads: report.closing_reads.clone(),
+                auto_at: report.auto_at.iter().map(UnknownName::typed).collect(),
+            }),
+        })
     } else {
         HostAnswer::Internal(<Erased as Value>::type_name(value))
     }
+}
+
+fn decision_answer(decision: &Decision) -> DecisionAnswer {
+    match decision {
+        Decision::Decided(decided) => DecisionAnswer::Decided {
+            value: decided.value().clone(),
+            notes: decided.notes().to_vec(),
+        },
+        Decision::NotDecided(reason) => DecisionAnswer::NotDecided(reason_answer(reason)),
+    }
+}
+
+fn reason_answer(reason: &Reason) -> ReasonAnswer {
+    match reason {
+        Reason::NoValueFits { turned_down, inner } => ReasonAnswer::NoValueFits {
+            turned_down: typed_names(turned_down),
+            inner: inner.as_ref().map(|inner| InnerReasonAnswer {
+                unknown: inner.unknown.typed(),
+                reason: Box::new(reason_answer(&inner.reason)),
+            }),
+        },
+        Reason::NotUnique { shown } => ReasonAnswer::NotUnique {
+            shown: shown.clone(),
+        },
+        Reason::NoneFound { stopped_by, tie } => ReasonAnswer::NoneFound {
+            stopped_by: stopped_by.clone(),
+            tie: typed_names(tie),
+        },
+        Reason::PresenceUndetermined { guard, class } => ReasonAnswer::PresenceUndetermined {
+            guard: guard.clone(),
+            class: *class,
+        },
+    }
+}
+
+fn typed_names(names: &[ConstraintName]) -> Vec<Vec<PathStep>> {
+    names.iter().map(ConstraintName::typed).collect()
 }
 
 fn verdict_answer(verdict: &Verdict) -> VerdictAnswer {
