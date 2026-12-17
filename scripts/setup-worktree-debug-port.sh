@@ -14,7 +14,11 @@
 # a free ephemeral port is allocated via allocate_free_port() from lib_portable.sh.
 #
 # CONTRACT
-#   - This script resolves a port and prints it.  It never writes .mcp.json.
+#   - This script resolves a port and prints it.  It never writes a port into
+#     .mcp.json and never sets skip-worktree.
+#   - Legacy clean-up: a skip-worktree bit an older run left on .mcp.json is
+#     lifted and the committed file checked out; with no bit set the file is
+#     never touched.  If that fails the script exits non-zero.
 #   - .mcp.json commits the reify-debug url as
 #       http://127.0.0.1:${REIFY_DEBUG_PORT:-3939}/mcp
 #     which Claude Code expands from the session's environment when the
@@ -47,7 +51,7 @@ if [ "${1:-}" = "-h" ] || [ "${1:-}" = "--help" ]; then
     echo "" >&2
     echo "  Resolve a reify-debug port and print it to stdout, so the caller can" >&2
     echo "  export REIFY_DEBUG_PORT before starting the Claude session and any" >&2
-    echo "  reify-gui launcher. .mcp.json is never written." >&2
+    echo "  reify-gui launcher. No port is written into .mcp.json." >&2
     echo "" >&2
     echo "  Honors a pre-set REIFY_DEBUG_PORT when valid (digits, 1-65535)." >&2
     exit 0
@@ -100,6 +104,41 @@ _resolve_port() {
 
 PORT=$(_resolve_port)
 echo "INFO: resolved debug port: $PORT" >&2
+
+# ── lift a legacy skip-worktree bit ───────────────────────────────────────────
+# Older versions of this script rewrote .mcp.json to a literal per-lane port and
+# hid it with `git update-index --skip-worktree`.  While that bit is set the
+# session reads the stale literal and ignores REIFY_DEBUG_PORT, so lift it and
+# check out the committed (templated) file: the same two moves as dark-factory
+# skip_worktree.clear_skip_worktree.  Only a set bit (ls-files -v tag S or s)
+# is acted on; an untracked file, or a visible local edit (tag H), is left alone.
+
+_MCP_JSON="$WORKTREE_DIR/.mcp.json"
+
+_legacy_bit_error() {
+    echo "ERROR: could not clear the skip-worktree bit on $_MCP_JSON: $1" >&2
+    echo "  An older run of this script hid a per-lane port there, so the session" >&2
+    echo "  would not use REIFY_DEBUG_PORT.  Fix by hand, in $WORKTREE_DIR:" >&2
+    echo "    git update-index --no-skip-worktree .mcp.json && git checkout -- .mcp.json" >&2
+    exit 1
+}
+
+if git -C "$WORKTREE_DIR" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+    if ! _tag_line=$(git -C "$WORKTREE_DIR" ls-files -v -- .mcp.json 2>&1); then
+        _legacy_bit_error "git ls-files failed: $_tag_line"
+    fi
+    case "${_tag_line%% *}" in
+        S|s)
+            if ! _git_err=$(git -C "$WORKTREE_DIR" update-index --no-skip-worktree -- .mcp.json 2>&1); then
+                _legacy_bit_error "git update-index --no-skip-worktree failed: $_git_err"
+            fi
+            if ! _git_err=$(git -C "$WORKTREE_DIR" checkout -- .mcp.json 2>&1); then
+                _legacy_bit_error "git checkout failed: $_git_err"
+            fi
+            echo "INFO: lifted a legacy skip-worktree bit on $_MCP_JSON and restored the committed file" >&2
+            ;;
+    esac
+fi
 
 # ── emit port to stdout ───────────────────────────────────────────────────────
 # This is the ONLY line written to stdout.
