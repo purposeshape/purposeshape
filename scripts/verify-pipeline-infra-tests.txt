@@ -1475,6 +1475,8 @@ tests/infra/copy_list_preflight_lib.sh    tests/infra/test_verify_sandbox_invent
 tests/infra/copy_list_preflight_lib.sh    tests/infra/test_copy_list_preflight.sh
 # Task 9318: the pinning suite's _copy_resolver derives the resolver's Part B/C copy set from that lib's derive_source_closure.
 tests/infra/copy_list_preflight_lib.sh    tests/infra/test_host_global_unit_pinning.sh
+# S18 λ (#9109): the e2e readiness fixtures derive the generate script's copy set from derive_source_closure.
+tests/infra/copy_list_preflight_lib.sh    tests/infra/test_verify_semaphore_e2e.sh
 # It holds every sandbox inventory path to the guard's full gate, so the guard and its manifest select it.
 scripts/verify-pipeline-guard.sh     tests/infra/test_verify_sandbox_inventory.sh
 scripts/verify-pipeline-paths.txt    tests/infra/test_verify_sandbox_inventory.sh

@@ -49,7 +49,7 @@ cd "$TS_DIR"
 GRAMMAR_HASH=$(compute_sha256 grammar.js | awk '{print $1}')
 STAMP_FILE="src/.grammar_hash.stamp"
 # Content manifest of the generated outputs (`#6992`).  A SIBLING of STAMP_FILE,
-# deliberately not a widening of it: three live consumers assert STAMP_FILE is
+# deliberately not a widening of it: live consumers assert STAMP_FILE is
 # exactly 64 hex chars equal to sha256(grammar.js).
 OUTPUTS_STAMP_FILE="src/.generated_outputs.stamp"
 # The generated outputs, in LC_ALL=C sort order — the order the manifest is

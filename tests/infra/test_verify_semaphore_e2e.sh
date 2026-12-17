@@ -10,7 +10,7 @@
 # Task 5144 residual failure-mode stabilization (07-07/08 survey; this suite was
 # the top infra flakiness offender). Four residual live modes, each root-caused
 # and resolved below; all four are now covered by this file's own assertions
-# (unit-test blocks Part C/D/E/F for the mechanism, Sections A/B/C/F1/F2 for the
+# (unit-test blocks Part D/E/F for the mechanism, Sections A/B/C/F1/F2 for the
 # execute-mode acceptance signal, load-accepted per step-9 — see below):
 #
 #   mode-1 (5077) — nested verify.sh exit 127 + "test_helpers.sh:42 integer
@@ -18,10 +18,11 @@
 #     (a) the OLD per-section REAL tree-sitter pre-gen inside make_stub_bin was
 #         load-fragile — an interrupted regen left partial/0-byte outputs that
 #         cascaded into the next section's nested-verify post-check. Fixed by a
-#         ONE-TIME suite-start readiness gate (ensure_tree_sitter_ready /
-#         _ts_outputs_healthy / _ts_ready_check, below) so every nested verify
-#         deterministically hits the up-to-date fast-path (no regen -> no
-#         corruption -> no cascade).
+#         ONE-TIME suite-start readiness gate (ensure_tree_sitter_ready,
+#         below, which asks `scripts/tree-sitter-generate.sh --check`, the
+#         script's own up-to-date predicate, S18 λ #9109) so every nested
+#         verify deterministically hits the up-to-date fast-path (no regen ->
+#         no corruption -> no cascade).
 #     (b) an empty REIFY_SLOT_EVENT_LOG (both nested runs exiting before ever
 #         acquiring the slot) fed an empty operand into Section A's raw
 #         `test -ge` causal check, surfacing as "integer expression expected"
@@ -75,12 +76,11 @@ source "$SCRIPT_DIR/plan_capture_lib.sh"
 [ -f "$SCRIPT_DIR/load_tolerance_lib.sh" ] || { echo "ERROR: load_tolerance_lib.sh not found at $SCRIPT_DIR/load_tolerance_lib.sh"; exit 1; }
 source "$SCRIPT_DIR/load_tolerance_lib.sh"
 
-# compute_sha256 (task 5144): needed by the tree-sitter readiness helpers
-# below (ensure_tree_sitter_ready's stamp-match check) and by the
-# _make_fake_ts_dir unit-test fixture, so both sides of the contract use the
-# EXACT same hash mechanism as scripts/tree-sitter-generate.sh itself.
-[ -f "$REPO_ROOT/scripts/lib.sh" ] || { echo "ERROR: lib.sh not found at $REPO_ROOT/scripts/lib.sh"; exit 1; }
-source "$REPO_ROOT/scripts/lib.sh"
+# derive_source_closure (S18 λ, #9109): the tree-sitter readiness fixtures
+# copy scripts/tree-sitter-generate.sh plus every lib it sources, derived
+# rather than hand-listed (precedent: task 9318).
+[ -f "$SCRIPT_DIR/copy_list_preflight_lib.sh" ] || { echo "ERROR: copy_list_preflight_lib.sh not found at $SCRIPT_DIR/copy_list_preflight_lib.sh"; exit 1; }
+source "$SCRIPT_DIR/copy_list_preflight_lib.sh"
 
 # Preserve a keepalive fd (task 4931 / esc-3002-145 FIX #2): _wait_for_marker's
 # up-to-600s poll (Section F) and _wait_for_holder_ready's poll both run with
@@ -271,40 +271,8 @@ assert_marker() {
 }
 
 # ===========================================================================
-# Tree-sitter readiness helpers (task 5144 F1)
+# Tree-sitter readiness helpers (task 5144 F1; S18 λ #9109)
 # ===========================================================================
-# _ts_outputs_healthy <ts_src_dir>
-# Returns 0 iff <ts_src_dir>/src/{parser.c,grammar.json,node-types.json} all
-# exist AND are non-empty ([ -s ]); else 1.  Pure — reads only under the
-# given dir, never mutates anything.  This is the same output signature
-# tree-sitter-generate.sh's own post-generation existence loop checks
-# (tree-sitter-generate.sh:167-172), plus the non-empty guard that catches
-# the 0-byte-parser.c corruption class left by a killed/interrupted real
-# generation under load (task 5144 cause 1).
-_ts_outputs_healthy() {
-    local _ts_src_dir="$1"
-    local _f
-    for _f in parser.c grammar.json node-types.json; do
-        [ -s "$_ts_src_dir/src/$_f" ] || return 1
-    done
-    return 0
-}
-
-# _ts_ready_check <ts_src_dir>
-# True iff <ts_src_dir>'s outputs are healthy (_ts_outputs_healthy) AND
-# <ts_src_dir>/src/.grammar_hash.stamp matches the current sha256 of
-# <ts_src_dir>/grammar.js — the same up-to-date contract
-# tree-sitter-generate.sh's own non-force staleness check uses
-# (tree-sitter-generate.sh:50-63). Pure — reads only, never mutates.
-_ts_ready_check() {
-    local _ts_src_dir="$1"
-    _ts_outputs_healthy "$_ts_src_dir" || return 1
-    [ -f "$_ts_src_dir/src/.grammar_hash.stamp" ] || return 1
-    local _hash
-    _hash="$(compute_sha256 "$_ts_src_dir/grammar.js" | awk '{print $1}')"
-    [ "$(cat "$_ts_src_dir/src/.grammar_hash.stamp" 2>/dev/null)" = "$_hash" ]
-}
-
 # _ts_real_regenerate
 # Default regenerator for ensure_tree_sitter_ready's suite-start (no-args)
 # call: force-regenerates the REAL (gitignored) tree-sitter-reify/src/ via
@@ -319,47 +287,48 @@ _ts_real_regenerate() {
         bash "$REPO_ROOT/scripts/tree-sitter-generate.sh" --force
 }
 
-# ensure_tree_sitter_ready [<ts_src_dir> <regenerator...>]
-# Idempotently guarantees <ts_src_dir>'s generated tree-sitter outputs are
-# ready (_ts_ready_check). If already ready, returns immediately WITHOUT
-# invoking the regenerator. Otherwise invokes <regenerator...> once and
-# re-checks. Sets the GLOBAL _TS_READY to "1" on success or "0" on failure
+# ensure_tree_sitter_ready [<root> <regenerator...>]
+# Idempotently guarantees <root>/tree-sitter-reify/'s generated outputs are
+# ready. Readiness is `<root>/scripts/tree-sitter-generate.sh --check`, the
+# script's own predicate (_stamp_is_current; no lock, no writes, no CLI), so
+# this file keeps no copy of it; the script resolves its tree from its own
+# location, so <root> is checkout-shaped. If already ready, returns WITHOUT
+# invoking the regenerator. Otherwise invokes <regenerator...> once and asks
+# --check again. Sets the GLOBAL _TS_READY to "1" on success or "0" on failure
 # (with a diagnostic naming tree-sitter to stderr), returning 0/1 to match.
-# The regenerator's own exit code is never allowed to escape this function
-# (guarded with `|| true`) — its effect is observed only via the re-check, so
-# a failing/timed-out regenerator FAILS this function cleanly instead of
-# aborting the whole suite under set -euo pipefail.
+# The regenerator's own exit code never escapes (`|| true`): its effect is
+# observed only via the re-check, so a failing/timed-out regenerator FAILS
+# this function cleanly instead of aborting the suite under set -euo pipefail.
 #
-# Test seam: called with explicit <ts_src_dir>/<regenerator...> args (see the
-# unit tests below), tests exercise every branch against _make_fake_ts_dir
-# fixtures + injected fake regenerators, never touching the real (gitignored)
-# tree-sitter-reify/src/ or invoking the real tree-sitter CLI. Called with NO
-# args (the suite-start call, below Part D and before Section A) it defaults
-# to the real tree-sitter-reify dir and _ts_real_regenerate.
+# Test seam: with explicit <root>/<regenerator...> args, the unit tests below
+# exercise every branch against _make_ts_fixture_root roots and injected fake
+# regenerators, never touching the real (gitignored) tree-sitter-reify/src/ or
+# the real CLI. With NO args (the suite-start call, below Part D and before
+# Section A) it defaults to $REPO_ROOT and _ts_real_regenerate.
 ensure_tree_sitter_ready() {
-    local _ts_dir
+    local _root
     if [ "$#" -eq 0 ]; then
-        _ts_dir="$REPO_ROOT/tree-sitter-reify"
+        _root="$REPO_ROOT"
         set -- _ts_real_regenerate
     else
-        _ts_dir="$1"
+        _root="$1"
         shift
     fi
 
-    if _ts_ready_check "$_ts_dir"; then
+    if bash "$_root/scripts/tree-sitter-generate.sh" --check >/dev/null; then
         _TS_READY=1
         return 0
     fi
 
     "$@" || true
 
-    if _ts_ready_check "$_ts_dir"; then
+    if bash "$_root/scripts/tree-sitter-generate.sh" --check >/dev/null; then
         _TS_READY=1
         return 0
     fi
 
     _TS_READY=0
-    echo "ERROR: ensure_tree_sitter_ready: tree-sitter artifacts under '$_ts_dir' are not ready after a regeneration attempt (tree-sitter CLI/grammar generation failed, or still unhealthy/stale) — cannot run execute-mode e2e sections" >&2
+    echo "ERROR: ensure_tree_sitter_ready: tree-sitter artifacts under '$_root/tree-sitter-reify' are not ready after a regeneration attempt (tree-sitter CLI/grammar generation failed, or still unhealthy/stale) — cannot run execute-mode e2e sections" >&2
     return 1
 }
 
@@ -647,61 +616,93 @@ drive_two_concurrent_task_runs() {
 }
 
 # ===========================================================================
-# Unit-test-only fixtures (task 5144): synthetic tree-sitter output trees +
-# a generic output-capture helper for the new helper unit-test blocks below.
-# Hermetic — these NEVER touch the real (gitignored) tree-sitter-reify/src/.
+# Unit-test-only fixtures (task 5144; S18 λ #9109): checkout-shaped roots the
+# REAL tree-sitter-generate.sh generates through a stub CLI, + a generic
+# output-capture helper. Hermetic — NEVER the real tree-sitter-reify/src/.
 # ===========================================================================
 
-# _make_fake_ts_dir <dir> <mode>
-# Populate <dir> as a synthetic tree-sitter-reify-shaped source tree (a
-# grammar.js at <dir>/grammar.js plus the three generated outputs and the
-# stamp file under <dir>/src/), with controllable health so
-# _ts_outputs_healthy/ensure_tree_sitter_ready unit tests can exercise every
-# branch without ever touching the real tree-sitter-reify/src/.
-# <mode>:
-#   healthy           — all three outputs present, non-empty, stamp matches
-#                        the real sha256 of the fixture grammar.js (mirrors
-#                        tree-sitter-generate.sh's own staleness contract).
-#   zero_byte_parser  — src/parser.c exists but is 0 bytes (the exact
-#                        corruption class left by a killed/interrupted
-#                        real-tree-sitter run under load, task 5144 cause 1).
-#   missing_output    — src/node-types.json is entirely absent.
-#   stamp_mismatch    — all three outputs present + non-empty, but the stamp
-#                        file holds a hash that does NOT match grammar.js.
-_make_fake_ts_dir() {
+# _write_ts_fixture_cli <dir>
+# Write a stub `tree-sitter` into <dir> whose `generate` writes the outputs at
+# the passed --abi plus the three headers into the cwd's src/; any other
+# subcommand exits 0. Shape of STUB_CLI in test_tree_sitter_generate_without_cli.py.
+_write_ts_fixture_cli() {
     local _dir="$1"
-    local _mode="$2"
-    mkdir -p "$_dir/src"
-    printf 'module.exports = grammar({ name: "fake_reify_fixture_5144" });\n' > "$_dir/grammar.js"
-    local _hash
-    _hash="$(compute_sha256 "$_dir/grammar.js" | awk '{print $1}')"
+    mkdir -p "$_dir" || return 1
+    cat > "$_dir/tree-sitter" <<'STUB' || return 1
+#!/bin/sh
+[ "$1" = generate ] || exit 0
+abi=
+want_abi=false
+for arg in "$@"; do
+    if [ "$want_abi" = true ]; then abi=$arg; want_abi=false; fi
+    [ "$arg" = --abi ] && want_abi=true
+done
+mkdir -p src/tree_sitter
+printf '#define LANGUAGE_VERSION %s\n' "$abi" > src/parser.c
+echo '{}' > src/grammar.json
+echo '[]' > src/node-types.json
+for h in alloc array parser; do : > "src/tree_sitter/$h.h"; done
+STUB
+    chmod +x "$_dir/tree-sitter" || return 1
+}
+
+# _ts_fixture_generate <root>
+# Run <root>'s copy of the real script (no --force) through <root>/stub-bin,
+# so the script itself generates and attests <root>/tree-sitter-reify/src/.
+_ts_fixture_generate() {
+    local _root="$1"
+    PATH="$_root/stub-bin:$PATH" bash "$_root/scripts/tree-sitter-generate.sh" >/dev/null
+}
+
+# _make_ts_fixture_root <root> <mode>
+# Build checkout-shaped <root>: scripts/ holds tree-sitter-generate.sh plus
+# derive_source_closure's libs (never a hand list), tree-sitter-reify/ a
+# fixture grammar.js, stub-bin/ the stub CLI. The real script generates src/,
+# and --check must read it current BEFORE <mode> applies, so every unhealthy
+# mode mutates a tree proven current. Returns 1 with a diagnostic on failure.
+# <mode>:
+#   healthy            — no mutation.
+#   zero_byte_parser   — src/parser.c truncated to 0 bytes (the corruption
+#                         class of a killed real generate, task 5144 cause 1).
+#   missing_output     — src/node-types.json removed.
+#   unattested_parser  — src/parser.c gains bytes the outputs manifest does
+#                         not attest (the S18 λ signal, read as ready by the
+#                         deleted three-check copy of the predicate).
+_make_ts_fixture_root() {
+    local _root="$1" _mode="$2" _lib
+    local _src="$_root/tree-sitter-reify/src"
+    mkdir -p "$_root/scripts" "$_src" || return 1
+    cp "$REPO_ROOT/scripts/tree-sitter-generate.sh" "$_root/scripts/" || return 1
+    while IFS= read -r _lib; do
+        cp "$REPO_ROOT/scripts/$_lib" "$_root/scripts/" || return 1
+    done < <(derive_source_closure "$REPO_ROOT/scripts" tree-sitter-generate.sh)
+    printf 'module.exports = grammar({ name: "fake_reify_fixture_5144" });\n' \
+        > "$_root/tree-sitter-reify/grammar.js" || return 1
+    _write_ts_fixture_cli "$_root/stub-bin" || return 1
+
+    if ! _ts_fixture_generate "$_root"; then
+        echo "_make_ts_fixture_root: the real tree-sitter-generate.sh failed to generate '$_root'" >&2
+        return 1
+    fi
+    if ! bash "$_root/scripts/tree-sitter-generate.sh" --check >/dev/null; then
+        echo "_make_ts_fixture_root: --check does not read the freshly generated '$_root' as current" >&2
+        return 1
+    fi
 
     case "$_mode" in
         healthy)
-            printf 'FAKE_PARSER_C\n' > "$_dir/src/parser.c"
-            printf '{"FAKE":"grammar"}\n' > "$_dir/src/grammar.json"
-            printf '{"FAKE":"node-types"}\n' > "$_dir/src/node-types.json"
-            printf '%s' "$_hash" > "$_dir/src/.grammar_hash.stamp"
             ;;
         zero_byte_parser)
-            : > "$_dir/src/parser.c"
-            printf '{"FAKE":"grammar"}\n' > "$_dir/src/grammar.json"
-            printf '{"FAKE":"node-types"}\n' > "$_dir/src/node-types.json"
-            printf '%s' "$_hash" > "$_dir/src/.grammar_hash.stamp"
+            : > "$_src/parser.c" || return 1
             ;;
         missing_output)
-            printf 'FAKE_PARSER_C\n' > "$_dir/src/parser.c"
-            printf '{"FAKE":"grammar"}\n' > "$_dir/src/grammar.json"
-            printf '%s' "$_hash" > "$_dir/src/.grammar_hash.stamp"
+            rm -f "$_src/node-types.json" || return 1
             ;;
-        stamp_mismatch)
-            printf 'FAKE_PARSER_C\n' > "$_dir/src/parser.c"
-            printf '{"FAKE":"grammar"}\n' > "$_dir/src/grammar.json"
-            printf '{"FAKE":"node-types"}\n' > "$_dir/src/node-types.json"
-            printf 'deadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef' > "$_dir/src/.grammar_hash.stamp"
+        unattested_parser)
+            printf '/* bytes the outputs manifest does not attest */\n' >> "$_src/parser.c" || return 1
             ;;
         *)
-            echo "_make_fake_ts_dir: unknown mode '$_mode'" >&2
+            echo "_make_ts_fixture_root: unknown mode '$_mode'" >&2
             return 1
             ;;
     esac
@@ -842,54 +843,28 @@ assert "T1e: helper BLOCKED until the marker existed (elapsed ${_CPF_ELAPSED_E}s
     test "$_CPF_ELAPSED_E" -ge 1
 
 # ===========================================================================
-# _ts_outputs_healthy unit tests (Part C helper, task 5144 F1)
-# ===========================================================================
-# Pure existence+non-empty check over a <ts_src_dir> (TS_DIR-shaped: outputs
-# live at <ts_src_dir>/src/{parser.c,grammar.json,node-types.json}) — exactly
-# the corruption signature left by a killed/interrupted real-tree-sitter run
-# under load (task 5144 cause 1). Exercised against _make_fake_ts_dir
-# fixtures so the real (gitignored) tree-sitter-reify/src/ is never touched.
-echo ""
-echo "--- _ts_outputs_healthy unit tests (Part C helper, task 5144 F1) ---"
-
-_TSH_DIR="$(mktemp -d)"
-_TMPDIRS+=("$_TSH_DIR")
-_make_fake_ts_dir "$_TSH_DIR/healthy" healthy
-_make_fake_ts_dir "$_TSH_DIR/zero_byte" zero_byte_parser
-_make_fake_ts_dir "$_TSH_DIR/missing" missing_output
-
-_TSH_RC1=0
-_ts_outputs_healthy "$_TSH_DIR/healthy" 2>/dev/null || _TSH_RC1=$?
-_TSH_RC2=0
-_ts_outputs_healthy "$_TSH_DIR/zero_byte" 2>/dev/null || _TSH_RC2=$?
-_TSH_RC3=0
-_ts_outputs_healthy "$_TSH_DIR/missing" 2>/dev/null || _TSH_RC3=$?
-
-assert "_ts_outputs_healthy: healthy dir (all 3 outputs present + non-empty) -> rc 0 (got ${_TSH_RC1})" \
-    test "$_TSH_RC1" -eq 0
-assert "_ts_outputs_healthy: 0-byte parser.c -> rc 1 (got ${_TSH_RC2})" \
-    test "$_TSH_RC2" -eq 1
-assert "_ts_outputs_healthy: missing node-types.json -> rc 1 (got ${_TSH_RC3})" \
-    test "$_TSH_RC3" -eq 1
-
-# ===========================================================================
-# ensure_tree_sitter_ready unit tests (Part D helper, task 5144 F1)
+# ensure_tree_sitter_ready unit tests (Part D helper, task 5144 F1; S18 λ #9109)
 # ===========================================================================
 # Exercises ensure_tree_sitter_ready's readiness/regenerate/re-check branches
-# via _make_fake_ts_dir fixtures + an injected fake regenerator (test seam:
-# `ensure_tree_sitter_ready <ts_dir> <regenerator...>`) so the unit tests
-# NEVER touch the real (gitignored) tree-sitter-reify/src/ or invoke the
-# real tree-sitter CLI. The suite-start call (below Part D, before Section A)
-# uses the real defaults (no args).
+# via _make_ts_fixture_root roots (outputs generated by a copy of the REAL
+# tree-sitter-generate.sh through a stub CLI) + an injected fake regenerator
+# (test seam: `ensure_tree_sitter_ready <root> <regenerator...>`) so the unit
+# tests NEVER touch the real (gitignored) tree-sitter-reify/src/ or invoke the
+# real tree-sitter CLI. What makes src/ current is the generate script's own
+# member's subject (tests/infra/test_tree_sitter_generate_without_cli.py);
+# these cases pin only that the gate asks --check and acts on its answer. The
+# suite-start call (below Part D, before Section A) uses the real defaults
+# (no args).
 echo ""
 echo "--- ensure_tree_sitter_ready unit tests (Part D helper, task 5144 F1) ---"
 
 _ETSR_DIR="$(mktemp -d)"
 _TMPDIRS+=("$_ETSR_DIR")
 
-# Case 1: already-healthy dir -> must NOT invoke the regenerator.
+# Case 1: already-healthy root -> must NOT invoke the regenerator.
 _ETSR_CALLED_1="$_ETSR_DIR/called-1"
-_make_fake_ts_dir "$_ETSR_DIR/case1" healthy
+assert "ensure_tree_sitter_ready case1: healthy fixture built by the real tree-sitter-generate.sh" \
+    _make_ts_fixture_root "$_ETSR_DIR/case1" healthy
 _fake_regen_sentinel_1() { echo called >> "$_ETSR_CALLED_1"; return 0; }
 _TS_READY=""
 _ETSR_RC1=0
@@ -903,9 +878,11 @@ assert "ensure_tree_sitter_ready: already-healthy dir -> rc 0 (got ${_ETSR_RC1})
 assert "ensure_tree_sitter_ready: already-healthy dir -> regenerator NOT invoked" \
     bash -c '[ ! -s "$1" ]' _ "$_ETSR_CALLED_1"
 
-# Case 2: unhealthy dir + a fake regenerator that HEALS it.
-_make_fake_ts_dir "$_ETSR_DIR/case2" zero_byte_parser
-_fake_regen_heals() { _make_fake_ts_dir "$_ETSR_DIR/case2" healthy; }
+# Case 2: unhealthy root + a fake regenerator that HEALS it (the real script
+# regenerating through the stub CLI).
+assert "ensure_tree_sitter_ready case2: zero_byte_parser fixture built by the real tree-sitter-generate.sh" \
+    _make_ts_fixture_root "$_ETSR_DIR/case2" zero_byte_parser
+_fake_regen_heals() { _ts_fixture_generate "$_ETSR_DIR/case2"; }
 _TS_READY=""
 _ETSR_RC2=0
 ensure_tree_sitter_ready "$_ETSR_DIR/case2" _fake_regen_heals 2>/dev/null || _ETSR_RC2=$?
@@ -916,8 +893,9 @@ assert "ensure_tree_sitter_ready: unhealthy dir + healing regen -> _TS_READY=1 (
 assert "ensure_tree_sitter_ready: unhealthy dir + healing regen -> rc 0 (got ${_ETSR_RC2})" \
     test "$_ETSR_RC2" -eq 0
 
-# Case 3: unhealthy dir + a fake regenerator that FAILS to heal.
-_make_fake_ts_dir "$_ETSR_DIR/case3" missing_output
+# Case 3: unhealthy root + a fake regenerator that FAILS to heal.
+assert "ensure_tree_sitter_ready case3: missing_output fixture built by the real tree-sitter-generate.sh" \
+    _make_ts_fixture_root "$_ETSR_DIR/case3" missing_output
 _fake_regen_noop() { return 0; }
 _TS_READY=""
 _ETSR_ERR3="$_ETSR_DIR/err3.txt"
@@ -931,6 +909,22 @@ assert "ensure_tree_sitter_ready: unhealthy dir + non-healing regen -> rc non-ze
     test "$_ETSR_RC3" -ne 0
 assert "ensure_tree_sitter_ready: non-healing case emits a non-empty diagnostic naming tree-sitter" \
     bash -c '[ -s "$1" ] && grep -qi "tree-sitter" "$1"' _ "$_ETSR_ERR3"
+
+# Case 4: the S18 λ signal. parser.c is non-empty and the grammar unchanged,
+# but parser.c carries bytes its attestation does not vouch for. The deleted
+# three-check copy of the predicate (outputs non-empty + grammar hash match)
+# read this root as READY; --check reads it stale, so the gate must too.
+assert "ensure_tree_sitter_ready case4: unattested_parser fixture built by the real tree-sitter-generate.sh" \
+    _make_ts_fixture_root "$_ETSR_DIR/case4" unattested_parser
+_TS_READY=""
+_ETSR_RC4=0
+ensure_tree_sitter_ready "$_ETSR_DIR/case4" _fake_regen_noop 2>/dev/null || _ETSR_RC4=$?
+_ETSR_READY4="$_TS_READY"
+
+assert "ensure_tree_sitter_ready: unattested parser.c (S18 λ signal, read ready by the old copy) + non-healing regen -> _TS_READY=0 (got '${_ETSR_READY4}')" \
+    test "$_ETSR_READY4" = "0"
+assert "ensure_tree_sitter_ready: unattested parser.c + non-healing regen -> rc non-zero (got ${_ETSR_RC4})" \
+    test "$_ETSR_RC4" -ne 0
 
 # ===========================================================================
 # _assert_serialized_events unit tests (Part E helper, task 5144 F2)
