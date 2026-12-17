@@ -219,6 +219,8 @@ pending-annotations-bookkeeping | let mut pending_annotations | crates/reify-syn
 # {compiler,eval}-datum-member-table: datum-projection members are listed once, in the one table crates/reify-ir/src/datum_projection.rs.
 compiler-datum-member-table | const [A-Z_]*DATUM_PROJECTION_MEMBERS | crates/reify-compiler/src/**/*.rs | 0 | S8-θ #8906
 eval-datum-member-table | const [A-Z_]*DATUM_PROJECTION_MEMBERS | crates/reify-eval/src/**/*.rs | 0 | S8-θ #8906
+# parameterized-type-twin: a parameterized builtin type resolves through the one table-driven resolve_parameterized_builtin_type (rows in crates/reify-compiler/src/parameterized_builtins.rs); no subst twin of it or of the alias-to-dimension resolver.
+parameterized-type-twin | fn (resolve_parameterized_builtin_type_with_subst|resolve_type_alias_expr_to_dim_with_subst)[(] | crates/reify-compiler/src/**/*.rs | 0 | S8-ο #8903
 # gmsh-element-order-match: an element order's polynomial degree and tet stride live on reify_ir::ElementOrderTag (polynomial_degree, nodes_per_tet; kernel-interface ζ₃ #8972). The two matches left are cache_key.rs's frozen 0/1 serialization byte and tet_readback.rs's gmsh element-type code table (4/11).
 gmsh-element-order-match | ^[^/]*ElementOrderTag::P1 => | crates/reify-kernel-gmsh/src/**/*.rs | 2 | ζ₃ #8972
 # private-harness: infra members count through test_helpers.sh's PASS/FAIL, so no
