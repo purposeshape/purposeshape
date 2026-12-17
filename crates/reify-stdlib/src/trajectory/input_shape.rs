@@ -864,4 +864,52 @@ mod tests {
             "unknown shaper type_name → Ok(None)"
         );
     }
+
+    /// INV-PD-2 C1′: the `.ri` `input_shape` body fallback (`input_shape_apply`
+    /// → [`eval_input_shape`]) writes a `PiecewisePolynomialProfile` holding
+    /// exactly the declared fields when shaping a declared-shape profile, and
+    /// the declaration partitions the structure.
+    #[test]
+    fn input_shape_fallback_declaration_holds() {
+        let waypoint = |t: f64, q: f64| {
+            shaper(
+                "Waypoint",
+                vec![
+                    (
+                        "t",
+                        Value::Scalar {
+                            si_value: t,
+                            dimension: DimensionVector::TIME,
+                        },
+                    ),
+                    ("values", Value::List(vec![Value::Real(q)])),
+                    ("vels", Value::Option(None)),
+                    ("accels", Value::Option(None)),
+                ],
+            )
+        };
+        let profile = shaper(
+            "PiecewisePolynomialProfile",
+            vec![
+                ("mechanism", Value::Real(0.0)),
+                (
+                    "waypoints",
+                    Value::List(vec![waypoint(0.0, 0.0), waypoint(1.0, 1.0)]),
+                ),
+                ("boundary", shaper("NaturalSpline", vec![])),
+                (
+                    "spline_kind",
+                    Value::Enum {
+                        type_name: "SplineKind".to_string(),
+                        variant: "CubicSpline".to_string(),
+                        payload: vec![],
+                    },
+                ),
+            ],
+        );
+        let decl = super::INPUT_SHAPE_PIECEWISE_POLYNOMIAL_PROFILE_DISPOSITIONS;
+        let zv = shaper("ZVShaper", vec![freq(10.0)]);
+        let shaped = crate::eval_builtin(decl.producer, &[profile, zv]);
+        crate::disposition_test_support::assert_builtin_declaration_holds(&decl, &shaped);
+    }
 }
