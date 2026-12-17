@@ -48,6 +48,8 @@ mod presence;
 mod problem;
 mod problem_node;
 mod solve_failure;
+#[cfg(test)]
+mod solve_probe;
 mod solve_reason;
 mod solve_results;
 mod step_map;
