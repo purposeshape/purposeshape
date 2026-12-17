@@ -22,9 +22,23 @@ failing ids from the JUnit report they leave. A step's failure is part of
 the answer, never the end of the run; a report missing afterwards is a
 refusal, since printing nothing would claim a clean tree.
 
-A profile's refusal discards no id another profile confirmed: those ids are
-the answer, and the refusal is one WARNING line in the log alone, since the
-caller reads every line beside exit 100 as an id. Only when no profile
+The confirm also re-checks the gui vitest record (REIFY_VERIFY_CONFIRM_RECORD_GUI,
+written by the offline plan's gui step; schema: vitestrecord). No record, or
+one whose step passed, adds nothing; but the step's event stream with no
+record beside it is a step that ended unrecorded, and is refused. Otherwise the
+record must pin HEAD's tree, and must name a failing test or module: a
+failed step that named none (npm ci or typecheck failed, or a kill before
+vitest started a module) is refused, naming the step and its exit, since the
+confirm has nothing to rerun yet must not answer "nothing failed". The
+runner plans the role's test run steered by REIFY_GUI_RETRY_SPECS to the
+recorded modules, runs only its VitestRecorded step, recording to scratch,
+and prints each recorded entry the rerun still fails as `gui/<module> >
+<test>` (or `gui/<module>`); a role whose plan has no such step, a rerun
+that leaves no record, and one that fails naming no test are refused.
+
+A leg's refusal discards no id another leg confirmed: those ids are the
+answer, and the refusal is one WARNING line in the log alone, since the
+caller reads every line beside exit 100 as an id. Only when no leg
 confirmed an id is the first refusal the answer.
 
 The steps run under the run's planning env without BASH_ENV/ENV, which the
@@ -39,7 +53,7 @@ from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
-from reify_verify import bashcall, build, environment, gitcall, knobs, render, retry, stepproc
+from reify_verify import bashcall, build, environment, gitcall, knobs, render, retry, stepproc, vitestrecord
 from reify_verify.bashcall import ScriptCall
 from reify_verify.diagnostics import ERROR, WARNING, emit
 from reify_verify.invocation import Action, Invocation, PlanFormat, Scope
@@ -52,8 +66,10 @@ from reify_verify.plan import (
     SemaphoreRelease,
     Step,
     StepKind,
+    VitestRecorded,
 )
 from reify_verify.policy import PROFILE_TABLE, ROLE_TABLE, Profile, ProfileSelection
+from reify_verify.vitestrecord import Entry, GuiRecord
 
 RECORDER = ScriptCall(CONFIRM_RECORDER)
 CONFIRMED = 100
@@ -177,9 +193,11 @@ def _head_tree(repo_root: Path, env: Mapping[str, str]) -> str:
 
 
 def _answer(confirm_run: ConfirmRun) -> Confirmed | Refusal:
-    """The ids still failing in each profile tested, each refusal written to the log; the first refusal when
-    no profile confirmed an id."""
-    answers = tuple(_confirm_profile(confirm_run, recorded) for recorded in _recordings(confirm_run))
+    """The ids still failing in each profile tested and in the gui record, each refusal written to the log;
+    the first refusal when no leg confirmed an id."""
+    profiles = tuple(_confirm_profile(confirm_run, recorded) for recorded in _recordings(confirm_run))
+    gui = _confirm_gui(confirm_run)
+    answers = (*profiles, gui if isinstance(gui, Refusal) else _gui_lines(gui))
     refusals = tuple(answer for answer in answers if isinstance(answer, Refusal))
     ids = "".join(answer for answer in answers if not isinstance(answer, Refusal))
     if refusals and not ids:
@@ -289,10 +307,7 @@ def _planner_env(confirm_run: ConfirmRun, recorded: Recorded, config: str) -> di
     report: it observes the narrowed subset, and overwriting the recording
     would shrink what a later confirm re-checks.
     """
-    junit = confirm_run.junit
-    scratch = f"{junit.rpartition('/')[0] if '/' in junit else junit}/{SCRATCH_DIR}"
-    with contextlib.suppress(OSError):
-        (confirm_run.repo_root / scratch).mkdir(parents=True, exist_ok=True)
+    scratch = _scratch_dir(confirm_run)
     return {
         **confirm_run.raw_env,
         knobs.RETRY_SCOPE.name: retry.RETRY_SCOPE_NARROWED,
@@ -304,6 +319,16 @@ def _planner_env(confirm_run: ConfirmRun, recorded: Recorded, config: str) -> di
         **{PROFILE_TABLE[profile].confirm_manifest.name: f"{scratch}/manifest-{profile.value}.txt" for profile in Profile},
         **{PROFILE_TABLE[profile].confirm_sidecar.name: f"{scratch}/sidecar-{profile.value}.json" for profile in Profile},
     }
+
+
+def _scratch_dir(confirm_run: ConfirmRun) -> str:
+    """Where the runs the confirm plans keep their own recordings: SCRATCH_DIR beside the report, made
+    when it can be. Both legs record there, so neither overwrites the detect run's recording."""
+    junit = confirm_run.junit
+    scratch = f"{junit.rpartition('/')[0] if '/' in junit else junit}/{SCRATCH_DIR}"
+    with contextlib.suppress(OSError):
+        (confirm_run.repo_root / scratch).mkdir(parents=True, exist_ok=True)
+    return scratch
 
 
 def _test_region(plan: Plan) -> tuple[Step, ...]:
@@ -339,3 +364,120 @@ def _report(answer: Confirmed | Refusal, caller: Caller, confirm_run: ConfirmRun
                 check=False,
             )
             return CONFIRMED
+
+
+@dataclass(frozen=True)
+class GuiAnswer:
+    """The gui leg's answer: every entry the gui record named, and those a rerun still fails.
+
+    The entries recorded but not still failing are the ones the rerun cleared.
+    """
+
+    recorded: tuple[Entry, ...]
+    still_failing: tuple[Entry, ...]
+
+
+NOTHING_RECORDED = GuiAnswer((), ())
+GUI_EXIT_NOTES = {124: " (its outer timeout)", 137: " (killed after its outer timeout)"}
+
+
+def _exit_named(status: int) -> str:
+    return f"exit {status}{GUI_EXIT_NOTES.get(status, '')}"
+
+
+def _gui_lines(answer: GuiAnswer) -> str:
+    """The still-failing entries as the caller reads them: one wire id per line."""
+    return "".join(f"{vitestrecord.wire_id(entry)}\n" for entry in answer.still_failing)
+
+
+def _gui_record_path(confirm_run: ConfirmRun) -> str:
+    """The detect run's gui record, as REIFY_VERIFY_CONFIRM_RECORD_GUI names it."""
+    return str(knobs.resolve(knobs.CONFIRM_RECORD_GUI, confirm_run.raw_env).value)
+
+
+def _confirm_gui(confirm_run: ConfirmRun) -> GuiAnswer | Refusal:
+    """The gui vitest record's entries, and those a rerun of their modules still fails; nothing recorded
+    when there is no record or the recorded step passed.
+
+    The recording step empties its stream and removes the old record before it runs, so a stream with
+    no record beside it is a step that ended unrecorded (its recorder failed, or a kill ended the step
+    before the recorder ran), refused rather than read as nothing recorded."""
+    path = _gui_record_path(confirm_run)
+    try:
+        recorded = vitestrecord.read(confirm_run.repo_root / path)
+    except ValueError as err:
+        return Refusal(f"unreadable record — {err}")
+    if recorded is None:
+        events = str(knobs.resolve(knobs.CONFIRM_EVENTS_GUI, confirm_run.raw_env).value)
+        if (confirm_run.repo_root / events).exists():
+            return Refusal(
+                f"no record — the gui vitest step left its event stream {events} but no record at {path}: "
+                "its recorder failed, or never ran"
+            )
+        return NOTHING_RECORDED
+    if recorded.step_exit == 0:
+        return NOTHING_RECORDED
+    if not confirm_run.tree or recorded.tree_oid != confirm_run.tree:
+        return Refusal(
+            f"tree drift — the gui vitest record {path} was recorded against tree "
+            f"{recorded.tree_oid or '<absent>'}, but HEAD's tree is now {confirm_run.tree or '<unknown>'}"
+        )
+    if not recorded.entries:
+        return Refusal(
+            f"no test named — the gui vitest step failed with {_exit_named(recorded.step_exit)} and named "
+            "no failing test, so there is nothing to rerun"
+        )
+    rerun = _gui_rerun(confirm_run, recorded)
+    if isinstance(rerun, Refusal):
+        return rerun
+    return GuiAnswer(recorded.entries, vitestrecord.still_failing(recorded, rerun))
+
+
+def _gui_rerun(confirm_run: ConfirmRun, recorded: GuiRecord) -> GuiRecord | Refusal:
+    """The record a rerun of the recorded modules leaves, through the plan's own gui step.
+
+    The role's test run is planned in print mode, steered to the recorded
+    modules by REIFY_GUI_RETRY_SPECS, and only its VitestRecorded step runs.
+    That step records to scratch paths beside the report: overwriting the
+    detect run's record would shrink what a later confirm re-checks.
+    """
+    repo_root = confirm_run.repo_root
+    scratch = _scratch_dir(confirm_run)
+    record = f"{scratch}/record-gui.json"
+    with contextlib.suppress(FileNotFoundError):
+        (repo_root / record).unlink()
+    env = {
+        **confirm_run.raw_env,
+        knobs.GUI_RETRY_SPECS.name: " ".join(vitestrecord.rerun_specs(recorded)),
+        knobs.CONFIRM_RECORD_GUI.name: record,
+        knobs.CONFIRM_EVENTS_GUI.name: f"{scratch}/events-gui.jsonl",
+    }
+    invocation = confirm_run.invocation
+    profile = ROLE_TABLE[invocation.role].default_profile.profiles[0]
+    planned = build.plan_or_refused(_profile_invocation(invocation, profile), env, repo_root)
+    steps: tuple[Step, ...] = ()
+    if isinstance(planned, Refused):
+        emit(planned.lines)
+    else:
+        emit(planned.diagnostics)
+        steps = tuple(step for step in planned.plan.steps if isinstance(step.command, VitestRecorded))
+        if not steps:
+            return Refusal(
+                f"no recording step — the {invocation.role.value} role's test plan runs no recording gui "
+                f"vitest step, so the gui vitest record {_gui_record_path(confirm_run)} cannot be rerun"
+            )
+    for step in steps:
+        stepproc.spawn(render.render_step(step), confirm_run.run_env, repo_root, own_session=False).wait()
+    try:
+        rerun = vitestrecord.read(repo_root / record)
+    except ValueError as err:
+        emit((f"{WARNING}confirm: {err}",))
+        rerun = None
+    if rerun is None:
+        return Refusal(f"no report — the gui vitest rerun left no record at {record} (see {confirm_run.log})")
+    if rerun.step_exit != 0 and not rerun.entries:
+        return Refusal(
+            f"no test named — the gui vitest rerun failed with {_exit_named(rerun.step_exit)} and named "
+            f"no failing test (see {confirm_run.log})"
+        )
+    return rerun

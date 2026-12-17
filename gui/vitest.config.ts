@@ -65,8 +65,15 @@ export default defineConfig({
     // unconditionally rather than behind isVerifyLane: it is inert unless the
     // worker->host RPC starvation signature matches, and a local reproduction
     // should classify identically (task 7630). The test-counts reporter is
-    // inert unless verify names REIFY_VITEST_TEST_COUNTS (task 11975).
-    reporters: ['default', './vitest-worker-rpc-flake-reporter.ts', './vitest-test-counts-reporter.ts'],
+    // inert unless verify names REIFY_VITEST_TEST_COUNTS (task 11975), and the
+    // confirm-failed reporter unless verify names REIFY_VITEST_CONFIRM_EVENTS
+    // (task 12227).
+    reporters: [
+      'default',
+      './vitest-worker-rpc-flake-reporter.ts',
+      './vitest-test-counts-reporter.ts',
+      './vitest-confirm-failed-reporter.ts',
+    ],
     // Raised from the default 10 000 ms so workers have time to complete
     // their teardown (including the snapshotSaved RPC) under verify-lane
     // starvation before the pool force-terminates them (esc-4853-42 / task 4856).

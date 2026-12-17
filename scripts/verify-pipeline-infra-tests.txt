@@ -1405,6 +1405,20 @@ scripts/reify_verify/attestation.py    tests/infra/test_verify_*.sh
 scripts/reify_verify/attestation.py    tests/infra/test_verify_policy.sh
 scripts/reify_verify/testcounts.py    tests/infra/test_verify_*.sh
 scripts/reify_verify/testcounts.py    tests/infra/test_verify_policy.sh
+# Task 12227: the gui vitest confirm record. Its package module takes the glob rows, as every
+# package module above; the recorder CLI the offline plan's gui step runs, and the member's own
+# .py, select the recorder member.
+scripts/reify_verify/vitestrecord.py    tests/infra/test_verify_*.sh
+scripts/reify_verify/vitestrecord.py    tests/infra/test_verify_policy.sh
+scripts/reify_verify/vitestrecord.py    tests/infra/test_vitest_confirm_record.sh
+scripts/vitest-confirm-record.py    tests/infra/test_vitest_confirm_record.sh
+tests/infra/test_vitest_confirm_record.py    tests/infra/test_vitest_confirm_record.sh
+# The offline lane's gui confirm member: its own .py and the stub-farm harness it drives select its wrapper.
+tests/infra/test_verify_offline_gui_confirm.py    tests/infra/test_verify_offline_gui_confirm.sh
+tests/infra/executor_harness.py    tests/infra/test_verify_offline_gui_confirm.sh
+# The event-line and entry builders both gui confirm members import select both wrappers.
+tests/infra/vitest_confirm_events.py    tests/infra/test_vitest_confirm_record.sh
+tests/infra/vitest_confirm_events.py    tests/infra/test_verify_offline_gui_confirm.sh
 # B5's semaphore half (test_verify_policy.py's TestSemaphoreExemption) pins the lib's role contract
 # and its explicit --admission-exempt override, so an edit to the lib selects the policy wrapper too.
 scripts/lib_test_semaphore.sh    tests/infra/test_verify_policy.sh

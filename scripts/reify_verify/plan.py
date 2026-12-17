@@ -15,7 +15,7 @@ A record whose text render puts a field inside single (or double) quotes
 refuses that quote, since the rendered shell line would otherwise break. Where
 a reader can refuse the text before any record is built, the record names the
 quote as a class constant for it: the path-knob resolvers refuse the plan with
-unquotable_knob (AttemptStamp, ConfirmRecorded), and retry.subset runs a pass
+unquotable_knob (AttemptStamp, ConfirmRecorded, VitestRecorded), and retry.subset runs a pass
 in full instead of subsetting it by an unquotable retry id
 (NextestFlags.RETRY_ID_QUOTE).
 """
@@ -213,11 +213,35 @@ class NodeProject:
             _refuse_single_quote("NodeProject", "a command", command)
 
 
+VITEST_CONFIRM_RECORDER = "scripts/vitest-confirm-record.py"
+# The variable gui/vitest-confirm-failed-reporter.ts reads its events path from.
+VITEST_CONFIRM_EVENTS_VAR = "REIFY_VITEST_CONFIRM_EVENTS"
+
+
+@dataclass(frozen=True)
+class VitestRecorded:
+    """`( <project>, its vitest reporter streaming events to `events`; VITEST_CONFIRM_RECORDER reduces them
+    with the project's exit to the gui record at `record`, for --confirm-failed; exit with the project's status )`.
+
+    The paths render inside PATH_QUOTE.
+    """
+
+    PATH_QUOTE: ClassVar[str] = DOUBLE_QUOTE
+
+    project: NodeProject
+    events: str
+    record: str
+
+    def __post_init__(self):
+        for field in ("events", "record"):
+            _refuse_quote("VitestRecorded", field, getattr(self, field), self.PATH_QUOTE)
+
+
 @dataclass(frozen=True)
 class NodeLaneStart:
     """The node lane started in the background of the main shell, overlapping clippy."""
 
-    projects: tuple[NodeProject, ...]
+    projects: tuple[NodeProject | VitestRecorded, ...]
 
 
 @dataclass(frozen=True)
@@ -395,6 +419,7 @@ Command = (
     | Chain
     | Guarded
     | NodeProject
+    | VitestRecorded
     | NodeLaneStart
     | NodeLaneJoin
     | HeadStamp
@@ -412,7 +437,7 @@ Command = (
 KIND_COMMANDS = MappingProxyType(
     {
         StepKind.CARGO: (Cargo, Guarded, SlotFdClosed),
-        StepKind.TOOL: (Script, Guarded, NodeProject, InfraLeafLoop),
+        StepKind.TOOL: (Script, Guarded, NodeProject, VitestRecorded, InfraLeafLoop),
         StepKind.BUILTIN: (ArtifactAssertion, Marker),
         StepKind.MAIN_SHELL: (NodeLaneStart, NodeLaneJoin),
         StepKind.SENTINEL: (SemaphoreAcquire, SemaphoreRelease),
@@ -438,7 +463,7 @@ class CountedBy(Enum):
 COUNTED_COMMANDS = MappingProxyType(
     {
         CountedBy.NEXTEST_JUNIT: (SlotFdClosed,),
-        CountedBy.VITEST_REPORT: (NodeProject, NodeLaneStart),
+        CountedBy.VITEST_REPORT: (NodeProject, VitestRecorded, NodeLaneStart),
         CountedBy.RUN_ALL_EVENTS: (Guarded,),
         CountedBy.INFRA_LEAF_GLOB: (InfraLeafLoop,),
         CountedBy.INFRA_SCRIPT: (Guarded,),
