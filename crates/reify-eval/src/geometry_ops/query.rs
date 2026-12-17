@@ -185,7 +185,8 @@ pub(crate) fn try_eval_conformance_query(
 /// when the `max_deviation(actual, nominal)` callable is evaluated.
 ///
 /// Mirrors `Engine::DEFAULT_TESSELLATION_TOLERANCE` (in engine_build.rs,
-/// = 0.0001 m). Kept local to confine ζ's eval footprint to geometry_ops.rs and
+/// = 0.0001 m). Kept local to confine ζ's eval footprint to the geometry_ops
+/// module (the const itself now lives in geometry_ops/query.rs) and
 /// avoid locking the hot engine_build.rs for a const reference (ζ / C4, task
 /// 4479). The test `max_deviation_tessellation_tolerance_pins_engine_default_value`
 /// pins this value and documents the update procedure (see the test comment).
@@ -451,8 +452,8 @@ pub(crate) fn is_geometry_query_call(expr: &reify_ir::CompiledExpr) -> bool {
 /// When a new kernel-bearing helper is added to `TopologySelectorHelper`,
 /// add its name here.  When a new kernel-free leaf ctor is added (like R2b's
 /// 9 names), verify it is NOT listed here.  The consumer/constructor partition
-/// is the single source of truth — the classifier tests in `geometry_ops.rs`
-/// exercise the boundary.
+/// is the single source of truth — the classifier tests in
+/// `geometry_ops/tests.rs` exercise the boundary.
 ///
 /// Called by `engine_eval::detect_unresolved_geometry_consumers` (task 4651
 /// R1a) to locate typed-consumption sites that remain `Value::Undef` after

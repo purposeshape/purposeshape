@@ -3,9 +3,11 @@ use super::*;
     // ── gate_query_capability unit tests (task 3623) ─────────────────────────
     //
     // These tests pin the §5.4 four-branch policy contract of
-    // `gate_query_capability`. The function lives in this module (pub(crate))
-    // and is tested here following the established in-module pattern for
-    // `try_eval_conformance_query_*` / `try_eval_topology_selector_*`.
+    // `gate_query_capability`. The function lives in geometry_ops/query.rs as
+    // `pub(super)` (no caller outside geometry_ops), so its tests live here, in
+    // query.rs's own test module. The `try_eval_conformance_query_*` and
+    // `try_eval_topology_selector_*` tests stay in geometry_ops/tests.rs: they
+    // drive `pub(crate)` seams or parent-owned code.
     //
     // Coverage map (PRD §8.1):
     //  branch-a: BRepOnly + BRep    → Occt,        zero diagnostics

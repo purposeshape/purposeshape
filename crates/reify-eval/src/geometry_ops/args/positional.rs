@@ -314,7 +314,7 @@ pub(in crate::geometry_ops) fn resolve_direction_arg(
 /// Taking the whole [`crate::arg_acceptance::ArgSpec`] — rather than a
 /// dimension + type name, with the hint hard-wired to `None` — is what lets
 /// [`resolve_length_scalar_arg`] share the ONE canonical `length_spec()` with
-/// the pattern/mirror chokepoint [`eval_named_arg_length`], so both LENGTH
+/// the pattern/mirror chokepoint `named::eval_named_arg_length`, so both LENGTH
 /// rejection paths emit identical text (task 5214 amendment). PRD 3 leaf β
 /// made [`resolve_angle_scalar_arg`] share `angle_spec()` the same way, so
 /// BOTH readers now name a canonical spec and neither can mint its own wording.
@@ -405,7 +405,7 @@ pub(in crate::geometry_ops) fn resolve_angle_scalar_arg(
 /// args of `edges_at_height` and the tolerance arg of `geo_equiv`.
 ///
 /// Shares the ONE canonical `arg_acceptance::length_spec()` with the
-/// pattern/mirror chokepoint [`eval_named_arg_length`] (task 5214 amendment) —
+/// pattern/mirror chokepoint `named::eval_named_arg_length` (task 5214 amendment) —
 /// previously this path built its own hint-less inline `ArgSpec`, so the two
 /// helpers emitted DIFFERENT text for the identical "`Real` where a `Length`
 /// was required" error, breaking this doc's own byte-uniformity claim.

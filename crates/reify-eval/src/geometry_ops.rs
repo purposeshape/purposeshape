@@ -4527,7 +4527,7 @@ pub(crate) fn try_eval_resolve_selector(
 /// `true` iff `expr` is a feature→datum projection `MethodCall` — a
 /// `FeatureDatum` row of the datum-projection table (`reify_ir::datum_projection`)
 /// on a feature receiver, which [`try_eval_feature_datum_projection`] resolves.
-/// These are, like [`is_geometry_consumer_call`]'s builtins, resolvable ONLY via
+/// These are, like [`is_geometry_consumer_call`](query::is_geometry_consumer_call)'s builtins, resolvable ONLY via
 /// `engine_build.rs`'s `post_process_feature_datum_projections` — the pure
 /// `eval_datum_projection` (`reify-expr/src/lib.rs`) has no arm for a
 /// `Value::GeometryHandle`/`Value::Selector` receiver, so a feature→datum
