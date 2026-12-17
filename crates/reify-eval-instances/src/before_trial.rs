@@ -261,10 +261,13 @@ mod tests {
     use reify_core::{PathName, PathStep};
     use reify_eval_core::Ref;
 
-    use super::{INSTANCE, ReadFailed, WRITER};
+    use std::sync::Arc;
+
+    use super::{INSTANCE, OwnProblem, ReadFailed, WRITER};
+    use crate::problem_node::problem_of;
     use crate::solve_failure::SolveFailure;
     use crate::step_map;
-    use crate::test_support::member_step;
+    use crate::test_support::{compiled, in_entry, member_step};
 
     /// A given argument's cell and a guard's are named by their typed steps
     /// below the instance, so a body of the solve crate can answer
@@ -304,5 +307,34 @@ mod tests {
         assert_eq!(*ReadFailed::untyped(writer.clone()).at(), writer);
         let problem = Ref::binding(INSTANCE).step(step_map::problem());
         assert_eq!(ReadFailed::untyped(problem).blocked(), None);
+    }
+
+    /// A body reads how its placement's `auto` is written from its own
+    /// unknown (PRD solve-on-the-core 5.3 item 4), for leaf φ (#11860); an
+    /// unknown that is no placement carries no form.
+    #[test]
+    fn an_own_unknown_says_how_its_placement_s_auto_is_written() {
+        let definitions = compiled(
+            "structure def Pin { param d : Length = 2mm }\n\
+             structure def Holder { sub pin : Pin at auto(seed = 3mm)  let x : Length = auto }\n",
+        );
+        let holder = in_entry("Holder");
+        let table = &definitions.get(&holder).expect("Holder is defined").members;
+        let problem = problem_of(&holder, table, None, None).expect("Holder lists its problem");
+        let own = OwnProblem(Arc::new(problem));
+        let forms: Vec<Option<(bool, Vec<&str>)>> = own
+            .unknowns()
+            .map(|unknown| {
+                unknown.placement().map(|placement| {
+                    let names = placement
+                        .parameters
+                        .iter()
+                        .map(|parameter| parameter.name.as_str())
+                        .collect();
+                    (placement.free, names)
+                })
+            })
+            .collect();
+        assert_eq!(forms, [Some((false, vec!["seed"])), None]);
     }
 }
