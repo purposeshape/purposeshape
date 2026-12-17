@@ -204,7 +204,7 @@ and **auditable** — the drift-guard lists exactly what is deferred.
   | tier | ceiling | members |
   |---|---|---|
   | default | 1200s | everything with no more specific override |
-  | gate-resident | 1800s | `representation_within_assertion` (LPT tier 50); the eval_core reduce gate shards, `sequences::reduce::tests::every_candidate_of_gate_shard_*` (test-scoped, LPT tier 50); the eval_core gate walks, every module named `gate*` of `snapshot_function`, `trial_truth` and `store_validity` (`<family>::gate*`, scoped by module-name prefix, LPT tier 50) |
+  | gate-resident | 1800s | `representation_within_assertion` (LPT tier 50); the eval_core reduce gate shards, `sequences::reduce::tests::every_candidate_of_gate_shard_*` (test-scoped, LPT tier 50); the eval_core gate walks, every module named `gate*` of `snapshot_function`, `trial_truth`, `store_validity` and `released_once` (`<family>::gate*`, scoped by module-name prefix, LPT tier 50) |
   | heavy | 2160s (120s x 18) | every member of `REIFY_HEAVY_NEXTEST_FILTER` |
 
   `solve_elastic_static_body_e2e` was in the gate-resident tier from task 7339 until task 9910 moved it

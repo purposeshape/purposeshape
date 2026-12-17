@@ -26,6 +26,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroU64;
+use std::thread::ThreadId;
 
 use reify_eval_core::{
     Answer, Budget, ClaimFailure, Core, Demand, Erased, Event, Failure, Kind, KindId, Link,
@@ -48,6 +49,7 @@ use super::mismatch::{Mismatch, SeenRederived};
 use super::nested_shapes;
 use super::reach::{Reach, Shape};
 use super::reference::{Reference, Trial};
+use super::released;
 use super::seen::Seen;
 use super::trials_rested_on::{
     Member, RestedOn, SolveAt, at_sibling_instances, before_view, declared_otherwise, edit_shapes,
@@ -240,11 +242,13 @@ pub fn check(case: &Case, make_core: &MakeCore) -> Result<Reach, Mismatch> {
     let mut session = Session::new(case, core, world.clone(), faults);
     for (at, event) in case.events.iter().enumerate() {
         session.host_event(at, event)?;
+        session.released_once(at, event)?;
     }
     session.finish(case.events.len())?;
+    let kernel = released::kernel(&world.record());
     session.fresh_check(FreshCheck::Selection, make_core, &world)?;
     session.fresh_check(FreshCheck::Order, make_core, &toy::World::default())?;
-    session.trimmed_bare(case.events.len())?;
+    session.trimmed_bare(case.events.len(), &kernel)?;
     Ok(session.reach)
 }
 
@@ -495,6 +499,20 @@ impl Session {
         self.kernel_census(at)
     }
 
+    /// T10's rules after host event `at`, behind a drain if the event ran
+    /// the core to rest.
+    fn released_once(&mut self, at: usize, event: &HostEvent) -> Result<(), Mismatch> {
+        let ran = matches!(
+            event,
+            HostEvent::Evaluate { .. } | HostEvent::Replace { .. } | HostEvent::Trim
+        );
+        let at_rest = ran && self.turned_at == Some(at);
+        if at_rest {
+            self.core.drain();
+        }
+        released::after_the_event(at, self.world.record(), at_rest)
+    }
+
     /// Checks that the toy kernel holds a box for each stored result of
     /// the toy shape kinds, in either mode, and no other: every generated
     /// shape result holds one box of its own, and every generated kind
@@ -522,12 +540,15 @@ impl Session {
 
     /// After the fresh checks, whose cores are gone: drops every snapshot
     /// the session holds (`finish` ended every request), trims and drains,
-    /// and checks that the kernel holds no box and the store no result.
-    fn trimmed_bare(&mut self, at: usize) -> Result<(), Mismatch> {
+    /// and checks that the kernel holds no box and the store no result, and
+    /// T10's rules for the end on the record of the session core's kernel,
+    /// on `kernel`.
+    fn trimmed_bare(&mut self, at: usize, kernel: &[ThreadId]) -> Result<(), Mismatch> {
         self.snapshots.clear();
         self.core.trim();
         self.core.drain();
         self.kernel_census(at)?;
+        released::in_the_end(at, self.world.record(), kernel)?;
         let mut stored = 0;
         let _ = self.core.selected_store(|_| {
             stored += 1;

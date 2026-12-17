@@ -14,6 +14,7 @@ use reify_eval_core::{
 
 use super::family::{Asks, DemandId, EditId, Family, Made, SnapshotNo};
 use super::moves::{Alphabet, Ends, Move, On, RequestNo, Step, Which};
+use crate::held_record::Reading;
 use crate::logged::{Logging, Runs, start_log};
 use crate::probe::Probe;
 use crate::sequences::design::{Inputs, ModelPath, Val, to_core};
@@ -285,6 +286,8 @@ pub struct Driver<'f> {
     family: &'f Family,
     core: Core,
     watch: toy::Watch,
+    /// Where the toy kernel keeps its boxes, and its record of them.
+    world: toy::World,
     made: Made,
     /// The host's value of each snapshot it holds.
     values: BTreeMap<SnapshotNo, Snapshot>,
@@ -334,17 +337,19 @@ impl<'f> Driver<'f> {
     }
 
     fn with_kinds<W: Wrap>(family: &'f Family, kinds: Builder, logs_runs: bool) -> Self {
-        let watch = toy::Watch::default();
+        let (watch, world) = (toy::Watch::default(), toy::World::default());
+        let faults = toy::Faults::default();
         let builder = with_probe::<W>(kinds)
             .debug_mode()
             .on_store(Store::default());
-        let (mut core, faults) = toy::ungated_with_faults(builder, &watch);
+        let mut core = toy::ungated_in_with_faults(builder, &watch, &world, &faults);
         let made = Made::new(family);
         let initial = core.snapshot(to_core(made.inputs(SnapshotNo(0))));
         Self {
             family,
             core,
             watch,
+            world,
             made,
             values: BTreeMap::from([(SnapshotNo(0), initial)]),
             sources: BTreeMap::new(),
@@ -416,6 +421,23 @@ impl<'f> Driver<'f> {
     /// What the toy kernel shows of the boxes this core made.
     pub fn watch(&self) -> &toy::Watch {
         &self.watch
+    }
+
+    /// The toy kernel's record of what happened to the boxes it made.
+    pub fn record(&self) -> Reading {
+        self.world.record()
+    }
+
+    /// Lets go of every snapshot value the host holds, trims the store and
+    /// drains the core, then drops it, none of it a step: the record once
+    /// the drain has returned, and once the drop has.
+    pub fn let_go_and_drop(mut self) -> (Reading, Reading) {
+        self.values.clear();
+        self.core.trim();
+        self.core.drain();
+        let drained = self.world.record();
+        drop(self.core);
+        (drained, self.world.record())
     }
 
     pub fn inputs(&self, snapshot: SnapshotNo) -> &Inputs {

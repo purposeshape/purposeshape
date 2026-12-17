@@ -1,10 +1,16 @@
-//! A kind wrapped so that its runs are logged: how many bodies of each
-//! kind were polled, completed and dropped, on the thread that polls them.
-//! What it is for: .claude/skills/eval-core-no-extra-work/SKILL.md.
+//! A kind wrapped so that its runs are logged, on the thread that polls
+//! them: how many bodies of each kind were polled, completed and dropped,
+//! and each run's life, numbered from its first poll, with how often it was
+//! polled and how it ended. What it is for:
+//! .claude/skills/eval-core-no-extra-work/SKILL.md, and the bookkeeping
+//! family of released_once.
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
+use std::fmt;
 use std::marker::PhantomData;
+use std::pin::Pin;
+use std::task::{Context, Poll};
 
 use reify_eval_core::{Cx, Declaration, Hash128, Kind, KindId, Produced, Step};
 
@@ -21,10 +27,7 @@ impl<K: Kind> Kind for Logged<K> {
     const VERSION: u32 = K::VERSION;
 
     async fn run(cx: &Cx) -> Produced<K::Out> {
-        let running = Running::polled(K::ID);
-        let produced = K::run(cx).await;
-        running.completed();
-        produced
+        Run::polled(K::ID).counting(K::run(cx)).await
     }
 
     fn content(out: &K::Out) -> Option<Hash128> {
@@ -76,16 +79,45 @@ impl RunCounts {
     }
 }
 
-/// What the run log noted, per kind.
+/// A run's number in its thread's log: 1 for the first run polled since
+/// the log was started, and so on in the order of first polls.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Ordinal(pub usize);
+
+impl fmt::Display for Ordinal {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "run {}", self.0)
+    }
+}
+
+/// How a run ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Ended {
+    Completed,
+    /// Dropped after its first poll, before completing.
+    Dropped,
+}
+
+/// One run as the log noted it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RunLife {
+    pub ordinal: Ordinal,
+    pub kind: KindId,
+    pub polls: u64,
+    pub ended: Option<Ended>,
+}
+
+/// What the run log noted: per kind, and each run.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Runs {
     by_kind: BTreeMap<KindId, RunCounts>,
+    lives: Vec<RunLife>,
 }
 
 impl Runs {
     /// What this thread's run log has noted since it was last started.
     pub fn logged() -> Runs {
-        LOG.with(|log| log.borrow().clone())
+        LOG.with(|log| log.borrow().runs.clone())
     }
 
     /// The runs of `kind`; none where the log noted none.
@@ -93,59 +125,148 @@ impl Runs {
         self.by_kind.get(&kind).copied().unwrap_or_default()
     }
 
-    /// The runs noted since `before`, an earlier reading of the same log.
+    /// Each run, in the order of its first poll.
+    pub fn lives(&self) -> &[RunLife] {
+        &self.lives
+    }
+
+    /// The runs noted since `before`, an earlier reading of the same log:
+    /// the counts since, and the lives of the runs first polled since.
     pub fn since(&self, before: &Runs) -> Runs {
         let by_kind = self.by_kind.iter();
         let by_kind = by_kind.map(|(kind, counts)| (*kind, counts.since(&before.of(*kind))));
         Runs {
             by_kind: by_kind.collect(),
+            lives: self.lives[before.lives.len()..].to_vec(),
         }
     }
 }
 
 /// Empties this thread's run log, so that what it notes next is a new
-/// session's.
+/// session's. A run first polled before is no longer noted in its life.
 pub fn start_log() {
-    LOG.with(|log| *log.borrow_mut() = Runs::default());
+    LOG.with(|log| {
+        let mut log = log.borrow_mut();
+        log.runs = Runs::default();
+        log.started += 1;
+    });
+}
+
+/// A thread's run log, and how many times it was started, which tells a
+/// run of an earlier log from one of this.
+#[derive(Default)]
+struct Log {
+    runs: Runs,
+    started: u64,
 }
 
 thread_local! {
-    static LOG: RefCell<Runs> = RefCell::new(Runs::default());
+    static LOG: RefCell<Log> = RefCell::new(Log::default());
 }
 
-/// Notes `mark` against `kind`; nothing once the thread is ending and its
-/// log is gone.
-fn note(kind: KindId, mark: fn(&mut RunCounts)) {
-    let _ = LOG.try_with(|log| mark(log.borrow_mut().by_kind.entry(kind).or_default()));
+/// Notes `mark` against `run`'s kind, and `life` against its life if it was
+/// first polled since the log was last started; nothing once the thread is
+/// ending and its log is gone.
+fn note(run: &Run, mark: fn(&mut RunCounts), life: fn(&mut RunLife)) {
+    let _ = LOG.try_with(|log| {
+        let mut log = log.borrow_mut();
+        let started = log.started;
+        mark(log.runs.by_kind.entry(run.kind).or_default());
+        if run.log == started {
+            life(&mut log.runs.lives[run.ordinal.0 - 1]);
+        }
+    });
 }
 
 /// A body of `kind` between its first poll and its end: completed where
 /// told so, dropped where it is dropped first.
-struct Running {
+pub struct Run {
+    ordinal: Ordinal,
     kind: KindId,
+    /// How many times its thread's log had been started at its first poll.
+    log: u64,
     completed: bool,
 }
 
-impl Running {
-    fn polled(kind: KindId) -> Self {
-        note(kind, |counts| counts.polled += 1);
-        Running {
+impl Run {
+    /// A run of `kind` at its first poll, noted polled, with the next
+    /// ordinal of its thread's log.
+    pub fn polled(kind: KindId) -> Self {
+        let (ordinal, log) = LOG
+            .try_with(|log| {
+                let mut log = log.borrow_mut();
+                let ordinal = Ordinal(log.runs.lives.len() + 1);
+                log.runs.lives.push(RunLife {
+                    ordinal,
+                    kind,
+                    polls: 0,
+                    ended: None,
+                });
+                (ordinal, log.started)
+            })
+            .unwrap_or((Ordinal(0), u64::MAX));
+        let run = Run {
+            ordinal,
             kind,
+            log,
             completed: false,
+        };
+        note(&run, |counts| counts.polled += 1, |_| {});
+        run
+    }
+
+    pub fn ordinal(&self) -> Ordinal {
+        self.ordinal
+    }
+
+    /// `body`, this run's, with each of its polls noted, and its end.
+    pub fn counting<F: Future>(self, body: F) -> Counting<F> {
+        Counting {
+            run: self,
+            body: Box::pin(body),
         }
     }
 
-    fn completed(mut self) {
+    fn completed(&mut self) {
         self.completed = true;
-        note(self.kind, |counts| counts.completed += 1);
+        note(
+            self,
+            |counts| counts.completed += 1,
+            |life| life.ended = Some(Ended::Completed),
+        );
     }
 }
 
-impl Drop for Running {
+impl Drop for Run {
     fn drop(&mut self) {
         if !self.completed {
-            note(self.kind, |counts| counts.dropped += 1);
+            note(
+                self,
+                |counts| counts.dropped += 1,
+                |life| life.ended = Some(Ended::Dropped),
+            );
         }
+    }
+}
+
+/// A run's body, each of its polls noted in the run's life, and the run
+/// noted completed once the body is.
+pub struct Counting<F> {
+    run: Run,
+    body: Pin<Box<F>>,
+}
+
+impl<F: Future> Future for Counting<F> {
+    type Output = F::Output;
+
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<F::Output> {
+        let this = self.get_mut();
+        note(&this.run, |_| {}, |life| life.polls += 1);
+        let polled = this.body.as_mut().poll(cx);
+        if polled.is_ready() {
+            this.run.completed();
+        }
+        polled
     }
 }
 
