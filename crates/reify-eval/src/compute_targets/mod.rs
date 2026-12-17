@@ -45,6 +45,9 @@ pub(crate) mod elastic_result;
 /// Task 8693 (S15 ζ): the one `ModalResult` / `Mode` builder pair.
 pub(crate) mod modal_result;
 pub mod multi_case;
+/// Task 8251 (coordinate-target-fea α): the kind-agnostic resolution of a
+/// coordinate to the mesh nodes every coordinate-addressed target acts on.
+pub(crate) mod node_patch;
 /// Task 7189: coordinate-addressed `PointSupport` targets and their
 /// resolution to FE nodes on the mesh a static or modal solve runs on.
 pub(crate) mod point_support;

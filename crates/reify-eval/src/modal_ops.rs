@@ -58,7 +58,8 @@ use crate::arg_acceptance::{
 use crate::compute_targets::modal_result::{
     ModalResultParts, ModeParts, build_modal_result, decode_modal_result_modes, placeholder_part,
 };
-use crate::compute_targets::point_support::{self, PointTarget, nearest_node};
+use crate::compute_targets::node_patch::{self, PointTarget, nearest_node};
+use crate::compute_targets::point_support;
 use crate::compute_targets::result_topology::carried_topology_from_result;
 use crate::compute_targets::shift_diagnostics::{
     shift_at_eigenvalue_error, shift_skipped_modes_warning,
@@ -1516,7 +1517,7 @@ pub(crate) fn run_modal_analysis(
     // either node set. Modal has no rigid-body guard (coordinate-target-fea
     // C5): an under-restrained model keeps W_ModalRigidBodyMode.
     if !points.is_empty() {
-        let h_max = point_support::max_tet_edge_length(&mesh.nodes, &mesh.tets);
+        let h_max = node_patch::max_tet_edge_length(&mesh.nodes, &mesh.tets);
         let off_body = point_support::off_body_errors(&points, modal_mesh.nodes(), h_max);
         if !off_body.is_empty() {
             return ModalTrampolineRun {
@@ -4098,7 +4099,7 @@ mod tests {
         MECHANISM_MODAL_MODAL_RESULT_DISPOSITIONS, MECHANISM_MODAL_MODE_DISPOSITIONS,
         ModalResultParts, ModeParts, build_modal_result, build_mode,
     };
-    use crate::compute_targets::point_support::PointTarget;
+    use crate::compute_targets::node_patch::PointTarget;
     use crate::{CancellationHandle, ComputeOutcome};
     use reify_core::DiagnosticCode;
     /// The eigensolve fixtures (the 1-D Laplacian pencil and its closed form,
