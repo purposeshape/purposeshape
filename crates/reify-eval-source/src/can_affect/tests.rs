@@ -543,9 +543,9 @@ fn an_objectives_terms_are_split_against_the_owners_unknowns() {
 fn each_guard_records_the_sources_that_can_affect_it() {
     let output = accepted(
         "structure def Fan { param w : Length = 1mm   constraint w >= 2mm }\n\
-         structure def Asm { let x : Length = auto   param on : Bool = true   \
+         structure def Asm { let x : Length = auto   param enabled : Bool = true   \
          constraint x >= 1mm   sub fan : Fan where x < 10mm   \
-         where on { constraint x <= 20mm }   sub b : Fan { w = 3mm where self.on } }\n",
+         where enabled { constraint x <= 20mm }   sub b : Fan { w = 3mm where self.enabled } }\n",
     );
     let asm = table(&output, "Asm");
     let guard_of = |found: &dyn Fn(&crate::member_table::Member) -> bool| {
@@ -563,7 +563,7 @@ fn each_guard_records_the_sources_that_can_affect_it() {
         Some(&sources(&["x"])[..]),
         "{affects:#?}"
     );
-    assert_eq!(affects.guard(group), Some(&sources(&["on"])[..]));
+    assert_eq!(affects.guard(group), Some(&sources(&["enabled"])[..]));
     let b = asm
         .iter()
         .find(|member| member.name.as_ref() == Some(&name("b")))
@@ -577,7 +577,7 @@ fn each_guard_records_the_sources_that_can_affect_it() {
     let braces = braces_affects(&output, "Asm", "b");
     assert_eq!(
         braces.guard(argument.index),
-        Some(&[Source::Writer(name("on"))][..]),
+        Some(&[Source::Writer(name("enabled"))][..]),
         "{braces:#?}"
     );
 }
