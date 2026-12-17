@@ -36,20 +36,15 @@
 //! ordered pair `; … <anchor>` is what bounds, neither half of it alone, and
 //! [`probe_segment`] owns the reasoning. The probe is the bare token
 //! `.with_code(` and NOT `.with_code(DiagnosticCode::` — real sites pass a
-//! severity-dispatched variable (`crates/reify-eval/src/compute_targets/
-//! fea_diagnostics.rs:53`).
+//! severity-dispatched variable (reify-eval's `fea_diagnostic_to_core`).
 //!
 //! ## Why a bounded line window and not brace/paren matching
 //!
-//! Most sites do NOT fit on one line — multi-line `format!` wrapping is the
-//! norm — so both mechanics were run over the real corpus and diffed. The
-//! decisive result: a strict paren-depth chain scan is *wrong* on the
-//! `if {...} else {...}.with_code(code)` severity-dispatch shape, which closes
-//! its constructor paren before the chain resumes, so paren-matching declares
-//! a coded site code-less (a false RED). Every other disagreement between the
-//! two sits in a `#[cfg(test)]` body this detector excludes anyway. The counts
-//! behind that comparison are a dated snapshot in
-//! `docs/notes/diagnostic-severity-policy.md` appendix A.
+//! A strict paren-depth chain scan declares the `if {...} else
+//! {...}.with_code(code)` severity-dispatch shape code-less, because that
+//! shape closes its constructor paren before the chain resumes — a false RED.
+//! The measured comparison: `docs/notes/diagnostic-severity-policy.md`
+//! Appendix A, "Why a bounded line window rather than paren matching".
 //!
 //! ## Accepted residual imprecision
 //!
@@ -60,23 +55,15 @@
 //! the tail of the comment-mask bullet (a literal the per-line lexer cannot
 //! see whole can open a region that masks a site's own `.with_code(` line,
 //! which [`code_in_window`] then never sees, or miss one that should mask a
-//! commented-out constructor). All three are accepted rather than lexed away
-//! because none occurs in the swept corpus and one `pdiag:allow` clears any of
-//! them. (FOUR FURTHER false-RED routes were real defects and are closed
-//! rather than accepted: a nested `/* /* */ */` region reading as live code,
-//! by [`comment_mask`]'s depth counter; a `/*` or `//` inside a single-line
-//! string or char literal moving that region, by [`crate::comment_lex`]'s
-//! literal awareness; a type whose name merely ENDS in `Diagnostic` —
-//! `FeaDiagnostic::error(` — anchoring as a site, by [`anchor_positions`]' left
-//! word boundary; and a `;` inside a diagnostic MESSAGE arming the probe's
-//! bound a statement early, by [`statement_end`]'s literal skip — that last
-//! ingredient is LIVE in the corpus, so it was closed rather than listed.)
+//! commented-out constructor). One `pdiag:allow` clears any of them. How often
+//! each shape occurs in the swept corpus is a dated snapshot, not part of this
+//! contract: `docs/notes/diagnostic-severity-policy.md` Appendix A.
 //!
 //! - An anchor token inside a string literal on a code line is counted as a
-//!   site (none observed in the corpus; `pdiag:allow` escapes it). This is the
-//!   first of the three entries here that err toward a false RED. Only the
-//!   ANCHOR token is literal-blind: [`statement_end`] skips quoted `;`, and a
-//!   quoted `.with_code(` marks its site coded, which is permissive.
+//!   site; `pdiag:allow` escapes it. This is the first of the three entries
+//!   here that err toward a false RED. Only the ANCHOR token is
+//!   literal-blind: [`statement_end`] skips quoted `;`, and a quoted
+//!   `.with_code(` marks its site coded, which is permissive.
 //! - The probe's bound — the ordered pair `; … <anchor>`, [`probe_segment`] —
 //!   is coarser than the language in BOTH directions, and one of those
 //!   directions can manufacture a RED.
@@ -86,17 +73,13 @@
 //!   also separates constructor arguments, so a comma-bounded probe would
 //!   stop inside a wrapped `format!` and red the DOMINANT multi-line shape.
 //!   This is the remaining half of the hard-gate hole the `; … <anchor>` pair
-//!   closes, and unlike the false RED below it the arm shape is COMMON in the
-//!   swept corpus (`crates/reify-compiler/src/compile_builder/pre_pass.rs:111`
-//!   and `:116`, `crates/reify-compiler/src/units.rs:1830`), so the residual
-//!   is live rather than latent — it costs a verdict only where a code-less
-//!   arm sits directly above a coded one.
+//!   closes; it costs a verdict only where a code-less arm sits directly above
+//!   a coded one.
 //!   *False-RED:* an INTERLEAVED binding (`let a = ctor; let b =
 //!   ctor.with_code(c); a.with_code(c2);`) puts `b`'s anchor between `a` and
 //!   `a`'s own code, so `a` reads code-less. That is this list's second
-//!   false-RED route, and it does not occur in the swept corpus (appendix A);
-//!   `pdiag:allow` clears it, and the remedy is written down for authors in
-//!   `docs/notes/diagnostic-severity-policy.md` §3. Both halves are pinned by
+//!   false-RED route; `pdiag:allow` clears it, and the remedy is written down
+//!   for authors in `docs/notes/diagnostic-severity-policy.md` §3. Both halves are pinned by
 //!   `the_two_residuals_this_bound_owns_are_measured_not_asserted`, so a later
 //!   edit that moves either one fails a test rather than drifting this prose.
 //! - The comment mask is line-granular and keyed on each line's FIRST
@@ -113,11 +96,10 @@
 //!   permissive in every direction but ONE: [`code_in_window`] SKIPS masked
 //!   lines, so a spurious region opened on an ANCHOR line that swallows the
 //!   `.with_code(` below it censuses a genuinely coded site as code-less.
-//!   Either way is this list's third false-RED route; latent rather than live
-//!   (no swept file ends at non-zero depth, and no masked line in the corpus
-//!   carries a `.with_code(`), and `pdiag:allow` clears it.
+//!   Either way is this list's third false-RED route, and `pdiag:allow` clears
+//!   it.
 //! - A `.with_code(` sitting in a trailing `//` comment on the anchor line
-//!   itself marks the site coded. Permissive, and vanishingly rare.
+//!   itself marks the site coded. Permissive.
 //! - The `* ` block-comment-continuation form also matches a WRAPPED
 //!   ARITHMETIC continuation (`let x = a\n    * b\n    + c;`), so such a line
 //!   is masked as comment-only, so the window budget counts "non-comment
@@ -125,10 +107,8 @@
 //!   Permissive in every direction except the one the comment-mask bullet
 //!   names: a masked line consumes no window budget (widening the code probe's
 //!   reach), cannot terminate an escape scan, and hides any anchor of its own
-//!   from the census — but it hides its own `.with_code(` too. Corpus
-//!   incidence is a dated snapshot (`docs/notes/diagnostic-severity-policy.md`
-//!   appendix A) rather than a claim about the current tree; re-measure it
-//!   before re-measuring [`PDIAG_CODE_WINDOW`].
+//!   from the census — but it hides its own `.with_code(` too. Re-measure its
+//!   incidence (Appendix A) before re-measuring [`PDIAG_CODE_WINDOW`].
 //! - Brace counting for the `#[cfg(test)]` skip
 //!   ([`crate::source_shape::test_line_mask`] in `BraceMode::LineGranular`) is
 //!   literal-unaware: an
@@ -152,12 +132,12 @@
 //! A trailing `// pdiag:allow — reason` on the anchor line, or below it within
 //! the site's window, suppresses the site. Only the substring `pdiag:allow` is
 //! load-bearing — the reason prose is for humans, exactly as `ptodo:allow`
-//! treats it (`ptodo.rs::line_escaped`). The spelling is fixed by PRD §3
-//! Leg C (`docs/prds/v0_6/eradicate-silent-undef.md:153`) as a deliberate
-//! mirror of `ptodo:allow`. The archetype of a legitimate escape is
-//! `crates/reify-stdlib/src/dfm.rs:174-200`, whose severity-parameterized
-//! `{I,W,E}_DFM_*` message-prefix convention is documented as code-less by
-//! design.
+//! treats it (`ptodo.rs::line_escaped`). The spelling is fixed by
+//! `docs/prds/v0_6/eradicate-silent-undef.md` §3 Leg C as a deliberate mirror
+//! of `ptodo:allow`. The archetype of a legitimate escape is reify-stdlib's
+//! `dfm::build_volume_violation` and its sibling `*_violation` builders, whose
+//! severity-parameterized `{I,W,E}_DFM_*` message-prefix convention is
+//! documented as code-less by design.
 //!
 //! The escape is **forward-scoped and doubly bounded** — by the window, and by
 //! the next constructor. An escape sitting ABOVE a constructor does not
@@ -220,41 +200,32 @@ struct Site {
 ///
 /// `Diagnostic::info` is deliberately absent: INV-SF-6 scopes codes-mandatory
 /// to Warning/Error (see the module header). The `Diagnostic::` qualifier is
-/// part of the token, which is what makes the 37 `ErrorRef::new(..)` sites and
+/// part of the token, which is what makes `ErrorRef::new(..)` and
 /// `ErrorRef::with_code` (`crates/reify-ir/src/value.rs`) harmless.
 const ANCHOR_IDENTS: &[&str] = &["Diagnostic::error", "Diagnostic::warning"];
 
 /// The code-attachment probe — the BARE method token, deliberately not
 /// `.with_code(DiagnosticCode::`. Real sites pass a severity-dispatched
-/// variable (`crates/reify-eval/src/compute_targets/fea_diagnostics.rs:53`),
-/// and probing the enum path would miss them and manufacture a false RED.
+/// variable (reify-eval's `fea_diagnostic_to_core`), and probing the enum path
+/// would miss them and manufacture a false RED.
 const CODE_PROBE: &str = ".with_code(";
 
 /// How many NON-COMMENT lines below a constructor are searched for its
 /// `.with_code(`.
 ///
-/// Two facts fix the value, both established by measurement rather than
-/// judgement, and neither of them a claim about the tree as it stands today —
-/// the numbers behind them are a dated snapshot in
-/// `docs/notes/diagnostic-severity-policy.md` appendix A, which also carries
-/// the re-measurement recipe:
-///
-/// 1. 15 is the WIDEST constructor -> `.with_code(` gap in the corpus that
-///    resolves to the site's OWN attachment, so it covers every observed offset
-///    with ZERO headroom. That bound moves: it was 13 when this detector was
-///    written. Counting non-comment lines rather than physical ones means an
-///    interleaved doc block cannot push a real attachment out of reach.
-/// 2. Widening is NOT free. Past 15 the extra reach stops finding own-chain
-///    attachments and starts letting an UNRELATED neighbouring constructor's
-///    `.with_code(` mark a site coded — the imprecision the module header
-///    enumerates — so a wider window silently RETIRES real code-less sites from
-///    the hard gate, whole files included.
-///
-/// So the window trades hard-gate COVERAGE for headroom, and 15 is the largest
-/// value that retires nothing. The residual false-RED risk in the other
-/// direction is handled where it belongs —
-/// `docs/notes/diagnostic-severity-policy.md` §3(a) names the bound and its
-/// remedies, so an author hit by it is not left guessing.
+/// The value trades hard-gate COVERAGE for headroom. It must reach the widest
+/// gap between a constructor and its OWN `.with_code(` (counted in non-comment
+/// lines, so an interleaved doc block cannot push a real attachment out of
+/// reach). Past that, the extra reach stops finding own-chain attachments and
+/// starts letting an UNRELATED neighbouring constructor's `.with_code(` mark a
+/// site coded — the imprecision the module header enumerates — so a wider
+/// window silently RETIRES real code-less sites from the hard gate, whole files
+/// included. 15 was the largest value that retired nothing when measured; the
+/// census and the re-measurement recipe are
+/// `docs/notes/diagnostic-severity-policy.md` Appendix A, "Why
+/// `PDIAG_CODE_WINDOW` is 15". The residual false-RED risk in the other
+/// direction is handled where it belongs — that doc's §3(a) names the bound and
+/// its remedies, so an author hit by it is not left guessing.
 ///
 /// That leak is now BOUNDED: [`probe_segment`] stops the probe at the first
 /// constructor beyond a statement end. It is deliberately not
@@ -262,13 +233,13 @@ const CODE_PROBE: &str = ".with_code(";
 /// see those functions' docs.
 ///
 /// This does NOT make a wider window safe, and must not be read that way.
-/// Fact 2 above is a census taken under the UNBOUNDED probe, so it no longer
-/// describes what widening would cost; re-running appendix A's recipe under
-/// the bound is what a widening proposal needs before it means anything.
+/// Appendix A's widening census was taken under the UNBOUNDED probe, so it no
+/// longer describes what widening would cost; re-running its recipe under the
+/// bound is what a widening proposal needs before it means anything.
 const PDIAG_CODE_WINDOW: usize = 15;
 
 /// The per-site opt-out token, spelled as a deliberate mirror of PTODO's
-/// `ptodo:allow` (PRD §3 Leg C, `docs/prds/v0_6/eradicate-silent-undef.md:153`).
+/// `ptodo:allow` (`docs/prds/v0_6/eradicate-silent-undef.md` §3 Leg C).
 const PDIAG_ALLOW: &str = "pdiag:allow";
 
 /// `true` when `line` carries the per-site opt-out.
@@ -298,23 +269,21 @@ fn line_escaped(line: &str) -> bool {
 /// marks as comment hides its own `.with_code(` from the code probe, so a
 /// coded site is censused as code-less. A literal the per-line lexer cannot
 /// see whole, on an anchor line, can still reach exactly that (module header,
-/// comment-mask bullet); it is latent in the corpus today and `pdiag:allow`
-/// clears it.
+/// comment-mask bullet); `pdiag:allow` clears it.
 ///
 /// The trailing space does NOT separate a block-comment continuation from a
 /// WRAPPED MULTIPLICATION (`let x = a\n    * b\n    + c;`), which is masked
-/// too — 19 such lines exist in the swept corpus. The effect is permissive
-/// only (see the module header's residual-imprecision list); tightening it
-/// would mean tracking block-comment adjacency, which buys nothing today.
+/// too (incidence: Appendix A of `docs/notes/diagnostic-severity-policy.md`).
+/// The effect is permissive only (see the module header's residual-imprecision
+/// list); tightening it would mean tracking block-comment adjacency.
 ///
 /// The region state is a DEPTH COUNTER, not a boolean, because Rust block
 /// comments nest: in `/* outer /* inner */ still outer */` the first `*/`
 /// closes only the inner comment. A boolean cleared the region there and
 /// declared the remaining outer-comment lines live code — the UNDER-masking
-/// false RED, and a real defect until this counter closed it: commenting out a
-/// diagnostic-emitting block that already contains a `/* … */` note censused
-/// the commented-out constructor as a real code-less site, a hard-gate High on
-/// a new file. Depth-counting matches rustc's own left-to-right pairing.
+/// false RED: commenting out a diagnostic-emitting block that already contains
+/// a `/* … */` note would census the commented-out constructor as a real
+/// code-less site, a hard-gate High on a new file. Depth-counting matches rustc's own left-to-right pairing.
 /// Region depth comes from [`comment_lex::lex_line`], whose code spans this
 /// mask deliberately discards (the no-op sink), so it stays line-granular.
 fn comment_mask(lines: &[&str]) -> Vec<bool> {
@@ -495,16 +464,15 @@ enum Probe {
 /// bounds it; a constructor SEPARATED from this site by a terminator does.
 /// Both halves of that are load-bearing on landed code:
 ///
-/// - Terminating at a bare `;` would red the binding shape
-///   (`crates/reify-eval/src/engine_compute.rs:165-170`,
-///   `crates/reify-compiler/src/expr.rs:3314`), where the constructor is bound
-///   to a variable and coded in a LATER statement — the `;` falls between the
-///   site and its own code. The corpus carries three such sites, and
-///   expr.rs:3314 is the very site appendix A names as the measured 14 -> 15
-///   window step.
+/// - Terminating at a bare `;` would red the binding shape (reify-eval's
+///   `soft_no_trampoline_diagnostic`; the no-matching-overload `base_diag` in
+///   reify-compiler's `compile_expr_guarded_with_expected_inner`), where the
+///   constructor is bound to a variable and coded in a LATER statement — the
+///   `;` falls between the site and its own code. Measured incidence:
+///   `docs/notes/diagnostic-severity-policy.md` Appendix A.
 /// - Terminating at a bare anchor — [`escape_in_window`]'s bound — would red
-///   the `if {…} else {…}.with_code(code)` severity dispatch
-///   (`crates/reify-eval/src/compute_targets/fea_diagnostics.rs:48-53`), where
+///   the `if {…} else {…}.with_code(code)` severity dispatch (reify-eval's
+///   `fea_diagnostic_to_core`), where
 ///   the first constructor must reach PAST the second to their shared trailing
 ///   code.
 ///
@@ -560,10 +528,10 @@ fn probe_segment(
 ///
 /// Literal awareness is load-bearing rather than fastidious: a `;` inside a
 /// diagnostic MESSAGE arms [`probe_segment`]'s bound one statement early, which
-/// false-REDs genuinely-coded code. The ingredient is live in the swept corpus
-/// — `crates/reify-compiler/src/compile_builder/pre_pass.rs:112` carries a `;`
-/// inside the message of a two-arm constructor shape — and flips no verdict
-/// there only because both of its arms happen to be code-less today.
+/// false-REDs genuinely-coded code. Landed code carries the ingredient:
+/// reify-compiler's `module_path_decl_diag` (`compile_builder/pre_pass.rs`)
+/// puts a `;` inside each of its two constructors' messages. Measured
+/// incidence: `docs/notes/diagnostic-severity-policy.md` Appendix A.
 ///
 /// Byte comparison rather than `&line[i..]` slicing: every byte matched here
 /// is ASCII, so it can never be a UTF-8 continuation byte, and the returned
