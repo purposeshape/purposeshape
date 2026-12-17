@@ -38,7 +38,7 @@ pub fn member_type(template_name: &str, member: &str) -> Type {
 
 #[cfg(test)]
 mod tests {
-    use super::{member_type, template};
+    use super::{declared_fields, member_type, template};
     use crate::panic_capture::panic_message_of;
     use reify_core::{DimensionVector, Type};
 
@@ -64,6 +64,37 @@ mod tests {
     #[should_panic(expected = "prelude has no template NoSuchTemplate")]
     fn member_type_panics_naming_an_unknown_template() {
         member_type("NoSuchTemplate", "z");
+    }
+
+    /// The declared field set of a structure is its `param` members, in the
+    /// order `crates/reify-compiler/stdlib/dynamics.ri` declares them.
+    #[test]
+    fn declared_fields_lists_a_structures_params_in_declaration_order() {
+        assert_eq!(declared_fields("MassProperties"), ["mass", "com", "inertia"]);
+    }
+
+    /// `ThreadSpec` (`crates/reify-compiler/stdlib/ports_mechanical.ri`)
+    /// declares `let` members beside its params; they are derived, not
+    /// declared fields.
+    #[test]
+    fn declared_fields_omits_non_param_members() {
+        let fields = declared_fields("ThreadSpec");
+        assert!(
+            fields.contains(&"nominal_diameter") && fields.contains(&"pitch"),
+            "ThreadSpec's params must be listed; got {fields:?}"
+        );
+        for derived in ["minor_diameter", "pitch_diameter", "tap_drill", "clearance_hole"] {
+            assert!(
+                !fields.contains(&derived),
+                "ThreadSpec's let member {derived} is not a declared field; got {fields:?}"
+            );
+        }
+    }
+
+    #[test]
+    #[should_panic(expected = "NoSuchStructure")]
+    fn declared_fields_panics_naming_an_unknown_structure() {
+        declared_fields("NoSuchStructure");
     }
 
     /// The panic lists the template's real members, not just the missing name.

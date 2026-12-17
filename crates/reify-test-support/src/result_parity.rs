@@ -451,6 +451,61 @@ mod tests {
         );
     }
 
+    /// A declaration dispositioning every field the prelude's
+    /// `MassProperties` declares (`mass`, `com`, `inertia`).
+    #[rustfmt::skip]
+    const MASS_PROPERTIES: FieldDispositionDeclaration = FieldDispositionDeclaration {
+        producer: "test::producer",
+        structure: "MassProperties",
+        populated: &["mass", "com", "inertia"],
+        degraded: &[],
+        allowlisted: &[],
+    };
+
+    #[test]
+    fn a_declaration_dispositioning_every_prelude_field_partitions_it() {
+        assert_eq!(prelude_disposition_partition(&MASS_PROPERTIES), Ok(()));
+    }
+
+    #[test]
+    fn a_prelude_field_the_declaration_omits_is_missing() {
+        const OMITS_INERTIA: FieldDispositionDeclaration = FieldDispositionDeclaration {
+            populated: &["mass", "com"],
+            ..MASS_PROPERTIES
+        };
+        let err = prelude_disposition_partition(&OMITS_INERTIA)
+            .expect_err("a prelude field with no disposition must break the partition");
+        assert_eq!(err.missing, ["inertia"]);
+        assert!(
+            err.overlapping.is_empty() && err.stale.is_empty(),
+            "{err:?}"
+        );
+    }
+
+    #[test]
+    fn writing_exactly_the_prelude_fields_is_parity() {
+        assert_eq!(
+            prelude_key_set_parity(
+                &instance_writing("MassProperties", &["mass", "com", "inertia"]),
+                &[]
+            ),
+            Ok(())
+        );
+    }
+
+    #[test]
+    fn an_undeclared_write_against_the_prelude_is_named() {
+        let mismatch = prelude_key_set_parity(
+            &instance_writing("MassProperties", &["mass", "com", "inertia", "density"]),
+            &[],
+        )
+        .expect_err("a field the prelude does not declare must break parity");
+        assert_eq!(mismatch.structure, "MassProperties");
+        assert_eq!(mismatch.undeclared_written, ["density"]);
+        assert!(mismatch.declared_unwritten.is_empty(), "{mismatch:?}");
+        assert!(mismatch.stale_undeclared_writes.is_empty(), "{mismatch:?}");
+    }
+
     #[test]
     #[should_panic(expected = "Missing")]
     fn a_declaration_for_an_unregistered_structure_panics_naming_it() {

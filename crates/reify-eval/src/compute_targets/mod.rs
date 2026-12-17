@@ -55,6 +55,10 @@ pub mod shell_solve;
 /// Task 7260 (shift-invert γ): the two diagnostics a shift-honouring eigensolve
 /// emits, shared by `solver::buckling` and `modal_analysis`.
 pub(crate) mod shift_diagnostics;
+/// Task 7101 (result-field vacuity δ): the test-only checks shared by every
+/// compute target's INV-PD-2 field-disposition declarations.
+#[cfg(test)]
+pub(crate) mod test_support;
 /// Task 8674 (S15 α): the decode of a compute trampoline's stdlib inputs, and
 /// the one point where a decode error becomes a `Failed` outcome.
 pub(crate) mod stdlib_inputs;
