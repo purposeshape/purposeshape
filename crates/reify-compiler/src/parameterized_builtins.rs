@@ -6,13 +6,14 @@ use reify_core::Type;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum SlotKind {
     /// A full type: the element of `List`/`Set`/`Map`/`Keyed`/`Option`, the
-    /// domain and codomain of `Field`, the quantity of `Tensor`/`Matrix`.
+    /// domain and codomain of `Field`, the component type of `Tensor`/`Matrix`.
     Type,
     /// A full type resolved with no dimension-kinded parameter in scope: the
     /// bound type of `Range`.
     TypeWithoutDimParams,
-    /// The dimension slot of `Scalar`/`Vector3`/`Point3`.
-    Quantity,
+    /// The dimension slot of `Scalar`/`Vector3`/`Point3`, resolved as a
+    /// dimension expression.
+    Dimension,
     /// An integer literal, named in diagnostics by this slot name: `Tensor`'s
     /// `rank` and `n`, `Matrix`'s `m` and `n`.
     IntLiteral(&'static str),
@@ -22,7 +23,7 @@ pub(crate) enum SlotKind {
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum SlotValue {
     /// What a [`SlotKind::Type`], [`SlotKind::TypeWithoutDimParams`] or
-    /// [`SlotKind::Quantity`] slot resolves to.
+    /// [`SlotKind::Dimension`] slot resolves to.
     Type(Type),
     /// What a [`SlotKind::IntLiteral`] slot resolves to.
     Int(usize),
@@ -152,17 +153,17 @@ pub(crate) static PARAMETERIZED_BUILTIN_TYPES: &[ParamBuiltin] = &[
     },
     ParamBuiltin {
         name: "Scalar",
-        slots: &[SlotKind::Quantity],
+        slots: &[SlotKind::Dimension],
         build: |v| v.ty(),
     },
     ParamBuiltin {
         name: "Vector3",
-        slots: &[SlotKind::Quantity],
+        slots: &[SlotKind::Dimension],
         build: |v| Type::vec3(v.ty()),
     },
     ParamBuiltin {
         name: "Point3",
-        slots: &[SlotKind::Quantity],
+        slots: &[SlotKind::Dimension],
         build: |v| Type::point3(v.ty()),
     },
     ParamBuiltin {
@@ -265,7 +266,7 @@ mod tests {
                 .iter()
                 .map(|kind| match kind {
                     SlotKind::IntLiteral(_) => SlotValue::Int(3),
-                    SlotKind::Type | SlotKind::TypeWithoutDimParams | SlotKind::Quantity => {
+                    SlotKind::Type | SlotKind::TypeWithoutDimParams | SlotKind::Dimension => {
                         SlotValue::Type(Type::dimensionless_scalar())
                     }
                 })

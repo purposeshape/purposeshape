@@ -3867,7 +3867,7 @@ pub(crate) fn resolve_type_alias_expr_with_subst(
 }
 
 /// Outcome of classifying the argument of a dimension slot
-/// ([`SlotKind::Quantity`]: `Scalar<_>`, `Vector3<_>`, `Point3<_>`), task ε.
+/// ([`SlotKind::Dimension`]: `Scalar<_>`, `Vector3<_>`, `Point3<_>`), task ε.
 ///
 /// Produced by [`classify_dim_slot`] on both paths of
 /// [`resolve_parameterized_builtin_type`].
@@ -3885,7 +3885,7 @@ enum DimSlotClass<'a> {
 }
 
 /// Classify a dimension slot's argument against `rctx`'s type parameters, the
-/// one classifier for every [`SlotKind::Quantity`] row on both paths (task ε).
+/// one classifier for every [`SlotKind::Dimension`] row on both paths (task ε).
 ///
 /// At a use site (`sigma` is `None`) a bare `Named` arg is checked by its own
 /// name. In an alias body (`sigma` is the body's binding) a bare arg is a
@@ -3955,7 +3955,7 @@ pub(crate) struct AliasBodySubst<'a> {
 /// - [`SlotKind::TypeWithoutDimParams`] (`Range`): the same, with no
 ///   dimension-kinded parameter in scope;
 /// - [`SlotKind::IntLiteral`] (`Tensor`, `Matrix`): an integer literal;
-/// - [`SlotKind::Quantity`] (`Scalar`, `Vector3`, `Point3`): classified by
+/// - [`SlotKind::Dimension`] (`Scalar`, `Vector3`, `Point3`): classified by
 ///   [`classify_dim_slot`]. A dimension-kinded parameter gives
 ///   `Type::ScalarParam`; a parameter that is not dimension-kinded gives one
 ///   `DimParamKind` error and `Some(Type::Error)`, labelled at the argument at
@@ -3998,7 +3998,7 @@ pub(crate) fn resolve_parameterized_builtin_type(
                 slot,
                 diagnostics,
             )?),
-            SlotKind::Quantity => match classify_dim_slot(arg, rctx, sigma) {
+            SlotKind::Dimension => match classify_dim_slot(arg, rctx, sigma) {
                 DimSlotClass::DimParam(n) => SlotValue::Type(Type::ScalarParam(n.to_string())),
                 DimSlotClass::KindMisuse(n) => {
                     diagnostics.push(
@@ -5714,18 +5714,18 @@ mod tests {
     }
 
     /// One argument per slot of `row`: an integer literal for an IntLiteral
-    /// slot, `quantity` for a Quantity slot and `full_type` for the others.
+    /// slot, `dimension` for a Dimension slot and `full_type` for the others.
     fn args_for_row(
         row: &ParamBuiltin,
         full_type: &str,
-        quantity: &str,
+        dimension: &str,
     ) -> Vec<reify_ast::TypeExpr> {
         row.slots
             .iter()
             .map(|kind| match kind {
                 SlotKind::IntLiteral(_) => int_literal_type_expr(3),
                 SlotKind::Type | SlotKind::TypeWithoutDimParams => named_type_expr(full_type),
-                SlotKind::Quantity => named_type_expr(quantity),
+                SlotKind::Dimension => named_type_expr(dimension),
             })
             .collect()
     }
@@ -5790,11 +5790,11 @@ mod tests {
         }
     }
 
-    /// In an alias body, a Quantity slot whose arg the alias binds to a use-site
+    /// In an alias body, a Dimension slot whose arg the alias binds to a use-site
     /// type param classifies that param as the direct spelling does; a name the
     /// alias does not bind is never read as a use-site param.
     #[test]
-    fn alias_body_quantity_slot_classifies_a_bound_type_param() {
+    fn alias_body_dimension_slot_classifies_a_bound_type_param() {
         let reg = TypeAliasRegistry::new();
         let no_names = HashSet::new();
         let type_params: HashSet<String> = ["L".to_string(), "T".to_string()].into();
@@ -5802,10 +5802,10 @@ mod tests {
         let rctx =
             module_ctx(&reg, &no_names, &no_names).with_type_params(&type_params, &dim_params);
         let use_span = SourceSpan::new(40, 44);
-        let quantity_rows = PARAMETERIZED_BUILTIN_TYPES
+        let dimension_rows = PARAMETERIZED_BUILTIN_TYPES
             .iter()
-            .filter(|row| row.slots.contains(&SlotKind::Quantity));
-        for row in quantity_rows {
+            .filter(|row| row.slots.contains(&SlotKind::Dimension));
+        for row in dimension_rows {
             let mut use_site_diags = Vec::new();
             let direct = resolve_parameterized_builtin_type(
                 row.name,
