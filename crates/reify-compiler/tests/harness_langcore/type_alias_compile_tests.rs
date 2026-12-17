@@ -2781,7 +2781,7 @@ mod parametric_alias_entity_body_use_site {
             body: "Hq<T>",
             direct: "Hq<Real>",
             expect_shared_error: Some(
-                "E_TYPE_ARG_ON_TRAIT: trait 'Hq' does not accept type arguments",
+                "E_TYPE_ARG_ON_TRAIT: trait 'Hq' expects 0 type argument(s), got 1",
             ),
         },
     ];

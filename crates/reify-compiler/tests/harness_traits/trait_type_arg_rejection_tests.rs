@@ -112,8 +112,8 @@ fn trait_with_args_emits_type_arg_on_trait() {
         message
     );
     assert!(
-        message.contains("Foo"),
-        "TypeArgOnTrait message must name the type argument 'Foo'; got: {}",
+        message.contains("expects 0 type argument(s), got 1"),
+        "TypeArgOnTrait message must state the count, in the one arity shape; got: {}",
         message
     );
 
@@ -175,7 +175,7 @@ fn trait_with_args_poisons_cell_to_error() {
 /// "renders all args", so this locks in the arm's `args_as_written` join
 /// logic specifically.
 #[test]
-fn trait_with_multiple_type_args_renders_all_in_message() {
+fn trait_with_multiple_type_args_counts_all_in_message() {
     let source = format!(
         "{}\nstructure def Holder {{ param m : SpecLike<Foo, Bar> }}",
         base_source()
@@ -201,9 +201,8 @@ fn trait_with_multiple_type_args_renders_all_in_message() {
         message
     );
     assert!(
-        message.contains("Foo, Bar"),
-        "TypeArgOnTrait message must render both type arguments, joined \"Foo, Bar\" \
-         as written; got: {}",
+        message.contains("expects 0 type argument(s), got 2"),
+        "TypeArgOnTrait message must count both type arguments; got: {}",
         message
     );
 
@@ -254,9 +253,9 @@ fn trait_with_unresolvable_type_arg_emits_only_type_arg_on_trait() {
     );
     let message = &type_arg_on_trait[0].message;
     assert!(
-        message.contains("SpecLike") && message.contains("DoesNotExist"),
-        "TypeArgOnTrait message must name the trait 'SpecLike' and the (unresolved) \
-         type argument 'DoesNotExist' as written; got: {}",
+        message.contains("SpecLike") && message.contains("got 1"),
+        "TypeArgOnTrait message must name the trait 'SpecLike' and count the (unresolved) \
+         type argument; got: {}",
         message
     );
 

@@ -307,15 +307,13 @@ fn point3_bare_name_falls_through_to_structure_ref() {
 // ---------------------------------------------------------------------------
 
 /// `Vector3<Force, Length>` with no user-declared `structure def Vector3 {}`:
-/// two type args fail the `type_args.len() == 1` guard in
-/// `resolve_parameterized_builtin_type`, fall through `resolve_type_with_aliases`
-/// (no structure-name match in default stdlib state), and the `param`-resolution
-/// caller emits `unresolved type: Vector3<Force, Length>`.
+/// two type args against the builtin row's one is the coded builtin arity error
+/// (task 9358 α₁, D5).
 #[test]
 fn vector3_two_type_args_in_default_stdlib_produces_error() {
     assert_produces_error_containing(
         "structure def Bad { param v : Vector3<Force, Length> }",
-        "unresolved type",
+        "E_TYPE_ARG_ARITY: builtin type 'Vector3' expects 1 type argument(s), got 2",
     );
 }
 
@@ -324,7 +322,7 @@ fn vector3_two_type_args_in_default_stdlib_produces_error() {
 fn point3_two_type_args_in_default_stdlib_produces_error() {
     assert_produces_error_containing(
         "structure def Bad { param p : Point3<Force, Length> }",
-        "unresolved type",
+        "E_TYPE_ARG_ARITY: builtin type 'Point3' expects 1 type argument(s), got 2",
     );
 }
 
@@ -345,19 +343,16 @@ structure def UseArity {
 "#;
 
 /// When a `structure def Vector3 {}` is declared in the same module,
-/// `Vector3<Force, Length>` fails the `resolve_parameterized_builtin_type` arm's
-/// arity, but is then caught by the task-4603-γ structure-with-args arm (since
-/// `Vector3` is a structure and `type_args` is non-empty), which binds the args
-/// against the structure's declared parameters (task 9358 α₁): `structure def
-/// Vector3 {}` is non-generic (0 type_params) but received 2 args, so it is one
-/// coded `TypeArgArity` error and the cell is `Type::Error` (anti-cascade), never
-/// the pre-γ silent `StructureRef`.
+/// `Vector3<Force, Length>` still reaches the parameterized-builtin row first,
+/// which takes one argument: one coded builtin `TypeArgArity` error (task 9358
+/// α₁, D5) and a `Type::Error` cell (anti-cascade), never the pre-γ silent
+/// `StructureRef`.
 #[test]
 fn vector3_two_type_args_is_one_arity_error_when_user_structure_exists() {
     use reify_core::diagnostics::DiagnosticCode;
     let module = compile_with_stdlib_helper(ARITY_MISMATCH_USER_STRUCTURE_SOURCE);
 
-    // Cell type: args are NOT silently dropped — Applied (not StructureRef).
+    // Cell type: poisoned by the arity error, never a silent StructureRef.
     let template = module
         .templates
         .iter()
@@ -383,7 +378,7 @@ fn vector3_two_type_args_is_one_arity_error_when_user_structure_exists() {
         .filter(|d| {
             d.code == Some(DiagnosticCode::TypeArgArity)
                 && d.message
-                    == "E_TYPE_ARG_ARITY: structure 'Vector3' expects 0 type argument(s), got 2"
+                    == "E_TYPE_ARG_ARITY: builtin type 'Vector3' expects 1 type argument(s), got 2"
         })
         .collect();
     assert_eq!(
@@ -397,14 +392,14 @@ fn vector3_two_type_args_is_one_arity_error_when_user_structure_exists() {
 
 /// Parallel to `vector3_two_type_args_is_one_arity_error_when_user_structure_exists`
 /// for `Point3`: with `structure def Point3 {}` in scope, `Point3<Force, Length>` is
-/// caught by the γ structure-with-args arm, which reports one coded `TypeArgArity`
-/// error (2 args vs 0 params) and poisons the cell with `Type::Error`.
+/// one coded builtin `TypeArgArity` error (2 args vs the row's 1) and a
+/// `Type::Error` cell.
 #[test]
 fn point3_two_type_args_is_one_arity_error_when_user_structure_exists() {
     use reify_core::diagnostics::DiagnosticCode;
     let module = compile_with_stdlib_helper(ARITY_MISMATCH_USER_STRUCTURE_SOURCE);
 
-    // Cell type: args are NOT silently dropped — Applied (not StructureRef).
+    // Cell type: poisoned by the arity error, never a silent StructureRef.
     let template = module
         .templates
         .iter()
@@ -430,7 +425,7 @@ fn point3_two_type_args_is_one_arity_error_when_user_structure_exists() {
         .filter(|d| {
             d.code == Some(DiagnosticCode::TypeArgArity)
                 && d.message
-                    == "E_TYPE_ARG_ARITY: structure 'Point3' expects 0 type argument(s), got 2"
+                    == "E_TYPE_ARG_ARITY: builtin type 'Point3' expects 1 type argument(s), got 2"
         })
         .collect();
     assert_eq!(

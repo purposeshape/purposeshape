@@ -6266,17 +6266,25 @@ mod tests {
     fn resolve_parameterized_builtin_type_range_arity_guard_zero() {
         let reg = TypeAliasRegistry::new();
         let mut diags = Vec::new();
-        // Range with 0 args → None (wrong arity, hits `_ => return None` fallthrough).
+        // Range with 0 args → Some(Type::Error) and one coded arity error (D5).
         let result = resolve_parameterized_builtin_type(
             "Range",
             &[],
             &module_ctx(&reg, &TypeCtorTable::default(), &HashSet::new()),
             None,
             &mut diags,
+            SourceSpan::new(3, 9),
         );
         assert_eq!(
-            result, None,
-            "Range with 0 type-args should return None (arity guard)",
+            result,
+            Some(Type::Error),
+            "Range with 0 type-args is an arity error",
+        );
+        assert_eq!(diags.len(), 1, "{diags:?}");
+        assert_eq!(diags[0].code, Some(DiagnosticCode::TypeArgArity));
+        assert_eq!(
+            diags[0].message,
+            "E_TYPE_ARG_ARITY: builtin type 'Range' expects 1 type argument(s), got 0"
         );
     }
 
@@ -6285,17 +6293,25 @@ mod tests {
         let reg = TypeAliasRegistry::new();
         let args = [named_type_expr("Length"), named_type_expr("Angle")];
         let mut diags = Vec::new();
-        // Range with 2 args → None (wrong arity, hits `_ => return None` fallthrough).
+        // Range with 2 args → Some(Type::Error) and one coded arity error (D5).
         let result = resolve_parameterized_builtin_type(
             "Range",
             &args,
             &module_ctx(&reg, &TypeCtorTable::default(), &HashSet::new()),
             None,
             &mut diags,
+            SourceSpan::new(3, 9),
         );
         assert_eq!(
-            result, None,
-            "Range with 2 type-args should return None (arity guard)",
+            result,
+            Some(Type::Error),
+            "Range with 2 type-args is an arity error",
+        );
+        assert_eq!(diags.len(), 1, "{diags:?}");
+        assert_eq!(diags[0].code, Some(DiagnosticCode::TypeArgArity));
+        assert_eq!(
+            diags[0].message,
+            "E_TYPE_ARG_ARITY: builtin type 'Range' expects 1 type argument(s), got 2"
         );
     }
 

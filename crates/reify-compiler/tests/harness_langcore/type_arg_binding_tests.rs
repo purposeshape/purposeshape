@@ -8,7 +8,7 @@
 
 use reify_compiler::CompiledModule;
 use reify_core::{Diagnostic, Severity, Type, diagnostics::DiagnosticCode};
-use reify_test_support::compile_source;
+use reify_test_support::{compile_source, compile_source_with_stdlib};
 
 const DEFAULT_PADDING: &str =
     include_str!("../../../../tests/prd-gate/fixtures/gicb_alpha_default_padding.ri");
@@ -239,5 +239,115 @@ fn non_parametric_alias_body_arity_is_reported_at_the_definition() {
     assert_eq!(
         first_label_text(source, errors(&module)[0]),
         Some("P<Int, Int>")
+    );
+}
+
+// ─── Builtin, type-parameter, bare-alias and trait arity (#7337, R9, D4, D5) ──
+
+const NONGENERIC_BUILTIN_ARGS: &str =
+    include_str!("../../../../tests/prd-gate/fixtures/gicb_alpha_nongeneric_builtin_args.ri");
+
+/// Exactly one Error, the coded arity error `message`, with no
+/// `UnresolvedType` diagnostic; with the stdlib.
+fn assert_sole_arity_error_with_stdlib(source: &str, message: &str) -> CompiledModule {
+    let module = compile_source_with_stdlib(source);
+    assert_sole_arity_error(&module, message);
+    module
+}
+
+// (a) The fixture: five non-generic builtins given type arguments, five coded
+// errors, every cell poisoned.
+#[test]
+fn nongeneric_builtin_given_args_is_a_coded_arity_error_each() {
+    let module = compile_source_with_stdlib(NONGENERIC_BUILTIN_ARGS);
+    let errs = errors(&module);
+    let mut got: Vec<String> = messages(&errs);
+    got.sort();
+    let mut want: Vec<String> = ["Bool", "Int", "Length", "Orientation", "String"]
+        .iter()
+        .map(|n| format!("E_TYPE_ARG_ARITY: builtin type '{n}' expects 0 type argument(s), got 1"))
+        .collect();
+    want.sort();
+    assert_eq!(got, want);
+    assert!(
+        errs.iter()
+            .all(|d| d.code == Some(DiagnosticCode::TypeArgArity)),
+        "{errs:?}"
+    );
+    for member in ["a", "b", "c", "d", "o"] {
+        assert_eq!(cell_type(&module, "S", member), &Type::Error, "S.{member}");
+    }
+}
+
+// (b) R9: `Frame`, `Transform3` and `Orientation3` are arity 0 too.
+#[test]
+fn frame_transform_orientation_given_args_are_arity_errors() {
+    for (written, name) in [
+        ("Frame<7>", "Frame"),
+        ("Transform3<9>", "Transform3"),
+        ("Orientation3<3>", "Orientation3"),
+    ] {
+        let source = format!("structure def S {{ param x : {written} }}\n");
+        assert_sole_arity_error_with_stdlib(
+            &source,
+            &format!("E_TYPE_ARG_ARITY: builtin type '{name}' expects 0 type argument(s), got 1"),
+        );
+    }
+}
+
+// (c) A type parameter given args.
+#[test]
+fn type_parameter_given_args_is_an_arity_error() {
+    let module = compile_source("structure def D<T> { param a : T<Int> }\n");
+    assert_sole_arity_error(
+        &module,
+        "E_TYPE_ARG_ARITY: type parameter 'T' expects 0 type argument(s), got 1",
+    );
+}
+
+// (d) A non-parametric alias given args, resolved and entity-bodied.
+#[test]
+fn non_parametric_alias_given_args_is_an_arity_error() {
+    let resolved = compile_source("type L = Length\nstructure def S { param b : L<Bool> }\n");
+    assert_sole_arity_error(
+        &resolved,
+        "E_TYPE_ARG_ARITY: type alias 'L' expects 0 type argument(s), got 1",
+    );
+    let entity_bodied =
+        compile_source("enum Zq { A, B }\ntype AL = Zq\nstructure def S { param z : AL<Int> }\n");
+    assert_sole_arity_error(
+        &entity_bodied,
+        "E_TYPE_ARG_ARITY: type alias 'AL' expects 0 type argument(s), got 1",
+    );
+}
+
+// (e) D5: a parameterized builtin given the wrong count.
+#[test]
+fn parameterized_builtin_wrong_count_is_an_arity_error() {
+    let module = compile_source("structure def S { param l : List<Int, Int> }\n");
+    assert_sole_arity_error(
+        &module,
+        "E_TYPE_ARG_ARITY: builtin type 'List' expects 1 type argument(s), got 2",
+    );
+}
+
+// (f) A trait given args keeps its own code, in the one arity shape.
+#[test]
+fn trait_given_args_is_type_arg_on_trait_in_the_arity_shape() {
+    let module = compile_source(
+        "trait SpecLike {}\nstructure def Foo : SpecLike {}\nstructure def S { param s : SpecLike<Foo> }\n",
+    );
+    let on_trait: Vec<&Diagnostic> = module
+        .diagnostics
+        .iter()
+        .filter(|d| d.code == Some(DiagnosticCode::TypeArgOnTrait))
+        .collect();
+    assert_eq!(on_trait.len(), 1, "{:?}", module.diagnostics);
+    let message = &on_trait[0].message;
+    assert!(
+        message
+            .starts_with("E_TYPE_ARG_ON_TRAIT: trait 'SpecLike' expects 0 type argument(s), got 1")
+            && message.ends_with("(#5024)"),
+        "{message}"
     );
 }
