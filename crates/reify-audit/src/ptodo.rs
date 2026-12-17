@@ -137,15 +137,8 @@ fn find_macro_stub(line: &str) -> bool {
 ///
 /// **Same-line only — a scope decision, not an oversight.** A rationale on the
 /// PRECEDING line (the shape arm (4)'s stub-macro lookback handles for
-/// `// #NNNN` \ `todo!()`) is deliberately NOT recognised by δ-A v1. Measured
-/// over the live corpus under task #6087: the preceding-line population is **2
-/// sites** (`crates/reify-stdlib/src/loads.rs:71`,
-/// `crates/reify-stdlib/src/supports.rs:76`) and **both are `///` doc comments**
-/// describing the item — the same class the `///`/`//!` guard above already
-/// excludes on the same-line form, for the same reason (item documentation is
-/// not an attribute rationale). The plain-`//` preceding-line form has **zero**
-/// occurrences. Adding the lookback would therefore buy no signal while widening
-/// the anchor to doc-comment prose; revisit only if that count moves.
+/// `// #NNNN` \ `todo!()`) is deliberately NOT recognised by δ-A v1. The
+/// measured basis and the revisit condition: PRD §16, addendum 2026-12-17.
 fn allow_dead_code_rationale(line: &str) -> Option<&str> {
     let comment = source_shape::allow_dead_code_attr(line)?
         .trim_start()
@@ -217,29 +210,26 @@ const DEFERRAL_PROSE: &[&str] = &["pending", "deferred to", "not yet", "blocked 
 /// §8.1 δ-A: `true` when `text` carries deferral prose — i.e. an occurrence of a
 /// [`DEFERRAL_PROSE`] needle that survives all three false-positive guards.
 ///
-/// FP control here is load-bearing, not cosmetic. Every false-positive line
-/// measured over the live corpus cites a task that is already `done`, so a
-/// spurious match does not merely add noise: it resolves through the β liveness
-/// lane to a **High `orphaned`** finding and hard-fails the merge gate. Each
-/// guard was derived from a measured class (task #6087), and each is pinned by a
-/// verbatim negative in `deferral_prose_negatives`:
+/// FP control here is load-bearing, not cosmetic. A spurious match whose cite
+/// is already `done` does not merely add noise: it resolves through the β
+/// liveness lane to a **High `orphaned`** finding and hard-fails the merge
+/// gate. Each guard is pinned by a verbatim negative in
+/// `deferral_prose_negatives`; the measured classes they were derived from are
+/// in PRD §16 (Row 2 and the 2026-12-17 addendum):
 ///
 /// 1. **Case-sensitive, lowercase-only.** No `to_lowercase()` — unlike
-///    [`has_blocker_prose`]. `Pending` is the `NodeCache` freshness enum
-///    VARIANT, and prose referring to it is not a deferral. Kills six of the
-///    seven originally-pinned sites (`crates/reify-eval/src/cache.rs:977`,
-///    `:1055`, `:1418`, `:3917`, `:4156`; `engine_demand.rs:110`). This
-///    mirrors the existing `RED:` case-sensitivity precedent in
-///    [`has_blocker_prose`].
+///    [`has_blocker_prose`]. `Pending` is a freshness VARIANT
+///    (`reify_ir`'s `Freshness::Pending`, which reify-eval's `NodeCache`
+///    tracks), and prose referring to it is not a deferral. This mirrors the
+///    existing `RED:` case-sensitivity precedent in [`has_blocker_prose`].
 /// 2. **Delimiter guard.** A needle whose immediately preceding or following
-///    byte is `"` or a backtick is a quoted state name / code span, not prose.
-///    Required for the seventh site, `gui/src-tauri/src/types.rs:1010`
-///    (`/// "pending"` …`), which is lowercase and survives guard 1.
+///    byte is `"` or a backtick is a quoted state name / code span, not prose —
+///    the gui's `ValueData::last_substantive_value` doc quotes `"pending"` as
+///    a freshness name, lowercase, so guard 1 alone does not stop it.
 /// 3. **Identifier context.** A needle flanked by an ASCII word byte
 ///    ([`is_word_byte`]) is part of an IDENTIFIER, not prose —
-///    `mark_pending_with_cause`, `mark_pruned_pending`
-///    (`crates/reify-eval/src/cache.rs:968`, `:3651`). Measured as a real class
-///    over the live corpus during task #6087. The same guard also rejects the
+///    `NodeCache::mark_pending_with_cause`, `NodeCache::mark_pruned_pending`
+///    in reify-eval. The same guard also rejects the
 ///    non-`snake_case` halves of that family, which the first cut missed: a
 ///    hyphenated compound (`the pending-queue path`) on either side, and a
 ///    member/path qualification (`self.pending`, `NodeCache::pending`) on the
@@ -251,8 +241,8 @@ const DEFERRAL_PROSE: &[&str] = &["pending", "deferred to", "not yet", "blocked 
 /// states a real deferral still matches on the latter.
 ///
 /// Do NOT "simplify" this to a lowercased `contains` sweep: that reintroduces
-/// class 1 wholesale, and PRD §14 rejected unanchored substring vocabularies at
-/// an 89–100% false-positive rate for exactly this reason.
+/// class 1 wholesale. Why unanchored substring vocabularies are rejected:
+/// PRD §14.
 fn has_deferral_prose(text: &str) -> bool {
     /// A byte that disqualifies an adjacent needle occurrence from EITHER side:
     /// `"`/backtick (guard 2 — quoted state name or code span), an ASCII word
@@ -461,7 +451,7 @@ enum LineClass {
 /// 1. `ptodo:allow` inline escape → the line is skipped entirely (§6.8).
 /// 2. `#[ignore]` (`.rs`): bare → `Structural(BareIgnore)`; reason-bearing →
 ///    γ reason policy: extract reason via [`extract_ignore_reason`]; if it
-///    contains a canonical `#NNNN` cite → `Cited(ids)` (step-8; β liveness);
+///    contains a canonical `#NNNN` cite → `Cited(ids)` (β liveness);
 ///    else if it has blocker-prose → `Structural(Untracked)`; else (operational)
 ///    → no entry. Checked before comment markers so a reason string is not
 ///    misread as a marker.
@@ -573,16 +563,12 @@ fn scan_file(content: &str, lang: SweptLang) -> Vec<(usize, LineClass, String)> 
             // (→ orphaned / unknown-id); legacy/Greek cite → malformed-cite;
             // otherwise unmarked debt → untracked.
             //
-            // The malformed-cite branch is deliberate. §8.3 defines that trigger
-            // LANE-INDEPENDENTLY, and three of this lane's live findings WERE
-            // `// production wiring deferred to task 4050 (…)`
-            // (crates/reify-eval/src/engine_build.rs:2199/2278/2292, as measured
-            // for #6087) — the legacy `task NNNN` form. Task #6934 later deleted
-            // those three attributes outright, the wiring having already landed,
-            // so the shape has no live instance today. The branch stays because
-            // collapsing such a cite into `untracked` would report an author who
-            // cited imprecisely at High (hard gate) where §8.4 rates a malformed
-            // cite Medium (advisory).
+            // The malformed-cite branch is deliberate: §8.3 defines that trigger
+            // LANE-INDEPENDENTLY, so a legacy `task NNNN` or Greek cite in the
+            // rationale is `malformed-cite`. Collapsing it into `untracked`
+            // would report an author who cited imprecisely at High where §8.4
+            // rates a malformed cite Medium. (The live instances that motivated
+            // it: PRD §16, addendum 2026-12-17.)
             //
             // The γ `#[ignore]` arm (2) above does NOT have this branch. That is
             // a divergence, not a precedent to copy: γ's reason policy is
@@ -655,8 +641,8 @@ fn scan_file(content: &str, lang: SweptLang) -> Vec<(usize, LineClass, String)> 
             // FP control is entirely inherited, not new: `has_deferral_prose`'s
             // guards kill the identifier class (`mark_pending_with_cause`) and
             // §8.2's `prd_relative_cite` kills the PRD-relative class
-            // (`deferred to PRD task #10`). Task #6087 rejected this lane at a
-            // 48% false-positive rate; those two guards are what changed.
+            // (`deferred to PRD task #10`). Why those two guards made the lane
+            // adoptable: PRD §16 Row 2.
             out.push((line_no, LineClass::Cited(on_line_cites(line)), line.trim().to_string()));
         } else if lang.has_slash_line_comments()
             && line.trim_start().starts_with("//")
