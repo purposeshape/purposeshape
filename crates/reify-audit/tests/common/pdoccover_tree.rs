@@ -2,9 +2,11 @@
 //! by the three pdoccover test binaries (`pdoccover`,
 //! `pdoccover_fabrication`, `pdoccover_ledger`).
 //!
-//! The paths are spelled as the literal paths the detector reads, so a
+//! The paths are the paths the detector reads, so a
 //! [`RepoFixture`](reify_audit::test_support::RepoFixture) tree reproduces
-//! them and nothing depends on the real tree.
+//! them and nothing depends on the real tree. The census source and the
+//! ledger are the detector's own consts, never a copy, so a move of either
+//! moves the fixtures with it.
 //!
 //! Per the `common` partial-consumer contract, every item here carries
 //! `#[allow(dead_code)]` so a test binary may consume only a subset.
@@ -14,7 +16,7 @@ use reify_audit::{EvidenceRef, Finding};
 
 /// The omission census's registry source.
 #[allow(dead_code)]
-pub const FIX_CENSUS: &str = "crates/reify-compiler/src/builtin_families.rs";
+pub const FIX_CENSUS: &str = reify_audit::pdoccover::REGISTRY_CENSUS_PATH;
 /// The omission fixtures' chunk.
 #[allow(dead_code)]
 pub const FIX_CHUNK: &str = "crates/reify-mcp/src/tools/chunks/geometry.md";
@@ -27,7 +29,7 @@ pub const FIX_STDLIB_CHUNK: &str = "crates/reify-mcp/src/tools/chunks/stdlib.md"
 pub const FIX_RI: &str = "crates/reify-compiler/stdlib/geometry.ri";
 /// The committed ratchet ledger.
 #[allow(dead_code)]
-pub const FIX_BASELINE: &str = "crates/reify-audit/pdoccover-baseline.txt";
+pub const FIX_BASELINE: &str = BASELINE_PATH;
 
 /// The chunk that documents `alpha_op` — and nothing else.
 #[allow(dead_code)]
