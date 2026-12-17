@@ -458,8 +458,7 @@ pub(crate) fn is_geometry_query_call(expr: &reify_ir::CompiledExpr) -> bool {
 /// add its name here.  When a new kernel-free leaf ctor is added (like R2b's
 /// 9 names), verify it is NOT listed here.  The consumer/constructor partition
 /// is the single source of truth — the classifier tests in
-/// `geometry_ops/tests.rs` and `geometry_ops/query/tests.rs` exercise the
-/// boundary.
+/// `geometry_ops/query/tests.rs` exercise the boundary.
 ///
 /// Called by `engine_eval::detect_unresolved_geometry_consumers` (task 4651
 /// R1a) to locate typed-consumption sites that remain `Value::Undef` after

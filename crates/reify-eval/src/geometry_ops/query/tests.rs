@@ -774,7 +774,7 @@ use super::*;
         assert_eq!(diagnostics[0].severity, Severity::Error);
     }
 
-    // ── is_geometry_consumer_call: kernel-free measurement carve-out (task 7394)
+    // ── is_geometry_consumer_call classifier (task 4651 R1a; carve-out, task 7394)
 
     /// A `FunctionCall` of `name` over `args`, typed `result_type`. The
     /// classifier reads the name, the arg count, the args' static types and
@@ -807,10 +807,11 @@ use super::*;
         reify_ir::CompiledExpr::value_ref(reify_core::ValueCellId::new("T", cell), ty)
     }
 
-    /// `angle(Direction, Direction)` and `distance(Point, Point)` are pure
-    /// math evaluated by reify-stdlib, so they are not geometry consumers. The
-    /// geometry arities of `distance`, the arity-3 relation forms, and a
-    /// kernel-free form whose operand is itself a consumer still are.
+    /// `angle(Direction, Direction)` and `distance(Point3<Length>,
+    /// Point3<Length>)` are pure math evaluated by reify-stdlib, so they are
+    /// not geometry consumers. The geometry arities of `distance`, the arity-3
+    /// relation forms, `distance` over any other Point pair, and a kernel-free
+    /// form whose operand needs a kernel still are.
     #[test]
     fn geometry_consumer_classifier_excludes_kernel_free_measurement_forms() {
         use reify_core::Type;
@@ -979,4 +980,107 @@ use super::*;
                 "{label} is not the kernel-free form and keeps its classification"
             );
         }
+    }
+
+    /// Classifier unit tests for `is_geometry_consumer_call` (task 4651 R1a),
+    /// probed by name at arity 0.
+    ///
+    /// TRUE: typed-consumption-site FunctionCall names (geometry consumers that
+    /// require a kernel and emit `EvalUnresolved` when the kernel is absent).
+    ///
+    /// FALSE: construction sites, kernel-free leaf selector ctors,
+    /// composition/named-leaf ctors, list helpers, and non-FunctionCall exprs.
+    #[test]
+    fn is_geometry_consumer_call_classifier() {
+        let fn_call_named = |name: &str| typed_call(name, vec![], reify_core::Type::Bool);
+
+        // ── TRUE: is_geometry_query_call family ───────────────────────────────
+        for name in &["volume", "area", "centroid", "bounding_box"] {
+            assert!(
+                is_geometry_consumer_call(&fn_call_named(name)),
+                "expected is_geometry_consumer_call({name}) == true (query family)"
+            );
+        }
+        // ── TRUE: kernel-bearing TopologySelectorHelper consumers ─────────────
+        for name in &[
+            "adjacent_faces",
+            "normal",
+            "closest_point",
+            "shared_edges",
+            "length",
+            "perimeter",
+            "curvature",
+            "center_of_mass",
+            "moment_of_inertia",
+            "distance",
+            "contains",
+            "intersects",
+            "geo_equiv",
+            // task #4759 — relational-walk v2 selectors
+            "siblings_of_face",
+            "ancestor_faces_of_edge",
+            // This arity-0 probe is not `angle`'s kernel-free arity-2 form,
+            // which `is_geometry_consumer_call` carves out (task 7394).
+            "angle",
+        ] {
+            assert!(
+                is_geometry_consumer_call(&fn_call_named(name)),
+                "expected is_geometry_consumer_call({name}) == true (TopologySelectorHelper consumer)"
+            );
+        }
+
+        // ── FALSE: GEOMETRY_FUNCTION_NAMES constructors ───────────────────────
+        for name in &["box", "cylinder", "sphere", "cone"] {
+            assert!(
+                !is_geometry_consumer_call(&fn_call_named(name)),
+                "expected is_geometry_consumer_call({name}) == false (constructor)"
+            );
+        }
+        // ── FALSE: R2b kernel-free leaf selector ctors ────────────────────────
+        for name in &[
+            "faces",
+            "edges",
+            "faces_by_normal",
+            "edges_by_length",
+            "mid_surface",
+            "vertices",
+            "faces_by_area",
+            "edges_parallel_to",
+            "edges_at_height",
+        ] {
+            assert!(
+                !is_geometry_consumer_call(&fn_call_named(name)),
+                "expected is_geometry_consumer_call({name}) == false (R2b leaf selector ctor)"
+            );
+        }
+        // ── FALSE: composition / named-leaf ctors ─────────────────────────────
+        for name in &["union", "face", "edge", "solid_body"] {
+            assert!(
+                !is_geometry_consumer_call(&fn_call_named(name)),
+                "expected is_geometry_consumer_call({name}) == false (composition/named-leaf ctor)"
+            );
+        }
+        // ── FALSE: list helper ────────────────────────────────────────────────
+        assert!(
+            !is_geometry_consumer_call(&fn_call_named("single")),
+            "expected is_geometry_consumer_call(single) == false (list helper)"
+        );
+
+        // ── FALSE: non-FunctionCall exprs ─────────────────────────────────────
+        let lit = reify_ir::CompiledExpr::literal(
+            reify_ir::Value::Real(1.0),
+            reify_core::Type::dimensionless_scalar(),
+        );
+        assert!(
+            !is_geometry_consumer_call(&lit),
+            "expected is_geometry_consumer_call(Literal) == false"
+        );
+        let vref = reify_ir::CompiledExpr::value_ref(
+            reify_core::ValueCellId::new("S", "x"),
+            reify_core::Type::length(),
+        );
+        assert!(
+            !is_geometry_consumer_call(&vref),
+            "expected is_geometry_consumer_call(ValueRef) == false"
+        );
     }
