@@ -9,7 +9,10 @@ use reify_core::{Diagnostic, DiagnosticCode, Severity, SourceSpan, Type};
 use reify_eval_source::{Member, MemberKind, MemberTable, SourceOutput};
 
 mod common;
+#[path = "common/imports.rs"]
+mod imports;
 use common::entry_definition;
+use imports::accepted_with_imports;
 
 fn accepted(source: &str) -> SourceOutput {
     common::accepted(Path::new("constraint_type.ri"), source)
@@ -297,6 +300,85 @@ fn an_applied_constraint_definition_whose_predicate_calls_an_unresolved_function
 
     let applied = applied_constraint(table(&output, "A"));
     assert_eq!(applied.unit, None, "the application has no unit");
+}
+
+/// The entry file of a program whose constraint definition `Bad` is
+/// imported from `lib.ri` ([`BAD_LIBRARY`]).
+const APPLIES_AN_IMPORTED_BAD: &str = "module main\nimport lib\n\
+     structure def A { param t : Length = 1mm  constraint Bad(v: t) }\n";
+
+/// A library whose constraint definition `Bad` calls a function the
+/// expression compiler cannot resolve. Its text is longer than the entry's,
+/// so the call lies past the entry's end.
+const BAD_LIBRARY: &str = "module lib\n\
+     // A predicate written well past the end of the entry file's text.\n\
+     pub constraint def Bad {\n    param v : Length\n    nonesuch_fn(v)\n}\n";
+
+/// An applied constraint definition written in another file: its predicate's
+/// call is labelled in that file's text, which a report does not name, so the
+/// raised error is labelled first at the application, in the applier's text.
+#[test]
+fn an_imported_constraint_definition_whose_predicate_calls_an_unresolved_function_is_reported_at_the_application()
+ {
+    let output = accepted_with_imports(APPLIES_AN_IMPORTED_BAD, &[("lib.ri", BAD_LIBRARY)]);
+    assert_eq!(
+        error_codes(&output),
+        vec![Some(DiagnosticCode::UnresolvedFunction)],
+        "{:#?}",
+        output.diagnostics
+    );
+    let error = the_error(&output);
+    let application = span_of(APPLIES_AN_IMPORTED_BAD, "Bad(v: t)");
+    let primary = error
+        .labels
+        .first()
+        .unwrap_or_else(|| panic!("the error is labelled: {error:#?}"));
+    assert!(
+        primary.span.start <= application.start
+            && application.end <= primary.span.end
+            && primary.span.end as usize <= APPLIES_AN_IMPORTED_BAD.len(),
+        "the error is labelled first at the application, {application:?}, in the entry: {error:#?}"
+    );
+    reports_no_constraint_type(&output);
+
+    let applied = applied_constraint(table(&output, "A"));
+    assert_eq!(applied.unit, None, "the application has no unit");
+}
+
+/// A guessed call nested in a verdict whose type something else fixes leaves
+/// the verdict judged by that type: here the call is in the condition of an
+/// `if` whose branches are both a `Length`. The verdict is reported as not a
+/// `Bool`, and the unresolved function keeps its warning.
+#[test]
+fn a_guessed_call_nested_in_a_verdict_of_another_type_leaves_that_type_reported() {
+    let output = accepted(
+        "structure def A { param w : Length = 1mm  \
+         constraint if nonesuch(1) > 0 then w else w }\n",
+    );
+    assert_eq!(
+        error_codes(&output),
+        vec![Some(DiagnosticCode::ConstraintExpressionNotBool)],
+        "{:#?}",
+        output.diagnostics
+    );
+    let length = Type::length().to_string();
+    assert!(
+        the_error(&output).message.contains(&length),
+        "the error names the verdict's type, {length}: {:#?}",
+        output.diagnostics
+    );
+    assert!(
+        output.diagnostics.iter().any(|d| {
+            d.code == Some(DiagnosticCode::UnresolvedFunction) && d.severity == Severity::Warning
+        }),
+        "the nested call keeps its warning: {:#?}",
+        output.diagnostics
+    );
+
+    let a = table(&output, "A");
+    let constraint = constraints(a);
+    assert_eq!(constraint.len(), 1, "`A` writes one constraint");
+    assert_eq!(constraint[0].unit, None, "the constraint has no unit");
 }
 
 /// A constraint that calls a builtin with an argument shape the builtin

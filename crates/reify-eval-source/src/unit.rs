@@ -363,11 +363,12 @@ impl UnitScope<'_, '_> {
         self.push(compiled, reader, expr.span, sink)
     }
 
-    /// The unit of a constraint's verdict `expr`, written at `span`. `None`,
-    /// with the cause reported, when the verdict is not a `Bool`: the
-    /// expression compiler's own report when the type is its guess (see
-    /// [`GUESSED_TYPE_CODES`]), none when the type is the poison `Error`,
-    /// whose cause it reported, and `ConstraintExpressionNotBool` otherwise.
+    /// The unit of a constraint's verdict `expr`, for the constraint written
+    /// at `span`: the constraint's own expression, or the application of a
+    /// constraint definition whose predicate `expr` is. This is the one place
+    /// a verdict of an inline constraint or of an applied constraint
+    /// definition is compiled and judged. `None`, with the cause reported,
+    /// when the verdict is not a `Bool` ([`report_unless_bool`]).
     pub(crate) fn verdict(
         &self,
         expr: &Expr,
@@ -378,7 +379,7 @@ impl UnitScope<'_, '_> {
     ) -> Option<UnitId> {
         let mut reports = Vec::new();
         let compiled = self.local.compile(expr, Some(&Type::Bool), &mut reports);
-        let is_bool = verdict_is_bool(&compiled.expr.result_type, span, &mut reports);
+        let is_bool = report_unless_bool(&compiled.expr.result_type, expr.span, span, &mut reports);
         diagnostics.extend(reports);
         is_bool.then(|| self.push(compiled, reader, span, sink))
     }
@@ -446,6 +447,10 @@ pub(crate) fn own_unit(
     sink: &mut UnitSink,
 ) -> Option<UnitId> {
     if let MemberDecl::Constraint(constraint) = decl {
+        debug_assert!(
+            compiled.is_none(),
+            "a constraint's verdict is never pre-compiled: `verdict` compiles and judges it"
+        );
         let expr = determinacy_intrinsic::constraint_expression(
             &constraint.expr,
             scope.local.names,
@@ -484,46 +489,72 @@ pub(crate) fn own_unit(
     Some(scope.push(compiled, reader, expr.span, sink))
 }
 
-/// The codes the expression compiler reports a call with when it typed the
-/// call by guess, as its first argument: reify-compiler's expr.rs,
-/// `TERMINAL FIRST-ARG FALLBACK`.
+/// The codes the expression compiler reports a call with, labelled at the
+/// call, when it typed the call by guess, as its first argument:
+/// reify-compiler's expr.rs, `TERMINAL FIRST-ARG FALLBACK`.
 const GUESSED_TYPE_CODES: [DiagnosticCode; 2] = [
     DiagnosticCode::UnresolvedFunction,
     DiagnosticCode::BuiltinArgShapeUnrecognized,
 ];
 
-/// Whether a constraint's verdict, written at `span` and of type `ty`, is a
-/// `Bool`, given `reports`, what compiling it reported. When it is not, the
-/// cause is reported: the poison `Error` adds nothing, since the expression
-/// compiler reported its cause; a type the compiler guessed raises each of
-/// its reports of the guess to an error, which is the one report; any other
-/// type is `ConstraintExpressionNotBool`.
-fn verdict_is_bool(ty: &Type, span: SourceSpan, reports: &mut Vec<Diagnostic>) -> bool {
-    match ty {
-        Type::Bool => true,
-        Type::Error => false,
-        other => {
-            let mut guessed = false;
-            for report in reports.iter_mut().filter(|report| {
-                report
-                    .code
-                    .is_some_and(|code| GUESSED_TYPE_CODES.contains(&code))
-            }) {
-                report.severity = Severity::Error;
-                guessed = true;
-            }
-            if !guessed {
-                reports.push(
-                    Diagnostic::error(format!(
-                        "a constraint must be a `Bool`, but this expression is a `{other}`"
-                    ))
-                    .with_code(DiagnosticCode::ConstraintExpressionNotBool)
-                    .with_label(DiagnosticLabel::new(span, "not a `Bool`")),
-                );
-            }
-            false
+/// Whether a constraint's verdict, of type `ty`, is a `Bool`; when it is not,
+/// reports why, in `reports`, which holds what compiling the verdict
+/// reported. The verdict's expression is written at `root`, and the
+/// constraint at `span` (see [`UnitScope::verdict`]).
+///
+/// - The poison `Error` adds no report: the expression compiler reported its
+///   cause.
+/// - A verdict that is itself a call the expression compiler typed by guess
+///   has that guess's report at `root` ([`GUESSED_TYPE_CODES`]). The report
+///   is raised to an error, and is labelled first at `span` when no label is
+///   there already, since a definition's predicate may be written in another
+///   file, whose text a report does not name. It is the verdict's report.
+/// - Any other type is `ConstraintExpressionNotBool`, labelled at `span`. A
+///   guessed call nested in the verdict, under an operator or in an `if`,
+///   leaves its report as it is.
+fn report_unless_bool(
+    ty: &Type,
+    root: SourceSpan,
+    span: SourceSpan,
+    reports: &mut Vec<Diagnostic>,
+) -> bool {
+    let other = match ty {
+        Type::Bool => return true,
+        Type::Error => return false,
+        other => other,
+    };
+    let mut guessed = false;
+    for report in reports
+        .iter_mut()
+        .filter(|report| is_guess_at(report, root))
+    {
+        report.severity = Severity::Error;
+        if !report.labels.iter().any(|label| label.span == span) {
+            report
+                .labels
+                .insert(0, DiagnosticLabel::new(span, "in this constraint"));
         }
+        guessed = true;
     }
+    if !guessed {
+        reports.push(
+            Diagnostic::error(format!(
+                "a constraint must be a `Bool`, but this expression is a `{other}`"
+            ))
+            .with_code(DiagnosticCode::ConstraintExpressionNotBool)
+            .with_label(DiagnosticLabel::new(span, "not a `Bool`")),
+        );
+    }
+    false
+}
+
+/// Whether `report` is the expression compiler's report of a call written at
+/// `root` that it typed by guess.
+fn is_guess_at(report: &Diagnostic, root: SourceSpan) -> bool {
+    report
+        .code
+        .is_some_and(|code| GUESSED_TYPE_CODES.contains(&code))
+        && report.labels.iter().any(|label| label.span == root)
 }
 
 /// What a single sub, or one entry of a keyed sub, writes for the instance
