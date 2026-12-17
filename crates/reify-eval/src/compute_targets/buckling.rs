@@ -1645,4 +1645,43 @@ mod tests {
         });
         assert_one_coded_error(&outcome, DiagnosticCode::ShiftAtEigenvalue, "1234.5");
     }
+
+    /// INV-PD-2 C1′: the `BucklingResult` and `BucklingMode` declarations
+    /// partition their structures and name a registered compute target.
+    #[test]
+    fn every_buckling_disposition_declaration_holds() {
+        use crate::compute_targets::test_support::assert_declarations_hold;
+        assert_declarations_hold(&[
+            super::SOLVER_BUCKLING_BUCKLING_RESULT_DISPOSITIONS,
+            super::SOLVER_BUCKLING_BUCKLING_MODE_DISPOSITIONS,
+        ]);
+    }
+
+    /// C4 over the cache replay: the `BucklingResult` `value_from_buckling_result`
+    /// rehydrates, and each of its modes, writes exactly the fields its
+    /// structure declares. No builder here keeps an undeclared-write entry.
+    #[test]
+    fn buckling_cache_replay_writes_exactly_the_declared_fields() {
+        use reify_test_support::result_parity::key_set_parity;
+        let cache = super::buckling_result_from_value(&make_minimal_buckling_result())
+            .expect("buckling_result_from_value must return Some for a valid BucklingResult");
+        let rehydrated = super::value_from_buckling_result(&cache);
+        let engine = reify_test_support::make_engine();
+        let registry = engine.structure_registry();
+        assert_eq!(
+            key_set_parity(registry, &rehydrated, &[]),
+            Ok(()),
+            "BucklingResult"
+        );
+        let Value::StructureInstance(data) = &rehydrated else {
+            panic!("expected a BucklingResult StructureInstance, got {rehydrated:?}");
+        };
+        let modes = match data.fields.get("modes") {
+            Some(Value::List(modes)) if !modes.is_empty() => modes,
+            other => panic!("BucklingResult.modes must be a non-empty List; got {other:?}"),
+        };
+        for (i, mode) in modes.iter().enumerate() {
+            assert_eq!(key_set_parity(registry, mode, &[]), Ok(()), "modes[{i}]");
+        }
+    }
 }
