@@ -136,3 +136,28 @@ fn forward_occt_message_forwards_non_utf8_lossily() {
         "the invalid byte must be replaced, not dropped silently: {messages:?}"
     );
 }
+
+#[test]
+fn malformed_step_read_routes_the_parser_error_into_tracing() {
+    // `StepDocument::read` drives OCCT's STEP reader without any `OcctKernel`,
+    // so it must install the routing itself. Run alone (no other test has
+    // constructed a kernel), this is the only install the process sees.
+    let dir = reify_test_support::prefixed_tempdir("reify-occt-messages-");
+    let garbage = dir.path().join("garbage.step");
+    std::fs::write(&garbage, "this is not a step file").expect("write the malformed STEP file");
+
+    let mut read_failed = false;
+    let messages = occt_messages_at(Level::ERROR, || {
+        read_failed = crate::StepDocument::read(&garbage).is_err();
+    });
+
+    assert!(
+        read_failed,
+        "a malformed STEP file must not read successfully"
+    );
+    assert!(
+        messages.iter().any(|m| m.contains("StepFile")),
+        "OCCT's STEP parser error must reach `tracing` (target \"occt\", \
+         ERROR) instead of stdout; captured ERROR occt messages: {messages:?}"
+    );
+}

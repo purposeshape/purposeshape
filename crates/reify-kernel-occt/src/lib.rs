@@ -42,6 +42,7 @@ mod export_step_empty_input_ffi_tests;
 #[cfg(test)]
 mod occt_messages_tests;
 mod ffi_fault;
+mod occt_messages;
 pub use ffi::ffi::TopologyCacheBuildCounts;
 
 /// Zero the calling thread's boolean-op-pass count (task 5213).
@@ -211,6 +212,9 @@ pub struct OcctKernel {
 
 impl OcctKernel {
     pub fn new() -> Self {
+        // Keep OCCT's messenger off stdout before this kernel's first op; a
+        // no-op after the first call in the process.
+        occt_messages::route_occt_messages_to_tracing();
         Self {
             store: ShapeStore::new(),
         }
