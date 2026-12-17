@@ -24,7 +24,7 @@ use crate::decl_oracle::name_token_span;
 
 use super::decl_uses::{collect_decl_name_spans, import_exposes_entity};
 use super::local::{RefSymbolKind, RenameTarget, locations_of, reference_set};
-use super::rename::{is_renameable, is_valid_rename_identifier};
+use super::rename::{is_renameable, is_renameable_binding, is_valid_rename_identifier};
 
 /// What the cursor resolves to for the κ cross-file producers.
 enum CrossFileHome<'a> {
@@ -486,7 +486,8 @@ fn is_renameable_cross_file(kind: RefSymbolKind) -> bool {
 /// (declaration/imported kinds are not single-file renameable).
 ///
 /// Resolution mirrors [`compute_references_cross_file`]: a value binding keeps
-/// the single-file renameability gate ([`is_renameable`]), and a cross-file
+/// the single-file renameability gate ([`is_renameable_binding`], which also
+/// refuses a member merged across a conformance hierarchy), and a cross-file
 /// declaration home is admitted only when its kind is renameable
 /// ([`is_renameable_cross_file`], which states the rule and the per-kind
 /// verdicts). Refuses keywords, literals, comments and strings, and words
@@ -521,7 +522,7 @@ pub fn prepare_rename_cross_file(
     let placeholder = match home {
         // A value binding keeps the single-file renameability gate.
         CrossFileHome::Binding(binding) => {
-            if !is_renameable(RefSymbolKind::from(binding.kind)) {
+            if !is_renameable_binding(primary_source, primary_parsed, &binding) {
                 return None;
             }
             binding.name.to_string()

@@ -336,11 +336,19 @@ impl<'a> BindingUnit<'a> {
     }
 
     /// The member `name` the unit inherits from a same-file trait it conforms
-    /// to: a top-level param, let or auto of the first such trait declaring
-    /// it, owned by the conformer and visible across its body. `None` for a
-    /// unit that is no member body. The conformance closure is walked here,
-    /// per call, rather than when the unit is built.
+    /// to: the first of [`Self::inherited_declarations`], the one the
+    /// compiler keeps. `None` when the unit inherits no `name`.
     pub(crate) fn inherited_binding(&self, name: &str, source: &str) -> Option<Binding<'a>> {
+        self.inherited_declarations(name, source).into_iter().next()
+    }
+
+    /// Every member named `name` the unit inherits from the same-file traits
+    /// it conforms to, in the order the compiler merges them
+    /// ([`conformed_trait_members`]): each a top-level param, let or auto of
+    /// a trait in the conformance closure, owned by the conformer and visible
+    /// across its body. Empty for a unit that is no member body. The closure
+    /// is walked here, per call, rather than when the unit is built.
+    pub(crate) fn inherited_declarations(&self, name: &str, source: &str) -> Vec<Binding<'a>> {
         match &self.body {
             UnitBody::Members {
                 members: _,
@@ -348,30 +356,53 @@ impl<'a> BindingUnit<'a> {
                 span,
                 conformer,
             } => {
-                let roots = conformed_trait_names(conformer.decl, conformer.origin, *span);
+                let span = *span;
+                let roots = conformed_trait_names(conformer.decl, conformer.origin, span);
                 conformed_trait_members(conformer.parsed, self.owner, &roots)
                     .into_iter()
-                    .find_map(|trait_members| {
+                    .flat_map(|trait_members| {
                         collect_bindings(trait_members, self.owner, name, source)
                             .into_iter()
                             .rev()
-                            .find(|b| {
+                            .filter(|b| {
                                 b.depth == 0
                                     && matches!(
                                         b.kind,
                                         BindingKind::Param | BindingKind::Let | BindingKind::Auto
                                     )
                             })
-                            .map(|b| Binding { region: *span, ..b })
+                            .map(move |b| Binding { region: span, ..b })
                     })
+                    .collect()
             }
             UnitBody::Function(_)
             | UnitBody::Constraint(_)
             | UnitBody::Joint(_)
             | UnitBody::Field(_)
             | UnitBody::Unit(_)
-            | UnitBody::Default(_) => None,
+            | UnitBody::Default(_) => Vec::new(),
         }
+    }
+
+    /// The declaration tokens of every declaration the compiler merges into
+    /// the unit's member `name`: each member inherited from a conformed trait
+    /// ([`Self::inherited_declarations`]), and each entity member of the
+    /// unit's own, which implements or overrides them rather than shadowing
+    /// them. Empty when the unit inherits no `name`: then nothing is merged.
+    pub(crate) fn merged_declarations(&self, name: &str, source: &str) -> Vec<SourceSpan> {
+        let inherited = self.inherited_declarations(name, source);
+        if inherited.is_empty() {
+            return Vec::new();
+        }
+        let own = self
+            .bindings(name, source)
+            .into_iter()
+            .filter(|b| b.kind.is_entity_member());
+        inherited
+            .into_iter()
+            .chain(own)
+            .map(|b| b.decl_token)
+            .collect()
     }
 
     /// Whether the unit is a trait's own body, whose members its conformers

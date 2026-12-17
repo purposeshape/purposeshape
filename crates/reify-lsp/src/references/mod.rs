@@ -13,7 +13,8 @@
 //!   binding under the cursor, scoped to the binding unit that holds it, or
 //!   for a trait member to the trait and its same-file conformers.
 //! - [`prepare_rename`] — the rename target token + placeholder, or `None` when the
-//!   cursor is not on a renameable local value-member binding.
+//!   cursor is not on a renameable value-member binding (one a conformance
+//!   hierarchy merges with another declaration of its name is not).
 //! - [`compute_rename`] — a [`WorkspaceEdit`](tower_lsp::lsp_types::WorkspaceEdit)
 //!   covering declaration ∪ references.
 //!
