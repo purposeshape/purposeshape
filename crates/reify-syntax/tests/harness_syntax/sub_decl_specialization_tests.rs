@@ -351,3 +351,99 @@ fn braces_assignment_guard_is_kept() {
         "an assignment's guard must not be absorbed as the sub's own guard"
     );
 }
+
+// ── (d) a braces assignment named by a path (ψ₂, #12082) ─────────────────
+
+/// Parse `source`, assert it has no errors, and return its first structure's
+/// first `sub`.
+fn parse_clean_first_sub(source: &str) -> SubDecl {
+    let parsed = reify_syntax::parse(source, ModulePath::single("test"));
+    assert!(
+        parsed.errors.is_empty(),
+        "unexpected parse errors: {:?}",
+        parsed.errors
+    );
+    let Declaration::Structure(s) = &parsed.declarations[0] else {
+        panic!("expected Structure, got {:?}", parsed.declarations[0]);
+    };
+    first_sub(&s.members).clone()
+}
+
+/// Each hop of `path` as `(name, the source text its span covers)`.
+fn hops_with_text<'a>(path: &'a reify_ast::AssignmentPath, source: &'a str) -> Vec<(&'a str, &'a str)> {
+    path.hops()
+        .iter()
+        .map(|hop| {
+            (
+                hop.name.as_str(),
+                &source[hop.span.start as usize..hop.span.end as usize],
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn a_braces_assignment_named_by_a_path_lowers_its_hops() {
+    const SRC: &str = "structure S { sub m : Mid { leaf.t = auto } }";
+    let sub = parse_clean_first_sub(SRC);
+    assert_eq!(sub.spec_param_overrides.len(), 1);
+    let (path, value) = &sub.spec_param_overrides[0];
+    assert_eq!(hops_with_text(path, SRC), vec![("leaf", "leaf"), ("t", "t")]);
+    assert!(path.as_name().is_none(), "a two-hop path is not a name");
+    let span = path.span();
+    assert_eq!(&SRC[span.start as usize..span.end as usize], "leaf.t");
+    assert!(
+        matches!(value.kind, ExprKind::Auto { free: false, .. }),
+        "got {:?}",
+        value.kind
+    );
+}
+
+#[test]
+fn a_path_assignment_keeps_its_guard_slot_aligned() {
+    const SRC: &str = "structure S {
+    param k : Bool = true
+    sub s : Outer {
+        mid.leaf.w = 7mm where k
+    }
+}";
+    let sub = parse_clean_first_sub(SRC);
+    let overrides: Vec<_> = sub.guarded_spec_param_overrides().collect();
+    assert_eq!(overrides.len(), 1);
+    let (path, value, guard) = overrides[0];
+    assert_eq!(
+        hops_with_text(path, SRC),
+        vec![("mid", "mid"), ("leaf", "leaf"), ("w", "w")]
+    );
+    assert!(
+        matches!(value.kind, ExprKind::QuantityLiteral { value, .. } if value == 7.0),
+        "got {:?}",
+        value.kind
+    );
+    let guard = guard.expect("`mid.leaf.w = 7mm where k` must keep its guard");
+    assert_eq!(ident_name(&guard.condition), "k");
+}
+
+#[test]
+fn a_keyed_entry_assignment_named_by_a_path_lowers_its_hops() {
+    const SRC: &str = "structure S { sub vs : Keyed<V> { \"k\" => { leaf.t = auto } } }";
+    let sub = parse_clean_first_sub(SRC);
+    assert_eq!(sub.keyed_members.len(), 1);
+    let entry = &sub.keyed_members[0];
+    assert_eq!(entry.param_overrides.len(), 1);
+    let (path, value) = &entry.param_overrides[0];
+    assert_eq!(hops_with_text(path, SRC), vec![("leaf", "leaf"), ("t", "t")]);
+    assert!(path.as_name().is_none());
+    assert!(matches!(value.kind, ExprKind::Auto { .. }), "got {:?}", value.kind);
+}
+
+#[test]
+fn a_one_name_braces_assignment_lowers_to_a_one_hop_path() {
+    const SRC: &str = "structure S { sub m : Mid { t = 6mm } }";
+    let sub = parse_clean_first_sub(SRC);
+    assert_eq!(sub.spec_param_overrides.len(), 1);
+    let (path, _) = &sub.spec_param_overrides[0];
+    assert_eq!(path.hops().len(), 1);
+    assert_eq!(path.as_name().map(|n| n.name.as_str()), Some("t"));
+    assert_eq!(hops_with_text(path, SRC), vec![("t", "t")]);
+}

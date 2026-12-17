@@ -445,3 +445,36 @@ fn derived_sub_lowers_its_at_pose_relate_tail() {
         sub.relate_relations
     );
 }
+
+/// A derived body's override and reset may each be named by a path (ψ₂ of
+/// docs/prds/solve-on-the-core.md, #12082); both lower their hops.
+#[test]
+fn derived_body_override_and_reset_named_by_a_path_lower_their_hops() {
+    const SRC: &str = "structure S {
+    sub b = mirror of a across P {
+        leaf.t = 1mm
+        leaf.w = default
+    }
+}";
+    let sub = parse_first_sub(SRC);
+    let derivation = sub.derivation.as_ref().expect("expected a derivation");
+
+    assert_eq!(derivation.param_overrides.len(), 1);
+    let name = &derivation.param_overrides[0].name;
+    assert_eq!(
+        name.hops().iter().map(|h| h.name.as_str()).collect::<Vec<_>>(),
+        vec!["leaf", "t"]
+    );
+    assert!(name.as_name().is_none());
+    let span = name.span();
+    assert_eq!(&SRC[span.start as usize..span.end as usize], "leaf.t");
+
+    assert_eq!(derivation.param_resets.len(), 1);
+    let reset = &derivation.param_resets[0];
+    assert_eq!(
+        reset.hops().iter().map(|h| h.name.as_str()).collect::<Vec<_>>(),
+        vec!["leaf", "w"]
+    );
+    let span = reset.span();
+    assert_eq!(&SRC[span.start as usize..span.end as usize], "leaf.w");
+}
