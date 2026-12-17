@@ -102,6 +102,25 @@ mod tests {
         );
     }
 
+    /// `dir(1, 1, 1)` normalises to components whose self-dot rounds to
+    /// `1.0000000000000002` (and to `-1.0000000000000002` against its
+    /// negation), where an unclamped `acos` is NaN.
+    #[test]
+    fn angle_clamps_a_dot_product_rounded_past_one() {
+        let d = UnitVec3::from_vector([1.0, 1.0, 1.0]).unwrap();
+        assert_eq!(
+            eval_builtin("angle", &[Value::Direction(d), Value::Direction(d)]),
+            Value::angle(0.0)
+        );
+        assert_eq!(
+            eval_builtin(
+                "angle",
+                &[Value::Direction(d), Value::Direction(d.negated())]
+            ),
+            Value::angle(PI)
+        );
+    }
+
     #[test]
     fn distance_of_length_points_is_euclidean() {
         assert_eq!(
