@@ -107,6 +107,10 @@ class View(Enum):
 
 @dataclass(frozen=True)
 class Row:
+    """A row's view is its files' production lines minus every item one of its
+    `cut_items` headers opens, from the line the header matches on through the
+    line on which the braces opened after the match close; headers and braces
+    are read on the lexed code."""
     row_id: str
     construct: re.Pattern
     view: View
@@ -114,6 +118,7 @@ class Row:
     baseline: int
     target: int
     lowered_by: str
+    cut_items: tuple[re.Pattern, ...] = ()
 
     def __post_init__(self):
         problem = _row_problem(self)
@@ -134,6 +139,10 @@ def _row_problem(row: Row) -> str | None:
             return f"path {path!r} must be a non-empty repo-relative glob without '..'"
     if not 0 <= row.target <= row.baseline:
         return f"needs 0 <= target <= baseline, got target {row.target}, baseline {row.baseline}"
+    for header in row.cut_items:
+        if header.search(""):
+            return (f"cut item {header.pattern!r} matches the empty string, "
+                    "so it would cut every line")
     return None
 
 
@@ -318,13 +327,50 @@ def _scope_rows(rows: tuple[Row, ...], root: Path, raw: _RawLines) -> tuple[_Sco
     return tuple(scoped)
 
 
+def _cut_line_numbers(lines: _ProductionLines, headers: tuple[re.Pattern, ...]
+                      ) -> frozenset[int]:
+    """The numbers of the lines inside an item a header opens: the line the
+    header matches on through the line on which the braces opened after the
+    match close. Both are read on the lexed code, so a header or a brace inside
+    a comment or a literal neither opens nor moves a cut."""
+    cut = set()
+    depth = 0
+    for number, code in lines:
+        if depth > 0:
+            cut.add(number)
+            depth += code.count("{") - code.count("}")
+            continue
+        starts = [match.start() for header in headers if (match := header.search(code))]
+        if starts:
+            cut.add(number)
+            opened = code[min(starts):]
+            depth = opened.count("{") - opened.count("}")
+    return frozenset(cut)
+
+
+_RowViews = dict[tuple[str, Path], _ProductionLines]
+
+
+def _row_views(scoped: tuple[_ScopedRow, ...],
+               production: dict[Path, _ProductionLines]) -> _RowViews:
+    """Each row's view of each file it lexes: the production lines minus the
+    lines its cut items cover, cut once per file and header tuple."""
+    @cache
+    def cut_view(path: Path, headers: tuple[re.Pattern, ...]) -> _ProductionLines:
+        cut = _cut_line_numbers(production[path], headers)
+        return tuple(line for line in production[path] if line[0] not in cut)
+
+    return {(entry.row.row_id, path): (cut_view(path, tuple(entry.row.cut_items))
+                                       if entry.row.cut_items else production[path])
+            for entry in scoped for path in entry.lexed}
+
+
 def _starts_in_code_candidates(scoped: tuple[_ScopedRow, ...], raw: _RawLines,
-                               production: dict[Path, _ProductionLines]
-                               ) -> dict[tuple[str, Path], list[_Probe]]:
-    """Each STARTS_IN_CODE row's raw-line matches on production lines, per file."""
+                               views: _RowViews) -> dict[tuple[str, Path], list[_Probe]]:
+    """Each STARTS_IN_CODE row's raw-line matches on the lines of its view, per file."""
     return {(entry.row.row_id, path): [
                 (number, _byte_column(raw[path][number - 1], match.start()))
-                for number, _ in production[path]
+                for number, _ in views[entry.row.row_id, path]
                 for match in entry.row.construct.finditer(raw[path][number - 1])]
             for entry in scoped if entry.row.view is View.STARTS_IN_CODE
             for path in entry.lexed}
@@ -338,14 +384,14 @@ def _probes_by_file(candidates: dict[tuple[str, Path], list[_Probe]]
     return {path: sorted(probes) for path, probes in merged.items() if probes}
 
 
-def _row_result(entry: _ScopedRow, root: Path, production: dict[Path, _ProductionLines],
+def _row_result(entry: _ScopedRow, root: Path, views: _RowViews,
                 candidates: dict[tuple[str, Path], list[_Probe]],
                 in_code: dict[Path, set[_Probe]]) -> RowResult:
     construct = entry.row.construct
     hits = []
     for path in entry.lexed:
         if entry.row.view is View.CODE:
-            numbers = [number for number, code in production[path]
+            numbers = [number for number, code in views[entry.row.row_id, path]
                        for _ in construct.finditer(code)]
         else:
             verdicts = in_code.get(path, set())
@@ -375,7 +421,8 @@ def evaluate(rows, root: Path) -> tuple[RowResult, ...]:
     scoped = _scope_rows(rows, root, raw)
     production = _production_view(list(dict.fromkeys(
         path for entry in scoped for path in entry.lexed)))
-    candidates = _starts_in_code_candidates(scoped, raw, production)
+    views = _row_views(scoped, production)
+    candidates = _starts_in_code_candidates(scoped, raw, views)
     in_code = _probe_verdicts(_probes_by_file(candidates))
-    return tuple(_row_result(entry, root, production, candidates, in_code)
+    return tuple(_row_result(entry, root, views, candidates, in_code)
                  for entry in scoped)
