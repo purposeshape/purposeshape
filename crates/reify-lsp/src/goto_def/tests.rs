@@ -829,7 +829,7 @@ fn goto_def_resolves_by_binding_scope_and_ignores_comments_and_strings() {
                 "row {what:?}: the use site must be a local binding's use, got {target:?}"
             ),
             None => assert!(
-                matches!(target, CursorTarget::Trivia(_)),
+                matches!(target, CursorTarget::Trivia),
                 "row {what:?}: the use site must be trivia, got {target:?}"
             ),
         }
