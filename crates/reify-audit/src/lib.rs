@@ -1,8 +1,9 @@
 //! Reify architecture audit forensics.
 //!
-//! The detectors behind the `reify-audit` binary, one per [`Pattern`], with
-//! the seams they read the repository and the task facts through. Design:
-//! `docs/architecture-audit/f-infra-design.md`.
+//! The detectors behind the `reify-audit` binary, one per `--pattern` token
+//! ([`pattern_flag::TOKENS`]). Each reports its findings under one or more
+//! [`Pattern`]s, and reads the repository and the task facts through the
+//! seams below. Design: `docs/architecture-audit/f-infra-design.md`.
 //!
 //! ## Design seams
 //!
