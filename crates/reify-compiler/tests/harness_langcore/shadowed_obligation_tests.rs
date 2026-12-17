@@ -17,7 +17,6 @@
 //! so zero Errors here means exit 0 there (INV-SF-2). The sources that need a
 //! user library compile against it as their prelude.
 
-use std::collections::BTreeSet;
 use std::path::Path;
 
 use reify_compiler::CompiledModule;
@@ -74,20 +73,6 @@ fn only_error_is_obligation(module: &CompiledModule) -> &Diagnostic {
         errors[0]
     );
     errors[0]
-}
-
-/// The module's single diagnostic carrying the obligation code; a panic
-/// naming every diagnostic otherwise. Other Errors may sit beside it, unlike
-/// [`only_error_is_obligation`].
-fn single_obligation_diagnostic(module: &CompiledModule) -> &Diagnostic {
-    let obligations = obligation_errors(&module.diagnostics);
-    assert_eq!(
-        obligations.len(),
-        1,
-        "exactly one obligation Error expected; got: {:?}",
-        module.diagnostics
-    );
-    obligations[0]
 }
 
 /// The module's single Error is the obligation Error, of the shared shape
@@ -456,34 +441,30 @@ fn generic_shadowing_enum_applied_member_is_the_structure_arity_error() {
     );
 }
 
-/// A BARE explicit member, `Appearance`, draws two distinct Errors: the
-/// annotation's own §3.9.2 arity Error and the conformance obligation Error.
-/// Both are true, and renaming the enum fixes both. Errors are counted by
-/// message, since conformance re-resolves a member's annotation and repeats
-/// that annotation's arity Error, a defect owned by #11978, which can then
-/// count Errors directly.
+/// A BARE explicit member, `Appearance`, is the annotation's own §3.9.2 arity
+/// Error: the generic shadowing enum declares a type parameter with no default.
+/// The binder poisons the member's type with `Type::Error` (anti-cascade, task
+/// 9358 α₁), so the conformance obligation Error does not co-fire, as for the
+/// applied form above; renaming the enum still fixes the member. Errors are
+/// matched by message, since conformance re-resolves a member's annotation and
+/// repeats its arity Error (#11978).
 #[test]
-fn generic_shadowing_enum_bare_member_reports_arity_and_obligation() {
+fn generic_shadowing_enum_bare_member_is_the_arity_error() {
     let (_, module) = generic_shadow("shadow_generic_bare", "param appearance : Appearance");
     let errors = errors(&module.diagnostics);
-    let distinct: BTreeSet<&str> = errors.iter().map(|d| d.message.as_str()).collect();
-    assert_eq!(
-        distinct.len(),
-        2,
-        "the arity Error and the obligation Error expected; got: {errors:?}"
+    assert!(
+        !errors.is_empty() && errors.iter().all(|d| {
+            d.code == Some(DiagnosticCode::TypeArgArity)
+                && d.message
+                    == "E_TYPE_ARG_ARITY: enum 'Appearance' expects 1 type argument(s), got 0"
+        }),
+        "every Error must be the enum arity Error; got: {errors:?}"
     );
-    let arity: Vec<_> = distinct
-        .iter()
-        .filter(|m| {
-            m.contains("E_TYPE_ARG_ARITY: enum 'Appearance' expects 1 type argument(s), got 0")
-        })
-        .collect();
-    assert_eq!(
-        arity.len(),
-        1,
-        "exactly one §3.9.2 arity Error expected; got: {errors:?}"
+    let obligations = obligation_errors(&module.diagnostics);
+    assert!(
+        obligations.is_empty(),
+        "the poisoned member must not draw the obligation Error; got: {obligations:?}"
     );
-    single_obligation_diagnostic(&module);
     let mismatches = with_code(
         &module.diagnostics,
         DiagnosticCode::TypeMismatchForTraitMember,

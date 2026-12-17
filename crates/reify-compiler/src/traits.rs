@@ -17,10 +17,7 @@ use crate::determinacy_intrinsic::{DeterminacyDesugar, desugar_determinacy_intri
 use crate::expr::compile_expr;
 use crate::fn_return_check::require_bodyless_return_annotation;
 use crate::scope::CompilationScope;
-use crate::type_resolution::{
-    ResolutionCtx, convert_type_params, resolve_enum_type_with_args, resolve_type_expr,
-    unresolved_alias_body_name,
-};
+use crate::type_resolution::{ResolutionCtx, convert_type_params, resolve_type_expr};
 use crate::types::{
     CompiledAssocFnSig, CompiledConstraint, CompiledPurpose, CompiledPurposeLet,
     CompiledPurposeParam, CompiledTrait, DefaultKind, RequirementKind, ResolvedSchemaQuery,
@@ -40,7 +37,7 @@ use crate::units::UnitRegistry;
 ///      second, less-useful "unknown type name" cascade.
 ///   3. Otherwise call `resolve_type_expr` (handles parameterized
 ///      builtins `Option<T>`/`List<T>`/`Set<T>`/`Map<K,V>`, parametric aliases,
-///      structures, traits). On `None`, fall back to enum lookup, then the
+///      structures, traits, and enums bare or applied). On `None`, emit the
 ///      "unresolved type in trait" diagnostic.
 ///
 /// All resolution-failure paths return `Type::Error` (poison) so downstream trait
@@ -48,7 +45,6 @@ use crate::units::UnitRegistry;
 fn resolve_trait_member_type_annotation(
     type_expr: &reify_ast::TypeExpr,
     trait_decl: &reify_ast::TraitDecl,
-    enum_defs: &crate::type_resolution::EnumTable,
     rctx: &ResolutionCtx,
     diagnostics: &mut Vec<Diagnostic>,
 ) -> Type {
@@ -75,44 +71,21 @@ fn resolve_trait_member_type_annotation(
         }
         _ => {}
     }
+    // `rctx` carries compile_trait's enum fallback for a bare enum, and the
+    // shared resolver binds an applied enum itself (task 9358 α₁), so `None`
+    // is an unknown name.
     match resolve_type_expr(type_expr, rctx, diagnostics) {
         Some(t) => t,
         None => {
-            // `rctx` carries compile_trait's enum fallback, but that fallback
-            // answers bare names only (it is gated on empty type args). This
-            // arm is still the route for the type-args forms it does not
-            // reach: an applied generic enum (`G<Length>`) and a parameterised
-            // alias whose body is an enum (`AL<Int>`). Such an alias arrives
-            // still spelled `AL`, and looking `AL` up in `enum_defs` misses
-            // the enum-ness of its body, so hop the unresolved-alias chain to
-            // the name the body ultimately spells (task 6259).
-            //
-            // Strictly additive: this fallback runs only after
-            // `resolve_type_expr` above already returned `None`, so
-            // it cannot perturb the direct spelling.
-            if let reify_ast::TypeExprKind::Named { name, type_args } = &type_expr.kind
-                && let Some(t) = resolve_enum_type_with_args(
-                    &unresolved_alias_body_name(name, rctx.aliases())
-                        .unwrap_or_else(|| name.clone()),
-                    type_args,
-                    enum_defs,
-                    rctx,
-                    diagnostics,
-                    type_expr.span,
-                )
-            {
-                t
-            } else {
-                diagnostics.push(
-                    Diagnostic::error(format!(
-                        "unresolved type in trait '{}': {}",
-                        trait_decl.name, type_expr
-                    ))
-                    .with_code(DiagnosticCode::UnresolvedType)
-                    .with_label(DiagnosticLabel::new(type_expr.span, "unknown type name")),
-                );
-                Type::Error
-            }
+            diagnostics.push(
+                Diagnostic::error(format!(
+                    "unresolved type in trait '{}': {}",
+                    trait_decl.name, type_expr
+                ))
+                .with_code(DiagnosticCode::UnresolvedType)
+                .with_label(DiagnosticLabel::new(type_expr.span, "unknown type name")),
+            );
+            Type::Error
         }
     }
 }
@@ -130,7 +103,6 @@ fn resolve_trait_member_type_annotation(
 fn assoc_fn_sig(
     fn_def: &reify_ast::FnDef,
     trait_decl: &reify_ast::TraitDecl,
-    enum_defs: &crate::type_resolution::EnumTable,
     rctx: &ResolutionCtx,
     diagnostics: &mut Vec<Diagnostic>,
 ) -> CompiledAssocFnSig {
@@ -144,18 +116,12 @@ fn assoc_fn_sig(
             has_self = true;
             continue;
         }
-        let ty = resolve_trait_member_type_annotation(
-            &p.type_expr,
-            trait_decl,
-            enum_defs,
-            rctx,
-            diagnostics,
-        );
+        let ty = resolve_trait_member_type_annotation(&p.type_expr, trait_decl, rctx, diagnostics);
         params.push(ty);
     }
     let return_type = match &fn_def.return_type {
         Some(te) => {
-            resolve_trait_member_type_annotation(te, trait_decl, enum_defs, rctx, diagnostics)
+            resolve_trait_member_type_annotation(te, trait_decl, rctx, diagnostics)
         }
         None => Type::dimensionless_scalar(),
     };
@@ -192,7 +158,6 @@ pub(crate) fn compile_trait(
                     resolve_trait_member_type_annotation(
                         type_expr,
                         trait_decl,
-                        enum_defs,
                         rctx,
                         diagnostics,
                     )
@@ -230,7 +195,6 @@ pub(crate) fn compile_trait(
                     resolve_trait_member_type_annotation(
                         type_expr,
                         trait_decl,
-                        enum_defs,
                         rctx,
                         diagnostics,
                     )
@@ -273,7 +237,7 @@ pub(crate) fn compile_trait(
                 // Associated function (task 3939 δ). A bodyless fn is a required
                 // member the conformer must provide; a fn with a body is a
                 // default-providing member injected when not overridden.
-                let sig = assoc_fn_sig(fn_def, trait_decl, enum_defs, rctx, diagnostics);
+                let sig = assoc_fn_sig(fn_def, trait_decl, rctx, diagnostics);
                 if fn_def.body.is_none() {
                     require_bodyless_return_annotation(fn_def, &trait_decl.name, diagnostics);
                     required_members.push(TraitRequirement {
@@ -306,7 +270,6 @@ pub(crate) fn compile_trait(
                         let ty = resolve_trait_member_type_annotation(
                             te,
                             trait_decl,
-                            enum_defs,
                             rctx,
                             diagnostics,
                         );

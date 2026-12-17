@@ -19,7 +19,7 @@ use reify_ir::{EnumDef, EnumVariantDef, VariantPayload};
 use crate::compile_builder::ctx::CompilationCtx;
 use crate::name_env;
 use crate::type_resolution::{
-    EnumShadow, EnumTable, ResolutionCtx, convert_type_params, resolve_enum_type_with_args,
+    EnumShadow, EnumTable, ResolutionCtx, convert_type_params, resolve_argless_enum_annotation,
     resolve_type_expr, unresolved_alias_body_name,
 };
 use crate::types::CompiledModule;
@@ -83,11 +83,12 @@ pub(crate) fn relower_enum_type_params(ctx: &mut CompilationCtx, parsed: &Parsed
 ///   - `VariantPayload::Unit` (bare) stays `Unit`.
 ///   - `VariantPayload::Named` resolves every field `TypeExpr`. A field type
 ///     may name a builtin, alias, structure, trait, **or another enum**
-///     (e.g. `NotConverged { reason: BudgetReason }`): enum names are not known
-///     to `resolve_type_expr` (it returns `None` silently for an
-///     unknown bare `Named`), so they are resolved by a chained `enum_names`
-///     lookup that mirrors the struct-param (`entity.rs`) / trait-member
-///     (`traits.rs`) enum fallback via `resolve_enum_type`. A type that resolves
+///     (e.g. `NotConverged { reason: BudgetReason }`): an applied enum binds in
+///     the shared resolver's applied-enum arm; a bare enum name is not known to
+///     `resolve_type_expr` here (the payload context carries no enum fallback,
+///     so it returns `None` silently), so it is resolved by a chained
+///     `enums_in_scope` lookup through `resolve_argless_enum_annotation`, the
+///     arity rule every bare enum annotation takes. A type that resolves
 ///     to nothing draws an Error and becomes `Type::Error`, keeping the field
 ///     NAME so the downstream construction field-set check still sees it.
 ///
@@ -110,41 +111,19 @@ pub(crate) fn resolve_enum_variant_payloads(
     // Enums in scope for variant-payload field types: every module-local enum
     // PLUS every visible prelude enum that wins its name, so a payload field can
     // reference a sibling or prelude enum (e.g. `ConvergenceStatus.NotConverged
-    // { reason: BudgetReason }`). Owned `String`s (not `&str`) so the set does
-    // not alias `enum_defs` during the mutable pass below.
+    // { reason: BudgetReason }`). It borrows `enum_defs` through pass 1 only;
+    // the write-back in pass 2 starts after its last use.
     let enums_in_scope = name_env::bind_visible(&enum_defs, prelude);
-    let enum_names: HashSet<String> = enums_in_scope.winners().map(|e| e.name.clone()).collect();
 
     let enum_decls = enum_decls_aligned_with(parsed, &enum_defs);
 
-    // The in-scope `EnumDef`s as one slice, used to resolve a
-    // generic-enum-with-type-args payload reference (e.g. `inner: Result<T,
-    // T>`) against `resolve_enum_type_with_args`, which needs each candidate
-    // enum's `name` and `type_params` (both already populated by
-    // `collect_decl_refs`, before payload resolution runs) — the same
-    // `enums_in_scope` binding `enum_names` above reads for the argless
-    // bare-name arm.
-    //
-    // Built LAZILY (amendment: reviewer_comprehensive performance finding):
-    // this is a full deep clone of every in-scope `EnumDef` (variants
-    // included), and the with-type-args arm below is the only
-    // consumer. Most compiles have no generic-enum-with-type-args payload
-    // reference at all, so paying that clone unconditionally — this phase
-    // runs on the GUI's hot recompile-on-edit path — would be wasted work.
-    // `Option::get_or_insert_with` below computes it at most once per call,
-    // on first need, and reuses it for every subsequent with-args reference
-    // in the same module.
-    let mut resolution_enum_defs_cache: Option<EnumTable> = None;
-
     // Pass 1 (immutable over `enum_defs`): resolve every enum's variants.
     // Kept as a separate pass from the write-back below (rather than mutating
-    // in place via `iter_mut`) because a self-/sibling-referential GENERIC
-    // field — e.g. `left: Tree<T>` inside `enum Tree<T> { Node { left:
-    // Tree<T>, .. } }` — resolves via [`resolve_enum_type_with_args`] (task γ
-    // #4031 fix), which needs an IMMUTABLE view of the FULL `enum_defs` slice
-    // (including the enum currently being processed, for its own
-    // `type_params` arity) to build `Type::Applied`. That is incompatible
-    // with also holding a mutable borrow of the same slice via `iter_mut`.
+    // in place via `iter_mut`) because the bare-enum arm reads each in-scope
+    // enum's `type_params` through `enums_in_scope`, an IMMUTABLE view of the
+    // FULL `enum_defs` slice (including the enum currently being processed).
+    // That is incompatible with also holding a mutable borrow of the same
+    // slice via `iter_mut`.
     let mut new_variants_by_enum: Vec<Vec<EnumVariantDef>> = Vec::with_capacity(enum_defs.len());
     for enum_decl in enum_decls {
         // Type parameters declared on the enum head (`enum Maybe<T>`) are in
@@ -175,29 +154,29 @@ pub(crate) fn resolve_enum_variant_payloads(
                         .with_plain_type_params(&type_param_names);
                         let ty = resolve_type_expr(type_expr, &payload_ctx, &mut ctx.diagnostics)
                         .or_else(|| {
-                            // Enum-typed payload field (e.g.
+                            // Bare enum-typed payload field (e.g.
                             // `NotConverged { reason: BudgetReason }`):
-                            // `resolve_type_expr` resolves builtins,
-                            // aliases, structures, and traits but NOT enum names
-                            // (it returns `None` silently — no diagnostic — for an
-                            // unknown bare `Named`). Chain enum resolution here,
-                            // the same fallback struct-param (`entity.rs`) and
-                            // trait-member (`traits.rs`) type resolution use.
+                            // `payload_ctx` carries no enum fallback, so
+                            // `resolve_type_expr` returns `None` silently — no
+                            // diagnostic — for a bare enum name. An APPLIED enum
+                            // (`left: Tree<T>`, `inner: Result<T, T>`) never
+                            // reaches here: the shared resolver binds it through
+                            // its applied-enum arm (task 9358 α₁).
                             match &type_expr.kind {
                                 reify_ast::TypeExprKind::Named { name, type_args }
                                     if type_args.is_empty() =>
                                 {
-                                    // `enum_names` is this phase's PRIVATE enum
+                                    // `enums_in_scope` is this phase's PRIVATE enum
                                     // namespace — `payload_ctx` carries no enum
                                     // fallback (which the deferred alias arm in
                                     // `resolve_type_expr` consults). So `type AL = Zq` reaches
                                     // this arm still spelled `AL`, and a raw
-                                    // `enum_names.contains("AL")` misses the enum-ness
+                                    // `enums_in_scope.get("AL")` misses the enum-ness
                                     // of its body. Hop the unresolved-alias chain to the
                                     // name the body ultimately spells, and key BOTH the
-                                    // membership test and the resulting `Type::Enum` on
-                                    // it, so the payload type equals the direct
-                                    // spelling's (task 6259).
+                                    // lookup and the resulting enum type on it, so the
+                                    // payload type equals the direct spelling's
+                                    // (task 6259).
                                     //
                                     // Strictly additive: this runs only after
                                     // `resolve_type_expr` above already
@@ -206,54 +185,24 @@ pub(crate) fn resolve_enum_variant_payloads(
                                     // returns `None` for a non-alias (and for a
                                     // resolved / parametric / non-bare-`Named`-bodied
                                     // one), so the raw name is used unchanged there.
+                                    //
+                                    // A bare GENERIC enum takes the arity rule here
+                                    // as in every other annotation position (#8098
+                                    // position 1): its defaults fill it, or it is the
+                                    // coded arity error and `Type::Error`.
                                     let lookup = unresolved_alias_body_name(
                                         name,
                                         &ctx.alias_registry,
                                     )
                                     .unwrap_or_else(|| name.clone());
-                                    if enum_names.contains(lookup.as_str()) {
-                                        Some(Type::Enum(lookup))
-                                    } else {
-                                        None
-                                    }
-                                }
-                                // Generic enum reference WITH type args — e.g. a
-                                // self-/sibling-referential `left: Tree<T>` inside
-                                // `enum Tree<T> { .. }` (task γ #4031 fix). The
-                                // bare-name arm above only covers the ARGLESS case
-                                // (a v0.4 legacy restriction predating generic
-                                // enums, task β #4030). Reuse
-                                // `resolve_enum_type_with_args` — the SAME resolver
-                                // `entity.rs` param-type resolution falls back to —
-                                // against the in-scope enums, as one slice
-                                // lazily built into
-                                // `resolution_enum_defs_cache` (covers
-                                // self-reference, any sibling module-local
-                                // generic enum, AND a generic PRELUDE enum
-                                // referenced with type args, e.g. `inner:
-                                // Result<T, T>`; it returns `None` when `name`
-                                // isn't found in either set, so a
-                                // genuinely-unknown name still falls through to
-                                // `Type::Error` and the Error below).
-                                reify_ast::TypeExprKind::Named { name, type_args }
-                                    if !type_args.is_empty() =>
-                                {
-                                    let resolution_enum_defs = resolution_enum_defs_cache
-                                        .get_or_insert_with(|| {
-                                            // Before phase 6 no module hides an
-                                            // enum yet: every winner is nameable.
-                                            EnumTable::all_nameable(
-                                                enums_in_scope.winners().cloned().collect(),
-                                            )
-                                        });
-                                    resolve_enum_type_with_args(
-                                        name,
-                                        type_args,
-                                        resolution_enum_defs,
-                                        &payload_ctx,
-                                        &mut ctx.diagnostics,
-                                        type_expr.span,
-                                    )
+                                    enums_in_scope.get(lookup.as_str()).map(|def| {
+                                        resolve_argless_enum_annotation(
+                                            &lookup,
+                                            &def.type_params,
+                                            &mut ctx.diagnostics,
+                                            type_expr.span,
+                                        )
+                                    })
                                 }
                                 _ => None,
                             }

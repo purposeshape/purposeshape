@@ -45,8 +45,8 @@ use crate::scope::{ArmMemberMap, CompilationScope, SubClusterEntry};
 use crate::sketch_unsupported;
 use crate::type_compat::{base_enum_name, constraint_arg_type_conforms, type_compatible};
 use crate::type_resolution::{
-    ResolutionCtx, convert_type_params, resolve_assoc_type_name, resolve_enum_type_with_args,
-    resolve_qualified_assoc_type, resolve_type_expr, resolve_type_name,
+    ResolutionCtx, convert_type_params, resolve_assoc_type_name, resolve_qualified_assoc_type,
+    resolve_type_expr, resolve_type_name,
 };
 use crate::types::{
     AutoPoseSpec, CompiledAssocFn, CompiledAssocType, CompiledConnection, CompiledConstraint,
@@ -520,12 +520,11 @@ fn dimension_display_name(dim: DimensionVector) -> String {
 }
 
 /// The resolvers a top-level `param` annotation is tried against, in order:
-/// builtin / alias / structure / trait names, then enums, then the structure's
+/// builtin / alias / structure / trait / enum names, then the structure's
 /// associated-type names, then qualified associated types.
 struct ParamTypeResolver<'a> {
     /// The module's names with the structure's type parameters in scope.
     rctx: ResolutionCtx<'a>,
-    enum_defs: &'a crate::type_resolution::EnumTable<'a>,
     assoc_type_scope: &'a HashMap<String, Type>,
     declared_assoc_names: &'a HashSet<String>,
     entity_template_registry: &'a HashMap<String, &'a TopologyTemplate>,
@@ -543,22 +542,10 @@ impl ParamTypeResolver<'_> {
             // inferred from its default expression, so dimensionless is correct.
             return Type::dimensionless_scalar();
         };
+        // An enum, bare or applied, resolves here too: the applied form through
+        // the shared resolver's applied-enum arm, the bare form through the
+        // context's enum fallback (task 9358 α₁).
         if let Some(t) = resolve_type_expr(type_expr, &self.rctx, diagnostics) {
-            return t;
-        }
-        // Check if it's an enum type defined in the same module or prelude.
-        // Generic enums (non-empty type_params) given args → Type::Applied;
-        // non-generic enums given args → existing rejection diagnostic.
-        if let reify_ast::TypeExprKind::Named { name, type_args } = &type_expr.kind
-            && let Some(t) = resolve_enum_type_with_args(
-                name,
-                type_args,
-                self.enum_defs,
-                &self.rctx,
-                diagnostics,
-                type_expr.span,
-            )
-        {
             return t;
         }
         // Assoc-type name fallback (task 3973 ιγ): for a bare Named type that
@@ -1120,7 +1107,6 @@ pub(crate) fn compile_entity(
         structure.members,
         &ParamTypeResolver {
             rctx: entity_ctx,
-            enum_defs,
             assoc_type_scope: &assoc_type_scope,
             declared_assoc_names: &declared_assoc_names,
             entity_template_registry: &entity_template_registry,

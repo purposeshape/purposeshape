@@ -14,8 +14,7 @@ use crate::module_dir::ModuleDir;
 use crate::scope::CompilationScope;
 use crate::type_compat::{fn_param_default_compatible, implicitly_converts_to};
 use crate::type_resolution::{
-    ResolutionCtx, convert_type_params, resolve_enum_type_with_args, resolve_type_expr,
-    resolve_type_with_aliases,
+    ResolutionCtx, convert_type_params, resolve_type_expr, resolve_type_with_aliases,
 };
 use crate::types::{CompiledField, CompiledFieldSource, TopologyTemplate};
 use crate::units::UnitRegistry;
@@ -179,38 +178,21 @@ pub(crate) fn resolve_fn_signature(
         let enum_fallback = crate::type_resolution::EnumFallback::of(enum_defs);
         let sig_ctx = sig_ctx.with_enum_fallback(&enum_fallback);
         for p in &fn_def.params {
+            // An enum, bare or applied (`Result<T, E>` → Type::Applied with T/E
+            // as Type::TypeParam, task #4230), resolves in the shared resolver
+            // (task 9358 α₁), so `None` is an unknown name.
             let (ty, resolved) = match resolve_type_expr(&p.type_expr, &sig_ctx, diagnostics) {
                 Some(t) => (t, true),
                 None => {
-                    // Check if it's a (possibly generic) enum type defined in
-                    // the same module or prelude — mirrors entity.rs's
-                    // struct-param fallback. Generic enums (non-empty
-                    // type_params) given args → Type::Applied (T/E →
-                    // Type::TypeParam, task #4230); non-generic enums given
-                    // args → existing rejection diagnostic; either way
-                    // `resolve_enum_type_with_args` returns `Some`.
-                    if let reify_ast::TypeExprKind::Named { name, type_args } = &p.type_expr.kind
-                        && let Some(t) = resolve_enum_type_with_args(
-                            name,
-                            type_args,
-                            enum_defs,
-                            &sig_ctx,
-                            diagnostics,
-                            p.type_expr.span,
-                        )
-                    {
-                        (t, true)
-                    } else {
-                        push_signature_type_error(
-                            diagnostics,
-                            &type_param_names,
-                            &p.type_expr,
-                            p.type_expr.span,
-                            &fn_def.name,
-                            "unresolved type",
-                        );
-                        (Type::Error, false) // poison; `resolved` flag still prevents the default-type cascade
-                    }
+                    push_signature_type_error(
+                        diagnostics,
+                        &type_param_names,
+                        &p.type_expr,
+                        p.type_expr.span,
+                        &fn_def.name,
+                        "unresolved type",
+                    );
+                    (Type::Error, false) // poison; `resolved` flag still prevents the default-type cascade
                 }
             };
             params.push((p.name.clone(), ty));
@@ -231,38 +213,20 @@ pub(crate) fn resolve_fn_signature(
         let sig_ctx = sig_ctx.with_enum_fallback(&enum_fallback);
         match &fn_def.return_type {
             Some(te) => {
+                // As for the params above, an enum resolves in the shared
+                // resolver, so `None` is an unknown name.
                 match resolve_type_expr(te, &sig_ctx, diagnostics) {
                     Some(t) => t,
                     None => {
-                        // Check if it's a (possibly generic) enum type defined in the
-                        // same module or prelude — mirrors the param-position fallback
-                        // above (functions.rs:103-134). Generic enums (non-empty
-                        // type_params) given args → Type::Applied (T/E →
-                        // Type::TypeParam); non-generic enums given args → existing
-                        // rejection diagnostic; either way `resolve_enum_type_with_args`
-                        // returns `Some`.
-                        if let reify_ast::TypeExprKind::Named { name, type_args } = &te.kind
-                            && let Some(t) = resolve_enum_type_with_args(
-                                name,
-                                type_args,
-                                enum_defs,
-                                &sig_ctx,
-                                diagnostics,
-                                te.span,
-                            )
-                        {
-                            t
-                        } else {
-                            push_signature_type_error(
-                                diagnostics,
-                                &type_param_names,
-                                te,
-                                te.span,
-                                &fn_def.name,
-                                "unresolved return type",
-                            );
-                            Type::Error
-                        }
+                        push_signature_type_error(
+                            diagnostics,
+                            &type_param_names,
+                            te,
+                            te.span,
+                            &fn_def.name,
+                            "unresolved return type",
+                        );
+                        Type::Error
                     }
                 }
             }

@@ -13,7 +13,8 @@ use crate::parameterized_builtins::{
 use crate::trait_bounds::satisfies_trait_bound;
 use crate::type_arg_bounds::{BuiltinBinding, TypeArgBoundRegistries, type_arg_bound_violations};
 use crate::type_args::{
-    TypeArity, TypeCtor, TypeCtorKind, bind_type_args, check_type_arity, substitute_type_params,
+    Sigma, TypeArity, TypeCtor, TypeCtorKind, bind_type_args, check_type_arity,
+    substitute_type_params,
 };
 use crate::type_ctor_table::{CtorTypeParams, TypeCtorTable};
 use crate::types::{
@@ -1781,132 +1782,80 @@ pub(crate) fn resolve_enum_type(name: &str, enum_defs: &EnumTable) -> Option<Typ
     }
 }
 
-fn enum_type_arity_error(
+/// The enum `name` under the binding `sigma`: the plain `Type::Enum` when the
+/// enum declares no type parameters, its `Type::Applied` otherwise.
+fn enum_type(name: &str, sigma: &Sigma) -> Type {
+    if sigma.args().is_empty() {
+        Type::Enum(name.to_string())
+    } else {
+        Type::Applied {
+            name: name.to_string(),
+            args: sigma.args().to_vec(),
+        }
+    }
+}
+
+/// The enum `name` with `args` bound against its declared `type_params` by
+/// `type_args::bind_type_args` (task 9358 α₁): [`enum_type`] of the binding
+/// (padded with the trailing defaults), or the one coded arity error pushed and
+/// `Type::Error`, never an erased `Type::Enum`.
+fn bind_enum_annotation(
     name: &str,
-    expected: usize,
-    found: usize,
+    type_params: &[reify_ir::TypeParam],
+    args: Vec<Type>,
+    diagnostics: &mut Vec<Diagnostic>,
     span: SourceSpan,
-) -> Diagnostic {
-    let plural = if expected == 1 { "" } else { "s" };
-    Diagnostic::error(format!(
-        "enum `{name}` expects {expected} type argument{plural}, found {found}"
-    ))
-    .with_label(DiagnosticLabel::new(span, "wrong number of type arguments"))
+) -> Type {
+    let ctor = TypeCtor {
+        kind: TypeCtorKind::Enum,
+        name,
+    };
+    match bind_type_args(TypeArity::Declared(type_params), args, ctor, span) {
+        Ok(sigma) => enum_type(name, &sigma),
+        Err(diagnostic) => {
+            diagnostics.push(diagnostic);
+            Type::Error
+        }
+    }
 }
 
 /// Resolve an enum annotation written with no type arguments.
 ///
 /// A non-generic enum is `Type::Enum(name)`. A generic enum is filled from its
-/// declared defaults when every type parameter has one, and is otherwise an arity
-/// error (docs/prds/v0_6/generic-enum-type-arg-retention.md §6 R2(b), R3).
+/// declared defaults when every type parameter has one, and is otherwise the
+/// coded arity error and `Type::Error` (docs/prds/v0_6/generic-enum-type-arg-retention.md
+/// §6 R2(b), R3). The one binder decides both (task 9358 α₁).
 pub(crate) fn resolve_argless_enum_annotation(
     name: &str,
     type_params: &[reify_ir::TypeParam],
     diagnostics: &mut Vec<Diagnostic>,
     span: SourceSpan,
 ) -> Type {
-    if type_params.is_empty() {
-        return Type::Enum(name.to_string());
-    }
-    match fill_type_param_defaults(type_params) {
-        Some(args) => Type::Applied {
-            name: name.to_string(),
-            args,
-        },
-        None => {
-            diagnostics.push(enum_type_arity_error(name, type_params.len(), 0, span));
-            Type::Enum(name.to_string())
-        }
-    }
+    bind_enum_annotation(name, type_params, Vec::new(), diagnostics, span)
 }
 
-/// Every type parameter's declared default, or `None` when any parameter has
-/// none. Filled left to right, so an earlier parameter named anywhere in a
-/// default takes that parameter's filled argument (`<A = Length, B = Option<A>>`
-/// fills `B` as `Option<Length>`).
-///
-/// [`convert_type_params`] resolves defaults without the parameter list in
-/// scope and drops a default's type arguments, so today the only earlier-param
-/// default that arrives is a whole `StructureRef("A")` (`B = Option<A>` arrives
-/// as `StructureRef("Option")`). #5994 lowers the name to `TypeParam("A")` and
-/// keeps the arguments.
-fn fill_type_param_defaults(type_params: &[reify_ir::TypeParam]) -> Option<Vec<Type>> {
-    let mut filled: HashMap<String, Type> = HashMap::new();
-    type_params
-        .iter()
-        .map(|tp| {
-            let default = tp.default.as_ref()?;
-            let arg = match default {
-                Type::StructureRef(name) if filled.contains_key(name) => filled[name].clone(),
-                _ => substitute_type_params(default, &filled),
-            };
-            filled.insert(tp.name.clone(), arg.clone());
-            Some(arg)
-        })
-        .collect()
-}
-
-/// Resolve an enum name with optional type arguments to a `Type`.
-///
-/// Four cases:
-/// 1. `name` is not one of the [`EnumTable::nameable`] enums → `None` (caller falls through to
-///    other resolution).
-/// 2. `type_args` is empty → `resolve_argless_enum_annotation` (plain enum
-///    unchanged; generic: defaults fill or arity error).
-/// 3. Enum is GENERIC (non-empty `EnumDef.type_params`) AND `type_args` non-empty
-///    → resolve each arg via `resolve_type_expr`, return
-///    `Some(Type::Applied { name, args })` (reuses the 4603 γ carrier).
-/// 4. Enum is NON-generic AND `type_args` non-empty → emit
-///    "enum `X` does not accept type arguments" (preserving existing contract),
-///    return `Some(Type::Enum(name))`.
+/// Resolve the enum annotation `name<type_args>` against the enum's declared
+/// `type_params`, for a caller that found the enum itself (the conformance
+/// checker, whose enum read includes hidden enums).
 ///
 /// Each type argument resolves with `rctx`'s type parameters, none of them
-/// dimension-kinded.
+/// dimension-kinded; an unresolved one is `Type::Error`. The arguments are then
+/// bound by [`bind_enum_annotation`]: the padded enum type, or the coded arity
+/// error and `Type::Error`. No arguments is [`resolve_argless_enum_annotation`].
 pub(crate) fn resolve_enum_type_with_args(
     name: &str,
+    type_params: &[reify_ir::TypeParam],
     type_args: &[reify_ast::TypeExpr],
-    enum_defs: &EnumTable,
     rctx: &ResolutionCtx,
     diagnostics: &mut Vec<Diagnostic>,
     span: SourceSpan,
-) -> Option<Type> {
-    let enum_def = enum_defs.nameable().find(|e| e.name == name)?;
-    if type_args.is_empty() {
-        return Some(resolve_argless_enum_annotation(
-            name,
-            &enum_def.type_params,
-            diagnostics,
-            span,
-        ));
-    }
-    if !enum_def.type_params.is_empty() {
-        if type_args.len() != enum_def.type_params.len() {
-            diagnostics.push(enum_type_arity_error(
-                name,
-                enum_def.type_params.len(),
-                type_args.len(),
-                span,
-            ));
-            return Some(Type::Enum(name.to_string()));
-        }
-        let arg_ctx = rctx.without_dim_params();
-        let args: Vec<Type> = type_args
-            .iter()
-            .map(|arg_expr| {
-                resolve_type_expr(arg_expr, &arg_ctx, diagnostics).unwrap_or(Type::Error)
-            })
-            .collect();
-        Some(Type::Applied {
-            name: name.to_string(),
-            args,
-        })
-    } else {
-        diagnostics.push(
-            Diagnostic::error(format!("enum `{}` does not accept type arguments", name))
-                .with_label(DiagnosticLabel::new(span, "enum types are not generic")),
-        );
-        Some(Type::Enum(name.to_string()))
-    }
+) -> Type {
+    let arg_ctx = rctx.without_dim_params();
+    let args: Vec<Type> = type_args
+        .iter()
+        .map(|arg_expr| resolve_type_expr(arg_expr, &arg_ctx, diagnostics).unwrap_or(Type::Error))
+        .collect();
+    bind_enum_annotation(name, type_params, args, diagnostics, span)
 }
 
 /// Controls whether [`resolve_type_alias_expr`] propagates inner-arg
@@ -2322,6 +2271,14 @@ fn names_shadowing_enum(
 ///    E_TYPE_ARG_ON_TRAIT (task 5049 α). AFTER step 1, so a name that is both
 ///    a structure and a trait resolves as the structure.
 ///
+/// 2b. Enum-with-args — `N<Args>` where N is an enum in the constructor table
+///    is bound like step 1's structure: the padded `Type::Applied`, or one coded
+///    arity error and `Type::Error` (#8214, task 9358 α₁). AFTER steps 1-2, so
+///    a structure or trait of the same name keeps its arm (#11977).
+///
+/// 3a. A type parameter, a non-parametric alias or a builtin given type
+///    arguments is one coded arity error and `Type::Error` (task 9358 α₁).
+///
 /// 3. `resolve_type_with_aliases` — builtins, type params, resolved aliases,
 ///    structures, traits.
 ///
@@ -2338,12 +2295,9 @@ fn names_shadowing_enum(
 ///    Each conjunct earns its place:
 ///
 ///    - `type_args.is_empty()` — bare names only, the same gate step 5 uses.
-///      An applied `N<Args>` must keep flowing past, so the generic-enum
-///      Applied path (`entity.rs::resolve_enum_type_with_args`, which only
-///      runs when this resolution yields None) still sees it. Regression
-///      oracle: `tests::applied_form_is_not_shadowed` — without this
-///      conjunct, `Result<Length, String>` collapses to `Enum("Result")` and
-///      four tests in generic_enum_pattern_binder_tests.rs fail.
+///      An applied `N<Args>` never reaches here: steps 1-3a decide every
+///      applied name a namespace knows. Regression oracle:
+///      `tests::applied_form_is_not_shadowed`.
 ///    - `matches!(ty, Type::StructureRef(_))` — only the structure arm is
 ///      overridable. Builtins, type params and aliases return EARLIER inside
 ///      `resolve_type_with_aliases`, so their precedence is preserved for
@@ -2360,21 +2314,15 @@ fn names_shadowing_enum(
 ///    fallback (see [`ResolutionCtx::with_enum_fallback`] for where it is
 ///    present; absent otherwise). A bare
 ///    GENERIC enum goes through `resolve_argless_enum_annotation`: defaults
-///    fill it, or it is an arity error. Bare names only, for the same reason
-///    as step 4: an `Enum<Args>` form keeps `type_args` non-empty and falls
-///    through to `resolve_enum_type_with_args`. This is the same enum fallback the
-///    struct-param (entity.rs) and enum-variant-payload (enums_phase.rs) paths
-///    use via `resolve_enum_type`, lifted to cover the nested-in-builtin
-///    position that explicit `structure_names` / `trait_names` threading does
-///    not reach.
+///    fill it, or it is the coded arity error and `Type::Error`. Bare names
+///    only: an `Enum<Args>` form was decided by step 2b. Only a context that
+///    carries the fallback resolves a bare enum here; the enum-variant-payload
+///    path (enums_phase.rs) has none and binds a bare enum itself through
+///    `resolve_argless_enum_annotation`.
 ///
 /// `None` means the name is unknown in every namespace — in APPLIED position
-/// as well as bare, since steps 1-2 decide those here now. The one caller-level
-/// arm still keyed on that `None` for an applied name is the generic-enum
-/// Applied path (`entity.rs::resolve_enum_type_with_args`), which is why steps
-/// 1-2 must stay keyed on `structure_names` / `trait_names` membership and not
-/// on "has arguments": a generic enum is in neither set and must keep flowing
-/// past (regression oracle: `tests::applied_form_is_not_shadowed`). Beyond
+/// as well as bare, since steps 1-3a decide those here now; no caller-level
+/// enum arm keys on that `None` any more (task 9358 α₁). Beyond
 /// that, the `resolve_type_expr` caller keeps two arms of its own below this function —
 /// the deferred non-parametric alias body, the E_BARE_SCALAR guard — which the
 /// alias-body caller does NOT have; see the parity note above for which of the
@@ -2489,6 +2437,35 @@ fn resolve_entity_name_with_shadowing(
             diagnostics.push(diagnostic);
         }
         return Some(Type::Error);
+    }
+
+    // Step 2b — applied-enum arm (#8214, task 9358 α₁).
+    //
+    // When `name` is an enum in the constructor table AND `type_args` is
+    // non-empty (`Ge<Real>`, `Result<T, E>`), the arguments are resolved
+    // through `resolve_arg` exactly as step 1 resolves a structure's, and bound
+    // against the enum's declared parameters by `type_args::bind_type_args`: a
+    // count in range is the `Applied` padded with the trailing defaults, a
+    // count out of range (including any argument to a non-generic enum) is one
+    // coded `E_TYPE_ARG_ARITY` error and `Type::Error`. Living HERE is what
+    // gives an applied enum every position the shared resolver reaches —
+    // nested in a builtin, in an alias body, in a constraint-def param — where
+    // it used to be a caller-level fallback a few positions ran.
+    //
+    // AFTER steps 1 and 2, so an applied name that is also a structure or a
+    // trait keeps their arms: a local generic `enum Fit<T>` shadowing the
+    // prelude `structure def Fit`, written `Fit<Length>`, is still the
+    // structure arity error (the defect #11977 owns). BEFORE step 3a, so an
+    // applied enum is never classified as a builtin given arguments.
+    if !type_args.is_empty()
+        && let Some(entry) = rctx.ctors().enum_(name)
+    {
+        let args: Vec<Type> = type_args
+            .iter()
+            .map(|arg_expr| resolve_arg(arg_expr, diagnostics).unwrap_or(Type::Error))
+            .collect();
+        let params = ctor_type_params(entry, rctx);
+        return Some(bind_enum_annotation(name, &params, args, diagnostics, span));
     }
 
     // Step 3a — a bare name given type arguments (task 9358 α₁, #7337, R9): a
@@ -7143,13 +7120,13 @@ mod tests {
     /// `resolve_type_with_aliases` (which cannot see `type_args`) broke four tests
     /// in `tests/generic_enum_pattern_binder_tests.rs`: `Result<Length, String>`
     /// collapsed to `Enum("Result")` instead of reaching the generic-enum
-    /// `Applied` path (`entity.rs::resolve_enum_type_with_args`), which only runs
-    /// when the simple-name resolution returns `None`.
+    /// `Applied` path (since task 9358 α₁ the applied-enum arm, step 2b, which
+    /// reads the constructor table's enums, not the shadow).
     ///
-    /// Both applied shapes are pinned: `"Result"` absent from `structure_names`
-    /// (the real generic-enum shape — must stay unresolved here so `entity.rs`
-    /// can build the `Applied` enum type) and present (the structure-with-args
-    /// arm, which must still yield `Type::Applied`).
+    /// Both applied shapes are pinned: `"Result"` absent from the table (the
+    /// shadow alone must not resolve it to the bare enum) and present as a
+    /// structure (the structure-with-args arm, which must still yield
+    /// `Type::Applied`).
     #[test]
     fn applied_form_is_not_shadowed() {
         let reg = TypeAliasRegistry::new();
@@ -7167,8 +7144,8 @@ mod tests {
         );
         assert!(
             result.is_none(),
-            "an applied `Result<Length>` must stay unresolved here — the generic-enum \
-             Applied path in entity.rs depends on it; got {result:?}"
+            "an applied `Result<Length>` the table does not hold must stay unresolved \
+             here, never the shadow's bare enum; got {result:?}"
         );
 
         // (b) structure-with-args shape: the existing Applied arm still wins.
