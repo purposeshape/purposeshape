@@ -1,0 +1,18 @@
+tests = '''a tracked source as it will read after the switch: a dimensionless objective that grows with the unknown presses on a strict bound, and decides a value just inside it, with the note that the bound is strict.'''
+rule = '''objectives rulings, 2026-12-14 and 2026-12-15, "Change to: remove it": "`auto(free)` is no longer accepted for a value; every `auto` is plain". The second dialog of 2026-12-13, "Just inside the bound (Recommended)", as for `CostMinBracket` (objectives sheet, question 5: "`thickness > 2mm` with `minimize unit_cost * (thickness / 1mm)`: above 2 mm and at most 2.001 mm, with the note that the bound is strict").'''
+provenance = '''`examples/multi_aspect_objective.ri` at main 76e793ee5d (its `module` and `import` lines and the structure `MultiAspectPart`), copied without its comments, `auto(free)` written `auto`; listed in docs/notes/sources-the-objectives-rulings-change.md. Added by the solve plan's leaf ψ₆ (#12088).'''
+needs = ["measure", "objective", "solve-report", "real-search", "tracked-sources"]
+answer_basis = '''FOLLOWS (this source was not shown to Leo; the `CostMinBracket` model was, RULED). Trace: the objective is 5 · (t / 1 mm) + 0.5 · 0.2 · (t / 1 mm) = 5.1 · (t / 1 mm), dimensionless and growing with `thickness`; the only constraint is `thickness > 2mm`, strict, so the objective presses on it: above 2 mm and at most 2.001 mm, settled by the objective, rank 0, with the note `strict-bound`.'''
+today = '''`crates/reify-eval/tests/harness_fea_solver_e2e/multi_aspect_objective_example_e2e.rs::multi_aspect_objective_positive_resolves_and_is_dimension_coherent` asserts the tracked file compiles without Errors and with no `ObjectiveDimensionIncoherent`, and that `thickness` is strictly off 2 mm. The file writes `auto(free)` today, which the second output refuses with `FreeAutoOnValue`; it changes at the switch (the plan's decision D14).'''
+note = '''Existing entry: related, `solve-searches/cost-objective-on-a-strict-bound-decided-just-inside` (`CostMinBracket`, a `Money` objective on the same bound). The objective is divided by `1USD` and `1kg`, so it is not a `Money` objective (not class (c) of the note).'''
+options_not_picked = '''none for this source: the objective leaves one best point, so the 2026-12-09 rule "`auto(free)` takes one and says so" never applied; the margin never applied either, the objective being dimensionless.'''
+candidates_line = { holds = "no-real-valued", text = '''no: real-valued. None listed: no best exists over the reals. The entry runs with the searches only.''' }
+
+[[expect]]
+path = "MultiAspectPart.thickness"
+decision = { word = "decided", range = { above = "2 mm", at_most = "2.001 mm" }, settled_by = { by = "objective", rank = 0, line = "minimize unit_cost * (thickness / 1mm) / 1USD + w * mass_per_mm * (thickness / 1mm) / 1kg" }, notes = [{ kind = "strict-bound" }] }
+as_written = '''decided: above 2 mm and at most 2.001 mm (settled by the objective, rank 0); the decision carries the note that the bound is strict (`strict-bound`)'''
+
+[[expect]]
+path = "MultiAspectPart/constraint[0]"
+verdict = "satisfied"

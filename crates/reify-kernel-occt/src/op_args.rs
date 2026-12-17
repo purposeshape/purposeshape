@@ -41,8 +41,8 @@ pub(crate) fn extract_f64(v: &Value) -> Result<f64, GeometryError> {
 /// boundary. Neither subsumes the other, so this one keeps working if the
 /// first is bypassed or has a hole.
 ///
-/// `OcctKernel::execute`'s 47 numeric-extraction sites split 47 = 42 + 3 + 2:
-/// the 42 LENGTH-semantic ones come here, while `HalfSpace`'s `nx`/`ny`/`nz`
+/// `OcctKernel::execute`'s 49 numeric-extraction sites split 49 = 44 + 3 + 2:
+/// the 44 LENGTH-semantic ones come here, while `HalfSpace`'s `nx`/`ny`/`nz`
 /// (dimensionless unit-normal components) and `CircularPattern.angle` /
 /// `Draft.angle` (ANGLE — PRD 3's surface) stay on the context-free
 /// [`extract_f64`], each marked at its call site with a

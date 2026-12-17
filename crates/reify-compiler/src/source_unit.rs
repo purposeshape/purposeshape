@@ -173,6 +173,9 @@ pub fn compile_source_unit(
     functions: &[CompiledFunction],
     diagnostics: &mut Vec<Diagnostic>,
 ) -> CompiledSourceUnit {
+    // A source unit compiles after its module's compile, where no enum is hidden:
+    // every enum is nameable.
+    let enum_defs = &crate::type_resolution::EnumTable::all_nameable_borrowed(enum_defs);
     let recorder = SourceUnitRecorder::new(spec.names, spec.element);
     let mut unit_scope = scope.clone();
     unit_scope.expr_mode = ExprMode::SourceUnit(&recorder);

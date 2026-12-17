@@ -20,13 +20,16 @@
 # Options:
 #   --reseed              After freeing target/, re-seed a thin base clone:
 #                         <seed-script> <base_target_dir> <lane_dir> --fresh-checkout
-#                         --assume-lane-lock-held. thin already holds
-#                         ${LANE_DIR}.lock on FD 9 (T3) across the seed call, so it
-#                         passes --assume-lane-lock-held so seed-warm-lane.sh skips
-#                         its own (now default-on) lane-lock acquire rather than
-#                         self-refusing against thin's held lock (esc-5214/task 5354).
+#                         --assume-lane-lock-held. thin already holds the lane
+#                         lock on FD 8 (LANE_LOCK_FD, via scripts/lib_lane_lock.sh;
+#                         T3) across the seed call, so it passes
+#                         --assume-lane-lock-held so seed-warm-lane.sh takes no
+#                         lane lock of its own (default-on otherwise) rather than
+#                         self-refusing against thin's held lock (esc-5214/task
+#                         5354); seed verifies that hold and exits 70 without it.
 #                         Best-effort: a failed re-seed is logged but does not
-#                         change the exit code (see Exit codes below). A NON-ZERO
+#                         change the exit code (see Exit codes below), except a
+#                         seed exit 70, which thin passes on. A NON-ZERO
 #                         seed exit additionally DISCARDS <lane_dir>/target: the
 #                         seed's fail-closed post-conditions all fire after
 #                         target/ has been replaced with the CoW clone, so an
@@ -62,14 +65,26 @@
 #         additionally DISCARDS <lane_dir>/target, so the lane is returned
 #         cold-but-safe rather than carrying an uncertified clone — which is
 #         once again exactly "target/ freed", the post-condition 0 asserts.
+#         The one failed re-seed that does NOT yield 0 is seed's exit 70 (see 70).
 #   1   — Precondition guard refusal (nonexistent lane, ==base dir, not under
-#         $REIFY_WARM_LANE_MOUNT); or, under --reseed, the post-abort discard of
-#         <lane_dir>/target failed — the lane is left carrying an uncertified
-#         clone and is deliberately NOT emitted on stdout.
+#         $REIFY_WARM_LANE_MOUNT); or the lane lock could not be taken for a
+#         reason other than contention (lane_lock_acquire returned neither 0 nor
+#         75: flock missing, the lock file unopenable); or, under --reseed, the
+#         post-abort discard of <lane_dir>/target failed — the lane is left
+#         carrying an uncertified clone and is deliberately NOT emitted on
+#         stdout.
 #   2   — Usage error (unknown flag, missing positional, --reseed without --base);
-#         or a WIRING error — the sibling scripts/lib_live_refs.sh is missing, so
-#         the T4 liveness check could not be loaded (an incomplete deployment,
+#         or a WIRING error — the sibling scripts/lib_live_refs.sh or
+#         scripts/lib_lane_lock.sh is missing, so the T4 liveness check or the
+#         T3 lane lock could not be loaded (an incomplete deployment,
 #         deliberately loud rather than silently fail-open).
+#   70  — Under --reseed only: seed-warm-lane.sh exited 70 (LANE_LOCK_NOT_HELD),
+#         i.e. its --assume-lane-lock-held check observed no exclusive holder
+#         of the lane lock thin claims to hold. That is a broken lock handshake,
+#         a wiring FAULT (dark-factory maps 70 to FAULT), not a failed re-seed,
+#         so it is the ONE exception to the best-effort rule above. Seed refuses
+#         before touching the lane, so target/ is still freed (the discard is a
+#         no-op); stdout is EMPTY. A failed discard still exits 1 instead.
 #   75  — EX_TEMPFAIL: the lane is BUSY. Either (a) its own flock is held by a
 #         live consumer (ASSIGNED lane; inv.2 one-consumer-per-lane-at-a-time),
 #         or (b) a live process references lane_dir or anything under it
@@ -145,7 +160,7 @@
 #
 #        SKIP, never DEFER: on a live reference thin refuses and returns; it
 #        does not sleep or retry. A retry loop would hold <lane_dir>.lock on
-#        FD 9 across an unbounded wait, blocking the very acquire_lane reseed
+#        FD 8 across an unbounded wait, blocking the very acquire_lane reseed
 #        that lock exists to serialise (§9.5 inv.11) — turning a benign skip
 #        into a pool-wide stall.
 #
@@ -200,6 +215,18 @@ fi
 # shellcheck source=scripts/lib_live_refs.sh
 source "$SCRIPT_DIR/lib_live_refs.sh"
 
+# The lane lock (path, acquire, release) lives in ONE place,
+# scripts/lib_lane_lock.sh, shared with seed-warm-lane.sh and warm-lane-gc.sh.
+# Same wiring guard, same exit 2, sited AFTER the lib_live_refs.sh guard so a
+# copy missing both still names lib_live_refs.sh first (A12; A12b pins this
+# one).
+if [ ! -f "$SCRIPT_DIR/lib_lane_lock.sh" ]; then
+    echo "thin-warm-lane.sh: ERROR — scripts/lib_lane_lock.sh not found next to thin-warm-lane.sh" >&2
+    exit 2
+fi
+# shellcheck source=scripts/lib_lane_lock.sh
+source "$SCRIPT_DIR/lib_lane_lock.sh"
+
 # ── log helpers (all write to stderr) ────────────────────────────────────────
 info()  { printf '\033[1;34m[info]\033[0m  %s\n' "$*" >&2; }
 ok()    { printf '\033[1;32m[ok]\033[0m    %s\n' "$*" >&2; }
@@ -222,10 +249,12 @@ Usage: $(basename "$0") <lane_dir> [--reseed] [--base <base_target_dir>] [--seed
 
   --reseed                After freeing target/, re-seed a thin base clone
                           (--seed-script <base_target_dir> <lane_dir> --fresh-checkout
-                          --assume-lane-lock-held; thin holds \${LANE_DIR}.lock on FD 9
-                          across the call, so seed skips its own default acquire).
+                          --assume-lane-lock-held; thin holds the lane lock on FD 8
+                          (LANE_LOCK_FD, scripts/lib_lane_lock.sh) across the call,
+                          so seed takes none of its own and verifies thin's).
                           Best-effort: a failed re-seed is logged but does not
-                          change the exit code; a NON-ZERO seed exit additionally
+                          change the exit code (except seed exit 70, see Exit
+                          codes); a NON-ZERO seed exit additionally
                           DISCARDS <lane_dir>/target, which an aborting seed
                           leaves behind UNCERTIFIED (PRD
                           docs/prds/warm-lane-pool-cow-seeding.md §9.5 inv.13).
@@ -245,15 +274,23 @@ Usage: $(basename "$0") <lane_dir> [--reseed] [--base <base_target_dir>] [--seed
     0   — target/ freed. With --reseed, re-seeding is best-effort: a failed
           re-seed is logged (stderr) but does not change the exit code, and
           additionally DISCARDS <lane_dir>/target so the lane is returned
-          cold-but-safe rather than carrying an uncertified clone.
+          cold-but-safe rather than carrying an uncertified clone. The one
+          exception is seed exit 70 (below).
     1   — Precondition guard refusal (nonexistent lane, ==base dir, not under
-          \$REIFY_WARM_LANE_MOUNT); or, under --reseed, the post-abort discard
-          of <lane_dir>/target failed — the lane is left carrying an uncertified
-          clone and is deliberately NOT emitted on stdout. (The exit code tracks
-          whether the lane is left SAFE, not whether the re-seed succeeded.)
+          \$REIFY_WARM_LANE_MOUNT); or the lane lock could not be taken for a
+          reason other than contention; or, under --reseed, the post-abort
+          discard of <lane_dir>/target failed — the lane is left carrying an
+          uncertified clone and is deliberately NOT emitted on stdout. (The
+          exit code tracks whether the lane is left SAFE, not whether the
+          re-seed succeeded.)
     2   — Usage error (unknown flag, missing positional, --reseed without
-          --base); or a WIRING error — the sibling scripts/lib_live_refs.sh is
-          missing, so the liveness check could not be loaded.
+          --base); or a WIRING error — the sibling scripts/lib_live_refs.sh or
+          scripts/lib_lane_lock.sh is missing, so the liveness check or the
+          lane lock could not be loaded.
+    70  — Under --reseed: seed exited 70 (LANE_LOCK_NOT_HELD) — its
+          --assume-lane-lock-held check saw no holder of the lock thin claims
+          to hold. A broken lock handshake (a FAULT), the one exception to the
+          best-effort rule; target/ is still freed, stdout is EMPTY.
     75  — EX_TEMPFAIL: the lane is BUSY. Either (a) its flock is held by a live
           consumer (ASSIGNED lane; inv.2 one-consumer-per-lane), or (b) a live
           process references the lane dir or anything under it (cwd / open fd /
@@ -379,24 +416,39 @@ if [ "$_self_clobber" = "1" ]; then
 fi
 
 # ── T3: acquire the lane's own flock (non-blocking); refuse on contention ─────
-# Mirrors warm-lane-gc.sh's live-consumer probe (L488-500): the same lane-lock
-# convention (<lane_dir>.lock) other pool tooling (acquire/release, GC) uses.
-LANE_LOCK="${LANE_DIR}.lock"
-# The pool's acquire/release convention (inv.2) guarantees <lane_dir>.lock
+# The same lane lock seed-warm-lane.sh and warm-lane-gc.sh take, through the
+# same lib: lane_lock_path derives it, lane_lock_acquire takes it on
+# LANE_LOCK_FD (8), wait 0 = non-blocking.
+LANE_LOCK="$(lane_lock_path "$LANE_DIR")"
+# The pool's acquire/release convention (inv.2) guarantees the lock file
 # already exists for any lane that went through acquire_lane. If it is
-# missing here, the exec below creates it on the fly -- on a genuinely
+# missing here, the acquire below creates it on the fly -- on a genuinely
 # exhausted filesystem that create can itself fail with ENOSPC before any
 # bytes are freed. Log a breadcrumb so that failure mode reads as a lock-file
-# creation problem rather than a bare, unexplained set -e abort.
+# creation problem rather than a bare, unexplained failure.
 [ -e "$LANE_LOCK" ] || info "Lane lock does not exist yet, creating: $LANE_LOCK (lane may never have been acquired through the pool)"
-exec 9>"$LANE_LOCK"
-if ! flock -n 9; then
-    exec 9>&-
-    err "LANE_LOCK_CONTENDED: Lane lock held by a live consumer (flock -n failed): $LANE_LOCK"
-    err "Refusing to thin an ASSIGNED lane (inv.2: one consumer per lane at a time)."
-    exit 75
-fi
-# FD 9 stays open (lock held) for the rest of the run; bash releases it on exit.
+_acq_rc=0
+lane_lock_acquire "$LANE_DIR" 0 || _acq_rc=$?
+case "$_acq_rc" in
+    0)
+        ;;
+    75)
+        # lane_lock_acquire already printed the one LANE_LOCK_CONTENDED line.
+        err "Refusing to thin an ASSIGNED lane (inv.2: one consumer per lane at a time)."
+        exit 75
+        ;;
+    *)
+        err "Could not take the lane lock $LANE_LOCK (lane_lock_acquire exited $_acq_rc); refusing to thin."
+        exit 1
+        ;;
+esac
+unset _acq_rc
+# FD 8 stays open (lock held) for the rest of the run, and is dropped by an
+# explicit lane_lock_release from an EXIT trap installed HERE, on the acquire
+# path only: under --reseed, seed's detached jobs inherit a dup of this OFD, so
+# process exit alone can leave the lock held. Why: scripts/lib_lane_lock.sh,
+# LANE-LOCK RELEASE CONTRACT (task #5705). The script has no other trap.
+trap lane_lock_release EXIT
 
 # ── T4: live-process-reference gate (task 5823) ───────────────────────────────
 # The flock above proves no consumer is mid-ACQUIRE; it does NOT prove no
@@ -404,7 +456,7 @@ fi
 # oracle: it is held only across the acquire reseed (task 5354) and across
 # dark-factory's run_scoped_verification (DF 3027), NEVER across the implement
 # phase, where an agent runs cargo build/test for tens of minutes (esc-5334-6;
-# earlier instances esc-5375-1, esc-5236/5069/5275/5062). So `flock -n 9` above
+# earlier instances esc-5375-1, esc-5236/5069/5275/5062). So the T3 acquire above
 # is blind for most of an ASSIGNED lane's life. Before freeing, ask /proc
 # directly: does any live process reference this lane dir or anything under it
 # (cwd / open fd / mmap)?
@@ -437,7 +489,7 @@ fi
 # the orphaned-test-binary reaper (docs/notes/orphaned-test-binary-reaper.md),
 # not worked around here.
 #
-# SKIP, not defer: thin is a one-shot primitive holding ${LANE_DIR}.lock on FD 9,
+# SKIP, not defer: thin is a one-shot primitive holding the lane lock on FD 8,
 # so a retry/sleep loop here would hold that lock across an unbounded wait —
 # blocking the very acquire_lane reseed the lock exists to serialise (§9.5
 # inv.11) and turning a benign skip into a pool-wide stall.
@@ -445,7 +497,7 @@ fi
 # The gate's /proc mechanism is NOT restated here — it is recorded once in
 # docs/prds/warm-lane-pool-space-safety.md §8.4.
 if live_ref_present "$LANE_DIR"; then
-    exec 9>&-
+    lane_lock_release
     err "LANE_LIVE_REF: Live process reference at or under the lane (cwd / open fd / mmap): $_rp_lane_dir"
     err "Refusing to thin a lane with a live consumer build; preserving target/ (retry next cycle)."
     exit 75
@@ -471,14 +523,17 @@ fi
 # would otherwise corrupt it.
 if [ -n "$RESEED" ]; then
     info "Re-seeding thin base clone via $SEED_SCRIPT ..."
-    # --assume-lane-lock-held: thin ALREADY holds ${LANE_DIR}.lock on FD 9 (T3,
-    # line 236), held across this seed call. seed-warm-lane.sh acquires the lane
+    # --assume-lane-lock-held: thin ALREADY holds the lane lock on FD 8 (T3
+    # above), held across this seed call. seed-warm-lane.sh acquires the lane
     # lock BY DEFAULT under --fresh-checkout (esc-5214/task 5354 fail-safe), so
-    # without this opt-out it would re-open+flock the same file on its own FD 9
-    # and self-refuse against thin's held lock (flock is not re-entrant across a
-    # process tree). --assume-lane-lock-held tells seed to skip its own acquire;
-    # thin's FD-9 lock already provides the inv.2 one-consumer exclusivity.
-    if "$SEED_SCRIPT" "$BASE_TARGET_DIR" "$LANE_DIR" --fresh-checkout --assume-lane-lock-held >&2; then
+    # without this opt-out it would re-open+flock the same file and self-refuse
+    # against thin's held lock (flock is not re-entrant across a process tree).
+    # --assume-lane-lock-held tells seed to take none of its own; thin's lock
+    # provides the inv.2 one-consumer exclusivity, and seed VERIFIES it is held
+    # (exit 70, LANE_LOCK_NOT_HELD, when it is not — handled below).
+    _seed_rc=0
+    "$SEED_SCRIPT" "$BASE_TARGET_DIR" "$LANE_DIR" --fresh-checkout --assume-lane-lock-held >&2 || _seed_rc=$?
+    if [ "$_seed_rc" -eq 0 ]; then
         ok "Re-seeded: $LANE_DIR/target"
     else
         # A non-zero seed exit means the seed did NOT certify this lane. Keyed on
@@ -521,6 +576,16 @@ if [ -n "$RESEED" ]; then
             err "rm -rf $LANE_DIR/target failed: ${_rm_err:-<rm produced no output>}"
             err "Lane RETAINS an uncertified clone at $LANE_DIR/target — it must not be built in; NOT returned on stdout."
             exit 1
+        fi
+        # Seed exit 70 is the ONE exception to the best-effort rule (task 8624,
+        # R7 M6): seed's --assume-lane-lock-held check saw no exclusive holder
+        # of the lock thin took at T3 — a broken lock handshake, a FAULT, not a
+        # failed re-seed. Surface it: exit 70 before the trailing ok/echo, so
+        # stdout stays empty. Sited after the discard, which a failure of wins
+        # (exit 1 above): an unsafe lane outranks the fault report.
+        if [ "$_seed_rc" -eq 70 ]; then
+            err "$SEED_SCRIPT refused with LANE_LOCK_NOT_HELD (exit 70): it observed no exclusive holder of $LANE_LOCK, which thin holds on FD 8 — a broken lock handshake; NOT returned on stdout."
+            exit 70
         fi
     fi
 fi

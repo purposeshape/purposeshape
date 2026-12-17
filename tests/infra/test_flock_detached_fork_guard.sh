@@ -40,9 +40,10 @@
 #   INHERITED-FD paths are SAFE.  A candidate requires a LOCAL open, so a file
 #   that merely inherits FD 9 from its caller is never considered — the guard is
 #   structurally incapable of advising a `flock -u 9` that would release the
-#   CALLER's lock.  (scripts/seed-warm-lane.sh documents that hazard at its
-#   contract block and installs its trap INSIDE the acquire branch for the same
-#   "make it impossible rather than conditionally avoided" reason.)
+#   CALLER's lock.  (scripts/lib_lane_lock.sh documents that hazard in its
+#   LANE-LOCK RELEASE CONTRACT block, and scripts/seed-warm-lane.sh installs its
+#   trap INSIDE the acquire branch for the same "make it impossible rather than
+#   conditionally avoided" reason.)
 #
 # ── SELF-MATCH SAFETY ────────────────────────────────────────────────────────
 #   This guard scans every tracked shell file, including itself.  Fixture bodies
@@ -58,13 +59,17 @@
 #   scripts/lib_lane_x_flock.sh and forks pool workers with `) &`; it contains no
 #   local open, so it is out of criterion (a)'s stated shape.  It is
 #   independently safe — each worker runs `bash ... 9<&-` and closes with
-#   `exec 9>&-`.  Chasing provenance across `source` would need interprocedural
+#   `exec 9>&-`.  scripts/seed-warm-lane.sh is the second instance (task 8624):
+#   its lane lock is opened, acquired and released on FD 8 inside the sourced
+#   scripts/lib_lane_lock.sh, so seed alone holds no local open either.  Unlike
+#   run_all.sh it is BRIDGED: Cycle 3 scans `cat lib seed`, the composition
+#   `source` performs, so the shipped shape and its mutant are still measured.
+#   Chasing provenance across `source` in general would need interprocedural
 #   analysis and would forfeit the host-independent, no-stat property above.
 #
 # WHY an explicit unlock and not a close, plus the measured held-after-exit
-# rates: the LANE-LOCK RELEASE CONTRACT block at the flock acquire in
-# scripts/seed-warm-lane.sh is the single source of truth (G7 — not restated
-# here).
+# rates: the LANE-LOCK RELEASE CONTRACT block in scripts/lib_lane_lock.sh is
+# the single source of truth (G7 — not restated here).
 #
 # Auto-discovered by tests/infra/run_all.sh via the test_*.sh glob.
 
@@ -367,8 +372,8 @@ that branch is not equivalent -- on a path where the FD was inherited it
 would release the CALLER's lock.
 
 WHY an explicit release rather than closing the descriptor, and the measured
-held-after-exit rates: see the LANE-LOCK RELEASE CONTRACT block at the flock
-acquire in scripts/seed-warm-lane.sh, which is the single source of truth.
+held-after-exit rates: see the LANE-LOCK RELEASE CONTRACT block in
+scripts/lib_lane_lock.sh, which is the single source of truth.
 REMEDY
 }
 
@@ -527,20 +532,33 @@ assert "mixed scan: does NOT name the released file" \
 #
 # A synthetic fixture alone is weak: it is written to match whatever the
 # matcher currently does, so matcher drift and fixture drift move together.
-# Deleting the ONE release statement from the real ~1400-line script
+# Deleting the ONE release statement from the real ~2000-line script
 # reproduces the pre-#5705 shape at full scale — complete with the prose, the
 # refusal-branch closes, the `case` blocks and the continuation lines that
 # actually break naive matchers.
 #
+# Since task 8624 seed does not open, acquire or release the lane lock itself:
+# all three live in scripts/lib_lane_lock.sh (on LANE_LOCK_FD 8), which seed
+# sources, so the release statement to delete is the lib's.  A file-local scan
+# cannot follow `source` (HONEST LIMITATION, header), so the scanned unit is
+# `cat lib seed` — the text `source` composes, with the lib's open and acquire
+# upstream of seed's detached forks, exactly as they run.
+#
 # The pair is a DISCRIMINATOR, not a constant verdict: the mutant must FLAG and
-# the shipped script must scan CLEAN.
+# the shipped composition must scan CLEAN.
 # ---------------------------------------------------------------------------
 echo "--- Cycle 3: mutation control on the REAL scripts/seed-warm-lane.sh ---"
 
 _SEED_SRC="$REPO_ROOT/scripts/seed-warm-lane.sh"
+_SEED_LIB="$REPO_ROOT/scripts/lib_lane_lock.sh"
+_SEED_COMPOSED="$TMPWORK/seed_composed.sh"
 _SEED_MUT="$TMPWORK/seed_mut.sh"
 
 assert "mutation control: the real seed script exists" test -f "$_SEED_SRC"
+assert "mutation control: the real lane-lock lib seed sources exists" \
+    test -f "$_SEED_LIB"
+
+cat "$_SEED_LIB" "$_SEED_SRC" >"$_SEED_COMPOSED"
 
 # Delete the release STATEMENT (command position), not the prose that mentions
 # it.  Deliberately narrow so a reword fails the line-count check below rather
@@ -548,11 +566,11 @@ assert "mutation control: the real seed script exists" test -f "$_SEED_SRC"
 awk '{
         t = $0
         sub(/^[[:space:]]+/, "", t)
-        if (t ~ /^flock[[:space:]]+-u[[:space:]]+9([[:space:]]|$)/) next
+        if (t ~ /^flock[[:space:]]+-u[[:space:]]+8([[:space:]]|$)/) next
         print
-     }' "$_SEED_SRC" >"$_SEED_MUT"
+     }' "$_SEED_COMPOSED" >"$_SEED_MUT"
 
-_SEED_LINES_ORIG="$(wc -l <"$_SEED_SRC")"
+_SEED_LINES_ORIG="$(wc -l <"$_SEED_COMPOSED")"
 _SEED_LINES_MUT="$(wc -l <"$_SEED_MUT")"
 
 assert "mutation control: the mutation actually removed a line" \
@@ -560,14 +578,14 @@ assert "mutation control: the mutation actually removed a line" \
 
 _run_offenders "$_SEED_MUT"
 
-assert "mutation control: pre-#5705 shape of the REAL script is FLAGGED (rc 1)" \
+assert "mutation control: pre-#5705 shape of the REAL lib+seed is FLAGGED (rc 1)" \
     _rc_is 1
-assert "mutation control: the flagged FD is 9" _out_has "fd=9"
+assert "mutation control: the flagged FD is 8 (LANE_LOCK_FD)" _out_has "fd=8"
 
-_run_offenders "$_SEED_SRC"
+_run_offenders "$_SEED_COMPOSED"
 
-assert "mutation control: the SHIPPED real script is CLEAN (rc 0)" _rc_is 0
-assert "mutation control: the SHIPPED real script prints nothing" _out_empty
+assert "mutation control: the SHIPPED real lib+seed is CLEAN (rc 0)" _rc_is 0
+assert "mutation control: the SHIPPED real lib+seed prints nothing" _out_empty
 
 # ---------------------------------------------------------------------------
 # Cycle 4 — FALSE-POSITIVE TRAP #1: FOREGROUND children are SAFE.
@@ -634,8 +652,8 @@ assert "real tree: scripts/lib_lane_x_flock.sh is CLEAN" \
 # inherits FD 9 never enters the candidate set at all and the guard is
 # incapable of advising a release it has no right to advise.  (Whence
 # scripts/seed-warm-lane.sh installs its release trap INSIDE the branch that
-# opened the FD, for the same make-it-impossible reason; its contract block
-# spells the hazard out.)
+# acquired the lock, for the same make-it-impossible reason; the LANE-LOCK
+# RELEASE CONTRACT block in scripts/lib_lane_lock.sh spells the hazard out.)
 #
 # A CLOSE is not an open, either: `exec 9>&-` merely drops this process's
 # descriptor.  Treating it as an open would flag the inheritors — and would
@@ -755,9 +773,9 @@ assert "continuation: an FD-9 operand on a continued line is not an acquire" \
     _scans_clean "$TMPWORK/neg_continuation.sh"
 
 # Real-tree control — and the sharpest one available, because this is the very
-# suite that pins the #5705 fix.  Its Q7b setup opens FD 9 at top level
-# (`exec 9>"$Q_LOCK12B"`) and then asserts over it across a continuation (the
-# Q7b-setup assert's `flock -n 9` operand), has detached forks downstream (the
+# suite that pins the #5705 fix.  Its Q7b setup opens FD 8 at top level
+# (`exec 8>"$Q_LOCK12B"`) and then asserts over it across a continuation (the
+# Q7b-setup assert's `flock -n 8` operand), has detached forks downstream (the
 # Q9 and Q10 lock squatters and seed run, `_q_hold_lane_lock`, R5's subshell),
 # and carries no code-level release.
 assert "real tree: tests/infra/test_seed_warm_lane.sh is CLEAN" \
@@ -776,9 +794,9 @@ assert "real tree: tests/infra/test_seed_warm_lane.sh is CLEAN" \
 #     or empty `git ls-files` would otherwise report a vacuous all-clear;
 #   · known members from BOTH trees must be present, including the
 #     extension-less `hooks/*` shells that an `*.sh`-only glob would miss;
-#   · the SAME corpus, plus the cycle-3 seed mutant, must flag exactly once —
-#     so "0 offenders" is a MEASUREMENT taken by a working instrument, not the
-#     silence of a broken one.
+#   · the SAME corpus, plus the cycle-3 lib+seed mutant, must flag exactly
+#     once — so "0 offenders" is a MEASUREMENT taken by a working instrument,
+#     not the silence of a broken one.
 #
 # SELF-MATCH SAFETY is pinned here too: this file is itself in the corpus, so
 # its fixture bodies must be assembled from shell variables into $TMPWORK (see

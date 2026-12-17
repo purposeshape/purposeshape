@@ -1,0 +1,117 @@
+# tests/prd-gate/fixtures-keep-list.toml
+#
+# Tracked fixtures under tests/prd-gate/fixtures/ that no probe set, *.rs,
+# GUI pin file or doc under docs/ cites in a form the census resolves, kept
+# on purpose because each is evidence some landed PRD or survey records.
+#
+# Read by scripts/prd-gate-fixture-census.py (a report, not a merge gate;
+# see tests/prd-gate/README.md, "Every fixture is referenced or kept").
+# Shape: one [[keep]] table per fixture, with exactly `fixture` (full
+# repo-relative path) and `reason` (non-empty). An entry whose fixture has
+# since become referenced is reported stale and should be removed.
+
+# --- Cited in a form the census cannot resolve ---------------------------
+
+[[keep]]
+fixture = "tests/prd-gate/fixtures/discrete_set_hint.ri"
+reason = "Cited as the bare stem `discrete_set_hint` in the fixture list of docs/prds/v0_6/discrete-cost-minimisation.capability-manifest.md."
+
+[[keep]]
+fixture = "tests/prd-gate/fixtures/s6_idyn_open_before_closing_control.ri"
+reason = "Cited in abbreviated form (`…_open_before_closing_control.ri`, beside s6_idyn_open_after_closing.ri) in an evidence row of docs/prds/v0_6/kinematics-typed-kinds-and-mechanism-record.capability-manifest.md."
+
+[[keep]]
+fixture = "tests/prd-gate/fixtures/dic_inert_connect.ri"
+reason = "Probe evidence (2026-07-24) cited by bare basename in docs/prds/v0_6/declared-intent-consumption-accounting.md and its capability manifest; the basename is ambiguous with the different file crates/reify-cli/tests/fixtures/dic_inert_connect.ri, which the Rust tests read."
+
+# --- PRD evidence the PRD never names -------------------------------------
+
+[[keep]]
+fixture = "tests/prd-gate/fixtures/direction_typing_p1_frame.ri"
+reason = "Grammar-gate fixture of docs/prds/v0_6/direction-typing.md, landed with it in f9a1bd908f, whose message names the family only as the glob direction_typing_*.ri."
+
+[[keep]]
+fixture = "tests/prd-gate/fixtures/direction_typing_p4_dce_dot.ri"
+reason = "Grammar-gate fixture of docs/prds/v0_6/direction-typing.md, landed with it in f9a1bd908f, whose message names the family only as the glob direction_typing_*.ri."
+
+[[keep]]
+fixture = "tests/prd-gate/fixtures/direction_typing_p4_dce_len.ri"
+reason = "Grammar-gate fixture of docs/prds/v0_6/direction-typing.md, landed with it in f9a1bd908f, whose message names the family only as the glob direction_typing_*.ri."
+
+[[keep]]
+fixture = "tests/prd-gate/fixtures/direction_typing_p4_dce_payload.ri"
+reason = "Grammar-gate fixture of docs/prds/v0_6/direction-typing.md, landed with it in f9a1bd908f, whose message names the family only as the glob direction_typing_*.ri."
+
+[[keep]]
+fixture = "tests/prd-gate/fixtures/direction_typing_p4_dce_payload_param.ri"
+reason = "Grammar-gate fixture of docs/prds/v0_6/direction-typing.md, landed with it in f9a1bd908f, whose message names the family only as the glob direction_typing_*.ri."
+
+[[keep]]
+fixture = "tests/prd-gate/fixtures/direction_typing_p5_dircall.ri"
+reason = "Grammar-gate fixture of docs/prds/v0_6/direction-typing.md, landed with it in f9a1bd908f, whose message names the family only as the glob direction_typing_*.ri."
+
+[[keep]]
+fixture = "tests/prd-gate/fixtures/direction_typing_p5_shadow.ri"
+reason = "Grammar-gate fixture of docs/prds/v0_6/direction-typing.md, landed with it in f9a1bd908f, whose message names the family only as the glob direction_typing_*.ri."
+
+[[keep]]
+fixture = "tests/prd-gate/fixtures/direction_typing_p6_dir.ri"
+reason = "Grammar-gate fixture of docs/prds/v0_6/direction-typing.md, landed with it in f9a1bd908f, whose message names the family only as the glob direction_typing_*.ri."
+
+[[keep]]
+fixture = "tests/prd-gate/fixtures/direction_typing_p8_disp.ri"
+reason = "Grammar-gate fixture of docs/prds/v0_6/direction-typing.md, landed with it in f9a1bd908f, whose message names the family only as the glob direction_typing_*.ri."
+
+[[keep]]
+fixture = "tests/prd-gate/fixtures/adv_csg_boolean_substrate.ri"
+reason = "D3 adversary probe behind the \"D3 verification-run disposition\" section of docs/prds/v0_6/thread-hole-features.capability-manifest.md, landed with that section in 53f97143b4; the section reports the observation without naming the file."
+
+[[keep]]
+fixture = "tests/prd-gate/fixtures/adv_iso_it_precedent.ri"
+reason = "D3 adversary probe behind the \"D3 verification-run disposition\" section of docs/prds/v0_6/thread-hole-features.capability-manifest.md, landed with that section in 53f97143b4; the section reports the observation without naming the file."
+
+[[keep]]
+fixture = "tests/prd-gate/fixtures/adv_thread_solid_precollision.ri"
+reason = "D3 adversary probe behind the \"D3 verification-run disposition\" section of docs/prds/v0_6/thread-hole-features.capability-manifest.md, landed with that section in 53f97143b4; the section reports the observation without naming the file."
+
+# --- Recovered from the main checkout, cited in an unresolvable form ------
+
+[[keep]]
+fixture = "tests/prd-gate/fixtures/platform_linux.ri"
+reason = "Sibling module imported by tests/prd-gate/fixtures/importing_entry_unknown_structure.ri (row D12 of docs/notes/cross-driver-divergence-survey-draft.md); its bare basename is not unique repo-wide."
+
+[[keep]]
+fixture = "tests/prd-gate/fixtures/module_header_mismatch/parts.ri"
+reason = "Imported by tests/prd-gate/fixtures/module_header_mismatch/entry.ri; probe S2 of docs/notes/cross-driver-divergence-survey-draft.md needs both files."
+
+[[keep]]
+fixture = "tests/prd-gate/fixtures/resolution_multifile/main.ri"
+reason = "Cited as the directory `resolution_multifile/` in row D12 of docs/notes/cross-driver-divergence-survey-draft.md."
+
+[[keep]]
+fixture = "tests/prd-gate/fixtures/resolution_multifile/parts.ri"
+reason = "Cited as the directory `resolution_multifile/` in row D12 of docs/notes/cross-driver-divergence-survey-draft.md; imported by resolution_multifile/main.ri."
+
+[[keep]]
+fixture = "tests/prd-gate/fixtures/omega_nonexistent_fn_silent_accept.ri"
+reason = "Cited in brace form (`omega_nonexistent_fn_{silent_accept,zero_arg_warns}.ri`) in row S6 of docs/notes/cross-driver-divergence-survey-draft.md."
+
+[[keep]]
+fixture = "tests/prd-gate/fixtures/omega_nonexistent_fn_zero_arg_warns.ri"
+reason = "Cited in brace form (`omega_nonexistent_fn_{silent_accept,zero_arg_warns}.ri`) in row S6 of docs/notes/cross-driver-divergence-survey-draft.md."
+
+[[keep]]
+fixture = "tests/prd-gate/fixtures/adv_beta_mp_com_no_projection.ri"
+reason = "Cited as the glob `adv_beta_mp_*` (the fake-value family) in docs/notes/bug-hotspot-survey-2026-10-15-full-findings.json."
+
+[[keep]]
+fixture = "tests/prd-gate/fixtures/adv_beta_mp_nodensity.ri"
+reason = "Cited as the glob `adv_beta_mp_*` (the fake-value family) in docs/notes/bug-hotspot-survey-2026-10-15-full-findings.json."
+
+[[keep]]
+fixture = "tests/prd-gate/fixtures/adv_beta_mp_placed_sub_indeterminate.ri"
+reason = "Cited as the glob `adv_beta_mp_*` (the fake-value family) in docs/notes/bug-hotspot-survey-2026-10-15-full-findings.json."
+
+[[keep]]
+fixture = "tests/prd-gate/fixtures/adv_beta_mp_point_mass_zero_inertia.ri"
+reason = "Cited as the glob `adv_beta_mp_*` (the fake-value family) in docs/notes/bug-hotspot-survey-2026-10-15-full-findings.json."

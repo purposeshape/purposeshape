@@ -98,6 +98,30 @@ pub(crate) fn compile_modify_op(
             diagnostics,
             sub_ops,
         ),
+        // thicken_asymmetric(surface, above, below): see GeometryOp::ThickenAsymmetric.
+        "thicken_asymmetric" => {
+            if !check_arg_count_exact(
+                "thicken_asymmetric",
+                compiled_args.len(),
+                3,
+                expr_span,
+                diagnostics,
+            ) {
+                return None;
+            }
+            let mut it = compiled_args.into_iter();
+            let op = CompiledGeometryOp::Modify {
+                kind: ModifyKind::ThickenAsymmetric,
+                target,
+                args: vec![
+                    ("target".to_string(), it.next().unwrap()),
+                    ("above".to_string(), it.next().unwrap()),
+                    ("below".to_string(), it.next().unwrap()),
+                ],
+            };
+            sub_ops.push(op);
+            Some(sub_ops)
+        }
         // zone_slab(face, width) — offset face ±w/2 and cap into a centered slab solid
         "zone_slab" => compile_modify_2arg(
             "zone_slab",
@@ -855,6 +879,96 @@ mod tests {
         }
     }
 
+    /// 3-arg `thicken_asymmetric(surface, above, below)` is recognised by
+    /// `compile_modify_op` and lowered to named args `[target, above, below]`
+    /// with `ModifyKind::ThickenAsymmetric` (κ, task 4194).
+    #[test]
+    fn compile_modify_op_thicken_asymmetric_3arg_builds_args() {
+        let args: Vec<CompiledExpr> =
+            vec![scalar_literal(1.0), scalar_literal(2.0), scalar_literal(3.0)];
+        let mut diagnostics: Vec<Diagnostic> = vec![];
+        let target = GeomRef::Step(7);
+        let span = SourceSpan::new(0, 0);
+        let result = compile_modify_op(
+            "thicken_asymmetric",
+            args,
+            target.clone(),
+            span,
+            &mut diagnostics,
+            vec![],
+        );
+        assert!(
+            diagnostics.is_empty(),
+            "unexpected diagnostics: {:?}",
+            diagnostics
+        );
+        let ops = result.expect("compile_modify_op thicken_asymmetric (3-arg) should return Some");
+        assert_eq!(ops.len(), 1);
+        match &ops[0] {
+            CompiledGeometryOp::Modify {
+                kind: ModifyKind::ThickenAsymmetric,
+                target: op_target,
+                args: op_args,
+            } => {
+                assert_eq!(*op_target, target);
+                let names: Vec<&str> = op_args.iter().map(|(n, _)| n.as_str()).collect();
+                assert_eq!(names, vec!["target", "above", "below"]);
+            }
+            other => panic!(
+                "expected Modify(ThickenAsymmetric) with 3 args, got {:?}",
+                other
+            ),
+        }
+    }
+
+    /// `thicken_asymmetric` accepts ONLY the exact 3-arg form: a 2-arg and a
+    /// 4-arg call each return None and emit ≥1 arity diagnostic.
+    #[test]
+    fn compile_modify_op_thicken_asymmetric_rejects_2arg_and_4arg() {
+        let span = SourceSpan::new(10, 20);
+        // 2 args → None + ≥1 diagnostic
+        {
+            let args: Vec<CompiledExpr> = vec![scalar_literal(1.0), scalar_literal(2.0)];
+            let mut diagnostics: Vec<Diagnostic> = vec![];
+            let result = compile_modify_op(
+                "thicken_asymmetric",
+                args,
+                GeomRef::Step(0),
+                span,
+                &mut diagnostics,
+                vec![],
+            );
+            assert!(result.is_none(), "expected None for 2-arg thicken_asymmetric");
+            assert!(
+                !diagnostics.is_empty(),
+                "expected at least one diagnostic for 2-arg thicken_asymmetric"
+            );
+        }
+        // 4 args → None + ≥1 diagnostic
+        {
+            let args: Vec<CompiledExpr> = vec![
+                scalar_literal(1.0),
+                scalar_literal(2.0),
+                scalar_literal(3.0),
+                scalar_literal(4.0),
+            ];
+            let mut diagnostics: Vec<Diagnostic> = vec![];
+            let result = compile_modify_op(
+                "thicken_asymmetric",
+                args,
+                GeomRef::Step(0),
+                span,
+                &mut diagnostics,
+                vec![],
+            );
+            assert!(result.is_none(), "expected None for 4-arg thicken_asymmetric");
+            assert!(
+                !diagnostics.is_empty(),
+                "expected at least one diagnostic for 4-arg thicken_asymmetric"
+            );
+        }
+    }
+
     #[test]
     fn compile_modify_2arg_rejects_wrong_arg_count_with_label() {
         let args: Vec<CompiledExpr> = vec![scalar_literal(1.0)]; // only 1 arg, need 2
@@ -1087,6 +1201,11 @@ mod tests {
             ),
             (ModifyKind::Fillet, "fillet", &[Length("radius")]),
             (ModifyKind::Thicken, "thicken", &[Length("offset")]),
+            (
+                ModifyKind::ThickenAsymmetric,
+                "thicken_asymmetric",
+                &[Length("above"), Length("below")],
+            ),
             (ModifyKind::Shell, "shell", &[Length("thickness")]),
             (
                 ModifyKind::Draft,
@@ -1124,6 +1243,7 @@ mod tests {
             | ModifyKind::ChamferAsymmetric
             | ModifyKind::Fillet
             | ModifyKind::Thicken
+            | ModifyKind::ThickenAsymmetric
             | ModifyKind::Shell
             | ModifyKind::Draft
             | ModifyKind::ZoneSlab

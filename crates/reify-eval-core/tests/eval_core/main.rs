@@ -38,6 +38,7 @@ mod constant;
 mod contents;
 mod cycles;
 mod debug_mode;
+mod declared_child_flags;
 mod demand_changes;
 mod determinism;
 mod ending;

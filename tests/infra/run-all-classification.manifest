@@ -51,6 +51,9 @@ test_reify_audit_ptodo.sh intra-run-serial
 # test_reify_audit_pdoccover.sh (task #6931): same reason — reify_audit_guard
 # rebuild-budget-safe may fork cargo build and mutate the lane-shared CoW target/.
 test_reify_audit_pdoccover.sh intra-run-serial
+# test_reify_audit_plinecite.sh (task #8822): same reason — reify_audit_guard
+# rebuild-budget-safe may fork cargo build and mutate the lane-shared CoW target/.
+test_reify_audit_plinecite.sh intra-run-serial
 test_verify_semaphore_e2e.sh intra-run-serial
 # test_live_refs_namespace.sh (task #10228) enters mount namespaces with
 # /usr/bin/bwrap and runs whole-/proc liveness scans against holder processes it
@@ -213,6 +216,7 @@ test_prd_capability_check.sh pool
 test_prd_decompose_verify.sh pool
 test_prd_gate_compiler_type_hygiene.sh pool
 test_prd_gate_corpus.sh pool
+test_prd_gate_fixture_census.sh pool
 test_prd_gate_objective_inheritance.sh pool
 test_prd_gate_struct_ctor_conformance.sh pool
 test_prd_gate_substrate_guard.sh pool
@@ -386,6 +390,7 @@ test_verify_semaphore_wiring.sh pool
 test_verify_test_counts.sh pool
 test_verify_test_threads.sh pool
 test_verify_throughput.sh pool
+test_wallclock_rust_guard_lib.sh pool
 test_warm_base_coherence.sh pool
 test_warm_lane_audit.sh pool
 test_warm_lane_boot_persistence.sh pool

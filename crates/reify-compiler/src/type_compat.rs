@@ -410,7 +410,7 @@ pub(crate) fn base_enum_name<'t>(ty: &'t Type, enum_defs: &[EnumDef]) -> Option<
 /// and `type_compatible` (task-448 / task-1918 cascade-safety contract).
 ///
 /// Note: `param_ty` is always a concrete resolved type (never `Type::Error`) in
-/// production — `resolve_type_expr_with_aliases` always falls back to `Type::dimensionless_scalar()`
+/// production — `resolve_type_expr` always falls back to `Type::dimensionless_scalar()`
 /// on failure. The `param_ty.is_error()` branch is therefore dead code in practice
 /// but is included for symmetry and belt-and-braces safety.
 pub(crate) fn fn_param_default_compatible(param_ty: &Type, default_ty: &Type) -> bool {

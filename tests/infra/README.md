@@ -244,16 +244,17 @@ property (task #5705).  It runs in two layers:
 The assertion is `held == 0` — a **count**, never an elapsed time, so it cannot
 become one of the absolute wall-clock upper bounds the guard above rejects.
 
-The mechanism, the argument for `flock -u` over `exec 9>&-`, and the measured
+The mechanism, the argument for `flock -u` over `exec 8>&-`, and the measured
 rates are **deliberately not repeated here**: they live in exactly one place,
-the `LANE-LOCK RELEASE CONTRACT` block at the flock acquire in
-`scripts/seed-warm-lane.sh`.  Re-measuring is the whole point of this harness,
-and a copy in this file would be one more site to update in lockstep.
+the `LANE-LOCK RELEASE CONTRACT` block in `scripts/lib_lane_lock.sh`, the lib
+seed acquires and releases the lane lock through.  Re-measuring is the whole
+point of this harness, and a copy in this file would be one more site to update
+in lockstep.
 
 The permanent regression guards are hermetic and live in
 `test_seed_warm_lane.sh` — `Q4b`/`Q4e` (structural release marker) and `Q7b`
-(an inherited FD 9 is never unlocked), plus **`Q4c`**, which forks a live
-holder of a dup of seed's lane-lock FD and asserts the lock reads back free
+(an inherited FD 8 is never unlocked), plus **`Q4c`**, which forks a live
+holder of a dup of seed's lane-lock FD 8 and asserts the lock reads back free
 anyway; that last one is the only guard that fails if the release runs but has
 no effect.  This soak is the instrument for re-measuring the rate if the
 property ever resurfaces, which is why it is default-skipping and classified
@@ -284,19 +285,21 @@ allow-listed**, because flagging either would be actively harmful:
   legitimately using.  Only a line whose *final effective token* is a bare `&`
   counts as a fork, so `"$@" 9<&-` (`scripts/lib_test_semaphore.sh`) can never
   enter the candidate set.
-- **Inherited FDs.**  An unguarded `flock -u 9` where FD 9 came from the caller
+- **Inherited FDs.**  An unguarded `flock -u 8` where FD 8 came from the caller
   releases the **caller's** lock — strictly worse than the bug.  A candidate
   requires a *local* open, so a file that merely inherits the descriptor is
   never considered and the guard is incapable of advising a release it has no
   right to advise.  (Whence `scripts/seed-warm-lane.sh` installs its release
-  trap *inside* the branch that opened the FD; `test_seed_warm_lane.sh`'s `Q7b`
-  pins that.)
+  trap *inside* the branch that acquired the lock, and `scripts/lib_lane_lock.sh`'s
+  `lane_lock_release` is a no-op in any shell that did not acquire;
+  `test_seed_warm_lane.sh`'s `Q7b` pins that.)
 
 The all-clear is only worth as much as the instrument, so three liveness
 controls ship with it: a floor on the corpus size, membership checks for known
 files in both trees, and a **mutation control** that deletes the one release
-statement from the real `seed-warm-lane.sh` and demands the result flags — at
-full scale, prose and all.  "Zero offenders" is therefore a measurement, not
+statement from the real `seed-warm-lane.sh` composed with the
+`scripts/lib_lane_lock.sh` it sources, and demands the result flags — at full
+scale, prose and all.  "Zero offenders" is therefore a measurement, not
 the silence of a broken scan.
 
 **SELF-MATCH SAFETY.**  The guard scans its own file.  Fixture bodies carrying
@@ -310,14 +313,18 @@ scans clean.
 across `source`.  `run_all.sh` holds the Lane-X FD 9 opened inside the sourced
 `scripts/lib_lane_x_flock.sh` and forks pool workers with `) &`; it contains no
 local open, so it is outside the guard's stated shape.  It is independently
-safe — each worker runs `bash ... 9<&-` and closes with `exec 9>&-`.  Chasing
-provenance across `source` would need interprocedural analysis and would
-forfeit the host-independent, no-stat property above.
+safe — each worker runs `bash ... 9<&-` and closes with `exec 9>&-`.
+`seed-warm-lane.sh` is the second instance: its lane lock is opened, acquired
+and released on FD 8 inside the sourced `scripts/lib_lane_lock.sh`.  The
+mutation control bridges that one by scanning the lib and seed concatenated,
+the text `source` composes.  Chasing provenance across `source` in general
+would need interprocedural analysis and would forfeit the host-independent,
+no-stat property above.
 
-The mechanism, the argument for `flock -u` over `exec 9>&-`, and the measured
+The mechanism, the argument for `flock -u` over `exec 8>&-`, and the measured
 held-after-exit rates are **not repeated here** — same reason as the soak
-section above: they live in the `LANE-LOCK RELEASE CONTRACT` block at the flock
-acquire in `scripts/seed-warm-lane.sh`.
+section above: they live in the `LANE-LOCK RELEASE CONTRACT` block in
+`scripts/lib_lane_lock.sh`.
 
 ## Self-referential fd-probe guard (`fdprobe:allow`)
 

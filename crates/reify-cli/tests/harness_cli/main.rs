@@ -29,6 +29,7 @@ mod cli_direction_typing_matrix;
 mod cli_doc;
 mod cli_eval_annotation_after_valued_member;
 mod cli_eval_auto_resolve;
+mod cli_eval_buckling_multi_case_options;
 mod cli_eval_build_multi_file;
 mod cli_eval_data_carrying_enum;
 mod cli_eval_datum_units;

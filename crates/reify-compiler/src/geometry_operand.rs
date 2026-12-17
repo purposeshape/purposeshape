@@ -117,7 +117,7 @@ impl GeometryOperand {
 pub(crate) fn classify_geometry_operand(
     arg: &reify_ast::Expr,
     scope: &CompilationScope,
-    enum_defs: &[reify_ir::EnumDef],
+    enum_defs: &crate::type_resolution::EnumTable,
     functions: &[CompiledFunction],
     geometry_lets: &HashMap<&str, &reify_ast::Expr>,
 ) -> GeometryOperand {
@@ -135,7 +135,7 @@ pub(crate) fn classify_geometry_operand(
 
 struct Classifier<'c, 's> {
     scope: &'c CompilationScope<'s>,
-    enum_defs: &'c [reify_ir::EnumDef],
+    enum_defs: &'c crate::type_resolution::EnumTable<'c>,
     functions: &'c [CompiledFunction],
     geometry_lets: &'c HashMap<&'c str, &'c reify_ast::Expr>,
 }

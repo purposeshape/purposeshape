@@ -959,6 +959,10 @@ pub(crate) fn builtin_arg_slots(name: &str, arg_count: usize) -> &'static [Check
         //   here would degrade that to two edit-build cycles.
         "chamfer_asymmetric" => const { &[length_arg(2, "d1"), length_arg(3, "d2")] },
 
+        // thicken_asymmetric(surface, above, below)
+        //   Both offsets are slotted because the eval layer reads them as one group.
+        "thicken_asymmetric" => const { &[length_arg(1, "above"), length_arg(2, "below")] },
+
         // The single-magnitude modify family — magnitude at index 1, stable.
         //   shell(target, thickness, face_0, …) — `check_arg_count_at_least(2)`,
         //     so args 2.. are face indices and index 1 is `thickness` at EVERY
@@ -1602,8 +1606,9 @@ mod tests {
     /// - The task-5750 MODIFY and SWEEP producers — `fillet`, `fillet_all`,
     ///   `chamfer`, `chamfer_asymmetric`, `shell`, `shell_open`, `thicken`,
     ///   `zone_slab`, `offset_solid`, `offset_curve`, `extrude`,
-    ///   `extrude_symmetric`, `pipe`, `revolve`, `revolve_full`. Same story as
-    ///   the primitives above: all fifteen are registered in
+    ///   `extrude_symmetric`, `pipe`, `revolve`, `revolve_full` — and task
+    ///   4194's modify producer `thicken_asymmetric`. Same story as the
+    ///   primitives above: all sixteen are registered in
     ///   `GEOMETRY_FUNCTION_NAMES`, none is a topology selector, and none may
     ///   be moved into `GEOMETRY_TOPOLOGY_SELECTOR_NAMES` to satisfy the subset
     ///   assertion. Since direction-typing ι-b, `revolve` and `revolve_full`
@@ -1691,6 +1696,8 @@ mod tests {
         "zone_slab",
         "offset_solid",
         "offset_curve",
+        // Task 4194 — modify.
+        "thicken_asymmetric",
         // Task 5750 — sweep.
         "extrude",
         "extrude_symmetric",
@@ -2187,6 +2194,19 @@ mod tests {
         assert_slots_at_every_arity(
             "chamfer_asymmetric",
             &[length_slot(2, "d1"), length_slot(3, "d2")],
+        );
+    }
+
+    /// thicken_asymmetric(surface, above, below) → [above@1, below@2].
+    ///
+    /// Single-form (exact 3 args), so arity-agnostic. Both offsets are
+    /// slotted for the same reason as `chamfer_asymmetric`'s pair: the eval
+    /// layer diagnoses them as one group.
+    #[test]
+    fn thicken_asymmetric_has_both_offset_slots() {
+        assert_slots_at_every_arity(
+            "thicken_asymmetric",
+            &[length_slot(1, "above"), length_slot(2, "below")],
         );
     }
 
@@ -4164,6 +4184,7 @@ mod tests {
         ("shell", AcceptedArities::AtLeast(2)),
         ("shell_open", AcceptedArities::Exactly(&[3])),
         ("thicken", AcceptedArities::Exactly(&[2])),
+        ("thicken_asymmetric", AcceptedArities::Exactly(&[3])),
         ("zone_slab", AcceptedArities::Exactly(&[2])),
         // Sweep producers.
         ("extrude", AcceptedArities::Exactly(&[2])),

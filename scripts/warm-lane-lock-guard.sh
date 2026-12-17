@@ -61,10 +61,15 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # OPPOSITE fail direction to the same measurement.
 # shellcheck source=scripts/lib_lane_lock.sh
 source "$SCRIPT_DIR/lib_lane_lock.sh"
+# The worktrees-dir input contract (env defaulting, retired alias names, the
+# looks-like-the-mount note) — shared by every warm-lane script taking that dir.
+# shellcheck source=scripts/lib_warm_lane_worktrees.sh
+source "$SCRIPT_DIR/lib_warm_lane_worktrees.sh"
 
 # ── log helpers (all write to stderr) ─────────────────────────────────────────
 info()  { printf '\033[1;34m[info]\033[0m  %s\n' "$*" >&2; }
 ok()    { printf '\033[1;32m[ok]\033[0m    %s\n' "$*" >&2; }
+warn()  { printf '\033[1;33m[warn]\033[0m  %s\n' "$*" >&2; }
 err()   { printf '\033[1;31m[error]\033[0m %s\n' "$*" >&2; }
 hint()  { err "Hint:  $*"; }
 
@@ -74,7 +79,7 @@ _usage() {
 Usage: $(basename "$0") check [--mount DIR] [--lane NAME] [--lock-path PATH]
 
   Read-only availability oracle for a warm-lane lock. Takes a non-blocking
-  SHARED flock on an EXISTING <mount>/<lane>.lock and reports whether an
+  SHARED flock on an EXISTING <worktrees>/<lane>.lock and reports whether an
   exclusive holder occupies the lane. Never creates, truncates, or otherwise
   mutates anything.
 
@@ -86,12 +91,14 @@ Usage: $(basename "$0") check [--mount DIR] [--lane NAME] [--lock-path PATH]
     check   Probe one warm-lane lock and report IDLE (0) or BUSY (3).
 
   Options:
-    --mount DIR       Warm-lane mount point, i.e. the worktrees dir
-                      (default: \$REIFY_WARM_LANE_MOUNT)
+    --mount DIR       Warm-lane WORKTREES dir (default: \$REIFY_WARM_LANE_WORKTREES,
+                      else \$REIFY_WARM_LANE_MOUNT/worktrees). A value shaped like
+                      the XFS mount (a worktrees/ child, no *.lock) is still
+                      used as given, with a stderr warning.
     --lane NAME       Lane whose lock to probe
                       (default: \$REIFY_WARM_LANE_LOCK_GUARD_LANE or _merge-verify)
     --lock-path PATH  Probe this lock file directly, bypassing the
-                      <mount>/<lane>.lock derivation. Makes --mount
+                      <worktrees>/<lane>.lock derivation. Makes --mount
                       unnecessary, and is unaffected by a stale one.
                       (default: \$REIFY_WARM_LANE_LOCK_GUARD_LOCK_PATH)
     -h, --help        Print this message and exit.
@@ -111,13 +118,16 @@ Usage: $(basename "$0") check [--mount DIR] [--lane NAME] [--lock-path PATH]
           full, then pay for again with a requeue and re-dispatch cycle.
           What DF does with that timeout is DF's contract: seam doc §1.
     2   — Usage error: unknown flag, missing flag value, missing/unknown
-          subcommand, or no mount when one is required. A wiring bug, not a
-          verdict — never read it as BUSY.
+          subcommand, no worktrees dir when one is required, or a retired
+          worktrees env name set (REIFY_WARM_LANE_GC_MOUNT,
+          REIFY_WARM_LANE_GC_WORKTREES_DIR, REIFY_WARM_LANE_GC_SWEEP_MOUNT,
+          REIFY_LANE_LEAK_WORKTREES). A wiring bug, not a verdict — never
+          read it as BUSY.
 EOF
 }
 
 # ── defaults ───────────────────────────────────────────────────────────────────
-MOUNT="${REIFY_WARM_LANE_MOUNT:-}"
+WORKTREES="$(warm_lane_worktrees_resolve "${REIFY_WARM_LANE_WORKTREES:-}" "${REIFY_WARM_LANE_MOUNT:-}")"
 LANE="${REIFY_WARM_LANE_LOCK_GUARD_LANE:-_merge-verify}"
 LOCK_PATH="${REIFY_WARM_LANE_LOCK_GUARD_LOCK_PATH:-}"
 # The measurement seam. Every flock invocation below routes through this, so the
@@ -137,7 +147,7 @@ while [ $# -gt 0 ]; do
             _usage; exit 0 ;;
         --mount)
             [ $# -ge 2 ] || { err "--mount requires a value"; exit 2; }
-            MOUNT="$2"; shift 2 ;;
+            WORKTREES="$2"; shift 2 ;;
         --lane)
             [ $# -ge 2 ] || { err "--lane requires a value"; exit 2; }
             LANE="$2"; shift 2 ;;
@@ -157,6 +167,10 @@ while [ $# -gt 0 ]; do
     esac
 done
 
+# A retired alias name is refused before anything is validated or probed, so an
+# operator who exported one is told its replacement rather than silently ignored.
+warm_lane_worktrees_refuse_retired || exit 2
+
 # ── post-parse validation ──────────────────────────────────────────────────────
 # Kept separate from the loop above so a wiring bug is reported once, in one
 # place, regardless of flag order.
@@ -166,11 +180,11 @@ if [ -z "$SUBCOMMAND" ]; then
     exit 2
 fi
 
-# MOUNT is required only when there is something left to DERIVE. An explicit
-# --lock-path names the inode outright, so demanding a mount alongside it would
-# force a caller that knows the exact lock path to invent one.
-if [ -z "$MOUNT" ] && [ -z "$LOCK_PATH" ]; then
-    err "Warm-lane mount not specified. Set REIFY_WARM_LANE_MOUNT or pass --mount DIR."
+# WORKTREES is required only when there is something left to DERIVE. An
+# explicit --lock-path names the inode outright, so demanding a worktrees dir
+# alongside it would force a caller that knows the exact lock path to invent one.
+if [ -z "$WORKTREES" ] && [ -z "$LOCK_PATH" ]; then
+    err "Warm-lane worktrees dir not specified. Set REIFY_WARM_LANE_WORKTREES (or REIFY_WARM_LANE_MOUNT, whose worktrees/ is used) or pass --mount DIR."
     hint "Alternatively pass --lock-path PATH to name the lock file directly."
     err "Run '$(basename "$0") --help' for usage."
     exit 2
@@ -183,27 +197,40 @@ if [ -z "$LANE" ]; then
 fi
 
 # ── lock-path derivation ───────────────────────────────────────────────────────
-# The lock is a SIBLING of the lane dir — `<mount>/<lane>.lock`, NOT a file
-# inside `<mount>/<lane>/`. This byte-matches dark-factory's own
+# The lock is a SIBLING of the lane dir — `<worktrees>/<lane>.lock`, NOT a file
+# inside `<worktrees>/<lane>/`. This byte-matches dark-factory's own
 # verify_cancel.py lane_lock_path(), which is
 # `lane_dir.with_name(lane_dir.name + '.lock')`; probing anything else would
 # report IDLE forever and silently defeat the guard.
 #
 # `--mount` is the WORKTREES DIR. That is the value dark-factory passes to every
 # warm-lane script (str(self.worktree_base)) — the same convention
-# scripts/warm-lane-gc.sh:120-136 documents for its own WORKTREES_DIR
-# assignment. On the real host: --mount=/home/leo/src/warm-lanes/worktrees, so
+# scripts/warm-lane-gc.sh's header documents for its own WORKTREES_DIR
+# assignment (its "Design notes": "--mount is the dark-factory consumer
+# interface"). On the real host: --mount=/home/leo/src/warm-lanes/worktrees, so
 # the _merge-verify lock is /home/leo/src/warm-lanes/worktrees/_merge-verify.lock.
-LOCK="${LOCK_PATH:-$MOUNT/$LANE.lock}"
+# The path is derived by scripts/lib_lane_lock.sh's lane_lock_path, the one
+# owner of the lane-lock path (task 8624); LOCK_PATH stays the test seam.
+LOCK="${LOCK_PATH:-$(lane_lock_path "$WORKTREES/$LANE")}"
+
+# D5: --mount keeps its spelling but names the worktrees dir. A value shaped like
+# the XFS mount is still used as given (the probe then finds no lock and answers
+# IDLE), so say why on stderr. Skipped under --lock-path, where the dir is not
+# consulted; stdout stays sentinel-only.
+if [ -z "$LOCK_PATH" ] && [ -d "$WORKTREES" ]; then
+    if _mount_note="$(warm_lane_worktrees_warn_if_mount "$WORKTREES")"; then
+        warn "$_mount_note"
+    fi
+fi
 
 # ── check subcommand ───────────────────────────────────────────────────────────
 # The pre-probe line reports only the inputs that were actually consulted: under
-# an explicit --lock-path neither MOUNT nor LANE reaches the derivation, and
-# echoing an inherited-but-unused mount= would misdescribe what was measured.
+# an explicit --lock-path neither WORKTREES nor LANE reaches the derivation, and
+# echoing an inherited-but-unused worktrees= would misdescribe what was measured.
 if [ -n "$LOCK_PATH" ]; then
-    info "warm-lane-lock-guard.sh check: lock=$LOCK  (explicit --lock-path; mount/lane not consulted)"
+    info "warm-lane-lock-guard.sh check: lock=$LOCK  (explicit --lock-path; worktrees/lane not consulted)"
 else
-    info "warm-lane-lock-guard.sh check: mount=$MOUNT  lane=$LANE  lock=$LOCK"
+    info "warm-lane-lock-guard.sh check: worktrees=$WORKTREES  lane=$LANE  lock=$LOCK"
 fi
 
 # ── probe ──────────────────────────────────────────────────────────────────────
@@ -230,20 +257,21 @@ _fail_open() {
 # under `set -e` instead of degrading.
 PROBE_RESULT='IDLE'
 _probe() {
-    # Mount absent: skip the probe entirely rather than deriving a path under a
-    # directory that is not there. Nothing is created — not the mount, not the
-    # lock.
+    # Worktrees dir absent: skip the probe entirely rather than deriving a path
+    # under a directory that is not there. Nothing is created — not the dir, not
+    # the lock.
     #
     # The `-z "$LOCK_PATH"` guard is load-bearing, not defensive noise. An
-    # explicit --lock-path names the inode outright, so MOUNT is not consulted by
-    # the derivation at all — and dark-factory exports REIFY_WARM_LANE_MOUNT
-    # AMBIENTLY on real verify runs. Without this clause a --lock-path caller
-    # inheriting a stale or absent ambient mount would fail-open to IDLE while
-    # holding a perfectly readable lock path: a silent false IDLE on a genuinely
-    # BUSY lane, which is the same silent-no-op failure Block E exists to
-    # prevent, reached through a different door. Pinned by test E6.
-    if [ -z "$LOCK_PATH" ] && [ -n "$MOUNT" ] && [ ! -d "$MOUNT" ]; then
-        _fail_open "mount directory does not exist: $MOUNT."
+    # explicit --lock-path names the inode outright, so WORKTREES is not
+    # consulted by the derivation at all. No producer exports the worktrees
+    # names, but an operator shell may (provision instructs exporting
+    # REIFY_WARM_LANE_MOUNT). Without this clause a --lock-path caller
+    # inheriting a stale or absent value would fail-open to IDLE while holding
+    # a perfectly readable lock path: a silent false IDLE on a genuinely BUSY
+    # lane, which is the same silent-no-op failure Block E exists to prevent,
+    # reached through a different door. Pinned by test E6.
+    if [ -z "$LOCK_PATH" ] && [ -n "$WORKTREES" ] && [ ! -d "$WORKTREES" ]; then
+        _fail_open "worktrees directory does not exist: $WORKTREES."
         return 0
     fi
 

@@ -24,7 +24,7 @@ Each finding also carries its `kind` (the kind's token) and its subject, in two 
 | `PDCHECK` | `PDeliveredCheckPath` | no | `task`: the owning non-terminal task | §2 PDCHECK |
 | `PCITE` | `PManifestCite` | no | `path`: a `docs/prds/**/*.capability-manifest.md` | §2 PCITE |
 | `PPRDSTATUS` | `PPrdStatus` | no | `path`: the PRD (`docs/prds/**.md`) | §2 PPRDSTATUS (batched) |
-| `PLINECITE` | `PLineCite` | no | `path`: the citing file, or `crates/reify-audit/plinecite-baseline.txt` for ledger/scope findings | §2 PLINECITE (grouped per file) |
+| `PLINECITE` | `PLineCite` | no | `path`: the citing file, or `crates/reify-audit/plinecite-baseline.txt` for ledger/scope findings | §1 for the High `line-cite`; §2 PLINECITE for the High `scope-empty` (a root check, then §1) and the Medium kinds |
 | `POLDCORE` | `POldCoreHold` | no | `task` for hold-missed, hold-missed-registration-only and holder-state (the holder); `path` (`docs/notes/old-evaluation-core-hold.toml`) for hold-list-invalid | §2 POLDCORE |
 | none: the dispatcher's kind `unexamined` | the tree-enumerating detector's own | with its detector | `run` | §2 tree-enumeration unexamined note |
 
@@ -127,7 +127,7 @@ After either of the last two, the proposal stays as submitted; report its `task_
 | **PDCHECK** (`delivered_checks` dead path) — Medium `delivered-check-vacuous-absent-path` only | `Repair vacuous delivered_check <check_name> (PDCHECK on task <id>)` |
 | **PCITE** (capability-manifest cite) — Medium `fabricated-cite` | `Fix fabricated manifest cite (PCITE fabricated-cite <name> at <path>)` |
 | **PPRDSTATUS** (PRD status-prose drift) | _(High only: batched escalation via scripts/pprdstatus-escalate.py, no Medium template)_ |
-| **PLINECITE** (hard line cite) — Medium `line-cite` | `De-number line cites in <path> (PLINECITE line-cite)` |
+| **PLINECITE** (hard line cite) — Medium `stale-baseline-entry` and `allow-missing-reason` only | `Regenerate PLINECITE ledger` (one per run); `Add plinecite:allow reason (PLINECITE allow-missing-reason at <path>:<line>)` |
 | **POLDCORE** (old-core hold) | _(High only, plus a logged Low: no Medium template)_ |
 
 **P1/P2 templates:** Substitute `<symbol>` with the symbol name from `finding.evidence` (first reference that names the symbol, or fall back to `finding.summary` if not available). Substitute `<id>` with `finding.subject_key`.
@@ -172,12 +172,12 @@ Every PDOCCOVER finding then records `action_taken: "escalated"` with that one `
 
 **PCITE note:** both kinds are Medium, so PCITE never escalates and never moves the exit code. `fabricated-cite` files a follow-up with the §2 template; take `<name>` and `<path>` from the finding's `FileLine` evidence (`symbol` and `path`; `line` locates the row), never from the summary. The fix is to correct the manifest row, or — when the symbol legitimately lives outside this repo (dark-factory, OCCT) — to add `<!-- pcite:allow — <reason> -->` on that line. `allow-missing-reason` files `Add pcite:allow reason (PCITE allow-missing-reason at <path>:<line>)`, with `<path>` and `<line>` from the same evidence (its `symbol` is null).
 
-**PLINECITE note:** every kind is Medium, so PLINECITE never escalates and never moves the exit code. Per kind:
+**PLINECITE note:** the gate is one-directional, so the kinds split by severity. The merge gate `tests/infra/test_reify_audit_plinecite.sh` holds every High at zero on `main`, so a High in a sweep of `main` means a cite reached it around that gate. Per kind:
 
-- `line-cite` — ONE follow-up per citing file: group the run's `line-cite` findings by `finding.subject_key` and file the §2 template once per group (`<path>` = `finding.subject_key`), listing each cite from its `FileLine` evidence's `symbol`. The fix is to cite the enclosing symbol, after checking that the symbol greps in the target; a deliberate dated cite gets `plinecite:allow — <reason>` on its line. Never re-number: a re-pointed number is reported as new debt.
+- `line-cite` — **High**: new debt the ledger lacks. Route it as every High, through §1. The fix is to cite the enclosing symbol, after checking that the symbol greps in the target; a deliberate dated cite gets `plinecite:allow — <reason>` on its line. Never re-number: a re-pointed number is reported as new debt. When the citing file was moved from a ledgered path, the fix is the `--rename <old-path>=<path>` command the finding's `detail` quotes, which carries the file's rows.
 - `stale-baseline-entry` — ONE follow-up per run, titled `Regenerate PLINECITE ledger`, quoting the shrink-only command `cargo run -p reify-audit --bin plinecite-baseline-gen -- --project-root . --write` (never a stdout redirect into the ledger: the shell truncates it before the generator reads its rows).
 - `allow-missing-reason` — one follow-up per finding, `Add plinecite:allow reason (PLINECITE allow-missing-reason at <path>:<line>)`, with `<path>` and `<line>` from its `FileLine` evidence (its `symbol` is null).
-- `scope-empty` — the run checked nothing, so its result is not a clean bill of health. File no follow-up; re-run with `--project-root` at the git worktree.
+- `scope-empty` — **High**, an infrastructure signal, not debt: no tracked file was in scope, so the run checked nothing and its result is not a clean bill of health. File no follow-up task. First confirm that `--project-root` named a reify checkout: a run pointed anywhere else is a mis-invocation, so re-run it there and route nothing. A `scope-empty` from a reify checkout means PLINECITE's scope no longer matches the tree, which reds the merge gate too, so escalate it through §1 under subject `"audit"`, as PDIAG's `pdiag-census-empty` is.
 
 **PPRDSTATUS note:** every PPRDSTATUS finding is High (both kinds are listed in `references/modes.md` §4), and they are raised as **one batched escalation per run** by running the escalation script, never by calling `escalate_info` here:
 

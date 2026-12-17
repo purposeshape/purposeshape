@@ -1,0 +1,15 @@
+crates/reify-audit/src/c.rs
+crates/reify-audit/tests/t.rs
+crates/reify-audit/x.ri
+docs/notes/n.md
+docs/prds/fixtures/p.ri
+README.md
+tests/prd-gate/fixtures/x.ri
+examples/e.ri
+crates/reify-eval/examples/e.rs
+gui/src-tauri/build.rs
+gui/src/a.js
+gui/src-tauri/sandbox/landlock.py
+hooks/sub/x.sh
+scripts/x.rs
+tests/infra/x.rs

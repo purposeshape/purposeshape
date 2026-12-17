@@ -15,6 +15,7 @@ use crate::test_fixtures::test_uri;
 enum Class {
     MemberSegment,
     LambdaParam,
+    Inherited,
     Comment,
     String,
     None,
@@ -58,6 +59,15 @@ const LAMBDA_SOURCE: &str = "\
 fn area(x: Length) -> Length { x }
 structure S {
     let g = |area| area
+}";
+
+const INHERITED_SOURCE: &str = "\
+fn x(a: Real) -> Real { a }
+trait T {
+    param x : Real = 0.5
+}
+structure def S : T {
+    let y = x
 }";
 
 const COMMENT_SOURCE: &str = "\
@@ -127,6 +137,22 @@ const ROWS: &[Row] = &[
         ]),
     },
     Row {
+        label: "member inherited from a conformed trait, beside a same-named fn",
+        source: INHERITED_SOURCE,
+        cursor: Site {
+            marker: "let y = x",
+            delta: 8,
+            len: 1,
+        },
+        class: Class::Inherited,
+        goto: Some(Site {
+            marker: "param x : Real = 0.5",
+            delta: 0,
+            len: "param x : Real = 0.5".len(),
+        }),
+        refs: None,
+    },
+    Row {
         label: "declaration name inside a comment",
         source: COMMENT_SOURCE,
         cursor: Site {
@@ -183,6 +209,10 @@ fn class_of(target: &CursorTarget<'_>) -> Class {
             binding: ValueBinding::Local(binding),
             ..
         } if binding.kind == BindingKind::LambdaParam => Class::LambdaParam,
+        CursorTarget::ValueUse {
+            binding: ValueBinding::Inherited(_),
+            ..
+        } => Class::Inherited,
         CursorTarget::Trivia(Trivia::Comment) => Class::Comment,
         CursorTarget::Trivia(Trivia::String) => Class::String,
         CursorTarget::None => Class::None,
@@ -259,6 +289,19 @@ fn hover_agrees_with_the_cursor_target() {
                 assert!(
                     !markdown.contains("fn area("),
                     "{}: must not render the shadowed top-level fn, got {markdown}",
+                    row.label
+                );
+            }
+            Class::Inherited => {
+                let markdown = markdown.unwrap_or_else(|| panic!("{}: no hover", row.label));
+                assert!(
+                    markdown.starts_with("```reify\nparam x: "),
+                    "{}: must render the trait's member, got {markdown}",
+                    row.label
+                );
+                assert!(
+                    !markdown.contains("fn x("),
+                    "{}: must not render the same-named top-level fn, got {markdown}",
                     row.label
                 );
             }
@@ -344,7 +387,7 @@ fn completion_agrees_with_the_cursor_target() {
                 "{}: got {context:?}",
                 row.label
             ),
-            Class::LambdaParam | Class::None => assert!(
+            Class::LambdaParam | Class::Inherited | Class::None => assert!(
                 matches!(context, CursorContext::Expression { .. }),
                 "{}: got {context:?}",
                 row.label
