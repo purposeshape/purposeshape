@@ -74,8 +74,31 @@ fn walk_declaration(decl: &reify_ast::Declaration, diagnostics: &mut Vec<Diagnos
         walk_annotations(scope.annotations, diagnostics);
         walk_members(scope.members, diagnostics);
     }
+    // The no-op arm of the match below hand-copies `member_scopes`' list of
+    // the kinds that own a member list. Both matches are exhaustive, so a NEW
+    // declaration kind cannot slip past either; an EXISTING kind that changes
+    // category can. One that gained a member list would have its annotations
+    // walked twice, above and again in its own arm (duplicate DeepDotChain
+    // warnings), and one that lost it would have them walked never. Neither
+    // is a compile error, so pin the two lists together here.
+    debug_assert_eq!(
+        decl.member_scopes().next().is_some(),
+        matches!(
+            decl,
+            Declaration::Structure(_)
+                | Declaration::Occurrence(_)
+                | Declaration::Trait(_)
+                | Declaration::Purpose(_)
+        ),
+        "dot_chain_lint's member-owning arm disagrees with \
+         `Declaration::member_scopes` about which kinds own a member list: \
+         update the `Structure | Occurrence | Trait | Purpose` arm of \
+         `walk_declaration` to match",
+    );
     match decl {
-        // Their annotations and members were walked from `member_scopes` above.
+        // Their annotations and members were walked from `member_scopes`
+        // above. This list must equal the kinds `member_scopes` yields a body
+        // for; the `debug_assert_eq!` above holds it there.
         Declaration::Structure(_)
         | Declaration::Occurrence(_)
         | Declaration::Trait(_)
