@@ -240,6 +240,62 @@ fn word_runs(text: &str) -> impl Iterator<Item = &str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{GitOps, RealGitOps};
+    use reify_test_support::workspace_root::workspace_root;
+    use std::path::Path;
+
+    /// `(path, content)` of each readable capability manifest in `tracked`.
+    fn real_manifests(root: &Path, tracked: &[String]) -> Vec<(String, String)> {
+        tracked
+            .iter()
+            .filter(|p| p.starts_with(MANIFEST_ROOT) && p.ends_with(MANIFEST_SUFFIX))
+            .filter_map(|p| {
+                std::fs::read_to_string(root.join(p))
+                    .ok()
+                    .map(|c| (p.clone(), c))
+            })
+            .collect()
+    }
+
+    /// The cite grammar is silent on failure: a grammar that extracts nothing
+    /// makes the lane report clean. So the real corpus must keep yielding cites
+    /// above a floor (measured 620 segments in 60 manifests at 16de4dd187 —
+    /// floors, never counts), and a known cite must still be extracted.
+    #[test]
+    fn real_manifest_cite_floor_guard() {
+        let root = workspace_root();
+        let tracked = RealGitOps::new(root).ls_files().unwrap_or_else(|e| {
+            panic!("{e} — not a git work-tree; fail rather than pass vacuously")
+        });
+        let manifests = real_manifests(root, tracked.paths());
+
+        let mut segments = 0;
+        let mut citing = 0;
+        for (_, content) in &manifests {
+            let cited: usize = content.lines().map(|l| cited_symbols(l).len()).sum();
+            segments += cited;
+            citing += usize::from(cited > 0);
+        }
+        assert!(
+            segments >= 200 && citing >= 20,
+            "cite grammar yielded {segments} segments across {citing} manifests \
+             (of {} tracked) — below the 200 / 20 floor; fix the grammar, do not \
+             lower the floor",
+            manifests.len()
+        );
+
+        let anchor = "docs/prds/struct-ctor-field-type-conformance.capability-manifest.md";
+        let (_, content) = manifests
+            .iter()
+            .find(|(p, _)| p == anchor)
+            .unwrap_or_else(|| panic!("{anchor} must be a tracked manifest"));
+        assert!(
+            content
+                .lines()
+                .any(|l| cited_symbols(l).contains(&"check_expr_struct_ctor_args")),
+            "the extraction anchor `check_expr_struct_ctor_args` must be cited in {anchor}"
+        );
+    }
 
     #[test]
     fn a_line_without_grep_evidence_cites_nothing() {
