@@ -44,6 +44,7 @@ use self::args::named::{
 pub(crate) mod symbolic_cell_mint;
 pub(crate) mod args;
 pub(crate) mod pose;
+pub(crate) mod query;
 
 #[allow(dead_code)]
 // G-allow: no production caller yet (unit tests in geometry_ops/tests.rs only; the region path calls route_capability directly); wiring it into try_eval_geometry_query per PRD §5.4, or deleting it, is owned by #8192
