@@ -45,7 +45,7 @@ use crate::objective_terms::TermFrame;
 use crate::reference_table::{Reference, ReferenceRead, ReferenceRoot};
 use crate::sub_placement::At;
 use crate::table_affects::{
-    BelowReach, InputsReached, Reach, Reached, Source, SourceAffects, TableAffects,
+    BelowReach, BelowTies, InputsReached, Reach, Reached, Source, SourceAffects, TableAffects,
 };
 use crate::table_reads::Names;
 use crate::table_walk::{
@@ -1248,6 +1248,16 @@ impl<'d> Pass<'d> {
                 .collect(),
             solved: self.solved_record(definition, &order),
             ties: self.ties_record(definition),
+            below_ties: below
+                .iter()
+                .filter_map(|instance| {
+                    let classes = self.classes_record(instance.target?, 1);
+                    (!classes.is_empty()).then(|| BelowTies {
+                        steps: instance.steps.clone(),
+                        classes,
+                    })
+                })
+                .collect(),
             objectives: self.objectives_record(
                 frame,
                 TermFrame::own(definition),
@@ -1293,6 +1303,7 @@ impl<'d> Pass<'d> {
                         .collect(),
                     solved: Vec::new(),
                     ties: Vec::new(),
+                    below_ties: Vec::new(),
                     objectives: self.objectives_record(
                         frame,
                         TermFrame::braces(target, table, definition),

@@ -98,7 +98,7 @@ pub use reference_table::{InstanceQuery, Reference, ReferenceRead, ReferenceRoot
 pub use refusal::SourceRefusal;
 pub use sub_placement::{At, AutoParameter, WrittenAuto};
 pub use table_affects::{
-    ArgumentReads, BelowReach, GuardAffects, InputsReached, ObjectiveAffects, Reach, Reached,
+    ArgumentReads, BelowReach, BelowTies, GuardAffects, InputsReached, ObjectiveAffects, Reach, Reached,
     SolvedUnknown, Source, SourceAffects, TableAffects, TermAffects, UnknownsRead, WrittenValue,
 };
 pub use table_reads::{ArgumentRead, Names, Readable, TableReads, UnlistedUnknown, WrittenReads};

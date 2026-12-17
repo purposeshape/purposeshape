@@ -84,13 +84,17 @@ fn unknowns_a_childs_link_reads_together_are_one_group() {
                   sub x : Pair { p = a   q = b } }\n\
                   structure def OwnerP { let x : Length = auto   let y : Length = auto   \
                   sub pr : Pair { p = x   q = y } }\n\
-                  structure def OwnerM { let x : Length = auto   let y : Length = auto   \
-                  sub m : Mid { a = x   b = y } }\n\
+                  structure def OwnerM { let u : Length = auto   let v : Length = auto   \
+                  sub m : Mid { a = u   b = v } }\n\
                   structure def OwnerC { let x : Length = auto   let y : Length = auto   \
                   sub pr : Pair { p = x   c = y } }\n";
     let both = [vec![member("x"), member("y")]];
     assert_eq!(groups_of(source, "OwnerP"), both);
-    assert_eq!(groups_of(source, "OwnerM"), both);
+    assert_eq!(
+        groups_of(source, "OwnerM"),
+        [vec![member("u"), member("v")]],
+        "`Mid`'s own sub is called `x`, so its writer's unknowns are not"
+    );
     assert_eq!(
         groups_of(source, "OwnerC"),
         [vec![member("x")], vec![member("y")]]
@@ -113,7 +117,7 @@ fn an_unknown_whose_presence_its_group_can_affect_is_marked() {
     let len = argument_auto("b", "len");
     let asm = root_problem(source, "Asm").relation;
     assert_eq!(groups(&asm), [vec![member("x"), len.clone()]]);
-    assert_eq!(asm.groups[0].marked, [len.clone()]);
+    assert_eq!(asm.groups[0].marked, std::slice::from_ref(&len));
     let on = root_problem(source, "AsmOn").relation;
     assert_eq!(groups(&on), [vec![member("x")], vec![len.clone()]]);
     assert!(

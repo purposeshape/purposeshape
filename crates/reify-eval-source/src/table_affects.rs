@@ -42,6 +42,13 @@ pub struct TableAffects {
     /// link. A set of one ties nothing and is not listed. A definition's
     /// table only.
     pub ties: Vec<Names>,
+    /// Each instance one level below whose definition the pass knows, with
+    /// the tie classes of its inputs, a class of one included: each input
+    /// some link inside it, at any depth, can be affected by, with those it
+    /// shares a group with. Two sources reaching inputs of one class share a
+    /// link (specification 1, "Group"), though no constraint of that
+    /// instance's own may count for both. A definition's table only.
+    pub below_ties: Vec<BelowTies>,
     /// Each objective of the table, in table order.
     pub objectives: Vec<ObjectiveAffects>,
     /// Each guard of the table, its braces' guarded arguments' included, by
@@ -83,6 +90,16 @@ impl TableAffects {
     pub fn argument(&self, read: &WrittenValue) -> Option<&ArgumentReads> {
         self.arguments.iter().find(|held| &held.read == read)
     }
+}
+
+/// The tie classes of the inputs of one instance below.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct BelowTies {
+    /// The instance, by typed steps below the table's instance, as
+    /// [`BelowReach::steps`] names it.
+    pub steps: Vec<PathStep>,
+    /// Its classes, each ordered by name, ordered by their first name.
+    pub classes: Vec<Names>,
 }
 
 /// An unknown, and what the solve deciding it is given.

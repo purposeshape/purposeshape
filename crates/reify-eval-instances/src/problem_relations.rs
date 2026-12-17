@@ -37,6 +37,8 @@ use crate::problem::{Problem, UnknownAt};
 use crate::step_map;
 use crate::written_braces::WrittenBraces;
 
+mod groups;
+
 /// The relation of `problem`, listed for an instance whose definition's
 /// table is `table`, given `arguments` and `braces`.
 pub(crate) fn relation_of(
@@ -49,7 +51,7 @@ pub(crate) fn relation_of(
     let braced = braces.map(|braces| &*braces.table.reads().affects);
     let names = Names::of(problem, arguments, braced);
     let reach = |source: &Source| names.reach(own.of(source), braced.and_then(|b| b.of(source)));
-    let unknowns = names
+    let unknowns: Vec<UnknownAffects> = names
         .unknowns
         .iter()
         .map(|(source, unknown)| UnknownAffects {
@@ -65,12 +67,21 @@ pub(crate) fn relation_of(
             reach: reach(source),
         })
         .collect();
-    let objectives = own
+    let objectives: Vec<ObjectiveRelation> = own
         .objectives
         .iter()
         .chain(braced.into_iter().flat_map(|braced| &braced.objectives))
         .map(|objective| names.objective(objective))
         .collect();
+    let groups = groups::of(&groups::Listed {
+        problem,
+        sources: &names.unknowns,
+        unknowns: &unknowns,
+        objectives: &objectives,
+        table,
+        own,
+        braced,
+    });
     let arguments = own
         .arguments
         .iter()
@@ -80,6 +91,7 @@ pub(crate) fn relation_of(
         unknowns,
         inputs,
         objectives,
+        groups,
         arguments,
     }
 }

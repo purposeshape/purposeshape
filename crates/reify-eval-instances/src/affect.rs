@@ -35,6 +35,10 @@ pub struct ProblemRelation {
     pub inputs: Vec<InputAffects>,
     /// Each objective, in the problem's order.
     pub objectives: Vec<ObjectiveRelation>,
+    /// The groups its unknowns fall into, every guard and count taken as
+    /// "present if" (specification 1, "Group"), ordered by their first
+    /// unknown.
+    pub groups: Vec<UnknownGroup>,
     /// What each argument the instance writes for an instance below, and
     /// each of its names that braces it writes read, reads of unknowns (for
     /// the report of a loop, PRD 5.8).
@@ -50,6 +54,14 @@ impl ProblemRelation {
             .map(|listed| &listed.reach)
     }
 
+    /// The group `unknown` is in, where the problem lists it.
+    // G-allow: the planning node declares a solve per group (#11839), and a solve supposes its group's unknowns (ε₂ #11840)
+    pub fn group_of(&self, unknown: &UnknownName) -> Option<&UnknownGroup> {
+        self.groups
+            .iter()
+            .find(|group| group.unknowns.contains(unknown))
+    }
+
     /// What `input` can affect, where the instance is given it.
     // G-allow: a reader composing down the tree follows a child's input by name (the corpus runner's relation_check; ε₂ #11840)
     pub fn of_input(&self, input: &Input) -> Option<&Reach> {
@@ -58,6 +70,20 @@ impl ProblemRelation {
             .find(|given| &given.input == input)
             .map(|given| &given.reach)
     }
+}
+
+/// Unknowns of the problem that share a link, directly or through others
+/// of the group: a constraint that counts for both, own, one level below or
+/// inside an instance both reach, a term of one of the problem's
+/// objectives, or a tie class of an instance below's inputs.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct UnknownGroup {
+    /// Its unknowns, in the problem's order.
+    pub unknowns: Vec<UnknownName>,
+    /// Those of its unknowns whose presence, a guard each is listed under
+    /// or given under, another unknown of the group can affect: such a
+    /// group answers "not built yet" at first (PRD 5.3, 5.12).
+    pub marked: Vec<UnknownName>,
 }
 
 /// An unknown of the problem and what it can affect.

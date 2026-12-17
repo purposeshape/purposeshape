@@ -444,6 +444,37 @@ fn inputs_a_link_inside_reads_together_are_tied_at_any_depth() {
     assert_eq!(ties("Top2"), vec![vec!["r", "s"]]);
 }
 
+/// Each instance below records its inputs' tie classes, a class of one
+/// included, so that an owner's unknowns written into two inputs some link
+/// inside reads together are seen to share it: `OwnerM` writes `u` and `v`
+/// into `Mid`'s `a` and `b`, which `Pair`'s constraint reads together.
+#[test]
+fn an_instance_below_records_its_inputs_tie_classes() {
+    let output = accepted(
+        "structure def Pair { param p : Length   param q : Length = 1mm   \
+         param c : Length = 1mm   constraint p + q <= 10mm   constraint c >= 0mm }\n\
+         structure def Mid { param a : Length   param b : Length   \
+         sub x : Pair { p = a   q = b } }\n\
+         structure def OwnerM { let u : Length = auto   let v : Length = auto   \
+         sub m : Mid { a = u   b = v } }\n",
+    );
+    let owner = affects(&output, "OwnerM");
+    let classes: Vec<(Vec<PathStep>, Vec<Vec<&str>>)> = owner
+        .below_ties
+        .iter()
+        .map(|below| {
+            (
+                below.steps.clone(),
+                below.classes.iter().map(names).collect(),
+            )
+        })
+        .collect();
+    assert_eq!(classes, vec![(vec![step("m")], vec![vec!["a", "b"]])]);
+    let at_m = |unknown: &str| input_names(inputs_at(reach(owner, &member(unknown)), &[step("m")]));
+    assert_eq!(at_m("u"), vec!["a"]);
+    assert_eq!(at_m("v"), vec!["b"]);
+}
+
 /// objective-that-ties-claimed-unknowns-leaves-each-not-unique: each rib's
 /// thickness reaches `minimize` through the rib's `pub let mass`, a
 /// parameter given by the use site's `auto`, so it is read directly; the

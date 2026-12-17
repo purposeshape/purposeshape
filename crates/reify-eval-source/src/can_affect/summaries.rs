@@ -297,10 +297,16 @@ impl<'d> Pass<'d> {
     /// The tie classes of `definition`'s parameters that tie two or more,
     /// by their first name.
     pub(super) fn ties_record(&self, definition: &Definition) -> Vec<Names> {
+        self.classes_record(definition, 2)
+    }
+
+    /// The tie classes of `definition`'s parameters of `least` names or
+    /// more, by their first name.
+    pub(super) fn classes_record(&self, definition: &Definition, least: usize) -> Vec<Names> {
         let mut ties: Vec<Names> = self
             .classes(definition)
             .into_iter()
-            .filter(|class| class.len() >= 2)
+            .filter(|class| class.len() >= least)
             .map(|class| {
                 let mut names = Names::default();
                 for name in &class {
