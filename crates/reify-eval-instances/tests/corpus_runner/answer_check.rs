@@ -176,7 +176,10 @@ fn host_class(class: UndeterminedClass) -> Class {
 
 #[cfg(test)]
 mod tests {
-    use reify_eval_instances::HostAnswer;
+    use reify_eval_instances::{
+        AnswerFailure, HostAnswer, InstanceFailure, SolveFailure, UnbuiltSolve,
+    };
+    use reify_eval_source::MemberKind;
     use serde::Deserialize;
 
     use super::mismatch;
@@ -252,6 +255,47 @@ mod tests {
             ("problem = { unknowns = [] }", "#12087"),
             (r#"identical_to = "Asm.d""#, "#12085"),
             (r#"not_identical_to = "Asm.d""#, "#12085"),
+        ] {
+            names_leaf(&form(body), leaf);
+        }
+    }
+
+    #[test]
+    fn a_bare_not_built_yet_row_is_met_by_a_solve_s_not_built_yet() {
+        let row = form(r#"failure = "not-built-yet""#);
+        let not_built_yet = HostAnswer::Failed(AnswerFailure::Solve(SolveFailure::NotBuiltYet {
+            kind: UnbuiltSolve::Solve,
+        }));
+        assert_eq!(mismatch(&row, &not_built_yet), None);
+        for missed in [
+            HostAnswer::Failed(AnswerFailure::Instance(InstanceFailure::NoKindSupplied {
+                member: MemberKind::Constraint,
+                under_guard: false,
+            })),
+            HostAnswer::Failed(AnswerFailure::Blocked),
+        ] {
+            assert!(
+                mismatch(&row, &missed).is_some(),
+                "a bare not-built-yet is not met by {missed:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_failure_row_pinning_more_than_its_code_names_the_leaf_that_compares_it() {
+        for (body, leaf) in [
+            (
+                r#"failure = { code = "not-built-yet", task = 11864, kind = "an unknown whose presence another unknown of its own group can affect" }"#,
+                "#11839",
+            ),
+            (
+                r#"failure = { code = "not-built-yet", objectives = ["minimize self.t"] }"#,
+                "#11842",
+            ),
+            (
+                r#"failure = { code = "blocked", blocked_by = "Asm.y" }"#,
+                "#11843",
+            ),
         ] {
             names_leaf(&form(body), leaf);
         }

@@ -33,3 +33,6 @@ tempfile.workspace = true
 # Self-pull with the test-solver feature so the corpus runner can load its
 # entries with the test solver registered.
 reify-eval-instances = { path = ".", features = ["test-solver"] }
+# The solve crate, whose kinds the corpus runner's host registers (PRD
+# solve-on-the-core 5.1). A cycle through a dev-dependency only.
+reify-eval-solve.workspace = true
