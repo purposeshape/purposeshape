@@ -96,6 +96,7 @@
       "packages": [
         "reify-eval",
         "reify-eval-instances",
+        "reify-eval-solve",
         "reify-eval-source",
         "reify-mesh-morph",
         "reify-runtime",
