@@ -93,7 +93,8 @@ pub enum ComputeOutcome {
     /// The computation failed; no result value is available.
     Failed {
         /// Diagnostics describing the failure.  At least one is a
-        /// `Severity::Error`, debug-asserted by [`ComputeOutcome::failed`].
+        /// `Severity::Error`, debug-asserted when built through
+        /// [`ComputeOutcome::failed`]; a hand-built literal is not asserted.
         /// The one exception is the quiet Failed (no diagnostics) for an
         /// input not yet resolved or hydrated.
         diagnostics: Vec<Diagnostic>,

@@ -153,14 +153,15 @@ GRID_INDEX = re.compile(
 # it clones them. Every metadata copy copies the axes, so this counts one hit
 # per hand-built copy of a SampledField's grid.
 GRID_METADATA_COPY = re.compile(r"\baxis_grids\s*:\s*[A-Za-z_]\w*(?:\.\w+)*\.axis_grids\b")
-# A `ComputeOutcome::Failed {` literal, or a call of the ComputeOutcome::failed
-# constructor. The literal's look-arounds skip a pattern, not a construction: the
-# path a `let` binds, or a one-line body that ends in a rest `..` or is followed by
-# `=>`, `=` or `|`.
+# A `ComputeOutcome::Failed {` literal, or the ComputeOutcome::failed constructor,
+# called or passed point-free (`r.map_err(ComputeOutcome::failed)`). The literal's
+# look-arounds skip a pattern, not a construction: the path a `let` binds, or a
+# one-line body that ends in a rest `..` or is followed by `=>`, `=` or `|`. The
+# constructor's closing word boundary keeps `failed_quietly` out of it.
 FAILED_LITERAL = (r"(?<!\blet )(?<!\blet crate::)\bComputeOutcome::Failed\s*\{"
                   r"(?![^{}]*\.\.\s*\})(?![^{}]*\}\s*(?:=>|=(?!=)|\|))")
-FAILED_CONSTRUCTOR_CALL = r"\bComputeOutcome::failed\s*\("
-INLINE_FAILED = re.compile(FAILED_LITERAL + "|" + FAILED_CONSTRUCTOR_CALL)
+FAILED_CONSTRUCTOR = r"\bComputeOutcome::failed\b"
+INLINE_FAILED = re.compile(FAILED_LITERAL + "|" + FAILED_CONSTRUCTOR)
 
 
 def result_type_write(structure):
@@ -283,14 +284,16 @@ def result_type_literal_row(production, row_id, structure, owner, lowered_by):
 # every row's lowered_by carries so that each printed row states it.
 FAILURE_POINT_SHAPE = (
     "cap: the file's one non-decode failure function (a `ComputeOutcome::Failed {` "
-    "literal or `ComputeOutcome::failed(` call), plus at most one quiet "
-    "empty-diagnostics Failed for an input not yet hydrated; decode failures go "
-    "through InputDecodeError::into_failed under stdlib_inputs/, which no row scans; "
-    "a new solver family arrives as a new entry at 1/1")
+    "literal, or a `ComputeOutcome::failed` call or reference); decode failures, "
+    "quiet ones included, go through InputDecodeError::into_failed under "
+    "stdlib_inputs/, which no row scans; a new solver family arrives as a new entry "
+    "at 1/1")
+# The one file whose cap admits a second, quiet Failed: κ's pre-hydration guard has
+# no decode error to carry, so it stays a literal beside the family's one site.
 ELASTIC_STATIC_FAILURE_POINTS = (
     "target 2 is λ #9118's one RouteFailure→ComputeOutcome site (factoring PRD C3 "
-    "inv 2) plus κ #9102's body pre-hydration quiet Failed (C1 inv 3, "
-    "BodyDecode::NotYetRealized); above target, κ #9102 removes the AsPrintedZones "
+    "inv 2) plus, for this file only, κ #9102's one quiet empty-diagnostics Failed "
+    "for a body not yet hydrated (C1 inv 3, BodyDecode::NotYetRealized); above target, κ #9102 removes the AsPrintedZones "
     "degraded-field quiet Failed (the Field row decodes through into_failed), "
     "λ #9118 routes the ShellTooThick refusal and fea_failure_outcome through its one "
     "site, λ #9118 and μ #9119 route the accrued route-Error refusal there, and "
@@ -462,6 +465,10 @@ class EveryRowHasAFlagClearFixture(TempRoot):
     def test_every_extra_counted_case_names_a_decoded_param_row(self):
         row_ids = {row_id for row_id, _, _ in DECODED_PARAMS}
         self.assertLessEqual(set(DECODED_PARAM_EXTRA_COUNTED), row_ids)
+
+    def test_every_extra_counted_case_names_an_inline_failed_row(self):
+        row_ids = {row_id for row_id, *_ in INLINE_FAILED_ROWS}
+        self.assertLessEqual(set(INLINE_FAILED_EXTRA_COUNTED), row_ids)
 
 
 class ScanSet(TempRoot):
@@ -787,6 +794,9 @@ INLINE_FAILED_COUNTED = ((2, Case(rust_fn(
         "    let r = ComputeOutcome::failed(",
         "        diagnostics,",
         "    );"))),
+    (2, Case(rust_fn(
+        "    let o = r.unwrap_or_else(ComputeOutcome::failed);",
+        "    let p = q.map_err(crate::ComputeOutcome::failed);"))),
 )
 # A Failed in a child of shell_extract_compute.rs is the shell-extract row's too.
 INLINE_FAILED_EXTRA_COUNTED = {
