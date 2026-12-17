@@ -11,20 +11,34 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import type { MeshData } from '../../types';
 import type { FeaDiagnosticInfo } from '../../types';
+// Static import of the subject: see docs/notes/gui-vitest-shared-workers.md (Rules for gui test authors).
+import { createDiagnosticOverlay } from '../../viewport/feaDiagnosticOverlay';
 
 // ─── Track mock instances ────────────────────────────────────────────────────
+// Held in vi.hoisted so they are initialised before the hoisted vi.mock
+// factory that closes over them.
 
-const mockArrowHelperInstances: any[] = [];
-const mockLineSegmentsInstances: any[] = [];
-const mockGroupInstances: any[] = [];
-const mockGeometryInstances: any[] = [];
-const mockMaterialInstances: any[] = [];
-const mockSceneAdd = vi.fn();
-const mockSceneRemove = vi.fn();
+const {
+  mockArrowHelperInstances,
+  mockLineSegmentsInstances,
+  mockGroupInstances,
+  mockGeometryInstances,
+  mockMaterialInstances,
+  mockSceneAdd,
+  mockSceneRemove,
+} = vi.hoisted(() => ({
+  mockArrowHelperInstances: [] as any[],
+  mockLineSegmentsInstances: [] as any[],
+  mockGroupInstances: [] as any[],
+  mockGeometryInstances: [] as any[],
+  mockMaterialInstances: [] as any[],
+  mockSceneAdd: vi.fn(),
+  mockSceneRemove: vi.fn(),
+}));
 
 // ─── Mock three ──────────────────────────────────────────────────────────────
 
-vi.mock('three', async () => {
+vi.mock('three', () => {
   class MockVector3 {
     x: number; y: number; z: number;
     constructor(x = 0, y = 0, z = 0) { this.x = x; this.y = y; this.z = z; }
@@ -149,12 +163,10 @@ describe('createDiagnosticOverlay', () => {
     mockMaterialInstances.length = 0;
     mockSceneAdd.mockClear();
     mockSceneRemove.mockClear();
-    vi.resetModules();
   });
 
-  it('sync([Unconstrained{6 modes}]) adds a Group to the scene with renderOrder > 0', async () => {
+  it('sync([Unconstrained{6 modes}]) adds a Group to the scene with renderOrder > 0', () => {
     // RED: stub sync() does nothing.
-    const { createDiagnosticOverlay } = await import('../../viewport/feaDiagnosticOverlay');
     const overlay = createDiagnosticOverlay(mockScene);
     overlay.sync([unconstrainedDiag], [makeMesh()]);
 
@@ -163,9 +175,8 @@ describe('createDiagnosticOverlay', () => {
     expect(addedGroup.renderOrder).toBeGreaterThan(0);
   });
 
-  it('sync([Unconstrained{6 modes}]) creates exactly 6 ArrowHelpers in the Group', async () => {
+  it('sync([Unconstrained{6 modes}]) creates exactly 6 ArrowHelpers in the Group', () => {
     // RED: stub creates no ArrowHelpers.
-    const { createDiagnosticOverlay } = await import('../../viewport/feaDiagnosticOverlay');
     const overlay = createDiagnosticOverlay(mockScene);
     overlay.sync([unconstrainedDiag], [makeMesh()]);
 
@@ -174,9 +185,8 @@ describe('createDiagnosticOverlay', () => {
     expect(group.children).toHaveLength(6);
   });
 
-  it('sync([ProblemElements{ids}]) adds a Group to the scene containing a LineSegments', async () => {
+  it('sync([ProblemElements{ids}]) adds a Group to the scene containing a LineSegments', () => {
     // RED: stub sync() does nothing.
-    const { createDiagnosticOverlay } = await import('../../viewport/feaDiagnosticOverlay');
     const overlay = createDiagnosticOverlay(mockScene);
     overlay.sync([problemElementsDiag], [makeMesh()]);
 
@@ -186,9 +196,8 @@ describe('createDiagnosticOverlay', () => {
     expect(group.children).toContain(mockLineSegmentsInstances[0]);
   });
 
-  it('sync([ProblemElements]) uses a red LineBasicMaterial', async () => {
+  it('sync([ProblemElements]) uses a red LineBasicMaterial', () => {
     // RED: stub creates no materials.
-    const { createDiagnosticOverlay } = await import('../../viewport/feaDiagnosticOverlay');
     const overlay = createDiagnosticOverlay(mockScene);
     overlay.sync([problemElementsDiag], [makeMesh()]);
 
@@ -197,9 +206,8 @@ describe('createDiagnosticOverlay', () => {
     expect(mockMaterialInstances[0].color).toBe(0xff0000);
   });
 
-  it('sync([Unconstrained, ProblemElements]) Group contains both arrows and LineSegments', async () => {
+  it('sync([Unconstrained, ProblemElements]) Group contains both arrows and LineSegments', () => {
     // RED: stub creates nothing.
-    const { createDiagnosticOverlay } = await import('../../viewport/feaDiagnosticOverlay');
     const overlay = createDiagnosticOverlay(mockScene);
     overlay.sync([unconstrainedDiag, problemElementsDiag], [makeMesh()]);
 
@@ -207,9 +215,8 @@ describe('createDiagnosticOverlay', () => {
     expect(mockLineSegmentsInstances.length).toBeGreaterThan(0);
   });
 
-  it('sync([]) adds nothing to the scene (empty diagnostics clears overlay)', async () => {
+  it('sync([]) adds nothing to the scene (empty diagnostics clears overlay)', () => {
     // An empty diagnostics list should clear any prior overlay (not add a new Group).
-    const { createDiagnosticOverlay } = await import('../../viewport/feaDiagnosticOverlay');
     const overlay = createDiagnosticOverlay(mockScene);
     overlay.sync([], [makeMesh()]);
 
@@ -224,10 +231,9 @@ describe('createDiagnosticOverlay', () => {
     }
   });
 
-  it('sync([UnresolvedSelector]) renders NO geometry (list-only, data-deferred)', async () => {
+  it('sync([UnresolvedSelector]) renders NO geometry (list-only, data-deferred)', () => {
     // UnresolvedSelector is display-only in the panel; no geometry rendered.
     // RED: stub does nothing.
-    const { createDiagnosticOverlay } = await import('../../viewport/feaDiagnosticOverlay');
     const overlay = createDiagnosticOverlay(mockScene);
     overlay.sync([unresolvedDiag], [makeMesh()]);
 
@@ -236,9 +242,8 @@ describe('createDiagnosticOverlay', () => {
     expect(mockLineSegmentsInstances).toHaveLength(0);
   });
 
-  it('a second sync() replaces (not accumulates) prior overlay objects', async () => {
+  it('a second sync() replaces (not accumulates) prior overlay objects', () => {
     // sync() called twice: second call should remove the first Group before adding a new one.
-    const { createDiagnosticOverlay } = await import('../../viewport/feaDiagnosticOverlay');
     const overlay = createDiagnosticOverlay(mockScene);
 
     overlay.sync([unconstrainedDiag], [makeMesh()]);
@@ -254,9 +259,8 @@ describe('createDiagnosticOverlay', () => {
     expect(mockSceneAdd).toHaveBeenCalled();
   });
 
-  it('dispose() removes the overlay Group from the scene', async () => {
+  it('dispose() removes the overlay Group from the scene', () => {
     // RED: stub dispose() does nothing.
-    const { createDiagnosticOverlay } = await import('../../viewport/feaDiagnosticOverlay');
     const overlay = createDiagnosticOverlay(mockScene);
     overlay.sync([unconstrainedDiag], [makeMesh()]);
     mockSceneRemove.mockClear();
@@ -266,9 +270,8 @@ describe('createDiagnosticOverlay', () => {
     expect(mockSceneRemove).toHaveBeenCalled();
   });
 
-  it('dispose() frees geometry and material resources', async () => {
+  it('dispose() frees geometry and material resources', () => {
     // RED: stub dispose() does nothing.
-    const { createDiagnosticOverlay } = await import('../../viewport/feaDiagnosticOverlay');
     const overlay = createDiagnosticOverlay(mockScene);
     overlay.sync([problemElementsDiag], [makeMesh()]);
     const geomsBefore = [...mockGeometryInstances];
@@ -286,7 +289,7 @@ describe('createDiagnosticOverlay', () => {
 
   // ── element_index precise-path (task #4883, step-9) ────────────────────────
 
-  it('sync([ProblemElements{ids:[20]}]) with element_index mesh outlines ONLY the matching face (18 positions)', async () => {
+  it('sync([ProblemElements{ids:[20]}]) with element_index mesh outlines ONLY the matching face (18 positions)', () => {
     /**
      * 2-triangle mesh with element_index.  element_index[0]=10, element_index[1]=20.
      * ProblemElements.ids = [20] → only face 1 (element 20) should be outlined.
@@ -294,7 +297,6 @@ describe('createDiagnosticOverlay', () => {
      * RED: sync() calls problemElementOutlinePositions(meshes) (1-arg, coarse)
      * → emits both faces → position array length 36, not 18.
      */
-    const { createDiagnosticOverlay } = await import('../../viewport/feaDiagnosticOverlay');
     const overlay = createDiagnosticOverlay(mockScene);
 
     const meshWithElementIndex: MeshData = {
