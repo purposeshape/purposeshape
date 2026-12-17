@@ -8,7 +8,10 @@
 #
 # This script is idempotent — safe to run repeatedly.
 # Called by: orchestrator verification, hooks/project-checks.
-# Usage: tree-sitter-generate.sh [--force]
+# Usage: tree-sitter-generate.sh [--force | --check]
+#
+# --check exits 0 iff src/ is current (_stamp_is_current), 1 otherwise; it takes
+# no lock, writes nothing and needs no CLI.
 
 set -euo pipefail
 
@@ -16,6 +19,8 @@ FORCE=false
 if [ "${1:-}" = "--force" ]; then
     FORCE=true
 fi
+CHECK=false
+if [ "${1:-}" = "--check" ]; then CHECK=true; fi
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 TS_DIR="$(cd "$SCRIPT_DIR/../tree-sitter-reify" && pwd)"
@@ -186,6 +191,18 @@ _write_stamps() {
     printf '%s\n' "$manifest" > "src/.tmp-$$-generated_outputs" || return 1
     mv -f "src/.tmp-$$-generated_outputs" "$OUTPUTS_STAMP_FILE" || return 1
 }
+
+# --check: answer currency with the one predicate and stop, before the CLI
+# guard and the lock, so it is read-only and CLI-free. A hasher failure leaves
+# GRAMMAR_HASH empty, which _stamp_is_current reads as stale (fail-closed).
+if [ "$CHECK" = true ]; then
+    if _stamp_is_current; then
+        echo "tree-sitter: up to date (grammar.js unchanged)"
+        exit 0
+    fi
+    echo "tree-sitter: src/ is stale; run scripts/tree-sitter-generate.sh" >&2
+    exit 1
+fi
 
 # Staleness check: skip generation if both stamps agree with the tree on disk.
 # --force bypasses this check entirely.
