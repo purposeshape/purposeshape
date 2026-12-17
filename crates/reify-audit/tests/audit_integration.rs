@@ -302,7 +302,7 @@ mod tests {
             .with_tasks(task_metadata)
             .at_time(NOW);
 
-        let p5_findings = p5_phantom_done::check(&ctx);
+        let p5_findings = p5_phantom_done::check(&ctx).0;
         let p1_findings = p1_producer_orphan::check(&ctx);
         let p2_findings = p2_consumer_stub::check(&ctx);
 
@@ -568,7 +568,7 @@ mod tests {
             .with_runs_db(runs_db(conn))
             .with_tasks(task_metadata);
 
-        let findings = p5_phantom_done::check(&ctx);
+        let findings = p5_phantom_done::check(&ctx).0;
         assert_eq!(
             findings.len(),
             1,

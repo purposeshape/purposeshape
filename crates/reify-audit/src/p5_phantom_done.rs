@@ -443,7 +443,7 @@ pub fn live_path_run_unexamined(ctx: &AuditContext, reason: &str) -> Option<Find
 mod tests {
     use super::*;
     use crate::{DoneProvenance, MockGitOps, MockJCodemunchOps};
-    use rusqlite::Connection;
+    use rusqlite::{Connection, OptionalExtension};
     use std::collections::HashMap;
     use std::path::PathBuf;
 
@@ -507,6 +507,119 @@ mod tests {
         assert!(
             findings.is_empty(),
             "empty-files done task must yield no findings; got {findings:?}"
+        );
+    }
+
+    /// The runs.db `events` schema the binary reads, spelled as
+    /// tests/common/schema.rs's `RUNS_DB_SCHEMA` spells it.
+    const RUNS_DB_SCHEMA: &str = "CREATE TABLE events (task_id TEXT, event_type TEXT);";
+
+    /// An in-memory runs.db holding [`RUNS_DB_SCHEMA`] and no rows.
+    fn seeded_runs_db() -> Connection {
+        let conn = Connection::open_in_memory().expect("open in-memory runs.db");
+        conn.execute_batch(RUNS_DB_SCHEMA).expect("create events table");
+        conn
+    }
+
+    fn insert_event(conn: &Connection, task_id: &str, event_type: &str) {
+        conn.execute(
+            "INSERT INTO events (task_id, event_type) VALUES (?, ?)",
+            rusqlite::params![task_id, event_type],
+        )
+        .expect("insert an event row");
+    }
+
+    fn insert_task_completed_event(conn: &Connection, task_id: &str) {
+        insert_event(conn, task_id, "task_completed");
+    }
+
+    /// Pins both clauses of the production query ([`PRODUCTION_QUERY`])
+    /// against the seeded runs.db schema ([`RUNS_DB_SCHEMA`]).
+    ///
+    /// Three assertions together enforce the full contract:
+    /// 1. **Positive case** — `('test-task', 'task_completed')` row → `Some(1)`.
+    ///    Confirms the query prepares and executes against the seeded schema.
+    /// 2. **Negative-case 1** — querying for `'missing-task'` → `None`.
+    ///    Pins `task_id = ?`: no row exists with that task_id, so the bind
+    ///    parameter must be enforced.
+    /// 3. **Negative-case 2** — querying for `'other-task'` (which has a
+    ///    `'task_started'` row) → `None`.  Pins `AND event_type = 'task_completed'`:
+    ///    if that clause is dropped, the query matches the `task_started` row and
+    ///    returns `Some(1)`, failing this assertion.
+    ///
+    /// Fails if the schema or the query string drift apart (column rename, type
+    /// swap, query rewrite). Column additions do not fail this test (they'd be
+    /// caught by future detectors' own tests when they add the columns they need).
+    #[test]
+    fn runs_db_schema_pin() {
+        let conn = seeded_runs_db();
+        insert_task_completed_event(&conn, "test-task");
+        // Also seed a row with a different task_id AND a different event_type
+        // ('task_started'). This is the control row for the event_type-filter
+        // assertion below.
+        insert_event(&conn, "other-task", "task_started");
+
+        let mut stmt = conn
+            .prepare(PRODUCTION_QUERY)
+            .expect("production query must prepare against seeded schema");
+        let found: Option<i64> = stmt
+            .query_row(["test-task"], |r| r.get(0))
+            .optional()
+            .expect("query_row");
+        assert_eq!(found, Some(1));
+
+        // Negative-case 1 — task_id bind parameter:
+        // 'missing-task' has no row at all, so the query returns None regardless
+        // of event_type.  Pins `task_id = ?`.
+        let not_found: Option<i64> = stmt
+            .query_row(["missing-task"], |r| r.get(0))
+            .optional()
+            .expect("query_row negative case");
+        assert_eq!(not_found, None);
+
+        // Negative-case 2 — event_type filter:
+        // 'other-task' has a row, but its event_type is 'task_started', not
+        // 'task_completed'.  The query must return None, confirming
+        // `AND event_type = 'task_completed'` is enforced.  If that clause is
+        // dropped from PRODUCTION_QUERY, the unfiltered query matches the
+        // 'task_started' row and returns Some(1), failing this assertion.
+        let other_event_type: Option<i64> = stmt
+            .query_row(["other-task"], |r| r.get(0))
+            .optional()
+            .expect("query_row event_type filter case");
+        assert_eq!(other_event_type, None);
+    }
+
+    /// Schema pin for the sweep's batched runs.db query, held to the seeded
+    /// schema the way `runs_db_schema_pin` holds `PRODUCTION_QUERY`: it must
+    /// list each task with a `task_completed` event exactly once, and nothing
+    /// else — not a task with only another event type, and not a NULL id.
+    #[test]
+    fn runs_db_completed_tasks_query_pin() {
+        let conn = seeded_runs_db();
+        insert_task_completed_event(&conn, "a");
+        insert_task_completed_event(&conn, "a");
+        insert_task_completed_event(&conn, "b");
+        insert_event(&conn, "c", "task_started");
+        conn.execute(
+            "INSERT INTO events (task_id, event_type) VALUES (NULL, 'task_completed')",
+            [],
+        )
+        .expect("insert a NULL-id event");
+
+        let mut stmt = conn
+            .prepare(PRODUCTION_COMPLETED_TASKS_QUERY)
+            .expect("the batched query must prepare against the seeded schema");
+        let rows: Vec<String> = stmt
+            .query_map([], |r| r.get(0))
+            .expect("query_map")
+            .collect::<Result<_, _>>()
+            .expect("every row decodes as a task id");
+        let completed: std::collections::HashSet<String> = rows.iter().cloned().collect();
+        assert_eq!(rows.len(), completed.len(), "each task is listed once; got {rows:?}");
+        assert_eq!(
+            completed,
+            ["a", "b"].map(str::to_string).into_iter().collect(),
         );
     }
 }
