@@ -1,6 +1,6 @@
 //! Read-only introspection of the compiled stdlib prelude.
 
-use reify_compiler::TopologyTemplate;
+use reify_compiler::{TopologyTemplate, ValueCellKind};
 use reify_core::Type;
 
 /// The compiled prelude template named `template_name`.
@@ -11,6 +11,22 @@ pub fn template(template_name: &str) -> &'static TopologyTemplate {
         .iter()
         .find_map(|m| reify_compiler::find_template(&m.templates, template_name))
         .unwrap_or_else(|| panic!("prelude has no template {template_name}"))
+}
+
+/// The fields the prelude structure `structure` declares: its compiled
+/// template's `param` members, in declaration order. Derived members (`let`)
+/// are not fields. This is the filter the Engine applies when it registers a
+/// structure's field layout (`populate_structure_registry`), so a test that
+/// cannot reach an Engine reads the same declared field set.
+///
+/// Panics naming `structure` when the prelude has no template by that name.
+pub fn declared_fields(structure: &str) -> Vec<&'static str> {
+    template(structure)
+        .value_cells
+        .iter()
+        .filter(|c| matches!(c.kind, ValueCellKind::Param))
+        .map(|c| c.id.member.as_str())
+        .collect()
 }
 
 /// The DECLARED type of `<template>.<member>`, read straight off the compiled
@@ -70,7 +86,10 @@ mod tests {
     /// order `crates/reify-compiler/stdlib/dynamics.ri` declares them.
     #[test]
     fn declared_fields_lists_a_structures_params_in_declaration_order() {
-        assert_eq!(declared_fields("MassProperties"), ["mass", "com", "inertia"]);
+        assert_eq!(
+            declared_fields("MassProperties"),
+            ["mass", "com", "inertia"]
+        );
     }
 
     /// `ThreadSpec` (`crates/reify-compiler/stdlib/ports_mechanical.ri`)
@@ -83,7 +102,12 @@ mod tests {
             fields.contains(&"nominal_diameter") && fields.contains(&"pitch"),
             "ThreadSpec's params must be listed; got {fields:?}"
         );
-        for derived in ["minor_diameter", "pitch_diameter", "tap_drill", "clearance_hole"] {
+        for derived in [
+            "minor_diameter",
+            "pitch_diameter",
+            "tap_drill",
+            "clearance_hole",
+        ] {
             assert!(
                 !fields.contains(&derived),
                 "ThreadSpec's let member {derived} is not a declared field; got {fields:?}"

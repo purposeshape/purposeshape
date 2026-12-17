@@ -5,7 +5,12 @@
 //! It and [`disposition_partition`], C1′'s check that a producer's
 //! field-disposition declaration partitions the same fields
 //! (`docs/prds/v0_6/result-field-vacuity-closure.md` §4), are INV-PD-2's
-//! test-side checks of a result structure's declared field set.
+//! test-side checks of a result structure's declared field set. Each reads
+//! that set from one of two sources: an Engine's [`StructureRegistry`]
+//! ([`key_set_parity`], [`disposition_partition`]), or the compiled prelude's
+//! structure templates ([`prelude_key_set_parity`],
+//! [`prelude_disposition_partition`]) for a crate whose tests cannot reach an
+//! Engine.
 
 use std::collections::BTreeSet;
 use std::fmt;
@@ -15,8 +20,11 @@ use reify_ir::field_disposition::{
     FieldDispositionDeclaration, FieldDispositionPartitionError, UndeclaredWrite,
 };
 use reify_ir::{
-    MATERIALIZED_ANNOTATIONS_KEY, SOURCE_SPAN_KEY, StructureMeta, StructureRegistry, Value,
+    MATERIALIZED_ANNOTATIONS_KEY, SOURCE_SPAN_KEY, StructureInstanceData, StructureMeta,
+    StructureRegistry, Value,
 };
+
+use crate::stdlib_prelude::declared_fields;
 
 /// The engine's overlay keys: attached to an evaluated instance's fields map,
 /// never declared by its structure.
@@ -75,10 +83,48 @@ pub fn key_set_parity(
     value: &Value,
     undeclared_writes: &[UndeclaredWrite],
 ) -> Result<(), KeySetMismatch> {
-    let Value::StructureInstance(data) = value else {
-        panic!("key_set_parity needs a StructureInstance, got {value:?}");
-    };
+    let data = structure_instance("key_set_parity", value);
     let declared_names = declared_field_names(registered_meta(registry, &data.type_name));
+    key_set_parity_against(&declared_names, data, undeclared_writes)
+}
+
+/// [`key_set_parity`] with the declared field set read from the compiled
+/// prelude's template for `value`'s structure
+/// ([`declared_fields`]), for a crate whose tests cannot reach an Engine
+/// registry.
+///
+/// # Panics
+///
+/// When `value` is not a `Value::StructureInstance`, or the prelude has no
+/// template for its structure.
+pub fn prelude_key_set_parity(
+    value: &Value,
+    undeclared_writes: &[UndeclaredWrite],
+) -> Result<(), KeySetMismatch> {
+    let data = structure_instance("prelude_key_set_parity", value);
+    key_set_parity_against(&declared_fields(&data.type_name), data, undeclared_writes)
+}
+
+/// The instance `value` carries.
+///
+/// # Panics
+///
+/// When `value` is not a `Value::StructureInstance`, naming `check`.
+fn structure_instance<'v>(check: &str, value: &'v Value) -> &'v StructureInstanceData {
+    let Value::StructureInstance(data) = value else {
+        panic!("{check} needs a StructureInstance, got {value:?}");
+    };
+    data
+}
+
+/// The written-vs-declared rule both [`key_set_parity`] and
+/// [`prelude_key_set_parity`] apply, against `declared_names`, the fields
+/// `data`'s structure declares.
+fn key_set_parity_against(
+    declared_names: &[&str],
+    data: &StructureInstanceData,
+    undeclared_writes: &[UndeclaredWrite],
+) -> Result<(), KeySetMismatch> {
     let declared: BTreeSet<&str> = declared_names.iter().copied().collect();
     let written: BTreeSet<&str> = data
         .fields
@@ -103,7 +149,7 @@ pub fn key_set_parity(
     let mut stale_undeclared_writes: Vec<UndeclaredWrite> = entries
         .into_iter()
         .filter(|entry| {
-            entry.check_undeclared(&declared_names).is_err() || !written.contains(entry.field)
+            entry.check_undeclared(declared_names).is_err() || !written.contains(entry.field)
         })
         .copied()
         .collect();
@@ -138,6 +184,20 @@ pub fn disposition_partition(
 ) -> Result<(), Box<FieldDispositionPartitionError>> {
     let meta = registered_meta(registry, decl.structure);
     decl.check_partition(&declared_field_names(meta))
+}
+
+/// [`disposition_partition`] with the declared field set read from the
+/// compiled prelude's template for `decl.structure` ([`declared_fields`]),
+/// for a crate whose tests cannot reach an Engine registry.
+///
+/// # Panics
+///
+/// When the prelude has no template for `decl.structure`: a broken test
+/// precondition, not a partition failure.
+pub fn prelude_disposition_partition(
+    decl: &FieldDispositionDeclaration,
+) -> Result<(), Box<FieldDispositionPartitionError>> {
+    decl.check_partition(&declared_fields(decl.structure))
 }
 
 /// `structure`'s metadata in `registry`.
