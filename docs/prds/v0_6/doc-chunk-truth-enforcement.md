@@ -67,6 +67,51 @@ New module `crates/reify-audit/src/pdoccover.rs` + `--pattern PDOCCOVER` CLI arm
 
 **Build-time generation of chunk signature tables from compiler registries.** No machine-readable builtin-signature registry exists: the `units.rs` registries are name-only; `crates/reify-compiler/src/builtin_signatures.rs` is a partial per-arg dimension checker (topology-selector family only); `reify-doc-build::build_stdlib_doc_model` covers only `.ri`-defined stdlib items via CompiledModule, not the Rust builtin arms where the drift lives (real arities are buried in match-arm code with ad-hoc error strings, e.g. "rotate() expects 2 or 5 arguments"). A true signature registry is a separate, heavier PRD with independent value (better diagnostics, LSP hover/completion) — named here as future work, not attempted here.
 
+### Addendum 2026-12-17 (task #9145): fabrication-lane mention filters not to add
+
+Rehomed from the `crates/reify-audit/src/pdoccover/oracle.rs` module doc by S23 ζ₁. The
+measurement and both rejections are #5647's; the code keeps only the rule (no
+context-modelling filter in `chunk_call_mentions`; a residual false positive is settled by
+a `pdoccover:allow — <reason>` marker or a `<chunk path>:<name>` ledger row, never by
+widening a filter) and points here.
+
+**What #5647 left behind.** What survives the five syntactic mention filters needs
+prose-vs-example-source context that no syntactic rule can decide. Measured against the
+real corpus at HEAD=4fdfd18513 — an ancestor of the #5647 commit, so the run is
+reproducible from branch history — exactly two SHAPES survived (a dated measurement, not a
+count to hold onto):
+
+- a user-defined name CALLED inside example source that the chunk never DECLARES at all
+  (`compute_moi(...)` in traits.md) — arguably a genuine defect rather than detector
+  imprecision: the chunk names a function that exists nowhere in the compiler or stdlib
+  and gives the reader no signal that it is a placeholder;
+- a grammar metavariable that is not a reserved word (`predicate` in
+  `forall x in collection: predicate(x)`, constraints.md:50-51 — the `forall` and `exists`
+  productions both use it; the finding cited the first, 50, because the lane dedupes per
+  (file, name)).
+
+**Two rejected approaches, both measured rather than assumed**, recorded so they are not
+retried:
+
+- a fence-vs-prose / markdown-structure context model is forbidden outright — it
+  reintroduces the exact silent-blindness failure
+  `chunk_call_mention_floor_guard_against_real_chunks` exists to convert into a RED test: a
+  blind extractor makes the fabrication lane report clean, not RED;
+- a "single-character argument" metavariable rule (to catch `predicate(x)` specifically)
+  was measured to ALSO drop `determined`, `constrained`, `undetermined` and
+  `partially_determined` — FOUR names, exactly those of spec §2.10's ten-name carve-out
+  that the chunk corpus documents in the `f(x)` shape, and every one of them a standard
+  library FUNCTION the spec is explicit is not a keyword, so the keyword filter
+  deliberately leaves all four claimable. Blinding the lane to four real builtins to win
+  one metavariable is the wrong trade. (`some(spec)` is dropped by the rejected rule too,
+  but is NOT part of that cost and must not be counted as a fifth: `some` is a §2.10
+  value-literal KEYWORD, the keyword filter already drops it unconditionally, and
+  `keyword_filter_excludes_the_spec_carve_outs` omits it from the carve-out list for
+  exactly that reason.)
+
+Re-measure with
+`reify-audit --pattern PDOCCOVER --project-root . --no-jcodemunch --tasks-file <file holding []> --runs-db <scratch path>`.
+
 ## Pre-conditions
 
 - #5347 (stdlib.md audit + `stdlib_chunk_geometry_ops_smoke.rs`, in-progress 2026-07-25) — absorption target for leaf α; chunk-content prerequisite for β and δ.

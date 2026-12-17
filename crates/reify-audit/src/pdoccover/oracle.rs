@@ -53,59 +53,22 @@
 //!    five-byte compare, deliberately a false negative on a real builtin
 //!    documented only as `fillet(...)`.
 //!
-//! ### What #5647 left behind
+//! ### What the filters leave, and the filters not to add
 //!
 //! What survives all five needs prose-vs-example-source context that no
-//! syntactic rule can decide. Measured against the real corpus at
-//! HEAD=4fdfd18513 — an ancestor of this commit, so the run below is
-//! reproducible from branch history — exactly two SHAPES survive (not a
-//! count to hold onto — see below):
-//!
-//! - a user-defined name CALLED inside example source that the chunk never
-//!   DECLARES at all (`compute_moi(...)` in traits.md) — arguably a genuine
-//!   defect rather than detector imprecision: the chunk names a function
-//!   that exists nowhere in the compiler or stdlib and gives the reader no
-//!   signal that it is a placeholder;
-//! - a grammar metavariable that is not a reserved word (`predicate` in
-//!   `forall x in collection: predicate(x)`, constraints.md:50-51 — the
-//!   `forall` and `exists` productions both use it; the finding cites the
-//!   first, 50, because the lane dedupes per (file, name)).
-//!
-//! Both are prose-vs-example-source judgements, and this detector must not
-//! make them. Two rejected approaches, both measured rather than assumed,
-//! are recorded here so they are not retried:
-//!
-//! - a fence-vs-prose / markdown-structure context model is forbidden
-//!   outright — it reintroduces the exact silent-blindness failure
-//!   `chunk_call_mention_floor_guard_against_real_chunks` exists to convert
-//!   into a RED test: a blind extractor makes the fabrication lane report
-//!   clean, not RED;
-//! - a "single-character argument" metavariable rule (to catch
-//!   `predicate(x)` specifically) was measured to ALSO drop `determined`,
-//!   `constrained`, `undetermined` and `partially_determined` — FOUR names,
-//!   exactly those of spec §2.10's ten-name carve-out that this corpus
-//!   documents in the `f(x)` shape, and every one of them a standard
-//!   library FUNCTION the spec is explicit is not a keyword, so filter 3
-//!   deliberately leaves all four claimable. Blinding the lane to four real
-//!   builtins to win one metavariable is the wrong trade. (`some(spec)` is
-//!   dropped by the rejected rule too, but is NOT part of that cost and
-//!   must not be counted as a fifth: `some` is a §2.10 value-literal
-//!   KEYWORD, filter 3 already drops it unconditionally, and
-//!   `keyword_filter_excludes_the_spec_carve_outs` omits it from the carve-out
-//!   list for exactly that reason.)
-//!
-//! Do not add a context-modelling filter to [`chunk_call_mentions`] without
-//! updating this section and the floor guard's anchor set. A residual false
-//! positive is settled by a `pdoccover:allow — <reason>` marker on its line
-//! or a `<chunk path>:<name>` ledger row, never by widening a filter — so
-//! the gate covers every category.
-//!
-//! **No residual count is pinned in this comment as an invariant.** The two
-//! SHAPES above are the invariant; any site or count cited is a dated
-//! measurement, not an assertion — it would be wrong within a single chunk
-//! edit, and there is no test behind it (the floor guards deliberately
-//! assert floors, never exact counts — see the `pdoccover` module header).
-//! Re-measure:
+//! syntactic rule can decide (a user-defined name called in example source
+//! that the chunk never declares; a grammar metavariable that is not a
+//! reserved word), and this detector must not make that judgement. So
+//! [`chunk_call_mentions`] carries no context-modelling filter: a residual
+//! false positive is settled by a `pdoccover:allow — <reason>` marker on its
+//! line or a `<chunk path>:<name>` ledger row, never by widening a filter — so
+//! the gate covers every category. A blind extractor is caught by
+//! `chunk_call_mention_floor_guard_against_real_chunks`; a new filter must
+//! update that guard's anchor set. The measured surviving shapes and the two
+//! rejected filters (a fence-vs-prose context model; a single-character
+//! argument rule): `docs/prds/v0_6/doc-chunk-truth-enforcement.md`,
+//! "Rejected alternative", addendum 2026-12-17. No residual count is pinned
+//! here; re-measure:
 //!
 //! ```text
 //! reify-audit --pattern PDOCCOVER --project-root . --no-jcodemunch \
