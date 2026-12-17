@@ -26,6 +26,7 @@
 //! they are asserted only at the pure-function level.
 
 use reify_core::DimensionVector;
+use reify_ir::field_disposition::FieldDispositionDeclaration;
 use reify_ir::Value;
 
 use reify_gcode::{GcodeCommand, ParseError};
@@ -447,6 +448,22 @@ fn segment_to_value(segment: &MotionSegment) -> Value {
     )
 }
 
+/// INV-PD-2's C1′ declaration for each `GcodeMotionSegment` the `gcode_import`
+/// builtin builds through [`segment_to_value`]: the segment's lowered
+/// waypoints.
+#[rustfmt::skip]
+#[cfg_attr(not(test), expect(dead_code, reason = "gate-only (D2): read by its partition test and the PVAC gate, never by production code"))]
+// G-allow: gate-only declaration (D2), consumed by gcode_import's gcode_import_declarations_hold via disposition_test_support::assert_builtin_declaration_holds and by the PVAC gate (#7102)
+pub(crate) const GCODE_IMPORT_GCODE_MOTION_SEGMENT_DISPOSITIONS: FieldDispositionDeclaration = FieldDispositionDeclaration {
+    producer: "gcode_import",
+    structure: "GcodeMotionSegment",
+    populated: &[
+        "waypoints",
+    ],
+    degraded: &[],
+    allowlisted: &[],
+};
+
 /// Encode one [`Waypoint`] as a `GcodeWaypoint` instance of its absolute
 /// coordinates `x`, `y`, `z`, `e` and its `feedrate`.
 ///
@@ -503,6 +520,28 @@ fn waypoint_to_value(wp: &Waypoint) -> Value {
         ],
     )
 }
+
+/// INV-PD-2's C1′ declaration for each `GcodeWaypoint` the `gcode_import`
+/// builtin builds through [`waypoint_to_value`]: the move's absolute
+/// coordinates in SI, and `feedrate` the parsed F word in effect, or `none`
+/// when no feed is in effect for the move, which is the true answer, never a
+/// `0.0` sentinel.
+#[rustfmt::skip]
+#[cfg_attr(not(test), expect(dead_code, reason = "gate-only (D2): read by its partition test and the PVAC gate, never by production code"))]
+// G-allow: gate-only declaration (D2), consumed by gcode_import's gcode_import_declarations_hold via disposition_test_support::assert_builtin_declaration_holds and by the PVAC gate (#7102)
+pub(crate) const GCODE_IMPORT_GCODE_WAYPOINT_DISPOSITIONS: FieldDispositionDeclaration = FieldDispositionDeclaration {
+    producer: "gcode_import",
+    structure: "GcodeWaypoint",
+    populated: &[
+        "x",
+        "y",
+        "z",
+        "e",
+        "feedrate",
+    ],
+    degraded: &[],
+    allowlisted: &[],
+};
 
 #[cfg(test)]
 mod tests {
@@ -1055,5 +1094,34 @@ mod tests {
             Value::Option(None),
             "no feed is in effect, so feedrate must be none (not a 0.0 sentinel)"
         );
+    }
+
+    /// INV-PD-2 C1′: `gcode_import` writes `GcodeMotionSegment`s and
+    /// `GcodeWaypoint`s holding exactly the declared fields, and each
+    /// declaration partitions its structure.
+    #[test]
+    fn gcode_import_declarations_hold() {
+        use crate::disposition_test_support::assert_builtin_declaration_holds;
+        let decl = super::GCODE_IMPORT_GCODE_MOTION_SEGMENT_DISPOSITIONS;
+        let source = Value::String("G1 X0 Y0\nG1 X10 Y0 F1200\nG1 X10 Y10".to_string());
+        let Value::List(segments) =
+            crate::eval_builtin(decl.producer, &[source, marlin_dialect_value()])
+        else {
+            panic!("gcode_import yields a List of segments");
+        };
+        let segment = segments.first().expect("three moves ⇒ one segment");
+        assert_builtin_declaration_holds(&decl, segment);
+        let Value::StructureInstance(data) = segment else {
+            panic!("a segment is a GcodeMotionSegment instance");
+        };
+        let Some(Value::List(waypoints)) = data.fields.get("waypoints") else {
+            panic!("a segment carries a waypoints List");
+        };
+        for waypoint in waypoints {
+            assert_builtin_declaration_holds(
+                &super::GCODE_IMPORT_GCODE_WAYPOINT_DISPOSITIONS,
+                waypoint,
+            );
+        }
     }
 }

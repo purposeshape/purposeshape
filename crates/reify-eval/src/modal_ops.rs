@@ -2711,7 +2711,7 @@ fn read_time_window(value_inputs: &[Value]) -> Result<(f64, f64, f64), InputDeco
 /// of the input's `.part` identity (PRD §7 re-echo row).
 #[rustfmt::skip]
 #[cfg_attr(not(test), expect(dead_code, reason = "gate-only (D2): read by its partition test and the PVAC gate, never by production code"))]
-// G-allow: gate-only declaration (D2), consumed by modal_ops' transient_response_displacement_history_dispositions_hold via compute_targets::modal_result::test_support::assert_declarations_hold and by the PVAC gate (#7102)
+// G-allow: gate-only declaration (D2), consumed by modal_ops' transient_response_displacement_history_dispositions_hold via compute_targets::test_support::assert_declarations_hold and by the PVAC gate (#7102)
 pub(crate) const TRANSIENT_RESPONSE_DISPLACEMENT_TIME_HISTORY_DISPOSITIONS: FieldDispositionDeclaration = FieldDispositionDeclaration {
     producer: "modal::transient_response",
     structure: "DisplacementTimeHistory",
@@ -4088,12 +4088,13 @@ mod tests {
         support_targets, TRANSIENT_RESPONSE_DISPLACEMENT_TIME_HISTORY_DISPOSITIONS,
     };
     use crate::compute_targets::modal_result::test_support::{
-        assert_declarations_hold, assert_honest, assert_modal_degraded_fields_undef,
+        assert_honest, assert_modal_degraded_fields_undef,
         assert_modal_populated_fields_witnessed, assert_modal_result_parity, failed_witness_fields,
         is_finite_non_negative_real, is_finite_positive_frequency, is_finite_positive_real,
         is_mode_list_with_positive_participation, is_non_empty_mode_list, is_non_zero_vector_list,
         modal_result_modes,
     };
+    use crate::compute_targets::test_support::assert_declarations_hold;
     use crate::compute_targets::modal_result::{
         FREE_VIBRATION_MODAL_RESULT_DISPOSITIONS, FREE_VIBRATION_MODE_DISPOSITIONS,
         MECHANISM_MODAL_MODAL_RESULT_DISPOSITIONS, MECHANISM_MODAL_MODE_DISPOSITIONS,

@@ -43,6 +43,7 @@
 //! `MembraneLoadResult` is minted by `StructureInstanceData::registry_free`.
 
 use reify_core::{Diagnostic, DimensionVector};
+use reify_ir::field_disposition::FieldDispositionDeclaration;
 use reify_ir::{OpaqueState, PersistentMap, StructureInstanceData, Value};
 use reify_solver_elastic::{
     BarMember, BarSection, IsotropicElastic, MembraneLoadError, MembraneLoadOptions,
@@ -366,6 +367,32 @@ fn build_result(solve: &MembraneLoadSolve) -> Value {
     )))
 }
 
+/// INV-PD-2's C1′ declaration for the `MembraneLoadResult`
+/// `solver::membrane_load` builds through [`build_result`]: every field is the
+/// kernel's solve, the per-member lists in input member order and the
+/// per-patch lists in input patch order. `converged` is `true` on every `Ok`
+/// because the kernel returns an error rather than an unsettled active set,
+/// so it is the solve's real outcome.
+#[rustfmt::skip]
+#[cfg_attr(not(test), expect(dead_code, reason = "gate-only (D2): read by its partition test and the PVAC gate, never by production code"))]
+// G-allow: gate-only declaration (D2), consumed by membrane_load's solver_membrane_load_disposition_declaration_holds via compute_targets::test_support::assert_declarations_hold and by the PVAC gate (#7102)
+pub(crate) const SOLVER_MEMBRANE_LOAD_MEMBRANE_LOAD_RESULT_DISPOSITIONS: FieldDispositionDeclaration = FieldDispositionDeclaration {
+    producer: "solver::membrane_load",
+    structure: "MembraneLoadResult",
+    populated: &[
+        "displacements",
+        "member_forces",
+        "member_force_deltas",
+        "member_slack",
+        "surface_stress_deltas",
+        "surface_principal_stresses",
+        "surface_slack",
+        "converged",
+    ],
+    degraded: &[],
+    allowlisted: &[],
+};
+
 /// Human-readable cause for a kernel [`MembraneLoadError`] (appended after the
 /// `E_MembraneLoadInfeasible:` prefix), mirroring `tensegrity_load::describe()`.
 /// Most arms are pre-empted by the located trampoline guards above; they remain so
@@ -421,5 +448,14 @@ mod tests {
             msg7, msg42,
             "distinct iteration counts must yield distinct messages",
         );
+    }
+
+    /// INV-PD-2 C1′: the declaration partitions its structure and names a
+    /// registered compute target.
+    #[test]
+    fn solver_membrane_load_disposition_declaration_holds() {
+        crate::compute_targets::test_support::assert_declarations_hold(&[
+            super::SOLVER_MEMBRANE_LOAD_MEMBRANE_LOAD_RESULT_DISPOSITIONS,
+        ]);
     }
 }

@@ -6,6 +6,7 @@
 //! and each kernel is reached through the exhaustive `EvalBuiltinId` match in
 //! `crate::registry_dispatch`.
 
+use reify_ir::field_disposition::FieldDispositionDeclaration;
 use reify_ir::{PersistentMap, StructureInstanceData, Value};
 
 use crate::helpers::{binary, sanitize_value, unary};
@@ -509,6 +510,26 @@ pub(crate) fn stress_invariants(args: &[Value]) -> Value {
         )))
     })
 }
+
+/// INV-PD-2's C1′ declaration for the `StressInvariants` the
+/// `stress_invariants` builtin builds through [`stress_invariants`]: the three
+/// invariants of the caller's tensor. Each is the honest `Undef`
+/// `sanitize_value` writes for a non-finite invariant, an input-conditional
+/// `Undef` that `populated` admits.
+#[rustfmt::skip]
+#[cfg_attr(not(test), expect(dead_code, reason = "gate-only (D2): read by its partition test and the PVAC gate, never by production code"))]
+// G-allow: gate-only declaration (D2), consumed by analysis's stress_invariants_declaration_holds via disposition_test_support::assert_builtin_declaration_holds and by the PVAC gate (#7102)
+pub(crate) const STRESS_INVARIANTS_STRESS_INVARIANTS_DISPOSITIONS: FieldDispositionDeclaration = FieldDispositionDeclaration {
+    producer: "stress_invariants",
+    structure: "StressInvariants",
+    populated: &[
+        "i1",
+        "i2",
+        "i3",
+    ],
+    degraded: &[],
+    allowlisted: &[],
+};
 
 #[cfg(test)]
 mod tests {
@@ -1282,6 +1303,18 @@ mod tests {
         assert!(
             eval_builtin("stress_invariants", &[m2x2]).is_undef(),
             "2×2 matrix must return Undef"
+        );
+    }
+
+    /// INV-PD-2 C1′: `stress_invariants` writes a `StressInvariants` holding
+    /// exactly the declared fields, and its declaration partitions them.
+    #[test]
+    fn stress_invariants_declaration_holds() {
+        let decl = super::STRESS_INVARIANTS_STRESS_INVARIANTS_DISPOSITIONS;
+        let tensor = make_matrix(&[&[100.0, 0.0, 0.0], &[0.0, 50.0, 0.0], &[0.0, 0.0, 25.0]]);
+        crate::disposition_test_support::assert_builtin_declaration_holds(
+            &decl,
+            &eval_builtin(decl.producer, &[tensor]),
         );
     }
 }

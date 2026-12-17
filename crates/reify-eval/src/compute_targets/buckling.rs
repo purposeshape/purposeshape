@@ -92,6 +92,7 @@ use std::collections::BTreeMap;
 use std::sync::atomic::AtomicBool;
 
 use reify_core::{Diagnostic, DiagnosticCode};
+use reify_ir::field_disposition::{AllowlistedField, FieldDispositionDeclaration, UndeclaredWrite};
 use reify_ir::{
     InterpolationKind, OpaqueState, PersistentMap, SampledField, SampledGridKind,
     StructureInstanceData, Value,
@@ -523,7 +524,9 @@ pub fn solve_buckling_trampoline(
         ("iterations".to_string(), Value::Int(0)),
         ("pre_stress".to_string(), pre_stress),
         (
-            "base_node_positions".to_string(),
+            BUCKLING_RESULT_BASE_NODE_POSITIONS_UNDECLARED_WRITE
+                .field
+                .to_string(),
             Value::List(base_node_positions),
         ),
     ]
@@ -922,7 +925,12 @@ pub(crate) fn value_from_buckling_result(
         ("converged".to_string(), Value::Bool(cache.converged)),
         ("iterations".to_string(), Value::Int(cache.iterations as i64)),
         ("pre_stress".to_string(), pre_stress),
-        ("base_node_positions".to_string(), Value::List(base_node_positions)),
+        (
+            BUCKLING_RESULT_BASE_NODE_POSITIONS_UNDECLARED_WRITE
+                .field
+                .to_string(),
+            Value::List(base_node_positions),
+        ),
     ]
     .into_iter()
     .collect();
@@ -932,6 +940,55 @@ pub(crate) fn value_from_buckling_result(
         result_fields,
     )))
 }
+
+/// PVAC C1′-2's registry entry for the one field both `BucklingResult`
+/// builders ([`solve_buckling_trampoline`] and [`value_from_buckling_result`])
+/// write that `BucklingResult` does not declare: `base_node_positions`, the
+/// undeformed active-mesh node positions the GUI animator reads as its phase-0
+/// reference, owned by #12262.
+#[rustfmt::skip]
+pub(crate) const BUCKLING_RESULT_BASE_NODE_POSITIONS_UNDECLARED_WRITE: UndeclaredWrite = UndeclaredWrite { structure: "BucklingResult", field: "base_node_positions", owner: 12262 };
+
+/// INV-PD-2's C1′ declaration for the `BucklingResult` `solver::buckling`
+/// builds, live and on cache replay. `converged` is the eigensolve's own flag
+/// and `pre_stress` the nested single-shot `ElasticResult`, itself declared
+/// beside `build_elastic_result`. `iterations` is the `0` written because the
+/// kernel result carries no eigensolver iteration count, which #7884 owns.
+#[rustfmt::skip]
+#[cfg_attr(not(test), expect(dead_code, reason = "gate-only (D2): read by its partition test and the PVAC gate, never by production code"))]
+// G-allow: gate-only declaration (D2), consumed by buckling's every_buckling_disposition_declaration_holds via compute_targets::test_support::assert_declarations_hold and by the PVAC gate (#7102)
+pub(crate) const SOLVER_BUCKLING_BUCKLING_RESULT_DISPOSITIONS: FieldDispositionDeclaration = FieldDispositionDeclaration {
+    producer: "solver::buckling",
+    structure: "BucklingResult",
+    populated: &[
+        "modes",
+        "converged",
+        "pre_stress",
+    ],
+    degraded: &[],
+    allowlisted: &[
+        AllowlistedField { field: "iterations", owner: 7884 },
+    ],
+};
+
+/// INV-PD-2's C1′ declaration for each `BucklingMode` `solver::buckling`
+/// builds: the eigenpair's eigenvalue and its mode shape. The shape is written
+/// as a `displaced_positions` map of base-plus-eigenvector node positions, not
+/// the declared `Field`: a type-axis gap carrying real computed data, not a
+/// placeholder value.
+#[rustfmt::skip]
+#[cfg_attr(not(test), expect(dead_code, reason = "gate-only (D2): read by its partition test and the PVAC gate, never by production code"))]
+// G-allow: gate-only declaration (D2), consumed by buckling's every_buckling_disposition_declaration_holds via compute_targets::test_support::assert_declarations_hold and by the PVAC gate (#7102)
+pub(crate) const SOLVER_BUCKLING_BUCKLING_MODE_DISPOSITIONS: FieldDispositionDeclaration = FieldDispositionDeclaration {
+    producer: "solver::buckling",
+    structure: "BucklingMode",
+    populated: &[
+        "eigenvalue",
+        "mode_shape",
+    ],
+    degraded: &[],
+    allowlisted: &[],
+};
 
 // ── Tests ─────────────────────────────────────────────────────────────────────
 
@@ -1644,5 +1701,50 @@ mod tests {
             sigma: 1234.5,
         });
         assert_one_coded_error(&outcome, DiagnosticCode::ShiftAtEigenvalue, "1234.5");
+    }
+
+    /// INV-PD-2 C1′: the `BucklingResult` and `BucklingMode` declarations
+    /// partition their structures and name a registered compute target.
+    #[test]
+    fn every_buckling_disposition_declaration_holds() {
+        use crate::compute_targets::test_support::assert_declarations_hold;
+        assert_declarations_hold(&[
+            super::SOLVER_BUCKLING_BUCKLING_RESULT_DISPOSITIONS,
+            super::SOLVER_BUCKLING_BUCKLING_MODE_DISPOSITIONS,
+        ]);
+    }
+
+    /// C4 over the cache replay: the `BucklingResult` `value_from_buckling_result`
+    /// rehydrates, and each of its modes, writes exactly the fields its
+    /// structure declares, plus `base_node_positions`, admitted only by its
+    /// registry entry beside the builder.
+    #[test]
+    fn buckling_cache_replay_writes_exactly_the_declared_fields() {
+        use reify_test_support::result_parity::key_set_parity;
+        let cache = super::buckling_result_from_value(&make_minimal_buckling_result())
+            .expect("buckling_result_from_value must return Some for a valid BucklingResult");
+        let rehydrated = super::value_from_buckling_result(&cache);
+        let engine = reify_test_support::make_engine();
+        let registry = engine.structure_registry();
+        let undeclared_writes = [super::BUCKLING_RESULT_BASE_NODE_POSITIONS_UNDECLARED_WRITE];
+        assert_eq!(
+            key_set_parity(registry, &rehydrated, &undeclared_writes),
+            Ok(()),
+            "BucklingResult"
+        );
+        let Value::StructureInstance(data) = &rehydrated else {
+            panic!("expected a BucklingResult StructureInstance, got {rehydrated:?}");
+        };
+        let modes = match data.fields.get("modes") {
+            Some(Value::List(modes)) if !modes.is_empty() => modes,
+            other => panic!("BucklingResult.modes must be a non-empty List; got {other:?}"),
+        };
+        for (i, mode) in modes.iter().enumerate() {
+            assert_eq!(
+                key_set_parity(registry, mode, &undeclared_writes),
+                Ok(()),
+                "modes[{i}]"
+            );
+        }
     }
 }

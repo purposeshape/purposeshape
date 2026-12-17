@@ -64,6 +64,7 @@
 //! reify-stdlib` dep chain rules the latter out).
 
 use reify_core::{Diagnostic, DimensionVector};
+use reify_ir::field_disposition::FieldDispositionDeclaration;
 use reify_ir::{OpaqueState, PersistentMap, StructureInstanceData, Value};
 use reify_solver_elastic::{
     ForceDensityInputError, ForceDensitySpec, FormDefect, FormFindError, FormFindSolve,
@@ -277,6 +278,29 @@ fn build_result(solve: &FormFindSolve) -> Value {
         fields,
     )))
 }
+
+/// INV-PD-2's C1′ declaration for the `FormFindResult` `solver::form_find`
+/// builds through [`build_result`]: every field is the anchored kernel's
+/// solve. `converged` is the kernel's own flag, and `surface_stresses` the
+/// per-triangle echo of the prescribed σ the form was solved under, empty
+/// exactly when the structure has no surfaces (a non-empty `surfaces` with no
+/// stresses fails the kernel's count check), so the empty list is the answer.
+#[rustfmt::skip]
+#[cfg_attr(not(test), expect(dead_code, reason = "gate-only (D2): read by its partition test and the PVAC gate, never by production code"))]
+// G-allow: gate-only declaration (D2), consumed by form_find's every_form_find_disposition_declaration_holds via compute_targets::test_support::assert_declarations_hold and by the PVAC gate (#7102)
+pub(crate) const SOLVER_FORM_FIND_FORM_FIND_RESULT_DISPOSITIONS: FieldDispositionDeclaration = FieldDispositionDeclaration {
+    producer: "solver::form_find",
+    structure: "FormFindResult",
+    populated: &[
+        "nodes",
+        "member_forces",
+        "force_densities",
+        "converged",
+        "surface_stresses",
+    ],
+    degraded: &[],
+    allowlisted: &[],
+};
 
 /// The cause shared by [`describe`] and [`describe_free`] for a node index past
 /// the node list — unreachable through the crackers, which range-check first.
@@ -538,6 +562,30 @@ fn build_result_free(
     )))
 }
 
+/// INV-PD-2's C1′ declaration for the `FormFindResult` `solver::form_find_free`
+/// builds through [`build_result_free`], a second producer of the structure
+/// (C1′-4). Every field is the free-standing kernel's solve. `converged` is
+/// `true` on every `Ok` because the kernel returns an error rather than an
+/// unconverged form, so it is the solve's real outcome. `surface_stresses` is
+/// the echo of the σ the form was solved under, empty when none was prescribed
+/// and the line-only kernel ran.
+#[rustfmt::skip]
+#[cfg_attr(not(test), expect(dead_code, reason = "gate-only (D2): read by its partition test and the PVAC gate, never by production code"))]
+// G-allow: gate-only declaration (D2), consumed by form_find's every_form_find_disposition_declaration_holds via compute_targets::test_support::assert_declarations_hold and by the PVAC gate (#7102)
+pub(crate) const SOLVER_FORM_FIND_FREE_FORM_FIND_RESULT_DISPOSITIONS: FieldDispositionDeclaration = FieldDispositionDeclaration {
+    producer: "solver::form_find_free",
+    structure: "FormFindResult",
+    populated: &[
+        "nodes",
+        "member_forces",
+        "force_densities",
+        "converged",
+        "surface_stresses",
+    ],
+    degraded: &[],
+    allowlisted: &[],
+};
+
 /// Human-readable cause for a kernel [`FreeFormError`] (appended after the
 /// `E_FormFindInfeasible:` prefix).
 fn describe_free(e: FreeFormError) -> Cow<'static, str> {
@@ -645,4 +693,20 @@ fn describe_defect(defect: FormDefect) -> String {
          {pieces}, where a 3-D free-standing form needs nullity d+1 = 4 on ONE \
          connected structure"
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::compute_targets::test_support::assert_declarations_hold;
+
+    /// INV-PD-2 C1′: the two producers of `FormFindResult` each carry their
+    /// own declaration (C1′-4), and each partitions the structure and names a
+    /// registered compute target.
+    #[test]
+    fn every_form_find_disposition_declaration_holds() {
+        assert_declarations_hold(&[
+            super::SOLVER_FORM_FIND_FORM_FIND_RESULT_DISPOSITIONS,
+            super::SOLVER_FORM_FIND_FREE_FORM_FIND_RESULT_DISPOSITIONS,
+        ]);
+    }
 }
