@@ -4620,4 +4620,225 @@ mod tests {
             }
         }
     }
+
+    // ── INV-PD-2 C1′ field-disposition declarations (task 7101) ──────────────
+    //
+    // Each producer is proven real by running it through `crate::eval_builtin`
+    // under the declaration's own producer name, then checking the instance it
+    // writes against the declaration.
+
+    use crate::disposition_test_support::assert_builtin_declaration_holds;
+
+    /// `point_mass` and `mass_properties` each write a `MassProperties` holding
+    /// exactly the declared fields, and each declaration partitions it.
+    #[test]
+    fn point_mass_and_mass_properties_declarations_hold() {
+        use crate::dynamics::mass_props::{
+            MASS_PROPERTIES_MASS_PROPERTIES_DISPOSITIONS, POINT_MASS_MASS_PROPERTIES_DISPOSITIONS,
+        };
+        let decl = POINT_MASS_MASS_PROPERTIES_DISPOSITIONS;
+        let point = crate::eval_builtin(decl.producer, &[dimensioned(2.5, DimensionVector::MASS)]);
+        assert_builtin_declaration_holds(&decl, &point);
+
+        let decl = MASS_PROPERTIES_MASS_PROPERTIES_DISPOSITIONS;
+        let inertia = [[1.0, 0.1, 0.2], [0.1, 2.0, 0.3], [0.2, 0.3, 3.0]];
+        let full = crate::eval_builtin(
+            decl.producer,
+            &[
+                dimensioned(3.0, DimensionVector::MASS),
+                Value::Point(vec![
+                    Value::length(0.1),
+                    Value::length(0.2),
+                    Value::length(0.3),
+                ]),
+                Value::Matrix(
+                    inertia
+                        .iter()
+                        .map(|row| row.iter().map(|&x| Value::Real(x)).collect())
+                        .collect(),
+                ),
+            ],
+        );
+        assert_builtin_declaration_holds(&decl, &full);
+    }
+
+    /// `ramp_profile_lower` writes a `MotionTrajectory` and `TrajectorySample`s
+    /// holding exactly the declared fields.
+    #[test]
+    fn ramp_profile_lower_declarations_hold() {
+        let decl = RAMP_PROFILE_LOWER_MOTION_TRAJECTORY_DISPOSITIONS;
+        let trajectory = crate::eval_builtin(
+            decl.producer,
+            &[
+                Value::Real(0.0),
+                Value::Real(0.0),
+                Value::Real(1.0),
+                Value::Real(2.0),
+            ],
+        );
+        assert_builtin_declaration_holds(&decl, &trajectory);
+        let Value::List(samples) = field(&trajectory, "MotionTrajectory", "samples") else {
+            panic!("a ramp trajectory carries a samples List");
+        };
+        assert_builtin_declaration_holds(
+            &RAMP_PROFILE_LOWER_TRAJECTORY_SAMPLE_DISPOSITIONS,
+            samples.first().expect("a ramp trajectory carries a sample"),
+        );
+    }
+
+    /// A one-body mechanism on a prismatic joint along +x (range 0–1 m), the
+    /// prismatic twin of [`pendulum_mechanism`].
+    fn prismatic_slider_mechanism() -> Value {
+        use crate::eval_builtin;
+        let mp = mass_properties_fixture(1.0, [0.0; 3], [[0.0; 3]; 3]);
+        let axis_x = reify_test_support::direction_val(1.0, 0.0, 0.0);
+        let range = Value::Range {
+            lower: Some(Box::new(Value::length(0.0))),
+            upper: Some(Box::new(Value::length(1.0))),
+            lower_inclusive: true,
+            upper_inclusive: true,
+        };
+        let joint = eval_builtin("prismatic", &[axis_x, range]);
+        let mech = eval_builtin("mechanism", &[]);
+        eval_builtin("body", &[mech, mp, joint])
+    }
+
+    /// A one-sample, motionless `MotionTrajectory` holding the one joint at
+    /// `position`.
+    fn one_sample_trajectory(position: Value) -> Value {
+        let sample = mint_instance(
+            "TrajectorySample",
+            vec![
+                ("t".to_string(), dimensioned(0.0, DimensionVector::TIME)),
+                ("values".to_string(), Value::List(vec![position])),
+                ("vels".to_string(), Value::List(vec![Value::Real(0.0)])),
+                ("accels".to_string(), Value::List(vec![Value::Real(0.0)])),
+            ],
+        );
+        mint_instance(
+            "MotionTrajectory",
+            vec![
+                ("mechanism".to_string(), Value::Real(0.0)),
+                ("samples".to_string(), Value::List(vec![sample])),
+            ],
+        )
+    }
+
+    /// Asserts `joint_force` holds against `joint_force_decl`, and its `value`
+    /// against the one of `variant_decls` naming the variant it is.
+    fn assert_joint_force_declarations_hold(
+        joint_force: &Value,
+        joint_force_decl: &FieldDispositionDeclaration,
+        variant_decls: &[FieldDispositionDeclaration],
+    ) {
+        assert_builtin_declaration_holds(joint_force_decl, joint_force);
+        let value = field(joint_force, "JointForce", "value");
+        let Value::StructureInstance(data) = value else {
+            panic!("JointForce.value must be a JointForceValue instance, got {value:?}");
+        };
+        let variant_decl = variant_decls
+            .iter()
+            .find(|d| d.structure == data.type_name)
+            .unwrap_or_else(|| panic!("no declaration for the {} variant", data.type_name));
+        assert_builtin_declaration_holds(variant_decl, value);
+    }
+
+    /// `inverse_dynamics_lower` writes `JointForce`s, and the `JointForceValue`
+    /// variants its joints reshape to, holding exactly the declared fields. The
+    /// pendulum fixture reaches `ScalarTorque` and the slider `ScalarForce`. No
+    /// fixture here drives a cylindrical, planar, spherical or fixed joint
+    /// through a trajectory sample (one position value per body), so the
+    /// `CylForce`, `PlanarForce`, `SphereForce` and `ZeroForce` declarations are
+    /// checked by their partition alone.
+    #[test]
+    fn inverse_dynamics_lower_declarations_hold() {
+        let variants = [
+            INVERSE_DYNAMICS_LOWER_SCALAR_TORQUE_DISPOSITIONS,
+            INVERSE_DYNAMICS_LOWER_SCALAR_FORCE_DISPOSITIONS,
+            INVERSE_DYNAMICS_LOWER_CYL_FORCE_DISPOSITIONS,
+            INVERSE_DYNAMICS_LOWER_PLANAR_FORCE_DISPOSITIONS,
+            INVERSE_DYNAMICS_LOWER_SPHERE_FORCE_DISPOSITIONS,
+            INVERSE_DYNAMICS_LOWER_ZERO_FORCE_DISPOSITIONS,
+        ];
+        let decl = INVERSE_DYNAMICS_LOWER_JOINT_FORCE_DISPOSITIONS;
+        let theta = -std::f64::consts::PI / 6.0;
+        for (mechanism, position) in [
+            (pendulum_mechanism(), Value::Real(theta)),
+            (prismatic_slider_mechanism(), Value::length(0.5)),
+        ] {
+            let result =
+                crate::eval_builtin(decl.producer, &[mechanism, one_sample_trajectory(position)]);
+            let Value::List(per_sample) = &result else {
+                panic!(
+                    "inverse_dynamics_lower must yield a List<List<JointForce>>, got {result:?}"
+                );
+            };
+            let Some(Value::List(forces)) = per_sample.first() else {
+                panic!("one force list per sample, got {per_sample:?}");
+            };
+            assert_eq!(forces.len(), 1, "one joint ⇒ one JointForce");
+            assert_joint_force_declarations_hold(&forces[0], &decl, &variants);
+        }
+        for variant in &variants[2..] {
+            assert_eq!(
+                reify_test_support::result_parity::prelude_disposition_partition(variant),
+                Ok(()),
+                "the {} declaration for {}",
+                variant.producer,
+                variant.structure
+            );
+        }
+    }
+
+    /// `inverse_dynamics_at_snapshot_lower` writes `JointForce`s, and the
+    /// `JointForceValue` variants its joints reshape to, holding exactly the
+    /// declared fields. The pendulum snapshot reaches `ScalarTorque`; the other
+    /// five variant declarations are checked by their partition alone.
+    #[test]
+    fn inverse_dynamics_at_snapshot_lower_declarations_hold() {
+        use crate::eval_builtin;
+        let variants = [
+            INVERSE_DYNAMICS_AT_SNAPSHOT_LOWER_SCALAR_TORQUE_DISPOSITIONS,
+            INVERSE_DYNAMICS_AT_SNAPSHOT_LOWER_SCALAR_FORCE_DISPOSITIONS,
+            INVERSE_DYNAMICS_AT_SNAPSHOT_LOWER_CYL_FORCE_DISPOSITIONS,
+            INVERSE_DYNAMICS_AT_SNAPSHOT_LOWER_PLANAR_FORCE_DISPOSITIONS,
+            INVERSE_DYNAMICS_AT_SNAPSHOT_LOWER_SPHERE_FORCE_DISPOSITIONS,
+            INVERSE_DYNAMICS_AT_SNAPSHOT_LOWER_ZERO_FORCE_DISPOSITIONS,
+        ];
+        let decl = INVERSE_DYNAMICS_AT_SNAPSHOT_LOWER_JOINT_FORCE_DISPOSITIONS;
+        let mech = pendulum_mechanism();
+        let Value::Map(m) = &mech else {
+            panic!("the pendulum fixture is a Mechanism Map");
+        };
+        let Some(Value::List(bodies)) = m.get(&Value::String("bodies".to_string())) else {
+            panic!("the pendulum mechanism carries a bodies List");
+        };
+        let Some(Value::Map(body)) = bodies.first() else {
+            panic!("the pendulum mechanism carries one body Map");
+        };
+        let joint = body
+            .get(&Value::String("at".to_string()))
+            .expect("the pendulum body names its joint")
+            .clone();
+        let binding = eval_builtin("bind", &[joint, Value::angle(-std::f64::consts::PI / 6.0)]);
+        let snap = eval_builtin("snapshot", &[mech.clone(), Value::List(vec![binding])]);
+        let still = Value::List(vec![Value::Real(0.0)]);
+        let result = eval_builtin(decl.producer, &[mech, snap, still.clone(), still]);
+        let Value::List(forces) = &result else {
+            panic!(
+                "inverse_dynamics_at_snapshot_lower must yield a List<JointForce>, got {result:?}"
+            );
+        };
+        assert_eq!(forces.len(), 1, "one joint ⇒ one JointForce");
+        assert_joint_force_declarations_hold(&forces[0], &decl, &variants);
+        for variant in &variants[1..] {
+            assert_eq!(
+                reify_test_support::result_parity::prelude_disposition_partition(variant),
+                Ok(()),
+                "the {} declaration for {}",
+                variant.producer,
+                variant.structure
+            );
+        }
+    }
 }
