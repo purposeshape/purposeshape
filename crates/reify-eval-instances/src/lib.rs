@@ -76,8 +76,9 @@ pub use host::{
     AnswerFailure, BodyRuns, ChildAnswer, ChildInstancesAnswer, ConstraintAnswer, CoreCounts,
     CoreReport, DecisionAnswer, DemandError, GroupAnswer, GroupCounts, Host, HostAnswer,
     InnerReasonAnswer, KeyedChildAnswer, Loaded, LoopReportAnswer, ObjectiveAnswer,
-    OutsideReadsAnswer, PlanningAnswer, ProblemAnswer, ReasonAnswer, ReportAnswer, Settings,
-    SolveAnswer, StoredResults, SummaryAnswer, Totals, UnknownAnswer, VerdictAnswer,
+    OutsideReadsAnswer, PlanningAnswer, ProblemAnswer, ReasonAnswer, Registration, ReportAnswer,
+    Settings, SnapshotInputs, SolveAnswer, StoredResults, SummaryAnswer, Totals, UnknownAnswer,
+    VerdictAnswer,
 };
 pub use member_kinds::MemberKinds;
 pub use solve_failure::{SolveFailure, UnbuiltSolve};

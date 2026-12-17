@@ -16,7 +16,7 @@ mod scenario_g3;
 mod stored_results;
 
 use reify_core::{DefinitionName, InstancePath};
-use reify_eval_core::Snapshot;
+use reify_eval_core::{Input, InputKey, Snapshot};
 use reify_eval_source::DefinitionList;
 
 pub use answer::{
@@ -26,6 +26,7 @@ pub use answer::{
     SolveAnswer, SummaryAnswer, Totals, UnknownAnswer, VerdictAnswer,
 };
 pub use body_runs::BodyRuns;
+pub use core_calls::Registration;
 pub use core_counts::CoreCounts;
 pub use core_report::CoreReport;
 pub use demand::DemandError;
@@ -47,8 +48,37 @@ pub struct Loaded {
     /// What `snapshot` was made of, which an edit of it is compared with.
     inputs: load::Inputs,
     /// The inputs it was loaded with beside its program's, which an edit
-    /// keeps: the test solver's candidates, where it was loaded with them.
+    /// keeps ([`SnapshotInputs`]).
     extra: load::Inputs,
+}
+
+/// Inputs a program is loaded with beside its own: a solve's candidates or
+/// settings, say, which a kind registered from outside this crate reads
+/// through a `Binding::Input` of a declaration it builds (PRD
+/// solve-on-the-core 5.1).
+// G-allow: the host's interface; reify-eval-solve's bodies read such inputs (#11840), and the corpus runner loads them
+#[derive(Debug, Clone, Default)]
+pub struct SnapshotInputs {
+    inputs: load::Inputs,
+}
+
+impl SnapshotInputs {
+    /// None.
+    // G-allow: the host's interface; reify-eval-solve's bodies read such inputs (#11840), and the corpus runner loads them
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// These inputs with `key` set to `input`.
+    ///
+    /// # Panics
+    ///
+    /// If `key` is already set, naming it.
+    // G-allow: the host's interface; reify-eval-solve's bodies read such inputs (#11840), and the corpus runner loads them
+    pub fn with(mut self, key: InputKey, input: Input) -> Self {
+        load::insert_once(&mut self.inputs, key, input);
+        self
+    }
 }
 
 /// The limits a program is loaded under. By default nothing is bounded.
@@ -92,6 +122,24 @@ impl Host {
         }
     }
 
+    /// A host in plain mode whose core also evaluates the kinds, and holds
+    /// the resources, of `registration`.
+    // G-allow: reify-eval-solve's kinds are registered through it (#11840)
+    pub fn with_registration(registration: Registration) -> Self {
+        Self {
+            on_core: OnCore::with_registration(registration),
+        }
+    }
+
+    /// A host in the debug mode `debugging` sets, whose core also evaluates
+    /// the kinds, and holds the resources, of `registration`.
+    // G-allow: the corpus runner builds its hosts with reify-eval-solve's kinds (#11840), each in the debug mode
+    pub fn debugging_with(registration: Registration) -> Self {
+        Self {
+            on_core: OnCore::debugging_with(registration),
+        }
+    }
+
     /// A host in the debug mode `debugging` sets, whose core also evaluates
     /// the test solver of decision D8, which a table of member kinds filled
     /// `with_test_solver` names.
@@ -123,6 +171,30 @@ impl Host {
         )
     }
 
+    /// The program `load` loads, with `inputs` beside its own, which an
+    /// edit keeps.
+    ///
+    /// # Panics
+    ///
+    /// If a key of `inputs` is one the program sets, naming it.
+    // G-allow: the host's interface; reify-eval-solve's bodies read such inputs (#11840), and the corpus runner loads them
+    pub fn load_with_inputs(
+        &mut self,
+        definitions: &DefinitionList,
+        member_kinds: &MemberKinds,
+        roots: &[DefinitionName],
+        settings: &Settings,
+        inputs: &SnapshotInputs,
+    ) -> Loaded {
+        self.loaded(
+            definitions,
+            member_kinds,
+            roots,
+            settings,
+            inputs.inputs.clone(),
+        )
+    }
+
     /// The program `load` loads, with `candidates` for the test solver
     /// to try.
     // G-allow: the corpus runner loads its entries with their candidates (decision D8)
@@ -135,12 +207,13 @@ impl Host {
         settings: &Settings,
         candidates: &TestCandidates,
     ) -> Loaded {
-        self.loaded(
+        let (key, input) = candidates.input();
+        self.load_with_inputs(
             definitions,
             member_kinds,
             roots,
             settings,
-            load::Inputs::from([candidates.input()]),
+            &SnapshotInputs::new().with(key, input),
         )
     }
 

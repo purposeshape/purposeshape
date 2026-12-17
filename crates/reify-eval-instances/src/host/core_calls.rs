@@ -4,6 +4,15 @@
 //! file and `core_seam` only.
 //!
 //! What each helper promises:
+//! - `Registration`: kinds and resources given from outside this crate,
+//!   each kind kept as the one `Registered::kind` call that adds it, so
+//!   `Registered` stays this file's, and each resource as the one
+//!   `Core::add_resource` call that adds it (first used by β, #11835);
+//! - `with_registration`: a core built with every kind of this crate, then
+//!   every kind of a registration, in plain mode, then given each of its
+//!   resources; a kind registered twice panics naming it (β, #11835);
+//! - `debugging_with`: the same, in the debug mode `debugging` sets (β,
+//!   #11835);
 //! - `new`: a core built with every kind of this crate, in plain mode;
 //! - `with_kind`, in tests only: a core built with every kind `new`
 //!   registers, plus one kind a test defines, counted as they are (first
@@ -13,10 +22,8 @@
 //!   5.6), set through the one builder step `Registered::debugging` (φ,
 //!   #10665; the re-run #10667); `new` stays in plain mode;
 //! - `debugging_with_test_solver`, under the `test-solver` feature: a core
-//!   built with every kind `new` registers, plus the test solver's three
-//!   kinds (decision D8), each added through `Registered::kind`, so
-//!   `body_runs` and `stored_results` count them (first used by μ₁, #10655),
-//!   in the debug mode as `debugging` sets it (φ, #10665);
+//!   built `debugging_with` the test solver's three kinds (decision D8), so
+//!   `body_runs` and `stored_results` count them (first used by μ₁, #10655);
 //! - `snapshot`: the snapshot of the inputs given;
 //! - `edit`: the snapshot made from `previous` by `changes` (contract 2.4),
 //!   each `Some` set and each `None` removed; it is of `previous`'s core,
@@ -120,6 +127,48 @@ impl Registered {
     }
 }
 
+/// Kinds and resources a host's core is built with beside this crate's
+/// kinds, given from outside the crate: the solve crate's, say (PRD
+/// solve-on-the-core 5.1).
+// G-allow: reify-eval-solve registers its kinds through it (#11840), and the corpus runner builds its hosts with it
+pub struct Registration {
+    kinds: Vec<fn(Registered) -> Result<Registered, DuplicateKind>>,
+    resources: Vec<Box<dyn FnOnce(&mut Core) + Send>>,
+}
+
+impl Registration {
+    /// No kind and no resource.
+    // G-allow: reify-eval-solve registers its kinds through it (#11840), and the corpus runner builds its hosts with it
+    pub fn new() -> Self {
+        Self {
+            kinds: Vec::new(),
+            resources: Vec::new(),
+        }
+    }
+
+    /// This registration with the kind `K` too.
+    // G-allow: reify-eval-solve registers its kinds through it (#11840), and the corpus runner builds its hosts with it
+    pub fn kind<K: Kind>(mut self) -> Self {
+        self.kinds.push(Registered::kind::<K>);
+        self
+    }
+
+    /// This registration with the resource `R` too, made by `make` once
+    /// the core is built.
+    // G-allow: the leaf that hosts a solver library adds its resource through it (PRD solve-on-the-core 5.1)
+    pub fn resource<R: 'static>(mut self, make: impl FnOnce() -> R + Send + 'static) -> Self {
+        self.resources
+            .push(Box::new(move |core: &mut Core| core.add_resource(make)));
+        self
+    }
+}
+
+impl Default for Registration {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 /// Every kind of this crate, each added once.
 fn this_crates_kinds() -> Result<Registered, DuplicateKind> {
     Registered::default()
@@ -145,12 +194,42 @@ fn this_crates_kinds() -> Result<Registered, DuplicateKind> {
 
 impl OnCore {
     pub(crate) fn new() -> Self {
-        Self::built(this_crates_kinds().expect("this crate's kind ids are distinct"))
+        Self::with_registration(Registration::new())
     }
 
     pub(crate) fn debugging() -> Self {
-        let registered = this_crates_kinds().map(Registered::debugging);
-        Self::built(registered.expect("this crate's kind ids are distinct"))
+        Self::debugging_with(Registration::new())
+    }
+
+    pub(crate) fn with_registration(registration: Registration) -> Self {
+        Self::registered(registration, false)
+    }
+
+    pub(crate) fn debugging_with(registration: Registration) -> Self {
+        Self::registered(registration, true)
+    }
+
+    /// # Panics
+    ///
+    /// If `registration` adds a kind twice, or one of this crate's.
+    fn registered(registration: Registration, debugging: bool) -> Self {
+        let mut registered = this_crates_kinds().expect("this crate's kind ids are distinct");
+        for kind in registration.kinds {
+            registered = kind(registered).unwrap_or_else(|DuplicateKind(id)| {
+                panic!(
+                    "the kind {} is registered twice: a core has each kind once",
+                    id.0
+                )
+            });
+        }
+        if debugging {
+            registered = registered.debugging();
+        }
+        let mut on_core = Self::built(registered);
+        for add in registration.resources {
+            add(&mut on_core.core);
+        }
+        on_core
     }
 
     #[cfg(test)]
@@ -162,12 +241,12 @@ impl OnCore {
     #[cfg(any(test, feature = "test-solver"))]
     pub(crate) fn debugging_with_test_solver() -> Self {
         use crate::test_solver::{CandidatesKind, DecisionKind, TestSolveKind};
-        let registered = this_crates_kinds()
-            .and_then(Registered::kind::<CandidatesKind>)
-            .and_then(Registered::kind::<DecisionKind>)
-            .and_then(Registered::kind::<TestSolveKind>)
-            .map(Registered::debugging);
-        Self::built(registered.expect("the test solver's kind ids are distinct from this crate's"))
+        Self::debugging_with(
+            Registration::new()
+                .kind::<CandidatesKind>()
+                .kind::<DecisionKind>()
+                .kind::<TestSolveKind>(),
+        )
     }
 
     fn built(registered: Registered) -> Self {
