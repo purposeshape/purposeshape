@@ -52,7 +52,7 @@ use crate::ptodo_promise::is_owner_position;
 use ignore_attribute::{IgnoreForm, extract_ignore_reason, ignore_attr};
 use crate::scan_util::is_word_byte;
 use crate::source_shape;
-use crate::kind::{Kind, PtodoKind};
+use crate::kind::{Kind, PtodoKind, enum_with_all};
 use crate::{AuditContext, Finding, Severity, TrackedFiles};
 use std::collections::HashSet;
 use crate::task_rows::DbUse;
@@ -381,20 +381,24 @@ pub fn is_swept_ext(path: &str) -> bool {
 // §8.3 per-file classification
 // -----------------------------------------------------------------------
 
-/// The structural-lane finding kinds α emits (severity per
-/// [`StructuralKind::severity`]). The §8.3 `kind` token is carried as a stable summary prefix under the single
-/// [`Pattern::PTodo`](crate::Pattern::PTodo) variant. These four are the only
-/// kinds a §6.6 baseline may carry (PRD §19).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum StructuralKind {
-    /// A TODO-family marker with no task citation at all.
-    Untracked,
-    /// A marker citing a task in a banned form (Greek / PRD-relative / legacy).
-    MalformedCite,
-    /// Prose claiming the work is tracked elsewhere, with no canonical cite.
-    PhantomTracking,
-    /// A bare `#[ignore]` attribute (no reason string).
-    BareIgnore,
+enum_with_all! {
+    #[test_only_all]
+    /// The structural-lane finding kinds α emits (severity per
+    /// [`StructuralKind::severity`]). The §8.3 `kind` token is carried as a stable summary prefix under the single
+    /// [`Pattern::PTodo`](crate::Pattern::PTodo) variant. These are the only
+    /// kinds a §6.6 baseline may carry (PRD §19). `ALL` exists in test builds
+    /// only: no production path walks the variants.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum StructuralKind {
+        /// A TODO-family marker with no task citation at all.
+        Untracked,
+        /// A marker citing a task in a banned form (Greek / PRD-relative / legacy).
+        MalformedCite,
+        /// Prose claiming the work is tracked elsewhere, with no canonical cite.
+        PhantomTracking,
+        /// A bare `#[ignore]` attribute (no reason string).
+        BareIgnore,
+    }
 }
 
 impl StructuralKind {
@@ -2325,13 +2329,18 @@ mod tests {
     // -------------------------------------------------------------------
 
     /// The §8.3 kind tokens the structural lane emits: one per
-    /// [`StructuralKind`] variant, through [`StructuralKind::kind`].
-    const STRUCTURAL_KINDS: [&str; 4] = [
-        StructuralKind::Untracked.kind().token(),
-        StructuralKind::MalformedCite.kind().token(),
-        StructuralKind::PhantomTracking.kind().token(),
-        StructuralKind::BareIgnore.kind().token(),
-    ];
+    /// [`StructuralKind`] variant, through [`StructuralKind::kind`]. Derived
+    /// from the test-only `StructuralKind::ALL`, so a new variant joins it
+    /// without a second edit.
+    const STRUCTURAL_KINDS: [&str; StructuralKind::ALL.len()] = {
+        let mut tokens = [""; StructuralKind::ALL.len()];
+        let mut i = 0;
+        while i < tokens.len() {
+            tokens[i] = StructuralKind::ALL[i].kind().token();
+            i += 1;
+        }
+        tokens
+    };
 
     /// The baseline generator drops the G-allow lane's findings because their
     /// tokens are not structural kinds, which `baseline_is_well_formed`

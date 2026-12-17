@@ -11,20 +11,49 @@ use serde::{Deserialize, Serialize};
 
 /// Declares a fieldless enum together with its `ALL` list from ONE variant
 /// list, so a variant cannot exist without being in `ALL`.
+///
+/// A leading `#[test_only_all]` compiles `ALL` into test builds only. It is for
+/// a private enum that no production path walks, whose tests must still derive
+/// their lists from every variant rather than from a hand-written copy that a
+/// new variant would silently miss.
 macro_rules! enum_with_all {
     (
+        @all [$(#[$all_meta:meta])*]
         $(#[$enum_meta:meta])*
         $vis:vis enum $name:ident { $($(#[$variant_meta:meta])* $variant:ident,)+ }
     ) => {
         $(#[$enum_meta])*
         $vis enum $name { $($(#[$variant_meta])* $variant,)+ }
 
+        $(#[$all_meta])*
         impl $name {
             /// Every variant, in declaration order.
             $vis const ALL: &'static [$name] = &[$($name::$variant),+];
         }
     };
+    (
+        #[test_only_all]
+        $(#[$enum_meta:meta])*
+        $vis:vis enum $name:ident { $($(#[$variant_meta:meta])* $variant:ident,)+ }
+    ) => {
+        $crate::kind::enum_with_all! {
+            @all [#[cfg(test)]]
+            $(#[$enum_meta])*
+            $vis enum $name { $($(#[$variant_meta])* $variant,)+ }
+        }
+    };
+    (
+        $(#[$enum_meta:meta])*
+        $vis:vis enum $name:ident { $($(#[$variant_meta:meta])* $variant:ident,)+ }
+    ) => {
+        $crate::kind::enum_with_all! {
+            @all []
+            $(#[$enum_meta])*
+            $vis enum $name { $($(#[$variant_meta])* $variant,)+ }
+        }
+    };
 }
+pub(crate) use enum_with_all;
 
 /// Declares one detector's finding kinds with their summary tokens from ONE
 /// list: the enum, its `ALL`, and `token()`.
