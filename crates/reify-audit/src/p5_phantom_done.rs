@@ -438,14 +438,8 @@ mod tests {
     /// guard, which would mask the invariant being pinned here.
     #[test]
     fn empty_files_returns_no_findings() {
-        let conn = Connection::open_in_memory().expect("open in-memory runs.db");
-        conn.execute_batch("CREATE TABLE events (task_id TEXT, event_type TEXT);")
-            .expect("create events table");
-        conn.execute(
-            "INSERT INTO events (task_id, event_type) VALUES ('9001', 'task_completed')",
-            [],
-        )
-        .expect("insert task_completed event");
+        let conn = seeded_runs_db();
+        insert_task_completed_event(&conn, "9001");
 
         let git = MockGitOps::new();
         let jc = MockJCodemunchOps::new();
@@ -487,8 +481,12 @@ mod tests {
         );
     }
 
-    /// The runs.db `events` schema the binary reads, spelled as
-    /// tests/common/schema.rs's `RUNS_DB_SCHEMA` spells it.
+    /// The runs.db `events` columns the binary reads, as the one DDL every
+    /// test in this module seeds. The pins below hold
+    /// [`PRODUCTION_QUERY`] and [`PRODUCTION_COMPLETED_TASKS_QUERY`] to this
+    /// DDL only. The integration tests seed their own copy
+    /// (tests/common/schema.rs), and catch drift between it and the queries
+    /// through the behaviour of their own runs.
     const RUNS_DB_SCHEMA: &str = "CREATE TABLE events (task_id TEXT, event_type TEXT);";
 
     /// An in-memory runs.db holding [`RUNS_DB_SCHEMA`] and no rows.
