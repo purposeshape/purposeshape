@@ -1029,6 +1029,23 @@ mod tests {
             "a zero-arg non-registry call consumes nothing — not build-only"
         );
 
+        // NET STAYS TIGHT (task 7394): the kernel-free measurement forms are
+        // evaluated by reify-stdlib on every surface, so a well-formed one left
+        // Undef with its deps resolved is a real bug, not a build-only exemption.
+        let point = Type::point3(Type::length());
+        assert!(
+            !is_build_only_dispatch_call(&fn_call("angle", &[Type::Direction, Type::Direction])),
+            "angle(Direction, Direction) is kernel-free — must NOT be exempted"
+        );
+        assert!(
+            !is_build_only_dispatch_call(&fn_call("distance", &[point.clone(), point.clone()])),
+            "distance(Point3<Length>, Point3<Length>) is kernel-free — must NOT be exempted"
+        );
+        assert!(
+            is_build_only_dispatch_call(&fn_call("distance", &[geom.clone(), point.clone()])),
+            "distance(Geometry, Point3<Length>) needs a kernel — stays build-only"
+        );
+
         // Feature→datum projection: a MethodCall on a geometry/selector receiver
         // is build-only (the narrow, receiver-type-gated structural node-kind).
         assert!(
