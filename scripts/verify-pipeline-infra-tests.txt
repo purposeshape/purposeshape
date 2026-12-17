@@ -1411,6 +1411,10 @@ scripts/reify_verify/testcounts.py    tests/infra/test_verify_policy.sh
 scripts/reify_verify/vitestrecord.py    tests/infra/test_verify_*.sh
 scripts/reify_verify/vitestrecord.py    tests/infra/test_verify_policy.sh
 scripts/reify_verify/vitestrecord.py    tests/infra/test_vitest_confirm_record.sh
+# Task 12226: the detect record --confirm-failed reads when no leg recorded an id; a package module, so it
+# takes the glob rows as every package module above.
+scripts/reify_verify/detectrecord.py    tests/infra/test_verify_*.sh
+scripts/reify_verify/detectrecord.py    tests/infra/test_verify_policy.sh
 scripts/vitest-confirm-record.py    tests/infra/test_vitest_confirm_record.sh
 tests/infra/test_vitest_confirm_record.py    tests/infra/test_vitest_confirm_record.sh
 # The offline lane's gui confirm member: its own .py and the stub-farm harness it drives select its wrapper.

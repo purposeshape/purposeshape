@@ -291,6 +291,11 @@ CONFIRM_OUTCOME = Knob(
     "REIFY_VERIFY_CONFIRM_OUTCOME", Parser.TEXT, "target/reify-confirm-failed-outcome.json",
     "--confirm-failed's structured answer: the recorded ids it reproduced, cleared and left inconclusive",
 )
+CONFIRM_DETECT_RECORD = Knob(
+    "REIFY_VERIFY_CONFIRM_DETECT_RECORD", Parser.TEXT, "target/reify-confirm-failed-detect.json",
+    "a recording test run's verdict, its tree, exit status and failing steps, which --confirm-failed reads "
+    "when no leg recorded an id",
+)
 NEXTEST_CONFIG = Knob(
     "REIFY_VERIFY_NEXTEST_CONFIG", Parser.TEXT, "",
     "nextest config file to use instead of generating one",

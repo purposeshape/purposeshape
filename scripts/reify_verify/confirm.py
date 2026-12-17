@@ -11,9 +11,16 @@ THE CALLER CONTRACT. The answer is exactly one of:
   stdout, each followed by its profile's confirm_id_suffix (a debug id by
   ` (debug profile)`, a release id bare) or spelled `gui/<module> > <test>`
   (or `gui/<module>`) for the gui leg;
-- exit 0 and no output: no recorded id still fails;
+- exit 0 and no output: no recorded id still fails, or none was recorded
+  and the detect record says the detect run was green on HEAD's tree;
 - exit 64: one `verify.sh: ERROR — confirm refused: …` line on stderr, a
-  line the consumer already discards, and nothing on stdout;
+  line the consumer already discards, and nothing on stdout. Besides the
+  refusals below, this is the answer when no leg recorded an id and the
+  detect record (REIFY_VERIFY_CONFIRM_DETECT_RECORD, schema: detectrecord)
+  says the detect run was red (`unnamed red`, naming each failed step's
+  index, phase, gate path and status, or the run's exit when no step
+  failed), was recorded on another tree, or is absent or unreadable: a run
+  that went red without naming a test is never answered "nothing failed";
 - exit 1: a seam failed while the run's env was built; the line verify
   prints for a planning seam stays in the log alone, as bash's load-time
   failure does. An exception gives the fds back first, so its
@@ -53,7 +60,8 @@ that leaves no record, and one that fails naming no test are refused.
 A leg's refusal discards no id another leg confirmed: those ids are the
 answer, and the refusal is one WARNING line in the log alone, since the
 caller reads every line beside exit 100 as an id. Only when no leg
-confirmed an id is the first refusal the answer.
+confirmed an id is the first refusal the answer. The detect record is read
+only when no leg refused and none recorded an id.
 
 The steps run under the run's planning env without BASH_ENV/ENV, which the
 confirm overrides never reach, in verify's process group, with no teardown
@@ -69,7 +77,18 @@ from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
-from reify_verify import bashcall, build, environment, gitcall, knobs, render, retry, stepproc, vitestrecord
+from reify_verify import (
+    bashcall,
+    build,
+    detectrecord,
+    environment,
+    gitcall,
+    knobs,
+    render,
+    retry,
+    stepproc,
+    vitestrecord,
+)
 from reify_verify.bashcall import ScriptCall
 from reify_verify.diagnostics import ERROR, WARNING, emit
 from reify_verify.invocation import Action, Invocation, PlanFormat, Scope
@@ -163,6 +182,7 @@ class ConfirmRun:
     junit: str
     log: str
     outcome: Path
+    detect: Path
 
 
 @dataclass(frozen=True)
@@ -237,6 +257,7 @@ def _start(
         str(knobs.resolve(knobs.CONFIRM_JUNIT, env).value),
         log,
         outcome,
+        detectrecord.record_path(env, repo_root),
     )
 
 
@@ -248,16 +269,48 @@ def _head_tree(repo_root: Path, env: Mapping[str, str]) -> str:
 
 def _answer(confirm_run: ConfirmRun) -> Confirmed | Refusal:
     """Each profile tested and the gui record, partitioned by their reruns and merged, each refusal written
-    to the log; the first refusal when no leg reproduced an id."""
+    to the log; the first refusal when no leg reproduced an id; the detect record's answer when no leg
+    refused or recorded an id."""
     profiles = tuple(_confirm_profile(confirm_run, recorded) for recorded in _recordings(confirm_run))
     gui = _confirm_gui(confirm_run)
     answers = (*profiles, gui if isinstance(gui, Refusal) else _gui_leg(gui))
     refusals = tuple(answer for answer in answers if isinstance(answer, Refusal))
-    confirmed = Confirmed.merged(answer for answer in answers if isinstance(answer, LegAnswer))
+    legs = tuple(answer for answer in answers if isinstance(answer, LegAnswer))
+    if not refusals and not any(leg.recorded for leg in legs):
+        return _detect_answer(confirm_run)
+    confirmed = Confirmed.merged(legs)
     if refusals and not confirmed.reproduced:
         return refusals[0]
     emit(tuple(f"{LEFT_OUT}{refusal.reason}" for refusal in refusals))
     return confirmed
+
+
+def _detect_answer(confirm_run: ConfirmRun) -> Confirmed | Refusal:
+    """With no id recorded, what the detect record says: nothing failed only when the detect run was green on
+    HEAD's tree; refused when it was red, ran on another tree, or left no readable record."""
+    path = confirm_run.detect
+    record = detectrecord.read(path)
+    if isinstance(record, detectrecord.Unreadable):
+        return Refusal(
+            f"no detect record — {path}: {record.reason}; with no test id recorded, whether the detect run "
+            "was green is unknown"
+        )
+    if not confirm_run.tree or record.tree_oid != confirm_run.tree:
+        return Refusal(
+            f"detect record drift — {path} was recorded against tree {record.tree_oid or '<absent>'}, "
+            f"but HEAD's tree is now {confirm_run.tree or '<unknown>'}"
+        )
+    if record.exit_code != 0:
+        if not record.failed_steps:
+            return Refusal(
+                f"unnamed red — the detect run exited {record.exit_code} before any step failed, "
+                "and recorded no test ids"
+            )
+        return Refusal(
+            f"unnamed red — the detect run exited {record.exit_code} and recorded no test ids: "
+            f"{detectrecord.describe(record.failed_steps)}"
+        )
+    return Confirmed()
 
 
 def _recordings(confirm_run: ConfirmRun) -> Iterator[Recorded]:
