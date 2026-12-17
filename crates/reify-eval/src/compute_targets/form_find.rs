@@ -646,3 +646,19 @@ fn describe_defect(defect: FormDefect) -> String {
          connected structure"
     )
 }
+
+#[cfg(test)]
+mod tests {
+    use crate::compute_targets::test_support::assert_declarations_hold;
+
+    /// INV-PD-2 C1′: the two producers of `FormFindResult` each carry their
+    /// own declaration (C1′-4), and each partitions the structure and names a
+    /// registered compute target.
+    #[test]
+    fn every_form_find_disposition_declaration_holds() {
+        assert_declarations_hold(&[
+            super::SOLVER_FORM_FIND_FORM_FIND_RESULT_DISPOSITIONS,
+            super::SOLVER_FORM_FIND_FREE_FORM_FIND_RESULT_DISPOSITIONS,
+        ]);
+    }
+}

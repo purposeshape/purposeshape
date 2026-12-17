@@ -334,4 +334,13 @@ mod tests {
             "distinct iteration counts must yield distinct messages",
         );
     }
+
+    /// INV-PD-2 C1′: the declaration partitions its structure and names a
+    /// registered compute target.
+    #[test]
+    fn solver_tensegrity_load_disposition_declaration_holds() {
+        crate::compute_targets::test_support::assert_declarations_hold(&[
+            super::SOLVER_TENSEGRITY_LOAD_TENSEGRITY_LOAD_RESULT_DISPOSITIONS,
+        ]);
+    }
 }
