@@ -40,7 +40,6 @@ mod cli_eval_extrude_infinite_clip;
 mod cli_eval_fallback_recovery;
 mod cli_eval_fea_cg_cap;
 mod cli_eval_fea_load_kind_unsupported;
-mod cli_eval_fn_body_module_units;
 mod cli_eval_generic_enum;
 mod cli_eval_geometry;
 mod cli_eval_joint_direction_axis;
