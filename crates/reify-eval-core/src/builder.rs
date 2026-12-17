@@ -94,16 +94,19 @@ impl Builder {
     /// run again cold, handed nothing from last time and given the replies
     /// its run was given, in order, and its kind is asked whether the value
     /// returned again is within its tolerance of the outcome the re-run
-    /// gives (`Kind::within_tolerance`). While this is set, every run
-    /// handed a value from last time records what it asks and is replied. A
-    /// section the re-run asks for as its run did is run again, as a claim's
-    /// re-run's is (`rerun_claims`). A re-run the debug mode cannot judge is
-    /// counted in `Counters::tolerance_reruns_not_judged`: its kind could
-    /// not say, as a kind that states no tolerance cannot; or it asked what
-    /// its run was not answered, as a request through a view may (O2); or
-    /// it ended with a failure outside the inputs. A re-run tells nothing
-    /// and files nothing, and moves no counter but
-    /// `Counters::tolerance_reruns` and
+    /// gives (`Kind::within_tolerance`). A value its kind judges beyond its
+    /// tolerance is told as `Event::ClaimFailed` with
+    /// `ClaimFailure::BeyondTolerance`, and the answer told stands. While
+    /// this is set, every run handed a value from last time records what it
+    /// asks and is replied. A section the re-run asks for as its run did is
+    /// run again, as a claim's re-run's is (`rerun_claims`). A re-run judged
+    /// either way is counted in `Counters::tolerance_reruns` alone. A re-run
+    /// the debug mode cannot judge is also counted in
+    /// `Counters::tolerance_reruns_not_judged`: its kind could not say, as a
+    /// kind that states no tolerance cannot; or it asked what its run was
+    /// not answered, as a request through a view may (O2); or it ended with
+    /// a failure outside the inputs. A re-run tells nothing else and files
+    /// nothing, and moves no counter but `Counters::tolerance_reruns` and
     /// `Counters::tolerance_reruns_not_judged`. Unset, nothing is re-run.
     pub fn rerun_returned_again(mut self, one_in: NonZeroU64) -> Self {
         self.debug_mode = true;

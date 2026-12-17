@@ -517,7 +517,8 @@ impl Rerun {
                 let (cold, _) = claimed;
                 let read = ReadAnswers::new(plain_reads(&self.exchanges));
                 match kind.within_tolerance(&**again, &cold, &read) {
-                    Some(_) => Judged::held(),
+                    Some(true) => Judged::held(),
+                    Some(false) => Judged::failed(ClaimFailure::BeyondTolerance),
                     None => Judged::in_part(),
                 }
             }
