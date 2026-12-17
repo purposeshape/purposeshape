@@ -64,17 +64,18 @@ impl fmt::Display for Check {
             Check::K2 => {
                 "K2, not depended, so the surrounding state's: a read flagged \"did not \
                  depend\" gives what a fresh core answers on the snapshot itself (contract \
-                 6, fourth bullet)"
+                 6: an answer that did not depend on a view's own substitution is an answer \
+                 of the state the view was opened in)"
             }
             Check::K3 => {
-                "K3, did not depend only if no supposed place was read on the way: the \
-                 trial's working-out of the read reached a place the trial supposed, so the \
-                 flag says \"depended\". The contract does not state this direction"
+                "K3, the flag misses no dependence: by the reference's trace of the trial \
+                 (contract 6, \"What \"depended\" means\"), working out the read depended on \
+                 the trial's substitution, so the flag says \"depended\""
             }
             Check::K4 => {
-                "K4, the flag is not over-cautious: the trial's working-out of the read \
-                 reached no place the trial supposed, so the flag says \"did not depend\". \
-                 The contract does not state this direction"
+                "K4, the flag is not over-cautious: by the reference's trace of the trial \
+                 (contract 6, \"What \"depended\" means\"), working out the read did not \
+                 depend on the trial's substitution, so the flag says \"did not depend\""
             }
             Check::K6 => {
                 "K6, the decision is the one the meaning gives: the solve decides the first \
@@ -184,9 +185,12 @@ pub enum Against {
     Edited(Sight),
     /// What a fresh core answers on the snapshot itself.
     Surrounding(Sight),
-    /// Whether the reference's trace of the trial's working-out of the
-    /// read reached a place the trial supposed.
-    Trace { reached: bool },
+    /// Whether, by the reference's trace of the trial (contract 6, "What
+    /// "depended" means"), working out the read depended on the trial's
+    /// substitution. Not whether it reached a supposed place: a supposed
+    /// place its parent does not declare, or a child its body declared
+    /// before the reads that depended, is reached and need not depend.
+    Trace { depended: bool },
 }
 
 impl fmt::Display for Against {
@@ -201,13 +205,13 @@ impl fmt::Display for Against {
                 f,
                 "a fresh core answers {sight:?} there on the snapshot itself"
             ),
-            Against::Trace { reached: true } => f.write_str(
-                "the reference's trace of the trial's working-out of the read reached a \
-                 supposed place",
+            Against::Trace { depended: true } => f.write_str(
+                "by the reference's trace of the trial, working out the read depended on the \
+                 trial's substitution",
             ),
-            Against::Trace { reached: false } => f.write_str(
-                "the reference's trace of the trial's working-out of the read reached no \
-                 supposed place",
+            Against::Trace { depended: false } => f.write_str(
+                "by the reference's trace of the trial, working out the read did not depend \
+                 on the trial's substitution",
             ),
         }
     }

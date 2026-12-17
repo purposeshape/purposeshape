@@ -1,7 +1,7 @@
 //! The checks of clauses 1 and 2 over one log, each read judged alone
 //! against the truth of its design: K1, the edited snapshot; K2, not
-//! depended, so the surrounding state's; K3, did not depend only if no
-//! supposed place was read on the way; K4, the flag is not over-cautious.
+//! depended, so the surrounding state's; K3, the flag misses no
+//! dependence; K4, the flag is not over-cautious.
 //! Beside them, that the log lines up with the reference's trials and that
 //! K1 compares what the family expects; and, in a probe family, that the
 //! trials leave no trace in the real design. A read failing several checks
@@ -130,12 +130,15 @@ fn judged(truth: &Truth, at: usize, trial: &Trial, read: usize, saw: &Saw) -> Op
             return Some(fault(Check::K2, Against::Surrounding(answer.clone())));
         }
     }
-    let reached = place
+    let depended_by_the_trace = place
         .as_ref()
         .is_some_and(|place| truth.depended[at].contains(place));
-    match (reached, saw.depended) {
-        (true, false) => Some(fault(Check::K3, Against::Trace { reached })),
-        (false, true) => Some(fault(Check::K4, Against::Trace { reached })),
+    let against = Against::Trace {
+        depended: depended_by_the_trace,
+    };
+    match (depended_by_the_trace, saw.depended) {
+        (true, false) => Some(fault(Check::K3, against)),
+        (false, true) => Some(fault(Check::K4, against)),
         _ => None,
     }
 }
