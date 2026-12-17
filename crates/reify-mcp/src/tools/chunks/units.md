@@ -237,9 +237,8 @@ structure def Gantry {
     and structures.md (3 each). Re-verify before relying on it.
   both spelled-right modules compile clean — PINNED by
     construction_boundary_chunk_smoke.rs::units_construction_boundary_spelled_right_compiles_clean
-  a compound literal is an error in a fn body and a fn parameter default, which the chunk tests
-    never compile — PINNED by
-    crates/reify-compiler/tests/harness_units/ri_literal_roundtrip.rs::compound_literals_do_not_compile_in_a_fn_body_or_fn_param_default -->
+  a compound literal compiles in a fn body and a fn parameter default — PINNED by
+    crates/reify-compiler/tests/harness_units/ri_literal_roundtrip.rs::compound_literals_compile_in_a_fn_body_and_fn_param_default -->
 
 ## Dimensioned Geometry Arguments
 
