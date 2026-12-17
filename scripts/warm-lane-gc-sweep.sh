@@ -160,13 +160,19 @@ Usage: $(basename "$0") [--mount DIR] [--gc-script PATH] [--df CMD] [--critical-
     --critical-free-gib N
                        Emergency low-water floor in GiB (default: 2). At or
                        below this floor, --disk-pressure is appended to the
-                       reclaim invocation (rm-outright reset instead of the
-                       α reflink-reseed clone). A df failure or unparseable
-                       measurement falls back to plain reclaim (fail-to-α).
+                       reclaim invocation: a lane is reset by removing its
+                       target/ outright, instead of seed-warm-lane.sh's
+                       reflink clone of the base, which needs free space
+                       while old and new coexist. This floor is kept far
+                       below warm-lane-disk-guard.sh's admission floor: that
+                       floor denies new work, while this one stops a reseed
+                       a near-full volume cannot complete. A df failure or
+                       unparseable measurement falls back to plain reclaim
+                       (no --disk-pressure).
     -h, --help         Print this message and exit 0.
 
   Exit codes:
-    0  — Sweep attempted or skipped (fail-open on missing mount).
+    0  — Sweep attempted or skipped (fail-open on a missing worktrees dir).
     1  — Runtime error from gc.sh.
     2  — Usage/wiring error: unknown flag, no worktrees dir resolved, a
          retired worktrees env name set (REIFY_WARM_LANE_GC_SWEEP_MOUNT,
