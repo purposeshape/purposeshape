@@ -193,6 +193,20 @@ fn trait_assoc_fn_option_enum_signature_matches_conformer_override() {
     assert_eq!(diagnostics(&module), vec![]);
 }
 
+/// The default-providing form of the same signature, injected into a conformer that does
+/// not override it: the shape task #10122's item (1) recorded as reporting
+/// `unresolved type in trait 'P': Option<Color>`. It resolves in compile_trait's
+/// enum-fallback extent (#12211), so the trait reports nothing.
+#[test]
+fn trait_assoc_fn_default_option_enum_signature_resolves() {
+    let module = compile_source_with_stdlib(
+        "enum Color { Red, Green }\n\
+         trait P { fn tint(self, c: Option<Color>) -> Int { 1 } }\n\
+         structure def B : P {}\n",
+    );
+    assert_eq!(diagnostics(&module), vec![]);
+}
+
 /// Reproducer for defect `followup:8643:f0748d68c59e8957`.
 ///
 /// The trait-let form of row 12, injected into a conformer that does not redeclare it.
@@ -210,4 +224,68 @@ fn trait_option_enum_let_default_is_injected_resolved() {
     );
     assert_eq!(diagnostics(&module), vec![]);
     assert_eq!(member_cell_type(&module, "S", "m"), option_of_enum("E"));
+}
+
+/// The §3.9.2 arity error a bare GENERIC enum draws when it has no defaults.
+const FIT_ARITY: &str = "enum `Fit` expects 1 type argument, found 0";
+
+/// A bare local generic enum that shadows the prelude `structure def Fit`
+/// (`std.tolerancing`), written as a TRAIT member annotation, takes the same R2(b)/R3
+/// arity check as the same member written on a structure.
+///
+/// Before #12211 the trait resolved it outside every enum-fallback extent, so the shadow
+/// arm lowered it to a silent `Type::Enum("Fit")` with no arity check, while a structure
+/// (and so a conformer) reported the arity error. compile_trait's enum fallback is what
+/// routes the trait through `resolve_argless_enum_annotation`; dropping it from the trait
+/// member's extent turns this red.
+#[test]
+fn trait_bare_shadowing_generic_enum_takes_the_structure_arity_check() {
+    let arity = vec![(Severity::Error, None, FIT_ARITY.to_string())];
+
+    let structure = compile_source_with_stdlib(
+        "enum Fit<T> { A { v: T }, B }\n\
+         structure def P { param f : Fit }\n",
+    );
+    assert_eq!(
+        diagnostics(&structure),
+        arity,
+        "control: a structure member is held to the arity check"
+    );
+
+    let trait_member = compile_source_with_stdlib(
+        "enum Fit<T> { A { v: T }, B }\n\
+         trait T { param f : Fit }\n",
+    );
+    assert_eq!(diagnostics(&trait_member), arity);
+}
+
+/// The defaulted form of the same shadowing generic enum: a bare `Fit` fills its declared
+/// default on both sides, so the trait's requirement and the conformer's member are the
+/// same `Fit<Length>` and conformance adds nothing to what the member reports on a plain
+/// structure.
+///
+/// Before #12211 the trait side was a bare `Type::Enum("Fit")`, which the conformer's
+/// filled `Type::Applied` did not match.
+///
+/// The comparison is against a plain-structure control, not an empty list: the filled
+/// `Fit<Length>` also draws the spurious `TypeArgArity` checked against the prelude
+/// structure `Fit` that #11977 owns, on the plain structure and the conformer alike.
+#[test]
+fn trait_and_conformer_bare_defaulted_shadowing_generic_enum_agree() {
+    let control = compile_source_with_stdlib(
+        "enum Fit<T = Length> { A { v: T }, B }\n\
+         structure def P { param f : Fit }\n",
+    );
+    let module = compile_source_with_stdlib(
+        "enum Fit<T = Length> { A { v: T }, B }\n\
+         trait T { param f : Fit }\n\
+         structure def S : T { param f : Fit }\n",
+    );
+    assert_eq!(diagnostics(&module), diagnostics(&control));
+    let filled = Type::Applied {
+        name: "Fit".to_string(),
+        args: vec![Type::length()],
+    };
+    assert_eq!(member_cell_type(&control, "P", "f"), filled);
+    assert_eq!(member_cell_type(&module, "S", "f"), filled);
 }
