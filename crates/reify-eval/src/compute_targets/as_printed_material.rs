@@ -649,4 +649,22 @@ G1 X40 Y0 E2.0
             }
         }
     }
+
+    /// INV-PD-2 C1′: one declaration per (producer, structure) a production
+    /// path builds. R-fast builds the transverse-isotropic law by default and
+    /// the orthotropic one on opt-in; R0 builds only the orthotropic law. Each
+    /// declaration partitions its structure and names a registered compute
+    /// target.
+    #[test]
+    fn every_as_printed_material_disposition_declaration_holds() {
+        crate::compute_targets::test_support::assert_declarations_hold(&[
+            super::FDM_AS_PRINTED_MATERIAL_R_FAST_TRANSVERSE_ISOTROPIC_MATERIAL_DISPOSITIONS,
+            super::FDM_AS_PRINTED_MATERIAL_R_FAST_ORTHOTROPIC_MATERIAL_DISPOSITIONS,
+            super::FDM_AS_PRINTED_MATERIAL_R_FAST_ANISOTROPIC_MATERIAL_DISPOSITIONS,
+            super::FDM_AS_PRINTED_MATERIAL_R_FAST_MATERIAL_PROPERTY_PROVENANCE_DISPOSITIONS,
+            super::FDM_AS_PRINTED_MATERIAL_R0_ORTHOTROPIC_MATERIAL_DISPOSITIONS,
+            super::FDM_AS_PRINTED_MATERIAL_R0_ANISOTROPIC_MATERIAL_DISPOSITIONS,
+            super::FDM_AS_PRINTED_MATERIAL_R0_MATERIAL_PROPERTY_PROVENANCE_DISPOSITIONS,
+        ]);
+    }
 }

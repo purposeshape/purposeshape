@@ -1599,4 +1599,15 @@ mod tests {
             "realization-less dispatch must NOT hit the hash-0 warm state; slicer must re-run"
         );
     }
+
+    /// INV-PD-2 C1′: each `fdm::slice` declaration partitions its structure
+    /// and names a registered compute target.
+    #[test]
+    fn every_fdm_slice_disposition_declaration_holds() {
+        crate::compute_targets::test_support::assert_declarations_hold(&[
+            super::FDM_SLICE_TOOLPATH_DISPOSITIONS,
+            super::FDM_SLICE_LAYER_DISPOSITIONS,
+            super::FDM_SLICE_BEAD_DISPOSITIONS,
+        ]);
+    }
 }
