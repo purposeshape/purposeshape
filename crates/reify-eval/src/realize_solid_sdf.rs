@@ -234,28 +234,29 @@ impl crate::Engine {
         // quiet rather than blaming a resolution nobody asked for. The message
         // names the error and stops there; this layer cannot tell a rejected
         // request from a raw FFI failure and must not claim to.
-        let voxel = self
-            .geometry_kernels
-            .get_mut(openvdb_name)?
-            .ingest_mesh_at_resolution(&mesh, resolution)
-            .inspect_err(|e| {
-                if is_request_driven(resolution) {
-                    tracing::warn!(
-                        target: "reify_eval::realize_solid_sdf",
-                        ?resolution,
-                        error = %e,
-                        "ingest_mesh_at_resolution failed for the requested resolution"
-                    );
-                }
-            })
-            .ok()?;
+        let voxel = reify_ir::kernel_calls::ingest_mesh_at_resolution(
+            self.geometry_kernels.get_mut(openvdb_name)?.as_mut(),
+            &mesh,
+            resolution,
+        )
+        .inspect_err(|e| {
+            if is_request_driven(resolution) {
+                tracing::warn!(
+                    target: "reify_eval::realize_solid_sdf",
+                    ?resolution,
+                    error = %e,
+                    "ingest_mesh_at_resolution failed for the requested resolution"
+                );
+            }
+        })
+        .ok()?;
 
         // Densify Voxel→SampledField
-        let field = self
-            .geometry_kernels
-            .get_mut(openvdb_name)?
-            .densify_grid_to_sampled(voxel.id)
-            .ok()?;
+        let field = reify_ir::kernel_calls::densify_grid_to_sampled(
+            self.geometry_kernels.get_mut(openvdb_name)?.as_mut(),
+            voxel.id,
+        )
+        .ok()?;
 
         Some(field)
     }
