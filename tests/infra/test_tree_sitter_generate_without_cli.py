@@ -8,6 +8,8 @@ answers whether src/ is current without ever running a CLI, exiting 0 when it is
 and 1 when it is not, and it takes no lock and writes nothing under
 tree-sitter-reify/ either way. Its stale cases run with a CLI ON PATH, so a
 `--check` that generated would be observable as a stub run and changed bytes.
+A failing hasher still answers exactly 1, and an unknown or second argument is
+refused with exit 2 before anything is generated.
 """
 
 import os
@@ -210,6 +212,49 @@ class TreeSitterGenerateWithoutCliTest(unittest.TestCase):
         with (self.root / "tree-sitter-reify" / "grammar.js").open("a") as grammar:
             grammar.write("// edited\n")
         self._assert_check_reports_stale_read_only()
+
+    def test_check_exits_exactly_1_when_the_hasher_fails(self) -> None:
+        # A hasher that fails with a status other than 1 aborts the script at
+        # its grammar-hash assignment (set -e); --check still answers exactly 1.
+        failing_hasher_dir = self.root.parent / "failing-hasher-bin"
+        failing_hasher_dir.mkdir()
+        for name in ("sha256sum", "shasum"):
+            hasher = failing_hasher_dir / name
+            hasher.write_text("#!/bin/sh\nexit 3\n")
+            hasher.chmod(0o755)
+        env = dict(
+            self.stub_env,
+            PATH=f"{failing_hasher_dir}{os.pathsep}{self.stub_env['PATH']}",
+        )
+        self._remove_leftover_lock()
+        before = self._tree_snapshot()
+
+        result = _run(self.root, env, "--check")
+
+        self.assertEqual(result.returncode, 1, _output(result))
+        self.assertEqual(self._stub_runs(), 1, "--check ran the CLI")
+        self.assertEqual(
+            self._tree_snapshot(), before, "--check wrote under tree-sitter-reify/"
+        )
+
+    def test_an_unknown_or_second_argument_is_refused_without_generating(self) -> None:
+        # grammar.js is edited first, so any argument list that fell through to
+        # a normal run would generate: a stub run and changed bytes.
+        with (self.root / "tree-sitter-reify" / "grammar.js").open("a") as grammar:
+            grammar.write("// edited\n")
+        self._remove_leftover_lock()
+        before = self._tree_snapshot()
+
+        for args in (("--chek",), ("--force", "--check"), ("--check", "--force")):
+            with self.subTest(args=args):
+                result = _run(self.root, self.stub_env, *args)
+
+                self.assertEqual(result.returncode, 2, _output(result))
+                self.assertIn("Usage:", result.stderr, _output(result))
+                self.assertEqual(self._stub_runs(), 1, f"{args} ran the CLI")
+                self.assertEqual(
+                    self._tree_snapshot(), before, f"{args} wrote under tree-sitter-reify/"
+                )
 
 
 if __name__ == "__main__":

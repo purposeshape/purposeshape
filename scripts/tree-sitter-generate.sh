@@ -12,15 +12,36 @@
 #
 # --check exits 0 iff src/ is current (_stamp_is_current), 1 otherwise; it takes
 # no lock, writes nothing and needs no CLI.
+# Any other argument, or a second one, is refused with exit 2 before anything
+# runs, so a mistyped request for the read-only mode can never generate.
 
 set -euo pipefail
 
+_usage() {
+    echo "Usage: tree-sitter-generate.sh [--force | --check]" >&2
+}
+
 FORCE=false
-if [ "${1:-}" = "--force" ]; then
-    FORCE=true
-fi
 CHECK=false
-if [ "${1:-}" = "--check" ]; then CHECK=true; fi
+if [ "$#" -gt 1 ]; then
+    _usage
+    exit 2
+fi
+case "${1:-}" in
+    "") ;;
+    "--force") FORCE=true ;;
+    "--check")
+        CHECK=true
+        # --check answers 0 or exactly 1. A failure that aborts the script
+        # before the answer under set -e (a failing hasher at the GRAMMAR_HASH
+        # assignment, with the hasher's own status) maps to 1: fail-closed.
+        trap '_check_rc=$?; [ "$_check_rc" -eq 0 ] || exit 1' EXIT
+        ;;
+    *)
+        _usage
+        exit 2
+        ;;
+esac
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 TS_DIR="$(cd "$SCRIPT_DIR/../tree-sitter-reify" && pwd)"
@@ -193,8 +214,11 @@ _write_stamps() {
 }
 
 # --check: answer currency with the one predicate and stop, before the CLI
-# guard and the lock, so it is read-only and CLI-free. A hasher failure leaves
-# GRAMMAR_HASH empty, which _stamp_is_current reads as stale (fail-closed).
+# guard and the lock, so it is read-only and CLI-free. A hasher failure never
+# reaches here: set -e aborts the script at the GRAMMAR_HASH assignment with
+# the hasher's non-zero status, and --check's EXIT trap (argument parse) maps
+# that to 1, so it reads as stale (fail-closed). Inside _stamp_is_current,
+# _hash_one failing returns 1, which is stale too.
 if [ "$CHECK" = true ]; then
     if _stamp_is_current; then
         echo "tree-sitter: up to date (grammar.js unchanged)"
