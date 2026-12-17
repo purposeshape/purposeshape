@@ -3,6 +3,7 @@
 #[path = "../common/mod.rs"]
 mod common;
 
+mod assignment_path_tests;
 mod cell_type_lookup;
 mod enum_ctor_param_binding_tests;
 mod field_type_name_set_resolution_tests;
