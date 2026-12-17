@@ -622,27 +622,14 @@ drive_two_concurrent_task_runs() {
 # ===========================================================================
 
 # _write_ts_fixture_cli <dir>
-# Write a stub `tree-sitter` into <dir> whose `generate` writes the outputs at
-# the passed --abi plus the three headers into the cwd's src/; any other
-# subcommand exits 0. Shape of STUB_CLI in test_tree_sitter_generate_without_cli.py.
+# Copy the shared stub `tree-sitter` (tests/infra/fixtures/tree_sitter_stub_cli.sh,
+# also test_tree_sitter_generate_without_cli.py's) into <dir>: its `generate`
+# writes the outputs at the passed --abi plus the three headers into the cwd's
+# src/; any other subcommand exits 0.
 _write_ts_fixture_cli() {
     local _dir="$1"
     mkdir -p "$_dir" || return 1
-    cat > "$_dir/tree-sitter" <<'STUB' || return 1
-#!/bin/sh
-[ "$1" = generate ] || exit 0
-abi=
-want_abi=false
-for arg in "$@"; do
-    if [ "$want_abi" = true ]; then abi=$arg; want_abi=false; fi
-    [ "$arg" = --abi ] && want_abi=true
-done
-mkdir -p src/tree_sitter
-printf '#define LANGUAGE_VERSION %s\n' "$abi" > src/parser.c
-echo '{}' > src/grammar.json
-echo '[]' > src/node-types.json
-for h in alloc array parser; do : > "src/tree_sitter/$h.h"; done
-STUB
+    cp "$SCRIPT_DIR/fixtures/tree_sitter_stub_cli.sh" "$_dir/tree-sitter" || return 1
     chmod +x "$_dir/tree-sitter" || return 1
 }
 

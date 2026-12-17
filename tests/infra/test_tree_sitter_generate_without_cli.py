@@ -13,7 +13,6 @@ refused with exit 2 before anything is generated.
 """
 
 import os
-import shlex
 import shutil
 import subprocess
 import tempfile
@@ -26,41 +25,48 @@ FIXTURE_GRAMMAR_JS = (
     "module.exports = grammar({name: 'fixture', rules: {source_file: $ => 'a'}});\n"
 )
 
-STUB_CLI = """\
-#!/bin/sh
-echo "$*" >> @MARKER@
-[ "$1" = generate ] || exit 0
-abi=
-want_abi=false
-for arg in "$@"; do
-    if [ "$want_abi" = true ]; then abi=$arg; want_abi=false; fi
-    [ "$arg" = --abi ] && want_abi=true
-done
-mkdir -p src/tree_sitter
-printf '#define LANGUAGE_VERSION %s\\n' "$abi" > src/parser.c
-echo '{}' > src/grammar.json
-echo '[]' > src/node-types.json
-for h in alloc array parser; do : > "src/tree_sitter/$h.h"; done
-"""
+# The stub CLI both hermetic members of the generate script copy (shared with
+# test_verify_semaphore_e2e.sh). Every run appends a line to "<copy>.runs".
+STUB_CLI = REPO_ROOT / "tests" / "infra" / "fixtures" / "tree_sitter_stub_cli.sh"
 
 
-def _fixture_root(scratch: Path) -> Path:
-    root = scratch / "root"
-    shutil.copytree(
-        REPO_ROOT / "scripts",
-        root / "scripts",
-        ignore=shutil.ignore_patterns("__pycache__"),
+def _generate_script_copy_set() -> list:
+    """tree-sitter-generate.sh plus every lib it sources, from derive_source_closure."""
+    closure = subprocess.run(
+        [
+            "bash",
+            "-c",
+            'source "$1" && derive_source_closure "$2" tree-sitter-generate.sh',
+            "_",
+            str(REPO_ROOT / "tests" / "infra" / "copy_list_preflight_lib.sh"),
+            str(REPO_ROOT / "scripts"),
+        ],
+        capture_output=True,
+        text=True,
     )
+    if closure.returncode != 0 or not closure.stdout.strip():
+        raise AssertionError(
+            "derive_source_closure found no libs for tree-sitter-generate.sh: "
+            + _output(closure)
+        )
+    return ["tree-sitter-generate.sh", *closure.stdout.split()]
+
+
+def _fixture_root(scratch: Path, script_copy_set: list) -> Path:
+    root = scratch / "root"
+    (root / "scripts").mkdir(parents=True)
+    for name in script_copy_set:
+        shutil.copy(REPO_ROOT / "scripts" / name, root / "scripts" / name)
     grammar_dir = root / "tree-sitter-reify"
     (grammar_dir / "src").mkdir(parents=True)
     (grammar_dir / "grammar.js").write_text(FIXTURE_GRAMMAR_JS)
     return root
 
 
-def _write_stub_cli(directory: Path, marker: Path) -> Path:
+def _write_stub_cli(directory: Path) -> Path:
     directory.mkdir(parents=True, exist_ok=True)
     stub = directory / "tree-sitter"
-    stub.write_text(STUB_CLI.replace("@MARKER@", shlex.quote(str(marker))))
+    shutil.copy(STUB_CLI, stub)
     stub.chmod(0o755)
     return stub
 
@@ -107,15 +113,16 @@ class TreeSitterGenerateWithoutCliTest(unittest.TestCase):
             raise AssertionError(
                 f"the masked PATH dir {cls.masked_path} still resolves a tree-sitter"
             )
+        cls.script_copy_set = _generate_script_copy_set()
 
     def setUp(self) -> None:
         scratch = Path(tempfile.mkdtemp(prefix="ts-generate-without-cli-"))
         self.addCleanup(shutil.rmtree, scratch, True)
-        self.root = _fixture_root(scratch)
+        self.root = _fixture_root(scratch, self.script_copy_set)
         self.src = self.root / "tree-sitter-reify" / "src"
-        self.marker = scratch / "stub-runs.log"
         stub_dir = scratch / "stub-bin"
-        stub = _write_stub_cli(stub_dir, self.marker)
+        stub = _write_stub_cli(stub_dir)
+        self.marker = stub_dir / "tree-sitter.runs"
 
         self.stub_env = dict(
             os.environ, PATH=f"{stub_dir}{os.pathsep}{os.environ['PATH']}"
