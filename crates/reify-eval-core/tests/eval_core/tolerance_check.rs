@@ -1,0 +1,279 @@
+//! The debug mode's sampled check of results given again (contract 5.6,
+//! 5.7; `Builder::rerun_returned_again`): of the runs that returned last
+//! time's result again, the first and then one in every n is run again
+//! cold, handed nothing from last time and given the answers its run was
+//! given, and its kind is asked whether the result given again is within
+//! its tolerance of the cold one (`Kind::within_tolerance`). A re-run its
+//! kind cannot judge, or that cannot reach a cold outcome on its run's
+//! answers, is counted and not judged. The check tells nothing but a
+//! "no", and files nothing.
+
+use std::num::NonZeroU64;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use reify_eval_core::{
+    Builder, ClaimFailure, Core, Cx, Declaration, Event, Hash128, Kind, KindId, Outcome, Path,
+    Previous, Produced, ReadAnswers, Snapshot,
+};
+
+use crate::toy::{self, Contented, Got};
+
+/// Reads the i64 at "x": absent, or a failure, is answered as
+/// `toy::produced_int` answers it. Given a value from last time, it
+/// returns that very result again; otherwise it answers x, claimed
+/// deterministic. It states no tolerance.
+struct Sticky;
+
+impl Kind for Sticky {
+    type Out = i64;
+    const ID: KindId = KindId("test.tolerance.sticky");
+    const VERSION: u32 = 1;
+
+    async fn run(cx: &Cx) -> Produced<i64> {
+        let x = match toy::read_int(cx, "x").await {
+            Ok(Some(x)) => x,
+            read => return toy::produced_int(read),
+        };
+        match cx.previous::<i64, ()>() {
+            Some(Previous {
+                outcome: Outcome::Value(last),
+                ..
+            }) => Produced::NotDeterministic(Outcome::Value(last)),
+            _ => Produced::Deterministic(Outcome::of(x)),
+        }
+    }
+
+    fn content(out: &i64) -> Option<Hash128> {
+        Some(out.content())
+    }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
+    }
+}
+
+/// How many sections it has run, and the number of the section that
+/// panics, if any.
+struct Counting {
+    sections: Arc<AtomicU64>,
+    panics_at: Option<u64>,
+}
+
+/// Adds a `Counting` to `core` whose section numbered `panics_at`,
+/// counted from 1, panics, and gives what reads how many sections it ran.
+fn add_counting(core: &mut Core, panics_at: Option<u64>) -> Arc<AtomicU64> {
+    let sections = Arc::new(AtomicU64::new(0));
+    let counted = Arc::clone(&sections);
+    core.add_resource(move || Counting {
+        sections: counted,
+        panics_at,
+    });
+    sections
+}
+
+/// How far from x a value given from last time may be for
+/// `SectionedWarm` to return it again.
+const SECTIONED_REACH: u64 = 10;
+
+/// Reads the i64 at "x", runs one section on the `Counting`, then asks
+/// `previous`: given a value within `SECTIONED_REACH` of x, it returns
+/// that result again; otherwise it answers x, claimed deterministic only
+/// where it was given nothing. It runs its section warm or cold, so what
+/// it asks never depends on what it was given (O2). It states the
+/// tolerance `STATED`: a cold value within `STATED` of the one given
+/// again. A `STATED` below `SECTIONED_REACH` breaks the duty it states.
+struct SectionedWarm<const STATED: u64>;
+
+impl<const STATED: u64> Kind for SectionedWarm<STATED> {
+    type Out = i64;
+    const ID: KindId = KindId("test.tolerance.sectioned_warm");
+    const VERSION: u32 = 1;
+
+    async fn run(cx: &Cx) -> Produced<i64> {
+        let x = match toy::read_int(cx, "x").await {
+            Ok(Some(x)) => x,
+            read => return toy::produced_int(read),
+        };
+        cx.exclusive(|counting: &mut Counting, _| {
+            let section = counting.sections.fetch_add(1, Ordering::SeqCst) + 1;
+            assert_ne!(Some(section), counting.panics_at, "the configured section");
+        })
+        .await;
+        match cx.previous::<i64, ()>() {
+            Some(Previous {
+                outcome: Outcome::Value(last),
+                ..
+            }) if last.abs_diff(x) <= SECTIONED_REACH => {
+                Produced::NotDeterministic(Outcome::Value(last))
+            }
+            Some(_) => Produced::NotDeterministic(Outcome::of(x)),
+            None => Produced::Deterministic(Outcome::of(x)),
+        }
+    }
+
+    fn content(out: &i64) -> Option<Hash128> {
+        Some(out.content())
+    }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
+    }
+
+    fn within_tolerance(again: &i64, cold: &Outcome<i64>, _read: &ReadAnswers<'_>) -> Option<bool> {
+        Some(match cold {
+            Outcome::Value(cold) => again.abs_diff(**cold) <= STATED,
+            Outcome::Failure(_) | Outcome::Absent => false,
+        })
+    }
+}
+
+/// A sectioned warm root "w" over the input "x".
+fn sectioned_warm<const STATED: u64>() -> Declaration {
+    Declaration::new(SectionedWarm::<STATED>::ID).bind("x", toy::input("x"))
+}
+
+/// The debug mode set to re-run every run that returned a result again.
+fn every_result_given_again(builder: Builder) -> Builder {
+    builder.rerun_returned_again(NonZeroU64::MIN)
+}
+
+/// Each false claim told among `events`: where, of which kind, and how.
+fn claims_failed(events: &[Event]) -> Vec<(Path, KindId, ClaimFailure)> {
+    events
+        .iter()
+        .filter_map(|event| match event {
+            Event::ClaimFailed {
+                path,
+                kind,
+                failure,
+                ..
+            } => Some((path.clone(), *kind, failure.clone())),
+            _ => None,
+        })
+        .collect()
+}
+
+/// What a fresh request on `snapshot` is told at `paths`, run until no
+/// section is (`Core::run`) and ended, and the false claims told
+/// meanwhile.
+fn told(
+    core: &mut Core,
+    snapshot: &Snapshot,
+    paths: &[&Path],
+) -> (Vec<Got>, Vec<(Path, KindId, ClaimFailure)>) {
+    let (request, events) = toy::evaluate_to_rest(core, snapshot, paths);
+    let answers = paths
+        .iter()
+        .map(|path| toy::got(toy::answer_at(&events, &request, path)))
+        .collect();
+    core.end(request);
+    (answers, claims_failed(&events))
+}
+
+/// The answers a `Sticky` root "s" over the input "x" is told along `xs`,
+/// one request each, and the false claims told along the way.
+fn sticky_along(core: &mut Core, xs: &[i64]) -> (Vec<Got>, Vec<(Path, KindId, ClaimFailure)>) {
+    let s = toy::at("s");
+    let mut snapshot = core.snapshot([
+        toy::root("s", Declaration::new(Sticky::ID).bind("x", toy::input("x"))),
+        toy::named("x", xs[0]),
+    ]);
+    let (mut answers, mut failed) = (Vec::new(), Vec::new());
+    for &x in xs {
+        snapshot = toy::edited(&snapshot, [toy::named("x", x)]);
+        let (told, claims) = told(core, &snapshot, &[&s]);
+        answers.extend(told);
+        failed.extend(claims);
+    }
+    (answers, failed)
+}
+
+/// A core of `Sticky` alone, as `mode` builds it.
+fn sticky_core(mode: impl FnOnce(Builder) -> Builder) -> Core {
+    let builder = Builder::new().kind::<Sticky>();
+    mode(builder.expect("a fresh builder has no kinds")).build()
+}
+
+/// A kind that keeps the default `within_tolerance` states no tolerance:
+/// its sampled re-run is counted and not judged, and nothing is told of
+/// it. Without the setting, nothing is re-run at all.
+#[test]
+fn a_kind_that_states_no_tolerance_check_is_counted_not_judged() {
+    let mut core = sticky_core(every_result_given_again);
+    let (answers, failed) = sticky_along(&mut core, &[1, 2]);
+    assert_eq!(
+        answers,
+        [Got::Int(1), Got::Int(1)],
+        "S2 returns S1's result again"
+    );
+    assert_eq!(failed, [], "a re-run its kind cannot judge reports nothing");
+    let counters = core.counters();
+    assert_eq!(counters.tolerance_reruns(), 1, "S2's run is re-run cold");
+    assert_eq!(
+        counters.tolerance_reruns_not_judged(),
+        1,
+        "Sticky states no tolerance"
+    );
+
+    let mut plain = sticky_core(Builder::debug_mode);
+    let (plain_answers, plain_failed) = sticky_along(&mut plain, &[1, 2]);
+    assert_eq!(plain_answers, answers, "the setting changes no answer");
+    assert_eq!(plain_failed, []);
+    let counters = plain.counters();
+    assert_eq!(
+        (
+            counters.tolerance_reruns(),
+            counters.tolerance_reruns_not_judged()
+        ),
+        (0, 0),
+        "without the setting nothing is re-run"
+    );
+}
+
+/// The sample is drawn among the runs that returned a result again: the
+/// first, then one in every n. A run cold from the start is never drawn.
+#[test]
+fn one_in_every_n_of_the_runs_that_returned_a_result_again_is_rerun_cold() {
+    let mut core = sticky_core(|builder| {
+        builder.rerun_returned_again(NonZeroU64::new(2).expect("two is not zero"))
+    });
+    let (answers, failed) = sticky_along(&mut core, &[1, 2, 3, 4, 5]);
+    assert_eq!(answers, [1, 1, 1, 1, 1].map(Got::Int), "1 is given again");
+    assert_eq!(failed, []);
+    assert_eq!(
+        core.counters().tolerance_reruns(),
+        2,
+        "the first and the third of the four runs that returned 1 again"
+    );
+}
+
+/// A re-run whose section fails cannot reach a cold outcome: it is counted
+/// and not judged, though its kind states a tolerance that any judged
+/// re-run here would break.
+#[test]
+fn a_rerun_whose_section_fails_is_counted_not_judged() {
+    let mut core = every_result_given_again(toy::with_cell())
+        .kind::<SectionedWarm<0>>()
+        .expect("a kind of the test's own")
+        .build();
+    let sections = add_counting(&mut core, Some(3));
+    let w = toy::at("w");
+    let s1 = core.snapshot([toy::root("w", sectioned_warm::<0>()), toy::named("x", 100_i64)]);
+    let (answers, failed) = told(&mut core, &s1, &[&w]);
+    assert_eq!((answers, failed), (vec![Got::Int(100)], vec![]), "S1 is cold");
+
+    let s2 = toy::edited(&s1, [toy::named("x", 105_i64)]);
+    let (answers, failed) = told(&mut core, &s2, &[&w]);
+    assert_eq!(answers, [Got::Int(100)], "S2 returns S1's result again");
+    assert_eq!(failed, [], "a re-run whose section panicked is not judged");
+    assert_eq!(
+        sections.load(Ordering::SeqCst),
+        3,
+        "S1's section, S2's, and the re-run's, which panicked"
+    );
+    let counters = core.counters();
+    assert_eq!(counters.tolerance_reruns(), 1);
+    assert_eq!(counters.tolerance_reruns_not_judged(), 1);
+    core.drain();
+}

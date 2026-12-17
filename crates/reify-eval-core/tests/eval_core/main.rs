@@ -96,6 +96,7 @@ mod store_validity_wider;
 mod structure;
 mod t_model;
 mod tally;
+mod tolerance_check;
 mod told_for_a_node;
 mod toy;
 mod trial_truth;
