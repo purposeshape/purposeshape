@@ -58,6 +58,23 @@ fn declared_value_type(kind: &DefaultKind) -> Option<&Type> {
     }
 }
 
+/// A trait-declared member type that conformance may judge against, or `None` for
+/// `Type::Error`.
+///
+/// compile_trait leaves `Type::Error` only for a member annotation it has already
+/// reported as unresolved. No conformance judgement compares anything against that
+/// type: `type_compat` forbids `Type::Error` on the expected side (task-1918; a debug
+/// build panics in `type_compat::implicitly_converts_to`'s and
+/// `type_compat::type_compatible`'s expected-side debug_asserts), and a mismatch
+/// would only cascade off the root cause. Every site that judges a conformer member
+/// or an injected default against a trait-declared type goes through this.
+///
+/// Only judgements: the type is still recorded where a default needs a disposition
+/// or a scope slot, which is where `Type::Error` is the anti-cascade sentinel.
+fn resolved_trait_type(declared: &Type) -> Option<&Type> {
+    (!declared.is_error()).then_some(declared)
+}
+
 /// Centralised "annotation wins, else inferred, else Type::Error" rule for let defaults.
 ///
 /// Both call sites in the trait-conformance pipeline share this three-way precedence:
@@ -1170,6 +1187,10 @@ pub(super) fn check_phase_resolve_assoc_types(
 /// `type_compat.rs:3–26`), so a single root-cause diagnostic suppresses the cascade
 /// "type mismatch" that would otherwise appear here.
 ///
+/// The trait side is the opposite operand: a trait-declared `Type::Error` may not be
+/// passed as the expected type at all, so the requirements loop and the
+/// defaulted-member collision loop both skip it through [`resolved_trait_type`].
+///
 /// ## Allocation note
 ///
 /// `.get(&(req.name.clone(), kind))` allocates a `String` per lookup because
@@ -1339,16 +1360,11 @@ pub(super) fn check_phase_check_members_against_requirements(
                 continue;
             }
         };
-        // Anti-cascade guard: if the requirement's expected type is Type::Error,
-        // the root-cause UnresolvedType diagnostic was already emitted when the
-        // trait was compiled (e.g. `trait T { param x : Bogus }` where `Bogus`
-        // is unknown). Calling `implicitly_converts_to(actual, Error)` would
-        // trigger the debug_assert in type_compat.rs:66 (consumer-side Error
-        // indicates a call-site bug). Skip the conformance check for this
-        // requirement — no secondary "type mismatch for trait member" is useful.
-        if expected_type.is_error() {
+        // An unresolved trait annotation was reported when the trait compiled;
+        // see `resolved_trait_type`.
+        let Some(expected_type) = resolved_trait_type(expected_type) else {
             continue;
-        }
+        };
         // Route the structure-member lookup to the kind-appropriate map.
         // A `param` requirement is satisfied only by a structure `param` member;
         // a `let` requirement only by a structure `let` member.  This prevents a
@@ -1513,8 +1529,11 @@ pub(super) fn check_phase_check_members_against_requirements(
         // An unannotated let has no declared type, and pre-register Pass 2 never infers one
         // for a name the conformer declares — mirroring structure_let_members, which holds
         // only annotated conformer lets. Closing this gap would require compiling the
-        // trait-let expression against the conformer scope — deferred.
-        let Some(trait_declared_type) = declared_value_type(&default.kind) else {
+        // trait-let expression against the conformer scope — deferred. An unresolved
+        // trait annotation is not judged either: see `resolved_trait_type`.
+        let Some(trait_declared_type) =
+            declared_value_type(&default.kind).and_then(resolved_trait_type)
+        else {
             continue;
         };
         let conformer_type = structure_param_members
@@ -1706,8 +1725,9 @@ pub(super) fn check_phase_inject_defaults(
                 // esc-1834-58 for the trade-off; the requirement-vs-member sites inside
                 // `check_phase_check_members_against_requirements` keep the stricter
                 // `implicitly_converts_to` because they compare two annotated types
-                // (no Int-literal source).
-                if let Some(annotation_ty) = cell_type
+                // (no Int-literal source). An unresolved annotation is not judged:
+                // see `resolved_trait_type`.
+                if let Some(annotation_ty) = cell_type.as_ref().and_then(resolved_trait_type)
                     && !type_compatible(annotation_ty, &compiled_expr.result_type)
                 {
                     diagnostics.push(
