@@ -9,7 +9,7 @@ use reify_core::{
 
 use crate::member_table::MemberTable;
 use crate::table_affects::{
-    ArgumentRead, ArgumentReads, InputsReached, Reach, Reached, Source, TableAffects,
+    ArgumentReads, InputsReached, Reach, Reached, Source, TableAffects, WrittenValue,
 };
 use crate::{SourceOutput, compile_entry};
 
@@ -458,12 +458,7 @@ fn an_objective_reads_directly_through_a_childs_pub_let() {
          constraint self.r1.t + self.r2.t + self.r3.t >= 21mm   \
          minimize self.r1.mass + self.r2.mass + self.r3.mass }\n",
     );
-    let rib = |sub: &str| {
-        auto(
-            anchored_at(sub),
-            vec![AutoSiteSegment::Argument(name("t"))],
-        )
-    };
+    let rib = |sub: &str| auto(anchored_at(sub), vec![AutoSiteSegment::Argument(name("t"))]);
     let asm = affects(&output, "AsmRibs");
     assert_eq!(asm.objectives.len(), 1);
     let objective = &asm.objectives[0];
@@ -476,7 +471,10 @@ fn an_objective_reads_directly_through_a_childs_pub_let() {
         .iter()
         .map(|term| term.sources.clone())
         .collect();
-    assert_eq!(terms, vec![vec![rib("r1")], vec![rib("r2")], vec![rib("r3")]]);
+    assert_eq!(
+        terms,
+        vec![vec![rib("r1")], vec![rib("r2")], vec![rib("r3")]]
+    );
 }
 
 /// objective-term-links-only-what-it-reads: a constant factor is
@@ -529,7 +527,11 @@ fn each_guard_records_the_sources_that_can_affect_it() {
     let fan = guard_of(&|member| member.name.as_ref() == Some(&name("fan")));
     let group = guard_of(&|member| !member.branches.is_empty());
     let affects = affects(&output, "Asm");
-    assert_eq!(affects.guard(fan), Some(&sources(&["x"])[..]), "{affects:#?}");
+    assert_eq!(
+        affects.guard(fan),
+        Some(&sources(&["x"])[..]),
+        "{affects:#?}"
+    );
     assert_eq!(affects.guard(group), Some(&sources(&["on"])[..]));
     let b = asm
         .iter()
@@ -558,7 +560,7 @@ fn each_written_argument_records_the_unknowns_it_reads() {
     let output = accepted(
         "structure def Beam { param len : Length   param k : Length = auto   \
          constraint k == 100mm - len   pub let twice = k * 2 }\n\
-         structure def Inner { let x : Length = auto   constraint x >= 1mm }\n\
+         structure def Inner { param x : Length = auto   constraint x >= 1mm }\n\
          structure def Outer { sub inner : Inner }\n\
          structure def Loop { let u : Length = auto   constraint u >= 1mm   \
          sub a : Beam { len = u }   sub b : Beam { len = self.a.k }   \
@@ -569,7 +571,7 @@ fn each_written_argument_records_the_unknowns_it_reads() {
     let affects = affects(&output, "Loop");
     let argument = |sub: &str| {
         affects
-            .argument(&ArgumentRead::Argument {
+            .argument(&WrittenValue::Argument {
                 steps: vec![step(sub)],
                 parameter: name("len"),
             })
@@ -579,7 +581,13 @@ fn each_written_argument_records_the_unknowns_it_reads() {
         reads
             .below
             .iter()
-            .map(|read| (read.steps.clone(), read.unknowns.clone(), read.through.clone()))
+            .map(|read| {
+                (
+                    read.steps.clone(),
+                    read.unknowns.clone(),
+                    read.through.clone(),
+                )
+            })
             .collect()
     };
     let a_k = vec![(vec![step("a")], sources(&["k"]), Vec::new())];
@@ -595,7 +603,7 @@ fn each_written_argument_records_the_unknowns_it_reads() {
         "the read goes deeper, through `o`'s `inner`"
     );
     let w = affects
-        .argument(&ArgumentRead::Writer {
+        .argument(&WrittenValue::Writer {
             steps: vec![step("d")],
             name: name("w"),
         })
@@ -609,7 +617,7 @@ fn each_written_argument_records_the_unknowns_it_reads() {
 #[test]
 fn a_recursive_definition_settles() {
     let output = accepted(
-        "structure def Chain { param n : Int   sub next : Chain { n = self.n - 1 } where n > 0   \
+        "structure def Chain { param n : Int   sub next : Chain where n > 0 { n = self.n - 1 }   \
          constraint n >= 0 }\n",
     );
     let chain = affects(&output, "Chain");

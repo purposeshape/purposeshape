@@ -41,6 +41,7 @@ use crate::forall_range::{CollectionRoot, ForallOver};
 use crate::made_reads::{MadeDefinition, made_value, member_reads, references_in};
 use crate::member_kind::MemberKind;
 use crate::member_table::{CollectionMember, DeclaredType, Member, MemberTable};
+use crate::objective_terms::TermFrame;
 use crate::reference_table::{Reference, ReferenceRead, ReferenceRoot};
 use crate::sub_placement::At;
 use crate::table_affects::{
@@ -62,10 +63,11 @@ type Sources = HashSet<Source>;
 /// `stdlib`'s.
 pub(crate) fn record(definitions: &mut [Definition], stdlib: &[Definition]) {
     let recorded: Vec<Recorded> = {
-        let pass = Pass::settled(definitions, stdlib);
+        let direct = Pass::settled(definitions, stdlib, false);
+        let pass = Pass::settled(definitions, stdlib, true);
         definitions
             .iter()
-            .map(|definition| pass.recorded(definition))
+            .map(|definition| pass.recorded(definition, &direct))
             .collect()
     };
     for (definition, recorded) in definitions.iter_mut().zip(recorded) {
@@ -234,6 +236,15 @@ impl<'a> AutosAt<'a> {
     }
 }
 
+/// How a unit's reads are taken: `autos` names the constructor `auto`s
+/// they read; with `lift`, the unit is of the braces written at `lift` and
+/// its reads are taken in the writer's terms.
+#[derive(Clone, Copy)]
+struct How<'a> {
+    autos: Option<&'a AutosAt<'a>>,
+    lift: Option<&'a BelowKey>,
+}
+
 /// The site of the sub `name`'s placement written `at auto`.
 fn placement_source(name: &PathName) -> Source {
     Source::Auto(
@@ -263,6 +274,19 @@ struct Closures {
     /// Every source: what a read the pass does not see into, or a
     /// constraint with no unit, is affected by.
     everything: Sources,
+    /// For each unknown a solve of the instance decides, the sources of
+    /// the links of its group: a read from above of the unknown passes
+    /// through that solve to these (the pass that follows solves only).
+    solved: HashMap<Source, Sources>,
+    /// For each parameter some link inside the instance can be affected
+    /// by, at any depth, the parameters that link's group can be affected
+    /// by.
+    tied: HashMap<PathName, HashSet<PathName>>,
+    /// For each instance below written with braces, and each of its
+    /// unknowns a constraint or an objective of those braces reads, what
+    /// else, in this instance's terms, can affect that link: what that
+    /// unknown's solve is given from here.
+    braces_given: HashMap<BelowKey, HashMap<Source, Sources>>,
 }
 
 impl Closures {
@@ -281,6 +305,21 @@ impl Closures {
                 grew |= grow(held.entry(parameter).or_default(), sources);
             }
         }
+        for (unknown, sources) in fresh.solved {
+            grew |= grow(self.solved.entry(unknown).or_default(), sources);
+        }
+        for (parameter, tied) in fresh.tied {
+            let held = self.tied.entry(parameter).or_default();
+            let before = held.len();
+            held.extend(tied);
+            grew |= held.len() > before;
+        }
+        for (key, unknowns) in fresh.braces_given {
+            let held = self.braces_given.entry(key).or_default();
+            for (unknown, sources) in unknowns {
+                grew |= grow(held.entry(unknown).or_default(), sources);
+            }
+        }
         grew
     }
 }
@@ -294,8 +333,10 @@ fn grow(into: &mut Sources, fresh: Sources) -> bool {
 
 /// An instance one level below a definition's own table, as its sources
 /// reach it.
-struct BelowInstance {
+struct BelowInstance<'d> {
     steps: Vec<PathStep>,
+    /// Its definition, where the pass knows it.
+    target: Option<&'d Definition>,
     /// The sources that reach it whole.
     whole: Sources,
     /// Per parameter given: the sources that can affect it, and the
@@ -307,12 +348,19 @@ struct BelowInstance {
 }
 
 struct Pass<'d> {
+    /// Whether a read of an unknown below passes through the solve that
+    /// decides it: the pass of what can affect a thing by any route. The
+    /// other pass leaves those edges out, and gives what reads a thing
+    /// directly (specification 1, "Reads directly").
+    through_solves: bool,
     definitions: HashMap<&'d DefinitionName, &'d Definition>,
     /// Each definition by its path text, which a named function's body
     /// names a constructor's definition by.
     by_text: HashMap<String, &'d Definition>,
     /// Each definition's parameters.
     parameters: HashMap<&'d DefinitionName, HashSet<PathName>>,
+    /// Each definition's unknowns, as sources of its own.
+    unknowns: HashMap<&'d DefinitionName, Sources>,
     closures: HashMap<&'d DefinitionName, Closures>,
     /// The closures of a definition not yet visited.
     none: Closures,
@@ -320,8 +368,9 @@ struct Pass<'d> {
 
 impl<'d> Pass<'d> {
     /// The pass over `program` and the definitions of `stdlib` it reaches,
-    /// iterated until no closure grows.
-    fn settled(program: &'d [Definition], stdlib: &'d [Definition]) -> Self {
+    /// iterated until no closure grows; `through_solves` says whether a read
+    /// of an unknown below passes through its solve.
+    fn settled(program: &'d [Definition], stdlib: &'d [Definition], through_solves: bool) -> Self {
         let definitions: HashMap<&DefinitionName, &Definition> = program
             .iter()
             .chain(stdlib)
@@ -340,10 +389,16 @@ impl<'d> Pass<'d> {
                 )
             })
             .collect();
+        let unknowns = definitions
+            .values()
+            .map(|definition| (&definition.name, unknown_sources(definition)))
+            .collect();
         let mut pass = Pass {
+            through_solves,
             definitions,
             by_text,
             parameters,
+            unknowns,
             closures: HashMap::new(),
             none: Closures::default(),
         };
@@ -438,6 +493,7 @@ impl<'d> Pass<'d> {
                         frame,
                         enclosing.iter().copied().chain(own_units(member)),
                         None,
+                        None,
                     );
                     counts.entry(collection.clone()).or_default().extend(read);
                 }
@@ -452,13 +508,13 @@ impl<'d> Pass<'d> {
                         .iter()
                         .copied()
                         .chain(member.guard.and_then(|guard| guard.unit));
-                    let mut presence = self.units_sources(frame, guards, None);
+                    let mut presence = self.units_sources(frame, guards, None, None);
                     presence.extend(counts.get(name).into_iter().flatten().cloned());
                     let mut value = presence.clone();
                     if member.parameter || member.unknown {
                         value.insert(Source::Member(name.clone()));
                     }
-                    value.extend(self.units_sources(frame, member.unit, None));
+                    value.extend(self.units_sources(frame, member.unit, None, None));
                     value.extend(
                         AutosAt::member(name, &member.constructor_autos).constructor_sources(),
                     );
@@ -498,13 +554,16 @@ impl<'d> Pass<'d> {
             }
         }
         fresh.everything.extend(everything);
+        if self.through_solves {
+            self.solve_closures(definition, &mut fresh);
+        }
         fresh
     }
 
     /// What can affect the argument `argument`, written by `own`'s instance
-    /// for the instance `key` names: a call-form argument's units stand in
-    /// `own`, a braces one's in `braces`, lifted onto what `own` writes; and
-    /// the `auto`s written in it.
+    /// for the instance `key` names, in `own`'s terms: a call-form
+    /// argument's units stand in `own`, a braces one's in `braces`, each
+    /// read of them taken in `own`'s terms; and the `auto`s written in it.
     fn argument_sources(
         &self,
         own: Frame<'d>,
@@ -512,13 +571,7 @@ impl<'d> Pass<'d> {
         key: &BelowKey,
         argument: &Argument,
     ) -> Sources {
-        let mut sources = match argument.written {
-            ArgumentScope::Call => self.units_sources(own, argument_units(argument), None),
-            ArgumentScope::Braces => {
-                let read = self.units_sources(braces, argument_units(argument), None);
-                self.lifted(own.instance, braces.instance, key, &read)
-            }
-        };
+        let mut sources = self.argument_units_sources(own, braces, key, argument);
         let autos = AutosAt::argument(key, argument);
         sources.extend(autos.constructor_sources());
         if argument.unknown {
@@ -527,11 +580,30 @@ impl<'d> Pass<'d> {
         sources
     }
 
+    /// What can affect what the units of `argument` read, in `own`'s terms.
+    fn argument_units_sources(
+        &self,
+        own: Frame<'d>,
+        braces: Frame<'d>,
+        key: &BelowKey,
+        argument: &Argument,
+    ) -> Sources {
+        match argument.written {
+            ArgumentScope::Call => self.units_sources(own, argument_units(argument), None, None),
+            ArgumentScope::Braces => {
+                self.units_sources(braces, argument_units(argument), None, Some(key))
+            }
+        }
+    }
+
     /// `read`, in the terms of an instance of `target` that `owner` writes
     /// at `key`, and of `owner` as the writer of its braces, in `owner`'s
     /// terms: a writer name is what affects that member of `owner`, and a
-    /// parameter of `target` what affects the argument written for it. The
-    /// sources of `target`'s own are its own, and are dropped.
+    /// parameter of `target` what affects the argument written for it. An
+    /// unknown of `target` is followed through the solve that decides it,
+    /// in the pass that follows solves: to its group's inputs, and to what
+    /// the braces written at `key` give that solve. The sources of
+    /// `target`'s own are its own, and are dropped.
     fn lifted(
         &self,
         owner: &Definition,
@@ -539,10 +611,15 @@ impl<'d> Pass<'d> {
         key: &BelowKey,
         read: &Sources,
     ) -> Sources {
+        let read = self.through_solves(target, read);
         let closures = self.closures(&owner.name);
         let given = closures.given.get(key);
+        let braces_given = closures
+            .braces_given
+            .get(key)
+            .filter(|_| self.through_solves);
         let mut lifted = Sources::new();
-        for source in read {
+        for source in &read {
             match source {
                 Source::Writer(name) => {
                     lifted.extend(closures.members.get(name).into_iter().flatten().cloned());
@@ -558,22 +635,41 @@ impl<'d> Pass<'d> {
                 }
                 Source::Member(_) | Source::Auto(_) => {}
             }
+            if let Some(found) = braces_given.and_then(|given| given.get(source)) {
+                lifted.extend(found.iter().cloned());
+            }
         }
         lifted
     }
 
+    /// `read`, in `target`'s terms, with each unknown of `target` it holds
+    /// followed through the solve that decides it, in the pass that follows
+    /// solves.
+    fn through_solves(&self, target: &Definition, read: &Sources) -> Sources {
+        let mut expanded = read.clone();
+        if self.through_solves {
+            let solved = &self.closures(&target.name).solved;
+            for source in read {
+                expanded.extend(solved.get(source).into_iter().flatten().cloned());
+            }
+        }
+        expanded
+    }
+
     /// What can affect the units `units`, standing in `frame`; `autos` names
-    /// the constructor `auto`s they read.
+    /// the constructor `auto`s they read. With `lift`, the units are a
+    /// braces' written at `lift` and the sources are in the writer's terms.
     fn units_sources(
         &self,
         frame: Frame<'d>,
         units: impl IntoIterator<Item = UnitId>,
         autos: Option<&AutosAt<'_>>,
+        lift: Option<&BelowKey>,
     ) -> Sources {
         let mut sources = Sources::new();
         let mut lets = HashSet::new();
         for unit in units {
-            sources.extend(self.unit_sources(frame, unit, autos, &mut lets));
+            sources.extend(self.unit_sources(frame, unit, autos, &mut lets, lift));
         }
         sources
     }
@@ -586,6 +682,7 @@ impl<'d> Pass<'d> {
         unit: UnitId,
         autos: Option<&AutosAt<'_>>,
         lets: &mut HashSet<PathName>,
+        lift: Option<&BelowKey>,
     ) -> Sources {
         let unit = frame.units.get(unit);
         let mut sources = Sources::new();
@@ -594,7 +691,14 @@ impl<'d> Pass<'d> {
             .iter()
             .filter(|reference| unit.reads(&reference.id))
         {
-            sources.extend(self.reference_sources(frame, unit, &unit.tree, reference, autos, lets));
+            sources.extend(self.reference_sources(
+                frame,
+                unit,
+                &unit.tree,
+                reference,
+                How { autos, lift },
+                lets,
+            ));
         }
         sources
     }
@@ -607,6 +711,7 @@ impl<'d> Pass<'d> {
         unit: &Unit,
         tree: &CompiledExpr,
         autos: Option<&AutosAt<'_>>,
+        lift: Option<&BelowKey>,
     ) -> Sources {
         let mut sources = Sources::new();
         let mut lets = HashSet::new();
@@ -614,8 +719,14 @@ impl<'d> Pass<'d> {
             if let Some(reference) = unit.references.get(id)
                 && unit.reads(id)
             {
-                sources
-                    .extend(self.reference_sources(frame, unit, tree, reference, autos, &mut lets));
+                sources.extend(self.reference_sources(
+                    frame,
+                    unit,
+                    tree,
+                    reference,
+                    How { autos, lift },
+                    &mut lets,
+                ));
             }
         }
         sources
@@ -623,16 +734,19 @@ impl<'d> Pass<'d> {
 
     /// What can affect what `unit`, standing in `frame`, reads as
     /// `reference` in `tree`, its tree or a part of it: a structure value
-    /// read only through member reads is read at those members.
+    /// read only through member reads is read at those members. With
+    /// `lift`, in the writer's terms: a read of the writer is taken there
+    /// whole path and all, and a read of the instance is lifted.
     fn reference_sources(
         &self,
         frame: Frame<'d>,
         unit: &Unit,
         tree: &CompiledExpr,
         reference: &Reference,
-        autos: Option<&AutosAt<'_>>,
+        how: How<'_>,
         lets: &mut HashSet<PathName>,
     ) -> Sources {
+        let How { autos, lift } = how;
         let unseen = unit
             .references
             .iter()
@@ -648,33 +762,56 @@ impl<'d> Pass<'d> {
                 .into_iter()
                 .collect(),
             (_, ReferenceRoot::Instance, Some((PathStep::Braces, rest))) => {
-                self.braces_let_sources(frame, rest, lets)
-            }
-            (ReferenceRead::Value, ReferenceRoot::Instance, _) if !whole => {
-                match member_reads(tree, &reference.id).filter(|chains| !chains.is_empty()) {
-                    Some(chains) => chains
-                        .iter()
-                        .flat_map(|chain| {
-                            let steps: Vec<PathStep> = reference
-                                .steps
-                                .iter()
-                                .cloned()
-                                .chain(chain.iter().cloned().map(PathStep::Member))
-                                .collect();
-                            self.classified(frame.instance, &steps, false)
-                        })
-                        .collect(),
-                    None => self.classified(frame.instance, &reference.steps, false),
-                }
+                self.braces_let_sources(frame, rest, lets, lift)
             }
             (_, ReferenceRoot::Instance, _) => {
-                self.classified(frame.instance, &reference.steps, whole)
+                let read = self.instance_sources(frame.instance, tree, reference, whole);
+                self.in_terms(frame, lift, &read)
             }
-            (_, ReferenceRoot::Writer, _) => frame
-                .writer
-                .map(|writer| writer_names(writer, &reference.steps))
-                .unwrap_or_default(),
+            (_, ReferenceRoot::Writer, _) => match (frame.writer, lift) {
+                (Some(writer), Some(_)) => self.instance_sources(writer, tree, reference, whole),
+                (Some(writer), None) => writer_names(writer, &reference.steps),
+                (None, _) => Sources::new(),
+            },
             (_, ReferenceRoot::Element | ReferenceRoot::Subject(_), _) => Sources::new(),
+        }
+    }
+
+    /// What can affect what `reference`, of `tree`, reads of an instance of
+    /// `definition` by the reference's steps, in its terms.
+    fn instance_sources(
+        &self,
+        definition: &'d Definition,
+        tree: &CompiledExpr,
+        reference: &Reference,
+        whole: bool,
+    ) -> Sources {
+        if reference.read != ReferenceRead::Value || whole {
+            return self.classified(definition, &reference.steps, whole);
+        }
+        match member_reads(tree, &reference.id).filter(|chains| !chains.is_empty()) {
+            Some(chains) => chains
+                .iter()
+                .flat_map(|chain| {
+                    let steps: Vec<PathStep> = reference
+                        .steps
+                        .iter()
+                        .cloned()
+                        .chain(chain.iter().cloned().map(PathStep::Member))
+                        .collect();
+                    self.classified(definition, &steps, false)
+                })
+                .collect(),
+            None => self.classified(definition, &reference.steps, false),
+        }
+    }
+
+    /// `read`, in the terms of `frame`'s instance, in the writer's terms
+    /// where `lift` names the braces' place.
+    fn in_terms(&self, frame: Frame<'d>, lift: Option<&BelowKey>, read: &Sources) -> Sources {
+        match (lift, frame.writer) {
+            (Some(key), Some(writer)) => self.lifted(writer, frame.instance, key, read),
+            _ => read.clone(),
         }
     }
 
@@ -685,6 +822,7 @@ impl<'d> Pass<'d> {
         frame: Frame<'d>,
         steps: &[PathStep],
         lets: &mut HashSet<PathName>,
+        lift: Option<&BelowKey>,
     ) -> Sources {
         let (Some(PathStep::Member(name)), Some(braces)) = (steps.first(), frame.braces) else {
             return Sources::new();
@@ -695,7 +833,7 @@ impl<'d> Pass<'d> {
         let mut sources = Sources::new();
         for member in named(braces, name) {
             for unit in own_units(member) {
-                sources.extend(self.unit_sources(frame, unit, None, lets));
+                sources.extend(self.unit_sources(frame, unit, None, lets, lift));
             }
         }
         sources
@@ -776,7 +914,7 @@ impl<'d> Pass<'d> {
         let unit = definition.units.get(member.unit?);
         let made = made_value(unit)?;
         let target = self.made_target(&made.definition)?;
-        let inner = self.classified(target, rest, false);
+        let inner = self.through_solves(target, &self.classified(target, rest, false));
         let autos = AutosAt::member(name, &member.constructor_autos);
         let frame = Frame::own(definition);
         let mut sources = Sources::new();
@@ -785,7 +923,7 @@ impl<'d> Pass<'d> {
                 && inner.contains(&Source::Member(parameter.clone()))
             {
                 for tree in given {
-                    sources.extend(self.tree_sources(frame, unit, tree, Some(&autos)));
+                    sources.extend(self.tree_sources(frame, unit, tree, Some(&autos), None));
                 }
             }
         }
@@ -803,12 +941,17 @@ impl<'d> Pass<'d> {
     }
 
     /// What can affect each constraint of `table`, in `frame`, in the
-    /// instance's numbering.
-    fn table_constraints(&self, frame: Frame<'d>, table: &'d MemberTable) -> Vec<Sources> {
+    /// instance's numbering; with `lift`, in the writer's terms.
+    fn table_constraints(
+        &self,
+        frame: Frame<'d>,
+        table: &'d MemberTable,
+        lift: Option<&BelowKey>,
+    ) -> Vec<Sources> {
         let mut constraints = Vec::new();
         walk(table, &mut Vec::new(), &mut |member, enclosing| {
             if member.kind.gives_verdict() {
-                constraints.push(self.constraint_sources(frame, member, enclosing));
+                constraints.push(self.constraint_sources(frame, member, enclosing, lift));
             }
         });
         constraints
@@ -817,12 +960,14 @@ impl<'d> Pass<'d> {
     /// What can affect the constraint `member`, written in `frame` under the
     /// guards `enclosing`: its guards, its expression, an applied
     /// definition's arguments, and what a forall block ranges over; every
-    /// source of the table where it has no unit.
+    /// source of the table where it has no unit. With `lift`, in the
+    /// writer's terms.
     fn constraint_sources(
         &self,
         frame: Frame<'d>,
         member: &Member,
         enclosing: &[UnitId],
+        lift: Option<&BelowKey>,
     ) -> Sources {
         let arguments = member.arguments.iter().flat_map(argument_units);
         let units = enclosing
@@ -830,44 +975,61 @@ impl<'d> Pass<'d> {
             .copied()
             .chain(own_units(member))
             .chain(arguments);
-        let mut sources = self.units_sources(frame, units, None);
+        let mut sources = self.units_sources(frame, units, None, lift);
         match &member.collection {
             Some(CollectionMember::Forall {
                 over: Some(ForallOver::Values(unit)),
             }) => {
-                sources.extend(self.units_sources(frame, [*unit], None));
+                sources.extend(self.units_sources(frame, [*unit], None, lift));
             }
             Some(CollectionMember::Forall {
                 over: Some(ForallOver::Collection { root, steps }),
             }) => match (root, frame.writer) {
                 (CollectionRoot::Instance, _) => {
-                    sources.extend(self.classified(frame.instance, steps, true));
+                    let read = self.classified(frame.instance, steps, true);
+                    sources.extend(self.in_terms(frame, lift, &read));
                 }
                 (CollectionRoot::Writer, Some(writer)) => {
-                    sources.extend(writer_names(writer, steps));
+                    sources.extend(self.writer_read(writer, steps, lift));
                 }
                 (CollectionRoot::Writer, None) => {}
             },
             _ => {}
         }
         if member.kind == MemberKind::Constraint && member.unit.is_none() && !member.rejected {
-            sources.extend(
-                self.closures(&frame.instance.name)
-                    .everything
-                    .iter()
-                    .cloned(),
-            );
+            let everything = &self.closures(&frame.instance.name).everything;
+            sources.extend(self.in_terms(frame, lift, everything));
             if let Some(writer) = frame.writer {
-                sources.extend(writer_names(writer, &[]));
+                sources.extend(self.writer_read(writer, &[], lift));
             }
         }
         sources
     }
 
+    /// What a read of `writer` by the steps `steps`, read whole, can be
+    /// affected by: in `writer`'s own terms with `lift`; otherwise as the
+    /// names of the writer it reads.
+    fn writer_read(
+        &self,
+        writer: &'d Definition,
+        steps: &[PathStep],
+        lift: Option<&BelowKey>,
+    ) -> Sources {
+        match lift {
+            Some(_) => self.classified(writer, steps, true),
+            None => writer_names(writer, steps),
+        }
+    }
+
     /// The own constraints of `definition` each of its parameters can
-    /// affect.
+    /// affect: by reading it, or, in the pass that follows solves, by
+    /// reading an unknown of the instance whose solve it is given.
     fn parameter_reach(&self, definition: &'d Definition) -> HashMap<PathName, Vec<u64>> {
-        let constraints = self.table_constraints(Frame::own(definition), &definition.members);
+        let constraints: Vec<Sources> = self
+            .table_constraints(Frame::own(definition), &definition.members, None)
+            .iter()
+            .map(|read| self.through_solves(definition, read))
+            .collect();
         self.parameters
             .get(&definition.name)
             .into_iter()
@@ -881,7 +1043,7 @@ impl<'d> Pass<'d> {
 
     /// The instances one level below `definition`'s own table, in table
     /// order, as its sources reach them.
-    fn below_instances(&self, definition: &'d Definition) -> Vec<BelowInstance> {
+    fn below_instances(&self, definition: &'d Definition) -> Vec<BelowInstance<'d>> {
         let frame = Frame::own(definition);
         let closures = self.closures(&definition.name);
         let mut found = Vec::new();
@@ -896,7 +1058,7 @@ impl<'d> Pass<'d> {
                             .iter()
                             .copied()
                             .chain(member.guard.and_then(|guard| guard.unit));
-                        self.units_sources(frame, guards, None)
+                        self.units_sources(frame, guards, None, None)
                     }
                 };
                 for below in written_below(member) {
@@ -912,6 +1074,7 @@ impl<'d> Pass<'d> {
                 {
                     found.push(BelowInstance {
                         steps: vec![PathStep::Member(name.clone())],
+                        target: None,
                         whole: closures.members.get(name).cloned().unwrap_or_default(),
                         inputs: Vec::new(),
                         braces: Vec::new(),
@@ -928,7 +1091,7 @@ impl<'d> Pass<'d> {
         definition: &'d Definition,
         below: &WrittenBelow<'d>,
         presence: &Sources,
-    ) -> BelowInstance {
+    ) -> BelowInstance<'d> {
         let closures = self.closures(&definition.name);
         let given = closures.given.get(&below.key);
         let steps = below.key.steps();
@@ -939,6 +1102,7 @@ impl<'d> Pass<'d> {
             }
             return BelowInstance {
                 steps,
+                target: None,
                 whole,
                 inputs: Vec::new(),
                 braces: Vec::new(),
@@ -957,14 +1121,12 @@ impl<'d> Pass<'d> {
             .braces
             .map(|table| {
                 let frame = Frame::braces(target, definition, Some(table));
-                self.table_constraints(frame, table)
-                    .iter()
-                    .map(|read| self.lifted(definition, target, &below.key, read))
-                    .collect()
+                self.table_constraints(frame, table, Some(&below.key))
             })
             .unwrap_or_default();
         BelowInstance {
             steps,
+            target: Some(target),
             whole: presence.clone(),
             inputs,
             braces,
@@ -982,7 +1144,7 @@ impl<'d> Pass<'d> {
         name: &PathName,
         unit: UnitId,
         presence: &Sources,
-    ) -> Vec<BelowInstance> {
+    ) -> Vec<BelowInstance<'d>> {
         let frame = Frame::own(definition);
         let unit = definition.units.get(unit);
         let made = (!member.parameter)
@@ -994,9 +1156,16 @@ impl<'d> Pass<'d> {
                 return Vec::new();
             }
             let mut whole = presence.clone();
-            whole.extend(self.unit_sources(frame, unit_id(member), None, &mut HashSet::new()));
+            whole.extend(self.unit_sources(
+                frame,
+                unit_id(member),
+                None,
+                &mut HashSet::new(),
+                None,
+            ));
             return vec![BelowInstance {
                 steps: vec![PathStep::Member(name.clone())],
+                target: None,
                 whole,
                 inputs: Vec::new(),
                 braces: Vec::new(),
@@ -1010,7 +1179,7 @@ impl<'d> Pass<'d> {
             .map(|(parameter, given)| {
                 let mut sources = Sources::new();
                 for tree in given {
-                    sources.extend(self.tree_sources(frame, unit, tree, Some(&autos)));
+                    sources.extend(self.tree_sources(frame, unit, tree, Some(&autos), None));
                 }
                 let constraints = reach.get(parameter).cloned().unwrap_or_default();
                 (parameter.clone(), sources, constraints)
@@ -1021,6 +1190,7 @@ impl<'d> Pass<'d> {
                 PathStep::Member(name.clone()),
                 PathStep::Made(made.chain.clone()),
             ],
+            target: Some(target),
             whole: presence.clone(),
             inputs,
             braces: Vec::new(),
@@ -1038,9 +1208,11 @@ impl<'d> Pass<'d> {
                 unit_id(member),
                 Some(&autos),
                 &mut HashSet::new(),
+                None,
             ));
             found.extend(others.into_iter().map(|chain| BelowInstance {
                 steps: vec![PathStep::Member(name.clone()), PathStep::Made(chain)],
+                target: None,
                 whole: whole.clone(),
                 inputs: Vec::new(),
                 braces: Vec::new(),
@@ -1049,19 +1221,42 @@ impl<'d> Pass<'d> {
         found
     }
 
-    /// What `definition`'s tables' sources affect.
-    fn recorded(&self, definition: &'d Definition) -> Recorded {
+    /// What `definition`'s tables' sources affect; `direct` is the pass
+    /// that leaves out the edges through a solve.
+    fn recorded(&self, definition: &'d Definition, direct: &Pass<'d>) -> Recorded {
         let frame = Frame::own(definition);
-        let constraints = self.table_constraints(frame, &definition.members);
+        let constraints = self.table_constraints(frame, &definition.members, None);
+        let through: Vec<Sources> = constraints
+            .iter()
+            .map(|read| self.through_solves(definition, read))
+            .collect();
         let below = self.below_instances(definition);
+        let order = own_sources(definition);
         let own = TableAffects {
-            sources: own_sources(definition)
-                .into_iter()
-                .map(|source| SourceAffects {
-                    reach: reach_of(&source, &constraints, &below),
-                    source,
+            sources: order
+                .iter()
+                .map(|source| {
+                    let constraints = match source {
+                        Source::Member(name) if self.is_parameter(definition, name) => &through,
+                        _ => &constraints,
+                    };
+                    SourceAffects {
+                        reach: reach_of(source, constraints, &below),
+                        source: source.clone(),
+                    }
                 })
                 .collect(),
+            solved: self.solved_record(definition, &order),
+            ties: self.ties_record(definition),
+            objectives: self.objectives_record(
+                frame,
+                TermFrame::own(definition),
+                &definition.members,
+                direct,
+                &order,
+            ),
+            guards: self.guards_record(frame, &definition.members, &[], &order),
+            arguments: direct.argument_reads(definition, &order),
         };
         let braces = braces_tables(&definition.members)
             .into_iter()
@@ -1076,7 +1271,7 @@ impl<'d> Pass<'d> {
                     return TableAffects::default();
                 };
                 let frame = Frame::braces(target, definition, Some(table));
-                let constraints = self.table_constraints(frame, table);
+                let constraints = self.table_constraints(frame, table, None);
                 let mut sources = named_sources(target);
                 walk(&definition.members, &mut Vec::new(), &mut |member, _| {
                     if let Some(name) = &member.name {
@@ -1090,12 +1285,23 @@ impl<'d> Pass<'d> {
                 });
                 TableAffects {
                     sources: sources
-                        .into_iter()
+                        .iter()
                         .map(|source| SourceAffects {
-                            reach: reach_of(&source, &constraints, &[]),
-                            source,
+                            reach: reach_of(source, &constraints, &[]),
+                            source: source.clone(),
                         })
                         .collect(),
+                    solved: Vec::new(),
+                    ties: Vec::new(),
+                    objectives: self.objectives_record(
+                        frame,
+                        TermFrame::braces(target, table, definition),
+                        table,
+                        direct,
+                        &sources,
+                    ),
+                    guards: self.guards_record(frame, table, written.arguments, &sources),
+                    arguments: Vec::new(),
                 }
             })
             .collect();
@@ -1214,6 +1420,27 @@ fn own_sources(definition: &Definition) -> Vec<Source> {
     sources
 }
 
+/// The unknowns of `definition`'s instances, as sources of its own: its
+/// named unknowns, and every `auto` rule F anchors at it.
+fn unknown_sources(definition: &Definition) -> Sources {
+    let mut names = HashSet::new();
+    walk(&definition.members, &mut Vec::new(), &mut |member, _| {
+        if member.unknown
+            && let Some(name) = &member.name
+        {
+            names.insert(name.clone());
+        }
+    });
+    own_sources(definition)
+        .into_iter()
+        .filter(|source| match source {
+            Source::Member(name) => names.contains(name),
+            Source::Auto(_) => true,
+            Source::Writer(_) => false,
+        })
+        .collect()
+}
+
 /// The named sources of `definition`: its named unknowns and parameters, in
 /// walk order, which its braces read bare.
 fn named_sources(definition: &Definition) -> Vec<Source> {
@@ -1230,6 +1457,8 @@ fn named_sources(definition: &Definition) -> Vec<Source> {
     });
     sources
 }
+
+mod summaries;
 
 #[cfg(test)]
 mod tests;

@@ -16,6 +16,7 @@
 
 use reify_core::{AutoSite, PathName, PathStep};
 
+use crate::objective_terms::Term;
 use crate::table_reads::Names;
 
 /// What the sources of one member table can affect. A definition's table
@@ -28,6 +29,28 @@ pub struct TableAffects {
     /// it, with what it can affect; a source that can affect nothing is
     /// listed too.
     pub sources: Vec<SourceAffects>,
+    /// Each unknown of the table's instance that a solve of the instance
+    /// decides, with what that solve is given: the instance's inputs that
+    /// can affect a link of its group. A reader above follows a read of the
+    /// unknown back through these, as passing through a solve (specification
+    /// 1, "Counts"); a read that leaves them out is a direct one ("Reads
+    /// directly"). A definition's table only.
+    pub solved: Vec<SolvedUnknown>,
+    /// The sets of the instance's parameters that some link inside it, at
+    /// any depth, can be affected by together, merged where they share one:
+    /// an owner whose unknowns reach two inputs of one set has them share a
+    /// link. A set of one ties nothing and is not listed. A definition's
+    /// table only.
+    pub ties: Vec<Names>,
+    /// Each objective of the table, in table order.
+    pub objectives: Vec<ObjectiveAffects>,
+    /// Each guard of the table, its braces' guarded arguments' included, by
+    /// ascending number.
+    pub guards: Vec<GuardAffects>,
+    /// What each argument the table writes, and each name of the instance a
+    /// constraint of the braces it writes reads, reads of unknowns (PRD 5.3,
+    /// for the report of a loop). A definition's table only.
+    pub arguments: Vec<ArgumentReads>,
 }
 
 impl TableAffects {
@@ -38,6 +61,110 @@ impl TableAffects {
             .find(|held| &held.source == source)
             .map(|held| &held.reach)
     }
+
+    /// What the solve deciding `unknown` is given, where the table holds
+    /// it as an unknown.
+    pub fn given_to(&self, unknown: &Source) -> Option<&[Source]> {
+        self.solved
+            .iter()
+            .find(|solved| &solved.unknown == unknown)
+            .map(|solved| solved.given.as_slice())
+    }
+
+    /// The sources that can affect the guard numbered `index`.
+    pub fn guard(&self, index: u64) -> Option<&[Source]> {
+        self.guards
+            .iter()
+            .find(|guard| guard.index == index)
+            .map(|guard| guard.sources.as_slice())
+    }
+
+    /// What `read` reads of unknowns, where the table records it.
+    pub fn argument(&self, read: &WrittenValue) -> Option<&ArgumentReads> {
+        self.arguments.iter().find(|held| &held.read == read)
+    }
+}
+
+/// An unknown, and what the solve deciding it is given.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct SolvedUnknown {
+    pub unknown: Source,
+    /// The instance's parameters that can affect a link of its group, the
+    /// unknown itself aside, in the table's order of sources.
+    pub given: Vec<Source>,
+}
+
+/// One objective, split into its terms (specification 2.6).
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct ObjectiveAffects {
+    /// Its terms, in written order, each with what can affect it.
+    pub terms: Vec<TermAffects>,
+    /// The sources whose value can reach the objective without passing
+    /// through another unknown that some solve decides: through `let`s,
+    /// parameters and arguments, an instance below's parameter or `pub
+    /// let`, a named function's body, and a guard or a count the objective
+    /// is under (specification 1, "Reads directly"); unknowns and inputs
+    /// alike, so that an owner reads it directly through what it gives.
+    pub reads_directly: Vec<Source>,
+}
+
+/// One term of an objective, and the sources that can affect it, by any
+/// route.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct TermAffects {
+    pub term: Term,
+    pub sources: Vec<Source>,
+}
+
+/// One guard: a member's or a group's `where`, or a guarded argument's in
+/// braces, by its number in the table's sequence of guards.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct GuardAffects {
+    pub index: u64,
+    pub sources: Vec<Source>,
+}
+
+/// A value the table writes for an instance below, or one of its names that
+/// braces it writes read, and the unknowns it reads.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct ArgumentReads {
+    pub read: WrittenValue,
+    /// The unknowns of the table's own instance it reads directly, in the
+    /// table's order of sources.
+    pub own: Vec<Source>,
+    /// Each instance one level below whose unknowns it reads, or into which
+    /// it reads deeper, in the order first met.
+    pub below: Vec<UnknownsRead>,
+}
+
+/// What a table writes that another instance reads.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum WrittenValue {
+    /// The argument for `parameter` of the instance at `steps` below: a
+    /// sub's, a keyed entry's, a connector's, or a made instance's.
+    Argument {
+        steps: Vec<PathStep>,
+        parameter: PathName,
+    },
+    /// The name `name` of the table's instance, which a constraint of the
+    /// braces written for the instance at `steps` below reads.
+    Writer {
+        steps: Vec<PathStep>,
+        name: PathName,
+    },
+}
+
+/// The unknowns of one instance below that a read reaches.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct UnknownsRead {
+    /// The instance, by typed steps below the table's instance.
+    pub steps: Vec<PathStep>,
+    /// Its unknowns it reads directly, in that instance's terms.
+    pub unknowns: Vec<Source>,
+    /// The members of that instance holding instances further down that the
+    /// read goes into: a reader follows them through that instance's own
+    /// relation.
+    pub through: Vec<PathName>,
 }
 
 /// One source of a table and what it can affect.
