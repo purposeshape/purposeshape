@@ -43,7 +43,20 @@ mod breadcrumbs;
 #[path = "common/task_json.rs"]
 mod task_json;
 
-use task_json::{done_task_fixture, task_fixture};
+use task_json::{done_task_fixture, task_fixture, write_tasks_json};
+
+#[path = "common/cli_fixture.rs"]
+mod cli_fixture;
+
+use cli_fixture::write_empty_runs_db;
+use common::findings::{
+    find_findings_array_start, parse_findings_from_stderr, stderr_has_parseable_findings_array,
+};
+use common::git_env::git_init_commit_all;
+use common::jcodemunch_payloads::{
+    CANNED_UNTESTED_FILE, CANNED_UNTESTED_NAME, canned_untested_symbol,
+};
+use common::schema::insert_task_completed_event_at;
 
 // -----------------------------------------------------------------------
 // Fixture helpers
@@ -79,109 +92,6 @@ fn repo_root() -> std::path::PathBuf {
         .expect("canonicalize the workspace root")
 }
 
-/// Write tasks.json with the given task fixtures to `dir/tasks.json`.
-fn write_tasks_json(dir: &Path, tasks: &[serde_json::Value]) -> std::path::PathBuf {
-    let path = dir.join("tasks.json");
-    let content = serde_json::to_string_pretty(tasks).expect("serialize tasks.json");
-    std::fs::write(&path, content).expect("write tasks.json");
-    path
-}
-
-/// Create a minimal SQLite `runs.db` in `dir` with just the `events` table
-/// (verbatim schema from `crates/reify-audit/tests/p5.rs:32`). Returns the path.
-fn write_empty_runs_db(dir: &Path) -> std::path::PathBuf {
-    let path = dir.join("runs.db");
-    let conn = rusqlite::Connection::open(&path).expect("open runs.db");
-    conn.execute_batch("CREATE TABLE events (task_id TEXT, event_type TEXT);")
-        .expect("create events table");
-    path
-}
-
-/// Insert a task_completed event into runs.db.
-fn insert_completed_event(db_path: &Path, task_id: &str) {
-    let conn = rusqlite::Connection::open(db_path).expect("open runs.db");
-    conn.execute(
-        "INSERT INTO events (task_id, event_type) VALUES (?, 'task_completed')",
-        rusqlite::params![task_id],
-    )
-    .expect("insert task_completed event");
-}
-
-/// Extract the JSON findings array from binary stderr.
-///
-/// The binary writes git diagnostic messages (from `RealGitOps::run_warned`)
-/// to stderr BEFORE writing the JSON array. Those messages start with
-/// "reify-audit: " and appear on lines before the `[` that opens the JSON.
-///
-/// We search for the LAST `\n[` in the output so that any earlier diagnostic
-/// line that happens to contain `[` (e.g. a path with brackets, a git error
-/// message like `[detached HEAD]`) doesn't corrupt the parse boundary. The
-/// JSON array is always the final block; `rfind("\n[")` reliably locates it.
-///
-/// This keeps tests robust to git failures in temp dirs (which aren't real
-/// git repositories).
-fn parse_findings_from_stderr(stderr: &str) -> Vec<serde_json::Value> {
-    let json_start = find_findings_array_start(stderr)
-        .unwrap_or_else(|| panic!("no JSON array found in stderr; full stderr:\n{stderr}"));
-    serde_json::from_str(&stderr[json_start..]).unwrap_or_else(|e| {
-        panic!(
-            "stderr does not contain valid JSON after '[': {e}\nstderr:\n{stderr}"
-        )
-    })
-}
-
-/// Byte offset where the findings array begins, or `None` if there is none.
-///
-/// Factored out of [`parse_findings_from_stderr`] so the positive direction
-/// ("an array was emitted") and the negative direction
-/// ([`stderr_has_parseable_findings_array`], "no array was emitted") share ONE
-/// definition of the parse boundary and cannot drift apart.
-fn find_findings_array_start(stderr: &str) -> Option<usize> {
-    stderr
-        .rfind("\n[")
-        .map(|pos| pos + 1) // skip the '\n', keep the '['
-        .or_else(|| {
-            // Fallback: JSON starts at position 0 (no preceding diagnostic lines).
-            if stderr.starts_with('[') { Some(0) } else { None }
-        })
-}
-
-/// Whether stderr carries a parseable findings array — non-panicking, for
-/// asserting the ABSENCE of one.
-///
-/// A run always writes a findings array on stderr, while an infrastructure
-/// refusal (exit 125) writes human-readable text and never one. A test that
-/// asserts a refusal emits no array therefore asks this question directly,
-/// rather than assuming a panic means absence.
-#[allow(dead_code)]
-fn stderr_has_parseable_findings_array(stderr: &str) -> bool {
-    match find_findings_array_start(stderr) {
-        Some(start) => {
-            serde_json::from_str::<Vec<serde_json::Value>>(&stderr[start..]).is_ok()
-        }
-        None => false,
-    }
-}
-
-const CANNED_UNTESTED_FILE: &str = "src/lib.rs";
-const CANNED_UNTESTED_NAME: &str = "seed";
-
-/// A `get_untested_symbols` payload in the plain-JSON shape
-/// `decode_tool_result` passes through from `structuredContent`: one
-/// unreached, non-test symbol that PUNTESTED reports as one Low finding.
-fn canned_untested_symbol() -> serde_json::Value {
-    serde_json::json!({
-        "symbols": [{
-            "symbol_id": format!("{CANNED_UNTESTED_FILE}::{CANNED_UNTESTED_NAME}#function"),
-            "name": CANNED_UNTESTED_NAME,
-            "file": CANNED_UNTESTED_FILE,
-            "line": 1,
-            "confidence": 1.0,
-            "reason": "unreached"
-        }]
-    })
-}
-
 /// Recursively copy the directory tree at `src` into `dst` (creating `dst`).
 /// Used to lift the committed `tests/fixtures/ptodo/` tree into a throwaway
 /// git repo so its root-relative paths escape the live `crates/reify-audit/`
@@ -199,33 +109,6 @@ fn copy_dir_recursive(src: &Path, dst: &Path) {
             std::fs::copy(&from, &to).expect("copy file");
         }
     }
-}
-
-/// `git init` + add + commit every file under `dir` (identity + gpgsign
-/// disabled). After this, `git -C <dir> ls-files` returns every fixture path
-/// so `RealGitOps::ls_files` enumerates them for the PTODO structural sweep.
-///
-/// Builds every invocation through `common::git_env::git_cmd`, as does
-/// `tests/real_git_ops.rs` — both now share the single
-/// `reify_git_env::command` constructor. That is load-bearing, not tidiness:
-/// under a git hook, `GIT_INDEX_FILE` (a *temporary* index, especially for
-/// `git commit --only`) and `GIT_DIR` are exported into the whole process
-/// tree and override `-C <tempdir>`, so a bare `git -C <tempdir> add .`
-/// writes the PARENT repository's index instead of this one.
-fn git_init_commit_all(dir: &Path) {
-    let run = |args: &[&str]| {
-        let status = common::git_env::git_cmd(dir)
-            .args(args)
-            .status()
-            .expect("git command failed to spawn");
-        assert!(status.success(), "git {:?} exited {:?}", args, status.code());
-    };
-    run(&["init", "--initial-branch=main"]);
-    run(&["config", "user.email", "test@example.com"]);
-    run(&["config", "user.name", "Test"]);
-    run(&["config", "commit.gpgsign", "false"]);
-    run(&["add", "."]);
-    run(&["commit", "-m", "ptodo fixtures"]);
 }
 
 // -----------------------------------------------------------------------
@@ -1109,7 +992,7 @@ mod cli {
         let runs_db = write_empty_runs_db(dir);
 
         // Corroborate 9999: runs.db check passes, git check trivially passes (no files).
-        insert_completed_event(&runs_db, "9999");
+        insert_task_completed_event_at(&runs_db, "9999");
 
         let bin = test_package::bin_exe("reify-audit");
         let out = Command::new(&bin)
@@ -3429,7 +3312,7 @@ mod http_loader {
         let dir = tmp.path();
         let runs_db = write_empty_runs_db(dir);
         // Seed the runs.db corroboration leg.
-        insert_completed_event(&runs_db, "9999");
+        insert_task_completed_event_at(&runs_db, "9999");
 
         let mock = spawn_mock_mcp(|args| {
             assert_eq!(args.get("id").and_then(|v| v.as_str()), Some("9999"));
@@ -3509,7 +3392,7 @@ mod http_loader {
         let dir = tmp.path();
         let runs_db = write_empty_runs_db(dir);
         // Seed the runs.db corroboration leg.
-        insert_completed_event(&runs_db, "9998");
+        insert_task_completed_event_at(&runs_db, "9998");
 
         let mock = spawn_mock_mcp_shaped(Framing::Sse, ResultShape::StructuredContent, |args| {
             assert_eq!(args.get("id").and_then(|v| v.as_str()), Some("9998"));
@@ -3633,7 +3516,7 @@ mod http_loader {
         let tmp = tempfile::tempdir().expect("tempdir");
         let dir = tmp.path();
         let runs_db = write_empty_runs_db(dir);
-        insert_completed_event(&runs_db, "9997");
+        insert_task_completed_event_at(&runs_db, "9997");
 
         let mock = spawn_mock_mcp_shaped(Framing::Sse, ResultShape::ContentText, |args| {
             assert_eq!(args.get("id").and_then(|v| v.as_str()), Some("9997"));
@@ -4020,7 +3903,7 @@ mod http_loader {
         let dir = tmp.path();
         let runs_db = write_empty_runs_db(dir);
         // Corroborate the parent so only the subtask should fire P5.
-        insert_completed_event(&runs_db, "5000");
+        insert_task_completed_event_at(&runs_db, "5000");
 
         // The mock answers like the live server, which refuses a `get_tasks`
         // argument it does not declare instead of ignoring it.
@@ -4146,7 +4029,7 @@ mod http_loader {
         let tmp = tempfile::tempdir().expect("tempdir");
         let dir = tmp.path();
         let runs_db = write_empty_runs_db(dir);
-        insert_completed_event(&runs_db, "9999");
+        insert_task_completed_event_at(&runs_db, "9999");
 
         let released = Arc::new(AtomicBool::new(false));
         let released_in_mock = Arc::clone(&released);

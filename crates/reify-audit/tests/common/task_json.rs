@@ -36,6 +36,17 @@
 //!
 //! Items carry `#[allow(dead_code)]` because each consumer uses a subset.
 
+use std::path::{Path, PathBuf};
+
+/// Write tasks.json with the given task fixtures to `dir/tasks.json`.
+#[allow(dead_code)]
+pub fn write_tasks_json(dir: &Path, tasks: &[serde_json::Value]) -> PathBuf {
+    let path = dir.join("tasks.json");
+    let content = serde_json::to_string_pretty(tasks).expect("serialize tasks.json");
+    std::fs::write(&path, content).expect("write tasks.json");
+    path
+}
+
 /// Minimal tasks.json fixture object with all 9 required TaskMetadata fields.
 /// Returns a serde_json::Value so callers can override fields as needed.
 #[allow(dead_code)]
