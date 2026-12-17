@@ -15,6 +15,8 @@ recipes and tool catalogue; it does not repeat the contract.
 scripts/run-gui-dev.sh path/to/fixture.ri
 
 # Per-worktree port isolation (prevents collision with other worktrees)
+# Export BEFORE starting the Claude session: its reify-debug URL is expanded
+# from its environment at startup, so a later export reaches only the launcher.
 port=$(scripts/setup-worktree-debug-port.sh)
 export REIFY_DEBUG_PORT=$port
 # Only while another worktree's vite holds :1420 — reify-gui follows the port:
