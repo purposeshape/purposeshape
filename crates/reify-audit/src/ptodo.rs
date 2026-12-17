@@ -228,7 +228,7 @@ const DEFERRAL_PROSE: &[&str] = &["pending", "deferred to", "not yet", "blocked 
 ///    a freshness name, lowercase, so guard 1 alone does not stop it.
 /// 3. **Identifier context.** A needle flanked by an ASCII word byte
 ///    ([`is_word_byte`]) is part of an IDENTIFIER, not prose —
-///    `NodeCache::mark_pending_with_cause`, `NodeCache::mark_pruned_pending`
+///    `CacheStore::mark_pending_with_cause`, `CacheStore::mark_pruned_pending`
 ///    in reify-eval. The same guard also rejects the
 ///    non-`snake_case` halves of that family, which the first cut missed: a
 ///    hyphenated compound (`the pending-queue path`) on either side, and a
