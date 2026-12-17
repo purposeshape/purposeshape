@@ -102,6 +102,7 @@ mod traits;
 mod trajectory_signatures;
 mod type_acceptance;
 mod type_arg_bounds;
+mod type_args;
 mod type_compat;
 mod type_resolution;
 #[cfg(test)]
