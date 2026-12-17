@@ -198,7 +198,7 @@ struct DeadPath {
 ///
 /// Findings are sorted by (task id, numerically where it is one, then check
 /// name) for determinism; a non-integer id sorts after the numeric ones.
-// G-allow: test-facing thin pub fn — its callers are the tests/pdcheck.rs integration test binary (a SEPARATE crate, so `pub(crate)` would break it) and `check` in this module. Mirrors ptodo::inverse::resolve_inverse's pub-for-integration-test pattern.
+// G-allow: test-facing thin pub fn — its callers are the tests/pdcheck.rs integration test binary (a SEPARATE crate, so `pub(crate)` would break it) and `check` in this module.
 pub fn resolve_delivered_check_paths(
     statuses: &TaskStatuses,
     tasks: &HashMap<String, TaskMetadata>,

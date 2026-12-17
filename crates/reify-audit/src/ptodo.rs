@@ -40,7 +40,7 @@
 mod cite_ledger;
 pub mod g_allow;
 mod ignore_attribute;
-pub mod inverse;
+mod inverse;
 mod liveness;
 
 pub use crate::cite_grammar::PRD_RELATIVE_MAX_ID;

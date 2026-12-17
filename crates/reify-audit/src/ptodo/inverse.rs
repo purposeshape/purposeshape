@@ -48,8 +48,10 @@ use std::collections::{HashMap, HashSet};
 /// Findings are sorted by (task_id, path) for determinism; deleted paths are
 /// by definition absent from `tracked` so they never share a key with the
 /// structural/liveness (path, line) findings.
-// G-allow: test-facing thin pub fn (mirrors resolve_liveness's pattern). MUST stay `pub`: its sole callers are the tests/ptodo.rs integration test binary (a SEPARATE crate — cannot see crate-private items) and the parent's check_with_stats (ptodo.rs, another file); `pub(crate)` would break the integration test, `#[cfg(test)]` would hide it from the same external caller.
-pub fn resolve_inverse(
+///
+/// Its caller is the parent's `check_with_stats`; integration tests reach the
+/// lane through that public sweep (`tests/ptodo_inverse.rs`).
+pub(crate) fn resolve_inverse(
     statuses: &TaskStatuses,
     corpus: &HashMap<String, TaskMetadata>,
     git: &dyn crate::GitOps,
