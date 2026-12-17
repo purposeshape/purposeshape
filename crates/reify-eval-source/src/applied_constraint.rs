@@ -17,10 +17,10 @@ use reify_ast::{ConstraintDecl, Expr, ExprKind, MemberDecl};
 use reify_compiler::{
     CompiledConstraintDef, instantiate_constraint_predicates, unbound_required_params,
 };
-use reify_core::{Diagnostic, SourceSpan, Type};
+use reify_core::{Diagnostic, SourceSpan};
 
 use crate::module_context::ModuleContext;
-use crate::unit::{Reader, UnitScope, UnitSink, constraint_type_problem};
+use crate::unit::{Reader, UnitScope, UnitSink};
 use crate::unit_id::UnitId;
 use crate::written_auto::is_auto;
 
@@ -87,7 +87,8 @@ pub(crate) fn applied<'d>(
 /// substituted. `None` where the definition does not resolve in the
 /// scope's text, an argument is `auto`, the arguments do not match the
 /// definition's parameters, the definition has no predicate, or the
-/// conjunction is not a `Bool`, which is reported as a constraint's is.
+/// conjunction is not a `Bool`, which is reported as a constraint's is
+/// ([`UnitScope::verdict`]).
 pub(crate) fn unit(
     applied: &AppliedConstraint<'_>,
     scope: &UnitScope<'_, '_>,
@@ -103,14 +104,13 @@ pub(crate) fn unit(
     let verdict = instantiate_constraint_predicates(definition, &applied.arguments)
         .into_iter()
         .reduce(|left, right| conjoined(left, right, applied.span))?;
-    let compiled = scope
-        .local
-        .compile(&verdict, Some(&Type::Bool), diagnostics);
-    if let Err(problem) = constraint_type_problem(&compiled.expr.result_type, applied.span) {
-        diagnostics.extend(problem);
-        return None;
-    }
-    Some(scope.push(compiled, Reader::Constraint, applied.span, sink))
+    scope.verdict(
+        &verdict,
+        applied.span,
+        Reader::Constraint,
+        diagnostics,
+        sink,
+    )
 }
 
 /// Whether `applied`'s arguments bind `definition`'s parameters: each is
