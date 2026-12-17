@@ -6,6 +6,8 @@
 //!
 //! # Scope model
 //!
+//! The member lists come from [`reify_ast::Declaration::member_scopes`]: each
+//! declaration's own body, then each structure nested in a purpose.
 //! A structure, occurrence or trait body is a root frame of the names its own
 //! members declare. A structure nested in a purpose is walked exactly like a
 //! top-level one, with no purpose-param parent frame: it is compiled like one,
@@ -36,7 +38,8 @@
 use std::collections::HashMap;
 
 use reify_ast::{
-    Expr, ExprKind, FnDef, ForallConnectDecl, ForallConstraintDecl, MemberDecl, ParsedModule,
+    Expr, ExprKind, FnDef, ForallConnectDecl, ForallConstraintDecl, MemberDecl, MemberScope,
+    ParsedModule, ScopeOrigin,
 };
 use reify_core::{Diagnostic, DiagnosticCode, DiagnosticLabel, SourceSpan};
 
@@ -91,9 +94,18 @@ pub(crate) fn lint_module(parsed: &ParsedModule, diagnostics: &mut Vec<Diagnosti
 /// expression position with that frame as the only ancestor.
 fn walk_declaration(decl: &reify_ast::Declaration, diagnostics: &mut Vec<Diagnostic>) {
     use reify_ast::Declaration;
+    for scope in decl.member_scopes() {
+        walk_member_scope(decl, &scope, diagnostics);
+    }
     match decl {
-        Declaration::Structure(s) => walk_entity_body(&s.members, diagnostics),
-        Declaration::Occurrence(o) => walk_entity_body(&o.members, diagnostics),
+        // Their bodies, and each structure nested in a purpose, were walked
+        // from `member_scopes` above. A trait's `refinements` (super-traits)
+        // are NOT folded in: upstream trait member sets do not contribute to
+        // this trait's own lexical scope (§8.8).
+        Declaration::Structure(_)
+        | Declaration::Occurrence(_)
+        | Declaration::Trait(_)
+        | Declaration::Purpose(_) => {}
         // Imports do NOT participate in upward visibility per spec §8.11.
         // Match the variant explicitly and pass through: no frame is built,
         // no module-scope frame aggregates imports, and `walk_declaration`
@@ -128,10 +140,6 @@ fn walk_declaration(decl: &reify_ast::Declaration, diagnostics: &mut Vec<Diagnos
                 walk_expr(predicate, Some(&stack), diagnostics);
             }
         }
-        // The trait's `refinements` (super-traits) are NOT folded in: upstream
-        // trait member sets do not contribute to this trait's own lexical
-        // scope (§8.8).
-        Declaration::Trait(t) => walk_entity_body(&t.members, diagnostics),
         Declaration::Field(f) => {
             // Fields have no body params at the top level — the lambda
             // inside `analytical { |p| … }` (or `composed { … }`) introduces
@@ -160,23 +168,38 @@ fn walk_declaration(decl: &reify_ast::Declaration, diagnostics: &mut Vec<Diagnos
                 reify_ast::FieldSource::Imported { .. } => {}
             }
         }
-        Declaration::Purpose(p) => {
+        // These declarations do not introduce expression-bearing scopes that
+        // the lint needs to walk; they pass through without forming a frame.
+        Declaration::Enum(_)
+        | Declaration::Unit(_)
+        | Declaration::TypeAlias(_)
+        | Declaration::Default(_)
+        | Declaration::Module(_)
+        | Declaration::Joint(_) => {}
+    }
+}
+
+/// Walk one member list [`reify_ast::Declaration::member_scopes`] yields. A
+/// purpose's own body is a child scope of the purpose's params; every other
+/// list (a structure, occurrence or trait body, or a structure nested in a
+/// purpose) is a root frame.
+fn walk_member_scope(
+    decl: &reify_ast::Declaration,
+    scope: &MemberScope<'_>,
+    diagnostics: &mut Vec<Diagnostic>,
+) {
+    match (decl, scope.origin) {
+        (reify_ast::Declaration::Purpose(p), ScopeOrigin::DeclarationBody) => {
             walk_child_scope_body(
                 p.params.iter().map(|pp| (pp.name.clone(), pp.span)),
-                collect_body_frame(&p.members),
+                collect_body_frame(scope.members),
                 |body_stack, diagnostics| {
-                    walk_members(&p.members, Some(body_stack), diagnostics);
+                    walk_members(scope.members, Some(body_stack), diagnostics);
                 },
                 diagnostics,
             );
-            for s in &p.structures {
-                walk_entity_body(&s.members, diagnostics);
-            }
         }
-        // The remaining declaration arms (Enum, Unit, TypeAlias) do not
-        // introduce expression-bearing scopes that the lint needs to walk;
-        // they pass through without forming a frame.
-        _ => {}
+        _ => walk_entity_body(scope.members, diagnostics),
     }
 }
 
