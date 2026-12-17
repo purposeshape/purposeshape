@@ -179,7 +179,7 @@ pub(super) fn value_binding_at<'a>(
         | CursorTarget::MemberSegment { .. }
         | CursorTarget::TypeUse { .. }
         | CursorTarget::Keyword { .. }
-        | CursorTarget::Trivia(_)
+        | CursorTarget::Trivia
         | CursorTarget::None => None,
     }
 }

@@ -6,7 +6,7 @@ use reify_ast::ParsedModule;
 use reify_core::ModulePath;
 
 use super::bindings::BindingKind;
-use super::{CursorTarget, Trivia, ValueBinding, resolve_cursor};
+use super::{CursorTarget, ValueBinding, resolve_cursor};
 use crate::convert::{offset_to_position, position_to_offset};
 use crate::test_fixtures::test_uri;
 
@@ -16,8 +16,7 @@ enum Class {
     MemberSegment,
     LambdaParam,
     Inherited,
-    Comment,
-    String,
+    Trivia,
     None,
 }
 
@@ -171,7 +170,7 @@ const ROWS: &[Row] = &[
             delta: "mentions ".len(),
             len: 4,
         },
-        class: Class::Comment,
+        class: Class::Trivia,
         goto: None,
         refs: None,
     },
@@ -183,7 +182,7 @@ const ROWS: &[Row] = &[
             delta: 1,
             len: 4,
         },
-        class: Class::String,
+        class: Class::Trivia,
         goto: None,
         refs: None,
     },
@@ -224,8 +223,7 @@ fn class_of(target: &CursorTarget<'_>) -> Class {
             binding: ValueBinding::Inherited(_),
             ..
         } => Class::Inherited,
-        CursorTarget::Trivia(Trivia::Comment) => Class::Comment,
-        CursorTarget::Trivia(Trivia::String) => Class::String,
+        CursorTarget::Trivia => Class::Trivia,
         CursorTarget::None => Class::None,
         other => panic!("no agreement-fixture class for {other:?}"),
     }
@@ -316,7 +314,7 @@ fn hover_agrees_with_the_cursor_target() {
                     row.label
                 );
             }
-            Class::Comment | Class::String | Class::None => {
+            Class::Trivia | Class::None => {
                 assert_eq!(markdown, None, "{}", row.label);
             }
         }
@@ -403,7 +401,7 @@ fn completion_agrees_with_the_cursor_target() {
                 "{}: got {context:?}",
                 row.label
             ),
-            Class::Comment | Class::String => {
+            Class::Trivia => {
                 assert!(
                     matches!(context, CursorContext::Trivia),
                     "{}: got {context:?}",

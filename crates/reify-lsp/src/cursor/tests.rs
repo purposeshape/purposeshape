@@ -6,7 +6,7 @@ use super::parse_error_fixtures::{
     MEMBER_CONTINUATION_SRC, assert_parse_error_spans, parse_error_spans,
 };
 use super::{
-    CursorTarget, DeclOrigin, Trivia, ValueBinding, lost_to_recovery, resolve_cursor, typing_anchor,
+    CursorTarget, DeclOrigin, ValueBinding, lost_to_recovery, resolve_cursor, typing_anchor,
 };
 use crate::decl_oracle::{decl_name_and_span, name_token_span};
 use crate::test_fixtures::{
@@ -488,14 +488,14 @@ structure S {
     let in_comment = source.find("Bracket").unwrap();
     let target = resolve_cursor(&parsed, source, in_comment);
     assert!(
-        matches!(target, CursorTarget::Trivia(Trivia::Comment)),
-        "expected a comment, got {target:?}"
+        matches!(target, CursorTarget::Trivia),
+        "a comment must be trivia, got {target:?}"
     );
     let in_string = source.find("\"Foo\"").unwrap() + 1;
     let target = resolve_cursor(&parsed, source, in_string);
     assert!(
-        matches!(target, CursorTarget::Trivia(Trivia::String)),
-        "expected a string literal, got {target:?}"
+        matches!(target, CursorTarget::Trivia),
+        "a string literal must be trivia, got {target:?}"
     );
 }
 
