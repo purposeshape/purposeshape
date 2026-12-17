@@ -22,6 +22,8 @@ from reify_verify.jsondata import record_data, to_data
 from reify_verify.plan import (
     CONFIRM_RECORDER,
     JOBSERVER_VAR,
+    VITEST_CONFIRM_EVENTS_VAR,
+    VITEST_CONFIRM_RECORDER,
     ArtifactAssertion,
     AttemptStamp,
     Cargo,
@@ -55,6 +57,7 @@ from reify_verify.plan import (
     Step,
     StepKind,
     UnsetCause,
+    VitestRecorded,
     Workspace,
 )
 from reify_verify.policy import HeavyPartition
@@ -181,6 +184,8 @@ def render_command(command: Command) -> str:
             return f"{text} 2>&1" if command.stderr_to_stdout else text
         case NodeProject():
             return f"if test {command.guard_flag} {command.guard_path}; then {_subshell(command)}; fi"
+        case VitestRecorded():
+            return _vitest_recorded(command)
         case NodeLaneStart():
             return (
                 f"{{ {node_lane_command(command)} ; }} & {NODE_BG_PID}=$!; "
@@ -296,6 +301,17 @@ def _confirm_recorded(recorded: ConfirmRecorded) -> str:
         f'--nextest-rc "$_confirm_rc" --junit "{recorded.junit}" --manifest "{recorded.manifest}" '
         f'--sidecar "{recorded.sidecar}" --profiles "{recorded.profile.value}" >&2 || true; '
         "exit $_confirm_rc )"
+    )
+
+
+def _vitest_recorded(recorded: VitestRecorded) -> str:
+    """The reporter gets an absolute events path, since the project's subshell cd's into its dir; the
+    recorder runs back at the repo root and takes both paths as the knobs give them."""
+    return (
+        f'( export {VITEST_CONFIRM_EVENTS_VAR}="$(realpath -m "{recorded.events}")"; '
+        f'rm -f "${VITEST_CONFIRM_EVENTS_VAR}"; {render_command(recorded.project)}; _confirm_rc=$?; '
+        f'python3 -I -B {VITEST_CONFIRM_RECORDER} --step-rc "$_confirm_rc" --events "{recorded.events}" '
+        f'--record "{recorded.record}" >&2 || true; exit $_confirm_rc )'
     )
 
 
