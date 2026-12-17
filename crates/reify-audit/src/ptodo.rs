@@ -41,7 +41,7 @@ mod cite_ledger;
 pub mod g_allow;
 mod ignore_attribute;
 pub mod inverse;
-pub mod liveness;
+mod liveness;
 
 pub use crate::cite_grammar::PRD_RELATIVE_MAX_ID;
 use crate::cite_grammar::{
@@ -319,7 +319,7 @@ const ALLOWLIST_PREFIXES: &[&str] = &[
 
 /// §6.8 allowlist check: `true` when `path` (root-relative) starts with any
 /// [`ALLOWLIST_PREFIXES`] entry. Reused by `tests/ptodo_baseline.rs` (separate
-/// crate — cannot use `pub(crate)`). Mirrors `resolve_liveness`/`resolve_inverse`.
+/// crate — cannot use `pub(crate)`).
 // G-allow: reused by tests/ptodo_baseline.rs well-formedness test (separate crate; pub(crate) would break it).
 pub fn is_allowlisted(path: &str) -> bool {
     ALLOWLIST_PREFIXES.iter().any(|prefix| path.starts_with(prefix))

@@ -1652,15 +1652,6 @@ mod field_reads {
 }
 
 // -----------------------------------------------------------------------
-// §8.2/§8.3 liveness lane — resolve_liveness against a status census + corpus
-// -----------------------------------------------------------------------
-//
-// These tests drive `ptodo::liveness::resolve_liveness` directly against an in-memory
-// status census and task corpus (common::task_store), with NO filesystem.
-// They pin the §8.2 multi-cite rule and the §8.3 orphaned / unknown-id /
-// parked-on-anchor taxonomy.
-
-// -----------------------------------------------------------------------
 // ζ inverse lane — resolve_inverse against a status census + corpus + MockGitOps
 // -----------------------------------------------------------------------
 //

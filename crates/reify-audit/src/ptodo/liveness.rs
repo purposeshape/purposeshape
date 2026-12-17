@@ -25,9 +25,10 @@ use std::collections::HashMap;
 ///   verify)
 ///
 /// All findings are [`Pattern::PTodo`](crate::Pattern::PTodo) findings located at the marker's line
-/// (see [`Finding::at_line`]).
-// G-allow: test-facing pub fn (mirrors resolve_inverse's pattern). MUST stay `pub` (not `pub(crate)`/`#[cfg(test)]`): its callers are the parent's check_with_stats (ptodo.rs, another file) and the tests/ptodo.rs integration test — a SEPARATE crate that cannot see crate-private or cfg(test)-gated items.
-pub fn resolve_liveness(
+/// (see [`Finding::at_line`]). Its caller is the parent's `check_with_stats`;
+/// integration tests reach the lane through that public sweep
+/// (`tests/ptodo_liveness.rs`).
+pub(crate) fn resolve_liveness(
     statuses: &TaskStatuses,
     corpus: &HashMap<String, TaskMetadata>,
     cited: &[(String, usize, Vec<u32>, String)],
