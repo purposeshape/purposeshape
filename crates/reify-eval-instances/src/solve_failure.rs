@@ -70,7 +70,13 @@ impl SolveFailure {
 }
 
 impl UnbuiltSolve {
-    /// The kind's text, as the corpus spells it where it pins the kind.
+    /// The kind's text. For the three kinds the corpus pins
+    /// (`SeveralTiedRealUnknowns`, `StructureControlledBySameSolve`,
+    /// `PresenceAffectedInGroup`) it is the corpus's own spelling, which a
+    /// test here holds. Every other kind's text is provisional: no corpus
+    /// row spells it yet, and the row that first pins the kind settles it,
+    /// with the test extended to hold it.
+    // G-allow: leaf δ's comparison of a failure's pinned `kind` reads it (#11839)
     pub fn text(self) -> &'static str {
         match self {
             UnbuiltSolve::Solve => "a solve before the reference",

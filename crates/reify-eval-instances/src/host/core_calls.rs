@@ -163,7 +163,7 @@ impl Registration {
 
     /// This registration with the resource `R` too, made by `make` once
     /// the core is built.
-    // G-allow: the leaf that hosts a solver library adds its resource through it (PRD solve-on-the-core 5.1)
+    // G-allow: leaf ο registers the real search's arithmetic resource through it (PRD solve-on-the-core 12.2, #11855)
     pub fn resource<R: 'static>(mut self, make: impl FnOnce() -> R + Send + 'static) -> Self {
         self.resources
             .push(Box::new(move |core: &mut Core| core.add_resource(make)));
