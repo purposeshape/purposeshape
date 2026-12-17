@@ -27,7 +27,11 @@ fn value_of<'s>(stdout: &'s str, cell: &str) -> Option<&'s str> {
 }
 
 #[track_caller]
-fn assert_clean(subcommand: &str, path: &str, (status, stdout, stderr): &(ExitStatus, String, String)) {
+fn assert_clean(
+    subcommand: &str,
+    path: &str,
+    (status, stdout, stderr): &(ExitStatus, String, String),
+) {
     assert!(
         status.success(),
         "`reify {subcommand}` must exit 0 on {path}\nstdout: {stdout}\nstderr: {stderr}"
@@ -64,11 +68,10 @@ fn fixture_measurements_evaluate_kernel_free() {
         Some("1.5707963267948966 rad"),
         "angle(dir(1,0,0), dir(0,1,0)) must print as π/2 rad\nstdout: {stdout}"
     );
-    let gap = value_of(&stdout, "KernelFreeMeasurements.gap");
-    assert!(
-        gap.is_some_and(|v| v != "undef"),
-        "distance(p, q) of two LENGTH points must print a defined value; got {gap:?}\n\
-         stdout: {stdout}"
+    assert_eq!(
+        value_of(&stdout, "KernelFreeMeasurements.gap"),
+        Some("5 m"),
+        "distance(point3(0m,0m,0m), point3(3m,4m,0m)) must print as 5 m\nstdout: {stdout}"
     );
 }
 

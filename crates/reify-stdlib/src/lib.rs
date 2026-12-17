@@ -91,6 +91,14 @@ pub use direction::DIRECTION_DISPATCH_NAMES;
 /// The exact set of names the private axis-line rotation dispatcher evaluates.
 pub use axis_line_rotation::AXIS_LINE_ROTATION_DISPATCH_NAMES;
 
+/// The angle between two unit directions, shared by the kernel-free `angle`
+/// builtin and reify-eval's build-path `angle` arm.
+pub use measure::angle_between;
+
+/// The Euclidean distance between two 3-D points, shared by the kernel-free
+/// `distance` builtin and reify-eval's build-path `distance` arm.
+pub use measure::euclidean_distance;
+
 /// Public re-export of the axis-line rotations' post-`Value::Undef` classifier:
 /// a non-Direction `dir` reaching `rotation_about` / `c2_about` at eval is an
 /// `ArgTypeMismatch` (direction-typing C11). Drained by
@@ -328,6 +336,9 @@ pub fn try_eval_builtin(name: &str, args: &[Value]) -> Option<Value> {
         return Some(v);
     }
     if let Some(v) = direction::eval_direction(name, args) {
+        return Some(v);
+    }
+    if let Some(v) = measure::eval_measure(name, args) {
         return Some(v);
     }
     if let Some(v) = geometry::eval_geometry(name, args) {

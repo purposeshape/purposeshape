@@ -50,15 +50,17 @@ fn eval_unresolved(diagnostics: &[reify_core::Diagnostic]) -> Vec<&reify_core::D
 fn angle_smoke_example_resolves_on_kernel_less_eval() {
     let path =
         reify_test_support::examples_corpus::examples_dir().join("kernel_queries/angle_smoke.ri");
-    let source = std::fs::read_to_string(&path)
-        .unwrap_or_else(|e| panic!("read {}: {e}", path.display()));
+    let source =
+        std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("read {}: {e}", path.display()));
     let compiled = compile_clean(&source, "examples/kernel_queries/angle_smoke.ri");
 
     let mut engine = kernel_less_engine();
     let result = engine.eval(&compiled);
 
     assert_eq!(
-        result.values.get(&ValueCellId::new("AngleSmoke", "angle_ab")),
+        result
+            .values
+            .get(&ValueCellId::new("AngleSmoke", "angle_ab")),
         Some(&Value::angle(std::f64::consts::FRAC_PI_2)),
         "AngleSmoke.angle_ab must be exactly Value::angle(FRAC_PI_2) on kernel-less eval"
     );
@@ -137,8 +139,7 @@ fn geometry_arities_of_distance_still_flag_on_kernel_less_eval() {
         .filter(|d| d.message.contains("`distance`"))
         .count();
     assert_eq!(
-        naming_distance,
-        2,
+        naming_distance, 2,
         "expected one EvalUnresolved naming `distance` per geometry-arity cell \
          (`d`, `d_nested`); full diagnostics: {:#?}",
         result.diagnostics
