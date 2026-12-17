@@ -2984,9 +2984,7 @@ mod parametric_alias_applied_enum_known_gap {
                 decls: "enum Zq { Close, Medium }",
                 body: "Zq<U>",
                 direct: "Zq<Real>",
-                direct_error: Some(
-                    "E_TYPE_ARG_ARITY: enum 'Zq' expects 0 type argument(s), got 1",
-                ),
+                direct_error: Some("E_TYPE_ARG_ARITY: enum 'Zq' expects 0 type argument(s), got 1"),
             },
         ];
 

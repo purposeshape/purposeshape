@@ -197,8 +197,7 @@ fn bind_too_many_is_a_coded_range_arity_error() {
         ctor(TypeCtorKind::Structure, "Holder"),
         span(),
     )
-    .err()
-    .expect("3 args to a 1..=2 structure is an error");
+    .expect_err("3 args to a 1..=2 structure is an error");
     assert_eq!(err.code, Some(DiagnosticCode::TypeArgArity));
     assert_eq!(
         err.message,
@@ -218,8 +217,7 @@ fn bind_too_few_is_a_coded_arity_error() {
         ctor(TypeCtorKind::Structure, "Holder"),
         span(),
     )
-    .err()
-    .expect("0 args to a 1..=2 structure is an error");
+    .expect_err("0 args to a 1..=2 structure is an error");
     assert_eq!(err.code, Some(DiagnosticCode::TypeArgArity));
     assert_eq!(
         err.message,
@@ -236,8 +234,7 @@ fn bind_exact_arity_renders_a_single_count() {
         ctor(TypeCtorKind::Alias, "P"),
         span(),
     )
-    .err()
-    .expect("2 args to a 1-param alias is an error");
+    .expect_err("2 args to a 1-param alias is an error");
     assert_eq!(err.code, Some(DiagnosticCode::TypeArgArity));
     assert_eq!(
         err.message,
@@ -260,8 +257,7 @@ fn enum_kind_renders_enum() {
         ctor(TypeCtorKind::Enum, "Ge"),
         span(),
     )
-    .err()
-    .expect("error");
+    .expect_err("error");
     assert_eq!(
         err.message,
         "E_TYPE_ARG_ARITY: enum 'Ge' expects 1 type argument(s), got 2"

@@ -453,11 +453,12 @@ fn generic_shadowing_enum_bare_member_is_the_arity_error() {
     let (_, module) = generic_shadow("shadow_generic_bare", "param appearance : Appearance");
     let errors = errors(&module.diagnostics);
     assert!(
-        !errors.is_empty() && errors.iter().all(|d| {
-            d.code == Some(DiagnosticCode::TypeArgArity)
-                && d.message
-                    == "E_TYPE_ARG_ARITY: enum 'Appearance' expects 1 type argument(s), got 0"
-        }),
+        !errors.is_empty()
+            && errors.iter().all(|d| {
+                d.code == Some(DiagnosticCode::TypeArgArity)
+                    && d.message
+                        == "E_TYPE_ARG_ARITY: enum 'Appearance' expects 1 type argument(s), got 0"
+            }),
         "every Error must be the enum arity Error; got: {errors:?}"
     );
     let obligations = obligation_errors(&module.diagnostics);

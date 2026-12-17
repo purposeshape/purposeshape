@@ -383,7 +383,10 @@ fn applied_generic_enum_resolves_at_any_depth_and_through_an_alias() {
         cell_type(&module, "D", "a"),
         &Type::Option(Box::new(top.clone()))
     );
-    assert_eq!(cell_type(&module, "D", "b"), &Type::List(Box::new(top.clone())));
+    assert_eq!(
+        cell_type(&module, "D", "b"),
+        &Type::List(Box::new(top.clone()))
+    );
     assert_eq!(cell_type(&module, "D", "c"), &top);
 }
 
@@ -562,9 +565,8 @@ fn bare_generic_enum_payload_field_is_an_arity_error() {
 // field fills its defaults.
 #[test]
 fn bare_defaulted_generic_enum_payload_field_fills_its_defaults() {
-    let module = compile_source(
-        "enum Dflt<T = Int> { V { x: T } }\nenum Outer { O { w: Dflt } }\n",
-    );
+    let module =
+        compile_source("enum Dflt<T = Int> { V { x: T } }\nenum Outer { O { w: Dflt } }\n");
     let errs = errors(&module);
     assert!(errs.is_empty(), "{:?}", messages(&errs));
     assert_eq!(

@@ -135,9 +135,9 @@ fn annotation_generic_enum_too_few_args_errors() {
         !errors.is_empty(),
         "expected an arity-mismatch error for Result<Length> (expects 2 args); got none"
     );
-    let has_arity_msg = errors.iter().any(|e| {
-        e.message == "E_TYPE_ARG_ARITY: enum 'Result' expects 2 type argument(s), got 1"
-    });
+    let has_arity_msg = errors
+        .iter()
+        .any(|e| e.message == "E_TYPE_ARG_ARITY: enum 'Result' expects 2 type argument(s), got 1");
     assert!(
         has_arity_msg,
         "error must describe the arity mismatch; got: {:?}",
@@ -163,9 +163,9 @@ fn annotation_generic_enum_too_many_args_errors() {
         !errors.is_empty(),
         "expected an arity-mismatch error for Result<Length,String,Force> (expects 2 args); got none"
     );
-    let has_arity_msg = errors.iter().any(|e| {
-        e.message == "E_TYPE_ARG_ARITY: enum 'Result' expects 2 type argument(s), got 3"
-    });
+    let has_arity_msg = errors
+        .iter()
+        .any(|e| e.message == "E_TYPE_ARG_ARITY: enum 'Result' expects 2 type argument(s), got 3");
     assert!(
         has_arity_msg,
         "error must describe the arity mismatch; got: {:?}",

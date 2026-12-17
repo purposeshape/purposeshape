@@ -120,9 +120,7 @@ fn assoc_fn_sig(
         params.push(ty);
     }
     let return_type = match &fn_def.return_type {
-        Some(te) => {
-            resolve_trait_member_type_annotation(te, trait_decl, rctx, diagnostics)
-        }
+        Some(te) => resolve_trait_member_type_annotation(te, trait_decl, rctx, diagnostics),
         None => Type::dimensionless_scalar(),
     };
     CompiledAssocFnSig {
@@ -155,12 +153,7 @@ pub(crate) fn compile_trait(
         match member {
             reify_ast::MemberDecl::Param(param) => {
                 let ty = if let Some(type_expr) = &param.type_expr {
-                    resolve_trait_member_type_annotation(
-                        type_expr,
-                        trait_decl,
-                        rctx,
-                        diagnostics,
-                    )
+                    resolve_trait_member_type_annotation(type_expr, trait_decl, rctx, diagnostics)
                 } else {
                     Type::dimensionless_scalar()
                 };
@@ -192,12 +185,7 @@ pub(crate) fn compile_trait(
                 // identical diagnostics for unresolved / DimensionalOp / IntegerLiteral
                 // type expressions.
                 let cell_type = let_decl.type_expr.as_ref().map(|type_expr| {
-                    resolve_trait_member_type_annotation(
-                        type_expr,
-                        trait_decl,
-                        rctx,
-                        diagnostics,
-                    )
+                    resolve_trait_member_type_annotation(type_expr, trait_decl, rctx, diagnostics)
                 });
                 defaults.push(TraitDefault {
                     name: Some(let_decl.name.clone()),
@@ -267,12 +255,8 @@ pub(crate) fn compile_trait(
                         });
                     }
                     Some(te) => {
-                        let ty = resolve_trait_member_type_annotation(
-                            te,
-                            trait_decl,
-                            rctx,
-                            diagnostics,
-                        );
+                        let ty =
+                            resolve_trait_member_type_annotation(te, trait_decl, rctx, diagnostics);
                         defaults.push(TraitDefault {
                             name: Some(at.name.clone()),
                             kind: DefaultKind::AssocType(ty),
