@@ -8,9 +8,10 @@ stream the gui vitest reporter appended, with that exit status, to the record
 --confirm-failed reads back, pinned to HEAD's tree. Record schema and rules:
 scripts/reify_verify/vitestrecord.py.
 
-Exit 0 when the record is written; 65 when the stream is malformed or the
-write fails, with any existing record left untouched. Diagnostics go to
-stderr only.
+Exit 0 when the record is written. Exit 65 when the stream is malformed,
+after writing the record of the step's exit with no entries (unreduced), so
+a failed step stays a named failure; or when the write fails. Diagnostics go
+to stderr only.
 
 -I implies -P, so this file puts its own directory on sys.path to find the
 package, as scripts/verify.py does.
@@ -35,11 +36,15 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--events", type=Path, required=True, help="the reporter's event stream")
     parser.add_argument("--record", type=Path, required=True, help="where the record goes")
     args = parser.parse_args(argv)
+    status = 0
     try:
         record = vitestrecord.reduce(vitestrecord.read_events(args.events), args.step_rc)
     except (OSError, ValueError) as err:
-        print(f"{PROG}: ERROR — {args.events}: {err}; {args.record} is left as it was", file=sys.stderr)
-        return NOT_RECORDED
+        print(
+            f"{PROG}: ERROR — {args.events}: {err}; recording the step's exit {args.step_rc} with no entries",
+            file=sys.stderr,
+        )
+        record, status = vitestrecord.unreduced(args.step_rc), NOT_RECORDED
     record = vitestrecord.pin(record, Path.cwd(), os.environ)
     try:
         vitestrecord.write(record, args.record)
@@ -51,7 +56,7 @@ def main(argv: list[str]) -> int:
         f"{len(record.unfinished)} unfinished, recorded at {args.record}",
         file=sys.stderr,
     )
-    return 0
+    return status
 
 
 if __name__ == "__main__":

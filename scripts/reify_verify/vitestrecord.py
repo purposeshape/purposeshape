@@ -39,7 +39,9 @@ before vitest started a module) is still a named failure, never "nothing
 failed": the confirm refuses it, naming the step and its exit.
 
 A kill mid-append leaves an unparseable final line, which the reduction
-ignores; a malformed line anywhere before it is an error.
+ignores; a malformed line anywhere before it is an error, and the recorder
+then writes the record of `unreduced`: the step's exit with no entries, the
+same named failure.
 """
 
 import dataclasses
@@ -174,6 +176,14 @@ def reduce(events_text: str, step_exit: int) -> GuiRecord:
         ]
         unfinished = _sorted(in_flight + unstarted)
     return GuiRecord("", "", step_exit, run_ended, failed, unfinished)
+
+
+def unreduced(step_exit: int) -> GuiRecord:
+    """The unpinned record of a stream that could not be reduced: the step's exit and no entries.
+
+    A failed step stays a named failure the confirm refuses, never "nothing failed".
+    """
+    return GuiRecord("", "", step_exit, False, (), ())
 
 
 def read_events(path: Path) -> str:

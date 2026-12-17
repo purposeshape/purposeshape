@@ -16,8 +16,12 @@ The confirm runs (--confirm-failed, its two streams merged as dark-factory reads
 record planted in the inputs, in the record shape scripts/reify_verify/vitestrecord.py writes. The rerun
 is the same stub: it is invoked with the recorded modules as its arguments, and the answer is each
 recorded entry the rerun still fails, as `gui/<module> > <test>` (or `gui/<module>`), exit 100; nothing,
-exit 0; or one refusal line, exit 64, when the record names no test, pins another tree, or the rerun
-names none. The planted record is never overwritten. This module never imports reify_verify.
+exit 0; or one refusal line, exit 64, when the record names no test, pins another tree, is not JSON, is
+missing beside the step's event stream (a recorder that failed), or the rerun names none. Planted beside a
+debug manifest (executor_harness.confirm_state), the gui ids and the profile's are one sorted answer, and
+either leg's refusal is a WARNING in the private log when the other confirmed ids. Under the task role,
+whose plan has no recording gui step, a red record is refused by that cause. The planted record is never
+overwritten. This module never imports reify_verify.
 
 run_all.sh discovers `test_*.sh` only; the gate runs this file through its thin wrapper
 tests/infra/test_verify_offline_gui_confirm.sh.
@@ -27,34 +31,49 @@ import json
 import shlex
 import sys
 import unittest
+from collections.abc import Callable, Sequence
 from pathlib import Path
 
 INFRA_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(INFRA_DIR))
 from executor_harness import (  # noqa: E402
     NODE_RUNNER,
+    STILL_FAILING,
     Setup,
     Side,
     apply_overlay,
+    confirm_state,
     discard_farm,
     head_tree,
     run_lane,
+    run_py,
     stubbed,
     tool_knob,
 )
-from scope_record_harness import discard_clone, the_clone  # noqa: E402
+from scope_record_harness import discard_clone  # noqa: E402
 from verify_scenarios import write_stub  # noqa: E402
+from vitest_confirm_events import (  # noqa: E402
+    A,
+    B,
+    C,
+    entry,
+    module_end,
+    module_start,
+    ran,
+    run_end,
+    run_start,
+    test_start,
+)
 
 TEST_ALL = ("test", "--scope", "all")
 DETECT = ("--test-threads=1",)
 CONFIRM = ("--test-threads=1", "--confirm-failed")
 REFUSED_PREFIX = "verify.sh: ERROR — confirm refused: "
+LEFT_OUT_PREFIX = "verify.sh: WARNING — confirm: the answer leaves this profile out: "
+DEBUG_ID_SUFFIX = " (debug profile)"
 ANOTHER_TREE = "1" * 40
 OFFLINE_PLAN = stubbed("the offline test plan", *TEST_ALL, DF_VERIFY_ROLE="offline")
-
-A = "src/__tests__/a.test.ts"
-B = "src/__tests__/b.test.ts"
-C = "src/__tests__/c.test.ts"
+PLANTED_RECORD = "planted-record-gui.json"
 
 
 def setUpModule():
@@ -64,36 +83,6 @@ def setUpModule():
 def tearDownModule():
     discard_clone()
     discard_farm()
-
-
-def ev(event: str, **fields) -> str:
-    """One event line, as the gui vitest reporter writes it."""
-    return json.dumps({"v": 1, "event": event, **fields}, separators=(",", ":"))
-
-
-def run_start() -> str:
-    return ev("run_start")
-
-
-def module_start(module: str) -> str:
-    return ev("module_start", module=module)
-
-
-def ran(module: str, test: str, state: str) -> list[str]:
-    """One test that started and finished."""
-    return [ev("test_start", module=module, test=test), ev("test_end", module=module, test=test, state=state)]
-
-
-def module_end(module: str, state: str) -> str:
-    return ev("module_end", module=module, state=state, errors=0)
-
-
-def run_end(reason: str = "failed") -> str:
-    return ev("run_end", reason=reason, unhandled_errors=0)
-
-
-def entry(module: str, test: str | None) -> dict:
-    return {"module": module, "test": test}
 
 
 def vitest_run(events_lines: list[str], rc: int) -> Setup:
@@ -147,7 +136,7 @@ class TestTheGuiStepRecordsItsFailures(unittest.TestCase):
                 [
                     run_start(),
                     module_start(A), *ran(A, "a > times out", "failed"), module_end(A, "failed"),
-                    module_start(B), ev("test_start", module=B, test="b > hangs"),
+                    module_start(B), test_start(B, "b > hangs"),
                 ],
                 124,
             ),
@@ -201,13 +190,13 @@ class TestTheGuiStepRecordsItsFailures(unittest.TestCase):
 
 def plant_gui_record(
     inputs: Path,
-    failed: list[dict],
-    unfinished: list[dict] = (),
+    failed: Sequence[dict],
+    unfinished: Sequence[dict] = (),
     step_exit: int = 1,
     tree_oid: str | None = None,
 ) -> dict[str, str]:
     """A gui record in the inputs, as a recording run leaves it; the knob naming it."""
-    record = inputs / "planted-record-gui.json"
+    record = inputs / PLANTED_RECORD
     data = {
         "v": 1,
         "tree_oid": head_tree() if tree_oid is None else tree_oid,
@@ -221,6 +210,76 @@ def plant_gui_record(
     return {"REIFY_VERIFY_CONFIRM_RECORD_GUI": str(record)}
 
 
+def plant_unreadable_gui_record(inputs: Path) -> dict[str, str]:
+    """A gui record in the inputs that is not JSON; the knob naming it."""
+    record = inputs / PLANTED_RECORD
+    record.write_text("{not a record\n", encoding="utf-8")
+    return {"REIFY_VERIFY_CONFIRM_RECORD_GUI": str(record)}
+
+
+def plant_stream_without_record(inputs: Path) -> dict[str, str]:
+    """What a gui step whose recorder failed leaves: its event stream, and no record beside it; the knobs
+    naming both."""
+    events = inputs / "planted-events-gui.jsonl"
+    events.write_text("".join(f"{line}\n" for line in (run_start(), module_start(A))), encoding="utf-8")
+    return {
+        "REIFY_VERIFY_CONFIRM_RECORD_GUI": str(inputs / PLANTED_RECORD),
+        "REIFY_VERIFY_CONFIRM_EVENTS_GUI": str(events),
+    }
+
+
+class Confirmation:
+    """A confirm run's merged outcome, what its stubs logged, its private log, and the planted record's
+    bytes before and after (b'' when there is none)."""
+
+    def __init__(self, side: Side, stub_log: str, log: str, planted: tuple[bytes, bytes]):
+        self.side, self.stub_log, self.log, self.planted = side, stub_log, log, planted
+
+    @property
+    def runner_calls(self) -> list[str]:
+        return [line for line in self.stub_log.splitlines() if line.split(" ", 1)[0] == NODE_RUNNER]
+
+    def runner_argv(self) -> list[list[str]]:
+        return [line.split()[1:] for line in self.runner_calls]
+
+
+def _read_bytes(path: Path) -> bytes:
+    return path.read_bytes() if path.exists() else b""
+
+
+def _read_text(path: Path) -> str:
+    return path.read_text(encoding="utf-8") if path.exists() else ""
+
+
+def confirm(
+    label: str,
+    recorded: Setup,
+    rerun: Setup,
+    *,
+    argv: tuple[str, ...] = CONFIRM,
+    runner: Callable[..., Side] = run_lane,
+    **env: str,
+) -> Confirmation:
+    """A confirm run over the planted gui record `recorded` plants; the rerun is `rerun`. By default the
+    run is the lane's; `runner` run_py with its own `argv` runs verify.py under the role `env` names."""
+    bytes_before: list[bytes] = []
+
+    def setup(inputs: Path) -> dict[str, str]:
+        planted = recorded(inputs)
+        bytes_before.append(_read_bytes(Path(planted["REIFY_VERIFY_CONFIRM_RECORD_GUI"])))
+        return {**planted, **(rerun(inputs) or {})}
+
+    kept = []
+
+    def keep(ran_side: Side) -> None:
+        after = _read_bytes(ran_side.inputs / PLANTED_RECORD)
+        kept.append((_read_text(ran_side.root / "stub.log"), _read_text(ran_side.confirm_log), after))
+
+    side = runner(stubbed(label, *argv, setup=setup, **env), keep=keep, merged=True)
+    stub_log, log, after = kept[0]
+    return Confirmation(side, stub_log, log, (bytes_before[0], after))
+
+
 def _both(*setups: Setup) -> Setup:
     def setup(inputs: Path) -> dict[str, str]:
         env: dict[str, str] = {}
@@ -231,46 +290,48 @@ def _both(*setups: Setup) -> Setup:
     return setup
 
 
-class Confirmation:
-    """A confirm run's merged outcome, what its stubs logged, and the planted record's bytes before and after."""
-
-    def __init__(self, side: Side, stub_log: str, planted: tuple[bytes, bytes]):
-        self.side, self.stub_log, self.planted = side, stub_log, planted
-
-    @property
-    def runner_calls(self) -> list[str]:
-        return [line for line in self.stub_log.splitlines() if line.split(" ", 1)[0] == NODE_RUNNER]
-
-    def runner_argv(self) -> list[list[str]]:
-        return [line.split()[1:] for line in self.runner_calls]
-
-
-def confirm(label: str, recorded: Setup, rerun: Setup, **env: str) -> Confirmation:
-    """A confirm run of the lane over the planted gui record `recorded` plants; the rerun is `rerun`."""
-    bytes_before: list[bytes] = []
-
-    def setup(inputs: Path) -> dict[str, str]:
-        planted = recorded(inputs)
-        bytes_before.append(Path(planted["REIFY_VERIFY_CONFIRM_RECORD_GUI"]).read_bytes())
-        return {**planted, **(rerun(inputs) or {})}
-
-    kept = []
-
-    def keep(ran_side: Side) -> None:
-        log = ran_side.root / "stub.log"
-        after = (ran_side.inputs / "planted-record-gui.json").read_bytes()
-        kept.append((log.read_text(encoding="utf-8") if log.exists() else "", after))
-
-    side = run_lane(stubbed(label, *CONFIRM, setup=setup, **env), keep=keep, merged=True)
-    stub_log, after = kept[0]
-    return Confirmation(side, stub_log, (bytes_before[0], after))
-
-
 def gui_id(module: str, test: str | None = None) -> str:
     return f"gui/{module} > {test}" if test is not None else f"gui/{module}"
 
 
-class TestTheConfirmRerunsTheGuiRecord(unittest.TestCase):
+def debug_ids() -> list[str]:
+    """The ids confirm_state's debug pass still fails, as the confirm prints them."""
+    return [f"{name}{DEBUG_ID_SUFFIX}" for name in STILL_FAILING]
+
+
+def answer_of(*ids: str) -> str:
+    """The stdout of a confirm whose answer is `ids`: sorted, one per line."""
+    return "".join(f"{each}\n" for each in sorted(ids))
+
+
+class ConfirmAssertions(unittest.TestCase):
+    """The answer and the refusal shapes of a confirm run's merged streams."""
+
+    def assert_answer(self, confirmation: Confirmation, exit_code: int, stdout: str):
+        outcome = confirmation.side.outcome
+        self.assertEqual(
+            (outcome.returncode, outcome.stdout), (exit_code, stdout), f"{confirmation.stub_log}\n{confirmation.log}"
+        )
+
+    def assert_refused(self, confirmation: Confirmation, *named: str) -> str:
+        outcome = confirmation.side.outcome
+        self.assertEqual(outcome.returncode, 64, outcome.stdout)
+        lines = outcome.stdout.splitlines()
+        self.assertEqual(len(lines), 1, outcome.stdout)
+        self.assertTrue(lines[0].startswith(REFUSED_PREFIX), lines[0])
+        for text in named:
+            self.assertIn(text, lines[0])
+        return lines[0]
+
+    def assert_left_out(self, confirmation: Confirmation, *named: str):
+        """The log holds one leg's refusal, demoted to a WARNING because another leg confirmed ids."""
+        warnings = [line for line in confirmation.log.splitlines() if line.startswith(LEFT_OUT_PREFIX)]
+        self.assertEqual(len(warnings), 1, confirmation.log)
+        for text in named:
+            self.assertIn(text, warnings[0])
+
+
+class TestTheConfirmRerunsTheGuiRecord(ConfirmAssertions):
     """--confirm-failed reruns the recorded gui modules and prints the recorded entries that still fail."""
 
     @classmethod
@@ -335,20 +396,31 @@ class TestTheConfirmRerunsTheGuiRecord(unittest.TestCase):
                 1,
             ),
         )
-
-    def assert_answer(self, confirmation: Confirmation, exit_code: int, stdout: str):
-        outcome = confirmation.side.outcome
-        self.assertEqual((outcome.returncode, outcome.stdout), (exit_code, stdout), confirmation.stub_log)
-
-    def assert_refused(self, confirmation: Confirmation, *named: str) -> str:
-        outcome = confirmation.side.outcome
-        self.assertEqual(outcome.returncode, 64, outcome.stdout)
-        lines = outcome.stdout.splitlines()
-        self.assertEqual(len(lines), 1, outcome.stdout)
-        self.assertTrue(lines[0].startswith(REFUSED_PREFIX), lines[0])
-        for text in named:
-            self.assertIn(text, lines[0])
-        return lines[0]
+        cls.c9 = confirm("C9: the planted record is not JSON", plant_unreadable_gui_record, vitest_run([run_start()], 0))
+        cls.c10 = confirm(
+            "C10: the step's event stream with no record beside it",
+            plant_stream_without_record,
+            vitest_run([run_start()], 0),
+        )
+        a_fails = [entry(A, "a > fails")]
+        a_still_fails = vitest_run(
+            [run_start(), module_start(A), *ran(A, "a > fails", "failed"), module_end(A, "failed"), run_end()], 1
+        )
+        cls.c11 = confirm(
+            "C11: a debug manifest and a gui record both still fail",
+            _both(lambda inputs: plant_gui_record(inputs, a_fails), confirm_state()),
+            a_still_fails,
+        )
+        cls.c12 = confirm(
+            "C12: the debug manifest still fails, the gui record pins another tree",
+            _both(lambda inputs: plant_gui_record(inputs, a_fails, tree_oid=ANOTHER_TREE), confirm_state()),
+            a_still_fails,
+        )
+        cls.c13 = confirm(
+            "C13: the gui record still fails, the debug manifest pins another tree",
+            _both(lambda inputs: plant_gui_record(inputs, a_fails), confirm_state(tree_oid=ANOTHER_TREE)),
+            a_still_fails,
+        )
 
     def test_c1_prints_the_recorded_failure_that_still_fails(self):
         self.assert_answer(self.c1, 100, f"{gui_id(A, 'a > fails')}\n")
@@ -380,6 +452,48 @@ class TestTheConfirmRerunsTheGuiRecord(unittest.TestCase):
 
     def test_c8_a_test_name_holding_a_newline_prints_as_one_line(self):
         self.assert_answer(self.c8, 100, f"{gui_id(A, 'a > two lines')}\n")
+
+    def test_c9_an_unreadable_record_is_refused_naming_it(self):
+        self.assert_refused(self.c9, "unreadable record", PLANTED_RECORD)
+        self.assertEqual(self.c9.runner_calls, [], "the gui rerun never runs")
+
+    def test_c10_a_stream_with_no_record_is_refused_never_read_as_nothing_recorded(self):
+        self.assert_refused(self.c10, "no record", "planted-events-gui.jsonl", PLANTED_RECORD)
+        self.assertEqual(self.c10.runner_calls, [], "the gui rerun never runs")
+
+    def test_c11_the_gui_and_the_profile_ids_are_one_sorted_answer(self):
+        self.assert_answer(self.c11, 100, answer_of(gui_id(A, "a > fails"), *debug_ids()))
+        self.assertEqual(self.c11.runner_argv(), [[A]], self.c11.stub_log)
+
+    def test_c12_a_gui_refusal_is_a_warning_when_a_profile_confirmed_ids(self):
+        self.assert_answer(self.c12, 100, answer_of(*debug_ids()))
+        self.assert_left_out(self.c12, "tree drift", "gui vitest record", ANOTHER_TREE)
+        self.assertEqual(self.c12.runner_calls, [], "the gui rerun never runs")
+
+    def test_c13_a_profile_refusal_is_a_warning_when_the_gui_leg_confirmed_ids(self):
+        self.assert_answer(self.c13, 100, answer_of(gui_id(A, "a > fails")))
+        self.assert_left_out(self.c13, "tree drift", "debug manifest", ANOTHER_TREE)
+
+
+class TestARoleThatRecordsNoGuiStep(ConfirmAssertions):
+    """A confirm under a role whose plan has no recording gui step refuses a red gui record by that cause,
+    never as a rerun that left no record."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.n1 = confirm(
+            "N1: a red gui record under the task role",
+            lambda inputs: plant_gui_record(inputs, [entry(A, "a > fails")]),
+            vitest_run([run_start()], 0),
+            argv=("test", "--confirm-failed"),
+            runner=run_py,
+            DF_VERIFY_ROLE="task",
+        )
+
+    def test_n1_the_refusal_names_the_role_without_a_recording_step(self):
+        line = self.assert_refused(self.n1, "no recording step", "task role", PLANTED_RECORD)
+        self.assertNotIn("no report", line)
+        self.assertEqual(self.n1.runner_calls, [], "no gui step runs")
 
 
 if __name__ == "__main__":

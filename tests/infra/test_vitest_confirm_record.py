@@ -36,14 +36,24 @@ INFRA_DIR = Path(__file__).resolve().parent
 REPO_ROOT = INFRA_DIR.parents[1]
 RECORDER = REPO_ROOT / "scripts" / "vitest-confirm-record.py"
 sys.path.insert(0, str(REPO_ROOT / "scripts"))
+sys.path.insert(0, str(INFRA_DIR))
 
 from reify_verify.vitestrecord import Entry, GuiRecord, rerun_specs, still_failing, wire_id  # noqa: E402
+from vitest_confirm_events import (  # noqa: E402
+    A,
+    B,
+    C,
+    entry,
+    ev,
+    module_end,
+    module_start,
+    ran,
+    run_end,
+    run_start,
+    test_start,
+)
 
 RECORD_KEYS = {"v", "tree_oid", "timestamp", "step_exit", "run_ended", "failed", "unfinished"}
-
-A = "src/__tests__/a.test.ts"
-B = "src/__tests__/b.test.ts"
-C = "src/__tests__/c.test.ts"
 
 
 def git_env(**extra: str) -> dict[str, str]:
@@ -51,43 +61,6 @@ def git_env(**extra: str) -> dict[str, str]:
     env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
     env.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1", **extra)
     return env
-
-
-def ev(event: str, **fields) -> str:
-    return json.dumps({"v": 1, "event": event, **fields})
-
-
-def run_start() -> str:
-    return ev("run_start")
-
-
-def module_start(module: str) -> str:
-    return ev("module_start", module=module)
-
-
-def test_start(module: str, test: str) -> str:
-    return ev("test_start", module=module, test=test)
-
-
-def test_end(module: str, test: str, state: str) -> str:
-    return ev("test_end", module=module, test=test, state=state)
-
-
-def module_end(module: str, state: str, errors: int = 0) -> str:
-    return ev("module_end", module=module, state=state, errors=errors)
-
-
-def run_end(reason: str = "failed", unhandled_errors: int = 0) -> str:
-    return ev("run_end", reason=reason, unhandled_errors=unhandled_errors)
-
-
-def ran(module: str, test: str, state: str) -> list[str]:
-    """One test that started and finished."""
-    return [test_start(module, test), test_end(module, test, state)]
-
-
-def entry(module: str, test: str | None) -> dict:
-    return {"module": module, "test": test}
 
 
 class RecorderCase(unittest.TestCase):
@@ -128,7 +101,11 @@ class RecorderCase(unittest.TestCase):
         done = self.recorder(step_rc, **kwargs)
         self.assertEqual(done.returncode, 0, msg=f"stdout={done.stdout!r} stderr={done.stderr!r}")
         self.assertEqual(done.stdout, "", msg="diagnostics go to stderr only")
-        record = json.loads((kwargs.get("record") or self.record).read_text())
+        return self.written(kwargs.get("record") or self.record)
+
+    def written(self, path: Path) -> dict:
+        """The record at `path`, its shape checked."""
+        record = json.loads(path.read_text())
         self.assertEqual(set(record), RECORD_KEYS)
         self.assertEqual(record["v"], 1)
         self.assertIsNotNone(datetime.fromisoformat(record["timestamp"]).utcoffset())
@@ -217,17 +194,20 @@ class TestRecorder(RecorderCase):
         self.assertEqual(record["failed"], [entry(A, "a > fails")])
         self.assertEqual(record["unfinished"], [entry(B, None)])
 
-    def test_a_malformed_line_before_the_last_leaves_the_record_untouched(self):
-        self.record.write_text("stale record bytes\n")
+    def test_a_malformed_line_before_the_last_records_the_exit_with_no_entries(self):
+        """A failed step whose stream cannot be reduced is still a named failure, never a stale record or none."""
         for bad in ("{not json", ev("test_end", module=A, test="a > fails"), ev("no_such_event"),
                     json.dumps({"v": 2, "event": "run_start"})):
             with self.subTest(bad=bad):
-                self.write_events(run_start(), bad, module_start(A))
+                self.record.write_text("stale record bytes\n")
+                self.write_events(run_start(), bad, module_start(A), *ran(A, "a > fails", "failed"))
                 done = self.recorder(1)
                 self.assertNotEqual(done.returncode, 0)
                 self.assertEqual(done.stdout, "")
                 self.assertIn("line 2", done.stderr)
-                self.assertEqual(self.record.read_text(), "stale record bytes\n")
+                record = self.written(self.record)
+                self.assertEqual((record["step_exit"], record["failed"], record["unfinished"]), (1, [], []))
+                self.assertEqual(record["tree_oid"], self.tree)
 
     def test_in_flight_entries_are_ignored_once_the_run_ended(self):
         self.write_events(

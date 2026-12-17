@@ -307,11 +307,15 @@ def _confirm_recorded(recorded: ConfirmRecorded) -> str:
 def _vitest_recorded(recorded: VitestRecorded) -> str:
     """The reporter gets an absolute events path, since the project's subshell cd's into its dir, and
     its directory made, since the reporter's append would not make it; the recorder runs back at the
-    repo root and takes both paths as the knobs give them."""
+    repo root and takes both paths as the knobs give them.
+
+    Before the project runs, the old record is removed and the stream made empty, so a record found
+    afterwards is this step's own, never an earlier run's on the same tree, and a stream with no
+    record beside it marks a recorder that failed to write, which the confirm refuses by name."""
     return (
         f'( export {VITEST_CONFIRM_EVENTS_VAR}="$(realpath -m "{recorded.events}")"; '
-        f'rm -f "${VITEST_CONFIRM_EVENTS_VAR}"; mkdir -p "$(dirname "${VITEST_CONFIRM_EVENTS_VAR}")"; '
-        f'{render_command(recorded.project)}; _confirm_rc=$?; '
+        f'rm -f "{recorded.record}"; mkdir -p "$(dirname "${VITEST_CONFIRM_EVENTS_VAR}")"; '
+        f': > "${VITEST_CONFIRM_EVENTS_VAR}"; {render_command(recorded.project)}; _confirm_rc=$?; '
         f'python3 -I -B {VITEST_CONFIRM_RECORDER} --step-rc "$_confirm_rc" --events "{recorded.events}" '
         f'--record "{recorded.record}" >&2 || true; exit $_confirm_rc )'
     )
