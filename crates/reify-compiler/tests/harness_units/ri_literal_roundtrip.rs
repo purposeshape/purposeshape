@@ -1383,9 +1383,10 @@ type SourceAt = fn(ty: &str, lit: &str) -> String;
 ///
 /// Since task #8173 a free fn's body and its param defaults carry the module's
 /// registry, so the serializer's compound output compiles there as it does in
-/// a structure member, whatever the module imports. Two positions still carry
-/// none, and the tripwire below pins them: a trait's associated-fn body
-/// compiled into a conformer, and an analytical field source.
+/// a structure member, whatever the module imports. Some positions still carry
+/// none; the tripwire below pins two of them, a trait's associated-fn body
+/// compiled into a conformer and an analytical field source. reify-compiler's
+/// `CompilationScope::unit_registry` doc names them all.
 #[test]
 fn compound_literals_compile_in_a_fn_body_and_fn_param_default() {
     let (compound, bare) = serialized_compound_and_bare();
@@ -1420,7 +1421,7 @@ fn compound_literals_compile_in_a_fn_body_and_fn_param_default() {
 /// TRIPWIRE: the positions whose compile scope still carries no
 /// `UnitRegistry`, where the serializer's compound output is rejected. It
 /// fires when one of them gains a registry (for a trait's associated fns, task
-/// #11490), and the docs that name the remaining positions must then narrow.
+/// #11490), and the docs that name the positions without one must then narrow.
 #[test]
 fn compound_literals_still_need_a_registry_in_an_assoc_fn_body_and_a_field_source() {
     let (compound, _) = serialized_compound_and_bare();
@@ -1442,9 +1443,10 @@ fn compound_literals_still_need_a_registry_in_an_assoc_fn_body_and_a_field_sourc
             assert!(
                 errors.iter().any(|m| m.contains(NEEDS_A_REGISTRY)),
                 "Prelude::{prelude:?}, {position}: the compound literal {compound:?} no longer \
-                 fails for want of a unit registry, so that scope now carries one. Narrow \
-                 reify-ir ri_literal.rs qualification 3 and the units.md SYNC note to the \
-                 positions that remain, then retire this position from the tripwire. \
+                 fails for want of a unit registry, so that scope now carries one. Drop \
+                 this position from reify-ir ri_literal.rs qualification 3 and from \
+                 reify-compiler's `CompilationScope::unit_registry` doc, then retire it from \
+                 the tripwire. \
                  Errors: {errors:?}\nSource:\n{source}"
             );
         }

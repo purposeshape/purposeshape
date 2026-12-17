@@ -283,9 +283,9 @@ pub struct CompilationScope<'u> {
     /// reify-core's builtin unit table (see [`Self::lookup_unit_in_registry`]).
     ///
     /// A compound literal (`300mm/s`) resolves only through it; a bare literal
-    /// falls back to the builtin table without it. Every writer passes the
-    /// module's registry (`CompilationCtx::unit_registry`: the prelude's `pub`
-    /// units plus the module's own `unit` declarations):
+    /// falls back to the builtin table without it. Every writer in this crate
+    /// passes the module's registry (`CompilationCtx::unit_registry`: the
+    /// prelude's `pub` units plus the module's own `unit` declarations):
     ///
     /// * entity scopes (`compile_entity`) and purpose scopes
     ///   (`compile_purpose`);
@@ -294,9 +294,16 @@ pub struct CompilationScope<'u> {
     ///   param defaults, free-fn bodies and a local trait's static fn bodies
     ///   (task #8173).
     ///
+    /// Outside this crate, reify-eval-source's definition scopes
+    /// (`definition_scope::{scope_over, purpose_scope_over}`) set the registry
+    /// their `DefinitionNames` carries from the existing compile.
+    ///
     /// `None` in every scope no writer configures, such as assoc-fn bodies and
-    /// defaults, field sources and joint scopes. A compound literal there draws
-    /// `compound unit expression requires a unit registry in scope`.
+    /// defaults, field sources, joint scopes and annotation-materialize scopes
+    /// (`annotations::materialize`). A compound literal there draws
+    /// `compound unit expression requires a unit registry in scope`. This list
+    /// is the home for which positions carry a registry; reify-ir's
+    /// `ri_literal` qualification 3 defers to it.
     pub unit_registry: Option<&'u UnitRegistry>,
     /// The name → `TopologyTemplate` view this scope's structure lookups read.
     ///
