@@ -55,10 +55,10 @@ pub(crate) fn lint_module(parsed: &ParsedModule, diagnostics: &mut Vec<Diagnosti
 /// Recurse through every expression-bearing position of a top-level declaration.
 ///
 /// Visits:
-///   * `Structure`/`Occurrence`/`Trait`/`Purpose`: `annotations[*].args` +
+///   * every member list [`reify_ast::Declaration::member_scopes`] yields
+///     (a `Structure`/`Occurrence`/`Trait`/`Purpose` body, then each structure
+///     nested in a purpose): that entity's `annotations[*].args`, then its
 ///     `members` (delegates to [`walk_members`]).
-///   * `Purpose` also: each of its `structures`, walked like a top-level
-///     `Structure` (delegates to [`walk_structure`]).
 ///   * `Function`: `annotations[*].args` + `body.let_bindings[*].value` +
 ///     `body.result_expr`.
 ///   * `Field`: `annotations[*].args` + `source` (Analytical/Composed `expr`,
@@ -70,23 +70,16 @@ pub(crate) fn lint_module(parsed: &ParsedModule, diagnostics: &mut Vec<Diagnosti
 ///     embedded expressions today).
 fn walk_declaration(decl: &reify_ast::Declaration, diagnostics: &mut Vec<Diagnostic>) {
     use reify_ast::{Declaration, FieldSource};
+    for scope in decl.member_scopes() {
+        walk_annotations(scope.annotations, diagnostics);
+        walk_members(scope.members, diagnostics);
+    }
     match decl {
-        Declaration::Structure(s) => walk_structure(s, diagnostics),
-        Declaration::Occurrence(o) => {
-            walk_annotations(&o.annotations, diagnostics);
-            walk_members(&o.members, diagnostics);
-        }
-        Declaration::Trait(t) => {
-            walk_annotations(&t.annotations, diagnostics);
-            walk_members(&t.members, diagnostics);
-        }
-        Declaration::Purpose(p) => {
-            walk_annotations(&p.annotations, diagnostics);
-            walk_members(&p.members, diagnostics);
-            for s in &p.structures {
-                walk_structure(s, diagnostics);
-            }
-        }
+        // Their annotations and members were walked from `member_scopes` above.
+        Declaration::Structure(_)
+        | Declaration::Occurrence(_)
+        | Declaration::Trait(_)
+        | Declaration::Purpose(_) => {}
         Declaration::Function(f) => {
             walk_annotations(&f.annotations, diagnostics);
             // Top-level fns always have Some body; bodyless trait fns (None)
@@ -152,13 +145,6 @@ fn walk_declaration(decl: &reify_ast::Declaration, diagnostics: &mut Vec<Diagnos
         // deferred to task β (DOF self-check + body type enforcement).
         Declaration::Joint(_) => {}
     }
-}
-
-/// Walk a structure's `annotations[*].args` and `members`. It is the one walk for
-/// both a top-level structure and a structure nested in a purpose body.
-fn walk_structure(s: &reify_ast::StructureDef, diagnostics: &mut Vec<Diagnostic>) {
-    walk_annotations(&s.annotations, diagnostics);
-    walk_members(&s.members, diagnostics);
 }
 
 /// Walk every member under `members`; recursion and depth bound are reify-ast's
