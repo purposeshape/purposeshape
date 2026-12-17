@@ -50,7 +50,9 @@
 //! a mismatch would only cascade off the root cause. The defaulted forms are
 //! the ones at risk, because a default never enters the requirements loop: a
 //! conformer redeclaring it reaches the collision check, and an injected `let`
-//! reaches the annotation check.
+//! reaches the annotation check. An assoc fn whose trait-side signature does
+//! not resolve, required or defaulted, is the same rule on a signature: a
+//! conformer override must not draw a `TraitFnSignatureMismatch` off it.
 
 use reify_core::{Diagnostic, DiagnosticCode, Severity};
 use reify_test_support::{compile_source, errors_only};
@@ -314,10 +316,13 @@ structure def W : T {
 // ── Scenario F: the trait's own annotation does not resolve ──────────────────
 
 /// Asserts that compiling `source` reports the trait member annotation
-/// `annotation` as unresolved exactly once, as an `UnresolvedType` error, and
-/// that no diagnostic at any severity cascades a `type mismatch for trait` off
-/// it. A panic inside `compile_source` (an expected-side `Type::Error` reaching
-/// `type_compat`) fails the test before any assertion runs.
+/// `annotation` as unresolved exactly once, as an `UnresolvedType` error, that
+/// this root cause is the module's ONLY error (so a cascade of any wording,
+/// such as a `TraitFnSignatureMismatch` or an error off the Error-typed
+/// injected cell, fails), and that no diagnostic at any severity cascades a
+/// `type mismatch for trait` off it. A panic inside `compile_source` (an
+/// expected-side `Type::Error` reaching `type_compat`) fails the test before
+/// any assertion runs.
 fn assert_trait_side_unresolved_annotation_reported_once(source: &str, annotation: &str) {
     let module = compile_source(source);
     let root_cause = format!("unresolved type in trait 'T': {annotation}");
@@ -334,6 +339,13 @@ fn assert_trait_side_unresolved_annotation_reported_once(source: &str, annotatio
     );
     assert_eq!(reports[0].severity, Severity::Error);
     assert_eq!(reports[0].code, Some(DiagnosticCode::UnresolvedType));
+    assert_eq!(
+        errors_only(&module).len(),
+        1,
+        "the unresolved trait annotation must be the only error, with no cascade \
+         of any wording; all diagnostics: {:?}",
+        module.diagnostics,
+    );
     assert!(
         !module
             .diagnostics
@@ -393,6 +405,32 @@ fn unresolved_option_trait_let_default_injected() {
         "trait T { let m : Option<NotAType> = none }\n\
          structure def S : T { }\n",
         "Option<NotAType>",
+    );
+}
+
+/// A required (bodyless) trait assoc fn whose param annotation does not
+/// resolve, provided by a conformer override: the requirement's signature
+/// carries `Type::Error`, so the signature comparison must not report a
+/// `TraitFnSignatureMismatch` off it.
+#[test]
+fn unresolved_trait_fn_requirement_overridden_by_conformer() {
+    assert_trait_side_unresolved_annotation_reported_once(
+        "trait T { fn f(self, c: NotAType) -> Int }\n\
+         structure def S : T { fn f(self, c: Int) -> Int { 1 } }\n",
+        "NotAType",
+    );
+}
+
+/// The default-providing form: a trait assoc fn with a body whose param
+/// annotation does not resolve, overridden by the conformer. The override's
+/// signature lock compares against the default's signature, which carries
+/// `Type::Error` the same way.
+#[test]
+fn unresolved_trait_fn_default_overridden_by_conformer() {
+    assert_trait_side_unresolved_annotation_reported_once(
+        "trait T { fn f(self, c: NotAType) -> Int { 1 } }\n\
+         structure def S : T { fn f(self, c: Int) -> Int { 1 } }\n",
+        "NotAType",
     );
 }
 

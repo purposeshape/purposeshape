@@ -66,8 +66,11 @@ fn declared_value_type(kind: &DefaultKind) -> Option<&Type> {
 /// type: `type_compat` forbids `Type::Error` on the expected side (task-1918; a debug
 /// build panics in `type_compat::implicitly_converts_to`'s and
 /// `type_compat::type_compatible`'s expected-side debug_asserts), and a mismatch
-/// would only cascade off the root cause. Every site that judges a conformer member
-/// or an injected default against a trait-declared type goes through this.
+/// would only cascade off the root cause. Every site that judges a conformer value
+/// member (`param`, `let`) or an injected default against a trait-declared type goes
+/// through this. Assoc-fn signatures hold the same rule through
+/// [`assoc_fn_sig_has_error`], applied to the trait-side signature as well as the
+/// conformer's at both sites that report a signature mismatch.
 ///
 /// Only judgements: the type is still recorded where a default needs a disposition
 /// or a scope slot, which is where `Type::Error` is the anti-cascade sentinel.
@@ -853,6 +856,12 @@ fn render_assoc_fn_sig(sig: &CompiledAssocFnSig) -> String {
 /// `compile_assoc_function` reports the real `UnresolvedType`; this predicate
 /// lets the phase-5 Fn arm skip the spurious `TraitFnSignatureMismatch` so one
 /// root cause yields one diagnostic. (task 3939 δ, reviewer amendment)
+///
+/// Both sites that report a `TraitFnSignatureMismatch` (the phase-5 Fn arm and
+/// the default-override sig-lock in `check_phase_resolve_assoc_fns`) apply it
+/// to BOTH operands: a trait-side signature carries `Type::Error` only for an
+/// annotation compile_trait already reported as `unresolved type in trait`
+/// (#12211).
 fn assoc_fn_sig_has_error(sig: &CompiledAssocFnSig) -> bool {
     sig.return_type == Type::Error || sig.params.contains(&Type::Error)
 }
@@ -985,12 +994,16 @@ pub(super) fn check_phase_resolve_assoc_fns(
         // ζ's dispatch never keys on an entry inconsistent with the diagnostic.
         // The `assoc_fn_sig_has_error` guard suppresses a spurious mismatch when
         // the override's annotation failed to resolve — `compile_assoc_function`
-        // already reported that as `UnresolvedType` (Type::Error anti-cascade).
+        // already reported that as `UnresolvedType` (Type::Error anti-cascade) —
+        // and, on the trait side, when the default's own annotation failed to
+        // resolve, which compile_trait reported as `unresolved type in trait`
+        // (#12211).
         // Reuse `default_sig` derived above — no second call to derive_assoc_fn_sig_silent.
         if is_override
             && let Some(actual_sig) = structure_fn_sigs.get(fn_name)
             && *actual_sig != default_sig
             && !assoc_fn_sig_has_error(actual_sig)
+            && !assoc_fn_sig_has_error(&default_sig)
         {
             diagnostics.push(
                 Diagnostic::error(format!(
@@ -1312,7 +1325,15 @@ pub(super) fn check_phase_check_members_against_requirements(
                         // error and mislead (the sig "differs" only because
                         // resolution failed). Mirrors the `Type::Error`
                         // anti-cascade convention documented on this phase.
-                        if actual_sig != expected_sig && !assoc_fn_sig_has_error(actual_sig) {
+                        //
+                        // The trait side is skipped alike: a requirement sig
+                        // carrying `Type::Error` was reported as `unresolved type
+                        // in trait` when the trait compiled, so a mismatch
+                        // against it would only cascade (#12211).
+                        if actual_sig != expected_sig
+                            && !assoc_fn_sig_has_error(actual_sig)
+                            && !assoc_fn_sig_has_error(expected_sig)
+                        {
                             diagnostics.push(
                                 Diagnostic::error(format!(
                                     "associated function '{}' provided by structure '{}' has \
