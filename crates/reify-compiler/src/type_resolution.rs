@@ -2076,6 +2076,19 @@ pub(crate) fn resolve_type_alias_expr(
                     // module's own span is the right anchor.
                     type_expr.span,
                 ) {
+                    // `Type::Error` is the binder's verdict on a wrong argument
+                    // count: its diagnostic is in `tmp_diags`, which goes through
+                    // the same gate the `None` path below runs (Propagate
+                    // surfaces it, so `type Bad = P<Int, Int>` stays loud at its
+                    // definition; Defer discards it). The body is then the
+                    // Error, so no use site reports it again.
+                    if ty.is_error() {
+                        let _ = propagate_inner_diags_if_needed(
+                            inner_diag_policy,
+                            tmp_diags,
+                            diagnostics,
+                        );
+                    }
                     return Some(ty);
                 }
                 // see AliasInnerDiagPolicy: propagate iff Propagate.
@@ -2922,41 +2935,6 @@ pub(crate) fn unresolved_alias_body_name(name: &str, reg: &TypeAliasRegistry) ->
 /// Prevents stack overflow from recursive type aliases like `type A<T> = List<A<T>>`.
 const MAX_ALIAS_INSTANTIATION_DEPTH: usize = 64;
 
-/// Check that `got` type arguments satisfy `alias_entry`'s arity (required
-/// params without defaults up to total params). On violation, return the one
-/// arity diagnostic every alias-instantiation path shares, labelled `label` at
-/// `anchor`.
-fn check_alias_arity(
-    alias_entry: &TypeAliasEntry,
-    got: usize,
-    anchor: SourceSpan,
-    label: &str,
-) -> Option<Diagnostic> {
-    let total_params = alias_entry.type_params.len();
-    let required_params = alias_entry
-        .type_params
-        .iter()
-        .take_while(|p| p.default.is_none())
-        .count();
-    if (required_params..=total_params).contains(&got) {
-        return None;
-    }
-    Some(
-        Diagnostic::error(format!(
-            "type alias '{}' expects {}{} type argument(s), got {}",
-            alias_entry.name,
-            if required_params < total_params {
-                format!("{}-", required_params)
-            } else {
-                String::new()
-            },
-            total_params,
-            got
-        ))
-        .with_label(DiagnosticLabel::new(anchor, label)),
-    )
-}
-
 /// Instantiate a parameterized alias by substituting type arguments.
 ///
 /// Builds a substitution map from param names to concrete types, then
@@ -2988,23 +2966,17 @@ pub(crate) fn resolve_parameterized_alias(
         );
         return None;
     }
-    let got = type_args.len();
-    if let Some(arity_error) =
-        check_alias_arity(alias_entry, got, use_span, "wrong number of type arguments")
-    {
-        diagnostics.push(arity_error);
-        return None;
-    }
-
-    // Resolve each explicit type argument to a concrete Type
-    // The arguments resolve in the caller's scope, with none of its type
-    // parameters dimension-kinded.
+    // Resolve each written type argument to a concrete Type, then bind them
+    // through the one binder (PRD
+    // docs/prds/v0_6/generic-instantiation-and-call-binding.md §6.1): it checks
+    // the count and fills the trailing defaults. The arguments resolve in the
+    // caller's scope, with none of its type parameters dimension-kinded.
     let arg_ctx = rctx.without_dim_params();
-    let mut subst: HashMap<String, Type> = HashMap::new();
-    for (param, arg_expr) in alias_entry.type_params.iter().zip(type_args) {
+    let mut args: Vec<Type> = Vec::with_capacity(type_args.len());
+    for arg_expr in type_args {
         let resolved = resolve_type_expr(arg_expr, &arg_ctx, diagnostics);
         if let Some(ty) = resolved {
-            subst.insert(param.name.clone(), ty);
+            args.push(ty);
         } else {
             diagnostics.push(
                 Diagnostic::error(format!(
@@ -3017,12 +2989,24 @@ pub(crate) fn resolve_parameterized_alias(
             return None;
         }
     }
-    // Fill in defaults for remaining params
-    for param in alias_entry.type_params.iter().skip(got) {
-        if let Some(ref default_ty) = param.default {
-            subst.insert(param.name.clone(), default_ty.clone());
+    let ctor = TypeCtor {
+        kind: TypeCtorKind::Alias,
+        name: &alias_entry.name,
+    };
+    // An arity error is the whole verdict: `Type::Error`, so the caller adds no
+    // `unresolved type`.
+    let subst = match bind_type_args(
+        TypeArity::Declared(&alias_entry.type_params),
+        args,
+        ctor,
+        use_span,
+    ) {
+        Ok(sigma) => sigma.as_map(),
+        Err(diagnostic) => {
+            diagnostics.push(diagnostic);
+            return Some(Type::Error);
         }
-    }
+    };
 
     // Apply substitution to alias body.
     //
@@ -3720,32 +3704,37 @@ pub(crate) fn resolve_type_alias_expr_with_subst(
                 && let Some(alias_entry) = rctx.aliases.lookup(name)
                 && !alias_entry.type_params.is_empty()
             {
-                let got = type_args.len();
-                if let Some(arity_error) =
-                    check_alias_arity(alias_entry, got, use_span, "expanded from this use")
-                {
-                    diagnostics.push(arity_error);
-                    return None;
-                }
-                // Resolve type args with current substitutions applied,
-                // then build inner substitution for the target alias body
-                let mut inner_subst: HashMap<String, Type> = HashMap::new();
-                for (param, arg_expr) in alias_entry.type_params.iter().zip(type_args.iter()) {
-                    let resolved = resolve_type_alias_expr_with_subst(
+                // Resolve type args with current substitutions applied, then
+                // bind them through the one binder (anchored at the use site,
+                // #6477's rule) to build the inner substitution for the target
+                // alias body.
+                let mut args: Vec<Type> = Vec::with_capacity(type_args.len());
+                for arg_expr in type_args {
+                    args.push(resolve_type_alias_expr_with_subst(
                         arg_expr,
                         rctx,
                         subst,
                         diagnostics,
                         depth,
                         use_span,
-                    )?;
-                    inner_subst.insert(param.name.clone(), resolved);
+                    )?);
                 }
-                for param in alias_entry.type_params.iter().skip(got) {
-                    if let Some(ref default_ty) = param.default {
-                        inner_subst.insert(param.name.clone(), default_ty.clone());
+                let ctor = TypeCtor {
+                    kind: TypeCtorKind::Alias,
+                    name: &alias_entry.name,
+                };
+                let inner_subst = match bind_type_args(
+                    TypeArity::Declared(&alias_entry.type_params),
+                    args,
+                    ctor,
+                    use_span,
+                ) {
+                    Ok(sigma) => sigma.as_map(),
+                    Err(diagnostic) => {
+                        diagnostics.push(diagnostic);
+                        return Some(Type::Error);
                     }
-                }
+                };
                 let body = alias_entry.type_expr.as_ref()?;
                 return resolve_type_alias_expr_with_subst(
                     body,
