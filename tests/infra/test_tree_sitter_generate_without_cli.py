@@ -2,6 +2,12 @@
 """
 scripts/tree-sitter-generate.sh answers an up-to-date src/ without a tree-sitter
 CLI on PATH, needs one for any generation, and ignores TREE_SITTER_BIN. Task 10264.
+
+It also pins the script's read-only `--check` (S18 lambda, task 9109): `--check`
+answers whether src/ is current without ever running a CLI, exiting 0 when it is
+and 1 when it is not, and it takes no lock and writes nothing under
+tree-sitter-reify/ either way. Its stale cases run with a CLI ON PATH, so a
+`--check` that generated would be observable as a stub run and changed bytes.
 """
 
 import os
@@ -109,7 +115,10 @@ class TreeSitterGenerateWithoutCliTest(unittest.TestCase):
         stub_dir = scratch / "stub-bin"
         stub = _write_stub_cli(stub_dir, self.marker)
 
-        stub_env = dict(os.environ, PATH=f"{stub_dir}{os.pathsep}{os.environ['PATH']}")
+        self.stub_env = dict(
+            os.environ, PATH=f"{stub_dir}{os.pathsep}{os.environ['PATH']}"
+        )
+        stub_env = self.stub_env
         generated = _run(self.root, stub_env)
         self.assertEqual(generated.returncode, 0, _output(generated))
         current = _run(self.root, stub_env)
@@ -146,6 +155,61 @@ class TreeSitterGenerateWithoutCliTest(unittest.TestCase):
     def test_force_without_a_cli_on_path_is_refused_naming_the_cli(self) -> None:
         result = _run(self.root, self.masked_env, "--force")
         self._assert_refused_naming_the_cli(result)
+
+    def _tree_snapshot(self) -> dict:
+        """Every path under tree-sitter-reify/, directories included."""
+        grammar_dir = self.root / "tree-sitter-reify"
+        snapshot = {}
+        for path in sorted(grammar_dir.rglob("*")):
+            relpath = str(path.relative_to(grammar_dir))
+            if path.is_dir() and not path.is_symlink():
+                snapshot[relpath] = "<dir>"
+            else:
+                snapshot[relpath] = path.read_bytes()
+        return snapshot
+
+    def _remove_leftover_lock(self) -> None:
+        # setUp's generate leaves the flock file behind; with it gone, any lock
+        # --check took (flock file or mkdir fallback dir) shows up in a snapshot.
+        (self.src / ".generate.lock").unlink(missing_ok=True)
+
+    def _assert_check_reports_stale_read_only(self) -> None:
+        self._remove_leftover_lock()
+        before = self._tree_snapshot()
+
+        result = _run(self.root, self.stub_env, "--check")
+
+        self.assertEqual(result.returncode, 1, _output(result))
+        self.assertEqual(self._stub_runs(), 1, "--check ran the CLI")
+        self.assertEqual(
+            self._tree_snapshot(), before, "--check wrote under tree-sitter-reify/"
+        )
+
+    def test_check_exits_0_on_a_current_src_without_a_cli_on_path(self) -> None:
+        self._remove_leftover_lock()
+        before = self._tree_snapshot()
+
+        result = _run(self.root, self.masked_env, "--check")
+
+        self.assertEqual(result.returncode, 0, _output(result))
+        self.assertEqual(self._stub_runs(), 1, "--check ran the CLI")
+        self.assertEqual(
+            self._tree_snapshot(), before, "--check wrote under tree-sitter-reify/"
+        )
+
+    def test_check_exits_1_when_an_output_is_edited_after_stamping(self) -> None:
+        with (self.src / "parser.c").open("a") as parser:
+            parser.write("/* edited after stamping */\n")
+        self._assert_check_reports_stale_read_only()
+
+    def test_check_exits_1_when_the_outputs_are_unattested(self) -> None:
+        (self.src / ".generated_outputs.stamp").unlink()
+        self._assert_check_reports_stale_read_only()
+
+    def test_check_exits_1_when_grammar_js_changes_after_stamping(self) -> None:
+        with (self.root / "tree-sitter-reify" / "grammar.js").open("a") as grammar:
+            grammar.write("// edited\n")
+        self._assert_check_reports_stale_read_only()
 
 
 if __name__ == "__main__":
