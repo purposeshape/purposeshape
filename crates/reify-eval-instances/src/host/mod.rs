@@ -229,3 +229,219 @@ impl Default for Host {
         Self::new()
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::str::FromStr;
+
+    use reify_core::InstancePath;
+    use reify_eval_core::{
+        Binding, Cx, Declaration, Hash128, Input, InputKey, Kind, KindId, Produced, Ref, Step,
+    };
+    use reify_ir::Value;
+
+    use super::{Host, HostAnswer, Registration, Settings, SnapshotInputs};
+    use crate::cell_result::CellResult;
+    use crate::core_seam;
+    use crate::declarations;
+    use crate::member_kinds::MemberKinds;
+    use crate::test_support::{compiled, in_entry};
+
+    const ONE_UNKNOWN: &str =
+        "structure def Asm { let x : Length = auto   constraint x == 20mm }\n";
+
+    fn path(text: &str) -> InstancePath {
+        InstancePath::from_str(text).expect("a test path parses")
+    }
+
+    fn answer(host: &mut Host, loaded: &super::Loaded, at: &str) -> HostAnswer {
+        host.answer(loaded, &path(at))
+            .expect("a test path can be asked")
+    }
+
+    fn cell_size(out: &CellResult) -> u64 {
+        let bytes = std::mem::size_of_val(out) + std::mem::size_of_val(out.diagnostics.as_slice());
+        u64::try_from(bytes).unwrap_or(u64::MAX)
+    }
+
+    /// A resource a registration adds: a number a section on it hands out.
+    struct Counter(i64);
+
+    /// A kind at `solves` that takes the counter's number in a section on
+    /// the counter, and answers it as a cell's value.
+    struct SectionKind;
+
+    impl Kind for SectionKind {
+        type Out = CellResult;
+        const ID: KindId = KindId("instances.test.section");
+        const VERSION: u32 = 1;
+
+        async fn run(cx: &Cx) -> Produced<CellResult> {
+            let number = cx.exclusive::<Counter, _, _>(|counter, _| counter.0).await;
+            core_seam::value(CellResult::new(Value::Int(number), None, &[]))
+        }
+
+        fn content(out: &CellResult) -> Option<Hash128> {
+            Some(out.content())
+        }
+
+        fn size(out: &CellResult) -> u64 {
+            cell_size(out)
+        }
+    }
+
+    /// Kinds and a resource registered from outside this crate are built
+    /// into the host's core, in plain mode and in the debug mode, and the
+    /// kinds' runs are counted as this crate's are.
+    #[test]
+    fn kinds_and_a_resource_registered_from_outside_are_built_into_the_core_and_counted() {
+        for debugging in [false, true] {
+            let registration = Registration::new()
+                .kind::<SectionKind>()
+                .resource::<Counter>(|| Counter(7));
+            let mut host = if debugging {
+                Host::debugging_with(registration)
+            } else {
+                Host::with_registration(registration)
+            };
+            let loaded = host.load(
+                &compiled(ONE_UNKNOWN),
+                &MemberKinds::built().with_solves(SectionKind::ID),
+                &[in_entry("Asm")],
+                &Settings::default(),
+            );
+            assert_eq!(
+                answer(&mut host, &loaded, "Asm/solves"),
+                HostAnswer::Value(Value::Int(7))
+            );
+            let runs = host.body_runs().of_kind(SectionKind::ID.0);
+            if debugging {
+                assert!(runs >= 1, "the registered kind's runs are counted");
+            } else {
+                assert_eq!(runs, 1, "the registered kind's run is counted");
+            }
+            assert!(host.take_reports().is_empty());
+        }
+    }
+
+    /// The binding the probe's child reads its snapshot input at.
+    const PROBE: &str = "probe";
+
+    fn probe_key() -> InputKey {
+        InputKey::named("instances.test.probe")
+    }
+
+    fn probe(value: i64) -> Input {
+        let cell = CellResult::new(Value::Int(value), None, &[]);
+        let content = cell.content();
+        Input::of(cell, content)
+    }
+
+    /// A kind at `solves` that declares a child bound to the probe's
+    /// snapshot input, as the test solver declares its candidates' node,
+    /// and answers the child's value.
+    struct InputSolveKind;
+
+    impl Kind for InputSolveKind {
+        type Out = CellResult;
+        const ID: KindId = KindId("instances.test.input-solve");
+        const VERSION: u32 = 1;
+
+        async fn run(cx: &Cx) -> Produced<CellResult> {
+            let child = Declaration::new(PassedOnKind::ID).bind(PROBE, Binding::Input(probe_key()));
+            match core_seam::child_value::<CellResult, _>(cx, Step::named(PROBE), child).await {
+                Ok(Some(value)) => core_seam::passed_on(value),
+                Ok(None) => core_seam::absent(),
+                Err(answered) => answered,
+            }
+        }
+
+        fn content(out: &CellResult) -> Option<Hash128> {
+            Some(out.content())
+        }
+
+        fn size(out: &CellResult) -> u64 {
+            cell_size(out)
+        }
+    }
+
+    /// The cell its declaration binds, passed on.
+    struct PassedOnKind;
+
+    impl Kind for PassedOnKind {
+        type Out = CellResult;
+        const ID: KindId = KindId("instances.test.passed-on");
+        const VERSION: u32 = 1;
+
+        async fn run(cx: &Cx) -> Produced<CellResult> {
+            match core_seam::need::<CellResult, _>(cx, &Ref::binding(PROBE)).await {
+                Ok(value) => core_seam::passed_on(value),
+                Err(answered) => answered,
+            }
+        }
+
+        fn content(out: &CellResult) -> Option<Hash128> {
+            Some(out.content())
+        }
+
+        fn size(out: &CellResult) -> u64 {
+            cell_size(out)
+        }
+    }
+
+    /// An input loaded beside the program reaches a solve's child bound to
+    /// it, and an edit of the program keeps it.
+    #[test]
+    fn extra_snapshot_inputs_are_loaded_beside_the_program_and_kept_by_an_edit() {
+        let mut host = Host::debugging_with(
+            Registration::new()
+                .kind::<InputSolveKind>()
+                .kind::<PassedOnKind>(),
+        );
+        let kinds = MemberKinds::built().with_solves(InputSolveKind::ID);
+        let roots = [in_entry("Asm")];
+        let loaded = host.load_with_inputs(
+            &compiled(ONE_UNKNOWN),
+            &kinds,
+            &roots,
+            &Settings::default(),
+            &SnapshotInputs::new().with(probe_key(), probe(5)),
+        );
+        assert_eq!(
+            answer(&mut host, &loaded, "Asm/solves"),
+            HostAnswer::Value(Value::Int(5))
+        );
+        let edited = loaded.edit(
+            &compiled("structure def Asm { let x : Length = auto   constraint x == 30mm }\n"),
+            &kinds,
+            &roots,
+            &Settings::default(),
+        );
+        assert_eq!(
+            answer(&mut host, &edited, "Asm/solves"),
+            HostAnswer::Value(Value::Int(5)),
+            "an edit keeps the inputs loaded beside the program"
+        );
+        assert!(host.take_reports().is_empty());
+    }
+
+    #[test]
+    #[should_panic(expected = "instances.member-kinds")]
+    fn an_extra_input_at_a_key_the_program_sets_is_refused_naming_the_key() {
+        let _ = Host::new().load_with_inputs(
+            &compiled(ONE_UNKNOWN),
+            &MemberKinds::built(),
+            &[in_entry("Asm")],
+            &Settings::default(),
+            &SnapshotInputs::new().with(declarations::member_kinds_key(), probe(1)),
+        );
+    }
+
+    #[test]
+    #[should_panic(expected = "instances.test.probe")]
+    fn an_extra_input_set_twice_is_refused_naming_the_key() {
+        let _ = SnapshotInputs::new()
+            .with(probe_key(), probe(1))
+            .with(probe_key(), probe(2));
+    }
+}

@@ -339,7 +339,7 @@ mod tests {
     use reify_eval_source::MemberKind;
     use reify_ir::Value;
 
-    use super::{OnCore, Registered, answer_failure, this_crates_kinds};
+    use super::{OnCore, Registered, Registration, answer_failure, this_crates_kinds};
     use crate::cell_result::CellResult;
     use crate::core_seam;
     use crate::failure::{InstanceFailure, Unbuilt};
@@ -349,6 +349,7 @@ mod tests {
     use crate::member_kinds::MemberKinds;
     use crate::solve_failure::{SolveFailure, UnbuiltSolve};
     use crate::test_support::{compiled, in_entry};
+    use crate::unknown::UnknownKind;
 
     /// How many runs of `DishonestGeometryKind` have started.
     static DISHONEST_RUNS: AtomicU64 = AtomicU64::new(0);
@@ -446,5 +447,13 @@ mod tests {
             description: Description::of(instance.clone(), instance.content()),
         };
         assert_eq!(answer_failure(described), AnswerFailure::Instance(instance));
+    }
+
+    /// A kind registered from outside that this crate already registers is
+    /// refused when the host's core is built, naming the kind.
+    #[test]
+    #[should_panic(expected = "instances.unknown")]
+    fn a_kind_registered_twice_is_refused_naming_it() {
+        let _ = OnCore::with_registration(Registration::new().kind::<UnknownKind>());
     }
 }
