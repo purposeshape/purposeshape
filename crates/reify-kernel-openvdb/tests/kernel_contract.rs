@@ -17,7 +17,7 @@ fn reset_frees_every_grid_handle() {
     reify_test_support::kernel_assertions::reset::assert_reset_frees_every_handle(
         &mut reify_kernel_openvdb::OpenVdbKernel::new(),
         |k| {
-            reify_ir::GeometryKernel::ingest_mesh(
+            reify_ir::MeshIngest::ingest_mesh(
                 k,
                 &reify_test_support::mesh_fixtures::unit_cube_mesh(),
             )
@@ -33,7 +33,7 @@ fn reset_frees_every_registered_mesh_handle() {
     reify_test_support::kernel_assertions::reset::assert_reset_frees_every_handle(
         &mut reify_kernel_openvdb::OpenVdbKernel::new(),
         |k| {
-            reify_ir::GeometryKernel::register_mesh_handle(
+            reify_ir::MeshIngest::register_mesh_handle(
                 k,
                 &reify_test_support::mesh_fixtures::unit_cube_mesh(),
             )

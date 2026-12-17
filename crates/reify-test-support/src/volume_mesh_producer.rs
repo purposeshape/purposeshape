@@ -72,38 +72,6 @@ impl GeometryKernel for VolumeMeshProducerKernel {
         Err(TessError::TessellationFailed(ROLE.into()))
     }
 
-    fn mesh_surface_to_volume(
-        &self,
-        surface: &Mesh,
-        element_order: ElementOrderTag,
-    ) -> Result<VolumeMesh, GeometryError> {
-        <Self as reify_ir::VolumeMeshing>::mesh_surface_to_volume(self, surface, element_order)
-    }
-
-    fn mesh_surface_to_volume_attributed(
-        &self,
-        surface: &Mesh,
-        element_order: ElementOrderTag,
-        face_anchors: &[(GeometryHandleId, [f64; 3])],
-        match_tolerance: f64,
-    ) -> Result<VolumeMesh, GeometryError> {
-        <Self as reify_ir::VolumeMeshing>::mesh_surface_to_volume_attributed(
-            self,
-            surface,
-            element_order,
-            face_anchors,
-            match_tolerance,
-        )
-    }
-
-    fn store_volume_mesh(&self, vm: VolumeMesh) -> Result<GeometryHandleId, GeometryError> {
-        <Self as reify_ir::VolumeMeshing>::store_volume_mesh(self, vm)
-    }
-
-    fn volume_mesh(&self, handle: GeometryHandleId) -> Result<VolumeMesh, QueryError> {
-        <Self as reify_ir::VolumeMeshing>::volume_mesh(self, handle)
-    }
-
     fn reset(&mut self) {}
 
     fn volume_meshing(&self) -> Option<&dyn reify_ir::VolumeMeshing> {
@@ -167,7 +135,7 @@ impl reify_ir::VolumeMeshing for VolumeMeshProducerKernel {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use reify_ir::VolumeConnectivity;
+    use reify_ir::{VolumeConnectivity, kernel_calls};
 
     fn tet(apex_z: f32) -> VolumeMesh {
         VolumeMesh {
@@ -205,9 +173,9 @@ mod tests {
     fn meshing_any_surface_yields_the_canned_output() {
         let kernel = VolumeMeshProducerKernel::new(tet(2.0));
 
-        let meshed = kernel
-            .mesh_surface_to_volume(&triangle(), ElementOrderTag::P1)
-            .expect("the producer meshes any surface");
+        let meshed =
+            kernel_calls::mesh_surface_to_volume(&kernel, &triangle(), ElementOrderTag::P1)
+                .expect("the producer meshes any surface");
 
         assert_eq!(meshed.vertices, tet(2.0).vertices);
         assert_eq!(meshed.tet_indices(), Some(&[0, 1, 2, 3][..]));
@@ -217,16 +185,16 @@ mod tests {
     fn each_store_mints_a_distinct_handle_that_reads_back_its_own_mesh() {
         let kernel = VolumeMeshProducerKernel::new(tet(1.0));
 
-        let first = kernel.store_volume_mesh(tet(2.0)).unwrap();
-        let second = kernel.store_volume_mesh(tet(3.0)).unwrap();
+        let first = kernel_calls::store_volume_mesh(&kernel, tet(2.0)).unwrap();
+        let second = kernel_calls::store_volume_mesh(&kernel, tet(3.0)).unwrap();
 
         assert_ne!(first, second);
         assert_eq!(
-            kernel.volume_mesh(first).unwrap().vertices,
+            kernel_calls::volume_mesh(&kernel, first).unwrap().vertices,
             tet(2.0).vertices
         );
         assert_eq!(
-            kernel.volume_mesh(second).unwrap().vertices,
+            kernel_calls::volume_mesh(&kernel, second).unwrap().vertices,
             tet(3.0).vertices
         );
     }
@@ -234,23 +202,25 @@ mod tests {
     #[test]
     fn a_handle_it_did_not_mint_reads_back_nothing() {
         let kernel = VolumeMeshProducerKernel::new(tet(1.0));
-        kernel.store_volume_mesh(tet(2.0)).unwrap();
+        kernel_calls::store_volume_mesh(&kernel, tet(2.0)).unwrap();
 
         let foreign = GeometryHandleId(1);
         let past_the_store = GeometryHandleId(FIRST_HANDLE_ID + 1);
 
-        assert_invalid_handle(kernel.volume_mesh(foreign), foreign);
-        assert_invalid_handle(kernel.volume_mesh(past_the_store), past_the_store);
+        assert_invalid_handle(kernel_calls::volume_mesh(&kernel, foreign), foreign);
+        assert_invalid_handle(
+            kernel_calls::volume_mesh(&kernel, past_the_store),
+            past_the_store,
+        );
     }
 
     #[test]
     fn write_only_stores_but_reads_back_nothing() {
         let kernel = VolumeMeshProducerKernel::write_only(tet(1.0));
 
-        let minted = kernel
-            .store_volume_mesh(tet(2.0))
+        let minted = kernel_calls::store_volume_mesh(&kernel, tet(2.0))
             .expect("a write-only producer still stores");
 
-        assert!(kernel.volume_mesh(minted).is_err());
+        assert!(kernel_calls::volume_mesh(&kernel, minted).is_err());
     }
 }

@@ -2282,61 +2282,6 @@ impl GeometryKernel for MockGeometryKernel {
             .unwrap_or_else(|| minimal_valid_mesh(true)))
     }
 
-    fn ingest_mesh(&mut self, mesh: &Mesh) -> Result<GeometryHandle, GeometryError> {
-        <Self as reify_ir::MeshIngest>::ingest_mesh(self, mesh)
-    }
-
-    fn register_mesh_handle(&mut self, mesh: &Mesh) -> Result<GeometryHandle, GeometryError> {
-        <Self as reify_ir::MeshIngest>::register_mesh_handle(self, mesh)
-    }
-
-    fn volume_mesh(&self, handle: GeometryHandleId) -> Result<VolumeMesh, QueryError> {
-        <Self as reify_ir::VolumeMeshing>::volume_mesh(self, handle)
-    }
-
-    fn mesh_surface_to_volume(
-        &self,
-        surface: &Mesh,
-        element_order: ElementOrderTag,
-    ) -> Result<VolumeMesh, GeometryError> {
-        <Self as reify_ir::VolumeMeshing>::mesh_surface_to_volume(self, surface, element_order)
-    }
-
-    fn mesh_surface_to_volume_attributed(
-        &self,
-        surface: &Mesh,
-        element_order: ElementOrderTag,
-        face_anchors: &[(GeometryHandleId, [f64; 3])],
-        match_tolerance: f64,
-    ) -> Result<VolumeMesh, GeometryError> {
-        <Self as reify_ir::VolumeMeshing>::mesh_surface_to_volume_attributed(
-            self,
-            surface,
-            element_order,
-            face_anchors,
-            match_tolerance,
-        )
-    }
-
-    fn store_volume_mesh(&self, vm: VolumeMesh) -> Result<GeometryHandleId, GeometryError> {
-        <Self as reify_ir::VolumeMeshing>::store_volume_mesh(self, vm)
-    }
-
-    fn realize_mesh_from_voxel(
-        &self,
-        handle: GeometryHandleId,
-        iso_level: f64,
-        adaptive: bool,
-    ) -> Result<Mesh, GeometryError> {
-        <Self as reify_ir::VoxelSurfacing>::realize_mesh_from_voxel(
-            self, handle, iso_level, adaptive,
-        )
-    }
-
-    fn surface_options_content_hash(&self, iso_level: f64, adaptive: bool) -> ContentHash {
-        <Self as reify_ir::VoxelSurfacing>::surface_options_content_hash(self, iso_level, adaptive)
-    }
-
     fn attribute_hook(&self) -> Option<&dyn KernelAttributeHook> {
         self.attribute_hook.as_deref()
     }

@@ -13,7 +13,7 @@
 //! every strict inequality below holds by hundreds of voxels.
 
 mod fixture {
-    use reify_ir::{DenseSdfGrid, GeometryHandleId, GeometryKernel, ImplicitOptions};
+    use reify_ir::{DenseSdfGrid, GeometryHandleId, ImplicitOptions, Voxelization};
     use reify_kernel_openvdb::OpenVdbKernel;
     use reify_kernel_openvdb::test_fixtures::sphere_sdf_grid;
 
@@ -222,7 +222,7 @@ fn voxel_booleans_leave_their_operands_intact() {
 #[test]
 fn voxel_booleans_across_mismatched_lattices_resample_right_onto_left() {
     use fixture::*;
-    use reify_ir::{GeometryHandleId, GeometryKernel, GeometryOp};
+    use reify_ir::{GeometryHandleId, GeometryOp, Voxelization};
     use reify_kernel_openvdb::OpenVdbKernel;
 
     const H_B: f64 = 0.4e-3;
@@ -302,7 +302,7 @@ fn voxel_boolean_rejects_unknown_operand() {
 #[test]
 fn voxel_boolean_rejects_mesh_handle_operand() {
     use fixture::*;
-    use reify_ir::{GeometryError, GeometryKernel, GeometryOp};
+    use reify_ir::{GeometryError, GeometryKernel, GeometryOp, MeshIngest};
     use reify_kernel_openvdb::OpenVdbKernel;
     use reify_kernel_openvdb::test_fixtures::box_mesh;
 

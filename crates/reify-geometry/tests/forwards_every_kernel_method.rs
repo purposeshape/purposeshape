@@ -163,37 +163,6 @@ impl GeometryKernel for RecordingKernel {
         <Self as TopologyTessellation>::tessellate_with_topology(self, handle, tolerance)
     }
 
-    fn densify_grid_to_sampled(
-        &mut self,
-        handle: GeometryHandleId,
-    ) -> Result<SampledField, QueryError> {
-        <Self as Voxelization>::densify_grid_to_sampled(self, handle)
-    }
-
-    fn ingest_mesh(&mut self, mesh: &Mesh) -> Result<GeometryHandle, GeometryError> {
-        <Self as MeshIngest>::ingest_mesh(self, mesh)
-    }
-
-    fn ingest_mesh_at_resolution(
-        &mut self,
-        mesh: &Mesh,
-        resolution: VoxelResolution,
-    ) -> Result<GeometryHandle, GeometryError> {
-        <Self as Voxelization>::ingest_mesh_at_resolution(self, mesh, resolution)
-    }
-
-    fn register_mesh_handle(&mut self, mesh: &Mesh) -> Result<GeometryHandle, GeometryError> {
-        <Self as MeshIngest>::register_mesh_handle(self, mesh)
-    }
-
-    fn ingest_dense_sdf(
-        &mut self,
-        grid: &DenseSdfGrid,
-        opts: &ImplicitOptions,
-    ) -> Result<GeometryHandle, GeometryError> {
-        <Self as Voxelization>::ingest_dense_sdf(self, grid, opts)
-    }
-
     fn attribute_hook(&self) -> Option<&dyn KernelAttributeHook> {
         self.record("attribute_hook");
         Some(self)
@@ -201,38 +170,6 @@ impl GeometryKernel for RecordingKernel {
 
     fn measure_mesh_deviation(&self, handle: GeometryHandleId, mesh: &Mesh) -> Option<f64> {
         <Self as BRepProbe>::measure_mesh_deviation(self, handle, mesh)
-    }
-
-    fn volume_mesh(&self, handle: GeometryHandleId) -> Result<VolumeMesh, QueryError> {
-        <Self as VolumeMeshing>::volume_mesh(self, handle)
-    }
-
-    fn mesh_surface_to_volume(
-        &self,
-        surface: &Mesh,
-        element_order: ElementOrderTag,
-    ) -> Result<VolumeMesh, GeometryError> {
-        <Self as VolumeMeshing>::mesh_surface_to_volume(self, surface, element_order)
-    }
-
-    fn mesh_surface_to_volume_attributed(
-        &self,
-        surface: &Mesh,
-        element_order: ElementOrderTag,
-        face_anchors: &[(GeometryHandleId, [f64; 3])],
-        match_tolerance: f64,
-    ) -> Result<VolumeMesh, GeometryError> {
-        <Self as VolumeMeshing>::mesh_surface_to_volume_attributed(
-            self,
-            surface,
-            element_order,
-            face_anchors,
-            match_tolerance,
-        )
-    }
-
-    fn store_volume_mesh(&self, vm: VolumeMesh) -> Result<GeometryHandleId, GeometryError> {
-        <Self as VolumeMeshing>::store_volume_mesh(self, vm)
     }
 
     fn closest_point_on_shape(
@@ -245,19 +182,6 @@ impl GeometryKernel for RecordingKernel {
 
     fn vertex_point(&self, handle: GeometryHandleId) -> Result<[f64; 3], QueryError> {
         <Self as BRepProbe>::vertex_point(self, handle)
-    }
-
-    fn realize_mesh_from_voxel(
-        &self,
-        handle: GeometryHandleId,
-        iso_level: f64,
-        adaptive: bool,
-    ) -> Result<Mesh, GeometryError> {
-        <Self as VoxelSurfacing>::realize_mesh_from_voxel(self, handle, iso_level, adaptive)
-    }
-
-    fn surface_options_content_hash(&self, iso_level: f64, adaptive: bool) -> ContentHash {
-        <Self as VoxelSurfacing>::surface_options_content_hash(self, iso_level, adaptive)
     }
 
     fn topology_extraction(&mut self) -> Option<&mut dyn TopologyExtraction> {

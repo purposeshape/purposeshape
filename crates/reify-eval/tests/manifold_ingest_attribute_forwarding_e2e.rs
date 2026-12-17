@@ -51,8 +51,8 @@ use reify_eval::{
 };
 use reify_ir::{
     CapabilityDescriptor, CompiledExpr, ExportFormat, FeatureId, GeometryHandleId, GeometryKernel,
-    GeometryOp, KernelAttributeOutcome, KernelHandle, KernelId, Operation, ReprKind, Role,
-    TopologyAttribute, TopologyAttributeTable, Value,
+    GeometryOp, KernelAttributeOutcome, KernelHandle, KernelId, MeshIngest, Operation, ReprKind,
+    Role, TopologyAttribute, TopologyAttributeTable, Value,
 };
 use reify_kernel_manifold::ManifoldKernel;
 use reify_kernel_manifold::test_fixtures::unit_cube_mesh;
