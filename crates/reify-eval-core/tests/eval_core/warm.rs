@@ -2,7 +2,9 @@
 //! `Warm`, which iterates from the state it kept, and `WarmSolve`, the toy
 //! solve that tries last time's solution first. Each returns a result that
 //! is not deterministic once `previous` gave it something, and each states
-//! its tolerance: what any of its results may be, given what it read.
+//! its tolerance: what any of its results may be, given what it read. Each
+//! states it to the debug mode's check as well (`Kind::within_tolerance`),
+//! as far as two results and what its run read can show it.
 //! Beside them, the drifting kinds of Q-C12 (`Drift`), which return a
 //! result again within a tolerance of the target kept beside it, the one
 //! keeping its duty under contract 5.6 and the other breaking it; the
@@ -65,6 +67,23 @@ impl Kind for Warm {
 
     fn size(_out: &Self::Out) -> u64 {
         1
+    }
+
+    /// A value returned again within t of the cold value, x, where t is
+    /// what its run read at "tolerance", absent counting 0 as its body
+    /// counts it. It returns again only a value, so a cold failure or
+    /// absent is beyond it. It cannot say where that read failed, or was
+    /// not made.
+    fn within_tolerance(again: &i64, cold: &Outcome<i64>, read: &ReadAnswers<'_>) -> Option<bool> {
+        let Outcome::Value(cold) = cold else {
+            return Some(false);
+        };
+        let tolerance = match read.outcome::<i64>(&Wanted::from(Ref::binding("tolerance")))? {
+            Outcome::Value(tolerance) => *tolerance,
+            Outcome::Absent => 0,
+            Outcome::Failure(_) => return None,
+        };
+        Some(within(*again, **cold, tolerance))
     }
 }
 
@@ -155,6 +174,23 @@ impl Kind for WarmSolve {
 
     fn size(_out: &Self::Out) -> u64 {
         1
+    }
+
+    /// A solution returned again equal to the cold one is within its
+    /// tolerance. A cold run tries every candidate, so where a candidate
+    /// returned again holds, a cold run finds one: a cold failure or absent
+    /// is beyond it. Otherwise it cannot say: its tolerance, any candidate
+    /// whose constraints all hold, is not decided by two solutions and the
+    /// plain reads.
+    fn within_tolerance(
+        again: &Solution,
+        cold: &Outcome<Solution>,
+        _read: &ReadAnswers<'_>,
+    ) -> Option<bool> {
+        match cold {
+            Outcome::Value(cold) => (**cold == *again).then_some(true),
+            Outcome::Failure(_) | Outcome::Absent => Some(false),
+        }
     }
 }
 
