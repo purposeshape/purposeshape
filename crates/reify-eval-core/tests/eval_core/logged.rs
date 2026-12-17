@@ -1,6 +1,6 @@
 //! A kind wrapped so that its runs are logged, on the thread that polls
 //! them: how many bodies of each kind were polled, completed and dropped,
-//! and each run's life, numbered from its first poll, with how often it was
+//! and whether it failed outside the inputs, and each run's life, numbered from its first poll, with how often it was
 //! polled and how it ended. What it is for:
 //! .claude/skills/eval-core-no-extra-work/SKILL.md, and the bookkeeping
 //! family of released_once.
@@ -60,6 +60,9 @@ pub struct RunCounts {
     /// Bodies polled at least once.
     pub polled: u64,
     pub completed: u64,
+    /// Of the bodies completed, those that returned a failure outside the
+    /// inputs, which file nothing (contract 9).
+    pub failed_outside: u64,
     /// Bodies dropped after their first poll, before completing.
     pub dropped: u64,
 }
@@ -74,6 +77,7 @@ impl RunCounts {
         RunCounts {
             polled: self.polled - before.polled,
             completed: self.completed - before.completed,
+            failed_outside: self.failed_outside - before.failed_outside,
             dropped: self.dropped - before.dropped,
         }
     }
@@ -179,7 +183,8 @@ fn note(run: &Run, mark: fn(&mut RunCounts), life: fn(&mut RunLife)) {
 }
 
 /// A body of `kind` between its first poll and its end: completed where
-/// told so, dropped where it is dropped first.
+/// told so, and whether it failed outside the inputs; dropped where it is
+/// dropped first.
 pub struct Run {
     ordinal: Ordinal,
     kind: KindId,
@@ -220,20 +225,26 @@ impl Run {
     }
 
     /// `body`, this run's, with each of its polls noted, and its end.
-    pub fn counting<F: Future>(self, body: F) -> Counting<F> {
+    pub fn counting<T, F: Future<Output = Produced<T>>>(self, body: F) -> Counting<F> {
         Counting {
             run: self,
             body: Box::pin(body),
         }
     }
 
-    fn completed(&mut self) {
+    /// Notes this run completed, its body having failed outside the inputs
+    /// where `failed_outside`.
+    fn completed(&mut self, failed_outside: bool) {
         self.completed = true;
-        note(
-            self,
-            |counts| counts.completed += 1,
-            |life| life.ended = Some(Ended::Completed),
-        );
+        let mark: fn(&mut RunCounts) = if failed_outside {
+            |counts| {
+                counts.completed += 1;
+                counts.failed_outside += 1;
+            }
+        } else {
+            |counts| counts.completed += 1
+        };
+        note(self, mark, |life| life.ended = Some(Ended::Completed));
     }
 }
 
@@ -250,21 +261,22 @@ impl Drop for Run {
 }
 
 /// A run's body, each of its polls noted in the run's life, and the run
-/// noted completed once the body is.
+/// noted completed once the body is, failed outside the inputs where it
+/// returned such a failure.
 pub struct Counting<F> {
     run: Run,
     body: Pin<Box<F>>,
 }
 
-impl<F: Future> Future for Counting<F> {
-    type Output = F::Output;
+impl<T, F: Future<Output = Produced<T>>> Future for Counting<F> {
+    type Output = Produced<T>;
 
-    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<F::Output> {
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Produced<T>> {
         let this = self.get_mut();
         note(&this.run, |_| {}, |life| life.polls += 1);
         let polled = this.body.as_mut().poll(cx);
-        if polled.is_ready() {
-            this.run.completed();
+        if let Poll::Ready(produced) = &polled {
+            this.run.completed(matches!(produced, Produced::Outside(_)));
         }
         polled
     }

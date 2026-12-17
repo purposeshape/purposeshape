@@ -1187,6 +1187,7 @@ mod tests {
         let logged = RunCounts {
             polled: 4,
             completed: 3,
+            failed_outside: 0,
             dropped: 1,
         };
         let displays = DisplayRuns {
