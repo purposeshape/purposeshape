@@ -138,9 +138,7 @@ impl Core {
     }
 
     /// Runs until no section is running, nothing a section produced is
-    /// waiting to be delivered, and no release is waiting to run on a
-    /// resource of this core. A thing another core's resource made is
-    /// released on that resource's thread, and this does not wait for it.
+    /// waiting to be delivered, and no release is waiting to run.
     pub fn drain(&mut self) {
         self.executor.drain();
     }
@@ -181,9 +179,8 @@ impl Core {
     /// sharing it (`selected_store`); a failure or an absent outcome, by
     /// such an entry answering with its content.
     /// A thing a trimmed result held inside a resource goes back to the
-    /// resource's thread and is released there (`drain` waits for it where
-    /// a resource of this core made it). A later request finds no trimmed
-    /// result, and runs its body again.
+    /// resource's thread and is released there (`drain` waits for it). A
+    /// later request finds no trimmed result, and runs its body again.
     pub fn trim(&mut self) {
         self.executor.trim();
     }
