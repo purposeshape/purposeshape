@@ -1,9 +1,9 @@
 //! A kind wrapped so that its runs are logged, on the thread that polls
-//! them: how many bodies of each kind were polled, completed and dropped,
-//! and whether it failed outside the inputs, and each run's life, numbered from its first poll, with how often it was
-//! polled and how it ended. What it is for:
-//! .claude/skills/eval-core-no-extra-work/SKILL.md, and the bookkeeping
-//! family of released_once.
+//! them: how many bodies of each kind were polled, completed (and, of
+//! those, failed outside the inputs) and dropped, and each run's life,
+//! numbered from its first poll, with how often it was polled and how it
+//! ended. What it is for: .claude/skills/eval-core-no-extra-work/SKILL.md,
+//! and the bookkeeping family of released_once.
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
