@@ -30,6 +30,14 @@ const ALL_LEVELS: [Level; 5] = [
     Level::ERROR,
 ];
 
+/// Names the malformed STEP file for the re-exec'd child of
+/// `malformed_step_read_keeps_the_parser_error_off_stdout`.
+const GARBAGE_STEP_ENV: &str = "REIFY_OCCT_MESSAGES_GARBAGE_STEP";
+
+/// Printed by that child once its assertions pass, so the parent can tell a
+/// real pass from libtest's filter matching zero tests.
+const CHILD_ASSERTED: &str = "reify-kernel-occt: malformed-read child asserted";
+
 /// Run `f` under a capture of `occt`-target events at `level`, and return the
 /// captured message strings.
 fn occt_messages_at(level: Level, f: impl FnOnce()) -> Vec<String> {
@@ -137,14 +145,15 @@ fn forward_occt_message_forwards_non_utf8_lossily() {
     );
 }
 
+/// Child of `malformed_step_read_keeps_the_parser_error_off_stdout`. No-op
+/// unless re-exec'd by that parent, which names the malformed file in
+/// `GARBAGE_STEP_ENV` at spawn.
 #[test]
-fn malformed_step_read_routes_the_parser_error_into_tracing() {
-    // `StepDocument::read` drives OCCT's STEP reader without any `OcctKernel`,
-    // so it must install the routing itself. Run alone (no other test has
-    // constructed a kernel), this is the only install the process sees.
-    let dir = reify_test_support::prefixed_tempdir("reify-occt-messages-");
-    let garbage = dir.path().join("garbage.step");
-    std::fs::write(&garbage, "this is not a step file").expect("write the malformed STEP file");
+fn malformed_step_read_child_routes_the_parser_error_into_tracing() {
+    let Some(garbage) = std::env::var_os(GARBAGE_STEP_ENV) else {
+        return;
+    };
+    let garbage = std::path::PathBuf::from(garbage);
 
     let mut read_failed = false;
     let messages = occt_messages_at(Level::ERROR, || {
@@ -159,5 +168,59 @@ fn malformed_step_read_routes_the_parser_error_into_tracing() {
         messages.iter().any(|m| m.contains("StepFile")),
         "OCCT's STEP parser error must reach `tracing` (target \"occt\", \
          ERROR) instead of stdout; captured ERROR occt messages: {messages:?}"
+    );
+    println!("{CHILD_ASSERTED}");
+}
+
+/// `StepDocument::read` drives OCCT's STEP reader without any `OcctKernel`,
+/// so it must install the messenger routing itself. That install is a
+/// process-global `std::call_once`, and every other test here that builds an
+/// `OcctKernel` installs it too, so in a shared `cargo test` process this pin
+/// would pass even with `StepDocument::read`'s own install deleted. It
+/// therefore re-execs this test binary running ONLY the child test above: a
+/// fresh process in which `StepDocument::read` is the sole install, and whose
+/// stdout (a data channel: reify-mcp's JSON-RPC) can be read directly.
+#[test]
+fn malformed_step_read_keeps_the_parser_error_off_stdout() {
+    let dir = reify_test_support::prefixed_tempdir("reify-occt-messages-");
+    let garbage = dir.path().join("garbage.step");
+    std::fs::write(&garbage, "this is not a step file").expect("write the malformed STEP file");
+
+    let exe = std::env::current_exe().expect("path to this test binary");
+    let out = std::process::Command::new(exe)
+        .args([
+            "--exact",
+            "occt_messages_tests::malformed_step_read_child_routes_the_parser_error_into_tracing",
+            "--nocapture",
+            "--test-threads=1",
+            "--color",
+            "never",
+        ])
+        .env(GARBAGE_STEP_ENV, &garbage)
+        .output()
+        .expect("re-exec this test binary");
+
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        out.status.success(),
+        "child test failed ({}):\n--- stdout ---\n{stdout}\n--- stderr ---\n{stderr}",
+        out.status
+    );
+    assert!(
+        stdout.contains(CHILD_ASSERTED),
+        "child never reached its assertions (filter matched no test?):\n\
+         --- stdout ---\n{stdout}\n--- stderr ---\n{stderr}"
+    );
+    let chatter: Vec<&str> = stdout
+        .lines()
+        .filter(|line| line.contains('\u{1b}') || line.contains("StepFile"))
+        .collect();
+    assert!(
+        !out.stdout.contains(&0x1b) && chatter.is_empty(),
+        "OCCT's STEP parser error must not reach stdout (a data channel: \
+         reify-mcp's JSON-RPC) when `StepDocument::read` runs in a fresh \
+         process; offending stdout lines: {chatter:?}\n\
+         --- stdout ---\n{stdout}\n--- stderr ---\n{stderr}"
     );
 }
