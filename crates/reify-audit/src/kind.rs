@@ -199,9 +199,10 @@ enum_with_all! {
         /// `// ds-sentinel:allow <reason>` escape comment.
         ///
         /// Advisory / Medium severity — the same posture as PTODO/malformed-cite.
-        /// Joins the no-`--pattern` default `/audit` sweep via `is_none_or`
-        /// (mirroring `run_ptodo`). Structural: reads the working tree via
-        /// `ls_files()` + `std::fs`, never contacts jcodemunch.
+        /// Joins the no-`--pattern` default `/audit` sweep: its `DETECTORS` row
+        /// in `src/bin/reify-audit.rs` has `in_default_sweep: true`. Structural:
+        /// reads the working tree via `ls_files()` + `std::fs`, never contacts
+        /// jcodemunch.
         ///
         /// Scope: `crates/reify-compiler/src/{entity,functions,traits,expr}.rs` and
         /// `crates/reify-compiler/src/conformance/*.rs` (PRD §8 scope).
@@ -222,13 +223,13 @@ enum_with_all! {
         /// with sites and no row), so it moves the process exit code, which is
         /// the hard gate PRD §8 boundary row 8 requires. Under-count and
         /// orphan-row advisories are Medium and exit-neutral, so an
-        /// opportunistic fix never turns a diff RED. OPT-IN
-        /// via `is_some_and` (mirroring `run_pdead`), NOT a member of the
-        /// no-`--pattern` default sweep: because its verdicts move the exit code,
-        /// joining that sweep would make every consumer which omits `--pattern`
-        /// go RED the moment this ratchet drifted. Structural: reads the working
-        /// tree via `ls_files()` + `std::fs`, never contacts jcodemunch or the
-        /// task DB.
+        /// opportunistic fix never turns a diff RED. OPT-IN — its `DETECTORS`
+        /// row in `src/bin/reify-audit.rs` has `in_default_sweep: false` — NOT a
+        /// member of the no-`--pattern` default sweep: because its verdicts move
+        /// the exit code, joining that sweep would make every consumer which
+        /// omits `--pattern` go RED the moment this ratchet drifted. Structural:
+        /// reads the working tree via `ls_files()` + `std::fs`, never contacts
+        /// jcodemunch or the task DB.
         ///
         /// Scope: `crates/<name>/src/**.rs` + `gui/src-tauri/src/**.rs`, minus the
         /// detector's own crate, `reify-test-support`, `tests/`-segment paths and
@@ -289,10 +290,13 @@ enum_with_all! {
         /// finding. Rename-vs-delete changes only the repair hint and is carried as
         /// [`EvidenceRef`](crate::EvidenceRef), not as a third and fourth kind.
         ///
-        /// **Opt-in only** (`is_some_and`, mirroring PDIAG/PDOCCOVER): the High
+        /// **Opt-in only**, like PDIAG/PDOCCOVER (its `DETECTORS` row in
+        /// `src/bin/reify-audit.rs` has `in_default_sweep: false`): the High
         /// kind moves the process exit code, which is the High-severity count.
-        /// Reads `ls_files()` plus a read-only `.taskmaster/tasks/tasks.db`; never
-        /// contacts jcodemunch.
+        /// Reads the tracked-file listing, the task corpus's
+        /// `metadata.delivered_checks`, task statuses through the run's
+        /// `StatusSource`, and git history for whether a dead path ever existed;
+        /// never contacts jcodemunch.
         ///
         /// Reference: `docs/architecture-audit/f-infra-design.md` §5.
         PDeliveredCheckPath,

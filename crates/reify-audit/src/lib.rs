@@ -2,14 +2,18 @@
 //!
 //! The detectors behind the `reify-audit` binary, one per `--pattern` token
 //! ([`pattern_flag::TOKENS`]). Each reports its findings under one or more
-//! [`Pattern`]s, and reads the repository and the task facts through the
-//! seams below. Design: `docs/architecture-audit/f-infra-design.md`.
+//! [`Pattern`]s, and reaches git, runs.db and jcodemunch through the seams
+//! below. Its other inputs arrive on the run's [`AuditContext`]: the task
+//! corpus, and task statuses as a [`task_rows::StatusSource`] the caller
+//! opens. The tree-scanning detectors take the tracked-file listing from git
+//! and read the files themselves with `std::fs`. Design:
+//! `docs/architecture-audit/f-infra-design.md`.
 //!
 //! ## Design seams
 //!
 //! Per `f-infra-design.md` §3 ("pure logic; no scheduler, no MCP server")
 //! and §10 (T-1 single-crate, narrow-lock-friendly), the detectors reach
-//! side effects through three seams:
+//! git, runs.db and jcodemunch through three seams:
 //!
 //! 1. **[`task_rows::RunsDb`]** — the context's runs.db handle. Production
 //!    opens `<project-root>/data/orchestrator/runs.db` read-only; tests hand
