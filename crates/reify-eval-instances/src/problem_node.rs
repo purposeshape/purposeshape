@@ -72,7 +72,7 @@ pub(crate) struct ProblemKind;
 impl Kind for ProblemKind {
     type Out = Problem;
     const ID: KindId = kind_ids::PROBLEM;
-    const VERSION: u32 = 8;
+    const VERSION: u32 = 9;
 
     async fn run(cx: &Cx) -> Produced<Problem> {
         match listed(cx).await {
@@ -303,6 +303,7 @@ impl Listing<'_> {
             at: UnknownAt::Member(step_map::member(name)),
             guards,
             given_under,
+            placement: None,
         });
         Ok(())
     }
@@ -365,6 +366,7 @@ fn argument_unknown(written: &ArgumentUnknown) -> ProblemUnknown {
             .chain(own_guard)
             .collect(),
         given_under: None,
+        placement: written.placement.clone(),
     }
 }
 
@@ -396,8 +398,7 @@ fn outside(
 #[cfg(test)]
 mod tests {
     use reify_core::{
-        AutoAnchor, AutoSite, AutoSiteSegment, CallChain, InstancePath, PathKey, PathName,
-        PathStep,
+        AutoAnchor, AutoSite, AutoSiteSegment, CallChain, InstancePath, PathKey, PathName, PathStep,
     };
     use reify_eval_core::Step;
     use reify_eval_source::{Argument, BranchCondition, DefinitionList, MemberKind, Sense};
@@ -408,15 +409,14 @@ mod tests {
     use crate::given_arguments::GivenArguments;
     use crate::made_arguments::{MadeArgument, MadeArguments};
     use crate::problem::{
-        ChildInstances, ConstraintShape, GuardAt, PlacementAuto, Problem, ProblemUnknown,
-        UnknownAt,
+        ChildInstances, ConstraintShape, GuardAt, PlacementAuto, Problem, ProblemUnknown, UnknownAt,
     };
-    use crate::{Host, HostAnswer, MemberKinds, Settings};
     use crate::step_map;
     use crate::test_support::{
         arguments_changed, compiled, in_entry, member_of, member_step, written_by,
     };
     use crate::unit_key;
+    use crate::{Host, HostAnswer, MemberKinds, Settings};
 
     /// Scenario S1's model, with declarers that give `gap` unguarded,
     /// `auto`, and `auto` under a guard, and a guarded constraint.
@@ -784,6 +784,7 @@ mod tests {
             at,
             guards: vec![GuardAt::own(step_map::guard(0))],
             given_under: None,
+            placement: None,
         };
         assert_eq!(
             unknowns("Made"),
@@ -791,6 +792,7 @@ mod tests {
                 at: constructor_site("d", None),
                 guards: vec![],
                 given_under: None,
+                placement: None,
             }]
         );
         assert_eq!(unknowns("Guarded"), [guarded(constructor_site("x", None))]);
@@ -942,6 +944,7 @@ mod tests {
                 at: UnknownAt::Member(member_step("w")),
                 guards: Vec::new(),
                 given_under: None,
+                placement: None,
             }]
         );
         assert_eq!(
@@ -1029,7 +1032,10 @@ mod tests {
         assert_eq!(names, ["seed"]);
         let holder = unknowns("Holder");
         assert_eq!(holder.len(), 3, "{holder:?}");
-        for unknown in holder.iter().filter(|u| u.at != UnknownAt::Argument(pin_site())) {
+        for unknown in holder
+            .iter()
+            .filter(|u| u.at != UnknownAt::Argument(pin_site()))
+        {
             assert_eq!(unknown.placement, None, "{unknown:?}");
         }
     }

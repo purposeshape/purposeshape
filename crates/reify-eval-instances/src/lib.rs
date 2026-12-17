@@ -85,6 +85,7 @@ pub use host::{
     VerdictAnswer,
 };
 pub use member_kinds::MemberKinds;
+pub use problem::{PlacementAuto, PlacementParameter};
 pub use solve_failure::{SolveFailure, UnbuiltSolve};
 pub use solve_reason::{Edge, InnerReason, Reason, Side, StoppedBy};
 pub use solve_results::{Group, LoopReport, Planning, SolveReport, SolveResult};

@@ -11,12 +11,13 @@ use std::hash::{Hash, Hasher};
 
 use reify_core::{AutoSite, DefinitionName, PathKey, PathName};
 use reify_eval_core::{Hash128, InputKey, Step};
-use reify_eval_source::{Argument, BranchCondition, MemberTable, Sense};
+use reify_eval_source::{Argument, BranchCondition, MemberTable, Sense, WrittenAuto};
 
 use crate::constraint_name::UnknownName;
 use crate::content::{content_of, hash_arguments, hash_table};
 use crate::guards::GuardTest;
 use crate::step_map;
+use crate::table_site::TableSite;
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Default)]
 pub(crate) struct Problem {
@@ -91,6 +92,48 @@ pub(crate) struct ProblemUnknown {
     /// For an `auto` parameter its declarer gives under a guard, that
     /// guard: the unknown is the instance's only while it is false.
     pub(crate) given_under: Option<GuardAt>,
+    /// For a sub's placement written `at auto`, how that `auto` is written;
+    /// `None` for every other unknown.
+    pub(crate) placement: Option<PlacementAuto>,
+}
+
+/// How a placement's `auto` is written (PRD solve-on-the-core 5.3 item 4):
+/// whether `auto(free)`, and each `name = expr` parameter of `auto(..)`.
+/// Leaf φ (#11860) alone reads it. Only a placement's unknown carries one: a
+/// value written `auto(free)` is refused (leaf ψ₁), and a type argument's
+/// `auto` is the compiler's.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct PlacementAuto {
+    /// Whether it is written `auto(free)`.
+    pub free: bool,
+    /// Each parameter, in written order.
+    pub parameters: Vec<PlacementParameter>,
+}
+
+/// One `name = expr` parameter of a placement's `auto(..)`.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct PlacementParameter {
+    pub name: String,
+    /// The key of its expression's unit, a unit of the text that wrote the
+    /// placement; `None` where no unit is built, at or below an alternative.
+    pub unit: Option<InputKey>,
+}
+
+impl PlacementAuto {
+    /// How `form`, a placement written in the table at `site`, is written.
+    pub(crate) fn of(form: &WrittenAuto, site: TableSite<'_>) -> Self {
+        Self {
+            free: form.free,
+            parameters: form
+                .parameters
+                .iter()
+                .map(|parameter| PlacementParameter {
+                    name: parameter.name.clone(),
+                    unit: parameter.unit.map(|unit| site.unit(unit)),
+                })
+                .collect(),
+        }
+    }
 }
 
 impl ProblemUnknown {

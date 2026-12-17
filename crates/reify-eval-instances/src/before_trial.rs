@@ -31,7 +31,7 @@ use crate::constraint_name::{GuardName, UnknownName};
 use crate::core_seam::{self, Fate, Read};
 use crate::declarations;
 use crate::guards::{self, GuardReading};
-use crate::problem::{GuardAt, Problem, ProblemUnknown};
+use crate::problem::{GuardAt, PlacementAuto, Problem, ProblemUnknown};
 use crate::solve_failure::SolveFailure;
 use crate::step_map;
 
@@ -113,7 +113,7 @@ pub struct OwnUnknown<'p> {
     unknown: &'p ProblemUnknown,
 }
 
-impl OwnUnknown<'_> {
+impl<'p> OwnUnknown<'p> {
     /// Its step below its instance, which is also its decision node's step
     /// below the instance's `solves`.
     // G-allow: a solve's body declares its decision nodes at it (reify-eval-solve, #11840)
@@ -125,6 +125,13 @@ impl OwnUnknown<'_> {
     // G-allow: a solve's body names an unknown in its reasons with it (reify-eval-solve, #11840)
     pub fn name(&self) -> UnknownName {
         self.unknown.name()
+    }
+
+    /// How its `auto` is written, where it is a sub's placement written
+    /// `at auto`; `None` for every other unknown.
+    // G-allow: leaf φ reads a placement's free mark and parameters (reify-eval-solve, #11860)
+    pub fn placement(&self) -> Option<&'p PlacementAuto> {
+        self.unknown.placement.as_ref()
     }
 }
 

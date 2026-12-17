@@ -18,7 +18,8 @@ use crate::forall_values::BlockValues;
 use crate::instance::PresentInstance;
 use crate::port::PortGroup;
 use crate::problem::{
-    ChildInstances, GuardAt, OutsideReads, Problem, ProblemChild, ProblemUnknown, UnknownAt,
+    ChildInstances, GuardAt, OutsideReads, PlacementAuto, Problem, ProblemChild, ProblemUnknown,
+    UnknownAt,
 };
 use crate::solve_failure::SolveFailure;
 use crate::solve_reason::{Reason, StoppedBy};
@@ -137,6 +138,9 @@ pub struct UnknownAnswer {
     pub guards: Vec<Vec<PathStep>>,
     /// The guard an `auto` parameter is given under by its declarer.
     pub given_under: Option<Vec<PathStep>>,
+    /// How a sub's placement written `at auto` is written; `None` for every
+    /// other unknown.
+    pub placement: Option<PlacementAuto>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -435,6 +439,7 @@ fn unknown_answer(unknown: &ProblemUnknown) -> UnknownAnswer {
         },
         guards: typed_guards(&unknown.guards),
         given_under: unknown.given_under.as_ref().map(typed_guard),
+        placement: unknown.placement.clone(),
     }
 }
 
