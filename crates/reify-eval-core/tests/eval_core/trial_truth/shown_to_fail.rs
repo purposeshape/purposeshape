@@ -196,7 +196,7 @@ fn a_probe_flagging_every_read_not_depended_fails_k2_where_its_answer_differs_an
         probe_checks_failed(&core_flagging_every::<false>),
         [
             (Check::K2, Grade::NotItsOwnRule),
-            (Check::K3, Grade::Question)
+            (Check::K3, Grade::Defect)
         ]
     );
 }
@@ -205,7 +205,7 @@ fn a_probe_flagging_every_read_not_depended_fails_k2_where_its_answer_differs_an
 fn a_probe_flagging_every_read_depended_fails_k4() {
     assert_eq!(
         probe_checks_failed(&core_flagging_every::<true>),
-        [(Check::K4, Grade::Question)]
+        [(Check::K4, Grade::Defect)]
     );
 }
 

@@ -502,3 +502,21 @@ impl fmt::Display for Failures {
         write!(f, "{}", mismatches.join("\n\n"))
     }
 }
+
+mod tests {
+    use super::{Check, Grade, grade};
+    use crate::trial_truth::template::KindOfFamily;
+
+    #[test]
+    fn k3_and_k4_are_defects_of_the_engine_in_both_kinds_of_family() {
+        for check in [Check::K3, Check::K4] {
+            for kind in [KindOfFamily::Probe, KindOfFamily::Solve] {
+                assert_eq!(
+                    grade(check, kind),
+                    Grade::Defect,
+                    "a failure of {check:?} in a {kind:?} family is a defect of the engine"
+                );
+            }
+        }
+    }
+}
