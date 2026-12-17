@@ -18,6 +18,9 @@ mod common;
 mod p5 {
 
 use crate::common::schema::{runs_db, seed_db, insert_task_completed_event};
+use crate::common::p5_fixtures::{
+    MERGED_NO_EVENT, corpus, landed_merged, pre_done_meta, runs_db_failing_every_query, swept_meta,
+};
 use reify_audit::kind::{Kind, PdiagKind, PtodoKind, UnexaminedScope};
 use reify_audit::task_rows::{DbUse, Degradation, RunsDb, runs_db_degraded};
 use reify_audit::{
@@ -25,7 +28,6 @@ use reify_audit::{
     GitMethod, MockGitOps, MockJCodemunchOps, Pattern, PreDonePosture, Severity, Subject,
     TaskMetadata, p5_phantom_done,
 };
-use rusqlite::Connection;
 use std::collections::HashMap;
 use std::path::PathBuf;
 
@@ -1087,29 +1089,6 @@ mod tests {
         // future field added to `Finding` is automatically included in this pin;
         // field-by-field comparisons would silently miss newly added fields.
         assert_eq!(pre_done_findings, scoped_findings);
-    }
-
-    /// A `TaskMetadata` in the exact state the D-1 pre-done hook observes:
-    /// pre-transition `status`, and `done_provenance: None` because the
-    /// interceptor has not written it yet.
-    fn pre_done_meta(task_id: &str, status: &str, files: &[&str]) -> TaskMetadata {
-        TaskMetadata {
-            task_id: task_id.to_string(),
-            status: status.to_string(),
-            files: files.iter().map(|s| s.to_string()).collect(),
-            done_provenance: None,
-            title: format!("Task {}", task_id),
-            prd: None,
-            consumer_ref: None,
-            audit_foundation: None,
-            done_at: None,
-            dependencies: vec![],
-            has_old_core_release: false,
-            has_deferred_watch: false,
-            trigger_met: false,
-            do_not_complete: false,
-            delivered_checks: vec![],
-        }
     }
 
     /// A gitignored `metadata.files` entry must never refuse a done-flip.
@@ -4821,19 +4800,7 @@ mod tests {
     // -----------------------------------------------------------------------
 
     const UNCORROBORATED: &str = "[uncorroborated: git failed — ";
-    const MERGED_NO_EVENT: &str = "metadata.status=done but no task_completed event in runs.db";
     const DIFF_MISMATCH: &str = "metadata.files mismatch / commit not reachable from main";
-
-    /// A done task with `kind` provenance claiming `commit`, as the sweep sees it.
-    fn swept_meta(task_id: &str, kind: &str, commit: &str, files: &[&str]) -> TaskMetadata {
-        let mut meta = pre_done_meta(task_id, "done", files);
-        meta.done_provenance = Some(DoneProvenance {
-            kind: Some(kind.to_string()),
-            commit: Some(commit.to_string()),
-            note: None,
-        });
-        meta
-    }
 
     /// The sweep's P5PhantomDone findings over the one task `meta`.
     fn sweep_phantom_done(runs_db: RunsDb, git: &MockGitOps, meta: TaskMetadata) -> Vec<Finding> {
@@ -5369,33 +5336,6 @@ mod tests {
     // -----------------------------------------------------------------------
     // An unanswerable runs.db is one run-level degradation, never per task
     // -----------------------------------------------------------------------
-
-    /// A done `merged` task claiming `commit`, whose diff against main covers
-    /// its one file, so only a runs.db verdict could flag it.
-    fn landed_merged(git: &mut MockGitOps, task_id: &str) -> TaskMetadata {
-        let commit = format!("landed_{task_id}");
-        let file = format!("crates/x/{task_id}.rs");
-        git.set_diff_changed_paths("main", &commit, vec![file.clone()]);
-        swept_meta(task_id, "merged", &commit, &[&file])
-    }
-
-    fn corpus(metas: Vec<TaskMetadata>) -> HashMap<String, TaskMetadata> {
-        metas
-            .into_iter()
-            .map(|meta| (meta.task_id.clone(), meta))
-            .collect()
-    }
-
-    /// A runs.db that passes the handle's table probe but whose `events`
-    /// table lacks the columns P5's queries read, so every query fails.
-    fn runs_db_failing_every_query() -> RunsDb {
-        let conn = Connection::open_in_memory().expect("open in-memory sqlite");
-        conn.execute_batch("CREATE TABLE events (id INTEGER);")
-            .expect("create drifted events table");
-        let runs_db = RunsDb::from_connection(":memory:", conn);
-        assert_eq!(runs_db.unavailable_cause(), None, "the table probe passes");
-        runs_db
-    }
 
     fn assert_no_runs_db_finding(findings: &[Finding]) {
         for f in findings {
