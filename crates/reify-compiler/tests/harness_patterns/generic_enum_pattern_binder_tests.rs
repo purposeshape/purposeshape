@@ -135,9 +135,9 @@ fn annotation_generic_enum_too_few_args_errors() {
         !errors.is_empty(),
         "expected an arity-mismatch error for Result<Length> (expects 2 args); got none"
     );
-    let has_arity_msg = errors
-        .iter()
-        .any(|e| e.message.contains("expects 2 type arguments") || e.message.contains("found 1"));
+    let has_arity_msg = errors.iter().any(|e| {
+        e.message == "E_TYPE_ARG_ARITY: enum 'Result' expects 2 type argument(s), got 1"
+    });
     assert!(
         has_arity_msg,
         "error must describe the arity mismatch; got: {:?}",
@@ -163,9 +163,9 @@ fn annotation_generic_enum_too_many_args_errors() {
         !errors.is_empty(),
         "expected an arity-mismatch error for Result<Length,String,Force> (expects 2 args); got none"
     );
-    let has_arity_msg = errors
-        .iter()
-        .any(|e| e.message.contains("expects 2 type arguments") || e.message.contains("found 3"));
+    let has_arity_msg = errors.iter().any(|e| {
+        e.message == "E_TYPE_ARG_ARITY: enum 'Result' expects 2 type argument(s), got 3"
+    });
     assert!(
         has_arity_msg,
         "error must describe the arity mismatch; got: {:?}",
@@ -239,13 +239,13 @@ fn bare_generic_enum_is_one_arity_error_in_every_annotation_position() {
             RESULT_ENUM_SOURCE,
             "Result",
             "Ok { value: 1mm }",
-            "enum `Result` expects 2 type arguments, found 0",
+            "E_TYPE_ARG_ARITY: enum 'Result' expects 2 type argument(s), got 0",
         ),
         (
             "enum Duo<A, B = String> { Both { a: A, b: B } }",
             "Duo",
             "Both { a: 1mm, b: \"s\" }",
-            "enum `Duo` expects 2 type arguments, found 0",
+            "E_TYPE_ARG_ARITY: enum 'Duo' expects 1 to 2 type argument(s), got 0",
         ),
     ];
     let mut rows: Vec<(String, String, &str)> = enums
@@ -265,7 +265,7 @@ fn bare_generic_enum_is_one_arity_error_in_every_annotation_position() {
     rows.push((
         "local generic enum shadowing prelude `structure def Fit`".to_string(),
         "enum Fit<T> { A { v: T } }\nstructure def D { param f : Fit }".to_string(),
-        "enum `Fit` expects 1 type argument, found 0",
+        "E_TYPE_ARG_ARITY: enum 'Fit' expects 1 type argument(s), got 0",
     ));
     let failures: Vec<String> = rows
         .iter()
@@ -398,7 +398,7 @@ fn bare_generic_enum_in_parametric_alias_body_is_one_arity_error_at_the_use_site
                 .into_iter()
                 .filter(|d| {
                     d.severity == Severity::Error
-                        && d.message == "enum `Result` expects 2 type arguments, found 0"
+                        && d.message == "E_TYPE_ARG_ARITY: enum 'Result' expects 2 type argument(s), got 0"
                 })
                 .collect();
             let labelled: Vec<&str> = arity_errors

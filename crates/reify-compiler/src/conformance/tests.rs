@@ -560,8 +560,9 @@ fn enum_typed_param_requirement_is_satisfied_by_enum_typed_member() {
 }
 
 /// A conformer `param` that gives a non-generic enum type arguments
-/// (`Polarity<Real>`) is a user-facing error, reported once. It is a diagnostic
-/// rather than a `debug_assert!`, so release builds surface it too.
+/// (`Polarity<Real>`) is a user-facing error, reported once: the one coded
+/// enum arity error of the type-argument binder (task 9358 α₁). It is a
+/// diagnostic rather than a `debug_assert!`, so release builds surface it too.
 #[test]
 fn enum_with_type_args_emits_error_diagnostic() {
     let run = conform_source(
@@ -572,21 +573,17 @@ fn enum_with_type_args_emits_error_diagnostic() {
             ",
     );
 
-    // No diagnostic code identifies this error, so its message does.
     let diagnostic = sole_diagnostic(&run);
-    assert!(
-        diagnostic
-            .message
-            .contains("enum `Polarity` does not accept type arguments"),
-        "wrong diagnostic: {}",
-        diagnostic.message
+    assert_eq!(diagnostic.code, Some(DiagnosticCode::TypeArgArity));
+    assert_eq!(
+        diagnostic.message,
+        "E_TYPE_ARG_ARITY: enum 'Polarity' expects 0 type argument(s), got 1"
     );
 }
 
 /// An unknown type name given type arguments (`NotAnEnum<Real>`) is one unresolved
 /// type, even with an enum declared. It neither resolves silently nor draws the
-/// enum-only "does not accept type arguments" error, which needs the name to be a
-/// declared enum.
+/// enum arity error, which needs the name to be a declared enum.
 #[test]
 fn unknown_named_type_with_type_args_produces_unresolved_diagnostic() {
     let run = conform_source(

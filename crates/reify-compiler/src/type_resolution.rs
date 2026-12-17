@@ -7610,7 +7610,8 @@ mod tests {
             &mut diags,
         );
         // Exactly what resolve_argless_enum_annotation reports for a generic
-        // enum with no defaults: the arity error, over the bare enum type.
+        // enum with no defaults: the binder's coded arity error, and the
+        // poisoned `Type::Error` (task 9358 α₁), never the bare enum type.
         let mut expected_diags = Vec::new();
         let expected = resolve_argless_enum_annotation(
             "Pair",
@@ -7618,10 +7619,17 @@ mod tests {
             &mut expected_diags,
             reify_core::SourceSpan::new(0, 0),
         );
+        assert_eq!(expected, Type::Error);
         assert_eq!(resolved, Some(expected));
         assert_eq!(
-            diags.iter().map(|d| d.message.clone()).collect::<Vec<_>>(),
-            vec!["enum `Pair` expects 2 type arguments, found 0".to_string()],
+            diags
+                .iter()
+                .map(|d| (d.code, d.message.clone()))
+                .collect::<Vec<_>>(),
+            vec![(
+                Some(DiagnosticCode::TypeArgArity),
+                "E_TYPE_ARG_ARITY: enum 'Pair' expects 2 type argument(s), got 0".to_string()
+            )],
         );
         assert_eq!(
             diags.iter().map(|d| d.message.clone()).collect::<Vec<_>>(),

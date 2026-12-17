@@ -448,7 +448,7 @@ fn generic_shadowing_enum_applied_member_is_the_structure_arity_error() {
     let bare_arity: Vec<_> = module
         .diagnostics
         .iter()
-        .filter(|d| d.message.contains("enum `Appearance` expects"))
+        .filter(|d| d.message.contains("enum 'Appearance' expects"))
         .collect();
     assert!(
         bare_arity.is_empty(),
@@ -474,7 +474,9 @@ fn generic_shadowing_enum_bare_member_reports_arity_and_obligation() {
     );
     let arity: Vec<_> = distinct
         .iter()
-        .filter(|m| m.contains("enum `Appearance` expects 1 type argument, found 0"))
+        .filter(|m| {
+            m.contains("E_TYPE_ARG_ARITY: enum 'Appearance' expects 1 type argument(s), got 0")
+        })
         .collect();
     assert_eq!(
         arity.len(),

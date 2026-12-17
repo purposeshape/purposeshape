@@ -2907,8 +2907,15 @@ mod parametric_alias_entity_body_use_site {
     }
 }
 
-/// Known gap: an alias body naming an ENUM in APPLIED position (task #6477,
-/// step-11).
+/// Formerly a known gap, closed by task 9358 α₁: an alias body naming an ENUM
+/// in APPLIED position (task #6477, step-11).
+///
+/// α₁ moved the applied-enum arm into the shared name resolver (step 2b of
+/// `resolve_entity_name_with_shadowing`, bound by `type_args::bind_type_args`),
+/// so an alias body reaches it exactly as the direct spelling does. Each row
+/// now asserts PARITY: the alias spelling lowers to the direct spelling's type
+/// and reports exactly the direct spelling's errors. The history below is the
+/// gap as it was measured when the lock was written.
 ///
 /// Step-10 gave the alias-body path the two applied arms that live in the
 /// shared name resolver — structure-with-args and trait-with-args. It does not
@@ -2977,7 +2984,9 @@ mod parametric_alias_applied_enum_known_gap {
                 decls: "enum Zq { Close, Medium }",
                 body: "Zq<U>",
                 direct: "Zq<Real>",
-                direct_error: Some("does not accept type arguments"),
+                direct_error: Some(
+                    "E_TYPE_ARG_ARITY: enum 'Zq' expects 0 type argument(s), got 1",
+                ),
             },
         ];
 
@@ -3005,20 +3014,21 @@ mod parametric_alias_applied_enum_known_gap {
                      {direct_errs:?}"
                 ),
                 Some(expected) => assert!(
-                    direct_errs.iter().any(|m| m.contains(expected)),
-                    "[{label}] the direct spelling `{direct}` must still report \
-                     `{expected}`; got {direct_errs:?}"
+                    direct_errs == [*expected] && direct_ty.is_error(),
+                    "[{label}] the direct spelling `{direct}` must report exactly \
+                     `{expected}` and poison the cell; got {direct_ty:?} with \
+                     {direct_errs:?}"
                 ),
             }
 
             let (alias_ty, alias_errs) = param_type_and_errors(&alias_src, "D", "p");
             assert!(
-                alias_ty == direct_ty || !alias_errs.is_empty(),
-                "[{label}] `type W<U> = {body}` must either lower exactly as the direct \
-                 spelling `{direct}` does or report an error — never accept the body \
-                 silently while dropping its type arguments. Measured when this lock was \
-                 written: {measured_today}. Now: alias {alias_ty:?} errs={alias_errs:?}; \
-                 direct {direct_ty:?} errs={direct_errs:?}"
+                alias_ty == direct_ty && alias_errs == direct_errs,
+                "[{label}] `type W<U> = {body}` must lower exactly as the direct \
+                 spelling `{direct}` does and report exactly its errors (task 9358 \
+                 α₁). Measured when this lock was written: {measured_today}. Now: \
+                 alias {alias_ty:?} errs={alias_errs:?}; direct {direct_ty:?} \
+                 errs={direct_errs:?}"
             );
         }
     }

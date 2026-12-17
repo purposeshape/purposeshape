@@ -427,8 +427,10 @@ structure def Consumer {
 /// A GENERIC local enum is in the shadow set like a plain one (ruling
 /// esc-6955-5; PRD `docs/prds/v0_6/enum-shadow-coherence.md` boundary row 7 as
 /// amended). Its bare `Fit` is the local enum, not the prelude
-/// `std.tolerancing` structure, and takes the spec §3.9.2 arity check; its
-/// applied `Fit<Length>` never takes that bare-name check.
+/// `std.tolerancing` structure, and takes the spec §3.9.2 arity check: the
+/// coded `enum 'Fit'` arity error names the enum, and the binder poisons the
+/// cell with `Type::Error` (task 9358 α₁). Its applied `Fit<Length>` never
+/// takes that bare-name check.
 ///
 /// The applied form compiles in a module of its own: the exact diagnostic
 /// count belongs to the bare use, which is what the ruling decides. The applied
@@ -456,7 +458,7 @@ structure def Consumer {
     param g: Fit<Length>
 }
 "#;
-    const ARITY: &str = "enum `Fit` expects 1 type argument, found 0";
+    const ARITY: &str = "E_TYPE_ARG_ARITY: enum 'Fit' expects 1 type argument(s), got 0";
 
     let bare = compile_source_with_stdlib(BARE);
     assert_eq!(
@@ -476,13 +478,17 @@ structure def Consumer {
         arity.message.contains(ARITY),
         "the one diagnostic must be the §3.9.2 arity error; got: {arity:?}"
     );
+    assert_eq!(
+        arity.code,
+        Some(DiagnosticCode::TypeArgArity),
+        "the arity diagnostic is the binder's coded error; got: {arity:?}"
+    );
     let f = member_cell_type(&bare, "Consumer", "f");
     assert_eq!(
         f,
-        Type::Enum("Fit".to_string()),
-        "the bare name of a GENERIC local `enum Fit<T>` must be shadowed: \
-         `param f : Fit` names the local enum, not the prelude structure def; \
-         got {f:?}"
+        Type::Error,
+        "the bare name of a GENERIC local `enum Fit<T>` with no default is the \
+         enum's arity error, which poisons the cell; got {f:?}"
     );
 
     let applied = compile_source_with_stdlib(APPLIED);

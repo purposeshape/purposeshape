@@ -140,7 +140,7 @@ structure def Hole {
 ```
 
 A generic enum shadows too. With `enum Fit<T>` declared and `std.tolerancing` imported, bare
-`param fit : Fit` is the arity error "enum `Fit` expects 1 type argument, found 0": a generic
+`param fit : Fit` is the arity error "E_TYPE_ARG_ARITY: enum 'Fit' expects 1 type argument(s), got 0": a generic
 enum needs its type argument (spec §3.9.2). The applied form `param fit : Fit<Length>` is
 rejected today as well, with "E_TYPE_ARG_ARITY: structure 'Fit' expects 0 type argument(s), got 1",
 because it is checked against the stdlib `Fit` structure, which takes none. That is a known

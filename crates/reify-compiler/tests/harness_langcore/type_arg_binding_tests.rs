@@ -351,3 +351,227 @@ fn trait_given_args_is_type_arg_on_trait_in_the_arity_shape() {
         "{message}"
     );
 }
+
+// ─── Applied enums (#8214, R14), the enum message shape, #8098 position 1 ────
+
+const NESTED_GENERIC_ENUM: &str =
+    include_str!("../../../../tests/prd-gate/fixtures/gicb_alpha_nested_generic_enum.ri");
+
+/// `Ge<Real>`, with `Real` the dimensionless scalar.
+fn ge_real() -> Type {
+    Type::Applied {
+        name: "Ge".to_string(),
+        args: vec![Type::dimensionless_scalar()],
+    }
+}
+
+// (a) The fixture: an applied generic enum resolves at any depth and through a
+// non-parametric alias body, exactly as the top-level spelling does.
+#[test]
+fn applied_generic_enum_resolves_at_any_depth_and_through_an_alias() {
+    let source = format!("{NESTED_GENERIC_ENUM}\nstructure def Sib {{ param p : Ge<Real> }}\n");
+    let module = compile_source_with_stdlib(&source);
+    let errs = errors(&module);
+    assert!(
+        errs.is_empty(),
+        "fixture must check clean: {:?}",
+        messages(&errs)
+    );
+    let top = cell_type(&module, "Sib", "p").clone();
+    assert_eq!(top, ge_real());
+    assert_eq!(
+        cell_type(&module, "D", "a"),
+        &Type::Option(Box::new(top.clone()))
+    );
+    assert_eq!(cell_type(&module, "D", "b"), &Type::List(Box::new(top.clone())));
+    assert_eq!(cell_type(&module, "D", "c"), &top);
+}
+
+const GE_DECL: &str = "enum Ge<T> { Both { a: T }, Nn }\ntype AL = Ge<Real>\n";
+
+/// One annotation position: a declaration writing `ty` there, and how to read
+/// the resolved type back out of the compiled module.
+struct EnumPosition {
+    label: &'static str,
+    decl: fn(&str) -> String,
+    read: fn(&CompiledModule) -> Option<Type>,
+}
+
+fn enum_positions() -> Vec<EnumPosition> {
+    vec![
+        EnumPosition {
+            label: "fn param",
+            decl: |ty| format!("fn fge(x: {ty}) -> Bool {{ true }}"),
+            read: |m| {
+                m.functions
+                    .iter()
+                    .find(|f| f.name == "fge")
+                    .map(|f| f.params[0].1.clone())
+            },
+        },
+        EnumPosition {
+            label: "fn return",
+            decl: |ty| format!("fn gge(x: {ty}) -> {ty} {{ x }}"),
+            read: |m| {
+                m.functions
+                    .iter()
+                    .find(|f| f.name == "gge")
+                    .map(|f| f.return_type.clone())
+            },
+        },
+        EnumPosition {
+            label: "trait member param",
+            decl: |ty| format!("trait HasGe {{ param x : {ty} }}"),
+            read: |m| {
+                let t = m.trait_defs.iter().find(|t| t.name == "HasGe")?;
+                t.required_members
+                    .iter()
+                    .find(|r| r.name == "x")
+                    .and_then(|r| match &r.kind {
+                        reify_compiler::RequirementKind::Param(ty) => Some(ty.clone()),
+                        _ => None,
+                    })
+            },
+        },
+        EnumPosition {
+            label: "enum variant payload field",
+            decl: |ty| format!("enum GHold {{ H {{ inner: {ty} }} }}"),
+            read: |m| {
+                let e = m.enum_defs.iter().find(|e| e.name == "GHold")?;
+                match &e.variants.iter().find(|v| v.name == "H")?.payload {
+                    reify_ir::VariantPayload::Named(fields) => fields
+                        .iter()
+                        .find(|(name, _)| name == "inner")
+                        .map(|(_, ty)| ty.clone()),
+                    reify_ir::VariantPayload::Unit => None,
+                }
+            },
+        },
+        EnumPosition {
+            label: "constraint-def param",
+            decl: |ty| format!("constraint def KGe {{\n    param x : {ty}\n    true\n}}"),
+            read: |m| {
+                let k = m.constraint_defs.iter().find(|k| k.name == "KGe")?;
+                k.params.iter().find(|p| p.name == "x")?.ty.clone()
+            },
+        },
+    ]
+}
+
+// (b) #8214's position table: every position that resolves an annotation
+// resolves an applied generic enum, top level, nested and through an alias.
+#[test]
+fn applied_generic_enum_resolves_in_every_annotation_position() {
+    let spellings = [
+        ("Ge<Real>", ge_real()),
+        ("Option<Ge<Real>>", Type::Option(Box::new(ge_real()))),
+        ("AL", ge_real()),
+    ];
+    let mut failures = Vec::new();
+    for position in enum_positions() {
+        for (written, want) in &spellings {
+            let source = format!("{GE_DECL}{}\n", (position.decl)(written));
+            let module = compile_source_with_stdlib(&source);
+            let errs = messages(&errors(&module));
+            let got = (position.read)(&module);
+            if !errs.is_empty() || got.as_ref() != Some(want) {
+                failures.push(format!(
+                    "`{written}` as {}: want {want:?}, got {got:?} with errors {errs:?}",
+                    position.label
+                ));
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+// (c) A non-generic enum given type arguments: one coded enum arity error, at
+// the top level, nested in a builtin and through an alias body.
+#[test]
+fn non_generic_enum_given_args_is_one_coded_arity_error() {
+    const ZQ: &str = "enum Zq { Close, Medium }\n";
+    const MESSAGE: &str = "E_TYPE_ARG_ARITY: enum 'Zq' expects 0 type argument(s), got 1";
+
+    let top = compile_source(&format!("{ZQ}structure def S {{ param z : Zq<Int> }}\n"));
+    assert_sole_arity_error(&top, MESSAGE);
+    assert_eq!(cell_type(&top, "S", "z"), &Type::Error);
+
+    let nested = compile_source(&format!(
+        "{ZQ}structure def S {{ param z : Option<Zq<Int>> }}\n"
+    ));
+    assert_sole_arity_error(&nested, MESSAGE);
+
+    let aliased = compile_source(&format!(
+        "{ZQ}type AZ = Zq<Int>\nstructure def S {{ param z : AZ }}\n"
+    ));
+    assert_sole_arity_error(&aliased, MESSAGE);
+}
+
+// (d) A generic enum given the wrong count.
+#[test]
+fn generic_enum_wrong_count_is_one_coded_arity_error() {
+    let module = compile_source(&format!(
+        "{GE_DECL}structure def S {{ param g : Ge<Real, Real> }}\n"
+    ));
+    assert_sole_arity_error(
+        &module,
+        "E_TYPE_ARG_ARITY: enum 'Ge' expects 1 type argument(s), got 2",
+    );
+    assert_eq!(cell_type(&module, "S", "g"), &Type::Error);
+}
+
+/// The type of payload field `field` of `variant` in enum `enum_name`.
+fn payload_field_type(
+    module: &CompiledModule,
+    enum_name: &str,
+    variant: &str,
+    field: &str,
+) -> Type {
+    let def = module
+        .enum_defs
+        .iter()
+        .find(|e| e.name == enum_name)
+        .unwrap_or_else(|| panic!("enum '{enum_name}' must exist"));
+    let variant = def
+        .variants
+        .iter()
+        .find(|v| v.name == variant)
+        .unwrap_or_else(|| panic!("'{enum_name}' must have a variant '{variant}'"));
+    match &variant.payload {
+        reify_ir::VariantPayload::Named(fields) => fields
+            .iter()
+            .find(|(name, _)| name == field)
+            .map(|(_, ty)| ty.clone())
+            .unwrap_or_else(|| panic!("no payload field '{field}'")),
+        reify_ir::VariantPayload::Unit => panic!("'{}' is a unit variant", variant.name),
+    }
+}
+
+// (e)(a) #8098 position 1: a bare generic enum in a payload field takes the
+// arity rule like every other annotation position.
+#[test]
+fn bare_generic_enum_payload_field_is_an_arity_error() {
+    let module = compile_source_with_stdlib("enum Holder { H { inner: Result } }\n");
+    assert_sole_arity_error(
+        &module,
+        "E_TYPE_ARG_ARITY: enum 'Result' expects 2 type argument(s), got 0",
+    );
+}
+
+// (e)(c) #8098 position 1: a bare fully defaulted generic enum in a payload
+// field fills its defaults.
+#[test]
+fn bare_defaulted_generic_enum_payload_field_fills_its_defaults() {
+    let module = compile_source(
+        "enum Dflt<T = Int> { V { x: T } }\nenum Outer { O { w: Dflt } }\n",
+    );
+    let errs = errors(&module);
+    assert!(errs.is_empty(), "{:?}", messages(&errs));
+    assert_eq!(
+        payload_field_type(&module, "Outer", "O", "w"),
+        Type::Applied {
+            name: "Dflt".to_string(),
+            args: vec![Type::Int],
+        }
+    );
+}
