@@ -10,6 +10,7 @@ use reify_eval_core::{
     KindId, Outcome, Path, Produced, Ref, Snapshot, Step, Turn,
 };
 
+use crate::every_order;
 use crate::toy::{self, Cell, Members, ToyKernel, Watch};
 
 /// The answer every node on a ring has.
@@ -616,4 +617,52 @@ fn breaking_a_ring_of_three_cells_through_its_lookups_runs_each_cell_s_body_once
         3,
         "a body break_rings started again was dropped and started anew"
     );
+}
+
+/// Scenario 18 of docs/prds/evaluation-core-one-cheap-look.md: the ring of
+/// `breaking_a_ring_of_three_cells_through_its_lookups_runs_each_cell_s_body_once`,
+/// m0 → m1 → m2 → m0 with m0 asked for, under every order of the three
+/// cells' keys. Ring-breaking misses lookups, starts bodies and withdraws
+/// work in key order, and a node's key orders by its path's id, which the
+/// core gives each path as it first meets it. So each order is set first:
+/// the three paths are asked for one by one, in that order, in a snapshot
+/// where each is an empty scope, so no cell's body runs there and no
+/// cell's lookup can follow what ran there. Main's own test is the order
+/// in which m0, m1 and m2 are first met. Whatever the order, each cell's
+/// body starts once.
+#[test]
+fn breaking_a_ring_of_three_cells_runs_each_cell_s_body_once_whatever_order_their_keys_take() {
+    let names = ["m0", "m1", "m2"];
+    for order in every_order::orders(3) {
+        let mut core = toy::with_scope().build();
+        let empty = toy::members(names.map(|name| (name, toy::scope("none"))));
+        let nothing = toy::named("none", toy::members(std::iter::empty()));
+        let first = core.snapshot(scope_r(empty, [nothing]));
+        for at in &order {
+            let path = r(names[*at]);
+            let request = core.evaluate(&first, toy::demand([&path]), Budget::unlimited());
+            core.run();
+            core.end(request);
+        }
+        drop(first);
+        core.take_events();
+        assert_eq!(
+            core.counters().body_runs(Cell::ID),
+            0,
+            "no cell's body runs as the order {order:?} is set"
+        );
+
+        let snapshot = core.snapshot(scope_r(ring_of_cells(3), []));
+        let answers = run_for(&mut core, &snapshot, &[&r("m0")]);
+        assert_eq!(
+            answers,
+            [cycle()],
+            "m0 answers cycle, keys met in the order {order:?}"
+        );
+        assert_eq!(
+            core.counters().body_runs(Cell::ID),
+            3,
+            "each cell's body starts once, the keys of m0, m1 and m2 met in the order {order:?}"
+        );
+    }
 }

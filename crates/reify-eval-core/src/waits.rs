@@ -93,12 +93,6 @@ impl Waits {
         self.awaited_by.get(&awaited).into_iter().flatten().copied()
     }
 
-    /// `from`, and every node reachable from it through what each node
-    /// awaits.
-    pub fn reach(&self, from: impl IntoIterator<Item = NodeKey>) -> BTreeSet<NodeKey> {
-        walk(from, |key| self.awaited(key), &self.bookkeeping).collect()
-    }
-
     /// Whether `to` is `from`, or is reachable from it through what each
     /// node awaits; the walk stops as soon as it meets `to`.
     pub fn reaches(&self, from: NodeKey, to: NodeKey) -> bool {

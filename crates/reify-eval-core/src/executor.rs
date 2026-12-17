@@ -464,17 +464,20 @@ impl Executor {
 
     /// Drops each snapshot that is no longer live, with its index: the host
     /// holds it in no value and no live request is on it (contract 4.4),
-    /// and no node of the work live requests wait on (`awaited_work`) is on
-    /// it, since that work is not dropped (contract 10) and a lookup may
-    /// join a run on a snapshot the host has let go of. A confirmation of a
-    /// dropped snapshot's entries, paused, goes with its index, so that it
-    /// never outlives the index it confirms.
+    /// and no node a demanded path waits on is on it, since that work is
+    /// not dropped (contract 10) and a lookup may join a run on a snapshot
+    /// the host has let go of. Once the roots are up to date
+    /// (`sync_roots`), the wait relation answers that for each snapshot
+    /// with a lookup (`Waits::awaits_work_on`), with no walk over the work.
+    /// A confirmation of a dropped snapshot's entries, paused, goes with
+    /// its index, so that it never outlives the index it confirms.
     ///
     /// # Panics
     ///
-    /// If a node in progress is still on a dropped snapshot: every place
-    /// where a node loses a waiter runs a drop pass, which keeps only
-    /// `awaited_work`, so work on a snapshot keeps its index.
+    /// If a node in progress is still on a dropped snapshot, which is
+    /// looked for only when an index is dropped: wherever a node can lose
+    /// its last demanded waiter, work no demanded path waits on is dropped
+    /// (`drop_unawaited_work`), so work on a snapshot keeps its index.
     fn prune(&mut self) {
         let (requests, snapshots) = (&self.requests, &self.snapshots);
         snapshots.forget_unheld();
@@ -484,10 +487,16 @@ impl Executor {
         if unused.is_empty() {
             return;
         }
-        let awaited = self.awaited_work();
-        let awaited_on: BTreeSet<_> = awaited.iter().map(|key| key.state.snapshot).collect();
-        let unwanted: BTreeSet<_> = unused.difference(&awaited_on).copied().collect();
+        self.sync_roots();
+        let waits = &self.waits;
+        let unwanted: BTreeSet<_> = unused
+            .into_iter()
+            .filter(|snapshot| !waits.awaits_work_on(*snapshot))
+            .collect();
         let dropped = self.indexes.prune(|snapshot| !unwanted.contains(&snapshot));
+        if dropped.is_empty() {
+            return;
+        }
         if let Some(key) = self
             .nodes_in_progress()
             .find(|key| dropped.contains(&key.state.snapshot))
@@ -528,19 +537,6 @@ impl Executor {
     fn needed(&self) -> Vec<NodeKey> {
         let current = self.confirming.current(&self.requests);
         self.requests.wanted().chain(current).collect()
-    }
-
-    /// The work live requests wait on: each node `needed`, each node
-    /// ring-breaking started again (`Mark::Restarted`) still in progress,
-    /// and every node they wait on, directly or through other waits. These
-    /// are the nodes the wait relation holds demanded once its roots are
-    /// up to date (`sync_roots`), so dropping work keeps no other node in
-    /// progress (`drop_loose_work`), and `prune` keeps the index of each
-    /// snapshot one of them is on, so the two cannot disagree.
-    fn awaited_work(&self) -> BTreeSet<NodeKey> {
-        let restarted = self.waits.marked(Mark::Restarted);
-        let restarted = restarted.filter(|key| self.in_progress(*key));
-        self.waits.reach(self.needed().into_iter().chain(restarted))
     }
 
     /// Brings the roots of demand the executor sets up to date, before the
@@ -1427,10 +1423,11 @@ impl Executor {
 
     /// Withdraws, in key order, each node of `loose` still in progress that
     /// no demanded path waits on once the roots are up to date
-    /// (`sync_roots`): the nodes in progress outside `awaited_work`. What
-    /// each withdrawal loosens is taken the same way, until none is left;
-    /// each node taken is a bookkeeping step. A dropped body is abandoned,
-    /// so a running section it started is told through `cancelled`.
+    /// (`sync_roots`): each node in progress outside the reach from the
+    /// roots along the waits. What each withdrawal loosens is taken the
+    /// same way, until none is left; each node taken is a bookkeeping step.
+    /// A dropped body is abandoned, so a running section it started is
+    /// told through `cancelled`.
     fn drop_loose_work(&mut self) {
         self.sync_roots();
         while let Some(key) = self.loose.pop_first() {
