@@ -2149,6 +2149,7 @@ When a sub-entity is instantiated within a parent body, its braces are a special
 - An `auto` as a constructor argument inside a member written in the braces.
 - A purpose line: write it in the parent, with the sub as subject.
 - `param`, `port`, `sub`, `sketch`, `fn`, `meta`, and a `match` with declarations.
+- An assignment to a name that is not a parameter of the definition: one it does not declare, or a `let`, a sub or a port it declares (a `let` cannot be set from outside, §4.7). The same holds for an argument in the call form, `sub p = Plate(q: 1mm)`.
 
 A specialization configures an existing definition; it does not extend its schema. To add members, define a new structure that inherits via trait or composition.
 
