@@ -11,8 +11,11 @@ use reify_ir::datum_projection::{FeatureDatumMember, ReceiverKind};
 use reify_ir::kernel_calls;
 use reify_ir::realized_query::RealizedQueryKind;
 use reify_ir::{
-    GeometryHandleId, GeometryKernel, KernelHandle, KernelId, UnitVec3, ValueMap, decode_direction,
+    GeometryHandleId, GeometryKernel, KernelHandle, KernelId, UnitVec3, decode_direction,
 };
+// Only `compile_geometry_op` names `ValueMap` bare, and it shares this gate.
+#[cfg(any(test, feature = "test-instrumentation"))]
+use reify_ir::ValueMap;
 use reify_solver_elastic::DEGENERATE_RING_AREA_TOLERANCE;
 
 use crate::kernel_owner::resolve_owning_kernel_name;
