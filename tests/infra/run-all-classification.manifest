@@ -367,6 +367,7 @@ test_verify_ledger_e2e.sh pool
 test_verify_ledger_lane_seed.sh pool
 test_verify_narrowing_selection.sh pool
 test_verify_offline_debug_profile.sh pool
+test_verify_offline_gui_confirm.sh pool
 test_verify_offline_partition.sh pool
 test_verify_pipeline_guard.sh pool
 test_verify_plan_cases.sh pool

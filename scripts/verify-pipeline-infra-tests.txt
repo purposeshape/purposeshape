@@ -1413,6 +1413,9 @@ scripts/reify_verify/vitestrecord.py    tests/infra/test_verify_policy.sh
 scripts/reify_verify/vitestrecord.py    tests/infra/test_vitest_confirm_record.sh
 scripts/vitest-confirm-record.py    tests/infra/test_vitest_confirm_record.sh
 tests/infra/test_vitest_confirm_record.py    tests/infra/test_vitest_confirm_record.sh
+# The offline lane's gui confirm member: its own .py and the stub-farm harness it drives select its wrapper.
+tests/infra/test_verify_offline_gui_confirm.py    tests/infra/test_verify_offline_gui_confirm.sh
+tests/infra/executor_harness.py    tests/infra/test_verify_offline_gui_confirm.sh
 # B5's semaphore half (test_verify_policy.py's TestSemaphoreExemption) pins the lib's role contract
 # and its explicit --admission-exempt override, so an edit to the lib selects the policy wrapper too.
 scripts/lib_test_semaphore.sh    tests/infra/test_verify_policy.sh
