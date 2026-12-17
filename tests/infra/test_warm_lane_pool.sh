@@ -1785,6 +1785,9 @@ assert "HX: test_warm_lane_pool.sh stays declared host-exclusive in the H1 manif
 #   (BH3, negative control) after kill+wait teardown, the same probe
 #     SUCCEEDS — proving teardown genuinely releases the lock, so a
 #     post-drain GC still has a free lock to reap against.
+#   (BH4, task #12364) the reader's death releases the lock even while the
+#     clone-done marker writer it spawned is still running: once a marker is
+#     visible the reader PID must be the only process carrying the lock fd.
 #
 # Task: #5866
 # ─────────────────────────────────────────────────────────────────────────────
@@ -1844,6 +1847,71 @@ _BH3_PROBE_RC=1
 flock -n -x "$_BH_LOCK" true 2>/dev/null && _BH3_PROBE_RC=0 || _BH3_PROBE_RC=$?
 assert "BH3: flock -n -x probe SUCCEEDS after kill+wait teardown (lock released)" \
     test "$_BH3_PROBE_RC" -eq 0
+
+# ── BH4 (task #12364): the reader's death must release the lock even while the
+# clone-done marker writer it spawned is still running. A marker is visible the
+# instant its writer creates it, before that writer exits, so a kill can land
+# while the writer is alive; a writer that inherited the lock fd would then keep
+# the flock past its parent's death. The writer is a PATH `touch` shim that
+# lingers after creating ONE chosen operand (the clone-done marker), which holds
+# that window open with no timing assumption. It lingers on a single operand
+# because the reader runs two marker writers and must still reach the second.
+_BH4_SHIM="$_BH_PARENT/shim"
+mkdir -p "$_BH4_SHIM"
+cat > "$_BH4_SHIM/touch" << 'BH4_SHIM_TOUCH_EOF'
+#!/usr/bin/env bash
+shim_dir="${0%/*}"
+linger=0
+for f in "$@"; do
+    : > "$f"
+    if [ "$f" = "${REIFY_TEST_LINGER_TOUCH_TARGET:-}" ]; then
+        linger=1
+    fi
+done
+if [ "$linger" -eq 1 ]; then
+    : > "$shim_dir/writer-ran"
+    ticks=0
+    while [ ! -e "$shim_dir/release" ] && [ -d "$shim_dir" ] && [ "$ticks" -lt 6000 ]; do
+        sleep 0.05
+        ticks=$(( ticks + 1 ))
+    done
+fi
+BH4_SHIM_TOUCH_EOF
+chmod +x "$_BH4_SHIM/touch"
+
+_BH4_LOCK="$_BH_PARENT/bh4.lock"
+_BH4_READY="$_BH_PARENT/bh4-ready"
+_BH4_CLONE_DONE="$_BH_PARENT/bh4-clone-done"
+_BH4_DST="$_BH_PARENT/bh4-dst"
+
+REIFY_TEST_LINGER_TOUCH_TARGET="$_BH4_CLONE_DONE" PATH="$_BH4_SHIM:$PATH" \
+    _spawn_pinning_reader "$_BH4_LOCK" "$_BH4_READY" "$_BH4_CLONE_DONE" "$_BH_SRC" "$_BH4_DST"
+_BH4_READER_PID="$_PINNING_READER_PID"
+
+_BH4_HS_READY_RC=0
+holder_wait_for_marker "$_BH4_READY" 150 || _BH4_HS_READY_RC=$?
+assert "BH4-setup: _spawn_pinning_reader signals ready within deadline" \
+    test "$_BH4_HS_READY_RC" -eq 0
+_BH4_HS_CLONE_RC=0
+holder_wait_for_marker "$_BH4_CLONE_DONE" 150 || _BH4_HS_CLONE_RC=$?
+assert "BH4-setup: _spawn_pinning_reader signals clone-done within deadline" \
+    test "$_BH4_HS_CLONE_RC" -eq 0
+
+assert "BH4-setup: the lingering PATH shim wrote the clone-done marker (non-vacuity: the shim ran)" \
+    test -e "$_BH4_SHIM/writer-ran"
+_BH4_SETUP_PROBE_RC=0
+flock -n -x "$_BH4_LOCK" true 2>/dev/null || _BH4_SETUP_PROBE_RC=$?
+assert "BH4-setup: flock -n -x probe FAILS while the reader is up (lock held)" \
+    test "$_BH4_SETUP_PROBE_RC" -ne 0
+
+kill "$_BH4_READER_PID" 2>/dev/null || true
+wait "$_BH4_READER_PID" 2>/dev/null || true
+_BH4_PROBE_RC=1
+flock -n -x "$_BH4_LOCK" true 2>/dev/null && _BH4_PROBE_RC=0 || _BH4_PROBE_RC=$?
+assert "BH4: flock -n -x probe SUCCEEDS after kill+wait even while the reader's clone-done marker writer is still running" \
+    test "$_BH4_PROBE_RC" -eq 0
+
+: > "$_BH4_SHIM/release"
 
 # ─────────────────────────────────────────────────────────────────────────────
 # Block PS-NORM — Pass-set normalizer volatile-column regression (ALWAYS-RUN)
