@@ -80,7 +80,8 @@ use crate::reserved_names::{
     COLLECTION_AGGREGATION_MEMBERS, STRUCTURAL_QUERY_ACCESSORS, WILDCARD_STRUCTURE_KIND,
     is_fallback_combinator,
 };
-use crate::scope::{ArmMemberMap, AssocFnDispatchCandidate, CompilationScope};
+use crate::scope::sub_facts::ArmMemberMap;
+use crate::scope::{AssocFnDispatchCandidate, CompilationScope};
 use crate::source_unit_paths::{self, NotAPath};
 use crate::trajectory_signatures::trajectory_scalar_intrinsic_result_type;
 use crate::type_args;

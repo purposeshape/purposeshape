@@ -82,7 +82,11 @@ fn register_if_absent_does_not_overwrite() {
         "register_if_absent should hand back the rejected type on conflict"
     );
     let (_, ty, _) = scope.names["x"].clone();
-    assert_eq!(ty, Type::dimensionless_scalar(), "existing type must not be overwritten");
+    assert_eq!(
+        ty,
+        Type::dimensionless_scalar(),
+        "existing type must not be overwritten"
+    );
 }
 
 /// Task 2612 step-4: registering the same cluster name twice must panic in
@@ -118,10 +122,9 @@ fn sub_member_is_cross_sub_geometry_or_forward_declared_returns_true_when_member
     scope
         .sub_member_types
         .insert("bolt".to_string(), BTreeMap::new());
-    scope.sub_realization_names.insert(
-        "bolt".to_string(),
-        BTreeSet::from(["body".to_string()]),
-    );
+    scope
+        .sub_realization_names
+        .insert("bolt".to_string(), BTreeSet::from(["body".to_string()]));
     assert!(
         scope.sub_member_is_cross_sub_geometry_or_forward_declared("bolt", "body"),
         "should return true when member is a realization"
@@ -149,7 +152,8 @@ fn sub_member_is_cross_sub_geometry_or_forward_declared_returns_true_for_forward
 /// (`body`).  Ensures `has_realization` correctly wins for `body` and that
 /// scalar members are NOT mistaken for geometry handles.
 #[test]
-fn sub_member_is_cross_sub_geometry_or_forward_declared_mixed_sub_realization_wins_scalars_do_not() {
+fn sub_member_is_cross_sub_geometry_or_forward_declared_mixed_sub_realization_wins_scalars_do_not()
+{
     let mut scope = CompilationScope::new("TestEntity");
     scope
         .sub_component_types
@@ -158,10 +162,9 @@ fn sub_member_is_cross_sub_geometry_or_forward_declared_mixed_sub_realization_wi
         "bolt".to_string(),
         BTreeMap::from([("length".to_string(), Type::length())]),
     );
-    scope.sub_realization_names.insert(
-        "bolt".to_string(),
-        BTreeSet::from(["body".to_string()]),
-    );
+    scope
+        .sub_realization_names
+        .insert("bolt".to_string(), BTreeSet::from(["body".to_string()]));
 
     // has_realization wins: "body" is in sub_realization_names.
     assert!(
@@ -184,8 +187,8 @@ fn sub_member_is_cross_sub_geometry_or_forward_declared_mixed_sub_realization_wi
 /// forward-declared (sub_member_types is populated, so it's fully resolved,
 /// but the queried member is not in sub_realization_names).
 #[test]
-fn sub_member_is_cross_sub_geometry_or_forward_declared_returns_false_when_member_is_unknown_on_populated_sub(
-) {
+fn sub_member_is_cross_sub_geometry_or_forward_declared_returns_false_when_member_is_unknown_on_populated_sub()
+ {
     let mut scope = CompilationScope::new("TestEntity");
     scope
         .sub_component_types
@@ -194,10 +197,9 @@ fn sub_member_is_cross_sub_geometry_or_forward_declared_returns_false_when_membe
         "bolt".to_string(),
         BTreeMap::from([("length".to_string(), Type::length())]),
     );
-    scope.sub_realization_names.insert(
-        "bolt".to_string(),
-        BTreeSet::from(["body".to_string()]),
-    );
+    scope
+        .sub_realization_names
+        .insert("bolt".to_string(), BTreeSet::from(["body".to_string()]));
     // "head" is neither a realization nor the sub is forward-declared.
     assert!(
         !scope.sub_member_is_cross_sub_geometry_or_forward_declared("bolt", "head"),
@@ -228,7 +230,10 @@ fn compile_fixture(source: &str) -> CompiledModule {
         .iter()
         .filter(|d| d.severity == Severity::Error)
         .collect();
-    assert!(errors.is_empty(), "fixture must compile with no Error: {errors:?}");
+    assert!(
+        errors.is_empty(),
+        "fixture must compile with no Error: {errors:?}"
+    );
     module
 }
 
@@ -382,7 +387,10 @@ fn record_sub_from_a_resolved_child_records_every_plain_sub_fact() {
         .declared_member_names()
         .expect("a resolved plain sub records its declared names");
     for name in ["a", "b", "width", "body", "c"] {
-        assert!(declared.contains(name), "declared names lack `{name}`: {declared:?}");
+        assert!(
+            declared.contains(name),
+            "declared names lack `{name}`: {declared:?}"
+        );
     }
 
     let clusters = facts.match_arm_clusters();
@@ -395,7 +403,10 @@ fn record_sub_from_a_resolved_child_records_every_plain_sub_fact() {
         assert_eq!(arm_members.get("k"), Some(&Type::length()));
     }
 
-    assert_eq!(scope.structure_trait_bounds("Leaf"), Some(leaf.trait_bounds.as_slice()));
+    assert_eq!(
+        scope.structure_trait_bounds("Leaf"),
+        Some(leaf.trait_bounds.as_slice())
+    );
     let keys = scope
         .structure_assoc_fn_keys("Leaf")
         .expect("a resolved child records its assoc-fn keys");
@@ -437,7 +448,10 @@ structure def AgreeLeaf {
 }
 "#;
 
-fn arm<'t>(structure_name: &'t str, child: Option<&'t TopologyTemplate>) -> Option<MatchArmSub<'t>> {
+fn arm<'t>(
+    structure_name: &'t str,
+    child: Option<&'t TopologyTemplate>,
+) -> Option<MatchArmSub<'t>> {
     Some(MatchArmSub {
         sub_name: "s",
         structure_name,
@@ -455,7 +469,10 @@ fn cluster_keeps_agreed_ports_unions_declared_names_and_takes_the_last_arm_membe
     let mut scope = CompilationScope::new("Asm");
     scope.record_match_arm_cluster(
         Some("s"),
-        &[arm("InLeaf", Some(in_leaf)), arm("AgreeLeaf", Some(agree_leaf))],
+        &[
+            arm("InLeaf", Some(in_leaf)),
+            arm("AgreeLeaf", Some(agree_leaf)),
+        ],
     );
 
     let facts = scope.sub_facts("s").expect("the cluster's sub has facts");
@@ -463,7 +480,10 @@ fn cluster_keeps_agreed_ports_unions_declared_names_and_takes_the_last_arm_membe
     let declared = facts
         .declared_member_names()
         .expect("every arm resolved, so declared names are known");
-    assert!(declared.contains("q"), "union keeps AgreeLeaf's `q`: {declared:?}");
+    assert!(
+        declared.contains("q"),
+        "union keeps AgreeLeaf's `q`: {declared:?}"
+    );
     assert!(declared.contains("p"));
     assert_eq!(facts.member_types(), Some(&value_cell_types(agree_leaf)));
     assert_eq!(facts.structure_name(), "AgreeLeaf");
@@ -487,7 +507,10 @@ fn cluster_drops_a_port_whose_direction_the_arms_disagree_on() {
         .sub_facts("s")
         .and_then(|f| f.port_directions())
         .expect("a cluster always records its folded ports");
-    assert!(!ports.contains_key("p"), "contested port must be dropped: {ports:?}");
+    assert!(
+        !ports.contains_key("p"),
+        "contested port must be dropped: {ports:?}"
+    );
 }
 
 /// (f) An unresolvable arm empties the cluster's ports (present, empty),
@@ -498,7 +521,10 @@ fn cluster_with_an_unresolvable_arm_has_empty_ports_unknown_names_and_last_resol
     let module = compile_fixture(ARM_LEAVES_SRC);
     let in_leaf = template(&module, "InLeaf");
     let mut scope = CompilationScope::new("Asm");
-    scope.record_match_arm_cluster(Some("s"), &[arm("InLeaf", Some(in_leaf)), arm("Later", None)]);
+    scope.record_match_arm_cluster(
+        Some("s"),
+        &[arm("InLeaf", Some(in_leaf)), arm("Later", None)],
+    );
 
     let facts = scope.sub_facts("s").expect("the cluster's sub has facts");
     assert_eq!(facts.port_directions(), Some(&BTreeMap::new()));
@@ -561,11 +587,21 @@ fn cluster_records_structure_facts_for_every_resolved_arm_only() {
     let mut scope = CompilationScope::new("Asm");
     scope.record_match_arm_cluster(
         Some("s"),
-        &[arm("InLeaf", Some(in_leaf)), arm("OutLeaf", Some(out_leaf)), arm("Later", None)],
+        &[
+            arm("InLeaf", Some(in_leaf)),
+            arm("OutLeaf", Some(out_leaf)),
+            arm("Later", None),
+        ],
     );
 
-    assert_eq!(scope.structure_trait_bounds("InLeaf"), Some(in_leaf.trait_bounds.as_slice()));
-    assert_eq!(scope.structure_trait_bounds("OutLeaf"), Some(out_leaf.trait_bounds.as_slice()));
+    assert_eq!(
+        scope.structure_trait_bounds("InLeaf"),
+        Some(in_leaf.trait_bounds.as_slice())
+    );
+    assert_eq!(
+        scope.structure_trait_bounds("OutLeaf"),
+        Some(out_leaf.trait_bounds.as_slice())
+    );
     assert!(scope.structure_assoc_fn_keys("InLeaf").is_some());
     assert!(scope.structure_assoc_fn_keys("OutLeaf").is_some());
     assert!(scope.structure_trait_bounds("Later").is_none());

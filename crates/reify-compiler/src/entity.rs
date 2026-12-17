@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use reify_core::{
     ConstraintNodeId, ContentHash, Diagnostic, DiagnosticCode, DiagnosticLabel, DimensionVector,
@@ -41,7 +41,12 @@ use crate::member_cell_decls::{
     resolve_auto_let_cell_type,
 };
 use crate::rejected_param_defaults::RejectedParamDefaults;
-use crate::scope::{ArmMemberMap, CompilationScope, SubClusterEntry};
+use crate::scope::CompilationScope;
+use crate::scope::sub_facts::{
+    ArmMemberMap, SubClusterEntry, cluster_declared_member_names, cluster_port_directions,
+    declared_member_names_from_template, member_type_map_from_template,
+    port_direction_map_from_template, realization_name_set_from_template,
+};
 use crate::sketch_unsupported;
 use crate::type_compat::{base_enum_name, constraint_arg_type_conforms, type_compatible};
 use crate::type_resolution::{
@@ -1353,7 +1358,7 @@ pub(crate) fn compile_entity(
                                 // keys for the task 3941 ζ dispatch conformance gate.
                                 scope.sub_assoc_fn_keys.insert(
                                     sub.structure_name.clone(),
-                                    crate::trait_contracts::assoc_fn_keys(child_tmpl),
+                                    crate::scope::sub_facts::assoc_fn_keys(child_tmpl),
                                 );
                                 scope.sub_member_types.insert(
                                     sub.name.clone(),
@@ -1528,7 +1533,7 @@ pub(crate) fn compile_entity(
                     // (StructureRef name == the element structure for `coll["k"]`).
                     scope.sub_assoc_fn_keys.insert(
                         effective_structure_name.clone(),
-                        crate::trait_contracts::assoc_fn_keys(child_tmpl),
+                        crate::scope::sub_facts::assoc_fn_keys(child_tmpl),
                     );
                     // Populate sub_member_types for self.sub.member resolution.
                     // After GHR-γ (task 3605): geometry-typed params now appear in
@@ -4202,164 +4207,6 @@ pub(crate) fn compile_entity(
         assoc_types: structure_assoc_types,
     };
     (template, rejected_param_defaults)
-}
-
-/// Build the `member_name → Type` map for a child `TopologyTemplate`.
-///
-/// Called from both the pre-pass (to populate `scope.sub_member_types` for
-/// `self.<arm-sub>.<member>` qualified access) and from `compile_match_arm_decl_group`
-/// (to build `per_arm_member_maps` keyed under the cluster's logical name).
-/// Extracting the logic here avoids duplicating the `value_cells` iteration at both
-/// sites and ensures future changes to the mapping (e.g. filtering hidden members)
-/// only need to be applied once. (task 2872)
-fn member_type_map_from_template(tmpl: &TopologyTemplate) -> BTreeMap<String, Type> {
-    // GHR-γ (task 3605): after bypass retirement, geometry-typed params
-    // (`param x : Solid = <geom>`) now produce a ValueCellDecl AND are included
-    // here.  For non-collection subs, this means `self.<sub>.<geom-param>`
-    // resolves through the normal `ValueRef` path (Type::Geometry cell) rather
-    // than the `CrossSubGeometryRef` bypass — the bypass only fires for geometry
-    // LETS which remain realization-only (no ValueCellDecl) and therefore still
-    // miss in `sub_member_types`.
-    //
-    // PERMANENT ROUTING DECISION (ratified by task 4549, after GHR-γ/3605 and
-    // GHR-δ/3606 both shipped):
-    //
-    // For **collection** subs, including geometry value cells means that bare
-    // `self.<collection_sub>.<geom_param>` access intentionally emits the
-    // "recommend indexed access" diagnostic rather than the geometry-specific
-    // "not yet supported in v0.1" message.  This is the correct UX: a
-    // collection sub has no single handle regardless of member type — the
-    // actionable fix is always to pick a specific instance
-    // (`<collection_sub>[i].<geom_param>`), which THEN surfaces the geometry
-    // v0.1 limitation via the indexed-access branch.  Routing to the
-    // geometry-specific message for bare access would be less actionable and
-    // would degrade UX.
-    //
-    // The indexed-access branch (`bolts[0].body`) IS routed to the geometry-
-    // specific diagnostic because it calls `try_emit_cross_sub_geometry` before
-    // consulting `sub_member_types` — that ordering is intentional and tested.
-    //
-    // This routing is pinned by `collection_sub_bare_geometry_access_recommends_
-    // indexed_access` (routing guard) and `collection_sub_indexed_geometry_access_
-    // emits_specific_diagnostic` (indexed regression guard) in
-    // `cross_sub_geometry_diagnostic_tests.rs`.
-    tmpl.value_cells
-        .iter()
-        .map(|vc| (vc.id.member.clone(), vc.cell_type.clone()))
-        .collect()
-}
-
-/// Collect the names of all named `RealizationDecl`s from a child `TopologyTemplate`.
-///
-/// Geometry-typed params (`param x : Solid = <geom>`) are lowered as BOTH a
-/// `ValueCellDecl` (GHR-γ) AND a `RealizationDecl`.  Geometry lets
-/// (`let x = box(...)`) are lowered as `RealizationDecl`s only (no value cell).
-///
-/// Geometry params appear in BOTH `member_type_map_from_template` output AND here.
-/// Geometry lets appear here ONLY.  This lets `expr.rs` distinguish the two cases:
-/// - Solid param: member IS in `sub_member_types` → `ValueRef` path (step-2+).
-/// - Geometry let: member NOT in `sub_member_types` but IS in `sub_realization_names`
-///   → `CrossSubGeometryRef` path → bypass warning (until step-4 retires the bypass).
-/// - Genuinely missing: not in either map → "unknown member" error.
-///
-/// Called side-by-side with `member_type_map_from_template` in the two Sub
-/// pre-pass sites (regular Sub at entity.rs ~line 766; match-arm Sub at ~line
-/// 671), following the single-source-of-truth pattern of that helper.
-fn realization_name_set_from_template(tmpl: &TopologyTemplate) -> BTreeSet<String> {
-    tmpl.realizations
-        .iter()
-        .filter_map(|r| r.name.clone())
-        .collect()
-}
-
-/// Build the `port_name → declared direction` map for a child `TopologyTemplate`.
-///
-/// Mirrors `member_type_map_from_template` / `realization_name_set_from_template`:
-/// a category-specific projection of the child template, copied into the parent's
-/// `CompilationScope` during the Sub pre-pass. This one exists so `connect.rs` can
-/// direction-check a DOTTED connect endpoint (`e1.p`), which is invisible to the
-/// own-entity port list it would otherwise consult (task #7175).
-///
-/// Only declared ports are projected. A sub member that is not a port is simply
-/// absent, which the map's absence contract reads as "not resolvable", not as a
-/// default direction — see `CompilationScope::sub_port_directions`.
-fn port_direction_map_from_template(
-    tmpl: &TopologyTemplate,
-) -> BTreeMap<String, reify_core::PortDirection> {
-    tmpl.ports
-        .iter()
-        .map(|p| (p.name.clone(), p.direction))
-        .collect()
-}
-
-/// Collect every member name a child `TopologyTemplate` declares — ports,
-/// value cells (params and lets), `where`-guarded members, named realizations,
-/// subs and match-arm clusters — for `CompilationScope::sub_declared_member_names`.
-///
-/// A sibling of `port_direction_map_from_template` /
-/// `member_type_map_from_template`, but read to REJECT a dotted connect endpoint
-/// (#7880), so it errs wide: over-inclusion only keeps a silent pass silent,
-/// while under-inclusion is a false "undefined port" error. Fns and associated
-/// types are deliberately excluded: they are not value-bearing members a connect
-/// endpoint can denote.
-fn declared_member_names_from_template(tmpl: &TopologyTemplate) -> BTreeSet<String> {
-    tmpl.ports
-        .iter()
-        .map(|p| p.name.as_str())
-        .chain(tmpl.all_value_cells().map(|vc| vc.id.member.as_str()))
-        .chain(tmpl.realizations.iter().filter_map(|r| r.name.as_deref()))
-        .chain(tmpl.sub_components.iter().map(|s| s.name.as_str()))
-        .chain(tmpl.match_arm_groups.iter().map(|g| g.name.as_str()))
-        .map(str::to_owned)
-        .collect()
-}
-
-/// A match-arm cluster's `sub_port_directions` entry, given each arm's child
-/// template (`None` for an arm whose child did not resolve): only what every
-/// arm agrees on.
-///
-/// All arms of a cluster declare the same sub NAME, so they share one entry.
-/// The per-arm maps at the same site take the last arm's answer (see
-/// `CompilationScope::match_arm_group_arm_member_types` for why that is
-/// tolerable for member TYPES, which are read to RESOLVE names). A direction is
-/// read to REJECT source, so last-write-wins would turn a connect that is legal
-/// under the selected arm into a hard error whenever the arms disagree.
-///
-/// The entry is therefore the INTERSECTION over arms: a port survives only while
-/// every arm declares it with the SAME direction, and a `None` arm empties the
-/// entry outright. Anything dropped falls back to the absence contract on
-/// `sub_port_directions` — "not resolvable here", hence unchecked — never to a
-/// default direction.
-fn cluster_port_directions(
-    arm_children: &[Option<&TopologyTemplate>],
-) -> BTreeMap<String, reify_core::PortDirection> {
-    arm_children
-        .iter()
-        .map(|child| child.map_or_else(BTreeMap::new, port_direction_map_from_template))
-        .reduce(|mut agreed, arm| {
-            agreed.retain(|port, dir| arm.get(port) == Some(dir));
-            agreed
-        })
-        .unwrap_or_default()
-}
-
-/// The member names a match-arm cluster declares, given each arm's child
-/// template: the UNION over its arms, or `None` when any arm's child is
-/// unresolvable.
-///
-/// The mirror image of `cluster_port_directions`' INTERSECTION: both maps are
-/// read to REJECT source, so each fold keeps only what EVERY arm agrees is
-/// wrong — a contested direction is dropped (unchecked), and a name any arm
-/// declares is kept (not undeclared).
-fn cluster_declared_member_names(
-    arm_children: &[Option<&TopologyTemplate>],
-) -> Option<BTreeSet<String>> {
-    arm_children
-        .iter()
-        .try_fold(BTreeSet::new(), |mut names, child| {
-            names.extend(declared_member_names_from_template((*child)?));
-            Some(names)
-        })
 }
 
 /// Compile a `MatchArmDeclGroupDecl` into a `GuardedDeclGroup` cluster (task 2372).

@@ -9,19 +9,13 @@ use crate::source_unit_tables::LOCAL_REFERENCE_ENTITY;
 use crate::types::{CompiledAssocFnSig, GuardedDeclGroup, TopologyTemplate};
 use crate::units::UnitRegistry;
 
+pub(crate) mod sub_facts;
+
+use sub_facts::{
+    ArmMemberMap, MatchArmSub, ResolvedSub, StructureFacts, SubClusterEntry, SubFacts, SubPorts,
+};
+
 // --- Compilation context ---
-
-/// Per-arm child-template member map for a match-arm cluster (task 2373).
-///
-/// `(structure_name, member_types)` where `member_types[m] = T` for that
-/// arm's child template. Tracked as a tuple so each entry preserves both
-/// the arm's structure name (for diagnostics) and its member typing.
-pub type ArmMemberMap = (String, BTreeMap<String, Type>);
-
-/// External-scope cluster entry (task 2373): the cluster definition plus
-/// its per-arm member maps in arm-order. Used to typecheck
-/// `<sub>.<cluster>.<inner>` access from outside a sub's structure.
-pub type SubClusterEntry = (GuardedDeclGroup, Vec<ArmMemberMap>);
 
 /// One `obj.(Trait::fn)(…)` dispatch candidate: a trait instance assoc fn's signature
 /// plus whether it is generic.
@@ -499,6 +493,14 @@ pub struct CompilationScope<'u> {
     /// only `source_unit::compile_source_unit` sets the source-unit mode, and
     /// every scope derived from it by a clone inherits it.
     pub(crate) expr_mode: ExprMode<'u>,
+    /// What this scope knows about each of its subs, by sub name: filled by
+    /// [`Self::record_sub`], [`Self::record_match_arm_cluster`] and
+    /// [`Self::record_sub_members`], read through [`Self::sub_facts`].
+    subs: HashMap<String, SubFacts>,
+    /// What this scope knows about each structure one of its subs is declared
+    /// as, by structure name: read through [`Self::structure_trait_bounds`]
+    /// and [`Self::structure_assoc_fn_keys`].
+    structures: HashMap<String, StructureFacts>,
 }
 
 impl<'u> CompilationScope<'u> {
@@ -537,6 +539,8 @@ impl<'u> CompilationScope<'u> {
             sub_match_arm_groups: HashMap::new(),
             purpose_param_names: HashSet::new(),
             expr_mode: ExprMode::Existing,
+            subs: HashMap::new(),
+            structures: HashMap::new(),
         }
     }
 
@@ -760,6 +764,137 @@ impl<'u> CompilationScope<'u> {
     /// consults `self.names`, preserving the separation-from-`names` invariant.
     pub fn resolve_match_arm_group(&self, name: &str) -> Option<&GuardedDeclGroup> {
         self.match_arm_groups.get(name)
+    }
+
+    /// Record a plain `sub` declared as `structure_name`, from its resolved
+    /// child template (`None` when the child is not resolvable here).
+    ///
+    /// A resolved child replaces the sub's member and port facts wholesale
+    /// and records the child structure's [`StructureFacts`]; `resolve_arm`
+    /// resolves the child's own match-arm arms' structure names to templates.
+    /// See [`SubFacts::redeclare`] for a sub name declared twice.
+    pub(crate) fn record_sub<'t>(
+        &mut self,
+        sub_name: &str,
+        structure_name: &str,
+        child: Option<&'t TopologyTemplate>,
+        resolve_arm: impl Fn(&str) -> Option<&'t TopologyTemplate>,
+    ) {
+        if let Some(child) = child {
+            self.record_structure(structure_name, child);
+        }
+        self.upsert_sub(
+            sub_name,
+            structure_name,
+            child.map(|c| ResolvedSub::of_child(c, resolve_arm)),
+            child.map(SubPorts::of_child),
+        );
+    }
+
+    /// Record a match-arm cluster: one `sub` per arm (`None` for an arm whose
+    /// member is not a `sub`), all normally sharing the cluster's
+    /// `logical_name`.
+    ///
+    /// Each sub arm is recorded in order like a plain sub without ports, so
+    /// the structure name is the last arm's and the member facts the last
+    /// RESOLVED arm's. The ports under `logical_name` are then the fold over
+    /// every arm ([`SubPorts::of_match_arm_cluster`]): no single arm can
+    /// answer for the cluster, so a contested port direction is dropped and
+    /// any unresolvable or non-`sub` arm empties the directions and leaves
+    /// the declared names unknown.
+    pub(crate) fn record_match_arm_cluster(
+        &mut self,
+        logical_name: Option<&str>,
+        arms: &[Option<MatchArmSub<'_>>],
+    ) {
+        for arm in arms.iter().flatten() {
+            if let Some(child) = arm.child {
+                self.record_structure(arm.structure_name, child);
+            }
+            self.upsert_sub(
+                arm.sub_name,
+                arm.structure_name,
+                arm.child.map(ResolvedSub::of_arm_child),
+                None,
+            );
+        }
+        if let Some(facts) = logical_name.and_then(|name| self.subs.get_mut(name)) {
+            let children: Vec<Option<&TopologyTemplate>> = arms
+                .iter()
+                .map(|arm| arm.as_ref().and_then(|a| a.child))
+                .collect();
+            facts.set_ports(SubPorts::of_match_arm_cluster(&children));
+        }
+    }
+
+    /// Record a sub whose member facts the caller projected from the child
+    /// itself (`None` = forward-declared). Records no ports, nested clusters
+    /// or structure facts; pair it with [`Self::record_structure`].
+    #[doc(hidden)]
+    pub fn record_sub_members(
+        &mut self,
+        sub_name: &str,
+        structure_name: &str,
+        resolved: Option<ResolvedSub>,
+    ) {
+        self.upsert_sub(sub_name, structure_name, resolved, None);
+    }
+
+    /// Record `template`'s trait bounds and instance assoc-fn keys under
+    /// `structure_name`, the name a sub is declared as.
+    #[doc(hidden)]
+    pub fn record_structure(&mut self, structure_name: &str, template: &TopologyTemplate) {
+        self.structures.insert(
+            structure_name.to_owned(),
+            StructureFacts::of_template(template),
+        );
+    }
+
+    /// The one upsert every sub writer goes through.
+    fn upsert_sub(
+        &mut self,
+        sub_name: &str,
+        structure_name: &str,
+        resolved: Option<ResolvedSub>,
+        ports: Option<SubPorts>,
+    ) {
+        match self.subs.get_mut(sub_name) {
+            Some(facts) => facts.redeclare(structure_name, resolved, ports),
+            None => {
+                self.subs.insert(
+                    sub_name.to_owned(),
+                    SubFacts::declared(structure_name, resolved, ports),
+                );
+            }
+        }
+    }
+
+    /// What this scope knows about its sub `sub_name`; `None` when the name
+    /// is not a sub here.
+    pub(crate) fn sub_facts(&self, sub_name: &str) -> Option<&SubFacts> {
+        self.subs.get(sub_name)
+    }
+
+    /// The traits `structure_name` directly declares it conforms to, when a
+    /// sub of this scope is declared as that structure and it resolved.
+    pub(crate) fn structure_trait_bounds(&self, structure_name: &str) -> Option<&[String]> {
+        self.structures
+            .get(structure_name)
+            .map(StructureFacts::trait_bounds)
+    }
+
+    /// The `(declaring_trait, fn_name)` instance assoc fns `structure_name`
+    /// provides, when a sub of this scope is declared as that structure and
+    /// it resolved. Keyed by the DECLARING trait, so a refinement-inherited
+    /// fn validates under its parent trait, unlike
+    /// [`Self::structure_trait_bounds`].
+    pub(crate) fn structure_assoc_fn_keys(
+        &self,
+        structure_name: &str,
+    ) -> Option<&HashSet<(String, String)>> {
+        self.structures
+            .get(structure_name)
+            .map(StructureFacts::assoc_fn_keys)
     }
 
     /// Returns `true` when `self.<sub_name>.<member>` should lower to a
