@@ -27,7 +27,8 @@ THE CALLER CONTRACT. The answer is exactly one of:
   internal-error line reaches the caller too.
 The outcome record (REIFY_VERIFY_CONFIRM_OUTCOME) exists exactly after exit 0
 or 100: it is removed before the run's env is built, and written whole
-before stdout, and a write that fails is a refusal. It is one JSON object of
+before stdout; a previous record that cannot be removed, and a write that
+fails, are each a refusal. It is one JSON object of
 four fields: tree_oid, HEAD's tree; and the sorted lists reproduced, cleared
 and inconclusive, which partition the recorded ids, each spelled as stdout
 spells it. reproduced is stdout's set. cleared holds the ids the rerun
@@ -63,21 +64,27 @@ caller reads every line beside exit 100 as an id. Only when no leg
 confirmed an id is the first refusal the answer. The detect record is read
 only when no leg refused and none recorded an id.
 
+KNOWN GAP: because the detect record is read only then, a red it records is
+invisible beside a stale recording. A detect run that reds in a step that
+records nothing (a preflight red, say), on the tree an earlier recording run
+left manifests for, answers from those manifests' ids: exit 0 when they now
+pass, exit 100 when they still fail, either way unrelated to the step that
+failed, whose name sits unread in the detect record.
+
 The steps run under the run's planning env without BASH_ENV/ENV, which the
 confirm overrides never reach, in verify's process group, with no teardown
 and no signal handling. Importing this module has no side effect.
 """
 
 import contextlib
-import json
 import os
 import subprocess
-import tempfile
 from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
 from reify_verify import (
+    atomicfile,
     bashcall,
     build,
     detectrecord,
@@ -198,13 +205,26 @@ def run(invocation: Invocation, env: Mapping[str, str], repo_root: Path) -> int:
     log = knobs.resolve(knobs.CONFIRM_LOG, env).value or f"{repo_root}/{DEFAULT_LOG}"
     with _private_log(str(log)) as caller:
         outcome = repo_root / str(knobs.resolve(knobs.CONFIRM_OUTCOME, env).value)
-        with contextlib.suppress(FileNotFoundError):
-            outcome.unlink()
+        unremoved = _remove_outcome(outcome)
+        if unremoved is not None:
+            return _refuse(caller, f"stale outcome record — {outcome} could not be removed: {unremoved}")
         confirm_run = _start(invocation, env, repo_root, caller.log, outcome)
         if isinstance(confirm_run, Refused):
             emit(confirm_run.lines)
             return confirm_run.exit_code
         return _report(_answer(confirm_run), caller, confirm_run)
+
+
+def _remove_outcome(outcome: Path) -> str | None:
+    """Remove the previous outcome record: None once no file is there (a path one of whose directories is
+    a file holds none); else why it could not be removed."""
+    try:
+        outcome.unlink()
+    except (FileNotFoundError, NotADirectoryError):
+        pass
+    except OSError as err:
+        return str(err)
+    return None
 
 
 @contextlib.contextmanager
@@ -353,11 +373,12 @@ def _confirm_profile(confirm_run: ConfirmRun, recorded: Recorded) -> LegAnswer |
     if failing is None or passed is None:
         return Refusal(f"unreadable report — could not parse {confirm_run.junit} (see {confirm_run.log})")
     suffix = PROFILE_TABLE[recorded.profile].confirm_id_suffix
-    failed, cleared = set(failing), set(passed)
+    failed, passing = set(failing), set(passed)
+    cleared, seen = passing - failed, passing | failed
     return LegAnswer(
         reproduced=tuple(f"{test_id}{suffix}" for test_id in failing),
-        cleared=tuple(f"{test_id}{suffix}" for test_id in ids if test_id in cleared and test_id not in failed),
-        inconclusive=tuple(f"{test_id}{suffix}" for test_id in ids if test_id not in cleared | failed),
+        cleared=tuple(f"{test_id}{suffix}" for test_id in ids if test_id in cleared),
+        inconclusive=tuple(f"{test_id}{suffix}" for test_id in ids if test_id not in seen),
     )
 
 
@@ -484,8 +505,7 @@ def _report(answer: Confirmed | Refusal, caller: Caller, confirm_run: ConfirmRun
             answer = Refusal(f"unwritable outcome record — {confirm_run.outcome}: {unwritten}")
     match answer:
         case Refusal(reason=reason):
-            os.write(caller.stderr, f"{ERROR}confirm refused: {reason}\n".encode("utf-8"))
-            return REFUSED
+            return _refuse(caller, reason)
         case Confirmed(reproduced=()):
             return 0
         case Confirmed(reproduced=reproduced):
@@ -501,10 +521,15 @@ def _report(answer: Confirmed | Refusal, caller: Caller, confirm_run: ConfirmRun
             return CONFIRMED
 
 
+def _refuse(caller: Caller, reason: str) -> int:
+    """The refusal's one line to the caller's own stderr; its exit status."""
+    os.write(caller.stderr, f"{ERROR}confirm refused: {reason}\n".encode("utf-8"))
+    return REFUSED
+
+
 def _write_outcome(confirm_run: ConfirmRun, answer: Confirmed) -> str | None:
     """Write the outcome record whole, creating its directory: a reader sees no file or the whole new one.
     None once written; else why it could not be."""
-    path = confirm_run.outcome
     data = {
         "tree_oid": confirm_run.tree,
         "reproduced": list(answer.reproduced),
@@ -512,15 +537,7 @@ def _write_outcome(confirm_run: ConfirmRun, answer: Confirmed) -> str | None:
         "inconclusive": list(answer.inconclusive),
     }
     try:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        fd, temporary = tempfile.mkstemp(prefix=f".{path.name}.", dir=path.parent)
-        try:
-            with os.fdopen(fd, "w", encoding="utf-8") as handle:
-                handle.write(json.dumps(data, indent=1) + "\n")
-            os.replace(temporary, path)
-        except BaseException:
-            Path(temporary).unlink(missing_ok=True)
-            raise
+        atomicfile.write_json(confirm_run.outcome, data)
     except OSError as err:
         return str(err)
     return None

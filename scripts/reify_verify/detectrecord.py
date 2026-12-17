@@ -8,19 +8,20 @@ writes the record whole on every way out: JSON {tree_oid, exit_code,
 failed_steps}, each failed step {index, phase, gate_path, status}. A write
 that fails, or a tree git cannot name, writes nothing and raises nothing, so
 a run is never failed by its record; a SIGKILLed run writes nothing either,
-which the confirm reads as no record at all. Writer and reader both live
-here, so the format has one home. Importing this module has no side effect.
+which the confirm reads as no record at all. A previous record that cannot
+be removed is one WARNING naming it, and the run still writes its own over
+it when it can. Writer and reader both live here, so the format has one
+home. Importing this module has no side effect.
 """
 
 import contextlib
 import json
-import os
-import tempfile
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
-from reify_verify import gitcall, knobs
+from reify_verify import atomicfile, gitcall, knobs
+from reify_verify.diagnostics import WARNING, emit
 from reify_verify.plan import Step
 
 
@@ -122,7 +123,7 @@ class Recorder:
             return
         record = DetectRecord(tree.stdout.strip(), exit_code, tuple(self._failed))
         with contextlib.suppress(OSError):
-            _write(record, self._path)
+            atomicfile.write_json(self._path, record.to_data())
 
 
 class NoRecorder:
@@ -136,24 +137,21 @@ class NoRecorder:
 
 
 def open_recorder(env: Mapping[str, str], repo_root: Path) -> Recorder:
-    """A Recorder for this run, the previous record already removed."""
+    """A Recorder for this run, the previous record removed; one WARNING naming it when it cannot be, since
+    the run is never failed by its record."""
     path = record_path(env, repo_root)
-    with contextlib.suppress(FileNotFoundError):
-        path.unlink()
-    return Recorder(path, repo_root, env)
-
-
-def _write(record: DetectRecord, path: Path) -> None:
-    """Write the record at `path` whole, creating its directory: a reader sees no file or the whole new one."""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fd, temporary = tempfile.mkstemp(prefix=f".{path.name}.", dir=path.parent)
     try:
-        with os.fdopen(fd, "w", encoding="utf-8") as handle:
-            handle.write(json.dumps(record.to_data(), indent=1) + "\n")
-        os.replace(temporary, path)
-    except BaseException:
-        Path(temporary).unlink(missing_ok=True)
-        raise
+        path.unlink()
+    except FileNotFoundError:
+        pass
+    except OSError as err:
+        emit(
+            (
+                f"{WARNING}the previous detect record {path} could not be removed ({err}); "
+                "this run's own record replaces it only if it can be written",
+            )
+        )
+    return Recorder(path, repo_root, env)
 
 
 def read(path: Path) -> DetectRecord | Unreadable:

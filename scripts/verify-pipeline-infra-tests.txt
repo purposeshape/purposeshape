@@ -1415,6 +1415,10 @@ scripts/reify_verify/vitestrecord.py    tests/infra/test_vitest_confirm_record.s
 # takes the glob rows as every package module above.
 scripts/reify_verify/detectrecord.py    tests/infra/test_verify_*.sh
 scripts/reify_verify/detectrecord.py    tests/infra/test_verify_policy.sh
+# Task 12226 amendment: the atomic record writer detectrecord and confirm share; a package module, so it
+# takes the glob rows as every package module above.
+scripts/reify_verify/atomicfile.py    tests/infra/test_verify_*.sh
+scripts/reify_verify/atomicfile.py    tests/infra/test_verify_policy.sh
 scripts/vitest-confirm-record.py    tests/infra/test_vitest_confirm_record.sh
 tests/infra/test_vitest_confirm_record.py    tests/infra/test_vitest_confirm_record.sh
 # The offline lane's gui confirm member: its own .py and the stub-farm harness it drives select its wrapper.
