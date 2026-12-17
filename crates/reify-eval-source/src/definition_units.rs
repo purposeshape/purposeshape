@@ -3,9 +3,11 @@
 //! units of source: their references typed against the tables, and their
 //! content computed; rule E's checks of a name declared more than once,
 //! which compare guards by content, run on them ([`crate::repeated_names`]);
-//! and what it uses is recorded. Then the constructor `auto`s with an anchor
-//! are recorded ([`auto_anchors`]), and what each table's constraints can
-//! read ([`can_read`]).
+//! each argument its subs and keyed entries write is checked to name a
+//! parameter of its definition, read from that definition's table
+//! ([`crate::argument_names`]); and what it uses is recorded. Then the
+//! constructor `auto`s with an anchor are recorded ([`auto_anchors`]), and
+//! what each table's constraints can read ([`can_read`]).
 
 use std::collections::HashMap;
 
@@ -66,6 +68,7 @@ pub(crate) fn finish<'p, 'm>(
             specialisations: _,
             subject_checks: checks,
             repeated_names,
+            argument_names,
         } = table;
         subject_checks.extend(checks);
         used.push(uses::uses(
@@ -79,7 +82,7 @@ pub(crate) fn finish<'p, 'm>(
         ));
         let specialised = !name.type_arguments().is_empty();
         tables.push((name, form, marks, members));
-        pending.push((specialised, units, repeated_names));
+        pending.push((specialised, units, (repeated_names, argument_names)));
     }
     let index = Index::new(
         tables
@@ -95,7 +98,14 @@ pub(crate) fn finish<'p, 'm>(
     let units: Vec<Units> = pending
         .into_iter()
         .zip(&tables)
-        .map(|((specialised, units, repeated_names), (_, form, _, _))| {
+        .map(|((specialised, units, checks), (_, form, _, _))| {
+            let (repeated_names, argument_names) = checks;
+            let declares_parameter = |definition: &DefinitionName, name: &str| {
+                index
+                    .tables
+                    .get(definition)
+                    .map(|(table, _)| table.declares_parameter(name))
+            };
             if specialised {
                 let mut found = Vec::new();
                 let units = finished_units(
@@ -108,6 +118,7 @@ pub(crate) fn finish<'p, 'm>(
                     &mut found,
                 );
                 repeated_names.check(&units, &mut found);
+                argument_names.check(declares_parameter, &mut found);
                 report_unrepeated(diagnostics, found);
                 units
             } else {
@@ -121,6 +132,7 @@ pub(crate) fn finish<'p, 'm>(
                     diagnostics,
                 );
                 repeated_names.check(&units, diagnostics);
+                argument_names.check(declares_parameter, diagnostics);
                 units
             }
         })
