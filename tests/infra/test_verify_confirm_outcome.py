@@ -17,15 +17,17 @@ sidecars, the gui record and its event stream, and the detect record) are carrie
 re-checks them, as dark-factory's detect run feeds its confirm run. A detect run that went red without
 recording a test id (a preflight or postflight step, a nextest pass cut short, a refusal at planning) is
 refused by name, exit 64; so is a confirm with no detect record, or one recorded on another tree. Only a
-green detect run answers '' and exit 0, with an empty outcome record. This module never imports
-reify_verify.
+green detect run answers '' and exit 0, with an empty outcome record. A confirm whose outcome record
+cannot be written, or whose previous one cannot be removed, refuses rather than answer. Only a recording
+test run replaces the detect record: an offline-role lint run and a task-role test run leave a planted one
+byte for byte, and a recording run whose previous record cannot be removed warns and still runs. This
+module never imports reify_verify.
 
 run_all.sh discovers `test_*.sh` only; the gate runs this file through its thin wrapper
 tests/infra/test_verify_confirm_outcome.sh.
 """
 
 import json
-import shlex
 import sys
 import unittest
 from dataclasses import dataclass
@@ -44,13 +46,17 @@ from executor_harness import (  # noqa: E402
     ConfirmFile,
     Setup,
     Side,
+    answer_of,
     apply_overlay,
     cargo_knob,
+    combined,
     confirm_state,
     discard_farm,
-    head_tree,
+    nextest_reports,
+    outcome_record,
     plant_recording,
     run_lane,
+    run_py,
     stubbed,
     tool_knob,
 )
@@ -61,6 +67,9 @@ TEST_ALL = ("test", "--scope", "all")
 DETECT = ("--test-threads=1",)
 CONFIRM = ("--test-threads=1", "--confirm-failed")
 OFFLINE_PLAN = stubbed("the offline test plan", *TEST_ALL, DF_VERIFY_ROLE="offline")
+LINT_ALL = ("lint", "--scope", "all")
+OFFLINE_LINT = stubbed("the offline lint plan", *LINT_ALL, DF_VERIFY_ROLE="offline")
+TASK_TEST = stubbed("the task test plan", *TEST_ALL, DF_VERIFY_ROLE="task")
 DEBUG_ID_SUFFIX = " (debug profile)"
 ANOTHER_TREE = "1" * 40
 NOT_RERUN = "tests::probe_not_rerun"
@@ -71,6 +80,8 @@ DETECT_KNOB = "REIFY_VERIFY_CONFIRM_DETECT_RECORD"
 GUI_RECORD_KNOB = "REIFY_VERIFY_CONFIRM_RECORD_GUI"
 GUI_EVENTS_KNOB = "REIFY_VERIFY_CONFIRM_EVENTS_GUI"
 PREVIOUS_DETECT = "previous-detect.json"
+A_REGULAR_FILE = "a-regular-file"
+A_DIRECTORY = "a-directory"
 REFUSED_PREFIX = "verify.sh: ERROR — confirm refused: "
 PREFLIGHT_SCRIPT = "scripts/check-manifold-deps.sh"
 FRESHNESS_SCRIPT = "scripts/tree-sitter-freshness.sh"
@@ -98,41 +109,12 @@ PARTIAL_JUNIT = (
 )
 
 
-def nextest_reports(report: str, rc: int) -> Setup:
-    """A setup making the farm's `cargo nextest run` plant `report` at REIFY_VERIFY_CONFIRM_JUNIT and exit
-    `rc`, as executor_harness.nextest_reports_two_failures does with its own report."""
-
-    def setup(inputs: Path) -> dict[str, str]:
-        planted = inputs / "rerun-report.xml"
-        planted.write_text(report, encoding="utf-8")
-        stub = inputs / "nextest-run"
-        write_stub(
-            stub,
-            'mkdir -p "$(dirname "$REIFY_VERIFY_CONFIRM_JUNIT")"\n'
-            f'cp {shlex.quote(str(planted))} "$REIFY_VERIFY_CONFIRM_JUNIT"\n'
-            f"exit {rc}\n",
-        )
-        return {cargo_knob("nextest", "EXEC"): str(stub)}
-
-    return setup
-
-
-def _both(*setups: Setup) -> Setup:
-    def setup(inputs: Path) -> dict[str, str]:
-        env: dict[str, str] = {}
-        for each in setups:
-            env.update(each(inputs) or {})
-        return env
-
-    return setup
-
-
 def _json_or_none(path: Path) -> dict | None:
-    return json.loads(path.read_text(encoding="utf-8")) if path.exists() else None
+    return json.loads(path.read_text(encoding="utf-8")) if path.is_file() else None
 
 
 def _text(path: Path) -> str:
-    return path.read_text(encoding="utf-8") if path.exists() else ""
+    return path.read_text(encoding="utf-8") if path.is_file() else ""
 
 
 @dataclass(frozen=True)
@@ -161,23 +143,8 @@ def confirm(label: str, setup: Setup, outcome_at=None) -> Confirmation:
     return Confirmation(side, outcome, log)
 
 
-def outcome_record(reproduced=(), cleared=(), inconclusive=()) -> dict:
-    """The outcome record of a confirm on HEAD's tree, each list sorted."""
-    return {
-        "tree_oid": head_tree(),
-        "reproduced": sorted(reproduced),
-        "cleared": sorted(cleared),
-        "inconclusive": sorted(inconclusive),
-    }
-
-
 def in_debug(*ids: str) -> list[str]:
     return [f"{each}{DEBUG_ID_SUFFIX}" for each in ids]
-
-
-def answer_of(*ids: str) -> str:
-    """The stdout of a confirm whose answer is `ids`: sorted, one per line."""
-    return "".join(f"{each}\n" for each in sorted(ids))
 
 
 @dataclass(frozen=True)
@@ -203,10 +170,13 @@ def _confirm_inputs(side: Side, detect_record: Path) -> dict[str, Path]:
     }
 
 
-def detect(label: str, *argv: str, setup: Setup | None = None, detect_record_at=None, **env: str) -> Detected:
+def detect(
+    label: str, *argv: str, setup: Setup | None = None, detect_record_at=None, runner=run_lane, **env: str
+) -> Detected:
     """A detect run of the lane, `argv` its own (DETECT unless given); its detect record is read at the
     side's own REIFY_VERIFY_CONFIRM_DETECT_RECORD, or at `detect_record_at(side)` when the setup points the
-    knob elsewhere."""
+    knob elsewhere. `runner` run_py, with the full `argv` and DF_VERIFY_ROLE in `env`, runs verify.py
+    instead."""
     kept = []
 
     def keep(ran: Side) -> None:
@@ -214,11 +184,11 @@ def detect(label: str, *argv: str, setup: Setup | None = None, detect_record_at=
         carried = {
             knob: path.read_text(encoding="utf-8")
             for knob, path in _confirm_inputs(ran, record).items()
-            if path.exists()
+            if path.is_file()
         }
         kept.append((_text(ran.root / "stub.log"), carried))
 
-    side = run_lane(stubbed(label, *(argv or DETECT), setup=setup, **env), keep=keep)
+    side = runner(stubbed(label, *(argv or DETECT), setup=setup, **env), keep=keep)
     stub_log, carried = kept[0]
     return Detected(side, stub_log, carried)
 
@@ -261,6 +231,21 @@ def freshness_check_fails(inputs: Path) -> dict[str, str]:
     return {tool_knob(FRESHNESS_SCRIPT, "EXEC"): str(stub)}
 
 
+def planted_at(knob: str, name: str, *, directory: bool, under: str = "") -> Setup:
+    """A setup planting `name` in the inputs, a directory or else an empty regular file, and pointing `knob`
+    at it, or, with `under`, at `under` inside it."""
+
+    def setup(inputs: Path) -> dict[str, str]:
+        planted = inputs / name
+        if directory:
+            planted.mkdir()
+        else:
+            planted.write_text("", encoding="utf-8")
+        return {knob: str(planted / under if under else planted)}
+
+    return setup
+
+
 class LaneTestCase(unittest.TestCase):
     """The shared clone with every script the offline plan's executed steps run replaced by a stub."""
 
@@ -297,15 +282,15 @@ class TestClearedIdsAreNamed(LaneTestCase):
         rerun = nextest_reports(PARTIAL_JUNIT, 100)
         cls.partial = confirm(
             "a: a debug recording partly cleared",
-            _both(lambda inputs: plant_recording(inputs, "debug", partial), rerun),
+            combined(lambda inputs: plant_recording(inputs, "debug", partial), rerun),
         )
         cls.cleared = confirm(
             "b: a debug recording all cleared",
-            _both(lambda inputs: plant_recording(inputs, "debug", (NOW_PASSES,)), nextest_reports(ALL_PASS_JUNIT, 0)),
+            combined(lambda inputs: plant_recording(inputs, "debug", (NOW_PASSES,)), nextest_reports(ALL_PASS_JUNIT, 0)),
         )
         cls.release = confirm(
             "c: a release recording partly cleared",
-            _both(lambda inputs: plant_recording(inputs, "release", partial), rerun),
+            combined(lambda inputs: plant_recording(inputs, "release", partial), rerun),
         )
         stale_drift = confirm_state(tree_oid=ANOTHER_TREE)
 
@@ -318,6 +303,16 @@ class TestClearedIdsAreNamed(LaneTestCase):
             "d: a refused confirm over a stale outcome record",
             refused,
             outcome_at=lambda ran: ran.inputs / STALE_OUTCOME,
+        )
+        cls.unwritable = confirm(
+            "e: a reproducing confirm whose outcome record cannot be written",
+            combined(confirm_state(), planted_at(OUTCOME_KNOB, A_REGULAR_FILE, directory=False, under="outcome.json")),
+            outcome_at=lambda ran: ran.inputs / A_REGULAR_FILE / "outcome.json",
+        )
+        cls.unremovable = confirm(
+            "f: a reproducing confirm whose previous outcome record cannot be removed",
+            combined(confirm_state(), planted_at(OUTCOME_KNOB, A_DIRECTORY, directory=True)),
+            outcome_at=lambda ran: ran.inputs / A_DIRECTORY,
         )
 
     def test_a_stdout_names_only_the_ids_still_failing(self):
@@ -352,6 +347,11 @@ class TestClearedIdsAreNamed(LaneTestCase):
         self.assertEqual(self.refused.side.outcome.returncode, 64, self.refused.side.outcome.stdout)
         self.assertIsNone(self.refused.outcome, "the refused confirm left the stale outcome record in place")
 
+    def test_e_an_unwritable_outcome_record_refuses_rather_than_answer(self):
+        self.assert_refused(self.unwritable, "unwritable outcome record", f"{A_REGULAR_FILE}/outcome.json")
+
+    def test_f_a_previous_record_that_cannot_be_removed_refuses(self):
+        self.assert_refused(self.unremovable, "stale outcome record", A_DIRECTORY, "could not be removed")
 
 
 class TestUnnamedRedRefuses(LaneTestCase):
@@ -363,7 +363,7 @@ class TestUnnamedRedRefuses(LaneTestCase):
         super().setUpClass()
         cls.preflight = detect("a: a preflight step reds", **{tool_knob(PREFLIGHT_SCRIPT): "1"})
         cls.preflight_confirm = confirm("a: confirm a preflight red", carry(cls.preflight.carried))
-        postflight_setup = _both(green_detect_setup(), freshness_check_fails)
+        postflight_setup = combined(green_detect_setup(), freshness_check_fails)
         cls.postflight = detect("b: the postflight step reds after a green region", setup=postflight_setup)
         cls.postflight_confirm = confirm("b: confirm a postflight red", carry(cls.postflight.carried))
         cls.timeout = detect("c: both nextest passes hit their wall", **{cargo_knob("nextest"): "124"})
@@ -431,7 +431,71 @@ class TestUnnamedRedRefuses(LaneTestCase):
 
     def test_f_a_detect_refused_at_planning_replaces_the_green_record(self):
         self.assertIn(DETECT_KNOB, green_detect().carried, "premise: a green detect run leaves a detect record")
-        self.assert_refused(self.refused_confirm)
+        record = self.refused_detect.json(DETECT_KNOB) or {}
+        self.assertNotEqual(record.get("exit_code"), 0, record)
+        self.assertEqual(record.get("failed_steps"), [], record)
+        self.assert_refused(self.refused_confirm, "unnamed red", "before any step failed")
+
+
+class TestOnlyARecordingTestRunKeepsTheRecord(LaneTestCase):
+    """A run keeps the detect record only when its role records confirm manifests and it runs the test
+    family: an offline-role lint run, and a task-role test run, leave a planted record byte for byte, so
+    neither erases the verdict a detect run left for its confirm. A recording run whose previous record
+    cannot be removed is still run, and warns naming it."""
+
+    PLANTED = json.dumps({"tree_oid": ANOTHER_TREE, "exit_code": 0, "failed_steps": []}, indent=1) + "\n"
+
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        apply_overlay([OFFLINE_LINT, TASK_TEST])
+
+        def plant_previous(inputs: Path) -> dict[str, str]:
+            planted = inputs / PREVIOUS_DETECT
+            planted.write_text(cls.PLANTED, encoding="utf-8")
+            return {DETECT_KNOB: str(planted)}
+
+        at_previous = lambda ran: ran.inputs / PREVIOUS_DETECT  # noqa: E731
+        cls.lint = detect(
+            "a: an offline-role lint run over a planted detect record",
+            *LINT_ALL,
+            setup=plant_previous,
+            detect_record_at=at_previous,
+            runner=run_py,
+            DF_VERIFY_ROLE="offline",
+        )
+        cls.task = detect(
+            "b: a task-role test run over a planted detect record",
+            *TEST_ALL,
+            *DETECT,
+            setup=combined(green_detect_setup(), plant_previous),
+            detect_record_at=at_previous,
+            runner=run_py,
+            DF_VERIFY_ROLE="task",
+        )
+        cls.unremovable = detect(
+            "c: a recording run whose previous detect record cannot be removed",
+            setup=combined(green_detect_setup(), planted_at(DETECT_KNOB, A_DIRECTORY, directory=True)),
+            detect_record_at=lambda ran: ran.inputs / A_DIRECTORY,
+        )
+
+    def assert_kept(self, detected: Detected):
+        self.assertNotEqual(detected.stub_log, "", "premise: the run executed its plan's steps")
+        self.assertEqual(detected.carried.get(DETECT_KNOB), self.PLANTED, detected.side.outcome.stderr)
+
+    def test_a_a_lint_run_never_replaces_the_record(self):
+        self.assert_kept(self.lint)
+
+    def test_b_a_task_role_test_run_never_replaces_the_record(self):
+        self.assert_kept(self.task)
+
+    def test_c_an_unremovable_previous_record_warns_and_the_run_still_passes(self):
+        outcome = self.unremovable.side.outcome
+        self.assertEqual(outcome.returncode, 0, outcome.stderr)
+        warnings = [line for line in outcome.stderr.splitlines() if "could not be removed" in line]
+        self.assertEqual(len(warnings), 1, outcome.stderr)
+        self.assertTrue(warnings[0].startswith("verify.sh: WARNING — "), warnings[0])
+        self.assertIn(A_DIRECTORY, warnings[0])
 
 
 class TestNothingFailed(LaneTestCase):

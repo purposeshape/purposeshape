@@ -44,10 +44,13 @@ from executor_harness import (  # noqa: E402
     STILL_FAILING,
     Setup,
     Side,
+    answer_of,
     apply_overlay,
+    combined,
     confirm_state,
     discard_farm,
     head_tree,
+    outcome_record,
     run_lane,
     run_py,
     stubbed,
@@ -293,16 +296,6 @@ def confirm(
     return Confirmation(side, stub_log, log, (bytes_before[0], after), outcome)
 
 
-def _both(*setups: Setup) -> Setup:
-    def setup(inputs: Path) -> dict[str, str]:
-        env: dict[str, str] = {}
-        for each in setups:
-            env.update(each(inputs) or {})
-        return env
-
-    return setup
-
-
 def gui_id(module: str, test: str | None = None) -> str:
     return f"gui/{module} > {test}" if test is not None else f"gui/{module}"
 
@@ -310,21 +303,6 @@ def gui_id(module: str, test: str | None = None) -> str:
 def debug_ids() -> list[str]:
     """The ids confirm_state's debug pass still fails, as the confirm prints them."""
     return [f"{name}{DEBUG_ID_SUFFIX}" for name in STILL_FAILING]
-
-
-def answer_of(*ids: str) -> str:
-    """The stdout of a confirm whose answer is `ids`: sorted, one per line."""
-    return "".join(f"{each}\n" for each in sorted(ids))
-
-
-def outcome_record(reproduced=(), cleared=(), inconclusive=()) -> dict:
-    """The outcome record of a confirm on HEAD's tree, each list sorted."""
-    return {
-        "tree_oid": head_tree(),
-        "reproduced": sorted(reproduced),
-        "cleared": sorted(cleared),
-        "inconclusive": sorted(inconclusive),
-    }
 
 
 class ConfirmAssertions(unittest.TestCase):
@@ -431,17 +409,17 @@ class TestTheConfirmRerunsTheGuiRecord(ConfirmAssertions):
         )
         cls.c11 = confirm(
             "C11: a debug manifest and a gui record both still fail",
-            _both(lambda inputs: plant_gui_record(inputs, a_fails), confirm_state()),
+            combined(lambda inputs: plant_gui_record(inputs, a_fails), confirm_state()),
             a_still_fails,
         )
         cls.c12 = confirm(
             "C12: the debug manifest still fails, the gui record pins another tree",
-            _both(lambda inputs: plant_gui_record(inputs, a_fails, tree_oid=ANOTHER_TREE), confirm_state()),
+            combined(lambda inputs: plant_gui_record(inputs, a_fails, tree_oid=ANOTHER_TREE), confirm_state()),
             a_still_fails,
         )
         cls.c13 = confirm(
             "C13: the gui record still fails, the debug manifest pins another tree",
-            _both(lambda inputs: plant_gui_record(inputs, a_fails), confirm_state(tree_oid=ANOTHER_TREE)),
+            combined(lambda inputs: plant_gui_record(inputs, a_fails), confirm_state(tree_oid=ANOTHER_TREE)),
             a_still_fails,
         )
 
