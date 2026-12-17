@@ -156,10 +156,7 @@ fn bind_substitutes_earlier_positions_into_a_nested_default() {
 fn bind_substitutes_a_written_earlier_position_into_a_nested_default() {
     let params = vec![
         param("A"),
-        defaulted(
-            "B",
-            Type::List(Box::new(Type::TypeParam("A".to_string()))),
-        ),
+        defaulted("B", Type::List(Box::new(Type::TypeParam("A".to_string())))),
     ];
     let sigma = bind_type_args(
         TypeArity::Declared(&params),
@@ -423,9 +420,7 @@ fn sigma_is_concrete_for_concrete_args() {
 #[test]
 fn sigma_is_not_concrete_with_a_type_param_at_any_depth() {
     assert!(!sigma_of(vec![Type::TypeParam("T".to_string())]).is_concrete());
-    assert!(
-        !sigma_of(vec![Type::List(Box::new(Type::TypeParam("T".to_string())))]).is_concrete()
-    );
+    assert!(!sigma_of(vec![Type::List(Box::new(Type::TypeParam("T".to_string())))]).is_concrete());
 }
 
 #[test]

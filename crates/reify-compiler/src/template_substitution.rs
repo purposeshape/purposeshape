@@ -8,7 +8,8 @@ use std::collections::HashMap;
 
 use reify_core::Type;
 
-use crate::type_resolution::{substitute_expr_result_types, substitute_type_params};
+use crate::type_args::substitute_type_params;
+use crate::type_resolution::substitute_expr_result_types;
 use crate::types::{CompiledConstraint, TopologyTemplate, ValueCellDecl};
 
 /// `target`, renamed `name`, with no type parameters left: each one is

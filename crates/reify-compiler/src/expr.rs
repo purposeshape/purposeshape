@@ -82,7 +82,8 @@ use crate::reserved_names::{
 use crate::scope::{ArmMemberMap, AssocFnDispatchCandidate, CompilationScope};
 use crate::source_unit_paths::{self, NotAPath};
 use crate::trajectory_signatures::trajectory_scalar_intrinsic_result_type;
-use crate::type_resolution::{self, EnumTable, resolve_type_name};
+use crate::type_args;
+use crate::type_resolution::{EnumTable, resolve_type_name};
 use crate::type_unification::unify;
 use crate::types::{EntityKind, ValueCellDecl, ValueCellKind, Visibility};
 use crate::units::{
@@ -714,7 +715,7 @@ fn instantiate_return_type<'p>(
                 .with_label(DiagnosticLabel::new(call_span, "conflicting type argument")));
         }
     }
-    let substituted = type_resolution::substitute_type_params(declared_return, &subst);
+    let substituted = type_args::substitute_type_params(declared_return, &subst);
     if matches!(substituted, Type::TypeParam(_) | Type::ScalarParam(_)) {
         return Err(Diagnostic::error(format!(
             "cannot infer type argument(s) for generic call to '{}': \
@@ -2180,10 +2181,8 @@ fn compile_expr_guarded_with_expected_inner(
                     if !is_empty_coll_literal(arg) {
                         continue;
                     }
-                    let param_type_subst = type_resolution::substitute_type_params(
-                        &candidate.params[i].1,
-                        &subst,
-                    );
+                    let param_type_subst =
+                        type_args::substitute_type_params(&candidate.params[i].1, &subst);
 
                     // Classify this empty-coll arg via the 3-state helper and
                     // act on the result directly — no duplicate pattern matching.
@@ -4924,7 +4923,7 @@ fn compile_expr_guarded_with_expected_inner(
                                             .unwrap_or(Type::Error);
                                         // δ #4032: substitute type params with the discriminant's
                                         // resolved args (empty subst = identity for non-generic enums).
-                                        let ty = type_resolution::substitute_type_params(
+                                        let ty = type_args::substitute_type_params(
                                             &declared_ty,
                                             &binder_subst,
                                         );
