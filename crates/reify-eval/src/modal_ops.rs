@@ -233,9 +233,9 @@ pub(crate) struct ModalCoreResult {
     pub(crate) stiffness_matrix_norm: f64,
     /// Diagnostics surfaced by the solve: `W_ModalRigidBodyMode` (a
     /// near-zero / rigid-body mode → possible under-constraint) and
-    /// `W_ModalConvergence` (fewer modes converged than requested). Message-
-    /// based (`code: None`) per design_decision #6; the trampoline forwards
-    /// these into the `ComputeOutcome` (step 14). When `fault` is not
+    /// `W_ModalConvergence` (fewer modes converged than requested), each
+    /// carrying its [`DiagnosticCode`]; the trampoline forwards these into the
+    /// `ComputeOutcome` (step 14). When `fault` is not
     /// [`ModalSolveFault::None`] they also carry the refusal's `Error`.
     pub(crate) diagnostics: Vec<Diagnostic>,
     /// Why the eigensolve returned nothing, when it refused; the trampoline
@@ -344,8 +344,8 @@ pub(crate) fn assemble_modal_km(
 /// mode came back verified.
 ///
 /// ONE template with two optional clauses (a count shortfall, unverified
-/// pairs), so the two facts cannot drift into two templates.  Uncoded, like
-/// every convergence warning before it.
+/// pairs), so the two facts cannot drift into two templates.  Coded
+/// [`DiagnosticCode::ModalConvergence`].
 fn modal_convergence_warning(
     n_returned: usize,
     n_requested: usize,
@@ -364,8 +364,10 @@ fn modal_convergence_warning(
         )
     });
     let clauses: Vec<String> = shortfall.into_iter().chain(unverified).collect();
-    (!clauses.is_empty())
-        .then(|| Diagnostic::warning(format!("W_ModalConvergence: {}", clauses.join(" "))))
+    (!clauses.is_empty()).then(|| {
+        Diagnostic::warning(format!("W_ModalConvergence: {}", clauses.join(" ")))
+            .with_code(DiagnosticCode::ModalConvergence)
+    })
 }
 
 /// Eigensolve over a prebuilt [`ModalAssembly`]: project `K`/`M` to the free-DOF
@@ -493,7 +495,7 @@ pub(crate) fn eigensolve_modal(
         phi_full.push(phi_u);
     }
 
-    // ---- Diagnostics (message-based, code: None; design_decision #6) ------
+    // ---- Diagnostics (one DiagnosticCode per mnemonic; S15 D7) -------------
     let mut diagnostics: Vec<Diagnostic> = Vec::new();
 
     // ---- Enforce the ascending-frequency contract explicitly --------------
@@ -559,9 +561,9 @@ pub(crate) fn eigensolve_modal(
     // because it is a fault; the warning is deliberately not a fourth arm.
     match fault {
         ModalSolveFault::None => {}
-        // The `W_ModalRigidBodyMode` prefix is deliberate: the model IS
-        // under-constrained, and existing assertions and consumer grouping keys
-        // key on it. The companion `Error` is what makes the outcome impossible
+        // The `ModalRigidBodyMode` code is deliberate: the model IS
+        // under-constrained, and consumer grouping keys on that code. The
+        // companion `Error` is what makes the outcome impossible
         // to walk past — unlike every other rigid-body warning this one has NO
         // frequencies behind it, and stdlib `first_frequency` reads an
         // out-of-bounds `result.modes[0]` as a silent `Undef`, so a warning
@@ -572,7 +574,8 @@ pub(crate) fn eigensolve_modal(
                  under-constrained) and n_free = {n_free} exceeds the \
                  dense-fallback ceiling {DENSE_FALLBACK_MAX_DIM}; no modes were \
                  computed. Add supports that remove all six rigid-body modes."
-            )));
+            ))
+            .with_code(DiagnosticCode::ModalRigidBodyMode));
             diagnostics.push(Diagnostic::error(format!(
                 "E_ModalNoModesComputed: the modal solve returned NO modes \
                  (n_free = {n_free}, K_free singular above the dense-fallback \
@@ -580,7 +583,8 @@ pub(crate) fn eigensolve_modal(
                  this result — `first_frequency`, `mode_frequency` — is Undef. \
                  This is a failed solve, not a result with rigid-body modes in \
                  it. Add supports that remove all six rigid-body modes."
-            )));
+            ))
+            .with_code(DiagnosticCode::ModalNoModesComputed));
         }
         // The one shared template (`shift_diagnostics`), never a second
         // wording: two drifting messages for one condition is the SPOT
@@ -839,6 +843,7 @@ fn non_finite_frequency_diagnostic(n_modes: usize) -> Diagnostic {
          the eigensolve (e.g. an ill-conditioned or non-PSD stiffness/mass \
          assembly) — treat this result's mode ordering as unverified."
     ))
+    .with_code(DiagnosticCode::ModalNonFiniteFrequency)
 }
 
 /// The [`ModalCoreResult::diagnostics`] entry pushed for a per-mode `ω ≈ 0`, one
@@ -860,13 +865,13 @@ fn non_finite_frequency_diagnostic(n_modes: usize) -> Diagnostic {
 /// not to add supports. Without the clause this warning sends the author to fix
 /// the one thing that is not broken.
 ///
-/// The σ = 0 rendering is today's, BYTE FOR BYTE — every existing caller and
-/// assertion keyed on this message reads the unshifted path — so the
-/// `W_ModalRigidBodyMode:` prefix (a consumer grouping key, and the anchor for
-/// β's negative assertions), the `{omega:.3e}` / `{tol:.1e}` formats and the
-/// clause order all stay put. No [`DiagnosticCode`] is attached and the severity
-/// stays `Warning`: this is not one of α's three codes, and inventing a fourth
-/// is out of scope.
+/// The σ = 0 rendering is today's, BYTE FOR BYTE — every existing rendering
+/// assertion reads the unshifted path — so the `W_ModalRigidBodyMode:` prefix,
+/// the `{omega:.3e}` / `{tol:.1e}` formats and the clause order all stay put.
+/// The severity stays `Warning` at every σ, and the diagnostic carries
+/// [`DiagnosticCode::ModalRigidBodyMode`] (S15 D7: one code per modal
+/// mnemonic), the consumer grouping key and the anchor for β's negative
+/// assertions.
 ///
 /// `sigma` is the shift ACTUALLY USED — [`EigenSolverResult::shift`], never the
 /// requested [`EigenSolverOptions::sigma`]. Same rule, and for the same reason,
@@ -890,6 +895,7 @@ fn rigid_body_mode_diagnostic(mode_index: usize, omega: f64, tol: f64, sigma: f6
          ω = {omega:.3e} rad/s (≤ {tol:.1e}); the model \
          may be under-constrained (rigid-body or spurious mode).{shift_note}"
     ))
+    .with_code(DiagnosticCode::ModalRigidBodyMode)
 }
 
 /// Whether a `W_ShiftSkippedModes` window claim would describe a result that
@@ -1159,8 +1165,8 @@ fn modal_failure(diagnostics: Vec<Diagnostic>) -> ComputeOutcome {
 /// Returns `Ok(density)` for a positive `density` scalar (expected dimension
 /// `MASS_DENSITY`; read in SI = kg/m³). Otherwise returns `Err(outcome)`, where
 /// `outcome` is a [`ComputeOutcome::Failed`] carrying an `E_ModalNoMassMatrix`
-/// `Error` diagnostic — the trampoline forwards this verbatim (step 14).
-/// Message-based diagnostic (`code: None`) per design_decision #6.
+/// `Error` diagnostic coded [`DiagnosticCode::ModalNoMassMatrix`] — the
+/// trampoline forwards this verbatim (step 14).
 ///
 /// The dimension tag is intentionally NOT asserted here (the guard predicate is
 /// "missing or ≤ 0", mirroring buckling's permissive `Scalar { si_value, .. }`
@@ -1203,7 +1209,8 @@ fn no_mass_matrix_outcome() -> ComputeOutcome {
          (`density` missing or ≤ 0), so the consistent mass matrix M cannot be \
          assembled and the free-vibration eigenproblem Kφ = λMφ is undefined; \
          the modal solve fails.",
-    );
+    )
+    .with_code(DiagnosticCode::ModalNoMassMatrix);
     modal_failure(vec![diagnostic])
 }
 
@@ -1224,7 +1231,7 @@ fn material_type_name(val: &Value) -> &str {
 /// `E_ModalDampingMaterialNotDamped` `Error` diagnostic.
 ///
 /// Fourth member of this file's eval-time-precondition-failure family, copying
-/// [`no_mass_matrix_outcome`]'s shape exactly (message-prefix code, a
+/// [`no_mass_matrix_outcome`]'s shape exactly (a coded `Error`, a
 /// [`modal_failure`] outcome, short-circuit return placed before the expensive
 /// work).
 ///
@@ -1237,7 +1244,7 @@ fn material_type_name(val: &Value) -> &str {
 /// frequencies for a solve the author explicitly mis-configured; that is the
 /// intended pressure toward the one-line fix the message names.
 fn material_not_damped_outcome(material_type_name: &str) -> ComputeOutcome {
-    let diagnostic = Diagnostic::error(format!(
+    let message = format!(
         "E_ModalDampingMaterialNotDamped: the material `{material_type_name}` \
          carries no usable hysteretic loss factor (`loss_factor` missing, \
          non-numeric, negative or non-finite), but \
@@ -1253,7 +1260,9 @@ fn material_not_damped_outcome(material_type_name: &str) -> ComputeOutcome {
          `NoDamping()`, neither of which needs one. The solve fails rather \
          than returning modes with `damping_ratio = 0`, because a silent zero \
          would be indistinguishable from a genuinely undamped model."
-    ));
+    );
+    let diagnostic =
+        Diagnostic::error(message).with_code(DiagnosticCode::ModalDampingMaterialNotDamped);
     modal_failure(vec![diagnostic])
 }
 
@@ -2319,10 +2328,9 @@ pub fn solve_mechanism_modal_trampoline(
 
 /// Build the failed outcome for a `ForcingTimeHistory` that carries no usable
 /// sources (`sources` empty or absent): an `E_TransientForcingMissing` `Error`
-/// diagnostic — no transient was integrated. The transient twin of
-/// [`no_mass_matrix_outcome`]; message-based diagnostic (`code: None`) per
-/// design_decision #6, and no warm state is donated (ι owns fn+dispatch;
-/// caching is λ's job).
+/// diagnostic coded [`DiagnosticCode::TransientForcingMissing`] — no transient
+/// was integrated. The transient twin of [`no_mass_matrix_outcome`]; no warm
+/// state is donated (ι owns fn+dispatch; caching is λ's job).
 ///
 /// The `ForcingTimeHistory` ctor's `sources.count > 0` constraint
 /// (`modal_analysis.ri`) catches the common case at construction, so an e2e
@@ -2333,15 +2341,15 @@ fn forcing_missing_outcome() -> ComputeOutcome {
         "E_TransientForcingMissing: the forcing time-history carries no sources \
          (`sources` empty or absent), so there is no load to project onto the \
          modes and the mode-superposition transient is undefined.",
-    );
+    )
+    .with_code(DiagnosticCode::TransientForcingMissing);
     modal_failure(vec![diagnostic])
 }
 
 /// Build the failed outcome for an Undef `modal_result` input (absent inputs
-/// read as Undef): an `E_TransientModalResultMissing` `Error` diagnostic — no
-/// transient was integrated. Mirrors [`forcing_missing_outcome`]; message-based
-/// diagnostic (`code: None`) per design_decision #6, and no warm state is
-/// donated.
+/// read as Undef): an `E_TransientModalResultMissing` `Error` diagnostic coded
+/// [`DiagnosticCode::TransientModalResultMissing`] — no transient was
+/// integrated. Mirrors [`forcing_missing_outcome`]; no warm state is donated.
 ///
 /// An Undef input has no modes to superpose: without this guard the per-mode
 /// loop would run zero times into a structurally valid but all-zero result.
@@ -2353,7 +2361,8 @@ fn modal_result_missing_outcome() -> ComputeOutcome {
         "E_TransientModalResultMissing: the `modal_result` input is Undef, so \
          there are no modes to superpose and the mode-superposition transient \
          is undefined.",
-    );
+    )
+    .with_code(DiagnosticCode::TransientModalResultMissing);
     modal_failure(vec![diagnostic])
 }
 
@@ -2843,7 +2852,8 @@ pub(crate) fn run_transient_response(
                      degenerate (t_start = {t_start}, t_end = {t_end}, dt = {dt}); a \
                      uniform time grid requires dt > 0 and t_end ≥ t_start, so no \
                      timesteps were generated.",
-                ));
+                ))
+                .with_code(DiagnosticCode::TransientTimeGridDegenerate);
                 return TransientTrampolineRun {
                     outcome: modal_failure(vec![diagnostic]),
                     reused_setup: false,
@@ -3274,9 +3284,8 @@ fn plan_modal_damping(
         // producer and with itself. The numbers are unchanged; only the silence
         // is (INV-SF-3).
         //
-        // Distinct code from `W_ModalDampingUnsupportedExtra`, and deliberately
-        // NOT a prefix of it, so a `contains` assertion cannot conflate the two
-        // altitudes.
+        // Distinct code from `ModalDampingUnsupportedExtra`, so a code
+        // assertion cannot conflate the two altitudes.
         DampingKind::Unsupported(type_name) => (
             UNDAMPED,
             vec![Diagnostic::warning(format!(
@@ -3289,7 +3298,8 @@ fn plan_modal_damping(
                  `RayleighDamping(alpha, beta)` (ζ = (α + β·ω²)/(2·ω)) and \
                  `MaterialDamping(extra)` (ζ = ½·(Σ_e η_e·SE_e)/(Σ_e SE_e) + \
                  ζ_extra) are honored on this path."
-            ))],
+            ))
+            .with_code(DiagnosticCode::ModalDampingUnsupportedDescriptor)],
         ),
         DampingKind::Material { extra } => {
             // THE conformance decision, made here and nowhere else: a material
@@ -3346,7 +3356,8 @@ fn plan_modal_damping(
                          companion\". Note that nesting `MaterialDamping` inside \
                          `extra` is not a defined composition — a descriptor cannot \
                          compose additively with itself."
-                    )));
+                    ))
+                    .with_code(DiagnosticCode::ModalDampingUnsupportedExtra));
                     (0.0, 0.0)
                 }
             };
@@ -3644,7 +3655,7 @@ fn pinned_end_face_realization_diagnostics(
                  would drop."
             )
         };
-        out.push(Diagnostic::info(message));
+        out.push(Diagnostic::info(message).with_code(DiagnosticCode::ModalPinnedFaceRealization));
     }
     out
 }
@@ -6814,8 +6825,8 @@ mod tests {
     /// `E_ModalNoMassMatrix` Error when the material carries no usable
     /// `density` (missing or ≤ 0), rather
     /// than panicking or assembling/eigensolving. A positive density passes the
-    /// guard and yields `Ok(density)` (PRD diagnostics; design_decision #6:
-    /// message-based, `code: None`).
+    /// guard and yields `Ok(density)` (PRD diagnostics; the Error carries
+    /// [`DiagnosticCode::ModalNoMassMatrix`]).
     ///
     /// RED: `require_mass_density` is absent until step 12.
     #[test]
