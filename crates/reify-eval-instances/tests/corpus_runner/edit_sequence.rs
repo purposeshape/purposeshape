@@ -112,7 +112,8 @@ pub fn edit_sequence(entry: &LoadedEntry) -> Result<EditSequence, Problem> {
     let rows: Vec<_> = steps(entry)
         .flat_map(|after_edit| rows_at(entry, after_edit).0)
         .collect();
-    let row_paths = demanded(&rows);
+    let demanded_paths = demanded(&rows);
+    let row_paths: Vec<&InstancePath> = demanded_paths.iter().collect();
     let programs = iter::once(&file.text)
         .chain(&texts)
         .zip(steps(entry))

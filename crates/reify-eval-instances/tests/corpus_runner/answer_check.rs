@@ -87,7 +87,12 @@ pub fn mismatch(form: &Form, answer: &HostAnswer) -> Option<String> {
             return not_yet(Need::Objective.owner());
         }
         Form::Decision(_) => return not_yet(Need::Reference.owner()),
-        Form::Counts(_) | Form::Ties(_) => return not_yet(Need::Counts.owner()),
+        Form::Counts(_) | Form::Ties(_) => {
+            return Some(format!(
+                "a {form:?} row is not one answer's to meet: relation_check compares it against \
+                 the relation its owner's `problem` carries"
+            ));
+        }
         Form::Gap(_) | Form::AffectedBy(_) => return not_yet(Need::GapOrigins.owner()),
         Form::Groups(_) => return not_yet(Need::Groups.owner()),
         Form::Measure(_) => return not_yet(Need::Measure.owner()),

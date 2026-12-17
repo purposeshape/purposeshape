@@ -4,30 +4,293 @@
 //! neither is one answer's: each is compared against the relation its
 //! owner's `problem` carries.
 
-use reify_core::InstancePath;
+use reify_core::{InstancePath, PathStep};
+use reify_eval_instances::HostAnswer;
+use reify_eval_instances::affect::{Input, ProblemRelation, Reach, Reached};
 
 use crate::evaluate_step::Answers;
 use crate::relation_forms::{Counts, Ties};
 
-/// The `problem` paths a `counts` or `ties` row at `path` reads.
-pub fn problem_paths(_path: &InstancePath, _constraints: &[&InstancePath]) -> Vec<InstancePath> {
-    Vec::new()
+/// The `problem` paths a `counts` or `ties` row at `path`, naming
+/// `constraints`, reads: its owner's, and, for a constraint more than one
+/// level below the owner, that of each instance on the way to the one
+/// whose own constraint it is, whose parent names it.
+pub fn problem_paths(path: &InstancePath, constraints: &[&InstancePath]) -> Vec<InstancePath> {
+    let Some(owner) = owner_of(path) else {
+        return Vec::new();
+    };
+    let mut paths = vec![problem_of(&owner)];
+    for constraint in constraints {
+        let Some(below) = below_owner(&owner, constraint) else {
+            continue;
+        };
+        for end in instances_on_the_way(below) {
+            let at = InstancePath::from_steps(
+                owner.root().clone(),
+                owner.steps().iter().chain(&below[..end]).cloned().collect(),
+            )
+            .unwrap_or_else(|error| panic!("a prefix of `{constraint}` is a path: {error}"));
+            let problem = problem_of(&at);
+            if !paths.contains(&problem) {
+                paths.push(problem);
+            }
+        }
+    }
+    paths
 }
 
 /// How the relation misses the `counts` row at `path`; none where it meets
 /// it.
-pub fn counts_mismatch(
-    _path: &InstancePath,
-    _counts: &Counts,
-    _answers: &Answers,
-) -> Option<String> {
-    Some("not compared".to_owned())
+pub fn counts_mismatch(path: &InstancePath, counts: &Counts, answers: &Answers) -> Option<String> {
+    let reach = match unknown_reach(path, answers) {
+        Ok((_, _, reach)) => reach,
+        Err(why) => return Some(why),
+    };
+    let owner = owner_of(path).expect("an unknown's reach was read, so it has an owner");
+    let mut missed = Vec::new();
+    for (constraint, expected) in counts
+        .constraints
+        .iter()
+        .map(|constraint| (constraint, true))
+        .chain(counts.not.iter().map(|constraint| (constraint, false)))
+    {
+        match counts_for(&reach, &owner, constraint, answers) {
+            Ok(found) if found == expected => {}
+            Ok(found) => missed.push(format!(
+                "`{constraint}` {} for it",
+                if found { "counts" } else { "does not count" }
+            )),
+            Err(why) => missed.push(why),
+        }
+    }
+    (!missed.is_empty()).then(|| {
+        format!(
+            "the relation of `{}` misses the counts row: {}",
+            problem_of(&owner),
+            missed.join("; ")
+        )
+    })
 }
 
 /// How the relation misses the `ties` row at `path`; none where it meets
 /// it.
-pub fn ties_mismatch(_path: &InstancePath, _ties: &Ties, _answers: &Answers) -> Option<String> {
-    Some("not compared".to_owned())
+pub fn ties_mismatch(path: &InstancePath, ties: &Ties, answers: &Answers) -> Option<String> {
+    let (owner, relation) = match owner_relation(path, answers) {
+        Ok(read) => read,
+        Err(why) => return Some(why),
+    };
+    let last: Vec<PathStep> = path.steps().last().cloned().into_iter().collect();
+    let Some(group) = relation.groups.iter().find(|group| {
+        group
+            .unknowns
+            .iter()
+            .any(|unknown| unknown.typed().as_slice() == last.as_slice())
+    }) else {
+        return Some(format!(
+            "`{}` lists no unknown `{path}` in a group",
+            problem_of(&owner)
+        ));
+    };
+    let grouped: Vec<InstancePath> = group
+        .unknowns
+        .iter()
+        .map(|unknown| joined(&owner, &unknown.typed()))
+        .collect();
+    let mut missed = Vec::new();
+    let same_set = grouped.len() == ties.unknowns.len()
+        && ties
+            .unknowns
+            .iter()
+            .all(|unknown| grouped.contains(unknown));
+    if !same_set {
+        missed.push(format!(
+            "its group is {}, not {}",
+            listed(&grouped),
+            listed(&ties.unknowns)
+        ));
+    }
+    for by in &ties.by {
+        let mut tied = 0;
+        for unknown in &group.unknowns {
+            let Some(reach) = relation.of_unknown(unknown) else {
+                continue;
+            };
+            match counts_for(reach, &owner, by, answers) {
+                Ok(true) => tied += 1,
+                Ok(false) => {}
+                Err(why) => missed.push(why),
+            }
+        }
+        if tied < 2 {
+            missed.push(format!("`{by}` counts for {tied} of its group's unknowns"));
+        }
+    }
+    (!missed.is_empty()).then(|| {
+        format!(
+            "the relation of `{}` misses the ties row: {}",
+            problem_of(&owner),
+            missed.join("; ")
+        )
+    })
+}
+
+/// The owner of the unknown at `path`: its path less its last step, a
+/// member or an `auto` site; none for any other path.
+fn owner_of(path: &InstancePath) -> Option<InstancePath> {
+    let (last, before) = path.steps().split_last()?;
+    matches!(last, PathStep::Member(_) | PathStep::Auto(_))
+        .then(|| InstancePath::from_steps(path.root().clone(), before.to_vec()).ok())
+        .flatten()
+}
+
+fn problem_of(instance: &InstancePath) -> InstancePath {
+    instance
+        .then(PathStep::Problem)
+        .unwrap_or_else(|error| panic!("`{instance}` has a problem: {error}"))
+}
+
+fn joined(instance: &InstancePath, steps: &[PathStep]) -> InstancePath {
+    InstancePath::from_steps(
+        instance.root().clone(),
+        instance.steps().iter().chain(steps).cloned().collect(),
+    )
+    .unwrap_or_else(|error| panic!("a step below `{instance}` is a path: {error}"))
+}
+
+fn listed(paths: &[InstancePath]) -> String {
+    let texts: Vec<String> = paths.iter().map(|path| format!("`{path}`")).collect();
+    format!("[{}]", texts.join(", "))
+}
+
+/// The steps of `path` below `instance`; none where it is not below it.
+fn below_owner<'p>(instance: &InstancePath, path: &'p InstancePath) -> Option<&'p [PathStep]> {
+    (path.root() == instance.root() && path.steps().starts_with(instance.steps()))
+        .then(|| &path.steps()[instance.steps().len()..])
+}
+
+/// The lengths of the prefixes of `below`, a constraint's steps below an
+/// owner, that end an instance on the way to the constraint's own
+/// instance, that one left out: each instance is a member, with a made
+/// site or an element after it, or a connector.
+fn instances_on_the_way(below: &[PathStep]) -> Vec<usize> {
+    let mut ends = Vec::new();
+    let mut at = 0;
+    while at < below.len() {
+        match &below[at] {
+            PathStep::Member(_) => {
+                at += 1;
+                while matches!(
+                    below.get(at),
+                    Some(PathStep::Made(_) | PathStep::Element(_))
+                ) {
+                    at += 1;
+                }
+                ends.push(at);
+            }
+            PathStep::Connect(_) => {
+                at += 1;
+                ends.push(at);
+            }
+            _ => break,
+        }
+    }
+    ends.pop();
+    ends
+}
+
+/// The relation the problem of `path`'s owner carries, or why it cannot
+/// be read.
+fn owner_relation(
+    path: &InstancePath,
+    answers: &Answers,
+) -> Result<(InstancePath, ProblemRelation), String> {
+    let owner = owner_of(path).ok_or_else(|| format!("`{path}` is no unknown's path"))?;
+    let relation = relation_at(&owner, answers)?;
+    Ok((owner, relation))
+}
+
+/// The relation of the instance at `instance`, read from its problem's
+/// answer.
+fn relation_at(instance: &InstancePath, answers: &Answers) -> Result<ProblemRelation, String> {
+    let problem = problem_of(instance);
+    match answers.get(&problem) {
+        Some(Ok(HostAnswer::Problem(answer))) => Ok(answer.relation.clone()),
+        Some(Ok(other)) => Err(format!(
+            "`{problem}` answered {other:?}, so its relation cannot be read"
+        )),
+        Some(Err(error)) => Err(format!("`{problem}` cannot be asked: {error}")),
+        None => Err(format!("`{problem}` was not asked")),
+    }
+}
+
+/// The owner, its relation and the reach of the unknown at `path`.
+fn unknown_reach(
+    path: &InstancePath,
+    answers: &Answers,
+) -> Result<(InstancePath, ProblemRelation, Reach), String> {
+    let (owner, relation) = owner_relation(path, answers)?;
+    let last = path
+        .steps()
+        .last()
+        .expect("an unknown's path has a last step");
+    let reach = relation
+        .unknowns
+        .iter()
+        .find(|listed| listed.unknown.typed() == std::slice::from_ref(last))
+        .map(|listed| listed.reach.clone())
+        .ok_or_else(|| format!("`{}` lists no unknown `{path}`", problem_of(&owner)))?;
+    Ok((owner, relation, reach))
+}
+
+/// Whether `constraint` counts for what reaches `reach` from the instance
+/// at `at`: named there, inside an instance reached whole, or, for one
+/// further down, through the inputs of an instance below, by that
+/// instance's own relation. A constraint of an instance below's own is
+/// named where it counts, so it is not looked for in that instance.
+fn counts_for(
+    reach: &Reach,
+    at: &InstancePath,
+    constraint: &InstancePath,
+    answers: &Answers,
+) -> Result<bool, String> {
+    let Some(below) = below_owner(at, constraint) else {
+        return Err(format!("`{constraint}` is not below `{at}`"));
+    };
+    if reach.constraints.iter().any(|named| named.typed() == below) {
+        return Ok(true);
+    }
+    for reached in &reach.below {
+        if !below.starts_with(&reached.steps) {
+            continue;
+        }
+        let inputs = match &reached.reached {
+            Reached::Whole => return Ok(true),
+            Reached::Inputs(inputs) => inputs,
+        };
+        let rest = &below[reached.steps.len()..];
+        if !starts_an_instance(rest) {
+            continue;
+        }
+        let child = joined(at, &reached.steps);
+        let relation = relation_at(&child, answers)?;
+        for input in inputs {
+            if let Some(inner) = relation.of_input(&Input::Parameter(input.clone()))
+                && counts_for(inner, &child, constraint, answers)?
+            {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
+}
+
+/// Whether `steps` go into an instance below before reaching a
+/// constraint: a member or a connector first.
+fn starts_an_instance(steps: &[PathStep]) -> bool {
+    matches!(
+        steps.first(),
+        Some(PathStep::Member(_) | PathStep::Connect(_))
+    )
 }
 
 #[cfg(test)]
