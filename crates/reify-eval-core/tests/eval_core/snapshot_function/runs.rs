@@ -1199,13 +1199,14 @@ mod tests {
             filed: 2,
             fresh: 2,
         };
-        let clean = KindRuns::logged(Cell::ID, 2, logged, displays);
+        let clean = KindRuns::logged(Cell::ID, 2, logged, displays).expect("the log is clean");
         assert_eq!(completed_without_filing(at_rest(clean), false), None);
         assert_eq!(run_lost(clean), None);
         assert_eq!(not_the_bodies_needed(at_rest(clean), false), None);
         assert_eq!(alive_while_quiet(clean), None);
 
-        let unreported = KindRuns::logged(Cell::ID, 2, logged, DisplayRuns::default());
+        let unreported = KindRuns::logged(Cell::ID, 2, logged, DisplayRuns::default())
+            .expect("no display run is counted past the log");
         let expected = Fault::CompletedWithoutFiling {
             kind: Cell::ID,
             completed: 3,
@@ -1216,6 +1217,30 @@ mod tests {
             completed_without_filing(at_rest(unreported), false),
             expected,
         );
+    }
+
+    /// One cell completion in the log, against two display runs of cell
+    /// the core counted run to their end: the log cannot give the body
+    /// completions, and R2 names both numbers.
+    #[test]
+    fn display_runs_counted_past_the_log_s_completions_break_r2_naming_both_numbers() {
+        let logged = RunCounts {
+            polled: 1,
+            completed: 1,
+            failed_outside: 0,
+            dropped: 0,
+        };
+        let displays = DisplayRuns {
+            started: 2,
+            ran_to_end: 2,
+        };
+        let expected = Fault::CompletionsPastTheLog {
+            kind: Cell::ID,
+            logged: 1,
+            ran_to_end: 2,
+        };
+        let found = KindRuns::logged(Cell::ID, 2, logged, displays);
+        assert_breaks(Rule::R2, found.err(), expected);
     }
 
     #[test]
