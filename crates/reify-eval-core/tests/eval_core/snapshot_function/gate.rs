@@ -1562,7 +1562,8 @@ fn a_slow_node_read_by_a_cell_walked_with_a_fault() {
 /// request ended. The section of request 1's slow body spends the fault,
 /// and its body is dropped at the End before the result is delivered, so
 /// no body failed outside the inputs and no slow completion is taken out
-/// of R2's count.
+/// of R2's count. It requires a run dropped for a cause, so that it reds
+/// where the session no longer drops the run that spent the fault.
 #[test]
 fn a_fault_spent_by_the_run_of_an_ended_request_takes_no_slow_completion_away() {
     let mut walk = a_slow_node_read_by_a_cell_with_a_fault().walk;
@@ -1582,5 +1583,5 @@ fn a_fault_spent_by_the_run_of_an_ended_request_takes_no_slow_completion_away() 
         },
     ];
     walk.longest = 0;
-    GateWalk::new(walk, &[]).walked();
+    GateWalk::new(walk, &[Count::DroppedForACause]).walked();
 }
