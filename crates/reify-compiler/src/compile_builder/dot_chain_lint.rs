@@ -427,4 +427,59 @@ mod tests {
             result
         );
     }
+    /// The annotation args of a `structure def` nested in a purpose are walked,
+    /// like a top-level structure's.
+    ///
+    /// The grammar attaches annotations only to top-level declarations, so the
+    /// annotation is parsed on a top-level donor and moved onto the nested
+    /// structure: a hand-built AST shape, pinned so the walk cannot silently
+    /// drop a nested structure's annotations.
+    #[test]
+    fn lint_module_walks_the_annotations_of_a_structure_nested_in_a_purpose() {
+        use reify_ast::Declaration;
+        use reify_core::{ModulePath, Severity};
+
+        let source = "@deprecated(a.b.c.d.e)
+structure def Donor { }
+purpose P(subject : Structure) {
+    structure def Inner { let v = 0 }
+}";
+        let mut parsed = reify_syntax::parse(source, ModulePath::single("test"));
+        assert!(
+            parsed.errors.is_empty(),
+            "fixture must parse cleanly, got {:?}",
+            parsed.errors
+        );
+        let annotations = match parsed.declarations.as_mut_slice() {
+            [Declaration::Structure(donor), Declaration::Purpose(p)] => {
+                assert_eq!(
+                    donor.annotations.len(),
+                    1,
+                    "NON-VACUITY: the donor must carry the deep-chain annotation"
+                );
+                assert_eq!(
+                    p.structures.len(),
+                    1,
+                    "NON-VACUITY: the purpose must hold the nested structure"
+                );
+                std::mem::take(&mut donor.annotations)
+            }
+            other => panic!("expected [Structure, Purpose], got {other:#?}"),
+        };
+        parsed.declarations.remove(0);
+        let Declaration::Purpose(p) = &mut parsed.declarations[0] else {
+            unreachable!()
+        };
+        p.structures[0].annotations = annotations;
+
+        let mut diagnostics: Vec<Diagnostic> = Vec::new();
+        lint_module(&parsed, &mut diagnostics);
+        assert_eq!(
+            diagnostics.len(),
+            1,
+            "the nested structure's annotation arg must be linted once, got: {diagnostics:?}"
+        );
+        assert_eq!(diagnostics[0].code, Some(DiagnosticCode::DeepDotChain));
+        assert_eq!(diagnostics[0].severity, Severity::Warning);
+    }
 }

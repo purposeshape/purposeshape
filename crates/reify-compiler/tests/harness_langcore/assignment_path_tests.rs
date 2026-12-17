@@ -97,6 +97,13 @@ structure def Mid { sub leaf : Leaf }
 }",
             "leaf.w",
         ),
+        (
+            "structure nested in a purpose",
+            "purpose P(subject : Structure) {
+    structure def S { sub m : Mid { leaf.t = 4mm } }
+}",
+            "leaf.t",
+        ),
     ] {
         let source = format!("{PREAMBLE}{body}\n");
         let module = compile_source_with_stdlib(&source);
