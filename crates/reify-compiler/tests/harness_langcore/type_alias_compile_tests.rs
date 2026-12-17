@@ -5,7 +5,7 @@
 //! and integration with existing type resolution paths.
 
 use reify_compiler::CompiledTypeAlias;
-use reify_core::{ContentHash, Diagnostic, SourceSpan, Type};
+use reify_core::{ContentHash, Diagnostic, DiagnosticCode, SourceSpan, Type};
 use reify_test_support::{
     compile_source, compile_source_named, compile_source_with_prelude, errors_only,
 };
@@ -1055,10 +1055,11 @@ fn first_label_text<'a>(source: &'a str, diagnostic: &Diagnostic) -> Option<&'a 
     source.get(span.start as usize..span.end as usize)
 }
 
-/// Assert `errs` hold exactly one alias-arity error — one naming `P` and
-/// stating `counts` (e.g. `expects 1 type argument(s), got 2`) — and that its
-/// first label covers `anchor` in `source`: the written use that triggered the
-/// instantiation, in the module the diagnostic will be rendered against.
+/// Assert `errs` hold exactly one alias-arity error — the coded
+/// `E_TYPE_ARG_ARITY` error naming the alias `P` and stating `counts` (e.g.
+/// `expects 1 type argument(s), got 2`) — and that its first label covers
+/// `anchor` in `source`: the written use that triggered the instantiation, in
+/// the module the diagnostic will be rendered against.
 fn assert_sole_arity_error_covers(errs: &[&Diagnostic], source: &str, counts: &str, anchor: &str) {
     let arity_errs: Vec<&Diagnostic> = errs
         .iter()
@@ -1068,8 +1069,16 @@ fn assert_sole_arity_error_covers(errs: &[&Diagnostic], source: &str, counts: &s
     let [arity_err] = arity_errs.as_slice() else {
         panic!("expected exactly one arity diagnostic; got: {errs:?}");
     };
+    assert_eq!(
+        arity_err.code,
+        Some(DiagnosticCode::TypeArgArity),
+        "the alias arity error must carry the TypeArgArity code; got: {arity_err:?}"
+    );
     assert!(
-        arity_err.message.contains("'P'") && arity_err.message.contains(counts),
+        arity_err
+            .message
+            .starts_with("E_TYPE_ARG_ARITY: type alias 'P'")
+            && arity_err.message.contains(counts),
         "expected an arity error naming P and stating `{counts}`; got: {errs:?}"
     );
     assert_eq!(
@@ -1205,7 +1214,7 @@ fn prelude_direct_alias_arity_mismatch_is_anchored_in_the_consumer_source() {
 }
 
 // An alias with defaulted params accepts a RANGE of argument counts
-// (`required..=total`, reported as `N-M`) rather than one exact count, so the
+// (`required..=total`, reported as `N to M`) rather than one exact count, so the
 // nested path's range logic is only reached by a nested alias that has defaults.
 
 /// `P<A, B = Int>` takes one or two arguments, so the nested `P<X>` is in range:
@@ -1241,7 +1250,7 @@ fn nested_alias_with_defaulted_param_accepts_the_in_range_arity() {
     );
 }
 
-/// One argument past `P<A, B = Int>`'s total: reported as the `1-2` range.
+/// One argument past `P<A, B = Int>`'s total: reported as the `1 to 2` range.
 #[test]
 fn nested_alias_with_defaulted_param_reports_excess_arity_as_a_range() {
     let source = r#"
@@ -1255,13 +1264,13 @@ fn nested_alias_with_defaulted_param_reports_excess_arity_as_a_range() {
     assert_sole_arity_error_covers(
         &errors_only(&module),
         source,
-        "expects 1-2 type argument(s), got 3",
+        "expects 1 to 2 type argument(s), got 3",
         "Q<Int>",
     );
 }
 
 /// One argument short of `P<A, B, C = Int>`'s required two: reported as the
-/// `2-3` range, so the lower bound counts only the params without defaults.
+/// `2 to 3` range, so the lower bound counts only the params without defaults.
 #[test]
 fn nested_alias_with_defaulted_param_reports_missing_arity_as_a_range() {
     let source = r#"
@@ -1275,7 +1284,7 @@ fn nested_alias_with_defaulted_param_reports_missing_arity_as_a_range() {
     assert_sole_arity_error_covers(
         &errors_only(&module),
         source,
-        "expects 2-3 type argument(s), got 1",
+        "expects 2 to 3 type argument(s), got 1",
         "Q<Int>",
     );
 }

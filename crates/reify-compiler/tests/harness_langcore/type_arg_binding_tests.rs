@@ -184,3 +184,60 @@ fn self_referential_default_terminates() {
         other => panic!("expected an Applied A, got {other:?}"),
     }
 }
+
+// ─── Alias arity (A1/A2): one coded error, no `unresolved type` cascade ───────
+
+const NESTED_ALIAS_ARITY: &str =
+    include_str!("../../../../tests/prd-gate/fixtures/gicb_alpha_nested_alias_arity.ri");
+
+/// The text of `source` that `diagnostic`'s first label covers.
+fn first_label_text<'a>(source: &'a str, diagnostic: &Diagnostic) -> Option<&'a str> {
+    let span = diagnostic.labels.first()?.span;
+    source.get(span.start as usize..span.end as usize)
+}
+
+// (a) The fixture: `type Q<X> = P<X, X>` used as `Q<Int>` names the inner alias
+// and the counts, once, at the use.
+#[test]
+fn nested_alias_arity_is_one_coded_error_at_the_use() {
+    let module = compile_source(NESTED_ALIAS_ARITY);
+    assert_sole_arity_error(
+        &module,
+        "E_TYPE_ARG_ARITY: type alias 'P' expects 1 type argument(s), got 2",
+    );
+    let err = errors(&module)[0];
+    assert_eq!(first_label_text(NESTED_ALIAS_ARITY, err), Some("Q<Int>"));
+    assert_eq!(cell_type(&module, "S", "q"), &Type::Error);
+}
+
+// (b) The direct spelling reports the same coded error.
+#[test]
+fn direct_alias_arity_is_one_coded_error() {
+    let source = "\
+        type P<T> = List<T>\n\
+        structure def S { param q : P<Int, Int> }\n";
+    let module = compile_source(source);
+    assert_sole_arity_error(
+        &module,
+        "E_TYPE_ARG_ARITY: type alias 'P' expects 1 type argument(s), got 2",
+    );
+    assert_eq!(cell_type(&module, "S", "q"), &Type::Error);
+}
+
+// (d) A non-parametric alias whose body has an arity error reports it at its
+// definition: the alias DFS surfaces its body's diagnostics.
+#[test]
+fn non_parametric_alias_body_arity_is_reported_at_the_definition() {
+    let source = "\
+        type P<T> = List<T>\n\
+        type Bad = P<Int, Int>\n";
+    let module = compile_source(source);
+    assert_sole_arity_error(
+        &module,
+        "E_TYPE_ARG_ARITY: type alias 'P' expects 1 type argument(s), got 2",
+    );
+    assert_eq!(
+        first_label_text(source, errors(&module)[0]),
+        Some("P<Int, Int>")
+    );
+}
