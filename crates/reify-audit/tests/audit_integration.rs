@@ -9,12 +9,12 @@
 //! part of those paths). To make the substring `audit_integration::tests`
 //! resolve, the file body is wrapped in
 //! `mod audit_integration { mod tests { ... } }` so each test's path
-//! becomes `audit_integration::tests::<name>` — matching the p5.rs/p1.rs/p2.rs
-//! convention.
+//! becomes `audit_integration::tests::<name>` — matching the
+//! `tests/p5_*.rs`/p1.rs/p2.rs convention.
 //!
 //! ## Relationship to per-detector test files
 //!
-//! `tests/p5.rs`, `tests/p1.rs`, and `tests/p2.rs` are the authoritative
+//! `tests/p5_*.rs`, `tests/p1.rs`, and `tests/p2.rs` are the authoritative
 //! detectors for their respective detectors and already cover each scenario in
 //! depth. The three single-detector tests here (`p5_phantom_done_task_3242_*`,
 //! `p1_producer_orphan_c04_*`, `p2_consumer_stub_c39_*`) are minimal smoke
@@ -516,7 +516,7 @@ mod tests {
     ///
     /// Re-exercises the same incident shape as
     /// `p5::tests::task_3242_shape_returns_high_severity_phantom_done` (in
-    /// `tests/p5.rs`) but via the integration-test binary's public-lib
+    /// `tests/p5_sweep.rs`) but via the integration-test binary's public-lib
     /// invocation path rather than the unit-test seam.
     #[test]
     fn p5_phantom_done_task_3242_shape_flagged_high() {

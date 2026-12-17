@@ -17,3 +17,5 @@ pub mod truncated_reply;
 pub mod task_store;
 pub mod ptodo_tree;
 pub mod pdoccover_tree;
+pub mod jcodemunch_payloads;
+pub mod p5_fixtures;

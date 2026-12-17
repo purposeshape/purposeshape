@@ -7,8 +7,8 @@
 //! Cargo's test filter matches a path-substring against test paths
 //! *within* the integration-test binary. To make the substring `p1::tests`
 //! resolve, the file body is wrapped in `mod p1 { mod tests { ... } }` so
-//! each test's path becomes `p1::tests::<name>` — matching the p5.rs/p2.rs
-//! convention.
+//! each test's path becomes `p1::tests::<name>` — matching the
+//! `tests/p5_*.rs`/p2.rs convention.
 //!
 //! All tests are hermetic: in-memory rusqlite + MockGitOps, and
 //! MockJCodemunchOps — or, where the production seam itself is under test,
@@ -98,7 +98,7 @@ mod tests {
     #[test]
     fn api_surface_pin() {
         // Pattern: spot-check that P1ProducerOrphan is accessible from this crate.
-        // The exhaustive all-variants match lives in tests/p5.rs::api_surface_pin
+        // The exhaustive all-variants match lives in tests/p5_sweep.rs::api_surface_pin
         // (the canonical home) so future variant additions only require updating
         // one test file rather than two.
         let _: Pattern = Pattern::P1ProducerOrphan;
