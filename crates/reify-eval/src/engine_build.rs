@@ -6182,7 +6182,7 @@ impl Engine {
             .geometry_kernels
             .get(owner_a)
             .expect("an owning kernel name resolves to a key of the kernel map");
-        crate::geometry_ops::kernel_distance(
+        crate::geometry_ops::kinematic::kernel_distance(
             kernel.as_ref(),
             body_a.handle_id,
             body_b.handle_id,
@@ -11310,7 +11310,7 @@ impl Engine {
                 Some(e) => e,
                 None => continue,
             };
-            if let Some(value) = crate::geometry_ops::try_eval_kinematic_query(
+            if let Some(value) = crate::geometry_ops::kinematic::try_eval_kinematic_query(
                 default_expr,
                 named_steps,
                 values,
@@ -12142,7 +12142,7 @@ impl Engine {
                 else {
                     continue;
                 };
-                if let Some(value) = crate::geometry_ops::try_eval_kinematic_query(
+                if let Some(value) = crate::geometry_ops::kinematic::try_eval_kinematic_query(
                     &instance.rescope(default_expr),
                     &steps,
                     values,
@@ -14242,7 +14242,7 @@ fn arg_contains_cross_sub_geometry_ref(expr: &reify_ir::CompiledExpr) -> bool {
 
 /// Returns `true` if `expr` calls a kinematic-query helper
 /// ([`reify_compiler::GEOMETRY_KINEMATIC_QUERY_NAMES`]) at any depth. That
-/// covers every shape [`crate::geometry_ops::try_eval_kinematic_query`]
+/// covers every shape [`crate::geometry_ops::kinematic::try_eval_kinematic_query`]
 /// dispatches, a direct helper call or a `flat_map` whose lambda wraps one,
 /// so a cell that fails this test is not worth rescoping for it.
 fn calls_kinematic_query(expr: &reify_ir::CompiledExpr) -> bool {
