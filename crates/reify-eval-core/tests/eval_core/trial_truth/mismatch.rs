@@ -187,9 +187,7 @@ pub enum Against {
     Surrounding(Sight),
     /// Whether, by the reference's trace of the trial (contract 6, "What
     /// "depended" means"), working out the read depended on the trial's
-    /// substitution. Not whether it reached a supposed place: a supposed
-    /// place its parent does not declare, or a child its body declared
-    /// before the reads that depended, is reached and need not depend.
+    /// substitution.
     Trace { depended: bool },
 }
 
