@@ -34,7 +34,7 @@ fn length_point3(v: &Value) -> Option<[f64; 3]> {
 }
 
 /// `true` iff `ty` is `Point3<Length>`, the static type of the operands
-/// `distance` evaluates kernel-free (the values [`length_point3`] accepts).
+/// `distance` evaluates kernel-free (the values `length_point3` accepts).
 /// reify-eval's geometry-consumer classifier reads it, so the kernel-free
 /// `distance` form is defined here once.
 pub fn is_length_point3_type(ty: &Type) -> bool {
