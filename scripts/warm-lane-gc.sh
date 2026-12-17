@@ -318,8 +318,9 @@ Usage: $(basename "$0") reclaim --mount WORKTREE_BASE [OPTIONS]
    or: $(basename "$0") reclaim --worktrees-dir DIR --base-target SYMLINK [OPTIONS]
 
   Task-side GC for the warm-lane CoW pool.
-  Reclaims divergent FREE lanes (reset via α seed primitive) and removes
-  orphan cold worktrees; respects inv.preserve (dirty/unlanded/live-consumer).
+  Reclaims divergent FREE lanes (re-seeds their target/ with seed-warm-lane.sh)
+  and removes orphan cold worktrees; respects inv.preserve
+  (dirty/unlanded/live-consumer).
 
   Subcommands:
     reclaim   Scan worktrees-dir; reset reclaimable lanes; remove orphan worktrees.
@@ -354,9 +355,11 @@ Usage: $(basename "$0") reclaim --mount WORKTREE_BASE [OPTIONS]
                           --protect-glob set, so a caller protects extra entries
                           without restating the default list (default:
                           REIFY_WARM_LANE_GC_EXTRA_PROTECT_GLOB). Off by default.
-    --seed-script PATH    Path to α seed primitive (default: sibling seed-warm-lane.sh).
-    --disk-pressure       Fast-path: reclaim via `rm -rf <lane>/target` instead
-                          of the α reflink-reseed clone (default:
+    --seed-script PATH    Path to the lane seed script (default: sibling seed-warm-lane.sh).
+    --disk-pressure       Fast-path: reclaim via \`rm -rf <lane>/target\` instead
+                          of re-seeding target/ as a reflink (copy-on-write)
+                          clone of the base with seed-warm-lane.sh, which needs
+                          free space while old and new coexist (default:
                           REIFY_WARM_LANE_GC_DISK_PRESSURE). Off by default.
     -h, --help            Print this message and exit.
 
@@ -374,7 +377,7 @@ Usage: $(basename "$0") reclaim --mount WORKTREE_BASE [OPTIONS]
             reclaim: reset=N removed=M preserved=K preserved_live_ref=L reset_cold=C skipped_unchanged=S
             (L is the share of K held back by a live process reference — the
              only preserve reason that can shield an entry indefinitely;
-             C is the share of N left COLD because the α seed REFUSED — its
+             C is the share of N left COLD because seed-warm-lane.sh REFUSED — its
              uncertified target/ discarded here, or nothing staged to discard —
              or because no base generation could be pinned to seed from;
              PRD docs/prds/warm-lane-pool-cow-seeding.md §9.5 inv.13;
