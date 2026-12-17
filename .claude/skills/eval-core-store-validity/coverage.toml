@@ -5,15 +5,16 @@
 
 [[file]]
 path = 'crates/reify-eval-core/src/store.rs'
-blob = '421ebcf144749d10bcf455b2a8a6b18879f84cfc'
+blob = '74a023dd7e1d88586c78df4008a02fa9714bbd56'
 what = '''
 `Store`, `StoredResult` (with its claim of determinism,
 `StoredResult::deterministic`), what `selected` keeps; the result `file` and
 `file_rested_on` keep at a key and return, the first filed there, with that key
-(`Kept`; none where the key holds a request or records and the run's result is
-returned unfiled; since #11996); the result of
-a record `file_rested_on` displaces past the setting, removed with what only it
-reaches (`remove_result`, `remove_results`, since #10573)'''
+(`Answering::At`, since #11996), or the run's own result returned unfiled where
+the key holds a request or records, or where `file_rested_on` files nothing
+(`Answering::Unfiled`); the result of a record `file_rested_on` displaces past
+the setting, removed with what only it reaches (`remove_result`,
+`remove_results`, since #10573)'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/key.rs'
@@ -113,7 +114,7 @@ what = '''
 
 [[file]]
 path = 'crates/reify-eval-core/src/finish.rs'
-blob = '0ec7682adef0e0359a686772950c42b766aaedba'
+blob = '45275adb9db309878a6407f335f04be9109ad9b3'
 what = '''
 `filed`, with what a view-opener's views read outside them, and since #10576
 the members of its record as the places they are at (`Trials`), beside its
@@ -125,9 +126,11 @@ since #10571, Leo's ruling of esc-10571-3); the claim it files and answers
 with, the body's, made not deterministic where a view-opener's trials took an
 answer not claimed deterministic (since #10571, the same ruling); the key the
 store reports it keeps that result at, which the answer carries
-(`Entry::stored_at`, since #11996; none where the run is filed nowhere or the
-store returned its result unfiled). The walk's families are deterministic, so
-they reach neither the report nor the demotion'''
+(`Entry::stored_at`, since #11996, from `Answering::into_parts`; none where the
+run is filed nowhere or the store returned its result unfiled, both
+`Answering::Unfiled`, for which no dropped result is reported). The walk's
+families are deterministic, so they reach neither the report nor the
+demotion'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/kept.rs'
