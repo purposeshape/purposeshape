@@ -198,9 +198,17 @@ MODAL_RESULT_KEY_WRITES = (3, 3, "hold: build_modal_result's ModalResult key wri
                                  "label in each ModalResult producer's "
                                  "FieldDispositionDeclaration, modal::free_vibration "
                                  "and modal::mechanism_modal (#7099)")
+# dynamics_ops.rs spells `magnitude` twice, both permanent field-disposition labels:
+# the `magnitude` field of ScalarTorque and of ScalarForce in the
+# dynamics::inverse_dynamics FieldDispositionDeclarations (#7101). The row holds at
+# them and still counts the file, so an FEA-load read added there reds it.
+JOINT_FORCE_VALUE_LABELS = (2, 2, "hold: the ScalarTorque and ScalarForce `magnitude` "
+                                  "labels in dynamics_ops.rs's dynamics::inverse_dynamics "
+                                  "FieldDispositionDeclarations (#7101)")
 DECODED_PARAM_RESIDUALS = {
     decoded_param_row_id("modal-options", "damping"): MODAL_RESULT_KEY_WRITES,
     decoded_param_row_id("modal-options", "boundary_conditions"): MODAL_RESULT_KEY_WRITES,
+    decoded_param_row_id("fea-loads", "magnitude"): JOINT_FORCE_VALUE_LABELS,
 }
 
 
