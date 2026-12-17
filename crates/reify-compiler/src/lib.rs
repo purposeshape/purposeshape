@@ -104,6 +104,7 @@ mod type_acceptance;
 mod type_arg_bounds;
 mod type_args;
 mod type_compat;
+mod type_ctor_table;
 mod type_resolution;
 #[cfg(test)]
 mod type_test_fixtures;
