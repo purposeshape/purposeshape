@@ -6,6 +6,7 @@ use reify_core::{
 };
 use reify_ir::{CompiledExpr, CompiledExprKind, Value};
 
+use crate::parameterized_builtins::is_parameterized_builtin_name;
 use crate::trait_bounds::satisfies_trait_bound;
 use crate::type_arg_bounds::{BuiltinBinding, TypeArgBoundRegistries, type_arg_bound_violations};
 use crate::types::{
@@ -3883,42 +3884,6 @@ fn classify_dim_slot<'a>(
     }
 }
 
-/// Return `true` if `name` is a parameterized builtin type constructor recognised
-/// by [`resolve_parameterized_builtin_type`] and [`resolve_parameterized_builtin_type_with_subst`].
-///
-/// This predicate is the **single source of truth** for the set of parameterized
-/// builtin names.  It is used by:
-///
-/// - Both resolver functions as an early-exit guard so that
-///   `resolve_parameterized_builtin_type(name, …)` returning `Some` implies
-///   `is_parameterized_builtin_name(name)` is true (the key invariant relied
-///   on by the def-site alias guard).
-/// - `validate_pub_parametric_alias_def_site` case (a) to whitelist builtin names
-///   in the alias body without maintaining a separate (drift-prone) list.
-///
-/// **Drift-guard contract**: every arm added to `resolve_parameterized_builtin_type`
-/// or `resolve_parameterized_builtin_type_with_subst` must add the same name here,
-/// or the early-return gate makes it unreachable (dead code caught by the resolver's
-/// own tests).  The canonical 12-name set is pinned by
-/// `test_is_parameterized_builtin_name_canonical_set` in the unit-test module.
-pub(crate) fn is_parameterized_builtin_name(name: &str) -> bool {
-    matches!(
-        name,
-        "List"
-            | "Set"
-            | "Map"
-            | "Keyed"
-            | "Option"
-            | "Range"
-            | "Scalar"
-            | "Vector3"
-            | "Point3"
-            | "Tensor"
-            | "Matrix"
-            | "Field"
-    )
-}
-
 /// Resolve a parameterized builtin type constructor within a type alias RHS expression.
 ///
 /// The canonical set of recognized names is defined by [`is_parameterized_builtin_name`]
@@ -7067,44 +7032,6 @@ mod tests {
             "non-parametric dimensional alias with unresolvable operand must produce \
              at least one Error diagnostic under Propagate policy; got none"
         );
-    }
-
-    // ── task 4796 step-7: drift-guard for is_parameterized_builtin_name ──────────
-
-    /// Pin the canonical 12-name set of parameterized builtin constructors
-    /// recognised by `is_parameterized_builtin_name`.
-    ///
-    /// This test is the **single drift-guard** for the predicate.  When a new
-    /// builtin arm is added to `resolve_parameterized_builtin_type` / `…_with_subst`,
-    /// the early-exit gate (`if !is_parameterized_builtin_name(name) { return None; }`)
-    /// makes the new arm unreachable until the predicate is updated.  The new arm's
-    /// own resolution tests will fail because they route through the gate first, making
-    /// the drift visible immediately.  This test pins the positive set so that a
-    /// *deletion* from the predicate is also caught.
-    #[test]
-    fn test_is_parameterized_builtin_name_canonical_set() {
-        // All 12 canonical parameterized builtin names must return true.
-        let canonical = [
-            "List", "Set", "Map", "Keyed", "Option", "Range", "Scalar", "Vector3", "Point3",
-            "Tensor", "Matrix", "Field",
-        ];
-        for name in canonical {
-            assert!(
-                is_parameterized_builtin_name(name),
-                "is_parameterized_builtin_name(\"{name}\") must be true — name is a \
-                 canonical parameterized builtin"
-            );
-        }
-
-        // Non-parametric builtins and unknown names must return false.
-        let non_parametric = ["Bool", "Real", "Geometry", "Bag", "Container", "Unknown"];
-        for name in non_parametric {
-            assert!(
-                !is_parameterized_builtin_name(name),
-                "is_parameterized_builtin_name(\"{name}\") must be false — name is not \
-                 a parameterized builtin"
-            );
-        }
     }
 
     // ── task #5429: module-local enum shadows a PRELUDE structure name ──────────
