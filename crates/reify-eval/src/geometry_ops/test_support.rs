@@ -196,3 +196,8 @@ use reify_ir::GeometryHandleId;
             translation: Box::new(reify_ir::Value::Vector(components.to_vec())),
         }
     }
+
+    /// Helper: build a `CompiledExpr` literal from a `Value::Bool`.
+    pub(super) fn literal_bool(b: bool) -> reify_ir::CompiledExpr {
+        reify_ir::CompiledExpr::literal(reify_ir::Value::Bool(b), reify_core::Type::Bool)
+    }
