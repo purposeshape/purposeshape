@@ -139,8 +139,15 @@ fn every_result_given_again(builder: Builder) -> Builder {
     builder.rerun_returned_again(NonZeroU64::MIN)
 }
 
+/// False claims told: where, of which kind, and how.
+type Claims = Vec<(Path, KindId, ClaimFailure)>;
+
+/// What a request was told: its answers, and the false claims told
+/// meanwhile.
+type Told = (Vec<Got>, Claims);
+
 /// Each false claim told among `events`: where, of which kind, and how.
-fn claims_failed(events: &[Event]) -> Vec<(Path, KindId, ClaimFailure)> {
+fn claims_failed(events: &[Event]) -> Claims {
     events
         .iter()
         .filter_map(|event| match event {
@@ -158,11 +165,7 @@ fn claims_failed(events: &[Event]) -> Vec<(Path, KindId, ClaimFailure)> {
 /// What a fresh request on `snapshot` is told at `paths`, run until no
 /// section is (`Core::run`) and ended, and the false claims told
 /// meanwhile.
-fn told(
-    core: &mut Core,
-    snapshot: &Snapshot,
-    paths: &[&Path],
-) -> (Vec<Got>, Vec<(Path, KindId, ClaimFailure)>) {
+fn told(core: &mut Core, snapshot: &Snapshot, paths: &[&Path]) -> Told {
     let (request, events) = toy::evaluate_to_rest(core, snapshot, paths);
     let answers = paths
         .iter()
@@ -174,7 +177,7 @@ fn told(
 
 /// The answers a `Sticky` root "s" over the input "x" is told along `xs`,
 /// one request each, and the false claims told along the way.
-fn sticky_along(core: &mut Core, xs: &[i64]) -> (Vec<Got>, Vec<(Path, KindId, ClaimFailure)>) {
+fn sticky_along(core: &mut Core, xs: &[i64]) -> Told {
     let s = toy::at("s");
     let mut snapshot = core.snapshot([
         toy::root("s", Declaration::new(Sticky::ID).bind("x", toy::input("x"))),
@@ -292,7 +295,7 @@ fn a_rerun_whose_section_fails_is_counted_not_judged() {
 /// step, and the last snapshot.
 struct Drifted {
     answers: Vec<Vec<Got>>,
-    failed: Vec<Vec<(Path, KindId, ClaimFailure)>>,
+    failed: Vec<Claims>,
     last: Snapshot,
 }
 
@@ -537,9 +540,7 @@ fn store_of(core: &Core) -> (u64, usize) {
 
 /// What a core from `builder` tells member s at offset -4 and then -3,
 /// with the false claims told; and the core.
-fn warm_solve_sequence(
-    builder: Builder,
-) -> (Core, Vec<(Vec<Got>, Vec<(Path, KindId, ClaimFailure)>)>) {
+fn warm_solve_sequence(builder: Builder) -> (Core, Vec<Told>) {
     let mut core = builder.build();
     let s = toy::member("s");
     let s1 = core.snapshot(warm_solve_over_offset(-4));
