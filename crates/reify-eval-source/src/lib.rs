@@ -37,7 +37,7 @@ mod member_kind;
 mod member_table;
 mod module_context;
 mod objective;
-mod objective_terms;
+pub mod objective_terms;
 mod padded_defaults;
 mod port_body;
 mod program_modules;
