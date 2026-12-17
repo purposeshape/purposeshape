@@ -16,3 +16,4 @@ pub mod findings;
 pub mod truncated_reply;
 pub mod task_store;
 pub mod ptodo_tree;
+pub mod pdoccover_tree;

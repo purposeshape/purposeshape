@@ -1273,4 +1273,25 @@ let wide : Length = Defaultable::scaled(3.0)
             "a reasonless marker suppresses nothing — it is itself the defect"
         );
     }
+
+    /// The mention-side keyword filter drops every [`reify_syntax::KEYWORDS`]
+    /// word: each row written call-shaped yields no claim, while a non-keyword
+    /// written the same way (`extrude`) is still extracted.
+    #[test]
+    fn mention_filter_drops_every_keyword_table_word() {
+        for k in reify_syntax::KEYWORDS {
+            let hits = chunk_call_mentions(&format!("`{}(x)`\n", k.word));
+            assert!(
+                hits.is_empty(),
+                "{:?} is a reify_syntax::KEYWORDS row, so a call-shaped mention of \
+                 it is not a builtin claim; got {hits:?}",
+                k.word
+            );
+        }
+        assert_eq!(
+            chunk_call_mentions("`extrude(x)`\n"),
+            vec![("extrude".to_string(), 1)],
+            "a non-keyword written call-shaped must still be extracted as a claim"
+        );
+    }
 }
