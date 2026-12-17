@@ -74,19 +74,59 @@ impl GeometryKernel for VolumeMeshProducerKernel {
 
     fn mesh_surface_to_volume(
         &self,
-        _surface: &Mesh,
-        _element_order: ElementOrderTag,
+        surface: &Mesh,
+        element_order: ElementOrderTag,
     ) -> Result<VolumeMesh, GeometryError> {
-        Ok(self.output.clone())
+        <Self as reify_ir::VolumeMeshing>::mesh_surface_to_volume(self, surface, element_order)
+    }
+
+    fn mesh_surface_to_volume_attributed(
+        &self,
+        surface: &Mesh,
+        element_order: ElementOrderTag,
+        face_anchors: &[(GeometryHandleId, [f64; 3])],
+        match_tolerance: f64,
+    ) -> Result<VolumeMesh, GeometryError> {
+        <Self as reify_ir::VolumeMeshing>::mesh_surface_to_volume_attributed(
+            self,
+            surface,
+            element_order,
+            face_anchors,
+            match_tolerance,
+        )
     }
 
     fn store_volume_mesh(&self, vm: VolumeMesh) -> Result<GeometryHandleId, GeometryError> {
-        let mut stored = self.stored();
-        let handle = GeometryHandleId(FIRST_HANDLE_ID + stored.len() as u64);
-        stored.push(vm);
-        Ok(handle)
+        <Self as reify_ir::VolumeMeshing>::store_volume_mesh(self, vm)
     }
 
+    fn volume_mesh(&self, handle: GeometryHandleId) -> Result<VolumeMesh, QueryError> {
+        <Self as reify_ir::VolumeMeshing>::volume_mesh(self, handle)
+    }
+
+    fn reset(&mut self) {}
+
+    fn volume_meshing(&self) -> Option<&dyn reify_ir::VolumeMeshing> {
+        Some(self)
+    }
+
+    reify_ir::no_kernel_capabilities!(
+        topology_extraction,
+        multi_body,
+        op_history,
+        mesh_ingest,
+        voxelization,
+        shape_release,
+        voxel_surfacing,
+        brep_probe,
+        batch_query,
+        optioned_export,
+        topology_tessellation,
+        attribute_hook,
+    );
+}
+
+impl reify_ir::VolumeMeshing for VolumeMeshProducerKernel {
     fn volume_mesh(&self, handle: GeometryHandleId) -> Result<VolumeMesh, QueryError> {
         if !self.reads_back {
             return Err(QueryError::QueryFailed(WRITE_ONLY.into()));
@@ -98,9 +138,30 @@ impl GeometryKernel for VolumeMeshProducerKernel {
             .ok_or(QueryError::InvalidHandle(handle))
     }
 
-    fn reset(&mut self) {}
+    fn mesh_surface_to_volume(
+        &self,
+        _surface: &Mesh,
+        _element_order: ElementOrderTag,
+    ) -> Result<VolumeMesh, GeometryError> {
+        Ok(self.output.clone())
+    }
 
-    reify_ir::no_kernel_capabilities!();
+    fn mesh_surface_to_volume_attributed(
+        &self,
+        _surface: &Mesh,
+        _element_order: ElementOrderTag,
+        _face_anchors: &[(GeometryHandleId, [f64; 3])],
+        _match_tolerance: f64,
+    ) -> Result<VolumeMesh, GeometryError> {
+        Err(reify_ir::unsupported_attributed_volume_meshing::<Self>())
+    }
+
+    fn store_volume_mesh(&self, vm: VolumeMesh) -> Result<GeometryHandleId, GeometryError> {
+        let mut stored = self.stored();
+        let handle = GeometryHandleId(FIRST_HANDLE_ID + stored.len() as u64);
+        stored.push(vm);
+        Ok(handle)
+    }
 }
 
 #[cfg(test)]
