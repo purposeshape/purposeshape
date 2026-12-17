@@ -17,4 +17,6 @@ mod trial;
 
 pub use candidates::{CandidatesRefusal, TestCandidates};
 pub(crate) use nodes::{CandidatesKind, DecisionKind};
+#[cfg(test)]
+pub(crate) use solve::Decisions;
 pub(crate) use solve::TestSolveKind;

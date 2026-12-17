@@ -62,6 +62,7 @@ mod table_site;
 mod test_solver;
 #[cfg(test)]
 mod test_support;
+pub mod trial_walk;
 mod unit_key;
 mod unknown;
 mod unsupplied;

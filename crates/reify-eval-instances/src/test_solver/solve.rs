@@ -44,6 +44,34 @@ use crate::step_map;
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Decisions(Vec<(Step, Decision)>);
 
+impl Decisions {
+    /// `decided`, each decision at its unknown's step.
+    #[cfg(test)]
+    pub(crate) fn new(decided: Vec<(Step, Decision)>) -> Self {
+        Self(decided)
+    }
+
+    /// The decision node at `step`, holding the decision made there as a
+    /// constant; none where none was made.
+    pub(crate) fn declares(&self, step: &Step) -> Option<Declaration> {
+        let (_, decision) = self.0.iter().find(|(at, _)| at == step)?;
+        Some(Declaration::new(kind_ids::TEST_DECISION).bind(
+            DECISION,
+            Binding::Constant(Input::of(decision.clone(), decision.content())),
+        ))
+    }
+
+    /// The step of each decision, in order.
+    pub(crate) fn steps(&self) -> impl Iterator<Item = Step> + '_ {
+        self.0.iter().map(|(step, _)| step.clone())
+    }
+
+    pub(crate) fn size(&self) -> u64 {
+        let bytes = std::mem::size_of_val(self) + std::mem::size_of_val(self.0.as_slice());
+        u64::try_from(bytes).unwrap_or(u64::MAX)
+    }
+}
+
 /// Why the test solver decided no value.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum NotDecided {
@@ -91,20 +119,15 @@ impl Kind for TestSolveKind {
     }
 
     fn declares(out: &Decisions, step: &Step) -> Option<Declaration> {
-        let (_, decision) = out.0.iter().find(|(at, _)| at == step)?;
-        Some(Declaration::new(kind_ids::TEST_DECISION).bind(
-            DECISION,
-            Binding::Constant(Input::of(decision.clone(), decision.content())),
-        ))
+        out.declares(step)
     }
 
     fn steps(out: &Decisions) -> impl Iterator<Item = Step> {
-        out.0.iter().map(|(step, _)| step.clone())
+        out.steps()
     }
 
     fn size(out: &Decisions) -> u64 {
-        let bytes = std::mem::size_of_val(out) + std::mem::size_of_val(out.0.as_slice());
-        u64::try_from(bytes).unwrap_or(u64::MAX)
+        out.size()
     }
 }
 

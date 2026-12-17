@@ -33,6 +33,10 @@
 //!   not taken (σ, #10574); every `Disagreed` and `ClaimFailed` the core
 //!   tells meanwhile, while it runs or as the request ends, of this request
 //!   or of any run, is kept as a `CoreReport` (φ, #10665);
+//! - `value_at`, in tests only: the value of a type a test names at one
+//!   path, taken from a final answer as `answer` takes one; none where the
+//!   final answer is no such value or the answer is pending (first used by
+//!   β, #11835);
 //! - `take_reports`: every report kept since they were last taken, in the
 //!   order the core told them; none is kept after, so a long-lived host
 //!   whose reader takes them holds none it has read;
@@ -299,6 +303,34 @@ impl OnCore {
     /// If the idle core gave no answer at `path`, which contract 2.5 rules
     /// out.
     pub(crate) fn answer(&mut self, snapshot: &Snapshot, path: Path) -> HostAnswer {
+        host_answer(self.final_answer(snapshot, path))
+    }
+
+    /// The value at `path`, of type `T`, taken from a final answer as
+    /// `answer` takes one; none where the final answer is no such value, or
+    /// the answer is pending.
+    ///
+    /// # Panics
+    ///
+    /// As `answer`.
+    #[cfg(test)]
+    pub(crate) fn value_at<T: reify_eval_core::Value>(
+        &mut self,
+        snapshot: &Snapshot,
+        path: Path,
+    ) -> Option<std::sync::Arc<T>> {
+        match self.final_answer(snapshot, path) {
+            Answer::Final(outcome @ Outcome::Value(_)) => match outcome.downcast::<T>() {
+                Outcome::Value(value) => Some(value),
+                Outcome::Absent | Outcome::Failure(_) => None,
+            },
+            Answer::Final(Outcome::Absent | Outcome::Failure(_)) | Answer::Pending { .. } => None,
+            Answer::Intermediate(_) => unreachable!("`answer` takes a final or pending answer"),
+        }
+    }
+
+    /// The final or pending answer at `path`, as `answer` promises.
+    fn final_answer(&mut self, snapshot: &Snapshot, path: Path) -> Answer<Erased> {
         let request = self
             .core
             .evaluate(snapshot, Demand::of([path.clone()]), Budget::unlimited());
@@ -326,8 +358,7 @@ impl OnCore {
         for event in self.core.take_events() {
             self.keep_report(event);
         }
-        let answer = answer.unwrap_or_else(|| panic!("the idle core gave no answer at {path:?}"));
-        host_answer(answer)
+        answer.unwrap_or_else(|| panic!("the idle core gave no answer at {path:?}"))
     }
 
     pub(crate) fn take_reports(&mut self) -> Vec<CoreReport> {

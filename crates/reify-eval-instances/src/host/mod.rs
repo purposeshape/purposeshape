@@ -262,6 +262,23 @@ impl Host {
         self.on_core.take_reports()
     }
 
+    /// The value of type `T` at `path` of the program `loaded`, taken from
+    /// its final answer; none where that is no such value.
+    ///
+    /// # Panics
+    ///
+    /// If `path` cannot be asked.
+    #[cfg(test)]
+    pub(crate) fn value_at<T: reify_eval_core::Value>(
+        &mut self,
+        loaded: &Loaded,
+        path: &InstancePath,
+    ) -> Option<std::sync::Arc<T>> {
+        let at = demand::core_path(path)
+            .unwrap_or_else(|refused| panic!("{path:?} can be asked: {refused:?}"));
+        self.on_core.value_at(&loaded.snapshot, at)
+    }
+
     /// The answer at `path` of the program `loaded`.
     // G-allow: the host's interface; its production caller is the session layer (#10551), and the corpus runner exercises it until then
     pub fn answer(
