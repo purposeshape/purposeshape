@@ -292,7 +292,7 @@ fn geometry_arg_indices(name: &str) -> &'static [usize] {
         | "circular_pattern" | "linear_pattern" | "mirror" | "arbitrary_pattern"
         | "linear_pattern_2d" | "extrude" | "extrude_symmetric" | "extrude_infinite"
         | "extrude_infinite_symmetric" | "revolve" | "revolve_full" | "shell" | "shell_open"
-        | "thicken" | "offset_solid"
+        | "thicken" | "thicken_asymmetric" | "offset_solid"
         | "offset_surface" | "offset_curve" | "draft" | "chamfer" | "chamfer_asymmetric" | "fillet" | "fillet_all"
         | "zone_slab" | "zone_cylinder" | "zone_annulus" | "zone_profile" | "isosurface" => &[0],
         "sweep" => &[0, 1],
@@ -1410,7 +1410,7 @@ fn extrude_infinite_op(
 pub(crate) fn compile_geometry_call(
     expr: &reify_ast::Expr,
     scope: &CompilationScope,
-    enum_defs: &[reify_ir::EnumDef],
+    enum_defs: &crate::type_resolution::EnumTable,
     functions: &[CompiledFunction],
     diagnostics: &mut Vec<Diagnostic>,
     step_offset: usize,
@@ -1454,7 +1454,7 @@ pub(crate) fn compile_geometry_call(
 fn compile_geometry_call_inner(
     expr: &reify_ast::Expr,
     scope: &CompilationScope,
-    enum_defs: &[reify_ir::EnumDef],
+    enum_defs: &crate::type_resolution::EnumTable,
     functions: &[CompiledFunction],
     diagnostics: &mut Vec<Diagnostic>,
     step_offset: usize,
@@ -2831,7 +2831,8 @@ fn compile_geometry_call_inner(
         // --- Modify extensions ---
         // These modifiers take a geometry target as their first argument (correctly
         // resolved from geom_refs via geom_ref(0)) and are registered in geometry_arg_indices().
-        "shell" | "shell_open" | "thicken" | "offset_solid" | "offset_surface" | "offset_curve" | "draft"
+        "shell" | "shell_open" | "thicken" | "thicken_asymmetric" | "offset_solid" | "offset_surface"
+        | "offset_curve" | "draft"
         | "chamfer" | "chamfer_asymmetric" | "fillet" | "fillet_all" | "zone_slab" => {
             compile_modify_op(
                 name,
@@ -3008,7 +3009,7 @@ mod tests {
     fn compile_geometry_call_no_constraints(
         expr: &reify_ast::Expr,
         scope: &CompilationScope,
-        enum_defs: &[reify_ir::EnumDef],
+        enum_defs: &crate::type_resolution::EnumTable,
         functions: &[CompiledFunction],
         diagnostics: &mut Vec<Diagnostic>,
         step_offset: usize,
@@ -3054,7 +3055,7 @@ mod tests {
     /// arg-count mismatch, emitting its own arm-specific diagnostic rather than
     /// the wildcard marker.
     fn name_reaches_wildcard(name: &str) -> bool {
-        let enum_defs: Vec<reify_ir::EnumDef> = vec![];
+        let enum_defs = crate::type_resolution::EnumTable::default();
         let functions: Vec<CompiledFunction> = vec![];
         let expr = reify_ast::Expr {
             kind: reify_ast::ExprKind::FunctionCall {
@@ -3325,7 +3326,7 @@ mod tests {
             compile_geometry_call_no_constraints(
                 &expr,
                 &CompilationScope::new("test"),
-                &[],
+                &crate::type_resolution::EnumTable::default(),
                 &[],
                 &mut diagnostics,
                 0,
@@ -4073,7 +4074,7 @@ mod tests {
             span: reify_core::SourceSpan::new(0, 10),
         };
         let scope = CompilationScope::new("test");
-        let enum_defs: Vec<reify_ir::EnumDef> = vec![];
+        let enum_defs = crate::type_resolution::EnumTable::default();
         let functions: Vec<CompiledFunction> = vec![];
         let mut diagnostics: Vec<Diagnostic> = vec![];
 
@@ -4133,7 +4134,7 @@ mod tests {
             span: reify_core::SourceSpan::new(0, 10),
         };
         let scope = CompilationScope::new("test");
-        let enum_defs: Vec<reify_ir::EnumDef> = vec![];
+        let enum_defs = crate::type_resolution::EnumTable::default();
         let functions: Vec<CompiledFunction> = vec![];
         let mut diagnostics: Vec<Diagnostic> = vec![];
         let geometry_lets: HashMap<&str, &reify_ast::Expr> = HashMap::new();
@@ -4231,7 +4232,7 @@ mod tests {
             span: reify_core::SourceSpan::new(0, 10),
         };
         let scope = CompilationScope::new("test");
-        let enum_defs: Vec<reify_ir::EnumDef> = vec![];
+        let enum_defs = crate::type_resolution::EnumTable::default();
         let functions: Vec<CompiledFunction> = vec![];
         let mut diagnostics: Vec<Diagnostic> = vec![];
         let geometry_lets: HashMap<&str, &reify_ast::Expr> = HashMap::new();
@@ -4325,7 +4326,7 @@ mod tests {
 
         let box_expr = make_call_with_arity("box", 3);
         let scope = CompilationScope::new("test");
-        let enum_defs: Vec<reify_ir::EnumDef> = vec![];
+        let enum_defs = crate::type_resolution::EnumTable::default();
         let functions: Vec<CompiledFunction> = vec![];
         let geometry_lets: HashMap<&str, &reify_ast::Expr> = HashMap::new();
 
@@ -4475,7 +4476,7 @@ mod tests {
                 let result = compile_geometry_call_no_constraints(
                     &nested,
                     &scope,
-                    &[],
+                    &crate::type_resolution::EnumTable::default(),
                     &[],
                     &mut diags,
                     0,
@@ -5118,7 +5119,7 @@ mod tests {
         let cond_expr = make_conditional(bool_cond, box_expr, cyl_expr);
 
         let scope = CompilationScope::new("test");
-        let enum_defs: Vec<reify_ir::EnumDef> = vec![];
+        let enum_defs = crate::type_resolution::EnumTable::default();
         let functions: Vec<CompiledFunction> = vec![];
         let mut diagnostics: Vec<Diagnostic> = vec![];
         let geometry_lets: HashMap<&str, &reify_ast::Expr> = HashMap::new();
@@ -5294,7 +5295,7 @@ mod tests {
         );
 
         let scope = CompilationScope::new("test");
-        let enum_defs: Vec<reify_ir::EnumDef> = vec![];
+        let enum_defs = crate::type_resolution::EnumTable::default();
         let functions: Vec<CompiledFunction> = vec![];
         let mut diagnostics: Vec<Diagnostic> = vec![];
         let geometry_lets: HashMap<&str, &reify_ast::Expr> = HashMap::new();
@@ -6002,7 +6003,7 @@ mod tests {
         let cond_expr = make_conditional(bool_cond, translate_box, translate_cyl);
 
         let scope = CompilationScope::new("test");
-        let enum_defs: Vec<reify_ir::EnumDef> = vec![];
+        let enum_defs = crate::type_resolution::EnumTable::default();
         let functions: Vec<CompiledFunction> = vec![];
         let mut diagnostics: Vec<Diagnostic> = vec![];
         let geometry_lets: HashMap<&str, &reify_ast::Expr> = HashMap::new();
@@ -6054,7 +6055,7 @@ mod tests {
     fn compile_geometry_call_cone_3args_returns_primitive_cone() {
         let expr = make_call_with_arity("cone", 3);
         let scope = CompilationScope::new("test");
-        let enum_defs: Vec<reify_ir::EnumDef> = vec![];
+        let enum_defs = crate::type_resolution::EnumTable::default();
         let functions: Vec<CompiledFunction> = vec![];
         let mut diagnostics: Vec<Diagnostic> = vec![];
         let geometry_lets: HashMap<&str, &reify_ast::Expr> = HashMap::new();
@@ -6101,7 +6102,7 @@ mod tests {
     fn compile_geometry_call_cone_wrong_arity_emits_diagnostic() {
         let expr = make_call_with_arity("cone", 2);
         let scope = CompilationScope::new("test");
-        let enum_defs: Vec<reify_ir::EnumDef> = vec![];
+        let enum_defs = crate::type_resolution::EnumTable::default();
         let functions: Vec<CompiledFunction> = vec![];
         let mut diagnostics: Vec<Diagnostic> = vec![];
         let geometry_lets: HashMap<&str, &reify_ast::Expr> = HashMap::new();
@@ -6138,7 +6139,7 @@ mod tests {
     fn compile_geometry_call_wedge_4args_returns_primitive_wedge() {
         let expr = make_call_with_arity("wedge", 4);
         let scope = CompilationScope::new("test");
-        let enum_defs: Vec<reify_ir::EnumDef> = vec![];
+        let enum_defs = crate::type_resolution::EnumTable::default();
         let functions: Vec<CompiledFunction> = vec![];
         let mut diagnostics: Vec<Diagnostic> = vec![];
         let geometry_lets: HashMap<&str, &reify_ast::Expr> = HashMap::new();
@@ -6185,7 +6186,7 @@ mod tests {
     fn compile_geometry_call_wedge_wrong_arity_emits_diagnostic() {
         let expr = make_call_with_arity("wedge", 3);
         let scope = CompilationScope::new("test");
-        let enum_defs: Vec<reify_ir::EnumDef> = vec![];
+        let enum_defs = crate::type_resolution::EnumTable::default();
         let functions: Vec<CompiledFunction> = vec![];
         let mut diagnostics: Vec<Diagnostic> = vec![];
         let geometry_lets: HashMap<&str, &reify_ast::Expr> = HashMap::new();
@@ -6223,7 +6224,7 @@ mod tests {
     fn compile_geometry_call_rectangle_2args_returns_profile_rectangle() {
         let expr = make_call_with_arity("rectangle", 2);
         let scope = CompilationScope::new("test");
-        let enum_defs: Vec<reify_ir::EnumDef> = vec![];
+        let enum_defs = crate::type_resolution::EnumTable::default();
         let functions: Vec<CompiledFunction> = vec![];
         let mut diagnostics: Vec<Diagnostic> = vec![];
         let geometry_lets: HashMap<&str, &reify_ast::Expr> = HashMap::new();
@@ -6270,7 +6271,7 @@ mod tests {
     fn compile_geometry_call_rectangle_wrong_arity_emits_diagnostic() {
         let expr = make_call_with_arity("rectangle", 1);
         let scope = CompilationScope::new("test");
-        let enum_defs: Vec<reify_ir::EnumDef> = vec![];
+        let enum_defs = crate::type_resolution::EnumTable::default();
         let functions: Vec<CompiledFunction> = vec![];
         let mut diagnostics: Vec<Diagnostic> = vec![];
         let geometry_lets: HashMap<&str, &reify_ast::Expr> = HashMap::new();
@@ -6308,7 +6309,7 @@ mod tests {
     fn compile_geometry_call_circle_1arg_returns_profile_circle() {
         let expr = make_call_with_arity("circle", 1);
         let scope = CompilationScope::new("test");
-        let enum_defs: Vec<reify_ir::EnumDef> = vec![];
+        let enum_defs = crate::type_resolution::EnumTable::default();
         let functions: Vec<CompiledFunction> = vec![];
         let mut diagnostics: Vec<Diagnostic> = vec![];
         let geometry_lets: HashMap<&str, &reify_ast::Expr> = HashMap::new();
@@ -6348,7 +6349,7 @@ mod tests {
     fn compile_geometry_call_circle_wrong_arity_emits_diagnostic() {
         let expr = make_call_with_arity("circle", 0);
         let scope = CompilationScope::new("test");
-        let enum_defs: Vec<reify_ir::EnumDef> = vec![];
+        let enum_defs = crate::type_resolution::EnumTable::default();
         let functions: Vec<CompiledFunction> = vec![];
         let mut diagnostics: Vec<Diagnostic> = vec![];
         let geometry_lets: HashMap<&str, &reify_ast::Expr> = HashMap::new();
@@ -6386,7 +6387,7 @@ mod tests {
     fn compile_geometry_call_polygon_6args_returns_profile_polygon() {
         let expr = make_call_with_arity("polygon", 6);
         let scope = CompilationScope::new("test");
-        let enum_defs: Vec<reify_ir::EnumDef> = vec![];
+        let enum_defs = crate::type_resolution::EnumTable::default();
         let functions: Vec<CompiledFunction> = vec![];
         let mut diagnostics: Vec<Diagnostic> = vec![];
         let geometry_lets: HashMap<&str, &reify_ast::Expr> = HashMap::new();
@@ -6434,7 +6435,7 @@ mod tests {
     fn compile_geometry_call_polygon_odd_arity_emits_diagnostic() {
         let expr = make_call_with_arity("polygon", 5);
         let scope = CompilationScope::new("test");
-        let enum_defs: Vec<reify_ir::EnumDef> = vec![];
+        let enum_defs = crate::type_resolution::EnumTable::default();
         let functions: Vec<CompiledFunction> = vec![];
         let mut diagnostics: Vec<Diagnostic> = vec![];
         let geometry_lets: HashMap<&str, &reify_ast::Expr> = HashMap::new();
@@ -6468,7 +6469,7 @@ mod tests {
     fn compile_geometry_call_polygon_too_few_args_emits_diagnostic() {
         let expr = make_call_with_arity("polygon", 4);
         let scope = CompilationScope::new("test");
-        let enum_defs: Vec<reify_ir::EnumDef> = vec![];
+        let enum_defs = crate::type_resolution::EnumTable::default();
         let functions: Vec<CompiledFunction> = vec![];
         let mut diagnostics: Vec<Diagnostic> = vec![];
         let geometry_lets: HashMap<&str, &reify_ast::Expr> = HashMap::new();
@@ -6506,7 +6507,7 @@ mod tests {
     fn compile_geometry_call_ellipse_2args_returns_profile_ellipse() {
         let expr = make_call_with_arity("ellipse", 2);
         let scope = CompilationScope::new("test");
-        let enum_defs: Vec<reify_ir::EnumDef> = vec![];
+        let enum_defs = crate::type_resolution::EnumTable::default();
         let functions: Vec<CompiledFunction> = vec![];
         let mut diagnostics: Vec<Diagnostic> = vec![];
         let geometry_lets: HashMap<&str, &reify_ast::Expr> = HashMap::new();
@@ -6553,7 +6554,7 @@ mod tests {
     fn compile_geometry_call_ellipse_wrong_arity_emits_diagnostic() {
         let expr = make_call_with_arity("ellipse", 1);
         let scope = CompilationScope::new("test");
-        let enum_defs: Vec<reify_ir::EnumDef> = vec![];
+        let enum_defs = crate::type_resolution::EnumTable::default();
         let functions: Vec<CompiledFunction> = vec![];
         let mut diagnostics: Vec<Diagnostic> = vec![];
         let geometry_lets: HashMap<&str, &reify_ast::Expr> = HashMap::new();
@@ -6592,7 +6593,7 @@ mod tests {
     fn compile_geometry_call_nurbs_surface_6args_returns_surface_nurbs() {
         let expr = make_call_with_arity("nurbs_surface", 6);
         let scope = CompilationScope::new("test");
-        let enum_defs: Vec<reify_ir::EnumDef> = vec![];
+        let enum_defs = crate::type_resolution::EnumTable::default();
         let functions: Vec<CompiledFunction> = vec![];
         let mut diagnostics: Vec<Diagnostic> = vec![];
         let geometry_lets: HashMap<&str, &reify_ast::Expr> = HashMap::new();
@@ -6647,7 +6648,7 @@ mod tests {
     fn compile_geometry_call_nurbs_surface_wrong_arity_emits_diagnostic() {
         let expr = make_call_with_arity("nurbs_surface", 5);
         let scope = CompilationScope::new("test");
-        let enum_defs: Vec<reify_ir::EnumDef> = vec![];
+        let enum_defs = crate::type_resolution::EnumTable::default();
         let functions: Vec<CompiledFunction> = vec![];
         let mut diagnostics: Vec<Diagnostic> = vec![];
         let geometry_lets: HashMap<&str, &reify_ast::Expr> = HashMap::new();
@@ -6716,7 +6717,7 @@ mod tests {
     fn compile_geometry_call_isosurface_bare_1arg_returns_isosurface_with_empty_args() {
         let expr = make_call_with_arity("isosurface", 1);
         let scope = CompilationScope::new("test");
-        let enum_defs: Vec<reify_ir::EnumDef> = vec![];
+        let enum_defs = crate::type_resolution::EnumTable::default();
         let functions: Vec<CompiledFunction> = vec![];
         let mut diagnostics: Vec<Diagnostic> = vec![];
         let geometry_lets: HashMap<&str, &reify_ast::Expr> = HashMap::new();
@@ -6761,7 +6762,7 @@ mod tests {
     fn compile_geometry_call_isosurface_named_3arg_carries_iso_and_adaptive() {
         let expr = make_call_with_arity("isosurface", 3);
         let scope = CompilationScope::new("test");
-        let enum_defs: Vec<reify_ir::EnumDef> = vec![];
+        let enum_defs = crate::type_resolution::EnumTable::default();
         let functions: Vec<CompiledFunction> = vec![];
         let mut diagnostics: Vec<Diagnostic> = vec![];
         let geometry_lets: HashMap<&str, &reify_ast::Expr> = HashMap::new();
@@ -6802,7 +6803,7 @@ mod tests {
     fn compile_geometry_call_isosurface_missing_grid_arg_emits_diagnostic() {
         let expr = make_call_with_arity("isosurface", 0);
         let scope = CompilationScope::new("test");
-        let enum_defs: Vec<reify_ir::EnumDef> = vec![];
+        let enum_defs = crate::type_resolution::EnumTable::default();
         let functions: Vec<CompiledFunction> = vec![];
         let mut diagnostics: Vec<Diagnostic> = vec![];
         let geometry_lets: HashMap<&str, &reify_ast::Expr> = HashMap::new();

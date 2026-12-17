@@ -68,9 +68,12 @@
 # and how to read a PINNED-heavy pool: docs/notes/warm-lane-audit-runbook.md.
 #
 # Options (env defaults shown):
-#   --mount DIR           Warm-lane worktrees dir (env: REIFY_WARM_LANE_MOUNT;
-#                         shared with warm-lane-preflight.sh / warm-lane-gc.sh).
-#                         A nonexistent/empty mount reports resident=0 (not
+#   --mount DIR           Warm-lane WORKTREES dir, not the XFS mount (env:
+#                         REIFY_WARM_LANE_WORKTREES; default
+#                         $REIFY_WARM_LANE_MOUNT/worktrees). A value shaped like
+#                         the XFS mount (a worktrees/ child, no *.lock) is used
+#                         as given, with a "looks like the XFS mount" warning.
+#                         A nonexistent/empty dir reports resident=0 (not
 #                         an error — this script is advisory-only).
 #   --format table|json  Output format (default: table).
 #   --status-cmd CMD     Backing-task status oracle: invoked as `<cmd> <id>`,
@@ -113,7 +116,7 @@
 #   REIFY_WARM_LANE_AUDIT_STATE_DIR      Directory holding the orchestrator's
 #                                         durable per-lane assignment records
 #                                         <lane>.json (default:
-#                                         <mount>/.lane-state, dark-factory's
+#                                         <worktrees>/.lane-state, dark-factory's
 #                                         LANE_STATE_DIRNAME). Read-only; a
 #                                         missing dir is not an error (every
 #                                         lane simply reports
@@ -122,10 +125,12 @@
 # Exit codes:
 #   0  — Always, on every valid invocation (advisory/observability — this
 #        script must never gate anything; PRD §9.5 inv.12). A status-lookup
-#        failure, a df/du measurement failure, or a nonexistent/empty mount
-#        all degrade gracefully rather than aborting.
+#        failure, a df/du measurement failure, or a nonexistent/empty
+#        worktrees dir all degrade gracefully rather than aborting.
 #   2  — Usage error: unknown flag, missing flag value, invalid --format/
-#        --stale-age-min/--safety.
+#        --stale-age-min/--safety, or a retired worktrees env name set
+#        (REIFY_WARM_LANE_GC_MOUNT, REIFY_WARM_LANE_GC_WORKTREES_DIR,
+#        REIFY_WARM_LANE_GC_SWEEP_MOUNT, REIFY_LANE_LEAK_WORKTREES).
 #
 # Invariants:
 #   A1 — read-only: never mutates a lane (no reset/rm/reclaim). This binds
@@ -135,7 +140,7 @@
 #            missing one;
 #          · the assignment-state read opens an EXISTING
 #            <state-dir>/<lane>.json read-only and never creates the record
-#            OR the directory -- neither a default <mount>/.lane-state nor an
+#            OR the directory -- neither a default <worktrees>/.lane-state nor an
 #            explicitly-pointed-at REIFY_WARM_LANE_AUDIT_STATE_DIR.
 #        No `>`-open, touch, or mkdir occurs anywhere on either path; an
 #        advisory reader that materializes pool state is not a reader.
@@ -214,6 +219,11 @@ source "$SCRIPT_DIR/lib_portable.sh"
 # shellcheck source=scripts/lib_lane_lock.sh
 source "$SCRIPT_DIR/lib_lane_lock.sh"
 
+# The worktrees-dir input contract (env defaulting, retired alias names, the
+# looks-like-the-mount note) — shared by every warm-lane script taking that dir.
+# shellcheck source=scripts/lib_warm_lane_worktrees.sh
+source "$SCRIPT_DIR/lib_warm_lane_worktrees.sh"
+
 # ── log helpers (all write to stderr) ─────────────────────────────────────────
 info()  { printf '\033[1;34m[info]\033[0m  %s\n' "$*" >&2; }
 ok()    { printf '\033[1;32m[ok]\033[0m    %s\n' "$*" >&2; }
@@ -235,7 +245,7 @@ Usage: $(basename "$0") [--mount DIR] [--format table|json] [--status-cmd CMD]
     assigned  ASSIGNED|RELEASED|QUARANTINED|UNKNOWN — has the pool RESERVED
               this lane? Read from the orchestrator's own record at
               \$REIFY_WARM_LANE_AUDIT_STATE_DIR/<lane>.json (default:
-              <mount>/.lane-state). Unresolvable => UNKNOWN, never an error.
+              <worktrees>/.lane-state). Unresolvable => UNKNOWN, never an error.
     pin       For a lane that is ASSIGNED but not LIVE (reserved, nothing
               running): the RAW backing status of the task holding it, e.g.
               pending / infra-hold / in-progress / done. \`unknown\` when it
@@ -280,7 +290,10 @@ Usage: $(basename "$0") [--mount DIR] [--format table|json] [--status-cmd CMD]
               zeros included.
 
   Options:
-    --mount DIR           Warm-lane worktrees dir (default: \$REIFY_WARM_LANE_MOUNT).
+    --mount DIR           Warm-lane WORKTREES dir, not the XFS mount (default:
+                          \$REIFY_WARM_LANE_WORKTREES, else
+                          \$REIFY_WARM_LANE_MOUNT/worktrees). A mount-shaped
+                          value is used as given, with a warning.
     --format table|json   Output format (default: table).
     --status-cmd CMD      Backing-task status oracle (default:
                           \$REIFY_LANE_LEAK_STATUS_CMD).
@@ -294,12 +307,14 @@ Usage: $(basename "$0") [--mount DIR] [--format table|json] [--status-cmd CMD]
 
   Exit codes:
     0  — Always, on every valid invocation (advisory-only; never gates).
-    2  — Usage error.
+    2  — Usage error, including a retired worktrees env name set
+         (REIFY_WARM_LANE_GC_MOUNT, REIFY_WARM_LANE_GC_WORKTREES_DIR,
+         REIFY_WARM_LANE_GC_SWEEP_MOUNT, REIFY_LANE_LEAK_WORKTREES).
 EOF
 }
 
 # ── defaults ───────────────────────────────────────────────────────────────────
-MOUNT="${REIFY_WARM_LANE_MOUNT:-}"
+WORKTREES="$(warm_lane_worktrees_resolve "${REIFY_WARM_LANE_WORKTREES:-}" "${REIFY_WARM_LANE_MOUNT:-}")"
 FORMAT="table"
 STATUS_CMD="${REIFY_LANE_LEAK_STATUS_CMD:-}"
 STALE_AGE_MIN="${REIFY_WARM_LANE_AUDIT_STALE_AGE_MIN:-60}"
@@ -314,7 +329,7 @@ RESIDUE_GLOB="${REIFY_WARM_LANE_AUDIT_RESIDUE_GLOB:-data/queue/*.db*}"
 # this script's own repo root: that would make the audit's own hermetic tests
 # read the REAL, live shared stack.
 STASH_REPO="${REIFY_WARM_LANE_AUDIT_STASH_REPO:-}"
-# Resolved after arg parsing (the default is derived from the final --mount).
+# Resolved after arg parsing (the default is derived from the final worktrees dir).
 STATE_DIR="${REIFY_WARM_LANE_AUDIT_STATE_DIR:-}"
 
 # ── arg parsing ────────────────────────────────────────────────────────────────
@@ -324,7 +339,7 @@ while [ $# -gt 0 ]; do
             _usage; exit 0 ;;
         --mount)
             [ $# -ge 2 ] || { err "--mount requires a value"; exit 2; }
-            MOUNT="$2"; shift 2 ;;
+            WORKTREES="$2"; shift 2 ;;
         --format)
             [ $# -ge 2 ] || { err "--format requires a value"; exit 2; }
             FORMAT="$2"; shift 2 ;;
@@ -351,6 +366,10 @@ while [ $# -gt 0 ]; do
     esac
 done
 
+# A retired alias name is refused before anything is validated or measured, so
+# an operator who exported one is told its replacement rather than ignored.
+warm_lane_worktrees_refuse_retired || exit 2
+
 # ── validate ───────────────────────────────────────────────────────────────────
 case "$FORMAT" in
     table|json) : ;;
@@ -372,14 +391,31 @@ if ! printf '%s\n' "$SAFETY" | grep -qE '^[0-9]+(\.[0-9]+)?$' || ! awk -v s="$SA
     exit 2
 fi
 
-# The state dir defaults to <mount>/.lane-state, so it can only be resolved
-# once --mount is final. An explicit REIFY_WARM_LANE_AUDIT_STATE_DIR wins and
-# may point anywhere, including outside the mount.
-if [ -z "$STATE_DIR" ] && [ -n "$MOUNT" ]; then
-    STATE_DIR="$MOUNT/.lane-state"
+# The state dir defaults to <worktrees>/.lane-state, so it can only be resolved
+# once the worktrees dir is final. An explicit REIFY_WARM_LANE_AUDIT_STATE_DIR
+# wins and may point anywhere, including outside the worktrees dir.
+if [ -z "$STATE_DIR" ] && [ -n "$WORKTREES" ]; then
+    STATE_DIR="$WORKTREES/.lane-state"
 fi
 
-info "warm-lane-audit.sh: mount=$MOUNT format=$FORMAT stale_age_min=$STALE_AGE_MIN main_ref=$MAIN_REF safety=$SAFETY state_dir=$STATE_DIR"
+# D5: --mount keeps its spelling but names the worktrees dir. A value shaped like
+# the XFS mount is still walked as given (and reads resident=0), so say why.
+if [ -n "$WORKTREES" ] && [ -d "$WORKTREES" ]; then
+    if _mount_note="$(warm_lane_worktrees_warn_if_mount "$WORKTREES")"; then
+        warn "$_mount_note"
+    fi
+fi
+
+# Nothing resolved: no --mount, and neither env name set. The audit is advisory,
+# so this stays exit 0, but it walks nothing, and every count it prints
+# (resident=0, plan_stranded=0, ...) would otherwise read as "nothing found"
+# when nothing was measured. The sweep, lock-guard and gc refuse this input
+# outright; the audit says so instead.
+if [ -z "$WORKTREES" ]; then
+    warn "no worktrees dir resolved (no --mount, REIFY_WARM_LANE_WORKTREES or REIFY_WARM_LANE_MOUNT): nothing is walked, so every count below measures nothing"
+fi
+
+info "warm-lane-audit.sh: worktrees=$WORKTREES format=$FORMAT stale_age_min=$STALE_AGE_MIN main_ref=$MAIN_REF safety=$SAFETY state_dir=$STATE_DIR"
 
 # ── helper: is this dir a git worktree? ───────────────────────────────────────
 _is_git_worktree() {
@@ -1326,8 +1362,8 @@ FIRST_GIT_LANE=""
 
 # A nonexistent/empty --mount is NOT an error (advisory-only script): the walk
 # below simply visits nothing and resident stays 0.
-if [ -n "$MOUNT" ] && [ -d "$MOUNT" ]; then
-    for entry in "$MOUNT"/*/; do
+if [ -n "$WORKTREES" ] && [ -d "$WORKTREES" ]; then
+    for entry in "$WORKTREES"/*/; do
         entry="${entry%/}"
         [ -d "$entry" ] || continue
         name="$(basename "$entry")"
@@ -1340,7 +1376,7 @@ if [ -n "$MOUNT" ] && [ -d "$MOUNT" ]; then
         RESIDENT=$((RESIDENT + 1))
         role="$(_lane_role "$name")"
 
-        live="$(_probe_live "$(lane_lock_path "$MOUNT/$name")")"
+        live="$(_probe_live "$(lane_lock_path "$WORKTREES/$name")")"
 
         # Independent of `live`: the pool's own reservation truth (A5). ONE read
         # publishes the state, its UNKNOWN cause, and the record's task_id, so
@@ -1520,14 +1556,14 @@ DIVERGENT_TOTAL_GIB=$((DIVERGENT_TOTAL_BYTES / 1073741824))
 # own guard.
 FREE_GIB=0
 BUDGET_GIB=0
-if [ -n "$MOUNT" ] && [ -d "$MOUNT" ]; then
-    df_out="$("$DF" -B1 --output=avail -- "$MOUNT" 2>/dev/null)" || df_out=""
+if [ -n "$WORKTREES" ] && [ -d "$WORKTREES" ]; then
+    df_out="$("$DF" -B1 --output=avail -- "$WORKTREES" 2>/dev/null)" || df_out=""
     avail_bytes="$(printf '%s\n' "$df_out" | tail -n +2 | head -n 1 | awk '{print $1}')"
     if printf '%s\n' "$avail_bytes" | grep -qE '^[0-9]+$'; then
         FREE_GIB=$((avail_bytes / 1073741824))
         BUDGET_GIB="$(awk -v f="$FREE_GIB" -v s="$SAFETY" 'BEGIN{printf "%d", (f/s)}')"
     else
-        warn "df ($DF) failed or returned unparseable avail bytes for mount '$MOUNT'; free_gib/budget_gib degraded to 0."
+        warn "df ($DF) failed or returned unparseable avail bytes for worktrees dir '$WORKTREES'; free_gib/budget_gib degraded to 0."
     fi
 fi
 

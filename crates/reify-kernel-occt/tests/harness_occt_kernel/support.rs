@@ -61,7 +61,7 @@ pub(crate) fn assert_volume_near(
     let rel_err = (vol - expected).abs() / expected;
     assert!(
         rel_err < tolerance,
-        "{label}: expected volume \u{2248} {expected:.2}, got {vol:.2} (rel_err={rel_err:.4})"
+        "{label}: expected volume \u{2248} {expected:.4e}, got {vol:.4e} (rel_err={rel_err:.4})"
     );
 }
 
@@ -105,6 +105,22 @@ pub(crate) fn parse_centroid_json(s: &str) -> (f64, f64, f64) {
             .unwrap_or_else(|e| panic!("failed to parse {field} in centroid JSON: {s:?}: {e}"))
     };
     (parse_field("x"), parse_field("y"), parse_field("z"))
+}
+
+/// Parse a single named field out of the `{"xmin":_,"ymin":_,"zmin":_,"xmax":_,
+/// "ymax":_,"zmax":_}` JSON string returned by `GeometryQuery::BoundingBox`.
+pub(crate) fn parse_bbox_field(s: &str, field: &str) -> f64 {
+    let needle = format!("\"{field}\":");
+    let start = s
+        .find(needle.as_str())
+        .unwrap_or_else(|| panic!("field {field} not found in bbox JSON: {s:?}"))
+        + needle.len();
+    let rest = &s[start..];
+    let end = rest.find([',', '}']).unwrap_or(rest.len());
+    rest[..end]
+        .trim()
+        .parse::<f64>()
+        .unwrap_or_else(|e| panic!("failed to parse {field} in bbox JSON: {s:?}: {e}"))
 }
 
 /// Positive precondition backing `occt_non_length_fields_stay_ungated`:

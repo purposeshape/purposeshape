@@ -85,9 +85,10 @@ impl Census {
     }
 }
 
-/// A file of part 1 under one ruling, with its own refusals under it.
+/// A file under one ruling, with its own refusals under it: a row of part 1,
+/// or of the list beside it of files both compiles refuse.
 #[derive(Debug)]
-pub struct PartOneRow {
+pub struct RulingRow {
     pub path: String,
     pub ruling: Ruling,
     pub refusals: Vec<Refusal>,
@@ -126,7 +127,10 @@ pub struct PartTwoRow {
 #[derive(Debug, Default)]
 pub struct Sweep {
     pub census: Census,
-    pub part_one: Vec<PartOneRow>,
+    pub part_one: Vec<RulingRow>,
+    /// Files the existing compile refuses too, each under a ruling that
+    /// names a refusal of it on the second output.
+    pub refused_by_both: Vec<RulingRow>,
     pub part_two: Vec<PartTwoRow>,
     pub unexplained: Vec<Unexplained>,
     /// The standard library's own errors, which every program carries.
@@ -137,6 +141,7 @@ impl Sweep {
     fn add(&mut self, record: Record) {
         self.census.add(record.category);
         self.part_one.extend(record.part_one);
+        self.refused_by_both.extend(record.refused_by_both);
         self.unexplained.extend(record.unexplained);
     }
 }
@@ -166,7 +171,8 @@ pub enum Outcome {
 #[derive(Debug)]
 pub struct Record {
     pub category: Category,
-    pub part_one: Vec<PartOneRow>,
+    pub part_one: Vec<RulingRow>,
+    pub refused_by_both: Vec<RulingRow>,
     pub unexplained: Vec<Unexplained>,
 }
 
@@ -279,6 +285,7 @@ pub fn record(path: &str, outcome: Outcome) -> Record {
         (Some(Verdict::Refused), Some(Ok(refusals))) if refusals.is_empty() => {
             Record::of(Category::ExistingRefusesSecondAccepts)
         }
+        (Some(Verdict::Refused), Some(Ok(refusals))) => refused_by_existing(path, refusals),
         (Some(Verdict::Refused), _) => Record::of(Category::ExistingRefusesSecondRefuses),
         (Some(Verdict::Accepted), Some(Err(refusal))) => Record {
             unexplained: vec![Unexplained {
@@ -298,6 +305,7 @@ impl Record {
         Self {
             category,
             part_one: Vec::new(),
+            refused_by_both: Vec::new(),
             unexplained: Vec::new(),
         }
     }
@@ -325,26 +333,12 @@ fn returned<T>(
 /// A file the existing compile accepts, with the second output's own
 /// refusals of it: each under its ruling in part 1, or unexplained.
 fn accepted_by_existing(path: &str, refusals: Vec<Refusal>) -> Record {
-    let mut by_ruling: BTreeMap<Ruling, Vec<Refusal>> = BTreeMap::new();
-    let mut unexplained = Vec::new();
-    for refusal in refusals {
-        match refusal.code.and_then(ruling) {
-            Some(ruling) => by_ruling.entry(ruling).or_default().push(refusal),
-            None => unexplained.push(Unexplained {
-                path: path.to_owned(),
-                kind: UnexplainedKind::Unmapped(refusal),
-            }),
-        }
-    }
-    let part_one: Vec<PartOneRow> = by_ruling
+    let (part_one, unnamed) = by_ruling(path, refusals);
+    let unexplained: Vec<Unexplained> = unnamed
         .into_iter()
-        .map(|(ruling, mut refusals)| {
-            refusals.sort_by_key(|refusal| refusal.line);
-            PartOneRow {
-                path: path.to_owned(),
-                ruling,
-                refusals,
-            }
+        .map(|refusal| Unexplained {
+            path: path.to_owned(),
+            kind: UnexplainedKind::Unmapped(refusal),
         })
         .collect();
     let category = if !unexplained.is_empty() {
@@ -357,6 +351,44 @@ fn accepted_by_existing(path: &str, refusals: Vec<Refusal>) -> Record {
     Record {
         category,
         part_one,
+        refused_by_both: Vec::new(),
         unexplained,
     }
+}
+
+/// A file the existing compile refuses, with the second output's own
+/// refusals of it, at least one: each a ruling names goes under that ruling
+/// in the list beside part 1. A refusal no ruling names is dropped: the file
+/// already does not compile, so nothing changes for it at the switch.
+fn refused_by_existing(path: &str, refusals: Vec<Refusal>) -> Record {
+    let (refused_by_both, _unnamed) = by_ruling(path, refusals);
+    Record {
+        refused_by_both,
+        ..Record::of(Category::ExistingRefusesSecondRefuses)
+    }
+}
+
+/// `path`'s refusals grouped by the ruling that names each, a row per ruling
+/// with its refusals by line, and the refusals no ruling names.
+fn by_ruling(path: &str, refusals: Vec<Refusal>) -> (Vec<RulingRow>, Vec<Refusal>) {
+    let mut by_ruling: BTreeMap<Ruling, Vec<Refusal>> = BTreeMap::new();
+    let mut unnamed = Vec::new();
+    for refusal in refusals {
+        match refusal.code.and_then(ruling) {
+            Some(ruling) => by_ruling.entry(ruling).or_default().push(refusal),
+            None => unnamed.push(refusal),
+        }
+    }
+    let rows = by_ruling
+        .into_iter()
+        .map(|(ruling, mut refusals)| {
+            refusals.sort_by_key(|refusal| refusal.line);
+            RulingRow {
+                path: path.to_owned(),
+                ruling,
+                refusals,
+            }
+        })
+        .collect();
+    (rows, unnamed)
 }

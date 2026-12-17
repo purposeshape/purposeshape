@@ -10,6 +10,7 @@
 //! the one test of this target that reads the workspace's tracked files in
 //! the gate.
 
+mod both_refuse_tests;
 mod compiles;
 mod definitions;
 mod fixture_sources;

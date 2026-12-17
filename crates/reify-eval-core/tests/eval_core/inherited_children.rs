@@ -1054,6 +1054,7 @@ fn a_grandchild_read_beside_its_declarers(when: bool) -> Vec<(InputKey, Input)> 
         offset: 0,
         argument: String::from("given"),
         callee,
+        beside: false,
     };
     let inner = Calls(vec![site(toy::cell(&["c"]))]);
     let middle = toy::call([], toy::input("inner"));

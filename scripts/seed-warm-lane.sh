@@ -301,6 +301,7 @@ Usage:
       [--base-commit <sha>] [--touch <path>]... [--lane-lock] [--assume-lane-lock-held] \
       [--distinct-lock-refusal-rc]
   seed-warm-lane.sh --record-base <base_target_dir>
+  seed-warm-lane.sh --capabilities
 
 Seed mode: CoW-clone a warm base target/ into a pool lane.
   <base_target_dir>   Path to the warm base target/ directory to clone.
@@ -366,9 +367,6 @@ Seed mode: CoW-clone a warm base target/ into a pool lane.
                       (--assume-lane-lock-held, --record-base, WAIT=unlimited) --
                       never a usage error, so a caller may pass it unconditionally
                       without replicating this script's internal mode logic.
-                      The flag string above is what dark-factory's capability probe
-                      text-greps the lane's own copy of this script for, so it must
-                      stay a literal in the arg parser.
                       INDEPENDENT of this flag, both refusal arms ALWAYS prefix
                       `LANE_LOCK_CONTENDED:` onto the first stderr line, so
                       `grep LANE_LOCK_CONTENDED` separates lock contention from disk
@@ -376,6 +374,11 @@ Seed mode: CoW-clone a warm base target/ into a pool lane.
 
 Record-base mode: stamp provenance beside the base target dir.
   --record-base dir   Write sidecar at $(dirname dir)/.warm-base-meta; print path on stdout.
+
+Capabilities mode: print the optional flags a caller must probe per lane vintage.
+  --capabilities      Print the capability-gated flags, one per line, on stdout and
+                      exit 0, ignoring every other argument.  The base flags every
+                      vintage accepts are not listed.
 
 Options:
   -h, --help          Print this message and exit (0).
@@ -405,6 +408,23 @@ EOF
 }
 
 # ── arg parsing ───────────────────────────────────────────────────────────────
+# CAPABILITIES: the capability-gated flags -- optional flags an older checkout's
+# parser rejects, so a caller must probe each lane's own copy before passing
+# one. `--capabilities` prints this list; B9 in tests/infra/test_seed_warm_lane.sh
+# holds it equal to the parser arms below (rule: PRD
+# docs/prds/v0_6/warm-lane-scripts-one-lock-one-env-one-oracle.md D10).
+readonly CAPABILITIES=(--assume-lane-lock-held --distinct-lock-refusal-rc)
+
+# Answer the probe before argv parsing, so that no other argument can fail it.
+for _arg in "$@"; do
+    case "$_arg" in
+        --capabilities)
+            printf '%s\n' "${CAPABILITIES[@]}"
+            exit 0
+            ;;
+    esac
+done
+
 MODE=""             # set to "seed" or "record-base" after validation
 FRESH_CHECKOUT=""
 RESET_IN_PLACE=""
@@ -438,11 +458,6 @@ while [ $# -gt 0 ]; do
             ASSUME_LANE_LOCK_HELD=1
             shift
             ;;
-        # NOTE: this flag string must stay a LITERAL here. dark-factory's
-        # capability probe text-greps the LANE's own copy of this script for
-        # it (the proven _seed_script_supports_assume_lane_lock_held
-        # mechanism), so a value synthesised from a variable would be
-        # invisible to the probe and the flag would never be passed.
         --distinct-lock-refusal-rc)
             DISTINCT_LOCK_REFUSAL_RC=1
             shift

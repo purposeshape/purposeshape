@@ -1,0 +1,21 @@
+import std.fea.multi_case
+import std.materials.fea
+import std.si_units
+import std.solver.elastic
+
+structure FeaBracketMinimizeMass {
+    param length    : Length = 50mm
+    param width     : Length = 30mm
+    param thickness : Length = auto
+    let material = Steel_AISI_1045()
+    let body = box(length, width, thickness)
+    let tip_load = PointLoad(point: vertex(body, "tip"), force: 750.0N)
+    let mount = FixedSupport(target: face(body, "root"))
+    let yield_limit = 310MPa
+    let mass = material.density * length * width * thickness
+    constraint max(von_mises(solve_elastic_static(
+        material, length, width, thickness, [tip_load], [mount],
+        ElasticOptions(shell_force: ShellForce.Off)
+    ).stress)) < yield_limit
+    minimize mass
+}

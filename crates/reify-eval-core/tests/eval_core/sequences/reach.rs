@@ -284,6 +284,10 @@ shapes! {
     /// the call depended on the substitution, by its declaration or by what
     /// its run had reached.
     ViewReadChildDeclaredAfterRunDepended,
+    /// A read through a probe's view of a child a call's run declared in the
+    /// same request as a read whose answer depended on the substitution,
+    /// the child's declaration not having depended.
+    ViewReadChildDeclaredBesideARead,
     /// A read through a probe's view answering a failure.
     ViewReadFailure,
     /// A read through a probe's view answering absent.

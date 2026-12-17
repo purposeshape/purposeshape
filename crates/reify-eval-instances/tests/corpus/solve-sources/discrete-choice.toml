@@ -1,0 +1,26 @@
+tests = '''a tracked source as it will read after the switch: an `==` with two roots and a bound the writer adds that turns one down; the unknown takes the other.'''
+rule = '''objectives rulings, 2026-12-14 and 2026-12-15, "Change to: remove it": "`auto(free)` is no longer accepted for a value; every `auto` is plain, and a tie is reported with two candidates until the writer adds a constraint or an objective." Shown: "`side * side == 1`, plain: not unique". The source gains the constraint the ruling asks the writer to add. Specification 2.2, "Third": an unknown the `==` comparison leaves with two or more separate values is not unique.'''
+provenance = '''`examples/best_practices/discrete_choice.ri` at main 76e793ee5d (its `module` line and the structure `DiscreteChoice`), copied without its comments, `auto(free)` written `auto`, and `constraint side > 0` added after `constraint side * side == 1`; listed in docs/notes/sources-the-objectives-rulings-change.md. Added by the solve plan's leaf ψ₆ (#12088).'''
+needs = ["measure", "reference", "real-search", "tracked-sources"]
+answer_basis = '''FOLLOWS (this source was not shown to Leo; the form without the bound was, as not unique). Trace: `side * side == 1` holds at −1 and 1 and at no other real value; `side > 0` turns −1 down, so 1 is the only value meeting both.'''
+today = '''`crates/reify-eval/tests/harness_corpus_gates/best_practices_constraint_gate.rs::best_practices_corpus_satisfies_every_constraint` lists the tracked file's `constraint side * side == 1` in `EXPECTED_INDETERMINATE` (an `auto(free)` param, undefined on that check surface; the solver-wired `reify eval` lands on −0.9999999999999973, the file's SHARP EDGE paragraph). The file writes `auto(free)` today, which the second output refuses with `FreeAutoOnValue`; it changes at the switch (the plan's decision D14).'''
+note = '''Existing entry: related, `solve-default/two-roots-of-an-equality-are-not-unique` (`Unit`: the form without the bound, not unique).'''
+options_not_picked = '''the 2026-12-09 rule "`auto(free)` takes one and says so", which "Change to: remove it" overtook: one of −1 and 1, with a note that `free` took one, and no bound added.'''
+candidates_line = { holds = "yes", text = '''yes. `DiscreteChoice.side`: −2, −1, 0, 0.5, 1, 2 (1 is the only point meeting the `==` exactly and the bound; −1, the other root, is turned down by the bound, a reason visible in the source).''' }
+
+[[candidates.unknown]]
+path = "DiscreteChoice.side"
+values = ["-2", "-1", "0", "0.5", "1", "2"]
+
+[[expect]]
+path = "DiscreteChoice.side"
+decision = { word = "decided", value = "1" }
+as_written = '''decided: 1 (the `==` and the bound leave one value)'''
+
+[[expect]]
+path = "DiscreteChoice/constraint[0]"
+verdict = "satisfied"
+
+[[expect]]
+path = "DiscreteChoice/constraint[1]"
+verdict = "satisfied"

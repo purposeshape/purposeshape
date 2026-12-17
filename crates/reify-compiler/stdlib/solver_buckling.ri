@@ -387,9 +387,9 @@ pub fn mode_shape(
 //
 // Signature mirrors `solve_load_cases` (fea_multi_case.ri) but:
 //   - material : ElasticMaterial  (matches single-case `solve_buckling`)
-//   - options  : BucklingOptions  (shared across all cases; LoadCase.options
-//     carries ElasticOptions — wrong type for buckling, so it is ignored
-//     by the trampoline per design decision DD-4 in .task/plan.json)
+//   - options  : BucklingOptions  (shared across all cases; a case that sets
+//     LoadCase.options, an ElasticOptions, gets a W_PARAM_NOT_APPLICABLE
+//     warning, because these shared BucklingOptions govern every case)
 //   - returns  : MultiCaseBucklingResult
 //
 // The inline contract-body `MultiCaseBucklingResult(cases: map{})` is never

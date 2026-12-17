@@ -1,7 +1,5 @@
 //! Value-cell declaration construction for `param`/`let` members, shared by the structure-body pass (`entity.rs`) and the guarded-block pass (`guards.rs`).
 
-use std::collections::HashSet;
-
 use reify_core::{Diagnostic, DiagnosticLabel, SourceSpan, Type, ValueCellId};
 use reify_ir::{CompiledExpr, CompiledExprKind, CompiledFunction};
 
@@ -9,7 +7,7 @@ use crate::annotations::{
     extract_solver_hints, lower_annotations, validate_annotations, validate_solver_hint_collections,
 };
 use crate::scope::CompilationScope;
-use crate::type_resolution::{TypeAliasRegistry, resolve_type_expr_with_aliases};
+use crate::type_resolution::{ResolutionCtx, resolve_type_expr};
 use crate::types::{SolverHint, ValueCellDecl, ValueCellKind, Visibility};
 
 /// Maps a param's `is_priv` flag to the compiled cell's `Visibility`:
@@ -99,22 +97,12 @@ pub(crate) fn fixup_option_none_for_param(compiled: &mut CompiledExpr, cell_type
 pub(crate) fn fixup_option_none_for_let(
     compiled_expr: &mut CompiledExpr,
     type_expr: Option<&reify_ast::TypeExpr>,
-    type_param_names: &HashSet<String>,
-    alias_registry: &TypeAliasRegistry,
-    structure_names: &HashSet<String>,
-    trait_names: &HashSet<String>,
+    rctx: &ResolutionCtx,
     diagnostics: &mut Vec<Diagnostic>,
 ) {
     if matches!(&compiled_expr.kind, CompiledExprKind::OptionNone)
         && let Some(te) = type_expr
-        && let Some(resolved) = resolve_type_expr_with_aliases(
-            te,
-            type_param_names,
-            alias_registry,
-            diagnostics,
-            structure_names,
-            trait_names,
-        )
+        && let Some(resolved) = resolve_type_expr(te, rctx, diagnostics)
         && matches!(&resolved, Type::Option(_))
     {
         *compiled_expr = CompiledExpr::option_none(resolved);
@@ -207,15 +195,11 @@ pub(crate) fn build_param_value_cell_decl(
 ///
 /// A `Keyed<T>` annotation is poisoned to `Type::Error` rather than suppressed,
 /// so the cell is still minted and no Keyed value reaches the eval graph.
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn resolve_auto_let_cell_type(
     name: &str,
     type_expr: Option<&reify_ast::TypeExpr>,
     span: SourceSpan,
-    type_param_names: &HashSet<String>,
-    alias_registry: &TypeAliasRegistry,
-    structure_names: &HashSet<String>,
-    trait_names: &HashSet<String>,
+    rctx: &ResolutionCtx,
     diagnostics: &mut Vec<Diagnostic>,
 ) -> Option<Type> {
     let Some(type_expr) = type_expr else {
@@ -232,14 +216,7 @@ pub(crate) fn resolve_auto_let_cell_type(
         return None;
     };
 
-    let mut cell_type = resolve_type_expr_with_aliases(
-        type_expr,
-        type_param_names,
-        alias_registry,
-        diagnostics,
-        structure_names,
-        trait_names,
-    )?;
+    let mut cell_type = resolve_type_expr(type_expr, rctx, diagnostics)?;
 
     // Reject `Keyed<T>` in a let value position (esc-3930-295, task 3931 γ):
     // poisoned to `Type::Error` so no Keyed value cell reaches the eval graph.

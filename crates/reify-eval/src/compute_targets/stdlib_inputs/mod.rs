@@ -4,8 +4,9 @@
 //! A trampoline reads each `value_inputs` entry through a reader here, or
 //! through a [`DecodeStdlibInput`] decoder for a trait-typed input. Every
 //! reader fails with the ONE error type, [`InputDecodeError`], and
-//! [`InputDecodeError::into_failed`] is the one point where that error becomes
-//! a `ComputeOutcome::Failed`. Dimension policy comes only from
+//! [`InputDecodeError::to_diagnostic`] is the one point where that error
+//! becomes a diagnostic ([`InputDecodeError::into_failed`] wraps it as a
+//! `ComputeOutcome::Failed`). Dimension policy comes only from
 //! `arg_acceptance` spec constructors, passed down by the caller.
 
 use reify_core::{Diagnostic, DiagnosticCode, DiagnosticLabel, SourceSpan};
@@ -29,7 +30,10 @@ mod target;
 #[cfg(test)]
 pub(crate) mod test_support;
 
-pub(crate) use eigen_options::{BucklingOptions, DampingKind, MechanismModalOptions, ModalOptions};
+pub(crate) use eigen_options::{
+    BUCKLING_MULTI_CASE_OPTIONS_HONORED_SET, BucklingOptions, DampingKind, MechanismModalOptions,
+    ModalOptions,
+};
 pub(crate) use elastic_material::{DensityNeed, material_density};
 pub(crate) use elastic_options::{
     AdaptiveParams, ELASTIC_STATIC_HONORED_SET, ElasticOptions, ExecutionParams,
@@ -224,15 +228,24 @@ impl InputDecodeError {
         self.failure == DecodeFailure::Unresolved
     }
 
-    /// The `Failed` outcome of `target` for this error: a value its
+    /// The `Failed` outcome of `target` for this error, carrying its
+    /// [`to_diagnostic`](Self::to_diagnostic).
+    pub(crate) fn into_failed(self, target: &str) -> ComputeOutcome {
+        ComputeOutcome::Failed {
+            diagnostics: self.to_diagnostic(target).into_iter().collect(),
+            structured_detail: vec![],
+        }
+    }
+
+    /// The diagnostic `target` reports for this error: a value its
     /// position's spec refuses is `DimensionedArgRejected` in the shared
     /// rejection wording, an unsupported kind `FeaLoadKindUnsupported`, a
     /// declared param left unhonored `ParamNotHonored` in its own wording, a
     /// coordinate kind's unplaceable field `FeaPointTargetFieldInvalid`
     /// labelled at the item, any other defined fault `ComputeInputMalformed`,
-    /// and an unresolved input fails quietly, with no diagnostic.
-    pub(crate) fn into_failed(self, target: &str) -> ComputeOutcome {
-        let diagnostic = match &self.failure {
+    /// and an unresolved input is `None`: it fails quietly.
+    pub(crate) fn to_diagnostic(&self, target: &str) -> Option<Diagnostic> {
+        match &self.failure {
             DecodeFailure::Unresolved => None,
             DecodeFailure::Rejected(rejection) => Some(rejection.to_error(target)),
             DecodeFailure::NotHonored(not_honored) => Some(not_honored.to_error()),
@@ -257,10 +270,6 @@ impl InputDecodeError {
                 Diagnostic::error(format!("{target}: {self}"))
                     .with_code(DiagnosticCode::ComputeInputMalformed),
             ),
-        };
-        ComputeOutcome::Failed {
-            diagnostics: diagnostic.into_iter().collect(),
-            structured_detail: vec![],
         }
     }
 }

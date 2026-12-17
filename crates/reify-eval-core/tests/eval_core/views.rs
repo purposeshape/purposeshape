@@ -873,6 +873,7 @@ fn a_call_under_a_view_is_dropped_once_it_declares_the_child_the_opener_s_read_w
         offset: 0,
         argument: String::from("side"),
         callee: Declaration::new(Shape::ID),
+        beside: false,
     };
     let calls = toy::Calls(vec![
         toy::site(&[1], false, 0, Declaration::new(Cell::ID)),

@@ -638,6 +638,166 @@ assert "A6: a seed copied without lib_lane_lock.sh exits 2 (wiring error), even 
 assert "A6: stderr names the missing lib (lib_lane_lock.sh not found)" \
     bash -c 'printf "%s\n" "$1" | grep -qF "lib_lane_lock.sh not found"' _ "$A6_ERR"
 
+# ── CAP-B9 (task 8670, S20 L8 boundary B9; the CAP- prefix keeps it apart from
+# Block B's RUSTFLAGS B1-B9, as LH-B2/LH-B3 do): `--capabilities` prints the
+# CAPABILITY-GATED flags, one per line, exact spelling, and exits 0 ignoring
+# every other argument. A capability-gated flag is an optional flag whose
+# support varies by lane vintage, so a caller probes each lane's own copy of
+# seed before passing it; the base flags every vintage accepts are never
+# listed. B9 holds two directions: every listed flag parses (no `Unknown
+# flag`), and the parser's arms minus the named base-flag list equal the list.
+# Rule: docs/prds/v0_6/warm-lane-scripts-one-lock-one-env-one-oracle.md D10
+# and §5 B9. ────────────────────────────────────────────────────────────────
+# CAP_EXPECTED is the public contract dark-factory consumes: pinned literally.
+CAP_EXPECTED=$'--assume-lane-lock-held\n--distinct-lock-refusal-rc'
+# CAP_BASE_FLAGS: the exclusion list. Every vintage accepts these.
+CAP_BASE_FLAGS=(-h --help --fresh-checkout --reset-in-place --lane-lock --base-commit --touch --record-base)
+
+# _cap_parser_flags <script>: the flag labels of <script>'s argv parser, one per
+# line, `|` alternatives split. These are the case arms between the column-0
+# `while [ $# -gt 0 ]; do` and the next column-0 `done`; `-*)` and `*)` are
+# skipped by construction (the label pattern admits only [-a-z0-9|]). The label
+# is everything up to the first `)`, with nothing required after it, so a
+# one-line arm (`--flag) X=1; shift ;;`) and an arm with a trailing comment are
+# extracted as well as the multi-line arms.
+_cap_parser_flags() {
+    awk '/^while \[ \$# -gt 0 \]; do$/ {p=1; next}
+         p && /^done$/ {exit}
+         p && /^[[:space:]]*-[-a-z0-9|]*\)/ {
+             sub(/^[[:space:]]*/, ""); sub(/\).*$/, "")
+             n = split($0, a, "|"); for (i = 1; i <= n; i++) print a[i]
+         }' "$1"
+}
+
+# _cap_arms_match <script> <newline-separated list>: 0 iff <script>'s parser
+# flags, minus CAP_BASE_FLAGS, equal the list as a sorted multiset. Prints both
+# sides on a mismatch so assert's FAIL dump shows them. The base-flag filter is
+# a plain bash loop, not `grep -v` inside `$(...)`: grep exits 1 when it selects
+# nothing, which pipefail would turn into a spurious failure.
+_cap_arms_match() {
+    local script="$1" want="$2" flag base skip
+    local -a arms=() capped=()
+    mapfile -t arms < <(_cap_parser_flags "$script")
+    for flag in "${arms[@]}"; do
+        skip=0
+        for base in "${CAP_BASE_FLAGS[@]}"; do
+            [ "$flag" = "$base" ] && { skip=1; break; }
+        done
+        [ "$skip" -eq 1 ] || capped+=("$flag")
+    done
+    local got_sorted want_sorted
+    got_sorted="$(printf '%s\n' "${capped[@]}" | LC_ALL=C sort)"
+    want_sorted="$(printf '%s\n' "$want" | LC_ALL=C sort)"
+    if [ "$got_sorted" = "$want_sorted" ]; then
+        return 0
+    fi
+    printf 'parser capability arms (parser flags minus base flags):\n%s\nlisted capabilities:\n%s\n' \
+        "$got_sorted" "$want_sorted"
+    return 1
+}
+
+# _cap_not <cmd...>: succeeds iff <cmd...> fails (assert runs functions in the
+# main shell, so a negating wrapper function works where `! cmd` would not
+# carry a description).
+_cap_not() {
+    if "$@" >/dev/null 2>&1; then
+        return 1
+    fi
+    return 0
+}
+
+# CAP-B9a: the probe itself.
+reset_calls
+run_helper --capabilities
+CAP_OUT="$OUT"
+assert "CAP-B9a: --capabilities exits 0" test "$RC" -eq 0
+assert "CAP-B9a: --capabilities prints exactly the two capability-gated flags, one per line" \
+    test "$CAP_OUT" = "$CAP_EXPECTED"
+assert "CAP-B9a: --capabilities writes nothing to stderr" test -z "$ERR_OUT"
+assert "CAP-B9a: --capabilities ran no stubbed cp/find/touch/git (CALLS_FILE empty)" \
+    test ! -s "$CALLS_FILE"
+
+# CAP-B9b: other arguments are ignored. An unknown flag BEFORE --capabilities
+# and a valueless --touch AFTER it must not fail the probe. Uses the isolated
+# A_LANE (never a bare /tmp path: the run_helper bare-/tmp lane finalizer
+# records the second positional).
+reset_calls
+run_helper "$A_BASE" "$A_LANE" --unknown-flag-xyz --capabilities --touch
+assert "CAP-B9b: --capabilities exits 0 despite an unknown flag before and a valueless --touch after" \
+    test "$RC" -eq 0
+assert "CAP-B9b: ... and still prints exactly the capability list" \
+    test "$OUT" = "$CAP_EXPECTED"
+
+# CAP-B9c: each listed flag is one the parser accepts. A bare flag stops at
+# positional validation, after the parser consumed it, so nothing is touched.
+mapfile -t CAP_LISTED <<< "$CAP_OUT"
+CAP_PROBED=0
+for cap in "${CAP_LISTED[@]}"; do
+    [ -n "$cap" ] || continue
+    reset_calls
+    run_helper "$cap"
+    CAP_PROBED=$(( CAP_PROBED + 1 ))
+    assert "CAP-B9c: listed flag $cap parses (stderr has no 'Unknown flag')" \
+        _cap_not bash -c 'printf "%s\n" "$1" | grep -qF "Unknown flag"' _ "$ERR_OUT"
+done
+assert "CAP-B9c: the probe loop actually ran (at least one listed flag)" \
+    test "$CAP_PROBED" -ge 1
+# Non-vacuity control: a flag the parser does not know DOES print `Unknown flag`.
+reset_calls
+run_helper --cap-b9-not-a-flag
+assert "CAP-B9c: control: a bogus flag prints 'Unknown flag' (the probe above can fail)" \
+    bash -c 'printf "%s\n" "$1" | grep -qF "Unknown flag"' _ "$ERR_OUT"
+
+# CAP-B9d: every base flag is among the extracted parser flags. A stale
+# exclusion list or a broken awk anchor would otherwise make B9e vacuous.
+CAP_PARSED="$(_cap_parser_flags "$SCRIPT")"
+for cap_base in "${CAP_BASE_FLAGS[@]}"; do
+    assert "CAP-B9d: base flag $cap_base is extracted from the parser (extraction is not vacuous)" \
+        bash -c 'printf "%s\n" "$1" | grep -qxF -- "$2"' _ "$CAP_PARSED" "$cap_base"
+done
+
+# CAP-B9e: the parser's capability arms equal the listed capabilities.
+assert "CAP-B9e: parser arms minus the base flags equal the --capabilities output" \
+    _cap_arms_match "$SCRIPT" "$CAP_OUT"
+
+# CAP-B9f: mutation controls proving the matcher can go red. (i) a TEXT copy
+# of the script with one extra parser arm, read and never run, so no sibling
+# lib needs staging; one copy per arm shape the extractor must see (multi-line,
+# single-line, and trailing-comment), because an arm shape the extractor misses
+# would leave B9e green for exactly the change it guards (a new capability arm
+# left out of CAPABILITIES). (ii) a phantom entry in the listed side.
+CAP_MUT_DIR="$(mktemp -d /tmp/test-seed-CAPB9-XXXXXX)"
+_TMPDIRS+=("$CAP_MUT_DIR")
+# _cap_inject_arm <out> <line>...: copy $SCRIPT to <out> with the given lines
+# inserted immediately before the parser's `-h|--help)` arm.
+_cap_inject_arm() {
+    local out="$1"; shift
+    local lines
+    lines="$(printf '%s\n' "$@")"
+    awk -v lines="$lines" '/^while \[ \$# -gt 0 \]; do$/ {p=1}
+         p && !done && /^[[:space:]]*-h\|--help\)[[:space:]]*$/ {
+             print lines; done=1
+         }
+         {print}' "$SCRIPT" > "$out"
+}
+_cap_inject_arm "$CAP_MUT_DIR/seed-with-extra-arm.sh" \
+    "        --cap-b9-unlisted)" "            ;;"
+_cap_inject_arm "$CAP_MUT_DIR/seed-with-oneline-arm.sh" \
+    "        --cap-b9-oneline) CAP_B9_X=1; shift ;;"
+_cap_inject_arm "$CAP_MUT_DIR/seed-with-commented-arm.sh" \
+    "        --cap-b9-commented)  # gated on lane vintage" "            ;;"
+for cap_mut in unlisted:extra oneline:oneline commented:commented; do
+    cap_mut_flag="--cap-b9-${cap_mut%%:*}"
+    cap_mut_file="$CAP_MUT_DIR/seed-with-${cap_mut##*:}-arm.sh"
+    assert "CAP-B9f: control: the injected $cap_mut_flag arm is visible to the extractor" \
+        bash -c 'printf "%s\n" "$1" | grep -qxF -- "$2"' _ \
+        "$(_cap_parser_flags "$cap_mut_file")" "$cap_mut_flag"
+    assert "CAP-B9f: an extra parser arm ($cap_mut_flag) missing from the list reds the matcher" \
+        _cap_not _cap_arms_match "$cap_mut_file" "$CAP_OUT"
+done
+assert "CAP-B9f: a listed capability with no parser arm reds the matcher" \
+    _cap_not _cap_arms_match "$SCRIPT" "$CAP_OUT"$'\n--cap-b9-phantom'
+
 # ─────────────────────────────────────────────────────────────────────────────
 # Block B — RUSTFLAGS guard (B5 / D4)
 # ─────────────────────────────────────────────────────────────────────────────
@@ -3195,9 +3355,7 @@ _q_release_lane_lock
 # BEHAVIOUR: the exit code with and without the flag, on both refusal arms,
 # and the paths where the flag must be inert.
 #
-# The flag string is spelled once here and reused by every case below. In
-# seed's own arg parser it must stay a LITERAL, because dark-factory's
-# capability probe text-greps the lane's copy of the script for it.
+# The flag string is spelled once here and reused by every case below.
 Q11_FLAG="--distinct-lock-refusal-rc"
 # The stderr marker Q13 pins, hoisted here because Q11c doubles as Q13's
 # non-vacuity control (the token must be ABSENT on a success run).

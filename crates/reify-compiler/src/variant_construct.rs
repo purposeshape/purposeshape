@@ -51,7 +51,7 @@ use reify_ir::{CompiledExpr, CompiledExprKind, EnumDef, EnumVariantDef, Value, V
 
 use crate::poison::make_poison_literal;
 use crate::type_compat::{enum_types_compatible, type_compatible};
-use crate::type_resolution::{nameable_enums, substitute_type_params};
+use crate::type_resolution::{EnumTable, substitute_type_params};
 use crate::type_unification::{type_mentions_conflicted_param, unify};
 
 /// What a brace-form head `variant_name { .. }` resolves to.
@@ -73,7 +73,7 @@ enum VariantHead<'a> {
 /// rule.
 fn resolve_variant_head<'a>(
     variant_name: &str,
-    enum_defs: &'a [EnumDef],
+    enum_defs: &'a EnumTable,
     expected_type: Option<&Type>,
 ) -> VariantHead<'a> {
     let declared_variant = |e: &'a EnumDef| {
@@ -84,13 +84,14 @@ fn resolve_variant_head<'a>(
     };
     let annotated_enum = match expected_type {
         Some(Type::Enum(name) | Type::Applied { name, .. }) => {
-            nameable_enums(enum_defs).find(|e| &e.name == name)
+            enum_defs.nameable().find(|e| &e.name == name)
         }
         _ => None,
     };
     match annotated_enum {
         Some(e) => declared_variant(e).unwrap_or(VariantHead::NotInAnnotatedEnum(e)),
-        None => nameable_enums(enum_defs)
+        None => enum_defs
+            .nameable()
             .find_map(declared_variant)
             .unwrap_or(VariantHead::Unknown),
     }
@@ -129,7 +130,7 @@ fn unknown_variant(variant_name: &str, span: SourceSpan) -> Diagnostic {
 pub(crate) fn compile_variant_construct(
     variant_name: &str,
     compiled_fields: &[(String, CompiledExpr)],
-    enum_defs: &[EnumDef],
+    enum_defs: &EnumTable,
     span: SourceSpan,
     diagnostics: &mut Vec<Diagnostic>,
     expected_type: Option<&Type>,
@@ -388,7 +389,11 @@ pub(crate) fn compile_variant_construct(
                 continue;
             }
             if !type_compatible(&substituted, &value.result_type)
-                && !enum_types_compatible(&substituted, &value.result_type, enum_defs)
+                && !enum_types_compatible(
+                    &substituted,
+                    &value.result_type,
+                    enum_defs.all_including_hidden(),
+                )
             {
                 diagnostics.push(
                     Diagnostic::error(format!(

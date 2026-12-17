@@ -13,6 +13,9 @@
 #   --invocation FP     Expected invocation fingerprint (env: REIFY_WARM_LANE_INVOCATION;
 #                       default: '' — empty stamp is acceptable)
 #   -h, --help          Print this message and exit.
+#   env REIFY_WARM_LANE_WORKTREES  Worktrees dir Check 6 scans (default:
+#                       <mount>/worktrees). The retired REIFY_LANE_LEAK_WORKTREES
+#                       exits 2 (task 8635).
 #
 # Checks (in order):
 #   1. Volume mounted   (mountpoint -q <mount>)
@@ -26,6 +29,15 @@
 # siblings of <base_dir> (NOT inside it), written by refresh-warm-base.sh.
 
 set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+
+# The worktrees-dir input contract (env defaulting, the retired alias names)
+# shared with the other warm-lane scripts (task 8635). Here --mount and
+# REIFY_WARM_LANE_MOUNT keep their XFS-mount meaning; only Check 6's scan dir
+# is a worktrees dir.
+# shellcheck source=scripts/lib_warm_lane_worktrees.sh
+source "$SCRIPT_DIR/lib_warm_lane_worktrees.sh"
 
 # ── log helpers (all write to stderr) ─────────────────────────────────────────
 info()  { printf '\033[1;34m[info]\033[0m  %s\n' "$*" >&2; }
@@ -48,6 +60,9 @@ Usage: $(basename "$0") [--mount DIR] [--base-dir DIR] [--invocation FP]
     --base-dir DIR    Base directory (default: \$REIFY_WARM_LANE_BASE or <mount>/base/target)
     --invocation FP   Expected invocation fingerprint (default: \$REIFY_WARM_LANE_INVOCATION)
     -h, --help        Print this message and exit.
+  Env:
+    REIFY_WARM_LANE_WORKTREES  Worktrees dir Check 6 scans (default: <mount>/worktrees).
+                               The retired REIFY_LANE_LEAK_WORKTREES exits 2.
 
   Checks:
     1. Volume mounted     (mountpoint -q <mount>)
@@ -82,6 +97,10 @@ while [ $# -gt 0 ]; do
             exit 2 ;;
     esac
 done
+
+# A retired alias name is refused before anything else — before the missing-mount
+# check and before Check 1 — so nothing (not even Check 2's probe dir) is created.
+warm_lane_worktrees_refuse_retired || exit 2
 
 # Resolve defaults
 if [ -z "$MOUNT" ]; then
@@ -176,9 +195,11 @@ ok "warm-lane-preflight: all checks passed."
 # Enable by setting REIFY_LANE_LEAK_STATUS_CMD to a command that accepts a task
 # id ($1) and prints its status (e.g. "done", "cancelled", "pending") to stdout,
 # exiting 0. A non-zero exit or empty output is treated as unknown (non-terminal).
-# REIFY_LANE_LEAK_WORKTREES overrides the default scan directory (<mount>/worktrees).
+# REIFY_WARM_LANE_WORKTREES overrides the default scan directory
+# (<mount>/worktrees, where MOUNT is this script's own resolved XFS mount); the
+# retired REIFY_LANE_LEAK_WORKTREES was refused (exit 2) right after parsing.
 # This check is ADVISORY ONLY — it never exits non-zero.
-_leak_worktrees="${REIFY_LANE_LEAK_WORKTREES:-$MOUNT/worktrees}"
+_leak_worktrees="$(warm_lane_worktrees_resolve "${REIFY_WARM_LANE_WORKTREES:-}" "$MOUNT")"
 _leak_status_cmd="${REIFY_LANE_LEAK_STATUS_CMD:-}"
 
 if [ -n "$_leak_status_cmd" ] && [ -d "$_leak_worktrees" ]; then

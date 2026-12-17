@@ -1096,6 +1096,16 @@ pub mod ffi {
         fn make_offset_surface(shape: &OcctShape, distance: f64) -> Result<UniquePtr<OcctShape>>;
         fn thicken_shape(shape: &OcctShape, offset: f64) -> Result<UniquePtr<OcctShape>>;
         fn zone_slab_shape(face: &OcctShape, width: f64) -> Result<UniquePtr<OcctShape>>;
+        /// Asymmetric slab: extrudes `above` on one side and `below` on the
+        /// other of a planar face's plane (generalizes `zone_slab_shape`'s
+        /// centered ±width/2 slab to independent offsets). Errs unless the
+        /// input is exactly one face and that face is planar, and on a
+        /// non-finite or non-positive offset.
+        fn make_thicken_asymmetric(
+            face: &OcctShape,
+            above: f64,
+            below: f64,
+        ) -> Result<UniquePtr<OcctShape>>;
         fn shell_shape(
             shape: &OcctShape,
             thickness: f64,

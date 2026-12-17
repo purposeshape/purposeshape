@@ -1689,8 +1689,8 @@ fn characterize_transform_family() {
 }
 
 // ---------------------------------------------------------------------------
-// Modify family (9 kinds): Fillet/Chamfer/ChamferAsymmetric/Shell/Draft/
-// Thicken/ZoneSlab/OffsetSolid/OffsetCurve
+// Modify family (11 kinds): Fillet/Chamfer/ChamferAsymmetric/Shell/Draft/
+// Thicken/ThickenAsymmetric/ZoneSlab/OffsetSolid/OffsetSurface/OffsetCurve
 // ---------------------------------------------------------------------------
 
 /// Single step handle backing the Modify `target = GeomRef::Step(0)`.
@@ -1706,13 +1706,14 @@ fn modify_step_handles() -> Vec<GeometryHandleId> {
 /// count — so adding a new `ModifyKind` in `reify-compiler` without updating
 /// this array fails the test at runtime even if the exhaustive matches were
 /// already patched.
-const ALL_MODIFY: [ModifyKind; 10] = [
+const ALL_MODIFY: [ModifyKind; 11] = [
     ModifyKind::Fillet,
     ModifyKind::Chamfer,
     ModifyKind::ChamferAsymmetric,
     ModifyKind::Shell,
     ModifyKind::Draft,
     ModifyKind::Thicken,
+    ModifyKind::ThickenAsymmetric,
     ModifyKind::ZoneSlab,
     ModifyKind::OffsetSolid,
     ModifyKind::OffsetSurface,
@@ -1747,6 +1748,10 @@ fn modify_case(k: ModifyKind) -> CompiledGeometryOp {
             ),
         ],
         ModifyKind::Thicken => vec![("offset".to_string(), length_literal(0.003))],
+        ModifyKind::ThickenAsymmetric => vec![
+            ("above".to_string(), length_literal(0.001)),
+            ("below".to_string(), length_literal(0.002)),
+        ],
         ModifyKind::ZoneSlab => vec![("width".to_string(), length_literal(0.01))],
         ModifyKind::OffsetSolid => vec![("distance".to_string(), length_literal(0.002))],
         ModifyKind::OffsetSurface => vec![("distance".to_string(), length_literal(0.002))],
@@ -2162,6 +2167,111 @@ fn modify_golden(k: ModifyKind) -> &'static str {
         },
     },
 )"#,
+        // κ (task 4194): `modify_thicken_asymmetric` reads `above`/`below` through
+        // the R7 LENGTH group chokepoint, so both arrive as LENGTH `Scalar`s —
+        // byte-identical in shape to `ChamferAsymmetric`'s `d1`/`d2`, minus the
+        // `edges` selector this kind does not carry.
+        ModifyKind::ThickenAsymmetric => r#"Ok(
+    ThickenAsymmetric {
+        target: GeometryHandleId(
+            50,
+        ),
+        above: Scalar {
+            si_value: 0.001,
+            dimension: DimensionVector(
+                [
+                    Rational {
+                        num: 1,
+                        den: 1,
+                    },
+                    Rational {
+                        num: 0,
+                        den: 1,
+                    },
+                    Rational {
+                        num: 0,
+                        den: 1,
+                    },
+                    Rational {
+                        num: 0,
+                        den: 1,
+                    },
+                    Rational {
+                        num: 0,
+                        den: 1,
+                    },
+                    Rational {
+                        num: 0,
+                        den: 1,
+                    },
+                    Rational {
+                        num: 0,
+                        den: 1,
+                    },
+                    Rational {
+                        num: 0,
+                        den: 1,
+                    },
+                    Rational {
+                        num: 0,
+                        den: 1,
+                    },
+                    Rational {
+                        num: 0,
+                        den: 1,
+                    },
+                ],
+            ),
+        },
+        below: Scalar {
+            si_value: 0.002,
+            dimension: DimensionVector(
+                [
+                    Rational {
+                        num: 1,
+                        den: 1,
+                    },
+                    Rational {
+                        num: 0,
+                        den: 1,
+                    },
+                    Rational {
+                        num: 0,
+                        den: 1,
+                    },
+                    Rational {
+                        num: 0,
+                        den: 1,
+                    },
+                    Rational {
+                        num: 0,
+                        den: 1,
+                    },
+                    Rational {
+                        num: 0,
+                        den: 1,
+                    },
+                    Rational {
+                        num: 0,
+                        den: 1,
+                    },
+                    Rational {
+                        num: 0,
+                        den: 1,
+                    },
+                    Rational {
+                        num: 0,
+                        den: 1,
+                    },
+                    Rational {
+                        num: 0,
+                        den: 1,
+                    },
+                ],
+            ),
+        },
+    },
+)"#,
         ModifyKind::ZoneSlab => r#"Ok(
     ZoneSlab {
         target: GeometryHandleId(
@@ -2385,7 +2495,7 @@ fn modify_golden(k: ModifyKind) -> &'static str {
 
 /// Golden snapshot for the 3-arg (edges-selector) form. Only the
 /// `MODIFY_EDGES_VARIANTS` kinds reach this; the others are `unreachable!` (the
-/// base-form coverage tripwire is `modify_golden`, which is exhaustive over 9).
+/// base-form coverage tripwire is `modify_golden`, which is exhaustive over 11).
 fn modify_edges_golden(k: ModifyKind) -> &'static str {
     match k {
         ModifyKind::Fillet => r#"Err(
@@ -3807,10 +3917,10 @@ fn _assert_variant_families_exhaustive(op: &CompiledGeometryOp) {
 /// Kept as a named constant so the prose and the assertion cannot drift apart
 /// silently: the test compares this against the sum of the nine
 /// `VARIANT_COUNT`s, so if the doc arithmetic is wrong the test fails.
-const DOCUMENTED_KIND_FAMILY_CENSUS: usize = 53;
+const DOCUMENTED_KIND_FAMILY_CENSUS: usize = 54;
 
-/// Runtime census cross-check for the 10-family / 53-nested-kind oracle
-/// (nine kind families totalling 52, plus the Isosurface marker family).
+/// Runtime census cross-check for the 10-family / 55-nested-kind oracle
+/// (nine kind families totalling 54, plus the Isosurface marker family).
 ///
 /// # Coverage protection model (be precise — this matters for L5)
 ///
@@ -3850,8 +3960,8 @@ const DOCUMENTED_KIND_FAMILY_CENSUS: usize = 53;
 /// variant is added, forcing the author through `ALL`. `VARIANT_COUNT` then
 /// catches the unregistered registry row.
 ///
-/// Census: 8 + 3 + 10 + 7 + 5 + 9 + 6 + 4 + 1 = 53 across the nine kind families
-/// (54 including the `ALL_ISOSURFACE` marker family).
+/// Census: 8 + 3 + 11 + 7 + 5 + 9 + 6 + 4 + 1 = 54 across the nine kind families
+/// (55 including the `ALL_ISOSURFACE` marker family).
 #[test]
 fn coverage_all_variant_families_and_nested_kinds() {
     // Per-family array widths, each cross-checked against the compiler's
@@ -3863,7 +3973,7 @@ fn coverage_all_variant_families_and_nested_kinds() {
     // and Boolean/Surface beside theirs above.)
     assert_eq!(ALL_PRIMITIVE.len(), PrimitiveKind::VARIANT_COUNT, "ALL_PRIMITIVE is out of sync with PrimitiveKind::VARIANT_COUNT — update both together");
     assert_eq!(ALL_BOOLEAN.len(), BooleanOp::VARIANT_COUNT, "ALL_BOOLEAN is out of sync with BooleanOp::VARIANT_COUNT — update both together");
-    assert_eq!(ALL_MODIFY.len(), 10, "ALL_MODIFY census");
+    assert_eq!(ALL_MODIFY.len(), 11, "ALL_MODIFY census");
     assert_eq!(ALL_TRANSFORM.len(), TransformKind::VARIANT_COUNT, "ALL_TRANSFORM is out of sync with TransformKind::VARIANT_COUNT — update both together");
     assert_eq!(ALL_PATTERN.len(), PatternKind::VARIANT_COUNT, "ALL_PATTERN is out of sync with PatternKind::VARIANT_COUNT — update both together");
     assert_eq!(ALL_SWEEP.len(), SweepKind::VARIANT_COUNT, "ALL_SWEEP is out of sync with SweepKind::VARIANT_COUNT — update both together");
@@ -3927,5 +4037,5 @@ fn coverage_all_variant_families_and_nested_kinds() {
     // Total nested-kind census across all ten families (the nine kind families
     // plus the Isosurface marker).
     let total: usize = family_widths.iter().sum();
-    assert_eq!(total, 54, "total nested-kind census; update if any ALL_* array is resized");
+    assert_eq!(total, 55, "total nested-kind census; update if any ALL_* array is resized");
 }
