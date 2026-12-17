@@ -13,11 +13,12 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use reify_eval_core::{
-    Builder, ClaimFailure, Core, Cx, Declaration, Event, Hash128, Kind, KindId, Outcome, Path,
-    Previous, Produced, ReadAnswers, Snapshot,
+    Builder, ClaimFailure, Core, Counters, Cx, Declaration, DisplayRuns, Event, Hash128, Kind,
+    KindId, Outcome, Path, Previous, Produced, ReadAnswers, Snapshot,
 };
 
 use crate::toy::{self, Contented, Got};
+use crate::warm::{self, Drift, drift};
 
 /// Reads the i64 at "x": absent, or a failure, is answered as
 /// `toy::produced_int` answers it. Given a value from last time, it
@@ -282,5 +283,191 @@ fn a_rerun_whose_section_fails_is_counted_not_judged() {
     let counters = core.counters();
     assert_eq!(counters.tolerance_reruns(), 1);
     assert_eq!(counters.tolerance_reruns_not_judged(), 1);
+    core.drain();
+}
+
+/// What a core of the drifting kinds was told along Q-C12's sequence, L =
+/// 100, 110, 120, 130, one request for roots "a" (`Drift<false>`) and "b"
+/// (`Drift<true>`) each step: the answers, the false claims told at each
+/// step, and the last snapshot.
+struct Drifted {
+    answers: Vec<Vec<Got>>,
+    failed: Vec<Vec<(Path, KindId, ClaimFailure)>>,
+    last: Snapshot,
+}
+
+/// A core from `builder`, with the drifting kinds, driven along Q-C12's
+/// sequence, and what it was told.
+fn drifted(builder: Builder) -> (Core, Drifted) {
+    let mut core = builder
+        .kind::<Drift<false>>()
+        .and_then(|builder| builder.kind::<Drift<true>>())
+        .expect("toy kind ids are distinct")
+        .build();
+    let (a, b) = (toy::at("a"), toy::at("b"));
+    let mut snapshot = core.snapshot([
+        toy::root("a", drift::<false>()),
+        toy::root("b", drift::<true>()),
+        toy::named("L", 100_i64),
+        toy::named("report", false),
+    ]);
+    let (mut answers, mut failed) = (Vec::new(), Vec::new());
+    for l in [100_i64, 110, 120, 130] {
+        snapshot = toy::edited(&snapshot, [toy::named("L", l)]);
+        let (told, claims) = told(&mut core, &snapshot, &[&a, &b]);
+        answers.push(told);
+        failed.push(claims);
+    }
+    let drifted = Drifted {
+        answers,
+        failed,
+        last: snapshot,
+    };
+    (core, drifted)
+}
+
+/// Q-C12's sequence under the check (Leo's ruling, esc-10572-4, "Kind's
+/// duty + check"): `Drift<false>` returns 100 again at 120 and at 130, more
+/// than its tolerance of 15 from the cold 120 and 130, and is reported
+/// there. `Drift<true>` keeps its duty and is never reported; every
+/// sampled re-run is judged.
+#[test]
+fn a_sampled_result_given_again_outside_its_kinds_tolerance_is_reported() {
+    let (core, drifted) = drifted(every_result_given_again(warm::with_warm()));
+    let a = toy::at("a");
+    let beyond = || vec![(a.clone(), Drift::<false>::ID, ClaimFailure::BeyondTolerance)];
+    assert_eq!(
+        drifted.failed,
+        [vec![], vec![], beyond(), beyond()],
+        "at 110 a's 100 is 10 from the cold 110; at 120 and 130 it is 20 and 30 away"
+    );
+    let column = |at: usize| {
+        let told: Vec<Got> = drifted
+            .answers
+            .iter()
+            .map(|told| told[at].clone())
+            .collect();
+        told
+    };
+    let along = |values: [i64; 4]| values.map(Got::Int).to_vec();
+    assert_eq!(column(0), along([100, 100, 100, 100]), "the answers stand");
+    assert_eq!(column(1), along([100, 100, 120, 120]));
+    let counters = core.counters();
+    assert!(counters.tolerance_reruns() > 0);
+    assert_eq!(
+        counters.tolerance_reruns_not_judged(),
+        0,
+        "Drift states its tolerance, and its re-run asks what its run was answered"
+    );
+}
+
+/// What the check must leave as it was: every counter but its own two,
+/// and what the store holds.
+#[derive(Debug, PartialEq)]
+struct Untouched {
+    body_runs: [u64; 2],
+    display_runs: [DisplayRuns; 2],
+    sections: u64,
+    store_lookups: u64,
+    paths_resolved: u64,
+    index_entries_touched: u64,
+    answers_rederived: u64,
+    determinism_reruns: u64,
+    results_trimmed: u64,
+    store_size: u64,
+    /// Per drifting kind, the results stored, and of those the ones not
+    /// claimed deterministic.
+    stored: [(usize, usize); 2],
+}
+
+impl Untouched {
+    fn of(core: &Core) -> Self {
+        let counters: &Counters = core.counters();
+        let kinds = [Drift::<false>::ID, Drift::<true>::ID];
+        Self {
+            body_runs: kinds.map(|kind| counters.body_runs(kind)),
+            display_runs: kinds.map(|kind| counters.display_runs(kind)),
+            sections: counters.sections(),
+            store_lookups: counters.store_lookups(),
+            paths_resolved: counters.paths_resolved(),
+            index_entries_touched: counters.index_entries_touched(),
+            answers_rederived: counters.answers_rederived(),
+            determinism_reruns: counters.determinism_reruns(),
+            results_trimmed: counters.results_trimmed(),
+            store_size: core.store_size(),
+            stored: kinds.map(|kind| stored(core, kind)),
+        }
+    }
+}
+
+/// How many results of `kind` `core`'s store holds, and how many of those
+/// are not claimed deterministic.
+fn stored(core: &Core, kind: KindId) -> (usize, usize) {
+    let mut counted = (0, 0);
+    let _ = core.selected_store(|result| {
+        if result.kind() == kind {
+            counted.0 += 1;
+            counted.1 += usize::from(!result.deterministic());
+        }
+        false
+    });
+    counted
+}
+
+/// The check is a debug check: it changes no answer, files nothing and
+/// moves no counter but its own, even where it reports.
+#[test]
+fn the_tolerance_check_changes_no_answer_and_files_nothing() {
+    let (mut plain, unchecked) = drifted(warm::with_warm().debug_mode());
+    let (mut checked, checked_run) = drifted(every_result_given_again(warm::with_warm()));
+    assert_eq!(checked_run.answers, unchecked.answers, "every answer told");
+    assert!(
+        checked_run.failed.iter().any(|claims| !claims.is_empty()),
+        "the checked core reported Drift<false>"
+    );
+    assert_eq!(Untouched::of(&checked), Untouched::of(&plain));
+
+    let (a, b) = (toy::at("a"), toy::at("b"));
+    let (again, _) = told(&mut checked, &checked_run.last, &[&a, &b]);
+    let (plain_again, _) = told(&mut plain, &unchecked.last, &[&a, &b]);
+    assert_eq!(again, plain_again, "a further request tells the same");
+    assert_eq!(again, [Got::Int(100), Got::Int(120)]);
+}
+
+/// A re-run of a kind with a section runs its section again before its
+/// kind is asked, and a "no" is told once that section is delivered.
+/// `SectionedWarm<2>` returns a value again within 10 of x, so it breaks
+/// the tolerance of 2 it states.
+#[test]
+fn a_result_given_again_by_a_kind_with_a_section_is_reported_after_its_section_runs_again() {
+    let mut core = every_result_given_again(toy::with_cell())
+        .kind::<SectionedWarm<2>>()
+        .expect("a kind of the test's own")
+        .build();
+    let sections = add_counting(&mut core, None);
+    let w = toy::at("w");
+    let s1 = core.snapshot([
+        toy::root("w", sectioned_warm::<2>()),
+        toy::named("x", 100_i64),
+    ]);
+    let (answers, failed) = told(&mut core, &s1, &[&w]);
+    assert_eq!((answers, failed), (vec![Got::Int(100)], vec![]));
+
+    let s2 = toy::edited(&s1, [toy::named("x", 105_i64)]);
+    let (answers, failed) = told(&mut core, &s2, &[&w]);
+    assert_eq!(answers, [Got::Int(100)], "S2 returns S1's result again");
+    assert_eq!(
+        failed,
+        [(w, SectionedWarm::<2>::ID, ClaimFailure::BeyondTolerance)],
+        "the cold re-run gives 105, 5 away"
+    );
+    assert_eq!(
+        sections.load(Ordering::SeqCst),
+        3,
+        "S1's section, S2's, and the re-run's"
+    );
+    let counters = core.counters();
+    assert_eq!(counters.tolerance_reruns(), 1);
+    assert_eq!(counters.tolerance_reruns_not_judged(), 0);
     core.drain();
 }

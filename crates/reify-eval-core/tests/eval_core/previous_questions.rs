@@ -14,112 +14,7 @@ use reify_eval_core::{
 };
 
 use crate::toy::{self, Contented, Got};
-use crate::warm::{self, Warm, not_deterministic, told};
-
-/// How far the target of a `Drift` may move from the target kept beside
-/// last time's result before it answers anew.
-const DRIFT_TOLERANCE: u64 = 15;
-
-/// Reads the i64 at "target", x, below 1000, and the flag at "report"
-/// (absent reads false); asks `previous` and whether its read of "target"
-/// changed. Not reporting, and given last time's value with a kept target
-/// within `DRIFT_TOLERANCE` of x, it returns that result again (contract
-/// 5.6), keeping x where `REKEEPS` is false (contract 5.7 as written: the
-/// state kept beside a result returned again is the returning run's) and
-/// the state it was given where it is true (so it compares with the target
-/// the result was first computed for). Otherwise, not reporting, it
-/// answers x and keeps x; reporting, it answers what it was given
-/// (`Report`). Its result is hashed by value, and claimed deterministic
-/// only where `previous` gave nothing.
-struct Drift<const REKEEPS: bool>;
-
-impl<const REKEEPS: bool> Kind for Drift<REKEEPS> {
-    type Out = i64;
-    const ID: KindId = match REKEEPS {
-        false => KindId("test.question.drift"),
-        true => KindId("test.question.drift.rekeeps"),
-    };
-    const VERSION: u32 = 1;
-
-    async fn run(cx: &Cx) -> Produced<i64> {
-        let target = match toy::read_int(cx, "target").await {
-            Ok(Some(target)) => target,
-            Ok(None) => return Produced::Deterministic(Outcome::Absent),
-            Err(failure) => return Produced::Deterministic(Outcome::Failure(failure)),
-        };
-        let reporting = match cx.read::<bool>(&Ref::binding("report")).await {
-            Outcome::Value(reporting) => *reporting,
-            Outcome::Absent | Outcome::Failure(_) => false,
-        };
-        let given = cx.previous::<i64, i64>();
-        let changed = cx.changed(&Wanted::from(Ref::binding("target")));
-        let Some(Previous { outcome, state }) = given else {
-            cx.keep(target, warm::KEPT_I64_BYTES);
-            return Produced::Deterministic(Outcome::of(target));
-        };
-        if reporting {
-            let report = Report::of_given(&outcome, state.as_deref(), changed);
-            return Produced::NotDeterministic(Outcome::of(report.packed()));
-        }
-        match (outcome, state) {
-            (Outcome::Value(last), Some(kept)) if target.abs_diff(*kept) <= DRIFT_TOLERANCE => {
-                cx.keep(if REKEEPS { *kept } else { target }, warm::KEPT_I64_BYTES);
-                Produced::NotDeterministic(Outcome::Value(last))
-            }
-            _ => {
-                cx.keep(target, warm::KEPT_I64_BYTES);
-                Produced::NotDeterministic(Outcome::of(target))
-            }
-        }
-    }
-
-    fn content(out: &i64) -> Option<Hash128> {
-        Some(out.content())
-    }
-
-    fn size(_out: &Self::Out) -> u64 {
-        1
-    }
-}
-
-/// What a reporting `Drift` run was given: last time's value (0 for none),
-/// the state kept beside it (0 for none) and what `changed` reported of its
-/// read of "target", packed into one i64.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct Report {
-    last: i64,
-    kept: i64,
-    changed: Option<bool>,
-}
-
-impl Report {
-    fn of_given(outcome: &Outcome<i64>, kept: Option<&i64>, changed: Option<bool>) -> Self {
-        let last = match outcome {
-            Outcome::Value(last) => **last,
-            Outcome::Absent | Outcome::Failure(_) => 0,
-        };
-        Report {
-            last,
-            kept: kept.copied().unwrap_or(0),
-            changed,
-        }
-    }
-
-    fn packed(self) -> i64 {
-        let changed = match self.changed {
-            None => 0,
-            Some(false) => 1,
-            Some(true) => 2,
-        };
-        (self.last * 1000 + self.kept) * 10 + changed
-    }
-}
-
-fn drift<const REKEEPS: bool>() -> Declaration {
-    Declaration::new(Drift::<REKEEPS>::ID)
-        .bind("target", toy::input("L"))
-        .bind("report", toy::input("report"))
-}
+use crate::warm::{self, Drift, Report, Warm, drift, not_deterministic, told};
 
 /// Every kind `warm::with_warm` has, the drifting kinds, `Marker` and
 /// `AsksChanged`.
@@ -149,7 +44,7 @@ fn builder() -> Builder {
 /// `changed` the returning run's reads, so asked at L = 130 after returning
 /// 100 again there it reports nothing changed. The debug-mode check that
 /// re-runs a sample cold and asks the kind whether it was within tolerance
-/// is task #11889.
+/// is tested in tolerance_check.rs.
 #[test]
 fn q_c12_a_result_returned_again_is_compared_with_the_returning_run() {
     let mut core = builder().build();
