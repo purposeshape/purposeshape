@@ -46,6 +46,7 @@ use reify_fdm::{
     TransverseIsoConstants, Zone, ZoneProcessParams, effective_orthotropic,
     effective_transverse_isotropic, zone_solid_fraction,
 };
+use reify_ir::field_disposition::{AllowlistedField, FieldDispositionDeclaration};
 use reify_ir::{FieldSourceKind, OpaqueState, UnitVec3, Value};
 
 use super::stdlib_inputs::{
@@ -257,6 +258,36 @@ fn transverse_iso_material(c: TransverseIsoConstants, frame: &Value) -> Value {
     anisotropic_material(law, frame)
 }
 
+/// INV-PD-2's C1′ declaration for the `TransverseIsotropicMaterial` law
+/// `fdm::as_printed_material_r_fast` builds by default through
+/// [`transverse_iso_material`]: the moduli, Poisson ratios and density are the
+/// β correlation's outputs. Every `*_provenance` field holds the blank
+/// [`empty_provenance`] instance, a present-but-empty citation #12123 owns.
+#[rustfmt::skip]
+#[cfg_attr(not(test), expect(dead_code, reason = "gate-only (D2): read by its partition test and the PVAC gate, never by production code"))]
+// G-allow: gate-only declaration (D2), consumed by as_printed_material's every_as_printed_material_disposition_declaration_holds via compute_targets::test_support::assert_declarations_hold and by the PVAC gate (#7102)
+pub(crate) const FDM_AS_PRINTED_MATERIAL_R_FAST_TRANSVERSE_ISOTROPIC_MATERIAL_DISPOSITIONS: FieldDispositionDeclaration = FieldDispositionDeclaration {
+    producer: "fdm::as_printed_material_r_fast",
+    structure: "TransverseIsotropicMaterial",
+    populated: &[
+        "e_in_plane",
+        "e_axial",
+        "nu_in_plane",
+        "nu_axial",
+        "g_axial",
+        "density",
+    ],
+    degraded: &[],
+    allowlisted: &[
+        AllowlistedField { field: "e_in_plane_provenance", owner: 12123 },
+        AllowlistedField { field: "e_axial_provenance", owner: 12123 },
+        AllowlistedField { field: "nu_in_plane_provenance", owner: 12123 },
+        AllowlistedField { field: "nu_axial_provenance", owner: 12123 },
+        AllowlistedField { field: "g_axial_provenance", owner: 12123 },
+        AllowlistedField { field: "density_provenance", owner: 12123 },
+    ],
+};
+
 /// Build an `AnisotropicMaterial { law: OrthotropicMaterial, frame }` value from
 /// β orthotropic constants (the opt-in known-unidirectional-raster path).
 pub(crate) fn orthotropic_material(c: OrthotropicConstants, frame: &Value) -> Value {
@@ -288,12 +319,125 @@ pub(crate) fn orthotropic_material(c: OrthotropicConstants, frame: &Value) -> Va
     anisotropic_material(law, frame)
 }
 
+/// INV-PD-2's C1′ declaration for the `OrthotropicMaterial` law
+/// `fdm::as_printed_material_r_fast` builds on its opt-in orthotropic path
+/// through [`orthotropic_material`]: the moduli, Poisson ratios and density
+/// are the β correlation's outputs. Every `*_provenance` field holds the blank
+/// [`empty_provenance`] instance, which #12123 owns.
+#[rustfmt::skip]
+#[cfg_attr(not(test), expect(dead_code, reason = "gate-only (D2): read by its partition test and the PVAC gate, never by production code"))]
+// G-allow: gate-only declaration (D2), consumed by as_printed_material's every_as_printed_material_disposition_declaration_holds via compute_targets::test_support::assert_declarations_hold and by the PVAC gate (#7102)
+pub(crate) const FDM_AS_PRINTED_MATERIAL_R_FAST_ORTHOTROPIC_MATERIAL_DISPOSITIONS: FieldDispositionDeclaration = FieldDispositionDeclaration {
+    producer: "fdm::as_printed_material_r_fast",
+    structure: "OrthotropicMaterial",
+    populated: &[
+        "e1",
+        "e2",
+        "e3",
+        "g12",
+        "g13",
+        "g23",
+        "nu12",
+        "nu13",
+        "nu23",
+        "density",
+    ],
+    degraded: &[],
+    allowlisted: &[
+        AllowlistedField { field: "e1_provenance", owner: 12123 },
+        AllowlistedField { field: "e2_provenance", owner: 12123 },
+        AllowlistedField { field: "e3_provenance", owner: 12123 },
+        AllowlistedField { field: "g12_provenance", owner: 12123 },
+        AllowlistedField { field: "g13_provenance", owner: 12123 },
+        AllowlistedField { field: "g23_provenance", owner: 12123 },
+        AllowlistedField { field: "nu12_provenance", owner: 12123 },
+        AllowlistedField { field: "nu13_provenance", owner: 12123 },
+        AllowlistedField { field: "nu23_provenance", owner: 12123 },
+        AllowlistedField { field: "density_provenance", owner: 12123 },
+    ],
+};
+
+/// INV-PD-2's C1′ declaration for the `OrthotropicMaterial` law
+/// `fdm::as_printed_material_r0` builds per zone through
+/// [`orthotropic_material`] (its only law): the moduli, Poisson ratios and
+/// density are the R0 region constants. Every `*_provenance` field holds the
+/// blank [`empty_provenance`] instance, which #12123 owns.
+#[rustfmt::skip]
+#[cfg_attr(not(test), expect(dead_code, reason = "gate-only (D2): read by its partition test and the PVAC gate, never by production code"))]
+// G-allow: gate-only declaration (D2), consumed by as_printed_material's every_as_printed_material_disposition_declaration_holds via compute_targets::test_support::assert_declarations_hold and by the PVAC gate (#7102)
+pub(crate) const FDM_AS_PRINTED_MATERIAL_R0_ORTHOTROPIC_MATERIAL_DISPOSITIONS: FieldDispositionDeclaration = FieldDispositionDeclaration {
+    producer: "fdm::as_printed_material_r0",
+    structure: "OrthotropicMaterial",
+    populated: &[
+        "e1",
+        "e2",
+        "e3",
+        "g12",
+        "g13",
+        "g23",
+        "nu12",
+        "nu13",
+        "nu23",
+        "density",
+    ],
+    degraded: &[],
+    allowlisted: &[
+        AllowlistedField { field: "e1_provenance", owner: 12123 },
+        AllowlistedField { field: "e2_provenance", owner: 12123 },
+        AllowlistedField { field: "e3_provenance", owner: 12123 },
+        AllowlistedField { field: "g12_provenance", owner: 12123 },
+        AllowlistedField { field: "g13_provenance", owner: 12123 },
+        AllowlistedField { field: "g23_provenance", owner: 12123 },
+        AllowlistedField { field: "nu12_provenance", owner: 12123 },
+        AllowlistedField { field: "nu13_provenance", owner: 12123 },
+        AllowlistedField { field: "nu23_provenance", owner: 12123 },
+        AllowlistedField { field: "density_provenance", owner: 12123 },
+    ],
+};
+
 fn anisotropic_material(law: Value, frame: &Value) -> Value {
     structure(
         "AnisotropicMaterial",
         vec![("law", law), ("frame", frame.clone())],
     )
 }
+
+/// INV-PD-2's C1′ declaration for the `AnisotropicMaterial` zone material
+/// `fdm::as_printed_material_r_fast` builds through [`anisotropic_material`]:
+/// the correlation's law and the build-direction frame. `frame` is `Undef`
+/// only when [`material_frame_value`] is handed a non-rotation, an
+/// input-conditional honest `Undef` that `populated` admits.
+#[rustfmt::skip]
+#[cfg_attr(not(test), expect(dead_code, reason = "gate-only (D2): read by its partition test and the PVAC gate, never by production code"))]
+// G-allow: gate-only declaration (D2), consumed by as_printed_material's every_as_printed_material_disposition_declaration_holds via compute_targets::test_support::assert_declarations_hold and by the PVAC gate (#7102)
+pub(crate) const FDM_AS_PRINTED_MATERIAL_R_FAST_ANISOTROPIC_MATERIAL_DISPOSITIONS: FieldDispositionDeclaration = FieldDispositionDeclaration {
+    producer: "fdm::as_printed_material_r_fast",
+    structure: "AnisotropicMaterial",
+    populated: &[
+        "law",
+        "frame",
+    ],
+    degraded: &[],
+    allowlisted: &[],
+};
+
+/// INV-PD-2's C1′ declaration for the `AnisotropicMaterial` zone material
+/// `fdm::as_printed_material_r0` builds through [`anisotropic_material`]: the
+/// R0 orthotropic law and the bead-direction frame, `Undef` only on
+/// [`material_frame_value`]'s non-rotation arm.
+#[rustfmt::skip]
+#[cfg_attr(not(test), expect(dead_code, reason = "gate-only (D2): read by its partition test and the PVAC gate, never by production code"))]
+// G-allow: gate-only declaration (D2), consumed by as_printed_material's every_as_printed_material_disposition_declaration_holds via compute_targets::test_support::assert_declarations_hold and by the PVAC gate (#7102)
+pub(crate) const FDM_AS_PRINTED_MATERIAL_R0_ANISOTROPIC_MATERIAL_DISPOSITIONS: FieldDispositionDeclaration = FieldDispositionDeclaration {
+    producer: "fdm::as_printed_material_r0",
+    structure: "AnisotropicMaterial",
+    populated: &[
+        "law",
+        "frame",
+    ],
+    degraded: &[],
+    allowlisted: &[],
+};
 
 /// One shared material frame whose z-axis is the (weak) build axis; the
 /// in-plane x/y axes are an arbitrary orthonormal complement (the
@@ -340,6 +484,43 @@ fn empty_provenance() -> Value {
         ],
     )
 }
+
+/// INV-PD-2's C1′ declaration for the `MaterialPropertyProvenance`
+/// `fdm::as_printed_material_r_fast` builds through [`empty_provenance`] for
+/// every property of its law: `source`, `reference` and `notes` are all `""`,
+/// a blank citation standing where a real one belongs, which #12123 owns.
+#[rustfmt::skip]
+#[cfg_attr(not(test), expect(dead_code, reason = "gate-only (D2): read by its partition test and the PVAC gate, never by production code"))]
+// G-allow: gate-only declaration (D2), consumed by as_printed_material's every_as_printed_material_disposition_declaration_holds via compute_targets::test_support::assert_declarations_hold and by the PVAC gate (#7102)
+pub(crate) const FDM_AS_PRINTED_MATERIAL_R_FAST_MATERIAL_PROPERTY_PROVENANCE_DISPOSITIONS: FieldDispositionDeclaration = FieldDispositionDeclaration {
+    producer: "fdm::as_printed_material_r_fast",
+    structure: "MaterialPropertyProvenance",
+    populated: &[],
+    degraded: &[],
+    allowlisted: &[
+        AllowlistedField { field: "source", owner: 12123 },
+        AllowlistedField { field: "reference", owner: 12123 },
+        AllowlistedField { field: "notes", owner: 12123 },
+    ],
+};
+
+/// INV-PD-2's C1′ declaration for the `MaterialPropertyProvenance`
+/// `fdm::as_printed_material_r0` builds through [`empty_provenance`] for every
+/// property of its orthotropic law: all three fields `""`, which #12123 owns.
+#[rustfmt::skip]
+#[cfg_attr(not(test), expect(dead_code, reason = "gate-only (D2): read by its partition test and the PVAC gate, never by production code"))]
+// G-allow: gate-only declaration (D2), consumed by as_printed_material's every_as_printed_material_disposition_declaration_holds via compute_targets::test_support::assert_declarations_hold and by the PVAC gate (#7102)
+pub(crate) const FDM_AS_PRINTED_MATERIAL_R0_MATERIAL_PROPERTY_PROVENANCE_DISPOSITIONS: FieldDispositionDeclaration = FieldDispositionDeclaration {
+    producer: "fdm::as_printed_material_r0",
+    structure: "MaterialPropertyProvenance",
+    populated: &[],
+    degraded: &[],
+    allowlisted: &[
+        AllowlistedField { field: "source", owner: 12123 },
+        AllowlistedField { field: "reference", owner: 12123 },
+        AllowlistedField { field: "notes", owner: 12123 },
+    ],
+};
 
 // ── small value/geometry helpers ────────────────────────────────────────────
 

@@ -26,6 +26,7 @@ use reify_fdm::{
     Bead, BeadRole, Layer, SliceError, SliceSettings, Toolpath, infill_pattern_arg,
     serialize_toolpath_canonical, slice_body,
 };
+use reify_ir::field_disposition::{AllowlistedField, FieldDispositionDeclaration};
 use reify_ir::{OpaqueState, Value};
 
 use super::stdlib_inputs::{DecodeStdlibInput, FdmProcess, InputDecodeError, positional};
@@ -157,6 +158,71 @@ fn layer_to_value(l: &Layer) -> Value {
         ],
     )
 }
+
+/// INV-PD-2's C1′ declaration for the `Toolpath` `fdm::slice` builds through
+/// [`toolpath_to_value`]. A real slice writes every list from the parsed
+/// G-code, but the slicer-absent arm's [`degraded_toolpath_value`] writes all
+/// four as empty lists field-shape-identical to a slice that laid no bead, an
+/// empty list masquerading as computed (C2′), which #12122 owns.
+#[rustfmt::skip]
+#[cfg_attr(not(test), expect(dead_code, reason = "gate-only (D2): read by its partition test and the PVAC gate, never by production code"))]
+// G-allow: gate-only declaration (D2), consumed by fdm_slice's every_fdm_slice_disposition_declaration_holds via compute_targets::test_support::assert_declarations_hold and by the PVAC gate (#7102)
+pub(crate) const FDM_SLICE_TOOLPATH_DISPOSITIONS: FieldDispositionDeclaration = FieldDispositionDeclaration {
+    producer: "fdm::slice",
+    structure: "Toolpath",
+    populated: &[],
+    degraded: &[],
+    allowlisted: &[
+        AllowlistedField { field: "beads", owner: 12122 },
+        AllowlistedField { field: "layers", owner: 12122 },
+        AllowlistedField { field: "in_layer_adjacency", owner: 12122 },
+        AllowlistedField { field: "inter_layer_adjacency", owner: 12122 },
+    ],
+};
+
+/// INV-PD-2's C1′ declaration for each `Layer` `fdm::slice` builds through
+/// [`layer_to_value`]: every field is the parsed toolpath's layer.
+#[rustfmt::skip]
+#[cfg_attr(not(test), expect(dead_code, reason = "gate-only (D2): read by its partition test and the PVAC gate, never by production code"))]
+// G-allow: gate-only declaration (D2), consumed by fdm_slice's every_fdm_slice_disposition_declaration_holds via compute_targets::test_support::assert_declarations_hold and by the PVAC gate (#7102)
+pub(crate) const FDM_SLICE_LAYER_DISPOSITIONS: FieldDispositionDeclaration = FieldDispositionDeclaration {
+    producer: "fdm::slice",
+    structure: "Layer",
+    populated: &[
+        "index",
+        "z",
+        "bead_indices",
+    ],
+    degraded: &[],
+    allowlisted: &[],
+};
+
+/// INV-PD-2's C1′ declaration for each `Bead` `fdm::slice` builds through
+/// [`bead_to_value`]: every field is the parsed bead, except `nominal_temp`,
+/// which holds the 0 °C [`NOT_OBSERVED_NOMINAL_TEMP_C`] sentinel when the
+/// parser saw no M104/M109, a measured-looking value #12122 owns.
+/// `nominal_temp_observed` is the parser's own observation flag.
+#[rustfmt::skip]
+#[cfg_attr(not(test), expect(dead_code, reason = "gate-only (D2): read by its partition test and the PVAC gate, never by production code"))]
+// G-allow: gate-only declaration (D2), consumed by fdm_slice's every_fdm_slice_disposition_declaration_holds via compute_targets::test_support::assert_declarations_hold and by the PVAC gate (#7102)
+pub(crate) const FDM_SLICE_BEAD_DISPOSITIONS: FieldDispositionDeclaration = FieldDispositionDeclaration {
+    producer: "fdm::slice",
+    structure: "Bead",
+    populated: &[
+        "centerline",
+        "width",
+        "height",
+        "role",
+        "layer_index",
+        "layer_z",
+        "nominal_temp_observed",
+        "speed",
+    ],
+    degraded: &[],
+    allowlisted: &[
+        AllowlistedField { field: "nominal_temp", owner: 12122 },
+    ],
+};
 
 /// Map a [`BeadRole`] to its `BeadRole::<Variant>` enum [`Value`]. The variant
 /// names match the stdlib `BeadRole` enum (`fdm_slice.ri`, step-20) and the
