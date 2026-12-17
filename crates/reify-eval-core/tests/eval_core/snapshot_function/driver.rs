@@ -146,9 +146,10 @@ pub struct Counts {
     pub runs: Option<Runs>,
     /// The results trimming has removed from the store.
     pub trimmed: u64,
-    /// The transient faults slow sections met, each failing its run
-    /// outside the inputs (`Move::Fault`).
-    pub faults_met: u64,
+    /// The transient faults slow sections spent (`Move::Fault`). A section
+    /// whose body was dropped first fails no run: the run log counts the
+    /// bodies that failed outside the inputs (`RunCounts::failed_outside`).
+    pub faults_spent: u64,
 }
 
 impl Counts {
@@ -169,7 +170,7 @@ impl Counts {
             sections: self.sections - before.sections,
             runs: runs.map(|(now, before)| now.since(before)),
             trimmed: self.trimmed - before.trimmed,
-            faults_met: self.faults_met - before.faults_met,
+            faults_spent: self.faults_spent - before.faults_spent,
         }
     }
 }
@@ -821,12 +822,12 @@ impl<'f> Driver<'f> {
             sections: self.core.counters().sections(),
             runs: self.logs_runs.then(Runs::logged),
             trimmed: self.core.counters().results_trimmed(),
-            faults_met: self.faults_met(),
+            faults_spent: self.faults_spent(),
         }
     }
 
     /// The faults armed that a section has spent.
-    fn faults_met(&self) -> u64 {
+    fn faults_spent(&self) -> u64 {
         let left = u64::try_from(self.faults.left()).expect("a count fits u64");
         self.armed - left
     }

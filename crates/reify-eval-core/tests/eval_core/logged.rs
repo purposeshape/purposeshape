@@ -1,9 +1,9 @@
 //! A kind wrapped so that its runs are logged, on the thread that polls
-//! them: how many bodies of each kind were polled, completed and dropped,
-//! and each run's life, numbered from its first poll, with how often it was
-//! polled and how it ended. What it is for:
-//! .claude/skills/eval-core-no-extra-work/SKILL.md, and the bookkeeping
-//! family of released_once.
+//! them: how many bodies of each kind were polled, completed (and, of
+//! those, failed outside the inputs) and dropped, and each run's life,
+//! numbered from its first poll, with how often it was polled and how it
+//! ended. What it is for: .claude/skills/eval-core-no-extra-work/SKILL.md,
+//! and the bookkeeping family of released_once.
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -60,6 +60,9 @@ pub struct RunCounts {
     /// Bodies polled at least once.
     pub polled: u64,
     pub completed: u64,
+    /// Of the bodies completed, those that returned a failure outside the
+    /// inputs, which file nothing (contract 9).
+    pub failed_outside: u64,
     /// Bodies dropped after their first poll, before completing.
     pub dropped: u64,
 }
@@ -74,6 +77,7 @@ impl RunCounts {
         RunCounts {
             polled: self.polled - before.polled,
             completed: self.completed - before.completed,
+            failed_outside: self.failed_outside - before.failed_outside,
             dropped: self.dropped - before.dropped,
         }
     }
@@ -179,7 +183,8 @@ fn note(run: &Run, mark: fn(&mut RunCounts), life: fn(&mut RunLife)) {
 }
 
 /// A body of `kind` between its first poll and its end: completed where
-/// told so, dropped where it is dropped first.
+/// told so, and whether it failed outside the inputs; dropped where it is
+/// dropped first.
 pub struct Run {
     ordinal: Ordinal,
     kind: KindId,
@@ -220,20 +225,26 @@ impl Run {
     }
 
     /// `body`, this run's, with each of its polls noted, and its end.
-    pub fn counting<F: Future>(self, body: F) -> Counting<F> {
+    pub fn counting<T, F: Future<Output = Produced<T>>>(self, body: F) -> Counting<F> {
         Counting {
             run: self,
             body: Box::pin(body),
         }
     }
 
-    fn completed(&mut self) {
+    /// Notes this run completed, its body having failed outside the inputs
+    /// where `failed_outside`.
+    fn completed(&mut self, failed_outside: bool) {
         self.completed = true;
-        note(
-            self,
-            |counts| counts.completed += 1,
-            |life| life.ended = Some(Ended::Completed),
-        );
+        let mark: fn(&mut RunCounts) = if failed_outside {
+            |counts| {
+                counts.completed += 1;
+                counts.failed_outside += 1;
+            }
+        } else {
+            |counts| counts.completed += 1
+        };
+        note(self, mark, |life| life.ended = Some(Ended::Completed));
     }
 }
 
@@ -250,21 +261,22 @@ impl Drop for Run {
 }
 
 /// A run's body, each of its polls noted in the run's life, and the run
-/// noted completed once the body is.
+/// noted completed once the body is, failed outside the inputs where it
+/// returned such a failure.
 pub struct Counting<F> {
     run: Run,
     body: Pin<Box<F>>,
 }
 
-impl<F: Future> Future for Counting<F> {
-    type Output = F::Output;
+impl<T, F: Future<Output = Produced<T>>> Future for Counting<F> {
+    type Output = Produced<T>;
 
-    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<F::Output> {
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Produced<T>> {
         let this = self.get_mut();
         note(&this.run, |_| {}, |life| life.polls += 1);
         let polled = this.body.as_mut().poll(cx);
-        if polled.is_ready() {
-            this.run.completed();
+        if let Poll::Ready(produced) = &polled {
+            this.run.completed(matches!(produced, Produced::Outside(_)));
         }
         polled
     }
@@ -273,7 +285,8 @@ impl<F: Future> Future for Counting<F> {
 mod tests {
     use reify_eval_core::{Budget, Input, InputKey, Kind, Turn};
 
-    use super::{Logging, RunCounts, Runs, start_log};
+    use super::{Logged, Logging, RunCounts, Runs, start_log};
+    use crate::slow::{self, Slow};
     use crate::toy::{self, Cell, Measure, Scope, Shape, Watch};
 
     /// `top { s = shape(side), m = measure(s), x = cell[a] }`, side = 2,
@@ -291,10 +304,34 @@ mod tests {
         inputs
     }
 
+    /// `top { f = slow(n) }`, n = 420.
+    fn slow_design() -> Vec<(InputKey, Input)> {
+        let mut inputs = vec![toy::named("n", 420_i64)];
+        inputs.extend(toy::root_scope(
+            "top",
+            toy::members([("f", slow::slow(toy::input("n")))]),
+        ));
+        inputs
+    }
+
+    /// Every toy kind and slow, each logged.
+    fn with_slow_logged() -> reify_eval_core::Builder {
+        toy::with_every_kind_as::<Logging>()
+            .kind::<Logged<Slow>>()
+            .expect("slow's id is not a toy kind's")
+    }
+
     fn counts(polled: u64, completed: u64, dropped: u64) -> RunCounts {
+        counts_failing(polled, completed, 0, dropped)
+    }
+
+    /// As `counts`, `failed_outside` of the bodies completed having failed
+    /// outside the inputs.
+    fn counts_failing(polled: u64, completed: u64, failed_outside: u64, dropped: u64) -> RunCounts {
         RunCounts {
             polled,
             completed,
+            failed_outside,
             dropped,
         }
     }
@@ -335,6 +372,42 @@ mod tests {
         drop(keeper);
         core.drain();
         assert_eq!(Runs::logged().of(Shape::ID), counts(1, 0, 1));
+    }
+
+    #[test]
+    fn a_body_that_fails_outside_the_inputs_is_logged_completed_and_failed_outside() {
+        start_log();
+        let (mut core, faults) = toy::ungated_with_faults(with_slow_logged(), &Watch::default());
+        let snapshot = core.snapshot(slow_design());
+        let f = toy::below("top", &["f"]);
+        faults.arm(1);
+        let request = core.evaluate(&snapshot, toy::demand([&f]), Budget::unlimited());
+        core.run();
+        core.end(request);
+        assert_eq!(faults.left(), 0, "the slow section spent the fault");
+        assert_eq!(Runs::logged().of(Slow::ID), counts_failing(1, 1, 1, 0));
+    }
+
+    /// The slow body's section spends the fault, but the body is dropped
+    /// at the end of its request, before the section's result reaches it:
+    /// no body failed outside the inputs.
+    #[test]
+    fn a_run_dropped_before_its_section_s_fault_is_delivered_is_logged_dropped_and_not_failed_outside()
+     {
+        start_log();
+        let (mut core, keeper, faults) =
+            toy::gated_with_faults(with_slow_logged(), &Watch::default());
+        let snapshot = core.snapshot(slow_design());
+        let f = toy::below("top", &["f"]);
+        faults.arm(1);
+        let request = core.evaluate(&snapshot, toy::demand([&f]), Budget::unlimited());
+        assert_eq!(core.turn(), Turn::SectionsRunning(1));
+        keeper.entered();
+        core.end(request);
+        drop(keeper);
+        core.drain();
+        assert_eq!(faults.left(), 0, "the abandoned section spent the fault");
+        assert_eq!(Runs::logged().of(Slow::ID), counts_failing(1, 0, 0, 1));
     }
 
     #[test]
