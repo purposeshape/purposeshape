@@ -6,6 +6,7 @@ use crate::executor::Executor;
 use crate::host::Core;
 use crate::kind::Kind;
 use crate::kinds::{DuplicateKind, Kinds};
+use crate::rerun::Sampling;
 use crate::store::Store;
 
 #[derive(Default)]
@@ -14,7 +15,8 @@ pub struct Builder {
     store: Store,
     rested_on_alternatives: Option<usize>,
     debug_mode: bool,
-    rerun_claims: Option<NonZeroU64>,
+    /// One in how many runs each debug-mode re-run samples.
+    sampling: Sampling,
 }
 
 impl Builder {
@@ -63,10 +65,12 @@ impl Builder {
     }
 
     /// Builds the core in the debug mode, set also to check claims of
-    /// determinism (contract 5.6, 4.4): of the bodies it starts, the first
-    /// and then one in every `one_in` records what it asks and is replied,
-    /// and if it ends claiming its result deterministic it is run again,
-    /// given those replies in order. A re-run that asks otherwise, ends
+    /// determinism (contract 5.6, 4.4): of the runs that end claiming their
+    /// result deterministic, the first and then one in every `one_in` is
+    /// run again, given the replies its first run was given, in order.
+    /// While this is set, every body records what it asks and is replied,
+    /// and a run dropped before it finishes takes no place in the sample.
+    /// A re-run that asks otherwise, ends
     /// sooner, makes another claim, returns another content or ends with a
     /// failure outside the inputs is told as `Event::ClaimFailed`. Of a
     /// value its kind does not hash by value, only the requests are
@@ -80,7 +84,30 @@ impl Builder {
     /// `Counters::reruns_not_compared_by_bits`. Unset, nothing is re-run.
     pub fn rerun_claims(mut self, one_in: NonZeroU64) -> Self {
         self.debug_mode = true;
-        self.rerun_claims = Some(one_in);
+        self.sampling.claims = Some(one_in);
+        self
+    }
+
+    /// Builds the core in the debug mode, set also to check results
+    /// returned again (contract 5.6, 5.7, 4.4): of the runs that return
+    /// last time's value again, the first and then one in every `one_in` is
+    /// run again cold, handed nothing from last time and given the replies
+    /// its run was given, in order, and its kind is asked whether the value
+    /// returned again is within its tolerance of the outcome the re-run
+    /// gives (`Kind::within_tolerance`). While this is set, every run
+    /// handed a value from last time records what it asks and is replied. A
+    /// section the re-run asks for as its run did is run again, as a claim's
+    /// re-run's is (`rerun_claims`). A re-run the debug mode cannot judge is
+    /// counted in `Counters::tolerance_reruns_not_judged`: its kind could
+    /// not say, as a kind that states no tolerance cannot; or it asked what
+    /// its run was not answered, as a request through a view may (O2); or
+    /// it ended with a failure outside the inputs. A re-run tells nothing
+    /// and files nothing, and moves no counter but
+    /// `Counters::tolerance_reruns` and
+    /// `Counters::tolerance_reruns_not_judged`. Unset, nothing is re-run.
+    pub fn rerun_returned_again(mut self, one_in: NonZeroU64) -> Self {
+        self.debug_mode = true;
+        self.sampling.returned_again = Some(one_in);
         self
     }
 
@@ -90,7 +117,7 @@ impl Builder {
             self.store,
             self.rested_on_alternatives,
             self.debug_mode,
-            self.rerun_claims,
+            self.sampling,
         );
         Core::new(executor)
     }

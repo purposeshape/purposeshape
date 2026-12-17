@@ -952,7 +952,8 @@ fn one_in_every_n_of_the_runs_that_claimed_determinism_is_rerun() {
             _ => Echo::<true>::ID,
         };
         let x = format!("x{at}");
-        inputs.push(toy::root(root, Declaration::new(kind).bind("x", toy::input(&x))));
+        let echo = Declaration::new(kind).bind("x", toy::input(&x));
+        inputs.push(toy::root(root, echo));
         inputs.push(toy::named(&x, at));
     }
     let snapshot = core.snapshot(inputs);

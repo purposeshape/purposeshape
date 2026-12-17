@@ -259,9 +259,16 @@ fn a_rerun_whose_section_fails_is_counted_not_judged() {
         .build();
     let sections = add_counting(&mut core, Some(3));
     let w = toy::at("w");
-    let s1 = core.snapshot([toy::root("w", sectioned_warm::<0>()), toy::named("x", 100_i64)]);
+    let s1 = core.snapshot([
+        toy::root("w", sectioned_warm::<0>()),
+        toy::named("x", 100_i64),
+    ]);
     let (answers, failed) = told(&mut core, &s1, &[&w]);
-    assert_eq!((answers, failed), (vec![Got::Int(100)], vec![]), "S1 is cold");
+    assert_eq!(
+        (answers, failed),
+        (vec![Got::Int(100)], vec![]),
+        "S1 is cold"
+    );
 
     let s2 = toy::edited(&s1, [toy::named("x", 105_i64)]);
     let (answers, failed) = told(&mut core, &s2, &[&w]);

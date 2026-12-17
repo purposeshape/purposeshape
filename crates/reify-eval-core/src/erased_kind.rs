@@ -9,8 +9,9 @@ use crate::cx::Cx;
 use crate::declaration::Declaration;
 use crate::hash::Hash128;
 use crate::kind::Kind;
-use crate::outcome::Erased;
+use crate::outcome::{Erased, Outcome};
 use crate::produced::Produced;
+use crate::read_answers::ReadAnswers;
 use crate::recipe::Recipe;
 use crate::step::Step;
 
@@ -42,6 +43,16 @@ pub(crate) trait ErasedKind: Send + Sync {
 
     /// What `out`, a value this kind produced, costs the store.
     fn size(&self, out: &Erased) -> u64;
+
+    /// Whether `again`, a value this kind's run returned again, is within
+    /// the kind's tolerance of `cold`, its cold re-run's outcome, given
+    /// the answers `read` holds (`Kind::within_tolerance`).
+    fn within_tolerance(
+        &self,
+        again: &Erased,
+        cold: &Outcome<Erased>,
+        read: &ReadAnswers<'_>,
+    ) -> Option<bool>;
 }
 
 pub(crate) struct Of<K>(PhantomData<fn() -> K>);
@@ -87,6 +98,15 @@ impl<K: Kind> ErasedKind for Of<K> {
 
     fn size(&self, out: &Erased) -> u64 {
         K::size(typed::<K>(out))
+    }
+
+    fn within_tolerance(
+        &self,
+        again: &Erased,
+        cold: &Outcome<Erased>,
+        read: &ReadAnswers<'_>,
+    ) -> Option<bool> {
+        K::within_tolerance(typed::<K>(again), &cold.clone().downcast::<K::Out>(), read)
     }
 }
 

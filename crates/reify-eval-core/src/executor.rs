@@ -9,7 +9,6 @@ mod openers;
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::mem;
-use std::num::NonZeroU64;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 use std::task::Poll;
@@ -55,7 +54,7 @@ use crate::record::{Answers, Reading};
 use crate::recorder;
 use crate::rederive::{self, Verdict};
 use crate::requests::{Request, Requests};
-use crate::rerun::{First, Reruns, Sections, Told};
+use crate::rerun::{First, Reruns, Sampling, Sections, Told};
 use crate::resolve::{
     self, DeclaredBelow, Target, declared_below, declared_content, root_declaration,
 };
@@ -126,8 +125,10 @@ pub(crate) struct Executor {
     rested_on_alternatives: Option<usize>,
     /// Whether each final answer told is re-derived (`Builder::debug_mode`).
     debug_mode: bool,
-    /// The runs sampled to check a claim of determinism, and their re-runs
-    /// (`Builder::rerun_claims`).
+    /// Which runs record a transcript, the debug mode's samples of the
+    /// runs that claimed determinism (`Builder::rerun_claims`) and of those
+    /// that returned a result again (`Builder::rerun_returned_again`), and
+    /// their re-runs.
     reruns: Reruns,
     /// The nodes following the store for a result filed for them.
     lookups: BTreeMap<NodeKey, Lookup>,
@@ -173,7 +174,7 @@ impl Executor {
         mut store: Store,
         rested_on_alternatives: Option<usize>,
         debug_mode: bool,
-        rerun_claims: Option<NonZeroU64>,
+        sampling: Sampling,
     ) -> Self {
         let core = CoreId::fresh();
         store.recount();
@@ -187,7 +188,7 @@ impl Executor {
             nonces: Nonces::of(core),
             rested_on_alternatives,
             debug_mode,
-            reruns: Reruns::new(rerun_claims),
+            reruns: Reruns::new(sampling),
             lookups: BTreeMap::new(),
             confirming: Confirming::default(),
             tasks: BTreeMap::new(),
@@ -1193,7 +1194,11 @@ impl Executor {
         self.counters.count_body_run(kind_id);
         self.in_progress.stands(key, reached);
         let previous = self.indexes.previous(key);
-        let task = Task::start(kind, declared, previous, self.reruns.sample());
+        let handed_a_value = previous
+            .as_ref()
+            .is_some_and(|last| matches!(last.result.given.outcome, Outcome::Value(_)));
+        let transcript = self.reruns.record(handed_a_value);
+        let task = Task::start(kind, declared, previous, transcript);
         self.tasks.insert(key, task);
         self.queue(key);
     }
@@ -2053,9 +2058,10 @@ impl Executor {
 
     /// Ends a node whose body produced `outcome` with `claim`, filing it in
     /// the store with the claim its run stands by (`finish::stood_by`). An
-    /// ending the core imposes makes no claim, which is the default. A run
-    /// sampled to check its claim of determinism that stands by one is
-    /// re-run first (`Reruns::rerun`).
+    /// ending the core imposes makes no claim, which is the default. In the
+    /// debug mode a run that stands by a claim of determinism, or that
+    /// returned last time's value again, may be drawn into that check's
+    /// sample, and is re-run first (`Reruns::rerun`).
     fn finish(&mut self, key: NodeKey, outcome: Outcome<Erased>, claim: Claim) {
         let Some(mut task) = self.remove_reader(key) else {
             return;
@@ -2077,6 +2083,7 @@ impl Executor {
             key: finished.chain.key().hash(),
             outcome: &outcome,
             claim,
+            given: finished.last.as_ref().map(|last| &last.given.outcome),
         };
         let sections = Sections {
             in_flight: &mut self.in_flight,
