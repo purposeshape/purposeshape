@@ -6,9 +6,9 @@
 //!
 //! The claim of determinism (PRD 5.4, rule 8): no kind of this crate uses
 //! what was there last time, and none opens a view but a solve, which
-//! opens each through `Trial` (the test solver of decision D8, compiled for
-//! tests only, and a solve of the solve crate), so every other result
-//! follows from its reads alone. A solve's follows from its reads and from
+//! opens each as a `trial_walk::Trial` (the test solver of decision D8,
+//! compiled for tests only, and a solve of the solve crate), so every other
+//! result follows from its reads alone. A solve's follows from its reads and from
 //! its trials' reads, each through a view it opens once its own reads are
 //! done (O9) and drops before the next opens; the core (#10562) stores its
 //! result with what its trials rested on.
@@ -61,17 +61,17 @@
 //! - `child_value`, for the test solver: the value of a child the body
 //!   declares, none where it is absent; where it failed, the body answers
 //!   that failure;
-//! - `Trial`, for a solve: a view the body opens supposing only its own
-//!   unknowns' cells. Its one public constructor, `Trial::supposing` in
-//!   `trial_walk` (where an own unknown and its instance's binding can be
-//!   named without a cycle of modules), takes only the body's own
-//!   unknowns, makes each cell's ref from the unknown's step below the
-//!   body's own instance, and supposes for each the content its cell will
-//!   hold (Leo's ruling of 2026-12-15, esc-11425-3; contract O18; β,
-//!   #11835); the crate-private `of_cells` here, which it calls, is the
-//!   only place that opens the view. And what a read through it gave, read
-//!   as `read_each` reads, with whether it depended on what the view
-//!   supposes.
+//! - `suppose`, for a solve's trial alone: the view the body opens
+//!   supposing each of a batch of cells to hold a result, and what a read
+//!   through it gave, read as `read_each` reads, with whether it depended
+//!   on what the view supposes (β, #11835). It is the view's primitive and
+//!   checks nothing of where the cells are. The trial is
+//!   `trial_walk::Trial`, which holds a `Supposition` in a field of that
+//!   module alone and makes one only in `Trial::supposing`: that takes
+//!   only the body's own unknowns, and supposes for each the content its
+//!   cell will hold (Leo's ruling of 2026-12-15, esc-11425-3; contract
+//!   O18). So nothing that takes a `Trial`, the walk included, can be
+//!   handed a view of any other place.
 //!
 //! `Answered` is what one read of a cell gave, in the adapter's terms: a
 //! defined value, with the class a value the cell made was made with where
@@ -257,29 +257,28 @@ pub(crate) async fn child_value<T: Value, Out: Value>(
     }
 }
 
-/// A view a solve's body opened supposing its own unknowns' cells: one
-/// trial of the solve. Dropping it closes the view. Its one public
-/// constructor is `Trial::supposing` ([`crate::trial_walk`]).
-pub struct Trial<'a> {
+/// A view a solve's body opened supposing the cells at some refs to hold
+/// results. Dropping it closes the view. Only `trial_walk::Trial` holds
+/// one.
+pub(crate) struct Supposition<'a> {
     view: reify_eval_core::View<'a>,
 }
 
-impl<'a> Trial<'a> {
-    /// The trial supposing the cell at each ref of `cells` to hold its
-    /// result. Its one caller is `Trial::supposing`, which makes each ref
-    /// from an own unknown's step: the binding names it needs are not this
-    /// file's to import without a cycle of modules.
-    pub(crate) fn of_cells(cx: &'a Cx, cells: Vec<(Ref, CellResult)>) -> Self {
-        let supposed = cells.into_iter().map(|(at, cell)| {
-            let content = cell.content();
-            (at, Outcome::of(reify_eval_core::Input::of(cell, content)))
-        });
-        Self {
-            view: cx.suppose(reify_eval_core::Substitution::of(supposed)),
-        }
+/// The view supposing the cell at each ref of `cells` to hold its result.
+/// Its one caller is `trial_walk::Trial::supposing`, which makes each ref
+/// from an own unknown's step.
+pub(crate) fn suppose(cx: &Cx, cells: Vec<(Ref, CellResult)>) -> Supposition<'_> {
+    let supposed = cells.into_iter().map(|(at, cell)| {
+        let content = cell.content();
+        (at, Outcome::of(reify_eval_core::Input::of(cell, content)))
+    });
+    Supposition {
+        view: cx.suppose(reify_eval_core::Substitution::of(supposed)),
     }
+}
 
-    /// What the read at `at` gave through the trial's view, and whether it
+impl Supposition<'_> {
+    /// What the read at `at` gave through the view, and whether it
     /// depended on what the view supposes.
     pub(crate) async fn read<T: Value>(&self, at: &Ref) -> (Read<T>, bool) {
         let viewed = self.view.read::<T>(at).await;

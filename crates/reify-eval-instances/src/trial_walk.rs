@@ -1,7 +1,7 @@
 //! The walk under a trial (PRD solve-on-the-core 5.1; built by β, #11835,
 //! from the test solver's walk of instance plan 5.6): what a solve's body
-//! reads through the view of one trial, and the one constructor of that
-//! trial.
+//! reads through the view of one trial, and that trial ([`Trial`]) with
+//! its one constructor.
 //!
 //! A trial supposes only the body's own unknowns ([`OwnUnknown`]), each
 //! with the content its cell will hold ([`Supposed::cell_result`], which
@@ -39,13 +39,13 @@
 use std::collections::HashSet;
 use std::sync::Arc;
 
-use reify_eval_core::{Cx, Kind, Step};
+use reify_eval_core::{Cx, Kind, Ref, Step};
 
 use crate::before_trial::{self, OwnProblem, OwnUnknown};
 use crate::cause::{Cause, Class};
 use crate::cell_result::CellResult;
 use crate::constraint_name::{ConstraintName, UnknownName};
-use crate::core_seam::{Read, Trial};
+use crate::core_seam::{self, Read, Supposition};
 use crate::decision::{Decision, Supposed};
 use crate::declarations::MadeList;
 use crate::elements::Elements;
@@ -54,6 +54,15 @@ use crate::forall_values::{BlockValues, ForallValuesKind};
 use crate::problem::{ChildInstances, ConstraintShape, Problem, UnknownAt};
 use crate::step_map;
 use crate::verdict::{Verdict, VerdictState};
+
+/// A view a solve's body opened supposing its own unknowns' cells: one
+/// trial of the solve. Dropping it closes the view. Its field is this
+/// module's alone and [`Trial::supposing`] is its one constructor, so no
+/// code, in this crate or outside it, makes a trial that supposes any
+/// other place (Leo's ruling of 2026-12-15, esc-11425-3).
+pub struct Trial<'a> {
+    view: Supposition<'a>,
+}
 
 impl<'a> Trial<'a> {
     /// The trial supposing each of the body's own unknowns `own` to hold
@@ -92,7 +101,15 @@ impl<'a> Trial<'a> {
             ));
             steps.push(step);
         }
-        Trial::of_cells(cx, cells)
+        Trial {
+            view: core_seam::suppose(cx, cells),
+        }
+    }
+
+    /// What the read at `at` gave through the trial's view, and whether it
+    /// depended on what the view supposes.
+    pub(crate) async fn read<T: reify_eval_core::Value>(&self, at: &Ref) -> (Read<T>, bool) {
+        self.view.read(at).await
     }
 }
 

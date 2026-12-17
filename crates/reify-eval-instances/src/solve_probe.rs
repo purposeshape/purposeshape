@@ -16,13 +16,13 @@ use crate::before_trial::{self, OwnProblem, OwnUnknown, Presence, ReadFailed};
 use crate::cell_result::CellResult;
 use crate::constraint_name::UnknownName;
 use crate::content::content_of;
-use crate::core_seam::{self, Read, Trial};
+use crate::core_seam::{self, Read};
 use crate::decision::{Decision, Supposed};
 use crate::solve_failure::{SolveFailure, UnbuiltSolve};
 use crate::solve_reason::{Reason, StoppedBy};
 use crate::solve_results::Planning;
 use crate::test_solver::Decisions;
-use crate::trial_walk::{self, InnerDecision, Reading, Seen};
+use crate::trial_walk::{self, InnerDecision, Reading, Seen, Trial};
 
 /// A solve that is not built yet: it reads nothing and answers that
 /// failure.

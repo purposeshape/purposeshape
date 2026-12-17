@@ -17,9 +17,8 @@ use reify_ir::Value;
 
 use crate::before_trial::{OwnProblem, OwnUnknown};
 use crate::constraint_name::ConstraintName;
-use crate::core_seam::Trial;
 use crate::decision::{Decision, Supposed};
-use crate::trial_walk::{self, Fate, Reading, Seen};
+use crate::trial_walk::{self, Fate, Reading, Seen, Trial};
 
 /// The first of `tuples` whose walk no read stopped, each tuple supposing
 /// each of `unknowns` decided at its value at that position; where none
