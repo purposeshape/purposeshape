@@ -30,6 +30,7 @@ mod specialization_scope_lowering_tests;
 mod specialization_scope_validation_tests;
 mod type_alias_compile_tests;
 mod type_arg_applied_resolution_tests;
+mod type_arg_binding_tests;
 mod type_error_propagation_tests;
 mod type_expr_kind_dispatch_tests;
 mod type_hygiene_integration_gate;
