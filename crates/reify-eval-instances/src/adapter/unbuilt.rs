@@ -23,6 +23,9 @@
 //! presence test of one, or a `let` of a sub's braces, they are refused.
 //! A read of a top-level field by name is refused: no reference names it,
 //! and the reader would answer it undefined (#11899).
+//! A call of a function with an optimized target is refused naming its
+//! target ([`Unbuilt::ComputeCall`]) wherever the census finds it, since
+//! evaluated it would answer the function's placeholder body.
 //! A call the existing compile
 //! left a built-in's although it names a function written in source, which
 //! the second output finds ([`Unit::unresolved_call`]), is refused after
@@ -68,26 +71,32 @@ fn forms(
     });
     let tree = std::iter::once((tree, false));
     tree.chain(bodies.map(|body| (body, true)))
-        .find_map(|(node, in_function)| visit(node, in_function, references).break_value())
+        .find_map(|(node, in_function)| {
+            visit(node, in_function, references, functions).break_value()
+        })
 }
 
 fn visit(
     node: &CompiledExpr,
     in_function: bool,
     references: &ReferenceTable,
+    functions: &[CompiledFunction],
 ) -> ControlFlow<Unbuilt> {
-    if let Some(unbuilt) = unbuilt_form(node, in_function, references) {
+    if let Some(unbuilt) = unbuilt_form(node, in_function, references, functions) {
         return ControlFlow::Break(unbuilt);
     }
-    node.try_for_each_child(&mut |child| visit(child, in_function, references))
+    node.try_for_each_child(&mut |child| visit(child, in_function, references, functions))
 }
 
 /// A read is the reader's to answer, whatever its type: a read of a
-/// geometry member no kind supplies is blocked (scenario G1).
+/// geometry member no kind supplies is blocked (scenario G1). A call of a
+/// function written in source is resolved as the evaluator resolves it;
+/// one that resolves to no function is the reader's to answer.
 fn unbuilt_form(
     node: &CompiledExpr,
     in_function: bool,
     references: &ReferenceTable,
+    functions: &[CompiledFunction],
 ) -> Option<Unbuilt> {
     let read = matches!(node.kind, CompiledExprKind::ValueRef(_));
     if !read
@@ -120,9 +129,14 @@ fn unbuilt_form(
         CompiledExprKind::ValueRef(id) if id.entity == FIELD_ENTITY_PREFIX => {
             Some(Unbuilt::FieldRead)
         }
+        CompiledExprKind::UserFunctionCall {
+            function_name,
+            args,
+        } => reify_expr::find_matching_compiled_function(functions, function_name, args)
+            .and_then(|function| function.optimized_target.clone())
+            .map(|target| Unbuilt::ComputeCall { target }),
         CompiledExprKind::Literal(_)
         | CompiledExprKind::StructureInstanceCtor { .. }
-        | CompiledExprKind::UserFunctionCall { .. }
         | CompiledExprKind::ValueRef(_)
         | CompiledExprKind::BinOp { .. }
         | CompiledExprKind::UnOp { .. }
