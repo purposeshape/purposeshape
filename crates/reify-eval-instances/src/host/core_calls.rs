@@ -14,6 +14,12 @@
 //! - `debugging_with`: the same, in the debug mode `debugging` sets (β,
 //!   #11835);
 //! - `new`: a core built with every kind of this crate, in plain mode;
+//! - `builder_of`, in tests only: a builder holding exactly a
+//!   registration's kinds, each added by its one `Registered::kind` call,
+//!   and none of this crate's; a kind registered twice panics naming it
+//!   (first used by #12012);
+//! - `core_of`, in tests only: a builder built into a core, in plain mode,
+//!   then given each of a registration's resources (first used by #12012);
 //! - `with_kind`, in tests only: a core built with every kind `new`
 //!   registers, plus one kind a test defines, counted as they are (first
 //!   used by scenario G3, #10652);
@@ -136,9 +142,12 @@ impl Registered {
 /// solve-on-the-core 5.1).
 // G-allow: reify-eval-solve registers its kinds through it (#11840), and the corpus runner builds its hosts with it
 pub struct Registration {
-    kinds: Vec<fn(Registered) -> Result<Registered, DuplicateKind>>,
+    kinds: Vec<AddKind>,
     resources: Vec<AddResource>,
 }
+
+/// The one `Registered::kind` call that adds a kind of a registration.
+type AddKind = fn(Registered) -> Result<Registered, DuplicateKind>;
 
 /// The one `Core::add_resource` call that adds a resource of a
 /// registration, run once the core is built.
@@ -175,6 +184,45 @@ impl Default for Registration {
     fn default() -> Self {
         Self::new()
     }
+}
+
+/// `registered` with each of `kinds` added.
+///
+/// # Panics
+///
+/// If a kind is added twice.
+fn with_kinds(mut registered: Registered, kinds: Vec<AddKind>) -> Registered {
+    for kind in kinds {
+        registered = kind(registered).unwrap_or_else(|DuplicateKind(id)| {
+            panic!(
+                "the kind {} is registered twice: a core has each kind once",
+                id.0
+            )
+        });
+    }
+    registered
+}
+
+/// A builder holding exactly `registration`'s kinds; its resources are
+/// not added.
+///
+/// # Panics
+///
+/// If `registration` adds a kind twice.
+#[cfg(test)]
+pub(crate) fn builder_of(registration: Registration) -> Builder {
+    with_kinds(Registered::default(), registration.kinds).builder
+}
+
+/// `builder` built into a core, then given each of `registration`'s
+/// resources; its kinds are not added.
+#[cfg(test)]
+pub(crate) fn core_of(builder: Builder, registration: Registration) -> Core {
+    let mut core = builder.build();
+    for add in registration.resources {
+        add(&mut core);
+    }
+    core
 }
 
 /// Every kind of this crate, each added once.
@@ -221,15 +269,8 @@ impl OnCore {
     ///
     /// If `registration` adds a kind twice, or one of this crate's.
     fn registered(registration: Registration, debugging: bool) -> Self {
-        let mut registered = this_crates_kinds().expect("this crate's kind ids are distinct");
-        for kind in registration.kinds {
-            registered = kind(registered).unwrap_or_else(|DuplicateKind(id)| {
-                panic!(
-                    "the kind {} is registered twice: a core has each kind once",
-                    id.0
-                )
-            });
-        }
+        let registered = this_crates_kinds().expect("this crate's kind ids are distinct");
+        let mut registered = with_kinds(registered, registration.kinds);
         if debugging {
             registered = registered.debugging();
         }

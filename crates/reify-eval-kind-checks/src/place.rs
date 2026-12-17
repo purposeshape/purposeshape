@@ -1,6 +1,7 @@
 //! The root of a place in the two-places test: a harness kind that
 //! declares the members it reads, so a subject can be put at two places.
-//! It is no kind under test, so no subject's body count includes it.
+//! It is no kind under test, so no subject's body count includes it. A
+//! crate's own test may put members under a root with it too.
 
 use std::collections::BTreeMap;
 
