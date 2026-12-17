@@ -162,6 +162,10 @@ FAILED_LITERAL = (r"(?<!\blet )(?<!\blet crate::)\bComputeOutcome::Failed\s*\{"
                   r"(?![^{}]*\.\.\s*\})(?![^{}]*\}\s*(?:=>|=(?!=)|\|))")
 FAILED_CONSTRUCTOR = r"\bComputeOutcome::failed\b"
 INLINE_FAILED = re.compile(FAILED_LITERAL + "|" + FAILED_CONSTRUCTOR)
+# The header the PVAC gate (#7102) discovers a declaration by, per
+# docs/prds/v0_6/result-field-vacuity-closure.md §12 OQ1 (3).
+FIELD_DISPOSITION_DECLARATION = re.compile(
+    re.escape(": FieldDispositionDeclaration = FieldDispositionDeclaration {"))
 
 
 def result_type_write(structure):
@@ -192,28 +196,18 @@ def decoded_param_row_id(structure_slug, param):
 
 
 # The rows a measured residual holds above 0: row id -> (baseline, target, lowered_by).
-# compute_targets/modal_result.rs spells `damping` and `boundary_conditions` three
-# times each, and all three are ModalResult field labels: the key build_modal_result
-# writes, plus one label in each ModalResult producer's FieldDispositionDeclaration
-# (modal::free_vibration and modal::mechanism_modal, #7099). They are permanent
-# labels, not residuals to lower, so the row holds at them. The row counts the file
-# rather than exempting it, so a ModalOptions read added there still reds it.
-MODAL_RESULT_KEY_WRITES = (3, 3, "hold: build_modal_result's ModalResult key write "
-                                 "(ζ #8693 moved modal_ops.rs's two into it) and one "
-                                 "label in each ModalResult producer's "
-                                 "FieldDispositionDeclaration, modal::free_vibration "
-                                 "and modal::mechanism_modal (#7099)")
-# dynamics_ops.rs spells `magnitude` twice, both permanent field-disposition labels:
-# the `magnitude` field of ScalarTorque and of ScalarForce in the
-# dynamics::inverse_dynamics FieldDispositionDeclarations (#7101). The row holds at
-# them and still counts the file, so an FEA-load read added there reds it.
-JOINT_FORCE_VALUE_LABELS = (2, 2, "hold: the ScalarTorque and ScalarForce `magnitude` "
-                                  "labels in dynamics_ops.rs's dynamics::inverse_dynamics "
-                                  "FieldDispositionDeclarations (#7101)")
+# compute_targets/modal_result.rs spells `damping` and `boundary_conditions` once
+# each outside a FieldDispositionDeclaration: the ModalResult key build_modal_result
+# writes, a permanent label rather than a residual to lower, so the row holds at it.
+# The declarations' labels are cut from the row. The row counts the file rather than
+# exempting it, so a ModalOptions read added there still reds it.
+MODAL_RESULT_KEY_WRITES = (1, 1, "hold: build_modal_result's ModalResult key write "
+                                 "(ζ #8693 moved modal_ops.rs's two into it); the "
+                                 "FieldDispositionDeclaration labels are cut from the "
+                                 "row (#12002)")
 DECODED_PARAM_RESIDUALS = {
     decoded_param_row_id("modal-options", "damping"): MODAL_RESULT_KEY_WRITES,
     decoded_param_row_id("modal-options", "boundary_conditions"): MODAL_RESULT_KEY_WRITES,
-    decoded_param_row_id("fea-loads", "magnitude"): JOINT_FORCE_VALUE_LABELS,
 }
 
 
@@ -226,14 +220,16 @@ DECODED_PARAMS = tuple((decoded_param_row_id(slug, param), param, lowered_by)
 def decoded_param_read_row(production, row_id, param, lowered_by):
     """C1 inv 1: a declared param is read only by its decoder, in stdlib_inputs or,
     for Tensegrity, reify-stdlib's tensegrity_topology. `production` is
-    reify-eval's production files outside stdlib_inputs."""
+    reify-eval's production files outside stdlib_inputs. A FieldDispositionDeclaration's
+    labels name result fields, not input reads, so they are cut."""
     baseline, target, lowered_by = DECODED_PARAM_RESIDUALS.get(row_id, (0, 0, lowered_by))
     return rcr.Row(row_id=row_id,
                    construct=param_literal(param),
                    view=rcr.View.STARTS_IN_CODE,
                    paths=tuple(path for path in production
                                if not rcr.is_excluded(path, PARAM_LABEL_ALLOWLIST.get(param, ()))),
-                   baseline=baseline, target=target, lowered_by=lowered_by)
+                   baseline=baseline, target=target, lowered_by=lowered_by,
+                   cut_items=(FIELD_DISPOSITION_DECLARATION,))
 
 
 def decoded_param_rows(root):
@@ -988,7 +984,8 @@ class LiveTree(unittest.TestCase):
         probes = tuple(rcr.Row(row_id=f"allowlist-probe-{param}-{rel}",
                                construct=param_literal(param),
                                view=rcr.View.STARTS_IN_CODE, paths=(rel,),
-                               baseline=0, target=0, lowered_by="allowlist liveness")
+                               baseline=0, target=0, lowered_by="allowlist liveness",
+                               cut_items=(FIELD_DISPOSITION_DECLARATION,))
                        for param, rel in pairs)
         for (param, rel), result in zip(pairs, rcr.evaluate(probes, REPO_ROOT), strict=True):
             with self.subTest(param=param, rel=rel):
