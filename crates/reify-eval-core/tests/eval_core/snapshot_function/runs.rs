@@ -48,7 +48,8 @@ struct KindRuns {
 }
 
 impl KindRuns {
-    fn of(counts: &Counts, kind: KindId) -> Self {
+    /// As `logged`, from `counts`.
+    fn of(counts: &Counts, kind: KindId) -> Result<Self, Fault> {
         let runs = counts.runs.as_ref().expect("a judged session is logged");
         let displays = counts.displays.get(&kind).copied().unwrap_or_default();
         Self::logged(kind, counts.work.runs_of(kind), runs.of(kind), displays)
@@ -61,23 +62,35 @@ impl KindRuns {
     /// counted, are taken out of it. A display run that ran to its end is
     /// a completion in the log, and is taken out of its completions; one
     /// that gave up is a body the log saw dropped after its first poll, so
-    /// neither is alive.
-    fn logged(kind: KindId, started: u64, logged: RunCounts, displays: DisplayRuns) -> Self {
-        let completed = logged.completed - displays.ran_to_end;
+    /// neither is alive. A log with fewer completions than the display runs
+    /// counted run to their end cannot give the body completions: R2's
+    /// named fault, `CompletionsPastTheLog`.
+    fn logged(
+        kind: KindId,
+        started: u64,
+        logged: RunCounts,
+        displays: DisplayRuns,
+    ) -> Result<Self, Fault> {
+        let completed = logged.completed.checked_sub(displays.ran_to_end);
+        let completed = completed.ok_or(Fault::CompletionsPastTheLog {
+            kind,
+            logged: logged.completed,
+            ran_to_end: displays.ran_to_end,
+        })?;
         let alive = logged.alive();
         // Dropped is started less completed less alive, which counts a
         // body dropped before its first poll too; the log's own does not.
         // A log with more completions than bodies started (a display
-        // completion the core did not report) is R2's to judge, not an
-        // overflow here.
+        // completion the core did not report) is R2's comparison of
+        // completions with results filed, not an overflow here.
         let dropped = started.saturating_sub(completed + alive);
-        Self {
+        Ok(Self {
             kind,
             started,
             completed,
             alive,
             dropped,
-        }
+        })
     }
 }
 
@@ -487,25 +500,27 @@ struct Rest {
 }
 
 impl Rest {
-    fn of(&self, kind: KindId) -> KindAtRest {
-        KindAtRest {
-            runs: KindRuns::of(&self.counts, kind),
+    /// One kind at the rest; R2's fault where its log cannot give its body
+    /// counts (`KindRuns::logged`).
+    fn of(&self, kind: KindId) -> Result<KindAtRest, Fault> {
+        Ok(KindAtRest {
+            runs: KindRuns::of(&self.counts, kind)?,
             filed: self.filed.of(kind),
             fresh: self.fresh.filed.of(kind),
-        }
+        })
     }
 
     /// As `of`, with each slow body that met a transient fault taken out
     /// of its completions: it failed outside the inputs, and a body that
     /// does so files nothing (contract 9). Only a slow section asks the
     /// toy kernel for a fault.
-    fn filing(&self, kind: KindId) -> KindAtRest {
-        let mut at_rest = self.of(kind);
+    fn filing(&self, kind: KindId) -> Result<KindAtRest, Fault> {
+        let mut at_rest = self.of(kind)?;
         if kind == Slow::ID {
             let completed = at_rest.runs.completed;
             at_rest.runs.completed = completed.saturating_sub(self.counts.faults_met);
         }
-        at_rest
+        Ok(at_rest)
     }
 }
 
@@ -885,23 +900,25 @@ impl<'a, 'f> Judging<'a, 'f> {
 
     /// R2: each kind not exempt has as many results filed as bodies
     /// completed, but for slow bodies that met a transient fault
-    /// (`Rest::filing`).
+    /// (`Rest::filing`); and the log of each kind gives its body counts.
     fn each_completion_files(&mut self, at_rest: &Rest) -> Result<(), Fault> {
         let family = self.family;
         let fault = self.first_fault(|kind| {
-            let kind_at_rest = at_rest.filing(*kind);
-            completed_without_filing(kind_at_rest, family.exempts(*kind))
+            let filing =
+                |kind_at_rest| completed_without_filing(kind_at_rest, family.exempts(*kind));
+            at_rest.filing(*kind).map_or_else(Some, filing)
         });
         self.verdict(Rule::R2, fault)
     }
 
     /// R4, in a session with no cause: each kind not exempt started,
     /// completed and filed alike, and every kind filed what fresh
-    /// evaluations of the held demands file.
+    /// evaluations of the held demands file. A kind whose log cannot give
+    /// its body counts is R2's to judge.
     fn exactly_the_bodies_needed(&mut self, at_rest: &Rest) -> Result<(), Fault> {
         let family = self.family;
         let fault = self.first_fault(|kind| {
-            let kind_at_rest = at_rest.of(*kind);
+            let kind_at_rest = at_rest.of(*kind).ok()?;
             not_the_bodies_needed(kind_at_rest, family.exempts(*kind))
         });
         self.verdict(Rule::R4, fault)
@@ -912,8 +929,10 @@ impl<'a, 'f> Judging<'a, 'f> {
     fn ran_together(&mut self, at_rest: &Rest) {
         let family = self.family;
         let mut exempt = self.kinds.iter().filter(|kind| family.exempts(**kind));
-        let ran_together = exempt
-            .any(|kind| KindRuns::of(&at_rest.counts, *kind).completed > at_rest.filed.of(*kind));
+        let ran_together = exempt.any(|kind| {
+            let runs = KindRuns::of(&at_rest.counts, *kind);
+            runs.is_ok_and(|runs| runs.completed > at_rest.filed.of(*kind))
+        });
         self.reached.add_if(Count::RanTogether, ran_together);
     }
 
@@ -922,27 +941,35 @@ impl<'a, 'f> Judging<'a, 'f> {
         if !cause {
             return;
         }
-        let dropped = |counts: &Counts, kind: &KindId| KindRuns::of(counts, *kind).dropped;
+        let dropped = |counts: &Counts, kind: &KindId| {
+            KindRuns::of(counts, *kind).ok().map(|runs| runs.dropped)
+        };
         let mut kinds = self.kinds.iter();
-        let rose = kinds.any(|kind| dropped(&played.after, kind) > dropped(&played.before, kind));
+        let rose = kinds.any(|kind| {
+            let both = dropped(&played.after, kind).zip(dropped(&played.before, kind));
+            both.is_some_and(|(after, before)| after > before)
+        });
         let mut kinds = self.kinds.iter();
-        let kept = kinds.any(|kind| KindRuns::of(&played.after, *kind).alive > 0);
+        let kept =
+            kinds.any(|kind| KindRuns::of(&played.after, *kind).is_ok_and(|runs| runs.alive > 0));
         self.reached.add_if(Count::DroppedForACause, rose);
         self.reached
             .add_if(Count::DroppedForACauseOthersKept, rose && kept);
     }
 
-    /// R3, while no cause has occurred: no body was dropped.
+    /// R3, while no cause has occurred: no body was dropped. A kind whose
+    /// log cannot give its body counts is R2's to judge at the rest.
     fn lost(&mut self, played: &Played, caused: bool) -> Result<(), Fault> {
         if caused {
             return Ok(());
         }
-        let fault = self.first_fault(|kind| run_lost(KindRuns::of(&played.after, *kind)));
+        let fault = self.first_fault(|kind| run_lost(KindRuns::of(&played.after, *kind).ok()?));
         self.verdict(Rule::R3, fault)
     }
 
     /// R5: a turn, wait or run entered quiet does nothing, and a step that
-    /// leaves the core quiet leaves no body alive.
+    /// leaves the core quiet leaves no body alive. A kind whose log cannot
+    /// give its body counts is R2's to judge at the rest.
     fn quiet(&mut self, played: &Played, entered: bool, left: bool) -> Result<(), Fault> {
         if entered && played.step.turns() {
             let running = matches!(played.turned, Some(Turn::SectionsRunning(_)));
@@ -955,7 +982,8 @@ impl<'a, 'f> Judging<'a, 'f> {
         if !left {
             return Ok(());
         }
-        let fault = self.first_fault(|kind| alive_while_quiet(KindRuns::of(&played.after, *kind)));
+        let fault =
+            self.first_fault(|kind| alive_while_quiet(KindRuns::of(&played.after, *kind).ok()?));
         self.verdict(Rule::R5, fault)
     }
 

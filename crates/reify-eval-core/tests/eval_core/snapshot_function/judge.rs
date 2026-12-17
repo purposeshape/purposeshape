@@ -223,6 +223,14 @@ pub enum Fault {
         completed: u64,
         filed: u64,
     },
+    /// The run log noted fewer completions of `kind`, `logged`, than the
+    /// display runs of it the core counted run to their end, `ran_to_end`,
+    /// so it cannot give the body completions.
+    CompletionsPastTheLog {
+        kind: KindId,
+        logged: u64,
+        ran_to_end: u64,
+    },
     RunLost {
         kind: KindId,
         started: u64,
@@ -318,6 +326,7 @@ impl Fault {
             Fault::FreshUnlikeTheReference { .. } => Check::Runs(Rule::R0),
             Fault::FiledPastFresh { .. } => Check::Runs(Rule::R1),
             Fault::CompletedWithoutFiling { .. } => Check::Runs(Rule::R2),
+            Fault::CompletionsPastTheLog { .. } => Check::Runs(Rule::R2),
             Fault::RunLost { .. } => Check::Runs(Rule::R3),
             Fault::NotTheBodiesNeeded { .. } => Check::Runs(Rule::R4),
             Fault::WorkWhileQuiet(_) => Check::Runs(Rule::R5),
@@ -477,6 +486,16 @@ impl fmt::Display for Fault {
             } => write!(
                 f,
                 "R2: {completed} {} bodies completed and {filed} {} results are filed",
+                kind.0, kind.0
+            ),
+            Fault::CompletionsPastTheLog {
+                kind,
+                logged,
+                ran_to_end,
+            } => write!(
+                f,
+                "R2: the run log noted {logged} {} completions, fewer than the {ran_to_end} \
+                 display runs of {} the core counted run to their end",
                 kind.0, kind.0
             ),
             Fault::RunLost {
