@@ -12,7 +12,9 @@ use crate::parameterized_builtins::{
 };
 use crate::trait_bounds::satisfies_trait_bound;
 use crate::type_arg_bounds::{BuiltinBinding, TypeArgBoundRegistries, type_arg_bound_violations};
-use crate::type_args::{TypeArity, TypeCtor, TypeCtorKind, bind_type_args, substitute_type_params};
+use crate::type_args::{
+    TypeArity, TypeCtor, TypeCtorKind, bind_type_args, check_type_arity, substitute_type_params,
+};
 use crate::type_ctor_table::{CtorTypeParams, TypeCtorTable};
 use crate::types::{
     CompiledTrait, CompiledTypeAlias, DefaultKind, RequirementKind, TopologyTemplate,
@@ -2031,9 +2033,14 @@ pub(crate) fn resolve_type_alias_expr(
             if !type_args.is_empty() {
                 let mut tmp_diags = Vec::new();
                 // Alias DFS: no structure, trait or parameter in scope.
-                if let Some(ty) =
-                    resolve_parameterized_builtin_type(name, type_args, rctx, None, &mut tmp_diags)
-                {
+                if let Some(ty) = resolve_parameterized_builtin_type(
+                    name,
+                    type_args,
+                    rctx,
+                    None,
+                    &mut tmp_diags,
+                    type_expr.span,
+                ) {
                     diagnostics.extend(tmp_diags);
                     return Some(ty);
                 }
@@ -2468,28 +2475,52 @@ fn resolve_entity_name_with_shadowing(
     // PRD is authored.
     //
     // Invariant: non-empty `type_args` + `trait_names` hit (and not already a
-    // structure) ⇒ Type::Error + TypeArgOnTrait; empty `type_args` falls
+    // structure) ⇒ Type::Error + TypeArgOnTrait, built by the one arity rule
+    // (`type_args::check_type_arity`, D3); empty `type_args` falls
     // through to `resolve_type_with_aliases` and becomes `Type::TraitObject`
     // (unchanged).
     if rctx.traits.contains(name) && !type_args.is_empty() {
-        let args_as_written = type_args
-            .iter()
-            .map(|arg| arg.to_string())
-            .collect::<Vec<_>>()
-            .join(", ");
-        diagnostics.push(
-            Diagnostic::error(format!(
-                "E_TYPE_ARG_ON_TRAIT: trait '{}' does not accept type arguments (given \
-                 '{}'); trait type-arguments are not yet supported",
-                name, args_as_written
-            ))
-            .with_code(DiagnosticCode::TypeArgOnTrait)
-            .with_label(DiagnosticLabel::new(
-                span,
-                "trait type-arguments are not yet supported",
-            )),
-        );
+        let ctor = TypeCtor {
+            kind: TypeCtorKind::Trait,
+            name,
+        };
+        if let Err(diagnostic) = check_type_arity(&TypeArity::Fixed(0), type_args.len(), ctor, span)
+        {
+            diagnostics.push(diagnostic);
+        }
         return Some(Type::Error);
+    }
+
+    // Step 3a — a bare name given type arguments (task 9358 α₁, #7337, R9): a
+    // type parameter, a NON-parametric alias (resolved or entity-bodied) or
+    // anything else `resolve_type_with_aliases` resolves (a builtin such as
+    // `Int`, `Length` or `Orientation`) takes no type arguments, so the written
+    // ones are one coded arity error, not silently dropped. A parametric alias
+    // and an unknown name fall through: `resolve_type_expr`'s parametric-alias
+    // arm and the callers' unresolved handling still run.
+    if !type_args.is_empty() {
+        let kind = if rctx.type_params.contains(name) {
+            Some(TypeCtorKind::TypeParam)
+        } else if rctx
+            .aliases
+            .lookup(name)
+            .is_some_and(|entry| entry.type_params.is_empty())
+        {
+            Some(TypeCtorKind::Alias)
+        } else if resolve_type_with_aliases(name, rctx).is_some() {
+            Some(TypeCtorKind::Builtin)
+        } else {
+            None
+        };
+        if let Some(kind) = kind {
+            let ctor = TypeCtor { kind, name };
+            if let Err(diagnostic) =
+                check_type_arity(&TypeArity::Fixed(0), type_args.len(), ctor, span)
+            {
+                diagnostics.push(diagnostic);
+            }
+            return Some(Type::Error);
+        }
     }
 
     // Step 3 — builtins, type params, resolved aliases, structures, traits.
@@ -2626,8 +2657,14 @@ pub(crate) fn resolve_type_expr(
     };
     // Check parameterized builtins (List<T>, Set<T>, Map<K,V>, Option<T>)
     if !type_args.is_empty()
-        && let Some(ty) =
-            resolve_parameterized_builtin_type(name, type_args, rctx, None, diagnostics)
+        && let Some(ty) = resolve_parameterized_builtin_type(
+            name,
+            type_args,
+            rctx,
+            None,
+            diagnostics,
+            type_expr.span,
+        )
     {
         return Some(ty);
     }
@@ -3695,6 +3732,7 @@ pub(crate) fn resolve_type_alias_expr_with_subst(
                         use_span,
                     }),
                     diagnostics,
+                    use_span,
                 )
             {
                 return Some(ty);
@@ -3928,9 +3966,11 @@ pub(crate) struct AliasBodySubst<'a> {
 ///   a use site and at the use site's span in an alias body; anything else
 ///   resolves through [`resolve_type_alias_expr_to_dimension`].
 ///
-/// Returns `None` without a diagnostic when `name` is not a row or
-/// `type_args` does not match the row's arity, and `None` as soon as a slot
-/// fails. A failing slot has pushed a diagnostic unless it is a full-type slot
+/// Returns `None` without a diagnostic when `name` is not a row. A count of
+/// `type_args` that does not match the row's arity is one coded
+/// `E_TYPE_ARG_ARITY` diagnostic at `span` and `Some(Type::Error)` (PRD
+/// docs/prds/v0_6/generic-instantiation-and-call-binding.md D5). Returns `None`
+/// as soon as a slot fails. A failing slot has pushed a diagnostic unless it is a full-type slot
 /// whose resolver returned `None` silently, as [`resolve_type_expr`] does for
 /// an unknown name. So callers may infer "a row matched and failed" from new
 /// diagnostics, but not the converse.
@@ -3940,10 +3980,18 @@ pub(crate) fn resolve_parameterized_builtin_type(
     rctx: &ResolutionCtx,
     subst: Option<AliasBodySubst<'_>>,
     diagnostics: &mut Vec<Diagnostic>,
+    span: SourceSpan,
 ) -> Option<Type> {
     let row = parameterized_builtin(name)?;
-    if type_args.len() != row.arity() {
-        return None;
+    let ctor = TypeCtor {
+        kind: TypeCtorKind::Builtin,
+        name: row.name,
+    };
+    if let Err(diagnostic) =
+        check_type_arity(&TypeArity::Fixed(row.arity()), type_args.len(), ctor, span)
+    {
+        diagnostics.push(diagnostic);
+        return Some(Type::Error);
     }
     let sigma = subst.map(|s| s.sigma);
     let mut values = Vec::with_capacity(type_args.len());
@@ -5579,6 +5627,7 @@ mod tests {
             &module_ctx(&reg, &structure_names, &trait_names),
             None,
             &mut diags,
+            SourceSpan::new(0, 0),
         );
         assert_eq!(
             keyed,
@@ -5595,6 +5644,7 @@ mod tests {
             &module_ctx(&reg, &structure_names, &trait_names),
             None,
             &mut list_diags,
+            SourceSpan::new(0, 0),
         );
         assert_eq!(
             list,
@@ -5638,6 +5688,7 @@ mod tests {
             &use_site,
             Some(alias_body),
             &mut diags,
+            SourceSpan::new(0, 0),
         );
         assert_eq!(
             keyed,
@@ -5653,6 +5704,7 @@ mod tests {
             &use_site,
             Some(alias_body),
             &mut list_diags,
+            SourceSpan::new(0, 0),
         );
         assert_eq!(
             list,
@@ -5703,8 +5755,14 @@ mod tests {
         for row in PARAMETERIZED_BUILTIN_TYPES {
             let concrete = args_for_row(row, "Real", "Length");
             let mut diags = Vec::new();
-            let at_use_site =
-                resolve_parameterized_builtin_type(row.name, &concrete, &rctx, None, &mut diags);
+            let at_use_site = resolve_parameterized_builtin_type(
+                row.name,
+                &concrete,
+                &rctx,
+                None,
+                &mut diags,
+                SourceSpan::new(0, 0),
+            );
 
             let mut sigma = HashMap::new();
             let body_args: Vec<_> = concrete
@@ -5732,6 +5790,7 @@ mod tests {
                 &rctx,
                 Some(subst),
                 &mut diags,
+                SourceSpan::new(0, 0),
             );
 
             assert!(
@@ -5776,6 +5835,7 @@ mod tests {
                 &rctx,
                 None,
                 &mut use_site_diags,
+                SourceSpan::new(0, 0),
             );
             assert!(
                 use_site_diags.is_empty(),
@@ -5796,6 +5856,7 @@ mod tests {
                     &rctx,
                     Some(subst),
                     &mut diags,
+                    SourceSpan::new(0, 0),
                 );
                 (ty, diags)
             };
@@ -5933,6 +5994,7 @@ mod tests {
             &module_ctx(&reg, &structure_names, &trait_names),
             None,
             &mut diags,
+            SourceSpan::new(0, 0),
         );
         assert_eq!(
             keyed,
@@ -6231,6 +6293,7 @@ mod tests {
             &module_ctx(&reg, &TypeCtorTable::default(), &HashSet::new()),
             None,
             &mut diags,
+            SourceSpan::new(0, 0),
         );
         assert_eq!(
             result,
@@ -6253,6 +6316,7 @@ mod tests {
             &module_ctx(&reg, &TypeCtorTable::default(), &HashSet::new()),
             None,
             &mut diags,
+            SourceSpan::new(0, 0),
         );
         assert_eq!(
             result,
@@ -6549,6 +6613,7 @@ mod tests {
             &module_ctx(&reg, &TypeCtorTable::default(), &HashSet::new()),
             None,
             &mut diags_v3_real,
+            SourceSpan::new(0, 0),
         );
 
         let mut diags_v3_dim = Vec::new();
@@ -6558,6 +6623,7 @@ mod tests {
             &module_ctx(&reg, &TypeCtorTable::default(), &HashSet::new()),
             None,
             &mut diags_v3_dim,
+            SourceSpan::new(0, 0),
         );
 
         assert!(
@@ -6582,6 +6648,7 @@ mod tests {
             &module_ctx(&reg, &TypeCtorTable::default(), &HashSet::new()),
             None,
             &mut diags_sc_real,
+            SourceSpan::new(0, 0),
         );
 
         let mut diags_sc_dim = Vec::new();
@@ -6591,6 +6658,7 @@ mod tests {
             &module_ctx(&reg, &TypeCtorTable::default(), &HashSet::new()),
             None,
             &mut diags_sc_dim,
+            SourceSpan::new(0, 0),
         );
 
         assert!(
