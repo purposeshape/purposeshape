@@ -20,6 +20,7 @@ use crate::op_env::OpEnv;
 use crate::realized_world::{CapabilityRoute, RealizedWorld, first_leaf_target, route_capability};
 
 pub(crate) mod symbolic_cell_mint;
+pub(crate) mod args;
 
 /// Minimum meaningful distance in meters (1 picometer).
 ///
@@ -12034,6 +12035,9 @@ pub(crate) fn surface_subtree(
         },
     );
 }
+
+#[cfg(test)]
+mod test_support;
 
 #[cfg(test)]
 mod tests;
