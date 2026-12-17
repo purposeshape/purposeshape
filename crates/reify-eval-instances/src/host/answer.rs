@@ -7,6 +7,7 @@ use reify_core::{DefinitionName, PathKey, PathName, PathStep};
 use reify_eval_core::{Erased, Value};
 use reify_eval_source::{Argument, MemberTable, Sense};
 
+use crate::affect::ProblemRelation;
 use crate::cause::Class;
 use crate::cell_result::CellResult;
 use crate::constraint_name::{ConstraintName, UnknownName};
@@ -129,6 +130,8 @@ pub struct ProblemAnswer {
     pub objectives: Vec<ObjectiveAnswer>,
     pub outside: OutsideReadsAnswer,
     pub children: Vec<ChildAnswer>,
+    /// What its unknowns and inputs can affect, as the problem carries it.
+    pub relation: ProblemRelation,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -428,6 +431,7 @@ fn problem_answer(problem: &Problem) -> ProblemAnswer {
             .collect(),
         outside: outside_answer(&problem.outside),
         children: problem.children.iter().map(child_answer).collect(),
+        relation: problem.relation.clone(),
     }
 }
 

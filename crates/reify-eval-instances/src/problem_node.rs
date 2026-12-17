@@ -62,6 +62,7 @@ use crate::problem::{
     ChildInstances, GuardAt, KeyedChild, OutsideReads, Problem, ProblemChild, ProblemConstraint,
     ProblemObjective, ProblemUnknown, UnknownAt,
 };
+use crate::problem_relations;
 use crate::step_map;
 use crate::table_site::TableSite;
 use crate::written_arguments::{WrittenArgument, WrittenArguments};
@@ -72,7 +73,7 @@ pub(crate) struct ProblemKind;
 impl Kind for ProblemKind {
     type Out = Problem;
     const ID: KindId = kind_ids::PROBLEM;
-    const VERSION: u32 = 9;
+    const VERSION: u32 = 10;
 
     async fn run(cx: &Cx) -> Produced<Problem> {
         match listed(cx).await {
@@ -91,7 +92,11 @@ impl Kind for ProblemKind {
             + std::mem::size_of_val(out.unknowns.as_slice())
             + std::mem::size_of_val(out.constraints.as_slice())
             + std::mem::size_of_val(out.objectives.as_slice())
-            + std::mem::size_of_val(out.children.as_slice());
+            + std::mem::size_of_val(out.children.as_slice())
+            + std::mem::size_of_val(out.relation.unknowns.as_slice())
+            + std::mem::size_of_val(out.relation.inputs.as_slice())
+            + std::mem::size_of_val(out.relation.objectives.as_slice())
+            + std::mem::size_of_val(out.relation.arguments.as_slice());
         u64::try_from(bytes).unwrap_or(u64::MAX)
     }
 }
@@ -146,6 +151,8 @@ pub(crate) fn problem_of(
         )?;
     }
     listing.problem.outside = outside(table, arguments, braces);
+    listing.problem.relation =
+        problem_relations::relation_of(&listing.problem, table, arguments, braces);
     Ok(listing.problem)
 }
 

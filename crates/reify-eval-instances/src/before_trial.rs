@@ -26,6 +26,7 @@ use std::sync::Arc;
 use reify_core::PathStep;
 use reify_eval_core::{Cx, Ref, Step};
 
+use crate::affect::{ProblemRelation, Reach};
 use crate::cause::Class;
 use crate::constraint_name::{GuardName, UnknownName};
 use crate::core_seam::{self, Fate, Read};
@@ -97,7 +98,19 @@ impl OwnProblem {
     /// Its unknowns, in its problem's order.
     // G-allow: a solve's body reads its unknowns through it (reify-eval-solve, #11840)
     pub fn unknowns(&self) -> impl Iterator<Item = OwnUnknown<'_>> {
-        self.0.unknowns.iter().map(|unknown| OwnUnknown { unknown })
+        let relation = &self.0.relation;
+        self.0
+            .unknowns
+            .iter()
+            .map(move |unknown| OwnUnknown { unknown, relation })
+    }
+
+    /// What its unknowns and inputs can affect (PRD 5.3): the constraints
+    /// that count for each, the terms of its objectives and what reads each
+    /// directly, and what its written arguments read.
+    // G-allow: the planning node groups by it (#11839), the walk under a trial and acceptance read it (ε₁ #11838, ε₂ #11840), a part's formulas (κ₁ #11846), the default (η #11843), the reports on an objective (ψ₅ #12089)
+    pub fn relation(&self) -> &ProblemRelation {
+        &self.0.relation
     }
 
     /// The problem itself, as this crate lays it out.
@@ -111,6 +124,7 @@ impl OwnProblem {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct OwnUnknown<'p> {
     unknown: &'p ProblemUnknown,
+    relation: &'p ProblemRelation,
 }
 
 impl<'p> OwnUnknown<'p> {
@@ -132,6 +146,15 @@ impl<'p> OwnUnknown<'p> {
     // G-allow: leaf φ reads a placement's free mark and parameters (reify-eval-solve, #11860)
     pub fn placement(&self) -> Option<&'p PlacementAuto> {
         self.unknown.placement.as_ref()
+    }
+
+    /// What it can affect: the constraints that count for it, own and one
+    /// level below, and each instance below it reaches.
+    // G-allow: a solve judges a trial by the constraints that count (ε₂ #11840), and the planning node groups by them (#11839)
+    pub fn reach(&self) -> &'p Reach {
+        self.relation
+            .of_unknown(&self.unknown.name())
+            .expect("a problem's relation lists each of its unknowns")
     }
 }
 

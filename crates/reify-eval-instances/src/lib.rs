@@ -2,6 +2,7 @@
 //! are built under: docs/prds/instances-on-the-core.md section 5.1.
 
 mod adapter;
+pub mod affect;
 mod ambiguous_declaration;
 mod applied_purpose;
 mod argument_unknowns;
@@ -48,6 +49,7 @@ mod port_members;
 mod presence;
 mod problem;
 mod problem_node;
+mod problem_relations;
 mod solve_failure;
 #[cfg(test)]
 mod solve_probe;
@@ -72,6 +74,7 @@ mod written_arguments;
 mod written_braces;
 mod written_port;
 
+pub use affect::ProblemRelation;
 pub use cause::Class;
 pub use constraint_name::{ConstraintName, GuardName, UnknownName};
 pub use decision::{Decided, Decision, Note, Supposed};

@@ -13,6 +13,7 @@ use reify_core::{AutoSite, DefinitionName, PathKey, PathName};
 use reify_eval_core::{Hash128, InputKey, Step};
 use reify_eval_source::{Argument, BranchCondition, MemberTable, Sense, WrittenAuto};
 
+use crate::affect::ProblemRelation;
 use crate::constraint_name::UnknownName;
 use crate::content::{content_of, hash_arguments, hash_table};
 use crate::guards::GuardTest;
@@ -26,6 +27,9 @@ pub(crate) struct Problem {
     pub(crate) objectives: Vec<ProblemObjective>,
     pub(crate) outside: OutsideReads,
     pub(crate) children: Vec<ProblemChild>,
+    /// What its unknowns and inputs can affect, for the arguments and braces
+    /// its instance was given (PRD solve-on-the-core 5.3).
+    pub(crate) relation: ProblemRelation,
 }
 
 impl Problem {

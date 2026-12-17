@@ -8,9 +8,7 @@
 use reify_core::{CallChain, InstancePath, PathName, PathStep};
 
 use super::{SOURCE, name, problem};
-use crate::affect::{
-    ArgumentRead, Input, ObjectiveRelation, ProblemRelation, Reach, Reached,
-};
+use crate::affect::{ArgumentRead, Input, ObjectiveRelation, ProblemRelation, Reach, Reached};
 use crate::constraint_name::{ConstraintName, UnknownName};
 use crate::problem::Problem;
 use crate::step_map;
@@ -43,7 +41,9 @@ fn frames() -> String {
         ("FrameScaled", "minimize 2 * (rail + post)"),
     ]
     .iter()
-    .map(|(definition, objective)| format!("structure def {definition} {{ {body}   {objective} }}\n"))
+    .map(|(definition, objective)| {
+        format!("structure def {definition} {{ {body}   {objective} }}\n")
+    })
     .collect()
 }
 
@@ -75,7 +75,11 @@ fn reach_of<'r>(relation: &'r ProblemRelation, member: &str) -> &'r Reach {
 
 /// The typed steps of each constraint `reach` counts, in its order.
 fn counted(reach: &Reach) -> Vec<Vec<PathStep>> {
-    reach.constraints.iter().map(ConstraintName::typed).collect()
+    reach
+        .constraints
+        .iter()
+        .map(ConstraintName::typed)
+        .collect()
 }
 
 /// Each instance below `reach` reaches, with its inputs' names, or `None`
@@ -168,9 +172,10 @@ fn a_written_argument_records_the_unknowns_it_reads() {
 
 /// A sub's declarer gives `span` by a writer name and writes a constraint
 /// in the braces: seen from the child, `base` and the writer's `s` count
-/// for the braces constraint, `span` for `base >= span`; seen from a
-/// writer whose `s` is an unknown, `s` reaches the child through `span`
-/// and names the braces constraint below.
+/// for the braces constraint; `span` for `base >= span` and, through what
+/// `base`'s own solve is given, for `base <= 100mm` (specification 1,
+/// "Counts"); seen from a writer whose `s` is an unknown, `s` reaches the
+/// child through `span` and names the braces constraint below.
 #[test]
 fn the_braces_constraint_is_named_from_the_child_and_from_its_writer() {
     let source = format!(
@@ -181,10 +186,7 @@ fn the_braces_constraint_is_named_from_the_child_and_from_its_writer() {
     let asm = problem(&definitions, "Asm", Some(("Top", "asm"))).expect("Asm's problem");
     let relation = &asm.relation;
     let base = counted(reach_of(relation, "base"));
-    assert!(
-        base.contains(&at("/braces/constraint[0]")),
-        "{relation:#?}"
-    );
+    assert!(base.contains(&at("/braces/constraint[0]")), "{relation:#?}");
     assert!(base.contains(&at("/constraint[0]")), "{relation:#?}");
     let writer = relation
         .of_input(&Input::Writer(name("s")))
@@ -193,7 +195,7 @@ fn the_braces_constraint_is_named_from_the_child_and_from_its_writer() {
     let span = relation
         .of_input(&Input::Parameter(name("span")))
         .unwrap_or_else(|| panic!("`span` is an input: {relation:#?}"));
-    assert_eq!(counted(span), [at("/constraint[0]")]);
+    assert_eq!(counted(span), [at("/constraint[0]"), at("/constraint[2]")]);
 
     let top = problem(&definitions, "TopU", None).expect("TopU's problem");
     let s = reach_of(&top.relation, "s");
