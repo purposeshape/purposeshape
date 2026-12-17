@@ -55,7 +55,7 @@ pub struct WorkCheck {
 /// An `Open` that inherited: its request and what it asked, the snapshot
 /// it is on and the one it inherited from, what the live requests there
 /// demanded and were not told pending, and the core's work and the faults
-/// met before it.
+/// spent before it.
 #[derive(Clone)]
 struct Inherited {
     request: RequestNo,
@@ -64,7 +64,7 @@ struct Inherited {
     from: SnapshotNo,
     kept_by: BTreeSet<ModelPath>,
     before: toy::Work,
-    faults_met: u64,
+    faults_spent: u64,
 }
 
 impl WorkCheck {
@@ -165,7 +165,7 @@ fn inherited_in(played: &Played, driver: &Driver) -> Option<Inherited> {
         from,
         kept_by: kept_by.cloned().collect(),
         before: played.before.work.clone(),
-        faults_met: played.before.faults_met,
+        faults_spent: played.before.faults_spent,
     })
 }
 
@@ -179,10 +179,13 @@ struct Judging<'a, 'f> {
 
 impl Judging<'_, '_> {
     /// P8 and nothing done over the run `run`, the last of `steps`, which
-    /// followed at once `opened`, unless a transient fault was met from
-    /// the open to the rest.
+    /// followed at once `opened`, unless a transient fault was spent from
+    /// the open to the rest. The skip is conservative, losing a judgment
+    /// where the section that spent it failed no run: P8 also judges
+    /// sessions whose runs are not logged, so it cannot read the run log's
+    /// failures outside the inputs.
     fn reworked(&mut self, opened: &Inherited, run: &Played, steps: &[Step]) -> Result<(), Fault> {
-        if run.after.faults_met > opened.faults_met {
+        if run.after.faults_spent > opened.faults_spent {
             return Ok(());
         }
         let family = self.driver.family();
