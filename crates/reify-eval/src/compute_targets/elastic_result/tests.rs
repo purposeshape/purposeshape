@@ -12,9 +12,10 @@ use reify_test_support::field_honesty::degraded_fields_are_undef;
 use super::test_support::assert_elastic_result_parity;
 use super::{
     AposterioriParts, ElasticResultParts, SOLVER_BUCKLING_ELASTIC_RESULT_DISPOSITIONS,
-    SOLVER_ELASTIC_STATIC_ELASTIC_RESULT_DISPOSITIONS, SOLVER_ELASTIC_STATIC_SHELL_STRESS_DISPOSITIONS,
-    budget_reason_to_value, build_elastic_result, convergence_status_to_value,
-    elastic_result_from_value, value_to_budget_reason, value_to_convergence_status,
+    SOLVER_ELASTIC_STATIC_ELASTIC_RESULT_DISPOSITIONS,
+    SOLVER_ELASTIC_STATIC_SHELL_STRESS_DISPOSITIONS, budget_reason_to_value, build_elastic_result,
+    convergence_status_to_value, elastic_result_from_value, value_to_budget_reason,
+    value_to_convergence_status,
 };
 use crate::compute_targets::test_support::assert_declarations_hold;
 use crate::compute_targets::{
