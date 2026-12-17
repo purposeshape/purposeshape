@@ -12,6 +12,7 @@
 //! on validation failure) and `None` for any unknown name, so `eval_builtin`
 //! can fall through to the next module.
 
+use reify_ir::field_disposition::{AllowlistedField, FieldDispositionDeclaration};
 use reify_ir::Value;
 
 mod common;
@@ -82,6 +83,32 @@ fn flexure_compliance_get(args: &[Value]) -> Value {
     // (⇒ margin sentinel, not-at-yield), zero validity range, no parasitic.
     cached.unwrap_or_else(|| common::make_compliance_record(0.0, 0.0, 0.0, None, None, common::symmetric_angle_range(0.0)))
 }
+
+/// INV-PD-2's C1′ declaration for the `FlexureCompliance` the `.ri`
+/// `flexure_compliance(joint)` accessor builds, its body calling
+/// [`flexure_compliance_get`]: the PRB joint's cached
+/// `common::make_compliance_record`. Every field is allowlisted to #12121. For
+/// a non-flexure argument the accessor writes a sentinel-zero record across
+/// every field rather than `Undef`. And `yield_margin` is the maximally-safe
+/// `1.0` sentinel whenever the material carries no yield datum.
+#[rustfmt::skip]
+#[cfg_attr(not(test), expect(dead_code, reason = "gate-only (D2): read by its partition test and the PVAC gate, never by production code"))]
+// G-allow: gate-only declaration (D2), consumed by flexures' flexure_compliance_declaration_holds via disposition_test_support::assert_builtin_declaration_holds and by the PVAC gate (#7102)
+pub(crate) const FLEXURE_COMPLIANCE_FLEXURE_COMPLIANCE_DISPOSITIONS: FieldDispositionDeclaration = FieldDispositionDeclaration {
+    producer: "flexure_compliance",
+    structure: "FlexureCompliance",
+    populated: &[],
+    degraded: &[],
+    allowlisted: &[
+        AllowlistedField { field: "effective_stiffness", owner: 12121 },
+        AllowlistedField { field: "max_stress", owner: 12121 },
+        AllowlistedField { field: "max_stress_at_neutral", owner: 12121 },
+        AllowlistedField { field: "yield_margin", owner: 12121 },
+        AllowlistedField { field: "parasitic_error", owner: 12121 },
+        AllowlistedField { field: "prb_validity_range", owner: 12121 },
+        AllowlistedField { field: "at_yield", owner: 12121 },
+    ],
+};
 
 #[cfg(test)]
 mod tests {

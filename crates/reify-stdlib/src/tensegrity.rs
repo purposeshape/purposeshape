@@ -14,6 +14,7 @@
 //!            map its Err to Undef.
 
 use crate::tensegrity_topology::{MemberGroup, TensegrityTopology};
+use reify_ir::field_disposition::FieldDispositionDeclaration;
 use reify_ir::{PersistentMap, StructureInstanceData, Value};
 
 /// Evaluate a tensegrity stdlib function by name.
@@ -65,6 +66,31 @@ fn build_wire(kind: &str, from: usize, to: usize, p_from: &[Value; 3], p_to: &[V
         fields,
     )))
 }
+
+/// INV-PD-2's C1′ declaration for each `TensegrityWire` the `tensegrity_wires`
+/// builtin builds through [`build_wire`]: the member's group (`strut` or
+/// `cable`), its node indices and its endpoint coordinates, all read from the
+/// decoded topology.
+#[rustfmt::skip]
+#[cfg_attr(not(test), expect(dead_code, reason = "gate-only (D2): read by its partition test and the PVAC gate, never by production code"))]
+// G-allow: gate-only declaration (D2), consumed by tensegrity's tensegrity_wire_and_surface_declarations_hold via disposition_test_support::assert_builtin_declaration_holds and by the PVAC gate (#7102)
+pub(crate) const TENSEGRITY_WIRES_TENSEGRITY_WIRE_DISPOSITIONS: FieldDispositionDeclaration = FieldDispositionDeclaration {
+    producer: "tensegrity_wires",
+    structure: "TensegrityWire",
+    populated: &[
+        "kind",
+        "from_index",
+        "to_index",
+        "x1",
+        "y1",
+        "z1",
+        "x2",
+        "y2",
+        "z2",
+    ],
+    degraded: &[],
+    allowlisted: &[],
+};
 
 /// `tensegrity_wires(t : Tensegrity) -> List<TensegrityWire>`
 ///
@@ -133,6 +159,37 @@ fn build_surface(
         fields,
     )))
 }
+
+/// INV-PD-2's C1′ declaration for each `TensegritySurface` the
+/// `tensegrity_surfaces` builtin builds through [`build_surface`]: the facet's
+/// corner indices and coordinates from the decoded topology, and `kind`
+/// "membrane", the only surface kind the `Tensegrity` structure can express
+/// (tensegrity.ri: warp/weft anisotropy is a later slice), so it is the true
+/// kind, not a placeholder.
+#[rustfmt::skip]
+#[cfg_attr(not(test), expect(dead_code, reason = "gate-only (D2): read by its partition test and the PVAC gate, never by production code"))]
+// G-allow: gate-only declaration (D2), consumed by tensegrity's tensegrity_wire_and_surface_declarations_hold via disposition_test_support::assert_builtin_declaration_holds and by the PVAC gate (#7102)
+pub(crate) const TENSEGRITY_SURFACES_TENSEGRITY_SURFACE_DISPOSITIONS: FieldDispositionDeclaration = FieldDispositionDeclaration {
+    producer: "tensegrity_surfaces",
+    structure: "TensegritySurface",
+    populated: &[
+        "kind",
+        "i0",
+        "i1",
+        "i2",
+        "x0",
+        "y0",
+        "z0",
+        "x1",
+        "y1",
+        "z1",
+        "x2",
+        "y2",
+        "z2",
+    ],
+    degraded: &[],
+    allowlisted: &[],
+};
 
 /// `tensegrity_surfaces(t : Tensegrity) -> List<TensegritySurface>`
 ///
