@@ -194,6 +194,8 @@ git diff --stat "$(git log -1 --format=%H --grep='^Merge task/10574 into main' m
 
 If it prints anything, read the diff against this record before trusting a pass. Move the sync commit forward only after you have confirmed, at the new commit, that the walks still reach the code that changed: the gate passes, each walk's required counts are above zero, and for a change to a rule the variant for that rule under "Shown to fail" still fails. `/maintain-formal-verification-skill` does that as a pass of its own; it is a user-level skill, not in this repository, and without it the three checks of the sentence before are the procedure.
 
+One later change has been read against this record: the merge of `task/drain-no-release-wait` (2026-12-17) reworded the doc comments of `Core::drain` and `Core::trim` in `host.rs` to say what is built, and changed no code.
+
 `executor.rs`, `kept.rs`, `confirm.rs`, `store.rs`, `finish.rs`, `key.rs`, `lookup.rs`, `counters.rs` and `host.rs` are also in the coverage records of `eval-core-snapshot-function` or `eval-core-store-validity`. For a change to one of them, follow each skill that lists it.
 
 ## Shown to fail
