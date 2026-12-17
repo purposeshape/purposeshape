@@ -1377,3 +1377,108 @@ fn a_trait_members_rename_reaches_every_same_file_conformer() {
         );
     }
 }
+
+// --- task #12176: rename refuses a member a conformance hierarchy merges ---
+
+#[test]
+fn rename_refuses_a_member_merged_across_a_conformance_hierarchy() {
+    // (label, source, the whole-word `x` occurrences to start from). In each
+    // row the compiler merges two declarations of `x` into one member: a
+    // conformer's own member implements or overrides the trait's, or two
+    // conformed traits (a trait and its refinement) both declare it. Renaming
+    // one side apart is destructive, measured with `reify eval`: renaming row
+    // 1's T member alone reports `missing required member 'width'`, and so
+    // does renaming row 3's B member alone.
+    let rows: [(&str, &str, &[usize]); 4] = [
+        (
+            "conformer implements a defaultless requirement",
+            "trait T {\n    param x : Real\n    constraint x > 0.0\n}\nstructure def S : T {\n    param x : Real = 1.0\n    let y = x\n}",
+            &[0, 1, 2, 3],
+        ),
+        (
+            "conformer overrides a defaulted member",
+            "trait T {\n    param x : Real = 0.5\n    constraint x > 0.0\n}\nstructure def S : T {\n    param x : Real = 1.0\n    let y = x\n}",
+            &[0, 2],
+        ),
+        (
+            "two bounds declare the member",
+            "trait A {\n    param x : Real = 1.0\n}\ntrait B {\n    param x : Real\n}\nstructure def S : A + B {\n    let y = x\n}",
+            &[0, 1, 2],
+        ),
+        (
+            "a refinement redeclares the member",
+            "trait U {\n    param x : Real = 1.0\n}\ntrait T : U {\n    param x : Real = 2.0\n}\nstructure def S : T {\n    let y = x\n}",
+            &[0, 1, 2],
+        ),
+    ];
+    let uri = Url::parse("file:///test.ri").unwrap();
+    let no_import = |_: &str| None;
+    for (label, source, starts) in rows {
+        let parsed = parse_clean_fixture(source);
+        assert_compiles_clean(source, label);
+        let sites = crate::test_fixtures::word_occurrences(source, "x");
+        for &start in starts {
+            let pos = offset_to_position(source, sites[start] as u32);
+            let ctx = format!("{label}, from occurrence {start}");
+            assert_eq!(
+                prepare_rename(source, &parsed, pos),
+                None,
+                "{ctx}: prepare_rename"
+            );
+            assert_eq!(
+                compute_rename(source, &parsed, &uri, pos, "width"),
+                None,
+                "{ctx}: compute_rename"
+            );
+            assert_eq!(
+                crate::references::prepare_rename_cross_file(
+                    source, &parsed, &uri, pos, &no_import
+                ),
+                None,
+                "{ctx}: prepare_rename_cross_file"
+            );
+            assert_eq!(
+                crate::references::compute_rename_cross_file(
+                    source,
+                    &parsed,
+                    &uri,
+                    pos,
+                    "width",
+                    &[],
+                    &no_import
+                ),
+                None,
+                "{ctx}: compute_rename_cross_file"
+            );
+            assert!(
+                collect_references(source, &parsed, pos, true).is_some(),
+                "{ctx}: the refusal is rename-only, references still answer"
+            );
+        }
+    }
+
+    // Controls: where the hierarchy holds one declaration of the name, rename
+    // stays admitted. (label, source, the `x` occurrence to start from)
+    let controls: [(&str, &str, usize); 2] = [
+        (
+            "a conformer's own member its trait does not declare",
+            "trait T {\n    param a : Real = 1.0\n}\nstructure def S : T {\n    param x : Real = 1.0\n    let y = x\n}",
+            0,
+        ),
+        (
+            "the trait member of the hierarchy fixture",
+            HIERARCHY_SOURCE,
+            0,
+        ),
+    ];
+    for (label, source, start) in controls {
+        let parsed = parse_clean_fixture(source);
+        assert_compiles_clean(source, label);
+        let at = crate::test_fixtures::word_occurrences(source, "x")[start];
+        let pos = offset_to_position(source, at as u32);
+        assert!(
+            prepare_rename(source, &parsed, pos).is_some(),
+            "{label}: prepare_rename admits"
+        );
+    }
+}
