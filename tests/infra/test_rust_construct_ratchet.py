@@ -30,10 +30,10 @@ from rust_construct_ratchet_fixtures import (  # noqa: E402
 
 
 def demo_row(construct, *paths, view=rcr.View.CODE, baseline=10, target=0,
-             row_id="demo", lowered_by="owner-x"):
+             row_id="demo", lowered_by="owner-x", cut_items=()):
     return rcr.Row(row_id=row_id, construct=re.compile(construct), view=view,
                    paths=paths, baseline=baseline, target=target,
-                   lowered_by=lowered_by)
+                   lowered_by=lowered_by, cut_items=cut_items)
 
 
 def write_shim(directory, command, body):
@@ -169,6 +169,59 @@ class Views(TempRoot):
         result = self.evaluate_one(
             demo_row('"needle_', "src/a.rs", view=rcr.View.STARTS_IN_CODE))
         self.assertEqual(result.hits, ("src/a.rs:2", "src/a.rs:2"))
+
+
+DECL_HEADER = re.compile(r"\bDecl = Decl \{")
+
+MULTI_LINE_ITEM = (rust_fn('    f("needle_a");')
+                   + "const D: Decl = Decl {\n"
+                   + '    names: &["needle_b"],\n'
+                   + '    nested: &[Inner { name: "needle_c", note: "a { brace" }],\n'
+                   + "    deep: Inner {\n"
+                   + '        name: "needle_d",\n'
+                   + "    },\n"
+                   + "};\n"
+                   + rust_fn('    f("needle_e");'))
+
+
+class CutItems(TempRoot):
+
+    def needle_hits(self, cut_items):
+        return self.evaluate_one(demo_row('"needle_', "src/a.rs", view=rcr.View.STARTS_IN_CODE,
+                                          cut_items=cut_items)).hits
+
+    def test_a_multi_line_items_body_is_cut_in_both_views_through_its_closing_line(self):
+        self.write("src/a.rs", MULTI_LINE_ITEM)
+        self.assertEqual(self.needle_hits((DECL_HEADER,)), ("src/a.rs:2", "src/a.rs:12"))
+        self.assertEqual(self.needle_hits(()), ("src/a.rs:2", "src/a.rs:5", "src/a.rs:6",
+                                                "src/a.rs:8", "src/a.rs:12"))
+        cut = self.evaluate_one(demo_row(r"\bInner\b", "src/a.rs", cut_items=(DECL_HEADER,)))
+        self.assertEqual(cut.hits, ())
+        uncut = self.evaluate_one(demo_row(r"\bInner\b", "src/a.rs"))
+        self.assertEqual(uncut.hits, ("src/a.rs:6", "src/a.rs:7"))
+
+    def test_a_one_line_item_cuts_only_its_own_line(self):
+        self.write("src/a.rs", 'const E: Decl = Decl { names: &["needle_f"] };\n'
+                               + rust_fn('    f("needle_g");'))
+        self.assertEqual(self.needle_hits((DECL_HEADER,)), ("src/a.rs:3",))
+
+    def test_a_header_that_is_not_production_code_opens_no_cut(self):
+        self.write("src/a.rs", rust_fn("    // const D: Decl = Decl {", '    f("needle_h");')
+                   + rust_fn('    let s = "const D: Decl = Decl {";', '    f("needle_i");'))
+        self.assertEqual(self.needle_hits((DECL_HEADER,)), ("src/a.rs:3", "src/a.rs:7"))
+
+    def test_the_cut_is_per_row_and_adds_no_lexer_run(self):
+        self.write("src/a.rs", MULTI_LINE_ITEM)
+        rows = (demo_row('"needle_', "src/a.rs", view=rcr.View.STARTS_IN_CODE,
+                         row_id="cut", cut_items=(DECL_HEADER,)),
+                demo_row('"needle_', "src/a.rs", view=rcr.View.STARTS_IN_CODE, row_id="uncut"))
+        with counted_runs("awk") as runs:
+            results = rcr.evaluate(rows, self.root)
+            self.assertLessEqual(runs("awk"), 2)
+        self.assertEqual({result.row.row_id: result.hits for result in results}, {
+            "cut": ("src/a.rs:2", "src/a.rs:12"),
+            "uncut": ("src/a.rs:2", "src/a.rs:5", "src/a.rs:6", "src/a.rs:8", "src/a.rs:12"),
+        })
 
 
 class Scope(TempRoot):
@@ -509,6 +562,9 @@ class RowInvariants(unittest.TestCase):
 
     def test_empty_lowered_by(self):
         self.assert_rejected("lowered_by", lowered_by="")
+
+    def test_a_cut_item_header_matching_the_empty_string(self):
+        self.assert_rejected("x*", cut_items=(re.compile("x*"),))
 
     def test_empty_row_id(self):
         with self.assertRaises(ValueError) as caught:
