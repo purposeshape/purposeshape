@@ -1,0 +1,20 @@
+// ADVERSARY probe (γ decompose-phase, leaf β — pose seam).
+// The `sub ... at transform3(...)` PLACEMENT path (not the `translate()` CSG op)
+// does not merely yield a LOCAL-frame com: the placed sub's geometry cell is
+// bare `undef` in the parent scope, so `body_mass_props(blk.body, rho)` is
+// `undef` and a constraint over it goes INDETERMINATE.
+// `reify check` reports "No constraints violated (1 indeterminate)" and EXITS 0.
+// Only `reify check --strict` reddens — and the harness `check` probe_kind
+// hardcodes `[reify, check, <fixture>]` with no --strict, so exit_code cannot
+// discriminate. Any leaf-β acceptance probe must bind on the "indeterminate"
+// string, never on exit_code.
+structure Blk {
+    let body = box(50mm, 30mm, 10mm)
+}
+structure Asm {
+    let root = box(20mm, 20mm, 20mm)
+    sub blk : Blk at transform3(orient_identity(), vec3(100mm, 0mm, 0mm))
+    let rho = 7850kg/m^3
+    let mp = body_mass_props(blk.body, rho)
+    constraint mp.mass > 0.1kg
+}
