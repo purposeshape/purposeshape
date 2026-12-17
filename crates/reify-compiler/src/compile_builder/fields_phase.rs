@@ -38,7 +38,7 @@ pub(crate) fn phase_fields(
             CallTable::with_pending(&ctx.resolution_functions, &ctx.fns_with_pending_defaults),
             &ResolutionCtx::module(
                 &ctx.alias_registry,
-                &ctx.resolution_structure_names,
+                &ctx.resolution_ctors,
                 trait_names,
                 &ctx.enum_shadow,
             ),

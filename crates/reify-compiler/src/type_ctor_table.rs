@@ -1,6 +1,88 @@
 //! The one type-constructor table: every structure and enum a module may name, with
 //! its declared type parameters (PRD
 //! docs/prds/v0_6/generic-instantiation-and-call-binding.md §5 D2).
+//!
+//! "Is N a structure" and "what are N's type parameters" are both read here, so the
+//! two cannot disagree. A local constructor is held as written, because its defaults
+//! need the full resolver and are resolved on demand at each use site; a prelude
+//! constructor has no AST and is held compiled.
+
+use std::collections::{HashMap, HashSet};
+
+/// A constructor's declared type parameters.
+#[derive(Debug, Clone)]
+pub(crate) enum CtorTypeParams {
+    /// A local declaration's parameters as written: names, bounds, default `TypeExpr`s.
+    Written(Vec<reify_ast::TypeParamDecl>),
+    /// A prelude constructor's compiled parameters.
+    Compiled(Vec<reify_ir::TypeParam>),
+}
+
+/// Every structure and enum a module may name, each with its declared type
+/// parameters. Structures and enums are separate namespaces.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct TypeCtorTable {
+    structures: HashMap<String, CtorTypeParams>,
+    structure_names: HashSet<String>,
+    enums: HashMap<String, CtorTypeParams>,
+}
+
+impl TypeCtorTable {
+    /// The table of `structures` and `enums`, keeping the first entry for each name.
+    pub(crate) fn new(
+        structures: impl IntoIterator<Item = (String, CtorTypeParams)>,
+        enums: impl IntoIterator<Item = (String, CtorTypeParams)>,
+    ) -> Self {
+        let structures = first_per_name(structures);
+        let structure_names = structures.keys().cloned().collect();
+        TypeCtorTable {
+            structures,
+            structure_names,
+            enums: first_per_name(enums),
+        }
+    }
+
+    /// A table in which every one of `names` is a non-generic structure, with no enums.
+    #[cfg(test)]
+    pub(crate) fn of_structure_names<S: Into<String>>(names: impl IntoIterator<Item = S>) -> Self {
+        Self::new(
+            names
+                .into_iter()
+                .map(|name| (name.into(), CtorTypeParams::Compiled(Vec::new()))),
+            std::iter::empty(),
+        )
+    }
+
+    /// The structure named `name`'s declared type parameters.
+    pub(crate) fn structure(&self, name: &str) -> Option<&CtorTypeParams> {
+        self.structures.get(name)
+    }
+
+    /// The enum named `name`'s declared type parameters.
+    pub(crate) fn enum_(&self, name: &str) -> Option<&CtorTypeParams> {
+        self.enums.get(name)
+    }
+
+    /// Every structure name in the table.
+    pub(crate) fn structure_names(&self) -> &HashSet<String> {
+        &self.structure_names
+    }
+
+    /// Whether `name` is a structure in the table.
+    pub(crate) fn is_structure(&self, name: &str) -> bool {
+        self.structure_names.contains(name)
+    }
+}
+
+fn first_per_name(
+    entries: impl IntoIterator<Item = (String, CtorTypeParams)>,
+) -> HashMap<String, CtorTypeParams> {
+    let mut table = HashMap::new();
+    for (name, params) in entries {
+        table.entry(name).or_insert(params);
+    }
+    table
+}
 
 #[cfg(test)]
 mod tests {

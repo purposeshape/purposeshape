@@ -32,7 +32,7 @@ fn conform(
     traits: &[CompiledTrait],
     structure_def: &reify_ast::StructureDef,
     enum_defs: &crate::type_resolution::EnumTable,
-    structure_names: &HashSet<String>,
+    ctors: &crate::type_ctor_table::TypeCtorTable,
     trait_names: &HashSet<String>,
 ) -> ConformanceRun {
     let entity_ref = EntityDefRef::from(structure_def);
@@ -54,7 +54,7 @@ fn conform(
         &HashMap::new(),
         &crate::type_resolution::ResolutionCtx::module(
             &alias_registry,
-            structure_names,
+            ctors,
             trait_names,
             &crate::type_resolution::EnumShadow::default(),
         ),
@@ -154,7 +154,7 @@ fn conform_source_editing_ast(
         "declaration errors in conformance fixture: {:?}\n{source}",
         ctx.diagnostics
     );
-    build_resolution_names(&mut ctx, &[], &decl_refs.trait_refs, &decl_refs.fn_refs);
+    build_resolution_names(&mut ctx, &[], &decl_refs);
     bind_resolution_enums(&mut ctx, &[]);
     let trait_names = phase_traits(&mut ctx, &[], &decl_refs.trait_refs);
 
@@ -178,7 +178,7 @@ fn conform_source_editing_ast(
         &ctx.trait_defs,
         conformer,
         &ctx.resolution_enums,
-        &ctx.resolution_structure_names,
+        &ctx.resolution_ctors,
         &trait_names,
     );
     run.diagnostics.splice(0..0, ctx.diagnostics);

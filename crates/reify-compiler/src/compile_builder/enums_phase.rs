@@ -76,7 +76,7 @@ pub(crate) fn relower_enum_type_params(ctx: &mut CompilationCtx, parsed: &Parsed
 ///
 /// This phase, called after `aliases_phase::phase_aliases` +
 /// `names_phase::build_resolution_names` (so `ctx.alias_registry`,
-/// `ctx.resolution_structure_names`, and `ctx.resolution_trait_names` are
+/// `ctx.resolution_ctors`, and `ctx.resolution_trait_names` are
 /// populated) and **before** [`bind_resolution_enums`] clones
 /// `ctx.enum_defs` into `ctx.resolution_enums` (the set threaded into
 /// `compile_expr`), rebuilds each variant's payload from the AST:
@@ -168,7 +168,7 @@ pub(crate) fn resolve_enum_variant_payloads(
                         // coexist (split borrows).
                         let payload_ctx = ResolutionCtx::module(
                             &ctx.alias_registry,
-                            &ctx.resolution_structure_names,
+                            &ctx.resolution_ctors,
                             &ctx.resolution_trait_names,
                             &ctx.enum_shadow,
                         )
@@ -385,7 +385,7 @@ pub(crate) fn build_enum_shadow_set(
 }
 
 /// The local template names come from `CompilationCtx::local_template_name_iter`
-/// (introduced by #10070), never `ctx.resolution_structure_names`: that set
+/// (introduced by #10070), never `ctx.resolution_ctors`' structure names: that set
 /// also holds the prelude's template names, which
 /// [`name_env::enums_shadowing_templates`] ranks by tier itself. Passed as local,
 /// they would outrank every enum and empty the shadow set for exactly the

@@ -1023,7 +1023,7 @@ mod tests {
         enums: &crate::type_resolution::EnumTable,
     ) -> (CompiledTrait, Vec<Diagnostic>) {
         let alias_registry = TypeAliasRegistry::new();
-        let structure_names = HashSet::new();
+        let ctors = crate::type_ctor_table::TypeCtorTable::default();
         let trait_names = HashSet::new();
         let mut diagnostics = Vec::new();
         let compiled = compile_trait(
@@ -1031,7 +1031,7 @@ mod tests {
             enums,
             &crate::type_resolution::ResolutionCtx::module(
                 &alias_registry,
-                &structure_names,
+                &ctors,
                 &trait_names,
                 &crate::type_resolution::EnumShadow::default(),
             ),
@@ -1129,6 +1129,7 @@ mod tests {
     ) -> (CompiledTrait, Vec<Diagnostic>) {
         let enums = crate::type_resolution::EnumTable::default();
         let alias_registry = TypeAliasRegistry::new();
+        let ctors = crate::type_ctor_table::TypeCtorTable::of_structure_names(structure_names);
         let trait_names = HashSet::new();
         let mut diagnostics = Vec::new();
         let compiled = compile_trait(
@@ -1136,7 +1137,7 @@ mod tests {
             &enums,
             &crate::type_resolution::ResolutionCtx::module(
                 &alias_registry,
-                &structure_names,
+                &ctors,
                 &trait_names,
                 &crate::type_resolution::EnumShadow::default(),
             ),

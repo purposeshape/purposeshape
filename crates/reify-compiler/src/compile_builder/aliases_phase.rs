@@ -170,7 +170,7 @@ pub(crate) fn phase_aliases(
 /// the registries or name sets below.
 ///
 /// **Call site:** immediately after `phase_pending_bound_checks` in `lib.rs`,
-/// where `ctx.alias_registry`, `ctx.resolution_structure_names`,
+/// where `ctx.alias_registry`, `ctx.resolution_ctors`,
 /// `ctx.templates`, and `ctx.trait_defs` are all fully populated.
 ///
 /// **Note on trait names:** `ctx.resolution_trait_names` is **empty** at this
@@ -232,7 +232,7 @@ pub(crate) fn phase_validate_pub_parametric_alias_defs(
             entry,
             &ResolutionCtx::module(
                 &ctx.alias_registry,
-                &ctx.resolution_structure_names,
+                &ctx.resolution_ctors,
                 &trait_names_for_guard,
                 &ctx.enum_shadow,
             ),

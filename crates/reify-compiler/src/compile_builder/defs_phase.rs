@@ -206,7 +206,7 @@ pub(crate) fn phase_constraint_defs(
                 c,
                 &ResolutionCtx::module(
                     &ctx.alias_registry,
-                    &ctx.resolution_structure_names,
+                    &ctx.resolution_ctors,
                     trait_names,
                     &ctx.enum_shadow,
                 )

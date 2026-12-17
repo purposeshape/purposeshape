@@ -407,10 +407,9 @@ fn structure_with_args_applied_path_unchanged() {
 /// `Declaration::Structure` / `Field` / `Occurrence` / `Constraint`, but
 /// `Declaration::Trait` is only pushed onto `refs.trait_refs` — it never
 /// touches `ctx.seen_entity_names`. `names_phase::build_resolution_names`
-/// then builds `resolution_trait_names` from `trait_refs` alone and
-/// `resolution_structure_names` by filtering `seen_entity_names`, with no
-/// mutual-exclusion check between the two, so a shared name lands in BOTH
-/// sets. This is a real, constructible branch — not merely defensive
+/// then builds `resolution_trait_names` from `trait_refs` alone and the
+/// constructor table's structures from the first-defined structure decls, with
+/// no mutual-exclusion check between the two, so a shared name lands in BOTH. This is a real, constructible branch — not merely defensive
 /// ordering — so it is asserted here rather than left as an unverified
 /// comment on the trait-rejection arm.
 ///
