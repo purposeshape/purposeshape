@@ -3,27 +3,28 @@
 //! entries: an entry of an open index, a running body that read it, an
 //! answer the host keeps, another store. A failure or an absent outcome
 //! has no allocation to share, so it is kept while an entry of an open
-//! index answers with its content.
+//! index was answered from it, by the key it is stored at; never because
+//! another entry answers with the same content.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use crate::charge::Cost;
-use crate::content::Content;
 use crate::key::Key;
 use crate::outcome::{Erased, Outcome};
 use crate::store::{Store, StoredResult};
 
-/// The contents of the failures and absent outcomes that entries of the
-/// open indexes answer with, confirmed or not.
+/// The keys of the stored failures and absent outcomes that entries of the
+/// open indexes, confirmed or not, were answered from
+/// (`Indexes::failure_and_absent_keys`).
 pub(crate) struct Keepers {
-    contents: BTreeSet<Content>,
+    keys: BTreeSet<Key>,
 }
 
 impl Keepers {
-    pub fn of(contents: impl IntoIterator<Item = Content>) -> Self {
+    pub fn of(keys: impl IntoIterator<Item = Key>) -> Self {
         Self {
-            contents: contents.into_iter().collect(),
+            keys: keys.into_iter().collect(),
         }
     }
 }
@@ -109,7 +110,7 @@ fn unkept_in_order(store: &Store, keepers: &Keepers) -> Vec<(Key, Cost)> {
     let holders = store_holders(store);
     let mut unkept: Vec<_> = store
         .results()
-        .filter(|(_, result, _)| !is_kept(result, &holders, keepers))
+        .filter(|(key, result, _)| !is_kept(*key, result, &holders, keepers))
         .map(|(key, result, reach)| (reach, key, result.cost()))
         .collect();
     unkept.sort_unstable_by_key(|(reach, key, _)| (*reach, *key));
@@ -119,14 +120,21 @@ fn unkept_in_order(store: &Store, keepers: &Keepers) -> Vec<(Key, Cost)> {
         .collect()
 }
 
-/// Whether something live holds `result`: for a value, more holders share
-/// its allocation than the store's own entries that hold it
-/// (`store_holders`); for a failure or an absent outcome, an entry of an
-/// open index answers with its content.
-fn is_kept(result: &StoredResult, holders: &BTreeMap<*const (), usize>, keepers: &Keepers) -> bool {
+/// Whether something live holds `result`, stored at `key`: for a value,
+/// more holders share its allocation than the store's own entries that
+/// hold it (`store_holders`); for a failure or an absent outcome, an entry
+/// of an open index was answered from `key`. An entry that answers with
+/// the same content from another key, or that no body produced, does not
+/// keep it.
+fn is_kept(
+    key: Key,
+    result: &StoredResult,
+    holders: &BTreeMap<*const (), usize>,
+    keepers: &Keepers,
+) -> bool {
     match &result.outcome {
         Outcome::Value(value) => Arc::strong_count(value) > holders[&allocation(value)],
-        Outcome::Failure(_) | Outcome::Absent => keepers.contents.contains(&result.content),
+        Outcome::Failure(_) | Outcome::Absent => keepers.keys.contains(&key),
     }
 }
 

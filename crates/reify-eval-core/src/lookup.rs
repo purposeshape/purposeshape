@@ -129,14 +129,21 @@ impl Lookup {
         self.declared
     }
 
-    /// Gives up the lookup, which found `result`: the node's final answer,
-    /// with the result's claim, the node's declaration, the children it
-    /// declared with theirs, the level of the deepest substitution the
-    /// result depended on and what it read. Found after checking what a
-    /// view-opener's trials rested on, it is a view-opener's answer, with
-    /// what those trials rested on and what its check's view read outside
-    /// it (`Check::trials`), its node being at `at`.
-    pub fn found(self, result: StoredResult, at: PathId, paths: &mut PathTable) -> Entry {
+    /// Gives up the lookup, which found `result` stored at `stored_at`: the
+    /// node's final answer, with the result's claim and the key it was
+    /// found at, the node's declaration, the children it declared with
+    /// theirs, the level of the deepest substitution the result depended
+    /// on and what it read. Found after checking what a view-opener's
+    /// trials rested on, it is a view-opener's answer, with what those
+    /// trials rested on and what its check's view read outside it
+    /// (`Check::trials`), its node being at `at`.
+    pub fn found(
+        self,
+        result: StoredResult,
+        stored_at: Key,
+        at: PathId,
+        paths: &mut PathTable,
+    ) -> Entry {
         let views = match self.check {
             Some(check) => Views::Opened(check.trials(at, paths)),
             None => Views::NoneOpened,
@@ -150,6 +157,7 @@ impl Lookup {
             claim: Some(result.claim),
             kept: result.kept,
             asked_last_time: result.asked_last_time,
+            stored_at: Some(stored_at),
             ..Entry::settled(result.outcome, result.content, self.dependence)
         }
     }

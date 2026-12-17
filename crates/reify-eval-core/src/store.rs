@@ -98,6 +98,16 @@ struct Marks {
     unrepeatable: Mark,
 }
 
+/// The result the store keeps where a run's result was filed, with the
+/// key it holds it at: none where that key holds a request or records, so
+/// that the run's result was returned unfiled. An index entry that answers
+/// with the result remembers that key (`index::Entry::stored_at`), which is
+/// what keeps a failure or an absent result from a trim (contract 5.5).
+pub(crate) struct Kept {
+    pub result: StoredResult,
+    pub at: Option<Key>,
+}
+
 /// What filing a result tells the store beside it: whether the filing
 /// run's state is outside every view, and what its content is made of.
 #[derive(Debug, Clone, Copy)]
@@ -144,16 +154,12 @@ impl Store {
     }
 
     /// Files `result` at the end of `chain`, with each request on the way,
-    /// and returns the result kept there (contract 5.6, at most one result
-    /// per key is live). What is already filed at a key stays: the first
-    /// result filed there wins, and is returned; where what is filed there
-    /// is no result, `result` is returned unfiled.
-    pub(crate) fn file(
-        &mut self,
-        chain: Chain,
-        result: StoredResult,
-        filing: Filing,
-    ) -> StoredResult {
+    /// and returns the result kept there, with its key (contract 5.6, at
+    /// most one result per key is live). What is already filed at a key
+    /// stays: the first result filed there wins, and is returned; where
+    /// what is filed there is no result, `result` is returned unfiled, at
+    /// no key.
+    pub(crate) fn file(&mut self, chain: Chain, result: StoredResult, filing: Filing) -> Kept {
         let (passed, end, read) = chain.into_parts();
         let parent = self.file_passed(passed);
         self.file_result(end, parent, result, filing, read)
@@ -165,9 +171,9 @@ impl Store {
     /// read, and the result at the key after the record. A record is added
     /// after those already at the key unless an equal one is there, whose
     /// result stays; past `alternatives` records the oldest leave, each
-    /// with its result. Returns the result kept after the record, as
-    /// `file` does; none where nothing is filed, with none kept or where
-    /// the key of the first read through a view holds no records.
+    /// with its result. Returns the result kept after the record, with its
+    /// key, as `file` does; none where nothing is filed, with none kept or
+    /// where the key of the first read through a view holds no records.
     pub(crate) fn file_rested_on(
         &mut self,
         chain: Chain,
@@ -175,7 +181,7 @@ impl Store {
         result: StoredResult,
         alternatives: Option<usize>,
         filing: Filing,
-    ) -> Option<StoredResult> {
+    ) -> Option<Kept> {
         if alternatives == Some(0) {
             return None;
         }
@@ -211,8 +217,9 @@ impl Store {
     }
 
     /// Files `result` at `key` unless something is filed there, and
-    /// returns the result kept there: the first filed, or `result` where
-    /// what is filed there is no result. The result kept is reached by the
+    /// returns the result kept there, at `key`: the first filed; or
+    /// `result`, at no key, where what is filed there is no result. The
+    /// result kept is reached by the
     /// filing run, outside views or not as `filing` says. A result filed
     /// is counted among the unrepeatable contents by its origin and `read`,
     /// the contents its key holds.
@@ -223,7 +230,7 @@ impl Store {
         result: StoredResult,
         filing: Filing,
         read: Vec<Content>,
-    ) -> StoredResult {
+    ) -> Kept {
         let kept = match self.tree.entry(key) {
             btree_map::Entry::Vacant(vacant) => {
                 self.charge.add(&result.cost());
@@ -249,11 +256,14 @@ impl Store {
             }
             btree_map::Entry::Occupied(filed) => match &filed.get().stored {
                 Stored::Result(kept) => kept.clone(),
-                Stored::Next(_) | Stored::RestedOn(_) => return result,
+                Stored::Next(_) | Stored::RestedOn(_) => return Kept { result, at: None },
             },
         };
         self.mark_reached(key, filing.outside_views);
-        kept
+        Kept {
+            result: kept,
+            at: Some(key),
+        }
     }
 
     /// Notes that a lookup took the result at `key`, outside views or not

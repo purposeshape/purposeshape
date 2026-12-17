@@ -18,7 +18,7 @@ use crate::path_table::{PathId, PathTable};
 use crate::previous::{self, KeptState};
 use crate::produced::Claim;
 use crate::requests::Requests;
-use crate::store::{Filing, Store, StoredResult};
+use crate::store::{Filing, Kept, Store, StoredResult};
 use crate::task::Finished;
 use crate::unrepeatable::Origin;
 use crate::waits::Waits;
@@ -54,7 +54,9 @@ pub(crate) struct Place<'a> {
 /// filed. The answer is the result the store keeps where the run is
 /// filed, which is the first filed at its key: at most one result per key
 /// is live (contract 5.6), and a later run's own result is dropped, with
-/// what it holds. The result's claim, recorded beside it and on the
+/// what it holds. The answer remembers the key the store reports it holds
+/// that result at (`Entry::stored_at`), none where the run is filed
+/// nowhere or the store returned its result unfiled. The result's claim, recorded beside it and on the
 /// answer, is the body's, but a view-opener whose trials took a result not
 /// claimed deterministic, or one whose run asked for last time, is not
 /// deterministic, whatever its body claims (contract 5.6, as ruled,
@@ -145,17 +147,20 @@ pub(crate) fn filed(
     };
     let claim_failure = kept
         .as_ref()
-        .filter(|kept| claim == Claim::Deterministic && held_differs(kept, content, kind, key))
+        .filter(|kept| {
+            claim == Claim::Deterministic && held_differs(&kept.result, content, kind, key)
+        })
         .map(|_| ClaimFailure::OtherContentThanHeld);
-    let (outcome, content, claim, kept_state, asked_last_time) = match kept {
-        Some(kept) => (
+    let (outcome, content, claim, kept_state, asked_last_time, stored_at) = match kept {
+        Some(Kept { result: kept, at }) => (
             kept.outcome,
             kept.content,
             kept.claim,
             kept.kept,
             kept.asked_last_time,
+            at,
         ),
-        None => (outcome, content, claim, kept_state, asked_last_time),
+        None => (outcome, content, claim, kept_state, asked_last_time, None),
     };
     let entry = Entry {
         declaration: Some(declaration),
@@ -166,6 +171,7 @@ pub(crate) fn filed(
         claim: Some(claim),
         kept: kept_state,
         asked_last_time,
+        stored_at,
         ..Entry::settled(outcome, content, dependence)
     };
     Filed {

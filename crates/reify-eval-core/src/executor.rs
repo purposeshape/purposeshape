@@ -421,7 +421,7 @@ impl Executor {
     /// live holds (contract 5.5).
     pub fn trim(&mut self) {
         self.prune();
-        let keepers = Keepers::of(self.indexes.failure_and_absent_contents());
+        let keepers = Keepers::of(self.indexes.failure_and_absent_keys());
         let trimmed = trim::unkept(&mut self.store, &keepers);
         self.counters.count_results_trimmed(trimmed);
     }
@@ -1035,7 +1035,7 @@ impl Executor {
             }
             let indexes = &self.indexes;
             let kept =
-                keepers.get_or_insert_with(|| Keepers::of(indexes.failure_and_absent_contents()));
+                keepers.get_or_insert_with(|| Keepers::of(indexes.failure_and_absent_keys()));
             if self.store.size() - trim::droppable(&self.store, kept) <= budget {
                 let trimmed = trim::within(&mut self.store, kept, budget);
                 self.counters.count_results_trimmed(trimmed);
@@ -1773,9 +1773,9 @@ impl Executor {
                     return self.step_check(key, None);
                 }
                 Some(Stored::Result(result)) => {
-                    let result = result.clone();
-                    self.store.reached(lookup.key(), key.state.view.is_none());
-                    return self.found(key, result);
+                    let (result, at) = (result.clone(), lookup.key());
+                    self.store.reached(at, key.state.view.is_none());
+                    return self.found(key, result, at);
                 }
                 None => match self.in_progress.asked(lookup.key()) {
                     Some(wanted) => wanted,
@@ -1830,16 +1830,16 @@ impl Executor {
     }
 
     /// Answers the node of the lookup at `key` with the result it found,
-    /// `result`, with the node's own declaration; no body runs. The view
-    /// it checked a record in closes.
-    fn found(&mut self, key: NodeKey, result: StoredResult) {
+    /// `result`, stored at `stored_at`, with the node's own declaration; no
+    /// body runs. The view it checked a record in closes.
+    fn found(&mut self, key: NodeKey, result: StoredResult, stored_at: Key) {
         let lookup = self
             .remove_lookup(key)
             .expect("a lookup that finds is held");
         if let Some(view) = lookup.check_view() {
             self.close(view);
         }
-        let entry = lookup.found(result, key.path, &mut self.paths);
+        let entry = lookup.found(result, stored_at, key.path, &mut self.paths);
         self.work(Work::Answered(key, entry));
     }
 
@@ -1885,7 +1885,7 @@ impl Executor {
                     };
                     let result = result.clone();
                     self.store.reached(after, key.state.view.is_none());
-                    return self.found(key, result);
+                    return self.found(key, result, after);
                 }
                 CheckStep::Open(record) => {
                     if !self.open_check(key, &record) {
