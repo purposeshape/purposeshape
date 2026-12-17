@@ -6,7 +6,8 @@
 //! ## Modes
 //!
 //! - `reify-audit --task <id> --pre-done`  P5 only; exit non-zero on detection.
-//! - `reify-audit --task <id>`             Spot-check, all three detectors.
+//! - `reify-audit --task <id>`             Spot-check one task with the
+//!   default-sweep detectors (`RunSet::DefaultSweep`).
 //! - `reify-audit --project-root <path>`  Whole-corpus sweep, every default-sweep
 //!   detector. An empty argv prints usage and exits 125.
 //! - `--pattern <token>[,<token>…]`  Restrict which detector(s) run; comma-separated for multi-detector union (e.g. `--pattern P1,P2,P5`). The token vocabulary is [`reify_audit::pattern_flag::TOKENS`].
@@ -91,7 +92,16 @@ fn print_usage(out: &mut dyn Write) {
     let _ = writeln!(out, "Usage: reify-audit [OPTIONS]");
     let _ = writeln!(out);
     let _ = writeln!(out, "Options:");
-    let _ = writeln!(out, "  --task <id>              Spot-check a single task (all detectors)");
+    let default_sweep: Vec<&str> = RunSet::DefaultSweep
+        .detectors()
+        .iter()
+        .map(|detector| detector.token)
+        .collect();
+    let _ = writeln!(
+        out,
+        "  --task <id>              Spot-check a single task (default sweep: {})",
+        default_sweep.join(", ")
+    );
     let _ = writeln!(out, "  --pre-done               With --task: run P5 pre-done check only");
     let _ = writeln!(
         out,
@@ -1904,7 +1914,7 @@ mod tests {
 
     #[test]
     fn needs_jcodemunch_pattern_routing() {
-        // No pattern (all detectors) → true (P1 is in the run set)
+        // No pattern (the default sweep) → true (P1 is in the run set)
         assert!(needs_jcodemunch(&make_args(false, None)));
         // P1 explicitly → true
         assert!(needs_jcodemunch(&make_args(false, Some("P1"))));
@@ -1952,7 +1962,7 @@ mod tests {
     // comma-separated --pattern tests (step-1 RED, step-2 GREEN)
     // -------------------------------------------------------------------
 
-    /// `--pattern P1,P2,P5` must be accepted and select all three detectors.
+    /// `--pattern P1,P2,P5` must be accepted and select P1, P2 and P5.
     #[test]
     fn parse_args_pattern_accepts_comma_list() {
         let args = parse_args(&["--pattern".to_string(), "P1,P2,P5".to_string()])
