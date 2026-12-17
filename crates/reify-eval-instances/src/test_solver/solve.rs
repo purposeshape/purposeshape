@@ -42,12 +42,6 @@ use crate::step_map;
 pub(crate) struct Decisions(Vec<(Step, Decision)>);
 
 impl Decisions {
-    /// `decided`, each decision at its unknown's step.
-    #[cfg(test)]
-    pub(crate) fn new(decided: Vec<(Step, Decision)>) -> Self {
-        Self(decided)
-    }
-
     /// The decision node at `step`, holding the decision made there as a
     /// constant; none where none was made.
     pub(crate) fn declares(&self, step: &Step) -> Option<Declaration> {

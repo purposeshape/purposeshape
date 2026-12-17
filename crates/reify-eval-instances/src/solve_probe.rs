@@ -7,9 +7,15 @@
 //! things a kind of the solve crate cannot do: it tells whether its problem
 //! lists children, and it reads its own unknowns' cells through its trial,
 //! which is what the tests of the trial's content compare.
+//!
+//! Its decision nodes are its own ([`ProbeDecisionKind`]), not the test
+//! solver's, so the seam's tests outlive the test solver, which leaf ε₃
+//! (#11841) deletes.
 
 use reify_core::PathStep;
-use reify_eval_core::{Cx, Declaration, Hash128, Kind, KindId, Produced, Ref, Step};
+use reify_eval_core::{
+    Binding, Cx, Declaration, Hash128, Input, Kind, KindId, Produced, Ref, Step,
+};
 use reify_ir::Value;
 
 use crate::before_trial::{self, OwnProblem, OwnUnknown, Presence, ReadFailed};
@@ -21,7 +27,6 @@ use crate::decision::{Decision, Supposed};
 use crate::solve_failure::{SolveFailure, UnbuiltSolve};
 use crate::solve_reason::{Reason, StoppedBy};
 use crate::solve_results::Planning;
-use crate::test_solver::Decisions;
 use crate::trial_walk::{self, InnerDecision, Reading, Seen, Trial};
 
 /// A solve that is not built yet: it reads nothing and answers that
@@ -66,7 +71,57 @@ pub(crate) enum Probed {
     /// Its problem lists children: it walked them under its trials.
     Seen(ProbeSeen),
     /// It lists none: it decided each of its own unknowns by its name.
-    Decided(Decisions),
+    Decided(ProbeDecisions),
+}
+
+/// What the probe decided, each decision at its unknown's step, where a
+/// decision node ([`ProbeDecisionKind`]) holds it.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct ProbeDecisions(Vec<(Step, Decision)>);
+
+impl ProbeDecisions {
+    /// The decision node at `step`, holding the decision made there as a
+    /// constant; none where none was made.
+    fn declares(&self, step: &Step) -> Option<Declaration> {
+        let (_, decision) = self.0.iter().find(|(at, _)| at == step)?;
+        Some(Declaration::new(ProbeDecisionKind::ID).bind(
+            DECISION,
+            Binding::Constant(Input::of(decision.clone(), decision.content())),
+        ))
+    }
+
+    /// The step of each decision, in order.
+    fn steps(&self) -> impl Iterator<Item = Step> + '_ {
+        self.0.iter().map(|(step, _)| step.clone())
+    }
+}
+
+/// The binding of a probe's decision node to the decision it holds.
+const DECISION: &str = "decision";
+
+/// The probe's decision node: the decision its declaration holds, read
+/// where the unknown's cell reads its decision.
+pub(crate) struct ProbeDecisionKind;
+
+impl Kind for ProbeDecisionKind {
+    type Out = Decision;
+    const ID: KindId = KindId("instances.test.probe-decision");
+    const VERSION: u32 = 1;
+
+    async fn run(cx: &Cx) -> Produced<Decision> {
+        match core_seam::need::<Decision, _>(cx, &Ref::binding(DECISION)).await {
+            Ok(decision) => core_seam::passed_on(decision),
+            Err(answered) => answered,
+        }
+    }
+
+    fn content(out: &Decision) -> Option<Hash128> {
+        Some(out.content())
+    }
+
+    fn size(out: &Decision) -> u64 {
+        u64::try_from(std::mem::size_of_val(out)).unwrap_or(u64::MAX)
+    }
 }
 
 /// What the walk probe saw under the trial supposing each of its own
@@ -145,7 +200,7 @@ async fn probed(cx: &Cx) -> Result<ProbeAnswer, ReadFailed> {
         presences.push((unknown.name(), presence));
     }
     let probed = if problem.as_problem().children.is_empty() {
-        Probed::Decided(Decisions::new(
+        Probed::Decided(ProbeDecisions(
             own.iter()
                 .map(|unknown| (unknown.step(), decision_for(&member_name(unknown))))
                 .collect(),

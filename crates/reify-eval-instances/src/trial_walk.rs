@@ -532,9 +532,10 @@ mod tests {
     use crate::decision::Decision;
     use crate::host::{Host, HostAnswer, Loaded, Registration, Settings};
     use crate::member_kinds::MemberKinds;
-    use crate::solve_probe::{ProbeAnswer, ProbeSeen, Probed, WalkProbeKind, decision_for};
+    use crate::solve_probe::{
+        ProbeAnswer, ProbeDecisionKind, ProbeSeen, Probed, WalkProbeKind, decision_for,
+    };
     use crate::solve_reason::{Reason, StoppedBy};
-    use crate::test_solver::DecisionKind;
     use crate::test_support::{compiled, in_entry, member_step};
 
     use reify_eval_core::Kind;
@@ -549,7 +550,7 @@ mod tests {
         let mut host = Host::with_registration(
             Registration::new()
                 .kind::<WalkProbeKind>()
-                .kind::<DecisionKind>(),
+                .kind::<ProbeDecisionKind>(),
         );
         let loaded = host.load(
             &compiled(source),
