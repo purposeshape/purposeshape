@@ -287,6 +287,10 @@ CONFIRM_LOG = Knob(
     DerivedDefault("<repo root>/target/reify-confirm-failed.log"),
     "private log that takes every --confirm-failed diagnostic",
 )
+CONFIRM_OUTCOME = Knob(
+    "REIFY_VERIFY_CONFIRM_OUTCOME", Parser.TEXT, "target/reify-confirm-failed-outcome.json",
+    "--confirm-failed's structured answer: the recorded ids it reproduced, cleared and left inconclusive",
+)
 NEXTEST_CONFIG = Knob(
     "REIFY_VERIFY_NEXTEST_CONFIG", Parser.TEXT, "",
     "nextest config file to use instead of generating one",

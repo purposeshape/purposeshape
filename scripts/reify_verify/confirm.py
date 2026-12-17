@@ -4,15 +4,29 @@ dark-factory reads the run's two streams merged, and every non-blank line as
 one still-failing test id. So run makes fds 1 and 2 a private log before it
 resolves any other knob, and everything the runner starts writes there: the
 planner's and the generator's diagnostics, and each step's output. Only the
-answer reaches the caller, through the fds saved before the log took theirs:
-the ids, sorted, on stdout, each followed by its profile's confirm_id_suffix
-(a debug id by ` (debug profile)`, a release id bare), and exit 100;
-nothing, and exit 0; or one
-`verify.sh: ERROR — confirm refused: …` line on stderr, and exit 64, a line
-the consumer already discards. A seam that fails while the run's env is built
-leaves the line verify prints for a planning seam in the log alone, and exit
-1, as bash's load-time failure does. An exception gives the fds back first,
-so its internal-error line reaches the caller too.
+answer reaches the caller, through the fds saved before the log took theirs.
+
+THE CALLER CONTRACT. The answer is exactly one of:
+- exit 100: the recorded ids a rerun still fails, sorted, one per line on
+  stdout, each followed by its profile's confirm_id_suffix (a debug id by
+  ` (debug profile)`, a release id bare) or spelled `gui/<module> > <test>`
+  (or `gui/<module>`) for the gui leg;
+- exit 0 and no output: no recorded id still fails;
+- exit 64: one `verify.sh: ERROR — confirm refused: …` line on stderr, a
+  line the consumer already discards, and nothing on stdout;
+- exit 1: a seam failed while the run's env was built; the line verify
+  prints for a planning seam stays in the log alone, as bash's load-time
+  failure does. An exception gives the fds back first, so its
+  internal-error line reaches the caller too.
+The outcome record (REIFY_VERIFY_CONFIRM_OUTCOME) exists exactly after exit 0
+or 100: it is removed before the run's env is built, and written whole
+before stdout, and a write that fails is a refusal. It is one JSON object of
+four fields: tree_oid, HEAD's tree; and the sorted lists reproduced, cleared
+and inconclusive, which partition the recorded ids, each spelled as stdout
+spells it. reproduced is stdout's set. cleared holds the ids the rerun
+passed; for the gui leg, the recorded entries whose module it reran without
+naming them. inconclusive holds the ids it neither failed nor passed: skipped,
+or never run.
 
 For each profile with a recorded manifest, the sidecar beside it must pin
 HEAD's tree. The runner then plans the profile's own test run, steered to
@@ -47,9 +61,11 @@ and no signal handling. Importing this module has no side effect.
 """
 
 import contextlib
+import json
 import os
 import subprocess
-from collections.abc import Iterator, Mapping
+import tempfile
+from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -89,10 +105,41 @@ class Refusal:
 
 
 @dataclass(frozen=True)
-class Confirmed:
-    """The still-failing ids, one per line; '' when none still fails or nothing was recorded."""
+class LegAnswer:
+    """One leg's recorded ids partitioned by its rerun, each spelled as stdout prints it: those the rerun
+    still fails, those it passed, and those it neither failed nor passed."""
 
-    ids: str
+    reproduced: tuple[str, ...] = ()
+    cleared: tuple[str, ...] = ()
+    inconclusive: tuple[str, ...] = ()
+
+    @property
+    def recorded(self) -> bool:
+        """Whether the leg recorded any id."""
+        return bool(self.reproduced or self.cleared or self.inconclusive)
+
+
+@dataclass(frozen=True)
+class Confirmed:
+    """Every leg's answer merged, each part sorted and unique: the still-failing ids (stdout's set), the
+    cleared ids and the inconclusive ones."""
+
+    reproduced: tuple[str, ...] = ()
+    cleared: tuple[str, ...] = ()
+    inconclusive: tuple[str, ...] = ()
+
+    @classmethod
+    def merged(cls, legs: Iterable[LegAnswer]) -> "Confirmed":
+        legs = tuple(legs)
+        return cls(
+            _sorted_ids(leg.reproduced for leg in legs),
+            _sorted_ids(leg.cleared for leg in legs),
+            _sorted_ids(leg.inconclusive for leg in legs),
+        )
+
+
+def _sorted_ids(parts: Iterable[tuple[str, ...]]) -> tuple[str, ...]:
+    return tuple(sorted({test_id for part in parts for test_id in part}))
 
 
 @dataclass(frozen=True)
@@ -115,6 +162,7 @@ class ConfirmRun:
     tree: str
     junit: str
     log: str
+    outcome: Path
 
 
 @dataclass(frozen=True)
@@ -129,7 +177,10 @@ class Recorded:
 def run(invocation: Invocation, env: Mapping[str, str], repo_root: Path) -> int:
     log = knobs.resolve(knobs.CONFIRM_LOG, env).value or f"{repo_root}/{DEFAULT_LOG}"
     with _private_log(str(log)) as caller:
-        confirm_run = _start(invocation, env, repo_root, caller.log)
+        outcome = repo_root / str(knobs.resolve(knobs.CONFIRM_OUTCOME, env).value)
+        with contextlib.suppress(FileNotFoundError):
+            outcome.unlink()
+        confirm_run = _start(invocation, env, repo_root, caller.log, outcome)
         if isinstance(confirm_run, Refused):
             emit(confirm_run.lines)
             return confirm_run.exit_code
@@ -162,7 +213,9 @@ def _open_log(path: str) -> tuple[str, int]:
         return os.devnull, os.open(os.devnull, os.O_WRONLY | os.O_APPEND)
 
 
-def _start(invocation: Invocation, env: Mapping[str, str], repo_root: Path, log: str) -> ConfirmRun | Refused:
+def _start(
+    invocation: Invocation, env: Mapping[str, str], repo_root: Path, log: str, outcome: Path
+) -> ConfirmRun | Refused:
     """What every profile's confirmation shares; plan_or_refused's refusal, for the log, when a seam
     building the run's env fails, as bash's load-time failure leaves its line in the log alone."""
     try:
@@ -183,6 +236,7 @@ def _start(invocation: Invocation, env: Mapping[str, str], repo_root: Path, log:
         _head_tree(repo_root, run_env),
         str(knobs.resolve(knobs.CONFIRM_JUNIT, env).value),
         log,
+        outcome,
     )
 
 
@@ -193,17 +247,17 @@ def _head_tree(repo_root: Path, env: Mapping[str, str]) -> str:
 
 
 def _answer(confirm_run: ConfirmRun) -> Confirmed | Refusal:
-    """The ids still failing in each profile tested and in the gui record, each refusal written to the log;
-    the first refusal when no leg confirmed an id."""
+    """Each profile tested and the gui record, partitioned by their reruns and merged, each refusal written
+    to the log; the first refusal when no leg reproduced an id."""
     profiles = tuple(_confirm_profile(confirm_run, recorded) for recorded in _recordings(confirm_run))
     gui = _confirm_gui(confirm_run)
-    answers = (*profiles, gui if isinstance(gui, Refusal) else _gui_lines(gui))
+    answers = (*profiles, gui if isinstance(gui, Refusal) else _gui_leg(gui))
     refusals = tuple(answer for answer in answers if isinstance(answer, Refusal))
-    ids = "".join(answer for answer in answers if not isinstance(answer, Refusal))
-    if refusals and not ids:
+    confirmed = Confirmed.merged(answer for answer in answers if isinstance(answer, LegAnswer))
+    if refusals and not confirmed.reproduced:
         return refusals[0]
     emit(tuple(f"{LEFT_OUT}{refusal.reason}" for refusal in refusals))
-    return Confirmed(ids)
+    return confirmed
 
 
 def _recordings(confirm_run: ConfirmRun) -> Iterator[Recorded]:
@@ -219,12 +273,17 @@ def _recordings(confirm_run: ConfirmRun) -> Iterator[Recorded]:
         )
 
 
-def _confirm_profile(confirm_run: ConfirmRun, recorded: Recorded) -> str | Refusal:
-    """The profile's still-failing ids, each followed by the profile's confirm_id_suffix and its line
-    ended; '' when it recorded none. The manifest and the subset filter keep the bare ids nextest names."""
+def _confirm_profile(confirm_run: ConfirmRun, recorded: Recorded) -> LegAnswer | Refusal:
+    """The profile's recorded ids partitioned by a rerun of exactly those ids, each followed by the profile's
+    confirm_id_suffix; LegAnswer() when it recorded none. The manifest and the subset filter keep the bare
+    ids nextest names.
+
+    reproduced is every id the rerun's report fails; cleared, each recorded id it passes; inconclusive,
+    each recorded id it neither fails nor passes (skipped, or absent from the report)."""
     repo_root, profile = confirm_run.repo_root, recorded.profile.value
-    if not _records_ids(repo_root / recorded.manifest):
-        return ""
+    ids = _recorded_ids(repo_root / recorded.manifest)
+    if not ids:
+        return LegAnswer()
     recorded_tree = retry.read_sidecar_tree_oid(repo_root / recorded.sidecar)
     if not confirm_run.tree or recorded_tree != confirm_run.tree:
         return Refusal(
@@ -236,20 +295,37 @@ def _confirm_profile(confirm_run: ConfirmRun, recorded: Recorded) -> str | Refus
             f"no report — the {profile} subset pass produced no JUnit report at {confirm_run.junit} "
             f"(see {confirm_run.log})"
         )
-    extracted = bashcall.run_script(RECORDER, ("extract", confirm_run.junit), repo_root, confirm_run.run_env)
-    os.write(2, extracted.stderr.encode("utf-8", "surrogateescape"))
-    if extracted.returncode != 0:
+    failing = _report_ids(confirm_run, "extract")
+    passed = None if failing is None else _report_ids(confirm_run, "passed")
+    if failing is None or passed is None:
         return Refusal(f"unreadable report — could not parse {confirm_run.junit} (see {confirm_run.log})")
     suffix = PROFILE_TABLE[recorded.profile].confirm_id_suffix
-    return "".join(f"{test_id}{suffix}\n" for test_id in extracted.stdout.splitlines() if test_id)
+    failed, cleared = set(failing), set(passed)
+    return LegAnswer(
+        reproduced=tuple(f"{test_id}{suffix}" for test_id in failing),
+        cleared=tuple(f"{test_id}{suffix}" for test_id in ids if test_id in cleared and test_id not in failed),
+        inconclusive=tuple(f"{test_id}{suffix}" for test_id in ids if test_id not in cleared | failed),
+    )
 
 
-def _records_ids(manifest: Path) -> bool:
-    """Whether the manifest has a line with anything on it; an absent or unreadable one records nothing."""
+def _report_ids(confirm_run: ConfirmRun, subcommand: str) -> tuple[str, ...] | None:
+    """The bare ids RECORDER's `subcommand` (extract: failed; passed) reads from the confirm's report, its
+    stderr to the log; None when it cannot read the report."""
+    read = bashcall.run_script(RECORDER, (subcommand, confirm_run.junit), confirm_run.repo_root, confirm_run.run_env)
+    os.write(2, read.stderr.encode("utf-8", "surrogateescape"))
+    if read.returncode != 0:
+        return None
+    return tuple(test_id for test_id in read.stdout.splitlines() if test_id)
+
+
+def _recorded_ids(manifest: Path) -> tuple[str, ...]:
+    """The manifest's lines with anything on them, in order and unique; an absent or unreadable one records
+    nothing."""
     try:
-        return any(manifest.read_bytes().split(b"\n"))
+        text = manifest.read_bytes().decode("utf-8", "surrogateescape")
     except OSError:
-        return False
+        return ()
+    return tuple(dict.fromkeys(line for line in text.split("\n") if line))
 
 
 def _subset_pass(confirm_run: ConfirmRun, recorded: Recorded) -> bool:
@@ -346,17 +422,23 @@ def _test_region(plan: Plan) -> tuple[Step, ...]:
 
 
 def _report(answer: Confirmed | Refusal, caller: Caller, confirm_run: ConfirmRun) -> int:
-    """Write the answer to the caller's own fds; its exit status."""
+    """Write a Confirmed answer's outcome record, then the answer to the caller's own fds; its exit status.
+
+    A record that cannot be written turns the answer into a refusal, so exit 0 or 100 always leaves one."""
+    if isinstance(answer, Confirmed):
+        unwritten = _write_outcome(confirm_run, answer)
+        if unwritten is not None:
+            answer = Refusal(f"unwritable outcome record — {confirm_run.outcome}: {unwritten}")
     match answer:
         case Refusal(reason=reason):
             os.write(caller.stderr, f"{ERROR}confirm refused: {reason}\n".encode("utf-8"))
             return REFUSED
-        case Confirmed(ids=""):
+        case Confirmed(reproduced=()):
             return 0
-        case Confirmed(ids=ids):
+        case Confirmed(reproduced=reproduced):
             subprocess.run(
                 ["bash", "-c", IDS_PIPELINE],
-                input=ids.encode("utf-8", "surrogateescape"),
+                input="".join(f"{test_id}\n" for test_id in reproduced).encode("utf-8", "surrogateescape"),
                 stdout=caller.stdout,
                 cwd=confirm_run.repo_root,
                 env=dict(confirm_run.run_env),
@@ -364,6 +446,31 @@ def _report(answer: Confirmed | Refusal, caller: Caller, confirm_run: ConfirmRun
                 check=False,
             )
             return CONFIRMED
+
+
+def _write_outcome(confirm_run: ConfirmRun, answer: Confirmed) -> str | None:
+    """Write the outcome record whole, creating its directory: a reader sees no file or the whole new one.
+    None once written; else why it could not be."""
+    path = confirm_run.outcome
+    data = {
+        "tree_oid": confirm_run.tree,
+        "reproduced": list(answer.reproduced),
+        "cleared": list(answer.cleared),
+        "inconclusive": list(answer.inconclusive),
+    }
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        fd, temporary = tempfile.mkstemp(prefix=f".{path.name}.", dir=path.parent)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                handle.write(json.dumps(data, indent=1) + "\n")
+            os.replace(temporary, path)
+        except BaseException:
+            Path(temporary).unlink(missing_ok=True)
+            raise
+    except OSError as err:
+        return str(err)
+    return None
 
 
 @dataclass(frozen=True)
@@ -385,9 +492,12 @@ def _exit_named(status: int) -> str:
     return f"exit {status}{GUI_EXIT_NOTES.get(status, '')}"
 
 
-def _gui_lines(answer: GuiAnswer) -> str:
-    """The still-failing entries as the caller reads them: one wire id per line."""
-    return "".join(f"{vitestrecord.wire_id(entry)}\n" for entry in answer.still_failing)
+def _gui_leg(answer: GuiAnswer) -> LegAnswer:
+    """The gui leg's answer as every leg gives it, in wire ids: the still-failing entries reproduced, every
+    other recorded entry cleared, since its module was rerun and did not name it."""
+    reproduced = {vitestrecord.wire_id(entry) for entry in answer.still_failing}
+    cleared = {vitestrecord.wire_id(entry) for entry in answer.recorded if entry not in answer.still_failing}
+    return LegAnswer(tuple(sorted(reproduced)), tuple(sorted(cleared - reproduced)))
 
 
 def _gui_record_path(confirm_run: ConfirmRun) -> str:
