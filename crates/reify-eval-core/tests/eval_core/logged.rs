@@ -273,7 +273,8 @@ impl<F: Future> Future for Counting<F> {
 mod tests {
     use reify_eval_core::{Budget, Input, InputKey, Kind, Turn};
 
-    use super::{Logging, RunCounts, Runs, start_log};
+    use super::{Logged, Logging, RunCounts, Runs, start_log};
+    use crate::slow::{self, Slow};
     use crate::toy::{self, Cell, Measure, Scope, Shape, Watch};
 
     /// `top { s = shape(side), m = measure(s), x = cell[a] }`, side = 2,
@@ -291,10 +292,34 @@ mod tests {
         inputs
     }
 
+    /// `top { f = slow(n) }`, n = 420.
+    fn slow_design() -> Vec<(InputKey, Input)> {
+        let mut inputs = vec![toy::named("n", 420_i64)];
+        inputs.extend(toy::root_scope(
+            "top",
+            toy::members([("f", slow::slow(toy::input("n")))]),
+        ));
+        inputs
+    }
+
+    /// Every toy kind and slow, each logged.
+    fn with_slow_logged() -> reify_eval_core::Builder {
+        toy::with_every_kind_as::<Logging>()
+            .kind::<Logged<Slow>>()
+            .expect("slow's id is not a toy kind's")
+    }
+
     fn counts(polled: u64, completed: u64, dropped: u64) -> RunCounts {
+        counts_failing(polled, completed, 0, dropped)
+    }
+
+    /// As `counts`, `failed_outside` of the bodies completed having failed
+    /// outside the inputs.
+    fn counts_failing(polled: u64, completed: u64, failed_outside: u64, dropped: u64) -> RunCounts {
         RunCounts {
             polled,
             completed,
+            failed_outside,
             dropped,
         }
     }
@@ -335,6 +360,42 @@ mod tests {
         drop(keeper);
         core.drain();
         assert_eq!(Runs::logged().of(Shape::ID), counts(1, 0, 1));
+    }
+
+    #[test]
+    fn a_body_that_fails_outside_the_inputs_is_logged_completed_and_failed_outside() {
+        start_log();
+        let (mut core, faults) = toy::ungated_with_faults(with_slow_logged(), &Watch::default());
+        let snapshot = core.snapshot(slow_design());
+        let f = toy::below("top", &["f"]);
+        faults.arm(1);
+        let request = core.evaluate(&snapshot, toy::demand([&f]), Budget::unlimited());
+        core.run();
+        core.end(request);
+        assert_eq!(faults.left(), 0, "the slow section spent the fault");
+        assert_eq!(Runs::logged().of(Slow::ID), counts_failing(1, 1, 1, 0));
+    }
+
+    /// The slow body's section spends the fault, but the body is dropped
+    /// at the end of its request, before the section's result reaches it:
+    /// no body failed outside the inputs.
+    #[test]
+    fn a_run_dropped_before_its_section_s_fault_is_delivered_is_logged_dropped_and_not_failed_outside()
+     {
+        start_log();
+        let (mut core, keeper, faults) =
+            toy::gated_with_faults(with_slow_logged(), &Watch::default());
+        let snapshot = core.snapshot(slow_design());
+        let f = toy::below("top", &["f"]);
+        faults.arm(1);
+        let request = core.evaluate(&snapshot, toy::demand([&f]), Budget::unlimited());
+        assert_eq!(core.turn(), Turn::SectionsRunning(1));
+        keeper.entered();
+        core.end(request);
+        drop(keeper);
+        core.drain();
+        assert_eq!(faults.left(), 0, "the abandoned section spent the fault");
+        assert_eq!(Runs::logged().of(Slow::ID), counts_failing(1, 0, 0, 1));
     }
 
     #[test]
