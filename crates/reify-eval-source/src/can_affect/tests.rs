@@ -351,7 +351,7 @@ fn set(list: &[Source]) -> std::collections::HashSet<&Source> {
     list.iter().collect()
 }
 
-fn names(names: &crate::table_reads::Names) -> Vec<&str> {
+fn names(names: &crate::names::Names) -> Vec<&str> {
     names.iter().map(PathName::as_str).collect()
 }
 

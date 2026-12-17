@@ -11,7 +11,7 @@
 
 use reify_core::{PathKey, PathName};
 
-pub use crate::names::Names;
+use crate::names::Names;
 use crate::table_affects::TableAffects;
 
 /// What one member table's constraints can read. A definition's table and

@@ -27,12 +27,12 @@ use crate::argument_reads::argument_reads;
 use crate::definition_list::Definition;
 use crate::guard::Guard;
 use crate::member_table::{DeclaredType, MemberTable};
+use crate::names::Names;
 use crate::objective_terms::TermFrame;
 use crate::table_affects::{
     BelowReach, BelowTies, GuardAffects, InputsReached, ObjectiveAffects, Reach, Reached,
     SolvedUnknown, Source, SourceAffects, TableAffects, TermAffects,
 };
-use crate::table_reads::Names;
 use crate::table_walk::{Frame, braces_tables, each_braces_mut, own_units, walk};
 use crate::unit::{Argument, ArgumentScope};
 

@@ -96,6 +96,7 @@ pub use member_table::{
     CollectionMember, DeclaredType, KeyedEntry, Member, MemberOrigin, MemberTable, PortBody,
     Visibility,
 };
+pub use names::Names;
 pub use objective::Sense;
 pub use purpose_application::AppliedPurpose;
 pub use purpose_parameters::{PurposeParameters, Subject, SubjectType};
@@ -107,7 +108,7 @@ pub use table_affects::{
     Reached, SolvedUnknown, Source, SourceAffects, TableAffects, TermAffects, UnknownsRead,
     WrittenValue,
 };
-pub use table_reads::{ArgumentRead, Names, Readable, TableReads, UnlistedUnknown, WrittenReads};
+pub use table_reads::{ArgumentRead, Readable, TableReads, UnlistedUnknown, WrittenReads};
 pub use type_arguments::{TypeArgumentProblem, UnresolvedTypeArgument};
 pub use unit::{Argument, ArgumentScope, Unit, Units};
 pub use unit_content::UnitContent;
