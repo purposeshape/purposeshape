@@ -14,13 +14,11 @@ use reify_eval_source::{
     compile_entry,
 };
 
-fn name(text: &str) -> PathName {
-    PathName::new(text).unwrap_or_else(|e| panic!("`{text}` is not a name: {e:?}"))
-}
-
-fn entry_definition(text: &str) -> DefinitionName {
-    DefinitionName::new(None, name(text))
-}
+mod common;
+#[path = "common/members.rs"]
+mod members;
+use common::{entry_definition, name};
+use members::{error_codes, member, table};
 
 fn module_definition(dotted: &str, text: &str) -> DefinitionName {
     let module = ModuleName::new(dotted.split('.').map(name).collect())
@@ -29,23 +27,7 @@ fn module_definition(dotted: &str, text: &str) -> DefinitionName {
 }
 
 fn accepted(source: &str) -> SourceOutput {
-    compile_entry(Path::new("tables.ri"), source)
-        .unwrap_or_else(|refusal| panic!("the source was refused: {refusal:?}\n{source}"))
-}
-
-fn table<'o>(output: &'o SourceOutput, definition: &str) -> &'o MemberTable {
-    &output
-        .definitions
-        .get(&entry_definition(definition))
-        .unwrap_or_else(|| panic!("`{definition}` is not in the list"))
-        .members
-}
-
-fn member<'t>(table: &'t MemberTable, member: &str) -> &'t Member {
-    table
-        .iter()
-        .find(|m| m.name.as_ref().is_some_and(|n| n.as_str() == member))
-        .unwrap_or_else(|| panic!("no member `{member}` in {table:#?}"))
+    common::accepted(Path::new("tables.ri"), source)
 }
 
 /// Each member's kind and name, in order.
@@ -53,15 +35,6 @@ fn shape(table: &MemberTable) -> Vec<(MemberKind, Option<&str>)> {
     table
         .iter()
         .map(|m| (m.kind, m.name.as_ref().map(PathName::as_str)))
-        .collect()
-}
-
-fn error_codes(output: &SourceOutput) -> Vec<Option<DiagnosticCode>> {
-    output
-        .diagnostics
-        .iter()
-        .filter(|d| d.severity == Severity::Error)
-        .map(|d| d.code)
         .collect()
 }
 

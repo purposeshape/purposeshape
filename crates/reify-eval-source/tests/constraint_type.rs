@@ -11,35 +11,14 @@ use reify_eval_source::{Member, MemberKind, MemberTable, SourceOutput};
 mod common;
 #[path = "common/imports.rs"]
 mod imports;
+#[path = "common/members.rs"]
+mod members;
 use common::entry_definition;
 use imports::accepted_with_imports;
+use members::{error_codes, member, table};
 
 fn accepted(source: &str) -> SourceOutput {
     common::accepted(Path::new("constraint_type.ri"), source)
-}
-
-fn table<'o>(output: &'o SourceOutput, definition: &str) -> &'o MemberTable {
-    &output
-        .definitions
-        .get(&entry_definition(definition))
-        .unwrap_or_else(|| panic!("`{definition}` is not in the list"))
-        .members
-}
-
-fn member<'t>(table: &'t MemberTable, member: &str) -> &'t Member {
-    table
-        .iter()
-        .find(|m| m.name.as_ref().is_some_and(|n| n.as_str() == member))
-        .unwrap_or_else(|| panic!("no member `{member}` in {table:#?}"))
-}
-
-fn error_codes(output: &SourceOutput) -> Vec<Option<DiagnosticCode>> {
-    output
-        .diagnostics
-        .iter()
-        .filter(|d| d.severity == Severity::Error)
-        .map(|d| d.code)
-        .collect()
 }
 
 /// The constraint members of `table`, in table order.
