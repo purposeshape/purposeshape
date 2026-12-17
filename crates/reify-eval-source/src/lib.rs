@@ -34,10 +34,12 @@ mod guard;
 mod inherited_members;
 mod instance_making;
 mod local_scope;
+mod located_term;
 mod made_reads;
 mod member_kind;
 mod member_table;
 mod module_context;
+mod names;
 mod objective;
 pub mod objective_terms;
 mod padded_defaults;
@@ -98,8 +100,9 @@ pub use reference_table::{InstanceQuery, Reference, ReferenceRead, ReferenceRoot
 pub use refusal::SourceRefusal;
 pub use sub_placement::{At, AutoParameter, WrittenAuto};
 pub use table_affects::{
-    ArgumentReads, BelowReach, BelowTies, GuardAffects, InputsReached, ObjectiveAffects, Reach, Reached,
-    SolvedUnknown, Source, SourceAffects, TableAffects, TermAffects, UnknownsRead, WrittenValue,
+    ArgumentReads, BelowReach, BelowTies, GuardAffects, InputsReached, ObjectiveAffects, Reach,
+    Reached, SolvedUnknown, Source, SourceAffects, TableAffects, TermAffects, UnknownsRead,
+    WrittenValue,
 };
 pub use table_reads::{ArgumentRead, Names, Readable, TableReads, UnlistedUnknown, WrittenReads};
 pub use type_arguments::{TypeArgumentProblem, UnresolvedTypeArgument};

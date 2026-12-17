@@ -319,16 +319,25 @@ fn unmade(steps: &[PathStep]) -> Vec<PathStep> {
 #[derive(Debug, PartialEq)]
 struct Shape {
     unknowns: Vec<UnknownShape>,
-    terms: Vec<Vec<Vec<PathStep>>>,
-    groups: Vec<(Vec<Vec<PathStep>>, Vec<Vec<PathStep>>)>,
+    terms: Vec<Vec<Steps>>,
+    groups: Vec<GroupShape>,
 }
+
+/// A place below the problem's instance, by its typed steps.
+type Steps = Vec<PathStep>;
 
 #[derive(Debug, PartialEq)]
 struct UnknownShape {
-    unknown: Vec<PathStep>,
-    counts: Vec<Vec<PathStep>>,
-    below: Vec<(Vec<PathStep>, Option<Vec<String>>)>,
+    unknown: Steps,
+    counts: Vec<Steps>,
+    below: Vec<(Steps, Option<Vec<String>>)>,
     read_directly: bool,
+}
+
+#[derive(Debug, PartialEq)]
+struct GroupShape {
+    unknowns: Vec<Steps>,
+    marked: Vec<Steps>,
 }
 
 fn shape(relation: &ProblemRelation) -> Shape {
@@ -382,13 +391,16 @@ fn shape(relation: &ProblemRelation) -> Shape {
         .groups
         .iter()
         .map(|group| {
-            let named = |unknowns: &[reify_eval_instances::UnknownName]| -> Vec<Vec<PathStep>> {
+            let named = |unknowns: &[reify_eval_instances::UnknownName]| -> Vec<Steps> {
                 unknowns
                     .iter()
                     .map(|unknown| unmade(&unknown.typed()))
                     .collect()
             };
-            (named(&group.unknowns), named(&group.marked))
+            GroupShape {
+                unknowns: named(&group.unknowns),
+                marked: named(&group.marked),
+            }
         })
         .collect();
     Shape {

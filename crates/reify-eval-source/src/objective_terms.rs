@@ -22,6 +22,8 @@ use crate::member_table::{Member, MemberTable};
 use crate::reference_table::{ReferenceRead, ReferenceRoot};
 use crate::unit::Unit;
 use crate::unit_id::UnitId;
+
+pub use crate::located_term::{Factor, Located, Term, TermUnits};
 use reify_core::{PathStep, ValueCellId};
 
 /// Where an objective stands: the instance whose `let`s it looks through,
@@ -73,25 +75,6 @@ impl<'d> TermFrame<'d> {
             None => TermUnits::Instance,
         }
     }
-}
-
-/// Whose units a located unit is of.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum TermUnits {
-    /// The instance's definition's.
-    Instance,
-    /// The writer's, for a unit written in the braces.
-    Writer,
-}
-
-/// A subexpression: a unit of the frame, and its place in that unit's tree,
-/// the child indices from the root in `CompiledExpr::for_each_child` order,
-/// as [`crate::ConstructorSite::place`] is.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct Located {
-    pub units: TermUnits,
-    pub unit: UnitId,
-    pub place: Vec<usize>,
 }
 
 impl Located {
@@ -146,24 +129,6 @@ impl Located {
             place: Vec::new(),
         }
     }
-}
-
-/// One term of an objective.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct Term {
-    pub at: Located,
-    /// Whether its sign is turned.
-    pub negated: bool,
-    /// The constant factors that scale it, outermost first.
-    pub factors: Vec<Factor>,
-}
-
-/// A constant factor that scales a term.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct Factor {
-    pub at: Located,
-    /// Whether the term is divided by it, not multiplied.
-    pub divides: bool,
 }
 
 /// The terms of the objective whose unit is `objective`, standing in

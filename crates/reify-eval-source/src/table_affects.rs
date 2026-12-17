@@ -16,8 +16,8 @@
 
 use reify_core::{AutoSite, PathName, PathStep};
 
-use crate::objective_terms::Term;
-use crate::table_reads::Names;
+use crate::located_term::Term;
+use crate::names::Names;
 
 /// What the sources of one member table can affect. A definition's table
 /// and a sub's or a keyed entry's braces carry their own; a group's branch
