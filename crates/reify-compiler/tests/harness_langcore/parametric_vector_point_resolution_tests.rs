@@ -10,7 +10,7 @@
 //! body-type-checking distraction.
 
 use crate::common::compile_with_stdlib_helper;
-use reify_core::{DimensionVector, Severity, Type};
+use reify_core::{DiagnosticCode, DimensionVector, Severity, Type};
 
 /// Compile `source`, assert no Error-severity diagnostics, then find `template`
 /// and return the resolved type of cell `member`.
@@ -136,6 +136,35 @@ fn point3_via_parametric_alias_resolves_through_subst_path() {
             dimension: DimensionVector::LENGTH,
         }),
     );
+}
+
+/// `param v : Vector3<L>` written through `type V<Q> = Vector3<Q>` in a
+/// `structure def S<L>` (plain `L`) reports the direct spelling's one
+/// DimParamKind and poisons the cell the same way (task 8903).
+#[test]
+fn struct_param_through_generic_alias_classifies_dimension_slot_like_direct() {
+    let compile = |source: &str| {
+        let module = compile_with_stdlib_helper(source);
+        let errors: Vec<_> = module
+            .diagnostics
+            .iter()
+            .filter(|d| d.severity == Severity::Error)
+            .map(|d| (d.code, d.message.clone()))
+            .collect();
+        let template = module.templates.iter().find(|t| t.name == "S").expect("S");
+        let cell = template.value_cells.iter().find(|c| c.id.member == "v").expect("S.v");
+        (cell.cell_type.clone(), errors)
+    };
+    let (alias_ty, alias_errors) =
+        compile("type V<Q> = Vector3<Q>\nstructure def S<L> {\n    param v : V<L>\n}\n");
+    let (direct_ty, direct_errors) =
+        compile("structure def S<L> {\n    param v : Vector3<L>\n}\n");
+    assert_eq!((&alias_ty, &direct_ty), (&Type::Error, &Type::Error));
+    assert_eq!(alias_errors, direct_errors, "alias spelling must report what the direct one does");
+    assert_eq!(alias_errors.len(), 1, "got: {alias_errors:?}");
+    assert_eq!(alias_errors[0].0, Some(DiagnosticCode::DimParamKind));
+    assert!(alias_errors[0].1.contains("'L'"), "got: {alias_errors:?}");
+    assert!(!alias_errors.iter().any(|(c, _)| *c == Some(DiagnosticCode::UnresolvedType)));
 }
 
 // ---------------------------------------------------------------------------
