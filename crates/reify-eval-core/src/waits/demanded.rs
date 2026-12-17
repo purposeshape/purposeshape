@@ -83,6 +83,12 @@ impl Loosened {
     pub(super) fn of(key: NodeKey) -> Self {
         Loosened(vec![key])
     }
+
+    /// These nodes and those `other` holds.
+    pub(crate) fn and(mut self, other: Loosened) -> Self {
+        self.0.extend(other.0);
+        self
+    }
 }
 
 impl IntoIterator for Loosened {
@@ -138,6 +144,11 @@ impl Demanded {
     /// Whether a demanded node is on `snapshot`, in any of its states.
     pub fn is_on(&self, snapshot: SnapshotId) -> bool {
         self.on_snapshot.contains_key(&snapshot)
+    }
+
+    /// The nodes `mark` is on.
+    pub fn marked(&self, mark: Mark) -> &BTreeSet<NodeKey> {
+        &self.marked[mark.at()]
     }
 
     /// Notes the wait of `waiter` on `awaited`, just added to `awaits`.

@@ -183,6 +183,13 @@ impl Waits {
         self.demanded.set_marks(&self.awaits, mark, keys)
     }
 
+    /// The nodes `mark` is on, each a bookkeeping step.
+    pub fn marked(&self, mark: Mark) -> impl Iterator<Item = NodeKey> + '_ {
+        let bookkeeping = &self.bookkeeping;
+        let marked = self.demanded.marked(mark).iter().copied();
+        marked.inspect(move |_| bookkeeping.count(1))
+    }
+
     /// Whether a demanded path waits on `key`: a mark is on it, or a node
     /// a demanded path waits on awaits it. A lookup.
     pub fn is_demanded(&self, key: NodeKey) -> bool {

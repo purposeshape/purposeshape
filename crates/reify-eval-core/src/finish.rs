@@ -21,7 +21,7 @@ use crate::requests::Requests;
 use crate::store::{Filing, Store, StoredResult};
 use crate::task::Finished;
 use crate::unrepeatable::Origin;
-use crate::waits::Waits;
+use crate::waits::{Loosened, Waits};
 
 /// Where a finished body's node is: its path, among the core's paths, in
 /// a state with these limit settings, outside every view or not; and how
@@ -243,14 +243,16 @@ fn held_differs(kept: &StoredResult, own: Content, kind: &dyn ErasedKind, key: H
 /// Who a final answer concerns: the live requests to tell, the paths that
 /// waited on it as their parent and can now be worked out, the nodes that
 /// deferred to it, which answer as it does, and the bodies whose reads it
-/// was the last to answer; and how many other index entries filing it
-/// touched (`Indexes::file`).
+/// was the last to answer; how many other index entries filing it touched
+/// (`Indexes::file`); and what its waits and its wanting ending loosened
+/// in the wait relation.
 pub(crate) struct Answered {
     pub tell: BTreeSet<RequestId>,
     pub resolve: Vec<NodeKey>,
     pub follow: Vec<NodeKey>,
     pub resume: Vec<NodeKey>,
     pub touched: u64,
+    pub loosened: Loosened,
 }
 
 /// The nodes waiting on another's answer rather than on reads of their
@@ -295,7 +297,7 @@ pub(crate) fn released(
     waiting: Waiting<'_>,
 ) -> Answered {
     let (mut resolve, mut follow, mut resume) = (Vec::new(), Vec::new(), Vec::new());
-    let (freed, _) = waits.release(key);
+    let (freed, loosened) = waits.release(key);
     for waiter in freed {
         if waiting.resolving.remove(&waiter) {
             resolve.push(waiter);
@@ -305,7 +307,7 @@ pub(crate) fn released(
             resume.push(waiter);
         }
     }
-    let mut tell = requests.settle(&key);
+    let (mut tell, unwanted) = requests.settle(&key, waits);
     tell.extend(requests.owed_final(&key));
     Answered {
         tell,
@@ -313,15 +315,18 @@ pub(crate) fn released(
         follow,
         resume,
         touched: 0,
+        loosened: loosened.and(unwanted),
     }
 }
 
 /// Who a failure outside the inputs at a node concerns: the live requests
 /// to tell it is pending, and the nodes that waited on it, which are to be
-/// dropped and fail the same way.
+/// dropped and fail the same way; and what its waits, its waiters' waits
+/// and its wanting ending loosened in the wait relation.
 pub(crate) struct FailedOutside {
     pub tell: BTreeSet<RequestId>,
     pub dropped: Vec<NodeKey>,
+    pub loosened: Loosened,
 }
 
 /// Ends the node at `key` with a failure outside the inputs (contract 9):
@@ -331,21 +336,23 @@ pub(crate) struct FailedOutside {
 /// final answer, which is never told pending there again; each told that
 /// still demands it is owed its final answer from then on, though the core
 /// works for none of them on that account (contract 9, as ruled,
-/// esc-10574-4).
+/// esc-10574-4). The waits of the nodes waiting on it end as one cut.
 pub(crate) fn failed_outside(
     key: NodeKey,
     waits: &mut Waits,
     requests: &mut Requests,
 ) -> FailedOutside {
-    let _ = waits.forget(key);
+    let loosened = waits.forget(key);
     let dropped = waits.waiters(key);
-    for waiter in &dropped {
-        let _ = waits.forget(*waiter);
-    }
-    let mut tell = requests.settle(&key);
+    let loosened = loosened.and(waits.forget_all(dropped.iter().copied()));
+    let (mut tell, unwanted) = requests.settle(&key, waits);
     tell.retain(|request| !requests.is_owed_final(*request, key));
     for request in &tell {
         requests.note_told_pending(*request, key);
     }
-    FailedOutside { tell, dropped }
+    FailedOutside {
+        tell,
+        dropped,
+        loosened: loosened.and(unwanted),
+    }
 }

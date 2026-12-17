@@ -304,17 +304,18 @@ fn children_alike(n: u64) -> Design {
 /// it. The designs file expects main's test of a declarer to read the
 /// declarer's earlier reads once per such child, about N squared over two
 /// steps that no counter saw. Leaf β (task #11524) counts bookkeeping
-/// steps and pins what main shows, 4N + 4 at every size measured, to the
-/// test of a declarer, task #11140, which owns that cost: a measurement of
-/// main, not a bound. Main is quadratic in time here, so the sizes are
-/// small.
+/// steps and pins what main shows to the test of a declarer, task #11140,
+/// which owns that cost: 4N and one constant at every size measured, the
+/// constant being the core's own bookkeeping as it drops and prunes work,
+/// which leaf β itself changes. It is a measurement of main, not a bound.
+/// Main is quadratic in time here, so the sizes are small.
 #[test]
 fn n_children_of_one_declarer_changed_each_answering_alike() {
     let measured = bench::on_bench(&bench::SIZES, |at| children_alike(at.n));
     let touched = Meets(Grows(growth("2N", |at| 2 * at.n)));
     measured.expect("index entries touched", bench::touched, touched);
     let pinned = Pinned {
-        shown: Is(growth("4N + 4", |at| 4 * at.n + 4)),
+        shown: Grows(growth("4N", |at| 4 * at.n)),
         owner: Owner::DeclarerTest,
         then: "Bookkeeping steps counted. Main's test of a declarer reads the declarer's \
                earlier reads once per such child, which is expected to cost about N squared \
