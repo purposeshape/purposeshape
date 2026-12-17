@@ -333,7 +333,7 @@ fn braces_assignment_guard_is_kept() {
     assert_eq!(
         overrides
             .iter()
-            .map(|(name, _, _)| *name)
+            .map(|(name, _, _)| name.to_string())
             .collect::<Vec<_>>(),
         vec!["t", "w"],
         "both assignments stay overrides, in source order"

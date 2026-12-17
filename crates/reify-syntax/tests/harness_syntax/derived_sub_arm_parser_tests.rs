@@ -104,7 +104,7 @@ fn mirror_arm_lowers_into_sub_derivation() {
     );
 
     assert_eq!(derivation.param_overrides.len(), 1);
-    assert_eq!(derivation.param_overrides[0].name.name, "z");
+    assert_eq!(derivation.param_overrides[0].name.to_string(), "z");
     assert!(
         matches!(
             derivation.param_overrides[0].value.kind,
@@ -157,7 +157,7 @@ fn image_arm_lowers_with_param_resets_separated_from_overrides() {
         derivation
             .param_overrides
             .iter()
-            .map(|o| o.name.name.as_str())
+            .map(|o| o.name.to_string())
             .collect::<Vec<_>>(),
         vec!["span_au"],
         "`span_bu = default` is a RESET and must not appear as an override"
@@ -166,7 +166,7 @@ fn image_arm_lowers_with_param_resets_separated_from_overrides() {
         derivation
             .param_resets
             .iter()
-            .map(|i| i.name.as_str())
+            .map(|i| i.to_string())
             .collect::<Vec<_>>(),
         vec!["span_bu"],
     );
@@ -401,7 +401,7 @@ fn override_names_and_disposition_path_segments_carry_their_own_spans() {
     let sub = parse_first_sub(SRC);
     let derivation = sub.derivation.as_ref().expect("expected a derivation");
 
-    let name_span = derivation.param_overrides[0].name.span;
+    let name_span = derivation.param_overrides[0].name.span();
     assert_eq!(
         &SRC[name_span.start as usize..name_span.end as usize],
         "span_bu",

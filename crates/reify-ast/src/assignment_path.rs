@@ -1,3 +1,78 @@
+//! The name of an assignment in a sub's braces: one name, or a path through
+//! subs (`mid.leaf.w`). See docs/prds/solve-on-the-core.md D17 and
+//! docs/solve-specification.md 2.8.
+
+use std::fmt;
+
+use reify_core::{SourceSpan, SpannedIdent};
+
+/// The name an assignment in a sub's braces assigns: a parameter's name, or a
+/// path of two or more names through subs, each hop spanned.
+///
+/// Never empty. A reader that wants a parameter's name asks [`Self::as_name`],
+/// which answers only for one hop, so no reader can take a hop of a longer
+/// path for the whole name.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AssignmentPath {
+    hops: Vec<SpannedIdent>,
+}
+
+impl AssignmentPath {
+    /// A path of the given hops, in source order.
+    ///
+    /// Panics if `hops` is empty.
+    pub fn new(hops: Vec<SpannedIdent>) -> Self {
+        assert!(
+            !hops.is_empty(),
+            "an assignment path has at least one hop: an empty path names nothing"
+        );
+        Self { hops }
+    }
+
+    /// Every hop, in source order; never empty.
+    pub fn hops(&self) -> &[SpannedIdent] {
+        &self.hops
+    }
+
+    /// The parameter's name when the path is one name; `None` for a path of
+    /// two or more names.
+    pub fn as_name(&self) -> Option<&SpannedIdent> {
+        match self.hops.as_slice() {
+            [name] => Some(name),
+            _ => None,
+        }
+    }
+
+    /// From the first hop's start to the last hop's end.
+    pub fn span(&self) -> SourceSpan {
+        let first = self
+            .hops
+            .first()
+            .expect("an assignment path is never empty");
+        let last = self.hops.last().expect("an assignment path is never empty");
+        SourceSpan::new(first.span.start, last.span.end)
+    }
+}
+
+impl From<SpannedIdent> for AssignmentPath {
+    fn from(name: SpannedIdent) -> Self {
+        Self { hops: vec![name] }
+    }
+}
+
+/// The hops joined by `.`, for messages only; never parsed back.
+impl fmt::Display for AssignmentPath {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        for (i, hop) in self.hops.iter().enumerate() {
+            if i > 0 {
+                f.write_str(".")?;
+            }
+            f.write_str(&hop.name)?;
+        }
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::AssignmentPath;

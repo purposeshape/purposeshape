@@ -6,7 +6,7 @@ use std::borrow::Cow;
 use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 
-use reify_ast::{Expr, KeyedSubMemberEntry, MemberDecl, SubDecl, WhereClause};
+use reify_ast::{AssignmentPath, Expr, KeyedSubMemberEntry, MemberDecl, SubDecl, WhereClause};
 use reify_compiler::CompiledSourceUnit;
 use reify_core::{
     DefinitionName, Diagnostic, DiagnosticCode, DiagnosticLabel, ModuleName, PathName, SourceSpan,
@@ -506,9 +506,10 @@ pub(crate) struct WrittenInstance<'d> {
     /// The arguments written in the call's parentheses, each
     /// `(parameter, value)`; a keyed entry writes none.
     pub(crate) call: &'d [(String, Expr)],
-    /// The braces' assignments, each `(parameter, value, guard)` in source
-    /// order.
-    pub(crate) assignments: Vec<(&'d str, &'d Expr, Option<&'d WhereClause>)>,
+    /// The braces' assignments, each `(name, value, guard)` in source order,
+    /// the name a parameter's or a path through subs. Read the braces'
+    /// arguments by name through [`WrittenInstance::named_assignments`].
+    pub(crate) assignments: Vec<(&'d AssignmentPath, &'d Expr, Option<&'d WhereClause>)>,
     /// The members the braces hold besides their assignments; `None` for a
     /// sub written with no braces. A keyed entry always writes braces.
     pub(crate) members: Option<&'d [MemberDecl]>,
@@ -536,6 +537,17 @@ impl<'d> WrittenInstance<'d> {
             assignments: entry.guarded_param_overrides().collect(),
             members: Some(&entry.overrides),
         }
+    }
+
+    /// The braces' arguments by name: each assignment whose name is one
+    /// parameter's, as `(parameter, value, guard)` in source order. An
+    /// assignment written by path is not among them.
+    pub(crate) fn named_assignments(
+        &self,
+    ) -> impl Iterator<Item = (&'d str, &'d Expr, Option<&'d WhereClause>)> + '_ {
+        self.assignments.iter().filter_map(|&(path, value, guard)| {
+            Some((path.as_name()?.name.as_str(), value, guard))
+        })
     }
 
     /// The `k` of each guard the braces write.
@@ -571,7 +583,7 @@ pub(crate) fn instance_arguments<'t>(
         sink,
     );
     let braces_guards = written.braces_guards();
-    for &(parameter, value, guard) in &written.assignments {
+    for (parameter, value, guard) in written.named_assignments() {
         let reader = argument_reader(parameter, written.of);
         let unknown = is_auto(value);
         let unit = braces.filter(|_| !unknown).map(|scope| {

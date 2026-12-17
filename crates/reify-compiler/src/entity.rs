@@ -756,6 +756,17 @@ fn register_selector_let_types(
     }
 }
 
+/// The one-name assignments of a sub's braces, as `(name, value)`, in source
+/// order. An assignment written by path (`leaf.t = auto`) is skipped here: the
+/// module pre-pass `compile_builder::assignment_path_check` refuses it.
+fn one_name_assignments(
+    assignments: &[(reify_ast::AssignmentPath, reify_ast::Expr)],
+) -> impl Iterator<Item = (&str, &reify_ast::Expr)> {
+    assignments
+        .iter()
+        .filter_map(|(path, value)| Some((path.as_name()?.name.as_str(), value)))
+}
+
 /// Compile a single entity definition (structure or occurrence) into a topology template.
 ///
 /// # Member kinds, then three passes
@@ -2515,7 +2526,7 @@ pub(crate) fn compile_entity(
                     // distinct spans), but a name repeated within ONE key block is
                     // reported once.
                     let mut reported_absent_keyed: HashSet<&str> = HashSet::new();
-                    for (override_name, override_expr) in &entry.param_overrides {
+                    for (override_name, override_expr) in one_name_assignments(&entry.param_overrides) {
                         // Validate the override names a real param on the element
                         // structure before injecting it — mirrors the
                         // `spec_param_overrides` three-case lookup (Case 1/2/3 below).
@@ -2525,12 +2536,12 @@ pub(crate) fn compile_entity(
                         // diagnostic (amend, suggestion 1).
                         match scope.sub_member_types.get(&sub.name) {
                             Some(member_map)
-                                if !member_map.contains_key(override_name.as_str()) =>
+                                if !member_map.contains_key(override_name) =>
                             {
                                 // Case 2: child compiled, member genuinely absent —
                                 // first occurrence per key only. Skip injection (a
                                 // name that maps to no param has no runtime effect).
-                                if reported_absent_keyed.insert(override_name.as_str()) {
+                                if reported_absent_keyed.insert(override_name) {
                                     diagnostics.push(
                                         Diagnostic::error(format!(
                                             "sub `{}` keyed member \"{}\": override for `{}` — no such param in `{}`",
@@ -2555,7 +2566,7 @@ pub(crate) fn compile_entity(
                                     functions,
                                     diagnostics,
                                 );
-                                compiled_overrides.push((override_name.clone(), compiled));
+                                compiled_overrides.push((override_name.to_string(), compiled));
                             }
                         }
                     }
@@ -2611,14 +2622,14 @@ pub(crate) fn compile_entity(
                 //   Case 3 — child compiled, member found: inject the arg.
                 let mut reported_absent_non_auto: HashSet<&str> = HashSet::new();
                 let mut injected_non_auto: HashSet<String> = HashSet::new();
-                for (override_name, override_expr) in &sub.spec_param_overrides {
+                for (override_name, override_expr) in one_name_assignments(&sub.spec_param_overrides) {
                     // Skip auto / auto(free) entries — handled below by the auto loop.
                     if extract_auto_free(override_expr).is_some() {
                         continue;
                     }
                     // Duplicate body override — first wins; warn and skip subsequent
                     // occurrences (mirrors the auto path's dedup at entity.rs:2170).
-                    if !injected_non_auto.insert(override_name.clone()) {
+                    if !injected_non_auto.insert(override_name.to_string()) {
                         diagnostics.push(
                             Diagnostic::warning(format!(
                                 "sub `{}`: duplicate override for member `{}`; first assignment wins",
@@ -2645,14 +2656,14 @@ pub(crate) fn compile_entity(
                             // O(tree-size) clone — same cost note as constructor args above.
                             pending_bound_checks.push(PendingBoundCheck::TraitArgConformance {
                                 target_name: sub.structure_name.clone(),
-                                arg_name: override_name.clone(),
+                                arg_name: override_name.to_string(),
                                 compiled_arg: compiled_override.clone(),
                                 span: override_expr.span,
                             });
-                            compiled_args.push((override_name.clone(), compiled_override));
+                            compiled_args.push((override_name.to_string(), compiled_override));
                         }
                         Some(member_map) => {
-                            if member_map.contains_key(override_name.as_str()) {
+                            if member_map.contains_key(override_name) {
                                 // Case 3: child compiled, member found — inject.
                                 let compiled_override = compile_expr(
                                     override_expr,
@@ -2664,12 +2675,12 @@ pub(crate) fn compile_entity(
                                 // Conformance check deferred to the post-pass.
                                 pending_bound_checks.push(PendingBoundCheck::TraitArgConformance {
                                     target_name: sub.structure_name.clone(),
-                                    arg_name: override_name.clone(),
+                                    arg_name: override_name.to_string(),
                                     compiled_arg: compiled_override.clone(),
                                     span: override_expr.span,
                                 });
-                                compiled_args.push((override_name.clone(), compiled_override));
-                            } else if reported_absent_non_auto.insert(override_name.as_str()) {
+                                compiled_args.push((override_name.to_string(), compiled_override));
+                            } else if reported_absent_non_auto.insert(override_name) {
                                 // Case 2: member genuinely absent — first occurrence only.
                                 diagnostics.push(
                                     Diagnostic::error(format!(
@@ -2802,7 +2813,7 @@ pub(crate) fn compile_entity(
                 // The `reported_absent` dedup set (task 4123 amendment, suggestion 2) is
                 // hoisted above the paren-form auto-args loop (task 3810/ε) so both auto
                 // loops share one set; it is NOT re-declared here.
-                for (override_name, override_expr) in &sub.spec_param_overrides {
+                for (override_name, override_expr) in one_name_assignments(&sub.spec_param_overrides) {
                     let Some(free) = extract_auto_free(override_expr) else {
                         continue; // non-auto: already injected into compiled_args above
                     };
@@ -2829,7 +2840,7 @@ pub(crate) fn compile_entity(
                                 parent_entity_name: entity_name.to_string(),
                                 sub_name: sub.name.clone(),
                                 sub_structure_name: sub.structure_name.clone(),
-                                override_member: override_name.clone(),
+                                override_member: override_name.to_string(),
                                 free,
                                 span: override_expr.span,
                             });
@@ -2840,7 +2851,7 @@ pub(crate) fn compile_entity(
                                     // Case 2: child compiled but member genuinely absent.
                                     // First occurrence only — suppress duplicates from a body
                                     // like `{ nope = auto\n nope = auto }` (task 4123 amendment).
-                                    if reported_absent.insert(override_name.as_str()) {
+                                    if reported_absent.insert(override_name) {
                                         diagnostics.push(
                                         Diagnostic::error(format!(
                                             "sub `{}`: override for `{}` — no such param in `{}`",
@@ -2857,7 +2868,7 @@ pub(crate) fn compile_entity(
                                     // Case 3: child compiled, member found — push inline.
                                     let scoped_entity = format!("{}.{}", entity_name, sub.name);
                                     let scoped_id =
-                                        ValueCellId::new(&scoped_entity, override_name.as_str());
+                                        ValueCellId::new(&scoped_entity, override_name);
                                     // Dedup guard (task 4123 S6 + amendment suggestion 1): Cases 1
                                     // and 3 are mutually exclusive by declaration order (Case 1
                                     // defers, Case 3 pushes inline), so a duplicate scoped id can

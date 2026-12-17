@@ -32,17 +32,17 @@ struct WrittenArgument {
 
 impl ArgumentNames {
     /// Records each argument `instance` writes for an instance of
-    /// `definition`: its call-form arguments, then its braces' assignments,
-    /// guarded or not, in the order `unit::instance_arguments` lists them.
+    /// `definition`: its call-form arguments, then its braces' assignments by
+    /// name (`WrittenInstance::named_assignments`), guarded or not, in the
+    /// order `unit::instance_arguments` lists them.
     pub(crate) fn record(&mut self, instance: &WrittenInstance<'_>, definition: &DefinitionName) {
         let call = instance
             .call
             .iter()
             .map(|(name, value)| (name.as_str(), value.span));
         let braces = instance
-            .assignments
-            .iter()
-            .map(|(name, value, _)| (*name, value.span));
+            .named_assignments()
+            .map(|(name, value, _)| (name, value.span));
         self.written
             .extend(call.chain(braces).map(|(name, span)| WrittenArgument {
                 instance: instance.of.to_string(),

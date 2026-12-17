@@ -13,6 +13,7 @@ use std::ops::ControlFlow;
 
 use reify_core::{ContentHash, ModulePath, PortDirection, SourceSpan, SpannedIdent};
 
+use crate::assignment_path::AssignmentPath;
 use crate::ast::{Expr, TypeExpr};
 use crate::import_kind::ImportKind;
 use crate::parse_error::ParseError;
@@ -435,8 +436,9 @@ pub struct KeyedSubMemberEntry {
     /// Empty when the entry's body has no `param = value` assignments. The
     /// compiler compiles these in the parent scope into
     /// `SubComponentDecl.keyed_member_overrides` and applies them as per-key
-    /// elaboration args.
-    pub param_overrides: Vec<(String, Expr)>,
+    /// elaboration args. The name is a parameter's name, or a path through
+    /// subs (`leaf.t = auto`).
+    pub param_overrides: Vec<(AssignmentPath, Expr)>,
     /// The `where` guard of each entry of `param_overrides`: one slot per
     /// override, in the same order, as on
     /// [`SubDecl::spec_param_override_guards`]. Read the pair through
@@ -454,7 +456,7 @@ impl KeyedSubMemberEntry {
     /// length.
     pub fn guarded_param_overrides(
         &self,
-    ) -> impl Iterator<Item = (&str, &Expr, Option<&WhereClause>)> {
+    ) -> impl Iterator<Item = (&AssignmentPath, &Expr, Option<&WhereClause>)> {
         zip_override_guards(
             &format_args!("keyed entry \"{}\"", self.key),
             ("param_overrides", &self.param_overrides),
@@ -505,8 +507,9 @@ pub struct SubDecl {
     /// representation of the source.  The compiler acts only on
     /// `ExprKind::Auto` entries in this task (γ = task 3806); non-auto
     /// resolution is deferred to task ε.  Empty for bare instantiation, the
-    /// paren-arg form, or any sub with no param_assignment overrides.
-    pub spec_param_overrides: Vec<(String, Expr)>,
+    /// paren-arg form, or any sub with no param_assignment overrides. The
+    /// name is a parameter's name, or a path through subs (`leaf.t = auto`).
+    pub spec_param_overrides: Vec<(AssignmentPath, Expr)>,
     /// The `where` guard of each entry of `spec_param_overrides`: one slot per
     /// override, in the same order. `t = 6mm where thick` gives `Some`,
     /// `t = 6mm` gives `None`. Read the pair through
@@ -642,7 +645,7 @@ impl SubDecl {
     /// differ in length.
     pub fn guarded_spec_param_overrides(
         &self,
-    ) -> impl Iterator<Item = (&str, &Expr, Option<&WhereClause>)> {
+    ) -> impl Iterator<Item = (&AssignmentPath, &Expr, Option<&WhereClause>)> {
         zip_override_guards(
             &format_args!("sub `{}`", self.name),
             ("spec_param_overrides", &self.spec_param_overrides),
@@ -662,9 +665,9 @@ impl SubDecl {
 /// and both lengths instead of handing a guard to the wrong override.
 fn zip_override_guards<'a>(
     owner: &dyn std::fmt::Display,
-    (overrides_field, overrides): (&str, &'a [(String, Expr)]),
+    (overrides_field, overrides): (&str, &'a [(AssignmentPath, Expr)]),
     (guards_field, guards): (&str, &'a [Option<WhereClause>]),
-) -> impl Iterator<Item = (&'a str, &'a Expr, Option<&'a WhereClause>)> + use<'a> {
+) -> impl Iterator<Item = (&'a AssignmentPath, &'a Expr, Option<&'a WhereClause>)> + use<'a> {
     assert!(
         overrides.len() == guards.len(),
         "{owner} has {} {overrides_field} but {} {guards_field}: \
@@ -675,7 +678,7 @@ fn zip_override_guards<'a>(
     overrides
         .iter()
         .zip(guards)
-        .map(|((name, value), guard)| (name.as_str(), value, guard.as_ref()))
+        .map(|((name, value), guard)| (name, value, guard.as_ref()))
 }
 
 /// The derivation clause of a derived sub: which prototype, under which
@@ -701,8 +704,8 @@ pub struct SubDerivation {
     /// Shares `SubDecl::spec_param_overrides`' lowering path — both route
     /// through `lower_binding_value`, so an `auto` override in a derived body
     /// resolves identically to one in a specialization body — but NOT its
-    /// `(String, Expr)` shape, because the derived surface carries a name span
-    /// and a `where` guard that a pair cannot hold. See [`SubParamOverride`].
+    /// `(AssignmentPath, Expr)` shape, because the derived surface carries a
+    /// `where` guard that a pair cannot hold. See [`SubParamOverride`].
     ///
     /// Ordinary overrides only — a `<param> = default` RESET goes to
     /// `param_resets` instead.
@@ -713,9 +716,10 @@ pub struct SubDerivation {
     /// value: a reset carries no expression at all, so there is nothing
     /// meaningful to put in an `Expr`, and a consumer must be able to tell
     /// "inherit the default" from "override with this value" without
-    /// pattern-matching for a magic node. `SpannedIdent` so a diagnostic about
-    /// resetting an unknown param can underline the param name.
-    pub param_resets: Vec<SpannedIdent>,
+    /// pattern-matching for a magic node. Spanned so a diagnostic about
+    /// resetting an unknown param can underline the param name. The name is a
+    /// parameter's name, or a path through subs (`leaf.w = default`).
+    pub param_resets: Vec<AssignmentPath>,
     /// `keep` / `exclude` dispositions, in SOURCE ORDER.
     ///
     /// Order is load-bearing: A-beta resolves each path against the
@@ -757,21 +761,22 @@ pub enum SubDerivationKind {
 /// One param override in a derived body: `z = 55mm`, `w = auto(free)`,
 /// `z = 55mm where hinged`.
 ///
-/// A struct rather than the `(String, Expr)` pair `SubDecl::spec_param_overrides`
-/// uses, because the derived surface carries two things that pair cannot hold:
+/// A struct rather than the `(AssignmentPath, Expr)` pair
+/// `SubDecl::spec_param_overrides` uses, because the derived surface carries a
+/// guard that pair cannot hold. The name is spanned, as on that pair, so
+/// A-beta's "overrides a param the prototype does not declare" diagnostic
+/// underlines the param token ALONE — the same reasoning that makes
+/// [`SubDerivation::prototype`] and [`SubDerivation::param_resets`] spanned.
 ///
-/// * the override NAME's own span, so A-beta's "overrides a param the prototype
-///   does not declare" diagnostic underlines the param token ALONE — the same
-///   reasoning that makes [`SubDerivation::prototype`] and
-///   [`SubDerivation::param_resets`] spanned;
-/// * the optional `where` guard. The grammar admits one
+/// * The optional `where` guard. The grammar admits one
 ///   (`derived_param_assignment` ends in `optional(field('guard', …))`) and the
 ///   spec documents it, so discarding it would silently hand A-beta a
 ///   CONDITIONAL override indistinguishable from an unconditional one.
 #[derive(Debug, Clone)]
 pub struct SubParamOverride {
-    /// The overridden param's name, spanned: `z` in `z = 55mm`.
-    pub name: SpannedIdent,
+    /// The overridden param's name, spanned: `z` in `z = 55mm`; or a path
+    /// through subs, `leaf.t` in `leaf.t = 1mm`.
+    pub name: AssignmentPath,
     /// The override value. `auto` / `auto(free)` reach `ExprKind::Auto` here,
     /// exactly as on the specialization arm.
     pub value: Expr,
@@ -2504,7 +2509,16 @@ mod member_test_fixtures {
 mod override_guard_alignment_tests {
     use super::member_test_fixtures::{dummy_expr, sub_with_body, sub_with_keyed_members};
     use super::{SubDecl, WhereClause};
-    use reify_core::SourceSpan;
+    use crate::AssignmentPath;
+    use reify_core::{SourceSpan, SpannedIdent};
+
+    fn name(name: &str) -> AssignmentPath {
+        SpannedIdent {
+            name: name.to_string(),
+            span: SourceSpan::new(0, 1),
+        }
+        .into()
+    }
 
     fn guard() -> WhereClause {
         WhereClause {
@@ -2516,13 +2530,16 @@ mod override_guard_alignment_tests {
     #[test]
     fn guarded_spec_param_overrides_pairs_each_override_with_its_own_guard() {
         let sub = SubDecl {
-            spec_param_overrides: vec![("t".into(), dummy_expr()), ("w".into(), dummy_expr())],
+            spec_param_overrides: vec![(name("t"), dummy_expr()), (name("w"), dummy_expr())],
             spec_param_override_guards: vec![Some(guard()), None],
             ..sub_with_body("p", None)
         };
         let pairs: Vec<_> = sub
             .guarded_spec_param_overrides()
-            .map(|(name, _, guard)| (name, guard.is_some()))
+            .map(|(path, _, guard)| {
+                let name = path.as_name().expect("a one-name override");
+                (name.name.as_str(), guard.is_some())
+            })
             .collect();
         assert_eq!(pairs, [("t", true), ("w", false)]);
     }
@@ -2533,7 +2550,7 @@ mod override_guard_alignment_tests {
     )]
     fn guarded_spec_param_overrides_refuses_misaligned_lists() {
         let sub = SubDecl {
-            spec_param_overrides: vec![("t".into(), dummy_expr())],
+            spec_param_overrides: vec![(name("t"), dummy_expr())],
             ..sub_with_body("p", None)
         };
         for _ in sub.guarded_spec_param_overrides() {}
