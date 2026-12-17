@@ -30,7 +30,7 @@ const OWNERS: &str = "structure def Plate { param t : Length   param w : Length 
 
 /// solve-objectives/objective-term-links-only-what-it-reads, each model
 /// with its constraints on `rail` and `post` and its own objective.
-fn frames() -> String {
+pub(super) fn frames() -> String {
     let body = "param rail : Length = auto   param post : Length = auto   constraint rail >= 5mm   \
                 constraint rail <= 3mm   constraint post >= 2mm   constraint post <= 10mm";
     [
@@ -57,7 +57,7 @@ fn at(text: &str) -> Vec<PathStep> {
         .to_vec()
 }
 
-fn root_problem(source: &str, definition: &str) -> Problem {
+pub(super) fn root_problem(source: &str, definition: &str) -> Problem {
     problem(&compiled(source), definition, None)
         .unwrap_or_else(|failure| panic!("{definition}'s problem is built: {failure:?}"))
 }

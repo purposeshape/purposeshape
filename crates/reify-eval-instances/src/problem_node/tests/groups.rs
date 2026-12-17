@@ -1,0 +1,126 @@
+//! The groups a problem's relation carries, and the presence mark (PRD
+//! solve-on-the-core 5.3 item 3; specification 1, "Group", "Link"): the
+//! unknowns that share a link, with every guard and count taken as
+//! "present if", fall into one group; an unknown whose presence another
+//! unknown of its own group can affect is marked.
+
+use reify_core::{AutoAnchor, AutoSite, AutoSiteSegment};
+
+use super::name;
+use super::relation::{frames, root_problem};
+use crate::affect::ProblemRelation;
+use crate::constraint_name::UnknownName;
+use crate::step_map;
+
+fn member(text: &str) -> UnknownName {
+    UnknownName::below_owner(vec![step_map::member(&name(text))])
+}
+
+/// The `auto` written for the parameter `parameter` of the sub `sub`.
+fn argument_auto(sub: &str, parameter: &str) -> UnknownName {
+    let site = AutoSite::new(
+        AutoAnchor::Member {
+            name: name(sub),
+            key: None,
+        },
+        vec![AutoSiteSegment::Argument(name(parameter))],
+    )
+    .expect("one segment");
+    UnknownName::below_owner(vec![step_map::auto(&site)])
+}
+
+/// The relation's groups, each its unknowns.
+fn groups(relation: &ProblemRelation) -> Vec<Vec<UnknownName>> {
+    relation
+        .groups
+        .iter()
+        .map(|group| group.unknowns.clone())
+        .collect()
+}
+
+fn groups_of(source: &str, definition: &str) -> Vec<Vec<UnknownName>> {
+    groups(&root_problem(source, definition).relation)
+}
+
+/// solve-objectives/objective-term-links-only-what-it-reads: a sum's terms,
+/// through a `let` too, two objectives, and a constant factor distributed
+/// over a sum each tie one unknown, so `rail` and `post` are apart; a
+/// product is one term, which ties them.
+#[test]
+fn an_objective_groups_only_the_unknowns_one_of_its_terms_ties() {
+    let source = frames();
+    for definition in ["Frame", "FrameLet", "FrameTwo", "FrameScaled"] {
+        assert_eq!(
+            groups_of(&source, definition),
+            [vec![member("rail")], vec![member("post")]],
+            "{definition}"
+        );
+    }
+    assert_eq!(
+        groups_of(&source, "FrameProd"),
+        [vec![member("rail"), member("post")]]
+    );
+}
+
+/// solve-left-out/left-out-constraint-still-ties: `load / (a * b) <=
+/// 200MPa` counts for both, so `a` and `b` are one group.
+#[test]
+fn a_constraint_that_counts_for_two_unknowns_groups_them() {
+    let source = "structure def Tie {\n    param load : Force\n    let a : Length = auto\n    \
+                  let b : Length = auto\n    constraint a >= 5mm\n    constraint a <= 3mm\n    \
+                  constraint b == 7mm\n    constraint load / (a * b) <= 200MPa\n}\n";
+    assert_eq!(groups_of(source, "Tie"), [vec![member("a"), member("b")]]);
+}
+
+/// Two owner unknowns written into one child whose inner constraint reads
+/// both inputs fall in one group, one level down and two (through the
+/// child's tie class of its inputs); written into two inputs no link reads
+/// together, they stay apart.
+#[test]
+fn unknowns_a_childs_link_reads_together_are_one_group() {
+    let source = "structure def Pair { param p : Length   param q : Length = 1mm   \
+                  param c : Length = 1mm   constraint p + q <= 10mm   constraint c >= 0mm }\n\
+                  structure def Mid { param a : Length   param b : Length   \
+                  sub x : Pair { p = a   q = b } }\n\
+                  structure def OwnerP { let x : Length = auto   let y : Length = auto   \
+                  sub pr : Pair { p = x   q = y } }\n\
+                  structure def OwnerM { let x : Length = auto   let y : Length = auto   \
+                  sub m : Mid { a = x   b = y } }\n\
+                  structure def OwnerC { let x : Length = auto   let y : Length = auto   \
+                  sub pr : Pair { p = x   c = y } }\n";
+    let both = [vec![member("x"), member("y")]];
+    assert_eq!(groups_of(source, "OwnerP"), both);
+    assert_eq!(groups_of(source, "OwnerM"), both);
+    assert_eq!(
+        groups_of(source, "OwnerC"),
+        [vec![member("x")], vec![member("y")]]
+    );
+}
+
+/// unknowns/guarded-sub-auto-controlled-by-owner-unknown-left-open: `x`
+/// controls the guard of the sub `b`, for which the owner writes `len =
+/// auto`; `x` reaches `b` whole, so the two are one group, and the `auto`,
+/// whose presence `x` can affect, is marked. Where the guard reads no
+/// unknown, the `auto` is alone and not marked.
+#[test]
+fn an_unknown_whose_presence_its_group_can_affect_is_marked() {
+    let source = "structure def Beam { param len : Length   constraint len >= 10mm   \
+                  constraint len <= 10mm }\n\
+                  structure def Asm {\n    let x : Length = auto\n    constraint x == 20mm\n    \
+                  sub b : Beam where x > 15mm { len = auto }\n}\n\
+                  structure def AsmOn {\n    param on : Bool = true\n    let x : Length = auto\n    \
+                  constraint x == 20mm\n    sub b : Beam where on { len = auto }\n}\n";
+    let len = argument_auto("b", "len");
+    let asm = root_problem(source, "Asm").relation;
+    assert_eq!(groups(&asm), [vec![member("x"), len.clone()]]);
+    assert_eq!(asm.groups[0].marked, [len.clone()]);
+    let on = root_problem(source, "AsmOn").relation;
+    assert_eq!(groups(&on), [vec![member("x")], vec![len.clone()]]);
+    assert!(
+        on.groups.iter().all(|group| group.marked.is_empty()),
+        "{:#?}",
+        on.groups
+    );
+    let group = on.group_of(&len).expect("`len`'s `auto` is in a group");
+    assert_eq!(group.unknowns, [len]);
+}

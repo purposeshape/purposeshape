@@ -404,6 +404,7 @@ fn outside(
 
 #[cfg(test)]
 mod tests {
+    mod groups;
     mod relation;
 
     use reify_core::{
