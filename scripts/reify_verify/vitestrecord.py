@@ -5,7 +5,10 @@ reporter gui/vitest-confirm-failed-reporter.ts appends one JSON event line per
 hook to an event stream (that file's docblock is the event-line schema's
 home). After the step, scripts/vitest-confirm-record.py reduces the stream,
 with the step's exit status, to this record and writes it at the
-REIFY_VERIFY_CONFIRM_RECORD_GUI path. The confirm (confirm.py) reads it back.
+REIFY_VERIFY_CONFIRM_RECORD_GUI path. The confirm (confirm.py) reads it back
+(read), reruns its modules (rerun_specs), matches the rerun's own record
+against it on (module, test) pairs (still_failing), and prints what still
+fails (wire_id).
 
 The record is one JSON object; this docstring is its schema's home:
 
@@ -271,4 +274,35 @@ def read(path: Path) -> GuiRecord | None:
         run_ended=data["run_ended"],
         failed=_entries_of(data, "failed", path),
         unfinished=_entries_of(data, "unfinished", path),
+    )
+
+
+def wire_id(entry: Entry) -> str:
+    """The entry as the confirm prints it: `gui/<module> > <test>`, or `gui/<module>` for a module-level entry.
+
+    CR and LF fold to a space, since the caller reads every line as one id.
+    """
+    text = f"gui/{entry.module}" if entry.test is None else f"gui/{entry.module} > {entry.test}"
+    return text.replace("\r", " ").replace("\n", " ")
+
+
+def rerun_specs(record: GuiRecord) -> tuple[str, ...]:
+    """The modules a confirm reruns: those of every failed and unfinished entry, sorted and unique."""
+    return tuple(sorted({entry.module for entry in record.entries}))
+
+
+def still_failing(recorded: GuiRecord, rerun: GuiRecord) -> tuple[Entry, ...]:
+    """The recorded entries the rerun still fails, matched on (module, test), never on wire text.
+
+    A test entry still fails when the rerun's failed or unfinished entries hold the same pair, or
+    name its module at module level; a module-level entry still fails when the rerun names anything
+    in that module.
+    """
+    pairs = set(rerun.entries)
+    named = {entry.module for entry in rerun.entries}
+    whole = {entry.module for entry in rerun.entries if entry.test is None}
+    return _sorted(
+        entry
+        for entry in recorded.entries
+        if (entry.module in named if entry.test is None else entry in pairs or entry.module in whole)
     )

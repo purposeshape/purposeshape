@@ -303,7 +303,7 @@ class TestQuotedTextRecords(unittest.TestCase):
         self.assertEqual(
             text,
             '( export REIFY_VITEST_CONFIRM_EVENTS="$(realpath -m "t/e.jsonl")"; '
-            'rm -f "$REIFY_VITEST_CONFIRM_EVENTS"; '
+            'rm -f "$REIFY_VITEST_CONFIRM_EVENTS"; mkdir -p "$(dirname "$REIFY_VITEST_CONFIRM_EVENTS")"; '
             f"{render.render_command(project)}; _confirm_rc=$?; "
             'python3 -I -B scripts/vitest-confirm-record.py --step-rc "$_confirm_rc" '
             '--events "t/e.jsonl" --record "t/r.json" >&2 || true; exit $_confirm_rc )',

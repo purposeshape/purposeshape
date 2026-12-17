@@ -16,7 +16,8 @@ record must carry. Covered: a red run, a wall kill with tests and modules in
 flight, a kill before vitest wrote anything, a green run over a stale red
 record, the last of several runs winning, a module that failed with no failed
 test, a kill mid-append, a malformed stream, and in-flight entries of a run
-that ended.
+that ended. In process, the confirm's side of the module: which recorded
+entries a rerun still fails, the modules it reruns, and the wire id it prints.
 
 run_all.sh discovers `test_*.sh` only; the gate runs this file through its
 thin wrapper tests/infra/test_vitest_confirm_record.sh.
@@ -25,6 +26,7 @@ thin wrapper tests/infra/test_vitest_confirm_record.sh.
 import json
 import os
 import subprocess
+import sys
 import tempfile
 import unittest
 from datetime import datetime
@@ -33,6 +35,9 @@ from pathlib import Path
 INFRA_DIR = Path(__file__).resolve().parent
 REPO_ROOT = INFRA_DIR.parents[1]
 RECORDER = REPO_ROOT / "scripts" / "vitest-confirm-record.py"
+sys.path.insert(0, str(REPO_ROOT / "scripts"))
+
+from reify_verify.vitestrecord import Entry, GuiRecord, rerun_specs, still_failing, wire_id  # noqa: E402
 
 RECORD_KEYS = {"v", "tree_oid", "timestamp", "step_exit", "run_ended", "failed", "unfinished"}
 
@@ -239,6 +244,46 @@ class TestRecorder(RecorderCase):
         outside.mkdir()
         record = self.recorded(1, cwd=outside, env=git_env(GIT_CEILING_DIRECTORIES=str(self.tmp)))
         self.assertEqual(record["tree_oid"], "")
+
+
+def gui_record(failed=(), unfinished=(), step_exit: int = 1) -> GuiRecord:
+    return GuiRecord("tree", "2026-12-17T00:00:00+00:00", step_exit, not unfinished, tuple(failed), tuple(unfinished))
+
+
+class TestTheConfirmSide(unittest.TestCase):
+    """What the confirm reads off a detect record and its rerun's record."""
+
+    def test_a_test_entry_still_fails_when_the_rerun_fails_the_same_pair(self):
+        recorded = gui_record([Entry(A, "a > one"), Entry(A, "a > two")])
+        rerun = gui_record([Entry(A, "a > two"), Entry(B, "a > one")])
+        self.assertEqual(still_failing(recorded, rerun), (Entry(A, "a > two"),))
+
+    def test_a_test_entry_still_fails_when_the_rerun_fails_its_module_as_a_whole(self):
+        recorded = gui_record([Entry(A, "a > one")])
+        self.assertEqual(still_failing(recorded, gui_record([Entry(A, None)])), (Entry(A, "a > one"),))
+        self.assertEqual(still_failing(recorded, gui_record(unfinished=[Entry(A, None)])), (Entry(A, "a > one"),))
+
+    def test_a_module_entry_still_fails_when_the_rerun_names_anything_in_it(self):
+        recorded = gui_record(unfinished=[Entry(C, None)])
+        self.assertEqual(still_failing(recorded, gui_record([Entry(C, "c > x")])), (Entry(C, None),))
+        self.assertEqual(still_failing(recorded, gui_record([Entry(A, "a > x")])), ())
+
+    def test_an_unfinished_rerun_entry_counts_as_still_failing(self):
+        recorded = gui_record([Entry(A, "a > hangs")])
+        self.assertEqual(still_failing(recorded, gui_record(unfinished=[Entry(A, "a > hangs")])), (Entry(A, "a > hangs"),))
+
+    def test_a_clean_rerun_clears_everything(self):
+        recorded = gui_record([Entry(A, "a > one")], [Entry(C, None)])
+        self.assertEqual(still_failing(recorded, gui_record(step_exit=0)), ())
+
+    def test_the_rerun_specs_are_the_recorded_modules_sorted_and_unique(self):
+        recorded = gui_record([Entry(B, "b > x"), Entry(A, "a > x"), Entry(B, None)], [Entry(C, "c > y")])
+        self.assertEqual(rerun_specs(recorded), (A, B, C))
+
+    def test_the_wire_id_names_the_module_and_the_test_on_one_line(self):
+        self.assertEqual(wire_id(Entry(A, "outer > inner")), f"gui/{A} > outer > inner")
+        self.assertEqual(wire_id(Entry(A, None)), f"gui/{A}")
+        self.assertEqual(wire_id(Entry(A, "two\r\nlines\nhere")), f"gui/{A} > two  lines here")
 
 
 if __name__ == "__main__":
