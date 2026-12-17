@@ -13,8 +13,9 @@ run_both runs a scenario through the scripts/verify.sh shim as an executable, th
 so a ledger or TMPDIR one side writes is never the other's input: the root
 holds a private TMPDIR, semaphore lock, ledger dir, sweep ledger, PSI
 dispatch file, stub log, stub env file and every --confirm-failed path (the
-log, the JUnit report, each profile's manifest and sidecar, and the gui
-vitest record and its event stream). Inputs both sides
+log, the JUnit report, each profile's manifest and sidecar, the gui
+vitest record and its event stream, the confirm's outcome record and the
+detect record a recording test run leaves). Inputs both sides
 read (a pressure file, a recorded manifest) come from the scenario's setup,
 under one directory shared by both sides. verify.py alone runs through run_py
 the same way; with merged=True a side's two streams are one capture, as
@@ -109,6 +110,8 @@ CONFIRM_LOG = "confirm.log"
 CONFIRM_JUNIT = "junit/reify-confirm.xml"
 GUI_RECORD = "confirm-record-gui.json"
 GUI_EVENTS = "confirm-events-gui.jsonl"
+CONFIRM_OUTCOME = "confirm-outcome.json"
+DETECT_RECORD = "confirm-detect.json"
 
 Setup = Callable[[Path], Mapping[str, str | None] | None]
 
@@ -187,6 +190,16 @@ class Side:
         """The REIFY_VERIFY_CONFIRM_RECORD_GUI this side's recording run wrote, unless the scenario names another."""
         return self.root / GUI_RECORD
 
+    @property
+    def confirm_outcome(self) -> Path:
+        """The REIFY_VERIFY_CONFIRM_OUTCOME this side's --confirm-failed run wrote, unless the scenario names another."""
+        return self.root / CONFIRM_OUTCOME
+
+    @property
+    def detect_record(self) -> Path:
+        """The REIFY_VERIFY_CONFIRM_DETECT_RECORD this side's recording run wrote, unless the scenario names another."""
+        return self.root / DETECT_RECORD
+
 
 @dataclass(frozen=True)
 class Pair:
@@ -213,6 +226,8 @@ def scenario_env(root: Path, overrides: Mapping[str, str | None]) -> dict:
         **{kind.knob(profile): str(kind.under(root, profile)) for kind in ConfirmFile for profile in PROFILES},
         REIFY_VERIFY_CONFIRM_RECORD_GUI=str(root / GUI_RECORD),
         REIFY_VERIFY_CONFIRM_EVENTS_GUI=str(root / GUI_EVENTS),
+        REIFY_VERIFY_CONFIRM_OUTCOME=str(root / CONFIRM_OUTCOME),
+        REIFY_VERIFY_CONFIRM_DETECT_RECORD=str(root / DETECT_RECORD),
         **ADMISSION_OFF,
         **{knob: str(unpinned / knob.lower()) for knob in JOBSERVER_FIFO_KNOBS},
     )
