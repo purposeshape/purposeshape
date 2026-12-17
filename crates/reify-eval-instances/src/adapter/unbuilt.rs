@@ -334,4 +334,59 @@ mod tests {
         );
         assert_eq!(census(member_unit(&definitions, "A", "one")), None);
     }
+
+    /// A function with an optimized target, `doubled` of one argument, and
+    /// an overload of it with none: a call of the first is a compute call,
+    /// directly, through a reached function's body, or in an arm no round
+    /// takes.
+    const COMPUTE: &str = "@optimized(\"test::doubled\")\n\
+                           fn doubled(x : Length) -> Length { x * 2 }\n\
+                           fn doubled(x : Length, k : Real) -> Length { x * k }\n\
+                           fn via(x : Length) -> Length { doubled(x) }\n\
+                           structure def C { param t : Length = 1mm  \
+                           let direct = doubled(t)  \
+                           let through = via(t)  \
+                           let untaken = if t > 1m then doubled(t) else t  \
+                           let other = doubled(t, 2.0) }\n";
+
+    #[test]
+    fn a_compute_call_is_not_built_naming_its_target() {
+        let definitions = compiled(COMPUTE);
+        for member in ["direct", "through", "untaken"] {
+            assert_eq!(
+                census(member_unit(&definitions, "C", member)),
+                Some(Unbuilt::ComputeCall {
+                    target: "test::doubled".to_string()
+                }),
+                "`{member}`"
+            );
+        }
+    }
+
+    /// The census refuses the function the evaluator's lookup resolves the
+    /// call to, not every function of its name.
+    #[test]
+    fn a_call_of_an_overload_with_no_optimized_target_is_built() {
+        let definitions = compiled(COMPUTE);
+        assert_eq!(census(member_unit(&definitions, "C", "other")), None);
+    }
+
+    /// Scenario F1's call of a stdlib compute function.
+    #[test]
+    fn a_stdlib_compute_call_names_its_target() {
+        let definitions = compiled(
+            "import std.materials.fea\n\
+             import std.si_units\n\
+             import std.solver.elastic\n\
+             structure def Cantilever { param length : Length = 1000mm  \
+             let result = solve_elastic_static(Steel_AISI_1045(), 1000mm, 100mm, 100mm, \
+             [], [], ElasticOptions()) }\n",
+        );
+        assert_eq!(
+            census(member_unit(&definitions, "Cantilever", "result")),
+            Some(Unbuilt::ComputeCall {
+                target: "solver::elastic_static".to_string()
+            })
+        );
+    }
 }
