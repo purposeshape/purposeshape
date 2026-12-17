@@ -56,3 +56,74 @@ pub(crate) fn lower(
         own.map(|own| own.unit(pose, None, reader, diagnostics, sink)),
     ))
 }
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use reify_core::{DefinitionName, PathName};
+
+    use super::{At, WrittenAuto};
+    use crate::member_table::MemberTable;
+    use crate::{SourceOutput, compile_entry};
+
+    /// One sub placed each way: `auto(free)`, `auto`, `auto` with a
+    /// parameter, and at a pose.
+    const SOURCE: &str = "structure def Part { param len : Length = 1mm }\n\
+                          structure def Asm {\n    let p : Length = 2mm\n    sub a : Part at \
+                          auto(free)\n    sub b : Part at auto\n    sub c : Part at auto(seed = \
+                          3mm)\n    sub d : Part at p\n}\n";
+
+    fn asm(output: &SourceOutput) -> &MemberTable {
+        let asm = DefinitionName::new(None, PathName::new("Asm").expect("an identifier"));
+        &output
+            .definitions
+            .get(&asm)
+            .expect("SOURCE defines Asm")
+            .members
+    }
+
+    fn at<'t>(table: &'t MemberTable, sub: &str) -> Option<&'t At> {
+        table
+            .iter()
+            .find(|member| member.name.as_ref().is_some_and(|n| n.as_str() == sub))
+            .unwrap_or_else(|| panic!("no member `{sub}`"))
+            .at
+            .as_ref()
+    }
+
+    /// The form of the `auto` the sub `sub` is placed at.
+    fn written<'t>(table: &'t MemberTable, sub: &str) -> &'t WrittenAuto {
+        match at(table, sub) {
+            Some(At::Auto(form)) => form,
+            other => panic!("`{sub}` is placed at an `auto`: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_placement_written_auto_records_how_it_is_written() {
+        let output = compile_entry(Path::new("placements.ri"), SOURCE)
+            .unwrap_or_else(|refusal| panic!("SOURCE was refused: {refusal:?}"));
+        assert!(output.diagnostics.is_empty(), "{:#?}", output.diagnostics);
+        let table = asm(&output);
+        let free = written(table, "a");
+        assert!(free.free, "`at auto(free)` is marked free: {free:?}");
+        assert!(free.parameters.is_empty(), "{free:?}");
+        let plain = written(table, "b");
+        assert!(!plain.free, "`at auto` is not free: {plain:?}");
+        assert!(plain.parameters.is_empty(), "{plain:?}");
+        let seeded = written(table, "c");
+        assert!(!seeded.free, "{seeded:?}");
+        let names: Vec<&str> = seeded
+            .parameters
+            .iter()
+            .map(|parameter| parameter.name.as_str())
+            .collect();
+        assert_eq!(names, ["seed"]);
+        assert!(
+            matches!(at(table, "d"), Some(At::Pose(Some(_)))),
+            "{:?}",
+            at(table, "d")
+        );
+    }
+}
