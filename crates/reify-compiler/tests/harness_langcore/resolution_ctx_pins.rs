@@ -197,11 +197,15 @@ fn trait_assoc_fn_option_enum_signature_matches_conformer_override() {
 /// not override it: the shape task #10122's item (1) recorded as reporting
 /// `unresolved type in trait 'P': Option<Color>`. It resolves in compile_trait's
 /// enum-fallback extent (#12211), so the trait reports nothing.
+///
+/// The enum is `Hue`, not item (1)'s `Color`: the prelude declares `structure def Color`
+/// (`std.materials.appearance`), so a local `enum Color` resolves through the enum
+/// shadow, which needs no fallback, and the test would stay green without the fix.
 #[test]
 fn trait_assoc_fn_default_option_enum_signature_resolves() {
     let module = compile_source_with_stdlib(
-        "enum Color { Red, Green }\n\
-         trait P { fn tint(self, c: Option<Color>) -> Int { 1 } }\n\
+        "enum Hue { Red, Green }\n\
+         trait P { fn tint(self, c: Option<Hue>) -> Int { 1 } }\n\
          structure def B : P {}\n",
     );
     assert_eq!(diagnostics(&module), vec![]);
