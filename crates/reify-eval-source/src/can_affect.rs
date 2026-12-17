@@ -29,12 +29,13 @@
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 
-use reify_core::{
-    AutoAnchor, AutoSite, AutoSiteSegment, DefinitionName, PathElement, PathName, PathStep,
-};
+use reify_core::{DefinitionName, PathElement, PathName, PathStep};
 use reify_ir::CompiledExpr;
 
-use crate::constructor_auto::ConstructorAuto;
+use crate::affect_sources::{
+    AutosAt, BelowKey, Sources, WrittenBelow, named_sources, numbers_holding, own_sources,
+    placement_source, unknown_sources, written_below,
+};
 use crate::constructor_sites::definition_text;
 use crate::definition_list::Definition;
 use crate::forall_range::{CollectionRoot, ForallOver};
@@ -49,14 +50,11 @@ use crate::table_affects::{
 };
 use crate::table_reads::Names;
 use crate::table_walk::{
-    Frame, Holder, argument_units, braces_tables, each_braces_mut, named, own_units, parameters,
-    walk, written_instances,
+    Frame, argument_units, braces_tables, each_braces_mut, named, own_units, parameters, walk,
+    written_instances,
 };
 use crate::unit::{Argument, ArgumentScope, Unit};
 use crate::unit_id::UnitId;
-
-/// The sources that can affect one thing.
-type Sources = HashSet<Source>;
 
 /// Records what the sources of the tables of `definitions` can affect,
 /// braces tables included; the definitions they write or make may be
@@ -95,147 +93,6 @@ struct Recorded {
     braces: Vec<TableAffects>,
 }
 
-/// An instance one level below that a member writes: a single sub, a keyed
-/// entry, or a typed connect's connector.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-enum BelowKey {
-    Written(Holder),
-    Connect(u64),
-}
-
-impl BelowKey {
-    fn steps(&self) -> Vec<PathStep> {
-        match self {
-            BelowKey::Written(holder) => [PathStep::Member(holder.sub.clone())]
-                .into_iter()
-                .chain(
-                    holder
-                        .key
-                        .iter()
-                        .map(|key| PathStep::Element(PathElement::Key(key.clone()))),
-                )
-                .collect(),
-            BelowKey::Connect(index) => vec![PathStep::Connect(*index)],
-        }
-    }
-
-    /// Where the unknowns written as its arguments are named (rule F).
-    fn anchor(&self) -> AutoAnchor {
-        match self {
-            BelowKey::Written(holder) => AutoAnchor::Member {
-                name: holder.sub.clone(),
-                key: holder.key.clone(),
-            },
-            BelowKey::Connect(index) => AutoAnchor::Connect(*index),
-        }
-    }
-}
-
-/// An instance a member writes, with what is written for it.
-struct WrittenBelow<'d> {
-    key: BelowKey,
-    target: Option<&'d DefinitionName>,
-    arguments: &'d [Argument],
-    braces: Option<&'d MemberTable>,
-}
-
-/// The instances `member` writes one level below its table's instance.
-fn written_below(member: &Member) -> Vec<WrittenBelow<'_>> {
-    let mut found: Vec<WrittenBelow<'_>> = written_instances(member)
-        .into_iter()
-        .map(|written| WrittenBelow {
-            key: BelowKey::Written(written.holder),
-            target: match written.target {
-                DeclaredType::Definition(name) => Some(name),
-                _ => None,
-            },
-            arguments: written.arguments,
-            braces: written.braces,
-        })
-        .collect();
-    if let Some(connection) = &member.connection
-        && let Some(connector) = &connection.connector
-    {
-        found.push(WrittenBelow {
-            key: BelowKey::Connect(connection.index),
-            target: Some(&connector.definition),
-            arguments: &connector.arguments,
-            braces: None,
-        });
-    }
-    found
-}
-
-/// Where the constructor `auto`s one unit writes are named, and which of
-/// them rule F anchors there.
-struct AutosAt<'a> {
-    anchor: AutoAnchor,
-    argument: Option<PathName>,
-    listed: &'a [ConstructorAuto],
-}
-
-impl<'a> AutosAt<'a> {
-    /// Those of the member `name`'s own expression.
-    fn member(name: &PathName, listed: &'a [ConstructorAuto]) -> Self {
-        Self {
-            anchor: AutoAnchor::Member {
-                name: name.clone(),
-                key: None,
-            },
-            argument: None,
-            listed,
-        }
-    }
-
-    /// Those of the argument `argument`, written for what `key` names.
-    fn argument(key: &BelowKey, argument: &'a Argument) -> Self {
-        Self {
-            anchor: key.anchor(),
-            argument: Some(argument.parameter.clone()),
-            listed: &argument.constructor_autos,
-        }
-    }
-
-    fn site(&self, segments: Vec<AutoSiteSegment>) -> Source {
-        let segments = self
-            .argument
-            .iter()
-            .cloned()
-            .map(AutoSiteSegment::Argument)
-            .chain(segments)
-            .collect();
-        Source::Auto(
-            AutoSite::new(self.anchor.clone(), segments)
-                .expect("an argument, or a chain then the argument it fills, is a whole site"),
-        )
-    }
-
-    /// The `auto` written as the whole argument.
-    fn whole(&self) -> Source {
-        self.site(Vec::new())
-    }
-
-    /// Each anchored constructor `auto`.
-    fn constructor_sources(&self) -> impl Iterator<Item = Source> + '_ {
-        self.listed.iter().map(|auto| self.constructor(auto))
-    }
-
-    fn constructor(&self, auto: &ConstructorAuto) -> Source {
-        self.site(vec![
-            AutoSiteSegment::Chain(auto.chain.clone()),
-            AutoSiteSegment::Argument(auto.argument.clone()),
-        ])
-    }
-
-    /// The anchored constructor `auto` `unit` reads as `reference`.
-    fn of_reference(&self, unit: &Unit, reference: &Reference) -> Option<Source> {
-        unit.constructor_autos()
-            .into_iter()
-            .find(|(id, auto)| id == &reference.id && self.listed.contains(auto))
-            .map(|(_, auto)| self.constructor(&auto))
-    }
-}
-
 /// How a unit's reads are taken: `autos` names the constructor `auto`s
 /// they read; with `lift`, the unit is of the braces written at `lift` and
 /// its reads are taken in the writer's terms.
@@ -243,20 +100,6 @@ impl<'a> AutosAt<'a> {
 struct How<'a> {
     autos: Option<&'a AutosAt<'a>>,
     lift: Option<&'a BelowKey>,
-}
-
-/// The site of the sub `name`'s placement written `at auto`.
-fn placement_source(name: &PathName) -> Source {
-    Source::Auto(
-        AutoSite::new(
-            AutoAnchor::Member {
-                name: name.clone(),
-                key: None,
-            },
-            vec![AutoSiteSegment::Placement],
-        )
-        .expect("a placement is a whole site"),
-    )
 }
 
 /// What one definition's sources affect, in its own terms.
@@ -1344,15 +1187,6 @@ fn writer_names(writer: &Definition, steps: &[PathStep]) -> Sources {
     }
 }
 
-/// The numbers of the constraints of `constraints` `source` can affect.
-fn numbers_holding(constraints: &[Sources], source: &Source) -> Vec<u64> {
-    (0u64..)
-        .zip(constraints)
-        .filter(|(_, read)| read.contains(source))
-        .map(|(number, _)| number)
-        .collect()
-}
-
 /// What `source` can affect, of the constraints `constraints` and the
 /// instances below `below`.
 fn reach_of(source: &Source, constraints: &[Sources], below: &[BelowInstance]) -> Reach {
@@ -1392,81 +1226,6 @@ fn reached_at(source: &Source, instance: &BelowInstance) -> Option<Reached> {
             braces_constraints,
         })
     })
-}
-
-/// The sources of `definition`'s own table, in the order its walk first
-/// meets them: its named unknowns and parameters, the constructor `auto`s
-/// rule F anchors at its members, its subs' placements written `at auto`,
-/// and the `auto`s written as its subs', keyed entries' and connectors'
-/// arguments.
-fn own_sources(definition: &Definition) -> Vec<Source> {
-    let mut sources: Vec<Source> = Vec::new();
-    let mut push = |source: Source| {
-        if !sources.contains(&source) {
-            sources.push(source);
-        }
-    };
-    walk(&definition.members, &mut Vec::new(), &mut |member, _| {
-        if let Some(name) = &member.name {
-            if member.parameter || member.unknown {
-                push(Source::Member(name.clone()));
-            }
-            AutosAt::member(name, &member.constructor_autos)
-                .constructor_sources()
-                .for_each(&mut push);
-            if let Some(At::Auto(_)) = &member.at {
-                push(placement_source(name));
-            }
-        }
-        for below in written_below(member) {
-            for argument in below.arguments {
-                let autos = AutosAt::argument(&below.key, argument);
-                if argument.unknown {
-                    push(autos.whole());
-                }
-                autos.constructor_sources().for_each(&mut push);
-            }
-        }
-    });
-    sources
-}
-
-/// The unknowns of `definition`'s instances, as sources of its own: its
-/// named unknowns, and every `auto` rule F anchors at it.
-fn unknown_sources(definition: &Definition) -> Sources {
-    let mut names = HashSet::new();
-    walk(&definition.members, &mut Vec::new(), &mut |member, _| {
-        if member.unknown
-            && let Some(name) = &member.name
-        {
-            names.insert(name.clone());
-        }
-    });
-    own_sources(definition)
-        .into_iter()
-        .filter(|source| match source {
-            Source::Member(name) => names.contains(name),
-            Source::Auto(_) => true,
-            Source::Writer(_) => false,
-        })
-        .collect()
-}
-
-/// The named sources of `definition`: its named unknowns and parameters, in
-/// walk order, which its braces read bare.
-fn named_sources(definition: &Definition) -> Vec<Source> {
-    let mut sources: Vec<Source> = Vec::new();
-    walk(&definition.members, &mut Vec::new(), &mut |member, _| {
-        if let Some(name) = &member.name
-            && (member.parameter || member.unknown)
-        {
-            let source = Source::Member(name.clone());
-            if !sources.contains(&source) {
-                sources.push(source);
-            }
-        }
-    });
-    sources
 }
 
 mod summaries;

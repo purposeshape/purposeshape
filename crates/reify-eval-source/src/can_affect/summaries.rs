@@ -18,7 +18,8 @@ use std::hash::Hash;
 use reify_core::{PathName, PathStep};
 use reify_ir::CompiledExpr;
 
-use super::{BelowKey, Closures, Pass, Sources, own_sources, written_below};
+use super::{Closures, Pass};
+use crate::affect_sources::{BelowKey, Sources, ordered, own_sources, written_below};
 use crate::definition_list::Definition;
 use crate::guard::Guard;
 use crate::made_reads::{made_value, member_reads, references_in};
@@ -779,23 +780,6 @@ fn holds_instances(definition: &Definition, name: &PathName) -> bool {
                 .unit
                 .is_some_and(|unit| definition.units.get(unit).may_make_instances())
     })
-}
-
-/// `set`, in the order of `order`, then whatever `order` does not hold,
-/// by its text.
-fn ordered(set: &Sources, order: &[Source]) -> Vec<Source> {
-    let mut listed: Vec<Source> = order
-        .iter()
-        .filter(|source| set.contains(*source))
-        .cloned()
-        .collect();
-    let mut rest: Vec<&Source> = set
-        .iter()
-        .filter(|source| !order.contains(source))
-        .collect();
-    rest.sort_by_key(|source| format!("{source:?}"));
-    listed.extend(rest.into_iter().cloned());
-    listed
 }
 
 /// The groups the sets `links` fall into: two items share a group where a
