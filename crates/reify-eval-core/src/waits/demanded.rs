@@ -59,6 +59,20 @@ pub(crate) enum Mark {
     Turn,
     /// Ring-breaking started it again. By O2 it waits again on what it
     /// waited on before, though nothing may wait on it yet.
+    ///
+    /// How long the mark lasts: ring-breaking puts it on each lookup or
+    /// re-check it made to miss, in place of those the last ring-breaking
+    /// marked; it counts only while its node is in progress; and it goes
+    /// when the executor next drops work no demanded path waits on at a
+    /// host call or an event (a request ended, a demand replaced, a budget
+    /// run out, a failure outside the inputs, a reader or a run losing its
+    /// last waiter), or when the next ring-breaking replaces it, whichever
+    /// comes first. This is the lifetime main gave the nodes it started
+    /// again. Under every order of the keys of a ring of three lookups,
+    /// one of them wanted, it starts each body once (scenario 18 of
+    /// docs/prds/evaluation-core-one-cheap-look.md): the marks go at the
+    /// next ring-breaking, which answers the ring, with nothing dropped
+    /// between.
     Restarted,
 }
 
