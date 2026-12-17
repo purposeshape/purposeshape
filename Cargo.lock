@@ -4536,6 +4536,7 @@ name = "reify-eval-core"
 version = "0.1.0"
 dependencies = [
  "imbl",
+ "reify-eval-kind-checks",
  "trybuild",
  "workspace-feature-union",
  "xxhash-rust",
