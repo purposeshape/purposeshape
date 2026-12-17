@@ -5,7 +5,9 @@
 # Blocks:
 #   A — CLI guard: --help exits 0 and prints usage; unknown flag exits 2; a
 #         MISSING sibling scripts/lib_live_refs.sh fails LOUD with exit 2
-#         (wiring error) before argv is parsed (task 5572 review)
+#         (wiring error) before argv is parsed (task 5572 review); --help
+#         runs no command, so its stderr carries no shell diagnostic (A5,
+#         task 8541)
 #   B — fail-open: non-existent --mount dir → exit 0, warn on stderr, gc-script NOT invoked
 #   C — happy path: existing --mount dir → exit 0, gc-script invoked as
 #         reclaim --mount <dir>
@@ -270,6 +272,15 @@ assert "A4: missing sibling lib_live_refs.sh exits 2 (wiring error, not runtime 
     test "$A4_RC" -eq 2
 assert "A4: stderr names the missing library (fail LOUD, not silent)" \
     bash -c 'printf "%s\n" "$1" | grep -qF "lib_live_refs.sh not found"' _ "$A4_ERR"
+
+# A5 (task 8541): --help executes nothing. Mirrors test_warm_lane_gc.sh's A12:
+# _usage is an UNQUOTED heredoc, so an unescaped backtick in its text would run
+# as a command substitution on every --help, and bash reports a failed one as
+# '<script>: line N: <msg>' on stderr. Behaviour only: no help wording is pinned.
+run_sweep --help
+assert "A5: --help exits 0" test "$RC" -eq 0
+assert "A5: --help emits no shell diagnostic (its usage heredoc runs no command)" \
+    bash -c '! printf "%s\n" "$1" | grep -qE ": line [0-9]+: "' _ "$ERR_OUT"
 
 # ──────────────────────────────────────────────────────────────────────────────
 # Block B — fail-open: non-existent --mount dir

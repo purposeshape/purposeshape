@@ -19,7 +19,8 @@
 #       a MISSING sibling scripts/lib_live_refs.sh fails LOUD with exit 2
 #       (wiring error) before argv is parsed (A9, task 5572 review); so does a
 #       missing sibling scripts/lib_lane_seed.sh (A10, task 9611) and
-#       scripts/lib_warm_lane_worktrees.sh (A11, task 8635)
+#       scripts/lib_warm_lane_worktrees.sh (A11, task 8635); --help runs no
+#       command, so its stderr carries no shell diagnostic (A12, task 8541)
 #   B — reset a divergent FREE lane (seed-script invoked with resolved gen path)
 #   C — remove an orphaned-landed clean worktree
 #   D — always-reclaim (task 5326): a DIRTY POOL LANE is now RECLAIMED (reset),
@@ -563,6 +564,16 @@ assert "A11: missing sibling lib_warm_lane_worktrees.sh exits 2 (wiring error, e
     test "$A11_RC" -eq 2
 assert "A11: stderr names the missing worktrees-contract library" \
     bash -c 'printf "%s\n" "$1" | grep -qF "lib_warm_lane_worktrees.sh not found"' _ "$A11_ERR"
+
+# A12 (task 8541): --help executes nothing. _usage is an UNQUOTED heredoc (so
+# $(basename "$0") expands), which also makes any unescaped backtick in its
+# text a command substitution that runs on every --help. Bash reports a failed
+# one as '<script>: line N: <msg>' on stderr, so --help's stderr must carry no
+# such diagnostic. Behaviour only: no help wording is pinned here.
+run_helper --help
+assert "A12: --help exits 0" test "$RC" -eq 0
+assert "A12: --help emits no shell diagnostic (its usage heredoc runs no command)" \
+    bash -c '! printf "%s\n" "$1" | grep -qE ": line [0-9]+: "' _ "$ERR_OUT"
 
 # ──────────────────────────────────────────────────────────────────────────────
 # Block B — reset a divergent FREE lane
