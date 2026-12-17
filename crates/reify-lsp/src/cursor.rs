@@ -7,6 +7,8 @@
 
 pub(crate) mod bindings;
 
+use std::cell::OnceCell;
+
 use reify_ast::{
     ChainDecl, Declaration, Expr, ExprKind, ForallConnectBody, ImportBinding,
     MAX_MEMBER_NESTING_DEPTH, MemberDecl, ParseErrorKind, ParsedModule, walk_all_member_bodies,
@@ -281,7 +283,7 @@ fn value_use_at<'a>(
     offset: usize,
 ) -> Option<CursorTarget<'a>> {
     let value_use = || CursorTarget::ValueUse {
-        binding: match unit.resolve_value_use(offset, bindings, word, source) {
+        binding: match unit.resolve_value_use(offset, bindings, &OnceCell::new(), word, source) {
             Some(Resolution::Own(own)) => ValueBinding::Local(own),
             Some(Resolution::Inherited(inherited)) => ValueBinding::Inherited(inherited),
             None => ValueBinding::ModuleLevel { name: word },

@@ -1,5 +1,6 @@
-//! Single-file rename and occurrence highlight over the local reference set:
-//! the renameability gate, identifier validation, and the WorkspaceEdit /
+//! Single-file rename and occurrence highlight over the reference set of a
+//! value binding (local, or inherited from a conformed same-file trait): the
+//! renameability gate, identifier validation, and the WorkspaceEdit /
 //! DocumentHighlight producers.
 
 use std::collections::HashMap;
@@ -65,11 +66,14 @@ pub(super) fn is_renameable(kind: RefSymbolKind) -> bool {
 /// member rather than shadowing it, and two conformed traits' (or a trait's
 /// and its refinement's) same-named members merge, so each pair is one
 /// member declared twice. A reference set holds the uses of one declaration
-/// only, so renaming it would detach the other. Measured with `reify eval`:
-/// a defaultless requirement renamed apart fails with `missing required
-/// member`, and a defaulted one renamed apart silently stops being
-/// overridden. Find-references still answers for such a member: the refusal
-/// is rename-only.
+/// only, so renaming it would detach the other: a defaultless requirement
+/// renamed apart fails to compile with `missing required member`, which
+/// `rename_refuses_a_member_merged_across_a_conformance_hierarchy` executes,
+/// and a defaulted one renamed apart silently stops being overridden.
+/// [`merged_declarations`](crate::cursor::bindings::BindingUnit::merged_declarations)
+/// says which declarations count as merged, nested ones included.
+/// Find-references still answers for such a member: the refusal is
+/// rename-only.
 ///
 /// The one rename gate for a value binding: [`prepare_rename`] reads it,
 /// [`compute_rename`] through [`prepare_rename`], and the cross-file
@@ -172,9 +176,9 @@ pub fn compute_rename(
 /// each name-token [`SourceSpan`](reify_core::SourceSpan) through [`span_to_range`] into a
 /// [`DocumentHighlight`] tagged [`DocumentHighlightKind::TEXT`] (read/write-agnostic
 /// — this foundation phase does not distinguish read from write occurrences).
-/// Returns `None` when the cursor does not resolve to a local value-member binding
-/// (keywords, literals, builtins, type/structure names, imported symbols),
-/// mirroring the [`compute_rename`] producer split so the boundary invariant has a
+/// Returns `None` when the cursor does not resolve to a value binding, local or
+/// inherited from a conformed same-file trait (keywords, literals, builtins,
+/// type/structure names, imported symbols), mirroring the [`compute_rename`] producer split so the boundary invariant has a
 /// pure unit-test home.
 ///
 /// The PRD's "highlight set == references set restricted to the active document"

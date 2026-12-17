@@ -224,7 +224,16 @@ pub(super) fn reference_set(
         references.push(binding.decl_token);
     }
     references.sort_by_key(|s| s.start);
-    references.dedup();
+    // No token is in the set twice: the member units searched hold disjoint
+    // uses, and a declaration token is never a use. A repeat means a unit or a
+    // use was walked twice, so it fails loudly here rather than being hidden.
+    debug_assert!(
+        references
+            .windows(2)
+            .all(|pair| pair[0].start < pair[1].start),
+        "reference set of `{}` holds a token twice: {references:?}",
+        binding.name
+    );
 
     Some(ReferenceSet {
         name: binding.name.to_string(),
