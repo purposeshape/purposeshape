@@ -13,10 +13,10 @@
 //! `--statuses-file` census), the real binary, and assertions on the process
 //! exit code plus the emitted findings JSON.
 //!
-//! `write_empty_runs_db` and `findings_from_stderr` below are deliberate local
-//! copies of the shared versions, which now live in
-//! `tests/common/cli_fixture.rs` and `tests/common/findings.rs`: they are a
-//! few lines each.
+//! `write_empty_runs_db` and `findings_from_stderr` below duplicate
+//! `tests/common/cli_fixture.rs`'s `write_empty_runs_db` and
+//! `tests/common/findings.rs`'s `parse_findings_from_stderr`. Folding them
+//! onto those is owned by #12347.
 
 mod common;
 

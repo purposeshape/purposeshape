@@ -21,15 +21,8 @@ mod common;
 
 use common::mcp_mock::{Framing, ResultShape, spawn_mock_mcp_on, spawn_mock_mcp_shaped};
 
-/// The breadcrumb literals, shared with `tests/cli_freshness_gate.rs` and
-/// `tests/jcodemunch_live.rs`.
-///
-/// `#[path]` rather than a `common::` re-export: the binaries consume
-/// these with opposite polarity — the tests here assert the literal is
-/// PRESENT in the real binary's stderr, `assert_live_leg` in
-/// `tests/jcodemunch_live.rs` asserts it is ABSENT — and an absence check is
-/// only meaningful against a string the binary can actually emit. See the
-/// module's own header.
+/// The jcodemunch breadcrumb literals. Wired in by `#[path]` like every
+/// consumer's; see the module's own header for why.
 #[path = "common/breadcrumbs.rs"]
 mod breadcrumbs;
 

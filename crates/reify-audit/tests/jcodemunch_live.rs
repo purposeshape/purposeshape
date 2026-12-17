@@ -191,24 +191,14 @@
 
 mod common;
 
-/// The breadcrumb literals, shared with `tests/cli.rs` and
-/// `tests/cli_freshness_gate.rs`.
-///
-/// `#[path]` rather than a `common::` re-export: this module is consumed by
-/// test binaries with opposite polarity (those two assert PRESENCE against
-/// the real binary; `assert_live_leg` below asserts ABSENCE on a live leg),
-/// and the absence direction is only meaningful against a string the binary
-/// can actually emit. See the module's own header.
+/// The jcodemunch breadcrumb literals. Wired in by `#[path]` like every
+/// consumer's; see the module's own header for why.
 #[path = "common/breadcrumbs.rs"]
 mod breadcrumbs;
 
-/// The `tasks.json` record fixtures, shared with `tests/cli.rs` and
-/// `tests/cli_freshness_gate.rs`.
-///
-/// `#[path]` for the same reason as `breadcrumbs` above. P1's eligibility
-/// rules live in `task_json::done_task_fixture`, not here: a fixture that gets
-/// them wrong does not fail, it makes the P1 leg VACUOUS, and that is exactly
-/// the failure mode this file exists to close. See the module's own header.
+/// The `tasks.json` record fixtures. Wired in by `#[path]` like every
+/// consumer's; see the module's own header for why. P1's eligibility rules
+/// live in `task_json::done_task_fixture` (see `write_synthetic_done_task`).
 #[path = "common/task_json.rs"]
 mod task_json;
 
@@ -252,10 +242,11 @@ fn run_reify_audit(args: &[&str]) -> (Option<i32>, Vec<serde_json::Value>, Strin
 
 /// Parse the JSON findings array from binary stderr.
 ///
-/// Local copy of `common/findings.rs`'s `parse_findings_from_stderr`:
-/// searches for the LAST `\n[` in the output (to skip any git-diagnostic
-/// lines that precede the JSON block) and deserializes the JSON from that
-/// position onward.
+/// Duplicates `common/findings.rs`'s `parse_findings_from_stderr`, except
+/// that it does not panic when there is no array (below); folding it onto a
+/// named non-panicking variant there is owned by #12347. Searches for the
+/// LAST `\n[` in the output (to skip any git-diagnostic lines that precede
+/// the JSON block) and deserializes the JSON from that position onward.
 ///
 /// Returns `Vec::new()` when no JSON block is present — this happens when the
 /// binary exits with code 125 (infra/connection error) and only emits a plain
@@ -285,8 +276,13 @@ fn write_empty_tasks_file(dir: &std::path::Path) -> std::path::PathBuf {
     path
 }
 
-/// Create a minimal SQLite `runs.db` in `dir` with just the `events` table
-/// (adapts `common/cli_fixture.rs`'s `write_empty_runs_db`). Returns the path.
+/// Create a minimal SQLite `runs.db` in `dir` with just the `events` table.
+/// Returns the path.
+///
+/// Duplicates `common/cli_fixture.rs`'s `write_empty_runs_db`, and has
+/// already drifted from it: this one is not idempotent. Folding it (and
+/// `write_empty_tasks_file` above) onto `common/cli_fixture.rs` is owned by
+/// #12347.
 fn write_empty_runs_db(dir: &std::path::Path) -> std::path::PathBuf {
     let path = dir.join("runs.db");
     let conn = rusqlite::Connection::open(&path).expect("open runs.db");

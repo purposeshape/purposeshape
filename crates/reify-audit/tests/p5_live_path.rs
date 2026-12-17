@@ -3,7 +3,8 @@
 //!
 //! The `mod p5 { mod tests }` wrapper keeps every test path
 //! `p5::tests::<name>`, so `cargo test -p reify-audit p5::tests` selects the
-//! tests of all five P5 binaries.
+//! tests of this binary and of every other binary that keeps the same
+//! wrapper.
 
 mod common;
 

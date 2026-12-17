@@ -9,24 +9,13 @@ use reify_test_support::test_package;
 
 mod common;
 
-/// The breadcrumb literals, shared with `tests/cli.rs` and
-/// `tests/jcodemunch_live.rs`.
-///
-/// `#[path]` rather than a `common::` re-export: the binaries consume
-/// these with opposite polarity — the tests here assert the literal is
-/// PRESENT in the real binary's stderr, `assert_live_leg` in
-/// `tests/jcodemunch_live.rs` asserts it is ABSENT — and an absence check is
-/// only meaningful against a string the binary can actually emit. See the
-/// module's own header.
+/// The jcodemunch breadcrumb literals. Wired in by `#[path]` like every
+/// consumer's; see the module's own header for why.
 #[path = "common/breadcrumbs.rs"]
 mod breadcrumbs;
 
-/// The `tasks.json` record fixtures, shared with `tests/jcodemunch_live.rs`.
-///
-/// `#[path]` for the same reason as `breadcrumbs` above: two binaries need a
-/// P1-ELIGIBLE record, and a fixture that gets P1's eligibility rules wrong
-/// does not fail — it goes vacuous. Keeping the rules in one module is what
-/// stops the two copies from drifting. See the module's own header.
+/// The `tasks.json` record fixtures. Wired in by `#[path]` like every
+/// consumer's; see the module's own header for why.
 #[path = "common/task_json.rs"]
 mod task_json;
 
