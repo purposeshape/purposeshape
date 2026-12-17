@@ -22,6 +22,12 @@ SETUP_SCRIPT="$REPO_ROOT/scripts/setup-worktree-debug-port.sh"
 }
 source "$SCRIPT_DIR/test_helpers.sh"
 
+# Every mktemp -d below appends to _TMPDIRS; this one trap removes them all.
+# (A per-test `trap ... EXIT` replaces the previous one, leaking all but the
+# last tmpdir.)
+_TMPDIRS=()
+trap 'rm -rf "${_TMPDIRS[@]}"' EXIT
+
 echo "=== setup-worktree-debug-port / allocate_free_port tests ==="
 
 # ============================================================
@@ -107,7 +113,7 @@ echo ""
 echo "--- Test 7: script errors when .mcp.json is missing ---"
 
 _t7_tmpdir=$(mktemp -d)
-trap 'rm -rf "$_t7_tmpdir"' EXIT
+_TMPDIRS+=("$_t7_tmpdir")
 
 # No .mcp.json in the tmpdir — script must fail with a useful message.
 _t7_out=$("$SETUP_SCRIPT" "$_t7_tmpdir" 2>&1) && _t7_rc=0 || _t7_rc=$?
@@ -126,7 +132,7 @@ echo ""
 echo "--- Test 8: script prints a bare integer to stdout only ---"
 
 _t8_tmpdir=$(mktemp -d)
-trap 'rm -rf "$_t8_tmpdir"' EXIT
+_TMPDIRS+=("$_t8_tmpdir")
 
 cp "$REPO_ROOT/.mcp.json" "$_t8_tmpdir/.mcp.json"
 
@@ -179,7 +185,7 @@ echo ""
 echo "--- Test 11: valid REIFY_DEBUG_PORT is honored ---"
 
 _t11_tmpdir=$(mktemp -d)
-trap 'rm -rf "$_t11_tmpdir"' EXIT
+_TMPDIRS+=("$_t11_tmpdir")
 cp "$REPO_ROOT/.mcp.json" "$_t11_tmpdir/.mcp.json"
 
 _t11_stdout=$(REIFY_DEBUG_PORT=4500 "$SETUP_SCRIPT" "$_t11_tmpdir" 2>/dev/null)
@@ -195,7 +201,7 @@ echo ""
 echo "--- Test 12: empty REIFY_DEBUG_PORT falls back to allocation ---"
 
 _t12_tmpdir=$(mktemp -d)
-trap 'rm -rf "$_t12_tmpdir"' EXIT
+_TMPDIRS+=("$_t12_tmpdir")
 cp "$REPO_ROOT/.mcp.json" "$_t12_tmpdir/.mcp.json"
 
 _t12_stdout=$(REIFY_DEBUG_PORT="" "$SETUP_SCRIPT" "$_t12_tmpdir" 2>/dev/null)
@@ -210,7 +216,7 @@ echo ""
 echo "--- Test 13: non-digit REIFY_DEBUG_PORT falls back to allocation ---"
 
 _t13_tmpdir=$(mktemp -d)
-trap 'rm -rf "$_t13_tmpdir"' EXIT
+_TMPDIRS+=("$_t13_tmpdir")
 cp "$REPO_ROOT/.mcp.json" "$_t13_tmpdir/.mcp.json"
 
 _t13_stdout=$(REIFY_DEBUG_PORT="abc" "$SETUP_SCRIPT" "$_t13_tmpdir" 2>/dev/null)
@@ -225,7 +231,7 @@ echo ""
 echo "--- Test 14: whitespace-padded REIFY_DEBUG_PORT falls back (strict, no strip) ---"
 
 _t14_tmpdir=$(mktemp -d)
-trap 'rm -rf "$_t14_tmpdir"' EXIT
+_TMPDIRS+=("$_t14_tmpdir")
 cp "$REPO_ROOT/.mcp.json" "$_t14_tmpdir/.mcp.json"
 
 _t14_stdout=$(REIFY_DEBUG_PORT=" 4500 " "$SETUP_SCRIPT" "$_t14_tmpdir" 2>/dev/null)
@@ -240,7 +246,7 @@ echo ""
 echo "--- Test 15: REIFY_DEBUG_PORT=0 (out-of-range) falls back ---"
 
 _t15_tmpdir=$(mktemp -d)
-trap 'rm -rf "$_t15_tmpdir"' EXIT
+_TMPDIRS+=("$_t15_tmpdir")
 cp "$REPO_ROOT/.mcp.json" "$_t15_tmpdir/.mcp.json"
 
 _t15_stdout=$(REIFY_DEBUG_PORT="0" "$SETUP_SCRIPT" "$_t15_tmpdir" 2>/dev/null)
@@ -255,7 +261,7 @@ echo ""
 echo "--- Test 16: REIFY_DEBUG_PORT=70000 (out-of-range) falls back ---"
 
 _t16_tmpdir=$(mktemp -d)
-trap 'rm -rf "$_t16_tmpdir"' EXIT
+_TMPDIRS+=("$_t16_tmpdir")
 cp "$REPO_ROOT/.mcp.json" "$_t16_tmpdir/.mcp.json"
 
 _t16_stdout=$(REIFY_DEBUG_PORT="70000" "$SETUP_SCRIPT" "$_t16_tmpdir" 2>/dev/null)
@@ -271,7 +277,7 @@ echo ""
 echo "--- Test 17: git skip-worktree is set after patching ---"
 
 _t17_tmpdir=$(mktemp -d)
-trap 'rm -rf "$_t17_tmpdir"' EXIT
+_TMPDIRS+=("$_t17_tmpdir")
 
 # Set up a throwaway git repo.
 git -C "$_t17_tmpdir" init -q
@@ -296,7 +302,7 @@ echo ""
 echo "--- Test 18: script succeeds outside a git work tree (no-op) ---"
 
 _t18_tmpdir=$(mktemp -d)
-trap 'rm -rf "$_t18_tmpdir"' EXIT
+_TMPDIRS+=("$_t18_tmpdir")
 cp "$REPO_ROOT/.mcp.json" "$_t18_tmpdir/.mcp.json"
 
 # _t18_tmpdir is not a git repo — skip-worktree step should be a guarded no-op.
@@ -305,6 +311,94 @@ _t18_rc=0
 
 assert "script succeeds (rc=0) outside a git work tree" \
     bash -c '[ "$1" -eq 0 ]' _ "$_t18_rc"
+
+# ============================================================
+# Part 6: committed .mcp.json: the session URL and the provisioned port agree
+# ============================================================
+#
+# _session_reify_debug_url <mcp.json>
+#   Models how Claude Code builds the reify-debug URL from .mcp.json and the
+#   CURRENT environment (measured on CLI 2.1.347): each ${NAME} / ${NAME:-DEFAULT}
+#   becomes os.environ[NAME] when NAME is SET, even when it is empty; otherwise
+#   DEFAULT. With no default and NAME unset it exits non-zero. Prints the URL.
+_session_reify_debug_url() {
+    python3 -I - "$1" <<'PY'
+import json
+import os
+import re
+import sys
+
+with open(sys.argv[1], encoding="utf-8") as fh:
+    url = json.load(fh)["mcpServers"]["reify-debug"]["url"]
+
+missing = []
+
+
+def _expand(m):
+    name, default = m.group(1), m.group(2)
+    if name in os.environ:
+        return os.environ[name]
+    if default is not None:
+        return default
+    missing.append(name)
+    return ""
+
+
+out = re.sub(r"\$\{([A-Za-z_][A-Za-z0-9_]*)(?::-([^}]*))?\}", _expand, url)
+if missing:
+    sys.stderr.write("unset, no default: %s\n" % ", ".join(missing))
+    sys.exit(1)
+print(out)
+PY
+}
+
+# The working-tree file: it is what the CLI reads.
+_P6_MCP="$REPO_ROOT/.mcp.json"
+
+echo ""
+echo "--- Test 19: REIFY_DEBUG_PORT=4500 → the session URL names :4500 ---"
+
+_t19_url=$(REIFY_DEBUG_PORT=4500 _session_reify_debug_url "$_P6_MCP" 2>&1) || true
+
+assert "REIFY_DEBUG_PORT=4500 expands the url to http://127.0.0.1:4500/mcp (got: $_t19_url)" \
+    bash -c '[ "$1" = "http://127.0.0.1:4500/mcp" ]' _ "$_t19_url"
+
+echo ""
+echo "--- Test 20: REIFY_DEBUG_PORT unset → the session URL names :3939 ---"
+
+# 3939 is what reify-gui binds when the variable is unset
+# (debug_protocol.rs DEFAULT_DEBUG_PORT; run-gui-dev.sh's default).
+_t20_url=$(unset REIFY_DEBUG_PORT; _session_reify_debug_url "$_P6_MCP" 2>&1) || true
+
+assert "unset REIFY_DEBUG_PORT expands the url to http://127.0.0.1:3939/mcp (got: $_t20_url)" \
+    bash -c '[ "$1" = "http://127.0.0.1:3939/mcp" ]' _ "$_t20_url"
+
+echo ""
+echo "--- Test 21: round trip: the script's port, exported, is the session URL's port ---"
+
+_t21_tmpdir=$(mktemp -d)
+_TMPDIRS+=("$_t21_tmpdir")
+cp "$REPO_ROOT/.mcp.json" "$_t21_tmpdir/.mcp.json"
+
+_t21_port=$(env -u REIFY_DEBUG_PORT "$SETUP_SCRIPT" "$_t21_tmpdir" 2>/dev/null) || true
+
+assert "script prints a port (got: $_t21_port)" \
+    bash -c '[[ "$1" =~ ^[1-9][0-9]*$ ]]' _ "$_t21_port"
+
+_t21_url=$(REIFY_DEBUG_PORT="$_t21_port" _session_reify_debug_url "$_P6_MCP" 2>&1) || true
+
+assert "REIFY_DEBUG_PORT=<script port> expands the url to http://127.0.0.1:$_t21_port/mcp (got: $_t21_url)" \
+    bash -c '[ "$1" = "http://127.0.0.1:$2/mcp" ]' _ "$_t21_url" "$_t21_port"
+
+echo ""
+echo "--- Test 22: committed .mcp.json keeps its sibling entries ---"
+
+assert "fused-memory and escalation entries are present in .mcp.json" \
+    python3 -I -c '
+import json, sys
+servers = json.load(open(sys.argv[1], encoding="utf-8"))["mcpServers"]
+sys.exit(0 if {"fused-memory", "escalation"} <= set(servers) else 1)
+' "$_P6_MCP"
 
 # ============================================================
 # Summary
