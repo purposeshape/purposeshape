@@ -1,5 +1,6 @@
     use super::*;
     use super::test_support::*;
+    use super::kinematic::try_eval_kinematic_query;
     use super::pose::compose_pose_chain;
     use super::query::{
         is_geometry_consumer_call, rewrite_geometry_queries, try_eval_conformance_query,
@@ -11865,7 +11866,7 @@
         values.insert(snap_cell, snapshot);
         let mut diagnostics: Vec<Diagnostic> = Vec::new();
 
-        let result = super::try_eval_kinematic_query(
+        let result = try_eval_kinematic_query(
             &expr,
             &named_steps,
             &values,
@@ -12028,7 +12029,7 @@
         values.insert(snap_cell, snapshot);
         let mut diagnostics: Vec<Diagnostic> = Vec::new();
 
-        let result = super::try_eval_kinematic_query(
+        let result = try_eval_kinematic_query(
             &expr,
             &named_steps,
             &values,
@@ -12245,7 +12246,7 @@
         values.insert(snap_cell, snapshot);
         let mut diagnostics: Vec<Diagnostic> = Vec::new();
 
-        let _ = super::try_eval_kinematic_query(
+        let _ = try_eval_kinematic_query(
             &expr,
             &named_steps,
             &values,
@@ -12367,7 +12368,7 @@
         let mut diagnostics: Vec<Diagnostic> = Vec::new();
         let named_steps: HashMap<String, reify_ir::KernelHandle> = HashMap::new();
 
-        let result = super::try_eval_kinematic_query(
+        let result = try_eval_kinematic_query(
             &expr,
             &named_steps,
             &values,
@@ -12539,7 +12540,7 @@
         };
 
         let mut diagnostics: Vec<Diagnostic> = Vec::new();
-        let result = super::try_eval_kinematic_query(
+        let result = try_eval_kinematic_query(
             &expr,
             &named_steps,
             &values,
@@ -12735,7 +12736,7 @@
         };
 
         let mut diagnostics: Vec<Diagnostic> = Vec::new();
-        let result = super::try_eval_kinematic_query(
+        let result = try_eval_kinematic_query(
             &expr,
             &named_steps,
             &values,

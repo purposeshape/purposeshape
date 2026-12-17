@@ -50,6 +50,7 @@ pub(crate) mod symbolic_cell_mint;
 pub(crate) mod args;
 pub(crate) mod pose;
 pub(crate) mod query;
+pub(crate) mod kinematic;
 
 /// Canonicalize sub-handle `kernel_handle` ids into the canonical edge/face
 /// order: ascending `kernel_handle` id, deduplicated. The single
