@@ -6142,6 +6142,27 @@ pub enum DiagnosticCode {
     ///
     /// Severity: Error.
     CostRobustnessTradeoffNotAccepted,
+    /// Origin: the second output, `reify-eval-source`
+    /// (docs/prds/instances-on-the-core.md, section 5.7, the table of what a
+    /// sub's braces may hold, row `name = expr`; decision D10(g) for the call
+    /// form).
+    ///
+    /// Emitted for each argument a single sub or a keyed entry writes, in a
+    /// sub's call form or in the braces, guarded or not, that names no
+    /// parameter of the instance's definition: a name the definition does not
+    /// declare, or one it declares as a member that is no `param` (a `let`, a
+    /// typed `let` written `auto` included, a sub, a port). A parameter
+    /// declared under a guard is a parameter: an argument to it where it is
+    /// absent is the verdict on arguments' to answer (D10(a)). An unknown
+    /// named argument of a constructor call is `CtorUnknownField`, and of a
+    /// purpose line `PurposeArgumentUnknown`.
+    ///
+    /// Canonical message: ``"the sub `<sub>` gives an argument to `<name>`,
+    /// which is not a parameter of `<Definition>`"``, labelled at the
+    /// argument's value.
+    ///
+    /// Severity: Error.
+    SubArgumentNamesNoParameter,
     /// Origin: `reify_ast::ParseErrorKind::Syntax` (task #8742). A parse error the
     /// lowering reported with no more specific kind.
     ParseSyntaxError,
