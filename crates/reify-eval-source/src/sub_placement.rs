@@ -1,9 +1,12 @@
 //! A single sub's placement, `sub b : T at pose` (PRD 5.2): the unit of
 //! its pose, compiled in the sub's own scope with no expected type, as the
 //! existing compile compiles it, or, written `at auto`, an unknown of the
-//! declarer, which has no unit; the seed parameters of `at auto(..)` are
-//! the solve's (#10610) and are not lowered here. A list or keyed sub is
-//! placed per element, which is out of scope, so `at` on one is an error.
+//! declarer, which has no unit. How that `auto` is written, its `free` mark
+//! and each `name = expr` parameter of `auto(..)`, is carried for leaf φ
+//! (#11860), which alone reads it (PRD solve-on-the-core 5.3): a parameter's
+//! unit is compiled as a pose is, and no relation, cell or walk reads it. A
+//! list or keyed sub is placed per element, which is out of scope, so `at`
+//! on one is an error.
 
 use reify_ast::SubDecl;
 use reify_core::{Diagnostic, DiagnosticCode, DiagnosticLabel};
@@ -11,21 +14,41 @@ use reify_core::{Diagnostic, DiagnosticCode, DiagnosticLabel};
 use crate::table_collections::list_or_keyed;
 use crate::unit::{Reader, UnitScope, UnitSink};
 use crate::unit_id::UnitId;
-use crate::written_auto::is_auto;
+use crate::written_auto;
 
 /// Where a single sub is placed.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum At {
     /// At the value of its pose, this unit; `None` where no unit is built,
     /// at or below an alternative.
     Pose(Option<UnitId>),
-    /// Where the solve decides: an unknown of the declarer.
-    Auto,
+    /// Where the solve decides: an unknown of the declarer, written as this
+    /// says.
+    Auto(WrittenAuto),
 }
 
-/// Where `sub` is placed, its pose compiled in `own` when there is one, in
-/// the braces of the sub `braces_of` when given; `None` for a sub written
-/// with no `at`, and for a list or keyed one, which is reported.
+/// How a placement's `auto` is written.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct WrittenAuto {
+    /// Whether it is written `auto(free)`.
+    pub free: bool,
+    /// Each `name = expr` it is written with, in written order.
+    pub parameters: Vec<AutoParameter>,
+}
+
+/// One `name = expr` parameter of a placement's `auto(..)`.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct AutoParameter {
+    pub name: String,
+    /// The unit of its expression, compiled in the sub's own scope as a
+    /// pose is; `None` where no unit is built, at or below an alternative.
+    pub unit: Option<UnitId>,
+}
+
+/// Where `sub` is placed, its pose, or its `auto`'s parameters, compiled in
+/// `own` when there is one, in the braces of the sub `braces_of` when
+/// given; `None` for a sub written with no `at`, and for a list or keyed
+/// one, which is reported.
 pub(crate) fn lower(
     sub: &SubDecl,
     own: Option<&UnitScope<'_, '_>>,
@@ -48,13 +71,24 @@ pub(crate) fn lower(
         );
         return None;
     }
-    if is_auto(pose) {
-        return Some(At::Auto);
+    let reader = || Reader::Placement(sub.name.clone()).written_in(braces_of);
+    if let Some(form) = written_auto::form(pose) {
+        let parameters = form
+            .parameters
+            .iter()
+            .map(|(name, value)| AutoParameter {
+                name: name.clone(),
+                unit: own.map(|own| own.unit(value, None, reader(), diagnostics, sink)),
+            })
+            .collect();
+        return Some(At::Auto(WrittenAuto {
+            free: form.free,
+            parameters,
+        }));
     }
-    let reader = Reader::Placement(sub.name.clone()).written_in(braces_of);
-    Some(At::Pose(
-        own.map(|own| own.unit(pose, None, reader, diagnostics, sink)),
-    ))
+    Some(At::Pose(own.map(|own| {
+        own.unit(pose, None, reader(), diagnostics, sink)
+    })))
 }
 
 #[cfg(test)]
@@ -120,6 +154,10 @@ mod tests {
             .map(|parameter| parameter.name.as_str())
             .collect();
         assert_eq!(names, ["seed"]);
+        assert!(
+            seeded.parameters[0].unit.is_some(),
+            "a parameter's expression is compiled as a pose is: {seeded:?}"
+        );
         assert!(
             matches!(at(table, "d"), Some(At::Pose(Some(_)))),
             "{:?}",

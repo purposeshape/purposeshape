@@ -320,9 +320,9 @@ fn own_units(member: &Member) -> impl Iterator<Item = UnitId> {
 /// what reading the sub reads: the placement is a cell of the declarer, not
 /// of the sub's instance.
 fn placement_unit(member: &Member) -> Option<UnitId> {
-    match member.at {
-        Some(At::Pose(unit)) => unit,
-        Some(At::Auto) | None => None,
+    match &member.at {
+        Some(At::Pose(unit)) => *unit,
+        Some(At::Auto(_)) | None => None,
     }
 }
 

@@ -129,7 +129,7 @@ pub(crate) fn of_member(
                 .map(|auto| unknown(own.site(auto), None))
         })
         .collect();
-    if let Some(At::Auto) = member.at {
+    if let Some(At::Auto(_)) = member.at {
         unknowns.push(unknown(AutosAt::placement_of(name), None));
     }
     let at = step_map::member(name);
