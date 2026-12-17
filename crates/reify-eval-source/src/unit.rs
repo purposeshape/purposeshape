@@ -545,9 +545,9 @@ impl<'d> WrittenInstance<'d> {
     pub(crate) fn named_assignments(
         &self,
     ) -> impl Iterator<Item = (&'d str, &'d Expr, Option<&'d WhereClause>)> + '_ {
-        self.assignments.iter().filter_map(|&(path, value, guard)| {
-            Some((path.as_name()?.name.as_str(), value, guard))
-        })
+        self.assignments
+            .iter()
+            .filter_map(|&(path, value, guard)| Some((path.as_name()?.name.as_str(), value, guard)))
     }
 
     /// The `k` of each guard the braces write.
@@ -565,7 +565,8 @@ impl<'d> WrittenInstance<'d> {
 /// parameter. An argument written `auto` is marked an unknown and has no
 /// unit. An assignment's guard is numbered among the braces' guards, and its
 /// condition, a `Bool`, compiles in `braces` too. With no scope, the
-/// arguments and guards are listed with no unit.
+/// arguments and guards are listed with no unit. An assignment written by
+/// path is reported as not built yet, and lists no argument.
 pub(crate) fn instance_arguments<'t>(
     written: &WrittenInstance<'_>,
     call: Option<&UnitScope<'_, '_>>,
@@ -582,6 +583,11 @@ pub(crate) fn instance_arguments<'t>(
         diagnostics,
         sink,
     );
+    for &(path, _, _) in &written.assignments {
+        if path.as_name().is_none() {
+            diagnostics.push(path_not_built(path, written.of));
+        }
+    }
     let braces_guards = written.braces_guards();
     for (parameter, value, guard) in written.named_assignments() {
         let reader = argument_reader(parameter, written.of);
@@ -617,6 +623,17 @@ pub(crate) fn instance_arguments<'t>(
         });
     }
     arguments
+}
+
+/// The report that the assignment `path`, written by path in the braces of
+/// `of`, is an argument this output does not build yet: it lists no
+/// argument for it, neither the path nor any hop of it.
+fn path_not_built(path: &AssignmentPath, of: &str) -> Diagnostic {
+    Diagnostic::error(format!(
+        "`{path}` in the braces of `{of}`: an argument written by path is not built yet (#12085)"
+    ))
+    .with_code(DiagnosticCode::PathArgumentNotBuilt)
+    .with_label(DiagnosticLabel::new(path.span(), "written by path"))
 }
 
 /// The arguments written in the parentheses of a call `of` writes, each

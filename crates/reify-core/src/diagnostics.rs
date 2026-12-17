@@ -6176,6 +6176,20 @@ pub enum DiagnosticCode {
     ///
     /// Severity: Error.
     SubArgumentNamesNoParameter,
+    /// Origin: the second output, `reify-eval-source`
+    /// (docs/prds/solve-on-the-core.md leaf ψ₂; the path argument is leaf
+    /// ψ₃, #12085).
+    ///
+    /// Emitted for an assignment in a sub's braces, or in a keyed entry's,
+    /// whose name is a path of two or more names (`sub m : Mid { leaf.t =
+    /// auto }`). No argument is listed for it, neither the path nor any hop
+    /// of it.
+    ///
+    /// Canonical message: ``"`<path>` in the braces of `<sub>`: an argument
+    /// written by path is not built yet (#12085)"``, labelled at the path.
+    ///
+    /// Severity: Error.
+    PathArgumentNotBuilt,
     /// Origin: `reify_ast::ParseErrorKind::Syntax` (task #8742). A parse error the
     /// lowering reported with no more specific kind.
     ParseSyntaxError,
