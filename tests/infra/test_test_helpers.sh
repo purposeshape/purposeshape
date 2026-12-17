@@ -194,7 +194,12 @@ fi
 # amendment).
 BROKEN_TMPDIR=/dev/null/nope
 
-# Reads the captured sub-shell output on stdin. Matches the forced template
+# Takes the captured sub-shell output as its ONE argument and greps it through
+# a here-string, never a pipe: grep -q exits at its first match, so under this
+# suite's pipefail a still-writing producer's SIGPIPE turns a present needle
+# into 141, i.e. "absent" (task 12357). Any other arity is refused with rc 2,
+# so a reintroduced piped call fails loudly instead of reading stdin and
+# flaking. Matches the forced template
 # PATH ($BROKEN_TMPDIR), not the bare word "mktemp" and not mktemp's English
 # message text ("failed to create file..."): Test (l4) below proved the bare
 # word is inert -- it self-matches an assert *description* that merely
@@ -205,7 +210,11 @@ BROKEN_TMPDIR=/dev/null/nope
 # quote glyphs. Tying the needle to $BROKEN_TMPDIR also keeps needle and
 # forcing-mechanism in lockstep. Task 6363 amendment.
 mktemp_failure_observed() {
-    grep -qF -- "$BROKEN_TMPDIR"
+    if [ "$#" -ne 1 ]; then
+        echo "mktemp_failure_observed: takes the captured output as its one argument (got $# args)" >&2
+        return 2
+    fi
+    grep -qF -- "$BROKEN_TMPDIR" <<<"$1"
 }
 
 echo ""
@@ -244,7 +253,7 @@ fi
 # captured above by the outer `2>&1`), so the three checks just above are
 # known to have exercised the fallback path and not a mktemp-succeeded path
 # that happens to look the same.
-if echo "$mtf_out" | mktemp_failure_observed; then
+if mktemp_failure_observed "$mtf_out"; then
     check "assert survives mktemp failure: sub-shell's mktemp genuinely failed (non-vacuity)" "true"
 else
     check "assert survives mktemp failure: sub-shell's mktemp genuinely failed (non-vacuity) (got: $mtf_out)" "false"
@@ -309,7 +318,7 @@ else
     check "assert FAIL under mktemp failure: no captured-output dump is attempted (no tmpfile exists)" "true"
 fi
 
-if echo "$mtf_fail_out" | mktemp_failure_observed; then
+if mktemp_failure_observed "$mtf_fail_out"; then
     check "assert FAIL under mktemp failure: sub-shell's mktemp genuinely failed (non-vacuity)" "true"
 else
     check "assert FAIL under mktemp failure: sub-shell's mktemp genuinely failed (non-vacuity) (got: $mtf_fail_out)" "false"
@@ -408,13 +417,13 @@ _l4_ok_out=$(bash -c "
     test_summary
 " 2>&1) || true
 
-if echo "$_l4_broken_out" | mktemp_failure_observed; then
+if mktemp_failure_observed "$_l4_broken_out"; then
     check "mktemp_failure_observed: fires on a genuinely mktemp-broken run" "true"
 else
     check "mktemp_failure_observed: fires on a genuinely mktemp-broken run (got: $_l4_broken_out)" "false"
 fi
 
-if echo "$_l4_ok_out" | mktemp_failure_observed; then
+if mktemp_failure_observed "$_l4_ok_out"; then
     check "mktemp_failure_observed: stays quiet on a genuinely mktemp-working run (got: $_l4_ok_out)" "false"
 else
     check "mktemp_failure_observed: stays quiet on a genuinely mktemp-working run" "true"
@@ -432,7 +441,7 @@ fi
 printf -v _l4_tail '%*s' 1048576 ''
 _l4_big_out="$_l4_broken_out"$'\n'"$_l4_tail"
 _l4_big_rc=0
-echo "$_l4_big_out" | mktemp_failure_observed || _l4_big_rc=$?
+mktemp_failure_observed "$_l4_big_out" || _l4_big_rc=$?
 check "mktemp_failure_observed: fires when the needle on line 1 is followed by more output than a pipe holds (rc=$_l4_big_rc want 0)" "$([ "$_l4_big_rc" -eq 0 ] && echo true || echo false)"
 
 # (b) A piped call with no argument is refused, not silently read from stdin.
