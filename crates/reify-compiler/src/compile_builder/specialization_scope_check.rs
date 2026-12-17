@@ -871,6 +871,61 @@ structure S {
         );
     }
 
+    /// A specialization scope inside a `structure def` nested in a purpose is
+    /// walked like one in a top-level structure.
+    ///
+    /// The purpose's own body is empty, so only the nested structures can reach
+    /// the walker. Two nested structures, so a first-structure-only fix fails.
+    #[test]
+    fn validate_module_reports_forbidden_decls_in_structures_nested_in_a_purpose() {
+        let source = r#"
+purpose Explore() {
+    structure def A {
+        sub a : Foo { param q : Real = 1 }
+    }
+    structure def B {
+        sub b : Foo { port r : MyPort }
+    }
+}
+"#;
+        let (parsed, diagnostics) = parse_and_validate(source);
+        match parsed.declarations.as_slice() {
+            [Declaration::Purpose(p)] => {
+                assert_eq!(
+                    p.structures.len(),
+                    2,
+                    "NON-VACUITY: the purpose must hold both nested structures, got {:#?}",
+                    p.structures
+                );
+                assert!(
+                    p.members.is_empty(),
+                    "NON-VACUITY: the purpose's own body must be empty, got {:#?}",
+                    p.members
+                );
+            }
+            other => panic!("expected exactly one Purpose declaration, got {other:#?}"),
+        }
+        assert_eq!(
+            diagnostics.len(),
+            2,
+            "expected one diagnostic per nested structure, got: {diagnostics:?}"
+        );
+        for d in &diagnostics {
+            assert_eq!(d.severity, Severity::Error);
+            assert_eq!(d.code, Some(DiagnosticCode::SpecializationForbiddenDecl));
+        }
+        assert!(
+            diagnostics[0].message.contains("'param'") && diagnostics[0].message.contains("'q'"),
+            "first diagnostic must be the first structure's param, got: {:?}",
+            diagnostics[0].message
+        );
+        assert!(
+            diagnostics[1].message.contains("'port'") && diagnostics[1].message.contains("'r'"),
+            "second diagnostic must be the second structure's port, got: {:?}",
+            diagnostics[1].message
+        );
+    }
+
     // ── root-finding congruence: match-arm decl groups ───────────────────────
 
     /// A specialization scope declared inside a top-level `match` arm is found,
