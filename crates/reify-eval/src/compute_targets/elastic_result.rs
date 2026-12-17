@@ -139,10 +139,20 @@ pub(crate) fn build_elastic_result(parts: &ElasticResultParts) -> Value {
 /// only: the tet arm writes every derivative channel and `shell_channels`
 /// `Undef`, the shell arm `displacement` and the derivative channels. The
 /// two optional estimates are `none` when no a-posteriori estimate was made.
-/// `frame` is `Undef` on every arm, the persisted replay included; #7884 owns
-/// moving that not-applicable `Undef` to `none`. `convergence_status` is the
-/// success-asserting `Converged` with a zero final indicator on every
-/// non-adaptive or declined solve, which #8266 owns.
+/// `frame` is `Undef` on every arm, the persisted replay included, for two
+/// different reasons. On the tet arm it is not applicable: tet stress is
+/// already global Cartesian, and #7884 owns moving that `Undef` to `none`. On
+/// the shell arm the value exists but is dropped. The solve computes the
+/// per-element local→global frames (reify-compute-contract
+/// `ShellChannels.frame`), but `elastic_static::shell_channels_to_value`
+/// builds the `ShellStress` without them, and the persisted replay stores no
+/// frames. The "task θ" the shell arm's comment names was #3598, which has
+/// landed, so no live task surfaces them. Follow-up ticket
+/// tkt_0RY7TWRA25BCV6YVTVNF3HARCD, filed by #7101, asks for one, together
+/// with correcting `solver_elastic.ri`'s claim that the engine populates the
+/// shell frame. `convergence_status` is the success-asserting `Converged`
+/// with a zero final indicator on every non-adaptive or declined solve, which
+/// #8266 owns.
 #[rustfmt::skip]
 #[cfg_attr(not(test), expect(dead_code, reason = "gate-only (D2): read by its partition test and the PVAC gate, never by production code"))]
 // G-allow: gate-only declaration (D2), consumed by elastic_result's every_elastic_result_disposition_declaration_holds via compute_targets::test_support::assert_declarations_hold and by the PVAC gate (#7102)
@@ -166,7 +176,7 @@ pub(crate) const SOLVER_ELASTIC_STATIC_ELASTIC_RESULT_DISPOSITIONS: FieldDisposi
         "global_relative_energy_error",
     ],
     degraded: &[
-        DegradedField { field: "frame", reason: "tet stress is already global Cartesian and the shell arm keeps its per-element local frames in ShellChannels, so no arm writes a top-level frame", upgrade: None },
+        DegradedField { field: "frame", reason: "tet stress is already global Cartesian, and the shell arm drops the per-element local frames its solve computes before the value is built", upgrade: None },
     ],
     allowlisted: &[
         AllowlistedField { field: "convergence_status", owner: 8266 },
