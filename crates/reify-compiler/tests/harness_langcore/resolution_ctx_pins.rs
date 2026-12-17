@@ -192,3 +192,22 @@ fn trait_assoc_fn_option_enum_signature_matches_conformer_override() {
     );
     assert_eq!(diagnostics(&module), vec![]);
 }
+
+/// Reproducer for defect `followup:8643:f0748d68c59e8957`.
+///
+/// The trait-let form of row 12, injected into a conformer that does not redeclare it.
+/// Before #12211 the trait's `Option<E>` lowered to `Type::Error`, and the conformance
+/// default injection passed it to `type_compat::type_compatible` as the expected type,
+/// which panics a debug build in that function's expected-side debug_assert. Its `none`
+/// value must also take the declared `Option<E>`, or the injection's annotation check
+/// reports a false mismatch against `Option<Real>`.
+#[test]
+fn trait_option_enum_let_default_is_injected_resolved() {
+    let module = compile_source_with_stdlib(
+        "enum E { A, B }\n\
+         trait T { let m : Option<E> = none }\n\
+         structure def S : T { }\n",
+    );
+    assert_eq!(diagnostics(&module), vec![]);
+    assert_eq!(member_cell_type(&module, "S", "m"), option_of_enum("E"));
+}

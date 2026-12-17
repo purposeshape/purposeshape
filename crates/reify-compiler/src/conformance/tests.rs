@@ -799,6 +799,73 @@ fn unannotated_trait_let_with_warning_only_compile_is_injected() {
     );
 }
 
+/// The one cell conformance injected for `member`, asserted to be of `kind`, to carry
+/// an `Option` type, and to carry a default whose type is that same declared type:
+/// a `none` default takes the declared `Option<T>` of the member it initialises.
+fn assert_injected_none_default_takes_declared_type(
+    run: &ConformanceRun,
+    member: &str,
+    kind: ValueCellKind,
+) {
+    let cells = injected_named(run, member);
+    assert_eq!(cells.len(), 1, "got: {:?}", run.injected_cells);
+    let cell = cells[0];
+    assert_eq!(cell.kind, kind);
+    assert!(
+        matches!(cell.cell_type, Type::Option(_)),
+        "the injected cell keeps its declared Option type; got: {:?}",
+        cell.cell_type
+    );
+    let default_expr = cell
+        .default_expr
+        .as_ref()
+        .expect("the trait's `none` default must travel with the injected cell");
+    assert_eq!(
+        default_expr.result_type, cell.cell_type,
+        "`none` must take the member's declared Option type, not Option<Real>"
+    );
+}
+
+/// An annotated trait `let` whose value is `none` is injected with the `none` typed
+/// by the annotation, so the annotation check has nothing to report. Without the
+/// retype, `none` compiles as `Option<Real>` and the check reports a false
+/// `type mismatch for trait let`.
+#[test]
+fn trait_let_none_default_takes_its_annotated_option_type() {
+    let run = conform_source(
+        r"
+            trait T { let m : Option<Length> = none }
+            structure def S : T {}
+            ",
+    );
+
+    assert!(
+        run.diagnostics.is_empty(),
+        "expected no diagnostics; got: {:?}",
+        run.diagnostics
+    );
+    assert_injected_none_default_takes_declared_type(&run, "m", ValueCellKind::Let);
+}
+
+/// A trait `param` whose default is `none` is injected with the `none` typed by the
+/// param's declared type, as the same member written on the structure would be.
+#[test]
+fn trait_param_none_default_takes_its_declared_option_type() {
+    let run = conform_source(
+        r"
+            trait T { param m : Option<Length> = none }
+            structure def S : T {}
+            ",
+    );
+
+    assert!(
+        run.diagnostics.is_empty(),
+        "expected no diagnostics; got: {:?}",
+        run.diagnostics
+    );
+    assert_injected_none_default_takes_declared_type(&run, "m", ValueCellKind::Param);
+}
+
 // --- assoc fns (task 3939 δ): requirement matching and the dispatch table ---
 
 /// A required associated function that the conforming structure does not
