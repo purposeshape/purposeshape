@@ -125,7 +125,6 @@ impl fmt::Display for Check {
 pub enum Grade {
     Defect,
     NotItsOwnRule,
-    Question,
     TheChecks,
     TheEngines,
 }
@@ -139,10 +138,6 @@ impl fmt::Display for Grade {
                  view); the view does not keep the requirement that it supposes only places \
                  that read its opener, so no claim is made that the answer expected is \
                  ratified meaning"
-            }
-            Grade::Question => {
-                "a question for the project owner: the contract does not state this \
-                 direction of the flag, and no definition of \"depended\" is ratified"
             }
             Grade::TheChecks => {
                 "a fault of the check's own bound: what the family expects of the edited \
@@ -162,12 +157,14 @@ impl fmt::Display for Grade {
 /// What a failure of `check` is, in a family of `kind`. A solve family's
 /// view keeps the requirement that it supposes only places that read its
 /// opener, so there a wrong answer is a defect; a probe family's does
-/// not.
+/// not. A wrong flag (K3, K4) is a defect in both: contract 6, "What
+/// "depended" means", says the core gives flags by the same rule under a
+/// view that breaks the requirement.
 pub fn grade(check: Check, kind: KindOfFamily) -> Grade {
     match (check, kind) {
         (Check::Always, _) => Grade::Defect,
         (Check::K1Bound, _) => Grade::TheChecks,
-        (Check::K3 | Check::K4, _) => Grade::Question,
+        (Check::K3 | Check::K4, _) => Grade::Defect,
         (Check::K6 | Check::K7 | Check::K8 | Check::K9 | Check::NoTrace, _) => Grade::Defect,
         (Check::RingAtTheOpener, _) => Grade::TheEngines,
         (Check::LinesUp | Check::K1 | Check::K2 | Check::NotSupposable, KindOfFamily::Probe) => {
