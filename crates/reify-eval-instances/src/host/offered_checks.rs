@@ -198,6 +198,11 @@ fn kinds() -> Builder {
     core_calls::builder_of(registration())
 }
 
+/// A builder of exactly the test kinds and the offered `Place`.
+fn kinds_and_place() -> Builder {
+    core_calls::builder_of(registration().kind::<Place>())
+}
+
 /// `builder` built, with a kernel of its own.
 fn build(builder: Builder) -> Core {
     core_calls::core_of(builder, registration())
@@ -298,7 +303,7 @@ fn order_checked(
     inputs: Vec<(InputKey, Input)>,
     asked: &[&str],
 ) -> Result<usize, Vec<FreshMismatch<At, Seen, Option<RequestError>>>> {
-    let core = || build(kinds().kind::<Place>().expect("Place is no test kind"));
+    let core = || build(kinds_and_place());
     let mut session = OnePerRequest::new(core(), [inputs.clone()]);
     let answered: Vec<Answered<At, Seen>> = asked
         .iter()
