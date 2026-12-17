@@ -5,11 +5,13 @@
 
 [[file]]
 path = 'crates/reify-eval-core/src/store.rs'
-blob = '2b3b2981b402731b0deffb1663ddeb00fd360775'
+blob = '421ebcf144749d10bcf455b2a8a6b18879f84cfc'
 what = '''
 `Store`, `StoredResult` (with its claim of determinism,
 `StoredResult::deterministic`), what `selected` keeps; the result `file` and
-`file_rested_on` keep at a key and return, the first filed there; the result of
+`file_rested_on` keep at a key and return, the first filed there, with that key
+(`Kept`; none where the key holds a request or records and the run's result is
+returned unfiled; since #11996); the result of
 a record `file_rested_on` displaces past the setting, removed with what only it
 reaches (`remove_result`, `remove_results`, since #10573)'''
 
@@ -24,7 +26,7 @@ read through a view'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/lookup.rs'
-blob = '31ff8ab413573b0a6632ff6cb2da1e756e1f1338'
+blob = '832e6b371c60412fa4a1ba51b67fe8b1de543143'
 what = '''
 `Lookup`, `Check`, `CheckStep`; the entry `Lookup::found` makes, with its
 `run_declarers`, its record of the children declared, with their declarations
@@ -32,7 +34,9 @@ what = '''
 beside the members of the record that held, each named at the lookup's place
 (`Check::trials`, which replaced `Check::outside` in #10576, from the
 `Recording` a `Check` owns); the claim of the result it found, which the entry
-carries (`Entry::claim`, since #10571)'''
+carries (`Entry::claim`, since #10571); the key it found the result at, which
+the entry carries too (`Entry::stored_at`, since #11996: `follow`'s key, or the
+key after the record that held)'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/rested_on.rs'
@@ -109,7 +113,7 @@ what = '''
 
 [[file]]
 path = 'crates/reify-eval-core/src/finish.rs'
-blob = '0168d3f44acfc2b537e64f2106ea22044f2cdab1'
+blob = '0ec7682adef0e0359a686772950c42b766aaedba'
 what = '''
 `filed`, with what a view-opener's views read outside them, and since #10576
 the members of its record as the places they are at (`Trials`), beside its
@@ -119,8 +123,11 @@ run's dropped result where it claimed it deterministic and it differs from the
 one kept, by the content each has as a claim of determinism (`held_differs`;
 since #10571, Leo's ruling of esc-10571-3); the claim it files and answers
 with, the body's, made not deterministic where a view-opener's trials took an
-answer not claimed deterministic (since #10571, the same ruling). The walk's
-families are deterministic, so they reach neither the report nor the demotion'''
+answer not claimed deterministic (since #10571, the same ruling); the key the
+store reports it keeps that result at, which the answer carries
+(`Entry::stored_at`, since #11996; none where the run is filed nowhere or the
+store returned its result unfiled). The walk's families are deterministic, so
+they reach neither the report nor the demotion'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/kept.rs'
@@ -175,7 +182,7 @@ steps to paths), `dropped`'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/index.rs'
-blob = '175622a92291d5908dcc99fab56b295a266f33ad'
+blob = '4f7968cfa91c2776c68be52e1cd0d777e2ee468b'
 what = '''
 what is kept and inherited: `Indexes::inherit`, `Entry::is_inheritable` (a
 declarer is inherited, and so is what lies at and under its children; a
@@ -192,7 +199,10 @@ its run or lookup declared, is a child it declared, which `Walk::decide`,
 `Trials`, whose outside set `Entry::outside` and `is_inheritable` read as
 before and whose members `Entry::rested_on` gives; `Index::reads` and `readers`
 (since #10576), host queries no walk of this check calls (the snapshot-function
-walks judge them, P9)'''
+walks judge them, P9); `Entry::stored_at`, the key of the stored result an
+answer is, none for one no body produced (since #11996), which
+`Indexes::failure_and_absent_keys` hands a trim: no walk of this check trims
+(SKILL.md, "Not covered")'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/requests.rs'
@@ -209,15 +219,16 @@ what = '''
 
 [[file]]
 path = 'crates/reify-eval-core/src/executor.rs'
-blob = 'aa70430fa560b3f5fa0182b5dd877b3a6dc3387f'
+blob = 'b076c277a2b342efac6197de08e641a4d6736c18'
 what = '''
 `step_lookup`, `follow` (a record reached in a view decides as the node's body
 would on opening its first view there, `serve::view_read::opens`: `defer` or
 `miss`; where nothing is filed, `InProgress::asked` is followed, else
 `join_or_miss`), `step_check` (its `Exhausted` arm, `join_or_miss`),
-`join_or_miss`, `open_check` (with the core's kinds), `next_record`, `found`,
-`miss` (its run stands where its lookup missed, `start`), `finish`, `withdraw`
-(with `recipe_so_far`), `remove_reader` and `release_joined`, which release a
+`join_or_miss`, `open_check` (with the core's kinds), `next_record`, `found`
+(with the key the result was found at, since #11996), `miss` (its run stands
+where its lookup missed, `start`), `finish`, `withdraw` (with
+`recipe_so_far`), `remove_reader` and `release_joined`, which release a
 run's joiners however it ends, the `Ask::Read` arm of `advance`, which releases
 them at the run's request, and drops the run there when nothing else waits on
 it (`drop_work_if_unwanted`), the kinds `work` gives `recorder::answered`,
