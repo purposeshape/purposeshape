@@ -243,6 +243,7 @@ pub(crate) fn phase_entities(
             &ctx.resolution_structure_names,
         ),
         ctx.local_structure_def_names(),
+        &ctx.unit_registry,
     );
 
     for decl in &parsed.declarations {

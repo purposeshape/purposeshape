@@ -18,6 +18,7 @@ use crate::type_resolution::{
     resolve_type_with_aliases,
 };
 use crate::types::{CompiledField, CompiledFieldSource, TopologyTemplate};
+use crate::units::UnitRegistry;
 
 /// Push the appropriate unresolved-type diagnostic for a fn signature position.
 ///
@@ -307,6 +308,12 @@ pub(crate) struct FnCompileEnv<'a> {
     pub(crate) unavailable_local_template_names: Option<&'a HashSet<String>>,
     /// The module's order-independent callable vocabulary (task #5371).
     pub(crate) declared_callable_names: &'a HashSet<String>,
+    /// The module's unit registry: the prelude's `pub` units plus the module's
+    /// own `unit` declarations (`units_phase::phase_units`), so a unit literal
+    /// resolves here exactly as in a structure member of the same module
+    /// (task #8173). Required, so no free-fn scope is built registry-less by
+    /// omission.
+    pub(crate) unit_registry: &'a UnitRegistry,
 }
 
 impl<'a> FnCompileEnv<'a> {
@@ -321,6 +328,7 @@ impl<'a> FnCompileEnv<'a> {
         }
         scope.mark_pending_stubs(self.calls);
         scope.declared_callable_names = Some(self.declared_callable_names);
+        scope.set_unit_registry(self.unit_registry);
         scope
     }
 }
@@ -520,35 +528,23 @@ pub(crate) fn compile_fn_body(
     Some(compiled)
 }
 
-/// Compile a `fn` declaration end to end: resolve its signature, then its param
-/// defaults and body.
+/// Compile a `fn` declaration end to end, in one shot against the caller's
+/// `env`: resolve its signature, then its param defaults and body.
 ///
 /// Thin wrapper over [`resolve_fn_signature`] + [`compile_fn_param_defaults`] +
 /// [`compile_fn_body`], kept for callers that compile a function in one shot
-/// (trait static fns, tests).  The source-order pipeline calls the pieces
+/// (trait static fns).  The source-order pipeline calls the pieces
 /// separately so signatures and template-free defaults are available before
 /// any structure template exists.
 pub(crate) fn compile_function(
     fn_def: &reify_ast::FnDef,
-    enum_defs: &crate::type_resolution::EnumTable,
-    calls: CallTable<'_>,
     rctx: &ResolutionCtx,
-    declared_callable_names: &HashSet<String>,
-    prelude_template_registry: Option<&HashMap<String, &TopologyTemplate>>,
+    env: &FnCompileEnv<'_>,
     diagnostics: &mut Vec<Diagnostic>,
 ) -> Option<CompiledFunction> {
-    let sig = resolve_fn_signature(fn_def, enum_defs, rctx, diagnostics);
-    let env = FnCompileEnv {
-        enum_defs,
-        calls,
-        template_registry: prelude_template_registry,
-        // Trait-static fns are not in the source-order pass, so the
-        // declaration-order rule does not apply to them (#5371's ruling).
-        unavailable_local_template_names: None,
-        declared_callable_names,
-    };
-    let param_defaults = compile_fn_param_defaults(fn_def, &sig, &env, diagnostics);
-    compile_fn_body(fn_def, &sig, param_defaults, &env, diagnostics)
+    let sig = resolve_fn_signature(fn_def, env.enum_defs, rctx, diagnostics);
+    let param_defaults = compile_fn_param_defaults(fn_def, &sig, env, diagnostics);
+    compile_fn_body(fn_def, &sig, param_defaults, env, diagnostics)
 }
 
 /// Rewrite bare `Identifier(x)` references to conformer members into `self.x`
