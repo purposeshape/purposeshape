@@ -137,8 +137,12 @@ impl Registered {
 // G-allow: reify-eval-solve registers its kinds through it (#11840), and the corpus runner builds its hosts with it
 pub struct Registration {
     kinds: Vec<fn(Registered) -> Result<Registered, DuplicateKind>>,
-    resources: Vec<Box<dyn FnOnce(&mut Core) + Send>>,
+    resources: Vec<AddResource>,
 }
+
+/// The one `Core::add_resource` call that adds a resource of a
+/// registration, run once the core is built.
+type AddResource = Box<dyn FnOnce(&mut Core) + Send>;
 
 impl Registration {
     /// No kind and no resource.

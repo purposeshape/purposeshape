@@ -52,12 +52,18 @@ pub(super) async fn first_holding(
     tuples: Vec<Vec<Value>>,
 ) -> Option<Vec<Value>> {
     for tuple in tuples {
-        let trial = Trial::supposing(
+        let trial = Trial::of_cells(
             cx,
             unknowns
                 .iter()
                 .zip(&tuple)
-                .map(|(step, value)| (below_instance([step]), value.clone())),
+                .map(|(step, value)| {
+                    (
+                        below_instance([step]),
+                        CellResult::new(value.clone(), None, &[]),
+                    )
+                })
+                .collect(),
         );
         if Walk::new(&trial).holds(owner).await {
             return Some(tuple);

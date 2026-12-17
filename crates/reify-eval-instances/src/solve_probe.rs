@@ -168,12 +168,19 @@ async fn seen(cx: &Cx, problem: &OwnProblem, own: &[OwnUnknown<'_>]) -> ProbeSee
                 own_cells.push((unknown.name(), (*cell).clone()));
             }
         }
-        (walked.readings().to_vec(), walked.stopped(), inner, own_cells)
+        (
+            walked.readings().to_vec(),
+            walked.stopped(),
+            inner,
+            own_cells,
+        )
     };
     let trial = Trial::supposing(cx, supposed(own));
-    let to_first_violated = trial_walk::walk(&trial, problem, |reading| {
-        matches!(reading, Reading::Verdict(verdict) if verdict.seen == Seen::Violated)
-    })
+    let to_first_violated = trial_walk::walk(
+        &trial,
+        problem,
+        |reading| matches!(reading, Reading::Verdict(verdict) if verdict.seen == Seen::Violated),
+    )
     .await;
     ProbeSeen {
         readings,

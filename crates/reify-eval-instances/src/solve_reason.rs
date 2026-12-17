@@ -26,7 +26,7 @@ pub enum Reason {
         inner: Option<InnerReason>,
     },
     /// Two best candidates differ in this unknown.
-    NotUnique { shown: [Value; 2] },
+    NotUnique { shown: Box<[Value; 2]> },
     /// The search stopped with nothing: what stopped it, and the
     /// constraints a solve inside answered "none found" for (the tie).
     NoneFound {

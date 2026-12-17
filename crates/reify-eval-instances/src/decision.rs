@@ -146,7 +146,7 @@ mod tests {
                 inner: None,
             },
             Reason::NotUnique {
-                shown: [Value::Int(1), Value::Int(2)],
+                shown: Box::new([Value::Int(1), Value::Int(2)]),
             },
             Reason::NoneFound {
                 stopped_by: StoppedBy::NoCandidates,
@@ -242,10 +242,10 @@ mod tests {
         );
         assert_ne!(
             content(Reason::NotUnique {
-                shown: [Value::Int(1), Value::Int(2)]
+                shown: Box::new([Value::Int(1), Value::Int(2)])
             }),
             content(Reason::NotUnique {
-                shown: [Value::Int(1), Value::Int(3)]
+                shown: Box::new([Value::Int(1), Value::Int(3)])
             })
         );
         let none_found = |stopped_by| Reason::NoneFound {

@@ -5,11 +5,12 @@
 //! only.
 //!
 //! The claim of determinism (PRD 5.4, rule 8): no kind of this crate uses
-//! what was there last time, and none but the test solver (decision D8,
-//! compiled for tests only) opens a view, so every result follows from its
-//! reads alone. The test solver's follows from its reads and from its
-//! trials' reads, each through a view it opens once its own reads are done
-//! (O9) and drops before the next opens; the core (#10562) stores its
+//! what was there last time, and none opens a view but a solve, which
+//! opens each through `Trial` (the test solver of decision D8, compiled for
+//! tests only, and a solve of the solve crate), so every other result
+//! follows from its reads alone. A solve's follows from its reads and from
+//! its trials' reads, each through a view it opens once its own reads are
+//! done (O9) and drops before the next opens; the core (#10562) stores its
 //! result with what its trials rested on.
 //!
 //! What each helper promises:
@@ -48,8 +49,9 @@
 //!   answer, whatever the type of a value there;
 //! - `blocked_by`: the body answers that what it read at a ref failed;
 //! - `failed`: the body answers this crate's own failure, described;
-//! - `solve_failed`: the body, a solve, answers a solve's own failure,
-//!   described (first used by β, #11835);
+//! - `solve_failed`, in tests only: the body, a solve, answers a solve's
+//!   own failure, described, as a solve of the solve crate answers one
+//!   from that crate's own seam (first used by β, #11835);
 //! - `absent`: the body answers that its node is not there, a member whose
 //!   guard is false (first used by θ₁, #10647);
 //! - `presence_undetermined`: the body answers that whether its node is
@@ -59,10 +61,17 @@
 //! - `child_value`, for the test solver: the value of a child the body
 //!   declares, none where it is absent; where it failed, the body answers
 //!   that failure;
-//! - `Trial`, for the test solver: a view the body opens supposing each of
-//!   a batch of cells to hold a defined value, and what a read through it
-//!   gave, read as `read_each` reads, with whether it depended on what the
-//!   view supposes.
+//! - `Trial`, for a solve: a view the body opens supposing only its own
+//!   unknowns' cells. Its one public constructor, `Trial::supposing` in
+//!   `trial_walk` (where an own unknown and its instance's binding can be
+//!   named without a cycle of modules), takes only the body's own
+//!   unknowns, makes each cell's ref from the unknown's step below the
+//!   body's own instance, and supposes for each the content its cell will
+//!   hold (Leo's ruling of 2026-12-15, esc-11425-3; contract O18; β,
+//!   #11835); the crate-private `of_cells` here, which it calls, is the
+//!   only place that opens the view. And what a read through it gave, read
+//!   as `read_each` reads, with whether it depended on what the view
+//!   supposes.
 //!
 //! `Answered` is what one read of a cell gave, in the adapter's terms: a
 //! defined value, with the class a value the cell made was made with where
@@ -248,27 +257,20 @@ pub(crate) async fn child_value<T: Value, Out: Value>(
     }
 }
 
-/// A view a body opened supposing cells to hold values: one trial of a
-/// solve. Dropping it closes the view.
-#[cfg(any(test, feature = "test-solver"))]
-pub(crate) struct Trial<'a> {
+/// A view a solve's body opened supposing its own unknowns' cells: one
+/// trial of the solve. Dropping it closes the view. Its one public
+/// constructor is `Trial::supposing` ([`crate::trial_walk`]).
+pub struct Trial<'a> {
     view: reify_eval_core::View<'a>,
 }
 
-#[cfg(any(test, feature = "test-solver"))]
 impl<'a> Trial<'a> {
     /// The trial supposing the cell at each ref of `cells` to hold its
-    /// value, defined.
-    ///
-    /// # Panics
-    ///
-    /// If a value is undefined: a supposed cell holds a defined value.
-    pub(crate) fn supposing(
-        cx: &'a Cx,
-        cells: impl IntoIterator<Item = (Ref, reify_ir::Value)>,
-    ) -> Self {
-        let supposed = cells.into_iter().map(|(at, value)| {
-            let cell = CellResult::new(value, None, &[]);
+    /// result. Its one caller is `Trial::supposing`, which makes each ref
+    /// from an own unknown's step: the binding names it needs are not this
+    /// file's to import without a cycle of modules.
+    pub(crate) fn of_cells(cx: &'a Cx, cells: Vec<(Ref, CellResult)>) -> Self {
+        let supposed = cells.into_iter().map(|(at, cell)| {
             let content = cell.content();
             (at, Outcome::of(reify_eval_core::Input::of(cell, content)))
         });
@@ -356,6 +358,7 @@ pub(crate) fn ambiguous_declaration<T: Value>(
     }))
 }
 
+#[cfg(test)]
 pub(crate) fn solve_failed<T: Value>(kind: KindId, failure: &SolveFailure) -> Produced<T> {
     Produced::Deterministic(Outcome::Failure(Failure::Described {
         kind,

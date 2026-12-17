@@ -9,6 +9,7 @@ mod arguments_verdict;
 mod as_value;
 mod at_cells;
 mod auto_sites;
+pub mod before_trial;
 mod cause;
 mod cell;
 mod cell_result;
@@ -71,8 +72,9 @@ mod written_arguments;
 mod written_braces;
 mod written_port;
 
-pub use cause::Class;
+pub use cause::{Cause, Class};
 pub use constraint_name::{ConstraintName, UnknownName};
+pub use core_seam::Trial;
 pub use decision::{Decided, Decision, Note, Supposed};
 pub use failure::{CountFailure, InstanceFailure, Unbuilt};
 pub use host::{

@@ -39,9 +39,11 @@ impl Class {
 }
 
 /// The root cause a node knows from its own declaration, or the refs it
-/// read that were undefined or not there.
+/// read that were undefined or not there, each relative to that node's
+/// bindings. A walk under a trial shows a verdict's own cause, one hop
+/// (PRD solve-on-the-core 5.1); only this crate makes one.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub(crate) enum Cause {
+pub enum Cause {
     NoValueGiven,
     LiteralUndef,
     OperationHadNoValue,

@@ -208,7 +208,7 @@ pub enum ReasonAnswer {
         inner: Option<InnerReasonAnswer>,
     },
     NotUnique {
-        shown: [reify_ir::Value; 2],
+        shown: Box<[reify_ir::Value; 2]>,
     },
     NoneFound {
         stopped_by: StoppedBy,
@@ -582,7 +582,7 @@ mod tests {
                 (
                     unknown(&["y"]),
                     Decision::NotDecided(Reason::NotUnique {
-                        shown: [Value::Int(1), Value::Int(2)],
+                        shown: Box::new([Value::Int(1), Value::Int(2)]),
                     }),
                 ),
             ],
@@ -601,7 +601,7 @@ mod tests {
                     (
                         typed(&["y"]),
                         DecisionAnswer::NotDecided(ReasonAnswer::NotUnique {
-                            shown: [Value::Int(1), Value::Int(2)],
+                            shown: Box::new([Value::Int(1), Value::Int(2)]),
                         }),
                     ),
                 ],
