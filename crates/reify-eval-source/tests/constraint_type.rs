@@ -5,7 +5,7 @@
 
 use std::path::Path;
 
-use reify_core::{DiagnosticCode, Severity, Type};
+use reify_core::{Diagnostic, DiagnosticCode, Severity, SourceSpan, Type};
 use reify_eval_source::{Member, MemberKind, MemberTable, SourceOutput};
 
 mod common;
@@ -202,4 +202,127 @@ fn an_application_of_fits_build_volume_is_a_bool_and_keeps_its_unit() {
         .unit
         .unwrap_or_else(|| panic!("the application keeps its unit: {applied:#?}"));
     assert_eq!(listed.units.get(unit).tree.result_type, Type::Bool);
+}
+
+/// The span of `text`, which `source` writes once.
+fn span_of(source: &str, text: &str) -> SourceSpan {
+    let start = source
+        .find(text)
+        .unwrap_or_else(|| panic!("`{text}` is not in the source"));
+    assert_eq!(
+        source.matches(text).count(),
+        1,
+        "`{text}` is written once in the source"
+    );
+    SourceSpan::new(start as u32, (start + text.len()) as u32)
+}
+
+/// The one Error-severity report of `output`.
+fn the_error(output: &SourceOutput) -> &Diagnostic {
+    let errors: Vec<&Diagnostic> = output
+        .diagnostics
+        .iter()
+        .filter(|d| d.severity == Severity::Error)
+        .collect();
+    let [error] = errors.as_slice() else {
+        panic!("one error: {:#?}", output.diagnostics);
+    };
+    error
+}
+
+fn reports_no_constraint_type(output: &SourceOutput) {
+    assert!(
+        !output
+            .diagnostics
+            .iter()
+            .any(|d| d.code == Some(DiagnosticCode::ConstraintExpressionNotBool)),
+        "a guessed type is not reported as the constraint's: {:#?}",
+        output.diagnostics
+    );
+}
+
+/// A constraint whose call the expression compiler cannot resolve has a type
+/// the compiler only guessed, its first argument's. The unresolved function
+/// is the one report, an error, and the constraint has no unit.
+#[test]
+fn a_constraint_calling_an_unresolved_function_reports_the_function_not_a_type() {
+    let source = "structure def Asm { constraint no_undeclared_interference(self) }\n";
+    let output = accepted(source);
+    assert_eq!(
+        error_codes(&output),
+        vec![Some(DiagnosticCode::UnresolvedFunction)],
+        "{:#?}",
+        output.diagnostics
+    );
+    let error = the_error(&output);
+    assert!(
+        error.message.contains("no_undeclared_interference"),
+        "the error names the function: {error:#?}"
+    );
+    let call = span_of(source, "no_undeclared_interference(self)");
+    assert!(
+        error.labels.iter().any(|label| label.span == call),
+        "the error is labelled at the call, {call:?}: {error:#?}"
+    );
+    reports_no_constraint_type(&output);
+
+    let asm = table(&output, "Asm");
+    let constraint = constraints(asm);
+    assert_eq!(constraint.len(), 1, "`Asm` writes one constraint");
+    assert_eq!(constraint[0].unit, None, "the constraint has no unit");
+}
+
+/// An applied constraint definition whose predicate calls a function the
+/// expression compiler cannot resolve: the unresolved function is the one
+/// report, an error, and the application has no unit.
+#[test]
+fn an_applied_constraint_definition_whose_predicate_calls_an_unresolved_function_reports_the_function()
+ {
+    let output = accepted(
+        "constraint def Bad {\n    param v : Length\n    nonesuch_fn(v)\n}\n\
+         structure def A { param t : Length = 1mm  constraint Bad(v: t) }\n",
+    );
+    assert_eq!(
+        error_codes(&output),
+        vec![Some(DiagnosticCode::UnresolvedFunction)],
+        "{:#?}",
+        output.diagnostics
+    );
+    assert!(
+        the_error(&output).message.contains("nonesuch_fn"),
+        "the error names the function: {:#?}",
+        output.diagnostics
+    );
+    reports_no_constraint_type(&output);
+
+    let applied = applied_constraint(table(&output, "A"));
+    assert_eq!(applied.unit, None, "the application has no unit");
+}
+
+/// A constraint that calls a builtin with an argument shape the builtin
+/// declines has the type the expression compiler guessed from its first
+/// argument. The declined shape is the one report, an error, and the
+/// constraint has no unit.
+#[test]
+fn a_constraint_whose_builtin_declines_its_argument_shape_reports_the_shape_not_a_type() {
+    let source = "structure def S { constraint single(42) }\n";
+    let output = accepted(source);
+    assert_eq!(
+        error_codes(&output),
+        vec![Some(DiagnosticCode::BuiltinArgShapeUnrecognized)],
+        "{:#?}",
+        output.diagnostics
+    );
+    let call = span_of(source, "single(42)");
+    let error = the_error(&output);
+    assert!(
+        error.labels.iter().any(|label| label.span == call),
+        "the error is labelled at the call, {call:?}: {error:#?}"
+    );
+    reports_no_constraint_type(&output);
+
+    let s = table(&output, "S");
+    let constraint = constraints(s);
+    assert_eq!(constraint.len(), 1, "`S` writes one constraint");
+    assert_eq!(constraint[0].unit, None, "the constraint has no unit");
 }
