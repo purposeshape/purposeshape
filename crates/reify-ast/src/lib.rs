@@ -21,8 +21,8 @@
 // core stack; reify-ast itself has no current trigger.
 #![allow(clippy::mutable_key_type)]
 
-pub mod ast;
 mod assignment_path;
+pub mod ast;
 pub mod decl;
 pub mod import_kind;
 mod member_exprs;

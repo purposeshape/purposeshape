@@ -784,15 +784,14 @@ pub enum SubDerivationKind {
 ///
 /// A struct rather than the `(AssignmentPath, Expr)` pair
 /// `SubDecl::spec_param_overrides` uses, because the derived surface carries a
-/// guard that pair cannot hold. The name is spanned, as on that pair, so
-/// A-beta's "overrides a param the prototype does not declare" diagnostic
-/// underlines the param token ALONE — the same reasoning that makes
-/// [`SubDerivation::prototype`] and [`SubDerivation::param_resets`] spanned.
-///
-/// * The optional `where` guard. The grammar admits one
-///   (`derived_param_assignment` ends in `optional(field('guard', …))`) and the
-///   spec documents it, so discarding it would silently hand A-beta a
-///   CONDITIONAL override indistinguishable from an unconditional one.
+/// `where` guard that pair cannot hold: the grammar admits one
+/// (`derived_param_assignment` ends in `optional(field('guard', …))`) and the
+/// spec documents it, so discarding it would silently hand A-beta a
+/// CONDITIONAL override indistinguishable from an unconditional one. The name
+/// is spanned, as on that pair, so A-beta's "overrides a param the prototype
+/// does not declare" diagnostic underlines the param token ALONE — the same
+/// reasoning that makes [`SubDerivation::prototype`] and
+/// [`SubDerivation::param_resets`] spanned.
 #[derive(Debug, Clone)]
 pub struct SubParamOverride {
     /// The overridden param's name, spanned: `z` in `z = 55mm`; or a path
@@ -2587,6 +2586,73 @@ mod override_guard_alignment_tests {
             .param_override_guards
             .push(Some(guard()));
         for _ in sub.keyed_members[0].guarded_param_overrides() {}
+    }
+}
+
+#[cfg(test)]
+mod assignment_names_tests {
+    use super::member_test_fixtures::{
+        derived_sub, dummy_expr, sub_with_body, sub_with_keyed_members,
+    };
+    use super::{SubDecl, SubParamOverride};
+    use crate::AssignmentPath;
+    use reify_core::{SourceSpan, SpannedIdent};
+
+    /// `"mid.leaf.w"` as an [`AssignmentPath`] of one hop per dotted name.
+    fn path(text: &str) -> AssignmentPath {
+        AssignmentPath::new(
+            text.split('.')
+                .map(|hop| SpannedIdent {
+                    name: hop.to_string(),
+                    span: SourceSpan::new(0, 1),
+                })
+                .collect(),
+        )
+    }
+
+    fn names(sub: &SubDecl) -> Vec<String> {
+        sub.assignment_names().map(ToString::to_string).collect()
+    }
+
+    #[test]
+    fn a_specialization_body_yields_its_assignments_in_source_order() {
+        let sub = SubDecl {
+            spec_param_overrides: vec![(path("leaf.t"), dummy_expr()), (path("w"), dummy_expr())],
+            spec_param_override_guards: vec![None, None],
+            ..sub_with_body("m", None)
+        };
+        assert_eq!(names(&sub), ["leaf.t", "w"]);
+    }
+
+    #[test]
+    fn a_keyed_sub_yields_each_entry_s_assignments_entry_by_entry() {
+        let mut sub = sub_with_keyed_members("vents", vec![("a", Vec::new()), ("b", Vec::new())]);
+        for (entry, written) in sub
+            .keyed_members
+            .iter_mut()
+            .zip([vec!["leaf.t"], vec!["w", "mid.leaf.w"]])
+        {
+            for name in written {
+                entry.param_overrides.push((path(name), dummy_expr()));
+                entry.param_override_guards.push(None);
+            }
+        }
+        assert_eq!(names(&sub), ["leaf.t", "w", "mid.leaf.w"]);
+    }
+
+    #[test]
+    fn a_derived_sub_yields_its_overrides_then_its_resets() {
+        let mut sub = derived_sub("m2", Vec::new());
+        let derivation = sub.derivation.as_mut().expect("a derived sub");
+        for name in ["leaf.t", "w"] {
+            derivation.param_overrides.push(SubParamOverride {
+                name: path(name),
+                value: dummy_expr(),
+                guard: None,
+            });
+        }
+        derivation.param_resets = vec![path("z"), path("mid.leaf.w")];
+        assert_eq!(names(&sub), ["leaf.t", "w", "z", "mid.leaf.w"]);
     }
 }
 
