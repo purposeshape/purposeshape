@@ -1831,9 +1831,10 @@ pub(crate) fn resolve_enum_type_with_args(
 ///   (e.g. `type Bad = Scalar<NotADim>`); no later instantiation step will
 ///   re-emit the errors, so they must surface immediately.
 /// - [`Defer`][AliasInnerDiagPolicy::Defer]: parametric alias body
-///   (e.g. `type Bad<Q> = Scalar<Q>`); the alias body is re-resolved at
-///   instantiation time via `resolve_type_alias_expr_with_subst`, which emits
-///   inner-arg diagnostics on the substituted body.  See task #2766.
+///   (e.g. `type Bad<Q> = Scalar<Q>`); the alias body is re-resolved at each
+///   use site via `resolve_type_alias_expr_with_subst`, whose builtins go
+///   through the alias-body path of [`resolve_parameterized_builtin_type`]
+///   and emit inner-arg diagnostics on the substituted body.  See task #2766.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum AliasInnerDiagPolicy {
     /// Propagate inner-arg errors — non-parametric alias, no instantiation step.
@@ -1952,7 +1953,10 @@ pub(crate) fn resolve_type_alias_expr(
                     diagnostics.extend(tmp_diags);
                     return Some(ty);
                 }
-                // see invariant on resolve_parameterized_builtin_type: matched arms must push a diagnostic on failure (tasks #2841 / #2843).
+                // A builtin row that matched and failed has pushed its
+                // diagnostics here unless an inner full-type slot failed
+                // silently (see resolve_parameterized_builtin_type's doc);
+                // the policy surfaces or discards them (tasks #2841 / #2843).
                 propagate_inner_diags_if_needed(inner_diag_policy, tmp_diags, diagnostics)?;
             }
             // Check for user-defined parameterized alias instantiation.
@@ -2412,9 +2416,9 @@ fn resolve_entity_name_with_shadowing(
 /// - `is_parameterized_builtin_name` — `Vector3`, `Keyed`, `Option`, … are
 ///   never written bare, so they have no `resolve_type_name` entry and the
 ///   bare-name resolver cannot see them. `pub type Vec3<Q: Dimension> =
-///   Vector3<Q>` needs this arm. The canonical predicate is used rather than a
-///   local list, so a builtin added without updating it becomes unreachable
-///   dead code in both places at once.
+///   Vector3<Q>` needs this arm. The predicate reads the same table rows
+///   (`PARAMETERIZED_BUILTIN_TYPES`) the resolver resolves, so the two cannot
+///   name different builtins.
 /// - an alias entry with `resolved_type: None` — DELIBERATELY more permissive
 ///   than the resolver's alias arm, which matches only a resolved entry. An
 ///   entity-bodied non-parametric alias (`type Inner = Zq`) carries exactly
@@ -2446,10 +2450,13 @@ fn type_name_is_known(name: &str, rctx: &ResolutionCtx) -> bool {
 ///
 /// The dimension-kinded type parameters in `rctx` (params declared with
 /// `Q: Dimension`; empty unless the caller derived them in) are threaded into
-/// [`resolve_parameterized_builtin_type`] so that `Scalar<Q>`, `Vector3<Q>`,
-/// and `Point3<Q>` arms can detect a dimension-param in the slot and return
-/// `Type::ScalarParam(Q)` / `Type::vec3(ScalarParam(Q))` / `Type::point3(ScalarParam(Q))`
-/// instead of routing to `resolve_type_alias_expr_to_dimension`.
+/// [`resolve_parameterized_builtin_type`], whose dimension slot
+/// (`Scalar<Q>`, `Vector3<Q>`, `Point3<Q>`) detects a dimension param and
+/// returns `Type::ScalarParam(Q)` / `Type::vec3(ScalarParam(Q))` /
+/// `Type::point3(ScalarParam(Q))` instead of routing to
+/// `resolve_type_alias_expr_to_dimension`. The same classification applies
+/// when such a param reaches the slot through a parametric alias
+/// (`resolve_parameterized_alias`).
 pub(crate) fn resolve_type_expr(
     type_expr: &reify_ast::TypeExpr,
     rctx: &ResolutionCtx,

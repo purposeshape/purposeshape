@@ -580,11 +580,21 @@ fn dim_kinded_param_through_generic_alias_matches_direct_spelling() {
         );
         let module = compile_source(&source);
         let errors = error_codes_and_messages(&module);
-        assert!(errors.is_empty(), "{ctor}: expected no Error diagnostics, got: {errors:?}");
+        assert!(
+            errors.is_empty(),
+            "{ctor}: expected no Error diagnostics, got: {errors:?}"
+        );
         let via_alias = param_and_return(&module, "f");
         let direct = param_and_return(&module, "g");
-        assert_eq!(via_alias, direct, "{ctor}: alias spelling must match the direct one");
-        assert_eq!(via_alias, (expected.clone(), expected), "{ctor}: ScalarParam form");
+        assert_eq!(
+            via_alias, direct,
+            "{ctor}: alias spelling must match the direct one"
+        );
+        assert_eq!(
+            via_alias,
+            (expected.clone(), expected),
+            "{ctor}: ScalarParam form"
+        );
     }
 
     let nested = "type A<Q> = Vector3<Q>\n\
@@ -592,7 +602,10 @@ fn dim_kinded_param_through_generic_alias_matches_direct_spelling() {
                   fn f<L: Dimension>(v: W<L>) -> W<L> { v }\n";
     let module = compile_source(nested);
     let errors = error_codes_and_messages(&module);
-    assert!(errors.is_empty(), "nested alias: expected no Error diagnostics, got: {errors:?}");
+    assert!(
+        errors.is_empty(),
+        "nested alias: expected no Error diagnostics, got: {errors:?}"
+    );
     let expected = Type::vec3(scalar_param());
     assert_eq!(param_and_return(&module, "f"), (expected.clone(), expected));
 }
@@ -608,10 +621,21 @@ fn non_dim_kinded_param_through_generic_alias_emits_dim_param_kind() {
 
     let alias_errors = error_codes_and_messages(&alias_module);
     let direct_errors = error_codes_and_messages(&direct_module);
-    assert_eq!(alias_errors, direct_errors, "alias spelling must report what the direct one does");
-    assert_eq!(alias_errors.len(), 1, "expected exactly one Error, got: {alias_errors:?}");
+    assert_eq!(
+        alias_errors, direct_errors,
+        "alias spelling must report what the direct one does"
+    );
+    assert_eq!(
+        alias_errors.len(),
+        1,
+        "expected exactly one Error, got: {alias_errors:?}"
+    );
     let (code, message) = &alias_errors[0];
-    assert_eq!(*code, Some(DiagnosticCode::DimParamKind), "got: {alias_errors:?}");
+    assert_eq!(
+        *code,
+        Some(DiagnosticCode::DimParamKind),
+        "got: {alias_errors:?}"
+    );
     assert!(
         message.contains("'T'") && message.contains("`Vector3`"),
         "DimParamKind must name 'T' and `Vector3`, got: {message}"
@@ -638,7 +662,10 @@ fn generic_alias_body_does_not_capture_a_use_site_dim_param() {
     let source = "type A<Q> = Vector3<L>\nfn f<L: Dimension>(v: A<Real>) -> Real { 1.0 }\n";
     let module = compile_source(source);
     let errors = error_codes_and_messages(&module);
-    assert!(!errors.is_empty(), "the body's free `L` must not resolve; got no Error");
+    assert!(
+        !errors.is_empty(),
+        "the body's free `L` must not resolve; got no Error"
+    );
     let (param, _) = param_and_return(&module, "f");
     assert_ne!(
         param,

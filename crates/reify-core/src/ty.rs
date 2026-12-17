@@ -5,10 +5,11 @@
 //! ### How the slot is populated
 //!
 //! When `Point3<Q>` / `Vector3<Q>` surface syntax is resolved by the parametric
-//! resolver (`resolve_parameterized_builtin_type` and the substitution path
-//! `resolve_parameterized_builtin_type_with_subst` in
-//! `crates/reify-compiler/src/type_resolution.rs`), the `quantity` slot of
-//! `Type::Point` / `Type::Vector` is **always** `Type::Scalar { dimension: … }`.
+//! resolver (`resolve_parameterized_builtin_type` in
+//! `crates/reify-compiler/src/type_resolution.rs`, at a use site or on its
+//! alias-body path), the `quantity` slot of `Type::Point` / `Type::Vector` is
+//! `Type::Scalar { dimension: … }`, or `Type::ScalarParam` when `Q` is a
+//! dimension-kinded type parameter of a generic signature.
 //! The resolver treats `Q` as a *dimension expression* — accepting forms like
 //! `Length`, `kg*m/s^2` — and wraps the resolved [`DimensionVector`] in
 //! `Type::Scalar`.  This convention is asserted by the integration tests in
