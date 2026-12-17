@@ -1357,8 +1357,9 @@ pub fn check(ctx: &AuditContext, tracked: &TrackedFiles) -> Vec<Finding> {
 // Test support — PDIAG's content builders, shared by both suites
 // -----------------------------------------------------------------------
 
-/// The diagnostic-site content builders PDIAG's unit tests and
-/// `tests/pdiag_baseline.rs` / `tests/pdiag_wave_protocol.rs` share.
+/// The diagnostic-site content builders and the manifest-planting step PDIAG's
+/// unit tests and `tests/pdiag_baseline.rs` / `tests/pdiag_wave_protocol.rs`
+/// share.
 ///
 /// The working tree they are written into is the crate's shared
 /// [`crate::test_support::RepoFixture`], which drives [`check`] and
@@ -1370,6 +1371,24 @@ pub fn check(ctx: &AuditContext, tracked: &TrackedFiles) -> Vec<Finding> {
 #[cfg(any(test, feature = "test-support"))]
 // G-allow: test-support fixture (feature = "test-support"); not consumed in production builds
 pub mod test_support {
+    use crate::test_support::RepoFixture;
+
+    /// PDIAG's one tree-side step over the shared [`RepoFixture`]: planting
+    /// the committed manifest at the path the detector reads, so no test
+    /// spells that path.
+    // G-allow: test-support fixture (feature = "test-support"); not consumed in production builds
+    pub trait PdiagTree {
+        /// Write `content` as PDIAG's baseline manifest, UNTRACKED: the
+        /// manifest is a data file the census must be blind to.
+        fn plant_baseline(&mut self, content: &str) -> &mut Self;
+    }
+
+    impl PdiagTree for RepoFixture<'_> {
+        fn plant_baseline(&mut self, content: &str) -> &mut Self {
+            self.write_untracked(super::BASELINE_PATH, content)
+        }
+    }
+
     /// `n` code-less constructor sites, one per line — the dominant real shape
     /// (`crates/reify-eval/src/geometry_ops.rs`).
     // G-allow: test-support fixture (feature = "test-support"); not consumed in production builds
@@ -1390,7 +1409,7 @@ pub mod test_support {
 
 #[cfg(test)]
 mod tests {
-    use super::test_support::codeless_src;
+    use super::test_support::{PdiagTree, codeless_src};
     use super::*;
     use crate::test_support::RepoFixture;
     use crate::{EvidenceRef, Pattern};
@@ -2695,9 +2714,10 @@ mod tests {
 
     // -- detector entry point -----------------------------------------------
 
-    // The tree is the crate's shared `crate::test_support::RepoFixture` and
-    // `codeless_src` lives in `super::test_support`, so `tests/pdiag_baseline.rs`
-    // drives the identical harness. Each caller owns the tempdir; see
+    // The tree is the crate's shared `crate::test_support::RepoFixture`, and
+    // `codeless_src` and `PdiagTree::plant_baseline` live in
+    // `super::test_support`, so `tests/pdiag_baseline.rs` drives the identical
+    // harness. Each caller owns the tempdir; see
     // `RepoFixture` on why the fixture borrows its root.
 
     /// `(subject_key, severity)` per [`check`] finding, in emission order.
@@ -2711,7 +2731,7 @@ mod tests {
         // as large as the manifest says, so nothing is reported at all.
         let tmp = tempfile::tempdir().expect("tempdir");
         let mut fx = RepoFixture::new(tmp.path());
-        fx.write(GEOM, &codeless_src(2)).write_untracked(BASELINE_PATH, &format!("{GEOM} 2\n"));
+        fx.write(GEOM, &codeless_src(2)).plant_baseline(&format!("{GEOM} 2\n"));
         assert_eq!(fx.run(check), Vec::new());
     }
 
@@ -2721,7 +2741,7 @@ mod tests {
         // is the ratchet violation the merge gate exists to catch.
         let tmp = tempfile::tempdir().expect("tempdir");
         let mut fx = RepoFixture::new(tmp.path());
-        fx.write(GEOM, &codeless_src(2)).write_untracked(BASELINE_PATH, &format!("{GEOM} 1\n"));
+        fx.write(GEOM, &codeless_src(2)).plant_baseline(&format!("{GEOM} 1\n"));
         let findings = fx.run(check);
         assert_eq!(findings.len(), 1, "expected exactly one finding, got {findings:?}");
         let f = &findings[0];
@@ -2737,7 +2757,7 @@ mod tests {
         // "enforcement is for new sites" case of PRD §6 decision 3.
         let tmp = tempfile::tempdir().expect("tempdir");
         let mut fx = RepoFixture::new(tmp.path());
-        fx.write(GEOM, &codeless_src(2)).write_untracked(BASELINE_PATH, "");
+        fx.write(GEOM, &codeless_src(2)).plant_baseline("");
         assert_eq!(keys(&fx), vec![(GEOM.to_string(), Severity::High)]);
     }
 
@@ -2757,7 +2777,7 @@ mod tests {
         {
             let tmp = tempfile::tempdir().expect("tempdir");
             let mut fx = RepoFixture::new(tmp.path());
-            fx.write(GEOM, src).write_untracked(BASELINE_PATH, &baseline);
+            fx.write(GEOM, src).plant_baseline(&baseline);
             let findings = fx.run(check);
             assert_eq!(findings.len(), 1, "expected exactly one finding, got {findings:?}");
             assert_eq!(findings[0].severity(), Severity::High);
@@ -2777,7 +2797,7 @@ mod tests {
         let tmp = tempfile::tempdir().expect("tempdir");
         let mut fx = RepoFixture::new(tmp.path());
         fx.write(GEOM, "    Diagnostic::error(msg).with_code(DiagnosticCode::X);")
-            .write_untracked(BASELINE_PATH, "");
+            .plant_baseline("");
         assert_eq!(fx.run(check), Vec::new());
     }
 
@@ -2796,7 +2816,7 @@ mod tests {
             .write("crates/reify-eval/tests/harness_engine.rs", &src)
             .write("crates/reify-eval/src/engine_build/tests.rs", &src)
             .write("scripts/not-rust.sh", &src)
-            .write_untracked(BASELINE_PATH, "");
+            .plant_baseline("");
         assert_eq!(fx.run(check), Vec::new());
     }
 
@@ -2819,7 +2839,7 @@ mod tests {
                 "}",
             ]),
         )
-        .write_untracked(BASELINE_PATH, "");
+        .plant_baseline("");
         assert_eq!(fx.run(check), Vec::new());
     }
 
@@ -2830,7 +2850,7 @@ mod tests {
         // and never invent a count. Mirrors `ptodo.rs::check`'s `read_to_string` arm.
         let tmp = tempfile::tempdir().expect("tempdir");
         let mut fx = RepoFixture::new(tmp.path());
-        fx.track_only(GEOM).write_untracked(BASELINE_PATH, "");
+        fx.track_only(GEOM).plant_baseline("");
         assert_eq!(fx.run(check), Vec::new());
     }
 
@@ -2840,7 +2860,7 @@ mod tests {
         // to "no sites here" rather than unwrapping.
         let tmp = tempfile::tempdir().expect("tempdir");
         let mut fx = RepoFixture::new(tmp.path());
-        fx.write_bytes(GEOM, &[0x66, 0x6f, 0xff, 0xfe, 0x6f]).write_untracked(BASELINE_PATH, "");
+        fx.write_bytes(GEOM, &[0x66, 0x6f, 0xff, 0xfe, 0x6f]).plant_baseline("");
         assert_eq!(fx.run(check), Vec::new());
     }
 
@@ -2868,7 +2888,7 @@ mod tests {
         // manifest and the parse error so the fix is obvious.
         let tmp = tempfile::tempdir().expect("tempdir");
         let mut fx = RepoFixture::new(tmp.path());
-        fx.write(GEOM, &codeless_src(2)).write_untracked(BASELINE_PATH, "this row has three fields\n");
+        fx.write(GEOM, &codeless_src(2)).plant_baseline("this row has three fields\n");
         let findings = fx.run(check);
         assert_eq!(findings.len(), 1, "expected exactly one finding, got {findings:?}");
         let f = &findings[0];
@@ -2898,7 +2918,7 @@ mod tests {
         let mut fx = RepoFixture::new(tmp.path());
         let gone = "crates/reify-stdlib/src/dfm.rs";
         fx.write("README.md", "# not a swept file\n")
-            .write_untracked(BASELINE_PATH, &format!("{GEOM} 2\n{gone} 1\n"));
+            .plant_baseline(&format!("{GEOM} 2\n{gone} 1\n"));
         let findings = fx.run(check);
         assert_eq!(
             findings.len(),
@@ -2935,7 +2955,7 @@ mod tests {
         let mut fx = RepoFixture::new(tmp.path());
         fx.write("crates/reify-audit/src/pdiag.rs", &codeless_src(3))
             .write("scripts/not-rust.sh", &codeless_src(3))
-            .write_untracked(BASELINE_PATH, &format!("{GEOM} 2\n"));
+            .plant_baseline(&format!("{GEOM} 2\n"));
         let findings = fx.run(check);
         assert_eq!(findings.len(), 1, "expected the census guard, got {findings:?}");
         assert_eq!(findings[0].severity(), Severity::High);
@@ -2953,7 +2973,7 @@ mod tests {
         let mut fx = RepoFixture::new(tmp.path());
         let gone = "crates/reify-stdlib/src/dfm.rs";
         fx.write(GEOM, "    Diagnostic::error(msg).with_code(DiagnosticCode::X);")
-            .write_untracked(BASELINE_PATH, &format!("{gone} 4\n"));
+            .plant_baseline(&format!("{gone} 4\n"));
         assert_eq!(keys(&fx), vec![(gone.to_string(), Severity::Medium)]);
     }
 
@@ -2964,7 +2984,7 @@ mod tests {
         // a finding. Hermetic fixture trees rely on this staying quiet.
         let tmp = tempfile::tempdir().expect("tempdir");
         let mut fx = RepoFixture::new(tmp.path());
-        fx.write("README.md", "# not a swept file\n").write_untracked(BASELINE_PATH, "");
+        fx.write("README.md", "# not a swept file\n").plant_baseline("");
         assert_eq!(fx.run(check), Vec::new());
     }
 
@@ -2977,7 +2997,7 @@ mod tests {
         let tmp = tempfile::tempdir().expect("tempdir");
         let mut fx = RepoFixture::new(tmp.path());
         fx.write("README.md", "# not a swept file\n")
-            .write_untracked(BASELINE_PATH, "this row has three fields\n");
+            .plant_baseline("this row has three fields\n");
         let findings = fx.run(check);
         assert_eq!(findings.len(), 1, "expected exactly one finding, got {findings:?}");
         assert!(
@@ -2997,7 +3017,7 @@ mod tests {
         let mut git = crate::MockGitOps::new();
         git.fail(crate::GitMethod::LsFiles);
         let mut fx = RepoFixture::new(tmp.path()).with_git(git);
-        fx.write(GEOM, &codeless_src(1)).write_untracked(BASELINE_PATH, "");
+        fx.write(GEOM, &codeless_src(1)).plant_baseline("");
 
         let (swept, counts) = fx.run(census_summary);
         assert_eq!(counts, BTreeMap::from([(GEOM.to_string(), 1)]));
@@ -3019,7 +3039,7 @@ mod tests {
         fx.write(c, &codeless_src(1))
             .write(a, &codeless_src(1))
             .write(b, &codeless_src(1))
-            .write_untracked(BASELINE_PATH, "");
+            .plant_baseline("");
         let paths: Vec<String> = fx.run(check).iter().map(|f| f.subject_key().to_string()).collect();
         assert_eq!(paths, vec![a, b, c]);
     }
@@ -3033,7 +3053,7 @@ mod tests {
         let fixed = "crates/reify-compiler/src/expr.rs";
         let gone = "crates/reify-stdlib/src/dfm.rs";
         fx.write(fixed, &codeless_src(1))
-            .write_untracked(BASELINE_PATH, &format!("{fixed} 3\n{gone} 4\n"));
+            .plant_baseline(&format!("{fixed} 3\n{gone} 4\n"));
         assert_eq!(
             keys(&fx),
             vec![

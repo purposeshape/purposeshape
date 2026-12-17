@@ -60,7 +60,7 @@
 //! (B) **on-demand, `#[ignore]`d**, both against the real working tree with
 //!   `RealGitOps`, both sharing one invocation and one graceful-skip:
 //!
-//!   * **`live_counts_are_within_the_committed_baseline`** runs `pdiag::check`
+//!   * **`the_live_tree_is_within_the_committed_baseline`** runs `pdiag::check`
 //!     and asserts ZERO `Severity::High` findings — no file exceeds its row and
 //!     no code-less file is missing one. Medium (slack) findings are expected
 //!     and deliberately tolerated: a file someone opportunistically improved
@@ -91,7 +91,7 @@
 //!   `pdiag:allow` opt-out / shrink the row) is in
 //!   `docs/notes/diagnostic-severity-policy.md` §3.
 
-use reify_audit::pdiag::test_support::{coded_src, codeless_src};
+use reify_audit::pdiag::test_support::{PdiagTree, coded_src, codeless_src};
 use reify_audit::pdiag::{
     BASELINE_HEADER, census_summary, parse_baseline, render_baseline,
 };
@@ -191,7 +191,7 @@ fn expect(pairs: &[(&str, u32)]) -> BTreeMap<String, u32> {
 // -----------------------------------------------------------------------
 
 #[test]
-fn live_counts_reports_absolute_code_less_counts_per_tracked_path() {
+fn census_reports_absolute_code_less_counts_per_tracked_path() {
     let tmp = tempfile::tempdir().expect("tempdir");
     let mut fx = RepoFixture::new(tmp.path());
     fx.write("crates/reify-eval/src/geometry_ops.rs", &codeless_src(3));
@@ -223,7 +223,7 @@ fn files_with_no_code_less_sites_are_omitted_rather_than_stored_as_zero() {
 }
 
 #[test]
-fn live_counts_honours_the_is_swept_path_scope() {
+fn census_honours_the_is_swept_path_scope() {
     let tmp = tempfile::tempdir().expect("tempdir");
     let mut fx = RepoFixture::new(tmp.path());
     // In scope.
@@ -245,7 +245,7 @@ fn live_counts_honours_the_is_swept_path_scope() {
 }
 
 #[test]
-fn live_counts_honours_the_pdiag_allow_escape() {
+fn census_honours_the_pdiag_allow_escape() {
     let tmp = tempfile::tempdir().expect("tempdir");
     let mut fx = RepoFixture::new(tmp.path());
     let escaped = "    out.push(Diagnostic::error(\"boom\")); // pdiag:allow — reviewed\n";
@@ -275,7 +275,7 @@ fn tracked_paths_absent_from_the_working_tree_are_skipped() {
 }
 
 #[test]
-fn live_counts_is_blind_to_the_committed_baseline() {
+fn census_is_blind_to_the_committed_baseline() {
     // The load-bearing difference from `check`. The generator must be able to
     // regenerate the manifest from scratch, so its census may not be filtered
     // by whatever the manifest currently allows — a file sitting exactly at its
@@ -284,7 +284,7 @@ fn live_counts_is_blind_to_the_committed_baseline() {
     let tmp = tempfile::tempdir().expect("tempdir");
     let mut fx = RepoFixture::new(tmp.path());
     fx.write(path, &codeless_src(7));
-    fx.write_untracked("crates/reify-audit/pdiag-baseline.txt", &format!("{path} 7\n"));
+    fx.plant_baseline(&format!("{path} 7\n"));
 
     assert_eq!(
         counts(&fx),
@@ -846,7 +846,7 @@ fn line_numbers_count_comment_and_blank_lines() {
 #[ignore = "on-demand whole-repo ratchet; run via --ignored. Needs a real git \
     checkout — graceful-skip otherwise."]
 #[test]
-fn live_counts_are_within_the_committed_baseline() {
+fn the_live_tree_is_within_the_committed_baseline() {
     let Some(root) = live_checkout("whole-repo ratchet") else {
         return;
     };

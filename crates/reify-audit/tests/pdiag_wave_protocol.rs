@@ -22,7 +22,7 @@
 //!
 //! Signal: `cargo test -p reify-audit --test pdiag_wave_protocol`
 
-use reify_audit::pdiag::test_support::{codeless_src, coded_src};
+use reify_audit::pdiag::test_support::{PdiagTree, coded_src, codeless_src};
 use reify_audit::pdiag::{census_summary, check};
 use reify_audit::test_support::RepoFixture;
 use reify_audit::{EvidenceRef, Finding, Pattern, Severity};
@@ -41,7 +41,7 @@ fn wave_tree_raw(codeless: usize, coded: usize, raw_baseline: &str) -> Vec<Findi
     let tmp = tempfile::tempdir().expect("tempdir");
     let mut fx = RepoFixture::new(tmp.path());
     fx.write(WAVE_SECTION, &format!("{}{}", coded_src(coded), codeless_src(codeless)));
-    fx.write_untracked("crates/reify-audit/pdiag-baseline.txt", raw_baseline);
+    fx.plant_baseline(raw_baseline);
     fx.run(check)
 }
 
