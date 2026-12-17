@@ -107,6 +107,18 @@ fn ptodo_sweeps(path: &str) -> bool {
     fx.run(ptodo::check_with_stats).1.files_scanned == 1
 }
 
+/// Whether `path` names a file inside the repo: relative, and with no `..`
+/// component. A baseline row's path is a tracked repo path, and only such a
+/// path keeps [`ptodo_sweeps`]'s probe inside its tempdir (`Path::join` with
+/// an absolute path replaces the root).
+fn is_repo_relative(path: &str) -> bool {
+    let path = Path::new(path);
+    path.is_relative()
+        && path
+            .components()
+            .all(|c| !matches!(c, std::path::Component::ParentDir))
+}
+
 /// Validate one `path :: kind :: text` fingerprint line against the §6.6
 /// grammar. Returns `Err(reason)` when the line is ill-formed.
 ///
@@ -124,6 +136,13 @@ fn check_baseline_line(line: &str) -> Result<(), String> {
 
     if fp_path.is_empty() {
         return Err("empty path field".to_string());
+    }
+    // `ptodo_sweeps` writes a probe file at this path inside a tempdir, so a
+    // path that could leave the tree is refused before any probe runs.
+    if !is_repo_relative(fp_path) {
+        return Err(format!(
+            "baseline path {fp_path:?} must be repo-relative: not absolute, and no `..` component"
+        ));
     }
     if fp_kind.is_empty() {
         return Err("empty kind field".to_string());
@@ -303,6 +322,22 @@ fn validate_rejects_empty_text_field() {
 #[test]
 fn validate_rejects_unknown_kind() {
     assert!(validate_baseline_content("crates/x/y.rs :: bogus-kind :: // TODO: z\n").is_err());
+}
+
+/// A path that would leave the repo is rejected for that reason, before the
+/// sweep probe writes anything: each line is otherwise well-formed.
+#[test]
+fn validate_rejects_non_relative_path() {
+    for path in ["/x/y.rs", "../y.rs", "crates/../../y.rs"] {
+        let line = format!("{path} :: untracked :: // TODO: x\n");
+        match validate_baseline_content(&line) {
+            Err(reason) => assert!(
+                reason.contains("must be repo-relative"),
+                "the rejection must name the path's form; got {reason:?}"
+            ),
+            Ok(()) => panic!("a `{path}` line must be rejected"),
+        }
+    }
 }
 
 #[test]
