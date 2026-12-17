@@ -8,7 +8,9 @@ use reify_core::{
 };
 
 use crate::member_table::MemberTable;
-use crate::table_affects::{InputsReached, Reach, Reached, Source, TableAffects};
+use crate::table_affects::{
+    ArgumentRead, ArgumentReads, InputsReached, Reach, Reached, Source, TableAffects,
+};
 use crate::{SourceOutput, compile_entry};
 
 fn accepted(source: &str) -> SourceOutput {
@@ -333,4 +335,292 @@ fn a_constructor_auto_reaches_what_reads_the_member_it_gives() {
     assert_eq!(t.constraints, vec![0]);
     let g = inputs_at(t, &[step("g"), made(&[0])]);
     assert_eq!(input_names(g), vec!["t"]);
+}
+
+// The deep summaries a problem cannot read from its children (step-9):
+// what an unknown's own solve is given, the ties among a definition's
+// inputs at any depth, each objective's terms and what it reads directly,
+// each guard's sources, and what each written argument reads of unknowns.
+
+fn sources(list: &[&str]) -> Vec<Source> {
+    list.iter().map(|text| member(text)).collect()
+}
+
+/// The sources of `list` as a set, for an order-free comparison.
+fn set(list: &[Source]) -> std::collections::HashSet<&Source> {
+    list.iter().collect()
+}
+
+fn names(names: &crate::table_reads::Names) -> Vec<&str> {
+    names.iter().map(PathName::as_str).collect()
+}
+
+/// owner-constraint-on-child-decision-counts: `Beam`'s `k` is decided by
+/// its own solve, which is given `len`; so `Asm`'s `u`, given as `len`,
+/// affects `self.a.k <= 40mm` through that solve. An objective of the owner
+/// that reads `a.k` is affected by `u` the same way, but does not read it
+/// directly.
+#[test]
+fn an_unknown_reads_what_a_childs_solve_decides_through_that_solve() {
+    let output = accepted(&format!(
+        "{BEAM}structure def Asm {{ let u : Length = auto   constraint u >= 1mm   \
+         constraint u <= 99mm   minimize u   sub a : Beam {{ len = u }}   \
+         constraint self.a.k <= 40mm }}\n\
+         structure def AsmK {{ let u : Length = auto   sub a : Beam {{ len = u }}   \
+         minimize self.a.k }}\n"
+    ));
+    let beam = affects(&output, "Beam");
+    assert_eq!(
+        beam.given_to(&member("k")),
+        Some(&sources(&["len"])[..]),
+        "`k`'s own solve is given `len`: {beam:#?}"
+    );
+    let u = reach(affects(&output, "Asm"), &member("u"));
+    assert_eq!(u.constraints, vec![0, 1, 2]);
+    let asm_k = affects(&output, "AsmK");
+    assert_eq!(asm_k.objectives.len(), 1);
+    let objective = &asm_k.objectives[0];
+    assert_eq!(objective.terms.len(), 1);
+    assert_eq!(objective.terms[0].sources, sources(&["u"]));
+    assert!(
+        objective.reads_directly.is_empty(),
+        "`u` reaches `a.k` only through `a`'s solve: {objective:#?}"
+    );
+}
+
+/// part-objective-flat-in-a-taken-unknown-leaves-it-to-the-default: the
+/// beam's `minimize k` reads `k` directly, and `len` only through the
+/// beam's own solve. An input reaches every constraint its solve's unknowns
+/// read, so the use site's `auto` given as `len` reaches both of the beam's
+/// constraints.
+#[test]
+fn an_input_reaches_what_the_solve_it_is_given_to_decides() {
+    let output = accepted(
+        "structure def Beam2 { param len : Length   param k : Length = auto   \
+         constraint k >= 0mm   constraint k <= len   minimize k }\n\
+         structure def AsmB { sub a : Beam2 { len = auto }   \
+         constraint self.a.len >= 10mm   constraint self.a.len <= 100mm }\n",
+    );
+    let beam = affects(&output, "Beam2");
+    assert_eq!(beam.objectives.len(), 1);
+    assert_eq!(beam.objectives[0].reads_directly, sources(&["k"]));
+    assert_eq!(beam.objectives[0].terms.len(), 1);
+    assert_eq!(beam.objectives[0].terms[0].sources, sources(&["k"]));
+    assert_eq!(reach(beam, &member("len")).constraints, vec![0, 1]);
+    let site = auto(
+        anchored_at("a"),
+        vec![AutoSiteSegment::Argument(name("len"))],
+    );
+    let len = reach(affects(&output, "AsmB"), &site);
+    assert_eq!(len.constraints, vec![0, 1]);
+    let a = inputs_at(len, &[step("a")]);
+    assert_eq!(input_names(a), vec!["len"]);
+    assert_eq!(a.constraints, vec![0, 1]);
+}
+
+/// Ties among a definition's inputs, at any depth: `Pair`'s constraint
+/// reads `p` and `q` together; `Mid` gives them `a` and `b`, so `Mid` ties
+/// `a` with `b`; `Top2` gives those `r` and `s`, two levels up, so `Top2`
+/// ties `r` with `s`. An input no link reads with another is in no class.
+#[test]
+fn inputs_a_link_inside_reads_together_are_tied_at_any_depth() {
+    let output = accepted(
+        "structure def Pair { param p : Length   param q : Length   param c : Length = 1mm   \
+         constraint p + q <= 10mm   constraint c >= 0mm }\n\
+         structure def Mid { param a : Length   param b : Length   \
+         sub x : Pair { p = a   q = b } }\n\
+         structure def Top2 { param r : Length   param s : Length   param z : Length = 2mm   \
+         sub m : Mid { a = r   b = s }   constraint z >= 1mm }\n",
+    );
+    let ties = |definition: &str| -> Vec<Vec<String>> {
+        affects(&output, definition)
+            .ties
+            .iter()
+            .map(|class| names(class).into_iter().map(str::to_owned).collect())
+            .collect()
+    };
+    assert_eq!(ties("Pair"), vec![vec!["p", "q"]]);
+    assert_eq!(ties("Mid"), vec![vec!["a", "b"]]);
+    assert_eq!(ties("Top2"), vec![vec!["r", "s"]]);
+}
+
+/// objective-that-ties-claimed-unknowns-leaves-each-not-unique: each rib's
+/// thickness reaches `minimize` through the rib's `pub let mass`, a
+/// parameter given by the use site's `auto`, so it is read directly; the
+/// objective has one term per rib, each affected by that rib's `auto` only.
+#[test]
+fn an_objective_reads_directly_through_a_childs_pub_let() {
+    let output = accepted(
+        "structure def Rib { param t : Length = auto   constraint t >= 2mm   \
+         constraint t <= 10mm   pub let mass = t * 2 }\n\
+         structure def AsmRibs { sub r1 : Rib { t = auto }   sub r2 : Rib { t = auto }   \
+         sub r3 : Rib { t = auto }   \
+         constraint self.r1.t + self.r2.t + self.r3.t >= 21mm   \
+         minimize self.r1.mass + self.r2.mass + self.r3.mass }\n",
+    );
+    let rib = |sub: &str| {
+        auto(
+            anchored_at(sub),
+            vec![AutoSiteSegment::Argument(name("t"))],
+        )
+    };
+    let asm = affects(&output, "AsmRibs");
+    assert_eq!(asm.objectives.len(), 1);
+    let objective = &asm.objectives[0];
+    assert_eq!(
+        set(&objective.reads_directly),
+        set(&[rib("r1"), rib("r2"), rib("r3")])
+    );
+    let terms: Vec<_> = objective
+        .terms
+        .iter()
+        .map(|term| term.sources.clone())
+        .collect();
+    assert_eq!(terms, vec![vec![rib("r1")], vec![rib("r2")], vec![rib("r3")]]);
+}
+
+/// objective-term-links-only-what-it-reads: a constant factor is
+/// distributed over a sum, so `2 * (rail + post)` has two terms, each
+/// affected by one unknown; a product is one term affected by both.
+#[test]
+fn an_objectives_terms_are_split_against_the_owners_unknowns() {
+    let body = "param rail : Length = auto   param post : Length = auto   \
+                constraint rail >= 5mm   constraint rail <= 3mm   \
+                constraint post >= 2mm   constraint post <= 10mm";
+    let output = accepted(&format!(
+        "structure def FrameScaled {{ {body}   minimize 2 * (rail + post) }}\n\
+         structure def FrameProd {{ {body}   minimize rail * post }}\n"
+    ));
+    let scaled = &affects(&output, "FrameScaled").objectives[0];
+    let terms: Vec<_> = scaled.terms.iter().map(|term| &term.sources).collect();
+    assert_eq!(terms, vec![&sources(&["rail"]), &sources(&["post"])]);
+    assert!(scaled.terms.iter().all(|term| term.term.factors.len() == 1));
+    let product = &affects(&output, "FrameProd").objectives[0];
+    assert_eq!(product.terms.len(), 1);
+    assert_eq!(
+        set(&product.terms[0].sources),
+        set(&sources(&["rail", "post"]))
+    );
+    assert_eq!(
+        set(&product.reads_directly),
+        set(&sources(&["rail", "post"]))
+    );
+}
+
+/// Each guard of a table, with the sources that can affect it: a sub's
+/// guard, a group's, and, in a sub's braces, a guarded argument's, which
+/// reads a name of the writer.
+#[test]
+fn each_guard_records_the_sources_that_can_affect_it() {
+    let output = accepted(
+        "structure def Fan { param w : Length = 1mm   constraint w >= 2mm }\n\
+         structure def Asm { let x : Length = auto   param on : Bool = true   \
+         constraint x >= 1mm   sub fan : Fan where x < 10mm   \
+         where on { constraint x <= 20mm }   sub b : Fan { w = 3mm where self.on } }\n",
+    );
+    let asm = table(&output, "Asm");
+    let guard_of = |found: &dyn Fn(&crate::member_table::Member) -> bool| {
+        asm.iter()
+            .find(|member| found(member))
+            .and_then(|member| member.guard)
+            .expect("the member is guarded")
+            .index
+    };
+    let fan = guard_of(&|member| member.name.as_ref() == Some(&name("fan")));
+    let group = guard_of(&|member| !member.branches.is_empty());
+    let affects = affects(&output, "Asm");
+    assert_eq!(affects.guard(fan), Some(&sources(&["x"])[..]), "{affects:#?}");
+    assert_eq!(affects.guard(group), Some(&sources(&["on"])[..]));
+    let b = asm
+        .iter()
+        .find(|member| member.name.as_ref() == Some(&name("b")))
+        .expect("`b` is declared");
+    let argument = b
+        .arguments
+        .iter()
+        .find(|argument| argument.parameter == name("w"))
+        .and_then(|argument| argument.guard)
+        .expect("`w` is given under a guard");
+    let braces = braces_affects(&output, "Asm", "b");
+    assert_eq!(
+        braces.guard(argument.index),
+        Some(&[Source::Writer(name("on"))][..]),
+        "{braces:#?}"
+    );
+}
+
+/// What each written argument, and each writer name a braces constraint
+/// reads, reads of unknowns: the table's own, and one level below those of
+/// the instance it reads, with the member it reads through where the read
+/// goes deeper (PRD 5.3 item 5, for the report of a loop).
+#[test]
+fn each_written_argument_records_the_unknowns_it_reads() {
+    let output = accepted(
+        "structure def Beam { param len : Length   param k : Length = auto   \
+         constraint k == 100mm - len   pub let twice = k * 2 }\n\
+         structure def Inner { let x : Length = auto   constraint x >= 1mm }\n\
+         structure def Outer { sub inner : Inner }\n\
+         structure def Loop { let u : Length = auto   constraint u >= 1mm   \
+         sub a : Beam { len = u }   sub b : Beam { len = self.a.k }   \
+         sub c : Beam { len = self.a.twice }   let w = self.a.k + u   \
+         sub d : Beam { len = 3mm   constraint k <= self.w }   sub o : Outer   \
+         sub e : Beam { len = self.o.inner.x } }\n",
+    );
+    let affects = affects(&output, "Loop");
+    let argument = |sub: &str| {
+        affects
+            .argument(&ArgumentRead::Argument {
+                steps: vec![step(sub)],
+                parameter: name("len"),
+            })
+            .unwrap_or_else(|| panic!("`{sub}.len` is recorded: {affects:#?}"))
+    };
+    let below = |reads: &ArgumentReads| -> Vec<(Vec<PathStep>, Vec<Source>, Vec<PathName>)> {
+        reads
+            .below
+            .iter()
+            .map(|read| (read.steps.clone(), read.unknowns.clone(), read.through.clone()))
+            .collect()
+    };
+    let a_k = vec![(vec![step("a")], sources(&["k"]), Vec::new())];
+    assert_eq!(argument("a").own, sources(&["u"]));
+    assert!(argument("a").below.is_empty());
+    assert!(argument("b").own.is_empty());
+    assert_eq!(below(argument("b")), a_k);
+    assert_eq!(below(argument("c")), a_k, "`twice` reads `a`'s `k`");
+    assert!(argument("d").own.is_empty() && argument("d").below.is_empty());
+    assert_eq!(
+        below(argument("e")),
+        vec![(vec![step("o")], Vec::new(), vec![name("inner")])],
+        "the read goes deeper, through `o`'s `inner`"
+    );
+    let w = affects
+        .argument(&ArgumentRead::Writer {
+            steps: vec![step("d")],
+            name: name("w"),
+        })
+        .unwrap_or_else(|| panic!("the writer name `w` is recorded: {affects:#?}"));
+    assert_eq!(w.own, sources(&["u"]));
+    assert_eq!(below(w), a_k);
+}
+
+/// A recursive definition settles: the fixpoint ends and records its
+/// summary. `n` decides whether `next` exists, so it reaches it whole.
+#[test]
+fn a_recursive_definition_settles() {
+    let output = accepted(
+        "structure def Chain { param n : Int   sub next : Chain { n = self.n - 1 } where n > 0   \
+         constraint n >= 0 }\n",
+    );
+    let chain = affects(&output, "Chain");
+    let n = reach(chain, &member("n"));
+    assert_eq!(n.constraints, vec![0]);
+    assert_eq!(below(n, &[step("next")]), Some(&Reached::Whole));
+    assert!(chain.ties.is_empty(), "one input ties nothing");
+    let guard = table(&output, "Chain")
+        .iter()
+        .find(|member| member.name.as_ref() == Some(&name("next")))
+        .and_then(|member| member.guard)
+        .expect("`next` is guarded");
+    assert_eq!(chain.guard(guard.index), Some(&sources(&["n"])[..]));
 }
