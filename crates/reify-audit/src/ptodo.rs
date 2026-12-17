@@ -38,7 +38,7 @@
 //! §6.7 (liveness degradation contract).
 
 mod cite_ledger;
-pub mod g_allow;
+mod g_allow;
 mod ignore_attribute;
 mod inverse;
 mod liveness;
@@ -1810,11 +1810,12 @@ mod tests {
     fn scan_file_delta_b_negative_g_allow_owner_less() {
         let line =
             "// G-allow: envelope assembly is deferred to #4092 (done); re-homed from cancelled #3429";
-        // The owner lane is silent: every cite is provenance-exempt.
-        let body = source_shape::g_allow_body(line).expect("a G-allow body");
+        // The owner lane is silent: every cite is provenance-exempt, so the
+        // G-allow line yields no owner-bearing marker.
+        assert!(source_shape::g_allow_body(line).is_some(), "a G-allow body");
         assert_eq!(
-            g_allow::extract_g_allow_owner_cites(body),
-            Vec::<u32>::new(),
+            g_allow::scan_g_allow_markers(line),
+            Vec::new(),
             "both cites must be provenance-exempt for this to be the seam case"
         );
         // …and so is δ-B, by the `source_shape::g_allow_body` guard.

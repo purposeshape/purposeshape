@@ -51,9 +51,11 @@ use std::collections::HashSet;
 ///
 /// Owner cites are returned in source order, de-duplicated. The caller passes
 /// ONE unit (one marker-body line or one joined comment block) — provenance
-/// state resets at every unit boundary; never call with a whole file.
-// G-allow: test-facing pub fn (sole external caller: tests/engine_seam_g_allow_cites_live.rs, a separate crate; must stay pub). Pure grammar — no IO.
-pub fn extract_g_allow_owner_cites(body: &str) -> Vec<u32> {
+/// state resets at every unit boundary; never call with a whole file. Its
+/// caller is [`scan_g_allow_markers`]; integration tests reach the grammar
+/// through `ptodo::check_with_stats` (`tests/ptodo_g_allow_liveness.rs`,
+/// `tests/engine_seam_g_allow_cites_live.rs`).
+fn extract_g_allow_owner_cites(body: &str) -> Vec<u32> {
     let bytes = body.as_bytes();
     let n = bytes.len();
     // Hoist a single O(n) lowercased copy so is_g_allow_cite_exempt does not
@@ -283,9 +285,9 @@ fn is_g_allow_cite_exempt(
 ///
 /// **Every** terminal owner cite is flagged independently — there is no
 /// "one genuinely-live cite suffices" exception (unlike `resolve_liveness`).
-/// Owner semantics require ALL owner cites to be live.
-// G-allow: test-facing pub fn (sole external caller: tests/ptodo.rs + tests/engine_seam_g_allow_cites_live.rs — separate crates that cannot see crate-private items).
-pub fn resolve_g_allow_owner_liveness(
+/// Owner semantics require ALL owner cites to be live. Its caller is the
+/// parent's `check_with_stats`.
+pub(crate) fn resolve_g_allow_owner_liveness(
     statuses: &TaskStatuses,
     cited: &[(String, usize, Vec<u32>, String)],
 ) -> Vec<Finding> {
