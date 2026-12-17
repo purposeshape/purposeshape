@@ -10,6 +10,7 @@ use super::shadowed_obligation::{ObligationProvenance, shadowed_structure_name};
 use crate::entity_def_ref::EntityDefRef;
 use crate::expr::compile_expr;
 use crate::functions::compile_assoc_function;
+use crate::member_cell_decls::fixup_option_none_for_param;
 use crate::scope::CompilationScope;
 use crate::trait_requirements::{MergeContext, collect_all_requirements};
 use crate::type_compat::{implicitly_converts_to, type_compatible};
@@ -1629,7 +1630,9 @@ pub(super) fn check_phase_inject_defaults(
                 let default_expr = default_decl.default.as_ref().map(|expr| {
                     let origin = trait_origin_enum_table(ctx, idx, trait_home_enums, enum_defs);
                     let enum_defs = origin.as_ref().unwrap_or(enum_defs);
-                    compile_expr(expr, scope, enum_defs, functions, diagnostics)
+                    let mut compiled = compile_expr(expr, scope, enum_defs, functions, diagnostics);
+                    fixup_option_none_for_param(&mut compiled, cell_type);
+                    compiled
                 });
 
                 value_cells.push(ValueCellDecl {
@@ -1666,10 +1669,15 @@ pub(super) fn check_phase_inject_defaults(
                 };
 
                 let compiled_expr = match cell_type {
-                    Some(_) => {
+                    Some(annotation_ty) => {
                         let origin = trait_origin_enum_table(ctx, idx, trait_home_enums, enum_defs);
                         let enum_defs = origin.as_ref().unwrap_or(enum_defs);
-                        compile_expr(&let_decl.value, scope, enum_defs, functions, diagnostics)
+                        let mut compiled =
+                            compile_expr(&let_decl.value, scope, enum_defs, functions, diagnostics);
+                        // Before the annotation check below: a `none` takes the
+                        // annotated Option type, as it does on a structure let.
+                        fixup_option_none_for_param(&mut compiled, annotation_ty);
+                        compiled
                     }
                     None => match pre.take_inferred_let(name) {
                         Some(compiled_expr) => compiled_expr,

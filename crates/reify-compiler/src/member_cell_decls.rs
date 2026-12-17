@@ -66,17 +66,17 @@ pub(crate) fn reject_keyed_value_position(
 }
 
 // ---------------------------------------------------------------------------
-// OptionNone fixup helpers (shared by entity.rs and guards.rs)
+// OptionNone fixup helpers (shared by every site that types a member's value)
 // ---------------------------------------------------------------------------
 
-/// Fix up a compiled default expression for a param member.
+/// Give a `none` literal the declared `Option<T>` of the member it initialises.
 ///
-/// When the expression is `none` and the declared param type is `Option<T>`,
-/// the parser produces a fallback `Option<Real>` type. This helper overrides
-/// that type with the correct `Option<T>` declared by the annotation.
-///
-/// Used in three places: top-level entity params (entity.rs), port member
-/// params (entity.rs), and guarded member params (guards.rs).
+/// `none` compiles to a fallback `Option<Real>`, because the literal alone does
+/// not say what it is absent of. When `compiled` is that literal and
+/// `cell_type`, the member's resolved declared type, is an `Option<T>`, the
+/// expression is replaced by a `none` of that type; anything else is left
+/// alone. The member may be a param (its default) or an annotated let (its
+/// value).
 pub(crate) fn fixup_option_none_for_param(compiled: &mut CompiledExpr, cell_type: &Type) {
     if matches!(&compiled.kind, CompiledExprKind::OptionNone)
         && matches!(cell_type, Type::Option(_))
