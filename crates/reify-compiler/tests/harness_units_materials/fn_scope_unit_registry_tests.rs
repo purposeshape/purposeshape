@@ -71,7 +71,7 @@ fn scalar_literal(expr: &CompiledExpr, what: &str) -> (f64, DimensionVector) {
     }
 }
 
-fn param_default<'m>(f: &'m CompiledFunction, index: usize) -> &'m CompiledExpr {
+fn param_default(f: &CompiledFunction, index: usize) -> &CompiledExpr {
     f.param_defaults[index]
         .as_ref()
         .unwrap_or_else(|| panic!("fn '{}' param {index} has no compiled default", f.name))
