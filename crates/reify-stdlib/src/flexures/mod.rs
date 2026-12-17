@@ -82,3 +82,39 @@ fn flexure_compliance_get(args: &[Value]) -> Value {
     // (⇒ margin sentinel, not-at-yield), zero validity range, no parasitic.
     cached.unwrap_or_else(|| common::make_compliance_record(0.0, 0.0, 0.0, None, None, common::symmetric_angle_range(0.0)))
 }
+
+#[cfg(test)]
+mod tests {
+    use reify_ir::Value;
+
+    use super::test_util::{axis_y, origin, steel};
+    use crate::disposition_test_support::assert_builtin_declaration_holds;
+
+    /// INV-PD-2 C1′: the `.ri` `flexure_compliance(joint)` accessor, whose body
+    /// is `__flexure_compliance_get(joint)`, writes a `FlexureCompliance`
+    /// holding exactly the declared fields, both for a PRB joint carrying its
+    /// cached record and on the non-joint fallback.
+    #[test]
+    fn flexure_compliance_declaration_holds() {
+        let decl = super::FLEXURE_COMPLIANCE_FLEXURE_COMPLIANCE_DISPOSITIONS;
+        let joint = crate::eval_builtin(
+            "prb_cantilever_beam",
+            &[
+                Value::length(0.02),
+                Value::length(0.005),
+                Value::length(0.0005),
+                steel(),
+                origin(),
+                axis_y(),
+            ],
+        );
+        assert!(
+            matches!(joint, Value::Map(_)),
+            "the PRB ctor yields a joint Map carrying its compliance record"
+        );
+        let cached = crate::eval_builtin("__flexure_compliance_get", &[joint]);
+        assert_builtin_declaration_holds(&decl, &cached);
+        let fallback = crate::eval_builtin("__flexure_compliance_get", &[Value::length(0.005)]);
+        assert_builtin_declaration_holds(&decl, &fallback);
+    }
+}

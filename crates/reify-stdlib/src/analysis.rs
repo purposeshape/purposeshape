@@ -1284,4 +1284,16 @@ mod tests {
             "2×2 matrix must return Undef"
         );
     }
+
+    /// INV-PD-2 C1′: `stress_invariants` writes a `StressInvariants` holding
+    /// exactly the declared fields, and its declaration partitions them.
+    #[test]
+    fn stress_invariants_declaration_holds() {
+        let decl = super::STRESS_INVARIANTS_STRESS_INVARIANTS_DISPOSITIONS;
+        let tensor = make_matrix(&[&[100.0, 0.0, 0.0], &[0.0, 50.0, 0.0], &[0.0, 0.0, 25.0]]);
+        crate::disposition_test_support::assert_builtin_declaration_holds(
+            &decl,
+            &eval_builtin(decl.producer, &[tensor]),
+        );
+    }
 }

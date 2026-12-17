@@ -1056,4 +1056,33 @@ mod tests {
             "no feed is in effect, so feedrate must be none (not a 0.0 sentinel)"
         );
     }
+
+    /// INV-PD-2 C1′: `gcode_import` writes `GcodeMotionSegment`s and
+    /// `GcodeWaypoint`s holding exactly the declared fields, and each
+    /// declaration partitions its structure.
+    #[test]
+    fn gcode_import_declarations_hold() {
+        use crate::disposition_test_support::assert_builtin_declaration_holds;
+        let decl = super::GCODE_IMPORT_GCODE_MOTION_SEGMENT_DISPOSITIONS;
+        let source = Value::String("G1 X0 Y0\nG1 X10 Y0 F1200\nG1 X10 Y10".to_string());
+        let Value::List(segments) =
+            crate::eval_builtin(decl.producer, &[source, marlin_dialect_value()])
+        else {
+            panic!("gcode_import yields a List of segments");
+        };
+        let segment = segments.first().expect("three moves ⇒ one segment");
+        assert_builtin_declaration_holds(&decl, segment);
+        let Value::StructureInstance(data) = segment else {
+            panic!("a segment is a GcodeMotionSegment instance");
+        };
+        let Some(Value::List(waypoints)) = data.fields.get("waypoints") else {
+            panic!("a segment carries a waypoints List");
+        };
+        for waypoint in waypoints {
+            assert_builtin_declaration_holds(
+                &super::GCODE_IMPORT_GCODE_WAYPOINT_DISPOSITIONS,
+                waypoint,
+            );
+        }
+    }
 }

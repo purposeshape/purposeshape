@@ -712,4 +712,25 @@ mod tests {
             &Value::String("cable".to_string())
         );
     }
+
+    /// INV-PD-2 C1′: `tensegrity_wires` and `tensegrity_surfaces` write
+    /// `TensegrityWire` / `TensegritySurface` instances holding exactly the
+    /// declared fields, and each declaration partitions its structure.
+    #[test]
+    fn tensegrity_wire_and_surface_declarations_hold() {
+        use crate::disposition_test_support::assert_builtin_declaration_holds;
+        let decl = super::TENSEGRITY_WIRES_TENSEGRITY_WIRE_DISPOSITIONS;
+        let Value::List(wires) = crate::eval_builtin(decl.producer, &[simple_tensegrity()]) else {
+            panic!("tensegrity_wires yields a List");
+        };
+        assert_builtin_declaration_holds(&decl, wires.first().expect("one strut ⇒ one wire"));
+
+        let decl = super::TENSEGRITY_SURFACES_TENSEGRITY_SURFACE_DISPOSITIONS;
+        let Value::List(facets) =
+            crate::eval_builtin(decl.producer, &[tensegrity_with_surfaces(one_triangle())])
+        else {
+            panic!("tensegrity_surfaces yields a List");
+        };
+        assert_builtin_declaration_holds(&decl, facets.first().expect("one triangle ⇒ one facet"));
+    }
 }
