@@ -35,7 +35,7 @@ A failure of a rule the contract states is a defect of the engine. A failure of 
 |---|---|
 | "once": no thing is released twice | `Release::release` takes the thing by value; the catalogue's C34 |
 | a thing is never used after its release | ownership: a section reads a thing only through a `Held` it holds |
-| after `Core::drain`, the core's own resource holds exactly the things still held | `drain` is a call of the build plan's host interface (`docs/prds/evaluation-core.md`, 5.2), "until ... no release is waiting to run"; the contract does not mention it |
+| after `Core::drain`, the core's own resource holds exactly the things still held | `drain` is a call of the build plan's host interface (`docs/prds/evaluation-core.md`, 5.2), "until ... no release is waiting to run"; the contract does not mention it, and Leo has ruled that `drain` is to stop promising it ("Finding F1, held in place") |
 | a release for a dead resource is skipped, and the drain still returns | the catalogue's C34; the contract says only that a dead resource's things are dropped at the core's drop |
 | a section's product, notes and partial results reach only the run that started it | the catalogue's C31 |
 | a body is polled only when owed | the catalogue's C31 |
@@ -164,10 +164,14 @@ The whole extent of the first walk, eight trim schedules for each order (40,320 
 
 `Core::drain` on core B returns without waiting for a release of a thing core A's resource made, when B was the last to let go of it. The count of releases a drain waits on is kept by the core whose resource made the thing (`held.rs::ReleaseHome::send`; `resource.rs::Resources::start`), whichever core drops it. B can be the last holder once A is dropped or turned into a store. The thing is still released, once, on A's resource thread: Q1 to Q3 and Q9 hold there. What does not hold is the doc of `Core::trim` in `src/host.rs` ("`drain` waits for it") for a thing another core's resource made. The contract does not mention `drain`.
 
-Whether the drain should wait, or the words should say that it does not, is decision #12205, for Leo. Until it is ruled:
+**Ruled on 2026-12-17** (decision #12205). Leo asked whether a drain should wait for a release at all, was told that only the core's own tests call `drain` and that kernel memory, shutdown and answers do not rest on the wait, and chose: `drain` promises nothing about releases, and the settled moment a test needs is given by whatever owns the resource, on that resource's own count. `docs/prds/geometry-on-the-core.md` carries it (ruling R-D, 5.2 rule 7, decision D28). Its leaf α removes the per-core count of pending releases, `Report::Released` and `Core::drain` itself, which without that wait does what `run` does, and gives a wait on the program that owns the resources. The ruling changed no code and no doc comment. What is built is that a drain waits for the releases queued to a resource of its own core; `docs/prds/evaluation-core.md` says so beside its host listing. The docs of `Core::drain` and `Core::trim` in `src/host.rs` still read as they did, "`drain` waits for it", until leaf α rewrites them: `host.rs` is in the coverage record of `eval-core-store-validity`, whose gate asks for that check to be confirmed again on any change to the file, a comment included.
+
+When leaf α lands, this check moves in the same change, as the plan's leaf says: "after a drain" becomes "after `run` and the program's wait for releases" wherever a rule or a walk says it; Q4 is then judged for every thing, whichever core's section made it; the test below is removed; and the rows under "Shown to fail" about the count of pending releases and its acknowledgement lose their subject and are made again against the wait.
+
+Until then:
 
 - Q4 is judged for a core's own things only, and the reach family waits on the record wherever B let go last.
-- `reach::another_core_s_drain_returns_before_the_release_of_a_box_it_let_go_last` holds A's release at a point of the toy kernel's (`toy::ungated_holding_releases_in`) until B's drain has returned, and asserts the release had not run. It passes today. **On a core whose drain waits, this test does not end**: it prints, before the drain, what that means and what to change (judge Q4 for another core's things in the reach walk, and turn the test into that rule).
+- `reach::another_core_s_drain_returns_before_the_release_of_a_box_it_let_go_last` holds A's release at a point of the toy kernel's (`toy::ungated_holding_releases_in`) until B's drain has returned, and asserts the release had not run. It passes today. **On a core whose drain waits, this test does not end**: it prints, before the drain, what that means and what to change (judge Q4 for another core's things in the reach walk, and turn the test into that rule). The ruling asks no drain to wait for that release, so a change that makes this test hang has done something nobody asked for: read it before following what the test printed.
 
 ## Coverage record
 
@@ -277,7 +281,7 @@ A breach prints the walk, the session's moves numbered in words, when the record
 | `past_its_core_...`, the reach walk, in a core's drop or `into_store` | the drop waits for a thread that a holder outside the core keeps alive (`join_unless_held`) |
 | `past_its_core_...`, the reach walk, in a wait on the record | a release or a teardown past the core never came |
 | `things_of_two_resource_types_...` | a release was sent to another resource's thread |
-| `reach::another_core_s_drain_returns_before_the_release_of_a_box_it_let_go_last` | finding F1 is fixed: the drain now waits. Do what the test printed before the drain, and close decision #12205's follow-up with it |
+| `reach::another_core_s_drain_returns_before_the_release_of_a_box_it_let_go_last` | a drain has come to wait for a release on another core's resource. Leo's ruling on decision #12205 asks for the opposite ("Finding F1, held in place"), so read the change that did it before doing what the test printed before the drain |
 | a gated walk at a gate move | the walk's model of the kernel's queue and the core disagree about which sections started: a section was not started, or started twice |
 
 **Suspect the check** when the breach names a holder the walk's own setup or model accounts for wrongly (a new host call that lets a holder go; a change to what `selected_store` shares), when a required count is zero (a walk no longer reaches what it is for), or when the T1 walk or the random-sequence test fails with a "T10" breach on a family that this check's own walks pass: the closing sequence there (`Driver::let_go_and_drop`, `Session::trimmed_bare`) assumes the host holds nothing but snapshot values and request handles.
@@ -288,7 +292,7 @@ A breach prints the walk, the session's moves numbered in words, when the record
 
 - **A new holder** (a new place in the core that can keep a result alive): put a box in it in a family (the in-flight walk's `Carries` is where a kind holds a box through a reading, a partial, a body and a closure), add a count for "held by" it to that walk's required list, and add a variant under "Shown to fail" that makes the holder never let go. Then Q6 can see it.
 - **A new host call that lets a holder go**, or a change to when a holder lets go: add the move to the holders family (`held_by::Move`, the model's `after`), and say in the model what it lets go. Q7 then judges it in every order.
-- **A change to what `drain` waits for** (decision #12205): see "Finding F1, held in place".
+- **A change to what `drain` waits for, or its removal** (ruled on decision #12205; built by leaf α of `docs/prds/geometry-on-the-core.md`): see "Finding F1, held in place".
 - **A change to the toy kernel or the record** (`toy.rs`, `held_record.rs`): every append to the record takes the world's one lock, and no code panics while it holds it. Run this check, the snapshot-function walk and the random-sequence test, and compare their printed counts with a run before the change.
 - **A second kernel under test**, or a real one: the record's types name no toy type (`held_record::Record<S>`; `two_resources.rs` shows a second resource with a record of its own). Release inside a real kernel is a kernel test, not this check's.
 - **A rule that must change**: change its sentence in `Rule::says` or `RunRule::says`, its unit tests in `rules.rs`, and this file together; then run the variants under "Shown to fail" that name the rule.
@@ -301,7 +305,7 @@ A breach prints the walk, the session's moves numbered in words, when the record
 - **A thing a resource keeps of its own making, or resources keep of one another's in a ring.** Never let go, as contract 5.5 says; shown by a wrong kernel under "Shown to fail", not judged as a fault.
 - **A store budget's trimming** (`Budget::with_store_memory`), a view-opener's displaced records, and the cascade from a trimmed result: here the store lets go by `Core::trim` only. Named tests: `tests/eval_core/store_budget.rs`, `trimming.rs`.
 - **Holders no family puts a box in:** a constant of a declaration, a value a view supposes, a record of what trials rested on. A view's index holds a box only in the snapshot-function walk's family of a trial that makes a box, where Q1 to Q6 and Q11 are judged and no order of letting go is walked.
-- **Q4 for a thing another core's resource made** (finding F1).
+- **Q4 for a thing another core's resource made** (finding F1), until leaf α of `docs/prds/geometry-on-the-core.md` gives the wait for releases to the program.
 - **The rest of catalogue entry C31**, as "The rules" says: an index entry written once; the wait relation well formed; a reading replied to exactly once. Two broken copies of the core that break them pass every rule here and are caught by named tests elsewhere ("Shown to fail").
 - **A use outside the reach through a copy.** Only a read through the `Held` on a resource thread of the thing's type is checked, as contract 5.5 says; a number copied out of a `Held` is not.
 - **Growth.** How the cost of releasing grows with the number of things: the crate's growth tests.
