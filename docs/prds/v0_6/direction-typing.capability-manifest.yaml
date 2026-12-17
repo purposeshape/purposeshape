@@ -744,6 +744,9 @@ tasks:
       expect: present
       paths:
       - crates/reify-eval/src/geometry_ops.rs
+      - crates/reify-eval/src/geometry_ops/
+      - ':(exclude,glob)crates/reify-eval/src/geometry_ops/**/tests.rs'
+      - ':(exclude,glob)crates/reify-eval/src/geometry_ops/**/tests/**'
   - name: eval-decoders-drop-unit-vector3
     binding: 'delivered by this leaf (call sites only; the fn survives for θ-b''s modify_offset_curve).
       Accepted gap: Bound to the two decoder call sites, not the fn.'
@@ -754,6 +757,9 @@ tasks:
       expect: absent
       paths:
       - crates/reify-eval/src/geometry_ops.rs
+      - crates/reify-eval/src/geometry_ops/
+      - ':(exclude,glob)crates/reify-eval/src/geometry_ops/**/tests.rs'
+      - ':(exclude,glob)crates/reify-eval/src/geometry_ops/**/tests/**'
   - name: pinned-test-decode-axis-inverted
     binding: 'exists on main: fn decode_axis_direction_variant_still_fails_the_pre_delta_way in crates/reify-eval/src/geometry_ops/tests.rs
       (confirmed). Accepted gap: Bound to the test name; accepted gap: inverting the body but keeping
@@ -764,7 +770,7 @@ tasks:
       pattern: fn decode_axis_direction_variant_still_fails_the_pre_delta_way
       expect: absent
       paths:
-      - crates/reify-eval/src/geometry_ops/tests.rs
+      - crates/reify-eval/src/geometry_ops/
   - name: pinned-test-has-codomain-kind-inverted
     binding: 'exists on main: has_codomain_kind in #[cfg(test)] of crates/reify-compiler/src/datum_projection.rs,
       Plane row matches normal as Value::Vector (confirmed). Accepted gap: Bound to the Plane->Vector
@@ -1589,6 +1595,9 @@ tasks:
       expect: absent
       paths:
       - crates/reify-eval/src/geometry_ops.rs
+      - crates/reify-eval/src/geometry_ops/
+      - ':(exclude,glob)crates/reify-eval/src/geometry_ops/**/tests.rs'
+      - ':(exclude,glob)crates/reify-eval/src/geometry_ops/**/tests/**'
   - name: angle-build-path-reads-direction
     binding: 'delivered by this leaf: TopologySelectorHelper::Angle in geometry_ops.rs reads ''a'',''b''
       via decode_direction. The ONLY implementation of angle(a, b) is this build-path arm (no angle in
@@ -1603,6 +1612,9 @@ tasks:
       expect: absent
       paths:
       - crates/reify-eval/src/geometry_ops.rs
+      - crates/reify-eval/src/geometry_ops/
+      - ':(exclude,glob)crates/reify-eval/src/geometry_ops/**/tests.rs'
+      - ':(exclude,glob)crates/reify-eval/src/geometry_ops/**/tests/**'
   - name: angle-check-time-rejection-of-vectors
     binding: 'delivered by this leaf: arity-guarded `"angle" if arg_count == 2` arm with two Direction
       slots (arity 3 is the relation verb and must stay slot-free). Not delivered by any other leaf: gamma''s
@@ -1642,6 +1654,9 @@ tasks:
       expect: absent
       paths:
       - crates/reify-eval/src/geometry_ops.rs
+      - crates/reify-eval/src/geometry_ops/
+      - ':(exclude,glob)crates/reify-eval/src/geometry_ops/**/tests.rs'
+      - ':(exclude,glob)crates/reify-eval/src/geometry_ops/**/tests/**'
   - name: offset-curve-direction-arm
     binding: 'delivered by this leaf for the eval arm: modify_offset_curve''s fallback (`match point3_components(&v)`
       + unit_vector3) -> decode_direction. The C7 claim that offset_curve rejects a Vector at CHECK is
@@ -1656,6 +1671,9 @@ tasks:
       expect: absent
       paths:
       - crates/reify-eval/src/geometry_ops.rs
+      - crates/reify-eval/src/geometry_ops/
+      - ':(exclude,glob)crates/reify-eval/src/geometry_ops/**/tests.rs'
+      - ':(exclude,glob)crates/reify-eval/src/geometry_ops/**/tests/**'
   - name: unfenced-signature-fixture-migrated
     binding: 'delivered by this leaf: crates/reify-compiler/tests/fixtures/unfenced_signatures_smoke.ri
       (signature fixture held to compile-clean by harness_doc_chunks) uses vec3 lets `up`/`across` for
@@ -2027,6 +2045,9 @@ tasks:
       expect: absent
       paths:
       - crates/reify-eval/src/geometry_ops.rs
+      - crates/reify-eval/src/geometry_ops/
+      - ':(exclude,glob)crates/reify-eval/src/geometry_ops/**/tests.rs'
+      - ':(exclude,glob)crates/reify-eval/src/geometry_ops/**/tests/**'
   - name: smoke-fixture-migrated-same-diff
     binding: 'delivered by this leaf: rv/rvf/exi lines of crates/reify-compiler/tests/fixtures/stdlib_geometry_ops_smoke.ri
       are gated at (name, arity) by stdlib_chunk_geometry_ops_smoke.rs; add an extrude_infinite_symmetric

@@ -152,7 +152,6 @@ crates/reify-compiler/src/type_compat.rs :: functions.rs:289
 crates/reify-compiler/src/type_resolution.rs :: conformance/mod.rs:973
 crates/reify-compiler/src/type_resolution.rs :: crates/reify-core/src/ty.rs:305
 crates/reify-compiler/src/type_resolution.rs :: reify-ast/src/decl.rs:36
-crates/reify-compiler/src/type_resolution.rs :: stdlib/ports_mechanical.ri:35
 crates/reify-compiler/src/type_resolution.rs :: stdlib/tolerancing.ri:268
 crates/reify-compiler/src/type_resolution.rs :: ty.rs:462
 crates/reify-compiler/src/types.rs :: materials_appearance.ri:17
@@ -697,13 +696,6 @@ crates/reify-eval/src/freshness_walk.rs :: dirty.rs:49
 crates/reify-eval/src/freshness_walk.rs :: freshness_walk.rs:130
 crates/reify-eval/src/freshness_walk.rs :: freshness_walk.rs:131
 crates/reify-eval/src/freshness_walk.rs :: freshness_walk.rs:171
-crates/reify-eval/src/geometry_ops.rs :: engine_build.rs:1802
-crates/reify-eval/src/geometry_ops.rs :: engine_build.rs:3165
-crates/reify-eval/src/geometry_ops.rs :: engine_build.rs:3693
-crates/reify-eval/src/geometry_ops.rs :: geometry_ops.rs:5314
-crates/reify-eval/src/geometry_ops.rs :: orientation.rs:440
-crates/reify-eval/src/geometry_ops.rs :: reify-kernel-occt/src/lib.rs:2519
-crates/reify-eval/src/geometry_ops/tests.rs :: engine_build.rs:3165
 crates/reify-eval/src/geometry_ops/tests.rs :: geometry_modify.rs:1005
 crates/reify-eval/src/geometry_ops/tests.rs :: geometry_ops.rs:1399
 crates/reify-eval/src/geometry_ops/tests.rs :: geometry_ops.rs:1909
@@ -1599,7 +1591,6 @@ scripts/seed-warm-lane.sh :: git-rerere-guard.sh:735
 scripts/seed-warm-lane.sh :: scripts/warm-lane-gc.sh:648
 scripts/seed-warm-lane.sh :: warm-lane-gc.sh:648
 scripts/spec-anchor-lint.sh :: scripts/check_event_inventory.sh:135
-scripts/warm-lane-lock-guard.sh :: scripts/warm-lane-gc.sh:120
 scripts/with-jcodemunch-serve.sh :: config.py:384
 scripts/with-jcodemunch-serve.sh :: index_folder.py:1505
 scripts/with-jcodemunch-serve.sh :: server.py:6505
@@ -1720,7 +1711,6 @@ tests/infra/test_seed_warm_lane.sh :: git-rerere-guard.sh:175
 tests/infra/test_seed_warm_lane.sh :: git-rerere-guard.sh:182
 tests/infra/test_seed_warm_lane.sh :: git-rerere-guard.sh:197
 tests/infra/test_seed_warm_lane.sh :: scripts/seed-warm-lane.sh:1133
-tests/infra/test_seed_warm_lane.sh :: scripts/seed-warm-lane.sh:171
 tests/infra/test_seed_warm_lane.sh :: scripts/seed-warm-lane.sh:597
 tests/infra/test_seed_warm_lane.sh :: scripts/seed-warm-lane.sh:663
 tests/infra/test_seed_warm_lane.sh :: scripts/seed-warm-lane.sh:949

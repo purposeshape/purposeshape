@@ -40,7 +40,7 @@ crates/reify-compiler/src/compile_builder/pre_pass.rs 2
 crates/reify-compiler/src/compile_builder/units_phase.rs 3
 crates/reify-compiler/src/conformance/checker.rs 3
 crates/reify-compiler/src/conformance/walk_ctx.rs 1
-crates/reify-compiler/src/connect.rs 11
+crates/reify-compiler/src/connect.rs 9
 crates/reify-compiler/src/diagnostics.rs 1
 crates/reify-compiler/src/entity.rs 45
 crates/reify-compiler/src/expr.rs 55
@@ -77,7 +77,12 @@ crates/reify-eval/src/engine_compute.rs 1
 crates/reify-eval/src/engine_constraints.rs 1
 crates/reify-eval/src/engine_edit.rs 6
 crates/reify-eval/src/engine_eval.rs 19
-crates/reify-eval/src/geometry_ops.rs 128
+crates/reify-eval/src/geometry_ops.rs 72
+crates/reify-eval/src/geometry_ops/args/named.rs 5
+crates/reify-eval/src/geometry_ops/args/positional.rs 9
+crates/reify-eval/src/geometry_ops/kinematic.rs 3
+crates/reify-eval/src/geometry_ops/pose.rs 10
+crates/reify-eval/src/geometry_ops/query.rs 29
 crates/reify-eval/src/modal_ops.rs 25
 crates/reify-eval/src/morph_producer.rs 1
 crates/reify-eval/src/realization_content.rs 4

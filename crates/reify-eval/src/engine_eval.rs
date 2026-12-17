@@ -1614,7 +1614,7 @@ fn detect_unresolved_geometry_consumers(
                 Some(expr) => expr,
                 None => continue,
             };
-            if !crate::geometry_ops::is_geometry_consumer_call(expr) {
+            if !crate::geometry_ops::query::is_geometry_consumer_call(expr) {
                 continue;
             }
 

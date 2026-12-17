@@ -24,7 +24,6 @@
 //! external callers, so the tool misclassifies them as orphans.
 //!
 //! - `crates/reify-solver-elastic/src/solver.rs`: `solve_cg_warm`
-//! - `crates/reify-eval/src/geometry_ops.rs`: `decode_axis`
 //! - `crates/reify-compiler/src/lib.rs`: `merge_prelude_purposes`
 //! - `crates/reify-compiler/src/module_dag.rs`: `with_cfg`,
 //!   `compile_project_with_entry_source_cfg`
@@ -259,7 +258,7 @@ fn assert_pins_are_g_allow_marked(result: &serde_json::Value, pins: &[(&str, &st
 /// references; these functions have a genuine same-file caller but no external
 /// caller, so the tool misclassifies them as orphans.
 ///
-/// Covers 8 functions across 7 files (module_dag.rs hosts 2 pins).
+/// Covers 7 functions across 6 files (module_dag.rs hosts 2 pins).
 #[test]
 fn same_file_caller_false_positives_are_g_allow_marked() {
     let Some(result) = wide_orphan_audit() else {
@@ -270,11 +269,6 @@ fn same_file_caller_false_positives_are_g_allow_marked() {
         (
             "crates/reify-solver-elastic/src/solver.rs",
             "solve_cg_warm",
-        ),
-        // eval: decode_axis called within geometry_ops.rs
-        (
-            "crates/reify-eval/src/geometry_ops.rs",
-            "decode_axis",
         ),
         // compiler lib.rs: merge_prelude_purposes called within lib.rs
         (
