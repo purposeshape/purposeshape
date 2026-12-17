@@ -9,6 +9,7 @@
 use std::collections::HashMap;
 
 use reify_core::Diagnostic;
+use reify_ir::datum_projection::{FeatureDatumMember, ReceiverKind};
 use reify_ir::kernel_calls;
 use reify_ir::{GeometryHandleId, KernelHandle, KernelId, ValueMap};
 
@@ -515,10 +516,39 @@ fn is_kernel_free_measurement_call(name: &str, args: &[reify_ir::CompiledExpr]) 
     kernel_free_form && !args.iter().any(contains_kernel_bound_node)
 }
 
+/// `true` iff `expr` is a feature→datum projection `MethodCall` — a
+/// `FeatureDatum` row of the datum-projection table (`reify_ir::datum_projection`)
+/// on a feature receiver, which `geometry_ops::try_eval_feature_datum_projection`
+/// resolves. These are, like [`is_geometry_consumer_call`]'s builtins,
+/// resolvable ONLY via `engine_build.rs`'s
+/// `post_process_feature_datum_projections` — the pure
+/// `eval_datum_projection` (`reify-expr/src/lib.rs`) has no arm for a
+/// `Value::GeometryHandle`/`Value::Selector` receiver, so a feature→datum
+/// projection cell is `Value::Undef` after plain `eval()`/`eval_cached()` by
+/// design (task γ / #4954 boundary row: giving the receiver a first-class
+/// value cell means the checker's clause-4 "missing producer" exemption no
+/// longer fires once that receiver is minted to a symbolic placeholder, so
+/// this build()-only class needs its own clause-8 classifier entry — mirrors
+/// `is_geometry_consumer_call`'s existing partition).
+///
+/// Gated on the RECEIVER's static type ([`ReceiverKind::of_type`]), NOT on
+/// method name alone: `dir` is ALSO a pure datum→datum projection member
+/// (`Axis.dir`), resolved entirely by `eval_datum_projection` at plain eval
+/// time, so it must stay a plain (non-build-only) dependency when its receiver
+/// is a datum, not a feature.
+pub(crate) fn is_feature_datum_projection_call(expr: &reify_ir::CompiledExpr) -> bool {
+    matches!(
+        &expr.kind,
+        reify_ir::CompiledExprKind::MethodCall { object, method, args }
+            if args.is_empty()
+                && ReceiverKind::of_type(&object.result_type) == Some(ReceiverKind::Feature)
+                && FeatureDatumMember::from_name(method).is_some()
+    )
+}
+
 /// `true` iff any node in `expr`'s tree resolves only against a realized
 /// kernel: a geometry-consumer call (per [`is_geometry_consumer_call`]), a
-/// feature→datum projection (`sel.dir`, per
-/// [`is_feature_datum_projection_call`](super::is_feature_datum_projection_call)),
+/// feature→datum projection (`sel.dir`, per [`is_feature_datum_projection_call`]),
 /// or an ad-hoc face/edge selector (`body @ face("top")`; `@point` is
 /// evaluated kernel-free). Such an operand keeps a kernel-free measurement
 /// form classified as a consumer; reify-stdlib's `measure` module evaluates
@@ -532,7 +562,7 @@ fn contains_kernel_bound_node(expr: &reify_ir::CompiledExpr) -> bool {
                 if super::pose::FrameSubShapeKind::from_selector_kind(selector_kind).is_some()
         );
         if ad_hoc_face_or_edge
-            || super::is_feature_datum_projection_call(node)
+            || is_feature_datum_projection_call(node)
             || is_geometry_consumer_call(node)
         {
             found = true;

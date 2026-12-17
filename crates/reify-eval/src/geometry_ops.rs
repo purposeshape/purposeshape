@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use reify_core::Diagnostic;
 use reify_expr::RealizedAnswer;
-use reify_ir::datum_projection::{FeatureDatumMember, ReceiverKind};
+use reify_ir::datum_projection::FeatureDatumMember;
 use reify_ir::kernel_calls;
 use reify_ir::realized_query::RealizedQueryKind;
 use reify_ir::{GeometryHandleId, GeometryKernel, KernelHandle, KernelId, decode_direction};
@@ -4014,8 +4014,10 @@ pub(crate) fn is_symbolic_eval_wired_selector_ctor(expr: &reify_ir::CompiledExpr
 ///
 /// Deliberately `FunctionCall`-only: geometry/selector-receiver `MethodCall`s
 /// (the feature→datum projections) are governed by the narrow, receiver-type-
-/// gated [`is_feature_datum_projection_call`], so this rule does not broaden
-/// method-call exemptions beyond that documented set.
+/// gated
+/// [`is_feature_datum_projection_call`](query::is_feature_datum_projection_call),
+/// so this rule does not broaden method-call exemptions beyond that documented
+/// set.
 pub(crate) fn consumes_geometry_or_selector(expr: &reify_ir::CompiledExpr) -> bool {
     fn is_geometry_or_selector(t: &reify_core::Type) -> bool {
         matches!(
@@ -4520,35 +4522,6 @@ pub(crate) fn try_eval_resolve_selector(
         }
         _ => None,
     }
-}
-
-/// `true` iff `expr` is a feature→datum projection `MethodCall` — a
-/// `FeatureDatum` row of the datum-projection table (`reify_ir::datum_projection`)
-/// on a feature receiver, which [`try_eval_feature_datum_projection`] resolves.
-/// These are, like [`is_geometry_consumer_call`](query::is_geometry_consumer_call)'s builtins, resolvable ONLY via
-/// `engine_build.rs`'s `post_process_feature_datum_projections` — the pure
-/// `eval_datum_projection` (`reify-expr/src/lib.rs`) has no arm for a
-/// `Value::GeometryHandle`/`Value::Selector` receiver, so a feature→datum
-/// projection cell is `Value::Undef` after plain `eval()`/`eval_cached()` by
-/// design (task γ / #4954 boundary row: giving the receiver a first-class
-/// value cell means the checker's clause-4 "missing producer" exemption no
-/// longer fires once that receiver is minted to a symbolic placeholder, so
-/// this build()-only class needs its own clause-8 classifier entry — mirrors
-/// `is_geometry_consumer_call`'s existing partition).
-///
-/// Gated on the RECEIVER's static type ([`ReceiverKind::of_type`]), NOT on
-/// method name alone: `dir` is ALSO a pure datum→datum projection member
-/// (`Axis.dir`), resolved entirely by `eval_datum_projection` at plain eval
-/// time, so it must stay a plain (non-build-only) dependency when its receiver
-/// is a datum, not a feature.
-pub(crate) fn is_feature_datum_projection_call(expr: &reify_ir::CompiledExpr) -> bool {
-    matches!(
-        &expr.kind,
-        reify_ir::CompiledExprKind::MethodCall { object, method, args }
-            if args.is_empty()
-                && ReceiverKind::of_type(&object.result_type) == Some(ReceiverKind::Feature)
-                && FeatureDatumMember::from_name(method).is_some()
-    )
 }
 
 /// Kernel-backed evaluation of a feature → datum projection (`feature.axis` /

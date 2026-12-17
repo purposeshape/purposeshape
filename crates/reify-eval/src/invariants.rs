@@ -81,7 +81,7 @@ pub struct StaleUndefViolation {
 ///    `geometry_ops::symbolic_eval_helper_for_name`, read through
 ///    `geometry_ops::is_symbolic_eval_wired_selector_ctor`) resolves only
 ///    against a realized kernel; likewise a feature→datum projection
-///    (`geometry_ops::is_feature_datum_projection_call`) or an ad-hoc
+///    (`geometry_ops::query::is_feature_datum_projection_call`) or an ad-hoc
 ///    topology selector (`CompiledExprKind::AdHocSelector`, e.g.
 ///    `body @ face("top")`). This rule CLOSES the class the old name lists
 ///    missed — GD&T `max_deviation`, `split`, `feature`, the conformance
@@ -300,8 +300,9 @@ const KINEMATIC_QUERY_NAMES: &[&str] = &["interferes", "interferes_with", "min_c
 /// 1. Structural node-kinds: an ad-hoc topology selector
 ///    (`CompiledExprKind::AdHocSelector`, e.g. `body @ face("top")`) and a
 ///    feature→datum projection method call
-///    (`geometry_ops::is_feature_datum_projection_call`, e.g. `feature.axis`/
-///    `.plane`/`.point`/`.dir`, gated on the receiver's static type).
+///    (`geometry_ops::query::is_feature_datum_projection_call`, e.g.
+///    `feature.axis`/`.plane`/`.point`/`.dir`, gated on the receiver's static
+///    type).
 ///
 /// 2. The DERIVED STRUCTURAL RULE (task γ / #4954): a call that *consumes* a
 ///    geometry/selector value ([`geometry_ops::consumes_geometry_or_selector`],
@@ -338,7 +339,7 @@ const KINEMATIC_QUERY_NAMES: &[&str] = &["interferes", "interferes_with", "min_c
 fn is_build_only_dispatch_call(expr: &reify_ir::CompiledExpr) -> bool {
     // (1) Structural node-kinds: always build()-only.
     if matches!(expr.kind, CompiledExprKind::AdHocSelector { .. })
-        || crate::geometry_ops::is_feature_datum_projection_call(expr)
+        || crate::geometry_ops::query::is_feature_datum_projection_call(expr)
     {
         return true;
     }
