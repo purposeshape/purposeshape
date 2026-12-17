@@ -78,13 +78,14 @@ fn resolve_trait_member_type_annotation(
     match resolve_type_expr(type_expr, rctx, diagnostics) {
         Some(t) => t,
         None => {
-            // `enum_defs` is this site's PRIVATE enum namespace — `rctx`
-            // carries no enum fallback for trait-member resolution, so the
-            // deferred alias arm in `resolve_type_expr` finds no enum here.
-            // `type AL = Zq` therefore arrives still spelled `AL`, and looking
-            // `AL` up in `enum_defs` misses the enum-ness of its body. Hop the
-            // unresolved-alias chain to the name the body ultimately spells
-            // (task 6259).
+            // `rctx` carries compile_trait's enum fallback, but that fallback
+            // answers bare names only (it is gated on empty type args). This
+            // arm is still the route for the type-args forms it does not
+            // reach: an applied generic enum (`G<Length>`) and a parameterised
+            // alias whose body is an enum (`AL<Int>`). Such an alias arrives
+            // still spelled `AL`, and looking `AL` up in `enum_defs` misses
+            // the enum-ness of its body, so hop the unresolved-alias chain to
+            // the name the body ultimately spells (task 6259).
             //
             // Strictly additive: this fallback runs only after
             // `resolve_type_expr` above already returned `None`, so
@@ -172,6 +173,15 @@ pub(crate) fn compile_trait(
     rctx: &ResolutionCtx,
     diagnostics: &mut Vec<Diagnostic>,
 ) -> CompiledTrait {
+    // The enums the module may name are the enum fallback for every member
+    // annotation of this trait (param, let, assoc-fn signature, assoc-type
+    // default), as they are for a conformer's members in compile_entity, so an
+    // enum may appear as an inner type arg of a parameterized builtin
+    // (`param m : Option<E>`) and trait and conformer resolve it alike (#12211).
+    // `rctx` is shadowed by the derived context for the rest of this function.
+    let enum_fallback = crate::type_resolution::EnumFallback::of(enum_defs);
+    let rctx = &rctx.with_enum_fallback(&enum_fallback);
+
     let mut required_members = Vec::new();
     let mut defaults = Vec::new();
 

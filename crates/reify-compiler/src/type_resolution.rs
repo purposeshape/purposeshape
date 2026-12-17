@@ -2685,21 +2685,19 @@ pub(crate) fn resolve_type_expr(
 /// body's ENUM-ness is only visible where the context carries an enum fallback
 /// (see [`ResolutionCtx::with_enum_fallback`] for where that is).
 ///
-/// TWO declared-type positions carry no such fallback (task 6259 described
-/// three; 6416 gave the constraint-def one a fallback). Each remaining position owns a
-/// PRIVATE enum namespace, consulted by a post-hoc fallback AFTER
+/// ONE declared-type position carries no such fallback (task 6259 described
+/// three; 6416 gave the constraint-def one a fallback, and 12211 the trait-member
+/// one): `compile_builder/enums_phase.rs`, the enum variant payload field. It owns
+/// a PRIVATE enum namespace, consulted by a post-hoc fallback AFTER
 /// `resolve_type_expr` has already returned `None`, and keyed on
 /// the OUTER name — which for `type AL = Zq` is `AL`, never `Zq`. The body's
-/// enum-ness is therefore structurally unreachable at:
+/// enum-ness is therefore structurally unreachable there.
 ///
-///   * `compile_builder/enums_phase.rs` — enum variant payload field;
-///   * `traits.rs` — trait member `param`/`let` annotation.
-///
-/// Each of those sites resolves its private namespace against
+/// That site resolves its private namespace against
 /// `unresolved_alias_body_name(name, reg).unwrap_or_else(|| name.to_string())`,
 /// so the lookup sees `Zq` and matches the direct spelling exactly.
 ///
-/// # Why NOT derive an enum fallback at the two remaining sites instead
+/// # Why NOT derive an enum fallback at the remaining site instead
 ///
 /// That uniform-looking alternative perturbs the DIRECT path. Whether the
 /// perturbation is WANTED is a per-site judgement, and the constraint-def site
@@ -2715,15 +2713,15 @@ pub(crate) fn resolve_type_expr(
 /// one `ConstraintArgTypeMismatch` through both spellings.
 ///
 /// So: do not read the paragraph above as a blanket prohibition. Before deriving
-/// a fallback at `enums_phase.rs` or `traits.rs`, work out what the DIRECT path at
+/// a fallback at `enums_phase.rs`, work out what the DIRECT path at
 /// that site would start storing and who consumes it; the constraint-def
 /// precedent says a deliberate, tested change of that consumer is legitimate,
 /// while an incidental one is not.
 ///
 /// This helper is still load-bearing at all three of its call sites, INCLUDING
-/// the constraint-def one where a fallback is now derived, because the enum
-/// fallback is gated on `type_args.is_empty()` while this hop is not. MEASURED
-/// at `defs_phase.rs` after 6416: with the hop removed, `param g : AL<Int>`
+/// the constraint-def and trait-member ones where a fallback is now derived,
+/// because the enum fallback is gated on `type_args.is_empty()` while this hop
+/// is not. MEASURED at `defs_phase.rs` after 6416: with the hop removed, `param g : AL<Int>`
 /// starts emitting a spurious "unknown type 'AL'", while the bare `param g : AL`
 /// stays clean via the enum fallback. Its remaining reach there is therefore
 /// exactly the PARAMETERISED alias form. Do not delete it as newly redundant.
