@@ -1020,6 +1020,7 @@ mod tests {
         unlike_the_reference,
     };
     use crate::logged::RunCounts;
+    use crate::slow::Slow;
     use crate::snapshot_function::driver::Counts;
     use crate::snapshot_function::family::{Rule, SnapshotNo};
     use crate::snapshot_function::judge::{Check, Fault, QuietWork};
@@ -1266,9 +1267,86 @@ mod tests {
             kind: Cell::ID,
             logged: 1,
             ran_to_end: 2,
+            failed_outside: 0,
         };
         let found = KindRuns::logged(Cell::ID, 2, logged, displays);
         assert_breaks(Rule::R2, found.err(), expected);
+    }
+
+    /// One slow completion in the log, which failed outside the inputs,
+    /// against one display run of slow the core counted run to its end:
+    /// the completion is counted twice, so the log cannot give the
+    /// completions that file, and R2 names all three numbers.
+    #[test]
+    fn a_failure_outside_counted_past_the_completions_left_by_display_runs_breaks_r2() {
+        let logged = RunCounts {
+            polled: 1,
+            completed: 1,
+            failed_outside: 1,
+            dropped: 0,
+        };
+        let displays = DisplayRuns {
+            started: 1,
+            ran_to_end: 1,
+        };
+        let expected = Fault::CompletionsPastTheLog {
+            kind: Slow::ID,
+            logged: 1,
+            ran_to_end: 1,
+            failed_outside: 1,
+        };
+        let found = KindRuns::logged(Slow::ID, 0, logged, displays);
+        assert_breaks(Rule::R2, found.err(), expected);
+    }
+
+    /// A slow body that met a transient fault completed outside the inputs
+    /// and filed nothing (contract 9); a slow run whose section spent the
+    /// fault but whose body was dropped first is no completion, so it takes
+    /// none away from the one that filed; and a completion beside the one
+    /// that failed outside that files nothing still breaks R2.
+    #[test]
+    fn a_slow_body_that_failed_outside_the_inputs_files_nothing_and_a_dropped_one_takes_no_completion_away()
+     {
+        let slow = |started, logged| {
+            KindRuns::logged(Slow::ID, started, logged, DisplayRuns::default())
+                .expect("no display run is counted")
+        };
+        let at_rest = |runs, filed| KindAtRest {
+            runs,
+            filed,
+            fresh: filed,
+        };
+        let failed = RunCounts {
+            polled: 1,
+            completed: 1,
+            failed_outside: 1,
+            dropped: 0,
+        };
+        let failed = completed_without_filing(at_rest(slow(1, failed), 0), false);
+        assert_eq!(failed, None, "a body that failed outside files nothing");
+
+        let abandoned = RunCounts {
+            polled: 2,
+            completed: 1,
+            failed_outside: 0,
+            dropped: 1,
+        };
+        let abandoned = completed_without_filing(at_rest(slow(2, abandoned), 1), false);
+        assert_eq!(abandoned, None, "the dropped run takes nothing away");
+
+        let unfiled = RunCounts {
+            polled: 2,
+            completed: 2,
+            failed_outside: 1,
+            dropped: 0,
+        };
+        let expected = Fault::CompletedWithoutFiling {
+            kind: Slow::ID,
+            completed: 1,
+            filed: 0,
+        };
+        let unfiled = completed_without_filing(at_rest(slow(2, unfiled), 0), false);
+        assert_breaks(Rule::R2, unfiled, expected);
     }
 
     #[test]

@@ -1556,3 +1556,31 @@ pub(crate) fn a_slow_node_read_by_a_cell_with_a_fault() -> GateWalk {
 fn a_slow_node_read_by_a_cell_walked_with_a_fault() {
     a_slow_node_read_by_a_cell_with_a_fault().walked();
 }
+
+/// The session the wider fault walk once failed R2 at: [r] opened on the
+/// first snapshot and on n := 300, the fault armed, a turn, and the first
+/// request ended. The section of request 1's slow body spends the fault,
+/// and its body is dropped at the End before the result is delivered, so
+/// no body failed outside the inputs and no slow completion is taken out
+/// of R2's count.
+#[test]
+fn a_fault_spent_by_the_run_of_an_ended_request_takes_no_slow_completion_away() {
+    let mut walk = a_slow_node_read_by_a_cell_with_a_fault().walk;
+    let family = &walk.family;
+    let r = family.demand_labelled("[r]");
+    let on_n = On::Edited {
+        from: FIRST,
+        edit: family.edit_labelled("n := 300"),
+    };
+    walk.setup = vec![
+        open(On::Held(FIRST), r),
+        open(on_n, r),
+        Move::Fault,
+        Move::Turn,
+        Move::End {
+            request: FIRST_REQUEST,
+        },
+    ];
+    walk.longest = 0;
+    GateWalk::new(walk, &[]).walked();
+}
