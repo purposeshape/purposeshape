@@ -333,3 +333,158 @@ fn typed_guards(guards: &[GuardAt]) -> Vec<Vec<PathStep>> {
 fn typed_guard(guard: &GuardAt) -> Vec<PathStep> {
     guard.steps.iter().flat_map(step_map::typed).collect()
 }
+
+#[cfg(test)]
+mod tests {
+    use reify_core::{PathName, PathStep};
+    use reify_eval_core::Erased;
+    use reify_ir::Value;
+
+    use super::{
+        DecisionAnswer, GroupAnswer, HostAnswer, InnerReasonAnswer, LoopReportAnswer,
+        PlanningAnswer, ReasonAnswer, ReportAnswer, SolveAnswer, of_value,
+    };
+    use crate::constraint_name::{ConstraintName, UnknownName};
+    use crate::decision::{Decided, Decision, Note};
+    use crate::solve_reason::{InnerReason, Reason, StoppedBy};
+    use crate::solve_results::{Group, LoopReport, Planning, SolveReport, SolveResult};
+    use crate::step_map;
+
+    fn name(text: &str) -> PathName {
+        PathName::new(text).expect("a test name is a name")
+    }
+
+    /// The unknown at the members `names` below the owner.
+    fn unknown(names: &[&str]) -> UnknownName {
+        UnknownName::below_owner(names.iter().map(|n| step_map::member(&name(n))).collect())
+    }
+
+    fn typed(names: &[&str]) -> Vec<PathStep> {
+        names.iter().map(|n| PathStep::Member(name(n))).collect()
+    }
+
+    #[test]
+    fn a_decision_is_answered_with_its_word_its_value_and_what_it_carries() {
+        let decided = Decision::Decided(Decided::new(Value::Int(3), vec![Note::StrictBound]));
+        assert_eq!(
+            of_value(&decided as &Erased),
+            HostAnswer::Decision(DecisionAnswer::Decided {
+                value: Value::Int(3),
+                notes: vec![Note::StrictBound],
+            })
+        );
+        let not_decided = Decision::NotDecided(Reason::NoValueFits {
+            turned_down: vec![ConstraintName::below_owner(vec![
+                step_map::member(&name("a")),
+                step_map::constraint(1),
+            ])],
+            inner: Some(InnerReason {
+                unknown: unknown(&["a", "x"]),
+                reason: Box::new(Reason::NoneFound {
+                    stopped_by: StoppedBy::NoCandidates,
+                    tie: vec![ConstraintName::below_owner(vec![step_map::constraint(0)])],
+                }),
+            }),
+        });
+        assert_eq!(
+            of_value(&not_decided as &Erased),
+            HostAnswer::Decision(DecisionAnswer::NotDecided(ReasonAnswer::NoValueFits {
+                turned_down: vec![vec![PathStep::Member(name("a")), PathStep::Constraint(1)]],
+                inner: Some(InnerReasonAnswer {
+                    unknown: typed(&["a", "x"]),
+                    reason: Box::new(ReasonAnswer::NoneFound {
+                        stopped_by: StoppedBy::NoCandidates,
+                        tie: vec![vec![PathStep::Constraint(0)]],
+                    }),
+                }),
+            }))
+        );
+    }
+
+    #[test]
+    fn a_planning_result_is_answered_with_its_groups_unknowns() {
+        let planning = Planning {
+            groups: vec![
+                Group {
+                    unknowns: vec![unknown(&["x"]), unknown(&["y"])],
+                },
+                Group {
+                    unknowns: vec![unknown(&["a", "z"])],
+                },
+            ],
+        };
+        assert_eq!(
+            of_value(&planning as &Erased),
+            HostAnswer::Planning(PlanningAnswer {
+                groups: vec![
+                    GroupAnswer {
+                        unknowns: vec![typed(&["x"]), typed(&["y"])],
+                    },
+                    GroupAnswer {
+                        unknowns: vec![typed(&["a", "z"])],
+                    },
+                ],
+            })
+        );
+    }
+
+    #[test]
+    fn a_solve_s_result_is_answered_with_each_unknown_s_decision() {
+        let result = SolveResult {
+            decisions: vec![
+                (unknown(&["x"]), Decision::decided(Value::Int(2))),
+                (
+                    unknown(&["y"]),
+                    Decision::NotDecided(Reason::NotUnique {
+                        shown: [Value::Int(1), Value::Int(2)],
+                    }),
+                ),
+            ],
+        };
+        assert_eq!(
+            of_value(&result as &Erased),
+            HostAnswer::Solve(SolveAnswer {
+                decisions: vec![
+                    (
+                        typed(&["x"]),
+                        DecisionAnswer::Decided {
+                            value: Value::Int(2),
+                            notes: Vec::new(),
+                        },
+                    ),
+                    (
+                        typed(&["y"]),
+                        DecisionAnswer::NotDecided(ReasonAnswer::NotUnique {
+                            shown: [Value::Int(1), Value::Int(2)],
+                        }),
+                    ),
+                ],
+            })
+        );
+    }
+
+    #[test]
+    fn a_report_is_answered_with_its_loop() {
+        let report = SolveReport {
+            for_loop: Some(LoopReport {
+                solves: vec![typed(&["a"]), typed(&["b"])],
+                closing_reads: vec!["len = self.b.k".to_string()],
+                auto_at: vec![unknown(&["a", "k"]), unknown(&["b", "k"])],
+            }),
+        };
+        assert_eq!(
+            of_value(&report as &Erased),
+            HostAnswer::Report(ReportAnswer {
+                for_loop: Some(LoopReportAnswer {
+                    solves: vec![typed(&["a"]), typed(&["b"])],
+                    closing_reads: vec!["len = self.b.k".to_string()],
+                    auto_at: vec![typed(&["a", "k"]), typed(&["b", "k"])],
+                }),
+            })
+        );
+        assert_eq!(
+            of_value(&SolveReport { for_loop: None } as &Erased),
+            HostAnswer::Report(ReportAnswer { for_loop: None })
+        );
+    }
+}

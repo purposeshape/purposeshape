@@ -330,16 +330,21 @@ mod tests {
     use std::sync::atomic::{AtomicU64, Ordering};
 
     use reify_core::{DimensionVector, InstancePath};
-    use reify_eval_core::{ClaimFailure, Cx, Hash128, Kind, KindId, Produced};
+    use reify_eval_core::{
+        ClaimFailure, Cx, Description, Failure, Hash128, Kind, KindId, Produced,
+    };
     use reify_eval_source::MemberKind;
     use reify_ir::Value;
 
-    use super::{OnCore, Registered, this_crates_kinds};
+    use super::{OnCore, Registered, answer_failure, this_crates_kinds};
     use crate::cell_result::CellResult;
     use crate::core_seam;
+    use crate::failure::{InstanceFailure, Unbuilt};
+    use crate::host::answer::AnswerFailure;
     use crate::host::core_report::CoreReport;
     use crate::host::{Settings, demand, load};
     use crate::member_kinds::MemberKinds;
+    use crate::solve_failure::{SolveFailure, UnbuiltSolve};
     use crate::test_support::{compiled, in_entry};
 
     /// How many runs of `DishonestGeometryKind` have started.
@@ -415,5 +420,28 @@ mod tests {
             on_core.take_reports().is_empty(),
             "taken, no report is kept"
         );
+    }
+
+    /// A failure a solve describes is answered as the solve's, and this
+    /// crate's own still as the instance's.
+    #[test]
+    fn a_solve_s_described_failure_is_answered_as_the_solve_s() {
+        let kind = KindId("instances.test.solve");
+        let solve = SolveFailure::NotBuiltYet {
+            kind: UnbuiltSolve::Solve,
+        };
+        let described = Failure::Described {
+            kind,
+            code: solve.code(),
+            description: Description::of(solve.clone(), solve.content()),
+        };
+        assert_eq!(answer_failure(described), AnswerFailure::Solve(solve));
+        let instance = InstanceFailure::NotBuilt(Unbuilt::Solve);
+        let described = Failure::Described {
+            kind,
+            code: instance.code(),
+            description: Description::of(instance.clone(), instance.content()),
+        };
+        assert_eq!(answer_failure(described), AnswerFailure::Instance(instance));
     }
 }

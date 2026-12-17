@@ -46,6 +46,7 @@ mod port_members;
 mod presence;
 mod problem;
 mod problem_node;
+mod solve_failure;
 mod step_map;
 mod structure_value;
 mod subject_bindings;
