@@ -17,7 +17,6 @@ use super::moves::{Move, On, RequestNo, Step, in_words};
 use super::reached::{Count, Reached};
 use crate::logged::RunCounts;
 use crate::sequences::design::ModelPath;
-use crate::slow::Slow;
 use crate::toy::{self, Cell, Shape, Solve};
 
 /// What a walk keeps across its sessions for the run checks: what fresh
@@ -43,6 +42,8 @@ struct KindRuns {
     kind: KindId,
     started: u64,
     completed: u64,
+    /// Of the bodies completed, those that failed outside the inputs.
+    failed_outside: u64,
     alive: u64,
     dropped: u64,
 }
@@ -63,7 +64,8 @@ impl KindRuns {
     /// a completion in the log, and is taken out of its completions; one
     /// that gave up is a body the log saw dropped after its first poll, so
     /// neither is alive. A log with fewer completions than the display runs
-    /// counted run to their end cannot give the body completions: R2's
+    /// counted run to their end and the bodies that failed outside the
+    /// inputs cannot give the body completions, or those that file: R2's
     /// named fault, `CompletionsPastTheLog`.
     fn logged(
         kind: KindId,
@@ -71,11 +73,14 @@ impl KindRuns {
         logged: RunCounts,
         displays: DisplayRuns,
     ) -> Result<Self, Fault> {
+        let failed_outside = logged.failed_outside;
         let completed = logged.completed.checked_sub(displays.ran_to_end);
+        let completed = completed.filter(|completed| *completed >= failed_outside);
         let completed = completed.ok_or(Fault::CompletionsPastTheLog {
             kind,
             logged: logged.completed,
             ran_to_end: displays.ran_to_end,
+            failed_outside,
         })?;
         let alive = logged.alive();
         // Dropped is started less completed less alive, which counts a
@@ -88,9 +93,19 @@ impl KindRuns {
             kind,
             started,
             completed,
+            failed_outside,
             alive,
             dropped,
         })
+    }
+
+    /// The bodies completed that file a result: all but those that failed
+    /// outside the inputs, which file nothing (contract 9). The run log
+    /// counts those where the body returned, so a fault spent by a section
+    /// whose body was dropped first takes nothing away. `logged` checked
+    /// that they are among the completions.
+    fn completed_with_an_outcome(&self) -> u64 {
+        self.completed - self.failed_outside
     }
 }
 
@@ -509,19 +524,6 @@ impl Rest {
             fresh: self.fresh.filed.of(kind),
         })
     }
-
-    /// As `of`, with each slow body that met a transient fault taken out
-    /// of its completions: it failed outside the inputs, and a body that
-    /// does so files nothing (contract 9). Only a slow section asks the
-    /// toy kernel for a fault.
-    fn filing(&self, kind: KindId) -> Result<KindAtRest, Fault> {
-        let mut at_rest = self.of(kind)?;
-        if kind == Slow::ID {
-            let completed = at_rest.runs.completed;
-            at_rest.runs.completed = completed.saturating_sub(self.counts.faults_met);
-        }
-        Ok(at_rest)
-    }
 }
 
 /// One kind at the rest: its bodies, the results of it the session's
@@ -593,13 +595,15 @@ fn filed_past_fresh(
     })
 }
 
-/// R2: a kind not exempt has as many results filed as bodies completed.
+/// R2: a kind not exempt has as many results filed as bodies completed
+/// that file one (`KindRuns::completed_with_an_outcome`).
 fn completed_without_filing(at_rest: KindAtRest, exempt: bool) -> Option<Fault> {
     let KindAtRest { runs, filed, .. } = at_rest;
-    let differs = !exempt && runs.completed != filed;
+    let completed = runs.completed_with_an_outcome();
+    let differs = !exempt && completed != filed;
     differs.then_some(Fault::CompletedWithoutFiling {
         kind: runs.kind,
-        completed: runs.completed,
+        completed,
         filed,
     })
 }
@@ -899,14 +903,15 @@ impl<'a, 'f> Judging<'a, 'f> {
     }
 
     /// R2: each kind not exempt has as many results filed as bodies
-    /// completed, but for slow bodies that met a transient fault
-    /// (`Rest::filing`); and the log of each kind gives its body counts.
+    /// completed, but for bodies that failed outside the inputs, which
+    /// file nothing (contract 9); and the log of each kind gives its body
+    /// counts.
     fn each_completion_files(&mut self, at_rest: &Rest) -> Result<(), Fault> {
         let family = self.family;
         let fault = self.first_fault(|kind| {
             let filing =
                 |kind_at_rest| completed_without_filing(kind_at_rest, family.exempts(*kind));
-            at_rest.filing(*kind).map_or_else(Some, filing)
+            at_rest.of(*kind).map_or_else(Some, filing)
         });
         self.verdict(Rule::R2, fault)
     }
@@ -1038,6 +1043,7 @@ mod tests {
             kind,
             started,
             completed,
+            failed_outside: 0,
             alive,
             dropped: started - completed - alive,
         }

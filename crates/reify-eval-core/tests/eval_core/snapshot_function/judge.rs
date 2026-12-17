@@ -225,11 +225,14 @@ pub enum Fault {
     },
     /// The run log noted fewer completions of `kind`, `logged`, than the
     /// display runs of it the core counted run to their end, `ran_to_end`,
-    /// so it cannot give the body completions.
+    /// and the bodies of it that failed outside the inputs,
+    /// `failed_outside`, so it cannot give the body completions, or those
+    /// that file.
     CompletionsPastTheLog {
         kind: KindId,
         logged: u64,
         ran_to_end: u64,
+        failed_outside: u64,
     },
     RunLost {
         kind: KindId,
@@ -492,10 +495,12 @@ impl fmt::Display for Fault {
                 kind,
                 logged,
                 ran_to_end,
+                failed_outside,
             } => write!(
                 f,
                 "R2: the run log noted {logged} {} completions, fewer than the {ran_to_end} \
-                 display runs of {} the core counted run to their end",
+                 display runs of {} the core counted run to their end and the \
+                 {failed_outside} bodies that failed outside the inputs",
                 kind.0, kind.0
             ),
             Fault::RunLost {
