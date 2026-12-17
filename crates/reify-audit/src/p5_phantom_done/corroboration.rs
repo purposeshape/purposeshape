@@ -101,9 +101,8 @@ fn classify_subject_match(subject: &str, task_id: &str) -> SubjectMatch {
 /// trailer, and dropping it would silently narrow the filter from "reject
 /// digit-collisions" into "reject every body-only reference", turning a
 /// legitimate landing commit into a false High (sweep) or a wrongful refusal
-/// (pre-done gate). MEASURED on the live repo: `git log main --grep=6200`
-/// returns `1881ede9ac docs(6211): …` and `09de21ab8e Merge main into
-/// task/6211`, neither of whose subjects contains `6200`.
+/// (pre-done gate). The rule and a measured example of a body-only hit:
+/// `docs/architecture-audit/f-infra-design.md` §11.1.2.
 ///
 /// # Known limitation (deliberate)
 ///
@@ -144,8 +143,8 @@ pub(super) fn try_task_referencing_commits(
 /// (via [`changed_paths_for_claim`], which remains the sole ancestry *policy*
 /// decision point), and a task-referencing commit's delta commonly tests the
 /// same SHA again.
-/// One `HashMap` lookup replaces a ~57 ms fork, which matters most on the
-/// pre-done path (held inside fused-memory's per-project write lock).
+/// One `HashMap` lookup replaces a fork, which matters most on the pre-done
+/// path (held inside fused-memory's per-project write lock).
 ///
 /// Deliberately NOT pre-seeded BY DEFAULT. `git log <MAIN_BASE> --grep=…`
 /// lists only commits reachable from `MAIN_BASE`, so a `log_grep`-derived SHA
@@ -202,10 +201,9 @@ impl AncestryCache {
 /// main the two trees agree on exactly the paths the commit introduced, so the
 /// task's own files are EXCLUDED by construction and the leg can never
 /// corroborate a landed task — what comes back is the reverse-delta of whatever
-/// landed afterwards. MEASURED on the live repo: for merge `bc8f74a4d4`,
-/// `main..M` returned 6 paths and all six of that task's own files were absent
-/// from the set. Post-merge the correct question is "what did this commit
-/// change", i.e. `<commit>^1..<commit>`.
+/// landed afterwards. Post-merge the correct question is "what did this commit
+/// change", i.e. `<commit>^1..<commit>`. The rule and its measured example:
+/// `docs/architecture-audit/f-infra-design.md` §11.1.2.
 ///
 /// The ancestry answer goes through `ancestry` ([`AncestryCache`]) so a SHA
 /// tested by an earlier leg of the same `check_one` costs a map lookup rather
