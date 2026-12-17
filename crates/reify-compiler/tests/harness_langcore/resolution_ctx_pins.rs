@@ -2,11 +2,15 @@
 //! PRD `docs/prds/v0_6/compiler-module-namespace.md` §5 rows 6, 7, 11 and 12).
 //!
 //! These are characterization pins: they were written and green BEFORE the thread-local
-//! type-resolution scopes were replaced by a context argument, and they stay unchanged
+//! type-resolution scopes were replaced by a context argument, and they stayed unchanged
 //! through that rewrite. Each pins the full diagnostic list (severity, code, message) plus
 //! the resolved type of the member under test, so a rewrite that drops the enum fallback
 //! from a dynamic extent (guarded members, conformance) or changes the alias-cycle report
 //! turns them red.
+//!
+//! One pinned half was a known defect: row 12's trait-side `unresolved type in trait`
+//! error for an `Option<E>` member. #12211 flipped it, so row 12 now pins trait and
+//! conformer resolving alike, beside the defaulted and assoc-fn forms of the same member.
 
 use reify_compiler::CompiledModule;
 use reify_core::{DiagnosticCode, Severity, Type};
@@ -144,28 +148,47 @@ fn guarded_let_option_enum_auto_resolves() {
 
 /// §5 row 12: a structure conforming to a trait that requires an `Option<E>` member.
 ///
-/// Observed on the pre-rewrite branch and pinned as such: the CONFORMER's member resolves
-/// to `Option<E>` inside compile_entity's extent and draws no conformance or mismatch
-/// error, while the TRAIT's own declaration of `Option<E>` is resolved outside every
-/// enum-fallback extent and reports `unresolved type in trait 'T': Option<E>`. The rewrite
-/// is behaviour-preserving, so both halves are pinned.
-///
-/// Known gap: the trait-side error is a defect, and #12211 flips this assertion to expect
-/// no diagnostic.
+/// The CONFORMER's member resolves to `Option<E>` inside compile_entity's enum-fallback
+/// extent, and the TRAIT's own declaration of `Option<E>` resolves inside the extent
+/// compile_trait derives over the same module enums (#12211), so neither side reports
+/// anything and conformance compares two equal types.
 #[test]
-fn trait_side_option_enum_unresolved_conformer_side_resolves() {
+fn trait_and_conformer_option_enum_members_resolve() {
     let module = compile_source_with_stdlib(
         "enum E { A, B }\n\
          trait T { param m : Option<E> }\n\
          structure def S : T { param m : Option<E> = none }\n",
     );
-    assert_eq!(
-        diagnostics(&module),
-        vec![(
-            Severity::Error,
-            Some(DiagnosticCode::UnresolvedType),
-            "unresolved type in trait 'T': Option<E>".to_string(),
-        )],
-    );
+    assert_eq!(diagnostics(&module), vec![]);
     assert_eq!(member_cell_type(&module, "S", "m"), option_of_enum("E"));
+}
+
+/// Reproducer for defect `followup:8643:f0748d68c59e8957`.
+///
+/// The defaulted form of row 12, redeclared by the conformer. Before #12211 the trait's
+/// `Option<E>` lowered to `Type::Error`, and the conformance collision check passed it to
+/// `type_compat::implicitly_converts_to` as the expected type, which panics a debug build
+/// in that function's expected-side debug_assert.
+#[test]
+fn trait_option_enum_param_default_redeclared_by_conformer_resolves() {
+    let module = compile_source_with_stdlib(
+        "enum E { A, B }\n\
+         trait T { param m : Option<E> = none }\n\
+         structure def S : T { param m : Option<E> = none }\n",
+    );
+    assert_eq!(diagnostics(&module), vec![]);
+    assert_eq!(member_cell_type(&module, "S", "m"), option_of_enum("E"));
+}
+
+/// A trait assoc-fn signature spelling `Option<E>` resolves in the same extent as the
+/// trait's other members, so the trait-derived signature equals the conformer override's
+/// exactly and conformance reports nothing.
+#[test]
+fn trait_assoc_fn_option_enum_signature_matches_conformer_override() {
+    let module = compile_source_with_stdlib(
+        "enum E { A, B }\n\
+         trait T { fn tint(self, c: Option<E>) -> Int }\n\
+         structure def S : T { fn tint(self, c: Option<E>) -> Int { 1 } }\n",
+    );
+    assert_eq!(diagnostics(&module), vec![]);
 }

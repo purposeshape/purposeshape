@@ -1337,4 +1337,50 @@ mod tests {
             "a hidden enum must not type a trait member, got: {diags:?}"
         );
     }
+
+    /// `Option<inner>` as a trait-member annotation.
+    fn option_of(inner: reify_ast::TypeExpr) -> reify_ast::TypeExpr {
+        reify_ast::TypeExpr {
+            kind: reify_ast::TypeExprKind::Named {
+                name: "Option".to_string(),
+                type_args: vec![inner],
+            },
+            span: span(),
+        }
+    }
+
+    // #12211: compile_trait resolves its members inside an enum-fallback extent
+    // derived over its module's enums, so an enum nested in a parameterized
+    // builtin types the member; the module's hide set still reaches through it.
+    #[test]
+    fn a_trait_member_type_resolves_a_nameable_enum_inside_option() {
+        let decl = trait_decl(vec![ds_param_member(option_of(named_type("Pick")))]);
+
+        let (compiled, diags) = run_with_enums(
+            &decl,
+            &crate::type_resolution::EnumTable::all_nameable(non_pub_pick()),
+        );
+        assert_eq!(
+            required_param_type(&compiled),
+            Type::Option(Box::new(Type::Enum("Pick".to_string())))
+        );
+        assert!(
+            diags.is_empty(),
+            "a nameable enum inside Option resolves cleanly, got: {diags:?}"
+        );
+
+        // Control: a hidden enum stays unnameable through the builtin.
+        let hidden = crate::type_resolution::EnumTable::new(
+            non_pub_pick(),
+            HashSet::from(["Pick".to_string()]),
+        );
+        let (compiled, diags) = run_with_enums(&decl, &hidden);
+        assert!(required_param_type(&compiled).is_error());
+        assert!(
+            diags
+                .iter()
+                .any(|d| d.message == "unresolved type in trait 'T': Option<Pick>"),
+            "a hidden enum inside Option must not type a trait member, got: {diags:?}"
+        );
+    }
 }
