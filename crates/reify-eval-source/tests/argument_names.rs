@@ -123,6 +123,24 @@ fn an_argument_naming_no_parameter_is_one_error_each_in_braces_entries_and_the_c
 }
 
 #[test]
+fn a_trait_subs_bad_argument_is_reported_once_however_many_definitions_conform() {
+    let output = lowered(
+        "structure def Plate { param t : Length = 3mm }\n\
+         trait Holds {\n    \
+             sub p : Plate { q = 1mm }\n\
+         }\n\
+         structure def A : Holds {}\n\
+         structure def B : Holds {}\n",
+    );
+    assert_eq!(
+        argument_errors(&output),
+        vec![no_parameter("p", "q", "Plate")],
+        "each conformer lowers the trait's sub from the same text: the error at that site is \
+         reported once"
+    );
+}
+
+#[test]
 fn a_generic_definitions_bad_argument_is_reported_once_and_an_imported_definition_is_judged_by_its_table()
  {
     let generic = lowered(

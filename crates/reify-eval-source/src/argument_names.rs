@@ -2,7 +2,10 @@
 //! in the braces, names a parameter of the instance's definition (PRD 5.7,
 //! the row `name = expr`). Whether it does is read from that definition's
 //! member table, so each argument is recorded as its table is lowered and
-//! judged once every table exists, in `definition_units::finish`.
+//! judged once every table exists, in `definition_units::finish`. A sub a
+//! trait declares is lowered in the table of each definition that conforms,
+//! and a generic's in each specialisation's, so the error at an argument's
+//! site is reported once (`specialisation_reports::report_unrepeated`).
 
 use reify_core::{DefinitionName, Diagnostic, DiagnosticCode, DiagnosticLabel, SourceSpan};
 
