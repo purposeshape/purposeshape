@@ -10567,6 +10567,27 @@ entries:
     manifested_phase: review
     note: The agent chained sleep 60 with tail to poll a background scratch run, and the sandbox guard blocked it. The guard message directs the agent to Monitor or run_in_background instead.
     evidence_quote: 'Blocked: sleep 60 followed by: tail -3 /tmp/review-11515-scratch-base.log. To wait for a condition, use Monitor with an until-loop (e.g. `until <check>; do sleep 2; done`). To wait for a command you started, use run_in_background: true. Do not chain shorter sleeps to work around this block.'
+  - date: '2026-12-15'
+    project: reify
+    session: cfc0d12d-f88f-4d4c-9be6-7eb2c94415e6
+    origin_phase: implement
+    manifested_phase: implement
+    note: The agent chained sleep 420 with a status-polling loop over background scratch logs, and the sandbox guard blocked the whole chain. The guard message directs the agent to Monitor or run_in_background, which is the sleep-chain polling mechanism this entry names.
+    evidence_quote: '<tool_use_error>Blocked: sleep 420 followed by: cd /tmp/rf11515c/lead date +%H:%M for f in $(ls | grep "f_shapes.*d9b3bd.log\|^w_whole.*log\|f_whole.*log\|t_release.*log\|f_wider.*log" | sed ''s/.log$//''); do echo "$f: $(grep -c '' \.\.\. ok$'' $f.log) ok'
+  - date: '2026-12-15'
+    project: reify
+    session: e7cbb203-b304-4cd2-8bac-8efb5823db15/subagents/agent-a3022f54cd3d3f264
+    origin_phase: unknown
+    manifested_phase: unknown
+    note: The guard blocked a Bash call that chained sleep 60 with a cat of a background task's output file. The digest shows the sleep+check polling chain being rejected by the sandbox, which is the mechanism this entry names. The digest does not show the phase.
+    evidence_quote: '<tool_use_error>Blocked: sleep 60 followed by: cat /tmp/claude-1000/-home-leo-src-reify/e7cbb203-b304-4cd2-8bac-8efb5823db15/tasks/bp0ug3ov8.output. To wait for a condition, use Monitor with an until-loop'
+  - date: '2026-12-15'
+    project: reify
+    session: ea5fda87-cbc9-405e-b681-328720b41029
+    origin_phase: verify
+    manifested_phase: verify
+    note: The agent chained sleep 60 with tail on background test logs, and the guard blocked the chain with the instruction not to chain shorter sleeps.
+    evidence_quote: '(record 388) [<tool_use_error>blocked:] <tool_use_error>Blocked: sleep 60 followed by: tail -5 /tmp/rv11975_counts.log echo --- tail -15 /tmp/rv11975_gui.log.'
 - id: entry-cand-20260801-5
   title: Bash `rg` invocation fails — ripgrep binary absent from worktree environment
   severity: medium
@@ -11070,6 +11091,20 @@ entries:
     manifested_phase: unknown
     note: The Read tool's size cap rejected a large read, and the agent was pointed to offset/limit or search as fallbacks. The file is a markdown contract doc rather than a generated source file, so the title's 'generated source' wording only partly fits.
     evidence_quote: File content (76921 tokens) exceeds maximum allowed tokens (25000). That count is for the range asked for. With this offset, set limit to 85 or less, or search for specific content.
+  - date: '2026-12-15'
+    project: reify
+    session: 570d2aaa-3c91-42b1-ba33-536ff2ad6d39/subagents/agent-acd6a2546f79b7e45
+    origin_phase: unknown
+    manifested_phase: unknown
+    note: The Read tool's size cap rejected a 50,379-token file, and the agent then retried with offset/limit (record 47), which is the fallback this entry names. The file is a spawn-brief markdown contract rather than a generated source file, but the cap-forces-fallback mechanism is the same. Phases are unknown because the digest does not establish the workflow phase.
+    evidence_quote: File content (50379 tokens) exceeds maximum allowed tokens (25000). Use offset and limit parameters to read specific portions of the file, or search for specific content instead of reading the whole file.
+  - date: '2026-12-15'
+    project: reify
+    session: e7cbb203-b304-4cd2-8bac-8efb5823db15/subagents/agent-a9cbebf3a347bc572
+    origin_phase: unknown
+    manifested_phase: unknown
+    note: Read tool's size cap rejected a large file even with a limit parameter set, and the error points the agent to offset/limit or search. The file is a spawn-brief markdown rather than a generated source file, so the match rests on the cap mechanism alone.
+    evidence_quote: File content (36234 tokens) exceeds maximum allowed tokens (25000). Use offset and limit parameters to read specific portions of the file, or search for specific content instead of reading the whole file.
   last_seen_runs:
   - census-reify-20261022
   - census-reify-20261206
@@ -12860,6 +12895,13 @@ entries:
     manifested_phase: implement
     note: pkill -f patterns appear in the same Bash command that runs them, and the call exits 144, matching the self-kill mechanism.
     evidence_quote: '(record 566) Bash({"command": "pkill -f \"/tmp/t10-builder5/run_variants.sh\"; sleep 1; pkill -f \"_iact-t10-released-once-check/target/debug/deps/eval_core-\"; pgrep -af \"cargo .*reify-eval-core\" | grep -v pgrep | h...) -> [exit 144] Exit code 144'
+  - date: '2026-12-15'
+    project: reify
+    session: ea5fda87-cbc9-405e-b681-328720b41029
+    origin_phase: verify
+    manifested_phase: verify
+    note: The pkill -f pattern "tests/infra/test_verify_policy.py" also matches the invoking command line, which contains that same string, so the shell kills itself and exits 144.
+    evidence_quote: '(record 559) Bash({"command": "pkill -f \"tests/infra/test_verify_policy.py\" ; grep -n \"^class Test\" tests/infra/test_verify_policy.py | head -60", "description": "Stop leftover policy run and list its classes"}) -> [exit 144] Exit code 144'
   filed_tickets:
   - ticket: null
     project_root: /home/leo/src/reify
@@ -13731,6 +13773,20 @@ entries:
     manifested_phase: recon
     note: The digest shows repeated calls to tool names that do not exist in the session's toolset (mcp__clever_Bash, mcp__clever_Bash_placeholder_skip), each returning 'No such tool available'. That is the mechanism the entry names. The digest does not show the substitution to the harness's Read/Grep tools that the title mentions.
     evidence_quote: '(record 54) mcp__clever_Bash_placeholder_skip({}) -> <tool_use_error>Error: No such tool available: mcp__clever_Bash_placeholder_skip</tool_use_error>'
+  - date: '2026-12-15'
+    project: reify
+    session: e7cbb203-b304-4cd2-8bac-8efb5823db15/subagents/agent-a8bb2b67a6f9799dd
+    origin_phase: unknown
+    manifested_phase: unknown
+    note: The agent invoked a non-existent tool name (clever_Bash) instead of the harness's actual Bash tool, matching the hallucinated-tool-name mechanism.
+    evidence_quote: 'No such tool available: clever_Bash'
+  - date: '2026-12-15'
+    project: reify
+    session: e7cbb203-b304-4cd2-8bac-8efb5823db15/subagents/agent-a9cbebf3a347bc572
+    origin_phase: unknown
+    manifested_phase: unknown
+    note: Agent invoked a non-existent tool name (clever_Bash) instead of the harness's actual Bash tool, which the harness rejected with a no-such-tool error.
+    evidence_quote: '<tool_use_error>Error: No such tool available: clever_Bash</tool_use_error>'
   last_seen_runs:
   - census-reify-20261022
   - census-reify-20261030
@@ -35937,6 +35993,45 @@ candidates:
     origin_phase: unknown
     manifested_phase: unknown
     evidence_quote: 'I recorded a third premise correction: the note already added to the task says "Steps 1-6 fix both" races, but #11573 already fixed `process_gone`.'
+- id: cand-20261215-1
+  title: Bash command killed mid-run by session shutdown leaves a possibly half-applied file edit with no verification step
+  cause: A Bash python3 heredoc that rewrites gui/vitest.config.ts was killed with exit 137 during Claude Code shutdown. The harness notice says the command 'may be half done'. The agent then checked host load and node_modules but did not check whether the config edit completed, so the next change could build on a partially written file.
+  area: gui/vitest.config.ts
+  first_seen: '2026-12-15'
+  disposition: pending
+  sightings:
+  - date: '2026-12-15'
+    project: reify
+    session: fb3f3d06-fd2a-48a6-b29f-faa4ac2a6d36
+    origin_phase: unknown
+    manifested_phase: unknown
+    evidence_quote: 'This command was cut off: it was killed while Claude Code was shutting down, so any exit code comes from the kill, not from the command. It will not be rerun automatically and may be half done. Check what it completed before you continue or rerun it.'
+- id: cand-20261215-2
+  title: Shared MCP session module hard-imports httpx at module scope, so ad-hoc scripts importing it fail under a plain python3
+  cause: shared/mcp_session.py imports httpx at module load (line 28). Any script that imports shared.mcp_session with an interpreter lacking httpx fails before it reaches its own logic, and the failure does not name the missing dependency's role in the project.
+  area: shared
+  first_seen: '2026-12-15'
+  disposition: pending
+  sightings:
+  - date: '2026-12-15'
+    project: reify
+    session: 570d2aaa-3c91-42b1-ba33-536ff2ad6d39
+    origin_phase: unknown
+    manifested_phase: recon
+    evidence_quote: "File \"/home/leo/src/dark-factory/shared/src/shared/mcp_session.py\", line 28, in <module>\n    import httpx\nModuleNotFoundError: No module named 'httpx'"
+- id: cand-20261215-3
+  title: Nonexistent pathspec reads as a clean no-match in the polarity lint, so a missing test scope passes silently
+  cause: git grep exits 1 for a pathspec that matches nothing, the same code as a genuine no-match, so the polarity lint reports no stale scope for a path that never existed.
+  area: verify tooling (polarity lint / git grep pathspec handling)
+  first_seen: '2026-12-15'
+  disposition: pending
+  sightings:
+  - date: '2026-12-15'
+    project: reify
+    session: e7cbb203-b304-4cd2-8bac-8efb5823db15/subagents/agent-a871686e3ec877684
+    origin_phase: unknown
+    manifested_phase: verify
+    evidence_quote: The second does not exist on main; `git grep` exits 1, a clean no-match, for a pathspec that matches nothing, and the polarity lint reports no stale scope for a path that never existed
 historical_backfill:
   run_id: census-reify-20261022
   unmatched_task_ids:
