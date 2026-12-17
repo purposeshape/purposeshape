@@ -1,0 +1,310 @@
+//! The relation a problem carries for its actual arguments and braces (PRD
+//! solve-on-the-core 5.3, leaf γ₁ #11836): for each unknown it lists and
+//! each input it is given, the constraints that count, own and one level
+//! below, and each instance below it reaches; each objective's terms and
+//! what reads it directly; and what each written argument reads of
+//! unknowns. Built from source alone, as the rest of the problem is.
+
+use reify_core::{CallChain, InstancePath, PathName, PathStep};
+
+use super::{SOURCE, name, problem};
+use crate::affect::{
+    ArgumentRead, Input, ObjectiveRelation, ProblemRelation, Reach, Reached,
+};
+use crate::constraint_name::{ConstraintName, UnknownName};
+use crate::problem::Problem;
+use crate::step_map;
+use crate::test_support::{compiled, in_entry};
+use crate::{Host, HostAnswer, MemberKinds, Settings};
+
+/// owner-constraint-reads-child-member-the-unknown-cannot-affect, its sub
+/// form and its value form, and instance-made-behind-named-function's
+/// named function, with the value form's constraint on `d.w` beside it.
+const OWNERS: &str = "structure def Plate { param t : Length   param w : Length = 1mm   \
+                      constraint w >= 2mm }\n\
+     fn mk(v : Length) -> Plate { Plate(t: v) }\n\
+     structure def AsmS { let u : Length = auto   constraint u == 20mm   sub d : Plate { t = u \
+     }   constraint self.d.t <= 30mm   constraint self.d.w >= 2mm }\n\
+     structure def AsmV { let u : Length = auto   constraint u == 20mm   let d = Plate(t: u)   \
+     constraint d.t <= 30mm   constraint d.w >= 2mm }\n\
+     structure def AsmN { let u : Length = auto   constraint u == 20mm   let d = mk(u)   \
+     constraint d.t <= 30mm   constraint d.w >= 2mm }\n";
+
+/// solve-objectives/objective-term-links-only-what-it-reads, each model
+/// with its constraints on `rail` and `post` and its own objective.
+fn frames() -> String {
+    let body = "param rail : Length = auto   param post : Length = auto   constraint rail >= 5mm   \
+                constraint rail <= 3mm   constraint post >= 2mm   constraint post <= 10mm";
+    [
+        ("Frame", "minimize rail + post"),
+        ("FrameLet", "let total = rail + post   minimize total"),
+        ("FrameTwo", "minimize rail   minimize post"),
+        ("FrameProd", "minimize rail * post"),
+        ("FrameScaled", "minimize 2 * (rail + post)"),
+    ]
+    .iter()
+    .map(|(definition, objective)| format!("structure def {definition} {{ {body}   {objective} }}\n"))
+    .collect()
+}
+
+/// The typed steps of `text`, written as a path's steps after its root:
+/// `/constraint[0]`, `.d/made[0]/constraint[0]`.
+fn at(text: &str) -> Vec<PathStep> {
+    format!("Root{text}")
+        .parse::<InstancePath>()
+        .unwrap_or_else(|error| panic!("{text} is a path's steps: {error}"))
+        .steps()
+        .to_vec()
+}
+
+fn root_problem(source: &str, definition: &str) -> Problem {
+    problem(&compiled(source), definition, None)
+        .unwrap_or_else(|failure| panic!("{definition}'s problem is built: {failure:?}"))
+}
+
+fn member_unknown(member: &str) -> UnknownName {
+    UnknownName::below_owner(vec![step_map::member(&name(member))])
+}
+
+/// What the named unknown `member` of `relation` reaches.
+fn reach_of<'r>(relation: &'r ProblemRelation, member: &str) -> &'r Reach {
+    relation
+        .of_unknown(&member_unknown(member))
+        .unwrap_or_else(|| panic!("the relation lists `{member}`: {relation:#?}"))
+}
+
+/// The typed steps of each constraint `reach` counts, in its order.
+fn counted(reach: &Reach) -> Vec<Vec<PathStep>> {
+    reach.constraints.iter().map(ConstraintName::typed).collect()
+}
+
+/// Each instance below `reach` reaches, with its inputs' names, or `None`
+/// where it is reached whole.
+fn below(reach: &Reach) -> Vec<(Vec<PathStep>, Option<Vec<&str>>)> {
+    reach
+        .below
+        .iter()
+        .map(|below| {
+            let inputs = match &below.reached {
+                Reached::Whole => None,
+                Reached::Inputs(inputs) => Some(inputs.iter().map(PathName::as_str).collect()),
+            };
+            (below.steps.clone(), inputs)
+        })
+        .collect()
+}
+
+fn made(chain: &[u64]) -> PathStep {
+    PathStep::Made(CallChain::new(chain.to_vec()).expect("a chain of one link or more"))
+}
+
+/// The sub form and the value form list the same relation for `u` but for
+/// the child's name: `u` counts for its own `u == 20mm` and for the
+/// owner's constraint on `d.t`, and reaches the child through `t`; neither
+/// the owner's constraint on `d.w` nor the plate's own `w >= 2mm` counts.
+#[test]
+fn a_sub_and_a_made_value_list_the_same_relation_but_for_the_childs_name() {
+    for (definition, child) in [
+        ("AsmS", vec![PathStep::Member(name("d"))]),
+        ("AsmV", vec![PathStep::Member(name("d")), made(&[0])]),
+    ] {
+        let problem = root_problem(OWNERS, definition);
+        let u = reach_of(&problem.relation, "u");
+        assert_eq!(
+            counted(u),
+            [at("/constraint[0]"), at("/constraint[1]")],
+            "{definition}: {u:#?}"
+        );
+        assert_eq!(below(u), [(child, Some(vec!["t"]))], "{definition}");
+        assert_eq!(problem.relation.unknowns.len(), 1, "{definition}");
+        assert!(
+            problem.relation.inputs.is_empty(),
+            "a root is given nothing: {definition}"
+        );
+    }
+}
+
+/// instance-made-behind-named-function: the pass reads `mk`'s body, so
+/// `mk(u)` answers as `Plate(t: u)`, made at the call's site and then the
+/// constructor's in the body.
+#[test]
+fn a_value_made_behind_a_named_function_lists_the_constructor_forms_relation() {
+    let named = root_problem(OWNERS, "AsmN");
+    let inline = root_problem(OWNERS, "AsmV");
+    let u = reach_of(&named.relation, "u");
+    assert_eq!(counted(u), counted(reach_of(&inline.relation, "u")));
+    assert_eq!(
+        below(u),
+        [(
+            vec![PathStep::Member(name("d")), made(&[0, 0])],
+            Some(vec!["t"])
+        )]
+    );
+}
+
+/// Each argument a table writes records the unknowns it reads: `t = u` of
+/// the sub `d` and `t: u` of the made value read the owner's `u`.
+#[test]
+fn a_written_argument_records_the_unknowns_it_reads() {
+    for (definition, child) in [
+        ("AsmS", vec![PathStep::Member(name("d"))]),
+        ("AsmV", vec![PathStep::Member(name("d")), made(&[0])]),
+    ] {
+        let problem = root_problem(OWNERS, definition);
+        let read = ArgumentRead::Argument {
+            steps: child,
+            parameter: name("t"),
+        };
+        let argument = problem
+            .relation
+            .arguments
+            .iter()
+            .find(|argument| argument.read == read)
+            .unwrap_or_else(|| panic!("{definition} records `t`: {:#?}", problem.relation));
+        assert_eq!(argument.own, [member_unknown("u")], "{definition}");
+        assert!(argument.below.is_empty(), "{definition}");
+    }
+}
+
+/// A sub's declarer gives `span` by a writer name and writes a constraint
+/// in the braces: seen from the child, `base` and the writer's `s` count
+/// for the braces constraint, `span` for `base >= span`; seen from a
+/// writer whose `s` is an unknown, `s` reaches the child through `span`
+/// and names the braces constraint below.
+#[test]
+fn the_braces_constraint_is_named_from_the_child_and_from_its_writer() {
+    let source = format!(
+        "{SOURCE}structure def TopU {{ let s : Length = auto   sub asm : Asm {{ span = self.s   \
+         constraint base <= self.s * 2 }} }}\n"
+    );
+    let definitions = compiled(&source);
+    let asm = problem(&definitions, "Asm", Some(("Top", "asm"))).expect("Asm's problem");
+    let relation = &asm.relation;
+    let base = counted(reach_of(relation, "base"));
+    assert!(
+        base.contains(&at("/braces/constraint[0]")),
+        "{relation:#?}"
+    );
+    assert!(base.contains(&at("/constraint[0]")), "{relation:#?}");
+    let writer = relation
+        .of_input(&Input::Writer(name("s")))
+        .unwrap_or_else(|| panic!("the writer's `s` is an input: {relation:#?}"));
+    assert_eq!(counted(writer), [at("/braces/constraint[0]")]);
+    let span = relation
+        .of_input(&Input::Parameter(name("span")))
+        .unwrap_or_else(|| panic!("`span` is an input: {relation:#?}"));
+    assert_eq!(counted(span), [at("/constraint[0]")]);
+
+    let top = problem(&definitions, "TopU", None).expect("TopU's problem");
+    let s = reach_of(&top.relation, "s");
+    let counted_s = counted(s);
+    assert!(
+        counted_s.contains(&at(".asm/braces/constraint[0]")),
+        "{s:#?}"
+    );
+    assert!(counted_s.contains(&at(".asm/constraint[0]")), "{s:#?}");
+    assert_eq!(
+        below(s),
+        [(vec![PathStep::Member(name("asm"))], Some(vec!["span"]))]
+    );
+}
+
+/// An argument its declarer gives unguarded makes no unknown, and its
+/// parameter is an input reaching what it reaches; given under a guard, the
+/// parameter is both.
+#[test]
+fn a_given_parameter_is_an_input_and_an_unknown_only_where_given_under_a_guard() {
+    let gap = Input::Parameter(name("gap"));
+    let given = problem(&compiled(SOURCE), "Asm", Some(("Given", "asm"))).expect("Asm's problem");
+    assert!(given.relation.of_unknown(&member_unknown("gap")).is_none());
+    let reach = given
+        .relation
+        .of_input(&gap)
+        .unwrap_or_else(|| panic!("`gap` is an input: {:#?}", given.relation));
+    assert_eq!(counted(reach), [at("/constraint[1]")]);
+
+    let guarded = problem(&compiled(SOURCE), "Asm", Some(("Top", "asm"))).expect("Asm's problem");
+    assert_eq!(
+        counted(reach_of(&guarded.relation, "gap")),
+        [at("/constraint[1]")]
+    );
+    assert!(guarded.relation.of_input(&gap).is_some());
+}
+
+/// The unknowns that can affect each term of `objective`, by member name.
+fn terms(objective: &ObjectiveRelation) -> Vec<Vec<String>> {
+    objective
+        .terms
+        .iter()
+        .map(|term| {
+            term.affected_by
+                .unknowns
+                .iter()
+                .map(|unknown| match unknown.typed().as_slice() {
+                    [PathStep::Member(member)] => member.as_str().to_owned(),
+                    other => panic!("a member unknown: {other:?}"),
+                })
+                .collect()
+        })
+        .collect()
+}
+
+/// objective-term-links-only-what-it-reads: a sum has a term per summand,
+/// through a `let` too, each tying the one unknown it reads; two
+/// objectives tie nothing between them; a constant factor is distributed
+/// over the sum; a product is one term tying both.
+#[test]
+fn an_objectives_terms_tie_only_the_unknowns_each_reads() {
+    let source = frames();
+    let terms_of = |definition: &str| -> Vec<Vec<Vec<String>>> {
+        root_problem(&source, definition)
+            .relation
+            .objectives
+            .iter()
+            .map(terms)
+            .collect()
+    };
+    let rail = || vec!["rail".to_owned()];
+    let post = || vec!["post".to_owned()];
+    for definition in ["Frame", "FrameLet", "FrameScaled"] {
+        assert_eq!(terms_of(definition), [vec![rail(), post()]], "{definition}");
+    }
+    assert_eq!(terms_of("FrameTwo"), [vec![rail()], vec![post()]]);
+    let product = terms_of("FrameProd");
+    assert_eq!(product.len(), 1);
+    assert_eq!(product[0].len(), 1, "one term: {product:?}");
+    let mut both = product[0][0].clone();
+    both.sort();
+    assert_eq!(both, ["post", "rail"]);
+    let direct = &root_problem(&source, "Frame").relation.objectives[0].reads_directly;
+    assert_eq!(
+        direct.unknowns,
+        [member_unknown("rail"), member_unknown("post")]
+    );
+}
+
+/// The host answers the relation with the problem, by path, unchanged.
+#[test]
+fn the_host_answers_the_relation_with_the_problem() {
+    let definitions = compiled(OWNERS);
+    let roots = [in_entry("AsmV")];
+    let mut host = Host::debugging();
+    let loaded = host.load(
+        &definitions,
+        &MemberKinds::built(),
+        &roots,
+        &Settings::default(),
+    );
+    let path: InstancePath = "AsmV/problem"
+        .parse()
+        .unwrap_or_else(|error| panic!("a path: {error}"));
+    let Ok(HostAnswer::Problem(answer)) = host.answer(&loaded, &path) else {
+        panic!("AsmV's problem is answered");
+    };
+    let listed = root_problem(OWNERS, "AsmV");
+    assert_eq!(answer.relation, listed.relation);
+    assert_eq!(
+        counted(reach_of(&answer.relation, "u")),
+        [at("/constraint[0]"), at("/constraint[1]")]
+    );
+}

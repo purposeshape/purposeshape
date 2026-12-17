@@ -397,6 +397,8 @@ fn outside(
 
 #[cfg(test)]
 mod tests {
+    mod relation;
+
     use reify_core::{
         AutoAnchor, AutoSite, AutoSiteSegment, CallChain, InstancePath, PathKey, PathName, PathStep,
     };
