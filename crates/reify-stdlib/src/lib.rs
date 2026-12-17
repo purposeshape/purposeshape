@@ -246,6 +246,7 @@ pub mod loop_closure;
 pub mod loop_closure_solver;
 pub mod loop_closure_value;
 mod matrix;
+mod measure;
 mod mechanism;
 pub mod modal;
 mod numeric;
