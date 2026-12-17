@@ -177,6 +177,8 @@ impl Core {                                  // Send; driven through &mut self b
 
 The listing is the probe's. Leaf α builds it without `VERSION`, `content` and the field `deterministic`, which leaves δ and ο add (section 12.2). The rest of contract 2.3 (`child`, `suppose`, `previous`, `keep`, `emit`) is added by the leaf that implements it, in this shape: a call that needs an answer is one more request through the mailbox, and a call that only tells the core something is buffered in it.
 
+**`drain` and releases** *(added 2026-12-17, on Leo's ruling on decision task #12205)*. As built, the releases `drain` waits for are those queued to a resource of its own core, whoever let the thing go. A thing another core's resource made, which a core holds once a store has been handed to it, is released on that resource's thread in its own time, and `drain` on the core that let it go last does not wait for it (finding F1 of the released-once check, `.claude/skills/eval-core-released-once/SKILL.md`). Leo ruled that `drain` is to promise nothing about releases: `docs/prds/geometry-on-the-core.md`, 5.2 rule 7, removes `drain` and gives the wait to the program that owns the resources.
+
 **The host's half, not compiled.** The probe stands in for it with calls that declare and demand single paths. The crate's form (section 13, points 26 and 32):
 
 ```rust
