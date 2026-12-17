@@ -39,6 +39,7 @@ mod scenario_corpus;
 mod scenario_inventory;
 mod seeded;
 mod solve_scenarios;
+mod solve_seam_scenarios;
 mod solve_settings;
 mod solving;
 mod state_test_scenarios;

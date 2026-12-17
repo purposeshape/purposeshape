@@ -13,8 +13,10 @@ use reify_core::{AutoSite, DefinitionName, PathKey, PathName};
 use reify_eval_core::{Hash128, InputKey, Step};
 use reify_eval_source::{Argument, BranchCondition, MemberTable, Sense};
 
+use crate::constraint_name::UnknownName;
 use crate::content::{content_of, hash_arguments, hash_table};
 use crate::guards::GuardTest;
+use crate::step_map;
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Default)]
 pub(crate) struct Problem {
@@ -89,6 +91,22 @@ pub(crate) struct ProblemUnknown {
     /// For an `auto` parameter its declarer gives under a guard, that
     /// guard: the unknown is the instance's only while it is false.
     pub(crate) given_under: Option<GuardAt>,
+}
+
+impl ProblemUnknown {
+    /// Its step below its instance: its cell's, and its decision node's
+    /// below the instance's `solves`.
+    pub(crate) fn step(&self) -> Step {
+        match &self.at {
+            UnknownAt::Member(step) => step.clone(),
+            UnknownAt::Argument(site) => step_map::auto(site),
+        }
+    }
+
+    /// Its name below its own instance.
+    pub(crate) fn name(&self) -> UnknownName {
+        UnknownName::below_owner(vec![self.step()])
+    }
 }
 
 /// Where an unknown is written.

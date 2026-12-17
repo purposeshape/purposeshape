@@ -4567,6 +4567,7 @@ dependencies = [
  "reify-core",
  "reify-eval-core",
  "reify-eval-instances",
+ "reify-eval-solve",
  "reify-eval-source",
  "reify-expr",
  "reify-ir",
@@ -4579,6 +4580,20 @@ dependencies = [
  "tree-sitter-reify",
  "workspace-feature-union",
  "xxhash-rust",
+]
+
+[[package]]
+name = "reify-eval-solve"
+version = "0.1.0"
+dependencies = [
+ "reify-constraints",
+ "reify-core",
+ "reify-eval-core",
+ "reify-eval-instances",
+ "reify-eval-source",
+ "reify-expr",
+ "reify-ir",
+ "workspace-feature-union",
 ]
 
 [[package]]
