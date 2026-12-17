@@ -1851,7 +1851,8 @@ fn assemble_mechanism_km(
                      generalized-coordinate eigenproblem Kφ = λMφ requires a known \
                      scalar mass for every spanning-tree body — the modal solve \
                      fails.",
-                )));
+                ))
+                .with_code(DiagnosticCode::MechanismModalNoMass));
                 return (None, diagnostics);
             }
         };
@@ -1863,7 +1864,8 @@ fn assemble_mechanism_km(
                      a MassProperties solid but MassProperties::from_value could not \
                      extract its scalar mass. The lumped generalized-coordinate \
                      eigenproblem Kφ = λMφ is undefined — the modal solve fails.",
-                )));
+                ))
+                .with_code(DiagnosticCode::MechanismModalNoMass));
                 return (None, diagnostics);
             }
         };
@@ -1876,7 +1878,8 @@ fn assemble_mechanism_km(
                  non-positive mass ({mass} kg). The lumped generalized-coordinate \
                  model requires mass > 0 to form a positive-definite M matrix — \
                  the modal solve fails.",
-            )));
+            ))
+            .with_code(DiagnosticCode::MechanismModalNoMass));
             return (None, diagnostics);
         }
         mass_trips.push(Triplet::new(i, i, mass));
@@ -1901,7 +1904,8 @@ fn assemble_mechanism_km(
                          λ = k_θ / I_body — using k_θ / m gives a dimensionally wrong \
                          frequency. This spring is treated as rigid (zero stiffness \
                          contribution for body {i}).",
-                    )));
+                    ))
+                    .with_code(DiagnosticCode::MechanismModalRotationalDOF));
                 }
                 Some(StiffnessSkipKind::UnexpectedDimension) => {
                     diagnostics.push(Diagnostic::warning(format!(
@@ -1913,7 +1917,8 @@ fn assemble_mechanism_km(
                          dimension would produce a physically wrong frequency. This \
                          spring is treated as rigid (zero stiffness contribution for \
                          body {i}).",
-                    )));
+                    ))
+                    .with_code(DiagnosticCode::MechanismModalUnexpectedSpringDim));
                 }
                 None => {
                     if let Some(k) = k_opt {
@@ -2047,7 +2052,8 @@ fn run_mechanism_modal(
                  loop_closures) are not supported by the lumped generalized-coordinate \
                  modal model. Only open-chain mechanisms (spanning-tree topologies) are \
                  handled — the modal solve fails.",
-            );
+            )
+            .with_code(DiagnosticCode::MechanismModalClosedChain);
             return modal_failure(vec![diag]);
         }
     }
@@ -2066,7 +2072,8 @@ fn run_mechanism_modal(
                      or a body's mass is unresolvable or non-positive; the lumped \
                      generalized-coordinate eigenproblem Kφ = λMφ is undefined — \
                      the modal solve fails.",
-                ));
+                )
+                .with_code(DiagnosticCode::MechanismModalNoMass));
             }
             return modal_failure(diagnostics);
         }
@@ -2090,7 +2097,8 @@ fn run_mechanism_modal(
              NOT the true coupled multi-body modes (which require off-diagonal inertial \
              coupling terms). For a single-DOF mechanism this estimate is exact; \
              for multi-DOF serial chains it is an approximation.",
-        )));
+        ))
+        .with_code(DiagnosticCode::MechanismModalUncoupledEstimate));
     }
 
     // ── (2) anchor-pad when n_dof < 2 (faer dense QZ requires n ≥ 2) ─────────
@@ -2153,7 +2161,8 @@ fn run_mechanism_modal(
              eigenvalue(s) but {n_dof} physical modes were expected (one per \
              spanning-tree body). The modes list is truncated. If this occurs \
              consistently, consider reporting it as an eigensolver precision issue.",
-        )));
+        ))
+        .with_code(DiagnosticCode::MechanismModalEigenUnderConverged));
     }
     let frequencies: Vec<f64> = eigen_result.eigenvalues[..n_physical]
         .iter()
@@ -2180,7 +2189,8 @@ fn run_mechanism_modal(
                  zero. `first_frequency` returns 0 Hz for this mode rather than a flexural \
                  frequency — check that every load-bearing body carries a flexure joint with \
                  a non-zero spring_rate.",
-            )));
+            ))
+            .with_code(DiagnosticCode::MechanismModalRigidBodyMode));
         }
     }
 
@@ -2219,7 +2229,8 @@ fn run_mechanism_modal(
                  still echoes the `{type_name}` descriptor you supplied — the declared \
                  damping intent is NOT applied. Use `RayleighDamping`, or use the FEA \
                  `modal_analysis` path if it supports `{type_name}`.",
-            )));
+            ))
+            .with_code(DiagnosticCode::MechanismModalUnsupportedDamping));
             (0.0, 0.0)
         }
         // Task #6878, the arm this match's deliberate exhaustiveness demanded.
@@ -2241,8 +2252,7 @@ fn run_mechanism_modal(
         // a loud warning. Either the whole declared intent is applied or none of
         // it is, and here it cannot be.
         DampingKind::Material { .. } => {
-            diagnostics.push(Diagnostic::warning(
-                "W_MechanismModalUnsupportedDamping: ModalOptions.damping is a \
+            let message = "W_MechanismModalUnsupportedDamping: ModalOptions.damping is a \
                  `MaterialDamping` descriptor, which the lumped \
                  generalized-coordinate mechanism-modal model does not implement. \
                  Only `RayleighDamping` (ζ_i = (α + β·ω_i²)/(2·ω_i)) and \
@@ -2255,9 +2265,11 @@ fn run_mechanism_modal(
                  finite elements and therefore no modal strain energy to weight, \
                  so that ratio is undefined here rather than merely unimplemented. \
                  Use the FEA `modal_analysis` path for material damping, or \
-                 `RayleighDamping` on this one."
-                    .to_string(),
-            ));
+                 `RayleighDamping` on this one.";
+            diagnostics.push(
+                Diagnostic::warning(message)
+                    .with_code(DiagnosticCode::MechanismModalUnsupportedDamping),
+            );
             (0.0, 0.0)
         }
         DampingKind::Absent | DampingKind::NoDamping => (0.0, 0.0),
@@ -2289,12 +2301,15 @@ fn run_mechanism_modal(
         options.shift_frequency_hz,
     ));
     if requested_n_modes < modes.len() {
-        diagnostics.push(Diagnostic::warning(format!(
-            "I_MechanismModalNModesTruncated: ModalOptions.n_modes={requested_n_modes} \
-             requested; returning {requested_n_modes} of {n_physical} physical mode(s). \
-             Note: the lumped generalized-coordinate model always computes all n_dof \
-             physical modes first and then truncates to n_modes.",
-        )));
+        diagnostics.push(
+            Diagnostic::info(format!(
+                "I_MechanismModalNModesTruncated: ModalOptions.n_modes={requested_n_modes} \
+                 requested; returning {requested_n_modes} of {n_physical} physical mode(s). \
+                 Note: the lumped generalized-coordinate model always computes all n_dof \
+                 physical modes first and then truncates to n_modes.",
+            ))
+            .with_code(DiagnosticCode::MechanismModalNModesTruncated),
+        );
         modes.truncate(requested_n_modes);
     }
 

@@ -3443,6 +3443,33 @@ pub enum DiagnosticCode {
     /// `E_TransientTimeGridDegenerate: …` — the degenerate-grid guard of
     /// `modal_ops::run_transient_response` (`dt ≤ 0` or `t_end < t_start`). Severity: Error.
     TransientTimeGridDegenerate,
+    /// `E_MechanismModalNoMass: …` — `modal_ops::assemble_mechanism_km` per body with no
+    /// usable mass, else the generic fallback in `run_mechanism_modal`. Severity: Error.
+    MechanismModalNoMass,
+    /// `E_MechanismModalClosedChain: …` — `modal_ops::run_mechanism_modal`, when the
+    /// mechanism has non-empty `loop_closures`. Severity: Error.
+    MechanismModalClosedChain,
+    /// `W_MechanismModalRotationalDOF: …` — `modal_ops::assemble_mechanism_km`, for a
+    /// rotational-stiffness `spring_rate`, treated as rigid. Severity: Warning.
+    MechanismModalRotationalDOF,
+    /// `W_MechanismModalUnexpectedSpringDim: …` — `modal_ops::assemble_mechanism_km`,
+    /// for a `spring_rate` of any other non-translational dimension. Severity: Warning.
+    MechanismModalUnexpectedSpringDim,
+    /// `W_MechanismModalUncoupledEstimate: …` — `modal_ops::run_mechanism_modal`, when
+    /// n_dof ≥ 2 and the diagonal lumped frequencies are estimates. Severity: Warning.
+    MechanismModalUncoupledEstimate,
+    /// `W_MechanismModalEigenUnderConverged: …` — `modal_ops::run_mechanism_modal`, when
+    /// the eigensolve returns fewer eigenvalues than n_dof. Severity: Warning.
+    MechanismModalEigenUnderConverged,
+    /// `W_MechanismModalRigidBodyMode: …` — `modal_ops::run_mechanism_modal`, per
+    /// near-zero mode of a rigid-joint body. Severity: Warning.
+    MechanismModalRigidBodyMode,
+    /// `W_MechanismModalUnsupportedDamping: …` — `modal_ops::run_mechanism_modal`, for an
+    /// unimplemented or `MaterialDamping` descriptor (ζ reported 0). Severity: Warning.
+    MechanismModalUnsupportedDamping,
+    /// `I_MechanismModalNModesTruncated: …` — `modal_ops::run_mechanism_modal`, when
+    /// `ModalOptions.n_modes` is below the computed mode count. Severity: Info.
+    MechanismModalNModesTruncated,
     /// Origin: `reify_ir::honored_set` (`ParamNotHonored::to_error`), raised at
     /// trampoline extraction by each trampoline's C1 `HonoredSetDeclaration`;
     /// the first is `solver::elastic_static`.

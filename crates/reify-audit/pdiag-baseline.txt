@@ -83,7 +83,6 @@ crates/reify-eval/src/geometry_ops/args/positional.rs 9
 crates/reify-eval/src/geometry_ops/kinematic.rs 3
 crates/reify-eval/src/geometry_ops/pose.rs 10
 crates/reify-eval/src/geometry_ops/query.rs 29
-crates/reify-eval/src/modal_ops.rs 13
 crates/reify-eval/src/morph_producer.rs 1
 crates/reify-eval/src/realization_content.rs 4
 crates/reify-eval/src/realized_world.rs 6
