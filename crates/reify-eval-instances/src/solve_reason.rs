@@ -8,12 +8,11 @@
 //! gives, "objectives conflict" and "objective undetermined", are added by
 //! leaf ζ, as the amendment of 2026-12-15 says.
 
-use reify_core::PathStep;
 use reify_eval_core::Hash128;
 use reify_ir::Value;
 
 use crate::cause::Class;
-use crate::constraint_name::{ConstraintName, UnknownName};
+use crate::constraint_name::{ConstraintName, GuardName, UnknownName};
 use crate::content::content_of;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -33,9 +32,9 @@ pub enum Reason {
         stopped_by: StoppedBy,
         tie: Vec<ConstraintName>,
     },
-    /// A guard of the unknown is undefined: the guard, by its typed steps
-    /// below the owner, and the class of its cause.
-    PresenceUndetermined { guard: Vec<PathStep>, class: Class },
+    /// A guard of the unknown is undefined: the guard, and the class of
+    /// its cause.
+    PresenceUndetermined { guard: GuardName, class: Class },
 }
 
 /// An inner solve that decided nothing, by the unknown it decided nothing

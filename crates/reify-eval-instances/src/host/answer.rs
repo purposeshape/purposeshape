@@ -322,7 +322,7 @@ pub(crate) fn of_value(value: &Erased) -> HostAnswer {
             for_loop: report.for_loop.as_ref().map(|report| LoopReportAnswer {
                 solves: report.solves.clone(),
                 closing_reads: report.closing_reads.clone(),
-                auto_at: report.auto_at.iter().map(UnknownName::typed).collect(),
+                auto_at: report.auto_at.clone(),
             }),
         })
     } else {
@@ -357,7 +357,7 @@ fn reason_answer(reason: &Reason) -> ReasonAnswer {
             tie: typed_names(tie),
         },
         Reason::PresenceUndetermined { guard, class } => ReasonAnswer::PresenceUndetermined {
-            guard: guard.clone(),
+            guard: guard.typed(),
             class: *class,
         },
     }
@@ -615,7 +615,7 @@ mod tests {
             for_loop: Some(LoopReport {
                 solves: vec![typed(&["a"]), typed(&["b"])],
                 closing_reads: vec!["len = self.b.k".to_string()],
-                auto_at: vec![unknown(&["a", "k"]), unknown(&["b", "k"])],
+                auto_at: vec![typed(&["a", "k"]), typed(&["b", "k"])],
             }),
         };
         assert_eq!(

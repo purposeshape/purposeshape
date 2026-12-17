@@ -73,7 +73,7 @@ mod written_braces;
 mod written_port;
 
 pub use cause::{Cause, Class};
-pub use constraint_name::{ConstraintName, UnknownName};
+pub use constraint_name::{ConstraintName, GuardName, UnknownName};
 pub use decision::{Decided, Decision, Note, Supposed};
 pub use failure::{CountFailure, InstanceFailure, Unbuilt};
 pub use host::{

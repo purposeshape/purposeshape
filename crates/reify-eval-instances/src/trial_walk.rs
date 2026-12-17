@@ -799,7 +799,7 @@ mod tests {
         };
         assert_eq!(*class, Class::Partial, "a root's parameter with no value");
         assert!(
-            matches!(guard[..], [PathStep::Guard(_)]),
+            matches!(guard.typed()[..], [PathStep::Guard(_)]),
             "the guard cell's own step: {guard:?}"
         );
     }

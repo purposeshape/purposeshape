@@ -1,7 +1,10 @@
 //! What the nodes of a solve answer besides a decision (PRD 5.4, 5.11): the
 //! planning node's groups, a solve's decision for each unknown, and a
-//! report node's report. Each names an unknown below the solve's instance
-//! ([`UnknownName`]), so how an instance is laid out stays this crate's.
+//! report node's report. A group and a solve name an unknown below the
+//! solve's instance ([`UnknownName`]), so how an instance is laid out stays
+//! this crate's; the loop report names its places below the instance that
+//! wrote the arguments, a root of its own, by typed steps, as the rule in
+//! `constraint_name.rs` says.
 //!
 //! Leaf δ builds the planning node, ε₂ the solve and η the report; leaf ζ
 //! adds each part's ranks to the solve's result (5.8).
@@ -40,15 +43,19 @@ pub struct SolveReport {
     pub for_loop: Option<LoopReport>,
 }
 
-/// The report for a loop, each place named below the instance that wrote
-/// the arguments through which the loop closes: the instance of each solve
-/// on the ring, the source text of each read that closes it, and the
-/// unknowns at which `auto`s written there would decide it in one place.
+/// The report for a loop. Each place is the typed steps below the
+/// instance that wrote the arguments through which the loop closes, not
+/// below the solve's own instance: the instance of each solve on the ring,
+/// the source text of each read that closes it, and the unknowns at which
+/// `auto`s written there would decide it in one place.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct LoopReport {
+    /// The instance of each solve on the ring, below the writer.
     pub solves: Vec<Vec<PathStep>>,
     pub closing_reads: Vec<String>,
-    pub auto_at: Vec<UnknownName>,
+    /// Each unknown at which an `auto` would decide the loop, below the
+    /// writer.
+    pub auto_at: Vec<Vec<PathStep>>,
 }
 
 impl Planning {

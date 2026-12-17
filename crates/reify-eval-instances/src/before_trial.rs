@@ -27,7 +27,7 @@ use reify_core::PathStep;
 use reify_eval_core::{Cx, Ref, Step};
 
 use crate::cause::Class;
-use crate::constraint_name::UnknownName;
+use crate::constraint_name::{GuardName, UnknownName};
 use crate::core_seam::{self, Fate, Read};
 use crate::declarations;
 use crate::guards::{self, GuardReading};
@@ -138,9 +138,8 @@ pub enum Presence {
     Own,
     /// A guard of it does not hold, or it is given under one that does.
     NotOwn,
-    /// The first guard read that was undefined: its steps below the owner,
-    /// and its class.
-    Undetermined { guard: Vec<PathStep>, class: Class },
+    /// The first guard read that was undefined, and its class.
+    Undetermined { guard: GuardName, class: Class },
     /// A guard failed.
     Failed(ReadFailed),
 }
@@ -244,7 +243,7 @@ async fn holds(cx: &Cx, guard: &GuardAt) -> Held {
         GuardReading::Holds => Held::Holds,
         GuardReading::DoesNotHold => Held::DoesNotHold,
         GuardReading::Undetermined(class) => Held::Other(Presence::Undetermined {
-            guard: guard.steps.iter().flat_map(step_map::typed).collect(),
+            guard: GuardName::below_owner(guard.steps.clone()),
             class,
         }),
         GuardReading::Failed => Held::Other(Presence::Failed(ReadFailed::below(&guard.steps))),

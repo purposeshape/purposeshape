@@ -121,17 +121,21 @@ impl Supposed {
 
 #[cfg(test)]
 mod tests {
-    use reify_core::{PathName, PathStep};
+    use reify_core::PathName;
     use reify_ir::Value;
 
     use super::{Decided, Decision, Note, Supposed};
     use crate::cause::{Cause, Class};
-    use crate::constraint_name::{ConstraintName, UnknownName};
+    use crate::constraint_name::{ConstraintName, GuardName, UnknownName};
     use crate::solve_reason::{Edge, InnerReason, Reason, Side, StoppedBy};
     use crate::step_map;
 
     fn constraint(k: u64) -> ConstraintName {
         ConstraintName::below_owner(vec![step_map::constraint(k)])
+    }
+
+    fn guard(k: u64) -> GuardName {
+        GuardName::below_owner(vec![step_map::guard(k)])
     }
 
     fn member(name: &str) -> PathName {
@@ -153,7 +157,7 @@ mod tests {
                 tie: Vec::new(),
             },
             Reason::PresenceUndetermined {
-                guard: vec![PathStep::Guard(0)],
+                guard: guard(0),
                 class: Class::Partial,
             },
         ]
@@ -286,12 +290,12 @@ mod tests {
         }
         let undetermined = |guard, class| Reason::PresenceUndetermined { guard, class };
         assert_ne!(
-            content(undetermined(vec![PathStep::Guard(0)], Class::Partial)),
-            content(undetermined(vec![PathStep::Guard(0)], Class::Other))
+            content(undetermined(guard(0), Class::Partial)),
+            content(undetermined(guard(0), Class::Other))
         );
         assert_ne!(
-            content(undetermined(vec![PathStep::Guard(0)], Class::Partial)),
-            content(undetermined(vec![PathStep::Guard(1)], Class::Partial))
+            content(undetermined(guard(0), Class::Partial)),
+            content(undetermined(guard(1), Class::Partial))
         );
     }
 
