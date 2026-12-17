@@ -128,7 +128,7 @@ entry that holds it as it will read.
 | `examples/cost_robustness_tradeoff.ri` | (a) 154, 164, 174, 187; (b) 160, 170, 180; (c) 160, 170, 180 | deleted, with the tests that read it | `crates/reify-eval/tests/cost_robustness_tradeoff_example_e2e.rs` (every test reads `EXAMPLE_PATH` or asserts the form). GUI pin: yes | `FreeAutoOnValue` lines 154, 164, 174, 187; `CostRobustnessTradeoffNotAccepted` lines 160, 170, 180 | none (deleted) |
 | `examples/fea_bracket_minimize_mass.ri` | (a) 90 | drop the word `free` | `crates/reify-compiler/tests/harness_compilation_surface/fea_bracket_minimize_mass_example.rs::fea_bracket_minimize_mass_example_compiles_and_pins_the_design_loop` (zero Errors; the template found; `thickness.kind.is_auto_free()`): that assertion goes, the rest stands (section "Rust tests"). `crates/reify-eval/tests/harness_fea_solver_e2e/fea_bracket_minimize_mass_e2e.rs::fea_bracket_minimize_mass_example_converges_to_an_interior_thickness` (thickness strictly interior): stands. `crates/reify-eval/tests/no_stale_undef_invariant_gate.rs` (names its template at line 1255). `scripts/heavy-test-filter-lib.sh` and `tests/infra/test_heavy_filter_atoms.sh` name the e2e module only. GUI pin: yes | `FreeAutoOnValue` line 90 |  `solve-sources/fea-bracket-minimize-mass` |
 | `examples/integration_corner_cases.ri` | (a) 174, 175 (`AutoFreeMulti.x`, `.y`) | drop the word `free` (lines 174 and 175); its other features keep their tests | `crates/reify-eval/tests/integration_corner_cases.rs::auto_free_multiple_solutions` and `crates/reify-eval/tests/m11_full_integration.rs::corner_auto_free` (at least two `Satisfied` results for `AutoFreeMulti`, the `constrained(x)`/`constrained(y)` lines); `m11_full_integration.rs::corner_determinacy_states` (`AutoFreeMulti.x`, `.y` are `DeterminacyState::Auto`). Both run the solver-less checker, where a plain `auto` is `Auto` too. GUI pin: yes | `FreeAutoOnValue` lines 174, 175 |  `solve-sources/integration-corner-cases` |
-| `examples/integration_full_v01.ri` | (a) 137 `param load_free : Length = auto(free)` | drop the word `free` | `crates/reify-eval/tests/integration_full_v01.rs`, `incremental_integration.rs` and `m11_full_integration.rs` read the whole file (`full_v01_determinacy_auto_cells`: `load_auto`, `load_free` are `Auto`; `full_v01_all_constraints_satisfied`: the `load_free` brackets are the expected Indeterminates of the solver-less checker), and `crates/reify-cli/tests/harness_cli/cli_integration_smoke.rs::check_integration_full_v01_succeeds`, `::build_integration_full_v01_compiles_without_panic`. `crates/reify-doc/tests/fmt_html_tests.rs` and `fmt_markdown_tests.rs` mirror its structure inline and do not read it. GUI pin: yes; `gui/src/__tests__/reifyGrammarCorpus.test.ts` cites its line numbers in comments | `FreeAutoOnValue` line 137 |  `solve-sources/integration-full-v01` (disputed, esc-12088-1) |
+| `examples/integration_full_v01.ri` | (a) 137 `param load_free : Length = auto(free)` | drop the word `free` | `crates/reify-eval/tests/integration_full_v01.rs`, `incremental_integration.rs` and `m11_full_integration.rs` read the whole file (`full_v01_determinacy_auto_cells`: `load_auto`, `load_free` are `Auto`; `full_v01_all_constraints_satisfied`: the `load_free` brackets are the expected Indeterminates of the solver-less checker), and `crates/reify-cli/tests/harness_cli/cli_integration_smoke.rs::check_integration_full_v01_succeeds`, `::build_integration_full_v01_compiles_without_panic`. `crates/reify-doc/tests/fmt_html_tests.rs` and `fmt_markdown_tests.rs` mirror its structure inline and do not read it. GUI pin: yes; `gui/src/__tests__/reifyGrammarCorpus.test.ts` cites its line numbers in comments | `FreeAutoOnValue` line 137 |  `solve-sources/integration-full-v01` |
 | `examples/interpolation.ri` | (a) 33 `let gap : Length = auto(free)` | OPEN (section "Open") | `crates/reify-cli/tests/harness_cli/cli_string_interp_eval.rs` (`Demo.undef_demo = "gap is undef"`, exit 0). GUI pin: yes | `FreeAutoOnValue` line 33 | none (open) |
 | `examples/multi_aspect_objective.ri` | (a) 67 | drop the word `free`; a number that changes: `MultiAspectPart.thickness` ≈10 mm (the old engine's seed fallback, per its reader test's comment; no test pins it) → above 2 mm and at most 2.001 mm, with the note that the bound is strict (the objective is dimensionless, divided by `1USD` and `1kg`, so it is not class (c)) | `crates/reify-eval/tests/harness_fea_solver_e2e/multi_aspect_objective_example_e2e.rs::multi_aspect_objective_positive_resolves_and_is_dimension_coherent` (no Errors, thickness strictly off 2 mm). GUI pin: yes | `FreeAutoOnValue` line 67 |  `solve-sources/multi-aspect-objective` |
 | `examples/objective_inheritance.ri` | (a) 30; (d) `P`'s `minimize w` (24) governs `C.k` through `sub c : C {}` by inheritance | deleted, with the tests that read it | `crates/reify-cli/tests/harness_cli/cli_objective_inheritance_golden.rs::bt5_example_eval_resolves_under_inherited_governance` and `::bt5_example_explain_shows_inherited_provenance` (the D2 tests: "inherited from P"). GUI pin: yes | `FreeAutoOnValue` line 30 (its class (d) objective gives no code) | none (deleted) |
@@ -248,20 +248,16 @@ entry is added for this class.
 
 ## Refused by the second output for a reason not of these rulings
 
-A source whose `solve-sources` entry the whole-corpus scenarios of the corpus
-runner (C1, C2, C3, C6) cannot pass for a reason no objectives ruling gives.
-Its source is not rewritten to pass; the entry is on
-`crates/reify-eval-instances/tests/corpus/disputed.toml` (plan
-"solve-on-the-core"), which takes it out of those scenarios, and the
-escalation carries the question (`docs/prds/solve-on-the-core.md`, section 6).
+No source is refused now. The one found, `examples/integration_full_v01.ri`
+(`solve-sources/integration-full-v01`, esc-12088-1), failed only scenario C1:
+`Assembly`'s copy under another name differed in its units. That was a defect
+of the second output, not a ruling's: a meta read's unit content carried the
+definition's name. Task 12242 fixed it, and the entry's row was removed from
+`crates/reify-eval-instances/tests/corpus/disputed.toml`.
 
-| source | entry | what the runner found | escalation |
-|---|---|---|---|
-| `examples/integration_full_v01.ri` | `solve-sources/integration-full-v01` | scenario C1: `Assembly`'s copy under another name differs in its units. With the `meta { ... }` block and the two lets reading `meta.project` and `meta.version` removed, C1 passes; removing instead the lambda, the ports and connect, the `where` block, the field lets or the quantified constraints does not. Nothing of it is a ruling's: the rulings change only `load_free`'s `auto(free)` | esc-12088-1 (design_concern) |
-
-Every other entry's source compiles on the second output and passes C1, C2,
+Every entry's source compiles on the second output and passes C1, C2,
 C3 and C6 (`cargo test -p reify-eval-instances --test corpus_runner`, 249
-tests, at the commit adding this section).
+tests, at the commit removing that row).
 
 ## Changed by a ruling outside this list
 
