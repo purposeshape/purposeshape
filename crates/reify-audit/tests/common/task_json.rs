@@ -13,8 +13,10 @@
 //! detector skips the record before reaching `get_changed_symbols` at all.
 //! Two test binaries need a P1-eligible record for two different reasons:
 //!
-//! - `tests/cli.rs` (`freshness_gate::write_p1_done_task`) drives the real
-//!   binary against a mock MCP endpoint, hermetically, on the merge gate.
+//! - `tests/cli_freshness_gate.rs` (`freshness_gate::write_p1_done_task`)
+//!   drives the real binary against a mock MCP endpoint, hermetically, on the
+//!   merge gate. (`tests/cli.rs` uses [`task_fixture`] and
+//!   [`write_tasks_json`] too.)
 //! - `tests/jcodemunch_live.rs` (`write_synthetic_done_task`) drives the real
 //!   binary against a REAL serve over a throwaway corpus.
 //!

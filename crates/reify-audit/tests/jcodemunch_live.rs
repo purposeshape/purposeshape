@@ -85,7 +85,7 @@
 //! The per-call layer is pinned at TWO levels, neither of which needs a serve:
 //!
 //! * BEHAVIOURALLY, against the REAL binary on the ordinary merge gate —
-//!   `tests/cli.rs`'s `freshness_gate::per_call_fail_soft_on_pdead`,
+//!   `tests/cli_freshness_gate.rs`'s `freshness_gate::per_call_fail_soft_on_pdead`,
 //!   `::per_call_fail_soft_on_the_p1_pair` and
 //!   `::per_call_fail_soft_on_p1s_second_call`, which stand a mock MCP
 //!   endpoint that completes `initialize` and then errors the `tools/call`
@@ -191,17 +191,19 @@
 
 mod common;
 
-/// The per-call fail-soft breadcrumb literals, shared with `tests/cli.rs`.
+/// The breadcrumb literals, shared with `tests/cli.rs` and
+/// `tests/cli_freshness_gate.rs`.
 ///
 /// `#[path]` rather than a `common::` re-export: this module is consumed by
-/// two test binaries with opposite polarity (cli.rs asserts PRESENCE against
+/// test binaries with opposite polarity (those two assert PRESENCE against
 /// the real binary; `assert_live_leg` below asserts ABSENCE on a live leg),
 /// and the absence direction is only meaningful against a string the binary
 /// can actually emit. See the module's own header.
 #[path = "common/breadcrumbs.rs"]
 mod breadcrumbs;
 
-/// The `tasks.json` record fixtures, shared with `tests/cli.rs`.
+/// The `tasks.json` record fixtures, shared with `tests/cli.rs` and
+/// `tests/cli_freshness_gate.rs`.
 ///
 /// `#[path]` for the same reason as `breadcrumbs` above. P1's eligibility
 /// rules live in `task_json::done_task_fixture`, not here: a fixture that gets
@@ -221,7 +223,7 @@ mod task_json;
 /// Invoke the `reify-audit` binary with the given arguments.
 ///
 /// Returns `(exit_code, findings, stderr)` where `findings` is the JSON array
-/// parsed from the binary's stderr output (adapting cli.rs's
+/// parsed from the binary's stderr output (adapting `common/findings.rs`'s
 /// `parse_findings_from_stderr` idiom: `rfind("\n[")` to skip any
 /// git-diagnostic preamble).
 ///
@@ -250,9 +252,10 @@ fn run_reify_audit(args: &[&str]) -> (Option<i32>, Vec<serde_json::Value>, Strin
 
 /// Parse the JSON findings array from binary stderr.
 ///
-/// Local copy of cli.rs's `parse_findings_from_stderr`: searches for the
-/// LAST `\n[` in the output (to skip any git-diagnostic lines that precede
-/// the JSON block) and deserializes the JSON from that position onward.
+/// Local copy of `common/findings.rs`'s `parse_findings_from_stderr`:
+/// searches for the LAST `\n[` in the output (to skip any git-diagnostic
+/// lines that precede the JSON block) and deserializes the JSON from that
+/// position onward.
 ///
 /// Returns `Vec::new()` when no JSON block is present — this happens when the
 /// binary exits with code 125 (infra/connection error) and only emits a plain
@@ -283,7 +286,7 @@ fn write_empty_tasks_file(dir: &std::path::Path) -> std::path::PathBuf {
 }
 
 /// Create a minimal SQLite `runs.db` in `dir` with just the `events` table
-/// (adapts cli.rs's `write_empty_runs_db`). Returns the path.
+/// (adapts `common/cli_fixture.rs`'s `write_empty_runs_db`). Returns the path.
 fn write_empty_runs_db(dir: &std::path::Path) -> std::path::PathBuf {
     let path = dir.join("runs.db");
     let conn = rusqlite::Connection::open(&path).expect("open runs.db");
@@ -297,11 +300,12 @@ fn write_empty_runs_db(dir: &std::path::Path) -> std::path::PathBuf {
 ///
 /// P1's eligibility rules (`status: "done"`, a `done_provenance.commit`, a
 /// NON-NULL `done_at`) live in `task_json::done_task_fixture`, shared with
-/// `tests/cli.rs`; this helper only supplies what is capstone-specific. That
-/// split is load-bearing rather than tidy: a fixture that misses one of those
-/// rules does not fail, it makes the P1 leg VACUOUS — the detector skips the
-/// record before it ever reaches `get_changed_symbols` — so the rules must not
-/// be re-spelled per call site where one copy can silently fall behind.
+/// `tests/cli_freshness_gate.rs`; this helper only supplies what is
+/// capstone-specific. That split is load-bearing rather than tidy: a fixture
+/// that misses one of those rules does not fail, it makes the P1 leg
+/// VACUOUS — the detector skips the record before it ever reaches
+/// `get_changed_symbols` — so the rules must not be re-spelled per call site
+/// where one copy can silently fall behind.
 ///
 /// `commit` and `touched_file` are parameters, not constants. They used to be
 /// a pinned reify SHA (`ff1cb80c31`) and a hardcoded reify path, carrying the

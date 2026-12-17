@@ -14,9 +14,9 @@
 //! exit code plus the emitted findings JSON.
 //!
 //! `write_empty_runs_db` and `findings_from_stderr` below are deliberate local
-//! copies of `tests/cli.rs`'s: they are a few lines each, and sharing them
-//! would mean editing that binary's helper block, which is not this change's
-//! to touch.
+//! copies of the shared versions, which now live in
+//! `tests/common/cli_fixture.rs` and `tests/common/findings.rs`: they are a
+//! few lines each.
 
 mod common;
 

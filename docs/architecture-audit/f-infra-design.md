@@ -321,7 +321,7 @@ A stalled fused-memory therefore exits 125 naming the timeout, with the rest of
 the 30 s left for the freshness guard and P5's git legs. The sweep path has no
 session budget: each request is capped at 30 s, the ceiling on every path.
 Pinned by `pre_done_via_http_loader_stalled_get_task_exits_125_inside_the_hook_timeout`
-in `crates/reify-audit/tests/cli.rs`, which holds a corroborated `get_task`
+in `crates/reify-audit/tests/cli_http_loader.rs`, which holds a corroborated `get_task`
 reply for 20 s and requires a 125.
 
 `task_interceptor.py` calls the hook at step "2d", BEFORE the write, and

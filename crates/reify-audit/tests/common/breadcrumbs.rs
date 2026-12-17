@@ -10,10 +10,10 @@
 //! successful handshake. Test binaries consume them for two DIFFERENT and
 //! complementary reasons:
 //!
-//! - the hermetic CLI tests (`tests/cli.rs`, `tests/jcodemunch_fallback_cli.rs`)
-//!   assert the literal is PRESENT in the real binary's stderr, on the
-//!   ordinary merge gate. That is the production-side lock: reword the
-//!   `eprintln!` and these tests go red.
+//! - the hermetic CLI tests (`tests/cli.rs`, `tests/cli_freshness_gate.rs`,
+//!   `tests/jcodemunch_fallback_cli.rs`) assert the literal is PRESENT in the
+//!   real binary's stderr, on the ordinary merge gate. That is the
+//!   production-side lock: reword the `eprintln!` and these tests go red.
 //! - `tests/jcodemunch_live.rs` (`assert_live_leg`) asserts the literal is
 //!   ABSENT from a live leg's stderr. That is the vacuity check — links 3
 //!   (construction) and 4 (per call) of the five-part chain, whose canonical
@@ -66,9 +66,10 @@ pub const P1_GET_CHANGED_SYMBOLS: &str = "jcodemunch get_changed_symbols:";
 /// returns zero symbols this breadcrumb is unreachable and its absence
 /// carries no information — which is a statement about the live leg's
 /// interpretation, not about whether the literal is pinned. It IS pinned:
-/// `cli.rs::freshness_gate::per_call_fail_soft_on_p1s_second_call` drives a
-/// DISPATCHING mock that answers `get_changed_symbols` with a real symbol row
-/// and errors only `find_references`, reaching this arm in the real binary.
+/// `cli_freshness_gate.rs::freshness_gate::per_call_fail_soft_on_p1s_second_call`
+/// drives a DISPATCHING mock that answers `get_changed_symbols` with a real
+/// symbol row and errors only `find_references`, reaching this arm in the real
+/// binary.
 #[allow(dead_code)]
 pub const P1_FIND_REFERENCES: &str = "jcodemunch find_references(";
 
