@@ -150,7 +150,18 @@ const ROWS: &[Row] = &[
             delta: 0,
             len: "param x : Real = 0.5".len(),
         }),
-        refs: None,
+        refs: Some(&[
+            Site {
+                marker: "param x : Real = 0.5",
+                delta: 6,
+                len: 1,
+            },
+            Site {
+                marker: "let y = x",
+                delta: 8,
+                len: 1,
+            },
+        ]),
     },
     Row {
         label: "declaration name inside a comment",

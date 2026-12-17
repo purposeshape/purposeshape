@@ -7,6 +7,8 @@
 
 pub(crate) mod bindings;
 
+use std::cell::OnceCell;
+
 use reify_ast::{
     ChainDecl, Declaration, Expr, ExprKind, ForallConnectBody, ImportBinding,
     MAX_MEMBER_NESTING_DEPTH, MemberDecl, ParseErrorKind, ParsedModule, walk_all_member_bodies,
@@ -14,7 +16,9 @@ use reify_ast::{
 use reify_core::SourceSpan;
 use reify_syntax::{LexicalContext, lexical_context_at};
 
-use self::bindings::{Binding, BindingUnit, collect_bindings, contains, resolve_use, unit_at};
+use self::bindings::{
+    Binding, BindingUnit, Resolution, collect_bindings, contains, resolve_use, unit_at,
+};
 use crate::convert::is_ident_byte;
 use crate::decl_name_uses::collect_decl_name_uses_in_decl;
 use crate::decl_oracle::{
@@ -266,9 +270,10 @@ fn decl_name_at<'a>(
 
 /// What the identifier at `offset` is inside a binding unit's expressions:
 /// the innermost expression there decides, and a derived sub's prototype
-/// token is a use of the sub it names. A value use resolves to the unit's own
-/// binding first, then to a member it inherits from a conformed trait, and
-/// only then to a module-level name.
+/// token is a use of the sub it names. A value use resolves by
+/// [`BindingUnit::resolve_value_use`]: to the unit's own binding first, then
+/// to a member it inherits from a conformed trait, and only then to a
+/// module-level name.
 fn value_use_at<'a>(
     unit: &BindingUnit<'a>,
     source: &str,
@@ -278,12 +283,10 @@ fn value_use_at<'a>(
     offset: usize,
 ) -> Option<CursorTarget<'a>> {
     let value_use = || CursorTarget::ValueUse {
-        binding: match resolve_use(offset, bindings) {
-            Some(index) => ValueBinding::Local(bindings[index].clone()),
-            None => match unit.inherited_binding(word, source) {
-                Some(inherited) => ValueBinding::Inherited(inherited),
-                None => ValueBinding::ModuleLevel { name: word },
-            },
+        binding: match unit.resolve_value_use(offset, bindings, &OnceCell::new(), word, source) {
+            Some(Resolution::Own(own)) => ValueBinding::Local(own),
+            Some(Resolution::Inherited(inherited)) => ValueBinding::Inherited(inherited),
+            None => ValueBinding::ModuleLevel { name: word },
         },
         token,
     };

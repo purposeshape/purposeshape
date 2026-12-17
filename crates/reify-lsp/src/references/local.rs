@@ -1,12 +1,13 @@
-//! Reference sets of local value bindings: the binding the cursor resolves
-//! to, and every use in its binding unit that resolves to that same binding.
+//! Reference sets of value bindings: the binding the cursor resolves to, and
+//! every use that resolves to that same binding, in its binding unit or, for a
+//! trait member, in the trait and its same-file conformers.
 
 use reify_ast::ParsedModule;
 use reify_core::SourceSpan;
 use tower_lsp::lsp_types::{Location, Position, Range, Url};
 
 use crate::convert::{position_to_offset, span_to_range};
-use crate::cursor::bindings::{Binding, BindingKind, resolve_use, unit_at};
+use crate::cursor::bindings::{Binding, BindingKind, BindingUnit, member_units, unit_at};
 use crate::cursor::{CursorTarget, ValueBinding, resolve_cursor};
 
 /// The kind of symbol a [`ReferenceSet`] resolves to.
@@ -105,15 +106,15 @@ pub struct RenameTarget {
     pub placeholder: String,
 }
 
-/// Collect every reference to the local binding under the cursor: a binding's
-/// own token, or a use [`resolve_cursor`] resolves to a local binding.
+/// Collect every reference to the value binding under the cursor: a
+/// binding's own token, or a use [`resolve_cursor`] resolves to a local
+/// binding or to a member inherited from a conformed same-file trait.
 ///
-/// Returns `None` for every other cursor target: a module-level name, a
-/// declaration name, a member segment, a keyword, a comment or string, or
-/// nothing. When `include_declaration` is `true` the declaration name-token
-/// span is merged into `references`. A member inherited from a conformed trait
-/// is refused too: its uses span the trait and every conformer, which a
-/// unit-confined set cannot hold.
+/// The set is [`reference_set`]'s: the binding unit's, or for a trait member
+/// the trait's and its same-file conformers'. Returns `None` for every other
+/// cursor target: a module-level name, a declaration name, a member segment,
+/// a keyword, a comment or string, or nothing. When `include_declaration` is
+/// `true` the declaration name-token span is merged into `references`.
 pub fn collect_references(
     source: &str,
     parsed: &ParsedModule,
@@ -121,8 +122,8 @@ pub fn collect_references(
     include_declaration: bool,
 ) -> Option<ReferenceSet> {
     let offset = position_to_offset(source, pos);
-    let (binding, _token) = local_binding_at(parsed, source, offset)?;
-    reference_set(source, parsed, offset, &binding, include_declaration)
+    let (binding, _token) = value_binding_at(parsed, source, offset)?;
+    reference_set(source, parsed, &binding, include_declaration)
 }
 
 /// Map the [`ReferenceSet`] under the cursor to LSP [`Location`]s in `uri`.
@@ -131,7 +132,7 @@ pub fn collect_references(
 /// takes an **already-resolved** [`ParsedModule`] — fed by the handler from the
 /// per-document parse cache (`DocumentState::parsed_module`, one parse per edit),
 /// mirroring `rename::compute_document_highlights`. Returns `None` when the
-/// cursor is not on a local binding (propagated from [`collect_references`]).
+/// cursor is not on a value binding (propagated from [`collect_references`]).
 /// The LSP `context.include_declaration` flag is passed straight through.
 /// Single-file: no spawn_blocking, no cross-file FS I/O.
 pub fn compute_references(
@@ -157,20 +158,21 @@ pub(super) fn locations_of(source: &str, uri: &Url, refset: &ReferenceSet) -> Ve
         .collect()
 }
 
-/// The local binding the cursor at `offset` is on, and the token under the
-/// cursor; `None` for every other cursor target.
-pub(super) fn local_binding_at<'a>(
+/// The value binding the cursor at `offset` is on, local or inherited from a
+/// conformed trait, and the token under the cursor; `None` for every other
+/// cursor target.
+pub(super) fn value_binding_at<'a>(
     parsed: &'a ParsedModule,
     source: &'a str,
     offset: usize,
 ) -> Option<(Binding<'a>, SourceSpan)> {
     match resolve_cursor(parsed, source, offset) {
         CursorTarget::ValueUse {
-            binding: ValueBinding::Local(binding),
+            binding: ValueBinding::Local(binding) | ValueBinding::Inherited(binding),
             token,
         } => Some((binding, token)),
         CursorTarget::ValueUse {
-            binding: ValueBinding::Inherited(_) | ValueBinding::ModuleLevel { .. },
+            binding: ValueBinding::ModuleLevel { .. },
             token: _,
         }
         | CursorTarget::DeclName { .. }
@@ -182,34 +184,56 @@ pub(super) fn local_binding_at<'a>(
     }
 }
 
-/// The reference set of `binding`, which the cursor at `offset` resolved to.
+/// The reference set of `binding`.
 ///
-/// The query is confined to the binding unit holding the cursor — an entity
-/// body, a function, a constraint or joint declaration — so a same-named
-/// binding of any other unit is never visited. Every use of the name in the
-/// unit is kept exactly when it resolves to `binding` by the same rule the
-/// cursor uses, so a shadowed binding and its shadower get disjoint sets.
+/// The binding's home is the binding unit holding its declaration token (an
+/// entity body, a function, a constraint or joint declaration), which must
+/// declare it; `None` otherwise. The query is confined to that unit, so a
+/// same-named binding of any other unit is never visited, except for a member
+/// of a trait's own body: its conformers inherit it, so every member body of
+/// the document is searched, and a conformer that resolves a use to it adds
+/// that use. Same-file conformers only: the cursor models inheritance from
+/// same-file traits alone. Every use is kept exactly when it resolves to
+/// `binding` by the rule the cursor uses
+/// ([`BindingUnit::resolve_value_use`]), so a shadowed binding and its
+/// shadower get disjoint sets.
 pub(super) fn reference_set(
     source: &str,
     parsed: &ParsedModule,
-    offset: usize,
     binding: &Binding,
     include_declaration: bool,
 ) -> Option<ReferenceSet> {
-    let unit = unit_at(parsed, offset)?;
-    let bindings = unit.bindings(binding.name, source);
-    let selected = bindings
+    let home = unit_at(parsed, binding.decl_token.start as usize)?;
+    if !home
+        .bindings(binding.name, source)
         .iter()
-        .position(|b| b.decl_token == binding.decl_token)?;
-    let mut references: Vec<SourceSpan> = unit
-        .uses(binding.name)
-        .into_iter()
-        .filter(|u| resolve_use(u.start as usize, &bindings) == Some(selected))
+        .any(|b| b.decl_token == binding.decl_token)
+    {
+        return None;
+    }
+    let units: Vec<BindingUnit<'_>> = if home.is_trait_body() {
+        member_units(parsed).collect()
+    } else {
+        vec![home]
+    };
+    let mut references: Vec<SourceSpan> = units
+        .iter()
+        .flat_map(|unit| unit.uses_resolving_to(binding.name, binding.decl_token, source))
         .collect();
     if include_declaration {
         references.push(binding.decl_token);
     }
     references.sort_by_key(|s| s.start);
+    // No token is in the set twice: the member units searched hold disjoint
+    // uses, and a declaration token is never a use. A repeat means a unit or a
+    // use was walked twice, so it fails loudly here rather than being hidden.
+    debug_assert!(
+        references
+            .windows(2)
+            .all(|pair| pair[0].start < pair[1].start),
+        "reference set of `{}` holds a token twice: {references:?}",
+        binding.name
+    );
 
     Some(ReferenceSet {
         name: binding.name.to_string(),
