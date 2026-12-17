@@ -5,3 +5,7 @@
 //! depend on the order of requests).
 //!
 //! This crate names only public items of reify-eval-core.
+
+mod fresh;
+
+pub use fresh::{Answered, FreshMismatch, Order, fresh_check, order_check};
