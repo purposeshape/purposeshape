@@ -1,5 +1,6 @@
 //! Fixtures the `tests/p5_*.rs` binaries share.
 
+use super::fixtures::legacy_meta;
 use reify_audit::task_rows::RunsDb;
 use reify_audit::{DoneProvenance, MockGitOps, TaskMetadata};
 use rusqlite::Connection;
@@ -10,25 +11,17 @@ pub const MERGED_NO_EVENT: &str = "metadata.status=done but no task_completed ev
 
 /// A `TaskMetadata` in the exact state the D-1 pre-done hook observes:
 /// pre-transition `status`, and `done_provenance: None` because the
-/// interceptor has not written it yet.
+/// interceptor has not written it yet. Every other field takes
+/// [`legacy_meta`]'s default, so a new `TaskMetadata` field is fixed there
+/// once.
 #[allow(dead_code)]
 pub fn pre_done_meta(task_id: &str, status: &str, files: &[&str]) -> TaskMetadata {
     TaskMetadata {
-        task_id: task_id.to_string(),
         status: status.to_string(),
         files: files.iter().map(|s| s.to_string()).collect(),
         done_provenance: None,
         title: format!("Task {}", task_id),
-        prd: None,
-        consumer_ref: None,
-        audit_foundation: None,
-        done_at: None,
-        dependencies: vec![],
-        has_old_core_release: false,
-        has_deferred_watch: false,
-        trigger_met: false,
-        do_not_complete: false,
-        delivered_checks: vec![],
+        ..legacy_meta(task_id)
     }
 }
 
