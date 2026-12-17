@@ -110,7 +110,9 @@ class Row:
     """A row's view is its files' production lines minus every item one of its
     `cut_items` headers opens, from the line the header matches on through the
     line on which the braces opened after the match close; headers and braces
-    are read on the lexed code."""
+    are read on the lexed code. A cut drops whole lines. An item's braces must
+    open on its header's line: a header with no `{` after it there cuts that
+    line alone, so a header should reach its item's opening brace."""
     row_id: str
     construct: re.Pattern
     view: View
@@ -327,24 +329,44 @@ def _scope_rows(rows: tuple[Row, ...], root: Path, raw: _RawLines) -> tuple[_Sco
     return tuple(scoped)
 
 
+def _brace_walk(code: str, start: int, depth: int) -> tuple[int, int | None]:
+    """Walk `code` from `start` inside an item at brace depth `depth`. Returns
+    the depth at the line's end and None while the item is open, or depth 0
+    and the index just past the `}` that ends it: the one closing its braces,
+    or, before they open, one closing a block around its header."""
+    for index in range(start, len(code)):
+        if code[index] == "{":
+            depth += 1
+        elif code[index] == "}":
+            if depth <= 1:
+                return 0, index + 1
+            depth -= 1
+    return depth, None
+
+
 def _cut_line_numbers(lines: _ProductionLines, headers: tuple[re.Pattern, ...]
                       ) -> frozenset[int]:
     """The numbers of the lines inside an item a header opens: the line the
     header matches on through the line on which the braces opened after the
     match close. Both are read on the lexed code, so a header or a brace inside
-    a comment or a literal neither opens nor moves a cut."""
+    a comment or a literal neither opens nor moves a cut. The walk starts at
+    the earliest header match on a line and stops at the item's closing brace,
+    so code after it on that line is cut with the line but extends nothing;
+    the rest of that line is searched for the next header."""
     cut = set()
     depth = 0
     for number, code in lines:
+        position: int | None = 0
         if depth > 0:
             cut.add(number)
-            depth += code.count("{") - code.count("}")
-            continue
-        starts = [match.start() for header in headers if (match := header.search(code))]
-        if starts:
+            depth, position = _brace_walk(code, 0, depth)
+        while depth == 0 and position is not None:
+            starts = [match.start() for header in headers
+                      if (match := header.search(code, position))]
+            if not starts:
+                break
             cut.add(number)
-            opened = code[min(starts):]
-            depth = opened.count("{") - opened.count("}")
+            depth, position = _brace_walk(code, min(starts), 0)
     return frozenset(cut)
 
 

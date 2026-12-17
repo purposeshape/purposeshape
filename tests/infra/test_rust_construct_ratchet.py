@@ -205,6 +205,47 @@ class CutItems(TempRoot):
                                + rust_fn('    f("needle_g");'))
         self.assertEqual(self.needle_hits((DECL_HEADER,)), ("src/a.rs:3",))
 
+    def test_code_after_an_items_close_on_its_line_extends_no_cut(self):
+        self.write("src/a.rs", "const D: Decl = Decl {\n"
+                               + '    names: &["needle_b"],\n'
+                               + "}; fn g() {\n"
+                               + '    f("needle_x");\n'
+                               + "}\n"
+                               + 'const E: Decl = Decl { names: &["needle_y"] }; fn h() {\n'
+                               + '    f("needle_z");\n'
+                               + "}\n"
+                               + "const F: Decl = Decl { names: &[] }; const G: Decl = Decl {\n"
+                               + '    names: &["needle_w"],\n'
+                               + "};\n")
+        self.assertEqual(self.needle_hits((DECL_HEADER,)), ("src/a.rs:4", "src/a.rs:7"))
+
+    def test_a_header_whose_braces_do_not_open_on_its_line_cuts_only_that_line(self):
+        self.write("src/a.rs", 'const D: Decl = make("needle_a")\n'
+                               + "    .with(Decl {\n"
+                               + '        names: &["needle_b"],\n'
+                               + "    });\n"
+                               + "fn g() { let D: Decl = make() } fn h() {\n"
+                               + '    f("needle_c");\n'
+                               + "}\n")
+        self.assertEqual(self.needle_hits((re.compile(r"\bD: Decl ="),)),
+                         ("src/a.rs:3", "src/a.rs:6"))
+
+    def test_each_header_opens_its_own_item_and_a_line_walks_from_its_earliest_match(self):
+        self.write("src/a.rs", "const A: Outer = Outer {\n"
+                               + '    names: &["needle_a"],\n'
+                               + "};\n"
+                               + rust_fn('    f("needle_b");')
+                               + "const B: Inner = Inner {\n"
+                               + '    names: &["needle_c"],\n'
+                               + "};\n"
+                               + 'const C: Outer = Outer { inner: Inner { names: &["needle_d"] },\n'
+                               + '    names: &["needle_e"],\n'
+                               + "};\n")
+        outer, inner = re.compile(r"\bOuter \{"), re.compile(r"\bInner \{")
+        self.assertEqual(self.needle_hits((outer, inner)), ("src/a.rs:5",))
+        self.assertEqual(self.needle_hits((inner, outer)), ("src/a.rs:5",))
+        self.assertEqual(self.needle_hits((inner,)), ("src/a.rs:2", "src/a.rs:5", "src/a.rs:11"))
+
     def test_a_header_that_is_not_production_code_opens_no_cut(self):
         self.write("src/a.rs", rust_fn("    // const D: Decl = Decl {", '    f("needle_h");')
                    + rust_fn('    let s = "const D: Decl = Decl {";', '    f("needle_i");'))
