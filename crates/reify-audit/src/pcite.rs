@@ -7,9 +7,9 @@
 //!
 //! ## Corpus, grammar, oracle
 //!
-//! - **Corpus** — tracked files under [`MANIFEST_ROOT`] ending
-//!   [`MANIFEST_SUFFIX`].
-//! - **Grammar** — [`cited_symbols`]: backtick spans after a line's first
+//! - **Corpus** — tracked files under `MANIFEST_ROOT` ending
+//!   `MANIFEST_SUFFIX`.
+//! - **Grammar** — `cited_symbols`: backtick spans after a line's first
 //!   free-standing `grep:`, split into `::` segments. #6233's prototype over 138 manifests
 //!   measured 620 cited segments in 60 manifests with 9 unresolved (5
 //!   dark-factory symbols, 2 OCCT names, 2 unclear). Wider grammars — the
@@ -48,10 +48,10 @@ use crate::{AuditContext, Finding, Severity, TrackedFiles};
 use std::collections::HashSet;
 
 /// The tree the capability manifests live under.
-pub const MANIFEST_ROOT: &str = "docs/prds/";
+const MANIFEST_ROOT: &str = "docs/prds/";
 /// The suffix that marks a file under [`MANIFEST_ROOT`] as a capability
 /// manifest.
-pub const MANIFEST_SUFFIX: &str = ".capability-manifest.md";
+const MANIFEST_SUFFIX: &str = ".capability-manifest.md";
 
 /// A manifest line cites grep evidence only after this marker.
 const EVIDENCE_MARKER: &str = "grep:";
@@ -155,8 +155,7 @@ fn keyed(kind: PciteKind, path: &str, line: usize, symbol: Option<&str>, detail:
 /// each segment, or nothing when any segment is not identifier-shaped (a
 /// file path, a phrase, `impl Trait`). Commit-SHA-shaped segments are
 /// dropped. The grammar is pure: allow markers are the caller's business.
-// G-allow: pub for the cross-crate real-corpus floor guard in tests/pcite.rs; the production caller, check(), is same-file, and the orphan audit counts only cross-file call sites
-pub fn cited_symbols(line: &str) -> Vec<&str> {
+fn cited_symbols(line: &str) -> Vec<&str> {
     let Some(evidence_at) = evidence_marker_offset(line) else {
         return Vec::new();
     };
