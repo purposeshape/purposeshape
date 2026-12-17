@@ -71,6 +71,7 @@ mod cli_materials_starter_library_golden;
 mod cli_module_decl_remedy;
 mod cli_module_visibility_example;
 mod cli_objective_inheritance_golden;
+mod cli_occt_stdout_hygiene;
 mod cli_one_sided_auto;
 mod cli_orientation_rotvec_dimension;
 mod cli_pub_import_reexport;
