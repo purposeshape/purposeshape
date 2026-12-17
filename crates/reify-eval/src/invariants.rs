@@ -89,7 +89,9 @@ pub struct StaleUndefViolation {
 ///    upkeep, while the eval-wired guard keeps the net tight (a well-formed
 ///    `faces_by_normal` &c. that stays `Undef` is a real bug, not exempt).
 ///    The kernel geometry-query family
-///    (`is_geometry_consumer_call`: `volume`/`centroid`/…, `angle`) and the
+///    (`is_geometry_consumer_call`: `volume`/`centroid`/…, minus its
+///    kernel-free measurement forms such as `angle(Direction, Direction)`,
+///    which reify-stdlib evaluates) and the
 ///    kinematic/dynamics queries stay REGISTRY-keyed: they are build()-only
 ///    but consume ABSTRACTED handles (direction vectors, mechanism snapshots,
 ///    body-ids), not a geometry-typed arg the structural rule can see — a
@@ -315,8 +317,10 @@ const KINEMATIC_QUERY_NAMES: &[&str] = &["interferes", "interferes_with", "min_c
 ///    arity/scheduling bug and stays a violation, NOT an exemption.
 ///
 /// 3. Registry recognition for the kernel geometry-query family
-///    (`geometry_ops::is_geometry_consumer_call` — `volume`/`centroid`/… and
-///    `angle` over direction vectors) and the kinematic/dynamics queries
+///    (`geometry_ops::is_geometry_consumer_call` — `volume`/`centroid`/…,
+///    minus its kernel-free measurement forms `angle(Direction, Direction)`
+///    and `distance(Point, Point)`, which reify-stdlib evaluates on every
+///    surface) and the kinematic/dynamics queries
 ///    (`KINEMATIC_QUERY_NAMES`/`DYNAMICS_QUERY_NAMES`). These are build()-only
 ///    but consume ABSTRACTED handles (direction vectors, mechanism snapshots,
 ///    body-ids) — NOT a geometry-typed arg — so the structural rule (2) cannot
@@ -346,8 +350,8 @@ fn is_build_only_dispatch_call(expr: &reify_ir::CompiledExpr) -> bool {
         return true;
     }
     // (3) Registry-keyed query families over abstracted handles (no
-    // geometry-typed arg for (2) to see): kernel geometry queries (incl.
-    // `angle`), kinematics, dynamics.
+    // geometry-typed arg for (2) to see): kernel geometry queries (minus
+    // their kernel-free measurement forms), kinematics, dynamics.
     if crate::geometry_ops::query::is_geometry_consumer_call(expr) {
         return true;
     }
@@ -968,11 +972,10 @@ mod tests {
         }
 
         // (3) REGISTRY — build-only query families that consume ABSTRACTED
-        // handles (direction vectors, mechanism snapshots, body-ids), NOT a
-        // geometry-typed arg. Tested with a non-geometry arg on purpose: the
-        // structural rule cannot see them, so the registry path must.
+        // handles (mechanism snapshots, body-ids), NOT a geometry-typed arg.
+        // Tested with a non-geometry arg on purpose: the structural rule
+        // cannot see them, so the registry path must.
         for name in [
-            "angle",           // over direction vectors
             "body_mass_props", // dynamics
             "interferes",      // kinematic — over a mechanism snapshot
             "interferes_with",

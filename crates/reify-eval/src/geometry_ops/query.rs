@@ -446,6 +446,10 @@ pub(crate) fn is_geometry_query_call(expr: &reify_ir::CompiledExpr) -> bool {
 ///   `edge`, `solid_body`, `vertex`, `mid_surface`.
 /// - List/selection helpers: `single`.
 /// - Non-`FunctionCall` expression nodes (`Literal`, `ValueRef`, …).
+/// - Kernel-free forms of consumer names: `angle(a, b)` at arity 2 and
+///   `distance(p, q)` over two Point-typed operands, unless an operand itself
+///   contains a geometry consumer. reify-stdlib's `measure` module evaluates
+///   them on every surface (task 7394).
 ///
 /// ## Maintenance contract
 ///
@@ -453,49 +457,75 @@ pub(crate) fn is_geometry_query_call(expr: &reify_ir::CompiledExpr) -> bool {
 /// add its name here.  When a new kernel-free leaf ctor is added (like R2b's
 /// 9 names), verify it is NOT listed here.  The consumer/constructor partition
 /// is the single source of truth — the classifier tests in
-/// `geometry_ops/tests.rs` exercise the boundary.
+/// `geometry_ops/tests.rs` and `geometry_ops/query/tests.rs` exercise the
+/// boundary.
 ///
 /// Called by `engine_eval::detect_unresolved_geometry_consumers` (task 4651
 /// R1a) to locate typed-consumption sites that remain `Value::Undef` after
 /// kernel-less eval.
 pub(crate) fn is_geometry_consumer_call(expr: &reify_ir::CompiledExpr) -> bool {
+    let reify_ir::CompiledExprKind::FunctionCall { function, args } = &expr.kind else {
+        return false;
+    };
+    if is_kernel_free_measurement_call(function.name.as_str(), args) {
+        return false;
+    }
     matches!(
-        &expr.kind,
-        reify_ir::CompiledExprKind::FunctionCall { function, .. }
-            if matches!(
-                function.name.as_str(),
-                // ── is_geometry_query_call family (1-arg scalar/point queries) ─
-                "volume" | "area" | "centroid" | "bounding_box"
-                // ── kernel-bearing TopologySelectorHelper consumers ─────────────
-                | "adjacent_faces"
-                | "normal"
-                | "closest_point"
-                | "shared_edges"
-                // task #4759 — relational-walk v2 selectors
-                | "siblings_of_face"
-                | "ancestor_faces_of_edge"
-                | "length"
-                | "perimeter"
-                | "curvature"
-                | "center_of_mass"
-                | "moment_of_inertia"
-                | "distance"
-                | "contains"
-                | "intersects"
-                | "geo_equiv"
-                | "is_on"
-                | "angle_between_surfaces"
-                // task 3614 (KGQ-ε): dispatched via the same build()-only
-                // TopologySelectorHelper::Angle path as `angle_between_surfaces`
-                // (try_eval_topology_selector) even though its own computation
-                // is pure-math (acos/clamp/dot) — a pre-existing gap in this
-                // allow-list (task 4952 α), not a deliberate exclusion: no
-                // classifier test asserted `angle` == false, and its own
-                // pinning test (`kernel_queries_angle_smoke.rs`) resolves it
-                // via `engine.build()`, not `engine.eval()`.
-                | "angle"
-            )
+        function.name.as_str(),
+        // ── is_geometry_query_call family (1-arg scalar/point queries) ─
+        "volume" | "area" | "centroid" | "bounding_box"
+        // ── kernel-bearing TopologySelectorHelper consumers ─────────────
+        | "adjacent_faces"
+        | "normal"
+        | "closest_point"
+        | "shared_edges"
+        // task #4759 — relational-walk v2 selectors
+        | "siblings_of_face"
+        | "ancestor_faces_of_edge"
+        | "length"
+        | "perimeter"
+        | "curvature"
+        | "center_of_mass"
+        | "moment_of_inertia"
+        | "distance"
+        | "contains"
+        | "intersects"
+        | "geo_equiv"
+        | "is_on"
+        | "angle_between_surfaces"
+        // Its kernel-free arity-2 form is carved out above (task 7394).
+        | "angle"
     )
+}
+
+/// `true` iff `name(args)` is a kernel-free measurement form, which
+/// reify-stdlib's `measure` module evaluates: `angle` at arity 2, or
+/// `distance` over two Point-typed operands, with no operand containing a
+/// geometry consumer.
+fn is_kernel_free_measurement_call(name: &str, args: &[reify_ir::CompiledExpr]) -> bool {
+    let kernel_free_form = match (name, args) {
+        ("angle", [_, _]) => true,
+        ("distance", [a, b]) => {
+            matches!(a.result_type, reify_core::Type::Point { .. })
+                && matches!(b.result_type, reify_core::Type::Point { .. })
+        }
+        _ => false,
+    };
+    kernel_free_form && !args.iter().any(contains_geometry_consumer_call)
+}
+
+/// `true` iff any node in `expr`'s tree is a geometry-consumer call (per
+/// [`is_geometry_consumer_call`]), which keeps a kernel-free measurement form
+/// over such an operand classified as a consumer; reify-stdlib's `measure`
+/// module evaluates only the operand-free-of-consumers forms.
+fn contains_geometry_consumer_call(expr: &reify_ir::CompiledExpr) -> bool {
+    let mut found = false;
+    expr.walk(&mut |node| {
+        if is_geometry_consumer_call(node) {
+            found = true;
+        }
+    });
+    found
 }
 
 /// `true` iff any node in `expr`'s tree is a geometry-query call (per
