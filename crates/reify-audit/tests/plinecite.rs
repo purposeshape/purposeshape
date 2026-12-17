@@ -1,9 +1,9 @@
 //! Integration tests for the PLINECITE hard line-cite detector
 //! (`plinecite::check`).
 //!
-//! - **Hermetic fixture trees** — a tempdir as `project_root` and a handed
-//!   `TrackedFiles` listing naming what is tracked; `check()` reads real
-//!   content from disk. Every verdict is pinned here, never against the real
+//! - **Hermetic fixture trees** — a `RepoFixture` over a tempdir: its listing
+//!   is the tracked set handed to `check()`, and `check()` reads real content
+//!   from disk. Every verdict is pinned here, never against the real
 //!   tree.
 //! - **CLI** — the real binary over a staged fixture repo, proving the lane is
 //!   reachable by `--pattern PLINECITE` and that its High count moves the
@@ -15,6 +15,7 @@
 
 use reify_audit::plinecite_baseline::{BASELINE_HEADER, CiteRow, parse_baseline, render_baseline};
 use reify_audit::ratchet_ledger::Ledger;
+use reify_audit::test_support::RepoFixture;
 use reify_audit::{
     AuditContext, EvidenceRef, Finding, GitMethod, GitOps, MockGitOps, MockJCodemunchOps, Pattern,
     RealGitOps, Severity, TrackedFiles,
@@ -30,49 +31,10 @@ use std::process::Command;
 #[allow(dead_code)]
 mod remedy_command;
 
-fn write_file(root: &Path, path: &str, content: &str) {
-    let full = root.join(path);
-    if let Some(parent) = full.parent() {
-        std::fs::create_dir_all(parent).expect("create_dir_all");
-    }
-    std::fs::write(&full, content).expect("write_file");
-}
-
 fn repo_root() -> PathBuf {
     reify_test_support::workspace_root::workspace_root()
         .canonicalize()
         .expect("canonicalize repo root")
-}
-
-struct Harness {
-    git: MockGitOps,
-    jc: MockJCodemunchOps,
-    tracked: TrackedFiles,
-}
-
-impl Harness {
-    fn new(tracked: &[&str]) -> Self {
-        Self {
-            git: MockGitOps::new(),
-            jc: MockJCodemunchOps::new(),
-            tracked: TrackedFiles::new(tracked.iter().map(|p| p.to_string()).collect())
-                .expect("a listing is never empty: track an out-of-scope file instead"),
-        }
-    }
-
-    fn ctx(&self, root: &Path) -> AuditContext<'_> {
-        AuditContext::new(root.to_path_buf(), &self.git, &self.jc)
-    }
-}
-
-/// Write `files` under a fresh tempdir, track `tracked` of them, run `check()`.
-fn check_fixture(files: &[(&str, &str)], tracked: &[&str]) -> Vec<Finding> {
-    let dir = tempfile::tempdir().expect("tempdir");
-    for (path, content) in files {
-        write_file(dir.path(), path, content);
-    }
-    let harness = Harness::new(tracked);
-    reify_audit::plinecite::check(&harness.ctx(dir.path()), &harness.tracked)
 }
 
 /// The committed ledger's path: the handle of every finding about the tree
@@ -129,7 +91,10 @@ fn file_line(path: &str, line: usize, symbol: Option<&str>) -> EvidenceRef {
 
 #[test]
 fn a_comment_cite_in_a_tracked_stdlib_file_is_one_high_line_cite() {
-    let findings = check_fixture(&[(STDLIB, CITING)], &[STDLIB]);
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut fx = RepoFixture::new(dir.path());
+    fx.write(STDLIB, CITING);
+    let findings = fx.run(reify_audit::plinecite::check);
     assert_eq!(findings.len(), 1, "exactly one finding; got {findings:#?}");
     let f = &findings[0];
     assert_eq!(f.pattern(), Pattern::PLineCite);
@@ -154,7 +119,10 @@ fn a_comment_cite_in_a_tracked_stdlib_file_is_one_high_line_cite() {
 
 #[test]
 fn a_nested_stdlib_file_is_in_scope() {
-    let findings = check_fixture(&[(NESTED_STDLIB, CITING)], &[NESTED_STDLIB]);
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut fx = RepoFixture::new(dir.path());
+    fx.write(NESTED_STDLIB, CITING);
+    let findings = fx.run(reify_audit::plinecite::check);
     assert_eq!(names_in(&findings, "line-cite"), vec!["cache.rs:617"]);
     assert_eq!(findings[0].subject_key(), NESTED_STDLIB);
 }
@@ -162,10 +130,11 @@ fn a_nested_stdlib_file_is_in_scope() {
 #[test]
 fn a_repeated_cite_is_one_finding_at_its_first_line() {
     let content = "// see a.rs:1\n// again a.rs:1\n// and b.rs:2\n";
-    let findings = check_fixture(
-        &[(STDLIB, content), (OTHER_STDLIB, "// see a.rs:1\n")],
-        &[STDLIB, OTHER_STDLIB],
-    );
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut fx = RepoFixture::new(dir.path());
+    fx.write(STDLIB, content)
+        .write(OTHER_STDLIB, "// see a.rs:1\n");
+    let findings = fx.run(reify_audit::plinecite::check);
     let evidence: Vec<&EvidenceRef> = findings.iter().flat_map(|f| f.evidence()).collect();
     assert_eq!(
         evidence,
@@ -181,14 +150,20 @@ fn a_repeated_cite_is_one_finding_at_its_first_line() {
 #[test]
 fn a_reasoned_allow_marker_exempts_its_line() {
     let content = "// see a.rs:1 plinecite:allow — dated evidence\n";
-    let findings = check_fixture(&[(STDLIB, content)], &[STDLIB]);
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut fx = RepoFixture::new(dir.path());
+    fx.write(STDLIB, content);
+    let findings = fx.run(reify_audit::plinecite::check);
     assert!(findings.is_empty(), "got {findings:#?}");
 }
 
 #[test]
 fn a_reasonless_allow_marker_is_reported_and_exempts_nothing() {
     let content = "// first line\n// see a.rs:2 plinecite:allow\n";
-    let findings = check_fixture(&[(STDLIB, content)], &[STDLIB]);
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut fx = RepoFixture::new(dir.path());
+    fx.write(STDLIB, content);
+    let findings = fx.run(reify_audit::plinecite::check);
     let missing: Vec<&Finding> = findings
         .iter()
         .filter(|f| category(f) == "allow-missing-reason")
@@ -206,7 +181,13 @@ fn a_reasonless_allow_marker_is_reported_and_exempts_nothing() {
 #[test]
 fn an_empty_scope_is_one_scope_empty_finding_never_a_clean_run() {
     for tracked in [vec!["docs/notes/n.md"], vec!["README.md"]] {
-        let findings = check_fixture(&[("docs/notes/n.md", CITING)], &tracked);
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut fx = RepoFixture::new(dir.path());
+        fx.write_untracked("docs/notes/n.md", CITING);
+        for path in &tracked {
+            fx.track_only(path);
+        }
+        let findings = fx.run(reify_audit::plinecite::check);
         assert_eq!(findings.len(), 1, "tracked {tracked:?}; got {findings:#?}");
         let f = &findings[0];
         assert_eq!(category(f), "scope-empty", "{f:#?}");
@@ -229,10 +210,11 @@ fn an_empty_scope_is_one_scope_empty_finding_never_a_clean_run() {
 #[test]
 fn findings_are_sorted_by_category_name_path_and_deterministic() {
     let content = "// see z.rs:9\n// see a.rs:1 plinecite:allow\n// see m.ri:5\n";
-    let files = [(STDLIB, content), (OTHER_STDLIB, content)];
-    let tracked = [STDLIB, OTHER_STDLIB];
-    let first = check_fixture(&files, &tracked);
-    let second = check_fixture(&files, &tracked);
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut fx = RepoFixture::new(dir.path());
+    fx.write(STDLIB, content).write(OTHER_STDLIB, content);
+    let first = fx.run(reify_audit::plinecite::check);
+    let second = fx.run(reify_audit::plinecite::check);
     assert_eq!(first, second, "two runs over one tree agree");
 
     let keys: Vec<(&str, &str, &str)> = first
@@ -266,10 +248,11 @@ fn findings_are_sorted_by_category_name_path_and_deterministic() {
 fn b17_a_sh_cite_of_rs_and_an_rs_cite_of_sh_are_two_high_line_cites() {
     let sh = "scripts/x.sh";
     let rs = "crates/demo/src/lib.rs";
-    let findings = check_fixture(
-        &[(sh, "# see foo.rs:12\n"), (rs, "// see foo.sh:3\n")],
-        &[sh, rs],
-    );
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut fx = RepoFixture::new(dir.path());
+    fx.write(sh, "# see foo.rs:12\n")
+        .write(rs, "// see foo.sh:3\n");
+    let findings = fx.run(reify_audit::plinecite::check);
     assert_eq!(findings.len(), 2, "got {findings:#?}");
     let mut seen: Vec<(&str, &str)> = findings
         .iter()
@@ -288,7 +271,10 @@ fn b17_a_sh_cite_of_rs_and_an_rs_cite_of_sh_are_two_high_line_cites() {
 fn a_deleted_ledgered_cite_is_one_medium_stale_row_and_nothing_high() {
     let deleted = ledger_row(STDLIB, "gone.rs:1");
     let rows = ledger(&[&ledger_row(STDLIB, "cache.rs:617"), &deleted]);
-    let findings = check_fixture(&[(STDLIB, CITING), (LEDGER, &rows)], &[STDLIB, LEDGER]);
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut fx = RepoFixture::new(dir.path());
+    fx.write(STDLIB, CITING).write(LEDGER, &rows);
+    let findings = fx.run(reify_audit::plinecite::check);
     assert_eq!(findings.len(), 1, "got {findings:#?}");
     assert_eq!(category(&findings[0]), "stale-baseline-entry");
     assert_eq!(name(&findings[0]), deleted);
@@ -301,7 +287,10 @@ fn a_deleted_ledgered_cite_is_one_medium_stale_row_and_nothing_high() {
 /// plinecite_baseline.rs's verbatim-run test; this one pins only the token.
 #[test]
 fn a_line_cite_names_the_rename_remedy() {
-    let findings = check_fixture(&[(STDLIB, CITING)], &[STDLIB]);
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut fx = RepoFixture::new(dir.path());
+    fx.write(STDLIB, CITING);
+    let findings = fx.run(reify_audit::plinecite::check);
     assert_eq!(findings.len(), 1, "got {findings:#?}");
     let detail = findings[0].detail();
     let command = remedy_command::quoted_cargo_run(detail);
@@ -355,11 +344,17 @@ fn every_d16_tree_is_in_scope() {
         "hooks/pre-commit",
         "hooks/main-gate-lib.sh",
     ];
-    let mut files: Vec<(&str, &str)> = slash.iter().map(|p| (*p, CITING)).collect();
-    files.extend(hash.iter().map(|p| (*p, HASH_CITING)));
-    let tracked: Vec<&str> = files.iter().map(|(p, _)| *p).collect();
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut fx = RepoFixture::new(dir.path());
+    for path in slash {
+        fx.write(path, CITING);
+    }
+    for path in hash {
+        fx.write(path, HASH_CITING);
+    }
+    let tracked: Vec<&str> = slash.iter().chain(hash.iter()).copied().collect();
 
-    let findings = check_fixture(&files, &tracked);
+    let findings = fx.run(reify_audit::plinecite::check);
     assert!(
         findings
             .iter()
@@ -378,9 +373,6 @@ fn every_d16_tree_is_in_scope() {
         tracked.len(),
         "exactly one line-cite per file; got {findings:#?}"
     );
-    for path in tracked {
-        assert!(reify_audit::plinecite::in_scope(path), "{path} is in scope");
-    }
 }
 
 #[test]
@@ -397,25 +389,21 @@ fn trees_outside_d16_stay_out() {
     assert_eq!(out_of_scope.len(), 15, "fixture path list read whole");
     let untracked = "scripts/untracked.sh";
     let clean = "scripts/clean.sh";
-    let mut files: Vec<(&str, &str)> = out_of_scope.iter().map(|p| (*p, BOTH_CITING)).collect();
-    files.push((untracked, BOTH_CITING));
-    files.push((clean, "# no line cite here\n"));
-    let mut tracked = out_of_scope.to_vec();
-    tracked.push(clean);
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut fx = RepoFixture::new(dir.path());
+    for path in &out_of_scope {
+        fx.write(path, BOTH_CITING);
+    }
+    fx.write_untracked(untracked, BOTH_CITING)
+        .write(clean, "# no line cite here\n");
 
-    let findings = check_fixture(&files, &tracked);
+    let findings = fx.run(reify_audit::plinecite::check);
     assert!(
         findings.is_empty(),
         "the self crate, docs, fixtures outside crates/, examples, gui build \
          and sandbox files, nested hooks, off-language files and an untracked \
          file are never scanned; got {findings:#?}"
     );
-    for path in out_of_scope {
-        assert!(
-            !reify_audit::plinecite::in_scope(path),
-            "{path} is out of scope"
-        );
-    }
 }
 
 /// A comment line is one whose code, under the file's own syntax, is blank:
@@ -432,7 +420,10 @@ fn a_comment_line_is_read_in_its_files_own_syntax() {
                       x=\"# see b.rs:6\"\n\
                       # see b.rs:7\n   \
                       # see b.rs:8\n";
-    let findings = check_fixture(&[(rs, rs_content), (sh, sh_content)], &[rs, sh]);
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut fx = RepoFixture::new(dir.path());
+    fx.write(rs, rs_content).write(sh, sh_content);
+    let findings = fx.run(reify_audit::plinecite::check);
     let mut cites: Vec<(String, String)> = findings
         .iter()
         .map(|f| (f.subject_key().to_string(), name(f).to_string()))
@@ -470,8 +461,12 @@ fn trailing_comments_and_string_literals_stay_out_of_grammar() {
             "x = 1  # see c.py:3\nNOTE = \"see c.py:4\"\n",
         ),
     ];
-    let tracked: Vec<&str> = files.iter().map(|(p, _)| *p).collect();
-    let findings = check_fixture(&files, &tracked);
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut fx = RepoFixture::new(dir.path());
+    for (path, content) in files {
+        fx.write(path, content);
+    }
+    let findings = fx.run(reify_audit::plinecite::check);
     assert!(
         findings.is_empty(),
         "only comment lines are in grammar; got {findings:#?}"
@@ -485,7 +480,10 @@ fn trailing_comments_and_string_literals_stay_out_of_grammar() {
 fn a_cite_inside_a_multi_line_block_comment_is_one_line_cite() {
     for path in ["gui/src/a.ts", "crates/demo/src/a.rs"] {
         let content = "/**\n * see a.rs:5\n */\nconst x = 1;\n";
-        let findings = check_fixture(&[(path, content)], &[path]);
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut fx = RepoFixture::new(dir.path());
+        fx.write(path, content);
+        let findings = fx.run(reify_audit::plinecite::check);
         assert_eq!(findings.len(), 1, "{path}: got {findings:#?}");
         assert_eq!(category(&findings[0]), "line-cite", "{path}");
         assert_eq!(name(&findings[0]), "a.rs:5", "{path}");
@@ -508,7 +506,10 @@ fn a_comment_leading_line_inside_a_multi_line_literal_is_read() {
                       const T: &str = \"\n// see a.rs:2\n\";\n";
     let sh = "scripts/gen.sh";
     let sh_content = "cat <<'EOF'\n# see b.sh:3\nEOF\n";
-    let findings = check_fixture(&[(rs, rs_content), (sh, sh_content)], &[rs, sh]);
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut fx = RepoFixture::new(dir.path());
+    fx.write(rs, rs_content).write(sh, sh_content);
+    let findings = fx.run(reify_audit::plinecite::check);
     let mut cites: Vec<(String, String)> = findings
         .iter()
         .map(|f| (f.subject_key().to_string(), name(f).to_string()))
@@ -533,13 +534,11 @@ fn a_comment_leading_line_inside_a_multi_line_literal_is_read() {
 fn an_allow_marker_inside_a_string_literal_is_neither_an_exemption_nor_a_finding() {
     let py = "tests/infra/test_fixture.py";
     let sh = "scripts/allowed.sh";
-    let findings = check_fixture(
-        &[
-            (py, "FIXTURE = \"// see a.rs:1 plinecite:allow\"\n"),
-            (sh, "# see b.rs:2 plinecite:allow — dated evidence\n"),
-        ],
-        &[py, sh],
-    );
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut fx = RepoFixture::new(dir.path());
+    fx.write(py, "FIXTURE = \"// see a.rs:1 plinecite:allow\"\n")
+        .write(sh, "# see b.rs:2 plinecite:allow — dated evidence\n");
+    let findings = fx.run(reify_audit::plinecite::check);
     assert!(
         findings.is_empty(),
         "the string-literal marker is not a finding and the reasoned #-comment \
@@ -550,7 +549,10 @@ fn an_allow_marker_inside_a_string_literal_is_neither_an_exemption_nor_a_finding
 #[test]
 fn a_tree_whose_only_source_is_the_excluded_crate_is_scope_empty() {
     let audit_src = "crates/reify-audit/src/c.rs";
-    let findings = check_fixture(&[(audit_src, CITING)], &[audit_src]);
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut fx = RepoFixture::new(dir.path());
+    fx.write(audit_src, CITING);
+    let findings = fx.run(reify_audit::plinecite::check);
     assert_eq!(
         findings.iter().map(category).collect::<Vec<_>>(),
         vec!["scope-empty"],
@@ -579,21 +581,22 @@ fn ledger_row(path: &str, cite: &str) -> String {
 #[test]
 fn a_ledgered_cite_is_absorbed() {
     let rows = ledger(&[&ledger_row(STDLIB, "cache.rs:617")]);
-    let findings = check_fixture(&[(STDLIB, CITING), (LEDGER, &rows)], &[STDLIB, LEDGER]);
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut fx = RepoFixture::new(dir.path());
+    fx.write(STDLIB, CITING).write(LEDGER, &rows);
+    let findings = fx.run(reify_audit::plinecite::check);
     assert!(findings.is_empty(), "got {findings:#?}");
 }
 
 #[test]
 fn a_cite_the_ledger_lacks_is_new_debt() {
     let rows = ledger(&[&ledger_row(OTHER_STDLIB, "a.rs:1")]);
-    let findings = check_fixture(
-        &[
-            (STDLIB, CITING),
-            (OTHER_STDLIB, "// see a.rs:1\n"),
-            (LEDGER, &rows),
-        ],
-        &[STDLIB, OTHER_STDLIB, LEDGER],
-    );
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut fx = RepoFixture::new(dir.path());
+    fx.write(STDLIB, CITING)
+        .write(OTHER_STDLIB, "// see a.rs:1\n")
+        .write(LEDGER, &rows);
+    let findings = fx.run(reify_audit::plinecite::check);
     assert_eq!(names_in(&findings, "line-cite"), vec!["cache.rs:617"]);
     assert_eq!(findings.len(), 1, "got {findings:#?}");
     assert_eq!(findings[0].subject_key(), STDLIB);
@@ -603,7 +606,10 @@ fn a_cite_the_ledger_lacks_is_new_debt() {
 fn a_row_matching_no_live_cite_is_one_medium_stale_baseline_entry() {
     let stale = ledger_row(STDLIB, "gone.rs:1");
     let rows = ledger(&[&ledger_row(STDLIB, "cache.rs:617"), &stale]);
-    let findings = check_fixture(&[(STDLIB, CITING), (LEDGER, &rows)], &[STDLIB, LEDGER]);
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut fx = RepoFixture::new(dir.path());
+    fx.write(STDLIB, CITING).write(LEDGER, &rows);
+    let findings = fx.run(reify_audit::plinecite::check);
     assert_eq!(findings.len(), 1, "got {findings:#?}");
     let f = &findings[0];
     assert_eq!(category(f), "stale-baseline-entry");
@@ -627,7 +633,10 @@ fn a_row_matching_no_live_cite_is_one_medium_stale_baseline_entry() {
 #[test]
 fn an_untracked_ledger_is_inert() {
     let rows = ledger(&[&ledger_row(STDLIB, "gone.rs:1")]);
-    let findings = check_fixture(&[(STDLIB, CITING), (LEDGER, &rows)], &[STDLIB]);
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut fx = RepoFixture::new(dir.path());
+    fx.write(STDLIB, CITING).write_untracked(LEDGER, &rows);
+    let findings = fx.run(reify_audit::plinecite::check);
     assert_eq!(
         findings.iter().map(category).collect::<Vec<_>>(),
         vec!["line-cite"],
@@ -639,7 +648,10 @@ fn an_untracked_ledger_is_inert() {
 fn a_ledgered_cite_stays_absorbed_when_its_comment_moves() {
     let rows = ledger(&[&ledger_row(STDLIB, "cache.rs:617")]);
     let moved = "structure S {}\n\n\n\n\nstructure T {}\n// see cache.rs:617-621 for the rule\n";
-    let findings = check_fixture(&[(STDLIB, moved), (LEDGER, &rows)], &[STDLIB, LEDGER]);
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut fx = RepoFixture::new(dir.path());
+    fx.write(STDLIB, moved).write(LEDGER, &rows);
+    let findings = fx.run(reify_audit::plinecite::check);
     assert!(
         findings.is_empty(),
         "the citing line's own number is not part of the row; got {findings:#?}"
@@ -649,10 +661,11 @@ fn a_ledgered_cite_stays_absorbed_when_its_comment_moves() {
 #[test]
 fn re_numbering_a_ledgered_cite_is_new_debt_plus_a_stale_row() {
     let rows = ledger(&[&ledger_row(STDLIB, "cache.rs:348")]);
-    let findings = check_fixture(
-        &[(STDLIB, "// see cache.rs:352\n"), (LEDGER, &rows)],
-        &[STDLIB, LEDGER],
-    );
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut fx = RepoFixture::new(dir.path());
+    fx.write(STDLIB, "// see cache.rs:352\n")
+        .write(LEDGER, &rows);
+    let findings = fx.run(reify_audit::plinecite::check);
     assert_eq!(names_in(&findings, "line-cite"), vec!["cache.rs:352"]);
     assert_eq!(
         names_in(&findings, "stale-baseline-entry"),
@@ -666,7 +679,10 @@ fn re_numbering_a_ledgered_cite_is_new_debt_plus_a_stale_row() {
 fn allowing_a_ledgered_cite_makes_its_row_stale() {
     let rows = ledger(&[&ledger_row(STDLIB, "cache.rs:617")]);
     let allowed = "// see cache.rs:617 plinecite:allow — dated evidence\n";
-    let findings = check_fixture(&[(STDLIB, allowed), (LEDGER, &rows)], &[STDLIB, LEDGER]);
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut fx = RepoFixture::new(dir.path());
+    fx.write(STDLIB, allowed).write(LEDGER, &rows);
+    let findings = fx.run(reify_audit::plinecite::check);
     assert_eq!(
         names_in(&findings, "stale-baseline-entry"),
         vec![ledger_row(STDLIB, "cache.rs:617")],
@@ -678,20 +694,15 @@ fn allowing_a_ledgered_cite_makes_its_row_stale() {
 #[test]
 fn baseline_ledger_is_the_same_derivation_check_reports() {
     let dir = tempfile::tempdir().expect("tempdir");
-    let files = [
-        (
-            STDLIB,
-            "// see z.rs:9\n// see a.rs:1 plinecite:allow\n// x.ri:5\n",
-        ),
-        (OTHER_STDLIB, CITING),
-    ];
-    for (path, content) in files {
-        write_file(dir.path(), path, content);
-    }
-    let harness = Harness::new(&[STDLIB, OTHER_STDLIB]);
-    let ctx = harness.ctx(dir.path());
+    let mut fx = RepoFixture::new(dir.path());
+    fx.write(
+        STDLIB,
+        "// see z.rs:9\n// see a.rs:1 plinecite:allow\n// x.ri:5\n",
+    )
+    .write(OTHER_STDLIB, CITING);
 
-    let reported: BTreeSet<CiteRow> = reify_audit::plinecite::check(&ctx, &harness.tracked)
+    let reported: BTreeSet<CiteRow> = fx
+        .run(reify_audit::plinecite::check)
         .iter()
         .filter(|f| category(f) == "line-cite")
         .map(|f| CiteRow {
@@ -699,7 +710,8 @@ fn baseline_ledger_is_the_same_derivation_check_reports() {
             cite: name(f).to_string(),
         })
         .collect();
-    let ledger: Ledger<CiteRow> = reify_audit::plinecite::baseline_ledger(&ctx, &harness.tracked)
+    let ledger: Ledger<CiteRow> = fx
+        .run(reify_audit::plinecite::baseline_ledger)
         .unwrap_or_else(|e| panic!("the fixture tree has an in-scope file: {e}"));
     assert_eq!(
         ledger.live, reported,
@@ -715,11 +727,12 @@ fn baseline_ledger_is_the_same_derivation_check_reports() {
 #[test]
 fn plinecite_reads_the_enumeration_it_is_handed() {
     let dir = tempfile::tempdir().expect("tempdir");
-    write_file(dir.path(), STDLIB, CITING);
-    let mut harness = Harness::new(&[STDLIB]);
-    harness.git.fail(GitMethod::LsFiles);
+    let mut git = MockGitOps::new();
+    git.fail(GitMethod::LsFiles);
+    let mut fx = RepoFixture::new(dir.path()).with_git(git);
+    fx.write(STDLIB, CITING);
 
-    let findings = reify_audit::plinecite::check(&harness.ctx(dir.path()), &harness.tracked);
+    let findings = fx.run(reify_audit::plinecite::check);
 
     assert_eq!(
         findings.iter().map(category).collect::<Vec<_>>(),
@@ -728,7 +741,7 @@ fn plinecite_reads_the_enumeration_it_is_handed() {
     );
     assert_eq!(findings[0].subject_key(), STDLIB);
     assert_eq!(
-        harness.git.ls_files_calls(),
+        fx.git().ls_files_calls(),
         0,
         "the detector must not enumerate the tree itself"
     );
@@ -737,11 +750,10 @@ fn plinecite_reads_the_enumeration_it_is_handed() {
 #[test]
 fn baseline_ledger_refuses_a_tree_with_nothing_in_scope() {
     let dir = tempfile::tempdir().expect("tempdir");
-    write_file(dir.path(), "docs/notes/n.md", CITING);
-    let harness = Harness::new(&["docs/notes/n.md"]);
+    let mut fx = RepoFixture::new(dir.path());
+    fx.write("docs/notes/n.md", CITING);
     assert!(
-        reify_audit::plinecite::baseline_ledger(&harness.ctx(dir.path()), &harness.tracked)
-            .is_err(),
+        fx.run(reify_audit::plinecite::baseline_ledger).is_err(),
         "an empty scope must never derive a ledger that would wipe the committed one"
     );
 }
@@ -755,7 +767,10 @@ const COMPILER_SRC: &str = "crates/reify-compiler/src/connect.rs";
 #[test]
 fn a_spelled_line_cite_is_reported_verbatim() {
     let content = "fn f() {}\n// guard at entity.rs (~2145) and (lib.rs line 444)\n";
-    let findings = check_fixture(&[(COMPILER_SRC, content)], &[COMPILER_SRC]);
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut fx = RepoFixture::new(dir.path());
+    fx.write(COMPILER_SRC, content);
+    let findings = fx.run(reify_audit::plinecite::check);
     let cites = ["entity.rs (~2145", "lib.rs line 444"];
     assert_eq!(names_in(&findings, "line-cite"), cites, "got {findings:#?}");
     assert_eq!(findings.len(), cites.len(), "got {findings:#?}");
@@ -768,13 +783,11 @@ fn a_spelled_line_cite_is_reported_verbatim() {
 #[test]
 fn a_spelled_cite_is_absorbed_by_its_verbatim_row() {
     let rows = ledger(&[&ledger_row(COMPILER_SRC, "entity.rs (~2145")]);
-    let findings = check_fixture(
-        &[
-            (COMPILER_SRC, "// guard at entity.rs (~2145)\n"),
-            (LEDGER, &rows),
-        ],
-        &[COMPILER_SRC, LEDGER],
-    );
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut fx = RepoFixture::new(dir.path());
+    fx.write(COMPILER_SRC, "// guard at entity.rs (~2145)\n")
+        .write(LEDGER, &rows);
+    let findings = fx.run(reify_audit::plinecite::check);
     assert!(
         findings.is_empty(),
         "a row holding a space and a paren round-trips; got {findings:#?}"
@@ -784,10 +797,11 @@ fn a_spelled_cite_is_absorbed_by_its_verbatim_row() {
 #[test]
 fn re_spelling_a_ledgered_cite_is_new_debt_plus_a_stale_row() {
     let rows = ledger(&[&ledger_row(COMPILER_SRC, "entity.rs ~2145")]);
-    let findings = check_fixture(
-        &[(COMPILER_SRC, "// see entity.rs:2145\n"), (LEDGER, &rows)],
-        &[COMPILER_SRC, LEDGER],
-    );
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut fx = RepoFixture::new(dir.path());
+    fx.write(COMPILER_SRC, "// see entity.rs:2145\n")
+        .write(LEDGER, &rows);
+    let findings = fx.run(reify_audit::plinecite::check);
     assert_eq!(names_in(&findings, "line-cite"), vec!["entity.rs:2145"]);
     assert_eq!(
         names_in(&findings, "stale-baseline-entry"),
@@ -822,7 +836,8 @@ fn pattern_plinecite_reports_a_line_cite_and_exits_with_its_high_count() {
     let repo = tempfile::tempdir().expect("repo tempdir");
     let aux = tempfile::tempdir().expect("aux tempdir");
     git_in(repo.path(), &["init", "-q"]);
-    write_file(repo.path(), STDLIB, CITING);
+    // The file on disk; `git add -A` is what tracks it.
+    RepoFixture::new(repo.path()).write(STDLIB, CITING);
     git_in(repo.path(), &["add", "-A"]);
 
     let tasks_file = aux.path().join("tasks.json");
@@ -900,21 +915,22 @@ fn real_repo_plinecite_smoke() {
         assert_eq!(f.pattern(), Pattern::PLineCite, "{f:#?}");
         assert_eq!(f.severity(), expected_severity(category(f)), "{f:#?}");
         match category(f) {
-            "line-cite" | "allow-missing-reason" => assert_line_finding_well_formed(f),
+            "line-cite" | "allow-missing-reason" => assert_line_finding_well_formed(f, &tracked),
             "stale-baseline-entry" | "scope-empty" => assert_ledger_finding_well_formed(f),
             other => panic!("unknown category {other:?}: {f:#?}"),
         }
     }
 }
 
-/// A finding about one citing line: its evidence is that in-scope line.
-fn assert_line_finding_well_formed(f: &Finding) {
+/// A finding about one citing line: its evidence is a line of a file
+/// `check()` was handed.
+fn assert_line_finding_well_formed(f: &Finding, tracked: &TrackedFiles) {
     let [EvidenceRef::FileLine { path, line, symbol }] = f.evidence() else {
         panic!("exactly one FileLine evidence expected: {f:#?}");
     };
     assert!(
-        reify_audit::plinecite::in_scope(path) && *line >= 1,
-        "evidence must be an in-scope line: {f:#?}"
+        tracked.contains(path) && *line >= 1,
+        "evidence must be a line of a tracked file: {f:#?}"
     );
     assert_eq!(f.subject_key(), *path, "{f:#?}");
     let handle = symbol.clone().unwrap_or_else(|| format!("{path}:{line}"));
@@ -943,9 +959,10 @@ fn assert_ledger_finding_well_formed(f: &Finding) {
 }
 
 /// The committed ledger is tracked (an untracked one is inert), carries the
-/// generated preamble, is in the exact form the generator renders, and lists
-/// only in-scope paths with a cite each — properties of the committed file
-/// alone. Whether its rows still match live cites is NOT pinned: that reads
+/// generated preamble, is in the exact form the generator renders, and gives
+/// every row a cite — properties of the committed file alone. That every row
+/// names an in-scope path is pinned in-file, beside the scope predicate
+/// (`src/plinecite.rs`, `committed_ledger_rows_name_only_in_scope_paths`). Whether its rows still match live cites is NOT pinned: that reads
 /// every crate's comments, so it would red this crate's tests on any
 /// de-numbering elsewhere (the time-bomb rule `baseline_report_freshness.rs`
 /// records).
@@ -971,9 +988,6 @@ fn committed_ledger_is_tracked_and_in_generated_form() {
         "{LEDGER} must be in generated form (sorted, one row per line)"
     );
     for row in &rows {
-        assert!(
-            reify_audit::plinecite::in_scope(&row.path) && !row.cite.is_empty(),
-            "every row is an in-scope path and a cite: {row:?}"
-        );
+        assert!(!row.cite.is_empty(), "every row carries a cite: {row:?}");
     }
 }
