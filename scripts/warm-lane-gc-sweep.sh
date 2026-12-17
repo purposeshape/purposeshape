@@ -17,7 +17,7 @@
 # before the loopback mount is provisioned (inv.6 cold-fallback philosophy).
 #
 # Stale-trash reaper (task 5326): on every run this sweep also reaps stranded
-# $MOUNT/.reseed-trash/<lane>.<pid> dirs — trash that seed-warm-lane.sh's
+# $WORKTREES/.reseed-trash/<lane>.<pid> dirs — trash that seed-warm-lane.sh's
 # rename-then-background-rm leaves behind when SIGKILL'd mid-reseed. An entry is
 # removed only when its encoded PID is dead AND no live process still references
 # it (cwd / open fd / mmap). This lives in the periodic δ sweep, not gc.sh's
@@ -160,13 +160,19 @@ Usage: $(basename "$0") [--mount DIR] [--gc-script PATH] [--df CMD] [--critical-
     --critical-free-gib N
                        Emergency low-water floor in GiB (default: 2). At or
                        below this floor, --disk-pressure is appended to the
-                       reclaim invocation (rm-outright reset instead of the
-                       α reflink-reseed clone). A df failure or unparseable
-                       measurement falls back to plain reclaim (fail-to-α).
+                       reclaim invocation: a lane is reset by removing its
+                       target/ outright, instead of seed-warm-lane.sh's
+                       reflink clone of the base, which needs free space
+                       while old and new coexist. This floor is kept far
+                       below warm-lane-disk-guard.sh's admission floor: that
+                       floor denies new work, while this one stops a reseed
+                       a near-full volume cannot complete. A df failure or
+                       unparseable measurement falls back to plain reclaim
+                       (no --disk-pressure).
     -h, --help         Print this message and exit 0.
 
   Exit codes:
-    0  — Sweep attempted or skipped (fail-open on missing mount).
+    0  — Sweep attempted or skipped (fail-open on a missing worktrees dir).
     1  — Runtime error from gc.sh.
     2  — Usage/wiring error: unknown flag, no worktrees dir resolved, a
          retired worktrees env name set (REIFY_WARM_LANE_GC_SWEEP_MOUNT,
@@ -183,7 +189,7 @@ EOF
 
 # ── stale .reseed-trash reaper (task 5326) ────────────────────────────────────
 # seed-warm-lane.sh --fresh-checkout renames a non-empty target/ to
-# $MOUNT/.reseed-trash/<basename LANE_DIR>.<pid> then background-rm's it. A
+# $WORKTREES/.reseed-trash/<basename LANE_DIR>.<pid> then background-rm's it. A
 # SIGKILL between the rename and the rm strands that trash; the seed's own
 # orphan-sweep only recovers it on the NEXT acquire of THAT lane, so a lane
 # never re-acquired strands it forever (observed 224 GB on 2026-07-21). This
@@ -212,10 +218,10 @@ EOF
 # candidate), not once per entry, so a large strand costs O(/proc) rather than
 # O(entries × /proc). See live_referenced_paths in scripts/lib_live_refs.sh.
 
-# _reap_stale_trash MOUNT — reap stranded MOUNT/.reseed-trash/<lane>.<pid> dirs.
+# _reap_stale_trash WORKTREES — reap stranded WORKTREES/.reseed-trash/<lane>.<pid> dirs.
 _reap_stale_trash() {
-    local mount="$1"
-    local trash_dir="$mount/.reseed-trash"
+    local worktrees="$1"
+    local trash_dir="$worktrees/.reseed-trash"
     [ -d "$trash_dir" ] || return 0
 
     # Pass A — collect dead-encoded-PID candidates. An entry whose suffix is
@@ -278,7 +284,7 @@ _reap_stale_trash() {
 }
 
 # ── defaults ───────────────────────────────────────────────────────────────────
-MOUNT="$(warm_lane_worktrees_resolve "${REIFY_WARM_LANE_WORKTREES:-}" "${REIFY_WARM_LANE_MOUNT:-}")"
+WORKTREES="$(warm_lane_worktrees_resolve "${REIFY_WARM_LANE_WORKTREES:-}" "${REIFY_WARM_LANE_MOUNT:-}")"
 GC_SCRIPT="${REIFY_WARM_LANE_GC_SWEEP_GC_SCRIPT:-$SCRIPT_DIR/warm-lane-gc.sh}"
 DF="${REIFY_WARM_LANE_GC_SWEEP_DF:-df}"
 CRITICAL_FREE_GIB="${REIFY_WARM_LANE_GC_SWEEP_CRITICAL_FREE_GIB:-2}"
@@ -291,7 +297,7 @@ while [ $# -gt 0 ]; do
             _usage; exit 0 ;;
         --mount)
             [ $# -ge 2 ] || { _warn "--mount requires a value"; exit 2; }
-            MOUNT="$2"; shift 2 ;;
+            WORKTREES="$2"; shift 2 ;;
         --gc-script)
             [ $# -ge 2 ] || { _warn "--gc-script requires a value"; exit 2; }
             GC_SCRIPT="$2"; shift 2 ;;
@@ -317,7 +323,7 @@ done
 warm_lane_worktrees_refuse_retired || exit 2
 # Nothing resolved is a misconfigured caller, not a cold host: fail-open below
 # covers only a resolved dir that does not exist.
-if [ -z "$MOUNT" ]; then
+if [ -z "$WORKTREES" ]; then
     _warn "No warm-lane worktrees dir: pass --mount DIR or set REIFY_WARM_LANE_WORKTREES (or REIFY_WARM_LANE_MOUNT, whose worktrees/ is used)."
     _warn "Run '$(basename "$0") --help' for usage."
     exit 2
@@ -343,8 +349,8 @@ case "$MODE" in
 esac
 
 # ── fail-open: skip if the worktrees dir does not exist ────────────────────────
-if [ ! -d "$MOUNT" ]; then
-    _warn "warm-lane worktrees dir does not exist: $MOUNT — skipping GC sweep (fail-open)"
+if [ ! -d "$WORKTREES" ]; then
+    _warn "warm-lane worktrees dir does not exist: $WORKTREES — skipping GC sweep (fail-open)"
     exit 0
 fi
 
@@ -352,7 +358,7 @@ fi
 # Runs on every sweep (independent of --disk-pressure): a periodic backstop for
 # trash stranded by a SIGKILL between seed-warm-lane.sh's rename-to-trash and
 # its background rm. Fail-open — never aborts the sweep.
-_reap_stale_trash "$MOUNT"
+_reap_stale_trash "$WORKTREES"
 
 # ── build reclaim args; measure disk pressure once, right before exec ─────────
 # γ disk-guard df idiom (scripts/warm-lane-disk-guard.sh): a single snapshot,
@@ -361,11 +367,11 @@ _reap_stale_trash "$MOUNT"
 # a positive low-water measurement, so a benign df misconfiguration in
 # steady state never silently cold-ifies every reclaimable lane on every
 # periodic sweep.
-args=(reclaim --mount "$MOUNT")
+args=(reclaim --mount "$WORKTREES")
 emergency=0
 
-df_out="$("$DF" -B1 --output=avail -- "$MOUNT")" || {
-    _warn "df measurement failed (DF=$DF MOUNT=$MOUNT); proceeding without disk-pressure"
+df_out="$("$DF" -B1 --output=avail -- "$WORKTREES")" || {
+    _warn "df measurement failed (DF=$DF MOUNT=$WORKTREES); proceeding without disk-pressure"
     df_out=""
 }
 
@@ -374,20 +380,20 @@ if [ -n "$df_out" ]; then
     if printf '%s\n' "$avail_bytes" | grep -qE '^[0-9]+$'; then
         critical_bytes=$(( CRITICAL_FREE_GIB * 1024 * 1024 * 1024 ))
         if [ "$avail_bytes" -le "$critical_bytes" ]; then
-            _info "EMERGENCY low-water: avail=${avail_bytes} bytes <= floor=${critical_bytes} bytes (${CRITICAL_FREE_GIB} GiB) on $MOUNT — engaging --disk-pressure: reclaimable-lane resets now use rm -rf <lane>/target outright (free-before-reseed at true ENOSPC; acquire_lane re-seeds lazily per D10 §9.5; see esc-5058-5/esc-5114-1/esc-5115-2)"
+            _info "EMERGENCY low-water: avail=${avail_bytes} bytes <= floor=${critical_bytes} bytes (${CRITICAL_FREE_GIB} GiB) on $WORKTREES — engaging --disk-pressure: reclaimable-lane resets now use rm -rf <lane>/target outright (free-before-reseed at true ENOSPC; acquire_lane re-seeds lazily per D10 §9.5; see esc-5058-5/esc-5114-1/esc-5115-2)"
             args+=(--disk-pressure)
             emergency=1
         fi
     else
-        _warn "df reported unparseable avail bytes (DF=$DF MOUNT=$MOUNT avail='${avail_bytes}'); proceeding without disk-pressure"
+        _warn "df reported unparseable avail bytes (DF=$DF MOUNT=$WORKTREES avail='${avail_bytes}'); proceeding without disk-pressure"
     fi
 fi
 
 if [ "$MODE" = trash-and-emergency ] && [ "$emergency" != 1 ]; then
-    _info "mode trash-and-emergency: free space on $MOUNT is above the ${CRITICAL_FREE_GIB} GiB floor or was unmeasured; routine Pass-1 reclaim is the orchestrator arm's, so $GC_SCRIPT is not invoked"
+    _info "mode trash-and-emergency: free space on $WORKTREES is above the ${CRITICAL_FREE_GIB} GiB floor or was unmeasured; routine Pass-1 reclaim is the orchestrator arm's, so $GC_SCRIPT is not invoked"
     exit 0
 fi
 
-# ── invoke gc.sh reclaim --mount <MOUNT> [--disk-pressure] ────────────────────
+# ── invoke gc.sh reclaim --mount <WORKTREES> [--disk-pressure] ────────────────
 _info "running: $GC_SCRIPT ${args[*]}"
 exec "$GC_SCRIPT" "${args[@]}"

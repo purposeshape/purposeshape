@@ -34,8 +34,9 @@
 #                          _run_warm_lane_disk_guard line 1364).  This is the WORKTREES
 #                          DIR (/home/leo/src/warm-lanes/worktrees), NOT the XFS mount
 #                          point (/home/leo/src/warm-lanes).
-#                          Derives: WORKTREES_DIR=$MOUNT (lanes live directly under it),
-#                                   BASE_TARGET=$(dirname "$MOUNT")/base/target
+#                          Derives: WORKTREES_DIR=<--mount value> (lanes live
+#                                   directly under it),
+#                                   BASE_TARGET=$(dirname <--mount value>)/base/target
 #                                   (the XFS-sibling base dir, one level up from
 #                                   the worktrees-dir).
 #                          The two scripts consume the shared value differently:
@@ -318,8 +319,9 @@ Usage: $(basename "$0") reclaim --mount WORKTREE_BASE [OPTIONS]
    or: $(basename "$0") reclaim --worktrees-dir DIR --base-target SYMLINK [OPTIONS]
 
   Task-side GC for the warm-lane CoW pool.
-  Reclaims divergent FREE lanes (reset via α seed primitive) and removes
-  orphan cold worktrees; respects inv.preserve (dirty/unlanded/live-consumer).
+  Reclaims divergent FREE lanes (re-seeds their target/ with seed-warm-lane.sh)
+  and removes orphan cold worktrees; respects inv.preserve
+  (dirty/unlanded/live-consumer).
 
   Subcommands:
     reclaim   Scan worktrees-dir; reset reclaimable lanes; remove orphan worktrees.
@@ -354,9 +356,11 @@ Usage: $(basename "$0") reclaim --mount WORKTREE_BASE [OPTIONS]
                           --protect-glob set, so a caller protects extra entries
                           without restating the default list (default:
                           REIFY_WARM_LANE_GC_EXTRA_PROTECT_GLOB). Off by default.
-    --seed-script PATH    Path to α seed primitive (default: sibling seed-warm-lane.sh).
-    --disk-pressure       Fast-path: reclaim via `rm -rf <lane>/target` instead
-                          of the α reflink-reseed clone (default:
+    --seed-script PATH    Path to the lane seed script (default: sibling seed-warm-lane.sh).
+    --disk-pressure       Fast-path: reclaim via \`rm -rf <lane>/target\` instead
+                          of re-seeding target/ as a reflink (copy-on-write)
+                          clone of the base with seed-warm-lane.sh, which needs
+                          free space while old and new coexist (default:
                           REIFY_WARM_LANE_GC_DISK_PRESSURE). Off by default.
     -h, --help            Print this message and exit.
 
@@ -374,7 +378,7 @@ Usage: $(basename "$0") reclaim --mount WORKTREE_BASE [OPTIONS]
             reclaim: reset=N removed=M preserved=K preserved_live_ref=L reset_cold=C skipped_unchanged=S
             (L is the share of K held back by a live process reference — the
              only preserve reason that can shield an entry indefinitely;
-             C is the share of N left COLD because the α seed REFUSED — its
+             C is the share of N left COLD because seed-warm-lane.sh REFUSED — its
              uncertified target/ discarded here, or nothing staged to discard —
              or because no base generation could be pinned to seed from;
              PRD docs/prds/warm-lane-pool-cow-seeding.md §9.5 inv.13;
@@ -387,11 +391,11 @@ EOF
 # ── defaults ───────────────────────────────────────────────────────────────────
 # The --mount default is the worktrees dir the env names (task 8635): the
 # DESTRUCTIVE AMBIENT DEFAULT the header and --help state. It is held apart from
-# a --mount flag (MOUNT_FLAG) so that an explicit --worktrees-dir or
+# a --mount flag (WORKTREES_FROM_MOUNT_FLAG) so that an explicit --worktrees-dir or
 # --base-target flag can switch it off: the ambient value never fills HALF of
 # the explicit pair (see "apply --mount derivation" below).
-MOUNT_ENV="$(warm_lane_worktrees_resolve "${REIFY_WARM_LANE_WORKTREES:-}" "${REIFY_WARM_LANE_MOUNT:-}")"
-MOUNT_FLAG=""
+WORKTREES_FROM_ENV="$(warm_lane_worktrees_resolve "${REIFY_WARM_LANE_WORKTREES:-}" "${REIFY_WARM_LANE_MOUNT:-}")"
+WORKTREES_FROM_MOUNT_FLAG=""
 MOUNT_FLAG_GIVEN=""
 PAIR_FLAG_GIVEN=""
 WORKTREES_DIR=""
@@ -418,7 +422,7 @@ while [ $# -gt 0 ]; do
             _usage; exit 0 ;;
         --mount)
             [ $# -ge 2 ] || { err "--mount requires a value"; exit 2; }
-            MOUNT_FLAG="$2"; MOUNT_FLAG_GIVEN=1; shift 2 ;;
+            WORKTREES_FROM_MOUNT_FLAG="$2"; MOUNT_FLAG_GIVEN=1; shift 2 ;;
         --worktrees-dir)
             [ $# -ge 2 ] || { err "--worktrees-dir requires a value"; exit 2; }
             WORKTREES_DIR="$2"; PAIR_FLAG_GIVEN=1; shift 2 ;;
@@ -469,22 +473,22 @@ fi
 # ── apply --mount derivation (before required-options validation) ──────────────
 # --mount sets WORKTREES_DIR and BASE_TARGET when not already set by explicit flags.
 # Explicit --worktrees-dir / --base-target always override the derived values.
-# The AMBIENT default (MOUNT_ENV) applies only when neither --worktrees-dir nor
+# The AMBIENT default (WORKTREES_FROM_ENV) applies only when neither --worktrees-dir nor
 # --base-target was given as a flag: a caller who names one half of the explicit
 # pair must name both (exit 2 otherwise), exported env or not. Without this, an
 # exported REIFY_WARM_LANE_MOUNT would turn a lone `--base-target X` into
 # "reset the live pool's FREE lanes from base X", and a lone `--worktrees-dir D`
 # into "seed D from the live pool's base" (task 8635 review).
 if [ -n "$MOUNT_FLAG_GIVEN" ]; then
-    MOUNT="$MOUNT_FLAG"
+    WORKTREES="$WORKTREES_FROM_MOUNT_FLAG"
 elif [ -z "$PAIR_FLAG_GIVEN" ]; then
-    MOUNT="$MOUNT_ENV"
+    WORKTREES="$WORKTREES_FROM_ENV"
 else
-    MOUNT=""
+    WORKTREES=""
 fi
-if [ -n "$MOUNT" ]; then
-    [ -n "$WORKTREES_DIR" ] || WORKTREES_DIR="$MOUNT"
-    [ -n "$BASE_TARGET"   ] || BASE_TARGET="$(dirname "$MOUNT")/base/target"
+if [ -n "$WORKTREES" ]; then
+    [ -n "$WORKTREES_DIR" ] || WORKTREES_DIR="$WORKTREES"
+    [ -n "$BASE_TARGET"   ] || BASE_TARGET="$(dirname "$WORKTREES")/base/target"
 fi
 
 # ── validate required options ──────────────────────────────────────────────────
