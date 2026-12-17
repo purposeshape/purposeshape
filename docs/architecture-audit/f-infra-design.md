@@ -364,6 +364,26 @@ subject contains the id. A hit matched on the body or a trailer is KEPT
 unchanged — dropping it would silently narrow "reject digit collisions" into
 "reject every body-only reference".
 
+**Measurements behind these rules (moved here from the P5 code comments
+2026-12-17, task 9145; not re-measured).** These are dated examples. The rules
+above are the contract, and `crates/reify-audit/src/p5_phantom_done/corroboration.rs`
+and `pre_done.rs` point here instead of carrying the numbers.
+
+- *Body-only hits are real* (`corroboration.rs::hit_references_task`):
+  `git log main --grep=6200` returned `1881ede9ac docs(6211): …` and
+  `09de21ab8e Merge main into task/6211`. Neither subject contains `6200`.
+- *`main..X` is degenerate once X has landed*
+  (`corroboration.rs::changed_paths_for_claim`): for merge `bc8f74a4d4`,
+  `main..M` returned 6 paths, and all six of that task's own files were
+  absent from the set.
+- *Pre-done fork costs* (`pre_done.rs::PRE_DONE_SIBLING_SCAN_CAP` and the
+  ancestry-priming call site in `check_pre_done_landing`):
+  `git log main --grep=<id>` ≈ 73 ms and `git ls-tree main -- <p>` ≈ 57 ms
+  per path, so the cheap legs dominate the healthy case. At ~57 ms per fork,
+  a capped sibling scan costs 50 × ~57 ms ≈ 2.9 s with the ancestry answer
+  primed (one diff fork per sibling), against ≈ 5.7 s if each sibling also
+  paid an `is_ancestor` fork.
+
 #### 11.1.3 Live wiring: the raw-binary drift and its remediation (measured 2026-08-28, task 6345; re-measured 2026-08-30, task 6362)
 
 **The drift, as measured 2026-08-28 (task 6345).** The live unit did not match

@@ -65,8 +65,8 @@
 //! ## Finding categories
 //!
 //! All ride at [`Severity::High`] under the single [`Pattern::PDocCover`](crate::Pattern::PDocCover)
-//! variant, carried as a stable summary prefix (PTODO's `kind`-as-prefix
-//! convention, `lib.rs` §PTodo):
+//! variant, carried as a stable summary prefix (the kind's
+//! [`Kind::token`](crate::kind::Kind::token)):
 //!
 //! | Prefix | Meaning |
 //! |---|---|
