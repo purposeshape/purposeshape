@@ -93,10 +93,10 @@ pub struct StaleUndefViolation {
 ///    kernel-free measurement forms such as `angle(Direction, Direction)`,
 ///    which reify-stdlib evaluates) and the
 ///    kinematic/dynamics queries stay REGISTRY-keyed: they are build()-only
-///    but consume ABSTRACTED handles (direction vectors, mechanism snapshots,
-///    body-ids), not a geometry-typed arg the structural rule can see — a
-///    bounded, stable set, unlike the open-ended geometry-consumer class the
-///    structural rule absorbs. Checked anywhere in the expr tree AND,
+///    but consume ABSTRACTED handles (mechanism snapshots, body-ids), not a
+///    geometry-typed arg the structural rule can see — a bounded, stable set,
+///    unlike the open-ended geometry-consumer class the structural rule
+///    absorbs. Checked anywhere in the expr tree AND,
 ///    transitively, inside the body of any `UserFunctionCall` callee (e.g. a
 ///    stdlib helper like `body_mass_props` that calls `volume(...)`
 ///    internally — the call-site expr alone doesn't show it). Such calls are
@@ -319,13 +319,13 @@ const KINEMATIC_QUERY_NAMES: &[&str] = &["interferes", "interferes_with", "min_c
 /// 3. Registry recognition for the kernel geometry-query family
 ///    (`geometry_ops::is_geometry_consumer_call` — `volume`/`centroid`/…,
 ///    minus its kernel-free measurement forms `angle(Direction, Direction)`
-///    and `distance(Point, Point)`, which reify-stdlib evaluates on every
-///    surface) and the kinematic/dynamics queries
+///    and `distance(Point3<Length>, Point3<Length>)`, which reify-stdlib
+///    evaluates on every surface) and the kinematic/dynamics queries
 ///    (`KINEMATIC_QUERY_NAMES`/`DYNAMICS_QUERY_NAMES`). These are build()-only
-///    but consume ABSTRACTED handles (direction vectors, mechanism snapshots,
-///    body-ids) — NOT a geometry-typed arg — so the structural rule (2) cannot
-///    see them; they are a bounded, stable set keyed by their dispatch
-///    registries. (The whack-a-mole risk — an open-ended stream of NEW
+///    but consume ABSTRACTED handles (mechanism snapshots, body-ids) — NOT a
+///    geometry-typed arg — so the structural rule (2) cannot see them; they
+///    are a bounded, stable set keyed by their dispatch registries. (The
+///    whack-a-mole risk — an open-ended stream of NEW
 ///    geometry consumers — is what rule (2) structurally absorbs; these
 ///    families do not grow that way.)
 ///
