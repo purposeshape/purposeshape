@@ -1,6 +1,6 @@
 # FEA on the core (migration step 5, plan 2)
 
-**Status:** APPROVED by Leo on 2026-12-16 ("Approved", escalation esc-10611-1). Not yet decomposed: the leaves of the decomposition plan carry Greek labels until their tasks are filed. He approved the proposed contract wording as "Approve; three come back if changed": plan 1's E1, E3, E5, E6, E7 and E8 and plan 2's FE1 land as written, each by its leaf; plan 1's E2 and E4 and plan 2's FE2 are approved as the starting words, and the leaf that builds each brings him any change before it merges (E2 comes back once task #12077's words are ruled). This is plan 2 of migration step 5 of the new evaluation core (meshing with gmsh, the FEA compute kind, loads). It was produced by the design sitting of task #10611 (escalation esc-10611-1, session team-reify-10611-1188760), from Leo's rulings recorded on that task (`metadata.x_ruling`). The sibling, plan 1, is `docs/prds/geometry-on-the-core.md` (geometry, selectors, the OCCT resource). This text carries the design session's decisions on the findings of two review rounds: the seam decisions with plan 1; ζ pre-checks in place of an edge onto #9381; plan 1 supplies what P23 needs; P10 and P22 stand as stated.
+**Status:** APPROVED by Leo on 2026-12-16 ("Approved", escalation esc-10611-1). Decomposed on 2026-12-17 into tasks #12310 to #12331 (section 14.2 gives each leaf's id; leaf γ₂ is #12315, gate #12316 and #12317; section 14.4 says what the decomposition changed), with the decision task #12333 (warm starts in trials) and the bookmarks #12334 (FEA store), #12335 (FDM) and #12336 (multi-solid bodies); manifest `docs/prds/fea-on-the-core.capability-manifest.md`. He approved the proposed contract wording as "Approve; three come back if changed": plan 1's E1, E3, E5, E6, E7 and E8 and plan 2's FE1 land as written, each by its leaf; plan 1's E2 and E4 and plan 2's FE2 are approved as the starting words, and the leaf that builds each brings him any change before it merges (E2 comes back once task #12077's words are ruled). This is plan 2 of migration step 5 of the new evaluation core (meshing with gmsh, the FEA compute kind, loads). It was produced by the design sitting of task #10611 (escalation esc-10611-1, session team-reify-10611-1188760), from Leo's rulings recorded on that task (`metadata.x_ruling`). The sibling, plan 1, is `docs/prds/geometry-on-the-core.md` (geometry, selectors, the OCCT resource). This text carries the design session's decisions on the findings of two review rounds: the seam decisions with plan 1; ζ pre-checks in place of an edge onto #9381; plan 1 supplies what P23 needs; P10 and P22 stand as stated.
 
 **Contract:** `docs/evaluation-core-contract.md` ("the contract").
 
@@ -622,11 +622,11 @@ Verified at main `b0a9efd592` by reading; not run.
 ## 13. Tasks filed or changed at decompose
 
 - **Filed:**
-  - the Q8 decision task (trigger: μ's counters);
-  - the Q9 bookmark (naming P4's warning and the `reify cache` command);
-  - the FDM bookmark;
-  - the bookmark "multi-solid bodies in FEA on the core" (5.5);
-  - γ₂ as three tasks (14.2): γ₂a, the deterministic gate, and γ₂b.
+  - the Q8 decision task (trigger: μ's counters), #12333;
+  - the Q9 bookmark (naming P4's warning and the `reify cache` command), #12334;
+  - the FDM bookmark, #12335;
+  - the bookmark "multi-solid bodies in FEA on the core" (5.5), #12336;
+  - γ₂ as three tasks (14.2): γ₂a #12315, the deterministic gate #12316, and γ₂b #12317.
 - **Held behind #10510:** #8286, #8288, #8290, #8294, #8295 (Q21).
 - **The meshing plan's tasks (Q21).** Each narrowed task has its text and `metadata.delivered_checks` rewritten, gains an edge onto the plan-2 leaf that now owns the shared piece, and is held behind #10510. #8291 and #8293 stay as they are (Q21).
 
@@ -675,14 +675,14 @@ Verified at main `b0a9efd592` by reading; not run.
 
 **Phase 0.**
 
-- **α. A compute call refuses loudly.** `adapter/unbuilt.rs::unbuilt_form` refuses a `UserFunctionCall` whose function has an optimized target with `Unbuilt::ComputeCall`, until β₁'s slot answers instead.
+- **α. A compute call refuses loudly.** (#12310) `adapter/unbuilt.rs::unbuilt_form` refuses a `UserFunctionCall` whose function has an optimized target with `Unbuilt::ComputeCall`, until β₁'s slot answers instead.
   *Files:* `crates/reify-eval-instances/src/adapter/unbuilt.rs`, `crates/reify-eval-instances/src/failure.rs`, the entry.
   *Signal:* F1's entry passes.
   *Prereqs:* none.
 
 **Phase 1. FEA on its worker: box form.**
 
-- **β₁. The compute variant, the compute slot, the FEA worker, and the elastic box form.**
+- **β₁. The compute variant, the compute slot, the FEA worker, and the elastic box form.** (#12311)
   - The compute variant on plan 1's shared hook, with the undefined-argument gate (5.3) and `Unbuilt::UnnumberedCompute`.
   - The host's compute slot, refusing at need time.
   - The FEA worker: concurrent up to N; the panic floor; progress and cancel.
@@ -697,7 +697,7 @@ Verified at main `b0a9efd592` by reading; not run.
   *Signal:* the entry `example-7-cantilever-box` passes, its `deterministic: true` row equal to the old engine's (12); F2 to F8; K1 (FEA worker), K3, K4, K5, K8, K9.
   *Prereqs:* α; #12077; #11835; plan 1's α, β, γ.
 
-- **β₂. The other box-form families, and box-form adaptive.**
+- **β₂. The other box-form families, and box-form adaptive.** (#12312)
   - Multi-case, with the intercept bypassed under the new reader, both in `reify-expr/src/lib.rs` and in `dual_eval.rs::is_intercepted_user_fn`, which mirrors it. The two stay one rule.
   - Buckling and buckling multi-case.
   - The modal family, with the decoders in `modal_ops.rs` reading plan 1's label values.
@@ -708,7 +708,7 @@ Verified at main `b0a9efd592` by reading; not run.
   *Signal:* entries from `examples/buckling_column_smoke.ri`, `examples/fea_multi_case_bracket.ri`, one `modal_analysis` source and `tests/prd-gate/fixtures/dwr_cantilever_energy.ri` pass; F9.
   *Prereqs:* β₁.
 
-- **σ. The shell extraction kind** (P19). It carries the old behaviour exactly.
+- **σ. The shell extraction kind** (#12313) (P19). It carries the old behaviour exactly.
   - It is declared by a shell-routed box solve as its child, and runs on the FEA worker over the options and `build_slab_sdf(height)`.
   - Its value is unread on both engines; it only enters the FEA node's key.
   - Its only effects are its diagnostics and one failure: under `ShellForce.On`, a failed extraction's Error diagnostics fail the solve; under `Auto` or `Off`, a failed extraction adds one Warning, and the shell solve proceeds as today.
@@ -723,7 +723,7 @@ Verified at main `b0a9efd592` by reading; not run.
 
   *Prereqs:* β₁.
 
-- **γ₁. Warm start and return-last, for elastic statics** (5.6). The true-residual check: `reify-solver-elastic` makes `linear_solve/system.rs::SpdSystem::relative_residual` public, re-exported from its `lib.rs`. The kind assembles this run's K and f, and calls it on last time's solution.
+- **γ₁. Warm start and return-last, for elastic statics** (#12314) (5.6). The true-residual check: `reify-solver-elastic` makes `linear_solve/system.rs::SpdSystem::relative_residual` public, re-exported from its `lib.rs`. The kind assembles this run's K and f, and calls it on last time's solution.
   *Files:* `crates/reify-eval-compute/` kind file, `crates/reify-eval/src/compute_targets/elastic_static.rs` (the assembly entry, beside the solver), `crates/reify-solver-elastic/src/linear_solve/system.rs`, `crates/reify-solver-elastic/src/lib.rs`, the shared corpus files (rule 11).
   *Signal:*
   - `fea_warm_answers_pass_the_true_residual_check_against_cold_along_a_chain_of_edits` passes;
@@ -732,7 +732,7 @@ Verified at main `b0a9efd592` by reading; not run.
 
   *Prereqs:* β₁; #11889.
 
-- **γ₂. The size of the declared tolerance.** One PRD leaf, filed as three tasks.
+- **γ₂. The size of the declared tolerance.** (#12315 measures; gate #12316; #12317 builds) One PRD leaf, filed as three tasks.
   - **γ₂a** measures warm against cold on every FEA entry and the chain, and commits `docs/notes/fea-warm-cold-spread.md` with the proposed rule.
     *Signal:* the committed note. *Prereqs:* γ₁.
   - **The gate** is a deterministic decision task (`task_kind='deterministic'`, `always_escalates`: no worktree, no agent). It carries the note to Leo.
@@ -744,7 +744,7 @@ Verified at main `b0a9efd592` by reading; not run.
 
 **Phase 2. The worker.**
 
-- **δ₁. The gmsh sequence, the ordinal record, and the request types.**
+- **δ₁. The gmsh sequence, the ordinal record, and the request types.** (#12318)
   - `run_mesh_topological` (C4) with the option scope over every option written and the model clear on every exit. Its `SizeSpec`, `GmshMeshError` and `MeshDiagnostics` live in `reify-kernel-gmsh`.
   - `init.rs` without `expect`, and a test accessor on `ensure_initialized`'s `OnceLock` (for W5).
   - The element budget (C4 step 6; P18): `BudgetExceeded`, and the one code `MeshBudgetExceeded`.
@@ -756,7 +756,7 @@ Verified at main `b0a9efd592` by reading; not run.
   *Signal (intermediate):* the tests `every_option_written_is_restored_on_every_exit`, `the_model_is_empty_after_every_exit_including_failures` and `a_body_over_the_budget_answers_budget_exceeded`; M0.
   *Prereqs:* none.
 
-- **δ₂. The worker binary, the protocol, and the client** (C9).
+- **δ₂. The worker binary, the protocol, and the client** (#12319) (C9).
   - The protocol: frames, handshake, and wire forms of the Topological request and `MeshIdentity`.
   - A probe request and injected faults behind `fault-injection`, the fault carried in the request.
   - Cancel, the deadline, the crash boundary and respawn.
@@ -769,7 +769,7 @@ Verified at main `b0a9efd592` by reading; not run.
   *Signal (intermediate):* W1; the client half of W2 and W3; `a_worker_answers_the_same_request_identically_twice`.
   *Prereqs:* δ₁.
 
-- **δ₃. The pool as a program-owned resource.**
+- **δ₃. The pool as a program-owned resource.** (#12320)
   - Concurrency N (P15). One worker spawned when the resource is added, giving the version and making "cannot start" a dead resource (W6).
   - Q20's `OutsideFailure` variant, with contract edit FE2 PROPOSED on its branch and escalated before merge.
   - The O11 test.
@@ -780,12 +780,12 @@ Verified at main `b0a9efd592` by reading; not run.
 
 **Phase 3. The body form and the loads.**
 
-- **ε. The volume mesh.** It reads plan 1's mesh node, declared by `KindId` (P23). One `Mesh` request goes to the pool. The key reads `element_order`, `mesh_size` and `MESH_PIPELINE_VERSION`. This is the first leaf whose corpus entries need a mesh; they reach the worker through δ₂'s `REIFY_MESH_WORKER`. Word `volume-mesh`.
+- **ε. The volume mesh.** (#12321) It reads plan 1's mesh node, declared by `KindId` (P23). One `Mesh` request goes to the pool. The key reads `element_order`, `mesh_size` and `MESH_PIPELINE_VERSION`. This is the first leaf whose corpus entries need a mesh; they reach the worker through δ₂'s `REIFY_MESH_WORKER`. Word `volume-mesh`.
   *Files:* `crates/reify-eval-compute/` kind file, the shared corpus files (rule 11).
   *Signal:* the entry `plate-with-hole-volume-mesh` passes; M1 to M5 (M1 and M2 on the real plate), H1, K5.
   *Prereqs:* δ₃; plan 1's η and θ.
 
-- **ζ. The body form, with targets resolved** (5.5).
+- **ζ. The body form, with targets resolved** (#12322) (5.5).
   - Label targets: `root`/`x_min` and the tip load run through the kept code as today. Before the kept trampoline is called, the compute kind answers "not built yet" naming #9381 for a label on a body other than `root` or `x_min` and for a PinnedSupport on a realized face (P21).
   - Non-label selectors go through plan 1's ordinals to a node-set `Target` variant (P20).
   - A PointLoad on a vertex selector.
@@ -807,7 +807,7 @@ Verified at main `b0a9efd592` by reading; not run.
   The two adaptive body fixtures are ι's signal. The implicit one goes to the implicit-body decision task.
   *Prereqs:* β₁; ε; plan 1's θ.
 
-- **η₁. TractionLoad and BodyForce apply in elastic and multi-case solves.**
+- **η₁. TractionLoad and BodyForce apply in elastic and multi-case solves.** (#12323)
   - `direction` parameters (P9; Q19): `BodyForce.direction` as `Gravity`'s, with its default; `TractionLoad.direction` required.
   - The box path on both engines (P11): a face outside the box planes is warned, with a sibling of `FeaPressureFaceUnresolved`, and not applied; a BodyForce means the whole box.
   - The body path on the core.
@@ -825,7 +825,7 @@ Verified at main `b0a9efd592` by reading; not run.
 
   *Prereqs:* ζ.
 
-- **η₂. TractionLoad and BodyForce apply in buckling** (P10).
+- **η₂. TractionLoad and BodyForce apply in buckling** (#12324) (P10).
   - An axial TractionLoad on the column's top face is summed into `reference_load`'s total and applied by `end_load`.
   - A traction off the top face, or one that is not axial, is refused with a code.
   - BodyForce goes through #7081's distributed reference vector.
@@ -836,12 +836,12 @@ Verified at main `b0a9efd592` by reading; not run.
 
 **Phase 4.**
 
-- **θ. Probes.** gmsh: the volume mesh made twice on fresh workers and in both orders, keyed to the gmsh version. The FEA: a cold `deterministic: true` box solve in two fresh processes, keyed to the kind's VERSION (P4). The shell extraction, keyed to its VERSION.
+- **θ. Probes.** (#12325) gmsh: the volume mesh made twice on fresh workers and in both orders, keyed to the gmsh version. The FEA: a cold `deterministic: true` box solve in two fresh processes, keyed to the kind's VERSION (P4). The shell extraction, keyed to its VERSION.
   *Files:* `docs/notes/gmsh-fea-probe-report.md` (new), the claim sites.
   *Signal:* the committed report; K6.
   *Prereqs:* ε; β₁; σ; plan 1's κ₂.
 
-- **ι. Body-form adaptive across both resources** (P16). Kept code gains request-taking refine variants beside the in-process ones; the old engine's lane is unchanged. Partials; the display-refresh measurement. Word `adaptive-body`.
+- **ι. Body-form adaptive across both resources** (#12326) (P16). Kept code gains request-taking refine variants beside the in-process ones; the old engine's lane is unchanged. Partials; the display-refresh measurement. Word `adaptive-body`.
   *Files:* `crates/reify-solver-elastic/src/adaptive.rs`, `crates/reify-solver-elastic/src/volume_refine.rs`, `crates/reify-eval/src/compute_targets/elastic_static.rs`, `crates/reify-eval-compute/` kind file, `docs/notes/fea-partial-display-refresh.md` (new), the shared corpus files (rule 11).
   *Signal:*
   - the entries from `crates/reify-eval/tests/fixtures/fea_body_cantilever_adaptive.ri` and `fea_body_cantilever_adaptive_refined_vs_seed.ri` pass, and ζ's "not built yet" for them is lifted;
@@ -849,7 +849,7 @@ Verified at main `b0a9efd592` by reading; not run.
   - `solve_elastic_static_body_e2e.rs::body_adaptive_solve_runs_the_gmsh_realized_localized_lane` still passes.
   *Prereqs:* ζ; γ₁; δ₃.
 
-- **κ. The other value-only targets.**
+- **κ. The other value-only targets.** (#12327)
   - The tensegrity targets iterate cold and claim nothing.
   - `inverse_dynamics` runs for bodies given `MassProperties`; a body with a `solid` answers "not built yet" (P22).
   - The trajectory targets run cold.
@@ -860,22 +860,22 @@ Verified at main `b0a9efd592` by reading; not run.
 
 **Phase 5.**
 
-- **λ. End to end.** Example 7 in its body form. Corpus copies of printer_v01's `GantryFea` and `AFrame` as roots, with the materials they need, set to `deterministic: true`.
+- **λ. End to end.** (#12328) Example 7 in its body form. Corpus copies of printer_v01's `GantryFea` and `AFrame` as roots, with the materials they need, set to `deterministic: true`.
   *Files:* corpus entries, the shared corpus files (rule 11).
   *Signal:* the entries `example-7-cantilever-body`, `printer-gantry-fea-copy` and `printer-aframe-copy` pass, with values equal to the old engine's on the same copies (12).
   *Prereqs:* β₂; ζ; γ₁; plan 1's ζ₁ (`AFrame` reads `volume(body)`).
 
-- **μ. The FEA-driven sizing, the consumer #8422 named.** A copy of `AFrame`'s pillar stub with sizes written `auto`, a stiffness constraint read from the FEA, and `minimize` of mass. It commits the core's counters, for the Q8 task.
+- **μ. The FEA-driven sizing, the consumer #8422 named.** (#12329) A copy of `AFrame`'s pillar stub with sizes written `auto`, a stiffness constraint read from the FEA, and `minimize` of mass. It commits the core's counters, for the Q8 task.
   *Files:* a corpus entry; `docs/notes/fea-in-the-loop-cost.md` (new); the shared corpus files (rule 11).
   *Signal:* the entry passes with the searches; the committed counters.
   *Prereqs:* λ; #11859.
 
-- **ν. FE1 and the switch list.** FE1 is PROPOSED. Once Leo approves its wording with this plan, it goes through the merge queue with its amendment-log row. Notes onto #10551 (5.9, P13).
+- **ν. FE1 and the switch list.** (#12330) FE1 is PROPOSED. Once Leo approves its wording with this plan, it goes through the merge queue with its amendment-log row. Notes onto #10551 (5.9, P13).
   *Files:* `docs/evaluation-core-contract.md`.
   *Signal:* the amended sentence on main.
   *Prereqs:* ζ.
 
-- **ω. Close.**
+- **ω. Close.** (#12331)
   *Signal:* the committed header.
   *Prereqs:* every other leaf.
 
@@ -898,6 +898,84 @@ Verified at main `b0a9efd592` by reading; not run.
 - ω is last.
 
 The longest chain: δ₁, δ₂, δ₃, ε, ζ, η₁, η₂.
+
+
+### 14.4 What the decomposition changed
+
+Filed on 2026-12-17 by an agent team (session team-reify-10611-1785914): three seats checked every leaf against main, a critic read the assembled tasks, and Leo ruled what was his. Where a task differs from the text above, this section says so, and the task is right. Nothing here changes an expected answer.
+
+- **Rulings Leo made at decompose (2026-12-17).** η₂ builds buckling's distributed reference load itself, in kept code, with no edge onto #7081 ("Leaf builds it; #7081 narrowed (Recommended)"; he first asked what was in #7081's chain: 18 open tasks behind #10510 and the GUI hold #10937). A PointLoad whose selector picks other than exactly one vertex is refused with a code ("Refuse with a code"), and a `closest_vertex` selector is filed after plan 1's θ.
+- **Word leaves are ordered by file locks, not by edges.** 14.3's chain of ordering edges was not wired: it would have put ε behind γ₁ and #11889. The shared corpus files, now including `geometry_host.rs`, are in each word leaf's metadata.files, as plan 1 and the solve plan do. The longest chain is therefore δ₁, δ₂, δ₃, ε, ζ, η₁, η₂ as 14.3 says, with β₁ before δ₃ (below).
+- **Edges changed.** δ₃ on β₁ (it edits the crate β₁ creates; W5 needs an FEA solve); γ₂a on ζ (the measurement covers the body form); γ₂b on plan 1's κ₁ (the FEA kind supplies `Kind::compare`); λ on #11838 (F5's measure half moved to λ); η₂ no longer on #7081.
+- **#5313** is settled by ζ and η₁: it waits on both, its edge onto held #8288 is removed, and its delivered check is re-aimed at ζ's corpus entry. Its dependents #4371, #7143 and #8294 keep their edges, with notes.
+- **The meshing plan's tasks** were narrowed and held as section 13 says; their checks that δ₁ or δ₂ satisfy were dropped, and #8292's GUI and `run-gui*` checks moved to #10551.
+
+By leaf (each also in that task's text):
+
+- **α** (#12310):
+  - F1's `[[expect]]` is the failure code only (`no-kind-supplied`), not the `Unbuilt` variant; name the entry's files (`crates/reify-eval-instances/tests/corpus/other/<name>.{ri,toml}`). β₁ adds a runner setting that empties the compute slot, and F1's entry uses it so it keeps passing after β₁.
+- **β₁** (#12311):
+  - Move F1's entry onto the new empty-compute-slot setting (the one exception to editing another leaf's entry).
+  - F5 is narrowed to "the verdict answered, one body run". Its measure half needs the solve plan's measure node (#11838) and moves to λ, which depends on #11838.
+  - K9's Given becomes "a target registered by the test whose `ComputeFn` panics, called through the compute table": the solver's fault probe is thread-local and the solve runs on the worker's thread.
+  - S2's "υ does not read it as exact" is removed (it is #11859's to show): S2 is "the result declares no tolerance". Same for S3 (κ).
+  - β₁ adds the runner setting that empties the compute slot (F1 keeps passing with it).
+  - Name the new crate's files as you create them; metadata.files lists only `crates/reify-eval-compute/Cargo.toml` and `src/lib.rs` up front.
+- **σ** (#12313):
+  - "No `elastic_static.rs` edit" means no behaviour edit: `extract_shell_route_params` is `pub(crate)` and needs its visibility widened (or moved into `shell_solve.rs`).
+  - `shell_extract_compute` is a private module of held `crates/reify-eval/src/lib.rs`: do NOT edit lib.rs. Reach the new entry through a `pub use crate::shell_extract_compute::<entry>;` in kept `compute_targets/shell_solve.rs` (`compute_targets` is already `pub mod`; lib.rs already re-exports two items of that module the same way).
+- **γ₁** (#12314):
+  - S2 is "the result declares no tolerance; #11889's check counts the FEA kind and judges nothing" ("υ does not read it as exact" is #11859's).
+- **γ₂a** (#12315):
+  - Depends on ζ as well: the measurement covers β₁'s and ζ's elastic-static entries and the chain (body meshes are worse conditioned, so box-only data would not bound them; the other families run cold).
+- **γ₂b** (#12317):
+  - The signal clause "the solve plan's duty entry can read a declared tolerance" is removed: that entry is #11859's, and #11859 waits on γ₂b. Stand-in: a declared tolerance on an FEA result is readable through the instance crate's public seam (a test in `reify-eval-compute`).
+  - Depends on plan 1's κ₁: the FEA kind supplies `Kind::compare`, the method κ₁ makes of #11889's judgement.
+- **δ₁** (#12318):
+  - Add a fallible entry in `init.rs`, and make the old `ensure_initialized` a one-line panicking wrapper over it (one `OnceLock`, the same panic message), so its four old-engine callers are unchanged (rule 4) and the literal `ffi::initialize().expect(` is gone. W5's accessor is a `pub fn` over a module-level static (behind a feature if wanted), since other crates read it.
+  - Widen `mesh_size_scope.rs::MeshSizeScope` into the option scope rather than adding a second guard beside it (heuristic 11; #8285's own note).
+  - W4's Geometry case: no fixture is known that gmsh refuses in bounded time (candidates spin). δ₁ carries W4's budget case only; the Geometry case is a fault carried in the request (`fault-injection`) that makes the worker answer `Geometry`, at δ₂/δ₃.
+  - New crates depend on `workspace-feature-union` and `scripts/workspace-feature-union.py check` passes; the union manifest is not in metadata.files.
+  - `MeshBudgetExceeded` here answers at once; #8291 (held) will later put a regeneration loop in front of it.
+- **δ₂** (#12319):
+  - With no worker binary (a plain `cargo test` in a lane), the pool is dead (W6's path) and volume-mesh entries answer `ResourceDead`, never a hang or a panic. The gate's prebuild enables `fault-injection`; release packaging does not.
+  - W4's Geometry case is a fault carried in the request that makes the worker answer `Geometry` (no real fixture fails in bounded time).
+- **δ₃** (#12320):
+  - If you edit a file of `crates/reify-eval-core/src/` that `.claude/skills/eval-core-store-validity/coverage.toml` lists, re-run that check and set the blob ids in the same change (that skill's "Re-confirming the record"); `tests/infra/test_eval_core_store_validity_record.sh` fails the merge gate otherwise, a comment edit included.
+  - Now depends on β₁, which creates `crates/reify-eval-compute` and the FEA solve W5 needs. δ₃ adds the crate's normal dependency on `reify-meshing` (`Cargo.lock` too).
+  - K2 is the first evidence for the Topological arm's reproducibility; the cited in-process guard covers a different producer.
+- **ε** (#12321):
+  - No `.ri` source can declare a volume mesh before ζ (it is declared by the compute node). ε's signal is runner scenario tests that declare the volume-mesh kind directly over a body's `mesh` child with explicit `element_order` and `mesh_size` (M1 to M5, H1, K5). The entry `plate-with-hole-volume-mesh` moves to ζ; ε still registers the word `volume-mesh`.
+  - The pool is added to the one program in `geometry_host.rs` (plan 1 rule 12: one program per OCCT-touching test binary).
+- **ζ** (#12322):
+  - #5313 closes once ζ, η₁ and the closest_vertex task land, so its owner cites in kept code move: `stdlib_inputs/loads.rs::REALIZED_PRESSURE_OWNER` (the old engine's realized-PressureLoad refusal) and its pinned `Some(5313)` rows (loads.rs, elastic_static.rs) re-point to #10551 as named expectation changes; the "Bmig2-consume (#5313)" comments (elastic_static.rs, target.rs, modal_ops.rs, stdlib/fea_multi_case.ri) become provenance ("introduced by #5313"). After ζ, `git grep '#5313' -- crates` finds no owner cite.
+  - The count refusal's code lives where the failure is raised (`reify-eval-compute`, or `reify-core/src/diagnostics.rs`, which is in this task's files).
+  - The pre-check answers "not built yet" naming #9381 for "a SUPPORT whose target is a label other than `root` or `x_min`" and for a PinnedSupport on a realized face; a load's label (the tip PointLoad of every body fixture) goes through the kept code as today.
+  - Leo, 2026-12-17: a PointLoad whose selector picks other than exactly one vertex is refused with a code naming the selector and the count ("Refuse with a code"). The label path (`vertex(b, "tip")`) works as today. The entry `point-load-on-a-vertex-selector` asserts that refusal (with `vertices(b)`) and the label case.
+  - The entry `plate-with-hole-volume-mesh` is ζ's (moved from ε).
+  - "The process never initialises gmsh" is asserted in a `reify-eval-compute` test, where the `reify-kernel-gmsh` dev-dependency is.
+  - The load decoder `stdlib_inputs/loads.rs` is shared by both engines: split `LoadPath::ElasticRealized` into an old-engine arm and a core arm (or gate on the new mesh-taking entry), so the old engine's realized refusals stay. The mesh-taking entry takes plain node sets and maps them to `Target` internally (`stdlib_inputs` is crate-private).
+  - A body selector on a single-solid body (`solid_body(b, "all")`) gives the solid (ordinal 0); ζ resolves it, since plan 1's θ carries face, edge and vertex sets only.
+- **η₁** (#12323):
+  - Two Rust tests build a TractionLoad without `direction` and change by name: `crates/reify-compiler/tests/harness_geometry_solver/solver_elastic_static_stdlib_compile.rs` and `crates/reify-eval/tests/harness_fea_solver_e2e/fea_loads_stdlib_smoke.rs` (rule 4's named expectations gain them). Update `FeaLoadKindUnsupported`'s doc in `reify-core/src/diagnostics.rs`.
+  - The old engine's realized Traction/BodyForce refusal stays; its cite moves from #5800 to #10551 (the switch deletes that path), so it never names a closed task.
+- **η₂** (#12324):
+  - Gravity in buckling moves from refused to applied, by Leo's ruling of 2026-12-17; the old engine's Gravity-in-buckling answer changes with it (buckling.rs is shared). Rule 4's named expectation changes for this leaf: `crates/reify-cli/tests/harness_cli/cli_eval_fea_load_kind_unsupported.rs::eval_refuses_a_gravity_load_on_buckling_naming_its_owner`, the `("Gravity", BucklingColumn, Some(7081))` row of `stdlib_inputs/loads.rs::every_load_kind_on_every_path_is_applied_or_refused_naming_its_owner`, and the refused-kinds loop in `compute_targets/buckling.rs`'s tests. Pressure stays refused naming #7081.
+  - Leo, 2026-12-17 ("Leaf builds it; #7081 narrowed (Recommended)"): η₂ has NO dependency on #7081. It builds the distributed reference load in buckling itself, in kept code (`compute_targets/buckling.rs`, `buckling/column.rs`, `stdlib_inputs/loads.rs`): Gravity and BodyForce assembled into the reference vector `f` with `reify-solver-elastic`'s existing `boundary/neumann.rs::apply_body_force`. If the critical-load report (today lambda times a scalar total, `reference_load`) has no clean meaning for a distributed load, escalate with the options before choosing. #7081 keeps its supports (A1), PointLoad point/direction (A2) and Pressure, and adapts second.
+  - The traction identity (section 12) holds on today's buckling code, which η₂ lands on: `reference_load` sums the loads and `column.rs::end_load` applies the total on the top face. #7081 later maps a PointLoad at its point; it adapts that test when it lands.
+  - The section-12 identity "BodyForce in buckling bit-equals Gravity on the same column" is now on η₂'s own distributed path.
+- **θ** (#12325):
+  - Name in metadata the probe test, its helper binary, the one home of the passed claims (a data file in `reify-eval-compute` keyed to the gmsh version and the kinds' VERSIONs, as plan 1's κ₂ does), and the kind files whose claim reads it; register the new gate test in the same change.
+- **ι** (#12326):
+  - If plan 2's θ (the probes) has landed, re-run its volume-mesh probe at the new `MESH_PIPELINE_VERSION` in this change, or state that the kind's claim lapses until it is re-probed.
+  - The body remesh sends a size field: no upstream leaf carries it. ι adds the `Field` sizing arm to `reify-meshing` (`src/lib.rs`), its wire form (`src/protocol.rs`, a `PROTOCOL_VERSION` bump), the worker's handling (`reify-mesh-worker/src/main.rs`) and the PostView field in the Topological sequence (`reify-kernel-gmsh/src/run_mesh.rs`, a `MESH_PIPELINE_VERSION` bump). The field path needs the PostView at one thread or it deadlocks (#8285's record).
+- **κ** (#12327):
+  - S3 is "the result declares no tolerance".
+- **λ** (#12328):
+  - Name the comparison mechanism with the old engine: the values `reify eval` prints at the leaf's commit (run by hand, never in process: plan 1 rule 12), written into the entries as expectations at printed precision, the claim weakened to "equal at printed precision". The modal calls rest on `Par::Seq` (`ModalOptions` has no `deterministic`).
+  - Carries β₁'s F5 measure half ("a call inside a constraint: verdict and measure answered, one body run"); depends on #11838 (the solve plan's measure node).
+- **ν** (#12330):
+  - FE1 lands as written (approved); the text "FE1 is PROPOSED" in 14.2 is stale against the Status line.
 
 ## 15. Open questions (tactical; decided by the leaf named)
 
