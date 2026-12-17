@@ -158,7 +158,7 @@ fn instance(mass: Value, com: Value, inertia: Value) -> Value {
 /// point mass at the origin is, not a placeholder.
 #[rustfmt::skip]
 #[cfg_attr(not(test), expect(dead_code, reason = "gate-only (D2): read by its partition test and the PVAC gate, never by production code"))]
-// G-allow: gate-only declaration (D2), consumed by dynamics::eval's point_mass_and_mass_properties_declarations_hold via disposition_test_support::assert_builtin_declaration_holds and by the PVAC gate (#7102)
+// G-allow: gate-only declaration (D2), consumed by mass_props' point_mass_and_mass_properties_declarations_hold via disposition_test_support::assert_builtin_declaration_holds and by the PVAC gate (#7102)
 pub(crate) const POINT_MASS_MASS_PROPERTIES_DISPOSITIONS: FieldDispositionDeclaration = FieldDispositionDeclaration {
     producer: "point_mass",
     structure: "MassProperties",
@@ -177,7 +177,7 @@ pub(crate) const POINT_MASS_MASS_PROPERTIES_DISPOSITIONS: FieldDispositionDeclar
 /// [`MassProperties::read`].
 #[rustfmt::skip]
 #[cfg_attr(not(test), expect(dead_code, reason = "gate-only (D2): read by its partition test and the PVAC gate, never by production code"))]
-// G-allow: gate-only declaration (D2), consumed by dynamics::eval's point_mass_and_mass_properties_declarations_hold via disposition_test_support::assert_builtin_declaration_holds and by the PVAC gate (#7102)
+// G-allow: gate-only declaration (D2), consumed by mass_props' point_mass_and_mass_properties_declarations_hold via disposition_test_support::assert_builtin_declaration_holds and by the PVAC gate (#7102)
 pub(crate) const MASS_PROPERTIES_MASS_PROPERTIES_DISPOSITIONS: FieldDispositionDeclaration = FieldDispositionDeclaration {
     producer: "mass_properties",
     structure: "MassProperties",
@@ -800,5 +800,51 @@ mod tests {
                 );
             }
         }
+    }
+
+    // ── INV-PD-2 C1′ field-disposition declarations (task 7101) ──────────────
+    //
+    // Each producer is proven real by running it through `crate::eval_builtin`
+    // under the declaration's own producer name, then checking the instance it
+    // writes against the declaration.
+
+    /// `point_mass` and `mass_properties` each write a `MassProperties` holding
+    /// exactly the declared fields, and each declaration partitions it.
+    #[test]
+    fn point_mass_and_mass_properties_declarations_hold() {
+        use crate::disposition_test_support::assert_builtin_declaration_holds;
+
+        let decl = POINT_MASS_MASS_PROPERTIES_DISPOSITIONS;
+        let mass = Value::Scalar {
+            si_value: 2.5,
+            dimension: DimensionVector::MASS,
+        };
+        let point = crate::eval_builtin(decl.producer, &[mass]);
+        assert_builtin_declaration_holds(&decl, &point);
+
+        let decl = MASS_PROPERTIES_MASS_PROPERTIES_DISPOSITIONS;
+        let mass = Value::Scalar {
+            si_value: 3.0,
+            dimension: DimensionVector::MASS,
+        };
+        let inertia = [[1.0, 0.1, 0.2], [0.1, 2.0, 0.3], [0.2, 0.3, 3.0]];
+        let full = crate::eval_builtin(
+            decl.producer,
+            &[
+                mass,
+                Value::Point(vec![
+                    Value::length(0.1),
+                    Value::length(0.2),
+                    Value::length(0.3),
+                ]),
+                Value::Matrix(
+                    inertia
+                        .iter()
+                        .map(|row| row.iter().map(|&x| Value::Real(x)).collect())
+                        .collect(),
+                ),
+            ],
+        );
+        assert_builtin_declaration_holds(&decl, &full);
     }
 }

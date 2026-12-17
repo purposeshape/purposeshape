@@ -719,12 +719,14 @@ mod tests {
 
     /// INV-PD-2 C1′: the `body_mass_props` declaration partitions
     /// `MassProperties`, and its eval core, the intercept's production entry,
-    /// writes exactly the declared fields on a resolved body.
+    /// writes exactly the declared fields on a resolved body. The intercept
+    /// itself, reached by a call named `decl.producer`, does too, which proves
+    /// the producer string is the name [`try_eval_body_mass_props`] matches.
     #[test]
     fn body_mass_props_declaration_partitions_and_its_core_writes_exactly_the_declared_fields() {
-        crate::compute_targets::test_support::assert_declarations_partition(&[
-            super::BODY_MASS_PROPS_MASS_PROPERTIES_DISPOSITIONS,
-        ]);
+        let decl = super::BODY_MASS_PROPS_MASS_PROPERTIES_DISPOSITIONS;
+        crate::compute_targets::test_support::assert_declarations_partition(&[decl]);
+        let engine = reify_test_support::make_engine();
         let mut diags = Vec::new();
         let result = eval_body_mass_props_core(
             &body(Some(1000.0)),
@@ -733,7 +735,6 @@ mod tests {
             &mut diags,
         );
         assert_matches_geom(&result, 1000.0);
-        let engine = reify_test_support::make_engine();
         assert_eq!(
             reify_test_support::result_parity::key_set_parity(
                 engine.structure_registry(),
@@ -742,6 +743,31 @@ mod tests {
             ),
             Ok(()),
             "body_mass_props' MassProperties"
+        );
+
+        let body_cell = ValueCellId::new("Design", "blk");
+        let mut values = ValueMap::new();
+        values.insert(body_cell.clone(), body(Some(1000.0)));
+        let intercepted = try_eval_body_mass_props(
+            &call_expr(decl.producer, &[body_cell]),
+            &values,
+            &MockGeometryKernel::new(),
+            &mut diags,
+        )
+        .unwrap_or_else(|| {
+            panic!(
+                "the body_mass_props intercept must answer a call named the declared producer {:?}",
+                decl.producer
+            )
+        });
+        assert_eq!(
+            reify_test_support::result_parity::key_set_parity(
+                engine.structure_registry(),
+                &intercepted,
+                &[]
+            ),
+            Ok(()),
+            "the body_mass_props intercept's MassProperties"
         );
     }
 

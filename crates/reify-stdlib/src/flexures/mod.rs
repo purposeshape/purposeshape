@@ -112,7 +112,8 @@ pub(crate) const FLEXURE_COMPLIANCE_FLEXURE_COMPLIANCE_DISPOSITIONS: FieldDispos
 
 #[cfg(test)]
 mod tests {
-    use reify_ir::Value;
+    use reify_core::Type;
+    use reify_ir::{CompiledExprKind, Value};
 
     use super::test_util::{axis_y, origin, steel};
     use crate::disposition_test_support::assert_builtin_declaration_holds;
@@ -121,9 +122,28 @@ mod tests {
     /// is `__flexure_compliance_get(joint)`, writes a `FlexureCompliance`
     /// holding exactly the declared fields, both for a PRB joint carrying its
     /// cached record and on the non-joint fallback.
+    ///
+    /// The producer is a `.ri` fn, not an `eval_builtin`, so its name is proven
+    /// real against the compiled prelude: a fn named `decl.producer` returns
+    /// `decl.structure`, and the builtin its body calls is the one run here.
     #[test]
     fn flexure_compliance_declaration_holds() {
         let decl = super::FLEXURE_COMPLIANCE_FLEXURE_COMPLIANCE_DISPOSITIONS;
+        let accessor = reify_test_support::stdlib_prelude::function(decl.producer);
+        assert_eq!(
+            accessor.return_type,
+            Type::StructureRef(decl.structure.to_string()),
+            "the prelude fn {} must return {}",
+            decl.producer,
+            decl.structure
+        );
+        let builtin = match &accessor.body.result_expr.kind {
+            CompiledExprKind::FunctionCall { function, .. } => function.name.as_str(),
+            other => panic!(
+                "the prelude fn {}'s body must be a builtin call; got {other:?}",
+                decl.producer
+            ),
+        };
         let joint = crate::eval_builtin(
             "prb_cantilever_beam",
             &[
@@ -139,9 +159,9 @@ mod tests {
             matches!(joint, Value::Map(_)),
             "the PRB ctor yields a joint Map carrying its compliance record"
         );
-        let cached = crate::eval_builtin("__flexure_compliance_get", &[joint]);
+        let cached = crate::eval_builtin(builtin, &[joint]);
         assert_builtin_declaration_holds(&decl, &cached);
-        let fallback = crate::eval_builtin("__flexure_compliance_get", &[Value::length(0.005)]);
+        let fallback = crate::eval_builtin(builtin, &[Value::length(0.005)]);
         assert_builtin_declaration_holds(&decl, &fallback);
     }
 }

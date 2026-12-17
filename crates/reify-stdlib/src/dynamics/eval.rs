@@ -4901,39 +4901,6 @@ mod tests {
 
     use crate::disposition_test_support::assert_builtin_declaration_holds;
 
-    /// `point_mass` and `mass_properties` each write a `MassProperties` holding
-    /// exactly the declared fields, and each declaration partitions it.
-    #[test]
-    fn point_mass_and_mass_properties_declarations_hold() {
-        use crate::dynamics::mass_props::{
-            MASS_PROPERTIES_MASS_PROPERTIES_DISPOSITIONS, POINT_MASS_MASS_PROPERTIES_DISPOSITIONS,
-        };
-        let decl = POINT_MASS_MASS_PROPERTIES_DISPOSITIONS;
-        let point = crate::eval_builtin(decl.producer, &[dimensioned(2.5, DimensionVector::MASS)]);
-        assert_builtin_declaration_holds(&decl, &point);
-
-        let decl = MASS_PROPERTIES_MASS_PROPERTIES_DISPOSITIONS;
-        let inertia = [[1.0, 0.1, 0.2], [0.1, 2.0, 0.3], [0.2, 0.3, 3.0]];
-        let full = crate::eval_builtin(
-            decl.producer,
-            &[
-                dimensioned(3.0, DimensionVector::MASS),
-                Value::Point(vec![
-                    Value::length(0.1),
-                    Value::length(0.2),
-                    Value::length(0.3),
-                ]),
-                Value::Matrix(
-                    inertia
-                        .iter()
-                        .map(|row| row.iter().map(|&x| Value::Real(x)).collect())
-                        .collect(),
-                ),
-            ],
-        );
-        assert_builtin_declaration_holds(&decl, &full);
-    }
-
     /// `ramp_profile_lower` writes a `MotionTrajectory` and `TrajectorySample`s
     /// holding exactly the declared fields.
     #[test]

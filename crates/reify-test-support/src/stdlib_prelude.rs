@@ -2,6 +2,7 @@
 
 use reify_compiler::{TopologyTemplate, ValueCellKind};
 use reify_core::Type;
+use reify_ir::CompiledFunction;
 
 /// The compiled prelude template named `template_name`.
 ///
@@ -11,6 +12,18 @@ pub fn template(template_name: &str) -> &'static TopologyTemplate {
         .iter()
         .find_map(|m| reify_compiler::find_template(&m.templates, template_name))
         .unwrap_or_else(|| panic!("prelude has no template {template_name}"))
+}
+
+/// The compiled prelude function named `fn_name`, whichever stdlib module
+/// declares it.
+///
+/// Panics naming the function when the prelude declares none by that name.
+pub fn function(fn_name: &str) -> &'static CompiledFunction {
+    reify_compiler::stdlib_loader::load_stdlib()
+        .iter()
+        .flat_map(|m| m.functions.iter())
+        .find(|f| f.name == fn_name)
+        .unwrap_or_else(|| panic!("prelude has no function {fn_name}"))
 }
 
 /// The fields the prelude structure `structure` declares: its compiled
@@ -54,7 +67,7 @@ pub fn member_type(template_name: &str, member: &str) -> Type {
 
 #[cfg(test)]
 mod tests {
-    use super::{declared_fields, member_type, template};
+    use super::{declared_fields, function, member_type, template};
     use crate::panic_capture::panic_message_of;
     use reify_core::{DimensionVector, Type};
 
@@ -119,6 +132,24 @@ mod tests {
     #[should_panic(expected = "NoSuchStructure")]
     fn declared_fields_panics_naming_an_unknown_structure() {
         declared_fields("NoSuchStructure");
+    }
+
+    /// `flexure_compliance` (`crates/reify-compiler/stdlib/flexures.ri`) is
+    /// found by name, with its declared return type.
+    #[test]
+    fn function_returns_the_named_prelude_function() {
+        let f = function("flexure_compliance");
+        assert_eq!(f.name, "flexure_compliance");
+        assert_eq!(
+            f.return_type,
+            Type::StructureRef("FlexureCompliance".to_string())
+        );
+    }
+
+    #[test]
+    #[should_panic(expected = "prelude has no function no_such_function")]
+    fn function_panics_naming_an_unknown_function() {
+        function("no_such_function");
     }
 
     /// The panic lists the template's real members, not just the missing name.
