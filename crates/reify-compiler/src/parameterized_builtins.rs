@@ -29,7 +29,7 @@ pub(crate) enum SlotValue {
 }
 
 /// A row's resolved slots, read in slot order by its `build` fn.
-pub(crate) struct SlotValues {
+struct SlotValues {
     row: &'static str,
     next: usize,
     values: std::vec::IntoIter<SlotValue>,
@@ -79,7 +79,9 @@ impl SlotValues {
 pub(crate) struct ParamBuiltin {
     pub(crate) name: &'static str,
     pub(crate) slots: &'static [SlotKind],
-    pub(crate) build: fn(SlotValues) -> Type,
+    /// Reached only through [`ParamBuiltin::instantiate`], which checks that
+    /// it reads every resolved slot.
+    build: fn(&mut SlotValues) -> Type,
 }
 
 impl ParamBuiltin {
@@ -89,12 +91,26 @@ impl ParamBuiltin {
     }
 
     /// This constructor's type, built from `values`, one per slot in order.
+    ///
+    /// Panics naming the row when its `build` reads a slot of the wrong kind,
+    /// reads past the last value, or leaves a value unread: each is a
+    /// disagreement between the row's `slots` and its `build`.
     pub(crate) fn instantiate(&self, values: Vec<SlotValue>) -> Type {
-        (self.build)(SlotValues {
+        let total = values.len();
+        let mut reader = SlotValues {
             row: self.name,
             next: 0,
             values: values.into_iter(),
-        })
+        };
+        let ty = (self.build)(&mut reader);
+        assert!(
+            reader.values.next().is_none(),
+            "parameterized builtin `{}`: build read {} of its {} resolved slots",
+            self.name,
+            reader.next,
+            total
+        );
+        ty
     }
 }
 
@@ -103,17 +119,17 @@ pub(crate) static PARAMETERIZED_BUILTIN_TYPES: &[ParamBuiltin] = &[
     ParamBuiltin {
         name: "List",
         slots: &[SlotKind::Type],
-        build: |mut v| Type::List(Box::new(v.ty())),
+        build: |v| Type::List(Box::new(v.ty())),
     },
     ParamBuiltin {
         name: "Set",
         slots: &[SlotKind::Type],
-        build: |mut v| Type::Set(Box::new(v.ty())),
+        build: |v| Type::Set(Box::new(v.ty())),
     },
     ParamBuiltin {
         name: "Map",
         slots: &[SlotKind::Type, SlotKind::Type],
-        build: |mut v| {
+        build: |v| {
             let key = v.ty();
             let val = v.ty();
             Type::Map(Box::new(key), Box::new(val))
@@ -122,32 +138,32 @@ pub(crate) static PARAMETERIZED_BUILTIN_TYPES: &[ParamBuiltin] = &[
     ParamBuiltin {
         name: "Keyed",
         slots: &[SlotKind::Type],
-        build: |mut v| Type::Keyed(Box::new(v.ty())),
+        build: |v| Type::Keyed(Box::new(v.ty())),
     },
     ParamBuiltin {
         name: "Option",
         slots: &[SlotKind::Type],
-        build: |mut v| Type::Option(Box::new(v.ty())),
+        build: |v| Type::Option(Box::new(v.ty())),
     },
     ParamBuiltin {
         name: "Range",
         slots: &[SlotKind::TypeWithoutDimParams],
-        build: |mut v| Type::Range(Box::new(v.ty())),
+        build: |v| Type::Range(Box::new(v.ty())),
     },
     ParamBuiltin {
         name: "Scalar",
         slots: &[SlotKind::Quantity],
-        build: |mut v| v.ty(),
+        build: |v| v.ty(),
     },
     ParamBuiltin {
         name: "Vector3",
         slots: &[SlotKind::Quantity],
-        build: |mut v| Type::vec3(v.ty()),
+        build: |v| Type::vec3(v.ty()),
     },
     ParamBuiltin {
         name: "Point3",
         slots: &[SlotKind::Quantity],
-        build: |mut v| Type::point3(v.ty()),
+        build: |v| Type::point3(v.ty()),
     },
     ParamBuiltin {
         name: "Tensor",
@@ -156,7 +172,7 @@ pub(crate) static PARAMETERIZED_BUILTIN_TYPES: &[ParamBuiltin] = &[
             SlotKind::IntLiteral("n"),
             SlotKind::Type,
         ],
-        build: |mut v| {
+        build: |v| {
             let rank = v.int();
             let n = v.int();
             Type::tensor(rank, n, v.ty())
@@ -169,7 +185,7 @@ pub(crate) static PARAMETERIZED_BUILTIN_TYPES: &[ParamBuiltin] = &[
             SlotKind::IntLiteral("n"),
             SlotKind::Type,
         ],
-        build: |mut v| {
+        build: |v| {
             let m = v.int();
             let n = v.int();
             Type::matrix(m, n, v.ty())
@@ -178,7 +194,7 @@ pub(crate) static PARAMETERIZED_BUILTIN_TYPES: &[ParamBuiltin] = &[
     ParamBuiltin {
         name: "Field",
         slots: &[SlotKind::Type, SlotKind::Type],
-        build: |mut v| {
+        build: |v| {
             let domain = v.ty();
             let codomain = v.ty();
             Type::Field {
@@ -239,7 +255,8 @@ mod tests {
     }
 
     /// Each row's build reads exactly the values its slot kinds describe, in
-    /// order: a mismatch between `slots` and `build` panics here.
+    /// order: a build that reads a slot as the wrong kind, reads past the last
+    /// slot or leaves a slot unread panics here.
     #[test]
     fn every_row_builds_from_values_of_its_slot_kinds() {
         for row in PARAMETERIZED_BUILTIN_TYPES {
@@ -255,5 +272,22 @@ mod tests {
                 .collect();
             let _ = row.instantiate(values);
         }
+    }
+
+    /// A build that leaves a resolved slot unread drops an argument (here, a
+    /// `Map` build that reads only the key): it panics naming the row rather
+    /// than building a type from part of its slots.
+    #[test]
+    #[should_panic(
+        expected = "parameterized builtin `KeyOnlyMap`: build read 1 of its 2 resolved slots"
+    )]
+    fn a_build_that_leaves_a_slot_unread_panics() {
+        let row = ParamBuiltin {
+            name: "KeyOnlyMap",
+            slots: &[SlotKind::Type, SlotKind::Type],
+            build: |v| Type::List(Box::new(v.ty())),
+        };
+        let scalar = || SlotValue::Type(Type::dimensionless_scalar());
+        let _ = row.instantiate(vec![scalar(), scalar()]);
     }
 }
