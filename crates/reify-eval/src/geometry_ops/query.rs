@@ -447,9 +447,10 @@ pub(crate) fn is_geometry_query_call(expr: &reify_ir::CompiledExpr) -> bool {
 /// - List/selection helpers: `single`.
 /// - Non-`FunctionCall` expression nodes (`Literal`, `ValueRef`, …).
 /// - Kernel-free forms of consumer names: `angle(a, b)` at arity 2 and
-///   `distance(p, q)` over two Point-typed operands, unless an operand itself
-///   contains a geometry consumer. reify-stdlib's `measure` module evaluates
-///   them on every surface (task 7394).
+///   `distance(p, q)` over two `Point3<Length>` operands, unless an operand
+///   needs a kernel (a consumer call, a feature→datum projection, or an ad-hoc
+///   face/edge selector). reify-stdlib's `measure` module evaluates them on
+///   every surface (task 7394).
 ///
 /// ## Maintenance contract
 ///
@@ -500,28 +501,40 @@ pub(crate) fn is_geometry_consumer_call(expr: &reify_ir::CompiledExpr) -> bool {
 
 /// `true` iff `name(args)` is a kernel-free measurement form, which
 /// reify-stdlib's `measure` module evaluates: `angle` at arity 2, or
-/// `distance` over two Point-typed operands, with no operand containing a
-/// geometry consumer.
+/// `distance` over two `Point3<Length>` operands
+/// ([`reify_stdlib::is_length_point3_type`]), with no operand needing a kernel.
 fn is_kernel_free_measurement_call(name: &str, args: &[reify_ir::CompiledExpr]) -> bool {
     let kernel_free_form = match (name, args) {
         ("angle", [_, _]) => true,
         ("distance", [a, b]) => {
-            matches!(a.result_type, reify_core::Type::Point { .. })
-                && matches!(b.result_type, reify_core::Type::Point { .. })
+            reify_stdlib::is_length_point3_type(&a.result_type)
+                && reify_stdlib::is_length_point3_type(&b.result_type)
         }
         _ => false,
     };
-    kernel_free_form && !args.iter().any(contains_geometry_consumer_call)
+    kernel_free_form && !args.iter().any(contains_kernel_bound_node)
 }
 
-/// `true` iff any node in `expr`'s tree is a geometry-consumer call (per
-/// [`is_geometry_consumer_call`]), which keeps a kernel-free measurement form
-/// over such an operand classified as a consumer; reify-stdlib's `measure`
-/// module evaluates only the operand-free-of-consumers forms.
-fn contains_geometry_consumer_call(expr: &reify_ir::CompiledExpr) -> bool {
+/// `true` iff any node in `expr`'s tree resolves only against a realized
+/// kernel: a geometry-consumer call (per [`is_geometry_consumer_call`]), a
+/// feature→datum projection (`sel.dir`, per
+/// [`is_feature_datum_projection_call`](super::is_feature_datum_projection_call)),
+/// or an ad-hoc face/edge selector (`body @ face("top")`; `@point` is
+/// evaluated kernel-free). Such an operand keeps a kernel-free measurement
+/// form classified as a consumer; reify-stdlib's `measure` module evaluates
+/// only the forms whose operands need no kernel.
+fn contains_kernel_bound_node(expr: &reify_ir::CompiledExpr) -> bool {
     let mut found = false;
     expr.walk(&mut |node| {
-        if is_geometry_consumer_call(node) {
+        let ad_hoc_face_or_edge = matches!(
+            &node.kind,
+            reify_ir::CompiledExprKind::AdHocSelector { selector_kind, .. }
+                if super::pose::FrameSubShapeKind::from_selector_kind(selector_kind).is_some()
+        );
+        if ad_hoc_face_or_edge
+            || super::is_feature_datum_projection_call(node)
+            || is_geometry_consumer_call(node)
+        {
             found = true;
         }
     });

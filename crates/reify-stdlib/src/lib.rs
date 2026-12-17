@@ -99,6 +99,11 @@ pub use measure::angle_between;
 /// `distance` builtin and reify-eval's build-path `distance` arm.
 pub use measure::euclidean_distance;
 
+/// `true` iff a static type is `Point3<Length>`, the operand type of the
+/// kernel-free `distance` form; reify-eval's geometry-consumer classifier
+/// reads it.
+pub use measure::is_length_point3_type;
+
 /// Public re-export of the axis-line rotations' post-`Value::Undef` classifier:
 /// a non-Direction `dir` reaching `rotation_about` / `c2_about` at eval is an
 /// `ArgTypeMismatch` (direction-typing C11). Drained by

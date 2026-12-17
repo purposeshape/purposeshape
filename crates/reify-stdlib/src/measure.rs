@@ -1,6 +1,6 @@
 //! The kernel-free forms of the measurement builtins `angle` and `distance`.
 
-use reify_core::DimensionVector;
+use reify_core::{DimensionVector, Type};
 use reify_ir::{UnitVec3, Value};
 
 /// Evaluate `angle(Direction, Direction)` or `distance(Point, Point)`.
@@ -31,6 +31,14 @@ fn length_point3(v: &Value) -> Option<[f64; 3]> {
         (p, dim) if dim == DimensionVector::LENGTH => Some(p),
         _ => None,
     }
+}
+
+/// `true` iff `ty` is `Point3<Length>`, the static type of the operands
+/// `distance` evaluates kernel-free (the values [`length_point3`] accepts).
+/// reify-eval's geometry-consumer classifier reads it, so the kernel-free
+/// `distance` form is defined here once.
+pub fn is_length_point3_type(ty: &Type) -> bool {
+    matches!(ty, Type::Point { n: 3, quantity } if **quantity == Type::length())
 }
 
 /// The angle in radians, in `[0, π]`, between two unit directions: the cosine
@@ -147,6 +155,21 @@ mod tests {
         let a = Value::Vector(vec![Value::Real(1.0), Value::Real(0.0), Value::Real(0.0)]);
         let b = Value::Vector(vec![Value::Real(0.0), Value::Real(1.0), Value::Real(0.0)]);
         assert_eq!(try_eval_builtin("angle", &[a, b]), None);
+    }
+
+    #[test]
+    fn only_point3_of_length_is_the_kernel_free_distance_operand_type() {
+        use reify_core::Type;
+
+        use crate::is_length_point3_type;
+
+        assert!(is_length_point3_type(&Type::point3(Type::length())));
+        assert!(!is_length_point3_type(&Type::point3(
+            Type::dimensionless_scalar()
+        )));
+        assert!(!is_length_point3_type(&Type::point2(Type::length())));
+        assert!(!is_length_point3_type(&Type::vec3(Type::length())));
+        assert!(!is_length_point3_type(&Type::Geometry));
     }
 
     #[test]

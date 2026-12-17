@@ -902,4 +902,81 @@ use super::*;
             is_geometry_consumer_call(&angle_nested),
             "angle(normal(Geometry, Point), Direction) needs a kernel for its operand"
         );
+
+        // ── Still consumers: an operand that only the build path resolves ────
+        // A feature→datum projection (`sel.dir`, `sel.point`) and an ad-hoc
+        // face/edge selector are not consumer calls, yet only realization
+        // resolves them, so a kernel-less Undef must still be reported.
+        let face_selection = || operand("top", Type::Selector(reify_core::ty::SelectorKind::Face));
+        let projection = |method: &str, ty: Type| {
+            reify_ir::CompiledExpr::method_call(face_selection(), method.to_string(), vec![], ty)
+        };
+        let angle_projection = call(
+            "angle",
+            vec![projection("dir", direction()), operand("up", direction())],
+            Type::angle(),
+        );
+        assert!(
+            is_geometry_consumer_call(&angle_projection),
+            "angle(sel.dir, Direction) needs a kernel for its operand"
+        );
+        let distance_projection = call(
+            "distance",
+            vec![projection("point", point()), operand("q", point())],
+            Type::length(),
+        );
+        assert!(
+            is_geometry_consumer_call(&distance_projection),
+            "distance(sel.point, Point) needs a kernel for its operand"
+        );
+        let ad_hoc_face = reify_ir::CompiledExpr::ad_hoc_selector(
+            reify_ir::CompiledExpr::literal(reify_ir::Value::String("body".into()), Type::String),
+            reify_ir::SelectorKind::Face,
+            vec![reify_ir::CompiledExpr::literal(
+                reify_ir::Value::String("top".into()),
+                Type::String,
+            )],
+        );
+        // `.origin` of the face's Frame is a datum→datum projection, not a
+        // feature→datum one, so only the ad-hoc selector inside it needs the
+        // kernel.
+        let frame_origin =
+            reify_ir::CompiledExpr::method_call(ad_hoc_face, "origin".to_string(), vec![], point());
+        let distance_ad_hoc = call(
+            "distance",
+            vec![frame_origin, operand("q", point())],
+            Type::length(),
+        );
+        assert!(
+            is_geometry_consumer_call(&distance_ad_hoc),
+            "distance((body @ face(\"top\")).origin, Point) needs a kernel for its operand"
+        );
+
+        // ── Still consumers: Point operands the kernel-free form refuses ─────
+        // reify-stdlib evaluates `distance` only over `Point3<Length>`, so any
+        // other Point pair keeps the consumer classification instead of
+        // leaving its Undef unreported.
+        for (label, a, b) in [
+            (
+                "distance(Point3<Real>, Point3<Real>)",
+                Type::point3(Type::dimensionless_scalar()),
+                Type::point3(Type::dimensionless_scalar()),
+            ),
+            (
+                "distance(Point2<Length>, Point2<Length>)",
+                Type::point2(Type::length()),
+                Type::point2(Type::length()),
+            ),
+            (
+                "distance(Point3<Length>, Point2<Length>)",
+                point(),
+                Type::point2(Type::length()),
+            ),
+        ] {
+            let expr = call("distance", vec![operand("a", a), operand("b", b)], Type::length());
+            assert!(
+                is_geometry_consumer_call(&expr),
+                "{label} is not the kernel-free form and keeps its classification"
+            );
+        }
     }
