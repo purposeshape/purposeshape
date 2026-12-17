@@ -307,7 +307,11 @@ fn a_braces_constraint_is_reached_from_the_writer_name_it_reads() {
     let g = inputs_at(reach(top, &member("g")), &[step("a")]);
     assert_eq!(input_names(g), vec!["len"]);
     assert_eq!(g.constraints, vec![0]);
-    assert_eq!(g.braces_constraints, vec![0], "the braces constraint reads `len`");
+    assert_eq!(
+        g.braces_constraints,
+        vec![0],
+        "the braces constraint reads `len`"
+    );
 }
 
 /// A constructor `auto` that rule F anchors is a source of its own, reaching

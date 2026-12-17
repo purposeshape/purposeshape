@@ -11,6 +11,8 @@
 
 use reify_core::{PathKey, PathName};
 
+use crate::table_affects::TableAffects;
+
 /// What one member table's constraints can read. A definition's table and
 /// a sub's or a keyed entry's braces carry their own; a group's branch
 /// carries none, since its members are counted in the table holding the
@@ -37,6 +39,10 @@ pub struct TableReads {
     pub inside: Readable,
     /// The unknowns the table holds that `problem` cannot list yet.
     pub unlisted: Vec<UnlistedUnknown>,
+    /// What each source of the table can affect ([`crate::can_affect`]),
+    /// recorded after the reads above, which it never changes. Boxed, as
+    /// `making` is.
+    pub affects: Box<TableAffects>,
 }
 
 /// What one instance a table writes can read, in the writer's terms.
