@@ -13,6 +13,7 @@
 #   4: REIFY_DEBUG_PORT resolution semantics
 #   5: git hygiene (no skip-worktree bit, clean status, committed content kept)
 #   6: committed .mcp.json: the session URL and the provisioned port agree
+#   7: a skip-worktree bit left by an older run is lifted, the committed file restored
 
 set -euo pipefail
 
@@ -414,6 +415,106 @@ import json, sys
 servers = json.load(open(sys.argv[1], encoding="utf-8"))["mcpServers"]
 sys.exit(0 if {"fused-memory", "escalation"} <= set(servers) else 1)
 ' "$_P6_MCP"
+
+# ============================================================
+# Part 7: a skip-worktree bit left by an older run is lifted
+# ============================================================
+#
+# Older versions of the script patched .mcp.json to a literal per-lane port and
+# hid it with skip-worktree. The script now lifts that bit and restores the
+# committed file, and only when the bit is set.
+
+# _mk_mcp_repo <dir>: a throwaway git repo with the working-tree .mcp.json
+# (templated) committed.
+_mk_mcp_repo() {
+    _git "$1" init -q
+    cp "$REPO_ROOT/.mcp.json" "$1/.mcp.json"
+    _git "$1" add .mcp.json
+    _git "$1" commit -q -m "add .mcp.json"
+}
+
+# _leave_legacy_bit <dir>: what an older run left: a literal port, hidden.
+_leave_legacy_bit() {
+    sed 's/\${REIFY_DEBUG_PORT:-3939}/50513/' "$REPO_ROOT/.mcp.json" > "$1/.mcp.json"
+    _git "$1" update-index --skip-worktree -- .mcp.json
+}
+
+echo ""
+echo "--- Test 23: a legacy skip-worktree bit is lifted and the committed file restored ---"
+
+_t23_tmpdir=$(mktemp -d)
+_TMPDIRS+=("$_t23_tmpdir")
+_mk_mcp_repo "$_t23_tmpdir"
+_leave_legacy_bit "$_t23_tmpdir"
+
+assert "fixture: the bit is set (ls-files -v tag is S) and the file holds :50513" \
+    bash -c 'tag=$(git -C "$1" ls-files -v -- .mcp.json); echo "tag line: $tag"; [ "${tag%% *}" = "S" ] && grep -qF "127.0.0.1:50513/mcp" "$1/.mcp.json"' \
+    _ "$_t23_tmpdir"
+
+_t23_rc=0
+_t23_stdout=$(env -u REIFY_DEBUG_PORT "$SETUP_SCRIPT" "$_t23_tmpdir" 2>/dev/null) || _t23_rc=$?
+
+assert "(a) script exits 0 (rc=$_t23_rc) and prints one port line (got: $_t23_stdout)" \
+    bash -c '[ "$1" -eq 0 ] && [ "$(printf "%s\n" "$2" | wc -l | tr -d " ")" -eq 1 ] && [[ "$2" =~ ^[1-9][0-9]*$ ]]' \
+    _ "$_t23_rc" "$_t23_stdout"
+
+assert "(b) the bit is lifted (ls-files -v tag is H)" \
+    bash -c 'tag=$(git -C "$1" ls-files -v -- .mcp.json); echo "tag line: $tag"; [ "${tag%% *}" = "H" ]' \
+    _ "$_t23_tmpdir"
+
+assert "(c) .mcp.json equals git show HEAD:.mcp.json (the literal port is gone)" \
+    bash -c 'cmp <(git -C "$1" show HEAD:.mcp.json) "$1/.mcp.json"' \
+    _ "$_t23_tmpdir"
+
+assert "(d) git status --porcelain is empty" \
+    bash -c 'status=$(git -C "$1" status --porcelain); echo "$status"; [ -z "$status" ]' \
+    _ "$_t23_tmpdir"
+
+echo ""
+echo "--- Test 24: with no bit set, a visible local edit to .mcp.json is left alone ---"
+
+_t24_root=$(mktemp -d)
+_TMPDIRS+=("$_t24_root")
+_t24_tmpdir="$_t24_root/repo"
+mkdir "$_t24_tmpdir"
+_mk_mcp_repo "$_t24_tmpdir"
+sed 's/\${REIFY_DEBUG_PORT:-3939}/50513/' "$REPO_ROOT/.mcp.json" > "$_t24_tmpdir/.mcp.json"
+# A copy of the edit, outside the repo, to compare against after the run.
+_t24_edited="$_t24_root/edited.mcp.json"
+cp "$_t24_tmpdir/.mcp.json" "$_t24_edited"
+
+_t24_rc=0
+env -u REIFY_DEBUG_PORT "$SETUP_SCRIPT" "$_t24_tmpdir" >/dev/null 2>&1 || _t24_rc=$?
+
+assert "(e) script exits 0 (rc=$_t24_rc)" \
+    bash -c '[ "$1" -eq 0 ]' _ "$_t24_rc"
+
+assert "(e) the local edit is still in the file" \
+    cmp "$_t24_edited" "$_t24_tmpdir/.mcp.json"
+
+assert "(e) git status still shows ' M .mcp.json'" \
+    bash -c 'status=$(git -C "$1" status --porcelain); echo "$status"; [ "$status" = " M .mcp.json" ]' \
+    _ "$_t24_tmpdir"
+
+echo ""
+echo "--- Test 25: the bit cannot be lifted (index.lock held) → non-zero, stderr names .mcp.json ---"
+
+_t25_tmpdir=$(mktemp -d)
+_TMPDIRS+=("$_t25_tmpdir")
+_mk_mcp_repo "$_t25_tmpdir"
+_leave_legacy_bit "$_t25_tmpdir"
+: > "$_t25_tmpdir/.git/index.lock"
+
+_t25_rc=0
+_t25_stderr=$(env -u REIFY_DEBUG_PORT "$SETUP_SCRIPT" "$_t25_tmpdir" 2>&1 >/dev/null) || _t25_rc=$?
+rm -f "$_t25_tmpdir/.git/index.lock"
+
+assert "(f) script exits non-zero (rc=$_t25_rc)" \
+    bash -c '[ "$1" -ne 0 ]' _ "$_t25_rc"
+
+assert "(f) stderr names .mcp.json" \
+    bash -c 'printf "%s\n" "$1"; printf "%s\n" "$1" | grep -qF ".mcp.json"' \
+    _ "$_t25_stderr"
 
 # ============================================================
 # Summary
