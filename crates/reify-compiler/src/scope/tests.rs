@@ -116,30 +116,26 @@ fn register_match_arm_group_panics_on_duplicate_in_debug_builds() {
 #[test]
 fn sub_member_is_cross_sub_geometry_or_forward_declared_returns_true_when_member_is_realization() {
     let mut scope = CompilationScope::new("TestEntity");
-    scope
-        .sub_component_types
-        .insert("bolt".to_string(), "Bolt".to_string());
-    scope
-        .sub_member_types
-        .insert("bolt".to_string(), BTreeMap::new());
-    scope
-        .sub_realization_names
-        .insert("bolt".to_string(), BTreeSet::from(["body".to_string()]));
+    scope.record_sub_members(
+        "bolt",
+        "Bolt",
+        Some(ResolvedSub::new(
+            BTreeMap::new(),
+            BTreeSet::from(["body".to_string()]),
+        )),
+    );
     assert!(
         scope.sub_member_is_cross_sub_geometry_or_forward_declared("bolt", "body"),
         "should return true when member is a realization"
     );
 }
 
-/// Returns true for a forward-declared sub: `sub_component_types` has the
-/// sub but `sub_member_types` does not (parent compiled before child).
+/// Returns true for a forward-declared sub: its record has a structure name
+/// but no resolved members (parent compiled before child).
 #[test]
 fn sub_member_is_cross_sub_geometry_or_forward_declared_returns_true_for_forward_declared_sub() {
     let mut scope = CompilationScope::new("TestEntity");
-    scope
-        .sub_component_types
-        .insert("bolt".to_string(), "Bolt".to_string());
-    // Intentionally leave sub_member_types and sub_realization_names empty for "bolt".
+    scope.record_sub_members("bolt", "Bolt", None);
     assert!(
         scope.sub_member_is_cross_sub_geometry_or_forward_declared("bolt", "body"),
         "should return true for forward-declared sub regardless of member name"
@@ -155,28 +151,26 @@ fn sub_member_is_cross_sub_geometry_or_forward_declared_returns_true_for_forward
 fn sub_member_is_cross_sub_geometry_or_forward_declared_mixed_sub_realization_wins_scalars_do_not()
 {
     let mut scope = CompilationScope::new("TestEntity");
-    scope
-        .sub_component_types
-        .insert("bolt".to_string(), "Bolt".to_string());
-    scope.sub_member_types.insert(
-        "bolt".to_string(),
-        BTreeMap::from([("length".to_string(), Type::length())]),
+    scope.record_sub_members(
+        "bolt",
+        "Bolt",
+        Some(ResolvedSub::new(
+            BTreeMap::from([("length".to_string(), Type::length())]),
+            BTreeSet::from(["body".to_string()]),
+        )),
     );
-    scope
-        .sub_realization_names
-        .insert("bolt".to_string(), BTreeSet::from(["body".to_string()]));
 
-    // has_realization wins: "body" is in sub_realization_names.
+    // has_realization wins: "body" is one of the record's realization names.
     assert!(
         scope.sub_member_is_cross_sub_geometry_or_forward_declared("bolt", "body"),
         "should return true for the geometry realization member"
     );
-    // Scalar member — present in sub_member_types but NOT in sub_realization_names.
+    // Scalar member — a member type of the record but NOT a realization.
     assert!(
         !scope.sub_member_is_cross_sub_geometry_or_forward_declared("bolt", "length"),
         "should return false for a scalar member (not a geometry realization)"
     );
-    // Completely unknown member — absent from both maps.
+    // Completely unknown member — neither a member type nor a realization.
     assert!(
         !scope.sub_member_is_cross_sub_geometry_or_forward_declared("bolt", "missing"),
         "should return false for an unknown member on a fully-populated sub"
@@ -184,22 +178,20 @@ fn sub_member_is_cross_sub_geometry_or_forward_declared_mixed_sub_realization_wi
 }
 
 /// Returns false when the member is neither a realization nor the sub is
-/// forward-declared (sub_member_types is populated, so it's fully resolved,
-/// but the queried member is not in sub_realization_names).
+/// forward-declared (the record has resolved members, but the queried member
+/// is not one of its realization names).
 #[test]
 fn sub_member_is_cross_sub_geometry_or_forward_declared_returns_false_when_member_is_unknown_on_populated_sub()
  {
     let mut scope = CompilationScope::new("TestEntity");
-    scope
-        .sub_component_types
-        .insert("bolt".to_string(), "Bolt".to_string());
-    scope.sub_member_types.insert(
-        "bolt".to_string(),
-        BTreeMap::from([("length".to_string(), Type::length())]),
+    scope.record_sub_members(
+        "bolt",
+        "Bolt",
+        Some(ResolvedSub::new(
+            BTreeMap::from([("length".to_string(), Type::length())]),
+            BTreeSet::from(["body".to_string()]),
+        )),
     );
-    scope
-        .sub_realization_names
-        .insert("bolt".to_string(), BTreeSet::from(["body".to_string()]));
     // "head" is neither a realization nor the sub is forward-declared.
     assert!(
         !scope.sub_member_is_cross_sub_geometry_or_forward_declared("bolt", "head"),
@@ -211,7 +203,7 @@ fn sub_member_is_cross_sub_geometry_or_forward_declared_returns_false_when_membe
 #[test]
 fn sub_member_is_cross_sub_geometry_or_forward_declared_returns_false_for_unknown_sub() {
     let scope = CompilationScope::new("TestEntity");
-    // All three maps are empty.
+    // No sub record at all.
     assert!(
         !scope.sub_member_is_cross_sub_geometry_or_forward_declared("missing", "anything"),
         "should return false for a completely unknown sub"

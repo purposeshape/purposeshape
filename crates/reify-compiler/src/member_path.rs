@@ -1264,8 +1264,8 @@ mod tests {
         members.iter().fold(root, |acc, m| ast_dot(acc, m))
     }
 
-    /// What is visible at the chain ROOT: the two maps `resolve_member_path`
-    /// consults (`names`, then `sub_component_types`) plus the `self` gate.
+    /// What is visible at the chain ROOT: what `resolve_member_path` consults
+    /// (`names`, then the scope's sub records) plus the `self` gate.
     ///
     /// A data seed rather than a `FnOnce(&mut CompilationScope<'_>)` callback:
     /// the scope borrows the template registry for a higher-ranked lifetime, and
@@ -1274,7 +1274,7 @@ mod tests {
     struct RootSeed {
         /// `scope.names`: the let-instance / param / purpose-param root family.
         names: Vec<(&'static str, Type)>,
-        /// `scope.sub_component_types`: sub_name → structure_name.
+        /// Forward-declared sub records: sub_name → structure_name.
         subs: Vec<(&'static str, &'static str)>,
         is_entity_scope: bool,
     }
@@ -1297,9 +1297,7 @@ mod tests {
             );
         }
         for (sub, structure) in seed.subs {
-            scope
-                .sub_component_types
-                .insert(sub.to_string(), structure.to_string());
+            scope.record_sub_members(sub, structure, None);
         }
         body(&scope)
     }

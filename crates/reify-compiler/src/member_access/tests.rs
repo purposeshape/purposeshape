@@ -269,17 +269,18 @@ fn try_resolve_cross_sub_geometry_value_ref_emits_typed_discriminator() {
     use reify_core::Type;
     use reify_ir::CompiledExprKind;
 
+    use crate::scope::sub_facts::ResolvedSub;
+
     let mut scope = CompilationScope::new("Outer");
-    scope
-        .sub_component_types
-        .insert("inner".to_string(), "Inner".to_string());
-    // Empty inner member-type map so the realization-name branch governs.
-    scope
-        .sub_member_types
-        .insert("inner".to_string(), BTreeMap::new());
-    scope
-        .sub_realization_names
-        .insert("inner".to_string(), BTreeSet::from(["body".to_string()]));
+    // Empty member types so the realization-name branch governs.
+    scope.record_sub_members(
+        "inner",
+        "Inner",
+        Some(ResolvedSub::new(
+            BTreeMap::new(),
+            BTreeSet::from(["body".to_string()]),
+        )),
+    );
 
     // (a) helper must return Some.
     let result = try_resolve_cross_sub_geometry_value_ref(&scope, "inner", "body");
