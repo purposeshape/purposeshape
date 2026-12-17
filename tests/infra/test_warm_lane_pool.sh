@@ -1867,6 +1867,7 @@ assert "BH3: flock -n -x probe SUCCEEDS after kill+wait teardown (lock released)
 # lingers after creating ONE chosen operand (the clone-done marker), which holds
 # that window open with no timing assumption. It lingers on a single operand
 # because the reader runs two marker writers and must still reach the second.
+# The shim writes writer-ran before its operands, so seeing the marker implies it ran.
 _BH4_SHIM="$_BH_PARENT/shim"
 mkdir -p "$_BH4_SHIM"
 cat > "$_BH4_SHIM/touch" << 'BH4_SHIM_TOUCH_EOF'
@@ -1874,13 +1875,17 @@ cat > "$_BH4_SHIM/touch" << 'BH4_SHIM_TOUCH_EOF'
 shim_dir="${0%/*}"
 linger=0
 for f in "$@"; do
-    : > "$f"
     if [ "$f" = "${REIFY_TEST_LINGER_TOUCH_TARGET:-}" ]; then
         linger=1
     fi
 done
 if [ "$linger" -eq 1 ]; then
     : > "$shim_dir/writer-ran"
+fi
+for f in "$@"; do
+    : > "$f"
+done
+if [ "$linger" -eq 1 ]; then
     ticks=0
     while [ ! -e "$shim_dir/release" ] && [ -d "$shim_dir" ] && [ "$ticks" -lt 6000 ]; do
         sleep 0.05
