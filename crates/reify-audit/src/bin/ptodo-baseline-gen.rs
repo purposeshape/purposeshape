@@ -162,9 +162,10 @@ fn main() -> ExitCode {
     //
     // G-allow advisory findings (g-allow-orphaned / g-allow-unknown-id) are
     // about swept .rs files, so they pass the subject filter, but their kind
-    // tokens ("g-allow-*") are outside `ptodo::STRUCTURAL_KINDS`, which
-    // `baseline_is_well_formed` enforces — including them would make a
-    // future regen fail the kind check. Exclude them explicitly here, mirroring
+    // tokens ("g-allow-*") are not structural kinds: the §8.3 structural
+    // tokens (untracked, malformed-cite, phantom-tracking, bare-ignore) are
+    // the only kinds `baseline_is_well_formed` admits (PRD §19), so including
+    // them would make a future regen fail the kind check. Exclude them explicitly here, mirroring
     // the ζ exclusion. (A DB-absent run emits none anyway.)
     let fingerprints: BTreeSet<String> = findings
         .iter()

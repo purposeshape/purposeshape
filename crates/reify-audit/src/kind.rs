@@ -25,7 +25,6 @@ macro_rules! enum_with_all {
         }
     };
 }
-pub(crate) use enum_with_all;
 
 /// Declares one detector's finding kinds with their summary tokens from ONE
 /// list: the enum, its `ALL`, and `token()`.

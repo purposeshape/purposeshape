@@ -52,7 +52,7 @@ use crate::ptodo_promise::is_owner_position;
 use ignore_attribute::{IgnoreForm, extract_ignore_reason, ignore_attr};
 use crate::scan_util::is_word_byte;
 use crate::source_shape;
-use crate::kind::{Kind, PtodoKind, enum_with_all};
+use crate::kind::{Kind, PtodoKind};
 use crate::{AuditContext, Finding, Severity, TrackedFiles};
 use std::collections::HashSet;
 use crate::task_rows::DbUse;
@@ -318,10 +318,8 @@ const ALLOWLIST_PREFIXES: &[&str] = &[
 ];
 
 /// §6.8 allowlist check: `true` when `path` (root-relative) starts with any
-/// [`ALLOWLIST_PREFIXES`] entry. Reused by `tests/ptodo_baseline.rs` (separate
-/// crate — cannot use `pub(crate)`).
-// G-allow: reused by tests/ptodo_baseline.rs well-formedness test (separate crate; pub(crate) would break it).
-pub fn is_allowlisted(path: &str) -> bool {
+/// [`ALLOWLIST_PREFIXES`] entry.
+fn is_allowlisted(path: &str) -> bool {
     ALLOWLIST_PREFIXES.iter().any(|prefix| path.starts_with(prefix))
 }
 
@@ -375,7 +373,6 @@ impl SweptLang {
 }
 
 /// §6.8 swept-extension membership — see [`SWEPT_EXTENSIONS`].
-// G-allow: reused by tests/ptodo_baseline.rs well-formedness test.
 pub fn is_swept_ext(path: &str) -> bool {
     SweptLang::of_path(path).is_some()
 }
@@ -384,21 +381,20 @@ pub fn is_swept_ext(path: &str) -> bool {
 // §8.3 per-file classification
 // -----------------------------------------------------------------------
 
-enum_with_all! {
-    /// The structural-lane finding kinds α emits (severity per
-    /// [`StructuralKind::severity`]). The §8.3 `kind` token is carried as a stable summary prefix under the single
-    /// [`Pattern::PTodo`](crate::Pattern::PTodo) variant.
-    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-    enum StructuralKind {
-        /// A TODO-family marker with no task citation at all.
-        Untracked,
-        /// A marker citing a task in a banned form (Greek / PRD-relative / legacy).
-        MalformedCite,
-        /// Prose claiming the work is tracked elsewhere, with no canonical cite.
-        PhantomTracking,
-        /// A bare `#[ignore]` attribute (no reason string).
-        BareIgnore,
-    }
+/// The structural-lane finding kinds α emits (severity per
+/// [`StructuralKind::severity`]). The §8.3 `kind` token is carried as a stable summary prefix under the single
+/// [`Pattern::PTodo`](crate::Pattern::PTodo) variant. These four are the only
+/// kinds a §6.6 baseline may carry (PRD §19).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum StructuralKind {
+    /// A TODO-family marker with no task citation at all.
+    Untracked,
+    /// A marker citing a task in a banned form (Greek / PRD-relative / legacy).
+    MalformedCite,
+    /// Prose claiming the work is tracked elsewhere, with no canonical cite.
+    PhantomTracking,
+    /// A bare `#[ignore]` attribute (no reason string).
+    BareIgnore,
 }
 
 impl StructuralKind {
@@ -427,19 +423,6 @@ impl StructuralKind {
         }
     }
 }
-
-/// The §8.3 kind tokens the structural lane emits — the only kinds a §6.6
-/// baseline may carry (PRD §19). One token per [`StructuralKind`], derived from
-/// `StructuralKind::ALL`, so a new variant joins it without a second edit.
-pub const STRUCTURAL_KINDS: [&str; StructuralKind::ALL.len()] = {
-    let mut tokens = [""; StructuralKind::ALL.len()];
-    let mut i = 0;
-    while i < tokens.len() {
-        tokens[i] = StructuralKind::ALL[i].kind().token();
-        i += 1;
-    }
-    tokens
-};
 
 /// The unified per-line classification produced by [`scan_file`]. A given line
 /// is either *structurally* offending (no canonical cite → α's domain) or
@@ -632,8 +615,8 @@ fn scan_file(content: &str, lang: SweptLang) -> Vec<(usize, LineClass, String)> 
             // `Untracked`; δ-B has only the comment, so the cite IS the anchor
             // — which is what stops the lane firing on every prose comment
             // containing "pending". It emits only `Cited` and reaches ONLY the
-            // unchanged β liveness lane, leaving §8.3's taxonomy,
-            // `STRUCTURAL_KINDS` and the §8.4 severity map untouched.
+            // unchanged β liveness lane, leaving §8.3's taxonomy, the
+            // `StructuralKind` set and the §8.4 severity map untouched.
             //
             // (iii) The `source_shape::g_allow_body` guard delegates the ENTIRE
             // `// G-allow:` register to its owner lane, which has its own
@@ -799,7 +782,6 @@ pub fn check(ctx: &AuditContext, tracked: &TrackedFiles) -> Vec<Finding> {
 /// Also returns [`ScanStats`] — RUN evidence counted inside this one walk (see
 /// that type for the exact counting boundary). [`check`] is the findings-only
 /// projection.
-// G-allow: pub for cross-crate test callers (tests/ptodo.rs pins the §6.6 scan-evidence counting contract); pub(crate) would break them. The in-file `check` delegation does not count as a caller (same-file callers are excluded by scripts/audit-orphan-producers.sh).
 pub fn check_with_stats(ctx: &AuditContext, tracked: &TrackedFiles) -> (Vec<Finding>, ScanStats) {
     // §6.6 RUN evidence, accumulated inside the single sweep below — no second
     // walk, no second derivation. See [`ScanStats`].
@@ -2341,6 +2323,15 @@ mod tests {
     // -------------------------------------------------------------------
     // G-allow kinds stay out of the source-marker baseline.
     // -------------------------------------------------------------------
+
+    /// The §8.3 kind tokens the structural lane emits: one per
+    /// [`StructuralKind`] variant, through [`StructuralKind::kind`].
+    const STRUCTURAL_KINDS: [&str; 4] = [
+        StructuralKind::Untracked.kind().token(),
+        StructuralKind::MalformedCite.kind().token(),
+        StructuralKind::PhantomTracking.kind().token(),
+        StructuralKind::BareIgnore.kind().token(),
+    ];
 
     /// The baseline generator drops the G-allow lane's findings because their
     /// tokens are not structural kinds, which `baseline_is_well_formed`
