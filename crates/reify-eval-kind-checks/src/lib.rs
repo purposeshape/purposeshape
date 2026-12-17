@@ -7,5 +7,7 @@
 //! This crate names only public items of reify-eval-core.
 
 mod fresh;
+mod second_place;
 
 pub use fresh::{Answered, FreshMismatch, Order, fresh_check, order_check};
+pub use second_place::{Placed, SecondPlaceMismatch, fresh_evaluation, same_evaluation};
