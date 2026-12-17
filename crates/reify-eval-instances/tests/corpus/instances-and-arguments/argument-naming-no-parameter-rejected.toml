@@ -1,0 +1,26 @@
+tests = "an argument that names no parameter of the sub's definition, in its braces or its call form, is a compile error: a name the definition does not declare, a sub, a `let` and a typed `let` written `auto`; one to a parameter is not."
+rule = "spec 8.7 (a specialization body holds parameter assignments, and \"configures an existing definition; it does not extend its schema\"); spec 4.7 via 2.9 (a `let` cannot be set from outside); PRD D10(g) (the call form is a constructor call's); PRD section 5.7, the row `name = expr`, as ruled by task 10871 on esc-10646-1."
+provenance = "esc-10646-1: task 10646's probe of the second output found `sub p : Plate { q = 1mm }` and an argument to a sub accepted."
+needs = ["compile-error"]
+answer_basis = "stated: each of `a`, `b`, `c`, `f` and `d` is one error naming the sub, the name and `Plate`; `e` is none."
+today = "the second output accepts the file: `Asm.a/arguments` answers undetermined, of class other (esc-10646-1)."
+
+[[expect]]
+compile_error = "the sub `a` gives an argument to `q`, which is not a parameter of `Plate`: `Plate` declares no `q`"
+code = "SubArgumentNamesNoParameter"
+
+[[expect]]
+compile_error = "the sub `b` gives an argument to `inner`, which is not a parameter of `Plate`: `inner` is a sub"
+code = "SubArgumentNamesNoParameter"
+
+[[expect]]
+compile_error = "the sub `c` gives an argument to `w`, which is not a parameter of `Plate`: `w` is a `let`"
+code = "SubArgumentNamesNoParameter"
+
+[[expect]]
+compile_error = "the sub `f` gives an argument to `s`, which is not a parameter of `Plate`: `s` is a typed `let` written `auto`"
+code = "SubArgumentNamesNoParameter"
+
+[[expect]]
+compile_error = "the sub `d` gives an argument to `q`, which is not a parameter of `Plate`, in its call form"
+code = "SubArgumentNamesNoParameter"
