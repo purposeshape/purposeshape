@@ -1765,6 +1765,34 @@ mod tests {
         );
     }
 
+    /// The `--task <id>` help line names exactly the detectors a `--task` run
+    /// without `--pattern` dispatches: the [`DETECTORS`] rows with
+    /// `in_default_sweep`. Agreement with the dispatch table, not wording.
+    #[test]
+    fn usage_task_line_names_exactly_the_default_sweep_detectors() {
+        let mut buf: Vec<u8> = Vec::new();
+        print_usage(&mut buf);
+        let usage = String::from_utf8(buf).expect("usage text is UTF-8");
+        let line = usage
+            .lines()
+            .find(|line| line.trim_start().starts_with("--task <id>"))
+            .unwrap_or_else(|| panic!("--help must hold a `--task <id>` line; got:\n{usage}"));
+        let words: std::collections::BTreeSet<&str> = line
+            .split(|c: char| !c.is_ascii_alphanumeric())
+            .filter(|word| !word.is_empty())
+            .collect();
+        for row in DETECTORS {
+            assert_eq!(
+                words.contains(row.token),
+                row.in_default_sweep,
+                "the `--task <id>` help line must name {} iff it is in the default sweep \
+                 (in_default_sweep = {}); line: {line:?}",
+                row.token,
+                row.in_default_sweep
+            );
+        }
+    }
+
     #[test]
     fn require_tasks_db_needs_a_status_reader_in_the_run_set() {
         for pattern in [
