@@ -31,6 +31,7 @@ mod plan;
 mod port_scenarios;
 mod problem_scenarios;
 mod ready;
+mod relation_check;
 mod relation_forms;
 mod row_placement;
 mod runs;
