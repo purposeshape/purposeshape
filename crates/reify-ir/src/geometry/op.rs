@@ -825,7 +825,7 @@ impl GeometryOp {
     }
 
     /// The [`ParentRole`] implied by [`parents`](Self::parents).
-    // G-allow: consumer is the new evaluation engine's realize kind, built by #12298, which replaces the held descriptor_for(..).parent_role reads (#10510)
+    // G-allow: consumer is the new evaluation engine's realize kind, built by #12298, alongside the held descriptor_for(..).parent_role reads (#10510)
     pub fn parent_role(&self) -> ParentRole {
         self.parents().role()
     }
