@@ -109,7 +109,7 @@ what = '''
 
 [[file]]
 path = 'crates/reify-eval-core/src/finish.rs'
-blob = '0168d3f44acfc2b537e64f2106ea22044f2cdab1'
+blob = '5e715f755e0ac1bb0ac14e164b202de66141f012'
 what = '''
 `filed`, with what a view-opener's views read outside them, and since #10576
 the members of its record as the places they are at (`Trials`), beside its
@@ -148,7 +148,7 @@ what = '''
 
 [[file]]
 path = 'crates/reify-eval-core/src/confirm.rs'
-blob = 'd0bbdf71010d453a74366d9974aefb636617573c'
+blob = '46c15856b49151a64617a427f833d72f06c0598e'
 what = '''
 `Walk` (which inherited entries are dirty, re-checked, deferred or re-checked
 as declared): the entries at the steps where two records of declared children
@@ -162,16 +162,21 @@ the entry (`Entry::declared_child`). `Confirmer::check`, with `declares_again`
 `Entry::declared_child`) and `reread_own_declaration` (the run declarers that
 come with a child's own declaration), reading after the entry's own reads what
 its views read outside them (`Confirmer::recorded`), a record of children as
-the node's answer holds it'''
+the node's answer holds it; since #11524 `decide` also returns what it looked
+at (`Looked`: the readers, each an index entry touched, and the entries and
+recorded reads examined, each a bookkeeping step), and `start` how many altered
+nodes it copied, which change no decision'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/confirming.rs'
-blob = '65845e3597dec0fd472b7fb14198e8945578a97b'
+blob = 'ab25de629b7cce707c49d750e2d3e75f8c743a7d'
 what = '''
 `Confirming`: `start`, `step` (with `Stepped::Declares`), `walk_on` (taking the
 entries that left the index, `Indexes::take_left_unconfirmed`, before each
 decision; with `WalkOn::RecheckingDeclared`), `settled` (mapping the differing
-steps to paths), `dropped`'''
+steps to paths), `dropped`; since #11524 built with the shared bookkeeping
+tally (`Confirming::new`), which counts what a walk examined, copied and
+filtered as stalled, and changes no step'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/index.rs'
@@ -196,10 +201,12 @@ walks judge them, P9)'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/requests.rs'
-blob = '9f13e789f25edab2e8f1b1e60701814ec49347bd'
+blob = '19b2b8ba5673faac3558a0bfa7cd1164d4033bd5'
 what = '''
 what is kept: a request's demand, as `evaluate` sets it and
-`Requests::replace_demand` replaces it'''
+`Requests::replace_demand` replaces it; since #11524 its mutators also put the
+`Mark::Wanted` root on and off in the wait relation, which decides which work
+is withdrawn and never what is kept'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/snapshot.rs'
@@ -209,7 +216,7 @@ what = '''
 
 [[file]]
 path = 'crates/reify-eval-core/src/executor.rs'
-blob = 'aa70430fa560b3f5fa0182b5dd877b3a6dc3387f'
+blob = '2876157220cfce4d385b12b48d3a57727632841d'
 what = '''
 `step_lookup`, `follow` (a record reached in a view decides as the node's body
 would on opening its first view there, `serve::view_read::opens`: `defer` or
@@ -217,14 +224,18 @@ would on opening its first view there, `serve::view_read::opens`: `defer` or
 `join_or_miss`), `step_check` (its `Exhausted` arm, `join_or_miss`),
 `join_or_miss`, `open_check` (with the core's kinds), `next_record`, `found`,
 `miss` (its run stands where its lookup missed, `start`), `finish`, `withdraw`
-(with `recipe_so_far`), `remove_reader` and `release_joined`, which release a
+(with `recipe_so_far`; since #11524 what ending its waits loosened joins
+`loose`), `remove_reader` and `release_joined`, which release a
 run's joiners however it ends, the `Ask::Read` arm of `advance`, which releases
 them at the run's request, and drops the run there when nothing else waits on
 it (`drop_work_if_unwanted`), the kinds `work` gives `recorder::answered`,
 `open_view` (what a substitution's refs walked through),
 `work_out_declared_by_run`, `selected_store`; `evaluate`, `end` and
 `replace_demand` as they inherit, keep and let go (`node_keys`, which interns a
-demand's paths for `evaluate` and `replace_demand`), `recheck`,
+demand's paths for `evaluate` and `replace_demand`; since #11524 `end` and
+`replace_demand` drop by `drop_unawaited_work`, which withdraws the work no
+demanded path waits on from `loose`, at the events and of the nodes where
+`drop_unwanted_work` did), `recheck`,
 `step_confirmer`, `answer_again`, `walk_on_snapshot`, which drive `Confirming`;
 `redeclare`, `take_up_declared`, `recheck_as_declared`, and the
 `Stepped::Declares` arm of `step_confirmer` and the
