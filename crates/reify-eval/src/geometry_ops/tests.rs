@@ -1,5 +1,6 @@
     use super::*;
     use super::test_support::*;
+    use super::pose::compose_pose_chain;
     use reify_compiler::{
         CompiledGeometryOp, CurveKind, GeomRef, PatternKind, ProfileKind, SweepKind,
         TransformKind,

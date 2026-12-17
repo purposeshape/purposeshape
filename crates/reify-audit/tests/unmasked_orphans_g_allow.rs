@@ -77,7 +77,6 @@ fn reify_eval_unmasked_rows_are_allow_listed() {
             "crates/reify-eval/src/geometry_ops.rs",
             "gate_query_capability",
         ),
-        ("crates/reify-eval/src/geometry_ops.rs", "eval_sub_pose"),
     ]);
 }
 

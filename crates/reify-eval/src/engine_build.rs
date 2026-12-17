@@ -6216,9 +6216,10 @@ impl Engine {
         // `build()` path (all product bodies are needed for the STEP compound).
         path_filter: Option<(&str, &str)>,
     ) -> Vec<crate::geometry_ops::ExportBody> {
+        use crate::geometry_ops::pose::compose_pose_chain;
         use crate::geometry_ops::{
-            compose_pose_chain, non_final_realization_indices, reachable_template_indices,
-            root_template_indices, surface_export_bodies,
+            non_final_realization_indices, reachable_template_indices, root_template_indices,
+            surface_export_bodies,
         };
         let identity_world = compose_pose_chain(&[]);
         let roots = root_template_indices(module);
@@ -7315,7 +7316,7 @@ impl Engine {
         // single templates are roots and surface bit-identically to pre-T5.
         // Roots start at the identity world transform (`compose_pose_chain(&[])`);
         // step-10 accrues each sub's `at` pose onto it down the walk.
-        let identity_world = crate::geometry_ops::compose_pose_chain(&[]);
+        let identity_world = crate::geometry_ops::pose::compose_pose_chain(&[]);
         let roots = crate::geometry_ops::root_template_indices(module);
         for &root_idx in &roots {
             let root_prefix = module.templates[root_idx].name.clone();

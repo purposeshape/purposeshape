@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 use super::*;
 use crate::geometry_ops::test_support::{identity_transform, transform_of, transform_with_translation};
 
