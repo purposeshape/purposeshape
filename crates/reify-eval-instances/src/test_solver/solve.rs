@@ -126,7 +126,10 @@ async fn decided(cx: &Cx) -> Result<Decisions, Produced<Decisions>> {
             Presence::Own => own.push(unknown),
             Presence::NotOwn => {}
             Presence::Undetermined { guard, class } => {
-                undetermined.push((unknown.step(), Reason::PresenceUndetermined { guard, class }));
+                undetermined.push((
+                    unknown.step(),
+                    Reason::PresenceUndetermined { guard, class },
+                ));
             }
             Presence::Failed(failed) => return Err(blocked(failed)),
         }

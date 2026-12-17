@@ -85,9 +85,7 @@ impl ReadFailed {
     /// then answers the core's blocked-by at [`ReadFailed::at`].
     // G-allow: a solve's body answers "blocked" with it (reify-eval-solve, #11840)
     pub fn blocked(&self) -> Option<SolveFailure> {
-        self.below
-            .clone()
-            .map(|by| SolveFailure::Blocked { by })
+        self.below.clone().map(|by| SolveFailure::Blocked { by })
     }
 }
 
@@ -156,9 +154,7 @@ pub async fn problem(cx: &Cx) -> Result<OwnProblem, ReadFailed> {
         .expect("one read gives one answer")
     {
         Read::Value(problem) => Ok(OwnProblem(problem)),
-        Read::Absent | Read::PresenceUndetermined(_) | Read::Failed => {
-            Err(ReadFailed::untyped(at))
-        }
+        Read::Absent | Read::PresenceUndetermined(_) | Read::Failed => Err(ReadFailed::untyped(at)),
     }
 }
 
@@ -185,9 +181,12 @@ pub async fn given(cx: &Cx, problem: &OwnProblem) -> Result<(), ReadFailed> {
         .map(step_map::member)
         .filter(|step| !unknowns.contains(step))
         .map(|step| ReadFailed::below(&[step]));
-    let writer = problem.0.outside.writer.iter().map(|name| {
-        ReadFailed::untyped(Ref::binding(WRITER).step(step_map::member(name)))
-    });
+    let writer = problem
+        .0
+        .outside
+        .writer
+        .iter()
+        .map(|name| ReadFailed::untyped(Ref::binding(WRITER).step(step_map::member(name))));
     let read: Vec<ReadFailed> = arguments.chain(writer).collect();
     let at: Vec<Ref> = read.iter().map(|read| read.at.clone()).collect();
     let fates = core_seam::failures_at(cx, &at).await;

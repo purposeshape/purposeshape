@@ -89,6 +89,6 @@ pub use solve_failure::{SolveFailure, UnbuiltSolve};
 pub use solve_reason::{Edge, InnerReason, Reason, Side, StoppedBy};
 pub use solve_results::{Group, LoopReport, Planning, SolveReport, SolveResult};
 pub use structure_value::DECIDED_VALUES_FIELD;
-pub use trial_walk::Trial;
 #[cfg(any(test, feature = "test-solver"))]
 pub use test_solver::{CandidatesRefusal, TestCandidates};
+pub use trial_walk::Trial;
