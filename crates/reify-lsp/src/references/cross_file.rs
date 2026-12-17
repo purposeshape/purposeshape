@@ -99,7 +99,7 @@ fn resolve_cross_file_home<'a>(
         | CursorTarget::TypeUse { name, token } => (name, token),
         CursorTarget::MemberSegment { .. }
         | CursorTarget::Keyword { .. }
-        | CursorTarget::Trivia(_)
+        | CursorTarget::Trivia
         | CursorTarget::None => return None,
     };
     // A declaration of any admitted kind in THIS document → home is the

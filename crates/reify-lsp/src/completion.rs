@@ -50,7 +50,7 @@ pub fn determine_context(source: &str, position: Position, ctx: &AnalysisContext
     match resolve_cursor(&ctx.parsed, source, typing_anchor(source, offset)) {
         CursorTarget::MemberSegment { .. } => return CursorContext::DotAccess,
         CursorTarget::TypeUse { .. } => return CursorContext::TypePosition,
-        CursorTarget::Trivia(_) => return CursorContext::Trivia,
+        CursorTarget::Trivia => return CursorContext::Trivia,
         CursorTarget::DeclName { .. }
         | CursorTarget::ValueUse { .. }
         | CursorTarget::Keyword { .. }

@@ -49,13 +49,7 @@ pub(crate) enum CursorTarget<'a> {
     /// A keyword, in a position where it is one.
     Keyword { word: &'a str },
     /// Inside a comment or a string literal.
-    Trivia(
-        #[cfg_attr(
-            not(test),
-            expect(dead_code, reason = "no feature tells the two apart") // debt: ticket tkt_0RY4Q6Y1CHDWN893DY6NDFSEW4
-        )]
-        Trivia,
-    ),
+    Trivia,
     /// Nothing a feature can act on.
     None,
 }
@@ -94,12 +88,6 @@ pub(crate) enum ValueBinding<'a> {
     },
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Trivia {
-    Comment,
-    String,
-}
-
 /// Classify the cursor at byte `offset` of `source`, whose parse is `parsed`.
 ///
 /// In order: a comment or string literal is [`CursorTarget::Trivia`]; a
@@ -117,8 +105,8 @@ pub(crate) fn resolve_cursor<'a>(
     offset: usize,
 ) -> CursorTarget<'a> {
     let lexical = lexical_context_at(source, offset);
-    if let Some(trivia) = trivia_of(lexical) {
-        return CursorTarget::Trivia(trivia);
+    if is_trivia(lexical) {
+        return CursorTarget::Trivia;
     }
     let Some((start, word)) = word_at(source, offset) else {
         return recovery_tail(
@@ -231,13 +219,12 @@ fn word_at(source: &str, offset: usize) -> Option<(usize, &str)> {
     Some((start, &source[start..end]))
 }
 
-fn trivia_of(lexical: LexicalContext) -> Option<Trivia> {
+fn is_trivia(lexical: LexicalContext) -> bool {
     match lexical {
-        LexicalContext::Comment => Some(Trivia::Comment),
-        LexicalContext::String => Some(Trivia::String),
+        LexicalContext::Comment | LexicalContext::String => true,
         LexicalContext::AfterMemberDot { dot: _ }
         | LexicalContext::AfterDeclTypeColon
-        | LexicalContext::Code => None,
+        | LexicalContext::Code => false,
     }
 }
 
