@@ -15,8 +15,11 @@
 //! each demanded path) in those tests (`nothing_costly::nothing_waits`).
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
-use reify_eval_core::{Budget, Demand, Event, Input, InputKey, Kind, Path, Request, Step, Turn};
+use reify_eval_core::{
+    Budget, Demand, Event, Hash128, Input, InputKey, Kind, Path, Request, Step, Turn,
+};
 
 use super::bench::{
     self, Design, Expect, Figure, Kinds, Owner, Point, at, chain, growth, inputs_each, int, pair,
@@ -70,13 +73,26 @@ const TASK_11524: [Point; 3] = [at(5), at(50), at(500)];
 /// the unrelated input edited; its request demands the same N paths, so
 /// that each of its lookups joins p_i's run on S1. S1's request is ended;
 /// with `let_go`, S1 is let go of; and the core is drained. Every answer
-/// told to S2's request is a fresh core's. At each point, the bookkeeping
-/// steps taken from the end of S1's request through the drain.
+/// told to S2's request is a fresh core's. With `let_go`, S1's index is
+/// released by the next turn after the drain, once no lookup of S2 waits
+/// on a run on S1 (Leo's ruling of esc-10570-3): S1's own unrelated input
+/// holds a token nothing else holds, as
+/// `joining::a_lookup_joins_a_run_on_a_snapshot_the_host_let_go_of_whose_index_is_released_once_the_wait_ends`
+/// holds one. At each point, the bookkeeping steps taken from the end of
+/// S1's request through the drain.
 fn joined_runs_ended(points: &[Point], let_go: bool) -> Vec<u64> {
     let measured = points.iter().map(|point| {
         let (inputs, paths) = joined_runs(point.n);
         let (mut core, _) = Kinds::BENCH.core();
-        let s1 = core.snapshot(inputs.clone());
+        let token = Arc::new(());
+        let s1 = core.snapshot(inputs.iter().cloned().map(|(key, input)| {
+            match key == InputKey::named("unrelated") {
+                true => (key, Input::of(Arc::clone(&token), Hash128::of_bytes(b"S1"))),
+                false => (key, input),
+            }
+        }));
+        let s1_token = Arc::downgrade(&token);
+        drop(token);
         let earlier = core.evaluate(&s1, toy::demand(&paths), Budget::unlimited());
         let running = core.turn();
         assert!(
@@ -104,6 +120,13 @@ fn joined_runs_ended(points: &[Point], let_go: bool) -> Vec<u64> {
         };
         core.drain();
         let taken = core.counters().bookkeeping_steps() - before;
+        if let_go {
+            core.turn();
+            assert!(
+                s1_token.upgrade().is_none(),
+                "S1's index is released once no lookup of S2 waits on a run on it, at {point:?}"
+            );
+        }
         let events = core.take_events();
         let told = bench::told(&events, &later, &paths);
         core.end(later);
@@ -117,15 +140,19 @@ fn joined_runs_ended(points: &[Point], let_go: bool) -> Vec<u64> {
 }
 
 /// Task #11524's shape, at N nodes, S1 let go of before the drain
-/// (`joined_runs_ended`).
+/// (`joined_runs_ended`): S1's index is kept while lookups of S2 wait on
+/// runs on S1, and released once none does.
 ///
-/// The bound on bookkeeping steps (linear in N: the step from 1,000 to
-/// 10,000 adds at most ten times the step from 100 to 1,000) is added by
-/// leaf β, task #11524, which owns it.
+/// The bound on bookkeeping steps, linear in N (the step from 50 to 500
+/// adds at most ten times the step from 5 to 50), is leaf β's (task
+/// #11524) and asserted here: with S1 let go of, no prune may walk the
+/// work its joined runs keep, or scan every node in progress, at each
+/// turn of the drain.
 #[test]
 fn task_11524_runs_joined_from_an_edited_snapshot_outlive_their_own() {
-    bench::owned_by(Owner::Beta, BOOKKEEPING_BOUND);
-    joined_runs_ended(&TASK_11524, true);
+    let taken = joined_runs_ended(&TASK_11524, true);
+    let linear = Meets(Figure::Linear);
+    bench::expect_counts(&TASK_11524, &taken, "bookkeeping steps", linear);
 }
 
 /// Task #11524's shape, at N nodes, with S1 held throughout

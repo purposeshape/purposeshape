@@ -421,8 +421,6 @@ fn assert_linear_per_axis(points: &[Point], counts: &[u64], what: &str, pinned: 
 /// The task that owns a pinned figure: the leaf that flips it.
 #[derive(Debug, Clone, Copy)]
 pub enum Owner {
-    /// Leaf β, the counter of bookkeeping steps.
-    Beta,
     /// Leaf γ, a costly step waits for a demanded path.
     Gamma,
     /// Leaf δ, the second look.
@@ -439,7 +437,6 @@ impl Owner {
     /// The number of the owning task.
     pub fn task(self) -> u32 {
         match self {
-            Owner::Beta => 11524,
             Owner::Gamma => 11515,
             Owner::Delta => 12118,
             Owner::Epsilon => 10926,
@@ -459,7 +456,6 @@ pub fn owned_by(owner: Owner, what: &str) {
 impl fmt::Display for Owner {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let name = match self {
-            Owner::Beta => "leaf β",
             Owner::Gamma => "leaf γ",
             Owner::Delta => "leaf δ",
             Owner::Epsilon => "leaf ε",
