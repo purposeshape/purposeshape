@@ -181,9 +181,12 @@ pub enum Unbuilt {
     IndistinguishableFunctions,
     /// A call of a function with an optimized target, a compute call
     /// (docs/prds/fea-on-the-core.md 5.3), naming that target. Evaluated, it
-    /// would answer the function's placeholder body. A call of
-    /// `solve_load_cases` is one, refused before reify-expr's by-name
-    /// intercept could run. Leaf β₁ (#12311) builds the compute slot that
-    /// answers it instead.
+    /// would answer the function's body in place of its compute target: a
+    /// placeholder for the FEA targets, and for some others
+    /// (`inverse_dynamics`, `input_shape`) a lowering written in source,
+    /// refused all the same, since no compute call evaluates its body. A
+    /// call of `solve_load_cases` is one, refused before reify-expr's
+    /// by-name intercept could run. Leaf β₁ (#12311) builds the compute
+    /// slot that answers it instead.
     ComputeCall { target: String },
 }

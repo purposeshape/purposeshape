@@ -9,9 +9,14 @@
 //! a function no round calls, still counts. Reads are the reader's to find,
 //! when the walk asks for one, so a read in an untaken arm fails nothing
 //! (rule A). A constructor call and a call of a function written in source
-//! are built (#10651), and so is a member read on a structure value,
-//! whatever its receiver and wherever it is written: the walk reads a field
-//! the value carries and opens the value for any other member (#10652).
+//! are built (#10651), save a compute call: a call of a function with an
+//! optimized target is refused naming its target
+//! ([`Unbuilt::ComputeCall`]) wherever the census finds it, since evaluated
+//! it would answer the function's body in place of its compute target, a
+//! placeholder for the FEA targets. A member read on a structure value is
+//! built too, whatever its receiver and wherever it is written: the walk
+//! reads a field the value carries and opens the value for any other member
+//! (#10652).
 //! Inside a function body every state test is refused,
 //! `determined` included: no determinacy map is there, and `determined`
 //! would answer undefined rather than refuse. Outside one, `determined` is
@@ -23,9 +28,6 @@
 //! presence test of one, or a `let` of a sub's braces, they are refused.
 //! A read of a top-level field by name is refused: no reference names it,
 //! and the reader would answer it undefined (#11899).
-//! A call of a function with an optimized target is refused naming its
-//! target ([`Unbuilt::ComputeCall`]) wherever the census finds it, since
-//! evaluated it would answer the function's placeholder body.
 //! A call the existing compile
 //! left a built-in's although it names a function written in source, which
 //! the second output finds ([`Unit::unresolved_call`]), is refused after
@@ -174,6 +176,8 @@ pub(super) fn names_a_member_of_an_instance(reference: &Reference) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use reify_ir::CompiledExprKind;
+
     use super::census;
     use crate::failure::Unbuilt;
     use crate::test_support::{compiled, compiled_with_imports, in_entry, member_of, member_unit};
@@ -383,6 +387,38 @@ mod tests {
     fn a_call_of_an_overload_with_no_optimized_target_is_built() {
         let definitions = compiled(COMPUTE);
         assert_eq!(census(member_unit(&definitions, "C", "other")), None);
+    }
+
+    /// A call naming a function with an optimized target that resolves to
+    /// none of its overloads, relying on a parameter default of `undef`
+    /// whose filled-in literal the compile types `Error`, is the reader's to
+    /// answer (`NoMatchingOverload`): the census refuses no call by name.
+    #[test]
+    fn a_call_resolving_to_no_overload_of_a_compute_function_is_the_reader_s() {
+        let definitions = compiled(
+            "@optimized(\"test::padded\")\n\
+             fn padded(x : Length = undef) -> Length { x * 2 }\n\
+             structure def P { let p = padded() }\n",
+        );
+        let unit = member_unit(&definitions, "P", "p");
+        assert!(
+            unit.functions
+                .iter()
+                .any(|function| function.optimized_target.as_deref() == Some("test::padded")),
+            "the unit reaches `padded`, with its optimized target"
+        );
+        match &unit.tree.kind {
+            CompiledExprKind::UserFunctionCall {
+                function_name,
+                args,
+            } => assert!(
+                reify_expr::find_matching_compiled_function(&unit.functions, function_name, args)
+                    .is_none(),
+                "the call resolves to no overload"
+            ),
+            other => panic!("`p` is a call of `padded`, not {other:?}"),
+        }
+        assert_eq!(census(unit), None);
     }
 
     /// Scenario F1's call of a stdlib compute function.
