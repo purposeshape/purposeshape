@@ -18,8 +18,9 @@ use reify_core::{Diagnostic, DiagnosticCode, DiagnosticLabel, SourceSpan};
 
 /// Pre-pass entry point: walk every specialization scope in `parsed`.
 ///
-/// Iterates entity-style top-level declarations (Structure, Occurrence,
-/// Trait, Purpose) and hands every `MemberDecl::Sub` to
+/// Iterates every member list [`Declaration::member_scopes`] yields (each
+/// declaration's own body, plus each `structure def` nested in a purpose) and
+/// hands every `MemberDecl::Sub` to
 /// [`walk_specialization_scope_members`], which owns the decision of whether
 /// that sub opens a spec §8.7 specialization scope at all. It itself recurses
 /// into nested specialization scopes and `where { … } else { … }` branches.
@@ -86,10 +87,11 @@ fn forbidden_decl_info(member: &MemberDecl) -> Option<(&'static str, &str, Sourc
 /// Iterate every member visited by the specialization-scope walker across
 /// the whole module.
 ///
-/// Walks the entity-body member lists of the four declaration kinds that
-/// can host specialization scopes (Structure / Occurrence / Trait /
-/// Purpose), descending into top-level `where { … } else { … }` branches
-/// to find specialization scopes that live inside a guarded group. For
+/// Walks every member list [`Declaration::member_scopes`] yields: each
+/// declaration's own body, plus each `structure def` nested in a purpose.
+/// `member_scopes` owns the decision of which declaration kinds hold member
+/// lists. Descends into top-level `where { … } else { … }` branches to find
+/// specialization scopes that live inside a guarded group. For
 /// each `MemberDecl::Sub`, [`walk_specialization_scope_members`] is invoked
 /// with `visitor`; it is a no-op for a sub that opens no scope.
 ///
@@ -101,35 +103,12 @@ pub(crate) fn for_each_specialization_member<F>(parsed: &ParsedModule, visitor: 
 where
     F: FnMut(&MemberDecl),
 {
-    for decl in &parsed.declarations {
-        // Exhaustive match (no `_ =>`) — if a future declaration kind grows
-        // a `Vec<MemberDecl>` body, the compiler will force a deliberate
-        // decision here instead of silently skipping the new variant.
-        let members: &[MemberDecl] = match decl {
-            Declaration::Structure(s) => &s.members,
-            Declaration::Occurrence(o) => &o.members,
-            Declaration::Trait(t) => &t.members,
-            Declaration::Purpose(p) => &p.members,
-            // The remaining declaration kinds cannot host a `MemberDecl::Sub`
-            // today: their bodies (if any) are typed as `FnBody`,
-            // `FieldSource`, `Vec<Expr>` predicates, etc. — not
-            // `Vec<MemberDecl>`. Therefore none of them can open a
-            // specialization scope.
-            Declaration::Function(_)
-            | Declaration::Field(_)
-            | Declaration::Constraint(_)
-            | Declaration::Enum(_)
-            | Declaration::Unit(_)
-            | Declaration::TypeAlias(_)
-            | Declaration::Import(_)
-            | Declaration::Module(_)
-            | Declaration::Default(_)
-            // Grammar producer only (task α 4395). Joint bodies are Vec<Expr>,
-            // not Vec<MemberDecl>, so they cannot host a specialization scope.
-            // Semantics deferred to task β.
-            | Declaration::Joint(_) => continue,
-        };
-        find_specialization_scopes(members, visitor, 0);
+    for scope in parsed
+        .declarations
+        .iter()
+        .flat_map(Declaration::member_scopes)
+    {
+        find_specialization_scopes(scope.members, visitor, 0);
     }
 }
 
@@ -867,6 +846,61 @@ structure S {
         assert!(
             diagnostics[1].message.contains("'param'") && diagnostics[1].message.contains("'q'"),
             "second diagnostic must be the leaf param, got: {:?}",
+            diagnostics[1].message
+        );
+    }
+
+    /// A specialization scope inside a `structure def` nested in a purpose is
+    /// walked like one in a top-level structure.
+    ///
+    /// The purpose's own body is empty, so only the nested structures can reach
+    /// the walker. Two nested structures, so a first-structure-only fix fails.
+    #[test]
+    fn validate_module_reports_forbidden_decls_in_structures_nested_in_a_purpose() {
+        let source = r#"
+purpose Explore() {
+    structure def A {
+        sub a : Foo { param q : Real = 1 }
+    }
+    structure def B {
+        sub b : Foo { port r : MyPort }
+    }
+}
+"#;
+        let (parsed, diagnostics) = parse_and_validate(source);
+        match parsed.declarations.as_slice() {
+            [Declaration::Purpose(p)] => {
+                assert_eq!(
+                    p.structures.len(),
+                    2,
+                    "NON-VACUITY: the purpose must hold both nested structures, got {:#?}",
+                    p.structures
+                );
+                assert!(
+                    p.members.is_empty(),
+                    "NON-VACUITY: the purpose's own body must be empty, got {:#?}",
+                    p.members
+                );
+            }
+            other => panic!("expected exactly one Purpose declaration, got {other:#?}"),
+        }
+        assert_eq!(
+            diagnostics.len(),
+            2,
+            "expected one diagnostic per nested structure, got: {diagnostics:?}"
+        );
+        for d in &diagnostics {
+            assert_eq!(d.severity, Severity::Error);
+            assert_eq!(d.code, Some(DiagnosticCode::SpecializationForbiddenDecl));
+        }
+        assert!(
+            diagnostics[0].message.contains("'param'") && diagnostics[0].message.contains("'q'"),
+            "first diagnostic must be the first structure's param, got: {:?}",
+            diagnostics[0].message
+        );
+        assert!(
+            diagnostics[1].message.contains("'port'") && diagnostics[1].message.contains("'r'"),
+            "second diagnostic must be the second structure's port, got: {:?}",
             diagnostics[1].message
         );
     }

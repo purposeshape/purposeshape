@@ -282,6 +282,20 @@ structure def T {
     }
 }"#;
 
+const PURPOSE_NESTED_SPEC_BODY_SKETCH: &str = r#"structure def Inner {
+    param w : Length = 10mm
+}
+purpose Explore() {
+    structure def T {
+        sub s : Inner {
+            sketch profile {
+                let a = point(0mm, 0mm)
+                fix(a)
+            }
+        }
+    }
+}"#;
+
 /// Byte range of the whole `sketch profile { … }` block in `source`: from the
 /// `sketch` keyword through its matching closing brace.
 fn sketch_block_range(source: &str) -> (u32, u32) {
@@ -367,6 +381,18 @@ fn sketch_block_in_a_guarded_block_inside_a_specialization_body_is_rejected_loud
     assert_eq!(diag.severity, Severity::Error);
 }
 
+/// A sketch block in a specialization body inside a `structure def` nested in a
+/// purpose is rejected loudly — the nested structure's subs open specialization
+/// scopes exactly as a top-level structure's do.
+#[test]
+fn sketch_block_inside_a_specialization_body_in_a_purpose_nested_structure_is_rejected_loudly() {
+    let diag = only_error_is_one_sketch_rejection(
+        "specialization body in a purpose-nested structure",
+        PURPOSE_NESTED_SPEC_BODY_SKETCH,
+    );
+    assert_eq!(diag.severity, Severity::Error);
+}
+
 /// The specialization-body rejection's label spans exactly the sketch block.
 #[test]
 fn the_specialization_body_rejection_label_covers_the_sketch_block() {
@@ -393,6 +419,10 @@ fn exactly_one_diagnostic_per_sketch_block_in_a_specialization_body() {
         (
             "guarded block inside a specialization body",
             GUARDED_SPEC_BODY_SKETCH,
+        ),
+        (
+            "specialization body in a purpose-nested structure",
+            PURPOSE_NESTED_SPEC_BODY_SKETCH,
         ),
     ] {
         let module = compile_source(source);

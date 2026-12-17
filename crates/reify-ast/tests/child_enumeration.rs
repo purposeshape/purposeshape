@@ -1331,3 +1331,86 @@ fn member_less_declaration_kinds_yield_no_scope() {
         assert_eq!(scope_summaries(&decl), Vec::new(), "{name}");
     }
 }
+
+fn annotation(name: &str) -> Vec<Annotation> {
+    vec![Annotation {
+        name: name.to_string(),
+        args: Vec::new(),
+        span: decl_span(200),
+    }]
+}
+
+fn annotation_names(scope: &MemberScope<'_>) -> Vec<String> {
+    scope.annotations.iter().map(|a| a.name.clone()).collect()
+}
+
+#[test]
+fn each_member_scope_carries_its_own_entitys_annotations() {
+    let mut structure = structure_def("S", 10, vec![param("width")]);
+    structure.annotations = annotation("on_structure");
+
+    let mut occurrence = occurrence("Weld", 20, vec![param("heat")]);
+    let Declaration::Occurrence(o) = &mut occurrence else {
+        unreachable!()
+    };
+    o.annotations = annotation("on_occurrence");
+
+    let mut trait_ = trait_decl("Rigid", 30, vec![param("stiffness")]);
+    let Declaration::Trait(t) = &mut trait_ else {
+        unreachable!()
+    };
+    t.annotations = annotation("on_trait");
+
+    let mut nested = structure_def("A", 110, vec![param("a")]);
+    nested.annotations = annotation("on_nested");
+    let mut purpose_ = purpose("P", 100, vec![param("own")], vec![nested]);
+    let Declaration::Purpose(p) = &mut purpose_ else {
+        unreachable!()
+    };
+    p.annotations = annotation("on_purpose");
+
+    let cases: Vec<(&str, Declaration, Vec<Vec<&str>>)> = vec![
+        (
+            "Structure",
+            Declaration::Structure(structure),
+            vec![vec!["on_structure"]],
+        ),
+        ("Occurrence", occurrence, vec![vec!["on_occurrence"]]),
+        ("Trait", trait_, vec![vec!["on_trait"]]),
+        (
+            "Purpose",
+            purpose_,
+            vec![vec!["on_purpose"], vec!["on_nested"]],
+        ),
+    ];
+    for (name, decl, expected) in &cases {
+        let got: Vec<Vec<String>> = decl
+            .member_scopes()
+            .map(|scope| annotation_names(&scope))
+            .collect();
+        assert_eq!(&got, expected, "{name}");
+    }
+
+    let (_, purpose_decl, _) = &cases[3];
+    let Declaration::Purpose(p) = purpose_decl else {
+        unreachable!()
+    };
+    let scopes: Vec<MemberScope<'_>> = purpose_decl.member_scopes().collect();
+    assert_eq!(scopes.len(), 2);
+    assert!(std::ptr::eq(
+        scopes[1].annotations,
+        p.structures[0].annotations.as_slice()
+    ));
+
+    let enum_decl = Declaration::Enum(EnumDecl {
+        name: "Finish".to_string(),
+        doc: None,
+        is_pub: false,
+        type_params: Vec::new(),
+        variants: vec![EnumVariantDecl::unit("Matte")],
+        span: decl_span(40),
+        content_hash: ContentHash(0),
+        annotations: annotation("on_enum"),
+    });
+    assert_eq!(enum_decl.member_scopes().count(), 0, "Enum");
+}

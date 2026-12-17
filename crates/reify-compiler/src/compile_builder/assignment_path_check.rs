@@ -9,36 +9,18 @@ use reify_core::{Diagnostic, DiagnosticCode, DiagnosticLabel};
 /// assignment written by path in the braces of any sub of `parsed`: in a
 /// structure, occurrence, trait or purpose body, a structure nested in a
 /// purpose, a guarded branch, a keyed entry or a derived body.
+///
+/// The member lists come from [`Declaration::member_scopes`], which must name
+/// every declaration kind that owns one, so the braces paths of a kind that
+/// gains a member list reach this check, not only entity.rs, which reads
+/// one-name assignments only and would drop them unreported.
 pub(crate) fn validate_module(parsed: &ParsedModule, diagnostics: &mut Vec<Diagnostic>) {
-    for decl in &parsed.declarations {
-        // Exhaustive match (no `_ =>`), as in
-        // `specialization_scope_check::for_each_specialization_member`: a
-        // declaration kind that gains a `Vec<MemberDecl>` body must be
-        // decided here, or its braces paths would reach entity.rs, which
-        // reads one-name assignments only and would drop them unreported.
-        match decl {
-            Declaration::Structure(s) => validate_members(&s.members, diagnostics),
-            Declaration::Occurrence(o) => validate_members(&o.members, diagnostics),
-            Declaration::Trait(t) => validate_members(&t.members, diagnostics),
-            Declaration::Purpose(p) => {
-                validate_members(&p.members, diagnostics);
-                for s in &p.structures {
-                    validate_members(&s.members, diagnostics);
-                }
-            }
-            // No other declaration kind holds a `Vec<MemberDecl>` body, so
-            // none can hold a sub.
-            Declaration::Import(_)
-            | Declaration::Enum(_)
-            | Declaration::Function(_)
-            | Declaration::Field(_)
-            | Declaration::Constraint(_)
-            | Declaration::Unit(_)
-            | Declaration::TypeAlias(_)
-            | Declaration::Default(_)
-            | Declaration::Module(_)
-            | Declaration::Joint(_) => {}
-        }
+    for scope in parsed
+        .declarations
+        .iter()
+        .flat_map(Declaration::member_scopes)
+    {
+        validate_members(scope.members, diagnostics);
     }
 }
 
