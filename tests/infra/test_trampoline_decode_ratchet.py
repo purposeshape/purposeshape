@@ -551,6 +551,55 @@ REGISTRY_FREE_NOT_COUNTED = (
     Case(rust_fn("    let id = StructureTypeId(0);"), rel=EXCLUDED_FILE),
 )
 
+# The declaration fixtures spell the real Rust header literally, never through
+# FIELD_DISPOSITION_DECLARATION, so a typo in that constant reds the cases below.
+def field_disposition_declaration(*entry_lines):
+    return ("#[rustfmt::skip]\n"
+            "pub(crate) const DEMO_DISPOSITIONS: FieldDispositionDeclaration = "
+            "FieldDispositionDeclaration {\n"
+            '    producer: "demo::producer",\n'
+            '    structure: "DemoResult",\n'
+            + "".join(f"    {line}\n" for line in entry_lines)
+            + "};\n")
+
+
+def split_header_field_disposition_declaration(*entry_lines):
+    """The same literal with its header split by rustfmt: no declaration to the
+    PVAC reader, so none to the rows either."""
+    return ("pub(crate) const DEMO_DISPOSITIONS: FieldDispositionDeclaration =\n"
+            "    FieldDispositionDeclaration {\n"
+            '        producer: "demo::producer",\n'
+            '        structure: "DemoResult",\n'
+            + "".join(f"        {line}\n" for line in entry_lines)
+            + "    };\n")
+
+
+def honored_set_declaration(param):
+    """An input-side declaration: it names an input param, so it is not cut."""
+    return ("#[rustfmt::skip]\n"
+            "pub(crate) const DEMO_HONORED_SET: HonoredSetDeclaration = "
+            "HonoredSetDeclaration {\n"
+            '    trampoline: "demo::trampoline",\n'
+            '    structure: "DemoOptions",\n'
+            "    honored: &[\n"
+            f'        "{param}",\n'
+            "    ],\n"
+            "    ignored: &[],\n"
+            "    not_applicable: &[],\n"
+            "};\n")
+
+
+def populated_entries(param):
+    return ("populated: &[", f'    "{param}",', "],", "degraded: &[],", "allowlisted: &[],")
+
+
+def degraded_entries(param):
+    return ("populated: &[],", "degraded: &[",
+            f'    DegradedField {{ field: "{param}", reason: "no value on this path", '
+            "upgrade: None },",
+            "],", "allowlisted: &[],")
+
+
 def decoded_param_not_counted(param):
     read = f'let v = data.fields.get("{param}");'
     return (
@@ -562,6 +611,8 @@ def decoded_param_not_counted(param):
         Case(rust_fn("    " + read), rel=COMPUTE_TARGETS + "elastic_static_tests.rs"),
         Case(rust_fn("    " + read), rel="crates/reify-eval/src/realization_read_test_support.rs"),
         Case(rust_fn("    " + read), rel="crates/reify-solver-elastic/src/material.rs"),
+        Case(field_disposition_declaration(*populated_entries(param))),
+        Case(field_disposition_declaration(*degraded_entries(param))),
     ) + tuple(Case(rust_fn("    " + read), rel=rel)
               for rel in PARAM_LABEL_ALLOWLIST.get(param, ()))
 
@@ -742,7 +793,21 @@ def decoded_param_counted(param):
         "    let d = modulus_field(",
         "        data,",
         f'        "{param}",',
-        "    );"))),)
+        "    );"))),
+        # A read after a declaration counts: the cut closes at the declaration's `};`.
+        (1, Case(field_disposition_declaration(*populated_entries(param))
+                 + rust_fn(f'    let v = data.fields.get("{param}");'))),
+        (2, Case(split_header_field_disposition_declaration(*populated_entries(param))
+                 + honored_set_declaration(param))),
+    )
+
+
+def declaration_beside_a_read(param):
+    """A ModalOptions read added to modal_result.rs beside a declaration naming
+    the same field: the declaration is cut, the read counts."""
+    return (1, Case(field_disposition_declaration(*populated_entries(param))
+                    + rust_fn(f'    let d = data.fields.get("{param}");'),
+                    rel=MODAL_RESULT_OWNER))
 
 
 # A read in a file the scan keeps, beside an allowlisted label of another param.
@@ -767,10 +832,12 @@ DECODED_PARAM_EXTRA_COUNTED = {
     ),
     "decoded-param-read-modal-options-damping": (
         (1, Case(rust_fn('    let d = data.fields.get("damping");'), rel=MODAL_OPS)),
+        declaration_beside_a_read("damping"),
     ),
     "decoded-param-read-modal-options-boundary-conditions": (
         (1, Case(rust_fn('    let b = field_or(options, "boundary_conditions", none);'),
                  rel=MODAL_OPS)),
+        declaration_beside_a_read("boundary_conditions"),
     ),
 }
 
