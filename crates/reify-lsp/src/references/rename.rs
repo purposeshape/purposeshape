@@ -12,18 +12,19 @@ use tower_lsp::lsp_types::{
 
 use crate::convert::{position_to_offset, span_to_range};
 
-use super::local::{RefSymbolKind, RenameTarget, collect_references, local_binding_at};
+use super::local::{RefSymbolKind, RenameTarget, collect_references, value_binding_at};
 
 /// Compute the rename target for the symbol under the cursor.
 ///
 /// Conservative: returns `Some` only when the cursor resolves to a local
-/// binding of a renameable kind ([`is_renameable`]: the value members
+/// binding, or a member inherited from a conformed same-file trait, of a
+/// renameable kind ([`is_renameable`]: the value members
 /// `Param`/`Let`/`Auto`/`Sub`/`Port`); `None` otherwise (other binders,
 /// keywords, literals, comments and strings, builtins, type names, structure
 /// names, and imported/cross-module symbols).
 pub fn prepare_rename(source: &str, parsed: &ParsedModule, pos: Position) -> Option<RenameTarget> {
     let offset = position_to_offset(source, pos);
-    let (binding, token) = local_binding_at(parsed, source, offset)?;
+    let (binding, token) = value_binding_at(parsed, source, offset)?;
     if !is_renameable(RefSymbolKind::from(binding.kind)) {
         return None;
     }
@@ -148,8 +149,8 @@ pub fn compute_rename(
 ///
 /// The PRD's "highlight set == references set restricted to the active document"
 /// (boundary row 7) holds for free with no extra filtering: [`collect_references`]
-/// walks a single [`ParsedModule`] scoped to one entity body, so every span it
-/// returns is inherently in-document.
+/// walks a single [`ParsedModule`] (one binding unit, or a trait and its
+/// same-file conformers), so every span it returns is inherently in-document.
 pub fn compute_document_highlights(
     source: &str,
     parsed: &ParsedModule,

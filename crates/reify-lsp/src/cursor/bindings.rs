@@ -5,8 +5,8 @@ use std::collections::HashSet;
 
 use reify_ast::{
     ConstraintDef, Declaration, DefaultDecl, Expr, ExprKind, FieldDef, FieldSource, FnDef,
-    JointDef, MAX_MEMBER_NESTING_DEPTH, MatchPattern, MemberDecl, ParsedModule, PurposeParam,
-    ScopeOrigin, TraitBoundRef, TraitDecl, TypeExpr, UnitDecl,
+    JointDef, MAX_MEMBER_NESTING_DEPTH, MatchPattern, MemberDecl, MemberScope, ParsedModule,
+    PurposeParam, ScopeOrigin, TraitBoundRef, TraitDecl, TypeExpr, UnitDecl,
 };
 use reify_core::SourceSpan;
 
@@ -99,7 +99,7 @@ enum UnitBody<'a> {
         purpose_params: &'a [PurposeParam],
         span: SourceSpan,
         /// Where the body's conformance is written: read only by
-        /// [`BindingUnit::inherited_binding`].
+        /// [`BindingUnit::inherited_binding`] and [`BindingUnit::is_trait_body`].
         conformer: Conformer<'a>,
     },
     Function(&'a FnDef),
@@ -130,10 +130,10 @@ struct Conformer<'a> {
 pub(crate) fn unit_at(parsed: &ParsedModule, offset: usize) -> Option<BindingUnit<'_>> {
     let decl = enclosing_decl_at(&parsed.declarations, offset)?;
     let (owner, body) = match decl {
-        Declaration::Structure(_) | Declaration::Occurrence(_) | Declaration::Trait(_) => {
-            return member_unit(parsed, decl, offset, &[]);
-        }
-        Declaration::Purpose(p) => return member_unit(parsed, decl, offset, &p.params),
+        Declaration::Structure(_)
+        | Declaration::Occurrence(_)
+        | Declaration::Trait(_)
+        | Declaration::Purpose(_) => return member_unit(parsed, decl, offset),
         Declaration::Function(f) => (f.name.as_str(), UnitBody::Function(f)),
         Declaration::Constraint(c) => (c.name.as_str(), UnitBody::Constraint(c)),
         Declaration::Joint(j) => (j.name.as_str(), UnitBody::Joint(j)),
@@ -154,7 +154,6 @@ fn member_unit<'a>(
     parsed: &'a ParsedModule,
     decl: &'a Declaration,
     offset: usize,
-    purpose_params: &'a [PurposeParam],
 ) -> Option<BindingUnit<'a>> {
     let scope = crate::decl_oracle::innermost_member_scope_at(&parsed.declarations, offset)?;
     for member in scope.members {
@@ -167,12 +166,35 @@ fn member_unit<'a>(
             });
         }
     }
-    let purpose_params = if scope.origin == ScopeOrigin::DeclarationBody {
-        purpose_params
-    } else {
-        &[]
-    };
-    Some(BindingUnit {
+    Some(members_unit(parsed, decl, scope))
+}
+
+/// The unit of every member scope in the document, one per
+/// [`Declaration::member_scopes`] entry: each structure, occurrence, trait and
+/// purpose body, and each structure nested in a purpose. An associated
+/// function is a unit of its own and is not among them.
+pub(crate) fn member_units(parsed: &ParsedModule) -> impl Iterator<Item = BindingUnit<'_>> {
+    parsed.declarations.iter().flat_map(move |decl| {
+        decl.member_scopes()
+            .map(move |scope| members_unit(parsed, decl, scope))
+    })
+}
+
+/// The unit of `scope`, a member scope of `decl`. A purpose's params are
+/// visible in the purpose's own body, not in a structure nested in it, as the
+/// compiler scopes them.
+fn members_unit<'a>(
+    parsed: &'a ParsedModule,
+    decl: &'a Declaration,
+    scope: MemberScope<'a>,
+) -> BindingUnit<'a> {
+    let mut purpose_params: &'a [PurposeParam] = &[];
+    if let Declaration::Purpose(p) = decl
+        && scope.origin == ScopeOrigin::DeclarationBody
+    {
+        purpose_params = &p.params;
+    }
+    BindingUnit {
         owner: scope.owner,
         body: UnitBody::Members {
             members: scope.members,
@@ -184,7 +206,7 @@ fn member_unit<'a>(
                 origin: scope.origin,
             },
         },
-    })
+    }
 }
 
 /// The names of the traits a member body of `decl` conforms to, in bound
@@ -281,6 +303,24 @@ fn same_file_trait<'a>(parsed: &'a ParsedModule, name: &str) -> Option<&'a Trait
     })
 }
 
+/// What a use of a value name resolves to in its unit; see
+/// [`BindingUnit::resolve_value_use`].
+pub(crate) enum Resolution<'a> {
+    /// A binding of the unit's own.
+    Own(Binding<'a>),
+    /// A member the unit inherits from a same-file trait it conforms to.
+    Inherited(Binding<'a>),
+}
+
+impl<'a> Resolution<'a> {
+    /// The binding resolved to, own or inherited.
+    pub(crate) fn binding(&self) -> &Binding<'a> {
+        match self {
+            Resolution::Own(binding) | Resolution::Inherited(binding) => binding,
+        }
+    }
+}
+
 impl<'a> BindingUnit<'a> {
     /// The entity members of the unit; empty for a unit that is no body.
     pub(crate) fn members(&self) -> &'a [MemberDecl] {
@@ -332,6 +372,65 @@ impl<'a> BindingUnit<'a> {
             | UnitBody::Unit(_)
             | UnitBody::Default(_) => None,
         }
+    }
+
+    /// Whether the unit is a trait's own body, whose members its conformers
+    /// inherit.
+    pub(crate) fn is_trait_body(&self) -> bool {
+        match &self.body {
+            UnitBody::Members { conformer, .. } => {
+                matches!(conformer.decl, Declaration::Trait(_))
+                    && conformer.origin == ScopeOrigin::DeclarationBody
+            }
+            UnitBody::Function(_)
+            | UnitBody::Constraint(_)
+            | UnitBody::Joint(_)
+            | UnitBody::Field(_)
+            | UnitBody::Unit(_)
+            | UnitBody::Default(_) => false,
+        }
+    }
+
+    /// What a use of `name` at `offset` resolves to: the unit's own binding
+    /// by [`resolve_use`] over `bindings` (the unit's [`Self::bindings`] of
+    /// `name`) first, then the member it inherits from a conformed trait.
+    /// `None` when neither captures the name: it is a module-level one.
+    ///
+    /// The one statement of that precedence, read by the cursor and by
+    /// [`Self::uses_resolving_to`] alike, so a reference set and the cursor
+    /// cannot disagree on which uses name a binding.
+    pub(crate) fn resolve_value_use(
+        &self,
+        offset: usize,
+        bindings: &[Binding<'a>],
+        name: &str,
+        source: &str,
+    ) -> Option<Resolution<'a>> {
+        match resolve_use(offset, bindings) {
+            Some(index) => Some(Resolution::Own(bindings[index].clone())),
+            None => self
+                .inherited_binding(name, source)
+                .map(Resolution::Inherited),
+        }
+    }
+
+    /// Every use of `name` in the unit ([`Self::uses`]) that resolves, by
+    /// [`Self::resolve_value_use`], to the binding declared at `decl_token`:
+    /// one of the unit's own, or a member it inherits.
+    pub(crate) fn uses_resolving_to(
+        &self,
+        name: &str,
+        decl_token: SourceSpan,
+        source: &str,
+    ) -> Vec<SourceSpan> {
+        let bindings = self.bindings(name, source);
+        self.uses(name)
+            .into_iter()
+            .filter(|use_span| {
+                self.resolve_value_use(use_span.start as usize, &bindings, name, source)
+                    .is_some_and(|resolved| resolved.binding().decl_token == decl_token)
+            })
+            .collect()
     }
 
     /// Visit every expression the unit holds at its top level; each

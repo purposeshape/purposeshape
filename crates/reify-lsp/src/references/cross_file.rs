@@ -28,8 +28,9 @@ use super::rename::{is_renameable, is_valid_rename_identifier};
 
 /// What the cursor resolves to for the κ cross-file producers.
 enum CrossFileHome<'a> {
-    /// A local binding — the single-file producers own it unchanged.
-    LocalBinding(Binding<'a>),
+    /// A value binding, local or inherited from a conformed trait — the
+    /// single-file producers own it unchanged.
+    Binding(Binding<'a>),
     /// A DECLARATION named `name`, homed in document `uri` whose full `source`
     /// is carried so the home-file collector can run over it.
     ///
@@ -44,19 +45,18 @@ enum CrossFileHome<'a> {
 }
 
 /// Resolve the cursor `target` to a cross-file home (κ step-4), paired with
-/// the token under the cursor: a local binding, a declaration in THIS
+/// the token under the cursor: a value binding, a declaration in THIS
 /// document, or a declaration reached through an `import`.
 ///
-/// A local binding keeps its single-file semantics. A declaration's own name
+/// A value binding, local or inherited from a conformed same-file trait,
+/// keeps its single-file semantics, so an inherited member never homes on a
+/// same-named declaration. A declaration's own name
 /// token homes in this document. A module-level value name or a
 /// declaration-namespace use site (a type position, a `sub _ = Name`
 /// construction, an `import` entity token) homes in this document when it
 /// declares the name, else in the module a non-aliased import of it resolves
-/// to through the injected `resolve_import` closure. A member inherited from
-/// a conformed trait, a member segment, a keyword, a comment or string
-/// literal, and nothing resolve to `None`: an inherited member's uses span the
-/// trait and every conformer, and it must not home on a same-named
-/// declaration.
+/// to through the injected `resolve_import` closure. A member segment, a
+/// keyword, a comment or string literal, and nothing resolve to `None`.
 ///
 /// DIRECTIONAL ALIAS GAP — the import step gates on [`import_exposes_entity`],
 /// which is `false` for ALIASED imports (`import m.Name as Alias`). So
@@ -81,9 +81,9 @@ fn resolve_cross_file_home<'a>(
 ) -> Option<(CrossFileHome<'a>, SourceSpan)> {
     let (name, token) = match target {
         CursorTarget::ValueUse {
-            binding: ValueBinding::Local(binding),
+            binding: ValueBinding::Local(binding) | ValueBinding::Inherited(binding),
             token,
-        } => return Some((CrossFileHome::LocalBinding(binding), token)),
+        } => return Some((CrossFileHome::Binding(binding), token)),
         CursorTarget::DeclName { decl } => {
             let home = CrossFileHome::Declaration {
                 uri: primary_uri.clone(),
@@ -97,11 +97,7 @@ fn resolve_cross_file_home<'a>(
             token,
         }
         | CursorTarget::TypeUse { name, token } => (name, token),
-        CursorTarget::ValueUse {
-            binding: ValueBinding::Inherited(_),
-            token: _,
-        }
-        | CursorTarget::MemberSegment { .. }
+        CursorTarget::MemberSegment { .. }
         | CursorTarget::Keyword { .. }
         | CursorTarget::Trivia(_)
         | CursorTarget::None => return None,
@@ -234,10 +230,11 @@ fn collect_importer_decl_name_references(
 /// token is part of the set, mirroring the single-file
 /// [`compute_references`](super::compute_references) contract.
 ///
-/// When the cursor is on a local binding the answer is its single-file
-/// reference set (local bindings keep single-file scope). Returns `None` when
-/// the cursor resolves to neither a local binding nor a resolvable
-/// declaration — and, since #6972, also when it resolves to a home
+/// When the cursor is on a value binding, local or inherited from a
+/// conformed trait, the answer is its single-file reference set (value
+/// bindings keep single-file scope: a trait member's set holds its same-file
+/// conformers' uses, never another file's). Returns `None` when the cursor
+/// resolves to neither a value binding nor a resolvable declaration — and, since #6972, also when it resolves to a home
 /// the DECLARATION-TOKEN oracle declines (a `Unit` reached through an import),
 /// rather than reporting a set from which the declaration itself is missing.
 /// The refusal is stated at the check.
@@ -265,12 +262,11 @@ pub fn compute_references_cross_file(
     )?;
 
     match home {
-        // A local binding keeps exact single-file semantics.
-        CrossFileHome::LocalBinding(binding) => {
+        // A value binding keeps exact single-file semantics.
+        CrossFileHome::Binding(binding) => {
             let refset = reference_set(
                 primary_source,
                 primary_parsed,
-                offset,
                 &binding,
                 include_declaration,
             )?;
@@ -489,12 +485,12 @@ fn is_renameable_cross_file(kind: RefSymbolKind) -> bool {
 /// single-file [`prepare_rename`](super::prepare_rename) returns `None` for it
 /// (declaration/imported kinds are not single-file renameable).
 ///
-/// Resolution mirrors [`compute_references_cross_file`]: a local binding keeps
+/// Resolution mirrors [`compute_references_cross_file`]: a value binding keeps
 /// the single-file renameability gate ([`is_renameable`]), and a cross-file
 /// declaration home is admitted only when its kind is renameable
 /// ([`is_renameable_cross_file`], which states the rule and the per-kind
 /// verdicts). Refuses keywords, literals, comments and strings, and words
-/// resolving to neither a local binding nor a resolvable declaration. Also
+/// resolving to neither a value binding nor a resolvable declaration. Also
 /// refuses a start inside text the parse lost: the reference set is collected
 /// from the AST and cannot hold that token, so the rename would leave the
 /// token under the cursor unrenamed. [`compute_references_cross_file`] keeps
@@ -523,8 +519,8 @@ pub fn prepare_rename_cross_file(
         resolve_import,
     )?;
     let placeholder = match home {
-        // A local binding keeps the single-file renameability gate.
-        CrossFileHome::LocalBinding(binding) => {
+        // A value binding keeps the single-file renameability gate.
+        CrossFileHome::Binding(binding) => {
             if !is_renameable(RefSymbolKind::from(binding.kind)) {
                 return None;
             }
