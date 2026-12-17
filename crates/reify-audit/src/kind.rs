@@ -84,11 +84,13 @@ enum_with_all! {
     ///
     /// ## Naming convention
     ///
-    /// Every variant is `P` followed by its detector's name. The
-    /// `f-infra-design.md` §5 invariants P1, P2 and P5 and their sub-patterns
-    /// are `P<N><Name>` (`P1ProducerOrphan`, `P5LivePathStranded`); every later
-    /// detector is `P<Name>` (`PTodo`, `PDiag`). The `--pattern` token set is
-    /// [`pattern_flag::TOKENS`](crate::pattern_flag::TOKENS).
+    /// Every variant starts with `P` and its detector's name, so one detector
+    /// may own several variants. The `f-infra-design.md` §5 invariants P1, P2
+    /// and P5 are named by number, and each of their variants appends its
+    /// pattern's name (`P1ProducerOrphan`, `P5LivePathStranded`). Every later
+    /// detector is `P<Name>` (`PTodo`, `PDiag`), and a further pattern of one
+    /// appends a name to that (`PDeadCodeUnexamined`). The `--pattern` token
+    /// set is [`pattern_flag::TOKENS`](crate::pattern_flag::TOKENS).
     #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
     pub enum Pattern {
         /// P5 — phantom-done: a task marked `status=done` whose claimed
@@ -181,10 +183,12 @@ enum_with_all! {
         /// Always Low, so it never moves the exit code; its presence stops zero
         /// `P5LivePathStranded` findings from reading as clean.
         P5LivePathUnexamined,
-        /// PTODO — TODO-tracking-invariant: a TODO-family marker, a `G-allow`
-        /// owner cite or a task's `metadata.files` cite that is not backed by a
-        /// live task. The [`ptodo`](crate::ptodo) module doc is the canonical
-        /// definition of its lanes, severities and degradation; its kinds are
+        /// PTODO — TODO-tracking-invariant: a TODO-family marker or a `G-allow`
+        /// owner cite that is not backed by a live task, or a live task's
+        /// `metadata.files` cite of a deleted or renamed path, or of a path
+        /// under a deprecated directory. The [`ptodo`](crate::ptodo) module doc
+        /// is the canonical definition of its lanes, severities and
+        /// degradation; its kinds are
         /// [`PtodoKind`], and the cite grammar is
         /// `docs/prds/reify-audit-ptodo-detector.md` §8.
         PTodo,
