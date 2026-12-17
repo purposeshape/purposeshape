@@ -420,6 +420,28 @@ else
     check "mktemp_failure_observed: stays quiet on a genuinely mktemp-working run" "true"
 fi
 
+# The two checks below pin the argument-only interface (task 12357). Neither
+# interpolates its subject into a description: a FAIL must not dump 1 MiB into
+# the verify log, so the rc is the only diagnostic.
+#
+# (a) The needle sits on line 1 and is followed by far more output than a pipe
+# holds. A reader that exits at its first match (grep -q) while the producer is
+# still writing kills the producer with SIGPIPE, and pipefail turns that into
+# 141 -- "absent" -- although the needle is present. This is the archived
+# task-8819 failure made deterministic.
+printf -v _l4_tail '%*s' 1048576 ''
+_l4_big_out="$_l4_broken_out"$'\n'"$_l4_tail"
+_l4_big_rc=0
+echo "$_l4_big_out" | mktemp_failure_observed || _l4_big_rc=$?
+check "mktemp_failure_observed: fires when the needle on line 1 is followed by more output than a pipe holds (rc=$_l4_big_rc want 0)" "$([ "$_l4_big_rc" -eq 0 ] && echo true || echo false)"
+
+# (b) A piped call with no argument is refused, not silently read from stdin.
+# Under pipefail the pipeline status is the rightmost non-zero status, so this
+# is the function's own refusal whatever happens to echo.
+_l4_pipe_rc=0
+echo "$_l4_broken_out" | mktemp_failure_observed 2>/dev/null || _l4_pipe_rc=$?
+check "mktemp_failure_observed: a piped call with no argument is refused with rc 2, not read from stdin (rc=$_l4_pipe_rc want 2)" "$([ "$_l4_pipe_rc" -eq 2 ] && echo true || echo false)"
+
 # ==============================================================================
 # Test: assert dumps captured output on FAIL (evidence preservation)
 # esc-4959-57: assert() historically discarded the asserted command's
