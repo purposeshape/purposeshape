@@ -6768,22 +6768,6 @@ mod tests {
         beta: 0.0,
     };
 
-    /// Assert that `outcome` is a `Failed` carrying an `Error` diagnostic whose
-    /// message starts with `mnemonic`, and return its diagnostics for any
-    /// further message checks. A failed outcome has no result to inspect.
-    fn assert_failed_with_error(outcome: ComputeOutcome, mnemonic: &str) -> Vec<Diagnostic> {
-        let ComputeOutcome::Failed { diagnostics, .. } = outcome else {
-            panic!("expected a Failed outcome carrying {mnemonic}, got {outcome:?}");
-        };
-        assert!(
-            diagnostics
-                .iter()
-                .any(|d| d.severity == Severity::Error && d.message.starts_with(mnemonic)),
-            "expected an Error starting {mnemonic:?}; got {diagnostics:?}",
-        );
-        diagnostics
-    }
-
     /// Assert that `outcome` is a `Failed` carrying an `Error` diagnostic coded
     /// `code`, and return its diagnostics for any further message checks. A
     /// failed outcome has no result to inspect.
@@ -11888,7 +11872,7 @@ mod tests {
         }
 
         // Case C: rotational stiffness joint → K[0,0] = 0 (skipped), M[0,0] = m,
-        // one W_MechanismModalRotationalDOF warning.
+        // one MechanismModalRotationalDOF-coded warning.
         {
             let mech =
                 one_body_mechanism(mass_props_solid(m_val), rotational_flexure_joint(k_val));
@@ -11901,10 +11885,11 @@ mod tests {
                 1,
                 "ROTATIONAL_STIFFNESS spring should produce exactly one warning"
             );
-            assert!(
-                warnings[0].message.contains("W_MechanismModalRotationalDOF"),
-                "warning should be W_MechanismModalRotationalDOF, got: {}",
-                warnings[0].message
+            assert_eq!(
+                warnings[0].code,
+                Some(DiagnosticCode::MechanismModalRotationalDOF),
+                "warning should be coded MechanismModalRotationalDOF, got: {:?}",
+                warnings[0]
             );
             let m00 = get_entry(&m, 0, 0);
             let k00 = get_entry(&k, 0, 0);
@@ -11970,16 +11955,17 @@ mod tests {
             "unexpected-dim spring must be treated as rigid → K[0,0]={k00} should be 0"
         );
 
-        // Must emit exactly one W_MechanismModalUnexpectedSpringDim warning.
+        // Must emit exactly one MechanismModalUnexpectedSpringDim-coded warning.
         assert_eq!(
             warnings.len(),
             1,
             "unexpected-dim spring should produce exactly one warning; got {warnings:?}"
         );
-        assert!(
-            warnings[0].message.contains("W_MechanismModalUnexpectedSpringDim"),
-            "warning should be W_MechanismModalUnexpectedSpringDim, got: {}",
-            warnings[0].message
+        assert_eq!(
+            warnings[0].code,
+            Some(DiagnosticCode::MechanismModalUnexpectedSpringDim),
+            "warning should be coded MechanismModalUnexpectedSpringDim, got: {:?}",
+            warnings[0]
         );
     }
 
@@ -12024,7 +12010,7 @@ mod tests {
             &CancellationHandle::new(),
         );
 
-        let diagnostics = assert_failed_with_error(outcome, "E_MechanismModalNoMass");
+        let diagnostics = assert_failed_with_code(outcome, DiagnosticCode::MechanismModalNoMass);
         let error_diags: Vec<_> = diagnostics
             .iter()
             .filter(|d| d.severity == reify_core::Severity::Error)
@@ -12084,7 +12070,7 @@ mod tests {
             &CancellationHandle::new(),
         );
 
-        assert_failed_with_error(outcome, "E_MechanismModalNoMass");
+        assert_failed_with_code(outcome, DiagnosticCode::MechanismModalNoMass);
     }
 
     /// `solve_mechanism_modal_trampoline` fails with a distinct
@@ -12127,11 +12113,113 @@ mod tests {
         );
 
         // Must emit exactly the closed-chain error, not the no-mass error.
-        let diagnostics = assert_failed_with_error(outcome, "E_MechanismModalClosedChain");
+        let diagnostics =
+            assert_failed_with_code(outcome, DiagnosticCode::MechanismModalClosedChain);
         assert!(
-            !diagnostics.iter().any(|d| d.message.contains("E_MechanismModalNoMass")),
+            !diagnostics
+                .iter()
+                .any(|d| d.code == Some(DiagnosticCode::MechanismModalNoMass)),
             "closed-chain must NOT emit E_MechanismModalNoMass (wrong attribution); \
              got {diagnostics:?}",
+        );
+    }
+
+    /// Solve `mech` under `options` through the public mechanism trampoline,
+    /// asserting a `Completed` outcome; returns the `ModalResult.modes` length
+    /// and the diagnostics.
+    fn completed_mechanism_modal(mech: Value, options: Value) -> (usize, Vec<Diagnostic>) {
+        let outcome = solve_mechanism_modal_trampoline(
+            &[mech, options],
+            &[],
+            &Value::Undef,
+            None,
+            &CancellationHandle::new(),
+        );
+        let ComputeOutcome::Completed {
+            result,
+            diagnostics,
+            ..
+        } = outcome
+        else {
+            panic!("expected a Completed outcome, got {outcome:?}");
+        };
+        let Value::StructureInstance(data) = &result else {
+            panic!("expected a ModalResult StructureInstance, got {result:?}");
+        };
+        let Some(Value::List(modes)) = data.fields.get("modes") else {
+            panic!("ModalResult.modes must be a List");
+        };
+        (modes.len(), diagnostics)
+    }
+
+    /// S15 ι: a caller asking for fewer modes than the lumped model computes is
+    /// told so by an advisory `Info` coded `MechanismModalNModesTruncated` —
+    /// nothing is wrong with the solve, so it is not a Warning. The same
+    /// two-body solve carries the `MechanismModalUncoupledEstimate` Warning
+    /// (n_dof = 2). Asking for every mode truncates nothing and stays silent.
+    #[test]
+    fn mechanism_modal_truncation_note_is_a_coded_info() {
+        let mech = || {
+            two_body_mechanism(
+                mass_props_solid(2.0),
+                flexure_joint(1_000.0),
+                mass_props_solid(0.1),
+                flexure_joint(50_000.0),
+            )
+        };
+
+        let (n_modes, diagnostics) = completed_mechanism_modal(
+            mech(),
+            modal_options(vec![("n_modes".into(), Value::Int(1))]),
+        );
+        assert_eq!(n_modes, 1, "n_modes = 1 must truncate the two physical modes to one");
+        let truncated: Vec<&Diagnostic> = diagnostics
+            .iter()
+            .filter(|d| d.code == Some(DiagnosticCode::MechanismModalNModesTruncated))
+            .collect();
+        assert_eq!(
+            truncated.len(),
+            1,
+            "expected exactly one truncation note; got {diagnostics:?}"
+        );
+        assert_eq!(
+            truncated[0].severity,
+            Severity::Info,
+            "the truncation note is advisory, never a Warning; got {:?}",
+            truncated[0]
+        );
+        assert!(
+            diagnostics.iter().any(|d| d.severity == Severity::Warning
+                && d.code == Some(DiagnosticCode::MechanismModalUncoupledEstimate)),
+            "a two-body lumped solve must carry the uncoupled-estimate Warning; \
+             got {diagnostics:?}"
+        );
+
+        let (n_modes, diagnostics) = completed_mechanism_modal(
+            mech(),
+            modal_options(vec![("n_modes".into(), Value::Int(2))]),
+        );
+        assert_eq!(n_modes, 2, "n_modes = 2 keeps both physical modes");
+        assert!(
+            !diagnostics
+                .iter()
+                .any(|d| d.code == Some(DiagnosticCode::MechanismModalNModesTruncated)),
+            "nothing was truncated, so no truncation note; got {diagnostics:?}"
+        );
+    }
+
+    /// S15 ι: a body on a rigid joint has zero lumped stiffness, so its mode
+    /// sits at 0 Hz and the solve warns with `MechanismModalRigidBodyMode`.
+    #[test]
+    fn mechanism_modal_rigid_joint_warns_with_its_code() {
+        let (_, diagnostics) = completed_mechanism_modal(
+            one_body_mechanism(mass_props_solid(0.5), rigid_joint()),
+            modal_options(vec![]),
+        );
+        assert!(
+            diagnostics.iter().any(|d| d.severity == Severity::Warning
+                && d.code == Some(DiagnosticCode::MechanismModalRigidBodyMode)),
+            "a rigid-joint body must raise the coded rigid-body Warning; got {diagnostics:?}"
         );
     }
 
@@ -13178,7 +13266,7 @@ mod tests {
             }
         }
 
-        const CODE: &str = "W_MechanismModalUnsupportedDamping";
+        const CODE: DiagnosticCode = DiagnosticCode::MechanismModalUnsupportedDamping;
 
         // ── Case A: a descriptor this trampoline does not implement ──────────
         {
@@ -13200,12 +13288,12 @@ mod tests {
 
             let coded: Vec<&Diagnostic> = diagnostics
                 .iter()
-                .filter(|d| d.severity == Severity::Warning && d.message.contains(CODE))
+                .filter(|d| d.severity == Severity::Warning && d.code == Some(CODE))
                 .collect();
             assert_eq!(
                 coded.len(),
                 1,
-                "Case A: expected exactly one {CODE} Warning; got {diagnostics:?}",
+                "Case A: expected exactly one {CODE:?} Warning; got {diagnostics:?}",
             );
 
             // The author must be able to locate the dropped intent, so the
@@ -13267,9 +13355,9 @@ mod tests {
                 let mech = one_body_mechanism(mass_props_solid(0.5), flexure_joint(1_000.0));
                 let (_data, diagnostics) = run(mech, options);
                 assert!(
-                    !diagnostics.iter().any(|d| d.message.contains(CODE)),
+                    !diagnostics.iter().any(|d| d.code == Some(CODE)),
                     "Case B/{label}: a supported damping descriptor must emit no \
-                     {CODE} diagnostic; got {diagnostics:?}",
+                     {CODE:?} diagnostic; got {diagnostics:?}",
                 );
             }
         }
@@ -13438,12 +13526,12 @@ mod tests {
             // rather than two codes to learn.
             let coded: Vec<&Diagnostic> = diagnostics
                 .iter()
-                .filter(|d| d.severity == Severity::Warning && d.message.contains(CODE))
+                .filter(|d| d.severity == Severity::Warning && d.code == Some(CODE))
                 .collect();
             assert_eq!(
                 coded.len(),
                 1,
-                "Case D: expected exactly one {CODE} Warning; got {diagnostics:?}",
+                "Case D: expected exactly one {CODE:?} Warning; got {diagnostics:?}",
             );
             assert!(
                 coded[0].message.contains("MaterialDamping"),
