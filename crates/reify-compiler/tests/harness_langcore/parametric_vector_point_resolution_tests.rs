@@ -346,16 +346,14 @@ structure def UseArity {
 
 /// When a `structure def Vector3 {}` is declared in the same module,
 /// `Vector3<Force, Length>` fails the `resolve_parameterized_builtin_type` arm's
-/// `type_args.len() == 1` guard, but is then caught by the task-4603-γ
-/// structure-with-args arm (since `Vector3 ∈ structure_names && type_args non-empty`)
-/// and resolved to `Type::Applied { name: "Vector3", args: [Scalar<Force>, Scalar<Length>] }`.
-///
-/// The arity check (added in step-6 of task-4603-γ via `phase_pending_bound_checks`)
-/// also fires a `TypeArgArity` diagnostic because `structure def Vector3 {}` is
-/// non-generic (0 type_params) but received 2 args.  The resolution itself is still
-/// correct (`Applied` rather than the pre-γ `StructureRef`).
+/// arity, but is then caught by the task-4603-γ structure-with-args arm (since
+/// `Vector3` is a structure and `type_args` is non-empty), which binds the args
+/// against the structure's declared parameters (task 9358 α₁): `structure def
+/// Vector3 {}` is non-generic (0 type_params) but received 2 args, so it is one
+/// coded `TypeArgArity` error and the cell is `Type::Error` (anti-cascade), never
+/// the pre-γ silent `StructureRef`.
 #[test]
-fn vector3_two_type_args_resolves_applied_and_emits_arity_when_user_structure_exists() {
+fn vector3_two_type_args_is_one_arity_error_when_user_structure_exists() {
     use reify_core::diagnostics::DiagnosticCode;
     let module = compile_with_stdlib_helper(ARITY_MISMATCH_USER_STRUCTURE_SOURCE);
 
@@ -372,40 +370,37 @@ fn vector3_two_type_args_resolves_applied_and_emits_arity_when_user_structure_ex
         .expect("v must exist")
         .cell_type
         .clone();
-    let expected = Type::Applied {
-        name: "Vector3".into(),
-        args: vec![
-            Type::Scalar {
-                dimension: DimensionVector::FORCE,
-            },
-            Type::Scalar {
-                dimension: DimensionVector::LENGTH,
-            },
-        ],
-    };
-    assert_eq!(cell_type, expected, "UseArity::v — expected {:?}", expected);
+    assert_eq!(
+        cell_type,
+        Type::Error,
+        "UseArity::v — an arity error poisons the cell (anti-cascade)"
+    );
 
     // Arity diagnostic: 2 args given to non-generic structure (0 params).
     let arity_errs: Vec<_> = module
         .diagnostics
         .iter()
-        .filter(|d| d.code == Some(DiagnosticCode::TypeArgArity))
+        .filter(|d| {
+            d.code == Some(DiagnosticCode::TypeArgArity)
+                && d.message
+                    == "E_TYPE_ARG_ARITY: structure 'Vector3' expects 0 type argument(s), got 2"
+        })
         .collect();
-    assert!(
-        !arity_errs.is_empty(),
+    assert_eq!(
+        arity_errs.len(),
+        1,
         "Vector3<Force, Length> (2 args vs 0 params on user structure) must emit TypeArgArity; \
          diagnostics: {:?}",
         module.diagnostics
     );
 }
 
-/// Parallel to `vector3_two_type_args_resolves_applied_and_emits_arity_when_user_structure_exists`
+/// Parallel to `vector3_two_type_args_is_one_arity_error_when_user_structure_exists`
 /// for `Point3`: with `structure def Point3 {}` in scope, `Point3<Force, Length>` is
-/// caught by the γ structure-with-args arm and resolves to
-/// `Type::Applied { name: "Point3", args: [Scalar<Force>, Scalar<Length>] }`, and
-/// the arity check fires `TypeArgArity` (2 args vs 0 params).
+/// caught by the γ structure-with-args arm, which reports one coded `TypeArgArity`
+/// error (2 args vs 0 params) and poisons the cell with `Type::Error`.
 #[test]
-fn point3_two_type_args_resolves_applied_and_emits_arity_when_user_structure_exists() {
+fn point3_two_type_args_is_one_arity_error_when_user_structure_exists() {
     use reify_core::diagnostics::DiagnosticCode;
     let module = compile_with_stdlib_helper(ARITY_MISMATCH_USER_STRUCTURE_SOURCE);
 
@@ -422,27 +417,25 @@ fn point3_two_type_args_resolves_applied_and_emits_arity_when_user_structure_exi
         .expect("p must exist")
         .cell_type
         .clone();
-    let expected = Type::Applied {
-        name: "Point3".into(),
-        args: vec![
-            Type::Scalar {
-                dimension: DimensionVector::FORCE,
-            },
-            Type::Scalar {
-                dimension: DimensionVector::LENGTH,
-            },
-        ],
-    };
-    assert_eq!(cell_type, expected, "UseArity::p — expected {:?}", expected);
+    assert_eq!(
+        cell_type,
+        Type::Error,
+        "UseArity::p — an arity error poisons the cell (anti-cascade)"
+    );
 
     // Arity diagnostic: 2 args given to non-generic structure (0 params).
     let arity_errs: Vec<_> = module
         .diagnostics
         .iter()
-        .filter(|d| d.code == Some(DiagnosticCode::TypeArgArity))
+        .filter(|d| {
+            d.code == Some(DiagnosticCode::TypeArgArity)
+                && d.message
+                    == "E_TYPE_ARG_ARITY: structure 'Point3' expects 0 type argument(s), got 2"
+        })
         .collect();
-    assert!(
-        !arity_errs.is_empty(),
+    assert_eq!(
+        arity_errs.len(),
+        1,
         "Point3<Force, Length> (2 args vs 0 params on user structure) must emit TypeArgArity; \
          diagnostics: {:?}",
         module.diagnostics

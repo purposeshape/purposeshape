@@ -421,24 +421,29 @@ fn generic_shadowing_enum_omitted_obligation_emits_the_obligation_error() {
     );
 }
 
-/// An APPLIED explicit member, `Appearance<Length>`, lowers to `Type::Applied`,
-/// which never meets a structure obligation, so it draws the obligation Error
-/// and is not routed to the bare-name arity check. Only the obligation
-/// diagnostic is counted: the applied annotation also draws a spurious
-/// TypeArgArity Error checked against the prelude structure, a defect owned by
-/// #11977, which can then use [`assert_obligation_shape`].
+/// An APPLIED explicit member, `Appearance<Length>`, is resolved against the
+/// prelude structure `Appearance` (the structure arm runs before any enum arm),
+/// which takes no type arguments: one coded `E_TYPE_ARG_ARITY` structure error,
+/// a defect owned by #11977. The binder poisons the member's type with
+/// `Type::Error` (anti-cascade, task 9358 α₁), so no obligation Error co-fires
+/// and the applied form never takes the bare-name arity check. Errors are
+/// matched by message, since conformance re-resolves a member's annotation and
+/// repeats its arity Error (#11978). #11977 resolves the applied form as the
+/// enum, after which it draws the obligation Error again.
 #[test]
-fn generic_shadowing_enum_applied_member_emits_the_obligation_error() {
-    let (source, module) = generic_shadow(
+fn generic_shadowing_enum_applied_member_is_the_structure_arity_error() {
+    let (_source, module) = generic_shadow(
         "shadow_generic_applied",
         "param appearance : Appearance<Length>",
     );
-    assert_obligation_error_shape(
-        &module,
-        single_obligation_diagnostic(&module),
-        &source,
-        &VISUAL_OBLIGATION_WORDS,
-        "enum Appearance",
+    let errors = errors(&module.diagnostics);
+    assert!(
+        !errors.is_empty() && errors.iter().all(|d| {
+            d.code == Some(DiagnosticCode::TypeArgArity)
+                && d.message
+                    == "E_TYPE_ARG_ARITY: structure 'Appearance' expects 0 type argument(s), got 1"
+        }),
+        "every Error must be the structure arity Error; got: {errors:?}"
     );
     let bare_arity: Vec<_> = module
         .diagnostics

@@ -2739,13 +2739,15 @@ mod parametric_alias_entity_body_use_site {
         UseSiteCase {
             // Dropping the arguments does not merely lose information, it
             // disables the checks that read them: with no `Type::Applied` node
-            // there is nothing for `entities_phase`'s arity walk to inspect.
+            // there is nothing for the arity rule to inspect.
             label: "structure def carrying the WRONG number of type args",
             measured_before_fix: "SILENTLY WRONG on this branch — StructureRef(\"Box2\"), errs=[]",
             decls: GENERIC_STRUCTURE,
             body: "Box2<T, T>",
             direct: "Box2<Real, Real>",
-            expect_shared_error: Some("wrong number of type arguments for 'Box2'"),
+            expect_shared_error: Some(
+                "E_TYPE_ARG_ARITY: structure 'Box2' expects 1 type argument(s), got 2",
+            ),
         },
         UseSiteCase {
             // A NON-generic entity handed an argument is the same arity
@@ -2755,7 +2757,9 @@ mod parametric_alias_entity_body_use_site {
             decls: OCCURRENCE,
             body: "Oq<T>",
             direct: "Oq<Real>",
-            expect_shared_error: Some("wrong number of type arguments for 'Oq'"),
+            expect_shared_error: Some(
+                "E_TYPE_ARG_ARITY: structure 'Oq' expects 0 type argument(s), got 1",
+            ),
         },
         UseSiteCase {
             // Trait type-arguments are not a language feature at all (#5049 α),
