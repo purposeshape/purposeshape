@@ -392,7 +392,7 @@ fn geometry_query_call_oracle_agrees_with_geometry_query_names_family() {
     let geometry_query_names = to_set(reify_compiler::GEOMETRY_QUERY_NAMES);
 
     // (a) the recognized set at arity 1 is exactly the 4 whole-handle queries.
-    let query_call_set = recognized(crate::geometry_ops::is_geometry_query_call, &universe, 1);
+    let query_call_set = recognized(crate::geometry_ops::query::is_geometry_query_call, &universe, 1);
     let expected = to_set(&["area", "bounding_box", "centroid", "volume"]);
     assert_eq!(
         query_call_set, expected,
@@ -414,7 +414,7 @@ fn geometry_query_call_oracle_agrees_with_geometry_query_names_family() {
     for name in &expected {
         for &bad_arity in &[0usize, 2, 3] {
             assert!(
-                !crate::geometry_ops::is_geometry_query_call(&call_expr(name, bad_arity)),
+                !crate::geometry_ops::query::is_geometry_query_call(&call_expr(name, bad_arity)),
                 "{name:?} must not be recognized by is_geometry_query_call at arity \
                  {bad_arity} (only arity 1 is the whole-handle-query shape)"
             );
@@ -458,7 +458,7 @@ fn geometry_query_call_oracle_agrees_with_geometry_query_names_family() {
 #[test]
 fn geometry_consumer_call_oracle_two_direction_agreement() {
     let universe = all_family_names();
-    let consumer_set = recognized(crate::geometry_ops::is_geometry_consumer_call, &universe, 1);
+    let consumer_set = recognized(crate::geometry_ops::query::is_geometry_consumer_call, &universe, 1);
 
     // The recognized set is exactly the documented 22 names.
     let expected = to_set(&[
@@ -531,7 +531,7 @@ fn geometry_consumer_call_oracle_two_direction_agreement() {
     // GEOMETRY_FUNCTION_NAMES constructors are never consumers.
     for ctor in ["box", "cylinder", "union"] {
         assert!(
-            !crate::geometry_ops::is_geometry_consumer_call(&call_expr(ctor, 1)),
+            !crate::geometry_ops::query::is_geometry_consumer_call(&call_expr(ctor, 1)),
             "{ctor:?} is a GEOMETRY_FUNCTION_NAMES constructor and must not be \
              recognized as a geometry consumer"
         );
@@ -644,7 +644,7 @@ fn topology_selector_eval_recognition_agrees_with_selector_names_family() {
 
     // The kernel-bearing selector names is_geometry_consumer_call recognizes
     // — the subset of its 22 names that are selectors, not queries.
-    let consumer_set = recognized(crate::geometry_ops::is_geometry_consumer_call, &universe, 1);
+    let consumer_set = recognized(crate::geometry_ops::query::is_geometry_consumer_call, &universe, 1);
     let kernel_bearing_selector_subset: BTreeSet<String> = consumer_set
         .intersection(&selector_names)
         .cloned()
@@ -718,14 +718,14 @@ fn non_geometry_families_are_disjoint_from_eval_geometry_oracles() {
     ];
 
     for (family_name, family) in non_geometry_families {
-        let query_hits = recognized(crate::geometry_ops::is_geometry_query_call, family, 1);
+        let query_hits = recognized(crate::geometry_ops::query::is_geometry_query_call, family, 1);
         assert!(
             query_hits.is_empty(),
             "{family_name} member(s) {query_hits:?} recognized by is_geometry_query_call \
              — a {family_name} name must never masquerade as a whole-handle geometry query"
         );
 
-        let consumer_hits = recognized(crate::geometry_ops::is_geometry_consumer_call, family, 1);
+        let consumer_hits = recognized(crate::geometry_ops::query::is_geometry_consumer_call, family, 1);
         assert!(
             consumer_hits.is_empty(),
             "{family_name} member(s) {consumer_hits:?} recognized by \

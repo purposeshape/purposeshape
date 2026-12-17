@@ -74,7 +74,7 @@ fn reify_eval_unmasked_rows_are_allow_listed() {
             "parse_cargo_lock_packages",
         ),
         (
-            "crates/reify-eval/src/geometry_ops.rs",
+            "crates/reify-eval/src/geometry_ops/query.rs",
             "gate_query_capability",
         ),
     ]);

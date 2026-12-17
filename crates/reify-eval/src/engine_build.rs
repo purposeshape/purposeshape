@@ -11223,7 +11223,7 @@ impl Engine {
     /// `eval_expr` path. Cells whose `default_expr` is `None` or whose
     /// dispatch returns `None` (literal arg, unresolvable cell-member name,
     /// non-helper function call) are left untouched — see
-    /// [`crate::geometry_ops::try_eval_conformance_query`]'s `None`-return
+    /// [`crate::geometry_ops::query::try_eval_conformance_query`]'s `None`-return
     /// contract.
     ///
     /// Called once per template from `build` / `build_snapshot` and
@@ -11252,7 +11252,7 @@ impl Engine {
                 Some(e) => e,
                 None => continue,
             };
-            if let Some(value) = crate::geometry_ops::try_eval_conformance_query(
+            if let Some(value) = crate::geometry_ops::query::try_eval_conformance_query(
                 default_expr,
                 &template.trait_bounds,
                 named_steps,
@@ -11534,7 +11534,7 @@ impl Engine {
         }
         // (a) whole-handle geometry query (volume/area/centroid/bounding_box,
         //     incl. the nested operand-cell case). Read-only kernel access.
-        if let Some(value) = crate::geometry_ops::try_eval_geometry_query(
+        if let Some(value) = crate::geometry_ops::query::try_eval_geometry_query(
             default_expr,
             named_steps,
             &OpEnv::new(values, functions, meta_map),
@@ -11576,7 +11576,7 @@ impl Engine {
         //     before resolution. Mirrors the placement of
         //     `Engine::post_process_feature_accessor` in `run_post_processes`
         //     (after the topology-selector-family passes).
-        if let Some(value) = crate::geometry_ops::try_eval_feature_accessor(
+        if let Some(value) = crate::geometry_ops::query::try_eval_feature_accessor(
             default_expr,
             values,
             table,
@@ -11595,7 +11595,7 @@ impl Engine {
     /// Sibling to `post_process_conformance_queries` /
     /// `post_process_body_mass_props`. For each `ValueCellDecl` whose
     /// `default_expr` is a recognised geometry-query call,
-    /// [`crate::geometry_ops::try_eval_geometry_query`] resolves the handle and
+    /// [`crate::geometry_ops::query::try_eval_geometry_query`] resolves the handle and
     /// dispatches to the kernel, writing the typed `Value` (`Scalar<Volume>` /
     /// `Scalar<Area>` / `Point3<Length>` / `BoundingBox`) into `values`,
     /// overwriting the `Value::Undef` left by the pure `eval_expr` path (these
@@ -11635,7 +11635,7 @@ impl Engine {
                 Some(e) => e,
                 None => continue,
             };
-            if let Some(value) = crate::geometry_ops::try_eval_geometry_query(
+            if let Some(value) = crate::geometry_ops::query::try_eval_geometry_query(
                 default_expr,
                 named_steps,
                 &OpEnv::new(values, functions, meta_map),
@@ -11654,7 +11654,7 @@ impl Engine {
     /// collect-nothing / insert-in-place loop shape (`feature()` issues no
     /// kernel query, so there is no borrow hazard to avoid). For each
     /// `ValueCellDecl` whose `default_expr` is a `feature(...)` call,
-    /// [`crate::geometry_ops::try_eval_feature_accessor`] resolves the arg's
+    /// [`crate::geometry_ops::query::try_eval_feature_accessor`] resolves the arg's
     /// handle — a `table`-recorded sub-shape wins, else the handle's
     /// realization — and writes the resulting `Value::Feature(_)` into
     /// `values`, overwriting the `Value::Undef` left by the pure `eval_expr`
@@ -11678,7 +11678,7 @@ impl Engine {
                 Some(e) => e,
                 None => continue,
             };
-            if let Some(value) = crate::geometry_ops::try_eval_feature_accessor(
+            if let Some(value) = crate::geometry_ops::query::try_eval_feature_accessor(
                 default_expr,
                 values,
                 table,
@@ -12036,7 +12036,7 @@ impl Engine {
     /// that is still `Undef` at its scoped id, this rescopes the child cell's
     /// `default_expr` onto the instance, then dispatches the rescoped
     /// expression exactly like the per-DEF fold
-    /// ([`crate::geometry_ops::try_eval_geometry_query`]):
+    /// ([`crate::geometry_ops::query::try_eval_geometry_query`]):
     ///
     ///   - A rescoped geometry-query leaf's arg (e.g.
     ///     `ValueRef("<parent>.<sub>", "geometry")`) resolves through
@@ -12096,7 +12096,7 @@ impl Engine {
         }
 
         for (scoped_id, rescoped_expr) in candidates {
-            if let Some(value) = crate::geometry_ops::try_eval_geometry_query(
+            if let Some(value) = crate::geometry_ops::query::try_eval_geometry_query(
                 &rescoped_expr,
                 named_steps,
                 &OpEnv::new(values, functions, meta_map),
@@ -12332,7 +12332,7 @@ impl Engine {
                 continue;
             }
             // Fold geometry-query leaves so fits_build_volume receives concrete BBoxes.
-            let folded = crate::geometry_ops::rewrite_geometry_queries(
+            let folded = crate::geometry_ops::query::rewrite_geometry_queries(
                 expr,
                 named_steps,
                 kernel,

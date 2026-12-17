@@ -696,11 +696,6 @@ crates/reify-eval/src/freshness_walk.rs :: dirty.rs:49
 crates/reify-eval/src/freshness_walk.rs :: freshness_walk.rs:130
 crates/reify-eval/src/freshness_walk.rs :: freshness_walk.rs:131
 crates/reify-eval/src/freshness_walk.rs :: freshness_walk.rs:171
-crates/reify-eval/src/geometry_ops.rs :: engine_build.rs:1802
-crates/reify-eval/src/geometry_ops.rs :: engine_build.rs:3165
-crates/reify-eval/src/geometry_ops.rs :: geometry_ops.rs:5314
-crates/reify-eval/src/geometry_ops.rs :: reify-kernel-occt/src/lib.rs:2519
-crates/reify-eval/src/geometry_ops/tests.rs :: engine_build.rs:3165
 crates/reify-eval/src/geometry_ops/tests.rs :: geometry_modify.rs:1005
 crates/reify-eval/src/geometry_ops/tests.rs :: geometry_ops.rs:1399
 crates/reify-eval/src/geometry_ops/tests.rs :: geometry_ops.rs:1909
