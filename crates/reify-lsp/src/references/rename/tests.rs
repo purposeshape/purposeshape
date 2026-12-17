@@ -1138,38 +1138,242 @@ fn prepare_rename_refuses_a_member_name_inside_a_comment() {
     assert_eq!(prepare_rename(source, &parsed, pos), None);
 }
 
-// --- task #12003: a trait-inherited member is neither referenced nor renamed ---
+// --- task #12003, #12176: a trait-inherited member is referenced and renamed
+// with its trait ---
+
+/// Assert that `source` compiles with no Error diagnostic.
+fn assert_compiles_clean(source: &str, label: &str) {
+    let parsed = reify_compiler::parse_with_stdlib(source, ModulePath::single("test"));
+    assert!(
+        parsed.errors.is_empty(),
+        "{label}: must parse clean, got {:?}\n--- source ---\n{source}",
+        parsed.errors
+    );
+    let module = reify_compiler::compile_with_stdlib_checked(
+        &parsed,
+        &reify_constraints::SimpleConstraintChecker,
+    );
+    let errors: Vec<_> = module
+        .diagnostics
+        .iter()
+        .filter(|d| d.severity == reify_core::Severity::Error)
+        .map(|d| &d.message)
+        .collect();
+    assert!(
+        errors.is_empty(),
+        "{label}: must compile, got {errors:?}\n--- source ---\n{source}"
+    );
+}
+
+/// The LSP ranges of `spans` in `source`, in order.
+fn ranges_of(source: &str, spans: &[reify_core::SourceSpan]) -> Vec<Range> {
+    spans
+        .iter()
+        .map(|&span| span_to_range(source, span))
+        .collect()
+}
 
 #[test]
-fn an_inherited_trait_member_is_neither_referenced_nor_renamed() {
-    // S inherits `x` from T. Its uses span T's body (`constraint x > 0.0`) and
-    // every conformer, which a unit-confined reference set cannot hold, so
-    // every producer refuses rather than rename T's declaration and leave T's
-    // own use stale. Cross-file, the use must not home on the same-named
-    // `fn x` either.
+fn an_inherited_trait_member_is_referenced_and_renamed_with_its_trait() {
+    // S inherits `x` from T, so its use names T's member: the set is T's
+    // declaration, T's own use and S's use, on the single-file and the
+    // cross-file path alike, and never the same-named `fn x`.
     let source = "fn x(a: Real) -> Real { a }\ntrait T {\n    param x : Real = 0.5\n    constraint x > 0.0\n}\nstructure def S : T {\n    let y = x\n}";
+    let renamed = "fn x(a: Real) -> Real { a }\ntrait T {\n    param width : Real = 0.5\n    constraint width > 0.0\n}\nstructure def S : T {\n    let y = width\n}";
     let parsed = parse_clean_fixture(source);
     let uri = Url::parse("file:///test.ri").unwrap();
-    let use_site = source.find("let y = x").unwrap() + "let y = ".len();
-    let pos = offset_to_position(source, use_site as u32);
-    assert_all_producers_refuse(source, &parsed, pos, "on a trait-inherited member");
-    let no_import = |_: &str| None;
+    // 0 `fn x`, 1 T's param, 2 T's constraint, 3 S's use.
+    let sites = crate::test_fixtures::word_occurrences(source, "x");
+    let expected: Vec<_> = [1, 2, 3].map(|n| span_of(sites[n], "x")).to_vec();
+    let pos = offset_to_position(source, sites[3] as u32);
+
+    let refset =
+        collect_references(source, &parsed, pos, true).expect("an inherited use is referenced");
+    assert_eq!(refset.references, expected);
+    assert_eq!(refset.declaration, expected[0]);
+    assert_eq!(refset.kind, RefSymbolKind::Param);
     assert_eq!(
-        crate::references::compute_references_cross_file(
-            source,
-            &parsed,
-            &uri,
-            pos,
-            true,
-            &[],
-            &no_import
-        ),
-        None,
-        "cross-file references must not home an inherited member on `fn x`"
+        renamed_buffer(source, &parsed, sites[3], "width"),
+        renamed,
+        "the rename edits T's declaration, T's use and S's use, never `fn x`"
     );
-    assert!(
+
+    let no_import = |_: &str| None;
+    let cross = crate::references::compute_references_cross_file(
+        source,
+        &parsed,
+        &uri,
+        pos,
+        true,
+        &[],
+        &no_import,
+    )
+    .expect("cross-file references answer an inherited use");
+    assert!(cross.iter().all(|location| location.uri == uri));
+    assert_eq!(
+        cross
+            .iter()
+            .map(|location| location.range)
+            .collect::<Vec<_>>(),
+        ranges_of(source, &expected),
+        "cross-file references must equal the single-file set"
+    );
+
+    let target =
         crate::references::prepare_rename_cross_file(source, &parsed, &uri, pos, &no_import)
-            .is_none(),
-        "cross-file prepare_rename must refuse a trait-inherited member"
+            .expect("cross-file prepare_rename admits an inherited use");
+    assert_eq!(target.placeholder, "x");
+    assert_eq!(target.range, span_to_range(source, expected[2]));
+
+    let mut changes = crate::references::compute_rename_cross_file(
+        source,
+        &parsed,
+        &uri,
+        pos,
+        "width",
+        &[],
+        &no_import,
+    )
+    .expect("cross-file rename admits an inherited use")
+    .changes
+    .expect("changes present");
+    let edits = changes.remove(&uri).expect("edits for the primary uri");
+    assert!(
+        changes.is_empty(),
+        "no other document is edited: {changes:?}"
     );
+    assert_eq!(apply_edits(source, &edits), renamed);
+}
+
+// --- task #12176: a trait member's set spans its same-file conformers ---
+
+/// T's `x` is used in T, in a refining trait R, in S through R, in an
+/// occurrence O and in a purpose-nested structure N. S's lambda `|x|` and the
+/// non-conforming Plain's own `param x` are other bindings.
+const HIERARCHY_SOURCE: &str = "\
+trait T {
+    param x : Real = 0.5
+    constraint x > 0.0
+}
+trait R : T {
+    let r = x * 2.0
+}
+structure def S : R {
+    let y = x
+    let f = |x| x * 3.0
+}
+occurrence def O : T {
+    let z = x
+}
+purpose P(subject : Structure) {
+    structure def N : T {
+        let w = x
+    }
+    minimize subject.mass
+}
+structure Plain {
+    param x : Real = 9.0
+    let q = x
+}";
+
+/// [`HIERARCHY_SOURCE`] with T's `x` renamed to `width` across the hierarchy.
+const HIERARCHY_RENAMED: &str = "\
+trait T {
+    param width : Real = 0.5
+    constraint width > 0.0
+}
+trait R : T {
+    let r = width * 2.0
+}
+structure def S : R {
+    let y = width
+    let f = |x| x * 3.0
+}
+occurrence def O : T {
+    let z = width
+}
+purpose P(subject : Structure) {
+    structure def N : T {
+        let w = width
+    }
+    minimize subject.mass
+}
+structure Plain {
+    param x : Real = 9.0
+    let q = x
+}";
+
+#[test]
+fn a_trait_members_rename_reaches_every_same_file_conformer() {
+    let source = HIERARCHY_SOURCE;
+    let parsed = parse_clean_fixture(source);
+    assert_compiles_clean(source, "the hierarchy fixture");
+    // 0 T's decl, 1 T's constraint, 2 R's use, 3 S's use (through R), 4 the
+    // lambda param, 5 the lambda body, 6 O's use, 7 N's use, 8 Plain's param,
+    // 9 Plain's use.
+    let sites = crate::test_fixtures::word_occurrences(source, "x");
+    assert_eq!(sites.len(), 10, "the fixture holds ten whole-word `x`");
+    let token = |n: usize| span_of(sites[n], "x");
+    let in_set = [0, 1, 2, 3, 6, 7];
+    let expected: Vec<_> = in_set.map(token).to_vec();
+
+    for start in in_set {
+        let at = sites[start];
+        let pos = offset_to_position(source, at as u32);
+        let ctx = format!("from occurrence {start}");
+
+        let with_decl = collect_references(source, &parsed, pos, true)
+            .unwrap_or_else(|| panic!("{ctx}: references answer"));
+        assert_eq!(with_decl.references, expected, "{ctx}: references");
+        assert_eq!(with_decl.kind, RefSymbolKind::Param, "{ctx}: kind");
+        assert_eq!(with_decl.declaration, token(0), "{ctx}: declaration");
+
+        let without_decl = collect_references(source, &parsed, pos, false)
+            .unwrap_or_else(|| panic!("{ctx}: references answer"));
+        assert_eq!(
+            without_decl.references,
+            expected[1..],
+            "{ctx}: references without the declaration"
+        );
+
+        let highlights = compute_document_highlights(source, &parsed, pos)
+            .unwrap_or_else(|| panic!("{ctx}: highlights answer"));
+        assert_eq!(
+            highlights.iter().map(|h| h.range).collect::<Vec<_>>(),
+            ranges_of(source, &expected),
+            "{ctx}: highlights"
+        );
+
+        let target = prepare_rename(source, &parsed, pos)
+            .unwrap_or_else(|| panic!("{ctx}: prepare_rename admits"));
+        assert_eq!(target.placeholder, "x", "{ctx}: placeholder");
+        assert_eq!(
+            target.range,
+            span_to_range(source, token(start)),
+            "{ctx}: the token under the cursor"
+        );
+
+        let buffer = renamed_buffer(source, &parsed, at, "width");
+        assert_eq!(buffer, HIERARCHY_RENAMED, "{ctx}: renamed buffer");
+        assert_compiles_clean(&buffer, &format!("{ctx}: the renamed buffer"));
+    }
+
+    // The set is the cursor's own resolution rule: an occurrence is in it
+    // exactly when the cursor resolves it to T's declaration.
+    for (n, &at) in sites.iter().enumerate() {
+        let resolves_to_t = match crate::cursor::resolve_cursor(&parsed, source, at) {
+            crate::cursor::CursorTarget::ValueUse {
+                binding:
+                    crate::cursor::ValueBinding::Local(binding)
+                    | crate::cursor::ValueBinding::Inherited(binding),
+                token: _,
+            } => binding.decl_token == token(0),
+            _ => false,
+        };
+        assert_eq!(
+            expected.contains(&token(n)),
+            resolves_to_t,
+            "occurrence {n}: set membership must match the cursor's resolution"
+        );
+    }
 }
