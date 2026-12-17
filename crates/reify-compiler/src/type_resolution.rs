@@ -3888,9 +3888,16 @@ enum DimSlotClass<'a> {
 /// one classifier for every [`SlotKind::Quantity`] row on both paths (task ε).
 ///
 /// At a use site (`sigma` is `None`) a bare `Named` arg is checked by its own
-/// name. In an alias body (`sigma` is the body's binding) a bare arg is
-/// checked only when the body binds it to `Type::TypeParam(n)`, and then `n`,
-/// a use-site name, is what is checked against `rctx`'s use-site parameters.
+/// name. In an alias body (`sigma` is the body's binding) a bare arg is a
+/// parameter only when the body binds it to one:
+///
+/// - bound to `Type::TypeParam(n)`, it is checked by `n`, a use-site name,
+///   against `rctx`'s use-site parameters;
+/// - bound to `Type::ScalarParam(n)`, which an outer alias binds when it passes
+///   a dimension-kinded `n` through a dimension slot of its own
+///   (`type W<P> = A<Scalar<P>>`), it is `DimParam(n)`: that form is only ever
+///   built for a dimension-kinded parameter, so nothing is left to check.
+///
 /// A name the body does not bind is `Concrete`: a body never sees a use-site
 /// parameter it was not handed (hygiene).
 fn classify_dim_slot<'a>(
@@ -3912,6 +3919,7 @@ fn classify_dim_slot<'a>(
         None => n.as_str(),
         Some(sigma) => match sigma.get(n.as_str()) {
             Some(Type::TypeParam(bound)) => bound.as_str(),
+            Some(Type::ScalarParam(bound)) => return DimSlotClass::DimParam(bound),
             _ => return DimSlotClass::Concrete,
         },
     };
@@ -5840,6 +5848,21 @@ mod tests {
             assert!(
                 diags.is_empty(),
                 "`{}`: Q := L must be clean, got {diags:?}",
+                row.name
+            );
+
+            // Bound to L's ScalarParam form, as an outer alias that passed L
+            // through its own dimension slot binds it: the same ScalarParam form.
+            let sigma = HashMap::from([("Q".to_string(), Type::ScalarParam("L".to_string()))]);
+            let (ty, diags) = in_body(&sigma, &body_args);
+            assert_eq!(
+                ty, direct,
+                "`{}`: Q := ScalarParam(L) must resolve like `{}<L>`",
+                row.name, row.name
+            );
+            assert!(
+                diags.is_empty(),
+                "`{}`: Q := ScalarParam(L) must be clean, got {diags:?}",
                 row.name
             );
 

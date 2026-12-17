@@ -607,7 +607,31 @@ fn dim_kinded_param_through_generic_alias_matches_direct_spelling() {
         "nested alias: expected no Error diagnostics, got: {errors:?}"
     );
     let expected = Type::vec3(scalar_param());
+    assert_eq!(
+        param_and_return(&module, "f"),
+        (expected.clone(), expected.clone())
+    );
+
+    // `W` passes `P` through `Scalar`'s dimension slot, so `A`'s body sees `Q`
+    // bound to the ScalarParam form. The param use resolves as the concrete
+    // `W<Length>` does: to the `Vector3` of its dimension.
+    let through_scalar = "type A<Q> = Vector3<Q>\n\
+                          type W<P> = A<Scalar<P>>\n\
+                          fn f<L: Dimension>(v: W<L>) -> W<L> { v }\n\
+                          fn g(v: W<Length>) -> W<Length> { v }\n\
+                          fn h(v: Vector3<Length>) -> Vector3<Length> { v }\n";
+    let module = compile_source(through_scalar);
+    let errors = error_codes_and_messages(&module);
+    assert!(
+        errors.is_empty(),
+        "alias nested through Scalar: expected no Error diagnostics, got: {errors:?}"
+    );
     assert_eq!(param_and_return(&module, "f"), (expected.clone(), expected));
+    assert_eq!(
+        param_and_return(&module, "g"),
+        param_and_return(&module, "h"),
+        "the concrete nesting resolves to the direct `Vector3<Length>`"
+    );
 }
 
 /// `type A<Q> = Vector3<Q>` used as `A<T>` with a plain `T` emits exactly the
