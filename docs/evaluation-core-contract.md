@@ -720,17 +720,17 @@ structure def Pair {
 ```
 (checked)
 
-There is one realize node per instance, representation and tolerance class, as in the original design: `root/a/body/brep`, `root/a/body/mesh[class]`. Each reads its body's description and the settings it needs. The stored result is filed by content, so two pegs with equal descriptions share one shape and one mesh, each in the peg's own frame.
+There is a realize node per operation of a body's description that has operands, a primitive being made in its consumer's section, and a tessellate node per body, keyed by the tolerance class it reads: `root/a/body/brep`, `root/a/body/mesh`. Each reads its body's description and the settings it needs. The stored result is filed by content, so two pegs with equal descriptions share one shape and one mesh, each in the peg's own frame.
 
 The parent's displayable geometry is a node whose result is a list: (a, its transform), (b, its transform). Making it needs no kernel.
 
 - Add a third `Peg` with `w = 10mm` somewhere else: one more list entry. The shape and the mesh are found.
-- Move `b`: the list changes. No kernel work.
+- Move `b`: the parent's list changes, with no kernel work for the list. What reads `b`'s placed body (a measure of it, a parent's union) is made again; `b`'s own shape and mesh are found.
 - Change `b`'s `w`: one new shape, one new mesh. `root/b/body/brep` can start from the shape it made last time. `a` is untouched.
 
 Today both instance bodies carry the definition's label, and a sub with arguments is re-executed uncached.
 
-One thing this example does not settle. A parent operation such as `union(self.a.body, self.b.body)` reads the children's bodies. Today it gets them unplaced (run: the union of two pegs 100 mm apart has the volume of one). The spec's idiom places a child body by hand, with `translate(self.inner.body, ...)`, and does not say what happens when the sub has an `at`. Either answer fits the contract: placed, the parent's description contains the child's description and its transform. Which is right is a question for the geometry design.
+Inside the parent, `self.a.body` is `a`'s description under `a`'s `at` transform, and the parent's description holds it (Leo, 2026-12-16; Part C). Making it needs no kernel. A child with no `at` is placed by the identity, and its description is read unchanged. So `union(self.a.body, self.b.body)` has the volume of both pegs, 10000 mm³, where the built engine gives it the volume of `b` alone. The spec's idiom of placing a child body by hand with `translate(self.inner.body, ...)` moves an already placed body.
 
 Uses: the storage rule, 5.4, `previous`.
 
