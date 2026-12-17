@@ -772,11 +772,11 @@ structure def Asm {
 
 | Path | Expect |
 |---|---|
-| (compile) | error: the sub `a` gives an argument to `q`, which is not a parameter of `Plate`: `Plate` declares no `q` |
-| (compile) | error: the sub `b` gives an argument to `inner`, which is not a parameter of `Plate`: `inner` is a sub |
-| (compile) | error: the sub `c` gives an argument to `w`, which is not a parameter of `Plate`: `w` is a `let` |
-| (compile) | error: the sub `f` gives an argument to `s`, which is not a parameter of `Plate`: `s` is a typed `let` written `auto` |
-| (compile) | error: the sub `d` gives an argument to `q`, which is not a parameter of `Plate`, in its call form |
+| (compile) | error: `a`'s argument to `q`, which `Plate` does not declare; the message names the sub, the name and `Plate` |
+| (compile) | error: `b`'s argument to `inner`, which `Plate` declares as a sub; the message names the sub, the name and `Plate` |
+| (compile) | error: `c`'s argument to `w`, which `Plate` declares as a `let`; the message names the sub, the name and `Plate` |
+| (compile) | error: `f`'s argument to `s`, which `Plate` declares as a typed `let` written `auto`; the message names the sub, the name and `Plate` |
+| (compile) | error: `d`'s argument to `q` in its call form, which `Plate` does not declare; the message names the sub, the name and `Plate` |
 
 
 ---

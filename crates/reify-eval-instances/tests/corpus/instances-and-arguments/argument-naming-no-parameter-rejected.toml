@@ -6,21 +6,21 @@ answer_basis = "stated: each of `a`, `b`, `c`, `f` and `d` is one error naming t
 today = "the second output accepts the file: `Asm.a/arguments` answers undetermined, of class other (esc-10646-1)."
 
 [[expect]]
-compile_error = "the sub `a` gives an argument to `q`, which is not a parameter of `Plate`: `Plate` declares no `q`"
+compile_error = "`a`'s argument to `q`, which `Plate` does not declare; the message names the sub, the name and `Plate`"
 code = "SubArgumentNamesNoParameter"
 
 [[expect]]
-compile_error = "the sub `b` gives an argument to `inner`, which is not a parameter of `Plate`: `inner` is a sub"
+compile_error = "`b`'s argument to `inner`, which `Plate` declares as a sub; the message names the sub, the name and `Plate`"
 code = "SubArgumentNamesNoParameter"
 
 [[expect]]
-compile_error = "the sub `c` gives an argument to `w`, which is not a parameter of `Plate`: `w` is a `let`"
+compile_error = "`c`'s argument to `w`, which `Plate` declares as a `let`; the message names the sub, the name and `Plate`"
 code = "SubArgumentNamesNoParameter"
 
 [[expect]]
-compile_error = "the sub `f` gives an argument to `s`, which is not a parameter of `Plate`: `s` is a typed `let` written `auto`"
+compile_error = "`f`'s argument to `s`, which `Plate` declares as a typed `let` written `auto`; the message names the sub, the name and `Plate`"
 code = "SubArgumentNamesNoParameter"
 
 [[expect]]
-compile_error = "the sub `d` gives an argument to `q`, which is not a parameter of `Plate`, in its call form"
+compile_error = "`d`'s argument to `q` in its call form, which `Plate` does not declare; the message names the sub, the name and `Plate`"
 code = "SubArgumentNamesNoParameter"
