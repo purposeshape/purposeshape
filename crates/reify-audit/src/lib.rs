@@ -88,6 +88,9 @@ mod jcodemunch_ops;
 mod model;
 /// Crate-internal: the caller lookup P1 and P5 H2 share.
 pub(crate) mod caller_lookup;
+/// The working-tree fixture detector tests drive `check(...)` over.
+#[cfg(any(test, feature = "test-support"))]
+pub mod test_support;
 
 pub use git_ops::{
     EnumerationError, GitCommit, GitError, GitOps, RealGitOps, TrackedFiles, LOG_GREP_FORMAT,

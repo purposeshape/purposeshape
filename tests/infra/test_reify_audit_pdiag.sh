@@ -26,7 +26,7 @@
 #                    incidental property of the fixture.
 #
 # Design invariant (PRD §6.6): the per-file code-less census lives ONLY in
-# pdiag::live_counts, which BOTH the ratchet (pdiag::check) and the generator
+# pdiag::census_summary, which BOTH the ratchet (pdiag::check) and the generator
 # (src/bin/pdiag-baseline-gen.rs) call.  No count is re-derived in this bash
 # file — every scenario asserts on the binary's EXIT CODE, which is the same
 # High-severity count the merge gate consumes.

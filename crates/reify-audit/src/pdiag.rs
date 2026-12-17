@@ -776,12 +776,10 @@ const SCOPE_EXCLUDE_PREFIXES: &[&str] = &[
 ///    so `scan_file`'s block skip can never see the attribute from inside the
 ///    file it governs.
 ///
-/// `pub` because the manifest grammar leans on it: [`parse_baseline`] rejects a
-/// row this predicate refuses (no live scan could ever clear it), and the
-/// baseline tests drive that rule directly rather than waiting for a
-/// hand-edited manifest to exhibit it.
-// G-allow: pub for the cross-crate integration test tests/pdiag_baseline.rs, which drives this sweep-scope rule directly; production callers (parse_baseline, live_counts) are same-file, and the orphan audit counts only cross-file call sites
-pub fn is_swept_path(path: &str) -> bool {
+/// The manifest grammar leans on it: [`parse_baseline`] rejects a row this
+/// predicate refuses (no live scan could ever clear it), and the census
+/// sweeps exactly the paths it admits.
+fn is_swept_path(path: &str) -> bool {
     if !path.ends_with(".rs") {
         return false;
     }
@@ -1157,8 +1155,9 @@ fn empty_census_finding(rows: usize) -> Finding {
     )
 }
 
-/// Census the working tree: `swept path -> code-less site count`, for every
-/// tracked file with at least one.
+/// Census the working tree: how many swept files the census reached, and
+/// `swept path -> code-less site count` for every tracked file with at least
+/// one.
 ///
 /// This is the detector's ONE derivation of "how much code-less diagnostic
 /// debt does each file carry", shared by both consumers: [`check`] diffs it
@@ -1186,20 +1185,10 @@ fn empty_census_finding(rows: usize) -> Finding {
 /// Deliberately blind to the manifest: the census must be reconstructible from
 /// the tree alone, or the generator could never regenerate from scratch.
 ///
-/// The count-only face of [`census_summary`], which is what the generator now
-/// calls: it needs the swept-file total as well, to refuse rather than render
-/// over the manifest when the census reaches no swept file.
-// G-allow: the census seam's count-only face — consumed by tests/pdiag_baseline.rs (seam + on-demand byte-identity checks) and pdiag::test_support::Fixture::counts; the generator takes census_summary, whose swept total its degenerate-census refusal needs
-pub fn live_counts(ctx: &AuditContext, tracked: &TrackedFiles) -> BTreeMap<String, u32> {
-    census_summary(ctx, tracked).1
-}
-
-/// [`live_counts`], plus the number of swept files the census actually
-/// reached — the fact that tells "the tree is clean" apart from "the census
-/// reached nothing it could judge".
-///
-/// Exists because BOTH halves of the ratchet have to fail loud on a vanished
-/// census, not just [`check`]. The generator's documented recipe redirects
+/// The swept-file total is the fact that tells "the tree is clean" apart from
+/// "the census reached nothing it could judge". It is reported because BOTH
+/// halves of the ratchet have to fail loud on a vanished census, not just
+/// [`check`]. The generator's documented recipe redirects
 /// stdout straight over the committed manifest
 /// (`… > crates/reify-audit/pdiag-baseline.txt`), so a tree holding no swept
 /// file would otherwise render a header-only file over the ratchet's own
@@ -1222,9 +1211,9 @@ pub fn census_summary(
 /// Render a census as the manifest's bytes: [`BASELINE_HEADER`], then one
 /// `<path> <count>` row per entry, ascending by path.
 ///
-/// The rendering half of the same one-derivation posture [`live_counts`] gives
-/// the census. `src/bin/pdiag-baseline-gen.rs` is now literally
-/// `print!("{}", render_baseline(&live_counts(&ctx)))`, so the bytes the
+/// The rendering half of the same one-derivation posture [`census_summary`]
+/// gives the census. `src/bin/pdiag-baseline-gen.rs` renders
+/// `render_baseline(&census_summary(&ctx, &tracked).1)`, so the bytes the
 /// generator writes, the bytes the round-trip test round-trips, and the bytes
 /// the idempotency check compares against the committed file all come from
 /// here. A format change cannot land in one and not the others.
@@ -1270,13 +1259,13 @@ struct Census {
 /// entry.
 ///
 /// The ONE place the line list collapses to the manifest's `u32`, so
-/// [`live_counts`], [`census_summary`] and [`check`]'s ratchet input can never
+/// [`census_summary`] and [`check`]'s ratchet input can never
 /// disagree about what a row means.
 fn counts_of(sites: &BTreeMap<String, Vec<usize>>) -> BTreeMap<String, u32> {
     sites.iter().map(|(path, lines)| (path.clone(), lines.len() as u32)).collect()
 }
 
-/// The single working-tree pass behind BOTH [`live_counts`] and [`check`],
+/// The single working-tree pass behind BOTH [`census_summary`] and [`check`],
 /// over the listing the caller hands in.
 ///
 /// Split out purely so `check` can see `swept` without a second pass.
@@ -1314,7 +1303,7 @@ fn census(ctx: &AuditContext, tracked: &TrackedFiles) -> Census {
 /// whole side of the comparison goes missing*:
 ///
 /// - An unreadable **source** file (absent from the working tree, non-UTF-8)
-///   is skipped, contributing no count — see [`live_counts`], which owns that
+///   is skipped, contributing no count — see [`census_summary`], which owns that
 ///   half. One file is not the census.
 /// - An unreadable **baseline** is an EMPTY baseline, so every code-less file
 ///   surfaces as a `NewFile` High. The inverse convention — treat a missing
@@ -1365,137 +1354,38 @@ pub fn check(ctx: &AuditContext, tracked: &TrackedFiles) -> Vec<Finding> {
 }
 
 // -----------------------------------------------------------------------
-// Test support — the ONE PDIAG fixture, shared by both suites
+// Test support — PDIAG's content builders, shared by both suites
 // -----------------------------------------------------------------------
 
-/// The tempdir-backed [`check`]/[`live_counts`] fixture.
+/// The diagnostic-site content builders and the manifest-planting step PDIAG's
+/// unit tests and `tests/pdiag_baseline.rs` / `tests/pdiag_wave_protocol.rs`
+/// share.
 ///
-/// Shared by this module's unit tests and `tests/pdiag_baseline.rs`, which
-/// previously carried near-identical copies — including the nine-field
-/// [`AuditContext`] literal, which had to be edited in both places whenever
-/// the context gained a field.
+/// The working tree they are written into is the crate's shared
+/// [`crate::test_support::RepoFixture`], which drives [`check`] and
+/// [`census_summary`] through `RepoFixture::run`.
 ///
 /// Gated behind `feature = "test-support"` exactly like [`crate::MockGitOps`],
 /// which the crate self-pulls in its own `[dev-dependencies]` so integration
 /// tests see it.
-///
-/// The fixture BORROWS its root rather than owning a `tempfile::TempDir`:
-/// `tempfile` is a dev-dependency, and a `feature = "test-support"` item in the
-/// library is compiled as an ordinary dependency (where dev-deps are not in
-/// scope) when an integration test pulls the crate in. Each caller therefore
-/// owns the tempdir and passes `tmp.path()`. That is also why the fixture reads
-/// real files: the listing is the fixture's tracked set, but content comes from
-/// the working tree (the `ptodo.rs::check` posture), so the missing-file and
-/// non-UTF-8 fail-safe branches stay reachable rather than mocked away.
 #[cfg(any(test, feature = "test-support"))]
 // G-allow: test-support fixture (feature = "test-support"); not consumed in production builds
 pub mod test_support {
-    use super::{BASELINE_PATH, census_summary, check, live_counts};
-    use crate::{AuditContext, Finding, MockGitOps, MockJCodemunchOps, Severity, TrackedFiles};
-    use std::collections::BTreeMap;
-    use std::path::Path;
+    use crate::test_support::RepoFixture;
 
-    /// A working tree at `root` plus the exact listing the detector is handed.
+    /// PDIAG's one tree-side step over the shared [`RepoFixture`]: planting
+    /// the committed manifest at the path the detector reads, so no test
+    /// spells that path.
     // G-allow: test-support fixture (feature = "test-support"); not consumed in production builds
-    pub struct Fixture<'a> {
-        root: &'a Path,
-        tracked: Vec<String>,
+    pub trait PdiagTree {
+        /// Write `content` as PDIAG's baseline manifest, UNTRACKED: the
+        /// manifest is a data file the census must be blind to.
+        fn plant_baseline(&mut self, content: &str) -> &mut Self;
     }
 
-    impl<'a> Fixture<'a> {
-        /// Empty tree at `root` — caller owns the `tempfile::TempDir`.
-        // G-allow: test-support fixture (feature = "test-support"); not consumed in production builds
-        pub fn new(root: &'a Path) -> Self {
-            Self { root, tracked: Vec::new() }
-        }
-
-        /// The tree root, for tests that assert on the tree itself.
-        // G-allow: test-support fixture (feature = "test-support"); not consumed in production builds
-        pub fn root(&self) -> &Path {
-            self.root
-        }
-
-        /// Write `content` at `path` and track it.
-        // G-allow: test-support fixture (feature = "test-support"); not consumed in production builds
-        pub fn write(&mut self, path: &str, content: &str) -> &mut Self {
-            self.write_bytes(path, content.as_bytes())
-        }
-
-        /// Write raw `bytes` at `path` and track it — the non-UTF-8 lane.
-        // G-allow: test-support fixture (feature = "test-support"); not consumed in production builds
-        pub fn write_bytes(&mut self, path: &str, bytes: &[u8]) -> &mut Self {
-            self.put(path, bytes);
-            self.tracked.push(path.to_string());
-            self
-        }
-
-        /// Write `content` at `path` WITHOUT tracking it — a data file the
-        /// census must be blind to (a planted manifest, a stray artifact).
-        // G-allow: test-support fixture (feature = "test-support"); not consumed in production builds
-        pub fn write_untracked(&mut self, path: &str, content: &str) -> &mut Self {
-            self.put(path, content.as_bytes());
-            self
-        }
-
-        /// Track a path WITHOUT creating it — the listing/working-tree skew
-        /// a mid-rebase or just-deleted file produces.
-        // G-allow: test-support fixture (feature = "test-support"); not consumed in production builds
-        pub fn track_only(&mut self, path: &str) -> &mut Self {
-            self.tracked.push(path.to_string());
-            self
-        }
-
-        /// Plant the baseline manifest at its canonical in-tree location. Not
-        /// tracked: the manifest is data, never a swept source file.
-        // G-allow: test-support fixture (feature = "test-support"); not consumed in production builds
-        pub fn baseline(&mut self, content: &str) -> &mut Self {
-            self.write_untracked(BASELINE_PATH, content)
-        }
-
-        /// [`live_counts`] over this tree — the generator's census seam.
-        // G-allow: test-support fixture (feature = "test-support"); not consumed in production builds
-        pub fn counts(&self) -> BTreeMap<String, u32> {
-            self.with_ctx(live_counts)
-        }
-
-        /// [`census_summary`] over this tree — [`counts`](Self::counts) plus the
-        /// swept-file total the generator's degenerate-census refusal keys on.
-        // G-allow: test-support fixture (feature = "test-support"); not consumed in production builds
-        pub fn summary(&self) -> (usize, BTreeMap<String, u32>) {
-            self.with_ctx(census_summary)
-        }
-
-        /// [`check`] over this tree — the detector end to end.
-        // G-allow: test-support fixture (feature = "test-support"); not consumed in production builds
-        pub fn run(&self) -> Vec<Finding> {
-            self.with_ctx(check)
-        }
-
-        /// `(task_id, severity)` per finding, in emission order.
-        // G-allow: test-support fixture (feature = "test-support"); not consumed in production builds
-        pub fn keys(&self) -> Vec<(String, Severity)> {
-            self.run().into_iter().map(|f| (f.subject_key().to_string(), f.severity())).collect()
-        }
-
-        fn put(&self, path: &str, bytes: &[u8]) {
-            let full = self.root.join(path);
-            std::fs::create_dir_all(full.parent().expect("parent")).expect("mkdir");
-            std::fs::write(&full, bytes).expect("write");
-        }
-
-        /// The `AuditContext` and the listing, spelled ONCE. Everything except
-        /// `project_root` is inert for PDIAG — the detector is purely
-        /// structural, reads the listing it is handed, and never reads git,
-        /// the DB or the jcodemunch seam.
-        fn with_ctx<R>(&self, f: impl FnOnce(&AuditContext, &TrackedFiles) -> R) -> R {
-            let jc = MockJCodemunchOps::new();
-            let git = MockGitOps::new();
-            let tracked = TrackedFiles::new(self.tracked.clone()).expect(
-                "a listing is never empty: track a non-swept file (e.g. README.md) to model \
-                 a census that reaches no swept file",
-            );
-            let ctx = AuditContext::new(self.root.to_path_buf(), &git, &jc);
-            f(&ctx, &tracked)
+    impl PdiagTree for RepoFixture<'_> {
+        fn plant_baseline(&mut self, content: &str) -> &mut Self {
+            self.write_untracked(super::BASELINE_PATH, content)
         }
     }
 
@@ -1519,8 +1409,9 @@ pub mod test_support {
 
 #[cfg(test)]
 mod tests {
-    use super::test_support::{Fixture, codeless_src};
+    use super::test_support::{PdiagTree, codeless_src};
     use super::*;
+    use crate::test_support::RepoFixture;
     use crate::{EvidenceRef, Pattern};
 
     /// Terse view of a scan: one `(line, coded)` pair per site, in scan order.
@@ -2823,18 +2714,25 @@ mod tests {
 
     // -- detector entry point -----------------------------------------------
 
-    // The `check(...)` fixture and `codeless_src` live in `super::test_support`
-    // so `tests/pdiag_baseline.rs` drives the identical harness. Each caller
-    // owns the tempdir; see that module on why the fixture borrows its root.
+    // The tree is the crate's shared `crate::test_support::RepoFixture`, and
+    // `codeless_src` and `PdiagTree::plant_baseline` live in
+    // `super::test_support`, so `tests/pdiag_baseline.rs` drives the identical
+    // harness. Each caller owns the tempdir; see
+    // `RepoFixture` on why the fixture borrows its root.
+
+    /// `(subject_key, severity)` per [`check`] finding, in emission order.
+    fn keys(fx: &RepoFixture) -> Vec<(String, Severity)> {
+        fx.run(check).into_iter().map(|f| (f.subject_key().to_string(), f.severity())).collect()
+    }
 
     #[test]
     fn live_count_equal_to_the_baseline_row_is_clean() {
         // The steady state the ratchet exists to hold: the backlog is exactly
         // as large as the manifest says, so nothing is reported at all.
         let tmp = tempfile::tempdir().expect("tempdir");
-        let mut fx = Fixture::new(tmp.path());
-        fx.write(GEOM, &codeless_src(2)).baseline(&format!("{GEOM} 2\n"));
-        assert_eq!(fx.run(), Vec::new());
+        let mut fx = RepoFixture::new(tmp.path());
+        fx.write(GEOM, &codeless_src(2)).plant_baseline(&format!("{GEOM} 2\n"));
+        assert_eq!(fx.run(check), Vec::new());
     }
 
     #[test]
@@ -2842,9 +2740,9 @@ mod tests {
         // Someone added a code-less site to a file that already had one. This
         // is the ratchet violation the merge gate exists to catch.
         let tmp = tempfile::tempdir().expect("tempdir");
-        let mut fx = Fixture::new(tmp.path());
-        fx.write(GEOM, &codeless_src(2)).baseline(&format!("{GEOM} 1\n"));
-        let findings = fx.run();
+        let mut fx = RepoFixture::new(tmp.path());
+        fx.write(GEOM, &codeless_src(2)).plant_baseline(&format!("{GEOM} 1\n"));
+        let findings = fx.run(check);
         assert_eq!(findings.len(), 1, "expected exactly one finding, got {findings:?}");
         let f = &findings[0];
         assert_eq!(f.pattern(), Pattern::PDiag);
@@ -2858,9 +2756,9 @@ mod tests {
         // A brand-new file carrying code-less diagnostics — precisely the
         // "enforcement is for new sites" case of PRD §6 decision 3.
         let tmp = tempfile::tempdir().expect("tempdir");
-        let mut fx = Fixture::new(tmp.path());
-        fx.write(GEOM, &codeless_src(2)).baseline("");
-        assert_eq!(fx.keys(), vec![(GEOM.to_string(), Severity::High)]);
+        let mut fx = RepoFixture::new(tmp.path());
+        fx.write(GEOM, &codeless_src(2)).plant_baseline("");
+        assert_eq!(keys(&fx), vec![(GEOM.to_string(), Severity::High)]);
     }
 
     #[test]
@@ -2878,9 +2776,9 @@ mod tests {
             [(format!("{GEOM} 1\n"), "site(s) at lines 3, 5,"), (String::new(), "site(s) at lines 3, 5 ")]
         {
             let tmp = tempfile::tempdir().expect("tempdir");
-            let mut fx = Fixture::new(tmp.path());
-            fx.write(GEOM, src).baseline(&baseline);
-            let findings = fx.run();
+            let mut fx = RepoFixture::new(tmp.path());
+            fx.write(GEOM, src).plant_baseline(&baseline);
+            let findings = fx.run(check);
             assert_eq!(findings.len(), 1, "expected exactly one finding, got {findings:?}");
             assert_eq!(findings[0].severity(), Severity::High);
             assert!(
@@ -2897,10 +2795,10 @@ mod tests {
         // all, so an absent baseline row is the correct steady state — not a
         // NewFile violation.
         let tmp = tempfile::tempdir().expect("tempdir");
-        let mut fx = Fixture::new(tmp.path());
+        let mut fx = RepoFixture::new(tmp.path());
         fx.write(GEOM, "    Diagnostic::error(msg).with_code(DiagnosticCode::X);")
-            .baseline("");
-        assert_eq!(fx.run(), Vec::new());
+            .plant_baseline("");
+        assert_eq!(fx.run(check), Vec::new());
     }
 
     #[test]
@@ -2911,15 +2809,15 @@ mod tests {
         // `tests/`-segment path must contribute nothing even with an empty
         // baseline that would otherwise flag every one of them.
         let tmp = tempfile::tempdir().expect("tempdir");
-        let mut fx = Fixture::new(tmp.path());
+        let mut fx = RepoFixture::new(tmp.path());
         let src = codeless_src(3);
         fx.write("crates/reify-audit/src/pdiag.rs", &src)
             .write("crates/reify-test-support/src/helpers.rs", &src)
             .write("crates/reify-eval/tests/harness_engine.rs", &src)
             .write("crates/reify-eval/src/engine_build/tests.rs", &src)
             .write("scripts/not-rust.sh", &src)
-            .baseline("");
-        assert_eq!(fx.run(), Vec::new());
+            .plant_baseline("");
+        assert_eq!(fx.run(check), Vec::new());
     }
 
     #[test]
@@ -2929,7 +2827,7 @@ mod tests {
         // test author, so the in-src `#[cfg(test)]` exclusion must survive the
         // trip through `check`, not just `scan_file`.
         let tmp = tempfile::tempdir().expect("tempdir");
-        let mut fx = Fixture::new(tmp.path());
+        let mut fx = RepoFixture::new(tmp.path());
         fx.write(
             GEOM,
             &file(&[
@@ -2941,8 +2839,8 @@ mod tests {
                 "}",
             ]),
         )
-        .baseline("");
-        assert_eq!(fx.run(), Vec::new());
+        .plant_baseline("");
+        assert_eq!(fx.run(check), Vec::new());
     }
 
     #[test]
@@ -2951,9 +2849,9 @@ mod tests {
         // not yet reflected, a mid-rebase tree). Fail-safe: skip, never panic
         // and never invent a count. Mirrors `ptodo.rs::check`'s `read_to_string` arm.
         let tmp = tempfile::tempdir().expect("tempdir");
-        let mut fx = Fixture::new(tmp.path());
-        fx.track_only(GEOM).baseline("");
-        assert_eq!(fx.run(), Vec::new());
+        let mut fx = RepoFixture::new(tmp.path());
+        fx.track_only(GEOM).plant_baseline("");
+        assert_eq!(fx.run(check), Vec::new());
     }
 
     #[test]
@@ -2961,9 +2859,9 @@ mod tests {
         // `read_to_string` fails on invalid UTF-8; the detector must degrade
         // to "no sites here" rather than unwrapping.
         let tmp = tempfile::tempdir().expect("tempdir");
-        let mut fx = Fixture::new(tmp.path());
-        fx.write_bytes(GEOM, &[0x66, 0x6f, 0xff, 0xfe, 0x6f]).baseline("");
-        assert_eq!(fx.run(), Vec::new());
+        let mut fx = RepoFixture::new(tmp.path());
+        fx.write_bytes(GEOM, &[0x66, 0x6f, 0xff, 0xfe, 0x6f]).plant_baseline("");
+        assert_eq!(fx.run(check), Vec::new());
     }
 
     #[test]
@@ -2974,13 +2872,13 @@ mod tests {
         // allow. An absent baseline is an EMPTY baseline, so every code-less
         // file is a NewFile violation and the gate goes RED.
         let tmp = tempfile::tempdir().expect("tempdir");
-        let mut fx = Fixture::new(tmp.path());
+        let mut fx = RepoFixture::new(tmp.path());
         fx.write(GEOM, &codeless_src(2));
         assert!(
             !fx.root().join(BASELINE_PATH).exists(),
             "fixture must leave the baseline absent"
         );
-        assert_eq!(fx.keys(), vec![(GEOM.to_string(), Severity::High)]);
+        assert_eq!(keys(&fx), vec![(GEOM.to_string(), Severity::High)]);
     }
 
     #[test]
@@ -2989,9 +2887,9 @@ mod tests {
         // One High finding, so the exit code moves, and it names both the
         // manifest and the parse error so the fix is obvious.
         let tmp = tempfile::tempdir().expect("tempdir");
-        let mut fx = Fixture::new(tmp.path());
-        fx.write(GEOM, &codeless_src(2)).baseline("this row has three fields\n");
-        let findings = fx.run();
+        let mut fx = RepoFixture::new(tmp.path());
+        fx.write(GEOM, &codeless_src(2)).plant_baseline("this row has three fields\n");
+        let findings = fx.run(check);
         assert_eq!(findings.len(), 1, "expected exactly one finding, got {findings:?}");
         let f = &findings[0];
         assert_eq!(f.pattern(), Pattern::PDiag);
@@ -3017,11 +2915,11 @@ mod tests {
         // exit-neutral Medium OrphanRow — the ratchet would report "all clear"
         // from a run that scanned nothing it could judge.
         let tmp = tempfile::tempdir().expect("tempdir");
-        let mut fx = Fixture::new(tmp.path());
+        let mut fx = RepoFixture::new(tmp.path());
         let gone = "crates/reify-stdlib/src/dfm.rs";
         fx.write("README.md", "# not a swept file\n")
-            .baseline(&format!("{GEOM} 2\n{gone} 1\n"));
-        let findings = fx.run();
+            .plant_baseline(&format!("{GEOM} 2\n{gone} 1\n"));
+        let findings = fx.run(check);
         assert_eq!(
             findings.len(),
             1,
@@ -3054,11 +2952,11 @@ mod tests {
         // detector's own crate and a shell script reached zero files it could
         // ever have a verdict about, so the manifest is unverified.
         let tmp = tempfile::tempdir().expect("tempdir");
-        let mut fx = Fixture::new(tmp.path());
+        let mut fx = RepoFixture::new(tmp.path());
         fx.write("crates/reify-audit/src/pdiag.rs", &codeless_src(3))
             .write("scripts/not-rust.sh", &codeless_src(3))
-            .baseline(&format!("{GEOM} 2\n"));
-        let findings = fx.run();
+            .plant_baseline(&format!("{GEOM} 2\n"));
+        let findings = fx.run(check);
         assert_eq!(findings.len(), 1, "expected the census guard, got {findings:?}");
         assert_eq!(findings[0].severity(), Severity::High);
         assert!(findings[0].summary().contains("pdiag-census-empty"));
@@ -3072,11 +2970,11 @@ mod tests {
         // enumeration would turn the ratchet's own success state RED, and the
         // orphan row must still surface as its ordinary Medium advisory.
         let tmp = tempfile::tempdir().expect("tempdir");
-        let mut fx = Fixture::new(tmp.path());
+        let mut fx = RepoFixture::new(tmp.path());
         let gone = "crates/reify-stdlib/src/dfm.rs";
         fx.write(GEOM, "    Diagnostic::error(msg).with_code(DiagnosticCode::X);")
-            .baseline(&format!("{gone} 4\n"));
-        assert_eq!(fx.keys(), vec![(gone.to_string(), Severity::Medium)]);
+            .plant_baseline(&format!("{gone} 4\n"));
+        assert_eq!(keys(&fx), vec![(gone.to_string(), Severity::Medium)]);
     }
 
     #[test]
@@ -3085,9 +2983,9 @@ mod tests {
         // enforcement just went unverified, so the guard must not manufacture
         // a finding. Hermetic fixture trees rely on this staying quiet.
         let tmp = tempfile::tempdir().expect("tempdir");
-        let mut fx = Fixture::new(tmp.path());
-        fx.write("README.md", "# not a swept file\n").baseline("");
-        assert_eq!(fx.run(), Vec::new());
+        let mut fx = RepoFixture::new(tmp.path());
+        fx.write("README.md", "# not a swept file\n").plant_baseline("");
+        assert_eq!(fx.run(check), Vec::new());
     }
 
     #[test]
@@ -3097,10 +2995,10 @@ mod tests {
         // guard instead would send the reader looking at the tree when the
         // file in front of them will not parse.
         let tmp = tempfile::tempdir().expect("tempdir");
-        let mut fx = Fixture::new(tmp.path());
+        let mut fx = RepoFixture::new(tmp.path());
         fx.write("README.md", "# not a swept file\n")
-            .baseline("this row has three fields\n");
-        let findings = fx.run();
+            .plant_baseline("this row has three fields\n");
+        let findings = fx.run(check);
         assert_eq!(findings.len(), 1, "expected exactly one finding, got {findings:?}");
         assert!(
             findings[0].summary().contains("pdiag-baseline-unreadable"),
@@ -3116,24 +3014,16 @@ mod tests {
         // context's git fails `ls_files` outright, so any re-enumeration
         // would lose the seeded code-less site.
         let tmp = tempfile::tempdir().expect("tempdir");
-        let mut fx = Fixture::new(tmp.path());
-        fx.write(GEOM, &codeless_src(1)).baseline("");
-
-        let jc = crate::MockJCodemunchOps::new();
         let mut git = crate::MockGitOps::new();
         git.fail(crate::GitMethod::LsFiles);
-        let ctx = AuditContext::new(fx.root().to_path_buf(), &git, &jc);
-        let tracked =
-            crate::TrackedFiles::new(vec![GEOM.to_string()]).expect("a non-empty listing");
+        let mut fx = RepoFixture::new(tmp.path()).with_git(git);
+        fx.write(GEOM, &codeless_src(1)).plant_baseline("");
 
-        assert_eq!(live_counts(&ctx, &tracked), BTreeMap::from([(GEOM.to_string(), 1)]));
-        assert_eq!(census_summary(&ctx, &tracked).0, 1, "the handed swept file was swept");
-        let keys: Vec<(String, Severity)> = check(&ctx, &tracked)
-            .into_iter()
-            .map(|f| (f.subject_key().to_string(), f.severity()))
-            .collect();
-        assert_eq!(keys, vec![(GEOM.to_string(), Severity::High)]);
-        assert_eq!(git.ls_files_calls(), 0, "the detector must not enumerate the tree itself");
+        let (swept, counts) = fx.run(census_summary);
+        assert_eq!(counts, BTreeMap::from([(GEOM.to_string(), 1)]));
+        assert_eq!(swept, 1, "the handed swept file was swept");
+        assert_eq!(keys(&fx), vec![(GEOM.to_string(), Severity::High)]);
+        assert_eq!(fx.git().ls_files_calls(), 0, "the detector must not enumerate the tree itself");
     }
 
     #[test]
@@ -3142,15 +3032,15 @@ mod tests {
         // reviewer diff two runs at all. ls_files() order is deliberately
         // scrambled relative to path order here.
         let tmp = tempfile::tempdir().expect("tempdir");
-        let mut fx = Fixture::new(tmp.path());
+        let mut fx = RepoFixture::new(tmp.path());
         let a = "crates/reify-compiler/src/expr.rs";
         let b = "crates/reify-eval/src/geometry_ops.rs";
         let c = "crates/reify-stdlib/src/dfm.rs";
         fx.write(c, &codeless_src(1))
             .write(a, &codeless_src(1))
             .write(b, &codeless_src(1))
-            .baseline("");
-        let paths: Vec<String> = fx.run().iter().map(|f| f.subject_key().to_string()).collect();
+            .plant_baseline("");
+        let paths: Vec<String> = fx.run(check).iter().map(|f| f.subject_key().to_string()).collect();
         assert_eq!(paths, vec![a, b, c]);
     }
 
@@ -3159,13 +3049,13 @@ mod tests {
         // Both slack directions reach `check` as Medium advisories. If either
         // were High, deleting a file or fixing one site would block a merge.
         let tmp = tempfile::tempdir().expect("tempdir");
-        let mut fx = Fixture::new(tmp.path());
+        let mut fx = RepoFixture::new(tmp.path());
         let fixed = "crates/reify-compiler/src/expr.rs";
         let gone = "crates/reify-stdlib/src/dfm.rs";
         fx.write(fixed, &codeless_src(1))
-            .baseline(&format!("{fixed} 3\n{gone} 4\n"));
+            .plant_baseline(&format!("{fixed} 3\n{gone} 4\n"));
         assert_eq!(
-            fx.keys(),
+            keys(&fx),
             vec![
                 (fixed.to_string(), Severity::Medium),
                 (gone.to_string(), Severity::Medium),

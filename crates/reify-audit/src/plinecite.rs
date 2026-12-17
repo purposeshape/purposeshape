@@ -41,9 +41,9 @@
 //! - `allow-missing-reason:` (Medium) — a `plinecite:allow` marker with no
 //!   reason, which exempts nothing (any cite on its line is already a
 //!   line-cite);
-//! - `scope-empty:` (High) — no tracked file is in [`in_scope`]
-//!   ([`ScopeEmpty`]): the run's only finding, so a tree that was never read
-//!   cannot pass.
+//! - `scope-empty:` (High) — no tracked file is in scope (`scanned_syntax`
+//!   names a syntax for none; [`ScopeEmpty`]): the run's only finding, so a
+//!   tree that was never read cannot pass.
 //!
 //! Rationale, scope, measured surface and the normative grammar:
 //! `docs/prds/reify-audit-stale-line-cite-detector.md`.
@@ -149,13 +149,6 @@ fn is_crate_rust(path: &str) -> bool {
         [Some("crates"), Some(_), Some(dir), Some(_)] => CRATE_RUST_DIRS.contains(&dir),
         _ => false,
     }
-}
-
-/// Whether PLINECITE scans the tracked file `path`: [`scanned_syntax`] names
-/// a syntax for it.
-// G-allow: pub for the cross-crate real-tree smoke in tests/plinecite.rs; the production caller, check(), is same-file, and the orphan audit counts only cross-file call sites
-pub fn in_scope(path: &str) -> bool {
-    scanned_syntax(path).is_some()
 }
 
 /// Every line cite the committed ledger lacks ([`Ledger::new_debt`]), one
@@ -464,8 +457,33 @@ fn run_end(bytes: &[u8], from: usize, pred: impl Fn(u8) -> bool) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use reify_test_support::workspace_root::workspace_root;
 
     const NONE: Vec<&str> = Vec::new();
+
+    /// Whether PLINECITE scans the tracked file `path`: [`scanned_syntax`]
+    /// names a syntax for it. Production reads the syntax itself (`audit`);
+    /// only these tests ask the yes/no question.
+    fn in_scope(path: &str) -> bool {
+        scanned_syntax(path).is_some()
+    }
+
+    /// Every row of the committed ledger names a path PLINECITE scans: a row
+    /// for an out-of-scope path could never match a live cite, so it would be
+    /// a stale entry nothing can burn down. Reads only the committed file, so
+    /// a de-numbered comment elsewhere cannot red it.
+    #[test]
+    fn committed_ledger_rows_name_only_in_scope_paths() {
+        let path = workspace_root().join(BASELINE_PATH);
+        let content = std::fs::read_to_string(&path)
+            .unwrap_or_else(|e| panic!("{} must be readable: {e}", path.display()));
+        for row in &parse_baseline(&content) {
+            assert!(
+                in_scope(&row.path),
+                "{BASELINE_PATH} row names an out-of-scope path: {row:?}"
+            );
+        }
+    }
 
     #[test]
     fn a_cite_token_stops_at_its_first_digit_run() {

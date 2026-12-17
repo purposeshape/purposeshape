@@ -1099,7 +1099,7 @@ impl DetectorOutput {
 
 /// The P5 row's check: the sweep, reporting how it used runs.db.
 fn p5_sweep(ctx: &AuditContext<'_>) -> DetectorOutput {
-    DetectorOutput::reading_runs_db(p5_phantom_done::check_with_runs_db_use(ctx))
+    DetectorOutput::reading_runs_db(p5_phantom_done::check(ctx))
 }
 
 /// The run's pre-done posture, from the one reader of the break-glass
@@ -1127,9 +1127,7 @@ fn pre_done(
         .iter()
         .find(|detector| detector.token == pattern_flag::P5)
         .expect("DETECTORS holds the P5 row");
-    let output = DetectorOutput::reading_runs_db(p5_phantom_done::check_pre_done_with_runs_db_use(
-        ctx, task_id,
-    ));
+    let output = DetectorOutput::reading_runs_db(p5_phantom_done::check_pre_done(ctx, task_id));
     report_degradations(p5, ctx, &output, require_tasks_db)?;
     Ok(output.findings)
 }

@@ -17,7 +17,7 @@ mod common;
 
 mod p5 {
 
-use crate::common::schema::{runs_db, seed_db, insert_event, insert_task_completed_event};
+use crate::common::schema::{runs_db, seed_db, insert_task_completed_event};
 use reify_audit::kind::{Kind, PdiagKind, PtodoKind, UnexaminedScope};
 use reify_audit::task_rows::{DbUse, Degradation, RunsDb, runs_db_degraded};
 use reify_audit::{
@@ -25,7 +25,7 @@ use reify_audit::{
     GitMethod, MockGitOps, MockJCodemunchOps, Pattern, PreDonePosture, Severity, Subject,
     TaskMetadata, p5_phantom_done,
 };
-use rusqlite::{Connection, OptionalExtension};
+use rusqlite::Connection;
 use std::collections::HashMap;
 use std::path::PathBuf;
 
@@ -81,7 +81,7 @@ mod tests {
             .with_runs_db(runs_db(conn))
             .with_tasks(task_metadata);
 
-        let findings = p5_phantom_done::check(&ctx);
+        let findings = p5_phantom_done::check(&ctx).0;
         assert!(
             findings.is_empty(),
             "expected no findings on clean happy-path; got {:?}",
@@ -411,7 +411,7 @@ mod tests {
             .with_runs_db(runs_db(conn))
             .with_tasks(task_metadata);
 
-        let findings = p5_phantom_done::check(&ctx);
+        let findings = p5_phantom_done::check(&ctx).0;
         assert_eq!(
             findings.len(),
             1,
@@ -495,7 +495,7 @@ mod tests {
             .with_runs_db(runs_db(conn))
             .with_tasks(task_metadata);
 
-        let findings = p5_phantom_done::check(&ctx);
+        let findings = p5_phantom_done::check(&ctx).0;
         assert_eq!(
             findings.len(),
             1,
@@ -594,7 +594,7 @@ mod tests {
             .with_runs_db(runs_db(conn))
             .with_tasks(task_metadata);
 
-        let findings = p5_phantom_done::check(&ctx);
+        let findings = p5_phantom_done::check(&ctx).0;
         assert_eq!(
             findings.len(),
             1,
@@ -687,7 +687,7 @@ mod tests {
             .with_runs_db(runs_db(conn))
             .with_tasks(task_metadata);
 
-        let findings = p5_phantom_done::check(&ctx);
+        let findings = p5_phantom_done::check(&ctx).0;
         assert_eq!(
             findings.len(),
             1,
@@ -760,7 +760,7 @@ mod tests {
             .with_runs_db(runs_db(conn))
             .with_tasks(task_metadata);
 
-        let findings = p5_phantom_done::check(&ctx);
+        let findings = p5_phantom_done::check(&ctx).0;
         assert_eq!(findings.len(), 1, "expected the gitignore Medium alone; got {findings:?}");
         let f = &findings[0];
         assert_eq!(f.pattern(), Pattern::P5MetadataFilesGitignored);
@@ -770,96 +770,6 @@ mod tests {
             &[EvidenceRef::MetadataFiles {
                 entries: vec!["tree-sitter-reify/src/parser.c".to_string()],
             }],
-        );
-    }
-
-    /// Pins both clauses of the production query (sourced from
-    /// `p5_phantom_done::PRODUCTION_QUERY`) against the seeded `RUNS_DB_SCHEMA`.
-    ///
-    /// Three assertions together enforce the full contract:
-    /// 1. **Positive case** — `('test-task', 'task_completed')` row → `Some(1)`.
-    ///    Confirms the query prepares and executes against the seeded schema.
-    /// 2. **Negative-case 1** — querying for `'missing-task'` → `None`.
-    ///    Pins `task_id = ?`: no row exists with that task_id, so the bind
-    ///    parameter must be enforced.
-    /// 3. **Negative-case 2** — querying for `'other-task'` (which has a
-    ///    `'task_started'` row) → `None`.  Pins `AND event_type = 'task_completed'`:
-    ///    if that clause is dropped, the query matches the `task_started` row and
-    ///    returns `Some(1)`, failing this assertion.
-    ///
-    /// Fails if the schema or the query string drift apart (column rename, type
-    /// swap, query rewrite). Column additions do not fail this test (they'd be
-    /// caught by future detectors' own tests when they add the columns they need).
-    #[test]
-    fn runs_db_schema_pin() {
-        let conn = seed_db();
-        insert_task_completed_event(&conn, "test-task");
-        // Also seed a row with a different task_id AND a different event_type
-        // ('task_started'). This is the control row for the event_type-filter
-        // assertion below.
-        insert_event(&conn, "other-task", "task_started");
-
-        let mut stmt = conn
-            .prepare(p5_phantom_done::PRODUCTION_QUERY)
-            .expect("production query must prepare against seeded schema");
-        let found: Option<i64> = stmt
-            .query_row(["test-task"], |r| r.get(0))
-            .optional()
-            .expect("query_row");
-        assert_eq!(found, Some(1));
-
-        // Negative-case 1 — task_id bind parameter:
-        // 'missing-task' has no row at all, so the query returns None regardless
-        // of event_type.  Pins `task_id = ?`.
-        let not_found: Option<i64> = stmt
-            .query_row(["missing-task"], |r| r.get(0))
-            .optional()
-            .expect("query_row negative case");
-        assert_eq!(not_found, None);
-
-        // Negative-case 2 — event_type filter:
-        // 'other-task' has a row, but its event_type is 'task_started', not
-        // 'task_completed'.  The query must return None, confirming
-        // `AND event_type = 'task_completed'` is enforced.  If that clause is
-        // dropped from PRODUCTION_QUERY, the unfiltered query matches the
-        // 'task_started' row and returns Some(1), failing this assertion.
-        let other_event_type: Option<i64> = stmt
-            .query_row(["other-task"], |r| r.get(0))
-            .optional()
-            .expect("query_row event_type filter case");
-        assert_eq!(other_event_type, None);
-    }
-
-    /// Schema pin for the sweep's batched runs.db query, held to the seeded
-    /// schema the way `runs_db_schema_pin` holds `PRODUCTION_QUERY`: it must
-    /// list each task with a `task_completed` event exactly once, and nothing
-    /// else — not a task with only another event type, and not a NULL id.
-    #[test]
-    fn runs_db_completed_tasks_query_pin() {
-        let conn = seed_db();
-        insert_task_completed_event(&conn, "a");
-        insert_task_completed_event(&conn, "a");
-        insert_task_completed_event(&conn, "b");
-        insert_event(&conn, "c", "task_started");
-        conn.execute(
-            "INSERT INTO events (task_id, event_type) VALUES (NULL, 'task_completed')",
-            [],
-        )
-        .expect("insert a NULL-id event");
-
-        let mut stmt = conn
-            .prepare(p5_phantom_done::PRODUCTION_COMPLETED_TASKS_QUERY)
-            .expect("the batched query must prepare against the seeded schema");
-        let rows: Vec<String> = stmt
-            .query_map([], |r| r.get(0))
-            .expect("query_map")
-            .collect::<Result<_, _>>()
-            .expect("every row decodes as a task id");
-        let completed: std::collections::HashSet<String> = rows.iter().cloned().collect();
-        assert_eq!(rows.len(), completed.len(), "each task is listed once; got {rows:?}");
-        assert_eq!(
-            completed,
-            ["a", "b"].map(str::to_string).into_iter().collect(),
         );
     }
 
@@ -913,7 +823,7 @@ mod tests {
             .with_runs_db(runs_db(conn))
             .with_tasks(task_metadata);
 
-        let findings = p5_phantom_done::check(&ctx);
+        let findings = p5_phantom_done::check(&ctx).0;
         assert_eq!(
             findings.len(),
             1,
@@ -1019,12 +929,12 @@ mod tests {
             .with_tasks(task_metadata);
 
         // Sanity: full check returns the single phantom finding.
-        let all = p5_phantom_done::check(&ctx);
+        let all = p5_phantom_done::check(&ctx).0;
         assert_eq!(all.len(), 1);
         assert_eq!(all[0].subject_key(), "5000");
 
         // Scoped to "5000" → returns the phantom finding.
-        let phantom_only = p5_phantom_done::check_pre_done(&ctx, "5000");
+        let phantom_only = p5_phantom_done::check_pre_done(&ctx, "5000").0;
         assert_eq!(
             phantom_only.len(),
             1,
@@ -1035,7 +945,7 @@ mod tests {
         assert_eq!(phantom_only[0].severity(), Severity::High);
 
         // Scoped to "5001" (clean) → returns empty.
-        let clean_only = p5_phantom_done::check_pre_done(&ctx, "5001");
+        let clean_only = p5_phantom_done::check_pre_done(&ctx, "5001").0;
         assert!(
             clean_only.is_empty(),
             "check_pre_done(5001) should be empty; got {:?}",
@@ -1153,8 +1063,8 @@ mod tests {
             .with_tasks(task_metadata)
             .targeting("5000");
 
-        let pre_done_findings = p5_phantom_done::check_pre_done(&ctx_a, "5000");
-        let scoped_findings = p5_phantom_done::check(&ctx_b);
+        let pre_done_findings = p5_phantom_done::check_pre_done(&ctx_a, "5000").0;
+        let scoped_findings = p5_phantom_done::check(&ctx_b).0;
 
         // Both paths must agree on finding count for task 5000.
         assert_eq!(
@@ -1242,7 +1152,7 @@ mod tests {
             .with_runs_db(runs_db(conn))
             .with_tasks(task_metadata);
 
-        let findings = p5_phantom_done::check_pre_done(&ctx, "6345G");
+        let findings = p5_phantom_done::check_pre_done(&ctx, "6345G").0;
 
         let highs: Vec<&Finding> =
             findings.iter().filter(|f| f.severity() == Severity::High).collect();
@@ -1299,7 +1209,7 @@ mod tests {
             .with_runs_db(runs_db(conn))
             .with_tasks(task_metadata);
 
-        let findings = p5_phantom_done::check_pre_done(&ctx, "6345GALL");
+        let findings = p5_phantom_done::check_pre_done(&ctx, "6345GALL").0;
 
         assert!(
             findings.iter().all(|f| f.pattern() != Pattern::P5PhantomDone),
@@ -1385,7 +1295,7 @@ mod tests {
             .with_runs_db(runs_db(conn))
             .with_tasks(task_metadata);
 
-        let findings = p5_phantom_done::check(&ctx);
+        let findings = p5_phantom_done::check(&ctx).0;
         assert!(
             findings.is_empty(),
             "a task whose landed merge commit's own delta covers metadata.files must \
@@ -1452,7 +1362,7 @@ mod tests {
             let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &git, &jc)
                 .with_runs_db(runs_db(conn))
                 .with_tasks(task_metadata);
-            p5_phantom_done::check(&ctx)
+            p5_phantom_done::check(&ctx).0
         };
 
         let findings = sweep(true);
@@ -1593,7 +1503,7 @@ mod tests {
             .with_runs_db(runs_db(conn))
             .with_tasks(task_metadata);
 
-        let findings = p5_phantom_done::check(&ctx);
+        let findings = p5_phantom_done::check(&ctx).0;
 
         let for_593: Vec<&Finding> = findings.iter().filter(|f| f.subject_key() == "593").collect();
         assert_eq!(
@@ -1703,7 +1613,7 @@ mod tests {
             .with_tasks(task_metadata);
 
         // (a) must PASS the gate.
-        let findings = p5_phantom_done::check_pre_done(&ctx, "6345D");
+        let findings = p5_phantom_done::check_pre_done(&ctx, "6345D").0;
         assert!(
             findings.is_empty(),
             "a task whose landing commit DELETED its declared file must pass the \
@@ -1713,7 +1623,7 @@ mod tests {
         );
 
         // (b) must still be REFUSED.
-        let findings = p5_phantom_done::check_pre_done(&ctx, "6345E");
+        let findings = p5_phantom_done::check_pre_done(&ctx, "6345E").0;
         assert_eq!(
             findings.len(),
             1,
@@ -1840,7 +1750,7 @@ mod tests {
             .with_runs_db(runs_db(conn))
             .with_tasks(task_metadata);
 
-        let findings = p5_phantom_done::check_pre_done(&ctx, "6345DIR");
+        let findings = p5_phantom_done::check_pre_done(&ctx, "6345DIR").0;
         assert!(
             findings.is_empty(),
             "a declared DIRECTORY removed by the task's own landing commit must pass \
@@ -1849,7 +1759,7 @@ mod tests {
             findings
         );
 
-        let findings = p5_phantom_done::check_pre_done(&ctx, "6345PFX");
+        let findings = p5_phantom_done::check_pre_done(&ctx, "6345PFX").0;
         assert_eq!(
             findings.len(),
             1,
@@ -1859,7 +1769,7 @@ mod tests {
         );
         assert_eq!(findings[0].severity(), Severity::High);
 
-        let findings = p5_phantom_done::check_pre_done(&ctx, "6345SLASH");
+        let findings = p5_phantom_done::check_pre_done(&ctx, "6345SLASH").0;
         assert!(
             findings.is_empty(),
             "a declared directory written WITH a trailing slash must behave exactly \
@@ -1897,7 +1807,7 @@ mod tests {
             .with_runs_db(runs_db(conn))
             .with_tasks(task_metadata);
 
-        let findings = p5_phantom_done::check_pre_done(&ctx, "6345INFRA");
+        let findings = p5_phantom_done::check_pre_done(&ctx, "6345INFRA").0;
         assert_eq!(
             findings.len(),
             1,
@@ -1967,7 +1877,7 @@ mod tests {
             .with_runs_db(runs_db(conn))
             .with_tasks(task_metadata);
 
-        let findings = p5_phantom_done::check_pre_done(&ctx, "6345LSERR");
+        let findings = p5_phantom_done::check_pre_done(&ctx, "6345LSERR").0;
         assert_eq!(
             findings.len(),
             1,
@@ -1990,7 +1900,7 @@ mod tests {
             findings[0].summary()
         );
 
-        let findings = p5_phantom_done::check_pre_done(&ctx, "6345LSOK");
+        let findings = p5_phantom_done::check_pre_done(&ctx, "6345LSOK").0;
         assert_eq!(findings.len(), 1, "expected one refusal; got {:?}", findings);
         assert_eq!(
             findings[0].severity(),
@@ -2037,7 +1947,7 @@ mod tests {
             ),
         ];
         for (label, ctx, severity, summary_prefix) in cases {
-            let findings = p5_phantom_done::check_pre_done(&ctx, "6345POSTURE");
+            let findings = p5_phantom_done::check_pre_done(&ctx, "6345POSTURE").0;
             assert_eq!(findings.len(), 1, "{label}: expected one refusal; got {findings:?}");
             assert_eq!(findings[0].pattern(), Pattern::P5PhantomDone, "{label}");
             assert_eq!(findings[0].severity(), severity, "{label}: got {:?}", findings[0]);
@@ -2064,7 +1974,7 @@ mod tests {
             .with_tasks(task_metadata)
             .with_pre_done_posture(PreDonePosture::WarnOnly);
 
-        let findings = p5_phantom_done::check_pre_done(&ctx, "6345ADVWO");
+        let findings = p5_phantom_done::check_pre_done(&ctx, "6345ADVWO").0;
         assert_eq!(findings.len(), 1, "expected one refusal; got {findings:?}");
         assert_eq!(findings[0].severity(), Severity::Low, "got {:?}", findings[0]);
         assert!(
@@ -2089,7 +1999,7 @@ mod tests {
             .with_tasks(HashMap::from([(meta.task_id.clone(), meta)]))
             .with_pre_done_posture(PreDonePosture::WarnOnly);
 
-        let findings: Vec<Finding> = p5_phantom_done::check(&ctx)
+        let findings: Vec<Finding> = p5_phantom_done::check(&ctx).0
             .into_iter()
             .filter(|f| f.pattern() == Pattern::P5PhantomDone)
             .collect();
@@ -2139,7 +2049,7 @@ mod tests {
             .with_runs_db(runs_db(conn))
             .with_tasks(task_metadata);
 
-        let findings = p5_phantom_done::check_pre_done(&ctx, "6345LGERR");
+        let findings = p5_phantom_done::check_pre_done(&ctx, "6345LGERR").0;
         assert_eq!(findings.len(), 1, "expected one finding; got {:?}", findings);
         assert_eq!(
             findings[0].severity(),
@@ -2155,7 +2065,7 @@ mod tests {
             findings[0].summary()
         );
 
-        let findings = p5_phantom_done::check_pre_done(&ctx, "6345LGOK");
+        let findings = p5_phantom_done::check_pre_done(&ctx, "6345LGOK").0;
         assert_eq!(findings.len(), 1, "expected one refusal; got {:?}", findings);
         assert_eq!(
             findings[0].severity(),
@@ -2220,7 +2130,7 @@ mod tests {
             .with_runs_db(runs_db(conn))
             .with_tasks(task_metadata);
 
-        let findings = p5_phantom_done::check_pre_done(&ctx, "6345GIERR");
+        let findings = p5_phantom_done::check_pre_done(&ctx, "6345GIERR").0;
         assert_eq!(
             findings.len(),
             1,
@@ -2244,7 +2154,7 @@ mod tests {
             findings[0].summary()
         );
 
-        let findings = p5_phantom_done::check_pre_done(&ctx, "6345GIOK");
+        let findings = p5_phantom_done::check_pre_done(&ctx, "6345GIOK").0;
         assert_eq!(findings.len(), 1, "expected one refusal; got {:?}", findings);
         assert_eq!(
             findings[0].severity(),
@@ -2285,7 +2195,7 @@ mod tests {
             .with_runs_db(runs_db(conn))
             .with_tasks(task_metadata);
 
-        let findings = p5_phantom_done::check_pre_done(&ctx, "6345GINONE");
+        let findings = p5_phantom_done::check_pre_done(&ctx, "6345GINONE").0;
         assert!(
             findings.is_empty(),
             "a failed ignore probe must not manufacture a finding for a task \
@@ -2352,7 +2262,7 @@ mod tests {
             .with_runs_db(runs_db(conn))
             .with_tasks(task_metadata);
 
-        let findings = p5_phantom_done::check_pre_done(&ctx, "6345GIMIX");
+        let findings = p5_phantom_done::check_pre_done(&ctx, "6345GIMIX").0;
         assert_eq!(findings.len(), 1, "expected one refusal; got {:?}", findings);
         assert_eq!(
             findings[0].severity(),
@@ -2418,7 +2328,7 @@ mod tests {
             .with_runs_db(runs_db(conn))
             .with_tasks(task_metadata);
 
-        let findings = p5_phantom_done::check_pre_done(&ctx, "6345PRIME");
+        let findings = p5_phantom_done::check_pre_done(&ctx, "6345PRIME").0;
         assert!(
             findings.is_empty(),
             "a `log_grep`-derived sibling must be treated as an ancestor without \
@@ -2464,7 +2374,7 @@ mod tests {
             let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &git, &jc)
                 .with_runs_db(runs_db(conn))
                 .with_tasks(task_metadata);
-            p5_phantom_done::check_pre_done(&ctx, "6345SDIFF")
+            p5_phantom_done::check_pre_done(&ctx, "6345SDIFF").0
         };
 
         let findings = gate(true);
@@ -2535,7 +2445,7 @@ mod tests {
             .with_runs_db(runs_db(conn))
             .with_tasks(task_metadata);
 
-        let findings = p5_phantom_done::check_pre_done(&ctx, "6345CAP");
+        let findings = p5_phantom_done::check_pre_done(&ctx, "6345CAP").0;
         assert_eq!(findings.len(), 1, "expected one finding; got {:?}", findings);
         assert_eq!(
             findings[0].severity(),
@@ -2600,7 +2510,7 @@ mod tests {
             .with_runs_db(runs_db(conn))
             .with_tasks(task_metadata);
 
-        let findings = p5_phantom_done::check_pre_done(&ctx, "6200");
+        let findings = p5_phantom_done::check_pre_done(&ctx, "6200").0;
         assert!(
             findings.is_empty(),
             "a log_grep hit whose subject does not mention the id at all matched on \
@@ -2668,7 +2578,7 @@ mod tests {
             .with_runs_db(runs_db(conn))
             .with_tasks(task_metadata);
 
-        let findings = p5_phantom_done::check(&ctx);
+        let findings = p5_phantom_done::check(&ctx).0;
         assert_eq!(
             findings.len(),
             1,
@@ -2758,7 +2668,7 @@ mod tests {
             .with_runs_db(runs_db(conn))
             .with_tasks(task_metadata);
 
-        let findings = p5_phantom_done::check(&ctx);
+        let findings = p5_phantom_done::check(&ctx).0;
         assert_eq!(
             findings.len(),
             1,
@@ -2877,7 +2787,7 @@ mod tests {
             .with_runs_db(runs_db(conn))
             .with_tasks(task_metadata);
 
-        let findings = p5_phantom_done::check(&ctx);
+        let findings = p5_phantom_done::check(&ctx).0;
         // Find findings for each task.
         let f4200 = findings.iter().find(|f| f.subject_key() == "4200")
             .expect("finding for task 4200 must exist");
@@ -2959,7 +2869,7 @@ mod tests {
             .with_runs_db(runs_db(conn))
             .with_tasks(task_metadata);
 
-        let findings = p5_phantom_done::check(&ctx);
+        let findings = p5_phantom_done::check(&ctx).0;
         assert_eq!(
             findings.len(),
             1,
@@ -3055,7 +2965,7 @@ mod tests {
             .with_runs_db(runs_db(conn))
             .with_tasks(task_metadata);
 
-        p5_phantom_done::check(&ctx)
+        p5_phantom_done::check(&ctx).0
             .into_iter()
             .filter(|f| f.pattern() == Pattern::P5TestsAssertEmpty)
             .collect()
@@ -3197,8 +3107,8 @@ mod tests {
             .with_tasks(task_metadata);
 
         for (caller, findings) in [
-            ("check", p5_phantom_done::check(&ctx)),
-            ("check_pre_done", p5_phantom_done::check_pre_done(&ctx, "9355")),
+            ("check", p5_phantom_done::check(&ctx).0),
+            ("check_pre_done", p5_phantom_done::check_pre_done(&ctx, "9355").0),
         ] {
             assert!(
                 !findings.iter().any(|f| matches!(
@@ -3289,7 +3199,7 @@ mod tests {
             .with_runs_db(runs_db(conn))
             .with_tasks(task_metadata);
 
-        let findings = p5_phantom_done::check(&ctx);
+        let findings = p5_phantom_done::check(&ctx).0;
         let h1_findings: Vec<_> = findings
             .iter()
             .filter(|f| f.pattern() == Pattern::P5TestsAssertEmpty)
@@ -3317,7 +3227,7 @@ mod tests {
         );
 
         // check_pre_done must also return the H1 finding (D-1 parity).
-        let pre_done = p5_phantom_done::check_pre_done(&ctx, "H1T1");
+        let pre_done = p5_phantom_done::check_pre_done(&ctx, "H1T1").0;
         let h1_pre: Vec<_> = pre_done
             .iter()
             .filter(|f| f.pattern() == Pattern::P5TestsAssertEmpty)
@@ -3402,7 +3312,7 @@ mod tests {
             .with_runs_db(runs_db(conn))
             .with_tasks(task_metadata);
 
-        let findings = p5_phantom_done::check(&ctx);
+        let findings = p5_phantom_done::check(&ctx).0;
         let h1_findings: Vec<_> = findings
             .iter()
             .filter(|f| f.pattern() == Pattern::P5TestsAssertEmpty)
@@ -3491,7 +3401,7 @@ mod tests {
             .with_runs_db(runs_db(conn))
             .with_tasks(task_metadata);
 
-        let findings = p5_phantom_done::check(&ctx);
+        let findings = p5_phantom_done::check(&ctx).0;
         let h2_findings: Vec<_> = findings
             .iter()
             .filter(|f| f.pattern() == Pattern::P5LivePathStranded)
@@ -3519,7 +3429,7 @@ mod tests {
         );
 
         // check_pre_done must also return the H2 finding (D-1 parity).
-        let pre_done = p5_phantom_done::check_pre_done(&ctx, "H2T1");
+        let pre_done = p5_phantom_done::check_pre_done(&ctx, "H2T1").0;
         let h2_pre: Vec<_> = pre_done
             .iter()
             .filter(|f| f.pattern() == Pattern::P5LivePathStranded)
@@ -3608,7 +3518,7 @@ mod tests {
             .with_runs_db(runs_db(conn))
             .with_tasks(task_metadata);
 
-        let findings = p5_phantom_done::check(&ctx);
+        let findings = p5_phantom_done::check(&ctx).0;
         let h1_findings: Vec<_> = findings
             .iter()
             .filter(|f| f.pattern() == Pattern::P5TestsAssertEmpty)
@@ -3696,7 +3606,7 @@ mod tests {
             .with_runs_db(runs_db(conn))
             .with_tasks(task_metadata);
 
-        let findings = p5_phantom_done::check(&ctx);
+        let findings = p5_phantom_done::check(&ctx).0;
         let h2_findings: Vec<_> = findings
             .iter()
             .filter(|f| f.pattern() == Pattern::P5LivePathStranded)
@@ -3777,7 +3687,7 @@ mod tests {
             .with_runs_db(runs_db(conn))
             .with_tasks(task_metadata);
 
-        let findings = p5_phantom_done::check(&ctx);
+        let findings = p5_phantom_done::check(&ctx).0;
         let h2_findings: Vec<_> = findings
             .iter()
             .filter(|f| f.pattern() == Pattern::P5LivePathStranded)
@@ -3859,7 +3769,7 @@ mod tests {
             .with_runs_db(runs_db(conn))
             .with_tasks(task_metadata);
 
-        let findings = p5_phantom_done::check(&ctx);
+        let findings = p5_phantom_done::check(&ctx).0;
         let h2_findings: Vec<_> = findings
             .iter()
             .filter(|f| f.pattern() == Pattern::P5LivePathStranded)
@@ -3957,7 +3867,7 @@ mod tests {
             .with_runs_db(runs_db(conn))
             .with_tasks(task_metadata);
 
-        let findings = p5_phantom_done::check(&ctx);
+        let findings = p5_phantom_done::check(&ctx).0;
         let h2_findings: Vec<_> = findings
             .iter()
             .filter(|f| f.pattern() == Pattern::P5LivePathStranded)
@@ -4092,7 +4002,7 @@ mod tests {
             .with_runs_db(runs_db(conn))
             .with_tasks(task_metadata);
 
-        let findings = p5_phantom_done::check(&ctx);
+        let findings = p5_phantom_done::check(&ctx).0;
         assert!(
             !findings
                 .iter()
@@ -4209,7 +4119,7 @@ mod tests {
             .with_runs_db(runs_db(conn))
             .with_tasks(task_metadata);
 
-        let findings = p5_phantom_done::check(&ctx);
+        let findings = p5_phantom_done::check(&ctx).0;
         let stranded: Vec<_> = findings
             .iter()
             .filter(|f| f.pattern() == Pattern::P5LivePathStranded)
@@ -4491,7 +4401,7 @@ mod tests {
             .with_tasks(task_metadata);
 
         // REGR1: must produce at least one new-pattern finding.
-        let all_findings = p5_phantom_done::check(&ctx);
+        let all_findings = p5_phantom_done::check(&ctx).0;
         let regr1_new: Vec<_> = all_findings
             .iter()
             .filter(|f| f.subject_key() == "REGR1")
@@ -4508,7 +4418,7 @@ mod tests {
         );
 
         // check_pre_done must agree with check for REGR1.
-        let pre_done_regr1 = p5_phantom_done::check_pre_done(&ctx, "REGR1");
+        let pre_done_regr1 = p5_phantom_done::check_pre_done(&ctx, "REGR1").0;
         let pre_done_new: Vec<_> = pre_done_regr1
             .iter()
             .filter(|f| {
@@ -4648,7 +4558,7 @@ mod tests {
             .with_runs_db(runs_db(conn))
             .with_tasks(task_metadata);
 
-        let findings = p5_phantom_done::check(&ctx);
+        let findings = p5_phantom_done::check(&ctx).0;
         assert_eq!(
             findings.len(),
             1,
@@ -4740,7 +4650,7 @@ mod tests {
             .with_runs_db(runs_db(conn))
             .with_tasks(task_metadata);
 
-        let findings = p5_phantom_done::check(&ctx);
+        let findings = p5_phantom_done::check(&ctx).0;
         assert_eq!(
             findings.len(),
             1,
@@ -4832,7 +4742,7 @@ mod tests {
             .with_runs_db(runs_db(conn))
             .with_tasks(task_metadata);
 
-        let findings = p5_phantom_done::check(&ctx);
+        let findings = p5_phantom_done::check(&ctx).0;
         assert_eq!(
             findings.len(),
             1,
@@ -4932,7 +4842,7 @@ mod tests {
         let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), git, &jc)
             .with_runs_db(runs_db)
             .with_tasks(tasks);
-        p5_phantom_done::check(&ctx)
+        p5_phantom_done::check(&ctx).0
             .into_iter()
             .filter(|f| f.pattern() == Pattern::P5PhantomDone)
             .collect()
@@ -5513,7 +5423,7 @@ mod tests {
         let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &git, &jc)
             .with_runs_db(RunsDb::open(tmp.path(), Some(&absent)))
             .with_tasks(corpus(vec![landed_a, landed_b, unlanded]));
-        let (findings, used) = p5_phantom_done::check_with_runs_db_use(&ctx);
+        let (findings, used) = p5_phantom_done::check(&ctx);
 
         assert_eq!(findings.len(), 1, "only the unlanded task; got {findings:?}");
         assert_eq!(findings[0].subject_key(), "8102");
@@ -5544,7 +5454,7 @@ mod tests {
         let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &git, &jc)
             .with_runs_db(runs_db_failing_every_query())
             .with_tasks(corpus(vec![landed_a, landed_b]));
-        let (findings, used) = p5_phantom_done::check_with_runs_db_use(&ctx);
+        let (findings, used) = p5_phantom_done::check(&ctx);
 
         assert!(findings.is_empty(), "{findings:?}");
         match &used {
@@ -5569,7 +5479,7 @@ mod tests {
         let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &git, &jc)
             .with_runs_db(runs_db_failing_every_query())
             .with_tasks(corpus(vec![landed]));
-        let (findings, used) = p5_phantom_done::check_pre_done_with_runs_db_use(&ctx, "8300");
+        let (findings, used) = p5_phantom_done::check_pre_done(&ctx, "8300");
 
         assert!(findings.is_empty(), "{findings:?}");
         assert!(matches!(used, DbUse::Failed { .. }), "{used:?}");
@@ -5583,7 +5493,7 @@ mod tests {
         let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), git, &jc)
             .with_runs_db(runs_db_failing_every_query())
             .with_tasks(corpus(vec![meta]));
-        p5_phantom_done::check_pre_done_with_runs_db_use(&ctx, &task_id).1
+        p5_phantom_done::check_pre_done(&ctx, &task_id).1
     }
 
     #[test]

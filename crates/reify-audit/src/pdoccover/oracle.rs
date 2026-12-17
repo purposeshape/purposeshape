@@ -346,8 +346,8 @@ pub(super) fn known_name_index(sources: &[(String, String)]) -> BTreeSet<String>
 ///    Deliberately a false NEGATIVE: a real builtin documented only as
 ///    `fillet(...)` stops being seen, accepted under this lane's stated
 ///    asymmetry ("take the miss"), and backstopped by
-///    `CHUNK_MENTION_ANCHORS` in tests/pdoccover.rs, which goes RED if the
-///    corpus ever drifts wholesale to the elided form.
+///    `CHUNK_MENTION_ANCHORS` in the parent module's in-file tests, which
+///    goes RED if the corpus ever drifts wholesale to the elided form.
 ///
 /// All five are syntactic, none models context, and every one can only
 /// REMOVE an accusation, never add one — the safe direction for this lane
@@ -365,8 +365,7 @@ pub(super) fn known_name_index(sources: &[(String, String)]) -> BTreeSet<String>
 ///
 /// Line numbers are 1-based over `str::lines()`, which strips a trailing `\r`,
 /// so CRLF chunks behave identically to LF ones.
-// G-allow: consumed by the parent pdoccover module's fabrication lane, and by the chunk-path brittle-parse floor guard in tests/pdoccover.rs — a separate crate, so pub is required.
-pub fn chunk_call_mentions(content: &str) -> Vec<(String, usize)> {
+pub(super) fn chunk_call_mentions(content: &str) -> Vec<(String, usize)> {
     // Pass 1: every name this chunk's own example source declares, ANYWHERE
     // in the content — not just on the line currently being scanned in pass
     // 2. Borrowed from `content`, so no allocation per name.
@@ -1208,8 +1207,8 @@ let wide : Length = Defaultable::scaled(3.0)
     /// `fillet(...)` would stop being seen. Accepted under the module's
     /// stated asymmetry ("take the miss" — module header, "the existence
     /// oracle is deliberately asymmetric"), and backstopped by
-    /// `CHUNK_MENTION_ANCHORS` in tests/pdoccover.rs, which goes RED if the
-    /// corpus ever drifts wholesale to the elided form.
+    /// `CHUNK_MENTION_ANCHORS` in the parent module's in-file tests, which
+    /// goes RED if the corpus ever drifts wholesale to the elided form.
     #[test]
     fn mentions_ignore_elided_argument_list() {
         let hits = chunk_call_mentions(
@@ -1271,6 +1270,27 @@ let wide : Length = Defaultable::scaled(3.0)
             mention_names(content),
             vec!["planned_op".to_string()],
             "a reasonless marker suppresses nothing — it is itself the defect"
+        );
+    }
+
+    /// The mention-side keyword filter drops every [`reify_syntax::KEYWORDS`]
+    /// word: each row written call-shaped yields no claim, while a non-keyword
+    /// written the same way (`extrude`) is still extracted.
+    #[test]
+    fn mention_filter_drops_every_keyword_table_word() {
+        for k in reify_syntax::KEYWORDS {
+            let hits = chunk_call_mentions(&format!("`{}(x)`\n", k.word));
+            assert!(
+                hits.is_empty(),
+                "{:?} is a reify_syntax::KEYWORDS row, so a call-shaped mention of \
+                 it is not a builtin claim; got {hits:?}",
+                k.word
+            );
+        }
+        assert_eq!(
+            chunk_call_mentions("`extrude(x)`\n"),
+            vec![("extrude".to_string(), 1)],
+            "a non-keyword written call-shaped must still be extracted as a claim"
         );
     }
 }
