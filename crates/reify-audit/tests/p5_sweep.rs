@@ -1,17 +1,10 @@
-//! Integration tests for the P5 phantom-done detector.
+//! Integration tests for P5's sweep (`check`: the entry
+//! `src/p5_phantom_done.rs` plus src child
+//! `src/p5_phantom_done/corroboration.rs`), and `api_surface_pin`.
 //!
-//! User-observable signal (per task description and
-//! `docs/architecture-audit/f-infra-design.md` §10):
-//!   `cargo test -p reify-audit p5::tests`
-//!
-//! Cargo's test filter matches a path-substring against test paths
-//! *within* the integration-test binary (the binary's own filename is not
-//! part of those paths). To make the substring `p5::tests` resolve, the
-//! file body is wrapped in `mod p5 { mod tests { ... } }` so each test's
-//! path becomes `p5::tests::<name>`.
-//!
-//! All tests use in-memory rusqlite + MockGitOps so they remain hermetic
-//! (no real git repo, no real runs.db file).
+//! The `mod p5 { mod tests }` wrapper keeps every test path
+//! `p5::tests::<name>`, so `cargo test -p reify-audit p5::tests` selects the
+//! tests of all five P5 binaries.
 
 mod common;
 
