@@ -13,8 +13,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use reify_eval_core::{
-    Builder, ClaimFailure, Core, Counters, Cx, Declaration, DisplayRuns, Event, Hash128, Kind,
-    KindId, Outcome, Path, Previous, Produced, ReadAnswers, Snapshot,
+    Builder, ClaimFailure, Core, Counters, Cx, Declaration, DisplayRuns, Event, Hash128, Input,
+    InputKey, Kind, KindId, Outcome, Path, Previous, Produced, ReadAnswers, Snapshot,
 };
 
 use crate::toy::{self, Contented, Got};
@@ -470,4 +470,119 @@ fn a_result_given_again_by_a_kind_with_a_section_is_reported_after_its_section_r
     assert_eq!(counters.tolerance_reruns(), 1);
     assert_eq!(counters.tolerance_reruns_not_judged(), 0);
     core.drain();
+}
+
+/// The warm kind states its tolerance through what its run read: t, at its
+/// binding "tolerance" (`ReadAnswers`). A value it returns again within t
+/// of x is judged, and nothing is told.
+#[test]
+fn a_warm_result_returned_again_within_its_tolerance_is_judged_and_not_reported() {
+    let mut core = every_result_given_again(warm::with_warm()).build();
+    let w = toy::at("w");
+    let s1 = core.snapshot([
+        toy::root("w", warm::warm(toy::input("x"), 5)),
+        toy::named("x", 100_i64),
+    ]);
+    let (answers, failed) = told(&mut core, &s1, &[&w]);
+    assert_eq!((answers, failed), (vec![Got::Int(100)], vec![]));
+    let s2 = toy::edited(&s1, [toy::named("x", 103_i64)]);
+    let (answers, failed) = told(&mut core, &s2, &[&w]);
+    assert_eq!(answers, [Got::Int(100)], "100 is within 5 of 103");
+    assert_eq!(failed, [], "within its tolerance");
+    let counters = core.counters();
+    assert!(counters.tolerance_reruns() >= 1);
+    assert_eq!(
+        counters.tolerance_reruns_not_judged(),
+        0,
+        "Warm states its tolerance, read through what its run read"
+    );
+}
+
+/// Root scope "root": the warm-started solve s of the problem at
+/// "problem", candidates 3, 4 and 5, over the unknown u, its solved part,
+/// whose one constraint is the cell k, u plus the input "offset": it holds
+/// where u + offset >= 0.
+fn warm_solve_over_offset(offset: i64) -> Vec<(InputKey, Input)> {
+    let members = toy::members([
+        (
+            "s",
+            warm::warm_solve(
+                toy::input("problem"),
+                [toy::sibling(&["u"])],
+                [toy::sibling(&["k"])],
+            ),
+        ),
+        ("u", toy::solved_int(toy::sibling(&["s"]), 0)),
+        (
+            "k",
+            toy::cell_over([toy::sibling(&["u"]), toy::input("offset")]),
+        ),
+    ]);
+    let mut inputs = toy::root_scope("root", members).to_vec();
+    inputs.push(toy::named("problem", toy::ints([3, 4, 5], 1)));
+    inputs.push(toy::named("offset", offset));
+    inputs
+}
+
+/// What the warm-started solve's core holds after `warm_solve_sequence`:
+/// its store's size, and how many results it holds.
+fn store_of(core: &Core) -> (u64, usize) {
+    let mut held = 0;
+    let _ = core.selected_store(|_| {
+        held += 1;
+        false
+    });
+    (core.store_size(), held)
+}
+
+/// What a core from `builder` tells member s at offset -4 and then -3,
+/// with the false claims told; and the core.
+fn warm_solve_sequence(
+    builder: Builder,
+) -> (Core, Vec<(Vec<Got>, Vec<(Path, KindId, ClaimFailure)>)>) {
+    let mut core = builder.build();
+    let s = toy::member("s");
+    let s1 = core.snapshot(warm_solve_over_offset(-4));
+    let s2 = toy::edited(&s1, [toy::named("offset", -3_i64)]);
+    let told = [s1, s2]
+        .iter()
+        .map(|snapshot| told(&mut core, snapshot, &[&s]))
+        .collect();
+    (core, told)
+}
+
+/// A cold re-run of the warm-started solve tries the problem's first
+/// candidate, a trial its warm run never made: a request through a view
+/// may differ (O2), so the re-run cannot be answered from its run's
+/// answers, and the core does not answer it either: it files nothing. The
+/// re-run is counted and not judged, and nothing is told.
+#[test]
+fn a_rerun_asking_what_its_first_run_was_not_answered_is_counted_not_judged() {
+    let (core, told) = warm_solve_sequence(every_result_given_again(warm::with_warm()));
+    assert_eq!(
+        told,
+        [
+            (vec![Got::solution(4)], vec![]),
+            (vec![Got::solution(4)], vec![]),
+        ],
+        "3 does not hold at offset -4; at -3 the warm run tries last time's 4 first, which holds"
+    );
+    let counters = core.counters();
+    assert_eq!(counters.tolerance_reruns(), 1, "S2's run returned 4 again");
+    assert_eq!(
+        counters.tolerance_reruns_not_judged(),
+        1,
+        "the cold re-run tries 3 first, which its run never asked"
+    );
+    let (plain, plain_told) = warm_solve_sequence(warm::with_warm().debug_mode());
+    assert_eq!(plain_told, told);
+    assert_eq!(
+        store_of(&core),
+        store_of(&plain),
+        "the re-run's trial of 3 is filed nowhere"
+    );
+    assert_eq!(
+        core.counters().body_runs(warm::WarmSolve::ID),
+        plain.counters().body_runs(warm::WarmSolve::ID)
+    );
 }
