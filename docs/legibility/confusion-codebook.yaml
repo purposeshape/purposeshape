@@ -11056,6 +11056,20 @@ entries:
     manifested_phase: unknown
     note: The Read tool's file-size cap fired and told the agent to fall back to offset/limit or search. The file is a markdown contract doc, not the generated source the entry title names, so this match is weaker than it could be.
     evidence_quote: File content (32020 tokens) exceeds maximum allowed tokens (25000). Use offset and limit parameters to read specific portions of the file, or search for specific content instead of reading the whole file.
+  - date: '2026-12-16'
+    project: reify
+    session: 8ae1b7d1-d562-4881-a38a-6d61f235783b/subagents/agent-a78835f2c2e5dd7eb
+    origin_phase: unknown
+    manifested_phase: unknown
+    note: Read call on a large doc file hit the token cap; the error tells the agent to lower the limit, search, or pass allow_large.
+    evidence_quote: File content (76920 tokens) exceeds maximum allowed tokens (25000). That count is for the range asked for. With this offset, set limit to 84 or less, or search for specific content.
+  - date: '2026-12-16'
+    project: reify
+    session: 9e65afa6-16b2-4660-a64f-d28f890b42c9/subagents/agent-a3d38f4e271515c04
+    origin_phase: unknown
+    manifested_phase: unknown
+    note: The Read tool's size cap rejected a large read, and the agent was pointed to offset/limit or search as fallbacks. The file is a markdown contract doc rather than a generated source file, so the title's 'generated source' wording only partly fits.
+    evidence_quote: File content (76921 tokens) exceeds maximum allowed tokens (25000). That count is for the range asked for. With this offset, set limit to 85 or less, or search for specific content.
   last_seen_runs:
   - census-reify-20261022
   - census-reify-20261206
@@ -11243,6 +11257,13 @@ entries:
     manifested_phase: ops
     note: The agent invoked mcp__clever_Bash, a tool name that is not in its toolset, and the harness returned 'No such tool available'. This matches the entry's mechanism of calling hallucinated tool names instead of the tools actually provided.
     evidence_quote: 'mcp__clever_Bash({"command": "cd /home/leo/src/reify && git rev-list --count main..task/11533; git merge-base --is-ancestor 7b6c89cd70 main && echo ANC || echo NOTANC"}) -> <tool_use_error>Error: No such tool available: mcp__clever_Bash</tool_use_error>'
+  - date: '2026-12-16'
+    project: reify
+    session: 8ae1b7d1-d562-4881-a38a-6d61f235783b/subagents/agent-a78835f2c2e5dd7eb
+    origin_phase: unknown
+    manifested_phase: unknown
+    note: Agent invoked a nonexistent tool name (surge_Read) in place of the harness's actual Read tool.
+    evidence_quote: '<tool_use_error>Error: No such tool available: surge_Read</tool_use_error>'
   last_seen_runs:
   - census-reify-20261022
   - census-reify-20261030
@@ -11887,6 +11908,13 @@ entries:
     manifested_phase: unknown
     note: Agent invoked a tool name (clever_Bash) that is not in its actual toolset, and the harness returned 'No such tool available'.
     evidence_quote: 'Error: No such tool available: clever_Bash'
+  - date: '2026-12-16'
+    project: reify
+    session: 1fbe88cd-b590-4e34-a66c-375eedcabda5/subagents/agent-a31ae71922c86309a
+    origin_phase: implement
+    manifested_phase: implement
+    note: Agent called pen_Write, a tool name absent from its toolset, and the harness rejected it. This is the hallucinated-tool-name mechanism.
+    evidence_quote: '<tool_use_error>Error: No such tool available: pen_Write</tool_use_error>'
   last_seen_runs:
   - census-reify-20261022
   - census-reify-20261030
@@ -12825,6 +12853,13 @@ entries:
     manifested_phase: verify
     note: pkill -f was given a pattern that appears in its own command line; the call exited 144 (SIGTERM to the shell), which is the self-kill signature the entry names.
     evidence_quote: 'Bash({"command": "pkill -f ''qc11-probe/target/debug/deps/eval_core'' ; sleep 1; cd /home/leo/src/warm-lanes/worktrees/_iact-qc11-probe && cp /tmp/qc11-scratch-all2.log /home/leo/src/reify/data/escalation-ev...) -> [exit 144] Exit code 144'
+  - date: '2026-12-16'
+    project: reify
+    session: 1fbe88cd-b590-4e34-a66c-375eedcabda5/subagents/agent-a31ae71922c86309a
+    origin_phase: implement
+    manifested_phase: implement
+    note: pkill -f patterns appear in the same Bash command that runs them, and the call exits 144, matching the self-kill mechanism.
+    evidence_quote: '(record 566) Bash({"command": "pkill -f \"/tmp/t10-builder5/run_variants.sh\"; sleep 1; pkill -f \"_iact-t10-released-once-check/target/debug/deps/eval_core-\"; pgrep -af \"cargo .*reify-eval-core\" | grep -v pgrep | h...) -> [exit 144] Exit code 144'
   filed_tickets:
   - ticket: null
     project_root: /home/leo/src/reify
@@ -14916,6 +14951,13 @@ entries:
     evidence_quote: 'git grep -n "fn minimal_elastic_result" -A40 -- crates/reify-eval/src/compute_persist.rs", "description": "Inspect minimal_elastic_result fixture"}) -> [exit 128] Exit code 128
 
       fatal: unable to resolve revision: -A40'
+  - date: '2026-12-16'
+    project: reify
+    session: cbd6887b-a5bc-41d1-8a06-878e08935ad1/subagents/agent-a7843398a006cf427
+    origin_phase: unknown
+    manifested_phase: unknown
+    note: The git grep failed with exit 128 because the context flag was not parsed as an option. Git reported the flag as an unresolvable revision, which matches the entry's mechanism of a context flag after the pathspec causing exit 128.
+    evidence_quote: 'fatal: unable to resolve revision: -A8'
   filing: filed
   sighting_fits:
   - session: e011020f-147a-4fef-8454-1deaa9720d0b/subagents/agent-ab615e0b5b99a0839
@@ -35843,6 +35885,58 @@ candidates:
     origin_phase: unknown
     manifested_phase: unknown
     evidence_quote: 'Premise correction: the task describes three exits, including a "non-constant-payload placeholder". #7456 replaced that exit with a runtime constructor node that already reads the same type variable.'
+- id: cand-20261216-1
+  title: Escalation claim_warm_worktree MCP call hangs silently for 300s and aborts, with no progress and no recovery path
+  cause: The escalation MCP server's claim_warm_worktree tool sends no response or progress, so the call aborts at the 300s idle timeout. The error message only suggests a global or per-server timeout override and gives no way to retry or diagnose the claim, so the warm lane stays unclaimed and the agent is blocked.
+  area: ops
+  first_seen: '2026-12-16'
+  disposition: pending
+  sightings:
+  - date: '2026-12-16'
+    project: reify
+    session: 9e65afa6-16b2-4660-a64f-d28f890b42c9
+    origin_phase: unknown
+    manifested_phase: ops
+    evidence_quote: 'mcp__escalation__claim_warm_worktree({"project_root": "/home/leo/src/reify", "slug": "g0-warm-solve-11251"}) -> MCP server "escalation" tool "claim_warm_worktree" sent no response or progress for 300s; aborting.'
+- id: cand-20261216-2
+  title: Warm-lane seed-stamp and worktree paths guessed under warm-lanes/worktrees/ with varying _iact prefixes, repeatedly not found
+  cause: The agent has no documented location for the warm-lane worktree and seed-stamp files. It repeatedly probes guessed paths (with and without the _iact prefix and with varying slugs) and gets no such file or directory each time, which wastes context and gives no signal about where the lane actually lives.
+  area: ops
+  first_seen: '2026-12-16'
+  disposition: pending
+  sightings:
+  - date: '2026-12-16'
+    project: reify
+    session: 9e65afa6-16b2-4660-a64f-d28f890b42c9
+    origin_phase: unknown
+    manifested_phase: ops
+    evidence_quote: '(record 229) [no such file or directory] ls: cannot access ''/home/leo/src/warm-lanes/worktrees/_iact-11251*'': No such file or directory'
+- id: cand-20261216-3
+  title: Task spec assumes a shared failure-record substrate that the confirm gate does not read for non-nextest steps, risking a silent false 'cleared' result
+  cause: The task wording says the GUI vitest step writes to 'the same record the other steps use', but confirm.py only reruns nextest ids from per-profile lists. A vitest id written there would match nothing and be reported as cleared, so the spec's premise does not hold for this step.
+  area: verify-gate
+  first_seen: '2026-12-16'
+  disposition: pending
+  sightings:
+  - date: '2026-12-16'
+    project: reify
+    session: 44306e2c-1f8d-4f2d-ad86-7f782aadd031
+    origin_phase: unknown
+    manifested_phase: implement
+    evidence_quote: The task's wording, "the same record the other steps use", can't be taken literally. Those lists are fed straight to nextest as test filters, so a vitest id written there would match nothing and come back as "cleared"
+- id: cand-20261216-4
+  title: Task note scopes already-landed fixes as pending work (stale premise about races already fixed upstream)
+  cause: A task note was written asserting that steps 1-6 would fix both races, but an upstream change (#11573) had already fixed process_gone, so the stated scope was stale and only caught by a later premise correction.
+  area: planning/task-notes
+  first_seen: '2026-12-16'
+  disposition: pending
+  sightings:
+  - date: '2026-12-16'
+    project: reify
+    session: 5c79c0bc-86d9-4568-a7ec-35681080b93e
+    origin_phase: unknown
+    manifested_phase: unknown
+    evidence_quote: 'I recorded a third premise correction: the note already added to the task says "Steps 1-6 fix both" races, but #11573 already fixed `process_gone`.'
 historical_backfill:
   run_id: census-reify-20261022
   unmatched_task_ids:
