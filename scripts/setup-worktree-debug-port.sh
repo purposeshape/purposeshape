@@ -18,7 +18,8 @@
 #     .mcp.json and never sets skip-worktree.
 #   - Legacy clean-up: a skip-worktree bit an older run left on .mcp.json is
 #     lifted and the committed file checked out; with no bit set the file is
-#     never touched.  If that fails the script exits non-zero.
+#     never touched.  If that fails the script exits non-zero, with the bit
+#     still set where it can be, so a rerun retries.
 #   - .mcp.json commits the reify-debug url as
 #       http://127.0.0.1:${REIFY_DEBUG_PORT:-3939}/mcp
 #     which Claude Code expands from the session's environment when the
@@ -110,8 +111,11 @@ echo "INFO: resolved debug port: $PORT" >&2
 # hid it with `git update-index --skip-worktree`.  While that bit is set the
 # session reads the stale literal and ignores REIFY_DEBUG_PORT, so lift it and
 # check out the committed (templated) file: the same two moves as dark-factory
-# skip_worktree.clear_skip_worktree.  Only a set bit (ls-files -v tag S or s)
-# is acted on; an untracked file, or a visible local edit (tag H), is left alone.
+# skip_worktree.clear_skip_worktree.  Like it, a failed checkout sets the bit
+# again so the next run retries.  Unlike it, the saved bytes are not written
+# back: a retry checks out the committed file whatever the working tree holds.
+# Only a set bit (ls-files -v tag S or s) is acted on; an untracked file, or a
+# visible local edit (tag H), is left alone.
 
 _MCP_JSON="$WORKTREE_DIR/.mcp.json"
 
@@ -124,8 +128,12 @@ _legacy_bit_error() {
 }
 
 if git -C "$WORKTREE_DIR" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
-    if ! _tag_line=$(git -C "$WORKTREE_DIR" ls-files -v -- .mcp.json 2>&1); then
-        _legacy_bit_error "git ls-files failed: $_tag_line"
+    # Parse the tag from git's stdout only.  git can write to stderr and still
+    # succeed (an inherited GIT_TRACE, a config warning); parsed as the tag, that
+    # text would match no case below and leave the bit set.  git's stderr goes
+    # to ours.
+    if ! _tag_line=$(git -C "$WORKTREE_DIR" ls-files -v -- .mcp.json); then
+        _legacy_bit_error "git ls-files failed (git's own message is above)"
     fi
     case "${_tag_line%% *}" in
         S|s)
@@ -133,7 +141,13 @@ if git -C "$WORKTREE_DIR" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
                 _legacy_bit_error "git update-index --no-skip-worktree failed: $_git_err"
             fi
             if ! _git_err=$(git -C "$WORKTREE_DIR" checkout -- .mcp.json 2>&1); then
-                _legacy_bit_error "git checkout failed: $_git_err"
+                # Set the bit again, so the next run sees tag S and retries.  Left
+                # lifted, the stale literal port is a visible edit (tag H), which a
+                # rerun takes for a developer's own edit and leaves in place.
+                if ! _reflag_err=$(git -C "$WORKTREE_DIR" update-index --skip-worktree -- .mcp.json 2>&1); then
+                    _legacy_bit_error "git checkout failed: $_git_err; setting the bit again also failed, so a rerun will not retry: $_reflag_err"
+                fi
+                _legacy_bit_error "git checkout failed (the bit is set again, so a rerun retries): $_git_err"
             fi
             echo "INFO: lifted a legacy skip-worktree bit on $_MCP_JSON and restored the committed file" >&2
             ;;

@@ -516,6 +516,84 @@ assert "(f) stderr names .mcp.json" \
     bash -c 'printf "%s\n" "$1"; printf "%s\n" "$1" | grep -qF ".mcp.json"' \
     _ "$_t25_stderr"
 
+echo ""
+echo "--- Test 26: git writing to stderr (inherited GIT_TRACE=1) does not hide the bit ---"
+
+# GIT_TRACE=1 makes every git command write trace lines to stderr before its
+# own output. The tag that decides whether to lift the bit must be read from
+# git's stdout only, or the bit stays set while the script exits 0.
+_t26_tmpdir=$(mktemp -d)
+_TMPDIRS+=("$_t26_tmpdir")
+_mk_mcp_repo "$_t26_tmpdir"
+_leave_legacy_bit "$_t26_tmpdir"
+
+_t26_rc=0
+env -u REIFY_DEBUG_PORT GIT_TRACE=1 "$SETUP_SCRIPT" "$_t26_tmpdir" >/dev/null 2>&1 || _t26_rc=$?
+
+assert "(g) script exits 0 (rc=$_t26_rc)" \
+    bash -c '[ "$1" -eq 0 ]' _ "$_t26_rc"
+
+assert "(g) the bit is lifted (ls-files -v tag is H)" \
+    bash -c 'tag=$(git -C "$1" ls-files -v -- .mcp.json); echo "tag line: $tag"; [ "${tag%% *}" = "H" ]' \
+    _ "$_t26_tmpdir"
+
+assert "(g) .mcp.json equals git show HEAD:.mcp.json (the literal port is gone)" \
+    bash -c 'cmp <(git -C "$1" show HEAD:.mcp.json) "$1/.mcp.json"' \
+    _ "$_t26_tmpdir"
+
+echo ""
+echo "--- Test 27: the checkout fails after the bit is lifted → non-zero, bit set again, a rerun lifts it ---"
+
+# A git shim first on PATH fails `checkout` and passes every other command to
+# the real git, so `update-index --no-skip-worktree` succeeds and the checkout
+# that follows it fails. The bit must be set again, or the stale literal port
+# becomes a visible edit (tag H) that a rerun takes for a developer's own edit
+# and leaves in place.
+_t27_root=$(mktemp -d)
+_TMPDIRS+=("$_t27_root")
+_t27_tmpdir="$_t27_root/repo"
+_t27_bin="$_t27_root/bin"
+mkdir "$_t27_tmpdir" "$_t27_bin"
+_mk_mcp_repo "$_t27_tmpdir"
+_leave_legacy_bit "$_t27_tmpdir"
+
+_t27_real_git=$(type -P git)
+cat > "$_t27_bin/git" <<EOF
+#!/usr/bin/env bash
+for _arg in "\$@"; do
+    if [ "\$_arg" = checkout ]; then
+        echo "fatal: injected checkout failure (test 27)" >&2
+        exit 128
+    fi
+done
+exec "$_t27_real_git" "\$@"
+EOF
+chmod +x "$_t27_bin/git"
+
+_t27_rc=0
+_t27_stderr=$(env -u REIFY_DEBUG_PORT PATH="$_t27_bin:$PATH" "$SETUP_SCRIPT" "$_t27_tmpdir" 2>&1 >/dev/null) || _t27_rc=$?
+
+assert "(h) script exits non-zero (rc=$_t27_rc)" \
+    bash -c '[ "$1" -ne 0 ]' _ "$_t27_rc"
+
+assert "(h) stderr names .mcp.json and the failed checkout" \
+    bash -c 'printf "%s\n" "$1"; printf "%s\n" "$1" | grep -qF ".mcp.json" && printf "%s\n" "$1" | grep -qF "injected checkout failure"' \
+    _ "$_t27_stderr"
+
+assert "(h) the bit is set again (ls-files -v tag is S), so a rerun acts on it" \
+    bash -c 'tag=$(git -C "$1" ls-files -v -- .mcp.json); echo "tag line: $tag"; [ "${tag%% *}" = "S" ]' \
+    _ "$_t27_tmpdir"
+
+_t27_rerun_rc=0
+env -u REIFY_DEBUG_PORT "$SETUP_SCRIPT" "$_t27_tmpdir" >/dev/null 2>&1 || _t27_rerun_rc=$?
+
+assert "(h) a rerun with a working git exits 0 (rc=$_t27_rerun_rc)" \
+    bash -c '[ "$1" -eq 0 ]' _ "$_t27_rerun_rc"
+
+assert "(h) after the rerun the bit is lifted (tag H) and .mcp.json equals HEAD" \
+    bash -c 'tag=$(git -C "$1" ls-files -v -- .mcp.json); echo "tag line: $tag"; [ "${tag%% *}" = "H" ] && cmp <(git -C "$1" show HEAD:.mcp.json) "$1/.mcp.json"' \
+    _ "$_t27_tmpdir"
+
 # ============================================================
 # Summary
 # ============================================================
