@@ -1908,9 +1908,9 @@ pub(crate) fn resolve_type_alias_expr(
             // aliases with no type params.
             let mut tmp_diags: Vec<Diagnostic> = Vec::new();
             let left_dim =
-                resolve_type_alias_expr_to_dimension(left, alias_registry, &mut tmp_diags);
+                resolve_type_alias_expr_to_dimension(left, alias_registry, None, &mut tmp_diags);
             let right_dim =
-                resolve_type_alias_expr_to_dimension(right, alias_registry, &mut tmp_diags);
+                resolve_type_alias_expr_to_dimension(right, alias_registry, None, &mut tmp_diags);
             match (left_dim, right_dim) {
                 (Some(ld), Some(rd)) => {
                     // Both succeeded: real errors (if any from partial resolution
@@ -2074,18 +2074,24 @@ pub(crate) fn resolve_type_alias_expr(
 /// documented on `resolve_type_with_aliases` above. Regression oracle:
 /// `tests::builtin_dimension_shadows_same_named_alias_in_dimension_resolution`
 /// (task #5892).
+///
+/// `sigma` is the binding of the alias body being instantiated, or `None`
+/// outside one. A `Named` operand it binds to `Type::Scalar { dimension }`
+/// resolves to that dimension before anything else is consulted.
 pub(crate) fn resolve_type_alias_expr_to_dimension(
     type_expr: &reify_ast::TypeExpr,
     alias_registry: &TypeAliasRegistry,
+    sigma: Option<&HashMap<String, Type>>,
     diagnostics: &mut Vec<Diagnostic>,
 ) -> Option<DimensionVector> {
     match &type_expr.kind {
         // A function / arrow type `(T) -> U` (task 4595) has no dimension.
         reify_ast::TypeExprKind::Function { .. } => None,
         reify_ast::TypeExprKind::DimensionalOp { op, left, right } => {
-            let left_dim = resolve_type_alias_expr_to_dimension(left, alias_registry, diagnostics)?;
+            let left_dim =
+                resolve_type_alias_expr_to_dimension(left, alias_registry, sigma, diagnostics)?;
             let right_dim =
-                resolve_type_alias_expr_to_dimension(right, alias_registry, diagnostics)?;
+                resolve_type_alias_expr_to_dimension(right, alias_registry, sigma, diagnostics)?;
             Some(if matches!(op, reify_ast::DimOp::Mul) {
                 left_dim.mul(&right_dim)
             } else {
@@ -2093,6 +2099,10 @@ pub(crate) fn resolve_type_alias_expr_to_dimension(
             })
         }
         reify_ast::TypeExprKind::Named { name, .. } => {
+            // An alias param bound to a dimension (`Q := Length`).
+            if let Some(Type::Scalar { dimension }) = sigma.and_then(|s| s.get(name.as_str())) {
+                return Some(*dimension);
+            }
             // Try resolve_dimension_type for known dimension names
             // Use a temporary diagnostics vec to avoid polluting the main one
             let mut tmp_diags = Vec::new();
@@ -3678,9 +3688,9 @@ pub(crate) fn resolve_type_alias_expr_with_subst(
         }
         reify_ast::TypeExprKind::DimensionalOp { op, left, right } => {
             let left_dim =
-                resolve_type_alias_expr_to_dim_with_subst(left, rctx.aliases, subst, diagnostics)?;
+                resolve_type_alias_expr_to_dimension(left, rctx.aliases, Some(subst), diagnostics)?;
             let right_dim =
-                resolve_type_alias_expr_to_dim_with_subst(right, rctx.aliases, subst, diagnostics)?;
+                resolve_type_alias_expr_to_dimension(right, rctx.aliases, Some(subst), diagnostics)?;
             let result_dim = if matches!(op, reify_ast::DimOp::Mul) {
                 left_dim.mul(&right_dim)
             } else {
@@ -3997,6 +4007,7 @@ pub(crate) fn resolve_parameterized_builtin_type(
                     let dim = resolve_type_alias_expr_to_dimension(
                         &type_args[0],
                         rctx.aliases,
+                        None,
                         diagnostics,
                     )?;
                     Some(Type::Scalar { dimension: dim })
@@ -4021,8 +4032,12 @@ pub(crate) fn resolve_parameterized_builtin_type(
                 Some(Type::Error)
             }
             DimSlotClass::Concrete => {
-                let dim =
-                    resolve_type_alias_expr_to_dimension(&type_args[0], rctx.aliases, diagnostics)?;
+                let dim = resolve_type_alias_expr_to_dimension(
+                    &type_args[0],
+                    rctx.aliases,
+                    None,
+                    diagnostics,
+                )?;
                 Some(Type::vec3(Type::Scalar { dimension: dim }))
             }
         },
@@ -4044,8 +4059,12 @@ pub(crate) fn resolve_parameterized_builtin_type(
                 Some(Type::Error)
             }
             DimSlotClass::Concrete => {
-                let dim =
-                    resolve_type_alias_expr_to_dimension(&type_args[0], rctx.aliases, diagnostics)?;
+                let dim = resolve_type_alias_expr_to_dimension(
+                    &type_args[0],
+                    rctx.aliases,
+                    None,
+                    diagnostics,
+                )?;
                 Some(Type::point3(Type::Scalar { dimension: dim }))
             }
         },
@@ -4227,30 +4246,30 @@ pub(crate) fn resolve_parameterized_builtin_type_with_subst(
             Some(Type::Range(Box::new(inner)))
         }
         "Scalar" if type_args.len() == 1 => {
-            let dim = resolve_type_alias_expr_to_dim_with_subst(
+            let dim = resolve_type_alias_expr_to_dimension(
                 &type_args[0],
                 rctx.aliases,
-                subst,
+                Some(subst),
                 diagnostics,
             )?;
             Some(Type::Scalar { dimension: dim })
         }
         "Vector3" if type_args.len() == 1 => {
             // Vector3<Q>: resolve Q (with substitutions) to a DimensionVector and wrap.
-            let dim = resolve_type_alias_expr_to_dim_with_subst(
+            let dim = resolve_type_alias_expr_to_dimension(
                 &type_args[0],
                 rctx.aliases,
-                subst,
+                Some(subst),
                 diagnostics,
             )?;
             Some(Type::vec3(Type::Scalar { dimension: dim }))
         }
         "Point3" if type_args.len() == 1 => {
             // Point3<Q>: resolve Q (with substitutions) to a DimensionVector and wrap.
-            let dim = resolve_type_alias_expr_to_dim_with_subst(
+            let dim = resolve_type_alias_expr_to_dimension(
                 &type_args[0],
                 rctx.aliases,
-                subst,
+                Some(subst),
                 diagnostics,
             )?;
             Some(Type::point3(Type::Scalar { dimension: dim }))
@@ -4307,82 +4326,6 @@ pub(crate) fn resolve_parameterized_builtin_type_with_subst(
             })
         }
         _ => None,
-    }
-}
-
-/// Helper: resolve a TypeExpr to a DimensionVector with parameter substitutions.
-pub(crate) fn resolve_type_alias_expr_to_dim_with_subst(
-    type_expr: &reify_ast::TypeExpr,
-    alias_registry: &TypeAliasRegistry,
-    subst: &HashMap<String, Type>,
-    diagnostics: &mut Vec<Diagnostic>,
-) -> Option<DimensionVector> {
-    match &type_expr.kind {
-        // A function / arrow type `(T) -> U` (task 4595) has no dimension.
-        reify_ast::TypeExprKind::Function { .. } => None,
-        reify_ast::TypeExprKind::DimensionalOp { op, left, right } => {
-            let left_dim = resolve_type_alias_expr_to_dim_with_subst(
-                left,
-                alias_registry,
-                subst,
-                diagnostics,
-            )?;
-            let right_dim = resolve_type_alias_expr_to_dim_with_subst(
-                right,
-                alias_registry,
-                subst,
-                diagnostics,
-            )?;
-            Some(if matches!(op, reify_ast::DimOp::Mul) {
-                left_dim.mul(&right_dim)
-            } else {
-                left_dim.div(&right_dim)
-            })
-        }
-        reify_ast::TypeExprKind::Named { name, .. } => {
-            // Check substitution map (type param → concrete Type → extract dimension)
-            if let Some(Type::Scalar { dimension }) = subst.get(name.as_str()) {
-                return Some(*dimension);
-            }
-            // Try resolve_dimension_type for known dimension names
-            let mut tmp_diags = Vec::new();
-            if let Some(dim) = resolve_dimension_type(type_expr, &mut tmp_diags) {
-                return Some(dim);
-            }
-            // Check alias registry
-            if let Some(entry) = alias_registry.lookup(name)
-                && let Some(Type::Scalar { dimension }) = &entry.resolved_type
-            {
-                return Some(*dimension);
-            }
-            diagnostics.push(
-                Diagnostic::error(format!(
-                    "cannot resolve '{}' to a dimension type in alias expression",
-                    name
-                ))
-                .with_label(DiagnosticLabel::new(type_expr.span, "not a dimension type")),
-            );
-            None
-        }
-        reify_ast::TypeExprKind::IntegerLiteral(n) => {
-            diagnostics.push(
-                Diagnostic::error(format!(
-                    "integer literal `{}` cannot appear as a dimension type",
-                    n
-                ))
-                .with_label(DiagnosticLabel::new(
-                    type_expr.span,
-                    "expected a dimension name",
-                )),
-            );
-            None
-        }
-        // Auto type-args cannot be resolved to a dimension;
-        // `auto:` is resolved only at sub-component call-sites (auto_type_param_phase.rs).
-        reify_ast::TypeExprKind::Auto { .. } => None,
-        // Qualified assoc-type refs cannot be resolved to a dimension here;
-        // resolution deferred to task ιₑ.
-        reify_ast::TypeExprKind::QualifiedAssoc { .. } => None,
     }
 }
 
