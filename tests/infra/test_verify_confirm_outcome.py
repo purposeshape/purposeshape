@@ -9,8 +9,16 @@ recording planted in the inputs (executor_harness.plant_recording), and a stub n
 report its rerun leaves. The confirm's outcome record (REIFY_VERIFY_CONFIRM_OUTCOME, private to the run) is
 read before the run's scratch dir is deleted: every recorded id is reproduced (the rerun still fails it,
 the stdout answer), cleared (the rerun passed it) or inconclusive (the rerun skipped it or never ran it),
-each spelled as stdout spells it. A refusal leaves no record, so a stale one is removed. This module never
-imports reify_verify.
+each spelled as stdout spells it. A refusal leaves no record, so a stale one is removed.
+
+A confirm with no recorded id answers from the detect record (REIFY_VERIFY_CONFIRM_DETECT_RECORD) a
+recording test run of the lane leaves: each detect run's confirm inputs (both profiles' manifests and
+sidecars, the gui record and its event stream, and the detect record) are carried into the confirm that
+re-checks them, as dark-factory's detect run feeds its confirm run. A detect run that went red without
+recording a test id (a preflight or postflight step, a nextest pass cut short, a refusal at planning) is
+refused by name, exit 64; so is a confirm with no detect record, or one recorded on another tree. Only a
+green detect run answers '' and exit 0, with an empty outcome record. This module never imports
+reify_verify.
 
 run_all.sh discovers `test_*.sh` only; the gate runs this file through its thin wrapper
 tests/infra/test_verify_confirm_outcome.sh.
@@ -27,9 +35,13 @@ INFRA_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(INFRA_DIR))
 from executor_harness import (  # noqa: E402
     ALL_PASS_JUNIT,
+    DETECT_RECORD,
+    GUI_EVENTS,
     NOW_PASSES,
+    PROFILES,
     RECORDED,
     STILL_FAILING,
+    ConfirmFile,
     Setup,
     Side,
     apply_overlay,
@@ -40,11 +52,13 @@ from executor_harness import (  # noqa: E402
     plant_recording,
     run_lane,
     stubbed,
+    tool_knob,
 )
 from scope_record_harness import discard_clone, the_clone  # noqa: E402
 from verify_scenarios import write_stub  # noqa: E402
 
 TEST_ALL = ("test", "--scope", "all")
+DETECT = ("--test-threads=1",)
 CONFIRM = ("--test-threads=1", "--confirm-failed")
 OFFLINE_PLAN = stubbed("the offline test plan", *TEST_ALL, DF_VERIFY_ROLE="offline")
 DEBUG_ID_SUFFIX = " (debug profile)"
@@ -53,6 +67,13 @@ NOT_RERUN = "tests::probe_not_rerun"
 SKIPPED = "tests::probe_skipped"
 OUTCOME_KNOB = "REIFY_VERIFY_CONFIRM_OUTCOME"
 STALE_OUTCOME = "stale-outcome.json"
+DETECT_KNOB = "REIFY_VERIFY_CONFIRM_DETECT_RECORD"
+GUI_RECORD_KNOB = "REIFY_VERIFY_CONFIRM_RECORD_GUI"
+GUI_EVENTS_KNOB = "REIFY_VERIFY_CONFIRM_EVENTS_GUI"
+PREVIOUS_DETECT = "previous-detect.json"
+REFUSED_PREFIX = "verify.sh: ERROR — confirm refused: "
+PREFLIGHT_SCRIPT = "scripts/check-manifold-deps.sh"
+FRESHNESS_SCRIPT = "scripts/tree-sitter-freshness.sh"
 
 
 def tearDownModule():
@@ -159,6 +180,87 @@ def answer_of(*ids: str) -> str:
     return "".join(f"{each}\n" for each in sorted(ids))
 
 
+@dataclass(frozen=True)
+class Detected:
+    """A detect run of the lane: its outcome, what its stubs logged, and every confirm input it left, by the
+    knob naming it; a file the run never wrote is not there."""
+
+    side: Side
+    stub_log: str
+    carried: dict
+
+    def json(self, knob: str) -> dict | None:
+        text = self.carried.get(knob)
+        return None if text is None else json.loads(text)
+
+
+def _confirm_inputs(side: Side, detect_record: Path) -> dict[str, Path]:
+    return {
+        **{kind.knob(profile): kind.under(side.root, profile) for kind in ConfirmFile for profile in PROFILES},
+        GUI_RECORD_KNOB: side.gui_record,
+        GUI_EVENTS_KNOB: side.root / GUI_EVENTS,
+        DETECT_KNOB: detect_record,
+    }
+
+
+def detect(label: str, *argv: str, setup: Setup | None = None, detect_record_at=None, **env: str) -> Detected:
+    """A detect run of the lane, `argv` its own (DETECT unless given); its detect record is read at the
+    side's own REIFY_VERIFY_CONFIRM_DETECT_RECORD, or at `detect_record_at(side)` when the setup points the
+    knob elsewhere."""
+    kept = []
+
+    def keep(ran: Side) -> None:
+        record = ran.detect_record if detect_record_at is None else detect_record_at(ran)
+        carried = {
+            knob: path.read_text(encoding="utf-8")
+            for knob, path in _confirm_inputs(ran, record).items()
+            if path.exists()
+        }
+        kept.append((_text(ran.root / "stub.log"), carried))
+
+    side = run_lane(stubbed(label, *(argv or DETECT), setup=setup, **env), keep=keep)
+    stub_log, carried = kept[0]
+    return Detected(side, stub_log, carried)
+
+
+def carry(carried: dict) -> Setup:
+    """A setup planting each carried text in the confirm's inputs; the knobs naming them."""
+
+    def setup(inputs: Path) -> dict[str, str]:
+        env = {}
+        for knob, text in carried.items():
+            path = inputs / f"carried-{knob.lower()}"
+            path.write_text(text, encoding="utf-8")
+            env[knob] = str(path)
+        return env
+
+    return setup
+
+
+def green_detect_setup() -> Setup:
+    """Every pass of a green detect run: nextest plants ALL_PASS_JUNIT and exits 0 in both profiles, and
+    every other stub (the gui step's included) exits 0."""
+    return nextest_reports(ALL_PASS_JUNIT, 0)
+
+
+_GREEN = []
+
+
+def green_detect() -> Detected:
+    """The module's one fully green detect run, run on first use."""
+    if not _GREEN:
+        _GREEN.append(detect("a fully green detect run", setup=green_detect_setup()))
+    return _GREEN[0]
+
+
+def freshness_check_fails(inputs: Path) -> dict[str, str]:
+    """A setup making the overlay stub of scripts/tree-sitter-freshness.sh exit 1 for `check` alone, so the
+    preflight `ensure` passes and the postflight check reds."""
+    stub = inputs / "tree-sitter-freshness"
+    write_stub(stub, 'if [ "${1:-}" = check ]; then exit 1; fi\nexit 0\n')
+    return {tool_knob(FRESHNESS_SCRIPT, "EXEC"): str(stub)}
+
+
 class LaneTestCase(unittest.TestCase):
     """The shared clone with every script the offline plan's executed steps run replaced by a stub."""
 
@@ -171,6 +273,18 @@ class LaneTestCase(unittest.TestCase):
     def assert_answer(self, confirmation: Confirmation, exit_code: int, stdout: str):
         outcome = confirmation.side.outcome
         self.assertEqual((outcome.returncode, outcome.stdout), (exit_code, stdout), confirmation.log)
+
+    def assert_refused(self, confirmation: Confirmation, *named: str) -> str:
+        """The confirm refused with exactly one ERROR line naming each of `named`, and left no outcome record."""
+        outcome = confirmation.side.outcome
+        self.assertEqual(outcome.returncode, 64, f"{outcome.stdout}\n{confirmation.log}")
+        lines = outcome.stdout.splitlines()
+        self.assertEqual(len(lines), 1, outcome.stdout)
+        self.assertTrue(lines[0].startswith(REFUSED_PREFIX), lines[0])
+        for text in named:
+            self.assertIn(text, lines[0])
+        self.assertIsNone(confirmation.outcome, "a refused confirm leaves no outcome record")
+        return lines[0]
 
 
 class TestClearedIdsAreNamed(LaneTestCase):
@@ -237,6 +351,107 @@ class TestClearedIdsAreNamed(LaneTestCase):
     def test_d_a_refusal_removes_a_stale_record(self):
         self.assertEqual(self.refused.side.outcome.returncode, 64, self.refused.side.outcome.stdout)
         self.assertIsNone(self.refused.outcome, "the refused confirm left the stale outcome record in place")
+
+
+
+class TestUnnamedRedRefuses(LaneTestCase):
+    """A red detect run that recorded no test id is refused by the step that failed, never answered ''; so
+    is a confirm with no detect record, or one recorded on another tree."""
+
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        cls.preflight = detect("a: a preflight step reds", **{tool_knob(PREFLIGHT_SCRIPT): "1"})
+        cls.preflight_confirm = confirm("a: confirm a preflight red", carry(cls.preflight.carried))
+        postflight_setup = _both(green_detect_setup(), freshness_check_fails)
+        cls.postflight = detect("b: the postflight step reds after a green region", setup=postflight_setup)
+        cls.postflight_confirm = confirm("b: confirm a postflight red", carry(cls.postflight.carried))
+        cls.timeout = detect("c: both nextest passes hit their wall", **{cargo_knob("nextest"): "124"})
+        cls.timeout_confirm = confirm("c: confirm a nextest wall timeout", carry(cls.timeout.carried))
+        cls.no_record = confirm("d: no detect record and no ids", confirm_state(manifest=None))
+        green = green_detect()
+        drifted = dict(green.carried)
+        if DETECT_KNOB in drifted:
+            drifted[DETECT_KNOB] = json.dumps({**json.loads(drifted[DETECT_KNOB]), "tree_oid": ANOTHER_TREE})
+        cls.drift_confirm = confirm("e: a detect record of another tree", carry(drifted))
+        previous = green.carried.get(DETECT_KNOB)
+
+        def plant_previous(inputs: Path) -> dict[str, str]:
+            if previous is None:
+                return {}
+            planted = inputs / PREVIOUS_DETECT
+            planted.write_text(previous, encoding="utf-8")
+            return {DETECT_KNOB: str(planted)}
+
+        cls.refused_detect = detect(
+            "f: a detect run the generator refuses",
+            "--test-threads=3",
+            setup=plant_previous,
+            detect_record_at=lambda ran: ran.inputs / PREVIOUS_DETECT,
+            REIFY_NEXTEST_TEST_THREADS="2",
+        )
+        cls.refused_confirm = confirm("f: confirm a detect run refused at planning", carry(cls.refused_detect.carried))
+
+    def test_a_the_preflight_red_fails_the_detect_run(self):
+        self.assertNotEqual(self.preflight.side.outcome.returncode, 0, self.preflight.side.outcome.stderr)
+
+    def test_a_a_preflight_red_is_refused_naming_its_step(self):
+        self.assert_refused(self.preflight_confirm, "preflight", PREFLIGHT_SCRIPT)
+
+    def test_b_premise_the_region_recorded_no_id(self):
+        carried = self.postflight.carried
+        self.assertEqual(
+            [carried.get(ConfirmFile.MANIFEST.knob(profile)) for profile in PROFILES], ["", ""], self.postflight.stub_log
+        )
+        self.assertEqual((self.postflight.json(GUI_RECORD_KNOB) or {}).get("step_exit"), 0)
+        self.assertNotEqual(self.postflight.side.outcome.returncode, 0, self.postflight.side.outcome.stderr)
+
+    def test_b_a_postflight_red_is_refused_naming_its_step(self):
+        self.assert_refused(self.postflight_confirm, "postflight")
+
+    def test_c_premise_neither_pass_recorded(self):
+        self.assertNotEqual(self.timeout.side.outcome.returncode, 0, self.timeout.side.outcome.stderr)
+        self.assertEqual(
+            [ConfirmFile.MANIFEST.knob(profile) in self.timeout.carried for profile in PROFILES], [False, False]
+        )
+
+    def test_c_a_nextest_wall_timeout_is_refused_naming_the_pass(self):
+        self.assert_refused(self.timeout_confirm, "debug_nextest", "124")
+
+    def test_d_no_detect_record_is_refused_naming_its_path(self):
+        self.assert_refused(self.no_record, f"<scratch>/{DETECT_RECORD}")
+
+    def test_e_a_detect_record_of_another_tree_is_refused(self):
+        self.assertIn(DETECT_KNOB, green_detect().carried, "premise: a green detect run leaves a detect record")
+        self.assert_refused(self.drift_confirm, ANOTHER_TREE)
+
+    def test_f_premise_the_refused_detect_ran_no_step(self):
+        self.assertNotEqual(self.refused_detect.side.outcome.returncode, 0, self.refused_detect.side.outcome.stderr)
+        self.assertEqual(self.refused_detect.stub_log, "")
+
+    def test_f_a_detect_refused_at_planning_replaces_the_green_record(self):
+        self.assertIn(DETECT_KNOB, green_detect().carried, "premise: a green detect run leaves a detect record")
+        self.assert_refused(self.refused_confirm)
+
+
+class TestNothingFailed(LaneTestCase):
+    """A fully green detect run, carried into a confirm, answers '' and exit 0 with an empty outcome record."""
+
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        cls.green = green_detect()
+        cls.confirmed = confirm("a confirm of a fully green detect run", carry(cls.green.carried))
+
+    def test_the_green_detect_run_passes_and_leaves_a_detect_record(self):
+        self.assertEqual(self.green.side.outcome.returncode, 0, self.green.side.outcome.stderr)
+        self.assertIn(DETECT_KNOB, self.green.carried)
+
+    def test_the_confirm_answers_nothing(self):
+        self.assert_answer(self.confirmed, 0, "")
+
+    def test_the_outcome_record_is_empty(self):
+        self.assertEqual(self.confirmed.outcome, outcome_record(), self.confirmed.log)
 
 
 if __name__ == "__main__":
