@@ -182,10 +182,9 @@
 //!
 //! ## Severity posture
 //!
-//! Unlike PTODO's warn-first Medium lanes, a PDIAG ratchet violation is
-//! **High** and therefore moves the process exit code (`high_severity_exit_code`
-//! in `src/bin/reify-audit.rs`) — that is the hard gate PRD §8 boundary row 8
-//! requires. Under-count and orphan-row verdicts are Medium (exit-neutral), so
+//! A PDIAG ratchet violation is **High** and therefore moves the process exit
+//! code (`high_severity_exit_code` in `src/bin/reify-audit.rs`) — that is the
+//! hard gate PRD §8 boundary row 8 requires. Under-count and orphan-row verdicts are Medium (exit-neutral), so
 //! an opportunistic fix never turns a diff RED.
 //!
 //! A High summary also names the LINE of every code-less site in the file

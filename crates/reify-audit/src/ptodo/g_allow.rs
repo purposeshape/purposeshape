@@ -278,10 +278,11 @@ fn is_g_allow_cite_exempt(
 /// Per `(path, line, owner_cites, text)` input tuple, looks each owner cite up
 /// in the run's status census:
 ///
-/// - terminal (`is_terminal_status`) → `g-allow-orphaned` [`Severity::High`]
-/// - absent from the census → `g-allow-unknown-id` [`Severity::Medium`]
-///   (fail-soft; a task-store sync race must not hard-fail verify)
+/// - terminal (`is_terminal_status`) → `g-allow-orphaned`
+/// - absent from the census → `g-allow-unknown-id`
 /// - live (present and non-terminal) → no finding
+///
+/// Each kind's severity: the `ptodo` module doc's `## Severity`.
 ///
 /// **Every** terminal owner cite is flagged independently — there is no
 /// "one genuinely-live cite suffices" exception (unlike `resolve_liveness`).

@@ -1,7 +1,7 @@
 //! PTODO — TODO-tracking-invariant detector (structural lane α + liveness lane β).
 //!
 //! Scans the working tree for TODO-family markers and classifies each through
-//! two lanes, all emitting Medium-severity findings:
+//! the marker lanes below:
 //!
 //! - **Structural lane (α)** — markers not backed by a canonical `#NNNN` task
 //!   citation: `untracked` / `malformed-cite` / `phantom-tracking` /
@@ -13,8 +13,8 @@
 //!   (read once per run through the task API): a cite whose status is terminal
 //!   (done / cancelled) → `orphaned`; a cite resolving to a non-terminal task
 //!   whose corpus entry carries `do_not_complete` (a permanently-parked
-//!   anchor) → `parked-on-anchor` (Medium, advisory); a cite absent from the
-//!   census → `unknown-id`. Per §8.2 one genuinely-live cite (present,
+//!   anchor) → `parked-on-anchor`; a cite absent from the census →
+//!   `unknown-id`. Per §8.2 one genuinely-live cite (present,
 //!   non-terminal, ¬do_not_complete) suffices to track a marker. The lane
 //!   degrades fail-soft (§6.7): with no census it contributes nothing, the
 //!   dispatcher leaves one stderr breadcrumb, and the structural lane still
@@ -25,14 +25,29 @@
 //!   provenance mention (`introduced by #N`) stays silent. Grammar:
 //!   [`crate::ptodo_promise`]; PRD §8.1, §21.
 //!
-//! The β lane lives in [`liveness`], the ζ inverse lane in [`inverse`] and the
-//! G-allow owner-cite lane in [`g_allow`].
+//! The β lane lives in [`liveness`]. Two further lanes read the same status
+//! census: the ζ inverse lane in [`inverse`], over the task corpus's
+//! `metadata.files` cites, and the G-allow owner-cite lane in [`g_allow`].
 //!
-//! A single precedence-correct `scan_file` pass feeds both lanes so they
-//! never drift. Only content reads (`AuditContext::read_relative`, which owns
-//! the fail-safe contract) touch IO, inside [`check`]; the tracked-file
-//! enumeration and the task facts are the caller's, handed in as a
-//! [`TrackedFiles`] and through the [`AuditContext`].
+//! ## Severity
+//!
+//! `untracked`, `bare-ignore`, `orphaned` and `g-allow-orphaned` are High, so
+//! they count toward the `reify-audit` exit code; every other PTODO kind is
+//! Medium. This is the one statement of that mapping. Each lane decides its
+//! own kinds' severity where it builds the finding: `StructuralKind::severity`
+//! for the structural kinds, `liveness::resolve_liveness`,
+//! `g_allow::resolve_g_allow_owner_liveness` and `inverse::resolve_inverse`
+//! for theirs. Rationale: `docs/prds/reify-audit-ptodo-detector.md` §8.4
+//! (`g-allow-orphaned` follows `orphaned`).
+//!
+//! ## Shape
+//!
+//! A single precedence-correct `scan_file` pass feeds the structural and
+//! liveness lanes so they never drift. Only content reads
+//! (`AuditContext::read_relative`, which owns the fail-safe contract) touch
+//! IO, inside [`check`]; the tracked-file enumeration and the task facts are
+//! the caller's, handed in as a [`TrackedFiles`] and through the
+//! [`AuditContext`].
 //!
 //! Reference: `docs/prds/reify-audit-ptodo-detector.md` §8 (normative grammar),
 //! §6.7 (liveness degradation contract).
@@ -412,17 +427,11 @@ impl StructuralKind {
         }
     }
 
-    /// Per-kind severity mapping (task η, #4559): structural violations that
-    /// represent actionable source-marker debt → High (non-zero exit, hard gate);
-    /// advisory or citation-style findings → Medium.
+    /// The structural kinds' severity: unmarked source-marker debt is High,
+    /// a cite-style finding Medium. Rationale: PRD §8.4.
     fn severity(self) -> Severity {
         match self {
-            // Source-marker debt: a real untracked TODO or bare #[ignore] must
-            // be fixed before the code is correct — these are High so they
-            // hard-fail verify via reify-audit's exit-code = High-count gate.
             StructuralKind::Untracked | StructuralKind::BareIgnore => Severity::High,
-            // Advisory: malformed cites and phantom-tracking phrases are noisy
-            // but do not indicate code that is definitively broken — stay Medium.
             StructuralKind::MalformedCite | StructuralKind::PhantomTracking => Severity::Medium,
         }
     }
@@ -775,10 +784,7 @@ pub fn check(ctx: &AuditContext, tracked: &TrackedFiles) -> Vec<Finding> {
 /// [`AuditContext::status_source`](crate::AuditContext::status_source). When
 /// the run has none they contribute nothing and [`ScanStats::tasks_db`] stays
 /// [`DbUse::NotRead`]; the dispatcher, not this detector, reports that
-/// degradation. `g-allow-orphaned` (a cite to a terminal task) is a **hard
-/// gate** (`Severity::High`, non-zero exit) exactly mirroring PTODO orphaned
-/// (task η #4559). `g-allow-unknown-id` stays `Severity::Medium` (a sync race
-/// on a freshly-filed cite must not hard-fail verify).
+/// degradation. Each lane's severities: the module doc's `## Severity`.
 ///
 /// Findings are returned in deterministic `(path, line)` order across all
 /// path-keyed lanes; the ζ inverse lane appends as a trailing sorted block.
@@ -860,11 +866,7 @@ pub fn check_with_stats(ctx: &AuditContext, tracked: &TrackedFiles) -> (Vec<Find
         let corpus = ctx.task_metadata();
         stats.tasks_db = DbUse::Read;
         path_keyed.extend(liveness::resolve_liveness(statuses, corpus, &cited));
-        // G-allow findings sort with the other path-keyed lanes. Severities
-        // flow through unchanged: g-allow-orphaned = Severity::High (hard
-        // gate, exactly like PTODO orphaned; task η #4559) and
-        // g-allow-unknown-id = Severity::Medium (sync race, fail-soft; same
-        // reasoning as PTODO unknown-id staying Medium — PRD §8.4).
+        // G-allow findings sort with the other path-keyed lanes.
         path_keyed.extend(g_allow::resolve_g_allow_owner_liveness(statuses, &g_allow_cited));
         inverse_findings = inverse::resolve_inverse(statuses, corpus, ctx.git(), &tracked_set);
     }
