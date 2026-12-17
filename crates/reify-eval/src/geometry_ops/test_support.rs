@@ -4,8 +4,12 @@
 //! that both a child module's tests and the parent's `tests.rs` use lives
 //! here, following `topology_selectors/test_support.rs` (task 8747).
 
+use std::collections::HashMap;
+
 use reify_core::Diagnostic;
-use reify_ir::GeometryHandleId;
+use reify_ir::{GeometryHandleId, ValueMap};
+
+use crate::op_env::OpEnv;
 
     /// A `Value::Direction` built through its only constructor.
     pub(super) fn unit_dir(x: f64, y: f64, z: f64) -> reify_ir::Value {
@@ -200,4 +204,30 @@ use reify_ir::GeometryHandleId;
     /// Helper: build a `CompiledExpr` literal from a `Value::Bool`.
     pub(super) fn literal_bool(b: bool) -> reify_ir::CompiledExpr {
         reify_ir::CompiledExpr::literal(reify_ir::Value::Bool(b), reify_core::Type::Bool)
+    }
+
+    /// Build a one-element named-arg list for the ANGLE ladder tests.
+    pub(super) fn angle_args(
+        name: &str,
+        expr: reify_ir::CompiledExpr,
+    ) -> Vec<(String, reify_ir::CompiledExpr)> {
+        vec![(name.to_string(), expr)]
+    }
+
+    /// Drive `required_angle_arg` against a synthetic arg list, returning both
+    /// its result and the diagnostics it pushed.
+    pub(super) fn run_required_angle_arg(
+        name: &str,
+        args: &[(String, reify_ir::CompiledExpr)],
+    ) -> (Result<f64, String>, Vec<Diagnostic>) {
+        let values = ValueMap::new();
+        let mut diagnostics: Vec<Diagnostic> = Vec::new();
+        let result = super::args::named::required_angle_arg(
+            name,
+            "rotate",
+            args,
+            &OpEnv::new(&values, &[], &HashMap::new()),
+            &mut diagnostics,
+        );
+        (result, diagnostics)
     }

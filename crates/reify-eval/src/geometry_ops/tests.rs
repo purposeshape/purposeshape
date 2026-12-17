@@ -57,6 +57,76 @@
         reify_ir::CompiledExpr::literal(reify_ir::Value::Undef, reify_core::Type::length())
     }
 
+    /// γ (b) REJECTED — a bare `Real`, a bare `Int` and a wrong-dimension
+    /// `Scalar` each fail, each pushing EXACTLY ONE `Severity::Error`
+    /// diagnostic carrying `DimensionedArgRejected` and `angle_spec()`'s
+    /// wording, hint included.
+    ///
+    /// The Error severity is DELIBERATELY unlike β's Warning-emitting
+    /// `resolve_angle_scalar_arg`, and the difference is in kind: β added a
+    /// hint to a PRE-EXISTING quiet-degrade reader whose callers continue on
+    /// `None`, whereas this is a NEW gate whose callers drop the op. C1
+    /// inv. 3 requires Error/exit 1 here, matching `accept_length_value`.
+    ///
+    /// RED: the ladder does not exist yet.
+    #[test]
+    fn required_angle_arg_rejects_bare_and_wrong_dimension_as_error() {
+        for (label, expr) in [
+            ("bare Real", literal_f64(45.0)),
+            (
+                "bare Int",
+                reify_ir::CompiledExpr::literal(
+                    reify_ir::Value::Int(45),
+                    reify_core::Type::dimensionless_scalar(),
+                ),
+            ),
+            (
+                "wrong-dimension Scalar (LENGTH)",
+                literal_length(0.045),
+            ),
+        ] {
+            let args = angle_args("angle", expr);
+            let (result, diagnostics) = run_required_angle_arg("angle", &args);
+            assert!(
+                result.is_err(),
+                "{label}: must be rejected, got: {result:?}"
+            );
+
+            let rejections = angle_rejections(&diagnostics);
+            assert_eq!(
+                rejections.len(),
+                1,
+                "{label}: exactly ONE rejection diagnostic (no cascade); got: {diagnostics:?}"
+            );
+            let rej = rejections[0];
+            assert_eq!(
+                rej.severity,
+                reify_core::Severity::Error,
+                "{label}: C1 inv. 3 requires the eval-layer angle rejection ITSELF to \
+                 be Error, so `reify eval` exits nonzero through the pure severity \
+                 gate — as `accept_length_value` already does; got: {rej:?}"
+            );
+            assert_eq!(
+                rej.code,
+                Some(reify_core::DiagnosticCode::DimensionedArgRejected),
+                "{label}: the shared runtime code rides every ArgSpec rejection \
+                 (INV-SF-6); got: {rej:?}"
+            );
+            for needle in [
+                "rotate",
+                "angle",
+                "argument expects Angle, got ",
+                reify_core::units::ANGLE_MIGRATION_HINT,
+            ] {
+                assert!(
+                    rej.message.contains(needle),
+                    "{label}: message must contain {needle:?}; got: {:?}",
+                    rej.message
+                );
+            }
+        }
+    }
+
     // ── γ: the five gated producer sites, end to end ────────────────────────
 
     /// `rotate`'s named-arg form. The Orientation<3> form is a different branch
