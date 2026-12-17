@@ -17,7 +17,7 @@ record planted in the inputs, in the record shape scripts/reify_verify/vitestrec
 is the same stub: it is invoked with the recorded modules as its arguments, and the answer is each
 recorded entry the rerun still fails, as `gui/<module> > <test>` (or `gui/<module>`), exit 100; nothing,
 exit 0; or one refusal line, exit 64, when the record names no test, pins another tree, is not JSON, is
-missing beside the step's event stream (a recorder that failed), or the rerun names none. Planted beside a
+missing beside the step's event stream (a step that ended unrecorded), or the rerun names none. Planted beside a
 debug manifest (executor_harness.confirm_state), the gui ids and the profile's are one sorted answer, and
 either leg's refusal is a WARNING in the private log when the other confirmed ids. Under the task role,
 whose plan has no recording gui step, a red record is refused by that cause. The planted record is never
@@ -218,7 +218,7 @@ def plant_unreadable_gui_record(inputs: Path) -> dict[str, str]:
 
 
 def plant_stream_without_record(inputs: Path) -> dict[str, str]:
-    """What a gui step whose recorder failed leaves: its event stream, and no record beside it; the knobs
+    """What a gui step that ended unrecorded leaves: its event stream, and no record beside it; the knobs
     naming both."""
     events = inputs / "planted-events-gui.jsonl"
     events.write_text("".join(f"{line}\n" for line in (run_start(), module_start(A))), encoding="utf-8")

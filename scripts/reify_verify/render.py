@@ -311,7 +311,7 @@ def _vitest_recorded(recorded: VitestRecorded) -> str:
 
     Before the project runs, the old record is removed and the stream made empty, so a record found
     afterwards is this step's own, never an earlier run's on the same tree, and a stream with no
-    record beside it marks a recorder that failed to write, which the confirm refuses by name."""
+    record beside it marks a step that ended unrecorded, which the confirm refuses by name."""
     return (
         f'( export {VITEST_CONFIRM_EVENTS_VAR}="$(realpath -m "{recorded.events}")"; '
         f'rm -f "{recorded.record}"; mkdir -p "$(dirname "${VITEST_CONFIRM_EVENTS_VAR}")"; '

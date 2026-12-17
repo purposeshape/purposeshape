@@ -25,7 +25,7 @@ refusal, since printing nothing would claim a clean tree.
 The confirm also re-checks the gui vitest record (REIFY_VERIFY_CONFIRM_RECORD_GUI,
 written by the offline plan's gui step; schema: vitestrecord). No record, or
 one whose step passed, adds nothing; but the step's event stream with no
-record beside it is a recorder that failed, and is refused. Otherwise the
+record beside it is a step that ended unrecorded, and is refused. Otherwise the
 record must pin HEAD's tree, and must name a failing test or module: a
 failed step that named none (npm ci or typecheck failed, or a kill before
 vitest started a module) is refused, naming the step and its exit, since the
@@ -400,7 +400,8 @@ def _confirm_gui(confirm_run: ConfirmRun) -> GuiAnswer | Refusal:
     when there is no record or the recorded step passed.
 
     The recording step empties its stream and removes the old record before it runs, so a stream with
-    no record beside it is a recorder that failed, refused rather than read as nothing recorded."""
+    no record beside it is a step that ended unrecorded (its recorder failed, or a kill ended the step
+    before the recorder ran), refused rather than read as nothing recorded."""
     path = _gui_record_path(confirm_run)
     try:
         recorded = vitestrecord.read(confirm_run.repo_root / path)
@@ -410,8 +411,8 @@ def _confirm_gui(confirm_run: ConfirmRun) -> GuiAnswer | Refusal:
         events = str(knobs.resolve(knobs.CONFIRM_EVENTS_GUI, confirm_run.raw_env).value)
         if (confirm_run.repo_root / events).exists():
             return Refusal(
-                f"no record — the gui vitest step left its event stream {events} but no record at {path}, "
-                "so its recorder failed"
+                f"no record — the gui vitest step left its event stream {events} but no record at {path}: "
+                "its recorder failed, or never ran"
             )
         return NOTHING_RECORDED
     if recorded.step_exit == 0:
