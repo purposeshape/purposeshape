@@ -252,7 +252,7 @@ fn slc_spec_body_pragma_and_annotation_are_rejected_and_the_override_kept() {
         motor.spec_param_overrides
     );
     let (name, value) = &motor.spec_param_overrides[0];
-    assert_eq!(name, "shaft_diameter");
+    assert_eq!(name.to_string(), "shaft_diameter");
     assert_is_mm(value, 8.0);
 }
 
@@ -287,7 +287,7 @@ fn keyed_entry_body_rejects_a_pragma_and_keeps_its_override() {
         "{:?}",
         intake.param_overrides
     );
-    assert_eq!(intake.param_overrides[0].0, "area");
+    assert_eq!(intake.param_overrides[0].0.to_string(), "area");
     assert_is_mm(&intake.param_overrides[0].1, 5.0);
 }
 

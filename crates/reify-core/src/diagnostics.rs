@@ -1164,6 +1164,19 @@ pub enum DiagnosticCode {
     /// The PRD-prose mnemonic for this code is `E_SPECIALIZATION_FORBIDDEN_DECL`
     /// (see `docs/prds/specialization-scope.md` and spec §8.7).
     SpecializationForbiddenDecl,
+    /// Origin: the old compiler,
+    /// `crates/reify-compiler/src/compile_builder/assignment_path_check.rs`
+    /// (docs/prds/solve-on-the-core.md leaf ψ₂, decision D17).
+    ///
+    /// Emitted for an assignment in a sub's braces (a specialization body, a
+    /// keyed entry, a derived body, a reset included) whose name is a path of
+    /// two or more names; a form that did not parse before ψ₂.
+    ///
+    /// Canonical message: ``"a path in a sub's braces is not supported on this
+    /// engine yet: `<path>` in the braces of `<sub>`"``, labelled at the path.
+    ///
+    /// Severity: Error.
+    AssignmentPathNotSupported,
     /// Origin: `crates/reify-compiler/src/auto_type_param.rs`
     /// (Phase A candidate enumeration — `enumerate_candidates`).
     ///
@@ -6163,6 +6176,20 @@ pub enum DiagnosticCode {
     ///
     /// Severity: Error.
     SubArgumentNamesNoParameter,
+    /// Origin: the second output, `reify-eval-source`
+    /// (docs/prds/solve-on-the-core.md leaf ψ₂; the path argument is leaf
+    /// ψ₃, #12085).
+    ///
+    /// Emitted for an assignment in a sub's braces, or in a keyed entry's,
+    /// whose name is a path of two or more names (`sub m : Mid { leaf.t =
+    /// auto }`). No argument is listed for it, neither the path nor any hop
+    /// of it.
+    ///
+    /// Canonical message: ``"`<path>` in the braces of `<sub>`: an argument
+    /// written by path is not built yet (#12085)"``, labelled at the path.
+    ///
+    /// Severity: Error.
+    PathArgumentNotBuilt,
     /// Origin: `reify_ast::ParseErrorKind::Syntax` (task #8742). A parse error the
     /// lowering reported with no more specific kind.
     ParseSyntaxError,

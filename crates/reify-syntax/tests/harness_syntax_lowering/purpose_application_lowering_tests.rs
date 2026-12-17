@@ -112,10 +112,10 @@ fn a_subs_braces_carry_the_line_beside_an_assignment() {
     let found = applications(body);
     assert_eq!(found.len(), 1);
     assert_robust(found[0]);
-    let overridden: Vec<&str> = sub
+    let overridden: Vec<String> = sub
         .spec_param_overrides
         .iter()
-        .map(|(name, _)| name.as_str())
+        .map(|(name, _)| name.to_string())
         .collect();
     assert_eq!(overridden, ["t"]);
 }

@@ -10,6 +10,7 @@
 //! nested exemplar whose grandchildren (or nested scope) must not be yielded,
 //! which pins DIRECT.
 
+use reify_ast::AssignmentPath;
 use reify_ast::{
     Annotation, AssociatedTypeDecl, ChainDecl, ConnectDecl, ConnectOp, ConstraintDecl,
     ConstraintInstDecl, Declaration, DefaultDecl, EnumDecl, EnumVariantDecl, Expr, ExprKind,
@@ -714,6 +715,14 @@ fn named(values: &[(&str, u32)]) -> Vec<(String, Expr)> {
         .collect()
 }
 
+/// [`named`], for the braces' assignments, whose names are one-hop paths.
+fn assigned(values: &[(&str, u32)]) -> Vec<(AssignmentPath, Expr)> {
+    values
+        .iter()
+        .map(|&(name, start)| (ident(name).into(), leaf(name, start)))
+        .collect()
+}
+
 fn real_type() -> TypeExpr {
     TypeExpr {
         kind: TypeExprKind::Named {
@@ -737,17 +746,17 @@ fn derived_sub_with_every_part(kind: SubDerivationKind) -> MemberDecl {
     derivation.kind = kind;
     derivation.param_overrides = vec![
         SubParamOverride {
-            name: ident("z"),
+            name: ident("z").into(),
             value: leaf("z_value", 3),
             guard: where_at(4),
         },
         SubParamOverride {
-            name: ident("w"),
+            name: ident("w").into(),
             value: leaf("w_value", 5),
             guard: None,
         },
     ];
-    derivation.param_resets = vec![ident("h")];
+    derivation.param_resets = vec![ident("h").into()];
     derivation.dispositions = vec![
         SubDisposition {
             kind: SubDispositionKind::Keep,
@@ -796,7 +805,7 @@ fn derived_sub_yields_its_operand_override_values_and_guards_and_using_plane() {
 fn sub_yields_its_own_expressions_and_keyed_values_but_not_braces_guards() {
     let specialization = MemberDecl::Sub(SubDecl {
         args: named(&[("a", 1), ("b", 2)]),
-        spec_param_overrides: named(&[("t", 3)]),
+        spec_param_overrides: assigned(&[("t", 3)]),
         spec_param_override_guards: vec![where_at(90)],
         pose_expr: Some(leaf("pose", 4)),
         index_binder: Some(ident("i")),
@@ -821,9 +830,9 @@ fn sub_yields_its_own_expressions_and_keyed_values_but_not_braces_guards() {
         ],
     );
     keyed.where_clause = where_at(1);
-    keyed.keyed_members[0].param_overrides = named(&[("area", 2)]);
+    keyed.keyed_members[0].param_overrides = assigned(&[("area", 2)]);
     keyed.keyed_members[0].param_override_guards = vec![where_at(93)];
-    keyed.keyed_members[1].param_overrides = named(&[("area", 3), ("depth", 4)]);
+    keyed.keyed_members[1].param_overrides = assigned(&[("area", 3), ("depth", 4)]);
     keyed.keyed_members[1].param_override_guards = vec![None, where_at(94)];
     assert_eq!(
         direct_expr_spans(&MemberDecl::Sub(keyed)),
