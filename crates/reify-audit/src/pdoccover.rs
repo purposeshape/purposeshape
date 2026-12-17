@@ -146,7 +146,8 @@
 //! covered). A markdown-aware or macro-aware parser would go dark the first
 //! time someone reflowed a table or wrapped a registry in a macro, and would
 //! announce it as GREEN. So the scanners are built to have as little to break
-//! as possible, and two floor guards in `tests/pdoccover.rs` pin what remains:
+//! as possible, and two floor guards in this module's in-file tests pin what
+//! remains:
 //!
 //! | Guard | Defends |
 //! |---|---|
@@ -158,8 +159,8 @@
 //! relaxing the floor restores the exact silent-false-clean failure the guard
 //! exists to prevent.
 
-pub mod oracle;
-pub mod registry;
+mod oracle;
+mod registry;
 
 use crate::pdoccover_baseline::{BASELINE_PATH, BaselineRow, REGENERATE_COMMAND, parse_baseline};
 use crate::ratchet_ledger::{Ledger, committed_rows};
@@ -179,9 +180,14 @@ use std::fmt;
 
 /// The omission-census registry source (PRD-pinned): the compiler's builtin
 /// catalogue.
+///
+/// `pub` with its literal on one line because the verify pipeline's
+/// PDOCCOVER-DRIFT probes (`tests/infra/test_verify_scope.sh`,
+/// `tests/infra/reify_audit_inputs.py`) scrape `pub const` from this source.
 pub const REGISTRY_CENSUS_PATH: &str = "crates/reify-compiler/src/builtin_families.rs";
 
-/// The documentation chunk corpus directory prefix.
+/// The documentation chunk corpus directory prefix. `pub` for the same
+/// PDOCCOVER-DRIFT scrape as [`REGISTRY_CENSUS_PATH`].
 pub const CHUNKS_PREFIX: &str = "crates/reify-mcp/src/tools/chunks/";
 
 /// `true` when `path` may carry evidence that a builtin name exists.
@@ -545,7 +551,7 @@ fn omission_findings(inputs: &Inputs) -> LaneResults {
 /// `translate(primitive(...))`, `solid.volume()`, or any name the chunk
 /// declares elsewhere), shrinking a category the gate hard-gates without anything
 /// going RED. `reasonless_marker_survives_every_mention_side_filter` in
-/// tests/pdoccover.rs pins one case per filter.
+/// tests/pdoccover_fabrication.rs pins one case per filter.
 ///
 /// ## One marker, one finding — and one wider subsumption set
 ///
