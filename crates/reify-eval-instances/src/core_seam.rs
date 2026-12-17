@@ -52,6 +52,8 @@
 //! - `solve_failed`, in tests only: the body, a solve, answers a solve's
 //!   own failure, described, as a solve of the solve crate answers one
 //!   from that crate's own seam (first used by β, #11835);
+//! - `exclusive`, in tests only: a section on a resource the test adds
+//!   (first used by #12012);
 //! - `absent`: the body answers that its node is not there, a member whose
 //!   guard is false (first used by θ₁, #10647);
 //! - `presence_undetermined`: the body answers that whether its node is
@@ -355,6 +357,16 @@ pub(crate) fn ambiguous_declaration<T: Value>(
         code: AmbiguousDeclaration::CODE,
         description: Description::of(ambiguous.clone(), ambiguous.content()),
     }))
+}
+
+#[cfg(test)]
+pub(crate) async fn exclusive<R, T, F>(cx: &Cx, section: F) -> T
+where
+    R: 'static,
+    T: Send + 'static,
+    F: FnOnce(&mut R, &reify_eval_core::Section<R>) -> T + Send + 'static,
+{
+    cx.exclusive(section).await
 }
 
 #[cfg(test)]

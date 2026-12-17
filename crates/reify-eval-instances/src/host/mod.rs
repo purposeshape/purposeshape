@@ -8,6 +8,8 @@ mod core_counts;
 mod core_report;
 mod demand;
 mod load;
+#[cfg(test)]
+mod offered_checks;
 mod per_kind;
 #[cfg(test)]
 mod scenario_g2;

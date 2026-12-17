@@ -1,0 +1,10 @@
+[package]
+name = "reify-eval-kind-checks"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "The two-places test and the order check of docs/evaluation-core-contract.md (5.4, O6), offered to every crate that writes node kinds"
+
+[dependencies]
+workspace-feature-union.workspace = true
+reify-eval-core.workspace = true
