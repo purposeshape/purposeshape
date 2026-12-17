@@ -10,9 +10,7 @@ use reify_expr::RealizedAnswer;
 use reify_ir::datum_projection::{FeatureDatumMember, ReceiverKind};
 use reify_ir::kernel_calls;
 use reify_ir::realized_query::RealizedQueryKind;
-use reify_ir::{
-    GeometryHandleId, GeometryKernel, KernelHandle, KernelId, UnitVec3, decode_direction,
-};
+use reify_ir::{GeometryHandleId, GeometryKernel, KernelHandle, KernelId, decode_direction};
 // Only `compile_geometry_op` names `ValueMap` bare, and it shares this gate.
 #[cfg(any(test, feature = "test-instrumentation"))]
 use reify_ir::ValueMap;
@@ -5194,7 +5192,7 @@ pub(crate) fn try_eval_topology_selector(
             // call.
             let a = resolve_direction_arg(&args[0], values, &function.name, "a", diagnostics)?;
             let b = resolve_direction_arg(&args[1], values, &function.name, "b", diagnostics)?;
-            Some(reify_ir::Value::angle(angle_between(a, b)))
+            Some(reify_ir::Value::angle(reify_stdlib::angle_between(a, b)))
         }
         TopologySelectorHelper::Normal => {
             // `normal(surface, point) -> Direction` (task 3615, KGQ-ζ; θ-b).
@@ -5267,14 +5265,6 @@ pub(crate) fn try_eval_topology_selector(
                 }
             };
 
-            // Euclidean distance between two SI-metre 3-D points.
-            let euclidean_3d = |a: [f64; 3], b: [f64; 3]| -> f64 {
-                let dx = a[0] - b[0];
-                let dy = a[1] - b[1];
-                let dz = a[2] - b[2];
-                (dx * dx + dy * dy + dz * dz).sqrt()
-            };
-
             let arg0_shape = resolve_geometry_handle_arg(&args[0], named_steps);
             // The point resolver is the SECOND probe (shape first, else point):
             // when it is reached the arg is already known not to be a resolvable
@@ -5325,7 +5315,10 @@ pub(crate) fn try_eval_topology_selector(
                         let cz = extract_si(&comps[2]);
                         match (cx, cy, cz) {
                             (Some(cx), Some(cy), Some(cz)) => {
-                                Some(reify_ir::Value::length(euclidean_3d(point, [cx, cy, cz])))
+                                Some(reify_ir::Value::length(reify_stdlib::euclidean_distance(
+                                    point,
+                                    [cx, cy, cz],
+                                )))
                             }
                             // Non-numeric component — unexpected but guarded;
                             // downgrade visibly rather than silently emitting NaN
@@ -5359,9 +5352,9 @@ pub(crate) fn try_eval_topology_selector(
                         }
                     }
                     (None, Some(pa), None, Some(pb)) => {
-                        // Point × Point: pure Euclidean, no kernel call (invariant
-                        // #4: 0 queries).
-                        Some(reify_ir::Value::length(euclidean_3d(pa, pb)))
+                        // Point × Point: the kernel-free form reify-stdlib also
+                        // evaluates on eval(); no kernel call (invariant #4).
+                        Some(reify_ir::Value::length(reify_stdlib::euclidean_distance(pa, pb)))
                     }
                     // Non-ValueRef / unresolvable args — fall through to None
                     // (invariants #1/#2).
@@ -6405,14 +6398,6 @@ fn dispatch_extract_subshapes(
             Some(reify_ir::Value::Undef)
         }
     }
-}
-
-/// The angle in radians, in `[0, π]`, between two unit directions: the cosine
-/// is their dot product, clamped against rounding past ±1.
-fn angle_between(a: UnitVec3, b: UnitVec3) -> f64 {
-    let [ax, ay, az] = a.components();
-    let [bx, by, bz] = b.components();
-    (ax * bx + ay * by + az * bz).clamp(-1.0, 1.0).acos()
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
