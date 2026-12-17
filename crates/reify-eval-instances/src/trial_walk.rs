@@ -138,16 +138,23 @@ pub struct VerdictSeen {
 pub enum Seen {
     Satisfied,
     Violated,
-    /// Undetermined, with its own cause, one hop: what the verdict read
-    /// that was undefined, relative to the constraint's bindings.
+    /// Undetermined, with its own cause, one hop.
     Undetermined {
         class: Class,
-        cause: Cause,
+        cause: VerdictCause,
     },
     Absent,
     PresenceUndetermined(Class),
     Failed,
 }
+
+/// An undetermined verdict's own cause, one hop: what the verdict read
+/// that was undefined, relative to the constraint's bindings. It is opaque
+/// and shows equality alone, so the core refs and binding names it holds
+/// stay this crate's (decision D2). Leaf γ₂ (#11837) follows it through
+/// the trial inside this crate, and widens what it shows.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VerdictCause(Cause);
 
 /// How far a constraint is from holding: the slot leaf ε₁ (#11838) fills.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -499,7 +506,7 @@ fn seen(state: &VerdictState) -> Seen {
         VerdictState::Violated => Seen::Violated,
         VerdictState::Undetermined(undefined) => Seen::Undetermined {
             class: undefined.class(),
-            cause: undefined.cause().clone(),
+            cause: VerdictCause(undefined.cause().clone()),
         },
     }
 }
@@ -524,7 +531,7 @@ mod tests {
     use reify_core::{InstancePath, PathElement, PathName, PathStep};
     use reify_eval_core::Ref;
 
-    use super::{DecisionSeen, Reading, Seen, VerdictSeen};
+    use super::{DecisionSeen, Reading, Seen, VerdictCause, VerdictSeen};
     use crate::before_trial::{self, Presence};
     use crate::cause::{Cause, Class};
     use crate::cell_result::CellResult;
@@ -656,9 +663,9 @@ mod tests {
             verdict.seen,
             Seen::Undetermined {
                 class: Class::Other,
-                cause: Cause::Read(vec![
+                cause: VerdictCause(Cause::Read(vec![
                     Ref::binding(before_trial::INSTANCE).step(member_step("unassigned_n"))
-                ]),
+                ])),
             }
         );
     }

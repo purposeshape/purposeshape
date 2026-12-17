@@ -40,10 +40,11 @@ impl Class {
 
 /// The root cause a node knows from its own declaration, or the refs it
 /// read that were undefined or not there, each relative to that node's
-/// bindings. A walk under a trial shows a verdict's own cause, one hop
-/// (PRD solve-on-the-core 5.1); only this crate makes one.
+/// bindings. A walk under a trial shows a verdict's own cause, one hop,
+/// only as the opaque `trial_walk::VerdictCause` (PRD solve-on-the-core
+/// 5.1), so its refs do not cross the crate's face (decision D2).
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub enum Cause {
+pub(crate) enum Cause {
     NoValueGiven,
     LiteralUndef,
     OperationHadNoValue,
