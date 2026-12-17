@@ -2526,7 +2526,9 @@ pub(crate) fn compile_entity(
                     // distinct spans), but a name repeated within ONE key block is
                     // reported once.
                     let mut reported_absent_keyed: HashSet<&str> = HashSet::new();
-                    for (override_name, override_expr) in one_name_assignments(&entry.param_overrides) {
+                    for (override_name, override_expr) in
+                        one_name_assignments(&entry.param_overrides)
+                    {
                         // Validate the override names a real param on the element
                         // structure before injecting it — mirrors the
                         // `spec_param_overrides` three-case lookup (Case 1/2/3 below).
@@ -2622,7 +2624,9 @@ pub(crate) fn compile_entity(
                 //   Case 3 — child compiled, member found: inject the arg.
                 let mut reported_absent_non_auto: HashSet<&str> = HashSet::new();
                 let mut injected_non_auto: HashSet<String> = HashSet::new();
-                for (override_name, override_expr) in one_name_assignments(&sub.spec_param_overrides) {
+                for (override_name, override_expr) in
+                    one_name_assignments(&sub.spec_param_overrides)
+                {
                     // Skip auto / auto(free) entries — handled below by the auto loop.
                     if extract_auto_free(override_expr).is_some() {
                         continue;
@@ -2813,7 +2817,9 @@ pub(crate) fn compile_entity(
                 // The `reported_absent` dedup set (task 4123 amendment, suggestion 2) is
                 // hoisted above the paren-form auto-args loop (task 3810/ε) so both auto
                 // loops share one set; it is NOT re-declared here.
-                for (override_name, override_expr) in one_name_assignments(&sub.spec_param_overrides) {
+                for (override_name, override_expr) in
+                    one_name_assignments(&sub.spec_param_overrides)
+                {
                     let Some(free) = extract_auto_free(override_expr) else {
                         continue; // non-auto: already injected into compiled_args above
                     };

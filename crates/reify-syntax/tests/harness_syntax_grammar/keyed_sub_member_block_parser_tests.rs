@@ -395,7 +395,11 @@ fn keyed_sub_entries_carry_param_overrides() {
             entry.param_overrides,
         );
         let (name, value_expr) = &entry.param_overrides[0];
-        assert_eq!(name.to_string(), "area", "entry[{i}] override name must be `area`");
+        assert_eq!(
+            name.to_string(),
+            "area",
+            "entry[{i}] override name must be `area`"
+        );
         match &value_expr.kind {
             ExprKind::QuantityLiteral { value, unit } => {
                 assert_eq!(

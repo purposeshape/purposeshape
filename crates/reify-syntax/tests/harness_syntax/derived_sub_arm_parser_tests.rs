@@ -462,7 +462,10 @@ fn derived_body_override_and_reset_named_by_a_path_lower_their_hops() {
     assert_eq!(derivation.param_overrides.len(), 1);
     let name = &derivation.param_overrides[0].name;
     assert_eq!(
-        name.hops().iter().map(|h| h.name.as_str()).collect::<Vec<_>>(),
+        name.hops()
+            .iter()
+            .map(|h| h.name.as_str())
+            .collect::<Vec<_>>(),
         vec!["leaf", "t"]
     );
     assert!(name.as_name().is_none());
@@ -472,7 +475,11 @@ fn derived_body_override_and_reset_named_by_a_path_lower_their_hops() {
     assert_eq!(derivation.param_resets.len(), 1);
     let reset = &derivation.param_resets[0];
     assert_eq!(
-        reset.hops().iter().map(|h| h.name.as_str()).collect::<Vec<_>>(),
+        reset
+            .hops()
+            .iter()
+            .map(|h| h.name.as_str())
+            .collect::<Vec<_>>(),
         vec!["leaf", "w"]
     );
     let span = reset.span();

@@ -196,7 +196,12 @@ fn a_one_name_assignment_keeps_a_bare_identifier() {
     ] {
         let tree = parse_clean(label, source);
         let assignments = nodes_of_kind(tree.root_node(), kind);
-        assert_eq!(assignments.len(), 1, "{label}: {}", tree.root_node().to_sexp());
+        assert_eq!(
+            assignments.len(),
+            1,
+            "{label}: {}",
+            tree.root_node().to_sexp()
+        );
         let name = field(assignments[0], "name");
         assert_eq!(name.kind(), "identifier", "{label}");
         assert_eq!(&source[name.byte_range()], "t", "{label}");

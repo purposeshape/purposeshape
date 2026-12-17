@@ -370,7 +370,10 @@ fn parse_clean_first_sub(source: &str) -> SubDecl {
 }
 
 /// Each hop of `path` as `(name, the source text its span covers)`.
-fn hops_with_text<'a>(path: &'a reify_ast::AssignmentPath, source: &'a str) -> Vec<(&'a str, &'a str)> {
+fn hops_with_text<'a>(
+    path: &'a reify_ast::AssignmentPath,
+    source: &'a str,
+) -> Vec<(&'a str, &'a str)> {
     path.hops()
         .iter()
         .map(|hop| {
@@ -388,7 +391,10 @@ fn a_braces_assignment_named_by_a_path_lowers_its_hops() {
     let sub = parse_clean_first_sub(SRC);
     assert_eq!(sub.spec_param_overrides.len(), 1);
     let (path, value) = &sub.spec_param_overrides[0];
-    assert_eq!(hops_with_text(path, SRC), vec![("leaf", "leaf"), ("t", "t")]);
+    assert_eq!(
+        hops_with_text(path, SRC),
+        vec![("leaf", "leaf"), ("t", "t")]
+    );
     assert!(path.as_name().is_none(), "a two-hop path is not a name");
     let span = path.span();
     assert_eq!(&SRC[span.start as usize..span.end as usize], "leaf.t");
@@ -432,9 +438,16 @@ fn a_keyed_entry_assignment_named_by_a_path_lowers_its_hops() {
     let entry = &sub.keyed_members[0];
     assert_eq!(entry.param_overrides.len(), 1);
     let (path, value) = &entry.param_overrides[0];
-    assert_eq!(hops_with_text(path, SRC), vec![("leaf", "leaf"), ("t", "t")]);
+    assert_eq!(
+        hops_with_text(path, SRC),
+        vec![("leaf", "leaf"), ("t", "t")]
+    );
     assert!(path.as_name().is_none());
-    assert!(matches!(value.kind, ExprKind::Auto { .. }), "got {:?}", value.kind);
+    assert!(
+        matches!(value.kind, ExprKind::Auto { .. }),
+        "got {:?}",
+        value.kind
+    );
 }
 
 #[test]
