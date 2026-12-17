@@ -210,6 +210,8 @@ ptodo-child-parent-reach | ^(pub[^ ]* )?use super::|super::[A-Za-z_] | crates/re
 p5-child-parent-reach | ^(pub[^ ]* )?use super::|super::[A-Za-z_] | crates/reify-audit/src/p5_phantom_done/**/*.rs | 2 | μ #8818
 # pdoccover-child-parent-reach: a pdoccover child imports a lower sibling or a crate-level module, never its parent. The ceiling admits oracle.rs's one column-0 `use super::registry::` import; indented test-module `use super::*` lines do not match. crates/reify-audit/tests/pdoccover_child_boundary.rs holds the region-aware case.
 pdoccover-child-parent-reach | ^(pub[^ ]* )?use super::|super::[A-Za-z_] | crates/reify-audit/src/pdoccover/**/*.rs | 1 | λ #8817
+# g-allow-for-test-crate: no reify-audit detector item is `pub` only so a separate test crate can reach it; integration tests drive a detector through its public check()/check_with_stats over crate::test_support::RepoFixture, and pure-grammar guards live in-file. The one admitted line is jcodemunch_client.rs's live-test seam, out of scope per PRD §9.
+g-allow-for-test-crate | // G-allow:.*(separate crate|tests/[a-z_]+[.]rs) | crates/reify-audit/src/**/*.rs | 1 | ν #8819
 # check-and-lower-macro: one leaf-refusal combinator, Lowering::lower_guarded (docs/prds/v0_6/syntax-lowering-contract.md §6.2).
 check-and-lower-macro | check_and_lower![(] | crates/reify-syntax/src/ts_parser.rs | 0 | γ #9346
 # pending-annotations-bookkeeping: member-list annotation bookkeeping lives once, in Lowering::lower_member_list (syntax-lowering-contract.md §6.3); lower_source_file keeps its own.
