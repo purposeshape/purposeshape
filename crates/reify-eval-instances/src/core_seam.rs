@@ -17,10 +17,13 @@
 //!   where the ref names nothing, blocked by the ref where it failed;
 //! - `optional`: the value at a ref, or none where the ref names nothing;
 //!   blocked by the ref where it failed;
-//! - `optional_sharing_cycle`, for an unknown reading its decision: as
-//!   `optional`, but where what it read is on a ring of waits the body
-//!   answers that ring's cycle as its own, which the core files as any
-//!   other result (first used by μ₁, #10655);
+//! - `optional_sharing_solve_failure`, for an unknown reading its
+//!   decision: as `optional`, but where what it read is on a ring of waits
+//!   the body answers that ring's cycle as its own, which the core files as
+//!   any other result (first used by μ₁, #10655), and where what it read
+//!   answered a solve's own failure ([`SolveFailure`]) the body answers
+//!   that failure as its own (β, #11835); any other failure blocks it by
+//!   the ref;
 //! - `value` and `passed_on`: the body answers a value it made, or one it
 //!   read, unchanged;
 //! - `read_cells`: what each of a batch of refs gave, read as cells in one
@@ -45,6 +48,8 @@
 //!   answer, whatever the type of a value there;
 //! - `blocked_by`: the body answers that what it read at a ref failed;
 //! - `failed`: the body answers this crate's own failure, described;
+//! - `solve_failed`: the body, a solve, answers a solve's own failure,
+//!   described (first used by β, #11835);
 //! - `absent`: the body answers that its node is not there, a member whose
 //!   guard is false (first used by θ₁, #10647);
 //! - `presence_undetermined`: the body answers that whether its node is
@@ -77,6 +82,7 @@ use crate::cause::{Class, Undefined};
 use crate::cell_result::CellResult;
 use crate::failure::InstanceFailure;
 use crate::presence::PresenceUndetermined;
+use crate::solve_failure::SolveFailure;
 
 /// What one read of a `T` gave.
 pub(crate) enum Read<T> {
@@ -125,17 +131,27 @@ pub(crate) async fn optional<T: Value, Out: Value>(
     }
 }
 
-pub(crate) async fn optional_sharing_cycle<T: Value, Out: Value>(
+pub(crate) async fn optional_sharing_solve_failure<T: Value, Out: Value>(
     cx: &Cx,
     at: &Ref,
 ) -> Result<Option<Arc<T>>, Produced<Out>> {
     match cx.read::<T>(at).await {
         Outcome::Value(value) => Ok(Some(value)),
         Outcome::Absent => Ok(None),
-        Outcome::Failure(Failure::Cycle) => {
-            Err(Produced::Deterministic(Outcome::Failure(Failure::Cycle)))
+        Outcome::Failure(failure) if is_solve_s_own(&failure) => {
+            Err(Produced::Deterministic(Outcome::Failure(failure)))
         }
         Outcome::Failure(_) => Err(blocked_by(at.clone())),
+    }
+}
+
+/// Whether `failure` is a solve's own: the core's cycle, or a failure a
+/// solve described.
+fn is_solve_s_own(failure: &Failure) -> bool {
+    match failure {
+        Failure::Cycle => true,
+        Failure::Described { description, .. } => description.read::<SolveFailure>().is_some(),
+        _ => false,
     }
 }
 
@@ -337,6 +353,14 @@ pub(crate) fn ambiguous_declaration<T: Value>(
         kind,
         code: AmbiguousDeclaration::CODE,
         description: Description::of(ambiguous.clone(), ambiguous.content()),
+    }))
+}
+
+pub(crate) fn solve_failed<T: Value>(kind: KindId, failure: &SolveFailure) -> Produced<T> {
+    Produced::Deterministic(Outcome::Failure(Failure::Described {
+        kind,
+        code: failure.code(),
+        description: Description::of(failure.clone(), failure.content()),
     }))
 }
 
