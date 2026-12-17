@@ -1,43 +1,32 @@
-//! Integration tests for the PTODO structural-lane detector (`ptodo::check`).
+//! Integration tests for the PTODO detector's sweep (`ptodo::check` /
+//! `ptodo::check_with_stats`): the structural lane, the status lanes end to
+//! end, and the finding-field reads.
 //!
-//! User-observable signal:
-//!   `cargo test -p reify-audit ptodo::tests`
+//! User-observable signal — the four ptodo test binaries:
+//!   `cargo test -p reify-audit --test ptodo`                   (core + field_reads)
+//!   `cargo test -p reify-audit --test ptodo_liveness`          (β liveness lane)
+//!   `cargo test -p reify-audit --test ptodo_inverse`           (ζ inverse lane)
+//!   `cargo test -p reify-audit --test ptodo_g_allow_liveness`  (G-allow owner lane)
 //!
-//! These tests drive `check()` against a real on-disk working tree (a
-//! `tempfile` tempdir as `project_root`) plus the [`TrackedFiles`] it is
-//! handed, which supplies the tracked-path enumeration. The structural lane
-//! reads working-tree content via `std::fs::read_to_string(project_root.join(
-//! path))`, so the files must exist on disk; only the file *list* is fixed.
-//! In-memory rusqlite + MockJCodemunchOps satisfy `AuditContext` (the
-//! structural lane issues no SQL and no jcodemunch queries).
+//! These tests drive the sweep over a real on-disk working tree, a
+//! [`RepoFixture`] at a `tempfile` tempdir: the fixture's listing is the
+//! tracked-path enumeration the detector is handed, and the structural lane
+//! reads working-tree content through `AuditContext::read_relative`, so the
+//! files must exist on disk (a `track_only` path models one that does not).
+//! The status lanes run through `common::ptodo_tree::sweep`, which opens a
+//! status source and hands over a task corpus.
 
 mod common;
 
 mod ptodo {
 
+use crate::common::ptodo_tree::sweep;
 use crate::common::task_store::{self, parked_task, task_with_files};
 use reify_audit::kind::{Kind, PtodoKind};
 use reify_audit::ptodo::ScanStats;
 use reify_audit::task_rows::{DbUse, StatusSource};
-use reify_audit::{
-    AuditContext, EvidenceRef, Finding, GitMethod, MockGitOps, MockJCodemunchOps, Pattern,
-    Severity, Subject, TrackedFiles,
-};
-use std::path::Path;
-
-/// The tracked-file listing a test hands the detector.
-fn listing(paths: Vec<String>) -> TrackedFiles {
-    TrackedFiles::new(paths).expect("a fixture tracks at least one file")
-}
-
-/// Write `content` to relative `path` inside `root`, creating parent dirs.
-fn write_file(root: &Path, path: &str, content: &str) {
-    let full = root.join(path);
-    if let Some(parent) = full.parent() {
-        std::fs::create_dir_all(parent).expect("create_dir_all");
-    }
-    std::fs::write(&full, content).expect("write file");
-}
+use reify_audit::test_support::RepoFixture;
+use reify_audit::{EvidenceRef, Finding, GitMethod, MockGitOps, Pattern, Severity, Subject};
 
 mod tests {
     use super::*;
@@ -48,17 +37,12 @@ mod tests {
     #[test]
     fn ptodo_reads_the_enumeration_it_is_handed() {
         let dir = tempfile::tempdir().expect("tempdir");
-        let root = dir.path();
-        write_file(root, "untracked.rs", "// TODO: wire this\n");
-
         let mut git = MockGitOps::new();
         git.fail(GitMethod::LsFiles);
-        let tracked = listing(vec!["untracked.rs".to_string()]);
+        let mut fx = RepoFixture::new(dir.path()).with_git(git);
+        fx.write("untracked.rs", "// TODO: wire this\n");
 
-        let jc = MockJCodemunchOps::new();
-        let ctx = AuditContext::new(root.to_path_buf(), &git, &jc);
-
-        let findings = reify_audit::ptodo::check(&ctx, &tracked);
+        let findings = fx.run(reify_audit::ptodo::check);
 
         assert_eq!(
             findings
@@ -69,7 +53,7 @@ mod tests {
             "the handed listing's untracked marker must be reported; got {findings:?}"
         );
         assert_eq!(
-            git.ls_files_calls(),
+            fx.git().ls_files_calls(),
             0,
             "the detector must not enumerate the tree itself"
         );
@@ -83,39 +67,20 @@ mod tests {
     #[test]
     fn check_emits_three_kinds_and_suppresses_the_rest() {
         let dir = tempfile::tempdir().expect("tempdir");
-        let root = dir.path();
+        let mut fx = RepoFixture::new(dir.path());
 
         // Three offending swept files → one finding each.
-        write_file(root, "untracked.rs", "// TODO: wire this\n");
-        write_file(root, "malformed.rs", "// TODO(task δ): migrate\n");
-        write_file(root, "phantom.rs", "// tracked as a follow-up task\n");
+        fx.write("untracked.rs", "// TODO: wire this\n");
+        fx.write("malformed.rs", "// TODO(task δ): migrate\n");
+        fx.write("phantom.rs", "// tracked as a follow-up task\n");
         // Suppressed paths: allowlisted prefix, inline escape, non-swept ext,
         // and a canonically-cited marker (tracked → deferred to β).
-        write_file(root, "crates/reify-audit/x.rs", "// TODO: allowlisted self\n");
-        write_file(root, "escaped.rs", "// TODO: leave me  // ptodo:allow\n");
-        write_file(root, "notes.md", "// TODO: in a non-swept doc\n");
-        write_file(root, "cited.rs", "// TODO(#4553): cited\n");
+        fx.write("crates/reify-audit/x.rs", "// TODO: allowlisted self\n");
+        fx.write("escaped.rs", "// TODO: leave me  // ptodo:allow\n");
+        fx.write("notes.md", "// TODO: in a non-swept doc\n");
+        fx.write("cited.rs", "// TODO(#4553): cited\n");
 
-        let all_paths: Vec<String> = [
-            "untracked.rs",
-            "malformed.rs",
-            "phantom.rs",
-            "crates/reify-audit/x.rs",
-            "escaped.rs",
-            "notes.md",
-            "cited.rs",
-        ]
-        .iter()
-        .map(|s| s.to_string())
-        .collect();
-
-        let git = MockGitOps::new();
-        let tracked = listing(all_paths);
-
-        let jc = MockJCodemunchOps::new();
-        let ctx = AuditContext::new(root.to_path_buf(), &git, &jc);
-
-        let findings = reify_audit::ptodo::check(&ctx, &tracked);
+        let findings = fx.run(reify_audit::ptodo::check);
 
         // Exactly three findings, all PTodo.
         assert_eq!(
@@ -209,19 +174,13 @@ mod tests {
     #[test]
     fn check_runs_liveness_lane_alongside_structural() {
         let dir = tempfile::tempdir().expect("tempdir");
-        let root = dir.path();
+        let mut fx = RepoFixture::new(dir.path());
 
-        write_file(root, "cited.rs", "// TODO(#4444): x\n");
-        write_file(root, "untracked.rs", "// TODO: wire\n");
+        fx.write("cited.rs", "// TODO(#4444): x\n");
+        fx.write("untracked.rs", "// TODO: wire\n");
 
-        let git = MockGitOps::new();
-        let tracked = listing(vec!["cited.rs".to_string(), "untracked.rs".to_string()]);
 
-        let jc = MockJCodemunchOps::new();
-        let ctx = AuditContext::new(root.to_path_buf(), &git, &jc)
-            .with_status_source(task_store::open(&[("4444", "done")]));
-
-        let findings = reify_audit::ptodo::check(&ctx, &tracked);
+        let (findings, _) = sweep(&fx, &[("4444", "done")], []);
 
         let find_for = |path: &str| -> Option<&Finding> {
             findings.iter().find(|f| f.subject_key() == path)
@@ -255,9 +214,8 @@ mod tests {
 
     /// A ledger whose header comment names #4444 (line 1) and whose two data
     /// rows are owned by #4444 (line 3) and #4445 (line 4).
-    fn seed_divergence_ledger(root: &Path) {
-        write_file(
-            root,
+    fn seed_divergence_ledger(fx: &mut RepoFixture) {
+        fx.write(
             DIVERGENCE_LEDGER,
             "# Divergence baseline; this comment naming #4444 is prose.\n\
              #\n\
@@ -275,16 +233,10 @@ mod tests {
     #[test]
     fn divergence_ledger_terminal_owner_is_orphaned_at_its_row() {
         let dir = tempfile::tempdir().expect("tempdir");
-        let root = dir.path();
-        seed_divergence_ledger(root);
+        let mut fx = RepoFixture::new(dir.path());
+        seed_divergence_ledger(&mut fx);
 
-        let git = MockGitOps::new();
-        let tracked = listing(vec![DIVERGENCE_LEDGER.to_string()]);
-        let jc = MockJCodemunchOps::new();
-        let ctx = AuditContext::new(root.to_path_buf(), &git, &jc)
-            .with_status_source(task_store::open(&[("4444", "done"), ("4445", "pending")]));
-
-        let (findings, stats) = reify_audit::ptodo::check_with_stats(&ctx, &tracked);
+        let (findings, stats) = sweep(&fx, &[("4444", "done"), ("4445", "pending")], []);
 
         let ledger: Vec<&Finding> = findings
             .iter()
@@ -318,15 +270,10 @@ mod tests {
     #[test]
     fn divergence_ledger_is_silent_without_a_status_source() {
         let dir = tempfile::tempdir().expect("tempdir");
-        let root = dir.path();
-        seed_divergence_ledger(root);
+        let mut fx = RepoFixture::new(dir.path());
+        seed_divergence_ledger(&mut fx);
 
-        let git = MockGitOps::new();
-        let tracked = listing(vec![DIVERGENCE_LEDGER.to_string()]);
-        let jc = MockJCodemunchOps::new();
-        let ctx = AuditContext::new(root.to_path_buf(), &git, &jc);
-
-        let (findings, stats) = reify_audit::ptodo::check_with_stats(&ctx, &tracked);
+        let (findings, stats) = fx.run(reify_audit::ptodo::check_with_stats);
 
         assert!(
             findings.iter().all(|f| f.subject_key() != DIVERGENCE_LEDGER),
@@ -345,20 +292,13 @@ mod tests {
     #[test]
     fn check_parked_on_anchor_emits_finding() {
         let dir = tempfile::tempdir().expect("tempdir");
-        let root = dir.path();
+        let mut fx = RepoFixture::new(dir.path());
 
-        write_file(root, "parked.rs", "// TODO(#42): perf, see anchor\n");
-        write_file(root, "untracked.rs", "// TODO: wire\n");
+        fx.write("parked.rs", "// TODO(#42): perf, see anchor\n");
+        fx.write("untracked.rs", "// TODO: wire\n");
 
-        let git = MockGitOps::new();
-        let tracked = listing(vec!["parked.rs".to_string(), "untracked.rs".to_string()]);
 
-        let jc = MockJCodemunchOps::new();
-        let ctx = AuditContext::new(root.to_path_buf(), &git, &jc)
-            .with_tasks(task_store::corpus([parked_task("42", "deferred")]))
-            .with_status_source(task_store::open(&[("42", "deferred")]));
-
-        let findings = reify_audit::ptodo::check(&ctx, &tracked);
+        let (findings, _) = sweep(&fx, &[("42", "deferred")], [parked_task("42", "deferred")]);
 
         let find_for = |path: &str| -> Option<&Finding> {
             findings.iter().find(|f| f.subject_key() == path)
@@ -393,21 +333,13 @@ mod tests {
     #[test]
     fn check_ignore_blocker_prose_emits_untracked_operational_passes() {
         let dir = tempfile::tempdir().expect("tempdir");
-        let root = dir.path();
+        let mut fx = RepoFixture::new(dir.path());
 
-        write_file(root, "ignore_blocker.rs", "#[ignore = \"pending X\"]\nfn f() {}\n");
-        write_file(root, "ignore_op.rs", "#[ignore = \"requires OCCT\"]\nfn g() {}\n");
+        fx.write("ignore_blocker.rs", "#[ignore = \"pending X\"]\nfn f() {}\n");
+        fx.write("ignore_op.rs", "#[ignore = \"requires OCCT\"]\nfn g() {}\n");
 
-        let git = MockGitOps::new();
-        let tracked = listing(vec![
-            "ignore_blocker.rs".to_string(),
-            "ignore_op.rs".to_string(),
-        ]);
 
-        let jc = MockJCodemunchOps::new();
-        let ctx = AuditContext::new(root.to_path_buf(), &git, &jc);
-
-        let findings = reify_audit::ptodo::check(&ctx, &tracked);
+        let findings = fx.run(reify_audit::ptodo::check);
 
         // Blocker-prose → exactly one untracked finding at ignore_blocker.rs.
         let blocker_finding = findings.iter().find(|f| f.subject_key() == "ignore_blocker.rs");
@@ -436,19 +368,13 @@ mod tests {
     #[test]
     fn check_ignore_reason_with_cite_runs_liveness_lane() {
         let dir = tempfile::tempdir().expect("tempdir");
-        let root = dir.path();
+        let mut fx = RepoFixture::new(dir.path());
 
-        write_file(root, "ignore_cite.rs", "#[ignore = \"blocked on #4444\"]\nfn f() {}\n");
+        fx.write("ignore_cite.rs", "#[ignore = \"blocked on #4444\"]\nfn f() {}\n");
 
-        let git = MockGitOps::new();
-        let tracked = listing(vec!["ignore_cite.rs".to_string()]);
 
-        let jc = MockJCodemunchOps::new();
         // #4444 is 'done' (terminal).
-        let ctx = AuditContext::new(root.to_path_buf(), &git, &jc)
-            .with_status_source(task_store::open(&[("4444", "done")]));
-
-        let findings = reify_audit::ptodo::check(&ctx, &tracked);
+        let (findings, _) = sweep(&fx, &[("4444", "done")], []);
 
         // Terminal cite → orphaned finding.
         assert_eq!(
@@ -465,13 +391,9 @@ mod tests {
 
         // Now with #4444 'pending' (live), re-run → no finding.
         let dir2 = tempfile::tempdir().expect("tempdir");
-        let root2 = dir2.path();
-        write_file(root2, "ignore_cite.rs", "#[ignore = \"blocked on #4444\"]\nfn f() {}\n");
-        let git2 = MockGitOps::new();
-        let tracked2 = listing(vec!["ignore_cite.rs".to_string()]);
-        let ctx2 = AuditContext::new(root2.to_path_buf(), &git2, &jc)
-            .with_status_source(task_store::open(&[("4444", "pending")]));
-        let findings2 = reify_audit::ptodo::check(&ctx2, &tracked2);
+        let mut fx2 = RepoFixture::new(dir2.path());
+        fx2.write("ignore_cite.rs", "#[ignore = \"blocked on #4444\"]\nfn f() {}\n");
+        let (findings2, _) = sweep(&fx2, &[("4444", "pending")], []);
         assert!(
             findings2.is_empty(),
             "live cite (#4444 pending) must yield no finding; got {findings2:?}"
@@ -490,37 +412,24 @@ mod tests {
     #[test]
     fn check_allow_dead_code_deferral_lane() {
         let dir = tempfile::tempdir().expect("tempdir");
-        let root = dir.path();
+        let mut fx = RepoFixture::new(dir.path());
 
-        write_file(
-            root,
+        fx.write(
             "cited.rs",
             "#[allow(dead_code)] // production wiring pending task #4744 (volume-mesh)\nfn f() {}\n",
         );
-        write_file(
-            root,
+        fx.write(
             "uncited.rs",
             "#[allow(dead_code)] // wiring pending the morph rewrite\nfn g() {}\n",
         );
-        write_file(
-            root,
+        fx.write(
             "benign.rs",
             "#[allow(dead_code)] // used by some, but not all, test binaries\nfn h() {}\n",
         );
 
-        let git = MockGitOps::new();
-        let tracked = listing(vec![
-            "cited.rs".to_string(),
-            "uncited.rs".to_string(),
-            "benign.rs".to_string(),
-        ]);
 
-        let jc = MockJCodemunchOps::new();
         // #4744 is `done` (terminal) → the cited line resolves to `orphaned`.
-        let ctx = AuditContext::new(root.to_path_buf(), &git, &jc)
-            .with_status_source(task_store::open(&[("4744", "done")]));
-
-        let findings = reify_audit::ptodo::check(&ctx, &tracked);
+        let (findings, _) = sweep(&fx, &[("4744", "done")], []);
 
         let for_path = |p: &str| -> Option<&Finding> {
             findings.iter().find(|f| f.subject_key() == p)
@@ -574,16 +483,15 @@ mod tests {
             .unwrap_or_else(|e| panic!("read committed fixture {}: {e}", fixture.display()));
 
         let dir = tempfile::tempdir().expect("tempdir");
-        let root = dir.path();
-        write_file(root, name, &content);
+        let mut fx = RepoFixture::new(dir.path());
+        fx.write(name, &content);
 
-        let (git, jc, tracked) = mock_ops(&[name]);
-        let mut ctx = AuditContext::new(root.to_path_buf(), &git, &jc);
+        let mut ctx = fx.context();
         if let Some(rows) = statuses {
             ctx = ctx.with_status_source(task_store::open(rows));
         }
 
-        reify_audit::ptodo::check(&ctx, &tracked)
+        reify_audit::ptodo::check(&ctx, &fx.listing())
     }
 
     /// FP guard at the fixture level, per the esc-6087-1 ruling: the committed
@@ -626,37 +534,24 @@ mod tests {
     #[test]
     fn check_delta_b_cited_deferral_lane() {
         let dir = tempfile::tempdir().expect("tempdir");
-        let root = dir.path();
+        let mut fx = RepoFixture::new(dir.path());
 
-        write_file(
-            root,
+        fx.write(
             "cited.rs",
             "/// — that wiring is blocked on VolumeMesh realization (task #2947), mirroring\nfn f() {}\n",
         );
-        write_file(
-            root,
+        fx.write(
             "live.rs",
             "/// hydration is deferred to task #5235 landing first\nfn g() {}\n",
         );
-        write_file(
-            root,
+        fx.write(
             "benign.rs",
             "/// Maps each wedge outcome onto its diagnostic code (task #2947).\nfn h() {}\n",
         );
 
-        let git = MockGitOps::new();
-        let tracked = listing(vec![
-            "cited.rs".to_string(),
-            "live.rs".to_string(),
-            "benign.rs".to_string(),
-        ]);
 
-        let jc = MockJCodemunchOps::new();
         // #2947 terminal (cancelled) → orphaned; #5235 non-terminal → silent.
-        let ctx = AuditContext::new(root.to_path_buf(), &git, &jc)
-            .with_status_source(task_store::open(&[("2947", "cancelled"), ("5235", "pending")]));
-
-        let findings = reify_audit::ptodo::check(&ctx, &tracked);
+        let (findings, _) = sweep(&fx, &[("2947", "cancelled"), ("5235", "pending")], []);
 
         let for_path = |p: &str| -> Option<&Finding> {
             findings.iter().find(|f| f.subject_key() == p)
@@ -854,18 +749,14 @@ mod tests {
     #[test]
     fn check_delta_c_applies_to_slash_comment_languages_only() {
         let dir = tempfile::tempdir().expect("tempdir");
-        let root = dir.path();
+        let mut fx = RepoFixture::new(dir.path());
         let slash = ["a.ri", "a.ts", "a.tsx", "a.js", "a.rs"];
         let hash = ["a.sh", "a.py"];
         for path in slash.iter().chain(&hash) {
-            write_file(root, path, "// growth is owned by #4578\n");
+            fx.write(path, "// growth is owned by #4578\n");
         }
 
-        let paths: Vec<&str> = slash.iter().chain(&hash).copied().collect();
-        let (git, jc, tracked) = mock_ops(&paths);
-        let ctx = AuditContext::new(root.to_path_buf(), &git, &jc)
-            .with_status_source(task_store::open(&[("4578", "cancelled")]));
-        let findings = reify_audit::ptodo::check(&ctx, &tracked);
+        let (findings, _) = sweep(&fx, &[("4578", "cancelled")], []);
 
         let mut flagged: Vec<&str> = findings
             .iter()
@@ -982,18 +873,15 @@ mod tests {
     #[test]
     fn check_runs_inverse_lane_for_deleted_metadata_paths() {
         let dir = tempfile::tempdir().expect("tempdir");
-        let root = dir.path();
+        let mut fx = RepoFixture::new(dir.path());
 
         // Structural offender that must coexist with the inverse finding.
-        write_file(root, "untracked.rs", "// TODO: wire this\n");
+        fx.write("untracked.rs", "// TODO: wire this\n");
 
         // tracked set: contains a file under "crates/existing" (dir prefix FP
         // guard), but NOT "crates/deleted/mod.rs" (deleted) or "crates/new_module.rs".
+        fx.track_only("crates/existing/src/lib.rs");
         let mut git = MockGitOps::new();
-        let tracked = listing(vec![
-            "untracked.rs".to_string(),
-            "crates/existing/src/lib.rs".to_string(),
-        ]);
 
         // Git history: deleted path has a commit; new path has none (never existed).
         git.set_last_commit_for_path(
@@ -1004,19 +892,14 @@ mod tests {
             },
         );
         // "crates/new_module.rs" is NOT set in the mock → returns None → no finding.
-
-        let jc = MockJCodemunchOps::new();
+        let fx = fx.with_git(git);
         // A pending task whose metadata.files names a deleted path, an existing
         // directory, and a new (never) path.
-        let ctx = AuditContext::new(root.to_path_buf(), &git, &jc)
-            .with_tasks(task_store::corpus([task_with_files(
+        let (findings, _) = sweep(&fx, &[("99", "pending")], [task_with_files(
                 "99",
                 "pending",
                 &["crates/deleted/mod.rs", "crates/existing", "crates/new_module.rs"],
-            )]))
-            .with_status_source(task_store::open(&[("99", "pending")]));
-
-        let findings = reify_audit::ptodo::check(&ctx, &tracked);
+            )]);
 
         // Structural finding must still be present.
         assert!(
@@ -1072,11 +955,10 @@ mod tests {
     fn deprecated_dir_findings(source: Option<StatusSource>) -> Vec<Finding> {
         const SANCTIONED: &str = "tests/prd-gate/fixtures/deprecated_dir_probe.ri";
         let dir = tempfile::tempdir().expect("tempdir");
-        let root = dir.path();
-        write_file(root, SANCTIONED, "part p {}\n");
+        let mut fx = RepoFixture::new(dir.path());
+        fx.write(SANCTIONED, "part p {}\n");
 
-        let (git, jc, tracked) = mock_ops(&[SANCTIONED]);
-        let mut ctx = AuditContext::new(root.to_path_buf(), &git, &jc).with_tasks(
+        let mut ctx = fx.context().with_tasks(
             task_store::corpus([task_with_files(
                 "5485",
                 "pending",
@@ -1086,7 +968,7 @@ mod tests {
         if let Some(source) = source {
             ctx = ctx.with_status_source(source);
         }
-        let (findings, _stats) = reify_audit::ptodo::check_with_stats(&ctx, &tracked);
+        let (findings, _stats) = reify_audit::ptodo::check_with_stats(&ctx, &fx.listing());
         findings
             .into_iter()
             .filter(|f| f.kind() == Kind::PTodo(PtodoKind::TaskCitesDeprecatedDir))
@@ -1122,12 +1004,12 @@ mod tests {
     /// default, which is no source at all.
     fn sweep_status_lane_tree(source: Option<StatusSource>) -> (Vec<Finding>, ScanStats) {
         let dir = tempfile::tempdir().expect("tempdir");
-        let root = dir.path();
-        write_file(root, "cited.rs", "// TODO(#4444): x\n");
-        write_file(root, "owner.rs", "// G-allow: task #1234 const-slice registry\n");
-        write_file(root, "untracked.rs", "// TODO: wire\n");
+        let mut fx = RepoFixture::new(dir.path());
+        fx.write("cited.rs", "// TODO(#4444): x\n");
+        fx.write("owner.rs", "// G-allow: task #1234 const-slice registry\n");
+        fx.write("untracked.rs", "// TODO: wire\n");
 
-        let (mut git, jc, tracked) = mock_ops(&["cited.rs", "owner.rs", "untracked.rs"]);
+        let mut git = MockGitOps::new();
         git.set_last_commit_for_path(
             "crates/deleted/mod.rs",
             reify_audit::GitCommit {
@@ -1135,13 +1017,14 @@ mod tests {
                 subject: "delete crates/deleted/mod.rs".to_string(),
             },
         );
-        let mut ctx = AuditContext::new(root.to_path_buf(), &git, &jc).with_tasks(
+        let fx = fx.with_git(git);
+        let mut ctx = fx.context().with_tasks(
             task_store::corpus([task_with_files("99", "pending", &["crates/deleted/mod.rs"])]),
         );
         if let Some(source) = source {
             ctx = ctx.with_status_source(source);
         }
-        reify_audit::ptodo::check_with_stats(&ctx, &tracked)
+        reify_audit::ptodo::check_with_stats(&ctx, &fx.listing())
     }
 
     /// The `(subject, kind)` of each finding, in emitted order.
@@ -1221,7 +1104,7 @@ mod tests {
         let ws_root = reify_test_support::workspace_root::workspace_root();
 
         let dir = tempfile::tempdir().expect("tempdir");
-        let root = dir.path();
+        let mut fx = RepoFixture::new(dir.path());
 
         // The 6 SWEPT perf-marker files (workspace-relative paths).
         // NOTE: two additional files were also retargeted #4590→#4592 as correctness
@@ -1250,13 +1133,13 @@ mod tests {
             if src.exists() {
                 let content = std::fs::read_to_string(&src)
                     .unwrap_or_else(|e| panic!("read {}: {}", src.display(), e));
-                write_file(root, rel_path, &content);
+                fx.write(rel_path, &content);
                 tracked_paths.push(rel_path.to_string());
             }
         }
 
         // Synthetic positive-control: always orphaned (4590 stays done).
-        write_file(root, "zzz_ptodo_control.rs", "// TODO(#4590): orphan control\n");
+        fx.write("zzz_ptodo_control.rs", "// TODO(#4590): orphan control\n");
         tracked_paths.push("zzz_ptodo_control.rs".to_string());
 
         // Guard: assert all 6 real swept files are present + the 1 control file.
@@ -1271,15 +1154,9 @@ mod tests {
             tracked_paths.len()
         );
 
-        let git = MockGitOps::new();
-        let tracked = listing(tracked_paths);
 
-        let jc = MockJCodemunchOps::new();
         // Fixture statuses: 4590=done (terminal), 4592=in-progress (live).
-        let ctx = AuditContext::new(root.to_path_buf(), &git, &jc)
-            .with_status_source(task_store::open(&[("4590", "done"), ("4592", "in-progress")]));
-
-        let findings = reify_audit::ptodo::check(&ctx, &tracked);
+        let (findings, _) = sweep(&fx, &[("4590", "done"), ("4592", "in-progress")], []);
 
         // (a) No real swept perf file may produce an orphaned #4590 finding.
         //     RED: real files cite #4590 (done) → orphaned fires → assertion fails.
@@ -1320,17 +1197,12 @@ mod tests {
     #[test]
     fn bare_ignore_is_high() {
         let dir = tempfile::tempdir().expect("tempdir");
-        let root = dir.path();
+        let mut fx = RepoFixture::new(dir.path());
 
-        write_file(root, "bare.rs", "#[ignore]\nfn t() {}\n");
+        fx.write("bare.rs", "#[ignore]\nfn t() {}\n");
 
-        let git = MockGitOps::new();
-        let tracked = listing(vec!["bare.rs".to_string()]);
 
-        let jc = MockJCodemunchOps::new();
-        let ctx = AuditContext::new(root.to_path_buf(), &git, &jc);
-
-        let findings = reify_audit::ptodo::check(&ctx, &tracked);
+        let findings = fx.run(reify_audit::ptodo::check);
 
         assert_eq!(
             findings.len(),
@@ -1360,15 +1232,6 @@ mod tests {
     // it is deliberately not restated here.
     // ---------------------------------------------------------------
 
-    /// Build the standard tempdir-backed `AuditContext` fixture pieces, with
-    /// `paths` as the tracked-file listing handed to the detector. Returns
-    /// owned `(git, conn, jc, tracked)`; the caller assembles the
-    /// `AuditContext` so the borrows stay local to it.
-    fn mock_ops(paths: &[&str]) -> (MockGitOps, MockJCodemunchOps, TrackedFiles) {
-        let tracked = listing(paths.iter().map(|s| s.to_string()).collect());
-        (MockGitOps::new(), MockJCodemunchOps::new(), tracked)
-    }
-
     /// Stage the mixed fixture shared by the counting-contract and delegation
     /// tests: two marker-bearing swept files, one allowlisted-prefix path, one
     /// non-swept path, one marker-free swept file, and one tracked path that is
@@ -1377,26 +1240,19 @@ mod tests {
     /// Ground truth for the assertions below:
     ///   swept & non-allowlisted & readable = { alpha.rs, beta.rs, clean.rs } → 3
     ///   scan_file-classified marker lines   = 2 (alpha) + 1 (beta) + 0 (clean) → 3
-    fn write_mixed_fixture(root: &Path) -> Vec<&'static str> {
+    fn write_mixed_fixture(fx: &mut RepoFixture) {
         // alpha.rs: two classified lines — one Structural(Untracked), one Cited.
-        write_file(root, "alpha.rs", "// TODO: wire this up\n// TODO(#4553): already cited\n");
+        fx.write("alpha.rs", "// TODO: wire this up\n// TODO(#4553): already cited\n");
         // beta.rs: one classified line, plus a plain line that classifies to nothing.
-        write_file(root, "beta.rs", "fn beta() {}\n// FIXME: broken here\n");
+        fx.write("beta.rs", "fn beta() {}\n// FIXME: broken here\n");
         // Allowlisted prefix (§6.8) → never read, never counted.
-        write_file(root, "crates/reify-audit/allowlisted.rs", "// TODO: allowlisted self\n");
+        fx.write("crates/reify-audit/allowlisted.rs", "// TODO: allowlisted self\n");
         // Non-swept extension → never read, never counted.
-        write_file(root, "notes.md", "// TODO: in a non-swept doc\n");
+        fx.write("notes.md", "// TODO: in a non-swept doc\n");
         // Swept and read, but carries zero markers → counted as scanned, 0 markers.
-        write_file(root, "clean.rs", "fn clean() -> u32 { 7 }\n");
-        // NOTE: "missing.rs" is intentionally absent from disk.
-        vec![
-            "alpha.rs",
-            "beta.rs",
-            "crates/reify-audit/allowlisted.rs",
-            "notes.md",
-            "clean.rs",
-            "missing.rs",
-        ]
+        fx.write("clean.rs", "fn clean() -> u32 { 7 }\n");
+        // NOTE: "missing.rs" is tracked but intentionally absent from disk.
+        fx.track_only("missing.rs");
     }
 
     /// (i) COUNTING CONTRACT — `files_scanned` counts exactly the tracked paths
@@ -1408,13 +1264,10 @@ mod tests {
     #[test]
     fn check_with_stats_counts_scanned_files_and_examined_markers() {
         let dir = tempfile::tempdir().expect("tempdir");
-        let root = dir.path();
-        let paths = write_mixed_fixture(root);
+        let mut fx = RepoFixture::new(dir.path());
+        write_mixed_fixture(&mut fx);
 
-        let (git, jc, tracked) = mock_ops(&paths);
-        let ctx = AuditContext::new(root.to_path_buf(), &git, &jc);
-
-        let (_findings, stats) = reify_audit::ptodo::check_with_stats(&ctx, &tracked);
+        let (_findings, stats) = fx.run(reify_audit::ptodo::check_with_stats);
 
         assert_eq!(
             stats.files_scanned, 3,
@@ -1437,15 +1290,12 @@ mod tests {
     #[test]
     fn check_with_stats_proves_the_run_on_a_clean_tree() {
         let dir = tempfile::tempdir().expect("tempdir");
-        let root = dir.path();
+        let mut fx = RepoFixture::new(dir.path());
 
-        write_file(root, "clean_a.rs", "fn a() -> u32 { 1 }\n");
-        write_file(root, "clean_b.rs", "pub fn b() {}\n");
+        fx.write("clean_a.rs", "fn a() -> u32 { 1 }\n");
+        fx.write("clean_b.rs", "pub fn b() {}\n");
 
-        let (git, jc, tracked) = mock_ops(&["clean_a.rs", "clean_b.rs"]);
-        let ctx = AuditContext::new(root.to_path_buf(), &git, &jc);
-
-        let (findings, stats) = reify_audit::ptodo::check_with_stats(&ctx, &tracked);
+        let (findings, stats) = fx.run(reify_audit::ptodo::check_with_stats);
 
         assert!(
             findings.is_empty(),
@@ -1478,14 +1328,11 @@ mod tests {
     #[test]
     fn check_is_the_findings_projection_of_check_with_stats() {
         let dir = tempfile::tempdir().expect("tempdir");
-        let root = dir.path();
-        let paths = write_mixed_fixture(root);
+        let mut fx = RepoFixture::new(dir.path());
+        write_mixed_fixture(&mut fx);
 
-        let (git, jc, tracked) = mock_ops(&paths);
-        let ctx = AuditContext::new(root.to_path_buf(), &git, &jc);
-
-        let (with_stats, _stats) = reify_audit::ptodo::check_with_stats(&ctx, &tracked);
-        let plain = reify_audit::ptodo::check(&ctx, &tracked);
+        let (with_stats, _stats) = fx.run(reify_audit::ptodo::check_with_stats);
+        let plain = fx.run(reify_audit::ptodo::check);
 
         // Whole-value equality: same order, same count, and every field of
         // every Finding — not just the summaries.
@@ -1516,18 +1363,13 @@ mod field_reads {
         configure: impl FnOnce(&mut MockGitOps),
     ) -> Vec<Finding> {
         let dir = tempfile::tempdir().expect("tempdir");
-        let root = dir.path();
-        for (path, content) in files {
-            write_file(root, path, content);
-        }
         let mut git = MockGitOps::new();
-        let tracked = listing(files.iter().map(|(path, _)| path.to_string()).collect());
         configure(&mut git);
-        let jc = MockJCodemunchOps::new();
-        let ctx = AuditContext::new(root.to_path_buf(), &git, &jc)
-            .with_tasks(task_store::corpus(tasks))
-            .with_status_source(task_store::open(statuses));
-        reify_audit::ptodo::check(&ctx, &tracked)
+        let mut fx = RepoFixture::new(dir.path()).with_git(git);
+        for (path, content) in files {
+            fx.write(path, content);
+        }
+        sweep(&fx, statuses, tasks).0
     }
 
     /// One tree whose sweep yields every PTODO kind.
