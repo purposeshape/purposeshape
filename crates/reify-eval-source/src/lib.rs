@@ -64,6 +64,7 @@ mod reference_table;
 mod refusal;
 mod repeated_names;
 mod search_reads;
+mod search_units;
 mod specialisation;
 mod specialisation_reports;
 mod stdlib_modules;
@@ -110,7 +111,7 @@ pub use purpose_application::AppliedPurpose;
 pub use purpose_parameters::{PurposeParameters, Subject, SubjectType};
 pub use reference_table::{InstanceQuery, Reference, ReferenceRead, ReferenceRoot, ReferenceTable};
 pub use refusal::SourceRefusal;
-pub use search_reads::{Comparing, MeasureShape};
+pub use search_reads::{Comparing, MeasureShape, MeasureUnit, SearchReads};
 pub use sub_placement::{At, AutoParameter, WrittenAuto};
 pub use table_affects::{
     ArgumentReads, BelowReach, BelowTies, GapPlace, GuardAffects, InputsReached, ObjectiveAffects,
