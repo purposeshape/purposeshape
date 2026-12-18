@@ -142,7 +142,7 @@ fn wait_for_exit(
 /// This is the poll/deadline/50ms-sleep timing policy shared by
 /// `wait_for_exit` above (which layers stderr draining and a kill+panic on
 /// top on `None`) and
-/// `lsp_survives_huge_unknown_uri_didchange_with_undrained_stderr` (which
+/// `lsp_repeated_unknown_uri_didchange_logs_over_the_protocol_channel_without_wedging` (which
 /// must NOT drain stderr — see that test's doc comment, and `wait_for_exit`'s
 /// own doc comment for why draining it would defeat the test). Extracted so
 /// the timing policy lives in exactly one place instead of two copies that
@@ -525,10 +525,9 @@ impl LspInbox {
     /// headroom without making genuinely failing tests unreasonably slow.
     ///
     /// The timeout restarts on every received message, so it measures
-    /// SILENCE, not total wait: a stream of non-matching messages (the burst
-    /// test interleaves up to eight 160 KiB-URI `publishDiagnostics` with its
-    /// log-message waits) never trips it, and the panic below says exactly
-    /// that rather than claiming a total. A silence bound is also the one that
+    /// SILENCE, not total wait: a stream of non-matching messages never trips
+    /// it, and the panic below says exactly that rather than claiming a
+    /// total. A silence bound is also the one that
     /// does not invert under load: a descheduled server delays its next
     /// message, it does not make a finite stream arrive late in aggregate.
     /// A genuinely endless stream is nextest's slow-timeout/terminate-after
@@ -838,21 +837,20 @@ fn huge_unknown_uri_prefix(index: usize) -> String {
 }
 
 /// Builds task #6162's trigger: a `textDocument/didChange` for a
-/// never-opened URI with a deliberately huge (160 KiB) path, so
-/// `DocumentStore::update` returns `false` and `did_change`'s unknown-URI
-/// `eprintln!` fires (see `crates/reify-lsp/src/server.rs`). Returns the URI
-/// alongside the JSON-RPC body so callers can both send the notification and
-/// match `LspInbox::notification`/`LspInbox::response` against the same
-/// string.
+/// never-opened URI with a deliberately huge (160 KiB) path.
+/// `DocumentStore::update` refuses a URI it does not hold, so `did_change`
+/// sends its one unknown-URI WARNING and does nothing else (see
+/// `crates/reify-lsp/src/server.rs`). Returns the URI alongside the JSON-RPC
+/// body so callers can both send the notification and match what the server
+/// sends back against the same string.
 ///
 /// Single definition shared by `lsp_full_interactive_loop_through_binary`'s
-/// phase 4b,
-/// `lsp_survives_huge_unknown_uri_didchange_with_undrained_stderr` and
+/// phase 4b and
 /// `lsp_repeated_unknown_uri_didchange_logs_over_the_protocol_channel_without_wedging`
 /// — those tests are halves of one regression guard (bounded logging, no
 /// wedge, and one bounded log line per notification) for the *same*
 /// trigger, so a future change to the URI's size or shape cannot update one
-/// copy without the others (task #6162, extended by #6329).
+/// copy without the other (task #6162, extended by #6329).
 ///
 /// `index` distinguishes the URIs within one burst (see
 /// [`huge_unknown_uri_prefix`]); single-trigger callers pass 0.
@@ -883,9 +881,9 @@ fn huge_unknown_uri_did_change(index: usize, version: i64) -> (String, serde_jso
 /// with violating/valid sources, shutdown/exit), phase 4b below sends a
 /// `textDocument/didChange` for a URI that was never opened, with a
 /// deliberately huge (160 KiB) path. `DocumentStore::update`
-/// (crates/reify-lsp/src/document.rs) returns `false` for any unknown URI,
-/// which makes `did_change`'s unknown-URI server log line
-/// (crates/reify-lsp/src/server.rs) fire.
+/// (crates/reify-lsp/src/document.rs) refuses a URI it does not hold, so
+/// `did_change` (crates/reify-lsp/src/server.rs) logs one WARNING and does
+/// nothing else.
 ///
 /// Since task #6329 landed, that line travels as a `window/logMessage`
 /// JSON-RPC notification on the same stdout stream the client must already
@@ -912,9 +910,11 @@ fn huge_unknown_uri_did_change(index: usize, version: i64) -> (String, serde_jso
 /// reify-lsp's logging staying unbounded, so a future logging change can no
 /// longer make the drain-under-backpressure guard vacuous.
 ///
-/// Every phase (didOpen and each didChange, including 4b) synchronizes with
-/// `LspInbox::notification`, blocking on that phase's own `publishDiagnostics`
-/// notification rather than a fixed sleep: tower-lsp dispatches
+/// Every phase synchronizes on that phase's own notification rather than a
+/// fixed sleep — didOpen and each held-document didChange on its own
+/// `publishDiagnostics` (`LspInbox::notification`), and 4b, which publishes
+/// nothing, on its `window/logMessage` (`LspInbox::log_message`): tower-lsp
+/// dispatches
 /// requests/notifications with a concurrency level > 1, so a wall-clock
 /// delay is not a reliable proxy for "the server has processed this
 /// specific message" under the CPU-saturation conditions this file already
@@ -1077,33 +1077,22 @@ fn lsp_full_interactive_loop_through_binary() {
     );
 
     // 4b) didChange for a never-opened URI with a deliberately huge path.
-    // DocumentStore::update returns false for any URI that was never opened
-    // via didOpen, so did_change's unknown-URI log line (server.rs) fires.
+    // DocumentStore::update refuses a URI it does not hold, so did_change
+    // (server.rs) sends its one unknown-URI WARNING and does nothing else.
     // The line is asserted below to arrive as a bounded window/logMessage
     // notification. Its ABSENCE from stderr — the other half of task
     // #6329's migration guard — is asserted once, in the burst test (see
     // rustdoc above), not a third time here.
-    let (huge_uri, did_change_unknown_uri) = huge_unknown_uri_did_change(0, 4);
+    let (_, did_change_unknown_uri) = huge_unknown_uri_did_change(0, 4);
     send_jsonrpc(&mut stdin, &did_change_unknown_uri.to_string());
 
-    // Deterministic barrier (see rustdoc above): block until the server
-    // publishes diagnostics for the huge URI (version 4), proving
-    // did_change's handler — including the unknown-URI log call — has
-    // already run, instead of hoping a fixed sleep was long enough.
-    // `child` is wrapped in `KillOnDrop` (see above), so a panic at any
-    // wait below kills and reaps the `reify lsp` process as this function's
-    // stack unwinds rather than leaving it for the test process to clean up.
-    //
-    // The barrier and the log-message wait below race by construction:
-    // `ClientSink` dispatches each notification on its own spawned task, so
-    // they can arrive in either order. `LspInbox` buffers whichever lands
-    // first, which is exactly why the raw-receiver waits it replaced could
-    // not be used here (see its doc comment).
-    inbox.notification("textDocument/publishDiagnostics", &huge_uri, 4);
-
-    // The task #6329 channel assertions. The wait itself is the non-vacuity
-    // anchor: it can only return if the unknown-URI diagnostic actually
-    // fired, over the protocol channel.
+    // The task #6329 channel assertions. The wait is also this phase's
+    // deterministic barrier (see rustdoc above) and its non-vacuity anchor:
+    // the log line is the unknown-URI handler's last act, so it can only
+    // arrive once that handler has run, over the protocol channel. `child`
+    // is wrapped in `KillOnDrop` (see above), so a panic at any wait below
+    // kills and reaps the `reify lsp` process as this function's stack
+    // unwinds rather than leaving it for the test process to clean up.
     let log_notification = inbox.log_message("didChange for unknown URI");
     assert_eq!(
         log_notification["params"]["type"].as_i64(),
@@ -1190,11 +1179,11 @@ fn lsp_full_interactive_loop_through_binary() {
 /// to shut down cleanly.
 ///
 /// This is the end-to-end evidence for the decision NOT to add a per-URI
-/// rate limiter: after the migration each unknown-URI `didChange` emits one
-/// bounded notification on the same stdout JSON-RPC stream that already
-/// carries one `publishDiagnostics` per `didChange`, so the log adds no new
-/// hazard class beyond what the diagnostics path already imposes. If that
-/// stops being true, this test is what says so.
+/// rate limiter: each unknown-URI `didChange` sends exactly one bounded
+/// `window/logMessage` and nothing else — no `publishDiagnostics` and no
+/// per-URI server state (finding:fk-2b981b2a7ddf), so a client repeating its
+/// own protocol bug costs one bounded line per notification. If that stops
+/// being true, this test is what says so.
 ///
 /// Stderr is deliberately left UNDRAINED (`spawn_lsp_undrained`) for the
 /// whole burst, and `stderr_pipe` is held to the end of the function to
@@ -1220,7 +1209,7 @@ fn lsp_full_interactive_loop_through_binary() {
 /// immediately without ever having drained the pipe during the window under
 /// test.
 ///
-/// The two post-exit assertions are what keep all of that honest, and this
+/// The two post-exit stderr assertions are what keep all of that honest, and this
 /// test is their single home (task #6329 amendment review). The absence
 /// assertion is the migration's own guard — the unknown-URI diagnostic must
 /// travel on the protocol channel INSTEAD of stderr, not on both — asserted
@@ -1245,7 +1234,9 @@ fn lsp_full_interactive_loop_through_binary() {
 /// every wait matches exactly one notification and a coalesced or dropped
 /// line surfaces as a timeout naming the iteration that went missing —
 /// not as an off-by-one in a bare count. The leftover scan after exit is
-/// what turns "at least one each" into "exactly one each".
+/// what turns "at least one each" into "exactly one each", and is where the
+/// absence of any `publishDiagnostics` for a burst URI is asserted — the
+/// out-of-process guard for finding:fk-2b981b2a7ddf.
 ///
 /// Eight is a fixed, deterministic count, not a tolerance: one log line per
 /// notification is an exact property.
@@ -1273,7 +1264,10 @@ fn lsp_repeated_unknown_uri_didchange_logs_over_the_protocol_channel_without_wed
         .collect();
 
     // One bounded WARNING per notification, matched by that iteration's own
-    // URI prefix so a missing or coalesced line names itself.
+    // URI prefix so a missing or coalesced line names itself. The line is the
+    // unknown-URI handler's last act, so these waits are also the barrier
+    // that makes the shutdown below mean "after the burst" rather than
+    // "racing it".
     for index in 1..=BURST {
         let needle = format!(
             "didChange for unknown URI: {}",
@@ -1298,12 +1292,6 @@ fn lsp_repeated_unknown_uri_didchange_logs_over_the_protocol_channel_without_wed
         );
     }
 
-    // Each handler also ran to completion, so the shutdown below means
-    // "after the burst" rather than "racing it".
-    for (offset, uri) in uris.iter().enumerate() {
-        inbox.notification("textDocument/publishDiagnostics", uri, offset as i64 + 1);
-    }
-
     let shutdown = serde_json::json!({
         "jsonrpc": "2.0",
         "id": 2,
@@ -1319,8 +1307,7 @@ fn lsp_repeated_unknown_uri_didchange_logs_over_the_protocol_channel_without_wed
     send_jsonrpc(&mut stdin, &exit.to_string());
     drop(stdin);
 
-    // Same discipline as `lsp_survives_huge_unknown_uri_didchange_with_undrained_stderr`:
-    // not `wait_for_exit` (it drains stderr), no exit-code assertion and no
+    // Not `wait_for_exit` (it drains stderr), no exit-code assertion and no
     // wait on the shutdown response (tower-lsp's dispatch ordering makes
     // both flaky) — but signal death is unambiguous and ordering-independent,
     // so it is checked.
@@ -1343,12 +1330,16 @@ fn lsp_repeated_unknown_uri_didchange_logs_over_the_protocol_channel_without_wed
 
     // Exactly one per notification, not merely at least one: the child has
     // exited, so the stream is complete and anything still unclaimed is a
-    // duplicate or an uncoalesced extra.
-    let leftover_log_lines = inbox
-        .drain_after_exit()
-        .into_iter()
+    // duplicate or an uncoalesced extra. The same complete stream is what
+    // makes "no publishDiagnostics for any burst URI" decidable at all.
+    fn method_of(msg: &serde_json::Value) -> Option<&str> {
+        msg.get("method").and_then(|v| v.as_str())
+    }
+    let leftovers = inbox.drain_after_exit();
+    let leftover_log_lines = leftovers
+        .iter()
         .filter(|msg| {
-            msg.get("method").and_then(|v| v.as_str()) == Some("window/logMessage")
+            method_of(msg) == Some("window/logMessage")
                 && msg["params"]["message"]
                     .as_str()
                     .is_some_and(|m| m.contains("didChange for unknown URI"))
@@ -1359,6 +1350,23 @@ fn lsp_repeated_unknown_uri_didchange_logs_over_the_protocol_channel_without_wed
         "expected exactly {BURST} unknown-URI window/logMessage notifications for {BURST} \
          didChanges — one per notification — but {leftover_log_lines} further ones were left \
          unclaimed after the {BURST} matched waits above"
+    );
+    // Burst iterations (1-based) whose never-opened URI was published for.
+    // Indices, not URIs: each URI is 160 KiB.
+    let published_burst_iterations: Vec<usize> = leftovers
+        .iter()
+        .filter(|msg| method_of(msg) == Some("textDocument/publishDiagnostics"))
+        .filter_map(|msg| msg["params"]["uri"].as_str())
+        .filter_map(|uri| uris.iter().position(|burst_uri| burst_uri == uri))
+        .map(|offset| offset + 1)
+        .collect();
+    assert_eq!(
+        published_burst_iterations.len(),
+        0,
+        "a didChange for a never-opened URI must publish nothing (finding:fk-2b981b2a7ddf): \
+         LSP sends didChange only for an open document, so the server owes one WARNING and \
+         no diagnostics. Got publishDiagnostics for burst iterations \
+         {published_burst_iterations:?}"
     );
 
     // Only now, with the child exited and its write end closed, is the

@@ -197,10 +197,8 @@ impl DocumentStore {
     /// [`DocumentStore::open`] builds the state it stores through this;
     /// [`DocumentStore::update`] and [`DocumentStore::set_session_cfg`] stamp
     /// the same session cfg, spelled out on the disjoint field because they
-    /// hold a slot of the map. The server also diagnoses a `didChange` for a
-    /// URI it does not hold with it, so an unopened URI compiles under the
-    /// session cfg like a stored document, without being stored.
-    pub fn state_for(&self, uri: Url, text: String, version: i32) -> DocumentState {
+    /// hold a slot of the map.
+    fn state_for(&self, uri: Url, text: String, version: i32) -> DocumentState {
         DocumentState::new(uri, text, version, self.session_cfg.clone())
     }
 
@@ -214,18 +212,11 @@ impl DocumentStore {
     /// Replace the held document at `uri` with version `version` of `text`
     /// and return its state, as stored, mirroring [`DocumentStore::open`].
     ///
-    /// `Err` hands `text` back, storing nothing, when the store does not hold
-    /// `uri`: the caller can still diagnose it through
-    /// [`DocumentStore::state_for`].
-    pub fn update(
-        &mut self,
-        uri: &Url,
-        text: String,
-        version: i32,
-    ) -> Result<Arc<DocumentState>, String> {
-        let Some(slot) = self.documents.get_mut(uri) else {
-            return Err(text);
-        };
+    /// `None`, storing nothing and dropping `text`, when the store does not
+    /// hold `uri`: an edit to a document that was never opened has no state
+    /// to replace.
+    pub fn update(&mut self, uri: &Url, text: String, version: i32) -> Option<Arc<DocumentState>> {
+        let slot = self.documents.get_mut(uri)?;
         // Replace the whole state — and its empty caches — so the prior
         // version's parse and analysis are structurally invalidated (caches
         // keyed by document version). This is the invalidation point. The
@@ -239,7 +230,7 @@ impl DocumentStore {
             version,
             self.session_cfg.clone(),
         ));
-        Ok(Arc::clone(slot))
+        Some(Arc::clone(slot))
     }
 
     /// Compile every document under `cfg` from now on. A cfg other than the
@@ -364,14 +355,12 @@ mod tests {
     }
 
     #[test]
-    fn update_unopened_document_hands_the_text_back_and_stores_nothing() {
+    fn update_unopened_document_returns_none_and_stores_nothing() {
         let mut store = DocumentStore::new();
         let uri = test_uri("unknown");
-        let refused = store.update(&uri, "text".to_string(), 1);
-        assert_eq!(
-            refused.err().as_deref(),
-            Some("text"),
-            "update on an unopened URI must hand its text back"
+        assert!(
+            store.update(&uri, "text".to_string(), 1).is_none(),
+            "update on an unopened URI must refuse it"
         );
         assert!(store.get(&uri).is_none(), "and must store nothing");
     }
@@ -763,11 +752,10 @@ mod tests {
         );
     }
 
-    /// `state_for` builds the state the store would hold for a text at a URI,
-    /// stamped with the session cfg, without storing it: what the server
-    /// diagnoses an unopened URI with (defect review:9326:76f8424fd8a5).
+    /// A document opened after the session cfg is set compiles under that
+    /// cfg, not the host default.
     #[test]
-    fn state_for_stamps_the_session_cfg_without_storing() {
+    fn open_stamps_the_session_cfg() {
         let (_guard, uri) = feature_gated_entry_on_disk();
 
         let mut store = DocumentStore::new();
@@ -775,16 +763,12 @@ mod tests {
             store.set_session_cfg(CfgSet::from_args(["feature=pulleys"]).expect("valid cfg")),
             "precondition: feature=pulleys differs from the host default"
         );
-        let state = store.state_for(uri.clone(), FEATURE_GATED_ENTRY.to_string(), 1);
-        let errors = errors_naming_pulley(&state.analysis());
+        let opened = store.open(uri, FEATURE_GATED_ENTRY.to_string(), 1);
+        let errors = errors_naming_pulley(&opened.analysis());
         assert!(
             errors.is_empty(),
-            "state_for must stamp the session cfg, under which the import is live; \
+            "open must stamp the session cfg, under which the import is live; \
              expected no Pulley error, got {errors:?}"
-        );
-        assert!(
-            store.get(&uri).is_none(),
-            "state_for must not store the state it builds"
         );
     }
 
