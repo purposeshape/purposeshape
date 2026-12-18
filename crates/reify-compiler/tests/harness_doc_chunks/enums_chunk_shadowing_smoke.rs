@@ -235,7 +235,7 @@ fn the_generic_enum_paragraph_matches_reify_check() {
     assert!(
         bare_errors[0]
             .message
-            .contains("enum `Fit` expects 1 type argument, found 0"),
+            .contains("E_TYPE_ARG_ARITY: enum 'Fit' expects 1 type argument(s), got 0"),
         "bare `Fit` must be the spec §3.9.2 arity Error; got: {:?}",
         bare_errors[0]
     );

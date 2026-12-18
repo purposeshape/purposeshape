@@ -101,12 +101,13 @@ pub(crate) fn phase_entities(
 
     let constraint_def_registry = build_constraint_def_registry(&ctx.constraint_defs, prelude);
 
-    // Build the set of structure/occurrence names known at compile time so
+    // The structure/occurrence names known at compile time, so
     // `param material : Material` (structure name) resolves to
     // Type::StructureRef("Material") rather than falling through to the
-    // trait-name fallback.  Collected from local structure/occurrence decls
-    // (already in `ctx.seen_entity_names` from pre_pass::collect_decl_refs)
-    // and every prelude module's exported templates. See task 1876.
+    // trait-name fallback, are the constructor table's
+    // (`ctx.resolution_ctors`, built by `names_phase::build_resolution_names`
+    // from the local structure/occurrence decls and every prelude module's
+    // exported templates). See task 1876.
     //
     // The `enum N` shadowing rule that reinterprets a name in this
     // set as `Type::Enum` (task #5429) is NOT built here: `ctx.enum_shadow` is
@@ -115,24 +116,15 @@ pub(crate) fn phase_entities(
     // phase on what the name means (esc-5429-1). See
     // `enums_phase::enum_shadow`.
     //
-    // task 5867: split out the LOCAL half first. `structure_names` is the union
-    // (local ∪ prelude) its own consumers want, but sub-target resolution needs
-    // to know which names the module OWNS — see `PreludeRegistries::
-    // local_entity_names` and property 1 of `resolve_sub_target_template`.
+    // task 5867: the table's structure names are the union (local ∪ prelude),
+    // but sub-target resolution needs to know which names the module OWNS —
+    // see `PreludeRegistries::local_entity_names` and property 1 of
+    // `resolve_sub_target_template`.
     let local_entity_names: HashSet<String> = ctx.local_entity_names();
-    let structure_names: HashSet<String> = local_entity_names
-        .iter()
-        .cloned()
-        .chain(
-            prelude
-                .iter()
-                .flat_map(|m| m.templates.iter().map(|t| t.name.clone())),
-        )
-        .collect();
     // The names every type in this phase resolves against.
     let rctx = ResolutionCtx::module(
         &ctx.alias_registry,
-        &structure_names,
+        &ctx.resolution_ctors,
         trait_names,
         &ctx.enum_shadow,
     );
@@ -240,7 +232,7 @@ pub(crate) fn phase_entities(
         &prelude_template_registry,
         crate::functions::declared_callable_names(
             &ctx.declared_fn_names,
-            &ctx.resolution_structure_names,
+            ctx.resolution_ctors.structure_names(),
         ),
         ctx.local_structure_def_names(),
         &ctx.unit_registry,

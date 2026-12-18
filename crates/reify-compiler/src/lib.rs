@@ -102,7 +102,9 @@ mod traits;
 mod trajectory_signatures;
 mod type_acceptance;
 mod type_arg_bounds;
+mod type_args;
 mod type_compat;
+mod type_ctor_table;
 mod type_resolution;
 #[cfg(test)]
 mod type_test_fixtures;
@@ -735,7 +737,7 @@ fn compile_module_body(
 
     // Definition-site validation guard for pub parametric type aliases (task #4796).
     // Runs immediately after phase_pending_bound_checks so that alias_registry,
-    // resolution_structure_names, templates, and trait_defs are all fully populated.
+    // resolution_ctors, templates, and trait_defs are all fully populated.
     // Note: resolution_trait_names is empty here (phase_traits moves it out); the
     // hook rebuilds the trait-name set from the trait_registry keys instead.
     compile_builder::aliases_phase::phase_validate_pub_parametric_alias_defs(
@@ -883,7 +885,6 @@ pub fn module_trait_contracts(
         parsed,
         prelude,
     );
-    let structure_names = written_types::structure_names(&resolution);
     let trait_registry = compile_builder::traits_phase::build_trait_registry(
         &compiled.trait_defs,
         resolution.prelude_refs,
@@ -892,7 +893,7 @@ pub fn module_trait_contracts(
         &trait_registry,
         &type_resolution::ResolutionCtx::module(
             &resolution.ctx.alias_registry,
-            &structure_names,
+            &resolution.ctx.resolution_ctors,
             &resolution.ctx.resolution_trait_names,
             &resolution.ctx.enum_shadow,
         ),
