@@ -166,14 +166,13 @@ fn trait_with_args_poisons_cell_to_error() {
 }
 
 // ═══════════════════════════════════════════════════════════════════════════════
-// Rejection-arm details: multi-arg rendering + unresolvable-arg divergence
+// Rejection-arm details: multi-arg counting + unresolvable-arg divergence
 // ═══════════════════════════════════════════════════════════════════════════════
 
-/// Multiple type args (`SpecLike<Foo, Bar>`) must all render in the
-/// `TypeArgOnTrait` message, joined `", "` in source order — the single-arg
-/// case above (`SpecLike<Foo>`) can't distinguish "renders the one arg" from
-/// "renders all args", so this locks in the arm's `args_as_written` join
-/// logic specifically.
+/// Multiple type args (`SpecLike<Foo, Bar>`) must all be counted in the
+/// `TypeArgOnTrait` message (`got 2`) — the single-arg case above
+/// (`SpecLike<Foo>`) can't distinguish "counts the one arg" from "counts
+/// every written arg", so this locks in that the count covers them all.
 #[test]
 fn trait_with_multiple_type_args_counts_all_in_message() {
     let source = format!(

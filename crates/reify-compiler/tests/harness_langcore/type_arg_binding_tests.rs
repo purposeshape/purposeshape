@@ -242,6 +242,34 @@ fn non_parametric_alias_body_arity_is_reported_at_the_definition() {
     );
 }
 
+// (d') A PARAMETRIC alias whose whole body is a wrong-count use of another
+// alias defers it: the alias DFS must not store the body as `Type::Error`
+// (which would silence every use), so the use site instantiates the body and
+// reports the coded error there, in each annotation position.
+const DEFERRED_NESTED_ALIAS_ARITY: &str = "\
+    type P<T> = List<T>\n\
+    type W<U> = P<Int, Int>\n";
+
+#[test]
+fn parametric_alias_body_arity_is_reported_at_a_param_use() {
+    let source = format!("{DEFERRED_NESTED_ALIAS_ARITY}structure def S {{ param w : W<Real> }}\n");
+    let module = compile_source(&source);
+    assert_sole_arity_error(
+        &module,
+        "E_TYPE_ARG_ARITY: type alias 'P' expects 1 type argument(s), got 2",
+    );
+}
+
+#[test]
+fn parametric_alias_body_arity_is_reported_at_a_fn_param_use() {
+    let source = format!("{DEFERRED_NESTED_ALIAS_ARITY}fn f(x: W<Real>) -> Real = 1.0\n");
+    let module = compile_source(&source);
+    assert_sole_arity_error(
+        &module,
+        "E_TYPE_ARG_ARITY: type alias 'P' expects 1 type argument(s), got 2",
+    );
+}
+
 // ─── Builtin, type-parameter, bare-alias and trait arity (#7337, R9, D4, D5) ──
 
 const NONGENERIC_BUILTIN_ARGS: &str =

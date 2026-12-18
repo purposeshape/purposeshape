@@ -437,8 +437,11 @@ fn resolve_fallback_bare_enum(
 /// each written default is then resolved through the full resolver, with the
 /// earlier sibling parameters in scope as plain type parameters, and replaces
 /// the lowering when it resolves. An unresolved default keeps the lowering (an
-/// unknown name stays a `StructureRef`). The declaration site owns a default's
-/// diagnostics, so the ones raised here are discarded.
+/// unknown name stays a `StructureRef`). The diagnostics raised here are
+/// discarded: no declaration site validates a written default through the
+/// full resolver yet (`convert_type_params` only lowers it), so a malformed
+/// default pads silently. Declaration-site default validation is owned by
+/// #5994.
 fn ctor_type_params<'p>(
     params: &'p CtorTypeParams,
     rctx: &ResolutionCtx,
@@ -2022,7 +2025,7 @@ pub(crate) fn resolve_type_alias_expr(
                 && !alias_entry.type_params.is_empty()
             {
                 let mut tmp_diags = Vec::new();
-                if let Some(ty) = resolve_parameterized_alias(
+                let bound = resolve_parameterized_alias(
                     alias_entry,
                     type_args,
                     rctx,
@@ -2031,21 +2034,31 @@ pub(crate) fn resolve_type_alias_expr(
                     // The DFS resolves a body of THIS module, so this
                     // module's own span is the right anchor.
                     type_expr.span,
-                ) {
-                    // `Type::Error` is the binder's verdict on a wrong argument
-                    // count: its diagnostic is in `tmp_diags`, which goes through
-                    // the same gate the `None` path below runs (Propagate
-                    // surfaces it, so `type Bad = P<Int, Int>` stays loud at its
-                    // definition; Defer discards it). The body is then the
-                    // Error, so no use site reports it again.
-                    if ty.is_error() {
-                        let _ = propagate_inner_diags_if_needed(
-                            inner_diag_policy,
-                            tmp_diags,
-                            diagnostics,
-                        );
+                );
+                // `Type::Error` is the binder's verdict on a wrong argument
+                // count, its diagnostic in `tmp_diags`. Under Propagate the
+                // body is the Error and the diagnostic surfaces here, so
+                // `type Bad = P<Int, Int>` stays loud at its definition and
+                // no use site reports it again. Under Defer the Error is NOT
+                // stored as the body: a parametric alias resolved whole to
+                // Error is never instantiated, so every use would check
+                // clean. It takes the `None` path below instead, and the
+                // use-site instantiation (A2 in
+                // resolve_type_alias_expr_with_subst) reports the coded
+                // error at the use span.
+                match bound {
+                    Some(ty) if ty.is_error() => {
+                        if inner_diag_policy == AliasInnerDiagPolicy::Propagate {
+                            let _ = propagate_inner_diags_if_needed(
+                                inner_diag_policy,
+                                tmp_diags,
+                                diagnostics,
+                            );
+                            return Some(ty);
+                        }
                     }
-                    return Some(ty);
+                    Some(ty) => return Some(ty),
+                    None => {}
                 }
                 // see AliasInnerDiagPolicy: propagate iff Propagate.
                 //
@@ -4629,6 +4642,9 @@ pub(crate) fn validate_pub_parametric_alias_def_site(
             ctor,
             entry.span,
         ) else {
+            // A wrong argument count is not this def-site check's to report:
+            // use-site resolution reports it as the coded arity error
+            // (resolve_entity_name_with_shadowing step 1, alias arm A2).
             return;
         };
         for (i, (arg, target_tp)) in sigma.args().iter().zip(&target.type_params).enumerate() {
