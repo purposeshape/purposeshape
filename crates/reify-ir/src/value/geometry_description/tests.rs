@@ -52,8 +52,12 @@ fn edges_of(operand: &GeometryDescription) -> GeometryDescription {
 
 fn old_selector() -> Value {
     Value::Selector(
-        SelectorValue::leaf(SelectorKind::Face, ghr("B", 0, [0u8; 32], 1), LeafQuery::All)
-            .expect("Face + All is a well-formed old selector"),
+        SelectorValue::leaf(
+            SelectorKind::Face,
+            ghr("B", 0, [0u8; 32], 1),
+            LeafQuery::All,
+        )
+        .expect("Face + All is a well-formed old selector"),
     )
 }
 
@@ -145,7 +149,10 @@ fn a_shape_union_is_an_operation_and_a_selector_union_a_composition() {
     let a = a_box(40.0, 40.0, 5.0);
     let b = a_box(10.0, 10.0, 10.0);
 
-    let csg = shape("union", vec![Value::Geometry(a.clone()), Value::Geometry(b.clone())]);
+    let csg = shape(
+        "union",
+        vec![Value::Geometry(a.clone()), Value::Geometry(b.clone())],
+    );
     match csg.form() {
         DescriptionForm::Operation(call) => {
             assert_eq!(call.builtin(), "union");
@@ -167,7 +174,11 @@ fn a_shape_union_is_an_operation_and_a_selector_union_a_composition() {
     match sel.form() {
         DescriptionForm::Selector {
             kind,
-            query: SelectorQuery::Composition { combination, operands },
+            query:
+                SelectorQuery::Composition {
+                    combination,
+                    operands,
+                },
         } => {
             assert_eq!(*kind, SelectorKind::Face);
             assert_eq!(*combination, SelectorCombination::Union);
@@ -181,7 +192,10 @@ fn a_shape_union_is_an_operation_and_a_selector_union_a_composition() {
 
 #[test]
 fn the_three_combinations_are_three_descriptions() {
-    let (s1, s2) = (faces_of(&a_box(1.0, 1.0, 1.0)), faces_of(&a_box(2.0, 2.0, 2.0)));
+    let (s1, s2) = (
+        faces_of(&a_box(1.0, 1.0, 1.0)),
+        faces_of(&a_box(2.0, 2.0, 2.0)),
+    );
     let of = |c| {
         GeometryDescription::selector_composition(c, vec![s1.clone(), s2.clone()])
             .expect("two Face leaves compose")
@@ -203,7 +217,10 @@ fn the_three_combinations_are_three_descriptions() {
 fn an_undef_input_is_refused() {
     let err = GeometryDescription::operation("box", vec![mm(40.0), Value::Undef, mm(5.0)])
         .expect_err("an Undef input breaks the description");
-    assert!(err.to_string().contains("Undef"), "names the offending kind: {err}");
+    assert!(
+        err.to_string().contains("Undef"),
+        "names the offending kind: {err}"
+    );
 }
 
 #[test]
@@ -213,7 +230,10 @@ fn an_undef_inside_a_list_input_is_refused() {
         vec![Value::List(vec![mm(1.0), Value::List(vec![Value::Undef])])],
     )
     .expect_err("a nested Undef breaks the description");
-    assert!(err.to_string().contains("Undef"), "names the offending kind: {err}");
+    assert!(
+        err.to_string().contains("Undef"),
+        "names the offending kind: {err}"
+    );
 }
 
 #[test]
@@ -244,7 +264,10 @@ fn old_engine_references_are_refused_in_a_selector_leaf_and_a_placement() {
     .expect_err("a leaf over an old handle breaks the description");
     assert!(err.to_string().contains("GeometryHandle"), "{err}");
 
-    let bad_at = make_transform(make_orientation_identity(), Value::Vector(vec![Value::Undef]));
+    let bad_at = make_transform(
+        make_orientation_identity(),
+        Value::Vector(vec![Value::Undef]),
+    );
     let err = GeometryDescription::placed(bad_at, b).expect_err("an Undef in `at` is refused");
     assert!(err.to_string().contains("Undef"), "{err}");
 }
@@ -253,26 +276,31 @@ fn old_engine_references_are_refused_in_a_selector_leaf_and_a_placement() {
 fn a_placement_needs_a_transform() {
     let err = GeometryDescription::placed(make_vector3_length(), a_box(1.0, 1.0, 1.0))
         .expect_err("a Vector is not a placement");
-    assert!(err.to_string().contains("Vector"), "names the offending kind: {err}");
+    assert!(
+        err.to_string().contains("Vector"),
+        "names the offending kind: {err}"
+    );
 }
 
 #[test]
 fn a_placement_needs_a_shape_operand() {
     let sel = faces_of(&a_box(1.0, 1.0, 1.0));
-    let err = GeometryDescription::placed(shift(1.0), sel)
-        .expect_err("a selector is not placed");
-    assert!(err.to_string().contains("FaceSelector"), "names the operand's kind: {err}");
+    let err = GeometryDescription::placed(shift(1.0), sel).expect_err("a selector is not placed");
+    assert!(
+        err.to_string().contains("FaceSelector"),
+        "names the operand's kind: {err}"
+    );
 }
 
 #[test]
 fn a_selector_leaf_needs_a_shape_first_input() {
-    let not_a_description = GeometryDescription::selector_leaf(
-        SelectorKind::Face,
-        "faces",
-        vec![mm(1.0)],
-    )
-    .expect_err("a number is not a shape");
-    assert!(not_a_description.to_string().contains("Scalar"), "{not_a_description}");
+    let not_a_description =
+        GeometryDescription::selector_leaf(SelectorKind::Face, "faces", vec![mm(1.0)])
+            .expect_err("a number is not a shape");
+    assert!(
+        not_a_description.to_string().contains("Scalar"),
+        "{not_a_description}"
+    );
 
     let none = GeometryDescription::selector_leaf(SelectorKind::Face, "faces", vec![])
         .expect_err("a leaf with no inputs selects from nothing");
@@ -285,7 +313,10 @@ fn a_selector_leaf_needs_a_shape_first_input() {
         vec![Value::Geometry(a_selector)],
     )
     .expect_err("a selector is not a shape");
-    assert!(over_selector.to_string().contains("FaceSelector"), "{over_selector}");
+    assert!(
+        over_selector.to_string().contains("FaceSelector"),
+        "{over_selector}"
+    );
 }
 
 #[test]
@@ -297,7 +328,10 @@ fn a_composition_refuses_mixed_kinds() {
     )
     .expect_err("Face and Edge do not compose");
     let text = err.to_string();
-    assert!(text.contains("FaceSelector") && text.contains("EdgeSelector"), "{text}");
+    assert!(
+        text.contains("FaceSelector") && text.contains("EdgeSelector"),
+        "{text}"
+    );
 }
 
 #[test]
@@ -322,8 +356,15 @@ fn a_composition_needs_two_operands() {
         assert!(GeometryDescription::selector_composition(c, vec![]).is_err());
         assert!(GeometryDescription::selector_composition(c, vec![faces_of(&b)]).is_err());
     }
-    let three = vec![faces_of(&b), faces_of(&a_box(2.0, 2.0, 2.0)), faces_of(&a_box(3.0, 3.0, 3.0))];
-    assert!(GeometryDescription::selector_composition(SelectorCombination::Union, three.clone()).is_ok());
+    let three = vec![
+        faces_of(&b),
+        faces_of(&a_box(2.0, 2.0, 2.0)),
+        faces_of(&a_box(3.0, 3.0, 3.0)),
+    ];
+    assert!(
+        GeometryDescription::selector_composition(SelectorCombination::Union, three.clone())
+            .is_ok()
+    );
     assert!(
         GeometryDescription::selector_composition(SelectorCombination::Intersection, three.clone())
             .is_ok()
@@ -364,15 +405,24 @@ fn a_description_prints_its_tree() {
     let b = a_box(40.0, 40.0, 5.0);
     let text = b.to_string();
     assert!(text.starts_with("box("), "{text}");
-    assert_eq!(text, format!("box({}, {}, {})", mm(40.0), mm(40.0), mm(5.0)));
+    assert_eq!(
+        text,
+        format!("box({}, {}, {})", mm(40.0), mm(40.0), mm(5.0))
+    );
 
     let t = translate(&b, 10.0);
-    assert!(t.to_string().starts_with(&format!("translate({text}, ")), "{t}");
+    assert!(
+        t.to_string().starts_with(&format!("translate({text}, ")),
+        "{t}"
+    );
 
     let u = GeometryDescription::selector_composition(
         SelectorCombination::Union,
         vec![faces_of(&b), faces_of(&t)],
     )
     .expect("two Face leaves compose");
-    assert!(u.to_string().starts_with(&format!("union(faces({text}), ")), "{u}");
+    assert!(
+        u.to_string().starts_with(&format!("union(faces({text}), ")),
+        "{u}"
+    );
 }

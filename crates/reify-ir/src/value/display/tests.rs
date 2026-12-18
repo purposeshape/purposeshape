@@ -1304,7 +1304,11 @@ mod geometry {
     fn a_box() -> GeometryDescription {
         GeometryDescription::operation(
             "box",
-            vec![Value::length(0.04), Value::length(0.04), Value::length(0.005)],
+            vec![
+                Value::length(0.04),
+                Value::length(0.04),
+                Value::length(0.005),
+            ],
         )
         .expect("a well-formed box description")
     }

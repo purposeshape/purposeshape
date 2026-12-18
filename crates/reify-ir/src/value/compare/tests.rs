@@ -4186,7 +4186,11 @@ mod geometry {
         Value::Geometry(
             GeometryDescription::operation(
                 "box",
-                vec![Value::length(w_mm / 1000.0), Value::length(0.04), Value::length(0.005)],
+                vec![
+                    Value::length(w_mm / 1000.0),
+                    Value::length(0.04),
+                    Value::length(0.005),
+                ],
             )
             .expect("a well-formed box description"),
         )

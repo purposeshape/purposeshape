@@ -64,6 +64,7 @@ impl Value {
             | Value::GeometryHandle { .. }
             | Value::Selector(_)
             | Value::Feature(_)
+            | Value::Geometry(_)
             | Value::SampledField(_) => false,
         }
     }
@@ -187,6 +188,7 @@ impl Value {
             | Value::GeometryHandle { .. }
             | Value::Selector(_)
             | Value::Feature(_)
+            | Value::Geometry(_)
             | Value::SampledField(_) => self.clone(),
         }
     }
@@ -458,7 +460,11 @@ mod tests {
         Value::Geometry(
             crate::value::GeometryDescription::operation(
                 "box",
-                vec![Value::length(0.04), Value::length(0.04), Value::length(0.005)],
+                vec![
+                    Value::length(0.04),
+                    Value::length(0.04),
+                    Value::length(0.005),
+                ],
             )
             .expect("a well-formed box description"),
         )
