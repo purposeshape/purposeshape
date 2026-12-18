@@ -3453,6 +3453,13 @@ entries:
     manifested_phase: unknown
     note: The agent chained a sleep with a cat of a test log to wait for output. The guard blocked it and said to use Monitor with an until-loop or run_in_background.
     evidence_quote: 'Bash({"command": "sleep 60; cat /tmp/rev10228-run1.log", "description": "Wait briefly and read test log"}) -> <tool_use_error>Blocked: sleep 60 followed by: cat /tmp/rev10228-run1.log. To wait for a condition, use Monitor with an until-loop'
+  - date: '2026-12-17'
+    project: reify
+    session: 5e9b53bb-8031-4761-b7f1-100e7d7233f3
+    origin_phase: verify
+    manifested_phase: verify
+    note: Agent polls a background task's output file with a sleep loop inside a bash -c wrapper (until [ -s ... ]; do sleep 15; done) to wait on cli/eval test results, rather than using Monitor or run_in_background. The loop was cut off with exit 137 at session shutdown.
+    evidence_quote: timeout 1400 bash -c 'until [ -s /tmp/claude-1000/-home-leo-src-warm-lanes-worktrees--lane-26/5e9b53bb-8031-4761-b7f1-100e7d7233f3/tasks/b33iymqp5.output ]; do sleep 15; done'
   last_seen_runs:
   - census-reify-20261206
 - id: entry-cand-20260725-2
@@ -9616,6 +9623,13 @@ entries:
     manifested_phase: unknown
     note: The digest shows an iteration artifact probed at an expected path and reported missing. The path here is .task/iterations.jsonl rather than the .task-meta/<lane>/ path the entry names, so this is a close match on mechanism, not an exact path match.
     evidence_quote: 'cat: .task/iterations.jsonl: No such file or directory'
+  - date: '2026-12-17'
+    project: reify
+    session: 49dd4626-5487-485f-9061-f822d30b5a97
+    origin_phase: unknown
+    manifested_phase: unknown
+    note: The digest shows the per-lane task-meta iterations.jsonl missing at the path the agent expected (.task/iterations.jsonl, relative to the lane cwd), which is the mechanism this entry names. The digest does not show which phase the lane was in, so both phases are unknown.
+    evidence_quote: 'wc: .task/iterations.jsonl: No such file or directory'
   last_seen_runs:
   - census-reify-20261022
   - census-reify-20261106
@@ -11299,6 +11313,13 @@ entries:
     manifested_phase: unknown
     note: Agent invoked a nonexistent tool name (surge_Read) in place of the harness's actual Read tool.
     evidence_quote: '<tool_use_error>Error: No such tool available: surge_Read</tool_use_error>'
+  - date: '2026-12-17'
+    project: reify
+    session: fb905cf6-0e2b-4ccb-830a-735dfbd91e47/subagents/agent-ac218d6bc5849c1ce
+    origin_phase: unknown
+    manifested_phase: unknown
+    note: The agent invoked a tool name (clever_Bash) that is not in its toolset. The harness returned 'No such tool available', which matches the hallucinated-tool-name mechanism of this entry.
+    evidence_quote: 'clever_Bash({"command": "cd /home/leo/src/reify && grep -n ''take_over'' .claude/skills/eval-core-no-extra-work/SKILL.md .claude/skills/eval-core-snapshot-function/SKILL.md | cut -c1-600; grep -n ''Indexes::inherit\...) -> <tool_use_error>Error: No such tool available: clever_Bash</tool_use_error>'
   last_seen_runs:
   - census-reify-20261022
   - census-reify-20261030
@@ -36032,6 +36053,19 @@ candidates:
     origin_phase: unknown
     manifested_phase: verify
     evidence_quote: The second does not exist on main; `git grep` exits 1, a clean no-match, for a pathspec that matches nothing, and the polarity lint reports no stale scope for a path that never existed
+- id: cand-20261217-1
+  title: Verify step redirects output to a /tmp log path that does not exist, retried across attempts without diagnosis
+  cause: The agent repeatedly runs verification commands whose bash redirection targets a /tmp log file that is absent (s7, then s8 repeatedly). It keeps re-issuing the same command rather than creating the target path or diagnosing the redirect failure, so each attempt fails the same way.
+  area: tooling
+  first_seen: '2026-12-17'
+  disposition: pending
+  sightings:
+  - date: '2026-12-17'
+    project: reify
+    session: a1369a09-6059-4e22-a9dd-bc0ed4ae534f
+    origin_phase: verify
+    manifested_phase: verify
+    evidence_quote: "1\t/bin/bash: line 1: /tmp/12227-s8-rcs.log: No such file or directory"
 historical_backfill:
   run_id: census-reify-20261022
   unmatched_task_ids:
