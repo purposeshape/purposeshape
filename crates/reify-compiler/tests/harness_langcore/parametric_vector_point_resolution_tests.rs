@@ -331,7 +331,8 @@ fn point3_two_type_args_in_default_stdlib_produces_error() {
 // ---------------------------------------------------------------------------
 
 /// Fixture: user-declared Vector3 and Point3 structures plus a use-site structure
-/// that references them with two type args (arity mismatch for the new arms).
+/// that references them with two type args (an arity mismatch the builtin rows
+/// decide, not the user structures).
 const ARITY_MISMATCH_USER_STRUCTURE_SOURCE: &str = r#"
 structure def Vector3 {}
 structure def Point3 {}
@@ -371,7 +372,7 @@ fn vector3_two_type_args_is_one_arity_error_when_user_structure_exists() {
         "UseArity::v — an arity error poisons the cell (anti-cascade)"
     );
 
-    // Arity diagnostic: 2 args given to non-generic structure (0 params).
+    // Arity diagnostic: the parameterized-builtin row takes 1 argument; 2 are given.
     let arity_errs: Vec<_> = module
         .diagnostics
         .iter()
@@ -384,7 +385,7 @@ fn vector3_two_type_args_is_one_arity_error_when_user_structure_exists() {
     assert_eq!(
         arity_errs.len(),
         1,
-        "Vector3<Force, Length> (2 args vs 0 params on user structure) must emit TypeArgArity; \
+        "Vector3<Force, Length> (2 args vs the builtin row's 1) must emit TypeArgArity; \
          diagnostics: {:?}",
         module.diagnostics
     );
@@ -418,7 +419,7 @@ fn point3_two_type_args_is_one_arity_error_when_user_structure_exists() {
         "UseArity::p — an arity error poisons the cell (anti-cascade)"
     );
 
-    // Arity diagnostic: 2 args given to non-generic structure (0 params).
+    // Arity diagnostic: the parameterized-builtin row takes 1 argument; 2 are given.
     let arity_errs: Vec<_> = module
         .diagnostics
         .iter()
@@ -431,7 +432,7 @@ fn point3_two_type_args_is_one_arity_error_when_user_structure_exists() {
     assert_eq!(
         arity_errs.len(),
         1,
-        "Point3<Force, Length> (2 args vs 0 params on user structure) must emit TypeArgArity; \
+        "Point3<Force, Length> (2 args vs the builtin row's 1) must emit TypeArgArity; \
          diagnostics: {:?}",
         module.diagnostics
     );
