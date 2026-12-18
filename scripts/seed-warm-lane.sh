@@ -408,12 +408,28 @@ EOF
 }
 
 # ── arg parsing ───────────────────────────────────────────────────────────────
-# CAPABILITIES: the capability-gated flags -- optional flags an older checkout's
-# parser rejects, so a caller must probe each lane's own copy before passing
-# one. `--capabilities` prints this list; B9 in tests/infra/test_seed_warm_lane.sh
-# holds it equal to the parser arms below (rule: PRD
+# The parser admits exactly the flags these two arrays list, and no other:
+#   BASE_FLAGS    the flags every vintage of this script accepts. Never listed
+#                 by --capabilities.
+#   CAPABILITIES  the capability-gated flags: optional flags an older checkout's
+#                 parser rejects, so a caller must probe each lane's own copy
+#                 before passing one. `--capabilities` prints this list.
+# A flag neither array lists is refused as unknown before any parser arm is
+# consulted, so an arm alone never ships a flag. B9 in
+# tests/infra/test_seed_warm_lane.sh checks this by running seed (rule: PRD
 # docs/prds/v0_6/warm-lane-scripts-one-lock-one-env-one-oracle.md D10).
+# dark-factory's git_ops._seed_script_supports still probes by substring search of this file's text until dark_factory:6855 lands: keep every capability flag spelled literally here.
+readonly BASE_FLAGS=(-h --help --fresh-checkout --reset-in-place --lane-lock --base-commit --touch --record-base)
 readonly CAPABILITIES=(--assume-lane-lock-held --distinct-lock-refusal-rc)
+
+# _seed_flag_known <flag>: 0 iff <flag> is listed in BASE_FLAGS or CAPABILITIES.
+_seed_flag_known() {
+    local known
+    for known in "${BASE_FLAGS[@]}" "${CAPABILITIES[@]}"; do
+        [ "$known" = "$1" ] && return 0
+    done
+    return 1
+}
 
 # Answer the probe before argv parsing, so that no other argument can fail it.
 for _arg in "$@"; do
@@ -437,6 +453,15 @@ DISTINCT_LOCK_REFUSAL_RC=""
 _POSITIONALS=()
 
 while [ $# -gt 0 ]; do
+    case "$1" in
+        -*)
+            if ! _seed_flag_known "$1"; then
+                err "Unknown flag: $1"
+                err "Run '$(basename "$0") --help' for usage."
+                exit 2
+            fi
+            ;;
+    esac
     case "$1" in
         -h|--help)
             _usage
@@ -479,8 +504,9 @@ while [ $# -gt 0 ]; do
             shift 2
             ;;
         -*)
-            err "Unknown flag: $1"
-            err "Run '$(basename "$0") --help' for usage."
+            # Reached only by a flag BASE_FLAGS or CAPABILITIES lists with no
+            # arm above: the script itself is miswired.
+            err "internal wiring error: flag $1 is listed in BASE_FLAGS or CAPABILITIES but has no parser arm"
             exit 2
             ;;
         *)
