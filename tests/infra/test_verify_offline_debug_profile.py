@@ -27,6 +27,7 @@ INFRA_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(INFRA_DIR))
 from executor_harness import (  # noqa: E402
     BUILD_FAILED,
+    FAILED_PREFIX,
     NODE_RUNNER,
     PROFILES,
     RECORDED,
@@ -37,6 +38,7 @@ from executor_harness import (  # noqa: E402
     apply_overlay,
     combined,
     discard_farm,
+    failed_lines,
     head_tree,
     nextest_reports_red_in,
     normalise_text,
@@ -58,7 +60,6 @@ PASS_PHASES = {"debug_nextest": "debug", "release_nextest": "release"}
 ANOTHER_TREE = "1" * 40
 GUI_RED = 3
 GUI_STEP_TEXT = "gui-vitest-run.sh"
-FAILED_PREFIX = "verify.sh: FAILED "
 
 
 def tearDownModule():
@@ -344,7 +345,7 @@ class TestARedGuiStepStopsNoHeavyPass(unittest.TestCase):
             keep=lambda ran: seen.append(_recording(ran, planted=PROFILES)),
         )
         cls.recording = seen[0]
-        cls.failed = [line for line in cls.side.outcome.stderr.splitlines() if line.startswith(FAILED_PREFIX)]
+        cls.failed = failed_lines(cls.side.outcome)
         cls.confirmed = _confirm("debug", cls.recording)
 
     def test_the_run_exits_with_the_gui_steps_status(self):

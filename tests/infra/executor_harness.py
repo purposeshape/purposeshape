@@ -792,6 +792,14 @@ def last_line(text: str) -> str:
     return lines[-1] if lines else ""
 
 
+FAILED_PREFIX = "verify.sh: FAILED "
+
+
+def failed_lines(outcome: Outcome) -> list[str]:
+    """The executor's `verify.sh: FAILED (exit N): <step>` lines on stderr, in the order printed."""
+    return [line for line in outcome.stderr.splitlines() if line.startswith(FAILED_PREFIX)]
+
+
 D8_FORBIDDEN = (
     re.compile(r"^FAILED "),
     re.compile(r" FAILED$"),

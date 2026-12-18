@@ -50,6 +50,7 @@ from executor_harness import (  # noqa: E402
     discard_farm,
     executed_renders,
     executed_steps,
+    failed_lines,
     forbidden_lines,
     freshness_check_fails,
     head_tree,
@@ -1273,9 +1274,6 @@ class TestDeferredRedPass(unittest.TestCase):
             [cls.OFFLINE_RUN, cls.OFFLINE_LATE_RED, cls.MERGE_RUN], _deferred_seen
         )
 
-    def failed_lines(self, outcome) -> list[str]:
-        return [line for line in outcome.stderr.splitlines() if line.startswith("verify.sh: FAILED ")]
-
     def test_the_run_exits_with_the_red_pass_status(self):
         outcome = self.offline[0].outcome
         self.assertEqual(outcome.returncode, 100, outcome.stderr)
@@ -1295,7 +1293,7 @@ class TestDeferredRedPass(unittest.TestCase):
             if line.startswith("verify.sh: + ") and "cargo nextest run " in line
         ]
         self.assertNotIn(" --release ", echoes[0], "premise: the first pass echoed is the debug pass")
-        self.assertEqual(self.failed_lines(outcome), [f"verify.sh: FAILED (exit 100): {echoes[0]}"], outcome.stderr)
+        self.assertEqual(failed_lines(outcome), [f"verify.sh: FAILED (exit 100): {echoes[0]}"], outcome.stderr)
 
     def test_both_passes_record_on_the_same_run(self):
         seen = self.offline[1]
@@ -1321,7 +1319,7 @@ class TestDeferredRedPass(unittest.TestCase):
 
     def test_a_later_red_prints_its_own_failed_line_after_the_held_one(self):
         outcome = self.late_red[0].outcome
-        failed = self.failed_lines(outcome)
+        failed = failed_lines(outcome)
         self.assertEqual(len(failed), 2, outcome.stderr)
         held, late = failed
         self.assertTrue(held.startswith("verify.sh: FAILED (exit 100): "), held)
@@ -1336,7 +1334,7 @@ class TestDeferredRedPass(unittest.TestCase):
         self.assertEqual(side.outcome.returncode, 100, side.outcome.stderr)
         self.assertEqual(len(seen.nextest_runs), 1, seen.stub_log)
         self.assertNotIn(" --release ", seen.nextest_runs[0])
-        self.assertEqual(len(self.failed_lines(side.outcome)), 1, side.outcome.stderr)
+        self.assertEqual(len(failed_lines(side.outcome)), 1, side.outcome.stderr)
         self.assertEqual(seen.released, seen.acquired)
 
 
