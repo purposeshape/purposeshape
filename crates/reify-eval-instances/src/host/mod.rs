@@ -299,7 +299,7 @@ impl Host {
 
     /// Where the gap of the verdict at `path` of the program `loaded`
     /// starts, its cause followed through the final answer with the root
-    /// as the owner ([`crate::cause_follow`]); none where `path` holds no
+    /// as the owner (`cause_follow`); none where `path` holds no
     /// undetermined verdict.
     // G-allow: the corpus runner compares its `gap` rows with it (PRD solve-on-the-core 12.1 rule 9)
     pub fn gap(

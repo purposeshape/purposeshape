@@ -146,5 +146,13 @@ fn place_is(place: &Place, steps: &[PathStep]) -> bool {
 
 /// Whether `a` and `b` hold the same paths, each once.
 fn same_set(a: &[InstancePath], b: &[InstancePath]) -> bool {
-    a.len() == b.len() && a.iter().all(|path| b.contains(path))
+    once_each(a) && once_each(b) && a.len() == b.len() && a.iter().all(|path| b.contains(path))
+}
+
+/// Whether no path is in `paths` twice.
+fn once_each(paths: &[InstancePath]) -> bool {
+    paths
+        .iter()
+        .enumerate()
+        .all(|(i, path)| !paths[..i].contains(path))
 }

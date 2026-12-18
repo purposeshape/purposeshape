@@ -102,7 +102,10 @@ impl Kind for ProblemKind {
             + std::mem::size_of_val(out.relation.inputs.as_slice())
             + std::mem::size_of_val(out.relation.objectives.as_slice())
             + std::mem::size_of_val(out.relation.groups.as_slice())
-            + std::mem::size_of_val(out.relation.arguments.as_slice());
+            + std::mem::size_of_val(out.relation.arguments.as_slice())
+            + std::mem::size_of_val(out.relation.places.as_slice())
+            + std::mem::size_of_val(out.relation.instances_below.as_slice())
+            + std::mem::size_of_val(out.read_at_writer.as_slice());
         u64::try_from(bytes).unwrap_or(u64::MAX)
     }
 }
