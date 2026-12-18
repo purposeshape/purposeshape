@@ -2,9 +2,11 @@
 //! #11837): at one instance, the unknowns and inputs a part of a solve can
 //! move ([`PartReach`]), the constraints that count for it there, the
 //! instances one level below it reaches and what it reaches of each, and
-//! whether it can affect a place where a gap starts. The walk under a trial
-//! visits by it, and a solve asks it whether its part can affect where a
-//! gap starts, so the two never disagree on what counts.
+//! whether it can affect a place where a gap starts, with the instance
+//! holding a place below the owner and what that instance's relation calls
+//! it ([`held`]). The walk under a trial visits by it, and a solve asks it
+//! whether its part can affect where a gap starts, so the two never
+//! disagree on what counts.
 //!
 //! The relation is per level, so a reader composes it instance by
 //! instance: at the owner the part is its unknowns; one level below, the
@@ -15,10 +17,12 @@
 //! can affect: a place the relation does not list answers
 //! [`Affects::Unlisted`], never "no".
 
-use reify_core::PathStep;
+use reify_core::{PathElement, PathStep};
+use reify_eval_core::Step;
 
 use crate::affect::{Affectors, Input, Place, ProblemRelation, Reach, Reached};
 use crate::constraint_name::{ConstraintName, UnknownName};
+use crate::step_map;
 
 /// What a part can move at one instance.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -128,6 +132,20 @@ impl PartReach {
             (PartReach::Moving { .. }, None) => Affects::Unlisted,
             (PartReach::Moving { .. }, Some(affectors)) if self.meets(affectors) => Affects::Yes,
             (PartReach::Moving { .. }, Some(_)) => Affects::No,
+        }
+    }
+
+    /// Whether the part reaches, one level below the instance whose
+    /// relation is `relation`, the instance at `steps` below it or one
+    /// holding it: every one for [`PartReach::Whole`]; otherwise one that
+    /// [`PartReach::below`] names at a prefix of `steps`.
+    pub(crate) fn reaches_toward(&self, relation: &ProblemRelation, steps: &[PathStep]) -> bool {
+        match self {
+            PartReach::Whole => true,
+            PartReach::Moving { .. } => self
+                .reached_below(relation)
+                .iter()
+                .any(|(listed, _)| steps.starts_with(listed)),
         }
     }
 
@@ -241,6 +259,40 @@ pub(crate) fn reach_at(
         }
     }
     found
+}
+
+/// The instance below the owner that holds the place at `steps`, and the
+/// place it is there as that instance's relation names it ([`Place`]): a
+/// member by its name; an element of a list collection read by index, as
+/// the collection's element; a constraint, or a forall block's constraint
+/// about one element, as the constraint; an unknown with no name, at its
+/// site. None for a place of any other kind, which no relation lists.
+pub(crate) fn held(steps: &[Step]) -> Option<(Vec<Step>, Place)> {
+    let (last, holder) = steps.split_last()?;
+    if let Some(name) = step_map::member_name(last) {
+        return Some((holder.to_vec(), Place::Member(name)));
+    }
+    if step_map::is_constraint(last) {
+        return Some((holder.to_vec(), constraint_place(last)));
+    }
+    if let Some(site) = step_map::auto_site(last) {
+        return Some((holder.to_vec(), Place::Auto(site)));
+    }
+    let (owner_of_last, instance) = holder.split_last()?;
+    match step_map::element_of(last)? {
+        _ if step_map::is_constraint(owner_of_last) => {
+            Some((instance.to_vec(), constraint_place(owner_of_last)))
+        }
+        PathElement::Index(_) => {
+            let collection = step_map::member_name(owner_of_last)?;
+            Some((instance.to_vec(), Place::Element(collection)))
+        }
+        PathElement::Key(_) | PathElement::SetMember(_) => None,
+    }
+}
+
+fn constraint_place(step: &Step) -> Place {
+    Place::Constraint(ConstraintName::below_owner(vec![step.clone()]))
 }
 
 /// Whether `name` is a constraint of the instance itself: its own, or one

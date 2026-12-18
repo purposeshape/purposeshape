@@ -503,6 +503,12 @@ pub(crate) fn braces_constraint_index(step: &Step) -> Option<u64> {
     }
 }
 
+/// Whether `step` is the step of a constraint, an instance's own or one
+/// written in a sub's braces.
+pub(crate) fn is_constraint(step: &Step) -> bool {
+    constraint_index(step).is_some() || braces_constraint_index(step).is_some()
+}
+
 /// The guard cell `k` among the guards written in a sub's braces, an
 /// argument's or a member's.
 pub(crate) fn braces_guard(k: u64) -> Step {

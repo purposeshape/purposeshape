@@ -21,11 +21,12 @@
 //! instance a cell opens, and the owner's summary is never read. Each
 //! instance is visited once, however many reads find it.
 //!
-//! Every read is recorded as a [`Reading`], in the order it was made, and
-//! shown to the caller's `stop_at`, which alone decides whether the walk
-//! goes on: the walk never stops of itself at a read that fails. A read
-//! that gave nothing to read further (absent, failed, or of undetermined
-//! presence) is recorded and passed over. The decisions of the unknowns of
+//! Every read the walk makes to find what to read is recorded as a
+//! [`Reading`], in the order it was made, and shown to the caller's
+//! `stop_at`, which alone decides whether the walk goes on: the walk never
+//! stops of itself at a read that fails. A read that gave nothing to read
+//! further (absent, failed, or of undetermined presence) is recorded and
+//! passed over. The decisions of the unknowns of
 //! the instances visited below the owner are read only when asked
 //! ([`inner_decisions`]), so a caller that does not ask runs no inner
 //! solve for them.
@@ -42,7 +43,11 @@
 //! starts (`cause_follow`) before `stop_at` is shown the verdict, and keeps
 //! what the part reaches at each instance it visits. So whether the part
 //! can affect a place a gap starts at ([`Walked::part_can_affect`]) is a
-//! lookup in the walk's own composition.
+//! lookup in the walk's own composition. The reads that follow a cause (of
+//! cells, problems and made lists) are not readings: none is recorded or
+//! shown to `stop_at`, and whether it depended on the trial is not
+//! reported, so [`Walked::readings`] is not all a part's trial depended
+//! on.
 //!
 //! INVARIANT: with a `stop_at` that stops at a read the test solver
 //! rejects (a read that depended on the trial and is a verdict not
@@ -58,7 +63,7 @@ use reify_eval_core::{Cx, Kind, Ref, Step};
 
 use crate::before_trial::{self, OwnProblem, OwnUnknown};
 use crate::cause::{Cause, Class};
-use crate::cause_follow::{self, Following, Got, Next, ReadAs, Wanted};
+use crate::cause_follow::{Following, Got, Next, ReadAs, Wanted};
 use crate::cell_result::CellResult;
 use crate::constraint_name::{ConstraintName, Located, PlaceName, UnknownName};
 use crate::core_seam::{self, Read, Supposition};
@@ -67,6 +72,7 @@ use crate::declarations::MadeList;
 use crate::elements::Elements;
 use crate::forall_block::{BlockElements, ForallBlockKind};
 use crate::forall_values::{BlockValues, ForallValuesKind};
+use crate::affect::Place as RelationPlace;
 use crate::part_reach::{self, Affects, PartReach};
 use crate::problem::{ChildInstances, ConstraintShape, Problem, UnknownAt};
 use crate::step_map;
@@ -248,15 +254,39 @@ pub enum Fate {
 pub struct Walked {
     readings: Vec<Reading>,
     stopped: bool,
-    /// Each instance visited below the owner, and its problem, in the order
-    /// visited.
-    visited: Vec<(Vec<Step>, Arc<Problem>)>,
-    /// For a walk of a part, what the part reaches at the owner and at each
-    /// instance visited, with its problem; none for [`walk`].
-    reached: Vec<(Vec<Step>, Arc<Problem>, PartReach)>,
-    /// Each place a gap reached that its instance's relation does not list,
-    /// or that could not be placed, each once.
+    /// Each instance the walk entered, the owner first, in the order
+    /// entered.
+    entered: Vec<Entered>,
+    /// Each place a gap reached that the walk cannot tell the part does or
+    /// does not affect, each once.
     unlisted: Vec<PlaceName>,
+}
+
+/// An instance a walk entered: its steps below the owner (none for the
+/// owner), its problem, and, for a walk of a part, what the part reaches
+/// there.
+#[derive(Debug, Clone)]
+struct Entered {
+    at: Vec<Step>,
+    problem: EnteredProblem,
+    reach: Option<PartReach>,
+}
+
+/// An entered instance's problem, shared and never copied: the owner's as
+/// the body holds it, or one read through the trial.
+#[derive(Debug, Clone)]
+enum EnteredProblem {
+    Owner(OwnProblem),
+    Read(Arc<Problem>),
+}
+
+impl EnteredProblem {
+    fn get(&self) -> &Problem {
+        match self {
+            EnteredProblem::Owner(owner) => owner.as_problem(),
+            EnteredProblem::Read(problem) => problem,
+        }
+    }
 }
 
 impl Walked {
@@ -275,11 +305,15 @@ impl Walked {
     /// Whether the part a [`walk_part`] walked can affect `place`, a first
     /// hop or a start of a gap it gave (specification 2.1): as the part
     /// reaches the instance holding the place, which the walk kept when it
-    /// visited it. False for an instance the part does not reach and for a
-    /// place outside the owner; true where the relation does not list the
-    /// place or it could not be placed, for where it cannot tell an unknown
-    /// can affect ([`Walked::unlisted`]). After [`walk`], which walks no
-    /// part, no instance is reached.
+    /// entered it. False for a place outside the owner, and for one whose
+    /// instance the part does not reach: none on the way down to it from
+    /// the nearest instance above it that the walk entered. True where it
+    /// cannot tell, for there an unknown can affect ([`Walked::unlisted`]):
+    /// where the relation does not list the place, where the place could
+    /// not be placed, and where the part reaches an instance on the way
+    /// down to it that the walk never entered, because `stop_at` stopped
+    /// the walk first or that instance's problem gave no value. After
+    /// [`walk`], which walks no part, it is false.
     // G-allow: a solve's acceptance asks it of each gap's start (ε₂ #11840)
     pub fn part_can_affect(&self, place: &PlaceName) -> bool {
         match self.affects(place) {
@@ -288,10 +322,12 @@ impl Walked {
         }
     }
 
-    /// Each place a gap reached that its instance's relation does not list,
-    /// or that could not be placed, each once, in the order the gaps were
-    /// read: a defect of the relation, which a test makes loud rather than
-    /// a user's solve.
+    /// Each place a gap reached that the walk cannot tell the part does or
+    /// does not affect, each once, in the order the gaps were read: one its
+    /// instance's relation does not list, or that could not be placed, a
+    /// defect of the relation, which a test makes loud rather than a user's
+    /// solve; and one in an instance the part reaches that the walk never
+    /// entered, which a walk `stop_at` never stopped has none of.
     // G-allow: a solve's tests require it empty, naming each place (ε₂ #11840)
     pub fn unlisted(&self) -> &[PlaceName] {
         &self.unlisted
@@ -302,15 +338,39 @@ impl Walked {
         match place.located() {
             Located::Outside => Affects::No,
             Located::Unresolved => Affects::Unlisted,
-            Located::Below => {
-                let Some((instance, held)) = cause_follow::held(place.steps()) else {
-                    return Affects::Unlisted;
-                };
-                match self.reached.iter().find(|(at, ..)| *at == instance) {
-                    Some((_, problem, reach)) => reach.affects(&problem.relation, &held),
-                    None => Affects::No,
-                }
-            }
+            Located::Below => match part_reach::held(place.steps()) {
+                Some((instance, held)) => self.affects_at(&instance, &held),
+                None => Affects::Unlisted,
+            },
+        }
+    }
+
+    /// Whether the part can affect `held`, a place of the instance at
+    /// `instance`: as the part reaches that instance where the walk entered
+    /// it; where it did not, by the nearest instance above it the walk
+    /// entered, unlisted where the part reaches an instance on the way down
+    /// to it, and no where it reaches none.
+    fn affects_at(&self, instance: &[Step], held: &RelationPlace) -> Affects {
+        let nearest = self
+            .entered
+            .iter()
+            .filter(|entered| instance.starts_with(&entered.at))
+            .max_by_key(|entered| entered.at.len());
+        let Some(Entered {
+            at,
+            problem,
+            reach: Some(reach),
+        }) = nearest
+        else {
+            return Affects::No;
+        };
+        let relation = &problem.get().relation;
+        if at.len() == instance.len() {
+            reach.affects(relation, held)
+        } else if reach.reaches_toward(relation, &typed(&instance[at.len()..])) {
+            Affects::Unlisted
+        } else {
+            Affects::No
         }
     }
 
@@ -364,7 +424,9 @@ pub async fn walk(
 /// was just shown: at each instance the part reaches, the constraints that
 /// count for it, each undetermined verdict's cause followed to where its
 /// gap starts, before `stop_at` is shown it; then each instance one level
-/// below that it reaches ([`PartReach`]).
+/// below that it reaches (`part_reach`). The reads that follow a cause are
+/// not readings: none is recorded or shown to `stop_at`, and whether it
+/// depended on the trial is not reported.
 // G-allow: a solve's body judges each trial of a part through it (reify-eval-solve, #11840)
 pub async fn walk_part(
     trial: &Trial<'_>,
@@ -386,8 +448,9 @@ pub async fn walk_part(
 // G-allow: a solve's body tells an inner "none found" from an inner "no value fits" through it (reify-eval-solve, #11840)
 pub async fn inner_decisions(trial: &Trial<'_>, walked: &Walked) -> Vec<InnerDecision> {
     let mut decisions = Vec::new();
-    for (at, problem) in &walked.visited {
-        for unknown in &problem.unknowns {
+    let below = walked.entered.iter().filter(|entered| !entered.at.is_empty());
+    for Entered { at, problem, .. } in below {
+        for unknown in &problem.get().unknowns {
             let step = unknown.step();
             let decision_at = joined(at, [&step_map::solves(), &step]);
             let read = match trial
@@ -421,17 +484,16 @@ struct Walk<'t, 'cx, F> {
     readings: Vec<Reading>,
     pending: Vec<Vec<Step>>,
     found: HashSet<Vec<Step>>,
-    visited: Vec<(Vec<Step>, Arc<Problem>)>,
+    entered: Vec<Entered>,
     part: Option<Part>,
 }
 
-/// What a walk of a part keeps: what the part reaches at each instance
-/// found, what it reaches one level below each instance visited, and each
-/// instance visited with its problem and reach, the owner first.
+/// What a walk of a part keeps as it goes: what the part reaches at each
+/// instance found, and what it reaches one level below each instance
+/// entered.
 struct Part {
     reach: HashMap<Vec<Step>, PartReach>,
     below: HashMap<Vec<Step>, Vec<(Vec<PathStep>, PartReach)>>,
-    reached: Vec<(Vec<Step>, Arc<Problem>, PartReach)>,
 }
 
 impl Part {
@@ -440,7 +502,6 @@ impl Part {
         Self {
             reach: HashMap::from([(Vec::new(), PartReach::of_part(names))]),
             below: HashMap::new(),
-            reached: Vec::new(),
         }
     }
 
@@ -473,22 +534,22 @@ impl<'t, 'cx, F: FnMut(&Reading) -> bool> Walk<'t, 'cx, F> {
             readings: Vec::new(),
             pending: Vec::new(),
             found: HashSet::new(),
-            visited: Vec::new(),
+            entered: Vec::new(),
             part,
         }
     }
 
     /// The walk of the owner, whose problem is `owner`, and what it read.
     async fn walked(mut self, owner: &OwnProblem) -> Walked {
-        let stopped = self.all(owner.as_problem()).await.is_err();
+        let stopped = self.all(owner).await.is_err();
         Walked {
             readings: self.readings,
             stopped,
-            visited: self.visited,
-            reached: self.part.map(|part| part.reached).unwrap_or_default(),
+            entered: self.entered,
             unlisted: Vec::new(),
         }
     }
+
     /// Records `reading`; `Err` where the caller stops at it.
     fn record(&mut self, reading: Reading) -> Result<(), Stopped> {
         let stop = (self.stop_at)(&reading);
@@ -513,24 +574,27 @@ impl<'t, 'cx, F: FnMut(&Reading) -> bool> Walk<'t, 'cx, F> {
         }
     }
 
-    /// For a part, what it reaches of the instance at `at`, whose problem
-    /// is `problem`, is kept, and the constraints that count for it there
-    /// are given; none for a walk of everything.
-    fn enter(&mut self, at: &[Step], problem: &Problem) -> Option<Vec<ConstraintName>> {
-        let part = self.part.as_mut()?;
-        let reach = part.reach.get(at).cloned().unwrap_or(PartReach::Whole);
-        part.below
-            .insert(at.to_vec(), reach.below(&problem.relation));
-        let counting = reach.counting(&problem.relation);
-        part.reached
-            .push((at.to_vec(), Arc::new(problem.clone()), reach));
-        Some(counting)
+    /// Keeps the instance at `at`, whose problem is `problem`, as entered,
+    /// and for a part what the part reaches there and one level below;
+    /// gives the constraints that count for the part there, none for a
+    /// walk of everything.
+    fn enter(&mut self, at: Vec<Step>, problem: EnteredProblem) -> Option<Vec<ConstraintName>> {
+        let relation = &problem.get().relation;
+        let reach = self.part.as_mut().map(|part| {
+            let reach = part.reach.get(&at).cloned().unwrap_or(PartReach::Whole);
+            part.below.insert(at.clone(), reach.below(relation));
+            reach
+        });
+        let counting = reach.as_ref().map(|reach| reach.counting(relation));
+        self.entered.push(Entered { at, problem, reach });
+        counting
     }
 
     /// The owner, whose problem is `owner`, then every instance found
     /// below it.
-    async fn all(&mut self, owner: &Problem) -> Result<(), Stopped> {
-        self.instance(&[], owner).await?;
+    async fn all(&mut self, owner: &OwnProblem) -> Result<(), Stopped> {
+        let counting = self.enter(Vec::new(), EnteredProblem::Owner(owner.clone()));
+        self.instance(&[], owner.as_problem(), counting).await?;
         while let Some(at) = self.pending.pop() {
             let problem_at = joined(&at, [&step_map::problem()]);
             let Some(problem) = self
@@ -539,17 +603,22 @@ impl<'t, 'cx, F: FnMut(&Reading) -> bool> Walk<'t, 'cx, F> {
             else {
                 continue;
             };
-            self.visited.push((at.clone(), Arc::clone(&problem)));
-            self.instance(&at, &problem).await?;
+            let counting = self.enter(at.clone(), EnteredProblem::Read(Arc::clone(&problem)));
+            self.instance(&at, &problem, counting).await?;
         }
         Ok(())
     }
 
     /// The constraints of the instance at `at`, whose problem is
-    /// `problem`; the instances below it, and those its constraints and
-    /// the cells they read made, are left to visit.
-    async fn instance(&mut self, at: &[Step], problem: &Problem) -> Result<(), Stopped> {
-        let counting = self.enter(at, problem);
+    /// `problem`, those of them in `counting` where it is some; the
+    /// instances below it, and those its constraints and the cells they
+    /// read made, are left to visit.
+    async fn instance(
+        &mut self,
+        at: &[Step],
+        problem: &Problem,
+        counting: Option<Vec<ConstraintName>>,
+    ) -> Result<(), Stopped> {
         for constraint in &problem.constraints {
             if let Some(counting) = &counting
                 && !counting.contains(&ConstraintName::below_owner(vec![constraint.at.clone()]))
