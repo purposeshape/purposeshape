@@ -16,9 +16,11 @@ WHAT RUNS THIS: run_all.sh discovers `test_*.sh` only, so the discovered member
 is the thin wrapper tests/infra/test_canon_run_units.sh.
 """
 
+import contextlib
 import errno
 import fcntl
 import importlib.util
+import io
 import json
 import os
 import resource
@@ -1405,6 +1407,69 @@ class AwaitRestored(unittest.TestCase):
                 canon_run.open_restored_child(self.info(os.getpid()), self.TERM)
         self.assertIn(str(os.getpid()), str(refused.exception))
         self.assertNotIn("\n", str(refused.exception))
+
+
+class NamespaceNeedsPidfdCalls(CanonInvocationCase):
+    """enter_namespace under an interpreter without the pidfd calls refuses before anything starts or is stamped."""
+
+    def setUp(self):
+        super().setUp()
+        host_file = os.path.join(self.tmp, "host.toml")
+        fx.write_host_config(host_file, enabled=True, policy="incremental")
+        self.host = canon_run.load_host_config(Path(host_file))
+        self.build_dir = Path(self.real, "target")
+        self.call = canon_run.Call(
+            ("/bin/true",), False, self.environ, self.tree, self.canon, self.real, self.build_dir
+        )
+        self.started = mock.Mock(return_value=0)
+        patcher = mock.patch.object(canon_run, "run_in_namespace", self.started)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def without(self, module, name):
+        patcher = mock.patch.object(module, name, create=True)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        delattr(module, name)
+
+    def test_missing_pidfd_open_refuses_naming_the_interpreter_and_the_call(self):
+        self.without(os, "pidfd_open")
+        with self.assertRaises(canon_run.Refusal) as refused:
+            canon_run.enter_namespace(self.call, self.host)
+        self.assertIn("os.pidfd_open", str(refused.exception))
+        self.assertNotIn("pidfd_send_signal", str(refused.exception))
+        self.assertIn(sys.executable, str(refused.exception))
+        self.assertIn("/usr/bin/python3", str(refused.exception))
+
+    def test_missing_pidfd_send_signal_refuses_naming_the_call(self):
+        self.without(signal, "pidfd_send_signal")
+        with self.assertRaises(canon_run.Refusal) as refused:
+            canon_run.enter_namespace(self.call, self.host)
+        self.assertIn("signal.pidfd_send_signal", str(refused.exception))
+        self.assertNotIn("os.pidfd_open", str(refused.exception))
+
+    def test_a_refused_run_starts_no_bwrap_and_writes_no_stamp(self):
+        self.without(os, "pidfd_open")
+        self.without(signal, "pidfd_send_signal")
+        with self.assertRaises(canon_run.Refusal):
+            canon_run.enter_namespace(self.call, self.host)
+        self.started.assert_not_called()
+        self.assertFalse(self.build_dir.exists())
+
+    def test_with_both_calls_present_the_namespace_is_entered_and_stamped(self):
+        self.assertEqual(canon_run.enter_namespace(self.call, self.host), 0)
+        self.started.assert_called_once()
+        self.assertEqual(canon_run.read_stamp(self.build_dir), self.canon)
+
+    def test_the_refusal_reaches_the_user_as_one_line_and_exit_126(self):
+        self.without(os, "pidfd_open")
+        entering = lambda command, **_: canon_run.enter_namespace(self.call, self.host)
+        stderr = io.StringIO()
+        with mock.patch.object(canon_run, "run", entering), contextlib.redirect_stderr(stderr):
+            status = canon_run.main(["exec", "--", "/bin/true"])
+        self.assertEqual(status, canon_run.EXIT_REFUSED)
+        self.assertTrue(stderr.getvalue().startswith("canon_run: "))
+        self.assertEqual(len(stderr.getvalue().splitlines()), 1)
 
 
 class CachePolicy(CanonInvocationCase):
