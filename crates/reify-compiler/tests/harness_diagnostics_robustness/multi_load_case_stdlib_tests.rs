@@ -16,6 +16,7 @@
 use reify_compiler::*;
 use reify_core::*;
 use reify_ir::*;
+use reify_test_support::{get_let_expr_in_template, get_value_cell_in_template};
 
 // ─── helpers ──────────────────────────────────────────────────────────────────
 
@@ -69,19 +70,6 @@ fn param_cells(template: &TopologyTemplate) -> Vec<&ValueCellDecl> {
         .iter()
         .filter(|vc| matches!(vc.kind, ValueCellKind::Param))
         .collect()
-}
-
-/// Look up the named param cell on `template` and return its `default_expr`.
-/// Panics with a clear message if the cell or its default is missing.
-fn require_default<'a>(template: &'a TopologyTemplate, member: &str) -> &'a CompiledExpr {
-    let cell = template
-        .value_cells
-        .iter()
-        .find(|vc| vc.id.member == member)
-        .unwrap_or_else(|| panic!("{}.{} missing", template.name, member));
-    cell.default_expr
-        .as_ref()
-        .unwrap_or_else(|| panic!("{}.{} missing default_expr", template.name, member))
 }
 
 // ─── module-level invariant ───────────────────────────────────────────────────
@@ -200,11 +188,7 @@ fn loadcase_param_defaults_match_spec() {
 
     // name, loads, supports — must have NO default
     for no_default in &["name", "loads", "supports"] {
-        let cell = template
-            .value_cells
-            .iter()
-            .find(|vc| vc.id.member == *no_default)
-            .unwrap_or_else(|| panic!("LoadCase.{} param cell missing", no_default));
+        let cell = get_value_cell_in_template(template, no_default);
         assert!(
             cell.default_expr.is_none(),
             "LoadCase.{} should have no default_expr (caller must supply it), \
@@ -215,7 +199,7 @@ fn loadcase_param_defaults_match_spec() {
     }
 
     // options = none
-    let options_default = require_default(template, "options");
+    let options_default = get_let_expr_in_template(template, "options");
     assert!(
         matches!(&options_default.kind, CompiledExprKind::OptionNone),
         "options default should be OptionNone, got: {:?}",
@@ -632,11 +616,7 @@ fn assert_direction_is_a_neg_z_direction(structure: &str) {
 
     // (1) Declared type: the RESOLVED type is `Direction` (PRD
     //     docs/prds/v0_6/direction-typing.md C3), never a vector.
-    let cell = template
-        .value_cells
-        .iter()
-        .find(|vc| vc.id.member == "direction")
-        .unwrap_or_else(|| panic!("{} missing 'direction' param cell", structure));
+    let cell = get_value_cell_in_template(template, "direction");
     assert_eq!(
         cell.cell_type,
         Type::Direction,
@@ -661,7 +641,7 @@ fn assert_direction_is_a_neg_z_direction(structure: &str) {
     );
 
     // (3) Default: `dir(0.0, 0.0, -1.0)`, the datum ctor call.
-    let expr = require_default(template, "direction");
+    let expr = get_let_expr_in_template(template, "direction");
     match &expr.kind {
         CompiledExprKind::FunctionCall { function, args } => {
             assert_eq!(

@@ -17,8 +17,8 @@
 
 use reify_core::Type;
 use reify_core::diagnostics::DiagnosticCode;
-use reify_ir::{CompiledExpr, CompiledExprKind};
-use reify_test_support::{compile_source_with_stdlib, errors_only};
+use reify_ir::CompiledExprKind;
+use reify_test_support::{compile_source_with_stdlib, errors_only, get_let_expr};
 
 /// A user fn `takes_faces(g: List<Geometry>)` called with a `Selector(Face)`
 /// argument (`faces_by_normal(...)`). After step-8 this compiles cleanly and the
@@ -33,25 +33,6 @@ structure def ParamCoerceFaceArg {
     let n = takes_faces(faces_by_normal(b, dir(0, 0, 1), 1deg))
 }
 "#;
-
-/// Locate the `default_expr` of the named value cell in the first template.
-fn cell_default_expr<'a>(
-    compiled: &'a reify_compiler::CompiledModule,
-    member: &str,
-) -> &'a CompiledExpr {
-    let template = compiled
-        .templates
-        .first()
-        .expect("expected at least one template");
-    template
-        .value_cells
-        .iter()
-        .find(|vc| vc.id.member == member)
-        .unwrap_or_else(|| panic!("expected '{member}' value cell"))
-        .default_expr
-        .as_ref()
-        .unwrap_or_else(|| panic!("expected '{member}' cell to have a default_expr"))
-}
 
 /// (a) The coerced call compiles WITHOUT any error-severity diagnostic.
 #[test]
@@ -71,7 +52,7 @@ fn param_binding_face_selector_arg_compiles_without_errors() {
 #[test]
 fn param_binding_face_selector_arg_is_wrapped_in_resolve_selector() {
     let compiled = compile_source_with_stdlib(SOURCE_FACE_SELECTOR_ARG);
-    let n_expr = cell_default_expr(&compiled, "n");
+    let n_expr = get_let_expr(&compiled, "n");
 
     let CompiledExprKind::UserFunctionCall { args, .. } = &n_expr.kind else {
         panic!(
