@@ -686,12 +686,15 @@ async fn reify_prefixed_tool_call_is_forwarded_not_intercepted() {
     drop(stdout_writer);
 }
 
-/// Regression guard (PRD §7 signal): a `mcp__reify-debug__*` tool_call — the
-/// REAL, still-live MCP transport — must round-trip through the bridge as a
-/// `claude-tool-call` event and must NOT be intercepted/executed in-process.
-/// A `mcp__reify-debug__*` name never matched the deleted `starts_with("reify_")`
-/// check, so this path was always forwarded rather than intercepted; this test
-/// locks that in as a regression guard for the deletion above. Execution of
+/// Regression guard (PRD §7 signal): a reify-debug tool_call — the REAL,
+/// still-live MCP transport, which the sidecar sends as the bare tool name plus
+/// `tool_server: "reify-debug"` — must round-trip through the bridge's reader as
+/// a `claude-tool-call` event carrying both fields, and must NOT be
+/// intercepted/executed in-process. A `mcp__reify-debug__*` name never matched
+/// the deleted `starts_with("reify_")` check, so this path was always forwarded
+/// rather than intercepted; this test locks that in as a regression guard for
+/// the deletion above, and is the one end-to-end check of tool_server through
+/// the reader. Execution of
 /// reify-debug tools happens end-to-end via the sidecar's Claude CLI talking to
 /// the reify-debug HTTP MCP server (debug_server.rs) — a full HTTP round-trip
 /// is out of this module's scope. A future properly-wired, synced
@@ -717,8 +720,10 @@ async fn reify_debug_mcp_tool_call_round_trips_through_bridge() {
         },
     );
 
-    // Inject a mcp__reify-debug__* tool_call from simulated sidecar stdout.
-    let tool_call = r#"{"type":"tool_call","id":"msg-rt","tool_name":"mcp__reify-debug__get_source","tool_input":{},"tool_use_id":"tu-rt"}"#;
+    // Inject a reify-debug tool_call from simulated sidecar stdout, in the shape the
+    // sidecar sends: it parses the CLI's mcp__reify-debug__get_source into the bare
+    // tool_name plus tool_server.
+    let tool_call = r#"{"type":"tool_call","id":"msg-rt","tool_name":"get_source","tool_server":"reify-debug","tool_input":{},"tool_use_id":"tu-rt"}"#;
     stdout_writer
         .write_all(format!("{}\n", tool_call).as_bytes())
         .await
@@ -729,7 +734,7 @@ async fn reify_debug_mcp_tool_call_round_trips_through_bridge() {
     }
 
     // The bridge forwards it to the frontend as a claude-tool-call event,
-    // carrying the real reify-debug tool name unchanged.
+    // carrying the tool name and its server through its reader unchanged.
     {
         let emitted = events.lock().unwrap();
         let tool_call_event = emitted.iter().find(|(name, _)| name == "claude-tool-call");
@@ -740,8 +745,13 @@ async fn reify_debug_mcp_tool_call_round_trips_through_bridge() {
         );
         let (_, payload) = tool_call_event.unwrap();
         assert_eq!(
-            payload["tool_name"], "mcp__reify-debug__get_source",
+            payload["tool_name"], "get_source",
             "Expected forwarded tool_name to match the injected reify-debug tool call, got: {}",
+            payload
+        );
+        assert_eq!(
+            payload["tool_server"], "reify-debug",
+            "Expected forwarded tool_server to match the injected reify-debug tool call, got: {}",
             payload
         );
     }
