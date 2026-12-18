@@ -42,6 +42,7 @@ use crate::collection_literal_pushdown::{
 };
 use crate::datum_projection::{DatumProjectionResolution, datum_projection_result_type};
 use crate::determinacy_intrinsic::determinacy_intrinsic_query;
+use crate::dfm_signatures::dfm_predicate_result_type;
 use crate::direction_operators;
 use crate::flexure_signatures::{flexure_joint_type, is_flexure_typed_fn};
 use crate::guards::collect_body_refs;
@@ -2871,6 +2872,7 @@ fn compile_expr_guarded_with_expected_inner(
                     // `is_math_typed_fn` → `is_joint_typed_fn` →
                     // `is_flexure_typed_fn` (task #5476) →
                     // `trajectory_scalar_intrinsic_result_type` (task #8119) →
+                    // `dfm_predicate_result_type` (task #11885) →
                     // `registry_result_type` (the builtin-signature registry,
                     // task #6001 α — one arm replacing the former
                     // `is_analysis_typed_fn` and `is_parse_typed_fn` arms) →
@@ -3283,6 +3285,9 @@ fn compile_expr_guarded_with_expected_inner(
                     } else if let Some(t) = trajectory_scalar_intrinsic_result_type(name) {
                         // `profile_duration_at` / `peak_deviation_at` — see
                         // trajectory_signatures.rs.
+                        t
+                    } else if let Some(t) = dfm_predicate_result_type(name) {
+                        // `fits_build_volume` — see dfm_signatures.rs.
                         t
                     } else if registry_owns(name)
                         && let Some(t) = registry_result_type(
