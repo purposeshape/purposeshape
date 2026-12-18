@@ -4960,6 +4960,60 @@ mod queued_requests {
         );
     }
 
+    /// A watcher event still in flight from the closed file — submitted by a
+    /// callback that ran while the close was joining the watcher — must not
+    /// compile the abandoned file back into a session that holds no document.
+    #[test]
+    fn a_disk_reload_queued_behind_a_close_reloads_nothing() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = std::fs::canonicalize(bracket_file(&dir)).expect("canonicalize");
+        let engine = fresh_engine();
+        let rig = ManualQueue::new();
+
+        let open = rig.queue.submit(open_file_evaluation(
+            Arc::clone(&engine),
+            path.to_string_lossy().into_owned(),
+            |_| {},
+        ));
+        let close = rig
+            .queue
+            .submit(close_document_evaluation(Arc::clone(&engine), || {}));
+        rig.executor.run_pending();
+        settled(open).expect("the open should succeed");
+        settled(close).expect("the close should succeed");
+        let published_before_reload = rig.observer.deltas().len();
+
+        std::fs::write(&path, bracket_source().replace("80mm", "95mm"))
+            .expect("rewrite should succeed");
+        let reload = rig
+            .queue
+            .submit(disk_reload_edit(Arc::clone(&engine), path.clone()));
+        rig.executor.run_pending();
+
+        let refusal = settled(reload).expect_err("a reload with no document open must be refused");
+        assert!(
+            refusal.contains("no document is open"),
+            "the refusal must say no document is open, got: {refusal}"
+        );
+        assert_eq!(
+            rig.observer.deltas().len(),
+            published_before_reload,
+            "a refused reload publishes nothing"
+        );
+        assert_eq!(
+            super::session_file(&engine),
+            None,
+            "the session still holds no file"
+        );
+        let state = crate::commands::get_initial_state_impl(&engine)
+            .expect("the session's state should build");
+        assert!(
+            state.files.is_empty(),
+            "the abandoned file must not come back, got: {:?}",
+            state.files
+        );
+    }
+
     #[test]
     fn a_queued_initial_file_load_replies_the_resolved_state_and_publishes_it() {
         let dir = tempfile::tempdir().expect("tempdir");
