@@ -1041,18 +1041,41 @@ pub fn close_document_impl(engine: &Mutex<EngineSession>) -> Result<GuiState, St
         .and_then(std::convert::identity)
 }
 
-/// [`open_file_engine_impl`] as a queued snapshot: the canonical path the
-/// opened session holds, plus the request that opens it, in the same shape as
-/// [`begin_initial_file_load`]'s `(canonical, ticket)`.
+/// [`open_file_engine_impl`] as a queued snapshot that, once the open
+/// succeeds, hands `follow` the canonical path the opened session holds (the
+/// GUI points its file watcher there).
+///
+/// `follow` runs inside the job, so any request queued after this one — a
+/// [`close_document_evaluation`] above all — runs after it. A failed open
+/// leaves the session unchanged and follows nothing.
 pub fn open_file_evaluation(
     engine: Arc<Mutex<EngineSession>>,
     path: String,
-) -> (PathBuf, EvalRequest<PublishedState>) {
+    follow: impl FnOnce(&Path) + Send + 'static,
+) -> EvalRequest<PublishedState> {
     let canonical = crate::path_key::canonicalize_document_key(&path);
-    (
-        PathBuf::from(&canonical),
-        EvalRequest::snapshot(move || open_file_engine_impl(&engine, &canonical)),
-    )
+    EvalRequest::snapshot(move || {
+        let opened = open_file_engine_impl(&engine, &canonical)?;
+        follow(Path::new(&canonical));
+        Ok(opened)
+    })
+}
+
+/// [`close_document_impl`] as a queued snapshot that runs `stop` (the GUI
+/// stops its file watcher) after the close. The queue publishes the empty
+/// state, so the frontend converges on no document through the deltas.
+///
+/// Queued behind an [`open_file_evaluation`], it runs after that open and
+/// its `follow`, so the watcher the open started is the one `stop` stops.
+pub fn close_document_evaluation(
+    engine: Arc<Mutex<EngineSession>>,
+    stop: impl FnOnce() + Send + 'static,
+) -> EvalRequest<PublishedState> {
+    EvalRequest::snapshot(move || {
+        let closed = close_document_impl(&engine)?;
+        stop();
+        Ok(closed)
+    })
 }
 
 /// The ONE load-and-resolve body behind both file-open entry points: the
