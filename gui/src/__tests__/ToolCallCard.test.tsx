@@ -1,6 +1,7 @@
 import { describe, it, expect, vi } from 'vitest';
 import { render, screen, fireEvent } from '@solidjs/testing-library';
-import { ToolCallCard } from '../panels/chat/ToolCallCard';
+import { REIFY_DEBUG_SERVER, ToolCallCard } from '../panels/chat/ToolCallCard';
+import { REIFY_DEBUG_TOOL_PREFIX, sidecarMcpServers } from '../../sidecar/src/tool-surface';
 import type { ToolCallInfo } from '../stores/claudeStore';
 
 function makeTool(overrides?: Partial<ToolCallInfo>): ToolCallInfo {
@@ -170,5 +171,21 @@ describe('ToolCallCard', () => {
       expect(screen.queryByTestId('diff-view')).toBeNull();
       expect(screen.getByTestId('tool-call-details')).toBeTruthy();
     });
+  });
+});
+
+// The sidecar names the reify-debug server in tool-surface.ts, and the CLI qualifies each of its
+// tools from that key. If the two sides drift, every reify-debug card silently loses its
+// reify-specific rendering, so the parity is pinned here, in the suite the merge gate runs.
+describe('REIFY_DEBUG_SERVER matches the sidecar\'s reify-debug server', () => {
+  it('is the server key the sidecar registers the live reify-debug endpoint under', () => {
+    const url = 'http://127.0.0.1:4500/mcp';
+    expect(sidecarMcpServers({ reifyDebugMcpUrl: url })).toStrictEqual({
+      [REIFY_DEBUG_SERVER]: { type: 'http', url },
+    });
+  });
+
+  it('is the server in the sidecar\'s reify-debug tool namespace', () => {
+    expect(REIFY_DEBUG_TOOL_PREFIX).toBe(`mcp__${REIFY_DEBUG_SERVER}__`);
   });
 });

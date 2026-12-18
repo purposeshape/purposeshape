@@ -7,8 +7,12 @@ export interface ToolCallCardProps {
   toolCall: ToolCallInfo;
 }
 
-/** The MCP server whose tools get reify-specific icons, summaries and diffs. */
-const REIFY_DEBUG_SERVER = 'reify-debug';
+/**
+ * The MCP server whose tools get reify-specific icons, summaries and diffs. It must equal the
+ * server key the sidecar registers in gui/sidecar/src/tool-surface.ts; ToolCallCard.test.tsx
+ * pins that, since this module does not import across the sidecar build boundary.
+ */
+export const REIFY_DEBUG_SERVER = 'reify-debug';
 
 /** The tool's name when reify-debug serves it, otherwise null (a built-in or another server's tool). */
 function reifyDebugToolName(toolCall: ToolCallInfo): string | null {
