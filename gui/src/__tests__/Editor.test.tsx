@@ -2937,6 +2937,65 @@ describe('the LSP server holds the text on screen', () => {
     expect(view.state.doc.toString()).toBe('// unsaved\n' + file1.content);
     expect(serverDocuments(calls).get(FILE1_URI)?.text).toBe(view.state.doc.toString());
   });
+
+  it('an external reload of the clean active file reaches the server', async () => {
+    const store = setupStore([file1]);
+    store.setActiveFile(file1.path);
+    const calls = captureLspVersionCalls();
+
+    render(() => <Editor store={store} />);
+    const view = getEditorView(screen.getByTestId('editor-container'));
+    await vi.waitFor(() => {
+      expect(lastCallFor(calls, 'textDocument/didOpen', FILE1_URI)).toBeDefined();
+    });
+
+    // The disk text changed and was reloaded into the store (auto-reload).
+    store.updateFileContent(file1.path, 'structure Reloaded {}');
+    expect(view.state.doc.toString()).toBe('structure Reloaded {}');
+    vi.advanceTimersByTime(EDITOR_DEBOUNCE_MS);
+
+    await vi.waitFor(() => {
+      expect(serverDocuments(calls).get(FILE1_URI)).toEqual({
+        text: view.state.doc.toString(),
+        version: 2,
+      });
+    });
+    // A reload is not a user edit: the file stays clean.
+    expect(store.state.dirtyFiles).toEqual([]);
+  });
+
+  it('F2 straight after an external reload asks about the reloaded text', async () => {
+    const store = setupStore([file1]);
+    store.setActiveFile(file1.path);
+    const calls = captureLspVersionCalls({
+      'textDocument/prepareRename': {
+        range: { start: { line: 0, character: 10 }, end: { line: 0, character: 18 } },
+        placeholder: 'Reloaded',
+      },
+    });
+
+    render(() => <Editor store={store} />);
+    const view = getEditorView(screen.getByTestId('editor-container'));
+    await vi.waitFor(() => {
+      expect(lastCallFor(calls, 'textDocument/didOpen', FILE1_URI)).toBeDefined();
+    });
+
+    // Reloaded, then F2 inside the debounce window with no timer advanced.
+    store.updateFileContent(file1.path, 'structure Reloaded {}');
+    view.contentDOM.dispatchEvent(new KeyboardEvent('keydown', { key: 'F2', bubbles: true }));
+
+    await vi.waitFor(() => {
+      expect(lastCallFor(calls, 'textDocument/didChange', FILE1_URI)?.text).toBe(
+        'structure Reloaded {}',
+      );
+    });
+    await vi.waitFor(() => {
+      expect(calls.some((c) => c.method === 'textDocument/prepareRename')).toBe(true);
+    });
+    expect(calls.findIndex((c) => c.method === 'textDocument/didChange')).toBeLessThan(
+      calls.findIndex((c) => c.method === 'textDocument/prepareRename'),
+    );
+  });
 });
 
 // ---------------------------------------------------------------------------
