@@ -53,6 +53,12 @@ pub struct TableAffects {
     /// elements, its constraints and its `auto` sites; a braces table its
     /// constraints alone.
     pub places: Vec<PlaceAffects>,
+    /// Each instance one level below the table's instance, by typed steps
+    /// as [`BelowReach::steps`] names it, in table order, each once, whether
+    /// or not a source reaches it, so that a reader can visit every one
+    /// below an instance reached whole (leaf γ₂ #11837). A definition's
+    /// table only.
+    pub instances_below: Vec<Vec<PathStep>>,
 }
 
 impl TableAffects {

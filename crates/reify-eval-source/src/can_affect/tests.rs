@@ -690,7 +690,8 @@ fn every_instance_one_level_below_is_listed_whether_or_not_a_source_reaches_it()
         "structure def Plate { param t : Length = 3mm   constraint t >= 3mm }\n\
          structure def Beam { param len : Length   constraint len >= 1mm }\n\
          structure def Holder { param w : Length = 2mm   let d = Plate(t: w)   \
-         let e = Plate(t: 4mm)   sub b = Beam(len: 1mm)   sub xs : List<Plate>   let k = 5mm }\n",
+         let e = Plate(t: 4mm)   sub b = Beam(len: 1mm)   sub xs : List<Plate>   \
+         constraint xs.count == 2   let k = 5mm }\n",
     );
     let holder = affects(&output, "Holder");
     let listed = &holder.instances_below;

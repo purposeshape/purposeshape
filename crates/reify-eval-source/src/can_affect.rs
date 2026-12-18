@@ -134,6 +134,12 @@ fn recorded<'d>(
         guards: guards_record(closures, frame, &definition.members, &[], &order),
         arguments: argument_reads(direct, definition, &order),
         places: places(closures, frame, &definition.members, &order),
+        instances_below: below.iter().fold(Vec::new(), |mut listed, instance| {
+            if !listed.contains(&instance.steps) {
+                listed.push(instance.steps.clone());
+            }
+            listed
+        }),
     };
     let braces = braces_tables(&definition.members)
         .into_iter()
@@ -180,6 +186,7 @@ fn recorded<'d>(
                 guards: guards_record(closures, frame, table, written.arguments, &sources),
                 arguments: Vec::new(),
                 places: places(closures, frame, table, &sources),
+                instances_below: Vec::new(),
             }
         })
         .collect();
