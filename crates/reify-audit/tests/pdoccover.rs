@@ -25,7 +25,7 @@ mod pdoccover {
     mod tests {
         use crate::common::pdoccover_tree::{
             ALPHA_CHUNK, FIX_BASELINE, FIX_CENSUS, FIX_CHUNK, FIX_GEOMETRY_CENSUS, SILENT_CHUNK,
-            finding_category, finding_name,
+            category_name_pairs, finding_category, finding_name,
         };
         use reify_audit::pdoccover::DegenerateInputs;
         use reify_audit::test_support::RepoFixture;
@@ -587,7 +587,7 @@ pub const GEOMETRY_QUERY_NAMES: &[&str] = &[
             let findings = fx.run(reify_audit::pdoccover::check);
 
             assert_eq!(
-                findings.iter().map(|f| (finding_category(f), finding_name(f))).collect::<Vec<_>>(),
+                category_name_pairs(&findings),
                 vec![("undocumented-name", "frobnicate_solid")],
                 "exactly the undocumented geometry name; got {findings:?}"
             );
@@ -603,9 +603,9 @@ pub const GEOMETRY_QUERY_NAMES: &[&str] = &[
                 f.summary()
             );
             assert!(
-                f.evidence()
-                    .iter()
-                    .any(|e| matches!(e, EvidenceRef::File { path } if path == FIX_GEOMETRY_CENSUS)),
+                f.evidence().iter().any(
+                    |e| matches!(e, EvidenceRef::File { path } if path == FIX_GEOMETRY_CENSUS)
+                ),
                 "evidence points at {FIX_GEOMETRY_CENSUS:?}; got {:?}",
                 f.evidence()
             );
@@ -643,7 +643,7 @@ pub const GEOMETRY_QUERY_NAMES: &[&str] = &[
             fx.write(FIX_CHUNK, DOCUMENTED_SOLID_CHUNK);
             let findings = fx.run(reify_audit::pdoccover::check);
             assert_eq!(
-                findings.iter().map(|f| (finding_category(f), finding_name(f))).collect::<Vec<_>>(),
+                category_name_pairs(&findings),
                 vec![("undocumented-name", "frobnicate_solid")],
                 "the geometry names file alone is a census; got {findings:?}"
             );
@@ -653,7 +653,7 @@ pub const GEOMETRY_QUERY_NAMES: &[&str] = &[
             fx.write(FIX_CHUNK, DOCUMENTED_SOLID_CHUNK);
             let findings = fx.run(reify_audit::pdoccover::check);
             assert_eq!(
-                findings.iter().map(|f| (finding_category(f), finding_name(f))).collect::<Vec<_>>(),
+                category_name_pairs(&findings),
                 vec![("census-empty", reify_audit::pdoccover::REGISTRY_CENSUS_PATH)],
                 "with neither census file, one census-empty naming the catalogue; got {findings:?}"
             );
@@ -671,7 +671,7 @@ pub const GEOMETRY_QUERY_NAMES: &[&str] = &[
             fx.write(FIX_CHUNK, DOCUMENTED_SOLID_CHUNK);
             let findings = fx.run(reify_audit::pdoccover::check);
             assert_eq!(
-                findings.iter().map(|f| (finding_category(f), finding_name(f))).collect::<Vec<_>>(),
+                category_name_pairs(&findings),
                 vec![("census-empty", reify_audit::pdoccover::REGISTRY_CENSUS_PATH)],
                 "got {findings:?}"
             );

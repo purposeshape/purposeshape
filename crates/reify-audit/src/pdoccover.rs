@@ -36,9 +36,12 @@
 //! ## Direction 1 — omission
 //!
 //! Census: the `*_NAMES` string-slice registries declared in PRODUCTION scope
-//! in [`REGISTRY_CENSUS_PATH`], `crates/reify-compiler/src/builtin_families.rs`
-//! (the PRD-pinned corpus, which moved there from `units.rs` with the builtin
-//! catalogue). Registries
+//! in the files of [`REGISTRY_CENSUS_PATHS`]: [`REGISTRY_CENSUS_PATH`],
+//! `crates/reify-compiler/src/builtin_families.rs` (the PRD-pinned corpus,
+//! which moved there from `units.rs` with the builtin catalogue), and
+//! [`GEOMETRY_NAMES_CENSUS_PATH`], `crates/reify-builtins/src/geometry_names.rs`
+//! (the geometry builtins' names, which moved there so the evaluator can read
+//! them). Registries
 //! inside a `#[cfg(test)]` module are test fixtures and are excluded — see
 //! [`extract_registries`]. Each name is compliant iff exactly one of:
 //!
@@ -186,13 +189,21 @@ use std::fmt;
 /// `tests/infra/reify_audit_inputs.py`) scrape `pub const` from this source.
 pub const REGISTRY_CENSUS_PATH: &str = "crates/reify-compiler/src/builtin_families.rs";
 
+/// The omission census's second registry source: the geometry builtins' names,
+/// which reify-builtins holds so that both the compiler and the evaluator can
+/// read them (`docs/prds/geometry-on-the-core.md` 5.1).
+pub const GEOMETRY_NAMES_CENSUS_PATH: &str = "crates/reify-builtins/src/geometry_names.rs";
+
+/// Every omission-census registry source, [`REGISTRY_CENSUS_PATH`] first.
+pub const REGISTRY_CENSUS_PATHS: [&str; 2] = [REGISTRY_CENSUS_PATH, GEOMETRY_NAMES_CENSUS_PATH];
+
 /// The documentation chunk corpus directory prefix. `pub` for the same
 /// PDOCCOVER-DRIFT scrape as [`REGISTRY_CENSUS_PATH`].
 pub const CHUNKS_PREFIX: &str = "crates/reify-mcp/src/tools/chunks/";
 
 /// `true` when `path` may carry evidence that a builtin name exists.
 ///
-/// Three roots, and the exclusions matter as much as the inclusions:
+/// Four roots, and the exclusions matter as much as the inclusions:
 /// - the chunks themselves are excluded, or every fabrication would vouch for
 ///   itself and the lane would report clean by construction;
 /// - `tests/` and fixtures are excluded because they routinely name things
@@ -203,6 +214,7 @@ fn in_oracle_scope(path: &str) -> bool {
     (path.starts_with("crates/reify-compiler/src/") && path.ends_with(".rs"))
         || (path.starts_with("crates/reify-compiler/stdlib/") && path.ends_with(".ri"))
         || (path.starts_with("crates/reify-stdlib/src/") && path.ends_with(".rs"))
+        || (path.starts_with("crates/reify-builtins/src/") && path.ends_with(".rs"))
 }
 
 // -----------------------------------------------------------------------
@@ -219,6 +231,9 @@ fn in_oracle_scope(path: &str) -> bool {
 #[derive(Debug, Clone)]
 struct CensusName {
     name: String,
+    /// The census file of the first registry that declares it — the file its
+    /// finding names.
+    path: &'static str,
     /// First registry that declares it — provenance for the finding text.
     const_name: String,
     /// 1-based line of that first declaration.
@@ -251,10 +266,10 @@ struct CensusName {
 /// oracle-side one in [`known_name_index`]: both use [`is_identifier_shaped`],
 /// but for opposite reasons — there to keep prose from vouching for a
 /// fabrication, here to keep an unsatisfiable entry out of the ratchet.
-fn census_names(registries: &[Registry]) -> Vec<CensusName> {
+fn census_names(registries: &[(&'static str, Registry)]) -> Vec<CensusName> {
     let mut by_name: std::collections::BTreeMap<String, CensusName> =
         std::collections::BTreeMap::new();
-    for reg in registries {
+    for (path, reg) in registries {
         for entry in &reg.entries {
             if !is_identifier_shaped(&entry.name) {
                 continue;
@@ -273,6 +288,7 @@ fn census_names(registries: &[Registry]) -> Vec<CensusName> {
                         entry.name.clone(),
                         CensusName {
                             name: entry.name.clone(),
+                            path,
                             const_name: reg.const_name.clone(),
                             line: entry.line,
                             allow: entry.allow.clone(),
@@ -295,10 +311,12 @@ struct Inputs {
     /// Sorted tracked-path list, retained for the fabrication lane's oracle
     /// read.
     tracked: Vec<String>,
-    /// `*_NAMES` registries from [`REGISTRY_CENSUS_PATH`]; empty when it is untracked or
-    /// unreadable — [`DegenerateInputs::EmptyCensus`], one finding rather
-    /// than nothing or everything.
-    registries: Vec<Registry>,
+    /// `*_NAMES` registries from the files of [`REGISTRY_CENSUS_PATHS`]
+    /// ([`REGISTRY_CENSUS_PATH`] and [`GEOMETRY_NAMES_CENSUS_PATH`]), each
+    /// beside the file it is declared in; empty when neither is tracked and
+    /// readable — [`DegenerateInputs::EmptyCensus`], one finding rather than
+    /// nothing or everything.
+    registries: Vec<(&'static str, Registry)>,
     /// Pre-read `(path, content)` for every tracked `chunks/*.md`, path-sorted.
     chunk_sources: Vec<(String, String)>,
 }
@@ -321,13 +339,16 @@ fn load_inputs(ctx: &AuditContext<'_>, tracked: &TrackedFiles) -> Inputs {
     let mut tracked: Vec<String> = tracked.paths().to_vec();
     tracked.sort();
 
-    let registries = if tracked.iter().any(|p| p == REGISTRY_CENSUS_PATH) {
-        ctx.read_relative(REGISTRY_CENSUS_PATH)
-            .map(|src| extract_registries(&src))
-            .unwrap_or_default()
-    } else {
-        Vec::new()
-    };
+    let registries: Vec<(&'static str, Registry)> = REGISTRY_CENSUS_PATHS
+        .into_iter()
+        .filter(|census| tracked.iter().any(|p| p == census))
+        .filter_map(|census| ctx.read_relative(census).map(|src| (census, src)))
+        .flat_map(|(census, src)| {
+            extract_registries(&src)
+                .into_iter()
+                .map(move |reg| (census, reg))
+        })
+        .collect();
 
     let chunk_sources: Vec<(String, String)> = tracked
         .iter()
@@ -345,9 +366,9 @@ fn load_inputs(ctx: &AuditContext<'_>, tracked: &TrackedFiles) -> Inputs {
 /// Read the fabrication lane's existence-oracle corpus.
 ///
 /// Split out from [`load_inputs`] because it is by far the most expensive read
-/// PDOCCOVER does — every tracked `.rs` under `crates/reify-compiler/src/` and
-/// `crates/reify-stdlib/src/` plus the bundled `.ri` stdlib, ~8MB on the real
-/// tree — and the omission lane never touches it.
+/// PDOCCOVER does — every tracked `.rs` under `crates/reify-compiler/src/`,
+/// `crates/reify-stdlib/src/` and `crates/reify-builtins/src/` plus the bundled
+/// `.ri` stdlib, ~8MB on the real tree — and the omission lane never touches it.
 ///
 /// Reuses `inputs.tracked`, so the split costs no second walk of the listing's
 /// membership.
@@ -474,13 +495,13 @@ fn omission_findings(inputs: &Inputs) -> LaneResults {
     let mut out = LaneResults::default();
     for (c, disposition) in omission_dispositions(inputs) {
         let name = c.name.as_str();
-        let declared_at = format!("{} ({REGISTRY_CENSUS_PATH}:{})", c.const_name, c.line);
+        let declared_at = format!("{} ({}:{})", c.const_name, c.path, c.line);
         match disposition {
             Disposition::Clean | Disposition::Allowed => {}
             Disposition::AllowMissingReason => out.findings.push(keyed(
                 PdocCoverKind::AllowMissingReason,
                 name,
-                REGISTRY_CENSUS_PATH,
+                c.path,
                 format!(
                     "— `{ALLOW_TOKEN}` on {declared_at} has no reason body, so it \
                      grants no exemption; write `// {ALLOW_TOKEN} — <reason>` or \
@@ -490,7 +511,7 @@ fn omission_findings(inputs: &Inputs) -> LaneResults {
             Disposition::StaleAllow(reason) => out.findings.push(keyed(
                 PdocCoverKind::StaleAllowEntry,
                 name,
-                REGISTRY_CENSUS_PATH,
+                c.path,
                 format!(
                     "— {declared_at} is documented under {CHUNKS_PREFIX}, so its \
                      `{ALLOW_TOKEN} — {reason}` marker is obsolete; delete the marker",
@@ -502,7 +523,7 @@ fn omission_findings(inputs: &Inputs) -> LaneResults {
                     keyed(
                         PdocCoverKind::UndocumentedName,
                         name,
-                        REGISTRY_CENSUS_PATH,
+                        c.path,
                         format!(
                             "— declared in {declared_at}, mentioned in no chunk under \
                              {CHUNKS_PREFIX}; document it, or mark the entry line \
@@ -693,8 +714,8 @@ fn fabrication_findings(ctx: &AuditContext<'_>, inputs: &Inputs) -> LaneResults 
 /// a non-empty census always seeds a non-empty oracle.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DegenerateInputs {
-    /// No identifier-shaped registry name in a tracked, readable
-    /// [`REGISTRY_CENSUS_PATH`].
+    /// No identifier-shaped registry name in any tracked, readable file of
+    /// [`REGISTRY_CENSUS_PATHS`]; the finding names [`REGISTRY_CENSUS_PATH`].
     EmptyCensus,
     /// No tracked, readable chunk under [`CHUNKS_PREFIX`].
     NoChunks,
@@ -830,35 +851,38 @@ mod tests {
     /// never become an `undocumented-name:` no chunk edit could satisfy.
     #[test]
     fn census_excludes_non_identifier_tokens() {
-        let regs = vec![Registry {
-            const_name: "UNIT_SYMBOL_NAMES".to_string(),
-            entries: vec![
-                RegistryEntry {
-                    name: "µm".to_string(),
-                    line: 1,
-                    allow: None,
-                    allow_missing_reason: false,
-                },
-                RegistryEntry {
-                    name: "m/s".to_string(),
-                    line: 2,
-                    allow: None,
-                    allow_missing_reason: false,
-                },
-                RegistryEntry {
-                    name: "unresolved unit: {}".to_string(),
-                    line: 3,
-                    allow: None,
-                    allow_missing_reason: false,
-                },
-                RegistryEntry {
-                    name: "extrude".to_string(),
-                    line: 4,
-                    allow: None,
-                    allow_missing_reason: false,
-                },
-            ],
-        }];
+        let regs = vec![(
+            REGISTRY_CENSUS_PATH,
+            Registry {
+                const_name: "UNIT_SYMBOL_NAMES".to_string(),
+                entries: vec![
+                    RegistryEntry {
+                        name: "µm".to_string(),
+                        line: 1,
+                        allow: None,
+                        allow_missing_reason: false,
+                    },
+                    RegistryEntry {
+                        name: "m/s".to_string(),
+                        line: 2,
+                        allow: None,
+                        allow_missing_reason: false,
+                    },
+                    RegistryEntry {
+                        name: "unresolved unit: {}".to_string(),
+                        line: 3,
+                        allow: None,
+                        allow_missing_reason: false,
+                    },
+                    RegistryEntry {
+                        name: "extrude".to_string(),
+                        line: 4,
+                        allow: None,
+                        allow_missing_reason: false,
+                    },
+                ],
+            },
+        )];
         let census = census_names(&regs);
         let got: Vec<&str> = census.iter().map(|c| c.name.as_str()).collect();
         assert_eq!(

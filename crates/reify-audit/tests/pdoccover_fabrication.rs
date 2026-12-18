@@ -542,7 +542,9 @@ let x = offset_surface(s, 1mm)
         #[test]
         fn a_reify_builtins_test_is_not_existence_evidence() {
             assert!(
-                frobnicate_fabricated_with_evidence_in("crates/reify-builtins/tests/dag_invariant.rs"),
+                frobnicate_fabricated_with_evidence_in(
+                    "crates/reify-builtins/tests/dag_invariant.rs"
+                ),
                 "a quoted name in a reify-builtins test must not evidence the name"
             );
         }
