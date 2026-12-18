@@ -26,7 +26,7 @@ use std::path::PathBuf;
 fn benign_meta(task_id: &str, files: Vec<String>) -> TaskMetadata {
     TaskMetadata {
         task_id: task_id.to_string(),
-        status: "in_progress".to_string(),
+        status: "in_progress".into(),
         files,
         done_provenance: None,
         title: "Wire foo into bar".to_string(),
@@ -359,7 +359,7 @@ mod tests {
                 task_id.to_string(),
                 TaskMetadata {
                     task_id: task_id.to_string(),
-                    status: "in_progress".to_string(),
+                    status: "in_progress".into(),
                     files: vec![path.to_string()],
                     done_provenance: None,
                     title: title.to_string(),
@@ -645,7 +645,7 @@ mod tests {
         let mut task_metadata = HashMap::new();
         task_metadata.insert("7001".to_string(), TaskMetadata {
             task_id: "7001".to_string(),
-            status: "done".to_string(),
+            status: "done".into(),
             files: vec![path.to_string()],
             done_provenance: None,
             title: "Wire foo into bar".to_string(),
@@ -662,7 +662,7 @@ mod tests {
         });
         task_metadata.insert("7002".to_string(), TaskMetadata {
             task_id: "7002".to_string(),
-            status: "done".to_string(),
+            status: "done".into(),
             files: vec![path.to_string()],
             done_provenance: None,
             title: "Wire foo into bar".to_string(),
@@ -1066,7 +1066,7 @@ mod tests {
         let mut task_metadata = HashMap::new();
         task_metadata.insert("8001".to_string(), TaskMetadata {
             task_id: "8001".to_string(),
-            status: "done".to_string(),
+            status: "done".into(),
             files: vec![path.to_string()],
             done_provenance: None,
             title: "Add stub for new subsystem".to_string(), // signals "stub" → Low
@@ -1083,7 +1083,7 @@ mod tests {
         });
         task_metadata.insert("8002".to_string(), TaskMetadata {
             task_id: "8002".to_string(),
-            status: "done".to_string(),
+            status: "done".into(),
             files: vec![path.to_string()],
             done_provenance: None,
             title: "Wire foo into bar".to_string(), // benign → would be Medium
@@ -1159,7 +1159,7 @@ mod tests {
             task_id.to_string(),
             TaskMetadata {
                 task_id: task_id.to_string(),
-                status: "done".to_string(),
+                status: "done".into(),
                 files: vec![path.to_string()],
                 done_provenance: Some(reify_audit::DoneProvenance {
                     kind: Some("merged".to_string()),
@@ -1251,7 +1251,7 @@ mod tests {
             task_id.to_string(),
             TaskMetadata {
                 task_id: task_id.to_string(),
-                status: "done".to_string(),
+                status: "done".into(),
                 files: vec![path.to_string()],
                 done_provenance: Some(reify_audit::DoneProvenance {
                     kind: Some("merged".to_string()),
@@ -1354,7 +1354,7 @@ mod tests {
             task_id.to_string(),
             TaskMetadata {
                 task_id: task_id.to_string(),
-                status: "done".to_string(),
+                status: "done".into(),
                 files: vec![path.to_string()],
                 done_provenance: Some(reify_audit::DoneProvenance {
                     kind: Some("merged".to_string()),

@@ -102,9 +102,9 @@ enum_with_all! {
         /// See `docs/architecture-audit/f-infra-design.md` §5 P2.
         P2ConsumerStub,
         /// P1 — producer-orphan: a `done` task introduced a public symbol that
-        /// has no non-test caller in the workspace and no pending/in-progress
-        /// consumer task; flagged Medium past the 14-day grace window, Low
-        /// within it. See `docs/architecture-audit/f-infra-design.md` §5 P1.
+        /// has no non-test caller in the workspace and no in-flight
+        /// (pending, in-progress or review) consumer task; flagged Medium past
+        /// the 14-day grace window, Low within it. See `docs/architecture-audit/f-infra-design.md` §5 P1.
         P1ProducerOrphan,
         /// P1 — task-unexamined: P1 left unexamined something it should have
         /// examined. Two forms, told apart by the finding's subject alone:

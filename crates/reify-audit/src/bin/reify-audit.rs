@@ -77,6 +77,7 @@ use reify_audit::{
     task_rows::{
         self, DbUse, Degradation, RunsDb, StatusSource, runs_db_degraded, tasks_db_degraded,
     },
+    task_status::unknown_status_diagnostic,
     jcodemunch_client::RealJCodemunchOps,
     jcodemunch_index,
     jcodemunch_seam::{Seam, SeamUnavailable},
@@ -1369,6 +1370,15 @@ fn main() -> ExitCode {
         eprintln!("reify-audit: {}", tasks_db_refusal(cause));
         return ExitCode::from(STATUSES_UNAVAILABLE_EXIT);
     }
+    // Every status the census could not parse, once: the lanes read an
+    // unrecognised status in their own fail-safe direction, so this line is
+    // what makes it loud.
+    if let Some(line) = status_source
+        .statuses()
+        .and_then(|statuses| unknown_status_diagnostic("status census", statuses.entries()))
+    {
+        eprintln!("{line}");
+    }
 
     // Load tasks: JSON-file fixture (tests) OR live fused-memory MCP (prod).
     let task_metadata: HashMap<String, TaskMetadata> = match &args.task_source {
@@ -1391,6 +1401,16 @@ fn main() -> ExitCode {
             }
         },
     };
+
+    // Every status the corpus could not parse, once (see the census's line).
+    if let Some(line) = unknown_status_diagnostic(
+        "task corpus",
+        task_metadata
+            .iter()
+            .map(|(id, task)| (id.as_str(), &task.status)),
+    ) {
+        eprintln!("{line}");
+    }
 
     // Returns before any findings array is serialized, so the refusal emits no
     // parseable JSON on stderr: scripts/pprdstatus-escalate.py reads that as
@@ -2955,7 +2975,7 @@ mod tests {
         fn done_task(id: &str) -> TaskMetadata {
             TaskMetadata {
                 task_id: id.to_string(),
-                status: "done".to_string(),
+                status: "done".into(),
                 files: vec![],
                 done_provenance: Some(DoneProvenance {
                     kind: Some("merged".to_string()),

@@ -57,7 +57,7 @@ enum CheckMode {
 impl CheckMode {
     /// Whether [`check_task`] runs its passes on `meta` at all under this mode.
     fn audits(self, meta: &TaskMetadata) -> bool {
-        self == CheckMode::PreDone || meta.status == "done"
+        self == CheckMode::PreDone || meta.status.is_done()
     }
 }
 
@@ -449,7 +449,7 @@ mod tests {
             "9001".to_string(),
             TaskMetadata {
                 task_id: "9001".to_string(),
-                status: "done".to_string(),
+                status: "done".into(),
                 files: vec![],
                 done_provenance: Some(DoneProvenance {
                     kind: Some("merged".to_string()),

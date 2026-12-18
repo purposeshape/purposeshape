@@ -76,7 +76,7 @@ fn repo_with_hold_list(dir: &Path) {
 
 fn pending(id: &str, title: &str) -> TaskMetadata {
     TaskMetadata {
-        status: "pending".to_string(),
+        status: "pending".into(),
         title: title.to_string(),
         files: FILES.iter().map(|f| f.to_string()).collect(),
         ..legacy_meta(id)

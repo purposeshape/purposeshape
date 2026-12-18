@@ -5,7 +5,8 @@
 //! `docs/prds/reify-audit-ptodo-detector.md` §8.2–§8.4.
 
 use crate::kind::{Kind, PtodoKind};
-use crate::task_rows::{TaskStatuses, is_terminal_status};
+use crate::task_rows::TaskStatuses;
+use crate::task_status::TaskStatus;
 use crate::{Finding, Severity, TaskMetadata};
 use std::collections::HashMap;
 
@@ -40,14 +41,14 @@ pub(crate) fn resolve_liveness(
         // Resolve every cite once; remember each id's (status, dnc) pair.
         // `status` = None means the census does not hold the id.
         // `dnc`    = the corpus entry's do_not_complete (false when absent).
-        let mut resolved: Vec<(u32, Option<&str>, bool)> = Vec::with_capacity(ids.len());
+        let mut resolved: Vec<(u32, Option<&TaskStatus>, bool)> = Vec::with_capacity(ids.len());
         let mut any_live = false;
         for &id in ids {
             let key = id.to_string();
             let status = statuses.status(&key);
             let dnc = corpus.get(&key).is_some_and(|task| task.do_not_complete);
             // Genuinely-live: present AND non-terminal AND not a parked anchor.
-            if status.is_some_and(|s| !is_terminal_status(s)) && !dnc {
+            if status.is_some_and(|s| !s.is_terminal()) && !dnc {
                 any_live = true;
             }
             resolved.push((id, status, dnc));
@@ -60,7 +61,7 @@ pub(crate) fn resolve_liveness(
 
         for (id, status, dnc) in resolved {
             let finding = match status {
-                Some(s) if is_terminal_status(s) => {
+                Some(s) if s.is_terminal() => {
                     // Present and terminal → orphaned.
                     liveness_finding(
                         path,

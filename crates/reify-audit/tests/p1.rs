@@ -47,7 +47,7 @@ const DAY: i64 = 86_400;
 fn done_meta(task_id: &str, done_at: i64, prd: Option<&str>) -> TaskMetadata {
     TaskMetadata {
         task_id: task_id.to_string(),
-        status: "done".to_string(),
+        status: "done".into(),
         files: vec![],
         done_provenance: Some(DoneProvenance {
             kind: Some("merged".to_string()),
@@ -157,7 +157,7 @@ mod tests {
             "1".to_string(),
             TaskMetadata {
                 task_id: "1".to_string(),
-                status: "done".to_string(),
+                status: "done".into(),
                 files: vec![],
                 done_provenance: None,
                 title: "Wire foo into bar".to_string(),
@@ -514,7 +514,7 @@ mod tests {
             "8003".to_string(),
             TaskMetadata {
                 task_id: "8003".to_string(),
-                status: "pending".to_string(),
+                status: "pending".into(),
                 files: vec![],
                 done_provenance: None,
                 title: "Consume the widget".to_string(),
@@ -1127,7 +1127,7 @@ mod tests {
             "9101".to_string(),
             TaskMetadata {
                 task_id: "9101".to_string(),
-                status: "review".to_string(),
+                status: "review".into(),
                 files: vec![],
                 done_provenance: None,
                 title: "Consume the review widget".to_string(),
@@ -1264,7 +1264,7 @@ mod tests {
             "cons_1".to_string(),
             TaskMetadata {
                 task_id: "cons_1".to_string(),
-                status: "review".to_string(),
+                status: "review".into(),
                 files: vec![],
                 done_provenance: None,
                 title: "Consume the scoped widget".to_string(),
@@ -1475,7 +1475,7 @@ mod tests {
             "8001".to_string(),
             TaskMetadata {
                 task_id: "8001".to_string(),
-                status: "done".to_string(),
+                status: "done".into(),
                 files: vec![],
                 // commit is None — cannot derive a range
                 done_provenance: Some(reify_audit::DoneProvenance {

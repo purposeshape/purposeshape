@@ -50,6 +50,9 @@ pub mod plinecite;
 pub mod plinecite_baseline;
 pub mod poldcore;
 pub mod pattern_flag;
+/// A task's status, parsed once at load, and the classifications the
+/// detectors read from it.
+pub mod task_status;
 /// The run's status-source handle and the scaffolding the status lanes share.
 pub mod task_rows;
 /// The source-shape recognisers (cfg gates, test regions, G-allow markers,

@@ -50,7 +50,7 @@ mod tests {
             "1000".to_string(),
             TaskMetadata {
                 task_id: "1000".to_string(),
-                status: "done".to_string(),
+                status: "done".into(),
                 files: vec!["crates/x/foo.rs".to_string()],
                 done_provenance: Some(DoneProvenance {
                     kind: Some("merged".to_string()),
@@ -321,7 +321,7 @@ mod tests {
             delivered_checks: _,
         } = TaskMetadata {
             task_id: "0".to_string(),
-            status: "done".to_string(),
+            status: "done".into(),
             files: vec![],
             done_provenance: Some(DoneProvenance {
                 kind: None,
@@ -380,7 +380,7 @@ mod tests {
             "3242".to_string(),
             TaskMetadata {
                 task_id: "3242".to_string(),
-                status: "done".to_string(),
+                status: "done".into(),
                 files: vec!["crates/reify-shell-extract/src/pruning.rs".to_string()],
                 done_provenance: Some(DoneProvenance {
                     kind: Some("merged".to_string()),
@@ -461,7 +461,7 @@ mod tests {
             "2000".to_string(),
             TaskMetadata {
                 task_id: "2000".to_string(),
-                status: "done".to_string(),
+                status: "done".into(),
                 files: vec![
                     "crates/reify-x/src/foo.rs".to_string(),
                     "Cargo.lock".to_string(),
@@ -560,7 +560,7 @@ mod tests {
             "4000".to_string(),
             TaskMetadata {
                 task_id: "4000".to_string(),
-                status: "done".to_string(),
+                status: "done".into(),
                 files: vec![
                     "crates/x/foo.rs".to_string(),
                     "crates/x/bar.rs".to_string(),
@@ -645,7 +645,7 @@ mod tests {
             "7000".to_string(),
             TaskMetadata {
                 task_id: "7000".to_string(),
-                status: "done".to_string(),
+                status: "done".into(),
                 // Only one file: Cargo.lock. No corroborating entries exist.
                 files: vec!["Cargo.lock".to_string()],
                 done_provenance: Some(DoneProvenance {
@@ -737,7 +737,7 @@ mod tests {
             "6345A".to_string(),
             TaskMetadata {
                 task_id: "6345A".to_string(),
-                status: "done".to_string(),
+                status: "done".into(),
                 files: vec!["crates/reify-x/src/landed.rs".to_string()],
                 done_provenance: Some(DoneProvenance {
                     kind: Some("merged".to_string()),
@@ -805,7 +805,7 @@ mod tests {
                 "6345U".to_string(),
                 TaskMetadata {
                     task_id: "6345U".to_string(),
-                    status: "done".to_string(),
+                    status: "done".into(),
                     files: vec!["crates/reify-x/src/landed.rs".to_string()],
                     done_provenance: Some(DoneProvenance {
                         kind: Some("merged".to_string()),
@@ -921,7 +921,7 @@ mod tests {
             "593".to_string(),
             TaskMetadata {
                 task_id: "593".to_string(),
-                status: "done".to_string(),
+                status: "done".into(),
                 files: vec!["crates/reify-x/src/never_landed.rs".to_string()],
                 done_provenance: Some(DoneProvenance {
                     kind: Some("merged".to_string()),
@@ -945,7 +945,7 @@ mod tests {
             "5937".to_string(),
             TaskMetadata {
                 task_id: "5937".to_string(),
-                status: "done".to_string(),
+                status: "done".into(),
                 files: vec!["crates/reify-y/src/landed_via_sibling.rs".to_string()],
                 done_provenance: Some(DoneProvenance {
                     kind: Some("merged".to_string()),
@@ -1034,7 +1034,7 @@ mod tests {
             "4100".to_string(),
             TaskMetadata {
                 task_id: "4100".to_string(),
-                status: "done".to_string(),
+                status: "done".into(),
                 files: vec![
                     "crates/reify-x/src/foo.rs".to_string(),
                     "gui/src-tauri/src/tests".to_string(),
@@ -1124,7 +1124,7 @@ mod tests {
             "4101".to_string(),
             TaskMetadata {
                 task_id: "4101".to_string(),
-                status: "done".to_string(),
+                status: "done".into(),
                 files: vec![
                     "crates/reify-x/src/present.rs".to_string(),
                     "crates/reify-x/src/absent.rs".to_string(),
@@ -1222,7 +1222,7 @@ mod tests {
             "4200".to_string(),
             TaskMetadata {
                 task_id: "4200".to_string(),
-                status: "done".to_string(),
+                status: "done".into(),
                 files: vec!["crates/x/foo.rs".to_string()],
                 done_provenance: Some(DoneProvenance {
                     kind: Some("merged".to_string()),
@@ -1246,7 +1246,7 @@ mod tests {
             "4201".to_string(),
             TaskMetadata {
                 task_id: "4201".to_string(),
-                status: "done".to_string(),
+                status: "done".into(),
                 files: vec!["crates/x/bar.rs".to_string()],
                 done_provenance: Some(DoneProvenance {
                     kind: Some("merged".to_string()),
@@ -1328,7 +1328,7 @@ mod tests {
             "4202".to_string(),
             TaskMetadata {
                 task_id: "4202".to_string(),
-                status: "done".to_string(),
+                status: "done".into(),
                 files: vec!["crates/x/foo.rs".to_string()],
                 done_provenance: Some(DoneProvenance {
                     kind: Some("merged".to_string()),
@@ -1457,7 +1457,7 @@ mod tests {
             "REGR1".to_string(),
             TaskMetadata {
                 task_id: "REGR1".to_string(),
-                status: "done".to_string(),
+                status: "done".into(),
                 files: vec![
                     "crates/reify-compiler/src/compile.rs".to_string(),
                     "crates/reify-eval/tests/expand_tests.rs".to_string(),
@@ -1484,7 +1484,7 @@ mod tests {
             "REGR2".to_string(),
             TaskMetadata {
                 task_id: "REGR2".to_string(),
-                status: "done".to_string(),
+                status: "done".into(),
                 files: vec![
                     "crates/reify-compiler/src/compile.rs".to_string(),
                     "crates/reify-eval/tests/clean_tests.rs".to_string(),
@@ -1637,7 +1637,7 @@ mod tests {
             "4242".to_string(),
             TaskMetadata {
                 task_id: "4242".to_string(),
-                status: "done".to_string(),
+                status: "done".into(),
                 files: vec!["crates/x/deliver.rs".to_string()],
                 done_provenance: Some(DoneProvenance {
                     kind: Some("found_on_main".to_string()),
@@ -1726,7 +1726,7 @@ mod tests {
             "4285".to_string(),
             TaskMetadata {
                 task_id: "4285".to_string(),
-                status: "done".to_string(),
+                status: "done".into(),
                 files: vec![
                     "crates/x/foo.rs".to_string(),
                     "crates/x/bar.rs".to_string(),
@@ -1821,7 +1821,7 @@ mod tests {
             "4284".to_string(),
             TaskMetadata {
                 task_id: "4284".to_string(),
-                status: "done".to_string(),
+                status: "done".into(),
                 files: vec!["crates/x/deliver.rs".to_string()],
                 done_provenance: Some(DoneProvenance {
                     kind: Some("merged".to_string()),

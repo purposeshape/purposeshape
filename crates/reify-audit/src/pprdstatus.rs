@@ -57,6 +57,7 @@
 
 use crate::cite_grammar::canonical_cite_occurrences;
 use crate::kind::{Kind, PprdStatusKind};
+use crate::task_status::TaskStatus;
 use crate::{AuditContext, Finding, Severity, TaskMetadata, TrackedFiles};
 use std::collections::{BTreeMap, HashMap};
 
@@ -202,9 +203,10 @@ enum StatusClass {
     Cancelled,
 }
 
-/// The module's one status classifier, for a task's status and for the word
-/// a cite's parenthetical asserts alike: the task statuses, plus the prose
-/// spellings `active` and `canceled`.
+/// The PROSE vocabulary of a cite's parenthetical ([`asserted_status`]): the
+/// task status spellings, plus the prose spellings `active` and `canceled`.
+/// A task's own status is classified from its parsed [`TaskStatus`] by
+/// [`task_class`], never from this table.
 const STATUS_WORDS: &[(&str, StatusClass)] = &[
     ("pending", StatusClass::Live),
     ("in-progress", StatusClass::Live),
@@ -217,17 +219,24 @@ const STATUS_WORDS: &[(&str, StatusClass)] = &[
     ("canceled", StatusClass::Cancelled),
 ];
 
-/// The class of an exact status word; `None` for a word [`STATUS_WORDS`]
-/// lacks.
-fn status_class(word: &str) -> Option<StatusClass> {
-    STATUS_WORDS
-        .iter()
-        .find(|(known, _)| *known == word)
-        .map(|&(_, class)| class)
+/// The class of a task's status; `None` for an unrecognised one
+/// ([`TaskStatus::Unknown`]), which the run's unknown-status diagnostic
+/// reports.
+fn task_class(status: &TaskStatus) -> Option<StatusClass> {
+    match status {
+        TaskStatus::Pending
+        | TaskStatus::InProgress
+        | TaskStatus::Review
+        | TaskStatus::Blocked
+        | TaskStatus::Deferred => Some(StatusClass::Live),
+        TaskStatus::Done => Some(StatusClass::Done),
+        TaskStatus::Cancelled => Some(StatusClass::Cancelled),
+        TaskStatus::Unknown(_) => None,
+    }
 }
 
-/// One PRD's decomposition leaves, split by status class. An empty or
-/// unknown status counts as live, so it keeps the PRD silent.
+/// One PRD's decomposition leaves, split by status class. A missing or
+/// unrecognised status counts as live, so it keeps the PRD silent.
 #[derive(Debug, Default)]
 struct LeafTally {
     done: Vec<String>,
@@ -237,10 +246,13 @@ struct LeafTally {
 
 impl LeafTally {
     fn add(&mut self, task: &TaskMetadata) {
-        match status_class(&task.status) {
+        match task_class(&task.status) {
             Some(StatusClass::Done) => self.done.push(task.task_id.clone()),
             Some(StatusClass::Cancelled) => self.cancelled.push(task.task_id.clone()),
-            Some(StatusClass::Live) | None => self.live += 1,
+            Some(StatusClass::Live) => self.live += 1,
+            // Unrecognised: live, so the PRD stays silent rather than read
+            // stale on a status no one can classify.
+            None => self.live += 1,
         }
     }
 
@@ -394,8 +406,12 @@ fn cite_contradiction<'a>(
         return None;
     }
     let (asserted, asserted_class) = asserted_status(body)?;
-    let real = tasks.get(&id.to_string())?.status.as_str();
-    (status_class(real)? != asserted_class).then_some(Contradiction { asserted, real })
+    let real = &tasks.get(&id.to_string())?.status;
+    // An unrecognised task status contradicts nothing: it cannot be classed.
+    (task_class(real)? != asserted_class).then_some(Contradiction {
+        asserted,
+        real: real.as_str(),
+    })
 }
 
 /// Lane 2 over one non-terminal PRD, deduplicated and sorted on (line, id).

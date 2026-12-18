@@ -19,8 +19,8 @@
 //! ask of a task's metadata: which tasks to consider, what "this path still
 //! exists" means, and how to ask git about one that does not without
 //! re-spawning a subprocess per citation. That shared half lives here too, so
-//! a fix to the terminal-status set, the memo keying, or the never-existed arm
-//! is made ONCE. Each lane keeps only its own quantifier and finding
+//! a fix to the memo keying or the never-existed arm is made ONCE (the
+//! terminal-status set itself is [`TaskStatus::is_terminal`]). Each lane keeps only its own quantifier and finding
 //! construction.
 //!
 //! This module imports neither `model` nor `fused_memory_client`: the run
@@ -29,43 +29,47 @@
 //! this lower type. [`RunsDb`] needs only rusqlite.
 
 use crate::git_ops::covers;
+use crate::task_status::TaskStatus;
 use crate::{GitCommit, GitOps};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
-/// §8.4 terminal statuses: a cite resolving to one of these is "dead" and
-/// orphans its marker. Every other present status (pending / in-progress /
-/// blocked / deferred) is nominally live — but a non-terminal task whose
-/// corpus entry carries `do_not_complete` is classified as `parked-on-anchor`
-/// (Medium) rather than live (task ι, #4644). η flips `orphaned` to High; β
-/// keeps all other liveness kinds Medium.
-///
-/// The inverse lane and PDCHECK apply this same skip, through
-/// [`TaskStatuses::is_non_terminal`]: only a task that can still land can
-/// block a dependent.
-pub(crate) fn is_terminal_status(status: &str) -> bool {
-    status == "done" || status == "cancelled"
-}
-
 /// One run's census of task statuses: task id → status, as the task API's
-/// `get_statuses` serves it.
+/// `get_statuses` serves it, parsed once into [`TaskStatus`].
+///
+/// §8.4: a cite resolving to a terminal status ([`TaskStatus::is_terminal`])
+/// is "dead" and orphans its marker. Every other status is nominally live —
+/// but a non-terminal task whose corpus entry carries `do_not_complete` is
+/// classified as `parked-on-anchor` (Medium) rather than live (task ι, #4644).
+/// η flips `orphaned` to High; β keeps all other liveness kinds Medium.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct TaskStatuses {
-    by_id: HashMap<String, String>,
+    by_id: HashMap<String, TaskStatus>,
 }
 
 impl TaskStatuses {
     /// The status the census records for `id`, or `None` when the census has
     /// no such task.
-    pub fn status(&self, id: &str) -> Option<&str> {
-        self.by_id.get(id).map(String::as_str)
+    pub fn status(&self, id: &str) -> Option<&TaskStatus> {
+        self.by_id.get(id)
     }
 
     /// `true` when the census holds `id` in a status that can still land. A
     /// task the census does not know is not non-terminal: the lanes skip it.
+    /// An unrecognised status ([`TaskStatus::Unknown`]) IS non-terminal: the
+    /// fail-safe direction for the lanes that read this (PTODO's inverse lane
+    /// and PDCHECK), which then keep examining the task; the run reports the
+    /// unrecognised status on stderr.
+    ///
+    /// Only a task that can still land can block a dependent.
     pub fn is_non_terminal(&self, id: &str) -> bool {
-        self.status(id)
-            .is_some_and(|status| !is_terminal_status(status))
+        self.status(id).is_some_and(|status| !status.is_terminal())
+    }
+
+    /// Every `(task id, status)` pair the census holds, for
+    /// [`unknown_status_diagnostic`](crate::task_status::unknown_status_diagnostic).
+    pub fn entries(&self) -> impl Iterator<Item = (&str, &TaskStatus)> {
+        self.by_id.iter().map(|(id, status)| (id.as_str(), status))
     }
 
     pub fn len(&self) -> usize {
@@ -79,6 +83,14 @@ impl TaskStatuses {
 
 impl FromIterator<(String, String)> for TaskStatuses {
     fn from_iter<I: IntoIterator<Item = (String, String)>>(iter: I) -> Self {
+        iter.into_iter()
+            .map(|(id, status)| (id, TaskStatus::from(status)))
+            .collect()
+    }
+}
+
+impl FromIterator<(String, TaskStatus)> for TaskStatuses {
+    fn from_iter<I: IntoIterator<Item = (String, TaskStatus)>>(iter: I) -> Self {
         Self {
             by_id: iter.into_iter().collect(),
         }

@@ -45,7 +45,6 @@
 use crate::cite_grammar::canonical_cite_occurrences;
 use crate::ptodo;
 use crate::source_shape::{CfgGate, TEST_OR_TEST_FEATURE};
-use crate::task_rows::is_terminal_status;
 use crate::kind::Kind;
 use crate::{AuditContext, EvidenceRef, Finding, GitOps, Severity, TaskMetadata};
 use std::collections::{HashMap, HashSet};
@@ -230,7 +229,7 @@ fn cites_live_owner(line: &str, introducer: &str, tasks: &HashMap<String, TaskMe
         id != introducer
             && tasks
                 .get(&id)
-                .is_some_and(|t| !is_terminal_status(&t.status))
+                .is_some_and(|t| !t.status.is_terminal())
     })
 }
 
@@ -359,7 +358,7 @@ type GroupMap = std::collections::HashMap<(String, String), Vec<(usize, String, 
 /// # Callers
 ///
 /// **Pre-done hook** (`check_pre_done`-style): target the single closing task
-/// ([`AuditContext::targeting`]).  The task's `status` will still be `"in_progress"` at
+/// ([`AuditContext::targeting`]).  The task's `status` will still be `"in-progress"` at
 /// call time — the orchestrator has not yet flipped it to `"done"` — so P2
 /// omits a `status != "done"` filter (see the `NOTE` comment inside the body).
 ///
@@ -375,7 +374,7 @@ pub fn check(ctx: &AuditContext) -> Vec<Finding> {
     // NOTE: unlike `p5_phantom_done::check_task` (which filters `meta.status != "done"`
     //   to skip non-`done` tasks), P2 deliberately iterates EVERY task regardless of
     //   status. Reason: the D-1 pre-done hook calls into P2 *before* the orchestrator
-    //   flips `status` from `in_progress` to `done`, so a `status != "done"` filter
+    //   flips `status` from `in-progress` to `done`, so a `status != "done"` filter
     //   would suppress every finding on the primary call path (`check_pre_done`-style
     //   single-task narrowing via `target_task_id`).
     //

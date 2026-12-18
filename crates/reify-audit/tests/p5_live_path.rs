@@ -80,7 +80,7 @@ mod tests {
             "9355".to_string(),
             TaskMetadata {
                 task_id: "9355".to_string(),
-                status: "done".to_string(),
+                status: "done".into(),
                 files,
                 done_provenance: Some(DoneProvenance {
                     kind: Some("merged".to_string()),
@@ -154,7 +154,7 @@ mod tests {
             "H2T1".to_string(),
             TaskMetadata {
                 task_id: "H2T1".to_string(),
-                status: "done".to_string(),
+                status: "done".into(),
                 // Two distinct crates/<name>/ roots: reify-compiler + reify-eval.
                 files: vec![
                     "crates/reify-compiler/src/compile.rs".to_string(),
@@ -265,7 +265,7 @@ mod tests {
             "H2FP1".to_string(),
             TaskMetadata {
                 task_id: "H2FP1".to_string(),
-                status: "done".to_string(),
+                status: "done".into(),
                 files: vec![
                     "crates/reify-compiler/src/compile.rs".to_string(),
                     "crates/reify-eval/src/lib.rs".to_string(),
@@ -351,7 +351,7 @@ mod tests {
             "H2FP2".to_string(),
             TaskMetadata {
                 task_id: "H2FP2".to_string(),
-                status: "done".to_string(),
+                status: "done".into(),
                 // Both files are under crates/reify-eval/ → single crate root.
                 files: vec![
                     "crates/reify-eval/src/lib.rs".to_string(),
@@ -431,7 +431,7 @@ mod tests {
             "H2FP3".to_string(),
             TaskMetadata {
                 task_id: "H2FP3".to_string(),
-                status: "done".to_string(),
+                status: "done".into(),
                 files: vec![
                     "crates/reify-compiler/src/compile.rs".to_string(),
                     "crates/reify-eval/src/lib.rs".to_string(),
@@ -522,7 +522,7 @@ mod tests {
             "H2FP4".to_string(),
             TaskMetadata {
                 task_id: "H2FP4".to_string(),
-                status: "done".to_string(),
+                status: "done".into(),
                 // Two distinct crates/<name>/ roots satisfy the cross-crate gate.
                 files: vec![
                     "crates/reify-compiler/src/compile.rs".to_string(),
@@ -611,7 +611,7 @@ mod tests {
             "H2RUN".to_string(),
             TaskMetadata {
                 task_id: "H2RUN".to_string(),
-                status: "done".to_string(),
+                status: "done".into(),
                 files: vec![
                     "crates/reify-compiler/src/compile.rs".to_string(),
                     "crates/reify-eval/src/lib.rs".to_string(),
@@ -673,7 +673,7 @@ mod tests {
             "H2FP5".to_string(),
             TaskMetadata {
                 task_id: "H2FP5".to_string(),
-                status: "done".to_string(),
+                status: "done".into(),
                 // Two distinct crates/<name>/ roots satisfy the cross-crate gate.
                 files: vec![
                     "crates/reify-compiler/src/compile.rs".to_string(),
@@ -771,7 +771,7 @@ mod tests {
             "H2FP6".to_string(),
             TaskMetadata {
                 task_id: "H2FP6".to_string(),
-                status: "done".to_string(),
+                status: "done".into(),
                 // Two distinct crates/<name>/ roots satisfy the cross-crate gate.
                 files: vec![
                     "crates/reify-compiler/src/compile.rs".to_string(),

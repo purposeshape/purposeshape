@@ -39,7 +39,7 @@ pub fn open(rows: &[(&str, &str)]) -> StatusSource {
 #[allow(dead_code)]
 pub fn task(id: &str, status: &str) -> TaskMetadata {
     TaskMetadata {
-        status: status.to_string(),
+        status: status.into(),
         ..legacy_meta(id)
     }
 }

@@ -40,6 +40,7 @@ use serde_json::{json, Value};
 
 use crate::mcp_handshake::check_initialize_response;
 use crate::task_rows::{StatusSource, TaskStatuses};
+use crate::task_status::TaskStatus;
 use crate::{DoneProvenance, TaskMetadata};
 
 const PROTOCOL_VERSION: &str = "2024-11-05";
@@ -299,7 +300,7 @@ impl FusedMemoryClient {
     /// server's `pagination.total`, are refused as `Protocol` rather than
     /// returned short.
     fn get_statuses(&self, project_key: &str) -> Result<TaskStatuses, LoadError> {
-        let mut by_id: Vec<(String, String)> = Vec::new();
+        let mut by_id: Vec<(String, TaskStatus)> = Vec::new();
         let mut offset: u64 = 0;
         loop {
             let reply = self.call_tool(
@@ -393,7 +394,7 @@ pub fn task_statuses_from_reply(v: &Value) -> Result<TaskStatuses, LoadError> {
 
 /// [`task_statuses_from_reply`]'s decode, as the page's `(id, status)` pairs
 /// so a paging loop can merge pages before it builds the census.
-fn status_pairs_from_reply(v: &Value) -> Result<Vec<(String, String)>, LoadError> {
+fn status_pairs_from_reply(v: &Value) -> Result<Vec<(String, TaskStatus)>, LoadError> {
     if let Some(err) = v.get("error") {
         let message = err.as_str().map_or_else(|| err.to_string(), String::from);
         return Err(LoadError::Protocol(format!("get_statuses: {message}")));
@@ -409,7 +410,7 @@ fn status_pairs_from_reply(v: &Value) -> Result<Vec<(String, String)>, LoadError
     statuses
         .iter()
         .map(|(id, status)| match status.as_str() {
-            Some(status) => Ok((id.clone(), status.to_string())),
+            Some(status) => Ok((id.clone(), TaskStatus::from(status))),
             None => Err(LoadError::Protocol(format!(
                 "get_statuses: task {id} has a non-string status: {status}"
             ))),
@@ -465,11 +466,9 @@ fn task_metadata_from_wire(v: &Value) -> Option<TaskMetadata> {
         .and_then(|t| t.as_str())
         .unwrap_or("")
         .to_string();
-    let status = v
-        .get("status")
-        .and_then(|s| s.as_str())
-        .unwrap_or("")
-        .to_string();
+    // A missing or non-string status is `Unknown("")`, reported by the run's
+    // unknown-status diagnostic.
+    let status = TaskStatus::from(v.get("status").and_then(|s| s.as_str()).unwrap_or(""));
     let metadata = v.get("metadata").cloned().unwrap_or(Value::Null);
 
     let files = metadata
@@ -494,7 +493,7 @@ fn task_metadata_from_wire(v: &Value) -> Option<TaskMetadata> {
         .map(String::from);
     let audit_foundation = metadata.get("audit_foundation").and_then(|p| p.as_bool());
 
-    let done_at = if status == "done" {
+    let done_at = if status.is_done() {
         done_flip_epoch(v, &metadata)
     } else {
         None
@@ -762,7 +761,7 @@ mod tests {
         let tm = task_metadata_from_wire(&v).expect("happy-path wire decode");
         assert_eq!(tm.task_id, "3675");
         assert_eq!(tm.title, "F-infra T-8");
-        assert_eq!(tm.status, "done");
+        assert_eq!(tm.status, TaskStatus::Done);
         assert_eq!(tm.files, vec!["a.rs".to_string(), "b.rs".to_string()]);
         let dp = tm.done_provenance.as_ref().expect("done_provenance present");
         assert_eq!(dp.kind.as_deref(), Some("merged"));
@@ -858,7 +857,7 @@ mod tests {
                 let tm = task_metadata_from_wire(&done_task_wire(updated_at.clone(), metadata))
                     .unwrap_or_else(|| panic!("row dropped ({case})"));
                 assert_eq!(tm.task_id, "7233", "{case}");
-                assert_eq!(tm.status, "done", "{case}");
+                assert_eq!(tm.status, TaskStatus::Done, "{case}");
                 assert_eq!(tm.files, vec!["a.rs".to_string()], "{case}");
                 assert_eq!(tm.done_at, None, "{case}");
             }
@@ -1132,8 +1131,8 @@ mod tests {
             task_statuses_from_reply(&json!({"statuses": {"1": "done", "2": "pending"}}))
                 .expect("a statuses mapping decodes");
         assert_eq!(statuses.len(), 2);
-        assert_eq!(statuses.status("1"), Some("done"));
-        assert_eq!(statuses.status("2"), Some("pending"));
+        assert_eq!(statuses.status("1"), Some(&TaskStatus::Done));
+        assert_eq!(statuses.status("2"), Some(&TaskStatus::Pending));
         assert_eq!(statuses.status("3"), None);
     }
 

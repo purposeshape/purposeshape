@@ -69,7 +69,7 @@ fn done_leaves() -> Vec<TaskMetadata> {
     (5102..=5116)
         .chain([4876])
         .map(|id| TaskMetadata {
-            status: "done".to_string(),
+            status: "done".into(),
             prd: Some(KERNEL_SEAM_CONTRACTS.to_string()),
             ..legacy_meta(&id.to_string())
         })

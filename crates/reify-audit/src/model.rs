@@ -4,6 +4,7 @@ use crate::git_ops::GitOps;
 use crate::kind::{Kind, Layout, Locus, Pattern};
 use crate::jcodemunch_ops::JCodemunchOps;
 use crate::task_rows::{RunsDb, StatusSource};
+use crate::task_status::TaskStatus;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -428,7 +429,8 @@ pub(crate) fn corpus_unexamined(
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TaskMetadata {
     pub task_id: String,
-    pub status: String,
+    /// Parsed once at load; serialises as the raw status text.
+    pub status: TaskStatus,
     pub files: Vec<String>,
     pub done_provenance: Option<DoneProvenance>,
     /// The task's title from Taskmaster `tasks.json`. Used by P2 to downgrade
@@ -762,7 +764,7 @@ mod tests {
         let jc = MockJCodemunchOps::new();
         let task = TaskMetadata {
             task_id: "7".to_string(),
-            status: "done".to_string(),
+            status: "done".into(),
             files: vec![],
             done_provenance: None,
             title: "a task".to_string(),
