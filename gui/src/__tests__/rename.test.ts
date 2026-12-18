@@ -226,7 +226,7 @@ describe('applyWorkspaceEditAcrossFiles', () => {
       },
     };
     const deps = makeDeps();
-    applyWorkspaceEditAcrossFiles(edit, ACTIVE_URI, deps);
+    expect(applyWorkspaceEditAcrossFiles(edit, ACTIVE_URI, deps)).toEqual({ kind: 'applied' });
     expect(deps.applyActive).toHaveBeenCalledOnce();
     expect(deps.applyActive).toHaveBeenCalledWith(ACTIVE_URI, EDIT_A);
     expect(deps.applyOpenInactive).toHaveBeenCalledOnce();
@@ -354,25 +354,6 @@ describe('applyWorkspaceEditAcrossFiles', () => {
     expect(outcome).toEqual({ kind: 'applied' });
     expect(deps.applyActive).toHaveBeenCalledOnce();
     expect(deps.applyActive).toHaveBeenCalledWith(ACTIVE_URI, EDIT_A);
-  });
-
-  it('applies a clean multi-file edit, routing every target', () => {
-    const edit: WorkspaceEdit = {
-      changes: {
-        [ACTIVE_URI]: EDIT_A,
-        [OPEN_URI]: EDIT_B,
-        [CLOSED_URI]: EDIT_C,
-      },
-    };
-    const deps = makeDeps();
-    const outcome = applyWorkspaceEditAcrossFiles(edit, ACTIVE_URI, deps);
-    expect(outcome).toEqual({ kind: 'applied' });
-    expect(deps.applyActive).toHaveBeenCalledOnce();
-    expect(deps.applyActive).toHaveBeenCalledWith(ACTIVE_URI, EDIT_A);
-    expect(deps.applyOpenInactive).toHaveBeenCalledOnce();
-    expect(deps.applyOpenInactive).toHaveBeenCalledWith(OPEN_URI, EDIT_B);
-    expect(deps.applyClosed).toHaveBeenCalledOnce();
-    expect(deps.applyClosed).toHaveBeenCalledWith(CLOSED_URI, EDIT_C);
   });
 
   it('refuses a documentChanges edit with a dirty open-inactive target the same way', () => {
