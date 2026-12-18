@@ -474,20 +474,16 @@ fn the_part_walk_reads_no_constraint_the_part_cannot_affect() {
         "structure def Asm { param u : Length = auto   param v : Length = auto   constraint u \
          >= 1mm   constraint v >= 1mm }\n",
     );
-    for constraints in [read_for(&read, "u")] {
-        assert!(!constraints.is_empty());
+    for (unknown, own) in [("u", 0), ("v", 1)] {
+        let constraints = read_for(&read, unknown);
         assert!(
-            constraints
-                .iter()
-                .all(|at| *at == [PathStep::Constraint(0)]),
-            "u's trials read its own constraint alone: {constraints:?}"
+            !constraints.is_empty()
+                && constraints
+                    .iter()
+                    .all(|at| *at == [PathStep::Constraint(own)]),
+            "{unknown}'s trials read its own constraint alone: {constraints:?}"
         );
     }
-    let for_v = read_for(&read, "v");
-    assert!(
-        !for_v.is_empty() && for_v.iter().all(|at| *at == [PathStep::Constraint(1)]),
-        "v's trials read its own constraint alone: {for_v:?}"
-    );
 }
 
 #[test]
