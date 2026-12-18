@@ -16,6 +16,7 @@ use reify_eval_source::{Argument, BranchCondition, MemberTable, Sense, WrittenAu
 use crate::affect::ProblemRelation;
 use crate::constraint_name::UnknownName;
 use crate::content::{content_of, hash_arguments, hash_table};
+use crate::declarations::CollectionAt;
 use crate::guards::GuardTest;
 use crate::step_map;
 use crate::table_site::TableSite;
@@ -27,6 +28,10 @@ pub(crate) struct Problem {
     pub(crate) objectives: Vec<ProblemObjective>,
     pub(crate) outside: OutsideReads,
     pub(crate) children: Vec<ProblemChild>,
+    /// Each parameter given a call-form argument, in the order given: its
+    /// cell reads its unit's names at the instance's writer, which is where
+    /// a cause it gives is followed (`crate::cause_follow`).
+    pub(crate) read_at_writer: Vec<PathName>,
     /// What its unknowns and inputs can affect, for the arguments and braces
     /// its instance was given (PRD solve-on-the-core 5.3).
     pub(crate) relation: ProblemRelation,
@@ -176,11 +181,12 @@ pub(crate) struct ProblemConstraint {
 /// What a constraint gives: one verdict, or, for a forall block, one
 /// verdict per element of what it ranges over, each a constraint at that
 /// element's step below the block.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) enum ConstraintShape {
     Verdict,
-    /// A forall block over a collection.
-    OverCollection,
+    /// A forall block over a collection: the one at these steps below the
+    /// instance or its writer, where a kind declares every step of it.
+    OverCollection(Option<CollectionAt>),
     /// A forall block over a range, a list or a set of values.
     OverValues,
 }

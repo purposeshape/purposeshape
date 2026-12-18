@@ -211,6 +211,12 @@ pub(crate) fn open_chain(chain: &CallChain) -> Step {
     Step::chain(OPEN, links(chain))
 }
 
+/// Whether `step` is that of an instance a node made or opened, which no
+/// declarer wrote: `/made[c]`, `/open` or `/open[c]`.
+pub(crate) fn is_made_or_opened(step: &Step) -> bool {
+    matches!(step.space(), MADE | OPEN) || *step == open()
+}
+
 /// The core links of `chain`, the one mapping of a made, an opened and an
 /// auto site's chain: a number is a site link, an element an element link.
 fn links(chain: &CallChain) -> impl Iterator<Item = Link> + '_ {
@@ -495,6 +501,12 @@ pub(crate) fn braces_constraint_index(step: &Step) -> Option<u64> {
         (BRACES_CONSTRAINT, StepKey::Index(k)) => Some(*k),
         _ => None,
     }
+}
+
+/// Whether `step` is the step of a constraint, an instance's own or one
+/// written in a sub's braces.
+pub(crate) fn is_constraint(step: &Step) -> bool {
+    constraint_index(step).is_some() || braces_constraint_index(step).is_some()
 }
 
 /// The guard cell `k` among the guards written in a sub's braces, an

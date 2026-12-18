@@ -20,6 +20,10 @@
 //! its form's arm with the comparison in the change that builds the
 //! answer. The words an entry must need for the form are the loader's
 //! (expectation.rs, `Form::required_words`), and that leaf leaves them be.
+//! A form a leaf compares against more than one answer is not one answer's
+//! to meet: `counts` and `ties` rows are compared in `relation_check`
+//! (leaf γ₁, #11836), and `gap` and `affected_by` rows in `gap_check` (leaf
+//! γ₂, #11837).
 
 use reify_eval_instances::{
     AnswerFailure, Class, HostAnswer, InstanceFailure, SolveFailure, Totals, VerdictAnswer,
@@ -93,7 +97,13 @@ pub fn mismatch(form: &Form, answer: &HostAnswer) -> Option<String> {
                  the relation its owner's `problem` carries"
             ));
         }
-        Form::Gap(_) | Form::AffectedBy(_) => return not_yet(Need::GapOrigins.owner()),
+        Form::Gap(_) | Form::AffectedBy(_) => {
+            return Some(format!(
+                "a {form:?} row is not one answer's to meet: gap_check compares it against \
+                 where the host finds the gap starts, or the relation of the instance holding \
+                 its place"
+            ));
+        }
         Form::Groups(_) => return not_yet(Need::Groups.owner()),
         Form::Measure(_) => return not_yet(Need::Measure.owner()),
         Form::Report(_) | Form::CountsFailure(_) | Form::Check(_) => {
@@ -265,6 +275,26 @@ mod tests {
             (r#"not_identical_to = "Asm.d""#, "#12085"),
         ] {
             names_leaf(&form(body), leaf);
+        }
+    }
+
+    /// Leaf γ₂ (#11837) compares a `gap` row against `Host::gap` and an
+    /// `affected_by` row against the relation, in `gap_check`, as
+    /// `relation_check` compares `counts` and `ties`: neither is one
+    /// answer's to meet.
+    #[test]
+    fn a_gap_or_affected_by_row_is_compared_elsewhere_not_by_one_answer() {
+        for body in [
+            r#"gap = { starts_at = ["Asm.load"] }"#,
+            r#"affected_by = ["Asm.t"]"#,
+        ] {
+            let message = mismatch(&form(body), &HostAnswer::Present)
+                .unwrap_or_else(|| panic!("one answer never meets {body}"));
+            assert!(
+                message.contains("not one answer's to meet"),
+                "{body}: {message}"
+            );
+            assert!(!message.contains("compares this form"), "{body}: {message}");
         }
     }
 
