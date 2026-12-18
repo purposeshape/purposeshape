@@ -60,6 +60,7 @@ tests/infra/test_no_shared_tmp_python_helpers.py    tests/infra/test_no_shared_t
 tests/infra/test_skill_coverage_records.py    tests/infra/test_skill_coverage_records.sh
 .claude/skills/eval-core-store-validity/coverage.toml    tests/infra/test_skill_coverage_records.sh
 .claude/skills/eval-core-released-once/coverage.toml    tests/infra/test_skill_coverage_records.sh
+.claude/skills/eval-core-trial-truth/coverage.toml    tests/infra/test_skill_coverage_records.sh
 # Task 10333: the selective-infra leaf fixture builders; an edit selects every suite that imports them.
 tests/infra/selective_infra_leaf_fixture.py    tests/infra/test_verify_selective_infra_*.sh
 # Task 10333: the selective-infra member-exit record's assertions live in its .py.
