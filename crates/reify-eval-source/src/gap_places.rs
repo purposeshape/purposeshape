@@ -1,2 +1,93 @@
+//! Where an undetermined verdict's cause can start, and what can affect
+//! each such place (PRD 5.3, leaf γ₂ #11837; specification 1, "Cause"): a
+//! named member, by its value and whether it is present; an element of a
+//! list collection read by index, whichever index, since a relation from
+//! source cannot know which one a trial reads, so it answers through the
+//! collection's count and presence; a constraint's own operation (a
+//! division by zero); and an `auto` site. A braces table lists only its
+//! constraints' places: its other members are the writer's text, which the
+//! settled closures do not name.
+//!
+//! Each place's sources come from the settled closures, never a value, and
+//! are extended for the table's own unknowns by what each one's solve is
+//! given, so that a reader above composes through inputs alone
+//! (specification 2.1, a cause that is another unknown). Where the pass
+//! cannot tell, the place is affected: a constraint with no unit gives
+//! every source of its table.
+//!
+//! A layer above [`crate::affect_closures`], which it only reads.
+
+use crate::affect_closures::AffectClosures;
+use crate::affect_sources::{Sources, ordered};
+use crate::member_table::{CollectionMember, MemberTable};
+use crate::table_affects::{GapPlace, PlaceAffects, Source};
+use crate::table_walk::{Frame, walk};
+
+/// Each place of `table`, standing in `frame`, where an undetermined
+/// verdict's cause can start, with the sources that can affect it, listed
+/// in `order`: the named members and list collections' elements in walk
+/// order, then the constraints by number, then the `auto` sites of
+/// `order`.
+pub(crate) fn places<'d>(
+    closures: &AffectClosures<'d>,
+    frame: Frame<'d>,
+    table: &'d MemberTable,
+    order: &[Source],
+) -> Vec<PlaceAffects> {
+    let mut found: Vec<(GapPlace, Sources)> = Vec::new();
+    if frame.writer.is_none() {
+        found.extend(member_places(closures, frame, table));
+    }
+    let constraints = closures.table_constraints(frame, table, None);
+    found.extend(
+        (0u64..)
+            .zip(constraints)
+            .map(|(k, sources)| (GapPlace::Constraint(k), sources)),
+    );
+    if frame.writer.is_none() {
+        found.extend(order.iter().filter_map(|source| match source {
+            Source::Auto(site) => Some((
+                GapPlace::Auto(site.clone()),
+                Sources::from([source.clone()]),
+            )),
+            Source::Member(_) | Source::Writer(_) => None,
+        }));
+    }
+    found
+        .into_iter()
+        .map(|(place, sources)| PlaceAffects {
+            place,
+            sources: ordered(&closures.through_solves(frame.instance, &sources), order),
+        })
+        .collect()
+}
+
+/// Each named member of `table`, its guarded declarations included, once,
+/// and after a list collection the place of its elements.
+fn member_places<'d>(
+    closures: &AffectClosures<'d>,
+    frame: Frame<'d>,
+    table: &'d MemberTable,
+) -> Vec<(GapPlace, Sources)> {
+    let mut found: Vec<(GapPlace, Sources)> = Vec::new();
+    walk(table, &mut Vec::new(), &mut |member, _| {
+        let Some(name) = &member.name else {
+            return;
+        };
+        let place = GapPlace::Member(name.clone());
+        if found.iter().any(|(held, _)| held == &place) {
+            return;
+        }
+        found.push((place, closures.member_sources(frame.instance, name)));
+        if let Some(CollectionMember::List) = &member.collection {
+            found.push((
+                GapPlace::Element(name.clone()),
+                closures.element_sources(frame.instance, name),
+            ));
+        }
+    });
+    found
+}
+
 #[cfg(test)]
 mod tests;

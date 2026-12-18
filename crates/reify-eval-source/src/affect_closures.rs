@@ -457,6 +457,27 @@ impl<'d> AffectClosures<'d> {
         lifted
     }
 
+    /// What can affect the named member `name` of `definition`: its value
+    /// and whether it is present; a sub's or a collection's, whether it
+    /// exists and its count.
+    pub(crate) fn member_sources(&self, definition: &Definition, name: &PathName) -> Sources {
+        let closures = self.closures(&definition.name);
+        let mut sources = closures.members.get(name).cloned().unwrap_or_default();
+        sources.extend(closures.presence.get(name).into_iter().flatten().cloned());
+        sources
+    }
+
+    /// What can affect whether an element of the list collection `name` of
+    /// `definition` exists, whichever index is read: the collection's
+    /// presence and its count.
+    pub(crate) fn element_sources(&self, definition: &Definition, name: &PathName) -> Sources {
+        self.closures(&definition.name)
+            .presence
+            .get(name)
+            .cloned()
+            .unwrap_or_default()
+    }
+
     /// `read`, in `target`'s terms, with each unknown of `target` it holds
     /// followed through the solve that decides it, in the pass that follows
     /// solves.

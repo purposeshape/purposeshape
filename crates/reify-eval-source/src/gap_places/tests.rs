@@ -104,7 +104,10 @@ const BEAM: &str = "structure def Beam { param len : Length   param k : Length =
 fn a_let_is_affected_by_what_it_reads() {
     let output = accepted(BRACKET_LET);
     let bracket = affects(&output, "BracketLet");
-    assert_eq!(sources_of(bracket, &member("stress")), named(&["t", "load"]));
+    assert_eq!(
+        sources_of(bracket, &member("stress")),
+        named(&["t", "load"])
+    );
     assert_eq!(sources_of(bracket, &member("load")), named(&["load"]));
     assert_eq!(sources_of(bracket, &member("t")), named(&["t", "load"]));
     assert_eq!(
@@ -157,18 +160,24 @@ fn an_unknowns_place_carries_what_its_solve_is_given() {
     assert_eq!(sources_of(beam, &member("len")), named(&["len"]));
 }
 
-/// A constraint with no unit (one in an alternative where none is built)
-/// gives every source of its table: where the pass cannot tell, an unknown
-/// can affect the place.
+/// A constraint with no unit (one not typed `Bool`, which the output keeps
+/// in its table with no unit, and reports) gives every source of its table:
+/// where the pass cannot tell, an unknown can affect the place.
 #[test]
 fn a_constraint_with_no_unit_gives_every_source() {
-    let output = accepted(
-        "structure def Asm { param x : Length = 2mm   param y : Length = 1mm   \
-         param z : Length = 0mm   \
-         where x > 1mm { constraint y >= 1mm } else { constraint y <= 5mm } }\n",
+    let source = "structure def Asm { param x : Length = 2mm   param y : Length = 1mm   \
+                  param z : Length = 0mm   constraint x >= 1mm   constraint y + 1mm }\n";
+    let output = compile_entry(Path::new("places.ri"), source)
+        .unwrap_or_else(|refusal| panic!("the source was refused: {refusal:?}"));
+    assert!(
+        output
+            .diagnostics
+            .iter()
+            .any(|d| d.severity == Severity::Error),
+        "a constraint not typed `Bool` is reported"
     );
     let asm = affects(&output, "Asm");
-    assert_eq!(sources_of(asm, &GapPlace::Constraint(0)), named(&["x", "y"]));
+    assert_eq!(sources_of(asm, &GapPlace::Constraint(0)), named(&["x"]));
     assert_eq!(
         sources_of(asm, &GapPlace::Constraint(1)),
         named(&["x", "y", "z"])

@@ -47,6 +47,12 @@ pub struct TableAffects {
     /// constraint of the braces it writes reads, reads of unknowns (PRD 5.3,
     /// for the report of a loop). A definition's table only.
     pub arguments: Vec<ArgumentReads>,
+    /// Each place where an undetermined verdict's cause can start, with the
+    /// sources that can affect it (leaf γ₂ #11837, [`crate::gap_places`]):
+    /// a definition's table lists its named members, its list collections'
+    /// elements, its constraints and its `auto` sites; a braces table its
+    /// constraints alone.
+    pub places: Vec<PlaceAffects>,
 }
 
 impl TableAffects {
@@ -58,6 +64,14 @@ impl TableAffects {
             .map(|held| &held.reach)
     }
 
+    /// The sources that can affect `place`, where the table lists it.
+    pub fn place(&self, place: &GapPlace) -> Option<&[Source]> {
+        self.places
+            .iter()
+            .find(|held| &held.place == place)
+            .map(|held| held.sources.as_slice())
+    }
+
     /// The sources that can affect the guard numbered `index`.
     pub fn guard(&self, index: u64) -> Option<&[Source]> {
         self.guards
@@ -65,6 +79,29 @@ impl TableAffects {
             .find(|guard| guard.index == index)
             .map(|guard| guard.sources.as_slice())
     }
+}
+
+/// A place where an undetermined verdict's cause can start, and the
+/// sources that can affect it, in the table's order of sources.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct PlaceAffects {
+    pub place: GapPlace,
+    pub sources: Vec<Source>,
+}
+
+/// Where an undetermined verdict's cause can start, in a table's terms.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum GapPlace {
+    /// A named member: its value, and whether it is present.
+    Member(PathName),
+    /// An element of the list collection `name` read by index, whichever
+    /// index: whether it exists.
+    Element(PathName),
+    /// The own operation of the constraint numbered `k` among the table's
+    /// constraints (a braces table's: among its braces').
+    Constraint(u64),
+    /// An unknown with no name of its own, at its site.
+    Auto(AutoSite),
 }
 
 /// The tie classes of the inputs of one instance below.
