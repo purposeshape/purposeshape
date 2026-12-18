@@ -928,3 +928,107 @@ fn cross_entity_aggregate_folds_via_fixpoint() {
 // `cross_entity_aggregate_folds_via_fixpoint` above, which pins the
 // (compilable, forward-declared) cross-entity aggregate fold this pass
 // exists for.
+
+// ── a user-declared name beside an inline query (finding fk-5614064dc90d) ───
+//
+// A user may name a member `__geoq_0`: the identifier grammar admits it and no
+// reserved-name rule forbids it. Beside an inline query in the same body, the
+// hoist once minted the very same `__geoq_0` for the measurement sphere, so
+// `w = volume(__geoq_0)` silently read the sphere (5.236e-7 m^3) instead of the
+// user's 10mm box (1e-6 m^3), and the user's box, flagged query-only by name,
+// was dropped from export. Asserted in BOTH declaration orders.
+
+const USER_GEOQ_NAME_BESIDE_INLINE_QUERY_USER_FIRST: &str = r#"
+structure def S {
+    let __geoq_0 = box(10mm, 10mm, 10mm)
+    let v = volume(sphere(5mm))
+    let w = volume(__geoq_0)
+}
+"#;
+
+const USER_GEOQ_NAME_BESIDE_INLINE_QUERY_QUERY_FIRST: &str = r#"
+structure def S {
+    let v = volume(sphere(5mm))
+    let __geoq_0 = box(10mm, 10mm, 10mm)
+    let w = volume(__geoq_0)
+}
+"#;
+
+/// Build `source` to STL and assert `S.w` is the user's 10mm box volume,
+/// `S.v` is the inline sphere volume, and the exported mesh is the 12-facet
+/// box: the user's `__geoq_0` stays the product body.
+fn assert_user_geoq_name_keeps_its_box(source: &str, label: &str) {
+    let compiled = parse_and_compile_with_stdlib(source);
+    assert!(
+        errors_only(&compiled).is_empty(),
+        "{label}: fixture should compile clean, got:\n{:#?}",
+        errors_only(&compiled)
+    );
+    if !reify_kernel_occt::OCCT_AVAILABLE {
+        eprintln!("skipping real-OCCT assertions: OCCT not available");
+        return;
+    }
+
+    let checker = SimpleConstraintChecker;
+    let mut planner = reify_geometry::SingleKernelHolder::new();
+    planner.register_kernel(Box::new(reify_kernel_occt::OcctKernelHandle::spawn()));
+    let mut engine = reify_eval::Engine::new(
+        reify_eval::SolverPosture::SolverFree,
+        Box::new(checker),
+        Some(Box::new(planner)),
+    );
+    let result = engine.build(&compiled, ExportFormat::Stl);
+
+    // `w` reads the user's box: 0.010³ m³.
+    assert_scalar_rel(
+        result.values.get(&ValueCellId::new("S", "w")),
+        DimensionVector::VOLUME,
+        1.0e-6,
+        &format!("{label}: S.w = volume(__geoq_0) must be the user's 10mm box"),
+    );
+    // `v` reads the hoisted sphere: (4/3)·π·0.005³ m³.
+    let sphere_v = (4.0 / 3.0) * std::f64::consts::PI * 0.005_f64.powi(3);
+    assert_scalar_rel(
+        result.values.get(&ValueCellId::new("S", "v")),
+        DimensionVector::VOLUME,
+        sphere_v,
+        &format!("{label}: S.v = volume(sphere(5mm)) inline"),
+    );
+
+    let errors: Vec<_> = result
+        .diagnostics
+        .iter()
+        .filter(|d| d.severity == reify_core::Severity::Error)
+        .collect();
+    assert!(
+        errors.is_empty(),
+        "{label}: build should emit no error diagnostics, got: {errors:#?}"
+    );
+    let bytes = result
+        .geometry_output
+        .as_ref()
+        .unwrap_or_else(|| panic!("{label}: expected STL geometry output for the user's box"));
+    let facets = binary_stl_triangle_count(bytes)
+        .unwrap_or_else(|| panic!("{label}: STL payload too short ({} bytes)", bytes.len()));
+    assert_eq!(
+        facets, 12,
+        "{label}: exported mesh should be the user's 12-facet 10mm box `__geoq_0`; \
+         {facets} facets means the hoisted sphere displaced it or it was dropped as query-only"
+    );
+}
+
+#[test]
+fn user_geoq_name_beside_inline_query_keeps_its_box_declared_first() {
+    assert_user_geoq_name_keeps_its_box(
+        USER_GEOQ_NAME_BESIDE_INLINE_QUERY_USER_FIRST,
+        "user let first",
+    );
+}
+
+#[test]
+fn user_geoq_name_beside_inline_query_keeps_its_box_declared_after_query() {
+    assert_user_geoq_name_keeps_its_box(
+        USER_GEOQ_NAME_BESIDE_INLINE_QUERY_QUERY_FIRST,
+        "query first",
+    );
+}
