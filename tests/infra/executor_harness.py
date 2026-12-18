@@ -13,8 +13,9 @@ run_both runs a scenario through the scripts/verify.sh shim as an executable, th
 so a ledger or TMPDIR one side writes is never the other's input: the root
 holds a private TMPDIR, semaphore lock, ledger dir, sweep ledger, PSI
 dispatch file, stub log, stub env file and every --confirm-failed path (the
-log, the JUnit report, each profile's manifest and sidecar, and the gui
-vitest record and its event stream). Inputs both sides
+log, the JUnit report, each profile's manifest and sidecar, the gui
+vitest record and its event stream, the confirm's outcome record and the
+detect record a recording test run leaves). Inputs both sides
 read (a pressure file, a recorded manifest) come from the scenario's setup,
 under one directory shared by both sides. verify.py alone runs through run_py
 the same way; with merged=True a side's two streams are one capture, as
@@ -33,7 +34,10 @@ sidecar: the knob naming one and where a run under a root keeps it.
 plant_recording writes one profile's manifest and sidecar in the inputs, as
 a recording run leaves them. confirm_state is the setup of a --confirm-failed
 run: a planted recording of one profile (debug unless named) and a nextest
-stub reporting two failures. nextest_reports_red_in reports those two
+stub reporting two failures (nextest_reports_two_failures, one report of
+nextest_reports, which plants any report and exit status). combined runs
+several setups as one. outcome_record is the confirm's outcome record on
+HEAD's tree, and answer_of its stdout. nextest_reports_red_in reports those two
 failures in one profile's pass alone, and an all-pass report, or a failed
 build, in the other's. nextest_reports_per_pass plants, in every pass, an
 all-pass report of that pass's own testcase count (junit_of).
@@ -109,6 +113,8 @@ CONFIRM_LOG = "confirm.log"
 CONFIRM_JUNIT = "junit/reify-confirm.xml"
 GUI_RECORD = "confirm-record-gui.json"
 GUI_EVENTS = "confirm-events-gui.jsonl"
+CONFIRM_OUTCOME = "confirm-outcome.json"
+DETECT_RECORD = "confirm-detect.json"
 
 Setup = Callable[[Path], Mapping[str, str | None] | None]
 
@@ -187,6 +193,16 @@ class Side:
         """The REIFY_VERIFY_CONFIRM_RECORD_GUI this side's recording run wrote, unless the scenario names another."""
         return self.root / GUI_RECORD
 
+    @property
+    def confirm_outcome(self) -> Path:
+        """The REIFY_VERIFY_CONFIRM_OUTCOME this side's --confirm-failed run wrote, unless the scenario names another."""
+        return self.root / CONFIRM_OUTCOME
+
+    @property
+    def detect_record(self) -> Path:
+        """The REIFY_VERIFY_CONFIRM_DETECT_RECORD this side's recording run wrote, unless the scenario names another."""
+        return self.root / DETECT_RECORD
+
 
 @dataclass(frozen=True)
 class Pair:
@@ -213,6 +229,8 @@ def scenario_env(root: Path, overrides: Mapping[str, str | None]) -> dict:
         **{kind.knob(profile): str(kind.under(root, profile)) for kind in ConfirmFile for profile in PROFILES},
         REIFY_VERIFY_CONFIRM_RECORD_GUI=str(root / GUI_RECORD),
         REIFY_VERIFY_CONFIRM_EVENTS_GUI=str(root / GUI_EVENTS),
+        REIFY_VERIFY_CONFIRM_OUTCOME=str(root / CONFIRM_OUTCOME),
+        REIFY_VERIFY_CONFIRM_DETECT_RECORD=str(root / DETECT_RECORD),
         **ADMISSION_OFF,
         **{knob: str(unpinned / knob.lower()) for knob in JOBSERVER_FIFO_KNOBS},
     )
@@ -817,26 +835,40 @@ TWO_FAILURES_JUNIT = (
 )
 
 
+def nextest_reports(report: str, rc: int, printed: tuple[str, ...] = ()) -> Setup:
+    """A setup making the farm's `cargo nextest run` print each line of `printed` on both streams,
+    plant `report` at REIFY_VERIFY_CONFIRM_JUNIT, and exit `rc`."""
+
+    def setup(inputs: Path) -> dict[str, str]:
+        planted = inputs / "nextest-report.xml"
+        planted.write_text(report, encoding="utf-8")
+        lines = "".join(
+            f"printf '%s\\n' {shlex.quote(line)}\nprintf '%s\\n' {shlex.quote(line)} >&2\n" for line in printed
+        )
+        stub = inputs / "nextest-run"
+        write_stub(
+            stub,
+            lines
+            + 'mkdir -p "$(dirname "$REIFY_VERIFY_CONFIRM_JUNIT")"\n'
+            + f'cp {shlex.quote(str(planted))} "$REIFY_VERIFY_CONFIRM_JUNIT"\n'
+            + f"exit {rc}\n",
+        )
+        return {cargo_knob("nextest", "EXEC"): str(stub)}
+
+    return setup
+
+
+TWO_FAILURES_PRINTED = (
+    f"        PASS [   0.010s] junitprobe {NOW_PASSES}",
+    *(f"        FAIL [   0.011s] junitprobe {name}" for name in STILL_FAILING),
+    CONFIRM_SUMMARY,
+)
+
+
 def nextest_reports_two_failures(inputs: Path) -> dict[str, str]:
     """A setup making the farm's `cargo nextest run` print per-test and Summary lines on both
     streams, plant TWO_FAILURES_JUNIT at REIFY_VERIFY_CONFIRM_JUNIT, and exit 100."""
-    report = inputs / "two-failures.xml"
-    report.write_text(TWO_FAILURES_JUNIT, encoding="utf-8")
-    lines = (
-        f"        PASS [   0.010s] junitprobe {NOW_PASSES}",
-        *(f"        FAIL [   0.011s] junitprobe {name}" for name in STILL_FAILING),
-        CONFIRM_SUMMARY,
-    )
-    printed = "".join(f"printf '%s\\n' {shlex.quote(line)}\nprintf '%s\\n' {shlex.quote(line)} >&2\n" for line in lines)
-    stub = inputs / "nextest-run"
-    write_stub(
-        stub,
-        printed
-        + 'mkdir -p "$(dirname "$REIFY_VERIFY_CONFIRM_JUNIT")"\n'
-        + f'cp {shlex.quote(str(report))} "$REIFY_VERIFY_CONFIRM_JUNIT"\n'
-        + "exit 100\n",
-    )
-    return {cargo_knob("nextest", "EXEC"): str(stub)}
+    return nextest_reports(TWO_FAILURES_JUNIT, 100, TWO_FAILURES_PRINTED)(inputs)
 
 
 ALL_PASS_JUNIT = (
@@ -928,6 +960,34 @@ def nextest_reports_per_pass(passed: Mapping[str, int]) -> Setup:
 def head_tree(clone: Clone | None = None) -> str:
     """`git rev-parse HEAD:` in the clone: the tree a confirm run pins its manifest to."""
     return (the_clone() if clone is None else clone).git("rev-parse", "HEAD:")
+
+
+def combined(*setups: Setup) -> Setup:
+    """A setup running each of `setups` in order on the same inputs; their knobs merged, a later one's
+    winning."""
+
+    def setup(inputs: Path) -> dict[str, str]:
+        env: dict[str, str] = {}
+        for each in setups:
+            env.update(each(inputs) or {})
+        return env
+
+    return setup
+
+
+def outcome_record(reproduced=(), cleared=(), inconclusive=()) -> dict:
+    """The outcome record (REIFY_VERIFY_CONFIRM_OUTCOME) of a confirm on head_tree(), each list sorted."""
+    return {
+        "tree_oid": head_tree(),
+        "reproduced": sorted(reproduced),
+        "cleared": sorted(cleared),
+        "inconclusive": sorted(inconclusive),
+    }
+
+
+def answer_of(*ids: str) -> str:
+    """The stdout of a confirm whose answer is `ids`: sorted, one per line."""
+    return "".join(f"{each}\n" for each in sorted(ids))
 
 
 def plant_recording(

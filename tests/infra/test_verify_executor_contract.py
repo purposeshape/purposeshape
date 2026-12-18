@@ -1132,8 +1132,12 @@ class TestConfirmPurity(unittest.TestCase):
             f"{OTHER_TREE}, but HEAD's tree is now {head_tree()}\n",
         )
 
-    def test_no_manifest_prints_nothing(self):
-        self.assertEqual(self.merged("no manifest"), (0, ""), self.log("no manifest"))
+    def test_no_manifest_and_no_detect_record_refuses(self):
+        returncode, output = self.merged("no manifest")
+        self.assertEqual(returncode, 64, self.log("no manifest"))
+        lines = output.splitlines()
+        self.assertEqual(len(lines), 1, output)
+        self.assertTrue(lines[0].startswith("verify.sh: ERROR — confirm refused: "), lines[0])
 
     def test_a_generator_refusal_refuses_with_no_report(self):
         returncode, output = self.merged("generator refuses")

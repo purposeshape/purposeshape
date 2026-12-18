@@ -552,10 +552,13 @@ assert "D10 (B11): the fail-fast recording still propagates its own exit code (1
 # stderr and exits 64, so every confirmation call the lane makes fails.
 #
 # E1/E4 run the real entry point with a `timeout` guard. The flag's own code
-# path must return promptly on a vacuous manifest (nothing recorded → nothing
-# to confirm), so a hang here is itself the failure: without the guard a
-# regression that let --confirm-failed fall through to a real test run would
-# stall this suite for hours instead of reporting.
+# path must return promptly on a vacuous manifest: nothing recorded and no
+# detect record, which the confirm runner refuses by name (task 12226) rather
+# than running anything. A hang here is itself the failure: without the guard
+# a regression that let --confirm-failed fall through to a real test run would
+# stall this suite for hours instead of reporting. Since that refusal also
+# exits 64, E1/E5 tell "the confirm runner answered" from "the argument parser
+# rejected the flag" by the runner's own `confirm refused:` line.
 # ===========================================================================
 echo ""
 echo "--- Section E (leaf γ): --confirm-failed flag surface ---"
@@ -570,16 +573,25 @@ run_verify() {
 
 # Point the confirm state at an empty scratch dir so these invocations resolve
 # a vacuous (absent) manifest and return immediately without running anything.
+# Every later confirm call (Sections E-H) inherits these, so the gui record and
+# its event stream, the detect record and the outcome record are scratch paths
+# too: none of these calls reads or writes the lane's own target/.
 export REIFY_VERIFY_CONFIRM_MANIFEST_DEBUG="$WORK/absent-debug.txt"
 export REIFY_VERIFY_CONFIRM_MANIFEST_RELEASE="$WORK/absent-release.txt"
 export REIFY_VERIFY_CONFIRM_SIDECAR_DEBUG="$WORK/absent-debug.json"
 export REIFY_VERIFY_CONFIRM_SIDECAR_RELEASE="$WORK/absent-release.json"
 export REIFY_VERIFY_CONFIRM_JUNIT="$WORK/absent-junit.xml"
+export REIFY_VERIFY_CONFIRM_RECORD_GUI="$WORK/absent-gui.json"
+export REIFY_VERIFY_CONFIRM_EVENTS_GUI="$WORK/absent-gui-events.jsonl"
+export REIFY_VERIFY_CONFIRM_DETECT_RECORD="$WORK/absent-detect.json"
+export REIFY_VERIFY_CONFIRM_OUTCOME="$WORK/confirm-outcome.json"
+
+CONFIRM_REFUSED='verify.sh: ERROR — confirm refused: '
 
 run_verify 120 test --confirm-failed
-assert "E1: 'verify.sh test --confirm-failed' is ACCEPTED (does not exit 64 — the live lane defect)" \
-    bash -c '[ "$1" -ne 64 ]' \
-    _ "$V_RC"
+assert "E1: 'verify.sh test --confirm-failed' is ACCEPTED — the confirm runner answers (its 'confirm refused:' line for nothing recorded), not the argument parser" \
+    bash -c 'printf "%s\n" "$1" | grep -qF -- "$2"' \
+    _ "$V_OUT" "$CONFIRM_REFUSED"
 
 assert "E2: 'test --confirm-failed' output contains no 'unknown argument'" \
     bash -c '! printf "%s\n" "$1" | grep -q "unknown argument"' \
@@ -594,9 +606,9 @@ assert "E4: 'test --confirm-failed' returned promptly (not killed by the 120s gu
     _ "$V_RC"
 
 run_verify 120 all --confirm-failed
-assert "E5: 'verify.sh all --confirm-failed' is ACCEPTED (valid for action in {test, all})" \
-    bash -c '[ "$1" -ne 64 ]' \
-    _ "$V_RC"
+assert "E5: 'verify.sh all --confirm-failed' is ACCEPTED (valid for action in {test, all}) — the confirm runner answers" \
+    bash -c 'printf "%s\n" "$1" | grep -qF -- "$2"' \
+    _ "$V_OUT" "$CONFIRM_REFUSED"
 
 # The flag narrows a previously-recorded TEST failure set, so it is meaningless
 # for the single-pass lint/typecheck actions. Rejected in the same strict style
@@ -642,6 +654,11 @@ assert "E9b: that refusal says so on a 'verify.sh: ERROR' line naming the confli
 # progress line, an ionice WARNING, a `retry refused:` diagnostic, the closing
 # `all checks passed` tail — is a line dark-factory would file a fix task
 # against.
+#
+# B5/B6 as amended by #12226: with no id recorded, an empty answer would claim
+# a green detect run nobody checked. These calls carry no detect record (the
+# Section E export points it at an absent scratch path), so the confirm
+# refuses with its one ERROR line, exit 64.
 # ===========================================================================
 echo ""
 echo "--- Section F (leaf γ): the confirm run's output contract (B2-B6, B9) ---"
@@ -702,24 +719,24 @@ assert_output_purity() {
         _ "$CF_OUT"
 }
 
-# --- B5: no manifest at all ---
+# --- B5: no manifest at all, and no detect record ---
 rm -f "$CONFIRM_MANIFEST" "$CONFIRM_SIDECAR"
 run_confirm "$FIX/a-two-failures.xml"
-assert "F1 (B5): an ABSENT manifest yields ZERO bytes of merged output" \
-    bash -c '[ -z "$(printf "%s" "$1" | tr -d "[:space:]")" ]' \
+assert "F1 (B5): an ABSENT manifest with no detect record yields EXACTLY ONE 'verify.sh: ERROR' line" \
+    bash -c '[ "$(printf "%s\n" "$1" | grep -c .)" -eq 1 ] && printf "%s\n" "$1" | grep -qE "^verify\.sh: ERROR\b"' \
     _ "$CF_OUT"
-assert "F2 (B5): an ABSENT manifest exits 0" \
-    test "$CF_RC" -eq 0
+assert "F2 (B5): an ABSENT manifest with no detect record exits 64" \
+    test "$CF_RC" -eq 64
 assert_output_purity "B5"
 
-# --- B6: an empty manifest (a recording that found zero failures) ---
+# --- B6: an empty manifest (a recording that found zero failures), and no detect record ---
 write_confirm_state "" "$CONFIRM_TREE_OID"
 run_confirm "$FIX/a-two-failures.xml"
-assert "F3 (B6): an EMPTY manifest yields ZERO bytes of merged output (same observable as B5, deliberately)" \
-    bash -c '[ -z "$(printf "%s" "$1" | tr -d "[:space:]")" ]' \
+assert "F3 (B6): an EMPTY manifest with no detect record yields EXACTLY ONE 'verify.sh: ERROR' line (same observable as B5, deliberately)" \
+    bash -c '[ "$(printf "%s\n" "$1" | grep -c .)" -eq 1 ] && printf "%s\n" "$1" | grep -qE "^verify\.sh: ERROR\b"' \
     _ "$CF_OUT"
-assert "F4 (B6): an EMPTY manifest exits 0" \
-    test "$CF_RC" -eq 0
+assert "F4 (B6): an EMPTY manifest with no detect record exits 64" \
+    test "$CF_RC" -eq 64
 assert_output_purity "B6"
 
 # --- B2: 2 recorded, both still fail ---
