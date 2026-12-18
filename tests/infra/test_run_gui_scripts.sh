@@ -97,6 +97,19 @@ _rgs_shows_log_on_fail() {
 export DISPLAY=:99
 unset WAYLAND_DISPLAY
 
+# Hermetic canon axis (#12477). canon_run picks the first non-trampoline cargo
+# AFTER a trampoline on PATH, so a fixture's bin/cargo ahead of an inherited
+# reify-canon trampoline (CANON's scripts/canon-bin, an installed
+# ~/.local/share/reify-canon/bin) is skipped and a real cargo runs there
+# (scripts/canon_run.py resolve_real_cargo). Drop every trampoline once, here.
+# Assign before export: `export PATH="$(...)"` would mask a helper failure.
+_rgs_path=$(_rgs_drop_canon_trampolines "$PATH") || {
+    echo "ERROR: cannot compute a PATH free of reify-canon cargo trampolines (_rgs_drop_canon_trampolines)"
+    exit 1
+}
+export PATH="$_rgs_path"
+unset _rgs_path
+
 echo "=== run-gui.sh launcher tests ==="
 
 echo ""
