@@ -48,7 +48,8 @@ fn gap_origins_relation_of_the_corpus() {
             continue;
         }
         let file = entry_file(entry).unwrap_or_else(|| panic!("{} has one entry file", entry.id));
-        let output = compiled(entry, file, &file.text).unwrap_or_else(|problem| panic!("{problem}"));
+        let output =
+            compiled(entry, file, &file.text).unwrap_or_else(|problem| panic!("{problem}"));
         let paths: Vec<&InstancePath> = entry
             .record
             .expect
@@ -77,7 +78,11 @@ fn gap_origins_relation_of_the_corpus() {
                 Some(why) => missed.push(format!("{}: `{at}`: {why}", entry.id)),
             }
         }
-        assert!(host.take_reports().is_empty(), "{}: the core reports no fault of itself", entry.id);
+        assert!(
+            host.take_reports().is_empty(),
+            "{}: the core reports no fault of itself",
+            entry.id
+        );
     }
     assert!(
         missed.is_empty(),
@@ -116,8 +121,8 @@ fn gap_rows_are_compared_against_the_host() {
     let stress = path("B/constraint[0]");
     let answer = host.gap(&loaded, &stress);
     assert_eq!(gap_mismatch(&stress, &gap_row(&["B.load"]), &answer), None);
-    let missed = gap_mismatch(&stress, &gap_row(&["B.t"]), &answer)
-        .expect("a row naming `B.t` is missed");
+    let missed =
+        gap_mismatch(&stress, &gap_row(&["B.t"]), &answer).expect("a row naming `B.t` is missed");
     assert!(
         missed.contains("B.t") && missed.contains("B.load"),
         "the miss names both lists: {missed}"

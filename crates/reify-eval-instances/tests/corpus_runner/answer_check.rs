@@ -20,6 +20,10 @@
 //! its form's arm with the comparison in the change that builds the
 //! answer. The words an entry must need for the form are the loader's
 //! (expectation.rs, `Form::required_words`), and that leaf leaves them be.
+//! A form a leaf compares against more than one answer is not one answer's
+//! to meet: `counts` and `ties` rows are compared in `relation_check`
+//! (leaf γ₁, #11836), and `gap` and `affected_by` rows in `gap_check` (leaf
+//! γ₂, #11837).
 
 use reify_eval_instances::{
     AnswerFailure, Class, HostAnswer, InstanceFailure, SolveFailure, Totals, VerdictAnswer,
@@ -93,7 +97,13 @@ pub fn mismatch(form: &Form, answer: &HostAnswer) -> Option<String> {
                  the relation its owner's `problem` carries"
             ));
         }
-        Form::Gap(_) | Form::AffectedBy(_) => return not_yet(Need::GapOrigins.owner()),
+        Form::Gap(_) | Form::AffectedBy(_) => {
+            return Some(format!(
+                "a {form:?} row is not one answer's to meet: gap_check compares it against \
+                 where the host finds the gap starts, or the relation of the instance holding \
+                 its place"
+            ));
+        }
         Form::Groups(_) => return not_yet(Need::Groups.owner()),
         Form::Measure(_) => return not_yet(Need::Measure.owner()),
         Form::Report(_) | Form::CountsFailure(_) | Form::Check(_) => {
