@@ -6,13 +6,26 @@ import type { MeshData } from '../../types';
 import { createViewportStore } from '../../stores/viewportStore';
 import type { ViewportState } from '../../stores/viewportStore';
 import { createFeaModeStore } from '../../stores/feaModeStore';
+// Static import of the subject: see docs/notes/gui-vitest-shared-workers.md (Rules for gui test authors).
+import { DualViewport } from '../../viewport/DualViewport';
+
+// ── Mock capture state ───────────────────────────────────────────────────────
+// Held in vi.hoisted so the maps are initialised before the hoisted vi.mock
+// factories that close over them.
+const {
+  // Capture rendered instances by viewportId so we can assert mesh sources.
+  capturedViewportPropsByid,
+  // Capture inner ref fns by viewportId so ref-forwarding tests can inspect them.
+  capturedInnerFnsByViewportId,
+  // Capture Splitter props keyed by data-testid so tests can invoke onResize etc.
+  capturedSplitterPropsByTestId,
+} = vi.hoisted(() => ({
+  capturedViewportPropsByid: {} as Record<string, any>,
+  capturedInnerFnsByViewportId: {} as Record<string, { fitToView: ReturnType<typeof vi.fn>; flyToEntity: ReturnType<typeof vi.fn> }>,
+  capturedSplitterPropsByTestId: {} as Record<string, any>,
+}));
 
 // ── Mock Viewport ────────────────────────────────────────────────────────────
-// Capture rendered instances by viewportId so we can assert mesh sources.
-const capturedViewportPropsByid: Record<string, any> = {};
-// Capture inner ref fns by viewportId so ref-forwarding tests can inspect them.
-const capturedInnerFnsByViewportId: Record<string, { fitToView: ReturnType<typeof vi.fn>; flyToEntity: ReturnType<typeof vi.fn> }> = {};
-
 vi.mock('../../viewport/Viewport', () => ({
   Viewport: (props: any) => {
     capturedViewportPropsByid[props.viewportId] = props;
@@ -30,9 +43,6 @@ vi.mock('../../viewport/Viewport', () => ({
 }));
 
 // ── Mock Splitter ────────────────────────────────────────────────────────────
-// Capture props keyed by data-testid so tests can invoke onResize etc.
-const capturedSplitterPropsByTestId: Record<string, any> = {};
-
 vi.mock('../../components/Splitter', () => ({
   Splitter: (props: any) => {
     capturedSplitterPropsByTestId[props['data-testid'] ?? 'splitter'] = props;
@@ -130,11 +140,6 @@ function makeViewportStore(overrides?: { 'design-main'?: Partial<ViewportState>;
   };
 }
 
-// Lazy import so vi.mock hoisting is already in place
-async function importDualViewport() {
-  return import('../../viewport/DualViewport');
-}
-
 afterEach(() => {
   cleanup();
   // Clear captured props between tests
@@ -153,8 +158,7 @@ afterEach(() => {
 // ── Tests ────────────────────────────────────────────────────────────────────
 
 describe('DualViewport', () => {
-  it('(a) both viewports active: both render, splitter present, no strips', async () => {
-    const { DualViewport } = await importDualViewport();
+  it('(a) both viewports active: both render, splitter present, no strips', () => {
     const engineStore = makeEngineStore(['mesh/A']);
     const defPreviewStore = makeDefPreviewStore(['mesh/B'], 'BoltFlange');
     const viewportStore = makeViewportStore();
@@ -184,8 +188,7 @@ describe('DualViewport', () => {
     expect(screen.queryByTestId('strip-design')).toBeNull();
   });
 
-  it('(b) only design active: def-preview strip shows, design viewport renders', async () => {
-    const { DualViewport } = await importDualViewport();
+  it('(b) only design active: def-preview strip shows, design viewport renders', () => {
     const engineStore = makeEngineStore(['mesh/A']);
     const defPreviewStore = makeDefPreviewStore([], null);
     const viewportStore = makeViewportStore();
@@ -214,8 +217,7 @@ describe('DualViewport', () => {
     expect(screen.queryByTestId('viewport-def-preview')).toBeNull();
   });
 
-  it('(b2) only design active with defName set: strip label includes defName', async () => {
-    const { DualViewport } = await importDualViewport();
+  it('(b2) only design active with defName set: strip label includes defName', () => {
     const engineStore = makeEngineStore(['mesh/A']);
     const defPreviewStore = makeDefPreviewStore([], 'BoltFlange');
     const viewportStore = makeViewportStore();
@@ -236,8 +238,7 @@ describe('DualViewport', () => {
     expect(strip.textContent).toContain('BoltFlange');
   });
 
-  it('(c) only def-preview active: design strip shows, def-preview viewport renders', async () => {
-    const { DualViewport } = await importDualViewport();
+  it('(c) only def-preview active: design strip shows, def-preview viewport renders', () => {
     const engineStore = makeEngineStore([]);
     const defPreviewStore = makeDefPreviewStore(['mesh/B'], 'BoltFlange');
     const viewportStore = makeViewportStore();
@@ -266,8 +267,7 @@ describe('DualViewport', () => {
     expect(screen.queryByTestId('viewport-design-main')).toBeNull();
   });
 
-  it('(d) neither active: placeholder renders', async () => {
-    const { DualViewport } = await importDualViewport();
+  it('(d) neither active: placeholder renders', () => {
     const engineStore = makeEngineStore([]);
     const defPreviewStore = makeDefPreviewStore([], null);
     const viewportStore = makeViewportStore();
@@ -291,8 +291,7 @@ describe('DualViewport', () => {
     expect(screen.queryByTestId('strip-design')).toBeNull();
   });
 
-  it('(e) clicking strip-def-preview calls onForceExpand("def-preview")', async () => {
-    const { DualViewport } = await importDualViewport();
+  it('(e) clicking strip-def-preview calls onForceExpand("def-preview")', () => {
     const engineStore = makeEngineStore(['mesh/A']);
     const defPreviewStore = makeDefPreviewStore([], null);
     const viewportStore = makeViewportStore();
@@ -314,8 +313,7 @@ describe('DualViewport', () => {
     expect(onForceExpand).toHaveBeenCalledWith('def-preview');
   });
 
-  it('(e2) clicking strip-design calls onForceExpand("design-main")', async () => {
-    const { DualViewport } = await importDualViewport();
+  it('(e2) clicking strip-design calls onForceExpand("design-main")', () => {
     const engineStore = makeEngineStore([]);
     const defPreviewStore = makeDefPreviewStore(['mesh/B'], 'BoltFlange');
     const viewportStore = makeViewportStore();
@@ -337,8 +335,7 @@ describe('DualViewport', () => {
     expect(onForceExpand).toHaveBeenCalledWith('design-main');
   });
 
-  it('(f) def-preview Viewport receives meshes from defPreviewStore', async () => {
-    const { DualViewport } = await importDualViewport();
+  it('(f) def-preview Viewport receives meshes from defPreviewStore', () => {
     const engineStore = makeEngineStore(['design/A']);
     const defPreviewStore = makeDefPreviewStore(['preview/B'], 'BoltFlange');
     const viewportStore = makeViewportStore();
@@ -361,8 +358,7 @@ describe('DualViewport', () => {
     expect(capturedViewportPropsByid['def-preview'].meshes).toBe(defPreviewStore.state.meshes);
   });
 
-  it('(f2) design Viewport receives meshes from engineStore', async () => {
-    const { DualViewport } = await importDualViewport();
+  it('(f2) design Viewport receives meshes from engineStore', () => {
     const engineStore = makeEngineStore(['design/A', 'design/B']);
     const defPreviewStore = makeDefPreviewStore(['preview/C'], 'Widget');
     const viewportStore = makeViewportStore();
@@ -385,8 +381,7 @@ describe('DualViewport', () => {
     expect(Object.keys(capturedViewportPropsByid['design-main'].meshes)).not.toContain('preview/C');
   });
 
-  it('(edges) showEdges reaches both the design-main and the def-preview Viewport', async () => {
-    const { DualViewport } = await importDualViewport();
+  it('(edges) showEdges reaches both the design-main and the def-preview Viewport', () => {
     const engineStore = makeEngineStore(['design/A']);
     const defPreviewStore = makeDefPreviewStore(['preview/B'], 'BoltFlange');
     const viewportStore = makeViewportStore();
@@ -411,8 +406,7 @@ describe('DualViewport', () => {
   // ── Ref forwarding tests ─────────────────────────────────────────────────────
 
   describe('ref forwarding', () => {
-    it('(g) parent fitToViewRef and flyToEntityRef spies are called once at setup even when no Viewport is mounted', async () => {
-      const { DualViewport } = await importDualViewport();
+    it('(g) parent fitToViewRef and flyToEntityRef spies are called once at setup even when no Viewport is mounted', () => {
       const engineStore = makeEngineStore([]);
       const defPreviewStore = makeDefPreviewStore([], null);
       const viewportStore = makeViewportStore();
@@ -440,8 +434,7 @@ describe('DualViewport', () => {
       expect(typeof flyToEntityRefSpy.mock.calls[0][0]).toBe('function');
     });
 
-    it('(h) proxy is a safe no-op when no inner Viewport is mounted', async () => {
-      const { DualViewport } = await importDualViewport();
+    it('(h) proxy is a safe no-op when no inner Viewport is mounted', () => {
       const engineStore = makeEngineStore([]);
       const defPreviewStore = makeDefPreviewStore([], null);
       const viewportStore = makeViewportStore();
@@ -469,8 +462,7 @@ describe('DualViewport', () => {
       expect(() => flyProxy?.('some/entity')).not.toThrow();
     });
 
-    it('(i) after design Viewport mounts, proxy delegates to the inner fn', async () => {
-      const { DualViewport } = await importDualViewport();
+    it('(i) after design Viewport mounts, proxy delegates to the inner fn', () => {
       const [designActive, setDesignActive] = createSignal(false);
       const engineStore = makeEngineStore([]);
       const defPreviewStore = makeDefPreviewStore([], null);
@@ -506,8 +498,7 @@ describe('DualViewport', () => {
       expect(innerFitSpy).toHaveBeenCalledTimes(1);
     });
 
-    it('(k) dragging splitter-dual calls viewportStore.setSplitRatio with current + delta/containerHeight', async () => {
-      const { DualViewport } = await importDualViewport();
+    it('(k) dragging splitter-dual calls viewportStore.setSplitRatio with current + delta/containerHeight', () => {
       const engineStore = makeEngineStore(['mesh/A']);
       const defPreviewStore = makeDefPreviewStore(['mesh/B'], 'BoltFlange');
       const viewportStore = makeViewportStore();
@@ -536,8 +527,7 @@ describe('DualViewport', () => {
       expect(viewportStore.setSplitRatio).toHaveBeenCalledWith(0.7);
     });
 
-    it('(k2) no-op when container height is 0 — store not called', async () => {
-      const { DualViewport } = await importDualViewport();
+    it('(k2) no-op when container height is 0 — store not called', () => {
       const engineStore = makeEngineStore(['mesh/A']);
       const defPreviewStore = makeDefPreviewStore(['mesh/B'], 'BoltFlange');
       const viewportStore = makeViewportStore();
@@ -563,8 +553,7 @@ describe('DualViewport', () => {
       expect(viewportStore.setSplitRatio).not.toHaveBeenCalled();
     });
 
-    it('(k3) keyboard arrow delta: onResize(10) with height=400 calls setSplitRatio(0.525)', async () => {
-      const { DualViewport } = await importDualViewport();
+    it('(k3) keyboard arrow delta: onResize(10) with height=400 calls setSplitRatio(0.525)', () => {
       const engineStore = makeEngineStore(['mesh/A']);
       const defPreviewStore = makeDefPreviewStore(['mesh/B'], 'BoltFlange');
       const viewportStore = makeViewportStore();
@@ -592,8 +581,7 @@ describe('DualViewport', () => {
       expect(viewportStore.setSplitRatio).toHaveBeenCalledWith(0.525);
     });
 
-    it('(k4) sequential drags accumulate: second drag reads updated splitRatio', async () => {
-      const { DualViewport } = await importDualViewport();
+    it('(k4) sequential drags accumulate: second drag reads updated splitRatio', () => {
       const engineStore = makeEngineStore(['mesh/A']);
       const defPreviewStore = makeDefPreviewStore(['mesh/B'], 'BoltFlange');
       // makeViewportStore's setSplitRatio spy writes to state so the second drag
@@ -649,10 +637,9 @@ describe('DualViewport', () => {
       expect(store.state.splitRatio).toBe(0.5);
     });
 
-    it('(k6) end-to-end clamp upper bound: real store clamps raw ratio 3.0 → 0.9', async () => {
+    it('(k6) end-to-end clamp upper bound: real store clamps raw ratio 3.0 → 0.9', () => {
       // Uses the real createViewportStore to lock in the integration contract between
       // handleDualResize's raw arithmetic and the real store's clamp semantics.
-      const { DualViewport } = await importDualViewport();
       const engineStore = makeEngineStore(['mesh/A']);
       const defPreviewStore = makeDefPreviewStore(['mesh/B'], 'BoltFlange');
       // Real store: initial splitRatio = 0.5, clamp [0.1, 0.9]
@@ -678,8 +665,7 @@ describe('DualViewport', () => {
       expect(viewportStore.state.splitRatio).toBe(0.9);
     });
 
-    it('(k7) end-to-end clamp lower bound: real store clamps raw ratio -2.0 → 0.1', async () => {
-      const { DualViewport } = await importDualViewport();
+    it('(k7) end-to-end clamp lower bound: real store clamps raw ratio -2.0 → 0.1', () => {
       const engineStore = makeEngineStore(['mesh/A']);
       const defPreviewStore = makeDefPreviewStore(['mesh/B'], 'BoltFlange');
       const viewportStore = createViewportStore();
@@ -704,8 +690,7 @@ describe('DualViewport', () => {
       expect(viewportStore.state.splitRatio).toBe(0.1);
     });
 
-    it('(l) both viewports active: wrapper flex styles reflect splitRatio', async () => {
-      const { DualViewport } = await importDualViewport();
+    it('(l) both viewports active: wrapper flex styles reflect splitRatio', () => {
       const engineStore = makeEngineStore(['mesh/A']);
       const defPreviewStore = makeDefPreviewStore(['mesh/B'], 'BoltFlange');
       // splitRatio of 0.3 → def-preview gets 0.3, design gets 0.7
@@ -734,8 +719,7 @@ describe('DualViewport', () => {
       expect(designWrapper.style.flexGrow).toBe('0.7');
     });
 
-    it('(l2) single-viewport mode: design wrapper has no inline flex style', async () => {
-      const { DualViewport } = await importDualViewport();
+    it('(l2) single-viewport mode: design wrapper has no inline flex style', () => {
       const engineStore = makeEngineStore(['mesh/A']);
       const defPreviewStore = makeDefPreviewStore([], null);
       const viewportStore = makeViewportStore({ splitRatio: 0.3 });
@@ -757,8 +741,7 @@ describe('DualViewport', () => {
       expect(designWrapper.style.flex).toBe('');
     });
 
-    it('(j) after design Viewport unmounts, proxy becomes a no-op (inner fn not called again)', async () => {
-      const { DualViewport } = await importDualViewport();
+    it('(j) after design Viewport unmounts, proxy becomes a no-op (inner fn not called again)', () => {
       const [designActive, setDesignActive] = createSignal(true);
       const engineStore = makeEngineStore(['mesh/A']);
       const defPreviewStore = makeDefPreviewStore([], null);
@@ -799,8 +782,7 @@ describe('DualViewport', () => {
 
   // ── Mesh-gate tests (task #4213) ─────────────────────────────────────────
 
-  it('(n-A) NO-MESH -> STRIP: defPreviewActive true but empty meshes does not mount blank viewport', async () => {
-    const { DualViewport } = await importDualViewport();
+  it('(n-A) NO-MESH -> STRIP: defPreviewActive true but empty meshes does not mount blank viewport', () => {
     const engineStore = makeEngineStore(['design/A']);
     // Empty def-preview store — meshes: {}
     const defPreviewStore = makeDefPreviewStore([], 'BoltFlange');
@@ -828,9 +810,7 @@ describe('DualViewport', () => {
     expect(screen.queryByTestId('splitter-dual')).toBeNull();
   });
 
-  it('(n-B) REACTIVE TRANSITION: def-preview pane expands once meshes arrive', async () => {
-    const { DualViewport } = await importDualViewport();
-
+  it('(n-B) REACTIVE TRANSITION: def-preview pane expands once meshes arrive', () => {
     // makeDefPreviewStore exposes setState so we can reactively add meshes
     // without hand-rolling a parallel store double.
     const defPreviewStore = makeDefPreviewStore([], 'BoltFlange');
@@ -862,8 +842,7 @@ describe('DualViewport', () => {
     expect(screen.getByTestId('splitter-dual')).toBeTruthy();
   });
 
-  it('(n-C) FORCEEXPANDED GUARD: forceExpanded unconditionally mounts viewport even with empty meshes', async () => {
-    const { DualViewport } = await importDualViewport();
+  it('(n-C) FORCEEXPANDED GUARD: forceExpanded unconditionally mounts viewport even with empty meshes', () => {
     const engineStore = makeEngineStore(['design/A']);
     // Empty meshes — forceExpanded must override the mesh gate
     const defPreviewStore = makeDefPreviewStore([], 'BoltFlange');
@@ -885,8 +864,7 @@ describe('DualViewport', () => {
     expect(screen.getByTestId('viewport-def-preview')).toBeTruthy();
   });
 
-  it('(n-D) REVERSE TRANSITION: clearing meshes collapses the expanded pane back to a strip', async () => {
-    const { DualViewport } = await importDualViewport();
+  it('(n-D) REVERSE TRANSITION: clearing meshes collapses the expanded pane back to a strip', () => {
     // Start with meshes present — auto-expansion should mount the viewport
     const defPreviewStore = makeDefPreviewStore(['preview/B'], 'BoltFlange');
     const engineStore = makeEngineStore(['design/A']);
@@ -988,8 +966,7 @@ describe('DualViewport', () => {
 // ─────────────────────────────────────────────────────────────────────────────
 
 describe('DualViewport tensegritySurfaces threading (β)', () => {
-  it('design-main Viewport receives tensegritySurfaces from engineStore.state.tensegritySurfaces', async () => {
-    const { DualViewport } = await importDualViewport();
+  it('design-main Viewport receives tensegritySurfaces from engineStore.state.tensegritySurfaces', () => {
     const fakeSurface = {
       entity_path: 'Patch',
       kind: 'membrane',
@@ -1045,8 +1022,7 @@ describe('DualViewport tensegritySurfaces threading (β)', () => {
 // ─────────────────────────────────────────────────────────────────────────────
 
 describe('DualViewport feaDiagnostics threading (γ)', () => {
-  it('design-main Viewport receives feaDiagnostics prop forwarded from DualViewport', async () => {
-    const { DualViewport } = await importDualViewport();
+  it('design-main Viewport receives feaDiagnostics prop forwarded from DualViewport', () => {
     const feaDiag = [
       { kind: 'Unconstrained' as const, rigid_body_modes: ['TranslationX', 'RotationZ'] },
     ];
@@ -1092,8 +1068,7 @@ describe('DualViewport feaDiagnostics threading (γ)', () => {
 // ─────────────────────────────────────────────────────────────────────────────
 
 describe('DualViewport feaModeStore wiring (δ / task 4885, re-pointed by #5670)', () => {
-  it('forwards the INJECTED feaModeStore to design-main by identity', async () => {
-    const { DualViewport } = await importDualViewport();
+  it('forwards the INJECTED feaModeStore to design-main by identity', () => {
     const engineStore = makeEngineStore(['mesh/A']);
     const defPreviewStore = makeDefPreviewStore();
     const viewportStore = makeViewportStore();
@@ -1125,8 +1100,7 @@ describe('DualViewport feaModeStore wiring (δ / task 4885, re-pointed by #5670)
     expect(designProps.feaModeStore.state.enabled).toBe(false);
   });
 
-  it('synthesizes NO default store — omitting the prop leaves design-main without FEA UI', async () => {
-    const { DualViewport } = await importDualViewport();
+  it('synthesizes NO default store — omitting the prop leaves design-main without FEA UI', () => {
     const engineStore = makeEngineStore(['mesh/A']);
     const defPreviewStore = makeDefPreviewStore();
     const viewportStore = makeViewportStore();
@@ -1151,8 +1125,7 @@ describe('DualViewport feaModeStore wiring (δ / task 4885, re-pointed by #5670)
     expect(designProps.feaModeStore).toBeUndefined();
   });
 
-  it('def-preview Viewport does NOT receive feaModeStore even when one is injected', async () => {
-    const { DualViewport } = await importDualViewport();
+  it('def-preview Viewport does NOT receive feaModeStore even when one is injected', () => {
     const engineStore = makeEngineStore(['mesh/A']);
     const defPreviewStore = makeDefPreviewStore(['mesh/B'], 'Name');
     const viewportStore = makeViewportStore();
@@ -1201,12 +1174,11 @@ describe('DualViewport feaMode debug-context registration (owned by App since #5
     delete (window as any).__REIFY_DEBUG__;
   });
 
-  it('touches neither __REIFY_DEBUG__.feaMode nor .feaModes on mount or unmount', async () => {
+  it('touches neither __REIFY_DEBUG__.feaMode nor .feaModes on mount or unmount', () => {
     // Minimal stub — registerDebugPanel only checks for the global's presence,
     // so if DualViewport still called it, the slot would be populated here.
     (window as any).__REIFY_DEBUG__ = { stores: {} as any, testMode: () => false };
 
-    const { DualViewport } = await importDualViewport();
     const engineStore = makeEngineStore(['mesh/A']);
     const defPreviewStore = makeDefPreviewStore();
     const viewportStore = makeViewportStore();

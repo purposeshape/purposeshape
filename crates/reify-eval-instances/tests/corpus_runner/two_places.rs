@@ -12,6 +12,10 @@
 //! paths name is held; a declared root they do not name is loaded and not
 //! held.
 //!
+//! The comparison at the second places is the same-evaluation half of the
+//! two-places test offered to every crate that writes kinds
+//! (`reify_eval_kind_checks::same_evaluation`).
+//!
 //! An entry is loaded as evaluate_step loads it, on the test solver with
 //! its `[candidates]`; a solve asks its candidates by content, not by
 //! path, so the second place needs none of its own. An entry is eligible
@@ -61,6 +65,7 @@
 
 use reify_core::{DefinitionName, InstancePath, PathName, PathStep};
 use reify_eval_instances::{AnswerFailure, BodyRuns, DemandError, HostAnswer, Settings};
+use reify_eval_kind_checks::{Placed, SecondPlaceMismatch, same_evaluation};
 use reify_eval_source::{
     DeclaredType, DefinitionList, Member, MemberKind, MemberTable, compile_entry,
 };
@@ -127,7 +132,8 @@ fn two_places(entry: &LoadedEntry) -> Option<(Checked, Vec<Problem>)> {
     let file = entry_file(entry)?;
     let path_of_file = entry.sources.import_root.join(&file.name);
     let written = compile_entry(&path_of_file, &file.text).ok()?.definitions;
-    let rows_paths = demanded(&rows);
+    let demanded_paths = demanded(&rows);
+    let rows_paths: Vec<&InstancePath> = demanded_paths.iter().collect();
     let declared = declared_roots(entry, &written, &rows_paths);
     let paths: Vec<&InstancePath> = rows_paths
         .into_iter()
@@ -222,31 +228,49 @@ fn two_places(entry: &LoadedEntry) -> Option<(Checked, Vec<Problem>)> {
     let (counted, excluded): (Vec<_>, Vec<_>) = at_root
         .iter()
         .partition(|(path, answer)| is_counted(path, answer));
-    let in_order = counted
+    let placed: Vec<Placed<InstancePath, Asked>> = counted
         .into_iter()
         .map(|row| (row, true))
-        .chain(excluded.into_iter().map(|row| (row, false)));
-    for ((path, answer), counts_runs) in in_order {
-        let second = held_of(path).second_place(path);
-        let before = host.body_runs();
-        let again = host.answer(&loaded, &second);
-        let runs = host.body_runs().since(&before);
-        if again != *answer {
-            problems.push(problem(format!(
-                "`{path}` is answered {answer:?}, but `{second}` {again:?}"
-            )));
-        }
-        if counts_runs && counted_runs(&runs) != 0 {
-            problems.push(problem(format!(
-                "`{second}` cost body runs {runs:?}, where `{path}` was answered before"
-            )));
-        }
-        let list = if counts_runs {
+        .chain(excluded.into_iter().map(|row| (row, false)))
+        .map(|((path, answer), counted)| Placed {
+            first: (*path).clone(),
+            second: held_of(path).second_place(path),
+            answer: answer.clone(),
+            counted,
+        })
+        .collect();
+    for pair in &placed {
+        let list = if pair.counted {
             &mut checked.counted
         } else {
             &mut checked.excluded
         };
-        list.push(path.to_string());
+        list.push(pair.first.to_string());
+    }
+    let found = same_evaluation(
+        &placed,
+        |answer, again| answer == again,
+        |second| {
+            let before = host.body_runs();
+            let again = host.answer(&loaded, second);
+            (again, host.body_runs().since(&before))
+        },
+        |runs| counted_runs(runs) == 0,
+    );
+    for mismatch in found.err().into_iter().flatten() {
+        problems.push(problem(match mismatch {
+            SecondPlaceMismatch::Differs {
+                first: path,
+                second,
+                at_first: answer,
+                at_second: again,
+            } => format!("`{path}` is answered {answer:?}, but `{second}` {again:?}"),
+            SecondPlaceMismatch::Ran {
+                first: path,
+                second,
+                runs,
+            } => format!("`{second}` cost body runs {runs:?}, where `{path}` was answered before"),
+        }));
     }
     problems.extend(report_problems(&entry.id, &host.take_reports()));
     Some((checked, problems))

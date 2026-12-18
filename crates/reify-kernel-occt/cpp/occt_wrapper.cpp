@@ -84,6 +84,7 @@
 #include <Geom_Ellipse.hxx>
 #include <Geom_Plane.hxx>
 #include <Geom_Surface.hxx>
+#include <GeomLib_IsPlanarSurface.hxx>
 
 // OCCT curve construction (arc, helix, interp, bezier, nurbs)
 #include <Geom_CylindricalSurface.hxx>
@@ -3090,6 +3091,23 @@ std::unique_ptr<OcctShape> arbitrary_pattern(const OcctShape& shape,
 
 // --- zone_slab / Thicken / Shell / Offset Solid ---
 
+// Translate `shape` by -below along `normal`, then prism it by (below + above)
+// along `normal`: a slab spanning [-below, +above] about the shape's plane. A
+// right prism with V = (below + above)·Area exactly when `shape` is a planar
+// face whose normal is `normal`.
+static TopoDS_Shape planar_slab_prism(
+    const TopoDS_Shape& shape, const gp_Dir& normal, double below, double above, const char* who
+) {
+    gp_Trsf shift;
+    shift.SetTranslation(gp_Vec(normal) * -below);
+    const TopoDS_Shape start = BRepBuilderAPI_Transform(shape, shift, /*copy=*/Standard_True).Shape();
+    BRepPrimAPI_MakePrism prism(start, gp_Vec(normal) * (below + above));
+    if (!prism.IsDone()) {
+        throw std::runtime_error(std::string(who) + ": BRepPrimAPI_MakePrism failed");
+    }
+    return prism.Shape();
+}
+
 // Create a centered slab solid from a face by extruding ±width/2 about the face plane.
 // Algorithm: extract the face normal, translate the face by -width/2 in the normal
 // direction (centering), then extrude by width in the normal direction using
@@ -3130,27 +3148,10 @@ std::unique_ptr<OcctShape> zone_slab_shape(const OcctShape& face, double width) 
             }
         }
 
-        // Step 2: translate the face by -width/2 in the normal direction so the
-        // slab will be centered ±width/2 about the nominal face plane.
-        // (For curved faces this uses the single extracted normal — see approximation note above.)
-        gp_Vec shift(normal);
-        shift.Multiply(-width / 2.0);
-        gp_Trsf trsf;
-        trsf.SetTranslation(shift);
-        BRepBuilderAPI_Transform mover(face.shape, trsf, /*copy=*/Standard_True);
-        TopoDS_Shape start_face = mover.Shape();
-
-        // Step 3: extrude the translated face by width in the normal direction to
-        // produce the slab solid.
-        gp_Vec extrusion(normal);
-        extrusion.Multiply(width);
-        BRepPrimAPI_MakePrism prism(start_face, extrusion);
-        if (!prism.IsDone()) {
-            throw std::runtime_error("zone_slab_shape: BRepPrimAPI_MakePrism failed");
-        }
-
+        // Step 2: a slab centered ±width/2 about the nominal face plane. (For
+        // curved faces this uses the single extracted normal — see approximation note above.)
         auto result = std::make_unique<OcctShape>();
-        result->shape = prism.Shape();
+        result->shape = planar_slab_prism(face.shape, normal, width / 2.0, width / 2.0, "zone_slab_shape");
         return result;
     });
 }
@@ -3261,6 +3262,46 @@ std::unique_ptr<OcctShape> offset_solid_shape(const OcctShape& shape, double dis
         auto out = std::make_unique<OcctShape>();
         out->shape = result;
         return out;
+    });
+}
+
+// Create an asymmetric slab solid from a planar face: `above` on the side of its
+// outward normal (face_outward_unit_normal, so a REVERSED face is honoured) and
+// `below` on the other. The bare face is prismed, so a one-face Shell or
+// Compound still yields one Solid, with V = (above+below)·Area exactly.
+//
+// That prism is the two-sided offset only of a single planar face, so any other
+// input is refused by name: a shape that is not exactly one face, and a face
+// that is not geometrically planar (GeomLib_IsPlanarSurface, so a planar
+// B-spline or offset surface is still accepted).
+std::unique_ptr<OcctShape> make_thicken_asymmetric(const OcctShape& face, double above, double below) {
+    return wrap_occt_call("make_thicken_asymmetric", [&]() {
+        if (!(std::isfinite(above) && above > 0.0)) {
+            throw std::runtime_error("make_thicken_asymmetric: above must be finite and positive");
+        }
+        if (!(std::isfinite(below) && below > 0.0)) {
+            throw std::runtime_error("make_thicken_asymmetric: below must be finite and positive");
+        }
+
+        int face_count = 0;
+        for (TopExp_Explorer ex(face.shape, TopAbs_FACE); ex.More(); ex.Next()) {
+            ++face_count;
+        }
+        if (face_count != 1) {
+            throw std::runtime_error("make_thicken_asymmetric: thicken_asymmetric needs exactly one face; got "
+                + std::to_string(face_count) + " faces");
+        }
+        const TopoDS_Face only_face = TopoDS::Face(TopExp_Explorer(face.shape, TopAbs_FACE).Current());
+        if (!GeomLib_IsPlanarSurface(BRep_Tool::Surface(only_face), Precision::Confusion()).IsPlanar()) {
+            throw std::runtime_error(std::string("make_thicken_asymmetric: thicken_asymmetric is exact only "
+                "on a planar face; got a ") + surface_kind_name(BRepAdaptor_Surface(only_face).GetType())
+                + " face");
+        }
+
+        const gp_Dir normal(face_outward_unit_normal(only_face, "make_thicken_asymmetric"));
+        auto result = std::make_unique<OcctShape>();
+        result->shape = planar_slab_prism(only_face, normal, below, above, "make_thicken_asymmetric");
+        return result;
     });
 }
 

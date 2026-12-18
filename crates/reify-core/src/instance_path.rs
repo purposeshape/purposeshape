@@ -121,12 +121,18 @@ impl PathKey {
 pub enum PathElement {
     Index(u64),
     Key(PathKey),
+    /// A set's member below a forall block over a set, by its element key.
+    SetMember(ElementKey),
 }
 
 /// The key of a set's element in an iteration over the set: a function of
 /// the element's content alone, made by `reify_ir::Value::element_key`,
 /// which tells two members of one set apart as far as its hash does.
+///
+/// Packed to the alignment of a `u64`: held inline in a [`PathElement`], a
+/// `u128`'s alignment of 16 would widen every path step.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[repr(C, packed(8))]
 pub struct ElementKey(u128);
 
 impl ElementKey {

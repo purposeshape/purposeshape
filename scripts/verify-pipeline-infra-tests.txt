@@ -56,6 +56,9 @@ scripts/flake-density-report.py    tests/infra/test_flake_density_report.sh
 tests/infra/test_flake_density_report.py    tests/infra/test_flake_density_report.sh
 # Task 10282: the helper-mint guard's assertions live in its .py; a .py-only diff selects the wrapper.
 tests/infra/test_no_shared_tmp_python_helpers.py    tests/infra/test_no_shared_tmp_python_helpers.sh
+# Task 11058: an edit to the store-validity coverage record or to its gate's .py selects the gate.
+tests/infra/test_eval_core_store_validity_record.py    tests/infra/test_eval_core_store_validity_record.sh
+.claude/skills/eval-core-store-validity/coverage.toml    tests/infra/test_eval_core_store_validity_record.sh
 # Task 10333: the selective-infra leaf fixture builders; an edit selects every suite that imports them.
 tests/infra/selective_infra_leaf_fixture.py    tests/infra/test_verify_selective_infra_*.sh
 # Task 10333: the selective-infra member-exit record's assertions live in its .py.
@@ -1027,12 +1030,33 @@ scripts/lib_lane_lock.sh    tests/infra/test_warm_lane_lock_guard.sh
 # omitted this row would leave those assertions unrun on the very edit that can
 # move them.
 scripts/lib_lane_lock.sh    tests/infra/test_warm_lane_sizing_lifecycle.sh
+# Task 8624 (S20 L1): the lib also owns the lane-lock path, acquire, release and
+# held-assertion that seed, thin and gc now take through it, so each of their
+# suites, the fork guard whose Cycle 3 scans `cat lib seed`, and every suite
+# whose fixture copies the lib beside a seed copy, gets a row too.
+scripts/lib_lane_lock.sh    tests/infra/test_seed_warm_lane.sh
+scripts/lib_lane_lock.sh    tests/infra/test_thin_warm_lane.sh
+scripts/lib_lane_lock.sh    tests/infra/test_warm_lane_gc.sh
+scripts/lib_lane_lock.sh    tests/infra/test_flock_detached_fork_guard.sh
+scripts/lib_lane_lock.sh    tests/infra/test_drop_canon_invocation_files.sh
+scripts/lib_lane_lock.sh    tests/infra/test_seed_depinfo_relocation.sh
+scripts/lib_lane_lock.sh    tests/infra/test_seed_timing_record.sh
 # The lib's assertions live in a .py, and this map is keyed on EXACT changed-path
 # equality with no auto-run-a-changed-infra-test fallback. The thin .sh wrapper
 # closes run_all.sh's `test_*.sh` DISCOVERY hole; it does not close this SELECTION
 # one. Without this row a --scope branch diff touching only the assertions selects
 # no infra test at all.
 tests/infra/test_lane_lock_probe.py    tests/infra/test_lane_lock_probe.sh
+
+# Task 8635 (S20 L2): scripts/lib_warm_lane_worktrees.sh owns the warm-lane
+# worktrees-dir input contract (env defaulting, retired names); a row per consumer suite.
+scripts/lib_warm_lane_worktrees.sh    tests/infra/test_warm_lane_lock_guard.sh
+scripts/lib_warm_lane_worktrees.sh    tests/infra/test_warm_lane_audit.sh
+scripts/lib_warm_lane_worktrees.sh    tests/infra/test_warm_lane_sizing_lifecycle.sh
+scripts/lib_warm_lane_worktrees.sh    tests/infra/test_warm_lane_gc.sh
+scripts/lib_warm_lane_worktrees.sh    tests/infra/test_warm_lane_gc_sweep.sh
+scripts/lib_warm_lane_worktrees.sh    tests/infra/test_warm_lane_preflight.sh
+scripts/lib_warm_lane_worktrees.sh    tests/infra/test_warm_lane_pool.sh
 
 # Task 7044 (Gap 1, discovered while planning task 6889): the worktree
 # core.hooksPath re-pinning helper had no row anywhere in this map, so a
@@ -1381,6 +1405,31 @@ scripts/reify_verify/attestation.py    tests/infra/test_verify_*.sh
 scripts/reify_verify/attestation.py    tests/infra/test_verify_policy.sh
 scripts/reify_verify/testcounts.py    tests/infra/test_verify_*.sh
 scripts/reify_verify/testcounts.py    tests/infra/test_verify_policy.sh
+# Task 12227: the gui vitest confirm record. Its package module takes the glob rows, as every
+# package module above; the recorder CLI the offline plan's gui step runs, and the member's own
+# .py, select the recorder member.
+scripts/reify_verify/vitestrecord.py    tests/infra/test_verify_*.sh
+scripts/reify_verify/vitestrecord.py    tests/infra/test_verify_policy.sh
+scripts/reify_verify/vitestrecord.py    tests/infra/test_vitest_confirm_record.sh
+# Task 12226: the detect record --confirm-failed reads when no leg recorded an id; a package module, so it
+# takes the glob rows as every package module above.
+scripts/reify_verify/detectrecord.py    tests/infra/test_verify_*.sh
+scripts/reify_verify/detectrecord.py    tests/infra/test_verify_policy.sh
+# Task 12226 amendment: the atomic record writer detectrecord and confirm share; a package module, so it
+# takes the glob rows as every package module above.
+scripts/reify_verify/atomicfile.py    tests/infra/test_verify_*.sh
+scripts/reify_verify/atomicfile.py    tests/infra/test_verify_policy.sh
+scripts/vitest-confirm-record.py    tests/infra/test_vitest_confirm_record.sh
+tests/infra/test_vitest_confirm_record.py    tests/infra/test_vitest_confirm_record.sh
+# The offline lane's gui confirm member: its own .py and the stub-farm harness it drives select its wrapper.
+tests/infra/test_verify_offline_gui_confirm.py    tests/infra/test_verify_offline_gui_confirm.sh
+tests/infra/executor_harness.py    tests/infra/test_verify_offline_gui_confirm.sh
+# Task 12226: the confirm outcome member: its own .py and the stub-farm harness it drives select its wrapper.
+tests/infra/test_verify_confirm_outcome.py    tests/infra/test_verify_confirm_outcome.sh
+tests/infra/executor_harness.py    tests/infra/test_verify_confirm_outcome.sh
+# The event-line and entry builders both gui confirm members import select both wrappers.
+tests/infra/vitest_confirm_events.py    tests/infra/test_vitest_confirm_record.sh
+tests/infra/vitest_confirm_events.py    tests/infra/test_verify_offline_gui_confirm.sh
 # B5's semaphore half (test_verify_policy.py's TestSemaphoreExemption) pins the lib's role contract
 # and its explicit --admission-exempt override, so an edit to the lib selects the policy wrapper too.
 scripts/lib_test_semaphore.sh    tests/infra/test_verify_policy.sh

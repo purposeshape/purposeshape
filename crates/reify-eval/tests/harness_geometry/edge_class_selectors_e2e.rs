@@ -1,5 +1,5 @@
 //! Real-kernel counts for the task-5202 edge-class selector leaves, resolved
-//! through the public `topology_selectors::resolve` on OCCT-built solids.
+//! through the public `selector_resolve::resolve` on OCCT-built solids.
 //! The mock-kernel tests of the same resolvers live in
 //! `edge_class_selectors.rs`.
 //!
@@ -8,7 +8,7 @@
 
 use reify_core::identity::RealizationNodeId;
 use reify_core::ty::SelectorKind;
-use reify_eval::topology_selectors;
+use reify_eval::selector_resolve;
 use reify_ir::value::{EdgeConvexity, GeometryHandleRef, LeafQuery, SelectorValue};
 use reify_ir::{GeometryHandleId, GeometryOp, GeometryQuery, Value};
 use reify_kernel_occt::{OCCT_AVAILABLE, OcctKernelHandle};
@@ -65,7 +65,7 @@ fn resolve_edges(
     };
     let sv = SelectorValue::leaf(SelectorKind::Edge, target, query).expect("Edge leaf");
     let mut diags = Vec::new();
-    topology_selectors::resolve(&sv, kernel, &mut diags).expect("resolve must succeed")
+    selector_resolve::resolve(&sv, kernel, &mut diags).expect("resolve must succeed")
 }
 
 /// `[xmin, ymin, zmin, xmax, ymax, zmax]` of `handle`, in metres.

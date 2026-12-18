@@ -230,6 +230,7 @@ mod tests {
                     paths: unwarmed(paths),
                 },
                 HostEvent::Trim => HostEvent::Trim,
+                HostEvent::Fault { runs } => HostEvent::Fault { runs },
             });
         Case {
             inputs: (case.inputs.clone().into_iter())

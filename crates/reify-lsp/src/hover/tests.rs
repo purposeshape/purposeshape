@@ -1,5 +1,6 @@
 use super::*;
 use crate::convert::offset_to_position;
+use crate::cursor::parse_error_fixtures::assert_parse_error_spans;
 use crate::test_fixtures::{NAMED_DECL_SNIPPETS, occurrences};
 use tower_lsp::lsp_types::Url;
 
@@ -513,6 +514,27 @@ structure B {
     );
 }
 
+/// A conformer inherits a same-file trait's members: hover on the use renders
+/// the trait's param with the conformer's evaluated value (`reify eval` gives
+/// S.x = 0.5), even beside a same-named `fn x`. The trait member carries no
+/// doc: the parser drops a `///` comment on a trait member today.
+#[test]
+fn hover_on_a_trait_inherited_member_renders_the_trait_param() {
+    const TRAIT: &str = "trait T {\n    param x : Real = 0.5\n}\n";
+    const CONFORMER: &str = "structure def S : T {\n    let y = x\n}";
+    for source in [
+        format!("{TRAIT}{CONFORMER}"),
+        format!("fn x(a: Real) -> Real {{ a }}\n{TRAIT}{CONFORMER}"),
+    ] {
+        let use_site = source.find("let y = x").unwrap() + "let y = ".len();
+        assert_eq!(
+            hover_markdown(&source, offset_to_position(&source, use_site as u32)).as_deref(),
+            Some("```reify\nparam x: Real = 0.5\n```"),
+            "hover on the inherited `x` for: {source}"
+        );
+    }
+}
+
 #[test]
 fn hover_value_scoped_to_owning_declaration() {
     // Two structures with same-named param 'width' but different defaults.
@@ -665,22 +687,23 @@ fn all_completion_keywords_have_hover_descriptions() {
 
 // --- step-05: injectable hover core over a shared AnalysisContext ---
 
-/// `compute_hover_in_context`, fed a context built from a shared parse, must
-/// return output identical to the `compute_hover` wrapper — proving the
-/// cache-fed core path is output-equivalent to the per-request path.
+/// `compute_hover_in_context`, fed a view over a document's per-version
+/// analysis memo (what the server's hover handler builds), must return output
+/// identical to the `compute_hover` wrapper — proving the cache-fed core path
+/// is output-equivalent to the per-request path.
 #[test]
 fn compute_hover_in_context_matches_wrapper() {
     let source = reify_test_support::bracket_source();
     let uri = test_uri();
     let position = Position::new(1, 10); // on 'width'
 
-    let parsed = std::sync::Arc::new(crate::document::parse_document(source, &uri));
-    let ctx = AnalysisContext::from_parsed(
-        parsed,
-        source,
-        &uri,
-        &reify_compiler::cfg::CfgSet::host_default(),
+    let document = crate::document::DocumentState::new(
+        uri.clone(),
+        source.to_string(),
+        1,
+        reify_compiler::cfg::CfgSet::host_default(),
     );
+    let ctx = AnalysisContext::view(document.analysis());
 
     let via_context = compute_hover_in_context(&ctx, source, position);
     let via_wrapper = compute_hover(source, &uri, position);
@@ -1794,4 +1817,85 @@ fn hover_on_generic_and_multi_param_decls_renders_full_signature() {
             "hover on {name:?}"
         );
     }
+}
+
+// --- task #9325: hover dispatches on the cursor target ---
+
+/// The hover markdown at the start of the `nth` occurrence of `word`.
+fn hover_on_occurrence(source: &str, word: &str, nth: usize) -> Option<String> {
+    let sites = occurrences(source, word);
+    let site = *sites
+        .get(nth)
+        .unwrap_or_else(|| panic!("{word:?} occurs {} times in {source:?}", sites.len()));
+    hover_markdown(source, offset_to_position(source, site as u32))
+}
+
+#[test]
+fn hover_on_a_fn_param_use_renders_the_param_not_a_same_named_fn() {
+    // #7607 case 1: inside `f`, `area` is f's parameter.
+    let source = "fn f(area: Length) -> Length { area }\nfn area(x: Length) -> Length { x }";
+    let md = hover_on_occurrence(source, "area", 1).expect("hover on f's body `area`");
+    assert!(
+        md.contains("area: Length"),
+        "should render the parameter, got: {md}"
+    );
+    assert!(
+        !md.contains("fn area("),
+        "must not render the shadowed top-level fn, got: {md}"
+    );
+}
+
+#[test]
+fn hover_on_a_declaration_name_inside_a_comment_returns_none() {
+    let source = "structure Bracket {\n    param d : Length = 1mm // mentions Bracket here\n}";
+    assert_eq!(hover_on_occurrence(source, "Bracket", 1), None);
+}
+
+#[test]
+fn hover_on_a_fn_call_use_renders_the_fn_signature() {
+    let source = "fn area(x: Length) -> Length { x }\nstructure S {\n    let v = area(2mm)\n}";
+    let md = hover_on_occurrence(source, "area", 1).expect("hover on the callee");
+    assert!(
+        md.contains("fn area(x: Length) -> Length"),
+        "a module-level call renders the fn, got: {md}"
+    );
+}
+
+#[test]
+fn hover_on_a_member_shadowed_by_a_later_let_renders_the_let() {
+    let source = "structure S {\n    param x : Length = 1mm\n    let x = 2mm\n    let y = x\n}";
+    let md = hover_on_occurrence(source, "x", 2).expect("hover on the use of `x`");
+    assert!(
+        md.contains("let x"),
+        "the use resolves to the later let, got: {md}"
+    );
+    assert!(
+        !md.contains("param x"),
+        "must not render the shadowed param, got: {md}"
+    );
+}
+
+#[test]
+fn hover_on_a_structure_name_in_a_statement_the_parse_lost_renders_the_structure() {
+    let source = "\
+structure Bracket {
+    param w : Length = 1mm
+}
+structure S {
+    param d : Length = 2mm
+    sub b = Bracket
+    let v = d
+}";
+    let lost = occurrences(source, "Bracket")[1];
+    assert_parse_error_spans(&crate::document_parse::parse_document(source, &test_uri()), lost);
+    let md = hover_markdown(source, offset_to_position(source, lost as u32))
+        .expect("hover on a structure name in lost text renders the structure");
+    assert!(
+        md.contains("structure Bracket"),
+        "should render the structure, got: {md}"
+    );
+    assert!(
+        md.contains("1 params"),
+        "should render the structure's counts, got: {md}"
+    );
 }

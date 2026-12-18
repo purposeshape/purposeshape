@@ -208,7 +208,7 @@ pub trait KernelAttributeHook: Send + Sync {
 /// caller needs resolved, and leaves the kernel to derive its own native
 /// settings (voxel size, narrow-band width, …) from it. That is why it lives
 /// in `reify-ir` rather than following the bare-scalar precedent of
-/// [`GeometryKernel::realize_mesh_from_voxel`],
+/// [`VoxelSurfacing::realize_mesh_from_voxel`],
 /// whose signature takes bare `f64`/`bool` args only because the type it
 /// would otherwise name — `MarchingCubesOptions` — is owned by
 /// `reify-kernel-openvdb`, which depends on `reify-eval` → `reify-ir`;
@@ -269,15 +269,6 @@ pub enum VoxelResolution {
     MinFeature(f64),
 }
 
-/// The error a kernel `K` returns for [`GeometryKernel::ingest_dense_sdf`] when
-/// it does not support dense SDF ingest — the one home of that message.
-pub fn unsupported_dense_sdf_ingest<K: ?Sized>() -> GeometryError {
-    GeometryError::OperationFailed(format!(
-        "{} does not ingest dense SDF grids",
-        std::any::type_name::<K>()
-    ))
-}
-
 /// The error a kernel `K` returns for [`GeometryKernel::release`] when it
 /// cannot free one shape — the one home of that message.
 pub fn unsupported_release<K: ?Sized>() -> GeometryError {
@@ -288,7 +279,7 @@ pub fn unsupported_release<K: ?Sized>() -> GeometryError {
 }
 
 /// The error a kernel `K` returns for
-/// [`GeometryKernel::mesh_surface_to_volume_attributed`] when it does not
+/// [`VolumeMeshing::mesh_surface_to_volume_attributed`] when it does not
 /// produce attributed volume meshes — the one home of that message.
 pub fn unsupported_attributed_volume_meshing<K: ?Sized>() -> GeometryError {
     GeometryError::OperationFailed(format!(
@@ -376,26 +367,113 @@ pub trait OpHistory: Send + Sync {
 
 /// Storing an externally supplied triangle mesh under a handle.
 pub trait MeshIngest: Send + Sync {
-    /// See [`GeometryKernel::ingest_mesh`].
+    /// Ingest an externally-supplied [`Mesh`] and return a handle to the stored
+    /// geometry.
+    ///
+    /// # Producer-side-only mesh ingest
+    ///
+    /// Only a kernel that can store a mesh serves this capability. Kernels
+    /// whose geometry model cannot (Fidget's implicit SDF representations,
+    /// OCCT's B-rep topology, stubs) do not, and
+    /// [`kernel_calls::ingest_mesh`](crate::kernel_calls::ingest_mesh) answers
+    /// `Err(OperationFailed)` for them.
+    ///
+    /// The contract is kernel-specific. `ManifoldKernel` accepts closed
+    /// orientable triangle meshes and stores them as `Manifold` values (see
+    /// `crates/reify-kernel-manifold/src/kernel.rs`); `OpenVdbKernel` voxelizes
+    /// its input (Mesh→Voxel).
+    ///
+    /// # Mesh contract (INV-GEO-1)
+    ///
+    /// An accepting implementation should require `mesh` to satisfy every
+    /// producer obligation checked by [`Mesh::check_mesh_contract`]: finite
+    /// coordinates, in-bounds indices, non-degenerate triangles, and — on
+    /// the mesh's **position-welded quotient topology** — closed and
+    /// consistently wound. Closed and consistently-wound are checked on the
+    /// WELDED quotient, not the raw index buffer, so per-face-block input
+    /// (each corner emitted once per incident face — e.g. OCCT's
+    /// `tessellate_shape` output, `occt_wrapper.cpp:5847`) is legal and
+    /// unwelded-by-design. Raw-index welledness is a [`Mesh::weldedness`]
+    /// ([`WeldednessReport`]) CONSUMER CAPABILITY — reported, not gated — so
+    /// an implementation may reject an invalid mesh (bridging the
+    /// `Err(MeshContractViolation)` from `check_mesh_contract` into
+    /// `Err(GeometryError::MeshContractViolation)` via
+    /// [`GeometryError::from_mesh_violation`]) but must not reject
+    /// solely for being unwelded. A [`ValidatedMesh`] minted under
+    /// [`MeshContractMode::Enforce`] is the proof-carrying witness that these
+    /// obligations held; for one minted under Warn, see
+    /// [`ValidatedMesh::waiver`].
+    ///
+    /// [`WeldednessReport`]: crate::geometry::WeldednessReport
+    /// [`ValidatedMesh`]: crate::geometry::ValidatedMesh
+    /// [`MeshContractMode::Enforce`]: crate::geometry::MeshContractMode::Enforce
+    /// [`ValidatedMesh::waiver`]: crate::geometry::ValidatedMesh::waiver
     fn ingest_mesh(&mut self, mesh: &Mesh) -> Result<GeometryHandle, GeometryError>;
-    /// See [`GeometryKernel::register_mesh_handle`].
+    /// Register a [`Mesh`] directly as an honestly-Mesh-repr handle, WITHOUT
+    /// re-deriving or otherwise transforming it (task 5033, PRD
+    /// `voxel-to-mesh-surfacing.md` §10 OQ-1 option (a)).
+    ///
+    /// # Why this differs from `ingest_mesh`
+    ///
+    /// [`Self::ingest_mesh`]'s contract is kernel-specific and may legitimately
+    /// transform its input (e.g. `OpenVdbKernel` voxelizes: Mesh→Voxel).
+    /// That transformation is correct when `mesh` is a genuine INPUT being
+    /// adapted to the kernel's native representation. It is WRONG when `mesh`
+    /// is itself the exact output a Voxel→Mesh conversion stage just produced
+    /// FOR a `GeometryOp::Surface` terminal anchor on that SAME kernel —
+    /// voxelizing it back would be lossy and pointless. The conversion
+    /// executor (`reify-eval::engine_build`) calls this method instead of
+    /// `ingest_mesh` for exactly that one case.
+    ///
+    /// A kernel whose `ingest_mesh` already stores a mesh without lossy
+    /// transformation (Manifold: genuine Mesh→Mesh) answers it with its
+    /// `ingest_mesh`. `OpenVdbKernel` stores `mesh` verbatim in a side-table
+    /// disjoint from its voxel-grid handles.
     fn register_mesh_handle(&mut self, mesh: &Mesh) -> Result<GeometryHandle, GeometryError>;
 }
 
 /// Building voxel grids from meshes and dense SDF samples, and densifying them.
 pub trait Voxelization: Send + Sync {
-    /// See [`GeometryKernel::ingest_mesh_at_resolution`].
+    /// Ingest a [`Mesh`] at a caller-requested spatial resolution
+    /// (task 6560 — the v0.4-shells `BRep→Voxel` resolution seam).
+    ///
+    /// # Contract
+    ///
+    /// Semantically identical to [`MeshIngest::ingest_mesh`] except that the
+    /// kernel is told what resolution the caller needs. A resolution request
+    /// is *advisory*: a kernel that cannot act on one must degrade to plain
+    /// ingest, not to failure. A kernel whose native representation has no
+    /// notion of spatial resolution (OCCT's B-reps, Manifold's meshes,
+    /// Fidget's implicit SDFs) does not serve this capability, and
+    /// [`kernel_calls::ingest_mesh_at_resolution`](crate::kernel_calls::ingest_mesh_at_resolution)
+    /// falls back to its [`MeshIngest::ingest_mesh`], ignoring `resolution`.
+    ///
+    /// `OpenVdbKernel` maps `resolution` through
+    /// `MeshToVoxelOptions::for_resolution` to a voxel size and narrow-band
+    /// width before calling its `meshToVolume` primitive, and rejects a request
+    /// that is non-finite, non-positive, coarser than the body's thinnest
+    /// bounding-box extent, or beyond its dense-grid budget
+    /// (`Err(GeometryError::OperationFailed(_))`, with the offending value
+    /// named in the message).
     fn ingest_mesh_at_resolution(
         &mut self,
         mesh: &Mesh,
         resolution: VoxelResolution,
     ) -> Result<GeometryHandle, GeometryError>;
-    /// See [`GeometryKernel::densify_grid_to_sampled`].
+    /// Densify an OpenVDB voxel grid stored under `handle` into a CPU-resident
+    /// [`SampledField`].
+    ///
+    /// `OpenVdbKernel` runs the FFI read-back → `build_realized_grid_source` →
+    /// `lower_to_sampled` pipeline described in realization-read-api.md §3.3
+    /// (δ).
     fn densify_grid_to_sampled(
         &mut self,
         handle: GeometryHandleId,
     ) -> Result<SampledField, QueryError>;
-    /// See [`GeometryKernel::ingest_dense_sdf`].
+    /// Ingest a dense SDF sample grid as a Voxel-repr solid.
+    ///
+    /// `OpenVdbKernel` ingests under the D-8 activation policy
+    /// (`docs/prds/v0_6/implicit-solids.md`).
     fn ingest_dense_sdf(
         &mut self,
         grid: &DenseSdfGrid,
@@ -405,28 +483,123 @@ pub trait Voxelization: Send + Sync {
 
 /// Surfacing a voxel grid into a triangle mesh by marching cubes.
 pub trait VoxelSurfacing: Send + Sync {
-    /// See [`GeometryKernel::realize_mesh_from_voxel`].
+    /// Surface a registered Voxel handle into a triangle-soup [`Mesh`] via
+    /// marching cubes, threading the caller-supplied `iso_level` / `adaptive`
+    /// options through to the kernel's marching-cubes primitive (task γ /
+    /// 5001 — the `(Voxel, Mesh)` conversion-executor arm).
+    ///
+    /// # Why bare `(iso_level, adaptive)` args (not a shared options type)
+    ///
+    /// `reify-kernel-openvdb` depends on `reify-eval` (which depends on
+    /// `reify-ir`), so naming `MarchingCubesOptions` here would be a reverse
+    /// dependency (a cycle). Bare `f64`/`bool` args keep the options
+    /// crossing the trait without the type; `OpenVdbKernel` reconstructs
+    /// `MarchingCubesOptions { iso_level, adaptive }` internally and forwards
+    /// to its inherent `realize_mesh_from_voxel_with_options`. `&self`
+    /// (mirrors [`GeometryKernel::tessellate`]).
     fn realize_mesh_from_voxel(
         &self,
         handle: GeometryHandleId,
         iso_level: f64,
         adaptive: bool,
     ) -> Result<Mesh, GeometryError>;
-    /// See [`GeometryKernel::surface_options_content_hash`].
+    /// Content-hash the marching-cubes options `(iso_level, adaptive)` for
+    /// use as an intermediate `RealizationCache` key (task γ / 5001).
+    ///
+    /// # Single source of truth
+    ///
+    /// `OpenVdbKernel` returns
+    /// `MarchingCubesOptions { iso_level, adaptive }.content_hash()` —
+    /// re-deriving the hash here (or in `reify-eval`) would duplicate the
+    /// ESC-3433-117 domain-tag wire format and risk silent drift from the
+    /// authoritative producer. See [`Self::realize_mesh_from_voxel`] for why
+    /// the options cross the trait as bare fields rather than a named type.
+    /// A kernel that does not serve this capability never produces a
+    /// Voxel→Mesh cache entry, so its caller keys it with the `NO_OPTIONS`
+    /// sentinel (`reify-eval::realization_cache::NO_OPTIONS`).
     fn surface_options_content_hash(&self, iso_level: f64, adaptive: bool) -> ContentHash;
 }
 
 /// Producing, storing and reading back volumetric tetrahedral meshes.
 pub trait VolumeMeshing: Send + Sync {
-    /// See [`GeometryKernel::volume_mesh`].
+    /// Project a realized handle back to its volumetric tetrahedral mesh
+    /// ([`VolumeMesh`]).
+    ///
+    /// This is the realization-read accessor for the `ReprKind::VolumeMesh`
+    /// projection arm (realization-read task γ): given a handle that names an
+    /// already-realized volume mesh, return its `VolumeMesh` payload. The
+    /// receiver is `&self` (read-only) — like [`GeometryKernel::tessellate`],
+    /// this is a pure read-back, not a mutation.
+    ///
+    /// A kernel that does not produce volume meshes does not serve this
+    /// capability; the projection site degrades it to `content = None` plus a
+    /// `Severity::Warning` diagnostic (never panic), preserving the
+    /// honest-degradation invariant.
+    ///
+    /// The real `GmshKernel` (`reify-kernel-gmsh`) is store-backed (a
+    /// handle→`VolumeMesh` map populated via `store_volume_mesh`), so
+    /// `volume_mesh(handle)` returns the stored clone or
+    /// `Err(QueryError::InvalidHandle(handle))` for an unknown handle.
     fn volume_mesh(&self, handle: GeometryHandleId) -> Result<VolumeMesh, QueryError>;
-    /// See [`GeometryKernel::mesh_surface_to_volume`].
+    /// Mesh a closed surface [`Mesh`] into a volumetric tetrahedral
+    /// [`VolumeMesh`] **value** (task 4743 — VolumeMesh realization α, the
+    /// PRODUCTION counterpart of the [`Self::volume_mesh`] read-back accessor).
+    ///
+    /// `surface` must be a closed, outward-winding triangle boundary mesh.
+    /// `element_order` selects P1 (4-node) or P2 (10-node) tets. The returned
+    /// `VolumeMesh` is a pure value — storage + handle minting is the separate
+    /// [`Self::store_volume_mesh`] step, mirroring the engine's
+    /// `dispatch_volume_mesh` tet-path contract (a `FnOnce() -> Result<VolumeMesh>`
+    /// producer) and the real gmsh adapter's inherent
+    /// `mesh_to_volume` / `store_volume_mesh` split.
+    ///
+    /// # Why a trait method (not a downcast)
+    ///
+    /// The engine's `execute_realization_ops` call edge holds `&mut dyn
+    /// GeometryKernel` and reify-eval has no gmsh dependency (and the trait has
+    /// no `as_any`), so gmsh's inherent `mesh_to_volume` is unreachable through
+    /// the trait object. Exposing production through this capability is the
+    /// only seam.
+    ///
+    /// A kernel that does not produce volume meshes does not serve this
+    /// capability, and the call edge degrades honestly (a `Severity::Warning`
+    /// diagnostic + BRep/Mesh fallback, never a panic). `&self` (gmsh uses
+    /// interior `Mutex`).
     fn mesh_surface_to_volume(
         &self,
         surface: &Mesh,
         element_order: ElementOrderTag,
     ) -> Result<VolumeMesh, GeometryError>;
-    /// See [`GeometryKernel::mesh_surface_to_volume_attributed`].
+    /// Mesh a closed surface [`Mesh`] into a volumetric tetrahedral
+    /// [`VolumeMesh`] **with per-node B-rep attribution** (task 4092 — the
+    /// FEA face-selector boundary-condition counterpart of
+    /// [`Self::mesh_surface_to_volume`]).
+    ///
+    /// `surface` is a closed, outward-winding triangle boundary mesh and
+    /// `element_order` selects P1/P2 tets exactly as in the plain producer.
+    /// `face_anchors` pairs each source-body face [`GeometryHandleId`] with the
+    /// face centroid `[x, y, z]`; the attribution-aware producer nearest-matches
+    /// each boundary node to the closest anchor within `match_tolerance` and
+    /// records the owning face on the returned [`VolumeMesh::boundary`]. The
+    /// realization edge builds `face_anchors` from `extract_faces` +
+    /// `GeometryQuery::Centroid` on the SOURCE kernel.
+    ///
+    /// # Why raw `(GeometryHandleId, [f64; 3])` anchors (not a gmsh type)
+    ///
+    /// reify-kernel-gmsh is a DEV-dependency of reify-eval (production
+    /// reify-eval is gmsh-build-free), so the engine realization edge can reach
+    /// the gmsh kernel ONLY through this runtime-registered trait object — it
+    /// cannot name gmsh's `EntityAttribution`. The trait lives in reify-ir, so
+    /// the signature names only reify-ir types; the gmsh implementation builds
+    /// its `EntityAttribution` internally and wraps the existing attribution
+    /// producer.
+    ///
+    /// An implementation that does not produce attributed volume meshes answers
+    /// [`unsupported_attributed_volume_meshing`], and the realization edge
+    /// degrades honestly to the plain [`Self::mesh_surface_to_volume`] path
+    /// (boundary `None`, a `Severity::Warning` diagnostic, never a panic). The
+    /// real `GmshKernel` produces them only with its `mesh-morph` feature.
+    /// `&self` (gmsh uses interior `Mutex`).
     fn mesh_surface_to_volume_attributed(
         &self,
         surface: &Mesh,
@@ -434,7 +607,21 @@ pub trait VolumeMeshing: Send + Sync {
         face_anchors: &[(GeometryHandleId, [f64; 3])],
         match_tolerance: f64,
     ) -> Result<VolumeMesh, GeometryError>;
-    /// See [`GeometryKernel::store_volume_mesh`].
+    /// Store a produced [`VolumeMesh`] and return the [`GeometryHandleId`] under
+    /// which [`Self::volume_mesh`] reads it back (task 4743 — VolumeMesh
+    /// realization α).
+    ///
+    /// This is the storage half of VolumeMesh production: after
+    /// [`Self::mesh_surface_to_volume`] yields a `VolumeMesh` value, the engine
+    /// call edge stores it here, then threads the returned handle into the
+    /// realization's terminal `KernelHandle` so the downstream realization-read
+    /// projection (`produced_repr = VolumeMesh`, `produced_kernel = Gmsh`,
+    /// `realization_handles[node] = handle`) resolves back to this kernel's
+    /// `volume_mesh(handle)`.
+    ///
+    /// The real `GmshKernel` delegates to its inherent store-backed
+    /// `store_volume_mesh` (interior `Mutex<HashMap>`), so the receiver is
+    /// `&self` — no exclusive borrow churn at the call site.
     fn store_volume_mesh(&self, vm: VolumeMesh) -> Result<GeometryHandleId, GeometryError>;
 }
 
@@ -532,7 +719,7 @@ pub enum KernelCapability {
 }
 
 /// Whether `kernel` serves `capability`: its accessor returns `Some`.
-// G-allow: the one KernelCapability→accessor map; named consumers are the KernelCapability::iter() sweeps of #8966 (forward_kernel_capabilities! test) and #8998 (descriptor_accessor_parity), both tests; no S10 leaf names a production caller yet
+// G-allow: the one KernelCapability→accessor map; its consumers are KernelCapability::iter() sweeps, all in tests: reify-test-support's served_capabilities, reify-geometry's forward_kernel_capabilities_serves_every_capability_of_its_field, and #8998 (descriptor_accessor_parity); no S10 leaf names a production caller yet
 pub fn has_capability<K: GeometryKernel + ?Sized>(
     kernel: &mut K,
     capability: KernelCapability,
@@ -564,8 +751,8 @@ pub fn has_capability<K: GeometryKernel + ?Sized>(
 /// [`no_kernel_capabilities!`](crate::no_kernel_capabilities!); a delegating
 /// wrapper forwards them all with
 /// [`forward_kernel_capabilities!`](crate::forward_kernel_capabilities!)
-/// (INV-GEO-5). The flat capability methods keep their defaults until
-/// kernel-interface ε₄–ε₅ remove them.
+/// (INV-GEO-5). The flat capability methods that remain keep their defaults
+/// until kernel-interface ε₅ removes them.
 pub trait GeometryKernel: Send + Sync {
     /// Execute a geometry operation, returning a handle to the result.
     fn execute(&mut self, op: &GeometryOp) -> Result<GeometryHandle, GeometryError>;
@@ -794,179 +981,6 @@ pub trait GeometryKernel: Send + Sync {
         )))
     }
 
-    /// Densify an OpenVDB voxel grid stored under `handle` into a CPU-resident
-    /// [`SampledField`].
-    ///
-    /// Overridden by `OpenVdbKernel` to run the FFI read-back →
-    /// `build_realized_grid_source` → `lower_to_sampled` pipeline described in
-    /// realization-read-api.md §3.3 (δ).  All other kernels inherit this
-    /// default, which returns
-    /// `Err(QueryError::QueryFailed("densify_grid_to_sampled not supported by this kernel"))`.
-    fn densify_grid_to_sampled(
-        &mut self,
-        _handle: GeometryHandleId,
-    ) -> Result<SampledField, QueryError> {
-        Err(QueryError::QueryFailed(
-            "densify_grid_to_sampled not supported by this kernel".into(),
-        ))
-    }
-
-    /// Ingest an externally-supplied [`Mesh`] and return a handle to the stored
-    /// geometry.
-    ///
-    /// # Producer-side-only mesh ingest
-    ///
-    /// This method is the **structural enforcement** of "producer-side-only"
-    /// mesh ingest: kernels whose geometry model is _not_ based on triangle
-    /// meshes (Fidget's implicit SDF representations, OpenVDB's voxel grids,
-    /// OCCT's B-rep topology, mocks, stubs) inherit this default unchanged, and
-    /// the `Err(OperationFailed)` return is the observable contract for that
-    /// absence: the absence of an override IS the "not supported" contract —
-    /// no per-kernel opt-out code is needed.
-    ///
-    /// `ManifoldKernel` is the only current override; it accepts closed
-    /// orientable triangle meshes and stores them as `Manifold` values (see
-    /// `crates/reify-kernel-manifold/src/kernel.rs`).
-    ///
-    /// # Mesh contract (INV-GEO-1)
-    ///
-    /// An accepting override should require `_mesh` to satisfy every
-    /// producer obligation checked by [`Mesh::check_mesh_contract`]: finite
-    /// coordinates, in-bounds indices, non-degenerate triangles, and — on
-    /// the mesh's **position-welded quotient topology** — closed and
-    /// consistently wound. Closed and consistently-wound are checked on the
-    /// WELDED quotient, not the raw index buffer, so per-face-block input
-    /// (each corner emitted once per incident face — e.g. OCCT's
-    /// `tessellate_shape` output, `occt_wrapper.cpp:5847`) is legal and
-    /// unwelded-by-design. Raw-index welledness is a [`Mesh::weldedness`]
-    /// ([`WeldednessReport`]) CONSUMER CAPABILITY — reported, not gated — so
-    /// an override may reject an invalid mesh (bridging the
-    /// `Err(MeshContractViolation)` from `check_mesh_contract` into
-    /// `Err(GeometryError::MeshContractViolation)` via
-    /// [`GeometryError::from_mesh_violation`]) but must not reject
-    /// solely for being unwelded. A [`ValidatedMesh`] minted under
-    /// [`MeshContractMode::Enforce`] is the proof-carrying witness that these
-    /// obligations held; for one minted under Warn, see
-    /// [`ValidatedMesh::waiver`].
-    ///
-    /// # Object safety
-    ///
-    /// The trait remains object-safe — `Self` appears only in the `&mut self`
-    /// receiver.  The `type_name::<Self>()` call lives in the method *body*;
-    /// object safety is determined by the *signature* alone, so
-    /// `Box<dyn GeometryKernel>` upcasts (e.g. reify-kernel-manifold's
-    /// `manifold_factory` and its
-    /// `manifold_kernel_implements_geometry_kernel_trait` test) keep
-    /// compiling.  When invoked through a trait object,
-    /// `Self = dyn GeometryKernel` and `type_name` yields `"dyn GeometryKernel"`
-    /// (acceptable for the not-supported path); when called on a concrete kernel
-    /// directly, `type_name` yields the concrete kernel's fully-qualified name.
-    ///
-    /// # This is intentionally additive
-    ///
-    /// Following the established pattern at
-    /// [`GeometryKernel::execute_with_history`] (default
-    /// `AttributeHistory::None`), this default allows all existing kernels to
-    /// continue compiling without per-impl changes.
-    ///
-    /// [`WeldednessReport`]: crate::geometry::WeldednessReport
-    /// [`ValidatedMesh`]: crate::geometry::ValidatedMesh
-    /// [`MeshContractMode::Enforce`]: crate::geometry::MeshContractMode::Enforce
-    /// [`ValidatedMesh::waiver`]: crate::geometry::ValidatedMesh::waiver
-    fn ingest_mesh(&mut self, _mesh: &Mesh) -> Result<GeometryHandle, GeometryError> {
-        Err(GeometryError::OperationFailed(format!(
-            "{} does not accept Mesh inputs",
-            std::any::type_name::<Self>()
-        )))
-    }
-
-    /// Ingest a [`Mesh`] at a caller-requested spatial resolution
-    /// (task 6560 — the v0.4-shells `BRep→Voxel` resolution seam).
-    ///
-    /// # Contract
-    ///
-    /// Semantically identical to [`Self::ingest_mesh`] except that the kernel
-    /// is told what resolution the caller needs. A kernel whose native
-    /// representation has no notion of spatial resolution (OCCT's B-reps,
-    /// Manifold's meshes, Fidget's implicit SDFs, mocks, stubs) has nothing
-    /// to honour, so the **default body ignores `resolution` and delegates to
-    /// [`Self::ingest_mesh`]**.
-    ///
-    /// That delegation — rather than the `Err(OperationFailed)` default used
-    /// by [`Self::ingest_mesh`] itself — is deliberate and is the reason this
-    /// method could be added without touching a single other kernel, stub or
-    /// mock in the workspace: a resolution request is *advisory*, so a kernel
-    /// that cannot act on one must degrade to plain ingest, not to failure.
-    /// Contrast [`Self::register_mesh_handle`], which delegates for the same
-    /// structural reason.
-    ///
-    /// `OpenVdbKernel` is the only current KERNEL-level override: it maps
-    /// `resolution` through `MeshToVoxelOptions::for_resolution` to a voxel
-    /// size and narrow-band width before calling its `meshToVolume`
-    /// primitive, and rejects a request that is non-finite, non-positive,
-    /// coarser than the body's thinnest bounding-box extent, or beyond its
-    /// dense-grid budget (`Err(GeometryError::OperationFailed(_))`, with the
-    /// offending value named in the message).
-    /// `reify_geometry::SingleKernelHolder` additionally overrides it as a
-    /// pure delegating pass-through — it honours no request itself, but must
-    /// forward one rather than inherit the default, which would route through
-    /// its own `ingest_mesh` override and drop `resolution` silently.
-    ///
-    /// # Object safety
-    ///
-    /// `Self` appears only in the `&mut self` receiver, so the trait stays
-    /// object-safe and `Box<dyn GeometryKernel>` call sites keep compiling.
-    fn ingest_mesh_at_resolution(
-        &mut self,
-        mesh: &Mesh,
-        resolution: VoxelResolution,
-    ) -> Result<GeometryHandle, GeometryError> {
-        let _ = resolution;
-        self.ingest_mesh(mesh)
-    }
-
-    /// Register a [`Mesh`] directly as an honestly-Mesh-repr handle, WITHOUT
-    /// re-deriving or otherwise transforming it (task 5033, PRD
-    /// `voxel-to-mesh-surfacing.md` §10 OQ-1 option (a)).
-    ///
-    /// # Why this differs from `ingest_mesh`
-    ///
-    /// [`Self::ingest_mesh`]'s contract is kernel-specific and may legitimately
-    /// transform its input (e.g. `OpenVdbKernel::ingest_mesh` voxelizes: Mesh→
-    /// Voxel). That transformation is correct when `mesh` is a genuine INPUT
-    /// being adapted to the kernel's native representation. It is WRONG when
-    /// `mesh` is itself the exact output a Voxel→Mesh conversion stage just
-    /// produced FOR a `GeometryOp::Surface` terminal anchor on that SAME
-    /// kernel — voxelizing it back would be lossy and pointless. The
-    /// conversion executor (`reify-eval::engine_build`) calls this method
-    /// instead of `ingest_mesh` for exactly that one case.
-    ///
-    /// The **default** implementation delegates to [`Self::ingest_mesh`], so
-    /// every kernel whose `ingest_mesh` already stores a mesh without lossy
-    /// transformation (Manifold: genuine Mesh→Mesh) or correctly rejects mesh
-    /// input (the trait default: `Err(OperationFailed)`) needs no override.
-    /// `OpenVdbKernel` is the only current override — it stores `mesh`
-    /// verbatim in a side-table disjoint from its voxel-grid handles.
-    fn register_mesh_handle(&mut self, mesh: &Mesh) -> Result<GeometryHandle, GeometryError> {
-        self.ingest_mesh(mesh)
-    }
-
-    /// Ingest a dense SDF sample grid as a Voxel-repr solid.
-    ///
-    /// The absence of an override is the not-supported contract (the
-    /// [`Self::ingest_mesh`] pattern). `OpenVdbKernel` overrides it under the
-    /// D-8 activation policy (`docs/prds/v0_6/implicit-solids.md`). Delegating
-    /// wrappers such as `reify_geometry::SingleKernelHolder` must forward it
-    /// rather than inherit this default.
-    fn ingest_dense_sdf(
-        &mut self,
-        grid: &DenseSdfGrid,
-        opts: &ImplicitOptions,
-    ) -> Result<GeometryHandle, GeometryError> {
-        let _ = (grid, opts);
-        Err(unsupported_dense_sdf_ingest::<Self>())
-    }
-
     /// Optional best-effort `TopologyAttribute` propagation hook for non-OCCT
     /// kernels with native parent→child correspondence (e.g. Manifold's
     /// `MeshGL` merge vectors + per-triangle `faceID` / `originalID`).
@@ -1004,8 +1018,7 @@ pub trait GeometryKernel: Send + Sync {
     /// guarantees are required, request denser sampling (deferred).
     ///
     /// This is the B3 honest-absence default: non-OCCT kernels inherit `None`
-    /// with zero per-impl edits, mirroring the established `ingest_mesh`
-    /// default-absent pattern.
+    /// with zero per-impl edits.
     /// The absence of an override IS the "not supported" contract.
     ///
     /// `&self` (read-only): only a projection query is needed, no shape mutation.
@@ -1017,156 +1030,14 @@ pub trait GeometryKernel: Send + Sync {
         None
     }
 
-    /// Project a realized handle back to its volumetric tetrahedral mesh
-    /// ([`VolumeMesh`]).
-    ///
-    /// This is the realization-read accessor for the `ReprKind::VolumeMesh`
-    /// projection arm (realization-read task γ): given a handle that names an
-    /// already-realized volume mesh, return its `VolumeMesh` payload. The
-    /// receiver is `&self` (read-only) — like [`Self::tessellate`], this is a
-    /// pure read-back, not a mutation.
-    ///
-    /// # Absence-of-override IS the not-supported contract
-    ///
-    /// The default implementation returns
-    /// `Err(QueryError::QueryFailed("volume_mesh projection not supported by this kernel"))`,
-    /// so kernels that do not produce volume meshes (mocks, stubs, OCCT's
-    /// B-rep topology, Fidget's SDF reps, OpenVDB's voxel reps, Manifold)
-    /// inherit it unchanged and the `Err` return is the observable contract
-    /// for that absence. The projection site degrades such kernels to
-    /// `content = None` plus a `Severity::Warning` diagnostic (never panic),
-    /// preserving the honest-degradation invariant. This mirrors the
-    /// established [`Self::ingest_mesh`] default-Err pattern.
-    ///
-    /// The real `GmshKernel` (`reify-kernel-gmsh`) is the only current
-    /// override: it is store-backed (a handle→`VolumeMesh` map populated via
-    /// `store_volume_mesh`), so `volume_mesh(handle)` returns the stored clone
-    /// or `Err(QueryError::InvalidHandle(handle))` for an unknown handle.
-    fn volume_mesh(&self, _handle: GeometryHandleId) -> Result<VolumeMesh, QueryError> {
-        Err(QueryError::QueryFailed(
-            "volume_mesh projection not supported by this kernel".into(),
-        ))
-    }
-
-    /// Mesh a closed surface [`Mesh`] into a volumetric tetrahedral
-    /// [`VolumeMesh`] **value** (task 4743 — VolumeMesh realization α, the
-    /// PRODUCTION counterpart of the [`Self::volume_mesh`] read-back accessor).
-    ///
-    /// `surface` must be a closed, outward-winding triangle boundary mesh.
-    /// `element_order` selects P1 (4-node) or P2 (10-node) tets. The returned
-    /// `VolumeMesh` is a pure value — storage + handle minting is the separate
-    /// [`Self::store_volume_mesh`] step, mirroring the engine's
-    /// `dispatch_volume_mesh` tet-path contract (a `FnOnce() -> Result<VolumeMesh>`
-    /// producer) and the real gmsh adapter's inherent
-    /// `mesh_to_volume` / `store_volume_mesh` split.
-    ///
-    /// # Why a trait method (not a downcast)
-    ///
-    /// The engine's `execute_realization_ops` call edge holds `&mut dyn
-    /// GeometryKernel` and reify-eval has no gmsh dependency (and the trait has
-    /// no `as_any`), so gmsh's inherent `mesh_to_volume` is unreachable through
-    /// the trait object. Exposing production through additive trait methods is
-    /// the only seam.
-    ///
-    /// # Absence-of-override IS the not-supported contract
-    ///
-    /// The default returns `Err(GeometryError::OperationFailed(_))`, so every
-    /// kernel that does not produce volume meshes (mocks, stubs, OCCT, Fidget,
-    /// OpenVDB, Manifold) inherits it unchanged and the call edge degrades
-    /// honestly (a `Severity::Warning` diagnostic + BRep/Mesh fallback, never a
-    /// panic). The real `GmshKernel` is the only current override. This mirrors
-    /// the established [`Self::ingest_mesh`] / [`Self::volume_mesh`] additive
-    /// default-Err pattern. `&self` (gmsh uses interior `Mutex`).
-    fn mesh_surface_to_volume(
-        &self,
-        _surface: &Mesh,
-        _element_order: ElementOrderTag,
-    ) -> Result<VolumeMesh, GeometryError> {
-        Err(GeometryError::OperationFailed(format!(
-            "{} does not produce volume meshes",
-            std::any::type_name::<Self>()
-        )))
-    }
-
-    /// Mesh a closed surface [`Mesh`] into a volumetric tetrahedral
-    /// [`VolumeMesh`] **with per-node B-rep attribution** (task 4092 — the
-    /// FEA face-selector boundary-condition counterpart of
-    /// [`Self::mesh_surface_to_volume`]).
-    ///
-    /// `surface` is a closed, outward-winding triangle boundary mesh and
-    /// `element_order` selects P1/P2 tets exactly as in the plain producer.
-    /// `face_anchors` pairs each source-body face [`GeometryHandleId`] with the
-    /// face centroid `[x, y, z]`; the attribution-aware producer nearest-matches
-    /// each boundary node to the closest anchor within `match_tolerance` and
-    /// records the owning face on the returned [`VolumeMesh::boundary`]. The
-    /// realization edge builds `face_anchors` from `extract_faces` +
-    /// `GeometryQuery::Centroid` on the SOURCE kernel.
-    ///
-    /// # Why raw `(GeometryHandleId, [f64; 3])` anchors (not a gmsh type)
-    ///
-    /// reify-kernel-gmsh is a DEV-dependency of reify-eval (production
-    /// reify-eval is gmsh-build-free), so the engine realization edge can reach
-    /// the gmsh kernel ONLY through this runtime-registered trait object — it
-    /// cannot name gmsh's `EntityAttribution`. The trait lives in reify-ir, so
-    /// the signature names only reify-ir types; the gmsh override builds its
-    /// `EntityAttribution` internally and wraps the existing attribution
-    /// producer.
-    ///
-    /// # Absence-of-override IS the not-supported contract
-    ///
-    /// The default returns `Err(GeometryError::OperationFailed(_))`, so every
-    /// kernel that does not produce attributed volume meshes inherits it
-    /// unchanged and the realization edge degrades honestly to the plain
-    /// [`Self::mesh_surface_to_volume`] path (boundary `None`, a
-    /// `Severity::Warning` diagnostic, never a panic). The real `GmshKernel`
-    /// (gated `has_gmsh` + `mesh-morph`) is the only current override. This
-    /// mirrors the established [`Self::mesh_surface_to_volume`] /
-    /// [`Self::store_volume_mesh`] additive default-Err pattern. `&self` (gmsh
-    /// uses interior `Mutex`).
-    fn mesh_surface_to_volume_attributed(
-        &self,
-        _surface: &Mesh,
-        _element_order: ElementOrderTag,
-        _face_anchors: &[(GeometryHandleId, [f64; 3])],
-        _match_tolerance: f64,
-    ) -> Result<VolumeMesh, GeometryError> {
-        Err(unsupported_attributed_volume_meshing::<Self>())
-    }
-
-    /// Store a produced [`VolumeMesh`] and return the [`GeometryHandleId`] under
-    /// which [`Self::volume_mesh`] reads it back (task 4743 — VolumeMesh
-    /// realization α).
-    ///
-    /// This is the storage half of VolumeMesh production: after
-    /// [`Self::mesh_surface_to_volume`] yields a `VolumeMesh` value, the engine
-    /// call edge stores it here, then threads the returned handle into the
-    /// realization's terminal `KernelHandle` so the downstream realization-read
-    /// projection (`produced_repr = VolumeMesh`, `produced_kernel = Gmsh`,
-    /// `realization_handles[node] = handle`) resolves back to this kernel's
-    /// `volume_mesh(handle)`.
-    ///
-    /// # Absence-of-override IS the not-supported contract
-    ///
-    /// The default returns `Err(GeometryError::OperationFailed(_))` (same
-    /// honest-absence contract as [`Self::mesh_surface_to_volume`]). The real
-    /// `GmshKernel` override delegates to its inherent store-backed
-    /// `store_volume_mesh` (interior `Mutex<HashMap>`), so the receiver is
-    /// `&self` — no exclusive borrow churn at the call site.
-    fn store_volume_mesh(&self, _vm: VolumeMesh) -> Result<GeometryHandleId, GeometryError> {
-        Err(GeometryError::OperationFailed(format!(
-            "{} does not store volume meshes",
-            std::any::type_name::<Self>()
-        )))
-    }
-
     /// Project `point` onto the closest location of the B-rep sub-shape named by
     /// `handle` (face/edge), returning the projected `[x, y, z]` (task 4744 —
     /// mesh-morph β).
     ///
     /// # Absence-of-override IS the not-supported contract
     ///
-    /// The default returns `Err(QueryError::QueryFailed(_))` — the same
-    /// honest-absence contract as the VolumeMesh-production methods above. The
+    /// The default returns `Err(QueryError::QueryFailed(_))`, the
+    /// honest-absence contract. The
     /// real `OcctKernel` override delegates to its inherent
     /// `closest_point_on_shape(handle, px, py, pz)` (BRepExtrema). This trait
     /// method is the engine-nameable projection capability that lets
@@ -1202,65 +1073,6 @@ pub trait GeometryKernel: Send + Sync {
             "{} does not support vertex-position queries",
             std::any::type_name::<Self>()
         )))
-    }
-
-    /// Surface a registered Voxel handle into a triangle-soup [`Mesh`] via
-    /// marching cubes, threading the caller-supplied `iso_level` / `adaptive`
-    /// options through to the kernel's marching-cubes primitive (task γ /
-    /// 5001 — the `(Voxel, Mesh)` conversion-executor arm).
-    ///
-    /// # Why bare `(iso_level, adaptive)` args (not a shared options type)
-    ///
-    /// `reify-kernel-openvdb` depends on `reify-eval` (which depends on
-    /// `reify-ir`), so naming `MarchingCubesOptions` here would be a reverse
-    /// dependency (a cycle). Bare `f64`/`bool` args keep the options
-    /// crossing the trait without the type; the real `OpenVdbKernel`
-    /// override reconstructs `MarchingCubesOptions { iso_level, adaptive }`
-    /// internally and forwards to its inherent
-    /// `realize_mesh_from_voxel_with_options`.
-    ///
-    /// # Absence-of-override IS the not-supported contract
-    ///
-    /// The default returns `Err(GeometryError::OperationFailed(_))`, so every
-    /// kernel that does not surface voxel grids (mocks, stubs, OCCT, Fidget,
-    /// Manifold, Gmsh) inherits it unchanged and the conversion executor
-    /// degrades honestly (a diagnostic, never a panic). The real
-    /// `OpenVdbKernel` is the only current override. Mirrors the established
-    /// [`Self::mesh_surface_to_volume`] / [`Self::store_volume_mesh`]
-    /// additive default-Err pattern. `&self` (mirrors [`Self::tessellate`]).
-    fn realize_mesh_from_voxel(
-        &self,
-        _handle: GeometryHandleId,
-        _iso_level: f64,
-        _adaptive: bool,
-    ) -> Result<Mesh, GeometryError> {
-        Err(GeometryError::OperationFailed(format!(
-            "{} does not support voxel surfacing (marching cubes)",
-            std::any::type_name::<Self>()
-        )))
-    }
-
-    /// Content-hash the marching-cubes options `(iso_level, adaptive)` for
-    /// use as an intermediate `RealizationCache` key (task γ / 5001).
-    ///
-    /// # Single source of truth
-    ///
-    /// The real `OpenVdbKernel` override returns
-    /// `MarchingCubesOptions { iso_level, adaptive }.content_hash()` —
-    /// re-deriving the hash here (or in `reify-eval`) would duplicate the
-    /// ESC-3433-117 domain-tag wire format and risk silent drift from the
-    /// authoritative producer. See [`Self::realize_mesh_from_voxel`] for why
-    /// the options cross the trait as bare fields rather than a named type.
-    ///
-    /// # Default
-    ///
-    /// Returns `ContentHash(0)` — the `NO_OPTIONS` sentinel
-    /// (`reify-eval::realization_cache::NO_OPTIONS`) — for every kernel that
-    /// does not override [`Self::realize_mesh_from_voxel`], since a
-    /// non-surfacing kernel never produces a Voxel→Mesh cache entry that
-    /// needs a distinguishing options key.
-    fn surface_options_content_hash(&self, _iso_level: f64, _adaptive: bool) -> ContentHash {
-        ContentHash(0)
     }
 
     /// This kernel's [`TopologyExtraction`], or `None` when it does not serve it.

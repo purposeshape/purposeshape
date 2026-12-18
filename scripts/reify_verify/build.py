@@ -80,7 +80,10 @@ from reify_verify.plan import (
     Selector,
     Step,
     StepKind,
+    VITEST_CONFIRM_RECORDER,
+    VitestRecorded,
     Workspace,
+    unquotable_knob,
 )
 from reify_verify.policy import (
     ROLE_TABLE,
@@ -332,7 +335,10 @@ def _compose(
     """
     planning = decided.step_env.planning
     families, role_policy = decided.families, started.role_policy
-    vitest, vitest_warnings = VitestArm.of(families, decided.narrowing, planning)
+    arm = VitestArm.of(families, decided.narrowing, planning, role_policy, env)
+    if isinstance(arm, Refused):
+        return arm
+    vitest, vitest_warnings = arm
     header = PlanHeader(
         action=action,
         profile_selection=invocation.profile_arg or role_policy.default_profile,
@@ -509,10 +515,32 @@ GUI_SPECS_REJECTED = (
 
 
 @dataclass(frozen=True)
+class VitestRecording:
+    """Where a recording gui vitest step's reporter streams its events, and where its record goes."""
+
+    events: str
+    record: str
+
+    @classmethod
+    def resolve(cls, raw_env: Mapping[str, str]) -> "VitestRecording | Refused":
+        """The two paths as bash reads them at load, from the raw env; one the recorder's quotes cannot
+        hold refuses the plan."""
+        events = str(knobs.resolve(knobs.CONFIRM_EVENTS_GUI, raw_env).value)
+        record = str(knobs.resolve(knobs.CONFIRM_RECORD_GUI, raw_env).value)
+        refused = unquotable_knob(
+            ((knobs.CONFIRM_EVENTS_GUI.name, events), (knobs.CONFIRM_RECORD_GUI.name, record)),
+            VitestRecorded.PATH_QUOTE,
+        )
+        return refused if refused is not None else cls(events, record)
+
+
+@dataclass(frozen=True)
 class VitestArm:
-    """The gui project's vitest run: the validated retry specs verbatim, or "" for the full suite."""
+    """The gui project's vitest run: the validated retry specs verbatim, or "" for the full suite; and,
+    in a role that records for --confirm-failed, where the run records its failures."""
 
     specs: str
+    recording: VitestRecording | None = None
 
     @property
     def spec_count(self) -> int:
@@ -524,36 +552,48 @@ class VitestArm:
 
     @classmethod
     def of(
-        cls, families: Families, narrowed: Narrowing, env: Mapping[str, str]
-    ) -> tuple["VitestArm | None", tuple[str, ...]]:
-        """The test side's arm when the node lane runs vitest, and the warning a rejected spec list prints.
+        cls,
+        families: Families,
+        narrowed: Narrowing,
+        env: Mapping[str, str],
+        role_policy: RolePolicy,
+        raw_env: Mapping[str, str],
+    ) -> "tuple[VitestArm | None, tuple[str, ...]] | Refused":
+        """The test side's arm when the node lane runs vitest, and the warning a rejected spec list prints;
+        or the refusal of a recording path the recorder's quotes cannot hold.
 
         The specs reach a `bash -c '…'` string raw, so they must hold only
-        path characters, and no token may read as an option.
+        path characters, and no token may read as an option. The recording
+        paths are read only when the role records for --confirm-failed.
         """
         if not (families.test and narrowed.run_gui_vitest):
             return None, ()
         specs = knobs.resolve(knobs.GUI_RETRY_SPECS, env).value
-        if not specs:
-            return cls(""), ()
-        if VITEST_SPEC_CHARS.fullmatch(specs) and not any(
-            token.startswith("-") for token in specs.split()
+        warnings: tuple[str, ...] = ()
+        if specs and not (
+            VITEST_SPEC_CHARS.fullmatch(specs) and not any(token.startswith("-") for token in specs.split())
         ):
-            return cls(specs), ()
-        return cls(""), (GUI_SPECS_REJECTED,)
+            specs, warnings = "", (GUI_SPECS_REJECTED,)
+        recording = None
+        if role_policy.records_confirm_manifest:
+            recording = VitestRecording.resolve(raw_env)
+            if isinstance(recording, Refused):
+                return Refused((*warnings, *recording.lines), recording.exit_code)
+        return cls(specs, recording), warnings
 
 
 @dataclass(frozen=True)
 class NodeLane:
-    """The gui, sidecar and tree-sitter node projects, composed once per plan."""
+    """The gui, sidecar and tree-sitter node projects, composed once per plan; the gui project is
+    VitestRecorded when its vitest run records for --confirm-failed."""
 
-    gui: NodeProject
+    gui: NodeProject | VitestRecorded
     sidecar: NodeProject
     tree_sitter: NodeProject
     vitest: VitestArm | None
 
     @property
-    def projects(self) -> tuple[NodeProject, ...]:
+    def projects(self) -> tuple[NodeProject | VitestRecorded, ...]:
         return (self.gui, self.sidecar, self.tree_sitter)
 
     @property
@@ -577,8 +617,13 @@ class NodeLane:
         if not (decision.run_gui and (families.test or families.lint)):
             return None
         vitest_run = (vitest.command,) if vitest else ()
+        gui: NodeProject | VitestRecorded = NodeProject(
+            "-d", "gui", "gui", 15, ("npm ci", "npm run typecheck", *vitest_run)
+        )
+        if vitest and vitest.recording:
+            gui = VitestRecorded(gui, vitest.recording.events, vitest.recording.record)
         return cls(
-            gui=NodeProject("-d", "gui", "gui", 15, ("npm ci", "npm run typecheck", *vitest_run)),
+            gui=gui,
             sidecar=NodeProject(
                 "-f", "gui/sidecar/package-lock.json", "gui/sidecar", 10,
                 ("npm ci", "npm run typecheck", "npm run typecheck:test"),
@@ -880,11 +925,11 @@ EMITTERS = (
     Emitter("static gates", tuple(gate.path for gate in STATIC_GATES), _static_gates),
     Emitter("compile gate", (COMPILE_GATE.path,), _compile_gate),
     Emitter("cargo check", (), _cargo_check),
-    Emitter("node lane start", (GUI_VITEST_RUN,), _node_lane_start),
+    Emitter("node lane start", (GUI_VITEST_RUN, VITEST_CONFIRM_RECORDER), _node_lane_start),
     Emitter("clippy", (), _clippy),
     Emitter("gui feature check", (GUI_CRATE_GUARD.setup.path,), _gui_feature_check),
     Emitter("node lane join", (), _node_lane_join),
-    Emitter("node lane, plain", (GUI_VITEST_RUN,), _node_lane_plain),
+    Emitter("node lane, plain", (GUI_VITEST_RUN, VITEST_CONFIRM_RECORDER), _node_lane_plain),
     Emitter("test infra checks", tuple(path for path, _ in TEST_INFRA_CHECKS), _test_infra_checks),
     Emitter("lint infra checks", tuple(path for path, _ in LINT_INFRA_CHECKS), _lint_infra_checks),
     Emitter("infra pool", (RUN_ALL.path,), _infra_pool),

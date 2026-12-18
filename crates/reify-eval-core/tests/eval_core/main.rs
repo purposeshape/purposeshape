@@ -15,10 +15,16 @@
 //! kernels.rs holds the three resource kernels and the kind that makes a
 //! value on each, which the tests of children and of what an answer read
 //! share; answer_reads.rs holds the tests of what an answer read and what
-//! read it; tally.rs holds the resource that counts the sections run on
-//! it, which the sectioned kinds of several modules share; each other
-//! module holds the tests of one subject, with any kind only one of its
-//! tests uses.
+//! read it; slow.rs holds the toy kind that works long, does its last step
+//! on the toy kernel and may meet a transient fault there; tally.rs holds
+//! the resource that counts the sections run on it, which the sectioned
+//! kinds of several modules share; every_order.rs holds the permutations
+//! several tests ask in; held_record.rs holds the record a world keeps of
+//! what happens to the things its resources make, which the toy kernel
+//! notes and the rules of released_once judge; kernel_notes.rs holds the
+//! tests of what the toy kernel notes in that record through a real core;
+//! each other module holds the tests of one subject, with any kind only
+//! one of its tests uses.
 
 mod adverse_designs;
 mod answer_reads;
@@ -32,18 +38,25 @@ mod constant;
 mod contents;
 mod cycles;
 mod debug_mode;
+mod declared_child_flags;
 mod demand_changes;
 mod determinism;
 mod ending;
+mod every_order;
 mod failures;
 mod fold;
+mod freshness;
+mod freshness_questions;
 mod growth;
 mod hash;
+mod held_record;
+mod how_groups_are_formed;
 mod inheritance;
 mod inherited_children;
 mod inherited_unfinished;
 mod inherited_view_openers;
 mod joining;
+mod kernel_notes;
 mod kernels;
 mod last_waiter;
 mod limit_changes;
@@ -54,10 +67,13 @@ mod nested_views;
 mod outside;
 mod outside_kinds;
 mod past_the_core;
+mod path_in_a_result;
 mod previous;
 mod previous_questions;
 mod probe;
 mod reading;
+mod released_once;
+mod reordered_reads;
 mod rested_on;
 mod rested_on_check;
 mod rested_on_frame;
@@ -66,6 +82,9 @@ mod roots;
 mod sections;
 mod seeding;
 mod sequences;
+mod shown_now;
+mod shown_while_joined;
+mod slow;
 mod snapshot_function;
 mod snapshot_function_wider;
 mod snapshots;
@@ -77,6 +96,7 @@ mod store_validity_wider;
 mod structure;
 mod t_model;
 mod tally;
+mod told_for_a_node;
 mod toy;
 mod trial_truth;
 mod trial_truth_wider;

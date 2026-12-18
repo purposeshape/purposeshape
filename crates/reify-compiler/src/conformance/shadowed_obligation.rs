@@ -22,18 +22,21 @@ use reify_core::{Diagnostic, DiagnosticCode, DiagnosticLabel, SourceSpan, Type};
 
 use crate::entity_def_ref::EntityDefRef;
 use crate::name_env;
-use crate::type_resolution::is_shadowing_enum_name;
+use crate::type_resolution::ResolutionCtx;
 use crate::types::{CompiledModule, TopologyTemplate};
 
 /// The structure name `declared` obliges a conformer to write, when this
-/// module's enum shadow makes that name unwritable.
+/// module's enum shadow (`rctx`'s) makes that name unwritable.
 ///
 /// Top-level `StructureRef` only: every type lowered in this module's compile
 /// already sees the shadow, so a shadowed name survives as a `StructureRef`
 /// only in an obligation another compile fixed.
-pub(crate) fn shadowed_structure_name(declared: &Type) -> Option<&str> {
+pub(crate) fn shadowed_structure_name<'t>(
+    declared: &'t Type,
+    rctx: &ResolutionCtx,
+) -> Option<&'t str> {
     match declared {
-        Type::StructureRef(name) if is_shadowing_enum_name(name) => Some(name),
+        Type::StructureRef(name) if rctx.is_shadowing_enum_name(name) => Some(name),
         _ => None,
     }
 }
@@ -122,14 +125,15 @@ mod tests {
     use reify_core::ModulePath;
 
     use super::*;
-    use crate::type_resolution::EnumShadowScope;
+    use crate::type_resolution::{EnumShadow, ResolutionCtx};
 
-    fn shadowing(names: &[&str]) -> EnumShadowScope {
-        EnumShadowScope::new(
+    fn shadowing(names: &[&str]) -> EnumShadow {
+        EnumShadow::new(
             names
                 .iter()
                 .map(|n| (*n).to_string())
                 .collect::<HashSet<_>>(),
+            HashSet::new(),
         )
     }
 
@@ -163,8 +167,12 @@ mod tests {
 
     #[test]
     fn only_a_top_level_structure_ref_to_a_shadowed_name_is_an_obligation_collision() {
-        let _shadow = shadowing(&["N"]);
-        assert_eq!(shadowed_structure_name(&structure_ref("N")), Some("N"));
+        let shadow = shadowing(&["N"]);
+        let rctx = ResolutionCtx::empty().with_enum_shadow(&shadow);
+        assert_eq!(
+            shadowed_structure_name(&structure_ref("N"), &rctx),
+            Some("N")
+        );
         for not_a_collision in [
             structure_ref("M"),
             Type::Enum("N".to_string()),
@@ -174,7 +182,7 @@ mod tests {
             },
         ] {
             assert_eq!(
-                shadowed_structure_name(&not_a_collision),
+                shadowed_structure_name(&not_a_collision, &rctx),
                 None,
                 "{not_a_collision:?} must not be an obligation collision"
             );
@@ -182,8 +190,11 @@ mod tests {
     }
 
     #[test]
-    fn no_structure_ref_is_a_collision_outside_a_shadow_scope() {
-        assert_eq!(shadowed_structure_name(&structure_ref("N")), None);
+    fn no_structure_ref_is_a_collision_without_a_shadow() {
+        assert_eq!(
+            shadowed_structure_name(&structure_ref("N"), &ResolutionCtx::empty()),
+            None
+        );
     }
 
     /// No prelude declares `N` and no local enum is found (an enum the shadow set

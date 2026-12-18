@@ -236,3 +236,30 @@ On Leo's word ("Append all (Recommended)") the session appended a dated note to 
 - **Nothing was run.** What a test expects is taken to be what the engine does because the tests are on main, which the merge gate passed.
 - **The rows of section 4** were written by the session from the cards after the rulings. One seat then checked every row against the cards and the test source: of 372 statements it found one wrong detail in a row (card D8, corrected) and two faults of wording (corrected).
 - **The working files**, with every card, every seat's return and the questions as put, are outside the repository: `/home/leo/.claude/spawn-briefs/reify-spec-form-2026-12-07/ratify-tests/`.
+
+## 8. Leo's rulings of 2026-12-16: what "depended" means
+
+Escalation esc-11412-1, task 11412; the contract's Part C, "What "depended" means", gives the four picks with their options, and the new bullet of the contract's section 6 states the rule. A flag below is "depended" (D) or "did not depend" (N), for a read the opener makes through its what-if.
+
+### 8.1 The sorting session's example, ratified
+
+A solve owns `u`, trying 0 to 9. Its constraints are c1: `u >= 3` and c2: `(if g then u else w) <= 5`, where `g` is false and `w` is 7.
+
+**Leo picked:** "Ratify (Recommended)".
+
+**What the option said:** c1 false, depended. c2 false, did not depend (it read g, then w, never u). The solve finds no u. It goes into the ruled examples.
+
+| Read, under the trial `u := 0` | Answer | Flag |
+|---|---|---|
+| c1 | false | D |
+| c2 | false | N |
+
+**Session's note:** c2 is false under every trial and is the answer of the state the what-if was opened in, so the solve decides no value for `u`. No test pins this example yet; the rule it follows is pinned by the trial-truth check (K3, K4), which task 12208 regrades as a check against this ruling.
+
+### 8.2 The other designs shown at the sitting
+
+The sheets put to Leo showed further small designs: `z = u * 0` (a reader of `z` depended), an element of a collection whose count a solve chooses (depended, whatever its value), a member under a guard on `u` (depended), and a member made by a constructor call before or after the expression read `u` (by the order its evaluator asked). They illustrated the options; only 8.1 was put to him as a ruled example. They are in the sitting's working files, `/home/leo/.claude/spawn-briefs/sitting-2026-12-16/depended-11412/` (DRAFT2.md and sheets/), outside the repository.
+
+### 8.3 The 27 flags of section 2
+
+They stay unratified: their tests suppose plain cells, which ruling 1.4 keeps out of the ruled examples. The new section 6 bullet decides what each would be under a what-if that keeps the requirement.

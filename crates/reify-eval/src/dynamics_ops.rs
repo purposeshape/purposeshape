@@ -26,6 +26,7 @@
 use std::sync::Arc;
 
 use reify_core::{ContentHash, Diagnostic, DiagnosticCode};
+use reify_ir::field_disposition::FieldDispositionDeclaration;
 use reify_ir::{OpaqueState, Value};
 use reify_stdlib::dynamics::eval::{cell_f64, inverse_dynamics_sample, motion_trajectory_samples};
 use reify_stdlib::dynamics::mass_props::{MassProperties, resolve_density, resolve_density_strict};
@@ -161,6 +162,27 @@ pub fn eval_body_mass_props_core(
         None => MassProperties::unresolved_value(),
     }
 }
+
+/// INV-PD-2's C1′ declaration for the `MassProperties` the `body_mass_props`
+/// intercept builds through [`eval_body_mass_props_core`]
+/// (`MassProperties::to_value`): `mass`, `com` and `inertia` are the kernel
+/// query's values at the resolved density. Each is the honest `Undef` of
+/// `MassProperties::unresolved_value` when no density resolves or the kernel
+/// query fails, an input-conditional `Undef` that `populated` admits.
+#[rustfmt::skip]
+#[cfg_attr(not(test), expect(dead_code, reason = "gate-only (D2): read by its partition test and the PVAC gate, never by production code"))]
+// G-allow: gate-only declaration (D2), consumed by dynamics_ops' body_mass_props_declaration_partitions_and_its_core_writes_exactly_the_declared_fields via compute_targets::test_support::assert_declarations_partition and by the PVAC gate (#7102)
+pub(crate) const BODY_MASS_PROPS_MASS_PROPERTIES_DISPOSITIONS: FieldDispositionDeclaration = FieldDispositionDeclaration {
+    producer: "body_mass_props",
+    structure: "MassProperties",
+    populated: &[
+        "mass",
+        "com",
+        "inertia",
+    ],
+    degraded: &[],
+    allowlisted: &[],
+};
 
 /// Resolve a call-argument `CompiledExpr` to the `Value` it denotes: a
 /// `ValueRef` is looked up in `values`; an inline `Literal` yields its baked
@@ -694,6 +716,60 @@ mod tests {
     // the label is embedded in the E_DynamicsNoDensity error message
     // (ambient-default-material C, task 4498) so a mis-keyed borrow of "name" or
     // a typo in the type_name fallback is caught immediately.
+
+    /// INV-PD-2 C1′: the `body_mass_props` declaration partitions
+    /// `MassProperties`, and its eval core, the intercept's production entry,
+    /// writes exactly the declared fields on a resolved body. The intercept
+    /// itself, reached by a call named `decl.producer`, does too, which proves
+    /// the producer string is the name [`try_eval_body_mass_props`] matches.
+    #[test]
+    fn body_mass_props_declaration_partitions_and_its_core_writes_exactly_the_declared_fields() {
+        let decl = super::BODY_MASS_PROPS_MASS_PROPERTIES_DISPOSITIONS;
+        crate::compute_targets::test_support::assert_declarations_partition(&[decl]);
+        let engine = reify_test_support::bootstrap_make_engine();
+        let mut diags = Vec::new();
+        let result = eval_body_mass_props_core(
+            &body(Some(1000.0)),
+            None,
+            |d| uniform_box_inertia(DIMS, d),
+            &mut diags,
+        );
+        assert_matches_geom(&result, 1000.0);
+        assert_eq!(
+            reify_test_support::result_parity::key_set_parity(
+                engine.structure_registry(),
+                &result,
+                &[]
+            ),
+            Ok(()),
+            "body_mass_props' MassProperties"
+        );
+
+        let body_cell = ValueCellId::new("Design", "blk");
+        let mut values = ValueMap::new();
+        values.insert(body_cell.clone(), body(Some(1000.0)));
+        let intercepted = try_eval_body_mass_props(
+            &call_expr(decl.producer, &[body_cell]),
+            &values,
+            &MockGeometryKernel::new(),
+            &mut diags,
+        )
+        .unwrap_or_else(|| {
+            panic!(
+                "the body_mass_props intercept must answer a call named the declared producer {:?}",
+                decl.producer
+            )
+        });
+        assert_eq!(
+            reify_test_support::result_parity::key_set_parity(
+                engine.structure_registry(),
+                &intercepted,
+                &[]
+            ),
+            Ok(()),
+            "the body_mass_props intercept's MassProperties"
+        );
+    }
 
     #[test]
     fn body_label_uses_name_field_in_no_density_error() {
@@ -2158,6 +2234,113 @@ pub fn solve_inverse_dynamics_trampoline(
     run_inverse_dynamics(value_inputs, prior_warm_state, cancellation).outcome
 }
 
+/// INV-PD-2's C1′ declaration for each `JointForce` `dynamics::inverse_dynamics`
+/// builds through `reify_stdlib::dynamics::eval::inverse_dynamics_sample`
+/// (`make_joint_force`): `joint_id` is the joint's body id and `value` the
+/// kind-specific `JointForceValue` reshaped from the solved τ.
+#[rustfmt::skip]
+#[cfg_attr(not(test), expect(dead_code, reason = "gate-only (D2): read by its partition test and the PVAC gate, never by production code"))]
+// G-allow: gate-only declaration (D2), consumed by dynamics_ops' every_dynamics_disposition_declaration_holds via compute_targets::test_support::assert_declarations_hold and by the PVAC gate (#7102)
+pub(crate) const DYNAMICS_INVERSE_DYNAMICS_JOINT_FORCE_DISPOSITIONS: FieldDispositionDeclaration = FieldDispositionDeclaration {
+    producer: "dynamics::inverse_dynamics",
+    structure: "JointForce",
+    populated: &[
+        "joint_id",
+        "value",
+    ],
+    degraded: &[],
+    allowlisted: &[],
+};
+
+/// INV-PD-2's C1′ declaration for the `ScalarTorque` a revolute joint's τ
+/// reshapes to (`joint_force_value`): `magnitude` is the solved torque.
+#[rustfmt::skip]
+#[cfg_attr(not(test), expect(dead_code, reason = "gate-only (D2): read by its partition test and the PVAC gate, never by production code"))]
+// G-allow: gate-only declaration (D2), consumed by dynamics_ops' every_dynamics_disposition_declaration_holds via compute_targets::test_support::assert_declarations_hold and by the PVAC gate (#7102)
+pub(crate) const DYNAMICS_INVERSE_DYNAMICS_SCALAR_TORQUE_DISPOSITIONS: FieldDispositionDeclaration = FieldDispositionDeclaration {
+    producer: "dynamics::inverse_dynamics",
+    structure: "ScalarTorque",
+    populated: &[
+        "magnitude",
+    ],
+    degraded: &[],
+    allowlisted: &[],
+};
+
+/// INV-PD-2's C1′ declaration for the `ScalarForce` a prismatic joint's τ
+/// reshapes to (`joint_force_value`): `magnitude` is the solved force.
+#[rustfmt::skip]
+#[cfg_attr(not(test), expect(dead_code, reason = "gate-only (D2): read by its partition test and the PVAC gate, never by production code"))]
+// G-allow: gate-only declaration (D2), consumed by dynamics_ops' every_dynamics_disposition_declaration_holds via compute_targets::test_support::assert_declarations_hold and by the PVAC gate (#7102)
+pub(crate) const DYNAMICS_INVERSE_DYNAMICS_SCALAR_FORCE_DISPOSITIONS: FieldDispositionDeclaration = FieldDispositionDeclaration {
+    producer: "dynamics::inverse_dynamics",
+    structure: "ScalarForce",
+    populated: &[
+        "magnitude",
+    ],
+    degraded: &[],
+    allowlisted: &[],
+};
+
+/// INV-PD-2's C1′ declaration for the `CylForce` a cylindrical joint's
+/// two-component τ reshapes to (`joint_force_value`).
+#[rustfmt::skip]
+#[cfg_attr(not(test), expect(dead_code, reason = "gate-only (D2): read by its partition test and the PVAC gate, never by production code"))]
+// G-allow: gate-only declaration (D2), consumed by dynamics_ops' every_dynamics_disposition_declaration_holds via compute_targets::test_support::assert_declarations_hold and by the PVAC gate (#7102)
+pub(crate) const DYNAMICS_INVERSE_DYNAMICS_CYL_FORCE_DISPOSITIONS: FieldDispositionDeclaration = FieldDispositionDeclaration {
+    producer: "dynamics::inverse_dynamics",
+    structure: "CylForce",
+    populated: &[
+        "components",
+    ],
+    degraded: &[],
+    allowlisted: &[],
+};
+
+/// INV-PD-2's C1′ declaration for the `PlanarForce` a planar joint's
+/// three-component τ reshapes to (`joint_force_value`).
+#[rustfmt::skip]
+#[cfg_attr(not(test), expect(dead_code, reason = "gate-only (D2): read by its partition test and the PVAC gate, never by production code"))]
+// G-allow: gate-only declaration (D2), consumed by dynamics_ops' every_dynamics_disposition_declaration_holds via compute_targets::test_support::assert_declarations_hold and by the PVAC gate (#7102)
+pub(crate) const DYNAMICS_INVERSE_DYNAMICS_PLANAR_FORCE_DISPOSITIONS: FieldDispositionDeclaration = FieldDispositionDeclaration {
+    producer: "dynamics::inverse_dynamics",
+    structure: "PlanarForce",
+    populated: &[
+        "components",
+    ],
+    degraded: &[],
+    allowlisted: &[],
+};
+
+/// INV-PD-2's C1′ declaration for the `SphereForce` a spherical joint's
+/// three-component τ reshapes to (`joint_force_value`).
+#[rustfmt::skip]
+#[cfg_attr(not(test), expect(dead_code, reason = "gate-only (D2): read by its partition test and the PVAC gate, never by production code"))]
+// G-allow: gate-only declaration (D2), consumed by dynamics_ops' every_dynamics_disposition_declaration_holds via compute_targets::test_support::assert_declarations_hold and by the PVAC gate (#7102)
+pub(crate) const DYNAMICS_INVERSE_DYNAMICS_SPHERE_FORCE_DISPOSITIONS: FieldDispositionDeclaration = FieldDispositionDeclaration {
+    producer: "dynamics::inverse_dynamics",
+    structure: "SphereForce",
+    populated: &[
+        "components",
+    ],
+    degraded: &[],
+    allowlisted: &[],
+};
+
+/// INV-PD-2's C1′ declaration for the `ZeroForce` a fixed joint's empty τ
+/// reshapes to (`joint_force_value`). The structure declares no field, so the
+/// partition is empty.
+#[rustfmt::skip]
+#[cfg_attr(not(test), expect(dead_code, reason = "gate-only (D2): read by its partition test and the PVAC gate, never by production code"))]
+// G-allow: gate-only declaration (D2), consumed by dynamics_ops' every_dynamics_disposition_declaration_holds via compute_targets::test_support::assert_declarations_hold and by the PVAC gate (#7102)
+pub(crate) const DYNAMICS_INVERSE_DYNAMICS_ZERO_FORCE_DISPOSITIONS: FieldDispositionDeclaration = FieldDispositionDeclaration {
+    producer: "dynamics::inverse_dynamics",
+    structure: "ZeroForce",
+    populated: &[],
+    degraded: &[],
+    allowlisted: &[],
+};
+
 #[cfg(test)]
 mod inverse_dynamics_trampoline_tests {
     use reify_core::dimension::DimensionVector;
@@ -2166,6 +2349,22 @@ mod inverse_dynamics_trampoline_tests {
 
     use super::{InverseDynamicsRun, run_inverse_dynamics};
     use crate::{CancellationHandle, ComputeOutcome};
+
+    /// INV-PD-2 C1′: the `dynamics::inverse_dynamics` declarations, for
+    /// `JointForce` and each `JointForceValue` variant its per-joint reshape
+    /// builds, partition their structures and name a registered compute target.
+    #[test]
+    fn every_dynamics_disposition_declaration_holds() {
+        crate::compute_targets::test_support::assert_declarations_hold(&[
+            super::DYNAMICS_INVERSE_DYNAMICS_JOINT_FORCE_DISPOSITIONS,
+            super::DYNAMICS_INVERSE_DYNAMICS_SCALAR_TORQUE_DISPOSITIONS,
+            super::DYNAMICS_INVERSE_DYNAMICS_SCALAR_FORCE_DISPOSITIONS,
+            super::DYNAMICS_INVERSE_DYNAMICS_CYL_FORCE_DISPOSITIONS,
+            super::DYNAMICS_INVERSE_DYNAMICS_PLANAR_FORCE_DISPOSITIONS,
+            super::DYNAMICS_INVERSE_DYNAMICS_SPHERE_FORCE_DISPOSITIONS,
+            super::DYNAMICS_INVERSE_DYNAMICS_ZERO_FORCE_DISPOSITIONS,
+        ]);
+    }
 
     /// Static single-pendulum ground truth: τ = m·g·L·sin(30°)
     /// = 1·9.81·0.1·0.5 = 0.4905 N·m (validated at <1e-6 by `rnea.rs` and

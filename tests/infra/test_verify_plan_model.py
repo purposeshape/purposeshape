@@ -105,6 +105,7 @@ from reify_verify.plan import (  # noqa: E402
     SlotFdClosed,
     Step,
     StepKind,
+    VitestRecorded,
     Workspace,
 )
 from reify_verify.policy import HeavyPartition, Profile, ProfileSelection, Role  # noqa: E402
@@ -140,7 +141,10 @@ def lint_inputs(env) -> build.PlanInputs:
     selected, _ = selection.select_infra(decision, REPO_ROOT, planning)
     narrowed, _ = narrowing.narrow(decision, invocation.narrow, REPO_ROOT, planning)
     families = build.Families.of(invocation.action)
-    vitest, _ = build.VitestArm.of(families, narrowed, planning)
+    arm = build.VitestArm.of(families, narrowed, planning, role_policy, env)
+    if isinstance(arm, Refused):
+        raise AssertionError(f"premise: the vitest arm resolves\n{arm.lines}")
+    vitest, _ = arm
     walls, _ = build.Walls.resolve(role_policy, env)
     prio = policy.resolve_prio(
         role_policy,
@@ -284,6 +288,26 @@ class TestQuotedTextRecords(unittest.TestCase):
             "if test -f t/package-lock.json; then (cd t && timeout --kill-after=60 10m npm ci); fi",
         )
         self.assertIn("bash -c 'npm ci && npm test'", render.render_command(two))
+
+    def test_vitest_recorded_paths(self):
+        project = NodeProject("-d", "gui", "gui", 15, ("npm ci",))
+        for field in ("events", "record"):
+            paths = {"events": "e.jsonl", "record": "r.json", field: 'a"b'}
+            with self.subTest(field=field), self.assertRaises(ValueError) as raised:
+                VitestRecorded(project, **paths)
+            self.assertIn(field, str(raised.exception))
+
+    def test_vitest_recorded_records_after_the_project_and_keeps_its_status(self):
+        project = NodeProject("-d", "gui", "gui", 15, ("npm ci",))
+        text = render.render_command(VitestRecorded(project, "t/e.jsonl", "t/r.json"))
+        self.assertEqual(
+            text,
+            '( export REIFY_VITEST_CONFIRM_EVENTS="$(realpath -m "t/e.jsonl")"; '
+            'rm -f "t/r.json"; mkdir -p "$(dirname "$REIFY_VITEST_CONFIRM_EVENTS")"; '
+            f': > "$REIFY_VITEST_CONFIRM_EVENTS"; {render.render_command(project)}; _confirm_rc=$?; '
+            'python3 -I -B scripts/vitest-confirm-record.py --step-rc "$_confirm_rc" '
+            '--events "t/e.jsonl" --record "t/r.json" >&2 || true; exit $_confirm_rc )',
+        )
 
 
 class TestSourceDelta(unittest.TestCase):
@@ -1233,7 +1257,7 @@ GUI_PROJECT = NodeProject("-d", "gui", "gui", 15, ("npm ci",))
 # Which command types each way of counting may hold, as the plan states it (plan.COUNTED_COMMANDS).
 COUNTED_ROWS = {
     CountedBy.NEXTEST_JUNIT: (SlotFdClosed,),
-    CountedBy.VITEST_REPORT: (NodeProject, NodeLaneStart),
+    CountedBy.VITEST_REPORT: (NodeProject, VitestRecorded, NodeLaneStart),
     CountedBy.RUN_ALL_EVENTS: (Guarded,),
     CountedBy.INFRA_LEAF_GLOB: (InfraLeafLoop,),
     CountedBy.INFRA_SCRIPT: (Guarded,),
@@ -1246,6 +1270,7 @@ def command_samples():
         (StepKind.CARGO, Phase.DEBUG_NEXTEST, SlotFdClosed(nextest_run())),
         (StepKind.CARGO, Phase.CLIPPY, Cargo("clippy", Workspace(), (), "45m", "")),
         (StepKind.TOOL, Phase.GUI_NODE, GUI_PROJECT),
+        (StepKind.TOOL, Phase.GUI_NODE, VitestRecorded(GUI_PROJECT, "e.jsonl", "r.json")),
         (StepKind.MAIN_SHELL, Phase.GUI_NODE_LAUNCH, NodeLaneStart((GUI_PROJECT,))),
         (StepKind.MAIN_SHELL, Phase.GUI_NODE_JOIN, NodeLaneJoin()),
         (StepKind.TOOL, Phase.INFRA_POOL, Guarded("-f", "a.sh", Script("a.sh"))),

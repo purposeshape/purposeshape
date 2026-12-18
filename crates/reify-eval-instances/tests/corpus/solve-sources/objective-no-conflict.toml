@@ -1,0 +1,27 @@
+tests = '''a tracked source as it will read after the switch: two `minimize` lines of one definition, one sense and one dimension, are one rank and are added; each unknown, bounded on both sides by closed bounds, is decided at its lower bound.'''
+rule = '''objectives rulings, 2026-12-14 and 2026-12-15, "Change to: remove it": "`auto(free)` is no longer accepted for a value; every `auto` is plain, and a tie is reported with two candidates until the writer adds a constraint or an objective." The source's two `auto(free)` are written `auto`. Within a rank: "terms of one sense and one dimension are added into one sum (ruled as shown, 2026-12-13, for two `minimize` lines of one definition)" (specification 2.2, "Within a rank"); "User before used", 2026-12-13: one writer, so one rank.'''
+provenance = '''`crates/reify-cli/tests/fixtures/objective_no_conflict.ri` at main 76e793ee5d, copied without its comments, `auto(free)` written `auto` on `mass` and `cost`; listed in docs/notes/sources-the-objectives-rulings-change.md. Added by the solve plan's leaf ψ₆ (#12088).'''
+needs = ["counts", "measure", "objective", "real-search", "tracked-sources"]
+answer_basis = '''FOLLOWS (this source was not shown to Leo; the rule for two `minimize` lines of one definition was ruled as shown on 2026-12-13). Trace: `S` writes both objectives, so both are of one rank; both are `minimize` of a `Length`, so they are added into one sum, `mass + cost`. `mass` affects only the term `mass` and `cost` only the term `cost`, so the sum is least where each is least. `mass` fits on [1 mm, 10 mm] and `cost` on [1 mm, 10 mm], both bounds closed (`>=`, `<=`), so each is decided at 1 mm by the objective, and both constraints hold there.'''
+today = '''`crates/reify-cli/tests/harness_cli_check/cli_check.rs::check_objective_no_conflict_exits_success_without_mnemonic` runs `reify check` on the tracked file and asserts exit 0 and no `E_OBJECTIVE_CONFLICT` on stderr; no test pins a value. The file writes `auto(free)` today, which the second output refuses with `FreeAutoOnValue`; it changes at the switch (the plan's decision D14).'''
+note = '''Existing entry: none. The answer does not turn on the reading of Part 5 point 22 (a rank of one sense and one dimension holds one sum).'''
+options_not_picked = '''none for this source: the option "`auto(free)` takes one and says so" (2026-12-09), which "Change to: remove it" overtook, mattered only where a tie was left, and the objectives leave none here.'''
+candidates_line = { holds = "no-real-valued", text = '''no: real-valued. None listed: each value is a best point of a written objective over a continuum. The entry runs with the searches only.''' }
+
+[[expect]]
+path = "S.mass"
+decision = { word = "decided", value = "1 mm" }
+as_written = '''decided: 1 mm (by the objectives, one rank: `minimize mass` and `minimize cost` added)'''
+
+[[expect]]
+path = "S.cost"
+decision = { word = "decided", value = "1 mm" }
+as_written = '''decided: 1 mm (by the objectives, one rank: `minimize mass` and `minimize cost` added)'''
+
+[[expect]]
+path = "S/constraint[0]"
+verdict = "satisfied"
+
+[[expect]]
+path = "S/constraint[1]"
+verdict = "satisfied"

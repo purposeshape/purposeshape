@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use reify_core::{
     ConstraintNodeId, ContentHash, Diagnostic, DiagnosticCode, DiagnosticLabel, DimensionVector,
-    KernelId, RealizationNodeId, SourceSpan, Type, ValueCellId,
+    FIELD_ENTITY_PREFIX, KernelId, RealizationNodeId, SourceSpan, Type, ValueCellId,
 };
 use reify_ir::{
     CompiledExpr, ConstraintDomain, ObjectiveSet, ReflectiveQueryKind, Value, ValueMap,
@@ -253,6 +253,21 @@ pub struct CompiledField {
     pub content_hash: ContentHash,
     /// Compiled annotations carried over from the parsed declaration.
     pub annotations: Vec<reify_ir::Annotation>,
+}
+
+impl CompiledField {
+    /// The id and type the field's bare name compiles to in an entity's
+    /// scope: a cell of no entity of its own (`FIELD_ENTITY_PREFIX`), typed
+    /// as a field from its domain to its codomain.
+    pub fn scope_binding(&self) -> (ValueCellId, Type) {
+        (
+            ValueCellId::new(FIELD_ENTITY_PREFIX, &self.name),
+            Type::Field {
+                domain: Box::new(self.domain_type.clone()),
+                codomain: Box::new(self.codomain_type.clone()),
+            },
+        )
+    }
 }
 
 /// A compiled purpose parameter — binds an entity reference.
@@ -1775,6 +1790,9 @@ pub enum ModifyKind {
     Shell,
     Draft,
     Thicken,
+    /// `thicken_asymmetric(surface, above, below)`; lowers to
+    /// `reify_ir::GeometryOp::ThickenAsymmetric`, whose doc holds the rationale.
+    ThickenAsymmetric,
     ZoneSlab,
     OffsetSolid,
     /// Offset a surface along its normal by a scalar distance
@@ -1808,6 +1826,7 @@ impl std::fmt::Display for ModifyKind {
             ModifyKind::Shell => f.write_str("shell"),
             ModifyKind::Draft => f.write_str("draft"),
             ModifyKind::Thicken => f.write_str("thicken"),
+            ModifyKind::ThickenAsymmetric => f.write_str("thicken_asymmetric"),
             ModifyKind::ZoneSlab => f.write_str("zone_slab"),
             ModifyKind::OffsetSolid => f.write_str("offset_solid"),
             ModifyKind::OffsetSurface => f.write_str("offset_surface"),
@@ -2125,7 +2144,7 @@ pub struct CompiledConstraintParam {
     pub default: Option<reify_ast::Expr>,
     pub span: SourceSpan,
     /// Resolved declared parameter type, populated by `compile_constraint_def`
-    /// via `resolve_type_expr_with_aliases`. `None` when the parameter has no
+    /// via `resolve_type_expr`. `None` when the parameter has no
     /// type annotation or when type resolution fails (typo already diagnosed).
     /// `Type::Error` is NEVER stored here — use `None` instead, so
     /// `constraint_arg_type_conforms`'s anti-cascade guard (which checks for
@@ -2301,6 +2320,7 @@ mod kind_display_tests {
             (ModifyKind::Shell, "shell"),
             (ModifyKind::Draft, "draft"),
             (ModifyKind::Thicken, "thicken"),
+            (ModifyKind::ThickenAsymmetric, "thicken_asymmetric"),
             (ModifyKind::ZoneSlab, "zone_slab"),
             (ModifyKind::OffsetSolid, "offset_solid"),
             (ModifyKind::OffsetSurface, "offset_surface"),

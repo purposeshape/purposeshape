@@ -43,7 +43,7 @@ pub fn index_db_path(index_dir: &Path, repo_id: &str) -> PathBuf {
 /// testing different corpora.
 // `allow(unused_imports)` for the same reason this module carries
 // `allow(dead_code)`: `tests/common/` is compiled into EVERY integration test
-// binary, and only `cli.rs` uses the §4.3 fixtures.
+// binary, and only the CLI binaries' §4.3 tests use these fixtures.
 #[allow(unused_imports)]
 pub use reify_audit::jcodemunch_index::write_index_db;
 

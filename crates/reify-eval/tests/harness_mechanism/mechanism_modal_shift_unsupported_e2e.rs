@@ -127,11 +127,6 @@ fn mechanism_modal_nonzero_shift_frequency_warns_and_falls_back() {
             warning.message
         );
     }
-    assert!(
-        warning.message.starts_with("W_ModalOptionUnsupported:"),
-        "the mnemonic must be a message PREFIX, got: {}",
-        warning.message
-    );
 
     // (b) the default is not a dropped intent.
     assert!(

@@ -1,0 +1,13 @@
+// Deliberately geometry-free, so `reify check` and `reify eval` take their
+// kernel-less arms: angle(Direction, Direction) and distance(Point, Point) are pure math.
+
+module kernel_free_measurements
+
+structure def KernelFreeMeasurements {
+    let a = dir(1, 0, 0)
+    let b = dir(0, 1, 0)
+    let between = angle(a, b)
+    let p = point3(0m, 0m, 0m)
+    let q = point3(3m, 4m, 0m)
+    let gap = distance(p, q)
+}

@@ -4,7 +4,7 @@
 use reify_core::{DiagnosticCode, PathName, Type};
 use reify_eval_instances::{
     AnswerFailure, Class, GroupCounts, Host, HostAnswer, InstanceFailure, Loaded, MemberKinds,
-    OutsideReadsAnswer, ProblemAnswer, Settings, Totals, VerdictAnswer,
+    OutsideReadsAnswer, ProblemAnswer, ProblemRelation, Settings, Totals, VerdictAnswer,
 };
 use reify_eval_source::{DeclaredType, DefinitionList, Member, MemberKind, MemberTable};
 
@@ -380,6 +380,7 @@ fn a_cell_making_an_instance_answers_the_made_value() {
                 writer: Vec::new(),
             },
             children: Vec::new(),
+            relation: ProblemRelation::default(),
         })
     );
 }

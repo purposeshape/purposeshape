@@ -115,15 +115,6 @@ impl ModalRun {
             .filter(|d| d.code == Some(code))
             .collect()
     }
-
-    /// Diagnostics whose message carries the given `W_…`/`E_…` prefix. Keyed on
-    /// PREFIX, never on full prose, so a wording edit does not move this test.
-    fn with_prefix(&self, prefix: &str) -> Vec<&reify_core::Diagnostic> {
-        self.diagnostics
-            .iter()
-            .filter(|d| d.message.starts_with(prefix))
-            .collect()
-    }
 }
 
 /// Compile + eval one fixture and collect its `f1`/`f2` cells and diagnostics.
@@ -208,8 +199,8 @@ fn shift_changes_the_mode_set_and_warns_once() {
         );
     }
 
-    // (3) WARNING PRESENT — RED until δ wires the emit. Keyed on the typed code
-    //     AND the message prefix; the prose in between is free to be edited.
+    // (3) WARNING PRESENT — RED until δ wires the emit. Keyed on the typed code;
+    //     the prose is free to be edited.
     let skipped = shifted.with_code(DiagnosticCode::ShiftSkippedModes);
     assert_eq!(
         skipped.len(),
@@ -226,11 +217,6 @@ fn shift_changes_the_mode_set_and_warns_once() {
         "W_ShiftSkippedModes is advisory — inspecting a band around sigma is a legitimate \
          use — so it must be a Warning, got {:?}",
         warning.severity,
-    );
-    assert!(
-        warning.message.starts_with("W_ShiftSkippedModes:"),
-        "message must carry the canonical prefix, got: {}",
-        warning.message,
     );
     let sigma = sigma_lambda();
     assert!(
@@ -286,15 +272,15 @@ fn shift_changes_the_mode_set_and_warns_once() {
     //     sends the author to fix the wrong thing is the defect class this leaf
     //     is forbidden to create, so it is asserted absent rather than assumed.
     for (label, run) in [("unshifted", &unshifted), ("shifted", &shifted)] {
-        for prefix in [
-            "W_ModalRigidBodyMode",
-            "E_ModalNoModesComputed",
-            "W_ModalConvergence",
+        for code in [
+            DiagnosticCode::ModalRigidBodyMode,
+            DiagnosticCode::ModalNoModesComputed,
+            DiagnosticCode::ModalConvergence,
         ] {
             assert!(
-                run.with_prefix(prefix).is_empty(),
-                "{label}: must not emit {prefix} — its remedy is wrong for this fixture; got: {:?}",
-                run.with_prefix(prefix),
+                run.with_code(code).is_empty(),
+                "{label}: must not emit {code:?} — its remedy is wrong for this fixture; got: {:?}",
+                run.with_code(code),
             );
         }
     }

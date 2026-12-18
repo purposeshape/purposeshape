@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use reify_core::{
     ConstraintNodeId, ContentHash, Diagnostic, DiagnosticCode, DiagnosticLabel, DimensionVector,
-    FIELD_ENTITY_PREFIX, RealizationNodeId, Severity, SourceSpan, Type, ValueCellId,
+    RealizationNodeId, Severity, SourceSpan, Type, ValueCellId,
 };
 use reify_ir::{
     BinOp, CompiledExpr, CompiledFunction, ObjectiveCombination, ObjectiveSense, ObjectiveSet,
@@ -45,8 +45,8 @@ use crate::scope::{ArmMemberMap, CompilationScope, SubClusterEntry};
 use crate::sketch_unsupported;
 use crate::type_compat::{base_enum_name, constraint_arg_type_conforms, type_compatible};
 use crate::type_resolution::{
-    TypeAliasRegistry, convert_type_params, resolve_assoc_type_name, resolve_enum_type_with_args,
-    resolve_qualified_assoc_type, resolve_type_expr_with_aliases, resolve_type_name,
+    ResolutionCtx, convert_type_params, resolve_assoc_type_name, resolve_qualified_assoc_type,
+    resolve_type_expr, resolve_type_name,
 };
 use crate::types::{
     AutoPoseSpec, CompiledAssocFn, CompiledAssocType, CompiledConnection, CompiledConstraint,
@@ -183,8 +183,11 @@ fn check_param_default_type(
     diagnostics.push(
         Diagnostic::error(format!(
             "parameter '{}' declared `{}` but its initializer evaluates to `{}`; \
-             declared type and initializer dimension must agree",
-            name, declared, default.result_type
+             declared type and initializer dimension must agree{}",
+            name,
+            declared.diagnostic_label(),
+            default.result_type.diagnostic_label(),
+            energy_torque_hint(declared, &default.result_type).unwrap_or_default()
         ))
         .with_code(DiagnosticCode::ParamDefaultTypeMismatch)
         .with_label(DiagnosticLabel::new(
@@ -193,6 +196,26 @@ fn check_param_default_type(
         )),
     );
     true
+}
+
+const ENERGY_AT_TORQUE_HINT: &str = "; torque in Reify carries an angle divisor — write \
+     `5N*m/rad` or `5Nm`, not `5N*m` (which is Energy)";
+const TORQUE_AT_ENERGY_HINT: &str = "; `N*m/rad` is Torque; an energy is `N*m` (or `J`)";
+
+/// The teaching suffix for a declared-vs-initializer mismatch between Torque and
+/// Energy, whose vectors differ only by Torque's angle divisor.
+fn energy_torque_hint(declared: &Type, found: &Type) -> Option<&'static str> {
+    let dimensions = match (declared, found) {
+        (Type::Scalar { dimension: d }, Type::Scalar { dimension: f }) => (*d, *f),
+        _ => return None,
+    };
+    if dimensions == (DimensionVector::TORQUE, DimensionVector::ENERGY) {
+        Some(ENERGY_AT_TORQUE_HINT)
+    } else if dimensions == (DimensionVector::ENERGY, DimensionVector::TORQUE) {
+        Some(TORQUE_AT_ENERGY_HINT)
+    } else {
+        None
+    }
 }
 
 /// Cross-check a structure `let` binding's declared type against its initializer's
@@ -254,8 +277,11 @@ fn check_let_annotation_type(
         diagnostics.push(
             Diagnostic::error(format!(
                 "let binding '{}' declared `{}` but its initializer evaluates to `{}`; \
-                 declared type and initializer type must agree",
-                name, declared, rhs.result_type
+                 declared type and initializer type must agree{}",
+                name,
+                declared.diagnostic_label(),
+                rhs.result_type.diagnostic_label(),
+                energy_torque_hint(declared, &rhs.result_type).unwrap_or_default()
             ))
             .with_code(DiagnosticCode::LetAnnotationTypeMismatch)
             .with_label(DiagnosticLabel::new(
@@ -494,14 +520,11 @@ fn dimension_display_name(dim: DimensionVector) -> String {
 }
 
 /// The resolvers a top-level `param` annotation is tried against, in order:
-/// builtin / alias / structure / trait names, then enums, then the structure's
+/// builtin / alias / structure / trait / enum names, then the structure's
 /// associated-type names, then qualified associated types.
 struct ParamTypeResolver<'a> {
-    type_param_names: &'a HashSet<String>,
-    alias_registry: &'a TypeAliasRegistry,
-    structure_names: &'a HashSet<String>,
-    trait_names: &'a HashSet<String>,
-    enum_defs: &'a [reify_ir::EnumDef],
+    /// The module's names with the structure's type parameters in scope.
+    rctx: ResolutionCtx<'a>,
     assoc_type_scope: &'a HashMap<String, Type>,
     declared_assoc_names: &'a HashSet<String>,
     entity_template_registry: &'a HashMap<String, &'a TopologyTemplate>,
@@ -519,32 +542,10 @@ impl ParamTypeResolver<'_> {
             // inferred from its default expression, so dimensionless is correct.
             return Type::dimensionless_scalar();
         };
-        if let Some(t) = resolve_type_expr_with_aliases(
-            type_expr,
-            self.type_param_names,
-            self.alias_registry,
-            diagnostics,
-            self.structure_names,
-            self.trait_names,
-        ) {
-            return t;
-        }
-        // Check if it's an enum type defined in the same module or prelude.
-        // Generic enums (non-empty type_params) given args → Type::Applied;
-        // non-generic enums given args → existing rejection diagnostic.
-        if let reify_ast::TypeExprKind::Named { name, type_args } = &type_expr.kind
-            && let Some(t) = resolve_enum_type_with_args(
-                name,
-                type_args,
-                self.enum_defs,
-                self.type_param_names,
-                self.alias_registry,
-                diagnostics,
-                self.structure_names,
-                self.trait_names,
-                type_expr.span,
-            )
-        {
+        // An enum, bare or applied, resolves here too: the applied form through
+        // the shared resolver's applied-enum arm, the bare form through the
+        // context's enum fallback (task 9358 α₁).
+        if let Some(t) = resolve_type_expr(type_expr, &self.rctx, diagnostics) {
             return t;
         }
         // Assoc-type name fallback (task 3973 ιγ): for a bare Named type that
@@ -593,7 +594,7 @@ impl ParamTypeResolver<'_> {
                 type_expr.span,
                 self.entity_template_registry,
                 self.trait_registry,
-                self.type_param_names,
+                &self.rctx,
                 diagnostics,
             )
             .unwrap_or(Type::Error);
@@ -626,14 +627,7 @@ fn resolve_param_types<'a>(
         for member in members {
             match member {
                 reify_ast::MemberDecl::Param(param) => {
-                    let ty = resolve_guarded_param_type(
-                        param,
-                        resolver.type_param_names,
-                        resolver.alias_registry,
-                        resolver.structure_names,
-                        resolver.trait_names,
-                        diagnostics,
-                    );
+                    let ty = resolve_guarded_param_type(param, &resolver.rctx, diagnostics);
                     types.insert(member, ty);
                 }
                 reify_ast::MemberDecl::GuardedGroup(g) => {
@@ -674,28 +668,18 @@ fn resolve_param_types<'a>(
 /// The one home of how a top-level let's value type is computed: pass 2 calls
 /// it with its real sink, and `register_selector_let_types` pre-types forward
 /// selector aliases through it with a throwaway one, so the two agree.
-#[allow(clippy::too_many_arguments)]
 fn compile_let_value(
     let_decl: &reify_ast::LetDecl,
     scope: &CompilationScope<'_>,
-    enum_defs: &[reify_ir::EnumDef],
+    enum_defs: &crate::type_resolution::EnumTable,
     functions: &[CompiledFunction],
-    type_param_names: &HashSet<String>,
-    alias_registry: &TypeAliasRegistry,
-    structure_names: &HashSet<String>,
-    trait_names: &HashSet<String>,
+    rctx: &ResolutionCtx,
     diagnostics: &mut Vec<Diagnostic>,
 ) -> (Option<Type>, CompiledExpr) {
-    let expected_ty: Option<Type> = let_decl.type_expr.as_ref().and_then(|te| {
-        resolve_type_expr_with_aliases(
-            te,
-            type_param_names,
-            alias_registry,
-            &mut Vec::new(),
-            structure_names,
-            trait_names,
-        )
-    });
+    let expected_ty: Option<Type> = let_decl
+        .type_expr
+        .as_ref()
+        .and_then(|te| resolve_type_expr(te, rctx, &mut Vec::new()));
     let mut compiled_expr = compile_expr_with_expected(
         &let_decl.value,
         scope,
@@ -707,10 +691,7 @@ fn compile_let_value(
     fixup_option_none_for_let(
         &mut compiled_expr,
         let_decl.type_expr.as_ref(),
-        type_param_names,
-        alias_registry,
-        structure_names,
-        trait_names,
+        rctx,
         diagnostics,
     );
     (expected_ty, compiled_expr)
@@ -762,6 +743,17 @@ fn register_selector_let_types(
     }
 }
 
+/// The one-name assignments of a sub's braces, as `(name, value)`, in source
+/// order. An assignment written by path (`leaf.t = auto`) is skipped here: the
+/// module pre-pass `compile_builder::assignment_path_check` refuses it.
+fn one_name_assignments(
+    assignments: &[(reify_ast::AssignmentPath, reify_ast::Expr)],
+) -> impl Iterator<Item = (&str, &reify_ast::Expr)> {
+    assignments
+        .iter()
+        .filter_map(|(path, value)| Some((path.as_name()?.name.as_str(), value)))
+}
+
 /// Compile a single entity definition (structure or occurrence) into a topology template.
 ///
 /// # Member kinds, then three passes
@@ -793,15 +785,13 @@ fn register_selector_let_types(
 pub(crate) fn compile_entity(
     structure: &EntityDefRef<'_>,
     entity_kind: EntityKind,
-    enum_defs: &[reify_ir::EnumDef],
+    enum_defs: &crate::type_resolution::EnumTable,
     calls: crate::call_table::CallTable<'_>,
     trait_registry: &HashMap<String, &CompiledTrait>,
-    structure_names: &HashSet<String>,
-    trait_names: &HashSet<String>,
+    rctx: &ResolutionCtx,
     field_registry: &HashMap<&str, &CompiledField>,
     constraint_def_registry: &HashMap<String, &CompiledConstraintDef>,
     unit_registry: &UnitRegistry,
-    alias_registry: &TypeAliasRegistry,
     // task 4497 (ambient-default-material B): file-level ambient-default table,
     // passed to `check_trait_conformance` so a top-level structure's unfilled
     // `Param(StructureRef(T))` members are injected from file scope (DD6).
@@ -898,15 +888,10 @@ pub(crate) fn compile_entity(
         .iter()
         .flat_map(|tp| tp.bounds.iter().map(|b| b.as_str()))
         .collect();
-    let contracts = crate::trait_contracts::TraitContracts::build(
-        trait_registry,
-        crate::trait_contracts::ResolutionNames {
-            aliases: alias_registry,
-            structures: structure_names,
-            traits: trait_names,
-        },
-        |trait_name| bound_trait_names.contains(trait_name),
-    );
+    let contracts =
+        crate::trait_contracts::TraitContracts::build(trait_registry, rctx, |trait_name| {
+            bound_trait_names.contains(trait_name)
+        });
     contracts.apply(
         &mut scope,
         structure
@@ -942,6 +927,8 @@ pub(crate) fn compile_entity(
         .iter()
         .map(|tp| tp.name.clone())
         .collect();
+    // The module's names with this structure's type parameters in scope.
+    let entity_ctx = rctx.with_plain_type_params(&type_param_names);
 
     // Reject user-declared type-params whose name collides with the
     // `__auto_` synthetic-placeholder prefix. The placeholder lives in the
@@ -973,13 +960,10 @@ pub(crate) fn compile_entity(
     }
 
     // Register field names into the scope so expressions can reference fields
-    // (e.g., `sample(my_field, point)`). Fields use the FIELD_ENTITY_PREFIX.
+    // (e.g., `sample(my_field, point)`), each as `CompiledField::scope_binding`
+    // gives it (the FIELD_ENTITY_PREFIX id).
     for (field_name, field) in field_registry {
-        let field_id = ValueCellId::new(FIELD_ENTITY_PREFIX, *field_name);
-        let field_type = Type::Field {
-            domain: Box::new(field.domain_type.clone()),
-            codomain: Box::new(field.codomain_type.clone()),
-        };
+        let (field_id, field_type) = field.scope_binding();
         scope
             .names
             .insert(field_name.to_string(), (field_id, field_type, None));
@@ -1034,7 +1018,7 @@ pub(crate) fn compile_entity(
     // Build the assoc-type scope BEFORE the first pass so that `param mass :
     // Material` can resolve `Material` to the bound concrete type.  Member TYPE
     // annotations resolve in the first pass (the `Param` arm calls
-    // `resolve_type_expr_with_aliases` at line 662); the authoritative
+    // `resolve_type_expr` at line 662); the authoritative
     // conformance table (`TopologyTemplate.assoc_types`) is populated only at
     // entity.rs:1109 — AFTER the first pass.  Recomputing the scope early from
     // two sources avoids reordering conformance before the first pass (which
@@ -1056,7 +1040,6 @@ pub(crate) fn compile_entity(
     // step-6: populated below after the own-binding walk
     let mut declared_assoc_names: HashSet<String> = HashSet::new();
     {
-        let empty_params: HashSet<String> = HashSet::new();
         // Throwaway sink: authoritative diagnostics for bad RHS types are
         // emitted by the conformance call at entity.rs:1109.
         let mut sink: Vec<Diagnostic> = Vec::new();
@@ -1065,15 +1048,7 @@ pub(crate) fn compile_entity(
             if let reify_ast::MemberDecl::AssociatedType(at) = m
                 && let Some(type_expr) = &at.default_type
             {
-                let ty = resolve_type_expr_with_aliases(
-                    type_expr,
-                    &empty_params,
-                    alias_registry,
-                    &mut sink,
-                    structure_names,
-                    trait_names,
-                )
-                .unwrap_or(Type::Error);
+                let ty = resolve_type_expr(type_expr, rctx, &mut sink).unwrap_or(Type::Error);
                 assoc_type_scope.insert(at.name.clone(), ty);
             }
         }
@@ -1112,14 +1087,17 @@ pub(crate) fn compile_entity(
     }
     // ─────────────────────────────────────────────────────────────────────────
 
-    // Install the enums the module may name as the ambient fallback for type
-    // resolution of this structure's members (task 2998), so an enum may appear as an inner
+    // The enums the module may name are the enum fallback for type resolution
+    // of this structure's members (task 2998), so an enum may appear as an inner
     // type arg of a parameterized builtin in a `param` type — e.g.
     // `target_quantity_of_interest : Option<QoIDescriptor>` in std.solver.elastic.
     // Bare enum params (e.g. `element_order : ElementOrder`) resolve through the
-    // same scope, which also holds a bare generic enum to R2(b)/R3.
-    // Dropped at end of this function.
-    let _enum_scope = crate::type_resolution::EnumNameScope::new(enum_defs);
+    // same fallback, which also holds a bare generic enum to R2(b)/R3.
+    // Everything from here to the end of this function resolves under it:
+    // `rctx` and `entity_ctx` are shadowed by the derived contexts.
+    let enum_fallback = crate::type_resolution::EnumFallback::of(enum_defs);
+    let rctx = &rctx.with_enum_fallback(&enum_fallback);
+    let entity_ctx = entity_ctx.with_enum_fallback(&enum_fallback);
 
     // Every param type resolves BEFORE pass 1, top-level and guarded alike: the
     // let classifier takes them as input (a geometry param can be typed through
@@ -1128,11 +1106,7 @@ pub(crate) fn compile_entity(
     let param_types = resolve_param_types(
         structure.members,
         &ParamTypeResolver {
-            type_param_names: &type_param_names,
-            alias_registry,
-            structure_names,
-            trait_names,
-            enum_defs,
+            rctx: entity_ctx,
             assoc_type_scope: &assoc_type_scope,
             declared_assoc_names: &declared_assoc_names,
             entity_template_registry: &entity_template_registry,
@@ -1267,10 +1241,7 @@ pub(crate) fn compile_entity(
                     &mut scope,
                     &param_types,
                     &kinds,
-                    &type_param_names,
-                    alias_registry,
-                    structure_names,
-                    trait_names,
+                    &entity_ctx,
                     diagnostics,
                 );
                 register_guarded_names(
@@ -1278,10 +1249,7 @@ pub(crate) fn compile_entity(
                     &mut scope,
                     &param_types,
                     &kinds,
-                    &type_param_names,
-                    alias_registry,
-                    structure_names,
-                    trait_names,
+                    &entity_ctx,
                     diagnostics,
                 );
             }
@@ -1464,27 +1432,21 @@ pub(crate) fn compile_entity(
                         reify_ast::MemberDecl::Param(param) => {
                             let composite_name = format!("{}.{}", port_decl.name, param.name);
                             let ty = if let Some(type_expr) = &param.type_expr {
-                                resolve_type_expr_with_aliases(
-                                    type_expr,
-                                    &type_param_names,
-                                    alias_registry,
-                                    diagnostics,
-                                    structure_names,
-                                    trait_names,
-                                )
-                                .unwrap_or_else(|| {
-                                    diagnostics.push(
-                                        Diagnostic::error(format!(
-                                            "unresolved type name '{}' in port parameter",
-                                            type_expr
-                                        ))
-                                        .with_code(DiagnosticCode::UnresolvedType)
-                                        .with_label(
-                                            DiagnosticLabel::new(type_expr.span, "unknown type"),
-                                        ),
-                                    );
-                                    Type::Error // unknown name: poison sentinel (task #4645)
-                                })
+                                resolve_type_expr(type_expr, &entity_ctx, diagnostics)
+                                    .unwrap_or_else(|| {
+                                        diagnostics.push(
+                                            Diagnostic::error(format!(
+                                                "unresolved type name '{}' in port parameter",
+                                                type_expr
+                                            ))
+                                            .with_code(DiagnosticCode::UnresolvedType)
+                                            .with_label(DiagnosticLabel::new(
+                                                type_expr.span,
+                                                "unknown type",
+                                            )),
+                                        );
+                                        Type::Error // unknown name: poison sentinel (task #4645)
+                                    })
                             } else {
                                 // ds-sentinel:allow unannotated port param defaults to Real (language default, not an error fallback)
                                 Type::dimensionless_scalar()
@@ -1728,15 +1690,13 @@ pub(crate) fn compile_entity(
             structure,
             trait_registry,
             prelude.trait_home_enums,
-            structure_names,
-            trait_names,
+            rctx,
             &mut scope,
             &mut value_cells,
             &mut constraints,
             &mut constraint_index,
             enum_defs,
             calls,
-            alias_registry,
             // task 4497: the real file-level ambient-default table threaded from
             // entities_phase. Top-level structures resolve at file scope (DD6 →
             // `purpose = None`); purpose-nested structures pass `Some(name)`
@@ -1858,10 +1818,7 @@ pub(crate) fn compile_entity(
             scope,
             enum_defs,
             functions,
-            &type_param_names,
-            alias_registry,
-            structure_names,
-            trait_names,
+            &entity_ctx,
             &mut Vec::new(),
         );
         compiled_expr.result_type
@@ -2081,10 +2038,7 @@ pub(crate) fn compile_entity(
                         &let_decl.name,
                         let_decl.type_expr.as_ref(),
                         let_decl.span,
-                        &type_param_names,
-                        alias_registry,
-                        structure_names,
-                        trait_names,
+                        &entity_ctx,
                         diagnostics,
                     ) else {
                         continue;
@@ -2129,10 +2083,7 @@ pub(crate) fn compile_entity(
                     &scope,
                     enum_defs,
                     functions,
-                    &type_param_names,
-                    alias_registry,
-                    structure_names,
-                    trait_names,
+                    &entity_ctx,
                     diagnostics,
                 );
 
@@ -2561,7 +2512,9 @@ pub(crate) fn compile_entity(
                     // distinct spans), but a name repeated within ONE key block is
                     // reported once.
                     let mut reported_absent_keyed: HashSet<&str> = HashSet::new();
-                    for (override_name, override_expr) in &entry.param_overrides {
+                    for (override_name, override_expr) in
+                        one_name_assignments(&entry.param_overrides)
+                    {
                         // Validate the override names a real param on the element
                         // structure before injecting it — mirrors the
                         // `spec_param_overrides` three-case lookup (Case 1/2/3 below).
@@ -2571,12 +2524,12 @@ pub(crate) fn compile_entity(
                         // diagnostic (amend, suggestion 1).
                         match scope.sub_member_types.get(&sub.name) {
                             Some(member_map)
-                                if !member_map.contains_key(override_name.as_str()) =>
+                                if !member_map.contains_key(override_name) =>
                             {
                                 // Case 2: child compiled, member genuinely absent —
                                 // first occurrence per key only. Skip injection (a
                                 // name that maps to no param has no runtime effect).
-                                if reported_absent_keyed.insert(override_name.as_str()) {
+                                if reported_absent_keyed.insert(override_name) {
                                     diagnostics.push(
                                         Diagnostic::error(format!(
                                             "sub `{}` keyed member \"{}\": override for `{}` — no such param in `{}`",
@@ -2601,7 +2554,7 @@ pub(crate) fn compile_entity(
                                     functions,
                                     diagnostics,
                                 );
-                                compiled_overrides.push((override_name.clone(), compiled));
+                                compiled_overrides.push((override_name.to_string(), compiled));
                             }
                         }
                     }
@@ -2657,14 +2610,16 @@ pub(crate) fn compile_entity(
                 //   Case 3 — child compiled, member found: inject the arg.
                 let mut reported_absent_non_auto: HashSet<&str> = HashSet::new();
                 let mut injected_non_auto: HashSet<String> = HashSet::new();
-                for (override_name, override_expr) in &sub.spec_param_overrides {
+                for (override_name, override_expr) in
+                    one_name_assignments(&sub.spec_param_overrides)
+                {
                     // Skip auto / auto(free) entries — handled below by the auto loop.
                     if extract_auto_free(override_expr).is_some() {
                         continue;
                     }
                     // Duplicate body override — first wins; warn and skip subsequent
                     // occurrences (mirrors the auto path's dedup at entity.rs:2170).
-                    if !injected_non_auto.insert(override_name.clone()) {
+                    if !injected_non_auto.insert(override_name.to_string()) {
                         diagnostics.push(
                             Diagnostic::warning(format!(
                                 "sub `{}`: duplicate override for member `{}`; first assignment wins",
@@ -2691,14 +2646,14 @@ pub(crate) fn compile_entity(
                             // O(tree-size) clone — same cost note as constructor args above.
                             pending_bound_checks.push(PendingBoundCheck::TraitArgConformance {
                                 target_name: sub.structure_name.clone(),
-                                arg_name: override_name.clone(),
+                                arg_name: override_name.to_string(),
                                 compiled_arg: compiled_override.clone(),
                                 span: override_expr.span,
                             });
-                            compiled_args.push((override_name.clone(), compiled_override));
+                            compiled_args.push((override_name.to_string(), compiled_override));
                         }
                         Some(member_map) => {
-                            if member_map.contains_key(override_name.as_str()) {
+                            if member_map.contains_key(override_name) {
                                 // Case 3: child compiled, member found — inject.
                                 let compiled_override = compile_expr(
                                     override_expr,
@@ -2710,12 +2665,12 @@ pub(crate) fn compile_entity(
                                 // Conformance check deferred to the post-pass.
                                 pending_bound_checks.push(PendingBoundCheck::TraitArgConformance {
                                     target_name: sub.structure_name.clone(),
-                                    arg_name: override_name.clone(),
+                                    arg_name: override_name.to_string(),
                                     compiled_arg: compiled_override.clone(),
                                     span: override_expr.span,
                                 });
-                                compiled_args.push((override_name.clone(), compiled_override));
-                            } else if reported_absent_non_auto.insert(override_name.as_str()) {
+                                compiled_args.push((override_name.to_string(), compiled_override));
+                            } else if reported_absent_non_auto.insert(override_name) {
                                 // Case 2: member genuinely absent — first occurrence only.
                                 diagnostics.push(
                                     Diagnostic::error(format!(
@@ -2848,7 +2803,9 @@ pub(crate) fn compile_entity(
                 // The `reported_absent` dedup set (task 4123 amendment, suggestion 2) is
                 // hoisted above the paren-form auto-args loop (task 3810/ε) so both auto
                 // loops share one set; it is NOT re-declared here.
-                for (override_name, override_expr) in &sub.spec_param_overrides {
+                for (override_name, override_expr) in
+                    one_name_assignments(&sub.spec_param_overrides)
+                {
                     let Some(free) = extract_auto_free(override_expr) else {
                         continue; // non-auto: already injected into compiled_args above
                     };
@@ -2875,7 +2832,7 @@ pub(crate) fn compile_entity(
                                 parent_entity_name: entity_name.to_string(),
                                 sub_name: sub.name.clone(),
                                 sub_structure_name: sub.structure_name.clone(),
-                                override_member: override_name.clone(),
+                                override_member: override_name.to_string(),
                                 free,
                                 span: override_expr.span,
                             });
@@ -2886,7 +2843,7 @@ pub(crate) fn compile_entity(
                                     // Case 2: child compiled but member genuinely absent.
                                     // First occurrence only — suppress duplicates from a body
                                     // like `{ nope = auto\n nope = auto }` (task 4123 amendment).
-                                    if reported_absent.insert(override_name.as_str()) {
+                                    if reported_absent.insert(override_name) {
                                         diagnostics.push(
                                         Diagnostic::error(format!(
                                             "sub `{}`: override for `{}` — no such param in `{}`",
@@ -2903,7 +2860,7 @@ pub(crate) fn compile_entity(
                                     // Case 3: child compiled, member found — push inline.
                                     let scoped_entity = format!("{}.{}", entity_name, sub.name);
                                     let scoped_id =
-                                        ValueCellId::new(&scoped_entity, override_name.as_str());
+                                        ValueCellId::new(&scoped_entity, override_name);
                                     // Dedup guard (task 4123 S6 + amendment suggestion 1): Cases 1
                                     // and 3 are mutually exclusive by declaration order (Case 1
                                     // defers, Case 3 pushes inline), so a duplicate scoped id can
@@ -3111,10 +3068,7 @@ pub(crate) fn compile_entity(
                     &mut structure_controlling,
                     &mut guard_index,
                     &mut constraint_index,
-                    &type_param_names,
-                    alias_registry,
-                    structure_names,
-                    trait_names,
+                    &entity_ctx,
                     &kinds,
                 );
             }
@@ -3257,17 +3211,10 @@ pub(crate) fn compile_entity(
                             // Both are cheap (type-expr resolution is O(depth)), and the alternative
                             // of threading a result through `fixup_option_none_for_let`'s interface
                             // would add complexity for negligible gain.
-                            let expected_ty: Option<Type> =
-                                let_decl.type_expr.as_ref().and_then(|te| {
-                                    resolve_type_expr_with_aliases(
-                                        te,
-                                        &type_param_names,
-                                        alias_registry,
-                                        &mut Vec::new(),
-                                        structure_names,
-                                        trait_names,
-                                    )
-                                });
+                            let expected_ty: Option<Type> = let_decl
+                                .type_expr
+                                .as_ref()
+                                .and_then(|te| resolve_type_expr(te, &entity_ctx, &mut Vec::new()));
                             let mut compiled_expr = compile_expr(
                                 &let_decl.value,
                                 &scope,
@@ -3278,10 +3225,7 @@ pub(crate) fn compile_entity(
                             fixup_option_none_for_let(
                                 &mut compiled_expr,
                                 let_decl.type_expr.as_ref(),
-                                &type_param_names,
-                                alias_registry,
-                                structure_names,
-                                trait_names,
+                                &entity_ctx,
                                 diagnostics,
                             );
                             // Site 2: port-member let annotation-vs-initializer check.
@@ -4124,7 +4068,7 @@ pub(crate) fn compile_entity(
     }
 
     // Convert parsed type parameters to compiled TypeParam structs
-    let type_params = convert_type_params(structure.type_params);
+    let type_params = convert_type_params(structure.type_params, rctx);
 
     let trait_bounds: Vec<String> = structure
         .trait_bounds
@@ -4439,7 +4383,7 @@ fn compile_match_arm_decl_group(
     entity_name: &str,
     m: &reify_ast::MatchArmDeclGroupDecl,
     scope: &mut CompilationScope,
-    enum_defs: &[reify_ir::EnumDef],
+    enum_defs: &crate::type_resolution::EnumTable,
     functions: &[CompiledFunction],
     diagnostics: &mut Vec<Diagnostic>,
     guarded_groups: &mut Vec<CompiledGuardedGroup>,
@@ -4545,6 +4489,7 @@ fn compile_match_arm_decl_group(
     // emit (we do not return), so that downstream compilation can continue and
     // surface follow-on issues in one pass.
     let known_enum_variants: Option<&[reify_ir::EnumVariantDef]> = enum_defs
+        .all_including_hidden()
         .iter()
         .find(|e| e.name == enum_type_name)
         .map(|e| e.variants.as_slice());
@@ -4878,12 +4823,12 @@ struct MatchArmDiscriminant {
 fn resolve_match_arm_discriminant(
     discriminant: &reify_ast::Expr,
     scope: &CompilationScope,
-    enum_defs: &[reify_ir::EnumDef],
+    enum_defs: &crate::type_resolution::EnumTable,
     diagnostics: &mut Vec<Diagnostic>,
 ) -> Option<MatchArmDiscriminant> {
     match &discriminant.kind {
         reify_ast::ExprKind::Ident(name) => match scope.resolve(name) {
-            Some((cell_id, ty)) => match base_enum_name(ty, enum_defs) {
+            Some((cell_id, ty)) => match base_enum_name(ty, enum_defs.all_including_hidden()) {
                 Some(enum_name) => Some(MatchArmDiscriminant {
                     cell_id: cell_id.clone(),
                     enum_name: enum_name.to_string(),
@@ -4954,7 +4899,7 @@ fn resolve_match_arm_discriminant(
 fn check_relate_relations(
     relations: &[reify_ast::Expr],
     scope: &CompilationScope,
-    enum_defs: &[reify_ir::EnumDef],
+    enum_defs: &crate::type_resolution::EnumTable,
     functions: &[CompiledFunction],
     diagnostics: &mut Vec<Diagnostic>,
 ) -> Vec<CompiledExpr> {
@@ -5318,7 +5263,7 @@ fn collect_geometry_exprs<'a>(
 struct GeometryRealizationDeps<'a> {
     entity_name: &'a str,
     scope: &'a CompilationScope<'a>,
-    enum_defs: &'a [reify_ir::EnumDef],
+    enum_defs: &'a crate::type_resolution::EnumTable<'a>,
     functions: &'a [CompiledFunction],
     kinds: &'a MemberKinds<'a>,
     geometry_lets: &'a HashMap<&'a str, &'a reify_ast::Expr>,
@@ -5536,7 +5481,7 @@ pub(crate) fn expand_constraint_inst(
     constraint_def_registry: &HashMap<String, &CompiledConstraintDef>,
     hoists: &InstantiationHoists,
     scope: &mut CompilationScope,
-    enum_defs: &[reify_ir::EnumDef],
+    enum_defs: &crate::type_resolution::EnumTable,
     functions: &[CompiledFunction],
     constraints: &mut Vec<CompiledConstraint>,
     constraint_index: &mut u32,

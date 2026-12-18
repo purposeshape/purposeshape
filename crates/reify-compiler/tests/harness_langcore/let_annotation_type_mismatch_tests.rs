@@ -7,7 +7,10 @@
 //! docs/prds/v0_6/dimensioned-construction-strictness.md §0.3).
 
 use reify_core::DiagnosticCode;
-use reify_test_support::{assert_single_declaration_error, bootstrap_compile_source, errors_only};
+use reify_test_support::{
+    assert_single_declaration_error, bootstrap_compile_source,
+    bootstrap_compile_source_with_stdlib, errors_only,
+};
 
 // ─── Step-1 tests ─────────────────────────────────────────────────────────────
 
@@ -48,8 +51,8 @@ fn let_annotation_force_dimension_mismatch_errors_at_declaration() {
         "a",
     );
     assert!(
-        message.contains("`Scalar[m]`") && message.contains("`Scalar[m·kg·s^-2]`"),
-        "message must name declared `Scalar[m]` and found force `Scalar[m·kg·s^-2]`, \
+        message.contains("`Scalar[Length]`") && message.contains("`Scalar[Force]`"),
+        "message must name declared `Scalar[Length]` and found `Scalar[Force]`, \
          got: {message:?}"
     );
 }
@@ -127,8 +130,8 @@ fn let_annotation_pure_literal_arithmetic_on_dimensioned_scalar_errors() {
             name,
         );
         assert!(
-            message.contains("`Scalar[m]`") && message.contains(found),
-            "let '{name}': message must name declared `Scalar[m]` and found {found}, \
+            message.contains("`Scalar[Length]`") && message.contains(found),
+            "let '{name}': message must name declared `Scalar[Length]` and found {found}, \
              got: {message:?}"
         );
     }
@@ -421,6 +424,86 @@ fn port_member_let_annotation_numeric_literal_on_dimensioned_scalar_errors() {
             DiagnosticCode::LetAnnotationTypeMismatch,
             "let",
             name,
+        );
+    }
+}
+
+// ─── Energy↔Torque teaching hints; named dimensions in the message ───────────
+
+const ENERGY_AT_TORQUE_HINT: &str = "; torque in Reify carries an angle divisor — write \
+     `5N*m/rad` or `5Nm`, not `5N*m` (which is Energy)";
+
+/// Compile `source` against the stdlib (for `N`, `Nm`, `J`) and assert it yields
+/// exactly one Error-severity `LetAnnotationTypeMismatch`; returns its message.
+#[track_caller]
+fn assert_single_let_annotation_mismatch(source: &str) -> String {
+    let module = bootstrap_compile_source_with_stdlib(source);
+    let messages: Vec<String> = errors_only(&module)
+        .into_iter()
+        .filter(|d| d.code == Some(DiagnosticCode::LetAnnotationTypeMismatch))
+        .map(|d| d.message.clone())
+        .collect();
+    assert_eq!(
+        messages.len(),
+        1,
+        "expected exactly one LetAnnotationTypeMismatch for {source:?}, got: {messages:?}"
+    );
+    messages[0].clone()
+}
+
+#[test]
+fn energy_at_torque_let_names_both_dimensions_and_teaches_the_angle_divisor() {
+    let message =
+        assert_single_let_annotation_mismatch("structure def S { let t : Torque = 5N*m }");
+    assert_eq!(
+        message,
+        format!(
+            "let binding 't' declared `Scalar[Torque]` but its initializer evaluates to \
+             `Scalar[Energy]`; declared type and initializer type must agree\
+             {ENERGY_AT_TORQUE_HINT}"
+        )
+    );
+}
+
+#[test]
+fn torque_at_energy_let_names_both_dimensions_and_teaches_the_energy_spelling() {
+    let message =
+        assert_single_let_annotation_mismatch("structure def S { let e : Energy = 5N*m/rad }");
+    assert_eq!(
+        message,
+        "let binding 'e' declared `Scalar[Energy]` but its initializer evaluates to \
+         `Scalar[Torque]`; declared type and initializer type must agree; \
+         `N*m/rad` is Torque; an energy is `N*m` (or `J`)"
+    );
+}
+
+#[test]
+fn energy_at_torque_port_member_let_teaches_the_angle_divisor() {
+    let message = assert_single_let_annotation_mismatch(
+        "trait T { }\nstructure def S { port p : out T { let t : Torque = 5N*m } }",
+    );
+    assert!(
+        message.ends_with(ENERGY_AT_TORQUE_HINT),
+        "port-member let message must end with the Energy-at-Torque hint, got: {message:?}"
+    );
+}
+
+#[test]
+fn torque_and_energy_let_spellings_the_hints_teach_compile_clean() {
+    for source in [
+        "structure def S { let t : Torque = 5Nm }",
+        "structure def S { let t : Torque = 5N*m/rad }",
+        "structure def S { let e : Energy = 5N*m }",
+        "structure def S { let e : Energy = 5J }",
+    ] {
+        let module = bootstrap_compile_source_with_stdlib(source);
+        let errors: Vec<_> = errors_only(&module)
+            .iter()
+            .map(|d| (d.message.clone(), d.code))
+            .collect();
+        assert!(
+            errors.is_empty(),
+            "{source:?} must compile clean, got: {errors:?}"
         );
     }
 }

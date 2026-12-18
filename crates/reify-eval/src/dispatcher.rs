@@ -589,9 +589,9 @@ pub(crate) enum ConversionProjection {
     Voxelize,
     /// Surface a Voxel handle into a mesh via marching cubes — the
     /// `Voxel → Mesh` realisation (task γ / 5001). The executor calls the
-    /// source kernel's `GeometryKernel::realize_mesh_from_voxel(handle,
+    /// source kernel's `VoxelSurfacing::realize_mesh_from_voxel(handle,
     /// iso_level, adaptive)` to produce the mesh, keying the intermediate
-    /// cache with `GeometryKernel::surface_options_content_hash(iso_level,
+    /// cache with `VoxelSurfacing::surface_options_content_hash(iso_level,
     /// adaptive)` instead of `NO_OPTIONS` (the options-carrying counterpart
     /// of `Tessellate`, which has no options to thread).
     MarchingCubes,

@@ -96,6 +96,7 @@
       "packages": [
         "reify-eval",
         "reify-eval-instances",
+        "reify-eval-solve",
         "reify-eval-source",
         "reify-mesh-morph",
         "reify-runtime",
@@ -134,6 +135,7 @@
       ],
       "packages": [
         "reify-eval-fea-tests",
+        "reify-eval-kind-checks",
         "reify-kernel-conformance",
         "reify-spec-conformance",
         "reify-test-support"

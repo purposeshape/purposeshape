@@ -190,7 +190,7 @@ structure def Widget {
 /// (a, negative) `Err { error: msg } => msg + 1mm` ordered FIRST so the match
 /// RESULT type is `String`, under a `let bore : Length =` annotation — the
 /// declared-vs-initializer check must reject the `String` initializer.
-/// Empirically: "let binding 'bore' declared `Scalar[m]` but its initializer
+/// Empirically: "let binding 'bore' declared `Scalar[Length]` but its initializer
 /// evaluates to `String`; declared type and initializer type must agree".
 #[test]
 fn err_binder_typed_string_first_arm_arith_under_length_annotation_errors() {

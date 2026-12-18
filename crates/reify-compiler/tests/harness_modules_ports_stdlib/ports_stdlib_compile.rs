@@ -3206,10 +3206,10 @@ structure def S { param t : Torque = 5N*m/rad }
          Torque annotation and MUST be rejected; got no Error diagnostics"
     );
     assert!(
-        bad_errors
-            .iter()
-            .any(|m| m.contains("rad^-1") && m.contains("must agree")),
-        "the rejection must name the Angle⁻¹ slot that separates Torque from \
-         Energy (declared `…rad^-1` vs initializer without it); got: {bad_errors:?}"
+        bad_errors.iter().any(|m| m.contains("`Scalar[Torque]`")
+            && m.contains("`Scalar[Energy]`")
+            && m.contains("angle divisor")),
+        "the rejection must name declared `Scalar[Torque]` against initializer \
+         `Scalar[Energy]` and teach Torque's angle divisor; got: {bad_errors:?}"
     );
 }

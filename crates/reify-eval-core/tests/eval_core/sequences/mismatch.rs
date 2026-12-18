@@ -8,6 +8,7 @@ use reify_eval_core::{Answer, ClaimFailure, KindId, Path, Read, Rederived, Reque
 use super::design::ModelPath;
 use super::edited_trials::Contradiction;
 use super::expected::Invalid;
+use super::released::Breached;
 use super::seen::Seen;
 
 /// What the debug mode found re-deriving a final answer, in a form that
@@ -60,11 +61,48 @@ pub enum Mismatch {
         snapshot: usize,
         path: Path,
     },
-    /// A second answer at one path of one request.
+    /// A second answer at one path of one request, other than a final
+    /// told after the pending it was told there (contract 9, as ruled,
+    /// esc-10574-4).
     Twice {
         event: usize,
         snapshot: usize,
         path: ModelPath,
+    },
+    /// An intermediate answer at a path of a request already told its
+    /// final answer there, or ended by its budget (contract 9).
+    ShownAfterFinal {
+        event: usize,
+        snapshot: usize,
+        path: ModelPath,
+    },
+    /// An intermediate answer at a path of a request told pending there and
+    /// not told the final since: "it is not told the intermediate answers on
+    /// the way" (contract 9, as ruled, esc-10574-4).
+    ShownAfterPending {
+        event: usize,
+        snapshot: usize,
+        path: ModelPath,
+    },
+    /// A live request told pending at a path it still demands was not told
+    /// the final answer there by the end of the host call `event`, in which
+    /// another request on its snapshot was told it after that pending: "it
+    /// is told that path's final answer once its snapshot has one"
+    /// (contract 9, as ruled, esc-10574-4).
+    NotToldFinal {
+        event: usize,
+        snapshot: usize,
+        path: ModelPath,
+    },
+    /// A pending answer whose last final result, `last`, is neither a final
+    /// answer told at its path before nor what the reference answers there
+    /// on any snapshot made so far (contract 9: "the last result this path
+    /// had").
+    LastNotFinal {
+        event: usize,
+        snapshot: usize,
+        path: ModelPath,
+        last: Box<Seen>,
     },
     /// The core ended a request otherwise than by the budget it was given.
     Ended {
@@ -196,6 +234,8 @@ pub enum Mismatch {
         reader: Path,
         listed: bool,
     },
+    /// The toy kernel's record breaks a rule of T10 (`released`).
+    Released(Box<Breached>),
 }
 
 /// Which check a mismatch failed, for keeping a shrunk case on the same
@@ -206,6 +246,10 @@ pub enum MismatchKind {
     Unanswered,
     Unasked,
     Twice,
+    ShownAfterFinal,
+    ShownAfterPending,
+    NotToldFinal,
+    LastNotFinal,
     Ended,
     AnsweredAfterEnd,
     Budget,
@@ -221,6 +265,7 @@ pub enum MismatchKind {
     Kernel,
     Reads,
     Readers,
+    Released,
 }
 
 impl Mismatch {
@@ -230,6 +275,10 @@ impl Mismatch {
             Mismatch::Unanswered { .. } => MismatchKind::Unanswered,
             Mismatch::Unasked { .. } => MismatchKind::Unasked,
             Mismatch::Twice { .. } => MismatchKind::Twice,
+            Mismatch::ShownAfterFinal { .. } => MismatchKind::ShownAfterFinal,
+            Mismatch::ShownAfterPending { .. } => MismatchKind::ShownAfterPending,
+            Mismatch::NotToldFinal { .. } => MismatchKind::NotToldFinal,
+            Mismatch::LastNotFinal { .. } => MismatchKind::LastNotFinal,
             Mismatch::Ended { .. } => MismatchKind::Ended,
             Mismatch::AnsweredAfterEnd { .. } => MismatchKind::AnsweredAfterEnd,
             Mismatch::Budget { .. } => MismatchKind::Budget,
@@ -245,6 +294,7 @@ impl Mismatch {
             Mismatch::Kernel { .. } => MismatchKind::Kernel,
             Mismatch::Reads { .. } => MismatchKind::Reads,
             Mismatch::Readers { .. } => MismatchKind::Readers,
+            Mismatch::Released(_) => MismatchKind::Released,
         }
     }
 }
@@ -289,6 +339,45 @@ impl fmt::Display for Mismatch {
                 f,
                 "after event {event}, a second answer at {path:?} on snapshot {snapshot} to one \
                  request"
+            ),
+            Mismatch::ShownAfterFinal {
+                event,
+                snapshot,
+                path,
+            } => write!(
+                f,
+                "after event {event}, an intermediate answer at {path:?} on snapshot {snapshot} \
+                 to a request already told its answer there"
+            ),
+            Mismatch::ShownAfterPending {
+                event,
+                snapshot,
+                path,
+            } => write!(
+                f,
+                "after event {event}, an intermediate answer at {path:?} on snapshot {snapshot} \
+                 to a request told pending there and not told the final since"
+            ),
+            Mismatch::NotToldFinal {
+                event,
+                snapshot,
+                path,
+            } => write!(
+                f,
+                "after event {event}, a live request on snapshot {snapshot} told pending at \
+                 {path:?} was not told the final answer another request on its snapshot was \
+                 told there"
+            ),
+            Mismatch::LastNotFinal {
+                event,
+                snapshot,
+                path,
+                last,
+            } => write!(
+                f,
+                "after event {event}, a pending answer at {path:?} on snapshot {snapshot} gave \
+                 {last:?} as the last final result, which no final told there and no snapshot \
+                 made so far answers"
             ),
             Mismatch::Ended {
                 event,
@@ -449,6 +538,7 @@ impl fmt::Display for Mismatch {
                 "after the last event, at {path:?} on snapshot {snapshot}: the core does not \
                  list {reader:?} among the readers, and its reads have a read there"
             ),
+            Mismatch::Released(breached) => write!(f, "{breached}"),
         }
     }
 }

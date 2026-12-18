@@ -51,6 +51,7 @@ from reify_verify.plan import (
     NodeProject,
     SlotFdClosed,
     Step,
+    VitestRecorded,
 )
 
 VITEST_COUNTS_ENV = "REIFY_VITEST_TEST_COUNTS"
@@ -269,7 +270,7 @@ class TestTally:
             case (CountedBy.NEXTEST_JUNIT, SlotFdClosed()):
                 taken = nextest_counts(self._junit(env), status)
                 return lambda: taken
-            case (CountedBy.VITEST_REPORT, NodeProject() | NodeLaneStart()):
+            case (CountedBy.VITEST_REPORT, NodeProject() | VitestRecorded() | NodeLaneStart()):
                 return lambda: vitest_counts(Path(env[VITEST_COUNTS_ENV]))
             case (CountedBy.RUN_ALL_EVENTS, Guarded()):
                 return lambda: run_all_counts(Path(env[TIMING_OUT]))

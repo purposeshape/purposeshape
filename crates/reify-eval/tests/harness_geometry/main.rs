@@ -1,5 +1,6 @@
 //! Harness layout, membership and placement: docs/contributor/harness-layout-contract.md.
 
+mod angle_units_boundary_e2e;
 mod box_positional_axes_e2e;
 mod dimensionless_positions_units_e2e;
 mod dimensionless_sub_pose_diagnostic_e2e;
@@ -31,6 +32,7 @@ mod sweep_direction_forms_e2e;
 mod symbolic_geometry_eval;
 mod symbolic_selector_composition_eval;
 mod symbolic_selector_eval;
+mod thicken_asymmetric_e2e;
 mod transform_translation_length_units_e2e;
 mod trait_assoc_fn_cylinder;
 mod trait_assoc_fn_static_e2e;

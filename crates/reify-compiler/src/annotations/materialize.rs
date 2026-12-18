@@ -86,6 +86,9 @@ pub fn compile_materialization_annotation_args(
     functions: &[CompiledFunction],
 ) -> Vec<MaterializationAnnotationArg> {
     let mut result = Vec::new();
+    // Called after a module's compile, where no enum is hidden: every enum is
+    // nameable.
+    let enum_table = crate::type_resolution::EnumTable::all_nameable_borrowed(enum_defs);
 
     for ann in &template.annotations {
         let Some(schema) = schema::lookup_schema(&ann.name) else {
@@ -109,7 +112,7 @@ pub fn compile_materialization_annotation_args(
             // materialization time, triggering AnnotationEvalFailed there.
             let scope = CompilationScope::new(&template.name);
             let mut throwaway: Vec<reify_core::Diagnostic> = Vec::new();
-            let compiled = compile_expr(ast_expr, &scope, enum_defs, functions, &mut throwaway);
+            let compiled = compile_expr(ast_expr, &scope, &enum_table, functions, &mut throwaway);
 
             result.push(MaterializationAnnotationArg {
                 annotation: ann.name.clone(),

@@ -48,6 +48,34 @@ directory's undeclared fixtures unread, so adding a fixture stays inert. A fixtu
 in its `MUST_ERROR_RI_FIXTURES` is read and must keep showing its declared fault; such a
 fixture is Rust-coupled through that reference, like any other.
 
+### Every fixture is referenced or kept
+
+Every tracked `.ri` here is either **referenced** or **kept**. Referenced means a
+probe set (`tests/prd-gate/*.json`), a `*.rs`, the GUI pin file
+(`gui/src/__tests__/reifyGrammarCorpus.expected-clean.json`) or a doc under `docs/`
+cites it. Kept means `tests/prd-gate/fixtures-keep-list.toml` lists it with a
+reason. The keep-list covers evidence that is cited only in a form no machine can
+resolve: a bare stem, an abbreviation, an ambiguous bare basename, a brace, a
+directory or a glob. It also covers fixtures that landed beside their PRD without
+being named.
+
+`python3 scripts/prd-gate-fixture-census.py` reports any fixture that is neither. It
+also reports a keep entry that names no tracked fixture (dangling) and one whose
+fixture is now cited (stale), and exits 1 on any finding. A citation counts only when
+it resolves to exactly one tracked `.ri` in the repo, after leading `./` and `../`
+segments are stripped. A bare basename shared with a crate fixture therefore resolves to
+neither file. Conversely, a bare basename that is unique among tracked `.ri` counts as a
+citation even when the mention names an unrelated file, such as a temp file a test
+writes, so a **referenced** verdict that rests only on a bare basename is weak evidence.
+The census is a **report, not a merge gate**: docs and uncoupled
+fixtures land without the infra suite running, so a live gate would let one commit
+land green and red every merge after it. Run it when you add, cite or delete a
+fixture.
+
+A **multi-file probe** (an entry that `import`s a sibling) lives in a subdirectory
+named for the probe, such as `module_header_mismatch/` or `resolution_multifile/`,
+so its sibling keeps the name the import uses.
+
 ## Committed-probe-set format (JSON)
 
 ```json

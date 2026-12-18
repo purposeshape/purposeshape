@@ -96,7 +96,7 @@ fn assert_param_default_mismatch(
             )
         });
 
-    let quoted = |dimension| format!("`{}`", Type::Scalar { dimension });
+    let quoted = |dimension| format!("`{}`", Type::Scalar { dimension }.diagnostic_label());
     let declared = quoted(declared);
     let initializer = quoted(initializer);
     let declared_at = mismatch.message.find(&declared);

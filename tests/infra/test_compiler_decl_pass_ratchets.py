@@ -58,15 +58,18 @@ ROWS = (
             baseline=4, target=2,
             lowered_by="S4 μ #8870 (reify-eval)"),
     # D12 R5: hand-rolled ExprKind / MemberDecl child matches outside reify-ast.
+    # Re-keyed from references/local.rs to cursor/bindings.rs by ψ₃ #9325, which
+    # moved the binding model there (Leo's ruling on esc-9325-3: baseline and
+    # target 4, member_binding being the fourth per-variant property match).
     rcr.Row(row_id="R5",
             construct=re.compile(
                 r"\bExprKind::InterpolatedString\((?!_\))|\bMemberDecl::Sketch\b"),
             view=rcr.View.CODE,
-            paths=("crates/reify-lsp/src/references/local.rs",
+            paths=("crates/reify-lsp/src/cursor/bindings.rs",
                    "crates/reify-compiler/src/compile_builder/dot_chain_lint.rs",
                    "crates/reify-compiler/src/compile_builder/shadow_lint.rs",
                    "crates/reify-compiler/src/geometry_query_hoist.rs"),
-            baseline=3, target=3, lowered_by="ψ₂ #9324 (reify-lsp), #7860 (reify-compiler)"),
+            baseline=4, target=4, lowered_by="ψ₂ #9324 (reify-lsp), #7860 (reify-compiler)"),
 )
 
 FIXTURE_LINES = {

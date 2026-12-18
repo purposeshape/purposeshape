@@ -9,9 +9,9 @@
 //!   asserts existence + grammar, not emptiness either way.
 //!
 //!   The baseline is STRUCTURAL-ONLY by construction: it is generated
-//!   DB-absent, so it carries only kinds the structural lane emits
-//!   (`reify_audit::ptodo::STRUCTURAL_KINDS`), and any liveness or inverse
-//!   kind is rejected here. Rationale: PRD §19. Read its contents from the
+//!   DB-absent, so it carries only kinds the structural lane emits (pinned
+//!   here by [`structural_kinds`]), and any liveness or inverse kind is
+//!   rejected here. Rationale: PRD §19. Read its contents from the
 //!   file, never from this doc.
 //!
 //! (A′) **`validate_*`** — always-on, hermetic unit tests that drive crafted
@@ -59,7 +59,9 @@ mod common;
 
 use common::mcp_mock::MockServer;
 use common::task_store;
-use reify_audit::ptodo::{STRUCTURAL_KINDS, is_allowlisted, is_swept_ext};
+use reify_audit::kind::{Kind, PtodoKind};
+use reify_audit::ptodo;
+use reify_audit::test_support::RepoFixture;
 use serde_json::json;
 use std::path::Path;
 use std::process::Command;
@@ -80,10 +82,48 @@ const REGEN_DB_ABSENT: &str = "cargo run --release -p reify-audit --bin ptodo-ba
 // (A) Always-on well-formedness test
 // -----------------------------------------------------------------------
 
+/// The PRD §19 structural kind tokens — the only kinds a DB-absent baseline
+/// may carry — spelled from the public kind enum. A test-local pin: a new
+/// structural kind is a deliberate edit here as well as in the detector.
+fn structural_kinds() -> [&'static str; 4] {
+    [
+        PtodoKind::Untracked,
+        PtodoKind::MalformedCite,
+        PtodoKind::PhantomTracking,
+        PtodoKind::BareIgnore,
+    ]
+    .map(|kind| Kind::PTodo(kind).token())
+}
+
+/// Whether PTODO sweeps `path`, probed through the detector itself: a one-line
+/// file at `path` in a fresh [`RepoFixture`] is counted by
+/// `ptodo::check_with_stats`. That is `ScanStats::files_scanned`'s documented
+/// contract: a tracked path counts iff it has a swept extension, is not
+/// allowlisted, and is readable.
+fn ptodo_sweeps(path: &str) -> bool {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let mut fx = RepoFixture::new(tmp.path());
+    fx.write(path, "fn probe() {}\n");
+    fx.run(ptodo::check_with_stats).1.files_scanned == 1
+}
+
+/// Whether `path` names a file inside the repo: relative, and with no `..`
+/// component. A baseline row's path is a tracked repo path, and only such a
+/// path keeps [`ptodo_sweeps`]'s probe inside its tempdir (`Path::join` with
+/// an absolute path replaces the root).
+fn is_repo_relative(path: &str) -> bool {
+    let path = Path::new(path);
+    path.is_relative()
+        && path
+            .components()
+            .all(|c| !matches!(c, std::path::Component::ParentDir))
+}
+
 /// Validate one `path :: kind :: text` fingerprint line against the §6.6
 /// grammar. Returns `Err(reason)` when the line is ill-formed.
 ///
-/// Pure (no I/O) so the rules it encodes are exercised by the `validate_*`
+/// Independent of the committed file (its only I/O is [`ptodo_sweeps`]'s
+/// private tempdir), so the rules it encodes are exercised by the `validate_*`
 /// unit tests over synthetic content — independent of what the committed
 /// `ptodo-baseline.txt` happens to contain.
 fn check_baseline_line(line: &str) -> Result<(), String> {
@@ -97,6 +137,13 @@ fn check_baseline_line(line: &str) -> Result<(), String> {
     if fp_path.is_empty() {
         return Err("empty path field".to_string());
     }
+    // `ptodo_sweeps` writes a probe file at this path inside a tempdir, so a
+    // path that could leave the tree is refused before any probe runs.
+    if !is_repo_relative(fp_path) {
+        return Err(format!(
+            "baseline path {fp_path:?} must be repo-relative: not absolute, and no `..` component"
+        ));
+    }
     if fp_kind.is_empty() {
         return Err("empty kind field".to_string());
     }
@@ -105,20 +152,21 @@ fn check_baseline_line(line: &str) -> Result<(), String> {
         // it here is what keeps such a finding out of the committed baseline.
         return Err("empty text field".to_string());
     }
-    if !STRUCTURAL_KINDS.contains(&fp_kind) {
+    let structural = structural_kinds();
+    if !structural.contains(&fp_kind) {
         return Err(format!(
-            "kind {fp_kind:?} is not a structural kind {STRUCTURAL_KINDS:?}; the \
+            "kind {fp_kind:?} is not a structural kind {structural:?}; the \
              baseline is structural-only by construction (PRD §19), so liveness and \
              inverse kinds never enter it. Regenerate it DB-absent: {REGEN_DB_ABSENT}"
         ));
     }
-    // path has a swept extension …
-    if !is_swept_ext(fp_path) {
-        return Err(format!("path {fp_path:?} does not have a swept extension"));
-    }
-    // … and is NOT allowlisted (allowlisted paths never produce findings).
-    if is_allowlisted(fp_path) {
-        return Err(format!("path {fp_path:?} is allowlisted — it must not appear in the baseline"));
+    // PTODO sweeps the path: a swept extension, and NOT allowlisted
+    // (allowlisted paths never produce findings).
+    if !ptodo_sweeps(fp_path) {
+        return Err(format!(
+            "path {fp_path:?} is not swept by PTODO (no swept extension, or allowlisted) — \
+             it must not appear in the baseline"
+        ));
     }
     Ok(())
 }
@@ -128,7 +176,7 @@ fn check_baseline_line(line: &str) -> Result<(), String> {
 /// are strictly sorted ascending (which also forbids duplicates). Returns
 /// `Err(reason)` on the first violation.
 ///
-/// A line's `kind` must be one of `STRUCTURAL_KINDS` (PRD §19). An EMPTY input
+/// A line's `kind` must be one of [`structural_kinds`] (PRD §19). An EMPTY input
 /// is valid — the §6.4 zero-residual end state. Because this is pure, the
 /// grammar/taxonomy/sort rules have permanent coverage via the `validate_*`
 /// unit tests below regardless of the committed content.
@@ -274,6 +322,22 @@ fn validate_rejects_empty_text_field() {
 #[test]
 fn validate_rejects_unknown_kind() {
     assert!(validate_baseline_content("crates/x/y.rs :: bogus-kind :: // TODO: z\n").is_err());
+}
+
+/// A path that would leave the repo is rejected for that reason, before the
+/// sweep probe writes anything: each line is otherwise well-formed.
+#[test]
+fn validate_rejects_non_relative_path() {
+    for path in ["/x/y.rs", "../y.rs", "crates/../../y.rs"] {
+        let line = format!("{path} :: untracked :: // TODO: x\n");
+        match validate_baseline_content(&line) {
+            Err(reason) => assert!(
+                reason.contains("must be repo-relative"),
+                "the rejection must name the path's form; got {reason:?}"
+            ),
+            Ok(()) => panic!("a `{path}` line must be rejected"),
+        }
+    }
 }
 
 #[test]

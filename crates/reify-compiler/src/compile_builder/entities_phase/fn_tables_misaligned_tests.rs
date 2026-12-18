@@ -37,7 +37,7 @@ fn run_pass_after(tamper: impl FnOnce(&mut CompilationCtx)) -> (CompilationCtx, 
 
     let mut ctx = CompilationCtx::new();
     let decl_refs = collect_decl_refs(&mut ctx, &parsed);
-    build_resolution_names(&mut ctx, &[], &decl_refs.trait_refs, &decl_refs.fn_refs);
+    build_resolution_names(&mut ctx, &[], &decl_refs);
     bind_resolution_enums(&mut ctx, &[]);
     phase_fn_signatures(&mut ctx, &decl_refs.fn_refs);
     phase_fn_param_defaults(&mut ctx, &[], &decl_refs.fn_refs);

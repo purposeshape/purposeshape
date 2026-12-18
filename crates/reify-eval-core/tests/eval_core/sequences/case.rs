@@ -42,6 +42,11 @@ pub enum HostEvent {
     Replace { of: usize, paths: Vec<ModelPath> },
     /// The host trims the store (`Core::trim`), then drains the core.
     Trim,
+    /// The session core's toy kernel is armed to fail the last step of the
+    /// next `runs` slow runs outside the inputs (contract 9: "a section that
+    /// ran out of memory"); the core takes no turn. No other core is ever
+    /// armed.
+    Fault { runs: u8 },
 }
 
 impl Case {
@@ -65,7 +70,7 @@ impl Case {
             match event {
                 HostEvent::Edit { from, .. } if *from < made => made += 1,
                 HostEvent::Evaluate { on, .. } | HostEvent::Drive { on, .. } if *on < made => {}
-                HostEvent::Replace { .. } | HostEvent::Trim => {}
+                HostEvent::Replace { .. } | HostEvent::Trim | HostEvent::Fault { .. } => {}
                 _ => return false,
             }
         }
@@ -146,6 +151,7 @@ impl Case {
                     paths: kept(paths),
                 },
                 HostEvent::Trim => HostEvent::Trim,
+                HostEvent::Fault { runs } => HostEvent::Fault { runs: *runs },
             })
             .collect();
         Case { inputs, events }
@@ -154,7 +160,7 @@ impl Case {
     /// Every path an event demands.
     pub fn demanded(&self) -> impl Iterator<Item = &ModelPath> {
         self.events.iter().flat_map(|event| match event {
-            HostEvent::Edit { .. } | HostEvent::Trim => [].iter(),
+            HostEvent::Edit { .. } | HostEvent::Trim | HostEvent::Fault { .. } => [].iter(),
             HostEvent::Evaluate { paths, .. }
             | HostEvent::Drive { paths, .. }
             | HostEvent::Replace { paths, .. } => paths.iter(),

@@ -101,6 +101,7 @@ crates/reify-compiler/tests/harness_geometry_solver/structural_physical_tests.rs
 crates/reify-compiler/tests/harness_geometry_solver/structural_query_compile_tests.rs
 crates/reify-compiler/tests/harness_geometry_solver/structural_query_filter_compile_tests.rs
 crates/reify-compiler/tests/harness_geometry_solver/surface_finish_stdlib_compile.rs
+crates/reify-compiler/tests/harness_langcore/assignment_path_tests.rs
 crates/reify-compiler/tests/harness_langcore/enum_ctor_param_binding_tests.rs
 crates/reify-compiler/tests/harness_langcore/field_type_name_set_resolution_tests.rs
 crates/reify-compiler/tests/harness_langcore/let_annotation_type_mismatch_tests.rs
@@ -109,15 +110,17 @@ crates/reify-compiler/tests/harness_langcore/let_type_disambiguation_tests.rs
 crates/reify-compiler/tests/harness_langcore/prelude_sub_member_typing_tests.rs
 crates/reify-compiler/tests/harness_langcore/priv_member_visibility_tests.rs
 crates/reify-compiler/tests/harness_langcore/priv_redundant_tests.rs
+crates/reify-compiler/tests/harness_langcore/resolution_ctx_pins.rs
 crates/reify-compiler/tests/harness_langcore/shadowed_obligation_tests.rs
 crates/reify-compiler/tests/harness_langcore/sketch_member_unsupported_tests.rs
 crates/reify-compiler/tests/harness_langcore/spec_param_override_compile_tests.rs
 crates/reify-compiler/tests/harness_langcore/type_alias_compile_tests.rs
-crates/reify-compiler/tests/harness_langcore/type_arg_applied_resolution_tests.rs
 crates/reify-compiler/tests/harness_langcore/type_error_propagation_tests.rs
 crates/reify-compiler/tests/harness_langcore/type_expr_kind_dispatch_tests.rs
 crates/reify-compiler/tests/harness_langcore/type_hygiene_integration_gate.rs
 crates/reify-compiler/tests/harness_langcore/uniform_member_path_tests.rs
+crates/reify-compiler/tests/harness_langcore_type_args/type_arg_applied_resolution_tests.rs
+crates/reify-compiler/tests/harness_langcore_type_args/type_arg_binding_tests.rs
 crates/reify-compiler/tests/harness_mechanics/buckling_stdlib_compile.rs
 crates/reify-compiler/tests/harness_mechanics/constitutive_stdlib_compile.rs
 crates/reify-compiler/tests/harness_mechanics/coupling_motionvalue_integration_gate.rs
@@ -292,6 +295,7 @@ crates/reify-compiler/tests/harness_units_materials/affine_algebra_typing_tests.
 crates/reify-compiler/tests/harness_units_materials/affine_composition_order_tests.rs
 crates/reify-compiler/tests/harness_units_materials/affine_constructor_typing_tests.rs
 crates/reify-compiler/tests/harness_units_materials/cost_subtree_aggregate_compile_tests.rs
+crates/reify-compiler/tests/harness_units_materials/fn_scope_unit_registry_tests.rs
 crates/reify-compiler/tests/harness_units_materials/materials_chemical_tests.rs
 crates/reify-compiler/tests/harness_units_materials/materials_electrical_optionality_tests.rs
 crates/reify-compiler/tests/harness_units_materials/materials_electrical_tests.rs
@@ -334,11 +338,15 @@ crates/reify-eval-fea-tests/tests/solve_elastic_static_e2e.rs
 crates/reify-eval-fea-tests/tests/solve_elastic_static_pressure_e2e.rs
 crates/reify-eval-fea-tests/tests/typed_fea_authoring_gate.rs
 crates/reify-eval-fea-tests/tests/von_mises_sampled_stress_reduction_e2e.rs
+crates/reify-eval-source/tests/sources_that_stop_compiling/old_compile_untouched.rs
+crates/reify-eval/src/compute_targets/buckling.rs
 crates/reify-eval/src/compute_targets/elastic_result/test_support.rs
 crates/reify-eval/src/compute_targets/modal_result/test_support.rs
 crates/reify-eval/src/compute_targets/modal_result/tests.rs
+crates/reify-eval/src/compute_targets/test_support.rs
 crates/reify-eval/src/demand.rs :: legacy-names
 crates/reify-eval/src/deps.rs :: legacy-names
+crates/reify-eval/src/dynamics_ops.rs
 crates/reify-eval/src/engine_admin.rs :: legacy-names
 crates/reify-eval/src/engine_build/geometry_cell_mint_from_graph_tests.rs :: legacy-names
 crates/reify-eval/src/engine_build/post_process_cross_sub_value_cells_tests.rs :: legacy-names
@@ -361,6 +369,7 @@ crates/reify-eval/src/resolve_order.rs :: legacy-names
 crates/reify-eval/src/sub_instance_scope.rs :: legacy-names
 crates/reify-eval/src/tolerance_combine.rs
 crates/reify-eval/src/tolerance_combine/compute_representation_bounds_tests.rs
+crates/reify-eval/src/trajectory_ops.rs
 crates/reify-eval/src/unfold/optimized_instance_reuse.rs :: legacy-names
 crates/reify-eval/src/unfold/phase1_walk.rs :: legacy-names
 crates/reify-eval/tests/achieved_repr_tol.rs
@@ -487,6 +496,7 @@ crates/reify-eval/tests/harness_engine/joint_drive_cluster_formation.rs
 crates/reify-eval/tests/harness_engine/nested_sub_derived_let_e2e.rs
 crates/reify-eval/tests/harness_engine/polymorphic_zero_trait_eval.rs
 crates/reify-eval/tests/harness_engine/redispatch_template_order_regression.rs
+crates/reify-eval/tests/harness_engine/relate_sub_build_export_free.rs
 crates/reify-eval/tests/harness_engine/reset_per_build_state_classification.rs
 crates/reify-eval/tests/harness_engine/solver_posture_construction.rs
 crates/reify-eval/tests/harness_engine/stdlib_fn_in_user_fn_body_e2e.rs
@@ -524,6 +534,7 @@ crates/reify-eval/tests/harness_fea_solver_e2e/tensegrity_pavilion_e2e.rs
 crates/reify-eval/tests/harness_fea_solver_e2e/tensegrity_t1a_form_find.rs
 crates/reify-eval/tests/harness_fea_solver_e2e/tensegrity_t1b_form_find_e2e.rs
 crates/reify-eval/tests/harness_fea_solver_e2e/tensegrity_t3b_load.rs
+crates/reify-eval/tests/harness_geometry/angle_units_boundary_e2e.rs
 crates/reify-eval/tests/harness_geometry/box_positional_axes_e2e.rs
 crates/reify-eval/tests/harness_geometry/dimensionless_positions_units_e2e.rs
 crates/reify-eval/tests/harness_geometry/dimensionless_sub_pose_diagnostic_e2e.rs
@@ -549,6 +560,7 @@ crates/reify-eval/tests/harness_geometry/sweep_direction_forms_e2e.rs
 crates/reify-eval/tests/harness_geometry/symbolic_geometry_eval.rs
 crates/reify-eval/tests/harness_geometry/symbolic_selector_composition_eval.rs
 crates/reify-eval/tests/harness_geometry/symbolic_selector_eval.rs
+crates/reify-eval/tests/harness_geometry/thicken_asymmetric_e2e.rs
 crates/reify-eval/tests/harness_geometry/trait_assoc_fn_cylinder.rs
 crates/reify-eval/tests/harness_geometry/trait_assoc_fn_static_e2e.rs
 crates/reify-eval/tests/harness_geometry/transform_translation_length_units_e2e.rs
@@ -563,6 +575,7 @@ crates/reify-eval/tests/harness_kernel_realization/realized_world_slots.rs
 crates/reify-eval/tests/harness_kernel_realization/selective_eviction_changed_realizations.rs
 crates/reify-eval/tests/harness_mechanism/mechanism_builder_smoke.rs
 crates/reify-eval/tests/harness_mechanism/mechanism_duplicate_solid_diag_e2e.rs
+crates/reify-eval/tests/harness_mechanism/mechanism_errors_diag_e2e.rs
 crates/reify-eval/tests/harness_mechanism/mechanism_modal_damping_e2e.rs
 crates/reify-eval/tests/harness_mechanism/mechanism_modal_lumped_fields_e2e.rs
 crates/reify-eval/tests/harness_mechanism/mechanism_modal_shift_unsupported_e2e.rs
@@ -601,6 +614,7 @@ crates/reify-eval/tests/harness_tolerance/undef_cause_capture.rs
 crates/reify-eval/tests/harness_tolerance/undef_cause_op_contract.rs
 crates/reify-eval/tests/harness_tolerance/undef_tracer.rs
 crates/reify-eval/tests/harness_tolerance/value_eval_consumes_minted_selector.rs
+crates/reify-eval/tests/harness_tolerance/value_eval_kernel_free_measurements.rs
 crates/reify-eval/tests/harness_tolerance/value_eval_unresolved_consumer.rs
 crates/reify-eval/tests/harness_tolerance/value_pow_eval_tests.rs
 crates/reify-eval/tests/harness_topology_selector/rounded_box_curated_fillet_e2e.rs

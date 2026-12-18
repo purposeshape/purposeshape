@@ -10,7 +10,7 @@
     },
     "reify-debug": {
       "type": "http",
-      "url": "http://127.0.0.1:3939/mcp"
+      "url": "http://127.0.0.1:${REIFY_DEBUG_PORT:-3939}/mcp"
     }
   }
 }

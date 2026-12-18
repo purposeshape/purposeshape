@@ -14,20 +14,14 @@ use reify_ir::Value;
 use tower_lsp::lsp_types::{HoverContents, Position, Url};
 
 use crate::analysis::{AnalysisContext, format_value};
-use crate::document::parse_document;
-
-const PULLEY_10MM: &str =
-    "module parts\npub structure def Pulley {\n    param d : Length = 10mm\n}\n";
+use crate::document_parse::parse_document;
+use crate::multi_file_fixtures::{PULLEY_10MM, write_pulley_parts};
 
 /// `dd` takes the imported sub's `d`. Line 4 is `    let dd = p.d`.
 const RIG_OVER_PULLEY: &str =
     "module main\nimport parts\nstructure def Rig {\n    sub p = Pulley()\n    let dd = p.d\n}\n";
 
 const TEMPDIR_PREFIX: &str = "reify-lsp-analysis-multifile-";
-
-fn write_parts(dir: &Path) {
-    std::fs::write(dir.join("parts.ri"), PULLEY_10MM).expect("write parts.ri");
-}
 
 fn file_uri(dir: &Path, name: &str) -> Url {
     Url::from_file_path(dir.join(name)).expect("absolute path")
@@ -45,7 +39,7 @@ fn shapes(diagnostics: &[Diagnostic]) -> Vec<DiagShape> {
 #[test]
 fn hover_on_an_importing_entry_shows_the_imported_subs_computed_value() {
     let guard = reify_test_support::prefixed_tempdir(TEMPDIR_PREFIX);
-    write_parts(guard.path());
+    write_pulley_parts(guard.path());
     // The value `Pulley.d` takes when parts.ri is analysed on its own.
     let parts = AnalysisContext::new(PULLEY_10MM, &file_uri(guard.path(), "parts.ri"));
     let pulley_d = parts
@@ -82,7 +76,7 @@ fn hover_on_an_importing_entry_shows_the_imported_subs_computed_value() {
 #[test]
 fn completion_after_an_imported_sub_offers_the_imported_templates_members() {
     let guard = reify_test_support::prefixed_tempdir(TEMPDIR_PREFIX);
-    write_parts(guard.path());
+    write_pulley_parts(guard.path());
     // Right after `p.` in `    let dd = p.d`.
     let items = crate::completion::compute_completions(
         RIG_OVER_PULLEY,
@@ -99,7 +93,7 @@ fn completion_after_an_imported_sub_offers_the_imported_templates_members() {
 #[test]
 fn analysis_compiles_what_compile_program_compiles() {
     let guard = reify_test_support::prefixed_tempdir(TEMPDIR_PREFIX);
-    write_parts(guard.path());
+    write_pulley_parts(guard.path());
     let cases = [
         ("main.ri", RIG_OVER_PULLEY),
         (

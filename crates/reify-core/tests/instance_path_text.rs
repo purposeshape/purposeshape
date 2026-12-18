@@ -391,6 +391,59 @@ fn an_element_link_is_at_and_its_key_s_32_lowercase_hex_digits() {
     }
 }
 
+/// A set's member below a forall block over the set is an element written
+/// as a chain's element link is: `@` and its key's 32 lowercase hexadecimal
+/// digits, leading zeros kept, in the brackets an index or a key takes.
+#[test]
+fn a_set_member_is_an_element_written_at_and_its_key_s_32_lowercase_hex_digits() {
+    let member_of_constraint = |k: u64, bits: u128| {
+        path(
+            entry("Asm"),
+            vec![
+                PathStep::Constraint(k),
+                PathStep::Element(PathElement::SetMember(ElementKey::new(bits))),
+            ],
+        )
+    };
+    let rows: Vec<(&str, InstancePath)> = vec![
+        (
+            "Asm/constraint[0][@00000000000000000000000000000001]",
+            member_of_constraint(0, 1),
+        ),
+        (
+            "Asm/constraint[2][@0123456789abcdeffedcba9876543210]",
+            member_of_constraint(2, 0x0123_4567_89ab_cdef_fedc_ba98_7654_3210),
+        ),
+    ];
+    for (text, built) in rows {
+        assert_eq!(text.parse::<InstancePath>().as_ref(), Ok(&built), "{text}");
+        assert_eq!(built.to_string(), text);
+    }
+}
+
+/// An element prints on its own as the bracketed text a path prints for it.
+#[test]
+fn an_element_prints_as_the_bracketed_text_its_path_prints() {
+    let block = path(entry("Asm"), vec![PathStep::Constraint(0)]);
+    let block_text = block.to_string();
+    for element in [
+        PathElement::Index(2),
+        PathElement::Key(PathKey::new("k")),
+        PathElement::SetMember(ElementKey::new(1)),
+    ] {
+        let whole = block
+            .then(PathStep::Element(element.clone()))
+            .expect("an element may follow a constraint")
+            .to_string();
+        let printed_after_block = whole
+            .strip_prefix(&block_text)
+            .expect("the path prints its block first");
+        assert_eq!(element.to_string(), printed_after_block, "{element:?}");
+    }
+    assert_eq!(PathElement::Index(2).to_string(), "[2]");
+    assert_eq!(PathElement::Key(PathKey::new("k")).to_string(), r#"["k"]"#);
+}
+
 /// A connector sub, `/connect[k]`, is told apart from the auto anchor
 /// `connect[k]` inside `/auto[...]` and from a member named `connect`.
 #[test]
@@ -516,6 +569,7 @@ choices!(STEPS, step_kind, PathStep {
 choices!(ELEMENTS, element_kind, PathElement {
     PathElement::Index(_) => |rng| Some(PathElement::Index(draw_number(rng))),
     PathElement::Key(_) => |rng| Some(PathElement::Key(draw_key(rng))),
+    PathElement::SetMember(_) => |rng| Some(PathElement::SetMember(draw_element_key(rng))),
 });
 
 choices!(ANCHORS, anchor_kind, AutoAnchor {
@@ -781,6 +835,11 @@ fn text_that_is_not_canonical_is_refused_where_it_goes_wrong() {
         ("Asm/defs[a.b]", 10),
         ("Asm/connect", 11),
         ("Asm/connect[]", 12),
+        ("Asm/constraint[0][x]", 18),
+        ("Asm/constraint[0][@1]", 18),
+        ("Asm/constraint[0][@]", 18),
+        ("Asm/constraint[0][@0000000000000000000000000000000A]", 18),
+        ("Asm/constraint[0][@000000000000000000000000000000001]", 18),
         ("::Asm", 0),
         ("lib::", 5),
         ("a::b::C", 4),
@@ -830,6 +889,10 @@ fn a_refusal_says_what_went_wrong() {
         "Asm/made[@]",
         "Asm/made[@000000000000000000000000000000001]",
         "Asm/auto[a#0,@1.t]",
+        "Asm/constraint[0][@1]",
+        "Asm/constraint[0][@]",
+        "Asm/constraint[0][@0000000000000000000000000000000A]",
+        "Asm/constraint[0][@000000000000000000000000000000001]",
     ] {
         assert_eq!(
             refusal(text).problem(),
@@ -837,4 +900,8 @@ fn a_refusal_says_what_went_wrong() {
             "`{text}`"
         );
     }
+    assert_eq!(
+        refusal("Asm/constraint[0][x]").problem(),
+        &PathTextProblem::ExpectedIndexOrKey
+    );
 }

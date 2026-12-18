@@ -187,6 +187,19 @@ pub(crate) fn occurrences(source: &str, needle: &str) -> Vec<usize> {
     source.match_indices(needle).map(|(i, _)| i).collect()
 }
 
+/// Byte offsets of every WHOLE-WORD occurrence of `word` in `source`,
+/// ascending: a match whose neighbouring bytes are not identifier bytes, so
+/// `x` is not found inside `max`.
+pub(crate) fn word_occurrences(source: &str, word: &str) -> Vec<usize> {
+    let bytes = source.as_bytes();
+    let is_ident = |at: usize| bytes.get(at).is_some_and(|b| crate::convert::is_ident_byte(*b));
+    source
+        .match_indices(word)
+        .map(|(i, _)| i)
+        .filter(|&i| (i == 0 || !is_ident(i - 1)) && !is_ident(i + word.len()))
+        .collect()
+}
+
 /// Parse a single-declaration fixture, asserting that it parses clean and
 /// yields exactly one declaration.
 ///

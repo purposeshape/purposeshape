@@ -1,6 +1,8 @@
 //! The checks over the record of each step: P1, right
-//! answers at every publication (P2 follows from it); P3, told what is
-//! demanded, once, and owed nothing at rest; P4, no request ended but by
+//! answers at every publication (P2 follows from it), a pending answer
+//! recorded and never compared; P3, told what is demanded, once, but for
+//! a final told after a pending (contract 9, as ruled, esc-10574-4), and
+//! owed nothing at rest; P4, no request ended but by
 //! its own budget; P5, the debug mode agrees. The closing probe's steps are
 //! judged alike (P6). P0, the same moves showing the same events when
 //! replayed, compares two records of one move. P9, what an answer read:
@@ -10,18 +12,25 @@
 //! host holds, over the paths told there and what they read. P10, the
 //! store's size is a recount: after each trim and at a session's end,
 //! `Core::store_size` equals the size a core built on every result of the
-//! store reports, and is 0 exactly where the store holds nothing. A failure is
+//! store reports, and is 0 exactly where the store holds nothing. P11, the
+//! last final result of a path: beside each answer told, `Core::last_final`
+//! at its path gives none, or the reference meaning of that path on a
+//! snapshot of the session that has had an index, never an intermediate
+//! outcome. P3 also holds a request told pending at a path it still
+//! demands to be told the final in the step in which another request on
+//! its snapshot is (contract 9, as ruled, esc-10574-4). A failure is
 //! a `Mismatch`, which reads without the code; the faults the work checks
 //! find (`work`) and the run checks find (`runs`) are among its faults.
 
 use std::fmt;
 
-use reify_eval_core::{Builder, KindId, Path, Read, RequestError};
+use reify_eval_core::{Answer, Builder, KindId, Path, Read, RequestError};
 
 use super::driver::{Driver, Live, Played, Shown, Told};
 use super::family::{Asks, Family, Rule, SnapshotNo, shown};
 use super::meaning::Meaning;
 use super::moves::{RequestNo, Step, in_words};
+use super::released::Breached;
 use crate::sequences::answer_reads::{NotInverse, readers_against_reads};
 use crate::sequences::seen::Seen;
 use crate::toy;
@@ -47,10 +56,14 @@ pub enum Check {
     WhatAnAnswerRead,
     /// P10.
     StoreSizeRecounted,
+    /// P11.
+    LastFinal,
     /// Nothing read changed, nothing done.
     NothingChangedNothingDone,
     /// A rule of the run checks.
     Runs(Rule),
+    /// A rule of T10 (`released`).
+    ReleasedOnce,
 }
 
 impl fmt::Display for Check {
@@ -80,6 +93,11 @@ impl fmt::Display for Check {
                  a core built on every result of its store reports, or is 0 for a store that \
                  holds something"
             }
+            Check::LastFinal => {
+                "P11, the last final result of a path: what the core gives as the last final \
+                 result there is the reference meaning of that path on no snapshot of the \
+                 session that has had an index"
+            }
             Check::NothingChangedNothingDone => {
                 "nothing read changed, nothing done: work was done where nothing the demand \
                  reaches changed"
@@ -108,6 +126,10 @@ impl fmt::Display for Check {
                 "R6, a box is made once per stretch of need: one is made again within one"
             }
             Check::Runs(Rule::R7) => "R7, a solve runs as often as its family says: it does not",
+            Check::ReleasedOnce => {
+                "T10, what is held is released once, where it must be, and never used after: the \
+                 toy kernel's record shows otherwise"
+            }
         })
     }
 }
@@ -201,6 +223,17 @@ pub enum Fault {
         completed: u64,
         filed: u64,
     },
+    /// The run log noted fewer completions of `kind`, `logged`, than the
+    /// display runs of it the core counted run to their end, `ran_to_end`,
+    /// and the bodies of it that failed outside the inputs,
+    /// `failed_outside`, so it cannot give the body completions, or those
+    /// that file.
+    CompletionsPastTheLog {
+        kind: KindId,
+        logged: u64,
+        ran_to_end: u64,
+        failed_outside: u64,
+    },
     RunLost {
         kind: KindId,
         started: u64,
@@ -244,6 +277,18 @@ pub enum Fault {
         recounted: u64,
         results: usize,
     },
+    NotToldTheFinal {
+        request: RequestNo,
+        path: String,
+        told: RequestNo,
+    },
+    LastFinal {
+        request: RequestNo,
+        path: String,
+        last: Box<Seen>,
+        meanings: Vec<(SnapshotNo, Seen)>,
+    },
+    NotReleasedOnce(Box<Breached>),
 }
 
 /// What a quiet core did (R5): kept a body alive, or worked over a turn.
@@ -255,6 +300,7 @@ pub enum QuietWork {
     },
     Spent {
         started: u64,
+        displayed: u64,
         sections: u64,
         resolved: u64,
         lookups: u64,
@@ -269,7 +315,8 @@ impl Fault {
             Fault::NotLive { .. }
             | Fault::NotDemanded { .. }
             | Fault::ToldAgain { .. }
-            | Fault::Owed { .. } => Check::ToldOnce,
+            | Fault::Owed { .. }
+            | Fault::NotToldTheFinal { .. } => Check::ToldOnce,
             Fault::AnsweredAfterItsEnd { .. }
             | Fault::EndedNotLive { .. }
             | Fault::EndedOtherwise { .. }
@@ -282,6 +329,7 @@ impl Fault {
             Fault::FreshUnlikeTheReference { .. } => Check::Runs(Rule::R0),
             Fault::FiledPastFresh { .. } => Check::Runs(Rule::R1),
             Fault::CompletedWithoutFiling { .. } => Check::Runs(Rule::R2),
+            Fault::CompletionsPastTheLog { .. } => Check::Runs(Rule::R2),
             Fault::RunLost { .. } => Check::Runs(Rule::R3),
             Fault::NotTheBodiesNeeded { .. } => Check::Runs(Rule::R4),
             Fault::WorkWhileQuiet(_) => Check::Runs(Rule::R5),
@@ -289,6 +337,8 @@ impl Fault {
             Fault::SolveRunsUnlikeSaid { .. } => Check::Runs(Rule::R7),
             Fault::Reads { .. } | Fault::NotInverse { .. } => Check::WhatAnAnswerRead,
             Fault::StoreSizeNotRecounted { .. } => Check::StoreSizeRecounted,
+            Fault::LastFinal { .. } => Check::LastFinal,
+            Fault::NotReleasedOnce(_) => Check::ReleasedOnce,
         }
     }
 }
@@ -441,6 +491,18 @@ impl fmt::Display for Fault {
                 "R2: {completed} {} bodies completed and {filed} {} results are filed",
                 kind.0, kind.0
             ),
+            Fault::CompletionsPastTheLog {
+                kind,
+                logged,
+                ran_to_end,
+                failed_outside,
+            } => write!(
+                f,
+                "R2: the run log noted {logged} {} completions, fewer than the {ran_to_end} \
+                 display runs of {} the core counted run to their end and the \
+                 {failed_outside} bodies that failed outside the inputs",
+                kind.0, kind.0
+            ),
             Fault::RunLost {
                 kind,
                 started,
@@ -474,14 +536,16 @@ impl fmt::Display for Fault {
             ),
             Fault::WorkWhileQuiet(QuietWork::Spent {
                 started,
+                displayed,
                 sections,
                 resolved,
                 lookups,
             }) => write!(
                 f,
                 "R5: entered with every live request told all it demands and no confirmation \
-                 going, the step started {started} bodies and {sections} sections, resolved \
-                 {resolved} paths and probed the store {lookups} times"
+                 going, the step started {started} bodies, {displayed} display runs and \
+                 {sections} sections, resolved {resolved} paths and probed the store {lookups} \
+                 times"
             ),
             Fault::BoxMadeAgainInOneNeed {
                 side,
@@ -541,6 +605,27 @@ impl fmt::Display for Fault {
                 "the store holds {results} results, and the core says it holds {size} bytes \
                  where a core built on every result of the store says {recounted}"
             ),
+            Fault::NotToldTheFinal {
+                request,
+                path,
+                told,
+            } => write!(
+                f,
+                "{told} is told the final answer at {path}, and {request}, on the same snapshot, \
+                 told pending there and demanding it still, is not"
+            ),
+            Fault::LastFinal {
+                request,
+                path,
+                last,
+                meanings,
+            } => write!(
+                f,
+                "beside the answer told to {request} at {path}, the core gives {last:?} as the \
+                 last final result there, where the reference meanings of that path on the \
+                 snapshots that have had an index are {meanings:?}"
+            ),
+            Fault::NotReleasedOnce(breached) => write!(f, "{breached}"),
         }
     }
 }
@@ -636,6 +721,7 @@ pub fn judged(played: &Played, driver: &Driver, meaning: &mut Meaning) -> Result
                 reads,
             } => judging.answered(at, *request, path, seen, reads.as_deref())?,
             Told::Ended { request, error } => judging.ended(at, *request, error)?,
+            Told::Shown { .. } => {}
         }
     }
     if let Some(disagreed) = played.disagreed.first() {
@@ -645,6 +731,7 @@ pub fn judged(played: &Played, driver: &Driver, meaning: &mut Meaning) -> Result
             rederived: disagreed.rederived.clone(),
         });
     }
+    judging.told_the_final()?;
     match played.leaves_idle() {
         true => judging.at_rest(),
         false => Ok(()),
@@ -699,6 +786,72 @@ pub fn store_size_judged(driver: &Driver) -> Result<bool, Fault> {
     }
 }
 
+/// What P11 judged beside the answers one step told: last final results
+/// given, those judged beside an intermediate answer, given or not, and
+/// those given beside a pending answer.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct LastFinals {
+    pub given: u64,
+    pub beside_an_intermediate: u64,
+    pub beside_a_pending: u64,
+}
+
+/// P11, the last final result of a path (contract 9 and 2.4, as Leo ruled
+/// choice 8, esc-10574-4, "A host call"): beside each answer `played`
+/// told, final, pending or intermediate, `Core::last_final` at its path
+/// gives none, or a final outcome that is the reference meaning of that
+/// path on a snapshot of the session that has had an index, where alone
+/// the core answers a path final; never an intermediate one. Which of
+/// those snapshots it was answered on last the host cannot see, since the
+/// core answers paths no request demands. `last_final` takes `&self`, so
+/// this is an observation, not a move, made after the step.
+pub fn last_finals_judged(
+    played: &Played,
+    driver: &Driver,
+    meaning: &mut Meaning,
+) -> Result<LastFinals, Fault> {
+    let family = driver.family();
+    let mut judged = LastFinals::default();
+    for told in &played.told {
+        let (request, path, seen) = match told {
+            Told::Answered {
+                request,
+                path,
+                seen,
+                ..
+            } => (*request, path, Some(seen)),
+            Told::Shown { request, path } => (*request, path, None),
+            Told::Ended { .. } => continue,
+        };
+        let Some(live) = played.live(request) else {
+            continue;
+        };
+        let Some(model) = family.demanded(live.asks, path) else {
+            continue;
+        };
+        judged.beside_an_intermediate += u64::from(seen.is_none());
+        let Some(last) = driver.core().last_final(path) else {
+            continue;
+        };
+        let last = Seen::of_answer(Answer::Final(last));
+        let meanings: Vec<(SnapshotNo, Seen)> = driver
+            .indexed()
+            .map(|on| (on, meaning.answer(driver.inputs(on), model)))
+            .collect();
+        if !meanings.iter().any(|(_, meant)| *meant == last) {
+            return Err(Fault::LastFinal {
+                request,
+                path: shown(model),
+                last: Box::new(last),
+                meanings,
+            });
+        }
+        judged.given += 1;
+        judged.beside_a_pending += u64::from(matches!(seen, Some(Seen::Pending(_))));
+    }
+    Ok(judged)
+}
+
 /// One step's record, judged on the snapshots of a driver.
 struct Judging<'a, 'f> {
     played: &'a Played,
@@ -710,9 +863,10 @@ impl Judging<'_, '_> {
     /// The answer `seen`, told at `path` to `request` as the `at`th thing
     /// the step showed: to a live request (P3) the core has not ended
     /// (P4), at a path it demands and was not told since the path entered
-    /// its demand (P3), the reference meaning there (P1), having read what
-    /// the reference's record of its node holds, where the host could ask
-    /// (P9).
+    /// its demand, or told only pending where `seen` is a final (P3); a
+    /// pending answer is recorded and not judged further; a final, the
+    /// reference meaning there (P1), having read what the reference's
+    /// record of its node holds, where the host could ask (P9).
     fn answered(
         &mut self,
         at: usize,
@@ -735,9 +889,20 @@ impl Judging<'_, '_> {
             let path = path_in_words();
             return Err(Fault::NotDemanded { request, path });
         };
-        if live.told.contains(model) || played.answered_before(at, request, path) {
+        let mut pendings_before = Vec::new();
+        if live.told.contains(model) {
+            pendings_before.push(live.pending.contains(model));
+        }
+        let in_step = played.seen_before(at, request, path).into_iter();
+        pendings_before.extend(in_step.map(|seen| matches!(seen, Seen::Pending(_))));
+        let pending = matches!(seen, Seen::Pending(_));
+        let final_after_pending = !pending && pendings_before == [true];
+        if !pendings_before.is_empty() && !final_after_pending {
             let path = path_in_words();
             return Err(Fault::ToldAgain { request, path });
+        }
+        if pending {
+            return Ok(());
         }
         let inputs = self.driver.inputs(live.on);
         let meant = self.meaning.answer(inputs, model);
@@ -792,6 +957,45 @@ impl Judging<'_, '_> {
             }),
             _ => Ok(()),
         }
+    }
+
+    /// P3, as ruled (contract 9, esc-10574-4, "Told the final"): where the
+    /// step told a request a final answer at a path, every other live
+    /// request on its snapshot that was told pending there and demands the
+    /// path still was told the final in the step too, so that none holds a
+    /// pending there after it.
+    fn told_the_final(&self) -> Result<(), Fault> {
+        let (played, driver) = (self.played, self.driver);
+        let family = driver.family();
+        for told in &played.told {
+            let Told::Answered {
+                request: told,
+                path,
+                seen,
+                ..
+            } = told
+            else {
+                continue;
+            };
+            let Some(on) = played.live(*told).map(|live| live.on) else {
+                continue;
+            };
+            if matches!(seen, Seen::Pending(_)) {
+                continue;
+            }
+            let owed = driver.live().find(|live| {
+                let demanded = family.demanded(live.asks, path);
+                live.on == on && demanded.is_some_and(|model| live.pending.contains(model))
+            });
+            if let Some(owed) = owed {
+                return Err(Fault::NotToldTheFinal {
+                    request: owed.request,
+                    path: family.path_in_words(path),
+                    told: *told,
+                });
+            }
+        }
+        Ok(())
     }
 
     /// With the core idle after the step: the session's first request
@@ -873,6 +1077,7 @@ mod tests {
             budget,
             replaced: false,
             told: BTreeSet::new(),
+            pending: BTreeSet::new(),
         }
     }
 
@@ -914,6 +1119,60 @@ mod tests {
             path,
         };
         assert_eq!(found, Err(expected));
+    }
+
+    /// x told pending, for the toy kernel's transient fault.
+    fn x_is_pending() -> Told {
+        Told::Answered {
+            request: RequestNo(0),
+            path: path("top", [step("x")]).to_core(),
+            seen: Seen::Pending(crate::slow::SPENT),
+            reads: None,
+        }
+    }
+
+    /// The session's first request for [x, y], told y in an earlier step.
+    fn told_y_before() -> Live {
+        let mut live = first_for_x_and_y(None);
+        live.told = [path("top", [step("y")])].into();
+        live
+    }
+
+    #[test]
+    fn a_final_told_after_a_pending_at_one_path_keeps_p3() {
+        let played = run_to_rest(told_y_before(), vec![x_is_pending(), x_is_1()]);
+        assert_eq!(judged_on_two_cells_apart(&played), Ok(()));
+    }
+
+    #[test]
+    fn a_final_told_after_a_pending_told_in_an_earlier_step_keeps_p3() {
+        let mut live = told_y_before();
+        let x = path("top", [step("x")]);
+        live.told.insert(x.clone());
+        live.pending.insert(x);
+        let played = run_to_rest(live, vec![x_is_1()]);
+        assert_eq!(judged_on_two_cells_apart(&played), Ok(()));
+    }
+
+    #[test]
+    fn anything_else_told_twice_while_demanded_breaks_p3() {
+        let twice = [
+            vec![x_is_1(), x_is_pending()],
+            vec![x_is_pending(), x_is_pending()],
+            vec![x_is_pending(), x_is_1(), x_is_1()],
+        ];
+        for told in twice {
+            let played = run_to_rest(told_y_before(), told.clone());
+            let expected = Fault::ToldAgain {
+                request: RequestNo(0),
+                path: String::from("top/x"),
+            };
+            assert_eq!(
+                judged_on_two_cells_apart(&played),
+                Err(expected),
+                "{told:?}"
+            );
+        }
     }
 
     #[test]

@@ -9,18 +9,20 @@
 //! realize, modal refuses it with the quiet `Failed`.
 //!
 //! A `PointSupport` is placed by a typed point, never a `target`
-//! (coordinate-target-fea D1), so it decodes to a [`PointTarget`] and borrows
-//! neither face support kind.
+//! (coordinate-target-fea D1), so it decodes to a [`PointTarget`] through
+//! the placement read every coordinate kind shares
+//! ([`decode_point_target`]) and borrows neither face support kind. A
+//! placement field that cannot place it fails as
+//! `FeaPointTargetFieldInvalid`, naming `PointSupport #<i>: <field>` with
+//! `i` its 0-based position in the list.
 
-use reify_ir::{StructureInstanceData, Value};
+use reify_ir::Value;
 use reify_solver_elastic::SupportKind;
 
-use super::{
-    DecodeFailure, InputDecodeError, Target, decode_target, read_point3, required_field,
-    required_value, structure_fields,
-};
-use crate::arg_acceptance::length_spec;
-use crate::compute_targets::point_support::{POINT_SUPPORT, PointTarget};
+use super::point_target::decode_point_target;
+use super::{DecodeFailure, InputDecodeError, Target, decode_target, structure_fields};
+use crate::compute_targets::node_patch::PointTarget;
+use crate::compute_targets::point_support::POINT_SUPPORT;
 
 /// The trait every support conforms to: the path of a support whose kind is
 /// not known.
@@ -96,7 +98,11 @@ pub(crate) fn partition_supports(specs: Vec<SupportSpec>) -> PartitionedSupports
 /// The positional `supports` input, one [`SupportSpec`] per item in order.
 pub(crate) fn decode_supports(value: &Value) -> Result<Vec<SupportSpec>, InputDecodeError> {
     match value {
-        Value::List(items) => items.iter().map(decode_support).collect(),
+        Value::List(items) => items
+            .iter()
+            .enumerate()
+            .map(|(index, item)| decode_support(item, index))
+            .collect(),
         Value::Undef => Err(InputDecodeError::new(
             "supports",
             None,
@@ -120,10 +126,11 @@ pub(crate) fn support_structure_name(kind: SupportKind) -> &'static str {
         .expect("SUPPORT_KINDS lists every SupportKind")
 }
 
-fn decode_support(item: &Value) -> Result<SupportSpec, InputDecodeError> {
+/// The support `item`, at `index` (0-based) of its list.
+fn decode_support(item: &Value, index: usize) -> Result<SupportSpec, InputDecodeError> {
     let data = structure_fields(item, SUPPORT)?;
     if data.type_name == POINT_SUPPORT {
-        return decode_point_support(data).map(SupportSpec::Point);
+        return decode_point_target(data, POINT_SUPPORT, index).map(SupportSpec::Point);
     }
     let (structure, kind) = SUPPORT_KINDS
         .iter()
@@ -145,35 +152,6 @@ fn decode_support(item: &Value) -> Result<SupportSpec, InputDecodeError> {
     }))
 }
 
-/// A `PointSupport`: `at` a finite `Point3<Length>`, `radius` a finite,
-/// non-negative `Length`. The stdlib declares no radius constraint (a
-/// template constraint checks only the template default), so the refusal
-/// of a negative radius lives here.
-fn decode_point_support(data: &StructureInstanceData) -> Result<PointTarget, InputDecodeError> {
-    const AT: &str = "at";
-    const RADIUS: &str = "radius";
-    let at = read_point3(
-        required_value(data, POINT_SUPPORT, AT)?,
-        POINT_SUPPORT,
-        Some(AT),
-        &length_spec(),
-    )?;
-    let radius = required_field(data, POINT_SUPPORT, RADIUS, &length_spec())?;
-    if !(radius.is_finite() && radius >= 0.0) {
-        return Err(InputDecodeError::wrong_shape(
-            POINT_SUPPORT,
-            Some(RADIUS),
-            "a non-negative finite Length",
-            radius.to_string(),
-        ));
-    }
-    Ok(PointTarget {
-        at,
-        radius,
-        span: data.source_span(),
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeMap;
@@ -187,8 +165,10 @@ mod tests {
         assert_one_coded_error, fixed_support, named_target, pinned_support, point_support,
         with_field, without_field,
     };
-    use crate::compute_targets::stdlib_inputs::{DecodeFailure, InputDecodeError, Target};
-    use crate::compute_targets::{length, scalar, structure};
+    use crate::compute_targets::stdlib_inputs::{
+        DecodeFailure, InputDecodeError, PlacementFault, Target,
+    };
+    use crate::compute_targets::{scalar, structure};
 
     const TARGET: &str = "solve_elastic_static_trampoline";
 
@@ -198,11 +178,6 @@ mod tests {
 
     fn face(kind: SupportKind, target: Target) -> SupportSpec {
         SupportSpec::Face(FaceSupportSpec { kind, target })
-    }
-
-    /// The one decode error of a single-item supports list.
-    fn decode_error(item: Value) -> InputDecodeError {
-        decode(vec![item.clone()]).expect_err(&format!("{item:?} must be refused"))
     }
 
     #[test]
@@ -236,23 +211,6 @@ mod tests {
                 }),
                 face(SupportKind::Pinned, Target::Named("x_max".into())),
             ])
-        );
-    }
-
-    #[test]
-    fn a_point_support_carries_its_construction_site_span() {
-        let span = SourceSpan::new(40, 68);
-        let Value::StructureInstance(data) = point_support([0.2, 0.02, 0.01], 0.0) else {
-            unreachable!("point_support builds a StructureInstance")
-        };
-        let spanned = Value::StructureInstance(Box::new(data.with_source_span(Some(span))));
-        assert_eq!(
-            decode(vec![spanned]),
-            Ok(vec![SupportSpec::Point(PointTarget {
-                at: [0.2, 0.02, 0.01],
-                radius: 0.0,
-                span: Some(span),
-            })])
         );
     }
 
@@ -296,108 +254,100 @@ mod tests {
         );
     }
 
+    // ── A point support's placement fault: its list position, coded ───────
+    //
+    // The field-validation matrix lives with the shared placement read, in
+    // `point_target`'s tests; these pin what the supports decode adds.
+
+    /// The construction-site span every bad point support carries.
+    fn bad_item_span() -> SourceSpan {
+        SourceSpan::new(57, 101)
+    }
+
+    /// `bad`, a PointSupport fixture, given [`bad_item_span`].
+    fn spanned(bad: Value) -> Value {
+        let Value::StructureInstance(data) = bad else {
+            unreachable!("the PointSupport fixtures are StructureInstances")
+        };
+        Value::StructureInstance(Box::new(data.with_source_span(Some(bad_item_span()))))
+    }
+
+    /// The one decode error of a list holding the PointSupport fixture `bad`
+    /// at `position`, after `position` well-formed face supports.
+    fn error_at_position(bad: Value, position: usize) -> InputDecodeError {
+        let mut items = vec![fixed_support(named_target("root")); position];
+        items.push(spanned(bad));
+        decode(items.clone()).expect_err(&format!("{items:?} must be refused"))
+    }
+
+    /// Each point support's field error names its own 0-based position in
+    /// the supports list.
     #[test]
-    fn a_point_support_without_at_is_missing_at_its_own_structure() {
-        assert_eq!(
-            decode_error(without_field(point_support([0.0; 3], 0.0), "at")),
-            InputDecodeError::missing("PointSupport", "at")
-        );
-    }
-
-    #[test]
-    fn an_undef_at_is_unresolved() {
-        assert!(
-            decode_error(with_field(point_support([0.0; 3], 0.0), "at", Value::Undef))
-                .is_unresolved()
-        );
-    }
-
-    /// `err` is a `WrongShape` at `PointSupport.<field>`; returns what it
-    /// expected.
-    fn wrong_shape_expected(err: InputDecodeError, field: &'static str) -> &'static str {
-        match err {
-            InputDecodeError {
-                input: "PointSupport",
-                field: Some(got_field),
-                failure: DecodeFailure::WrongShape { expected, .. },
-            } if got_field == field => expected,
-            other => panic!("expected WrongShape at PointSupport.{field}, got {other:?}"),
-        }
-    }
-
-    /// `err` is `Rejected` at `PointSupport.<field>`, and its coded failure
-    /// is `DimensionedArgRejected`.
-    fn assert_rejected_at(err: InputDecodeError, field: &'static str) {
-        match &err {
-            InputDecodeError {
-                input: "PointSupport",
-                field: Some(got_field),
-                failure: DecodeFailure::Rejected(rejection),
-            } if *got_field == field => {
-                assert_eq!(rejection.path, format!("PointSupport.{field}"), "{err:?}")
-            }
-            other => panic!("expected Rejected at PointSupport.{field}, got {other:?}"),
-        }
-        assert_one_coded_error(
-            &err.into_failed(TARGET),
-            DiagnosticCode::DimensionedArgRejected,
-            &format!("PointSupport.{field}"),
-        );
-    }
-
-    #[test]
-    fn an_at_that_is_not_a_three_component_point_is_a_wrong_shape() {
-        let as_vector = Value::Vector(vec![length(0.0), length(0.0), length(0.0)]);
-        let two_components = Value::Point(vec![length(0.0), length(0.0)]);
-        for at in [as_vector, two_components] {
-            let err = decode_error(with_field(point_support([0.0; 3], 0.0), "at", at));
-            assert_eq!(wrong_shape_expected(err, "at"), "Point3");
-        }
-    }
-
-    #[test]
-    fn a_dimensionless_at_component_is_rejected() {
-        let at = Value::Point(vec![length(0.0), Value::Real(0.0), length(0.0)]);
-        assert_rejected_at(
-            decode_error(with_field(point_support([0.0; 3], 0.0), "at", at)),
-            "at",
-        );
-    }
-
-    #[test]
-    fn a_non_finite_at_component_is_a_wrong_shape() {
-        for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
-            let err = decode_error(point_support([0.0, bad, 0.0], 0.0));
-            assert_eq!(wrong_shape_expected(err, "at"), "a finite number", "{bad}");
-        }
-    }
-
-    #[test]
-    fn a_negative_or_non_finite_radius_is_a_wrong_shape() {
-        for bad in [-0.001, f64::NAN, f64::INFINITY] {
-            let err = decode_error(point_support([0.0; 3], bad));
-            let expected = wrong_shape_expected(err, "radius");
-            assert!(
-                expected.contains("non-negative") && expected.contains("finite"),
-                "radius {bad}: expected must name a non-negative finite Length, got {expected:?}"
+    fn a_point_support_field_error_names_its_list_position() {
+        for position in 0..3 {
+            let err = error_at_position(point_support([0.0; 3], -0.001), position);
+            assert_eq!(
+                err,
+                InputDecodeError::new(
+                    "PointSupport",
+                    Some("radius"),
+                    DecodeFailure::PointTargetFieldInvalid {
+                        index: position,
+                        span: Some(bad_item_span()),
+                        fault: PlacementFault::WrongShape {
+                            expected: "a non-negative finite Length",
+                            got: "-0.001".into(),
+                        },
+                    },
+                ),
+                "position {position}"
             );
         }
     }
 
+    /// The field error fails as one `FeaPointTargetFieldInvalid` Error that
+    /// names the kind, the list index and the field, labelled at the item.
     #[test]
-    fn a_dimensionless_radius_is_rejected() {
+    fn a_field_error_fails_coded_naming_its_kind_index_and_field_at_its_span() {
+        let cases = [
+            (
+                error_at_position(without_field(point_support([0.0; 3], 0.0), "at"), 1),
+                "PointSupport #1: at",
+            ),
+            (
+                error_at_position(point_support([0.0; 3], -0.001), 1),
+                "PointSupport #1: radius",
+            ),
+        ];
+        for (err, path) in cases {
+            let outcome = err.into_failed(TARGET);
+            let error =
+                assert_one_coded_error(&outcome, DiagnosticCode::FeaPointTargetFieldInvalid, path);
+            assert!(
+                error
+                    .labels
+                    .iter()
+                    .any(|label| label.span == bad_item_span()),
+                "the error is labelled at the item's span: {error:?}"
+            );
+        }
+    }
+
+    /// A wrong dimension is not a field error: it fails in the shared
+    /// rejection wording, `DimensionedArgRejected`.
+    #[test]
+    fn a_dimensionless_point_support_field_fails_as_a_dimension_rejection() {
         let radius = scalar(0.001, DimensionVector::DIMENSIONLESS);
-        assert_rejected_at(
-            decode_error(with_field(point_support([0.0; 3], 0.0), "radius", radius)),
+        let err = decode(vec![with_field(
+            point_support([0.0; 3], 0.0),
             "radius",
-        );
-        assert_rejected_at(
-            decode_error(with_field(
-                point_support([0.0; 3], 0.0),
-                "radius",
-                Value::Real(0.001),
-            )),
-            "radius",
+            radius,
+        )])
+        .expect_err("a dimensionless radius is refused");
+        assert_one_coded_error(
+            &err.into_failed(TARGET),
+            DiagnosticCode::DimensionedArgRejected,
+            "PointSupport.radius",
         );
     }
 

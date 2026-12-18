@@ -1,0 +1,13 @@
+tests = '''a tracked source as it will read after the switch: an objective that reads no unknown anywhere is a compile error, after `auto(free)` is written `auto` as before.'''
+rule = '''objectives rulings, smaller point 4, 2026-12-15, "All six stand": "One that reads no unknown anywhere stays the compile error it is today." Objectives rulings, 2026-12-14 and 2026-12-15, "Change to: remove it": the source's `auto(free)` is written `auto`. Specification 2.8, "The reports".'''
+provenance = '''`tests/prd-gate/fixtures/dic_min_unread.ri` at main 76e793ee5d, copied without its comments, `auto(free)` written `auto`; listed in docs/notes/sources-the-objectives-rulings-change.md. Added by the solve plan's leaf ψ₆ (#12088).'''
+needs = ["decided-below", "tracked-sources"]
+answer_basis = '''FOLLOWS (this source was not shown to Leo; the rule was put as a sentence). Trace: `minimize k * k` reads only `k`, a parameter given 3.0, so it reads no unknown anywhere; the code is the one `solve-reports/objective-that-reads-no-unknown-is-a-compile-error` names, `ObjectiveInert`.'''
+today = '''No test reads the tracked file. The old compiler refuses it with `E_OBJECTIVE_INERT` (`crates/reify-compiler/src/compile_builder/post_passes/inert_objective.rs`); a comment-stripped mirror in `crates/reify-compiler/tests/harness_result_annotation/objective_conflict.rs` pins that. The second output refuses the tracked file's `auto(free)` with `FreeAutoOnValue`; it does not raise `ObjectiveInert` until leaf ψ₅ (#12089) ports it.'''
+note = '''Existing entry: related, `solve-reports/objective-that-reads-no-unknown-is-a-compile-error` (another source). The unknown `a` is not pinned: the file does not compile.'''
+options_not_picked = '''none offered.'''
+candidates_line = { holds = "no-other-reason", text = '''no: other reason (a compile error).''' }
+
+[[expect]]
+compile_error = "compile error of the second output, code `ObjectiveInert`, naming `minimize k * k` and `k`: it reads no unknown"
+code = "ObjectiveInert"

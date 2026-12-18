@@ -19,6 +19,11 @@
 #    RECLAIMABLE-via-terminal, recoverable LANDED/PUSHED/ORPHAN,
 #    residue-only-dirty, LEAKED + stale, measured disk figures, --format
 #    json, the combined B1 fixture + A3 degradation, and B2 read-only.)
+#   V — the worktrees-dir input contract (task 8635): REIFY_WARM_LANE_MOUNT
+#       (the XFS mount) derives <mount>/worktrees, REIFY_WARM_LANE_WORKTREES
+#       wins over it and --mount over both, the four retired alias names exit
+#       2, a mount-shaped --mount warns "looks like the XFS mount", and
+#       nothing resolving still exits 0 but warns "no worktrees dir resolved".
 #
 # Auto-discovered by tests/infra/run_all.sh via the test_*.sh glob.
 
@@ -36,6 +41,17 @@ SCRIPT="$REPO_ROOT/scripts/warm-lane-audit.sh"
 source "$SCRIPT_DIR/test_helpers.sh"
 
 echo "=== scripts/warm-lane-audit.sh hermetic tests (task 5172) ==="
+
+# Ambient-env hygiene (task 8635): scrub every warm-lane worktrees name, current
+# and retired, before the first invocation. Once gc reclaim gains an ambient
+# default, an inherited value would point a no-mount CLI case at a real pool.
+# Caller-side inline prefixes are set after this scrub and are unaffected.
+unset REIFY_WARM_LANE_WORKTREES || true
+unset REIFY_WARM_LANE_MOUNT || true
+unset REIFY_WARM_LANE_GC_MOUNT || true
+unset REIFY_WARM_LANE_GC_WORKTREES_DIR || true
+unset REIFY_WARM_LANE_GC_SWEEP_MOUNT || true
+unset REIFY_LANE_LEAK_WORKTREES || true
 
 # A block that wants a status oracle passes --status-cmd with a stub. The
 # orchestrator's environment exports the live oracle (introduced by #5310), and
@@ -3346,5 +3362,139 @@ assert "U6: _lane-residue still dirty=residue-only under a comma-separated list"
     bash -c 'printf "%s\n" "$1" | grep -q "lane=_lane-residue .*dirty=residue-only"' _ "$OUT"
 assert "U7: _lane-wip still dirty=wip under a comma-separated list" \
     bash -c 'printf "%s\n" "$1" | grep -q "lane=_lane-wip .*dirty=wip"' _ "$OUT"
+
+# ──────────────────────────────────────────────────────────────────────────────
+# Block V — the worktrees-dir input contract (task 8635; PRD
+# docs/prds/v0_6/warm-lane-scripts-one-lock-one-env-one-oracle.md L2, D4/D5)
+#
+# REIFY_WARM_LANE_MOUNT names the XFS mount (base/ + worktrees/), as it does for
+# every other warm-lane script, so the audit derives <mount>/worktrees from it;
+# REIFY_WARM_LANE_WORKTREES names the worktrees dir outright and wins, and
+# --mount (spelling kept, D5) wins over both. Before L2 the audit walked the
+# mount itself, saw only base/ and worktrees/, and reported resident=0 on a
+# populated pool (V1 is that signal). The state dir follows the resolved
+# worktrees dir, so V1 also reads _lane-0's ASSIGNED record from
+# <worktrees>/.lane-state.
+# ──────────────────────────────────────────────────────────────────────────────
+echo ""
+echo "--- Block V: worktrees-dir input contract ---"
+
+V_XFS="$(mktemp -d /tmp/test-warm-lane-audit-v-XXXXXX)"
+_TMPDIRS+=("$V_XFS")
+mkdir -p "$V_XFS/worktrees" "$V_XFS/base"
+make_lane "$V_XFS/worktrees/_lane-0"
+make_lane "$V_XFS/worktrees/_lane-1"
+make_lane_state "$V_XFS/worktrees" "_lane-0" "assigned" "8635"
+
+# A null oracle: an empty status map, so no backing-task status is ever known.
+V_MAP="$(mktemp /tmp/test-warm-lane-audit-v-map-XXXXXX)"
+_TMPDIRS+=("$V_MAP")
+: > "$V_MAP"
+V_ORACLE="$ORACLE_STUB_DIR/leak-oracle.sh"
+
+# An empty decoy root (no worktrees/ child at all) and an empty worktrees dir.
+V_DECOY="$(mktemp -d /tmp/test-warm-lane-audit-v-decoy-XXXXXX)"
+_TMPDIRS+=("$V_DECOY")
+V_EMPTY="$(mktemp -d /tmp/test-warm-lane-audit-v-empty-XXXXXX)"
+_TMPDIRS+=("$V_EMPTY")
+
+# V1 (the PRD signal): the XFS mount in REIFY_WARM_LANE_MOUNT, no --mount.
+REIFY_WARM_LANE_MOUNT="$V_XFS" ORACLE_MAP="$V_MAP" run_helper --status-cmd "$V_ORACLE"
+assert "V1: REIFY_WARM_LANE_MOUNT=<XFS mount> exits 0" test "$RC" -eq 0
+assert "V1: ...and walks <mount>/worktrees: HEADROOM resident=2, not 0" \
+    bash -c '[ "$1" = "2" ]' _ "$(_headroom_field "$OUT" resident)"
+assert "V1: the state dir follows the resolved worktrees dir: HEADROOM assigned=1" \
+    bash -c '[ "$1" = "1" ]' _ "$(_headroom_field "$OUT" assigned)"
+
+# V2: REIFY_WARM_LANE_WORKTREES alone names the worktrees dir...
+REIFY_WARM_LANE_WORKTREES="$V_XFS/worktrees" ORACLE_MAP="$V_MAP" run_helper --status-cmd "$V_ORACLE"
+assert "V2: REIFY_WARM_LANE_WORKTREES alone exits 0" test "$RC" -eq 0
+assert "V2: REIFY_WARM_LANE_WORKTREES alone gives resident=2" \
+    bash -c '[ "$1" = "2" ]' _ "$(_headroom_field "$OUT" resident)"
+
+# ...wins over a REIFY_WARM_LANE_MOUNT naming the empty decoy root...
+REIFY_WARM_LANE_WORKTREES="$V_XFS/worktrees" REIFY_WARM_LANE_MOUNT="$V_DECOY" \
+    ORACLE_MAP="$V_MAP" run_helper --status-cmd "$V_ORACLE"
+assert "V2: REIFY_WARM_LANE_WORKTREES wins over REIFY_WARM_LANE_MOUNT (resident=2)" \
+    bash -c '[ "$1" = "2" ]' _ "$(_headroom_field "$OUT" resident)"
+
+# ...and an explicit --mount (an empty dir) wins over both.
+REIFY_WARM_LANE_WORKTREES="$V_XFS/worktrees" REIFY_WARM_LANE_MOUNT="$V_XFS" \
+    ORACLE_MAP="$V_MAP" run_helper --mount "$V_EMPTY" --status-cmd "$V_ORACLE"
+assert "V2: an explicit --mount exits 0" test "$RC" -eq 0
+assert "V2: an explicit --mount wins over both env names (resident=0)" \
+    bash -c '[ "$1" = "0" ]' _ "$(_headroom_field "$OUT" resident)"
+
+# V3: the four retired alias names. Each one set non-empty is refused (exit 2,
+# stdout empty) even alongside a valid --mount, naming both the retired name and
+# its replacement.
+for V_RETIRED in REIFY_WARM_LANE_GC_MOUNT REIFY_WARM_LANE_GC_WORKTREES_DIR \
+                 REIFY_WARM_LANE_GC_SWEEP_MOUNT REIFY_LANE_LEAK_WORKTREES; do
+    export "$V_RETIRED=x"
+    ORACLE_MAP="$V_MAP" run_helper --mount "$V_XFS/worktrees" --status-cmd "$V_ORACLE"
+    unset "$V_RETIRED"
+    assert "V3: $V_RETIRED set exits 2" test "$RC" -eq 2
+    assert "V3: $V_RETIRED set writes nothing to stdout" test -z "$OUT"
+    assert "V3: $V_RETIRED set names that name on stderr" \
+        bash -c 'printf "%s\n" "$1" | grep -qF "$2"' _ "$ERR_OUT" "$V_RETIRED"
+    assert "V3: $V_RETIRED set names REIFY_WARM_LANE_WORKTREES on stderr" \
+        bash -c 'printf "%s\n" "$1" | grep -qF REIFY_WARM_LANE_WORKTREES' _ "$ERR_OUT"
+done
+
+# V4 (D5 note): --mount given the XFS mount itself (a worktrees/ child, no *.lock
+# lane locks) is still taken literally — resident=0 — but stderr says it looks
+# like the mount, so the operator learns why the pool reads empty.
+ORACLE_MAP="$V_MAP" run_helper --mount "$V_XFS" --status-cmd "$V_ORACLE"
+assert "V4: a mount-shaped --mount exits 0" test "$RC" -eq 0
+assert "V4: ...is taken literally (resident=0)" \
+    bash -c '[ "$1" = "0" ]' _ "$(_headroom_field "$OUT" resident)"
+assert "V4: ...and stderr warns it looks like the XFS mount" \
+    bash -c 'printf "%s\n" "$1" | grep -qF "looks like the XFS mount"' _ "$ERR_OUT"
+
+# Negative control: a real worktrees dir carries no such note. It has no
+# worktrees/ child, so the predicate's FIRST arm silences it; the lane lock
+# touched here plays no part in that.
+touch "$V_XFS/worktrees/_lane-0.lock"
+ORACLE_MAP="$V_MAP" run_helper --mount "$V_XFS/worktrees" --status-cmd "$V_ORACLE"
+assert "V4: a real worktrees dir exits 0 with resident=2" \
+    bash -c '[ "$1" -eq 0 ] && [ "$2" = "2" ]' _ "$RC" "$(_headroom_field "$OUT" resident)"
+assert "V4: ...and carries no looks-like-mount note" \
+    bash -c '! printf "%s\n" "$1" | grep -qF "looks like the XFS mount"' _ "$ERR_OUT"
+
+# The lane-lock arm: a worktrees dir that HAS a worktrees/ child (one lane, its
+# `<lane>.lock`, and a stray worktrees/ entry) is not the XFS mount, so it gets
+# no note. Only the lane lock tells it apart from V4's mount-shaped dir above,
+# so this is the case that fails if the predicate stops looking for lane locks.
+V_WT_WITH_CHILD="$(mktemp -d /tmp/test-warm-lane-audit-v-wtchild-XXXXXX)"
+_TMPDIRS+=("$V_WT_WITH_CHILD")
+mkdir -p "$V_WT_WITH_CHILD/worktrees"
+make_lane "$V_WT_WITH_CHILD/_lane-0"
+touch "$V_WT_WITH_CHILD/_lane-0.lock"
+ORACLE_MAP="$V_MAP" run_helper --mount "$V_WT_WITH_CHILD" --status-cmd "$V_ORACLE"
+assert "V4: a worktrees/ child beside a lane lock exits 0 with resident=1" \
+    bash -c '[ "$1" -eq 0 ] && [ "$2" = "1" ]' _ "$RC" "$(_headroom_field "$OUT" resident)"
+assert "V4: ...and the lane lock silences the looks-like-mount note" \
+    bash -c '! printf "%s\n" "$1" | grep -qF "looks like the XFS mount"' _ "$ERR_OUT"
+
+# V5: nothing resolves — no --mount, and neither env name set (the suite scrubbed
+# both at the top). The audit is advisory, so it still exits 0, but it walks
+# nothing; resident=0 must not read as a measured empty pool, so stderr says no
+# worktrees dir resolved and names the three inputs that would supply one.
+ORACLE_MAP="$V_MAP" run_helper --status-cmd "$V_ORACLE"
+assert "V5: nothing resolved still exits 0 (advisory)" test "$RC" -eq 0
+assert "V5: ...and reads resident=0" \
+    bash -c '[ "$1" = "0" ]' _ "$(_headroom_field "$OUT" resident)"
+assert "V5: ...but stderr warns that no worktrees dir resolved" \
+    bash -c 'printf "%s\n" "$1" | grep -qF "no worktrees dir resolved"' _ "$ERR_OUT"
+for V5_INPUT in --mount REIFY_WARM_LANE_WORKTREES REIFY_WARM_LANE_MOUNT; do
+    assert "V5: ...naming $V5_INPUT as an input that would supply one" \
+        bash -c 'printf "%s\n" "$1" | grep "no worktrees dir resolved" | grep -qF -- "$2"' \
+        _ "$ERR_OUT" "$V5_INPUT"
+done
+
+# Negative control: any one input resolving silences it, the mount env included.
+REIFY_WARM_LANE_MOUNT="$V_XFS" ORACLE_MAP="$V_MAP" run_helper --status-cmd "$V_ORACLE"
+assert "V5: REIFY_WARM_LANE_MOUNT alone carries no unresolved-dir warning" \
+    bash -c '! printf "%s\n" "$1" | grep -qF "no worktrees dir resolved"' _ "$ERR_OUT"
 
 test_summary

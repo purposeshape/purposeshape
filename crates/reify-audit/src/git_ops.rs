@@ -312,10 +312,8 @@ pub trait GitOps {
     fn rename_target_for_path(&self, path: &str, sha: &str) -> Result<Option<String>, GitError>;
 }
 
-/// Production [`GitOps`] impl that shells out to `git`. Untested by the
-/// slice-1 integration suite (see `MockGitOps` for the test seam) — kept
-/// minimal so the eventual T-4 CLI can construct one and call
-/// [`p5_phantom_done::check_pre_done`](crate::p5_phantom_done::check_pre_done).
+/// Production [`GitOps`] impl that shells out to `git`. `tests/real_git_ops.rs`
+/// drives it against real repositories.
 ///
 /// # Invariants
 ///
@@ -337,11 +335,6 @@ pub trait GitOps {
 /// [`RealGitOps`] per invocation and threads it through [`AuditContext`](crate::AuditContext)
 /// for every detector; future callers MUST preserve this single-instance
 /// discipline.
-///
-/// The multi-file regression test
-/// `cli::git_check_ignore_breadcrumb_dedups_across_files`
-/// (`tests/cli.rs`) pins the user-visible signal: with N≥2 files in a
-/// non-git directory, exactly one breadcrumb appears in stderr.
 ///
 /// # History snapshot (opt-in, for sweeps)
 ///

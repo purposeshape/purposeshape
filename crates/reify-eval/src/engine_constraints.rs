@@ -1517,7 +1517,7 @@ impl Engine {
     /// kernel-less [`SimpleConstraintChecker`] runs, each active constraint's
     /// inline geometry-query leaves (`bounding_box(part)` / `volume(part)` / …)
     /// are folded to `Literal`s of their kernel-dispatched `Value` via
-    /// [`crate::geometry_ops::rewrite_geometry_queries`], using the live default
+    /// [`crate::geometry_ops::query::rewrite_geometry_queries`], using the live default
     /// kernel + the realization-produced `module_named_steps`. This is the engine
     /// side of PRD C6/D4: the constraint trait boundary stays kernel-less (no
     /// trait break), but `build()` resolves the geometry BEFORE the boundary so an
@@ -1628,7 +1628,7 @@ impl Engine {
             let folded_exprs: Vec<CompiledExpr> = active_constraints
                 .iter()
                 .map(|c| {
-                    crate::geometry_ops::rewrite_geometry_queries(
+                    crate::geometry_ops::query::rewrite_geometry_queries(
                         &c.expr,
                         &named_steps,
                         kernel,

@@ -74,6 +74,17 @@
 //! each solve met inside no trial starts cold or from last time's solution
 //! (`warm_solve_draws`, leaf π), every Evaluate demands each warm-started
 //! one drawn before it, and the revert tail follows every other event.
+//! With slow on, a scope's members at times hold a slow node, a cell
+//! reading it and a second slow node reading it (`slow_draws`, leaf σ),
+//! drawn the same way, and every evaluation, Drive and Replace demands the
+//! readers and some of the nodes drawn before it; and the toggled child's
+//! call at times declares a slow child (`child_draws`). With slow and faults
+//! on, at times after a drawn event, and at times just before the first
+//! request on an edited snapshot, a Fault event arms the session core's
+//! kernel to fail the next slow runs outside the inputs (leaf σ), so that
+//! a run, or a re-check of what that request inherits, meets the failure.
+//! Its draws come from a stream of their own, so with it on every other
+//! event is drawn as with it off.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::iter;
@@ -96,6 +107,7 @@ use super::on_trial_draws::OnTrialDraws;
 use super::probe_draws::{Parts, ProbeDraws};
 use super::reference::Reference;
 use super::rng::XorShift64Star;
+use super::slow_draws::{SlowDraws, is_slow_step};
 use super::solve_draws::{SolveDraws, is_group_step, is_instances_root};
 use super::warm_draws::{WarmDraws, is_warm_step};
 use super::warm_solve_draws::Starts;
@@ -116,6 +128,22 @@ const TRIM_STREAM: u64 = 0x5EED_7121_0BAD_C0DE;
 /// unless it is a Drive, whose edit is owed: a Trim drains the core, which
 /// would finish the work that edit is to be made over.
 const TRIM_ONE_IN: usize = 6;
+
+/// The seed of the stream the faults feature draws its Fault events from,
+/// mixed with the case's, so switching it on leaves every other draw as it
+/// was.
+const FAULT_STREAM: u64 = 0xFA17_5EED_FA17_5EED;
+
+/// One drawn event in this many is followed by a Fault, with faults on,
+/// unless it is a Drive, which its owed edit follows.
+const FAULT_ONE_IN: usize = 4;
+
+/// One first request on an edited snapshot in this many comes just after a
+/// Fault, with faults on.
+const FAULT_BEFORE_FIRST_ONE_IN: usize = 2;
+
+/// The most slow runs one Fault arms the kernel to fail.
+const MOST_FAULTED_RUNS: usize = 2;
 
 /// The seeds the gate runs, each for `GATE_EVENTS` drawn host events.
 pub const GATE_SEEDS: RangeInclusive<u64> = 1..=64;
@@ -203,6 +231,15 @@ pub struct Features {
     pub warm_solve: bool,
     /// At times, after a drawn event, the host trims the store (leaf ρ).
     pub trim: bool,
+    /// At times, a slow node, a cell reading it and a second slow node
+    /// reading it among a scope's members (`slow_draws`, leaf σ), the
+    /// readers demanded by every evaluation; and at times a slow child of
+    /// the toggled child's call.
+    pub slow: bool,
+    /// With slow on, at times after a drawn event and before the first
+    /// request on an edited snapshot, the session core's kernel armed to
+    /// fail the next slow runs outside the inputs (leaf σ).
+    pub faults: bool,
 }
 
 impl Features {
@@ -231,6 +268,8 @@ impl Features {
             warm: false,
             warm_solve: false,
             trim: false,
+            slow: false,
+            faults: false,
         }
     }
 
@@ -256,6 +295,8 @@ impl Features {
             warm: true,
             warm_solve: true,
             trim: true,
+            slow: true,
+            faults: true,
             ..Self::structure()
         }
     }
@@ -289,6 +330,8 @@ pub fn generate(seed: u64, features: Features, events: usize) -> Case {
         child: ChildDraws::new(seed),
         modes: XorShift64Star::new(seed ^ MODE_STREAM),
         trims: XorShift64Star::new(seed ^ TRIM_STREAM),
+        faults: XorShift64Star::new(seed ^ FAULT_STREAM),
+        requested: BTreeSet::new(),
         probe: ProbeDraws::new(
             seed,
             Parts {
@@ -299,6 +342,7 @@ pub fn generate(seed: u64, features: Features, events: usize) -> Case {
         ),
         on_trial: OnTrialDraws::new(seed),
         warm: WarmDraws::new(seed),
+        slow: SlowDraws::new(seed),
         starts: Starts::new(seed, features.solve && features.warm_solve),
     };
     let inputs = generator.design();
@@ -347,7 +391,7 @@ impl Level {
     /// # Panics
     ///
     /// If `held` holds a member at a step no ordinal of the level gives,
-    /// outside its solve group and its warm pair.
+    /// outside its solve group, its warm pair and its slow draws.
     fn siblings(&self, held: &BTreeMap<Step, Decl>) -> Vec<Sibling> {
         let present: Vec<Sibling> = (0..self.ordinals)
             .filter_map(|ordinal| {
@@ -357,7 +401,7 @@ impl Level {
             .collect();
         let drawn = held
             .keys()
-            .filter(|at| !is_group_step(at) && !is_warm_step(at));
+            .filter(|at| !is_group_step(at) && !is_warm_step(at) && !is_slow_step(at));
         assert_eq!(
             present.len(),
             drawn.count(),
@@ -418,10 +462,16 @@ struct Generator {
     modes: XorShift64Star,
     /// The trim feature's draws, from a stream of their own.
     trims: XorShift64Star,
+    /// The faults feature's draws, from a stream of their own.
+    faults: XorShift64Star,
+    /// The snapshots a request has been drawn on so far.
+    requested: BTreeSet<usize>,
     /// The on-trial feature's draws, from a stream of their own.
     on_trial: OnTrialDraws,
     /// The warm feature's draws, from a stream of their own.
     warm: WarmDraws,
+    /// The slow feature's draws, from a stream of their own.
+    slow: SlowDraws,
     /// The warm-solve feature's draws, from a stream of their own.
     starts: Starts,
 }
@@ -464,7 +514,7 @@ impl Generator {
             self.solve.sibling_instances(&mut needed, &mut self.starts);
         }
         if self.features.toggled_child {
-            self.child.declare(&mut needed);
+            self.child.declare(&mut needed, self.features.slow);
         }
         if self.features.probe {
             self.probe.root(&mut needed);
@@ -520,6 +570,7 @@ impl Generator {
             ToyKind::Solve(_) | ToyKind::Solved(_) => unreachable!("no solve is drawn here"),
             ToyKind::Probe => unreachable!("no probe is drawn here"),
             ToyKind::Warm => unreachable!("a warm node is drawn only in a warm pair"),
+            ToyKind::Slow => unreachable!("a slow node is drawn only by the slow draws"),
         }
     }
 
@@ -562,6 +613,7 @@ impl Generator {
             ToyKind::Solve(_) | ToyKind::Solved(_) => unreachable!("no solve is drawn here"),
             ToyKind::Probe => unreachable!("no probe is drawn here"),
             ToyKind::Warm => unreachable!("a warm node is drawn only in a warm pair"),
+            ToyKind::Slow => unreachable!("a slow node is drawn only by the slow draws"),
         }
     }
 
@@ -857,6 +909,13 @@ impl Generator {
                 .collect();
             held.extend(self.warm.pair(&level.at, &cells, &self.ints));
         }
+        if self.features.slow && kind == ToyKind::Scope {
+            let cells: Vec<Step> = of_kind(&earlier, ToyKind::Cell)
+                .into_iter()
+                .map(member_step)
+                .collect();
+            held.extend(self.slow.draw(&level.at, &cells, &self.ints));
+        }
         if self.features.solve && !self.solve.drawn() {
             let (at, group) = self.solve.group(&level.at, needed, &mut self.starts);
             held.insert(at, group);
@@ -1002,6 +1061,9 @@ impl Generator {
             if trim && !drive {
                 events.push(HostEvent::Trim);
             }
+            if !drive && self.faulting() && self.faults.below(FAULT_ONE_IN) == 0 {
+                events.push(self.fault());
+            }
         }
         if self.features.inherit {
             self.owed_edit(&mut snapshots, &mut events);
@@ -1026,13 +1088,46 @@ impl Generator {
         events
     }
 
+    /// Whether the faults feature draws: it arms the kernel to fail slow
+    /// runs, so it needs slow on.
+    fn faulting(&self) -> bool {
+        self.features.slow && self.features.faults
+    }
+
+    /// A Fault arming the kernel for one slow run or more.
+    fn fault(&mut self) -> HostEvent {
+        let runs = 1 + self.faults.below(MOST_FAULTED_RUNS);
+        HostEvent::Fault {
+            runs: u8::try_from(runs).expect("a few runs fit a u8"),
+        }
+    }
+
     /// Pushes `event`, with the warm feature on demanding every warm node
-    /// and reader drawn so far if it demands anything, demanding every
+    /// and reader drawn so far if it demands anything, with the slow
+    /// feature on demanding what the slow draws demand, demanding every
     /// warm-started solve drawn so far if it is an Evaluate, and the
-    /// snapshot it makes if it is an Edit.
-    fn push(&self, snapshots: &mut Vec<Inputs>, events: &mut Vec<HostEvent>, event: HostEvent) {
+    /// snapshot it makes if it is an Edit. With faults on, the first
+    /// request drawn on an edited snapshot at times comes just after a
+    /// Fault.
+    fn push(&mut self, snapshots: &mut Vec<Inputs>, events: &mut Vec<HostEvent>, event: HostEvent) {
+        if let HostEvent::Evaluate { on, .. } | HostEvent::Drive { on, .. } = event {
+            let first = self.requested.insert(on);
+            let edited = on > 0;
+            if first
+                && edited
+                && self.faulting()
+                && self.faults.below(FAULT_BEFORE_FIRST_ONE_IN) == 0
+            {
+                let fault = self.fault();
+                events.push(fault);
+            }
+        }
         let event = match self.features.warm {
             true => self.warm.demanding(event),
+            false => event,
+        };
+        let event = match self.features.slow {
+            true => self.slow.demanding(event),
             false => event,
         };
         push(snapshots, events, self.starts.demanding(event));

@@ -19,7 +19,7 @@ use std::collections::{HashMap, HashSet};
 /// §6.3 inverse lane: for each non-terminal master task, check each cited
 /// `metadata.files` path. A path under a deprecated directory
 /// ([`deprecated_dir_of`]) is checked FIRST, reading no git and whatever the
-/// path's existence: it emits a Medium `task-cites-deprecated-dir` finding
+/// path's existence: it emits a `task-cites-deprecated-dir` finding
 /// naming the glob, its standard and, as `File` evidence, the sanctioned
 /// directory that replaces it, and nothing else (PRD §22). Any other
 /// path absent from `tracked` (not an exact tracked file and not a directory
@@ -27,13 +27,15 @@ use std::collections::{HashMap, HashSet};
 /// [`crate::GitOps::last_commit_for_path`], giving a three-way outcome:
 ///
 /// - `Some(commit)` **and** that commit renamed the path (per
-///   [`crate::GitOps::rename_target_for_path`]) → emit a Medium
+///   [`crate::GitOps::rename_target_for_path`]) → emit a
 ///   [`Pattern::PTodo`](crate::Pattern::PTodo) `task-cites-renamed-path` finding carrying the task id,
 ///   BOTH paths, and the renaming commit — the cite is stale but repointable.
-/// - `Some(commit)` otherwise → the path was deleted → emit a Medium
+/// - `Some(commit)` otherwise → the path was deleted → emit a
 ///   [`Pattern::PTodo`](crate::Pattern::PTodo) `task-cites-deleted-path` finding carrying the task id,
 ///   the path, and the last-touching commit.
 /// - `None` → path never existed → presumed to-be-created → pass (no finding).
+///
+/// Each kind's severity: the `ptodo` module doc's `## Severity`.
 ///
 /// The renamed classification is strictly the narrower one: any rename the git
 /// seam cannot resolve (a merge commit, a git error — see
@@ -48,8 +50,10 @@ use std::collections::{HashMap, HashSet};
 /// Findings are sorted by (task_id, path) for determinism; deleted paths are
 /// by definition absent from `tracked` so they never share a key with the
 /// structural/liveness (path, line) findings.
-// G-allow: test-facing thin pub fn (mirrors resolve_liveness's pattern). MUST stay `pub`: its sole callers are the tests/ptodo.rs integration test binary (a SEPARATE crate — cannot see crate-private items) and the parent's check_with_stats (ptodo.rs, another file); `pub(crate)` would break the integration test, `#[cfg(test)]` would hide it from the same external caller.
-pub fn resolve_inverse(
+///
+/// Its caller is the parent's `check_with_stats`; integration tests reach the
+/// lane through that public sweep (`tests/ptodo_inverse.rs`).
+pub(crate) fn resolve_inverse(
     statuses: &TaskStatuses,
     corpus: &HashMap<String, TaskMetadata>,
     git: &dyn crate::GitOps,

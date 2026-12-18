@@ -13,7 +13,8 @@ use reify_core::units::unit_symbol_to_si;
 
 use super::name_uses::{NameRole, NameUse, NameUses};
 use crate::name_env::{self, Definition, Origin, Tier};
-use crate::type_resolution::{is_parameterized_builtin_name, resolve_type_name};
+use crate::parameterized_builtins::is_parameterized_builtin_name;
+use crate::type_resolution::resolve_type_name;
 use crate::types::CompiledModule;
 
 /// A namespace a written name can be looked up in.

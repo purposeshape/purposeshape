@@ -8,9 +8,9 @@ use std::sync::OnceLock;
 use reify_ast::{Declaration, MemberDecl, ParsedModule, PurposeDef, TraitBoundRef, TraitDecl};
 use reify_compiler::name_env::{self, Origin, Tier};
 use reify_compiler::{
-    CompiledConstraintDef, CompiledModule, CompiledPurpose, CompiledTrait, EntityKind,
-    PreludeContext, TopologyTemplate, TraitContracts, UnitEntry, UnitRegistry, WrittenTypes,
-    assoc_fn_symbol, is_known_builtin, module_trait_contracts, seed_prelude_units,
+    CompiledConstraintDef, CompiledField, CompiledModule, CompiledPurpose, CompiledTrait,
+    EntityKind, PreludeContext, TopologyTemplate, TraitContracts, UnitEntry, UnitRegistry,
+    WrittenTypes, assoc_fn_symbol, is_known_builtin, module_trait_contracts, seed_prelude_units,
 };
 use reify_core::{DefinitionName, ModuleName, ModulePath, PathName};
 use reify_ir::{CompiledFunction, EnumDef};
@@ -43,6 +43,10 @@ pub(crate) struct ModuleContext<'m> {
     /// compile binds its registry of them (`build_constraint_def_registry`):
     /// the module's own, then each prelude module's `pub` ones.
     constraint_defs: HashMap<&'m str, &'m CompiledConstraintDef>,
+    /// The top-level fields the module's names bind to, bound as the existing
+    /// compile binds its field registry (`build_field_registry`): the
+    /// module's own, then each prelude module's `pub` ones.
+    fields: Vec<&'m CompiledField>,
     /// The units a quantity written in the module can name: each prelude
     /// unit that wins its name, then the module's own.
     units: UnitRegistry,
@@ -149,6 +153,9 @@ impl<'m> ModuleContext<'m> {
         .winners()
         .map(|def| (def.name.as_str(), def))
         .collect();
+        let fields = name_env::bind::<CompiledField, _>(&compiled.fields, prelude.iter().copied())
+            .winners()
+            .collect();
         let units = unit_registry(compiled, &prelude);
         Self {
             name,
@@ -162,6 +169,7 @@ impl<'m> ModuleContext<'m> {
             bound_functions,
             functions,
             constraint_defs,
+            fields,
             units,
             trait_contracts,
             compiled_against: compiled_against.to_vec(),
@@ -202,6 +210,12 @@ impl<'m> ModuleContext<'m> {
     /// The constraint definition `written` names in the module's text.
     pub(crate) fn constraint_def(&self, written: &str) -> Option<&'m CompiledConstraintDef> {
         self.constraint_defs.get(written).copied()
+    }
+
+    /// The top-level fields a name in the module's text binds to, bound as
+    /// the existing compile's field registry is.
+    pub(crate) fn fields(&self) -> &[&'m CompiledField] {
+        &self.fields
     }
 
     /// Whether a call of `written` in the module's text calls a function: a

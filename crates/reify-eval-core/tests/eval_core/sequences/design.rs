@@ -12,6 +12,7 @@ use reify_eval_core::{
 };
 
 use crate::probe::Probe;
+use crate::slow;
 use crate::toy;
 pub use crate::toy::call_step;
 use crate::warm;
@@ -29,6 +30,7 @@ pub enum ToyKind {
     Solved(PartType),
     Probe,
     Warm,
+    Slow,
 }
 
 /// What a shape claims of its result: the toy shape claims it
@@ -130,6 +132,9 @@ pub struct Site {
     pub offset: i64,
     pub argument: String,
     pub callee: Decl,
+    /// Whether each request that declares one of the site's children first
+    /// reads the call's binding `toy::BESIDE`, in that same request.
+    pub beside: bool,
 }
 
 pub type Inputs = BTreeMap<Key, Val>;
@@ -211,6 +216,7 @@ impl ToyKind {
             ToyKind::Solved(PartType::Flag) => toy::Solved::<bool>::ID,
             ToyKind::Probe => Probe::ID,
             ToyKind::Warm => warm::Warm::ID,
+            ToyKind::Slow => slow::Slow::ID,
         }
     }
 }
@@ -275,7 +281,15 @@ impl Site {
             offset: self.offset,
             argument: self.argument.clone(),
             callee: self.callee.to_core(),
+            beside: self.beside,
         }
+    }
+
+    /// The site, each request that declares one of its children first
+    /// reading the call's binding `toy::BESIDE`.
+    pub fn reading_beside(mut self) -> Self {
+        self.beside = true;
+        self
     }
 }
 
@@ -395,6 +409,11 @@ pub fn warm(target: Bind, tolerance: i64) -> Decl {
     )
 }
 
+/// A slow node converging on what `n` names (`slow::Slow`).
+pub fn slow(n: Bind) -> Decl {
+    decl(ToyKind::Slow, [("n", n)])
+}
+
 /// A measure of the box `shape` names.
 pub fn measure(shape: Bind) -> Decl {
     decl(ToyKind::Measure, [("shape", shape)])
@@ -425,6 +444,7 @@ pub fn site(sites: &[u64], each: bool, offset: i64, callee: Decl) -> Site {
         offset,
         argument: String::from("0"),
         callee,
+        beside: false,
     }
 }
 

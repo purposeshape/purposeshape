@@ -100,7 +100,6 @@ impl JointKind {
     }
 
     /// The position variant that carries a driving joint's bound position.
-    // G-allow: C1 → C4 variant name; consumer is ι #8836's JointPosition codec
     pub const fn position_variant_name(self) -> Option<&'static str> {
         match self {
             JointKind::Prismatic => Some("PrismaticPosition"),

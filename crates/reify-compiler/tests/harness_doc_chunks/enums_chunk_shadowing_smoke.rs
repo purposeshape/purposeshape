@@ -30,6 +30,7 @@ use reify_test_support::{diags_with_code, errors_only, get_value_cell_in};
 
 use crate::chunk_io::{ENUMS_CHUNK_PATH, read_chunk};
 use crate::chunk_markdown::{section_body, table_rows, tagged_fence_bodies};
+use crate::chunk_prose::collapse_whitespace;
 
 /// The line that opens the section under test; the heading above it is free to
 /// be retitled.
@@ -216,12 +217,6 @@ fn every_documented_obligation_name_collides() {
     }
 }
 
-/// `text` with every whitespace run collapsed to one space, so the chunk's line
-/// wrapping cannot break a `contains` match.
-fn collapse_whitespace(text: &str) -> String {
-    text.split_whitespace().collect::<Vec<_>>().join(" ")
-}
-
 /// The generic paragraph states what `reify check` does with the stdlib `Fit`
 /// structure imported, the case the section covers: bare `Fit` is the arity
 /// Error, the applied form `Fit<Length>` is rejected too (the known defect
@@ -240,7 +235,7 @@ fn the_generic_enum_paragraph_matches_reify_check() {
     assert!(
         bare_errors[0]
             .message
-            .contains("enum `Fit` expects 1 type argument, found 0"),
+            .contains("E_TYPE_ARG_ARITY: enum 'Fit' expects 1 type argument(s), got 0"),
         "bare `Fit` must be the spec §3.9.2 arity Error; got: {:?}",
         bare_errors[0]
     );

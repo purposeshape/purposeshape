@@ -13,8 +13,8 @@ use crate::problem::ConstraintShape;
 pub(crate) enum ConstraintForm<'m> {
     /// No forall block: it gives one verdict.
     Verdict,
-    /// A forall block over the values of this unit, a range of `Int` or a
-    /// list.
+    /// A forall block over the values of this unit, a range of `Int`, a
+    /// list or a set.
     OverValues(UnitId),
     /// A forall block over the collection these steps reach from this
     /// root; none where it ranges over neither a collection nor values.

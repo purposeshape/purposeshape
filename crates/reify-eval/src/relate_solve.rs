@@ -35,8 +35,8 @@ use reify_constraints::scaling::{RelateTolerance, ResidualUnit, SolveScaling};
 use reify_constraints::trust_region::SolveBudget;
 use reify_core::{Diagnostic, DiagnosticCode, Type, ValueCellId};
 use reify_ir::{
-    CompiledExpr, CompiledExprKind, ExportFormat, InfeasibilityCertificate, JointKind,
-    NonFiniteEvaluation, ResidualSource, SolveFailureCause, Value, ValueMap,
+    CompiledExpr, CompiledExprKind, InfeasibilityCertificate, JointKind, NonFiniteEvaluation,
+    ResidualSource, SolveFailureCause, Value, ValueMap,
 };
 
 use crate::Engine;
@@ -287,8 +287,9 @@ fn structure_closure(root: &str, module: &CompiledModule) -> HashSet<String> {
 /// For every relation in `scope`, decodes each operand into its `<sub>.<member>`
 /// datum reference ([`decode_operand`]) and realizes the referenced sub's
 /// structure **once** — building it standalone (in its own identity frame) through
-/// the `engine`'s geometry kernel, then projecting the operand's datum member off
-/// the realized structure (the ε feature→datum bridge + β datum projections run
+/// the `engine`'s geometry kernel in a realize-only sub-build (no product
+/// serialization: only the value map is read), then projecting the operand's datum
+/// member off the realized structure (the ε feature→datum bridge + β datum projections run
 /// during that build, so `shank.axis` becomes a concrete `Value::Axis`). Each
 /// referenced structure is built at most once per call (single-shot); multiple
 /// subs of the same structure share its local datums.
@@ -347,6 +348,13 @@ fn scope_operand_refs(scope: &RelateScope) -> Vec<OperandRef> {
 /// (+ their sub-structure deps) keeps the build minimal; building the union ONCE lets
 /// a caller realize many scopes without cloning + rebuilding the whole module per
 /// scope. Empty `refs` ⇒ no build (the value map is empty).
+///
+/// The sub-build is **realize-only** ([`Engine::realize_for_check`]): it runs
+/// realization, handle hydration, post-processes and the re-check exactly as
+/// [`Engine::build`] does, but skips the trailing Phase-B product export. Only
+/// `.values` is read here, so a product serialization would be pure waste — a
+/// STEP temp-file round trip plus the OCCT STEP writer's banner on every eval,
+/// check and build of a module with a `relate {}` block (task #5206).
 fn realize_structures(refs: &[OperandRef], module: &CompiledModule, engine: &mut Engine) -> ValueMap {
     let mut keep = HashSet::new();
     for r in refs {
@@ -357,7 +365,7 @@ fn realize_structures(refs: &[OperandRef], module: &CompiledModule, engine: &mut
     }
     let mut sub_module = module.clone();
     sub_module.templates.retain(|t| keep.contains(&t.name));
-    engine.build(&sub_module, ExportFormat::Step).values
+    engine.realize_for_check(&sub_module).values
 }
 
 /// Resolve each operand `ref` to its realized LOCAL datum from a built `values` map.

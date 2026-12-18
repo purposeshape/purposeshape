@@ -11,10 +11,13 @@
 //! constraints in space `braces-constraint`, and a guard cell by its `k`
 //! among the braces' guards in space `braces-guard`; an element of a
 //! collection, or of a forall block's constraint, in space `element`, a
-//! position as an index and a key as a name (a collection is a list or
-//! keyed, never both); and a list collection's count cell, by the
-//! collection's name, in space `count`, apart from the members, so a member
-//! and a count of one name never collide. An instance's value, `/as-value`,
+//! position as an index, a key as a name (a collection is a list or
+//! keyed, never both), and a set's member below a forall block over the set
+//! as a chain of its one element link, the element standing where the index
+//! would (contract 7.5), so no core step key is added for it; and a list
+//! collection's count cell, by the collection's name, in space `count`,
+//! apart from the members, so a member and a count of one name never
+//! collide. An instance's value, `/as-value`,
 //! is a fixed child, apart from a member called `as_value`, as is what it
 //! tells a solve, `/problem`. An instance's
 //! member lists, `children`, `members` and `descendants`, and a
@@ -56,8 +59,8 @@
 use std::str::FromStr;
 
 use reify_core::{
-    AutoAnchor, AutoSite, AutoSiteSegment, CallChain, ChainLink, DefinitionName, InstancePath,
-    PathElement, PathKey, PathName, PathStep,
+    AutoAnchor, AutoSite, AutoSiteSegment, CallChain, ChainLink, DefinitionName, ElementKey,
+    InstancePath, PathElement, PathKey, PathName, PathStep,
 };
 use reify_eval_core::{Link, Root, Space, Step, StepKey};
 use reify_eval_source::InstanceQuery;
@@ -176,6 +179,25 @@ pub(crate) fn made_list() -> Step {
 /// The instance a node's unit made at the call `chain` names.
 pub(crate) fn made(chain: &CallChain) -> Step {
     Step::chain(MADE, links(chain))
+}
+
+/// The call chain `step` is the made instance of; none for a step of
+/// another space.
+pub(crate) fn made_chain(step: &Step) -> Option<CallChain> {
+    match (step.space(), step.key()) {
+        (MADE, StepKey::Chain(links)) => CallChain::of_links(
+            links
+                .iter()
+                .map(|link| match *link {
+                    Link::Site(number) => Some(ChainLink::Number(number)),
+                    Link::Element(bits) => Some(ChainLink::Element(ElementKey::new(bits))),
+                    Link::Iteration(_) => None,
+                })
+                .collect::<Option<_>>()?,
+        )
+        .ok(),
+        _ => None,
+    }
 }
 
 /// The instance a cell opens from the value it holds.
@@ -496,6 +518,7 @@ pub(crate) fn element(element: &PathElement) -> Step {
     let key = match element {
         PathElement::Index(position) => StepKey::Index(*position),
         PathElement::Key(key) => StepKey::Name(key.as_str().into()),
+        PathElement::SetMember(key) => StepKey::Chain([Link::Element(key.bits())].into()),
     };
     Step::new(ELEMENT, key)
 }
@@ -505,6 +528,10 @@ pub(crate) fn element_of(step: &Step) -> Option<PathElement> {
     match (step.space(), step.key()) {
         (ELEMENT, StepKey::Index(position)) => Some(PathElement::Index(*position)),
         (ELEMENT, StepKey::Name(key)) => Some(PathElement::Key(PathKey::new(&**key))),
+        (ELEMENT, StepKey::Chain(links)) => match **links {
+            [Link::Element(bits)] => Some(PathElement::SetMember(ElementKey::new(bits))),
+            _ => None,
+        },
         _ => None,
     }
 }
@@ -608,8 +635,8 @@ fn step_steps(step: &PathStep) -> Option<Vec<Step>> {
 /// The typed steps of `step`, one of the steps a problem holds below its
 /// instance: a member, a constraint, a guard cell, a count cell, an
 /// element, an unknown with no name of its own, a placement cell, a
-/// connector sub, or a braces member, constraint, guard cell or connector
-/// sub, which is two.
+/// connector sub, a made instance, or a braces member, constraint, guard
+/// cell or connector sub, which is two.
 /// Panics on any other, which no problem holds.
 pub(crate) fn typed(step: &Step) -> Vec<PathStep> {
     if let Some(name) = member_name(step) {
@@ -636,6 +663,8 @@ pub(crate) fn typed(step: &Step) -> Vec<PathStep> {
         vec![PathStep::Connect(k)]
     } else if let Some(k) = braces_connect_index(step) {
         vec![PathStep::Braces, PathStep::Connect(k)]
+    } else if let Some(chain) = made_chain(step) {
+        vec![PathStep::Made(chain)]
     } else {
         panic!("a problem holds no step of {step:?}'s space")
     }
@@ -643,7 +672,7 @@ pub(crate) fn typed(step: &Step) -> Vec<PathStep> {
 
 #[cfg(test)]
 mod tests {
-    use reify_eval_core::{Link, Space, StepKey};
+    use reify_eval_core::{Link, Space, Step, StepKey};
     use reify_eval_source::InstanceQuery;
 
     use reify_core::{
@@ -1168,6 +1197,47 @@ mod tests {
         let element_seven =
             CallChain::of_links(vec![ChainLink::Element(ElementKey::new(7))]).expect("one link");
         assert_ne!(made(&element_seven), made(&call_chain(&[7])));
+    }
+
+    /// A set's member below a forall block over the set is an element
+    /// step whose key is a chain of its one element link: the element
+    /// stands where the index would, apart from an index of the same number
+    /// and from a made or opened instance at a chain of the same link.
+    #[test]
+    fn a_set_member_is_an_element_step_holding_its_key_as_one_element_link() {
+        let key = ElementKey::new(ELEMENT_BITS);
+        let member = PathElement::SetMember(key);
+        let step = element(&member);
+        let element_space = element(&PathElement::Index(0)).space();
+        assert_eq!(step.space(), element_space);
+        assert_eq!(
+            step.key(),
+            &StepKey::Chain([Link::Element(ELEMENT_BITS)].into())
+        );
+        assert_eq!(element_of(&step), Some(member.clone()));
+
+        let number = u64::try_from(ELEMENT_BITS & u128::from(u64::MAX)).expect("the low bits");
+        assert_ne!(step, element(&PathElement::Index(number)));
+        let one_link =
+            CallChain::of_links(vec![ChainLink::Element(key)]).expect("a chain of one link");
+        for other in [made(&one_link), open_chain(&one_link)] {
+            assert_ne!(step, other, "{other:?}");
+            assert_eq!(element_of(&other), None, "{other:?}");
+        }
+        for links in [
+            vec![Link::Element(ELEMENT_BITS), Link::Element(ELEMENT_BITS)],
+            vec![Link::Site(0)],
+            vec![Link::Element(ELEMENT_BITS), Link::Site(0)],
+        ] {
+            let other = Step::chain(element_space, links.clone());
+            assert_eq!(element_of(&other), None, "{links:?}");
+        }
+
+        assert_eq!(
+            core_steps(&[PathStep::Constraint(0), PathStep::Element(member.clone())]),
+            Ok(vec![constraint(0), element(&member)])
+        );
+        assert_eq!(typed(&step), vec![PathStep::Element(member)]);
     }
 
     #[test]

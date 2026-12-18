@@ -43,6 +43,7 @@ use reify_ir::arg_acceptance::{
     dimensionless_spec, force_spec, frequency_spec, read_field, read_field_or_bare, torque_spec,
     velocity_spec,
 };
+use reify_ir::field_disposition::{AllowlistedField, FieldDispositionDeclaration};
 use reify_ir::{StructureInstanceData, Value};
 
 use super::impulse_shaper::ImpulseTrain;
@@ -405,6 +406,30 @@ pub(crate) fn eval_input_shape(args: &[Value]) -> Value {
         Ok(None) | Err(_) => Value::Undef,
     }
 }
+
+/// INV-PD-2's C1′ declaration for the `PiecewisePolynomialProfile` the `.ri`
+/// `input_shape` body fallback builds (`input_shape_apply` →
+/// [`eval_input_shape`]), when the `trajectory::input_shape` compute target is
+/// not dispatched. On success it returns the caller's profile unchanged:
+/// `mechanism`, `boundary` and `spline_kind` are honest echoes, but `waypoints`
+/// is the caller's UNSHAPED command in a value that claims to be the shaped
+/// profile, which #12269 owns.
+#[rustfmt::skip]
+#[cfg_attr(not(test), expect(dead_code, reason = "gate-only (D2): read by its partition test and the PVAC gate, never by production code"))]
+// G-allow: gate-only declaration (D2), consumed by trajectory::input_shape's input_shape_fallback_declaration_holds via disposition_test_support::assert_builtin_declaration_holds and by the PVAC gate (#7102)
+pub(crate) const INPUT_SHAPE_PIECEWISE_POLYNOMIAL_PROFILE_DISPOSITIONS: FieldDispositionDeclaration = FieldDispositionDeclaration {
+    producer: "input_shape",
+    structure: "PiecewisePolynomialProfile",
+    populated: &[
+        "mechanism",
+        "boundary",
+        "spline_kind",
+    ],
+    degraded: &[],
+    allowlisted: &[
+        AllowlistedField { field: "waypoints", owner: 12269 },
+    ],
+};
 
 #[cfg(test)]
 mod tests {
@@ -863,5 +888,53 @@ mod tests {
             matches!(build_train_for_shaper(&bogus), Ok(None)),
             "unknown shaper type_name → Ok(None)"
         );
+    }
+
+    /// INV-PD-2 C1′: the `.ri` `input_shape` body fallback (`input_shape_apply`
+    /// → [`eval_input_shape`]) writes a `PiecewisePolynomialProfile` holding
+    /// exactly the declared fields when shaping a declared-shape profile, and
+    /// the declaration partitions the structure.
+    #[test]
+    fn input_shape_fallback_declaration_holds() {
+        let waypoint = |t: f64, q: f64| {
+            shaper(
+                "Waypoint",
+                vec![
+                    (
+                        "t",
+                        Value::Scalar {
+                            si_value: t,
+                            dimension: DimensionVector::TIME,
+                        },
+                    ),
+                    ("values", Value::List(vec![Value::Real(q)])),
+                    ("vels", Value::Option(None)),
+                    ("accels", Value::Option(None)),
+                ],
+            )
+        };
+        let profile = shaper(
+            "PiecewisePolynomialProfile",
+            vec![
+                ("mechanism", Value::Real(0.0)),
+                (
+                    "waypoints",
+                    Value::List(vec![waypoint(0.0, 0.0), waypoint(1.0, 1.0)]),
+                ),
+                ("boundary", shaper("NaturalSpline", vec![])),
+                (
+                    "spline_kind",
+                    Value::Enum {
+                        type_name: "SplineKind".to_string(),
+                        variant: "CubicSpline".to_string(),
+                        payload: vec![],
+                    },
+                ),
+            ],
+        );
+        let decl = super::INPUT_SHAPE_PIECEWISE_POLYNOMIAL_PROFILE_DISPOSITIONS;
+        let zv = shaper("ZVShaper", vec![freq(10.0)]);
+        let shaped = crate::eval_builtin(decl.producer, &[profile, zv]);
+        crate::disposition_test_support::assert_builtin_declaration_holds(&decl, &shaped);
     }
 }

@@ -230,7 +230,9 @@ impl crate::Engine {
                         // store borrow.
                         let projected: Option<RealizedContent> = self
                             .resolve_realization_kernel(node_id, produced_kernel)
-                            .and_then(|(kernel, handle_id)| kernel.volume_mesh(handle_id).ok())
+                            .and_then(|(kernel, handle_id)| {
+                                reify_ir::kernel_calls::volume_mesh(kernel, handle_id).ok()
+                            })
                             .map(|vm| RealizedContent::VolumeMesh(Arc::new(vm)));
 
                         match projected {
@@ -276,7 +278,10 @@ impl crate::Engine {
 
                         match (handle_id, kernel_opt) {
                             (Some(hid), Some(kernel)) => {
-                                match kernel.densify_grid_to_sampled(hid) {
+                                match reify_ir::kernel_calls::densify_grid_to_sampled(
+                                    kernel.as_mut(),
+                                    hid,
+                                ) {
                                     Ok(field) => {
                                         let content = RealizedContent::Sdf(Arc::new(field));
                                         self.realization_projection_store.insert(
@@ -1132,7 +1137,7 @@ mod tests {
     #[cfg(has_openvdb)]
     #[test]
     fn project_voxel_with_openvdb_kernel_returns_sampled_field() {
-        use reify_ir::{GeometryKernel, SampledGridKind};
+        use reify_ir::SampledGridKind;
         use reify_kernel_openvdb::kernel_real::OpenVdbKernel;
 
         // Use make_engine() to avoid hitting cfg(test) synthetic kernel
@@ -1144,8 +1149,7 @@ mod tests {
         // Ingest the closed box into the live openvdb kernel instance.
         let mesh = box_2mm();
         let mut openvdb = OpenVdbKernel::new();
-        let handle = openvdb
-            .ingest_mesh(&mesh)
+        let handle = reify_ir::kernel_calls::ingest_mesh(&mut openvdb, &mesh)
             .expect("ingest_mesh must succeed for a valid closed box");
         engine
             .geometry_kernels
@@ -1235,7 +1239,6 @@ mod tests {
     #[cfg(has_openvdb)]
     #[test]
     fn project_voxel_memoized_returns_ptr_eq_arc() {
-        use reify_ir::GeometryKernel;
         use reify_kernel_openvdb::kernel_real::OpenVdbKernel;
 
         let mut engine = make_engine();
@@ -1243,8 +1246,7 @@ mod tests {
 
         let mesh = box_2mm();
         let mut openvdb = OpenVdbKernel::new();
-        let handle = openvdb
-            .ingest_mesh(&mesh)
+        let handle = reify_ir::kernel_calls::ingest_mesh(&mut openvdb, &mesh)
             .expect("ingest_mesh must succeed");
         engine
             .geometry_kernels

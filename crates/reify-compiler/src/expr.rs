@@ -82,7 +82,8 @@ use crate::reserved_names::{
 use crate::scope::{ArmMemberMap, AssocFnDispatchCandidate, CompilationScope};
 use crate::source_unit_paths::{self, NotAPath};
 use crate::trajectory_signatures::trajectory_scalar_intrinsic_result_type;
-use crate::type_resolution::{self, nameable_enums, resolve_type_name};
+use crate::type_args;
+use crate::type_resolution::{EnumTable, resolve_type_name};
 use crate::type_unification::unify;
 use crate::types::{EntityKind, ValueCellDecl, ValueCellKind, Visibility};
 use crate::units::{
@@ -485,7 +486,7 @@ pub(crate) fn extract_auto_free(expr: &reify_ast::Expr) -> Option<bool> {
 pub fn compile_expr(
     expr: &reify_ast::Expr,
     scope: &CompilationScope,
-    enum_defs: &[reify_ir::EnumDef],
+    enum_defs: &EnumTable,
     functions: &[CompiledFunction],
     diagnostics: &mut Vec<Diagnostic>,
 ) -> CompiledExpr {
@@ -511,7 +512,7 @@ pub fn compile_expr(
 pub(crate) fn compile_expr_with_expected(
     expr: &reify_ast::Expr,
     scope: &CompilationScope,
-    enum_defs: &[reify_ir::EnumDef],
+    enum_defs: &EnumTable,
     functions: &[CompiledFunction],
     diagnostics: &mut Vec<Diagnostic>,
     expected_type: Option<&Type>,
@@ -714,7 +715,7 @@ fn instantiate_return_type<'p>(
                 .with_label(DiagnosticLabel::new(call_span, "conflicting type argument")));
         }
     }
-    let substituted = type_resolution::substitute_type_params(declared_return, &subst);
+    let substituted = type_args::substitute_type_params(declared_return, &subst);
     if matches!(substituted, Type::TypeParam(_) | Type::ScalarParam(_)) {
         return Err(Diagnostic::error(format!(
             "cannot infer type argument(s) for generic call to '{}': \
@@ -738,7 +739,7 @@ fn instantiate_return_type<'p>(
 pub(crate) fn compile_expr_guarded(
     expr: &reify_ast::Expr,
     scope: &CompilationScope,
-    enum_defs: &[reify_ir::EnumDef],
+    enum_defs: &EnumTable,
     functions: &[CompiledFunction],
     diagnostics: &mut Vec<Diagnostic>,
     current_guard: Option<&ValueCellId>,
@@ -783,7 +784,7 @@ pub(crate) fn compile_expr_guarded(
 pub(crate) fn compile_expr_guarded_with_expected(
     expr: &reify_ast::Expr,
     scope: &CompilationScope,
-    enum_defs: &[reify_ir::EnumDef],
+    enum_defs: &EnumTable,
     functions: &[CompiledFunction],
     diagnostics: &mut Vec<Diagnostic>,
     current_guard: Option<&ValueCellId>,
@@ -818,15 +819,15 @@ pub(crate) fn compile_expr_guarded_with_expected(
 
 /// The enum `object` names when `object.member` is an enum access: the
 /// parser's own rule (an identifier naming a known enum, then `.V`), applied
-/// with the compile env's [`nameable_enums`]. The parser knows only the enum
+/// with the compile env's [`EnumTable::nameable`] enums. The parser knows only the enum
 /// names it was seeded with, so an imported enum's `E.V` arrives here as a
 /// member access (PRD resolution-unification D-9).
 fn enum_access_type_name<'e>(
     object: &'e reify_ast::Expr,
-    enum_defs: &[reify_ir::EnumDef],
+    enum_defs: &EnumTable,
 ) -> Option<&'e str> {
     match &object.kind {
-        reify_ast::ExprKind::Ident(name) if nameable_enums(enum_defs).any(|e| e.name == *name) => {
+        reify_ast::ExprKind::Ident(name) if enum_defs.nameable().any(|e| e.name == *name) => {
             Some(name)
         }
         _ => None,
@@ -839,10 +840,10 @@ fn compile_enum_access(
     type_name: &str,
     variant: &str,
     span: reify_core::SourceSpan,
-    enum_defs: &[reify_ir::EnumDef],
+    enum_defs: &EnumTable,
     diagnostics: &mut Vec<Diagnostic>,
 ) -> CompiledExpr {
-    if let Some(enum_def) = nameable_enums(enum_defs).find(|e| e.name == type_name) {
+    if let Some(enum_def) = enum_defs.nameable().find(|e| e.name == type_name) {
         if enum_def.contains_variant(variant) {
             CompiledExpr::literal(
                 Value::enum_unit(type_name, variant),
@@ -877,7 +878,7 @@ fn compile_enum_access(
 fn compile_expr_guarded_with_expected_inner(
     expr: &reify_ast::Expr,
     scope: &CompilationScope,
-    enum_defs: &[reify_ir::EnumDef],
+    enum_defs: &EnumTable,
     functions: &[CompiledFunction],
     diagnostics: &mut Vec<Diagnostic>,
     current_guard: Option<&ValueCellId>,
@@ -955,11 +956,11 @@ fn compile_expr_guarded_with_expected_inner(
                             }
                         }
                         None => {
-                            // Defensive path: compound units require a unit registry.
-                            // This branch is unreachable from entity/param scopes (which
-                            // always seed the registry), but emitting a diagnostic here
-                            // avoids silent mis-resolution if a compound literal ever
-                            // appears in a registry-less bootstrap scope.
+                            // A compound unit resolves only through a unit registry.
+                            // This branch is reached from the scopes no writer gives
+                            // one (see `CompilationScope::unit_registry`); the
+                            // diagnostic keeps a compound literal there from
+                            // mis-resolving silently.
                             diagnostics.push(
                                 Diagnostic::error(
                                     "compound unit expression requires a unit registry in scope"
@@ -2180,10 +2181,8 @@ fn compile_expr_guarded_with_expected_inner(
                     if !is_empty_coll_literal(arg) {
                         continue;
                     }
-                    let param_type_subst = type_resolution::substitute_type_params(
-                        &candidate.params[i].1,
-                        &subst,
-                    );
+                    let param_type_subst =
+                        type_args::substitute_type_params(&candidate.params[i].1, &subst);
 
                     // Classify this empty-coll arg via the 3-state helper and
                     // act on the result directly — no duplicate pattern matching.
@@ -4832,11 +4831,17 @@ fn compile_expr_guarded_with_expected_inner(
                 std::collections::HashMap<String, Type>,
             ) = match &compiled_discriminant.result_type {
                 Type::Enum(enum_name) => (
-                    enum_defs.iter().find(|e| e.name == *enum_name),
+                    enum_defs
+                        .all_including_hidden()
+                        .iter()
+                        .find(|e| e.name == *enum_name),
                     std::collections::HashMap::new(),
                 ),
                 Type::Applied { name, args } => {
-                    let enum_def = enum_defs.iter().find(|e| e.name == *name);
+                    let enum_def = enum_defs
+                        .all_including_hidden()
+                        .iter()
+                        .find(|e| e.name == *name);
                     let subst = enum_def
                         .map(|e| {
                             e.type_params
@@ -4918,7 +4923,7 @@ fn compile_expr_guarded_with_expected_inner(
                                             .unwrap_or(Type::Error);
                                         // δ #4032: substitute type params with the discriminant's
                                         // resolved args (empty subst = identity for non-generic enums).
-                                        let ty = type_resolution::substitute_type_params(
+                                        let ty = type_args::substitute_type_params(
                                             &declared_ty,
                                             &binder_subst,
                                         );
@@ -5044,7 +5049,10 @@ fn compile_expr_guarded_with_expected_inner(
                 _ => None,
             };
             if let Some(enum_name) = exhaustiveness_enum_name
-                && let Some(enum_def) = enum_defs.iter().find(|e| e.name == enum_name)
+                && let Some(enum_def) = enum_defs
+                    .all_including_hidden()
+                    .iter()
+                    .find(|e| e.name == enum_name)
             {
                 let has_wildcard = compiled_arms
                     .iter()

@@ -22,14 +22,14 @@
 //! by a Rust test must be registered in `scripts/verify.sh`, a verify-pipeline
 //! file.
 
-use reify_core::{Diagnostic, Severity, ValueCellId};
+use reify_core::{Diagnostic, DiagnosticCode, Severity, ValueCellId};
 use reify_eval::cache::NodeId;
 use reify_eval::compute_targets::register_compute_fns;
 use reify_ir::{Freshness, Value};
 use reify_test_support::{errors_only, make_simple_engine, bootstrap_parse_and_compile_with_stdlib};
 
-/// The message-prefix code of the density guard's Error.
-const NO_MASS_CODE: &str = "E_ModalNoMassMatrix";
+/// The code of the density guard's Error.
+const NO_MASS_CODE: DiagnosticCode = DiagnosticCode::ModalNoMassMatrix;
 
 /// A zero-density `ElasticMaterial` conformer solved by `modal_analysis`.
 /// `{downstream}` is substituted per test: empty for the modal solve alone, or
@@ -81,8 +81,8 @@ const TRANSIENT_DOWNSTREAM: &str = r#"
     let response = transient_response(r, forcing, 0s, 0.01s, 0.001s)
 "#;
 
-/// The message-prefix code of the transient's Undef-`modal_result` guard.
-const MODAL_RESULT_MISSING_CODE: &str = "E_TransientModalResultMissing";
+/// The code of the transient's Undef-`modal_result` guard.
+const MODAL_RESULT_MISSING_CODE: DiagnosticCode = DiagnosticCode::TransientModalResultMissing;
 
 /// What one evaluation left in a `NoMassProbe` cell.
 struct CellEval {
@@ -152,10 +152,11 @@ fn a_modal_solve_with_no_mass_density_fails_its_cell() {
         "the failed solve must report EXACTLY ONE Error, the density guard's; got \
          {diagnostics:#?}"
     );
-    assert!(
-        errors[0].message.starts_with(NO_MASS_CODE),
-        "the Error must start with `{NO_MASS_CODE}`; got: {}",
-        errors[0].message
+    assert_eq!(
+        errors[0].code,
+        Some(NO_MASS_CODE),
+        "the Error must carry `{NO_MASS_CODE:?}`; got: {:?}",
+        errors[0]
     );
 }
 
@@ -177,8 +178,8 @@ fn a_transient_over_a_failed_modal_solve_fails_its_cell() {
             response
                 .diagnostics
                 .iter()
-                .any(|d| d.severity == Severity::Error && d.message.starts_with(code)),
-            "expected an Error starting `{code}`; got {:#?}",
+                .any(|d| d.severity == Severity::Error && d.code == Some(code)),
+            "expected an Error coded `{code:?}`; got {:#?}",
             response.diagnostics
         );
     }

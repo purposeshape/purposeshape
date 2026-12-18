@@ -38,7 +38,8 @@ use crate::snapshot_function::gate::{
     a_picker_beside_a_held_shape_after_a_held_edit, a_picker_leaving_a_costly_arm_as_a_chain,
     a_picker_leaving_an_arm_over_a_shape_as_a_chain,
     a_reader_deferred_behind_an_earlier_read_as_a_chain, a_ring_that_an_input_opens_as_a_chain,
-    a_ring_that_an_input_opens_as_requests, a_solve_its_solved_part_and_a_probe_as_a_chain,
+    a_ring_that_an_input_opens_as_requests, a_slow_node_read_by_a_cell_as_a_chain,
+    a_slow_node_read_by_a_cell_with_a_fault, a_solve_its_solved_part_and_a_probe_as_a_chain,
     a_solve_whose_trials_read_a_member_past_a_depth_setting_as_a_chain,
     two_cells_apart_with_budgets, two_cells_one_reading_the_other_as_a_chain,
     two_cells_one_reading_the_other_as_requests, two_cells_one_reading_the_other_branching,
@@ -456,4 +457,20 @@ fn two_instances_of_one_solve_walked_as_requests() {
 #[ignore = "wider snapshot-function walk, minutes of CPU: the offline deep-test lane runs it, or run it with --ignored"]
 fn a_trial_that_makes_a_box_walked_as_a_chain() {
     a_trial_that_makes_a_box_as_a_chain().one_longer().walked();
+}
+
+#[test]
+#[ignore = "wider snapshot-function walk, minutes of CPU: the offline deep-test lane runs it, or run it with --ignored"]
+fn a_slow_node_read_by_a_cell_walked_as_a_chain() {
+    a_slow_node_read_by_a_cell_as_a_chain()
+        .one_longer()
+        .walked();
+}
+
+#[test]
+#[ignore = "wider snapshot-function walk, minutes of CPU: the offline deep-test lane runs it, or run it with --ignored"]
+fn a_slow_node_read_by_a_cell_walked_with_a_fault() {
+    a_slow_node_read_by_a_cell_with_a_fault()
+        .one_longer()
+        .walked();
 }

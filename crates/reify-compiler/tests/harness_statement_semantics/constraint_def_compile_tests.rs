@@ -1622,11 +1622,10 @@ constraint def K {
 // the residue is the PARAMETERISED spelling, argued once on
 // `unresolved_alias_body_name` and executably locked by the two tests below.
 //
-// Both scope their assertion to the `"unknown type '"` message rather than to
-// zero errors wholesale, which leaves room for a future task to add the arity
-// diagnostic `entity.rs` already emits for the struct-param spelling ("enum
-// does not accept type arguments") and this site does not. That inconsistency
-// is real, pre-existing, and OUT OF SCOPE for task 6416.
+// Both scope their `"unknown type '"` assertion to that one message. Since
+// task 9358 α₁ the shared resolver gives this site the same coded arity
+// error every other annotation position draws for a non-generic enum or a
+// non-parametric alias given type arguments, and the first test pins it.
 
 /// A parameterised spelling of a locally-declared enum (`param g : Zq<Int>`)
 /// must not produce an "unknown type" diagnostic: `resolve_enum_type`'s
@@ -1651,6 +1650,19 @@ constraint def K {
          of the known enum `Zq`; the arg-blind `resolve_enum_type` conjunct in \
          `compile_constraint_def` is what suppresses it, got: {:?}",
         unknown
+    );
+
+    let errors = error_diags(&module.diagnostics);
+    assert_eq!(
+        errors
+            .iter()
+            .map(|d| (d.code, d.message.as_str()))
+            .collect::<Vec<_>>(),
+        vec![(
+            Some(DiagnosticCode::TypeArgArity),
+            "E_TYPE_ARG_ARITY: enum 'Zq' expects 0 type argument(s), got 1"
+        )],
+        "`Zq<Int>` is the one coded enum arity error (task 9358 α₁)"
     );
 
     let param: &CompiledConstraintParam = sole_param(&module, "K");

@@ -29,7 +29,7 @@
 //!   + `errors_only`.
 //! - **Resolve-semantics BTs (BT2, BT3, BT8):** always-on, deterministic —
 //!   build the fixture with an unstaged `MockGeometryKernel` (kernel-free), read
-//!   the `Value::Selector` cell, then call `topology_selectors::resolve` against
+//!   the `Value::Selector` cell, then call `selector_resolve::resolve` against
 //!   the `staged_box_kernel()` and assert set semantics. No OCCT.
 //! - **BT7 (kernel-free construction / K2):** always-on, `CountingMockKernel`
 //!   wrapping an unstaged mock; assert `total_query_count() == 0` after build.
@@ -42,7 +42,7 @@ use reify_core::Type;
 use reify_core::diagnostics::{Diagnostic, DiagnosticCode};
 use reify_core::identity::ValueCellId;
 use reify_core::ty::SelectorKind;
-use reify_eval::{BuildResult, Engine, topology_selectors};
+use reify_eval::{BuildResult, Engine, selector_resolve};
 use reify_ir::value::{LeafQuery, SelectorNode, SelectorValue};
 use reify_ir::{CompiledExprKind, ExportFormat, GeometryHandleId, Value};
 use reify_test_support::{
@@ -145,7 +145,7 @@ fn selector_cell<'a>(
 /// compile errors). The engine is constructed with a `SimpleConstraintChecker`
 /// and a default (no staged replies) `MockGeometryKernel`. This is the
 /// canonical kernel-free build used by BT2/BT3/BT8 to obtain the
-/// `Value::Selector` cell before calling `topology_selectors::resolve()`.
+/// `Value::Selector` cell before calling `selector_resolve::resolve()`.
 fn build_with_unstaged_kernel(source: &str) -> BuildResult {
     let compiled = bootstrap_parse_and_compile_with_stdlib(source);
     let checker = SimpleConstraintChecker;
@@ -546,7 +546,7 @@ fn bt4_fillet_call_site_compiles_transparently() {
 
 /// BT8 (producer / Named-leaf interim / D8): `face(b, "nope")` must build a
 /// `Value::Selector(Face)` whose node is a `Leaf` with `LeafQuery::Named("nope")`
-/// (kernel-free construction). Calling `topology_selectors::resolve()` on it
+/// (kernel-free construction). Calling `selector_resolve::resolve()` on it
 /// must return `Ok(vec![])` (empty selection) and emit EXACTLY ONE diagnostic
 /// with `code = Some(DiagnosticCode::TopologyTagStale)` (W_TOPOLOGY_TAG_STALE).
 /// The call must NOT panic.
@@ -599,7 +599,7 @@ fn bt8_named_leaf_interim_empty_with_one_warning() {
     // (c) Resolve against the staged box kernel.
     let mut staged = staged_box_kernel();
     let mut diags: Vec<Diagnostic> = Vec::new();
-    let handles = topology_selectors::resolve(sv, &mut staged, &mut diags)
+    let handles = selector_resolve::resolve(sv, &mut staged, &mut diags)
         .expect("BT8: resolve() must not return a QueryError for a Named leaf");
 
     // (d) Returns Ok([]) — "nope" matches no tag → empty selection.
@@ -693,7 +693,7 @@ fn bt3_difference_and_intersect_set_semantics() {
 
     let mut staged_d = staged_box_kernel();
     let mut diags_d: Vec<Diagnostic> = Vec::new();
-    let handles_d = topology_selectors::resolve(sv_d, &mut staged_d, &mut diags_d)
+    let handles_d = selector_resolve::resolve(sv_d, &mut staged_d, &mut diags_d)
         .expect("BT3: resolve() on difference must not return a QueryError");
 
     // faces(b) extracts [2,3,4,5,6,7]; faces_by_normal(+Z) = [6];
@@ -746,7 +746,7 @@ fn bt3_difference_and_intersect_set_semantics() {
 
     let mut staged_i = staged_box_kernel();
     let mut diags_i: Vec<Diagnostic> = Vec::new();
-    let handles_i = topology_selectors::resolve(sv_i, &mut staged_i, &mut diags_i)
+    let handles_i = selector_resolve::resolve(sv_i, &mut staged_i, &mut diags_i)
         .expect("BT3: resolve() on intersect must not return a QueryError");
 
     assert!(
@@ -769,7 +769,7 @@ fn bt3_difference_and_intersect_set_semantics() {
 /// PRD §5 BT2: "same-kind union resolves to set-union — K3 dedup, canonical order".
 ///
 /// Strategy: build the fixture with an unstaged kernel (kernel-free, giving
-/// `Value::Selector(Face)` Union cell), then call `topology_selectors::resolve`
+/// `Value::Selector(Face)` Union cell), then call `selector_resolve::resolve`
 /// against `staged_box_kernel()` (always-on, no OCCT). The staged kernel has
 /// `extract_faces(GHId(1)) → [2..7]` and per-face normals; `ByNormal{+Z,1°}`
 /// selects face 6 and `ByNormal{-Z,1°}` selects face 7.
@@ -813,7 +813,7 @@ fn bt2_same_kind_union_resolves_to_set_union() {
     // Call resolve() against the staged box kernel (always-on, no OCCT).
     let mut staged = staged_box_kernel();
     let mut diags: Vec<Diagnostic> = Vec::new();
-    let handles = topology_selectors::resolve(sv, &mut staged, &mut diags)
+    let handles = selector_resolve::resolve(sv, &mut staged, &mut diags)
         .expect("BT2: resolve() must not return a QueryError");
 
     // (a) resolves to [+Z face (id=6), -Z face (id=7)] — canonical first-seen

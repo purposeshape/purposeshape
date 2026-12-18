@@ -527,7 +527,11 @@ pub enum DiagnosticCode {
     /// Origin: `crates/reify-compiler/src/entity.rs::check_param_default_type`.
     ///
     /// Canonical message form:
-    /// `"parameter '<name>' declared `<declared>` but its initializer evaluates to `<init>`; declared type and initializer dimension must agree"`.
+    /// `"parameter '<name>' declared `<declared>` but its initializer evaluates to `<init>`; declared type and initializer dimension must agree<hint>"`,
+    /// where `<declared>` and `<init>` are `Type::diagnostic_label` renderings
+    /// (`Scalar[Torque]`, not the raw exponent vector) and `<hint>` is empty unless
+    /// the pair is Torque vs Energy, when it is the teaching suffix chosen by
+    /// `crates/reify-compiler/src/entity.rs::energy_torque_hint`.
     ///
     /// Emitted when a structure `param` has an explicit type annotation whose
     /// dimension is incompatible with the compiled initializer's `result_type`.
@@ -557,7 +561,10 @@ pub enum DiagnosticCode {
     /// Origin: `crates/reify-compiler/src/entity.rs::check_let_annotation_type`.
     ///
     /// Canonical message form:
-    /// `"let binding '<name>' declared `<declared>` but its initializer evaluates to `<init>`; declared type and initializer type must agree"`.
+    /// `"let binding '<name>' declared `<declared>` but its initializer evaluates to `<init>`; declared type and initializer type must agree<hint>"`,
+    /// where `<declared>`, `<init>` and `<hint>` are as for `ParamDefaultTypeMismatch`
+    /// (`Type::diagnostic_label` renderings; the Torque-vs-Energy teaching suffix from
+    /// `crates/reify-compiler/src/entity.rs::energy_torque_hint`, else empty).
     ///
     /// Emitted when a structure `let` binding has an explicit type annotation that is
     /// incompatible with the compiled initializer's `result_type`. This is the let
@@ -1157,6 +1164,19 @@ pub enum DiagnosticCode {
     /// The PRD-prose mnemonic for this code is `E_SPECIALIZATION_FORBIDDEN_DECL`
     /// (see `docs/prds/specialization-scope.md` and spec §8.7).
     SpecializationForbiddenDecl,
+    /// Origin: the old compiler,
+    /// `crates/reify-compiler/src/compile_builder/assignment_path_check.rs`
+    /// (docs/prds/solve-on-the-core.md leaf ψ₂, decision D17).
+    ///
+    /// Emitted for an assignment in a sub's braces (a specialization body, a
+    /// keyed entry, a derived body, a reset included) whose name is a path of
+    /// two or more names; a form that did not parse before ψ₂.
+    ///
+    /// Canonical message: ``"a path in a sub's braces is not supported on this
+    /// engine yet: `<path>` in the braces of `<sub>`"``, labelled at the path.
+    ///
+    /// Severity: Error.
+    AssignmentPathNotSupported,
     /// Origin: `crates/reify-compiler/src/auto_type_param.rs`
     /// (Phase A candidate enumeration — `enumerate_candidates`).
     ///
@@ -1485,7 +1505,7 @@ pub enum DiagnosticCode {
     /// referential identity — a gap documented in mechanism.rs and owned by #11080).
     ///
     /// Canonical message form (sourced verbatim from the Map's `error_message` field,
-    /// as produced by `make_duplicate_solid_error` in `mechanism.rs`):
+    /// as produced by `MechanismError::DuplicateSolid` in `mechanism.rs`):
     /// `"duplicate solid: solid value already attached to a body in this mechanism"`.
     ///
     /// The PRD-prose mnemonic for this code is `E_MECHANISM_DUPLICATE_SOLID`
@@ -1499,6 +1519,23 @@ pub enum DiagnosticCode {
     /// Wired into both `Engine::eval` and `Engine::eval_cached` so the error
     /// surfaces on `reify check` (no kernel) and in the GUI diagnostics panel.
     MechanismDuplicateSolid,
+    /// Origin: `crates/reify-stdlib/src/mechanism.rs` — the world-parent guard in
+    /// `append_body`'s parent-conflict branch (task 7186). Emitted when a `body()`
+    /// call records a CLOSING edge (its joint already has a different parent)
+    /// whose `parent` is `world()`: such a closure has no joint on the closing
+    /// side, so the loop-closure solver has no free variable to satisfy it.
+    ///
+    /// Canonical message form (sourced verbatim from the Map's `error_message` field,
+    /// as produced by `MechanismError::WorldParentedClosure` in `mechanism.rs`):
+    /// `"closing edge parented to world(): …"`.
+    ///
+    /// The PRD-prose mnemonic for this code is `E_MECHANISM_WORLD_PARENTED_CLOSURE`.
+    ///
+    /// **Emitted** as a `Severity::Error` at the `reify-eval` eval boundary by
+    /// `detect_mechanism_errors` in `engine_eval.rs`, which classifies each
+    /// evaluated mechanism Map through `reify_stdlib::MechanismError` (task 8835).
+    /// Wired into both `Engine::eval` and `Engine::eval_cached`.
+    MechanismWorldParentedClosure,
     /// Origin (L1/eval): `crates/reify-stdlib/src/snapshot.rs` — `bind` arm
     /// guard (task 4309 α) and `crates/reify-stdlib/src/sweep.rs` — `dim` /
     /// `sweep` / `sweep_grid` arm guards (task 4309 α).
@@ -3381,6 +3418,75 @@ pub enum DiagnosticCode {
     /// `docs/prds/v0_6/shift-invert-eigensolve.md`) retires it by honoring the
     /// shift on the lumped path. Advisory: the solve continues at the default.
     ModalOptionUnsupported,
+    /// `W_ModalConvergence: …` — `modal_ops::modal_convergence_warning`, when the
+    /// FEA eigensolve returns fewer modes than requested or unverified pairs.
+    /// Severity: Warning.
+    ModalConvergence,
+    /// `W_ModalRigidBodyMode: …` — `modal_ops::rigid_body_mode_diagnostic` per
+    /// near-zero mode, and the `SingularKOverCeiling` arm of `eigensolve_modal`.
+    /// Severity: Warning.
+    ModalRigidBodyMode,
+    /// `E_ModalNoModesComputed: …` — the `SingularKOverCeiling` arm of
+    /// `modal_ops::eigensolve_modal`: singular `K_free` above the dense ceiling.
+    /// Severity: Error.
+    ModalNoModesComputed,
+    /// `W_ModalNonFiniteFrequency: …` — `modal_ops::non_finite_frequency_diagnostic`,
+    /// when a solved frequency is NaN/±∞ and the ascending resort is skipped.
+    /// Severity: Warning.
+    ModalNonFiniteFrequency,
+    /// `E_ModalNoMassMatrix: …` — `modal_ops::no_mass_matrix_outcome`, when the
+    /// material carries no positive `density`. Severity: Error.
+    ModalNoMassMatrix,
+    /// `E_ModalDampingMaterialNotDamped: …` — `modal_ops::material_not_damped_outcome`,
+    /// when `MaterialDamping` meets a material with no usable `loss_factor`.
+    /// Severity: Error.
+    ModalDampingMaterialNotDamped,
+    /// `W_ModalDampingUnsupportedDescriptor: …` — `modal_ops::plan_modal_damping`,
+    /// for a top-level `ModalOptions.damping` descriptor the FEA path does not
+    /// implement. Severity: Warning.
+    ModalDampingUnsupportedDescriptor,
+    /// `W_ModalDampingUnsupportedExtra: …` — `modal_ops::plan_modal_damping`, for
+    /// a `MaterialDamping.extra` descriptor it cannot honour. Severity: Warning.
+    ModalDampingUnsupportedExtra,
+    /// `I_ModalPinnedFaceRealization: …` — `modal_ops::pinned_end_face_realization_diagnostics`,
+    /// naming how a `PinnedSupport` on a beam end face was realized. Severity: Info.
+    ModalPinnedFaceRealization,
+    /// `E_TransientForcingMissing: …` — `modal_ops::forcing_missing_outcome`, when
+    /// the forcing time-history carries no sources. Severity: Error.
+    TransientForcingMissing,
+    /// `E_TransientModalResultMissing: …` — `modal_ops::modal_result_missing_outcome`,
+    /// when the transient's `modal_result` input is Undef. Severity: Error.
+    TransientModalResultMissing,
+    /// `E_TransientTimeGridDegenerate: …` — the degenerate-grid guard of
+    /// `modal_ops::run_transient_response` (`dt ≤ 0` or `t_end < t_start`). Severity: Error.
+    TransientTimeGridDegenerate,
+    /// `E_MechanismModalNoMass: …` — `modal_ops::assemble_mechanism_km` per body with no
+    /// usable mass, else the generic fallback in `run_mechanism_modal`. Severity: Error.
+    MechanismModalNoMass,
+    /// `E_MechanismModalClosedChain: …` — `modal_ops::run_mechanism_modal`, when the
+    /// mechanism has non-empty `loop_closures`. Severity: Error.
+    MechanismModalClosedChain,
+    /// `W_MechanismModalRotationalDOF: …` — `modal_ops::assemble_mechanism_km`, for a
+    /// rotational-stiffness `spring_rate`, treated as rigid. Severity: Warning.
+    MechanismModalRotationalDOF,
+    /// `W_MechanismModalUnexpectedSpringDim: …` — `modal_ops::assemble_mechanism_km`,
+    /// for a `spring_rate` of any other non-translational dimension. Severity: Warning.
+    MechanismModalUnexpectedSpringDim,
+    /// `W_MechanismModalUncoupledEstimate: …` — `modal_ops::run_mechanism_modal`, when
+    /// n_dof ≥ 2 and the diagonal lumped frequencies are estimates. Severity: Warning.
+    MechanismModalUncoupledEstimate,
+    /// `W_MechanismModalEigenUnderConverged: …` — `modal_ops::run_mechanism_modal`, when
+    /// the eigensolve returns fewer eigenvalues than n_dof. Severity: Warning.
+    MechanismModalEigenUnderConverged,
+    /// `W_MechanismModalRigidBodyMode: …` — `modal_ops::run_mechanism_modal`, per
+    /// near-zero mode of a rigid-joint body. Severity: Warning.
+    MechanismModalRigidBodyMode,
+    /// `W_MechanismModalUnsupportedDamping: …` — `modal_ops::run_mechanism_modal`, for an
+    /// unimplemented or `MaterialDamping` descriptor (ζ reported 0). Severity: Warning.
+    MechanismModalUnsupportedDamping,
+    /// `I_MechanismModalNModesTruncated: …` — `modal_ops::run_mechanism_modal`, when
+    /// `ModalOptions.n_modes` is below the computed mode count. Severity: Info.
+    MechanismModalNModesTruncated,
     /// Origin: `reify_ir::honored_set` (`ParamNotHonored::to_error`), raised at
     /// trampoline extraction by each trampoline's C1 `HonoredSetDeclaration`;
     /// the first is `solver::elastic_static`.
@@ -4134,14 +4240,15 @@ pub enum DiagnosticCode {
     /// (severity convention: `W_*` → Warning, `E_*` → Error).
     FeaPressureFaceUnresolved,
 
-    /// Origin: `crates/reify-eval/src/compute_targets/point_support.rs`
-    /// (#7189; coordinate-target-fea C9). `Severity::Error`, emitted once per
-    /// `PointSupport` whose nearest mesh node lies farther from `at` than the
-    /// mesh's longest tet edge `h_max`: the point is off the body. Both the
-    /// static and the modal solve refuse before solving. The message names
-    /// the kind, `at`, the distance and `h_max`.
+    /// Origin: `crates/reify-eval/src/compute_targets/point_support.rs`, over
+    /// `node_patch::check_on_body` (#7189, #8251; coordinate-target-fea C9).
+    /// `Severity::Error`, emitted once per `PointSupport` whose nearest mesh
+    /// node lies farther from `at` than the mesh's longest tet edge `h_max`:
+    /// the point is off the body. Both the static and the modal solve refuse
+    /// before solving. The message names the kind, `at`, the distance and
+    /// `h_max`.
     ///
-    /// CT α #8251 / θ #8257 own the later narrowing of this check.
+    /// θ #8257 owns the later narrowing of this check.
     ///
     /// The PRD-prose mnemonic for this code is `E_FEA_POINT_OFF_BODY`
     /// (severity convention: `W_*` → Warning, `E_*` → Error).
@@ -4167,7 +4274,7 @@ pub enum DiagnosticCode {
     /// shell route (`ShellForce::On`): the shell solve cannot restrain a
     /// coordinate patch, so the solve is refused rather than run without it.
     ///
-    /// CT α #8251 / θ #8257 own the later narrowing of this check.
+    /// θ #8257 owns the later narrowing of this check.
     ///
     /// The PRD-prose mnemonic for this code is `E_FEA_POINT_TARGET_REQUIRES_TET`
     /// (severity convention: `W_*` → Warning, `E_*` → Error).
@@ -4179,7 +4286,7 @@ pub enum DiagnosticCode {
     /// `ShellForce::Auto`: the solve falls back to the tet route so the
     /// point supports are honoured.
     ///
-    /// CT α #8251 / θ #8257 own the later narrowing of this check.
+    /// θ #8257 owns the later narrowing of this check.
     ///
     /// The PRD-prose mnemonic for this code is
     /// `W_FEA_POINT_TARGET_SHELL_FALLBACK`
@@ -4193,12 +4300,27 @@ pub enum DiagnosticCode {
     /// point supports across refinements, so the single-shot solve is
     /// returned instead.
     ///
-    /// CT α #8251 / θ #8257 own the later narrowing of this check.
+    /// θ #8257 owns the later narrowing of this check.
     ///
     /// The PRD-prose mnemonic for this code is
     /// `W_FEA_ADAPTIVE_DECLINED_POINT_TARGET`
     /// (severity convention: `W_*` → Warning, `E_*` → Error).
     FeaAdaptiveDeclinedPointTarget,
+
+    /// Origin: `crates/reify-eval/src/compute_targets/stdlib_inputs/point_target.rs`
+    /// (#8251; coordinate-target-fea C9). `Severity::Error`, emitted when a
+    /// coordinate kind's placement field cannot place it: `at` missing, not a
+    /// 3-component point, or with a non-finite component, or `radius` missing,
+    /// negative or non-finite. Both the static and the modal solve refuse
+    /// before solving. The message names the kind, the item's 0-based list
+    /// index and the field (`PointSupport #1: radius: ...`); the error is
+    /// labelled at the item's construction site. A component or radius of the
+    /// wrong dimension is `DimensionedArgRejected` instead.
+    ///
+    /// The PRD-prose mnemonic for this code is
+    /// `E_FEA_POINT_TARGET_FIELD_INVALID`
+    /// (severity convention: `W_*` → Warning, `E_*` → Error).
+    FeaPointTargetFieldInvalid,
 
 
     /// Origin: `crates/reify-compiler/src/compile_builder/entities_phase.rs`
@@ -6085,6 +6207,75 @@ pub enum DiagnosticCode {
     ///
     /// Severity: Error.
     ConstraintExpressionNotBool,
+    /// Origin: the second output, `reify-eval-source`
+    /// (docs/prds/solve-on-the-core.md, section 5.7 and decision D14).
+    ///
+    /// Emitted for `auto(free)` written for a value: a `param` default, a
+    /// `let`'s value, an assignment in a sub's braces or a keyed entry's, a
+    /// named argument of a call or of a sub, or a connect parameter. A type
+    /// argument written `auto(free)` and a placement `at auto(free)` are not
+    /// refused. An `auto(free)` inside a purpose's body is not given this
+    /// code: the purpose rules refuse every `auto` there (`AutoInPurpose`).
+    /// The existing compile accepts the form, and it is not changed.
+    ///
+    /// Canonical message: ``"`auto(free)` is not accepted for a value; write
+    /// `auto`, and where several values are equally good, add a constraint or
+    /// an objective that leaves one"``, labelled at the `auto(free)`.
+    ///
+    /// Severity: Error.
+    FreeAutoOnValue,
+    /// Origin: the second output, `reify-eval-source`
+    /// (docs/prds/solve-on-the-core.md, section 5.7 and decision D14).
+    ///
+    /// Emitted for a `minimize` or `maximize` whose expression is a call of
+    /// `cost_robustness_tradeoff`, recognised by name: a cost objective is an
+    /// objective like any other, and a margin is written as a constraint
+    /// where it is wanted. An objective inside a purpose's body is not given
+    /// this code: the purpose rules refuse every objective there
+    /// (`ObjectiveInPurpose`). The existing compile still accepts the form
+    /// under `minimize`, and it is not changed.
+    ///
+    /// Canonical message: ``"`cost_robustness_tradeoff` is not accepted;
+    /// write the cost itself as the objective, and any margin as a constraint
+    /// where it is wanted"``, labelled at the objective.
+    ///
+    /// Severity: Error.
+    CostRobustnessTradeoffNotAccepted,
+    /// Origin: the second output, `reify-eval-source`
+    /// (docs/prds/instances-on-the-core.md, section 5.7, the table of what a
+    /// sub's braces may hold, row `name = expr`; decision D10(g) for the call
+    /// form).
+    ///
+    /// Emitted for each argument a single sub or a keyed entry writes, in a
+    /// sub's call form or in the braces, guarded or not, that names no
+    /// parameter of the instance's definition: a name the definition does not
+    /// declare, or one it declares as a member that is no `param` (a `let`, a
+    /// typed `let` written `auto` included, a sub, a port). A parameter
+    /// declared under a guard is a parameter: an argument to it where it is
+    /// absent is the verdict on arguments' to answer (D10(a)). An unknown
+    /// named argument of a constructor call is `CtorUnknownField`, and of a
+    /// purpose line `PurposeArgumentUnknown`.
+    ///
+    /// Canonical message: ``"the sub `<sub>` gives an argument to `<name>`,
+    /// which is not a parameter of `<Definition>`"``, labelled at the
+    /// argument's value.
+    ///
+    /// Severity: Error.
+    SubArgumentNamesNoParameter,
+    /// Origin: the second output, `reify-eval-source`
+    /// (docs/prds/solve-on-the-core.md leaf ψ₂; the path argument is leaf
+    /// ψ₃, #12085).
+    ///
+    /// Emitted for an assignment in a sub's braces, or in a keyed entry's,
+    /// whose name is a path of two or more names (`sub m : Mid { leaf.t =
+    /// auto }`). No argument is listed for it, neither the path nor any hop
+    /// of it.
+    ///
+    /// Canonical message: ``"`<path>` in the braces of `<sub>`: an argument
+    /// written by path is not built yet (#12085)"``, labelled at the path.
+    ///
+    /// Severity: Error.
+    PathArgumentNotBuilt,
     /// Origin: `reify_ast::ParseErrorKind::Syntax` (task #8742). A parse error the
     /// lowering reported with no more specific kind.
     ParseSyntaxError,
@@ -6262,6 +6453,10 @@ impl DiagnosticCode {
         (
             DiagnosticCode::MechanismDuplicateSolid,
             "E_MECHANISM_DUPLICATE_SOLID",
+        ),
+        (
+            DiagnosticCode::MechanismWorldParentedClosure,
+            "E_MECHANISM_WORLD_PARENTED_CLOSURE",
         ),
         (
             DiagnosticCode::MechanismNonDrivingJoint,
@@ -6529,6 +6724,10 @@ impl DiagnosticCode {
         (
             DiagnosticCode::FeaAdaptiveDeclinedPointTarget,
             "W_FEA_ADAPTIVE_DECLINED_POINT_TARGET",
+        ),
+        (
+            DiagnosticCode::FeaPointTargetFieldInvalid,
+            "E_FEA_POINT_TARGET_FIELD_INVALID",
         ),
         (
             DiagnosticCode::DuplicateAmbientDefault,

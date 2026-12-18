@@ -1,0 +1,8 @@
+// Sibling module for `importing_entry_unknown_structure.ri` (δ decompose-phase
+// pre-state fixture). Defines the `pub` structure the entry instantiates so the
+// MULTI-FILE `reify check` path resolves it (exit 0) while the SINGLE-FILE
+// `reify eval` path — which never follows the import — reports it as an unknown
+// structure (exit ≠ 0). `import platform_linux` resolves to this filename.
+pub structure def LinuxOnly {
+    param x : Real
+}

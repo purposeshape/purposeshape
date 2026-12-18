@@ -11,6 +11,7 @@ use reify_eval_core::{
     Kind, KindId, Outcome, OutsideFailure, Path, Produced, Ref, Snapshot, Step,
 };
 
+use crate::every_order::orders;
 use crate::probe::{Log, Probe, Saw, Sight, probe};
 use crate::toy::{self, Contented, Members, Part, Problem, Solution, Solve};
 
@@ -271,7 +272,8 @@ enum Got {
 
 fn got(answer: Answer<Erased>) -> Got {
     let value = match answer {
-        Answer::Pending(failure) => return Got::Pending(failure),
+        Answer::Pending { failure, .. } => return Got::Pending(failure),
+        Answer::Intermediate(outcome) => panic!("a final or pending answer, not {outcome:?}"),
         Answer::Final(Outcome::Absent) => return Got::Absent,
         Answer::Final(Outcome::Failure(failure)) => return Got::Failed(failure),
         Answer::Final(value) => value,
@@ -1400,23 +1402,6 @@ fn three_levels<'a>(
     let mut all = vec![toy::named("m.members", m), toy::named("i.members", i)];
     all.extend(inputs);
     under_root("o", toy::members(members), all)
-}
-
-/// Every order of `0..count`.
-fn orders(count: usize) -> Vec<Vec<usize>> {
-    let Some(last) = count.checked_sub(1) else {
-        return vec![Vec::new()];
-    };
-    orders(last)
-        .into_iter()
-        .flat_map(|order| {
-            (0..count).map(move |at| {
-                let mut order = order.clone();
-                order.insert(at, last);
-                order
-            })
-        })
-        .collect()
 }
 
 /// Asks for each of `expected`'s paths in every order, one request per

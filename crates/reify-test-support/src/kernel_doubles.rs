@@ -1,12 +1,10 @@
 //! Shared `GeometryKernel` test doubles: the building blocks a hand-written,
 //! per-test kernel double migrates onto.
 
-use reify_core::hash::ContentHash;
 use reify_ir::{
-    AttributeHistory, DenseSdfGrid, ElementOrderTag, ExportError, ExportFormat, ExportOptions,
-    ExportWarning, GeometryError, GeometryHandle, GeometryHandleId, GeometryKernel, GeometryOp,
-    GeometryQuery, ImplicitOptions, Mesh, OpControl, QueryError, SampledField, TessError,
-    TessellatedBody, Value, VolumeMesh, VoxelResolution,
+    AttributeHistory, ExportError, ExportFormat, ExportOptions, ExportWarning, GeometryError,
+    GeometryHandle, GeometryHandleId, GeometryKernel, GeometryOp, GeometryQuery, Mesh, OpControl,
+    QueryError, TessError, TessellatedBody, Value,
 };
 
 /// Generates a `GeometryKernel` impl for `$ty` whose four required methods
@@ -169,12 +167,10 @@ type ExportHook<K> =
     Box<dyn Fn(&K, GeometryHandleId, ExportFormat, Result<(), &ExportError>) + Send + Sync>;
 type TessellateHook<K> =
     Box<dyn Fn(&K, GeometryHandleId, f64, Result<&Mesh, &TessError>) + Send + Sync>;
-type IngestMeshHook<K> =
-    Box<dyn Fn(&K, &Mesh, Result<&GeometryHandle, &GeometryError>) + Send + Sync>;
 
 /// A kernel decorator that forwards every `GeometryKernel` method to the
-/// kernel it owns, and runs up to four observer hooks, one per method family
-/// (execute, export, tessellate, mesh ingest).
+/// kernel it owns, and runs up to three observer hooks, one per method family
+/// (execute, export, tessellate).
 ///
 /// A hook runs after the inner call, with a reference to the inner kernel,
 /// the call's arguments and the inner kernel's result; the result is then
@@ -190,7 +186,6 @@ pub struct ObservingKernel<K: ?Sized> {
     on_execute: Option<ExecuteHook<K>>,
     on_export: Option<ExportHook<K>>,
     on_tessellate: Option<TessellateHook<K>>,
-    on_ingest_mesh: Option<IngestMeshHook<K>>,
     inner: Box<K>,
 }
 
@@ -201,7 +196,6 @@ impl<K: GeometryKernel + ?Sized> ObservingKernel<K> {
             on_execute: None,
             on_export: None,
             on_tessellate: None,
-            on_ingest_mesh: None,
             inner,
         }
     }
@@ -255,22 +249,6 @@ impl<K: GeometryKernel + ?Sized> ObservingKernel<K> {
         self
     }
 
-    /// Observe `ingest_mesh` and `ingest_mesh_at_resolution`, with the mesh
-    /// and the inner kernel's handle or error. `register_mesh_handle` does
-    /// not fire it.
-    ///
-    /// # Panics
-    ///
-    /// If an `on_ingest_mesh` hook is already set.
-    pub fn on_ingest_mesh(
-        mut self,
-        hook: impl Fn(&K, &Mesh, Result<&GeometryHandle, &GeometryError>) + Send + Sync + 'static,
-    ) -> Self {
-        let hook: IngestMeshHook<K> = Box::new(hook);
-        set_once(&mut self.on_ingest_mesh, "on_ingest_mesh", hook);
-        self
-    }
-
     fn observe_execute(&self, op: &GeometryOp, result: Result<&GeometryHandle, &GeometryError>) {
         if let Some(hook) = &self.on_execute {
             hook(&self.inner, op, result);
@@ -296,12 +274,6 @@ impl<K: GeometryKernel + ?Sized> ObservingKernel<K> {
     ) {
         if let Some(hook) = &self.on_tessellate {
             hook(&self.inner, handle, tolerance, result);
-        }
-    }
-
-    fn observe_ingest_mesh(&self, mesh: &Mesh, result: Result<&GeometryHandle, &GeometryError>) {
-        if let Some(hook) = &self.on_ingest_mesh {
-            hook(&self.inner, mesh, result);
         }
     }
 }
@@ -397,74 +369,8 @@ impl<K: GeometryKernel + ?Sized> GeometryKernel for ObservingKernel<K> {
         self.inner.tessellate_with_topology(handle, tolerance)
     }
 
-    fn densify_grid_to_sampled(
-        &mut self,
-        handle: GeometryHandleId,
-    ) -> Result<SampledField, QueryError> {
-        self.inner.densify_grid_to_sampled(handle)
-    }
-
-    fn ingest_mesh(&mut self, mesh: &Mesh) -> Result<GeometryHandle, GeometryError> {
-        let result = self.inner.ingest_mesh(mesh);
-        self.observe_ingest_mesh(mesh, result.as_ref());
-        result
-    }
-
-    fn ingest_mesh_at_resolution(
-        &mut self,
-        mesh: &Mesh,
-        resolution: VoxelResolution,
-    ) -> Result<GeometryHandle, GeometryError> {
-        let result = self.inner.ingest_mesh_at_resolution(mesh, resolution);
-        self.observe_ingest_mesh(mesh, result.as_ref());
-        result
-    }
-
-    fn register_mesh_handle(&mut self, mesh: &Mesh) -> Result<GeometryHandle, GeometryError> {
-        self.inner.register_mesh_handle(mesh)
-    }
-
-    fn ingest_dense_sdf(
-        &mut self,
-        grid: &DenseSdfGrid,
-        opts: &ImplicitOptions,
-    ) -> Result<GeometryHandle, GeometryError> {
-        self.inner.ingest_dense_sdf(grid, opts)
-    }
-
     fn measure_mesh_deviation(&self, handle: GeometryHandleId, mesh: &Mesh) -> Option<f64> {
         self.inner.measure_mesh_deviation(handle, mesh)
-    }
-
-    fn volume_mesh(&self, handle: GeometryHandleId) -> Result<VolumeMesh, QueryError> {
-        self.inner.volume_mesh(handle)
-    }
-
-    fn mesh_surface_to_volume(
-        &self,
-        surface: &Mesh,
-        element_order: ElementOrderTag,
-    ) -> Result<VolumeMesh, GeometryError> {
-        self.inner.mesh_surface_to_volume(surface, element_order)
-    }
-
-    fn mesh_surface_to_volume_attributed(
-        &self,
-        surface: &Mesh,
-        element_order: ElementOrderTag,
-        face_anchors: &[(GeometryHandleId, [f64; 3])],
-        match_tolerance: f64,
-    ) -> Result<VolumeMesh, GeometryError> {
-        self.inner.mesh_surface_to_volume_attributed(
-            surface,
-            element_order,
-            face_anchors,
-            match_tolerance,
-        )
-    }
-
-    fn store_volume_mesh(&self, vm: VolumeMesh) -> Result<GeometryHandleId, GeometryError> {
-        self.inner.store_volume_mesh(vm)
     }
 
     fn closest_point_on_shape(
@@ -477,20 +383,6 @@ impl<K: GeometryKernel + ?Sized> GeometryKernel for ObservingKernel<K> {
 
     fn vertex_point(&self, handle: GeometryHandleId) -> Result<[f64; 3], QueryError> {
         self.inner.vertex_point(handle)
-    }
-
-    fn realize_mesh_from_voxel(
-        &self,
-        handle: GeometryHandleId,
-        iso_level: f64,
-        adaptive: bool,
-    ) -> Result<Mesh, GeometryError> {
-        self.inner
-            .realize_mesh_from_voxel(handle, iso_level, adaptive)
-    }
-
-    fn surface_options_content_hash(&self, iso_level: f64, adaptive: bool) -> ContentHash {
-        self.inner.surface_options_content_hash(iso_level, adaptive)
     }
 
     reify_ir::forward_kernel_capabilities!(inner);

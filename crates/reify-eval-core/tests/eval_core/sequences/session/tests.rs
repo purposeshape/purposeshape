@@ -933,7 +933,11 @@ fn resolved_and_call_runs_unbounded(case: &Case) -> (u64, u64) {
     let HostEvent::Evaluate { paths, .. } = &case.events[0] else {
         unreachable!("the case evaluates once")
     };
-    let mut core = toy_core(Store::default(), &toy::World::default());
+    let mut core = toy_core(
+        Store::default(),
+        &toy::World::default(),
+        &toy::Faults::default(),
+    );
     let snapshot = core.snapshot(to_core(&case.inputs));
     let demand = Demand::of(paths.iter().map(ModelPath::to_core));
     let request = core.evaluate(&snapshot, demand, Budget::unlimited());
@@ -1096,7 +1100,7 @@ impl Kind for OutsideCell {
 }
 
 /// A core of `K` and scopes on `store`; it has no kernel, so no world.
-fn with_cell_kind<K: Kind>(store: Store, _: &toy::World) -> Core {
+fn with_cell_kind<K: Kind>(store: Store, _: &toy::World, _: &toy::Faults) -> Core {
     Builder::new()
         .kind::<K>()
         .and_then(|builder| builder.kind::<toy::Scope>())
@@ -1137,18 +1141,16 @@ fn a_cell_that_answers_zero_is_reported_against_the_reference() {
     assert_eq!(found, Err(expected));
 }
 
+/// A pending answer is the request's answer at its path, recorded and
+/// never compared with the reference (contract 9, as ruled, esc-10574-4):
+/// the core gave the path up for a failure that does not follow from the
+/// inputs, so no reference meaning speaks for it.
 #[test]
-fn a_pending_answer_is_reported_against_the_reference() {
+fn a_pending_answer_is_recorded_and_never_compared_with_the_reference() {
     let found = check(&sum_of_two(), &with_cell_kind::<OutsideCell>);
-    let pending = OutsideFailure::OutOfMemory { resource: "test" };
-    let expected = Mismatch::Reference {
-        event: 1,
-        snapshot: 1,
-        path: path("c", []),
-        core: Box::new(Seen::Pending(pending)),
-        reference: Box::new(Seen::Int(5)),
-    };
-    assert_eq!(found, Err(expected));
+    let reach = found.unwrap_or_else(|mismatch| panic!("{mismatch}"));
+    assert_eq!(reach.count(Shape::PendingTold), 1, "{reach:?}");
+    assert_eq!(reach.answered(), 0, "a pending answer is no final answered");
 }
 
 /// Root scope "r" with the one member "a" declared `a`, and an
@@ -1211,8 +1213,8 @@ impl Kind for CountingCell {
     }
 }
 
-fn counting_core(store: Store, world: &toy::World) -> Core {
-    let mut core = with_cell_kind::<CountingCell>(store, world);
+fn counting_core(store: Store, world: &toy::World, faults: &toy::Faults) -> Core {
+    let mut core = with_cell_kind::<CountingCell>(store, world, faults);
     core.add_resource(|| Ran(0));
     core
 }

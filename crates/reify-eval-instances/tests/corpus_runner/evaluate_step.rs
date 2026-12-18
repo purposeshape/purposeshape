@@ -4,7 +4,9 @@
 //! the source as written is compiled and loaded with its declared roots
 //! (declared_roots.rs); every path the run's rows name is asked; each
 //! answer is compared with its row; and the paths asked again in reverse
-//! order on a fresh host must answer alike. An entry's `[settings]` bound
+//! order on a fresh host must answer alike, which is the order check
+//! offered to every crate that writes kinds
+//! (`reify_eval_kind_checks::order_check`). An entry's `[settings]` bound
 //! the snapshot it is loaded into, and its `[candidates]` are what the
 //! test solver tries (solving.rs) in the reference run; the run with the
 //! searches is loaded with none.
@@ -27,11 +29,13 @@
 //! between the two orders alone (step 3).
 
 use std::collections::HashMap;
+use std::convert::Infallible;
 
 use reify_core::{DefinitionName, InstancePath, PathStep};
 use reify_eval_instances::{
     CoreReport, DemandError, Host, HostAnswer, Loaded, Settings, TestCandidates,
 };
+use reify_eval_kind_checks::{Answered, FreshMismatch, order_check};
 use reify_eval_source::DefinitionList;
 
 use crate::answer_check;
@@ -43,6 +47,7 @@ use crate::declared_roots::{declared_roots, has_roots_row, roots_row_problems};
 use crate::expectation::Form;
 use crate::needs::Need;
 use crate::ready::{ReadyEntry, ready_entries, run_entry};
+use crate::relation_check;
 use crate::row_placement::{BuiltGates, Comparison, ReadyRun, Run, comparison, runs_for};
 use crate::runs::runs_of;
 use crate::seeded::seeded;
@@ -87,7 +92,8 @@ pub fn evaluate_problems(entry: &LoadedEntry, run: ReadyRun) -> Vec<Problem> {
     if rows.is_empty() {
         return problems;
     }
-    let rows_paths = demanded(&rows);
+    let demanded_paths = demanded(&rows);
+    let rows_paths: Vec<&InstancePath> = demanded_paths.iter().collect();
     let roots = declared_roots(entry, &definitions, &rows_paths);
     let summaries: Vec<InstancePath> = roots
         .iter()
@@ -104,13 +110,18 @@ pub fn evaluate_problems(entry: &LoadedEntry, run: ReadyRun) -> Vec<Problem> {
         solving,
         paths.iter().copied(),
     );
-    let (reverse, reverse_reports) = asked_fresh(
-        &definitions,
-        &roots,
-        &settings,
-        solving,
-        paths.iter().rev().copied(),
-    );
+    let answered: Vec<Answered<InstancePath, Asked>> = paths
+        .iter()
+        .map(|path| Answered {
+            at: (*path).clone(),
+            seen: forward[*path].clone(),
+        })
+        .collect();
+    let (mut reverse, loaded) = fresh_host(&definitions, &roots, &settings, solving);
+    let in_reverse = order_check(&answered, |path| {
+        Ok::<_, Infallible>(reverse.answer(&loaded, path))
+    });
+    let reverse_reports = reverse.take_reports();
     let halving_roots = entry.record.halving_roots();
     let mut compared = Vec::new();
     for (path, form) in rows.iter().copied() {
@@ -138,10 +149,18 @@ pub fn evaluate_problems(entry: &LoadedEntry, run: ReadyRun) -> Vec<Problem> {
         )));
     }
     problems.extend(
-        answer_problems(&paths, &compared, [&forward, &reverse])
+        answer_problems(&paths, &compared, &forward)
             .into_iter()
             .map(problem),
     );
+    for mismatch in in_reverse.err().into_iter().flatten() {
+        match mismatch {
+            FreshMismatch::Differs { at, session, fresh } => {
+                problems.push(problem(orders_differ(&at, &session, &fresh)))
+            }
+            FreshMismatch::Unanswered { why, .. } => match why {},
+        }
+    }
     for reports in [&forward_reports, &reverse_reports] {
         problems.extend(report_problems(&entry.id, reports));
     }
@@ -176,14 +195,12 @@ fn unread_settings(entry: &LoadedEntry) -> Vec<String> {
         .collect()
 }
 
-/// Each way the answers to `paths`, asked in row order and in reverse,
-/// miss `rows` or differ between the two orders: a path that cannot be
-/// asked, a row the row-order answers miss, and a path the two orders
-/// answer differently.
+/// Each way the answers to `paths`, asked in row order, miss `rows`: a
+/// path that cannot be asked, and a row the answers miss.
 pub fn answer_problems(
     paths: &[&InstancePath],
     rows: &[(&InstancePath, &Form)],
-    [forward, reverse]: [&Answers; 2],
+    forward: &Answers,
 ) -> Vec<String> {
     let mut problems = Vec::new();
     for path in paths {
@@ -194,16 +211,15 @@ pub fn answer_problems(
     for (path, form) in rows {
         problems.extend(row_mismatch(path, form, forward));
     }
-    for path in paths {
-        let (first, again) = (&forward[*path], &reverse[*path]);
-        if first != again {
-            problems.push(format!(
-                "`{path}` is answered {first:?} asked in row order, but {again:?} asked in \
-                 reverse order"
-            ));
-        }
-    }
     problems
+}
+
+/// The problem of `path`, answered `first` asked in row order but `again`
+/// asked in reverse order.
+pub fn orders_differ(path: &InstancePath, first: &Asked, again: &Asked) -> String {
+    format!(
+        "`{path}` is answered {first:?} asked in row order, but {again:?} asked in reverse order"
+    )
 }
 
 /// The rows about a path of the source as written, and a problem for each
@@ -250,15 +266,25 @@ pub fn rows_at(
     (rows, problems)
 }
 
-/// Each row's path, then its `same_as` path, each once, in row order.
-pub fn demanded<'e>(rows: &[(&'e InstancePath, &'e Form)]) -> Vec<&'e InstancePath> {
+/// Each row's path, then its `same_as` path, or for a `counts` or `ties`
+/// row the `problem` paths its relation is read from, each once, in row
+/// order.
+pub fn demanded(rows: &[(&InstancePath, &Form)]) -> Vec<InstancePath> {
     let mut paths = Vec::new();
     for (path, form) in rows {
-        let same_as = match form {
-            Form::SameAs(other) => Some(other),
-            _ => None,
+        let also = match form {
+            Form::SameAs(other) => vec![other.clone()],
+            Form::Counts(counts) => {
+                let named: Vec<&InstancePath> =
+                    counts.constraints.iter().chain(&counts.not).collect();
+                relation_check::problem_paths(path, &named)
+            }
+            Form::Ties(ties) => {
+                relation_check::problem_paths(path, &ties.by.iter().collect::<Vec<_>>())
+            }
+            _ => Vec::new(),
         };
-        for path in [Some(*path), same_as].into_iter().flatten() {
+        for path in [(*path).clone()].into_iter().chain(also) {
             if !paths.contains(&path) {
                 paths.push(path);
             }
@@ -295,10 +321,22 @@ pub fn asked_fresh<'p>(
     candidates: Option<&TestCandidates>,
     paths: impl Iterator<Item = &'p InstancePath>,
 ) -> (Answers, Vec<CoreReport>) {
-    let (mut host, kinds) = solving_host_and_kinds();
-    let loaded = load(&mut host, definitions, &kinds, roots, settings, candidates);
+    let (mut host, loaded) = fresh_host(definitions, roots, settings, candidates);
     let answers = ask(&mut host, &loaded, paths);
     (answers, host.take_reports())
+}
+
+/// A fresh solving host, and `definitions` loaded on it with `roots` under
+/// `settings` with `candidates`.
+fn fresh_host(
+    definitions: &DefinitionList,
+    roots: &[DefinitionName],
+    settings: &Settings,
+    candidates: Option<&TestCandidates>,
+) -> (Host, Loaded) {
+    let (mut host, kinds) = solving_host_and_kinds();
+    let loaded = load(&mut host, definitions, &kinds, roots, settings, candidates);
+    (host, loaded)
 }
 
 /// Each of `paths` asked in the order given, of `loaded` on `host`.
@@ -315,6 +353,14 @@ pub fn ask<'p>(
 /// How the answers miss the row at `path`; none where they meet it, or
 /// where a path could not be asked, which is its own problem.
 fn row_mismatch(path: &InstancePath, form: &Form, answers: &Answers) -> Option<String> {
+    let relation = match form {
+        Form::Counts(counts) => Some(relation_check::counts_mismatch(path, counts, answers)),
+        Form::Ties(ties) => Some(relation_check::ties_mismatch(path, ties, answers)),
+        _ => None,
+    };
+    if let Some(missed) = relation {
+        return missed.map(|what| format!("`{path}`: {what}"));
+    }
     let Ok(answer) = &answers[path] else {
         return None;
     };

@@ -1336,29 +1336,31 @@ fn a_refused_dimensions_spelling_does_not_compile_without_its_import() {
     }
 }
 
-/// POSITION PIN: a compound literal re-parses only where the compile scope
-/// carries a `UnitRegistry`. A fn body and a fn param default compile with
-/// none, whatever the module imports, so the serializer's compound output is
-/// rejected there; a bare literal has no such precondition.
-#[test]
-fn compound_literals_do_not_compile_in_a_fn_body_or_fn_param_default() {
-    const NEEDS_A_REGISTRY: &str = "compound unit expression requires a unit registry in scope";
+/// The message a compound literal draws in a scope with no `UnitRegistry`.
+const NEEDS_A_REGISTRY: &str = "compound unit expression requires a unit registry in scope";
 
-    fn compile_errors(source: &str, prelude: Prelude) -> Vec<String> {
-        let compiled = match prelude {
-            Prelude::None => reify_test_support::bootstrap_compile_source_allow_parse_errors(source),
-            Prelude::Stdlib => reify_test_support::bootstrap_compile_source_with_stdlib_allow_parse_errors(
-                &format!("import std.units\n{source}"),
-            ),
-        };
-        compiled
-            .diagnostics
-            .iter()
-            .filter(|d| d.severity == reify_core::Severity::Error)
-            .map(|d| d.message.clone())
-            .collect()
-    }
+/// The Error messages from compiling `source` under `prelude`. Under
+/// `Prelude::Stdlib` the module also imports `std.units`.
+fn compile_errors(source: &str, prelude: Prelude) -> Vec<String> {
+    let compiled = match prelude {
+        Prelude::None => reify_test_support::bootstrap_compile_source_allow_parse_errors(source),
+        Prelude::Stdlib => {
+            reify_test_support::bootstrap_compile_source_with_stdlib_allow_parse_errors(&format!(
+                "import std.units\n{source}"
+            ))
+        }
+    };
+    compiled
+        .diagnostics
+        .iter()
+        .filter(|d| d.severity == reify_core::Severity::Error)
+        .map(|d| d.message.clone())
+        .collect()
+}
 
+/// The serializer's own output for the position pins: the compound `2.5m^2`
+/// (an Area) and the bare control `80mm` (a Length).
+fn serialized_compound_and_bare() -> (String, String) {
     let compound = value_to_ri_literal(&Value::Scalar {
         si_value: 2.5,
         dimension: DimensionVector::AREA,
@@ -1371,8 +1373,25 @@ fn compound_literals_do_not_compile_in_a_fn_body_or_fn_param_default() {
     })
     .expect("a Length has a bare builtin symbol");
     assert_eq!(bare, "80mm");
+    (compound, bare)
+}
 
-    type SourceAt = fn(ty: &str, lit: &str) -> String;
+/// A module source placing a literal of type `ty` at one position.
+type SourceAt = fn(ty: &str, lit: &str) -> String;
+
+/// POSITION PINS: a compound literal re-parses only where the compile scope
+/// carries a `UnitRegistry` (`reify_ir::ri_literal` qualification 3); a bare
+/// literal has no such precondition.
+///
+/// Since task #8173 a free fn's body and its param defaults carry the module's
+/// registry, so the serializer's compound output compiles there as it does in
+/// a structure member, whatever the module imports. Some positions still carry
+/// none; the tripwire below pins two of them, a trait's associated-fn body
+/// compiled into a conformer and an analytical field source. reify-compiler's
+/// `CompilationScope::unit_registry` doc names them all.
+#[test]
+fn compound_literals_compile_in_a_fn_body_and_fn_param_default() {
+    let (compound, bare) = serialized_compound_and_bare();
     let positions: [(&str, SourceAt); 2] = [
         ("fn param default", |ty, lit| {
             format!("fn f(x: {ty} = {lit}) -> {ty} {{ x }}\n")
@@ -1384,12 +1403,10 @@ fn compound_literals_do_not_compile_in_a_fn_body_or_fn_param_default() {
             let source = source_at("Area", &compound);
             let errors = compile_errors(&source, prelude);
             assert!(
-                errors.iter().any(|m| m.contains(NEEDS_A_REGISTRY)),
-                "Prelude::{prelude:?}, {position}: the compound literal {compound:?} no longer \
-                 fails for want of a unit registry, so fn scopes now carry one. Drop the \
-                 position precondition from reify-ir ri_literal.rs qualification 3, \
-                 update every doc that points at it (grep `position precondition`), \
-                 then retire this pin. Errors: {errors:?}\nSource:\n{source}"
+                errors.is_empty(),
+                "Prelude::{prelude:?}, {position}: the compound literal {compound:?} must \
+                 compile clean, because a free fn's scope carries the module's unit registry \
+                 (task #8173). Errors: {errors:?}\nSource:\n{source}"
             );
 
             let control = source_at("Length", &bare);
@@ -1397,8 +1414,42 @@ fn compound_literals_do_not_compile_in_a_fn_body_or_fn_param_default() {
             assert!(
                 control_errors.is_empty(),
                 "Prelude::{prelude:?}, {position}: the bare control {bare:?} must compile \
-                 clean, or the compound failure above is not specific to compound literals. \
-                 Errors: {control_errors:?}\nSource:\n{control}"
+                 clean. Errors: {control_errors:?}\nSource:\n{control}"
+            );
+        }
+    }
+}
+
+/// TRIPWIRE: the positions whose compile scope still carries no
+/// `UnitRegistry`, where the serializer's compound output is rejected. It
+/// fires when one of them gains a registry (for a trait's associated fns, task
+/// #11490), and the docs that name the positions without one must then narrow.
+#[test]
+fn compound_literals_still_need_a_registry_in_an_assoc_fn_body_and_a_field_source() {
+    let (compound, _) = serialized_compound_and_bare();
+    let positions: [(&str, SourceAt); 2] = [
+        ("trait self-fn default in a conformer", |ty, lit| {
+            format!(
+                "trait Paved {{ fn area(self) -> {ty} {{ {lit} }} }}\n\
+                 structure def Holder : Paved {{ param y : Real = 0.0 }}\n"
+            )
+        }),
+        ("analytical field source", |ty, lit| {
+            format!("field def lf : Length -> {ty} {{ source = analytical {{ |x| {lit} }} }}\n")
+        }),
+    ];
+    for prelude in [Prelude::None, Prelude::Stdlib] {
+        for (position, source_at) in positions {
+            let source = source_at("Area", &compound);
+            let errors = compile_errors(&source, prelude);
+            assert!(
+                errors.iter().any(|m| m.contains(NEEDS_A_REGISTRY)),
+                "Prelude::{prelude:?}, {position}: the compound literal {compound:?} no longer \
+                 fails for want of a unit registry, so that scope now carries one. Drop \
+                 this position from reify-ir ri_literal.rs qualification 3 and from \
+                 reify-compiler's `CompilationScope::unit_registry` doc, then retire it from \
+                 the tripwire. \
+                 Errors: {errors:?}\nSource:\n{source}"
             );
         }
     }

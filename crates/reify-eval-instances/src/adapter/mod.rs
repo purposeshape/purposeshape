@@ -7,4 +7,6 @@ pub(crate) mod open;
 mod reader;
 mod rounds;
 mod state_tests;
+#[cfg(test)]
+mod round_reads;
 mod unbuilt;

@@ -1,9 +1,9 @@
 //! `pdiag-baseline-gen` — the SINGLE canonical regenerator for
 //! `crates/reify-audit/pdiag-baseline.txt` (task #5405, PRD §6.6/§7).
 //!
-//! It is a thin renderer over `pdiag::census_summary` (`pdiag::live_counts`
-//! plus the swept-file total) — the exact census `pdiag::check` diffs against
-//! this manifest. Using ONE Rust derivation for
+//! It is a thin renderer over `pdiag::census_summary` (the per-file code-less
+//! counts plus the swept-file total) — the exact census `pdiag::check` diffs
+//! against this manifest. Using ONE Rust derivation for
 //! both generation and enforcement is what makes drift structurally
 //! impossible: a freshly regenerated baseline is, by construction, one the
 //! ratchet accepts. (The same reason `ptodo-baseline-gen` calls
@@ -114,7 +114,7 @@ fn main() -> ExitCode {
     let jc = NoopJCodemunchOps;
     let ctx = AuditContext::new(root, &git, &jc);
 
-    // `census_summary` is `live_counts` plus the swept-file count: the counts
+    // `census_summary` is the per-file counts plus the swept-file total: the counts
     // already omit zero-count files and yield ascending path order, which is
     // exactly the manifest's grammar — hence "thin renderer" — while `swept`
     // is what distinguishes a clean tree from a census that never happened.

@@ -39,7 +39,7 @@ mod common;
 
 use std::collections::HashSet;
 
-use reify_ir::{BRepKind, GeometryHandleId, GeometryKernel, GeometryQuery, QueryError, Value};
+use reify_ir::{BRepKind, GeometryHandleId, GeometryQuery, MeshIngest, QueryError, Value};
 use reify_kernel_manifold::ManifoldKernel;
 
 /// Assert the handle-stability contract (INV-GEO-2) this file's arms pin:
