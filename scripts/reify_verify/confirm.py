@@ -64,12 +64,7 @@ caller reads every line beside exit 100 as an id. Only when no leg
 confirmed an id is the first refusal the answer. The detect record is read
 only when no leg refused and none recorded an id.
 
-KNOWN GAP: because the detect record is read only then, a red it records is
-invisible beside a stale recording. A detect run that reds in a step that
-records nothing (a preflight red, say), on the tree an earlier recording run
-left manifests for, answers from those manifests' ids: exit 0 when they now
-pass, exit 100 when they still fail, either way unrelated to the step that
-failed, whose name sits unread in the detect record.
+Known gap: a red detect record is not read when a leg recorded ids from an earlier run on this tree — #12284.
 
 The steps run under the run's planning env without BASH_ENV/ENV, which the
 confirm overrides never reach, in verify's process group, with no teardown
