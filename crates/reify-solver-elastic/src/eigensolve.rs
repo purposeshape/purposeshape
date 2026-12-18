@@ -48,154 +48,31 @@
 //!
 //! # Shift contract (C1–C6)
 //!
-//! Normative source: `docs/prds/v0_6/shift-invert-eigensolve.md` §6. This
-//! section is the written spec both implementations are built against; the
-//! executable form is `tests/eigensolve_shift_contract.rs`.
+//! Normative source: `docs/prds/v0_6/shift-invert-eigensolve.md` §6. Its executable form is
+//! `crates/reify-solver-elastic/tests/eigensolve_shift_contract.rs`, and the rules every path
+//! shares live in `contract`.
 //!
-//! [`EigenSolverOptions::sigma`] is the shift **in eigenvalue (λ) space** for
-//! both callers. Unit conversion — a modal caller's frequency, say — is the
-//! CALLER's job, not the eigensolver's (PRD §7 seam table). Handing this
-//! function a shift in any other space is a caller bug it cannot detect.
+//! # Layout
 //!
-//! - **C1 — σ=0 is the identity.** `sigma == 0.0` produces the same
-//!   eigenvalues, the same order and the same code path as before this PRD.
-//!   STRUCTURAL, not a tolerance: `λ − 0.0 == λ` bit-exactly in IEEE-754 for
-//!   every finite λ (and `|−0.0 − 0.0| == 0.0`), so the selection sort at σ=0
-//!   IS the pre-PRD `|λ|` sort, the selected prefix is the same slice, and a
-//!   STABLE re-sort of an already-`|λ|`-ascending prefix is a no-op. No
-//!   `if sigma == 0.0` branch exists or is needed on the dense path.
-//! - **C2 — Selection.** The returned set is the `n_modes` converged
-//!   eigenvalues with the smallest `|λ − σ|`.
-//! - **C3 — Order.** `eigenvalues` is ascending by `|λ|` — absolute, not
-//!   signed, exactly as before this PRD: λ=−2 still sorts before λ=+3. The
-//!   `eigenvectors` columns are permuted to match.
-//! - **C4 — Back-shift.** Eigenvalues are returned in the original λ space
-//!   (`λ = σ + 1/μ` on the Lanczos path), never in shifted or μ space.
-//! - **C5 — Provenance.** [`EigenSolverResult::shift_skipped_modes`] reports
-//!   whether any eigenvalue of the pencil lies between zero and σ and is absent
-//!   from the returned set; [`EigenSolverResult::shift`] carries the σ used.
-//!   `false` is reported only when ESTABLISHED (a full-spectrum count, or a
-//!   Cholesky success), never assumed. Exact on the dense path, a conservative
-//!   boolean on Lanczos. The PRD's "between zero and σ" wording is implemented
-//!   verbatim and has a known gap on indefinite pencils — see the known-gap
-//!   section on [`EigenSolverResult::shift_skipped_modes`], which must be
-//!   settled before ε (#7262) ships a refusal keyed on the flag.
-//! - **C6 — Singularity.** A singular or numerically-degenerate `K − σB` is a
-//!   typed failure carrying σ — never a panic, never a silently perturbed
-//!   solve, never a garbage spectrum.
+//! Private children, each importing only from the ones listed above it; this module re-exports
+//! their public items.
 //!
-//! **C2 and C3 are two different rules and no implementation may conflate
-//! them.** Selection decides WHICH eigenvalues come back; order decides in WHAT
-//! ORDER they are presented. A comparator that fuses them returns the right set
-//! in proximity order, so a 300 Hz band inspection reads as 301, 298, 310, 295
-//! instead of 295, 298, 301, 310 — the right answer in a form an engineer
-//! cannot read (PRD §5.2). They are separate functions here for that reason.
+//! - `contract` — the options, result and failure values, the option/shape guards, and the
+//!   C2 selection, C3 order and C5 provenance rules.
+//! - `operators` — the `StiffnessOp` / `MetricOp` seam and its zero-cost sparse adapters.
+//! - `dense` — the dense QZ path, `solve_eigen_dense`.
+//! - `lanczos` — the faer thick-restart driver and post-solve Ritz-pair verification both
+//!   Lanczos cores share.
+//! - `euclidean` — the `B = cI` core, `lanczos_shift_invert`.
+//! - `symmetrized` — the Cholesky-symmetrized core for every other symmetric `B`.
 //!
-//! ## Per-clause implementation status
-//!
-//! | Clause | Dense path ([`solve_eigen_dense`]) | Lanczos path |
-//! |---|---|---|
-//! | C1 | implemented | for `B = cI`: implemented, and STRUCTURAL — σ=0 factors `K` itself; waived for `B ≠ cI` (PRD §6 amendment) |
-//! | C2 | implemented | implemented (same helper), for every symmetric `B` — the operator is chosen per `B` |
-//! | C3 | implemented (shared helper) | implemented (same helper) |
-//! | C4 | n/a — no shift is ever applied to invert | implemented (`λ = σ + 1/μ`) |
-//! | C5 | implemented, EXACT | implemented, conservative BOOLEAN (Sylvester) |
-//! | C6 | vacuous — no `K − σB` is ever formed | implemented, two-part (PRD §5.3) |
-//!
-//! Both paths now honor σ, so [`solve_eigen_shift_invert`] applies the requested
-//! shift at every problem size. [`EigenSolverResult::shift`] still reports the σ
-//! a solve actually USED rather than the one it was asked for — that is a
-//! standing property of the field, not scaffolding for a gap that has closed.
-//!
-//! The dense path honors σ as a SORT-KEY CHANGE AND NOTHING ELSE: `gevd_real`
-//! computes the entire spectrum, so no factorization is formed, `K − σB` never
-//! exists, and no new failure mode is introduced. That is why it landed first
-//! and the Lanczos implementation is held to it: the acceptance criterion is
-//! `tests/eigensolve_shift_contract.rs`, whose σ≠0 arms instantiate the same
-//! harness functions both paths are measured by.
-//!
-//! The two paths differ in exactly two places, both forced and both documented
-//! where they live: C5 is EXACT on dense and a conservative boolean on Lanczos
-//! (see [`shift_provenance_from_factorization`]), and C6 is vacuous on dense
-//! because no `K − σB` is formed there at all.
-//!
-//! # Convergence quality versus σ — MEASURED, not predicted
-//!
-//! faer's `partial_self_adjoint_eigen` orthogonalizes in the EUCLIDEAN inner
-//! product, while `(K − σB)⁻¹B` is self-adjoint in the `(K − σB)` form — which
-//! stops being an inner product at all once that matrix is indefinite, i.e.
-//! exactly when σ rises above some mode.  For `B = cI` the operator is
-//! Euclidean-self-adjoint anyway; whether σ costs accuracy there is an
-//! empirical question, so it was measured rather than argued.
-//!
-//! Measured 2026-09-16 on fixture C (`K` = tridiag(−1,2,−1) 80×80, `B` = I,
-//! closed form `λ_k = 2(1 − cos(kπ/81))`), n_modes=2, tol=1e-10, debug:
-//!
-//! | σ | n_converged | converged | max \|λ − λ_k\| | max residual |
-//! |---|---|---|---|---|
-//! | λ₁/2 = 7.52e-4 | 2 | true | 5.29e-17 | 2.39e-13 |
-//! | mid(λ₉, λ₁₀) = 0.1346 | 2 | true | 2.08e-16 | 4.26e-15 |
-//! | mid(λ₃₉, λ₄₀) = 1.9225 | 2 | true | 2.22e-16 | 2.88e-16 |
-//! | mid(λ₅₉, λ₆₀) = 3.3438 | 2 | true | 4.44e-16 | 2.31e-16 |
-//! | mid(λ₇₄, λ₇₅) = 3.9364 | 2 | true | 0.00 | 1.54e-16 |
-//!
-//! (residual = `‖Kφ − λBφ‖ / ‖Kφ‖`.)  **No degradation as σ grows**, including
-//! at the σ where `K − σB` has 74 negative eigenvalues.  So no
-//! `converged: false` response is called for, and certainly no Krylov rewrite —
-//! a B-orthogonal or `(K − σB)`-orthogonal Lanczos is out of scope per PRD §8.
-//!
-//! **Operator selection.** The table covers `B = cI` only, and only there may
-//! faer be handed `(K − σB)⁻¹B` directly: for any other symmetric `B` that
-//! operator is not Euclidean-symmetric and the Lanczos returns pairs that are
-//! not eigenpairs.  So the sparse entry points run the Euclidean operator iff
-//! `B = cI`, and otherwise the Cholesky-symmetrized operator of
-//! [`LanczosMetric`] (PRD §6, 2026-09-29 amendment) — a change of the operator
-//! faer is handed, not a Krylov rewrite.
-//!
-//! # Design decisions
-//!
-//! See `plan.json` design_decisions entries for rationale on: pure-function
-//! surface, generic (K, M) sign convention, panic-on-SPD-violation, deterministic
-//! start vector, and `faer::Mat<f64>` eigenvector storage.
+//! This module keeps the sparse dispatch above them: σ=0 routing, the dense fallback, the
+//! `K − σB` assembly, the Cholesky-then-LU factorization, the C6 guard and the C5 evidence.
 //!
 //! # Debug performance
 //!
-//! The shift-invert / Lanczos path's debug speed is a **faer build-profile
-//! characteristic**, not an algorithmic defect.  Release is fast and correct;
-//! debug is catastrophically slow without an explicit profile override because
-//! faer's SIMD numeric kernels run unoptimized and with internal
-//! `debug_assertions` enabled.
-//!
-//! Measured timings for the n=80 synthetic pair test
-//! (`shift_invert_and_dense_agree_on_80dof_synthetic_pair`):
-//!
-//! | profile | before fix | after fix (task 4055) |
-//! |---------|------------|----------------------|
-//! | release | ~0.644 s   | ~0.650 s (unchanged) |
-//! | debug   | 300–540 s  | ~0.646 s             |
-//!
-//! Boundary sweep (`shift_invert_no_panic_at_min_dim_boundaries`,
-//! 127 solves n=2..=128): debug ~0.107 s after fix (was 300–540 s).
-//!
-//! **Fast debug requires** the root workspace `Cargo.toml` to contain:
-//!
-//! ```toml
-//! [profile.dev.package."*"]
-//! opt-level = 3
-//! debug-assertions = false
-//! overflow-checks = false
-//!
-//! [profile.dev.package.reify-solver-elastic]
-//! opt-level = 2   # faer generic kernels monomorphised here; assertions kept on
-//! overflow-checks = false   # faer's QZ relies on usize wrapping (task 7602)
-//! ```
-//!
-//! If a debug-mode performance regression appears (hundreds of seconds),
-//! check those overrides first — they are the most likely culprit.
-//!
-//! **Full regression (task 4055 s6):** 478 tests pass in both debug and
-//! release with no collateral drift (CG solver, assembly, buckling, shell
-//! benchmarks all unaffected by the dep opt-level override).
+//! See the root `Cargo.toml` block "Debug-profile optimisation for heavy numeric dependencies
+//! (task 4055)"; a debug-mode slowdown most likely means one of its tables was removed.
 
 use faer::sparse::linalg::LltError as SparseLltError;
 use faer::sparse::linalg::LuError as SparseLuError;
