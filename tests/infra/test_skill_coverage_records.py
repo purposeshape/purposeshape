@@ -93,7 +93,7 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 
 # The planner's own map reader, so the selection check asks what task tier selects.
 sys.path.insert(0, str(REPO_ROOT / "scripts"))
-from reify_verify.selection import INFRA_MAP, _mapped_globs  # noqa: E402  (after the sys.path insert)
+from reify_verify.selection import INFRA_MAP, mapped_globs  # noqa: E402  (after the sys.path insert)
 
 # Where a skill's coverage record lives; every record found here is gated.
 RECORD_GLOB = ".claude/skills/*/coverage.toml"
@@ -300,7 +300,7 @@ def selection_failures(root: Path) -> tuple[str, ...]:
     failures = []
     for record_path in records:
         rel = record_path.relative_to(root).as_posix()
-        globs, warnings = _mapped_globs((rel,), root)
+        globs, warnings = mapped_globs((rel,), root)
         if not any(fnmatchcase(WRAPPER, glob) for glob in globs):
             failures.append(
                 "\n".join(

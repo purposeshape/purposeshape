@@ -99,7 +99,7 @@ class Selection:
 def select_infra(
     decision: ScopeDecision, repo_root: Path, env: Mapping[str, str]
 ) -> tuple[Selection, tuple[str, ...]]:
-    globs, map_warnings = _mapped_globs(decision.changed_paths, repo_root)
+    globs, map_warnings = mapped_globs(decision.changed_paths, repo_root)
     harness, harness_warnings = _harness_layout_triggers(decision, repo_root, env)
     lock_charter, lock_charter_warnings = _lock_charter(decision, repo_root, env)
     candidates = (
@@ -129,7 +129,7 @@ def _leaf_wall(glob: str) -> str:
     return next((wall for member, wall in LONG_LEAF_WALLS.items() if fnmatchcase(member, glob)), INFRA_LEAF_WALL)
 
 
-def _mapped_globs(changed_paths: tuple[str, ...], repo_root: Path) -> tuple[list[str], tuple[str, ...]]:
+def mapped_globs(changed_paths: tuple[str, ...], repo_root: Path) -> tuple[list[str], tuple[str, ...]]:
     """select_infra_tests: each map row, in file order, whose artifact is a changed path.
 
     A map that is not a regular file selects nothing, as bash's `[ -f ] ||
