@@ -13,8 +13,8 @@ use crate::decision::Decision;
 use crate::host::{Host, HostAnswer, Loaded, Registration, Settings};
 use crate::member_kinds::MemberKinds;
 use crate::solve_probe::{
-    GapProbeAnswer, GapProbeKind, GapTrial, GapVerdict, ProbeAnswer, ProbeDecisionKind,
-    ProbeSeen, Probed, WalkProbeKind, decision_for,
+    GapProbeAnswer, GapProbeKind, GapTrial, GapVerdict, ProbeAnswer, ProbeDecisionKind, ProbeSeen,
+    Probed, WalkProbeKind, decision_for,
 };
 use crate::solve_reason::{Reason, StoppedBy};
 use crate::test_support::{compiled, in_entry, member_step};
@@ -343,7 +343,11 @@ fn trials<'a>(answers: &'a [(String, GapProbeAnswer)], root: &str) -> &'a [GapTr
 
 /// The verdict of the constraint at `constraint` in the trial of `root`
 /// at `candidate`.
-fn verdict<'a>(trials: &'a [GapTrial], candidate: &Value, constraint: &[PathStep]) -> &'a GapVerdict {
+fn verdict<'a>(
+    trials: &'a [GapTrial],
+    candidate: &Value,
+    constraint: &[PathStep],
+) -> &'a GapVerdict {
     let trial = trials
         .iter()
         .find(|trial| trial.candidate == *candidate)
@@ -402,7 +406,11 @@ fn gap_followed_through_let() {
         };
         for trial in trials(&answers, let_form) {
             assert_eq!(
-                starts_of(verdict(trials(&answers, let_form), &trial.candidate, &constraint)),
+                starts_of(verdict(
+                    trials(&answers, let_form),
+                    &trial.candidate,
+                    &constraint
+                )),
                 starts_of(verdict(
                     trials(&answers, inline_form),
                     &trial.candidate,

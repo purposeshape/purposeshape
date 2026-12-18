@@ -39,13 +39,14 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 
-use reify_core::PathName;
+use reify_core::{PathElement, PathName};
 use reify_eval_core::{Ref, Step};
 use reify_ir::Value;
 
+use crate::affect::Place;
 use crate::cause::{Cause, Undefined};
 use crate::cell_result::CellResult;
-use crate::constraint_name::{Located, PlaceName};
+use crate::constraint_name::{ConstraintName, Located, PlaceName};
 use crate::core_seam::Read;
 use crate::declarations::{self, CollectionAt, MadeList};
 use crate::problem::{ConstraintShape, Problem};
@@ -485,6 +486,45 @@ impl Following {
     }
 }
 
+/// The instance below the owner that holds the place at `steps`, and the
+/// place it is there as that instance's relation names it
+/// ([`crate::affect::Place`]): a member by its name; an element of a list
+/// collection read by index, as the collection's element; a constraint, or
+/// a forall block's constraint about one element, as the constraint; an
+/// unknown with no name, at its site. None for a place of any other kind,
+/// which no relation lists.
+pub(crate) fn held(steps: &[Step]) -> Option<(Vec<Step>, Place)> {
+    let (last, holder) = steps.split_last()?;
+    if let Some(name) = step_map::member_name(last) {
+        return Some((holder.to_vec(), Place::Member(name)));
+    }
+    if is_constraint(last) {
+        return Some((holder.to_vec(), constraint_place(last)));
+    }
+    if let Some(site) = step_map::auto_site(last) {
+        return Some((holder.to_vec(), Place::Auto(site)));
+    }
+    let (owner_of_last, instance) = holder.split_last()?;
+    match step_map::element_of(last)? {
+        _ if is_constraint(owner_of_last) => {
+            Some((instance.to_vec(), constraint_place(owner_of_last)))
+        }
+        PathElement::Index(_) => {
+            let collection = step_map::member_name(owner_of_last)?;
+            Some((instance.to_vec(), Place::Element(collection)))
+        }
+        PathElement::Key(_) | PathElement::SetMember(_) => None,
+    }
+}
+
+fn constraint_place(step: &Step) -> Place {
+    Place::Constraint(ConstraintName::below_owner(vec![step.clone()]))
+}
+
+fn is_constraint(step: &Step) -> bool {
+    step_map::constraint_index(step).is_some() || step_map::braces_constraint_index(step).is_some()
+}
+
 /// The instance whose bindings the node at `at` reads through: a forall
 /// block's constraint's is the block's instance, two steps up; every other
 /// node's is one step up.
@@ -499,11 +539,7 @@ fn instance_of(at: &[Step], node: Node) -> Vec<Step> {
 
 fn is_element_constraint(at: &[Step]) -> bool {
     match at {
-        [.., block, element] => {
-            step_map::element_of(element).is_some()
-                && (step_map::constraint_index(block).is_some()
-                    || step_map::braces_constraint_index(block).is_some())
-        }
+        [.., block, element] => step_map::element_of(element).is_some() && is_constraint(block),
         _ => false,
     }
 }
