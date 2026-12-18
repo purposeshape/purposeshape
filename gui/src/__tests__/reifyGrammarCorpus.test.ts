@@ -982,7 +982,8 @@ describe('reify.grammar snippets — unit expressions and exponent', () => {
  *      both in `_member` explicitly (`type X = Concrete` so a conformer can
  *      satisfy a trait's associated type; `fn f(self) -> T { … }` so it can
  *      override a default-providing associated fn), and
- *      examples/trait_assoc_type_material.ri's `type Material = Steel` is a\n *      committed conformer that
+ *      examples/trait_assoc_type_material.ri's `type Material = Steel` is a
+ *      committed conformer that
  *      needs it. Trait-body-only would leave those files failing.
  */
 describe('reify.grammar snippets — trait and fn declarations', () => {
@@ -991,12 +992,14 @@ describe('reify.grammar snippets — trait and fn declarations', () => {
     expect(countErrorNodes('trait Bolt {}')).toBe(0);
   });
 
-  // Corpus-attested: `trait Measurable {` in examples/m5_combined_all.ri and\n  // examples/m9_integration.ri.
+  // Corpus-attested: `trait Measurable {` in examples/m5_combined_all.ri and
+  // examples/m9_integration.ri.
   it('parses a member-bearing trait `trait Measurable { param mass : Mass }`', () => {
     expect(countErrorNodes('trait Measurable { param mass : Mass }')).toBe(0);
   });
 
-  // Corpus-attested: the `trait Measurable` declaration in\n  // examples/m9_trait_conformance.ri — a trait body carries
+  // Corpus-attested: the `trait Measurable` declaration in
+  // examples/m9_trait_conformance.ri — a trait body carries
   // the same member forms a structure body does.
   it('parses a trait body with param, let and constraint members', () => {
     expect(
@@ -1255,19 +1258,22 @@ describe('reify.grammar snippets — lambdas and @ selectors', () => {
     expect(names).toContain('BinaryExpression');
   });
 
-  // Corpus-attested verbatim: examples/fields/fn_field.ri\n  // (`let doubled_at_3 = sample(fn_field(|p| 2.0 * p), 3.0)`).
+  // Corpus-attested verbatim: examples/fields/fn_field.ri
+  // (`let doubled_at_3 = sample(fn_field(|p| 2.0 * p), 3.0)`).
   it('parses a lambda as a call argument `sample(fn_field(|p| 2.0 * p), 3.0)`', () => {
     expect(countErrorNodes('structure def F { let d = sample(fn_field(|p| 2.0 * p), 3.0) }')).toBe(
       0,
     );
   });
 
-  // Corpus-attested: examples/generate_bolt_circle.ri\n  // (`generate(bolt_count, |i|` and `generate(0, |i| i)`).
+  // Corpus-attested: examples/generate_bolt_circle.ri
+  // (`generate(bolt_count, |i|` and `generate(0, |i| i)`).
   it('parses a lambda in the trailing argument position `generate(n, |i| i * 2mm)`', () => {
     expect(countErrorNodes('structure def F { let ps = generate(n, |i| i * 2mm) }')).toBe(0);
   });
 
-  // Corpus-attested: examples/generate_bolt_circle.ri's\n  // `let positions = generate(bolt_count, |i|` — the body spans
+  // Corpus-attested: examples/generate_bolt_circle.ri's
+  // `let positions = generate(bolt_count, |i|` — the body spans
   // lines, which is the shape that proves the body extends as far right (and
   // as far down) as it can rather than stopping at the first newline.
   it('parses a lambda whose body spans several lines', () => {
