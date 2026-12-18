@@ -133,8 +133,8 @@ impl Sigma<'_> {
     /// for a fixed arity, which names no parameters.
     #[cfg_attr(
         not(test),
-        expect(dead_code, reason = "read by the instantiation-site binder")
-    )] // debt: task 9359
+        expect(dead_code, reason = "read by the one resolver's parameter lookup")
+    )] // debt: task 9364
     pub(crate) fn get(&self, param: &str) -> Option<&Type> {
         match self.arity {
             TypeArity::Declared(params) => params
@@ -162,8 +162,8 @@ impl Sigma<'_> {
     /// included. An unbound placeholder is a `TypeParam`, so it is not concrete.
     #[cfg_attr(
         not(test),
-        expect(dead_code, reason = "read by the instantiation-site binder")
-    )] // debt: task 9359
+        expect(dead_code, reason = "read by the monomorph instantiation pass")
+    )] // debt: task 9360
     pub(crate) fn is_concrete(&self) -> bool {
         !self.args.iter().any(|arg| {
             arg.any_descendant(&|t: &Type| matches!(t, Type::TypeParam(_) | Type::ScalarParam(_)))
