@@ -2103,16 +2103,7 @@ impl<'a> Lowering<'a> {
                 let unit = self.node_text(unit_node).to_string();
                 Some(PragmaValue::Quantity { value, unit })
             }
-            "string_literal" => {
-                let raw = self.node_text(node);
-                // Strip the surrounding quotes.
-                let s = raw
-                    .strip_prefix('"')
-                    .and_then(|s| s.strip_suffix('"'))
-                    .unwrap_or(raw)
-                    .to_string();
-                Some(PragmaValue::String(s))
-            }
+            "string_literal" => Some(PragmaValue::String(self.string_literal_value(node))),
             "bool_literal" => match self.node_text(node) {
                 "true" => Some(PragmaValue::Bool(true)),
                 "false" => Some(PragmaValue::Bool(false)),
@@ -2996,23 +2987,9 @@ impl<'a> Lowering<'a> {
                         Some(n) => n,
                         None => continue, // same rationale as the `key` arm above
                     };
-                    // Unquote the key string_literal.
-                    // Reuses the strip-quotes pattern from lower_pragma_value (~lines 1224-1231).
-                    //
-                    // NOTE: escape sequences (e.g. `"in\"take"`, `"a\nb"`) are NOT
-                    // decoded — the raw text between the outer quotes is stored as-is.
-                    // This is intentional for v1 (keys are expected to be plain
-                    // identifier-like strings with no escapes).  If/when a shared
-                    // string-literal unescape helper is introduced, both this site and
-                    // lower_pragma_value should route through it; the downstream
-                    // E_DUP_MEMBER_KEY / key-comparison work (PRD tasks β/γ) must also
-                    // handle escape-decoded vs raw equality.
-                    let raw_key = self.node_text(key_node);
-                    let key = raw_key
-                        .strip_prefix('"')
-                        .and_then(|s| s.strip_suffix('"'))
-                        .unwrap_or(raw_key)
-                        .to_string();
+                    // The key is a string_literal, decoded at the boundary exactly as a
+                    // `vs["k"]` index expression is through `lower_expr`.
+                    let key = self.string_literal_value(key_node);
                     // The override body is a specialization_body too: its members
                     // become `overrides`, and its `param = value` assignments this
                     // entry's `param_overrides` (task 3931 γ), exactly as on the
@@ -3961,13 +3938,7 @@ impl<'a> Lowering<'a> {
                 let value_node = child.child_by_field_name("value");
                 if let (Some(k), Some(v)) = (key_node, value_node) {
                     let key = self.node_text(k).to_string();
-                    let raw = self.node_text(v);
-                    // Strip outer quotes safely
-                    let value = raw
-                        .strip_prefix('"')
-                        .and_then(|s| s.strip_suffix('"'))
-                        .unwrap_or(raw)
-                        .to_string();
+                    let value = self.string_literal_value(v);
                     entries.push((key, value));
                 }
             }
