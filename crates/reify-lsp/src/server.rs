@@ -256,10 +256,11 @@ impl ReifyLanguageServer {
     /// runs under that same lock: whatever it takes from the state (workspace
     /// roots, open buffers, document versions) describes the same instant as
     /// the document text. `work` receives the document itself, so its parse
-    /// (the per-document cache, filled by the first request after an edit; see
-    /// [`DocumentState::parsed_module`]) and everything computed from it run
-    /// inside the placement, never inline on the async executor. It also gets
-    /// `uri` back, for producers that name the document in their results.
+    /// and analysis (the per-version caches, which the edit's own diagnostics
+    /// pass normally fills and a request fills only if it gets there first;
+    /// see [`DocumentState::parsed_module`]) and everything computed from them
+    /// run inside the placement, never inline on the async executor. It also
+    /// gets `uri` back, for producers that name the document in their results.
     async fn on_document_with<E: Send + 'static, T: Send + 'static>(
         &self,
         uri: Url,

@@ -54,8 +54,11 @@ pub(crate) fn new_engine(mode: EngineMode) -> reify_eval::Engine {
 /// One document as [`analyse`] reads it: its text, its parse, the file it
 /// lives in (none for an `untitled:` buffer) and the cfg it compiles under.
 ///
-/// Built from the document's URI, so the text, the parse and the entry path
-/// describe one document and cannot disagree.
+/// The entry path is derived from the document's URI. [`DocumentInput::parse`]
+/// parses the text here, so the text and the parse describe one document.
+/// `with_parse`, this crate's door for a parse it already holds (the
+/// per-version cache), takes the two separately: its caller vouches that the
+/// parse is the text's, and only their module path is checked.
 pub struct DocumentInput<'a> {
     text: &'a str,
     entry_path: Option<PathBuf>,
@@ -71,7 +74,10 @@ impl<'a> DocumentInput<'a> {
 
     /// The document at `uri` whose text is `text` and whose parse is `parsed`,
     /// as a per-version parse cache hands it over.
-    pub fn with_parse(
+    ///
+    /// The caller vouches that `parsed` is the parse of `text`; a debug build
+    /// checks only that it carries the document's module path.
+    pub(crate) fn with_parse(
         text: &'a str,
         uri: &Url,
         parsed: Arc<ParsedModule>,

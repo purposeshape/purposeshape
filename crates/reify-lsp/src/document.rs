@@ -94,9 +94,14 @@ impl DocumentState {
     /// The lock is held across the parse on purpose: concurrent callers for
     /// this version wait for the one in-flight parse and share its `Arc`
     /// (single-flight) rather than parsing again. A cold call can therefore
-    /// block its thread for up to one parse, so callers invoke it inside their
+    /// block its thread for up to one parse, so request handlers invoke it
+    /// inside their
     /// [`BlockingWorkPlacement`](crate::blocking_work::BlockingWorkPlacement)
-    /// work, never inline on an async executor.
+    /// work, never inline on an async executor. The one sanctioned inline
+    /// caller is the diagnostics pass, which `did_open` and `did_change` run
+    /// on their own task so edits cannot reorder (rationale:
+    /// `crate::server::ReifyLanguageServer::evaluate_and_forward_logs`, PRD
+    /// tooling-front-end §12 Q2).
     pub fn parsed_module(&self) -> Arc<ParsedModule> {
         let mut cache = self.parsed_cache.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(parsed) = cache.as_ref() {
@@ -134,10 +139,15 @@ impl DocumentState {
     ///
     /// Single-flight like `parsed_module`: concurrent callers for this version
     /// wait for the one in-flight compile and share its `Arc`. A cold call can
-    /// therefore block its thread for one compile, so callers invoke it inside
-    /// their [`BlockingWorkPlacement`](crate::blocking_work::BlockingWorkPlacement)
-    /// work, never inline on an async executor. The check is not run here:
-    /// [`Analysis::check`] builds it on a view's first ask.
+    /// therefore block its thread for one compile, so request handlers invoke
+    /// it inside their
+    /// [`BlockingWorkPlacement`](crate::blocking_work::BlockingWorkPlacement)
+    /// work, never inline on an async executor. The one sanctioned inline
+    /// caller is the diagnostics pass, as for `parsed_module` (rationale:
+    /// `crate::server::ReifyLanguageServer::evaluate_and_forward_logs`); by
+    /// single-flight, that inline call can also wait for a request's
+    /// in-flight compile of the same version, which it then shares. The check
+    /// is not run here: [`Analysis::check`] builds it on a view's first ask.
     pub fn analysis(&self) -> Arc<Analysis> {
         Arc::clone(self.analysis.get_or_init(|| {
             Arc::new(analyse(
