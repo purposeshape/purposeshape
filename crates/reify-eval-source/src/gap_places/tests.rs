@@ -4,57 +4,11 @@
 use std::collections::HashSet;
 use std::path::Path;
 
-use reify_core::{DefinitionName, PathName, Severity};
+use reify_core::Severity;
 
-use crate::member_table::MemberTable;
+use crate::affects_test_support::{accepted, affects, braces_affects, name, place_sources};
+use crate::compile_entry;
 use crate::table_affects::{GapPlace, Source, TableAffects};
-use crate::{SourceOutput, compile_entry};
-
-fn accepted(source: &str) -> SourceOutput {
-    let output = compile_entry(Path::new("places.ri"), source)
-        .unwrap_or_else(|refusal| panic!("the source was refused: {refusal:?}\n{source}"));
-    let errors: Vec<_> = output
-        .diagnostics
-        .iter()
-        .filter(|d| d.severity == Severity::Error)
-        .collect();
-    assert!(
-        errors.is_empty(),
-        "the source has errors: {errors:#?}\n{source}"
-    );
-    output
-}
-
-fn name(text: &str) -> PathName {
-    PathName::new(text).expect("an identifier")
-}
-
-fn table<'o>(output: &'o SourceOutput, definition: &str) -> &'o MemberTable {
-    &output
-        .definitions
-        .get(&DefinitionName::new(None, name(definition)))
-        .unwrap_or_else(|| panic!("the source defines `{definition}`"))
-        .members
-}
-
-fn affects<'o>(output: &'o SourceOutput, definition: &str) -> &'o TableAffects {
-    &table(output, definition).reads().affects
-}
-
-/// The braces table of the sub `sub` of `definition`.
-fn braces_affects<'o>(output: &'o SourceOutput, definition: &str, sub: &str) -> &'o TableAffects {
-    let sub = name(sub);
-    let member = table(output, definition)
-        .iter()
-        .find(|member| member.name.as_ref() == Some(&sub))
-        .unwrap_or_else(|| panic!("`{definition}` declares `{}`", sub.as_str()));
-    &member
-        .braces
-        .as_ref()
-        .expect("the sub is written with braces")
-        .reads()
-        .affects
-}
 
 fn member(text: &str) -> GapPlace {
     GapPlace::Member(name(text))
@@ -67,8 +21,7 @@ fn element(text: &str) -> GapPlace {
 /// The sources `affects` lists for `place`, as a set; panics, naming the
 /// places it does list, where it lists none.
 fn sources_of(affects: &TableAffects, place: &GapPlace) -> HashSet<Source> {
-    affects
-        .place(place)
+    place_sources(affects, place)
         .unwrap_or_else(|| {
             let listed: Vec<_> = affects.places.iter().map(|held| &held.place).collect();
             panic!("the table lists no place {place:?}; it lists {listed:#?}")
@@ -198,7 +151,7 @@ fn a_braces_table_lists_its_constraints_places() {
     expected.insert(Source::Writer(name("s")));
     assert_eq!(sources_of(braces, &GapPlace::Constraint(0)), expected);
     assert!(
-        braces.place(&GapPlace::Constraint(1)).is_none(),
+        place_sources(braces, &GapPlace::Constraint(1)).is_none(),
         "the braces write one constraint: {:#?}",
         braces.places
     );

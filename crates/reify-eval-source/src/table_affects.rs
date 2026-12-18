@@ -70,14 +70,6 @@ impl TableAffects {
             .map(|held| &held.reach)
     }
 
-    /// The sources that can affect `place`, where the table lists it.
-    pub fn place(&self, place: &GapPlace) -> Option<&[Source]> {
-        self.places
-            .iter()
-            .find(|held| &held.place == place)
-            .map(|held| held.sources.as_slice())
-    }
-
     /// The sources that can affect the guard numbered `index`.
     pub fn guard(&self, index: u64) -> Option<&[Source]> {
         self.guards

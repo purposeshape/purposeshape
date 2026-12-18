@@ -460,9 +460,25 @@ impl<'d> AffectClosures<'d> {
     /// What can affect the named member `name` of `definition`: its value
     /// and whether it is present; a sub's or a collection's, whether it
     /// exists and its count.
+    ///
+    /// # Panics
+    ///
+    /// If the settled closures hold no value closure for `name`: every
+    /// named member of a definition the pass settled has one, since
+    /// `closures_of_new` walks the same table, so its absence is a defect
+    /// of the pass, and an empty set would answer that nothing can affect
+    /// the member. An absent presence closure is an unguarded, uncounted
+    /// member, which nothing but its value can make absent.
     pub(crate) fn member_sources(&self, definition: &Definition, name: &PathName) -> Sources {
         let closures = self.closures(&definition.name);
-        let mut sources = closures.members.get(name).cloned().unwrap_or_default();
+        let mut sources = closures.members.get(name).cloned().unwrap_or_else(|| {
+            panic!(
+                "the settled closures of `{:?}` hold no closure for its member `{}`: every \
+                 named member of a settled definition has one",
+                definition.name,
+                name.as_str()
+            )
+        });
         sources.extend(closures.presence.get(name).into_iter().flatten().cloned());
         sources
     }

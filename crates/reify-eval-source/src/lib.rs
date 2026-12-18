@@ -9,6 +9,8 @@
 
 mod affect_closures;
 mod affect_sources;
+#[cfg(test)]
+mod affects_test_support;
 mod applied_constraint;
 mod argument_names;
 mod argument_reads;

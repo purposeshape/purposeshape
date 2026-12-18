@@ -1,63 +1,12 @@
 //! What each source of a table can affect, at the instance's own level and
 //! one level below (PRD 5.3 item 1), on the corpus's models.
 
-use std::path::Path;
+use reify_core::{AutoAnchor, AutoSite, AutoSiteSegment, CallChain, PathName, PathStep};
 
-use reify_core::{
-    AutoAnchor, AutoSite, AutoSiteSegment, CallChain, DefinitionName, PathName, PathStep, Severity,
-};
-
-use crate::member_table::MemberTable;
+use crate::affects_test_support::{accepted, affects, braces_affects, name, table};
 use crate::table_affects::{
     ArgumentReads, InputsReached, Reach, Reached, Source, TableAffects, WrittenValue,
 };
-use crate::{SourceOutput, compile_entry};
-
-fn accepted(source: &str) -> SourceOutput {
-    let output = compile_entry(Path::new("affects.ri"), source)
-        .unwrap_or_else(|refusal| panic!("the source was refused: {refusal:?}\n{source}"));
-    let errors: Vec<_> = output
-        .diagnostics
-        .iter()
-        .filter(|d| d.severity == Severity::Error)
-        .collect();
-    assert!(
-        errors.is_empty(),
-        "the source has errors: {errors:#?}\n{source}"
-    );
-    output
-}
-
-fn name(text: &str) -> PathName {
-    PathName::new(text).expect("an identifier")
-}
-
-fn table<'o>(output: &'o SourceOutput, definition: &str) -> &'o MemberTable {
-    &output
-        .definitions
-        .get(&DefinitionName::new(None, name(definition)))
-        .unwrap_or_else(|| panic!("the source defines `{definition}`"))
-        .members
-}
-
-fn affects<'o>(output: &'o SourceOutput, definition: &str) -> &'o TableAffects {
-    &table(output, definition).reads().affects
-}
-
-/// The braces table of the sub `sub` of `definition`.
-fn braces_affects<'o>(output: &'o SourceOutput, definition: &str, sub: &str) -> &'o TableAffects {
-    let sub = name(sub);
-    let member = table(output, definition)
-        .iter()
-        .find(|member| member.name.as_ref() == Some(&sub))
-        .unwrap_or_else(|| panic!("`{definition}` declares `{}`", sub.as_str()));
-    &member
-        .braces
-        .as_ref()
-        .expect("the sub is written with braces")
-        .reads()
-        .affects
-}
 
 fn member(text: &str) -> Source {
     Source::Member(name(text))
