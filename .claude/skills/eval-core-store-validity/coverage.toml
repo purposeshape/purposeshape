@@ -109,7 +109,7 @@ what = '''
 
 [[file]]
 path = 'crates/reify-eval-core/src/finish.rs'
-blob = '5e715f755e0ac1bb0ac14e164b202de66141f012'
+blob = 'a0a5fc82b2cb38bd8a6110e40d906a9fbb68d19f'
 what = '''
 `filed`, with what a view-opener's views read outside them, and since #10576
 the members of its record as the places they are at (`Trials`), beside its
@@ -201,7 +201,7 @@ walks judge them, P9)'''
 
 [[file]]
 path = 'crates/reify-eval-core/src/requests.rs'
-blob = '19b2b8ba5673faac3558a0bfa7cd1164d4033bd5'
+blob = 'e1810e6bab94926add90e4791c967d664aa59a4c'
 what = '''
 what is kept: a request's demand, as `evaluate` sets it and
 `Requests::replace_demand` replaces it; since #11524 its mutators also put the
@@ -216,7 +216,7 @@ what = '''
 
 [[file]]
 path = 'crates/reify-eval-core/src/executor.rs'
-blob = '2876157220cfce4d385b12b48d3a57727632841d'
+blob = '53fdc19a7a4c6588a59883ef613c24185f2cc5f5'
 what = '''
 `step_lookup`, `follow` (a record reached in a view decides as the node's body
 would on opening its first view there, `serve::view_read::opens`: `defer` or
@@ -235,7 +235,10 @@ it (`drop_work_if_unwanted`), the kinds `work` gives `recorder::answered`,
 demand's paths for `evaluate` and `replace_demand`; since #11524 `end` and
 `replace_demand` drop by `drop_unawaited_work`, which withdraws the work no
 demanded path waits on from `loose`, at the events and of the nodes where
-`drop_unwanted_work` did), `recheck`,
+`drop_unwanted_work` did; since #11524's review, with debug assertions on,
+`check_loose` and `check_wanted_marks` panic where `loose` or the wanted
+roots disagree with the work in progress or the requests, moving no counter
+and keeping nothing), `recheck`,
 `step_confirmer`, `answer_again`, `walk_on_snapshot`, which drive `Confirming`;
 `redeclare`, `take_up_declared`, `recheck_as_declared`, and the
 `Stepped::Declares` arm of `step_confirmer` and the
