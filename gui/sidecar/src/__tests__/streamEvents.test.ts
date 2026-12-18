@@ -1,10 +1,11 @@
 import { describe, it, expect } from 'vitest';
 import { initialStreamState, mapStreamEvent } from '../streamEvents.js';
 import type { OutboundMessage } from '../types.js';
-import { MCP_TOOL_ROUND_TRIP, readClaudeStreamFixture } from './claudeStreamFixture.js';
+import { REIFY_DEBUG_TOOL_PREFIX } from '../tool-surface.js';
+import { MCP_TOOL_ROUND_TRIP, readClaudeStreamFixture, toolRoundTripRecords } from './claudeStreamFixture.js';
 
-function fold(events: unknown[]) {
-  let state = initialStreamState('inv-1');
+function fold(events: unknown[], startState = initialStreamState('inv-1')) {
+  let state = startState;
   const outputs: OutboundMessage[] = [];
   for (const event of events) {
     const step = mapStreamEvent(event, state);
@@ -129,18 +130,14 @@ describe('mapStreamEvent: tool blocks', () => {
 
   it("maps a user event's tool_result with no turn-boundary notice, keeping the turn's text offset", () => {
     const { state: registered } = fold([assistant([toolUse('toolu_1', 'reify_x')], 'msg_0')]);
-    const events = [
-      assistant([text('Hel')], 'msg_1'),
-      user([toolResultBlock('toolu_1', 'r')]),
-      assistant([text('Hello')], 'msg_1'),
-    ];
-    const outputs: OutboundMessage[] = [];
-    let state = registered;
-    for (const event of events) {
-      const step = mapStreamEvent(event, state);
-      outputs.push(...step.outputs);
-      state = step.state;
-    }
+    const { outputs } = fold(
+      [
+        assistant([text('Hel')], 'msg_1'),
+        user([toolResultBlock('toolu_1', 'r')]),
+        assistant([text('Hello')], 'msg_1'),
+      ],
+      registered,
+    );
     expect(outputs.filter((o) => o.type === 'notice')).toEqual([]);
     expect(outputs.filter((o) => o.type === 'text_delta')).toEqual([textDelta('Hel'), textDelta('lo')]);
     expect(outputs.filter((o) => o.type === 'tool_result')).toEqual([
@@ -162,31 +159,18 @@ describe('mapStreamEvent: tool blocks', () => {
 
 describe('mapStreamEvent: the CLI-shaped tool round trip', () => {
   it('maps the tool_use and the tool_result its user event carries, then the final text', async () => {
-    const events = (await readClaudeStreamFixture(MCP_TOOL_ROUND_TRIP)).map((line) => JSON.parse(line));
-    const fixtureResult = events.find((event) => event.type === 'user').message.content[0].content;
+    const lines = await readClaudeStreamFixture(MCP_TOOL_ROUND_TRIP);
+    const { toolUse, toolResultContent, finalText } = toolRoundTripRecords(lines);
+    expect(toolUse.name.slice(0, REIFY_DEBUG_TOOL_PREFIX.length)).toBe(REIFY_DEBUG_TOOL_PREFIX);
+    const tool = { tool_name: toolUse.name.slice(REIFY_DEBUG_TOOL_PREFIX.length), tool_server: 'reify-debug' };
 
-    const { outputs } = fold(events);
+    const { outputs } = fold(lines.map((line) => JSON.parse(line)));
 
-    expect(outputs.map((o) => o.type)).toEqual(['tool_call', 'tool_result', 'text_delta']);
-    const [toolCall, toolResult] = outputs as any[];
-    expect(toolResult.tool_name).toBe(toolCall.tool_name);
-    expect(toolResult.result).toBe(fixtureResult);
-    expect(toolResult.id).toBe('inv-1');
-    expect(toolCall).toEqual({
-      type: 'tool_call',
-      id: 'inv-1',
-      tool_use_id: 'toolu_fixture_1',
-      tool_name: 'reify_get_parameters',
-      tool_server: 'reify-debug',
-      tool_input: {},
-    });
-    expect(toolResult).toEqual({
-      type: 'tool_result',
-      id: 'inv-1',
-      tool_name: 'reify_get_parameters',
-      tool_server: 'reify-debug',
-      result: fixtureResult,
-    });
+    expect(outputs).toEqual([
+      { type: 'tool_call', id: 'inv-1', tool_use_id: toolUse.id, ...tool, tool_input: toolUse.input },
+      { type: 'tool_result', id: 'inv-1', ...tool, result: toolResultContent },
+      textDelta(finalText),
+    ]);
   });
 });
 
