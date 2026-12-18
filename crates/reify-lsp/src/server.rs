@@ -1987,29 +1987,37 @@ mod tests {
         );
 
         // Parity lock: the diagnostics the server published for this version
-        // report exactly the constraints the views' check finds violated.
-        let check_violations: Vec<String> = crate::analysis::AnalysisContext::view(doc.analysis())
+        // report exactly the constraints the views' check finds violated. Both
+        // sides go through the production renderer, so a labelled constraint
+        // is covered too, and a published diagnostic counts as a violation
+        // report when its message is the rendering of ANY constraint of the
+        // check: a report for a constraint the check finds satisfied is caught.
+        let view = crate::analysis::AnalysisContext::view(doc.analysis());
+        let constraint_results = &view
             .check_result()
             .expect("a representable document is checked")
-            .constraint_results
+            .constraint_results;
+        let render = crate::diagnostics::constraint_violated_message;
+        let mut check_violations: Vec<String> = constraint_results
             .iter()
             .filter(|entry| entry.satisfaction == reify_ir::Satisfaction::Violated)
-            .map(|entry| format!("constraint {} violated", entry.id))
+            .map(render)
             .collect();
+        check_violations.sort();
         assert_eq!(
             check_violations.len(),
             1,
             "anti-vacuity: the fixture violates exactly one of its two constraints"
         );
+        let any_constraints_report: std::collections::HashSet<String> =
+            constraint_results.iter().map(render).collect();
         let mut published_violations: Vec<String> = {
             let state = server.state().read().await;
             state
                 .last_diagnostics_for(&uri)
                 .expect("didChange published diagnostics")
                 .iter()
-                .filter(|d| {
-                    d.message.starts_with("constraint ") && d.message.ends_with(" violated")
-                })
+                .filter(|d| any_constraints_report.contains(&d.message))
                 .map(|d| d.message.clone())
                 .collect()
         };

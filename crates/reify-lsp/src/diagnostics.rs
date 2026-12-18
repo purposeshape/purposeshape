@@ -743,8 +743,11 @@ fn freshness_diagnostics(
 /// `fea_bearing_constraint_produces_no_false_violation_or_false_pass` (in
 /// `diagnostics/tests.rs`) can assert the *exact* text a false violation would
 /// produce — driven from this same function — instead of a substring that
-/// could silently drift out of sync with the wording here.
-fn constraint_violated_message(entry: &reify_eval::ConstraintCheckEntry) -> String {
+/// could silently drift out of sync with the wording here. `pub(crate)` for
+/// the same reason: the server's parity lock
+/// (`did_change_hover_and_completion_share_one_compile_and_one_check`)
+/// renders the views' violations through it.
+pub(crate) fn constraint_violated_message(entry: &reify_eval::ConstraintCheckEntry) -> String {
     match &entry.label {
         Some(label) => format!("constraint violated: {}", label),
         None => format!("constraint {} violated", entry.id),
