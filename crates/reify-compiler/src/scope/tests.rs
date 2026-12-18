@@ -324,6 +324,90 @@ fn later_unresolved_declaration_renames_the_structure_and_keeps_resolved_facts()
     );
 }
 
+/// (d) A later RESOLVED declaration of the same sub name replaces the member
+/// and port facts wholesale, never merging them: the earlier child's members,
+/// realizations, ports and nested match-arm clusters are all gone.
+#[test]
+fn later_resolved_declaration_replaces_member_and_port_facts_wholesale() {
+    let module = compile_fixture(LEAF_SRC);
+    let leaf = template(&module, "Leaf");
+    let inner = template(&module, "Inner");
+    let resolve = |n: &str| module.templates.iter().find(|t| t.name == n);
+
+    let mut scope = CompilationScope::new("Asm");
+    scope.record_sub("s", "Leaf", Some(leaf), resolve);
+    scope.record_sub("s", "Inner", Some(inner), resolve);
+
+    // What `Inner` alone answers: the replaced record must match it exactly.
+    let mut only_inner = CompilationScope::new("Asm");
+    only_inner.record_sub("s", "Inner", Some(inner), resolve);
+    let expected = only_inner.sub_facts("s").expect("a recorded sub has facts");
+
+    let facts = scope.sub_facts("s").expect("a recorded sub has facts");
+    assert_eq!(facts.structure_name(), "Inner");
+    assert_eq!(facts.member_types(), expected.member_types());
+    assert_eq!(facts.member_types(), Some(&value_cell_types(inner)));
+    assert!(
+        facts.member_type("width").is_none(),
+        "Leaf's member must not survive the redeclaration"
+    );
+    assert!(
+        !facts.has_realization("body"),
+        "Leaf's realization must not survive the redeclaration"
+    );
+    assert_eq!(facts.port_directions(), expected.port_directions());
+    assert!(
+        facts.port_direction("a").is_none(),
+        "Leaf's port must not survive the redeclaration"
+    );
+    assert_eq!(
+        facts.declared_member_names(),
+        expected.declared_member_names()
+    );
+    assert!(
+        facts.match_arm_clusters().is_empty(),
+        "Leaf's nested cluster must not survive the redeclaration: {:?}",
+        facts.match_arm_clusters()
+    );
+}
+
+/// (d) A declaration that supplies members but no ports — a match-arm arm, or
+/// a cross-crate writer through `record_sub_members` — replaces the member
+/// facts and leaves the ports already recorded untouched.
+#[test]
+fn later_member_only_declaration_replaces_members_and_keeps_recorded_ports() {
+    let module = compile_fixture(ARM_LEAVES_SRC);
+    let in_leaf = template(&module, "InLeaf");
+    let mut scope = CompilationScope::new("Asm");
+    scope.record_sub("s", "InLeaf", Some(in_leaf), |n| {
+        module.templates.iter().find(|t| t.name == n)
+    });
+    let ports_before = scope
+        .sub_facts("s")
+        .and_then(|f| f.port_directions())
+        .cloned()
+        .expect("a resolved plain sub records its ports");
+    let declared_before = scope
+        .sub_facts("s")
+        .and_then(|f| f.declared_member_names())
+        .cloned()
+        .expect("a resolved plain sub records its declared names");
+
+    let replacement = BTreeMap::from([("x".to_owned(), Type::length())]);
+    scope.record_sub_members(
+        "s",
+        "Other",
+        Some(ResolvedSub::new(replacement.clone(), BTreeSet::new())),
+    );
+
+    let facts = scope.sub_facts("s").expect("a recorded sub has facts");
+    assert_eq!(facts.structure_name(), "Other");
+    assert_eq!(facts.member_types(), Some(&replacement));
+    assert_eq!(facts.port_directions(), Some(&ports_before));
+    assert_eq!(facts.port_direction("p"), Some(PortDirection::In));
+    assert_eq!(facts.declared_member_names(), Some(&declared_before));
+}
+
 const LEAF_SRC: &str = r#"
 enum Mode { Fast, Slow }
 trait T { param d : Length }
