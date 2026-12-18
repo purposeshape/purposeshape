@@ -564,3 +564,83 @@ impl fmt::Display for Mismatch {
         }
     }
 }
+
+mod tests {
+    use super::super::accepted_trial::{Unaccepted, Which};
+    use super::super::design::{ModelPath, path, step};
+    use super::Mismatch;
+    use crate::probe::Sight;
+
+    /// The place `name` under the root r.
+    fn at(name: &str) -> ModelPath {
+        path("r", [step(name)])
+    }
+
+    /// An accepted-trial mismatch after event `event` on snapshot
+    /// `snapshot`: the solve at `solve` read `place`, failed `which`, saw
+    /// `saw` and the snapshot answers `answer`.
+    fn accepted(
+        (event, snapshot): (usize, usize),
+        (solve, place): (&str, &str),
+        which: Which,
+        (saw, answer): (i64, i64),
+    ) -> Mismatch {
+        Mismatch::AcceptedTrial {
+            event,
+            snapshot,
+            unaccepted: Box::new(Unaccepted {
+                solve: at(solve),
+                place: at(place),
+                which,
+                saw: Sight::Int(saw),
+                answer: Sight::Int(answer),
+            }),
+        }
+    }
+
+    #[test]
+    fn an_accepted_trial_mismatch_is_alike_only_with_one_of_the_same_solve_place_check_and_values()
+    {
+        let seen = accepted((46, 19), ("solve", "k"), Which::AnswerAsSeen, (0, 1));
+        let shrunk = accepted((2, 1), ("solve", "k"), Which::AnswerAsSeen, (0, 1));
+        assert!(seen.alike(&shrunk), "shrinking drops events");
+        let drifted = accepted((1, 1), ("solve", "k"), Which::AnswerAsSeen, (8, 0));
+        assert!(
+            !seen.alike(&drifted),
+            "seed 4's printed case drifted from saw 0, answers 1 to saw 8, answers 0"
+        );
+        let answered = accepted((46, 19), ("solve", "k"), Which::AnswerAsSeen, (0, 2));
+        assert!(!seen.alike(&answered));
+        let place = accepted((46, 19), ("solve", "n"), Which::AnswerAsSeen, (0, 1));
+        assert!(!seen.alike(&place));
+        let solve = accepted((46, 19), ("other", "k"), Which::AnswerAsSeen, (0, 1));
+        assert!(!seen.alike(&solve));
+        let which = accepted((46, 19), ("solve", "k"), Which::ConstraintHolds, (0, 1));
+        assert!(!seen.alike(&which));
+        let unanswered = Mismatch::Unanswered {
+            event: 46,
+            snapshot: 19,
+            path: at("k"),
+        };
+        assert!(!seen.alike(&unanswered));
+    }
+
+    #[test]
+    fn a_mismatch_of_another_kind_is_alike_with_any_of_its_kind() {
+        let unanswered = |event, snapshot, name| Mismatch::Unanswered {
+            event,
+            snapshot,
+            path: at(name),
+        };
+        let seen = unanswered(46, 19, "k");
+        assert!(seen.alike(&unanswered(2, 1, "n")));
+        let kernel = Mismatch::Kernel {
+            event: 46,
+            live: 1,
+            stored: 0,
+        };
+        assert!(!seen.alike(&kernel));
+        let accepted = accepted((46, 19), ("solve", "k"), Which::AnswerAsSeen, (0, 1));
+        assert!(!seen.alike(&accepted));
+    }
+}

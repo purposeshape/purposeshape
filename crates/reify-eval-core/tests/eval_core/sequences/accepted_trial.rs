@@ -654,4 +654,44 @@ mod tests {
             );
         }
     }
+
+    /// The design the gate printed for seed 4 once the accepted-trial
+    /// check met it (esc-11251-7, logs/g0-seed4.log), restated under r: n
+    /// is a solved int bound only to the solve, with no part binding; k is
+    /// a cell over n; the warm-started solve of n over k is offered 8 under
+    /// one constraint. Its solved part does not give back what the trial
+    /// supposed, and the check fails on it (ruling 3, "Shrinker keeps the
+    /// read").
+    #[test]
+    fn a_solved_part_that_does_not_give_back_the_supposed_value_still_fails_check_ii() {
+        let n = decl(
+            ToyKind::Solved(PartType::Int),
+            [("solve", read(&["solve"]))],
+        );
+        let inputs = r(
+            [
+                (
+                    "solve",
+                    warm_solve(input("problem"), [read(&["n"])], [read(&["k"])]),
+                ),
+                ("n", n),
+                ("k", cell([read(&["n"])])),
+            ],
+            [(named("problem"), counts(&[8]))],
+        );
+        let case = Case {
+            inputs,
+            events: vec![evaluate_solve(0)],
+        };
+        let mismatch = session::check(&case, &toy_core)
+            .expect_err("the trial saw k = 8, where n gives back no part");
+        let Mismatch::AcceptedTrial { unaccepted, .. } = mismatch else {
+            panic!("{mismatch}")
+        };
+        assert_eq!(unaccepted.solve, at(&["solve"]));
+        assert_eq!(unaccepted.place, at(&["k"]));
+        assert_eq!(unaccepted.which, Which::AnswerAsSeen);
+        assert_eq!(unaccepted.saw, Sight::Int(8));
+        assert_eq!(unaccepted.answer, Sight::Int(0));
+    }
 }
