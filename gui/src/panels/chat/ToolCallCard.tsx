@@ -7,17 +7,19 @@ export interface ToolCallCardProps {
   toolCall: ToolCallInfo;
 }
 
-function isReadTool(name: string): boolean {
-  return name.startsWith('reify_get');
+/** The MCP server whose tools get reify-specific icons, summaries and diffs. */
+const REIFY_DEBUG_SERVER = 'reify-debug';
+
+/** The tool's name when reify-debug serves it, otherwise null (a built-in or another server's tool). */
+function reifyDebugToolName(toolCall: ToolCallInfo): string | null {
+  return toolCall.toolServer === REIFY_DEBUG_SERVER ? toolCall.toolName : null;
 }
 
-function isWriteTool(name: string): boolean {
-  return name.startsWith('reify_update');
-}
-
-function toolType(name: string): 'read' | 'write' | 'other' {
-  if (isReadTool(name)) return 'read';
-  if (isWriteTool(name)) return 'write';
+function toolType(toolCall: ToolCallInfo): 'read' | 'write' | 'other' {
+  const name = reifyDebugToolName(toolCall);
+  if (name === null) return 'other';
+  if (name.startsWith('reify_get')) return 'read';
+  if (name.startsWith('reify_update')) return 'write';
   return 'other';
 }
 
@@ -40,20 +42,21 @@ function paramSummary(toolInput: Record<string, unknown>): string {
 }
 
 function resultSummary(toolCall: ToolCallInfo): string | null {
-  if (toolCall.toolName === 'reify_update_source') {
+  const name = reifyDebugToolName(toolCall);
+  if (name === 'reify_update_source') {
     return 'View diff';
   }
-  if (toolCall.toolName === 'reify_get_parameters' && Array.isArray(toolCall.result)) {
+  if (name === 'reify_get_parameters' && Array.isArray(toolCall.result)) {
     return `${toolCall.result.length} parameters`;
   }
-  if (toolCall.toolName === 'reify_get_constraints' && Array.isArray(toolCall.result)) {
+  if (name === 'reify_get_constraints' && Array.isArray(toolCall.result)) {
     return `${toolCall.result.length} constraints`;
   }
   return null;
 }
 
 function isSourceUpdateDiff(toolCall: ToolCallInfo): boolean {
-  return toolCall.toolName === 'reify_update_source' && toolCall.status === 'complete';
+  return reifyDebugToolName(toolCall) === 'reify_update_source' && toolCall.status === 'complete';
 }
 
 function extractDiffBefore(toolInput: Record<string, unknown>): string {
@@ -69,7 +72,7 @@ function extractDiffAfter(result: unknown): string {
 
 export const ToolCallCard: Component<ToolCallCardProps> = (props) => {
   const [expanded, setExpanded] = createSignal(false);
-  const type = () => toolType(props.toolCall.toolName);
+  const type = () => toolType(props.toolCall);
   const summary = () => resultSummary(props.toolCall);
 
   return (

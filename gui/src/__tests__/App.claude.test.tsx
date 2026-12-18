@@ -216,8 +216,14 @@ describe('App chat turn id', () => {
 
     const id = wireId!;
     emit('claude-thinking-delta', { id, content: 'Let me look' });
-    emit('claude-tool-call', { id, tool_name: 'reify_update_source', tool_input: { content: 'old' }, tool_use_id: 'tu-1' });
-    emit('claude-tool-result', { id, tool_name: 'reify_update_source', result: 'new' });
+    emit('claude-tool-call', {
+      id,
+      tool_name: 'reify_update_source',
+      tool_server: 'reify-debug',
+      tool_input: { content: 'old' },
+      tool_use_id: 'tu-1',
+    });
+    emit('claude-tool-result', { id, tool_name: 'reify_update_source', tool_server: 'reify-debug', result: 'new' });
     emit('claude-text-delta', { id, content: 'Done.' });
     emit('claude-done', { id });
 
