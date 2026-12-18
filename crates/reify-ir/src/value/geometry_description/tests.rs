@@ -212,15 +212,23 @@ fn the_three_combinations_are_three_descriptions() {
 }
 
 // ── 7. Invariants are refused with an error, never a panic ─────────────────
+//
+// Each refusal is pinned by its structured error, so the test names which
+// invariant fired and which input broke it, never the message's prose.
+
+fn forbidden(builtin: &str, position: usize, kind: &'static str) -> DescriptionError {
+    DescriptionError::ForbiddenInput {
+        builtin: builtin.into(),
+        position,
+        kind,
+    }
+}
 
 #[test]
 fn an_undef_input_is_refused() {
     let err = GeometryDescription::operation("box", vec![mm(40.0), Value::Undef, mm(5.0)])
         .expect_err("an Undef input breaks the description");
-    assert!(
-        err.to_string().contains("Undef"),
-        "names the offending kind: {err}"
-    );
+    assert_eq!(err, forbidden("box", 1, "Undef"));
 }
 
 #[test]
@@ -230,10 +238,7 @@ fn an_undef_inside_a_list_input_is_refused() {
         vec![Value::List(vec![mm(1.0), Value::List(vec![Value::Undef])])],
     )
     .expect_err("a nested Undef breaks the description");
-    assert!(
-        err.to_string().contains("Undef"),
-        "names the offending kind: {err}"
-    );
+    assert_eq!(err, forbidden("polygon", 0, "Undef"));
 }
 
 #[test]
@@ -243,13 +248,21 @@ fn old_engine_references_are_refused_as_inputs() {
         (old_selector(), "Selector"),
         (Value::Feature(FeatureId::realization("B", 0)), "Feature"),
     ] {
-        let err = GeometryDescription::operation("translate", vec![value.clone(), mm(1.0)])
+        let err = GeometryDescription::operation("translate", vec![mm(1.0), value.clone()])
             .expect_err("an old-engine reference breaks the description");
-        assert!(err.to_string().contains(kind), "names {kind}: {err}");
+        assert_eq!(err, forbidden("translate", 1, kind));
 
         let nested = GeometryDescription::operation("union", vec![Value::List(vec![value])])
             .expect_err("a nested old-engine reference breaks the description");
-        assert!(nested.to_string().contains(kind), "names {kind}: {nested}");
+        assert_eq!(nested, forbidden("union", 0, kind));
+    }
+}
+
+#[test]
+fn a_forbidden_input_prints_its_builtin_position_and_kind() {
+    let err = forbidden("translate", 1, "GeometryHandle").to_string();
+    for part in ["`translate`", "input 1", "GeometryHandle"] {
+        assert!(err.contains(part), "names {part}: {err}");
     }
 }
 
@@ -262,23 +275,23 @@ fn old_engine_references_are_refused_in_a_selector_leaf_and_a_placement() {
         vec![Value::Geometry(b.clone()), old_handle()],
     )
     .expect_err("a leaf over an old handle breaks the description");
-    assert!(err.to_string().contains("GeometryHandle"), "{err}");
+    assert_eq!(err, forbidden("face", 1, "GeometryHandle"));
 
     let bad_at = make_transform(
         make_orientation_identity(),
         Value::Vector(vec![Value::Undef]),
     );
     let err = GeometryDescription::placed(bad_at, b).expect_err("an Undef in `at` is refused");
-    assert!(err.to_string().contains("Undef"), "{err}");
+    assert_eq!(err, forbidden("placed", 0, "Undef"));
 }
 
 #[test]
 fn a_placement_needs_a_transform() {
     let err = GeometryDescription::placed(make_vector3_length(), a_box(1.0, 1.0, 1.0))
         .expect_err("a Vector is not a placement");
-    assert!(
-        err.to_string().contains("Vector"),
-        "names the offending kind: {err}"
+    assert_eq!(
+        err,
+        DescriptionError::PlacementNotTransform { kind: "Vector" }
     );
 }
 
@@ -286,25 +299,32 @@ fn a_placement_needs_a_transform() {
 fn a_placement_needs_a_shape_operand() {
     let sel = faces_of(&a_box(1.0, 1.0, 1.0));
     let err = GeometryDescription::placed(shift(1.0), sel).expect_err("a selector is not placed");
-    assert!(
-        err.to_string().contains("FaceSelector"),
-        "names the operand's kind: {err}"
+    assert_eq!(
+        err,
+        DescriptionError::PlacedSelector {
+            kind: SelectorKind::Face
+        }
     );
 }
 
 #[test]
 fn a_selector_leaf_needs_a_shape_first_input() {
+    let leaf_without_shape = |builtin: &str, found: String| DescriptionError::LeafWithoutShape {
+        builtin: builtin.into(),
+        found,
+    };
+
     let not_a_description =
         GeometryDescription::selector_leaf(SelectorKind::Face, "faces", vec![mm(1.0)])
             .expect_err("a number is not a shape");
-    assert!(
-        not_a_description.to_string().contains("Scalar"),
-        "{not_a_description}"
+    assert_eq!(
+        not_a_description,
+        leaf_without_shape("faces", "Scalar".into())
     );
 
     let none = GeometryDescription::selector_leaf(SelectorKind::Face, "faces", vec![])
         .expect_err("a leaf with no inputs selects from nothing");
-    assert!(!none.to_string().is_empty());
+    assert_eq!(none, leaf_without_shape("faces", "no input".into()));
 
     let a_selector = faces_of(&a_box(1.0, 1.0, 1.0));
     let over_selector = GeometryDescription::selector_leaf(
@@ -313,9 +333,9 @@ fn a_selector_leaf_needs_a_shape_first_input() {
         vec![Value::Geometry(a_selector)],
     )
     .expect_err("a selector is not a shape");
-    assert!(
-        over_selector.to_string().contains("FaceSelector"),
-        "{over_selector}"
+    assert_eq!(
+        over_selector,
+        leaf_without_shape("edges", SelectorKind::Face.to_string())
     );
 }
 
@@ -327,10 +347,13 @@ fn a_composition_refuses_mixed_kinds() {
         vec![faces_of(&b), edges_of(&b)],
     )
     .expect_err("Face and Edge do not compose");
-    let text = err.to_string();
-    assert!(
-        text.contains("FaceSelector") && text.contains("EdgeSelector"),
-        "{text}"
+    assert_eq!(
+        err,
+        DescriptionError::CompositionMixedKinds {
+            combination: SelectorCombination::Union,
+            first: SelectorKind::Face,
+            other: SelectorKind::Edge,
+        }
     );
 }
 
@@ -342,19 +365,32 @@ fn a_composition_refuses_a_shape_operand() {
         vec![faces_of(&b), b.clone()],
     )
     .expect_err("a shape is not a selector operand");
-    assert!(err.to_string().contains("shape"), "{err}");
+    assert_eq!(
+        err,
+        DescriptionError::CompositionShapeOperand {
+            combination: SelectorCombination::Intersection,
+            position: 1,
+        }
+    );
 }
 
 #[test]
 fn a_composition_needs_two_operands() {
     let b = a_box(1.0, 1.0, 1.0);
+    let arity = |combination, found| DescriptionError::CompositionArity { combination, found };
     for c in [
         SelectorCombination::Union,
         SelectorCombination::Intersection,
         SelectorCombination::Difference,
     ] {
-        assert!(GeometryDescription::selector_composition(c, vec![]).is_err());
-        assert!(GeometryDescription::selector_composition(c, vec![faces_of(&b)]).is_err());
+        assert_eq!(
+            GeometryDescription::selector_composition(c, vec![]),
+            Err(arity(c, 0))
+        );
+        assert_eq!(
+            GeometryDescription::selector_composition(c, vec![faces_of(&b)]),
+            Err(arity(c, 1))
+        );
     }
     let three = vec![
         faces_of(&b),
@@ -369,9 +405,10 @@ fn a_composition_needs_two_operands() {
         GeometryDescription::selector_composition(SelectorCombination::Intersection, three.clone())
             .is_ok()
     );
-    let err = GeometryDescription::selector_composition(SelectorCombination::Difference, three)
-        .expect_err("a difference has exactly two operands");
-    assert!(err.to_string().contains('3'), "names the count: {err}");
+    assert_eq!(
+        GeometryDescription::selector_composition(SelectorCombination::Difference, three),
+        Err(arity(SelectorCombination::Difference, 3))
+    );
 }
 
 // ── 8. The type a description has ──────────────────────────────────────────
