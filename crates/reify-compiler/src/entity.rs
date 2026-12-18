@@ -836,7 +836,7 @@ pub(crate) fn compile_entity(
             .is_none()
             .then(|| instantiate_constraint_predicates(def, &inst.args))
     };
-    // `query_only_names` is the EXACT set of synthetic `__geoq_<N>` names minted
+    // `query_only_names` is the EXACT set of synthetic `__geoq$<N>` names minted
     // above; empty on the common (no-hoist) path. Realization lowering consults
     // it to set `RealizationDecl::is_query_only` — see that field's docs for why
     // a query-only realization must not displace real product geometry.
@@ -3649,7 +3649,7 @@ pub(crate) fn compile_entity(
                                 // Never the hoist's scaffolding, unlike the sibling
                                 // single-geometry arm below which must consult
                                 // `query_only_names`: `is_hoistable_query_call`
-                                // mints a `__geoq_<N>` let only when its argument
+                                // mints a `__geoq$<N>` let only when its argument
                                 // satisfies `is_geometry_let`, and the geometry-list
                                 // classifier is DISJOINT from that predicate
                                 // (geometry_list.rs, `bare_geometry_call_is_not_a_list_let`).
@@ -3691,10 +3691,10 @@ pub(crate) fn compile_entity(
                             id: RealizationNodeId::new(entity_name, realization_index),
                             name: Some(let_decl.name.clone()),
                             is_aux: let_decl.is_aux,
-                            // task 5345: a hoisted `__geoq_<N>` arg is measurement
-                            // scaffolding, not a body. Keyed off the desugarer's
-                            // exact minted-name set, so a user-authored member that
-                            // happens to share the prefix stays product geometry.
+                            // task 5345: a hoisted `__geoq$<N>` arg is measurement
+                            // scaffolding, not a body. A user-authored member can never
+                            // share a minted name (`$` is not an identifier character),
+                            // and keying off the exact minted set keeps the flag off it.
                             is_query_only: query_only_names.contains(&let_decl.name),
                             list_binding: None,
                             operations: ops,
