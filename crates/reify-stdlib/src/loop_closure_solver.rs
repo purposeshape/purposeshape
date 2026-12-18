@@ -10,7 +10,7 @@
 //! `vals_a: &[JointValue]` / `vals_b_initial: &[JointValue]` instead of the
 //! prior `&[f64]`.  Multi-DOF joints (planar / spherical / cylindrical) can now
 //! participate in closed-chain Newton solves; the Newton state remains a flat
-//! `Vec<f64>` internally, with [`JointKind::storage_width`](crate::loop_closure_value::JointKind::storage_width)
+//! `Vec<f64>` internally, with [`JointKind::storage_width`](reify_ir::JointKind::storage_width)
 //! driving the storage width and a per-iteration `renormalize_quaternion`
 //! projecting Sphere slots back onto S³.  `StartStrategy::WarmStart(Vec<f64>)`
 //! still carries an already-flattened vector (Newton-state coordinates, not
@@ -61,6 +61,8 @@
 //!
 //! See `docs/prds/v0_2/kinematic-constraints.md` §"Loop-closure solver" for the
 //! full design rationale.
+
+use reify_ir::JointKind;
 
 /// Convergence and iteration knobs for [`newton_solve`] / [`solve_loop_closure`].
 ///
@@ -617,7 +619,7 @@ pub fn solve_loop_closure(
 
     // Derive the per-free-joint shape descriptor used for both the Newton
     // state width and the unflatten arithmetic inside the closure.
-    let free_shapes: Vec<crate::loop_closure_value::JointKind> = match free_joint_shapes(chain_b, free_b) {
+    let free_shapes: Vec<JointKind> = match free_joint_shapes(chain_b, free_b) {
         Some(v) => v,
         None => {
             let reason = "free_b joint kind is unknown to JointKind::from_str".to_string();
@@ -684,7 +686,7 @@ pub fn solve_loop_closure(
         let mut cursor = 0;
         for &k in &free_shapes {
             let width = k.storage_width();
-            if matches!(k, crate::loop_closure_value::JointKind::Spherical) {
+            if matches!(k, JointKind::Spherical) {
                 for r in &mut reg[cursor..cursor + width] {
                     *r = SPHERE_TIKHONOV_DAMPING;
                 }
@@ -762,7 +764,7 @@ pub fn solve_loop_closure(
         let mut cursor = 0;
         for &k in &free_shapes_proj {
             let width = k.storage_width();
-            if matches!(k, crate::loop_closure_value::JointKind::Spherical) {
+            if matches!(k, JointKind::Spherical) {
                 let chunk = &mut x[cursor..cursor + width];
                 let norm_sq = chunk.iter().map(|v| v * v).sum::<f64>();
                 if norm_sq > 0.0 {
@@ -808,7 +810,7 @@ const SPHERE_TIKHONOV_DAMPING: f64 = 1e-8;
 pub(crate) fn free_joint_shapes(
     chain_b: &[reify_ir::Value],
     free_b: &[usize],
-) -> Option<Vec<crate::loop_closure_value::JointKind>> {
+) -> Option<Vec<JointKind>> {
     let mut out = Vec::with_capacity(free_b.len());
     for &i in free_b {
         if i >= chain_b.len() {
@@ -822,19 +824,19 @@ pub(crate) fn free_joint_shapes(
             Some(reify_ir::Value::String(s)) => s.as_str(),
             _ => return None,
         };
-        out.push(crate::loop_closure_value::JointKind::from_str(kind)?);
+        out.push(JointKind::from_str(kind)?);
     }
     Some(out)
 }
 
 /// Free DOF a `free_b` joint of `kind` contributes to the over/under-constrained
 /// pre-check in `solve_loop_closure_with_diagnostics`: its
-/// [`JointKind::motion_dof`](crate::loop_closure_value::JointKind::motion_dof)
+/// [`JointKind::motion_dof`](reify_ir::JointKind::motion_dof)
 /// when it is a driving joint, none otherwise (a coupling's motion is its
 /// parent's). Summed across `free_b` it balances against the 6-component loop
 /// residual: `< 6` = over-constrained, `== 6` = well-posed, `> 6` =
 /// under-constrained.
-fn dof_count_for_balance(kind: crate::loop_closure_value::JointKind) -> usize {
+fn dof_count_for_balance(kind: JointKind) -> usize {
     if kind.is_driving() { kind.motion_dof() } else { 0 }
 }
 
