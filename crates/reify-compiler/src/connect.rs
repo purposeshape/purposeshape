@@ -277,8 +277,7 @@ fn names_undefined_port(ctx: &ConnectContext, endpoint: &Endpoint) -> bool {
 /// declared later in the module (#7374), a trait-typed sub and a match-arm
 /// cluster are all declared, whatever their resolution.
 fn names_declared_root(ctx: &ConnectContext, root: &str, may_be_own_port: bool) -> bool {
-    ctx.scope.sub_facts(root).is_some()
-        || (may_be_own_port && ctx.scope.port_names.contains(root))
+    ctx.scope.sub_facts(root).is_some() || (may_be_own_port && ctx.scope.port_names.contains(root))
 }
 
 /// Whether `sub`'s resolved child declares no member named by a one-member

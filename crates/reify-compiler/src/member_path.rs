@@ -559,15 +559,13 @@ fn root_binding(expr: &reify_ast::Expr, scope: &CompilationScope) -> Option<Root
             receiver_path: vec![name.clone()],
         });
     }
-    scope
-        .sub_facts(name.as_str())
-        .map(|facts| RootBinding {
-            ty: Type::StructureRef(facts.structure_name().to_owned()),
-            // `self.X` ≡ `X` (spec §8.6): a bare sub root names the same scoped
-            // entity the `self.`-prefixed form does.
-            scoped_entity: Some(format!("{}.{}", scope.entity_name, name)),
-            receiver_path: vec![name.clone()],
-        })
+    scope.sub_facts(name.as_str()).map(|facts| RootBinding {
+        ty: Type::StructureRef(facts.structure_name().to_owned()),
+        // `self.X` ≡ `X` (spec §8.6): a bare sub root names the same scoped
+        // entity the `self.`-prefixed form does.
+        scoped_entity: Some(format!("{}.{}", scope.entity_name, name)),
+        receiver_path: vec![name.clone()],
+    })
 }
 
 /// The PRD §7 synthesized-member table — members no `TopologyTemplate`

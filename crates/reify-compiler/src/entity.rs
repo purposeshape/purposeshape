@@ -2382,9 +2382,10 @@ pub(crate) fn compile_entity(
                 // the resolved element type recorded in the pre-pass (the sub
                 // record's structure name is `effective_structure_name`, e.g.
                 // "Vent" for `Keyed<Vent>`), falling back to `structure_name`.
-                let element_structure_name = scope
-                    .sub_facts(&sub.name)
-                    .map_or_else(|| sub.structure_name.clone(), |f| f.structure_name().to_owned());
+                let element_structure_name = scope.sub_facts(&sub.name).map_or_else(
+                    || sub.structure_name.clone(),
+                    |f| f.structure_name().to_owned(),
+                );
                 for entry in &sub.keyed_members {
                     if !seen_keyed_overrides.insert(entry.key.as_str()) {
                         continue; // keep-first dedupe (mirrors keyed_members)
