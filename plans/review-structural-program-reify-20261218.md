@@ -45,7 +45,7 @@ being re-measured. The same holds for R312 and R571.
 | 12 | The GUI agent's permission prompts have never fired | "Keep it, owned": "Nothing is removed. The finding is recorded on the held bridge-port task #9076, and whether the agent should ever ask is decided at the session-layer re-read of the GUI programs." The lead had leaned to deleting the chain. |
 | 13 | reify-mcp's server, dispatcher and stdio transport have no host | "Delete the three (Recommended)". This narrows what the record of the 2026-08-26 ruling on task 6665 kept. |
 | 14 | Diagnostic mnemonics are kept twice | "One home". This reverses decision D7 of `docs/prds/v0_6/spec-conformance-suite.md`. The lead had leaned to keeping D7. |
-| 15 | Dated orphan pin files; scans of a test file's own text | "Retire and delete (Recommended)" |
+| 15 | Orphan pin files; scans of a test file's own text | "Retire and delete (Recommended)". The question had described the pin files wrongly as "eight dated test files"; put again with each file named, Leo picked "The seven pins (Recommended)". |
 | 16 | Tasks #8749, #8750, #8751 edit held old-core files with no release on record | "Release the three by name (Recommended)" |
 | 10, follow-up | An FDM zone with no beads at all | "Borrow, and say so (Recommended)" |
 | 2, follow-up | The structured origin for imported-module diagnostics (not a move) | Leo's words: "Add it to the GUI design milestone task". The lead took that to be #10551, the session-layer milestone, which owns the GUI's switch. |
@@ -99,7 +99,7 @@ R53 (task 8807), R312 (task 8363), R571 (the doc now names the two generators th
 | #12460 | R251 | `Lowering::member` dispatches once; numbering returned as a value | #12431 |
 | #12461 | R206 | Move the inline test modules of six reify-stdlib files | #12430 |
 | #12462 | R114 | Carve `occt_wrapper.cpp` into translation units | #12457, #12421 |
-| #12463 | R311, R306, R319 | Split `jcodemunch_client.rs`; a library entry point for the audit CLI's policy; retire the dated orphan pins | #12426 |
+| #12463 | R311, R306, R319 | Split `jcodemunch_client.rs`; a library entry point for the audit CLI's policy; retire the seven orphan pin files | #12426 |
 | #11706 (promoted) | R596 | Move `reify-lsp/src/server.rs`'s inline tests | nothing |
 | #8452 (promoted) | R368 | Measure and split `eigensolve.rs` | nothing |
 | #11575 (promoted) | R340 | Split `reify-test-support/src/mocks.rs`; takes in #12126 | nothing |
@@ -147,9 +147,20 @@ hand parser). The commands' bodies are rewritten when the command line moves to 
 | #11611 | #12461 | the same move for one of the six files |
 | #12126 | #11575 | a part of the same split |
 | #8332 | #12463 | the session-contract tests move with the client's split |
-| #8240, #11605 | #12463 | they only tidied the pin files that #12463 deletes |
+| #8240 | #12463 | it shared one helper across the pin files that #12463 deletes |
 
 ## Corrections found while carrying out the rulings
+
+- Question 15 told Leo that eight dated test files of `reify-audit` restate the `// G-allow:`
+  markers, and that parked tasks #8240 and #11605 only tidied them. In `crates/reify-audit/tests/`
+  four files are dated pins (`new_orphans_2026_05_16`, `_05_30`, `_06_02`, `_06_09`), three more
+  are the same kind of pin without a date (`engine_seam_orphans_g_allow.rs`,
+  `unmasked_orphans_g_allow.rs`, `reify_git_env_g_allow.rs`), and the eighth the finding names
+  (`engine_seam_g_allow_cites_live.rs`) is a different guard. Asked again, Leo picked the seven
+  pins, accepting the loss of the witness that `reify-git-env` is swept by the orphan audit;
+  the eighth file stays. #11605 is mainly a comment fix in
+  `crates/reify-mesh-morph/src/diagnostics.rs`: it was cancelled in error for about 30 minutes
+  and is reopened, parked as before.
 
 - The sitting told Leo that no dark-factory task ported reify task 8624's lane-lock fix. One does:
   dark-factory 14403, already an external dependency of #5616. The curator combined the sitting's
@@ -166,4 +177,5 @@ hand parser). The commands' bodies are rewritten when the command line moves to 
 - #5482 (indexed subs) lists held old-core files and carries neither a hold edge nor a release.
 - #8719's text says it is held on a seam wait whose task (8624) is done.
 - #11598 repoints comments in ten module docs, some in the pin files #12463 deletes; it is not
-  cancelled, and only its rows outside those files remain.
+  cancelled, and only its rows outside those files remain. The same holds for the two pin-file
+  lines of #11605.
