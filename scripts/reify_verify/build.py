@@ -696,9 +696,10 @@ class PlanInputs:
         return self.families.lint and self.decision.run_rust
 
     @property
-    def defers_failure(self) -> bool:
-        """A role that does not fail fast defers each node-lane step's red, as testregion's runner
-        does its passes'."""
+    def node_lane_defers_failure(self) -> bool:
+        """A role that does not fail fast defers each node-lane step's red. Node-lane steps only:
+        the test passes take theirs from testregion's runner (TestRunner.no_fail_fast), derived
+        from the same role_policy.fail_fast."""
         return not self.role_policy.fail_fast
 
 
@@ -816,7 +817,7 @@ def _node_lane_join(inputs: PlanInputs) -> tuple[Step, ...]:
     return (
         Step(
             StepKind.MAIN_SHELL, Phase.GUI_NODE_JOIN, NodeLaneJoin(), None, None,
-            defers_failure=inputs.defers_failure,
+            defers_failure=inputs.node_lane_defers_failure,
         ),
     )
 
@@ -826,7 +827,7 @@ def _node_lane_plain(inputs: PlanInputs) -> tuple[Step, ...]:
     lane = inputs.node_lane
     if lane is None or inputs.lints_rust:
         return ()
-    defers = inputs.defers_failure
+    defers = inputs.node_lane_defers_failure
     return (
         _tool(Phase.GUI_NODE, lane.gui, lane.gui_gate_path, counted_by=lane.counted_by, defers_failure=defers),
         _tool(Phase.GUI_NODE, lane.sidecar, defers_failure=defers),
