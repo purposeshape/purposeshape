@@ -10,8 +10,10 @@
 
 use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap};
+use std::sync::Arc;
 
 use reify_compiler::CompilationScope;
+use reify_core::identity::RealizationNodeId;
 use reify_core::ty::SelectorKind;
 use reify_core::{Diagnostic, DiagnosticCode, Severity, Type, ValueCellId};
 use reify_expr::{
@@ -19,8 +21,8 @@ use reify_expr::{
     eval_expr, eval_expr_or_pending,
 };
 use reify_ir::{
-    CompiledExpr, DescriptionForm, GeometryDescription, SelectorCombination, SelectorQuery,
-    UndefCause, Value, ValueMap,
+    CompiledExpr, DescriptionForm, FieldSourceKind, GeometryDescription, SelectorCombination,
+    SelectorQuery, UndefCause, Value, ValueMap,
 };
 use reify_test_support::builders::std_call;
 
@@ -487,6 +489,132 @@ fn an_undef_argument_is_undef_and_a_pending_one_pending() {
     ));
 }
 
+/// `expr` under the new engine's reader, with an undef-cause sink and a
+/// runtime-diagnostic sink attached; gives what each sink caught.
+fn eval_with_sinks(
+    expr: &CompiledExpr,
+    store: &Store,
+) -> (Evaluated, Vec<UndefCause>, Vec<Diagnostic>) {
+    let diagnostics = RefCell::new(Vec::new());
+    let causes = RefCell::new(Vec::new());
+    let empty = ValueMap::new();
+    let ctx = EvalContext::simple(&empty)
+        .with_runtime_diagnostics(&diagnostics)
+        .with_undef_cause_sink(&causes);
+    let evaluated = eval_expr_or_pending(expr, &ctx, store);
+    (evaluated, causes.into_inner(), diagnostics.into_inner())
+}
+
+/// `expr` is a propagated Undef: `Undef`, with no contract-failure cause and
+/// no op-contract diagnostic.
+fn assert_quiet_undef(expr: &CompiledExpr, store: &Store) {
+    let (evaluated, causes, diagnostics) = eval_with_sinks(expr, store);
+    assert_eq!(evaluated, Evaluated::Value(Value::Undef));
+    assert!(
+        !causes
+            .iter()
+            .any(|c| matches!(c, UndefCause::OpContractFailed { .. })),
+        "a propagated Undef records no contract failure, got {causes:?}"
+    );
+    assert!(
+        !diagnostics
+            .iter()
+            .any(|d| d.code == Some(DiagnosticCode::OpContractViolation)),
+        "a propagated Undef reports no op-contract diagnostic, got {diagnostics:?}"
+    );
+}
+
+/// The old-engine reference the description refuses: a realized handle
+/// naming a definition.
+fn old_handle() -> Value {
+    Value::GeometryHandle {
+        realization_ref: RealizationNodeId::new("B", 0),
+        upstream_values_hash: [0u8; 32],
+        kernel_handle: None,
+    }
+}
+
+/// An argument holding Undef below its top level gets past the strict
+/// top-level short-circuit, yet the call's inputs are not all determined, so
+/// its Undef is propagated, not refused (`push_op_contract_failure`'s
+/// contract): a list element, a cascade of such calls, a field whose lambda
+/// slot is Undef, and an Undef beside an old-engine reference.
+#[test]
+fn an_undef_nested_in_an_argument_is_a_quiet_undef() {
+    let a = Value::Geometry(a_box(40.0, 40.0, 5.0));
+    let store = Store::new()
+        .with(cell("A", "a"), a)
+        .with(cell("A", "b"), Value::Undef)
+        .with(cell("A", "h"), old_handle());
+
+    // (a) A list element.
+    let listed = compile("A", &shape_reads(&["a", "b"]), "union_all([a, b])");
+    assert_quiet_undef(&listed, &store);
+
+    // (b) The cascade: the inner Undef sits in the outer call's list.
+    let cascade = compile(
+        "A",
+        &shape_reads(&["a", "b"]),
+        "union_all([union_all([a, b]), a])",
+    );
+    assert_quiet_undef(&cascade, &store);
+
+    // (c) A field whose lambda slot is Undef (reify-eval's undetermined field).
+    let f = cell("A", "f");
+    let undetermined_field = Value::Field {
+        domain_type: Type::dimensionless_scalar(),
+        codomain_type: Type::dimensionless_scalar(),
+        source: FieldSourceKind::Analytical,
+        lambda: Arc::new(Value::Undef),
+    };
+    let over_field = std_call(
+        "box",
+        vec![
+            CompiledExpr::value_ref(f.clone(), Type::length()),
+            CompiledExpr::literal(mm(5.0), Type::length()),
+            CompiledExpr::literal(mm(5.0), Type::length()),
+        ],
+        Type::dimensionless_scalar(),
+    );
+    assert_quiet_undef(&over_field, &Store::new().with(f, undetermined_field));
+
+    // (d) Inputs not all determined win over an old-engine reference.
+    let beside_handle = compile("A", &shape_reads(&["h", "b"]), "union_all([h, b])");
+    assert_quiet_undef(&beside_handle, &store);
+}
+
+/// The guard on the propagated case: with every input determined, an
+/// old-engine reference is still refused with one coded cause and one error.
+#[test]
+fn an_old_engine_reference_among_determined_inputs_is_still_a_coded_failure() {
+    let store = Store::new()
+        .with(cell("A", "a"), Value::Geometry(a_box(40.0, 40.0, 5.0)))
+        .with(cell("A", "h"), old_handle());
+    let expr = compile("A", &shape_reads(&["a", "h"]), "union_all([a, h])");
+
+    let (evaluated, causes, diagnostics) = eval_with_sinks(&expr, &store);
+    assert_eq!(evaluated, Evaluated::Value(Value::Undef));
+    let failures: Vec<&UndefCause> = causes
+        .iter()
+        .filter(|c| {
+            matches!(
+                c,
+                UndefCause::OpContractFailed {
+                    code: DiagnosticCode::OpContractViolation,
+                    ..
+                }
+            )
+        })
+        .collect();
+    assert_eq!(failures.len(), 1, "got {causes:?}");
+    let coded: Vec<&Diagnostic> = diagnostics
+        .iter()
+        .filter(|d| d.code == Some(DiagnosticCode::OpContractViolation))
+        .collect();
+    assert_eq!(coded.len(), 1, "got {diagnostics:?}");
+    assert_eq!(coded[0].severity, Severity::Error);
+}
+
 // ── 8. A refused tree is a coded failure naming what broke it ───────────────
 
 #[test]
@@ -515,29 +643,19 @@ fn a_mixed_kind_composition_is_a_coded_failure() {
         .with(f, Value::Geometry(face))
         .with(e, Value::Geometry(edge));
 
-    let diagnostics = RefCell::new(Vec::new());
-    let causes = RefCell::new(Vec::new());
-    let empty = ValueMap::new();
-    let ctx = EvalContext::simple(&empty)
-        .with_runtime_diagnostics(&diagnostics)
-        .with_undef_cause_sink(&causes);
-    assert!(matches!(
-        eval_expr_or_pending(&union, &ctx, &store),
-        Evaluated::Value(Value::Undef)
-    ));
+    let (evaluated, causes, diagnostics) = eval_with_sinks(&union, &store);
+    assert!(matches!(evaluated, Evaluated::Value(Value::Undef)));
 
     assert!(
-        causes.borrow().iter().any(|c| matches!(
+        causes.iter().any(|c| matches!(
             c,
             UndefCause::OpContractFailed {
                 code: DiagnosticCode::OpContractViolation,
                 ..
             }
         )),
-        "got {:?}",
-        causes.borrow()
+        "got {causes:?}"
     );
-    let diagnostics = diagnostics.borrow();
     let coded: Vec<&Diagnostic> = diagnostics
         .iter()
         .filter(|d| d.code == Some(DiagnosticCode::OpContractViolation))
