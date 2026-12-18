@@ -7696,3 +7696,6 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+mod ctor_default_tests;
