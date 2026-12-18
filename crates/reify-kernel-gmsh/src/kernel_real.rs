@@ -5,10 +5,10 @@
 //! `GmshKernel::mesh_to_volume(&Mesh, &MeshingOptions, ElementOrderTag) ->
 //! Result<VolumeMesh, GeometryError>` is the typed entry point real callers
 //! (e.g. sibling task #2928's FEA orchestration) use to drive surface→volume
-//! tet meshing. The dispatcher's `Convert{from:Mesh}→VolumeMesh` route lives
-//! at the capability-descriptor layer; trait dispatch through
-//! `GeometryKernel::execute()` continues to error with a descriptive
-//! message that points callers at `mesh_to_volume`.
+//! tet meshing. Production reaches gmsh through the VolumeMeshing capability
+//! (`GeometryKernel::volume_meshing()`, called through `reify_ir::kernel_calls`);
+//! every shape-kernel method (`execute`, `query`, `export`, `tessellate`)
+//! refuses with a message naming that route.
 //!
 //! # Concurrency
 //!
@@ -393,8 +393,9 @@ impl Default for GmshKernel {
 // GeometryKernel trait — execute() / query() / etc. all error
 // ---------------------------------------------------------------------------
 
-const TRAIT_DISPATCH_MSG: &str = "Gmsh trait dispatch through GeometryKernel::execute is not \
-    yet routed for Mesh→VolumeMesh; call `GmshKernel::mesh_to_volume` directly.";
+/// The refusal every shape-kernel method returns: gmsh is not a shape kernel.
+const SERVES_ONLY_VOLUME_MESHING: &str = "Gmsh serves only the VolumeMeshing capability; \
+    reach it through `GeometryKernel::volume_meshing()`.";
 
 /// The [`crate::MeshingOptions`] every `GeometryKernel` volume producer below
 /// meshes with: one gmsh thread (`deterministic: true`), per Leo's ruling D-J
@@ -414,7 +415,9 @@ fn trait_producer_meshing_options() -> crate::MeshingOptions {
 
 impl GeometryKernel for GmshKernel {
     fn execute(&mut self, _op: &GeometryOp) -> Result<GeometryHandle, GeometryError> {
-        Err(GeometryError::OperationFailed(TRAIT_DISPATCH_MSG.into()))
+        Err(GeometryError::OperationFailed(
+            SERVES_ONLY_VOLUME_MESHING.into(),
+        ))
     }
 
     /// Drop every stored volume mesh, keeping `next_id` so an id is never
@@ -431,7 +434,7 @@ impl GeometryKernel for GmshKernel {
     }
 
     fn query(&self, _query: &GeometryQuery) -> Result<Value, QueryError> {
-        Err(QueryError::QueryFailed(TRAIT_DISPATCH_MSG.into()))
+        Err(QueryError::QueryFailed(SERVES_ONLY_VOLUME_MESHING.into()))
     }
 
     fn export(
@@ -440,11 +443,13 @@ impl GeometryKernel for GmshKernel {
         _format: ExportFormat,
         _writer: &mut dyn std::io::Write,
     ) -> Result<(), ExportError> {
-        Err(ExportError::FormatError(TRAIT_DISPATCH_MSG.into()))
+        Err(ExportError::FormatError(SERVES_ONLY_VOLUME_MESHING.into()))
     }
 
     fn tessellate(&self, _handle: GeometryHandleId, _tolerance: f64) -> Result<Mesh, TessError> {
-        Err(TessError::TessellationFailed(TRAIT_DISPATCH_MSG.into()))
+        Err(TessError::TessellationFailed(
+            SERVES_ONLY_VOLUME_MESHING.into(),
+        ))
     }
 
     fn volume_meshing(&self) -> Option<&dyn reify_ir::VolumeMeshing> {
@@ -473,8 +478,8 @@ impl reify_ir::VolumeMeshing for GmshKernel {
     /// Returns the stored clone for a handle previously minted by
     /// [`Self::store_volume_mesh`], or `Err(QueryError::InvalidHandle(handle))`
     /// for any handle this kernel never stored. Unlike gmsh's four core
-    /// `GeometryKernel` methods (which uniformly error via
-    /// `TRAIT_DISPATCH_MSG`), this is a real, store-backed accessor.
+    /// `GeometryKernel` methods (which uniformly refuse with
+    /// `SERVES_ONLY_VOLUME_MESHING`), this is a real, store-backed accessor.
     fn volume_mesh(&self, handle: GeometryHandleId) -> Result<VolumeMesh, QueryError> {
         let store = self
             .volume_mesh_store
