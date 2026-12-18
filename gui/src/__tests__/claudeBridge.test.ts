@@ -545,6 +545,69 @@ describe('subscribeToClaudeEvents', () => {
     });
   });
 
+  it('forwards a claude-tool-call payload\'s tool_server', async () => {
+    const { setup } = captureListener('claude-tool-call');
+    const handler = vi.fn();
+    const listener = await setup(handler);
+
+    listener({
+      payload: { id: 'msg-s', tool_use_id: 'tu-s', tool_name: 'reify_update_source', tool_server: 'reify-debug', tool_input: {} },
+    });
+
+    expect(handler.mock.calls[0][0]).toStrictEqual({
+      type: 'tool_call',
+      id: 'msg-s',
+      tool_use_id: 'tu-s',
+      tool_name: 'reify_update_source',
+      tool_server: 'reify-debug',
+      tool_input: {},
+    });
+  });
+
+  it('forwards a claude-tool-result payload\'s tool_server', async () => {
+    const { setup } = captureListener('claude-tool-result');
+    const handler = vi.fn();
+    const listener = await setup(handler);
+
+    listener({
+      payload: { id: 'msg-s', tool_name: 'reify_update_source', tool_server: 'reify-debug', result: 'ok' },
+    });
+
+    expect(handler.mock.calls[0][0]).toStrictEqual({
+      type: 'tool_result',
+      id: 'msg-s',
+      tool_name: 'reify_update_source',
+      tool_server: 'reify-debug',
+      result: 'ok',
+    });
+  });
+
+  it.each([
+    ['a number', 42],
+    ['null', null],
+  ])('drops a tool_server that is %s from claude-tool-call and claude-tool-result', async (_label, toolServer) => {
+    const call = captureListener('claude-tool-call');
+    const callHandler = vi.fn();
+    (await call.setup(callHandler))({
+      payload: { id: 'msg-n', tool_use_id: 'tu-n', tool_name: 'x', tool_server: toolServer, tool_input: {} },
+    });
+    expect(callHandler.mock.calls[0][0]).toStrictEqual({
+      type: 'tool_call',
+      id: 'msg-n',
+      tool_use_id: 'tu-n',
+      tool_name: 'x',
+      tool_input: {},
+    });
+
+    const result = captureListener('claude-tool-result');
+    const resultHandler = vi.fn();
+    (await result.setup(resultHandler))({
+      payload: { id: 'msg-n', tool_name: 'x', tool_server: toolServer, result: 'r' },
+    });
+    expect(resultHandler.mock.calls[0][0]).toStrictEqual({ type: 'tool_result', id: 'msg-n', tool_name: 'x', result: 'r' });
+    expect(resultHandler.mock.calls[0][0]).not.toHaveProperty('tool_server');
+  });
+
   it('extra unknown fields in payload are not forwarded to handler', async () => {
     const { setup } = captureListener('claude-done');
     const handler = vi.fn();
@@ -1238,8 +1301,8 @@ type _AssertMapReturnType = AssertTrue<Equals<ReturnType<typeof mapContextToWire
 // If a field is added/removed/renamed in types.ts, tsc will fail here.
 type _AssertTextDeltaPayload = AssertTrue<Equals<Omit<TextDelta, 'type'>, { id: string; content: string }>>;
 type _AssertThinkingDeltaPayload = AssertTrue<Equals<Omit<ThinkingDelta, 'type'>, { id: string; content: string }>>;
-type _AssertToolCallPayload = AssertTrue<Equals<Omit<ToolCall, 'type'>, { id: string; tool_use_id: string; tool_name: string; tool_input: Record<string, unknown> }>>;
-type _AssertToolResultPayload = AssertTrue<Equals<Omit<ToolResult, 'type'>, { id: string; tool_name: string; result: unknown }>>;
+type _AssertToolCallPayload = AssertTrue<Equals<Omit<ToolCall, 'type'>, { id: string; tool_use_id: string; tool_name: string; tool_server?: string; tool_input: Record<string, unknown> }>>;
+type _AssertToolResultPayload = AssertTrue<Equals<Omit<ToolResult, 'type'>, { id: string; tool_name: string; tool_server?: string; result: unknown }>>;
 type _AssertDonePayload = AssertTrue<Equals<Omit<Done, 'type'>, { id: string }>>;
 type _AssertErrorMessagePayload = AssertTrue<Equals<Omit<ErrorMessage, 'type'>, { id: string; message: string }>>;
 
