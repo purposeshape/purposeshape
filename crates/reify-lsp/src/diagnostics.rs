@@ -23,7 +23,11 @@ pub(crate) mod eval_guard;
 /// changes. It compiles nothing: every document's compile is its
 /// [`DocumentState::analysis`], under the cfg the document was stamped with.
 /// The eval-cache key does not cover that cfg, so the server starts a fresh
-/// `EvalState` whenever the session cfg changes.
+/// `EvalState` whenever the session cfg changes. It resets it under the
+/// same write lock that re-stamps the documents, and a diagnostics pass takes
+/// its document and this state under one write lock (`LockedEvalState` in
+/// `crate::server`), so no pass pairs a document with an `EvalState` warmed
+/// under another cfg.
 pub struct EvalState {
     engine: reify_eval::Engine,
     version_counter: u64,

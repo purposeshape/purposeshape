@@ -69,13 +69,13 @@ pub trait NotificationSink: Send + Sync {
     /// (`crates/reify-lsp/tests/in_process_bridge.rs`) covers `did_change`'s
     /// unknown-URI line and `initialize`'s malformed-cfg warning, and
     /// `eval_state_poison_recovery_is_reported_on_the_log_channel` (this
-    /// file) covers [`ReifyLanguageServer::lock_eval_state`]'s notice. The
-    /// remaining site — the diagnostics pipeline's own lines — has no trigger
-    /// reachable from the public handler surface (it needs `EvalState`
-    /// internals), so it is not probed directly; it fires from the same
-    /// [`ReifyLanguageServer::evaluate_and_forward_logs`] body as
-    /// `lock_eval_state`'s notice, which acquires no `ServerState` lock, so
-    /// that probe's verdict is the pipeline's as well.
+    /// file) covers [`ReifyLanguageServer::forward_poison_notice`]'s notice.
+    /// The remaining site — the diagnostics pipeline's own lines — has no
+    /// trigger reachable from the public handler surface (it needs
+    /// `EvalState` internals), so it is not probed directly; it is sent from
+    /// the same [`ReifyLanguageServer::evaluate_and_forward_logs`] body as
+    /// the poisoned-mutex notice, after the same locks have dropped, so that
+    /// probe's verdict is the pipeline's as well.
     fn log_message(&self, line: LogLine);
 }
 
@@ -119,6 +119,33 @@ impl NotificationSink for ClientSink {
             client.log_message(line.typ, line.message).await;
         });
     }
+}
+
+/// The locked eval state, taken while the caller still holds the
+/// [`ServerState`] write lock, and whether the poisoned-mutex notice is owed.
+///
+/// WHY UNDER THE WRITE LOCK. The eval-cache key does not cover the session
+/// cfg, so one [`EvalState`] must only evaluate documents stamped under one
+/// cfg between resets. `initialize` re-stamps every open document and resets
+/// the eval state inside one write-lock scope, and `did_open` / `did_change`
+/// take the eval state inside the write-lock scope that hands them their
+/// document. The order is always `state`, then `eval_state`, never the
+/// reverse. So a diagnostics pass can neither take a re-stamped document and
+/// evaluate it on the eval state before its reset, nor take a document
+/// stamped before a re-stamp and evaluate it on the eval state after it.
+///
+/// THE COST: an edit handler waiting here for another edit's pass holds the
+/// write lock meanwhile, so request handlers queue behind that pass too. Only
+/// edit handlers that run concurrently contend, as they can under an
+/// in-process host that calls the handlers directly (`crate::bridge`).
+///
+/// It sends nothing. The holder forwards the owed notice with
+/// [`ReifyLanguageServer::forward_poison_notice`] once it holds no lock.
+struct LockedEvalState<'a> {
+    guard: std::sync::MutexGuard<'a, EvalState>,
+    /// `true` for the one acquisition that recovered a poisoned mutex first
+    /// (the latch in [`ReifyLanguageServer::lock_eval_state`]).
+    poison_notice_owed: bool,
 }
 
 /// Internal state shared across handler calls.
@@ -261,8 +288,8 @@ impl ReifyLanguageServer {
             .await
     }
 
-    /// Lock `eval_state`, recovering from a poisoned mutex and reporting the
-    /// recovery to the client ONCE.
+    /// Lock `eval_state`, recovering from a poisoned mutex, and say whether
+    /// this acquisition owes the client the ONE report of that recovery.
     ///
     /// A poisoned lock means a prior panic ran inside the evaluator. The
     /// recovery itself (`e.into_inner()`) is unconditional — dropping every
@@ -295,57 +322,84 @@ impl ReifyLanguageServer {
     /// drives both handlers and asserts exactly one notice.
     ///
     /// Shared by `did_open`, `did_change` and `initialize` so the recovery
-    /// semantics, the wording and the severity have exactly one spelling.
-    /// Every caller invokes it outside every [`ServerState`] write-lock scope
-    /// — see [`NotificationSink::log_message`]'s contract.
-    fn lock_eval_state(&self) -> std::sync::MutexGuard<'_, EvalState> {
-        self.eval_state.lock().unwrap_or_else(|e| {
-            let already_reported = self
-                .eval_state_poison_reported
-                .swap(true, Ordering::Relaxed);
-            if !already_reported {
-                self.sink.log_message(LogLine {
-                    typ: MessageType::ERROR,
-                    message: "eval_state lock poisoned, recovering (reported once: the mutex \
-                              stays poisoned, so later edits recover silently)"
-                        .to_string(),
-                });
-            }
-            e.into_inner()
-        })
+    /// semantics have exactly one spelling, as the notice's wording and
+    /// severity do in [`Self::forward_poison_notice`]. It sends nothing
+    /// itself, because every caller takes it while still holding the
+    /// [`ServerState`] write lock (see [`LockedEvalState`]); each forwards
+    /// the owed notice once that lock has dropped — see
+    /// [`NotificationSink::log_message`]'s contract.
+    fn lock_eval_state(&self) -> LockedEvalState<'_> {
+        match self.eval_state.lock() {
+            Ok(guard) => LockedEvalState {
+                guard,
+                poison_notice_owed: false,
+            },
+            Err(poisoned) => LockedEvalState {
+                guard: poisoned.into_inner(),
+                poison_notice_owed: !self
+                    .eval_state_poison_reported
+                    .swap(true, Ordering::Relaxed),
+            },
+        }
     }
 
-    /// Diagnose `document` on the eval state
-    /// ([`crate::diagnostics::compute_document_diagnostics`]) and forward the
-    /// log lines the pass returns, yielding the diagnostics to publish.
+    /// Send the poisoned-`eval_state` notice when `owed` (the latch in
+    /// [`Self::lock_eval_state`] decided it). Call it with no lock held.
+    fn forward_poison_notice(&self, owed: bool) {
+        if owed {
+            self.sink.log_message(LogLine {
+                typ: MessageType::ERROR,
+                message: "eval_state lock poisoned, recovering (reported once: the mutex \
+                          stays poisoned, so later edits recover silently)"
+                    .to_string(),
+            });
+        }
+    }
+
+    /// Diagnose `document` on `eval_state`
+    /// ([`crate::diagnostics::compute_document_diagnostics`]), then forward
+    /// `notice` (did_change's unknown-URI line, if any), the owed
+    /// poisoned-mutex notice and the log lines the pass returned, in that
+    /// order, yielding the diagnostics to publish.
     ///
-    /// The one spelling of what `did_open` and `did_change` both do between
-    /// their two brief [`ServerState`] write-lock scopes. Extracted so the
-    /// ordering discipline below has a single home rather than a copy per
-    /// handler free to drift.
+    /// The one spelling of what `did_open` and `did_change` both do after
+    /// their first brief [`ServerState`] write-lock scope, which hands over
+    /// the document and `eval_state` together (see [`LockedEvalState`]).
+    /// Extracted so the ordering discipline below has a single home rather
+    /// than a copy per handler free to drift.
     ///
-    /// THE DISCIPLINE: this body acquires no [`ServerState`] lock at all, so
-    /// both of its log sites — `lock_eval_state`'s poisoned-mutex notice and
-    /// the pipeline's own lines — inherit the lock state of whatever call
-    /// site invokes it, and inherit it identically. The `eval_state` guard is
-    /// dropped before the forwarding loop for the same reason one rung down:
-    /// a sink implementation is arbitrary code (in the GUI it re-enters the
-    /// Tauri event bus) and must not be run under any lock this server holds.
-    /// See [`NotificationSink::log_message`].
+    /// THE DISCIPLINE: the caller's write lock has dropped before this is
+    /// called, and this body acquires no [`ServerState`] lock at all. The
+    /// `eval_state` guard is dropped before anything is forwarded for the
+    /// same reason one rung down: a sink implementation is arbitrary code (in
+    /// the GUI it re-enters the Tauri event bus) and must not be run under
+    /// any lock this server holds. So every log line here — the caller's
+    /// notice, the poisoned-mutex notice and the pipeline's own lines — is
+    /// sent with no lock held. See [`NotificationSink::log_message`].
     ///
     /// This runs on the handler's own task, not through `blocking_work`:
     /// awaiting the pool here would let the next edit notification run first
     /// and reorder edits. See PRD `docs/prds/v0_6/tooling-front-end.md` §12 Q2.
-    fn evaluate_and_forward_logs(&self, document: &DocumentState) -> Vec<Diagnostic> {
-        let (diagnostics, log_messages) = {
-            let mut eval_state = self.lock_eval_state();
-            let result = crate::diagnostics::compute_document_diagnostics(&mut eval_state, document);
-            (result.diagnostics, result.log_messages)
-        };
-        for line in log_messages {
+    fn evaluate_and_forward_logs(
+        &self,
+        eval_state: LockedEvalState<'_>,
+        document: &DocumentState,
+        notice: Option<LogLine>,
+    ) -> Vec<Diagnostic> {
+        let LockedEvalState {
+            mut guard,
+            poison_notice_owed,
+        } = eval_state;
+        let result = crate::diagnostics::compute_document_diagnostics(&mut guard, document);
+        drop(guard);
+        if let Some(line) = notice {
             self.sink.log_message(line);
         }
-        diagnostics
+        self.forward_poison_notice(poison_notice_owed);
+        for line in result.log_messages {
+            self.sink.log_message(line);
+        }
+        result.diagnostics
     }
 
     /// Access eval_state (for testing, e.g. poison recovery tests).
@@ -468,16 +522,24 @@ impl LanguageServer for ReifyLanguageServer {
         // The document store holds the session cfg, and re-stamps every open
         // document only when it changes. The eval state, whose eval-cache key
         // does not cover the cfg, is reset on exactly that change, so a
-        // re-initialize under the same cfg keeps both warm.
-        let cfg_changed = {
+        // re-initialize under the same cfg keeps both warm. The reset happens
+        // under the same write lock as the re-stamp, and the diagnostics pass
+        // takes the eval state under the write lock that hands it its
+        // document (see `LockedEvalState`), so no pass can see a document
+        // stamped under one cfg and an eval state warmed under another.
+        let poison_notice_owed = {
             let mut state = self.state.write().await;
             state.workspace = workspace_root.map(|root| WorkspaceRoots::resolve(root, stdlib_path));
             state.client_supports_document_changes = supports_document_changes;
-            state.documents.set_session_cfg(cfg.clone())
+            if state.documents.set_session_cfg(cfg.clone()) {
+                let mut eval_state = self.lock_eval_state();
+                *eval_state.guard = EvalState::new();
+                eval_state.poison_notice_owed
+            } else {
+                false
+            }
         };
-        if cfg_changed {
-            *self.lock_eval_state() = EvalState::new();
-        }
+        self.forward_poison_notice(poison_notice_owed);
 
         Ok(InitializeResult {
             capabilities: ServerCapabilities {
@@ -512,16 +574,18 @@ impl LanguageServer for ReifyLanguageServer {
         let version = params.text_document.version;
 
         // Brief write lock: store the document, keeping the stored state so the
-        // diagnostics pass fills the very caches the providers read.
-        let document = {
+        // diagnostics pass fills the very caches the providers read, and take
+        // the eval state before the lock drops (see `LockedEvalState`).
+        let (document, eval_state) = {
             let mut state = self.state.write().await;
-            state.documents.open(uri.clone(), text, version)
+            let document = state.documents.open(uri.clone(), text, version);
+            (document, self.lock_eval_state())
         };
 
         // Eval and the forwarding of its log lines run outside the RwLock,
-        // using only the eval_state Mutex — see `evaluate_and_forward_logs`,
+        // holding only the eval_state Mutex — see `evaluate_and_forward_logs`,
         // which is the single spelling of this step for both handlers.
-        let diagnostics = self.evaluate_and_forward_logs(&document);
+        let diagnostics = self.evaluate_and_forward_logs(eval_state, &document, None);
 
         // Brief write lock: capture diagnostics
         {
@@ -546,9 +610,10 @@ impl LanguageServer for ReifyLanguageServer {
         };
 
         // Brief write lock: update a held document, or stamp an unopened
-        // URI's state with the session cfg without storing it. Neither parses
-        // nor compiles: the diagnostics pass below does that outside the
-        // lock. The lock guards ONLY the store — every log call below runs
+        // URI's state with the session cfg without storing it, and take the
+        // eval state before the lock drops (see `LockedEvalState`). Neither
+        // parses nor compiles: the diagnostics pass below does that outside
+        // the lock. The lock guards ONLY the store — every log call below runs
         // AFTER this guard drops (task #6162), enforced by
         // `log_message_is_never_called_while_the_state_write_lock_is_held`
         // in crates/reify-lsp/tests/in_process_bridge.rs.
@@ -559,17 +624,18 @@ impl LanguageServer for ReifyLanguageServer {
         // today `TauriNotificationSink`, which re-enters the GUI event bus.
         // Holding this lock across it would queue every other
         // did_open/did_change/did_close behind third-party code.
-        let (document, unknown_uri) = {
+        let (document, unknown_uri, eval_state) = {
             let mut state = self.state.write().await;
-            match state.documents.update(&uri, text, version) {
+            let (document, unknown_uri) = match state.documents.update(&uri, text, version) {
                 Ok(stored) => (stored, false),
                 Err(text) => (
                     Arc::new(state.documents.state_for(uri.clone(), text, version)),
                     true,
                 ),
-            }
+            };
+            (document, unknown_uri, self.lock_eval_state())
         };
-        if unknown_uri {
+        let notice = unknown_uri.then(|| {
             // The channel is a `window/logMessage` notification on the same
             // stdout JSON-RPC stream the client must already drain to receive
             // responses (task #6329). `ClientSink` hands it to a spawned
@@ -602,22 +668,25 @@ impl LanguageServer for ReifyLanguageServer {
             // one line per distinct (content hash, offending cell), so
             // client-controlled unbounded repetition cannot occur. Tracked by
             // follow-up ticket tkt_0RTP61GCD8ZNWFYCPH9Q3AZYCR.
-            self.sink.log_message(LogLine {
+            //
+            // Sent by `evaluate_and_forward_logs` once the eval_state guard
+            // has dropped too, ahead of the pass's own lines.
+            LogLine {
                 typ: MessageType::WARNING,
                 message: format!(
                     "[reify-lsp] didChange for unknown URI: {}",
                     truncate_for_log(uri.as_str())
                 ),
-            });
-        }
+            }
+        });
 
         // Eval and the forwarding of its log lines run outside the RwLock,
-        // using only the eval_state Mutex — see `evaluate_and_forward_logs`,
+        // holding only the eval_state Mutex — see `evaluate_and_forward_logs`,
         // which is the single spelling of this step for both handlers. A
         // stored document shares its compile with the providers. An unopened
         // URI compiles under the session cfg like a stored document, through
         // `DocumentStore::state_for`, but is not stored.
-        let diagnostics = self.evaluate_and_forward_logs(&document);
+        let diagnostics = self.evaluate_and_forward_logs(eval_state, &document, notice);
 
         // Brief write lock: capture diagnostics
         {
@@ -2777,10 +2846,11 @@ mod tests {
             );
         }
 
-        // THE ORDERING INVARIANT at this log site: every caller of
-        // `lock_eval_state` invokes it outside every `state` write-lock scope
-        // (see its doc); the two handlers driven here reach it through
-        // `evaluate_and_forward_logs`, between their two brief scopes.
+        // THE ORDERING INVARIANT at this log site: the notice is sent by
+        // `forward_poison_notice` only once every lock has dropped (see
+        // `lock_eval_state`'s doc); the two handlers driven here send it from
+        // `evaluate_and_forward_logs`, after their first write-lock scope and
+        // the eval_state guard have both dropped.
         // A call arriving with that lock held would queue every other
         // did_open/did_change/did_close behind an arbitrary sink
         // implementation — in the GUI, one that re-enters the Tauri event
