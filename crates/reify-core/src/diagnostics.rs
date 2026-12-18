@@ -1505,7 +1505,7 @@ pub enum DiagnosticCode {
     /// referential identity — a gap documented in mechanism.rs and owned by #11080).
     ///
     /// Canonical message form (sourced verbatim from the Map's `error_message` field,
-    /// as produced by `make_duplicate_solid_error` in `mechanism.rs`):
+    /// as produced by `MechanismError::DuplicateSolid` in `mechanism.rs`):
     /// `"duplicate solid: solid value already attached to a body in this mechanism"`.
     ///
     /// The PRD-prose mnemonic for this code is `E_MECHANISM_DUPLICATE_SOLID`
@@ -1519,6 +1519,23 @@ pub enum DiagnosticCode {
     /// Wired into both `Engine::eval` and `Engine::eval_cached` so the error
     /// surfaces on `reify check` (no kernel) and in the GUI diagnostics panel.
     MechanismDuplicateSolid,
+    /// Origin: `crates/reify-stdlib/src/mechanism.rs` — the world-parent guard in
+    /// `append_body`'s parent-conflict branch (task 7186). Emitted when a `body()`
+    /// call records a CLOSING edge (its joint already has a different parent)
+    /// whose `parent` is `world()`: such a closure has no joint on the closing
+    /// side, so the loop-closure solver has no free variable to satisfy it.
+    ///
+    /// Canonical message form (sourced verbatim from the Map's `error_message` field,
+    /// as produced by `MechanismError::WorldParentedClosure` in `mechanism.rs`):
+    /// `"closing edge parented to world(): …"`.
+    ///
+    /// The PRD-prose mnemonic for this code is `E_MECHANISM_WORLD_PARENTED_CLOSURE`.
+    ///
+    /// **Emitted** as a `Severity::Error` at the `reify-eval` eval boundary by
+    /// `detect_mechanism_errors` in `engine_eval.rs`, which classifies each
+    /// evaluated mechanism Map through `reify_stdlib::MechanismError` (task 8835).
+    /// Wired into both `Engine::eval` and `Engine::eval_cached`.
+    MechanismWorldParentedClosure,
     /// Origin (L1/eval): `crates/reify-stdlib/src/snapshot.rs` — `bind` arm
     /// guard (task 4309 α) and `crates/reify-stdlib/src/sweep.rs` — `dim` /
     /// `sweep` / `sweep_grid` arm guards (task 4309 α).
@@ -6436,6 +6453,10 @@ impl DiagnosticCode {
         (
             DiagnosticCode::MechanismDuplicateSolid,
             "E_MECHANISM_DUPLICATE_SOLID",
+        ),
+        (
+            DiagnosticCode::MechanismWorldParentedClosure,
+            "E_MECHANISM_WORLD_PARENTED_CLOSURE",
         ),
         (
             DiagnosticCode::MechanismNonDrivingJoint,

@@ -104,6 +104,10 @@ pub use measure::euclidean_distance;
 /// reads it.
 pub use measure::is_length_point3_type;
 
+/// The typed table of mechanism builder errors; reify-eval's
+/// `detect_mechanism_errors` classifies errored Mechanism Maps through it.
+pub use mechanism::MechanismError;
+
 /// Public re-export of the axis-line rotations' post-`Value::Undef` classifier:
 /// a non-Direction `dir` reaching `rotation_about` / `c2_about` at eval is an
 /// `ArgTypeMismatch` (direction-typing C11). Drained by
