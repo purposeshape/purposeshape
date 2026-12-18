@@ -570,32 +570,39 @@ export function Editor(props: EditorProps) {
       keymap.of(foldKeymap),
       EditorView.updateListener.of((update) => {
         if (update.docChanged) {
-          // Bail out for sync-external transactions — these originate from the
-          // in-file content-sync effect (auto-reload, handleReload) and must be
-          // invisible to the dirty-tracking + backend-sync pipeline. Without this
-          // bail, every auto-reload would: (1) immediately re-mark the file dirty
-          // after markClean, and (2) echo the just-pushed content back to the
-          // backend as a phantom user edit via updateSource.
-          const isSyncOrigin = update.transactions.some(
-            (t) => t.annotation(Transaction.userEvent)?.startsWith('sync.external'),
-          );
-          if (isSyncOrigin) return;
-
           const path = props.store.state.activeFile;
           if (path) {
-            props.store.markDirty(path);
-            clearTimeout(debounceTimer);
-            debounceTimer = setTimeout(() => {
-              updateSource(path, update.state.doc.toString()).catch((err: unknown) =>
-                console.error('Failed to update source:', err),
-              );
-            }, EDITOR_DEBOUNCE_MS);
-
-            // Debounced didChange: the live buffer while the view still shows this
-            // document (an auto-reload since the edit included), else this edit's text.
+            // The document's text, read when a debounced sync goes out: the live
+            // buffer while the view still shows this document (an auto-reload
+            // since the edit included), else this edit's text.
             const uri = pathToUri(path);
             const edited = update.state.doc;
-            session.change(uri, () => (isSameFile(currentUri, uri) ? update.view.state.doc : edited).toString());
+            const readText = () =>
+              (isSameFile(currentUri, uri) ? update.view.state.doc : edited).toString();
+
+            // Debounced didChange for EVERY change, a sync-external one included:
+            // the LSP server must hold the text on screen, so a reload must reach
+            // it like typing does.
+            session.change(uri, readText);
+
+            // Sync-external transactions originate from the in-file content-sync
+            // effect (auto-reload, handleReload) and must be invisible to the
+            // dirty-tracking + backend-sync pipeline. Without this bail, every
+            // auto-reload would: (1) immediately re-mark the file dirty after
+            // markClean, and (2) echo the just-pushed content back to the backend
+            // as a phantom user edit via updateSource.
+            const isSyncOrigin = update.transactions.some(
+              (t) => t.annotation(Transaction.userEvent)?.startsWith('sync.external'),
+            );
+            if (!isSyncOrigin) {
+              props.store.markDirty(path);
+              clearTimeout(debounceTimer);
+              debounceTimer = setTimeout(() => {
+                updateSource(path, update.state.doc.toString()).catch((err: unknown) =>
+                  console.error('Failed to update source:', err),
+                );
+              }, EDITOR_DEBOUNCE_MS);
+            }
           }
         }
         if (update.selectionSet) {
@@ -798,7 +805,8 @@ export function Editor(props: EditorProps) {
     //
     // The dispatch is doubly-protected:
     // 1. Transaction.userEvent.of('sync.external') — the updateListener checks this
-    //    annotation and bails before calling markDirty + updateSource (anti-loop).
+    //    annotation and skips markDirty + updateSource (anti-loop); only the LSP
+    //    didChange goes out, so the server holds the reloaded text.
     //    User typing produces normal user-event transactions; the bail does NOT fire
     //    during typing, preserving the dirty-tracking pipeline for real edits.
     // 2. Transaction.addToHistory.of(false) — excludes the transaction from
