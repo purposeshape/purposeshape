@@ -22,7 +22,7 @@ mod clamp_probe;
 use std::collections::BTreeMap;
 
 use reify_ir::{
-    ElementOrderTag, GeometryError, GeometryHandleId, GeometryKernel, Mesh, NodeAttachment,
+    ElementOrderTag, GeometryError, GeometryHandleId, Mesh, NodeAttachment, VolumeMeshing,
 };
 use reify_ir::geometry::MeshInvariant;
 use reify_kernel_gmsh::{

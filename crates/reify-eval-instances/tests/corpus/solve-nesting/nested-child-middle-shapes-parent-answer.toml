@@ -1,0 +1,87 @@
+tests = '''under nesting the child decides its own unknown by its own default given the argument, and the parent's answer follows from that rule; merging the two owners' unknowns gives other answers; the parent's default depends only on which of its values fit, whatever the child's own bounds.'''
+rule = '''Q8, first dialog of 2026-12-12, "Nesting is the meaning (Recommended)". Shown: "beam H, 60 mm and 30 mm nested against 65 mm and 30 mm merged; beam H with `>= 10mm`, 73.3 mm and 36.7 mm nested against 70 mm and 40 mm merged; "The answer is the nested one on all three."" Objectives rulings, 3a, 2026-12-14, "By what fits (Recommended)": "The default is the midpoint of the widest unbroken stretch of values that fit. ... Three answers you were shown change: 73.3 mm and 36.7 mm become 60 mm and 30 mm". Shown with it: "`len` above a `Beam` with its own `k`, 10 to 100 mm, 55 mm whatever the beam's own bounds".'''
+provenance = '''solve catalogue (docs/prds/solve-on-the-core.corpus.md), `nested-child-middle-shapes-parent-answer`, from sitting Q8 model H and "H with `>= 10mm`"; design draft, table row "Beam H"; specification 2.4; rulings, "By building the reference" (shown: "60 mm and 30 mm"). `AsmMid` and `AsmTenth` are the objectives sheet's nesting rows of question 3a ("`len` above a `Beam` with its own `k`, 10 to 100 mm: 55 mm whatever the beam's own bounds"). Turned into this file by the solve plan's leaf α (#11834). Rewritten by the solve plan's leaf α₂ (#12081).'''
+needs = ["measure", "reference", "objective", "solve-report", "real-search", "default-search"]
+answer_basis = '''RULED (`AsmH`, `AsmH10`, and `len` of `AsmMid` and `AsmTenth`, as shown). FOLLOWS (`AsmMid.a.k` and `AsmTenth.a.k`: not shown; each is the child's default given `len`). The child, given `len`, fits `k` from 0 to `len` and takes the midpoint, `len` / 2. `AsmH`: `a.k == 30mm` is met first, so `len` / 2 = 30, `len` = 60 mm. `AsmH10`: `a.k >= 10mm` means `len` / 2 ≥ 10, `len` ≥ 20 mm; with `len` ≤ 100 mm the values that fit are 20 mm to 100 mm, one stretch; (20 + 100) / 2 = 60, `k` = 30. The child's own `k <= len` does not move the parent: only the fit verdict counts. `AsmMid`: the child fits at every `len` ≥ 0, so `len` fits 10 mm to 100 mm: 55 mm, `k` = 27.5 mm. `AsmTenth`: the same `len`, 55 mm; the child's `k` fits 0 to 5.5 mm, 2.75 mm (seat catalogue-tracer, Part 2, #39, and Part 3, N10). The lists of `AsmH10`, `AsmMid` and `AsmTenth`, and the child's lists: [GATE θ₁, point 19].'''
+note = '''Existing entry: same, `unknowns/child-default-objective-shapes-parent-answer` (`AsmH`, same source as `Asm`, pinned 60 mm and 30 mm; Last part B). `AsmH10`, `AsmMid`, `AsmTenth`: none; `AsmMid` is close to `unknowns/auto-owned-by-writer-sub-and-value-alike` (55 mm; Last part B). The solve plan's leaf α₂ changed `AsmH10` from 220/3 mm and 110/3 mm to 60 mm and 30 mm (the catalogue's amendment of 2026-12-15, row 39), added the roots `AsmMid` and `AsmTenth`, widened the child's list of `AsmH` (Last part C), and pinned what settled each value where the catalogue says.'''
+options_not_picked = '''Q8's merge, into one solve at the parent: `AsmH` 65 mm and 30 mm; `AsmH10` 70 mm and 40 mm (sitting Q8 table). 3a's "As written (slack)", the frozen version's rule: `AsmH10` 73.3 mm (220/3) and 36.7 mm; `AsmMid` 66.7 mm and `AsmTenth` 95.2 mm; for `AsmH10` the child's slack `len` / 2 − 10 equals the parent's 100 − `len`, so `len` = 220/3 = 73.3 mm and `k` = `len` / 2 = 110/3 = 36.7 mm (the seat gives the other two figures without working) (seat catalogue-tracer, Part 3, N10).'''
+candidates_line = { holds = "partly", text = '''partly. `AsmH`: no: real-valued for the parent's list (the child's `k` is a midpoint found by halving). Illustrative: `AsmH/auto[a.len]`: 20mm, 60mm, 120mm (the `==` is met exactly at 60 mm, which is listed). The child's list must still bracket the child's stretch, 0 to `len`, under each outer value listed, or the child answers "none found" and the outer trial shows nothing (specification Part 3, C4): `AsmH.a.k`: −10mm, 0mm, 30mm, 60mm, 130mm (the frozen list, 10mm, 30mm, 60mm, has its lowest value fitting under every outer value; Last part C). `AsmH10`, `AsmMid`, `AsmTenth`: yes, by halving [GATE θ₁, point 19], with the child's list wide enough to bracket the child's stretch under every outer value tried: `AsmH10/auto[a.len]`: 0mm, 10mm, 20mm, 60mm, 100mm, 120mm, and `AsmH10.a.k`: −10mm, 0mm, 130mm (under each outer value `v` the child halves to the ends 0 and `v`; the outer verdict changes once between 10 mm and 20 mm, at 20 mm, and once between 100 mm and 120 mm); `AsmMid/auto[a.len]` and `AsmTenth/auto[a.len]`: 5mm, 10mm, 55mm, 100mm, 105mm, with the same child lists. The lists meet the rule (seat design-default, section 2 traces the cost on `AsmH10`).''', roots_yes = ["AsmH10", "AsmMid", "AsmTenth"] }
+
+[[candidates.unknown]]
+path = "AsmH/auto[a.len]"
+values = ["20mm", "60mm", "120mm"]
+
+[[candidates.unknown]]
+path = "AsmH.a.k"
+values = ["-10mm", "0mm", "30mm", "60mm", "130mm"]
+by_halving = true
+
+[[candidates.unknown]]
+path = "AsmH10/auto[a.len]"
+values = ["0mm", "10mm", "20mm", "60mm", "100mm", "120mm"]
+by_halving = true
+
+[[candidates.unknown]]
+path = "AsmH10.a.k"
+values = ["-10mm", "0mm", "130mm"]
+by_halving = true
+
+[[candidates.unknown]]
+path = "AsmMid/auto[a.len]"
+values = ["5mm", "10mm", "55mm", "100mm", "105mm"]
+by_halving = true
+
+[[candidates.unknown]]
+path = "AsmMid.a.k"
+values = ["-10mm", "0mm", "130mm"]
+by_halving = true
+
+[[candidates.unknown]]
+path = "AsmTenth/auto[a.len]"
+values = ["5mm", "10mm", "55mm", "100mm", "105mm"]
+by_halving = true
+
+[[candidates.unknown]]
+path = "AsmTenth.a.k"
+values = ["-10mm", "0mm", "130mm"]
+by_halving = true
+
+[[expect]]
+path = "AsmH.a.len"
+decision = { word = "decided", value = "60 mm", settled_by = { by = "pinned" } }
+as_written = '''60 mm (decided; settled: pinned, the `==` leaves one value); with the searches, within the tolerance the search states'''
+
+[[expect]]
+path = "AsmH.a.k"
+decision = { word = "decided", value = "30 mm", settled_by = { by = "default", stretch = { low = "0 mm", high = "60 mm" } } }
+as_written = '''30 mm (decided, by `a`'s own solve; settled by the default, stretch 0 mm to 60 mm); with the searches, within the tolerance the search states'''
+
+[[expect]]
+path = "AsmH10.a.len"
+decision = { word = "decided", value = "60 mm", settled_by = { by = "default", stretch = { low = "20 mm", high = "100 mm" } } }
+as_written = '''60 mm (decided; settled by the default, stretch 20 mm to 100 mm); with the searches, within the tolerance the search states'''
+
+[[expect]]
+path = "AsmH10.a.k"
+decision = { word = "decided", value = "30 mm", settled_by = { by = "default", stretch = { low = "0 mm", high = "60 mm" } } }
+as_written = '''30 mm (decided, by `a`'s own solve; settled by the default, stretch 0 mm to 60 mm); with the searches, within the tolerance the search states'''
+
+[[expect]]
+path = "AsmMid.a.len"
+decision = { word = "decided", value = "55 mm", settled_by = { by = "default", stretch = { low = "10 mm", high = "100 mm" } } }
+as_written = '''55 mm (decided; settled by the default, stretch 10 mm to 100 mm); with the searches, within the tolerance the search states'''
+
+[[expect]]
+path = "AsmMid.a.k"
+decision = { word = "decided", value = "27.5 mm" }
+as_written = '''27.5 mm (decided, by `a`'s own solve); with the searches, within the tolerance the search states'''
+
+[[expect]]
+path = "AsmTenth.a.len"
+decision = { word = "decided", value = "55 mm", settled_by = { by = "default", stretch = { low = "10 mm", high = "100 mm" } } }
+as_written = '''55 mm (decided; settled by the default, stretch 10 mm to 100 mm); with the searches, within the tolerance the search states'''
+
+[[expect]]
+path = "AsmTenth.a.k"
+decision = { word = "decided", value = "2.75 mm" }
+as_written = '''2.75 mm (decided, by `a`'s own solve); with the searches, within the tolerance the search states'''

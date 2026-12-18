@@ -1,0 +1,44 @@
+tests = '''an unknown that the `==` comparison leaves with two or more separate values is not unique, and the default does not choose between them, whatever room each value has.'''
+rule = '''objectives rulings, question 4, 2026-12-14 and 2026-12-15, "Change to: remove it": "`auto(free)` is no longer accepted for a value; every `auto` is plain, and a tie is reported with two candidates until the writer adds a constraint or an objective." Shown before the second answer: "`n` from 1 to 4, plain: not unique; `side * side == 1`, plain: not unique". Specification 2.2, "Third": "An unknown that the `==` comparison leaves with two or more separate values is not unique, and the default does not choose between them". `Steps`: the default's point 3, 2026-12-14, "All four stand": "The default never ranks two candidates that differ in an integer, boolean or enumeration unknown."'''
+provenance = '''solve catalogue (docs/prds/solve-on-the-core.corpus.md), `two-roots-of-an-equality-are-not-unique`, from the objectives rulings, question 4, the models shown before his second answer ("`side * side == 1`, plain: not unique"); the objectives sheet, question 4, its table (the rows `side * side == 1` and `n` beside `x == n * 1mm`, column "Removed"); seat catalogue-tracer, Part 3, N14; specification 2.2, "Third" (which names this entry). `UnitBounded` is the amendment's, to show that bounds which give one root more room change nothing. Turned into this file by the solve plan's leaf α₂ (#12081).'''
+needs = ["counts", "measure", "reference", "objective", "solve-report", "discrete-search", "real-search", "default-search", "mixed-search"]
+answer_basis = '''RULED (`Unit`, as shown). FOLLOWS (`UnitBounded`; `Steps`). Traces: `Unit`: `side`·`side` = 1 holds at `side` = 1 and `side` = −1 and at no other real value; no other constraint and no objective; the `==` comparison leaves these two, which are separate values: not unique, −1 and 1 shown. `UnitBounded`: both roots lie in −5 to 10, so both fit and the `==` leaves both: not unique, as `Unit`. `Steps`: with `n` from 1 to 4, the candidates (1, 1 mm), (2, 2 mm), (3, 3 mm), (4, 4 mm) each meet `x == n * 1mm` exactly; they differ in the integer `n`, which the default never ranks; `x` differs among them too, and the `==` leaves it four separate values: `n` and `x` each not unique.'''
+note = '''Existing entry: none. The tracked source `examples/best_practices/discrete_choice.ri` writes this model with `auto(free)` (the objectives sheet, question 4, "2 with two roots"); leaf ψ₆ lists its change (a bound, `side > 0`). Parse: exit 0, so the whole-corpus scenarios compile it today.'''
+options_not_picked = '''the specification's text before its correction of 2026-12-15, which met the `==` first and then let the default choose among what it left, by most room in the stretch (the stretch with the `==` not judged is −5 to 10): `UnitBounded.side` = 1, the root with more room (at −1 the room is 4, at 1 it is 6). That reading is superseded. Question 4 (the objectives sheet's table, which gives them for the form written `auto(free)`): "Stands: solver's choice": `side` 1 or −1 with a note; `n` one of 1 to 4 with `x` following it. "Change to: fixed by the design": `side` −1 with a warning; `n` = 1 and `x` = 1 mm. The table gives the plain form's answer, not unique, under "Removed".'''
+candidates_line = { holds = "yes", text = '''yes. `Unit.side`, `UnitBounded.side`: −2, −1, 0, 1, 2 (−1 and 1 meet the `==` exactly and the others miss it; that `side`·`side` = 1 has exactly these two real roots is visible in the source, so the reference's two best candidates are the definition's). `Steps.n`: 0, 1, 2, 3, 4, 5 (exhaustive over a range wider than the bounds); `Steps.x`: 1mm, 2mm, 3mm, 4mm (for each `n` the one value meeting the `==` exactly).''' }
+
+[[candidates.unknown]]
+path = "Unit.side"
+values = ["-2", "-1", "0", "1", "2"]
+
+[[candidates.unknown]]
+path = "UnitBounded.side"
+values = ["-2", "-1", "0", "1", "2"]
+
+[[candidates.unknown]]
+path = "Steps.n"
+values = ["0", "1", "2", "3", "4", "5"]
+
+[[candidates.unknown]]
+path = "Steps.x"
+values = ["1mm", "2mm", "3mm", "4mm"]
+
+[[expect]]
+path = "Unit.side"
+decision = { word = "not-unique", shown = ["-1", "1"] }
+as_written = '''no value: not unique; −1 and 1 shown (with the searches, each within the tolerance the search states)'''
+
+[[expect]]
+path = "UnitBounded.side"
+decision = { word = "not-unique", shown = ["-1", "1"] }
+as_written = '''no value: not unique; −1 and 1 shown (with the searches, each within the tolerance the search states)'''
+
+[[expect]]
+path = "Steps.n"
+decision = { word = "not-unique", shown_from = ["1", "2", "3", "4"] }
+as_written = '''no value: not unique; two of 1, 2, 3, 4 shown'''
+
+[[expect]]
+path = "Steps.x"
+decision = { word = "not-unique", shown_from = ["1 mm", "2 mm", "3 mm", "4 mm"] }
+as_written = '''no value: not unique; two of 1 mm, 2 mm, 3 mm, 4 mm shown, each with its `n` (with the searches, each within the tolerance the search states)'''

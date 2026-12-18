@@ -430,7 +430,6 @@ impl<'a> CodeLine<'a> {
 
     /// The line's comment text: the non-code spans, delimiters included,
     /// joined by one space; empty when the line has none.
-    // G-allow: consumed by PLINECITE's comment-leader reader, owned by task #8822, which reads each line cite's comment text through it
     pub fn comment(&self) -> &str {
         &self.comment
     }

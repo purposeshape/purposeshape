@@ -18,6 +18,7 @@ use crate::failure::{ResourceDeath, panic_message};
 use crate::held::{ReleaseHome, ThingsMade};
 use crate::job::{Job, Report, SectionFault, SectionRun};
 use crate::mailbox::SectionJob;
+use crate::past_core::WaitingPastCore;
 use crate::reach::{ResourceMark, ResourceReach};
 use crate::section::SectionParts;
 
@@ -76,7 +77,8 @@ impl Resources {
     /// made in `R` goes back to the thread that made it. The
     /// thread is marked with this core and `reach`, and so is each thing a
     /// section holds in `R`, so that a held thing read on a resource of
-    /// type `R` outside `reach` is refused there.
+    /// type `R` outside `reach` is refused there. The thread is named with
+    /// its core and `R`'s type name.
     ///
     /// # Panics
     ///
@@ -96,10 +98,13 @@ impl Resources {
         let reports = self.reports_in.clone();
         let mark = ResourceMark::new(self.core, *reach);
         let made = Arc::<ThingsMade>::default();
-        let thread = thread::spawn({
-            let made = Arc::clone(&made);
-            move || serve(mark, make, queued, reports, &made)
-        });
+        let thread = thread::Builder::new()
+            .name(format!("{} {}", self.core, type_name::<R>()))
+            .spawn({
+                let made = Arc::clone(&made);
+                move || serve(mark, make, queued, reports, &made)
+            })
+            .expect("failed to spawn thread");
         slot.insert(ResourceThread {
             jobs,
             thread,
@@ -178,14 +183,15 @@ impl Drop for Resources {
     /// a thing of runs on detached, since waiting on that holder, perhaps
     /// this very thread, could deadlock.
     ///
-    /// A holder outside the core may be a resource, and then the holders
-    /// can form a cycle: a resource that keeps a thing it made, or two
-    /// resources of one reach that each keep a thing the other made. Such
-    /// a thing is let go only when the resource keeping it is torn down,
-    /// which waits until the thing is released, so neither happens: the
-    /// thread, its resource and the thing stay until the process exits,
-    /// with no release run and no teardown. The contract (5.5) does not
-    /// say what should happen in this case.
+    /// A holder outside the core may be a resource. A thing a resource
+    /// keeps of its own making, or that resources keep of one another's in
+    /// a ring, is let go only when the resource keeping it is dropped,
+    /// which waits until the thing is released, so it is never let go: the
+    /// threads, the resources and the things stay until the process exits,
+    /// still counted among the resources waiting past their core
+    /// (`resources_waiting_past_their_core`). O11 says a resource keeps no
+    /// held thing, and the core cannot tell such a ring from a host that
+    /// keeps an answer (contract 5.5, O11).
     fn drop(&mut self) {
         let (acknowledge, acknowledged) = channel::<()>();
         for thread in self.threads.values() {
@@ -237,8 +243,9 @@ impl<R> State<R> {
 /// later section `Dead` with what killed it and each release `Released`,
 /// running neither. Every job is answered, so the core never waits on a
 /// report that will not come. After `Stop` it serves on while anything it
-/// made is unreleased, and then drops its resource, or what is left of a
-/// dead one, after the last release.
+/// made is unreleased, counted among the resources waiting past their core
+/// until its last release, and then drops its resource, or what is left of
+/// a dead one; it stops being counted before it drops it.
 fn serve<R: 'static>(
     mark: ResourceMark,
     make: impl FnOnce() -> R,
@@ -248,8 +255,8 @@ fn serve<R: 'static>(
 ) {
     mark.serve_here::<R>();
     let mut state = State::made(make);
-    let mut stopped = false;
-    while !(stopped && made.all_released()) {
+    let mut past_core: Option<WaitingPastCore> = None;
+    while !(past_core.is_some() && made.all_released()) {
         let Ok(job) = jobs.recv() else {
             break;
         };
@@ -284,11 +291,12 @@ fn serve<R: 'static>(
                 let _ = reports.send(Report::Released);
             }
             Job::Stop(acknowledge) => {
-                stopped = true;
+                past_core = Some(WaitingPastCore::begin());
                 drop(acknowledge);
             }
         }
     }
+    drop(past_core);
     let _ = guarded(move || drop(state));
 }
 
@@ -299,8 +307,10 @@ fn guarded<T>(work: impl FnOnce() -> T) -> Result<T, String> {
 
 /// The resources the core has, by type, and those dead, with how each
 /// died. A resource's reach is fixed when it is added, and what its thread
-/// has made, released or finished is its own progress: the core acts on it
-/// only at a wait or a drain, in order.
+/// has made, released, finished or sent as a section's partial or note is
+/// its own progress. A turn takes the reports in without blocking, so two
+/// cores with one fingerprint differ there only as one core differs from
+/// itself.
 impl Fingerprinted for Resources {
     fn describe(&self, canon: &mut Canon) -> Described {
         let Resources {

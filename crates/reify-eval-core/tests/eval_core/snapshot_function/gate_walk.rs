@@ -8,7 +8,7 @@ use std::collections::BTreeSet;
 use super::family::{Asks, DemandId, Family, Rule, SnapshotNo};
 use super::moves::{Move, On, RequestNo, Step, in_words};
 use super::reached::{Count, Reached};
-use super::sessions::{Walk, walk_judging_runs};
+use super::sessions::{Merging, Walk, walk_judging_runs};
 
 /// A walk, the counts it must reach above zero, the rules counted on its
 /// family that it must see fail, the most moves after the setup of a
@@ -24,12 +24,23 @@ pub(crate) struct GateWalk {
     lengthened: bool,
 }
 
+/// Every gate walk's merging, and so every wider walk's: none. The
+/// fingerprint lands with merging switched off in every walk, so that what
+/// a walk covers does not yet rest on it; the soundness harness
+/// (`merging`) holds the merges a walk would make all the same.
+pub(crate) const GATE_MERGING: Merging = Merging::Never;
+
 /// The counts every walk reaches.
 const EVERY_WALK: [Count; 3] = [Count::Sessions, Count::Moves, Count::AnswersCompared];
 
 impl GateWalk {
     /// `walk`, which must reach the counts every walk reaches and `required`.
+    ///
+    /// # Panics
+    ///
+    /// Where `walk` merges and offers a trim (`Walk::refuse_merging_a_trim`).
     pub(crate) fn new(walk: Walk, required: &[Count]) -> Self {
+        walk.refuse_merging_a_trim();
         Self {
             runs_judged: walk.longest,
             walk,
@@ -330,6 +341,32 @@ mod tests {
         let (in_walk, no_move, split) = three(|reached| reached.failed(Rule::R0));
         let failed = format!("whole {in_walk}, session of no move {no_move}, parts {split}");
         assert_eq!(in_walk > 0, no_move + split > 0, "R0 failed ({failed})");
+    }
+
+    /// The fingerprint promises nothing of a trim, so a walk that offers
+    /// one and merges is refused where it is built, and where it is walked.
+    #[test]
+    fn a_walk_that_offers_a_trim_and_merges_is_neither_built_nor_walked() {
+        let trimming = |merging| {
+            let walk = two_cells_apart_with_budgets(1);
+            let alphabet = Alphabet {
+                trim: true,
+                ..walk.alphabet
+            };
+            Walk {
+                alphabet,
+                merging,
+                ..walk
+            }
+        };
+        let refused = "a walk whose alphabet offers a trim does not merge";
+        let built = std::panic::catch_unwind(|| GateWalk::new(trimming(Merging::States), &[]));
+        let message = built.err().and_then(|panic| panic.downcast::<String>().ok());
+        assert!(message.is_some_and(|message| message.contains(refused)));
+        let walked = std::panic::catch_unwind(|| walk(&trimming(Merging::States)));
+        let message = walked.err().and_then(|panic| panic.downcast::<String>().ok());
+        assert!(message.is_some_and(|message| message.contains(refused)));
+        GateWalk::new(trimming(Merging::Never), &[]);
     }
 
     #[test]

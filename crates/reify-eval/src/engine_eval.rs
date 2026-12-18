@@ -1614,7 +1614,7 @@ fn detect_unresolved_geometry_consumers(
                 Some(expr) => expr,
                 None => continue,
             };
-            if !crate::geometry_ops::is_geometry_consumer_call(expr) {
+            if !crate::geometry_ops::query::is_geometry_consumer_call(expr) {
                 continue;
             }
 
@@ -5730,10 +5730,10 @@ impl Engine {
         // δ: after expand_structural_query turns self.descendants into a
         // list_literal of entity-refs, apply_trait_filters rewrites any
         // `filter(list_literal, TraitObject-marker)` nodes to their filtered
-        // subset.  trait_registry is built once here via the shared helper in
-        // structural_query.rs from the environment's bound traits, one per
-        // name (`DefEnv::traits`).
-        let sq_trait_registry = crate::structural_query::build_trait_registry(env.traits());
+        // subset.  The trait registry is built once here by
+        // `crate::trait_registry` from the environment's bound traits, one per
+        // name.
+        let sq_trait_registry = crate::trait_registry(&env).into_by_name();
         for template in &module.templates {
             for cell in &template.value_cells {
                 if !matches!(cell.kind, ValueCellKind::Let) {
@@ -7446,7 +7446,7 @@ impl Engine {
         // `env` borrows only `module` and the &'static prelude, so this
         // borrows neither self nor conflicts with the &mut self write-back
         // below.
-        let expansion_trait_registry = crate::structural_query::build_trait_registry(env.traits());
+        let expansion_trait_registry = crate::trait_registry(&env).into_by_name();
         let problem = build_merged_solver_problem(
             cluster,
             env,
@@ -8752,14 +8752,13 @@ impl Engine {
             let governance = governing_objective(&module.templates, &containment);
             // α (task #5188): objective/constraint-position structural-query
             // expansion registry — built identically to eval()'s
-            // `sq_trait_registry` (`DefEnv::traits`) so both paths hand the
+            // `sq_trait_registry` (`crate::trait_registry`) so both paths hand the
             // solver byte-identical expanded exprs. Borrows only &'static
             // prelude + &module, never self, so it lives across
             // the &mut self resolution loop below without a borrow clash.
             let env_scope = self.env_of(module);
             let env = env_scope.env();
-            let expansion_trait_registry =
-                crate::structural_query::build_trait_registry(env.traits());
+            let expansion_trait_registry = crate::trait_registry(&env).into_by_name();
 
             // β #4822: compute dependency-ordered resolve order so the solver sub-pass
             // (below) runs in read-DAG order — a later-declared scope that reads
@@ -9452,7 +9451,7 @@ impl Engine {
         // built EXACTLY as cold `dispatch_merged_cluster_solve` builds it.
         // `env` borrows only `module` and the prelude, so this borrows
         // neither `self` nor conflicts with the `&mut self` write-back below.
-        let expansion_trait_registry = crate::structural_query::build_trait_registry(env.traits());
+        let expansion_trait_registry = crate::trait_registry(&env).into_by_name();
         let problem = build_merged_solver_problem(
             cluster,
             env,

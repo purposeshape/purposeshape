@@ -11,10 +11,18 @@
 //! content, never by a handle it holds. Path ids are kept as they are, the
 //! whole path table described in id order, since interning an old path
 //! gives its old id. The ids the core numbers in the order it makes them
-//! (entry filing order, requests, views, sections) are renamed by their
-//! rank among those the state holds: src keeps no hashed collection, so the
-//! core compares such ids only by equality and order, and a new one always
-//! exceeds every one held.
+//! (entry filing order, requests, views, sections, the store's reaches)
+//! are renamed by their rank among those the state holds: src keeps no
+//! hashed collection, so the core compares such ids only by equality and
+//! order, and a new one always exceeds every one held.
+//!
+//! Which allocation backs a value is described only as "the one stored
+//! result N holds", N its ordinal in key order. A state where a pointer to
+//! last time's answer, or what a run was handed from it, names a value no
+//! stored result holds has no fingerprint. What holds a value outside the
+//! state described (the host, a body's variables, a resource thread) is not
+//! seen, so nothing follows for a trim or a store budget, which depend on
+//! it.
 
 use std::any::TypeId;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -51,6 +59,8 @@ pub(crate) enum Serial {
     Request(u64),
     View(u64),
     Section(u64),
+    /// A stored result's latest reach, by the store's count of reaches.
+    Reached(u64),
 }
 
 impl Serial {
@@ -60,8 +70,27 @@ impl Serial {
             Serial::Request(_) => 1,
             Serial::View(_) => 2,
             Serial::Section(_) => 3,
+            Serial::Reached(_) => 4,
         }
     }
+}
+
+/// The allocations the store's results hold as values, each with the
+/// ordinal, in key order, of the first result that holds it.
+#[derive(Default)]
+pub(crate) struct StoredValues(BTreeMap<usize, u64>);
+
+impl StoredValues {
+    /// Notes that the stored result of ordinal `ordinal` holds `value`.
+    pub fn hold<T: ?Sized>(&mut self, value: &Arc<T>, ordinal: u64) {
+        self.0.entry(address(Arc::as_ptr(value))).or_insert(ordinal);
+    }
+}
+
+/// The address of the allocation `value` points into, which no other
+/// allocation has while it is held.
+fn address<T: ?Sized>(value: *const T) -> usize {
+    value.cast::<()>().addr()
 }
 
 /// What the serials are, in one of the two passes over the state: the
@@ -90,17 +119,20 @@ impl Serials {
     }
 }
 
-/// The crate's encoder, with each serial renamed by its rank.
+/// The crate's encoder, with each serial renamed by its rank and each
+/// stored value by the ordinal of the first stored result holding it.
 pub(crate) struct Canon {
     encoder: Encoder,
     serials: Serials,
+    stored: StoredValues,
 }
 
 impl Canon {
-    fn new(serials: Serials) -> Self {
+    fn new(serials: Serials, stored: StoredValues) -> Self {
         Self {
             encoder: Encoder::new("core.state"),
             serials,
+            stored,
         }
     }
 
@@ -157,6 +189,15 @@ impl Canon {
         self
     }
 
+    /// The value at `value` as the stored result that first holds its
+    /// allocation, by that result's ordinal; undescribable where no stored
+    /// result holds it.
+    pub fn stored_value<T: ?Sized>(&mut self, value: *const T) -> Described {
+        let ordinal = *self.stored.0.get(&address(value)).ok_or(Undescribable)?;
+        self.encoder.tag("stored").number(ordinal);
+        Ok(())
+    }
+
     pub fn item<T: Fingerprinted + ?Sized>(&mut self, item: &T) -> Described {
         item.describe(self)
     }
@@ -188,12 +229,15 @@ impl Canon {
     }
 }
 
-/// The fingerprint of the state `describe` describes; none where a part of
-/// it is undescribable.
-pub(crate) fn of(describe: impl Fn(&mut Canon) -> Described) -> Option<Fingerprint> {
-    let mut collecting = Canon::new(Serials::Collecting(BTreeSet::new()));
+/// The fingerprint of the state `describe` describes, whose store holds
+/// `stored`; none where a part of it is undescribable.
+pub(crate) fn of(
+    stored: StoredValues,
+    describe: impl Fn(&mut Canon) -> Described,
+) -> Option<Fingerprint> {
+    let mut collecting = Canon::new(Serials::Collecting(BTreeSet::new()), stored);
     describe(&mut collecting).ok()?;
-    let mut ranked = Canon::new(collecting.serials.ranked());
+    let mut ranked = Canon::new(collecting.serials.ranked(), collecting.stored);
     describe(&mut ranked).ok()?;
     Some(Fingerprint(ranked.encoder.finish()))
 }

@@ -5,25 +5,28 @@
 use reify_eval_instances::{AnswerFailure, Host, HostAnswer, MemberKinds, Settings};
 use reify_ir::Value;
 
+use crate::debug_mode::assert_quiet;
 use crate::scenario_builders::{compiled, failed, in_entry, path};
 
 /// The answers at `paths` of the root `A` of `source`.
 fn answers(source: &str, paths: &[&str]) -> Vec<HostAnswer> {
     let definitions = compiled(source);
-    let mut host = Host::new();
+    let mut host = Host::debugging();
     let loaded = host.load(
         &definitions,
         &MemberKinds::built(),
         &[in_entry("A")],
         &Settings::default(),
     );
-    paths
+    let answers = paths
         .iter()
         .map(|at| {
             host.answer(&loaded, &path(at))
                 .unwrap_or_else(|error| panic!("`{at}` can be asked: {error}"))
         })
-        .collect()
+        .collect();
+    assert_quiet(&mut host);
+    answers
 }
 
 /// What `A.k` of `source` answers.
@@ -80,6 +83,51 @@ fn a_sub_s_constraint_counts_through_the_argument_it_is_given() {
     assert_eq!(k(&source("sub a = P(x: t)")), boolean(true));
     assert_eq!(k(&source("sub a = P(x: 2mm)")), boolean(false));
     assert_eq!(k(&source("sub a = P(x: t) where on")), boolean(false));
+}
+
+/// A constraint written in the braces of a guarded sub is there as the
+/// sub is: undefined where its guard is, false where the sub is absent, true
+/// where it is present.
+#[test]
+fn a_braces_constraint_of_a_guarded_sub_counts_as_the_sub_is_present() {
+    let source = |g: &str| {
+        format!(
+            "structure def Q {{ param y : Length = 1mm }}\n\
+             structure def A {{ param t : Length = 1mm  param g : Bool{g}  \
+             sub b : Q where g {{ constraint self.t >= 1mm }}  let k = constrained(t) }}\n"
+        )
+    };
+    assert_eq!(k(&source("")), HostAnswer::Value(Value::Undef));
+    assert_eq!(k(&source(" = false")), boolean(false));
+    assert_eq!(k(&source(" = true")), boolean(true));
+}
+
+/// A keyed entry written outside any branch counts through the argument it
+/// is given, as a single sub does.
+#[test]
+fn a_keyed_entry_counts_through_the_argument_it_is_given() {
+    let source = format!(
+        "{P}structure def A {{ param t : Length = 1mm  \
+         sub ks : Keyed<P> {{ \"k\" => {{ x = self.t }} }}  let k = constrained(t) }}\n"
+    );
+    assert_eq!(k(&source), boolean(true));
+}
+
+/// A sub's argument counts as the node below answers for the parameter it
+/// is given: undefined where the only constraint reading it there has an
+/// unset guard, true where that guard holds.
+#[test]
+fn a_sub_s_argument_counts_as_the_node_below_answers() {
+    let source = |g: &str| {
+        format!(
+            "structure def G {{ param x : Length = 1mm  param g : Bool{g}  \
+             constraint x >= 1mm where g }}\n\
+             structure def A {{ param t : Length = 1mm  sub a = G(x: t)  \
+             let k = constrained(t) }}\n"
+        )
+    };
+    assert_eq!(k(&source("")), HostAnswer::Value(Value::Undef));
+    assert_eq!(k(&source(" = true")), boolean(true));
 }
 
 /// No constraint of an absent instance is present.

@@ -1,0 +1,7 @@
+structure def Motor { param d : Length = auto   param floor : Length = 0mm   constraint d >= floor   constraint d <= 15mm }
+
+structure def RigA { let half = self.m.d / 2   sub m : Motor { floor = self.half   constraint d == 10mm } }
+structure def RigB { let half = self.m.d / 2   sub m : Motor { constraint d == 10mm   constraint d > self.half } }
+
+structure def Shaft { param shaft_d : Length = auto   constraint shaft_d >= 4mm   constraint shaft_d <= 20mm }
+structure def Rig   { let w : Length = auto   constraint w == 10mm   sub m : Shaft { constraint shaft_d == w + 5mm } }

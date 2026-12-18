@@ -92,6 +92,11 @@ impl Kind for ForallBlockKind {
     fn steps(out: &BlockElements) -> impl Iterator<Item = Step> {
         out.steps.iter().cloned().chain([step_map::summary()])
     }
+
+    fn size(out: &BlockElements) -> u64 {
+        let bytes = std::mem::size_of_val(out) + std::mem::size_of_val(out.steps.as_slice());
+        u64::try_from(bytes).unwrap_or(u64::MAX)
+    }
 }
 
 #[cfg(test)]

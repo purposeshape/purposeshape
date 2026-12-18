@@ -1,35 +1,35 @@
 //! Reify architecture audit forensics.
 //!
-//! This crate implements the F-infra detector core described in
-//! `docs/architecture-audit/f-infra-design.md`. The crate currently ships
-//! three detectors: P5 (phantom-done), P2 (consumer-stub), and P1
-//! (producer-orphan). The integration suites in
-//! `tests/{p1,p2,p5}.rs` exercise every code path through hermetic mocks.
+//! The detectors behind the `reify-audit` binary, one per `--pattern` token
+//! ([`pattern_flag::TOKENS`]). Each reports its findings under one or more
+//! [`Pattern`]s, and reaches git, runs.db and jcodemunch through the seams
+//! below. Its other inputs arrive on the run's [`AuditContext`]: the task
+//! corpus, and task statuses as a [`task_rows::StatusSource`] the caller
+//! opens. The tree-scanning detectors take the tracked-file listing from git
+//! and read the files themselves with `std::fs`. Design:
+//! `docs/architecture-audit/f-infra-design.md`.
 //!
 //! ## Design seams
 //!
 //! Per `f-infra-design.md` §3 ("pure logic; no scheduler, no MCP server")
-//! and §10 (T-1 single-crate, narrow-lock-friendly), all side effects are
-//! abstracted behind three seams:
+//! and §10 (T-1 single-crate, narrow-lock-friendly), the detectors reach
+//! git, runs.db and jcodemunch through three seams:
 //!
 //! 1. **[`task_rows::RunsDb`]** — the context's runs.db handle. Production
 //!    opens `<project-root>/data/orchestrator/runs.db` read-only; tests hand
 //!    [`task_rows::RunsDb::from_connection`] an in-memory connection seeded
 //!    with the schema in `tests/common/schema.rs`.
-//! 2. **[`GitOps`] trait** — production uses [`RealGitOps`] which shells out
+//! 2. **[`GitOps`] trait** — production uses [`RealGitOps`], which shells out
 //!    to `git`; tests use [`MockGitOps`] (gated behind the `test-support`
-//!    feature) with HashMap-backed canned answers.
-//! 3. **[`JCodemunchOps`] trait** — production uses a jcodemunch-MCP-backed
-//!    impl supplied by the T-4 CLI (#3672); tests use [`MockJCodemunchOps`]
-//!    (gated behind `feature = "test-support"`) with HashMap-backed canned
-//!    answers keyed on `(since_sha, until_sha)` for changed-symbol queries
-//!    and `(file, name)` for reference queries, enabling per-commit and
-//!    declaration-site disambiguation. Per `f-infra-design.md` §5 P1.
-//!
-//! All three seams let the integration tests in `tests/{p1,p2,p5}.rs` exercise
-//! every code path (happy path + false-positive guards + `check_pre_done`
-//! filtering) without a real git repo, a real runs.db, or a real jcodemunch
-//! MCP server.
+//!    feature) with HashMap-backed canned answers, or a real repository
+//!    (`test_support::RepoFixture`, `tests/real_git_ops.rs`).
+//! 3. **[`JCodemunchOps`] trait** — production uses
+//!    [`jcodemunch_client::RealJCodemunchOps`], backed by a live jcodemunch
+//!    MCP server; tests use [`MockJCodemunchOps`] (gated behind
+//!    `feature = "test-support"`) with HashMap-backed canned answers keyed on
+//!    `(since_sha, until_sha)` for changed-symbol queries and `(file, name)`
+//!    for reference queries, enabling per-commit and declaration-site
+//!    disambiguation. Per `f-infra-design.md` §5 P1.
 
 pub mod kind;
 pub mod p5_phantom_done;
@@ -88,6 +88,9 @@ mod jcodemunch_ops;
 mod model;
 /// Crate-internal: the caller lookup P1 and P5 H2 share.
 pub(crate) mod caller_lookup;
+/// The working-tree fixture detector tests drive `check(...)` over.
+#[cfg(any(test, feature = "test-support"))]
+pub mod test_support;
 
 pub use git_ops::{
     EnumerationError, GitCommit, GitError, GitOps, RealGitOps, TrackedFiles, LOG_GREP_FORMAT,
@@ -102,5 +105,6 @@ pub use jcodemunch_ops::{
 pub use jcodemunch_ops::MockJCodemunchOps;
 pub use kind::Pattern;
 pub use model::{
-    AuditContext, DoneProvenance, EvidenceRef, Finding, Severity, Subject, TaskMetadata,
+    AuditContext, DoneProvenance, EvidenceRef, Finding, PreDonePosture, Severity, Subject,
+    TaskMetadata,
 };

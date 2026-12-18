@@ -1,0 +1,289 @@
+//! The groups a problem's unknowns fall into, and the presence mark (PRD
+//! solve-on-the-core 5.3 item 3; specification 1, "Group", "Link"), from
+//! the relation already built for each unknown.
+//!
+//! The links are those the second output's pass groups a definition's
+//! sources by (`AffectClosures::links` in reify-eval-source), taken here
+//! from what each unknown reaches for the arguments and braces the instance
+//! was given: each constraint named, own or one level below, links every
+//! unknown it counts for; an instance below reached whole links every
+//! unknown reaching it whole with every unknown reaching anything inside
+//! it; each tie class of an instance below, whose inputs some link inside
+//! it reads together at any depth, links every unknown reaching one of
+//! those inputs; and each term of an objective of the problem links every
+//! unknown that can affect it. Every guard and count is taken as "present
+//! if": a link under a guard links as any other. Both sides take their
+//! groups from the one function, `reify_eval_source::link_groups`.
+//!
+//! An unknown is marked where a guard it is listed under, or the guard it
+//! is given under, can be affected by another unknown of its own group:
+//! the sources the second output records for that guard
+//! (`TableAffects::guard`, from `can_affect::guards_record`), named as the
+//! problem names them.
+
+use std::collections::{HashMap, HashSet};
+
+use reify_core::{PathKey, PathName, PathStep};
+use reify_eval_source::{
+    BelowTies, CollectionMember, MemberTable, Source, TableAffects, link_groups,
+};
+
+use crate::affect::{ObjectiveRelation, Reach, Reached, UnknownAffects, UnknownGroup};
+use crate::constraint_name::{ConstraintName, UnknownName};
+use crate::problem::{GuardAt, Problem};
+use crate::step_map;
+
+/// What the groups are found from.
+pub(super) struct Listed<'a> {
+    pub(super) problem: &'a Problem,
+    /// Each unknown the problem lists, as a source of its tables, in the
+    /// problem's order.
+    pub(super) sources: &'a [(Source, UnknownName)],
+    /// What each of them reaches, in the same order.
+    pub(super) unknowns: &'a [UnknownAffects],
+    pub(super) objectives: &'a [ObjectiveRelation],
+    /// The definition's member table.
+    pub(super) table: &'a MemberTable,
+    pub(super) own: &'a TableAffects,
+    /// The relation of the braces its declarer wrote, where it wrote them.
+    pub(super) braced: Option<&'a TableAffects>,
+}
+
+/// The groups of `listed`'s unknowns, in the problem's order, each with its
+/// marked unknowns.
+pub(super) fn of(listed: &Listed<'_>) -> Vec<UnknownGroup> {
+    let count = listed.unknowns.len();
+    let reaches: Vec<&Reach> = listed
+        .unknowns
+        .iter()
+        .map(|unknown| &unknown.reach)
+        .collect();
+    let terms = listed
+        .objectives
+        .iter()
+        .flat_map(|objective| &objective.terms)
+        .map(|term| {
+            term.affected_by
+                .unknowns
+                .iter()
+                .filter_map(|unknown| position(listed.sources, unknown))
+                .collect()
+        });
+    let alone = (0..count).map(|at| HashSet::from([at]));
+    let found = link_groups(
+        links(&reaches, &listed.own.below_ties)
+            .into_iter()
+            .chain(terms)
+            .chain(alone),
+    );
+    let mut groups: Vec<Vec<usize>> = found
+        .into_iter()
+        .map(|group| {
+            let mut members: Vec<usize> = group.into_iter().collect();
+            members.sort_unstable();
+            members
+        })
+        .collect();
+    groups.sort_unstable_by_key(|members| members[0]);
+    let group_of: HashMap<usize, usize> = groups
+        .iter()
+        .enumerate()
+        .flat_map(|(group, members)| members.iter().map(move |&at| (at, group)))
+        .collect();
+    groups
+        .iter()
+        .map(|members| UnknownGroup {
+            unknowns: members
+                .iter()
+                .map(|&at| listed.unknowns[at].unknown.clone())
+                .collect(),
+            marked: members
+                .iter()
+                .filter(|&&at| {
+                    presence_affected_by(listed, at)
+                        .into_iter()
+                        .any(|other| other != at && group_of[&other] == group_of[&at])
+                })
+                .map(|&at| listed.unknowns[at].unknown.clone())
+                .collect(),
+        })
+        .collect()
+}
+
+/// The links among the unknowns whose reaches are `reaches`, by their
+/// positions: each constraint named, each instance below reached whole,
+/// and each tie class of an instance below, with the unknowns it links.
+fn links(reaches: &[&Reach], ties: &[BelowTies]) -> Vec<HashSet<usize>> {
+    let mut by_constraint: HashMap<&ConstraintName, HashSet<usize>> = HashMap::new();
+    for (at, reach) in reaches.iter().enumerate() {
+        for constraint in &reach.constraints {
+            by_constraint.entry(constraint).or_default().insert(at);
+        }
+    }
+    let mut links: Vec<HashSet<usize>> = by_constraint.into_values().collect();
+    for reach in reaches {
+        for below in reach
+            .below
+            .iter()
+            .filter(|below| below.reached == Reached::Whole)
+        {
+            let steps = below.steps.as_slice();
+            links.push(
+                (0..reaches.len())
+                    .filter(|&other| reaches_inside(reaches[other], steps))
+                    .collect(),
+            );
+        }
+    }
+    for below in ties {
+        for class in &below.classes {
+            links.push(
+                (0..reaches.len())
+                    .filter(|&at| {
+                        inputs_at(reaches[at], &below.steps)
+                            .iter()
+                            .any(|input| class.contains(input.as_str()))
+                    })
+                    .collect(),
+            );
+        }
+    }
+    links
+}
+
+/// Whether `reach` reaches anything inside the instance below at `steps`:
+/// a constraint of it, or an instance at, above or below it.
+fn reaches_inside(reach: &Reach, steps: &[PathStep]) -> bool {
+    reach
+        .constraints
+        .iter()
+        .any(|constraint| constraint.typed().starts_with(steps))
+        || reach
+            .below
+            .iter()
+            .any(|reached| reached.steps.starts_with(steps) || steps.starts_with(&reached.steps))
+}
+
+/// The inputs of the instance below at `steps` that `reach` reaches.
+fn inputs_at(reach: &Reach, steps: &[PathStep]) -> Vec<PathName> {
+    reach
+        .below
+        .iter()
+        .filter(|below| below.steps == steps)
+        .filter_map(|below| match &below.reached {
+            Reached::Inputs(inputs) => Some(inputs.clone()),
+            Reached::Whole => None,
+        })
+        .flatten()
+        .collect()
+}
+
+/// The positions, among `listed`'s unknowns, of those that can affect a
+/// guard the unknown at `at` is present under or given under.
+fn presence_affected_by(listed: &Listed<'_>, at: usize) -> Vec<usize> {
+    let unknown = &listed.problem.unknowns[at];
+    unknown
+        .guards
+        .iter()
+        .chain(&unknown.given_under)
+        .flat_map(|guard| guard_sources(listed, guard))
+        .filter_map(|source| {
+            listed
+                .sources
+                .iter()
+                .position(|(listed, _)| *listed == source)
+        })
+        .collect()
+}
+
+/// The sources, in the problem's own terms, that can affect `guard`: an
+/// own guard cell's; a guard of the braces the declarer wrote, where it
+/// reads the instance's own members; or a guard of braces the instance
+/// writes for a sub or a keyed entry, where it reads the instance's names.
+/// None for a guard the second output records nothing of.
+fn guard_sources(listed: &Listed<'_>, guard: &GuardAt) -> Vec<Source> {
+    match guard.steps.as_slice() {
+        [step] => {
+            if let Some(k) = step_map::guard_index(step) {
+                listed
+                    .own
+                    .guard(k)
+                    .map(<[Source]>::to_vec)
+                    .unwrap_or_default()
+            } else if let Some(k) = step_map::braces_guard_index(step) {
+                listed
+                    .braced
+                    .and_then(|braced| braced.guard(k))
+                    .into_iter()
+                    .flatten()
+                    .filter(|source| matches!(source, Source::Member(_)))
+                    .cloned()
+                    .collect()
+            } else {
+                Vec::new()
+            }
+        }
+        [sub, rest @ .., last] => {
+            let (Some(sub), Some(k)) = (
+                step_map::member_name(sub),
+                step_map::braces_guard_index(last),
+            ) else {
+                return Vec::new();
+            };
+            let key = match rest {
+                [] => None,
+                [element] => match step_map::element_of(element) {
+                    Some(reify_core::PathElement::Key(key)) => Some(key),
+                    _ => return Vec::new(),
+                },
+                _ => return Vec::new(),
+            };
+            braces_written(listed.table, &sub, key.as_ref())
+                .and_then(|braces| braces.reads().affects.guard(k).map(<[Source]>::to_vec))
+                .unwrap_or_default()
+                .into_iter()
+                .filter_map(|source| match source {
+                    Source::Writer(name) => Some(Source::Member(name)),
+                    Source::Member(_) | Source::Auto(_) => None,
+                })
+                .collect()
+        }
+        [] => Vec::new(),
+    }
+}
+
+/// The braces `table` writes for its sub `sub`, or for its keyed entry
+/// `key` of the collection `sub`; the first declaration's that has them.
+fn braces_written<'t>(
+    table: &'t MemberTable,
+    sub: &PathName,
+    key: Option<&PathKey>,
+) -> Option<&'t MemberTable> {
+    for member in table {
+        if member.name.as_ref() == Some(sub) {
+            let braces = match (key, &member.collection) {
+                (None, _) => member.braces.as_ref(),
+                (Some(key), Some(CollectionMember::Keyed(entries))) => entries
+                    .iter()
+                    .find(|entry| &entry.key == key)
+                    .and_then(|entry| entry.braces.as_ref()),
+                (Some(_), _) => None,
+            };
+            if braces.is_some() {
+                return braces;
+            }
+        }
+        if let Some(found) = member
+            .branches
+            .iter()
+            .find_map(|branch| braces_written(branch, sub, key))
+        {
+            return Some(found);
+        }
+    }
+    None
+}
+
+fn position(sources: &[(Source, UnknownName)], unknown: &UnknownName) -> Option<usize> {
+    sources.iter().position(|(_, held)| held == unknown)
+}

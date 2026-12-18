@@ -54,6 +54,14 @@ impl PathTable {
         id
     }
 
+    /// The id of `path`, if the core has met it; it interns nothing.
+    pub fn find(&self, path: &Path) -> Option<PathId> {
+        let root = *self.roots.get(path.root_name())?;
+        path.steps().iter().try_fold(root, |parent, step| {
+            self.children.get(&(parent, step.clone())).copied()
+        })
+    }
+
     /// The parent of `id` and the step from it down to `id`; `None` for a
     /// root.
     pub fn parent(&self, id: PathId) -> Option<(PathId, &Step)> {

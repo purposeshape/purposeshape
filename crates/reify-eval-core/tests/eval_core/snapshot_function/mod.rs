@@ -20,6 +20,7 @@ mod meaning;
 mod merging;
 mod moves;
 mod reached;
+mod released;
 mod runs;
 mod session;
 mod sessions;

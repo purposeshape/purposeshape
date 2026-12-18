@@ -11,7 +11,7 @@
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashSet};
 
-use reify_core::{Diagnostic, Type, ValueCellId};
+use reify_core::{Diagnostic, FIELD_ENTITY_PREFIX, Type, ValueCellId};
 use reify_ir::{CompiledExpr, CompiledExprKind, CompiledFunction};
 
 use crate::expr::compile_expr_guarded_with_expected;
@@ -173,6 +173,9 @@ pub fn compile_source_unit(
     functions: &[CompiledFunction],
     diagnostics: &mut Vec<Diagnostic>,
 ) -> CompiledSourceUnit {
+    // A source unit compiles after its module's compile, where no enum is hidden:
+    // every enum is nameable.
+    let enum_defs = &crate::type_resolution::EnumTable::all_nameable_borrowed(enum_defs);
     let recorder = SourceUnitRecorder::new(spec.names, spec.element);
     let mut unit_scope = scope.clone();
     unit_scope.expr_mode = ExprMode::SourceUnit(&recorder);
@@ -262,16 +265,18 @@ fn argument_unknown_read(
         .map(|r| r.id.clone())
 }
 
-/// The mode's invariant: every id the tree reads is a table entry or a
-/// binder minted under the unit's stamp, so no read names a definition. A
-/// form the mode's hooks miss reds here, naming the id it leaked. A release
-/// build skips the census.
+/// The mode's invariant: every id the tree reads is a table entry, a binder
+/// minted under the unit's stamp, or a top-level field's, minted in
+/// [`FIELD_ENTITY_PREFIX`] as the existing compile mints it, so no read names
+/// a definition. A form the mode's hooks miss reds here, naming the id it
+/// leaked. A release build skips the census.
 fn debug_assert_reads_are_local(read: &HashSet<ValueCellId>, references: &[LocalReference]) {
     let leaked = || {
         let binder_suffix = format!(".{LOCAL_REFERENCE_ENTITY}");
         read.iter()
             .filter(|id| !references.iter().any(|r| &r.id == *id))
             .filter(|id| !(id.entity.starts_with('$') && id.entity.ends_with(&binder_suffix)))
+            .filter(|id| id.entity != FIELD_ENTITY_PREFIX)
             .collect::<Vec<&ValueCellId>>()
     };
     debug_assert!(

@@ -178,14 +178,17 @@ fn sights_at(inputs: Vec<(InputKey, Input)>, reads: &[Read]) -> Vec<Sight> {
 /// # Panics
 ///
 /// On a pending answer: no toy kind fails outside the inputs on an
-/// ungated kernel.
+/// ungated kernel; and on an intermediate one, which is never compared.
 pub(crate) fn sight(answer: Answer<Erased>) -> Sight {
     let value = match answer {
         Answer::Final(Outcome::Value(value)) => value,
         Answer::Final(Outcome::Absent) => return Sight::Absent,
         Answer::Final(Outcome::Failure(failure)) => return Sight::Failed(failure),
-        Answer::Pending(failure) => {
+        Answer::Pending { failure, .. } => {
             panic!("a fresh core left a compared read pending: {failure:?}")
+        }
+        Answer::Intermediate(outcome) => {
+            panic!("an intermediate answer is never compared: {outcome:?}")
         }
     };
     let found = <Erased as Value>::type_name(&*value);

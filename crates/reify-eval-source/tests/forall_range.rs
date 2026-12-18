@@ -143,6 +143,45 @@ structure def Asm {
     assert_eq!(body.tree.result_type, Type::Bool);
 }
 
+/// A forall block over a set ranges over its values: the set is a unit of
+/// its own, and the block's variable stands at a value of the set's element
+/// type.
+#[test]
+fn a_forall_block_over_a_set_ranges_over_its_values() {
+    let output = accepted(
+        r#"
+structure def Asm {
+    let s = set{1mm, 2mm}
+    forall w in s : constraint w > 1.5mm
+}
+"#,
+    );
+    assert_eq!(
+        error_codes(&output),
+        Vec::new(),
+        "{:#?}",
+        output.diagnostics
+    );
+    let asm = definition(&output, "Asm");
+    let [block] = of_kind(&asm.members, MemberKind::ForallConstraint)[..] else {
+        panic!("`Asm` writes one forall block: {:#?}", asm.members);
+    };
+    let Some(CollectionMember::Forall {
+        over: Some(ForallOver::Values(set)),
+    }) = &block.collection
+    else {
+        panic!("the block over `s` ranges over values: {block:#?}");
+    };
+    assert!(
+        matches!(asm.units.get(*set).tree.result_type, Type::Set(_)),
+        "{:?}",
+        asm.units.get(*set).tree.result_type
+    );
+    assert_eq!(reads(asm, block), vec![(ReferenceRoot::Element, vec![])]);
+    let body = asm.units.get(block.unit.expect("the block has a unit"));
+    assert_eq!(body.tree.result_type, Type::Bool);
+}
+
 /// A forall block written in a sub's braces ranges over the collection its
 /// path names by the braces' rule: a bare name is the sub's definition's
 /// member, `self` the writer.

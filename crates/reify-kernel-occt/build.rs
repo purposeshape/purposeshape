@@ -52,7 +52,12 @@ fn main() {
     println!("cargo:rerun-if-changed=cpp/occt_fixtures.cpp");
     println!("cargo:rerun-if-changed=cpp/boolean_safe_frame.h");
     println!("cargo:rerun-if-changed=cpp/boolean_safe_frame.cpp");
+    println!("cargo:rerun-if-changed=cpp/boolean_progress_indicator.h");
+    println!("cargo:rerun-if-changed=cpp/boolean_progress_indicator.cpp");
+    println!("cargo:rerun-if-changed=cpp/occt_message_routing.h");
+    println!("cargo:rerun-if-changed=cpp/occt_message_routing.cpp");
     println!("cargo:rerun-if-changed=src/ffi.rs");
+    println!("cargo:rerun-if-changed=src/occt_messages.rs");
 
     // `test-fixtures` gates the bridge's test-only block (src/ffi.rs) and the
     // fixtures TU below. cxx-build 1.0.194 evaluates a bridge's
@@ -68,13 +73,17 @@ fn main() {
         unsafe { env::set_var("CARGO_FEATURE_test-fixtures", "1") };
     }
 
-    // Build the cxx bridge + C++ wrapper
+    // Build the cxx bridges + C++ wrapper. src/occt_messages.rs is its own
+    // small bridge (the OCCT messenger -> `tracing` routing), compiled into the
+    // same static library.
     let crate_dir = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap());
-    let mut build = cxx_build::bridge("src/ffi.rs");
+    let mut build = cxx_build::bridges(["src/ffi.rs", "src/occt_messages.rs"]);
     build
         .file("cpp/occt_wrapper.cpp")
         .file("cpp/step_io.cpp")
         .file("cpp/boolean_safe_frame.cpp")
+        .file("cpp/boolean_progress_indicator.cpp")
+        .file("cpp/occt_message_routing.cpp")
         .include(&include_dir)
         .include(crate_dir.join("cpp"))
         .include(&out_dir)

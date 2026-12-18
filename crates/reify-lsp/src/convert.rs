@@ -79,55 +79,10 @@ pub fn position_to_offset(source: &str, position: Position) -> usize {
     source.len()
 }
 
-/// Extract the identifier word at the given byte offset.
-///
-/// Returns `Some((start, word))` where `start` is the byte offset of the word's
-/// first character, or `None` if the offset doesn't point at an identifier character.
-/// Identifier characters: alphanumeric or underscore.
-///
-/// ## Member-access caveat
-///
-/// This function is intentionally **byte-based and AST-blind**: it returns the
-/// bare identifier word even when the cursor sits on the `.field` segment of a
-/// member-access expression (e.g. `diameter` in `h.diameter`). Callers that
-/// must distinguish a `.field` segment from a local value binding —
-/// specifically rename / document-highlight / find-references — layer an
-/// AST-aware guard in `references::local::collect_references_at`
-/// (`cursor_on_member_segment`) immediately after the entity's member list is
-/// obtained. The byte-based callers (`hover`, `goto_def`) are unaffected by
-/// this seam.
-pub fn find_word_at_offset(source: &str, offset: usize) -> Option<(usize, &str)> {
-    if offset >= source.len() {
-        return None;
-    }
-
-    let bytes = source.as_bytes();
-
-    // Check if the byte at offset is an identifier character
-    if !is_ident_byte(bytes[offset]) {
-        return None;
-    }
-
-    // Scan backward to find word start
-    let mut start = offset;
-    while start > 0 && is_ident_byte(bytes[start - 1]) {
-        start -= 1;
-    }
-
-    // Scan forward to find word end
-    let mut end = offset + 1;
-    while end < bytes.len() && is_ident_byte(bytes[end]) {
-        end += 1;
-    }
-
-    Some((start, &source[start..end]))
-}
-
 /// Check if a byte is an identifier character (alphanumeric or underscore).
 ///
-/// This is the crate-internal predicate shared by [`find_word_at_offset`]
-/// (which uses it for word-boundary scanning) and the `analysis` name-search
-/// helpers (`find_name_offset_in_span` / `name_token_span`).
+/// The crate's one word-boundary predicate: the cursor's word scan and the
+/// declaration-name token search (`decl_oracle::name_token_span`) both use it.
 pub(crate) fn is_ident_byte(b: u8) -> bool {
     b.is_ascii_alphanumeric() || b == b'_'
 }
@@ -591,62 +546,6 @@ mod tests {
         assert_eq!(position_to_offset(source, Position::new(0, 3)), 5);
     }
 
-    // --- find_word_at_offset tests (pre-1) ---
-
-    #[test]
-    fn find_word_middle_of_source() {
-        let source = "let volume = width * height";
-        // "volume" starts at 4
-        let result = find_word_at_offset(source, 6); // 'l' in volume
-        assert_eq!(result, Some((4, "volume")));
-    }
-
-    #[test]
-    fn find_word_at_non_ident_returns_none() {
-        let source = "a > b";
-        // offset 2 is '>'
-        assert_eq!(find_word_at_offset(source, 2), None);
-        // offset 1 is ' '
-        assert_eq!(find_word_at_offset(source, 1), None);
-    }
-
-    #[test]
-    fn find_word_at_start_of_word() {
-        let source = "hello world";
-        let result = find_word_at_offset(source, 0);
-        assert_eq!(result, Some((0, "hello")));
-    }
-
-    #[test]
-    fn find_word_at_end_of_word() {
-        let source = "hello world";
-        // offset 4 is 'o' in hello (last char)
-        let result = find_word_at_offset(source, 4);
-        assert_eq!(result, Some((0, "hello")));
-    }
-
-    #[test]
-    fn find_word_keyword_param() {
-        let source = "param width: Length = 80mm";
-        let result = find_word_at_offset(source, 2); // 'r' in param
-        assert_eq!(result, Some((0, "param")));
-    }
-
-    #[test]
-    fn find_word_underscore_ident() {
-        let source = "let fillet_radius = 3mm";
-        let result = find_word_at_offset(source, 8); // 'l' in fillet_radius
-        assert_eq!(result, Some((4, "fillet_radius")));
-    }
-
-    #[test]
-    fn find_word_at_quantity_digits() {
-        // '80mm' — digits and letters are identifier chars, so this finds '80mm' as a word
-        let source = "= 80mm";
-        let result = find_word_at_offset(source, 2); // '8' in 80mm
-        assert_eq!(result, Some((2, "80mm")));
-    }
-
     #[test]
     fn position_to_offset_char_past_end_of_last_line() {
         let source = "abc\ndef";
@@ -664,13 +563,6 @@ mod tests {
         // Line 1 ("de") has 2 chars. Position(1, 10) is past end of that line.
         // Should clamp to the newline position (byte offset 6).
         assert_eq!(position_to_offset(source, Position::new(1, 10)), 6);
-    }
-
-    #[test]
-    fn find_word_past_end() {
-        let source = "abc";
-        assert_eq!(find_word_at_offset(source, 3), None);
-        assert_eq!(find_word_at_offset(source, 100), None);
     }
 
     // --- Candidate list → LSP data field (step-1) ---

@@ -1,0 +1,370 @@
+//! What a solve's body reads before its first trial (PRD solve-on-the-core
+//! 5.1 and 5.5 step 1; built by β, #11835): its own instance's problem,
+//! the cells it is given, and whether each of its unknowns is its own. After
+//! its first trial the core refuses a plain read, so these come first.
+//!
+//! Each function gives facts, never what a body answers: a read that failed
+//! is a [`ReadFailed`], which the caller's own `core_seam` turns into its
+//! answer (rule 9 of the solve plan, rule 8 of the instance plan): the
+//! solve's failure "blocked" naming it ([`ReadFailed::blocked`]), where a
+//! typed step below the instance names it, and otherwise the core's
+//! blocked-by at its ref.
+//!
+//! How an instance is laid out stays this crate's (decision D2). A body
+//! holds its problem as an [`OwnProblem`], which only [`problem`] makes,
+//! and its unknowns as [`OwnUnknown`]s, which only an `OwnProblem` hands
+//! out. So the trial's one constructor, `Trial::supposing`, which takes
+//! `OwnUnknown`s, can suppose only the body's own unknowns (Leo's ruling of
+//! 2026-12-15, esc-11425-3; contract O18).
+//!
+//! Every ref these reads and the walk under a trial make is relative to the
+//! two bindings of the solve's declaration that [`BINDINGS`] names: its
+//! instance and the scope that wrote its braces.
+
+use std::sync::Arc;
+
+use reify_core::PathStep;
+use reify_eval_core::{Cx, Ref, Step};
+
+use crate::affect::{ProblemRelation, Reach};
+use crate::cause::Class;
+use crate::constraint_name::{GuardName, UnknownName};
+use crate::core_seam::{self, Fate, Read};
+use crate::declarations;
+use crate::guards::{self, GuardReading};
+use crate::problem::{GuardAt, PlacementAuto, Problem, ProblemUnknown};
+use crate::solve_failure::SolveFailure;
+use crate::step_map;
+
+/// The binding of a solve's declaration that names its own instance.
+pub const INSTANCE: &str = declarations::INSTANCE;
+
+/// The binding of a solve's declaration that names the scope that wrote
+/// its instance's braces, where it was written with braces.
+pub const WRITER: &str = declarations::WRITER;
+
+/// The names of the bindings of a solve's declaration that the reads
+/// before its first trial and the walk under a trial assume.
+pub const BINDINGS: [&str; 2] = [INSTANCE, WRITER];
+
+/// A read before the first trial that failed, or that found nothing where
+/// something is always declared: what failed is at [`ReadFailed::at`],
+/// relative to the solve's bindings.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReadFailed {
+    at: Ref,
+    /// The typed steps of what failed below the solve's instance; none
+    /// where no typed step names it.
+    below: Option<Vec<PathStep>>,
+}
+
+impl ReadFailed {
+    /// The cell at `steps` below the solve's instance failed.
+    fn below(steps: &[Step]) -> Self {
+        Self {
+            at: below_instance(steps),
+            below: Some(steps.iter().flat_map(step_map::typed).collect()),
+        }
+    }
+
+    /// What failed at `at` has no typed step below the solve's instance:
+    /// the instance's own problem, or a name read at its writer.
+    fn untyped(at: Ref) -> Self {
+        Self { at, below: None }
+    }
+
+    /// The ref of what failed.
+    // G-allow: a solve's body turns it into its answer in its own core_seam (reify-eval-solve, #11840)
+    pub fn at(&self) -> &Ref {
+        &self.at
+    }
+
+    /// The solve's failure "blocked", naming what failed by its typed steps
+    /// below the solve's instance (PRD 5.8, decision D10): a given
+    /// argument's cell, or a guard's. None where no typed step names it,
+    /// the instance's own problem or a name read at its writer; the body
+    /// then answers the core's blocked-by at [`ReadFailed::at`].
+    // G-allow: a solve's body answers "blocked" with it (reify-eval-solve, #11840)
+    pub fn blocked(&self) -> Option<SolveFailure> {
+        self.below.clone().map(|by| SolveFailure::Blocked { by })
+    }
+}
+
+/// The problem of the body's own instance.
+#[derive(Debug, Clone, PartialEq)]
+pub struct OwnProblem(Arc<Problem>);
+
+impl OwnProblem {
+    /// Its unknowns, in its problem's order.
+    // G-allow: a solve's body reads its unknowns through it (reify-eval-solve, #11840)
+    pub fn unknowns(&self) -> impl Iterator<Item = OwnUnknown<'_>> {
+        let relation = &self.0.relation;
+        self.0
+            .unknowns
+            .iter()
+            .map(move |unknown| OwnUnknown { unknown, relation })
+    }
+
+    /// What its unknowns and inputs can affect (PRD 5.3): the constraints
+    /// that count for each, the terms of its objectives and what reads each
+    /// directly, and what its written arguments read.
+    // G-allow: the planning node groups by it (#11839), the walk under a trial and acceptance read it (ε₁ #11838, ε₂ #11840), a part's formulas (κ₁ #11846), the default (η #11843), the reports on an objective (ψ₅ #12089)
+    pub fn relation(&self) -> &ProblemRelation {
+        &self.0.relation
+    }
+
+    /// The problem itself, as this crate lays it out.
+    pub(crate) fn as_problem(&self) -> &Problem {
+        &self.0
+    }
+}
+
+/// One unknown of the body's own problem. Only [`OwnProblem::unknowns`]
+/// hands one out.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct OwnUnknown<'p> {
+    unknown: &'p ProblemUnknown,
+    relation: &'p ProblemRelation,
+}
+
+impl<'p> OwnUnknown<'p> {
+    /// Its step below its instance, which is also its decision node's step
+    /// below the instance's `solves`.
+    // G-allow: a solve's body declares its decision nodes at it (reify-eval-solve, #11840)
+    pub fn step(&self) -> Step {
+        self.unknown.step()
+    }
+
+    /// Its name below the owner.
+    // G-allow: a solve's body names an unknown in its reasons with it (reify-eval-solve, #11840)
+    pub fn name(&self) -> UnknownName {
+        self.unknown.name()
+    }
+
+    /// How its `auto` is written, where it is a sub's placement written
+    /// `at auto`; `None` for every other unknown.
+    // G-allow: leaf φ reads a placement's free mark and parameters (reify-eval-solve, #11860)
+    pub fn placement(&self) -> Option<&'p PlacementAuto> {
+        self.unknown.placement.as_ref()
+    }
+
+    /// What it can affect: the constraints that count for it, own and one
+    /// level below, and each instance below it reaches.
+    // G-allow: a solve judges a trial by the constraints that count (ε₂ #11840), and the planning node groups by them (#11839)
+    pub fn reach(&self) -> &'p Reach {
+        self.relation
+            .of_unknown(&self.unknown.name())
+            .expect("a problem's relation lists each of its unknowns")
+    }
+}
+
+/// Where an unknown stands for its instance's solve, read before the
+/// first trial.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Presence {
+    /// Its guards hold, and it is not given under a guard that holds.
+    Own,
+    /// A guard of it does not hold, or it is given under one that does.
+    NotOwn,
+    /// The first guard read that was undefined, and its class.
+    Undetermined { guard: GuardName, class: Class },
+    /// A guard failed.
+    Failed(ReadFailed),
+}
+
+/// The problem of the body's own instance, read at
+/// `Ref::binding(INSTANCE)/problem`; failed where it failed, or where it
+/// is not there, which a present instance never is.
+// G-allow: a solve's body reads its problem through it (reify-eval-solve, #11840)
+pub async fn problem(cx: &Cx) -> Result<OwnProblem, ReadFailed> {
+    let at = below_instance([&step_map::problem()]);
+    match core_seam::read_each::<Problem>(cx, std::slice::from_ref(&at))
+        .await
+        .pop()
+        .expect("one read gives one answer")
+    {
+        Read::Value(problem) => Ok(OwnProblem(problem)),
+        Read::Absent | Read::PresenceUndetermined(_) | Read::Failed => Err(ReadFailed::untyped(at)),
+    }
+}
+
+/// Reads, in one request, what the problem's constraints read from
+/// outside its instance: the cells of the arguments its declarer wrote,
+/// but those of its own unknowns, whose cells read this solve, and the
+/// names of its braces' writer, at the writer. Failed where the first of
+/// them failed. So under a trial of its writer's solve, a solve takes in
+/// what that trial supposes of those names before it opens a view of its
+/// own, and nests inside that view (instance plan 5.6).
+// G-allow: a solve's body reads what it is given through it (reify-eval-solve, #11840)
+pub async fn given(cx: &Cx, problem: &OwnProblem) -> Result<(), ReadFailed> {
+    let unknowns: Vec<Step> = problem
+        .0
+        .unknowns
+        .iter()
+        .map(ProblemUnknown::step)
+        .collect();
+    let arguments = problem
+        .0
+        .outside
+        .arguments
+        .iter()
+        .map(step_map::member)
+        .filter(|step| !unknowns.contains(step))
+        .map(|step| ReadFailed::below(&[step]));
+    let writer = problem
+        .0
+        .outside
+        .writer
+        .iter()
+        .map(|name| ReadFailed::untyped(Ref::binding(WRITER).step(step_map::member(name))));
+    let read: Vec<ReadFailed> = arguments.chain(writer).collect();
+    let at: Vec<Ref> = read.iter().map(|read| read.at.clone()).collect();
+    let fates = core_seam::failures_at(cx, &at).await;
+    match read
+        .into_iter()
+        .zip(fates)
+        .find(|(_, fate)| *fate == Fate::Failed)
+    {
+        Some((failed, _)) => Err(failed),
+        None => Ok(()),
+    }
+}
+
+/// Whether `unknown` is the body's own: its guards read outermost first,
+/// one per request, stopping at the first that does not hold, then the
+/// guard it is given under, where it is one.
+///
+/// # Panics
+///
+/// As [`guards::test_reading`] says, on a guard cell that is absent or of
+/// the wrong type, which no problem lists.
+// G-allow: a solve's body reads its unknowns' presence through it (reify-eval-solve, #11840)
+pub async fn presence(cx: &Cx, unknown: OwnUnknown<'_>) -> Presence {
+    for guard in &unknown.unknown.guards {
+        match holds(cx, guard).await {
+            Held::Holds => {}
+            Held::DoesNotHold => return Presence::NotOwn,
+            Held::Other(presence) => return presence,
+        }
+    }
+    let Some(given_under) = &unknown.unknown.given_under else {
+        return Presence::Own;
+    };
+    match holds(cx, given_under).await {
+        Held::Holds => Presence::NotOwn,
+        Held::DoesNotHold => Presence::Own,
+        Held::Other(presence) => presence,
+    }
+}
+
+/// What one guard cell says.
+enum Held {
+    Holds,
+    DoesNotHold,
+    /// Undetermined or failed, as the unknown's presence says it.
+    Other(Presence),
+}
+
+/// What the guard cell at `guard` says under its condition.
+async fn holds(cx: &Cx, guard: &GuardAt) -> Held {
+    let at = below_instance(&guard.steps);
+    match guards::test_reading(&at, &guard.test(), guards::read(cx, &at).await) {
+        GuardReading::Holds => Held::Holds,
+        GuardReading::DoesNotHold => Held::DoesNotHold,
+        GuardReading::Undetermined(class) => Held::Other(Presence::Undetermined {
+            guard: GuardName::below_owner(guard.steps.clone()),
+            class,
+        }),
+        GuardReading::Failed => Held::Other(Presence::Failed(ReadFailed::below(&guard.steps))),
+    }
+}
+
+/// The ref of the node at `steps` below the solve's instance.
+pub(crate) fn below_instance<'a>(steps: impl IntoIterator<Item = &'a Step>) -> Ref {
+    steps
+        .into_iter()
+        .fold(Ref::binding(INSTANCE), |at, step| at.step(step.clone()))
+}
+
+#[cfg(test)]
+mod tests {
+    use reify_core::{PathName, PathStep};
+    use reify_eval_core::Ref;
+
+    use std::sync::Arc;
+
+    use super::{INSTANCE, OwnProblem, ReadFailed, WRITER};
+    use crate::problem_node::problem_of;
+    use crate::solve_failure::SolveFailure;
+    use crate::step_map;
+    use crate::test_support::{compiled, in_entry, member_step};
+
+    /// A given argument's cell and a guard's are named by their typed steps
+    /// below the instance, so a body of the solve crate can answer
+    /// "blocked" naming them without knowing how an instance is laid out.
+    #[test]
+    fn a_failed_cell_below_the_instance_blocks_the_solve_naming_it() {
+        let argument = ReadFailed::below(&[member_step("load")]);
+        assert_eq!(
+            *argument.at(),
+            Ref::binding(INSTANCE).step(member_step("load"))
+        );
+        assert_eq!(
+            argument.blocked(),
+            Some(SolveFailure::Blocked {
+                by: vec![PathStep::Member(PathName::new("load").expect("a name"))],
+            })
+        );
+        let guard = ReadFailed::below(&[member_step("s"), step_map::guard(1)]);
+        assert_eq!(
+            guard.blocked(),
+            Some(SolveFailure::Blocked {
+                by: vec![
+                    PathStep::Member(PathName::new("s").expect("a name")),
+                    PathStep::Guard(1),
+                ],
+            })
+        );
+    }
+
+    /// The instance's own problem and a name read at the writer have no
+    /// typed step below the instance: the body answers the core's
+    /// blocked-by at the ref instead.
+    #[test]
+    fn a_failed_read_no_typed_step_names_gives_no_solve_failure() {
+        let writer = Ref::binding(WRITER).step(member_step("w"));
+        assert_eq!(ReadFailed::untyped(writer.clone()).blocked(), None);
+        assert_eq!(*ReadFailed::untyped(writer.clone()).at(), writer);
+        let problem = Ref::binding(INSTANCE).step(step_map::problem());
+        assert_eq!(ReadFailed::untyped(problem).blocked(), None);
+    }
+
+    /// A body reads how its placement's `auto` is written from its own
+    /// unknown (PRD solve-on-the-core 5.3 item 4), for leaf φ (#11860); an
+    /// unknown that is no placement carries no form.
+    #[test]
+    fn an_own_unknown_says_how_its_placement_s_auto_is_written() {
+        let definitions = compiled(
+            "structure def Pin { param d : Length = 2mm }\n\
+             structure def Holder { sub pin : Pin at auto(seed = 3mm)  let x : Length = auto }\n",
+        );
+        let holder = in_entry("Holder");
+        let table = &definitions.get(&holder).expect("Holder is defined").members;
+        let problem = problem_of(&holder, table, None, None).expect("Holder lists its problem");
+        let own = OwnProblem(Arc::new(problem));
+        let forms: Vec<Option<(bool, Vec<&str>)>> = own
+            .unknowns()
+            .map(|unknown| {
+                unknown.placement().map(|placement| {
+                    let names = placement
+                        .parameters
+                        .iter()
+                        .map(|parameter| parameter.name.as_str())
+                        .collect();
+                    (placement.free, names)
+                })
+            })
+            .collect();
+        assert_eq!(forms, [Some((false, vec!["seed"])), None]);
+    }
+}

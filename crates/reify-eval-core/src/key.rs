@@ -104,11 +104,13 @@ pub(crate) struct Passed {
 }
 
 /// The keys a running body has passed through, the key it stands at now,
-/// and the key at which it first read through a view, if it has.
+/// the key at which it first read through a view, if it has, and the
+/// contents its reads read before that, which the key it is filed at holds.
 pub(crate) struct Chain {
     passed: Vec<Passed>,
     key: Key,
     viewed_at: Option<Key>,
+    read: Vec<Content>,
 }
 
 impl Chain {
@@ -117,12 +119,16 @@ impl Chain {
             passed: Vec::new(),
             key: Key::of_recipe(recipe),
             viewed_at: None,
+            read: Vec::new(),
         }
     }
 
     /// Records that the body read `contents` for `wanted` where it stands.
     pub fn read(&mut self, wanted: Arc<[Wanted]>, contents: &[Content]) {
         let next = self.key.then(&wanted, contents);
+        if self.viewed_at.is_none() {
+            self.read.extend_from_slice(contents);
+        }
         self.passed.push(Passed {
             key: self.key,
             wanted,
@@ -154,12 +160,13 @@ impl Chain {
         self.key
     }
 
-    /// Each key passed through with its request, in order, and where the
+    /// Each key passed through with its request, in order; where the
     /// chain is filed: the key it ends at, or, if it read through a view,
-    /// the key of its first such read.
-    pub fn into_parts(self) -> (Vec<Passed>, Key) {
+    /// the key of its first such read; and the contents read before it was
+    /// filed there.
+    pub fn into_parts(self) -> (Vec<Passed>, Key, Vec<Content>) {
         let filed_at = self.filed_at();
-        (self.passed, filed_at)
+        (self.passed, filed_at, self.read)
     }
 
     /// Where the chain is filed: the key it ends at, or, if it read
@@ -182,13 +189,16 @@ impl Fingerprinted for Key {
 }
 
 /// Where a body stands: the key it ends at hashes its recipe and every
-/// request it passed with what each read, so the keys passed follow.
+/// request it passed with what each read, so the keys passed, and the
+/// contents read before the first read through a view, which that key or
+/// `viewed_at` hashes in order, follow.
 impl Fingerprinted for Chain {
     fn describe(&self, canon: &mut Canon) -> Described {
         let Chain {
             passed: _,
             key,
             viewed_at,
+            read: _,
         } = self;
         canon.item(key)?;
         canon.item(viewed_at)

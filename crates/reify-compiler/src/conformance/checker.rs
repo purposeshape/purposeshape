@@ -6,15 +6,16 @@ use reify_core::{
 };
 use reify_ir::{CompiledExpr, CompiledFunction};
 
+use super::shadowed_obligation::{ObligationProvenance, shadowed_structure_name};
 use crate::entity_def_ref::EntityDefRef;
 use crate::expr::compile_expr;
 use crate::functions::compile_assoc_function;
+use crate::member_cell_decls::retype_none_to_declared_option;
 use crate::scope::CompilationScope;
 use crate::trait_requirements::{MergeContext, collect_all_requirements};
 use crate::type_compat::{implicitly_converts_to, type_compatible};
 use crate::type_resolution::{
-    EnumNameScope, HiddenEnumNameScope, TypeAliasRegistry, resolve_assoc_type_name,
-    resolve_type_expr_with_aliases,
+    EnumFallback, EnumTable, ResolutionCtx, resolve_assoc_type_name, resolve_type_expr,
 };
 use crate::types::{
     CompiledAssocFn, CompiledAssocFnSig, CompiledAssocType, CompiledConstraint, CompiledTrait,
@@ -55,6 +56,26 @@ fn declared_value_type(kind: &DefaultKind) -> Option<&Type> {
         DefaultKind::Let { cell_type, .. } => cell_type.as_ref(),
         DefaultKind::Constraint(_) | DefaultKind::Fn(_) | DefaultKind::AssocType(_) => None,
     }
+}
+
+/// A trait-declared member type that conformance may judge against, or `None` for
+/// `Type::Error`.
+///
+/// compile_trait leaves `Type::Error` only for a member annotation it has already
+/// reported as unresolved. No conformance judgement compares anything against that
+/// type: `type_compat` forbids `Type::Error` on the expected side (task-1918; a debug
+/// build panics in `type_compat::implicitly_converts_to`'s and
+/// `type_compat::type_compatible`'s expected-side debug_asserts), and a mismatch
+/// would only cascade off the root cause. Every site that judges a conformer value
+/// member (`param`, `let`) or an injected default against a trait-declared type goes
+/// through this. Assoc-fn signatures hold the same rule through
+/// [`assoc_fn_sig_has_error`], applied to the trait-side signature as well as the
+/// conformer's at both sites that report a signature mismatch.
+///
+/// Only judgements: the type is still recorded where a default needs a disposition
+/// or a scope slot, which is where `Type::Error` is the anti-cascade sentinel.
+fn resolved_trait_type(declared: &Type) -> Option<&Type> {
+    (!declared.is_error()).then_some(declared)
 }
 
 /// Centralised "annotation wins, else inferred, else Type::Error" rule for let defaults.
@@ -111,13 +132,10 @@ pub(super) fn resolve_let_advertised_type(
 /// Unresolved names and dimensional-op annotations emit a root-cause diagnostic and return
 /// `Type::Error` (poison sentinel) to suppress cascade "type mismatch" errors downstream
 /// via the asymmetric producer-side wildcard in `type_compat.rs:3–26`.
-#[allow(clippy::too_many_arguments)]
 pub(super) fn check_phase_resolve_structure_members(
     structure: &EntityDefRef<'_>,
-    structure_names: &HashSet<String>,
-    trait_names: &HashSet<String>,
-    enum_defs: &[reify_ir::EnumDef],
-    alias_registry: &TypeAliasRegistry,
+    rctx: &ResolutionCtx,
+    enum_defs: &EnumTable,
     // task 3973 ιγ: assoc-type scope for resolving `param x : AssocTypeName`.
     // Contains own bindings (from `type X = T` in the structure body) merged
     // with trait defaults. When resolution fails via the standard path, this
@@ -135,10 +153,17 @@ pub(super) fn check_phase_resolve_structure_members(
     HashSet<String>,
 ) {
     // Collect all structure member names for conformance checking.
-    let empty_params: HashSet<String> = HashSet::new();
     // Build a HashSet of enum names once (O(E)) so the filter_map below performs
     // O(1) membership checks per member instead of a fresh O(E) scan each time.
-    let enum_names: HashSet<&str> = enum_defs.iter().map(|e| e.name.as_str()).collect();
+    // This is a NAME-directed read that still includes the hidden enums: an annotation
+    // spelling a hidden enum resolves through it, where `nameable()` would refuse the
+    // name. It predates the hide set moving onto the table, and narrowing it changes
+    // diagnostics, so it is left as found: #12223 will probe it and narrow it.
+    let enum_names: HashSet<&str> = enum_defs
+        .all_including_hidden()
+        .iter()
+        .map(|e| e.name.as_str())
+        .collect();
 
     // Shared resolution logic for Param and Let type annotations in the filter_map.
     // Receives `diagnostics` as an explicit parameter (rather than capturing it) so
@@ -152,7 +177,7 @@ pub(super) fn check_phase_resolve_structure_members(
     //      "integer literal `N` is only allowed as a type argument of Tensor or Matrix"
     //      diagnostic and returns None; without an early skip we would emit a second,
     //      less-useful "unknown type name" cascade.
-    //   3. Otherwise call `resolve_type_expr_with_aliases` (which handles parameterized
+    //   3. Otherwise call `resolve_type_expr` (which handles parameterized
     //      builtins like `Option<T>`, `List<T>`, parametric aliases, structure/trait
     //      names). On `None`, fall back to enum-name lookup, then emit a root-cause
     //      "unresolved type in conformance check" diagnostic.
@@ -170,7 +195,7 @@ pub(super) fn check_phase_resolve_structure_members(
     // second diagnostic and obscuring the actual problem for the user.
     //
     // Switching from the simple-name `resolve_type_with_aliases` to the full
-    // `resolve_type_expr_with_aliases` is the task-2908 fix: the old path never consulted
+    // `resolve_type_expr` is the task-2908 fix: the old path never consulted
     // `type_args`, so `param x : Option<Pressure>` on a conforming structure was rejected
     // as "unresolved type" even though the same shape worked elsewhere. Mirrors the
     // parallel fix in `traits.rs` (commit 10481423b2).
@@ -194,26 +219,12 @@ pub(super) fn check_phase_resolve_structure_members(
                 // allowed as a type argument of Tensor or Matrix" diagnostic by
                 // calling it once for its side effect, then return Error without
                 // adding a second cascade diagnostic.
-                let _ = resolve_type_expr_with_aliases(
-                    te,
-                    &empty_params,
-                    alias_registry,
-                    diagnostics,
-                    structure_names,
-                    trait_names,
-                );
+                let _ = resolve_type_expr(te, rctx, diagnostics);
                 return Type::Error;
             }
             _ => {}
         }
-        match resolve_type_expr_with_aliases(
-            te,
-            &empty_params,
-            alias_registry,
-            diagnostics,
-            structure_names,
-            trait_names,
-        ) {
+        match resolve_type_expr(te, rctx, diagnostics) {
             Some(t) => t,
             None => {
                 if let reify_ast::TypeExprKind::Named { name, type_args } = &te.kind
@@ -462,7 +473,7 @@ pub(super) fn check_phase_pre_register_default_types(
     structure_name: &str,
     scope: &mut CompilationScope,
     trait_home_enums: &HashMap<String, HashSet<String>>,
-    enum_defs: &[reify_ir::EnumDef],
+    enum_defs: &EnumTable,
     functions: &[CompiledFunction],
     diagnostics: &mut Vec<Diagnostic>,
 ) -> PreRegisterOutput {
@@ -523,7 +534,8 @@ pub(super) fn check_phase_pre_register_default_types(
             continue;
         }
         let inferred = {
-            let _trait_origin = trait_origin_scope(ctx, idx, trait_home_enums, enum_defs);
+            let origin = trait_origin_enum_table(ctx, idx, trait_home_enums, enum_defs);
+            let enum_defs = origin.as_ref().unwrap_or(enum_defs);
             compile_inferred_let(&let_decl.value, scope, enum_defs, functions, diagnostics)
         };
         let Some(compiled_expr) = inferred else {
@@ -576,7 +588,7 @@ pub(super) fn check_phase_pre_register_default_types(
 fn compile_inferred_let(
     expr: &reify_ast::Expr,
     scope: &CompilationScope,
-    enum_defs: &[reify_ir::EnumDef],
+    enum_defs: &EnumTable,
     functions: &[CompiledFunction],
     diagnostics: &mut Vec<Diagnostic>,
 ) -> Option<CompiledExpr> {
@@ -641,7 +653,7 @@ pub(super) fn check_phase_build_available_defaults_map(
 /// Conformer-side sibling of `traits::assoc_fn_sig`: the leading `is_self`
 /// receiver is recorded as `has_self` and excluded from `params`; every other
 /// param's `type_expr` and the `return_type` resolve through
-/// `resolve_type_expr_with_aliases` — the SAME resolver the trait side funnels
+/// `resolve_type_expr` — the SAME resolver the trait side funnels
 /// through — so the structure-derived sig is directly `PartialEq`-comparable
 /// with the trait-derived requirement sig. A missing return type defaults to
 /// `Type::dimensionless_scalar()`, matching `compile_function` / `assoc_fn_sig`.
@@ -654,16 +666,14 @@ pub(super) fn check_phase_build_available_defaults_map(
 /// into the assoc-fn table (task ζ), not duplicated here. (task 3939 δ)
 pub(super) fn collect_structure_assoc_fn_sigs(
     structure: &EntityDefRef<'_>,
-    alias_registry: &TypeAliasRegistry,
-    structure_names: &HashSet<String>,
-    trait_names: &HashSet<String>,
+    rctx: &ResolutionCtx,
 ) -> HashMap<String, CompiledAssocFnSig> {
     let mut sigs: HashMap<String, CompiledAssocFnSig> = HashMap::new();
     for m in structure.members.iter() {
         if let reify_ast::MemberDecl::Fn(fn_def) = m {
             sigs.insert(
                 fn_def.name.clone(),
-                derive_assoc_fn_sig_silent(fn_def, alias_registry, structure_names, trait_names),
+                derive_assoc_fn_sig_silent(fn_def, rctx),
             );
         }
     }
@@ -671,7 +681,7 @@ pub(super) fn collect_structure_assoc_fn_sigs(
 }
 
 /// Collect the structure's explicit `type X = T` bindings, resolving each
-/// `default_type` to a `Type` via `resolve_type_expr_with_aliases`.
+/// `default_type` to a `Type` via `resolve_type_expr`.
 ///
 /// Parallel to `collect_structure_assoc_fn_sigs`: walks `structure.members` for
 /// `MemberDecl::AssociatedType` entries. For a structure binding the
@@ -692,9 +702,7 @@ pub(super) fn collect_structure_assoc_fn_sigs(
 /// site, so it MUST propagate diagnostics.
 pub(super) fn collect_structure_assoc_type_bindings(
     structure: &EntityDefRef<'_>,
-    alias_registry: &TypeAliasRegistry,
-    structure_names: &HashSet<String>,
-    trait_names: &HashSet<String>,
+    rctx: &ResolutionCtx,
     diagnostics: &mut Vec<Diagnostic>,
 ) -> HashMap<String, Type> {
     let mut bindings: HashMap<String, Type> = HashMap::new();
@@ -749,13 +757,10 @@ pub(super) fn collect_structure_assoc_type_bindings(
                 // then store a SYMBOLIC Projection — unreduced because we don't yet have
                 // the concrete type args that would let us reduce it. Reduction is deferred
                 // to read-time via normalize_type (δ). (task 4604 δ, PRD §4.3 / §9)
-                match resolve_type_expr_with_aliases(
+                match resolve_type_expr(
                     base,
-                    &type_param_names,
-                    alias_registry,
+                    &rctx.with_plain_type_params(&type_param_names),
                     diagnostics,
-                    structure_names,
-                    trait_names,
                 ) {
                     Some(resolved_base) => Type::Projection {
                         base: Box::new(resolved_base),
@@ -766,13 +771,10 @@ pub(super) fn collect_structure_assoc_type_bindings(
             } else {
                 // Non-QualifiedAssoc binding: resolve normally, with type-params in scope
                 // so references to the structure's own type params (e.g. `type X = T`) work.
-                match resolve_type_expr_with_aliases(
+                match resolve_type_expr(
                     type_expr,
-                    &type_param_names,
-                    alias_registry,
+                    &rctx.with_plain_type_params(&type_param_names),
                     diagnostics,
-                    structure_names,
-                    trait_names,
                 ) {
                     Some(t) => t,
                     None => push_unresolved(diagnostics),
@@ -788,7 +790,7 @@ pub(super) fn collect_structure_assoc_type_bindings(
 ///
 /// The leading `is_self` receiver is recorded as `has_self` and excluded from
 /// `params`; every other param's `type_expr` and the `return_type` resolve
-/// through `resolve_type_expr_with_aliases` — the same resolver `assoc_fn_sig`
+/// through `resolve_type_expr` — the same resolver `assoc_fn_sig`
 /// (traits.rs) uses on the trait side — so equal annotations on a trait default
 /// and a structure override compare equal under the derived `PartialEq`. A
 /// missing return type defaults to `Type::dimensionless_scalar()`, matching `compile_function` /
@@ -802,11 +804,8 @@ pub(super) fn collect_structure_assoc_type_bindings(
 /// `check_phase_resolve_assoc_fns`) skip a spurious mismatch. (task 3939 δ)
 fn derive_assoc_fn_sig_silent(
     fn_def: &reify_ast::FnDef,
-    alias_registry: &TypeAliasRegistry,
-    structure_names: &HashSet<String>,
-    trait_names: &HashSet<String>,
+    rctx: &ResolutionCtx,
 ) -> CompiledAssocFnSig {
-    let empty_params: HashSet<String> = HashSet::new();
     // Throwaway sink: signature derivation must not emit or duplicate diagnostics.
     let mut sink: Vec<Diagnostic> = Vec::new();
     let mut has_self = false;
@@ -816,27 +815,11 @@ fn derive_assoc_fn_sig_silent(
             has_self = true;
             continue;
         }
-        let ty = resolve_type_expr_with_aliases(
-            &p.type_expr,
-            &empty_params,
-            alias_registry,
-            &mut sink,
-            structure_names,
-            trait_names,
-        )
-        .unwrap_or(Type::Error);
+        let ty = resolve_type_expr(&p.type_expr, rctx, &mut sink).unwrap_or(Type::Error);
         params.push(ty);
     }
     let return_type = match &fn_def.return_type {
-        Some(te) => resolve_type_expr_with_aliases(
-            te,
-            &empty_params,
-            alias_registry,
-            &mut sink,
-            structure_names,
-            trait_names,
-        )
-        .unwrap_or(Type::Error),
+        Some(te) => resolve_type_expr(te, rctx, &mut sink).unwrap_or(Type::Error),
         None => Type::dimensionless_scalar(),
     };
     CompiledAssocFnSig {
@@ -873,6 +856,12 @@ fn render_assoc_fn_sig(sig: &CompiledAssocFnSig) -> String {
 /// `compile_assoc_function` reports the real `UnresolvedType`; this predicate
 /// lets the phase-5 Fn arm skip the spurious `TraitFnSignatureMismatch` so one
 /// root cause yields one diagnostic. (task 3939 δ, reviewer amendment)
+///
+/// Both sites that report a `TraitFnSignatureMismatch` (the phase-5 Fn arm and
+/// the default-override sig-lock in `check_phase_resolve_assoc_fns`) apply it
+/// to BOTH operands: a trait-side signature carries `Type::Error` only for an
+/// annotation compile_trait already reported as `unresolved type in trait`
+/// (#12211).
 fn assoc_fn_sig_has_error(sig: &CompiledAssocFnSig) -> bool {
     sig.return_type == Type::Error || sig.params.contains(&Type::Error)
 }
@@ -914,11 +903,9 @@ pub(super) fn check_phase_resolve_assoc_fns(
     // desugar bare member refs in assoc-fn bodies to `self.member`.
     conformer_members: &HashSet<String>,
     trait_home_enums: &HashMap<String, HashSet<String>>,
-    enum_defs: &[reify_ir::EnumDef],
+    enum_defs: &EnumTable,
     calls: crate::functions::CallTable<'_>,
-    alias_registry: &TypeAliasRegistry,
-    structure_names: &HashSet<String>,
-    trait_names: &HashSet<String>,
+    rctx: &ResolutionCtx,
     // Exact-match signatures of the structure's own `fn` members (built by
     // `collect_structure_assoc_fn_sigs`, shared with phase 5). Consulted before
     // pushing a required-fn override so a signature-mismatched override never
@@ -954,8 +941,9 @@ pub(super) fn check_phase_resolve_assoc_fns(
         // requirements loop can skip this (fn_name, params) combination, and
         // (b) reuse for the override sig-lock below.
         let default_sig = {
-            let _trait_origin = trait_origin_scope(ctx, idx, trait_home_enums, enum_defs);
-            derive_assoc_fn_sig_silent(default_fn_def, alias_registry, structure_names, trait_names)
+            let origin = trait_origin_enum_table(ctx, idx, trait_home_enums, enum_defs);
+            let fallback = origin.as_ref().map(EnumFallback::of);
+            derive_assoc_fn_sig_silent(default_fn_def, &origin_rctx(rctx, fallback.as_ref()))
         };
         covered_by_default.insert((fn_name.to_string(), default_sig.params.clone()));
         let trait_name = ctx
@@ -981,18 +969,18 @@ pub(super) fn check_phase_resolve_assoc_fns(
         // keeps the override out of the table below. An override is the
         // conformer's own code, so only the default body is trait-origin.
         let compiled = {
-            let _trait_origin = (!is_override)
-                .then(|| trait_origin_scope(ctx, idx, trait_home_enums, enum_defs))
+            let origin = (!is_override)
+                .then(|| trait_origin_enum_table(ctx, idx, trait_home_enums, enum_defs))
                 .flatten();
+            let enum_defs = origin.as_ref().unwrap_or(enum_defs);
+            let fallback = origin.as_ref().map(EnumFallback::of);
             compile_assoc_function(
                 fn_def_to_compile,
                 conformer,
                 conformer_members,
                 enum_defs,
                 calls,
-                alias_registry,
-                structure_names,
-                trait_names,
+                &origin_rctx(rctx, fallback.as_ref()),
                 diagnostics,
             )
         };
@@ -1006,12 +994,16 @@ pub(super) fn check_phase_resolve_assoc_fns(
         // ζ's dispatch never keys on an entry inconsistent with the diagnostic.
         // The `assoc_fn_sig_has_error` guard suppresses a spurious mismatch when
         // the override's annotation failed to resolve — `compile_assoc_function`
-        // already reported that as `UnresolvedType` (Type::Error anti-cascade).
+        // already reported that as `UnresolvedType` (Type::Error anti-cascade) —
+        // and, on the trait side, when the default's own annotation failed to
+        // resolve, which compile_trait reported as `unresolved type in trait`
+        // (#12211).
         // Reuse `default_sig` derived above — no second call to derive_assoc_fn_sig_silent.
         if is_override
             && let Some(actual_sig) = structure_fn_sigs.get(fn_name)
             && *actual_sig != default_sig
             && !assoc_fn_sig_has_error(actual_sig)
+            && !assoc_fn_sig_has_error(&default_sig)
         {
             diagnostics.push(
                 Diagnostic::error(format!(
@@ -1072,9 +1064,7 @@ pub(super) fn check_phase_resolve_assoc_fns(
             conformer_members,
             enum_defs,
             calls,
-            alias_registry,
-            structure_names,
-            trait_names,
+            rctx,
             diagnostics,
         ) {
             // Robustness (reviewer amendment): only populate the dispatch table
@@ -1188,6 +1178,14 @@ pub(super) fn check_phase_resolve_assoc_types(
 ///    type (`available_defaults` lookup), OR
 /// 3. Neither — emits "missing required member" diagnostic.
 ///
+/// ## Shadowed-name obligations
+///
+/// When a param/let obligation's type is a structure that a module-local enum shadows, no
+/// conformer can meet it, written out or omitted. Every arm that judges such an obligation
+/// (an explicit member's mismatch, an omitted requirement, an omitted or mismatched defaulted
+/// member) emits the one `ShadowedNameTraitObligation` Error from
+/// `conformance::shadowed_obligation` in place of its generic diagnostic.
+///
 /// ## Same-kind default satisfaction
 ///
 /// Only a same-kind default satisfies a requirement: a `let` default does NOT satisfy a
@@ -1201,6 +1199,10 @@ pub(super) fn check_phase_resolve_assoc_types(
 /// `implicitly_converts_to(Error, _)` short-circuits to `true` (producer-side wildcard in
 /// `type_compat.rs:3–26`), so a single root-cause diagnostic suppresses the cascade
 /// "type mismatch" that would otherwise appear here.
+///
+/// The trait side is the opposite operand: a trait-declared `Type::Error` may not be
+/// passed as the expected type at all, so the requirements loop and the
+/// defaulted-member collision loop both skip it through [`resolved_trait_type`].
 ///
 /// ## Allocation note
 ///
@@ -1222,6 +1224,8 @@ pub(super) fn check_phase_check_members_against_requirements(
     // name (built by `collect_structure_assoc_type_bindings`). Consulted by
     // the `RequirementKind::AssocType` arm to check satisfaction. (task 3972)
     structure_assoc_type_bindings: &HashMap<String, Type>,
+    provenance: &ObligationProvenance<'_>,
+    rctx: &ResolutionCtx,
     diagnostics: &mut Vec<Diagnostic>,
 ) {
     for req in &ctx.requirements {
@@ -1309,7 +1313,7 @@ pub(super) fn check_phase_check_members_against_requirements(
                     Some(actual_sig) => {
                         // Present → exact `PartialEq` match. The structure-derived
                         // sig and the requirement sig both resolve through
-                        // `resolve_type_expr_with_aliases`, so equal annotations
+                        // `resolve_type_expr`, so equal annotations
                         // compare equal.
                         //
                         // Consistency (reviewer amendment): suppress the mismatch
@@ -1321,7 +1325,15 @@ pub(super) fn check_phase_check_members_against_requirements(
                         // error and mislead (the sig "differs" only because
                         // resolution failed). Mirrors the `Type::Error`
                         // anti-cascade convention documented on this phase.
-                        if actual_sig != expected_sig && !assoc_fn_sig_has_error(actual_sig) {
+                        //
+                        // The trait side is skipped alike: a requirement sig
+                        // carrying `Type::Error` was reported as `unresolved type
+                        // in trait` when the trait compiled, so a mismatch
+                        // against it would only cascade (#12211).
+                        if actual_sig != expected_sig
+                            && !assoc_fn_sig_has_error(actual_sig)
+                            && !assoc_fn_sig_has_error(expected_sig)
+                        {
                             diagnostics.push(
                                 Diagnostic::error(format!(
                                     "associated function '{}' provided by structure '{}' has \
@@ -1369,16 +1381,11 @@ pub(super) fn check_phase_check_members_against_requirements(
                 continue;
             }
         };
-        // Anti-cascade guard: if the requirement's expected type is Type::Error,
-        // the root-cause UnresolvedType diagnostic was already emitted when the
-        // trait was compiled (e.g. `trait T { param x : Bogus }` where `Bogus`
-        // is unknown). Calling `implicitly_converts_to(actual, Error)` would
-        // trigger the debug_assert in type_compat.rs:66 (consumer-side Error
-        // indicates a call-site bug). Skip the conformance check for this
-        // requirement — no secondary "type mismatch for trait member" is useful.
-        if expected_type.is_error() {
+        // An unresolved trait annotation was reported when the trait compiled;
+        // see `resolved_trait_type`.
+        let Some(expected_type) = resolved_trait_type(expected_type) else {
             continue;
-        }
+        };
         // Route the structure-member lookup to the kind-appropriate map.
         // A `param` requirement is satisfied only by a structure `param` member;
         // a `let` requirement only by a structure `let` member.  This prevents a
@@ -1387,6 +1394,16 @@ pub(super) fn check_phase_check_members_against_requirements(
         let kind_members = match required_default_kind {
             AvailableDefaultKind::Param => structure_param_members,
             AvailableDefaultKind::Let => structure_let_members,
+        };
+        let shadowed = shadowed_structure_name(expected_type, rctx);
+        let obligation_error = |shadowed: &str| {
+            provenance.obligation_error(
+                structure,
+                ctx.requirement_trait(&req.name)
+                    .expect("every merged Param/Let requirement records its declaring trait"),
+                &req.name,
+                shadowed,
+            )
         };
         match kind_members.get(&req.name) {
             Some(actual_type) => {
@@ -1398,17 +1415,24 @@ pub(super) fn check_phase_check_members_against_requirements(
                 // Widening this arm to also check `available_defaults` would silently accept
                 // structures whose explicit members carry the wrong type, which is incorrect.
                 if !implicitly_converts_to(actual_type, expected_type) {
-                    diagnostics.push(
-                        Diagnostic::error(format!(
+                    diagnostics.push(match shadowed {
+                        Some(shadowed) => obligation_error(shadowed),
+                        None => Diagnostic::error(format!(
                             "type mismatch for trait member '{}': expected {}, got {}",
                             req.name, expected_type, actual_type
                         ))
                         .with_code(DiagnosticCode::TypeMismatchForTraitMember)
                         .with_label(DiagnosticLabel::new(structure.span, "type mismatch")),
-                    );
+                    });
                 }
             }
             None => {
+                // An omitted shadowed obligation cannot be met by any default either: report
+                // it once, ahead of the default lookup and the missing-member verdict.
+                if let Some(shadowed) = shadowed {
+                    diagnostics.push(obligation_error(shadowed));
+                    continue;
+                }
                 // Check if a matching default from another trait satisfies this requirement.
                 // Only a same-kind default can satisfy: a `let` default does NOT satisfy
                 // a `param` requirement (param slots must be externally settable).
@@ -1508,7 +1532,7 @@ pub(super) fn check_phase_check_members_against_requirements(
     // This HashSet is therefore a no-op for Params and unoverridden Lets (at most one entry each)
     // but is the correct defensive guard for the overridden-Let edge case documented above.
     let mut checked_names: std::collections::HashSet<&str> = std::collections::HashSet::new();
-    for default in &ctx.defaults {
+    for (default_idx, default) in ctx.defaults.iter().enumerate() {
         let Some(name) = default.name.as_deref() else {
             continue;
         };
@@ -1526,26 +1550,46 @@ pub(super) fn check_phase_check_members_against_requirements(
         // An unannotated let has no declared type, and pre-register Pass 2 never infers one
         // for a name the conformer declares — mirroring structure_let_members, which holds
         // only annotated conformer lets. Closing this gap would require compiling the
-        // trait-let expression against the conformer scope — deferred.
-        let Some(trait_declared_type) = declared_value_type(&default.kind) else {
-            continue;
-        };
-        let Some(conformer_type) = structure_param_members
-            .get(name)
-            .or_else(|| structure_let_members.get(name))
+        // trait-let expression against the conformer scope — deferred. An unresolved
+        // trait annotation is not judged either: see `resolved_trait_type`.
+        let Some(trait_declared_type) =
+            declared_value_type(&default.kind).and_then(resolved_trait_type)
         else {
             continue;
         };
-        if !implicitly_converts_to(conformer_type, trait_declared_type) {
-            diagnostics.push(
-                Diagnostic::error(format!(
-                    "type mismatch for trait member '{}': expected {}, got {}",
-                    name, trait_declared_type, conformer_type
-                ))
-                .with_code(DiagnosticCode::TypeMismatchForTraitMember)
-                .with_label(DiagnosticLabel::new(structure.span, "type mismatch")),
-            );
-        }
+        let conformer_type = structure_param_members
+            .get(name)
+            .or_else(|| structure_let_members.get(name));
+        // An omitted member takes the trait default, which is fine unless the default's
+        // type is a shadowed structure: then the obligation is unwritable either way.
+        let diagnostic = match (
+            conformer_type,
+            shadowed_structure_name(trait_declared_type, rctx),
+        ) {
+            (Some(conformer_type), _)
+                if implicitly_converts_to(conformer_type, trait_declared_type) =>
+            {
+                continue;
+            }
+            (None, None) => continue,
+            // Only an ambient-synthesized default lacks a declaring trait, and ambient
+            // defaults exist only for required names, which this loop skips.
+            (_, Some(shadowed)) => provenance.obligation_error(
+                structure,
+                ctx.default_trait_by_idx
+                    .get(&default_idx)
+                    .expect("every default reaching the collision loop was merged from a trait"),
+                name,
+                shadowed,
+            ),
+            (Some(conformer_type), None) => Diagnostic::error(format!(
+                "type mismatch for trait member '{}': expected {}, got {}",
+                name, trait_declared_type, conformer_type
+            ))
+            .with_code(DiagnosticCode::TypeMismatchForTraitMember)
+            .with_label(DiagnosticLabel::new(structure.span, "type mismatch")),
+        };
+        diagnostics.push(diagnostic);
     }
 }
 
@@ -1595,7 +1639,7 @@ pub(super) fn check_phase_inject_defaults(
     constraints: &mut Vec<CompiledConstraint>,
     constraint_index: &mut u32,
     trait_home_enums: &HashMap<String, HashSet<String>>,
-    enum_defs: &[reify_ir::EnumDef],
+    enum_defs: &EnumTable,
     functions: &[CompiledFunction],
     diagnostics: &mut Vec<Diagnostic>,
 ) {
@@ -1624,8 +1668,11 @@ pub(super) fn check_phase_inject_defaults(
                 };
 
                 let default_expr = default_decl.default.as_ref().map(|expr| {
-                    let _trait_origin = trait_origin_scope(ctx, idx, trait_home_enums, enum_defs);
-                    compile_expr(expr, scope, enum_defs, functions, diagnostics)
+                    let origin = trait_origin_enum_table(ctx, idx, trait_home_enums, enum_defs);
+                    let enum_defs = origin.as_ref().unwrap_or(enum_defs);
+                    let mut compiled = compile_expr(expr, scope, enum_defs, functions, diagnostics);
+                    retype_none_to_declared_option(&mut compiled, cell_type);
+                    compiled
                 });
 
                 value_cells.push(ValueCellDecl {
@@ -1662,10 +1709,15 @@ pub(super) fn check_phase_inject_defaults(
                 };
 
                 let compiled_expr = match cell_type {
-                    Some(_) => {
-                        let _trait_origin =
-                            trait_origin_scope(ctx, idx, trait_home_enums, enum_defs);
-                        compile_expr(&let_decl.value, scope, enum_defs, functions, diagnostics)
+                    Some(annotation_ty) => {
+                        let origin = trait_origin_enum_table(ctx, idx, trait_home_enums, enum_defs);
+                        let enum_defs = origin.as_ref().unwrap_or(enum_defs);
+                        let mut compiled =
+                            compile_expr(&let_decl.value, scope, enum_defs, functions, diagnostics);
+                        // Before the annotation check below: a `none` takes the
+                        // annotated Option type, as it does on a structure let.
+                        retype_none_to_declared_option(&mut compiled, annotation_ty);
+                        compiled
                     }
                     None => match pre.take_inferred_let(name) {
                         Some(compiled_expr) => compiled_expr,
@@ -1694,8 +1746,9 @@ pub(super) fn check_phase_inject_defaults(
                 // esc-1834-58 for the trade-off; the requirement-vs-member sites inside
                 // `check_phase_check_members_against_requirements` keep the stricter
                 // `implicitly_converts_to` because they compare two annotated types
-                // (no Int-literal source).
-                if let Some(annotation_ty) = cell_type
+                // (no Int-literal source). An unresolved annotation is not judged:
+                // see `resolved_trait_type`.
+                if let Some(annotation_ty) = cell_type.as_ref().and_then(resolved_trait_type)
                     && !type_compatible(annotation_ty, &compiled_expr.result_type)
                 {
                     diagnostics.push(
@@ -1732,8 +1785,8 @@ pub(super) fn check_phase_inject_defaults(
                 let already_has = label.is_some_and(|l| structure_constraint_labels.contains(l));
                 if !already_has {
                     let compiled_expr = {
-                        let _trait_origin =
-                            trait_origin_scope(ctx, idx, trait_home_enums, enum_defs);
+                        let origin = trait_origin_enum_table(ctx, idx, trait_home_enums, enum_defs);
+                        let enum_defs = origin.as_ref().unwrap_or(enum_defs);
                         compile_expr(
                             &constraint_decl.expr,
                             scope,
@@ -1772,21 +1825,35 @@ pub(super) fn check_phase_inject_defaults(
     }
 }
 
-/// The name visibility default `idx`'s code compiles under when an imported trait supplies
-/// it: the conformer's hidden enums minus those the trait's defining module declares, since
-/// code written in a module may spell that module's own enums wherever it compiles
-/// (esc-5525-9). `None` keeps the conformer's full hidden set: a local trait's default, or an
-/// unattributed (ambient) one. `EnumNameScope` reads the hidden set when it is built, so it is
-/// rebuilt after the narrowing, over the one `entity.rs` installed for the conformer.
-fn trait_origin_scope(
+/// The enum table default `idx`'s code compiles against when an imported trait supplies
+/// it: the conformer's table with the enums the trait's defining module declares revealed,
+/// since code written in a module may spell that module's own enums wherever it compiles
+/// (esc-5525-9). `None` keeps the conformer's table: a local trait's default, or an
+/// unattributed (ambient) one. Every compile of that default takes the narrowed table, and
+/// every type resolution in it takes [`origin_rctx`], whose enum fallback is rebuilt over
+/// that table.
+fn trait_origin_enum_table<'t>(
     ctx: &MergeContext,
     idx: usize,
     trait_home_enums: &HashMap<String, HashSet<String>>,
-    enum_defs: &[reify_ir::EnumDef],
-) -> Option<(HiddenEnumNameScope, EnumNameScope)> {
+    enum_defs: &EnumTable<'t>,
+) -> Option<EnumTable<'t>> {
     let home = trait_home_enums.get(ctx.default_trait_by_idx.get(&idx)?)?;
-    let hidden = HiddenEnumNameScope::revealing(home);
-    Some((hidden, EnumNameScope::new(enum_defs)))
+    Some(enum_defs.revealing(home))
+}
+
+/// `rctx` with its enum fallback replaced by `fallback`, the one over a trait-origin
+/// default's narrowed table ([`trait_origin_enum_table`]); `rctx` itself when there is
+/// none. A replacement, not a merge: the conformer's fallback, derived in `entity.rs`,
+/// does not reach the default's code.
+fn origin_rctx<'a>(
+    rctx: &ResolutionCtx<'a>,
+    fallback: Option<&'a EnumFallback>,
+) -> ResolutionCtx<'a> {
+    match fallback {
+        Some(fallback) => rctx.with_enum_fallback(fallback),
+        None => *rctx,
+    }
 }
 
 /// Whether the named default of `kind` is injected: exactly when its disposition is

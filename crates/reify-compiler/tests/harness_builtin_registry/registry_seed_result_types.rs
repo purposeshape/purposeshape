@@ -4,10 +4,13 @@
 //! Three layers, deliberately separated:
 //!
 //! **(a) End-to-end cell types.** One `.ri` fixture binds all 7 α seed calls
-//! and each cell's compile-time type is pinned. These pass BEFORE the swap
-//! (via the legacy `is_parse_typed_fn` / `is_analysis_typed_fn` ladder arms)
-//! and must still pass AFTER it — that is the point. They are the regression
-//! pin proving the registry swap is type-preserving, NOT the RED signal.
+//! and each cell's compile-time type is pinned. Every pin except `plr`
+//! passes BEFORE the swap (via the legacy `is_parse_typed_fn` /
+//! `is_analysis_typed_fn` ladder arms) and must still pass AFTER it — that
+//! is the point. They are the regression pin proving the registry swap is
+//! type-preserving, NOT the RED signal. `plr` instead pins the type #8021
+//! corrected: `Result<Length, String>`, where the legacy ladder gave a
+//! headless `Result`.
 //!
 //! **(b) The registry path itself.** Asserted against
 //! `reify_compiler::__registry_result_type_for_test`, the `test-support`-gated
@@ -129,15 +132,15 @@ fn parse_length_cell_type_is_option_length() {
     );
 }
 
-/// `parse_length_r(...)` types as the PRELUDE `Result<T,E>` (task #4035),
-/// registered as `Type::Enum("Result")`.
+/// `parse_length_r(...)` types as the PRELUDE `Result<T,E>` (task #4035) with
+/// its args spelled: `Result<Length, String>` (#8021).
 #[test]
-fn parse_length_r_cell_type_is_enum_result() {
+fn parse_length_r_cell_type_is_result_of_length_and_string() {
     let module = compile_fixture();
     assert_eq!(
         cell_type(&module, "plr"),
-        Type::Enum("Result".to_string()),
-        "parse_length_r(...) must compile as Type::Enum(\"Result\")"
+        Type::applied("Result", vec![Type::length(), Type::String]),
+        "parse_length_r(...) must compile as Result<Length, String>"
     );
 }
 
@@ -192,7 +195,8 @@ fn stress_invariants_cell_type_is_structure_ref() {
 // ── (b) the registry path — the RED signal ───────────────────────────────────
 
 /// Every α seed name resolves through `registry_result_type` at its real
-/// arity, to exactly the type the legacy arms produced.
+/// arity, to the type the legacy arms produced — except `parse_length_r`,
+/// whose headless legacy type #8021 corrected to `Result<Length, String>`.
 #[test]
 fn registry_result_type_answers_every_seed_at_its_real_arity() {
     let t = pressure_tensor();
@@ -203,7 +207,7 @@ fn registry_result_type_answers_every_seed_at_its_real_arity() {
     );
     assert_eq!(
         registry_result_type("parse_length_r", &[Type::String]),
-        Some(Type::Enum("Result".to_string()))
+        Some(Type::applied("Result", vec![Type::length(), Type::String]))
     );
     assert_eq!(
         registry_result_type("von_mises", std::slice::from_ref(&t)),
@@ -454,12 +458,12 @@ fn registry_result_type_is_total_over_every_name_registry_owns() {
 
 /// **Relation rows are declined by the compiler seam.**
 ///
-/// expr.rs reaches the registry arm only after the relation, datum-constructor
-/// and geometry-query arms have declined, and the seam does not look at argc.
-/// If it answered for a relation name it would claim calls those arity-gated
-/// arms deliberately decline — `offset(x)` at argc 1 would type as
-/// `Relation` instead of reaching the first-arg fallback. Relation typing
-/// stays in relation_signatures until S9 λ #8741 rewires it onto the rows.
+/// expr.rs reaches the registry arm only after the strict relation,
+/// datum-constructor and geometry-query arms have declined, and the seam does
+/// not look at argc. relation_signatures types the Relation rows and polices
+/// their operands, so the seam declines them: `offset(x)` at argc 1 passes it
+/// by and reaches relation_signatures' mis-arity relation arm, just before the
+/// first-arg fallback.
 #[test]
 fn relation_rows_are_not_typed_through_the_registry_seam() {
     use reify_compiler::__registry_owns_for_test as registry_owns;
@@ -492,9 +496,8 @@ fn relation_rows_are_not_typed_through_the_registry_seam() {
     assert_eq!(
         registry_result_type("offset", &[Type::Plane]),
         None,
-        "`offset(plane)` at argc 1 must keep reaching expr.rs's first-arg \
-         fallback, as before the relation rows existed; relation typing stays \
-         in relation_signatures until S9 λ #8741"
+        "`offset(plane)` at argc 1 must pass the registry seam by and reach \
+         relation_signatures' mis-arity relation arm, which types and polices it"
     );
 }
 

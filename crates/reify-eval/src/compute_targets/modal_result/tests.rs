@@ -1,11 +1,19 @@
 use reify_core::DimensionVector;
+use reify_ir::field_disposition::FieldDispositionDeclaration;
 use reify_ir::{PersistentMap, Value};
+use reify_test_support::result_parity::key_set_parity;
 
 use super::test_support::assert_modal_result_parity;
 use super::{
-    ModalResultParts, ModeParts, build_modal_result, build_mode, decode_modal_result_modes,
+    FREE_VIBRATION_MODAL_RESULT_DISPOSITIONS, FREE_VIBRATION_MODE_DISPOSITIONS,
+    MECHANISM_MODAL_MODAL_RESULT_DISPOSITIONS, MECHANISM_MODAL_MODE_DISPOSITIONS,
+    MODAL_RESULT_TOPOLOGY_UNDECLARED_WRITE, ModalResultParts, ModeParts, build_modal_result,
+    build_mode, decode_modal_result_modes,
 };
 use crate::compute_targets::stdlib_inputs::{DecodeFailure, DecodeStdlibInput, InputDecodeError};
+use crate::compute_targets::test_support::{
+    assert_declarations_name_registered_producers, assert_declarations_partition,
+};
 
 /// A free-vibration (FEA) mode: every field computed.
 fn fea_mode() -> ModeParts {
@@ -122,12 +130,29 @@ fn build_modal_result_part_is_the_zero_field_part_placeholder() {
 }
 
 /// PRD §4 C4 / §5 T9: with production-shaped parts, the builders write exactly
-/// the fields `std.modal.analysis` declares, `topology` admitted only by the
-/// interim undeclared-write list (#7097).
+/// the fields `std.modal.analysis` declares, `topology` admitted only by its
+/// registry entry, [`MODAL_RESULT_TOPOLOGY_UNDECLARED_WRITE`] (#7097).
 #[test]
 fn built_modal_results_write_exactly_the_declared_fields() {
     assert_modal_result_parity(&build_modal_result(fea_result_parts()));
     assert_modal_result_parity(&build_modal_result(mechanism_result_parts()));
+}
+
+/// PVAC C1′-2: `ModalResult.topology`, which [`build_modal_result`] writes and
+/// `std.modal.analysis` does not declare, is admitted only by its registry
+/// entry beside the builder.
+#[test]
+fn the_topology_undeclared_write_is_admitted_only_by_its_registry_entry() {
+    let engine = reify_test_support::make_engine();
+    let registry = engine.structure_registry();
+    let result = build_modal_result(fea_result_parts());
+    let mismatch = key_set_parity(registry, &result, &[])
+        .expect_err("with no registry entry passed, topology is an undeclared write");
+    assert_eq!(mismatch.undeclared_written, ["topology"], "{mismatch:?}");
+    assert_eq!(
+        key_set_parity(registry, &result, &[MODAL_RESULT_TOPOLOGY_UNDECLARED_WRITE]),
+        Ok(())
+    );
 }
 
 /// `value`, a structure instance, with `field` set to `to`, or removed for `None`.
@@ -204,4 +229,23 @@ fn an_undef_frequency_is_unresolved() {
     let mode = with_field(build_mode(fea_mode()), "frequency", Some(Value::Undef));
     let err = ModeParts::decode(&mode).expect_err("an Undef frequency has not resolved");
     assert!(err.is_unresolved(), "{err:?}");
+}
+
+/// Every field-disposition declaration of the modal builders: `ModalResult`
+/// and `Mode`, for each producer that builds them.
+const MODAL_DISPOSITIONS: [FieldDispositionDeclaration; 4] = [
+    FREE_VIBRATION_MODAL_RESULT_DISPOSITIONS,
+    FREE_VIBRATION_MODE_DISPOSITIONS,
+    MECHANISM_MODAL_MODAL_RESULT_DISPOSITIONS,
+    MECHANISM_MODAL_MODE_DISPOSITIONS,
+];
+
+#[test]
+fn every_modal_disposition_declaration_partitions_its_structure() {
+    assert_declarations_partition(&MODAL_DISPOSITIONS);
+}
+
+#[test]
+fn every_modal_disposition_declaration_names_a_registered_producer() {
+    assert_declarations_name_registered_producers(&MODAL_DISPOSITIONS);
 }

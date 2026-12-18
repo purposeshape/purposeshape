@@ -11,10 +11,11 @@
 //! [`done_task_fixture`] encodes P1's eligibility rules, and a fixture that
 //! gets them wrong does not fail — it makes the run VACUOUS, because the
 //! detector skips the record before reaching `get_changed_symbols` at all.
-//! Two test binaries need a P1-eligible record for two different reasons:
+//! Test binaries need a P1-eligible record for different reasons, among them:
 //!
-//! - `tests/cli.rs` (`freshness_gate::write_p1_done_task`) drives the real
-//!   binary against a mock MCP endpoint, hermetically, on the merge gate.
+//! - `tests/cli_freshness_gate.rs` (`freshness_gate::write_p1_done_task`)
+//!   drives the real binary against a mock MCP endpoint, hermetically, on the
+//!   merge gate.
 //! - `tests/jcodemunch_live.rs` (`write_synthetic_done_task`) drives the real
 //!   binary against a REAL serve over a throwaway corpus.
 //!
@@ -23,7 +24,7 @@
 //! P1 begins to require would then have to be found and fixed twice, and the
 //! copy that was missed would go quietly inert rather than red: the same
 //! lockstep hazard `common/breadcrumbs.rs` was created to close, applied to
-//! fixtures. Here it is one edit, and both consumers move.
+//! fixtures. Here it is one edit, and every consumer moves.
 //!
 //! # How it is wired in
 //!
@@ -32,9 +33,22 @@
 //! `common/mod.rs`, matching `common/breadcrumbs.rs`. Cargo only promotes
 //! top-level `tests/*.rs` files (and subdirectories carrying a `main.rs`) to
 //! test targets, so a plain module file in `tests/common/` compiles into its
-//! consumers and never becomes a test binary of its own.
+//! consumers and never becomes a test binary of its own. Other CLI binaries
+//! use [`task_fixture`] and [`write_tasks_json`] too; search for that
+//! `#[path]` line to list every consumer.
 //!
 //! Items carry `#[allow(dead_code)]` because each consumer uses a subset.
+
+use std::path::{Path, PathBuf};
+
+/// Write tasks.json with the given task fixtures to `dir/tasks.json`.
+#[allow(dead_code)]
+pub fn write_tasks_json(dir: &Path, tasks: &[serde_json::Value]) -> PathBuf {
+    let path = dir.join("tasks.json");
+    let content = serde_json::to_string_pretty(tasks).expect("serialize tasks.json");
+    std::fs::write(&path, content).expect("write tasks.json");
+    path
+}
 
 /// Minimal tasks.json fixture object with all 9 required TaskMetadata fields.
 /// Returns a serde_json::Value so callers can override fields as needed.

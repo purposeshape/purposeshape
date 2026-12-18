@@ -6,9 +6,9 @@ use reify_eval_core::{Limit, Link, Space, Step, StepKey};
 
 use super::case::{Case, HostEvent, Then};
 use super::design::{
-    Bind, Decl, Key, ModelPath, PartType, Site, ToyKind, Val, call, cell, collection, constraint,
-    guard, measure, nondet_shape, picker, probe, scope, shape, solve, solved_flag, solved_int,
-    unknown,
+    Bind, Decl, Key, ModelPath, PartType, Site, Start, ToyKind, Val, call, cell, collection,
+    constraint, guard, measure, nondet_shape, picker, probe, scope, shape, slow, solve,
+    solved_flag, solved_int, unknown, warm, warm_solve,
 };
 use crate::toy;
 
@@ -99,7 +99,7 @@ fn call_step_text(step: &Step) -> Option<String> {
         .iter()
         .map(|link| match link {
             Link::Site(site) => Some(*site),
-            Link::Iteration(_) => None,
+            Link::Iteration(_) | Link::Element(_) => None,
         })
         .collect::<Option<_>>()?;
     let each = each.map_or_else(|| String::from("None"), |index| format!("Some({index})"));
@@ -128,6 +128,7 @@ fn link_text(link: &Link) -> String {
     match link {
         Link::Site(site) => format!("reify_eval_core::Link::Site({site})"),
         Link::Iteration(index) => format!("reify_eval_core::Link::Iteration({index})"),
+        Link::Element(key) => format!("reify_eval_core::Link::Element({key})"),
     }
 }
 
@@ -235,6 +236,17 @@ fn decl_text(decl: &Decl) -> String {
     if let Some(text) = solve_text(decl) {
         return text;
     }
+    if let (Some(target), Some(Bind::Constant(Val::Int(tolerance)))) =
+        (bound("target"), bound("tolerance"))
+        && *decl == warm(target.clone(), tolerance)
+    {
+        return format!("warm({}, {tolerance})", bind_text(&target));
+    }
+    if let Some(n) = bound("n")
+        && *decl == slow(n.clone())
+    {
+        return format!("slow({})", bind_text(&n));
+    }
     let bindings = decl
         .bindings
         .iter()
@@ -253,6 +265,10 @@ fn solve_text(decl: &Decl) -> Option<String> {
             ToyKind::Probe => (
                 probe(problem.clone(), unknowns.clone(), constraints.clone()),
                 "probe",
+            ),
+            ToyKind::Solve(Start::Warm) => (
+                warm_solve(problem.clone(), unknowns.clone(), constraints.clone()),
+                "warm_solve",
             ),
             _ => (
                 solve(problem.clone(), unknowns.clone(), constraints.clone()),
@@ -303,8 +319,8 @@ fn val_text(value: &Val) -> String {
     }
 }
 
-/// A site as `site` makes it where its argument is at "0", else as the
-/// struct.
+/// A site as `site` makes it where its argument is at "0", then
+/// `.reading_beside()` if it reads beside, else as the struct.
 fn site_text(site: &Site) -> String {
     let Site {
         sites,
@@ -312,14 +328,16 @@ fn site_text(site: &Site) -> String {
         offset,
         argument,
         callee,
+        beside,
     } = site;
     let callee = decl_text(callee);
     if argument == "0" {
-        return format!("site(&{sites:?}, {each}, {offset}, {callee})");
+        let reading = if *beside { ".reading_beside()" } else { "" };
+        return format!("site(&{sites:?}, {each}, {offset}, {callee}){reading}");
     }
     format!(
         "Site {{ sites: vec!{sites:?}, each: {each}, offset: {offset}, argument: \
-         String::from({argument:?}), callee: {callee} }}"
+         String::from({argument:?}), callee: {callee}, beside: {beside} }}"
     )
 }
 
@@ -381,6 +399,8 @@ fn event_text(event: &HostEvent) -> String {
             "HostEvent::Replace {{ of: {of}, paths: {} }}",
             paths_text(paths)
         ),
+        HostEvent::Trim => String::from("HostEvent::Trim"),
+        HostEvent::Fault { runs } => format!("HostEvent::Fault {{ runs: {runs} }}"),
     }
 }
 
@@ -430,6 +450,15 @@ mod tests {
                         (step("m8"), solved_int(declarer([step("m7")]), 0)),
                         (step("m9"), solved_flag(declarer([step("m7")]), 1)),
                         (step("m11"), nondet_shape(input("i"))),
+                        (step("m12"), warm(input("i"), 1)),
+                        (
+                            step("m13"),
+                            warm_solve(
+                                input("problem"),
+                                [declarer([step("m8")])],
+                                [declarer([step("m0")])],
+                            ),
+                        ),
                         (
                             step("m10"),
                             probe(
@@ -480,6 +509,7 @@ mod tests {
                             offset: 0,
                             argument: String::from("given"),
                             callee: cell([]),
+                            beside: false,
                         },
                     ]),
                 ),
@@ -535,12 +565,12 @@ fn printed_case() {
             (root("r"), declaration(scope("s"))),
             (root("sideless"), declaration(decl(ToyKind::Shape(Claim::NotDeterministic), []))),
             (root("solved"), declaration(decl(ToyKind::Solved(PartType::Flag), [("solve", input("f"))]))),
-            (named("calls"), calls_value([site(&[1, 7], true, -1, cell([input("x")])), Site { sites: vec![2], each: false, offset: 0, argument: String::from("given"), callee: cell([]) }])),
+            (named("calls"), calls_value([site(&[1, 7], true, -1, cell([input("x")])), Site { sites: vec![2], each: false, offset: 0, argument: String::from("given"), callee: cell([]), beside: false }])),
             (named("e"), declaration(cell([input("x")]))),
             (named("f"), flag(true)),
             (named("i"), int(-3)),
             (named("problem"), problem([vec![Part::Int(-1), Part::Flag(true)], vec![]], 2)),
-            (named("s"), members([(step("m0"), cell([input("i"), declarer([step("m1"), index(2)]), passed("count", [index(0)])])), (step("m1"), collection(input("n"), input("e"))), (step("m10"), probe(input("problem"), [declarer([step("m0")])], [declarer([step("m0")])])), (step("m11"), nondet_shape(input("i"))), (step("m2"), picker(input("i"), declarer([step("m1")]))), (step("m3"), divided(cell([input("i")]), declarer([step("m0")]))), (step("m4"), shape(input("i"))), (step("m5"), measure(declarer([step("m4")]))), (step("m7"), solve(input("problem"), [declarer([step("m8")]), declarer([step("m9")])], [declarer([step("m0")])])), (step("m8"), solved_int(declarer([step("m7")]), 0)), (step("m9"), solved_flag(declarer([step("m7")]), 1)), (reify_eval_core::Step::new(reify_eval_core::Space::Named("toy.other"), reify_eval_core::StepKey::Name("m6".into())), shape(input("i")))])),
+            (named("s"), members([(step("m0"), cell([input("i"), declarer([step("m1"), index(2)]), passed("count", [index(0)])])), (step("m1"), collection(input("n"), input("e"))), (step("m10"), probe(input("problem"), [declarer([step("m0")])], [declarer([step("m0")])])), (step("m11"), nondet_shape(input("i"))), (step("m12"), warm(input("i"), 1)), (step("m13"), warm_solve(input("problem"), [declarer([step("m8")])], [declarer([step("m0")])])), (step("m2"), picker(input("i"), declarer([step("m1")]))), (step("m3"), divided(cell([input("i")]), declarer([step("m0")]))), (step("m4"), shape(input("i"))), (step("m5"), measure(declarer([step("m4")]))), (step("m7"), solve(input("problem"), [declarer([step("m8")]), declarer([step("m9")])], [declarer([step("m0")])])), (step("m8"), solved_int(declarer([step("m7")]), 0)), (step("m9"), solved_flag(declarer([step("m7")]), 1)), (reify_eval_core::Step::new(reify_eval_core::Space::Named("toy.other"), reify_eval_core::StepKey::Name("m6".into())), shape(input("i")))])),
         ]),
         events: vec![
             HostEvent::Edit { from: 0, changes: vec![(named("i"), Some(int(4))), (named("f"), None)] },

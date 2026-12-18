@@ -1,18 +1,22 @@
 //! Whether merging the sessions of one key is sound: two sessions of a
 //! walk whose keys are equal show alike under every continuation of up to
 //! k moves offered, each followed by the closing probe. Alike is the same
-//! events, requests named canonically; the same turns; the same work,
-//! sections and runs counted; the same moves offered; and the same check
-//! failing, or none. The counts a session adds are not compared: what only
-//! counts read is left out of the account (`account`), so merging may lose
-//! a count, which the gate's required counts show, but never a verdict.
+//! events, requests named canonically, an answer's reads and the
+//! intermediate answers among them; the same turns; the same work,
+//! sections and runs counted, and the faults spent where the core rests;
+//! the same last final results, store size and readers the core gives,
+//! which rules P10 and P11 pass on answers that differ; the same moves
+//! offered; and the same check failing, or none. The counts a session adds
+//! are not compared: what only counts read is left out of the account
+//! (`account`), so merging may lose a count, which the gate's required
+//! counts show, but never a verdict.
 
 use std::collections::BTreeMap;
 use std::fmt;
 
-use reify_eval_core::{Fingerprint, Path, RequestError, Turn};
+use reify_eval_core::{Answer, Fingerprint, Path, Read, RequestError, Turn};
 
-use super::account::{Account, Names, RequestName};
+use super::account::{Account, Names, RequestName, SnapshotName};
 use super::driver::{Counts, Driver, Played, Told};
 use super::judge::Check;
 use super::meaning::Meaning;
@@ -270,12 +274,50 @@ struct Saw {
 }
 
 /// What one step showed: what the core told, with requests named
-/// canonically, what a turn returned, and what was counted over it.
+/// canonically, what a turn returned, what was counted over it but the
+/// faults spent, those spent by the step's end where it leaves the core at
+/// rest, and what the core gave the host after it. A slow section spends a
+/// fault on the kernel's thread, at a moment no host call fixes, so the
+/// faults spent are compared only where the core rests.
 #[derive(Debug, PartialEq)]
 struct Showed {
     told: Vec<Named>,
     turned: Option<Turn>,
     counted: Counts,
+    faults_spent_at_rest: Option<u64>,
+    given: Given,
+}
+
+/// What the core gives a host that asks after a step: the last final
+/// result at each compared path, the store's size, and, on each snapshot
+/// the host holds, by its canonical name, the readers of each compared
+/// path.
+#[derive(Debug, PartialEq)]
+struct Given {
+    last_finals: Vec<Option<Seen>>,
+    store_size: u64,
+    readers: BTreeMap<SnapshotName, Vec<Vec<Path>>>,
+}
+
+impl Given {
+    fn of(driver: &Driver, names: &Names) -> Self {
+        let core = driver.core();
+        let compared = driver.family().compared.iter();
+        let compared: Vec<Path> = compared.map(|path| path.to_core()).collect();
+        let last_final = |path: &Path| {
+            let last = core.last_final(path);
+            last.map(|last| Seen::of_answer(Answer::Final(last)))
+        };
+        let readers = driver.values().map(|(snapshot, value)| {
+            let each = compared.iter().map(|path| core.readers(value, path));
+            (names.snapshot(snapshot), each.collect())
+        });
+        Self {
+            last_finals: compared.iter().map(last_final).collect(),
+            store_size: core.store_size(),
+            readers: readers.collect(),
+        }
+    }
 }
 
 /// A thing told, its request named canonically: by its place among the
@@ -286,6 +328,11 @@ enum Named {
         request: Option<RequestName>,
         path: Path,
         seen: Seen,
+        reads: Option<Vec<Read>>,
+    },
+    Shown {
+        request: Option<RequestName>,
+        path: Path,
     },
     Ended {
         request: Option<RequestName>,
@@ -297,20 +344,37 @@ impl Showed {
     fn of(played: &Played, driver: &Driver) -> Self {
         let names = Names::of(driver);
         let told = played.told.iter().map(|told| match told {
-            Told::Answered { request, path, seen } => Named::Answered {
+            Told::Answered {
+                request,
+                path,
+                seen,
+                reads,
+            } => Named::Answered {
                 request: names.unended(*request),
                 path: path.clone(),
                 seen: seen.clone(),
+                reads: reads.clone(),
+            },
+            Told::Shown { request, path } => Named::Shown {
+                request: names.unended(*request),
+                path: path.clone(),
             },
             Told::Ended { request, error } => Named::Ended {
                 request: names.unended(*request),
                 error: error.clone(),
             },
         });
+        let counted = Counts {
+            faults_spent: 0,
+            ..played.after.since(&played.before)
+        };
+        let at_rest = played.leaves_idle();
         Self {
             told: told.collect(),
             turned: played.turned,
-            counted: played.after.since(&played.before),
+            counted,
+            faults_spent_at_rest: at_rest.then_some(played.after.faults_spent),
+            given: Given::of(driver, &names),
         }
     }
 }
@@ -318,10 +382,10 @@ impl Showed {
 /// The session of `moves`, then the continuation `named` names, then the
 /// close, on a fresh core whose runs are logged.
 fn observed(walk: &Walk, moves: &[Move], named: &[Move], judging: &mut Judging) -> Observed {
-    let mut session = played(walk, moves, judging);
+    let session = played(walk, moves, judging);
     let mut saw = Saw::default();
     let mut steps: Vec<Step> = moves.iter().map(|step| Step::Move(*step)).collect();
-    let continued = continue_and_close(walk, &mut session, named, &mut saw, &mut steps, judging);
+    let continued = continue_and_close(walk, session, named, &mut saw, &mut steps, judging);
     if let Err(check) = continued {
         saw.failed = Some(check);
     }
@@ -337,7 +401,7 @@ fn observed(walk: &Walk, moves: &[Move], named: &[Move], judging: &mut Judging) 
 /// the check that failed, if one did.
 fn continue_and_close(
     walk: &Walk,
-    session: &mut Session,
+    mut session: Session,
     named: &[Move],
     saw: &mut Saw,
     steps: &mut Vec<Step>,
@@ -395,23 +459,38 @@ mod tests {
         }
     }
 
-    /// Every gate walk, its sessions of at most the moves listed after its
-    /// setup, and the narrowed walks below, each session continued by up to
-    /// two moves and closed. The lengths keep the test to a small share of
-    /// the gate's time: those of the costliest walks are shorter than the
-    /// gate's, and a walk too short to merge any two sessions is listed all
-    /// the same, so that a walk lengthened later is held here too.
+    /// Every gate walk whose alphabet offers no trim, its sessions of at
+    /// most the moves listed after its setup, each session continued by up
+    /// to two moves and closed. The lengths keep the test to a small share
+    /// of the gate's time: those of the costliest walks are shorter than
+    /// the gate's, and a walk too short to merge any two sessions is listed
+    /// all the same, so that a walk lengthened later is held here too.
     #[test]
     fn merging_is_sound_over_every_gate_walk() {
         let gate = every_gate_walk().into_iter();
-        let gate = gate.map(|(walk, longest)| at_most(walk, longest));
-        for walk in gate.chain(narrowed()) {
-            let started = std::time::Instant::now();
-            let held = held(&walk, Key::StateAndAccount, 2);
-            let name = walk.family.name;
-            println!("{name}, {}: {held} ({:?})", walk.alphabet.name, started.elapsed());
-            assert!(held.unsound.is_none(), "{held}");
+        let promised = gate.filter(|(walk, _)| !walk.walk.alphabet.trim);
+        for walk in promised.map(|(walk, longest)| at_most(walk, longest)) {
+            assert_held(&walk);
         }
+    }
+
+    /// The narrowed walks, as the gate walks above: a test of its own, so
+    /// that neither nears a test's time limit on a loaded host.
+    #[test]
+    fn merging_is_sound_over_the_narrowed_walks() {
+        for walk in narrowed() {
+            assert_held(&walk);
+        }
+    }
+
+    /// Fails where two sessions of `walk` with one state show otherwise
+    /// under a continuation of up to two moves and the close.
+    fn assert_held(walk: &Walk) {
+        let started = std::time::Instant::now();
+        let held = held(walk, Key::StateAndAccount, 2);
+        let name = walk.family.name;
+        println!("{name}, {}: {held} ({:?})", walk.alphabet.name, started.elapsed());
+        assert!(held.unsound.is_none(), "{held}");
     }
 
     /// Walks narrowed to reach, in few moves, two sessions whose cores
@@ -483,6 +562,11 @@ mod tests {
         vec![budgets, in_flight, confirming]
     }
 
+    /// Every gate walk, each with the most moves after its setup the test
+    /// holds it to. A walk whose alphabet offers a trim is listed, but is
+    /// left out of the soundness claim and never merges
+    /// (`Walk::refuse_merging_a_trim`): the fingerprint promises nothing of
+    /// a trim.
     fn every_gate_walk() -> Vec<(GateWalk, usize)> {
         vec![
             (gate::two_cells_one_reading_the_other_as_a_chain(), 2),
@@ -493,16 +577,28 @@ mod tests {
             (gate::a_picker_leaving_an_arm_over_a_shape_as_a_chain(), 3),
             (gate::a_picker_beside_a_held_shape_after_a_held_edit(), 1),
             (gate::two_cells_one_reading_the_other_branching(), 1),
+            (gate::two_cells_one_reading_the_other_edited_alone(), 1),
             (gate::a_reader_deferred_behind_an_earlier_read_as_a_chain(), 3),
             (gate::a_measure_over_a_shape_as_a_chain(), 3),
+            (gate::a_measure_over_a_shape_asked_after_its_shape(), 2),
+            (gate::a_measure_over_a_shape_drained(), 2),
             (gate::a_measure_over_a_shape_as_requests(), 2),
             (gate::a_measure_over_a_shape_joined(), 2),
+            (gate::a_call_past_a_children_setting_and_its_reader_as_a_chain(), 2),
+            (gate::a_grandchild_under_a_call_declaring_its_child_only_when_on_as_a_chain(), 2),
+            (gate::a_solve_whose_trials_read_a_member_past_a_depth_setting_as_a_chain(), 2),
+            (gate::two_solves_on_a_ring_while_g_is_present_as_a_chain(), 2),
+            (gate::a_call_reading_another_call_s_child_as_a_chain(), 2),
+            (gate::a_member_reading_through_its_scope_s_binding_as_a_chain(), 2),
             (gate::a_cell_past_a_depth_setting_as_a_chain(), 3),
+            (gate::a_cell_past_a_children_setting_as_a_chain(), 3),
             (gate::a_cell_an_edit_leaves_as_it_was_as_a_chain(), 3),
             (gate::a_call_declaring_its_child_as_a_chain(), 2),
             (gate::a_solve_its_solved_part_and_a_probe_as_a_chain(), 3),
             (gate::a_ring_that_an_input_opens_as_a_chain(), 3),
             (gate::a_ring_that_an_input_opens_as_requests(), 2),
+            (gate::a_slow_node_read_by_a_cell_as_a_chain(), 2),
+            (gate::a_slow_node_read_by_a_cell_with_a_fault(), 2),
             (gate_runs::two_shapes_of_one_side_as_a_chain(), 2),
             (gate_runs::two_shapes_of_one_side_as_requests(), 1),
             (gate_runs::a_sibling_no_demand_reaches_as_a_chain(), 2),

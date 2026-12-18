@@ -239,7 +239,7 @@ fn realize_mesh_from_voxel_rejects_nonfinite_iso_level() {
 /// (`write_stl_binary` emits millimetres; ±1 m → ±1000 mm is f32-exact).
 #[test]
 fn export_stl_of_registered_mesh_handle_writes_its_triangles() {
-    use reify_ir::{ExportFormat, GeometryKernel};
+    use reify_ir::{ExportFormat, GeometryKernel, MeshIngest};
     use reify_kernel_openvdb::OpenVdbKernel;
     use reify_test_support::stl_bytes::binary_stl_aabb;
 

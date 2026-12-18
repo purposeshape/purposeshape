@@ -4121,6 +4121,54 @@ describe('reify.grammar snippets — derived sub arm', () => {
 });
 
 /**
+ * A dotted path as the name of an assignment in a sub's braces — leaf ψ₂ of
+ * docs/prds/solve-on-the-core.md (#12082), mirroring grammar.js's
+ * `assignment_path`. A one-name assignment keeps a bare `Identifier`; a call's
+ * named arguments and a connect body are not widened.
+ */
+describe('reify.grammar snippets — a dotted path in a sub\'s braces', () => {
+  it('parses the claim_by_path_surface.ri fixture clean', () => {
+    expect(countErrorNodes(readFixture('tests/prd-gate/fixtures/claim_by_path_surface.ri'))).toBe(
+      0,
+    );
+  });
+
+  it('names a specialization assignment by path', () => {
+    for (const src of [
+      'structure S { sub m : Mid { leaf.t = auto } }',
+      'structure S { sub s : Outer { mid.leaf.w = 7mm } }',
+    ]) {
+      expect(countErrorNodes(src), src).toBe(0);
+      expect(countNodesNamed(src, 'ParamAssignment'), src).toBe(1);
+      expect(countNodesNamed(src, 'AssignmentPath'), src).toBe(1);
+    }
+  });
+
+  it('names a derived-body assignment by path', () => {
+    const src = 'structure S { sub b = mirror of a across P { leaf.t = 1mm } }';
+    expect(countErrorNodes(src)).toBe(0);
+    expect(countNodesNamed(src, 'DerivedParamAssignment')).toBe(1);
+    expect(countNodesNamed(src, 'AssignmentPath')).toBe(1);
+  });
+
+  it('keeps a one-name assignment a bare Identifier', () => {
+    const src = 'structure S { sub m : Mid { t = 1mm } }';
+    expect(countErrorNodes(src)).toBe(0);
+    expect(countNodesNamed(src, 'ParamAssignment')).toBe(1);
+    expect(countNodesNamed(src, 'AssignmentPath')).toBe(0);
+  });
+
+  it('keeps paths out of named arguments and connect bodies', () => {
+    for (const src of [
+      'structure S { sub m = Mid(leaf.t: auto) }',
+      'structure S { connect a -> b { x.y = 1 } }',
+    ]) {
+      expect(countErrorNodes(src), src).toBeGreaterThan(0);
+    }
+  });
+});
+
+/**
  * THE TWO FAMILIES ROUND 4 SET OUT TO FIX AND THEN MEASURED AS NON-GAPS.
  *
  * The round-3 note below forecast twelve families from each not-clean file's

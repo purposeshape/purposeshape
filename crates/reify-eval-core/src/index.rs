@@ -21,10 +21,14 @@ use crate::fingerprint::{Canon, Described, Fingerprinted, Serial};
 use crate::input::{Input, InputKey};
 use crate::limits::Limits;
 use crate::outcome::{Erased, Outcome};
+use crate::path::Path;
 use crate::path_table::{PathId, PathTable};
+use crate::previous::{Given, KeptState, Pointer};
 use crate::produced::Claim;
-use crate::rested_on::{Outside, Read, Site};
+use crate::read::Read as HostRead;
+use crate::rested_on::{Read, Site, Trials};
 use crate::snapshot::{Snapshot, SnapshotId};
+use crate::step::Step;
 
 /// A view, numbered in the order the core opened it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -87,12 +91,12 @@ pub(crate) struct Order {
 
 /// Whether the run that produced an answer opened a view, or the lookup
 /// that found it checked what a view-opener's trials rested on; and, where
-/// it did, what its views read outside them, none where its trials could
-/// not be recorded.
+/// it did, what they rested on and what its views read outside them, none
+/// where its trials could not be recorded.
 #[derive(Clone)]
 pub(crate) enum Views {
     NoneOpened,
-    Opened(Option<Outside>),
+    Opened(Option<Trials>),
 }
 
 /// A path's final answer: its outcome, its content and, when a body
@@ -129,6 +133,16 @@ pub(crate) struct Entry {
     /// for one taken from the state its view was opened in, which the
     /// views read outside them.
     pub claim: Option<Claim>,
+    /// The state kept beside the result it answers with (contract 5.7):
+    /// what its run kept, or what the store holds beside the result. None
+    /// for an answer no body produced.
+    pub kept: Option<KeptState>,
+    /// Whether the run that produced the result it answers with asked for
+    /// last time, given something or not (contract 5.6, as ruled,
+    /// esc-10573-3): as that run noted it, or as the store holds it where
+    /// a lookup found it, and no for an answer no body produced or one
+    /// taken from the state its view was opened in, as with `claim`.
+    pub asked_last_time: bool,
 }
 
 impl Entry {
@@ -149,6 +163,8 @@ impl Entry {
             views: Views::NoneOpened,
             run_declarers: RunDeclarers::default(),
             claim: None,
+            kept: None,
+            asked_last_time: false,
         }
     }
 
@@ -169,9 +185,23 @@ impl Entry {
     pub fn is_inheritable(&self) -> bool {
         let recorded = match &self.views {
             Views::NoneOpened => true,
-            Views::Opened(outside) => outside.is_some(),
+            Views::Opened(trials) => trials.is_some(),
         };
         !self.reads.is_empty() && recorded
+    }
+
+    /// The step at which `node` lies one step below `at`, where the run or
+    /// lookup that produced this entry, the answer at `at`, declared a
+    /// child; none otherwise. A read of `node` by this entry is a read of
+    /// that child.
+    pub fn declared_child<'a>(
+        &self,
+        at: PathId,
+        node: PathId,
+        paths: &'a PathTable,
+    ) -> Option<&'a Step> {
+        let (parent, step) = paths.parent(node)?;
+        (parent == at && self.children_declared.contains(step)).then_some(step)
     }
 
     /// Whether the run that produced it opened a view, or the lookup that
@@ -184,7 +214,17 @@ impl Entry {
     /// recorded; nothing otherwise.
     pub fn outside(&self) -> &[(Site, Content)] {
         match &self.views {
-            Views::Opened(Some(outside)) => outside,
+            Views::Opened(Some(trials)) => &trials.outside,
+            Views::NoneOpened | Views::Opened(None) => &[],
+        }
+    }
+
+    /// The members of the record of what its trials rested on, each as the
+    /// place it names from this answer's path, in the order first read, if
+    /// it opened a view and that was recorded; nothing otherwise.
+    pub fn rested_on(&self) -> &[Read] {
+        match &self.views {
+            Views::Opened(Some(trials)) => &trials.members,
             Views::NoneOpened | Views::Opened(None) => &[],
         }
     }
@@ -379,6 +419,68 @@ fn kept_path(site: &Site) -> Option<PathId> {
     }
 }
 
+/// A read of an answer as a host is told it, its paths not yet named:
+/// the read as made, or the child at a step the answer's run or lookup
+/// declared, with the node at that step.
+enum Told<'a> {
+    Made(&'a Read),
+    Child(PathId, &'a Step),
+}
+
+impl Told<'_> {
+    /// The path it is at; none for an input.
+    fn at(&self) -> Option<PathId> {
+        match self {
+            Told::Made(Read::Node(node) | Read::Declaration(node)) | Told::Child(node, _) => {
+                Some(*node)
+            }
+            Told::Made(Read::Input(_)) => None,
+        }
+    }
+
+    fn named(&self, paths: &PathTable) -> HostRead {
+        match self {
+            Told::Made(Read::Node(node)) => HostRead::Answer(paths.path(*node)),
+            Told::Made(Read::Declaration(declarer)) => HostRead::Declaration(paths.path(*declarer)),
+            Told::Made(Read::Input(key)) => HostRead::Input((*key).clone()),
+            Told::Child(_, step) => HostRead::Child((*step).clone()),
+        }
+    }
+}
+
+/// Each read of `entry`, the answer at `path`, as a host is told it, in
+/// the order made: every read but its own declaration, which works its
+/// path out and which its body never asks for, a node being a child where
+/// `entry`'s run or lookup declared it (`Entry::declared_child`); then, for
+/// a view-opener, each member of what its trials rested on.
+fn told_reads<'a>(
+    path: PathId,
+    entry: &'a Entry,
+    paths: &'a PathTable,
+) -> impl Iterator<Item = Told<'a>> + 'a {
+    let places = entry.reads.iter().map(|(place, _)| place);
+    let own = places.filter_map(move |place| match place {
+        Place::OwnDeclaration => None,
+        Place::Read(read) => Some(own_told_read(path, entry, read, paths)),
+    });
+    own.chain(entry.rested_on().iter().map(Told::Made))
+}
+
+fn own_told_read<'a>(
+    path: PathId,
+    entry: &Entry,
+    read: &'a Read,
+    paths: &'a PathTable,
+) -> Told<'a> {
+    let child = match read {
+        Read::Node(node) => entry
+            .declared_child(path, *node, paths)
+            .map(|step| Told::Child(*node, step)),
+        Read::Declaration(_) | Read::Input(_) => None,
+    };
+    child.unwrap_or(Told::Made(read))
+}
+
 pub(crate) struct Index {
     inputs: OrdMap<InputKey, Input>,
     limits: Limits,
@@ -425,6 +527,36 @@ impl Index {
     /// confirmed.
     pub fn entry(&self, path: PathId) -> Option<&Entry> {
         self.entries.get(&path).filter(|_| self.is_settled(path))
+    }
+
+    /// What the answer at `path` read, as a host is told it (`told_reads`);
+    /// nothing where it has no answer, an inherited entry not yet
+    /// confirmed being none.
+    pub fn reads(&self, path: PathId, paths: &PathTable) -> Vec<HostRead> {
+        let Some(entry) = self.entry(path) else {
+            return Vec::new();
+        };
+        told_reads(path, entry, paths)
+            .map(|told| told.named(paths))
+            .collect()
+    }
+
+    /// The paths of the answers of this index whose reads, as a host is
+    /// told them (`told_reads`), have a read at `path`, each once, sorted;
+    /// an inherited entry not yet confirmed is no answer. It scans every
+    /// answer: the slow, plainly correct form (PRD 12.1 rule 1), not a
+    /// relation kept as answers are filed.
+    pub fn readers(&self, path: PathId, paths: &PathTable) -> Vec<Path> {
+        let answered = self.entries.iter().filter(|(at, _)| self.is_settled(**at));
+        let reads_it = |(at, entry): &(&PathId, &Entry)| {
+            told_reads(**at, entry, paths).any(|told| told.at() == Some(path))
+        };
+        let mut readers: Vec<_> = answered
+            .filter(reads_it)
+            .map(|(at, _)| paths.path(*at))
+            .collect();
+        readers.sort();
+        readers
     }
 
     /// The entry inherited at `path` that is not confirmed yet, if any.
@@ -809,6 +941,53 @@ pub(crate) struct Indexes {
     views: u64,
     /// How many answers have been filed.
     filed: u64,
+    /// The last final answer at each path (contract 5.7): the most recent
+    /// the core gave there in any snapshot of the session, outside any
+    /// view, handed only to a run outside any view; a run under a view is
+    /// handed nothing and runs cold. It keeps no result alive.
+    last: BTreeMap<PathId, Last>,
+}
+
+/// Whether `state` is outside any view: only there does a final answer
+/// become last at its path, and only a run there is handed it (contract
+/// 5.7, as ruled).
+fn outside_views(state: StateId) -> bool {
+    state.view.is_none()
+}
+
+/// The pointer to the last final answer at a path, and that answer's
+/// content and what it read, which own no result.
+struct Last {
+    pointer: Pointer,
+    content: Content,
+    reads: Reads,
+}
+
+impl Last {
+    fn of(entry: &Entry) -> Self {
+        Last {
+            pointer: Pointer::to(&entry.outcome, entry.kept.as_ref()),
+            content: entry.content,
+            reads: Arc::clone(&entry.reads),
+        }
+    }
+}
+
+/// What a run is handed from the last final answer at its path (contract
+/// 5.6, 5.7, as ruled, esc-10572-4): its outcome and the state kept beside
+/// it, which its body is given and which stays beside a result returning
+/// it again where the run kept none; and that answer's content, which such
+/// a result keeps.
+pub(crate) struct LastResult {
+    pub given: Given,
+    pub content: Content,
+}
+
+/// The last final answer at a run's path (contract 5.7): what the run is
+/// handed, and what that answer read in its own state.
+pub(crate) struct LastAnswer {
+    pub result: LastResult,
+    pub reads: Reads,
 }
 
 impl Indexes {
@@ -938,6 +1117,24 @@ impl Indexes {
         self.by_state.contains_key(&state)
     }
 
+    /// The answers in `state` that read the place at `path`, as
+    /// `Index::readers` gives them; none where `state` has no index.
+    pub fn readers(&self, state: StateId, path: PathId, paths: &PathTable) -> Vec<Path> {
+        match self.by_state.get(&state) {
+            Some(index) => index.readers(path, paths),
+            None => Vec::new(),
+        }
+    }
+
+    /// What the answer at `path` in `state` read, as `Index::reads` gives
+    /// it; nothing where `state` has no index.
+    pub fn reads(&self, state: StateId, path: PathId, paths: &PathTable) -> Vec<HostRead> {
+        match self.by_state.get(&state) {
+            Some(index) => index.reads(path, paths),
+            None => Vec::new(),
+        }
+    }
+
     /// # Panics
     ///
     /// If the index of `state` was never opened or has been dropped.
@@ -975,7 +1172,38 @@ impl Indexes {
         );
         self.filed += 1;
         entry.seq = self.filed;
+        if outside_views(state) {
+            self.last.insert(path, Last::of(&entry));
+        }
         index.file(path, entry, paths)
+    }
+
+    /// What the run at `key` is handed from last time (contract 5.7, as
+    /// ruled): the last final answer at its path, outside any view, with
+    /// the state kept beside it, its content and what it read; none where
+    /// there is none or its result is gone, and none for a run under a
+    /// view, which runs cold.
+    pub fn previous(&self, key: NodeKey) -> Option<LastAnswer> {
+        if !outside_views(key.state) {
+            return None;
+        }
+        let last = self.last.get(&key.path)?;
+        Some(LastAnswer {
+            result: LastResult {
+                given: last.pointer.given()?,
+                content: last.content,
+            },
+            reads: Arc::clone(&last.reads),
+        })
+    }
+
+    /// The outcome of the last final answer at `path` (contract 9: a
+    /// pending answer's "last result this path had"): the most recent the
+    /// core gave there in any snapshot of the session, outside any view;
+    /// none where there is none or its result is gone.
+    pub fn last_final(&self, path: PathId) -> Option<Outcome<Erased>> {
+        let last = self.last.get(&path)?;
+        Some(last.pointer.given()?.outcome)
     }
 
     /// Adds a keeper to the path at `key`, a node a live request on its
@@ -1014,6 +1242,9 @@ impl Indexes {
         match &mut index.settled {
             Some(settled) if index.entries.contains_key(&key.path) => {
                 settled.insert(key.path);
+                if outside_views(key.state) {
+                    self.last.insert(key.path, Last::of(&entry));
+                }
                 0
             }
             _ => self.file(key.state, key.path, entry, paths),
@@ -1117,6 +1348,20 @@ impl Indexes {
 
     pub fn clear(&mut self) {
         self.by_state.clear();
+        self.last.clear();
+    }
+
+    /// The content of each failure and absent outcome an entry of an open
+    /// index answers with, confirmed or not: what keeps such a result in
+    /// the store (contract 5.5).
+    pub fn failure_and_absent_contents(&self) -> impl Iterator<Item = Content> + '_ {
+        let entries = self
+            .by_state
+            .values()
+            .flat_map(|index| index.entries.values());
+        entries
+            .filter(|entry| !matches!(entry.outcome, Outcome::Value(_)))
+            .map(|entry| entry.content)
     }
 }
 
@@ -1168,12 +1413,13 @@ impl Fingerprinted for Views {
                 canon.tag("no view");
                 Ok(())
             }
-            Views::Opened(outside) => canon.tag("views").item(outside),
+            Views::Opened(trials) => canon.tag("views").item(trials),
         }
     }
 }
 
-/// An entry, its outcome named by its content.
+/// An entry, its outcome named by its content; an entry with state kept
+/// beside it is never described.
 impl Fingerprinted for Entry {
     fn describe(&self, canon: &mut Canon) -> Described {
         let Entry {
@@ -1188,7 +1434,10 @@ impl Fingerprinted for Entry {
             views,
             run_declarers,
             claim,
+            kept,
+            asked_last_time,
         } = self;
+        canon.quiet(kept.is_none())?;
         canon.item(declaration)?;
         canon.item(content)?;
         canon.item(children_declared)?;
@@ -1197,7 +1446,9 @@ impl Fingerprinted for Entry {
         canon.serial(Serial::Filed(*seq)).number(*height);
         canon.item(views)?;
         canon.item(run_declarers)?;
-        canon.item(claim)
+        canon.item(claim)?;
+        canon.flag(*asked_last_time);
+        Ok(())
     }
 }
 
@@ -1263,16 +1514,48 @@ impl Fingerprinted for Index {
     }
 }
 
-/// Every live state's index; the counts of views opened and answers filed
-/// only number what comes next.
+/// Every live state's index, and the last final answer at each path whose
+/// answer can still be given (`Pointer::resolves`); one that cannot gives
+/// nothing, as no answer there does. The counts of views opened and answers
+/// filed only number what comes next.
 impl Fingerprinted for Indexes {
     fn describe(&self, canon: &mut Canon) -> Described {
         let Indexes {
             by_state,
             views: _,
             filed: _,
+            last,
         } = self;
-        canon.item(by_state)
+        canon.item(by_state)?;
+        let resolving: Vec<_> = last
+            .iter()
+            .filter(|(_, last)| last.pointer.resolves())
+            .collect();
+        canon.sequence(resolving.into_iter(), |canon, (path, last)| {
+            canon.item(path)?;
+            canon.item(last)
+        })
+    }
+}
+
+impl Fingerprinted for Last {
+    fn describe(&self, canon: &mut Canon) -> Described {
+        let Last {
+            pointer,
+            content,
+            reads,
+        } = self;
+        canon.item(content)?;
+        canon.item(reads)?;
+        canon.item(pointer)
+    }
+}
+
+impl Fingerprinted for LastResult {
+    fn describe(&self, canon: &mut Canon) -> Described {
+        let LastResult { given, content } = self;
+        canon.item(content)?;
+        canon.item(given)
     }
 }
 

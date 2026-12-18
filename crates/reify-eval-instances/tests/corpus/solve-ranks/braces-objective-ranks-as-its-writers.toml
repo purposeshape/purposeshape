@@ -1,0 +1,41 @@
+tests = '''an objective in a sub's braces is a member of the sub, so it chooses the sub's own unknown, and it ranks as its writer's, before the sub's own objective; on an unknown its writer claimed, it is of one rank with the writer's own line.'''
+rule = '''objectives rulings, 2b, 2026-12-13, "User before used (Recommended)": "an objective in a sub's braces counts as its writer's". Shown: "`sub p : Plate { maximize t }` over `Plate`'s `minimize t`: 9 mm". He was told: within one rank "a `minimize` beside a `maximize` ... on one part is an error naming both", which the amendment rulings, 2026-12-15, "Only a real conflict (Recommended)". The option: "A rank leaves the candidates that are best for every objective in it at once. It is an error only if there is none; then the unknowns still open have no value, naming both lines. An objective that cannot be evaluated (your smaller point 2) is treated alike: it takes a value only from an unknown still open when its turn comes.", narrowed to a real conflict. `AsmB9`'s form, a reason on the unknown: the plan's decision D16 and 5.8; specification 2.2, "A rank that cannot compare".'''
+provenance = '''solve catalogue (docs/prds/solve-on-the-core.corpus.md), `braces-objective-ranks-as-its-writers`, from the objectives sheet, 2b, model 8 (`Asm8`); seat design-order, section 5, its first model, the critic's B9 (`AsmB9`). Turned into this file by the solve plan's leaf α₂ (#12081).'''
+needs = ["counts", "measure", "reference", "objective", "solve-report", "real-search", "decided-below"]
+answer_basis = '''RULED (`Asm8`). FOLLOWS (`AsmB9`'s answer, from "Only a real conflict" of 2026-12-15, and the same under every option put with it: `t` has no value naming both; the reason's name is the plan's, 5.8 and decision D16). Traces (seat design-order, section 5): `Asm8`: `t` is `p`'s; the braces `maximize t` (writer `Asm8`, outside `p`) comes before `PlateOwn`'s `minimize t`: 9 mm. `AsmB9`: `t` is `AsmB9`'s; both lines' writer is `AsmB9`: one rank; best for `minimize` 3 mm, for `maximize` 9 mm; none best for both.'''
+note = '''Existing entry: none. Compile in doubt for `AsmB9`: the old compiler's `entity.rs::check_objective_conflict` refuses a `minimize` beside a `maximize` over distinct expressions in one definition, and whether the second output forwards it is leaf ζ's to check (seat design-order, section 7). Parse: exit 0, so the whole-corpus scenarios compile it today. Needs: the catalogue's line, and `decided-below`, added by the solve plan's leaf α₂ (#12081) because the row "Asm8, compile: no error and no warning" is about the compile error "can choose nothing" and the warning on an unknown decided below, which leaf ψ₅ (#12089) raises: the `compile = "no-warning"` form names that leaf's word, which the entry must then need. No answer changes.'''
+options_not_picked = '''2b: "Used before user": `Asm8` 3 mm; "Refused": an error; "Added": `t − t`, flat, so the default or not unique (the objectives sheet, 2b table). For `AsmB9`, the critic's other readings (seat design-order, section 5; seat catalogue-tracer, Part 4, D7): the braces line below the owner's, 3 mm; above it, 9 mm (`t` is `AsmB9`'s, from 3 mm to 9 mm: `minimize` first gives 3 mm, `maximize` first gives 9 mm).'''
+candidates_line = { holds = "partly", text = '''partly. `Asm8`: no: real-valued (`maximize` at a bound); illustrative 3mm, 9mm. `AsmB9`: yes, `AsmB9/auto[p.t]`: 3mm, 6mm, 9mm (3 mm is best for one line and 9 mm for the other, visible in the source).''', roots_yes = ["AsmB9"] }
+
+[[candidates.unknown]]
+path = "Asm8.p.t"
+values = ["3mm", "9mm"]
+
+[[candidates.unknown]]
+path = "AsmB9/auto[p.t]"
+values = ["3mm", "6mm", "9mm"]
+
+[[expect]]
+path = "Asm8.p.t"
+decision = { word = "decided", value = "9 mm", settled_by = { by = "objective", rank = 0, line = "maximize t" } }
+as_written = '''9 mm (decided; settled by `maximize t` in the braces of `p`, rank 0); with the searches, within the tolerance the search states'''
+
+[[expect]]
+path = "Asm8.p/solves"
+ranks = { part = ["Asm8.p.t"], ranks = [{ did = "narrowed", terms = [{ writer = "Asm8", line = "maximize t", sense = "maximize", in_braces_of = "Asm8.p" }] }, { did = "not-reached", terms = [{ writer = "Asm8.p", line = "minimize t", sense = "minimize" }] }] }
+as_written = '''Asm8.p, ranks of the part {`t`}: rank 0: `maximize t`, writer `Asm8`, in the braces of `p`, narrowed; rank 1: `minimize t`, writer `Asm8.p`, not reached'''
+
+[[expect]]
+compile = "no-warning"
+raised_by = "decided-below"
+as_written = '''Asm8, compile: no error and no warning: the braces line is inside `p` and chooses `p`'s own `t` (specification 2.2, "Writer")'''
+
+[[expect]]
+path = "AsmB9.p.t"
+decision = { word = "objectives-conflict", conflict = { rank = 0, objectives = [{ writer = "AsmB9", line = "maximize t" }, { writer = "AsmB9", line = "minimize self.p.t" }] } }
+as_written = '''value undefined (objectives conflict: rank 0 holds `maximize t` in the braces of `p` and `minimize self.p.t`, both written by `AsmB9`, and no candidate is best for both)'''
+
+[[expect]]
+path = "AsmB9"
+check = "fails"
+as_written = '''AsmB9, `check`: fails'''

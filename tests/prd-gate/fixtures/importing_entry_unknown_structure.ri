@@ -1,0 +1,26 @@
+// δ decompose-phase pre-state fixture (PRD §11 γ; leaf δ
+// "test/report/explain/doc go multi-file, --cfg").
+//
+// An IMPORTING ENTRY: it `import`s a sibling module and instantiates a
+// structure (`LinuxOnly`) that is defined ONLY in that sibling
+// (`platform_linux.ri`, co-located).
+//
+// Behavioral discriminator this fixture pins down:
+//   * SINGLE-FILE root (`parse_and_compile`, reify-cli main.rs:173 — shared by
+//     `reify eval` AND today's `reify test/report/explain/doc`) does NOT follow
+//     the import, so `LinuxOnly` is unknown →
+//       error: sub-component "widget" references unknown structure "LinuxOnly"
+//     and the command exits non-zero (the pre-state "unknown-structure error").
+//   * MULTI-FILE root (`parse_and_compile_with_cfg` / `compile_entry_with_stdlib_cfg`,
+//     used by `reify check`) DOES follow the import, resolves `LinuxOnly`, and
+//     exits 0.
+//
+// The import is deliberately UNGATED (no `#cfg`): cfg-gating is a δ POST-STATE
+// feature the commands gain; the pre-state assertion under verification is the
+// single-file-vs-multi-file import-following gap, which is independent of the
+// verification host's default `target`.
+import platform_linux
+
+structure def Entry {
+    sub widget = LinuxOnly(x: 1.0)
+}

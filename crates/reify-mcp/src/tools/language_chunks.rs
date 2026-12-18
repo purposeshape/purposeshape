@@ -4,6 +4,7 @@
 /// file named after it, topics strictly ascending. `available_topics()` and
 /// `get_chunk` both derive from it.
 pub const CHUNKS: &[(&str, &str)] = &[
+    ("angles", include_str!("chunks/angles.md")),
     ("collections", include_str!("chunks/collections.md")),
     ("connect", include_str!("chunks/connect.md")),
     ("constraints", include_str!("chunks/constraints.md")),

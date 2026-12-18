@@ -117,7 +117,7 @@ pub(crate) fn cmd_check(args: &[String]) -> ExitCode {
     if purpose_values.is_empty() {
         // No --purpose flag: route through the appropriate check path.
         //
-        // Four routing kinds need live kernel state, and a single module may
+        // Five routing kinds need live kernel state, and a single module may
         // carry any combination:
         //   * RepresentationWithin (task-4199 γ) — needs
         //     `set_capture_repr_tol(true)` + `tessellate_realizations` to
@@ -151,6 +151,11 @@ pub(crate) fn cmd_check(args: &[String]) -> ExitCode {
         //     realized. `cmd_eval` already routes this way (through
         //     [`geometry_routed_front_end`], which is the precedent); this
         //     makes `check` agree. Same predicate, no new detection logic.
+        //   * module declares relations (task 6698, B7) — a `relate` block
+        //     whose operands are pure datums carries no geometry, yet
+        //     `realize_for_check` is the only caller path of
+        //     `relate_solve::solve_scopes`, so without it the relations are
+        //     never solved or verified.
         //
         // amend (reviewer suggestion: robustness_routing) — these were
         // previously two mutually-exclusive `else if` arms with geometric
@@ -168,22 +173,29 @@ pub(crate) fn cmd_check(args: &[String]) -> ExitCode {
         //
         // C1 graceful degradation: with no OCCT kernel,
         // `with_registered_kernel` returns a None-kernel engine → build /
-        // tessellate realize nothing → all three kinds yield Indeterminate or
-        // are skipped (never a false Violated or false W_DFM_OVERHANG) → exit 0.
+        // tessellate realize nothing → the four geometry kinds yield
+        // Indeterminate or are skipped (never a false Violated or false
+        // W_DFM_OVERHANG) → exit 0. Relations are the exception: a None-kernel
+        // build skips `solve_scopes` silently, leaving them unverified, but
+        // check never routes one there, because the kernel-backed engine
+        // always carries OCCT (`reify_kernel_occt::OCCT_AVAILABLE` is const).
         //
-        // When the module has NONE of the four kinds, take the kernel-less
+        // When the module has NONE of the five kinds, take the kernel-less
         // `Engine::new(.., None) + check()` arm (C2).
         let has_geometric_conforms = module_has_geometric_conforms(program.evaluated());
         let has_representation_within = module_has_representation_within(program.evaluated());
         let has_dfm_rule = module_has_dfm_rule(program.evaluated());
         let has_thickness_dfm = module_has_thickness_dfm_rule(program.evaluated());
         let has_geometry = module_has_geometry(program.evaluated());
-        // BOTH nested gates below learn `has_geometry`, and both are
-        // load-bearing (task 5748): extending only the outer one would put a
-        // geometry-only module on the kernel-backed engine but never call
+        let has_relations =
+            reify_eval::relate_solve::module_declares_relations(program.evaluated());
+        // BOTH nested gates below learn `has_geometry` and `has_relations`, and
+        // both are load-bearing (task 5748): extending only the outer one would
+        // put a geometry-only module on the kernel-backed engine but never call
         // `build()`, so `run_post_processes`/`post_process_geometry_queries`
         // would never fire and the geometry-query cells would stay `undef` —
-        // the routing change would be observably inert.
+        // the routing change would be observably inert. For `has_relations`
+        // the inert part would be `solve_scopes` itself.
         // Captured by the kernel-backed arm's `build()` call below (None on the
         // lightweight arm, and on a kernel-backed module that takes only the
         // `tessellate_realizations` side effect). Consumed by
@@ -202,6 +214,7 @@ pub(crate) fn cmd_check(args: &[String]) -> ExitCode {
             || has_representation_within
             || has_dfm_rule
             || has_geometry
+            || has_relations
         {
             let mut engine = configured_check_build_engine(kernel_backed_engine);
             let evaluated = engine.load(program);
@@ -209,7 +222,7 @@ pub(crate) fn cmd_check(args: &[String]) -> ExitCode {
                 // Record deviation during tessellation.
                 engine.set_capture_repr_tol(true);
             }
-            if has_geometric_conforms || has_dfm_rule || has_geometry {
+            if has_geometric_conforms || has_dfm_rule || has_geometry || has_relations {
                 // Realize live B-rep handles into `realization_handles`. The
                 // build result is discarded; only its handle-population side
                 // effect matters. Run BEFORE `tessellate_realizations` —
@@ -238,8 +251,9 @@ pub(crate) fn cmd_check(args: &[String]) -> ExitCode {
                 // discarded, but are false errors now that the merge is live.
                 //
                 // COST, recorded not paid down (task 5748 → #5973): adding
-                // `has_geometry` to this gate means a plain geometry module —
-                // which previously took the lightweight `Engine::new(None) +
+                // `has_geometry` and `has_relations` to this gate means a plain
+                // geometry module or a datum-only relate module — which
+                // previously took the lightweight `Engine::new(None) +
                 // check()` path — now evaluates the module at least TWICE per
                 // `reify check`: `realize_for_check` →
                 // `build_with_geometry_output` opens with `self.check(module)`
@@ -576,5 +590,58 @@ pub(crate) fn cmd_check(args: &[String]) -> ExitCode {
         }
 
         exit
+    }
+}
+
+#[cfg(test)]
+mod routing_precondition_tests {
+    use reify_compiler::CompiledModule;
+    use reify_compiler::cfg::CfgSet;
+
+    use crate::module_capabilities::{
+        module_has_dfm_rule, module_has_geometric_conforms, module_has_geometry,
+        module_has_representation_within,
+    };
+
+    type RoutingKind = fn(&CompiledModule) -> bool;
+
+    /// The datum-only fixtures `cli_check_driver_parity` drives through
+    /// `reify check`.
+    const DATUM_ONLY_RELATE_FIXTURES: [&str; 3] = [
+        "relate_conflict_datum_only.ri",
+        "relate_static_violated_datum_only.ri",
+        "relate_static_ok_datum_only.ri",
+    ];
+
+    /// Those CLI tests discriminate `has_relations` only while no other
+    /// routing kind claims the fixtures: if one did, they would stay green
+    /// with `has_relations` removed from both gates.
+    #[test]
+    fn datum_only_relate_fixtures_route_on_has_relations_alone() {
+        let other_kinds: [(&str, RoutingKind); 4] = [
+            (
+                "module_has_geometric_conforms",
+                module_has_geometric_conforms,
+            ),
+            (
+                "module_has_representation_within",
+                module_has_representation_within,
+            ),
+            ("module_has_dfm_rule", module_has_dfm_rule),
+            ("module_has_geometry", module_has_geometry),
+        ];
+        for fixture in DATUM_ONLY_RELATE_FIXTURES {
+            let path = format!("{}/tests/fixtures/{fixture}", env!("CARGO_MANIFEST_DIR"));
+            let program = crate::parse_and_prepare_program(&path, &CfgSet::default())
+                .unwrap_or_else(|code| panic!("{fixture} must compile, got exit {code:?}"));
+            let module = program.evaluated();
+            assert!(
+                reify_eval::relate_solve::module_declares_relations(module),
+                "{fixture} must declare relations"
+            );
+            for (name, claims) in other_kinds {
+                assert!(!claims(module), "{name} must not claim {fixture}");
+            }
+        }
     }
 }

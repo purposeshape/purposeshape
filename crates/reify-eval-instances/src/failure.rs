@@ -20,14 +20,6 @@
 //! is present but its count is not given (`count-not-given`), is given by
 //! more than one count constraint (`count-given-more-than-once`), or is
 //! negative (`count-negative`): D13 item 2.
-//!
-//! A unit whose evaluation makes an instance in an iteration over a set
-//! answers `made-in-set-iteration`: Q-I11 (esc-11203-2) rules a set's order
-//! unobservable, and a made instance is named by the indices of the
-//! iterations it is made in (contract 7.1), so no name is free of that
-//! order. It is a failure of its own, not unbuilt: no leaf is planned to
-//! build it. An instance opened there is unbuilt, not refused
-//! ([`Unbuilt::OpenInSetIteration`]).
 
 use reify_eval_core::Hash128;
 use reify_eval_source::{MemberKind, UnresolvedTypeArgument};
@@ -45,8 +37,6 @@ pub enum InstanceFailure {
     NotBuilt(Unbuilt),
     TypeArgumentUnresolved(UnresolvedTypeArgument),
     Count(CountFailure),
-    /// An instance made in an iteration over a set (Q-I11, esc-11203-2).
-    MadeInSetIteration,
 }
 
 impl InstanceFailure {
@@ -59,7 +49,6 @@ impl InstanceFailure {
             InstanceFailure::Count(CountFailure::NotGiven) => "count-not-given",
             InstanceFailure::Count(CountFailure::GivenMoreThanOnce) => "count-given-more-than-once",
             InstanceFailure::Count(CountFailure::Negative) => "count-negative",
-            InstanceFailure::MadeInSetIteration => "made-in-set-iteration",
         }
     }
 
@@ -82,7 +71,7 @@ pub enum CountFailure {
 /// What a cell's unit may ask that no kind of this crate evaluates yet,
 /// each with the leaf that builds it; and what a sub's declarer wrote that
 /// the second output built no unit for.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Unbuilt {
     /// Any state test, `determined` included, in the body of a function
     /// written in source, where no determinacy map is; or `undetermined`,
@@ -101,6 +90,10 @@ pub enum Unbuilt {
     /// A meta access, which the evaluator cannot answer without the meta
     /// blocks no cell is given (#10865).
     MetaAccess,
+    /// A read of a module-level `field def` by name, which the second output
+    /// lowers as the existing compile does but which no reference names and
+    /// no cell supplies (#11899).
+    FieldRead,
     /// An instance read as a value where no `as-value` is read: a read the
     /// second output's walk did not type as an instance, such as a bare
     /// read of a cluster that the walk types opaque; an argument the
@@ -119,12 +112,6 @@ pub enum Unbuilt {
     /// name. Only a value a built-in minted can be one; how such a value
     /// names its definition is #11460's.
     UnopenableValue,
-    /// A member read that opens a value met in mid-expression, reached
-    /// through an iteration over a set. A made instance there is refused
-    /// (Q-I11), but an opened one is never counted and is the value it is
-    /// opened from; whether it is refused too, or keyed by that value, is
-    /// the ruling #11459 asks for.
-    OpenInSetIteration,
     /// An unknown the member table marks unlisted
     /// ([`reify_eval_source::UnlistedUnknown`]), so no instance declares a
     /// cell for it: a `problem` holding one is refused, and a cell reading
@@ -135,7 +122,8 @@ pub enum Unbuilt {
     /// listed, an unknown of the declarer.
     Unknown,
     /// The solve's node at `/solves`, whose row of the table of member
-    /// kinds is empty: the solve design's (#10610).
+    /// kinds is empty: the solve crate supplies its kind, and leaf ε₂
+    /// (#11840) builds the solve.
     Solve,
     /// Something a sub's declarer wrote for it that the second output built
     /// no unit for: an argument, or a member or guard written in its
@@ -156,8 +144,9 @@ pub enum Unbuilt {
     /// call site numbers, so its instance would have no name (contract
     /// 7.1): in the lambda a field holds, applied by `sample`, by a composed
     /// field's call, by a calculus operator or by a bounded reduction; or
-    /// in a function body a built-in evaluates itself, as `solve_load_cases`
-    /// does (#11382).
+    /// in a function body a built-in evaluates itself. `solve_load_cases`
+    /// once reached one so (#11382); the census now refuses that call
+    /// before any round, as a [`Unbuilt::ComputeCall`].
     UnnumberedMake,
     /// A member read that opens a value met in mid-expression, reached as
     /// an unnumbered make is, so the opened instance would have no name
@@ -190,4 +179,14 @@ pub enum Unbuilt {
     /// ([`reify_eval_source::Unit::indistinguishable_functions`]), and no
     /// leaf of the PRD builds it.
     IndistinguishableFunctions,
+    /// A call of a function with an optimized target, a compute call
+    /// (docs/prds/fea-on-the-core.md 5.3), naming that target. Evaluated, it
+    /// would answer the function's body in place of its compute target: a
+    /// placeholder for the FEA targets, and for some others
+    /// (`inverse_dynamics`, `input_shape`) a lowering written in source,
+    /// refused all the same, since no compute call evaluates its body. A
+    /// call of `solve_load_cases` is one, refused before reify-expr's
+    /// by-name intercept could run. Leaf β₁ (#12311) builds the compute
+    /// slot that answers it instead.
+    ComputeCall { target: String },
 }

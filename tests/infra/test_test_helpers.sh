@@ -118,14 +118,14 @@ echo ""
 echo "--- Test i: assert prints correct prefix ---"
 
 pass_output=$(bash -c "source '$HELPER_FILE' && assert 'my test' true" 2>/dev/null || echo "")
-if echo "$pass_output" | grep -q "PASS: my test"; then
+if grep -q "PASS: my test" <<<"$pass_output"; then
     check "assert prints 'PASS: <desc>' on success" "true"
 else
     check "assert prints 'PASS: <desc>' on success (got: $pass_output)" "false"
 fi
 
 fail_output=$(bash -c "source '$HELPER_FILE' && assert 'my test' false" 2>/dev/null || echo "")
-if echo "$fail_output" | grep -q "FAIL: my test"; then
+if grep -q "FAIL: my test" <<<"$fail_output"; then
     check "assert prints 'FAIL: <desc>' on failure" "true"
 else
     check "assert prints 'FAIL: <desc>' on failure (got: $fail_output)" "false"
@@ -159,7 +159,7 @@ else
     check "test_summary exits 1 when FAIL>0 (got rc=$rc)" "false"
 fi
 
-if echo "$summary_output" | grep -q "Results:.*passed.*failed"; then
+if grep -q "Results:.*passed.*failed" <<<"$summary_output"; then
     check "test_summary prints results line" "true"
 else
     check "test_summary prints results line (got: $summary_output)" "false"
@@ -194,7 +194,12 @@ fi
 # amendment).
 BROKEN_TMPDIR=/dev/null/nope
 
-# Reads the captured sub-shell output on stdin. Matches the forced template
+# Takes the captured sub-shell output as its ONE argument and greps it through
+# a here-string, never a pipe: grep -q exits at its first match, so under this
+# suite's pipefail a still-writing producer's SIGPIPE turns a present needle
+# into 141, i.e. "absent" (task 12357). Any other arity is refused with rc 2,
+# so a reintroduced piped call fails loudly instead of reading stdin and
+# flaking. Matches the forced template
 # PATH ($BROKEN_TMPDIR), not the bare word "mktemp" and not mktemp's English
 # message text ("failed to create file..."): Test (l4) below proved the bare
 # word is inert -- it self-matches an assert *description* that merely
@@ -205,7 +210,11 @@ BROKEN_TMPDIR=/dev/null/nope
 # quote glyphs. Tying the needle to $BROKEN_TMPDIR also keeps needle and
 # forcing-mechanism in lockstep. Task 6363 amendment.
 mktemp_failure_observed() {
-    grep -qF -- "$BROKEN_TMPDIR"
+    if [ "$#" -ne 1 ]; then
+        echo "mktemp_failure_observed: takes the captured output as its one argument (got $# args)" >&2
+        return 2
+    fi
+    grep -qF -- "$BROKEN_TMPDIR" <<<"$1"
 }
 
 echo ""
@@ -227,13 +236,13 @@ else
     check "assert survives mktemp failure: test_summary exits 0 (got rc=$rc, output: $mtf_out)" "false"
 fi
 
-if echo "$mtf_out" | grep -q "REACHED-SECOND-STATEMENT"; then
+if grep -q "REACHED-SECOND-STATEMENT" <<<"$mtf_out"; then
     check "assert survives mktemp failure: suite reaches the statement after the first assert" "true"
 else
     check "assert survives mktemp failure: suite reaches the statement after the first assert (got: $mtf_out)" "false"
 fi
 
-if echo "$mtf_out" | grep -q "Results: 2 passed, 0 failed"; then
+if grep -q "Results: 2 passed, 0 failed" <<<"$mtf_out"; then
     check "assert survives mktemp failure: test_summary prints Results line" "true"
 else
     check "assert survives mktemp failure: test_summary prints Results line (got: $mtf_out)" "false"
@@ -244,7 +253,7 @@ fi
 # captured above by the outer `2>&1`), so the three checks just above are
 # known to have exercised the fallback path and not a mktemp-succeeded path
 # that happens to look the same.
-if echo "$mtf_out" | mktemp_failure_observed; then
+if mktemp_failure_observed "$mtf_out"; then
     check "assert survives mktemp failure: sub-shell's mktemp genuinely failed (non-vacuity)" "true"
 else
     check "assert survives mktemp failure: sub-shell's mktemp genuinely failed (non-vacuity) (got: $mtf_out)" "false"
@@ -283,19 +292,19 @@ else
     check "assert FAIL under mktemp failure: test_summary still runs and exits 1 (got rc=$rc, output: $mtf_fail_out)" "false"
 fi
 
-if echo "$mtf_fail_out" | grep -q "REACHED-AFTER-FAIL"; then
+if grep -q "REACHED-AFTER-FAIL" <<<"$mtf_fail_out"; then
     check "assert FAIL under mktemp failure: suite reaches the statement after the failing assert" "true"
 else
     check "assert FAIL under mktemp failure: suite reaches the statement after the failing assert (got: $mtf_fail_out)" "false"
 fi
 
-if echo "$mtf_fail_out" | grep -qF "  FAIL: failing assert under tmpfile fallback"; then
+if grep -qF "  FAIL: failing assert under tmpfile fallback" <<<"$mtf_fail_out"; then
     check "assert FAIL under mktemp failure: byte-identical FAIL line still emitted" "true"
 else
     check "assert FAIL under mktemp failure: byte-identical FAIL line still emitted (got: $mtf_fail_out)" "false"
 fi
 
-if echo "$mtf_fail_out" | grep -q "Results: 1 passed, 1 failed"; then
+if grep -q "Results: 1 passed, 1 failed" <<<"$mtf_fail_out"; then
     check "assert FAIL under mktemp failure: test_summary prints the correct Results line" "true"
 else
     check "assert FAIL under mktemp failure: test_summary prints the correct Results line (got: $mtf_fail_out)" "false"
@@ -303,13 +312,13 @@ fi
 
 # The dump guard must be FALSE when $_f is empty, so no captured-output dump
 # is attempted (mechanically, none is even possible: there is no tmpfile).
-if echo "$mtf_fail_out" | grep -qF "assert: captured output"; then
+if grep -qF "assert: captured output" <<<"$mtf_fail_out"; then
     check "assert FAIL under mktemp failure: no captured-output dump is attempted (no tmpfile exists) (got: $mtf_fail_out)" "false"
 else
     check "assert FAIL under mktemp failure: no captured-output dump is attempted (no tmpfile exists)" "true"
 fi
 
-if echo "$mtf_fail_out" | mktemp_failure_observed; then
+if mktemp_failure_observed "$mtf_fail_out"; then
     check "assert FAIL under mktemp failure: sub-shell's mktemp genuinely failed (non-vacuity)" "true"
 else
     check "assert FAIL under mktemp failure: sub-shell's mktemp genuinely failed (non-vacuity) (got: $mtf_fail_out)" "false"
@@ -350,13 +359,13 @@ else
     check "assert survives rm failure: test_summary exits 0 (got rc=$rc, output: $rmf_out)" "false"
 fi
 
-if echo "$rmf_out" | grep -q "REACHED-AFTER-RM-FAILURE"; then
+if grep -q "REACHED-AFTER-RM-FAILURE" <<<"$rmf_out"; then
     check "assert survives rm failure: suite reaches the statement after the assert" "true"
 else
     check "assert survives rm failure: suite reaches the statement after the assert (got: $rmf_out)" "false"
 fi
 
-if echo "$rmf_out" | grep -q "Results: 1 passed, 0 failed"; then
+if grep -q "Results: 1 passed, 0 failed" <<<"$rmf_out"; then
     check "assert survives rm failure: test_summary prints the correct Results line" "true"
 else
     check "assert survives rm failure: test_summary prints the correct Results line (got: $rmf_out)" "false"
@@ -368,7 +377,7 @@ fi
 # succeed, and the three checks above would still pass, but vacuously). The
 # sentinel cannot self-match: no assert description or other helper output
 # contains it.
-if echo "$rmf_out" | grep -qF "RM-STUB-INVOKED"; then
+if grep -qF "RM-STUB-INVOKED" <<<"$rmf_out"; then
     check "assert survives rm failure: sub-shell's rm stub was genuinely invoked (non-vacuity)" "true"
 else
     check "assert survives rm failure: sub-shell's rm stub was genuinely invoked (non-vacuity) (got: $rmf_out)" "false"
@@ -408,17 +417,39 @@ _l4_ok_out=$(bash -c "
     test_summary
 " 2>&1) || true
 
-if echo "$_l4_broken_out" | mktemp_failure_observed; then
+if mktemp_failure_observed "$_l4_broken_out"; then
     check "mktemp_failure_observed: fires on a genuinely mktemp-broken run" "true"
 else
     check "mktemp_failure_observed: fires on a genuinely mktemp-broken run (got: $_l4_broken_out)" "false"
 fi
 
-if echo "$_l4_ok_out" | mktemp_failure_observed; then
+if mktemp_failure_observed "$_l4_ok_out"; then
     check "mktemp_failure_observed: stays quiet on a genuinely mktemp-working run (got: $_l4_ok_out)" "false"
 else
     check "mktemp_failure_observed: stays quiet on a genuinely mktemp-working run" "true"
 fi
+
+# The two checks below pin the argument-only interface (task 12357). Neither
+# interpolates its subject into a description: a FAIL must not dump 1 MiB into
+# the verify log, so the rc is the only diagnostic.
+#
+# (a) The needle sits on line 1 and is followed by far more output than a pipe
+# holds. A reader that exits at its first match (grep -q) while the producer is
+# still writing kills the producer with SIGPIPE, and pipefail turns that into
+# 141 -- "absent" -- although the needle is present. This is the archived
+# task-8819 failure made deterministic.
+printf -v _l4_tail '%*s' 1048576 ''
+_l4_big_out="$_l4_broken_out"$'\n'"$_l4_tail"
+_l4_big_rc=0
+mktemp_failure_observed "$_l4_big_out" || _l4_big_rc=$?
+check "mktemp_failure_observed: fires when the needle on line 1 is followed by more output than a pipe holds (rc=$_l4_big_rc want 0)" "$([ "$_l4_big_rc" -eq 0 ] && echo true || echo false)"
+
+# (b) A piped call with no argument is refused, not silently read from stdin.
+# Under pipefail the pipeline status is the rightmost non-zero status, so this
+# is the function's own refusal whatever happens to echo.
+_l4_pipe_rc=0
+echo "$_l4_broken_out" | mktemp_failure_observed 2>/dev/null || _l4_pipe_rc=$?
+check "mktemp_failure_observed: a piped call with no argument is refused with rc 2, not read from stdin (rc=$_l4_pipe_rc want 2)" "$([ "$_l4_pipe_rc" -eq 2 ] && echo true || echo false)"
 
 # ==============================================================================
 # Test: assert dumps captured output on FAIL (evidence preservation)
@@ -448,19 +479,19 @@ _eb_fail_out=$(bash -c "
     assert 'boom desc' _eb_boom
 " 2>&1 || true)
 
-if printf '%s\n' "$_eb_fail_out" | grep -qF '  FAIL: boom desc'; then
+if grep -qF '  FAIL: boom desc' <<<"$_eb_fail_out"; then
     check "FAIL line stays byte-identical when a dump follows" "true"
 else
     check "FAIL line stays byte-identical when a dump follows (got: $_eb_fail_out)" "false"
 fi
 
-if printf '%s\n' "$_eb_fail_out" | grep -qF 'EVIDENCE_NEEDLE_ABC'; then
+if grep -qF 'EVIDENCE_NEEDLE_ABC' <<<"$_eb_fail_out"; then
     check "assert dumps the failing command's captured stderr needle on FAIL" "true"
 else
     check "assert dumps the failing command's captured stderr needle on FAIL (got: $_eb_fail_out)" "false"
 fi
 
-if printf '%s\n' "$_eb_fail_out" | grep -qF 'assert: captured output'; then
+if grep -qF 'assert: captured output' <<<"$_eb_fail_out"; then
     check "assert FAIL dump has a stable dump marker (assert: captured output)" "true"
 else
     check "assert FAIL dump has a stable dump marker (assert: captured output) (got: $_eb_fail_out)" "false"
@@ -687,6 +718,126 @@ check "IV-e: execution continues past the FAIL (AFTER sentinel present)" \
     "$(grep -q '^AFTER$' <<<"$infra_out" && echo true || echo false)"
 check "IV-e: test_summary then exits 1 (got rc=$rc)" \
     "$([ "$rc" -eq 1 ] && echo true || echo false)"
+
+# -- Test m: end-of-suite finalizers (D13) -------------------------------------
+echo ""
+echo "--- Test m: end-of-suite finalizers (D13) ---"
+
+# Prints the 1-based line number of the first line matching ERE $1 in stdin, or 0.
+line_of() {
+    awk -v re="$1" '$0 ~ re { print NR; found = 1; exit } END { if (!found) print 0 }'
+}
+
+# (m1) nothing registered: test_summary's output is byte-identical to today's.
+rc=0
+fin_out=$(bash -c "set -euo pipefail; source '$HELPER_FILE'
+    assert p true
+    test_summary" 2>&1) || rc=$?
+check "m1: with nothing registered, test_summary prints exactly the PASS line, a blank line and Results (got: $fin_out)" \
+    "$([ "$fin_out" = $'  PASS: p\n\nResults: 1 passed, 0 failed' ] && echo true || echo false)"
+check "m1: with nothing registered, test_summary exits 0 (got rc=$rc)" \
+    "$([ "$rc" -eq 0 ] && echo true || echo false)"
+
+# (m2) the registration verb exists.
+if bash -c "source '$HELPER_FILE' && declare -F test_register_finalizer >/dev/null" 2>/dev/null; then ok=true; else ok=false; fi
+check "m2: test_register_finalizer is defined after sourcing" "$ok"
+
+# (m3) finalizers run in registration order, before Results, and are counted.
+rc=0
+fin_out=$(bash -c "set -euo pipefail; source '$HELPER_FILE'
+    f_one() { true; }
+    f_two() { true; }
+    test_register_finalizer f_one
+    test_register_finalizer f_two
+    assert ordinary true
+    test_summary" 2>&1) || rc=$?
+one_at=$(line_of '^  PASS: .*f_one' <<<"$fin_out")
+two_at=$(line_of '^  PASS: .*f_two' <<<"$fin_out")
+results_at=$(line_of '^Results:' <<<"$fin_out")
+check "m3: a PASS line names f_one, then one names f_two, both before Results (lines $one_at, $two_at, $results_at; got: $fin_out)" \
+    "$([ "$one_at" -gt 0 ] && [ "$one_at" -lt "$two_at" ] && [ "$two_at" -lt "$results_at" ] && echo true || echo false)"
+check "m3: Results counts the two finalizers: 3 passed, 0 failed" \
+    "$(grep -qx 'Results: 3 passed, 0 failed' <<<"$fin_out" && echo true || echo false)"
+check "m3: test_summary exits 0 (got rc=$rc)" \
+    "$([ "$rc" -eq 0 ] && echo true || echo false)"
+
+# (m4) a finalizer runs at summary time, not at registration.
+rc=0
+fin_out=$(bash -c "set -euo pipefail; source '$HELPER_FILE'
+    f_late() { [ \"\${X:-}\" = late ]; }
+    test_register_finalizer f_late
+    X=late
+    test_summary" 2>&1) || rc=$?
+check "m4: a checker reading state set AFTER registration PASSes (got rc=$rc, output: $fin_out)" \
+    "$([ "$rc" -eq 0 ] && grep -q '^  PASS: .*f_late' <<<"$fin_out" && echo true || echo false)"
+
+# (m5) a failing finalizer is a counted FAIL with assert's evidence dump.
+rc=0
+fin_out=$(bash -c "set -euo pipefail; source '$HELPER_FILE'
+    f_bad() { echo 'f_bad-evidence-line'; return 1; }
+    test_register_finalizer f_bad
+    test_summary" 2>&1) || rc=$?
+check "m5: a failing finalizer prints a FAIL line naming it (got: $fin_out)" \
+    "$(grep -q '^  FAIL: .*f_bad' <<<"$fin_out" && echo true || echo false)"
+check "m5: the captured-output dump carries the checker's stdout" \
+    "$(grep -qx '  | f_bad-evidence-line' <<<"$fin_out" && echo true || echo false)"
+check "m5: Results counts it: 0 passed, 1 failed" \
+    "$(grep -qx 'Results: 0 passed, 1 failed' <<<"$fin_out" && echo true || echo false)"
+check "m5: test_summary exits 1 (got rc=$rc)" \
+    "$([ "$rc" -eq 1 ] && echo true || echo false)"
+
+# (m6) registration refuses an undefined name and an empty argument. The call
+# runs in the probe's own shell, so a refused name that still reached the
+# registry would be run by the following test_summary.
+for _m6_arg in no_such_finalizer_m6 ''; do
+    rc=0
+    _m6_errf=$(mktemp)
+    fin_out=$(bash -c "set -euo pipefail; source '$HELPER_FILE'
+        test_register_finalizer \"\$1\" 2>\"\$2\" || echo \"REG_RC=\$?\"
+        echo \"REG_ERR=\$(cat \"\$2\")\"
+        test_summary" _ "$_m6_arg" "$_m6_errf" 2>&1) || rc=$?
+    rm -f "$_m6_errf"
+    check "m6 ('$_m6_arg'): test_register_finalizer returns non-zero (got: $fin_out)" \
+        "$(grep -q '^REG_RC=[1-9]' <<<"$fin_out" && echo true || echo false)"
+    check "m6 ('$_m6_arg'): its stderr carries 'ERROR: test_register_finalizer'" \
+        "$(grep -q '^REG_ERR=ERROR: test_register_finalizer' <<<"$fin_out" && echo true || echo false)"
+    check "m6 ('$_m6_arg'): the following test_summary runs no finalizer (exits 0, no end-of-suite line; got rc=$rc)" \
+        "$([ "$rc" -eq 0 ] && ! grep -q 'end-of-suite' <<<"$fin_out" && echo true || echo false)"
+done
+
+# (m7) a finalizer runs once, even across two test_summary calls.
+rc=0
+fin_out=$(bash -c "set -euo pipefail; source '$HELPER_FILE'
+    _cnt=\$(mktemp)
+    f_count() { echo hit >> \"\$_cnt\"; }
+    test_register_finalizer f_count
+    test_summary
+    test_summary
+    echo \"COUNT=\$(wc -l < \"\$_cnt\")\"
+    rm -f \"\$_cnt\"" 2>&1) || rc=$?
+check "m7: a finalizer runs exactly once across two test_summary calls (got rc=$rc, output: $fin_out)" \
+    "$([ "$rc" -eq 0 ] && grep -qx 'COUNT=1' <<<"$fin_out" && echo true || echo false)"
+
+# (m8) registering installs no EXIT trap (bash traps do not stack).
+fin_out=$(bash -c "source '$HELPER_FILE'
+    f_any() { true; }
+    test_register_finalizer f_any 2>/dev/null || true
+    trap -p EXIT" 2>&1 || true)
+check "m8: after sourcing and registering, trap -p EXIT prints nothing (got: $fin_out)" \
+    "$([ -z "$fin_out" ] && echo true || echo false)"
+
+# (m9) the infrastructure verdict reaches the finalizers too.
+rc=0
+fin_out=$(bash -c "set -euo pipefail; source '$HELPER_FILE'
+    f_infra() { true; }
+    test_register_finalizer f_infra
+    test_summary_infra_unavailable 'x'" 2>&1) || rc=$?
+infra_at=$(line_of '^  PASS: .*f_infra' <<<"$fin_out")
+results_at=$(line_of '^Results:' <<<"$fin_out")
+check "m9: test_summary_infra_unavailable prints the finalizer's PASS line before Results (lines $infra_at, $results_at; got: $fin_out)" \
+    "$([ "$infra_at" -gt 0 ] && [ "$infra_at" -lt "$results_at" ] && echo true || echo false)"
+check "m9: test_summary_infra_unavailable still exits 75 (got rc=$rc)" \
+    "$([ "$rc" -eq 75 ] && echo true || echo false)"
 
 # -- Summary -------------------------------------------------------------------
 echo ""

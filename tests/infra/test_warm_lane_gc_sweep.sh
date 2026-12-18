@@ -5,7 +5,9 @@
 # Blocks:
 #   A — CLI guard: --help exits 0 and prints usage; unknown flag exits 2; a
 #         MISSING sibling scripts/lib_live_refs.sh fails LOUD with exit 2
-#         (wiring error) before argv is parsed (task 5572 review)
+#         (wiring error) before argv is parsed (task 5572 review); --help
+#         runs no command, so its stderr carries no shell diagnostic (A5,
+#         task 8541)
 #   B — fail-open: non-existent --mount dir → exit 0, warn on stderr, gc-script NOT invoked
 #   C — happy path: existing --mount dir → exit 0, gc-script invoked as
 #         reclaim --mount <dir>
@@ -19,7 +21,9 @@
 #           guard itself pins only the implication, not that choice, so a
 #           future OnCalendar= migration that re-adds Persistent=true stays
 #           green)
-#         deploy/systemd/reify-warm-lane-gc.service (Type=oneshot, ExecStart ref)
+#         deploy/systemd/reify-warm-lane-gc.service (Type=oneshot, ExecStart ref,
+#           and D9: exactly one Environment=REIFY_WARM_LANE_GC_SWEEP_MODE=
+#           trash-and-emergency line, task 9611)
 #   F — drift-guard map wiring: verify-pipeline-infra-tests.txt contains expected rows
 #   V — part-1 verification / green-on-arrival regression guards:
 #         warm-lane-disk-guard.sh --help mentions --mount/--min-free-gib/--min-free-inodes
@@ -71,6 +75,16 @@
 #         tests/infra/test_warm_lane_gc.sh Block R with task 5572: its vehicle
 #         here was the up-front CSV, which is gone, and the boundary matcher now
 #         lives in scripts/lib_live_refs.sh called by gc.sh directly.
+#   Z — trash-and-emergency mode (task 9611): with
+#         REIFY_WARM_LANE_GC_SWEEP_MODE=trash-and-emergency the sweep still
+#         reaps stale trash and measures the floor, but invokes gc.sh only when
+#         the floor engages --disk-pressure; an unknown mode exits 2 before the
+#         reaper acts; full (or empty) keeps today's plain reclaim.
+#   E — the worktrees-dir input contract (task 8635): --mount defaults to
+#         REIFY_WARM_LANE_WORKTREES, else REIFY_WARM_LANE_MOUNT/worktrees; with
+#         neither the sweep exits 2 (no built-in path); the retired
+#         REIFY_WARM_LANE_GC_SWEEP_MOUNT exits 2 before the trash reaper acts;
+#         a copy missing lib_warm_lane_worktrees.sh exits 2 on --help.
 #
 # Auto-discovered by tests/infra/run_all.sh via the test_*.sh glob.
 
@@ -92,6 +106,17 @@ VP_INFRA_MAP="$REPO_ROOT/scripts/verify-pipeline-infra-tests.txt"
 source "$SCRIPT_DIR/test_helpers.sh"
 
 echo "=== scripts/warm-lane-gc-sweep.sh hermetic tests (task 4863) ==="
+
+# Ambient-env hygiene (task 8635): scrub every warm-lane worktrees name, current
+# and retired, before the first invocation. Once gc reclaim gains an ambient
+# default, an inherited value would point a no-mount CLI case at a real pool.
+# Caller-side inline prefixes are set after this scrub and are unaffected.
+unset REIFY_WARM_LANE_WORKTREES || true
+unset REIFY_WARM_LANE_MOUNT || true
+unset REIFY_WARM_LANE_GC_MOUNT || true
+unset REIFY_WARM_LANE_GC_WORKTREES_DIR || true
+unset REIFY_WARM_LANE_GC_SWEEP_MOUNT || true
+unset REIFY_LANE_LEAK_WORKTREES || true
 
 # ──────────────────────────────────────────────────────────────────────────────
 # Shared temp state + cleanup
@@ -247,6 +272,15 @@ assert "A4: missing sibling lib_live_refs.sh exits 2 (wiring error, not runtime 
     test "$A4_RC" -eq 2
 assert "A4: stderr names the missing library (fail LOUD, not silent)" \
     bash -c 'printf "%s\n" "$1" | grep -qF "lib_live_refs.sh not found"' _ "$A4_ERR"
+
+# A5 (task 8541): --help executes nothing. Mirrors test_warm_lane_gc.sh's A12:
+# _usage is an UNQUOTED heredoc, so an unescaped backtick in its text would run
+# as a command substitution on every --help, and bash reports a failed one as
+# '<script>: line N: <msg>' on stderr. Behaviour only: no help wording is pinned.
+run_sweep --help
+assert "A5: --help exits 0" test "$RC" -eq 0
+assert "A5: --help emits no shell diagnostic (its usage heredoc runs no command)" \
+    bash -c '! printf "%s\n" "$1" | grep -qE ": line [0-9]+: "' _ "$ERR_OUT"
 
 # ──────────────────────────────────────────────────────────────────────────────
 # Block B — fail-open: non-existent --mount dir
@@ -455,6 +489,12 @@ assert "D7: service declares Type=oneshot" \
 # Block G (G4), keeping each test file authoritative over its own layer.
 assert "D8: service ExecStart= references warm-lane-gc-sweep.sh" \
     bash -c 'grep -q "warm-lane-gc-sweep.sh" "$1"' _ "$GC_SERVICE"
+
+# D9: the timer arm runs in trash-and-emergency mode (task 9611); Block Z owns
+# the mode's behaviour, test_warm_lane_boot_persistence.sh G8 its survival of
+# the installer.
+assert "D9: service sets exactly one Environment=REIFY_WARM_LANE_GC_SWEEP_MODE=trash-and-emergency" \
+    bash -c '[ "$(grep -cx "Environment=REIFY_WARM_LANE_GC_SWEEP_MODE=trash-and-emergency" "$1")" -eq 1 ]' _ "$GC_SERVICE"
 
 # ──────────────────────────────────────────────────────────────────────────────
 # Block V — part-1 verification / regression guards
@@ -1301,5 +1341,271 @@ assert "U12: no live reference → --extra-protect-glob NOT appended (no spuriou
     bash -c '! grep -q -- "--extra-protect-glob" "$1"' _ "$U11_GC_LOG"
 assert "U13: gc-script still invoked (the lane scan does not abort the sweep)" \
     bash -c '[ -s "$1" ]' _ "$U11_GC_LOG"
+
+# ──────────────────────────────────────────────────────────────────────────────
+# Block Z — trash-and-emergency mode (task 9611)
+# ──────────────────────────────────────────────────────────────────────────────
+# REIFY_WARM_LANE_GC_SWEEP_MODE is set in the unit's Environment=, never by a
+# flag, so every case passes it as an INLINE prefix to run_sweep, never
+# exported. In trash-and-emergency mode routine Pass-1 reclaim belongs to the
+# orchestrator arm; this sweep keeps only the trash reaper and the ENOSPC valve.
+# Mirrors dark-factory's test_warm_lane_gc_sweep.sh Block Z (task 7859).
+echo ""
+echo "--- Block Z: trash-and-emergency mode (task 9611) ---"
+
+Z_ROOT="$(mktemp -d /tmp/test-gc-sweep-z-XXXXXX)"
+_TMPDIRS+=("$Z_ROOT")
+
+# _z_logging_df DFLOG INNER — print a df wrapper that appends one line to DFLOG
+# and then runs INNER, so a case can prove the measurement still happened.
+_z_logging_df() {
+    printf '#!/usr/bin/env bash\necho measured >> %q\nexec %q "$@"\n' "$1" "$2"
+}
+
+# _z_case NAME DF-KIND — a fresh mount holding one dead-PID .reseed-trash entry,
+# a logging gc stub and a logging df of DF-KIND (above | below | fail |
+# garbage). Publishes Z_MOUNT, Z_ENTRY, Z_GC_STUB, Z_GC_LOG, Z_DF, Z_DF_LOG.
+_z_case() {
+    local dir="$Z_ROOT/$1" kind="$2" dead_pid
+    Z_MOUNT="$dir/worktrees"
+    mkdir -p "$Z_MOUNT/.reseed-trash"
+    true &
+    dead_pid=$!
+    wait "$dead_pid" 2>/dev/null || true
+    Z_ENTRY="$Z_MOUNT/.reseed-trash/_lane-1.$dead_pid"
+    mkdir -p "$Z_ENTRY"
+    touch "$Z_ENTRY/stranded-file"
+    Z_GC_STUB="$dir/gc_stub.sh"
+    Z_GC_LOG="$dir/gc_calls.log"
+    _t_gc_stub "$Z_GC_STUB"
+    case "$kind" in
+        above)   _df_stub "$dir/df_inner.sh" 107374182400 ;;  # 100 GiB
+        below)   _df_stub "$dir/df_inner.sh" 1073741824 ;;    # 1 GiB
+        fail)    _df_fail_stub "$dir/df_inner.sh" ;;
+        garbage) _df_garbage_stub "$dir/df_inner.sh" ;;
+    esac
+    Z_DF_LOG="$dir/df_calls.log"
+    Z_DF="$dir/df.sh"
+    _z_logging_df "$Z_DF_LOG" "$dir/df_inner.sh" > "$Z_DF"
+    chmod +x "$Z_DF"
+}
+
+# ── Z1: above the floor ⇒ trash reaped, df measured, gc.sh NOT invoked ────────
+_z_case z1 above
+GC_LOG="$Z_GC_LOG" REIFY_WARM_LANE_GC_SWEEP_DF="$Z_DF" \
+REIFY_WARM_LANE_GC_SWEEP_MODE=trash-and-emergency \
+    run_sweep --mount "$Z_MOUNT" --gc-script "$Z_GC_STUB" --critical-free-gib 2
+
+assert "Z1: exit 0" test "$RC" -eq 0
+assert "Z1: gc-script NOT invoked above the floor (routine reclaim is the orchestrator arm's)" \
+    bash -c '[ ! -s "$1" ]' _ "$Z_GC_LOG"
+assert "Z1: the dead-PID trash entry IS reaped (the reaper still runs)" \
+    bash -c '[ ! -d "$1" ]' _ "$Z_ENTRY"
+assert "Z1: df WAS invoked (the emergency floor is still measured)" \
+    bash -c '[ -s "$1" ]' _ "$Z_DF_LOG"
+assert "Z1: stderr says routine reclaim was not run" \
+    bash -c 'printf "%s\n" "$1" | grep -qiF "not invoked"' _ "$ERR_OUT"
+
+# ── Z2: at or below the floor ⇒ gc.sh invoked with --disk-pressure ────────────
+_z_case z2 below
+GC_LOG="$Z_GC_LOG" REIFY_WARM_LANE_GC_SWEEP_DF="$Z_DF" \
+REIFY_WARM_LANE_GC_SWEEP_MODE=trash-and-emergency \
+    run_sweep --mount "$Z_MOUNT" --gc-script "$Z_GC_STUB" --critical-free-gib 2
+
+assert "Z2: exit 0" test "$RC" -eq 0
+assert "Z2: gc-script invoked as reclaim --mount <dir> --disk-pressure" \
+    bash -c 'grep -qxF -- "reclaim --mount $2 --disk-pressure" "$1"' _ "$Z_GC_LOG" "$Z_MOUNT"
+
+# ── Z3: a df failure, or unparseable df output ⇒ no reclaim at all ────────────
+# Emergency engages only on a positive low-water measurement, exactly as in
+# `full`; here the fallback is nothing rather than plain reclaim.
+for _z3_arm in fail garbage; do
+    _z_case "z3-$_z3_arm" "$_z3_arm"
+    GC_LOG="$Z_GC_LOG" REIFY_WARM_LANE_GC_SWEEP_DF="$Z_DF" \
+    REIFY_WARM_LANE_GC_SWEEP_MODE=trash-and-emergency \
+        run_sweep --mount "$Z_MOUNT" --gc-script "$Z_GC_STUB" --critical-free-gib 2
+
+    case "$_z3_arm" in
+        fail)    _z3_warn="df measurement failed" ;;
+        garbage) _z3_warn="df reported unparseable avail bytes" ;;
+    esac
+    assert "Z3 ($_z3_arm): exit 0" test "$RC" -eq 0
+    assert "Z3 ($_z3_arm): gc-script NOT invoked" \
+        bash -c '[ ! -s "$1" ]' _ "$Z_GC_LOG"
+    assert "Z3 ($_z3_arm): the existing df-fallback warn is still emitted" \
+        bash -c 'printf "%s\n" "$1" | grep -F "WARN" | grep -qF "$2"' _ "$ERR_OUT" "$_z3_warn"
+done
+
+# ── Z4: an unknown mode exits 2 BEFORE the reaper acts ────────────────────────
+_z_case z4 above
+GC_LOG="$Z_GC_LOG" REIFY_WARM_LANE_GC_SWEEP_DF="$Z_DF" \
+REIFY_WARM_LANE_GC_SWEEP_MODE=trash-only \
+    run_sweep --mount "$Z_MOUNT" --gc-script "$Z_GC_STUB" --critical-free-gib 2
+
+assert "Z4: an unknown mode exits 2 (wiring error, like --critical-free-gib's guard)" \
+    test "$RC" -eq 2
+assert "Z4: stderr names REIFY_WARM_LANE_GC_SWEEP_MODE and the bad value" \
+    bash -c 'printf "%s\n" "$1" | grep -F "REIFY_WARM_LANE_GC_SWEEP_MODE" | grep -qF "trash-only"' _ "$ERR_OUT"
+assert "Z4: gc-script NOT invoked" \
+    bash -c '[ ! -s "$1" ]' _ "$Z_GC_LOG"
+assert "Z4: the dead-PID trash entry is NOT reaped (the value is rejected before acting)" \
+    test -d "$Z_ENTRY"
+
+# ── Z5: `full`, explicit or empty, is the default ─────────────────────────────
+for _z5_mode in full ''; do
+    _z_case "z5-${_z5_mode:-empty}" above
+    GC_LOG="$Z_GC_LOG" REIFY_WARM_LANE_GC_SWEEP_DF="$Z_DF" \
+    REIFY_WARM_LANE_GC_SWEEP_MODE="$_z5_mode" \
+        run_sweep --mount "$Z_MOUNT" --gc-script "$Z_GC_STUB" --critical-free-gib 2
+
+    assert "Z5 (mode='$_z5_mode'): exit 0" test "$RC" -eq 0
+    assert "Z5 (mode='$_z5_mode'): plain reclaim --mount <dir> invoked above the floor" \
+        bash -c 'grep -qxF -- "reclaim --mount $2" "$1"' _ "$Z_GC_LOG" "$Z_MOUNT"
+done
+
+# ── Z6: end to end with the REAL gc.sh ────────────────────────────────────────
+# The mode never needs a seed: above the floor gc.sh does not run, below it
+# gc.sh deletes target/ outright. reify's gc.sh would default to its real
+# sibling seed-warm-lane.sh, so a logging stub stands in (as in G4) and must
+# never be reached.
+for _z6_arm in above below; do
+    _z6_root="$Z_ROOT/z6-$_z6_arm"
+    mkdir -p "$_z6_root/worktrees" "$_z6_root/base/target.gen.1"
+    make_repo "$_z6_root/repo"
+    touch "$_z6_root/base/target.gen.1.lock"
+    ln -sfn "$_z6_root/base/target.gen.1" "$_z6_root/base/target"
+    git -C "$_z6_root/repo" worktree add -q "$_z6_root/worktrees/_lane-1"
+    mkdir -p "$_z6_root/worktrees/_lane-1/target"
+    touch "$_z6_root/worktrees/_lane-1/target/DIVERGENT_MARKER"
+    case "$_z6_arm" in
+        above) _df_stub "$_z6_root/df_stub.sh" 107374182400 ;;
+        below) _df_stub "$_z6_root/df_stub.sh" 1073741824 ;;
+    esac
+    _thinning_seed_stub_body > "$_z6_root/seed_stub.sh"
+    chmod +x "$_z6_root/seed_stub.sh"
+
+    REIFY_WARM_LANE_GC_SWEEP_DF="$_z6_root/df_stub.sh" \
+    REIFY_WARM_LANE_GC_SEED_SCRIPT="$_z6_root/seed_stub.sh" \
+    SEED_LOG="$_z6_root/seed_calls.log" \
+    REIFY_WARM_LANE_GC_SWEEP_MODE=trash-and-emergency \
+        run_sweep --mount "$_z6_root/worktrees" --gc-script "$GC_REAL" --critical-free-gib 2
+
+    assert "Z6 ($_z6_arm): exit 0" test "$RC" -eq 0
+    assert "Z6 ($_z6_arm): the seed is never invoked" \
+        bash -c '[ ! -s "$1" ]' _ "$_z6_root/seed_calls.log"
+    if [ "$_z6_arm" = above ]; then
+        assert "Z6 (above): target/ is untouched (divergent marker still present)" \
+            test -f "$_z6_root/worktrees/_lane-1/target/DIVERGENT_MARKER"
+        assert "Z6 (above): gc.sh did not run — stdout carries no reclaim: line" \
+            bash -c '! printf "%s\n" "$1" | grep -q "^reclaim:"' _ "$OUT"
+    else
+        assert "Z6 (below): target/ is deleted outright (the emergency rm needs no seed)" \
+            bash -c '[ ! -e "$1" ]' _ "$_z6_root/worktrees/_lane-1/target"
+        assert "Z6 (below): the summary counts the lane reset (reset=1)" \
+            bash -c 'printf "%s\n" "$1" | grep -qE "^reclaim: reset=1 "' _ "$OUT"
+    fi
+done
+
+# ──────────────────────────────────────────────────────────────────────────────
+# Block E — the worktrees-dir input contract (task 8635; PRD
+# docs/prds/v0_6/warm-lane-scripts-one-lock-one-env-one-oracle.md L2)
+# ──────────────────────────────────────────────────────────────────────────────
+# The sweep's --mount is the WORKTREES dir. Its default is
+# REIFY_WARM_LANE_WORKTREES, else REIFY_WARM_LANE_MOUNT/worktrees (the XFS mount
+# names base/ + worktrees/); there is no built-in path any more — the installed
+# unit passes --mount. Every case uses the Block C argv-logging gc stub and an
+# ample-space df stub, so a sweep that runs logs exactly one plain reclaim.
+echo ""
+echo "--- Block E: worktrees-dir input contract (task 8635) ---"
+
+_e_gc_stub() {
+    cat > "$1" << 'STUB_EOF'
+#!/usr/bin/env bash
+echo "$*" >> "$GC_LOG"
+exit 0
+STUB_EOF
+    chmod +x "$1"
+}
+
+E_ROOT="$(mktemp -d /tmp/test-gc-sweep-e-XXXXXX)"
+_TMPDIRS+=("$E_ROOT")
+E_DIR="$E_ROOT/worktrees"
+mkdir -p "$E_DIR" "$E_ROOT/base"
+E_GC_STUB="$E_ROOT/gc_stub.sh"
+_e_gc_stub "$E_GC_STUB"
+E_DF_STUB="$E_ROOT/df_stub.sh"
+_df_stub "$E_DF_STUB" 107374182400  # 100 GiB avail: plain reclaim, no --disk-pressure
+
+# E1 (a): REIFY_WARM_LANE_WORKTREES names the worktrees dir, no --mount.
+E1_GC_LOG="$E_ROOT/e1_gc_calls.log"
+GC_LOG="$E1_GC_LOG" REIFY_WARM_LANE_WORKTREES="$E_DIR" \
+    run_sweep --gc-script "$E_GC_STUB" --df "$E_DF_STUB"
+assert "E1: REIFY_WARM_LANE_WORKTREES and no --mount exits 0" test "$RC" -eq 0
+assert "E1: ...and the gc stub was invoked exactly as 'reclaim --mount <worktrees>'" \
+    bash -c '[ -f "$1" ] && [ "$(cat "$1")" = "reclaim --mount $2" ]' _ "$E1_GC_LOG" "$E_DIR"
+
+# E2 (b): REIFY_WARM_LANE_MOUNT names the XFS mount; the sweep derives worktrees/.
+E2_GC_LOG="$E_ROOT/e2_gc_calls.log"
+GC_LOG="$E2_GC_LOG" REIFY_WARM_LANE_MOUNT="$E_ROOT" \
+    run_sweep --gc-script "$E_GC_STUB" --df "$E_DF_STUB"
+assert "E2: REIFY_WARM_LANE_MOUNT=<XFS mount> and no --mount exits 0" test "$RC" -eq 0
+assert "E2: ...and the gc stub got 'reclaim --mount <mount>/worktrees'" \
+    bash -c '[ -f "$1" ] && [ "$(cat "$1")" = "reclaim --mount $2/worktrees" ]' _ "$E2_GC_LOG" "$E_ROOT"
+
+# E3 (c): no --mount and neither env name (Block-top scrub) is a wiring error,
+# not a fail-open skip of a blank path. TRIPWIRE: an unknown
+# REIFY_WARM_LANE_GC_SWEEP_MODE is set too. The unresolved-dir check must fire
+# first, so a correct sweep still exits 2 naming REIFY_WARM_LANE_WORKTREES; but
+# a sweep that regained a built-in default could never reach that LIVE pool's
+# trash reaper from this case — the mode check exits 2 before the reaper acts.
+E3_GC_LOG="$E_ROOT/e3_gc_calls.log"
+GC_LOG="$E3_GC_LOG" REIFY_WARM_LANE_GC_SWEEP_MODE=e3-tripwire-not-a-mode \
+    run_sweep --gc-script "$E_GC_STUB" --df "$E_DF_STUB"
+assert "E3: no worktrees dir resolved exits 2" test "$RC" -eq 2
+assert "E3: ...stderr names REIFY_WARM_LANE_WORKTREES" \
+    bash -c 'printf "%s\n" "$1" | grep -qF REIFY_WARM_LANE_WORKTREES' _ "$ERR_OUT"
+assert "E3: ...stderr names --mount" \
+    bash -c 'printf "%s\n" "$1" | grep -qF -- "--mount"' _ "$ERR_OUT"
+assert "E3: ...the gc stub was never invoked" test ! -e "$E3_GC_LOG"
+assert "E3: ...and stderr names no built-in default path" \
+    bash -c '! printf "%s\n" "$1" | grep -qF /home/leo/src/warm-lanes/worktrees' _ "$ERR_OUT"
+
+# E4 (d): the retired REIFY_WARM_LANE_GC_SWEEP_MOUNT is refused before acting,
+# even beside a valid --mount: the gc stub never runs and a stranded dead-PID
+# trash entry (Block T's shape) is NOT reaped.
+true &
+E4_DEAD_PID=$!
+wait "$E4_DEAD_PID" 2>/dev/null || true
+assert "E4: fixture — the trash entry's encoded PID is dead" \
+    bash -c '! kill -0 "$1" 2>/dev/null' _ "$E4_DEAD_PID"
+E4_ENTRY="$E_DIR/.reseed-trash/_lane-1.$E4_DEAD_PID"
+mkdir -p "$E4_ENTRY"
+touch "$E4_ENTRY/stranded-file"
+E4_GC_LOG="$E_ROOT/e4_gc_calls.log"
+GC_LOG="$E4_GC_LOG" REIFY_WARM_LANE_GC_SWEEP_MOUNT=x \
+    run_sweep --mount "$E_DIR" --gc-script "$E_GC_STUB" --df "$E_DF_STUB"
+assert "E4: REIFY_WARM_LANE_GC_SWEEP_MOUNT set exits 2 (retired)" test "$RC" -eq 2
+assert "E4: ...stderr names REIFY_WARM_LANE_GC_SWEEP_MOUNT" \
+    bash -c 'printf "%s\n" "$1" | grep -qF REIFY_WARM_LANE_GC_SWEEP_MOUNT' _ "$ERR_OUT"
+assert "E4: ...stderr names its replacement REIFY_WARM_LANE_WORKTREES" \
+    bash -c 'printf "%s\n" "$1" | grep -qF REIFY_WARM_LANE_WORKTREES' _ "$ERR_OUT"
+assert "E4: ...the gc stub was never invoked" test ! -e "$E4_GC_LOG"
+assert "E4: ...and the dead-PID trash entry was NOT reaped (refused before acting)" \
+    test -d "$E4_ENTRY"
+
+# E5 (e): a copy with lib_live_refs.sh but NOT lib_warm_lane_worktrees.sh is the
+# same fail-LOUD wiring error as A4, even for --help.
+E5_DIR="$(mktemp -d /tmp/test-gc-sweep-e5-XXXXXX)"
+_TMPDIRS+=("$E5_DIR")
+cp "$SCRIPT" "$E5_DIR/warm-lane-gc-sweep.sh"
+cp "$REPO_ROOT/scripts/lib_live_refs.sh" "$E5_DIR/lib_live_refs.sh"
+assert "E5: fixture — the copy has lib_live_refs.sh but no lib_warm_lane_worktrees.sh" \
+    bash -c '[ -f "$1/lib_live_refs.sh" ] && [ ! -e "$1/lib_warm_lane_worktrees.sh" ]' _ "$E5_DIR"
+E5_RC=0
+E5_ERR="$(bash "$E5_DIR/warm-lane-gc-sweep.sh" --help 2>&1 >/dev/null)" || E5_RC=$?
+assert "E5: missing sibling lib_warm_lane_worktrees.sh exits 2 (wiring error)" \
+    test "$E5_RC" -eq 2
+assert "E5: stderr names the missing library" \
+    bash -c 'printf "%s\n" "$1" | grep -qF "lib_warm_lane_worktrees.sh not found"' _ "$E5_ERR"
 
 test_summary

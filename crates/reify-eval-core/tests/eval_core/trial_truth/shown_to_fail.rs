@@ -79,6 +79,10 @@ impl Kind for OneMoreCell {
             other => other,
         }
     }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
+    }
 }
 
 /// The core under test with `OneMoreCell` in the toy cell's place.
@@ -108,6 +112,10 @@ impl<const DEPENDED: bool> Kind for FlaggingEvery<DEPENDED> {
             }
             honest => honest,
         }
+    }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
     }
 }
 
@@ -168,6 +176,10 @@ impl Kind for OneMorePart {
     fn content(out: &i64) -> Option<Hash128> {
         Some(out.content())
     }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
+    }
 }
 
 #[test]
@@ -184,7 +196,7 @@ fn a_probe_flagging_every_read_not_depended_fails_k2_where_its_answer_differs_an
         probe_checks_failed(&core_flagging_every::<false>),
         [
             (Check::K2, Grade::NotItsOwnRule),
-            (Check::K3, Grade::Question)
+            (Check::K3, Grade::Defect)
         ]
     );
 }
@@ -193,7 +205,7 @@ fn a_probe_flagging_every_read_not_depended_fails_k2_where_its_answer_differs_an
 fn a_probe_flagging_every_read_depended_fails_k4() {
     assert_eq!(
         probe_checks_failed(&core_flagging_every::<true>),
-        [(Check::K4, Grade::Question)]
+        [(Check::K4, Grade::Defect)]
     );
 }
 
@@ -264,6 +276,10 @@ impl Kind for OpeningNoView {
             Outcome::Failure(failure) => Produced::Deterministic(Outcome::Failure(failure)),
         }
     }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
+    }
 }
 
 #[test]
@@ -298,6 +314,10 @@ impl Kind for TryingNothing {
 
     fn content(out: &Solution) -> Option<Hash128> {
         Some(out.content())
+    }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
     }
 }
 
@@ -344,6 +364,10 @@ impl Kind for OneMoreInALog {
             }
             honest => honest,
         }
+    }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
     }
 }
 

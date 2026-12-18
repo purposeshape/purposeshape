@@ -55,6 +55,11 @@ impl Kind for DefinitionTableKind {
     fn steps(out: &DefinitionNames) -> impl Iterator<Item = Step> {
         out.0.iter().map(step_map::definition)
     }
+
+    fn size(out: &DefinitionNames) -> u64 {
+        let bytes = std::mem::size_of_val(out) + std::mem::size_of_val(out.0.as_slice());
+        u64::try_from(bytes).unwrap_or(u64::MAX)
+    }
 }
 
 #[cfg(test)]

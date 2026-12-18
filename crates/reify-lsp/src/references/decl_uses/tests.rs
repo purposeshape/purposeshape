@@ -1,6 +1,6 @@
 use super::*;
-use crate::references::walk::entity_members;
 use crate::test_fixtures::{occurrences, span_of};
+use reify_ast::{Declaration, MemberDecl};
 use reify_core::ModulePath;
 
 // --- κ step-1 (task 4210): single-file structure-name collector ---
@@ -229,12 +229,12 @@ fn type_position_use_is_collected_for_every_type_expression_form() {
 
 /// AXIS 3 — the two child regions of a PURPOSE that no collector reaches.
 ///
-/// `entity_members` admits Structure|Occurrence|Trait|Purpose, so a purpose's
-/// `members` are walked — but a `PurposeDef` has THREE child regions, and the
-/// other two are sibling vecs it never sees: `structures: Vec<StructureDef>`
-/// (a structure lexically nested in the purpose body, kept out of `members`
-/// by task 4639) and `defaults: Vec<DefaultDecl>` (kept out by task 4496,
-/// each carrying a real `DefaultDecl.type_expr` type reference).
+/// A `PurposeDef` has THREE child regions. Its `members` and its nested
+/// `structures: Vec<StructureDef>` (a structure lexically nested in the
+/// purpose body, kept out of `members` by task 4639) are both member scopes
+/// (`Declaration::member_scopes`); its `defaults: Vec<DefaultDecl>` (kept out
+/// by task 4496, each carrying a real `DefaultDecl.type_expr` type reference)
+/// are not, so no member walk reaches them.
 ///
 /// Every use below is therefore invisible today: a construction site, a type
 /// annotation and an ambient default, none of them exotic. This is the
@@ -347,9 +347,8 @@ fn constraint_def_instantiation_is_collected_as_a_use_site() {
                 .any(|m| matches!(m, MemberDecl::ConstraintInst(c) if c.name == "Foo"))
         };
         let found_inst = parsed.declarations.iter().any(|decl| {
-            entity_members(decl).is_some_and(instantiates_foo)
-                || matches!(decl, Declaration::Purpose(p)
-                    if p.structures.iter().any(|n| instantiates_foo(&n.members)))
+            decl.member_scopes()
+                .any(|scope| instantiates_foo(scope.members))
         });
         assert!(
             found_inst,

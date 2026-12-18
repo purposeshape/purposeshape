@@ -12,7 +12,7 @@ use crate::nonce::Unique;
 use crate::outcome::{Erased, Outcome, tagged_content};
 use crate::substitution::Substitution;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) struct Content(Hash128);
 
 impl Content {

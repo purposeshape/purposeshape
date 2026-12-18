@@ -32,8 +32,8 @@ pub(crate) fn stl_triangle_count(data: &[u8]) -> usize {
 /// Reading straight from `data` (rather than a fresh `tessellate_realizations`
 /// walk) keeps this authoritative for whatever was actually written: the OCCT
 /// kernel's `ThreeMF` export re-tessellates at its own hardcoded
-/// `DEFAULT_STL_TESSELLATION_TOLERANCE` (0.1), not
-/// `Engine::DEFAULT_TESSELLATION_TOLERANCE` (0.0001), so a tessellation
+/// `DEFAULT_STL_TESSELLATION_TOLERANCE`, a separate constant from
+/// `Engine::DEFAULT_TESSELLATION_TOLERANCE`, so a tessellation
 /// re-walk is not guaranteed to agree with what was actually exported. See
 /// `triangle_count_tests` below for coverage.
 ///

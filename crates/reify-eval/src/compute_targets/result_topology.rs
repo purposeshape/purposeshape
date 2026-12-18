@@ -89,6 +89,31 @@ impl CarriedTopology {
         &self.boundary
     }
 
+    // ── Face → node mapping (R3b, task 4122) ─────────────────────────────────
+
+    /// Map a set of resolved face handles to the mesh node indices attached to them
+    /// via the carried [`BoundaryAssociation`] — the face→node half of the R3b
+    /// eval-path resolution (task 4122).
+    ///
+    /// Only [`NodeAttachment::OnFace`] attachments whose handle is in `faces`
+    /// contribute; `OnEdge` / `OnVertex` attachments are EXCLUDED — a Face selector
+    /// resolves to *faces*, and the representative-node rule projects Φ at face
+    /// interior nodes. The result is in ascending node-index order with no
+    /// duplicates (`BoundaryAssociation::iter()` yields unique node keys in
+    /// ascending order, so no explicit sort/dedup is needed).
+    ///
+    /// Kernel-free: reads only [`boundary`](Self::boundary).
+    pub fn nodes_for_faces(&self, faces: &[GeometryHandleId]) -> Vec<usize> {
+        let face_set: std::collections::HashSet<GeometryHandleId> = faces.iter().copied().collect();
+        self.boundary()
+            .iter()
+            .filter_map(|(node_idx, attach)| match attach {
+                NodeAttachment::OnFace(h) if face_set.contains(&h) => Some(node_idx as usize),
+                _ => None,
+            })
+            .collect()
+    }
+
     // ── Validation helpers ───────────────────────────────────────────────────
 
     /// Returns `true` when all node coordinates and face-normal components are

@@ -58,7 +58,7 @@ pub(crate) fn is_identifier_shaped(s: &str) -> bool {
 ///
 /// Case-SENSITIVE. A caller needing case-insensitive matching pre-lowercases
 /// `haystack` and passes a lowercase ASCII `needle` — which is what PTODO's
-/// terminal-token lane does (`ptodo.rs` lowercases at the two sites that
+/// terminal-token lane does (`ptodo/g_allow.rs` lowercases at the two sites that
 /// build the slices, and its needles are the literals `done` / `cancelled`).
 ///
 /// UTF-8-safe on BOTH arguments; neither is assumed ASCII. A match index is
@@ -253,7 +253,7 @@ mod tests {
     /// matcher would silently widen the documented-name census and
     /// under-report undocumented names. PTODO survives it only because its
     /// lane pre-lowercases the haystack and passes lowercase ASCII literals
-    /// (`ptodo.rs`'s `group_has_terminal_token`); making this matcher
+    /// (`ptodo/g_allow.rs`'s `group_has_terminal_token`); making this matcher
     /// case-insensitive to "help" that lane is what would break the other,
     /// with every other test in the crate still green.
     #[test]

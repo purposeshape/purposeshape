@@ -32,6 +32,10 @@ impl Kind for CandidatesKind {
     fn content(out: &TestCandidates) -> Option<Hash128> {
         Some(out.content())
     }
+
+    fn size(out: &TestCandidates) -> u64 {
+        u64::try_from(std::mem::size_of_val(out)).unwrap_or(u64::MAX)
+    }
 }
 
 /// The decision its declaration holds.
@@ -51,5 +55,9 @@ impl Kind for DecisionKind {
 
     fn content(out: &Decision) -> Option<Hash128> {
         Some(out.content())
+    }
+
+    fn size(out: &Decision) -> u64 {
+        u64::try_from(std::mem::size_of_val(out)).unwrap_or(u64::MAX)
     }
 }

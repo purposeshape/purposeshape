@@ -21,12 +21,11 @@ use super::core::extract_all;
 /// | `tessellate` | `TessError::TessellationFailed` | yes |
 /// | `extract_edges`/`extract_faces`/`extract_vertices` | `QueryError::QueryFailed` | no |
 ///
-/// `extract_*` is checked for variant only, not `substr`: the
-/// [`GeometryKernel::extract_edges`] trait default, which a kernel without
-/// topology extraction keeps, returns a fixed, kernel-agnostic message
-/// ("topology extraction not supported by this kernel") rather than one
-/// naming the kernel, so requiring `substr` there would fail every
-/// conforming kernel that keeps the default.
+/// `extract_*` is checked for variant only, not `substr`: on a kernel
+/// without topology extraction, [`reify_ir::kernel_calls::extract_edges`]
+/// returns the facade's fixed, kernel-agnostic absent-capability error
+/// rather than one naming the kernel, so requiring `substr` there would fail
+/// every conforming kernel that does not serve the capability.
 ///
 /// Panics naming the offending method on a wrong variant or (for the
 /// `substr`-checked methods) a message missing `substr`.

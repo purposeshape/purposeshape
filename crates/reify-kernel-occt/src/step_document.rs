@@ -112,6 +112,10 @@ pub struct StepDocument {
 
 impl StepDocument {
     pub fn read(path: &Path) -> Result<Self, StepReadError> {
+        // This drives OCCT's STEP reader without an `OcctKernel`, so it keeps
+        // OCCT's messenger off stdout itself: a malformed file's parser error
+        // would otherwise print there.
+        crate::occt_messages::route_occt_messages_to_tracing();
         let Some(path_text) = path.to_str() else {
             return Err(StepReadError::Unreadable {
                 path: path.to_path_buf(),

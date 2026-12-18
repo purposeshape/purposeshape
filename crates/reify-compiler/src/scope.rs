@@ -124,11 +124,11 @@ pub struct CompilationScope<'u> {
     /// instead of compiling to a `MethodCall` — see the fold in `expr.rs`'s
     /// `MemberAccess` name-directed pre-pass for why.
     ///
-    /// Expanded exactly ONCE, in entity.rs pass 1, so the element-cap
-    /// diagnostic fires once and all three consumers — the realization-emission
-    /// loop, that `.count` fold, and the `union_all`/`intersection_all` list
-    /// expansion — read the same elements. Exactly the names in
-    /// `known_geometry_list_lets`.
+    /// Expanded exactly ONCE, in entity.rs pass 1's Let arm, so all three
+    /// consumers — the realization-emission loop, that `.count` fold, and the
+    /// `union_all`/`intersection_all` list expansion — read the same elements.
+    /// Exactly the top-level lets classified `LetKind::GeometryList`, whose
+    /// shape has already passed the element cap (let_kind.rs).
     ///
     /// THE COUNT LIVES HERE AND NOWHERE ELSE (review esc-5385-7). A sibling
     /// name→count map was removed: it duplicated `self[name].len()` for the
@@ -146,9 +146,10 @@ pub struct CompilationScope<'u> {
     /// Geometry-LIST let names that were REJECTED at classification time and
     /// already carry their own Error (task #5385).
     ///
-    /// Two paths land here: an over-cap expansion, and
-    /// `diagnose_unsupported_geometry_list` (a non-literal `generate` count, a
-    /// mixed-kind list literal). Both leave a name that names no elements, so a
+    /// Exactly the lets classified `LetKind::RejectedGeometryList`, inserted by
+    /// entity.rs pass 1's Let arm: an over-cap list, a non-literal `generate`
+    /// count, or a mixed-kind list literal (`GeometryListRejection`). Each
+    /// leaves a name that names no elements, so a
     /// later `union_all(<name>)` would otherwise emit a SECOND, unrelated Error
     /// pointing at the fold rather than at the real defect — the very cascade
     /// entity.rs's registration comment claims to avoid (review esc-5385-3).
@@ -211,7 +212,7 @@ pub struct CompilationScope<'u> {
     /// (`TypeParamDecl { name, bounds }`). Empty for entities that declare
     /// no type parameters.
     ///
-    /// Used by the `Type::TypeParam` member-access branch in `expr.rs`
+    /// Used by the `Type::TypeParam` member-access branch in `member_access.rs`
     /// (task 4596) to look up the bound trait(s) for a type-param receiver
     /// so the accessed member's static type can be resolved from the trait
     /// contract (not the candidate — the candidate is unknown at L2).
@@ -225,7 +226,7 @@ pub struct CompilationScope<'u> {
     /// not produce a scalar/dimensional value that constraint expressions can
     /// reference.
     ///
-    /// Used by the `Type::TypeParam` member-access branch in `expr.rs`
+    /// Used by the `Type::TypeParam` member-access branch in `member_access.rs`
     /// (task 4596) to resolve the member type from the bound trait's contract
     /// (the only statically-available type source when the receiver is still
     /// an un-resolved TypeParam).
@@ -278,8 +279,31 @@ pub struct CompilationScope<'u> {
     pub meta_entries: HashMap<String, String>,
     /// Whether the entity declared a `meta { }` block (even if empty).
     pub has_meta_block: bool,
-    /// Reference to the active unit registry.
-    /// Set by compile_entity/compile_purpose. None for scopes that don't need it (functions, fields).
+    /// The unit registry this scope's unit literals resolve against, before
+    /// reify-core's builtin unit table (see [`Self::lookup_unit_in_registry`]).
+    ///
+    /// A compound literal (`300mm/s`) resolves only through it; a bare literal
+    /// falls back to the builtin table without it. Every writer in this crate
+    /// passes the module's registry (`CompilationCtx::unit_registry`: the
+    /// prelude's `pub` units plus the module's own `unit` declarations):
+    ///
+    /// * entity scopes (`compile_entity`) and purpose scopes
+    ///   (`compile_purpose`);
+    /// * the ambient-default `<file>` scope (`collect_ambient_defaults`);
+    /// * free-fn scopes, through `functions::FnCompileEnv::scope`: free-fn
+    ///   param defaults, free-fn bodies and a local trait's static fn bodies
+    ///   (task #8173).
+    ///
+    /// Outside this crate, reify-eval-source's definition scopes
+    /// (`definition_scope::{scope_over, purpose_scope_over}`) set the registry
+    /// their `DefinitionNames` carries from the existing compile.
+    ///
+    /// `None` in every scope no writer configures, such as assoc-fn bodies and
+    /// defaults, field sources, joint scopes and annotation-materialize scopes
+    /// (`annotations::materialize`). A compound literal there draws
+    /// `compound unit expression requires a unit registry in scope`. This list
+    /// is the home for which positions carry a registry; reify-ir's
+    /// `ri_literal` qualification 3 defers to it.
     pub unit_registry: Option<&'u UnitRegistry>,
     /// The name → `TopologyTemplate` view this scope's structure lookups read.
     ///
@@ -301,8 +325,8 @@ pub struct CompilationScope<'u> {
     ///   and no prelude template. This one is NOT the ctor view.
     ///
     /// `None` in every scope no writer configures, such as trait-static fn
-    /// bodies (`register_trait_static_fns` passes `functions::compile_function`
-    /// no registry), assoc-fn, joint and field scopes. Every lookup misses
+    /// bodies (`register_trait_static_fns` builds their `FnCompileEnv` with no
+    /// template registry), assoc-fn, joint and field scopes. Every lookup misses
     /// there: `Foo(..)` is not lowered as a constructor and member accesses on
     /// a `StructureRef` receiver go unchecked.
     pub template_registry: Option<&'u HashMap<String, &'u TopologyTemplate>>,
@@ -356,11 +380,11 @@ pub struct CompilationScope<'u> {
     /// never appear in `value_cells` — so `sub_member_types[sub][member]` returns
     /// `None` for them, triggering the "unknown member" fallback.
     ///
-    /// This side-map lets `expr.rs` distinguish "the member genuinely does not
+    /// This side-map lets `member_access.rs` distinguish "the member genuinely does not
     /// exist" from "the member is a realization on the child template, but
     /// cross-sub geometry access is not yet supported in v0.1".  When the lookup
     /// in `sub_member_types` misses but `sub_realization_names[sub]` contains the
-    /// member name, `expr.rs` emits the specific cross-sub geometry diagnostic via
+    /// member name, `member_access.rs` emits the specific cross-sub geometry diagnostic via
     /// `make_poison_literal` rather than the generic "unknown member" fallback.
     ///
     /// `BTreeSet` (not `HashSet`) for deterministic iteration, mirroring the
@@ -692,13 +716,11 @@ impl<'u> CompilationScope<'u> {
     /// Callers use this to stay SILENT rather than pile a second diagnostic on
     /// a let the user has already been told about.
     ///
-    /// BOTH rejection paths register the name as `List<Geometry>`, so a rejected
-    /// name always resolves. `compile_entity`'s pass 1 registers at that type
-    /// FIRST and only then attempts `expand_geometry_list_elements`, so the
-    /// over-cap path inherits that registration; the
-    /// `diagnose_unsupported_geometry_list` path registers explicitly, for the
-    /// stated reason that downstream reads should type-check rather than
-    /// cascade a second, unrelated diagnostic. "Routes the let out" therefore
+    /// EVERY rejection registers the name as `List<Geometry>`, so a rejected
+    /// name always resolves: `compile_entity`'s pass 1 Let arm does so for a
+    /// `LetKind::RejectedGeometryList`, for the stated reason that downstream
+    /// reads should type-check rather than cascade a second, unrelated
+    /// diagnostic. "Routes the let out" therefore
     /// means out of LOWERING — no value cell, no realizations — never out of
     /// scope.
     ///
@@ -753,7 +775,7 @@ impl<'u> CompilationScope<'u> {
     ///
     /// Centralizes the predicate so the two compile-side call sites cannot
     /// drift apart:
-    /// * `expr.rs::try_resolve_cross_sub_geometry_value_ref` — value-ref
+    /// * `member_access.rs::try_resolve_cross_sub_geometry_value_ref` — value-ref
     ///   `CompiledExpr` for `self.<sub>.<member>` in expression position.
     /// * `geometry.rs::try_resolve_cross_sub_geom_ref` — `GeomRef::Sub` for
     ///   the same access in geometry-arg position.

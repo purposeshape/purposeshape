@@ -1,0 +1,1 @@
+structure def Asm { let x : Length = auto   constraint x == 20mm   constraint x - x >= 1mm }

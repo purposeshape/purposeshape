@@ -1,0 +1,13 @@
+tests = '''an objective that reads no unknown anywhere is a compile error of the second output, as it is today of the old compiler.'''
+rule = '''objectives rulings, smaller point 4, 2026-12-15, "All six stand": "One that reads no unknown anywhere stays the compile error it is today." The plan's leaf ψ₅: today's `E_OBJECTIVE_INERT` (`crates/reify-compiler/src/compile_builder/post_passes/inert_objective.rs::inert_objective_finding`), ported to the second output without the inheritance obligation, a claim by path counting among the uses that give a cell `auto`. Specification 2.8, "The reports".'''
+provenance = '''solve catalogue (docs/prds/solve-on-the-core.corpus.md), `objective-that-reads-no-unknown-is-a-compile-error`, from seat catalogue-tracer, Part 3, N21; seat design-claim, section 6 (E0) and section C, P7. Turned into this file by the solve plan's leaf α₂ (#12081).'''
+needs = ["decided-below"]
+answer_basis = '''FOLLOWS (the point was put as a sentence; no model was shown with it). The code is the one the catalogue names, `ObjectiveInert`, which `DiagnosticCode` declares (crates/reify-core/src/diagnostics.rs).'''
+today = '''the old compiler raises it; the second output does not forward it (seat design-claim, section C, P7).'''
+note = '''Existing entry: none. Parse: exit 0, so the whole-corpus scenarios compile it today; the second output does not raise the error until leaf ψ₅ (#12089) ports it, and those scenarios allow errors in an entry that expects one.'''
+options_not_picked = '''none offered.'''
+candidates_line = { holds = "no-other-reason", text = '''no: other reason (a compile error).''' }
+
+[[expect]]
+compile_error = "compile error of the second output, code `ObjectiveInert`, naming `minimize a` and `a`: no use in the module gives `a` an `auto`"
+code = "ObjectiveInert"

@@ -6,7 +6,8 @@
 //! ## Modes
 //!
 //! - `reify-audit --task <id> --pre-done`  P5 only; exit non-zero on detection.
-//! - `reify-audit --task <id>`             Spot-check, all three detectors.
+//! - `reify-audit --task <id>`             Spot-check one task with the
+//!   default-sweep detectors (`RunSet::DefaultSweep`).
 //! - `reify-audit --project-root <path>`  Whole-corpus sweep, every default-sweep
 //!   detector. An empty argv prints usage and exits 125.
 //! - `--pattern <token>[,<token>…]`  Restrict which detector(s) run; comma-separated for multi-detector union (e.g. `--pattern P1,P2,P5`). The token vocabulary is [`reify_audit::pattern_flag::TOKENS`].
@@ -68,7 +69,8 @@ use std::process::ExitCode;
 // still carries its own (see that doc). The library's `MockJCodemunchOps`
 // remains test-only via the `test-support` feature.
 use reify_audit::{
-    AuditContext, EnumerationError, Finding, RealGitOps, Severity, TaskMetadata, TrackedFiles,
+    AuditContext, EnumerationError, Finding, PreDonePosture, RealGitOps, Severity, TaskMetadata,
+    TrackedFiles,
     fused_memory_client::{self, FusedMemoryClient},
     task_rows::{
         self, DbUse, Degradation, RunsDb, StatusSource, runs_db_degraded, tasks_db_degraded,
@@ -90,7 +92,16 @@ fn print_usage(out: &mut dyn Write) {
     let _ = writeln!(out, "Usage: reify-audit [OPTIONS]");
     let _ = writeln!(out);
     let _ = writeln!(out, "Options:");
-    let _ = writeln!(out, "  --task <id>              Spot-check a single task (all detectors)");
+    let default_sweep: Vec<&str> = RunSet::DefaultSweep
+        .detectors()
+        .iter()
+        .map(|detector| detector.token)
+        .collect();
+    let _ = writeln!(
+        out,
+        "  --task <id>              Spot-check a single task (default sweep: {})",
+        default_sweep.join(", ")
+    );
     let _ = writeln!(out, "  --pre-done               With --task: run P5 pre-done check only");
     let _ = writeln!(
         out,
@@ -136,6 +147,8 @@ fn print_usage(out: &mut dyn Write) {
     let _ = writeln!(out, "                                   subprocess's stderr only on non-zero");
     let _ = writeln!(out, "                                   exit, so warn-only is SILENT there.");
     let _ = writeln!(out, "                                   Soak by running this binary directly.");
+    let _ = writeln!(out, "  Every --pre-done run prints 'reify-audit: pre-done posture:");
+    let _ = writeln!(out, "  refusal=<refuse|warn-only>' on stderr before the findings array.");
     let _ = writeln!(out);
     let _ = writeln!(out, "Tasks source:");
     let _ = writeln!(out, "  Tasks are loaded live from the fused-memory MCP server (--pre-done: one");
@@ -1096,7 +1109,17 @@ impl DetectorOutput {
 
 /// The P5 row's check: the sweep, reporting how it used runs.db.
 fn p5_sweep(ctx: &AuditContext<'_>) -> DetectorOutput {
-    DetectorOutput::reading_runs_db(p5_phantom_done::check_with_runs_db_use(ctx))
+    DetectorOutput::reading_runs_db(p5_phantom_done::check(ctx))
+}
+
+/// The run's pre-done posture, from the one reader of the break-glass
+/// `REIFY_AUDIT_PREDONE_WARN_ONLY`: only the literal `1` selects `WarnOnly`.
+fn pre_done_posture_from_env() -> PreDonePosture {
+    if std::env::var("REIFY_AUDIT_PREDONE_WARN_ONLY").is_ok_and(|v| v == "1") {
+        PreDonePosture::WarnOnly
+    } else {
+        PreDonePosture::Refuse
+    }
 }
 
 /// The `--pre-done` run: P5's single-task check of `task_id`, its runs.db
@@ -1106,13 +1129,15 @@ fn pre_done(
     task_id: &str,
     require_tasks_db: bool,
 ) -> Result<Vec<Finding>, String> {
+    eprintln!(
+        "reify-audit: pre-done posture: refusal={}",
+        ctx.pre_done_posture()
+    );
     let p5 = DETECTORS
         .iter()
         .find(|detector| detector.token == pattern_flag::P5)
         .expect("DETECTORS holds the P5 row");
-    let output = DetectorOutput::reading_runs_db(p5_phantom_done::check_pre_done_with_runs_db_use(
-        ctx, task_id,
-    ));
+    let output = DetectorOutput::reading_runs_db(p5_phantom_done::check_pre_done(ctx, task_id));
     report_degradations(p5, ctx, &output, require_tasks_db)?;
     Ok(output.findings)
 }
@@ -1406,7 +1431,8 @@ fn main() -> ExitCode {
     let ctx = AuditContext::new(PathBuf::from(&args.project_root), &git, seam.ops())
         .with_runs_db(runs_db)
         .with_tasks(task_metadata)
-        .with_status_source(status_source);
+        .with_status_source(status_source)
+        .with_pre_done_posture(pre_done_posture_from_env());
     let ctx = match args.task_id.as_deref() {
         Some(id) => ctx.targeting(id),
         None => ctx,
@@ -1749,6 +1775,34 @@ mod tests {
         );
     }
 
+    /// The `--task <id>` help line names exactly the detectors a `--task` run
+    /// without `--pattern` dispatches: the [`DETECTORS`] rows with
+    /// `in_default_sweep`. Agreement with the dispatch table, not wording.
+    #[test]
+    fn usage_task_line_names_exactly_the_default_sweep_detectors() {
+        let mut buf: Vec<u8> = Vec::new();
+        print_usage(&mut buf);
+        let usage = String::from_utf8(buf).expect("usage text is UTF-8");
+        let line = usage
+            .lines()
+            .find(|line| line.trim_start().starts_with("--task <id>"))
+            .unwrap_or_else(|| panic!("--help must hold a `--task <id>` line; got:\n{usage}"));
+        let words: std::collections::BTreeSet<&str> = line
+            .split(|c: char| !c.is_ascii_alphanumeric())
+            .filter(|word| !word.is_empty())
+            .collect();
+        for row in DETECTORS {
+            assert_eq!(
+                words.contains(row.token),
+                row.in_default_sweep,
+                "the `--task <id>` help line must name {} iff it is in the default sweep \
+                 (in_default_sweep = {}); line: {line:?}",
+                row.token,
+                row.in_default_sweep
+            );
+        }
+    }
+
     #[test]
     fn require_tasks_db_needs_a_status_reader_in_the_run_set() {
         for pattern in [
@@ -1860,7 +1914,7 @@ mod tests {
 
     #[test]
     fn needs_jcodemunch_pattern_routing() {
-        // No pattern (all detectors) → true (P1 is in the run set)
+        // No pattern (the default sweep) → true (P1 is in the run set)
         assert!(needs_jcodemunch(&make_args(false, None)));
         // P1 explicitly → true
         assert!(needs_jcodemunch(&make_args(false, Some("P1"))));
@@ -1908,7 +1962,7 @@ mod tests {
     // comma-separated --pattern tests (step-1 RED, step-2 GREEN)
     // -------------------------------------------------------------------
 
-    /// `--pattern P1,P2,P5` must be accepted and select all three detectors.
+    /// `--pattern P1,P2,P5` must be accepted and select P1, P2 and P5.
     #[test]
     fn parse_args_pattern_accepts_comma_list() {
         let args = parse_args(&["--pattern".to_string(), "P1,P2,P5".to_string()])
@@ -2721,9 +2775,11 @@ mod tests {
     // PLINECITE (task #6935) — hard line cites in source comments
     // -------------------------------------------------------------------
 
-    /// PLINECITE is OPT-IN although it cannot move the exit code (Medium
-    /// only): new cites accrue weekly, so a pattern-less sweep would turn
-    /// every bare run into follow-up traffic.
+    /// PLINECITE is OPT-IN although its High line-cite and scope-empty
+    /// findings move the exit code: its enforcement point is the merge-time
+    /// infra gate `tests/infra/test_reify_audit_plinecite.sh`, which holds
+    /// new debt at zero on main, so a pattern-less sweep would only repeat
+    /// that gate's verdict as follow-up traffic.
     #[test]
     fn plinecite_is_opt_in_not_in_default_sweep() {
         assert!(

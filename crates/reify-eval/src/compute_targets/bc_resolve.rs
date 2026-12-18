@@ -8,11 +8,11 @@
 //!
 //! * [`build_face_anchors`] — BUILD-time (live kernel): assembles the
 //!   `(face_handle, centroid)` anchor list the realization edge feeds to
-//!   `GeometryKernel::mesh_surface_to_volume_attributed`.
+//!   `VolumeMeshing::mesh_surface_to_volume_attributed`.
 //! * [`boundary_node_set`] — PURE (kernel-less): maps resolved face handles to
 //!   the sorted node-index set attributed `OnFace(handle)` on the realized mesh.
 //!
-//! The selector→face-handle half is [`crate::topology_selectors::resolve`],
+//! The selector→face-handle half is [`crate::selector_resolve::resolve`],
 //! which turns a predicate selector into the matching `Vec<GeometryHandleId>`
 //! face handles on the realized body. It and [`build_face_anchors`] run where a
 //! live [`GeometryKernel`] is available (`geometry_ops.rs` / the realization
@@ -24,6 +24,7 @@
 use std::collections::HashSet;
 
 use reify_core::Diagnostic;
+use reify_ir::kernel_calls;
 use reify_ir::{
     BoundaryAssociation, GeometryHandleId, GeometryKernel, GeometryQuery, NodeAttachment,
 };
@@ -41,7 +42,7 @@ use reify_ir::{
 ///
 /// This is the half of the resolution that runs inside the kernel-less compute
 /// trampoline: it consumes already-resolved face handles (from
-/// [`crate::topology_selectors::resolve`], run at build time) plus the
+/// [`crate::selector_resolve::resolve`], run at build time) plus the
 /// realized boundary (from `RealizationReadHandle::boundary()`), and needs no
 /// live kernel.
 pub fn boundary_node_set(boundary: &BoundaryAssociation, faces: &[GeometryHandleId]) -> Vec<u32> {
@@ -61,11 +62,11 @@ pub fn boundary_node_set(boundary: &BoundaryAssociation, faces: &[GeometryHandle
 /// Assemble the `(face_handle, centroid)` anchor list for the attributed
 /// volume-meshing producer (task 4092 — BUILD-time, live kernel).
 ///
-/// Calls [`GeometryKernel::extract_faces`] on `body_handle`, then for each face
+/// Calls [`kernel_calls::extract_faces`] on `body_handle`, then for each face
 /// queries [`GeometryQuery::Centroid`] and parses the kernel's
 /// `{"x","y","z"}` JSON payload into `[f64; 3]`. The result is the
 /// `face_anchors` input the realization edge feeds to
-/// [`GeometryKernel::mesh_surface_to_volume_attributed`], which nearest-matches
+/// [`VolumeMeshing::mesh_surface_to_volume_attributed`](reify_ir::VolumeMeshing::mesh_surface_to_volume_attributed), which nearest-matches
 /// each boundary node to the closest anchor.
 ///
 /// # Honest degradation (never panics)
@@ -80,7 +81,7 @@ pub fn build_face_anchors(
     body_handle: GeometryHandleId,
     diagnostics: &mut Vec<Diagnostic>,
 ) -> Vec<(GeometryHandleId, [f64; 3])> {
-    let faces = match kernel.extract_faces(body_handle) {
+    let faces = match kernel_calls::extract_faces(kernel, body_handle) {
         Ok(faces) => faces,
         Err(e) => {
             diagnostics.push(Diagnostic::warning(format!(
@@ -171,7 +172,7 @@ mod tests {
 
         let selector = by_normal_face_selector(body, [0.0, 0.0, 1.0]);
         let mut diags: Vec<Diagnostic> = Vec::new();
-        let faces = crate::topology_selectors::resolve(&selector, &mut kernel, &mut diags).unwrap();
+        let faces = crate::selector_resolve::resolve(&selector, &mut kernel, &mut diags).unwrap();
 
         // A realized boundary attributing node 4 to h1 and node 8 to h2.
         let mut boundary = BoundaryAssociation::default();

@@ -8,6 +8,7 @@ mod auto_binding_sites_grammar_tests;
 mod auto_type_arg_tests;
 mod fn_body_separator_ambiguity_tests;
 mod fn_param_default_tests;
+mod grammar_contract_tests;
 mod indexed_sub_instantiation_parser_tests;
 mod keyed_sub_member_block_parser_tests;
 mod match_decl_block_parser_tests;

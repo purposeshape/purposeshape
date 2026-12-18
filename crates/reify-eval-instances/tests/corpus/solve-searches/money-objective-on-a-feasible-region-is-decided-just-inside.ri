@@ -1,0 +1,6 @@
+structure def Floored {
+    param x : Length = auto
+    param unit_cost : Money = 5USD
+    constraint 2 * x > 60mm and 2 * x < 200mm
+    minimize unit_cost * (x / 1mm)
+}

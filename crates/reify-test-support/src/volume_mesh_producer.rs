@@ -72,21 +72,29 @@ impl GeometryKernel for VolumeMeshProducerKernel {
         Err(TessError::TessellationFailed(ROLE.into()))
     }
 
-    fn mesh_surface_to_volume(
-        &self,
-        _surface: &Mesh,
-        _element_order: ElementOrderTag,
-    ) -> Result<VolumeMesh, GeometryError> {
-        Ok(self.output.clone())
+    fn reset(&mut self) {}
+
+    fn volume_meshing(&self) -> Option<&dyn reify_ir::VolumeMeshing> {
+        Some(self)
     }
 
-    fn store_volume_mesh(&self, vm: VolumeMesh) -> Result<GeometryHandleId, GeometryError> {
-        let mut stored = self.stored();
-        let handle = GeometryHandleId(FIRST_HANDLE_ID + stored.len() as u64);
-        stored.push(vm);
-        Ok(handle)
-    }
+    reify_ir::no_kernel_capabilities!(
+        topology_extraction,
+        multi_body,
+        op_history,
+        mesh_ingest,
+        voxelization,
+        shape_release,
+        voxel_surfacing,
+        brep_probe,
+        batch_query,
+        optioned_export,
+        topology_tessellation,
+        attribute_hook,
+    );
+}
 
+impl reify_ir::VolumeMeshing for VolumeMeshProducerKernel {
     fn volume_mesh(&self, handle: GeometryHandleId) -> Result<VolumeMesh, QueryError> {
         if !self.reads_back {
             return Err(QueryError::QueryFailed(WRITE_ONLY.into()));
@@ -97,12 +105,39 @@ impl GeometryKernel for VolumeMeshProducerKernel {
             .and_then(|index| self.stored().get(index as usize).cloned())
             .ok_or(QueryError::InvalidHandle(handle))
     }
+
+    fn mesh_surface_to_volume(
+        &self,
+        _surface: &Mesh,
+        _element_order: ElementOrderTag,
+    ) -> Result<VolumeMesh, GeometryError> {
+        Ok(self.output.clone())
+    }
+
+    fn mesh_surface_to_volume_attributed(
+        &self,
+        _surface: &Mesh,
+        _element_order: ElementOrderTag,
+        _face_anchors: &[(GeometryHandleId, [f64; 3])],
+        _match_tolerance: f64,
+    ) -> Result<VolumeMesh, GeometryError> {
+        Err(reify_ir::unsupported_attributed_volume_meshing::<Self>())
+    }
+
+    fn store_volume_mesh(&self, vm: VolumeMesh) -> Result<GeometryHandleId, GeometryError> {
+        let mut stored = self.stored();
+        let handle = GeometryHandleId(FIRST_HANDLE_ID + stored.len() as u64);
+        stored.push(vm);
+        Ok(handle)
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use reify_ir::VolumeConnectivity;
+    use crate::kernel_capabilities::served_capabilities;
+    use reify_ir::{KernelCapability, VolumeConnectivity, kernel_calls};
+    use std::collections::BTreeSet;
 
     fn tet(apex_z: f32) -> VolumeMesh {
         VolumeMesh {
@@ -136,13 +171,33 @@ mod tests {
         }
     }
 
+    /// The message of the `OperationFailed` that `result` must be.
+    fn operation_failed_message<T: std::fmt::Debug>(result: Result<T, GeometryError>) -> String {
+        match result {
+            Err(GeometryError::OperationFailed(msg)) => msg,
+            other => panic!("expected GeometryError::OperationFailed(_), got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn serves_exactly_volume_meshing_read_back_or_write_only() {
+        assert_eq!(
+            served_capabilities(&mut VolumeMeshProducerKernel::new(tet(1.0))),
+            BTreeSet::from([KernelCapability::VolumeMeshing])
+        );
+        assert_eq!(
+            served_capabilities(&mut VolumeMeshProducerKernel::write_only(tet(1.0))),
+            BTreeSet::from([KernelCapability::VolumeMeshing])
+        );
+    }
+
     #[test]
     fn meshing_any_surface_yields_the_canned_output() {
         let kernel = VolumeMeshProducerKernel::new(tet(2.0));
 
-        let meshed = kernel
-            .mesh_surface_to_volume(&triangle(), ElementOrderTag::P1)
-            .expect("the producer meshes any surface");
+        let meshed =
+            kernel_calls::mesh_surface_to_volume(&kernel, &triangle(), ElementOrderTag::P1)
+                .expect("the producer meshes any surface");
 
         assert_eq!(meshed.vertices, tet(2.0).vertices);
         assert_eq!(meshed.tet_indices(), Some(&[0, 1, 2, 3][..]));
@@ -152,16 +207,16 @@ mod tests {
     fn each_store_mints_a_distinct_handle_that_reads_back_its_own_mesh() {
         let kernel = VolumeMeshProducerKernel::new(tet(1.0));
 
-        let first = kernel.store_volume_mesh(tet(2.0)).unwrap();
-        let second = kernel.store_volume_mesh(tet(3.0)).unwrap();
+        let first = kernel_calls::store_volume_mesh(&kernel, tet(2.0)).unwrap();
+        let second = kernel_calls::store_volume_mesh(&kernel, tet(3.0)).unwrap();
 
         assert_ne!(first, second);
         assert_eq!(
-            kernel.volume_mesh(first).unwrap().vertices,
+            kernel_calls::volume_mesh(&kernel, first).unwrap().vertices,
             tet(2.0).vertices
         );
         assert_eq!(
-            kernel.volume_mesh(second).unwrap().vertices,
+            kernel_calls::volume_mesh(&kernel, second).unwrap().vertices,
             tet(3.0).vertices
         );
     }
@@ -169,23 +224,47 @@ mod tests {
     #[test]
     fn a_handle_it_did_not_mint_reads_back_nothing() {
         let kernel = VolumeMeshProducerKernel::new(tet(1.0));
-        kernel.store_volume_mesh(tet(2.0)).unwrap();
+        kernel_calls::store_volume_mesh(&kernel, tet(2.0)).unwrap();
 
         let foreign = GeometryHandleId(1);
         let past_the_store = GeometryHandleId(FIRST_HANDLE_ID + 1);
 
-        assert_invalid_handle(kernel.volume_mesh(foreign), foreign);
-        assert_invalid_handle(kernel.volume_mesh(past_the_store), past_the_store);
+        assert_invalid_handle(kernel_calls::volume_mesh(&kernel, foreign), foreign);
+        assert_invalid_handle(
+            kernel_calls::volume_mesh(&kernel, past_the_store),
+            past_the_store,
+        );
     }
 
     #[test]
     fn write_only_stores_but_reads_back_nothing() {
         let kernel = VolumeMeshProducerKernel::write_only(tet(1.0));
 
-        let minted = kernel
-            .store_volume_mesh(tet(2.0))
+        let minted = kernel_calls::store_volume_mesh(&kernel, tet(2.0))
             .expect("a write-only producer still stores");
 
-        assert!(kernel.volume_mesh(minted).is_err());
+        let read_back = kernel_calls::volume_mesh(&kernel, minted);
+        assert!(
+            matches!(read_back, Err(QueryError::QueryFailed(_))),
+            "a write-only producer reads nothing back; got {read_back:?}"
+        );
+    }
+
+    #[test]
+    fn attributed_meshing_answers_the_shared_unsupported_error() {
+        let kernel = VolumeMeshProducerKernel::new(tet(1.0));
+        let unsupported =
+            reify_ir::unsupported_attributed_volume_meshing::<VolumeMeshProducerKernel>();
+
+        assert_eq!(
+            operation_failed_message(kernel_calls::mesh_surface_to_volume_attributed(
+                &kernel,
+                &triangle(),
+                ElementOrderTag::P1,
+                &[(GeometryHandleId(1), [0.0, 0.0, 0.0])],
+                1e-6,
+            )),
+            operation_failed_message::<()>(Err(unsupported))
+        );
     }
 }

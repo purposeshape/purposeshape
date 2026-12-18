@@ -1,7 +1,7 @@
 //! A module's resolver of the type a `let` is written with, resolved as
 //! `compile_entity` resolves a let annotation: over the module's resolution
-//! context, with its enums the ambient fallback and its local enums
-//! shadowing prelude structures. The existing compile does not call it; the
+//! context, with its enums the enum fallback and its user enums (local or
+//! imported) shadowing lower-tier structures. The existing compile does not call it; the
 //! second output types the lets written in a sub's braces with it, which no
 //! template carries.
 
@@ -9,7 +9,6 @@ use std::collections::HashSet;
 
 use reify_ast::{ParsedModule, TypeExpr};
 use reify_core::Type;
-use reify_ir::EnumDef;
 
 use crate::compile_builder::ctx::CompilationCtx;
 use crate::compile_builder::enums_phase;
@@ -17,7 +16,7 @@ use crate::compile_builder::resolution_context::{ResolutionContext, resolution_c
 use crate::name_env;
 use crate::prelude_context::PreludeContext;
 use crate::type_resolution::{
-    EnumNameScope, LocalEnumShadowScope, TypeAliasRegistry, resolve_type_expr_with_aliases,
+    EnumFallback, EnumShadow, EnumTable, ResolutionCtx, TypeAliasRegistry, resolve_type_expr,
 };
 
 /// What one module's written types resolve against.
@@ -26,10 +25,12 @@ pub struct WrittenTypes {
     aliases: TypeAliasRegistry,
     structures: HashSet<String>,
     traits: HashSet<String>,
-    /// The enums the module may name, the ambient fallback.
-    enums: Vec<EnumDef>,
-    /// The module's own enums that shadow a prelude structure of their name.
-    local_enum_shadow: HashSet<String>,
+    /// The enums the module may name, the enum fallback.
+    enum_fallback: EnumFallback,
+    /// The user enums (local or imported) that shadow a lower-tier structure
+    /// of their name; none of them counted generic, since a written type
+    /// lowers no type-parameter head.
+    enum_shadow: EnumShadow,
 }
 
 impl WrittenTypes {
@@ -41,34 +42,42 @@ impl WrittenTypes {
             parsed,
             resolution.prelude_refs,
         );
-        let enums = name_env::bind_visible(&resolution.ctx.enum_defs, resolution.prelude_refs)
-            .winners()
-            .cloned()
-            .collect();
+        // Outside a module compile no enum is hidden: every winner is nameable.
+        let enum_fallback = EnumFallback::of(&EnumTable::all_nameable(
+            name_env::bind_visible(&resolution.ctx.enum_defs, resolution.prelude_refs)
+                .winners()
+                .cloned()
+                .collect(),
+        ));
         let structures = structure_names(&resolution);
-        let local_enum_shadow = enums_phase::build_local_enum_shadow_set(&resolution.ctx);
+        let enum_shadow = EnumShadow::new(
+            enums_phase::build_enum_shadow_set(&resolution.ctx, resolution.prelude_refs),
+            HashSet::new(),
+        );
         let ctx = resolution.ctx;
         Self {
             aliases: ctx.alias_registry,
             structures,
             traits: ctx.resolution_trait_names,
-            enums,
-            local_enum_shadow,
+            enum_fallback,
+            enum_shadow,
         }
     }
 
     /// The type `written` names, in a definition whose type parameters are
     /// `type_params`; `None` when it does not resolve.
     pub fn resolve(&self, written: &TypeExpr, type_params: &HashSet<String>) -> Option<Type> {
-        let _shadow = LocalEnumShadowScope::new(self.local_enum_shadow.clone());
-        let _enums = EnumNameScope::new(&self.enums);
-        resolve_type_expr_with_aliases(
+        resolve_type_expr(
             written,
-            type_params,
-            &self.aliases,
+            &ResolutionCtx::module(
+                &self.aliases,
+                &self.structures,
+                &self.traits,
+                &self.enum_shadow,
+            )
+            .with_enum_fallback(&self.enum_fallback)
+            .with_plain_type_params(type_params),
             &mut Vec::new(),
-            &self.structures,
-            &self.traits,
         )
     }
 }

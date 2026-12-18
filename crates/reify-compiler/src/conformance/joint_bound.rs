@@ -10,66 +10,24 @@ use crate::types::{CompiledTrait, TopologyTemplate};
 
 // ── Mechanism DrivingJoint bound check (task 4310 — mechanism γ) ─────────────
 
-/// Resolve the nominal joint-structure type of a compiled argument expression.
+/// The nominal joint-structure type of a compiled argument expression: the
+/// name its `result_type` carries, `StructureRef(name)` or `Applied { name, .. }`
+/// (phantom type args ignored, PRD §4.1). Builtin joint constructors get that
+/// tag from `joint_signatures::joint_ctor_result_type`.
 ///
-/// **Path A** — `arg.result_type == Type::StructureRef(name)`: returns the name
-/// directly. Covers structure-constructor `Coupling()` (once β lands), typed
-/// `let` bindings annotated with a joint type, and any future site where the
-/// compiler assigns `StructureRef` to a joint expression.
+/// The `Applied` form is a coupling (task #4605 ε): a let-bound coupling
+/// (`let c = couple(j, ratio)`) reaches `bind(c, v)` as a value reference typed
+/// `Applied { "Coupling", [StructureRef("Prismatic")] }`, and it must still
+/// earn the L2 `E_MECHANISM_NONDRIVING_JOINT`
+/// (mechanism_nondriving_joint_diag_e2e.rs).
 ///
-/// **Path B** — `arg` is a `CompiledExprKind::FunctionCall` whose callee is a
-/// known joint-constructor builtin: maps the lowercase builtin name to the
-/// PascalCase nominal type string.
-///   couple / gear / screw / rack_and_pinion → "Coupling"
-///   fixed                                   → "Fixed"
-///   prismatic / revolute / cylindrical /
-///   planar / spherical                      → their PascalCase kind names
-///
-/// Returns `None` for under-typed args (Real, Int, ValueRef without StructureRef
-/// result type) and for unknown function names.  Callers skip the check in this
-/// case; the α runtime guard backstops these sites (PRD D2).
+/// Returns `None` for under-typed args (Real, Int, …). Callers skip the check
+/// in this case; the α runtime guard backstops these sites (PRD D2).
 fn resolve_joint_nominal_type(arg: &CompiledExpr) -> Option<String> {
-    // Path A: result_type carries a nominal structure tag.
-    //
-    // Two variants (task #4605 ε, PRD §4.1):
-    //   StructureRef(name)         — e.g. from prismatic(), revolute(), or a
-    //                                 literal Coupling joint in a relate block.
-    //   Applied { name, .. }       — e.g. from couple(j, ratio) after the
-    //                                 couple→Applied change; phantom args are
-    //                                 name-ignored (name-only extraction, PRD §4.1).
-    //
-    // A let-bound coupling (`let c = couple(j, ratio)`) has result_type
-    // Applied{"Coupling",[StructureRef("Prismatic")]}; Path B (FunctionCall
-    // name-map) does NOT match a ValueRef, so without this Applied arm the L2
-    // E_MECHANISM_NONDRIVING_JOINT for `bind(c, v)` would be silently dropped,
-    // regressing mechanism_nondriving_joint_diag_e2e.rs.
     match &arg.result_type {
-        Type::StructureRef(name) => return Some(name.clone()),
-        Type::Applied { name, .. } => return Some(name.clone()),
-        _ => {}
+        Type::StructureRef(name) | Type::Applied { name, .. } => Some(name.clone()),
+        _ => None,
     }
-    // Path B: arg is a FunctionCall to a known joint-constructor builtin.
-    //
-    // DRIFT NOTE: this name→PascalCase mapping must stay in sync with the
-    // joint-constructor builtins and JOINT_KINDS in reify-stdlib/src/joints.rs
-    // (pub(crate), not directly importable here).  The unit test
-    // `l2_joint_constructor_name_mapping_exhaustive` (this module's `mod tests`)
-    // pins every arm; adding a new joint kind requires updating BOTH this match
-    // AND that test.
-    if let CompiledExprKind::FunctionCall { function, .. } = &arg.kind {
-        let type_name = match function.name.as_str() {
-            "couple" | "gear" | "screw" | "rack_and_pinion" => "Coupling",
-            "fixed" => "Fixed",
-            "prismatic" => "Prismatic",
-            "revolute" => "Revolute",
-            "cylindrical" => "Cylindrical",
-            "planar" => "Planar",
-            "spherical" => "Spherical",
-            _ => return None,
-        };
-        return Some(type_name.to_owned());
-    }
-    None
 }
 
 /// Walk a `CompiledExpr` tree and emit
@@ -91,10 +49,9 @@ fn resolve_joint_nominal_type(arg: &CompiledExpr) -> Option<String> {
 ///
 /// ## Joint-type resolution
 ///
-/// Uses [`resolve_joint_nominal_type`]: Path A (`result_type == StructureRef`)
-/// first, then Path B (FunctionCall to a known joint-constructor builtin).
-/// Under-typed args (Real, Int, etc. with unknown callee) are silently skipped
-/// — the α runtime guard backstops those sites (PRD D2).
+/// Uses [`resolve_joint_nominal_type`]: the joint argument's nominal type tag.
+/// Under-typed args (Real, Int, etc.) are silently skipped — the α runtime
+/// guard backstops those sites (PRD D2).
 ///
 /// ## Trait-bound check
 ///
@@ -163,7 +120,7 @@ pub(crate) fn check_expr_mechanism_joint_bound(
         };
         // Gate on Joint conformance: only emit MechanismNonDrivingJoint when the
         // structure actually conforms to Joint.  A non-joint StructureRef (e.g.
-        // `bind(someBox, v)`) resolved via Path A would otherwise produce a
+        // `bind(someBox, v)`) would otherwise produce a
         // misleading "joint type 'Box' does not satisfy DrivingJoint" message when
         // Box is not a joint at all.  Skipping here keeps the diagnostic precise:
         // "you passed a Joint that is not a DrivingJoint."  The real type-mismatch
@@ -189,86 +146,4 @@ pub(crate) fn check_expr_mechanism_joint_bound(
             );
         }
     });
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use reify_core::ContentHash;
-    use reify_ir::ResolvedFunction;
-
-    // ── Drift-guard: L2 joint-constructor name → PascalCase type mapping ──────
-
-    /// Pin every arm of [`resolve_joint_nominal_type`]'s Path-B match so that
-    /// adding a new joint kind to `reify-stdlib` forces an update here (and in
-    /// the match itself).
-    ///
-    /// **Why this lives here (not in `tests/*.rs`):**
-    /// `resolve_joint_nominal_type` is `fn` (private) — only accessible from
-    /// `use super::*` inside this `mod tests` block.
-    ///
-    /// **DRIFT NOTE:** the canonical list of joint constructor builtins and their
-    /// runtime `kind` strings lives in `reify-stdlib/src/joints.rs`
-    /// (`JOINT_KINDS`, `pub(crate)`) — not directly importable from
-    /// `reify-compiler`.  This behavioral test substitutes for a structural
-    /// assertion against `JOINT_KINDS`.  A future kind addition requires updates
-    /// in BOTH the Path-B match in `resolve_joint_nominal_type` AND this test.
-    #[test]
-    fn l2_joint_constructor_name_mapping_exhaustive() {
-        // Build a minimal FunctionCall CompiledExpr for a given constructor name.
-        // result_type = Type::dimensionless_scalar() (arbitrary — Path B ignores it and keeys on
-        // the function.name string).
-        let make_call = |name: &str| -> CompiledExpr {
-            CompiledExpr {
-                kind: CompiledExprKind::FunctionCall {
-                    function: ResolvedFunction {
-                        name: name.to_owned(),
-                        qualified_name: format!("std::kinematic::{name}"),
-                    },
-                    args: vec![],
-                },
-                result_type: Type::dimensionless_scalar(),
-                content_hash: ContentHash(0),
-            }
-        };
-
-        // ── Non-driving coupling constructors → "Coupling" ────────────────────
-        for ctor in ["couple", "gear", "screw", "rack_and_pinion"] {
-            assert_eq!(
-                resolve_joint_nominal_type(&make_call(ctor)).as_deref(),
-                Some("Coupling"),
-                "constructor '{ctor}' must resolve to 'Coupling'"
-            );
-        }
-
-        // ── Non-driving fixed constructor → "Fixed" ───────────────────────────
-        assert_eq!(
-            resolve_joint_nominal_type(&make_call("fixed")).as_deref(),
-            Some("Fixed"),
-            "constructor 'fixed' must resolve to 'Fixed'"
-        );
-
-        // ── Driving joint constructors → their PascalCase kind names ──────────
-        let driving = [
-            ("prismatic", "Prismatic"),
-            ("revolute", "Revolute"),
-            ("cylindrical", "Cylindrical"),
-            ("planar", "Planar"),
-            ("spherical", "Spherical"),
-        ];
-        for (ctor, expected) in driving {
-            assert_eq!(
-                resolve_joint_nominal_type(&make_call(ctor)).as_deref(),
-                Some(expected),
-                "constructor '{ctor}' must resolve to '{expected}'"
-            );
-        }
-
-        // ── Unknown constructor → None (skip, no diagnostic) ─────────────────
-        assert_eq!(
-            resolve_joint_nominal_type(&make_call("unknown_joint")).as_deref(),
-            None,
-            "unknown constructor must return None (not a recognized joint builtin)"
-        );
-    }
 }

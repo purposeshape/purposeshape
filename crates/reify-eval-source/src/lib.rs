@@ -7,11 +7,16 @@
 //! resolver; its diagnostics are not forwarded, since the two lowerings
 //! disagree by design on what compiles.
 
+mod affect_closures;
+mod affect_sources;
 mod applied_constraint;
+mod argument_names;
+mod argument_reads;
 mod auto_anchors;
 mod auto_placement;
 mod braces;
 mod braces_let_types;
+mod can_affect;
 mod can_read;
 mod collection_counts;
 mod connection;
@@ -22,17 +27,26 @@ mod default_roots;
 mod definition_list;
 mod definition_scope;
 mod definition_units;
+mod determinacy_intrinsic;
 mod expression_children;
 mod forall_range;
+mod free_auto_value;
+mod function_expressions;
 mod group;
 mod guard;
 mod inherited_members;
 mod instance_making;
+mod link_groups;
 mod local_scope;
+mod located_term;
+mod made_reads;
 mod member_kind;
 mod member_table;
 mod module_context;
+mod names;
 mod objective;
+pub mod objective_terms;
+mod padded_defaults;
 mod port_body;
 mod program_modules;
 mod purpose_application;
@@ -51,8 +65,11 @@ mod structure_names;
 mod sub_placement;
 mod subject_path;
 mod subject_reads;
+mod table_affects;
 mod table_collections;
 mod table_reads;
+mod table_walk;
+mod tradeoff_objective;
 mod type_arguments;
 mod unit;
 mod unit_content;
@@ -60,6 +77,7 @@ mod unit_id;
 mod uses;
 mod value_member_reads;
 mod written_auto;
+mod written_members;
 
 use std::path::Path;
 
@@ -74,18 +92,24 @@ pub use definition_list::{Definition, DefinitionForm, DefinitionList, Marks};
 pub use forall_range::{CollectionRoot, ForallOver};
 pub use group::BranchCondition;
 pub use guard::Guard;
+pub use link_groups::link_groups;
 pub use member_kind::MemberKind;
 pub use member_table::{
     CollectionMember, DeclaredType, KeyedEntry, Member, MemberOrigin, MemberTable, PortBody,
     Visibility,
 };
+pub use names::Names;
 pub use objective::Sense;
 pub use purpose_application::AppliedPurpose;
 pub use purpose_parameters::{PurposeParameters, Subject, SubjectType};
 pub use reference_table::{InstanceQuery, Reference, ReferenceRead, ReferenceRoot, ReferenceTable};
 pub use refusal::SourceRefusal;
-pub use sub_placement::At;
-pub use table_reads::{ArgumentRead, Names, Readable, TableReads, UnlistedUnknown, WrittenReads};
+pub use sub_placement::{At, AutoParameter, WrittenAuto};
+pub use table_affects::{
+    ArgumentReads, BelowReach, BelowTies, GuardAffects, InputsReached, ObjectiveAffects, Reach,
+    Reached, Source, SourceAffects, TableAffects, TermAffects, UnknownsRead, WrittenValue,
+};
+pub use table_reads::{ArgumentRead, Readable, TableReads, UnlistedUnknown, WrittenReads};
 pub use type_arguments::{TypeArgumentProblem, UnresolvedTypeArgument};
 pub use unit::{Argument, ArgumentScope, Unit, Units};
 pub use unit_content::UnitContent;

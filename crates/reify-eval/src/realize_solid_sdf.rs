@@ -234,28 +234,29 @@ impl crate::Engine {
         // quiet rather than blaming a resolution nobody asked for. The message
         // names the error and stops there; this layer cannot tell a rejected
         // request from a raw FFI failure and must not claim to.
-        let voxel = self
-            .geometry_kernels
-            .get_mut(openvdb_name)?
-            .ingest_mesh_at_resolution(&mesh, resolution)
-            .inspect_err(|e| {
-                if is_request_driven(resolution) {
-                    tracing::warn!(
-                        target: "reify_eval::realize_solid_sdf",
-                        ?resolution,
-                        error = %e,
-                        "ingest_mesh_at_resolution failed for the requested resolution"
-                    );
-                }
-            })
-            .ok()?;
+        let voxel = reify_ir::kernel_calls::ingest_mesh_at_resolution(
+            self.geometry_kernels.get_mut(openvdb_name)?.as_mut(),
+            &mesh,
+            resolution,
+        )
+        .inspect_err(|e| {
+            if is_request_driven(resolution) {
+                tracing::warn!(
+                    target: "reify_eval::realize_solid_sdf",
+                    ?resolution,
+                    error = %e,
+                    "ingest_mesh_at_resolution failed for the requested resolution"
+                );
+            }
+        })
+        .ok()?;
 
         // Densify Voxel→SampledField
-        let field = self
-            .geometry_kernels
-            .get_mut(openvdb_name)?
-            .densify_grid_to_sampled(voxel.id)
-            .ok()?;
+        let field = reify_ir::kernel_calls::densify_grid_to_sampled(
+            self.geometry_kernels.get_mut(openvdb_name)?.as_mut(),
+            voxel.id,
+        )
+        .ok()?;
 
         Some(field)
     }
@@ -410,9 +411,11 @@ mod tests {
         (kernel, tolerances)
     }
 
-    /// Mock kernel: `ingest_mesh` returns Ok(handle) so the chain reaches
-    /// `densify_grid_to_sampled`, which inherits the default → Err(QueryFailed).
-    /// Used under `openvdb_kernel_name()` to test the densify-Err degradation path.
+    /// Mock kernel: serves `MeshIngest` only, whose `ingest_mesh` returns
+    /// Ok(handle), so the chain reaches `densify_grid_to_sampled`; with no
+    /// `Voxelization` served, the facade answers that call with its absent
+    /// error, Err(QueryFailed). Used under `openvdb_kernel_name()` to test the
+    /// densify-Err degradation path.
     struct IngestOkDensifyFailKernel;
     impl reify_ir::GeometryKernel for IngestOkDensifyFailKernel {
         unreachable_kernel_stubs!();
@@ -423,6 +426,30 @@ mod tests {
         ) -> Result<reify_ir::Mesh, reify_ir::TessError> {
             unreachable!() // ptodo:allow exhaustiveness/stub arm - not tracked debt
         }
+
+        fn reset(&mut self) {}
+
+        fn mesh_ingest(&mut self) -> Option<&mut dyn reify_ir::MeshIngest> {
+            Some(self)
+        }
+
+        reify_ir::no_kernel_capabilities!(
+            topology_extraction,
+            multi_body,
+            op_history,
+            voxelization,
+            shape_release,
+            voxel_surfacing,
+            volume_meshing,
+            brep_probe,
+            batch_query,
+            optioned_export,
+            topology_tessellation,
+            attribute_hook,
+        );
+    }
+
+    impl reify_ir::MeshIngest for IngestOkDensifyFailKernel {
         fn ingest_mesh(
             &mut self,
             _mesh: &reify_ir::Mesh,
@@ -432,8 +459,16 @@ mod tests {
                 repr: None,
             })
         }
-        // densify_grid_to_sampled: inherits default →
-        // Err(QueryError::QueryFailed("densify_grid_to_sampled not supported by this kernel"))
+
+        fn register_mesh_handle(
+            &mut self,
+            _mesh: &reify_ir::Mesh,
+        ) -> Result<reify_ir::GeometryHandle, reify_ir::GeometryError> {
+            Ok(reify_ir::GeometryHandle {
+                id: reify_ir::GeometryHandleId(42),
+                repr: None,
+            })
+        }
     }
 
     /// (a) SUCCESS: `tessellating_box_kernel()` (BRep→Mesh) + real OpenVdbKernel
@@ -603,10 +638,11 @@ mod tests {
     ///
     /// Every method the recipe must NOT call returns `Err` (or is
     /// `unreachable!()`), so a regression that reaches for the wrong entry
-    /// point fails loudly rather than silently passing. In particular
-    /// [`reify_ir::GeometryKernel::ingest_mesh`] is overridden to `Err` —
-    /// if `realize_solid_sdf_at` ever calls the resolution-less entry point,
-    /// the log stays empty and the forwarding assertions fail.
+    /// point fails loudly rather than silently passing. It serves
+    /// [`reify_ir::Voxelization`] only, and no [`reify_ir::MeshIngest`]: if
+    /// `realize_solid_sdf_at` ever calls the resolution-less entry point, it
+    /// gets the absent error, the log stays empty and the forwarding
+    /// assertions fail.
     struct RecordingVoxelizerKernel {
         log: IngestLog,
         fail_ingest: bool,
@@ -621,14 +657,30 @@ mod tests {
         ) -> Result<reify_ir::Mesh, reify_ir::TessError> {
             unreachable!() // ptodo:allow exhaustiveness/stub arm - not tracked debt
         }
-        fn ingest_mesh(
-            &mut self,
-            _mesh: &reify_ir::Mesh,
-        ) -> Result<reify_ir::GeometryHandle, reify_ir::GeometryError> {
-            Err(reify_ir::GeometryError::OperationFailed(
-                "realize_solid_sdf must route through ingest_mesh_at_resolution".into(),
-            ))
+
+        fn reset(&mut self) {}
+
+        fn voxelization(&mut self) -> Option<&mut dyn reify_ir::Voxelization> {
+            Some(self)
         }
+
+        reify_ir::no_kernel_capabilities!(
+            topology_extraction,
+            multi_body,
+            op_history,
+            mesh_ingest,
+            shape_release,
+            voxel_surfacing,
+            volume_meshing,
+            brep_probe,
+            batch_query,
+            optioned_export,
+            topology_tessellation,
+            attribute_hook,
+        );
+    }
+
+    impl reify_ir::Voxelization for RecordingVoxelizerKernel {
         fn ingest_mesh_at_resolution(
             &mut self,
             mesh: &reify_ir::Mesh,
@@ -645,9 +697,27 @@ mod tests {
                 repr: None,
             })
         }
-        // densify_grid_to_sampled: inherits the default → Err, so the recipe
-        // still degrades to None. These tests assert on the RECORDED
-        // resolution, which is captured before that point.
+
+        /// Refused, so the recipe still degrades to None. These tests assert
+        /// on the RECORDED resolution, which is captured before that point.
+        fn densify_grid_to_sampled(
+            &mut self,
+            _handle: reify_ir::GeometryHandleId,
+        ) -> Result<reify_ir::SampledField, reify_ir::QueryError> {
+            Err(reify_ir::QueryError::QueryFailed(
+                "RecordingVoxelizerKernel does not densify".into(),
+            ))
+        }
+
+        fn ingest_dense_sdf(
+            &mut self,
+            _grid: &reify_ir::DenseSdfGrid,
+            _opts: &reify_ir::ImplicitOptions,
+        ) -> Result<reify_ir::GeometryHandle, reify_ir::GeometryError> {
+            Err(reify_ir::GeometryError::OperationFailed(
+                "RecordingVoxelizerKernel does not ingest dense SDF grids".into(),
+            ))
+        }
     }
 
     /// Build an engine wired with `source` under `"occt"` and `voxelizer`
@@ -691,8 +761,8 @@ mod tests {
             "gamma-forward-resolution",
         );
 
-        // The overall result is None (the mock's densify inherits the default
-        // Err); what this test pins is the resolution that reached the kernel.
+        // The overall result is None (the mock refuses to densify); what this
+        // test pins is the resolution that reached the kernel.
         let _ = engine.realize_solid_sdf_at(subject, reify_ir::VoxelResolution::MinFeature(1.0));
 
         assert_eq!(
@@ -942,6 +1012,10 @@ mod tests {
             cube.normals = chord_stamp(tolerance);
             Ok(cube)
         }
+
+        fn reset(&mut self) {}
+
+        reify_ir::no_kernel_capabilities!();
     }
 
     /// `==` on requests, with NaN payloads compared by bit pattern so that a

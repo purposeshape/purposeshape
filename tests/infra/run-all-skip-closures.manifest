@@ -158,7 +158,7 @@ test_agent_cache_redirect.sh scripts tests/infra hooks .config .cargo Cargo.toml
 test_docs_truth_sweep.sh scripts tests/infra hooks .config .cargo Cargo.toml Cargo.lock rust-toolchain.toml dark-factory-orchestrator.yaml .gitignore docs/prds/a.md docs/prds/b.md docs/prds/c.md docs/prds/old.md docs/prds/x.capability-manifest.md
 test_git_rerere_guard.sh scripts tests/infra hooks .config .cargo Cargo.toml Cargo.lock rust-toolchain.toml dark-factory-orchestrator.yaml .gitignore gui/sidecar/build-sidecar.sh
 test_gui_dist_gitignored.sh scripts tests/infra hooks .config .cargo Cargo.toml Cargo.lock rust-toolchain.toml dark-factory-orchestrator.yaml .gitignore gui/dist
-test_jobserver_balancer.sh scripts tests/infra hooks .config .cargo Cargo.toml Cargo.lock rust-toolchain.toml dark-factory-orchestrator.yaml .gitignore
+test_jobserver_balancer.sh scripts tests/infra hooks .config .cargo Cargo.toml Cargo.lock rust-toolchain.toml dark-factory-orchestrator.yaml .gitignore docs/cgroup-slice-topology.md plans/load-throttle-harmonisation-prd.md
 test_no_bare_holder_sleep_grace.sh scripts tests/infra hooks .config .cargo Cargo.toml Cargo.lock rust-toolchain.toml dark-factory-orchestrator.yaml .gitignore
 test_portable_mtime.sh scripts tests/infra hooks .config .cargo Cargo.toml Cargo.lock rust-toolchain.toml dark-factory-orchestrator.yaml .gitignore
 test_portable_sha256.sh scripts tests/infra hooks .config .cargo Cargo.toml Cargo.lock rust-toolchain.toml dark-factory-orchestrator.yaml .gitignore
@@ -167,11 +167,11 @@ test_release_alpha.sh scripts tests/infra hooks .config .cargo Cargo.toml Cargo.
 test_review_readme.sh scripts tests/infra hooks .config .cargo Cargo.toml Cargo.lock rust-toolchain.toml dark-factory-orchestrator.yaml .gitignore crates/reify-cli/src/scratch.rs gui/sidecar/build-sidecar.sh
 test_run_all_classification.sh scripts tests/infra hooks .config .cargo Cargo.toml Cargo.lock rust-toolchain.toml dark-factory-orchestrator.yaml .gitignore
 test_seed_warm_base_initial.sh scripts tests/infra hooks .config .cargo Cargo.toml Cargo.lock rust-toolchain.toml dark-factory-orchestrator.yaml .gitignore
-test_seed_warm_lane.sh scripts tests/infra hooks .config .cargo Cargo.toml Cargo.lock rust-toolchain.toml dark-factory-orchestrator.yaml .gitignore crates/foo crates/cxx/build.rs crates/k/cpp/wrapper.cpp data/OUT_DIR tests/bin_probe_hyphen.rs tests/bin_probe_underscore.rs tests/comment_only.rs tests/concat_continuation.rs tests/env_probe.rs tests/plain.rs tests/trailing_comment.rs
+test_seed_warm_lane.sh scripts tests/infra hooks .config .cargo Cargo.toml Cargo.lock rust-toolchain.toml dark-factory-orchestrator.yaml .gitignore crates/foo crates/cxx/build.rs crates/k/cpp/wrapper.cpp data/OUT_DIR tests/bin_probe_hyphen.rs tests/bin_probe_underscore.rs tests/comment_only.rs tests/concat_continuation.rs tests/env_probe.rs tests/plain.rs tests/trailing_comment.rs docs/prds/v0_6/warm-lane-scripts-one-lock-one-env-one-oracle.md
 test_test_helpers.sh scripts tests/infra hooks .config .cargo Cargo.toml Cargo.lock rust-toolchain.toml dark-factory-orchestrator.yaml .gitignore gui/sidecar/build-sidecar.sh
 test_verify_pipeline_guard.sh scripts tests/infra hooks .config .cargo Cargo.toml Cargo.lock rust-toolchain.toml dark-factory-orchestrator.yaml .gitignore gui/sidecar/build-sidecar.sh tests/sync_comments_test.sh
 test_verify_role_policy.sh scripts tests/infra hooks .config .cargo Cargo.toml Cargo.lock rust-toolchain.toml dark-factory-orchestrator.yaml .gitignore nextest.toml
-test_warm_lane_audit.sh scripts tests/infra hooks .config .cargo Cargo.toml Cargo.lock rust-toolchain.toml dark-factory-orchestrator.yaml .gitignore data/other data/queue
+test_warm_lane_audit.sh scripts tests/infra hooks .config .cargo Cargo.toml Cargo.lock rust-toolchain.toml dark-factory-orchestrator.yaml .gitignore data/other data/queue docs/prds/v0_6/warm-lane-scripts-one-lock-one-env-one-oracle.md
 test_warm_lane_degenerate_ref.sh scripts tests/infra hooks .config .cargo Cargo.toml Cargo.lock rust-toolchain.toml dark-factory-orchestrator.yaml .gitignore
 test_warm_lane_source_integrity.sh scripts tests/infra hooks .config .cargo Cargo.toml Cargo.lock rust-toolchain.toml dark-factory-orchestrator.yaml .gitignore
 
@@ -189,8 +189,7 @@ test_warm_lane_source_integrity.sh scripts tests/infra hooks .config .cargo Carg
 # AUDITED-NO-ROW test_cpu_admit.sh E2 SKIPs when the kernel lacks /proc/pressure/cpu, a host capability probe (test_cpu_admit.sh, its `[ ! -r /proc/pressure/cpu ]` SKIP guard)
 # AUDITED-NO-ROW test_find_uses_smoke_runner.sh E2 executes the host curl against a localhost MCP port (gui/test/visual/lib_e2e_smoke.sh e2e_smoke_run, its HEALTH_URL poll)
 # AUDITED-NO-ROW test_gui_vitest_rpc_hardening.sh E2 executes the host node (test_gui_vitest_rpc_hardening.sh Phase 1, a `node -e` JSON read)
-# AUDITED-NO-ROW test_harness_kloc_cap.sh E4 scans the real repo (test_harness_kloc_cap.sh, Section 5c's `_s5bc_scan "$REPO_ROOT"`), walking crates/<crate>/tests (_s5bc_scan)
-# AUDITED-NO-ROW test_harness_layout.sh E4 runs the engine's live check on the real repo (test_harness_layout.py TestLiveCheckout), which sweeps a whole-index `git ls-files` and runs `cargo metadata` over the real workspace (scripts/harness_layout.py tracked_files, read_metadata)
+# AUDITED-NO-ROW test_harness_layout.sh E4 runs the engine's live check on the real repo (test_harness_layout.py TestLiveCheckout), which sweeps a whole-index `git ls-files`, reads every tracked file under scripts/ and tests/infra/, and runs `cargo metadata` over the real workspace (scripts/harness_layout.py tracked_files, read_text_atoms, read_metadata)
 # AUDITED-NO-ROW test_infra_git_env_isolation.sh E2 runs verify.sh --print-plan under the caller's PATH (test_infra_git_env_isolation.sh, block E), whose planner executes the host `cargo nextest --version` (scripts/reify_verify/environment.py nextest_probe)
 # AUDITED-NO-ROW test_lib_task_citation.sh E3 its E7 sweep `find scripts hooks -type f` also reads ignored lane files such as __pycache__/*.pyc (test_lib_task_citation.sh _no_other_carriers)
 # AUDITED-NO-ROW test_live_refs_namespace.sh E2 runs its holder under the host bwrap and SKIPs without a mount namespace (test_live_refs_namespace.py setUp)
@@ -204,6 +203,7 @@ test_warm_lane_source_integrity.sh scripts tests/infra hooks .config .cargo Carg
 # AUDITED-NO-ROW test_pycache_gitignored.sh E4 `git ls-files '*.pyc' '*/__pycache__/*'` sweeps the whole index (test_pycache_gitignored.sh, "Check 1: no tracked Python bytecode artifacts")
 # AUDITED-NO-ROW test_reify_audit_pdiag.sh E1 runs the prebuilt target/release/reify-audit (test_reify_audit_pdiag.sh, the REIFY_AUDIT_BIN default)
 # AUDITED-NO-ROW test_reify_audit_pdoccover.sh E1 runs the prebuilt target/release/reify-audit (test_reify_audit_pdoccover.sh, the REIFY_AUDIT_BIN default)
+# AUDITED-NO-ROW test_reify_audit_plinecite.sh E1 runs the prebuilt target/release/reify-audit (test_reify_audit_plinecite.sh, the REIFY_AUDIT_BIN default)
 # AUDITED-NO-ROW test_reify_audit_ptodo.sh E1 runs the prebuilt target/release/reify-audit (test_reify_audit_ptodo.sh, the REIFY_AUDIT_BIN default)
 # AUDITED-NO-ROW test_reify_audit_reinstall.sh E2 the installer branches on and runs the host ionice (scripts/reify-audit-reinstall.sh cargo_in_source)
 # AUDITED-NO-ROW test_run_all.sh E2 runs the real verify.sh --print-plan (test_run_all.sh, "Test 5: verify.sh plan wiring"), whose planner executes the host `cargo nextest --version` (scripts/reify_verify/environment.py nextest_probe)

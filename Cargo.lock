@@ -4303,6 +4303,7 @@ version = "0.1.0"
 dependencies = [
  "reify-audit",
  "reify-git-env",
+ "reify-spec-conformance",
  "reify-syntax",
  "reify-test-support",
  "rusqlite",
@@ -4436,6 +4437,7 @@ dependencies = [
  "argmin-math",
  "ndarray 0.16.1",
  "pkg-config",
+ "reify-builtins",
  "reify-compiler",
  "reify-core",
  "reify-expr",
@@ -4523,7 +4525,6 @@ dependencies = [
  "serde_json",
  "strum 0.26.3",
  "tempfile",
- "tokio",
  "tracing",
  "workspace-feature-union",
  "xxhash-rust",
@@ -4535,6 +4536,7 @@ name = "reify-eval-core"
 version = "0.1.0"
 dependencies = [
  "imbl",
+ "reify-eval-kind-checks",
  "trybuild",
  "workspace-feature-union",
  "xxhash-rust",
@@ -4566,6 +4568,8 @@ dependencies = [
  "reify-core",
  "reify-eval-core",
  "reify-eval-instances",
+ "reify-eval-kind-checks",
+ "reify-eval-solve",
  "reify-eval-source",
  "reify-expr",
  "reify-ir",
@@ -4581,6 +4585,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "reify-eval-kind-checks"
+version = "0.1.0"
+dependencies = [
+ "reify-eval-core",
+ "workspace-feature-union",
+]
+
+[[package]]
+name = "reify-eval-solve"
+version = "0.1.0"
+dependencies = [
+ "reify-constraints",
+ "reify-core",
+ "reify-eval-core",
+ "reify-eval-instances",
+ "reify-eval-source",
+ "reify-expr",
+ "reify-ir",
+ "workspace-feature-union",
+]
+
+[[package]]
 name = "reify-eval-source"
 version = "0.1.0"
 dependencies = [
@@ -4588,8 +4614,10 @@ dependencies = [
  "reify-compiler",
  "reify-core",
  "reify-expr",
+ "reify-git-env",
  "reify-ir",
  "reify-syntax",
+ "reify-test-support",
  "tempfile",
  "workspace-feature-union",
 ]
@@ -4658,6 +4686,8 @@ dependencies = [
  "reify-core",
  "reify-ir",
  "reify-test-support",
+ "strum 0.26.3",
+ "syn 2.0.117",
  "workspace-feature-union",
 ]
 
@@ -4913,7 +4943,6 @@ name = "reify-solver-elastic"
 version = "0.1.0"
 dependencies = [
  "faer",
- "inventory",
  "reify-build-utils",
  "reify-core",
  "reify-ir",
@@ -4928,6 +4957,11 @@ dependencies = [
 name = "reify-spec-conformance"
 version = "0.1.0"
 dependencies = [
+ "reify-core",
+ "reify-git-env",
+ "serde",
+ "serde_json",
+ "tempfile",
  "workspace-feature-union",
 ]
 
@@ -4968,6 +5002,7 @@ dependencies = [
  "reify-core",
  "reify-git-env",
  "reify-test-support",
+ "serde_json",
  "tree-sitter",
  "tree-sitter-reify",
  "workspace-feature-union",

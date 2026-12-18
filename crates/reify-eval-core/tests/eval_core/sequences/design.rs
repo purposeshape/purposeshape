@@ -12,8 +12,10 @@ use reify_eval_core::{
 };
 
 use crate::probe::Probe;
+use crate::slow;
 use crate::toy;
 pub use crate::toy::call_step;
+use crate::warm;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum ToyKind {
@@ -24,9 +26,11 @@ pub enum ToyKind {
     Shape(Claim),
     Measure,
     Call,
-    Solve,
+    Solve(Start),
     Solved(PartType),
     Probe,
+    Warm,
+    Slow,
 }
 
 /// What a shape claims of its result: the toy shape claims it
@@ -35,6 +39,15 @@ pub enum ToyKind {
 pub enum Claim {
     Deterministic,
     NotDeterministic,
+}
+
+/// Where a solve starts: the toy solve tries its candidates in the
+/// problem's order, and its warm-started form tries last time's solution
+/// first (`warm::WarmSolve`, leaf π).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Start {
+    Cold,
+    Warm,
 }
 
 /// The type a solved node reads its part of a solution as.
@@ -119,6 +132,9 @@ pub struct Site {
     pub offset: i64,
     pub argument: String,
     pub callee: Decl,
+    /// Whether each request that declares one of the site's children first
+    /// reads the call's binding `toy::BESIDE`, in that same request.
+    pub beside: bool,
 }
 
 pub type Inputs = BTreeMap<Key, Val>;
@@ -194,10 +210,13 @@ impl ToyKind {
             ToyKind::Shape(Claim::NotDeterministic) => toy::NondetShape::ID,
             ToyKind::Measure => toy::Measure::ID,
             ToyKind::Call => toy::Call::ID,
-            ToyKind::Solve => toy::Solve::ID,
+            ToyKind::Solve(Start::Cold) => toy::Solve::ID,
+            ToyKind::Solve(Start::Warm) => warm::WarmSolve::ID,
             ToyKind::Solved(PartType::Int) => toy::Solved::<i64>::ID,
             ToyKind::Solved(PartType::Flag) => toy::Solved::<bool>::ID,
             ToyKind::Probe => Probe::ID,
+            ToyKind::Warm => warm::Warm::ID,
+            ToyKind::Slow => slow::Slow::ID,
         }
     }
 }
@@ -262,7 +281,15 @@ impl Site {
             offset: self.offset,
             argument: self.argument.clone(),
             callee: self.callee.to_core(),
+            beside: self.beside,
         }
+    }
+
+    /// The site, each request that declares one of its children first
+    /// reading the call's binding `toy::BESIDE`.
+    pub fn reading_beside(mut self) -> Self {
+        self.beside = true;
+        self
     }
 }
 
@@ -373,6 +400,20 @@ pub fn nondet_shape(side: Bind) -> Decl {
     decl(ToyKind::Shape(Claim::NotDeterministic), [("side", side)])
 }
 
+/// A warm node whose target is what `target` names, with the constant
+/// tolerance `tolerance` (`warm::Warm`).
+pub fn warm(target: Bind, tolerance: i64) -> Decl {
+    decl(
+        ToyKind::Warm,
+        [("target", target), ("tolerance", constant(int(tolerance)))],
+    )
+}
+
+/// A slow node converging on what `n` names (`slow::Slow`).
+pub fn slow(n: Bind) -> Decl {
+    decl(ToyKind::Slow, [("n", n)])
+}
+
 /// A measure of the box `shape` names.
 pub fn measure(shape: Bind) -> Decl {
     decl(ToyKind::Measure, [("shape", shape)])
@@ -403,6 +444,7 @@ pub fn site(sites: &[u64], each: bool, offset: i64, callee: Decl) -> Site {
         offset,
         argument: String::from("0"),
         callee,
+        beside: false,
     }
 }
 
@@ -424,7 +466,26 @@ pub fn solve(
     unknowns: impl IntoIterator<Item = Bind>,
     constraints: impl IntoIterator<Item = Bind>,
 ) -> Decl {
-    solve_shaped(ToyKind::Solve, problem, unknowns, constraints)
+    started_solve(Start::Cold, problem, unknowns, constraints)
+}
+
+/// `solve`, started from last time's solution (`warm::WarmSolve`).
+pub fn warm_solve(
+    problem: Bind,
+    unknowns: impl IntoIterator<Item = Bind>,
+    constraints: impl IntoIterator<Item = Bind>,
+) -> Decl {
+    started_solve(Start::Warm, problem, unknowns, constraints)
+}
+
+/// `solve` or `warm_solve`, as `start` says.
+pub fn started_solve(
+    start: Start,
+    problem: Bind,
+    unknowns: impl IntoIterator<Item = Bind>,
+    constraints: impl IntoIterator<Item = Bind>,
+) -> Decl {
+    solve_shaped(ToyKind::Solve(start), problem, unknowns, constraints)
 }
 
 /// A probe of the problem `problem` names, bound as a solve is.

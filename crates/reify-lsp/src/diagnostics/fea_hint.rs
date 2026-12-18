@@ -28,6 +28,11 @@ use super::document_compile::CompiledDocument;
 /// genuinely-unresolved `auto` param is also `Indeterminate` here (no solver
 /// attached), but is not FEA-dependent and must not get this hint.
 ///
+/// Guard-aware: a constraint inside a `where`/`else` arm is matched like a
+/// top-level one (`check_result` holds only active-arm constraints), and the
+/// dependency walk follows only the value cells live under `check_result`'s
+/// guard values, so a guarded `let` counts only while its arm is active.
+///
 /// Deliberately additive and easily removable: one emitter reading
 /// already-computed `check_result` / `compiled` data, no new `EvalState`
 /// fields, no keystroke-time solve.
@@ -80,14 +85,17 @@ pub(super) fn fea_not_evaluated_hints(
     let value_cell_exprs: HashMap<ValueCellId, _> = compiled
         .templates
         .iter()
-        .flat_map(|t| t.value_cells.iter())
+        .flat_map(|t| t.active_value_cells(&check_result.values))
         .filter_map(|vc| vc.default_expr.as_ref().map(|e| (vc.id.clone(), e)))
         .collect();
     let compiled_constraints: HashMap<&ConstraintNodeId, _> = compiled
         .templates
         .iter()
         .enumerate()
-        .flat_map(|(index, t)| t.constraints.iter().map(move |c| (&c.id, (index, c))))
+        .flat_map(|(index, t)| {
+            t.all_constraints()
+                .map(move |tc| (&tc.constraint.id, (index, tc.constraint)))
+        })
         .collect();
     // Precompute name -> "names an unregistered @optimized compute
     // target" once per document, instead of re-scanning all visible

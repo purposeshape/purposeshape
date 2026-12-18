@@ -1,5 +1,7 @@
 //! Scenario C6, first half (docs/prds/instances-on-the-core.md section 10):
-//! every member written in a corpus source that parses is in its
+//! every member written in a corpus source that parses, of every entry but
+//! a disputed one and one whose source waits on `path-argument`
+//! (scenario_corpus.rs::scenario_entries), is in its
 //! definition's member table, with the name its form gives and a kind its
 //! form allows. A module lists only its first definition of a name (section
 //! 5.2), so a repeat, a compile error, has no table to compare. The oracle is
@@ -15,6 +17,7 @@ use reify_eval_source::{MemberKind, MemberOrigin, MemberTable, SourceOutput, com
 use crate::compile_step::entry_file;
 use crate::corpus_tree::{self, LoadedEntry, Problem, SourceFile};
 use crate::parse_check::first_parse_fault;
+use crate::scenario_corpus::scenario_corpus;
 use crate::written_units::braces_members;
 
 /// The name a written member gives itself; `None` for a form that names
@@ -282,7 +285,7 @@ fn file_problems(
 #[test]
 fn scenario_c6_member_in_table() {
     let root = corpus_tree::corpus_root();
-    let (entries, mut problems) = corpus_tree::load_corpus(&root);
+    let (entries, mut problems) = scenario_corpus();
     let mut parsing = 0usize;
     let mut compared = 0usize;
     for entry in &entries {

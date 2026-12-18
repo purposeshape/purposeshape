@@ -20,6 +20,9 @@
 #      task 7192 (Check 10: a binary whose build record is current raises no
 #                 advisory despite an old mtime; the remedy names
 #                 scripts/reify-audit-reinstall.sh)
+#      task 8815 (Check 11: every run prints one freshness posture line ahead
+#                 of the detector's output, outside the durable advisory
+#                 channel, so a healthy run still stamps nothing)
 #
 # Auto-discovered by tests/infra/run_all.sh via the test_*.sh glob.
 
@@ -568,6 +571,107 @@ assert "10b: current record → the durable sentinel is NOT created" \
     bash -c '[ ! -e "$1" ]' -- "$REC_TMPDIR/sentinel"
 assert "10c: current record → the wrapper's rc is the stub detector's own (7)" \
     bash -c 'test "$1" -eq 7' -- "$actual_rc_10"
+
+# ==============================================================================
+# Check 11: the freshness posture line (task #8815)
+#
+# Every run that reaches the guard prints one
+# `reify-audit: freshness posture: freshness=<strict|fail-open>` line on stderr,
+# ahead of the detector's own output. It is printed OUTSIDE the guard's capture,
+# so a healthy run still stamps neither the sentinel nor the journal (9f/10b).
+# The stub detector is freshly created, so the guard itself stays silent.
+# ==============================================================================
+echo ""
+echo "--- Check 11: one freshness posture line per run, outside the advisory channel ---"
+
+POSTURE_TMPDIR="$BEHAVIORAL_TMPDIR/posture-arm"
+mkdir -p "$POSTURE_TMPDIR"
+cat > "$POSTURE_TMPDIR/reify-audit" <<'MARKER_STUB_EOF'
+#!/usr/bin/env bash
+echo "stub-detector-stderr" >&2
+exit 0
+MARKER_STUB_EOF
+chmod +x "$POSTURE_TMPDIR/reify-audit"
+cat > "$POSTURE_TMPDIR/logger" <<'LOGGER_STUB_EOF'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$0.called"
+exit 0
+LOGGER_STUB_EOF
+chmod +x "$POSTURE_TMPDIR/logger"
+
+POSTURE_PREFIX="reify-audit: freshness posture: "
+
+# posture_run <stderr-file> <env args...> -- <wrapper args...>
+posture_run() {
+    local err_file="$1"
+    shift
+    local env_args=()
+    while [ "$1" != "--" ]; do
+        env_args+=("$1")
+        shift
+    done
+    shift
+    set +e
+    env "${env_args[@]}" \
+        PATH="$POSTURE_TMPDIR:$PATH" \
+        REIFY_AUDIT_BIN="$POSTURE_TMPDIR/reify-audit" \
+        REIFY_AUDIT_ADVISORY_SENTINEL="$POSTURE_TMPDIR/sentinel" \
+        bash "$WRAPPER" "$@" >/dev/null 2>"$err_file"
+    set -e
+}
+
+# posture_lines <file>: the file's posture lines, i.e. the lines that START
+# with the prefix (the usage text mentions the line indented, which is not one).
+posture_lines() {
+    awk -v p="$POSTURE_PREFIX" 'index($0, p) == 1' "$1"
+}
+
+# posture_lines_are <stderr-file> <expected-line>: the file holds exactly one
+# posture line, and it is <expected-line>.
+posture_lines_are() {
+    [ "$(posture_lines "$1")" = "$2" ]
+}
+
+# posture_precedes_marker <stderr-file>: the posture line comes before the
+# stub detector's marker line.
+posture_precedes_marker() {
+    local posture_at marker_at
+    posture_at=$(awk -v p="$POSTURE_PREFIX" 'index($0, p) == 1 { print NR; exit }' "$1")
+    marker_at=$(grep -nxF -m1 -- "stub-detector-stderr" "$1" | cut -d: -f1)
+    [ -n "$posture_at" ] && [ -n "$marker_at" ] && [ "$posture_at" -lt "$marker_at" ]
+}
+
+posture_run "$POSTURE_TMPDIR/default.err" -u REIFY_AUDIT_FRESHNESS_STRICT -- --task abc --pre-done
+assert "11a: default run prints exactly one '${POSTURE_PREFIX}freshness=fail-open'" \
+    posture_lines_are "$POSTURE_TMPDIR/default.err" "${POSTURE_PREFIX}freshness=fail-open"
+assert "11b: the posture line precedes the detector's own stderr" \
+    posture_precedes_marker "$POSTURE_TMPDIR/default.err"
+assert "11d: a fresh run still writes NO advisory sentinel (posture is not routed there)" \
+    bash -c '[ ! -e "$1" ]' -- "$POSTURE_TMPDIR/sentinel"
+assert "11d: a fresh run calls no logger (posture is not routed to the journal)" \
+    bash -c '[ ! -e "$1" ]' -- "$POSTURE_TMPDIR/logger.called"
+
+posture_run "$POSTURE_TMPDIR/strict.err" REIFY_AUDIT_FRESHNESS_STRICT=1 -- --task abc --pre-done
+assert "11a: STRICT=1 run prints exactly one '${POSTURE_PREFIX}freshness=strict'" \
+    posture_lines_are "$POSTURE_TMPDIR/strict.err" "${POSTURE_PREFIX}freshness=strict"
+assert "11b: under STRICT=1 the posture line precedes the detector's own stderr" \
+    posture_precedes_marker "$POSTURE_TMPDIR/strict.err"
+
+posture_run "$POSTURE_TMPDIR/help.err" -u REIFY_AUDIT_FRESHNESS_STRICT -- --help
+bash "$WRAPPER" --help > "$POSTURE_TMPDIR/help.out" 2>/dev/null || true
+assert "11c: --help prints no posture line on stderr" \
+    test -z "$(posture_lines "$POSTURE_TMPDIR/help.err")"
+assert "11c: --help's usage text (stdout) prints no posture line either" \
+    test -z "$(posture_lines "$POSTURE_TMPDIR/help.out")"
+
+posture_run "$POSTURE_TMPDIR/notask.err" -u REIFY_AUDIT_FRESHNESS_STRICT -- --pre-done
+assert "11c: the missing---task error path prints no posture line" \
+    test -z "$(posture_lines "$POSTURE_TMPDIR/notask.err")"
+assert "11c: the missing---task error path still says why" \
+    bash -c 'grep -qF "requires --task" "$1"' -- "$POSTURE_TMPDIR/notask.err"
+
+assert "11d: no run in this check stamped the sentinel or called logger" \
+    bash -c '[ ! -e "$1" ] && [ ! -e "$2" ]' -- "$POSTURE_TMPDIR/sentinel" "$POSTURE_TMPDIR/logger.called"
 
 # -- Summary ------------------------------------------------------------------
 test_summary

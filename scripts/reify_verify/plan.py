@@ -4,7 +4,9 @@ Records only. build composes a Plan, and render is the one producer of its
 text and JSON projections. A step's kind decides how the executor runs it
 (StepKind.execution) and whether its render carries the loader-path scrub
 (StepKind.scrubs); KIND_COMMANDS is the one statement of which command
-records each kind may hold, checked whenever a Step is built.
+records each kind may hold, checked whenever a Step is built. A step that
+runs tests says how its tests are counted (Step.counted_by), and
+COUNTED_COMMANDS states which command records each way of counting reads.
 
 The environment section's lines are records here too (EnvLine); environment
 builds them, so it imports this module, never the other way round.
@@ -13,7 +15,7 @@ A record whose text render puts a field inside single (or double) quotes
 refuses that quote, since the rendered shell line would otherwise break. Where
 a reader can refuse the text before any record is built, the record names the
 quote as a class constant for it: the path-knob resolvers refuse the plan with
-unquotable_knob (AttemptStamp, ConfirmRecorded), and retry.subset runs a pass
+unquotable_knob (AttemptStamp, ConfirmRecorded, VitestRecorded), and retry.subset runs a pass
 in full instead of subsetting it by an unquotable retry id
 (NextestFlags.RETRY_ID_QUOTE).
 """
@@ -211,11 +213,35 @@ class NodeProject:
             _refuse_single_quote("NodeProject", "a command", command)
 
 
+VITEST_CONFIRM_RECORDER = "scripts/vitest-confirm-record.py"
+# The variable gui/vitest-confirm-failed-reporter.ts reads its events path from.
+VITEST_CONFIRM_EVENTS_VAR = "REIFY_VITEST_CONFIRM_EVENTS"
+
+
+@dataclass(frozen=True)
+class VitestRecorded:
+    """`( <project>, its vitest reporter streaming events to `events`; VITEST_CONFIRM_RECORDER reduces them
+    with the project's exit to the gui record at `record`, for --confirm-failed; exit with the project's status )`.
+
+    The paths render inside PATH_QUOTE.
+    """
+
+    PATH_QUOTE: ClassVar[str] = DOUBLE_QUOTE
+
+    project: NodeProject
+    events: str
+    record: str
+
+    def __post_init__(self):
+        for field in ("events", "record"):
+            _refuse_quote("VitestRecorded", field, getattr(self, field), self.PATH_QUOTE)
+
+
 @dataclass(frozen=True)
 class NodeLaneStart:
     """The node lane started in the background of the main shell, overlapping clippy."""
 
-    projects: tuple[NodeProject, ...]
+    projects: tuple[NodeProject | VitestRecorded, ...]
 
 
 @dataclass(frozen=True)
@@ -393,6 +419,7 @@ Command = (
     | Chain
     | Guarded
     | NodeProject
+    | VitestRecorded
     | NodeLaneStart
     | NodeLaneJoin
     | HeadStamp
@@ -410,12 +437,44 @@ Command = (
 KIND_COMMANDS = MappingProxyType(
     {
         StepKind.CARGO: (Cargo, Guarded, SlotFdClosed),
-        StepKind.TOOL: (Script, Guarded, NodeProject, InfraLeafLoop),
+        StepKind.TOOL: (Script, Guarded, NodeProject, VitestRecorded, InfraLeafLoop),
         StepKind.BUILTIN: (ArtifactAssertion, Marker),
         StepKind.MAIN_SHELL: (NodeLaneStart, NodeLaneJoin),
         StepKind.SENTINEL: (SemaphoreAcquire, SemaphoreRelease),
     }
 )
+
+
+
+class CountedBy(Enum):
+    """How a test-running step's tests are counted for the test-count attestation.
+
+    The emitter that builds a test-running step sets it; testcounts holds the
+    reader of each. A step that runs no test carries None.
+    """
+
+    NEXTEST_JUNIT = "nextest_junit"
+    VITEST_REPORT = "vitest_report"
+    RUN_ALL_EVENTS = "run_all_events"
+    INFRA_LEAF_GLOB = "infra_leaf_glob"
+    INFRA_SCRIPT = "infra_script"
+
+
+COUNTED_COMMANDS = MappingProxyType(
+    {
+        CountedBy.NEXTEST_JUNIT: (SlotFdClosed,),
+        CountedBy.VITEST_REPORT: (NodeProject, VitestRecorded, NodeLaneStart),
+        CountedBy.RUN_ALL_EVENTS: (Guarded,),
+        CountedBy.INFRA_LEAF_GLOB: (InfraLeafLoop,),
+        CountedBy.INFRA_SCRIPT: (Guarded,),
+    }
+)
+
+
+def _refuse_command(owner: str, allowed: tuple[type, ...], command: "Command") -> None:
+    if not isinstance(command, allowed):
+        names = ", ".join(sorted(t.__name__ for t in allowed)) or "none"
+        raise ValueError(f"Step: {owner} cannot hold a {type(command).__name__} command (allowed: {names})")
 
 
 @dataclass(frozen=True)
@@ -427,14 +486,15 @@ class Step:
     guard_file: str | None
     annotation: tuple[str, ...] = ()
     defers_failure: bool = False
+    counted_by: CountedBy | None = None
 
     def __post_init__(self):
-        allowed = KIND_COMMANDS[self.kind]
-        if not isinstance(self.command, allowed):
-            names = ", ".join(sorted(t.__name__ for t in allowed)) or "none"
-            raise ValueError(
-                f"Step: a {self.kind.value} step cannot hold a "
-                f"{type(self.command).__name__} command (allowed: {names})"
+        _refuse_command(f"a {self.kind.value} step", KIND_COMMANDS[self.kind], self.command)
+        if self.counted_by is not None:
+            _refuse_command(
+                f"a {self.kind.value} step counted by {self.counted_by.value}",
+                COUNTED_COMMANDS[self.counted_by],
+                self.command,
             )
         if self.phase.cargo_bearing != (self.kind is StepKind.CARGO):
             raise ValueError(

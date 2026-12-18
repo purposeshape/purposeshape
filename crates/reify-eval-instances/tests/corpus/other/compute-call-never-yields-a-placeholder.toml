@@ -1,0 +1,19 @@
+tests = "a call of a function with an optimized target (a compute call) answers `no-kind-supplied` on a host whose kinds supply no compute kind; it never yields the function's placeholder body. What reads it is blocked, and the instance's other members are answered."
+rule = "docs/prds/fea-on-the-core.md 5.3 (\"It never evaluates the placeholder body\"); section 6, invariant 4; 14.1 rule 2."
+provenance = "PRD fea-on-the-core.md boundary scenario F1; leaf α (#12310)."
+needs = ["instance", "made", "open"]
+answer_basis = "stated (PRD F1, invariant 4) for `result`; traced for the rest. `peak` reads `result`, which failed, so it is blocked. `half` is 1000 mm / 2."
+today = "at main 7f291f9e9b this source answered `Cantilever.result` = the placeholder `std.solver.elastic::ElasticResult` value, every solve field undefined and `warm_started` false, and `Cantilever.peak` = undefined. That was the silent placeholder."
+note = "the entry holds while the host supplies no compute kind. β₁ (#12311) adds the runner setting that empties the compute slot and moves this entry onto it. The decomposition note: rows pin the failure code only, not the `Unbuilt` variant."
+
+[[expect]]
+path = "Cantilever.result"
+failure = "no-kind-supplied"
+
+[[expect]]
+path = "Cantilever.peak"
+failure = "blocked"
+
+[[expect]]
+path = "Cantilever.half"
+value = "500 mm"

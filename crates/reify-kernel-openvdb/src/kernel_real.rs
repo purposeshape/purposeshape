@@ -572,7 +572,7 @@ impl OpenVdbKernel {
             adaptive,
         };
         let mesh = self.realize_mesh_from_voxel_with_options(grid, &opts)?;
-        self.register_mesh_handle(&mesh)
+        <Self as reify_ir::MeshIngest>::register_mesh_handle(self, &mesh)
     }
 
     fn execute_apply_transform(
@@ -626,7 +626,7 @@ impl OpenVdbKernel {
             return Err(GeometryError::InvalidReference(target));
         };
         let placed = apply_rigid_transform_to_mesh(&source_mesh, rotation, translation);
-        self.register_mesh_handle(&placed)
+        <Self as reify_ir::MeshIngest>::register_mesh_handle(self, &placed)
     }
 
     /// Run the level-set Boolean `csg` on two registered voxel grids and
@@ -710,28 +710,18 @@ impl GeometryKernel for OpenVdbKernel {
         }
     }
 
-    fn register_mesh_handle(&mut self, mesh: &Mesh) -> Result<GeometryHandle, GeometryError> {
-        <Self as reify_ir::MeshIngest>::register_mesh_handle(self, mesh)
-    }
-
-    fn ingest_mesh(&mut self, mesh: &Mesh) -> Result<GeometryHandle, GeometryError> {
-        <Self as reify_ir::MeshIngest>::ingest_mesh(self, mesh)
-    }
-
-    fn ingest_mesh_at_resolution(
-        &mut self,
-        mesh: &Mesh,
-        resolution: VoxelResolution,
-    ) -> Result<GeometryHandle, GeometryError> {
-        <Self as reify_ir::Voxelization>::ingest_mesh_at_resolution(self, mesh, resolution)
-    }
-
-    fn ingest_dense_sdf(
-        &mut self,
-        grid: &DenseSdfGrid,
-        opts: &ImplicitOptions,
-    ) -> Result<GeometryHandle, GeometryError> {
-        <Self as reify_ir::Voxelization>::ingest_dense_sdf(self, grid, opts)
+    /// Free every native grid and every registered mesh, keeping `next_id`
+    /// (shared by both tables) so an id is never reused.
+    fn reset(&mut self) {
+        // Exhaustive (no `..`): a new field is a compile error here until it
+        // is classified as cleared or kept.
+        let Self {
+            handles,
+            mesh_handles,
+            next_id: _,
+        } = self;
+        handles.clear();
+        mesh_handles.clear();
     }
 
     fn query(&self, query: &GeometryQuery) -> Result<Value, QueryError> {
@@ -792,30 +782,6 @@ impl GeometryKernel for OpenVdbKernel {
             .map_err(TessError::from)
     }
 
-    fn densify_grid_to_sampled(
-        &mut self,
-        handle: GeometryHandleId,
-    ) -> Result<SampledField, QueryError> {
-        <Self as reify_ir::Voxelization>::densify_grid_to_sampled(self, handle)
-    }
-
-    fn realize_mesh_from_voxel(
-        &self,
-        handle: GeometryHandleId,
-        iso_level: f64,
-        adaptive: bool,
-    ) -> Result<Mesh, GeometryError> {
-        <Self as reify_ir::VoxelSurfacing>::realize_mesh_from_voxel(self, handle, iso_level, adaptive)
-    }
-
-    fn surface_options_content_hash(
-        &self,
-        iso_level: f64,
-        adaptive: bool,
-    ) -> reify_core::ContentHash {
-        <Self as reify_ir::VoxelSurfacing>::surface_options_content_hash(self, iso_level, adaptive)
-    }
-
     fn mesh_ingest(&mut self) -> Option<&mut dyn reify_ir::MeshIngest> {
         Some(self)
     }
@@ -827,6 +793,19 @@ impl GeometryKernel for OpenVdbKernel {
     fn voxel_surfacing(&self) -> Option<&dyn reify_ir::VoxelSurfacing> {
         Some(self)
     }
+
+    reify_ir::no_kernel_capabilities!(
+        topology_extraction,
+        multi_body,
+        op_history,
+        shape_release,
+        volume_meshing,
+        brep_probe,
+        batch_query,
+        optioned_export,
+        topology_tessellation,
+        attribute_hook,
+    );
 }
 
 impl reify_ir::MeshIngest for OpenVdbKernel {

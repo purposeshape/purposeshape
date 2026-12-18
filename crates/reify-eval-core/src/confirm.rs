@@ -317,9 +317,7 @@ impl Walk {
                 continue;
             };
             if self.as_it_was_before(reader, entry, path, frontier, index, paths) {
-                let declared_by = paths.parent(path).is_some_and(|(parent, step)| {
-                    parent == reader && entry.children_declared.contains(step)
-                });
+                let declared_by = entry.declared_child(reader, path, paths).is_some();
                 let decision = match declared_by {
                     true => Decision::RecheckDeclaredBy(reader),
                     false => Decision::Recheck,
@@ -608,9 +606,7 @@ impl Confirmer {
     /// Whether `node` is a child the entry inherited at `path` records its
     /// run declaring, and that no run or lookup has declared in `index`.
     fn declares_again(&self, path: PathId, node: PathId, index: &Index, paths: &PathTable) -> bool {
-        let recorded = paths.parent(node).is_some_and(|(parent, step)| {
-            parent == path && self.entry.children_declared.contains(step)
-        });
+        let recorded = self.entry.declared_child(path, node, paths).is_some();
         recorded && index.declared_by_run(node).is_none()
     }
 }

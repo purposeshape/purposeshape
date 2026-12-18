@@ -6,7 +6,7 @@
 mod clamp_probe;
 
 use reify_kernel_gmsh::{GmshKernel, MeshingOptions};
-use reify_ir::{ElementOrderTag, GeometryHandleId, GeometryKernel, QueryError};
+use reify_ir::{ElementOrderTag, GeometryHandleId, GeometryKernel, QueryError, VolumeMeshing};
 use reify_test_support::mesh_fixtures::{tessellated_cylinder_mesh, unit_cube_mesh};
 use reify_kernel_gmsh::{ffi, init};
 
@@ -76,7 +76,7 @@ fn cube_surface_produces_nonempty_p1_tet_mesh() {
 
 /// γ store/retrieve round-trip: a `VolumeMesh` produced by `mesh_to_volume`
 /// can be stored in the kernel via `store_volume_mesh` and read back by handle
-/// through the `GeometryKernel::volume_mesh` accessor, preserving its
+/// through the `VolumeMeshing::volume_mesh` accessor, preserving its
 /// structural invariants (multiple-of-4 P1 connectivity, >0 tets,
 /// `element_order == P1`).
 ///
@@ -137,9 +137,9 @@ fn trait_mesh_surface_to_volume_then_store_round_trips_through_dyn_kernel() {
     let kernel_ref: &dyn GeometryKernel = &kernel;
 
     // (1) Produce a tet VolumeMesh VALUE via the trait method.
-    let produced = kernel_ref
-        .mesh_surface_to_volume(&cube, ElementOrderTag::P1)
-        .expect("trait mesh_surface_to_volume must succeed for a closed unit-cube surface");
+    let produced =
+        reify_ir::kernel_calls::mesh_surface_to_volume(kernel_ref, &cube, ElementOrderTag::P1)
+            .expect("trait mesh_surface_to_volume must succeed for a closed unit-cube surface");
     assert_eq!(
         produced.element_order(),
         Some(ElementOrderTag::P1),
@@ -160,13 +160,11 @@ fn trait_mesh_surface_to_volume_then_store_round_trips_through_dyn_kernel() {
 
     // (2) Store it via the trait method → handle.
     let produced_clone = produced.clone();
-    let handle = kernel_ref
-        .store_volume_mesh(produced)
+    let handle = reify_ir::kernel_calls::store_volume_mesh(kernel_ref, produced)
         .expect("trait store_volume_mesh must return Ok(handle)");
 
     // (3) Read it back by handle → equal VolumeMesh (round-trip).
-    let read_back = kernel_ref
-        .volume_mesh(handle)
+    let read_back = reify_ir::kernel_calls::volume_mesh(kernel_ref, handle)
         .expect("volume_mesh(handle) must return the stored VolumeMesh");
     assert_eq!(
         read_back.element_order(),
@@ -207,11 +205,14 @@ fn trait_mesh_surface_to_volume_output_is_reproducible_across_repeated_calls() {
     const REPS: usize = 3;
     let reps: Vec<(Vec<f32>, Vec<u32>)> = (0..REPS)
         .map(|rep| {
-            let vm = kernel_ref
-                .mesh_surface_to_volume(&surface, ElementOrderTag::P1)
-                .unwrap_or_else(|e| {
-                    panic!("plain producer must succeed on the closed cylinder (rep {rep}): {e:?}")
-                });
+            let vm = reify_ir::kernel_calls::mesh_surface_to_volume(
+                kernel_ref,
+                &surface,
+                ElementOrderTag::P1,
+            )
+            .unwrap_or_else(|e| {
+                panic!("plain producer must succeed on the closed cylinder (rep {rep}): {e:?}")
+            });
             assert_eq!(
                 vm.element_order(),
                 Some(ElementOrderTag::P1),
@@ -384,6 +385,84 @@ fn p2_element_order_produces_stride_10_tet_indices() {
         "expected at least one P2 tet from a closed unit cube; tet_indices.len() = {}",
         vm_tet_indices.len(),
     );
+}
+
+/// The exact counts one real gmsh mesh of the unit cube yields at each element
+/// order, as measured at the base of kernel-interface ζ₃ (#8972), before that
+/// leaf moved the element-order degree and tet-stride tables onto
+/// `ElementOrderTag`. It is the refactor's behaviour pin, and these literals
+/// must hold unchanged after it. A changed `Mesh.ElementOrder` value or
+/// readback element-type code moves the node count and the `tet_indices`
+/// length. A changed tet stride moves neither, since 1860 is a whole number of
+/// 4-node tets too, so the `stride` assertion reads the production
+/// `nodes_per_element()` against its literal, and the element count divides
+/// by that production stride.
+///
+/// Every expected value is a literal on purpose. Deriving one from
+/// `nodes_per_element()` or `nodes_per_tet()` would make the pin co-vary with
+/// the code it guards.
+///
+/// `deterministic: true` is load-bearing. Under `MeshingOptions::default()`
+/// HXT runs on `available_parallelism()` threads and the count does not
+/// reproduce: `tests/mesh_size_option_hermeticity.rs` measured 185 / 184 / 184
+/// tets across three identical calls, against a flat 186 / 186 / 186 with it
+/// set.
+///
+/// The literals are coupled to the gmsh build in `/opt/reify-deps`; a gmsh pin
+/// bump re-captures them.
+#[test]
+fn deterministic_unit_cube_p1_and_p2_meshes_keep_their_node_and_element_counts() {
+    struct PinnedCounts {
+        order: ElementOrderTag,
+        stride: usize,
+        nodes: usize,
+        tet_index_len: usize,
+        elements: usize,
+    }
+    const PINS: [PinnedCounts; 2] = [
+        PinnedCounts {
+            order: ElementOrderTag::P1,
+            stride: 4,
+            nodes: 272,
+            tet_index_len: 744,
+            elements: 186,
+        },
+        PinnedCounts {
+            order: ElementOrderTag::P2,
+            stride: 10,
+            nodes: 933,
+            tet_index_len: 1860,
+            elements: 186,
+        },
+    ];
+
+    let cube = unit_cube_mesh();
+    let options = MeshingOptions {
+        deterministic: true,
+        ..Default::default()
+    };
+    for pin in PINS {
+        let order = pin.order;
+        let vm = GmshKernel::new()
+            .mesh_to_volume(&cube, &options, order)
+            .unwrap_or_else(|e| panic!("{order:?} mesh_to_volume must succeed: {e:?}"));
+        let tet_indices = vm
+            .tet_indices()
+            .unwrap_or_else(|| panic!("{order:?} tet mesh must have tet_indices"));
+
+        assert_eq!(vm.vertices.len() / 3, pin.nodes, "{order:?} node count");
+        assert_eq!(
+            tet_indices.len(),
+            pin.tet_index_len,
+            "{order:?} tet_indices length"
+        );
+        assert_eq!(vm.nodes_per_element(), pin.stride, "{order:?} stride");
+        assert_eq!(
+            tet_indices.len() / vm.nodes_per_element(),
+            pin.elements,
+            "{order:?} element count"
+        );
+    }
 }
 
 /// Pin that `deterministic = true` (which sets `General.NumThreads = 1`)

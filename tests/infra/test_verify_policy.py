@@ -495,17 +495,18 @@ D3_FIELDS = (
     "sweep_ledger",
     "gui_feature_test_pass",
     "admission_exempt",
+    "harness_dep_info_check",
 )
 T, F = True, False
 D3_ROWS = {
     "task": ("debug", "nice -n 15 ionice -c 2 -n 7 ", F, "task", "exclude-eligible", [], T, F,
-             None, "release-sensitive", "selective", F, F, F, T, F),
+             None, "release-sensitive", "selective", F, F, F, T, F, F),
     "merge": ("both", "nice -n 5 ", T, "merge", "exclude-eligible", [], T, F,
-              None, "release-sensitive", "wholesale", T, T, F, T, T),
+              None, "release-sensitive", "wholesale", T, T, F, T, T, T),
     "offline": ("both", "nice -n 19 ionice -c3 ", F, "none", "only", ["release"], F, T,
-                "13h", "workspace", "selective", F, F, F, F, F),
+                "13h", "workspace", "selective", F, F, F, F, F, F),
     "background": ("both", "nice -n 19 ionice -c3 ", T, "task", "none", [], T, F,
-                   None, "release-sensitive", "wholesale", F, F, T, T, F),
+                   None, "release-sensitive", "wholesale", F, F, T, T, F, T),
 }
 D4_FIELDS = (
     "cargo_release_flag",

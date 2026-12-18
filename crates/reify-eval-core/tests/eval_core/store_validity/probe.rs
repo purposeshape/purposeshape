@@ -3,11 +3,12 @@
 //! the store.
 
 use reify_eval_core::{
-    Budget, Core, Demand, Event, Input, InputKey, Kind, Path, Request, RequestError, RequestId,
-    Snapshot,
+    Answer, Budget, Core, Demand, Event, Input, InputKey, Kind, Path, Request, RequestError,
+    RequestId, Snapshot,
 };
 
 use crate::sequences::seen::Seen;
+use crate::slow::Slow;
 use crate::toy;
 
 /// What a request for one path was told: its answer, or else the error
@@ -45,18 +46,23 @@ impl Work {
         let counters = core.counters();
         let runs = |(kind, _): &(_, toy::Register)| counters.body_runs(*kind);
         Self {
-            body_runs: toy::TOY_KINDS.iter().map(runs).sum(),
+            body_runs: toy::TOY_KINDS.iter().map(runs).sum::<u64>() + counters.body_runs(Slow::ID),
             solve_runs: counters.body_runs(toy::Solve::ID),
             store_lookups: counters.store_lookups(),
         }
     }
 }
 
-/// What `request` was told at `path` among `events`.
+/// What `request` was told at `path` among `events`, an intermediate
+/// answer left out (contract 9).
 fn told(events: Vec<Event>, request: RequestId, path: &Path) -> Told {
     let mut told = Told::Nothing;
     for event in events {
         match event {
+            Event::Answered {
+                answer: Answer::Intermediate(_),
+                ..
+            } => {}
             Event::Answered {
                 request: to,
                 path: at,

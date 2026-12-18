@@ -1,0 +1,1 @@
+structure def Rib { param th : Length = auto   constraint th >= 8mm   constraint th <= 20mm   minimize th }

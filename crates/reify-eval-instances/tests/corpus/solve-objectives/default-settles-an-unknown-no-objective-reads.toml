@@ -1,0 +1,32 @@
+tests = '''where the one objective a part uses chooses one of its unknowns and leaves another, tied to it by a constraint, with several equally good values, and no objective reads the second, the first is decided by the objective and the second by the default.'''
+rule = '''for `a.len`: "Several equally good candidates, where one unknown has the same value in all of them", dialog of 2026-12-13: Leo picked "Yes: wall is 2 mm". The option: "Judged unknown by unknown: an unknown with the same value in every equally good candidate is decided, and the others are not unique, with two candidates shown." With 2a, 2026-12-13, "Like a constraint (Recommended)": `Beam`'s `minimize len` is used for `a.len`. For `y`: 2c, 2026-12-14, "Only what no objective reads (Recommended)": "The default chooses an unknown only where no objective the solve uses reads it directly. ... A library part's objective never takes the default from an unknown it does not mention". Shown with it: "`Beam` with `minimize len` and an `Asm` whose `y` no objective reads: `len` = 10 mm and `y` = 5 mm". 3a, 2026-12-14, "By what fits (Recommended)".'''
+provenance = '''solve catalogue (docs/prds/solve-on-the-core.corpus.md), `default-settles-an-unknown-no-objective-reads`, from sitting Q6 "Model 6" (the same without `maximize y`); the objectives sheet, 2c, model 5. Was `use-site-objective-leaves-other-unknown-tied`. Turned into this file by the solve plan's leaf α (#11834). Rewritten by the solve plan's leaf α₂ (#12081).'''
+needs = ["counts", "measure", "reference", "objective", "solve-report", "real-search", "default-search"]
+answer_basis = '''RULED (both rows). `minimize len` gives `len` = 10 mm in every best candidate; the best are (10 mm, `y`) for every `y` from 0 mm to 10 mm. No used objective reads `y`, so the default chooses it with `len` held at 10 mm: the stretch is 0 mm to 10 mm, (0 + 10) / 2 = 5 (seat catalogue-tracer, Part 2, #25). `Asm.y`'s list: [GATE θ₁, point 19].'''
+note = '''Existing entry: none. The solve plan's leaf α₂ changed `Asm.y` from "not unique" to 5 mm (the catalogue's amendment of 2026-12-15, row 25, and its Last part C), widened `Asm.y`'s list, and pinned what settled each value and the part's ranks.'''
+options_not_picked = '''"No: wall has no value" (2026-12-13; unknowns chosen together are answered together): `a.len` no value too, the part not unique. 2c's "Everything left": 10 mm and 5 mm; "Nothing": `y` not unique (the objectives sheet, 2c table).'''
+candidates_line = { holds = "partly", text = '''partly. `Asm/auto[a.len]`: no: real-valued (`minimize len` at a bound); illustrative 10mm, 20mm. `Asm.y`: yes, by halving [GATE θ₁, point 19]: −1mm, 0mm, 5mm, 10mm, 21mm. With `len` held at 10 mm, −1 mm and 21 mm do not fit and every listed value between does; the verdict changes once between −1 mm and 0 mm and once between 10 mm and 21 mm. The list meets the rule. The written bound `y >= 0mm` ends the stretch though it lies below the range setting's lower edge for a length (1 µm): the range setting is where a search looks, never an end (specification 2.2, "Third").''' }
+
+[[candidates.unknown]]
+path = "Asm/auto[a.len]"
+values = ["10mm", "20mm"]
+
+[[candidates.unknown]]
+path = "Asm.y"
+values = ["-1mm", "0mm", "5mm", "10mm", "21mm"]
+by_halving = true
+
+[[expect]]
+path = "Asm.a.len"
+decision = { word = "decided", value = "10 mm", settled_by = { by = "objective", rank = 0, line = "minimize len" } }
+as_written = '''10 mm (decided; settled by `minimize len`, rank 0): it is 10 mm in every best candidate; with the searches, within the tolerance the search states'''
+
+[[expect]]
+path = "Asm.y"
+decision = { word = "decided", value = "5 mm", settled_by = { by = "default", stretch = { low = "0 mm", high = "10 mm" } } }
+as_written = '''5 mm (decided; settled by the default, stretch 0 mm to 10 mm, with `a.len` held at 10 mm); with the searches, within the tolerance the search states'''
+
+[[expect]]
+path = "Asm/solves"
+ranks = { part = ["Asm.a.len", "Asm.y"], ranks = [{ did = "narrowed", terms = [{ writer = "Asm.a", line = "minimize len", sense = "minimize" }] }] }
+as_written = '''Asm, ranks of the part {`a.len`, `y`}: rank 0: `minimize len`, writer `Asm.a`, narrowed'''

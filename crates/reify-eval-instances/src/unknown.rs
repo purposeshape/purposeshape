@@ -10,11 +10,14 @@
 //! reads its decision, below its instance's solve at its own step, and
 //! answers what a reader of a decision reads ([`Decision::cell_result`]):
 //! the decided value, or undefined because the solve found nothing. With
-//! no decision there, it is undefined, a read of nothing, of class other;
-//! where the solve is on a ring, so is the unknown, whose value the ring
-//! leaves undecided: it answers cycle, as each unknown of two solves inside
-//! each other's trials does whichever is asked first (contract section 8);
-//! where the solve failed otherwise, it is blocked by it (scenario S7).
+//! no decision there, it is undefined, a read of nothing, of class other.
+//! Its solve's own failure is the unknown's: where the solve is on a ring,
+//! so is the unknown, whose value the ring leaves undecided, and it answers
+//! cycle, as each unknown of two solves inside each other's trials does
+//! whichever is asked first (contract section 8); where the solve answered
+//! a solve's failure, blocked or not built yet, the unknown answers it
+//! (PRD solve-on-the-core 5.8). Any other failure of the solve, such as no
+//! kind supplied for it, blocks the unknown (scenario S7).
 //!
 //! An unknown holding a structure value declares the instance opened from
 //! it at `/open`, as a cell does ([`open::declaration`]).
@@ -48,7 +51,7 @@ impl Kind for UnknownKind {
             return answered;
         }
         let at = Ref::binding(DECISION);
-        match core_seam::optional_sharing_cycle::<Decision, _>(cx, &at).await {
+        match core_seam::optional_sharing_solve_failure::<Decision, _>(cx, &at).await {
             Ok(Some(decision)) => core_seam::value(decision.cell_result()),
             Ok(None) => core_seam::value(CellResult::new(
                 Value::Undef,
@@ -74,6 +77,11 @@ impl Kind for UnknownKind {
 
     fn steps(out: &CellResult) -> impl Iterator<Item = Step> {
         open::opens(&out.value).then(step_map::open).into_iter()
+    }
+
+    fn size(out: &CellResult) -> u64 {
+        let bytes = std::mem::size_of_val(out) + std::mem::size_of_val(out.diagnostics.as_slice());
+        u64::try_from(bytes).unwrap_or(u64::MAX)
     }
 }
 

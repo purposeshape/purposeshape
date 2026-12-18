@@ -9,7 +9,10 @@
 //! - P8, work follows the change, for a finished parent: an `Open` that
 //!   inherits from a source while the core is known idle and every live
 //!   request has been told all it demands, followed at once by a run,
-//!   resolves no more paths than `meaning::Rework::bound`.
+//!   resolves no more paths than `meaning::Rework::bound`. A path the
+//!   source's request was told pending at is not kept there, and a step
+//!   that met a transient fault is not judged: the run that met it, and
+//!   each reader waiting on it, run again where asked (contract 9).
 //! - Nothing read changed, nothing done: on such a step, where the source's
 //!   live demands keep each path the new demand names and nothing it
 //!   reaches read anything that changed, no path is resolved, no body runs
@@ -52,7 +55,8 @@ pub struct WorkCheck {
 
 /// An `Open` that inherited: its request and what it asked, the snapshot
 /// it is on and the one it inherited from, what the live requests there
-/// demanded, and the core's work before it.
+/// demanded and were not told pending, and the core's work and the faults
+/// spent before it.
 #[derive(Clone)]
 struct Inherited {
     request: RequestNo,
@@ -61,6 +65,7 @@ struct Inherited {
     from: SnapshotNo,
     kept_by: BTreeSet<ModelPath>,
     before: toy::Work,
+    faults_spent: u64,
 }
 
 impl WorkCheck {
@@ -162,7 +167,8 @@ impl WorkCheck {
 
 impl Inherited {
     /// The `Open` as an account holds it, its work before it as the work
-    /// done since.
+    /// done since, and the faults spent before it as whether one was spent
+    /// since, which is all P8 reads of them.
     fn account(&self, driver: &Driver, names: &Names) -> InheritedAccount {
         let Inherited {
             request,
@@ -171,6 +177,7 @@ impl Inherited {
             from,
             kept_by,
             before,
+            faults_spent,
         } = self;
         InheritedAccount {
             request: names.request(*request),
@@ -179,6 +186,7 @@ impl Inherited {
             from: names.snapshot(*from),
             kept_by: kept_by.clone(),
             spent: Spent::since(driver, before),
+            fault_spent_since: driver.counts().faults_spent > *faults_spent,
         }
     }
 }
@@ -200,6 +208,7 @@ struct InheritedAccount {
     from: SnapshotName,
     kept_by: BTreeSet<ModelPath>,
     spent: Spent,
+    fault_spent_since: bool,
 }
 
 /// The `Open` `played` made, if it inherited.
@@ -211,7 +220,10 @@ fn inherited_in(played: &Played, driver: &Driver) -> Option<Inherited> {
     let from = opened.inherited_from?;
     let family = driver.family();
     let on_source = played.live.iter().filter(|live| live.on == from);
-    let kept_by = on_source.flat_map(|live| family.paths(live.asks));
+    let kept_by = on_source.flat_map(|live| {
+        let demanded = family.paths(live.asks).iter();
+        demanded.filter(|path| !live.pending.contains(*path))
+    });
     Some(Inherited {
         request: opened.request,
         asks: driver.request(opened.request).asks,
@@ -219,6 +231,7 @@ fn inherited_in(played: &Played, driver: &Driver) -> Option<Inherited> {
         from,
         kept_by: kept_by.cloned().collect(),
         before: played.before.work.clone(),
+        faults_spent: played.before.faults_spent,
     })
 }
 
@@ -232,8 +245,15 @@ struct Judging<'a, 'f> {
 
 impl Judging<'_, '_> {
     /// P8 and nothing done over the run `run`, the last of `steps`, which
-    /// followed at once `opened`.
+    /// followed at once `opened`, unless a transient fault was spent from
+    /// the open to the rest. The skip is conservative, losing a judgment
+    /// where the section that spent it failed no run: P8 also judges
+    /// sessions whose runs are not logged, so it cannot read the run log's
+    /// failures outside the inputs.
     fn reworked(&mut self, opened: &Inherited, run: &Played, steps: &[Step]) -> Result<(), Fault> {
+        if run.after.faults_spent > opened.faults_spent {
+            return Ok(());
+        }
         let family = self.driver.family();
         let (source, edited) = (
             self.driver.inputs(opened.from),

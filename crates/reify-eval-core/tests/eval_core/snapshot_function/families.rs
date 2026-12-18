@@ -9,8 +9,9 @@ use reify_eval_core::{Kind, KindId};
 use super::family::{Demand, Design, Edit, EditId, Family, OneComputation, Rule, Sort};
 use crate::sequences::design::{
     Bind, Decl, Inputs, Key, ModelPath, Part, Val, bound, call, call_step, calls_value, cell,
-    declaration, declarer, depth_limit, divided, flag, index, input, inputs, int, measure, members,
-    named, path, picker, probe, problem, root, scope, shape, site, solve, solved_int, step, when,
+    children_limit, declaration, declarer, depth_limit, divided, flag, index, input, inputs, int,
+    measure, members, named, passed, path, picker, probe, problem, root, scope, shape, site, slow,
+    solve, solved_int, step, when,
 };
 use crate::toy::{Cell, Scope, Shape, Solve, Solved};
 
@@ -195,7 +196,9 @@ pub fn a_reader_deferred_behind_an_earlier_read() -> Family {
 /// Each of s and m runs a section on the toy kernel, so a turn leaves the
 /// request for m on a running section: an entry the source was answering
 /// again when its child was made; a demand replaced and a request ended
-/// against a running section.
+/// against a running section. Where only [s] was asked before an edit of
+/// side, a request for [m] there asks for a node no request asked before,
+/// which reads s while the new snapshot's walk is still to confirm it.
 pub fn a_measure_over_a_shape() -> Family {
     let mut design = top(members([
         (step("s"), shape(input("side"))),
@@ -206,7 +209,11 @@ pub fn a_measure_over_a_shape() -> Family {
         name: "a measure over a shape",
         inputs: design,
         edits: vec![set("side := 2", "side", 2), set("u := 1", "u", 1)],
-        demands: vec![demand("[m]", &["m"]), demand("[]", &[])],
+        demands: vec![
+            demand("[m]", &["m"]),
+            demand("[]", &[]),
+            demand("[s]", &["s"]),
+        ],
         compared: compared(&["s", "m"]),
         design: Design::Plain,
         one_computation: Vec::new(),
@@ -223,12 +230,22 @@ fn set_depth(label: &'static str, depth: u64) -> Edit {
     }
 }
 
+/// The edit setting the children setting to `children`.
+fn set_children(label: &'static str, children: u64) -> Edit {
+    Edit {
+        label,
+        changes: vec![(children_limit(), Some(bound(children)))],
+    }
+}
+
 /// `top { g { t = cell[t0] }, q = cell[g/t] }`, t0 = 4, under a depth
 /// setting of 1, where g/t is too deep and q is blocked by it; nothing
 /// reads u. An edit of the setting removes from what a new snapshot
 /// inherits each entry whose check comes out otherwise, and leaves its
 /// readers dirty with no input of theirs changed. At depth 3, q and g/t
-/// are twins. Not plain.
+/// are twins. Under a children setting of 1, top, which declares two
+/// members, fails; under 2 it does not, so an edit between the two, either
+/// way, changes top's check. Not plain.
 pub fn a_cell_past_a_depth_setting() -> Family {
     let mut design = top(members([
         (step("g"), scope("g.members")),
@@ -253,6 +270,8 @@ pub fn a_cell_past_a_depth_setting() -> Family {
             set_depth("depth := 2", 2),
             set_depth("depth := 1", 1),
             set("u := 1", "u", 1),
+            set_children("children := 1", 1),
+            set_children("children := 2", 2),
         ],
         demands: vec![demand("[q]", &["q"])],
         compared,
@@ -457,6 +476,201 @@ fn removed(label: &'static str, name: &str) -> Edit {
     Edit {
         label,
         changes: vec![(named(name), None)],
+    }
+}
+
+/// `top { q = call([i], q.calls), r = call([q's child], r.calls) }`, i =
+/// 1, each declaring one child at site 1: q's a cell given q's sum, r's a
+/// cell given r's sum plus 100. So q's child is 1 and q is 2, r's child is
+/// 101 and r is 102; i := 2 makes them 2, 4, 102 and 104. Nothing reads u.
+/// An edit of i answers q again with another record of children, which
+/// makes q's child dirty, and the walk decides it for its kept readers: q,
+/// its declarer, and r, which declared a child at the same step and is not
+/// its declarer. Not plain.
+pub fn a_call_reading_another_call_s_child() -> Family {
+    let q_child = child_of("q");
+    let r = call(
+        [declarer([step("q"), call_step(&[1], None)])],
+        input("r.calls"),
+    );
+    let mut design = top(members([
+        (step("q"), call([input("i")], input("q.calls"))),
+        (step("r"), r),
+    ]));
+    design.extend([
+        (
+            named("q.calls"),
+            calls_value([site(&[1], false, 0, cell([]))]),
+        ),
+        (
+            named("r.calls"),
+            calls_value([site(&[1], false, 100, cell([]))]),
+        ),
+        (named("i"), int(1)),
+    ]);
+    let mut compared = compared(&["q", "r"]);
+    compared.extend([q_child.clone(), child_of("r")]);
+    Family {
+        name: "a call reading another call's child",
+        inputs: design,
+        edits: vec![
+            set("i := 2", "i", 2),
+            set("i := 1", "i", 1),
+            set("u := 1", "u", 1),
+        ],
+        demands: vec![
+            demand("[r]", &["r"]),
+            Demand {
+                label: "[q's child]",
+                paths: vec![q_child],
+            },
+        ],
+        compared,
+        design: Design::NotPlain,
+        one_computation: Vec::new(),
+        asserted: asserting(&[Rule::R1, Rule::R5]),
+        solve_runs: BTreeMap::new(),
+    }
+}
+
+/// `top { c = call([i], c.calls), r = cell[c] }`, i = 1, c declaring a
+/// child at each of sites 1, 2 and 3, a cell given c's sum; so each child
+/// is 1, c is 4 and r is 4, and i := 2 doubles them. Under a children
+/// setting of 2, c, whose run declares three children, fails and r is
+/// blocked by it, while top, declaring two members, does not fail; under
+/// 3 neither fails. An edit of the setting changes c's check and so its
+/// answer, and r, which reads c's content, must be made dirty by it. Not
+/// plain.
+pub fn a_call_past_a_children_setting_and_its_reader() -> Family {
+    let sites = [1, 2, 3].map(|at| site(&[at], false, 0, cell([])));
+    let mut design = top(members([
+        (step("c"), call([input("i")], input("c.calls"))),
+        (step("r"), cell([declarer([step("c")])])),
+    ]));
+    design.extend([(named("c.calls"), calls_value(sites)), (named("i"), int(1))]);
+    Family {
+        name: "a call past a children setting, and its reader",
+        inputs: design,
+        edits: vec![
+            set_children("children := 2", 2),
+            set_children("children := 3", 3),
+            set("i := 2", "i", 2),
+        ],
+        demands: vec![demand("[r]", &["r"]), demand("[c]", &["c"])],
+        compared: compared(&["c", "r"]),
+        design: Design::NotPlain,
+        one_computation: Vec::new(),
+        asserted: asserting(&[Rule::R1, Rule::R5]),
+        solve_runs: BTreeMap::new(),
+    }
+}
+
+/// `top { call = call([x], calls) while on, r = cell[call, call's
+/// grandchild] }`, x = 2: while on, the call declares at site 1 a call
+/// given its sum less 2, which declares at its own site 1 a cell given its
+/// sum. r keeps the grandchild, and only the call keeps its child, so the
+/// call answered again while off drops the child from the index before the
+/// walk could make it dirty: r back-reads the grandchild's declaration
+/// through it, and must be made dirty when it leaves the index unconfirmed.
+/// After the store-validity family of the same name. Not plain.
+pub fn a_grandchild_under_a_call_declaring_its_child_only_when_on() -> Family {
+    let child = call_step(&[1], None);
+    let grandchild = path("top", [step("call"), child.clone(), child.clone()]);
+    let middle = call([], input("inner"));
+    let r = cell([
+        declarer([step("call")]),
+        declarer([step("call"), child.clone(), child]),
+    ]);
+    let mut design = top(members([
+        (
+            step("call"),
+            when(call([input("x")], input("calls")), input("on")),
+        ),
+        (step("r"), r),
+    ]));
+    design.extend([
+        (named("calls"), calls_value([site(&[1], false, -2, middle)])),
+        (
+            named("inner"),
+            calls_value([site(&[1], false, 0, cell([]))]),
+        ),
+        (named("x"), int(2)),
+        (named("on"), flag(true)),
+    ]);
+    let mut compared = compared(&["call", "r"]);
+    compared.extend([child_of("call"), grandchild]);
+    Family {
+        name: "a grandchild under a call declaring its child only when on",
+        inputs: design,
+        edits: vec![
+            set_flag("on := false", "on", false),
+            set_flag("on := true", "on", true),
+            set("u := 1", "u", 1),
+        ],
+        demands: vec![demand("[r]", &["r"]), demand("[call]", &["call"])],
+        compared,
+        design: Design::NotPlain,
+        one_computation: Vec::new(),
+        asserted: asserting(&[Rule::R1, Rule::R5]),
+        solve_runs: BTreeMap::new(),
+    }
+}
+
+/// The members of top: g, a scope that also binds b to the input `b`,
+/// which its scope reads nothing of.
+fn a_scope_binding_b_to(b: &str) -> Val {
+    let mut g = scope("g.members");
+    g.bindings.insert(String::from("b"), input(b));
+    members([(step("g"), g)])
+}
+
+/// The edit re-pointing g's binding b to the input `b`.
+fn b_names(label: &'static str, b: &str) -> Edit {
+    Edit {
+        label,
+        changes: vec![(named("top.members"), Some(a_scope_binding_b_to(b)))],
+    }
+}
+
+/// `top { g { m = cell[g's b] } }`, g binding b to five = 5, with seven =
+/// 7; nothing reads u. Re-pointing b answers g alike, its members as they
+/// were, with another declaration, which m reads only through its passed
+/// binding: a back read that keeps nothing, and nothing else m reads
+/// changes. Only the declaration's change, carried to m's back read, makes
+/// m dirty, and m answers 7.
+pub fn a_member_reading_through_its_scope_s_binding() -> Family {
+    let mut design = top(a_scope_binding_b_to("five"));
+    design.extend([
+        (
+            named("g.members"),
+            members([(step("m"), cell([passed("b", [])]))]),
+        ),
+        (named("five"), int(5)),
+        (named("seven"), int(7)),
+    ]);
+    let g_m = path("top", [step("g"), step("m")]);
+    let mut compared = compared(&["g"]);
+    compared.push(g_m.clone());
+    Family {
+        name: "a member reading through its scope's binding",
+        inputs: design,
+        edits: vec![
+            b_names("b := seven", "seven"),
+            b_names("b := five", "five"),
+            set("u := 1", "u", 1),
+        ],
+        demands: vec![
+            Demand {
+                label: "[g/m]",
+                paths: vec![g_m],
+            },
+            demand("[g]", &["g"]),
+        ],
+        compared,
+        design: Design::Plain,
+        one_computation: Vec::new(),
+        asserted: asserting(&R0_TO_R5),
+        solve_runs: BTreeMap::new(),
     }
 }
 
@@ -694,6 +908,110 @@ pub fn twins_asked_reader_first() -> Family {
         design: Design::Plain,
         one_computation: vec![cells_together(&["q0", "q"])],
         asserted: asserting(&R0_TO_R5),
+        solve_runs: BTreeMap::new(),
+    }
+}
+
+/// `top { s = solve(t; c), t = solved_int(s), g { d = cell[g's tt] },
+/// c = cell[g/d, k] }`, g binding tt to t, k = -1: in each trial g/d
+/// reads the supposed t two steps below the root, and c holds at 0 or
+/// more, so with no depth setting s tries t at 0 to 3 and t is 1. Under a
+/// depth setting of 1, g/d is too deep in every trial, c is blocked and s
+/// finds nothing; under 2 it is within it again. A node answered in a
+/// view is checked against the settings its view reads as inputs, so an
+/// edit of the setting must re-check s though no read of its own changed
+/// (contract 6, 7.6). Not plain.
+pub fn a_solve_whose_trials_read_a_member_past_a_depth_setting() -> Family {
+    let mut g = scope("g.members");
+    g.bindings.insert(String::from("tt"), sibling("t"));
+    let mut design = top(members([
+        (
+            step("s"),
+            solve(input("problem"), [sibling("t")], [sibling("c")]),
+        ),
+        (step("t"), solved_int(sibling("s"), 0)),
+        (step("g"), g),
+        (
+            step("c"),
+            cell([declarer([step("g"), step("d")]), input("k")]),
+        ),
+    ]));
+    design.extend([
+        (
+            named("g.members"),
+            members([(step("d"), cell([passed("tt", [])]))]),
+        ),
+        (named("problem"), ints(&[0, 1, 2, 3], 1)),
+        (named("k"), int(-1)),
+    ]);
+    Family {
+        name: "a solve whose trials read a member past a depth setting",
+        inputs: design,
+        edits: vec![
+            set_depth("depth := 1", 1),
+            set_depth("depth := 2", 2),
+            set("k := -2", "k", -2),
+        ],
+        demands: vec![demand("[s]", &["s"]), demand("[t]", &["t"])],
+        compared: compared(&["s", "t", "c"]),
+        design: Design::NotPlain,
+        one_computation: Vec::new(),
+        asserted: asserting(&[Rule::R1, Rule::R5]),
+        solve_runs: BTreeMap::new(),
+    }
+}
+
+/// `top { s1 = solve(u1; c1), u1 = solved_int(s1), c1 = cell[u2, u1, k1],
+/// s2 = solve(u2; c2), u2 = solved_int(s2), c2 = cell[u2, k2, g, u1] }`,
+/// each solve over 0 to 3, k1 = -3 and k2 = -2, g absent. c2 stops at g,
+/// so s2 tries u2 alone and u2 is 2; s1's trials read u2 outside their
+/// view, from s2's answer in the snapshot, and u1 is 1. While g is present
+/// c2 reads u1 too, so each solve's trials read the other's unknown: the
+/// two solves are a ring of waits that holds the lookups of trials, which
+/// answers "cycle", and each unknown is blocked by its solve. Not plain.
+pub fn two_solves_on_a_ring_while_g_is_present() -> Family {
+    let mut design = top(members([
+        (
+            step("s1"),
+            solve(input("problem"), [sibling("u1")], [sibling("c1")]),
+        ),
+        (step("u1"), solved_int(sibling("s1"), 0)),
+        (
+            step("c1"),
+            cell([sibling("u2"), sibling("u1"), input("k1")]),
+        ),
+        (
+            step("s2"),
+            solve(input("problem"), [sibling("u2")], [sibling("c2")]),
+        ),
+        (step("u2"), solved_int(sibling("s2"), 0)),
+        (
+            step("c2"),
+            cell([sibling("u2"), input("k2"), input("g"), sibling("u1")]),
+        ),
+    ]));
+    design.extend([
+        (named("problem"), ints(&[0, 1, 2, 3], 1)),
+        (named("k1"), int(-3)),
+        (named("k2"), int(-2)),
+    ]);
+    Family {
+        name: "two solves on a ring while g is present",
+        inputs: design,
+        edits: vec![
+            set("g := 0", "g", 0),
+            removed("g removed", "g"),
+            set("k2 := -1", "k2", -1),
+        ],
+        demands: vec![
+            demand("[u1]", &["u1"]),
+            demand("[u2]", &["u2"]),
+            demand("[u1, u2]", &["u1", "u2"]),
+        ],
+        compared: compared(&["s1", "u1", "c1", "s2", "u2", "c2"]),
+        design: Design::NotPlain,
+        one_computation: Vec::new(),
+        asserted: asserting(&[Rule::R1, Rule::R5]),
         solve_runs: BTreeMap::new(),
     }
 }
@@ -1011,5 +1329,39 @@ mod tests {
         let answers = [w, c, m];
         assert_eq!(answers, [Seen::Int(2), Seen::Int(10), Seen::Int(8)]);
         assert_eq!(b, Seen::Shape { volume: 8 });
+    }
+}
+
+/// `top { p = slow(n), r = cell[p] }`, n = 420; nothing reads u. p reports
+/// progress, publishes its estimate as a partial result and does its last
+/// step in a section on the toy kernel, so a turn leaves r shown
+/// intermediate, from a display run of r's body, until p is final
+/// (contract 9). Its walks judge final answers as every other family's,
+/// and an intermediate answer is recorded apart. A display run completes
+/// or gives up without filing, and it is never a body run: the core counts
+/// it apart (as Leo ruled choice 6, esc-10574-4, "Own counter
+/// (Recommended)"), and the run checks take it out of the run log, which
+/// it passes through (`runs::KindRuns`). So every rule from R0 to R6 is
+/// asserted, as on the other families.
+pub fn a_slow_node_read_by_a_cell() -> Family {
+    let mut design = top(members([
+        (step("p"), slow(input("n"))),
+        (step("r"), cell([declarer([step("p")])])),
+    ]));
+    design.extend([(named("n"), int(420))]);
+    Family {
+        name: "a slow node read by a cell",
+        inputs: design,
+        edits: vec![set("n := 300", "n", 300), set("u := 1", "u", 1)],
+        demands: vec![
+            demand("[r]", &["r"]),
+            demand("[p]", &["p"]),
+            demand("[]", &[]),
+        ],
+        compared: compared(&["p", "r"]),
+        design: Design::Plain,
+        one_computation: Vec::new(),
+        asserted: asserting(&R0_TO_R6),
+        solve_runs: BTreeMap::new(),
     }
 }

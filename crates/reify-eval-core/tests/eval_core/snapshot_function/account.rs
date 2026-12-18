@@ -30,18 +30,25 @@ pub struct Account {
 
 impl Account {
     /// The account of the session `driver` plays, judged by `work` and
-    /// `runs`; none while a section may be running on a plain design, whose
-    /// boxes the checks read: which of them the kernel has made by then is
-    /// how far its thread has got, not the session's history.
+    /// `runs`. None while a section may be running on a plain design, whose
+    /// boxes the checks read, or while the kernel's thread may change what
+    /// the driver's account holds (`Driver::kernel_thread_may_change_the_account`):
+    /// what it holds by then is how far that thread has got, not the
+    /// session's history. None too where the run checks have none.
     pub fn of(driver: &Driver, work: &WorkCheck, runs: &RunsCheck) -> Option<Self> {
-        if driver.family().design.is_plain() && driver.sections_may_run() {
+        let boxes_may_be_made = driver.family().design.is_plain() && driver.sections_may_run();
+        if boxes_may_be_made || driver.kernel_thread_may_change_the_account() {
             return None;
         }
         let names = Names::of(driver);
+        let runs = match driver.logs_runs() {
+            true => Some(runs.account(driver, &names)?),
+            false => None,
+        };
         Some(Self {
             driver: driver.account(&names),
             work: work.account(driver, &names),
-            runs: runs.account(driver, &names),
+            runs,
         })
     }
 

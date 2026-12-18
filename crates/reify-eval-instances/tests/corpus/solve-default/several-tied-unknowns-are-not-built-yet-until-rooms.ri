@@ -1,0 +1,17 @@
+structure def Holes  { param a : Length = auto   param b : Length = auto   param c : Length = auto
+                       constraint a >= 0mm   constraint a <= b   constraint b <= c   constraint c <= 40mm }
+structure def Corner { param x : Length = auto   param y : Length = auto
+                       constraint x > 0mm   constraint y > 0mm   constraint x + y < 100mm }
+structure def Rail   { param u : Length = auto   param v : Length = auto
+                       constraint u >= 0mm   constraint u <= 1000mm   constraint v >= 0mm   constraint v <= 2mm   constraint v <= u / 400 }
+structure def Sleeve { param u : Length = auto   param v : Length = auto
+                       constraint u >= 0mm   constraint u <= 20mm   constraint v >= 0mm   constraint v <= 20mm
+                       constraint u - v <= 1mm   constraint v - u <= 1mm }
+structure def Lever  { param swing : Angle = auto   param slot : Length = auto
+                       constraint swing >= 0.2rad   constraint swing <= 1.2rad
+                       constraint slot >= 20mm   constraint slot <= 100mm
+                       constraint 50mm * (swing / 1rad) + 10mm <= slot }
+structure def Pair   { param u : Length = auto   param v : Length = auto
+                       constraint u == v + 2mm   constraint u >= 0mm   constraint u <= 10mm   constraint v >= 0mm   constraint v <= 4mm }
+structure def PlateW { param t : Length = auto   param w : Length = auto
+                       constraint w == 2 * t   constraint t >= 3mm   constraint t <= 9mm }

@@ -2,10 +2,13 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use reify_core::{
     ConstraintNodeId, ContentHash, Diagnostic, DiagnosticCode, DiagnosticLabel, DimensionVector,
-    KernelId, RealizationNodeId, SourceSpan, Type, ValueCellId,
+    FIELD_ENTITY_PREFIX, KernelId, RealizationNodeId, SourceSpan, Type, ValueCellId,
 };
-use reify_ir::{CompiledExpr, ConstraintDomain, ObjectiveSet, ReflectiveQueryKind};
+use reify_ir::{
+    CompiledExpr, ConstraintDomain, ObjectiveSet, ReflectiveQueryKind, Value, ValueMap,
+};
 
+use crate::conformance::ObligationProvenance;
 use crate::port_path::PortPath;
 
 pub use reify_ir::{CompiledFnBody, CompiledFunction};
@@ -231,6 +234,8 @@ pub enum CompiledFieldSource {
     Composed { expr: CompiledExpr },
     /// Imported field: externally-sourced field data (e.g. OpenVDB file).
     Imported {
+        /// Absolute, resolved against the declaring `.ri` file's directory,
+        /// when the module was compiled from a file; otherwise as written.
         path: Option<String>,
         format: Option<String>,
         grid: Option<String>,
@@ -248,6 +253,21 @@ pub struct CompiledField {
     pub content_hash: ContentHash,
     /// Compiled annotations carried over from the parsed declaration.
     pub annotations: Vec<reify_ir::Annotation>,
+}
+
+impl CompiledField {
+    /// The id and type the field's bare name compiles to in an entity's
+    /// scope: a cell of no entity of its own (`FIELD_ENTITY_PREFIX`), typed
+    /// as a field from its domain to its codomain.
+    pub fn scope_binding(&self) -> (ValueCellId, Type) {
+        (
+            ValueCellId::new(FIELD_ENTITY_PREFIX, &self.name),
+            Type::Field {
+                domain: Box::new(self.domain_type.clone()),
+                codomain: Box::new(self.codomain_type.clone()),
+            },
+        )
+    }
 }
 
 /// A compiled purpose parameter — binds an entity reference.
@@ -824,12 +844,26 @@ impl TopologyTemplate {
         self.value_cells.iter().chain(self.guarded_member_decls())
     }
 
+    /// The template's value cells that are live under the guard values in
+    /// `values`: `value_cells`, then for each guarded group the members of the
+    /// arm its guard cell's value selects (see
+    /// [`CompiledGuardedGroup::guard_expr`]). Port members are not included.
+    pub fn active_value_cells<'a>(
+        &'a self,
+        values: &ValueMap,
+    ) -> impl Iterator<Item = &'a ValueCellDecl> {
+        let selected = self.guarded_groups.iter().flat_map(move |group| {
+            GuardArm::selected_by(values.get(&group.guard_value_cell))
+                .map_or(&[][..], |arm| group.arm_members(arm))
+        });
+        self.value_cells.iter().chain(selected)
+    }
+
     /// Every constraint of the template, each with the guard it is conditional
     /// on: the top-level `constraints` (unguarded), then for each guarded group
     /// its `constraints` ([`GuardArm::Where`]) and `else_constraints`
     /// ([`GuardArm::Else`]). Port constraints (`ports[].constraints`) are not
     /// included.
-    // G-allow: consumed by S27 ζ #8771 (guard-aware fea-not-evaluated hint); exercised by guard_compilation.rs
     pub fn all_constraints(&self) -> impl Iterator<Item = TemplateConstraint<'_>> {
         let top_level = self
             .constraints
@@ -923,6 +957,8 @@ pub(crate) struct PreludeRegistries<'r, 't> {
     /// Each imported trait's defining-module enum names, by trait name, which
     /// that trait's default code may spell.
     pub(crate) trait_home_enums: &'r HashMap<String, HashSet<String>>,
+    /// Where a shadowed trait-obligation name comes from, for conformance's error.
+    pub(crate) obligation_provenance: &'r ObligationProvenance<'r>,
 }
 
 /// Resolve a **sub-target** template by name: module-local first, stdlib
@@ -1259,6 +1295,18 @@ pub enum GuardArm {
     Else,
 }
 
+impl GuardArm {
+    /// The arm a guard value selects: `true` selects `Where`, `false` selects
+    /// `Else`, and any other value, or none, selects neither.
+    fn selected_by(guard_value: Option<&Value>) -> Option<GuardArm> {
+        match guard_value {
+            Some(Value::Bool(true)) => Some(GuardArm::Where),
+            Some(Value::Bool(false)) => Some(GuardArm::Else),
+            _ => None,
+        }
+    }
+}
+
 /// The guard a guarded-group constraint is conditional on.
 #[derive(Debug, Clone, Copy)]
 pub struct ConstraintGuard<'a> {
@@ -1278,6 +1326,13 @@ impl CompiledGuardedGroup {
     /// The declared members of both branches: `members`, then `else_members`.
     pub fn member_decls(&self) -> impl Iterator<Item = &ValueCellDecl> {
         self.members.iter().chain(&self.else_members)
+    }
+
+    fn arm_members(&self, arm: GuardArm) -> &[ValueCellDecl] {
+        match arm {
+            GuardArm::Where => &self.members,
+            GuardArm::Else => &self.else_members,
+        }
     }
 
     /// Every cell this group owns, in contribution order: the guard cell,
@@ -1735,6 +1790,9 @@ pub enum ModifyKind {
     Shell,
     Draft,
     Thicken,
+    /// `thicken_asymmetric(surface, above, below)`; lowers to
+    /// `reify_ir::GeometryOp::ThickenAsymmetric`, whose doc holds the rationale.
+    ThickenAsymmetric,
     ZoneSlab,
     OffsetSolid,
     /// Offset a surface along its normal by a scalar distance
@@ -1768,6 +1826,7 @@ impl std::fmt::Display for ModifyKind {
             ModifyKind::Shell => f.write_str("shell"),
             ModifyKind::Draft => f.write_str("draft"),
             ModifyKind::Thicken => f.write_str("thicken"),
+            ModifyKind::ThickenAsymmetric => f.write_str("thicken_asymmetric"),
             ModifyKind::ZoneSlab => f.write_str("zone_slab"),
             ModifyKind::OffsetSolid => f.write_str("offset_solid"),
             ModifyKind::OffsetSurface => f.write_str("offset_surface"),
@@ -2085,7 +2144,7 @@ pub struct CompiledConstraintParam {
     pub default: Option<reify_ast::Expr>,
     pub span: SourceSpan,
     /// Resolved declared parameter type, populated by `compile_constraint_def`
-    /// via `resolve_type_expr_with_aliases`. `None` when the parameter has no
+    /// via `resolve_type_expr`. `None` when the parameter has no
     /// type annotation or when type resolution fails (typo already diagnosed).
     /// `Type::Error` is NEVER stored here — use `None` instead, so
     /// `constraint_arg_type_conforms`'s anti-cascade guard (which checks for
@@ -2261,6 +2320,7 @@ mod kind_display_tests {
             (ModifyKind::Shell, "shell"),
             (ModifyKind::Draft, "draft"),
             (ModifyKind::Thicken, "thicken"),
+            (ModifyKind::ThickenAsymmetric, "thicken_asymmetric"),
             (ModifyKind::ZoneSlab, "zone_slab"),
             (ModifyKind::OffsetSolid, "offset_solid"),
             (ModifyKind::OffsetSurface, "offset_surface"),

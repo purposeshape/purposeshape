@@ -5,7 +5,7 @@
 //!   `cargo test -p reify-audit p2::tests`
 //!
 //! The body is wrapped in `mod p2 { mod tests { ... } }` so each test's
-//! path becomes `p2::tests::<name>` — matching the p5.rs convention.
+//! path becomes `p2::tests::<name>` — matching the `tests/p5_*.rs` convention.
 //!
 //! All tests use in-memory rusqlite + MockGitOps so they remain hermetic
 //! (P2 issues zero SQL; the in-memory connection satisfies AuditContext.conn

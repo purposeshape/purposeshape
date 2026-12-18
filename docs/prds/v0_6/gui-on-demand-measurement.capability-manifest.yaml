@@ -62,14 +62,18 @@ tasks:
       refinement — all unrelated. The only references to a repr-tolerance refine loop
       are two forward-looking docstrings in crates/reify-eval/src/tolerance_combine.rs
       naming #6171/#6168. D2''s flag split therefore introduces the gate BEFORE the
-      loop exists, which is exactly the ordering D2 rules for.'
+      loop exists, which is exactly the ordering D2 rules for. Demoted to manual 2026-12-16
+      (#12056).'
     verdict: PASS
     delivered_check:
-      kind: grep
-      pattern: '#6171'
-      paths:
-      - crates/reify-eval/src/tolerance_combine.rs
-      expect: present
+      kind: manual
+      reason: 'premise row, not a delivery check — the `#6171` grep already matched at main via
+        two forward-looking docstrings in tolerance_combine.rs, so it gated nothing (polarity
+        code vacuous_present), the same vacuity the sibling row inert-refine-flag-carries-a-ptodo-cite
+        names. Check-surface λ #9019 moves those docstrings into crates/reify-eval/src/representation_within.rs,
+        after which the grep would have gated its dependents forever. The "genuinely absent"
+        claim is a dated decompose observation (2026-08-26), which no grep can hold. Dropped
+        from the #6740 and #6898 task records on 2026-12-16 by #12056 (esc-9019-1).'
   - name: inert-refine-flag-carries-a-ptodo-cite
     binding: 'G7 / INV-SF-5 placeholders-owned-and-loud. The refine flag ships INERT
       (no loop consumes it until #6171 lands), which is a placeholder surface under

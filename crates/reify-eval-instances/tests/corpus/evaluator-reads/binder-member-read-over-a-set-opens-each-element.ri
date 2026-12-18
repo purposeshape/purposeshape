@@ -1,0 +1,9 @@
+structure def Plate {
+    param t : Length
+    pub let area = t * 10mm
+}
+structure def Asm {
+    let ps = set{Plate(t: 1mm), Plate(t: 2mm)}
+    let some = exists p in ps: p.area > 15mm^2
+    let all = forall p in ps: p.area > 15mm^2
+}

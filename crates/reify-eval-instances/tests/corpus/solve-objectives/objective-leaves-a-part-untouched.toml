@@ -1,0 +1,32 @@
+tests = '''in a definition whose objective no term of which one part's unknowns can affect, that part is compared by the default, while the part the objective reaches is compared by it.'''
+rule = '''objectives rulings, 2a, 2026-12-13, "Like a constraint (Recommended)": "An objective inside the owner is used for every unknown of the owner that can affect it" (`w` cannot affect `minimize t`, so it is not used for `w`); 2c, 2026-12-14, "Only what no objective reads (Recommended)": "The default chooses an unknown only where no objective the solve uses reads it directly"; 3a, 2026-12-14, "By what fits (Recommended)". The split into two parts follows from 2026-12-13, "Yes: post is 2 mm (Recommended)" ("a term ties together only the unknowns that can affect it").'''
+provenance = '''solve catalogue (docs/prds/solve-on-the-core.corpus.md), `objective-leaves-a-part-untouched`, from specification 2.2, "Second" (which names this entry). The source is the plan session's. Turned into this file by the solve plan's leaf α (#11834). Rewritten by the solve plan's leaf α₂ (#12081).'''
+needs = ["counts", "measure", "reference", "objective", "solve-report", "real-search", "default-search"]
+answer_basis = '''FOLLOWS (both rows; `w` is no longer PROPOSED: 2c settles it). `t`: `minimize t` over 3 mm to 12 mm, 3 mm. `w`: the stretch 1 mm to 5 mm, (1 + 5) / 2 = 3 (seat catalogue-tracer, Part 2, #32). `S.w`'s list: [GATE θ₁, point 19].'''
+note = '''Existing entry: none. The solve plan's leaf α₂ wrote what settled each value in place of the retired `terms`, pinned the ranks of the part {`t`}, and widened `S.w`'s list (Last part C). The row "S, ranks of the part {`w`}: none" has no form (a `ranks` row pins at least one rank) and is kept in the `as_written` of the ranks row.'''
+options_not_picked = '''Under the other reading (the owner's objective is used for every part of the owner, whatever it reads, which 2a's "that can affect it" excludes): `w` would be compared by `minimize t`, which every `w` from 1 mm to 5 mm leaves equal; even then 2c gives 3 mm, since `minimize t` does not read `w`. Under 2c's "Nothing" (not picked): `w` not unique.'''
+candidates_line = { holds = "partly", text = '''partly. `S.t`: no: real-valued (`minimize` at a bound); illustrative 3mm, 7.5mm, 12mm. `S.w`: yes, by halving [GATE θ₁, point 19]: 0mm, 1mm, 3mm, 5mm, 6mm; the list meets the rule.''' }
+
+[[candidates.unknown]]
+path = "S.t"
+values = ["3mm", "7.5mm", "12mm"]
+
+[[candidates.unknown]]
+path = "S.w"
+values = ["0mm", "1mm", "3mm", "5mm", "6mm"]
+by_halving = true
+
+[[expect]]
+path = "S.t"
+decision = { word = "decided", value = "3 mm", settled_by = { by = "objective", rank = 0, line = "minimize t" } }
+as_written = '''3 mm (decided; settled by `minimize t`, rank 0); with the searches, within the tolerance the search states'''
+
+[[expect]]
+path = "S.w"
+decision = { word = "decided", value = "3 mm", settled_by = { by = "default", stretch = { low = "1 mm", high = "5 mm" } } }
+as_written = '''3 mm (decided; settled by the default, stretch 1 mm to 5 mm); with the searches, within the tolerance the search states'''
+
+[[expect]]
+path = "S/solves"
+ranks = { part = ["S.t"], ranks = [{ did = "narrowed", terms = [{ writer = "S", line = "minimize t", sense = "minimize" }] }] }
+as_written = '''S, ranks of the part {`t`}: rank 0: `minimize t`, writer `S`, narrowed. S, ranks of the part {`w`}: none'''

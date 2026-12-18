@@ -1,0 +1,49 @@
+tests = '''wrapping one of two parts of one rank in a definition that writes no objective does not change its rank, so the parts' objectives are still added.'''
+rule = '''GATE θ₁, specification 2.2, "Rank" (PROPOSED): "a term's rank is the number of writers, of terms the part uses, that its own writer is inside. An instance that writes no used objective adds no rank, so wrapping a part in a definition that adds nothing changes no answer". Within one rank, terms of one sense and one dimension are added (specification 2.2, "Within a rank": ruled as shown in one definition, PROPOSED across writers). That a rank then leaves what is best for each such sum, and not for each objective taken alone, is GATE θ₁, specification 2.2, "Within a rank" (PROPOSED): the amendment rulings, 2026-12-15, "Only a real conflict (Recommended)", say "A rank leaves the candidates that are best for every objective in it at once", and the specification reads "objective" there as a rank's sum, with what Leo was told on 2026-12-13, that objectives of one sense in one rank are added (Part 5, point 22). Specification 2.2, "Rank", and Part 5, points 15 and 22.'''
+provenance = '''solve catalogue (docs/prds/solve-on-the-core.corpus.md), `pass-through-wrapper-adds-no-rank`, from seat design-order, section 2 (`AsmR`, `AsmW`); the critic's A10; specification 2.2, "Rank". Turned into this file by the solve plan's leaf α₂ (#12081).'''
+needs = ["counts", "measure", "reference", "objective", "solve-report", "real-search"]
+answer_basis = '''GATE [GATE θ₁, point 22] (`AsmR`: two writers' objectives of one sense in one rank). GATE [GATE θ₁, point 15] and [GATE θ₁, point 22] (`AsmW`). Traces (seat design-order, section 2): `AsmR`: both walls' lines (writers `AsmR.a`, `AsmR.b`) are of rank 0, added: 2·`a.t` + 3·`b.t`; with `a.t` + `b.t` ≥ 14 and each from 3 mm to 9 mm, the sum is least on the limit, `b.t` = 14 − `a.t`, where it is 2·`a.t` + 3·(14 − `a.t`) = 42 − `a.t`, least at the largest `a.t`, 9: (9, 5), value 33 (at (5, 9) it is 10 + 27 = 37). `AsmW`: `Cover` writes nothing, so `c.w`'s line is also of rank 0: the same sum over (`a.t`, `c.th`), (9, 5).'''
+note = '''Existing entry: none. Parse: exit 0, so the whole-corpus scenarios compile it today. Each value is settled by the sum of two lines of rank 0, so its `settled_by` names the rank and no one line (the plan's row conventions: "settled by rank N" alone omits `line`); the lines are the `ranks` row's.'''
+options_not_picked = '''the other reading of `[GATE θ₁, point 15]` (rank by depth): `AsmW`'s `a` line (depth 1) before `c.w`'s (depth 2): `a.t` = 5 mm (as low as the limit allows with `th` ≤ 9 mm), `c.th` = 9 mm, value 37; the wrapper moves the design with no report. `AsmR` is the same under both. The other reading of `[GATE θ₁, point 22]` (the letter of the option of 2026-12-15, "Only a real conflict": each objective of the rank taken alone): `minimize 2 * a.t` alone takes the least `a.t` the limit allows, 5 mm, which needs `b.t` = 9 mm: (5, 9); `minimize 3 * b.t` alone takes `b.t` = 5 mm, which needs `a.t` = 9 mm: (9, 5). No candidate is best for both, so `AsmR.a.t` and `AsmR.b.t` each have no value, "objectives conflict", naming both lines and rank 0. `AsmW` the same with `c.th` for `b.t`, its two lines sharing rank 0 as point 15 proposes.'''
+candidates_line = { holds = "no-real-valued", text = '''no: real-valued. Illustrative `AsmR/auto[a.t]`, `AsmW/auto[a.t]`: 5mm, 9mm; `AsmR/auto[b.t]`, `AsmW/auto[c.th]`: 5mm, 9mm.''' }
+
+[[candidates.unknown]]
+path = "AsmR/auto[a.t]"
+values = ["5mm", "9mm"]
+
+[[candidates.unknown]]
+path = "AsmR/auto[b.t]"
+values = ["5mm", "9mm"]
+
+[[candidates.unknown]]
+path = "AsmW/auto[a.t]"
+values = ["5mm", "9mm"]
+
+[[candidates.unknown]]
+path = "AsmW/auto[c.th]"
+values = ["5mm", "9mm"]
+
+[[expect]]
+path = "AsmR.a.t"
+decision = { word = "decided", value = "9 mm", settled_by = { by = "objective", rank = 0 } }
+as_written = '''9 mm (decided; settled by the sum of `AsmR.a`'s and `AsmR.b`'s `minimize t * rho`, rank 0) [GATE θ₁, point 22]; with the searches, within the tolerance the search states'''
+
+[[expect]]
+path = "AsmR.b.t"
+decision = { word = "decided", value = "5 mm", settled_by = { by = "objective", rank = 0 } }
+as_written = '''5 mm (decided; the same) [GATE θ₁, point 22]; with the searches, within the tolerance the search states'''
+
+[[expect]]
+path = "AsmW.a.t"
+decision = { word = "decided", value = "9 mm", settled_by = { by = "objective", rank = 0 } }
+as_written = '''9 mm (decided; settled by the sum of `AsmW.a`'s and `AsmW.c.w`'s lines, rank 0) [GATE θ₁, point 15] [GATE θ₁, point 22]; with the searches, within the tolerance the search states'''
+
+[[expect]]
+path = "AsmW.c.th"
+decision = { word = "decided", value = "5 mm", settled_by = { by = "objective", rank = 0 } }
+as_written = '''5 mm (decided; the same) [GATE θ₁, point 15] [GATE θ₁, point 22]; with the searches, within the tolerance the search states'''
+
+[[expect]]
+path = "AsmW/solves"
+ranks = { part = ["AsmW.a.t", "AsmW.c.th"], ranks = [{ did = "narrowed", terms = [{ writer = "AsmW.a", line = "minimize t * rho", sense = "minimize" }, { writer = "AsmW.c.w", line = "minimize t * rho", sense = "minimize" }] }] }
+as_written = '''AsmW, ranks of the part {`a.t`, `c.th`}: rank 0: `minimize t * rho`, writer `AsmW.a`, and `minimize t * rho`, writer `AsmW.c.w`, narrowed [GATE θ₁, point 15] [GATE θ₁, point 22]'''

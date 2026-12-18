@@ -64,7 +64,7 @@ const PINS: &[(&str, &str)] = &[
         "prune_orphan_engine_version_dirs",
     ),
     (
-        "crates/reify-kernel-occt/src/lib.rs",
+        "crates/reify-kernel-occt/src/fixtures.rs",
         "store_vertex_at_for_test",
     ),
     (

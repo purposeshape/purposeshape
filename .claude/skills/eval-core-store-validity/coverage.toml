@@ -1,0 +1,257 @@
+# The coverage record of the store-validity check, one [[file]] per covered file.
+# SKILL.md beside it: "Coverage record" says how to read it, and "Re-confirming
+# the record" how to update it. tests/infra/test_eval_core_store_validity_record.sh
+# fails while a listed file's `git hash-object` differs from its blob.
+
+[[file]]
+path = 'crates/reify-eval-core/src/store.rs'
+blob = 'b179d084bd65ef094eb79fb9a69ffba4ccf3e386'
+what = '''
+`Store`, `StoredResult` (with its claim of determinism,
+`StoredResult::deterministic`), what `selected` keeps; the result `file` and
+`file_rested_on` keep at a key and return, the first filed there; the result of
+a record `file_rested_on` displaces past the setting, removed with what only it
+reaches (`remove_result`, `remove_results`, since #10573)'''
+
+[[file]]
+path = 'crates/reify-eval-core/src/key.rs'
+blob = '5f850fc50a0330e668da1aae1f656affbb3e1b25'
+what = '''
+`Key::then`, `Key::through_view` (each item with its content and whether it
+depended on the view; each asserts one content, and one flag, per item);
+`Chain::filed_at`, the key a run stands at: where its chain ends, or its first
+read through a view'''
+
+[[file]]
+path = 'crates/reify-eval-core/src/lookup.rs'
+blob = 'be56c5db9f51daafada866b01791b563576a220f'
+what = '''
+`Lookup`, `Check`, `CheckStep`; the entry `Lookup::found` makes, with its
+`run_declarers`, its record of the children declared, with their declarations
+(`children_declared`), and what the holding check's view read outside it,
+beside the members of the record that held, each named at the lookup's place
+(`Check::trials`, which replaced `Check::outside` in #10576, from the
+`Recording` a `Check` owns); the claim of the result it found, which the entry
+carries (`Entry::claim`, since #10571)'''
+
+[[file]]
+path = 'crates/reify-eval-core/src/rested_on.rs'
+blob = 'e99b2a36d2ae366b71b987e55b7d233756452130'
+what = '''
+`Frame::holds` (with the recipes of the nodes that depended), `Frame::encode`
+(the recipes), `Member::read_from`, `RestedOn`, `Recording::answered` and
+`Recording::dropped` (each with the recipe of a node that depended),
+`Recording::rested_on`, `Recording::declared_by_independent_run`,
+`Recording::finish` (the recipes into the frame; since #10576 it also gives the
+record's members as the places they are at, in the order first read, beside the
+outside set, in a `Trials`, taken from the same ordered member map it names);
+the outside set (`Outside`) a `Recording` never forgets:
+`Recording::rested_on_declaration`, `read_declaration_outside`,
+`took_from_own_state`, `answered_as_in_own_state` (with the record of the
+children the node's run declared, `Site::Children`), `outside_beside`; `Site`,
+the place type of the outside set and of the kept relation, apart from `Read`,
+the place type of members and own reads; `Recording::took_nondeterministic` and
+`trials_took_nondeterministic`, the note that the trials took an answer not
+claimed deterministic, which survives `refuse` and enters no record, frame or
+key (since #10571, Leo's ruling of esc-10571-3)'''
+
+[[file]]
+path = 'crates/reify-eval-core/src/kinds.rs'
+blob = '9e272bd921e94ef4dd7113dcc82d32a95242ec56'
+what = '''
+`Kinds::registers`, the one check of a recorded recipe, `Kinds::recipe` and
+`Kinds::recipe_of`'''
+
+[[file]]
+path = 'crates/reify-eval-core/src/task.rs'
+blob = 'cabfb4aedab11d34cb1e7e7b9462e3d66ec4495a'
+what = '''
+`Task::answer_read`: the dependence flags of a read through a view, hashed into
+the chain; `Task::filed_at`'''
+
+[[file]]
+path = 'crates/reify-eval-core/src/in_progress.rs'
+blob = '7bb148757de92036fb26a5ac6232bc3b7bfb4062'
+what = '''
+`InProgress`, the runs in flight as the part of the store's tree of keys not
+filed yet: the request each run made at each key, which a lookup at a key where
+nothing is filed follows as it would a stored one (`asked`); the runs that
+stand at a key with no request outstanding, from the key their lookup missed at
+(`stands`), which such a lookup joins (`joinable`, never a run that waits on
+it, `Waits::reaches`); a joiner released as its run makes its request there or
+ends, however it ends (`asks`, `ended`), to resume its own lookup'''
+
+[[file]]
+path = 'crates/reify-eval-core/src/recorder.rs'
+blob = '51dde0ddd2e14e708cb4183079a81267c47b60b4'
+what = '''
+what a run's reads become; `recorder::answered`, which looks up the recipe of a
+node's kind under a record, and gives `answered_as_in_own_state` the record of
+children of a node above the opener; `Records`, through which a check view's
+reads reach the checking lookup's `Recording`; `deferred`, which returns the
+answer the deferring node files with no claim, since the views read it outside
+them; `recorder::answered`'s note of an answer not claimed deterministic in its
+opener's record, unless the node answers as in the opener's own state (since
+#10571), and of one whose run asked for last time (`Entry::asked_last_time`,
+since #10573)'''
+
+[[file]]
+path = 'crates/reify-eval-core/src/record.rs'
+blob = '54f0d56b2c44a84344af37b852868c111a9cbd59'
+what = '''
+`Answers::depended`, the flag a body is told and its chain hashes'''
+
+[[file]]
+path = 'crates/reify-eval-core/src/dependence.rs'
+blob = 'f7bc4668a2db08c22c4d7f6fc9c0e40f90f23ead'
+what = '''
+`Dependence::is_own`, for a view opened in a snapshot only'''
+
+[[file]]
+path = 'crates/reify-eval-core/src/finish.rs'
+blob = '0168d3f44acfc2b537e64f2106ea22044f2cdab1'
+what = '''
+`filed`, with what a view-opener's views read outside them, and since #10576
+the members of its record as the places they are at (`Trials`), beside its
+record, answering with the result the store keeps where the run is filed (at
+most one result per key is live, contract 5.6; since #10571), and reporting the
+run's dropped result where it claimed it deterministic and it differs from the
+one kept, by the content each has as a claim of determinism (`held_differs`;
+since #10571, Leo's ruling of esc-10571-3); the claim it files and answers
+with, the body's, made not deterministic where a view-opener's trials took an
+answer not claimed deterministic (since #10571, the same ruling). The walk's
+families are deterministic, so they reach neither the report nor the demotion'''
+
+[[file]]
+path = 'crates/reify-eval-core/src/kept.rs'
+blob = 'cb8cdf03db615131c89d569de92de01a84b5d6d4'
+what = '''
+`inherits`; `take_over`, with the orphans that start dirty
+(`TakenOver::orphans`), a view-opener whose trials were not recorded left out,
+and the node, declaration and record of children of each entry left out counted
+as places that changed'''
+
+[[file]]
+path = 'crates/reify-eval-core/src/content.rs'
+blob = 'd7f658ffabdf28518d2b61175e623353e845970e'
+what = '''
+`Content::of_children`: the content of the record of children a view-opener's
+outside set holds; `Content::of_produced`, the content of a result its kind
+does not hash by value: its key's, with a nonce where it is not claimed
+deterministic (since #10571)'''
+
+[[file]]
+path = 'crates/reify-eval-core/src/declared_children.rs'
+blob = 'a87433d2fd059fa2d8e331407e6ca3eef0f723cd'
+what = '''
+`ChildDeclarations::iter`, which `Content::of_children` goes over'''
+
+[[file]]
+path = 'crates/reify-eval-core/src/confirm.rs'
+blob = '4a8e661be6fb5e9706d7a8b77a53c913427d58b5'
+what = '''
+`Walk` (which inherited entries are dirty, re-checked, deferred or re-checked
+as declared): the entries at the steps where two records of declared children
+differ, made dirty in `settled`, with the readers and back readers of the
+declarer's record of children (`Site::Children`); back readers made dirty on
+`defer`, in `settled` for a changed declaration, and in `left_index` for each
+entry that left the index not yet confirmed; the orphans in `start`;
+`Decision::RecheckDeclaredBy` from `decide`, for a kept reader that declared
+the entry (`Entry::declared_child`). `Confirmer::check`, with `declares_again`
+(`Check::Declares`; whether the node is a child the entry's run declared, by
+`Entry::declared_child`) and `reread_own_declaration` (the run declarers that
+come with a child's own declaration), reading after the entry's own reads what
+its views read outside them (`Confirmer::recorded`), a record of children as
+the node's answer holds it'''
+
+[[file]]
+path = 'crates/reify-eval-core/src/confirming.rs'
+blob = '791b93ede23ad57bfba635b777eaf20136522b01'
+what = '''
+`Confirming`: `start`, `step` (with `Stepped::Declares`), `walk_on` (taking the
+entries that left the index, `Indexes::take_left_unconfirmed`, before each
+decision; with `WalkOn::RecheckingDeclared`), `settled` (mapping the differing
+steps to paths), `dropped`'''
+
+[[file]]
+path = 'crates/reify-eval-core/src/index.rs'
+blob = 'eb88737834a493617189c3a9eec08db70e55e5cc'
+what = '''
+what is kept and inherited: `Indexes::inherit`, `Entry::is_inheritable` (a
+declarer is inherited, and so is what lies at and under its children; a
+view-opener only with what its views read outside them, `Views`), `read_keys`
+and `classified_reads`, which chain those places after the entry's own reads (a
+record of children classed and kept as its node is, `kept_path`), back reads
+(`Index::back_readers`, `Index::orphans`), `Index::unkeep`'s note of a
+back-read inherited entry that leaves the index not yet confirmed
+(`left_unconfirmed`); `Entry::claim`, the claim of the result an answer is,
+none for one no body produced (since #10571); `Entry::declared_child`, since
+#10576 the one home of the rule that a node one step below an answer, at a step
+its run or lookup declared, is a child it declared, which `Walk::decide`,
+`Confirmer::declares_again` and `Index::reads` call; `Views::Opened` holding a
+`Trials`, whose outside set `Entry::outside` and `is_inheritable` read as
+before and whose members `Entry::rested_on` gives; `Index::reads` and `readers`
+(since #10576), host queries no walk of this check calls (the snapshot-function
+walks judge them, P9)'''
+
+[[file]]
+path = 'crates/reify-eval-core/src/requests.rs'
+blob = '93ae8c20a2c4cff1219a70291518af71feefcb2c'
+what = '''
+what is kept: a request's demand, as `evaluate` sets it and
+`Requests::replace_demand` replaces it'''
+
+[[file]]
+path = 'crates/reify-eval-core/src/snapshot.rs'
+blob = 'beb950e698c0910b2ac27fded0ff609fc57e7dfe'
+what = '''
+`Snapshot::edit`'s record of what it changed'''
+
+[[file]]
+path = 'crates/reify-eval-core/src/executor.rs'
+blob = '41227d157259fc3139f4667352dd4055d945e40c'
+what = '''
+`step_lookup`, `follow` (a record reached in a view decides as the node's body
+would on opening its first view there, `serve::view_read::opens`: `defer` or
+`miss`; where nothing is filed, `InProgress::asked` is followed, else
+`join_or_miss`), `step_check` (its `Exhausted` arm, `join_or_miss`),
+`join_or_miss`, `open_check` (with the core's kinds), `next_record`, `found`,
+`miss` (its run stands where its lookup missed, `start`), `finish`, `withdraw`
+(with `recipe_so_far`), `remove_reader` and `release_joined`, which release a
+run's joiners however it ends, the `Ask::Read` arm of `advance`, which releases
+them at the run's request, and drops the run there when nothing else waits on
+it (`drop_work_if_unwanted`), the kinds `work` gives `recorder::answered`,
+`open_view` (what a substitution's refs walked through),
+`work_out_declared_by_run`, `selected_store`; `evaluate`, `end` and
+`replace_demand` as they inherit, keep and let go (`node_keys`, which interns a
+demand's paths for `evaluate` and `replace_demand`), `recheck`,
+`step_confirmer`, `answer_again`, `walk_on_snapshot`, which drive `Confirming`;
+`redeclare`, `take_up_declared`, `recheck_as_declared`, and the
+`Stepped::Declares` arm of `step_confirmer` and the
+`WalkOn::RecheckingDeclared` arm of `walk_on_snapshot`; `defer` (of a lookup as
+of a body, one of which it asserts is held) and `pass_on`'s follow arm, which
+call `recorder::deferred`; `Executor::reads` and `readers` (since #10576; no
+walk of this check calls them)'''
+
+[[file]]
+path = 'crates/reify-eval-core/src/executor/openers.rs'
+blob = '1cc16900dc29bc1d33d667c91969e807f625ea09'
+what = '''
+`Openers`, the `Records` of the executor's tasks and lookups'''
+
+[[file]]
+path = 'crates/reify-eval-core/src/builder.rs'
+blob = 'f36a123733faf1aa26e3091c0e04418632ac9303'
+what = '''
+`Builder::rested_on_alternatives`, `Builder::on_store`'''
+
+[[file]]
+path = 'crates/reify-eval-core/src/host.rs'
+blob = 'de38a370ec379193242de0ae3ed646f71923f044'
+what = '''
+`Core::reads` and `readers` (since #10576; no walk of this check calls them),
+`Core::selected_store` (with the host's obligation that a result holding a
+thing inside a resource is handed only where a resource reaches it, since
+#10571; the core enforces it where a section reads a held thing through its
+`Held`, in `reach.rs`, which this record does not cover, since #11548),
+`Core::replace_demand`'''

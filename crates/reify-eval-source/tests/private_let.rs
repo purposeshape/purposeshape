@@ -279,3 +279,108 @@ fn a_structures_own_associated_function_reads_its_private_let_and_another_struct
          is another definition's text"
     );
 }
+
+#[test]
+fn a_read_in_a_default_a_call_omits_is_one_error_naming_the_function() {
+    let source = format!(
+        "{PLATE}\
+         fn f(a : Area = Plate(t: 1mm).area) -> Area {{ a }}\n\
+         structure def Asm {{\n    \
+             let x = f()\n\
+         }}\n"
+    );
+    assert_eq!(
+        error_messages(&lowered(&source)),
+        vec![function_read("f")],
+        "the read is written once, in `f`'s default; `x` writes none"
+    );
+}
+
+#[test]
+fn a_calls_written_argument_is_its_text_and_an_omitted_default_is_the_functions() {
+    let source = format!(
+        "{PLATE}\
+         fn h(a : Area, b : Area = Plate(t: 1mm).area) -> Area {{ a + b }}\n\
+         structure def Asm {{\n    \
+             let z = h(Plate(t: 2mm).area)\n\
+         }}\n"
+    );
+    assert_eq!(
+        error_messages(&lowered(&source)),
+        vec![private_read("z"), function_read("h")],
+        "`z` reads it in the argument it writes, and `h` in the default `z` omits"
+    );
+}
+
+#[test]
+fn a_default_omitted_by_a_call_in_another_functions_body_is_the_called_functions() {
+    let source = format!(
+        "{PLATE}\
+         fn f(a : Area = Plate(t: 1mm).area) -> Area {{ a }}\n\
+         fn outer() -> Area {{ f() }}\n\
+         structure def Asm {{\n    \
+             let x = outer()\n\
+         }}\n"
+    );
+    assert_eq!(
+        error_messages(&lowered(&source)),
+        vec![function_read("f")],
+        "`f` reads it in its default; `outer` only calls `f`"
+    );
+}
+
+#[test]
+fn a_call_that_writes_the_first_of_two_defaulted_arguments_reads_in_that_one_only() {
+    let source = format!(
+        "{PLATE}\
+         fn g(a : Area = Plate(t: 1mm).area, b : Area = Plate(t: 2mm).area) -> Area {{ a + b }}\n\
+         structure def Asm {{\n    \
+             let w = g(Plate(t: 3mm).area)\n    \
+             let v = g()\n\
+         }}\n"
+    );
+    assert_eq!(
+        error_messages(&lowered(&source)),
+        vec![private_read("w"), function_read("g"), function_read("g")],
+        "`w` reads it in the one argument it writes, `v` writes none, and `g` reads it in \
+         each of its two defaults"
+    );
+}
+
+#[test]
+fn each_overloads_omitted_default_is_that_overloads_text() {
+    let source = format!(
+        "{PLATE}\
+         fn f(a : Length, b : Area = Plate(t: 1mm).area) -> Area {{ b }}\n\
+         fn f(a : Real, b : Area = Plate(t: 2mm).area) -> Area {{ b }}\n\
+         structure def Asm {{\n    \
+             let x = f(1mm)\n    \
+             let y = f(2.0)\n\
+         }}\n"
+    );
+    assert_eq!(
+        error_messages(&lowered(&source)),
+        vec![function_read("f"); 2],
+        "each call omits the default of the overload it runs, which that overload reads; \
+         neither `x` nor `y` writes a read"
+    );
+}
+
+#[test]
+fn a_written_argument_is_not_the_default_of_an_overload_of_another_arity() {
+    let source = format!(
+        "{PLATE}\
+         fn mk() -> Plate {{ Plate(t: 1mm) }}\n\
+         fn n(a : Area = mk().area) -> Area {{ a }}\n\
+         fn n(a : Area, b : Area) -> Area {{ a + b }}\n\
+         structure def Asm {{\n    \
+             let x = n(mk().area, Plate(t: 2mm).area)\n\
+         }}\n"
+    );
+    assert_eq!(
+        error_messages(&lowered(&source)),
+        vec![private_read("x"), private_read("x"), function_read("n")],
+        "`x` runs the two-argument `n` and writes both of its arguments, each a read, \
+         though the first is the text of the one-argument `n`'s default, which that `n` reads"
+    );
+}

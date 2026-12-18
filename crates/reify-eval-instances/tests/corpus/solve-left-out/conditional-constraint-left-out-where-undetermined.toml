@@ -1,0 +1,37 @@
+tests = '''a constraint that is violated at some candidates and undetermined at others for a cause the unknown cannot affect turns down the first and is left out at the second.'''
+rule = '''`BracketElseFalse`: F1, dialog of 2026-12-09, Leo picked "Turned down (Recommended)": "An undetermined constraint turns the candidate down where the unknown can affect where the gap starts (the source relation of question 1); otherwise it is left out, as you ruled on question 2." Its value: objectives rulings, 3a, 2026-12-14, "By what fits (Recommended)": "The default is the midpoint of the widest unbroken stretch of values that fit. ... Three answers you were shown change: ... a 7.5 mm of 9 December becomes 8.5 mm." `BracketElseTrue`: PROPOSED, specification Part 5 point 1 ("A candidate under which a constraint is left out, against one that satisfies it"), listed with F1 as "Also shown as left to building: "whether a candidate that satisfies everything beats one under which a constraint is left out."" Its value: the same 3a.'''
+provenance = '''solve catalogue (docs/prds/solve-on-the-core.corpus.md), `conditional-constraint-left-out-where-undetermined`, from addendum F1 table, last two rows; specification Part 5 point 1 (which names this entry). Turned into this file by the solve plan's leaf α (#11834). Rewritten by the solve plan's leaf α₂ (#12081).'''
+needs = ["counts", "gap-origins", "measure", "reference", "objective", "solve-report", "default-search"]
+answer_basis = '''RULED (`BracketElseFalse`: the option of 3a names this change, from 7.5 mm to 8.5 mm; the turning down FOLLOWS from F1). PROPOSED (`BracketElseTrue`). Both lists: [GATE θ₁, point 19]; `BracketElseTrue.t`'s other readings: [GATE θ₁, point 17].'''
+note = '''Existing entry: none. The solve plan's leaf α₂ changed `BracketElseFalse.t` from 7.5 mm to 8.5 mm (the catalogue's amendment of 2026-12-15, row 10, and its Last part C), widened both lists so that the reference's finder brackets each stretch, and pinned what settled each value.'''
+options_not_picked = '''F1's option B gives the same on both rows (addendum F1 table). Under 3a's option not picked ("As written (slack)"): 7.5 mm on both rows, as the frozen version pinned.'''
+candidates_line = { holds = "yes-by-halving", text = '''yes, by halving [GATE θ₁, point 19]. `BracketElseFalse.t`: 4mm, 5mm, 8.5mm, 12mm, 13mm (4 mm and 5 mm are turned down by the `if` constraint, 13 mm by `t <= 12mm`; the verdict changes once between 5 mm and 8.5 mm, at 5 mm, and once between 12 mm and 13 mm). `BracketElseTrue.t`: 2mm, 3mm, 7.5mm, 12mm, 13mm. Both lists meet the rule. The stretch is of values that fit: a constraint left out ends nothing, and the `if` constraint ends the stretch of `BracketElseFalse` at 5 mm by its verdict, whatever its inner comparison.''' }
+
+[[candidates.unknown]]
+path = "BracketElseFalse.t"
+values = ["4mm", "5mm", "8.5mm", "12mm", "13mm"]
+by_halving = true
+
+[[candidates.unknown]]
+path = "BracketElseTrue.t"
+values = ["2mm", "3mm", "7.5mm", "12mm", "13mm"]
+by_halving = true
+
+[[expect]]
+path = "BracketElseFalse.t"
+decision = { word = "decided", value = "8.5 mm", settled_by = { by = "default", stretch = { low = "5 mm", high = "12 mm" } } }
+as_written = '''8.5 mm (decided; settled by the default, stretch above 5 mm to 12 mm): candidates up to 5 mm are turned down (violated); above, the constraint is left out, and so is the stress constraint at every `t`; the values that fit are above 5 mm and up to 12 mm, one stretch, (5 + 12) / 2 = 8.5; a strict end gives the same midpoint as a closed one (default point 1); with the searches, within the tolerance the search states'''
+
+[[expect]]
+path = "BracketElseFalse/constraint[3]"
+verdict = "undetermined"
+
+[[expect]]
+path = "BracketElseTrue.t"
+decision = { word = "decided", value = "7.5 mm", settled_by = { by = "default", stretch = { low = "3 mm", high = "12 mm" } } }
+as_written = '''PROPOSED 7.5 mm (decided; settled by the default, stretch 3 mm to 12 mm), as specification 2.1 is written (every `t` from 3 mm to 12 mm fits: satisfied up to 5 mm, left out above); with the searches, within the tolerance the search states. Preferring a candidate that satisfies everything (specification Part 5 point 1) would leave 3 mm to 5 mm, and the default would then give 5 mm by rooms measured against what fits (the reading specification 2.2, "Third", proposes) [GATE θ₁, point 17], or 4 mm by the middle of what is left'''
+
+[[expect]]
+path = "BracketElseTrue/constraint[3]"
+verdict = "undetermined"
+as_written = '''undetermined at 7.5 mm (satisfied at 5 mm or 4 mm under the other reading)'''

@@ -1,0 +1,17 @@
+tests = '''two assignments to one parameter in one braces body give a compile warning naming the second, and the first holds, for a name and for a path, plain or `auto`. This file is `TwoPlain`.'''
+rule = '''the language's rule as it stands for braces, not a ruling of Leo's: the language specification's 4.9, "In the block form `sub x : T { ... }`, assigning a field twice is a warning, and the first assignment wins." The old compiler pins it: `crates/reify-compiler/tests/harness_langcore/spec_param_override_compile_tests.rs::non_auto_override_duplicate_in_body_warns_first_wins` and `crates/reify-compiler/tests/harness_auto_binding/auto_sub_override_tests.rs::sub_override_auto_duplicate_inline_path_emits_warning`. Carrying it to a path and to `auto` is the plan's decision D19: "no new rule: the language specification's 4.9 holds on the new engine as on the old compiler (a warning, and the first assignment wins), for a name and a path alike, plain or `auto`", built by leaf ψ₃. The ruling of 2026-12-15, "The outermost line holds", is about two definitions, not two lines of one braces body, and does not decide this.'''
+today = '''on the new engine the instance layer takes the last argument with no diagnostic (`crates/reify-eval-instances/src/written_arguments.rs::WrittenArguments::for_parameter`, which returns the last argument written for the parameter): `TwoPlain.p.w` would be 6 mm. Leaf ψ₃ makes the new engine follow the rule.'''
+provenance = '''solve catalogue (docs/prds/solve-on-the-core.corpus.md), `two-assignments-in-one-braces-body-warn-and-the-first-wins`, from seat design-claim, section 3, "Two writers in one braces body" (`TopS5`); the plan's decision D19. The entry has three files, one per root (a warning is the file's), each a corpus entry: `-name` (`TwoPlain`), `-path` (`TwoPath`) and `-auto` (`TwoAuto`). Turned into this file by the solve plan's leaf α₂ (#12081).'''
+needs = ["path-argument"]
+answer_basis = '''PROPOSED (the plan's decision).'''
+note = '''Needs, the catalogue's line: `TwoPlain`: path-argument (leaf ψ₃ owns the rule for a name too); `TwoPath`: path-argument; `TwoAuto`: path-argument, claim. Existing entry: none. The warning's code is leaf ψ₃'s to name, so the row carries none. Parse: exit 0 (it writes no path). It needs `path-argument`, so no check of the runner parses or compiles it until that word is built (docs/prds/solve-on-the-core.md section 15, point 10).'''
+options_not_picked = '''the other forms weighed (seat design-claim, section 3, D2): a compile error where either assignment is `auto` (`TwoAuto`).'''
+candidates_line = { holds = "no-other-reason", text = '''no: other reason (nothing is solved).''' }
+
+[[expect]]
+compile_warning = "compile warning naming the second `w = 6mm`"
+raised_by = "path-argument"
+
+[[expect]]
+path = "TwoPlain.p.w"
+value = "5 mm"

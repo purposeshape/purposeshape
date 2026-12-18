@@ -43,7 +43,10 @@ use reify_ir::{
     GeometryOp, KernelHandle, KernelId, ModEntry, Role, TopologyAttribute, TopologyAttributeTable,
     Value,
 };
-use reify_kernel_occt::{OCCT_AVAILABLE, OcctKernelHandle};
+use reify_kernel_occt::{
+    OCCT_AVAILABLE, OcctKernel, OcctKernelHandle, OperandPreservation, operand_preservation,
+    with_operand_preservation,
+};
 
 /// 10×10×10 mm box, expressed in SI metres at the kernel boundary.
 /// Same convention as `feature_tag_e2e.rs` and the other OCCT tests.
@@ -1457,5 +1460,161 @@ fn engine_build_no_spurious_topology_reassignment_for_plain_distinct_box() {
         "expected ZERO TopologyAttributeLocalIndexReassigned diagnostics for a plain \
          distinct box (unified-DAG edge-centroid regression, fixed by #4734); got:\n{:#?}",
         spurious
+    );
+}
+
+// ─── seated-boss union: non-destructive booleans (task 7441) ─────────────────
+
+/// A 30×30×10 mm plate, centred like every `GeometryOp::Box`.
+const SEATED_PLATE_SIDE_M: f64 = 30.0e-3;
+const SEATED_PLATE_THICKNESS_M: f64 = 10.0e-3;
+/// Lifts a centred 10 mm cube onto the centred plate's top face, well inside
+/// its footprint, so each boss side face stays a face of its own in the union.
+const SEATED_BOSS_RISE_M: f64 = 10.0e-3;
+
+/// What a seated-boss union did with the boss's side-face attributes, each
+/// side face named by its `local_index` in the boss's face order.
+struct SeatedBossSideFaces {
+    /// Every boss face with a horizontal outward normal.
+    side_indices: Vec<u32>,
+    /// The side faces whose attribute a result face facing the same way carries.
+    carried_indices: Vec<u32>,
+}
+
+fn seated_boss_union_side_faces(kernel: &mut OcctKernel) -> SeatedBossSideFaces {
+    let plate = kernel
+        .execute(&GeometryOp::Box {
+            size_x: Value::Real(SEATED_PLATE_SIDE_M),
+            size_y: Value::Real(SEATED_PLATE_SIDE_M),
+            size_z: Value::Real(SEATED_PLATE_THICKNESS_M),
+        })
+        .expect("plate should build")
+        .id;
+    let boss_source = kernel
+        .execute(&ten_mm_box_op())
+        .expect("boss cube should build")
+        .id;
+    let boss = kernel
+        .execute(&GeometryOp::Translate {
+            target: boss_source,
+            dx: 0.0,
+            dy: 0.0,
+            dz: SEATED_BOSS_RISE_M,
+        })
+        .expect("boss translate should build")
+        .id;
+    let plate_faces = kernel.extract_faces(plate).expect("plate faces");
+    let boss_faces = kernel.extract_faces(boss).expect("boss faces");
+    let plate_edges = kernel.extract_edges(plate).expect("plate edges");
+    let boss_edges = kernel.extract_edges(boss).expect("boss edges");
+
+    let boss_feature_id = FeatureId::from(&RealizationNodeId::new("Boss", 0));
+    let mut table = TopologyAttributeTable::default();
+    seed_face_attributes(
+        &mut table,
+        &plate_faces,
+        &FeatureId::from(&RealizationNodeId::new("Plate", 0)),
+    );
+    seed_face_attributes(&mut table, &boss_faces, &boss_feature_id);
+
+    let (result, history) = kernel
+        .boolean_fuse_with_history(plate, boss)
+        .expect("seated-boss fuse should succeed");
+    let result_faces = kernel.extract_faces(result.id).expect("result faces");
+    let result_edges = kernel.extract_edges(result.id).expect("result edges");
+    propagate_attributes_via_brepalgoapi_history(
+        &mut table,
+        KernelId::Occt,
+        &BooleanOpParents::Binary {
+            faces: [&plate_faces, &boss_faces],
+            edges: [&plate_edges, &boss_edges],
+        },
+        &result_faces,
+        &result_edges,
+        &history,
+        &fuse_feature_id(),
+    )
+    .expect("propagation should succeed");
+
+    let normal = |face: GeometryHandleId| {
+        kernel
+            .face_outward_unit_normal_for_test(face)
+            .expect("planar face normal")
+    };
+    let side_normals: HashMap<u32, [f64; 3]> = boss_faces
+        .iter()
+        .enumerate()
+        .map(|(index, &face)| (index as u32, normal(face)))
+        .filter(|(_, n)| n[2].abs() < 1e-9)
+        .collect();
+    let mut side_indices: Vec<u32> = side_normals.keys().copied().collect();
+    side_indices.sort_unstable();
+    let mut carried_indices: Vec<u32> = result_faces
+        .iter()
+        .filter_map(|&face| {
+            let attr = table.lookup(KernelHandle {
+                kernel: KernelId::Occt,
+                id: face,
+            })?;
+            let side_normal = side_normals.get(&attr.local_index)?;
+            let faces_the_same_way = normal(face)
+                .iter()
+                .zip(side_normal)
+                .all(|(a, b)| (a - b).abs() < 1e-9);
+            (attr.feature_id == boss_feature_id && faces_the_same_way).then_some(attr.local_index)
+        })
+        .collect();
+    carried_indices.sort_unstable();
+    carried_indices.dedup();
+    SeatedBossSideFaces {
+        side_indices,
+        carried_indices,
+    }
+}
+
+/// A boss seated on a plate keeps its side faces' attribute through a union,
+/// a consequence of building booleans non-destructively (task 7441).
+///
+/// Seating the boss makes OCCT add pcurves on the plate's top face to the
+/// boss's bottom edges, which edits the four side faces holding them. OCCT now
+/// returns each such face as a copy recorded Modified 1:1, so the copy
+/// inherits the boss's attribute. In its destructive mode OCCT edited the
+/// boss's own side faces in place and recorded nothing for them, so the same
+/// result faces came back carrying no attribute.
+///
+/// The second half reruns the union in that mode to prove this fixture tells
+/// the two apart. The mode is per-thread and `OcctKernelHandle`'s worker
+/// always runs the production default, so this test drives an `OcctKernel` on
+/// the test thread instead.
+#[test]
+fn seated_boss_union_side_faces_carry_the_boss_attribute() {
+    if !OCCT_AVAILABLE {
+        eprintln!("skipping: OCCT not available");
+        return;
+    }
+    assert_eq!(
+        operand_preservation(),
+        OperandPreservation::Preserved,
+        "a fresh thread must start at the production default"
+    );
+
+    let preserved = seated_boss_union_side_faces(&mut OcctKernel::new());
+    assert_eq!(
+        preserved.side_indices.len(),
+        4,
+        "a box has four faces with a horizontal normal"
+    );
+    assert_eq!(
+        preserved.carried_indices, preserved.side_indices,
+        "every boss side face's attribute must reach the result face facing the same way"
+    );
+
+    let edited = with_operand_preservation(OperandPreservation::EditedInPlace, || {
+        seated_boss_union_side_faces(&mut OcctKernel::new())
+    });
+    assert_ne!(
+        edited.carried_indices, edited.side_indices,
+        "negative control: in OCCT's destructive mode some boss side face must lose \
+         its attribute, or this fixture cannot detect a return to that mode"
     );
 }

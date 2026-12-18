@@ -7,7 +7,6 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use crate::content::Content;
 use crate::declaration::Declaration;
 use crate::fingerprint::{Canon, Described, Fingerprinted};
 use crate::path_table::PathId;
@@ -116,11 +115,14 @@ impl RunDeclarers {
     }
 }
 
-/// The children a run declared, by their content.
+/// The children a run declared, each step with its declaration's content.
 impl Fingerprinted for ChildDeclarations {
     fn describe(&self, canon: &mut Canon) -> Described {
-        canon.hash(Content::of_children(self).hash());
-        Ok(())
+        canon.sequence(self.iter(), |canon, (step, declaration)| {
+            step.encode(canon.encoder());
+            canon.hash(declaration.content());
+            Ok(())
+        })
     }
 }
 

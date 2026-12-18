@@ -4,6 +4,7 @@
 //! The tolerance ladder is pinned BEHAVIOURALLY against #6653's `==` policy
 //! (`scalars_equal`), never by restating a constant's literal value.
 
+use reify_builtins::RelationKind;
 use reify_constraints::relate_solve::{
     FrameUnknown, Operand, Pose, RelationInstance, max_relation_exceedance, partition_driving_set,
     pose_from_frame, solve_frame_outcome, solve_scaling,
@@ -437,9 +438,9 @@ fn metric(datum: Value) -> Operand {
     Operand { sub: None, datum }
 }
 
-fn rel(name: &str, operands: Vec<Operand>) -> RelationInstance {
+fn rel(kind: RelationKind, operands: Vec<Operand>) -> RelationInstance {
     RelationInstance {
-        name: name.to_string(),
+        kind,
         operands,
         nominal_delta_dof: None,
     }
@@ -476,7 +477,7 @@ fn length_of(relations: &[RelationInstance], witness: &Pose) -> f64 {
 #[test]
 fn extent_is_the_bbox_diagonal_of_datum_origins_and_the_rotation_centre() {
     let relations = [rel(
-        "parallel",
+        RelationKind::Parallel,
         vec![
             moving(z_axis_at(0.003, 0.0, 0.0)),
             anchor(z_plane_at(0.0, 0.004, 0.0)),
@@ -498,7 +499,7 @@ fn extent_is_the_bbox_diagonal_of_datum_origins_and_the_rotation_centre() {
 #[test]
 fn rotation_centre_counts_as_a_lever_arm() {
     let relations = [rel(
-        "coincident",
+        RelationKind::Coincident,
         vec![
             moving(point3(0.05, 0.0, 0.0)),
             anchor(point3(0.05, 0.0, 0.0)),
@@ -517,7 +518,7 @@ fn extent_spans_the_cluster_distance_from_the_rotation_centre() {
     let tol = RelateTolerance::kernel_default();
     let scaling_with_cluster_at = |x: f64| {
         let relations = [rel(
-            "concentric",
+            RelationKind::Concentric,
             vec![
                 moving(z_axis_at(x, 0.0, 0.0)),
                 anchor(z_axis_at(x + 0.006, 0.008, 0.0)),
@@ -560,7 +561,7 @@ fn extent_spans_the_cluster_distance_from_the_rotation_centre() {
 #[test]
 fn length_metric_operands_set_a_minimum_extent() {
     let distance = [rel(
-        "distance",
+        RelationKind::Distance,
         vec![
             moving(point3(0.0, 0.0, 0.0)),
             anchor(point3(0.0, 0.0, 0.0)),
@@ -570,7 +571,7 @@ fn length_metric_operands_set_a_minimum_extent() {
     assert_eq!(length_of(&distance, &Pose::identity()), 20.0);
 
     let angle = [rel(
-        "angle",
+        RelationKind::Angle,
         vec![
             moving(z_axis_at(0.0, 0.0, 0.0)),
             anchor(z_axis_at(0.0, 0.0, 0.0)),
@@ -589,7 +590,7 @@ fn length_metric_operands_set_a_minimum_extent() {
 #[test]
 fn direction_only_relation_sets_floor_at_kernel_local() {
     let relations = [rel(
-        "parallel",
+        RelationKind::Parallel,
         vec![
             moving(direction_val(0.0, 0.0, 1.0)),
             anchor(direction_val(0.0, 0.0, 1.0)),
@@ -608,14 +609,14 @@ fn extent_scales_exactly_with_physical_scale() {
     let at_scale = |k: f64| {
         let relations = [
             rel(
-                "concentric",
+                RelationKind::Concentric,
                 vec![
                     moving(z_axis_at(0.001 * k, 0.0005 * k, 0.002 * k)),
                     anchor(z_axis_at(-0.0015 * k, 0.002 * k, 0.0)),
                 ],
             ),
             rel(
-                "offset",
+                RelationKind::Offset,
                 vec![
                     moving(z_plane_at(0.0, 0.0, 0.0015 * k)),
                     anchor(z_plane_at(0.0, 0.0, -0.001 * k)),
@@ -648,14 +649,14 @@ const K: f64 = 1024.0;
 fn b15_fixture(k: f64) -> (Vec<RelationInstance>, FrameUnknown, Pose) {
     let relations = vec![
         rel(
-            "concentric",
+            RelationKind::Concentric,
             vec![
                 moving(z_axis_at(0.0012 * k, -0.0008 * k, 0.0)),
                 anchor(z_axis_at(0.0, 0.0, 0.0)),
             ],
         ),
         rel(
-            "flush",
+            RelationKind::Flush,
             vec![
                 moving(z_plane_at(0.0012 * k, -0.0008 * k, 0.0015 * k)),
                 anchor(z_plane_at(0.0, 0.0, 0.0005 * k)),
@@ -789,14 +790,14 @@ fn b15_infeasible_verdict_is_scale_invariant() {
     let run = |k: f64| {
         let relations = vec![
             rel(
-                "concentric",
+                RelationKind::Concentric,
                 vec![
                     moving(z_axis_at(0.0, 0.0012 * k, 0.0)),
                     anchor(z_axis_at(0.0, 0.0, 0.0)),
                 ],
             ),
             rel(
-                "concentric",
+                RelationKind::Concentric,
                 vec![
                     moving(z_axis_at(0.0, 0.0012 * k, 0.0)),
                     anchor(z_axis_at(0.0008 * k, 0.0, 0.0)),
@@ -824,7 +825,7 @@ fn b15_partition_is_scale_invariant() {
     let run = |k: f64| {
         let (mut relations, unknown, seed) = b15_fixture(k);
         relations.push(rel(
-            "parallel",
+            RelationKind::Parallel,
             vec![
                 moving(z_axis_at(0.0012 * k, -0.0008 * k, 0.0)),
                 anchor(z_axis_at(0.0, 0.0, 0.0)),
@@ -847,8 +848,8 @@ fn b15_partition_is_scale_invariant() {
         assert_eq!(
             (l.individual_rank, l.rank_contribution),
             (b.individual_rank, b.rank_contribution),
-            "{}",
-            b.name
+            "{:?}",
+            b.kind
         );
     }
 }
@@ -911,7 +912,7 @@ fn redundant_metre_row_is_judged_against_the_scaled_assertion_rung() {
     };
     let offset_by = |moving_plane: Value| {
         rel(
-            "offset",
+            RelationKind::Offset,
             vec![
                 moving(moving_plane),
                 anchor(z_plane_at(0.0, 0.0, 0.0)),

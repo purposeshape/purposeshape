@@ -395,6 +395,8 @@ verify_env:
   # path would pin every host to one directory (task 11421). Guards:
   # tests/infra/test_run_all_content_skip.sh Sections 8-9.
   REIFY_RUN_ALL_LEDGERS_IN_MAIN_CHECKOUT: "1"
+  # Keep scripts/lib_native_ld_path.sh from loading FreeCAD-snap OCCT on a verify host (esc-8638-3, Leo 2026-12-13).
+  REIFY_NATIVE_LD_SNAP_DIR: /nonexistent
   # Sweep-gated delta-conditional release-pass skip (merge-gate-riders ζ / task
   # 5280, PRD docs/prds/merge-gate-riders.md §5). When DF_VERIFY_ROLE=merge and
   # the merge delta's reverse compile closure does not intersect
@@ -491,11 +493,17 @@ verify_env:
   # exit-75 (which the clock-stop seam has already made unreachable here).
   # Nothing pins this value: every semaphore test (test_test_run_semaphore.sh,
   # test_verify_semaphore_e2e.sh) sets its own N explicitly rather than reading it.
-  # PARITY REQUIREMENT (task 6393) — these three rows MUST equal the owning
-  # script's :- fallback default, and tests/infra/test_verify_admission_knob_
-  # parity.sh fails if they drift. Retune BOTH sides together, never one alone.
-  #   REIFY_TEST_SEMAPHORE_CONCURRENCY / _WAIT -> scripts/lib_test_semaphore.sh
-  #   REIFY_PSI_GATE_MAX_WAIT                  -> scripts/verify.sh psi_gate()
+  # PARITY REQUIREMENT (task 6393) — these rows MUST equal the in-repo default
+  # of the knob they set. Retune BOTH sides together, never one alone.
+  #   REIFY_TEST_SEMAPHORE_CONCURRENCY / _WAIT -> scripts/lib_test_semaphore.sh's :-
+  #     fallback; tests/infra/test_verify_admission_knob_parity.sh fails on drift.
+  #   REIFY_PSI_GATE_MAX_WAIT, REIFY_PSI_GATE_PROC_PATH, REIFY_COMPILE_GATE_PROC_PATH
+  #     -> scripts/reify_verify/knobs.py; tests/infra/test_verify_plan_structure.py
+  #     TestAdmissionGateKnobParity fails on drift, or on an unquoted "@" value (a bare
+  #     @ is a YAML ScannerError, and this whole file would fail to load).
+  # "@own-slice" is host-portable: verify_env ships to every remote verify host (the
+  # task-11421 note above), and each host resolves it to its own df-reify.slice
+  # cpu.pressure, or to its own /proc/pressure/cpu plus one WARNING.
   # WHY: this block is injected ONLY by the orchestrator, into the verify
   # subprocesses IT spawns. A manual `verify.sh` run (the /unblock full gate,
   # a hand-run gate, a fixture) sees NONE of it and falls back to the in-repo
@@ -513,6 +521,8 @@ verify_env:
   REIFY_TEST_SEMAPHORE_CONCURRENCY: "1"
   REIFY_TEST_SEMAPHORE_WAIT: "unlimited"
   REIFY_PSI_GATE_MAX_WAIT: "unlimited"
+  REIFY_PSI_GATE_PROC_PATH: "@own-slice"
+  REIFY_COMPILE_GATE_PROC_PATH: "@own-slice"
 
 # Agent inner-loop jobserver wiring (dark_factory:1745). Injects CARGO_MAKEFLAGS
 # into architect/implementer/debugger subprocesses so the cargo build/test/metadata
@@ -1041,6 +1051,17 @@ verify_task_remote_cross_check_every_n: 10
 # RELOADABLE_FIELDS); live from the next orchestrator restart.
 merge_verify_breadth: "full"
 
+# Verify-result cache in log mode (Leo, 2026-12-13, esc-7700-1, reify task 11878): every
+# unit still runs, a key matching a recorded green is stamped would_hit, and nothing is
+# replayed. The remote modes are set too because most reify merges verify remotely, and a
+# remote verify runs under most_conservative(role mode, remote mode). Green tier; rollback
+# is `off` plus mcp__escalation__reload_config. Keys: dark-factory OPERATIONS.md "verify_cache".
+verify_cache:
+  task_mode: log
+  merge_mode: log
+  remote_task_mode: log
+  remote_merge_mode: log
+
 # Main-tip sweep cold control: off (Leo, 2026-11-23, reify task 10425). The sweep builds
 # warm (CoW-seeded from the warm-lane base); dark-factory forces one sweep cold per this
 # many seconds as a control against a poisoned base (default 86400, i.e. daily). That
@@ -1357,23 +1378,42 @@ sandbox:
 #   at startup, no hot-reload). Reify-side seam guard:
 #   tests/infra/test_sandbox_cache_writability_seam.sh.
 role_env_overrides:
-  implementer: &sandbox_cache_env
-    CARGO_HOME: /tmp/reify-agent-cargo-home
-    npm_config_cache: /tmp/reify-agent-npm-cache
-    XDG_CACHE_HOME: /tmp/reify-agent-xdg-cache
-    # Counter-redirect, not a /tmp target on purpose: pins uv back at its
-    # own compute_write_set ~/.cache/uv grant so it does not silently
-    # follow XDG_CACHE_HOME above into /tmp's tmpfiles 30d wipe/age-clean.
-    # See the UV_CACHE_DIR paragraph above. Hardcoded absolute path
-    # (role_env_overrides values are not known to undergo env
-    # interpolation) — do not write $HOME/${HOME} here.
-    UV_CACHE_DIR: /home/leo/.cache/uv
-  debugger: *sandbox_cache_env
-  simple_task: *sandbox_cache_env
-  architect: *sandbox_cache_env
-  reviewer_comprehensive: *sandbox_cache_env
-  judge: *sandbox_cache_env
-  merger: *sandbox_cache_env
+  implementer:
+    <<: &sandbox_cache_env
+      CARGO_HOME: /tmp/reify-agent-cargo-home
+      npm_config_cache: /tmp/reify-agent-npm-cache
+      XDG_CACHE_HOME: /tmp/reify-agent-xdg-cache
+      # Counter-redirect, not a /tmp target on purpose: pins uv back at its
+      # own compute_write_set ~/.cache/uv grant so it does not silently
+      # follow XDG_CACHE_HOME above into /tmp's tmpfiles 30d wipe/age-clean.
+      # See the UV_CACHE_DIR paragraph above. Hardcoded absolute path
+      # (role_env_overrides values are not known to undergo env
+      # interpolation) — do not write $HOME/${HOME} here.
+      UV_CACHE_DIR: /home/leo/.cache/uv
+    # Leo 2026-12-15: the Claude CLI's MCP connect limit (ms) for the roles
+    # that start a per-session plan-tools or verdict-tools server. The
+    # built-in 30 s was missed under CPU load (14 reify sessions, 12-10 to
+    # 12-14). Keep it well below timeouts.startup_grace_secs. Restart tier.
+    # Its own anchor, not part of the cache redirect above.
+    MCP_TIMEOUT: &mcp_connect_limit_ms "90000"
+  debugger:
+    <<: *sandbox_cache_env
+    MCP_TIMEOUT: *mcp_connect_limit_ms
+  simple_task:
+    <<: *sandbox_cache_env
+    MCP_TIMEOUT: *mcp_connect_limit_ms
+  architect:
+    <<: *sandbox_cache_env
+    MCP_TIMEOUT: *mcp_connect_limit_ms
+  reviewer_comprehensive:
+    <<: *sandbox_cache_env
+    MCP_TIMEOUT: *mcp_connect_limit_ms
+  judge:
+    <<: *sandbox_cache_env
+    MCP_TIMEOUT: *mcp_connect_limit_ms
+  merger:
+    <<: *sandbox_cache_env
+    MCP_TIMEOUT: *mcp_connect_limit_ms
 
 # Escalation
 escalation:
@@ -1481,6 +1521,10 @@ git:
   # warm_lane_disk_guard stays off, so the same check also defers below the HARD floor.
   # Restart-tier: none of the soft-floor keys is in DF RELOADABLE_FIELDS.
   warm_lane_soft_floor: true
+  # Warm-lane GC cutover, orchestrator arm (Leo's GO 2026-12-15, DF gate 7865): run
+  # dark-factory's warm-lane-gc.sh instead of scripts/warm-lane-gc.sh. Green tier;
+  # revert by removing the entry and calling reload_config (DF OPERATIONS.md §5b).
+  warm_lane_df_preferred_scripts: [warm-lane-gc.sh]
 
 # Unknown-config-key census allowlist (dark-factory task 2989, filed as reify
 # task 5733 follow-up from escalation agent-followup-2989). 2989 adds a
@@ -1536,6 +1580,8 @@ ptodo_liveness_sweep_enabled: true
 
 merge_deep:
   chain_cap: 6
+  # Leo's ruling 4C (dark_factory esc-3190-1 follow-up, 2026-10-30): deep chain tips run on the laptop only; a local reify tip's median is 5729 s warm / 8504 s cold vs 1592 s on the laptop.
+  chain_tip_hosts: remote_only
 
 # Leo 2026-11-29, gate esc-10458-1 ruling 4 (rules gate 11490 early): main-tip sweep off
 # for all projects. Restart-tier: takes effect at this orchestrator's next restart.

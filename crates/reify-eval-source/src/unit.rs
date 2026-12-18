@@ -2,20 +2,22 @@
 //! compiles on its own, kept beside the member table, which names each unit
 //! by its id; and how the table lowering compiles a member's units.
 
-use std::collections::BTreeMap;
+use std::borrow::Cow;
+use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 
-use reify_ast::{Expr, KeyedSubMemberEntry, MemberDecl, SubDecl, WhereClause};
+use reify_ast::{AssignmentPath, Expr, KeyedSubMemberEntry, MemberDecl, SubDecl, WhereClause};
 use reify_compiler::CompiledSourceUnit;
 use reify_core::{
     DefinitionName, Diagnostic, DiagnosticCode, DiagnosticLabel, ModuleName, PathName, SourceSpan,
     Type, ValueCellId,
 };
-use reify_ir::{CompiledExpr, CompiledExprKind, CompiledFunction, DeterminacyPredicateKind};
+use reify_ir::{CellDependency, CompiledExpr, CompiledFunction, DeterminacyPredicateKind};
 
 use crate::constructor_auto::ConstructorAuto;
 use crate::constructor_sites::ConstructorSites;
 use crate::definition_scope::DefinitionNames;
+use crate::determinacy_intrinsic;
 use crate::guard::{BracesGuards, Guard};
 use crate::instance_making;
 use crate::local_scope::LocalScope;
@@ -46,6 +48,10 @@ pub struct Unit {
     pub(crate) indistinguishable_functions: Option<String>,
     /// The unit's expression, where a report about what it reads points.
     pub(crate) span: SourceSpan,
+    /// The references `tree` reads, by `references_read`'s rule, as the unit
+    /// was built: a tree rewritten later leaves it stale, which
+    /// [`Units::debug_assert_reads_current`] catches.
+    pub(crate) read_references: HashSet<ValueCellId>,
 }
 
 impl PartialEq for Unit {
@@ -89,22 +95,7 @@ impl Unit {
     /// of a `constrained` predicate, which reads the guards of the
     /// constraints that can read its subject and never the subject itself.
     pub(crate) fn reads(&self, id: &ValueCellId) -> bool {
-        let mut reads = false;
-        self.tree.walk(&mut |node| {
-            reads = reads
-                || match &node.kind {
-                    CompiledExprKind::DeterminacyPredicate {
-                        kind: DeterminacyPredicateKind::Constrained,
-                        ..
-                    } => false,
-                    CompiledExprKind::DeterminacyPredicate { cell, .. }
-                    | CompiledExprKind::ValueRef(cell)
-                    | CompiledExprKind::CrossSubGeometryRef(cell) => cell == id,
-                    CompiledExprKind::Lambda { captures, .. } => captures.contains(id),
-                    _ => false,
-                };
-        });
-        reads
+        self.read_references.contains(id)
     }
 
     /// The name of a call in the tree or in a reached function's body that
@@ -122,6 +113,19 @@ impl Unit {
     pub fn indistinguishable_functions(&self) -> Option<&str> {
         self.indistinguishable_functions.as_deref()
     }
+}
+
+/// The references `tree` reads other than as the subject of a `constrained`
+/// predicate. A reference also read any other way is read.
+pub(crate) fn references_read(tree: &CompiledExpr) -> HashSet<ValueCellId> {
+    let subject_of_constrained = CellDependency::Determinacy(DeterminacyPredicateKind::Constrained);
+    let mut read = HashSet::new();
+    tree.for_each_dependency(|id, dependency| {
+        if dependency != subject_of_constrained {
+            read.insert(id.clone());
+        }
+    });
+    read
 }
 
 /// A definition's units, in id order.
@@ -161,6 +165,20 @@ impl Units {
 
     pub fn is_empty(&self) -> bool {
         self.units.is_empty()
+    }
+
+    /// Panics, where debug assertions are on, at a unit whose read set is no
+    /// longer what its tree reads: a tree rewritten after the unit was built,
+    /// which [`Unit::reads`] would answer for from the old tree.
+    pub(crate) fn debug_assert_reads_current(&self) {
+        for (id, unit) in self.iter() {
+            debug_assert!(
+                unit.read_references == references_read(&unit.tree),
+                "a unit's read set is what its tree reads, but the tree of unit {} was \
+                 rewritten after the unit was built",
+                id.index()
+            );
+        }
     }
 }
 
@@ -389,12 +407,14 @@ impl UnitScope<'_, '_> {
 /// The unit of the member `decl`'s own expression, compiled in `scope`: a
 /// param's default, expected to be of the param's `declared_type`; a let's
 /// value, expected to be of its type when one is written; a constraint's
-/// verdict, which has a unit only when it is a `Bool`; an objective's
-/// expression, of any type. `compiled` is a let's value already compiled for
-/// its type, which is not compiled again. A member written in the braces of
-/// the sub `braces_of` is read as one. `None` for a form with no expression
-/// of its own, for a default or value written `auto`, which is no
-/// expression, and for a constraint of another type.
+/// verdict, which has a unit only when it is a `Bool`, and which in a
+/// purpose's body compiles a determinacy intrinsic as the `forall` it
+/// abbreviates ([`determinacy_intrinsic`]); an objective's expression, of any
+/// type. `compiled` is a let's value already compiled for its type, which is
+/// not compiled again. A member written in the braces of the sub `braces_of`
+/// is read as one. `None` for a form with no expression of its own, for a
+/// default or value written `auto`, which is no expression, for a constraint
+/// of another type, and for an intrinsic whose argument is no subject.
 pub(crate) fn own_unit(
     decl: &MemberDecl,
     declared_type: Option<&Type>,
@@ -406,30 +426,44 @@ pub(crate) fn own_unit(
 ) -> Option<UnitId> {
     let (expr, expected_type, reader, type_problem) = match decl {
         MemberDecl::Param(param) => (
-            param.default.as_ref().filter(|default| !is_auto(default))?,
+            Cow::Borrowed(param.default.as_ref().filter(|default| !is_auto(default))?),
             declared_type,
             Reader::Member(param.name.clone()),
             None,
         ),
         MemberDecl::Let(binding) if !is_auto(&binding.value) => (
-            &binding.value,
+            Cow::Borrowed(&binding.value),
             declared_type,
             Reader::Member(binding.name.clone()),
             None,
         ),
         MemberDecl::Constraint(constraint) => (
-            &constraint.expr,
+            determinacy_intrinsic::constraint_expression(
+                &constraint.expr,
+                scope.local.names,
+                diagnostics,
+            )?,
             Some(&Type::Bool),
             Reader::Constraint,
             Some(constraint_type_problem),
         ),
-        MemberDecl::Minimize(objective) => (&objective.expr, None, Reader::Objective, None),
-        MemberDecl::Maximize(objective) => (&objective.expr, None, Reader::Objective, None),
+        MemberDecl::Minimize(objective) => (
+            Cow::Borrowed(&objective.expr),
+            None,
+            Reader::Objective,
+            None,
+        ),
+        MemberDecl::Maximize(objective) => (
+            Cow::Borrowed(&objective.expr),
+            None,
+            Reader::Objective,
+            None,
+        ),
         _ => return None,
     };
     let reader = reader.written_in(braces_of);
     let compiled =
-        compiled.unwrap_or_else(|| scope.local.compile(expr, expected_type, diagnostics));
+        compiled.unwrap_or_else(|| scope.local.compile(&expr, expected_type, diagnostics));
     if let Some(type_problem) = type_problem
         && let Err(problem) = type_problem(&compiled.expr.result_type, expr.span)
     {
@@ -472,9 +506,10 @@ pub(crate) struct WrittenInstance<'d> {
     /// The arguments written in the call's parentheses, each
     /// `(parameter, value)`; a keyed entry writes none.
     pub(crate) call: &'d [(String, Expr)],
-    /// The braces' assignments, each `(parameter, value, guard)` in source
-    /// order.
-    pub(crate) assignments: Vec<(&'d str, &'d Expr, Option<&'d WhereClause>)>,
+    /// The braces' assignments, each `(name, value, guard)` in source order,
+    /// the name a parameter's or a path through subs. Read the braces'
+    /// arguments by name through [`WrittenInstance::named_assignments`].
+    pub(crate) assignments: Vec<(&'d AssignmentPath, &'d Expr, Option<&'d WhereClause>)>,
     /// The members the braces hold besides their assignments; `None` for a
     /// sub written with no braces. A keyed entry always writes braces.
     pub(crate) members: Option<&'d [MemberDecl]>,
@@ -504,6 +539,17 @@ impl<'d> WrittenInstance<'d> {
         }
     }
 
+    /// The braces' arguments by name: each assignment whose name is one
+    /// parameter's, as `(parameter, value, guard)` in source order. An
+    /// assignment written by path is not among them.
+    pub(crate) fn named_assignments(
+        &self,
+    ) -> impl Iterator<Item = (&'d str, &'d Expr, Option<&'d WhereClause>)> + '_ {
+        self.assignments
+            .iter()
+            .filter_map(|&(path, value, guard)| Some((path.as_name()?.name.as_str(), value, guard)))
+    }
+
     /// The `k` of each guard the braces write.
     pub(crate) fn braces_guards(&self) -> BracesGuards {
         BracesGuards::of(
@@ -519,7 +565,8 @@ impl<'d> WrittenInstance<'d> {
 /// parameter. An argument written `auto` is marked an unknown and has no
 /// unit. An assignment's guard is numbered among the braces' guards, and its
 /// condition, a `Bool`, compiles in `braces` too. With no scope, the
-/// arguments and guards are listed with no unit.
+/// arguments and guards are listed with no unit. An assignment written by
+/// path is reported as not built yet, and lists no argument.
 pub(crate) fn instance_arguments<'t>(
     written: &WrittenInstance<'_>,
     call: Option<&UnitScope<'_, '_>>,
@@ -536,8 +583,13 @@ pub(crate) fn instance_arguments<'t>(
         diagnostics,
         sink,
     );
+    for &(path, _, _) in &written.assignments {
+        if path.as_name().is_none() {
+            diagnostics.push(path_not_built(path, written.of));
+        }
+    }
     let braces_guards = written.braces_guards();
-    for &(parameter, value, guard) in &written.assignments {
+    for (parameter, value, guard) in written.named_assignments() {
         let reader = argument_reader(parameter, written.of);
         let unknown = is_auto(value);
         let unit = braces.filter(|_| !unknown).map(|scope| {
@@ -571,6 +623,17 @@ pub(crate) fn instance_arguments<'t>(
         });
     }
     arguments
+}
+
+/// The report that the assignment `path`, written by path in the braces of
+/// `of`, is an argument this output does not build yet: it lists no
+/// argument for it, neither the path nor any hop of it.
+fn path_not_built(path: &AssignmentPath, of: &str) -> Diagnostic {
+    Diagnostic::error(format!(
+        "`{path}` in the braces of `{of}`: an argument written by path is not built yet (#12085)"
+    ))
+    .with_code(DiagnosticCode::PathArgumentNotBuilt)
+    .with_label(DiagnosticLabel::new(path.span(), "written by path"))
 }
 
 /// The arguments written in the parentheses of a call `of` writes, each

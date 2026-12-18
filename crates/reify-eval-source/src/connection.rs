@@ -343,6 +343,7 @@ impl std::fmt::Display for EndShape<'_> {
             None => {}
             Some(PathElement::Index(index)) => write!(f, "[{index}]")?,
             Some(PathElement::Key(key)) => write!(f, "[{:?}]", key.as_str())?,
+            Some(element @ PathElement::SetMember(_)) => write!(f, "{element}")?,
         }
         match self.port {
             None => Ok(()),
@@ -551,7 +552,7 @@ fn sub_end<'e>(
 
 /// Whether `element`, written after the sub `sub`, names one place of it:
 /// no element names a single sub, a position an element of a list, and a
-/// key a keyed sub writes its entry.
+/// key a keyed sub writes its entry. A set's member names no sub's place.
 fn names_one_place(sub: &SubComponentDecl, element: Option<&PathElement>) -> bool {
     match element {
         None => !sub.is_collection && sub.keyed_members.is_empty(),
@@ -560,6 +561,7 @@ fn names_one_place(sub: &SubComponentDecl, element: Option<&PathElement>) -> boo
             .keyed_members
             .iter()
             .any(|written| written.0 == key.as_str()),
+        Some(PathElement::SetMember(_)) => false,
     }
 }
 

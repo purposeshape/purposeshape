@@ -1,6 +1,6 @@
 use std::collections::{HashMap, HashSet};
 
-use crate::TopologyTemplate;
+use crate::types::TopologyTemplate;
 
 /// Tags all cycle participants with `is_recursive = true` and emits one warning diagnostic
 /// per strongly connected component (SCC) that contains a cycle.
@@ -264,7 +264,7 @@ fn find_cycle_back_to(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{EntityKind, GuardState, SubComponentDecl, Visibility};
+    use crate::types::{EntityKind, GuardState, SubComponentDecl, Visibility};
     use reify_core::{ContentHash, SourceSpan};
     use std::collections::HashMap;
 

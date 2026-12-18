@@ -51,6 +51,9 @@ test_reify_audit_ptodo.sh intra-run-serial
 # test_reify_audit_pdoccover.sh (task #6931): same reason — reify_audit_guard
 # rebuild-budget-safe may fork cargo build and mutate the lane-shared CoW target/.
 test_reify_audit_pdoccover.sh intra-run-serial
+# test_reify_audit_plinecite.sh (task #8822): same reason — reify_audit_guard
+# rebuild-budget-safe may fork cargo build and mutate the lane-shared CoW target/.
+test_reify_audit_plinecite.sh intra-run-serial
 test_verify_semaphore_e2e.sh intra-run-serial
 # test_live_refs_namespace.sh (task #10228) enters mount namespaces with
 # /usr/bin/bwrap and runs whole-/proc liveness scans against holder processes it
@@ -109,6 +112,7 @@ test_cargo_inputs_lib.sh pool
 test_cargo_metadata_replay.sh pool
 test_cargo_test_tally.sh pool
 test_check_event_inventory.sh pool
+test_check_merge_verify_cpu_program.sh pool
 test_check_surface_ratchets.sh pool
 test_cited_test_paths_resolve.sh pool
 test_compiler_decl_pass_ratchets.sh pool
@@ -120,6 +124,7 @@ test_cpu_governance_config.sh pool
 test_cpu_governed_exec.sh pool
 # pool: static reads of gui/src-tauri/src plus one --print-plan capture with cargo stubbed; no cargo, no build.
 test_debug_server_gating_boundary.sh pool
+test_delivered_check_drift.sh pool
 # pool: the real deploy script against a temp unit file, a stub cargo, a stub systemctl and a stub MCP server; HOME in its own temp dir.
 test_deploy_reify_audit_predone_hook.sh pool
 test_docker_create_probe.sh pool
@@ -131,6 +136,7 @@ test_e3_analysis.sh pool
 test_engine_hash_closure.sh pool
 test_ensure_gui_sidecar_placeholder.sh pool
 test_ensure_warm_base.sh pool
+test_eval_core_store_validity_record.sh pool
 test_event_inventory_wired.sh pool
 test_evict_dirty_target_units.sh pool
 test_fd_probe_self_reference.sh pool
@@ -147,7 +153,6 @@ test_gui_dist_gitignored.sh pool
 test_gui_test_script.sh pool
 test_gui_typecheck_test_side.sh pool
 test_gui_vitest_rpc_hardening.sh pool
-test_harness_kloc_cap.sh pool
 test_harness_layout.sh pool
 test_heavy_filter_atoms.sh pool
 test_hooks_armed_guard.sh pool
@@ -171,6 +176,7 @@ test_lane_lock_probe.sh pool
 test_lane_task_status.sh pool
 test_lane_x_flock.sh pool
 test_lean_debuginfo_profile.sh pool
+test_lib_lane_seed.sh pool
 test_lib_task_citation.sh pool
 test_linker_config.sh pool
 test_load_tolerance_lib.sh pool
@@ -210,6 +216,7 @@ test_prd_capability_check.sh pool
 test_prd_decompose_verify.sh pool
 test_prd_gate_compiler_type_hygiene.sh pool
 test_prd_gate_corpus.sh pool
+test_prd_gate_fixture_census.sh pool
 test_prd_gate_objective_inheritance.sh pool
 test_prd_gate_struct_ctor_conformance.sh pool
 test_prd_gate_substrate_guard.sh pool
@@ -223,6 +230,7 @@ test_pycache_gitignored.sh pool
 test_queue_db_gitignored.sh pool
 test_reclaim_test_slice_dropins.sh pool
 test_reconciliation_db_gitignored.sh pool
+test_redeploy_jobserver_unit.sh pool
 test_reference_transaction_gate.sh pool
 test_refresh_warm_base.sh pool
 test_refresh_warm_base_built_tree.sh pool
@@ -280,6 +288,7 @@ test_rust_production_view_lib.sh pool
 test_sandbox_cache_writability_seam.sh pool
 test_scope_boundary.sh pool
 test_seed_depinfo_relocation.sh pool
+test_seed_timing_record.sh pool
 test_seed_warm_base_initial.sh pool
 test_seed_warm_lane.sh pool
 test_seed_warm_lane_canon_stamp.sh pool
@@ -337,12 +346,14 @@ test_tree_sitter_parse_isolation.sh pool
 test_tree_sitter_pipeline.sh pool
 test_tree_sitter_stale_run_eviction.sh pool
 test_tree_sitter_test_lib.sh pool
+test_type_walker_adoption_ratchet.sh pool
 test_typecheck_compiles_tests.sh pool
 test_unlimited_holder_lock_pins.sh pool
 test_verify_admission_knob_parity.sh pool
 test_verify_background_sweep_ledger.sh pool
 test_verify_compile_gate.sh pool
 test_verify_confirm_failed.sh pool
+test_verify_confirm_outcome.sh pool
 test_verify_env_ambient_isolation.sh pool
 test_verify_events.sh pool
 test_verify_executor_contract.sh pool
@@ -357,6 +368,7 @@ test_verify_ledger_e2e.sh pool
 test_verify_ledger_lane_seed.sh pool
 test_verify_narrowing_selection.sh pool
 test_verify_offline_debug_profile.sh pool
+test_verify_offline_gui_confirm.sh pool
 test_verify_offline_partition.sh pool
 test_verify_pipeline_guard.sh pool
 test_verify_plan_cases.sh pool
@@ -377,8 +389,11 @@ test_verify_selective_infra_event_log_isolation.sh pool
 test_verify_selective_infra_member_exit_record.sh pool
 test_verify_selector_copies.sh pool
 test_verify_semaphore_wiring.sh pool
+test_verify_test_counts.sh pool
 test_verify_test_threads.sh pool
 test_verify_throughput.sh pool
+test_vitest_confirm_record.sh pool
+test_wallclock_rust_guard_lib.sh pool
 test_warm_base_coherence.sh pool
 test_warm_lane_audit.sh pool
 test_warm_lane_boot_persistence.sh pool

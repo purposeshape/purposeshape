@@ -46,4 +46,10 @@ pub trait Kind: 'static {
     fn steps(_out: &Self::Out) -> impl Iterator<Item = Step> {
         std::iter::empty()
     }
+
+    /// An estimate in bytes of what a result whose value is `out` holds,
+    /// on the heap and inside a resource such as a kernel, which the store
+    /// charges once per allocation (contract 7.6). The core cannot measure
+    /// what a kernel holds, so the kind estimates it; every kind says.
+    fn size(out: &Self::Out) -> u64;
 }

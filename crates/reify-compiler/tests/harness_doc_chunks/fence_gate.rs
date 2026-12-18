@@ -806,7 +806,7 @@ fn a_reify_fence_with_a_parse_error_is_a_named_violation_not_a_panic() {
 
 /// The violation echoes the fence body, so a failure is fixable without
 /// re-opening the chunk — the same courtesy
-/// `units_chunk_smoke.rs`'s `assert_module_compiles` also extends.
+/// `rejected_forms.rs`'s `assert_module_compiles` also extends.
 #[test]
 fn the_violation_echoes_the_offending_fence_body() {
     let md = "```reify\n\
@@ -1206,7 +1206,8 @@ fn corpus() -> Vec<ChunkDoc> {
 /// file therefore forces a floor entry in the same diff, which is what makes
 /// the aggregate check unable to mask a loss.
 const REIFY_FENCE_FLOORS: &[(&str, usize)] = &[
-    ("enums", 2),
+    ("angles", 2),
+    ("enums", 4),
     ("functions", 1),
     ("geometry", 6),
     ("measurement", 1),
@@ -1214,7 +1215,7 @@ const REIFY_FENCE_FLOORS: &[(&str, usize)] = &[
     ("solving", 3),
     ("traits", 3),
     ("types", 1),
-    ("units", 3),
+    ("units", 4),
 ];
 
 /// The EXACT number of fences across the whole chunk corpus.
@@ -1231,7 +1232,7 @@ const REIFY_FENCE_FLOORS: &[(&str, usize)] = &[
 /// separately-named test, `total_fence_count_is_exact_not_slack`, so a diff that
 /// legitimately adds a fence gets a message telling it to re-measure rather
 /// than a vacuity warning describing a bug that did not happen.
-const TOTAL_FENCE_COUNT: usize = 91;
+const TOTAL_FENCE_COUNT: usize = 104;
 
 /// The corpus-wide floor on ```` ```reify-invalid ```` fences.
 ///
@@ -1242,7 +1243,7 @@ const TOTAL_FENCE_COUNT: usize = 91;
 /// `reify` one: the tag is rare enough that a corpus total still attributes a
 /// loss unambiguously, and a per-file entry would freeze WHICH chunk gets to
 /// teach by counterexample.
-const REIFY_INVALID_FENCE_FLOOR: usize = 4;
+const REIFY_INVALID_FENCE_FLOOR: usize = 7;
 
 /// ANTI-VACUITY. Asserted BEFORE every corpus check.
 ///

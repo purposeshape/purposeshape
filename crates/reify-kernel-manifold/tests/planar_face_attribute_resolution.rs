@@ -48,8 +48,8 @@ compile_error!(
 use reify_core::{Diagnostic, SourceSpan};
 use reify_eval::{AttributeQuery, AttributeResolution, resolve_unique_by_attribute};
 use reify_ir::{
-    FeatureId, GeometryKernel, KernelHandle, KernelId, Role, TopologyAttribute,
-    TopologyAttributeTable,
+    FeatureId, KernelHandle, KernelId, MeshIngest, Role, TopologyAttribute, TopologyAttributeTable,
+    kernel_calls,
 };
 use reify_kernel_manifold::{kernel::ManifoldKernel, test_fixtures::unit_cube_mesh};
 
@@ -78,8 +78,7 @@ fn extract_faces_6_stable_handles_resolve_uniquely_by_attribute() {
     let handle = ingest(&mut kernel, [0.0, 0.0, 0.0]);
 
     // (1) Coalesced planar faces: exactly 6 for a unit cube.
-    let faces = kernel
-        .extract_faces(handle)
+    let faces = kernel_calls::extract_faces(&mut kernel, handle)
         .expect("extract_faces must succeed on a stored unit cube");
     assert_eq!(
         faces.len(),
@@ -89,8 +88,7 @@ fn extract_faces_6_stable_handles_resolve_uniquely_by_attribute() {
     );
 
     // (2) ID stability: second call returns identical ids in identical order.
-    let faces2 = kernel
-        .extract_faces(handle)
+    let faces2 = kernel_calls::extract_faces(&mut kernel, handle)
         .expect("second extract_faces call must succeed");
     assert_eq!(
         faces,

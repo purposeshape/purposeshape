@@ -1,0 +1,26 @@
+tests = '''an inner instance whose own solve finds nothing at any argument turns down every outer candidate, because the outer unknown can affect the inner solve, and the report carries the inner reason.'''
+rule = '''F1, 2026-12-09, "Turned down (Recommended)". Shown: "`Inner` broken whatever it is given, `x` has no value and the report carries `Inner`'s reason". The option called it "Coarse in one case".'''
+provenance = '''solve catalogue (docs/prds/solve-on-the-core.corpus.md), `inner-part-broken-whatever-given-takes-outer-value`, from addendum F1 (the `Inner` model); specification 2.1 (which names this entry) and Part 5 point 5. Turned into this file by the solve plan's leaf α (#11834).'''
+needs = ["counts", "gap-origins", "measure", "reference", "solve-report", "real-search"]
+answer_basis = '''RULED. The rulings list it under "Open with Leo", item 1 ("the coarse case of an inner part broken whatever it is given"); specification Part 5 point 5: "A finer definition would follow the inner failure to its own cause."'''
+note = '''Existing entry: none.'''
+options_not_picked = '''F1 option B: `x` = 5 mm, with `Inner`'s verdicts undetermined (addendum F1 table).'''
+candidates_line = { holds = "yes", text = '''yes. `Outer.x`: 2mm, 5mm, 8mm; `Outer.i.k`: 2mm, 4mm, 6mm. Every inner and outer candidate is turned down; the inner contradiction is visible in the source.''' }
+
+[[candidates.unknown]]
+path = "Outer.x"
+values = ["2mm", "5mm", "8mm"]
+
+[[candidates.unknown]]
+path = "Outer.i.k"
+values = ["2mm", "4mm", "6mm"]
+
+[[expect]]
+path = "Outer.x"
+decision = { word = "no-value-fits", inner = { path = "Outer.i.k", word = "no-value-fits" } }
+as_written = '''value undefined (no value fits); the report carries `Inner`'s reason (`k >= 5mm` and `k <= 3mm`)'''
+
+[[expect]]
+path = "Outer.i.k"
+decision = { word = "no-value-fits" }
+as_written = '''value undefined (no value fits)'''

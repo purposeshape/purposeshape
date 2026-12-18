@@ -62,6 +62,7 @@ use crate::problem::{
     ChildInstances, GuardAt, KeyedChild, OutsideReads, Problem, ProblemChild, ProblemConstraint,
     ProblemObjective, ProblemUnknown, UnknownAt,
 };
+use crate::problem_relations;
 use crate::step_map;
 use crate::table_site::TableSite;
 use crate::written_arguments::{WrittenArgument, WrittenArguments};
@@ -72,7 +73,7 @@ pub(crate) struct ProblemKind;
 impl Kind for ProblemKind {
     type Out = Problem;
     const ID: KindId = kind_ids::PROBLEM;
-    const VERSION: u32 = 8;
+    const VERSION: u32 = 11;
 
     async fn run(cx: &Cx) -> Produced<Problem> {
         match listed(cx).await {
@@ -84,6 +85,20 @@ impl Kind for ProblemKind {
 
     fn content(out: &Problem) -> Option<Hash128> {
         Some(out.content())
+    }
+
+    fn size(out: &Problem) -> u64 {
+        let bytes = std::mem::size_of_val(out)
+            + std::mem::size_of_val(out.unknowns.as_slice())
+            + std::mem::size_of_val(out.constraints.as_slice())
+            + std::mem::size_of_val(out.objectives.as_slice())
+            + std::mem::size_of_val(out.children.as_slice())
+            + std::mem::size_of_val(out.relation.unknowns.as_slice())
+            + std::mem::size_of_val(out.relation.inputs.as_slice())
+            + std::mem::size_of_val(out.relation.objectives.as_slice())
+            + std::mem::size_of_val(out.relation.groups.as_slice())
+            + std::mem::size_of_val(out.relation.arguments.as_slice());
+        u64::try_from(bytes).unwrap_or(u64::MAX)
     }
 }
 
@@ -106,7 +121,7 @@ async fn listed(cx: &Cx) -> Result<Result<Problem, InstanceFailure>, Produced<Pr
 /// The problem of an instance of `definition`, whose member table is
 /// `table`, given `arguments`, written by its declarer or made with, and
 /// `braces` by its declarer; a root is given neither.
-fn problem_of(
+pub(crate) fn problem_of(
     definition: &DefinitionName,
     table: &MemberTable,
     arguments: Option<GivenArguments<'_>>,
@@ -137,6 +152,8 @@ fn problem_of(
         )?;
     }
     listing.problem.outside = outside(table, arguments, braces);
+    listing.problem.relation =
+        problem_relations::relation_of(&listing.problem, table, arguments, braces);
     Ok(listing.problem)
 }
 
@@ -294,6 +311,7 @@ impl Listing<'_> {
             at: UnknownAt::Member(step_map::member(name)),
             guards,
             given_under,
+            placement: None,
         });
         Ok(())
     }
@@ -356,6 +374,7 @@ fn argument_unknown(written: &ArgumentUnknown) -> ProblemUnknown {
             .chain(own_guard)
             .collect(),
         given_under: None,
+        placement: written.placement.clone(),
     }
 }
 
@@ -385,23 +404,32 @@ fn outside(
 }
 
 #[cfg(test)]
-mod tests {
-    use reify_core::{AutoAnchor, AutoSite, AutoSiteSegment, CallChain, PathKey, PathName};
-    use reify_eval_core::Step;
-    use reify_eval_source::{Argument, BranchCondition, DefinitionList, MemberKind, Sense};
+mod unit_tests {
+    mod groups;
+    mod models;
+    mod relation;
 
+    use reify_core::{
+        AutoAnchor, AutoSite, AutoSiteSegment, CallChain, InstancePath, PathKey, PathName, PathStep,
+    };
+    use reify_eval_core::Step;
+    use reify_eval_source::{Argument, BranchCondition, MemberKind, Sense};
+
+    use self::models::{name, problem};
     use super::problem_of;
+    use crate::auto_sites::AutosAt;
     use crate::failure::{InstanceFailure, Unbuilt};
     use crate::given_arguments::GivenArguments;
     use crate::made_arguments::{MadeArgument, MadeArguments};
     use crate::problem::{
-        ChildInstances, ConstraintShape, GuardAt, Problem, ProblemUnknown, UnknownAt,
+        ChildInstances, ConstraintShape, GuardAt, PlacementAuto, Problem, ProblemUnknown, UnknownAt,
     };
     use crate::step_map;
     use crate::test_support::{
         arguments_changed, compiled, in_entry, member_of, member_step, written_by,
     };
     use crate::unit_key;
+    use crate::{Host, HostAnswer, MemberKinds, Settings};
 
     /// Scenario S1's model, with declarers that give `gap` unguarded,
     /// `auto`, and `auto` under a guard, and a guarded constraint.
@@ -419,36 +447,6 @@ mod tests {
          structure def GivenAuto { sub asm : Asm { gap = auto } }\n\
          structure def GuardedAuto { param c : Bool = true   sub asm : Asm { gap = auto where \
          self.c } }\n";
-
-    fn name(text: &str) -> PathName {
-        PathName::new(text).expect("an identifier")
-    }
-
-    /// The problem of the instance of `definition` that the sub `sub` of
-    /// `declarer` declares; of a root of `definition` with no declarer.
-    fn problem(
-        definitions: &DefinitionList,
-        definition: &str,
-        declarer: Option<(&str, &str)>,
-    ) -> Result<Problem, InstanceFailure> {
-        let table = &definitions
-            .get(&in_entry(definition))
-            .unwrap_or_else(|| panic!("the source defines {definition}"))
-            .members;
-        let (arguments, braces) = match declarer {
-            Some((declarer, sub)) => {
-                let (arguments, braces) = written_by(definitions, declarer, sub);
-                (Some(arguments), braces)
-            }
-            None => (None, None),
-        };
-        problem_of(
-            &in_entry(definition),
-            table,
-            arguments.as_ref().map(GivenArguments::Written),
-            braces.as_ref(),
-        )
-    }
 
     /// `Holder`, applying a purpose with `applications` written last: one
     /// application's value argument reads its own unknown `w`, another's
@@ -769,6 +767,7 @@ mod tests {
             at,
             guards: vec![GuardAt::own(step_map::guard(0))],
             given_under: None,
+            placement: None,
         };
         assert_eq!(
             unknowns("Made"),
@@ -776,6 +775,7 @@ mod tests {
                 at: constructor_site("d", None),
                 guards: vec![],
                 given_under: None,
+                placement: None,
             }]
         );
         assert_eq!(unknowns("Guarded"), [guarded(constructor_site("x", None))]);
@@ -927,6 +927,7 @@ mod tests {
                 at: UnknownAt::Member(member_step("w")),
                 guards: Vec::new(),
                 given_under: None,
+                placement: None,
             }]
         );
         assert_eq!(
@@ -963,5 +964,100 @@ mod tests {
                 ConstraintShape::OverValues,
             ]
         );
+    }
+
+    /// Placements written each way, beside a named unknown and a braces
+    /// `auto` (PRD solve-on-the-core 5.3 item 4).
+    const PLACEMENTS: &str = "structure def Pin { param d : Length = 2mm }\n\
+         structure def Holder {\n    sub pin : Pin at auto(free)\n    let x : Length = auto\n    \
+         sub q : Pin { d = auto }\n}\n\
+         structure def Plain { sub pin : Pin at auto }\n\
+         structure def Seeded { sub pin : Pin at auto(seed = 3mm) }\n";
+
+    /// The site of the placement of the sub `pin`.
+    fn pin_site() -> AutoSite {
+        AutosAt::placement_of(&name("pin"))
+    }
+
+    /// How a placement's `auto` is written rides on the unknown listed at
+    /// the placement's site: `auto(free)` is marked, a bare `auto` is not,
+    /// and each parameter is carried by name. No other unknown carries a
+    /// form.
+    #[test]
+    fn a_placement_s_unknown_carries_how_its_auto_is_written() {
+        let definitions = compiled(PLACEMENTS);
+        let unknowns = |definition: &str| {
+            problem(&definitions, definition, None)
+                .unwrap_or_else(|failure| panic!("{definition}'s problem is built: {failure:?}"))
+                .unknowns
+        };
+        let placed = |definition: &str| -> PlacementAuto {
+            unknowns(definition)
+                .into_iter()
+                .find(|unknown| unknown.at == UnknownAt::Argument(pin_site()))
+                .unwrap_or_else(|| panic!("{definition} lists its placement's unknown"))
+                .placement
+                .unwrap_or_else(|| panic!("{definition}'s placement carries its form"))
+        };
+        let free = placed("Holder");
+        assert!(free.free, "{free:?}");
+        assert!(free.parameters.is_empty(), "{free:?}");
+        let plain = placed("Plain");
+        assert!(!plain.free, "{plain:?}");
+        assert!(plain.parameters.is_empty(), "{plain:?}");
+        let seeded = placed("Seeded");
+        assert!(!seeded.free, "{seeded:?}");
+        let names: Vec<&str> = seeded
+            .parameters
+            .iter()
+            .map(|parameter| parameter.name.as_str())
+            .collect();
+        assert_eq!(names, ["seed"]);
+        let holder = unknowns("Holder");
+        assert_eq!(holder.len(), 3, "{holder:?}");
+        for unknown in holder
+            .iter()
+            .filter(|u| u.at != UnknownAt::Argument(pin_site()))
+        {
+            assert_eq!(unknown.placement, None, "{unknown:?}");
+        }
+    }
+
+    /// The host answers the mark with the problem, by path.
+    #[test]
+    fn the_host_answers_how_a_placement_s_auto_is_written() {
+        let definitions = compiled(PLACEMENTS);
+        let roots = [in_entry("Holder"), in_entry("Seeded")];
+        let mut host = Host::debugging();
+        let loaded = host.load(
+            &definitions,
+            &MemberKinds::built(),
+            &roots,
+            &Settings::default(),
+        );
+        let mut placement = |root: &str| {
+            let path: InstancePath = format!("{root}/problem")
+                .parse()
+                .unwrap_or_else(|error| panic!("a path: {error}"));
+            let Ok(HostAnswer::Problem(problem)) = host.answer(&loaded, &path) else {
+                panic!("{root}'s problem is answered");
+            };
+            problem
+                .unknowns
+                .into_iter()
+                .find(|unknown| unknown.at == [PathStep::Auto(pin_site())])
+                .unwrap_or_else(|| panic!("{root} lists its placement's unknown"))
+                .placement
+        };
+        let free = placement("Holder").expect("the placement carries its form");
+        assert!(free.free, "{free:?}");
+        let seeded = placement("Seeded").expect("the placement carries its form");
+        assert!(!seeded.free, "{seeded:?}");
+        let names: Vec<&str> = seeded
+            .parameters
+            .iter()
+            .map(|parameter| parameter.name.as_str())
+            .collect();
+        assert_eq!(names, ["seed"]);
     }
 }

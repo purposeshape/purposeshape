@@ -38,11 +38,15 @@ impl Kind for ConstraintKind {
             Ended::Unsupplied(unbuilt) => {
                 core_seam::failed(kind_ids::CONSTRAINT, &InstanceFailure::NotBuilt(unbuilt))
             }
-            Ended::Failed(failure) => core_seam::failed(kind_ids::CONSTRAINT, &failure),
         }
     }
 
     fn content(out: &Verdict) -> Option<Hash128> {
         Some(out.content())
+    }
+
+    fn size(out: &Verdict) -> u64 {
+        let bytes = std::mem::size_of_val(out) + std::mem::size_of_val(out.about.as_slice());
+        u64::try_from(bytes).unwrap_or(u64::MAX)
     }
 }

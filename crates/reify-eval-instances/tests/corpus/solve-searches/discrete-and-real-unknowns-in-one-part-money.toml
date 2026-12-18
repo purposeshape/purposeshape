@@ -1,0 +1,18 @@
+tests = '''the Money twin of `discrete-and-real-unknowns-in-one-part`: a boolean and a real unknown in one part under a `Money` objective, which is an objective like any other, so it chooses both and the decision carries no note.'''
+rule = '''objectives rulings, question 5, 2026-12-15, "Remove both (Recommended, held loosely)": "A cost objective is an objective like any other; margin is written in the constraint where it is wanted", and "one fixture's 3.06 becomes 3.0"; specification 1 ("Link" and "Part") and 2.2, "Second" (objectives rulings, 2a, 2026-12-13, "Like a constraint (Recommended)"), as for `discrete-and-real-unknowns-in-one-part`.'''
+provenance = '''the second tracked mixed fixture, `tests/prd-gate/fixtures/discrete_mixed_money.ri`, copied without its comments (solve catalogue docs/prds/solve-on-the-core.corpus.md, "Models of the documents not carried"); the solve plan's section 12.5. Added by the solve plan's leaf α (#11834). Rewritten by the solve plan's leaf α₂ (#12081).'''
+needs = ["measure", "objective", "solve-report", "discrete-search", "real-search", "mixed-search"]
+answer_basis = '''RULED. `t >= (if up then 3.0 else 5.0)` is not strict, so `minimize unit_cost * t` takes (true, 3.0), decided, with no note (seat catalogue-tracer, section "Counts", the corpus file).'''
+today = '''`crates/reify-eval/tests/harness_engine/discrete_mixed_e2e.rs::discrete_mixed_money_twin_composes_the_robustness_floor` asserts `up` true, `t` within 1e-6 of 3.06, and one `RobustnessFloorApplied`, the old engine's margin for `Money` objectives. The tracked test changes at the switch (the plan's decision D14).'''
+note = '''Existing entry: none (the fixture is outside the corpus). The solve plan's leaf α₂ changed `t` from 3.06 to 3.0, removed the note `robustness-floor-applied`, which the amendment of 2026-12-15 retired, and dropped the word `cost-forms` (leaf ν, cancelled); the entry keeps `mixed-search`. "With no note" is pinned by the decision's empty `notes`.'''
+options_not_picked = '''question 5, "Keep both": `t` 3.06, the bound held off by the margin, with a note that the floor applied, as the frozen version pinned.'''
+candidates_line = { holds = "no-real-valued", text = '''no: real-valued (`t` is a written objective's at a bound). No list is given, as for the frozen version: the entry runs with the searches only.''' }
+
+[[expect]]
+path = "DCM4Money.up"
+decision = { word = "decided", value = "true" }
+
+[[expect]]
+path = "DCM4Money.t"
+decision = { word = "decided", value = "3.0", notes = [] }
+as_written = '''3.0 (decided), with no note; with the searches, within the tolerance the search states'''

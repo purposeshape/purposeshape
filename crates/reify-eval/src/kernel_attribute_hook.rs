@@ -68,10 +68,10 @@ use reify_ir::{
 /// reading either makes the other intuitable.
 ///
 /// PRD line 70: kernels without a native attribute-tracking channel
-/// (Fidget's SDF reps, OpenVDB's voxel reps) inherit the
-/// [`GeometryKernel::attribute_hook`] default of `None`, so the dispatcher
-/// returns `FellThrough` for them and selectors over those reps fall
-/// through to computed selectors.
+/// (Fidget's SDF reps, OpenVDB's voxel reps) answer `None` from
+/// [`GeometryKernel::attribute_hook`] through `reify_ir::no_kernel_capabilities!`,
+/// so the dispatcher returns `FellThrough` for them and selectors over those
+/// reps fall through to computed selectors.
 ///
 /// **Call site:** wired into `Engine::execute_realization_ops` in
 /// `crates/reify-eval/src/engine_build.rs` by task 2875. Invoked once per
@@ -174,6 +174,23 @@ mod tests {
         fn attribute_hook(&self) -> Option<&dyn KernelAttributeHook> {
             Some(&self.hook)
         }
+
+        fn reset(&mut self) {}
+
+        reify_ir::no_kernel_capabilities!(
+            topology_extraction,
+            multi_body,
+            op_history,
+            mesh_ingest,
+            voxelization,
+            shape_release,
+            voxel_surfacing,
+            volume_meshing,
+            brep_probe,
+            batch_query,
+            optioned_export,
+            topology_tessellation,
+        );
     }
 
     /// PRD line 70 contract: when a kernel advertises a `KernelAttributeHook`
@@ -224,19 +241,19 @@ mod tests {
     }
 
     /// PRD line 70 contract: kernels without a `KernelAttributeHook` (Fidget's
-    /// SDF reps, OpenVDB's voxel reps, mocks/stubs that inherit the trait
-    /// default) must cause the engine-side dispatcher to return
+    /// SDF reps, OpenVDB's voxel reps, mocks/stubs whose `attribute_hook()`
+    /// answers `None`) must cause the engine-side dispatcher to return
     /// `Ok(KernelAttributeOutcome::FellThrough)` *without* mutating the
     /// attribute table — and to emit exactly one `DEBUG`-level diagnostic
     /// (not WARN — the no-hook case is informational, not anomalous) at the
     /// `reify_eval::kernel_attribute_hook` target so an `RUST_LOG=debug`
     /// operator can see when selectors will fall through to computed selectors.
     ///
-    /// `FailingMockGeometryKernel` does not override
-    /// `GeometryKernel::attribute_hook`, so it inherits the `None` default
-    /// established in step 2. A regression that drops the default to a
-    /// `Some(...)` placeholder, accidentally upgrades the diagnostic to WARN,
-    /// or writes to `table` on the no-hook branch is caught here.
+    /// `FailingMockGeometryKernel` writes its accessors with
+    /// `no_kernel_capabilities!()`, so its `attribute_hook()` answers `None`.
+    /// A regression that turns that answer into a `Some(...)` placeholder,
+    /// accidentally upgrades the diagnostic to WARN, or writes to `table` on
+    /// the no-hook branch is caught here.
     #[test]
     fn propagate_via_kernel_attribute_hook_returns_fell_through_with_debug_diagnostic_when_kernel_has_no_hook()
      {
@@ -273,7 +290,7 @@ mod tests {
             Ok(KernelAttributeOutcome::FellThrough) => {}
             other => panic!(
                 "dispatcher must return Ok(FellThrough) when kernel.attribute_hook() \
-                 inherits the None default; got {other:?}"
+                 answers None; got {other:?}"
             ),
         }
 

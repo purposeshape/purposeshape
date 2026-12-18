@@ -1,4 +1,4 @@
-//! `GeometryKernel::ingest_dense_sdf` on the real OpenVDB kernel: the B5
+//! `Voxelization::ingest_dense_sdf` on the real OpenVDB kernel: the B5
 //! round trip under the D-8 activation policy
 //! (`docs/prds/v0_6/implicit-solids.md`), plus tessellation, units and the
 //! voxel-size agreement refusal.
@@ -43,10 +43,11 @@ fn b5_dense_ingest_round_trip_every_voxel_active() {
     let (handle, field) = {
         let k: &mut dyn GeometryKernel = &mut kernel;
         let handle = k
+            .voxelization()
+            .expect("OpenVdbKernel serves Voxelization")
             .ingest_dense_sdf(&grid, &fixture::options())
             .expect("ingest_dense_sdf must accept a valid grid with matching options");
-        let field = k
-            .densify_grid_to_sampled(handle.id)
+        let field = reify_ir::kernel_calls::densify_grid_to_sampled(k, handle.id)
             .expect("densify_grid_to_sampled must read the ingested grid back");
         (handle, field)
     };
@@ -116,7 +117,7 @@ fn b5_dense_ingest_round_trip_every_voxel_active() {
 #[test]
 fn ingested_sphere_tessellates_at_its_analytic_position() {
     use fixture::{H, RADIUS};
-    use reify_ir::GeometryKernel;
+    use reify_ir::{GeometryKernel, Voxelization};
     use reify_kernel_openvdb::OpenVdbKernel;
 
     let mut kernel = OpenVdbKernel::new();
@@ -148,7 +149,7 @@ fn ingested_sphere_tessellates_at_its_analytic_position() {
 #[test]
 fn ingested_grid_declares_length_units() {
     use reify_core::Type;
-    use reify_ir::GeometryKernel;
+    use reify_ir::Voxelization;
     use reify_kernel_openvdb::{IngestError, OpenVdbKernel, read_vdb_file};
 
     let mut kernel = OpenVdbKernel::new();
@@ -176,7 +177,7 @@ fn ingested_grid_declares_length_units() {
 #[test]
 fn ingest_refuses_mismatched_voxel_size() {
     use fixture::{BAND, H};
-    use reify_ir::{GeometryError, GeometryKernel, ImplicitOptions};
+    use reify_ir::{GeometryError, ImplicitOptions, Voxelization};
     use reify_kernel_openvdb::OpenVdbKernel;
 
     let mut kernel = OpenVdbKernel::new();

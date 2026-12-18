@@ -1,0 +1,1 @@
+structure def Pins { param n : Int = auto(free)   constraint n >= 1   constraint n <= 4 }

@@ -1,22 +1,28 @@
 //! What a unit of source means, as one hash: the content a unit is compared
-//! and keyed by. It holds no definition name and no source position: the
-//! compiled tree's hash covers neither, its references are local to it, and
-//! a read of the instance itself, with a trait call dispatched on it, is
-//! hashed by meaning, not by the conformer's name. It holds the body of every
+//! and keyed by. It holds no name of the definition the unit belongs to and
+//! no source position: the compiled tree's hash covers neither, its
+//! references are local to it, and a read of the instance itself, with a
+//! trait call dispatched on it, is hashed by meaning, not by the conformer's
+//! name. A meta read is hashed as the string its block gives the key, so it
+//! names no definition and changes with the block's value. Each constructor
+//! call, in the unit's tree or in a function it reaches, is hashed by the
+//! definition it resolves to (its path text), since the instance it makes
+//! declares that definition. It holds the body of every
 //! function the unit reaches, since editing one changes what the unit
 //! computes (docs/prds/instances-on-the-core.md Part 11, item 5).
 
 use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
+use std::ops::ControlFlow;
 use std::rc::Rc;
 
 use reify_compiler::{TopologyTemplate, assoc_fn_symbol, is_known_builtin};
 use reify_core::hash::ContentHash;
 use reify_core::{DefinitionName, InstancePath, PathName, PathStep, Type, ValueCellId};
-use reify_ir::{CompiledExpr, CompiledExprKind, CompiledFunction};
+use reify_ir::{CompiledExpr, CompiledExprKind, CompiledFunction, Value};
 
 use crate::module_context::{ModuleContext, ModuleSet};
-use crate::reached_functions::Reached;
+use crate::reached_functions::{Reached, named_in};
 use crate::reference_table::{
     ElementOf, InstanceQuery, Reference, ReferenceRead, ReferenceRoot, ReferenceTable, Roots,
 };
@@ -49,13 +55,19 @@ pub(crate) struct Walked<'p, 'm> {
     pub(crate) unresolved_call: Option<String>,
 }
 
-/// The content of the unit whose compiled tree is `tree`, whose references
-/// are `references`, whose roots are `roots` and whose text is `text`'s,
-/// among `modules`. A function the tree reaches, calling it or through a
-/// function that does, is folded in once, in the order a depth-first walk in
-/// tree order first calls it; a call with no body here, a built-in's, is the
-/// built-in code's version. A function's content is taken from `functions`,
-/// computed there the first time any unit reaches it.
+/// The content of the unit whose named tree is `tree`, whose references are
+/// `references`, whose roots are `roots` and whose text is `text`'s, among
+/// `modules`. `tree` must be the unit's named tree, the output of
+/// [`ConstructorSites::named_in`](crate::constructor_sites::ConstructorSites::named_in):
+/// each constructor node in it names the definition it resolves to by path
+/// text, so its hash covers that definition. A reached function's body is
+/// named here, as its declaring module binds each name.
+///
+/// A function the tree reaches, calling it or through a function that does,
+/// is folded in once, in the order a depth-first walk in tree order first
+/// calls it; a call with no body here, a built-in's, is the built-in code's
+/// version. A function's content is taken from `functions`, computed there
+/// the first time any unit reaches it.
 pub(crate) fn content<'p, 'm>(
     tree: &CompiledExpr,
     references: &ReferenceTable,
@@ -77,7 +89,8 @@ pub(crate) fn content<'p, 'm>(
     callees.visit(tree, text);
     let parts = [
         ContentHash::of_u64(BUILT_IN_CODE_VERSION),
-        own.by_meaning(tree.clone()).content_hash,
+        own.by_meaning(meta_reads_by_meaning(tree, roots.instance, modules))
+            .content_hash,
     ]
     .into_iter()
     .chain(references.iter().map(reference_content))
@@ -105,11 +118,18 @@ pub(crate) struct FunctionContents<'m> {
 }
 
 impl<'m> FunctionContents<'m> {
-    fn body(&mut self, function: &'m CompiledFunction) -> Rc<FunctionBody> {
+    /// The body of `function`, which `declaring` declares, with each
+    /// constructor in it naming the definition `declaring` binds its name to.
+    /// A function has one declaring module, so its address keys the body.
+    fn body(
+        &mut self,
+        function: &'m CompiledFunction,
+        declaring: &ModuleContext<'_>,
+    ) -> Rc<FunctionBody> {
         Rc::clone(
             self.bodies
                 .entry(ByAddress(function))
-                .or_insert_with(|| Rc::new(FunctionBody::of(function))),
+                .or_insert_with(|| Rc::new(FunctionBody::of(named_in(function, declaring)))),
         )
     }
 
@@ -193,7 +213,7 @@ impl<'p, 'm> Callees<'_, 'p, 'm> {
                     continue;
                 }
                 self.reached.push((function, declaring));
-                let body = self.functions.body(function);
+                let body = self.functions.body(function, declaring);
                 self.contents
                     .push(self.functions.content(function, &body, self.own));
                 for written in body.expressions() {
@@ -214,20 +234,23 @@ struct FunctionBody {
 }
 
 impl FunctionBody {
-    fn of(function: &CompiledFunction) -> Self {
+    fn of(function: CompiledFunction) -> Self {
+        let CompiledFunction {
+            param_defaults,
+            body,
+            ..
+        } = function;
         Self {
-            defaults: function
-                .param_defaults
-                .iter()
-                .map(|default| default.clone().map(without_copied_members))
+            defaults: param_defaults
+                .into_iter()
+                .map(|default| default.map(without_copied_members))
                 .collect(),
-            lets: function
-                .body
+            lets: body
                 .let_bindings
-                .iter()
-                .map(|(name, value)| (name.clone(), without_copied_members(value.clone())))
+                .into_iter()
+                .map(|(name, value)| (name, without_copied_members(value)))
                 .collect(),
-            result: without_copied_members(function.body.result_expr.clone()),
+            result: without_copied_members(body.result_expr),
         }
     }
 
@@ -282,6 +305,66 @@ fn drop_copied_members(expr: &mut CompiledExpr) {
         geometry_lets.clear();
     }
     expr.for_each_child_mut(&mut drop_copied_members);
+}
+
+/// `expr` with each meta read in it, by meaning, the string literal the meta
+/// block of `instance`'s definition gives its key, and every hash rebuilt. A
+/// meta read names the definition whose block it reads; by meaning it is a
+/// compile-time string. The template is looked up only when `expr` reads
+/// meta, since a purpose, whose body reads none, has no template.
+///
+/// Every meta read the second output lowers reads the block of its unit's
+/// instance: an own unit and an inherited member compile in the scope of
+/// that definition, a specialisation keeps its generic's name, and braces and
+/// a purpose's body refuse a meta read. So a read naming another definition,
+/// or a key the block lacks, is a defect of this crate, and panics.
+fn meta_reads_by_meaning(
+    expr: &CompiledExpr,
+    instance: &DefinitionName,
+    modules: &ModuleSet<'_, '_>,
+) -> CompiledExpr {
+    if !reads_meta(expr) {
+        return expr.clone();
+    }
+    let template = template_of(instance, modules);
+    let mut expr = expr.clone();
+    meta_reads_to_literals(&mut expr, template, instance);
+    expr.map_value_refs(&mut |id| id)
+}
+
+/// Whether a meta read occurs anywhere in `expr`, stopping at the first.
+fn reads_meta(expr: &CompiledExpr) -> bool {
+    fn visit(expr: &CompiledExpr) -> ControlFlow<()> {
+        if matches!(expr.kind, CompiledExprKind::MetaAccess { .. }) {
+            return ControlFlow::Break(());
+        }
+        expr.try_for_each_child(&mut visit)
+    }
+    visit(expr).is_break()
+}
+
+fn meta_reads_to_literals(
+    expr: &mut CompiledExpr,
+    template: &TopologyTemplate,
+    instance: &DefinitionName,
+) {
+    if let CompiledExprKind::MetaAccess { entity, key } = &expr.kind {
+        let value = template
+            .meta
+            .get(key)
+            .filter(|_| *entity == template.name)
+            .unwrap_or_else(|| {
+                panic!(
+                    "a meta read in a unit of `{}` reads that definition's own meta block \
+                     (`{}`), which gives the key: it reads `{entity}.{key}`",
+                    instance.name().as_str(),
+                    template.name,
+                )
+            });
+        *expr = CompiledExpr::literal(Value::String(value.clone()), Type::String);
+        return;
+    }
+    expr.for_each_child_mut(&mut |child| meta_reads_to_literals(child, template, instance));
 }
 
 /// The reads of the instance itself in one expression, each with the

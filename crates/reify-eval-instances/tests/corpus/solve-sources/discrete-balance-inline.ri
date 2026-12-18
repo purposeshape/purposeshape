@@ -1,0 +1,27 @@
+module discrete_balance_inline
+
+structure N1 {
+    param up1 : Bool = auto
+    param up2 : Bool = auto
+    param up3 : Bool = auto
+    param up4 : Bool = auto
+    param up5 : Bool = auto
+    param up6 : Bool = auto
+
+    constraint (if up1 then 1.0 else -1.0) + (if up2 then 1.0 else -1.0)
+             + (if up3 then 1.0 else -1.0) + (if up4 then 1.0 else -1.0)
+             + (if up5 then 1.0 else -1.0) + (if up6 then 1.0 else -1.0) == 0.0
+
+    constraint 0.8660254 * (if up2 then 1.0 else -1.0)
+             + 0.8660254 * (if up3 then 1.0 else -1.0)
+             - 0.8660254 * (if up5 then 1.0 else -1.0)
+             - 0.8660254 * (if up6 then 1.0 else -1.0) == 0.0
+
+    constraint (if up1 then 1.0 else -1.0)
+             + 0.5 * (if up2 then 1.0 else -1.0)
+             - 0.5 * (if up3 then 1.0 else -1.0)
+             - (if up4 then 1.0 else -1.0)
+             - 0.5 * (if up5 then 1.0 else -1.0)
+             + 0.5 * (if up6 then 1.0 else -1.0) == 0.0
+    maximize (if up1 then 1.0 else -1.0)
+}

@@ -2,7 +2,7 @@
 //!
 //! # What this covers
 //!
-//! `GeometryKernel::ingest_mesh_at_resolution` is the seam through which a
+//! `Voxelization::ingest_mesh_at_resolution` is the seam through which a
 //! caller that knows its thinnest feature can ask the OpenVDB kernel for a grid
 //! that actually resolves it. These tests pin the four things that make the
 //! seam trustworthy end-to-end:
@@ -19,7 +19,7 @@
 //!
 //! Some assertions drive the real FFI; others are pure Rust arithmetic.
 
-use reify_ir::{GeometryError, GeometryKernel, VoxelResolution};
+use reify_ir::{GeometryError, MeshIngest, VoxelResolution, Voxelization};
 use reify_kernel_openvdb::{
     DENSIFY_BUDGET_VOXELS, MIN_FEATURE_VOXELS_ACROSS, MeshToVoxelOptions, OpenVdbKernel,
     VoxelResolutionError, test_fixtures::plate_100x100x1,
@@ -33,11 +33,11 @@ fn ingest_mesh_at_resolution_honest_floor_matches_ingest_mesh() {
     let plate = plate_100x100x1();
 
     let mut k_plain = OpenVdbKernel::new();
-    let plain = GeometryKernel::ingest_mesh(&mut k_plain, &plate);
+    let plain = MeshIngest::ingest_mesh(&mut k_plain, &plate);
 
     let mut k_req = OpenVdbKernel::new();
     let requested =
-        GeometryKernel::ingest_mesh_at_resolution(&mut k_req, &plate, VoxelResolution::HonestFloor);
+        Voxelization::ingest_mesh_at_resolution(&mut k_req, &plate, VoxelResolution::HonestFloor);
 
     assert_eq!(
         plain.is_ok(),
@@ -75,7 +75,7 @@ fn min_feature_request_resolves_the_thin_plate_interior() {
     let mut k = OpenVdbKernel::new();
 
     let handle =
-        GeometryKernel::ingest_mesh_at_resolution(&mut k, &plate, VoxelResolution::MinFeature(1.0))
+        Voxelization::ingest_mesh_at_resolution(&mut k, &plate, VoxelResolution::MinFeature(1.0))
             .expect("MinFeature(1.0) on a valid closed plate must succeed");
 
     let v = k
@@ -104,10 +104,10 @@ fn min_feature_request_produces_a_strictly_finer_grid_than_honest_floor() {
 
     let mut k = OpenVdbKernel::new();
     let coarse =
-        GeometryKernel::ingest_mesh_at_resolution(&mut k, &plate, VoxelResolution::HonestFloor)
+        Voxelization::ingest_mesh_at_resolution(&mut k, &plate, VoxelResolution::HonestFloor)
             .expect("HonestFloor must succeed");
     let fine =
-        GeometryKernel::ingest_mesh_at_resolution(&mut k, &plate, VoxelResolution::MinFeature(1.0))
+        Voxelization::ingest_mesh_at_resolution(&mut k, &plate, VoxelResolution::MinFeature(1.0))
             .expect("MinFeature(1.0) must succeed");
 
     let coarse_count = k
@@ -151,7 +151,7 @@ fn over_budget_request_is_rejected_with_a_named_diagnostic() {
 
     // (b) The kernel surfaces it as OperationFailed.
     let mut k = OpenVdbKernel::new();
-    let got = GeometryKernel::ingest_mesh_at_resolution(
+    let got = Voxelization::ingest_mesh_at_resolution(
         &mut k,
         &plate,
         VoxelResolution::TargetVoxelSize(0.001),
@@ -213,7 +213,7 @@ fn invalid_resolution_requests_are_rejected() {
 
         // (b) The kernel surfaces it as OperationFailed.
         let mut k = OpenVdbKernel::new();
-        let got = GeometryKernel::ingest_mesh_at_resolution(&mut k, &plate, resolution);
+        let got = Voxelization::ingest_mesh_at_resolution(&mut k, &plate, resolution);
         let Err(GeometryError::OperationFailed(msg)) = got else {
             panic!("expected Err(OperationFailed) for {resolution:?}; got {got:?}");
         };
@@ -251,7 +251,7 @@ fn too_coarse_request_is_rejected_with_a_named_diagnostic() {
 
     // (b) The kernel surfaces it as OperationFailed.
     let mut k = OpenVdbKernel::new();
-    let got = GeometryKernel::ingest_mesh_at_resolution(
+    let got = Voxelization::ingest_mesh_at_resolution(
         &mut k,
         &plate,
         VoxelResolution::TargetVoxelSize(4.0),

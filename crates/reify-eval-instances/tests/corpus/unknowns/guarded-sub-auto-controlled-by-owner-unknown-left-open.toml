@@ -1,21 +1,42 @@
-tests = "what a solve does with an `auto` on a sub whose guard reads another unknown of the same owner."
-rule = "Part 6.2; contract section 8 (\"Unknowns inside structure that another unknown of the same group controls\" is the solve design's)."
-provenance = "the tracer's interaction I6 (trace-braces-purposes-unknowns)."
-needs = ["compile-error", "guard", "unknown"]
-answer_basis = "open for `Asm.x`, the presence of `Asm.b` and `Asm.b.len`; owner task 10610. Both unknowns are `Asm`'s; `b`'s `len`, at `Asm/auto[b.len]`, exists only in trials where `x > 15mm`. Only compilation is pinned, so the entry runs (readings F, last note)."
-note = "traced by the tracer: `x` 20 mm, `b` present, `b.len` 10 mm; a test solver given the pair (20 mm, 10 mm) finds it."
+tests = "what a solve does with an `auto` on a sub whose guard reads another unknown of the same owner. Solve catalogue entry `structure-controlled-by-same-solve-unknown`: an unknown inside structure that another unknown of the same solve controls answers the failure \"not built yet\" at first, and its eventual meaning is open."
+rule = "Part 6.2; contract section 8 (\"Unknowns inside structure that another unknown of the same group controls\" is the solve design's). Solve catalogue (docs/prds/solve-on-the-core.corpus.md), `structure-controlled-by-same-solve-unknown` and Last part A: Q13, second dialog of 2026-12-12, \"That line (Recommended)\": \"A failure \\\"not built yet\\\" at first: an unknown inside structure that another unknown of the same solve controls (1, corpus)\". F3, 2026-12-09: \"A shape the plan has not built yet still answers a failure, like every unbuilt thing today.\""
+provenance = "the tracer's interaction I6 (trace-braces-purposes-unknowns). Carries the solve catalogue's `structure-controlled-by-same-solve-unknown` (from: sitting Q13, the row \"An unknown inside structure that another unknown of the same solve controls\", \"1, in the corpus\"; addendum F3 and \"Notes on questions not yet asked\"; specification Part 5 point 7; the solve plan's 5.3 and 5.12), turned into this file by the solve plan's leaf α (#11834)."
+needs = ["compile-error", "guard", "unknown", "groups"]
+answer_basis = "RULED for the failure at first (solve catalogue, Last part A): `Asm.x`, `Asm.b` and `Asm.b.len` answer \"failure \\\"not built yet\\\" at first, naming the kind and the plan's decision task\", by 2026-12-12, \"That line (Recommended)\"; the catalogue entry adds `Asm/auto[b.len]`, at the group's solve, and says the rest of the design is answered (the solve plan's scenario H2). Open for the final answer: \"stays open: no ruling\"; what would settle it is \"the decision task for the next steps of solving power (the plan's section 11)\", task 11864, and the catalogue entry marks the definition's answer PROPOSED (specification Part 5 point 7, \"Candidates and presence\"). Both unknowns are `Asm`'s; `b`'s `len`, at `Asm/auto[b.len]`, exists only in trials where `x > 15mm`. Before that ruling every row but the compile outcome was open for #10610, the solve design milestone."
+note = "traced by the tracer: `x` 20 mm, `b` present, `b.len` 10 mm; a test solver given the pair (20 mm, 10 mm) finds it. The catalogue's tracer pair for later: `Asm.x`: 20mm; `Asm/auto[b.len]`: 10mm."
+options_not_picked = "the sitting's Q13 had proposed \"declined\", answering \"not decided\" with a stored reason; the addendum replaced it with a failure."
+candidates_line = { holds = "no-other-reason", text = "no: other reason (the meaning is open; at first nothing is tried). The tracer's pair for later: `Asm.x`: 20mm; `Asm/auto[b.len]`: 10mm." }
 
 [[expect]]
 compile = "ok"
 
 [[expect]]
 path = "Asm.x"
-open = {}
+failure = { code = "not-built-yet", task = 11864, kind = "an unknown inside structure that another unknown of the same solve controls" }
 
 [[expect]]
 path = "Asm.b"
-open = {}
+failure = { code = "not-built-yet", task = 11864, kind = "an unknown inside structure that another unknown of the same solve controls" }
+
+[[expect]]
+path = "Asm/auto[b.len]"
+failure = { code = "not-built-yet", task = 11864, kind = "an unknown inside structure that another unknown of the same solve controls" }
 
 [[expect]]
 path = "Asm.b.len"
-open = {}
+failure = { code = "not-built-yet", task = 11864, kind = "an unknown inside structure that another unknown of the same solve controls" }
+
+[[expect]]
+path = "Asm.x"
+open = { owner = 11864 }
+as_written = "open (specification Part 5 point 7): the final answer. The tracer's note: `x` 20 mm"
+
+[[expect]]
+path = "Asm.b"
+open = { owner = 11864 }
+as_written = "open (specification Part 5 point 7): the final answer. The tracer's note: `b` present"
+
+[[expect]]
+path = "Asm.b.len"
+open = { owner = 11864 }
+as_written = "open (specification Part 5 point 7): the final answer. The tracer's note: `b.len` 10 mm"

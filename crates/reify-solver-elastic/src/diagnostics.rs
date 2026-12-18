@@ -1,7 +1,7 @@
 // crates/reify-solver-elastic/src/diagnostics.rs
 //
 // Neutral FEA failure classification — NO reify-core imports allowed.
-// (This crate depends on reify-ir / reify-kernel-gmsh / faer / inventory,
+// (This crate depends on reify-ir / reify-kernel-gmsh / faer,
 // NOT on reify-core, so Diagnostic / DiagnosticCode / Severity / SourceSpan
 // must NOT appear here.)
 //
@@ -11,6 +11,7 @@
 use std::fmt;
 
 use crate::result::tet_signed_volume_p1;
+use crate::solver::{CgResult, CgSolverOptions};
 
 /// The 6 rigid-body degrees of freedom of a connected 3D elastic continuum.
 ///
@@ -101,11 +102,14 @@ pub enum FeaFailure {
     /// The mesh's worst tet fails the [`MIN_TET_SHAPE_QUALITY`] gate, so its
     /// stiffness matrix is numerically singular.
     SingularStiffness(DegenerateTet),
-    /// CG solver reached max iterations without converging.
-    NonConvergence {
+    /// The conjugate-gradient solve used its whole iteration cap without its
+    /// relative residual reaching the tolerance: the iterate is not a
+    /// solution.
+    CgCapExhausted {
         iterations: usize,
         max_iter: usize,
-        final_residual: Option<f64>,
+        relative_residual: f64,
+        tolerance: f64,
     },
     /// No loads were specified (all-zero applied force).
     NoLoads,
@@ -135,19 +139,18 @@ impl FeaFailure {
                 "stiffness matrix is singular: {d}. Refine the mesh or check the geometry \
                  for collapsed or inverted elements."
             ),
-            FeaFailure::NonConvergence {
+            FeaFailure::CgCapExhausted {
                 iterations,
                 max_iter,
-                final_residual,
-            } => {
-                let res_str = final_residual
-                    .map(|r| format!(", final residual {r:.3e}"))
-                    .unwrap_or_default();
-                format!(
-                    "CG solver did not converge after {iterations}/{max_iter} iterations{res_str}. \
-                     Consider increasing ElasticOptions max_iter or checking boundary conditions."
-                )
-            }
+                relative_residual,
+                tolerance,
+            } => format!(
+                "E_FEA_CG_CAP_EXHAUSTED: the conjugate-gradient solve reached its iteration cap \
+                 ({iterations}/{max_iter} iterations) with relative residual \
+                 {relative_residual:.3e} above cg_tolerance {tolerance:.3e}; the iterate is not \
+                 a solution, so no result is returned. Raise ElasticOptions.max_iter or loosen \
+                 ElasticOptions.cg_tolerance."
+            ),
             FeaFailure::NoLoads => {
                 "No loads applied to the FEA model. \
                  Add at least one PointLoad or PressureLoad to produce a non-trivial result."
@@ -187,7 +190,7 @@ impl FeaFailure {
     /// - `SelectorNoMatch { selector, .. }` → [`FeaDiagnosticDetail::UnresolvedSelector`]
     ///   with `selector_path = selector.clone()`.
     ///
-    /// The four non-geometric variants (`NoLoads`, `NonConvergence`, `ThinBody`,
+    /// The four non-geometric variants (`NoLoads`, `CgCapExhausted`, `ThinBody`,
     /// `LoadOnInterior`) return `None` — they convey no geometry for overlay rendering.
     pub fn structured_detail(&self) -> Option<FeaDiagnosticDetail> {
         match self {
@@ -225,7 +228,7 @@ impl FeaFailure {
             }
             // Non-geometric variants — no overlay geometry to render.
             FeaFailure::NoLoads
-            | FeaFailure::NonConvergence { .. }
+            | FeaFailure::CgCapExhausted { .. }
             | FeaFailure::ThinBody { .. }
             | FeaFailure::LoadOnInterior { .. } => None,
         }
@@ -237,6 +240,7 @@ impl FeaFailure {
         matches!(
             self,
             FeaFailure::SingularStiffness(_)
+                | FeaFailure::CgCapExhausted { .. }
                 | FeaFailure::LoadOnInterior { .. }
                 | FeaFailure::SelectorNoMatch { .. }
         )
@@ -269,25 +273,19 @@ pub fn thin_body_advisory(
     }
 }
 
-/// Classify convergence outcome.
-///
-/// Returns `Some(FeaFailure::NonConvergence{..})` when `!converged`;
-/// `None` when the solver converged.
-pub fn classify_convergence(
-    converged: bool,
-    iterations: usize,
-    max_iter: usize,
-    residual: Option<f64>,
-) -> Option<FeaFailure> {
-    if converged {
-        None
-    } else {
-        Some(FeaFailure::NonConvergence {
-            iterations,
-            max_iter,
-            final_residual: residual,
-        })
-    }
+/// The one statement of whether a conjugate-gradient run exhausted its cap:
+/// `Some(CgCapExhausted)` iff it did not converge and used all of
+/// `options.max_iter`. A cooperatively cancelled run stops below the cap and
+/// is not a failure of the solve.
+pub fn cg_cap_failure(result: &CgResult, options: &CgSolverOptions) -> Option<FeaFailure> {
+    (!result.converged && result.iterations >= options.max_iter).then_some(
+        FeaFailure::CgCapExhausted {
+            iterations: result.iterations,
+            max_iter: options.max_iter,
+            relative_residual: result.relative_residual,
+            tolerance: options.tolerance,
+        },
+    )
 }
 
 /// The smallest oriented [`tet_shape_quality`] a P1 tet may have. q is 1 for a regular
@@ -403,19 +401,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn non_convergence_message_contains_key_phrase() {
-        let f = FeaFailure::NonConvergence {
-            iterations: 2000,
-            max_iter: 2000,
-            final_residual: Some(1.5e-3),
-        };
-        assert!(
-            f.message().contains("did not converge"),
-            "NonConvergence message must contain 'did not converge', got: {}",
-            f.message()
-        );
-    }
 
     #[test]
     fn thin_body_message_contains_key_phrase() {
@@ -517,12 +502,6 @@ mod tests {
     #[test]
     fn advisory_variants_are_not_errors() {
         assert!(!FeaFailure::UnderConstrained { support_count: 0 }.is_error());
-        assert!(!FeaFailure::NonConvergence {
-            iterations: 1,
-            max_iter: 2000,
-            final_residual: None
-        }
-        .is_error());
         assert!(!FeaFailure::NoLoads.is_error());
         assert!(!FeaFailure::ThinBody { aspect_ratio: 100.0 }.is_error());
     }
@@ -564,41 +543,126 @@ mod tests {
         );
     }
 
-    // ── classify_convergence ──────────────────────────────────────────────────
 
-    #[test]
-    fn classify_convergence_non_converged_returns_failure() {
-        let result = classify_convergence(false, 2000, 2000, Some(1.5e-3));
-        assert!(
-            matches!(result, Some(FeaFailure::NonConvergence { .. })),
-            "non-converged solver must yield NonConvergence failure, got {:?}",
-            result
-        );
+
+
+    // ── cg_cap_failure ────────────────────────────────────────────────────────
+
+    /// The 1D Laplacian `tridiag(-1, 2, -1)` of size 20 with a unit RHS:
+    /// Jacobi-PCG needs about 20 iterations, so a cap of a few is exhausted.
+    fn laplacian_1d_system() -> (faer::sparse::SparseRowMat<usize, f64>, Vec<f64>) {
+        use faer::sparse::{SparseRowMat, Triplet};
+        let n = 20_usize;
+        let mut triplets = Vec::new();
+        for i in 0..n {
+            triplets.push(Triplet::new(i, i, 2.0_f64));
+            if i > 0 {
+                triplets.push(Triplet::new(i, i - 1, -1.0));
+            }
+            if i + 1 < n {
+                triplets.push(Triplet::new(i, i + 1, -1.0));
+            }
+        }
+        let k = SparseRowMat::try_new_from_triplets(n, n, &triplets).unwrap();
+        (k, vec![1.0; n])
+    }
+
+    fn cg_options(tolerance: f64, max_iter: usize) -> crate::solver::CgSolverOptions {
+        crate::solver::CgSolverOptions {
+            tolerance,
+            max_iter,
+        }
+    }
+
+    fn solve_laplacian(options: crate::solver::CgSolverOptions) -> crate::solver::CgResult {
+        let (k, f) = laplacian_1d_system();
+        crate::solver::solve_cg(&k, &f, options, crate::solver::SolverMode::Deterministic)
+    }
+
+    fn cap_exhausted() -> FeaFailure {
+        FeaFailure::CgCapExhausted {
+            iterations: 50,
+            max_iter: 50,
+            relative_residual: 3.25e-4,
+            tolerance: 1e-6,
+        }
     }
 
     #[test]
-    fn classify_convergence_converged_returns_none() {
-        let result = classify_convergence(true, 42, 2000, Some(1e-8));
-        assert!(
-            result.is_none(),
-            "converged solver must yield None, got {:?}",
-            result
-        );
-    }
+    fn cg_cap_failure_names_a_capped_run_with_its_own_numbers() {
+        let options = cg_options(1e-12, 3);
+        let result = solve_laplacian(options);
 
-    #[test]
-    fn classify_convergence_preserves_fields() {
-        match classify_convergence(false, 1500, 2000, Some(2.5e-4)) {
-            Some(FeaFailure::NonConvergence {
+        match cg_cap_failure(&result, &options) {
+            Some(FeaFailure::CgCapExhausted {
                 iterations,
                 max_iter,
-                final_residual: Some(r),
+                relative_residual,
+                tolerance,
             }) => {
-                assert_eq!(iterations, 1500);
-                assert_eq!(max_iter, 2000);
-                assert!((r - 2.5e-4).abs() < 1e-10);
+                assert_eq!(iterations, result.iterations);
+                assert_eq!(max_iter, 3);
+                assert_eq!(relative_residual, result.relative_residual);
+                assert_eq!(tolerance, 1e-12);
             }
-            other => panic!("unexpected result: {:?}", other),
+            other => panic!("a capped run must be CgCapExhausted, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn cg_cap_failure_passes_a_converged_run() {
+        let options = cg_options(1e-8, 1000);
+        let result = solve_laplacian(options);
+
+        assert!(result.converged);
+        assert!(cg_cap_failure(&result, &options).is_none());
+    }
+
+    #[test]
+    fn cg_cap_failure_passes_a_cancelled_run() {
+        use crate::solver::{CgIterationControl, SolverMode, solve_cg_with_progress};
+        let (k, f) = laplacian_1d_system();
+        let options = cg_options(1e-12, 10);
+        let mut cancel_at_two = |iteration: usize, _residual: f64| {
+            if iteration == 2 {
+                CgIterationControl::Cancel
+            } else {
+                CgIterationControl::Continue
+            }
+        };
+        let result = solve_cg_with_progress(
+            &k,
+            &f,
+            None,
+            options,
+            SolverMode::Deterministic,
+            &mut cancel_at_two,
+        );
+
+        assert!(!result.converged);
+        assert_eq!(result.iterations, 2);
+        assert!(cg_cap_failure(&result, &options).is_none());
+    }
+
+    #[test]
+    fn cg_cap_exhausted_is_an_error_without_overlay_geometry() {
+        assert!(cap_exhausted().is_error());
+        assert!(cap_exhausted().structured_detail().is_none());
+    }
+
+    #[test]
+    fn cg_cap_exhausted_message_names_the_code_the_counts_the_residual_and_the_knob() {
+        let message = cap_exhausted().message();
+        for needle in [
+            "E_FEA_CG_CAP_EXHAUSTED",
+            "50/50",
+            &format!("{:.3e}", 3.25e-4),
+            "max_iter",
+        ] {
+            assert!(
+                message.contains(needle),
+                "message must contain {needle:?}, got: {message}"
+            );
         }
     }
 
@@ -950,19 +1014,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn structured_detail_non_convergence_is_none() {
-        let f = FeaFailure::NonConvergence {
-            iterations: 2000,
-            max_iter: 2000,
-            final_residual: None,
-        };
-        assert_eq!(
-            f.structured_detail(),
-            None,
-            "NonConvergence has no overlay geometry → None"
-        );
-    }
 
     #[test]
     fn structured_detail_thin_body_is_none() {

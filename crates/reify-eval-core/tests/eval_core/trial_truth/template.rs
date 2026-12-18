@@ -13,9 +13,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use reify_eval_core::{Link, Step, StepKey};
 
 use crate::sequences::design::{
-    Bind, Decl, Inputs, Key, ModelPath, Part, PartType, ToyKind, Val, cell, constant, declarer,
-    input, int, members, named, passed, probe, problem, scope, solve, solved_flag, solved_int,
-    step,
+    Bind, Decl, Inputs, Key, ModelPath, Part, PartType, Start, ToyKind, Val, cell, constant,
+    declarer, input, int, members, named, passed, probe, problem, scope, solve, solved_flag,
+    solved_int, step,
 };
 use crate::sequences::under_r::{at, r};
 
@@ -509,7 +509,7 @@ impl KindOfFamily {
                 decl.bindings
                     .insert("deciding".to_owned(), constant(int(bits)));
                 decl.kind = match designed.declared {
-                    OpenerDeclared::AsItsKind => ToyKind::Solve,
+                    OpenerDeclared::AsItsKind => ToyKind::Solve(Start::Cold),
                     OpenerDeclared::AsAProbe => ToyKind::Probe,
                 };
                 let words = format!(
@@ -541,6 +541,7 @@ fn steps_shown(place: &ModelPath) -> impl Iterator<Item = String> + '_ {
     let link = |link: &Link| match link {
         Link::Site(site) => site.to_string(),
         Link::Iteration(index) => format!("[{index}]"),
+        Link::Element(key) => format!("@{key:032x}"),
     };
     place.steps.iter().map(move |step| match step.key() {
         StepKey::Name(name) => name.to_string(),
@@ -986,7 +987,7 @@ mod tests {
             |declared| family.design(KindOfFamily::Solve, &designed(&deciding, declared));
         assert_eq!(
             solve_family(OpenerDeclared::AsItsKind),
-            solve_by_hand(ToyKind::Solve)
+            solve_by_hand(ToyKind::Solve(Start::Cold))
         );
         assert_eq!(
             solve_family(OpenerDeclared::AsAProbe),
@@ -1041,7 +1042,7 @@ mod tests {
         let solve_family = |declared| family.design(KindOfFamily::Solve, &designed(declared));
         assert_eq!(
             solve_family(OpenerDeclared::AsItsKind),
-            by_hand(ToyKind::Solve)
+            by_hand(ToyKind::Solve(Start::Cold))
         );
         assert_eq!(
             solve_family(OpenerDeclared::AsAProbe),

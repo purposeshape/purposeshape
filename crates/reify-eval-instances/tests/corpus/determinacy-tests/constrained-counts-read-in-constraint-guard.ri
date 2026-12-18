@@ -1,0 +1,6 @@
+structure def Bracket {
+    param p : Length = 5mm
+    param w : Length = 3mm
+    constraint w >= 2mm where p > 0mm
+    let c = constrained(p)
+}

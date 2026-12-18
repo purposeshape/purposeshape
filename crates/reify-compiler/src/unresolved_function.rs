@@ -13,9 +13,8 @@
 //! This module supplies the missing complement: a single predicate,
 //! [`is_known_builtin`], that answers "is this name known to the compiler at
 //! all?" by unioning **every** classification family the ladder consults —
-//! the name slices, the builtin-signature registry, and the two vocabularies
-//! that live in no list at all (the arity-gated relation verbs, the
-//! determinacy predicates) — plus two explicit manifests declared here:
+//! the name slices and the builtin-signature registry — plus two explicit
+//! manifests declared here:
 //!
 //! * `FIRST_ARG_TYPED_NAMES` — names for which the terminal fallback's
 //!   first-arg typing is *verified correct*, so they are named rather than
@@ -68,7 +67,7 @@
 //! more the same way, and #6014 finishes the job.
 //!
 //! So the maintenance contract on a slice (`FIELD_OP_NAMES` and the four
-//! resolver-only slices in [`crate::units`] carry the canonical shape: keep
+//! resolver-only slices in [`crate::builtin_families`] carry the canonical shape: keep
 //! the slice and its resolver in lockstep, pinned by a test) is a contract
 //! with an expiry. The migration that discharges it is a DELETION here —
 //! drop the slice's arm, and the registry arm already covers its names. No
@@ -76,8 +75,14 @@
 //! disjointness test treats the registry as a family precisely so a
 //! half-finished migration fails loudly instead of leaving two owners.
 
+use crate::builtin_families::{
+    AFFINE_ALGEBRA_NAMES, AFFINE_MAP_CONSTRUCTOR_NAMES, DATUM_CONSTRUCTOR_NAMES,
+    DYNAMICS_CONSTRUCTOR_NAMES, DYNAMICS_QUERY_NAMES, FEA_ENVELOPE_NAMES, FIELD_OP_NAMES,
+    GEOMETRY_FUNCTION_NAMES, GEOMETRY_KINEMATIC_QUERY_NAMES, GEOMETRY_QUERY_HELPER_NAMES,
+    GEOMETRY_QUERY_NAMES, GEOMETRY_TOPOLOGY_SELECTOR_NAMES, SELECTOR_COMPOSITION_NAMES,
+    TOLERANCING_MARKER_NAMES,
+};
 use crate::builtin_registry::registry_knows_name;
-use crate::expr::DETERMINACY_PREDICATE_NAMES;
 use crate::flexure_signatures::FLEXURE_CTOR_FN_NAMES;
 use crate::joint_signatures::JOINT_TYPED_FN_NAMES;
 use crate::list_helpers::LIST_HELPER_NAMES;
@@ -85,15 +90,8 @@ use crate::math_signatures::{
     MATH_CONSTRUCTION_NAMES, MATH_OPERATION_NAMES, MATH_TRANSCENDENTAL_NAMES,
 };
 use crate::orientation_signatures::{ORIENTATION_DECOMPOSER_FN_NAMES, ORIENTATION_TYPED_FN_NAMES};
-use crate::relation_signatures::{RELATION_FN_NAMES, is_relation_shared_verb};
+use crate::reserved_names::DETERMINACY_PREDICATE_NAMES;
 use crate::trajectory_signatures::TRAJECTORY_SCALAR_INTRINSIC_NAMES;
-use crate::units::{
-    AFFINE_ALGEBRA_NAMES, AFFINE_MAP_CONSTRUCTOR_NAMES, DATUM_CONSTRUCTOR_NAMES,
-    DYNAMICS_CONSTRUCTOR_NAMES, DYNAMICS_QUERY_NAMES, FEA_ENVELOPE_NAMES, FIELD_OP_NAMES,
-    GEOMETRY_FUNCTION_NAMES, GEOMETRY_KINEMATIC_QUERY_NAMES, GEOMETRY_QUERY_HELPER_NAMES,
-    GEOMETRY_QUERY_NAMES, GEOMETRY_TOPOLOGY_SELECTOR_NAMES, SELECTOR_COMPOSITION_NAMES,
-    TOLERANCING_MARKER_NAMES,
-};
 
 /// Builtins for which the terminal first-arg fallback's typing is **verified
 /// correct** — named rather than left open-world.
@@ -379,7 +377,6 @@ pub(crate) const BUILTIN_NAME_FAMILIES: &[(&str, &[&str])] = &[
     family_row!(GEOMETRY_QUERY_HELPER_NAMES),
     family_row!(GEOMETRY_KINEMATIC_QUERY_NAMES),
     family_row!(GEOMETRY_TOPOLOGY_SELECTOR_NAMES),
-    family_row!(RELATION_FN_NAMES),
     family_row!(GEOMETRY_QUERY_NAMES),
     family_row!(TOLERANCING_MARKER_NAMES),
     family_row!(GEOMETRY_FUNCTION_NAMES),
@@ -409,9 +406,8 @@ pub(crate) const BUILTIN_NAME_FAMILIES: &[(&str, &[&str])] = &[
 /// Is `name` a builtin function name the compiler knows about *at all*?
 ///
 /// Closed-world union over every classification family the `expr.rs`
-/// `NoUserFunctions` ladder consults — name slices, the builtin-signature
-/// registry, and the two slice-less vocabularies — plus the two manifests
-/// declared in this module. A pure predicate: no allocation, no diagnostics.
+/// `NoUserFunctions` ladder consults — name slices and the builtin-signature
+/// registry — plus the two manifests declared in this module. A pure predicate: no allocation, no diagnostics.
 ///
 /// # What this does NOT answer
 ///
@@ -445,10 +441,6 @@ pub fn is_known_builtin(name: &str) -> bool {
         // membership, and an arity-overloaded name is a member even though no
         // single row can type it.
         || registry_knows_name(name)
-        // The arity-gated shared verbs `angle`/`distance` are deliberately
-        // absent from RELATION_FN_NAMES (their arity-2 DERIVE forms are
-        // geometry queries), so no slice reaches them.
-        || is_relation_shared_verb(name)
         || EVAL_DEFERRED_BUILTIN_NAMES.contains(&name)
 }
 
@@ -494,8 +486,8 @@ pub(crate) fn arg_shape_expectation(name: &str) -> Option<&'static str> {
     // name cannot acquire an expectation string without also being a member of
     // the family whose resolver declined it.
     if !(crate::list_helpers::is_list_helper(name)
-        || crate::units::is_affine_map_algebra_name(name)
-        || crate::units::is_field_op(name))
+        || crate::builtin_families::is_affine_map_algebra_name(name)
+        || crate::builtin_families::is_field_op(name))
     {
         return None;
     }
@@ -504,14 +496,14 @@ pub(crate) fn arg_shape_expectation(name: &str) -> Option<&'static str> {
         "single" => "(List<T>)",
         "flat_map" => "(List<A>, (A) -> List<B>)",
         "generate" => "(Int, (Int) -> B)",
-        // field-op — units.rs, PRD §5.1 signature table
+        // field-op — builtin_families.rs, PRD §5.1 signature table
         "fn_field" => "((D) -> C)",
         "from_samples" => "(List<D>, List<C>, method)",
         "restrict" => "(Field<D, C>, Geometry)",
         "compose" => "(Field<B, C>, Field<A, B>)",
         "sample" => "(Field<D, C>, D)",
         "gradient" | "divergence" | "curl" | "laplacian" => "(Field<D, C>)",
-        // affine-algebra — units.rs (unreachable today; see the note above)
+        // affine-algebra — builtin_families.rs (unreachable today; see the note above)
         "affine_compose" => "(AffineMap(3), AffineMap(3))",
         "affine_inverse" | "determinant" => "(AffineMap(3))",
         "affine_apply" => "(AffineMap(3), Point3<Q>)",
@@ -590,9 +582,6 @@ mod tests {
     /// By an arity or argument gate — the earlier arm declines the shapes it
     /// does not own, so the later arm still sees them:
     ///
-    /// * `offset` — arity-2 construction datum vs arity-3 relation; each
-    ///   resolver claims only its own arity, pinned by
-    ///   `units::tests::datum_constructor_vocabulary_survives_the_neighbour_extension`.
     /// * `determinant` — the affine arm fires only for an `AffineMap` first
     ///   argument; any other falls through to the math arm.
     /// * `union` / `difference` — CSG constructors (geometry functions) vs
@@ -605,7 +594,6 @@ mod tests {
     ///   affine-algebra resolver, which therefore never sees it (documented on
     ///   `AFFINE_ALGEBRA_NAMES`).
     const INTENTIONAL_OVERLAPS: &[(&str, &str, &str)] = &[
-        ("offset", "DATUM_CONSTRUCTOR_NAMES", "RELATION_FN_NAMES"),
         (
             "determinant",
             "MATH_OPERATION_NAMES",
@@ -710,28 +698,21 @@ mod tests {
             .expect("every family slice is a BUILTIN_NAME_FAMILIES row")
     }
 
-    /// The two vocabularies that are not slices — the builtin-signature
-    /// registry rows and the arity-gated relation shared verbs — claim no
-    /// CALL any family claims. The registry leg is (name, argc)-keyed: a family
-    /// name with a registry row must be a declared
-    /// [`REGISTRY_ROW_FAMILY_SHARES`] entry, and no row may answer the argc
-    /// that family takes. `RELATION_FN_NAMES` is skipped because it is the
-    /// Relation rows' own transitional mirror, pinned both ways by
-    /// `relation_rows_are_exactly_the_compiler_relation_vocabulary`. The
-    /// registry list is derived from `reify_builtins::rows()`, so every later
-    /// τ migration is covered the moment its rows land. The shared verbs
-    /// `angle`/`distance` live in `GEOMETRY_QUERY_NAMES` by design (their
-    /// arity-3 forms are relations), so that one family is exempt from the
-    /// shared-verb leg.
+    /// The builtin-signature registry rows, which are not a slice, claim no
+    /// CALL any family claims. The check is (name, argc)-keyed: a family name
+    /// with a registry row must be a declared [`REGISTRY_ROW_FAMILY_SHARES`]
+    /// entry, and no row may answer the argc that family takes. The registry
+    /// list is derived from `reify_builtins::rows()`, so every later τ
+    /// migration, and every relation row, is covered the moment its rows land.
     #[test]
-    fn registry_rows_and_shared_verbs_are_disjoint_from_every_family() {
+    fn registry_rows_are_disjoint_from_every_family() {
         assert!(
             !reify_builtins::rows().is_empty(),
             "premise guard: the registry holds no rows, so the sweep asserts nothing"
         );
         for &(family, slice) in BUILTIN_NAME_FAMILIES {
             for name in slice {
-                if slice != RELATION_FN_NAMES && !reify_builtins::name_group(name).is_empty() {
+                if !reify_builtins::name_group(name).is_empty() {
                     let argc = registry_row_family_share_argc(name, slice).unwrap_or_else(|| {
                         panic!(
                             "{name:?} in {family} is also a builtin-signature-registry \
@@ -745,10 +726,6 @@ mod tests {
                          answers lookup({name:?}, {argc}) — both would claim the same call"
                     );
                 }
-                assert!(
-                    slice == GEOMETRY_QUERY_NAMES || !is_relation_shared_verb(name),
-                    "{name:?} in {family} is also an arity-gated relation shared verb"
-                );
             }
         }
     }
@@ -767,38 +744,6 @@ mod tests {
         }
     }
 
-    /// The Relation rows are exactly the compiler's relation vocabulary:
-    /// `RELATION_FN_NAMES` plus the arity-gated shared verbs, both ways.
-    ///
-    /// Transitional: S9 λ #8741 derives `RELATION_FN_NAMES` from the rows and
-    /// deletes this test together with the slice.
-    #[test]
-    fn relation_rows_are_exactly_the_compiler_relation_vocabulary() {
-        use std::collections::BTreeSet;
-
-        for name in ["angle", "distance"] {
-            assert!(
-                is_relation_shared_verb(name),
-                "premise guard: {name:?} is no longer a relation shared verb"
-            );
-        }
-        let rows: BTreeSet<&str> = reify_builtins::rows()
-            .iter()
-            .filter(|r| r.binding == reify_builtins::BindingKind::Relation)
-            .map(|r| r.name)
-            .collect();
-        let vocabulary: BTreeSet<&str> = RELATION_FN_NAMES
-            .iter()
-            .copied()
-            .chain(["angle", "distance"])
-            .collect();
-        assert_eq!(
-            rows, vocabulary,
-            "the Relation-bound registry rows must be exactly RELATION_FN_NAMES \
-             plus the shared verbs angle/distance"
-        );
-    }
-
     /// `is_known_builtin` must accept EVERY member of EVERY classification
     /// family the `expr.rs` ladder consults — not a spot-check per family.
     ///
@@ -809,9 +754,8 @@ mod tests {
     /// Three sources, none of them hand-copied: the registered family slices,
     /// the four **resolver-only** families #5371 promoted to slices, and the
     /// builtin-signature registry (#6001 α), whose rows replaced the departed
-    /// `ANALYSIS_FN_NAMES` / `PARSE_FN_NAMES` slices. The vocabularies with no
-    /// list anywhere — the arity-gated relation verbs and the determinacy
-    /// predicates — are named explicitly below, each behind a premise guard.
+    /// `ANALYSIS_FN_NAMES` / `PARSE_FN_NAMES` slices, the Relation rows among
+    /// them. The determinacy predicates are also named explicitly below.
     #[test]
     fn is_known_builtin_recognises_every_compiler_family() {
         for (family, slice) in BUILTIN_NAME_FAMILIES {
@@ -843,20 +787,6 @@ mod tests {
             );
         }
 
-        // Arity-gated shared verbs — deliberately absent from RELATION_FN_NAMES
-        // (their arity-2 DERIVE forms are geometry queries), so the slice loop
-        // above does not reach them via that family.
-        for name in ["angle", "distance"] {
-            assert!(
-                crate::relation_signatures::is_relation_shared_verb(name),
-                "premise guard: {name:?} is no longer a relation shared verb"
-            );
-            assert!(
-                is_known_builtin(name),
-                "{name:?} is a relation shared verb but is_known_builtin rejects it"
-            );
-        }
-
         // Determinacy predicates — hard-coded in the `expr.rs` ladder as a bare
         // `match`, with no slice anywhere.
         for name in [
@@ -880,7 +810,7 @@ mod tests {
     /// cannot linger after the resolver arm is removed.
     ///
     /// The premise-guard idiom is copied from
-    /// `units::tests::datum_constructor_slice_is_claimed_by_the_datum_resolver`,
+    /// `builtin_families::tests::datum_constructor_slice_is_claimed_by_the_datum_resolver`,
     /// which asserts `datum_constructor_result_type(name, &[]).is_some()` for
     /// every arity-blind datum name.
     #[test]
@@ -895,25 +825,25 @@ mod tests {
 
         // ---- Construction-datum constructors -----------------------------
         //
-        // Arity 2 satisfies `offset`'s arity gate (units.rs); the other ten
+        // Arity 2 satisfies `offset`'s arity gate (builtin_families.rs); the other ten
         // members are arity-blind, so one arg vector serves all eleven.
         let datum_args = vec![arg(Type::Plane), arg(Type::length())];
         for name in DATUM_CONSTRUCTOR_NAMES {
             assert!(
-                crate::units::datum_constructor_result_type(name, &datum_args).is_some(),
+                crate::builtin_families::datum_constructor_result_type(name, &datum_args).is_some(),
                 "DATUM_CONSTRUCTOR_NAMES entry {name:?} is not claimed by \
                  datum_constructor_result_type at arity 2"
             );
         }
         assert_eq!(
-            crate::units::datum_constructor_result_type("not_a_datum_ctor", &datum_args),
+            crate::builtin_families::datum_constructor_result_type("not_a_datum_ctor", &datum_args),
             None,
             "converse: a non-member must not be claimed"
         );
         // `offset` really is the arity-gated member — pin the gate so the
         // arity-2 fixture above is not silently testing an arity-blind name.
         assert_eq!(
-            crate::units::datum_constructor_result_type("offset", &[]),
+            crate::builtin_families::datum_constructor_result_type("offset", &[]),
             None,
             "offset is a construction datum at arity 2 ONLY (arity 3 is a relation)"
         );
@@ -930,13 +860,14 @@ mod tests {
                 Type::AffineMap(3)
             };
             assert!(
-                crate::units::affine_map_algebra_result_type(name, Some(&first_arg)).is_some(),
+                crate::builtin_families::affine_map_algebra_result_type(name, Some(&first_arg))
+                    .is_some(),
                 "AFFINE_ALGEBRA_NAMES entry {name:?} is not claimed by \
                  affine_map_algebra_result_type for a well-shaped first arg"
             );
         }
         assert_eq!(
-            crate::units::affine_map_algebra_result_type(
+            crate::builtin_families::affine_map_algebra_result_type(
                 "not_an_affine_op",
                 Some(&Type::AffineMap(3))
             ),
@@ -990,7 +921,7 @@ mod tests {
         ];
         for name in SELECTOR_COMPOSITION_NAMES {
             let mut diags = Vec::new();
-            let resolved = crate::units::selector_composition_result_type(
+            let resolved = crate::builtin_families::selector_composition_result_type(
                 name,
                 &selector_args,
                 reify_core::SourceSpan::new(0, 0),
@@ -1008,7 +939,7 @@ mod tests {
         }
         let mut diags = Vec::new();
         assert_eq!(
-            crate::units::selector_composition_result_type(
+            crate::builtin_families::selector_composition_result_type(
                 "not_a_selector_op",
                 &selector_args,
                 reify_core::SourceSpan::new(0, 0),
@@ -1150,10 +1081,6 @@ mod tests {
             // manifests make DIFFERENT claims about the same fallback (one
             // says its typing is verified right, the other says it is simply
             // unexamined), so a name in both would assert two things at once.
-            assert!(
-                !crate::relation_signatures::is_relation_shared_verb(name),
-                "{name:?} is an arity-gated relation shared verb"
-            );
         }
     }
 

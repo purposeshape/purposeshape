@@ -7,7 +7,8 @@
 //! behind `split`. It calls `SetRunParallel` per algorithm from the calling
 //! thread's mode, never through OCCT's process-global default, so the BOPs
 //! internal to other OCCT algorithms (offset, fillet, defeaturing) keep OCCT's
-//! own default.
+//! own default. It also hands every Build the op's progress indicator; see
+//! `src/boolean_progress.rs`.
 //!
 //! The mode is PER-THREAD, like the boolean pass counter: every thread starts at
 //! the production default, so [`OcctKernelHandle`](crate::OcctKernelHandle)'s

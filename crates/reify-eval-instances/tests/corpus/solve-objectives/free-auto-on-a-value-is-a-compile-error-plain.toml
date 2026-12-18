@@ -1,0 +1,27 @@
+tests = '''written plain, an unknown with several equally good values is not unique, where the same unknown written `auto(free)` is a compile error (`free-auto-on-a-value-is-a-compile-error`).'''
+rule = '''objectives rulings, question 4, 2026-12-14 and 2026-12-15, "Change to: remove it": "`auto(free)` is no longer accepted for a value; every `auto` is plain, and a tie is reported with two candidates until the writer adds a constraint or an objective." Shown: "`n` from 1 to 4, plain: not unique".'''
+provenance = '''solve catalogue (docs/prds/solve-on-the-core.corpus.md), `free-auto-on-a-value-is-a-compile-error`, the file `PinsPlain`, from the objectives sheet, question 4, its table row 1. The source is the plan session's. Turned into this file by the solve plan's leaf α₂ (#12081).'''
+needs = ["reference", "solve-report", "discrete-search"]
+answer_basis = '''RULED (`PinsPlain` not unique, as shown).'''
+note = '''Existing entry: none. Files: two; this is the one that compiles. The other, `free-auto-on-a-value-is-a-compile-error`, holds `Pins`, which must not compile.'''
+options_not_picked = '''question 4, the objectives sheet's table, row 1: "Stands: solver's choice": `auto(free)` decided, one of 1 to 4; the plain `auto` not unique either way.'''
+candidates_line = { holds = "yes", text = '''yes. `PinsPlain.n`: 1, 2, 3, 4.''' }
+
+[[candidates.unknown]]
+path = "PinsPlain.n"
+values = ["1", "2", "3", "4"]
+
+[[expect]]
+path = "PinsPlain.n"
+decision = { word = "not-unique", shown_from = ["1", "2", "3", "4"] }
+as_written = '''no value: not unique; two of 1, 2, 3, 4 shown'''
+
+[[expect]]
+path = "PinsPlain/constraint[0]"
+verdict = "undetermined"
+as_written = '''undetermined (they read `n`)'''
+
+[[expect]]
+path = "PinsPlain/constraint[1]"
+verdict = "undetermined"
+as_written = '''undetermined (they read `n`)'''

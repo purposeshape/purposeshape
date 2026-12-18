@@ -39,9 +39,10 @@ pub struct Walk {
 pub enum Merging {
     /// A session whose state (`Session::state`) was met with at least as
     /// many moves left is played and judged, but neither closed nor walked
-    /// on: every gate and wider walk.
+    /// on. Never where the alphabet offers `Trim` (`Walk::refuse_merging_a_trim`).
     States,
-    /// Every session is closed and walked on.
+    /// Every session is closed and walked on: every gate and wider walk
+    /// (`gate_walk::GATE_MERGING`).
     Never,
 }
 
@@ -73,6 +74,22 @@ impl<K: Ord> StatesSeen<K> {
 }
 
 impl Walk {
+    /// # Panics
+    ///
+    /// Where the walk merges and its alphabet offers `Trim`: what a trim
+    /// keeps turns on which allocation backs a value and who still holds
+    /// it, which the fingerprint does not describe, so it promises nothing
+    /// of a trim, and two sessions of one state may part at one.
+    pub fn refuse_merging_a_trim(&self) {
+        assert!(
+            !(self.merging == Merging::States && self.alphabet.trim),
+            "{}, {}: a walk whose alphabet offers a trim does not merge, since the \
+             fingerprint promises nothing of a trim",
+            self.family.name,
+            self.alphabet.name
+        );
+    }
+
     /// Whether the walk plays the session of `moves`: it starts with the
     /// setup, has at most the longest number of moves after it, and each
     /// move after it is one the alphabet offers there.
@@ -127,6 +144,7 @@ pub fn walk_on(walk: &Walk, kinds: fn() -> Builder) -> Result<Reached, Box<Misma
 }
 
 fn walked(walk: &Walk, kinds: Kinds, runs_judged: usize) -> Result<Reached, Box<Mismatch>> {
+    walk.refuse_merging_a_trim();
     let mut walker = Walker {
         walk,
         kinds,
@@ -647,6 +665,10 @@ mod tests {
                 }
                 other => other,
             }
+        }
+
+        fn size(_out: &Self::Out) -> u64 {
+            1
         }
     }
 

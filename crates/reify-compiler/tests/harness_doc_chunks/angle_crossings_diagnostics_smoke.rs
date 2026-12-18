@@ -59,6 +59,7 @@ use reify_test_support::{
 };
 
 use crate::chunk_io::{UNITS_CHUNK_PATH, read_chunk};
+use crate::chunk_prose::collapse_whitespace;
 
 /// The best-practices exemplar whose `CANONICAL COPY` block this module pins,
 /// read out of the repo's `examples/` tree at compile time.
@@ -181,7 +182,7 @@ struct TranscribedDiagnostic {
 /// lines 34-62) is regular, and this reader is deliberately strict about it so
 /// that a reflow of the block's INDENTATION is *visible* rather than silently
 /// absorbed (intra-line column padding is a different matter — see
-/// [`normalize_whitespace`]):
+/// [`TRANSCRIBED`]):
 ///
 /// - the block opens at the line whose comment body starts with
 ///   [`CANONICAL_COPY_MARKER`];
@@ -295,8 +296,7 @@ fn flush(current: &mut Option<(String, Vec<String>)>, entries: &mut Vec<Transcri
     let Some((declaration, fragments)) = current.take() else {
         return;
     };
-    let rendered = fragments.join(" ");
-    let rendered = rendered.split_whitespace().collect::<Vec<_>>().join(" ");
+    let rendered = collapse_whitespace(&fragments.join(" "));
     let (renderer, message) = match rendered.split_once(": ") {
         Some(split) => split,
         // No renderer prefix at all. Recorded rather than dropped, so the
@@ -345,7 +345,7 @@ fn assert_transcribed_identities(entries: &[TranscribedDiagnostic]) {
     for (index, (declaration, renderer)) in TRANSCRIBED.iter().enumerate() {
         let entry = &entries[index];
         assert_eq!(
-            normalize_whitespace(&entry.declaration),
+            collapse_whitespace(&entry.declaration),
             *declaration,
             "CANONICAL COPY entry {index} is transcribed for `{}`, which is not a \
              declaration this module has a fixture for — it expected `{declaration}`. A \
@@ -412,7 +412,7 @@ fn canonical_copy_identity_survives_a_cosmetic_reflow() {
                 format!(
                     "//{}{}",
                     " ".repeat(DECLARATION_INDENT),
-                    normalize_whitespace(body.trim())
+                    collapse_whitespace(body.trim())
                 )
             }
             _ => line.to_string(),
@@ -431,18 +431,6 @@ fn canonical_copy_identity_survives_a_cosmetic_reflow() {
     assert_transcribed_identities(&canonical_copy_entries_from(&reflowed));
 }
 
-/// Collapse every run of whitespace in `text` to a single space.
-///
-/// Used to key fixtures and expectations off a declaration whose exemplar form
-/// carries column-alignment padding (`let   theta`, `arc   :`). The scraper
-/// preserves that padding verbatim, so a failure can quote the exemplar's own
-/// bytes back — but nothing compares against it: identity, fixture lookup and
-/// code lookup all go through here. That is what makes the padding
-/// presentation rather than doc truth.
-fn normalize_whitespace(text: &str) -> String {
-    text.split_whitespace().collect::<Vec<_>>().join(" ")
-}
-
 /// The typed [`DiagnosticCode`] a compile-layer entry must carry, derived from
 /// the entry's own declaration keyword rather than from its position in the
 /// block — so reordering the block cannot silently re-pair a message with the
@@ -455,7 +443,7 @@ fn normalize_whitespace(text: &str) -> String {
 /// **dimension** must agree"), which is exactly the kind of near-collision a
 /// message-only assertion can wave through.
 fn expected_code_for(declaration: &str) -> DiagnosticCode {
-    let normalized = normalize_whitespace(declaration);
+    let normalized = collapse_whitespace(declaration);
     if normalized.starts_with("let ") {
         DiagnosticCode::LetAnnotationTypeMismatch
     } else if normalized.starts_with("param ") {
@@ -526,7 +514,7 @@ structure S {
 /// quietly ignores what it does not recognise is the failure mode this whole
 /// module exists to remove.
 fn fixture_for(declaration: &str) -> &'static str {
-    let normalized = normalize_whitespace(declaration);
+    let normalized = collapse_whitespace(declaration);
     match normalized.as_str() {
         "let theta : Angle = s / r" => RATIO_LET_FIXTURE,
         "param theta : Angle = s / r" => RATIO_PARAM_FIXTURE,

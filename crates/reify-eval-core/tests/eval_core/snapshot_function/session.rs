@@ -6,10 +6,13 @@ use reify_eval_core::{Builder, Fingerprint};
 use super::account::Account;
 use super::driver::{Driver, Played};
 use super::family::Family;
-use super::judge::{Fault, Mismatch, judged};
+use super::judge::{
+    Fault, Mismatch, judged, last_finals_judged, readers_judged, store_size_judged,
+};
 use super::meaning::Meaning;
 use super::moves::{Move, Step};
-use super::reached::{Census, Reached};
+use super::reached::{Census, Count, Reached};
+use super::released;
 use super::runs::{Oracle, RunsCheck};
 use super::work::WorkCheck;
 
@@ -54,6 +57,8 @@ impl<'f> Session<'f> {
         }
     }
 
+    /// Makes `step`, judged by P1 to P5, P10 and P11, the work checks, the
+    /// run checks and T10's rules after a step, and counted.
     pub fn play(
         &mut self,
         step: Step,
@@ -63,6 +68,8 @@ impl<'f> Session<'f> {
         let played = self.driver.play(step);
         self.steps.push(step);
         judged(&played, &self.driver, meaning).map_err(|fault| self.mismatch(fault))?;
+        let observed = last_finals_and_store_size(&played, &self.driver, meaning, reached);
+        observed.map_err(|fault| self.mismatch(fault))?;
         self.census.count(&played, &self.driver, meaning, reached);
         let worked = self
             .work
@@ -72,6 +79,7 @@ impl<'f> Session<'f> {
             .runs
             .step(&played, &self.driver, meaning, reached, &self.steps);
         ran.map_err(|fault| self.mismatch(fault))?;
+        released::after(step, &self.driver).map_err(|fault| self.mismatch(fault))?;
         Ok(played)
     }
 
@@ -92,9 +100,9 @@ impl<'f> Session<'f> {
     /// judge the boxes made and the run checks what ran and was filed; on
     /// each snapshot the host still holds, in the order made, a request for
     /// every compared path, run to rest; every request ended; the core
-    /// drained.
+    /// drained; then the session's end (`ended`), which lets go of the core.
     pub fn close(
-        &mut self,
+        self,
         meaning: &mut Meaning,
         oracle: &mut Oracle,
         reached: &mut Reached,
@@ -105,7 +113,7 @@ impl<'f> Session<'f> {
     /// As `close`, giving `observe` what each of its steps showed, with
     /// the host after it.
     pub fn close_observed(
-        &mut self,
+        mut self,
         meaning: &mut Meaning,
         oracle: &mut Oracle,
         reached: &mut Reached,
@@ -121,21 +129,61 @@ impl<'f> Session<'f> {
             self.runs
                 .at_rest_before_the_probe(&self.driver, meaning, oracle, reached, &self.steps);
         ran.map_err(|fault| self.mismatch(fault))?;
-        let mut closing = vec![];
-        for snapshot in self.driver.held() {
-            closing.extend([Step::Probe(snapshot), Step::Move(Move::Run)]);
+        let probes = self.driver.held().into_iter();
+        let probes = probes.flat_map(|snapshot| [Step::Probe(snapshot), Step::Move(Move::Run)]);
+        for step in probes {
+            let played = self.play(step, meaning, reached)?;
+            observe(&played, &self.driver);
         }
-        let mut step = |step: Step, session: &mut Self| -> Result<(), Box<Mismatch>> {
-            let played = session.play(step, meaning, reached)?;
-            observe(&played, &session.driver);
-            Ok(())
-        };
-        for snapshot_step in closing {
-            step(snapshot_step, self)?;
+        let ends = self.driver.unended().into_iter();
+        let ends = ends.map(|request| Step::Move(Move::End { request }));
+        for step in ends.chain([Step::Drain]) {
+            let played = self.play(step, meaning, reached)?;
+            observe(&played, &self.driver);
         }
-        for request in self.driver.unended() {
-            step(Step::Move(Move::End { request }), self)?;
-        }
-        step(Step::Drain, self)
+        self.ended(reached)
     }
+
+    /// The session's end, after the closing drain: P9's readers judged on
+    /// each snapshot the host holds, and P10's recount of the store's size;
+    /// then T10's end, which lets go of the core.
+    fn ended(self, reached: &mut Reached) -> Result<(), Box<Mismatch>> {
+        let checked = readers_judged(&self.driver).map_err(|fault| self.mismatch(fault))?;
+        reached.add(Count::ReadersChecked, checked);
+        store_size_judged(&self.driver).map_err(|fault| self.mismatch(fault))?;
+        let Session {
+            driver,
+            census: _,
+            work: _,
+            runs: _,
+            steps,
+            moves,
+        } = self;
+        let family = driver.family();
+        let ended = released::in_the_end(driver);
+        ended.map_err(|fault| Box::new(Mismatch::new(family, &steps, moves, fault)))
+    }
+}
+
+/// P11 beside each answer `played` told, and P10 after a `Trim`, on
+/// `driver`, counted into `reached`.
+fn last_finals_and_store_size(
+    played: &Played,
+    driver: &Driver,
+    meaning: &mut Meaning,
+    reached: &mut Reached,
+) -> Result<(), Fault> {
+    let last = last_finals_judged(played, driver, meaning)?;
+    reached.add(Count::LastFinalGiven, last.given);
+    reached.add(
+        Count::LastFinalBesideAnIntermediate,
+        last.beside_an_intermediate,
+    );
+    reached.add(Count::LastFinalBesideAPending, last.beside_a_pending);
+    if played.step == Step::Move(Move::Trim) {
+        let held = store_size_judged(driver)?;
+        let trimmed = played.after.trimmed > played.before.trimmed;
+        reached.add_if(Count::StoreSizeRecounted, trimmed && held);
+    }
+    Ok(())
 }

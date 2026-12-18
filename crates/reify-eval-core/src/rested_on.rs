@@ -99,6 +99,16 @@ impl From<Read> for Site {
 /// would answer as it did.
 pub(crate) type Outside = Arc<[(Site, Content)]>;
 
+/// What a view-opener's trials rested on, kept on its answer where the
+/// record of it was made: each member of that record as the place it names
+/// from the opener, in the order first read; and what its views read
+/// outside them.
+#[derive(Clone)]
+pub(crate) struct Trials {
+    pub members: Arc<[Read]>,
+    pub outside: Outside,
+}
+
 /// A member of a record, named apart from the place it was recorded at.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Member {
@@ -296,9 +306,10 @@ pub(crate) struct Recording<N> {
     /// Whether what the trials rested on cannot be recorded, so the run
     /// is filed nowhere.
     unfileable: bool,
-    /// Whether the trials took an answer not claimed deterministic, which
-    /// makes the opener's result not deterministic. It survives `refuse`,
-    /// since a refused opener still answers, and enters no record.
+    /// Whether the trials took an answer not claimed deterministic, or
+    /// one whose run asked for last time, which makes the opener's result
+    /// not deterministic. It survives `refuse`, since a refused opener
+    /// still answers, and enters no record.
     took_nondeterministic: bool,
 }
 
@@ -497,22 +508,25 @@ impl<N: Ord + Copy> Recording<N> {
         self.unfileable = true;
     }
 
-    /// Notes that the trials took an answer not claimed deterministic.
+    /// Notes that the trials took an answer not claimed deterministic, or
+    /// one whose run asked for last time.
     pub fn took_nondeterministic(&mut self) {
         self.took_nondeterministic = true;
     }
 
-    /// Whether the trials took an answer not claimed deterministic, so
-    /// that the opener's result is not deterministic either (contract
-    /// 5.6), whatever its body claims.
+    /// Whether the trials took an answer not claimed deterministic, or
+    /// one whose run asked for last time, so that the opener's result is
+    /// not deterministic (contract 5.6, as ruled, esc-10573-3), whatever
+    /// its body claims.
     pub fn trials_took_nondeterministic(&self) -> bool {
         self.took_nondeterministic
     }
 
     /// The record of what the run of the opener at `opener`, declared as
     /// `declaration`, rested on under `limits` in a core with `kinds`, with
-    /// what its views read outside them; none where it cannot be recorded,
-    /// or where a member is not under the opener's root.
+    /// the members it names as the places they are at and what its views
+    /// read outside them; none where it cannot be recorded, or where a
+    /// member is not under the opener's root.
     pub fn finish(
         self,
         opener: PathId,
@@ -520,13 +534,15 @@ impl<N: Ord + Copy> Recording<N> {
         limits: &Limits,
         paths: &PathTable,
         kinds: &Kinds,
-    ) -> Option<(RestedOn, Outside)> {
+    ) -> Option<(RestedOn, Trials)> {
         if self.unfileable {
             return None;
         }
         let outside = in_order(self.outside).collect();
-        let members = in_order(self.members)
-            .map(|(read, content)| Some((named(read, opener, paths)?, content)))
+        let absolute: Vec<_> = in_order(self.members).collect();
+        let members = absolute
+            .iter()
+            .map(|(read, content)| Some((named(read.clone(), opener, paths)?, *content)))
             .collect::<Option<Vec<_>>>()?;
         let from = paths.depth(opener) as i64;
         let frame = Frame {
@@ -549,7 +565,11 @@ impl<N: Ord + Copy> Recording<N> {
             substitution,
             hash,
         };
-        Some((rested_on, outside))
+        let trials = Trials {
+            members: absolute.into_iter().map(|(read, _)| read).collect(),
+            outside,
+        };
+        Some((rested_on, trials))
     }
 
     fn next(&mut self) -> u64 {
@@ -645,6 +665,15 @@ impl Fingerprinted for RestedOn {
             hash,
         } = self;
         canon.item(hash)
+    }
+}
+
+/// What a view-opener's trials rested on, in the order the host is told it.
+impl Fingerprinted for Trials {
+    fn describe(&self, canon: &mut Canon) -> Described {
+        let Trials { members, outside } = self;
+        canon.item(members)?;
+        canon.item(outside)
     }
 }
 

@@ -1,0 +1,10 @@
+structure def Leaf  { param t : Length = auto   constraint t >= 3mm   constraint t <= 9mm   pub let mass = t * 2 }
+structure def MidG  { param has_leaf : Bool = true   sub leaf : Leaf where has_leaf }
+structure def TopG1        { sub m : MidG { leaf.t = auto }   constraint self.m.leaf.t == 5mm }
+structure def TopG1off     { sub m : MidG { has_leaf = false   leaf.t = auto } }
+structure def TopG1guarded { sub m : MidG { has_leaf = false   leaf.t = auto where has_leaf } }
+
+structure def MidWide { param wide : Bool   sub leaf : Leaf where wide }
+structure def TopG3 { let u : Length = auto   constraint u >= 3mm   constraint u <= 9mm
+                      sub m : MidWide { wide = self.u > 5mm   leaf.t = auto }
+                      constraint self.m.leaf.t <= self.u }

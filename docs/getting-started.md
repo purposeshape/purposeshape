@@ -60,7 +60,7 @@ Try changing `radius : Length = 50mm` to `200mm`. Re-run `reify build` and open 
 The `mm` suffix is meaningful: the unit is part of the type. Try `radius : Length = 50` (no unit) — `reify check` rejects the file before checking anything, and exits 1:
 
 ```
-error: parameter 'radius' declared `Scalar[m]` but its initializer evaluates to `Int`; declared type and initializer dimension must agree
+error: parameter 'radius' declared `Scalar[Length]` but its initializer evaluates to `Int`; declared type and initializer dimension must agree
 ```
 
 ### An unfinished input leaves a constraint indeterminate

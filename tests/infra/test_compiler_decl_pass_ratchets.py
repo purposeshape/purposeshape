@@ -24,15 +24,16 @@ from rust_construct_ratchet_fixtures import (  # noqa: E402
     TempRoot, cfg_test_module, rust_fn, write_file)
 
 ROWS = (
-    # D12 R1: re-runs of the three let-kind predicates.
+    # D12 R1: re-runs of the let-kind predicates outside let_kind.rs.
     rcr.Row(row_id="R1",
             construct=re.compile(
-                r"(?<!fn )\b(?:is_geometry_let|classify_geometry_list_let|is_selector_expr)\("),
+                r"(?<!fn )\b(?:is_geometry_let|classify_geometry_list_let|is_selector_expr"
+                r"|is_bare_cross_sub_geometry_alias|geometry_list_rejection)\("),
             view=rcr.View.CODE,
             paths=("crates/reify-compiler/src/entity.rs",
                    "crates/reify-compiler/src/guards.rs",
                    "crates/reify-compiler/src/geometry_query_hoist.rs"),
-            baseline=13, target=1, lowered_by="β #8731"),
+            baseline=1, target=1, lowered_by="β #8731"),
     # D12 R2: "__connector_ string literals in production code.
     rcr.Row(row_id="R2",
             construct=re.compile('"__connector_'),
@@ -44,7 +45,7 @@ ROWS = (
             construct=re.compile(r"args\.len\(\)\s*==\s*3(?![0-9])"),
             view=rcr.View.CODE,
             paths=("crates/reify-compiler/src/relation_signatures.rs",),
-            baseline=10, target=0, lowered_by="λ #8741"),
+            baseline=0, target=0, lowered_by="λ #8741"),
     # D11/D12 R4: inline guarded-group value-cell unions outside the types.rs homes.
     rcr.Row(row_id="R4",
             construct=re.compile(
@@ -54,19 +55,21 @@ ROWS = (
                 r"\s*\)"),
             view=rcr.View.CODE,
             paths=("crates/*/src/**/*.rs",),
-            baseline=7, target=2,
-            lowered_by="S4 μ #8870 (reify-eval), S27 ζ #8771 (reify-lsp)"),
+            baseline=4, target=2,
+            lowered_by="S4 μ #8870 (reify-eval)"),
     # D12 R5: hand-rolled ExprKind / MemberDecl child matches outside reify-ast.
+    # Re-keyed from references/local.rs to cursor/bindings.rs by ψ₃ #9325, which
+    # moved the binding model there (Leo's ruling on esc-9325-3: baseline and
+    # target 4, member_binding being the fourth per-variant property match).
     rcr.Row(row_id="R5",
             construct=re.compile(
                 r"\bExprKind::InterpolatedString\((?!_\))|\bMemberDecl::Sketch\b"),
             view=rcr.View.CODE,
-            paths=("crates/reify-lsp/src/references/walk.rs",
-                   "crates/reify-lsp/src/references/local.rs",
+            paths=("crates/reify-lsp/src/cursor/bindings.rs",
                    "crates/reify-compiler/src/compile_builder/dot_chain_lint.rs",
                    "crates/reify-compiler/src/compile_builder/shadow_lint.rs",
                    "crates/reify-compiler/src/geometry_query_hoist.rs"),
-            baseline=3, target=3, lowered_by="ψ₂ #9324 (reify-lsp), #7860 (reify-compiler)"),
+            baseline=4, target=4, lowered_by="ψ₂ #9324 (reify-lsp), #7860 (reify-compiler)"),
 )
 
 FIXTURE_LINES = {
@@ -190,7 +193,9 @@ NOT_COUNTED = {
 }
 
 COUNTED = {
-    "R1": (2, Case(rust_fn("    is_selector_expr(a); classify_geometry_list_let(b);"))),
+    "R1": (4, Case(rust_fn(
+        "    is_selector_expr(a); classify_geometry_list_let(b);",
+        "    is_bare_cross_sub_geometry_alias(c, scope); geometry_list_rejection(d);"))),
     "R2": (2, Case(rust_fn('    /* c */ name.starts_with("__connector_") || f("__connector_");'))),
     "R3": (1, Case(rust_fn("    if args.len()==3 {}"))),
     "R4": (6, Case(rust_fn(

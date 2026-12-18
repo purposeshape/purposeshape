@@ -3,7 +3,13 @@
 
 use reify_ast::{Annotation, MemberDecl, Pragma};
 
-use crate::member_continuation::is_body_member;
+use crate::member_continuation::is_significant_child;
+
+/// The pending attachments the source-file loop and every member-list loop handle by policy,
+/// not by a dispatch row.
+pub(super) const ANNOTATION: &str = "annotation";
+pub(super) const PRAGMA: &str = "pragma";
+pub(crate) const SHARED_CHILD_KINDS: [&str; 2] = [ANNOTATION, PRAGMA];
 
 /// Which lowered members a body's annotations attach to.
 #[derive(Clone, Copy, Debug)]
@@ -47,6 +53,8 @@ pub(super) enum ErrorNodeReport {
 
 /// One container kind's member-body policy.
 pub(super) struct MemberListSpec {
+    /// The CST kind whose bodies this spec lowers.
+    pub container: &'static str,
     /// Names the body in diagnostics (`… in structure body`).
     pub context: &'static str,
     /// The node kind each body item is wrapped in, if any (`trait_member`).
@@ -64,7 +72,7 @@ pub(super) struct MemberListSpec {
 
 impl MemberListSpec {
     /// The member a body item stands for: the item itself, or, for a [`Self::wrapper`] node,
-    /// its first child that [`is_body_member`] admits, so an `ERROR` inside the wrapper is
+    /// its first child that [`is_significant_child`] admits, so an `ERROR` inside the wrapper is
     /// reported like one directly in the body.
     pub(super) fn member_of<'t>(
         &self,
@@ -75,7 +83,7 @@ impl MemberListSpec {
         }
         let mut cursor = item.walk();
         item.children(&mut cursor)
-            .find(|&child| is_body_member(child))
+            .find(|&child| is_significant_child(child))
     }
 }
 
@@ -133,6 +141,7 @@ const TRAIT_MEMBERS: &[&str] = &[
 ];
 
 pub(super) const STRUCTURE_BODY: MemberListSpec = MemberListSpec {
+    container: "structure_definition",
     context: "structure body",
     wrapper: None,
     members: STRUCTURE_MEMBERS,
@@ -143,12 +152,14 @@ pub(super) const STRUCTURE_BODY: MemberListSpec = MemberListSpec {
 };
 
 pub(super) const OCCURRENCE_BODY: MemberListSpec = MemberListSpec {
+    container: "occurrence_definition",
     context: "occurrence body",
     ..STRUCTURE_BODY
 };
 
 /// R7′: a guarded block has no pragma slot, so its pragmas are reported, not dropped.
 pub(super) const GUARDED_BLOCK: MemberListSpec = MemberListSpec {
+    container: "guarded_block",
     context: "guarded block",
     wrapper: None,
     members: GUARD_MEMBERS,
@@ -161,6 +172,7 @@ pub(super) const GUARDED_BLOCK: MemberListSpec = MemberListSpec {
 /// Its annotations attach to fns only: the `@deprecated` check in reify-compiler's
 /// `TraitStaticCall` dispatch arm (`compile_expr_guarded`) is their one consumer.
 pub(super) const TRAIT_BODY: MemberListSpec = MemberListSpec {
+    container: "trait_declaration",
     context: "trait body",
     wrapper: Some("trait_member"),
     members: TRAIT_MEMBERS,
@@ -176,6 +188,7 @@ pub(super) const TRAIT_BODY: MemberListSpec = MemberListSpec {
 /// `lower_sub` lowers a keyed entry's override body under this spec too: the entry's
 /// `overrides` field is itself a `specialization_body` node, so both shapes obey one policy.
 pub(super) const SPECIALIZATION_BODY: MemberListSpec = MemberListSpec {
+    container: "specialization_body",
     context: "specialization body",
     wrapper: None,
     members: STRUCTURE_MEMBERS,
@@ -190,6 +203,7 @@ pub(super) const SPECIALIZATION_BODY: MemberListSpec = MemberListSpec {
 /// becomes one `ERROR` that starts at its keyword, while the inner `ERROR`s are recovery
 /// debris, so the report sits at the first fault.
 pub(super) const PURPOSE_BODY: MemberListSpec = MemberListSpec {
+    container: "purpose_declaration",
     context: "purpose body",
     wrapper: Some("purpose_member"),
     members: &[
@@ -209,6 +223,7 @@ pub(super) const PURPOSE_BODY: MemberListSpec = MemberListSpec {
 /// A constraint definition's items are not members: its params, lets and predicates are
 /// lowered by the caller under their own labels.
 pub(super) const CONSTRAINT_DEF_BODY: MemberListSpec = MemberListSpec {
+    container: "constraint_definition",
     context: "constraint body",
     wrapper: None,
     members: &[],
@@ -224,6 +239,7 @@ pub(super) const CONSTRAINT_DEF_BODY: MemberListSpec = MemberListSpec {
 
 /// Its direction and frame settings are fields of the port, lowered by the caller.
 pub(super) const PORT_BODY: MemberListSpec = MemberListSpec {
+    container: "port_body",
     context: "port body",
     wrapper: None,
     members: &[
@@ -239,6 +255,7 @@ pub(super) const PORT_BODY: MemberListSpec = MemberListSpec {
 
 /// Its overrides, resets and dispositions are fields of the derivation, lowered by the caller.
 pub(super) const DERIVED_BODY: MemberListSpec = MemberListSpec {
+    container: "derived_body",
     context: "derived body",
     wrapper: None,
     members: &["let_declaration", "constraint_declaration"],
@@ -254,6 +271,7 @@ pub(super) const DERIVED_BODY: MemberListSpec = MemberListSpec {
 
 /// Lets and relations stay members, so the sketch keeps their source interleaving.
 pub(super) const SKETCH_BODY: MemberListSpec = MemberListSpec {
+    container: "sketch_block",
     context: "sketch body",
     wrapper: None,
     members: &["let_declaration", "relation_member"],
@@ -262,3 +280,18 @@ pub(super) const SKETCH_BODY: MemberListSpec = MemberListSpec {
     pragmas: PragmaPolicy::Reject,
     error_nodes: ErrorNodeReport::LetAnchored,
 };
+
+/// Every member-list spec, the rows of the container contract
+/// (`grammar_contract::handled_child_kinds`).
+pub(super) const MEMBER_LIST_SPECS: &[&MemberListSpec] = &[
+    &STRUCTURE_BODY,
+    &OCCURRENCE_BODY,
+    &GUARDED_BLOCK,
+    &TRAIT_BODY,
+    &SPECIALIZATION_BODY,
+    &PURPOSE_BODY,
+    &CONSTRAINT_DEF_BODY,
+    &PORT_BODY,
+    &DERIVED_BODY,
+    &SKETCH_BODY,
+];

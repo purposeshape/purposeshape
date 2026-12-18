@@ -317,6 +317,10 @@ fn single_candidate_rows() -> Vec<Row> {
         //    empty-tier fall-through to tier 3 on both sides. ──────────────────
         Row { label: "C-4 placeholder slot, same head: f(Result<Length,String>) <- Result<Length,?E> accepts", params: vec![("r", result_of(vec![Type::length(), Type::String]))], type_params: vec![], call_name: "f", arg_types: vec![result_of(vec![Type::length(), ph("E")])], compile_verdict: Resolved { index: 0 }, parity: Agree },
         Row { label: "C-4 headed user type-param arg, inner mismatch: f(List<Int>) <- List<T> rejects",         params: vec![("l", list_of(Type::Int))],                             type_params: vec![], call_name: "f", arg_types: vec![list_of(tp("T"))],                         compile_verdict: NoMatch,               parity: Agree },
+        // The premise of the "head tier drops a non-generic candidate that only
+        // tier 3 admits" selection row: an erased `Enum` slot plus a placeholder
+        // slot is admitted at tier 3 although tier 1 rejects it.
+        Row { label: "C-4 erased-enum slot plus placeholder slot: f(Result<Result<Length,String>,String>) <- Result<Enum(Result),?E> accepts", params: vec![("r", result_of(vec![result_of(vec![Type::length(), Type::String]), Type::String]))], type_params: vec![], call_name: "f", arg_types: vec![result_of(vec![Type::Enum("Result".to_string()), ph("E")])], compile_verdict: Resolved { index: 0 }, parity: Agree },
 
         // ── Tier 2 is a FILTER over tier 3, never a standalone pass:
         //    heads_unifiable's erased-subject arm admits this pair at tier 2,
@@ -455,17 +459,34 @@ fn selection_rows() -> Vec<SelectionRow> {
             compile_verdict: Resolved { index: 1 }, parity: Agree,
         },
 
-        // ── Head tier drops a NON-generic candidate whose heads unify only
-        //    through an R1 placeholder slot: both candidates pass tier 3, only
-        //    the generic passes tier 2. Declaration order is LOAD-BEARING: the
-        //    concrete candidate is listed FIRST, so index 1 is reachable only
-        //    through tier 2. ─────────────────────────────────────────────────
+        // ── Tier 1 treats an R1 placeholder slot as unknown, so a NON-generic
+        //    candidate that equals the arg up to that slot is an EXACT match and
+        //    beats the generic, which only passes tier 2. Declaration order is
+        //    LOAD-BEARING: the generic is listed FIRST, so index 1 is reachable
+        //    only through the tier-1 placeholder rule (tier 2 would keep the
+        //    generic and drop the concrete one). ──────────────────────────────
         SelectionRow {
-            label: "head tier drops a non-generic placeholder-unified candidate: [f(Result<Length,String>), f<T,E>(Result<T,E>)] <- Result<Length,?E>",
-            fns: vec![make_fn("f", vec![("r", result_of(vec![Type::length(), Type::String]))], vec![]),
-                      make_fn("f", vec![("r", result_of(vec![tp("T"), tp("E")]))], vec!["T", "E"])],
+            label: "exact tier prefers a non-generic placeholder-unified candidate: [f<T,E>(Result<T,E>), f(Result<Length,String>)] <- Result<Length,?E>",
+            fns: vec![make_fn("f", vec![("r", result_of(vec![tp("T"), tp("E")]))], vec!["T", "E"]),
+                      make_fn("f", vec![("r", result_of(vec![Type::length(), Type::String]))], vec![])],
             call_name: "f",
             arg_types: vec![result_of(vec![Type::length(), ph("E")])],
+            compile_verdict: Resolved { index: 1 }, parity: Agree,
+        },
+
+        // ── Head tier drops a NON-generic candidate whose heads unify with the
+        //    arg through something other than placeholder equality: the
+        //    concrete candidate passes tier 3 (an `Applied` param slot against
+        //    an erased `Enum` arg slot, plus a placeholder slot) but not tier 1
+        //    (`Applied` never equals `Enum`) or tier 2; only the generic passes
+        //    tier 2. Declaration order is LOAD-BEARING: the concrete candidate
+        //    is listed FIRST, so index 1 is reachable only through tier 2. ────
+        SelectionRow {
+            label: "head tier drops a non-generic candidate that only tier 3 admits: [f(Result<Result<Length,String>,String>), f<T,E>(Result<T,E>)] <- Result<Enum(Result),?E>",
+            fns: vec![make_fn("f", vec![("r", result_of(vec![result_of(vec![Type::length(), Type::String]), Type::String]))], vec![]),
+                      make_fn("f", vec![("r", result_of(vec![tp("T"), tp("E")]))], vec!["T", "E"])],
+            call_name: "f",
+            arg_types: vec![result_of(vec![Type::Enum("Result".to_string()), ph("E")])],
             compile_verdict: Resolved { index: 1 }, parity: Agree,
         },
 
