@@ -23,13 +23,14 @@
 use reify_core::PathStep;
 use reify_eval_core::Step;
 use reify_eval_source::{
-    ArgumentReads, MemberTable, ObjectiveAffects, Reach as SourceReach, Reached as SourceReached,
-    Source, TableAffects, WrittenValue,
+    ArgumentReads, GapPlace, MemberTable, ObjectiveAffects, PlaceAffects, Reach as SourceReach,
+    Reached as SourceReached, Source, TableAffects, WrittenValue,
 };
 
 use crate::affect::{
     Affectors, ArgumentRead, ArgumentRelation, BelowReach, Input, InputAffects, ObjectiveRelation,
-    ProblemRelation, Reach, Reached, TermRelation, UnknownAffects, UnknownsBelow,
+    Place, PlaceRelation, ProblemRelation, Reach, Reached, TermRelation, UnknownAffects,
+    UnknownsBelow,
 };
 use crate::constraint_name::{ConstraintName, UnknownName};
 use crate::given_arguments::GivenArguments;
@@ -87,13 +88,33 @@ pub(crate) fn relation_of(
         .iter()
         .map(|read| names.argument(read))
         .collect();
+    let places = own
+        .places
+        .iter()
+        .map(|held| names.place(held, Table::Own))
+        .chain(
+            braced
+                .into_iter()
+                .flat_map(|braced| &braced.places)
+                .map(|held| names.place(held, Table::Braces)),
+        )
+        .collect();
     ProblemRelation {
         unknowns,
         inputs,
         objectives,
         groups,
         arguments,
+        places,
     }
+}
+
+/// Which of an instance's tables records a place: its definition's, or the
+/// braces its declarer wrote.
+#[derive(Clone, Copy)]
+enum Table {
+    Own,
+    Braces,
 }
 
 /// The problem's names for the sources of its tables.
@@ -214,6 +235,29 @@ impl Names {
             });
         }
         Reach { constraints, below }
+    }
+
+    /// The place `held` names in the table `table`, below the problem's
+    /// instance, with the unknowns and inputs that can affect it: a source
+    /// that is neither is fixed for this instance and drops out.
+    fn place(&self, held: &PlaceAffects, table: Table) -> PlaceRelation {
+        let place = match (&held.place, table) {
+            (GapPlace::Member(name), _) => Place::Member(name.clone()),
+            (GapPlace::Element(name), _) => Place::Element(name.clone()),
+            (GapPlace::Constraint(k), Table::Own) => {
+                Place::Constraint(ConstraintName::below_owner(vec![step_map::constraint(*k)]))
+            }
+            (GapPlace::Constraint(k), Table::Braces) => {
+                Place::Constraint(ConstraintName::below_owner(vec![
+                    step_map::braces_constraint(*k),
+                ]))
+            }
+            (GapPlace::Auto(site), _) => Place::Auto(site.clone()),
+        };
+        PlaceRelation {
+            place,
+            affected_by: self.affectors(&held.sources),
+        }
     }
 
     fn objective(&self, objective: &ObjectiveAffects) -> ObjectiveRelation {

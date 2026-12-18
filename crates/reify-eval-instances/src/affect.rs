@@ -19,8 +19,11 @@
 //! One value, read by the planning node and the solve through
 //! [`crate::before_trial::OwnProblem`] and answered by the host by path in
 //! [`crate::ProblemAnswer`], unchanged.
+//!
+//! Its places ([`Place`]) are where an undetermined verdict's cause can
+//! start, each with what can affect it (PRD 5.3, leaf γ₂ #11837).
 
-use reify_core::{PathName, PathStep};
+use reify_core::{AutoSite, PathName, PathStep};
 
 use crate::constraint_name::{ConstraintName, UnknownName};
 
@@ -43,6 +46,10 @@ pub struct ProblemRelation {
     /// each of its names that braces it writes read, reads of unknowns (for
     /// the report of a loop, PRD 5.8).
     pub arguments: Vec<ArgumentRelation>,
+    /// Each place where an undetermined verdict's cause can start, with
+    /// what can affect it: the definition table's places, then the
+    /// constraints its braces write.
+    pub places: Vec<PlaceRelation>,
 }
 
 impl ProblemRelation {
@@ -62,6 +69,14 @@ impl ProblemRelation {
             .find(|group| group.unknowns.contains(unknown))
     }
 
+    /// What can affect `place`, where the problem lists it.
+    pub fn place(&self, place: &Place) -> Option<&Affectors> {
+        self.places
+            .iter()
+            .find(|listed| &listed.place == place)
+            .map(|listed| &listed.affected_by)
+    }
+
     /// What `input` can affect, where the instance is given it.
     // G-allow: a reader composing down the tree follows a child's input by name (the corpus runner's relation_check; ε₂ #11840)
     pub fn of_input(&self, input: &Input) -> Option<&Reach> {
@@ -70,6 +85,32 @@ impl ProblemRelation {
             .find(|given| &given.input == input)
             .map(|given| &given.reach)
     }
+}
+
+/// A place where an undetermined verdict's cause can start (PRD 5.3, leaf
+/// γ₂ #11837), named below the problem's instance as the relation names
+/// everything.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum Place {
+    /// A named member: its value, and whether it is present.
+    Member(PathName),
+    /// An element of the list collection named, read by index, whichever
+    /// index: the relation answers through the collection's count and
+    /// presence.
+    Element(PathName),
+    /// A constraint's own operation (a division by zero): the instance's
+    /// own `/constraint[k]`, or its braces' `/braces/constraint[k]`.
+    Constraint(ConstraintName),
+    /// An unknown with no name of its own, at its site.
+    Auto(AutoSite),
+}
+
+/// A place where a gap can start, and the unknowns and inputs of the
+/// problem that can affect it.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct PlaceRelation {
+    pub place: Place,
+    pub affected_by: Affectors,
 }
 
 /// Unknowns of the problem that share a link, directly or through others

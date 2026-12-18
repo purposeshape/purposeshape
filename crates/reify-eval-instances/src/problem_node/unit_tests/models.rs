@@ -79,7 +79,7 @@ pub(super) const GAP_MODELS: &str = "structure def Vent { param w : Length = 2mm
      constraint t == 5mm   let stress = load / (t * 20mm)   constraint stress <= 200MPa }\n\
      structure def Beam { param len : Length   param k : Length = auto   \
      constraint k >= len / 2   constraint k <= len }\n\
-     structure def Asm { param u : Length = auto   sub b : Beam(len: u) }\n";
+     structure def Asm { param u : Length = auto   sub b = Beam(len: u) }\n";
 
 /// The relation the host answers with the problem at `path`, over `source`
 /// loaded with the roots `roots` and no solve kind.
