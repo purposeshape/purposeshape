@@ -7,7 +7,7 @@
 //! It lives under `value`, not `geometry`: a description holds input
 //! `Value`s and `Value::Geometry` holds a description, and `geometry` already
 //! imports `value`, so a home under `geometry` would grow the module cycle
-//! {expr, value} (INV-ARCH-1; esc-12294-3).
+//! {expr, value} (INV-ARCH-1; the PRD's 12.4, leaf β, records the move).
 
 use std::cell::Cell;
 use std::fmt;
@@ -39,7 +39,7 @@ struct Node {
 #[derive(Debug, Clone, PartialEq)]
 pub enum DescriptionForm {
     /// A shape made by a geometry builtin from its inputs, in parameter order.
-    Operation(Call),
+    Operation(DescriptionCall),
     /// A shape placed by a transform.
     Placed {
         /// A `Value::Transform`.
@@ -58,7 +58,7 @@ pub enum DescriptionForm {
 #[derive(Debug, Clone, PartialEq)]
 pub enum SelectorQuery {
     /// A selector builtin's call; its first input is the shape it selects from.
-    Leaf(Call),
+    Leaf(DescriptionCall),
     /// A combination of selections of one kind.
     Composition {
         combination: SelectorCombination,
@@ -96,18 +96,20 @@ impl SelectorCombination {
 
 /// A builtin's call: its name and its inputs in parameter order.
 #[derive(Debug, Clone, PartialEq)]
-pub struct Call {
+pub struct DescriptionCall {
     builtin: Arc<str>,
     inputs: Vec<Value>,
 }
 
-impl Call {
+impl DescriptionCall {
     /// The builtin's name.
+    // G-allow: read by placed reads (PRD geometry-on-the-core 5.5), built by γ #12296
     pub fn builtin(&self) -> &str {
         &self.builtin
     }
 
     /// The call's inputs, in parameter order; an operand is a `Value::Geometry`.
+    // G-allow: read by placed reads (PRD geometry-on-the-core 5.5), built by γ #12296
     pub fn inputs(&self) -> &[Value] {
         &self.inputs
     }
@@ -220,13 +222,14 @@ impl GeometryDescription {
     /// parameter order (an operand is a `Value::Geometry`).
     pub fn operation(builtin: &str, inputs: Vec<Value>) -> Result<Self, DescriptionError> {
         check_inputs(builtin, &inputs)?;
-        Ok(Self::new(DescriptionForm::Operation(Call {
+        Ok(Self::new(DescriptionForm::Operation(DescriptionCall {
             builtin: Arc::from(builtin),
             inputs,
         })))
     }
 
     /// `operand` placed by the transform `at`.
+    // G-allow: placed reads (PRD geometry-on-the-core 5.5) are built by γ #12296
     pub fn placed(at: Value, operand: GeometryDescription) -> Result<Self, DescriptionError> {
         check_inputs("placed", std::slice::from_ref(&at))?;
         if !matches!(at, Value::Transform { .. }) {
@@ -251,7 +254,7 @@ impl GeometryDescription {
         check_leaf_source(builtin, &inputs)?;
         Ok(Self::new(DescriptionForm::Selector {
             kind,
-            query: SelectorQuery::Leaf(Call {
+            query: SelectorQuery::Leaf(DescriptionCall {
                 builtin: Arc::from(builtin),
                 inputs,
             }),
@@ -284,6 +287,7 @@ impl GeometryDescription {
     }
 
     /// The form of the description's root.
+    // G-allow: read by placed reads (PRD geometry-on-the-core 5.5), built by γ #12296
     pub fn form(&self) -> &DescriptionForm {
         &self.0.form
     }

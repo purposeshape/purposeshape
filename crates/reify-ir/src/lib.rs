@@ -166,7 +166,7 @@ pub use ri_literal::{
     value_to_ri_literal_with_unit,
 };
 pub use value::{
-    Call, DescriptionError, DescriptionForm, DeterminacyState, ErrorRef, EvalError,
+    DescriptionCall, DescriptionError, DescriptionForm, DeterminacyState, ErrorRef, EvalError,
     FieldSourceKind, Freshness, GeometryDescription, InterpolationKind, KeyedMember,
     MATERIALIZED_ANNOTATIONS_KEY, MaterializedAnnotation, MemberKey, RegionRef, ResultRef,
     SOURCE_SPAN_KEY, SampledField, SampledGridKind, Satisfaction, SelectorCombination,
