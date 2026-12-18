@@ -193,14 +193,17 @@ pub(crate) fn bind_type_args<'a>(
             .zip(args.iter().cloned())
             .collect();
         for param in &params[args.len()..] {
-            debug_assert!(
-                param.default.is_some(),
-                "check_type_arity admitted a missing position with no default"
-            );
+            // `check_type_arity` admits a short count only down to the required
+            // prefix, so every missing position has a default. A broken invariant
+            // panics in every profile: padding with `Type::Error` would lose the
+            // arity diagnostic silently in a release build.
             let filled = match &param.default {
                 Some(Type::StructureRef(name)) if bound.contains_key(name) => bound[name].clone(),
                 Some(default) => substitute_type_params(default, &bound),
-                None => Type::Error,
+                None => unreachable!(
+                    "check_type_arity admitted a missing position '{}' with no default",
+                    param.name
+                ),
             };
             bound.insert(param.name.clone(), filled.clone());
             args.push(filled);
