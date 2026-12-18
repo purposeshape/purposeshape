@@ -108,8 +108,8 @@ DefaultDeclaration {
 //
 // `meta` is CONTEXTUAL. A hard `kw<"meta">` is context-FREE in Lezer, so the
 // word stopped being an `Identifier` everywhere — including as the receiver of
-// an ordinary member access, which examples/m9_combined.ri:67-68 and
-// examples/integration_full_v01.ri:140-141 both use (`let label = meta.material`,
+// an ordinary member access, which examples/m9_combined.ri and
+// examples/integration_full_v01.ri both use (`let label = meta.material`,
 // `let proj_name = meta.project`). Upstream has no such problem: its
 // parse-state-driven lexer keeps `meta` an identifier wherever a meta block
 // cannot start, so `ekw` is the upstream-faithful reading.
@@ -313,8 +313,8 @@ Member {
   Pragma |
   // grammar.js:44 — `commonMembers()` lists `$.annotation`, so every body that
   // admits a member admits it too: structure, occurrence, guarded and
-  // specialization alike. Corpus-attested: examples/m11_annotations.ri:115-118,
-  // where each `@solver_hint(...)` precedes the `param` it annotates. The
+  // specialization alike. Corpus-attested: `structure def BoltedPanel` in
+  // examples/m11_annotations.ri, where each `@solver_hint(...)` precedes the `param` it annotates. The
   // annotation is a standalone member, NOT a prefix — `Member*` sequences the
   // pair, exactly as `Declaration*` already does at top level.
   Annotation
@@ -331,7 +331,8 @@ GuardedBlock {
 
 // ── Param ───────────────────────────────────────────────
 // grammar.js:615-621 — `param_declaration` opens with `optional('priv')`.
-// Corpus-attested: examples/module_visibility/producer.ri:4.
+// Corpus-attested: examples/module_visibility/producer.ri
+// (`priv param rated_torque : Real = 5`).
 //
 // `priv` is already a `kw<>` and already in KEYWORDS (SubDeclaration and
 // PortDeclaration both carry it), so neither list changes. `Member` now has
@@ -469,7 +470,7 @@ AutoParam {
 // ── Let ─────────────────────────────────────────────────
 // The RHS is `AutoKeyword | expression`, not bare `expression`: grammar.js:678
 // binds it to `_binding_value`, the same alternation `param`'s default uses, so
-// `let gap : Length = auto(free)` (examples/interpolation.ri:33) is a `let`
+// `let gap : Length = auto(free)` (examples/interpolation.ri) is a `let`
 // with a solver-determined value. `AutoKeyword` is deliberately NOT a member of
 // `primaryExpression` — upstream keeps it out of `_expression` too — so it has
 // to be admitted at each binding site that accepts it.
@@ -614,12 +615,13 @@ PortMapping {
 // Round 2 (#5927) promoted the word with `kw<"chain">`, which is context-FREE,
 // so `chain` stopped being a legal identifier everywhere. Three committed files
 // use it as an ordinary name and were left unparseable by that:
-// examples/tolerance-stackup-3part.ri:45 and examples/tolerance-stackup-rss.ri:35
-// (`let chain = [...]`, then `stackup_worst_case(chain)` / `stackup_rss(chain)`
-// at rss:40,44), and examples/integration_corner_cases.ri:130. MEASURED before
-// the change: `structure def S { let chain = a }` → 3 error nodes, the first ON
-// the word itself, while `structure def S { let y = [x] }` was already clean —
-// so the list literal the round-3 ledger blamed was never involved.
+// examples/tolerance-stackup-3part.ri and examples/tolerance-stackup-rss.ri
+// (`let chain = [...]`, then `stackup_worst_case(chain)` / `stackup_rss(chain)`),
+// and examples/integration_corner_cases.ri (`let chain = a < b < c < d`).
+// MEASURED before the change: `structure def S { let chain = a }` → 3 error
+// nodes, the first ON the word itself, while `structure def S { let y = [x] }`
+// was already clean — so the list literal the round-3 ledger blamed was never
+// involved.
 //
 // Upstream spells the statement keyword as a plain `'chain'` string
 // (grammar.js chain_statement) whose parse-state-driven lexer keeps it an
@@ -646,7 +648,7 @@ ForallStatement {
 // ── Relate block ────────────────────────────────────────
 // grammar.js:724-734. The body is a bare-expression repeat, so relations are
 // newline-separated with NO comma — `concentric(…)` then `flush(…)`
-// (examples/kinematic/relate_mounted_revolute.ri:77-80).
+// (the `relate {` block in examples/kinematic/relate_mounted_revolute.ri).
 //
 // `ekw` NOT `kw`. `relate` has ZERO uses as an identifier in the 330 committed
 // `.ri`, so a context-free `kw<"relate">` would pass today — but upstream
@@ -685,8 +687,9 @@ SketchBlock {
 
 // ── Joint definition ────────────────────────────────────
 // grammar.js:762-802, a TOP-LEVEL declaration (:147 lists `joint_definition`
-// in `_declaration`). Corpus-attested: examples/joint_dof_self_check.ri:26
-// (bare DOF, block body) and :32 (record DOF, expression body) — the file needs
+// in `_declaration`). Corpus-attested: examples/joint_dof_self_check.ri's
+// `joint revolute` (bare DOF, block body) and `joint cylindrical` (record DOF,
+// expression body) — the file needs
 // BOTH forms, so neither arm alone moves the ledger.
 //
 // `joint` and `with` are CONTEXTUAL, matching upstream's own stance
@@ -988,7 +991,7 @@ DispositionPath {
 
 // ── Keyed sub-member block ──────────────────────────────
 // grammar.js:906-939 — `sub vents : Keyed<Vent> { "intake" => { area = 5mm } }`
-// (examples/keyed_vents.ri:27-30, examples/keyed_forall.ri:18-21).
+// (examples/keyed_vents.ri, examples/keyed_forall.ri).
 //
 // UPSTREAM'S DISAMBIGUATION IS TRANSLITERATED, NOT RE-DERIVED. Both block forms
 // open with `{`, and grammar.js:915-923 records exactly what parts them: this
@@ -1045,8 +1048,8 @@ KeyedMemberEntry {
 // looks just like the one `itemStart` resolves one family away. Precedence
 // makes greedy shift win unconditionally, which would turn EVERY post-pose
 // `where` into a SubRelateBlock — and `where determined(origin) { … }` is
-// committed at examples/integration_full_v01.ri:224 and
-// examples/m10_combined.ri:97, in six files overall, several already pinned in
+// committed in examples/integration_full_v01.ri and
+// examples/m10_combined.ri, in six files overall, several already pinned in
 // EXPECTED_CLEAN. Collapsing to one parse is free for `itemStart` because the
 // losing reading is unattested; here it would regress committed files to admit
 // a form NO committed file uses. `~` is the tool that keeps BOTH parses alive,
@@ -1077,7 +1080,7 @@ NamedArgumentList {
 // The value slot IS `bindingValue` — the exact transliteration of upstream's
 // `named_argument.value = $._binding_value` (grammar.js:1042-1046). Spelling it
 // that way rather than enumerating arms is what admits `AutoKeyword`
-// (`Bolt(length: auto)`, examples/auto_binding_sites.ri:94) alongside the
+// (`Bolt(length: auto)`, examples/auto_binding_sites.ri) alongside the
 // `VariantConstruction` arm this slot already needed, and it keeps the two
 // slots that share `_binding_value` upstream from drifting apart here.
 //
@@ -1218,10 +1221,11 @@ MatchPattern {
 // WHOLE-pattern text (`if pattern_text == "_"`) at BOTH of the two sites that
 // consume a `match_pattern`, so an or-slot `_` fails the test at either and
 // falls to the else branch that walks the pattern's `identifier` children:
-//   - ts_parser.rs:3482, `lower_match_arm` — the EXPRESSION form. The else
+//   - `lower_match_arm` (crates/reify-syntax/src/ts_parser.rs) — the
+//     EXPRESSION form. The else
 //     branch pushes `MatchPattern::Variant("_")`; `MatchPattern::Wildcard` is
 //     reachable only from the whole-text test.
-//   - ts_parser.rs:3618, `lower_match_arm_decl_arm` — the DECLARATION form.
+//   - `lower_match_arm_decl_arm` (same file) — the DECLARATION form.
 //     Same whole-pattern-text test, but this site collects plain pattern
 //     `String`s rather than `MatchPattern` values, so `_` arrives downstream as
 //     the ordinary name `"_"`; the `Variant("_")` phrasing above is the
@@ -1350,7 +1354,8 @@ MatchArmDeclArm {
 // that argument holds only where the cost is "no squiggle on a program the
 // compiler will still reject". Here upstream restricts the arm precisely
 // because the compiler rejects bodies and where clauses in this position
-// (audit M-006, entity.rs:2506-2521), so accepting them would invent a third
+// (audit M-006: `compile_match_arm_decl_group` in
+// crates/reify-compiler/src/entity.rs), so accepting them would invent a third
 // dialect rather than degrade gracefully — the editor's reading would diverge
 // from the compiler's exactly where over-permissiveness misleads instead of
 // helping. `PortBody` records the same exception for the same reason.
@@ -1385,8 +1390,9 @@ MatchArmSubDecl {
 //   - `bindingValue` and a construction's own field values. Every committed
 //     call site is one of these — all four are `param … = Name { … }` or
 //     `let … = Name { … }`, one of them nested
-//     (examples/m6_generic_enum.ri:36) — and a binding value is never followed
-//     by `{`, so the collision is removed structurally rather than papered over.
+//     (examples/m6_generic_enum.ri's `param tree`) — and a binding value is
+//     never followed by `{`, so the collision is removed structurally rather
+//     than papered over.
 //
 //   - `argument` and the `NamedArgument` value slot. Inside an argument list
 //     the follow set of a value is `,` or `)`; `{` is NOT in it, so the state
@@ -1536,10 +1542,11 @@ BinaryExpression {
   // the same commit or `leftOperandOf` silently returns the wrong operand.
   // `%` is a character used nowhere else in this grammar, so it needs no
   // `@precedence` token-ordering entry; lezer-generator reports zero conflicts.
-  // Corpus-attested: examples/modulo_index_wrap.ri:13,17.
+  // Corpus-attested: examples/modulo_index_wrap.ri (`raw_index % count`,
+  // `raw_index % 2`).
   expression !multiplicative ArithOp<"%"> expression |
   // Value-level exponent. Only ever reached with whitespace around the `^`
-  // (`(5mm ^ 2) / (1mm ^ 2)`, examples/unit_expressions.ri:23) — the
+  // (`(5mm ^ 2) / (1mm ^ 2)`, examples/unit_expressions.ri) — the
   // contiguous form is a unit exponent and is lexed inside QuantityLiteral.
   expression !exponent ArithOp<"^"> expression
 }
@@ -1606,7 +1613,7 @@ MapEntry {
 
 // ── Strings and interpolated strings ────────────────────
 // Transliterated from grammar.js:1628-1670. THE HOLE IS `{expr}`, NOT
-// `${expr}`: examples/interpolation.ri:18 is `"thickness is {t}, doubled is
+// `${expr}`: examples/interpolation.ri's `let label` is `"thickness is {t}, doubled is
 // {2 * t}"`. `{{`/`}}` are literal content rather than holes, which is why
 // `StringChunk` admits a doubled brace as one of its units — scanner.c's
 // STRING_CONTENT block consumes a doubled brace and stops at a single one.
@@ -1679,8 +1686,8 @@ IndexAccess {
 }
 
 // The callee admits `ReservedWord` as well as `Identifier`. `some(u)`
-// (examples/integration_corner_cases.ri:98), `map_or(some(5mm), …)`
-// (examples/option_map_or.ri:30) and `Steel_AISI_1045(yield_stress: some(310mm))`
+// (examples/integration_corner_cases.ri), `map_or(some(5mm), …)`
+// (examples/option_map_or.ri) and `Steel_AISI_1045(yield_stress: some(310mm))`
 // (tests/prd-gate/fixtures/dcr_yield_stress_dimension_silent.ri) all call one.
 //
 // WHY THE CALLEE AND NOT THE RESERVATION. `some` and `none` appear NOWHERE in
@@ -2059,7 +2066,7 @@ ReservedWord {
   // `[0-9a-fA-F]` from the unit's first character, and BOTH arms exclude `_`:
   // without that, this higher-precedence token would read `0xDEAD_BEEF` as
   // `0xDEAD` + unit `_BEEF`, silently turning a corpus-attested radix literal
-  // (examples/radix_literals.ri:17) into a quantity.
+  // (examples/radix_literals.ri) into a quantity.
   RadixQuantityLiteral[@name=QuantityLiteral] {
     hexRun hexUnitStart $[a-zA-Z0-9_]* unitPow? (unitOp unitAtom)* |
     binRun $[a-zA-Z] $[a-zA-Z0-9_]* unitPow? (unitOp unitAtom)*
@@ -2142,7 +2149,7 @@ ReservedWord {
   unitAtom { unitName unitPow? | unitParen }
 
   // Parenthesised denominator. The corpus attests exactly two shapes, both in
-  // examples/drivebelt_trait_bounds.ri:85-86 — `30.0W/(m*K)` and `880.0J/(kg*K)`.
+  // examples/drivebelt_trait_bounds.ri — `30.0W/(m*K)` and `880.0J/(kg*K)`.
   // Deliberately ONE level deep and non-recursive — lezer token rules compile
   // to a DFA, so the centre-embedded `"(" unitExpr ")"` that upstream can
   // express is not a regular language and would not compile. Every
@@ -2156,7 +2163,7 @@ ReservedWord {
   // `1.0` + unit `e6`), so those still lex as quantities — the widening is
   // inert for them. Lifting `Number` above `QuantityLiteral` is NOT the fix:
   // precedence beats length there too, so `80mm` would lex as `80` + a dangling
-  // `mm` — and the ATTESTED `1_000mm` (examples/numeric_separators.ri:17) is
+  // `mm` — and the ATTESTED `1_000mm` (examples/numeric_separators.ri) is
   // the same trap with a separator, since a separator-aware `Number` ordered
   // first takes `1_000` and strands `mm`. The companion-token trick used for
   // radix and imaginary literals above would survive that, but only by
@@ -2166,7 +2173,8 @@ ReservedWord {
   // is HYPOTHETICAL, not attested: a sweep of all 330 committed `.ri` under
   // examples/ and tests/prd-gate/fixtures/ for `[0-9]+(\.[0-9]+)?_[A-Za-z]`
   // returns zero non-comment hits, and every `_`-in-number attestation
-  // (numeric_separators.ri:11,14,17) has digits after the `_`. So the trade is
+  // (numeric_separators.ri's `1_000_000`, `0.000_001` and `1_000mm`) has
+  // digits after the `_`. So the trade is
   // real but it is priced against `1_000mm`, which IS attested and IS pinned.
   // Left as a divergence, deliberately; both halves — the separator form and
   // the `1.0e6` exponent form — are pinned by tests so they stay visible.
