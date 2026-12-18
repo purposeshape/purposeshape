@@ -305,7 +305,10 @@ impl Walked {
     /// Whether the part a [`walk_part`] walked can affect `place`, a first
     /// hop or a start of a gap it gave (specification 2.1): as the part
     /// reaches the instance holding the place, which the walk kept when it
-    /// entered it. False for a place outside the owner, and for one whose
+    /// entered it. A place in an instance the walk never entered is one the
+    /// part can affect where it can affect that instance itself, as what
+    /// holds the instance names it: an element past a collection's count
+    /// the part moves. False for a place outside the owner, and for one whose
     /// instance the part does not reach: none on the way down to it from
     /// the nearest instance above it that the walk entered. True where it
     /// cannot tell, for there an unknown can affect ([`Walked::unlisted`]):
@@ -347,9 +350,12 @@ impl Walked {
 
     /// Whether the part can affect `held`, a place of the instance at
     /// `instance`: as the part reaches that instance where the walk entered
-    /// it; where it did not, by the nearest instance above it the walk
-    /// entered, unlisted where the part reaches an instance on the way down
-    /// to it, and no where it reaches none.
+    /// it. Where it did not, yes where the part can affect the instance
+    /// itself, as what holds it names it (an element of a collection whose
+    /// count the part moves, absent from the trial, is one); otherwise by
+    /// the nearest instance above it the walk entered, unlisted where the
+    /// part reaches an instance on the way down to it, and no where it
+    /// reaches none.
     fn affects_at(&self, instance: &[Step], held: &RelationPlace) -> Affects {
         let nearest = self
             .entered
@@ -366,7 +372,12 @@ impl Walked {
         };
         let relation = &problem.get().relation;
         if at.len() == instance.len() {
-            reach.affects(relation, held)
+            return reach.affects(relation, held);
+        }
+        if let Some((holder, itself)) = part_reach::held(instance)
+            && self.affects_at(&holder, &itself) == Affects::Yes
+        {
+            Affects::Yes
         } else if reach.reaches_toward(relation, &typed(&instance[at.len()..])) {
             Affects::Unlisted
         } else {
