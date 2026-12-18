@@ -503,6 +503,22 @@ const isPlainObject = (v: unknown): v is Record<string, unknown> =>
   typeof v === 'object' && v !== null && !Array.isArray(v);
 
 /**
+ * The optional tool_server of a claude-tool-call / claude-tool-result payload, ready to spread:
+ * `{ tool_server }` for a string, `{}` when the key is absent (a claude CLI built-in). Any other
+ * value is dropped with a console.warn, as validatePayload does, because dropping it silently
+ * would turn a reify-debug tool into a built-in in the store.
+ */
+function optionalToolServer(
+  eventName: string,
+  p: Record<string, unknown>,
+): { tool_server?: string } {
+  if (!('tool_server' in p)) return {};
+  if (typeof p.tool_server === 'string') return { tool_server: p.tool_server };
+  console.warn(`${eventName}: invalid payload, expected tool_server to be a string; dropping it`, p);
+  return {};
+}
+
+/**
  * Subscribe to all Claude sidecar events and map payloads to OutboundMessage.
  * Returns a combined unlisten function that tears down all 7 subscriptions.
  *
@@ -531,12 +547,25 @@ export async function subscribeToClaudeEvents(
       const toolInput = (p.tool_input != null && typeof p.tool_input === 'object' && !Array.isArray(p.tool_input))
         ? p.tool_input as Record<string, unknown>
         : {};
-      handler({ type: 'tool_call', id: p.id as string, tool_use_id: p.tool_use_id as string, tool_name: p.tool_name as string, tool_input: toolInput });
+      handler({
+        type: 'tool_call',
+        id: p.id as string,
+        tool_use_id: p.tool_use_id as string,
+        tool_name: p.tool_name as string,
+        ...optionalToolServer('claude-tool-call', p),
+        tool_input: toolInput,
+      });
     }],
     ['claude-tool-result', (event) => {
       const p = validatePayload('claude-tool-result', event.payload, KEYS_ID_TOOL_NAME);
       if (!p) return;
-      handler({ type: 'tool_result', id: p.id as string, tool_name: p.tool_name as string, result: p.result });
+      handler({
+        type: 'tool_result',
+        id: p.id as string,
+        tool_name: p.tool_name as string,
+        ...optionalToolServer('claude-tool-result', p),
+        result: p.result,
+      });
     }],
     ['claude-done', (event) => {
       const p = validatePayload('claude-done', event.payload, KEYS_ID);

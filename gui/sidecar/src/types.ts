@@ -51,14 +51,20 @@ export interface ToolCall {
   id: string;
   /** The claude CLI's tool_use id, forwarded to the host as claude-tool-call's tool_use_id. */
   tool_use_id: string;
+  /** The tool's name on its MCP server (tool_server), or the built-in's name. */
   tool_name: string;
+  /** The MCP server that serves this tool, e.g. 'reify-debug'; absent for a claude CLI built-in. */
+  tool_server?: string;
   tool_input: Record<string, unknown>;
 }
 
 export interface ToolResult {
   type: 'tool_result';
   id: string;
+  /** The tool's name on its MCP server (tool_server), or the built-in's name. */
   tool_name: string;
+  /** The MCP server that serves this tool, e.g. 'reify-debug'; absent for a claude CLI built-in. */
+  tool_server?: string;
   result: unknown;
 }
 

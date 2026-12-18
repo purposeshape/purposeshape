@@ -9,7 +9,10 @@ export type SessionStatus = 'idle' | 'thinking' | 'responding' | 'tool-calling';
 
 export interface ToolCallInfo {
   id: string;
+  /** The tool's name on its MCP server (toolServer), or the built-in's name. */
   toolName: string;
+  /** The MCP server that serves the tool, e.g. 'reify-debug'; null for a claude CLI built-in. */
+  toolServer: string | null;
   toolInput: Record<string, unknown>;
   status: 'pending' | 'complete' | 'error';
   result?: unknown;
@@ -51,6 +54,10 @@ export type ChatMessage = UserMessage | AssistantMessage | SystemMessage;
 
 export interface PendingPermissionRequest {
   requestId: string;
+  /**
+   * The claude CLI's qualified tool name (mcp__<server>__<tool> for an MCP tool), unlike
+   * ToolCallInfo.toolName, which is the bare name on toolServer; for an MCP tool they differ.
+   */
   toolName: string;
   toolInput: Record<string, unknown>;
   messageId: string;
@@ -195,6 +202,7 @@ export function createClaudeStore(options: ClaudeStoreOptions) {
               m.toolCalls.push({
                 id: `${msg.id}-tc-${m.toolCalls.length}`,
                 toolName: msg.tool_name,
+                toolServer: msg.tool_server ?? null,
                 toolInput: msg.tool_input,
                 status: 'pending',
               });
@@ -212,7 +220,10 @@ export function createClaudeStore(options: ClaudeStoreOptions) {
           idx,
           produce((m: ChatMessage) => {
             if (m.role !== 'assistant') return;
-            const tc = m.toolCalls.find((t) => t.toolName === msg.tool_name && t.status === 'pending');
+            const toolServer = msg.tool_server ?? null;
+            const tc = m.toolCalls.find(
+              (t) => t.toolName === msg.tool_name && t.toolServer === toolServer && t.status === 'pending',
+            );
             if (tc) {
               tc.status = 'complete';
               tc.result = msg.result;
