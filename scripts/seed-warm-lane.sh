@@ -75,9 +75,10 @@
 #     against the caller's own held lock; this flag makes seed take none and
 #     rely on the caller's for the inv.2 exclusivity. The claim is VERIFIED,
 #     not trusted (task 8624): unless lane_lock_assert_held observes an
-#     exclusive holder, seed exits 70 with `LANE_LOCK_NOT_HELD:` on stderr
-#     before any target mutation (dark-factory maps 70 to FAULT). Mutually
-#     exclusive with --lane-lock (passing both is a usage error, exit 2).
+#     exclusive holder, seed exits LANE_LOCK_NOT_HELD with `LANE_LOCK_NOT_HELD:`
+#     on stderr before any target mutation (dark-factory maps that code to
+#     FAULT). Mutually exclusive with --lane-lock (passing both exits USAGE).
+#     Every exit code, by name: `seed-warm-lane.sh --exit-codes`.
 #
 # Usage (record-base mode):
 #   sidecar=$(scripts/seed-warm-lane.sh --record-base <base_target_dir>)
@@ -142,8 +143,8 @@
 #   --fresh-checkout: a non-empty <lane_dir>/target is REPLACED (mv to pool-level
 #     trash sidecar at dirname(lane_dir)/.reseed-trash/basename(lane_dir).PID,
 #     reflink-clone, rm trash).  Misuse refusals (checked first, cp never reached):
-#     (a) REIFY_WARM_LANE_MOUNT set + LANE_TARGET not under it → exit 1; (b) LANE_TARGET
-#     or LANE_DIR == BASE_TARGET_DIR (self-clobber of base) → exit 1.
+#     (a) REIFY_WARM_LANE_MOUNT set + LANE_TARGET not under it → FAILED; (b) LANE_TARGET
+#     or LANE_DIR == BASE_TARGET_DIR (self-clobber of base) → FAILED.
 #     Knobs: REIFY_WARM_LANE_RESEED_TRASH_SYNC (foreground rm, tests).
 #   --reset-in-place: a non-empty <lane_dir>/target is still REFUSED (clobber guard).
 #
@@ -203,6 +204,38 @@
 
 set -euo pipefail
 
+# ── exit codes ────────────────────────────────────────────────────────────────
+# The ONE table of this script's exit codes, one row per code:
+# "<code> <NAME> <meaning>". The RC_<NAME> constants every exit site uses are
+# assigned from these rows, and `--exit-codes` prints them, so a code, its name
+# and its meaning are stated here and nowhere else. EXC in
+# tests/infra/test_seed_warm_lane.sh pins the names and checks each against the
+# exit it names.
+readonly _SEED_EXIT_CODES=(
+    "0 OK success"
+    "1 FAILED a guard refused or a step failed"
+    "2 USAGE unknown flag, bad argv, or an incomplete deployment such as a missing sibling lib"
+    "64 BAD_KNOB an environment knob holds an invalid value"
+    "70 LANE_LOCK_NOT_HELD --assume-lane-lock-held, but no exclusive holder of the lane lock was observed"
+    "75 LANE_LOCK_REFUSED lane-lock refusal: a live consumer holds the lane (the default code)"
+    "76 BASE_ABSENT the warm base target dir is absent or unresolvable"
+    "77 LANE_LOCK_CONTENDED lane-lock refusal under --distinct-lock-refusal-rc"
+)
+for _row in "${_SEED_EXIT_CODES[@]}"; do
+    read -r _code _name _ <<< "$_row"
+    readonly "RC_${_name}=${_code}"
+done
+unset _row _code _name
+
+# _print_exit_codes: the table, one `<code><TAB><NAME><TAB><meaning>` line per row.
+_print_exit_codes() {
+    local row code name meaning
+    for row in "${_SEED_EXIT_CODES[@]}"; do
+        read -r code name meaning <<< "$row"
+        printf '%s\t%s\t%s\n' "$code" "$name" "$meaning"
+    done
+}
+
 # Resolved once so sibling scripts/ helpers can be invoked by absolute path
 # regardless of the caller's CWD (this script is run from dark-factory, from
 # tests/infra fixtures, and by hand). Used by every sibling-helper delegation
@@ -211,12 +244,12 @@ _SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 # The lane lock (path, acquire, release, held-assertion) lives in ONE place,
 # scripts/lib_lane_lock.sh. A seed without it is an incomplete deployment:
-# exit 2 (WIRING, the same class as an unknown flag), sited before _usage and
+# exit RC_USAGE (WIRING, the same class as an unknown flag), sited before _usage and
 # argv parsing so even --help trips it, and via `echo >&2` because err() is
 # defined below. Mirrors warm-lane-gc.sh's lib_live_refs.sh guard.
 if [ ! -f "$_SCRIPT_DIR/lib_lane_lock.sh" ]; then
     echo "seed-warm-lane.sh: ERROR — scripts/lib_lane_lock.sh not found next to seed-warm-lane.sh" >&2
-    exit 2
+    exit "$RC_USAGE"
 fi
 # shellcheck source=scripts/lib_lane_lock.sh
 source "$_SCRIPT_DIR/lib_lane_lock.sh"
@@ -302,6 +335,7 @@ Usage:
       [--distinct-lock-refusal-rc]
   seed-warm-lane.sh --record-base <base_target_dir>
   seed-warm-lane.sh --capabilities
+  seed-warm-lane.sh --exit-codes
 
 Seed mode: CoW-clone a warm base target/ into a pool lane.
   <base_target_dir>   Path to the warm base target/ directory to clone.
@@ -380,6 +414,10 @@ Capabilities mode: print the optional flags a caller must probe per lane vintage
                       exit 0, ignoring every other argument.  The base flags every
                       vintage accepts are not listed.
 
+Exit-codes mode: print this script's exit-code table.
+  --exit-codes        Print one row per exit code, <code><TAB><NAME><TAB><meaning>,
+                      on stdout and exit 0, ignoring every other argument.
+
 Options:
   -h, --help          Print this message and exit (0).
 
@@ -431,12 +469,16 @@ _seed_flag_known() {
     return 1
 }
 
-# Answer the probe before argv parsing, so that no other argument can fail it.
+# Answer the query modes before argv parsing, so that no other argument can fail them.
 for _arg in "$@"; do
     case "$_arg" in
         --capabilities)
             printf '%s\n' "${CAPABILITIES[@]}"
-            exit 0
+            exit "$RC_OK"
+            ;;
+        --exit-codes)
+            _print_exit_codes
+            exit "$RC_OK"
             ;;
     esac
 done
@@ -458,14 +500,14 @@ while [ $# -gt 0 ]; do
             if ! _seed_flag_known "$1"; then
                 err "Unknown flag: $1"
                 err "Run '$(basename "$0") --help' for usage."
-                exit 2
+                exit "$RC_USAGE"
             fi
             ;;
     esac
     case "$1" in
         -h|--help)
             _usage
-            exit 0
+            exit "$RC_OK"
             ;;
         --fresh-checkout)
             FRESH_CHECKOUT=1
@@ -488,17 +530,17 @@ while [ $# -gt 0 ]; do
             shift
             ;;
         --base-commit)
-            [ $# -ge 2 ] || { err "--base-commit requires a value"; exit 2; }
+            [ $# -ge 2 ] || { err "--base-commit requires a value"; exit "$RC_USAGE"; }
             BASE_COMMIT="$2"
             shift 2
             ;;
         --touch)
-            [ $# -ge 2 ] || { err "--touch requires a value"; exit 2; }
+            [ $# -ge 2 ] || { err "--touch requires a value"; exit "$RC_USAGE"; }
             TOUCH_PATHS+=("$2")
             shift 2
             ;;
         --record-base)
-            [ $# -ge 2 ] || { err "--record-base requires a value"; exit 2; }
+            [ $# -ge 2 ] || { err "--record-base requires a value"; exit "$RC_USAGE"; }
             RECORD_BASE_DIR="$2"
             MODE="record-base"
             shift 2
@@ -507,7 +549,7 @@ while [ $# -gt 0 ]; do
             # Reached only by a flag BASE_FLAGS or CAPABILITIES lists with no
             # arm above: the script itself is miswired.
             err "internal wiring error: flag $1 is listed in BASE_FLAGS or CAPABILITIES but has no parser arm"
-            exit 2
+            exit "$RC_USAGE"
             ;;
         *)
             _POSITIONALS+=("$1")
@@ -521,11 +563,11 @@ if [ "$MODE" = "record-base" ]; then
     # record-base mode: no positionals or mode flags allowed
     if [ "${#_POSITIONALS[@]}" -gt 0 ]; then
         err "--record-base mode: unexpected positional arguments: ${_POSITIONALS[*]}"
-        exit 2
+        exit "$RC_USAGE"
     fi
     if [ -n "$FRESH_CHECKOUT" ] || [ -n "$RESET_IN_PLACE" ]; then
         err "--record-base mode: --fresh-checkout/--reset-in-place are invalid here"
-        exit 2
+        exit "$RC_USAGE"
     fi
 else
     # seed mode: require exactly 2 positionals + exactly one of the mode flags
@@ -533,20 +575,20 @@ else
     if [ "${#_POSITIONALS[@]}" -lt 2 ]; then
         err "seed mode requires <base_target_dir> and <lane_dir> as positional arguments"
         err "Run '$(basename "$0") --help' for usage."
-        exit 2
+        exit "$RC_USAGE"
     fi
     if [ "${#_POSITIONALS[@]}" -gt 2 ]; then
         err "seed mode: unexpected extra positional arguments: ${_POSITIONALS[*]:2}"
-        exit 2
+        exit "$RC_USAGE"
     fi
     if [ -n "$FRESH_CHECKOUT" ] && [ -n "$RESET_IN_PLACE" ]; then
         err "Specify exactly one of --fresh-checkout or --reset-in-place, not both."
-        exit 2
+        exit "$RC_USAGE"
     fi
     if [ -z "$FRESH_CHECKOUT" ] && [ -z "$RESET_IN_PLACE" ]; then
         err "Specify exactly one of --fresh-checkout or --reset-in-place."
         err "Run '$(basename "$0") --help' for usage."
-        exit 2
+        exit "$RC_USAGE"
     fi
     # --assume-lane-lock-held (opt-out for callers that already hold the lane
     # lock) and --lane-lock (tell seed to acquire it) are contradictory: one
@@ -557,7 +599,7 @@ else
     if [ -n "$ASSUME_LANE_LOCK_HELD" ] && [ -n "$LANE_LOCK_OPT" ]; then
         err "--assume-lane-lock-held and --lane-lock are mutually exclusive: --assume-lane-lock-held asserts the caller already holds \${LANE_DIR}.lock (seed must NOT acquire), while --lane-lock tells seed to acquire it. Pass at most one."
         err "Run '$(basename "$0") --help' for usage."
-        exit 2
+        exit "$RC_USAGE"
     fi
 
     BASE_TARGET_DIR="${_POSITIONALS[0]}"
@@ -849,7 +891,7 @@ _DELTA_PATHS=()
 _touch_existing_delta_path() {
     local path="$1"
     [ -e "$path" ] || return 1
-    touch "$path" || exit 1
+    touch "$path" || exit "$RC_FAILED"
     _DELTA_PATHS+=("$path")
 }
 
@@ -1045,14 +1087,14 @@ _relocate_depinfo_inputs() {
         depinfo_helper="$_SCRIPT_DIR/relocate-depinfo-paths.py"
         if [ ! -f "$depinfo_helper" ]; then
             err "relocate-depinfo-paths.py not found at $depinfo_helper — cargo dep-info input paths stay under the base's build root, so lane edits to inputs outside a unit's package would be invisible (§9.5 inv.15); seed aborted (cold rebuild forced)"
-            exit 1
+            exit "$RC_FAILED"
         fi
         depinfo_rc=0
         python3 "$depinfo_helper" --from-root "$from_root" \
             --to-root "$lane_rp" "$LANE_TARGET" >&2 || depinfo_rc=$?
         if [ "$depinfo_rc" -ne 0 ]; then
             err "relocate-depinfo-paths.py exited $depinfo_rc — cargo dep-info input paths may still name the base's build root (§9.5 inv.15); seed aborted (cold rebuild forced)"
-            exit 1
+            exit "$RC_FAILED"
         fi
     fi
 }
@@ -1183,12 +1225,12 @@ _drop_canon_invocation_files() {
     local helper="$_SCRIPT_DIR/drop-canon-invocation-files.py" rc=0
     if [ ! -f "$helper" ]; then
         err "drop-canon-invocation-files.py not found at $helper — the clone may carry another tree's canonical-build-path journal or session files (§9.5 inv.17); seed aborted (cold rebuild forced)"
-        exit 1
+        exit "$RC_FAILED"
     fi
     python3 "$helper" "$LANE_TARGET" >&2 || rc=$?
     if [ "$rc" -ne 0 ]; then
         err "drop-canon-invocation-files.py exited $rc — the clone may still carry another tree's canonical-build-path journal or session files (§9.5 inv.17); seed aborted (cold rebuild forced)"
-        exit 1
+        exit "$RC_FAILED"
     fi
 }
 
@@ -1215,7 +1257,7 @@ if [ "$MODE" = "record-base" ]; then
     ok "Base provenance recorded at $SIDECAR"
     # STDOUT contract: print sidecar path on success
     echo "$SIDECAR"
-    exit 0
+    exit "$RC_OK"
 fi
 
 # ── main: seed mode ───────────────────────────────────────────────────────────
@@ -1224,7 +1266,7 @@ info "seed-warm-lane.sh: base=$BASE_TARGET_DIR  lane=$LANE_DIR"
 
 # ── Base-absent guard (distinct from reflink-unsupported; esc-triaged 2026-07-03) ──
 # A MISSING CoW base (absent dir / removed-or-dangling base symlink / non-dir) is
-# NOT a reflink-capability fault. Fail with a distinct code (76) and an accurate
+# NOT a reflink-capability fault. Fail with a distinct code (RC_BASE_ABSENT) and an accurate
 # diagnostic BEFORE the clone so operators + DF's BASE_ABSENT discriminant are not
 # sent down a reflink/filesystem dead-end (the actual cp error would be
 # "cannot stat <base>/target: No such file or directory").
@@ -1240,7 +1282,7 @@ if [ ! -d "$BASE_TARGET_DIR" ]; then
     err "Warm base target dir absent/unresolvable: $BASE_TARGET_DIR"
     err "The warm base is missing — run scripts/refresh-warm-base.sh (or scripts/seed-warm-base-initial.sh for first standup) to (re)establish it."
     err "NOT a reflink-capability fault; the CoW base source does not exist."
-    exit 76
+    exit "$RC_BASE_ABSENT"
 fi
 
 # ── read sidecar ──────────────────────────────────────────────────────────────
@@ -1254,7 +1296,7 @@ if [ "$ENV_RUSTFLAGS" != "$RECORDED_RUSTFLAGS" ]; then
     err "RUSTFLAGS mismatch: env RUSTFLAGS=${ENV_RUSTFLAGS@Q} but base recorded RUSTFLAGS=${RECORDED_RUSTFLAGS@Q}"
     err "The base artifact was built with different RUSTFLAGS — seeding would produce a cold rebuild."
     err "Re-build the warm base with matching RUSTFLAGS, or update the base sidecar via --record-base."
-    exit 1
+    exit "$RC_FAILED"
 fi
 
 # ── S1: invocation fingerprint guard (fail-closed, before any work) ──────────
@@ -1263,7 +1305,7 @@ if [ "$ENV_INVOCATION" != "$RECORDED_INVOCATION" ]; then
     err "Invocation mismatch: env REIFY_WARM_LANE_INVOCATION=${ENV_INVOCATION@Q} but base recorded INVOCATION=${RECORDED_INVOCATION@Q}"
     err "The base artifact was built with a different invocation fingerprint — seeding would produce a cold rebuild."
     err "Re-build the warm base with matching REIFY_WARM_LANE_INVOCATION, or update via --record-base."
-    exit 1
+    exit "$RC_FAILED"
 fi
 
 # ── acquire-time lane-lock exclusivity (PRD §9.5 inv.11; esc-5214/task 5354) ──
@@ -1283,9 +1325,9 @@ fi
 # not re-entrant across a process tree, so seed re-opening+flocking the same
 # file would self-refuse against the caller's own held lock: seed acquires
 # nothing. The claim is VERIFIED, not trusted (task 8624):
-# lane_lock_assert_held must observe an exclusive holder, or seed exits 70
-# with `LANE_LOCK_NOT_HELD:` before touching the lane. dark-factory maps 70 to
-# FAULT: a caller claiming a hold it does not have is a wiring fault, not
+# lane_lock_assert_held must observe an exclusive holder, or seed exits
+# RC_LANE_LOCK_NOT_HELD with `LANE_LOCK_NOT_HELD:` before touching the lane.
+# dark-factory maps that code to FAULT: a caller claiming a hold it does not have is a wiring fault, not
 # contention. No trap is installed on this arm, because the lock (and its FD
 # 8, inherited) is the caller's to release (lib header, LANE-LOCK RELEASE
 # CONTRACT).
@@ -1305,7 +1347,7 @@ if [ -n "$ASSUME_LANE_LOCK_HELD" ]; then
     if ! lane_lock_assert_held "$LANE_DIR"; then
         err "LANE_LOCK_NOT_HELD: $LANE_LOCK_ASSERT_DETAIL"
         err "--assume-lane-lock-held asserts the caller holds the lane lock; refusing to touch the lane without it (inv.2)."
-        exit 70
+        exit "$RC_LANE_LOCK_NOT_HELD"
     fi
 elif [ -n "$FRESH_CHECKOUT" ] || [ -n "$LANE_LOCK_OPT" ]; then
     # Mirrors thin-warm-lane.sh's breadcrumb: the pool's acquire/release
@@ -1330,7 +1372,7 @@ elif [ -n "$FRESH_CHECKOUT" ] || [ -n "$LANE_LOCK_OPT" ]; then
     # WITHDRAWN as advice addressed to a non-caller (PRD §9.3 NAMING
     # paragraph). Validation mirrors lib_lane_x_flock.sh's
     # REIFY_LANE_X_FLOCK_WAIT gate (non-negative integer or "unlimited",
-    # else exit 64/usage) and runs BEFORE the lock FD is even opened, so a
+    # else RC_BAD_KNOB) and runs BEFORE the lock FD is even opened, so a
     # bad knob can never touch the target.
     # ══ LANE-LOCK REFUSAL EXIT CODE (task #5568) ═════════════════════════════
     #
@@ -1342,12 +1384,13 @@ elif [ -n "$FRESH_CHECKOUT" ] || [ -n "$LANE_LOCK_OPT" ]; then
     #
     # MECHANICS (defined ONCE here, used by BOTH refusal arms below -- the
     # flock -n immediate refusal and the flock -w queue timeout share ONE code):
-    #   75 (EX_TEMPFAIL) by DEFAULT -- unchanged from before #5568.
-    #   77 (EX_NOPERM)   under --distinct-lock-refusal-rc.
+    #   RC_LANE_LOCK_REFUSED (EX_TEMPFAIL) by DEFAULT -- unchanged from before #5568.
+    #   RC_LANE_LOCK_CONTENDED (EX_NOPERM) under --distinct-lock-refusal-rc.
+    # (Values: `seed-warm-lane.sh --exit-codes`.)
     # (Tests: Block Q Q11a/Q11b, Q12a/Q12b.)
-    LANE_LOCK_REFUSAL_RC=75
+    LANE_LOCK_REFUSAL_RC="$RC_LANE_LOCK_REFUSED"
     if [ -n "$DISTINCT_LOCK_REFUSAL_RC" ]; then
-        LANE_LOCK_REFUSAL_RC=77
+        LANE_LOCK_REFUSAL_RC="$RC_LANE_LOCK_CONTENDED"
     fi
     # The flag is ACCEPTED-BUT-INERT, never a usage error, wherever no refusal
     # is reachable (--assume-lane-lock-held, --record-base, WAIT=unlimited), so
@@ -1367,7 +1410,7 @@ elif [ -n "$FRESH_CHECKOUT" ] || [ -n "$LANE_LOCK_OPT" ]; then
         [Uu][Nn][Ll][Ii][Mm][Ii][Tt][Ee][Dd]) LANE_LOCK_WAIT=unlimited ;;
         ''|*[!0-9]*)
             err "REIFY_WARM_LANE_LANE_LOCK_WAIT must be a non-negative integer or 'unlimited' (got '${LANE_LOCK_WAIT}')"
-            exit 64
+            exit "$RC_BAD_KNOB"
             ;;
     esac
 
@@ -1382,11 +1425,11 @@ elif [ -n "$FRESH_CHECKOUT" ] || [ -n "$LANE_LOCK_OPT" ]; then
             exit "$LANE_LOCK_REFUSAL_RC"
             ;;
         64)
-            exit 64
+            exit "$RC_BAD_KNOB"
             ;;
         *)
             err "Could not take the lane lock $LANE_LOCK (lane_lock_acquire exited $_acq_rc); refusing to touch the lane."
-            exit 1
+            exit "$RC_FAILED"
             ;;
     esac
     unset _acq_rc
@@ -1438,7 +1481,7 @@ if [ -n "$FRESH_CHECKOUT" ]; then
                 err "  LANE_TARGET: $_rp_lane_target"
                 err "  REIFY_WARM_LANE_MOUNT (canonicalized): $_rp_mount"
                 err "  The --fresh-checkout replace path is restricted to the warm-lane mount."
-                exit 1
+                exit "$RC_FAILED"
                 ;;
         esac
     fi
@@ -1468,7 +1511,7 @@ if [ -n "$FRESH_CHECKOUT" ]; then
         err "  LANE_DIR: $_rp_lane_dir"
         err "  BASE_TARGET_DIR: $_rp_base_target"
         err "  Renaming the base to trash and cloning onto it would destroy the warm base."
-        exit 1
+        exit "$RC_FAILED"
     fi
 
     # --fresh-checkout: replace-existing semantics (D10 always-re-seed-at-acquire).
@@ -1508,7 +1551,7 @@ if [ -n "$FRESH_CHECKOUT" ]; then
             err "  RESEED_TRASH_DIR ($RESEED_TRASH_DIR, dev=$_rp_trash_dev) are on different filesystems."
             err "  mv LANE_TARGET→RESEED_TRASH cannot be atomic; aborting seed."
             err "  Resolution: ensure LANE_DIR is a plain dir, not a mount point (provision-warm-lane-fs.sh contract)."
-            exit 1
+            exit "$RC_FAILED"
         fi
         unset _rp_lane_dev _rp_trash_dev
         # Sweep orphaned trash entries for this lane left by a prior crash/SIGKILL.
@@ -1555,7 +1598,7 @@ else
     if [ -d "$LANE_TARGET" ] && [ -n "$(ls -A "$LANE_TARGET" 2>/dev/null)" ]; then
         err "Clobber guard: <lane_dir>/target already exists and is non-empty: $LANE_TARGET"
         err "seed-warm-lane.sh --reset-in-place only seeds cold/empty lanes. Remove the lane first."
-        exit 1
+        exit "$RC_FAILED"
     fi
 fi
 
@@ -1580,7 +1623,7 @@ info "Cloning $BASE_TARGET_DIR → $LANE_TARGET (--reflink=always) ..."
 if ! cp -a --reflink=always "$BASE_TARGET_DIR" "$LANE_TARGET"; then
     err "Reflink clone FAILED: cp -a --reflink=always $BASE_TARGET_DIR $LANE_TARGET"
     err "The filesystem does not support reflinks — seeding aborted (S2: no silent full-copy fallback)."
-    exit 1
+    exit "$RC_FAILED"
 fi
 _CLONE_ENDED_AT="${EPOCHREALTIME/,/.}"
 info "Clone complete: $LANE_TARGET"
@@ -1795,7 +1838,7 @@ fi
 # that file is tracked in THIS repo, so one grep re-checks it), never trust a date.
 #   The lane lock is the one gate that reads like a counterexample: seed's own
 #   acquire is default-on under $FRESH_CHECKOUT, but DF's `--assume-lane-lock-held`
-#   replaces it with a verified-held check (exit 70 when unheld) on BOTH production
+#   replaces it with a verified-held check (RC_LANE_LOCK_NOT_HELD when unheld) on BOTH production
 #   pool acquires — see the --lane-lock note in the header.
 
 # Both modes reach this drop. It follows the fresh-checkout block so that a seed
