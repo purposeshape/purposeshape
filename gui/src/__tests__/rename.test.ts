@@ -177,12 +177,13 @@ const EDIT_A = [{ range: { start: { line: 0, character: 0 }, end: { line: 0, cha
 const EDIT_B = [{ range: { start: { line: 1, character: 0 }, end: { line: 1, character: 3 } }, newText: 'BBB' }];
 const EDIT_C = [{ range: { start: { line: 2, character: 0 }, end: { line: 2, character: 3 } }, newText: 'CCC' }];
 
-function makeDeps(openUris: string[] = [ACTIVE_URI, OPEN_URI]) {
+function makeDeps(openUris: string[] = [ACTIVE_URI, OPEN_URI], unsavedUris: string[] = []) {
   const applyActive = vi.fn();
   const applyOpenInactive = vi.fn();
   const applyClosed = vi.fn();
   const isOpen = vi.fn((uri: string) => openUris.includes(uri));
-  return { applyActive, applyOpenInactive, applyClosed, isOpen };
+  const hasUnsavedEdits = vi.fn((uri: string) => unsavedUris.includes(uri));
+  return { applyActive, applyOpenInactive, applyClosed, isOpen, hasUnsavedEdits };
 }
 
 describe('applyWorkspaceEditAcrossFiles', () => {
@@ -225,7 +226,7 @@ describe('applyWorkspaceEditAcrossFiles', () => {
       },
     };
     const deps = makeDeps();
-    applyWorkspaceEditAcrossFiles(edit, ACTIVE_URI, deps);
+    expect(applyWorkspaceEditAcrossFiles(edit, ACTIVE_URI, deps)).toEqual({ kind: 'applied' });
     expect(deps.applyActive).toHaveBeenCalledOnce();
     expect(deps.applyActive).toHaveBeenCalledWith(ACTIVE_URI, EDIT_A);
     expect(deps.applyOpenInactive).toHaveBeenCalledOnce();
@@ -323,6 +324,52 @@ describe('applyWorkspaceEditAcrossFiles', () => {
     // merged the two representations — or preferred the legacy one — would
     // dispatch an unversioned edit into the live buffer here.
     expect(deps.applyActive).not.toHaveBeenCalled();
+  });
+
+  // Finding fk-f8341b03985e: the server computes an open-but-inactive
+  // document's edits against the text on disk, so a buffer holding unsaved
+  // edits cannot take them. The whole rename is refused, before any sink runs,
+  // so no part of it lands.
+
+  it('refuses the whole edit, calling no sink, when an open-inactive target has unsaved edits', () => {
+    const edit: WorkspaceEdit = {
+      changes: {
+        [ACTIVE_URI]: EDIT_A,
+        [OPEN_URI]: EDIT_B,
+        [CLOSED_URI]: EDIT_C,
+      },
+    };
+    const deps = makeDeps([ACTIVE_URI, OPEN_URI], [OPEN_URI]);
+    const outcome = applyWorkspaceEditAcrossFiles(edit, ACTIVE_URI, deps);
+    expect(outcome).toEqual({ kind: 'refused', unsavedUris: [OPEN_URI] });
+    expect(deps.applyActive).not.toHaveBeenCalled();
+    expect(deps.applyOpenInactive).not.toHaveBeenCalled();
+    expect(deps.applyClosed).not.toHaveBeenCalled();
+  });
+
+  it('still applies to an active target with unsaved edits (the server holds the live buffer)', () => {
+    const edit: WorkspaceEdit = { changes: { [ACTIVE_URI]: EDIT_A } };
+    const deps = makeDeps([ACTIVE_URI, OPEN_URI], [ACTIVE_URI]);
+    const outcome = applyWorkspaceEditAcrossFiles(edit, ACTIVE_URI, deps);
+    expect(outcome).toEqual({ kind: 'applied' });
+    expect(deps.applyActive).toHaveBeenCalledOnce();
+    expect(deps.applyActive).toHaveBeenCalledWith(ACTIVE_URI, EDIT_A);
+  });
+
+  it('refuses a documentChanges edit with a dirty open-inactive target the same way', () => {
+    const edit: WorkspaceEdit = {
+      documentChanges: [
+        { textDocument: { uri: ACTIVE_URI, version: 4 }, edits: EDIT_A },
+        { textDocument: { uri: OPEN_URI, version: null }, edits: EDIT_B },
+        { textDocument: { uri: CLOSED_URI, version: null }, edits: EDIT_C },
+      ],
+    };
+    const deps = makeDeps([ACTIVE_URI, OPEN_URI], [OPEN_URI]);
+    const outcome = applyWorkspaceEditAcrossFiles(edit, ACTIVE_URI, deps);
+    expect(outcome).toEqual({ kind: 'refused', unsavedUris: [OPEN_URI] });
+    expect(deps.applyActive).not.toHaveBeenCalled();
+    expect(deps.applyOpenInactive).not.toHaveBeenCalled();
+    expect(deps.applyClosed).not.toHaveBeenCalled();
   });
 });
 

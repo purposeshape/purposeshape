@@ -195,7 +195,9 @@ describe('Editor doc change handling', () => {
     // Mid-session: close the only file, setting activeFile back to null
     store.closeFile(file1.path);
 
-    // When closeFile sets activeFile to null, the createEffect (Editor.tsx:218) fires and clears the debounce timer, preventing the updateSource call.
+    // closeFile runs Editor's file-switch effect. The pending engine sync is for
+    // a file whose tab is now closed, so the effect drops it rather than flushing
+    // it: a closed tab's buffer is discarded, not evaluated.
     vi.advanceTimersByTime(EDITOR_DEBOUNCE_MS);
     expect(updateSpy).not.toHaveBeenCalled();
   });
@@ -986,25 +988,43 @@ describe('Editor per-file undo history (E-04)', () => {
   });
 });
 
-describe('Editor debounce timer cancellation on file switch (RC-04)', () => {
-  it('debounced updateSource does NOT fire after file switch', () => {
+// The engine keeps a file's source after a tab switch, so the outgoing file's
+// last edit must still reach it. A closed tab's buffer is discarded instead.
+describe("a tab switch sends the outgoing file's pending engine sync", () => {
+  it('flushes the outgoing file\'s updateSource at the switch, once', () => {
     const store = setupStore([file1, file2]);
     store.setActiveFile(file1.path);
     const updateSpy = vi.spyOn(bridge, 'updateSource').mockResolvedValue(undefined as any);
     render(() => <Editor store={store} />);
-    const container = screen.getByTestId('editor-container');
-    const view = getEditorView(container);
+    const view = getEditorView(screen.getByTestId('editor-container'));
 
-    // Edit file1 (triggers debounce timer)
+    // Edit file1, then switch to file2 inside the debounce window.
     view.dispatch({ changes: { from: 0, insert: '// edit\n' } });
-
-    // Immediately switch to file2 (before 300ms elapses)
     store.setActiveFile(file2.path);
 
-    // Advance timers past the debounce period
-    vi.advanceTimersByTime(EDITOR_DEBOUNCE_MS);
+    // Sent at the switch, with no timer advanced, carrying file1's last edit.
+    expect(updateSpy).toHaveBeenCalledTimes(1);
+    expect(updateSpy).toHaveBeenCalledWith(file1.path, '// edit\n' + file1.content);
 
-    // The debounced updateSource should NOT have fired for the stale edit
+    // No late duplicate when the debounce period passes, and nothing for file2.
+    vi.advanceTimersByTime(EDITOR_DEBOUNCE_MS);
+    expect(updateSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it('closing the dirty active tab sends no updateSource for it', () => {
+    const store = setupStore([file1, file2]);
+    store.setActiveFile(file1.path);
+    const updateSpy = vi.spyOn(bridge, 'updateSource').mockResolvedValue(undefined as any);
+    render(() => <Editor store={store} />);
+    const view = getEditorView(screen.getByTestId('editor-container'));
+
+    // Edit file1, then close its tab; file2 becomes active.
+    view.dispatch({ changes: { from: 0, insert: '// edit\n' } });
+    store.closeFile(file1.path);
+    expect(store.state.activeFile).toBe(file2.path);
+
+    // The closed tab's buffer is discarded, not evaluated.
+    vi.advanceTimersByTime(EDITOR_DEBOUNCE_MS);
     expect(updateSpy).not.toHaveBeenCalled();
   });
 });
@@ -1127,8 +1147,10 @@ describe('Editor integration: rapid file switch with diagnostics mid-switch', ()
     const viewB = getEditorView(container);
     expect(diagnosticCount(viewB.state)).toBe(0);
 
-    // Verify: debounced updateSource NOT called (RC-04 fix)
-    expect(updateSpy).not.toHaveBeenCalled();
+    // Verify: the outgoing file A's pending updateSource was sent once, at the
+    // switch, with A's own edit (a switch flushes it rather than dropping it)
+    expect(updateSpy).toHaveBeenCalledTimes(1);
+    expect(updateSpy).toHaveBeenCalledWith(file1.path, expect.stringContaining('// edit'));
 
     // Verify: undo in file B does NOT produce file A content (E-04 fix)
     undo(viewB);
@@ -2787,6 +2809,292 @@ describe('Editor LSP per-document versions (task 7118)', () => {
     // The key asked about file1's text; the view now shows file2, whose cursor
     // and URI the command would read instead.
     expect(calls.some((c) => c.method === 'textDocument/references')).toBe(false);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// F2 rename into a dirty inactive tab (finding fk-f8341b03985e)
+// ---------------------------------------------------------------------------
+//
+// The Editor keeps only the ACTIVE document open on the server, so the server
+// computes an inactive tab's rename edits against the text on DISK. A tab with
+// unsaved edits holds different text, so no part of such a rename can be
+// applied safely: the whole rename is refused, and the tab's unsaved buffer is
+// left exactly as the user typed it.
+
+describe('F2 rename into a dirty inactive tab (finding fk-f8341b03985e)', () => {
+  /** An edit renaming `Mount` (line 0, chars 10-15 of file2 on disk). */
+  const MOUNT_EDIT = {
+    textDocument: { uri: FILE2_URI, version: null },
+    edits: [
+      {
+        range: { start: { line: 0, character: 10 }, end: { line: 0, character: 15 } },
+        newText: 'Mounting',
+      },
+    ],
+  };
+
+  /** An edit renaming `Hello` (line 0, chars 10-15 of fileSpaced on disk), in
+   *  the percent-encoded URI spelling reify-lsp mints for a path with a space. */
+  const HELLO_EDIT = {
+    textDocument: { uri: SPACED_URI_ENCODED, version: null },
+    edits: [
+      {
+        range: { start: { line: 0, character: 10 }, end: { line: 0, character: 15 } },
+        newText: 'Howdy',
+      },
+    ],
+  };
+
+  /**
+   * Each of `dirty` is opened (under the URI the Editor sends in its didOpen),
+   * typed into so it is dirty, then left; finally file1 is made active and
+   * F2 → 'Mounting' → Enter is submitted there. Resolves with the wire record.
+   */
+  async function renameFromFile1WithDirtyTabs(
+    dirty: { file: FileData; uri: string }[],
+    renameAnswer: unknown,
+  ) {
+    const store = setupStore([file1, ...dirty.map((d) => d.file)]);
+    store.setActiveFile(dirty[0].file.path);
+    const saveSpy = vi.spyOn(bridge, 'saveFile').mockResolvedValue(undefined);
+    const calls = captureLspVersionCalls({
+      'textDocument/prepareRename': {
+        range: { start: { line: 0, character: 10 }, end: { line: 0, character: 17 } },
+        placeholder: 'Bracket',
+      },
+      'textDocument/rename': renameAnswer,
+    });
+
+    render(() => <Editor store={store} />);
+    const view = getEditorView(screen.getByTestId('editor-container'));
+
+    // Unsaved typing in every `dirty` tab, then leave them all for file1.
+    for (const { file, uri } of dirty) {
+      store.setActiveFile(file.path);
+      await vi.waitFor(() => {
+        expect(lastCallFor(calls, 'textDocument/didOpen', uri)).toBeDefined();
+      });
+      view.dispatch({ changes: { from: 0, insert: '// unsaved\n' } });
+      expect(store.state.dirtyFiles).toContain(file.path);
+    }
+    store.setActiveFile(file1.path);
+    await vi.waitFor(() => {
+      expect(lastCallFor(calls, 'textDocument/didOpen', FILE1_URI)).toBeDefined();
+    });
+
+    view.contentDOM.dispatchEvent(new KeyboardEvent('keydown', { key: 'F2', bubbles: true }));
+    await vi.waitFor(() => {
+      expect(document.querySelector('[data-testid="rename-field"]')).not.toBeNull();
+    });
+    const renameField = document.querySelector('[data-testid="rename-field"]') as HTMLInputElement;
+    renameField.value = 'Mounting';
+    renameField.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+
+    return { store, view, calls, saveSpy };
+  }
+
+  it("refuses the rename and keeps the dirty tab's unsaved edits", async () => {
+    const { store, view, calls, saveSpy } = await renameFromFile1WithDirtyTabs(
+      [{ file: file2, uri: FILE2_URI }],
+      { documentChanges: [MOUNT_EDIT] },
+    );
+
+    // The refusal names the file the user must save first.
+    await vi.waitFor(() => {
+      expect(document.querySelector('[data-testid="rename-unsaved-message"]')).not.toBeNull();
+    });
+    expect(
+      document.querySelector('[data-testid="rename-unsaved-message"]')!.textContent,
+    ).toContain('mount.ri');
+
+    // Nothing was written to disk, the server, or the store for file2.
+    expect(saveSpy).not.toHaveBeenCalledWith(file2.path, expect.anything());
+    expect(calls.filter((c) => c.method === 'textDocument/didChange' && c.uri === FILE2_URI)).toEqual(
+      [],
+    );
+    expect(store.state.openFiles.find((f) => f.path === file2.path)?.content).toBe(file2.content);
+
+    // Switching back shows the unsaved buffer exactly as typed, still dirty.
+    store.setActiveFile(file2.path);
+    expect(view.state.doc.toString()).toBe('// unsaved\n' + file2.content);
+    expect(store.state.dirtyFiles).toContain(file2.path);
+  });
+
+  it('applies no part of a rename that also edits the active file', async () => {
+    const { view, saveSpy } = await renameFromFile1WithDirtyTabs([{ file: file2, uri: FILE2_URI }], {
+      documentChanges: [
+        {
+          textDocument: { uri: FILE1_URI, version: null },
+          edits: [
+            {
+              range: { start: { line: 0, character: 10 }, end: { line: 0, character: 17 } },
+              newText: 'Brace',
+            },
+          ],
+        },
+        MOUNT_EDIT,
+      ],
+    });
+
+    await vi.waitFor(() => {
+      expect(document.querySelector('[data-testid="rename-unsaved-message"]')).not.toBeNull();
+    });
+    // The active file's share of the rename was not applied either.
+    expect(view.state.doc.toString()).toBe(file1.content);
+    expect(saveSpy).not.toHaveBeenCalled();
+  });
+
+  // reify-lsp names a path with a space by its percent-encoded URI, while the
+  // store's dirty set holds the decoded path. The refusal must still see that
+  // tab as dirty: missing it routes the rename into the unsaved buffer.
+  it("refuses a rename the server names by a percent-encoded URI, keeping that tab's unsaved edits", async () => {
+    const { store, view, calls, saveSpy } = await renameFromFile1WithDirtyTabs(
+      [{ file: fileSpaced, uri: SPACED_URI }],
+      { documentChanges: [HELLO_EDIT] },
+    );
+
+    await vi.waitFor(() => {
+      expect(document.querySelector('[data-testid="rename-unsaved-message"]')).not.toBeNull();
+    });
+    expect(
+      document.querySelector('[data-testid="rename-unsaved-message"]')!.textContent,
+    ).toContain('hello world.ri');
+
+    expect(saveSpy).not.toHaveBeenCalledWith(SPACED_PATH, expect.anything());
+    expect(
+      calls.filter(
+        (c) =>
+          c.method === 'textDocument/didChange' &&
+          (c.uri === SPACED_URI || c.uri === SPACED_URI_ENCODED),
+      ),
+    ).toEqual([]);
+    expect(store.state.openFiles.find((f) => f.path === SPACED_PATH)?.content).toBe(
+      fileSpaced.content,
+    );
+
+    store.setActiveFile(SPACED_PATH);
+    expect(view.state.doc.toString()).toBe('// unsaved\n' + fileSpaced.content);
+    expect(store.state.dirtyFiles).toContain(SPACED_PATH);
+  });
+
+  it('names every dirty tab when the rename would edit more than one', async () => {
+    const { store, view, saveSpy } = await renameFromFile1WithDirtyTabs(
+      [
+        { file: file2, uri: FILE2_URI },
+        { file: fileSpaced, uri: SPACED_URI },
+      ],
+      { documentChanges: [MOUNT_EDIT, HELLO_EDIT] },
+    );
+
+    await vi.waitFor(() => {
+      expect(document.querySelector('[data-testid="rename-unsaved-message"]')).not.toBeNull();
+    });
+    const message = document.querySelector('[data-testid="rename-unsaved-message"]')!.textContent;
+    expect(message).toContain('mount.ri');
+    expect(message).toContain('hello world.ri');
+    expect(message).toContain('they have unsaved changes');
+
+    expect(saveSpy).not.toHaveBeenCalled();
+    for (const file of [file2, fileSpaced]) {
+      store.setActiveFile(file.path);
+      expect(view.state.doc.toString()).toBe('// unsaved\n' + file.content);
+      expect(store.state.dirtyFiles).toContain(file.path);
+    }
+  });
+});
+
+// ---------------------------------------------------------------------------
+// The LSP server holds the text on screen
+// ---------------------------------------------------------------------------
+//
+// Every position-based request (hover, rename, find uses) is answered against
+// the text the server holds, so that text must be the active view's document,
+// whatever route put it on screen.
+
+describe('the LSP server holds the text on screen', () => {
+  it('switching back to a dirty tab opens it with its unsaved buffer', async () => {
+    const store = setupStore([file1, file2]);
+    store.setActiveFile(file1.path);
+    const calls = captureLspVersionCalls();
+
+    render(() => <Editor store={store} />);
+    const view = getEditorView(screen.getByTestId('editor-container'));
+    await vi.waitFor(() => {
+      expect(lastCallFor(calls, 'textDocument/didOpen', FILE1_URI)).toBeDefined();
+    });
+
+    view.dispatch({ changes: { from: 0, insert: '// unsaved\n' } });
+    store.setActiveFile(file2.path);
+    store.setActiveFile(file1.path);
+
+    // The restored view shows the unsaved buffer; the reopen must carry it too.
+    await vi.waitFor(() => {
+      expect(
+        calls.filter((c) => c.method === 'textDocument/didOpen' && c.uri === FILE1_URI),
+      ).toHaveLength(2);
+    });
+    expect(view.state.doc.toString()).toBe('// unsaved\n' + file1.content);
+    expect(serverDocuments(calls).get(FILE1_URI)?.text).toBe(view.state.doc.toString());
+  });
+
+  it('an external reload of the clean active file reaches the server', async () => {
+    const store = setupStore([file1]);
+    store.setActiveFile(file1.path);
+    const calls = captureLspVersionCalls();
+
+    render(() => <Editor store={store} />);
+    const view = getEditorView(screen.getByTestId('editor-container'));
+    await vi.waitFor(() => {
+      expect(lastCallFor(calls, 'textDocument/didOpen', FILE1_URI)).toBeDefined();
+    });
+
+    // The disk text changed and was reloaded into the store (auto-reload).
+    store.updateFileContent(file1.path, 'structure Reloaded {}');
+    expect(view.state.doc.toString()).toBe('structure Reloaded {}');
+    vi.advanceTimersByTime(EDITOR_DEBOUNCE_MS);
+
+    await vi.waitFor(() => {
+      expect(serverDocuments(calls).get(FILE1_URI)).toEqual({
+        text: view.state.doc.toString(),
+        version: 2,
+      });
+    });
+    // A reload is not a user edit: the file stays clean.
+    expect(store.state.dirtyFiles).toEqual([]);
+  });
+
+  it('F2 straight after an external reload asks about the reloaded text', async () => {
+    const store = setupStore([file1]);
+    store.setActiveFile(file1.path);
+    const calls = captureLspVersionCalls({
+      'textDocument/prepareRename': {
+        range: { start: { line: 0, character: 10 }, end: { line: 0, character: 18 } },
+        placeholder: 'Reloaded',
+      },
+    });
+
+    render(() => <Editor store={store} />);
+    const view = getEditorView(screen.getByTestId('editor-container'));
+    await vi.waitFor(() => {
+      expect(lastCallFor(calls, 'textDocument/didOpen', FILE1_URI)).toBeDefined();
+    });
+
+    // Reloaded, then F2 inside the debounce window with no timer advanced.
+    store.updateFileContent(file1.path, 'structure Reloaded {}');
+    view.contentDOM.dispatchEvent(new KeyboardEvent('keydown', { key: 'F2', bubbles: true }));
+
+    await vi.waitFor(() => {
+      expect(lastCallFor(calls, 'textDocument/didChange', FILE1_URI)?.text).toBe(
+        'structure Reloaded {}',
+      );
+    });
+    await vi.waitFor(() => {
+      expect(calls.some((c) => c.method === 'textDocument/prepareRename')).toBe(true);
+    });
+    expect(calls.findIndex((c) => c.method === 'textDocument/didChange')).toBeLessThan(
+      calls.findIndex((c) => c.method === 'textDocument/prepareRename'),
+    );
   });
 });
 
