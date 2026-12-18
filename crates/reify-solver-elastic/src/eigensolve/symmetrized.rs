@@ -16,7 +16,7 @@ use faer::reborrow::{Reborrow, ReborrowMut};
 
 use super::contract::{EigenSolverOptions, EigenSolverResult, check_options};
 use super::operators::{MetricOp, StiffnessOp};
-use super::{finish_lanczos_result, run_partial_self_adjoint_eigen};
+use super::lanczos::{finish_lanczos_result, run_partial_self_adjoint_eigen};
 use crate::split_cholesky::SplitCholesky;
 
 /// The SPD metric `W = G·Gᵀ` a Cholesky-symmetrized Lanczos runs in.
