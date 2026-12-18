@@ -1200,3 +1200,156 @@ fn arm_lifts_its_unconditional_query_and_refuses_its_conditional_one() {
         probe.errors
     );
 }
+
+// ---------------------------------------------------------------------------
+// A user-declared name beside an inline query (finding fk-5614064dc90d)
+//
+// A user may spell a member `__geoq_0`: the `.ri` identifier grammar admits it
+// and no reserved-name rule forbids it. With an inline query in the same body,
+// the hoist's minted name must never equal it, or the desugared member list
+// holds two lets of one name, the user's reference resolves to the minted
+// measurement body, and the user's own realization is flagged query-only
+// (dropped from final-realization selection and export) — a silent wrong
+// value. The minted realization is identified by its typed `is_query_only`
+// flag only, never by the minted name format.
+// ---------------------------------------------------------------------------
+
+/// Whether `expr` is `volume(<ValueRef>)`; returns the referenced cell id.
+fn volume_value_ref(expr: &reify_ir::CompiledExpr) -> Option<&ValueCellId> {
+    let CompiledExprKind::FunctionCall { function, args } = &expr.kind else {
+        return None;
+    };
+    if function.name != "volume" {
+        return None;
+    }
+    match args.as_slice() {
+        [arg] => match &arg.kind {
+            CompiledExprKind::ValueRef(id) => Some(id),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// Whether `ops` carries a `Primitive` of `kind`.
+fn has_primitive(ops: &[CompiledGeometryOp], kind: PrimitiveKind) -> bool {
+    ops.iter()
+        .any(|op| matches!(op, CompiledGeometryOp::Primitive { kind: k, .. } if *k == kind))
+}
+
+#[test]
+fn user_declared_geoq_name_beside_inline_query_keeps_its_own_geometry() {
+    for (label, source) in [
+        (
+            "user let first",
+            r#"structure def S {
+    let __geoq_0 = box(10mm, 10mm, 10mm)
+    let v = volume(sphere(5mm))
+    let w = volume(__geoq_0)
+}"#,
+        ),
+        (
+            "query first",
+            r#"structure def S {
+    let v = volume(sphere(5mm))
+    let __geoq_0 = box(10mm, 10mm, 10mm)
+    let w = volume(__geoq_0)
+}"#,
+        ),
+    ] {
+        let compiled = compile_clean(source);
+        let template = &compiled.templates[0];
+        let names = realization_names(template);
+
+        // (1) The user's box and the minted sphere: exactly two realizations.
+        assert_eq!(
+            template.realizations.len(),
+            2,
+            "{label}: expected exactly 2 realizations, got {names:?}"
+        );
+
+        // (2) The user's `__geoq_0` is the only realization of that name, stays
+        // product geometry, and is still the box.
+        let user: Vec<_> = template
+            .realizations
+            .iter()
+            .filter(|r| r.name.as_deref() == Some("__geoq_0"))
+            .collect();
+        assert_eq!(
+            user.len(),
+            1,
+            "{label}: expected exactly one realization named `__geoq_0` (the user's), \
+             got {names:?}"
+        );
+        assert!(
+            !user[0].is_query_only,
+            "{label}: the user's `__geoq_0` must stay product geometry, not query-only; \
+             got {names:?}"
+        );
+        assert!(
+            has_primitive(&user[0].operations, PrimitiveKind::Box),
+            "{label}: the user's `__geoq_0` must still be the box, got ops {:?}; \
+             realizations {names:?}",
+            user[0].operations
+        );
+
+        // (3) Exactly one query-only realization: the minted sphere, under a name
+        // no member of the source carries.
+        let minted: Vec<_> = template
+            .realizations
+            .iter()
+            .filter(|r| r.is_query_only)
+            .collect();
+        assert_eq!(
+            minted.len(),
+            1,
+            "{label}: expected exactly one query-only realization, got {names:?}"
+        );
+        assert!(
+            has_primitive(&minted[0].operations, PrimitiveKind::Sphere),
+            "{label}: the query-only realization must be the hoisted sphere, got ops {:?}; \
+             realizations {names:?}",
+            minted[0].operations
+        );
+        let minted_name = minted[0]
+            .name
+            .as_deref()
+            .expect("compiler always emits a realization name");
+        assert!(
+            !["__geoq_0", "v", "w"].contains(&minted_name),
+            "{label}: the minted name `{minted_name}` must equal no source name; \
+             realizations {names:?}"
+        );
+
+        let default_of = |member: &str| {
+            template
+                .value_cells
+                .iter()
+                .find(|c| c.id == ValueCellId::new("S", member))
+                .unwrap_or_else(|| panic!("{label}: value cell S.{member} should exist"))
+                .default_expr
+                .as_ref()
+                .unwrap_or_else(|| panic!("{label}: S.{member} should have a default_expr"))
+        };
+
+        // (4) `w` reads the user's `__geoq_0`.
+        let w_default = default_of("w");
+        assert_eq!(
+            volume_value_ref(w_default),
+            Some(&ValueCellId::new("S", "__geoq_0")),
+            "{label}: S.w must be volume(ValueRef(S.__geoq_0)), got {:?}; \
+             realizations {names:?}",
+            w_default.kind
+        );
+
+        // (5) `v` reads the minted query-only realization.
+        let v_default = default_of("v");
+        assert_eq!(
+            volume_value_ref(v_default).map(|id| id.member.as_str()),
+            Some(minted_name),
+            "{label}: S.v must be volume(ValueRef(<the query-only realization>)), got {:?}; \
+             realizations {names:?}",
+            v_default.kind
+        );
+    }
+}
