@@ -876,6 +876,7 @@ mod tests {
             "crates/reify-compiler/src/lower/affine.rs",
             "crates/reify-compiler/stdlib/dynamics.ri",
             "crates/reify-stdlib/src/lib.rs",
+            "crates/reify-builtins/src/geometry_names.rs",
         ] {
             assert!(
                 in_oracle_scope(path),
@@ -888,6 +889,7 @@ mod tests {
             "crates/reify-mcp/src/tools/chunks/stdlib.md",
             // Tests and fixtures name things that were never implemented.
             "crates/reify-compiler/tests/lowering.rs",
+            "crates/reify-builtins/tests/dag_invariant.rs",
             "crates/reify-cli/tests/fixtures/affine_algebra.ri",
             "docs/prds/v0_6/doc-chunk-truth-enforcement.md",
         ] {
