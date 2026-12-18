@@ -143,6 +143,103 @@ trajectory_ops, form_find, tensegrity_load, as_printed_material, compute_persist
 snapshot, trajectory/input_shape, trajectory/tots, trajectory/trampoline). ~22 producer files. The
 grep `StructureTypeId(u32::MAX)` is the census handle; leaf δ performs the measured sweep.
 
+*(Amendment 2026-12-17, task #7101: the measured sweep, re-run on the δ branch. The enumeration
+handle is no longer the `StructureTypeId(u32::MAX)` literal: S15 δ #8686 replaced it with
+`StructureInstanceData::registry_free` and the helpers that wrap it (`reify_stdlib`'s
+`helpers::mint_registry_free_instance`, imported as `mint_instance` in `dynamics/eval.rs`;
+`compute_targets::structure`; shell-extract's `structure`; `modal_result`'s
+`registry_free_instance`). The literal survives at one production site, `modal_ops`
+`run_transient_response` (§12 OQ4). Every Rust producer of a `.ri`-declared result structure
+outside the modal family, which α #7099 and β #7100 declared, now carries a C1′ declaration beside its
+builder, each with its own partition test. The census, one row per (producer, structure), the
+modal rows included:*
+
+| Producer dispatch id | Structure | Declaration const | File |
+|---|---|---|---|
+| `fdm::as_printed_material_r_fast` | `TransverseIsotropicMaterial` | `FDM_AS_PRINTED_MATERIAL_R_FAST_TRANSVERSE_ISOTROPIC_MATERIAL_DISPOSITIONS` | `crates/reify-eval/src/compute_targets/as_printed_material.rs` |
+| `fdm::as_printed_material_r_fast` | `OrthotropicMaterial` | `FDM_AS_PRINTED_MATERIAL_R_FAST_ORTHOTROPIC_MATERIAL_DISPOSITIONS` | `crates/reify-eval/src/compute_targets/as_printed_material.rs` |
+| `fdm::as_printed_material_r0` | `OrthotropicMaterial` | `FDM_AS_PRINTED_MATERIAL_R0_ORTHOTROPIC_MATERIAL_DISPOSITIONS` | `crates/reify-eval/src/compute_targets/as_printed_material.rs` |
+| `fdm::as_printed_material_r_fast` | `AnisotropicMaterial` | `FDM_AS_PRINTED_MATERIAL_R_FAST_ANISOTROPIC_MATERIAL_DISPOSITIONS` | `crates/reify-eval/src/compute_targets/as_printed_material.rs` |
+| `fdm::as_printed_material_r0` | `AnisotropicMaterial` | `FDM_AS_PRINTED_MATERIAL_R0_ANISOTROPIC_MATERIAL_DISPOSITIONS` | `crates/reify-eval/src/compute_targets/as_printed_material.rs` |
+| `fdm::as_printed_material_r_fast` | `MaterialPropertyProvenance` | `FDM_AS_PRINTED_MATERIAL_R_FAST_MATERIAL_PROPERTY_PROVENANCE_DISPOSITIONS` | `crates/reify-eval/src/compute_targets/as_printed_material.rs` |
+| `fdm::as_printed_material_r0` | `MaterialPropertyProvenance` | `FDM_AS_PRINTED_MATERIAL_R0_MATERIAL_PROPERTY_PROVENANCE_DISPOSITIONS` | `crates/reify-eval/src/compute_targets/as_printed_material.rs` |
+| `solver::buckling` | `BucklingResult` | `SOLVER_BUCKLING_BUCKLING_RESULT_DISPOSITIONS` | `crates/reify-eval/src/compute_targets/buckling.rs` |
+| `solver::buckling` | `BucklingMode` | `SOLVER_BUCKLING_BUCKLING_MODE_DISPOSITIONS` | `crates/reify-eval/src/compute_targets/buckling.rs` |
+| `solver::elastic_static` | `ElasticResult` | `SOLVER_ELASTIC_STATIC_ELASTIC_RESULT_DISPOSITIONS` | `crates/reify-eval/src/compute_targets/elastic_result.rs` |
+| `solver::elastic_static` | `ShellStress` | `SOLVER_ELASTIC_STATIC_SHELL_STRESS_DISPOSITIONS` | `crates/reify-eval/src/compute_targets/elastic_result.rs` |
+| `solver::buckling` | `ElasticResult` | `SOLVER_BUCKLING_ELASTIC_RESULT_DISPOSITIONS` | `crates/reify-eval/src/compute_targets/elastic_result.rs` |
+| `fdm::slice` | `Toolpath` | `FDM_SLICE_TOOLPATH_DISPOSITIONS` | `crates/reify-eval/src/compute_targets/fdm_slice.rs` |
+| `fdm::slice` | `Layer` | `FDM_SLICE_LAYER_DISPOSITIONS` | `crates/reify-eval/src/compute_targets/fdm_slice.rs` |
+| `fdm::slice` | `Bead` | `FDM_SLICE_BEAD_DISPOSITIONS` | `crates/reify-eval/src/compute_targets/fdm_slice.rs` |
+| `solver::form_find` | `FormFindResult` | `SOLVER_FORM_FIND_FORM_FIND_RESULT_DISPOSITIONS` | `crates/reify-eval/src/compute_targets/form_find.rs` |
+| `solver::form_find_free` | `FormFindResult` | `SOLVER_FORM_FIND_FREE_FORM_FIND_RESULT_DISPOSITIONS` | `crates/reify-eval/src/compute_targets/form_find.rs` |
+| `solver::membrane_load` | `MembraneLoadResult` | `SOLVER_MEMBRANE_LOAD_MEMBRANE_LOAD_RESULT_DISPOSITIONS` | `crates/reify-eval/src/compute_targets/membrane_load.rs` |
+| `modal::free_vibration` | `ModalResult` | `FREE_VIBRATION_MODAL_RESULT_DISPOSITIONS` | `crates/reify-eval/src/compute_targets/modal_result.rs` |
+| `modal::free_vibration` | `Mode` | `FREE_VIBRATION_MODE_DISPOSITIONS` | `crates/reify-eval/src/compute_targets/modal_result.rs` |
+| `modal::mechanism_modal` | `ModalResult` | `MECHANISM_MODAL_MODAL_RESULT_DISPOSITIONS` | `crates/reify-eval/src/compute_targets/modal_result.rs` |
+| `modal::mechanism_modal` | `Mode` | `MECHANISM_MODAL_MODE_DISPOSITIONS` | `crates/reify-eval/src/compute_targets/modal_result.rs` |
+| `solver::tensegrity_load` | `TensegrityLoadResult` | `SOLVER_TENSEGRITY_LOAD_TENSEGRITY_LOAD_RESULT_DISPOSITIONS` | `crates/reify-eval/src/compute_targets/tensegrity_load.rs` |
+| `body_mass_props` | `MassProperties` | `BODY_MASS_PROPS_MASS_PROPERTIES_DISPOSITIONS` | `crates/reify-eval/src/dynamics_ops.rs` |
+| `dynamics::inverse_dynamics` | `JointForce` | `DYNAMICS_INVERSE_DYNAMICS_JOINT_FORCE_DISPOSITIONS` | `crates/reify-eval/src/dynamics_ops.rs` |
+| `dynamics::inverse_dynamics` | `ScalarTorque` | `DYNAMICS_INVERSE_DYNAMICS_SCALAR_TORQUE_DISPOSITIONS` | `crates/reify-eval/src/dynamics_ops.rs` |
+| `dynamics::inverse_dynamics` | `ScalarForce` | `DYNAMICS_INVERSE_DYNAMICS_SCALAR_FORCE_DISPOSITIONS` | `crates/reify-eval/src/dynamics_ops.rs` |
+| `dynamics::inverse_dynamics` | `CylForce` | `DYNAMICS_INVERSE_DYNAMICS_CYL_FORCE_DISPOSITIONS` | `crates/reify-eval/src/dynamics_ops.rs` |
+| `dynamics::inverse_dynamics` | `PlanarForce` | `DYNAMICS_INVERSE_DYNAMICS_PLANAR_FORCE_DISPOSITIONS` | `crates/reify-eval/src/dynamics_ops.rs` |
+| `dynamics::inverse_dynamics` | `SphereForce` | `DYNAMICS_INVERSE_DYNAMICS_SPHERE_FORCE_DISPOSITIONS` | `crates/reify-eval/src/dynamics_ops.rs` |
+| `dynamics::inverse_dynamics` | `ZeroForce` | `DYNAMICS_INVERSE_DYNAMICS_ZERO_FORCE_DISPOSITIONS` | `crates/reify-eval/src/dynamics_ops.rs` |
+| `modal::transient_response` | `DisplacementTimeHistory` | `TRANSIENT_RESPONSE_DISPLACEMENT_TIME_HISTORY_DISPOSITIONS` | `crates/reify-eval/src/modal_ops.rs` |
+| `trajectory::simulate` | `EndEffectorTrack` | `TRAJECTORY_SIMULATE_END_EFFECTOR_TRACK_DISPOSITIONS` | `crates/reify-eval/src/trajectory_ops.rs` |
+| `trajectory::input_shape` | `PiecewisePolynomialProfile` | `TRAJECTORY_INPUT_SHAPE_PIECEWISE_POLYNOMIAL_PROFILE_DISPOSITIONS` | `crates/reify-eval/src/trajectory_ops.rs` |
+| `trajectory::input_shape` | `Waypoint` | `TRAJECTORY_INPUT_SHAPE_WAYPOINT_DISPOSITIONS` | `crates/reify-eval/src/trajectory_ops.rs` |
+| `stress_invariants` | `StressInvariants` | `STRESS_INVARIANTS_STRESS_INVARIANTS_DISPOSITIONS` | `crates/reify-stdlib/src/analysis.rs` |
+| `ramp_profile_lower` | `MotionTrajectory` | `RAMP_PROFILE_LOWER_MOTION_TRAJECTORY_DISPOSITIONS` | `crates/reify-stdlib/src/dynamics/eval.rs` |
+| `ramp_profile_lower` | `TrajectorySample` | `RAMP_PROFILE_LOWER_TRAJECTORY_SAMPLE_DISPOSITIONS` | `crates/reify-stdlib/src/dynamics/eval.rs` |
+| `inverse_dynamics_lower` | `JointForce` | `INVERSE_DYNAMICS_LOWER_JOINT_FORCE_DISPOSITIONS` | `crates/reify-stdlib/src/dynamics/eval.rs` |
+| `inverse_dynamics_lower` | `ScalarTorque` | `INVERSE_DYNAMICS_LOWER_SCALAR_TORQUE_DISPOSITIONS` | `crates/reify-stdlib/src/dynamics/eval.rs` |
+| `inverse_dynamics_lower` | `ScalarForce` | `INVERSE_DYNAMICS_LOWER_SCALAR_FORCE_DISPOSITIONS` | `crates/reify-stdlib/src/dynamics/eval.rs` |
+| `inverse_dynamics_lower` | `CylForce` | `INVERSE_DYNAMICS_LOWER_CYL_FORCE_DISPOSITIONS` | `crates/reify-stdlib/src/dynamics/eval.rs` |
+| `inverse_dynamics_lower` | `PlanarForce` | `INVERSE_DYNAMICS_LOWER_PLANAR_FORCE_DISPOSITIONS` | `crates/reify-stdlib/src/dynamics/eval.rs` |
+| `inverse_dynamics_lower` | `SphereForce` | `INVERSE_DYNAMICS_LOWER_SPHERE_FORCE_DISPOSITIONS` | `crates/reify-stdlib/src/dynamics/eval.rs` |
+| `inverse_dynamics_lower` | `ZeroForce` | `INVERSE_DYNAMICS_LOWER_ZERO_FORCE_DISPOSITIONS` | `crates/reify-stdlib/src/dynamics/eval.rs` |
+| `inverse_dynamics_at_snapshot_lower` | `JointForce` | `INVERSE_DYNAMICS_AT_SNAPSHOT_LOWER_JOINT_FORCE_DISPOSITIONS` | `crates/reify-stdlib/src/dynamics/eval.rs` |
+| `inverse_dynamics_at_snapshot_lower` | `ScalarTorque` | `INVERSE_DYNAMICS_AT_SNAPSHOT_LOWER_SCALAR_TORQUE_DISPOSITIONS` | `crates/reify-stdlib/src/dynamics/eval.rs` |
+| `inverse_dynamics_at_snapshot_lower` | `ScalarForce` | `INVERSE_DYNAMICS_AT_SNAPSHOT_LOWER_SCALAR_FORCE_DISPOSITIONS` | `crates/reify-stdlib/src/dynamics/eval.rs` |
+| `inverse_dynamics_at_snapshot_lower` | `CylForce` | `INVERSE_DYNAMICS_AT_SNAPSHOT_LOWER_CYL_FORCE_DISPOSITIONS` | `crates/reify-stdlib/src/dynamics/eval.rs` |
+| `inverse_dynamics_at_snapshot_lower` | `PlanarForce` | `INVERSE_DYNAMICS_AT_SNAPSHOT_LOWER_PLANAR_FORCE_DISPOSITIONS` | `crates/reify-stdlib/src/dynamics/eval.rs` |
+| `inverse_dynamics_at_snapshot_lower` | `SphereForce` | `INVERSE_DYNAMICS_AT_SNAPSHOT_LOWER_SPHERE_FORCE_DISPOSITIONS` | `crates/reify-stdlib/src/dynamics/eval.rs` |
+| `inverse_dynamics_at_snapshot_lower` | `ZeroForce` | `INVERSE_DYNAMICS_AT_SNAPSHOT_LOWER_ZERO_FORCE_DISPOSITIONS` | `crates/reify-stdlib/src/dynamics/eval.rs` |
+| `point_mass` | `MassProperties` | `POINT_MASS_MASS_PROPERTIES_DISPOSITIONS` | `crates/reify-stdlib/src/dynamics/mass_props.rs` |
+| `mass_properties` | `MassProperties` | `MASS_PROPERTIES_MASS_PROPERTIES_DISPOSITIONS` | `crates/reify-stdlib/src/dynamics/mass_props.rs` |
+| `flexure_compliance` | `FlexureCompliance` | `FLEXURE_COMPLIANCE_FLEXURE_COMPLIANCE_DISPOSITIONS` | `crates/reify-stdlib/src/flexures/mod.rs` |
+| `tensegrity_wires` | `TensegrityWire` | `TENSEGRITY_WIRES_TENSEGRITY_WIRE_DISPOSITIONS` | `crates/reify-stdlib/src/tensegrity.rs` |
+| `tensegrity_surfaces` | `TensegritySurface` | `TENSEGRITY_SURFACES_TENSEGRITY_SURFACE_DISPOSITIONS` | `crates/reify-stdlib/src/tensegrity.rs` |
+| `gcode_import` | `GcodeMotionSegment` | `GCODE_IMPORT_GCODE_MOTION_SEGMENT_DISPOSITIONS` | `crates/reify-stdlib/src/trajectory/gcode_import.rs` |
+| `gcode_import` | `GcodeWaypoint` | `GCODE_IMPORT_GCODE_WAYPOINT_DISPOSITIONS` | `crates/reify-stdlib/src/trajectory/gcode_import.rs` |
+| `input_shape` | `PiecewisePolynomialProfile` | `INPUT_SHAPE_PIECEWISE_POLYNOMIAL_PROFILE_DISPOSITIONS` | `crates/reify-stdlib/src/trajectory/input_shape.rs` |
+
+*The one C1′-2 registry entry δ added is `BUCKLING_RESULT_BASE_NODE_POSITIONS_UNDECLARED_WRITE`
+(`compute_targets/buckling.rs`, owner #12262): both `BucklingResult` builders write
+`base_node_positions`, which `solver_buckling.ri` does not declare.*
+
+*Measured and NOT declared, each with its reason:*
+- *`solver::multi_case` and `solver::buckling_multi_case` delegate to their single-case producer's
+  builder, which carries the declaration.*
+- *shell-extract's types are not `.ri`-declared; they form an engine-internal node.*
+- *`result_topology`'s `CarriedTopology` / `FaceNormal` / `BoundaryNode` are not `.ri`-declared, and
+  only tests write them.*
+- *`Part` declares zero fields.*
+- *`appearance.rs`'s `Color` / `Appearance` feed only engine_build's viewport colour resolution.*
+- *`Joint::force_value` (`reify-stdlib` `joints/joint.rs`) is dead code pending σ #8847, which
+  inherits the declaration duty when it wires the fn.*
+- *Generic `.ri`-ctor instance evaluation (engine_eval, unfold, engine_constraints,
+  reify-eval-instances) is the `.ri` constructor itself, not a Rust producer.*
+- *`modal::displacement_at` writes no structure.*
+- *`dynamics_ops::derive_mechanism_mass_props` is an engine_build post-process with no `.ri`
+  dispatch identity. It writes `MassProperties` into Mechanism bodies only when the kernel query
+  succeeds.*
+- *The Waypoints `input_shape`'s `.ri` body fallback echoes back are the caller's own instances,
+  not minted by that producer.)*
+
 ### 2.6 Why this is the same disease as INV-PD-1, one seam over
 
 The input side (params discarded by trampolines) and the output side (result fields declared but
@@ -214,7 +311,10 @@ Invariants:
    or `cancelled`) at gate time.
 4. A structure constructed by two producers carries two independent declarations (the
    `degenerate_modal_result` vs `run_modal_analysis` pair is the worked case — the degenerate
-   builder legitimately degrades fields the full path populates).
+   builder legitimately degrades fields the full path populates). *(Amendment 2026-12-12, task
+   #7099: #9287 deleted `degenerate_modal_result`; the live worked case is `modal::free_vibration`
+   vs `modal::mechanism_modal`, which both build `ModalResult` / `Mode` and disposition
+   `boundary_conditions`, `shape` and `participation_mass` differently.)*
 
 ### C2′ — value honesty
 
@@ -262,6 +362,9 @@ Facing both sides of the producer seam.
 assert behaviour of a detector this PRD builds, V7/V8 assert value forms of existing production
 paths (verified achievable: `degenerate_modal_result` already writes `Undef` damping on main;
 `run_modal_analysis` already populates `modes`). No false-premise hazard of the esc-3453 class.
+*(Amendment 2026-12-15, task #7100: the `degenerate_modal_result` achievability cite is superseded —
+S15 ζ₀ #9287 deleted that builder. V7 runs on `mechanism_modal`'s degraded fields, honest `Undef`
+since #7012.)*
 
 **Seam (G1).** The producers are ComputeNode-dispatch consumers
 (`docs/prds/v0_3/engine-integration-norm.md` §3.4) plus the `eval_builtin` trampolines in
@@ -331,18 +434,18 @@ Every measured finding, with its exit. No finding is unassigned (D4).
 
 | Finding | Disposition | Owner |
 |---|---|---|
-| `ModalResult.part` / `ForcingTimeHistory.part` / `DisplacementTimeHistory.part` | **allowlist** — join-key convergence on `GeometryHandleRef` when modal-on-real-geometry lands (§2.1 ratified direction) | whole-printer-modal decomposition (in flight); leaf ζ files the owner if absent at decompose time |
+| `ModalResult.part` / `ForcingTimeHistory.part` / `DisplacementTimeHistory.part` | **allowlist** — join-key convergence on `GeometryHandleRef` when modal-on-real-geometry lands (§2.1 ratified direction) *(Amendment 2026-12-15, task #7100: `ForcingTimeHistory` has no Rust producer — the `.ri` ctor builds it from caller input — so its `.part` has no C1′ declaration; its #7097 ownership is stated in `modal_analysis.ri`'s field-semantics prose. `DisplacementTimeHistory.part` is allowlisted to #7097 in `TRANSIENT_RESPONSE_DISPLACEMENT_TIME_HISTORY_DISPOSITIONS`)* | whole-printer-modal decomposition (in flight); leaf ζ files the owner if absent at decompose time |
 | `ModalResult.topology` (written-but-undeclared, `Undef`) | **undeclared-write registry entry** (C1′-2's own arm — it is not a declared field, so it can never sit in the field allowlist; adversary finding ADV-β-3) — populated form is `CarriedTopology` (R3b twin) | same owner as `.part` (one convergence, one owner) |
 | `run_transient_response` `.part` re-echo identity discard | **allowlist** — rides the `.part` entry; noted for its owner | same owner |
-| `mechanism_modal` `Mode.shape` / `participation_mass` | **degraded** — honest `Undef`, reason recorded at the producer (§2.3). The entry cites **no** task: #7012, which ruled it, is done, and a degraded entry citing a done task reds C4′(c) *(Amendment 2026-09-23, task #7012: was **allowlist** to #7012 while the values were the C2′ fakes `[]` / `0`)* | declared by β #7100, ruled by #7012 |
-| `mechanism_modal` `ModalResult.boundary_conditions` | **degraded** — honest `Undef`, reason recorded at the producer (§2.3); cites **no** task, for the same C4′(c) reason *(Amendment 2026-09-23, task #7012: was **allowlist** to #7012 while the value was a hard-coded `[]`)* | declared by β #7100, ruled by #7012 |
-| `mechanism_modal` `mass_matrix_norm` / `stiffness_matrix_norm` | **populated** — the Frobenius norms of the physical lumped M / K (§2.3) *(Amendment 2026-09-23, task #7012: was **allowlist** to #7012 while both were a hard-coded `0.0`)* | declared by β #7100, ruled by #7012 |
+| `mechanism_modal` `Mode.shape` / `participation_mass` | **degraded** — honest `Undef`, reason recorded at the producer (§2.3). The entry cites **no** task: #7012, which ruled it, is done, and a degraded entry citing a done task reds C4′(c) *(Amendment 2026-09-23, task #7012: was **allowlist** to #7012 while the values were the C2′ fakes `[]` / `0`)* | declared by α #7099 (`compute_targets::modal_result`), ruled by #7012 *(Amendment 2026-12-12, task #7099: was "declared by β #7100")* |
+| `mechanism_modal` `ModalResult.boundary_conditions` | **degraded** — honest `Undef`, reason recorded at the producer (§2.3); cites **no** task, for the same C4′(c) reason *(Amendment 2026-09-23, task #7012: was **allowlist** to #7012 while the value was a hard-coded `[]`)* | declared by α #7099 (`compute_targets::modal_result`), ruled by #7012 *(Amendment 2026-12-12, task #7099: was "declared by β #7100")* |
+| `mechanism_modal` `mass_matrix_norm` / `stiffness_matrix_norm` | **populated** — the Frobenius norms of the physical lumped M / K (§2.3) *(Amendment 2026-09-23, task #7012: was **allowlist** to #7012 while both were a hard-coded `0.0`)* | declared by α #7099 (`compute_targets::modal_result`), ruled by #7012 *(Amendment 2026-12-12, task #7099: was "declared by β #7100")* |
 | `degenerate_modal_result` / degenerate-builder fields (`modes=[]`, `bcs=[]`, `norms=0.0`) | **deleted — error paths return Failed** (amended 2026-10-16, gap-fill K5-1: S15 ζ₀ #9287 deletes `degenerate_modal_result` and `degenerate_displacement_history`; a `Failed` cell carries no value, so β has no degenerate-builder flips) | S15 ζ₀ #9287 |
-| buckling `pre_stress` / degenerate `damping` `Undef` convention | **degraded** — already honest; declarations land in δ | this PRD, leaf δ |
+| buckling `pre_stress` / degenerate `damping` `Undef` convention | **degraded** — already honest; declarations land in δ *(Amendment 2026-12-17, task #7101: the pre-stress `ElasticResult`'s five derivative channels, `frame` and `shell_channels` are declared degraded in `SOLVER_BUCKLING_ELASTIC_RESULT_DISPOSITIONS` (`compute_targets/elastic_result.rs`), with `iterations` allowlisted to #7884 and `convergence_status` to #8266. The degenerate `damping` builder no longer exists: S15 ζ₀ #9287 deleted it, so error paths return Failed)* | this PRD, leaf δ |
 | `placeholder_part()` plausible-fake form | tolerated under `.part`'s allowlist entry per C1′; the honest-form flip belongs to the owner | `.part`'s owner |
 | stale prose promises (§2.7) | **fix** — rewrite to cite live owners; delete false consumer claims | this PRD, leaf ε |
 | prose-task-promise class (detection) | **bookmark** — PTODO grammar extension | leaf ζ files it |
-| remaining ~20 producer files' dispositions | **sweep + declare** | this PRD, leaf δ |
+| remaining ~20 producer files' dispositions | **sweep + declare** *(Amendment 2026-12-17, task #7101: declared by δ, census in §2.5. Allowlist owners: #8266 (`convergence_status`), #7884 (buckling `iterations`), #9283 (`EndEffectorTrack` `mechanism` / `modal_result`), #8881 (`EndEffectorTrack` pose matrices), #12121 (`FlexureCompliance`), #12122 (`fdm::slice` `Toolpath` lists, `Bead.nominal_temp`), #12123 (as-printed `*_provenance`, `MaterialPropertyProvenance`), #7097 (`.part`), and, filed by δ, #12262 (`BucklingResult.base_node_positions`, undeclared write), #12265 (`input_shape` Waypoint `vels` / `accels`), #12266 (`inverse_dynamics_at_snapshot` sprung-flexure `magnitude`), #12269 (`input_shape` body-fallback echo `waypoints`). Degraded-field upgrade owner, filed by δ: #12275 (`solver::elastic_static`'s `ElasticResult.frame`, which the shell solve computes and then drops before the value is built))* | this PRD, leaf δ |
 
 ## 8. Pre-conditions
 
@@ -410,6 +513,47 @@ umbrella + invariant entries are **not** leaves — they land with this PRD's co
 
 1. **Declaration syntax.** Follows #7079's resolution (const table vs macro). Adopt whichever PDROP
    lands; decide the PVAC-side reader in α.
+   **Resolved in α (#7099):** PDROP's form, introduced by #7099.
+   (1) A plain `const` `reify_ir::FieldDispositionDeclaration` struct literal per (producer, structure),
+   no macro, held to one entry per line by `#[rustfmt::skip]`, beside the result builder: α's four
+   declarations sit in reify-eval's `compute_targets/modal_result.rs`. `producer` is the `@optimized` compute target
+   id, so C1′-4's two producers of one structure carry two consts. `producer` and `structure` are
+   written as string literals, never as const paths, even where the file defines a const for the
+   name, as PDROP's `ELASTIC_STATIC_HONORED_SET` writes `structure: "ElasticOptions"`: γ #7102's
+   textual reader reads each value as written, and needs the structure name to load that `.ri`
+   structure_def's field set for C4′(a)/(b). A `degraded` entry's `upgrade`
+   (`Option<u32>`) and an `allowlisted` entry's `owner` (`u32`) are structured fields, and a `reason`
+   is one line holding no `{` or `}`, so the literal's delimiters stay unambiguous. `check_partition`
+   enforces that reason form alongside the partition (its `malformed_reasons` list), so each
+   declaration's own test reds on a malformed reason before γ's reader could misparse it.
+   (2) The C1′-2 arm is the separate `reify_ir::UndeclaredWrite { structure, field, owner }` registry
+   entry, keyed by structure and checked by `check_undeclared`. #7099 moved the type out of
+   `reify-test-support`; the interim `UNDECLARED_WRITES` list stays in
+   `reify_test_support::result_parity` until β #7100 replaces it.
+   *(Amendment 2026-12-15, task #7100: β replaced the interim `UNDECLARED_WRITES` with
+   `MODAL_RESULT_TOPOLOGY_UNDECLARED_WRITE`, declared beside `build_modal_result` in reify-eval's
+   `compute_targets/modal_result.rs`. Its form, for γ's textual reader: a `#[rustfmt::skip]`
+   one-line `: UndeclaredWrite = UndeclaredWrite {` const, with `structure` and `field` as string
+   literals and `owner` a `u32`. `build_modal_result` writes the entry's `.field`, so the entry and
+   the write share one spelling. `key_set_parity` takes the admitted entries from its caller.)*
+   (3) The reader is the pure pair `FieldDispositionDeclaration::check_partition` and
+   `UndeclaredWrite::check_undeclared`. The partition rule is one crate-private `reify-ir` module,
+   shared with PDROP's `HonoredSetDeclaration::check_partition`. Each declaration's test applies it
+   through `reify_test_support::result_parity::disposition_partition`, against the Engine registry's
+   `field_layout` (the field set `key_set_parity` reads), and γ #7102 enforces it redundantly. γ
+   discovers declarations textually, by `: FieldDispositionDeclaration = FieldDispositionDeclaration {`
+   in `crates/*/src/**/*.rs`, skipping `#[cfg(test)]` items as PDROP's gate does, and reads `degraded`
+   upgrades and `allowlisted` owners from those `u32` fields, never from reason prose.
+   (4) α declared `ModalResult` and `Mode` for `modal::free_vibration` and `modal::mechanism_modal`.
+   β #7100 declares `ForcingTimeHistory` / `DisplacementTimeHistory`, moves the `topology` entry into
+   the registry, and adds V7/V8.
+   *(Amendment 2026-12-15, task #7100: β declared `DisplacementTimeHistory` as
+   `TRANSIENT_RESPONSE_DISPLACEMENT_TIME_HISTORY_DISPOSITIONS`, beside `run_transient_response` in
+   reify-eval's `modal_ops.rs`, and added V7/V8 as `modal_ops::tests::mechanism_modal_degraded_fields_are_undef_on_the_production_path`,
+   `free_vibration_populated_fields_hold_the_solves_values`, `mechanism_modal_populated_fields_hold_the_solves_values` and
+   `transient_response_populated_fields_hold_the_solves_values`, through `reify_test_support::field_honesty`.
+   `ForcingTimeHistory` has no Rust producer: the `.ri` ctor builds it from caller input, so it has
+   no C1′ declaration.)*
 2. ~~Allowlist-as-baseline~~ — **pinned as D8 at decompose** (the allowlist is the baseline; no
    second ratchet file). Removed from the open set because it determines γ's same-diff
    registration obligations (ADV-γ-9).
@@ -419,6 +563,34 @@ umbrella + invariant entries are **not** leaves — they land with this PRD's co
    construction of `.ri`-declared result structures, if any exist). **Suggested resolution:** δ's
    sweep measures; if found, either declare them too or pin the idiom as mandatory for result
    producers. Decide in δ.
+   **Resolved in δ (#7101):**
+   (i) A Rust producer of a `.ri`-declared result structure mints through
+   `StructureInstanceData::registry_free`, directly or through a helper that calls it. This is
+   pinned as mandatory for result producers: γ #7102's discovery and the C4 parity tests rely on
+   it.
+   (ii) The measured constructions outside the idiom, and their status:
+   - `modal_ops` `run_transient_response`'s `StructureTypeId(u32::MAX)` literal is the same
+     sentinel. #9899 lowers it (trampoline-decode ratchet row `registry-free-literal`).
+   - `flexures/common.rs` `make_compliance_record`'s `StructureTypeId(0)` is a ratchet-exempt
+     ctor-equivalent until #7867. It is declared under producer `flexure_compliance`.
+   - The `trajectory::input_shape` echo, and the `.ri` `input_shape` body fallback, keep their
+     caller's identity because they functionally update a caller-minted instance. Both are declared.
+   - reify-expr `invoke_solve_elastic_static`'s zero-field `ElasticResult` fallback is a C2′ fake,
+     owned by #5961 / #8266 (ratchet `RESULT_TYPE_RESIDUALS`), not a producer to declare.
+   - engine_eval / unfold / engine_constraints / reify-eval-instances are the `.ri` constructor
+     itself, out of C1′.
+   (iii) Conventions. `producer` names the dispatch identity a `.ri` call reaches. For an
+   `@optimized` compute target that is the compute-target id, proven registered through
+   `compute_dispatch`. For a reify-stdlib eval_builtin or a reify-eval intercept it is the
+   builtin's name (`stress_invariants`, `body_mass_props`, `ramp_profile_lower`), proven real
+   by a test that runs it through its production entry and checks the instance it writes
+   (`reify_stdlib`'s `disposition_test_support::assert_builtin_declaration_holds`). One exception:
+   `flexure_compliance`, whose `.ri` body calls `__flexure_compliance_get`, is named for the
+   `.ri` fn. A declaration sits beside its builder, in the crate where the producer is dispatched. A structure built in
+   reify-stdlib for a reify-eval compute target or intercept is declared beside the reify-eval
+   trampoline or intercept. An `Option` field written `none` is *populated* when `none` is the
+   producer's true answer (not applicable, or no value exists). When the value exists but is not
+   computed, it is a C2′ fake needing an owner (#12265's quintic `vels` / `accels`).
 
 ## Gap-fill amendments (2026-10-16)
 

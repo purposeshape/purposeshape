@@ -14,7 +14,7 @@
 
 use std::collections::HashMap;
 
-use reify_core::{DefinitionName, PathName, ValueCellId};
+use reify_core::{CallChain, DefinitionName, PathName, ValueCellId};
 use reify_eval_core::{Declaration, Ref, Step};
 use reify_expr::{ArgumentOrigin, MakeRequest};
 use reify_ir::Value;
@@ -27,7 +27,7 @@ use crate::step_map;
 /// An instance a round asked to make and has no value for yet.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Make {
-    pub(crate) chain: Vec<u64>,
+    pub(crate) chain: CallChain,
     definition: DefinitionName,
     arguments: MadeArguments,
 }
@@ -43,7 +43,7 @@ impl Make {
     /// path text, or names more than a definition: the second output writes
     /// that text, so either is an earlier stage's fault.
     pub(crate) fn of_request(
-        chain: &[u64],
+        chain: &CallChain,
         request: &MakeRequest,
         classes: &HashMap<ValueCellId, Class>,
     ) -> Self {
@@ -68,7 +68,7 @@ impl Make {
             })
             .collect();
         Self {
-            chain: chain.to_vec(),
+            chain: chain.clone(),
             definition,
             arguments: MadeArguments::new(arguments),
         }
@@ -103,8 +103,8 @@ impl Make {
 /// none.
 #[derive(Debug, Default)]
 pub(crate) struct Made {
-    values: HashMap<Vec<u64>, Value>,
-    classes: HashMap<Vec<u64>, Class>,
+    values: HashMap<CallChain, Value>,
+    classes: HashMap<CallChain, Class>,
 }
 
 impl Made {
@@ -117,12 +117,12 @@ impl Made {
     }
 
     /// The value made at `chain`; none where nothing was.
-    pub(crate) fn value(&self, chain: &[u64]) -> Option<&Value> {
+    pub(crate) fn value(&self, chain: &CallChain) -> Option<&Value> {
         self.values.get(chain)
     }
 
     /// The chain of every instance made.
-    pub(crate) fn chains(&self) -> impl Iterator<Item = &Vec<u64>> {
+    pub(crate) fn chains(&self) -> impl Iterator<Item = &CallChain> {
         self.values.keys()
     }
 
@@ -132,7 +132,7 @@ impl Made {
     pub(crate) fn class_of<'c>(
         &self,
         value: &Value,
-        chains: impl IntoIterator<Item = &'c Vec<u64>>,
+        chains: impl IntoIterator<Item = &'c CallChain>,
     ) -> Option<Class> {
         let equal = chains
             .into_iter()

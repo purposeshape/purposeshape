@@ -1525,8 +1525,9 @@ pub fn cold_eval_with_solver(source: &str, scheduler: BuildScheduler) -> EvalRes
 
 /// A geometry kernel that wraps [`MockGeometryKernel`] and records:
 /// - every `GeometryHandleId` passed to `export()` into `exported_handles`
-/// - every member list `&[GeometryHandleId]` passed to `make_compound()` into
-///   `compound_members`
+/// - every member list `&[GeometryHandleId]` passed to `make_compound()`, in
+///   the inner mock's compound recorder
+///   ([`MockGeometryKernel::compound_calls_ref`])
 ///
 /// All other operations delegate to the inner mock unchanged.  Grab the
 /// `Arc<Mutex<>>` recorders via `exported_handles_ref()` / `compound_members_ref()`
@@ -1535,8 +1536,6 @@ pub struct RecordingKernel {
     inner: MockGeometryKernel,
     /// Handles passed to `export()`, in invocation order.
     exported_handles: Arc<Mutex<Vec<GeometryHandleId>>>,
-    /// Member lists passed to `make_compound()`, in invocation order.
-    compound_members: Arc<Mutex<Vec<Vec<GeometryHandleId>>>>,
 }
 
 impl RecordingKernel {
@@ -1544,7 +1543,6 @@ impl RecordingKernel {
         Self {
             inner: MockGeometryKernel::new(),
             exported_handles: Arc::new(Mutex::new(Vec::new())),
-            compound_members: Arc::new(Mutex::new(Vec::new())),
         }
     }
 
@@ -1554,10 +1552,10 @@ impl RecordingKernel {
         Arc::clone(&self.exported_handles)
     }
 
-    /// Returns a clone of the [`Arc`] to the compound-members recorder.  Grab
-    /// this BEFORE moving `self` into the engine.
+    /// Returns a clone of the [`Arc`] to the inner mock's compound-members
+    /// recorder.  Grab this BEFORE moving `self` into the engine.
     pub fn compound_members_ref(&self) -> Arc<Mutex<Vec<Vec<GeometryHandleId>>>> {
-        Arc::clone(&self.compound_members)
+        self.inner.compound_calls_ref()
     }
 }
 
@@ -1584,16 +1582,11 @@ impl GeometryKernel for RecordingKernel {
         self.inner.tessellate(handle, tolerance)
     }
 
-    fn make_compound(
-        &mut self,
-        handles: &[GeometryHandleId],
-    ) -> Result<GeometryHandle, GeometryError> {
-        self.compound_members
-            .lock()
-            .unwrap()
-            .push(handles.to_vec());
-        self.inner.make_compound(handles)
+    fn reset(&mut self) {
+        self.inner.reset()
     }
+
+    reify_ir::forward_kernel_capabilities!(inner);
 }
 
 /// Assert that [`Engine::build_snapshot`] produces the SAME compound structure and

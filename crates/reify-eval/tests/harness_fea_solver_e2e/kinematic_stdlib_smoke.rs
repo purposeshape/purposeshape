@@ -555,8 +555,7 @@ fn kinematic_stdlib_smoke_e2e() {
     //   [0] = ∂x DOF: angular=[0,0,0], linear=unit_x = [1,0,0]
     //   [1] = ∂y DOF: angular=[0,0,0], linear=unit_y = [0,1,0]
     //   [2] = ∂θ DOF: angular=plane_normal = unit_x × unit_y = [0,0,1], linear=[0,0,0]
-    // List shape (vs single Map) is the 3-DOF representation; per_joint_jacobian_local
-    // interprets the List as the FD-fallback signal in loop_closure.
+    // List shape (vs single Map) is the 3-DOF representation.
     let planar_jac = get_value(v, "planar_jac");
     let planar_jac_items = match planar_jac {
         Value::List(items) if items.len() == 3 => items,
@@ -896,9 +895,7 @@ fn kinematic_stdlib_smoke_e2e() {
     // cyl_jac = joint_jacobian(cyl) → Value::List of two analytic twist columns:
     //   [0] = prismatic DOF: angular=[0,0,0], linear=unit_axis = [0,0,1]
     //   [1] = revolute DOF:  angular=unit_axis = [0,0,1], linear=[0,0,0]
-    // The List shape (vs single Map) is the 2-DOF representation; per_joint_
-    // jacobian_local interprets the List as the FD-fallback signal in
-    // loop_closure.
+    // The List shape (vs single Map) is the 2-DOF representation.
     let cyl_jac = get_value(v, "cyl_jac");
     let cyl_jac_items = match cyl_jac {
         Value::List(items) if items.len() == 2 => items,

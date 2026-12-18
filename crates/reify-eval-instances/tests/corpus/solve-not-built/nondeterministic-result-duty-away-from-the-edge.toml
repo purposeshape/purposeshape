@@ -1,0 +1,18 @@
+tests = '''where every input within its declared tolerance leaves the problem feasible with the same constraints binding, two runs decide values within the solve's declared tolerance; at the edge either outcome is allowed.'''
+rule = '''the addendum's question 15, second dialog of 2026-12-12: Leo picked "The duty, away from the edge (Recommended)". The option: "Where every set of inputs within tolerance leaves the problem feasible with the same constraints binding, the solve succeeds and its value is within its own declared tolerance. Where inputs within tolerance disagree on whether the problem is feasible, nothing is promised." Shown: "away from the edge the two runs' values of `t` agree to within the solve's declared tolerance; at the edge (the 12 mm plate reading 399.6 MPa in one run and 400.3 MPa in the other) "Either outcome is allowed"".'''
+provenance = '''solve catalogue (docs/prds/solve-on-the-core.corpus.md), `nondeterministic-result-duty-away-from-the-edge`, from addendum question 15; rulings question 15; specification Part 3, C5. `peak_stress` is the documents' made-up FEA result, good to within 1 MPa; no such function exists. Turned into this file by the solve plan's leaf α (#11834).'''
+needs = ["geometry", "result-in-solve", "measure", "objective", "real-search"]
+answer_basis = '''RULED.'''
+note = '''Existing entry: none. Needs: the catalogue lists geometry (the instance plan's word; leaf υ, which has no word of its own), measure, objective and real-search; the solve plan's 12.5 gives leaf υ the word `result-in-solve` (#11859), which compares the `duty` rows.'''
+options_not_picked = '''no duty: any two values, or one fails, nothing tested; the duty everywhere: "cannot be met by a useful solve" (addendum 15 table).'''
+candidates_line = { holds = "no-other-reason", text = '''no: other reason (needs a result that is not deterministic with a declared tolerance; waits on the compute kinds; the rulings' "Owed at decompose" puts this test on the leaf that waits on them).''' }
+
+[[expect]]
+path = "Bracket.t"
+duty = { away_from_edge = "agree-within-declared-tolerance" }
+as_written = '''Bracket.t, two runs, inputs within tolerance, away from the edge: both decided; the two values agree within the solve's declared tolerance'''
+
+[[expect]]
+path = "Bracket.t"
+duty = { at_edge = ["decided", "none-found"] }
+as_written = '''Bracket.t, at the edge (12 mm reads 399.6 MPa in one run, 400.3 MPa in the other): either outcome allowed (one run decides, the other finds none)'''

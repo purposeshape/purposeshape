@@ -1,0 +1,25 @@
+tests = "a `forall` block over a set gives one verdict per element, addressed by the element and never by a position, and the conjunction of its verdicts is the expression form's verdict."
+rule = "rule F (\"Inside an iteration over a set, the element stands where the index would\", contract 7.1 and 7.5); Part 5 (a `forall` block gives one constraint per element)"
+provenance = "esc-11459-1 (Leo's approval of 2026-12-10: a `forall` block over a set gives one verdict per element, addressed by the element); task 11685."
+needs = ["instance", "collection", "constraint", "summary", "value", "made", "open", "eval-reads"]
+answer_basis = "worked by hand. `s` makes two plates, with `t` 1 mm and 2 mm; they differ, so the set keeps two members. The block is `constraint[0]` and the expression form `constraint[1]`. `p.area` is a derived member the made value does not carry, so each element is opened: 1 mm * 10 mm = 10 mm^2 and 2 mm * 10 mm = 20 mm^2. The block gives two verdicts, one per element: 10 mm^2 > 15 mm^2 is violated and 20 mm^2 > 15 mm^2 satisfied, so the block's own summary counts one violation. No position names a set's verdict, so `constraint[0][0]` is absent. The expression form is false for the 1 mm plate, so it is violated. Asm counts the block's violation and the expression form's: two. No per-element path is pinned: each holds an element key, which the scenario test reads from the set's value."
+
+[[expect]]
+path = "Asm/constraint[0]"
+presence = "present"
+
+[[expect]]
+path = "Asm/constraint[0][0]"
+presence = "absent"
+
+[[expect]]
+path = "Asm/constraint[0]/summary"
+summary = { violated = 1, undetermined = 0, failed = 0 }
+
+[[expect]]
+path = "Asm/constraint[1]"
+verdict = "violated"
+
+[[expect]]
+path = "Asm/summary"
+summary = { violated = 2, undetermined = 0, failed = 0 }

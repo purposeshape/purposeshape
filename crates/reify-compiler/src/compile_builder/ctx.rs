@@ -20,7 +20,8 @@ use crate::call_table::PendingDefaults;
 use crate::connect::PendingConnectAutoParam;
 use crate::entity::{AutoResolutionRequest, PendingBoundCheck, PendingSubOverrideAuto};
 use crate::functions::{FnParamDefaults, FnSignature};
-use crate::type_resolution::{HiddenEnumNameScope, TypeAliasRegistry};
+use crate::type_ctor_table::TypeCtorTable;
+use crate::type_resolution::{EnumShadow, EnumTable, TypeAliasRegistry};
 use crate::types::{
     AutoTypeSubstitution, CompiledConstraintDef, CompiledField, CompiledImport, CompiledModule,
     CompiledPurpose, CompiledTrait, CompiledUnit, EntityKind, TopologyTemplate,
@@ -132,13 +133,15 @@ pub(crate) struct CompilationCtx {
     pub(crate) alias_registry: TypeAliasRegistry,
     /// Every enum this module's compile knows the type of: `name_env::bind`'s
     /// winners over the module-local `enum_defs` and the prelude, local first.
-    /// Name-directed lookups skip the names `hidden_enum_scope` hides.
+    /// Name-directed lookups ([`EnumTable::nameable`]) skip the table's hidden
+    /// names: a direct import's non-pub enums.
     /// Populated by `enums_phase::bind_resolution_enums`.
-    pub(crate) resolution_enums: Vec<reify_ir::EnumDef>,
-    /// Hides a direct import's non-pub enums from this module's name-directed
-    /// enum lookups (`type_resolution::nameable_enums`) until `self` drops.
-    /// Installed by `enums_phase::bind_resolution_enums`.
-    pub(crate) hidden_enum_scope: Option<HiddenEnumNameScope>,
+    pub(crate) resolution_enums: EnumTable<'static>,
+    /// The user enums that shadow a same-named lower-tier structure in this
+    /// module's compile. Set by `resolution_context` right after
+    /// `collect_decl_refs`, and borrowed by every context the phases after it
+    /// resolve with; empty before that.
+    pub(crate) enum_shadow: EnumShadow,
     /// Function table available for resolution: user functions merged with
     /// prelude functions via `functions_phase::build_resolution_functions`.
     /// Seeded with signature stubs by `functions_phase::phase_fn_param_defaults`,
@@ -152,12 +155,13 @@ pub(crate) struct CompilationCtx {
     /// `resolve_fn_signature`) and `phase_traits` (replacing its
     /// previously-local construction).
     pub(crate) resolution_trait_names: HashSet<String>,
-    /// Structure/occurrence names known at compile time: local structure and
-    /// occurrence declarations + prelude templates. Populated by
+    /// The constructor table: local structure and occurrence declarations and
+    /// prelude templates, and the nameable local and prelude enums, each with its
+    /// declared type parameters. Populated by
     /// `names_phase::build_resolution_names` BEFORE `phase_fn_signatures` so
     /// fn-signature type resolution can resolve structure names to
     /// `Type::StructureRef`.
-    pub(crate) resolution_structure_names: HashSet<String>,
+    pub(crate) resolution_ctors: TypeCtorTable,
     /// Names this module DECLARES as functions: every local `fn` declaration +
     /// every prelude function. Populated by `names_phase::build_resolution_names`
     /// BEFORE `phase_fn_signatures`; consumed by both the unified pass in
@@ -206,11 +210,11 @@ impl CompilationCtx {
             seen_entity_names: HashMap::new(),
             unit_registry: UnitRegistry::new(),
             alias_registry: TypeAliasRegistry::new(),
-            resolution_enums: Vec::new(),
-            hidden_enum_scope: None,
+            resolution_enums: EnumTable::default(),
+            enum_shadow: EnumShadow::default(),
             resolution_functions: Vec::new(),
             resolution_trait_names: HashSet::new(),
-            resolution_structure_names: HashSet::new(),
+            resolution_ctors: TypeCtorTable::default(),
             declared_fn_names: HashSet::new(),
         }
     }
@@ -662,7 +666,7 @@ mod tests {
             "auto_type_substitution should be empty"
         );
         assert!(
-            ctx.resolution_enums.is_empty(),
+            ctx.resolution_enums.all_including_hidden().is_empty(),
             "resolution_enums should be empty"
         );
         assert!(
@@ -674,8 +678,8 @@ mod tests {
             "resolution_trait_names should be empty"
         );
         assert!(
-            ctx.resolution_structure_names.is_empty(),
-            "resolution_structure_names should be empty"
+            ctx.resolution_ctors.structure_names().is_empty(),
+            "resolution_ctors should hold no structure"
         );
         assert!(
             ctx.declared_fn_names.is_empty(),

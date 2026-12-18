@@ -1,19 +1,62 @@
-use super::*;
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+
+use reify_core::{
+    ConstraintNodeId, ContentHash, Diagnostic, DiagnosticCode, DiagnosticLabel, DimensionVector,
+    RealizationNodeId, Severity, SourceSpan, Type, ValueCellId,
+};
+use reify_ir::{
+    BinOp, CompiledExpr, CompiledFunction, ObjectiveCombination, ObjectiveSense, ObjectiveSet,
+    ObjectiveTerm, Value,
+};
+
+use crate::annotations::{
+    deprecation_message, emit_deprecation_warning, extract_solver_hints, lower_annotations,
+    validate_annotations, validate_pragmas, validate_solver_hint_collections,
+};
+use crate::ast_substitution::substitute_expr;
 use crate::compile_builder::hash::hash_pragma;
-use crate::compile_builder::sketch_unsupported;
+use crate::conformance::check_trait_conformance;
+use crate::connect::{
+    ConnectAccumulator, ConnectContext, ConnectInput, PendingConnectAutoParam, chain_hops,
+    compile_connection,
+};
+use crate::entity_def_ref::EntityDefRef;
+use crate::expr::{compile_expr, compile_expr_with_expected, extract_auto_free};
+use crate::forall_elaborate::{elaborate_forall_connect, elaborate_forall_constraint};
+use crate::geometry::{GeometryConstraintSink, compile_geometry_call, extract_count_constraint};
+use crate::geometry_list::{GeometryListRejection, expand_geometry_list_elements};
 use crate::geometry_query_hoist::{
     DesugaredMembers, InstantiationHoists, desugar_inline_geometry_query_args,
     label_unhoisted_queries_at_instantiation,
 };
+use crate::guards::{
+    compile_block_guard, compile_per_decl_constraint_guard, compile_per_decl_guard,
+    parents_precede_nested, register_guarded_names, resolve_guarded_param_type,
+};
+use crate::ice::{UnresolvedKind, emit_ice_unresolved};
+use crate::let_kind::{LetKind, MemberKinds, ResolvedParamTypes, classify_members};
 use crate::member_cell_decls::{
     build_auto_let_value_cell_decl, build_param_value_cell_decl, fixup_option_none_for_let,
     fixup_option_none_for_param, priv_flag_to_visibility, reject_keyed_value_position,
     resolve_auto_let_cell_type,
 };
 use crate::rejected_param_defaults::RejectedParamDefaults;
-use std::collections::BTreeMap;
-use std::collections::BTreeSet;
-use std::collections::HashSet;
+use crate::scope::{ArmMemberMap, CompilationScope, SubClusterEntry};
+use crate::sketch_unsupported;
+use crate::type_compat::{base_enum_name, constraint_arg_type_conforms, type_compatible};
+use crate::type_resolution::{
+    ResolutionCtx, convert_type_params, resolve_assoc_type_name, resolve_qualified_assoc_type,
+    resolve_type_expr, resolve_type_name,
+};
+use crate::types::{
+    AutoPoseSpec, CompiledAssocFn, CompiledAssocType, CompiledConnection, CompiledConstraint,
+    CompiledConstraintDef, CompiledConstraintParam, CompiledField, CompiledForallTemplate,
+    CompiledGuardedGroup, CompiledPort, CompiledTrait, DefaultKind, EntityKind,
+    GeometryListBinding, GuardArm, GuardState, GuardedDeclArm, GuardedDeclGroup, PreludeRegistries,
+    RealizationDecl, RequirementKind, SubComponentDecl, TopologyTemplate, ValueCellDecl,
+    ValueCellKind, Visibility, resolve_sub_target_template,
+};
+use crate::units::UnitRegistry;
 
 /// Reserved prefix used to mint the synthetic `Type::TypeParam` placeholder
 /// for an `auto:` / `auto(free):` type-argument slot (see the two
@@ -25,320 +68,6 @@ use std::collections::HashSet;
 /// `AutoTypeParamReservedPrefix` diagnostic) so the namespaces stay disjoint.
 pub(crate) const AUTO_TYPE_PARAM_PLACEHOLDER_PREFIX: &str = "__auto_";
 
-/// Shared reference to entity definition fields (used by both StructureDef and OccurrenceDef).
-pub(crate) struct EntityDefRef<'a> {
-    pub(crate) name: &'a str,
-    /// Documentation comment from the source `///` lines preceding the declaration.
-    /// Mirrors `StructureDef::doc` / `OccurrenceDef::doc` and is forwarded to
-    /// `TopologyTemplate::doc` by `compile_entity`.
-    pub(crate) doc: Option<String>,
-    pub(crate) is_pub: bool,
-    pub(crate) type_params: &'a [reify_ast::TypeParamDecl],
-    pub(crate) trait_bounds: &'a [reify_ast::TraitBoundRef],
-    pub(crate) members: &'a [reify_ast::MemberDecl],
-    pub(crate) annotations: &'a [reify_ast::Annotation],
-    pub(crate) pragmas: &'a [reify_ast::Pragma],
-    pub(crate) span: SourceSpan,
-}
-
-impl<'a> From<&'a reify_ast::StructureDef> for EntityDefRef<'a> {
-    fn from(s: &'a reify_ast::StructureDef) -> Self {
-        EntityDefRef {
-            name: &s.name,
-            doc: s.doc.clone(),
-            is_pub: s.is_pub,
-            type_params: &s.type_params,
-            trait_bounds: &s.trait_bounds,
-            members: &s.members,
-            annotations: &s.annotations,
-            pragmas: &s.pragmas,
-            span: s.span,
-        }
-    }
-}
-
-impl<'a> From<&'a reify_ast::OccurrenceDef> for EntityDefRef<'a> {
-    fn from(o: &'a reify_ast::OccurrenceDef) -> Self {
-        EntityDefRef {
-            name: &o.name,
-            doc: o.doc.clone(),
-            is_pub: o.is_pub,
-            type_params: &o.type_params,
-            trait_bounds: &o.trait_bounds,
-            members: &o.members,
-            annotations: &o.annotations,
-            pragmas: &o.pragmas,
-            span: o.span,
-        }
-    }
-}
-
-/// Substitute constraint parameter references in an AST expression.
-///
-/// Every FREE use of a name in `bindings` becomes a clone of the bound
-/// expression, which keeps that expression's own span. Which uses are free is
-/// [`substitute_free_idents`]' single rule set.
-pub(crate) fn substitute_expr(
-    expr: &reify_ast::Expr,
-    bindings: &HashMap<String, reify_ast::Expr>,
-) -> reify_ast::Expr {
-    substitute_free_idents(expr, &|name, _use_span| bindings.get(name).cloned())
-}
-
-/// Clone `expr`, replacing every FREE use of an identifier for which
-/// `replace(name, use_span)` returns `Some`.
-///
-/// The one statement of which uses a binder captures, so every AST-level
-/// substitution shares the same scoping rules:
-///   * a `Lambda`'s params scope over its body;
-///   * a `Quantifier`'s variable scopes over its predicate ONLY — the
-///     collection is compiled in the enclosing scope;
-///   * a `Match` arm's `VariantBind` local binders scope over that arm's body
-///     ONLY — the discriminant and sibling arms sit outside it.
-///
-/// Those are the complete set of name-binding `ExprKind` forms. `Auto { params }`
-/// is not one: its `name = value` entries are call arguments evaluated in the
-/// enclosing scope. Every node other than a replaced use keeps its span.
-pub(crate) fn substitute_free_idents(
-    expr: &reify_ast::Expr,
-    replace: &dyn Fn(&str, SourceSpan) -> Option<reify_ast::Expr>,
-) -> reify_ast::Expr {
-    rewrite_free_idents(expr, replace, &[])
-}
-
-/// [`substitute_free_idents`]' recursion; `bound` holds the names the enclosing
-/// binders have captured at this point.
-fn rewrite_free_idents<'e>(
-    expr: &'e reify_ast::Expr,
-    replace: &dyn Fn(&str, SourceSpan) -> Option<reify_ast::Expr>,
-    bound: &[&'e str],
-) -> reify_ast::Expr {
-    use reify_ast::{Expr, ExprKind, MatchArm, MatchPattern, StringPart};
-
-    let sub = |e: &'e Expr| rewrite_free_idents(e, replace, bound);
-    let sub_box = |e: &'e Expr| Box::new(sub(e));
-    let sub_vec = |es: &'e [Expr]| -> Vec<Expr> { es.iter().map(sub).collect() };
-    let sub_under = |binders: &mut dyn Iterator<Item = &'e str>, e: &'e Expr| {
-        let inner: Vec<&'e str> = bound.iter().copied().chain(binders).collect();
-        rewrite_free_idents(e, replace, &inner)
-    };
-
-    let kind = match &expr.kind {
-        // ── the substitution site ────────────────────────────────────────
-        ExprKind::Ident(name) => {
-            if !bound.contains(&name.as_str())
-                && let Some(replacement) = replace(name, expr.span)
-            {
-                return replacement;
-            }
-            ExprKind::Ident(name.clone())
-        }
-
-        // ── binders ──────────────────────────────────────────────────────
-        ExprKind::Lambda { params, body } => ExprKind::Lambda {
-            params: params.clone(),
-            body: Box::new(sub_under(&mut params.iter().map(|p| p.name.as_str()), body)),
-        },
-        ExprKind::Quantifier {
-            kind,
-            variable,
-            variable_span,
-            collection,
-            predicate,
-        } => ExprKind::Quantifier {
-            kind: *kind,
-            variable: variable.clone(),
-            variable_span: *variable_span,
-            collection: sub_box(collection),
-            predicate: Box::new(sub_under(
-                &mut std::iter::once(variable.as_str()),
-                predicate,
-            )),
-        },
-        ExprKind::Match { discriminant, arms } => ExprKind::Match {
-            discriminant: sub_box(discriminant),
-            arms: arms
-                .iter()
-                .map(|arm| {
-                    let mut arm_binders = arm
-                        .patterns
-                        .iter()
-                        .flat_map(|p| match p {
-                            MatchPattern::VariantBind { binders, .. } => binders.as_slice(),
-                            MatchPattern::Wildcard | MatchPattern::Variant(_) => &[],
-                        })
-                        .map(|(_, local)| local.as_str());
-                    MatchArm {
-                        patterns: arm.patterns.clone(),
-                        body: sub_under(&mut arm_binders, &arm.body),
-                        span: arm.span,
-                    }
-                })
-                .collect(),
-        },
-
-        // ── leaves ───────────────────────────────────────────────────────
-        ExprKind::NumberLiteral { .. }
-        | ExprKind::QuantityLiteral { .. }
-        | ExprKind::StringLiteral(_)
-        | ExprKind::BoolLiteral(_)
-        | ExprKind::EnumAccess { .. }
-        | ExprKind::Undef => expr.kind.clone(),
-
-        // ── structural recursion ─────────────────────────────────────────
-        ExprKind::Auto { free, params } => ExprKind::Auto {
-            free: *free,
-            params: params.iter().map(|(n, v)| (n.clone(), sub(v))).collect(),
-        },
-        ExprKind::BinOp { op, left, right } => ExprKind::BinOp {
-            op: op.clone(),
-            left: sub_box(left),
-            right: sub_box(right),
-        },
-        ExprKind::UnOp { op, operand } => ExprKind::UnOp {
-            op: op.clone(),
-            operand: sub_box(operand),
-        },
-        ExprKind::FunctionCall {
-            name,
-            args,
-            arg_names,
-        } => ExprKind::FunctionCall {
-            name: name.clone(),
-            args: sub_vec(args),
-            arg_names: arg_names.clone(),
-        },
-        ExprKind::MemberAccess { object, member } => ExprKind::MemberAccess {
-            object: sub_box(object),
-            member: member.clone(),
-        },
-        ExprKind::Conditional {
-            condition,
-            then_branch,
-            else_branch,
-        } => ExprKind::Conditional {
-            condition: sub_box(condition),
-            then_branch: sub_box(then_branch),
-            else_branch: sub_box(else_branch),
-        },
-        ExprKind::ListLiteral(items) => ExprKind::ListLiteral(sub_vec(items)),
-        ExprKind::SetLiteral(items) => ExprKind::SetLiteral(sub_vec(items)),
-        ExprKind::MapLiteral(pairs) => {
-            ExprKind::MapLiteral(pairs.iter().map(|(k, v)| (sub(k), sub(v))).collect())
-        }
-        ExprKind::IndexAccess { object, index } => ExprKind::IndexAccess {
-            object: sub_box(object),
-            index: sub_box(index),
-        },
-        ExprKind::AdHocSelector {
-            base,
-            selector,
-            args,
-        } => ExprKind::AdHocSelector {
-            base: sub_box(base),
-            selector: selector.clone(),
-            args: sub_vec(args),
-        },
-        ExprKind::Range {
-            lower,
-            upper,
-            lower_inclusive,
-            upper_inclusive,
-        } => ExprKind::Range {
-            lower: lower.as_deref().map(sub_box),
-            upper: upper.as_deref().map(sub_box),
-            lower_inclusive: *lower_inclusive,
-            upper_inclusive: *upper_inclusive,
-        },
-        ExprKind::QualifiedAccess { qualifier, member } => ExprKind::QualifiedAccess {
-            qualifier: sub_box(qualifier),
-            member: member.clone(),
-        },
-        ExprKind::InstanceQualifiedAccess { object, qualified } => {
-            ExprKind::InstanceQualifiedAccess {
-                object: sub_box(object),
-                qualified: sub_box(qualified),
-            }
-        }
-        ExprKind::TraitMethodCall {
-            object,
-            trait_name,
-            method,
-            args,
-        } => ExprKind::TraitMethodCall {
-            object: sub_box(object),
-            trait_name: trait_name.clone(),
-            method: method.clone(),
-            args: sub_vec(args),
-        },
-        ExprKind::TraitStaticCall {
-            trait_name,
-            method,
-            args,
-        } => ExprKind::TraitStaticCall {
-            trait_name: trait_name.clone(),
-            method: method.clone(),
-            args: sub_vec(args),
-        },
-        ExprKind::VariantConstruct { name, fields } => ExprKind::VariantConstruct {
-            name: name.clone(),
-            fields: fields.iter().map(|(f, v)| (f.clone(), sub(v))).collect(),
-        },
-        ExprKind::InterpolatedString(parts) => ExprKind::InterpolatedString(
-            parts
-                .iter()
-                .map(|part| match part {
-                    StringPart::Literal(text) => StringPart::Literal(text.clone()),
-                    StringPart::Hole(e) => StringPart::Hole(sub_box(e)),
-                })
-                .collect(),
-        ),
-    };
-
-    Expr {
-        kind,
-        span: expr.span,
-    }
-}
-
-/// Compile a single entity definition (structure or occurrence) into a topology template.
-///
-/// # Two-pass compilation
-///
-/// The member list is walked twice:
-///
-/// **Pass 1** (pre-pass, the `known_geometry_lets` loop): registers every
-/// param, let, port, sub-component, and guarded-group name into
-/// `CompilationScope` with a best-effort type, and simultaneously builds the
-/// `known_geometry_lets: HashSet<&str>` accumulator. No expression is compiled
-/// in this pass — only name-to-type bindings are established.
-///
-/// **Pass 2** (main member loop, after the pre-pass): compiles expressions
-/// with the scope already fully populated. Because every name is registered
-/// before any expression is compiled, expressions may reference a param or let
-/// declared *later* in the member list — true forward references within the
-/// entity body. This is behaviourally pinned by
-/// `let_type_disambiguation_tests::unannotated_let_resolves_forward_reference_to_annotated_let`
-/// and `unannotated_let_resolves_forward_reference_to_annotated_param`.
-///
-/// # Ordering caveat: `known_geometry_lets`
-///
-/// Unlike scope name resolution (order-free by design), the
-/// `known_geometry_lets` accumulator is built **incrementally** during pass 1.
-/// When a let's value expression is an `Ident`, `is_geometry_let` can only
-/// classify it as a geometry let if the aliased name is already in the set at
-/// the moment that member is visited. An alias that appears before its referent
-/// in member order is therefore **not** classified as a geometry let, even
-/// though the referent will be inserted shortly after. This conservative
-/// behaviour is intentional and is pinned by
-/// `let_scope_tests::cyclic_ident_alias_does_not_crash`, whose inline comment
-/// notes "the forward-pass incremental set never adds either to
-/// known_geometry_lets". Forward alias chains that are ordered correctly
-/// (referent before alias) do propagate transitively.
-///
-/// Guarded groups follow the same two-pass + incremental-classification pattern
-/// via `register_guarded_names` and `compile_guarded_members` (guards.rs).
-///
 /// Emit the duplicate-match-arm-cluster diagnostic.
 ///
 /// Shared by the pre-pass (when the first cluster with this name was suppressed by an
@@ -454,8 +183,11 @@ fn check_param_default_type(
     diagnostics.push(
         Diagnostic::error(format!(
             "parameter '{}' declared `{}` but its initializer evaluates to `{}`; \
-             declared type and initializer dimension must agree",
-            name, declared, default.result_type
+             declared type and initializer dimension must agree{}",
+            name,
+            declared.diagnostic_label(),
+            default.result_type.diagnostic_label(),
+            energy_torque_hint(declared, &default.result_type).unwrap_or_default()
         ))
         .with_code(DiagnosticCode::ParamDefaultTypeMismatch)
         .with_label(DiagnosticLabel::new(
@@ -464,6 +196,26 @@ fn check_param_default_type(
         )),
     );
     true
+}
+
+const ENERGY_AT_TORQUE_HINT: &str = "; torque in Reify carries an angle divisor — write \
+     `5N*m/rad` or `5Nm`, not `5N*m` (which is Energy)";
+const TORQUE_AT_ENERGY_HINT: &str = "; `N*m/rad` is Torque; an energy is `N*m` (or `J`)";
+
+/// The teaching suffix for a declared-vs-initializer mismatch between Torque and
+/// Energy, whose vectors differ only by Torque's angle divisor.
+fn energy_torque_hint(declared: &Type, found: &Type) -> Option<&'static str> {
+    let dimensions = match (declared, found) {
+        (Type::Scalar { dimension: d }, Type::Scalar { dimension: f }) => (*d, *f),
+        _ => return None,
+    };
+    if dimensions == (DimensionVector::TORQUE, DimensionVector::ENERGY) {
+        Some(ENERGY_AT_TORQUE_HINT)
+    } else if dimensions == (DimensionVector::ENERGY, DimensionVector::TORQUE) {
+        Some(TORQUE_AT_ENERGY_HINT)
+    } else {
+        None
+    }
 }
 
 /// Cross-check a structure `let` binding's declared type against its initializer's
@@ -525,8 +277,11 @@ fn check_let_annotation_type(
         diagnostics.push(
             Diagnostic::error(format!(
                 "let binding '{}' declared `{}` but its initializer evaluates to `{}`; \
-                 declared type and initializer type must agree",
-                name, declared, rhs.result_type
+                 declared type and initializer type must agree{}",
+                name,
+                declared.diagnostic_label(),
+                rhs.result_type.diagnostic_label(),
+                energy_torque_hint(declared, &rhs.result_type).unwrap_or_default()
             ))
             .with_code(DiagnosticCode::LetAnnotationTypeMismatch)
             .with_label(DiagnosticLabel::new(
@@ -764,31 +519,279 @@ fn dimension_display_name(dim: DimensionVector) -> String {
     }
 }
 
-/// # Shadowing
+/// The resolvers a top-level `param` annotation is tried against, in order:
+/// builtin / alias / structure / trait / enum names, then the structure's
+/// associated-type names, then qualified associated types.
+struct ParamTypeResolver<'a> {
+    /// The module's names with the structure's type parameters in scope.
+    rctx: ResolutionCtx<'a>,
+    assoc_type_scope: &'a HashMap<String, Type>,
+    declared_assoc_names: &'a HashSet<String>,
+    entity_template_registry: &'a HashMap<String, &'a TopologyTemplate>,
+    trait_registry: &'a HashMap<String, &'a CompiledTrait>,
+}
+
+impl ParamTypeResolver<'_> {
+    /// The type of a top-level `param`. An unresolvable annotation is reported
+    /// once and poisoned to `Type::Error` (task #4645).
+    fn resolve(&self, param: &reify_ast::ParamDecl, diagnostics: &mut Vec<Diagnostic>) -> Type {
+        let Some(type_expr) = &param.type_expr else {
+            // Infer type from default expression if available.
+            // ds-sentinel:allow: language default — this branch has no preceding
+            // error push; the param has no explicit type annotation and is
+            // inferred from its default expression, so dimensionless is correct.
+            return Type::dimensionless_scalar();
+        };
+        // An enum, bare or applied, resolves here too: the applied form through
+        // the shared resolver's applied-enum arm, the bare form through the
+        // context's enum fallback (task 9358 α₁).
+        if let Some(t) = resolve_type_expr(type_expr, &self.rctx, diagnostics) {
+            return t;
+        }
+        // Assoc-type name fallback (task 3973 ιγ): for a bare Named type that
+        // didn't resolve as a builtin / alias / structure / trait, check the
+        // pre-built assoc-type scope before emitting UnresolvedType.
+        // QualifiedAssoc (`Beam::Material`) stays None here — that is task ιₑ,
+        // not this gate.
+        if let reify_ast::TypeExprKind::Named { name, type_args } = &type_expr.kind
+            && type_args.is_empty()
+            && let Some(ty) =
+                resolve_assoc_type_name(name, self.assoc_type_scope, self.declared_assoc_names)
+        {
+            return ty;
+        }
+        if let reify_ast::TypeExprKind::QualifiedAssoc {
+            base,
+            trait_name,
+            member,
+        } = &type_expr.kind
+        {
+            // Qualified associated-type access (`Beam::Material` /
+            // `Beam::(Trait::Material)`), task 3974 ιₑ. The generic resolver
+            // lacks the cross-structure registries, so resolve here where
+            // `entity_template_registry` + `trait_registry` are in scope. The
+            // helper owns its own diagnostics (anti-cascade — no second
+            // UnresolvedType).
+            //
+            // Poison policy mirrors the bare-name fallback above:
+            // `Some(Type::Error)` is the declared-but-unbound poison sentinel
+            // (root cause already reported at the producer) and is returned
+            // unchanged to suppress a type-mismatch cascade; `None` is a
+            // genuine error the helper already diagnosed, poisoned to
+            // `Type::Error` to engage the anti-cascade guards (task #4645).
+            //
+            // SCOPE (task 3974 ιₑ): qualified-assoc resolution is wired into
+            // `param` type-annotation position ONLY. Other type-expr positions
+            // (field types, fn/return annotations, `let` bindings) still fall
+            // through to the generic resolver's `UnresolvedType`. Extending
+            // them is a trivial follow-up that reuses this same
+            // `resolve_qualified_assoc_type` helper (see plan.json "Scope":
+            // let/field/conformance-checker sites).
+            return resolve_qualified_assoc_type(
+                base,
+                trait_name.as_deref(),
+                member,
+                type_expr.span,
+                self.entity_template_registry,
+                self.trait_registry,
+                &self.rctx,
+                diagnostics,
+            )
+            .unwrap_or(Type::Error);
+        }
+        diagnostics.push(
+            Diagnostic::error(format!("unresolved type: {}", type_expr))
+                .with_code(DiagnosticCode::UnresolvedType)
+                .with_label(DiagnosticLabel::new(type_expr.span, "unknown type name")),
+        );
+        Type::Error // unknown name: poison sentinel (task #4645)
+    }
+}
+
+/// Resolve the type of every top-level and guarded `param` of `members`, in
+/// member order, descending into guarded `members` then `else_members` at any
+/// depth. A top-level param resolves through `resolver`; a guarded one through
+/// [`resolve_guarded_param_type`], as pass 1 and `register_guarded_names`
+/// resolved them before. Each type is keyed by its param's `&MemberDecl`.
+fn resolve_param_types<'a>(
+    members: &'a [reify_ast::MemberDecl],
+    resolver: &ParamTypeResolver<'_>,
+    diagnostics: &mut Vec<Diagnostic>,
+) -> ResolvedParamTypes<'a> {
+    fn resolve_guarded<'a>(
+        members: &'a [reify_ast::MemberDecl],
+        resolver: &ParamTypeResolver<'_>,
+        diagnostics: &mut Vec<Diagnostic>,
+        types: &mut ResolvedParamTypes<'a>,
+    ) {
+        for member in members {
+            match member {
+                reify_ast::MemberDecl::Param(param) => {
+                    let ty = resolve_guarded_param_type(param, &resolver.rctx, diagnostics);
+                    types.insert(member, ty);
+                }
+                reify_ast::MemberDecl::GuardedGroup(g) => {
+                    resolve_guarded(&g.members, resolver, diagnostics, types);
+                    resolve_guarded(&g.else_members, resolver, diagnostics, types);
+                }
+                _ => {}
+            }
+        }
+    }
+
+    let mut types = ResolvedParamTypes::default();
+    for member in members {
+        match member {
+            reify_ast::MemberDecl::Param(param) => {
+                types.insert(member, resolver.resolve(param, diagnostics));
+            }
+            reify_ast::MemberDecl::GuardedGroup(g) => {
+                resolve_guarded(&g.members, resolver, diagnostics, &mut types);
+                resolve_guarded(&g.else_members, resolver, diagnostics, &mut types);
+            }
+            _ => {}
+        }
+    }
+    types
+}
+
+/// A top-level ordinary let's value, compiled as pass 2 lowers it, with its
+/// resolved annotation.
 ///
-/// `CompilationScope::register` (`scope.rs`) uses `HashMap::insert`, so a
-/// later same-named registration overwrites the earlier entry. `known_geometry_lets`
-/// being a `HashSet` follows the same idempotent-add convention (a name that is
-/// already geometry stays geometry; duplicate registration is harmless).
+/// The annotation is resolved into a THROWAWAY sink (β #4702; PRD §10.4
+/// throwaway-sink rationale): only an annotation that resolves engages the
+/// expected-type channel, and an unresolvable one falls back to `None`, the
+/// unannotated behaviour. A bare `none` under an `Option<T>` annotation is
+/// then re-typed to it. Pass 2 runs the annotation-vs-initializer check
+/// (#4705, `check_let_annotation_type`) on the returned annotation.
 ///
-/// The separate shadow rule for the `functions: &[CompiledFunction]` parameter
-/// — user functions first, prelude appended without duplicates — is applied
-/// upstream by `merge_prelude_functions` (`lib.rs`). `is_geometry_let` queries
-/// `functions` via `.iter().any(…)` and is therefore order-independent with
-/// respect to that slice.
+/// The one home of how a top-level let's value type is computed: pass 2 calls
+/// it with its real sink, and `register_selector_let_types` pre-types forward
+/// selector aliases through it with a throwaway one, so the two agree.
+fn compile_let_value(
+    let_decl: &reify_ast::LetDecl,
+    scope: &CompilationScope<'_>,
+    enum_defs: &crate::type_resolution::EnumTable,
+    functions: &[CompiledFunction],
+    rctx: &ResolutionCtx,
+    diagnostics: &mut Vec<Diagnostic>,
+) -> (Option<Type>, CompiledExpr) {
+    let expected_ty: Option<Type> = let_decl
+        .type_expr
+        .as_ref()
+        .and_then(|te| resolve_type_expr(te, rctx, &mut Vec::new()));
+    let mut compiled_expr = compile_expr_with_expected(
+        &let_decl.value,
+        scope,
+        enum_defs,
+        functions,
+        diagnostics,
+        expected_ty.as_ref(),
+    );
+    fixup_option_none_for_let(
+        &mut compiled_expr,
+        let_decl.type_expr.as_ref(),
+        rctx,
+        diagnostics,
+    );
+    (expected_ty, compiled_expr)
+}
+
+/// Register every top-level selector let at its selector type before pass 2,
+/// so a let compiled ahead of the selector it aliases still sees a selector.
+///
+/// Pass 1 registers a selector let at a dimensionless placeholder, and pass 2
+/// types each let as it compiles it, in member order: without this step
+/// `let s = t; let t = faces(b)` would type `s` from `t`'s placeholder (PRD
+/// compiler-declaration-passes §6 B1b). `type_of` compiles a let's value as
+/// pass 2 does, through [`compile_let_value`] into a throwaway diagnostics
+/// sink, so pass 2 still reports each diagnostic once. Each round settles at least one more link of an alias
+/// chain, so one round per selector let reaches the fixpoint.
+fn register_selector_let_types(
+    members: &[reify_ast::MemberDecl],
+    kinds: &MemberKinds<'_>,
+    scope: &mut CompilationScope<'_>,
+    type_of: impl Fn(&reify_ast::LetDecl, &CompilationScope<'_>) -> Type,
+) {
+    let selector_lets: Vec<&reify_ast::LetDecl> = members
+        .iter()
+        .filter_map(|member| match member {
+            reify_ast::MemberDecl::Let(let_decl) => match kinds.kind(member) {
+                LetKind::Selector => Some(let_decl),
+                LetKind::Geometry
+                | LetKind::GeometryList(_)
+                | LetKind::RejectedGeometryList(_)
+                | LetKind::CrossSubGeometryAlias
+                | LetKind::Value => None,
+            },
+            _ => None,
+        })
+        .collect();
+    for _ in 0..selector_lets.len() {
+        let mut changed = false;
+        for let_decl in &selector_lets {
+            let ty = type_of(let_decl, scope);
+            let is_selector = matches!(ty, Type::Selector(_) | Type::AnySelector);
+            if is_selector && scope.resolve(&let_decl.name).map(|(_, t)| t) != Some(&ty) {
+                scope.register(&let_decl.name, ty);
+                changed = true;
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+}
+
+/// The one-name assignments of a sub's braces, as `(name, value)`, in source
+/// order. An assignment written by path (`leaf.t = auto`) is skipped here: the
+/// module pre-pass `compile_builder::assignment_path_check` refuses it.
+fn one_name_assignments(
+    assignments: &[(reify_ast::AssignmentPath, reify_ast::Expr)],
+) -> impl Iterator<Item = (&str, &reify_ast::Expr)> {
+    assignments
+        .iter()
+        .filter_map(|(path, value)| Some((path.as_name()?.name.as_str(), value)))
+}
+
+/// Compile a single entity definition (structure or occurrence) into a topology template.
+///
+/// # Member kinds, then three passes
+///
+/// Every param type is resolved first. Then `let_kind::classify_members`
+/// decides what each let and param occurrence denotes (geometry, selector,
+/// geometry list, …) once, order-free, so an alias declared before its
+/// referent classifies as the backward alias does (let_kind.rs; PRD
+/// docs/prds/v0_6/compiler-declaration-passes.md §4 D1). Every pass reads that
+/// table; none re-derives a kind.
+///
+/// **Pass 1** registers every member name in `CompilationScope` with a
+/// best-effort type and compiles no expression. After it, the table's one
+/// refinement (`MemberKinds::refine_cross_sub_aliases`) reads the subs it
+/// registered.
+///
+/// **Pass 2** compiles value cells, constraints and guarded groups with the
+/// scope already populated, so an expression may name a param or let declared
+/// later (pinned by
+/// `let_type_disambiguation_tests::unannotated_let_resolves_forward_reference_to_annotated_let`
+/// and `unannotated_let_resolves_forward_reference_to_annotated_param`).
+///
+/// **Pass 3** emits the geometry realizations.
+///
+/// A later same-named `CompilationScope::register` overwrites the earlier
+/// entry. The user-before-prelude shadowing of `functions` is applied upstream
+/// by `merge_prelude_functions` (`lib.rs`).
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn compile_entity(
     structure: &EntityDefRef<'_>,
     entity_kind: EntityKind,
-    enum_defs: &[reify_ir::EnumDef],
+    enum_defs: &crate::type_resolution::EnumTable,
     calls: crate::call_table::CallTable<'_>,
     trait_registry: &HashMap<String, &CompiledTrait>,
-    structure_names: &HashSet<String>,
-    trait_names: &HashSet<String>,
-    field_registry: &HashMap<String, &CompiledField>,
+    rctx: &ResolutionCtx,
+    field_registry: &HashMap<&str, &CompiledField>,
     constraint_def_registry: &HashMap<String, &CompiledConstraintDef>,
     unit_registry: &UnitRegistry,
-    alias_registry: &TypeAliasRegistry,
     // task 4497 (ambient-default-material B): file-level ambient-default table,
     // passed to `check_trait_conformance` so a top-level structure's unfilled
     // `Param(StructureRef(T))` members are injected from file scope (DD6).
@@ -885,15 +888,10 @@ pub(crate) fn compile_entity(
         .iter()
         .flat_map(|tp| tp.bounds.iter().map(|b| b.as_str()))
         .collect();
-    let contracts = crate::trait_contracts::TraitContracts::build(
-        trait_registry,
-        crate::trait_contracts::ResolutionNames {
-            aliases: alias_registry,
-            structures: structure_names,
-            traits: trait_names,
-        },
-        |trait_name| bound_trait_names.contains(trait_name),
-    );
+    let contracts =
+        crate::trait_contracts::TraitContracts::build(trait_registry, rctx, |trait_name| {
+            bound_trait_names.contains(trait_name)
+        });
     contracts.apply(
         &mut scope,
         structure
@@ -929,6 +927,8 @@ pub(crate) fn compile_entity(
         .iter()
         .map(|tp| tp.name.clone())
         .collect();
+    // The module's names with this structure's type parameters in scope.
+    let entity_ctx = rctx.with_plain_type_params(&type_param_names);
 
     // Reject user-declared type-params whose name collides with the
     // `__auto_` synthetic-placeholder prefix. The placeholder lives in the
@@ -960,16 +960,13 @@ pub(crate) fn compile_entity(
     }
 
     // Register field names into the scope so expressions can reference fields
-    // (e.g., `sample(my_field, point)`). Fields use the FIELD_ENTITY_PREFIX.
+    // (e.g., `sample(my_field, point)`), each as `CompiledField::scope_binding`
+    // gives it (the FIELD_ENTITY_PREFIX id).
     for (field_name, field) in field_registry {
-        let field_id = ValueCellId::new(FIELD_ENTITY_PREFIX, field_name);
-        let field_type = Type::Field {
-            domain: Box::new(field.domain_type.clone()),
-            codomain: Box::new(field.codomain_type.clone()),
-        };
+        let (field_id, field_type) = field.scope_binding();
         scope
             .names
-            .insert(field_name.clone(), (field_id, field_type, None));
+            .insert(field_name.to_string(), (field_id, field_type, None));
     }
 
     // First pass: register all param and let names (and ports, subs, guarded
@@ -977,44 +974,9 @@ pub(crate) fn compile_entity(
     // entity body, regardless of declaration order (true forward references).
     // Types are resolved here as well so the scope entries are usable in pass 2.
     //
-    // `known_geometry_lets` tracks which let names resolve to geometry (either a
-    // direct geometry function call or an Ident alias to an already-known geometry
-    // let). It is built incrementally — each Let is classified using only the
-    // names already in the set at that point in the walk. An Ident alias that
-    // appears *before* its referent is therefore not classified as geometry, even
-    // though the referent will be inserted on the next visit. This ordering
-    // constraint is the dual of the forward-reference freedom enjoyed by pass 2:
-    // scope name resolution is order-free (whole-pass pre-registration), while
-    // geometry-let classification is order-sensitive (incremental accumulation).
-    // Pinned by `let_scope_tests::cyclic_ident_alias_does_not_crash`.
-    let mut known_geometry_lets: HashSet<&str> = HashSet::new();
-    // Parallel to `known_geometry_lets`: tracks which let names resolve to a
-    // selector expression (direct ctor / composition of already-known selectors).
-    // Populated incrementally in the Let arm's else branch (when is_selector_expr
-    // is true) so that subsequent selector-let ident references are recognised by
-    // is_selector_expr's Ident arm. Threaded into every is_geometry_let call
-    // and into register_guarded_names. (task 4527)
-    let mut known_selector_lets: HashSet<&str> = HashSet::new();
-    // Parallel to `known_geometry_lets`: tracks which let names are geometry-LIST
-    // lets — `[<geom>, ...]` or `generate(<int literal>, |i| <geom>)`. Each such
-    // let lowers to N sibling `RealizationDecl`s (one per element) that eval
-    // regroups into a single `Value::List` cell. Disjoint from
-    // `known_geometry_lets` by construction: `classify_geometry_list_let` only
-    // accepts shapes that `is_geometry_let` rejects, and the Let arm tries
-    // geometry-let FIRST. (task #5385)
-    //
-    // MEMBERSHIP ONLY — deliberately not a name→count map (review esc-5385-6).
-    // The element COUNT has exactly one source of truth,
-    // `scope.geometry_list_elements[name].len()`, which is what both the
-    // `"{list}#{k}"` name minting and the realization-emission loop below read.
-    // A second count here could drift from the elements actually emitted and
-    // silently desynchronise `geometry_realization_names` from `named_steps`.
-    let mut known_geometry_list_lets: HashSet<&str> = HashSet::new();
-    // Lets that plainly intend geometry-in-a-collection but cannot be statically
-    // unrolled (non-literal `generate` count, mixed-kind list literal). The Error
-    // is emitted once, here in pass 1; the name is recorded so pass 2 and the
-    // realization-emission loop both skip it and no cascade follows. (task #5385)
-    let mut rejected_geometry_list_lets: HashSet<&str> = HashSet::new();
+    // What each let/param DENOTES (geometry, selector, geometry list, …) is not
+    // decided here: it was classified once, order-free, before this pass
+    // (`kinds`, from `let_kind::classify_members`), and every pass reads it.
     // Tracks cluster logical names already registered in this pre-pass so that a
     // second MatchArmDeclGroup with the same logical name is skipped wholesale.
     // Mirrors the dup-cluster check in compile_match_arm_decl_group (entity.rs:2038)
@@ -1056,7 +1018,7 @@ pub(crate) fn compile_entity(
     // Build the assoc-type scope BEFORE the first pass so that `param mass :
     // Material` can resolve `Material` to the bound concrete type.  Member TYPE
     // annotations resolve in the first pass (the `Param` arm calls
-    // `resolve_type_expr_with_aliases` at line 662); the authoritative
+    // `resolve_type_expr` at line 662); the authoritative
     // conformance table (`TopologyTemplate.assoc_types`) is populated only at
     // entity.rs:1109 — AFTER the first pass.  Recomputing the scope early from
     // two sources avoids reordering conformance before the first pass (which
@@ -1078,7 +1040,6 @@ pub(crate) fn compile_entity(
     // step-6: populated below after the own-binding walk
     let mut declared_assoc_names: HashSet<String> = HashSet::new();
     {
-        let empty_params: HashSet<String> = HashSet::new();
         // Throwaway sink: authoritative diagnostics for bad RHS types are
         // emitted by the conformance call at entity.rs:1109.
         let mut sink: Vec<Diagnostic> = Vec::new();
@@ -1087,15 +1048,7 @@ pub(crate) fn compile_entity(
             if let reify_ast::MemberDecl::AssociatedType(at) = m
                 && let Some(type_expr) = &at.default_type
             {
-                let ty = resolve_type_expr_with_aliases(
-                    type_expr,
-                    &empty_params,
-                    alias_registry,
-                    &mut sink,
-                    structure_names,
-                    trait_names,
-                )
-                .unwrap_or(Type::Error);
+                let ty = resolve_type_expr(type_expr, rctx, &mut sink).unwrap_or(Type::Error);
                 assoc_type_scope.insert(at.name.clone(), ty);
             }
         }
@@ -1134,151 +1087,55 @@ pub(crate) fn compile_entity(
     }
     // ─────────────────────────────────────────────────────────────────────────
 
-    // Install the enums the module may name as the ambient fallback for type
-    // resolution of this structure's members (task 2998), so an enum may appear as an inner
+    // The enums the module may name are the enum fallback for type resolution
+    // of this structure's members (task 2998), so an enum may appear as an inner
     // type arg of a parameterized builtin in a `param` type — e.g.
     // `target_quantity_of_interest : Option<QoIDescriptor>` in std.solver.elastic.
     // Bare enum params (e.g. `element_order : ElementOrder`) resolve through the
-    // same scope, which also holds a bare generic enum to R2(b)/R3.
-    // Dropped at end of this function.
-    let _enum_scope = crate::type_resolution::EnumNameScope::new(enum_defs);
+    // same fallback, which also holds a bare generic enum to R2(b)/R3.
+    // Everything from here to the end of this function resolves under it:
+    // `rctx` and `entity_ctx` are shadowed by the derived contexts.
+    let enum_fallback = crate::type_resolution::EnumFallback::of(enum_defs);
+    let rctx = &rctx.with_enum_fallback(&enum_fallback);
+    let entity_ctx = entity_ctx.with_enum_fallback(&enum_fallback);
+
+    // Every param type resolves BEFORE pass 1, top-level and guarded alike: the
+    // let classifier takes them as input (a geometry param can be typed through
+    // an alias or associated type), and the classifier runs before pass 1
+    // registers any name. Their diagnostics are emitted here, in member order.
+    let param_types = resolve_param_types(
+        structure.members,
+        &ParamTypeResolver {
+            rctx: entity_ctx,
+            assoc_type_scope: &assoc_type_scope,
+            declared_assoc_names: &declared_assoc_names,
+            entity_template_registry: &entity_template_registry,
+            trait_registry,
+        },
+        diagnostics,
+    );
+    // Each let/param occurrence classified once, order-free (PRD
+    // compiler-declaration-passes §4 D1). Refined once more after pass 1.
+    let mut kinds = classify_members(structure.members, functions, &param_types);
 
     for member in structure.members {
         match member {
             reify_ast::MemberDecl::Param(param) => {
-                let ty =
-                    if let Some(type_expr) = &param.type_expr {
-                        match resolve_type_expr_with_aliases(
-                            type_expr,
-                            &type_param_names,
-                            alias_registry,
-                            diagnostics,
-                            structure_names,
-                            trait_names,
-                        ) {
-                            Some(t) => t,
-                            None => {
-                                // Check if it's an enum type defined in the same module or prelude.
-                                // Generic enums (non-empty type_params) given args → Type::Applied;
-                                // non-generic enums given args → existing rejection diagnostic.
-                                if let reify_ast::TypeExprKind::Named { name, type_args } =
-                                    &type_expr.kind
-                                    && let Some(t) = resolve_enum_type_with_args(
-                                        name,
-                                        type_args,
-                                        enum_defs,
-                                        &type_param_names,
-                                        alias_registry,
-                                        diagnostics,
-                                        structure_names,
-                                        trait_names,
-                                        type_expr.span,
-                                    )
-                                {
-                                    t
-                                } else {
-                                    // Assoc-type name fallback (task 3973 ιγ): for a
-                                    // bare Named type that didn't resolve as a builtin /
-                                    // alias / structure / trait, check the pre-built
-                                    // assoc-type scope before emitting UnresolvedType.
-                                    // QualifiedAssoc (`Beam::Material`) stays None here —
-                                    // that is task ιₑ, not this gate.
-                                    if let reify_ast::TypeExprKind::Named { name, type_args } =
-                                        &type_expr.kind
-                                        && type_args.is_empty()
-                                        && let Some(ty) = resolve_assoc_type_name(
-                                            name,
-                                            &assoc_type_scope,
-                                            &declared_assoc_names,
-                                        )
-                                    {
-                                        ty
-                                    } else if let reify_ast::TypeExprKind::QualifiedAssoc {
-                                        base,
-                                        trait_name,
-                                        member,
-                                    } = &type_expr.kind
-                                    {
-                                        // Qualified associated-type access (`Beam::Material` /
-                                        // `Beam::(Trait::Material)`), task 3974 ιₑ. The generic
-                                        // resolver lacks the cross-structure registries, so
-                                        // resolve here where `entity_template_registry` +
-                                        // `trait_registry` are in scope. The helper owns its own
-                                        // diagnostics (anti-cascade — no second UnresolvedType).
-                                        //
-                                        // Poison policy mirrors the bare-name fallback above:
-                                        // `Some(Type::Error)` is the declared-but-unbound poison
-                                        // sentinel (root cause already reported at the producer)
-                                        // and flows through `Some(t) => t` unchanged to suppress a
-                                        // type-mismatch cascade; `None` is a genuine error the
-                                        // helper already diagnosed, poisoned to `Type::Error` to
-                                        // engage the anti-cascade guards (task #4645).
-                                        //
-                                        // SCOPE (task 3974 ιₑ): qualified-assoc resolution is wired
-                                        // into `param` type-annotation position ONLY. Other type-expr
-                                        // positions (field types, fn/return annotations, `let`
-                                        // bindings) still fall through to the generic resolver's
-                                        // `UnresolvedType`. Extending them is a trivial follow-up
-                                        // that reuses this same `resolve_qualified_assoc_type` helper
-                                        // (see plan.json "Scope": let/field/conformance-checker sites).
-                                        match resolve_qualified_assoc_type(
-                                            base,
-                                            trait_name.as_deref(),
-                                            member,
-                                            type_expr.span,
-                                            &entity_template_registry,
-                                            trait_registry,
-                                            &type_param_names,
-                                            diagnostics,
-                                        ) {
-                                            Some(t) => t,
-                                            None => Type::Error,
-                                        }
-                                    } else {
-                                        diagnostics.push(
-                                            Diagnostic::error(format!(
-                                                "unresolved type: {}",
-                                                type_expr
-                                            ))
-                                            .with_code(DiagnosticCode::UnresolvedType)
-                                            .with_label(DiagnosticLabel::new(
-                                                type_expr.span,
-                                                "unknown type name",
-                                            )),
-                                        );
-                                        Type::Error // unknown name: poison sentinel (task #4645)
-                                    }
-                                }
-                            }
-                        }
-                    } else {
-                        // Infer type from default expression if available.
-                        // ds-sentinel:allow: language default — this else-branch has no preceding
-                        // error push; the param has no explicit type annotation and is
-                        // inferred from its default expression, so dimensionless is correct.
-                        Type::dimensionless_scalar()
-                    };
-                // Solid-typed params with a geometry-call default are treated
-                // symmetrically to geometry lets: register as Type::Geometry,
-                // mark scope as having geometry, and track in known_geometry_lets
-                // so subsequent members can reference this param as a geometry source.
-                // (is_solid_geometry_param inlined here — retired in GHR-γ, task 3605)
-                if ty == Type::Geometry
-                    && param
-                        .default
-                        .as_ref()
-                        .map(|e| {
-                            is_geometry_let(
-                                e,
-                                functions,
-                                &known_geometry_lets,
-                                &known_selector_lets,
-                            )
-                        })
-                        .unwrap_or(false)
-                {
-                    scope.has_geometry = true;
-                    known_geometry_lets.insert(param.name.as_str());
+                // `resolve_param_types` resolves every top-level param, so a
+                // miss is a compiler bug: reported loudly, poisoned to Error.
+                let ty = param_types.get(member).cloned().unwrap_or_else(|| {
+                    emit_ice_unresolved(UnresolvedKind::Name, &param.name, param.span, diagnostics)
+                });
+                // A Solid-typed param with a geometry default is a geometry
+                // source like a geometry let: it marks the scope as having
+                // geometry and realizes in pass 3.
+                match kinds.kind(member) {
+                    LetKind::Geometry => scope.has_geometry = true,
+                    LetKind::Selector
+                    | LetKind::GeometryList(_)
+                    | LetKind::RejectedGeometryList(_)
+                    | LetKind::CrossSubGeometryAlias
+                    | LetKind::Value => {}
                 }
                 scope.register(&param.name, ty);
                 outside_decl_spans
@@ -1298,90 +1155,68 @@ pub(crate) fn compile_entity(
                 }
             }
             reify_ast::MemberDecl::Let(let_decl) => {
-                // For lets, we need to infer the type from the expression.
-                // Geometry lets produce realizations (not value cells) but still
-                // need to be registered in scope so subsequent lets can reference them.
-                if is_geometry_let(
-                    &let_decl.value,
-                    functions,
-                    &known_geometry_lets,
-                    &known_selector_lets,
-                ) {
-                    scope.has_geometry = true;
-                    scope.register(&let_decl.name, Type::Geometry);
-                    known_geometry_lets.insert(let_decl.name.as_str());
-                } else if let Some(shape) = classify_geometry_list_let(
-                    &let_decl.value,
-                    functions,
-                    &known_geometry_lets,
-                    &known_selector_lets,
-                ) {
-                    // Geometry-LIST let (task #5385). Classified AFTER the
-                    // geometry-let branch so the two stay disjoint, and
-                    // registered as `List<Geometry>` rather than the
-                    // `List<Real>` the ordinary list-helper return-type ladder
-                    // would infer from the (deliberately mis-typed) geometry
-                    // constructor call in the body.
-                    scope.has_geometry = true;
-                    scope.register(&let_decl.name, Type::List(Box::new(Type::Geometry)));
-                    // Unroll ONCE, here, and cache the elements on the scope.
-                    // Three consumers read them — the realization-emission
-                    // loop, `expr.rs`'s `.count` fold, and `union_all`'s list
-                    // expansion — so expanding once keeps them in lockstep AND
-                    // fires the element-cap diagnostic exactly once.
-                    //
-                    // Pass 1 is the right home because the value-cell pass that
-                    // compiles `<list>.count` runs BEFORE the emission loop.
-                    match expand_geometry_list_elements(
-                        &let_decl.value,
-                        &shape,
-                        let_decl.span,
-                        diagnostics,
-                    ) {
-                        Some(elements) => {
+                // Register the let at the type its kind implies, so pass 2 can
+                // reference it whatever the member order.
+                match kinds.kind(member) {
+                    LetKind::Geometry => {
+                        scope.has_geometry = true;
+                        scope.register(&let_decl.name, Type::Geometry);
+                    }
+                    LetKind::GeometryList(shape) => {
+                        // Geometry-LIST let (task #5385), registered as
+                        // `List<Geometry>` rather than the `List<Real>` the
+                        // ordinary list-helper return-type ladder would infer
+                        // from the (deliberately mis-typed) geometry
+                        // constructor call in the body.
+                        scope.has_geometry = true;
+                        scope.register(&let_decl.name, Type::List(Box::new(Type::Geometry)));
+                        // Unroll ONCE, here, and cache the elements on the
+                        // scope. Three consumers read them — the
+                        // realization-emission loop, `expr.rs`'s `.count`
+                        // fold, and `union_all`'s list expansion — so expanding
+                        // once keeps them in lockstep. The element count has
+                        // this one source of truth (review esc-5385-6).
+                        //
+                        // Pass 1 is the right home because the value-cell pass
+                        // that compiles `<list>.count` runs BEFORE the
+                        // emission loop.
+                        if let Some(elements) =
+                            expand_geometry_list_elements(&let_decl.value, shape)
+                        {
                             scope
                                 .geometry_list_elements
                                 .insert(let_decl.name.clone(), std::rc::Rc::new(elements));
-                            known_geometry_list_lets.insert(let_decl.name.as_str());
-                        }
-                        None => {
-                            // Over the element cap — the Error is already
-                            // reported. Route the let out entirely so nothing
-                            // is half-lowered (a cell promising elements no
-                            // realization will ever produce).
-                            rejected_geometry_list_lets.insert(let_decl.name.as_str());
-                            scope.geometry_list_rejected.insert(let_decl.name.clone());
                         }
                     }
-                } else if diagnose_unsupported_geometry_list(
-                    &let_decl.value,
-                    functions,
-                    &known_geometry_lets,
-                    &known_selector_lets,
-                    diagnostics,
-                ) {
-                    // The Error is already reported. Register the name at its
-                    // evident intended type so downstream references type-check
-                    // rather than cascade a second, unrelated diagnostic.
-                    //
-                    // The type registration alone is NOT enough for the
-                    // boolean folds: `resolve_geometry_list_arg` would find
-                    // `List<…>` with no cached elements and report "not a
-                    // geometry list", pointing at the fold instead of at the
-                    // real defect. `geometry_list_rejected` is what actually
-                    // makes the claim above true (review esc-5385-3).
-                    scope.register(&let_decl.name, Type::List(Box::new(Type::Geometry)));
-                    rejected_geometry_list_lets.insert(let_decl.name.as_str());
-                    scope.geometry_list_rejected.insert(let_decl.name.clone());
-                } else {
-                    // We'll register with a placeholder type; the actual type will
-                    // be determined when we compile the expression. For now, use Real.
-                    // We'll update this after the expression is compiled.
-                    scope.register(&let_decl.name, Type::dimensionless_scalar());
-                    // Track selector lets so subsequent is_selector_expr Ident lookups
-                    // can classify compositions of these lets correctly. (task 4527)
-                    if is_selector_expr(&let_decl.value, functions, &known_selector_lets) {
-                        known_selector_lets.insert(let_decl.name.as_str());
+                    LetKind::RejectedGeometryList(rejection) => {
+                        // Report the Error once, here, and route the let out
+                        // entirely so nothing is half-lowered (a cell promising
+                        // elements no realization will ever produce). The name
+                        // is registered at its evident intended type so
+                        // downstream references type-check rather than cascade
+                        // a second, unrelated diagnostic.
+                        //
+                        // The type registration alone is NOT enough for the
+                        // boolean folds: `resolve_geometry_list_arg` would find
+                        // `List<…>` with no cached elements and report "not a
+                        // geometry list", pointing at the fold instead of at
+                        // the real defect. `geometry_list_rejected` is what
+                        // actually makes the claim above true (review
+                        // esc-5385-3).
+                        rejection.push_diagnostic(let_decl.span, diagnostics);
+                        match rejection {
+                            GeometryListRejection::OverCap(_) => scope.has_geometry = true,
+                            GeometryListRejection::NonLiteralCount { .. }
+                            | GeometryListRejection::MixedElements { .. } => {}
+                        }
+                        scope.register(&let_decl.name, Type::List(Box::new(Type::Geometry)));
+                        scope.geometry_list_rejected.insert(let_decl.name.clone());
+                    }
+                    LetKind::Selector | LetKind::CrossSubGeometryAlias | LetKind::Value => {
+                        // We'll register with a placeholder type; the actual
+                        // type will be determined when we compile the
+                        // expression in pass 2.
+                        scope.register(&let_decl.name, Type::dimensionless_scalar());
                     }
                 }
                 outside_decl_spans
@@ -1401,31 +1236,21 @@ pub(crate) fn compile_entity(
                 }
             }
             reify_ast::MemberDecl::GuardedGroup(g) => {
-                // `known_geometry_lets` is intentionally shared across both branches
-                // (consistent with the same pattern in register_guarded_names/guards.rs).
                 register_guarded_names(
                     &g.members,
                     &mut scope,
-                    functions,
+                    &param_types,
+                    &kinds,
+                    &entity_ctx,
                     diagnostics,
-                    &type_param_names,
-                    alias_registry,
-                    structure_names,
-                    trait_names,
-                    &mut known_geometry_lets,
-                    &mut known_selector_lets,
                 );
                 register_guarded_names(
                     &g.else_members,
                     &mut scope,
-                    functions,
+                    &param_types,
+                    &kinds,
+                    &entity_ctx,
                     diagnostics,
-                    &type_param_names,
-                    alias_registry,
-                    structure_names,
-                    trait_names,
-                    &mut known_geometry_lets,
-                    &mut known_selector_lets,
                 );
             }
             reify_ast::MemberDecl::MatchArmDeclGroup(m) => {
@@ -1607,27 +1432,21 @@ pub(crate) fn compile_entity(
                         reify_ast::MemberDecl::Param(param) => {
                             let composite_name = format!("{}.{}", port_decl.name, param.name);
                             let ty = if let Some(type_expr) = &param.type_expr {
-                                resolve_type_expr_with_aliases(
-                                    type_expr,
-                                    &type_param_names,
-                                    alias_registry,
-                                    diagnostics,
-                                    structure_names,
-                                    trait_names,
-                                )
-                                .unwrap_or_else(|| {
-                                    diagnostics.push(
-                                        Diagnostic::error(format!(
-                                            "unresolved type name '{}' in port parameter",
-                                            type_expr
-                                        ))
-                                        .with_code(DiagnosticCode::UnresolvedType)
-                                        .with_label(
-                                            DiagnosticLabel::new(type_expr.span, "unknown type"),
-                                        ),
-                                    );
-                                    Type::Error // unknown name: poison sentinel (task #4645)
-                                })
+                                resolve_type_expr(type_expr, &entity_ctx, diagnostics)
+                                    .unwrap_or_else(|| {
+                                        diagnostics.push(
+                                            Diagnostic::error(format!(
+                                                "unresolved type name '{}' in port parameter",
+                                                type_expr
+                                            ))
+                                            .with_code(DiagnosticCode::UnresolvedType)
+                                            .with_label(DiagnosticLabel::new(
+                                                type_expr.span,
+                                                "unknown type",
+                                            )),
+                                        );
+                                        Type::Error // unknown name: poison sentinel (task #4645)
+                                    })
                             } else {
                                 // ds-sentinel:allow unannotated port param defaults to Real (language default, not an error fallback)
                                 Type::dimensionless_scalar()
@@ -1853,6 +1672,9 @@ pub(crate) fn compile_entity(
             _ => {}
         }
     }
+    // The one refinement of the let kinds: a bare `self.<sub>.<member>`
+    // geometry reference needs the subs pass 1 just registered.
+    kinds.refine_cross_sub_aliases(&scope);
 
     // task 3939 δ (step-12): accumulates the override-or-injected-default
     // assoc-fn table resolved by conformance, stored onto this conformer's
@@ -1868,21 +1690,20 @@ pub(crate) fn compile_entity(
             structure,
             trait_registry,
             prelude.trait_home_enums,
-            structure_names,
-            trait_names,
+            rctx,
             &mut scope,
             &mut value_cells,
             &mut constraints,
             &mut constraint_index,
             enum_defs,
             calls,
-            alias_registry,
             // task 4497: the real file-level ambient-default table threaded from
             // entities_phase. Top-level structures resolve at file scope (DD6 →
             // `purpose = None`); purpose-nested structures pass `Some(name)`
             // for innermost-wins resolution (task 4639).
             ambient,
             purpose,
+            prelude.obligation_provenance,
             diagnostics,
             &mut structure_assoc_fns,
             &mut structure_assoc_types,
@@ -1990,6 +1811,18 @@ pub(crate) fn compile_entity(
     // recently declared, which ζ's conflict attribution flags as primary.
     let mut relations: Vec<CompiledExpr> = Vec::new();
     let mut rejected_param_defaults = RejectedParamDefaults::default();
+    // Typed through the ordinary let path's own `compile_let_value`.
+    register_selector_let_types(structure.members, &kinds, &mut scope, |let_decl, scope| {
+        let (_, compiled_expr) = compile_let_value(
+            let_decl,
+            scope,
+            enum_defs,
+            functions,
+            &entity_ctx,
+            &mut Vec::new(),
+        );
+        compiled_expr.result_type
+    });
     for member in structure.members {
         match member {
             // Member-level `relate {}` enforcement (E_RELATE_EXPECTS_RELATION,
@@ -2139,66 +1972,30 @@ pub(crate) fn compile_entity(
                 // geometry lets from its own guarded-member compilation, unchanged by
                 // this task — a guarded geometry let has no backing realization to
                 // mint against).
-                // A geometry-list let that pass 1 REJECTED emits neither a
-                // value cell nor realizations: its Error is already on the
-                // diagnostics list, and lowering half of it would only add
-                // downstream noise. (task #5385)
-                if rejected_geometry_list_lets.contains(let_decl.name.as_str()) {
-                    continue;
-                }
-
-                // Geometry-LIST let (task #5385): emits a `List<Geometry>`
-                // value cell here, alongside the N sibling `RealizationDecl`s
-                // the emission loop below produces. Exactly the geometry-let
-                // pair-shape above, one level up: the cell's Value is
-                // authoritative only AFTER `post_process_geometry_handle_cells`
-                // regroups those realizations' handles back into a list.
                 //
-                // `cell_type` is set EXPLICITLY, for the same reason the
-                // geometry-let arm sets `Type::Geometry` explicitly — the
-                // general expression compiler types geometry-function calls as
-                // dimensionless scalars, so the inferred type here would be
-                // `List<Real>`. Pass 1 already registered the name as
-                // `List<Geometry>` in scope; do NOT re-register it.
-                if known_geometry_list_lets.contains(let_decl.name.as_str()) {
-                    let id = ValueCellId::new(entity_name, &let_decl.name);
-
-                    let lowered_annotations = lower_annotations(&let_decl.annotations, diagnostics);
-                    validate_annotations(&lowered_annotations, "let", diagnostics);
-                    let solver_hints = extract_solver_hints(&lowered_annotations, diagnostics);
-                    validate_solver_hint_collections(&solver_hints, &scope, functions, diagnostics);
-
-                    let list_geometry = Type::List(Box::new(Type::Geometry));
-                    let compiled_expr = compile_expr_with_expected(
-                        &let_decl.value,
-                        &scope,
-                        enum_defs,
-                        functions,
-                        diagnostics,
-                        Some(&list_geometry),
-                    );
-
-                    value_cells.push(ValueCellDecl {
-                        id,
-                        kind: ValueCellKind::Let,
-                        // Internal-only, matching the geometry-let arm below.
-                        visibility: Visibility::Private,
-                        is_aux: let_decl.is_aux,
-                        cell_type: list_geometry,
-                        default_expr: Some(compiled_expr),
-                        solver_hints,
-                        span: let_decl.span,
-                    });
-
-                    continue;
-                }
-
-                if is_geometry_let(
-                    &let_decl.value,
-                    functions,
-                    &known_geometry_lets,
-                    &known_selector_lets,
-                ) {
+                // A geometry-LIST let (task #5385) emits a `List<Geometry>`
+                // value cell here, alongside the N sibling `RealizationDecl`s
+                // the emission loop below produces: the geometry-let pair-shape
+                // one level up. The cell's Value is authoritative only AFTER
+                // `post_process_geometry_handle_cells` regroups those
+                // realizations' handles back into a list. Its `cell_type` is set
+                // explicitly for the same reason — the inferred type would be
+                // `List<Real>` — and pass 1 already registered the name as
+                // `List<Geometry>`; do NOT re-register it.
+                //
+                // Exhaustive on purpose: a new `LetKind` must decide here
+                // whether it lowers to a geometry cell.
+                let geometry_cell_type = match kinds.kind(member) {
+                    // A geometry-list let that pass 1 REJECTED emits neither a
+                    // value cell nor realizations: its Error is already on the
+                    // diagnostics list, and lowering half of it would only add
+                    // downstream noise. (task #5385)
+                    LetKind::RejectedGeometryList(_) => continue,
+                    LetKind::GeometryList(_) => Some(Type::List(Box::new(Type::Geometry))),
+                    LetKind::Geometry => Some(Type::Geometry),
+                    LetKind::Selector | LetKind::CrossSubGeometryAlias | LetKind::Value => None,
+                };
+                if let Some(cell_type) = geometry_cell_type {
                     let id = ValueCellId::new(entity_name, &let_decl.name);
 
                     let lowered_annotations = lower_annotations(&let_decl.annotations, diagnostics);
@@ -2212,18 +2009,18 @@ pub(crate) fn compile_entity(
                         enum_defs,
                         functions,
                         diagnostics,
-                        Some(&Type::Geometry),
+                        Some(&cell_type),
                     );
 
                     value_cells.push(ValueCellDecl {
                         id,
                         kind: ValueCellKind::Let,
                         // Internal-only design (ratified 2026-07-02): geometry lets
-                        // are not externally addressable today, regardless of
-                        // `let_decl.is_pub`.
+                        // and geometry-list lets are not externally addressable
+                        // today, regardless of `let_decl.is_pub`.
                         visibility: Visibility::Private,
                         is_aux: let_decl.is_aux,
-                        cell_type: Type::Geometry,
+                        cell_type,
                         default_expr: Some(compiled_expr),
                         solver_hints,
                         span: let_decl.span,
@@ -2241,10 +2038,7 @@ pub(crate) fn compile_entity(
                         &let_decl.name,
                         let_decl.type_expr.as_ref(),
                         let_decl.span,
-                        &type_param_names,
-                        alias_registry,
-                        structure_names,
-                        trait_names,
+                        &entity_ctx,
                         diagnostics,
                     ) else {
                         continue;
@@ -2281,36 +2075,15 @@ pub(crate) fn compile_entity(
                     continue;
                 }
 
-                // β (task #4702): resolve the let annotation into a THROWAWAY diagnostics
-                // sink so annotation-resolution errors are NOT surfaced (general let-annotation
-                // enforcement is the §11 follow-up #4705; only a successfully-resolved annotation
-                // engages the expected-type channel — an unresolvable one falls back to None =
-                // today's behaviour, non-regressive). PRD §10.4 throwaway-sink rationale.
-                let expected_ty: Option<Type> = let_decl.type_expr.as_ref().and_then(|te| {
-                    resolve_type_expr_with_aliases(
-                        te,
-                        &type_param_names,
-                        alias_registry,
-                        &mut Vec::new(),
-                        structure_names,
-                        trait_names,
-                    )
-                });
-                let mut compiled_expr = compile_expr_with_expected(
-                    &let_decl.value,
+                // β (task #4702): the annotation's expected type and the
+                // compile live in `compile_let_value`, shared with the
+                // selector pre-typing above.
+                let (expected_ty, compiled_expr) = compile_let_value(
+                    let_decl,
                     &scope,
                     enum_defs,
                     functions,
-                    diagnostics,
-                    expected_ty.as_ref(),
-                );
-                fixup_option_none_for_let(
-                    &mut compiled_expr,
-                    let_decl.type_expr.as_ref(),
-                    &type_param_names,
-                    alias_registry,
-                    structure_names,
-                    trait_names,
+                    &entity_ctx,
                     diagnostics,
                 );
 
@@ -2739,7 +2512,9 @@ pub(crate) fn compile_entity(
                     // distinct spans), but a name repeated within ONE key block is
                     // reported once.
                     let mut reported_absent_keyed: HashSet<&str> = HashSet::new();
-                    for (override_name, override_expr) in &entry.param_overrides {
+                    for (override_name, override_expr) in
+                        one_name_assignments(&entry.param_overrides)
+                    {
                         // Validate the override names a real param on the element
                         // structure before injecting it — mirrors the
                         // `spec_param_overrides` three-case lookup (Case 1/2/3 below).
@@ -2749,12 +2524,12 @@ pub(crate) fn compile_entity(
                         // diagnostic (amend, suggestion 1).
                         match scope.sub_member_types.get(&sub.name) {
                             Some(member_map)
-                                if !member_map.contains_key(override_name.as_str()) =>
+                                if !member_map.contains_key(override_name) =>
                             {
                                 // Case 2: child compiled, member genuinely absent —
                                 // first occurrence per key only. Skip injection (a
                                 // name that maps to no param has no runtime effect).
-                                if reported_absent_keyed.insert(override_name.as_str()) {
+                                if reported_absent_keyed.insert(override_name) {
                                     diagnostics.push(
                                         Diagnostic::error(format!(
                                             "sub `{}` keyed member \"{}\": override for `{}` — no such param in `{}`",
@@ -2779,7 +2554,7 @@ pub(crate) fn compile_entity(
                                     functions,
                                     diagnostics,
                                 );
-                                compiled_overrides.push((override_name.clone(), compiled));
+                                compiled_overrides.push((override_name.to_string(), compiled));
                             }
                         }
                     }
@@ -2835,14 +2610,16 @@ pub(crate) fn compile_entity(
                 //   Case 3 — child compiled, member found: inject the arg.
                 let mut reported_absent_non_auto: HashSet<&str> = HashSet::new();
                 let mut injected_non_auto: HashSet<String> = HashSet::new();
-                for (override_name, override_expr) in &sub.spec_param_overrides {
+                for (override_name, override_expr) in
+                    one_name_assignments(&sub.spec_param_overrides)
+                {
                     // Skip auto / auto(free) entries — handled below by the auto loop.
                     if extract_auto_free(override_expr).is_some() {
                         continue;
                     }
                     // Duplicate body override — first wins; warn and skip subsequent
                     // occurrences (mirrors the auto path's dedup at entity.rs:2170).
-                    if !injected_non_auto.insert(override_name.clone()) {
+                    if !injected_non_auto.insert(override_name.to_string()) {
                         diagnostics.push(
                             Diagnostic::warning(format!(
                                 "sub `{}`: duplicate override for member `{}`; first assignment wins",
@@ -2869,14 +2646,14 @@ pub(crate) fn compile_entity(
                             // O(tree-size) clone — same cost note as constructor args above.
                             pending_bound_checks.push(PendingBoundCheck::TraitArgConformance {
                                 target_name: sub.structure_name.clone(),
-                                arg_name: override_name.clone(),
+                                arg_name: override_name.to_string(),
                                 compiled_arg: compiled_override.clone(),
                                 span: override_expr.span,
                             });
-                            compiled_args.push((override_name.clone(), compiled_override));
+                            compiled_args.push((override_name.to_string(), compiled_override));
                         }
                         Some(member_map) => {
-                            if member_map.contains_key(override_name.as_str()) {
+                            if member_map.contains_key(override_name) {
                                 // Case 3: child compiled, member found — inject.
                                 let compiled_override = compile_expr(
                                     override_expr,
@@ -2888,12 +2665,12 @@ pub(crate) fn compile_entity(
                                 // Conformance check deferred to the post-pass.
                                 pending_bound_checks.push(PendingBoundCheck::TraitArgConformance {
                                     target_name: sub.structure_name.clone(),
-                                    arg_name: override_name.clone(),
+                                    arg_name: override_name.to_string(),
                                     compiled_arg: compiled_override.clone(),
                                     span: override_expr.span,
                                 });
-                                compiled_args.push((override_name.clone(), compiled_override));
-                            } else if reported_absent_non_auto.insert(override_name.as_str()) {
+                                compiled_args.push((override_name.to_string(), compiled_override));
+                            } else if reported_absent_non_auto.insert(override_name) {
                                 // Case 2: member genuinely absent — first occurrence only.
                                 diagnostics.push(
                                     Diagnostic::error(format!(
@@ -3026,7 +2803,9 @@ pub(crate) fn compile_entity(
                 // The `reported_absent` dedup set (task 4123 amendment, suggestion 2) is
                 // hoisted above the paren-form auto-args loop (task 3810/ε) so both auto
                 // loops share one set; it is NOT re-declared here.
-                for (override_name, override_expr) in &sub.spec_param_overrides {
+                for (override_name, override_expr) in
+                    one_name_assignments(&sub.spec_param_overrides)
+                {
                     let Some(free) = extract_auto_free(override_expr) else {
                         continue; // non-auto: already injected into compiled_args above
                     };
@@ -3053,7 +2832,7 @@ pub(crate) fn compile_entity(
                                 parent_entity_name: entity_name.to_string(),
                                 sub_name: sub.name.clone(),
                                 sub_structure_name: sub.structure_name.clone(),
-                                override_member: override_name.clone(),
+                                override_member: override_name.to_string(),
                                 free,
                                 span: override_expr.span,
                             });
@@ -3064,7 +2843,7 @@ pub(crate) fn compile_entity(
                                     // Case 2: child compiled but member genuinely absent.
                                     // First occurrence only — suppress duplicates from a body
                                     // like `{ nope = auto\n nope = auto }` (task 4123 amendment).
-                                    if reported_absent.insert(override_name.as_str()) {
+                                    if reported_absent.insert(override_name) {
                                         diagnostics.push(
                                         Diagnostic::error(format!(
                                             "sub `{}`: override for `{}` — no such param in `{}`",
@@ -3081,7 +2860,7 @@ pub(crate) fn compile_entity(
                                     // Case 3: child compiled, member found — push inline.
                                     let scoped_entity = format!("{}.{}", entity_name, sub.name);
                                     let scoped_id =
-                                        ValueCellId::new(&scoped_entity, override_name.as_str());
+                                        ValueCellId::new(&scoped_entity, override_name);
                                     // Dedup guard (task 4123 S6 + amendment suggestion 1): Cases 1
                                     // and 3 are mutually exclusive by declaration order (Case 1
                                     // defers, Case 3 pushes inline), so a duplicate scoped id can
@@ -3289,12 +3068,8 @@ pub(crate) fn compile_entity(
                     &mut structure_controlling,
                     &mut guard_index,
                     &mut constraint_index,
-                    &type_param_names,
-                    alias_registry,
-                    structure_names,
-                    trait_names,
-                    &known_geometry_lets,
-                    &known_selector_lets,
+                    &entity_ctx,
+                    &kinds,
                 );
             }
             reify_ast::MemberDecl::AssociatedType(_) => {
@@ -3436,17 +3211,10 @@ pub(crate) fn compile_entity(
                             // Both are cheap (type-expr resolution is O(depth)), and the alternative
                             // of threading a result through `fixup_option_none_for_let`'s interface
                             // would add complexity for negligible gain.
-                            let expected_ty: Option<Type> =
-                                let_decl.type_expr.as_ref().and_then(|te| {
-                                    resolve_type_expr_with_aliases(
-                                        te,
-                                        &type_param_names,
-                                        alias_registry,
-                                        &mut Vec::new(),
-                                        structure_names,
-                                        trait_names,
-                                    )
-                                });
+                            let expected_ty: Option<Type> = let_decl
+                                .type_expr
+                                .as_ref()
+                                .and_then(|te| resolve_type_expr(te, &entity_ctx, &mut Vec::new()));
                             let mut compiled_expr = compile_expr(
                                 &let_decl.value,
                                 &scope,
@@ -3457,10 +3225,7 @@ pub(crate) fn compile_entity(
                             fixup_option_none_for_let(
                                 &mut compiled_expr,
                                 let_decl.type_expr.as_ref(),
-                                &type_param_names,
-                                alias_registry,
-                                structure_names,
-                                trait_names,
+                                &entity_ctx,
                                 diagnostics,
                             );
                             // Site 2: port-member let annotation-vs-initializer check.
@@ -3749,14 +3514,7 @@ pub(crate) fn compile_entity(
     // so geometry params at any nesting depth are captured.
     let geometry_lets: HashMap<&str, &reify_ast::Expr> = {
         let mut map = HashMap::new();
-        collect_geometry_exprs(
-            structure.members,
-            &known_geometry_lets,
-            &known_selector_lets,
-            functions,
-            &scope,
-            &mut map,
-        );
+        collect_geometry_exprs(structure.members, &kinds, &mut map);
         map
     };
 
@@ -3767,39 +3525,26 @@ pub(crate) fn compile_entity(
     // `geometry_realization_names`, or the sibling-let sub-check in geometry.rs
     // would emit an unresolvable `GeomRef::Sub` at eval time).
     //
-    // IMPORTANT: the realization-emission loop below uses the IDENTICAL
-    // predicates.  Any future arm that emits a new realization variant MUST be
-    // added here first so `geometry_realization_names` stays in sync with the
-    // set of names that actually have `named_steps[name]` entries at eval time.
-    // Helper closure: returns `Some(name)` if `member` is a top-level member
-    // that lowers to a `RealizationDecl` — a top-level geometry let OR a
-    // top-level Solid-typed param.  `None` for guarded-group lets/params and
-    // all other members (which do NOT emit RealizationDecls and must NOT enter
-    // `geometry_realization_names`, or the sibling-let sub-check in geometry.rs
-    // would emit an unresolvable `GeomRef::Sub` at eval time).
-    //
-    // IMPORTANT: the realization-emission loop below uses the IDENTICAL
-    // predicates.  Any future arm that emits a new realization variant MUST be
-    // added here first so `geometry_realization_names` stays in sync with the
-    // set of names that actually have `named_steps[name]` entries at eval time.
+    // IMPORTANT: the realization-emission loop below reads the same `kinds`.
+    // Any future arm that emits a new realization variant MUST be added here
+    // first so `geometry_realization_names` stays in sync with the set of names
+    // that actually have `named_steps[name]` entries at eval time. A bare
+    // cross-sub alias is the one realized kind kept out of this set, as it
+    // always has been.
     let geometry_realization_member_name = |member: &reify_ast::MemberDecl| -> Option<String> {
-        match member {
-            reify_ast::MemberDecl::Let(let_decl)
-                if is_geometry_let(
-                    &let_decl.value,
-                    functions,
-                    &known_geometry_lets,
-                    &known_selector_lets,
-                ) =>
-            {
-                Some(let_decl.name.clone())
-            }
-            reify_ast::MemberDecl::Param(param)
-                if known_geometry_lets.contains(param.name.as_str()) =>
-            {
-                Some(param.name.clone())
-            }
-            _ => None,
+        let name = match member {
+            reify_ast::MemberDecl::Let(let_decl) => &let_decl.name,
+            reify_ast::MemberDecl::Param(param) => &param.name,
+            _ => return None,
+        };
+        match kinds.kind(member) {
+            LetKind::Geometry => Some(name.clone()),
+            // Geometry-list lets are named by the sibling below.
+            LetKind::GeometryList(_)
+            | LetKind::CrossSubGeometryAlias
+            | LetKind::Selector
+            | LetKind::RejectedGeometryList(_)
+            | LetKind::Value => None,
         }
     };
 
@@ -3847,32 +3592,88 @@ pub(crate) fn compile_entity(
     let mut realizations = Vec::new();
     let mut realization_index: u32 = 0;
 
-    // Realization-emission loop.  The Let and Param guard predicates below
-    // MUST be identical to those in `geometry_realization_member_name` above
-    // so that `geometry_realization_names` exactly equals the set of names
-    // that will have `named_steps[name]` entries at eval time.
+    // Realization-emission loop.  It reads the same `kinds` as
+    // `geometry_realization_member_name` above so that
+    // `geometry_realization_names` exactly equals the set of names that will
+    // have `named_steps[name]` entries at eval time (bar the cross-sub alias
+    // noted there).
     for member in structure.members {
         match member {
-            // Geometry-LIST let (task #5385): statically unroll the initializer
-            // and emit ONE realization per element, named `"{list}#{k}"` and
-            // tagged with its `GeometryListBinding` so eval can regroup the
-            // handles into a single `Value::List` cell. Placed before the
-            // single-geometry arm to mirror the pass-1 classification order;
-            // the two predicates are disjoint either way.
-            reify_ast::MemberDecl::Let(let_decl)
-                if known_geometry_list_lets.contains(let_decl.name.as_str()) =>
-            {
-                // Elements were unrolled once in pass 1 and cached on the
-                // scope; cloned here only to release the `&scope` borrow that
-                // `compile_geometry_call` needs mutably-adjacent below.
-                let elements = scope
-                    .geometry_list_elements
-                    .get(let_decl.name.as_str())
-                    .cloned()
-                    .unwrap_or_default();
-                for (k, element) in elements.iter().enumerate() {
+            reify_ast::MemberDecl::Let(let_decl) => match kinds.kind(member) {
+                // Geometry-LIST let (task #5385): statically unroll the
+                // initializer and emit ONE realization per element, named
+                // `"{list}#{k}"` and tagged with its `GeometryListBinding` so
+                // eval can regroup the handles into a single `Value::List` cell.
+                LetKind::GeometryList(_) => {
+                    // Elements were unrolled once in pass 1 and cached on the
+                    // scope; cloned here only to release the `&scope` borrow that
+                    // `compile_geometry_call` needs mutably-adjacent below.
+                    let elements = scope
+                        .geometry_list_elements
+                        .get(let_decl.name.as_str())
+                        .cloned()
+                        .unwrap_or_default();
+                    for (k, element) in elements.iter().enumerate() {
+                        if let Some(ops) = compile_geometry_call(
+                            element,
+                            &scope,
+                            enum_defs,
+                            functions,
+                            diagnostics,
+                            0,
+                            &geometry_lets,
+                            &mut HashSet::new(),
+                            // Task #5665's sink, threaded exactly as the two
+                            // sibling arms below thread it: this arm walks
+                            // `structure.members`, so a geometry-LIST let here is
+                            // always TOP-LEVEL and its elements' synthesized
+                            // predicates belong on the entity's flat `constraints`,
+                            // never in a `where`/`else` arm.
+                            //
+                            // The elements also re-compile inside a
+                            // `union_all(<list>)` fold (geometry_boolean.rs), which
+                            // is handed a sink over this SAME vec. That is the exact
+                            // shape `GeometryConstraintSink::push` deduplicates on —
+                            // `(arm vec, span, content_hash)` — so one source
+                            // element still synthesizes one constraint.
+                            &mut GeometryConstraintSink::new(
+                                entity_name,
+                                &mut constraints,
+                                &mut constraint_index,
+                            ),
+                        ) {
+                            realizations.push(RealizationDecl {
+                                id: RealizationNodeId::new(entity_name, realization_index),
+                                name: Some(format!("{}#{}", let_decl.name, k)),
+                                is_aux: let_decl.is_aux,
+                                // Never the hoist's scaffolding, unlike the sibling
+                                // single-geometry arm below which must consult
+                                // `query_only_names`: `is_hoistable_query_call`
+                                // mints a `__geoq_<N>` let only when its argument
+                                // satisfies `is_geometry_let`, and the geometry-list
+                                // classifier is DISJOINT from that predicate
+                                // (geometry_list.rs, `bare_geometry_call_is_not_a_list_let`).
+                                is_query_only: false,
+                                list_binding: Some(GeometryListBinding {
+                                    list_name: let_decl.name.clone(),
+                                    index: k,
+                                    // The COMPILE-TIME count, not the emitted
+                                    // count: the `if let Some(ops)` above drops an
+                                    // element silently, and eval's all-or-nothing
+                                    // check must notice that rather than accept a
+                                    // complete-looking shorter list.
+                                    len: elements.len(),
+                                }),
+                                operations: ops,
+                                span: let_decl.span,
+                            });
+                            realization_index += 1;
+                        }
+                    }
+                }
+                LetKind::Geometry | LetKind::CrossSubGeometryAlias => {
                     if let Some(ops) = compile_geometry_call(
-                        element,
+                        &let_decl.value,
                         &scope,
                         enum_defs,
                         functions,
@@ -3880,19 +3681,6 @@ pub(crate) fn compile_entity(
                         0,
                         &geometry_lets,
                         &mut HashSet::new(),
-                        // Task #5665's sink, threaded exactly as the two
-                        // sibling arms below thread it: this arm walks
-                        // `structure.members`, so a geometry-LIST let here is
-                        // always TOP-LEVEL and its elements' synthesized
-                        // predicates belong on the entity's flat `constraints`,
-                        // never in a `where`/`else` arm.
-                        //
-                        // The elements also re-compile inside a
-                        // `union_all(<list>)` fold (geometry_boolean.rs), which
-                        // is handed a sink over this SAME vec. That is the exact
-                        // shape `GeometryConstraintSink::push` deduplicates on —
-                        // `(arm vec, span, content_hash)` — so one source
-                        // element still synthesizes one constraint.
                         &mut GeometryConstraintSink::new(
                             entity_name,
                             &mut constraints,
@@ -3901,120 +3689,74 @@ pub(crate) fn compile_entity(
                     ) {
                         realizations.push(RealizationDecl {
                             id: RealizationNodeId::new(entity_name, realization_index),
-                            name: Some(format!("{}#{}", let_decl.name, k)),
+                            name: Some(let_decl.name.clone()),
                             is_aux: let_decl.is_aux,
-                            // Never the hoist's scaffolding, unlike the sibling
-                            // single-geometry arm below which must consult
-                            // `query_only_names`: `is_hoistable_query_call`
-                            // mints a `__geoq_<N>` let only when its argument
-                            // satisfies `is_geometry_let`, and the geometry-list
-                            // classifier is DISJOINT from that predicate
-                            // (geometry_list.rs, `bare_geometry_call_is_not_a_list_let`).
-                            is_query_only: false,
-                            list_binding: Some(GeometryListBinding {
-                                list_name: let_decl.name.clone(),
-                                index: k,
-                                // The COMPILE-TIME count, not the emitted
-                                // count: the `if let Some(ops)` above drops an
-                                // element silently, and eval's all-or-nothing
-                                // check must notice that rather than accept a
-                                // complete-looking shorter list.
-                                len: elements.len(),
-                            }),
+                            // task 5345: a hoisted `__geoq_<N>` arg is measurement
+                            // scaffolding, not a body. Keyed off the desugarer's
+                            // exact minted-name set, so a user-authored member that
+                            // happens to share the prefix stays product geometry.
+                            is_query_only: query_only_names.contains(&let_decl.name),
+                            list_binding: None,
                             operations: ops,
                             span: let_decl.span,
                         });
                         realization_index += 1;
                     }
                 }
-            }
-            reify_ast::MemberDecl::Let(let_decl)
-                if is_geometry_let(
-                    &let_decl.value,
-                    functions,
-                    &known_geometry_lets,
-                    &known_selector_lets,
-                ) || is_bare_cross_sub_geometry_alias(&let_decl.value, &scope) =>
-            {
-                if let Some(ops) = compile_geometry_call(
-                    &let_decl.value,
-                    &scope,
-                    enum_defs,
-                    functions,
-                    diagnostics,
-                    0,
-                    &geometry_lets,
-                    &mut HashSet::new(),
-                    &mut GeometryConstraintSink::new(
-                        entity_name,
-                        &mut constraints,
-                        &mut constraint_index,
-                    ),
-                ) {
-                    realizations.push(RealizationDecl {
-                        id: RealizationNodeId::new(entity_name, realization_index),
-                        name: Some(let_decl.name.clone()),
-                        is_aux: let_decl.is_aux,
-                        // task 5345: a hoisted `__geoq_<N>` arg is measurement
-                        // scaffolding, not a body. Keyed off the desugarer's
-                        // exact minted-name set, so a user-authored member that
-                        // happens to share the prefix stays product geometry.
-                        is_query_only: query_only_names.contains(&let_decl.name),
-                        list_binding: None,
-                        operations: ops,
-                        span: let_decl.span,
-                    });
-                    realization_index += 1;
-                }
-            }
+                LetKind::Selector | LetKind::RejectedGeometryList(_) | LetKind::Value => {}
+            },
             // Solid-typed params with a geometry-call default are lowered into
             // realizations at the same position in source order.
-            reify_ast::MemberDecl::Param(param)
-                if known_geometry_lets.contains(param.name.as_str()) =>
-            {
-                if let Some(default_expr) = &param.default
-                    && let Some(ops) = compile_geometry_call(
-                        default_expr,
-                        &scope,
-                        enum_defs,
-                        functions,
-                        diagnostics,
-                        0,
-                        &geometry_lets,
-                        &mut HashSet::new(),
-                        &mut GeometryConstraintSink::new(
-                            entity_name,
-                            &mut constraints,
-                            &mut constraint_index,
-                        ),
-                    )
-                {
-                    realizations.push(RealizationDecl {
-                        id: RealizationNodeId::new(entity_name, realization_index),
-                        name: Some(param.name.clone()),
-                        // Solid-typed params carry no `aux` modifier in the grammar.
-                        is_aux: false,
-                        // The hoist only ever mints `Let` members, never params.
-                        is_query_only: false,
-                        list_binding: None,
-                        operations: ops,
-                        span: param.span,
-                    });
-                    realization_index += 1;
+            reify_ast::MemberDecl::Param(param) => match kinds.kind(member) {
+                LetKind::Geometry => {
+                    if let Some(default_expr) = &param.default
+                        && let Some(ops) = compile_geometry_call(
+                            default_expr,
+                            &scope,
+                            enum_defs,
+                            functions,
+                            diagnostics,
+                            0,
+                            &geometry_lets,
+                            &mut HashSet::new(),
+                            &mut GeometryConstraintSink::new(
+                                entity_name,
+                                &mut constraints,
+                                &mut constraint_index,
+                            ),
+                        )
+                    {
+                        realizations.push(RealizationDecl {
+                            id: RealizationNodeId::new(entity_name, realization_index),
+                            name: Some(param.name.clone()),
+                            // Solid-typed params carry no `aux` modifier in the grammar.
+                            is_aux: false,
+                            // The hoist only ever mints `Let` members, never params.
+                            is_query_only: false,
+                            list_binding: None,
+                            operations: ops,
+                            span: param.span,
+                        });
+                        realization_index += 1;
+                    }
                 }
-            }
+                LetKind::Selector
+                | LetKind::GeometryList(_)
+                | LetKind::RejectedGeometryList(_)
+                | LetKind::CrossSubGeometryAlias
+                | LetKind::Value => {}
+            },
             // Recurse into guarded groups to emit realizations for guarded
-            // Solid-typed params at any nesting depth (registered in
-            // known_geometry_lets by register_guarded_names). Guarded geometry
-            // lets do NOT emit realizations here — that is a separate,
-            // unimplemented feature.
+            // Solid-typed params at any nesting depth (classified Geometry by
+            // `let_kind::classify_members`). Guarded geometry lets do NOT emit
+            // realizations here — that is a separate, unimplemented feature.
             reify_ast::MemberDecl::GuardedGroup(g) => {
                 let deps = GeometryRealizationDeps {
                     entity_name,
                     scope: &scope,
                     enum_defs,
                     functions,
-                    known_geometry_lets: &known_geometry_lets,
+                    kinds: &kinds,
                     geometry_lets: &geometry_lets,
                 };
                 let mut sink = GeometryRealizationSink {
@@ -4326,7 +4068,7 @@ pub(crate) fn compile_entity(
     }
 
     // Convert parsed type parameters to compiled TypeParam structs
-    let type_params = convert_type_params(structure.type_params);
+    let type_params = convert_type_params(structure.type_params, rctx);
 
     let trait_bounds: Vec<String> = structure
         .trait_bounds
@@ -4561,19 +4303,10 @@ fn port_direction_map_from_template(
 /// types are deliberately excluded: they are not value-bearing members a connect
 /// endpoint can denote.
 fn declared_member_names_from_template(tmpl: &TopologyTemplate) -> BTreeSet<String> {
-    let guarded_cells = tmpl
-        .guarded_groups
-        .iter()
-        .flat_map(|g| g.members.iter().chain(&g.else_members));
     tmpl.ports
         .iter()
         .map(|p| p.name.as_str())
-        .chain(
-            tmpl.value_cells
-                .iter()
-                .chain(guarded_cells)
-                .map(|vc| vc.id.member.as_str()),
-        )
+        .chain(tmpl.all_value_cells().map(|vc| vc.id.member.as_str()))
         .chain(tmpl.realizations.iter().filter_map(|r| r.name.as_deref()))
         .chain(tmpl.sub_components.iter().map(|s| s.name.as_str()))
         .chain(tmpl.match_arm_groups.iter().map(|g| g.name.as_str()))
@@ -4650,7 +4383,7 @@ fn compile_match_arm_decl_group(
     entity_name: &str,
     m: &reify_ast::MatchArmDeclGroupDecl,
     scope: &mut CompilationScope,
-    enum_defs: &[reify_ir::EnumDef],
+    enum_defs: &crate::type_resolution::EnumTable,
     functions: &[CompiledFunction],
     diagnostics: &mut Vec<Diagnostic>,
     guarded_groups: &mut Vec<CompiledGuardedGroup>,
@@ -4756,6 +4489,7 @@ fn compile_match_arm_decl_group(
     // emit (we do not return), so that downstream compilation can continue and
     // surface follow-on issues in one pass.
     let known_enum_variants: Option<&[reify_ir::EnumVariantDef]> = enum_defs
+        .all_including_hidden()
         .iter()
         .find(|e| e.name == enum_type_name)
         .map(|e| e.variants.as_slice());
@@ -5089,12 +4823,12 @@ struct MatchArmDiscriminant {
 fn resolve_match_arm_discriminant(
     discriminant: &reify_ast::Expr,
     scope: &CompilationScope,
-    enum_defs: &[reify_ir::EnumDef],
+    enum_defs: &crate::type_resolution::EnumTable,
     diagnostics: &mut Vec<Diagnostic>,
 ) -> Option<MatchArmDiscriminant> {
     match &discriminant.kind {
         reify_ast::ExprKind::Ident(name) => match scope.resolve(name) {
-            Some((cell_id, ty)) => match base_enum_name(ty, enum_defs) {
+            Some((cell_id, ty)) => match base_enum_name(ty, enum_defs.all_including_hidden()) {
                 Some(enum_name) => Some(MatchArmDiscriminant {
                     cell_id: cell_id.clone(),
                     enum_name: enum_name.to_string(),
@@ -5165,7 +4899,7 @@ fn resolve_match_arm_discriminant(
 fn check_relate_relations(
     relations: &[reify_ast::Expr],
     scope: &CompilationScope,
-    enum_defs: &[reify_ir::EnumDef],
+    enum_defs: &crate::type_resolution::EnumTable,
     functions: &[CompiledFunction],
     diagnostics: &mut Vec<Diagnostic>,
 ) -> Vec<CompiledExpr> {
@@ -5478,51 +5212,43 @@ pub(crate) struct PendingSubOverrideAuto {
 /// Recursively collect geometry-let and geometry-param initializer expressions
 /// from a slice of `MemberDecl`s into `out`.
 ///
-/// Mirrors `register_guarded_names` in guards.rs in its descend-into-GuardedGroup
-/// recursion. The `known` set is the `known_geometry_lets` built by the pre-pass
-/// and `register_guarded_names`; a Param is included iff its name is already in
-/// `known` (meaning the pre-pass already classified it as a geometry param).
+/// A let is collected when `kinds` says it is geometry or a bare cross-sub
+/// geometry alias, a param when it is geometry; guarded groups are descended at
+/// any depth, `members` then `else_members`.
 ///
 /// Used by `compile_entity`'s third pass to build the `geometry_lets` lookup
 /// table that `compile_geometry_call` uses to resolve Ident references.
 fn collect_geometry_exprs<'a>(
     members: &'a [reify_ast::MemberDecl],
-    known: &HashSet<&str>,
-    known_selector_lets: &HashSet<&str>,
-    functions: &[CompiledFunction],
-    scope: &CompilationScope<'_>,
+    kinds: &MemberKinds<'_>,
     out: &mut HashMap<&'a str, &'a reify_ast::Expr>,
 ) {
     for m in members {
         match m {
-            reify_ast::MemberDecl::Let(let_decl)
-                if is_geometry_let(&let_decl.value, functions, known, known_selector_lets)
-                    || is_bare_cross_sub_geometry_alias(&let_decl.value, scope) =>
-            {
-                out.insert(let_decl.name.as_str(), &let_decl.value);
-            }
-            reify_ast::MemberDecl::Param(param) if known.contains(param.name.as_str()) => {
-                if let Some(e) = &param.default {
-                    out.insert(param.name.as_str(), e);
+            reify_ast::MemberDecl::Let(let_decl) => match kinds.kind(m) {
+                LetKind::Geometry | LetKind::CrossSubGeometryAlias => {
+                    out.insert(let_decl.name.as_str(), &let_decl.value);
                 }
-            }
+                LetKind::Selector
+                | LetKind::GeometryList(_)
+                | LetKind::RejectedGeometryList(_)
+                | LetKind::Value => {}
+            },
+            reify_ast::MemberDecl::Param(param) => match kinds.kind(m) {
+                LetKind::Geometry => {
+                    if let Some(e) = &param.default {
+                        out.insert(param.name.as_str(), e);
+                    }
+                }
+                LetKind::Selector
+                | LetKind::GeometryList(_)
+                | LetKind::RejectedGeometryList(_)
+                | LetKind::CrossSubGeometryAlias
+                | LetKind::Value => {}
+            },
             reify_ast::MemberDecl::GuardedGroup(g) => {
-                collect_geometry_exprs(
-                    &g.members,
-                    known,
-                    known_selector_lets,
-                    functions,
-                    scope,
-                    out,
-                );
-                collect_geometry_exprs(
-                    &g.else_members,
-                    known,
-                    known_selector_lets,
-                    functions,
-                    scope,
-                    out,
-                );
+                collect_geometry_exprs(&g.members, kinds, out);
+                collect_geometry_exprs(&g.else_members, kinds, out);
             }
             _ => {}
         }
@@ -5537,9 +5263,9 @@ fn collect_geometry_exprs<'a>(
 struct GeometryRealizationDeps<'a> {
     entity_name: &'a str,
     scope: &'a CompilationScope<'a>,
-    enum_defs: &'a [reify_ir::EnumDef],
+    enum_defs: &'a crate::type_resolution::EnumTable<'a>,
     functions: &'a [CompiledFunction],
-    known_geometry_lets: &'a HashSet<&'a str>,
+    kinds: &'a MemberKinds<'a>,
     geometry_lets: &'a HashMap<&'a str, &'a reify_ast::Expr>,
 }
 
@@ -5560,28 +5286,18 @@ struct GeometryRealizationSink<'a> {
     /// `constraints` list above. Borrowed mutably here and not through
     /// `GeometryRealizationDeps`: every `guarded_groups` mutation site
     /// precedes the third-pass loop this sink is built in, and `deps` borrows
-    /// only `scope` / `enum_defs` / `functions` / `known_geometry_lets` /
-    /// `geometry_lets`, so the two borrows are disjoint.
+    /// only `scope` / `enum_defs` / `functions` / `kinds` / `geometry_lets`,
+    /// so the two borrows are disjoint.
     guarded_groups: &'a mut Vec<CompiledGuardedGroup>,
-}
-
-/// Which arm of a `where`/`else` group a member was declared in.
-///
-/// Only the POLARITY travels with the recursion — the guard CELL is looked up
-/// per-member via `CompilationScope::resolve_guard`, which already yields the
-/// innermost group a member belongs to.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum GuardArm {
-    Where,
-    Else,
 }
 
 /// Recursively emit `RealizationDecl`s for Solid-typed geometry params inside
 /// guarded groups at any nesting depth.
 ///
 /// This is the recursive counterpart to the `GuardedGroup` arm of the third-pass
-/// main loop in `compile_entity`. It handles Params (whose names are in
-/// `deps.known_geometry_lets`) and descends into nested GuardedGroup members.
+/// main loop in `compile_entity`. It handles Params that `deps.kinds`
+/// classifies as geometry, each by its own occurrence, and descends into nested
+/// GuardedGroup members.
 ///
 /// Intentionally does NOT handle Lets — guarded geometry lets do not emit
 /// realizations (that is a separate, unimplemented feature; see the existing
@@ -5633,9 +5349,18 @@ fn emit_guarded_geometry_realizations(
 ) {
     for m in members {
         match m {
-            reify_ast::MemberDecl::Param(param)
-                if deps.known_geometry_lets.contains(param.name.as_str()) =>
-            {
+            reify_ast::MemberDecl::Param(param) => {
+                // Exhaustive on purpose, like the top-level emission loop: a
+                // new `LetKind` must decide here whether a guarded param
+                // realizes.
+                match deps.kinds.kind(m) {
+                    LetKind::Geometry => {}
+                    LetKind::Selector
+                    | LetKind::GeometryList(_)
+                    | LetKind::RejectedGeometryList(_)
+                    | LetKind::CrossSubGeometryAlias
+                    | LetKind::Value => continue,
+                }
                 // Resolve the constraint vec BEFORE lowering: a synthesized
                 // predicate over guarded geometry belongs to the arm that
                 // declares it, not to the entity's unconditional list.
@@ -5710,145 +5435,6 @@ fn emit_guarded_geometry_realizations(
     }
 }
 
-/// Check that type arguments satisfy the bounds on type parameters.
-///
-/// For each type param with bounds, verify that the corresponding type arg
-/// declares conformance to all required traits. Forwarded type params
-/// (Type::TypeParam) are skipped — their bounds are enforced at the concrete
-/// instantiation site.
-/// When type_args are fewer than type_params, fill in defaults from TypeParam.default.
-/// If a type_param has no default and no arg is provided, emit an error.
-/// If type_args exceed type_params, emit an arity error.
-pub(crate) fn check_type_param_bounds(
-    type_params: &[reify_ir::TypeParam],
-    type_args: &[Type],
-    target_structure_name: &str,
-    template_registry: &HashMap<String, &TopologyTemplate>,
-    trait_registry: &HashMap<String, &CompiledTrait>,
-    diagnostics: &mut Vec<Diagnostic>,
-    span: SourceSpan,
-) {
-    // Check arity: too many type args
-    if type_args.len() > type_params.len() {
-        diagnostics.push(
-            Diagnostic::error(format!(
-                "too many type arguments for '{}': expected {}, got {}",
-                target_structure_name,
-                type_params.len(),
-                type_args.len()
-            ))
-            .with_label(DiagnosticLabel::new(
-                span,
-                format!(
-                    "'{}' declares {} type parameter(s)",
-                    target_structure_name,
-                    type_params.len()
-                ),
-            )),
-        );
-    }
-
-    for (i, tp) in type_params.iter().enumerate() {
-        let effective_arg: &Type = if let Some(arg) = type_args.get(i) {
-            arg
-        } else if let Some(ref default_type) = tp.default {
-            default_type
-        } else {
-            diagnostics.push(
-                Diagnostic::error(format!(
-                    "missing type argument for type parameter '{}' of '{}' (no default provided)",
-                    tp.name, target_structure_name
-                ))
-                .with_label(DiagnosticLabel::new(
-                    span,
-                    format!(
-                        "'{}' requires a type argument for '{}'",
-                        target_structure_name, tp.name
-                    ),
-                )),
-            );
-            continue;
-        };
-
-        // Skip bound checking for forwarded type params — bounds are
-        // enforced at the concrete instantiation site.
-        if matches!(effective_arg, Type::TypeParam(_)) {
-            continue;
-        }
-
-        let arg_name = match effective_arg.as_name() {
-            Some(name) => name,
-            None => continue, // builtin types don't need bound checking
-        };
-
-        let arg_template = template_registry.get(arg_name);
-
-        for bound in &tp.bounds {
-            let bound_name = &bound.trait_ref.name;
-            let satisfies = if let Some(tmpl) = arg_template {
-                satisfies_trait_bound(&tmpl.trait_bounds, bound_name, trait_registry)
-            } else {
-                false
-            };
-
-            if !satisfies {
-                diagnostics.push(
-                    Diagnostic::error(format!(
-                        "type argument '{}' does not satisfy bound '{}' on type parameter '{}' of '{}'",
-                        arg_name, bound_name, tp.name, target_structure_name
-                    ))
-                    .with_label(DiagnosticLabel::new(
-                        span,
-                        format!("'{}' does not implement '{}'", arg_name, bound_name),
-                    )),
-                );
-            }
-        }
-    }
-}
-
-/// Check whether a structure's declared trait bounds satisfy a required trait,
-/// walking refinement chains transitively.
-///
-/// Returns true if any of the `structure_trait_bounds` equals `required_trait`
-/// or refines it (directly or transitively) through the `trait_registry`.
-pub fn satisfies_trait_bound(
-    structure_trait_bounds: &[String],
-    required_trait: &str,
-    trait_registry: &HashMap<String, &CompiledTrait>,
-) -> bool {
-    for bound in structure_trait_bounds {
-        let mut visited = HashSet::new();
-        if trait_satisfies(bound, required_trait, trait_registry, &mut visited) {
-            return true;
-        }
-    }
-    false
-}
-
-/// Recursively check if `trait_name` equals or refines `required_trait`.
-pub(crate) fn trait_satisfies(
-    trait_name: &str,
-    required_trait: &str,
-    trait_registry: &HashMap<String, &CompiledTrait>,
-    visited: &mut HashSet<String>,
-) -> bool {
-    if trait_name == required_trait {
-        return true;
-    }
-    if !visited.insert(trait_name.to_string()) {
-        return false; // cycle detected
-    }
-    if let Some(compiled_trait) = trait_registry.get(trait_name) {
-        for refinement in &compiled_trait.refinements {
-            if trait_satisfies(refinement, required_trait, trait_registry, visited) {
-                return true;
-            }
-        }
-    }
-    false
-}
-
 // ---------------------------------------------------------------------------
 // Constraint-instantiation expansion (shared by `MemberDecl::ConstraintInst`
 // and the `forall` `ConstraintBody::Instantiation` branch in
@@ -5895,7 +5481,7 @@ pub(crate) fn expand_constraint_inst(
     constraint_def_registry: &HashMap<String, &CompiledConstraintDef>,
     hoists: &InstantiationHoists,
     scope: &mut CompilationScope,
-    enum_defs: &[reify_ir::EnumDef],
+    enum_defs: &crate::type_resolution::EnumTable,
     functions: &[CompiledFunction],
     constraints: &mut Vec<CompiledConstraint>,
     constraint_index: &mut u32,
@@ -6396,146 +5982,6 @@ structure def Manifold {
         );
     }
 
-    /// `substitute_expr` must recurse into `ExprKind::Auto`'s `params` value
-    /// expressions. A component-fix / seed param (`auto(seed = T.field)`) holds
-    /// a full value expression that references real bindings, so instantiating a
-    /// structure that binds those names must rewrite them *inside* the auto
-    /// param — otherwise monomorphization would carry a stale reference. This is
-    /// the one walker that is correctness-relevant for monomorphization (the
-    /// LSP/lint walker recursion added alongside it is checked elsewhere).
-    /// Mirrors the MapLiteral / FunctionCall substitution recursion arms.
-    /// Regression guard for geometric-relations δ (task 4384).
-    #[test]
-    fn substitute_expr_recurses_into_auto_params() {
-        let span = SourceSpan::new(0, 0);
-
-        // `auto(seed = T.field)` — the param value is a member-access whose base
-        // `T` references the binding to be substituted; `free` is preserved.
-        let auto = reify_ast::Expr {
-            kind: reify_ast::ExprKind::Auto {
-                free: false,
-                params: vec![(
-                    "seed".to_string(),
-                    reify_ast::Expr {
-                        kind: reify_ast::ExprKind::MemberAccess {
-                            object: Box::new(reify_ast::Expr {
-                                kind: reify_ast::ExprKind::Ident("T".to_string()),
-                                span,
-                            }),
-                            member: "field".to_string(),
-                        },
-                        span,
-                    },
-                )],
-            },
-            span,
-        };
-
-        // Bind `T` → `S`.
-        let mut bindings: HashMap<String, reify_ast::Expr> = HashMap::new();
-        bindings.insert(
-            "T".to_string(),
-            reify_ast::Expr {
-                kind: reify_ast::ExprKind::Ident("S".to_string()),
-                span,
-            },
-        );
-
-        let result = substitute_expr(&auto, &bindings);
-
-        match result.kind {
-            reify_ast::ExprKind::Auto { free, params } => {
-                assert!(!free, "free flag must be preserved through substitution");
-                assert_eq!(params.len(), 1, "param count must be preserved");
-                assert_eq!(params[0].0, "seed", "param name must be preserved");
-                match &params[0].1.kind {
-                    reify_ast::ExprKind::MemberAccess { object, member } => {
-                        assert_eq!(member, "field", "member segment must be preserved");
-                        match &object.kind {
-                            reify_ast::ExprKind::Ident(n) => assert_eq!(
-                                n, "S",
-                                "auto param value base must be substituted T → S"
-                            ),
-                            other => panic!("expected substituted Ident(S), got {other:?}"),
-                        }
-                    }
-                    other => panic!("expected MemberAccess param value, got {other:?}"),
-                }
-            }
-            other => panic!("expected ExprKind::Auto, got {other:?}"),
-        }
-    }
-
-    /// A match arm's payload binder (`Circle { radius: r }`) rebinds `r` over
-    /// THAT arm's body, so `substitute_expr` must leave the arm-bound `r` alone —
-    /// while the discriminant and a binder-free sibling arm, which sit outside
-    /// the binder, still substitute. Constraint-param substitution used to rewrite
-    /// the arm-bound name; only the generate-unroll walker had this rule.
-    #[test]
-    fn substitute_expr_respects_a_match_arm_payload_binder() {
-        let source = "structure S {\n    let x = match f(r) { Circle { radius: r } => r * 2, _ => r * 3 }\n}";
-        let parsed = reify_syntax::parse(source, reify_core::ModulePath::single("test_subst"));
-        assert!(
-            parsed.errors.is_empty(),
-            "parse errors: {:?}",
-            parsed.errors
-        );
-        let expr = parsed
-            .declarations
-            .iter()
-            .find_map(|decl| match decl {
-                reify_ast::Declaration::Structure(s) => s.members.iter().find_map(|m| match m {
-                    reify_ast::MemberDecl::Let(l) if l.name == "x" => Some(l.value.clone()),
-                    _ => None,
-                }),
-                _ => None,
-            })
-            .expect("`let x` must parse");
-
-        let mut bindings: HashMap<String, reify_ast::Expr> = HashMap::new();
-        bindings.insert(
-            "r".to_string(),
-            reify_ast::Expr {
-                kind: reify_ast::ExprKind::Ident("outer".to_string()),
-                span: SourceSpan::new(0, 0),
-            },
-        );
-        let result = substitute_expr(&expr, &bindings);
-
-        let ident_of = |e: &reify_ast::Expr| match &e.kind {
-            reify_ast::ExprKind::Ident(n) => n.clone(),
-            other => panic!("expected an Ident, got {other:?}"),
-        };
-        let left_operand = |e: &reify_ast::Expr| match &e.kind {
-            reify_ast::ExprKind::BinOp { left, .. } => ident_of(left),
-            other => panic!("expected an arm body `r * k`, got {other:?}"),
-        };
-        let reify_ast::ExprKind::Match { discriminant, arms } = &result.kind else {
-            panic!("expected the Match shape to survive, got {:?}", result.kind);
-        };
-        let reify_ast::ExprKind::FunctionCall { args, .. } = &discriminant.kind else {
-            panic!(
-                "expected the `f(r)` discriminant, got {:?}",
-                discriminant.kind
-            );
-        };
-        assert_eq!(
-            ident_of(&args[0]),
-            "outer",
-            "the discriminant is outside every binder"
-        );
-        assert_eq!(
-            left_operand(&arms[0].body),
-            "r",
-            "the arm-bound `r` must survive"
-        );
-        assert_eq!(
-            left_operand(&arms[1].body),
-            "outer",
-            "a binder-free arm still substitutes"
-        );
-    }
-
     /// entity.rs Tier-2 defensive `arm_member_type` wildcard arm (site :3672):
     /// a `MemberDecl::Constraint` (not Sub/Param/Let) in a match-arm member
     /// position must return `Type::Error` (poison sentinel), NOT a silent
@@ -6643,6 +6089,8 @@ structure def Manifold {
 mod port_param_priv_visibility_tests {
     use super::*;
 
+    use crate::types::CompiledModule;
+
     /// Parse + compile `source` using this crate's own (in-build) `compile`,
     /// never `reify_test_support::compile_source`: that helper links against
     /// reify-compiler through `reify-test-support`'s own dependency edge, a
@@ -6659,7 +6107,7 @@ mod port_param_priv_visibility_tests {
             "parse errors: {:?}",
             parsed.errors
         );
-        super::compile(&parsed)
+        crate::compile(&parsed)
     }
 
     /// `priv param` on a port member now compiles to `Visibility::Private`,

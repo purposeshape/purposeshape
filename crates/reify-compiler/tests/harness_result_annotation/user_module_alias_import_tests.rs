@@ -37,7 +37,7 @@ fn compile(dir: &Path, stem: &str, source: &str) -> CompiledProgram {
     compile_program(
         &dir.join(format!("{stem}.ri")),
         source,
-        &ModuleResolver::new(dir, dir.join("stdlib")),
+        &ModuleResolver::new(dir),
         &CfgSet::default(),
         &MockConstraintChecker::new().with_default(Satisfaction::Indeterminate),
     )

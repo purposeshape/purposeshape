@@ -8,9 +8,9 @@ use std::sync::OnceLock;
 use reify_ast::{Declaration, MemberDecl, ParsedModule, PurposeDef, TraitBoundRef, TraitDecl};
 use reify_compiler::name_env::{self, Origin, Tier};
 use reify_compiler::{
-    CompiledConstraintDef, CompiledModule, CompiledPurpose, CompiledTrait, EntityKind,
-    PreludeContext, TopologyTemplate, TraitContracts, UnitEntry, UnitRegistry, WrittenTypes,
-    is_known_builtin, module_trait_contracts, seed_prelude_units,
+    CompiledConstraintDef, CompiledField, CompiledModule, CompiledPurpose, CompiledTrait,
+    EntityKind, PreludeContext, TopologyTemplate, TraitContracts, UnitEntry, UnitRegistry,
+    WrittenTypes, assoc_fn_symbol, is_known_builtin, module_trait_contracts, seed_prelude_units,
 };
 use reify_core::{DefinitionName, ModuleName, ModulePath, PathName};
 use reify_ir::{CompiledFunction, EnumDef};
@@ -43,6 +43,10 @@ pub(crate) struct ModuleContext<'m> {
     /// compile binds its registry of them (`build_constraint_def_registry`):
     /// the module's own, then each prelude module's `pub` ones.
     constraint_defs: HashMap<&'m str, &'m CompiledConstraintDef>,
+    /// The top-level fields the module's names bind to, bound as the existing
+    /// compile binds its field registry (`build_field_registry`): the
+    /// module's own, then each prelude module's `pub` ones.
+    fields: Vec<&'m CompiledField>,
     /// The units a quantity written in the module can name: each prelude
     /// unit that wins its name, then the module's own.
     units: UnitRegistry,
@@ -149,6 +153,9 @@ impl<'m> ModuleContext<'m> {
         .winners()
         .map(|def| (def.name.as_str(), def))
         .collect();
+        let fields = name_env::bind::<CompiledField, _>(&compiled.fields, prelude.iter().copied())
+            .winners()
+            .collect();
         let units = unit_registry(compiled, &prelude);
         Self {
             name,
@@ -162,6 +169,7 @@ impl<'m> ModuleContext<'m> {
             bound_functions,
             functions,
             constraint_defs,
+            fields,
             units,
             trait_contracts,
             compiled_against: compiled_against.to_vec(),
@@ -202,6 +210,12 @@ impl<'m> ModuleContext<'m> {
     /// The constraint definition `written` names in the module's text.
     pub(crate) fn constraint_def(&self, written: &str) -> Option<&'m CompiledConstraintDef> {
         self.constraint_defs.get(written).copied()
+    }
+
+    /// The top-level fields a name in the module's text binds to, bound as
+    /// the existing compile's field registry is.
+    pub(crate) fn fields(&self) -> &[&'m CompiledField] {
+        &self.fields
     }
 
     /// Whether a call of `written` in the module's text calls a function: a
@@ -253,6 +267,31 @@ impl<'m> ModuleContext<'m> {
     /// The existing compile's template of a definition this module declares.
     pub(crate) fn own_template(&self, name: &str) -> Option<&'m TopologyTemplate> {
         self.compiled.templates.iter().find(|t| t.name == name)
+    }
+
+    /// `function` as an instance associated function of a definition this
+    /// module declares. This module registers each of its conformers'
+    /// instance associated functions, its own `fn` or a trait default given
+    /// to it, under the conformer's symbol for it.
+    pub(crate) fn instance_function(
+        &self,
+        function: &CompiledFunction,
+    ) -> Option<InstanceFunction<'m>> {
+        self.compiled
+            .templates
+            .iter()
+            .filter(|template| is_source_definition(template))
+            .find_map(|template| {
+                let assoc_fn = template
+                    .assoc_fns
+                    .iter()
+                    .find(|assoc_fn| assoc_fn_symbol(&template.name, assoc_fn) == function.name)?;
+                Some(InstanceFunction {
+                    owner: self.own_definition(&template.name),
+                    bounds: &template.trait_bounds,
+                    trait_default: (!assoc_fn.is_override).then_some(assoc_fn.trait_name.as_str()),
+                })
+            })
     }
 
     /// The trait bounds and the members of the structure or occurrence
@@ -312,6 +351,18 @@ impl<'m> ModuleContext<'m> {
 pub(crate) struct SubTarget<'m> {
     pub(crate) name: DefinitionName,
     pub(crate) template: &'m TopologyTemplate,
+}
+
+/// An instance associated function, as the module declaring its structure
+/// registers it.
+pub(crate) struct InstanceFunction<'m> {
+    /// The structure whose function it is.
+    pub(crate) owner: DefinitionName,
+    /// The traits the owner is written to conform to, in its module's text.
+    pub(crate) bounds: &'m [String],
+    /// The trait whose default body the function is, when the owner writes
+    /// no `fn` of its own.
+    pub(crate) trait_default: Option<&'m str>,
 }
 
 /// Every module a program's names can bind into: its user modules and the

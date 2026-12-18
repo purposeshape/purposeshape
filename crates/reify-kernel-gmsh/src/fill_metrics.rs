@@ -42,7 +42,7 @@
 //! Like the pure helpers in [`crate::mesh_volume`], this module is `reify_ir`
 //! arithmetic with no FFI, so it is unit-testable without driving libgmsh.
 
-use reify_ir::{ElementOrderTag, Mesh, VolumeMesh};
+use reify_ir::{Mesh, VolumeMesh};
 
 /// Fill / coverage metrics for a tetrahedral [`VolumeMesh`].
 ///
@@ -226,10 +226,7 @@ fn node_at(vertices: &[f32], i: usize, n_nodes: usize) -> Option<[f64; 3]> {
 /// error against an exact reference.
 pub fn tet_fill_report(vm: &VolumeMesh) -> Option<TetFillReport> {
     let indices = vm.tet_indices()?;
-    let stride = match vm.element_order()? {
-        ElementOrderTag::P1 => 4usize,
-        ElementOrderTag::P2 => 10usize,
-    };
+    let stride = vm.nodes_per_element();
     if !vm.vertices.len().is_multiple_of(3) || !indices.len().is_multiple_of(stride) {
         return None;
     }

@@ -1,4 +1,4 @@
-use super::document_compile::CompiledDocument;
+use crate::analysis::{Analysis, CompiledDocument, DocumentInput, EngineMode, analyse};
 use super::fea_hint::{FEA_NOT_EVALUATED_CODE, FEA_NOT_EVALUATED_HINT};
 use super::{
     DiagnosticsResult, EvalState, compute_diagnostics_with_state, constraint_violated_message,
@@ -6,6 +6,7 @@ use super::{
 };
 use crate::convert;
 use crate::test_fixtures::{FEA_BEARING_SRC, FEA_WITH_AUTO_PARAM_SRC, test_uri};
+use reify_compiler::cfg::CfgSet;
 use reify_constraints::SimpleConstraintChecker;
 use reify_core::{Diagnostic, DiagnosticCode, ModulePath, Severity, ValueCellId, VersionId};
 use reify_ir::Satisfaction;
@@ -35,31 +36,52 @@ use std::sync::{
     atomic::{AtomicUsize, Ordering},
 };
 
-/// Compile `parsed` exactly the way the LSP's SINGLE-FILE route compiles
-/// it — `document_compile::compile_import_free_file(parsed,
-/// &CfgSet::host_default())`, strict stdlib visibility with the real
-/// checker (task #6798, PRD leaf pi) plus the module-header check — rather
-/// than the compile-time `CompileTimeIndeterminateChecker` stub: the route
-/// of every file-backed document that follows no import.
+/// Analyse `source`, the text of the document at `test_uri()`, exactly the
+/// way the LSP does — `crate::analysis::analyse` under the host-default cfg:
+/// `program::compile_program` under strict stdlib visibility with the real
+/// checker (task #6798, PRD leaf pi), module-header check included — rather
+/// than with the compile-time `CompileTimeIndeterminateChecker` stub.
 ///
-/// The canonical production compile is `document_compile::compile_document`,
-/// the call `compute_diagnostics_with_state` itself makes; this helper is
-/// that function's single-file arm, for a test that wants an owned
-/// `CompiledModule` or has no source text to pass it. A test that
-/// independently reproduces what `compute_diagnostics_with_state` computes
-/// internally (e.g. a `CompiledModule` for a hand-built engine or a span
-/// lookup) MUST compile through one of the two rather than calling
-/// `compile_with_stdlib` directly — a stub-compiled mirror agrees with
-/// production only by coincidence today (no fixture below carries an
-/// `auto:` clause), and would silently drift the moment one does.
+/// That is the compile `compute_diagnostics_with_state` itself reads. A test
+/// that independently reproduces what it computes internally (e.g. a
+/// `CompiledModule` for a hand-built engine or a span lookup) MUST compile
+/// through here rather than calling `compile_with_stdlib` directly — a
+/// stub-compiled mirror agrees with production only by coincidence today (no
+/// fixture below carries an `auto:` clause), and would silently drift the
+/// moment one does.
 ///
 /// Do NOT use this helper in the BT8 anti-vacuity guards
 /// ([`assert_bt8_fixture_still_diverges`]), which intentionally compile
 /// both ways to prove the stub and the real checker still diverge.
-fn compile_like_production(parsed: &reify_ast::ParsedModule) -> reify_compiler::CompiledModule {
-    super::document_compile::compile_import_free_file(
-        parsed,
-        &reify_compiler::cfg::CfgSet::host_default(),
+fn analyse_like_production(source: &str) -> Analysis {
+    let cfg = CfgSet::host_default();
+    analyse(
+        DocumentInput::parse(source, &test_uri(), &cfg),
+        EngineMode::Untraced,
+    )
+}
+
+/// The module [`analyse_like_production`] compiles `source` as, loaded into
+/// no engine: for reading its diagnostics, templates and spans. A test that
+/// evaluates it loads it with [`load_like_production`] instead.
+fn compile_like_production(source: &str) -> Arc<reify_compiler::CompiledModule> {
+    Arc::clone(analyse_like_production(source).compiled())
+}
+
+/// The module [`analyse_like_production`] compiles `source` as, loaded into
+/// `engine` the way the diagnostics pass loads a document before it evaluates
+/// it (`CompiledDocument::loaded_into`): only the module `load` returns
+/// resolves in the program's environment there, so a test evaluating on a
+/// hand-built engine evaluates what production evaluates.
+fn load_like_production(
+    engine: &mut reify_eval::Engine,
+    source: &str,
+) -> Arc<reify_compiler::CompiledModule> {
+    Arc::clone(
+        analyse_like_production(source)
+            .document()
+            .loaded_into(engine)
+            .module(),
     )
 }
 
@@ -227,12 +249,12 @@ structure def Assembly { sub b = Bearing<auto: Seal>() }
 /// The containment guard's NARROWNESS, pinned at the diagnostics
 /// pipeline rather than only on the predicate.
 ///
-/// The predicate-level test above proves
-/// `eval_guard::compiled_graph_has_unrepresentable_cell` answers `false` for a
-/// non-`auto:` compile error. It cannot prove the CALL SITE asks it: a
+/// The predicate's own unit tests, which live with it in `reify-eval`, prove
+/// `reify_eval::first_unrepresentable_cell` answers `None` for a
+/// non-`auto:` compile error. They cannot prove the CALL SITE asks it: a
 /// future edit widening that site to `reify check`'s blanket
 /// `compiled.diagnostics.iter().any(|d| d.severity == Severity::Error)`
-/// gate would leave that test green and silently stop every eval-time
+/// gate would leave them green and silently stop every eval-time
 /// diagnostic on any document carrying a compile error. This test is the
 /// wiring-level half — it goes RED on exactly that edit.
 ///
@@ -320,7 +342,7 @@ fn failed_auto_resolution_with_unused_type_param_still_yields_eval_diagnostics()
 /// cell_type TypeParam(\"T\")", `crates/reify-eval/src/engine_eval.rs`).
 /// The root-cause fix is owned by task **#6851**; this test locks the
 /// LSP-side containment
-/// ([`super::eval_guard::compiled_graph_has_unrepresentable_cell`]),
+/// ([`super::eval_guard::skip_reason`]),
 /// which skips the eval/check pass so the language server survives and
 /// still reports the compile-stage error.
 ///
@@ -403,14 +425,13 @@ fn auto_resolution_failure_does_not_panic_diagnostics_entry_points() {
 /// claim under which the guard is at its most consequential: on these
 /// inputs the file is valid `.ri` that the compiler accepted, and the user
 /// silently loses every eval-time diagnostic, every constraint result and
-/// (via the same guard in `AnalysisContext::from_parsed`) every
+/// (via the same `Analysis::skipped` verdict the `AnalysisContext` view reads) every
 /// hover/completion computed value for the whole document.
 ///
-/// So this test pins three things: no panic (reaching the
-/// assertions IS that half of the contract — do not add `#[should_panic]`
-/// or `catch_unwind`), no Error-severity diagnostic to explain the loss,
-/// and consequently the file-level `EvalSkippedUnrepresentableCell`
-/// Warning naming the offending cell. Drop the Warning and the third
+/// So this test pins, through [`assert_contained_and_reported`], three
+/// things: no panic, no Error-severity diagnostic to explain the loss, and
+/// consequently the file-level `EvalSkippedUnrepresentableCell` Warning
+/// naming the offending cell. Drop the Warning and the helper's report
 /// assertion goes red.
 #[test]
 fn compile_clean_unrepresentable_graph_is_contained_and_reported() {
@@ -419,10 +440,6 @@ fn compile_clean_unrepresentable_graph_is_contained_and_reported() {
     // under test.
     assert_compile_clean_typeparam_fixtures_carry_no_error();
 
-    let skip_code = Some(lsp_types::NumberOrString::String(
-        "EvalSkippedUnrepresentableCell".to_string(),
-    ));
-
     for (shape, src) in [
         ("declared-only generic", DECLARED_ONLY_GENERIC_TYPEPARAM_SRC),
         (
@@ -430,57 +447,88 @@ fn compile_clean_unrepresentable_graph_is_contained_and_reported() {
             EXPLICIT_GENERIC_INSTANTIATION_TYPEPARAM_SRC,
         ),
     ] {
-        let result = compute_diagnostics_with_state(&mut EvalState::new(), src, &test_uri());
-        assert!(
-            result.check_result.is_none(),
-            "({shape}): a guard-suppressed document evaluated nothing, so it \
-             must carry no CheckResult"
-        );
-        let diags = &result.diagnostics;
-        let errors: Vec<_> = diags
-            .iter()
-            .filter(|d| d.severity == Some(DiagnosticSeverity::ERROR))
-            .collect();
-        assert!(
-            errors.is_empty(),
-            "({shape}): this fixture is valid `.ri` the \
-             compiler accepts, which is the whole point — an Error here \
-             means the fixture drifted and the report assertion below \
-             could pass by riding on someone else's diagnostic. \
-             errors: {errors:#?}"
-        );
-
-        let reported: Vec<_> = diags.iter().filter(|d| d.code == skip_code).collect();
-        assert_eq!(
-            reported.len(),
-            1,
-            "({shape}): a guard-suppressed compile-clean \
-             document must carry exactly ONE editor-visible \
-             EvalSkippedUnrepresentableCell Warning. Zero means the \
-             document silently lost its whole eval pass — every \
-             constraint result and every computed value — with nothing \
-             but a line on the server's stderr to show for it. \
-             Reaching this assertion at all also means the eval pass \
-             was skipped rather than panicking on the unrepresentable \
-             cell (task #6851). got: {diags:#?}"
-        );
-        let reported = reported[0];
-        assert_eq!(
-            reported.severity,
-            Some(DiagnosticSeverity::WARNING),
-            "({shape}): the skip report is the LSP \
-             describing its own reduced service over a file the \
-             compiler accepted, not a defect in that file — Warning, \
-             not Error."
-        );
-        assert!(
-            reported.message.contains("seal"),
-            "({shape}): the skip report must NAME the \
-             offending cell, or it tells the user only that something \
-             was lost. got: {}",
-            reported.message
-        );
+        assert_contained_and_reported(shape, src, &test_uri(), "seal");
     }
+}
+
+/// PRD B8, LSP half: the committed tooling-front-end evidence fixture (a
+/// declared, never-instantiated generic) reaches the editor as a skipped eval
+/// pass with one Warning naming `Bearing.seal`, not as a panic.
+///
+/// Opened under a URI whose stem matches the fixture's `module` header, so the
+/// compile carries no module-path mismatch error. The fixture's graph has
+/// exactly one unrepresentable cell, so the full cell name is pinned.
+#[test]
+fn b8_prd_unrepresentable_generic_fixture_skips_eval_and_warns() {
+    assert_contained_and_reported(
+        "PRD B8 fixture",
+        include_str!("../../../../tests/prd-gate/fixtures/tooling_fe_unrepresentable_generic.ri"),
+        &lsp_types::Url::parse("file:///tooling_fe_unrepresentable_generic.ri").unwrap(),
+        "Bearing.seal",
+    );
+}
+
+/// The containment contract for a compile-clean document whose graph carries
+/// an unrepresentable cell: no panic, no CheckResult, no Error-severity
+/// diagnostic, and exactly one `EvalSkippedUnrepresentableCell` Warning whose
+/// message names `cell`.
+///
+/// Reaching the assertions IS the no-panic half of the contract: do not add
+/// `#[should_panic]` or `catch_unwind` around a caller.
+fn assert_contained_and_reported(shape: &str, src: &str, uri: &lsp_types::Url, cell: &str) {
+    let result = compute_diagnostics_with_state(&mut EvalState::new(), src, uri);
+    assert!(
+        result.check_result.is_none(),
+        "({shape}): a guard-suppressed document evaluated nothing, so it \
+         must carry no CheckResult"
+    );
+    let diags = &result.diagnostics;
+    let errors: Vec<_> = diags
+        .iter()
+        .filter(|d| d.severity == Some(DiagnosticSeverity::ERROR))
+        .collect();
+    assert!(
+        errors.is_empty(),
+        "({shape}): this fixture is valid `.ri` the \
+         compiler accepts, which is the whole point — an Error here \
+         means the fixture drifted and the report assertion below \
+         could pass by riding on someone else's diagnostic. \
+         errors: {errors:#?}"
+    );
+
+    let skip_code = Some(lsp_types::NumberOrString::String(
+        "EvalSkippedUnrepresentableCell".to_string(),
+    ));
+    let reported: Vec<_> = diags.iter().filter(|d| d.code == skip_code).collect();
+    assert_eq!(
+        reported.len(),
+        1,
+        "({shape}): a guard-suppressed compile-clean \
+         document must carry exactly ONE editor-visible \
+         EvalSkippedUnrepresentableCell Warning. Zero means the \
+         document silently lost its whole eval pass — every \
+         constraint result and every computed value — with nothing \
+         but a line on the server's stderr to show for it. \
+         Reaching this assertion at all also means the eval pass \
+         was skipped rather than panicking on the unrepresentable \
+         cell (task #6851). got: {diags:#?}"
+    );
+    let reported = reported[0];
+    assert_eq!(
+        reported.severity,
+        Some(DiagnosticSeverity::WARNING),
+        "({shape}): the skip report is the LSP \
+         describing its own reduced service over a file the \
+         compiler accepted, not a defect in that file — Warning, \
+         not Error."
+    );
+    assert!(
+        reported.message.contains(cell),
+        "({shape}): the skip report must NAME the \
+         offending cell `{cell}`, or it tells the user only that \
+         something was lost. got: {}",
+        reported.message
+    );
 }
 
 /// Regression guard for task 2525: the diagnostics pipeline must accept sources
@@ -1114,14 +1162,12 @@ const GUARDED_GROUP_SRC: &str = "structure G {\n    param bore : Real = 1.0\n   
 /// emitting the note, the exclusion assertion below would pass vacuously.
 #[test]
 fn unchanged_repeat_of_a_guarded_document_publishes_its_first_diagnostics() {
-    let parsed =
-        reify_compiler::parse_with_stdlib(GUARDED_GROUP_SRC, ModulePath::single("test"));
-    let compiled = compile_like_production(&parsed);
     let mut engine = reify_eval::Engine::new(
         reify_eval::SolverPosture::SolverFree,
         Box::new(SimpleConstraintChecker),
         None,
     );
+    let compiled = load_like_production(&mut engine, GUARDED_GROUP_SRC);
     engine.eval(&compiled);
     let warm = engine.eval_cached(&compiled, VersionId(2));
     assert!(
@@ -1436,11 +1482,9 @@ fn each_violated_constraint_is_published_once_at_its_span() {
 fn eval_diagnostics_never_use_constraint_violation_format() {
     // Use circular-let-binding source: a known eval-time diagnostic emitter
     // (the unfold.rs / engine_eval.rs circular let-binding paths).
-    let parsed = reify_syntax::parse(CIRCULAR_LET_SRC, ModulePath::single("test"));
-    let compiled = compile_like_production(&parsed);
-
     let checker = SimpleConstraintChecker;
     let mut engine = reify_eval::Engine::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), None);
+    let compiled = load_like_production(&mut engine, CIRCULAR_LET_SRC);
     let result = engine.eval(&compiled);
 
     // Sanity: eval must emit at least one diagnostic for the circular let-binding
@@ -1495,9 +1539,8 @@ fn assert_no_violation_format(diags: &[Diagnostic], label: &str) {
 /// the diagnostics from the second eval.
 fn build_param_override_diags(override_value: Value) -> Vec<Diagnostic> {
     let source = "structure S { param width: Length = 100mm }";
-    let parsed = reify_syntax::parse(source, ModulePath::single("test"));
-    let compiled = compile_like_production(&parsed);
     let mut engine = reify_eval::Engine::new(reify_eval::SolverPosture::SolverFree, Box::new(SimpleConstraintChecker), None);
+    let compiled = load_like_production(&mut engine, source);
     let _ = engine.eval(&compiled);
     engine.set_param_and_invalidate(&ValueCellId::new("S", "width"), override_value);
     engine.eval(&compiled).diagnostics
@@ -1512,11 +1555,10 @@ fn run_solver_on_constrained_auto_param(
     solver: MockConstraintSolver,
 ) -> (Arc<AtomicUsize>, Vec<Diagnostic>) {
     let source = "structure S {\n    param x: Length = auto\n    constraint x > 1mm\n}";
-    let parsed = reify_syntax::parse(source, ModulePath::single("test"));
-    let compiled = compile_like_production(&parsed);
     let counter = solver.counter_handle();
     let mut engine = reify_eval::Engine::new(reify_eval::SolverPosture::Solve(reify_ir::ResolutionProfile::FRESH), Box::new(SimpleConstraintChecker), None)
         .with_solver(Box::new(solver));
+    let compiled = load_like_production(&mut engine, source);
     let diagnostics = engine.eval(&compiled).diagnostics;
     (counter, diagnostics)
 }
@@ -1621,9 +1663,8 @@ fn eval_diag_format_param_override_dimension() {
 #[test]
 fn eval_diag_format_sub_component_unknown() {
     let source = "structure S { sub x = Unknown() }";
-    let parsed = reify_syntax::parse(source, ModulePath::single("test"));
-    let compiled = compile_like_production(&parsed);
     let mut engine = reify_eval::Engine::new(reify_eval::SolverPosture::SolverFree, Box::new(SimpleConstraintChecker), None);
+    let compiled = load_like_production(&mut engine, source);
     let diags = engine.eval(&compiled).diagnostics;
 
     assert!(
@@ -1725,11 +1766,11 @@ fn build_engine_with_failed_cell(
     source: &str,
     cell_id: ValueCellId,
 ) -> (reify_eval::Engine, CompiledDocument) {
-    let parsed = reify_compiler::parse_with_stdlib(source, ModulePath::single("test"));
-    let document = CompiledDocument::single_file(compile_like_production(&parsed));
+    let analysis = analyse_like_production(source);
 
     let checker = SimpleConstraintChecker;
     let mut engine = reify_eval::Engine::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), None);
+    let document = analysis.document().loaded_into(&mut engine);
 
     // Pass 1: cold eval — initialises the cache (all cells → Final).
     let _ = engine.eval(document.module());
@@ -1740,6 +1781,21 @@ fn build_engine_with_failed_cell(
     // After pass 2: `cell_id` is Failed; its dependents are Pending.
 
     (engine, document)
+}
+
+/// Helper: [`freshness_diagnostics`] over `engine`'s evaluated state, with the
+/// guard valuation taken from the engine's snapshot values.
+#[cfg(any(test, feature = "test-support"))]
+fn freshness_diagnostics_after_eval(
+    engine: &reify_eval::Engine,
+    document: &CompiledDocument,
+    source: &str,
+) -> Vec<lsp_types::Diagnostic> {
+    let guard_values = engine
+        .check_snapshot(document.module())
+        .expect("snapshot after eval")
+        .values;
+    freshness_diagnostics(engine, document, &guard_values, source)
 }
 
 /// (a) [`freshness_diagnostics`] must emit an ERROR diagnostic with
@@ -1753,7 +1809,7 @@ fn freshness_diagnostics_emits_failed_diagnostic_for_failed_cell() {
     let source = reify_test_support::bracket_source();
     let (engine, document) = build_engine_with_failed_cell(source, volume_id.clone());
 
-    let diagnostics = freshness_diagnostics(&engine, &document, source);
+    let diagnostics = freshness_diagnostics_after_eval(&engine, &document, source);
 
     let failed_diags: Vec<_> = diagnostics
         .iter()
@@ -1825,7 +1881,7 @@ fn freshness_diagnostics_emits_pending_diagnostic_for_pending_cell() {
     let base_id = ValueCellId::new("S", "base");
     let (engine, document) = build_engine_with_failed_cell(source, base_id);
 
-    let diagnostics = freshness_diagnostics(&engine, &document, source);
+    let diagnostics = freshness_diagnostics_after_eval(&engine, &document, source);
 
     let pending_diags: Vec<_> = diagnostics
         .iter()
@@ -1876,7 +1932,7 @@ fn pending_diagnostic_message_includes_upstream_cell_name() {
     let base_id = ValueCellId::new("S", "base");
     let (engine, document) = build_engine_with_failed_cell(source, base_id);
 
-    let diagnostics = freshness_diagnostics(&engine, &document, source);
+    let diagnostics = freshness_diagnostics_after_eval(&engine, &document, source);
 
     let pending_diags: Vec<_> = diagnostics
         .iter()
@@ -2097,13 +2153,23 @@ fn assert_specialization_forbidden(
     use lsp_types::{DiagnosticSeverity, NumberOrString};
     use reify_test_support::specialization_fixtures::*;
 
-    let parsed = parsed_module_with_structure_members(vec![make_sub_with_body(
+    // A hand-built AST has no text to compile from, so it compiles the way
+    // the LSP compiles a document with no file: `analyse`'s detached route,
+    // over the parse, under the module path such a document carries.
+    let detached = tower_lsp::lsp_types::Url::parse("untitled:specialization").expect("uri");
+    let mut parsed = parsed_module_with_structure_members(vec![make_sub_with_body(
         "scope",
         dummy_span(),
         body,
     )]);
-    let compiled = compile_like_production(&parsed);
+    parsed.path = crate::document_parse::document_module_path(&detached);
     let source = source_stub();
+    let cfg = CfgSet::host_default();
+    let analysis = analyse(
+        DocumentInput::with_parse(&source, &detached, Arc::new(parsed), &cfg),
+        EngineMode::Untraced,
+    );
+    let compiled = analysis.compiled();
     let uri = test_uri();
 
     let forbidden: Vec<lsp_types::Diagnostic> = compiled
@@ -2295,8 +2361,7 @@ fn constraint_violation_does_not_produce_computation_failed() {
 /// never touches the eval-time Engine built by [`EvalState::new`].
 #[test]
 fn fea_bearing_constraint_produces_no_false_violation_or_false_pass() {
-    let parsed = reify_compiler::parse_with_stdlib(FEA_BEARING_SRC, ModulePath::single("test"));
-    let compiled = compile_like_production(&parsed);
+    let compiled = compile_like_production(FEA_BEARING_SRC);
 
     // Guard: the fixture must compile with zero errors, so the
     // Indeterminate result asserted below is attributable to
@@ -2546,9 +2611,7 @@ fn fea_indeterminate_constraint_emits_info_hint() {
 fn fea_hint_excludes_auto_param_indeterminate_and_dedups_per_constraint() {
     let uri = test_uri();
 
-    let parsed =
-        reify_compiler::parse_with_stdlib(FEA_WITH_AUTO_PARAM_SRC, ModulePath::single("test"));
-    let compiled = compile_like_production(&parsed);
+    let compiled = compile_like_production(FEA_WITH_AUTO_PARAM_SRC);
 
     // Guard fixture validity like C1's lock: a fixture typo must fail
     // loudly here rather than making the assertions below vacuous.
@@ -2710,9 +2773,7 @@ fn fea_hint_does_not_duplicate_as_freshness_diagnostic() {
 #[test]
 fn fea_hint_two_fea_constraints_each_get_distinct_span_hint() {
     let uri = test_uri();
-    let parsed =
-        reify_compiler::parse_with_stdlib(FEA_BEARING_SRC, ModulePath::single("test"));
-    let compiled = compile_like_production(&parsed);
+    let compiled = compile_like_production(FEA_BEARING_SRC);
 
     let mut state = EvalState::new();
     let result = compute_diagnostics_with_state(&mut state, FEA_BEARING_SRC, &uri);

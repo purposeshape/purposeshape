@@ -1,8 +1,9 @@
 //! Acceptance tests for the surface-syntax → IR lowering of parametric
 //! `Field<D, C>` types in `param` positions.
 //!
-//! Task 3088: add a `Field<D, C>` arm to `resolve_parameterized_builtin_type`
-//! (and its `_with_subst` mirror) so stdlib `param` declarations can be
+//! Task 3088 made `Field<D, C>` a parameterized builtin (today a row of
+//! `PARAMETERIZED_BUILTIN_TYPES`, resolved by `resolve_parameterized_builtin_type`
+//! at use sites and in alias bodies alike) so stdlib `param` declarations can be
 //! statically typed as `Field<…>`, removing the need for `Real` placeholders on
 //! field-typed slots like `ElasticResult.displacement`/`.stress`.
 //!
@@ -83,9 +84,9 @@ structure def Body {
 /// `Field<Point3<Length>, Vector3<Length>>` must resolve to
 /// `Type::Field { domain: Point3(Length), codomain: Vector3(Length) }`.
 ///
-/// Exercises: the new `"Field" if type_args.len() == 2` arm in
-/// `resolve_parameterized_builtin_type` resolving both args via
-/// `resolve_type_expr_with_aliases` (full-type resolver, not dimension-only).
+/// Exercises: the `Field` row of `resolve_parameterized_builtin_type`, whose
+/// two slots are full types, resolved by the full-type resolver (not the
+/// dimension-only one).
 #[test]
 fn field_point3_to_vec3_resolves_to_typed_field() {
     assert_param_type(
@@ -167,7 +168,7 @@ fn field_real_real_resolves_to_typed_field() {
 // Positive tests — user-defined structure/trait names (task 3101 backfill)
 //
 // Exercises the `structure_names` / `trait_names` threading added in task 3088
-// through the `Field<D, C>` arm of `resolve_parameterized_builtin_type`.
+// through the `Field<D, C>` row of `resolve_parameterized_builtin_type`.
 // The existing positive tests above cover only builtin domain/codomain types;
 // these two tests verify that user-declared struct and trait names resolve
 // correctly in each slot via `resolve_type_with_aliases`.
@@ -236,18 +237,15 @@ fn field_user_trait_codomain_resolves_to_typed_field() {
 // ---------------------------------------------------------------------------
 // Negative tests — arity mismatch, regression via fall-through (step 1)
 //
-// These tests exercise the EXISTING fall-through behaviour (`_ => return None`
-// in `resolve_parameterized_builtin_type`) that all sibling builtins inherit.
-// No explicit arity-diagnostic arm is added for `Field`; the caller
-// (`entity.rs:472`) emits "unresolved type: Field<X>" with span label
-// "unknown type name". Both tests pass BEFORE step 2's impl.
+// An arity mismatch is the one coded builtin arity error every parameterized
+// builtin row shares (task 9358 α₁, PRD
+// docs/prds/v0_6/generic-instantiation-and-call-binding.md D5), never a silent
+// fall-through to "unresolved type: Field<X>".
 // ---------------------------------------------------------------------------
 
-/// `Field<Real>` (one type arg) fails the `type_args.len() == 2` guard, falls
-/// through to the catch-all `_ => return None`, and the caller emits an
-/// "unresolved type" diagnostic naming "Field".
+/// `Field<Real>` (one type arg) is one coded builtin arity error.
 #[test]
-fn field_arity_one_emits_unresolved_type_diagnostic() {
+fn field_arity_one_emits_the_builtin_arity_error() {
     let source = r#"structure def Body { param x : Field<Real> }"#;
     let module = compile_with_stdlib_helper(source);
 
@@ -256,25 +254,23 @@ fn field_arity_one_emits_unresolved_type_diagnostic() {
         .iter()
         .filter(|d| {
             d.severity == Severity::Error
-                && d.message.contains("unresolved type")
-                && d.message.contains("Field")
+                && d.message
+                    == "E_TYPE_ARG_ARITY: builtin type 'Field' expects 2 type argument(s), got 1"
         })
         .collect();
 
     assert!(
-        !matching.is_empty(),
-        "Field<Real> (arity 1) must produce at least one Error-severity diagnostic \
-         whose message contains both \"unresolved type\" and \"Field\"; \
+        matching.len() == 1,
+        "Field<Real> (arity 1) must produce exactly one coded arity Error diagnostic \
+         \
          got diagnostics: {:?}",
         module.diagnostics
     );
 }
 
-/// `Field<Real, Real, Real>` (three type args) fails the `type_args.len() == 2`
-/// guard, falls through to the catch-all `_ => return None`, and the caller
-/// emits an "unresolved type" diagnostic naming "Field".
+/// `Field<Real, Real, Real>` (three type args) is one coded builtin arity error.
 #[test]
-fn field_arity_three_emits_unresolved_type_diagnostic() {
+fn field_arity_three_emits_the_builtin_arity_error() {
     let source = r#"structure def Body { param x : Field<Real, Real, Real> }"#;
     let module = compile_with_stdlib_helper(source);
 
@@ -283,27 +279,27 @@ fn field_arity_three_emits_unresolved_type_diagnostic() {
         .iter()
         .filter(|d| {
             d.severity == Severity::Error
-                && d.message.contains("unresolved type")
-                && d.message.contains("Field")
+                && d.message
+                    == "E_TYPE_ARG_ARITY: builtin type 'Field' expects 2 type argument(s), got 3"
         })
         .collect();
 
     assert!(
-        !matching.is_empty(),
-        "Field<Real, Real, Real> (arity 3) must produce at least one Error-severity \
-         diagnostic whose message contains both \"unresolved type\" and \"Field\"; \
+        matching.len() == 1,
+        "Field<Real, Real, Real> (arity 3) must produce exactly one coded arity Error \
+         diagnostic; \
          got diagnostics: {:?}",
         module.diagnostics
     );
 }
 
 // ---------------------------------------------------------------------------
-// Subst-path test — parametric alias (step 3 / step 4)
+// Alias-body-path test — parametric alias
 //
 // Routes through `resolve_parameterized_alias` →
 // `resolve_type_alias_expr_with_subst` →
-// `resolve_parameterized_builtin_type_with_subst("Field", …)`
-// — the path step 2 did NOT touch. Must FAIL before step 4's impl.
+// `resolve_parameterized_builtin_type("Field", …)` on its alias-body path,
+// where each full-type slot resolves with the alias's bindings.
 // ---------------------------------------------------------------------------
 
 /// Fixture: parametric alias `type F<D, C> = Field<D, C>` instantiated as
@@ -318,7 +314,7 @@ structure def Alias {
 
 /// `F<Point3<Length>, Vector3<Length>>` must expand through the parametric
 /// alias and resolve to `Type::Field { domain: Point3(Length), codomain:
-/// Vector3(Length) }` via the `_with_subst` codepath.
+/// Vector3(Length) }` via the alias-body path.
 #[test]
 fn field_via_parametric_alias_resolves_through_subst_path() {
     assert_param_type(

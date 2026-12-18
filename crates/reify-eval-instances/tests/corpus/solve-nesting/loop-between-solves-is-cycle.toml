@@ -1,0 +1,40 @@
+tests = '''two sibling solves that each need the other's answer before their first trial answer "cycle", whichever is asked first; written as one owner's unknowns at the use site, they are one problem with a value.'''
+rule = '''Q10, second dialog of 2026-12-12: Leo picked "Cycle now; a later step (Recommended)". The option: "A loop answers "cycle", the same whichever solve is asked first, with a report that names the solves and the reads that close the loop and says how to decide both in one place." Shown: "the two sibling beams answer "cycle"; the report; the rewrite with `k = auto` in each sub's braces, under which "Asm then chooses both by its own objective (here 66.7 mm each), which need not be what the loop would give"".'''
+provenance = '''solve catalogue (docs/prds/solve-on-the-core.corpus.md), `loop-between-solves-is-cycle`, from sitting Q10; design draft, table row "Two sibling beams"; specification 2.5; the plan's 5.8 ("The report for a loop") and scenario K3 (which names this entry). Turned into this file by the solve plan's leaf α (#11834).'''
+needs = ["groups", "measure", "reference", "solve-report", "real-search"]
+answer_basis = '''RULED.'''
+note = '''Existing entry: same, `unknowns/sibling-or-self-result-arguments-cycle` (`Asm`, same source, pinned cycle; also a self-loop `Loop`). `AsmJoint`: none. That entry runs today, so it is left untouched and this entry is its own file (the solve plan's leaf α, design decision 3). The option says "by its own objective"; `AsmJoint` writes none, and its two `==` fix the answer. The report row names the solves by the planning nodes `Asm.a/solves` and `Asm.b/solves` and the places to write `k = auto` by the paths of `a`'s and `b`'s `k`; leaf δ fixes the report node's own path.'''
+options_not_picked = '''none offered; specification 2.5 says a solver may answer either "cycle" or the one set that fits (66.7 mm each) by the ruling of 2026-12-07. No warning from declarations in this plan (rulings Q10).'''
+candidates_line = { holds = "partly", text = '''partly. `Asm`: yes, `Asm.a.k`: 50mm, `Asm.b.k`: 75mm (none is tried). `AsmJoint`: no: real-valued (200/3 mm has no exact decimal or binary form; the shown value is rounded).''', roots_yes = ["Asm"] }
+
+[[candidates.unknown]]
+path = "Asm.a.k"
+values = ["50mm"]
+
+[[candidates.unknown]]
+path = "Asm.b.k"
+values = ["75mm"]
+
+[[expect]]
+path = "Asm.a.k"
+failure = "cycle"
+as_written = '''failure cycle, in either order of request'''
+
+[[expect]]
+path = "Asm.b.k"
+failure = "cycle"
+
+[[expect]]
+path = "Asm"
+report = { solves = ["Asm.a/solves", "Asm.b/solves"], closing_reads = ["len = self.b.k", "len = self.a.k"], auto_at = ["Asm.a.k", "Asm.b.k"] }
+as_written = '''names the solves of `a` and `b`, the reads `len = self.b.k` and `len = self.a.k`, and says to write `k = auto` in each sub's braces (built by the report node beside each solve, the plan's 5.4 and 5.8)'''
+
+[[expect]]
+path = "AsmJoint.a.k"
+decision = { word = "decided", value = "200/3 mm" }
+as_written = '''66.7 mm (200/3 mm, decided); with the searches, within the tolerance the search states'''
+
+[[expect]]
+path = "AsmJoint.b.k"
+decision = { word = "decided", value = "200/3 mm" }
+as_written = '''66.7 mm (200/3 mm, decided); with the searches, within the tolerance the search states'''

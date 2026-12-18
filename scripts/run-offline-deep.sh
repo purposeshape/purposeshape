@@ -50,6 +50,9 @@
 # the caller has deliberately collapsed the distinction between the streams.
 # The exit code still propagates verbatim, which is the whole of what this
 # wrapper owes that caller.
+# --confirm-failed's exit codes and its outcome record (the side file
+# dark-factory wires against) are specified in scripts/reify_verify/confirm.py's
+# module docstring.
 
 set -euo pipefail
 

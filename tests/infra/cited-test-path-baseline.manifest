@@ -43,7 +43,6 @@ crates/reify-cli/tests/harness_cli/cli_eval_result_fallback.rs :: crates/reify-e
 crates/reify-cli/tests/harness_cli/cli_eval_result_match.rs :: crates/reify-eval/tests/result_match_e2e.rs
 crates/reify-cli/tests/harness_cli/cli_eval_result_recovery.rs :: crates/reify-eval/tests/result_recovery_e2e.rs
 crates/reify-compiler/src/compile_builder/shadow_lint.rs :: crates/reify-compiler/tests/shadowing_warning_tests.rs
-crates/reify-compiler/src/expr.rs :: crates/reify-compiler/tests/expr_error_sentinel_tests.rs
 crates/reify-compiler/src/geometry.rs :: crates/reify-compiler/tests/rounded_primitives_tests.rs
 crates/reify-compiler/src/type_resolution.rs :: crates/reify-compiler/tests/assoc_type_projection_reduction_tests.rs
 crates/reify-compiler/stdlib/materials_electrical.ri :: crates/reify-compiler/tests/polymorphic_zero_tests.rs
@@ -267,6 +266,7 @@ plans/quality-metrics/review-all-reify-20261010.json :: crates/reify-cli/tests/h
 plans/quality-metrics/review-all-reify-20261010.json :: crates/reify-cli/tests/harness_cli/cli_check_relate_family_exit.rs
 plans/quality-metrics/review-all-reify-20261010.json :: crates/reify-cli/tests/harness_cli/cli_check_result_prelude.rs
 plans/quality-metrics/review-all-reify-20261010.json :: crates/reify-cli/tests/harness_cli/cli_check_variant_construction.rs
+plans/quality-metrics/review-all-reify-20261010.json :: crates/reify-compiler/tests/harness_langcore/type_arg_applied_resolution_tests.rs
 plans/quality-metrics/review-all-reify-20261010.json :: crates/reify-compiler/tests/harness_modules_ports/io_traits_tests.rs
 plans/quality-metrics/review-all-reify-20261010.json :: crates/reify-compiler/tests/harness_modules_ports/ports_prelude_test.rs
 plans/quality-metrics/review-all-reify-20261010.json :: crates/reify-compiler/tests/harness_modules_ports/ports_stdlib_compile.rs

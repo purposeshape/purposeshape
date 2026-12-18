@@ -33,6 +33,7 @@
 use crate::sweep_classifier::SweptKind;
 use reify_core::{Diagnostic, DiagnosticCode};
 use reify_ir::datum_projection::FeatureDatumMember;
+use reify_ir::kernel_calls;
 use reify_ir::{EdgeCurveKind, GeometryHandleId, GeometryKernel, GeometryQuery, UnitVec3, Value};
 
 /// SI-metre fallback length scale used to convert the linear dedup tolerance
@@ -385,7 +386,7 @@ pub fn feature_datum_bundle(
     let mut lin_tol = dedup_tolerance(0.0, 0.0);
 
     // (1a) Analytic sub-FACE datums.
-    if let Ok(faces) = kernel.extract_faces(feature_handle) {
+    if let Ok(faces) = kernel_calls::extract_faces(kernel, feature_handle) {
         for f in faces {
             if let Ok(v) = kernel.query(&GeometryQuery::FaceAnalyticDatum(f))
                 && let Some(d) = datum_from_value(&v)
@@ -400,7 +401,7 @@ pub fn feature_datum_bundle(
         }
     }
     // (1b) Analytic sub-EDGE datums.
-    if let Ok(edges) = kernel.extract_edges(feature_handle) {
+    if let Ok(edges) = kernel_calls::extract_edges(kernel, feature_handle) {
         for e in edges {
             // Skip straight boundary/seam edges: a GeomAbs_Line edge is not a
             // rotational-symmetry axis — only Circle/Ellipse edges (plus

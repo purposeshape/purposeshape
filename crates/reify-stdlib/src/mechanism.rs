@@ -22,15 +22,18 @@
 //! it. A plain OPEN edge parented to `world()` is the common case and is
 //! unaffected.
 //!
-//! Diagnostic emission via `EvalResult.diagnostics` is deferred to the
-//! snapshot/eval-pipeline integration (`DiagnosticCode::KinematicClosedChain`
-//! and `DiagnosticCode::MechanismDuplicateSolid` are reserved in
-//! `reify-types/src/diagnostics.rs` for that future integration).
+//! Errors are typed by [`MechanismError`]: it stamps the `error`
+//! discriminator onto the Map, parses it back ([`MechanismError::from_value`])
+//! and names each error's `DiagnosticCode`. `reify-eval`'s
+//! `detect_mechanism_errors` routes every errored mechanism Map through it
+//! to one coded `Severity::Error` diagnostic.
 
 use std::collections::BTreeMap;
 
+use reify_core::DiagnosticCode;
 use reify_ir::Value;
 
+use crate::geometry::transform_identity;
 use crate::joints::is_joint_value;
 
 /// Evaluate a mechanism stdlib function by name.
@@ -121,7 +124,7 @@ pub(crate) fn eval_mechanism(name: &str, args: &[Value]) -> Option<Value> {
                 }
                 args[4].clone()
             } else {
-                identity_transform()
+                transform_identity()
             };
 
             append_body(mech_map, args[1].clone(), args[2].clone(), parent, pose)
@@ -241,31 +244,6 @@ pub(crate) fn is_world(v: &Value) -> bool {
     }
 }
 
-/// Build the canonical identity `Value::Transform` (zero translation,
-/// unit-quaternion rotation). Used as the default `pose` argument
-/// when omitted from a `body()` call.
-///
-/// Mirrors the identity-rotation construction in
-/// `joints.rs::transform_at_simple_joint` (the prismatic arm's
-/// `Value::Orientation { w: 1.0, ... }` block).
-fn identity_transform() -> Value {
-    let rotation = Value::Orientation {
-        w: 1.0,
-        x: 0.0,
-        y: 0.0,
-        z: 0.0,
-    };
-    let translation = Value::Vector(vec![
-        Value::length(0.0),
-        Value::length(0.0),
-        Value::length(0.0),
-    ]);
-    Value::Transform {
-        rotation: Box::new(rotation),
-        translation: Box::new(translation),
-    }
-}
-
 /// Encode a body `pose` as a synthetic 0-DOF rigid link:
 /// `Value::Map { "kind": "fixed", "origin": <pose> }`.
 ///
@@ -278,7 +256,7 @@ fn identity_transform() -> Value {
 /// `loop_residual_jacobian_by_joint` — therefore consumes it with no
 /// signature change, and `extract_loop_closure_chains` resolves it to the
 /// 0-DOF sentinel without making it a solver free variable: it is not a
-/// driving joint (`loop_closure::is_driving_kind`).
+/// driving joint (`JointKind::is_driving`).
 pub(crate) fn pose_link(pose: &Value) -> Value {
     let mut m = BTreeMap::new();
     m.insert(
@@ -289,16 +267,16 @@ pub(crate) fn pose_link(pose: &Value) -> Value {
     Value::Map(m)
 }
 
-/// Structural equality against [`identity_transform`].
+/// Structural equality against [`transform_identity`].
 ///
 /// This is a SIZE OPTIMISATION, not a correctness gate: a semantically-
 /// identity pose that fails this structural test simply yields an identity
 /// rigid link, which composes to a no-op in the residual. Its only job is
 /// to keep the closure paths of the 3-/4-arg `body()` forms (whose pose
-/// defaults to `identity_transform()`) byte-identical to their pre-task-7186
+/// defaults to `transform_identity()`) byte-identical to their pre-task-7186
 /// shapes.
 fn is_identity_pose(pose: &Value) -> bool {
-    pose == &identity_transform()
+    pose == &transform_identity()
 }
 
 /// Build a body record `Value::Map` with the standard five-key layout:
@@ -386,71 +364,107 @@ fn cycle_introduced(pre_edge: &BTreeMap<Value, Value>, at: &Value, parent: &Valu
     true
 }
 
-/// Decorate an existing Mechanism Map with `duplicate_solid` error fields.
-/// Preserves the input's `bodies`, `joint_parents`, `loop_closures`,
-/// `next_id`, and `kind` fields verbatim and appends `error`,
-/// `error_path1`, `error_path2`, `error_message`.
+/// The typed table of errors the mechanism builder records on a Mechanism
+/// Map.
 ///
-/// The sole caller is the duplicate-solid branch of `append_body`.
-/// `error_path1` and `error_path2` are emitted as empty `Value::List`s
-/// for v0.1 error-Map shape uniformity (see module-level doc lines 13-16);
-/// `duplicate_solid` has no path-shaped diagnostic context.
-fn make_duplicate_solid_error(mech_map: &BTreeMap<Value, Value>, message: String) -> Value {
-    let mut new_map = mech_map.clone();
-    new_map.insert(
-        Value::String("error".to_string()),
-        Value::String("duplicate_solid".to_string()),
-    );
-    new_map.insert(
-        Value::String("error_message".to_string()),
-        Value::String(message),
-    );
-    new_map.insert(
-        Value::String("error_path1".to_string()),
-        Value::List(Vec::new()),
-    );
-    new_map.insert(
-        Value::String("error_path2".to_string()),
-        Value::List(Vec::new()),
-    );
-    Value::Map(new_map)
+/// An errored Mechanism keeps `kind = "mechanism"` and every other field, and
+/// additionally carries `error` (this variant's [`discriminator`]),
+/// `error_message`, and empty-List `error_path1` / `error_path2` (v0.1
+/// error-Map shape uniformity: the paths were used by the retired v0.1
+/// `closed_chain` error; see the module doc).
+///
+/// [`decorate`] is the one producer and [`from_value`] the one parser. Both
+/// read the discriminator from [`discriminator`]'s exhaustive match, so the
+/// produce→parse round trip holds by construction. [`code`] names the
+/// `DiagnosticCode` that `reify-eval`'s `detect_mechanism_errors` emits for an
+/// errored Map.
+///
+/// [`discriminator`]: MechanismError::discriminator
+/// [`decorate`]: MechanismError::decorate
+/// [`from_value`]: MechanismError::from_value
+/// [`code`]: MechanismError::code
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MechanismError {
+    /// A `body()` call attached a solid already recorded in the mechanism.
+    DuplicateSolid,
+    /// A CLOSING edge (its joint already has a different parent) is
+    /// parented to `world()`, so the closing side has no joint to solve.
+    WorldParentedClosure,
 }
 
-/// Decorate an existing Mechanism Map with `world_parented_closure` error
-/// fields. Direct analogy of [`make_duplicate_solid_error`] — same four-key
-/// decoration (`error`, `error_message`, empty-List `error_path1` /
-/// `error_path2`), same preserve-everything-else contract — stamped with this
-/// error's own discriminator rather than a second error vocabulary.
-///
-/// The sole caller is the world-parent guard in `append_body`'s
-/// parent-conflict branch; the WHY lives at that call site.
-///
-/// **The analogy stops short of the diagnostic seam (#7354).**
-/// `reify_eval::engine_eval::detect_mechanism_errors` hardcodes the
-/// `duplicate_solid` discriminator, so this error has no typed
-/// `DiagnosticCode`: a design that trips the guard gets the `error` key and an
-/// `undef` snapshot with nothing naming the cause. Wiring that is out of this
-/// crate's reach; `docs/reify-stdlib-reference.md` §13.2 states the gap for
-/// users.
-fn make_world_parented_closure_error(mech_map: &BTreeMap<Value, Value>, message: String) -> Value {
-    let mut new_map = mech_map.clone();
-    new_map.insert(
-        Value::String("error".to_string()),
-        Value::String("world_parented_closure".to_string()),
-    );
-    new_map.insert(
-        Value::String("error_message".to_string()),
-        Value::String(message),
-    );
-    new_map.insert(
-        Value::String("error_path1".to_string()),
-        Value::List(Vec::new()),
-    );
-    new_map.insert(
-        Value::String("error_path2".to_string()),
-        Value::List(Vec::new()),
-    );
-    Value::Map(new_map)
+impl MechanismError {
+    /// Every variant, in declaration order.
+    pub const ALL: [MechanismError; 2] = [
+        MechanismError::DuplicateSolid,
+        MechanismError::WorldParentedClosure,
+    ];
+
+    /// The String stamped into an errored Mechanism Map's `error` field.
+    pub fn discriminator(self) -> &'static str {
+        match self {
+            MechanismError::DuplicateSolid => "duplicate_solid",
+            MechanismError::WorldParentedClosure => "world_parented_closure",
+        }
+    }
+
+    /// The diagnostic code an errored Map of this kind is reported under.
+    pub fn code(self) -> DiagnosticCode {
+        match self {
+            MechanismError::DuplicateSolid => DiagnosticCode::MechanismDuplicateSolid,
+            MechanismError::WorldParentedClosure => DiagnosticCode::MechanismWorldParentedClosure,
+        }
+    }
+
+    /// Parse an errored Mechanism Map: `Some` iff `value` is a `Value::Map`
+    /// whose `kind` is the String `"mechanism"` and whose `error` is a String
+    /// equal to some variant's [`discriminator`](MechanismError::discriminator).
+    ///
+    /// The `kind` guard keeps an error Map of another kind that reuses a
+    /// mechanism discriminator from being claimed by this table.
+    pub fn from_value(value: &Value) -> Option<MechanismError> {
+        let Value::Map(map) = value else {
+            return None;
+        };
+        match map.get(&Value::String("kind".to_string())) {
+            Some(Value::String(kind)) if kind == "mechanism" => {}
+            _ => return None,
+        }
+        let Some(Value::String(error)) = map.get(&Value::String("error".to_string())) else {
+            return None;
+        };
+        MechanismError::ALL
+            .into_iter()
+            .find(|e| e.discriminator() == error)
+    }
+
+    /// Decorate an existing Mechanism Map with this error's fields. Preserves
+    /// every input field (`bodies`, `joint_parents`, `loop_closures`,
+    /// `next_id`, `kind`, …) verbatim and sets `error` to this variant's
+    /// discriminator, `error_message` to `message`, and `error_path1` /
+    /// `error_path2` to empty Lists.
+    ///
+    /// Callers are the duplicate-solid scan and the world-parent guard in
+    /// `append_body`; the WHY of each error lives at its call site.
+    fn decorate(self, mech_map: &BTreeMap<Value, Value>, message: String) -> Value {
+        let mut new_map = mech_map.clone();
+        new_map.insert(
+            Value::String("error".to_string()),
+            Value::String(self.discriminator().to_string()),
+        );
+        new_map.insert(
+            Value::String("error_message".to_string()),
+            Value::String(message),
+        );
+        new_map.insert(
+            Value::String("error_path1".to_string()),
+            Value::List(Vec::new()),
+        );
+        new_map.insert(
+            Value::String("error_path2".to_string()),
+            Value::List(Vec::new()),
+        );
+        Value::Map(new_map)
+    }
 }
 
 /// Build a single loop-closure record `Value::Map` with the five-key shape:
@@ -585,7 +599,7 @@ fn append_body(
         if let Value::Map(b) = existing
             && b.get(&Value::String("solid".to_string())) == Some(&solid)
         {
-            return make_duplicate_solid_error(
+            return MechanismError::DuplicateSolid.decorate(
                 mech_map,
                 "duplicate solid: solid value already attached to a body in this mechanism"
                     .to_string(),
@@ -636,7 +650,7 @@ fn append_body(
         // The guard is inside the parent-conflict arm on purpose: a plain OPEN
         // edge `body(m, s, j, world)` is the common case and is untouched.
         if is_world(&parent) {
-            return make_world_parented_closure_error(
+            return MechanismError::WorldParentedClosure.decorate(
                 mech_map,
                 "closing edge parented to world(): a loop closure whose closing edge attaches \
                  to world() has no joint on the closing side, so the loop-closure solver has \
@@ -757,11 +771,13 @@ fn append_body(
 
 #[cfg(test)]
 mod tests {
+    use super::MechanismError;
     use crate::eval_builtin;
     use crate::test_fixtures::{
         angle_range_0_to_pi, axis_x_unit, axis_y_unit, axis_z_unit, identity_transform_value,
         length_range_0_to_1m,
     };
+    use reify_core::DiagnosticCode;
     use reify_ir::Value;
     use std::collections::BTreeMap;
 
@@ -1481,7 +1497,7 @@ mod tests {
     }
 
     /// Identity-pose omission rule: the 3-/4-arg `body()` forms default
-    /// `pose` to `identity_transform()`, and an identity pose adds no link.
+    /// `pose` to `transform_identity()`, and an identity pose adds no link.
     /// The paths must stay byte-identical to the poseless shapes.
     ///
     /// This is a size optimisation, not a correctness gate — an identity
@@ -1641,10 +1657,28 @@ mod tests {
         eval_builtin("body", &args)
     }
 
+    /// The non-identity closing `pose` for the 5-arg form of
+    /// [`world_parented_closure_fixture`]: a pure translation of 0.2 m along x.
+    fn closing_pose_x_0_2m() -> Value {
+        Value::Transform {
+            rotation: Box::new(Value::Orientation {
+                w: 1.0,
+                x: 0.0,
+                y: 0.0,
+                z: 0.0,
+            }),
+            translation: Box::new(Value::Vector(vec![
+                Value::length(0.2),
+                Value::length(0.0),
+                Value::length(0.0),
+            ])),
+        }
+    }
+
     /// Assert `m` is the mechanism error Map for a world-parented closing
-    /// edge — the same four-key decoration `make_duplicate_solid_error`
-    /// produces (`error`, `error_message`, empty-List `error_path1` /
-    /// `error_path2`), stamped with this error's own discriminator.
+    /// edge — the four-key decoration `MechanismError::decorate` produces
+    /// (`error`, `error_message`, empty-List `error_path1` / `error_path2`),
+    /// stamped with this error's own discriminator.
     fn assert_world_parented_closure_error(m: &Value) {
         let map = match m {
             Value::Map(m) => m,
@@ -1764,20 +1798,7 @@ mod tests {
     /// silent-wrong-answer this rejection closes.
     #[test]
     fn world_parented_closing_edge_with_pose_is_rejected() {
-        let pose = Value::Transform {
-            rotation: Box::new(Value::Orientation {
-                w: 1.0,
-                x: 0.0,
-                y: 0.0,
-                z: 0.0,
-            }),
-            translation: Box::new(Value::Vector(vec![
-                Value::length(0.2),
-                Value::length(0.0),
-                Value::length(0.0),
-            ])),
-        };
-        let errored = world_parented_closure_fixture(Some(pose));
+        let errored = world_parented_closure_fixture(Some(closing_pose_x_0_2m()));
         assert_world_parented_closure_error(&errored);
         assert!(
             eval_builtin("snapshot", &[errored, Value::List(vec![])]).is_undef(),
@@ -2172,6 +2193,19 @@ mod tests {
 
     // ── duplicate-solid detection ────────────────────────────────────────
 
+    /// Build a mechanism whose second `body()` call reuses the first call's
+    /// solid (the same `Value::String`, structurally equal), which the
+    /// builder rejects as a duplicate.
+    fn duplicate_solid_fixture() -> Value {
+        let j_a = eval_builtin("prismatic", &[axis_x_unit(), length_range_0_to_1m()]);
+        let j_b = eval_builtin("revolute", &[axis_z_unit(), angle_range_0_to_pi()]);
+        let solid = Value::String("solidA".to_string());
+
+        let m0 = eval_builtin("mechanism", &[]);
+        let m1 = eval_builtin("body", &[m0, solid.clone(), j_a]);
+        eval_builtin("body", &[m1, solid, j_b])
+    }
+
     /// `body()` calls that try to insert the same solid value twice
     /// produce an errored Mechanism Map with `error="duplicate_solid"`,
     /// a non-empty `error_message`, and empty-List `error_path1`/`error_path2`
@@ -2184,17 +2218,7 @@ mod tests {
     /// this behaviour is owned by #11080.
     #[test]
     fn duplicate_solid_emits_error() {
-        let j_a = eval_builtin("prismatic", &[axis_x_unit(), length_range_0_to_1m()]);
-        let j_b = eval_builtin("revolute", &[axis_z_unit(), angle_range_0_to_pi()]);
-        let solid = Value::String("solidA".to_string());
-
-        let m0 = eval_builtin("mechanism", &[]);
-        let m1 = eval_builtin("body", &[m0, solid.clone(), j_a]);
-        // Reuse `solid` (same Value::String, structurally equal) — the
-        // builder must reject this as a duplicate.
-        let m2 = eval_builtin("body", &[m1, solid, j_b]);
-
-        let map = match m2 {
+        let map = match duplicate_solid_fixture() {
             Value::Map(m) => m,
             other => panic!("expected Mechanism Map, got {:?}", other),
         };
@@ -2446,6 +2470,157 @@ mod tests {
                 "pose={:?} should produce Undef, got {:?}",
                 bad_pose,
                 result
+            );
+        }
+    }
+
+    // ── MechanismError: the typed table of mechanism error Maps ──────────
+
+    /// `MechanismError::from_value` recognises every error Map the BUILDER
+    /// actually produces: the duplicate-solid recipe, and the world-parented
+    /// closing edge in both its 4-arg (identity pose) and 5-arg forms. Driven
+    /// through `eval_builtin`, never through the private producer, so the
+    /// produce→parse round trip is tested end to end.
+    #[test]
+    fn mechanism_error_from_value_recognises_each_builder_error() {
+        assert_eq!(
+            MechanismError::from_value(&duplicate_solid_fixture()),
+            Some(MechanismError::DuplicateSolid)
+        );
+        assert_eq!(
+            MechanismError::from_value(&world_parented_closure_fixture(None)),
+            Some(MechanismError::WorldParentedClosure)
+        );
+        assert_eq!(
+            MechanismError::from_value(&world_parented_closure_fixture(
+                Some(closing_pose_x_0_2m())
+            )),
+            Some(MechanismError::WorldParentedClosure)
+        );
+    }
+
+    /// `MechanismError::from_value` claims ONLY a `kind = "mechanism"` Map
+    /// whose `error` is a String naming a known variant. A clean mechanism, an
+    /// error Map of another kind reusing a mechanism discriminator, an unknown
+    /// discriminator, a non-String `error`, and a non-Map all give `None`.
+    #[test]
+    fn mechanism_error_from_value_rejects_non_error_values() {
+        let key = |k: &str| Value::String(k.to_string());
+
+        // Clean mechanisms: freshly built, and after one valid body() call.
+        let m0 = eval_builtin("mechanism", &[]);
+        assert_eq!(MechanismError::from_value(&m0), None);
+        let j = eval_builtin("prismatic", &[axis_x_unit(), length_range_0_to_1m()]);
+        let m1 = eval_builtin(
+            "body",
+            &[m0.clone(), Value::String("solidA".to_string()), j],
+        );
+        assert!(matches!(&m1, Value::Map(_)), "valid body() returns a Map");
+        assert_eq!(MechanismError::from_value(&m1), None);
+
+        // A Map that carries `error = "duplicate_solid"` but is not a
+        // mechanism: with `kind` removed, and with another `kind`.
+        let Value::Map(errored) = duplicate_solid_fixture() else {
+            panic!("duplicate_solid_fixture returns a Map");
+        };
+        let mut kindless = errored.clone();
+        kindless.remove(&key("kind"));
+        assert_eq!(MechanismError::from_value(&Value::Map(kindless)), None);
+        let mut other_kind = errored;
+        other_kind.insert(key("kind"), Value::String("snapshot".to_string()));
+        assert_eq!(MechanismError::from_value(&Value::Map(other_kind)), None);
+
+        // A mechanism Map whose `error` names no MechanismError variant.
+        let Value::Map(clean) = m0 else {
+            panic!("mechanism() returns a Map");
+        };
+        let mut unknown = clean.clone();
+        unknown.insert(key("error"), Value::String("no_such_error".to_string()));
+        assert_eq!(MechanismError::from_value(&Value::Map(unknown)), None);
+
+        // A mechanism Map whose `error` is not a String.
+        let mut non_string = clean;
+        non_string.insert(key("error"), Value::Int(1));
+        assert_eq!(MechanismError::from_value(&Value::Map(non_string)), None);
+
+        assert_eq!(MechanismError::from_value(&Value::Undef), None);
+    }
+
+    /// Each variant's code and discriminator. The discriminator strings are
+    /// the cross-crate Map contract (the Map-shape tests above and every Map
+    /// reader key on them), and each code resolves to its PRD mnemonic
+    /// through reify-core's bridge table.
+    #[test]
+    fn mechanism_error_codes_and_discriminators() {
+        assert_eq!(
+            MechanismError::DuplicateSolid.code(),
+            DiagnosticCode::MechanismDuplicateSolid
+        );
+        assert_eq!(
+            MechanismError::WorldParentedClosure.code(),
+            DiagnosticCode::MechanismWorldParentedClosure
+        );
+
+        assert_eq!(
+            MechanismError::DuplicateSolid.discriminator(),
+            "duplicate_solid"
+        );
+        assert_eq!(
+            MechanismError::WorldParentedClosure.discriminator(),
+            "world_parented_closure"
+        );
+        for (i, a) in MechanismError::ALL.iter().enumerate() {
+            for b in &MechanismError::ALL[i + 1..] {
+                assert_ne!(
+                    a.discriminator(),
+                    b.discriminator(),
+                    "{a:?} and {b:?} share a discriminator"
+                );
+            }
+        }
+
+        assert_eq!(
+            MechanismError::DuplicateSolid.code().mnemonic(),
+            Some("E_MECHANISM_DUPLICATE_SOLID")
+        );
+        assert_eq!(
+            MechanismError::WorldParentedClosure.code().mnemonic(),
+            Some("E_MECHANISM_WORLD_PARENTED_CLOSURE")
+        );
+    }
+
+    /// `MechanismError::ALL` is hand-kept, and `from_value` finds variants by
+    /// searching it, so a variant missing from `ALL` would be stamped by
+    /// `decorate` yet never parsed back, and `detect_mechanism_errors` would
+    /// drop its diagnostic. `every_variant!` builds its list and an exhaustive
+    /// match from the same names: a new variant fails to compile here until
+    /// it is listed, and the asserts then fail until `ALL` holds it in
+    /// declaration order and it round-trips through `decorate` → `from_value`.
+    #[test]
+    fn mechanism_error_all_lists_every_variant() {
+        macro_rules! every_variant {
+            ($($v:ident),* $(,)?) => {{
+                #[allow(dead_code)]
+                fn exhaustive(e: MechanismError) {
+                    match e {
+                        $(MechanismError::$v => {})*
+                    }
+                }
+                [$(MechanismError::$v),*]
+            }};
+        }
+        let every = every_variant![DuplicateSolid, WorldParentedClosure];
+        assert_eq!(&every[..], &MechanismError::ALL[..]);
+
+        let Value::Map(clean) = eval_builtin("mechanism", &[]) else {
+            panic!("mechanism() returns a Map");
+        };
+        for v in every {
+            let errored = v.decorate(&clean, format!("{v:?}"));
+            assert_eq!(
+                MechanismError::from_value(&errored),
+                Some(v),
+                "{v:?} does not round-trip through decorate -> from_value"
             );
         }
     }

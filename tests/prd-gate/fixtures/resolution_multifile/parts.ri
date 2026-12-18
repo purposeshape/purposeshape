@@ -1,0 +1,5 @@
+module parts
+
+pub structure def Pulley {
+    param radius : Real
+}

@@ -160,7 +160,7 @@ finding. Copies (`C` status) are not resolved — only `-M` is passed. See §17.
 
 **Deprecated directories (2026-12-10, task #6933).** A never-existed path still passes as
 to-be-created UNLESS its directory is on the deprecated-locations list
-(`DEPRECATED_DIRS` in `crates/reify-audit/src/ptodo/deprecated_dir.rs`; today one entry,
+(`DEPRECATED_DIRS` in `crates/reify-audit/src/ptodo/inverse/deprecated_dir.rs`; today one entry,
 `docs/prds/**/fixtures/`). A cite under a deprecated directory is reported as
 `task-cites-deprecated-dir` whatever its git history: the check runs first, reads no git,
 and the path is then not considered for the renamed or deleted kinds. See §22.
@@ -668,7 +668,7 @@ cite_grammar.rs`'s `prd_relative_cite` rustdoc points here rather than restating
 | `orphaned` | cited task status ∈ {done, cancelled} — reported with cited id + status | liveness |
 | `task-cites-deleted-path` | non-terminal task `metadata.files` path absent from tracked set but present in git history | inverse |
 | `task-cites-renamed-path` | non-terminal task `metadata.files` path absent from tracked set, whose last-touching commit renamed it to a path still tracked at HEAD — reported with both paths + the commit | inverse |
-| `task-cites-deprecated-dir` | non-terminal task `metadata.files` entry whose directory is on the deprecated-locations list (`crates/reify-audit/src/ptodo/deprecated_dir.rs` `DEPRECATED_DIRS`; seed `docs/prds/**/fixtures/`), whatever its git history — reported with the path, the matching glob, the standard that deprecated it and, as `File` evidence, the sanctioned directory that replaces it. DB-dependent, so the §19(b) cadenced sweep (dark-factory 5796) reports it and it never enters the §6.6 baseline (§22) | inverse |
+| `task-cites-deprecated-dir` | non-terminal task `metadata.files` entry whose directory is on the deprecated-locations list (`crates/reify-audit/src/ptodo/inverse/deprecated_dir.rs` `DEPRECATED_DIRS`; seed `docs/prds/**/fixtures/`), whatever its git history — reported with the path, the matching glob, the standard that deprecated it and, as `File` evidence, the sanctioned directory that replaces it. DB-dependent, so the §19(b) cadenced sweep (dark-factory 5796) reports it and it never enters the §6.6 baseline (§22) | inverse |
 | `parked-on-anchor` | cited task is non-terminal but `metadata.do_not_complete == true` (a permanently-parked / never-completing anchor) and no other cite on the marker is genuinely live | liveness |
 
 **`#[ignore]` reason policy:** reasons containing a cite → liveness-checked; reasons
@@ -1341,6 +1341,37 @@ The **standing** half survives unchanged and governs every future lane: any furt
 of §8.1 must arrive with the same shape of evidence — a fresh live-corpus enumeration, a
 hand-inspected FP count, and a dated row here, including a row when the answer is no.
 
+### Addendum 2026-12-17 (task #9145): δ-A evidence rehomed from the detector source
+
+These measurements were recorded in `crates/reify-audit/src/ptodo.rs` doc comments until
+S23 ζ₁ moved them here; the code keeps only the contracts and points at this block. All
+are as measured under #6087 (2026-08-07); the line numbers are that day's and are not
+maintained.
+
+- **`allow_dead_code_rationale` is same-line only.** A rationale on the PRECEDING line was
+  measured as a population of **2 sites**, `crates/reify-stdlib/src/loads.rs:71` and
+  `crates/reify-stdlib/src/supports.rs:76`, and **both are `///` doc comments** describing
+  the item, the class the `///`/`//!` guard already excludes on the same-line form. The
+  plain-`//` preceding-line form had **zero** occurrences. A lookback would buy no signal
+  while widening the anchor to doc-comment prose. Revisit only if that count moves.
+- **The classes behind `has_deferral_prose`'s three guards.** Every false-positive line
+  cited a task already `done`, so each would have been a High `orphaned` finding.
+  - Guard 1 (case-sensitive, lowercase-only) killed six of the seven originally-pinned
+    sites: prose naming the `Pending` freshness variant at
+    `crates/reify-eval/src/cache.rs:977`, `:1055`, `:1418`, `:3917`, `:4156` and
+    `crates/reify-eval/src/engine_demand.rs:110`.
+  - Guard 2 (`"`/backtick delimiter) killed the seventh, `gui/src-tauri/src/types.rs:1010`
+    (`/// "pending"` …), which is lowercase and survives guard 1.
+  - Guard 3 (identifier context) is the identifier class of Row 2 class (a):
+    `mark_pending_with_cause` and `mark_pruned_pending` at
+    `crates/reify-eval/src/cache.rs:968` and `:3651`.
+- **Why arm (5) keeps a malformed-cite branch.** Three of δ-A's live findings at adoption
+  (Row 1's "3 legacy-cited") were `// production wiring deferred to task 4050 (…)` at
+  `crates/reify-eval/src/engine_build.rs:2199`, `:2278` and `:2292`, the legacy
+  `task NNNN` form. #6934 later deleted those three attributes, the wiring having landed,
+  so the shape has no live instance; the branch stays because §8.3 defines the trigger
+  lane-independently.
+
 ## 17. Amendment 2026-08-12 (task #5654): inverse lane distinguishes renamed from deleted
 
 **DECISION: the ζ inverse lane reports a renamed-not-deleted `metadata.files` citation as
@@ -1806,7 +1837,7 @@ is prospective FP control. Widening the reach falls under the "Any widening" rul
 **DECISION: the ζ inverse lane reports a non-terminal task's `metadata.files` entry that lies
 under a deprecated directory as its own kind, `task-cites-deprecated-dir`, whatever the path's
 git history. The deprecated directories are one named list, `DEPRECATED_DIRS` in
-`crates/reify-audit/src/ptodo/deprecated_dir.rs`, seeded with `docs/prds/**/fixtures/`.**
+`crates/reify-audit/src/ptodo/inverse/deprecated_dir.rs`, seeded with `docs/prds/**/fixtures/`.**
 
 **(a) Motivating evidence.** Before this amendment the lane could not see a cite in the wrong
 directory: a path that never existed is presumed to-be-created and passes (§6.3). Found

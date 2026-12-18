@@ -55,7 +55,7 @@ use reify_core::{DiagnosticCode, ModulePath};
 /// the compiler-side fix (its "fix-site 1": stop leaving the sub pointing at
 /// an un-substituted generic). What landed in this file is its **fix-site 2**,
 /// caller-side defence-in-depth, scoped to `reify-lsp`'s three production
-/// entry points only — [`crate::diagnostics::eval_guard::compiled_graph_has_unrepresentable_cell`]
+/// entry points only — [`crate::diagnostics::eval_guard::skip_reason`]
 /// skips the eval/check pass when the graph would carry such a cell.
 ///
 /// **It IS test-pinned here** — the guard is exactly what makes a test that
@@ -180,7 +180,7 @@ structure def Assembly { sub b = Bearing<auto: Seal>() }
 /// [`AUTO_FAIL_UNSUBSTITUTED_TYPEPARAM_SRC`], whose whole point is that it
 /// is); it is the pre-existing crash the containment guard also happens to
 /// contain, named in
-/// [`crate::diagnostics::eval_guard::first_unrepresentable_cell`]'s
+/// [`crate::diagnostics::eval_guard::skip_reason`]'s
 /// "## Blast radius" section.
 ///
 /// Its load-bearing property is the ABSENCE of a compile diagnostic. The
@@ -288,7 +288,7 @@ pub(crate) fn assert_compile_clean_typeparam_fixtures_carry_no_error() {
 /// three real diagnostics — `circular let-binding dependency in template
 /// Other: [a, b]`, `constraint Other#constraint[0] violated`, and
 /// `constraint Bearing#constraint[0] violated` — and, via the identical guard
-/// in `AnalysisContext::from_parsed`, blanking `check_result.values` so
+/// in the analysis behind `AnalysisContext`, blanking `check_result.values` so
 /// hover/completion showed no computed values file-wide.
 ///
 /// Do not "simplify" either half away: `T` must stay UNUSED (that is what

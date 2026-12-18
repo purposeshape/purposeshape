@@ -282,7 +282,7 @@ impl<'r> Walk<'_, 'r> {
             return;
         }
         let kind = here.declared(path).map(|decl| decl.kind);
-        if !matches!(kind, Some(ToyKind::Solve | ToyKind::Probe)) {
+        if !matches!(kind, Some(ToyKind::Solve(_) | ToyKind::Probe)) {
             return self.sources(stack, sources(here, path), visit);
         }
         if self.chain.links().iter().any(|link| link.opener == path) {

@@ -8,19 +8,11 @@ use std::collections::{HashMap, HashSet};
 use reify_core::Type;
 
 use crate::scope::{AssocFnDispatchCandidate, CompilationScope};
-use crate::type_resolution::{TypeAliasRegistry, resolve_type_expr_with_aliases_kinded};
+use crate::type_resolution::{ResolutionCtx, resolve_type_expr};
 use crate::types::{
     CompiledAssocFn, CompiledAssocFnSig, CompiledTrait, DefaultKind, RequirementKind,
     TopologyTemplate,
 };
-
-/// The names a trait fn's written types resolve against: the module's type
-/// aliases, and its structure and trait names.
-pub(crate) struct ResolutionNames<'a> {
-    pub(crate) aliases: &'a TypeAliasRegistry,
-    pub(crate) structures: &'a HashSet<String>,
-    pub(crate) traits: &'a HashSet<String>,
-}
 
 /// The trait contracts of one module's scope, as its entities' expressions
 /// read them.
@@ -37,12 +29,12 @@ pub struct TraitContracts {
 
 impl TraitContracts {
     /// The contracts of the traits `trait_registry` binds, a trait fn's
-    /// written types resolved against `names`. Only a trait
+    /// written types resolved against `rctx`'s module names. Only a trait
     /// `member_types_of` accepts gets its member types, since only a
     /// type-parameter bound reads them.
     pub(crate) fn build(
         trait_registry: &HashMap<String, &CompiledTrait>,
-        names: ResolutionNames<'_>,
+        rctx: &ResolutionCtx,
         member_types_of: impl Fn(&str) -> bool,
     ) -> Self {
         let mut contracts = Self {
@@ -54,7 +46,7 @@ impl TraitContracts {
             contracts
                 .members
                 .insert(trait_name.clone(), member_names(compiled_trait));
-            let overloads = assoc_fn_overloads(compiled_trait, &names);
+            let overloads = assoc_fn_overloads(compiled_trait, rctx);
             if !overloads.is_empty() {
                 contracts
                     .assoc_fn_overloads
@@ -201,7 +193,7 @@ fn member_names(compiled_trait: &CompiledTrait) -> HashSet<String> {
 /// independently; the dispatch arm resolves by arity + param types.
 fn assoc_fn_overloads(
     compiled_trait: &CompiledTrait,
-    names: &ResolutionNames<'_>,
+    rctx: &ResolutionCtx,
 ) -> HashMap<String, Vec<AssocFnDispatchCandidate>> {
     let mut assoc_fn_overloads: HashMap<String, Vec<AssocFnDispatchCandidate>> = HashMap::new();
     for req in &compiled_trait.required_members {
@@ -249,17 +241,9 @@ fn assoc_fn_overloads(
                         .map(|tp| tp.name.clone()),
                 )
                 .collect();
+            let sig_ctx = rctx.with_type_params(&sig_type_params, &sig_dim_params);
             let resolve = |written: &reify_ast::TypeExpr| {
-                resolve_type_expr_with_aliases_kinded(
-                    written,
-                    &sig_type_params,
-                    &sig_dim_params,
-                    names.aliases,
-                    &mut Vec::new(),
-                    names.structures,
-                    names.traits,
-                )
-                .unwrap_or(Type::Error)
+                resolve_type_expr(written, &sig_ctx, &mut Vec::new()).unwrap_or(Type::Error)
             };
             let return_type = match &fn_def.return_type {
                 Some(te) => resolve(te),

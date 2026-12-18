@@ -2,7 +2,10 @@
 //! offset curve, zone slab (planar and curved faces), and draft (whole-shape and curated
 //! faces).
 
-use crate::support::{assert_ungated_fields_are_bare, parse_centroid_json};
+use crate::support::{
+    assert_operation_fails_with, assert_ungated_fields_are_bare, assert_volume_near,
+    parse_bbox_field, parse_centroid_json,
+};
 use reify_ir::{GeometryError, GeometryHandle, GeometryHandleId, GeometryOp, GeometryQuery, Value};
 use reify_kernel_occt::OcctKernel;
 
@@ -338,20 +341,13 @@ fn draft_angle_on_box() {
             size_z: Value::Real(20.0),
         })
         .unwrap();
-    // Create a plane reference (small flat box at z=0)
-    let plane_h = kernel
-        .execute(&GeometryOp::Box {
-            size_x: Value::Real(100.0),
-            size_y: Value::Real(100.0),
-            size_z: Value::Real(0.1),
-        })
-        .unwrap();
-    // Apply Draft with angle ~5.7 degrees (0.1 rad)
+    // Apply Draft with angle ~5.7 degrees (0.1 rad) about the box's base plane
     let draft_h = kernel.execute(&GeometryOp::Draft {
         target: box_h.id,
         faces: vec![],
         angle: Value::angle(0.1),
-        plane: plane_h.id,
+        plane_origin: BASE_PLANE.origin,
+        plane_normal: BASE_PLANE.normal,
     });
     // Draft is complex and may fail for certain shapes - we just verify it
     // either succeeds with a positive volume or returns an expected error
@@ -385,10 +381,22 @@ fn volume_of(kernel: &mut OcctKernel, handle: &GeometryHandle) -> f64 {
     }
 }
 
-/// Build the shared draft fixture: a 20×20×20 box target and a
-/// 100×100×0.1 flat box as the neutral plane (same pattern as
-/// `draft_angle_on_box`). Returns (target_handle, plane_handle).
-fn build_draft_fixture(kernel: &mut OcctKernel) -> (GeometryHandle, GeometryHandle) {
+/// A draft neutral plane: a datum, as `GeometryOp::Draft` carries it.
+#[derive(Clone, Copy)]
+struct DraftPlane {
+    origin: [f64; 3],
+    normal: [f64; 3],
+}
+
+/// The base plane of a centred 20×20×20 box, pulling +Z.
+const BASE_PLANE: DraftPlane = DraftPlane {
+    origin: [0.0, 0.0, -10.0],
+    normal: [0.0, 0.0, 1.0],
+};
+
+/// Build the shared draft fixture: a 20×20×20 box target and its base plane
+/// as the neutral plane (same pattern as `draft_angle_on_box`).
+fn build_draft_fixture(kernel: &mut OcctKernel) -> (GeometryHandle, DraftPlane) {
     let target_h = kernel
         .execute(&GeometryOp::Box {
             size_x: Value::Real(20.0),
@@ -396,14 +404,7 @@ fn build_draft_fixture(kernel: &mut OcctKernel) -> (GeometryHandle, GeometryHand
             size_z: Value::Real(20.0),
         })
         .unwrap();
-    let plane_h = kernel
-        .execute(&GeometryOp::Box {
-            size_x: Value::Real(100.0),
-            size_y: Value::Real(100.0),
-            size_z: Value::Real(0.1),
-        })
-        .unwrap();
-    (target_h, plane_h)
+    (target_h, BASE_PLANE)
 }
 
 /// Dimensioning a Draft fixture's angle does not change the geometry OCCT
@@ -413,7 +414,7 @@ fn build_draft_fixture(kernel: &mut OcctKernel) -> (GeometryHandle, GeometryHand
 /// A CHARACTERIZATION pin, expected green against unchanged production
 /// code: the OCCT Draft arm reads its angle via `extract_f64`, a thin
 /// wrapper over `Value::as_f64`, so this closes at actual OCCT output what
-/// `reify_ir::value::tests::angle_and_real_agree_bit_exactly_under_as_f64`
+/// `reify_ir::value::value_type::tests::angle_and_real_agree_bit_exactly_under_as_f64`
 /// pins at the `Value` layer.
 ///
 /// Draft is finicky, so this sweeps up to two CURATED faces — never the
@@ -458,7 +459,8 @@ fn draft_angle_dimensioned_matches_bare_real_volume() {
             // both arms into one and deletes the comparison. δ (5780) owns
             // `draft`, but not this site.
             angle: Value::Real(angle_rad),
-            plane: plane.id,
+            plane_origin: plane.origin,
+            plane_normal: plane.normal,
         };
         assert_ungated_fields_are_bare(&draft_bare);
         let bare = kernel.execute(&draft_bare);
@@ -466,7 +468,8 @@ fn draft_angle_dimensioned_matches_bare_real_volume() {
             target: target.id,
             faces: vec![face],
             angle: Value::angle(angle_rad),
-            plane: plane.id,
+            plane_origin: plane.origin,
+            plane_normal: plane.normal,
         });
 
         match (bare, dimensioned) {
@@ -573,7 +576,7 @@ fn draft_angle_dimensioned_matches_bare_real_volume() {
 #[test]
 fn execute_draft_curated_faces_honored() {
     let mut kernel = OcctKernel::new();
-    let (target_h, plane_h) = build_draft_fixture(&mut kernel);
+    let (target_h, plane) = build_draft_fixture(&mut kernel);
 
     let undrafted_vol = volume_of(&mut kernel, &target_h);
 
@@ -587,7 +590,8 @@ fn execute_draft_curated_faces_honored() {
         target: target_h.id,
         faces: vec![faces[0]],
         angle: Value::angle(std::f64::consts::PI / 60.0),
-        plane: plane_h.id,
+        plane_origin: plane.origin,
+        plane_normal: plane.normal,
     });
 
     // Draft with just the LAST face (a different face → different result if
@@ -596,7 +600,8 @@ fn execute_draft_curated_faces_honored() {
         target: target_h.id,
         faces: vec![*faces.last().unwrap()],
         angle: Value::angle(std::f64::consts::PI / 60.0),
-        plane: plane_h.id,
+        plane_origin: plane.origin,
+        plane_normal: plane.normal,
     });
 
     // At least one draft must succeed.
@@ -641,14 +646,15 @@ fn execute_draft_curated_faces_honored() {
 #[test]
 fn execute_draft_empty_faces_is_all_faces_back_compat() {
     let mut kernel = OcctKernel::new();
-    let (target_h, plane_h) = build_draft_fixture(&mut kernel);
+    let (target_h, plane) = build_draft_fixture(&mut kernel);
     let undrafted_vol = volume_of(&mut kernel, &target_h);
 
     let result = kernel.execute(&GeometryOp::Draft {
         target: target_h.id,
         faces: vec![],
         angle: Value::angle(std::f64::consts::PI / 60.0),
-        plane: plane_h.id,
+        plane_origin: plane.origin,
+        plane_normal: plane.normal,
     });
 
     match result {
@@ -672,7 +678,7 @@ fn execute_draft_empty_faces_is_all_faces_back_compat() {
 #[test]
 fn execute_draft_foreign_face_handle_returns_error() {
     let mut kernel = OcctKernel::new();
-    let (target_h, plane_h) = build_draft_fixture(&mut kernel);
+    let (target_h, plane) = build_draft_fixture(&mut kernel);
 
     // Build a second box and extract its faces — these are foreign to `target`.
     let second_box = kernel
@@ -691,7 +697,8 @@ fn execute_draft_foreign_face_handle_returns_error() {
         target: target_h.id,
         faces: vec![foreign_face],
         angle: Value::angle(std::f64::consts::PI / 60.0),
-        plane: plane_h.id,
+        plane_origin: plane.origin,
+        plane_normal: plane.normal,
     });
     match result {
         Err(GeometryError::OperationFailed(_)) => {}
@@ -707,12 +714,13 @@ fn execute_draft_foreign_face_handle_returns_error() {
 #[test]
 fn draft_faces_empty_selection_returns_error() {
     let mut kernel = OcctKernel::new();
-    let (target_h, plane_h) = build_draft_fixture(&mut kernel);
+    let (target_h, plane) = build_draft_fixture(&mut kernel);
     // Calling draft_faces directly with &[] must be rejected.
     let result = kernel.draft_faces(
         target_h.id,
         std::f64::consts::PI / 60.0,
-        plane_h.id,
+        plane.origin,
+        plane.normal,
         &[],
     );
     match result {
@@ -722,64 +730,193 @@ fn draft_faces_empty_selection_returns_error() {
     }
 }
 
+/// (e) DEGENERATE NEUTRAL-PLANE NORMAL: a zero-length or non-finite
+/// `plane_normal` is rejected on the Rust side with `OperationFailed`, on
+/// both the all-faces and curated arms of `execute`, and on the
+/// `OcctKernel::draft_faces` entry that bypasses `execute`'s Draft arm.
 #[test]
-fn draft_uses_plane_shape_not_hardcoded_z() {
-    // Verify that draft_shape extracts the neutral plane from plane_shape
-    // rather than using a hardcoded Z-up direction. We test this by
-    // drafting with a non-planar shape as plane — after the fix, this
-    // should error with "does not contain a planar face" because the
-    // code actually tries to extract the plane from the shape.
-    // Currently FAILS because draft_shape ignores plane_shape, so a
-    // sphere (non-planar) is accepted and draft proceeds with Z-up.
+fn execute_draft_rejects_a_degenerate_plane_normal() {
     let mut kernel = OcctKernel::new();
+    let (target_h, plane) = build_draft_fixture(&mut kernel);
+    let faces = kernel
+        .extract_faces(target_h.id)
+        .expect("extract_faces must succeed");
 
-    // Target box
-    let box_h = kernel
-        .execute(&GeometryOp::Box {
-            size_x: Value::Real(20.0),
-            size_y: Value::Real(20.0),
-            size_z: Value::Real(20.0),
-        })
-        .unwrap();
-
-    // Use a sphere as the "plane" — a sphere has no planar faces.
-    // After fix: should get an explicit error about non-planar face.
-    // Before fix: plane_shape is ignored, so draft either succeeds
-    // with Z-up or fails for unrelated reasons.
-    let sphere_h = kernel
-        .execute(&GeometryOp::Sphere {
-            radius: Value::Real(10.0),
-        })
-        .unwrap();
-
-    let result = kernel.execute(&GeometryOp::Draft {
-        target: box_h.id,
-        faces: vec![],
-        angle: Value::angle(0.05),
-        plane: sphere_h.id,
-    });
-
-    // After the fix, we expect a KernelFailure whose detail mentions
-    // "planar" — the code should detect that the sphere's face is not
-    // planar and throw an explicit error.
-    match result {
-        Err(GeometryError::KernelFailure { detail, .. }) => {
-            assert!(
-                detail.contains("planar"),
-                "expected error about non-planar face, got: {detail}"
-            );
-        }
-        Ok(_) => {
-            panic!(
-                "draft with sphere as plane should fail \
-                 (sphere has no planar faces), but succeeded"
-            );
-        }
-        Err(other) => {
-            panic!(
-                "expected KernelFailure with a 'planar' detail, got: {:?}",
-                other
-            );
+    let degenerate_normals = [
+        (
+            [0.0, 0.0, 0.0],
+            "draft plane normal must not be zero-length",
+        ),
+        (
+            [f64::NAN, 0.0, 1.0],
+            "draft plane normal must be a finite non-zero vector",
+        ),
+    ];
+    for (normal, expected) in degenerate_normals {
+        for selection in [vec![], vec![faces[0]]] {
+            let result = kernel.execute(&GeometryOp::Draft {
+                target: target_h.id,
+                faces: selection,
+                angle: Value::angle(std::f64::consts::PI / 60.0),
+                plane_origin: plane.origin,
+                plane_normal: normal,
+            });
+            assert_operation_fails_with(result, expected);
         }
     }
+
+    let direct = kernel.draft_faces(
+        target_h.id,
+        std::f64::consts::PI / 60.0,
+        plane.origin,
+        [0.0, 0.0, 0.0],
+        &[faces[0]],
+    );
+    assert_operation_fails_with(direct, "draft plane normal must not be zero-length");
+}
+
+// --- ThickenAsymmetric tests (task 4194) ---
+
+/// `GeometryOp::ThickenAsymmetric` execute → asymmetric slab: result is a
+/// Solid, volume ≈ area·(above+below), and bbox z ∈ [-below, +above].
+///
+/// Rectangle w=0.020, h=0.010 (area=2.0e-4 m²), above=0.001, below=0.002 →
+/// V = 2.0e-4·0.003 = 6.0e-7 m³; bbox z ∈ [-0.002, +0.001] within 1e-6
+/// (planar-face exactness, mirrors zone_slab).
+#[test]
+fn thicken_asymmetric_execute_produces_asymmetric_slab() {
+    let mut kernel = OcctKernel::new();
+    let profile_h = kernel
+        .execute(&GeometryOp::RectangleProfile {
+            width: Value::Real(0.020),
+            height: Value::Real(0.010),
+        })
+        .expect("RectangleProfile execute should succeed");
+    let solid_h = kernel
+        .execute(&GeometryOp::ThickenAsymmetric {
+            target: profile_h.id,
+            above: Value::Real(0.001),
+            below: Value::Real(0.002),
+        })
+        .expect("ThickenAsymmetric execute should succeed");
+
+    assert_eq!(
+        kernel.repr_of(solid_h.id),
+        Some(reify_ir::BRepKind::Solid),
+        "ThickenAsymmetric result must be registered as a Solid"
+    );
+
+    assert_volume_near(
+        &mut kernel,
+        solid_h.id,
+        0.020_f64 * 0.010 * (0.001 + 0.002),
+        0.03,
+        "ThickenAsymmetric",
+    );
+
+    let bbox = match kernel
+        .query(&GeometryQuery::BoundingBox(solid_h.id))
+        .expect("BoundingBox query should succeed")
+    {
+        Value::String(s) => s,
+        other => panic!("expected Value::String (bbox JSON), got {:?}", other),
+    };
+    let zmin = parse_bbox_field(&bbox, "zmin");
+    let zmax = parse_bbox_field(&bbox, "zmax");
+    assert!(
+        (zmin - (-0.002)).abs() < 1e-6,
+        "ThickenAsymmetric bbox zmin should be ≈ -0.002, got {zmin} (bbox={bbox})"
+    );
+    assert!(
+        (zmax - 0.001).abs() < 1e-6,
+        "ThickenAsymmetric bbox zmax should be ≈ 0.001, got {zmax} (bbox={bbox})"
+    );
+}
+
+/// A planar face that is not a `Geom_Plane` — a B-spline patch, or an offset
+/// surface of a rectangle (a one-face Shell) — thickens to a registered Solid.
+#[test]
+fn thicken_asymmetric_execute_of_planar_non_plane_faces_is_a_solid() {
+    let mut kernel = OcctKernel::new();
+    let patch_h = kernel
+        .execute(&GeometryOp::NurbsSurface {
+            control_points: vec![
+                vec![[0.0, 0.0, 0.0], [0.0, 0.010, 0.0]],
+                vec![[0.020, 0.0, 0.0], [0.020, 0.010, 0.0]],
+            ],
+            weights: vec![vec![1.0, 1.0], vec![1.0, 1.0]],
+            u_knots: vec![0.0, 0.0, 1.0, 1.0],
+            v_knots: vec![0.0, 0.0, 1.0, 1.0],
+            u_degree: 1,
+            v_degree: 1,
+        })
+        .expect("NurbsSurface execute should succeed");
+    let profile_h = kernel
+        .execute(&GeometryOp::RectangleProfile {
+            width: Value::Real(0.020),
+            height: Value::Real(0.010),
+        })
+        .expect("RectangleProfile execute should succeed");
+    let lifted_h = kernel
+        .execute(&GeometryOp::OffsetSurface {
+            target: profile_h.id,
+            distance: Value::Real(0.005),
+        })
+        .expect("OffsetSurface execute should succeed");
+
+    for (label, target) in [("nurbs patch", patch_h.id), ("offset surface", lifted_h.id)] {
+        let solid_h = kernel
+            .execute(&GeometryOp::ThickenAsymmetric {
+                target,
+                above: Value::Real(0.001),
+                below: Value::Real(0.002),
+            })
+            .unwrap_or_else(|e| panic!("{label}: ThickenAsymmetric should succeed: {e:?}"));
+        assert_eq!(
+            kernel.repr_of(solid_h.id),
+            Some(reify_ir::BRepKind::Solid),
+            "{label}: ThickenAsymmetric result must be registered as a Solid"
+        );
+        assert_volume_near(
+            &mut kernel,
+            solid_h.id,
+            0.020_f64 * 0.010 * 0.003,
+            1e-6,
+            label,
+        );
+    }
+}
+
+/// Degenerate input: `above`/`below` must be finite and positive — zero,
+/// negative, or non-finite offsets return `GeometryError::OperationFailed`
+/// rather than panicking. Mirrors `ChamferAsymmetric`'s finite-positive guard.
+#[test]
+fn thicken_asymmetric_execute_rejects_non_positive_offsets() {
+    let mut kernel = OcctKernel::new();
+    let profile_h = kernel
+        .execute(&GeometryOp::RectangleProfile {
+            width: Value::Real(0.020),
+            height: Value::Real(0.010),
+        })
+        .expect("RectangleProfile execute should succeed");
+
+    let zero_above = kernel.execute(&GeometryOp::ThickenAsymmetric {
+        target: profile_h.id,
+        above: Value::Real(0.0),
+        below: Value::Real(0.002),
+    });
+    assert_operation_fails_with(
+        zero_above,
+        "asymmetric thicken offsets must be finite positive",
+    );
+
+    let non_finite_below = kernel.execute(&GeometryOp::ThickenAsymmetric {
+        target: profile_h.id,
+        above: Value::Real(0.001),
+        below: Value::Real(f64::NAN),
+    });
+    assert_operation_fails_with(
+        non_finite_below,
+        "asymmetric thicken offsets must be finite positive",
+    );
 }

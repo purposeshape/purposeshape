@@ -9,23 +9,26 @@
 //! this file pins them rather than restating them (SPOT). Remediation menu:
 //! `docs/notes/diagnostic-severity-policy.md` §3.
 //!
-//! Drives `pdiag::check` only through its public
-//! `pdiag::test_support::Fixture` seam. `crates/reify-audit/src/pdiag.rs`'s
-//! own `mod tests` exhaustively covers `ratchet()`'s four verdicts and the
-//! generator seam is pinned by `crates/reify-audit/tests/pdiag_baseline.rs`
-//! — neither is restated here. New here: a single file's `coded_src` +
-//! `codeless_src` MIX (that combination appears nowhere in `pdiag.rs`'s own
-//! tests), and the zero-row-vs-dropped-row fork. A future change to the
+//! Drives `pdiag::check` only through its public entry, over the crate's
+//! shared `reify_audit::test_support::RepoFixture` tree.
+//! `crates/reify-audit/src/pdiag.rs`'s own `mod tests` exhaustively covers
+//! `ratchet()`'s four verdicts and the generator seam is pinned by
+//! `crates/reify-audit/tests/pdiag_baseline.rs` — neither is restated here.
+//! New here: a single file's `coded_src` + `codeless_src` MIX (that
+//! combination appears nowhere in `pdiag.rs`'s own tests), and the
+//! zero-row-vs-dropped-row fork. A future change to the
 //! ratchet's severity/exit-code table should be checked against both
 //! `pdiag.rs`'s `mod tests` and this file.
 //!
 //! Signal: `cargo test -p reify-audit --test pdiag_wave_protocol`
 
-use reify_audit::pdiag::test_support::{Fixture, codeless_src, coded_src};
+use reify_audit::pdiag::test_support::{PdiagTree, coded_src, codeless_src};
+use reify_audit::pdiag::{census_summary, check};
+use reify_audit::test_support::RepoFixture;
 use reify_audit::{EvidenceRef, Finding, Pattern, Severity};
 
 /// The one fixed swept path every test in this file shares. `crates/<name>/src/`
-/// is required by `pdiag::is_swept_path`; `reify-compiler` is an arbitrary
+/// is required by PDIAG's sweep scope; `reify-compiler` is an arbitrary
 /// swept crate distinct from the detector's own — `crates/reify-audit/` is
 /// scope-excluded (the detector cannot sweep itself; see `pdiag.rs`'s
 /// `SCOPE_EXCLUDE_PREFIXES`).
@@ -36,10 +39,10 @@ const WAVE_SECTION: &str = "crates/reify-compiler/src/wave_section.rs";
 /// directly here is what keeps that escape from duplicating fixture setup.
 fn wave_tree_raw(codeless: usize, coded: usize, raw_baseline: &str) -> Vec<Finding> {
     let tmp = tempfile::tempdir().expect("tempdir");
-    let mut fx = Fixture::new(tmp.path());
+    let mut fx = RepoFixture::new(tmp.path());
     fx.write(WAVE_SECTION, &format!("{}{}", coded_src(coded), codeless_src(codeless)));
-    fx.baseline(raw_baseline);
-    fx.run()
+    fx.plant_baseline(raw_baseline);
+    fx.run(check)
 }
 
 /// [`wave_tree_raw`] for the common well-formed-row case: `row` plants that
@@ -169,9 +172,9 @@ fn a_fully_coded_file_must_drop_its_row_rather_than_write_zero() {
     // the code-less total, so a fully-coded-but-still-swept file must not
     // trip it.
     let tmp = tempfile::tempdir().expect("tempdir");
-    let mut fx = Fixture::new(tmp.path());
+    let mut fx = RepoFixture::new(tmp.path());
     fx.write(WAVE_SECTION, &coded_src(n));
-    let (swept, _) = fx.summary();
+    let (swept, _) = fx.run(census_summary);
     assert_eq!(swept, 1, "the fully-coded file must still count as swept");
 
     let dropped_row = wave_tree(0, n, None);

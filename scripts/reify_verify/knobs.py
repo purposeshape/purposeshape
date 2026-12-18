@@ -9,13 +9,16 @@ is a DerivedDefault, and an unset knob with one resolves to None.
 
 REIFY_PROC_REAPER_DISABLE and REIFY_REAPER_GRACE_SECS are the executor's own
 teardown knobs (stepproc.spawn, teardown.tear_down). Not here, because something else
-owns them: DF_VERIFY_ROLE (policy.parse_role reads it); the knobs only
+owns them: DF_VERIFY_ROLE (policy.parse_role reads it); DF_VERIFY_TEST_COUNTS
+(attestation names it, testcounts.open_tally reads it); the knobs only
 verify.sh's bash libs read (REIFY_TEST_SEMAPHORE_*, REIFY_CLOCK_HEARTBEAT_SECS);
 the host-wide reaper's REIFY_REAPER_* knobs, which only `lib_proc_reaper.sh
 reap-orphans` reads, outside verify; and the values verify.sh sets for its children rather than
 reads (REIFY_AMBIENT_LD_LIBRARY_PATH, REIFY_RUN_ALL_TIMING_OUT,
 REIFY_HEAVY_NEXTEST_FILTER, REIFY_VERIFY_EVENT_LOG, which it passes through or
-removes).
+removes, REIFY_VITEST_TEST_COUNTS, which testcounts sets on the gui vitest step,
+and REIFY_VITEST_CONFIRM_EVENTS, which a recording gui vitest step exports to
+its reporter).
 
 It imports nothing from the package: scripts/verify.py's PRD D8 boundary
 imports it before cli, outside the boundary's try.
@@ -134,8 +137,9 @@ PSI_GATE_POLL = Knob(
     "psi-gate recheck interval in seconds",
 )
 PSI_GATE_PROC_PATH = Knob(
-    "REIFY_PSI_GATE_PROC_PATH", Parser.TEXT, "/proc/pressure/cpu",
-    "psi-gate CPU PSI source (testability knob)",
+    "REIFY_PSI_GATE_PROC_PATH", Parser.TEXT, "@own-slice",
+    "psi-gate CPU PSI source: a pressure file, or @own-slice for the project slice's cpu.pressure "
+    "(the host /proc/pressure/cpu plus one WARNING when the process is under no df-*.slice)",
 )
 PSI_GATE_DISPATCH_FILE = Knob(
     "REIFY_PSI_GATE_DISPATCH_FILE", Parser.TEXT, "/tmp/reify-verify-last-dispatch",
@@ -171,8 +175,9 @@ COMPILE_GATE_POLL = Knob(
     "compile-gate recheck interval in seconds",
 )
 COMPILE_GATE_PROC_PATH = Knob(
-    "REIFY_COMPILE_GATE_PROC_PATH", Parser.TEXT, "/proc/pressure/cpu",
-    "compile-gate CPU PSI source (testability knob)",
+    "REIFY_COMPILE_GATE_PROC_PATH", Parser.TEXT, "@own-slice",
+    "compile-gate CPU PSI source: a pressure file, or @own-slice for the project slice's cpu.pressure "
+    "(the host /proc/pressure/cpu plus one WARNING when the process is under no df-*.slice)",
 )
 COMPILE_GATE_DISABLE = Knob(
     "REIFY_COMPILE_GATE_DISABLE", Parser.TEXT, "",
@@ -265,6 +270,14 @@ CONFIRM_SIDECAR_RELEASE = Knob(
     "REIFY_VERIFY_CONFIRM_SIDECAR_RELEASE", Parser.TEXT, "target/reify-confirm-failed-release.json",
     "tree OID the release manifest was recorded against",
 )
+CONFIRM_RECORD_GUI = Knob(
+    "REIFY_VERIFY_CONFIRM_RECORD_GUI", Parser.TEXT, "target/reify-confirm-failed-gui.json",
+    "failing gui vitest tests and the step's exit a recording run wrote, for --confirm-failed",
+)
+CONFIRM_EVENTS_GUI = Knob(
+    "REIFY_VERIFY_CONFIRM_EVENTS_GUI", Parser.TEXT, "target/reify-confirm-gui-events.jsonl",
+    "event stream the gui vitest reporter appends during a recording run",
+)
 CONFIRM_JUNIT = Knob(
     "REIFY_VERIFY_CONFIRM_JUNIT", Parser.TEXT, "target/nextest/default/reify-confirm.xml",
     "JUnit report nextest writes for the recording and confirm passes",
@@ -273,6 +286,15 @@ CONFIRM_LOG = Knob(
     "REIFY_VERIFY_CONFIRM_LOG", Parser.TEXT,
     DerivedDefault("<repo root>/target/reify-confirm-failed.log"),
     "private log that takes every --confirm-failed diagnostic",
+)
+CONFIRM_OUTCOME = Knob(
+    "REIFY_VERIFY_CONFIRM_OUTCOME", Parser.TEXT, "target/reify-confirm-failed-outcome.json",
+    "--confirm-failed's structured answer: the recorded ids it reproduced, cleared and left inconclusive",
+)
+CONFIRM_DETECT_RECORD = Knob(
+    "REIFY_VERIFY_CONFIRM_DETECT_RECORD", Parser.TEXT, "target/reify-confirm-failed-detect.json",
+    "a recording test run's verdict, its tree, exit status and failing steps, which --confirm-failed reads "
+    "when no leg recorded an id",
 )
 NEXTEST_CONFIG = Knob(
     "REIFY_VERIFY_NEXTEST_CONFIG", Parser.TEXT, "",

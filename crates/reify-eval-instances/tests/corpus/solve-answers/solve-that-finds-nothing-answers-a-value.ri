@@ -1,0 +1,9 @@
+structure def S {
+    param x : Length = auto
+    constraint x >= 5mm
+    constraint x <= 3mm
+    let y = x * 2
+    constraint y <= 100mm
+    let ok = determined(x)
+    let x_safe = if determined(x) then x else 5mm
+}

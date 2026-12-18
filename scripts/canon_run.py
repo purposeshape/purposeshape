@@ -945,8 +945,22 @@ def validated_canon_path(call: Call, host: HostConfig) -> str:
     return search_path
 
 
+def require_pidfd_calls() -> None:
+    missing = [
+        f"{module.__name__}.{name}"
+        for module, name in ((os, "pidfd_open"), (signal, "pidfd_send_signal"))
+        if not hasattr(module, name)
+    ]
+    if missing:
+        raise Refusal(
+            f"the NAMESPACE route needs {' and '.join(missing)}, which {sys.executable} lacks; "
+            "run this script by its own shebang (/usr/bin/python3), not under another interpreter"
+        )
+
+
 def enter_namespace(call: Call, host: HostConfig) -> int:
     """The NAMESPACE route: validate, stamp, then re-run this invocation where CANON is bound."""
+    require_pidfd_calls()
     validated_canon_path(call, host)
     ensure_stamp(call.build_dir, call.canon)
     return run_in_namespace(

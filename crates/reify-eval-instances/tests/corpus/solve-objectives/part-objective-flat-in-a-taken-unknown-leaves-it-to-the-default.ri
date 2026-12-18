@@ -1,0 +1,2 @@
+structure def Beam { param len : Length   param k : Length = auto   constraint k >= 0mm   constraint k <= len   minimize k }
+structure def Asm  { sub a : Beam { len = auto }   constraint self.a.len >= 10mm   constraint self.a.len <= 100mm }

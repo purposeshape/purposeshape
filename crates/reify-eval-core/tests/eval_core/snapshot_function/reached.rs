@@ -45,8 +45,13 @@ pub enum Count {
     PausedConfirmationResumed,
     /// Requests opened on inputs that had an index earlier and have none.
     IndexMadeAgain,
+    /// A `Trim` that removed a result from the store (leaf ρ).
+    Trimmed,
     /// Edits onto a snapshot that has an index, which inherits nothing.
     EditOntoIndexedSnapshot,
+    /// First requests on a snapshot the host's value of which was edited
+    /// from one that has no index then, so that it inherits nothing.
+    EditedFromNoIndex,
     BudgetEndBesideLiveRequest,
     /// A request its budget ended in its own `Open`.
     BudgetEndInsideEvaluate,
@@ -130,10 +135,38 @@ pub enum Count {
     /// `Open`s that inherited from a source that itself inherited, in
     /// sessions R4 judged.
     TickFromAnInheritingSource,
+    /// Intermediate answers told (contract 9), recorded and never judged.
+    IntermediateTold,
+    /// Answers told whose `Core::reads` P9 compared with the reference's
+    /// record of what their node read, which listed a read.
+    ReadsCompared,
+    /// Snapshots the host held at a session's end on which P9 checked
+    /// `Core::readers` as the inverse of `Core::reads`, some read among
+    /// them naming a path.
+    ReadersChecked,
+    /// `Trim` moves that removed a result, after which P10 recounted the
+    /// store's size with the store still holding a result.
+    StoreSizeRecounted,
+    /// Pending answers told (contract 9): a run that met a transient
+    /// fault failed outside the inputs.
+    PendingTold,
+    /// Final answers told to a request at a path it was told pending at
+    /// since the path last entered its demand (contract 9, as ruled,
+    /// esc-10574-4).
+    FinalAfterPending,
+    /// Last final results `Core::last_final` gave beside an answer told,
+    /// which P11 judged.
+    LastFinalGiven,
+    /// Answers told intermediate beside which P11 judged what
+    /// `Core::last_final` gave, if anything.
+    LastFinalBesideAnIntermediate,
+    /// Pending answers told beside which `Core::last_final` gave a last
+    /// final result, which P11 judged.
+    LastFinalBesideAPending,
 }
 
 impl Count {
-    pub const ALL: [Count; 41] = [
+    pub const ALL: [Count; 52] = [
         Count::Sessions,
         Count::Moves,
         Count::AnswersCompared,
@@ -145,7 +178,9 @@ impl Count {
         Count::EndThatMattered,
         Count::PausedConfirmationResumed,
         Count::IndexMadeAgain,
+        Count::Trimmed,
         Count::EditOntoIndexedSnapshot,
+        Count::EditedFromNoIndex,
         Count::BudgetEndBesideLiveRequest,
         Count::BudgetEndInsideEvaluate,
         Count::OnePathSecondBeforeFirstAnswered,
@@ -174,7 +209,16 @@ impl Count {
         Count::BoxMadeTwiceInOneNeed,
         Count::SolveNotRunAgain,
         Count::SolveJoinedAtFailedRecords,
+        Count::IntermediateTold,
         Count::TickFromAnInheritingSource,
+        Count::ReadsCompared,
+        Count::ReadersChecked,
+        Count::StoreSizeRecounted,
+        Count::PendingTold,
+        Count::FinalAfterPending,
+        Count::LastFinalGiven,
+        Count::LastFinalBesideAnIntermediate,
+        Count::LastFinalBesideAPending,
     ];
 }
 
@@ -192,7 +236,9 @@ impl fmt::Display for Count {
             Count::EndThatMattered => "an end that mattered",
             Count::PausedConfirmationResumed => "a paused confirmation resumed",
             Count::IndexMadeAgain => "an index dropped and made again",
+            Count::Trimmed => "a trim that removed a result",
             Count::EditOntoIndexedSnapshot => "an edit onto a snapshot that has an index",
+            Count::EditedFromNoIndex => "a first request on an edit of a snapshot with no index",
             Count::BudgetEndBesideLiveRequest => "a budget end beside a live request",
             Count::BudgetEndInsideEvaluate => "a budget end inside evaluate",
             Count::OnePathSecondBeforeFirstAnswered => {
@@ -238,7 +284,22 @@ impl fmt::Display for Count {
             Count::BoxMadeTwiceInOneNeed => "for R6, a box made twice in one stretch of need",
             Count::SolveNotRunAgain => "for R7, a solve not run again beside a cell that ran",
             Count::SolveJoinedAtFailedRecords => "a solve joined at records none of which applied",
+            Count::IntermediateTold => "an intermediate answer told",
             Count::TickFromAnInheritingSource => "for R4, a tick whose source itself inherited",
+            Count::ReadsCompared => "for P9, an answer's reads compared",
+            Count::ReadersChecked => "for P9, readers checked as the inverse of reads",
+            Count::StoreSizeRecounted => {
+                "for P10, the store's size recounted after a trim that removed a result"
+            }
+            Count::PendingTold => "a pending answer told",
+            Count::FinalAfterPending => "a final told after a pending at one path",
+            Count::LastFinalGiven => "for P11, a last final result given and judged",
+            Count::LastFinalBesideAnIntermediate => {
+                "for P11, a last final result judged beside an intermediate answer"
+            }
+            Count::LastFinalBesideAPending => {
+                "for P11, a last final result given beside a pending answer"
+            }
         })
     }
 }
@@ -530,10 +591,10 @@ impl JoinEvidence {
             }
             _ => {}
         }
-        if matches!(step, Step::Move(Move::Wait | Move::Run) | Step::Drain) {
+        if step.delivers_sections() {
             self.may_be_filed.extend(&self.needed);
         }
-        if matches!(step, Step::Move(Move::Turn | Move::Wait | Move::Run)) {
+        if step.turns() {
             self.asked_since_paced.clear();
         }
     }
@@ -566,13 +627,23 @@ impl Census {
                     request,
                     path,
                     seen,
-                } => counting.answered(*request, path, seen),
+                    reads,
+                } => {
+                    counting.answered(*request, path, seen);
+                    counting.after_a_pending(at, *request, path, seen);
+                    let compared = reads.as_ref().is_some_and(|reads| !reads.is_empty());
+                    counting.reached.add_if(Count::ReadsCompared, compared);
+                }
                 Told::Ended { request, .. } => counting.ended_by_core(at, *request),
+                Told::Shown { .. } => counting.reached.add_if(Count::IntermediateTold, true),
             }
         }
         if let Step::Move(Move::End { request }) = played.step {
             counting.ended_by_host(request);
         }
+        let trimmed = played.after.trimmed > played.before.trimmed;
+        let trim = matches!(played.step, Step::Move(Move::Trim));
+        counting.reached.add_if(Count::Trimmed, trim && trimmed);
         counting.ends_answered();
     }
 }
@@ -593,7 +664,7 @@ impl Counting<'_, '_> {
     fn joined_a_run_in_flight(&mut self) {
         let played = self.played;
         let boxes = self.live_boxes();
-        let paced = matches!(played.step, Step::Move(Move::Turn | Move::Run));
+        let paced = played.step.turns_before_delivering();
         let no_body_ran = played.before.work.runs() == played.after.work.runs();
         let evidence = &mut self.census.join_evidence;
         let joined = paced && no_body_ran && evidence.met_by_one_that_asked(&boxes);
@@ -620,9 +691,14 @@ impl Counting<'_, '_> {
     fn opened(&mut self, on: On, opened: Opened) {
         let edited = matches!(on, On::Edited { .. });
         let onto_an_index = edited && opened.index == Index::Open;
+        let driver = self.driver;
+        let from_no_index = opened
+            .edited_from
+            .is_some_and(|from| opened.index != Index::Open && driver.index(from) != Index::Open);
         let reached = &mut *self.reached;
         reached.add_if(Count::IndexMadeAgain, opened.index == Index::Dropped);
         reached.add_if(Count::EditOntoIndexedSnapshot, onto_an_index);
+        reached.add_if(Count::EditedFromNoIndex, from_no_index);
         self.one_path_two_requests(opened);
         match opened.inherited_from {
             Some(from) => self.inherit(opened, from),
@@ -746,6 +822,26 @@ impl Counting<'_, '_> {
         let reached = &mut *self.reached;
         reached.add_if(Count::StaleAnswerPossible, told_on_source && differs);
         reached.add_if(Count::ToldFromWhatWasInherited, took_over && no_work);
+    }
+
+    /// Counts a pending answer `seen`, told to `request` at `path` as the
+    /// `at`th thing the step showed, and a final told there after a
+    /// pending since the path last entered its demand.
+    fn after_a_pending(&mut self, at: usize, request: RequestNo, path: &Path, seen: &Seen) {
+        let played = self.played;
+        let Some(live) = played.live(request) else {
+            return;
+        };
+        let Some(model) = self.driver.family().demanded(live.asks, path) else {
+            return;
+        };
+        let pending = matches!(seen, Seen::Pending(_));
+        let in_step = played.seen_before(at, request, path).into_iter();
+        let mut before = in_step.map(|seen| matches!(seen, Seen::Pending(_)));
+        let after_a_pending = live.pending.contains(model) || before.any(|pending| pending);
+        self.reached.add_if(Count::PendingTold, pending);
+        self.reached
+            .add_if(Count::FinalAfterPending, !pending && after_a_pending);
     }
 
     /// Counts a probe's `log` told in the step.

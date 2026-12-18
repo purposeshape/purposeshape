@@ -40,15 +40,22 @@ Blind spots, where a real dependency is not measured:
     - a module reached without a crate-root path: through a glob import
       (`use crate::*`, or `use super::*` in a top-level file), or through a
       path a macro writes (`$crate::m` counts in the defining file only);
+    - a module reached through a crate-root `pub use` re-export: a
+      `crate::Item` path where lib.rs re-exports Item from m (including a
+      `pub use m::*` glob) has the item, not m, as its head, so no edge to
+      m is measured;
     - a production `#[path = "…"] mod m;`, whose file is attributed by its
       location on disk rather than to m.
-reify-compiler is excluded for the first reason until S7 κ.
+In reify-compiler, clippy::wildcard_imports denies new globs and the
+`crate_root_reexport_paths` count in tests/infra/test_compiler_namespace_ratchet.py
+holds re-export paths at 0.
 
 The gate runs `check` from crates/reify-build-utils/tests/module_scc_ratchet.rs:
 always in the merge gate, but in a per-task lane only when reify-build-utils is
 affected — so run `check` yourself after moving imports. Lexing goes through
-RUST_LEXER_AWK in scripts/lib_rust_production_view.sh, so after editing that
-lib, also run `cargo test -p reify-build-utils --test module_scc_ratchet`.
+scripts/rust_lexed_source.py, the Python seam over the shared lexer in
+scripts/lib_rust_production_view.sh, so after editing either, also run
+`cargo test -p reify-build-utils --test module_scc_ratchet`.
 
 Exit codes: 0 measurement matches the baseline; 1 ratchet violation (GREW or
 STALE); 2 an input could not be trusted (manifest, baseline, source file or
@@ -62,15 +69,15 @@ import bisect
 import json
 import os
 import re
-import subprocess
 import sys
 import tomllib
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from enum import IntEnum
-from functools import cached_property
-from itertools import accumulate
 from pathlib import Path
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from rust_lexed_source import LexError, Source, lex_files  # noqa: E402  (after sys.path manipulation)
 
 
 class Verdict(IntEnum):
@@ -215,94 +222,6 @@ def validate_against_workspace(baseline: Baseline, members: Sequence[Member]) ->
         if package in baseline.crates:
             raise InputError(f"the baseline both excludes {package!r} and records "
                              "SCCs for it")
-
-
-# --- lexing through the shared Rust lexer ------------------------------------
-
-LEXER_LIB = Path(__file__).resolve().parent / "lib_rust_production_view.sh"
-LEXER_SPAWN = 'source "$1" && prog="$RUST_LEXER_AWK\n$2" && shift 2 && awk "$prog" "$@"'
-# The lib's LOCALE CONTRACT: a UTF-8 locale, never LC_ALL=C, whatever the caller exported.
-LEXER_LOCALE = {"LC_ALL": "C.UTF-8"}
-FILE_MARK, CODE_MARK, OPEN_MARK = "\x01", "|", "\x02"
-LEXER_DRIVER = r"""
-function _report_open(file,   state) {
-    state = _lexer_open_state()
-    if (state != "") print "\002" file "\t" state
-}
-FNR == 1 {
-    if (NR > 1) _report_open(previous)
-    _lexer_reset()
-    previous = FILENAME
-    print "\001" FILENAME
-}
-{ print "|" _strip_line($0) }
-END { if (NR > 0) _report_open(previous) }
-"""
-
-
-@dataclass(frozen=True)
-class Source:
-    """One file, line for line: as written, and as the shared lexer's
-    production-code view (comments dropped, string contents blanked)."""
-    raw: tuple[str, ...]
-    lexed: tuple[str, ...]
-
-    @cached_property
-    def text(self) -> str:
-        return "\n".join(self.lexed)
-
-    @cached_property
-    def line_starts(self) -> list[int]:
-        return list(accumulate((len(line) + 1 for line in self.lexed[:-1]), initial=0))
-
-    def line_of(self, offset: int) -> int:
-        """The 1-based line of an offset into text."""
-        return bisect.bisect_right(self.line_starts, offset)
-
-
-def split_lines(data: bytes) -> tuple[str, ...]:
-    """The lines awk reads: no empty line after a final newline."""
-    lines = data.decode("utf-8", errors="replace").split("\n")
-    return tuple(lines[:-1] if lines[-1] == "" else lines)
-
-
-def lex_crate(files: Sequence[Path]) -> dict[Path, Source]:
-    if not files:
-        return {}
-    raw = {path: split_lines(read_bytes(path, "source file")) for path in files}
-    try:
-        result = subprocess.run(
-            ["bash", "-c", LEXER_SPAWN, "bash", str(LEXER_LIB), LEXER_DRIVER,
-             *map(str, files)],
-            capture_output=True, env={**os.environ, **LEXER_LOCALE},
-        )
-    except OSError as error:
-        raise InputError(f"{LEXER_LIB.name}: could not start the lexer: {error}") from None
-    if result.returncode != 0:
-        raise InputError(
-            f"{LEXER_LIB.name}: lexer exited {result.returncode}: "
-            f"{result.stderr.decode('utf-8', errors='replace').strip()}")
-    by_name: dict[str, list[str]] = {}
-    current: list[str] = []
-    for record in result.stdout.decode("utf-8", errors="replace").split("\n")[:-1]:
-        mark, body = record[:1], record[1:]
-        if mark == FILE_MARK:
-            current = by_name.setdefault(body, [])
-        elif mark == CODE_MARK:
-            current.append(body)
-        elif mark == OPEN_MARK:
-            name, state = body.rsplit("\t", 1)
-            raise InputError(f"{name}: lexer state unbalanced at EOF ({state})")
-        else:
-            raise InputError(f"unexpected lexer output record {record!r}")
-    sources = {}
-    for path in files:
-        lexed = by_name.get(str(path), [])
-        if len(lexed) != len(raw[path]):
-            raise InputError(
-                f"{path}: lexer emitted {len(lexed)} lines for {len(raw[path])}")
-        sources[path] = Source(raw=raw[path], lexed=tuple(lexed))
-    return sources
 
 
 # --- edges --------------------------------------------------------------------
@@ -576,7 +495,10 @@ def crate_files(src: Path) -> list[Path]:
 
 def module_graph(root: Path, member: Member) -> Graph:
     files = crate_files(member.src)
-    sources = lex_crate(files)
+    try:
+        sources = lex_files(files)
+    except LexError as error:
+        raise InputError(str(error)) from None
     scans = {path: scan_test_only(source.text) for path, source in sources.items()}
     excluded = test_module_files(sources, scans)
     modules = module_files(member.src, (p for p in files if p not in excluded))

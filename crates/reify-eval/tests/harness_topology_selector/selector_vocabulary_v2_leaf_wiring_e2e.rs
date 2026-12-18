@@ -22,13 +22,13 @@
 //!
 //! 3. **OCCT-BACKED COUNTS** (gated) — build a real 10mm box, construct the
 //!    same `SelectorValue::leaf` for each predicate over the box handle, and
-//!    resolve it through the public `topology_selectors::resolve`, asserting
+//!    resolve it through the public `selector_resolve::resolve`, asserting
 //!    the analytically-derived element counts.
 
 use reify_constraints::SimpleConstraintChecker;
 use reify_core::identity::{RealizationNodeId, ValueCellId};
 use reify_core::ty::SelectorKind;
-use reify_eval::{Engine, topology_selectors};
+use reify_eval::{Engine, selector_resolve};
 use reify_ir::value::{GeometryHandleRef, LeafQuery, SelectorValue};
 use reify_ir::{EdgeCurveKind, ExportFormat, FaceSurfaceKind, GeometryOp, Value};
 use reify_test_support::{assert_selector_leaf, errors_only, parse_and_compile_with_stdlib};
@@ -259,7 +259,7 @@ fn selector_vocabulary_v2_leaves_resolve_to_expected_counts() {
 }
 
 /// Build a leaf selector over the real box handle and resolve it through the
-/// public `topology_selectors::resolve`, returning the resolved element count.
+/// public `selector_resolve::resolve`, returning the resolved element count.
 fn resolve_count(
     kernel: &mut reify_kernel_occt::OcctKernelHandle,
     box_id: reify_ir::GeometryHandleId,
@@ -273,6 +273,6 @@ fn resolve_count(
     };
     let sv = SelectorValue::leaf(kind, target, query).expect("leaf construction");
     let mut diags = Vec::new();
-    let got = topology_selectors::resolve(&sv, kernel, &mut diags).expect("resolve must succeed");
+    let got = selector_resolve::resolve(&sv, kernel, &mut diags).expect("resolve must succeed");
     got.len()
 }

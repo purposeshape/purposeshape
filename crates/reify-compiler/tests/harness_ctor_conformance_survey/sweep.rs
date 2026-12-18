@@ -978,14 +978,15 @@ fn both_corpus_halves_classify_a_member_identically() {
 /// `src/**/tests.rs`, the shape
 /// `reify_test_support::ignore_hygiene::walk_test_rs_files` structurally cannot
 /// reach; `compute_representation_bounds_tests.rs` is `src/**/*_tests.rs`, 10
-/// of whose 12 members a `tests.rs`-exact clause missed; and `analysis.rs` is a
-/// production `src/*.rs` whose `#[cfg(test)]` module carries Reify fixtures.
+/// of whose 12 members a `tests.rs`-exact clause missed; and reify-lsp's
+/// `symbols.rs` is a production `src/*.rs` whose `#[cfg(test)]` module carries
+/// Reify fixtures.
 /// A narrowing that dropped any one shape would leave the others still passing,
 /// which is exactly how the first three were lost without a red gate.
 ///
 /// # The floors are BROKEN-EXTRACTION floors
 ///
-/// Measured live at 38, 21, 7 and 17 admitted snippets respectively. The floors
+/// Measured live at 38, 21, 7 and 2 admitted snippets respectively. The floors
 /// sit far below that for the same reason [`CorpusHalf::floor`](crate::corpus::CorpusHalf::floor) does: a
 /// legitimate fixture edit that deletes a few snippets must not red the merge
 /// gate. These numbers detect a BREAK, not drift.
@@ -1008,7 +1009,7 @@ const INLINE_FIXTURE_PINNED_HOSTS: &[(&str, usize)] = &[
         "crates/reify-eval/src/tolerance_combine/compute_representation_bounds_tests.rs",
         3,
     ),
-    ("crates/reify-lsp/src/analysis.rs", 8),
+    ("crates/reify-lsp/src/symbols.rs", 1),
 ];
 
 /// [`INLINE_FIXTURE_PINNED_HOSTS`] names a live member of every [`HostShape`],

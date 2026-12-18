@@ -4,10 +4,11 @@
 use reify_core::{DiagnosticCode, PathName, Type};
 use reify_eval_instances::{
     AnswerFailure, Class, GroupCounts, Host, HostAnswer, InstanceFailure, Loaded, MemberKinds,
-    OutsideReadsAnswer, ProblemAnswer, Settings, Totals, VerdictAnswer,
+    OutsideReadsAnswer, ProblemAnswer, ProblemRelation, Settings, Totals, VerdictAnswer,
 };
 use reify_eval_source::{DeclaredType, DefinitionList, Member, MemberKind, MemberTable};
 
+use crate::debug_mode::assert_quiet;
 use crate::expected_value;
 use crate::scenario_builders::{compiled, compiled_with_errors, failed, in_entry, path};
 use crate::value_match::value_mismatch;
@@ -29,7 +30,7 @@ fn scenario_h2() {
     let definitions = compiled(
         "structure def A { param t : Length = 1mm }\nstructure def B { param u : Length = 2mm }\n",
     );
-    let mut host = Host::new();
+    let mut host = Host::debugging();
     let loaded = host.load(
         &definitions,
         &MemberKinds::built(),
@@ -40,6 +41,7 @@ fn scenario_h2() {
     assert_eq!(host.answer(&loaded, &path("B")), Ok(HostAnswer::Absent));
     assert_eq!(host.answer(&loaded, &path("B.u")), Ok(HostAnswer::Absent));
     assert_eq!(host.answer(&loaded, &path("A")), Ok(HostAnswer::Present));
+    assert_quiet(&mut host);
 }
 
 /// Scenario H3: naming a root is an edit. A definition another uses is not
@@ -54,7 +56,7 @@ fn scenario_h3() {
     let defaults = reify_eval_source::default_roots(&definitions);
     assert_eq!(defaults, [in_entry("Bracket")]);
 
-    let mut host = Host::new();
+    let mut host = Host::debugging();
     let by_default = host.load(
         &definitions,
         &MemberKinds::built(),
@@ -81,6 +83,7 @@ fn scenario_h3() {
         HostAnswer::Absent,
         "the first snapshot is unchanged"
     );
+    assert_quiet(&mut host);
 }
 
 /// The answer at `at` in `loaded`.
@@ -112,7 +115,7 @@ fn no_kind_supplied(member: MemberKind, under_guard: bool) -> HostAnswer {
 fn scenario_c6_no_kind_supplied() {
     let definitions = compiled(&format!("{PLATE}{BLOCK}"));
     let roots = [in_entry("Block")];
-    let mut host = Host::new();
+    let mut host = Host::debugging();
     let loaded = host.load(
         &definitions,
         &MemberKinds::built(),
@@ -155,6 +158,7 @@ fn scenario_c6_no_kind_supplied() {
         host.answer(&refilled, &path("Block.p")),
         Ok(HostAnswer::Present)
     );
+    assert_quiet(&mut host);
 }
 
 /// A sub whose definition did not resolve is in the table with no
@@ -166,7 +170,7 @@ fn a_sub_of_no_definition_answers_no_kind_supplied() {
         "structure def Block { sub p : Nope }\n",
         &[DiagnosticCode::UnknownSubStructure],
     );
-    let mut host = Host::new();
+    let mut host = Host::debugging();
     let loaded = host.load(
         &definitions,
         &MemberKinds::built(),
@@ -178,6 +182,7 @@ fn a_sub_of_no_definition_answers_no_kind_supplied() {
         host.answer(&loaded, &path("Block.p")),
         Ok(no_kind_supplied(MemberKind::Sub, false))
     );
+    assert_quiet(&mut host);
 }
 
 /// The answers at `paths` of `source` loaded with a root at `root`, asked
@@ -189,20 +194,22 @@ fn answers(
     paths: &[&str],
 ) -> Vec<HostAnswer> {
     let definitions = compiled(source);
-    let mut host = Host::new();
+    let mut host = Host::debugging();
     let loaded = host.load(
         &definitions,
         member_kinds,
         &[in_entry(root)],
         &Settings::default(),
     );
-    paths
+    let answers = paths
         .iter()
         .map(|at| {
             host.answer(&loaded, &path(at))
                 .unwrap_or_else(|error| panic!("`{at}` can be asked: {error}"))
         })
-        .collect()
+        .collect();
+    assert_quiet(&mut host);
+    answers
 }
 
 /// Asserts `answer` is a value meeting `expected`, in the catalogue's
@@ -238,7 +245,7 @@ fn cells_evaluate_over_their_own_instance() {
 #[test]
 fn a_first_answer_counts_body_runs() {
     let definitions = compiled("structure def A { param t : Length = 2mm  let u = t * 3 }\n");
-    let mut host = Host::new();
+    let mut host = Host::debugging();
     assert_eq!(host.body_runs().total(), 0);
     let loaded = host.load(
         &definitions,
@@ -259,6 +266,7 @@ fn a_first_answer_counts_body_runs() {
         runs.total() > 0,
         "answering `A.u` first counts body runs: {runs:?}"
     );
+    assert_quiet(&mut host);
 }
 
 /// A ring of `let`s fails `cycle` at every node on it, and a reader of the
@@ -372,6 +380,7 @@ fn a_cell_making_an_instance_answers_the_made_value() {
                 writer: Vec::new(),
             },
             children: Vec::new(),
+            relation: ProblemRelation::default(),
         })
     );
 }
@@ -582,7 +591,9 @@ fn braces_source(before: &str, braces: &str) -> String {
 }
 
 /// Each braces `let` is declared with its own type, as each compiles: of
-/// two `let`s of one name, the earlier is not given the later's type.
+/// two `let`s of one name, the earlier is not given the later's type. Two
+/// written with no guard are in one context, which is a compile error (rule
+/// E, esc-10648-3); each is still declared with its own type.
 #[test]
 fn each_braces_let_is_declared_with_its_own_type() {
     let declared = |definitions: &DefinitionList, name: &str| -> Vec<DeclaredType> {
@@ -591,10 +602,13 @@ fn each_braces_let_is_declared_with_its_own_type() {
             .map(|member| member.declared_type.clone())
             .collect()
     };
-    let twice = compiled(&braces_source(
-        "",
-        "let a : Length = 1mm  let a : Bool = true  constraint a",
-    ));
+    let twice = compiled_with(
+        &braces_source(
+            "",
+            "let a : Length = 1mm  let a : Bool = true  constraint a",
+        ),
+        &[DiagnosticCode::OneNameDeclaredTwiceInOneContext],
+    );
     assert_eq!(
         declared(&twice, "a"),
         [
@@ -613,6 +627,54 @@ fn each_braces_let_is_declared_with_its_own_type() {
             DeclaredType::Value(Type::Bool)
         ]
     );
+}
+
+/// Braces this output builds no unit for, here a sub's whose definition
+/// does not resolve, compile no guard's unit; one block of them is still one
+/// written guard, so two declarations of one name in it are in one context,
+/// a compile error (rule E, esc-10648-3), and two in its branches are not.
+#[test]
+fn one_name_twice_in_one_block_of_braces_with_no_units_is_rejected() {
+    let braces = |written: &str| {
+        format!(
+            "structure def Asm {{\n    param g : Bool = true\n    sub p : Missing {{ {written} }}\n}}\n"
+        )
+    };
+    compiled_with(
+        &braces("where g { let k : Length = 1mm  let k : Length = 2mm }"),
+        &[
+            DiagnosticCode::UnknownSubStructure,
+            DiagnosticCode::OneNameDeclaredTwiceInOneContext,
+        ],
+    );
+    compiled_with(
+        &braces("where g { let k : Length = 1mm } else { let k : Length = 2mm }"),
+        &[DiagnosticCode::UnknownSubStructure],
+    );
+}
+
+/// A port's body is a namespace of rule E's check of its own. It writes no
+/// block, and none of its guards has a unit, so two declarations of one
+/// name in it with no guard are one context, a compile error (esc-10648-3),
+/// while two under guards are not compared: the port answers that name
+/// no-kind-supplied under a guard. A name of its body is not the
+/// definition's.
+#[test]
+fn a_ports_body_rejects_one_name_declared_twice_with_no_guard() {
+    let vent = |body: &str| {
+        format!(
+            "trait Flow {{}}\nstructure def Vent {{\n    param g : Bool = true\n    \
+             let k : Length = 3mm\n    port inlet : in Flow {{ {body} }}\n}}\n"
+        )
+    };
+    compiled_with(
+        &vent("let k : Length = 1mm  let k : Length = 2mm"),
+        &[DiagnosticCode::OneNameDeclaredTwiceInOneContext],
+    );
+    compiled(&vent("let k : Length = 1mm"));
+    compiled(&vent(
+        "let k : Length = 1mm where g  let k : Length = 2mm where g",
+    ));
 }
 
 /// What a member the braces reject holds is rejected with it: reported
@@ -1050,7 +1112,7 @@ fn a_definition_declared_twice_loads_its_first_declaration_only() {
         "structure def A { param t : Length = 1mm }\nstructure def A { param w : Length = 2mm }\n",
         &[DiagnosticCode::DuplicateDefinition],
     );
-    let mut host = Host::new();
+    let mut host = Host::debugging();
     let loaded = host.load(
         &definitions,
         &MemberKinds::built(),
@@ -1058,6 +1120,7 @@ fn a_definition_declared_twice_loads_its_first_declaration_only() {
         &Settings::default(),
     );
     assert_value("A.t", &ask(&mut host, &loaded, "A.t"), "1 mm");
+    assert_quiet(&mut host);
 }
 
 /// Reproduces defect `explore:20261201T132751:2`: a constraint whose
@@ -1069,7 +1132,7 @@ fn a_constraint_not_typed_bool_answers_a_failure_never_a_panic() {
         "structure def A { param w : Length = 1mm  constraint w }\n",
         &[DiagnosticCode::ConstraintExpressionNotBool],
     );
-    let mut host = Host::new();
+    let mut host = Host::debugging();
     let loaded = host.load(
         &definitions,
         &MemberKinds::built(),
@@ -1081,6 +1144,7 @@ fn a_constraint_not_typed_bool_answers_a_failure_never_a_panic() {
         matches!(answer, HostAnswer::Failed(AnswerFailure::Instance(_))),
         "a constraint with no unit answers a failure, not {answer:?}"
     );
+    assert_quiet(&mut host);
 }
 
 /// A purpose's declaration rejections (PRD 5.7, D13 items 22 and 23), each
@@ -1331,7 +1395,7 @@ fn a_summary_counts_purpose_instances_in_the_purposes_group() {
                   purpose thin(self.b) where off   purpose thin(self.b) where flag   purpose \
                   missing(self.b) }\n";
     let definitions = compiled_with(source, &[DiagnosticCode::UnknownPurpose]);
-    let mut host = Host::new();
+    let mut host = Host::debugging();
     let loaded = host.load(
         &definitions,
         &MemberKinds::built(),
@@ -1372,6 +1436,7 @@ fn a_summary_counts_purpose_instances_in_the_purposes_group() {
     assert_eq!(summary.constraints, nothing);
     assert_eq!(summary.arguments, nothing);
     assert_eq!(summary.members, nothing);
+    assert_quiet(&mut host);
 }
 
 /// A purpose instance passes its subjects on to every node below it that

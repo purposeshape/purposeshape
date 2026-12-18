@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # scripts/lib_git_env_scrub.sh — strip the ambient GIT REPOSITORY ENVIRONMENT
-# from an infra-test child process.
+# from any git call that must ignore it: an infra-test child process, or a
+# production query such as scripts/lib_main_checkout.sh's main-checkout
+# resolver, which setup-dev.sh and its other consumers rely on.
 #
 # Designed to be sourced, not executed directly.
 #
@@ -51,8 +53,7 @@
 # ---------------------------------------------------------------------------
 # An EMPTY GIT_DIR is not an unset one: git 2.43 hard-fails it with
 # `fatal: not a git repository: ''` (measured).  The prefix form would convert
-# a working run into a total failure.  Same rationale, same measurement, as
-# scripts/lib_main_checkout.sh:74-78.
+# a working run into a total failure.
 #
 # ---------------------------------------------------------------------------
 # DELIBERATELY NO `set -euo pipefail`
@@ -82,14 +83,14 @@ _REIFY_LIB_GIT_ENV_SCRUB_SH_SOURCED=1
 #
 # DELIBERATELY NOT EXPORTED.  Both consumers below are shell FUNCTIONS resolved
 # in the sourcing shell, and every real caller (scripts/verify.sh,
-# tests/infra/run_all.sh, the isolation test's arm B) sources this file itself
-# — so nothing needs child visibility.  Exporting it would inject one more
-# ambient variable into all ~103 run_all.sh pool members, which
-# tests/infra/run-all-ambient-vars.manifest declares itself "the single
-# acknowledged ledger" of; that ledger's set-equality guard now observes what
-# run_all.sh and every lib it sources inject into a member (task 7234), so it
-# would detect the export and demand a manifest row.  Since no child needs it,
-# the assignment stays shell-local and needs no entry.
+# tests/infra/run_all.sh, scripts/lib_main_checkout.sh, the isolation test's
+# arm B) sources this file itself — so nothing needs child visibility.
+# Exporting it would inject one more ambient variable into all ~103 run_all.sh
+# pool members, which tests/infra/run-all-ambient-vars.manifest declares itself
+# "the single acknowledged ledger" of; that ledger's set-equality guard now
+# observes what run_all.sh and every lib it sources inject into a member
+# (task 7234), so it would detect the export and demand a manifest row.  Since
+# no child needs it, the assignment stays shell-local and needs no entry.
 REIFY_GIT_ENV_SCRUB_VARS="GIT_DIR GIT_INDEX_FILE GIT_WORK_TREE GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_COMMON_DIR GIT_NAMESPACE GIT_PREFIX"
 
 # reify_git_env_scrub <cmd> [args...] — run <cmd> with every

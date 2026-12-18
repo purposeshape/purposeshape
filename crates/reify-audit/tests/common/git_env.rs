@@ -2,6 +2,8 @@
 //! plumbing.
 //!
 //! - [`git_cmd`] — the constructor every fixture-repo helper should use.
+//! - [`git_init_commit_all`] — a fixture repo on `main` with every file under
+//!   its directory committed.
 //! - [`decoy_repo`] / [`poison_with_hook_git_env`] — a stand-in for the parent
 //!   repository a hook would point at, and that hook's exported environment
 //!   applied to a command.
@@ -31,6 +33,29 @@ use tempfile::TempDir;
 #[allow(dead_code)]
 pub fn git_cmd(dir: &Path) -> Command {
     reify_git_env::command(dir)
+}
+
+/// `git init` on `main`, set a test identity, disable gpgsign, `add .` and
+/// commit every file under `dir`. After this, `git -C <dir> ls-files` returns
+/// every fixture path.
+///
+/// Every invocation goes through [`git_cmd`]; its doc says why a bare
+/// `git -C <dir>` is not enough under a hook.
+#[allow(dead_code)]
+pub fn git_init_commit_all(dir: &Path) {
+    let run = |args: &[&str]| {
+        let status = git_cmd(dir)
+            .args(args)
+            .status()
+            .expect("git command failed to spawn");
+        assert!(status.success(), "git {:?} exited {:?}", args, status.code());
+    };
+    run(&["init", "--initial-branch=main"]);
+    run(&["config", "user.email", "test@example.com"]);
+    run(&["config", "user.name", "Test"]);
+    run(&["config", "commit.gpgsign", "false"]);
+    run(&["add", "."]);
+    run(&["commit", "-m", "ptodo fixtures"]);
 }
 
 /// A throwaway repository standing in for the parent repo a hook would point

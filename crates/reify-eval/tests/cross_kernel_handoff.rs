@@ -135,13 +135,6 @@ impl reify_ir::GeometryKernel for CountingTessellateKernel {
         write_owner_tagged_export("occt", handle, writer)
     }
 
-    fn make_compound(
-        &mut self,
-        handles: &[reify_ir::GeometryHandleId],
-    ) -> Result<reify_ir::GeometryHandle, reify_ir::GeometryError> {
-        self.inner.make_compound(handles)
-    }
-
     fn tessellate(
         &self,
         _handle: reify_ir::GeometryHandleId,
@@ -154,22 +147,27 @@ impl reify_ir::GeometryKernel for CountingTessellateKernel {
         // other mock producers to avoid drift.
         Ok(reify_test_support::mocks::minimal_valid_mesh(false))
     }
+
+    fn reset(&mut self) {
+        self.inner.reset()
+    }
+
+    reify_ir::forward_kernel_capabilities!(inner);
 }
 
-/// manifold-like counting kernel: `ingest_mesh` bumps a shared counter and
-/// returns a fresh handle (the BRep→Mesh target projection), and `execute`
-/// bumps a shared counter (the final cross-kernel `BooleanUnion` op runs here
-/// via the default `execute_with_history` → `execute` delegation). `query` /
-/// `tessellate` / `make_compound` delegate to an inner [`MockGeometryKernel`],
-/// except that a `Distance` query answers [`MANIFOLD_DISTANCE_M`], and
-/// `export` writes `manifold-export:<id>`; only the union is ever routed
-/// here, so the `execute` counter is the `BooleanUnion`-on-Manifold count.
-/// Mirrors the in-crate `CountingManifoldKernel`.
+/// manifold-like counting kernel: its inner [`MockGeometryKernel`], configured
+/// with `with_mesh_ingest`, mints a fresh handle per ingested mesh (the
+/// BRep→Mesh target projection) and logs it, and `execute` bumps a shared
+/// counter (the final cross-kernel `BooleanUnion` op runs here via the default
+/// `execute_with_history` → `execute` delegation). `query` / `tessellate` /
+/// `make_compound` delegate to the inner mock, except that a `Distance` query
+/// answers [`MANIFOLD_DISTANCE_M`], and `export` writes
+/// `manifold-export:<id>`; only the union is ever routed here, so the
+/// `execute` counter is the `BooleanUnion`-on-Manifold count. Mirrors the
+/// in-crate `CountingManifoldKernel`.
 struct CountingManifoldKernel {
     inner: MockGeometryKernel,
-    ingest_count: Arc<Mutex<usize>>,
     execute_count: Arc<Mutex<usize>>,
-    next_ingest_id: u64,
 }
 
 impl reify_ir::GeometryKernel for CountingManifoldKernel {
@@ -194,13 +192,6 @@ impl reify_ir::GeometryKernel for CountingManifoldKernel {
         write_owner_tagged_export("manifold", handle, writer)
     }
 
-    fn make_compound(
-        &mut self,
-        handles: &[reify_ir::GeometryHandleId],
-    ) -> Result<reify_ir::GeometryHandle, reify_ir::GeometryError> {
-        self.inner.make_compound(handles)
-    }
-
     fn tessellate(
         &self,
         handle: reify_ir::GeometryHandleId,
@@ -209,15 +200,11 @@ impl reify_ir::GeometryKernel for CountingManifoldKernel {
         self.inner.tessellate(handle, tolerance)
     }
 
-    fn ingest_mesh(
-        &mut self,
-        _mesh: &reify_ir::Mesh,
-    ) -> Result<reify_ir::GeometryHandle, reify_ir::GeometryError> {
-        *self.ingest_count.lock().unwrap() += 1;
-        let id = reify_ir::GeometryHandleId(self.next_ingest_id);
-        self.next_ingest_id += 1;
-        Ok(reify_ir::GeometryHandle { id, repr: None })
+    fn reset(&mut self) {
+        self.inner.reset()
     }
+
+    reify_ir::forward_kernel_capabilities!(inner);
 }
 
 /// A BRep `PrimitiveBox` solid op (10 × 20 × 5 mm), advertised only by occt.
@@ -273,10 +260,13 @@ fn my_design_union_module(module_name: &str) -> CompiledModule {
         .build()
 }
 
-/// Shared call counters the two counting kernels bump, read back after a build.
+/// Shared call counters the two counting kernels bump, plus the log of handles
+/// manifold's mesh ingest minted, read back after a build.
 struct KernelCallCounts {
     tessellate: Arc<Mutex<usize>>,
-    ingest: Arc<Mutex<usize>>,
+    /// Every handle manifold's mesh ingest minted; its length is the ingest
+    /// count.
+    ingested: Arc<Mutex<Vec<reify_ir::GeometryHandleId>>>,
     union: Arc<Mutex<usize>>,
 }
 
@@ -291,9 +281,10 @@ struct KernelCallCounts {
 /// advertises (PrimitiveSphere, BRep), so a sphere lives on manifold even under
 /// the BRep demand `distance_between_placed` realizes at.
 fn occt_manifold_engine() -> (Engine, KernelCallCounts) {
+    let manifold_inner = MockGeometryKernel::new().with_mesh_ingest(1000);
     let counts = KernelCallCounts {
         tessellate: Arc::new(Mutex::new(0)),
-        ingest: Arc::new(Mutex::new(0)),
+        ingested: manifold_inner.ingested_handles_ref(),
         union: Arc::new(Mutex::new(0)),
     };
 
@@ -308,10 +299,8 @@ fn occt_manifold_engine() -> (Engine, KernelCallCounts) {
     kernels.insert(
         "manifold".to_string(),
         Box::new(CountingManifoldKernel {
-            inner: MockGeometryKernel::new(),
-            ingest_count: Arc::clone(&counts.ingest),
+            inner: manifold_inner,
             execute_count: Arc::clone(&counts.union),
-            next_ingest_id: 1000,
         }),
     );
 
@@ -403,7 +392,7 @@ fn build_stl_routes_cross_kernel_union_to_manifold_and_caches() {
     let (mut engine, counts) = occt_manifold_engine();
     let KernelCallCounts {
         tessellate: tess_count,
-        ingest: ingest_count,
+        ingested,
         union: union_count,
     } = counts;
 
@@ -437,7 +426,7 @@ fn build_stl_routes_cross_kernel_union_to_manifold_and_caches() {
     );
     // (b) manifold.ingest_mesh fires once per converted input = 2.
     assert_eq!(
-        *ingest_count.lock().unwrap(),
+        ingested.lock().unwrap().len(),
         2,
         "manifold.ingest_mesh must be called once per converted input (2)"
     );
@@ -511,7 +500,7 @@ fn build_stl_routes_cross_kernel_union_to_manifold_and_caches() {
         "occt.tessellate must be UNCHANGED on the cache-served second build (still 2)"
     );
     assert_eq!(
-        *ingest_count.lock().unwrap(),
+        ingested.lock().unwrap().len(),
         2,
         "manifold.ingest_mesh must be UNCHANGED on the cache-served second build (still 2)"
     );

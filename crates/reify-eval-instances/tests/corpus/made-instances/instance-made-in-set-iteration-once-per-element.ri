@@ -1,0 +1,9 @@
+structure def Bracket {
+    param w : Length
+    constraint w > 1.5mm
+}
+structure def Asm {
+    let s = set{1mm, 2mm}
+    let ok = forall x in s: Bracket(w: x).w > 0mm
+    let same = forall x in s: Bracket(w: 5mm).w > 0mm
+}

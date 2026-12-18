@@ -1,37 +1,46 @@
 //! The second pass of the lowering. Once every definition's table of the
 //! program exists, each definition's compiled units are finished into its
 //! units of source: their references typed against the tables, and their
-//! content computed; and what it uses is recorded. Then the constructor
-//! `auto`s with an anchor are recorded ([`auto_anchors`]), and what each
-//! table's constraints can read ([`can_read`]).
+//! content computed; rule E's checks of a name declared more than once,
+//! which compare guards by content, run on them ([`crate::repeated_names`]);
+//! each argument its subs and keyed entries write is checked to name a
+//! parameter of its definition, read from that definition's table
+//! ([`crate::argument_names`]); and what it uses is recorded. Then the
+//! constructor `auto`s with an anchor are recorded ([`auto_anchors`]), what
+//! each table's constraints can read ([`can_read`]), and what each of its
+//! sources can affect ([`can_affect`]).
 
 use std::collections::HashMap;
 
 use reify_core::{DefinitionName, Diagnostic, ModuleName, Type};
 
+use crate::argument_names::ArgumentNames;
 use crate::auto_anchors;
+use crate::can_affect;
 use crate::can_read;
 use crate::constructor_sites::ConstructorSites;
 use crate::definition_list::{Definition, DefinitionForm, LoweredDefinition};
 use crate::member_kind::MemberKind;
 use crate::member_table::{DeclaredType, LoweredTable, Member, MemberTable, Visibility};
 use crate::module_context::{ModuleContext, ModuleSet};
-use crate::reached_functions::ReachedFunctions;
+use crate::reached_functions::{self, ReachedFunctions};
 use crate::reference_table::{self, ForbiddenReads, MemberView, Roots, Standing, Tables};
+use crate::repeated_names::RepeatedNames;
 use crate::specialisation_reports::report_unrepeated;
 use crate::structure_names::StructureNames;
 use crate::subject_reads::{self, SubjectCheck};
-use crate::unit::{PendingUnit, Reader, Unit, Units};
+use crate::unit::{self, PendingUnit, Reader, Unit, Units};
 use crate::unit_content::{self, FunctionContents};
 use crate::uses;
-use crate::value_member_reads;
+use crate::value_member_reads::{self, WalkedFunctions};
 
 /// The definitions `lowered`, each with its units finished and its uses
 /// recorded. The steps of a reference may reach a definition of `stdlib`, the
 /// standard library's finished part; every definition's module is one of
 /// `modules`. A defect found typing a unit's references goes to
 /// `diagnostics`; one a specialisation's units repeat is dropped
-/// (`specialisation_reports`).
+/// (`specialisation_reports`). A read of a private `let` in the body of a
+/// function some unit reaches goes there once (`value_member_reads`).
 pub(crate) fn finish<'p, 'm>(
     lowered: Vec<LoweredDefinition>,
     stdlib: &[Definition],
@@ -62,6 +71,8 @@ pub(crate) fn finish<'p, 'm>(
             sub_edges: _,
             specialisations: _,
             subject_checks: checks,
+            repeated_names,
+            argument_names,
         } = table;
         subject_checks.extend(checks);
         used.push(uses::uses(
@@ -75,7 +86,14 @@ pub(crate) fn finish<'p, 'm>(
         ));
         let specialised = !name.type_arguments().is_empty();
         tables.push((name, form, marks, members));
-        pending.push((specialised, units));
+        pending.push((
+            specialised,
+            units,
+            TableChecks {
+                repeated_names,
+                argument_names,
+            },
+        ));
     }
     let index = Index::new(
         tables
@@ -87,10 +105,11 @@ pub(crate) fn finish<'p, 'm>(
     );
     let mut functions = FunctionContents::default();
     let mut reached = ReachedFunctions::default();
+    let mut walked_functions = WalkedFunctions::default();
     let units: Vec<Units> = pending
         .into_iter()
         .zip(&tables)
-        .map(|((specialised, units), (_, form, _, _))| {
+        .map(|((specialised, units, checks), (_, form, _, _))| {
             if specialised {
                 let mut found = Vec::new();
                 let units = finished_units(
@@ -99,22 +118,28 @@ pub(crate) fn finish<'p, 'm>(
                     &index,
                     &mut functions,
                     &mut reached,
+                    &mut walked_functions,
                     &mut found,
                 );
+                checks.check(&units, &index, &mut found);
                 report_unrepeated(diagnostics, found);
                 units
             } else {
-                finished_units(
+                let units = finished_units(
                     units,
                     form,
                     &index,
                     &mut functions,
                     &mut reached,
+                    &mut walked_functions,
                     diagnostics,
-                )
+                );
+                checks.check(&units, &index, diagnostics);
+                units
             }
         })
         .collect();
+    diagnostics.extend(walked_functions.into_reports());
     let units_by_name: HashMap<&DefinitionName, &Units> = tables
         .iter()
         .map(|(name, _, _, _)| name)
@@ -143,7 +168,39 @@ pub(crate) fn finish<'p, 'm>(
         .collect();
     let anchored = auto_anchors::record(&mut definitions);
     can_read::record(&mut definitions, &anchored, stdlib);
+    can_affect::record(&mut definitions, stdlib);
     definitions
+}
+
+/// The checks of one definition's table that need every table of the
+/// program, so run once its units are finished.
+struct TableChecks {
+    /// Rule E's checks of a name declared more than once.
+    repeated_names: RepeatedNames,
+    /// The arguments its subs and keyed entries write.
+    argument_names: ArgumentNames,
+}
+
+impl TableChecks {
+    /// Each check run on the table's finished `units`, a definition's table
+    /// read through `index`, its reports appended to `diagnostics`. A sub
+    /// declared in a trait is lowered once in each conforming definition's
+    /// table, so an argument's report at a site already reported is dropped
+    /// (`specialisation_reports`).
+    fn check(self, units: &Units, index: &Index<'_, '_, '_>, diagnostics: &mut Vec<Diagnostic>) {
+        self.repeated_names.check(units, diagnostics);
+        let mut found = Vec::new();
+        self.argument_names.check(
+            |definition, name| {
+                index
+                    .tables
+                    .get(definition)
+                    .map(|(table, _)| table.declares_parameter(name))
+            },
+            &mut found,
+        );
+        report_unrepeated(diagnostics, found);
+    }
 }
 
 /// `pending`, the units of a definition declared as `form`, finished.
@@ -153,12 +210,23 @@ fn finished_units<'m>(
     index: &Index<'_, '_, 'm>,
     functions: &mut FunctionContents<'m>,
     reached: &mut ReachedFunctions,
+    walked_functions: &mut WalkedFunctions,
     diagnostics: &mut Vec<Diagnostic>,
 ) -> Units {
     Units::new(
         pending
             .into_iter()
-            .map(|unit| finished(unit, form, index, functions, reached, diagnostics))
+            .map(|unit| {
+                finished(
+                    unit,
+                    form,
+                    index,
+                    functions,
+                    reached,
+                    walked_functions,
+                    diagnostics,
+                )
+            })
             .collect(),
     )
 }
@@ -170,6 +238,7 @@ fn finished<'m>(
     index: &Index<'_, '_, 'm>,
     functions: &mut FunctionContents<'m>,
     reached: &mut ReachedFunctions,
+    walked_functions: &mut WalkedFunctions,
     diagnostics: &mut Vec<Diagnostic>,
 ) -> Unit {
     let PendingUnit {
@@ -196,7 +265,6 @@ fn finished<'m>(
     let (references, standings) =
         reference_table::typed(&compiled.references, &roots, index, &mut reports);
     reference_table::missing_reads(&compiled.missing_members, &roots, index, &mut reports);
-    value_member_reads::private_lets(&compiled.expr, &standings, &roots, index, &mut reports);
     let text = index
         .modules
         .module(frame.text.as_ref())
@@ -206,22 +274,21 @@ fn finished<'m>(
                 frame.instance.name().as_str()
             )
         });
-    let walked = unit_content::content(
-        &compiled.expr,
-        &references,
-        &roots,
-        text,
-        index.modules,
-        functions,
-    );
+    value_member_reads::private_lets(&compiled.expr, &standings, text, index, &mut reports);
     let sites = ConstructorSites::new(&compiled.expr, &compiled.instance_requests, constructs);
+    let tree = sites.named_in(compiled.expr);
+    let walked = unit_content::content(&tree, &references, &roots, text, index.modules, functions);
+    walked_functions.private_lets(&walked.reached, index.modules, index, span);
+    let read_references = unit::references_read(&tree);
     Unit {
         content: walked.content,
         references,
-        tree: sites.named_in(compiled.expr),
+        tree,
+        read_references,
         sites,
         functions: reached.of_unit(&walked.reached),
         unresolved_call: walked.unresolved_call,
+        indistinguishable_functions: reached_functions::indistinguishable(&walked.reached),
         span,
     }
 }

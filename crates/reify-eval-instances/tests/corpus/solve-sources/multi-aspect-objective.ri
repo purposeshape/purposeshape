@@ -1,0 +1,12 @@
+module multi_aspect_objective
+
+import std.units
+
+structure MultiAspectPart {
+    param thickness : Length = auto
+    param unit_cost : Money = 5USD
+    param mass_per_mm : Mass = 0.2kg
+    param w : Real = 0.5
+    constraint thickness > 2mm
+    minimize unit_cost * (thickness / 1mm) / 1USD + w * mass_per_mm * (thickness / 1mm) / 1kg
+}

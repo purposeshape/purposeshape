@@ -1,0 +1,11 @@
+// Target surface of docs/prds/solve-on-the-core.md leaf ψ₂ (#12082): a dotted
+// path as the name of an assignment in a sub's braces. It parses; `reify check`
+// refuses each path with a coded error, since no engine gives a path a meaning
+// yet.
+structure def Leaf  { param t : Length = auto   constraint t >= 3mm   constraint t <= 9mm }
+structure def Mid   { sub leaf : Leaf }
+structure def Top   { sub m : Mid { leaf.t = auto } }
+structure def LeafW { param w : Length = 3mm }
+structure def MidW  { sub leaf : LeafW }
+structure def Outer { sub mid : MidW }
+structure def UsePath { sub s : Outer { mid.leaf.w = 7mm } }

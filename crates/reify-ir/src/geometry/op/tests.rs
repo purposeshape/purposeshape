@@ -708,7 +708,8 @@ fn one_op_per_variant() -> Vec<(&'static str, GeometryOp)> {
                 target: GeometryHandleId(1),
                 faces: vec![],
                 angle: Value::angle(0.1),
-                plane: GeometryHandleId(2),
+                plane_origin: [0.0, 0.0, 0.0],
+                plane_normal: [0.0, 0.0, 1.0],
             },
         ),
         (
@@ -716,6 +717,14 @@ fn one_op_per_variant() -> Vec<(&'static str, GeometryOp)> {
             GeometryOp::Thicken {
                 target: GeometryHandleId(1),
                 offset: Value::Real(0.001),
+            },
+        ),
+        (
+            "ThickenAsymmetric",
+            GeometryOp::ThickenAsymmetric {
+                target: GeometryHandleId(1),
+                above: Value::Real(0.001),
+                below: Value::Real(0.002),
             },
         ),
         (
@@ -889,6 +898,7 @@ const EXPECTED_PARENT_IDS: &[(&str, &[u64])] = &[
     ("NurbsCurve", &[]),
     ("Draft", &[1]),
     ("Thicken", &[1]),
+    ("ThickenAsymmetric", &[1]),
     ("OffsetCurve", &[1]),
     ("ZoneSlab", &[1]),
     ("OffsetSolid", &[1]),
@@ -1031,20 +1041,27 @@ fn parents_mut_leaves_non_parent_handles_untouched() {
     let GeometryOp::Draft {
         target,
         faces,
-        plane,
+        plane_origin,
+        plane_normal,
         ..
     } = with_parents_rewritten(GeometryOp::Draft {
         target: h(1),
         faces: vec![h(10)],
         angle: Value::angle(0.1),
-        plane: h(12),
+        plane_origin: [0.0, 0.0, -0.01],
+        plane_normal: [0.0, 0.0, 1.0],
     })
     else {
         panic!("expected Draft");
     };
     assert_eq!(
-        (target, faces, plane),
-        (rewritten_target, vec![h(10)], h(12))
+        (target, faces, plane_origin, plane_normal),
+        (
+            rewritten_target,
+            vec![h(10)],
+            [0.0, 0.0, -0.01],
+            [0.0, 0.0, 1.0]
+        )
     );
 
     let GeometryOp::OffsetCurve {
@@ -1370,8 +1387,36 @@ fn chamfer_asymmetric_records_fields() {
     }
 }
 
+/// `GeometryOp::ThickenAsymmetric` records all three fields: `target` and
+/// the two distinct setbacks `above`/`below`. κ (task 4194).
+#[test]
+fn thicken_asymmetric_records_fields() {
+    let op = GeometryOp::ThickenAsymmetric {
+        target: GeometryHandleId(1),
+        above: Value::Real(0.001),
+        below: Value::Real(0.002),
+    };
+    assert_eq!(
+        op.kind_name(),
+        "ThickenAsymmetric",
+        "kind_name() must return the stable token \"ThickenAsymmetric\""
+    );
+    match op {
+        GeometryOp::ThickenAsymmetric {
+            target,
+            above,
+            below,
+        } => {
+            assert_eq!(target, GeometryHandleId(1), "target must round-trip");
+            assert_eq!(above, Value::Real(0.001), "above setback must round-trip");
+            assert_eq!(below, Value::Real(0.002), "below setback must round-trip");
+        }
+        _ => panic!("expected GeometryOp::ThickenAsymmetric"),
+    }
+}
+
 /// δ / contract: `GeometryOp::Draft` records a curated `faces` selection
-/// alongside `target`/`angle`/`plane`. A non-empty list names the specific
+/// alongside `target`/`angle`/the neutral plane. A non-empty list names the specific
 /// faces to draft; an empty list is the all-draftable back-compat path
 /// (legacy 3-arg `draft(solid, angle, plane)`).
 ///
@@ -1383,7 +1428,8 @@ fn draft_records_curated_faces_selection() {
         target: GeometryHandleId(1),
         faces: vec![GeometryHandleId(2)],
         angle: Value::angle(0.05),
-        plane: GeometryHandleId(3),
+        plane_origin: [0.0, 0.0, 0.0],
+        plane_normal: [0.0, 0.0, 1.0],
     };
     match curated {
         GeometryOp::Draft { faces, .. } => {
@@ -1401,7 +1447,8 @@ fn draft_records_curated_faces_selection() {
         target: GeometryHandleId(1),
         faces: vec![],
         angle: Value::angle(0.05),
-        plane: GeometryHandleId(3),
+        plane_origin: [0.0, 0.0, 0.0],
+        plane_normal: [0.0, 0.0, 1.0],
     };
     match all_faces {
         GeometryOp::Draft { faces, .. } => {

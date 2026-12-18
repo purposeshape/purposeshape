@@ -122,8 +122,8 @@ fn answers_at(
 ) -> Option<Vec<Sight>> {
     let paths: Vec<Path> = places.iter().map(|place| place.to_core()).collect();
     let asked: Vec<&Path> = paths.iter().collect::<BTreeSet<_>>().into_iter().collect();
-    let world = toy::World::default();
-    let mut core = make_core(Store::default(), &world);
+    let (world, faults) = (toy::World::default(), toy::Faults::default());
+    let mut core = make_core(Store::default(), &world, &faults);
     let opened = core.snapshot(to_core(snapshot));
     let request = core.evaluate(
         &opened,
@@ -140,7 +140,7 @@ fn answers_at(
     core.drain();
     if answers
         .iter()
-        .any(|answer| matches!(answer, Answer::Pending(_)))
+        .any(|answer| matches!(answer, Answer::Pending { .. }))
     {
         return None;
     }
@@ -201,15 +201,24 @@ mod tests {
         fn content(out: &Solution) -> Option<Hash128> {
             Some(out.content())
         }
+
+        fn size(_out: &Solution) -> u64 {
+            1
+        }
     }
 
     /// A core of every toy kind and the probe, its solve `LastCandidate`.
-    fn last_candidate_core(store: Store, world: &toy::World) -> Core {
+    fn last_candidate_core(store: Store, world: &toy::World, faults: &toy::Faults) -> Core {
         let builder = toy::with_every_kind_but(toy::Solve::ID, Builder::kind::<LastCandidate>);
         let builder = builder
             .kind::<Probe>()
             .expect("the probe's id is not a toy kind's");
-        toy::ungated_in(builder.on_store(store), &toy::Watch::default(), world)
+        toy::ungated_in_with_faults(
+            builder.on_store(store),
+            &toy::Watch::default(),
+            world,
+            faults,
+        )
     }
 
     /// What the checks find of the solve at `solve` of `design`, on cores

@@ -2,9 +2,19 @@
 //! section 5.8): its entry file is compiled by the second output, and the
 //! outcome is compared with the entry's compile rows. Each text an edit
 //! leaves is compiled and compared with the rows after that edit alike.
+//!
+//! An entry with a `not_parsed` row is met exactly when the second output
+//! refuses its entry file as not parsed; the loader makes that row the
+//! entry's only row (entry.rs), so no other row goes uncompared. A
+//! `compile_warning` row, and a
+//! `compile = "no-warning"` row, is reported as not compared yet by the
+//! leaf that raises the warning (docs/prds/solve-on-the-core.md section
+//! 12.1 rule 9: a mismatch, never a skip), which writes the comparison; a
+//! `compile = "no-warning"` row also needs no error, as `compile = "ok"`
+//! does.
 
 use reify_core::{Diagnostic, DiagnosticCode, Severity};
-use reify_eval_source::{SourceOutput, compile_entry};
+use reify_eval_source::{SourceOutput, SourceRefusal, compile_entry};
 
 use crate::corpus_tree::{self, LoadedEntry, Problem, SourceFile};
 use crate::expectation::Form;
@@ -17,10 +27,32 @@ pub fn compile_problems(entry: &LoadedEntry) -> Vec<Problem> {
     let Some(file) = entry_file(entry) else {
         return vec![no_entry_file(entry)];
     };
+    if entry
+        .record
+        .expect
+        .iter()
+        .any(|row| matches!(row.form, Form::NotParsed(_)))
+    {
+        return not_parsed_problems(entry, file);
+    }
     match compiled(entry, file, &file.text) {
         Ok(output) => compile_problems_at(entry, &output.diagnostics, None),
         Err(refused) => vec![refused],
     }
+}
+
+/// The problem of an entry whose entry `file` must not parse, where the
+/// second output does anything but refuse it as not parsed.
+fn not_parsed_problems(entry: &LoadedEntry, file: &SourceFile) -> Vec<Problem> {
+    let what = match compile_entry(&entry.sources.import_root.join(&file.name), &file.text) {
+        Err(SourceRefusal::NotParsed { .. }) => return Vec::new(),
+        Err(refusal) => format!("the second output refused it otherwise: {refusal:?}"),
+        Ok(_) => "the source was accepted".to_string(),
+    };
+    vec![Problem::new(
+        &entry.id,
+        format!("expected {} not to parse, but {what}", file.name),
+    )]
 }
 
 /// `text`, `entry`'s entry `file` at one step, compiled by the second
@@ -43,13 +75,12 @@ pub fn compiled(
 /// compile rows of that step expect, each naming the entry: each
 /// `compile_error` row needs an error of its code (any error, for a row
 /// with no code), and a step with no `compile_error` row needs no error at
-/// all.
+/// all. Each warning row is not compared yet, by the leaf that raises it.
 pub fn compile_problems_at(
     entry: &LoadedEntry,
     diagnostics: &[Diagnostic],
     after_edit: Option<u32>,
 ) -> Vec<Problem> {
-    let problem = |what: String| Problem::new(&entry.id, what);
     let rows: Vec<&Form> = entry
         .record
         .expect
@@ -57,6 +88,37 @@ pub fn compile_problems_at(
         .filter(|row| row.after_edit == after_edit)
         .map(|row| &row.form)
         .collect();
+    let mut problems = error_problems(entry, &rows, diagnostics);
+    problems.extend(
+        rows.iter()
+            .filter_map(|form| warning_not_compared(entry, form)),
+    );
+    problems
+}
+
+/// The problem of a warning row, which the leaf that raises the warning
+/// compares and has not written its comparison for yet; none for another
+/// row.
+fn warning_not_compared(entry: &LoadedEntry, form: &Form) -> Option<Problem> {
+    let (row, raised_by) = match form {
+        Form::CompileWarning { raised_by, .. } => ("a `compile_warning` row", *raised_by),
+        Form::CompileClean { raised_by } => ("a `compile = \"no-warning\"` row", *raised_by),
+        _ => return None,
+    };
+    Some(Problem::new(
+        &entry.id,
+        format!(
+            "{row} about `{raised_by}`'s warning: leaf {} compares it, and has not written its \
+             comparison yet",
+            raised_by.owner()
+        ),
+    ))
+}
+
+/// The error rows' problems: how the errors in `diagnostics` differ from
+/// what `rows` expect.
+fn error_problems(entry: &LoadedEntry, rows: &[&Form], diagnostics: &[Diagnostic]) -> Vec<Problem> {
+    let problem = |what: String| Problem::new(&entry.id, what);
     let expected_codes: Vec<Option<DiagnosticCode>> = rows
         .iter()
         .filter_map(|form| match form {
@@ -64,7 +126,10 @@ pub fn compile_problems_at(
             _ => None,
         })
         .collect();
-    if !expected_codes.is_empty() && rows.iter().any(|form| matches!(form, Form::Compile)) {
+    let expects_acceptance = rows
+        .iter()
+        .any(|form| matches!(form, Form::Compile | Form::CompileClean { .. }));
+    if !expected_codes.is_empty() && expects_acceptance {
         return vec![problem(
             "expects both acceptance and a compile error of one source".to_string(),
         )];
@@ -283,11 +348,92 @@ fn scenario_c5() {
     );
 }
 
+const EXPECTS_NOT_PARSED: &str = r#"tests = "seeded"
+rule = "seeded"
+provenance = "scenario C5"
+needs = ["instance"]
+answer_basis = "seeded"
+
+[[expect]]
+not_parsed = "does not parse: the second output refuses it (NotParsed)"
+"#;
+
+const EXPECTS_WARNING: &str = r#"tests = "seeded"
+rule = "seeded"
+provenance = "scenario C5"
+needs = ["instance", "path-argument"]
+answer_basis = "seeded"
+
+[[expect]]
+compile_warning = "naming the second w = 6mm"
+raised_by = "path-argument"
+"#;
+
+const EXPECTS_NO_WARNING: &str = r#"tests = "seeded"
+rule = "seeded"
+provenance = "scenario C5"
+needs = ["instance", "decided-below"]
+answer_basis = "seeded"
+
+[[expect]]
+compile = "no-warning"
+raised_by = "decided-below"
+"#;
+
+/// The compile step meets a `not_parsed` row exactly when the second output
+/// refuses the source as not parsed, and reports a warning row, or a row
+/// pinning that no warning is raised, as not compared yet by the leaf that
+/// raises the warning (docs/prds/solve-on-the-core.md section 12.1 rule 9:
+/// a mismatch, never a skip).
+#[test]
+fn scenario_c5_not_parsed_and_warning_rows() {
+    let unparsed = seeded(
+        "seeded-not-parsed-expected-and-refused",
+        EXPECTS_NOT_PARSED,
+        UNPARSED_SOURCE,
+    );
+    let problems: Vec<String> = compile_problems(&unparsed)
+        .iter()
+        .map(ToString::to_string)
+        .collect();
+    assert!(
+        problems.is_empty(),
+        "a source refused as not parsed meets a `not_parsed` row: {problems:#?}"
+    );
+
+    let accepted = seeded(
+        "seeded-not-parsed-expected-source-accepted",
+        EXPECTS_NOT_PARSED,
+        ACCEPTED_SOURCE,
+    );
+    let problem = sole_problem(&accepted);
+    assert!(
+        problem.contains(&accepted.id.to_string()) && problem.contains("accepted"),
+        "a `not_parsed` row over an accepted source names the entry and says it was accepted: \
+         {problem}"
+    );
+
+    for (name, expectations, leaf) in [
+        ("seeded-warning-expected", EXPECTS_WARNING, "#12085"),
+        ("seeded-no-warning-expected", EXPECTS_NO_WARNING, "#12089"),
+    ] {
+        let entry = seeded(name, expectations, ACCEPTED_SOURCE);
+        let problem = sole_problem(&entry);
+        assert!(
+            problem.contains(&entry.id.to_string())
+                && problem.contains(leaf)
+                && problem.contains("has not written its comparison"),
+            "a warning row names the leaf that raises the warning, which has not compared it \
+             yet: {problem}"
+        );
+    }
+}
+
 #[test]
 fn every_ready_entry_compiles_as_it_expects() {
     let (ready, mut problems) = ready_entries();
-    for entry in &ready {
-        problems.extend(compile_problems(entry));
+    for ready in &ready {
+        problems.extend(compile_problems(&ready.entry));
     }
     println!("compiled {} ready entries of the corpus", ready.len());
 

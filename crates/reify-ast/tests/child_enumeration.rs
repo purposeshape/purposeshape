@@ -1,6 +1,6 @@
 //! Child enumeration over the parsed AST: `Expr::for_each_child` and its
-//! mutable mirror `Expr::for_each_child_mut`, `MemberDecl::child_scopes`, and
-//! `MemberDecl::for_each_direct_expr`.
+//! mutable mirror `Expr::for_each_child_mut`, `MemberDecl::child_scopes`,
+//! `MemberDecl::for_each_direct_expr`, and `Declaration::member_scopes`.
 //!
 //! Expressions carry distinct spans, and the expected span sequence is written
 //! by hand, so the accessors are pinned by something other than themselves.
@@ -10,15 +10,18 @@
 //! nested exemplar whose grandchildren (or nested scope) must not be yielded,
 //! which pins DIRECT.
 
+use reify_ast::AssignmentPath;
 use reify_ast::{
     Annotation, AssociatedTypeDecl, ChainDecl, ConnectDecl, ConnectOp, ConstraintDecl,
-    ConstraintInstDecl, Expr, ExprKind, FnBody, FnDef, FnParam, ForallConnectBody,
-    ForallConnectDecl, ForallConstraintBody, ForallConstraintDecl, GuardedGroupDecl,
-    KeyedSubMemberEntry, LambdaParam, LetDecl, MatchArm, MatchArmDeclArmDecl,
-    MatchArmDeclGroupDecl, MatchPattern, MaximizeDecl, MemberDecl, MetaBlockDecl, MinimizeDecl,
-    ParamDecl, PortDecl, PortRef, PurposeApplicationDecl, QuantifierKind, RelateDecl, SketchDecl,
-    StringPart, SubDecl, SubDerivation, SubDerivationKind, SubDisposition, SubDispositionKind,
-    SubParamOverride, TypeExpr, TypeExprKind, UnitExpr, WhereClause,
+    ConstraintInstDecl, Declaration, DefaultDecl, EnumDecl, EnumVariantDecl, Expr, ExprKind,
+    FnBody, FnDef, FnParam, ForallConnectBody, ForallConnectDecl, ForallConstraintBody,
+    ForallConstraintDecl, GuardedGroupDecl, KeyedSubMemberEntry, LambdaParam, LetDecl, MatchArm,
+    MatchArmDeclArmDecl, MatchArmDeclGroupDecl, MatchPattern, MaximizeDecl, MemberDecl,
+    MemberScope, MetaBlockDecl, MinimizeDecl, ModuleDecl, OccurrenceDef, ParamDecl, PortDecl,
+    PortRef, PurposeApplicationDecl, PurposeDef, QuantifierKind, RelateDecl, ScopeOrigin,
+    SketchDecl, StringPart, StructureDef, SubDecl, SubDerivation, SubDerivationKind,
+    SubDisposition, SubDispositionKind, SubParamOverride, TraitDecl, TypeExpr, TypeExprKind,
+    UnitExpr, WhereClause,
 };
 use reify_core::{ContentHash, PortDirection, SourceSpan, SpannedIdent};
 
@@ -712,6 +715,14 @@ fn named(values: &[(&str, u32)]) -> Vec<(String, Expr)> {
         .collect()
 }
 
+/// [`named`], for the braces' assignments, whose names are one-hop paths.
+fn assigned(values: &[(&str, u32)]) -> Vec<(AssignmentPath, Expr)> {
+    values
+        .iter()
+        .map(|&(name, start)| (ident(name).into(), leaf(name, start)))
+        .collect()
+}
+
 fn real_type() -> TypeExpr {
     TypeExpr {
         kind: TypeExprKind::Named {
@@ -735,17 +746,17 @@ fn derived_sub_with_every_part(kind: SubDerivationKind) -> MemberDecl {
     derivation.kind = kind;
     derivation.param_overrides = vec![
         SubParamOverride {
-            name: ident("z"),
+            name: ident("z").into(),
             value: leaf("z_value", 3),
             guard: where_at(4),
         },
         SubParamOverride {
-            name: ident("w"),
+            name: ident("w").into(),
             value: leaf("w_value", 5),
             guard: None,
         },
     ];
-    derivation.param_resets = vec![ident("h")];
+    derivation.param_resets = vec![ident("h").into()];
     derivation.dispositions = vec![
         SubDisposition {
             kind: SubDispositionKind::Keep,
@@ -794,7 +805,7 @@ fn derived_sub_yields_its_operand_override_values_and_guards_and_using_plane() {
 fn sub_yields_its_own_expressions_and_keyed_values_but_not_braces_guards() {
     let specialization = MemberDecl::Sub(SubDecl {
         args: named(&[("a", 1), ("b", 2)]),
-        spec_param_overrides: named(&[("t", 3)]),
+        spec_param_overrides: assigned(&[("t", 3)]),
         spec_param_override_guards: vec![where_at(90)],
         pose_expr: Some(leaf("pose", 4)),
         index_binder: Some(ident("i")),
@@ -819,9 +830,9 @@ fn sub_yields_its_own_expressions_and_keyed_values_but_not_braces_guards() {
         ],
     );
     keyed.where_clause = where_at(1);
-    keyed.keyed_members[0].param_overrides = named(&[("area", 2)]);
+    keyed.keyed_members[0].param_overrides = assigned(&[("area", 2)]);
     keyed.keyed_members[0].param_override_guards = vec![where_at(93)];
-    keyed.keyed_members[1].param_overrides = named(&[("area", 3), ("depth", 4)]);
+    keyed.keyed_members[1].param_overrides = assigned(&[("area", 3), ("depth", 4)]);
     keyed.keyed_members[1].param_override_guards = vec![None, where_at(94)];
     assert_eq!(
         direct_expr_spans(&MemberDecl::Sub(keyed)),
@@ -1099,4 +1110,307 @@ fn fn_sketch_and_expression_free_members_yield_nothing() {
     for (name, member) in cases {
         assert_eq!(direct_expr_spans(&member), Vec::new(), "{name}");
     }
+}
+
+// ── Declaration::member_scopes ──────────────────────────────────────────────
+
+fn decl_span(start: u32) -> SourceSpan {
+    SourceSpan::new(start, start + 10)
+}
+
+/// `structure <name> { <members> }` spanning `start..start + 10`.
+fn structure_def(name: &str, start: u32, members: Vec<MemberDecl>) -> StructureDef {
+    StructureDef {
+        name: name.to_string(),
+        doc: None,
+        is_pub: false,
+        type_params: Vec::new(),
+        trait_bounds: Vec::new(),
+        members,
+        span: decl_span(start),
+        content_hash: ContentHash(0),
+        pragmas: Vec::new(),
+        annotations: Vec::new(),
+    }
+}
+
+fn occurrence(name: &str, start: u32, members: Vec<MemberDecl>) -> Declaration {
+    Declaration::Occurrence(OccurrenceDef {
+        name: name.to_string(),
+        doc: None,
+        is_pub: false,
+        type_params: Vec::new(),
+        trait_bounds: Vec::new(),
+        members,
+        span: decl_span(start),
+        content_hash: ContentHash(0),
+        pragmas: Vec::new(),
+        annotations: Vec::new(),
+    })
+}
+
+fn trait_decl(name: &str, start: u32, members: Vec<MemberDecl>) -> Declaration {
+    Declaration::Trait(TraitDecl {
+        name: name.to_string(),
+        doc: None,
+        is_pub: false,
+        type_params: Vec::new(),
+        refinements: Vec::new(),
+        members,
+        span: decl_span(start),
+        content_hash: ContentHash(0),
+        pragmas: Vec::new(),
+        annotations: Vec::new(),
+    })
+}
+
+fn purpose(
+    name: &str,
+    start: u32,
+    members: Vec<MemberDecl>,
+    structures: Vec<StructureDef>,
+) -> Declaration {
+    Declaration::Purpose(PurposeDef {
+        name: name.to_string(),
+        is_pub: false,
+        type_params: Vec::new(),
+        params: Vec::new(),
+        members,
+        defaults: Vec::new(),
+        structures,
+        span: decl_span(start),
+        content_hash: ContentHash(0),
+        pragmas: Vec::new(),
+        annotations: Vec::new(),
+    })
+}
+
+/// A scope as plain data: its owner, the names of the params in its members,
+/// its span and its origin.
+type ScopeSummary = (String, Vec<String>, SourceSpan, ScopeOrigin);
+
+fn summarize(scope: MemberScope<'_>) -> ScopeSummary {
+    let param_names = scope
+        .members
+        .iter()
+        .map(|m| match m {
+            MemberDecl::Param(p) => p.name.clone(),
+            _ => "<not a param>".to_string(),
+        })
+        .collect();
+    (
+        scope.owner.to_string(),
+        param_names,
+        scope.span,
+        scope.origin,
+    )
+}
+
+fn scope_summaries(decl: &Declaration) -> Vec<ScopeSummary> {
+    decl.member_scopes().map(summarize).collect()
+}
+
+fn summary(owner: &str, params: &[&str], start: u32, origin: ScopeOrigin) -> ScopeSummary {
+    (
+        owner.to_string(),
+        params.iter().map(|p| p.to_string()).collect(),
+        decl_span(start),
+        origin,
+    )
+}
+
+#[test]
+fn a_structure_yields_its_body_as_one_scope() {
+    let decl = Declaration::Structure(structure_def("S", 10, vec![param("width")]));
+    assert_eq!(
+        scope_summaries(&decl),
+        vec![summary("S", &["width"], 10, ScopeOrigin::DeclarationBody)]
+    );
+}
+
+#[test]
+fn a_structure_scope_borrows_the_structures_own_member_list() {
+    let decl = Declaration::Structure(structure_def("S", 10, vec![param("width")]));
+    let Declaration::Structure(s) = &decl else {
+        unreachable!()
+    };
+    let scopes: Vec<MemberScope<'_>> = decl.member_scopes().collect();
+    assert_eq!(scopes.len(), 1);
+    assert!(std::ptr::eq(scopes[0].members, s.members.as_slice()));
+}
+
+#[test]
+fn occurrence_and_trait_each_yield_their_body_as_one_scope() {
+    let cases: Vec<(&str, Declaration, Vec<ScopeSummary>)> = vec![
+        (
+            "Occurrence",
+            occurrence("Weld", 20, vec![param("heat")]),
+            vec![summary("Weld", &["heat"], 20, ScopeOrigin::DeclarationBody)],
+        ),
+        (
+            "Trait",
+            trait_decl("Rigid", 30, vec![param("stiffness")]),
+            vec![summary(
+                "Rigid",
+                &["stiffness"],
+                30,
+                ScopeOrigin::DeclarationBody,
+            )],
+        ),
+    ];
+    for (name, decl, expected) in cases {
+        assert_eq!(scope_summaries(&decl), expected, "{name}");
+    }
+}
+
+#[test]
+fn a_purpose_yields_its_body_then_each_nested_structure_in_source_order() {
+    let decl = purpose(
+        "P",
+        100,
+        vec![param("own")],
+        vec![
+            structure_def("A", 110, vec![param("a")]),
+            structure_def("B", 130, vec![param("b")]),
+        ],
+    );
+    assert_eq!(
+        scope_summaries(&decl),
+        vec![
+            summary("P", &["own"], 100, ScopeOrigin::DeclarationBody),
+            summary("A", &["a"], 110, ScopeOrigin::NestedStructure),
+            summary("B", &["b"], 130, ScopeOrigin::NestedStructure),
+        ]
+    );
+}
+
+#[test]
+fn a_purpose_without_nested_structures_yields_only_its_body() {
+    let decl = purpose("P", 100, vec![param("own")], Vec::new());
+    assert_eq!(
+        scope_summaries(&decl),
+        vec![summary("P", &["own"], 100, ScopeOrigin::DeclarationBody)]
+    );
+}
+
+#[test]
+fn member_less_declaration_kinds_yield_no_scope() {
+    let cases: Vec<(&str, Declaration)> = vec![
+        (
+            "Module",
+            Declaration::Module(ModuleDecl {
+                path: "a.b".to_string(),
+                span: decl_span(0),
+                content_hash: ContentHash(0),
+            }),
+        ),
+        (
+            "Default",
+            Declaration::Default(DefaultDecl {
+                type_expr: real_type(),
+                value: leaf("steel", 90),
+                span: decl_span(20),
+                content_hash: ContentHash(0),
+            }),
+        ),
+        (
+            "Enum",
+            Declaration::Enum(EnumDecl {
+                name: "Finish".to_string(),
+                doc: None,
+                is_pub: false,
+                type_params: Vec::new(),
+                variants: vec![EnumVariantDecl::unit("Matte")],
+                span: decl_span(40),
+                content_hash: ContentHash(0),
+                annotations: Vec::new(),
+            }),
+        ),
+    ];
+    for (name, decl) in cases {
+        assert_eq!(scope_summaries(&decl), Vec::new(), "{name}");
+    }
+}
+
+fn annotation(name: &str) -> Vec<Annotation> {
+    vec![Annotation {
+        name: name.to_string(),
+        args: Vec::new(),
+        span: decl_span(200),
+    }]
+}
+
+fn annotation_names(scope: &MemberScope<'_>) -> Vec<String> {
+    scope.annotations.iter().map(|a| a.name.clone()).collect()
+}
+
+#[test]
+fn each_member_scope_carries_its_own_entitys_annotations() {
+    let mut structure = structure_def("S", 10, vec![param("width")]);
+    structure.annotations = annotation("on_structure");
+
+    let mut occurrence = occurrence("Weld", 20, vec![param("heat")]);
+    let Declaration::Occurrence(o) = &mut occurrence else {
+        unreachable!()
+    };
+    o.annotations = annotation("on_occurrence");
+
+    let mut trait_ = trait_decl("Rigid", 30, vec![param("stiffness")]);
+    let Declaration::Trait(t) = &mut trait_ else {
+        unreachable!()
+    };
+    t.annotations = annotation("on_trait");
+
+    let mut nested = structure_def("A", 110, vec![param("a")]);
+    nested.annotations = annotation("on_nested");
+    let mut purpose_ = purpose("P", 100, vec![param("own")], vec![nested]);
+    let Declaration::Purpose(p) = &mut purpose_ else {
+        unreachable!()
+    };
+    p.annotations = annotation("on_purpose");
+
+    let cases: Vec<(&str, Declaration, Vec<Vec<&str>>)> = vec![
+        (
+            "Structure",
+            Declaration::Structure(structure),
+            vec![vec!["on_structure"]],
+        ),
+        ("Occurrence", occurrence, vec![vec!["on_occurrence"]]),
+        ("Trait", trait_, vec![vec!["on_trait"]]),
+        (
+            "Purpose",
+            purpose_,
+            vec![vec!["on_purpose"], vec!["on_nested"]],
+        ),
+    ];
+    for (name, decl, expected) in &cases {
+        let got: Vec<Vec<String>> = decl
+            .member_scopes()
+            .map(|scope| annotation_names(&scope))
+            .collect();
+        assert_eq!(&got, expected, "{name}");
+    }
+
+    let (_, purpose_decl, _) = &cases[3];
+    let Declaration::Purpose(p) = purpose_decl else {
+        unreachable!()
+    };
+    let scopes: Vec<MemberScope<'_>> = purpose_decl.member_scopes().collect();
+    assert_eq!(scopes.len(), 2);
+    assert!(std::ptr::eq(
+        scopes[1].annotations,
+        p.structures[0].annotations.as_slice()
+    ));
+
+    let enum_decl = Declaration::Enum(EnumDecl {
+        name: "Finish".to_string(),
+        doc: None,
+        is_pub: false,
+        type_params: Vec::new(),
+        variants: vec![EnumVariantDecl::unit("Matte")],
+        span: decl_span(40),
+        content_hash: ContentHash(0),
+        annotations: annotation("on_enum"),
+    });
+    assert_eq!(enum_decl.member_scopes().count(), 0, "Enum");
 }

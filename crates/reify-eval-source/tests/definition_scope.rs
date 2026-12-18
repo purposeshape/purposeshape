@@ -9,18 +9,21 @@ use std::path::Path;
 
 use reify_compiler::cfg::CfgSet;
 use reify_compiler::{CompiledModule, program};
-use reify_core::{DefinitionName, Diagnostic, DiagnosticCode, Severity, Type};
+use reify_core::{
+    DefinitionName, Diagnostic, DiagnosticCode, FIELD_ENTITY_PREFIX, PathStep, Severity, Type,
+};
 use reify_eval_source::{
-    ArgumentScope, DeclaredType, Definition, Member, MemberKind, SourceOutput,
+    ArgumentScope, DeclaredType, Definition, Member, MemberKind, ReferenceRoot, SourceOutput, Unit,
 };
 use reify_ir::{
-    ConstraintChecker, ConstraintDiagnostics, ConstraintInput, ConstraintResult, Satisfaction,
+    CompiledExpr, CompiledExprKind, ConstraintChecker, ConstraintDiagnostics, ConstraintInput,
+    ConstraintResult, Satisfaction,
 };
 
 mod common;
 #[path = "common/modules.rs"]
 mod modules;
-use common::{accepted, entry_definition};
+use common::{accepted, entry_definition, name};
 use modules::module_definition;
 
 /// Every constraint indeterminate, as the second output's own program compile
@@ -388,4 +391,488 @@ fn a_read_through_an_inherited_member_walks_the_definition_its_trait_names() {
         "`fs` holds lib's `Foo`, whose `area` is `pub`: {:#?}",
         errors(&output)
     );
+}
+
+#[test]
+fn a_binders_read_through_an_inherited_member_walks_the_definition_its_trait_names() {
+    let main = "module main\n\
+                import lib\n\
+                structure def Foo { let area = 1mm * 1mm }\n\
+                structure def Asm : Holder { let a = exists q in self.fs: q.area > 1mm * 1mm }\n";
+    let lib = "module lib\n\
+               pub trait Holder { param fs : List<Foo> = [] }\n\
+               structure def Foo { pub let area = 2mm * 2mm }\n";
+    let (_dir, entry) = two_files(main, lib);
+    let output = lowered(&entry, main);
+    assert!(
+        errors(&output).is_empty(),
+        "`q` is an element of `fs`, which holds lib's `Foo`, whose `area` is `pub`: {:#?}",
+        errors(&output)
+    );
+}
+
+#[test]
+fn a_binders_read_of_a_private_let_of_the_definition_its_trait_names_is_an_error() {
+    let main = "module main\n\
+                import lib\n\
+                structure def Asm : Holder { let a = exists q in self.fs: q.area > 1mm * 1mm }\n";
+    let lib = "module lib\n\
+               pub trait Holder { param fs : List<Foo> = [] }\n\
+               structure def Foo { let area = 2mm * 2mm }\n";
+    let (_dir, entry) = two_files(main, lib);
+    let output = lowered(&entry, main);
+    assert_eq!(
+        errors(&output).iter().map(|d| d.code).collect::<Vec<_>>(),
+        [Some(DiagnosticCode::PrivateLetReadFromAnotherDefinition)],
+        "`q` is an element of `fs`, which holds lib's `Foo`, whose `area` is not `pub`: {:#?}",
+        errors(&output)
+    );
+}
+
+/// lib's text for the trait-default tests: a trait holding a list of `Foo`,
+/// the definition `foo_definition` writes, and a trait whose default reads
+/// its `area`.
+fn lib_sized(foo_definition: &str) -> String {
+    format!(
+        "module lib\n\
+         pub trait Holder {{ param fs : List<Foo> = [] }}\n\
+         {foo_definition}\n\
+         pub trait Sized {{ fn total(self, fs : List<Foo>) -> Area {{ fs[0].area }} }}\n"
+    )
+}
+
+#[test]
+fn a_trait_defaults_body_types_its_values_in_the_traits_module() {
+    let main = "module main\n\
+                import lib\n\
+                structure def Foo { let area = 1mm * 1mm }\n\
+                structure def Plate : Sized { param t : Length = 1mm }\n\
+                structure def Asm : Holder {\n    \
+                    sub p : Plate\n    \
+                    let a = p.(Sized::total)(self.fs)\n\
+                }\n";
+    let lib = lib_sized("pub structure def Foo { pub let area = 2mm * 2mm }");
+    let (_dir, entry) = two_files(main, &lib);
+    let output = lowered(&entry, main);
+    assert!(
+        errors(&output).is_empty(),
+        "`total`'s default is lib's text, where `Foo` is lib's, whose `area` is `pub`: {:#?}",
+        errors(&output)
+    );
+}
+
+#[test]
+fn a_trait_defaults_read_of_a_private_let_of_its_traits_module_definition_is_an_error() {
+    let main = "module main\n\
+                import lib\n\
+                structure def Plate : Sized { param t : Length = 1mm }\n\
+                structure def Asm : Holder {\n    \
+                    sub p : Plate\n    \
+                    let a = p.(Sized::total)(self.fs)\n\
+                }\n";
+    let lib = lib_sized("structure def Foo { let area = 2mm * 2mm }");
+    let (_dir, entry) = two_files(main, &lib);
+    let output = lowered(&entry, main);
+    let found: Vec<_> = errors(&output)
+        .iter()
+        .map(|d| (d.code, d.message.as_str()))
+        .collect();
+    assert_eq!(
+        found,
+        [(
+            Some(DiagnosticCode::PrivateLetReadFromAnotherDefinition),
+            "the function `Plate::Sized::total` reads `area`, a `let` of `Foo` that is not `pub`",
+        )],
+        "`total`'s default is lib's text, where `Foo` is lib's, whose `area` is not `pub`"
+    );
+}
+
+#[test]
+fn a_trait_defaults_self_stands_at_the_structure_it_is_given_to() {
+    let main = "module main\n\
+                import lib\n\
+                structure def Plate : Sized { let area = 1mm * 1mm }\n\
+                structure def Asm {\n    \
+                    sub p : Plate\n    \
+                    let a = p.(Sized::total)()\n\
+                }\n";
+    let lib = "module lib\n\
+               pub trait Sized { fn total(self) -> Area { self.area } }\n\
+               structure def Plate { let area = 2mm * 2mm }\n";
+    let (_dir, entry) = two_files(main, lib);
+    let output = lowered(&entry, main);
+    assert!(
+        errors(&output).is_empty(),
+        "`self` is main's `Plate`, the structure the default is given to, which may read its own `let`: {:#?}",
+        errors(&output)
+    );
+}
+
+#[test]
+fn a_defaulted_call_reads_the_default_in_the_module_that_wrote_the_function() {
+    let main = "module main\n\
+                import lib\n\
+                structure def Foo { let area = 1mm * 1mm }\n\
+                structure def Asm {\n    \
+                    let x = total()\n    \
+                    let y = total(3mm * 3mm)\n\
+                }\n";
+    let lib = "module lib\n\
+               pub structure def Foo { pub let area = 2mm * 2mm }\n\
+               pub fn total(a : Area = Foo().area) -> Area { a }\n";
+    let (_dir, entry) = two_files(main, lib);
+    let output = lowered(&entry, main);
+    assert!(
+        errors(&output).is_empty(),
+        "`total`'s default is lib's text, where `Foo` is lib's, whose `area` is a `pub let`; \
+         it is not `x`'s text: {:#?}",
+        errors(&output)
+    );
+}
+
+/// `f_double`, a top-level field of the module whose text holds it.
+const F_DOUBLE: &str = "import std.fields\n\
+     field def f_double : Real -> Real { source = analytical { |x| 2.0 * x } }\n";
+
+/// The name of each top-level field `tree` reads, in pre-order: a read the
+/// existing compile compiles from a field's bare name, a `ValueRef` to
+/// `ValueCellId::new(FIELD_ENTITY_PREFIX, <name>)`.
+fn field_reads(tree: &CompiledExpr) -> Vec<String> {
+    let mut fields = Vec::new();
+    tree.walk(&mut |node| {
+        if let CompiledExprKind::ValueRef(read) = &node.kind
+            && read.entity == FIELD_ENTITY_PREFIX
+        {
+            fields.push(read.member.clone());
+        }
+    });
+    fields
+}
+
+/// The unit of the braces assignment to `parameter` in the sub `sub` of
+/// `definition`.
+fn braces_unit<'d>(definition: &'d Definition, sub: &str, parameter: &str) -> &'d Unit {
+    let argument = member(definition, sub)
+        .arguments
+        .iter()
+        .find(|argument| {
+            argument.written == ArgumentScope::Braces && argument.parameter.as_str() == parameter
+        })
+        .unwrap_or_else(|| panic!("`{sub}`'s braces write `{parameter}`"));
+    definition
+        .units
+        .get(argument.unit.expect("the braces assignment is a unit"))
+}
+
+/// Whether `diagnostics` hold an Error coded `UnresolvedName`.
+fn has_unresolved_name(diagnostics: &[Diagnostic]) -> bool {
+    error_diagnostics(diagnostics)
+        .iter()
+        .any(|d| d.code == Some(DiagnosticCode::UnresolvedName))
+}
+
+/// Reproduces defect `followup:10663:esc-10663-1-g1-g3-g6-unlowered-constructs`:
+/// a structure's own unit names a top-level field of its module, which the
+/// existing compile binds in every structure's scope.
+#[test]
+fn a_structures_unit_reads_a_top_level_field_of_its_module() {
+    let source = format!("{F_DOUBLE}structure def S {{ let v = sample(f_double, 3.0) }}\n");
+    let output = lowered(Path::new("field_read.ri"), &source);
+    assert!(
+        errors(&output).is_empty(),
+        "the second output accepts what the existing compile does: {:#?}",
+        errors(&output)
+    );
+    let s = definition(&output, &entry_definition("S"));
+    let v = member(s, "v");
+    let unit = s.units.get(v.unit.expect("`v`'s value is a unit"));
+    assert_eq!(
+        field_reads(&unit.tree),
+        ["f_double"],
+        "`v` reads the field as the existing compile does: {:#?}",
+        unit.tree
+    );
+}
+
+/// Reproduces defect `followup:10663:esc-10663-1-g1-g3-g6-unlowered-constructs`:
+/// a member a trait gives a structure reads a field of the module whose text
+/// the member is (the lexical-scoping D-16 shape).
+#[test]
+fn an_inherited_member_reads_a_top_level_field() {
+    let source = "field def fl : Real -> Real { source = analytical { |x| 100.0 } }\n\
+                  pub trait Fielded { let ff = fl }\n\
+                  structure def Local : Fielded { }\n";
+    let output = lowered(Path::new("inherited_field.ri"), source);
+    assert!(
+        errors(&output).is_empty(),
+        "the second output accepts what the existing compile does: {:#?}",
+        errors(&output)
+    );
+    let local = definition(&output, &entry_definition("Local"));
+    let ff = member(local, "ff");
+    let unit = local.units.get(ff.unit.expect("`ff`'s value is a unit"));
+    assert_eq!(
+        field_reads(&unit.tree),
+        ["fl"],
+        "the inherited `ff` reads the field: {:#?}",
+        unit.tree
+    );
+}
+
+/// Reproduces defect `followup:10663:esc-10663-1-g1-g3-g6-unlowered-constructs`:
+/// an assignment in a sub's braces names a top-level field of the writer's
+/// module.
+#[test]
+fn a_braces_assignment_reads_a_top_level_field_of_the_writers_module() {
+    let source = format!(
+        "{F_DOUBLE}\
+         structure def P {{ param g : Real = 1.0 }}\n\
+         structure def W {{ sub p : P {{ g = sample(f_double, 1.0) }} }}\n"
+    );
+    let output = lowered(Path::new("braces_field.ri"), &source);
+    assert!(
+        errors(&output).is_empty(),
+        "the second output accepts what the existing compile does: {:#?}",
+        errors(&output)
+    );
+    let w = definition(&output, &entry_definition("W"));
+    assert_eq!(
+        braces_units(w, "p"),
+        vec![("g", true)],
+        "the braces assignment is a unit"
+    );
+    let braces = braces_unit(w, "p", "g");
+    assert_eq!(
+        field_reads(&braces.tree),
+        ["f_double"],
+        "the braces assignment reads the writer module's field: {:#?}",
+        braces.tree
+    );
+}
+
+/// The existing compile binds no field in a purpose's body, so neither output
+/// resolves a purpose's read of one.
+#[test]
+fn a_purpose_body_binds_a_field_as_the_existing_compile_does() {
+    let source = format!(
+        "{F_DOUBLE}\
+         purpose sampled(subject : Structure) {{\n    \
+             let v = sample(f_double, 3.0)\n\
+         }}\n"
+    );
+    let path = Path::new("purpose_field.ri");
+    let existing = existing_compile(path, &source);
+    assert!(
+        has_unresolved_name(&existing.diagnostics),
+        "the existing compile leaves a field unbound in a purpose's body: {:#?}",
+        existing.diagnostics
+    );
+    let output = accepted(path, &source);
+    assert!(
+        has_unresolved_name(&output.diagnostics),
+        "so does the second output: {:#?}",
+        output.diagnostics
+    );
+}
+
+/// main.ri for the imported-field tests: reads `lf`, a field of lib.
+const MAIN_SAMPLES_LIBS_FIELD: &str = "module main\n\
+     import lib\n\
+     import std.fields\n\
+     structure def M { let v = sample(lf, 1.0) }\n";
+
+/// Reproduces defect `followup:10663:esc-10663-1-g1-g3-g6-unlowered-constructs`:
+/// an import's `pub` field binds, as the existing compile binds it (#11472).
+#[test]
+fn an_imports_pub_field_binds() {
+    let lib = "module lib\n\
+               import std.fields\n\
+               pub field def lf : Real -> Real { source = analytical { |x| 3.0 * x } }\n";
+    let (_dir, entry) = two_files(MAIN_SAMPLES_LIBS_FIELD, lib);
+    let output = lowered(&entry, MAIN_SAMPLES_LIBS_FIELD);
+    assert!(
+        errors(&output).is_empty(),
+        "the second output accepts what the existing compile does: {:#?}",
+        errors(&output)
+    );
+    let m = definition(&output, &entry_definition("M"));
+    let unit = m
+        .units
+        .get(member(m, "v").unit.expect("`v`'s value is a unit"));
+    assert_eq!(
+        field_reads(&unit.tree),
+        ["lf"],
+        "`v` reads lib's field: {:#?}",
+        unit.tree
+    );
+}
+
+/// An import's field that is not `pub` stays unbound on both outputs.
+#[test]
+fn an_imports_field_that_is_not_pub_stays_unbound() {
+    let lib = "module lib\n\
+               import std.fields\n\
+               field def lf : Real -> Real { source = analytical { |x| 3.0 * x } }\n";
+    let (_dir, entry) = two_files(MAIN_SAMPLES_LIBS_FIELD, lib);
+    let existing = existing_compile(&entry, MAIN_SAMPLES_LIBS_FIELD);
+    assert!(
+        has_unresolved_name(&existing.diagnostics),
+        "the existing compile leaves a non-`pub` imported field unbound: {:#?}",
+        existing.diagnostics
+    );
+    let output = accepted(&entry, MAIN_SAMPLES_LIBS_FIELD);
+    assert!(
+        has_unresolved_name(&output.diagnostics),
+        "so does the second output: {:#?}",
+        output.diagnostics
+    );
+}
+
+/// Whether `unit` reads, from `root`, a path that ends at the member `last`.
+fn reads_member_from(unit: &Unit, root: &ReferenceRoot, last: &str) -> bool {
+    unit.references.iter().any(|reference| {
+        reference.root == *root && reference.steps.last() == Some(&PathStep::Member(name(last)))
+    })
+}
+
+/// A member of the same name wins over a top-level field: in a sub's braces
+/// the writer's member, as the existing compile compiles a braces right side
+/// in the writer's scope, where the member replaces the field; and in a
+/// definition's own unit its own member.
+#[test]
+fn a_member_named_like_a_field_wins_over_the_field() {
+    let source = "import std.fields\n\
+                  field def fl : Real -> Real { source = analytical { |x| 100.0 } }\n\
+                  structure def P { param g : Real = 1.0 }\n\
+                  structure def W {\n    \
+                      let fl : Real = 2.0\n    \
+                      let r = fl\n    \
+                      sub p : P { g = fl }\n\
+                  }\n";
+    let output = lowered(Path::new("member_beats_field.ri"), source);
+    assert!(
+        errors(&output).is_empty(),
+        "the second output accepts what the existing compile does: {:#?}",
+        errors(&output)
+    );
+    let w = definition(&output, &entry_definition("W"));
+    let braces = braces_unit(w, "p", "g");
+    assert!(
+        reads_member_from(braces, &ReferenceRoot::Writer, "fl"),
+        "the braces' `fl` is the writer's member: {:#?}",
+        braces.references
+    );
+    assert!(
+        field_reads(&braces.tree).is_empty(),
+        "the braces' `fl` is not the field: {:#?}",
+        braces.tree
+    );
+    let own = w
+        .units
+        .get(member(w, "r").unit.expect("`r`'s value is a unit"));
+    assert!(
+        reads_member_from(own, &ReferenceRoot::Instance, "fl"),
+        "`r`'s `fl` is W's own member: {:#?}",
+        own.references
+    );
+    assert!(
+        field_reads(&own.tree).is_empty(),
+        "`r`'s `fl` is not the field: {:#?}",
+        own.tree
+    );
+}
+
+/// The key of each meta access `tree` holds, in pre-order.
+fn meta_keys(tree: &CompiledExpr) -> Vec<String> {
+    let mut keys = Vec::new();
+    tree.walk(&mut |node| {
+        if let CompiledExprKind::MetaAccess { key, .. } = &node.kind {
+            keys.push(key.clone());
+        }
+    });
+    keys
+}
+
+/// Reproduces defect `followup:10663:esc-10663-1-g1-g3-g6-unlowered-constructs`:
+/// a `meta.key` read in a definition's own unit compiles against its meta
+/// block, as the existing compile compiles it.
+#[test]
+fn a_definitions_own_unit_reads_its_meta_block() {
+    let source = "structure def M {\n    \
+                      meta { project = \"p\", version = \"0.1\" }\n    \
+                      let proj = meta.project\n    \
+                      let ver = meta.version\n\
+                  }\n";
+    let output = lowered(Path::new("meta_read.ri"), source);
+    assert!(
+        errors(&output).is_empty(),
+        "the second output accepts what the existing compile does: {:#?}",
+        errors(&output)
+    );
+    let m = definition(&output, &entry_definition("M"));
+    for (cell, key) in [("proj", "project"), ("ver", "version")] {
+        let unit = m
+            .units
+            .get(member(m, cell).unit.expect("the read is a unit"));
+        assert_eq!(
+            meta_keys(&unit.tree),
+            vec![key.to_string()],
+            "`{cell}` reads the meta key `{key}`: {:#?}",
+            unit.tree
+        );
+    }
+}
+
+/// Reproduces defect `followup:10663:esc-10663-1-g1-g3-g6-unlowered-constructs`:
+/// a `let` a trait gives a definition reads the conformer's meta block, as
+/// the existing compile reads it (the m9_combined.ri shape).
+#[test]
+fn an_inherited_member_reads_the_conformers_meta_block() {
+    let source = "trait Labelled { let label = meta.material }\n\
+                  structure def B : Labelled {\n    \
+                      meta { material = \"steel\" }\n\
+                  }\n";
+    let output = lowered(Path::new("inherited_meta_read.ri"), source);
+    assert!(
+        errors(&output).is_empty(),
+        "the second output accepts what the existing compile does: {:#?}",
+        errors(&output)
+    );
+    let b = definition(&output, &entry_definition("B"));
+    let unit = b
+        .units
+        .get(member(b, "label").unit.expect("the read is a unit"));
+    assert_eq!(
+        meta_keys(&unit.tree),
+        vec!["material".to_string()],
+        "the inherited `label` reads B's meta key: {:#?}",
+        unit.tree
+    );
+}
+
+/// A meta read the existing compile refuses, with no meta block or with no
+/// such key, the second output refuses too.
+#[test]
+fn a_meta_read_the_existing_compile_refuses_stays_refused() {
+    for (file, source) in [
+        ("no_meta_block.ri", "structure def N { let k = meta.key }\n"),
+        (
+            "absent_meta_key.ri",
+            "structure def K {\n    meta { a = \"x\" }\n    let k = meta.b\n}\n",
+        ),
+    ] {
+        let path = Path::new(file);
+        let existing = existing_compile(path, source);
+        assert!(
+            !error_diagnostics(&existing.diagnostics).is_empty(),
+            "the existing compile refuses {file}: {:#?}",
+            existing.diagnostics
+        );
+        let output = accepted(path, source);
+        assert!(
+            !errors(&output).is_empty(),
+            "so does the second output, {file}: {:#?}",
+            output.diagnostics
+        );
+    }
 }

@@ -13,16 +13,16 @@ use std::collections::{HashMap, HashSet};
 
 use reify_ast::{FnDef, TraitDecl};
 
-use crate::CompiledModule;
 use crate::annotations::{deprecation_message, emit_deprecation_warning};
 use crate::call_table::CallTable;
 use crate::compile_builder::ctx::CompilationCtx;
 use crate::compile_builder::functions_phase::ResolutionTable;
 use crate::expr::trait_static_fn_symbol;
-use crate::functions::compile_function;
+use crate::functions::{FnCompileEnv, compile_function};
 use crate::name_env;
 use crate::traits::compile_trait;
-use crate::types::{CompiledTrait, DefaultKind};
+use crate::type_resolution::ResolutionCtx;
+use crate::types::{CompiledModule, CompiledTrait, DefaultKind};
 
 /// Build the trait registry — every trait name bound by [`crate::name_env`]
 /// (NS-P1: local, then imports, then std modules, first wins) — used by
@@ -102,19 +102,17 @@ pub(crate) fn phase_traits(
     // 1. The trait_names and structure_names sets were pre-computed by
     //    names_phase::build_resolution_names (which ran before phase_fn_signatures).
     //    Move trait_names out of ctx (no other phase reads resolution_trait_names
-    //    after phase_traits, so cloning would be wasteful); borrow structure_names
-    //    in place.
+    //    after phase_traits, so cloning would be wasteful); borrow the
+    //    constructor table in place.
     let trait_names = std::mem::take(&mut ctx.resolution_trait_names);
-    let structure_names = &ctx.resolution_structure_names;
+    let ctors = &ctx.resolution_ctors;
 
     // 2. Compile each trait (depends on resolution_enums for enum type resolution in params).
     for trait_decl in trait_refs {
         let compiled_trait = compile_trait(
             trait_decl,
             &ctx.resolution_enums,
-            &ctx.alias_registry,
-            structure_names,
-            &trait_names,
+            &ResolutionCtx::module(&ctx.alias_registry, ctors, &trait_names, &ctx.enum_shadow),
             &mut ctx.diagnostics,
         );
         ctx.trait_defs.push(compiled_trait);
@@ -171,21 +169,35 @@ fn register_trait_static_fns(
     }
     let declared_callables = crate::functions::declared_callable_names(
         &ctx.declared_fn_names,
-        &ctx.resolution_structure_names,
+        ctx.resolution_ctors.structure_names(),
     );
     let mut calls_above = ResolutionTable::new(ctx.fn_signature_stubs(), prelude);
     for (trait_name, fn_def) in static_fns {
         let mut namespaced_fn = fn_def.clone();
         namespaced_fn.name = trait_static_fn_symbol(trait_name, &fn_def.name);
+        // Built per fn because `calls` borrows `calls_above`, which the loop
+        // pushes to. Every borrow of `ctx` here is a shared field borrow,
+        // disjoint from the `&mut ctx.diagnostics` below.
+        let env = FnCompileEnv {
+            enum_defs: &ctx.resolution_enums,
+            calls: CallTable::with_pending(calls_above.functions(), &ctx.fns_with_pending_defaults),
+            template_registry: None, // v1: no prelude template registry for static fn bodies
+            // Trait-static fns are not in the source-order pass, so the
+            // declaration-order rule does not apply to them (#5371's ruling).
+            unavailable_local_template_names: None,
+            declared_callable_names: &declared_callables,
+            // A local trait's static fns compile in the trait's own module.
+            unit_registry: &ctx.unit_registry,
+        };
         if let Some(f) = compile_function(
             &namespaced_fn,
-            &ctx.resolution_enums,
-            CallTable::with_pending(calls_above.functions(), &ctx.fns_with_pending_defaults),
-            &ctx.alias_registry,
-            &ctx.resolution_structure_names,
-            trait_names,
-            &declared_callables,
-            None, // v1: no prelude template registry for static fn bodies
+            &ResolutionCtx::module(
+                &ctx.alias_registry,
+                &ctx.resolution_ctors,
+                trait_names,
+                &ctx.enum_shadow,
+            ),
+            &env,
             &mut ctx.diagnostics,
         ) {
             calls_above.push_user(f.clone());

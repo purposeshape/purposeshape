@@ -52,7 +52,8 @@ pub(crate) enum CallSource {
 /// vocabulary is `fence_gate.rs`'s "Tag vocabulary".
 ///
 /// A fence documenting a REJECTED form (`reify-invalid`, `reify-rejected`,
-/// `reify-rejected-at-eval`) shows exactly the call forms the compiler refuses,
+/// `reify-rejected-at-eval`, `reify-rejected-angle`) shows exactly the call
+/// forms the compiler refuses,
 /// and a non-reify language (`ebnf`, `text`) writes none.
 ///
 /// CLOSED, unlike `fence_gate`'s open vocabulary: a fence whose tag is not
@@ -66,6 +67,7 @@ const FENCE_TAGS: &[(&str, Option<CallSource>)] = &[
     ("reify-invalid", None),
     ("reify-rejected", None),
     ("reify-rejected-at-eval", None),
+    ("reify-rejected-angle", None),
     ("ebnf", None),
     ("text", None),
 ];
@@ -559,6 +561,10 @@ call = ebnf_call(name) ;
 ```text
 text_call(x)
 ```
+
+```reify-rejected-angle
+rejected_angle_call(g, 45)  -->  rejected_angle_call(g, 45deg)
+```
 "##;
 
 #[test]
@@ -584,8 +590,8 @@ fn chunk_written_calls_reads_prose_spans_and_copyable_fences_at_their_chunk_line
          fence (cylinder), a ```reify-fragment fence on its THIRD body line (torus, open_line \
          15 + 3) and a ```reify-schematic listing (cone). NOT read: a bare un-backticked call in \
          prose (sphere), a maintainer note (note_call), a `//` comment (comment_call), a fence \
-         documenting a REJECTED form (reify-invalid, reify-rejected, reify-rejected-at-eval) and \
-         a non-reify language (ebnf, text)"
+         documenting a REJECTED form (reify-invalid, reify-rejected, reify-rejected-at-eval, \
+         reify-rejected-angle) and a non-reify language (ebnf, text)"
     );
 }
 

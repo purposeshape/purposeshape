@@ -76,7 +76,12 @@ fn logged(mut core: Core, design: &Inputs) -> Log {
 
 /// What the comparison finds of the log an honest core gives on `design`.
 fn compared_honestly(design: &Inputs) -> BTreeSet<Shape> {
-    let log = logged(toy_core(Store::default(), &toy::World::default()), design);
+    let core = toy_core(
+        Store::default(),
+        &toy::World::default(),
+        &toy::Faults::default(),
+    );
+    let log = logged(core, design);
     match compare(design, &probed(design, &at(&["p"])), &at(&["p"]), &log) {
         Ok(shapes) => shapes,
         Err(contradiction) => panic!("the honest core contradicts: {contradiction}"),
@@ -202,6 +207,10 @@ impl<F: Fault> Kind for FaultyProbe<F> {
             honest => honest,
         }
     }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
+    }
 }
 
 /// The design the faulty probes are compared on: n tried at 1 and 3, read
@@ -215,7 +224,11 @@ pub(crate) fn faulty_design() -> Inputs {
 fn a_probe_reporting_each_trial_under_another_candidate_contradicts_the_edited_snapshot() {
     let design = faulty_design();
     let log = logged(
-        core_with_probe::<FaultyProbe<TrialsReversed>>(Store::default(), &toy::World::default()),
+        core_with_probe::<FaultyProbe<TrialsReversed>>(
+            Store::default(),
+            &toy::World::default(),
+            &toy::Faults::default(),
+        ),
         &design,
     );
     let contradiction = compare(&design, &probed(&design, &at(&["p"])), &at(&["p"]), &log)
@@ -228,7 +241,11 @@ fn a_probe_reporting_each_trial_under_another_candidate_contradicts_the_edited_s
 fn a_probe_flagging_every_read_not_depended_contradicts_the_unedited_snapshot() {
     let design = faulty_design();
     let log = logged(
-        core_with_probe::<FaultyProbe<NeverDepended>>(Store::default(), &toy::World::default()),
+        core_with_probe::<FaultyProbe<NeverDepended>>(
+            Store::default(),
+            &toy::World::default(),
+            &toy::Faults::default(),
+        ),
         &design,
     );
     let contradiction = compare(&design, &probed(&design, &at(&["p"])), &at(&["p"]), &log)
@@ -251,7 +268,11 @@ fn a_probe_flagging_every_read_not_depended_contradicts_the_unedited_snapshot() 
 fn a_log_missing_a_trial_the_reference_ran_is_refused() {
     let design = faulty_design();
     let log = logged(
-        core_with_probe::<FaultyProbe<LastTrialDropped>>(Store::default(), &toy::World::default()),
+        core_with_probe::<FaultyProbe<LastTrialDropped>>(
+            Store::default(),
+            &toy::World::default(),
+            &toy::Faults::default(),
+        ),
         &design,
     );
     let _ = compare(&design, &probed(&design, &at(&["p"])), &at(&["p"]), &log);
@@ -346,7 +367,11 @@ impl Fault for FirstReadOff {
 fn a_probe_misreporting_the_outer_solve_s_part_contradicts_the_chain_s_edited_snapshot() {
     let design = three_views(false);
     let log = logged(
-        core_with_probe::<FaultyProbe<FirstReadOff>>(Store::default(), &toy::World::default()),
+        core_with_probe::<FaultyProbe<FirstReadOff>>(
+            Store::default(),
+            &toy::World::default(),
+            &toy::Faults::default(),
+        ),
         &design,
     );
     let contradiction = compare(&design, &probed(&design, &p()), &p(), &log)
@@ -359,7 +384,14 @@ fn a_probe_misreporting_the_outer_solve_s_part_contradicts_the_chain_s_edited_sn
 #[test]
 fn a_read_of_a_nested_trial_that_did_not_depend_is_compared_with_the_enclosing_edited_snapshot() {
     let design = three_views(true);
-    let log = logged(toy_core(Store::default(), &toy::World::default()), &design);
+    let log = logged(
+        toy_core(
+            Store::default(),
+            &toy::World::default(),
+            &toy::Faults::default(),
+        ),
+        &design,
+    );
     let flagged = log.0.iter().flatten().all(|saw| saw.depended);
     assert!(
         flagged,
@@ -375,7 +407,14 @@ fn a_read_of_a_nested_trial_that_did_not_depend_is_compared_with_the_enclosing_e
 #[test]
 fn the_probe_s_read_of_the_pair_fails_in_the_core_and_in_the_fresh_core_and_agrees() {
     let design = three_views(true);
-    let log = logged(toy_core(Store::default(), &toy::World::default()), &design);
+    let log = logged(
+        toy_core(
+            Store::default(),
+            &toy::World::default(),
+            &toy::Faults::default(),
+        ),
+        &design,
+    );
     let [trial] = &log.0[..] else {
         panic!("the probe tries n = 1 only");
     };

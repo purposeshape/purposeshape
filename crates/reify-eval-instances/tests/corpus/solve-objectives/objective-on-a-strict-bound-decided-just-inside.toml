@@ -1,0 +1,31 @@
+tests = '''an objective that presses on a strict bound decides a value that fits and lies within the tolerance the search states for its values, with a note that the bound is strict.'''
+rule = '''the dialog of 2026-12-13: Leo picked "Just inside the bound (Recommended)". The option: "Decided: a value that fits and lies within the tolerance the solve states for its values (for a length, at most the micrometre within which `==` holds). The decision carries a note that the bound is strict, so the value is as near as the tolerance and not a best. Close to what the old engine does. The same with a `let` naming the bound, and for `maximize` under `<`. An integer under `>` has a best and is not affected." Shown on `Rig`: "decided: above 1 mm and at most 1.001 mm; `gap > 1mm` satisfied; note: the bound is strict; the value is within the solve's tolerance of it". And on `Bar`: "decided: above 0 and at most 1 um (the old engine answers 1 um)".'''
+provenance = '''solve catalogue (docs/prds/solve-on-the-core.corpus.md), `objective-on-a-strict-bound-decided-just-inside`, from rulings, second dialog of 2026-12-13, "An objective that presses on a strict bound" (the models `Rig` and `Bar`); specification 2.3, "Just inside a strict bound"; the plan's 5.7 (its last paragraph) and 5.12 (the row "The same, where an objective presses on a strict bound"). This entry was `best-not-attained-is-not-built-yet` in the first catalogue seat's version, which answered "not built yet"; its root `OneSided` (an unknown bounded on one side, no objective) is dropped, as `objective-to-an-unbounded-side-finds-none-naming-the-range` says. Turned into this file by the solve plan's leaf α (#11834).'''
+needs = ["measure", "objective", "solve-report", "real-search"]
+answer_basis = '''RULED (the values, `Rig/constraint[0]`, the note). FOLLOWS (`Rig/constraint[1]`, `Bar/constraint[0]`, which fit by the decided value).'''
+today = '''the old engine answers 1 µm on `Bar` (as shown).'''
+note = '''Existing entry: none. Related: `unknowns/definition-objective-on-use-site-auto-open` (a strict bound under a use-site objective; Last part A gives its answer by this ruling).'''
+options_not_picked = '''"No value, with the reason"; "Not built yet, as drafted" (this entry's answer in the first catalogue seat's version: the failure "not built yet", naming #11678).'''
+candidates_line = { holds = "no-real-valued", text = '''no: real-valued. None listed: no best exists over the reals, and a listed run decides the least listed value that fits and gives no note (the note is the real search's, leaf λ; the plan's 13), which is the listed problem's answer. The entry runs with the searches only.''' }
+
+[[expect]]
+path = "Rig.gap"
+decision = { word = "decided", range = { above = "1 mm", at_most = "1.001 mm" }, notes = [{ kind = "strict-bound" }] }
+as_written = '''decided: above 1 mm and at most 1.001 mm; the decision carries a note that the bound is strict and the value is within the search's tolerance of it'''
+
+[[expect]]
+path = "Rig/constraint[0]"
+verdict = "satisfied"
+
+[[expect]]
+path = "Rig/constraint[1]"
+verdict = "satisfied"
+
+[[expect]]
+path = "Bar.w"
+decision = { word = "decided", range = { above = "0 mm", at_most = "0.001 mm" }, notes = [{ kind = "strict-bound" }] }
+as_written = '''decided: above 0 mm and at most 1 µm (0.001 mm); the decision carries the same note'''
+
+[[expect]]
+path = "Bar/constraint[0]"
+verdict = "satisfied"

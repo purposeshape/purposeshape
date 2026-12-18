@@ -252,7 +252,7 @@ fn compile_source(
             parsed.errors
         ));
     }
-    let resolver = ModuleResolver::new(resolver_dir, test_package::manifest_dir().join("stdlib"));
+    let resolver = ModuleResolver::new(resolver_dir);
     Ok(compile_program_with_parsed_entry(
         entry_path,
         source,

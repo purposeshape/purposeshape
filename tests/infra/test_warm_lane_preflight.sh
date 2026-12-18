@@ -17,6 +17,10 @@
 #   B — all-pass happy path: all 5 checks pass, exit 0
 #   C — fail-closed failure modes: each failing check exits non-zero with
 #         actionable stderr naming the remediation script
+#   D — Check 6 advisory lane-leak detector: REIFY_WARM_LANE_WORKTREES overrides
+#         its default <mount>/worktrees scan dir (D9 pins the default); the
+#         retired REIFY_LANE_LEAK_WORKTREES exits 2 before any check (D10,
+#         task 8635)
 #
 # Auto-discovered by tests/infra/run_all.sh via the test_*.sh glob.
 #
@@ -47,6 +51,17 @@ source "$SCRIPT_DIR/test_helpers.sh"
 unset REIFY_LANE_LEAK_STATUS_CMD
 
 echo "=== scripts/warm-lane-preflight.sh hermetic tests (task 4661) ==="
+
+# Ambient-env hygiene (task 8635): scrub every warm-lane worktrees name, current
+# and retired, before the first invocation. Once gc reclaim gains an ambient
+# default, an inherited value would point a no-mount CLI case at a real pool.
+# Caller-side inline prefixes are set after this scrub and are unaffected.
+unset REIFY_WARM_LANE_WORKTREES || true
+unset REIFY_WARM_LANE_MOUNT || true
+unset REIFY_WARM_LANE_GC_MOUNT || true
+unset REIFY_WARM_LANE_GC_WORKTREES_DIR || true
+unset REIFY_WARM_LANE_GC_SWEEP_MOUNT || true
+unset REIFY_LANE_LEAK_WORKTREES || true
 
 # ──────────────────────────────────────────────────────────────────────────────
 # Shared temp state
@@ -361,7 +376,9 @@ assert "C5b: stderr names refresh-warm-base.sh" \
 # ──────────────────────────────────────────────────────────────────────────────
 # Block D — Check 6 advisory lane-leak detector
 # All Block-D cases run on the Block-B all-pass mount fixture (checks 1-5 pass)
-# and additionally thread REIFY_LANE_LEAK_WORKTREES + REIFY_LANE_LEAK_STATUS_CMD.
+# and additionally thread REIFY_WARM_LANE_WORKTREES + REIFY_LANE_LEAK_STATUS_CMD.
+# REIFY_WARM_LANE_WORKTREES names the worktrees dir Check 6 scans; without it the
+# scan dir is <mount>/worktrees (task 8635 retired REIFY_LANE_LEAK_WORKTREES).
 # ──────────────────────────────────────────────────────────────────────────────
 echo ""
 echo "--- Block D: Check 6 advisory lane-leak detector ---"
@@ -390,13 +407,13 @@ assert "D1: stdout is empty" \
 assert "D1: stderr still contains 'all checks passed'" \
     bash -c 'printf "%s\n" "$1" | grep -q "all checks passed"' _ "$ERR_OUT"
 
-# D2: with REIFY_LANE_LEAK_STATUS_CMD set but REIFY_LANE_LEAK_WORKTREES pointing
+# D2: with REIFY_LANE_LEAK_STATUS_CMD set but REIFY_WARM_LANE_WORKTREES pointing
 #     at a NON-EXISTENT dir, script exits 0 and stderr contains "skipped".
 reset_calls
 REIFY_TEST_MOUNTED=1 REIFY_TEST_REFLINK_OK=1 \
     RUSTFLAGS="-C target-cpu=native" \
     REIFY_LANE_LEAK_STATUS_CMD="$STUB_DIR/leak-oracle.sh" \
-    REIFY_LANE_LEAK_WORKTREES="$D_TMP/nonexistent-dir" \
+    REIFY_WARM_LANE_WORKTREES="$D_TMP/nonexistent-dir" \
     run_helper --mount "$B_MNT" --base-dir "$B_BASE" --invocation "sha256:cafebabe"
 assert "D2: nonexistent worktrees dir exits 0" test "$RC" -eq 0
 assert "D2: stderr contains 'skipped'" \
@@ -417,7 +434,7 @@ reset_calls
 REIFY_TEST_MOUNTED=1 REIFY_TEST_REFLINK_OK=1 \
     RUSTFLAGS="-C target-cpu=native" \
     REIFY_LANE_LEAK_STATUS_CMD="$STUB_DIR/leak-oracle.sh" \
-    REIFY_LANE_LEAK_WORKTREES="$D3_LANES" \
+    REIFY_WARM_LANE_WORKTREES="$D3_LANES" \
     ORACLE_MAP="$D3_MAP" \
     run_helper --mount "$B_MNT" --base-dir "$B_BASE" --invocation "sha256:cafebabe"
 assert "D3: done-task lane exits 0 (advisory, non-fatal)" test "$RC" -eq 0
@@ -449,7 +466,7 @@ reset_calls
 REIFY_TEST_MOUNTED=1 REIFY_TEST_REFLINK_OK=1 \
     RUSTFLAGS="-C target-cpu=native" \
     REIFY_LANE_LEAK_STATUS_CMD="$STUB_DIR/leak-oracle.sh" \
-    REIFY_LANE_LEAK_WORKTREES="$D4_LANES" \
+    REIFY_WARM_LANE_WORKTREES="$D4_LANES" \
     ORACLE_MAP="$D4_MAP" \
     run_helper --mount "$B_MNT" --base-dir "$B_BASE" --invocation "sha256:cafebabe"
 assert "D4: pending-task lane exits 0" test "$RC" -eq 0
@@ -476,7 +493,7 @@ reset_calls
 REIFY_TEST_MOUNTED=1 REIFY_TEST_REFLINK_OK=1 \
     RUSTFLAGS="-C target-cpu=native" \
     REIFY_LANE_LEAK_STATUS_CMD="$STUB_DIR/leak-oracle.sh" \
-    REIFY_LANE_LEAK_WORKTREES="$D5_LANES" \
+    REIFY_WARM_LANE_WORKTREES="$D5_LANES" \
     ORACLE_MAP="$D5_MAP" \
     run_helper --mount "$B_MNT" --base-dir "$B_BASE" --invocation "sha256:cafebabe"
 assert "D5: skip-guards all exit 0 with count 0" test "$RC" -eq 0
@@ -494,7 +511,7 @@ reset_calls
 REIFY_TEST_MOUNTED=1 REIFY_TEST_REFLINK_OK=1 \
     RUSTFLAGS="-C target-cpu=native" \
     REIFY_LANE_LEAK_STATUS_CMD="$STUB_DIR/leak-oracle-fail.sh" \
-    REIFY_LANE_LEAK_WORKTREES="$D6_LANES" \
+    REIFY_WARM_LANE_WORKTREES="$D6_LANES" \
     run_helper --mount "$B_MNT" --base-dir "$B_BASE" --invocation "sha256:cafebabe"
 assert "D6: fail-oracle does NOT abort the script (RC 0)" test "$RC" -eq 0
 assert "D6: fail-oracle lane is not flagged as a leak" \
@@ -515,7 +532,7 @@ reset_calls
 REIFY_TEST_MOUNTED=1 REIFY_TEST_REFLINK_OK=1 \
     RUSTFLAGS="-C target-cpu=native" \
     REIFY_LANE_LEAK_STATUS_CMD="$STUB_DIR/leak-oracle.sh" \
-    REIFY_LANE_LEAK_WORKTREES="$D7_LANES" \
+    REIFY_WARM_LANE_WORKTREES="$D7_LANES" \
     ORACLE_MAP="$D7_MAP" \
     run_helper --mount "$B_MNT" --base-dir "$B_BASE" --invocation "sha256:cafebabe"
 assert "D7: cancelled-task lane exits 0 (advisory)" test "$RC" -eq 0
@@ -545,7 +562,7 @@ reset_calls
 REIFY_TEST_MOUNTED=1 REIFY_TEST_REFLINK_OK=1 \
     RUSTFLAGS="-C target-cpu=native" \
     REIFY_LANE_LEAK_STATUS_CMD="$STUB_DIR/leak-oracle.sh" \
-    REIFY_LANE_LEAK_WORKTREES="$D8_LANES" \
+    REIFY_WARM_LANE_WORKTREES="$D8_LANES" \
     ORACLE_MAP="$D8_MAP" \
     run_helper --mount "$B_MNT" --base-dir "$B_BASE" --invocation "sha256:cafebabe"
 assert "D8: mixed pool exits 0 (advisory)" test "$RC" -eq 0
@@ -565,5 +582,48 @@ assert "D8: stderr still contains 'all checks passed'" \
     bash -c 'printf "%s\n" "$1" | grep -q "all checks passed"' _ "$ERR_OUT"
 assert "D8: table body has exactly 2 rows (one per leak)" \
     bash -c 'printf "%s\n" "$1" | grep -c -- "-> task " | grep -qx 2' _ "$ERR_OUT"
+
+# ── D9: the DEFAULT scan dir is <mount>/worktrees ──────────────────────────────
+# A separate all-pass mount (Block B's base layout copied, stamps included) whose
+# worktrees/ holds a done-task lane. With REIFY_WARM_LANE_WORKTREES unset, Check 6
+# must find it under <mount>/worktrees.
+D9_MNT="$D_TMP/mount-d9"
+mkdir -p "$D9_MNT/worktrees"
+cp -a "$B_MNT/base" "$D9_MNT/base"
+make_lane "$D9_MNT/worktrees/_lane-0" "task/100"
+
+D9_MAP="$(mktemp /tmp/test-preflight-oracle-map-XXXXXX)"
+_TMPDIRS+=("$D9_MAP")
+printf '100 done\n' > "$D9_MAP"
+
+reset_calls
+REIFY_TEST_MOUNTED=1 REIFY_TEST_REFLINK_OK=1 \
+    RUSTFLAGS="-C target-cpu=native" \
+    REIFY_LANE_LEAK_STATUS_CMD="$STUB_DIR/leak-oracle.sh" \
+    ORACLE_MAP="$D9_MAP" \
+    run_helper --mount "$D9_MNT" --base-dir "$D9_MNT/base/target" --invocation "sha256:cafebabe"
+assert "D9: default scan dir exits 0 (advisory)" test "$RC" -eq 0
+assert "D9: Check 6 scanned <mount>/worktrees and flagged a LANE LEAK" \
+    bash -c 'printf "%s\n" "$1" | grep -q "LANE LEAK"' _ "$ERR_OUT"
+assert "D9: ...naming _lane-0" \
+    bash -c 'printf "%s\n" "$1" | grep -q "_lane-0"' _ "$ERR_OUT"
+
+# ── D10: the retired REIFY_LANE_LEAK_WORKTREES is refused before any check ────
+# Exit 2 naming the retired name and its replacement, with no check run: no
+# mountpoint call recorded (Check 1) and no 'all checks passed'.
+reset_calls
+REIFY_TEST_MOUNTED=1 REIFY_TEST_REFLINK_OK=1 \
+    RUSTFLAGS="-C target-cpu=native" \
+    REIFY_LANE_LEAK_WORKTREES=x \
+    run_helper --mount "$B_MNT" --base-dir "$B_BASE" --invocation "sha256:cafebabe"
+assert "D10: REIFY_LANE_LEAK_WORKTREES set exits 2 (retired)" test "$RC" -eq 2
+assert "D10: ...stderr names REIFY_LANE_LEAK_WORKTREES" \
+    bash -c 'printf "%s\n" "$1" | grep -qF REIFY_LANE_LEAK_WORKTREES' _ "$ERR_OUT"
+assert "D10: ...stderr names its replacement REIFY_WARM_LANE_WORKTREES" \
+    bash -c 'printf "%s\n" "$1" | grep -qF REIFY_WARM_LANE_WORKTREES' _ "$ERR_OUT"
+assert "D10: ...no 'all checks passed' line (refused before the checks)" \
+    bash -c '! printf "%s\n" "$1" | grep -q "all checks passed"' _ "$ERR_OUT"
+assert "D10: ...and Check 1 never ran (no mountpoint call recorded)" \
+    bash -c '! grep -q "^mountpoint " "$1"' _ "$CALLS_FILE"
 
 test_summary

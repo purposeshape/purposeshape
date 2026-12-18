@@ -244,16 +244,17 @@ property (task #5705).  It runs in two layers:
 The assertion is `held == 0` — a **count**, never an elapsed time, so it cannot
 become one of the absolute wall-clock upper bounds the guard above rejects.
 
-The mechanism, the argument for `flock -u` over `exec 9>&-`, and the measured
+The mechanism, the argument for `flock -u` over `exec 8>&-`, and the measured
 rates are **deliberately not repeated here**: they live in exactly one place,
-the `LANE-LOCK RELEASE CONTRACT` block at the flock acquire in
-`scripts/seed-warm-lane.sh`.  Re-measuring is the whole point of this harness,
-and a copy in this file would be one more site to update in lockstep.
+the `LANE-LOCK RELEASE CONTRACT` block in `scripts/lib_lane_lock.sh`, the lib
+seed acquires and releases the lane lock through.  Re-measuring is the whole
+point of this harness, and a copy in this file would be one more site to update
+in lockstep.
 
 The permanent regression guards are hermetic and live in
 `test_seed_warm_lane.sh` — `Q4b`/`Q4e` (structural release marker) and `Q7b`
-(an inherited FD 9 is never unlocked), plus **`Q4c`**, which forks a live
-holder of a dup of seed's lane-lock FD and asserts the lock reads back free
+(an inherited FD 8 is never unlocked), plus **`Q4c`**, which forks a live
+holder of a dup of seed's lane-lock FD 8 and asserts the lock reads back free
 anyway; that last one is the only guard that fails if the release runs but has
 no effect.  This soak is the instrument for re-measuring the rate if the
 property ever resurfaces, which is why it is default-skipping and classified
@@ -284,19 +285,21 @@ allow-listed**, because flagging either would be actively harmful:
   legitimately using.  Only a line whose *final effective token* is a bare `&`
   counts as a fork, so `"$@" 9<&-` (`scripts/lib_test_semaphore.sh`) can never
   enter the candidate set.
-- **Inherited FDs.**  An unguarded `flock -u 9` where FD 9 came from the caller
+- **Inherited FDs.**  An unguarded `flock -u 8` where FD 8 came from the caller
   releases the **caller's** lock — strictly worse than the bug.  A candidate
   requires a *local* open, so a file that merely inherits the descriptor is
   never considered and the guard is incapable of advising a release it has no
   right to advise.  (Whence `scripts/seed-warm-lane.sh` installs its release
-  trap *inside* the branch that opened the FD; `test_seed_warm_lane.sh`'s `Q7b`
-  pins that.)
+  trap *inside* the branch that acquired the lock, and `scripts/lib_lane_lock.sh`'s
+  `lane_lock_release` is a no-op in any shell that did not acquire;
+  `test_seed_warm_lane.sh`'s `Q7b` pins that.)
 
 The all-clear is only worth as much as the instrument, so three liveness
 controls ship with it: a floor on the corpus size, membership checks for known
 files in both trees, and a **mutation control** that deletes the one release
-statement from the real `seed-warm-lane.sh` and demands the result flags — at
-full scale, prose and all.  "Zero offenders" is therefore a measurement, not
+statement from the real `seed-warm-lane.sh` composed with the
+`scripts/lib_lane_lock.sh` it sources, and demands the result flags — at full
+scale, prose and all.  "Zero offenders" is therefore a measurement, not
 the silence of a broken scan.
 
 **SELF-MATCH SAFETY.**  The guard scans its own file.  Fixture bodies carrying
@@ -310,14 +313,18 @@ scans clean.
 across `source`.  `run_all.sh` holds the Lane-X FD 9 opened inside the sourced
 `scripts/lib_lane_x_flock.sh` and forks pool workers with `) &`; it contains no
 local open, so it is outside the guard's stated shape.  It is independently
-safe — each worker runs `bash ... 9<&-` and closes with `exec 9>&-`.  Chasing
-provenance across `source` would need interprocedural analysis and would
-forfeit the host-independent, no-stat property above.
+safe — each worker runs `bash ... 9<&-` and closes with `exec 9>&-`.
+`seed-warm-lane.sh` is the second instance: its lane lock is opened, acquired
+and released on FD 8 inside the sourced `scripts/lib_lane_lock.sh`.  The
+mutation control bridges that one by scanning the lib and seed concatenated,
+the text `source` composes.  Chasing provenance across `source` in general
+would need interprocedural analysis and would forfeit the host-independent,
+no-stat property above.
 
-The mechanism, the argument for `flock -u` over `exec 9>&-`, and the measured
+The mechanism, the argument for `flock -u` over `exec 8>&-`, and the measured
 held-after-exit rates are **not repeated here** — same reason as the soak
-section above: they live in the `LANE-LOCK RELEASE CONTRACT` block at the flock
-acquire in `scripts/seed-warm-lane.sh`.
+section above: they live in the `LANE-LOCK RELEASE CONTRACT` block in
+`scripts/lib_lane_lock.sh`.
 
 ## Self-referential fd-probe guard (`fdprobe:allow`)
 
@@ -516,10 +523,10 @@ post-extraction count.
 
 ## Compiler namespace ratchet (`compiler-namespace-ratchet-baseline.txt`)
 
-`test_compiler_namespace_ratchet.sh` holds reify-compiler's glob re-exports and
-glob imports at an exact baseline, so each leaf of PRD
-`docs/prds/v0_6/compiler-module-namespace.md` lowers its row in the same diff.
-Contract: that PRD's §4 C7. The counters are `COUNTERS` in
+`test_compiler_namespace_ratchet.sh` holds reify-compiler's glob re-exports,
+glob imports and crate-root re-export paths at an exact baseline, so each leaf
+of PRD `docs/prds/v0_6/compiler-module-namespace.md` lowers its row in the same
+diff. Contract: that PRD's §4 C7. The counters are `counters()` in
 `test_compiler_namespace_ratchet.py`; the counting rules are the module
 docstring of the engine, `source_count_ratchet.py`.
 
@@ -527,6 +534,22 @@ A new count ratchet picks its engine by shape: an exact two-way baseline over
 Rust production code, skipping `#[cfg(test)]` child files, is
 `source_count_ratchet.py`; a one-way ceiling over any path glob is
 `adoption_ratchet.py` (above).
+
+## Type walker adoption ratchet (`type-walker-ratchet-baseline.txt`)
+
+`test_type_walker_adoption_ratchet.sh` holds the hand-written descent walkers
+over `reify_core::Type` in every `crates/*/src` at an exact baseline. A counted
+walker has a `Type::Projection { base, .. }` arm that opens with a call on
+`base`, inline (`=> f(base`) or as a block's first statement (`=> { f(base`).
+An arm that binds `member` too, or binds `base` under another name, is not
+counted. That leaves out the transforming walkers (`unify`,
+`substitute_type_params`, `normalize_type_guarded`, `Display`), which the PRD
+puts out of scope (D-OOS-2). Contract: PRD
+`docs/prds/v0_6/compiler-module-namespace.md` §4 C7 (INV candidate 5). The
+member widens C7's inline-arm pattern to the block arm. The counter is
+`COUNTERS` in `test_type_walker_adoption_ratchet.py`. A new walker over `Type`
+uses `Type::children` / `Type::any_descendant` instead of restating which
+variants carry inner types.
 
 ## Verify event channel
 
@@ -633,8 +656,9 @@ python3 -I tests/infra/verify_events.py wait PATH [--event E] [--where K=V ...] 
 `summary` prints `key=value` scalars, `query` prints matching records as JSON
 lines, and `wait` exits 0 once enough records match or 1 when the timeout
 passes. Imported, `verify_events_lib` offers `read_events(path)` (a frozen
-`Events` with `records`, `skipped_lines` and `channel_present`), and
-`verify_events` offers `select`, `summarize` and `wait_for` over it. The
+`Events` with `records`, `skipped_lines` and `channel_present`) and
+`first_run(records)` (the first run's own records, the fold the ledger and
+verify's test-count tally share), and `verify_events` offers `select`, `summarize` and `wait_for` over it. The
 parser applies C3 rule 1: a line that is not a v1 JSON object (it fails
 `json.loads`, or its `v` is not the integer 1) is skipped and counted, and a
 file with no `run_start` is "channel absent".
@@ -834,9 +858,13 @@ runs every adopting member with an empty `CARGO_HOME` and
 | `test_infra_adoption_ratchet.sh` | Regression guard: no adoption-ratchet row exceeds its ceiling |
 | `test_infra_adoption_ratchet.py` | Its stdlib-unittest body, driving `adoption_ratchet.py` |
 | `source_count_ratchet.py` | Shared engine: counts line constructs in Rust production files against an exact baseline |
+| `source_count_ratchet_fixtures.py` | Shared fixture for its suites: `ScratchRoot`, a per-test temp dir standing in for the repo root |
 | `compiler-namespace-ratchet-baseline.txt` | Exact counts for the compiler namespace ratchet |
-| `test_compiler_namespace_ratchet.sh` | Regression guard: reify-compiler glob re-exports and glob imports match their exact baseline |
+| `test_compiler_namespace_ratchet.sh` | Regression guard: reify-compiler glob re-exports, glob imports and crate-root re-export paths match their exact baseline |
 | `test_compiler_namespace_ratchet.py` | Its stdlib-unittest body, driving `source_count_ratchet.py` |
+| `type-walker-ratchet-baseline.txt` | Exact count for the type walker adoption ratchet |
+| `test_type_walker_adoption_ratchet.sh` | Regression guard: hand-written descent walkers over `reify_core::Type` (a `Projection` arm opening with a call on `base`) match their exact baseline |
+| `test_type_walker_adoption_ratchet.py` | Its stdlib-unittest body, driving `source_count_ratchet.py` |
 | `test_helpers.sh` | Shared library: `assert()` and `test_summary()`, plus the infrastructure verdict `assert_infra_input()` / `test_summary_infra_unavailable()` |
 | `cargo_inputs_lib.sh` | Shared library: `cargo_inputs_fetch`, a suite's locked cargo inputs classified as present, unavailable (75) or a tree defect |
 | `test_cargo_inputs_lib.sh` | Tests `cargo_inputs_lib.sh` and that every member sourcing it stops at its fetch on a cold, offline registry |

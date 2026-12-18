@@ -100,6 +100,10 @@ impl Kind for Doomed {
             .await;
         Produced::Deterministic(Outcome::of(0))
     }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
+    }
 }
 
 #[test]

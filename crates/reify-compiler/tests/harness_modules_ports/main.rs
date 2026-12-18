@@ -11,6 +11,7 @@ mod deprecated_use_tests;
 mod entity_overload_tests;
 mod import_resolve_tests;
 mod import_warning_tests;
+mod imported_field_path_tests;
 mod kept_guards_tests;
 mod module_dag_tests;
 mod module_decl_remedy_tests;

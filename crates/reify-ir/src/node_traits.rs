@@ -178,19 +178,13 @@ pub enum NodeKind {
     /// See §2.1 "Node Taxonomy" and §7.6 "Node Traits" in
     /// `docs/reify-implementation-architecture.md`.
     ///
-    /// **PRD §5 B5 gap (open):** Resolution declares `WARM_STARTABLE` here but
-    /// **no producer crate** currently submits a
-    /// `WarmStartableRegistration { kind: NodeKind::Resolution }`. Until a
-    /// Resolution-side `WarmStartable` producer lands (likely in
-    /// `reify-constraints` or a sibling solver-adapter crate),
-    /// `WarmStartableRegistry::from_inventory()` will fail the bidirectional
-    /// [`crate::WarmStartableRegistry`] coextension check in
-    /// `assert_warm_startable_coextensive` on the *declared-without-registered*
-    /// direction. That's why
-    /// `reify_runtime::concurrent::SchedulerConfig.warm_startable_registry`
-    /// defaults to `None`; the production wiring of `from_inventory()` is
-    /// blocked on this gap. Track via PRD §5 B5 in
-    /// `docs/prds/v0_3/node-traits-unification.md`.
+    /// **PRD §5 B5 (retired by #9270):** Resolution declares `WARM_STARTABLE`,
+    /// but no crate produces Resolution warm state. The M-013 coextension gate
+    /// that compared these declarations with registered producers ran only at
+    /// scheduler init; that scheduler was deleted in c1b8dba3f7 (#5065), so the
+    /// gate ran nowhere, and #9270 deleted it rather than keep an invariant
+    /// enforced nowhere. An executor that consumes `WARM_STARTABLE` must check
+    /// it against that executor's own producer registration.
     Resolution,
     /// A compute node (e.g. an @optimized FEA/solver computation). Default traits:
     /// `WARM_STARTABLE | COMMITTABLE`.
@@ -238,50 +232,6 @@ impl NodeKind {
             NodeKind::Resolution => NodeTraits::WARM_STARTABLE.union(NodeTraits::COMMITTABLE),
             NodeKind::Compute => NodeTraits::WARM_STARTABLE.union(NodeTraits::COMMITTABLE),
         }
-    }
-
-    /// Exhaustive enumeration of every [`NodeKind`] variant.
-    ///
-    /// Iterated by `reify_runtime::assert_warm_startable_coextensive` to check
-    /// that every kind whose `default_traits().contains(NodeTraits::WARM_STARTABLE)`
-    /// has a producer registered in the [`crate::WarmStartableRegistry`] (PRD §5 B5
-    /// / I-3, M-013 fix). A const array is the minimal idiomatic shape for a
-    /// closed 5-variant enum — avoids pulling in `strum` for one iteration site.
-    ///
-    /// Compile-time exhaustiveness is enforced by `_all_exhaustive_guard`
-    /// below: adding a new `NodeKind` variant fails to compile in that match
-    /// arm, prompting the author to also extend this array.
-    pub const ALL: [NodeKind; 5] = [
-        NodeKind::Value,
-        NodeKind::Constraint,
-        NodeKind::Realization,
-        NodeKind::Resolution,
-        NodeKind::Compute,
-    ];
-}
-
-/// Compile-time exhaustiveness guard for [`NodeKind::ALL`].
-///
-/// The match below is exhaustive over `NodeKind` — adding a new variant fails
-/// compilation with a non-exhaustive-match error, which is the build-time
-/// prompt to extend `NodeKind::ALL` accordingly. The function is never
-/// called; its body is type-checked at compile time regardless.
-///
-/// Paired with the `node_kind_all_covers_five_variants` length pin in the
-/// `tests` module below — the const guard catches missing or stale variants
-/// at `cargo check` time, the length pin catches any drift between the const
-/// guard and the slice literal at `cargo test` time. The earlier per-variant
-/// `contains` and duplicate-check tests were dropped after reviewer feedback
-/// noted they were belt-and-suspenders for cases already structurally
-/// prevented by the guard + length pair.
-#[allow(dead_code)]
-const fn _all_exhaustive_guard(k: NodeKind) {
-    match k {
-        NodeKind::Value
-        | NodeKind::Constraint
-        | NodeKind::Realization
-        | NodeKind::Resolution
-        | NodeKind::Compute => {}
     }
 }
 
@@ -726,34 +676,5 @@ mod tests {
             NodeKind::Compute.default_traits(),
             NodeTraits::WARM_STARTABLE | NodeTraits::COMMITTABLE
         );
-    }
-
-    // --- NodeKind::ALL exhaustive const slice (PRD §5 B5 / I-3) ---
-
-    /// Distinct-variant pin on [`NodeKind::ALL`]: paired with the compile-time
-    /// `_all_exhaustive_guard` match (in this file, above) this is sufficient
-    /// to catch every realistic drift mode — adding a new variant fails
-    /// compilation in the guard, removing-and-not-shortening-`ALL` fails
-    /// compilation in the guard, and shrinking or duplicating an entry in
-    /// `ALL` fails this distinct-set pin (a length-only check would accept
-    /// e.g. `[Value, Value, Constraint, Realization, Resolution]`, silently
-    /// dropping Compute from the assertion's iteration).
-    #[test]
-    fn node_kind_all_covers_five_distinct_variants() {
-        // ALL must enumerate the closed 5-variant universe used by the
-        // `assert_warm_startable_coextensive` iteration in reify-runtime
-        // (PRD §5 B5). Collecting into a HashSet pins both cardinality and
-        // distinctness in one step.
-        let seen: std::collections::HashSet<NodeKind> = NodeKind::ALL.iter().copied().collect();
-        assert_eq!(seen.len(), 5);
-        for expected in [
-            NodeKind::Value,
-            NodeKind::Compute,
-            NodeKind::Constraint,
-            NodeKind::Realization,
-            NodeKind::Resolution,
-        ] {
-            assert!(seen.contains(&expected), "ALL missing {expected:?}");
-        }
     }
 }

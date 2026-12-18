@@ -503,7 +503,7 @@ pub enum GeometryOp {
         /// radians. `Value::angle(x)` and `Value::Real(x)` are therefore
         /// DELIBERATELY equivalent here, not accidentally so: pinned at the
         /// `Value` layer by `angle_and_real_agree_bit_exactly_under_as_f64`
-        /// (`reify-ir/src/value.rs`) and at real OCCT output by
+        /// (`reify-ir/src/value/value_type/tests.rs`) and at real OCCT output by
         /// `draft_angle_dimensioned_matches_bare_real_volume`
         /// (`crates/reify-kernel-occt/tests/harness_occt_kernel/modify_ops.rs`).
         ///
@@ -527,20 +527,37 @@ pub enum GeometryOp {
         /// **GATED at eval**, like [`GeometryOp::Arc`]'s two angles: a bare
         /// number is REJECTED, not read silently as radians. `modify_draft`
         /// (`reify-eval/src/geometry_ops.rs`) reads this slot through
-        /// `required_angle_value("angle", ..)`, above the plane resolution —
-        /// leaf δ's breadcrumb there records why that ONE read is the whole
-        /// gate, and that the `eval_arg` closure it replaced "died with the
-        /// change", so no ungated route from eval into this field survives.
+        /// `required_angle_value("angle", ..)` — ONE read covering both
+        /// arities, so no ungated route from eval into this field survives.
         /// Landed under #6924; chartered by #5780, leaf δ of
         /// `docs/prds/v0_6/angle-units-surface-convergence.md`, whose C1
         /// gated-position list carries this position and Arc's together.
         angle: Value,
-        plane: GeometryHandleId,
+        /// Neutral-plane origin in SI metres, from the `plane` argument (a
+        /// `Value::Plane` datum, never a step handle). Same contract as
+        /// [`GeometryOp::Mirror`]'s `plane_origin`.
+        plane_origin: [f64; 3],
+        /// Neutral-plane unit normal, which is also the pull direction. Same
+        /// contract as [`GeometryOp::Mirror`]'s `plane_normal`.
+        plane_normal: [f64; 3],
     },
     /// Thicken a shape by offset.
     Thicken {
         target: GeometryHandleId,
         offset: Value,
+    },
+    /// Thicken a single planar face asymmetrically: `above` on the side of its
+    /// outward normal, `below` on the other (κ, task 4194). Distinct from
+    /// `Thicken` because it carries two independent setbacks rather than one
+    /// symmetric offset, as `ChamferAsymmetric` is to `Chamfer`; unlike
+    /// `ChamferAsymmetric` it has no `edges` selector, since the whole face is
+    /// thickened. It shares `Thicken`'s capability row
+    /// (`Operation::ModifyThicken`) although the OCCT kernel builds it by a
+    /// different primitive: a prism of the face, not an offset shape.
+    ThickenAsymmetric {
+        target: GeometryHandleId,
+        above: Value,
+        below: Value,
     },
     /// Offset a planar curve (wire) by `distance`, producing a fresh curve.
     ///
@@ -609,7 +626,7 @@ pub enum GeometryOp {
     /// be unit-length; the C++ implementation normalises it before constructing
     /// the `gp_Pln`.
     ///
-    /// This variant is dispatched via [`GeometryKernel::execute_split`], NOT
+    /// This variant is dispatched via [`MultiBody::execute_split`], NOT
     /// [`GeometryKernel::execute`].  Calling `execute` with this variant returns
     /// `Err(GeometryError::OperationFailed(_))` to preserve the single-handle
     /// return contract.
@@ -617,9 +634,9 @@ pub enum GeometryOp {
     /// Joins the topology-selector family (GEOMETRY_TOPOLOGY_SELECTOR_NAMES in
     /// `reify-compiler`): `let pieces = split(solid, plane)` is typed as
     /// `List<Geometry>` at compile time and evaluated via
-    /// `GeometryKernel::execute_split` at eval time.
+    /// `MultiBody::execute_split` at eval time.
     ///
-    /// [`GeometryKernel::execute_split`]: crate::geometry::GeometryKernel::execute_split
+    /// [`MultiBody::execute_split`]: crate::geometry::MultiBody::execute_split
     /// [`GeometryKernel::execute`]: crate::geometry::GeometryKernel::execute
     Split {
         target: GeometryHandleId,
@@ -739,6 +756,7 @@ macro_rules! project_parents {
             | GeometryOp::ArbitraryPattern { target, .. }
             | GeometryOp::Draft { target, .. }
             | GeometryOp::Thicken { target, .. }
+            | GeometryOp::ThickenAsymmetric { target, .. }
             | GeometryOp::OffsetCurve { target, .. }
             | GeometryOp::OffsetSolid { target, .. }
             | GeometryOp::OffsetSurface { target, .. }
@@ -789,17 +807,17 @@ impl GeometryOp {
     /// into the result, shaped by their [`ParentRole`].
     ///
     /// Routes (sweep and pipe paths), guides and sub-handle selections
-    /// (edges, faces, the draft plane, the offset reference, open faces) are
+    /// (edges, faces, the offset reference, open faces) are
     /// not parents. The projection is one exhaustive match, so a new variant
     /// does not compile until it is classified there.
-    // G-allow: consumers are the realize kind of the new evaluation engine, designed under #10611, and the next GeometryOp variant with parents; the old engine's parent walk is held behind #10510
+    // G-allow: consumers are the new evaluation engine's realize kind, built by #12298, and the next GeometryOp variant with parents; the old engine's parent walk is held behind #10510
     pub fn parents(&self) -> GeometryOpParents<&GeometryHandleId, &[GeometryHandleId]> {
         project_parents!(self, as_slice)
     }
 
     /// [`parents`](Self::parents) with mutable handles, so each parent can be
     /// rewritten in place without reshaping the op.
-    // G-allow: consumer is parent substitution in the realize kind of the new evaluation engine, designed under #10611; the old engine's substitute_op_parents is held behind #10510
+    // G-allow: consumer is parent substitution in the new evaluation engine's realize kind, built by #12298; the old engine's substitute_op_parents is held behind #10510
     pub fn parents_mut(
         &mut self,
     ) -> GeometryOpParents<&mut GeometryHandleId, &mut [GeometryHandleId]> {
@@ -807,7 +825,7 @@ impl GeometryOp {
     }
 
     /// The [`ParentRole`] implied by [`parents`](Self::parents).
-    // G-allow: consumer is the realize kind of the new evaluation engine, designed under #10611, which replaces the held descriptor_for(..).parent_role reads (#10510)
+    // G-allow: consumer is the new evaluation engine's realize kind, built by #12298, alongside the held descriptor_for(..).parent_role reads (#10510)
     pub fn parent_role(&self) -> ParentRole {
         self.parents().role()
     }
@@ -994,6 +1012,13 @@ pub static GEOMETRY_OP_DESCRIPTORS: &[OpDescriptor] = &[
         parent_role: ParentRole::SingleTarget,
         kind_token: "Thicken",
         names: &["thicken"],
+    },
+    OpDescriptor {
+        disc: GeometryOpDiscriminants::ThickenAsymmetric,
+        operation: Some(Operation::ModifyThicken),
+        parent_role: ParentRole::SingleTarget,
+        kind_token: "ThickenAsymmetric",
+        names: &["thicken_asymmetric"],
     },
     OpDescriptor {
         disc: GeometryOpDiscriminants::OffsetCurve,

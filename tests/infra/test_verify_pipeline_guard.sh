@@ -740,7 +740,7 @@ echo "-- Pair E: emitted gate scripts --"
 _PAIR_E_PLAN_LEAF_GROUND_TRUTH=(
     scripts/check-manifold-deps.sh
     scripts/check-infra-classification-manifest.sh
-    scripts/check-harness-baseline-registration.sh
+    scripts/harness_layout.py
     scripts/tree-sitter-generate.sh
     scripts/ensure-gui-sidecar-placeholder.sh
     scripts/check_event_inventory.sh

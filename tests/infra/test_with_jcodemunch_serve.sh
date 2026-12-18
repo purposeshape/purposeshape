@@ -26,18 +26,26 @@
 # `capstone-must-not-become-gate-resident` resolution applies to ε, and the same
 # split β's tests/infra/test_jcodemunch_index_reify.sh already makes.
 #
-# COST: 134 s wall MEASURED at 122 assertions (4.7 s user, 15.5 s sys — almost
-# all of it sleeping rather than burning CPU), against 130 s at 104 and ~135 s
-# quiet / ~185 s under a loaded pool when this suite carried 87. The wall clock
-# has not moved with the count because everything added since is a file read
-# costing milliseconds. The sleeping is the readiness
+# COST: 258 s wall MEASURED at 127 assertions, on a host whose load average was
+# 170-230 on 32 cores (5.6 s user, 17.0 s sys — almost all of it sleeping rather
+# than burning CPU), against 134 s at 122, 130 s at 104 and ~135 s quiet / ~185 s
+# under a loaded pool when this suite carried 87. The count has not moved the
+# wall clock: of the six assertions added since, the only ones that cost time
+# are the two runs behind them, the `jammed` leak run (a 4 s teardown cap) and
+# the `stall-teardown` run (the wrapper is frozen for 7 s), which add roughly
+# 13 s between them; the rest are file reads costing milliseconds. The ten
+# assertions after those (322 s wall MEASURED at 137, 5.7 s user, 12.4 s sys, load
+# average 170-210) follow the same split: the `stall-teardown-held` run (5 s frozen
+# plus a 2 s grace, ~9 s), the wedged-listener run (~4 s) and the five override
+# checks (four refuse before anything spawns; ~1 s each) are the only ones that
+# cost time. The sleeping is the readiness
 # poll interval, the never-ready deadlines and the deliberate-leak runs'
 # teardown free-waits, which by construction always run to their cap.
 # Measured against siblings in the same bucket: test_warm_lane_audit.sh 143 s,
 # test_jcodemunch_index_reify.sh 37 s. The leak runs are where the remaining
 # sleeping lives, and the cost there was real coverage — the -KILL escalation
 # fires at the 5 s mark, so merely SHORTENING the deadline would stop exercising
-# it. Two of the three therefore SCALE THE PAIR instead
+# it. Three of the four therefore SCALE THE PAIR instead
 # (REIFY_JC_SERVE_TEARDOWN_DEADLINE / _KILL_AFTER, the wrapper's test-only
 # overrides): 4 s deadline with the escalation at 2 s still crosses the
 # threshold and still reaps through -KILL, while one leak run and the `lingerer`
@@ -266,19 +274,29 @@ PY
 
 # port_is_free <port> — the suite's own probe, deliberately NOT the wrapper's.
 # A shared implementation could agree with the script while both were wrong.
+#
+# A REFUSED connect is the only evidence of a free port. On loopback a closed
+# port refuses at once, so a connect that merely times out is a listener whose
+# accept queue is full (or a starved probe), and any other failure is no evidence
+# either way: all of them answer "not free". Only ConnectionRefusedError is
+# "free".
 port_is_free() {
     local port="$1"
     ! python3 - "$port" <<'PY'
 import socket, sys
 s = socket.socket()
 s.settimeout(0.5)
+free = False
 try:
     s.connect(("127.0.0.1", int(sys.argv[1])))
-except OSError:
-    sys.exit(1)
+except ConnectionRefusedError:
+    free = True
+except Exception:
+    pass
 finally:
     s.close()
-sys.exit(0)
+# Exit 1 is "free" because the shell function negates this command.
+sys.exit(1 if free else 0)
 PY
 }
 
@@ -985,9 +1003,11 @@ cleanup() {
     done
 }
 
-# start_squatter <dir> — bind and HOLD an ephemeral port in a background
+# start_squatter <dir> [jam] — bind and HOLD an ephemeral port in a background
 # process. This is the foreign listener the wrapper must refuse to adopt and
-# must never kill.
+# must never kill. With `jam` it is a WEDGED one: backlog 0, with its own one
+# queued connection already filling the accept queue, so every later connect
+# hangs instead of being accepted or refused.
 #
 # MAIN-SHELL ONLY, and it reports through the globals SQ_PORT/SQ_PID rather than
 # on stdout, precisely so callers cannot reach for `$(start_squatter …)` or
@@ -1003,11 +1023,14 @@ start_squatter() {
     local i
     SQ_PORT=""
     SQ_PID=""
-    python3 - "$portfile" <<'PY' &
+    python3 - "$portfile" "${2:-}" <<'PY' &
 import socket, sys, time
+jam = sys.argv[2] == "jam"
 s = socket.socket()
 s.bind(("127.0.0.1", 0))
-s.listen(8)
+s.listen(0 if jam else 8)
+# Held for the process's lifetime: it occupies the one accept-queue slot.
+queued = socket.create_connection(s.getsockname()) if jam else None
 with open(sys.argv[1], "w") as fh:
     fh.write(str(s.getsockname()[1]))
 time.sleep(600)
@@ -1145,6 +1168,95 @@ assert "the port-busy refusal does not run the wrapped command"            b3a_s
 assert "the wrapper neither kills nor adopts the foreign listener"         b3a_squatter_alive
 assert "on a FREE port the same invocation does not emit $M_PORT_BUSY"     b3a_negative_control
 
+# -- 3(a2) a foreign listener that is wedged, not answering ------------------
+#
+# Preflight accuses a listener only on an ACCEPTED connect, so a foreign listener
+# whose accept queue is full (its probe times out) does not refuse the run. The
+# spawned serve then cannot bind and teardown never sees the port refuse. That
+# leak report is real, but the listener was not this run's, and the report must
+# not read as if it were: it says the port was not proven free before the spawn
+# either. The pair is scaled (see Block 7) and the stand-in exits at once, so the
+# run is a spawn refusal followed by a free-wait that runs to its cap.
+B3W_DIR="$(mk_tmpdir)"
+B3W_PORT=""
+B3W_PID=""
+B3W_OUT=""
+B3W_RC=0
+if [ -n "$B3W_DIR" ]; then
+    start_squatter "$B3W_DIR" jam || true
+    B3W_PORT="$SQ_PORT"
+    B3W_PID="$SQ_PID"
+    if [ -n "$B3W_PORT" ]; then
+        B3W_OUT="$(REIFY_JC_SERVE_CMD="$B3_STANDIN" \
+            REIFY_JC_SERVE_TEARDOWN_DEADLINE=2 REIFY_JC_SERVE_TEARDOWN_KILL_AFTER=1 \
+            "$JC_SERVE" --port "$B3W_PORT" true 2>&1)" || B3W_RC=$?
+    fi
+fi
+
+# ANTI-VACUITY, structural: the fixture really is wedged (this suite's own probe
+# cannot connect, and does not call it free) and it outlived the run untouched.
+b3w_fixture_wedged() {
+    [ -n "$B3W_PORT" ] && [ -n "$B3W_PID" ] || { echo "the wedged-listener fixture never started"; return 1; }
+    kill -0 "$B3W_PID" 2>/dev/null || { echo "the wedged listener (pid $B3W_PID) is gone"; return 1; }
+    ! port_is_free "$B3W_PORT" || { echo "port $B3W_PORT reads as free while the wedged listener holds it"; return 1; }
+}
+b3w_not_refused_as_busy() {
+    require_nonempty "wedged-listener output" "$B3W_OUT" || return 1
+    case "$B3W_OUT" in *"$M_PORT_BUSY"*) printf '%s\n' "an indeterminate preflight probe was taken for an accepted connect:" "$B3W_OUT"; return 1 ;; esac
+    case "$B3W_OUT" in *"$M_SPAWN_FAILED"*) return 0 ;; esac
+    printf '%s\n' "the run never reached the spawn, so the leak report below is not the one under test:" "$B3W_OUT"
+    return 1
+}
+b3w_report_disowns_the_listener() {
+    require_nonempty "wedged-listener output" "$B3W_OUT" || return 1
+    case "$B3W_OUT" in *"$M_LEAKED"*) ;; *) printf '%s\n' "no $M_LEAKED report for a port that never proved free:" "$B3W_OUT"; return 1 ;; esac
+    case "$B3W_OUT" in *"before the spawn"*) return 0 ;; esac
+    printf '%s\n' "the leak report claims the wedged foreign listener without saying the port was never proven free before the spawn:" "$B3W_OUT"
+    return 1
+}
+assert "the wedged foreign listener is a real, surviving fixture (anti-vacuity)"  b3w_fixture_wedged
+assert "a wedged foreign listener is not refused as $M_PORT_BUSY, the spawn is attempted"  b3w_not_refused_as_busy
+assert "the leak report does not claim a wedged foreign listener as this run's own"  b3w_report_disowns_the_listener
+
+# -- 3(a3) the teardown overrides are validated -------------------------------
+#
+# The free-wait ends only through an integer comparison against the deadline, so a
+# value `[` cannot compare ("4.5") would leave the loop unable to end. The pair is
+# refused at read time, naming the variable and the value, before anything spawns.
+# The stand-in exits at once, so a pair that is NOT refused ends as a spawn
+# refusal (exit 1) rather than hanging.
+#
+# b3_override_refused <name> <value> [NAME=VALUE...] — exit 64, naming both.
+b3_override_refused() {
+    local name="$1" value="$2" out port rc=0; shift 2
+    port="$(pick_free_port)" || return 1
+    out="$(env "$name=$value" "$@" REIFY_JC_SERVE_CMD="$B3_STANDIN" \
+        "$JC_SERVE" --port "$port" true 2>&1)" || rc=$?
+    [ "$rc" = "64" ] || { printf '%s\n' "expected exit 64 for $name=$value, got $rc:" "$out"; return 1; }
+    case "$out" in *"$name"*) ;; *) printf '%s\n' "the refusal never names $name:" "$out"; return 1 ;; esac
+    case "$out" in *"$value"*) return 0 ;; esac
+    printf '%s\n' "the refusal never shows the value '$value':" "$out"
+    return 1
+}
+# NEGATIVE CONTROL: 64 is caused by the bad value. A zero-padded pair, which a
+# naive arithmetic read would take for a bad octal literal, and a KILL_AFTER equal
+# to the DEADLINE, are both valid and reach the spawn.
+b3_override_control() {
+    local out port rc=0
+    port="$(pick_free_port)" || return 1
+    out="$(REIFY_JC_SERVE_TEARDOWN_DEADLINE=08 REIFY_JC_SERVE_TEARDOWN_KILL_AFTER=08 \
+        REIFY_JC_SERVE_CMD="$B3_STANDIN" "$JC_SERVE" --port "$port" true 2>&1)" || rc=$?
+    [ "$rc" != "64" ] || { printf '%s\n' "a valid pair was refused as a usage error:" "$out"; return 1; }
+    case "$out" in *"$M_SPAWN_FAILED"*) return 0 ;; esac
+    printf '%s\n' "the control never reached the spawn, so it proves nothing:" "$out"
+    return 1
+}
+assert "a fractional teardown deadline is a usage error"            b3_override_refused REIFY_JC_SERVE_TEARDOWN_DEADLINE 4.5
+assert "a non-numeric teardown kill-after is a usage error"         b3_override_refused REIFY_JC_SERVE_TEARDOWN_KILL_AFTER abc
+assert "a negative teardown deadline is a usage error"              b3_override_refused REIFY_JC_SERVE_TEARDOWN_DEADLINE -3
+assert "a kill-after later than the deadline is a usage error"      b3_override_refused REIFY_JC_SERVE_TEARDOWN_KILL_AFTER 11
+assert "a valid zero-padded pair is not a usage error (control)"    b3_override_control
+
 # -- 3(b) the serve binary is missing ----------------------------------------
 #
 # Must refuse PROMPTLY and name the fix, rather than crashing or hanging until
@@ -1266,6 +1378,19 @@ assert "a complete PATH produces no missing-tool refusal (control)"        b3c_n
 #   lingerer    releases the PORT on -TERM and keeps running
 #   grandchild  a separate forked python holds the port, not the spawned child
 #   escapee     the listener escapes the process group entirely (a real leak)
+#   jammed      as escapee, but after readiness the listener stops accepting
+#               while staying bound with a full accept queue: every later
+#               connect hangs instead of being refused
+#   stall-teardown
+#               on -TERM it waits for teardown's first port probe, FREEZES the
+#               wrapper (SIGSTOP), then releases the port, and thaws the
+#               wrapper only after longer than its whole teardown deadline,
+#               then lingers until -KILL: a teardown stalled mid-free-wait
+#   stall-teardown-held
+#               as stall-teardown, but the released port is re-bound at once by
+#               a listener in a session of its own that nothing signals, so the
+#               port never frees: the stalled teardown must still wait out the
+#               grace its -KILL is owed, and then report the leak
 #
 # Writes TWO files: <path> (the bash entry point) and <path>.py (the responder).
 # The responder is a separate file rather than a heredoc so the entry point can
@@ -1282,7 +1407,9 @@ import json
 import os
 import signal
 import socket
+import subprocess
 import sys
+import threading
 import time
 
 PORT = int(sys.argv[1])
@@ -1294,6 +1421,26 @@ WITNESS = os.environ["REIFY_JC_SERVE_WITNESS"]
 def note(line):
     with open(WITNESS, "a") as fh:
         fh.write(line + "\n")
+
+
+if FLAG == "--hold-port":
+    # THE PORT'S NEW OWNER, spawned by --stall-parent-then-hold in a session of
+    # its own, so neither -TERM nor -KILL to the serve's group ever reaches it.
+    # It accepts every connect and closes it, which is all a port probe needs to
+    # see "still held". Its pgid is its pid (it leads its own session) and is
+    # recorded under the key the suite's cleanup sweeps.
+    _holder = socket.socket()
+    _holder.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    _holder.bind(("127.0.0.1", PORT))
+    _holder.listen(16)
+    note("stub-escapee-pgid=[%d]" % os.getpid())
+    # Tell the spawner the bind is done: it must not THAW the wrapper before
+    # the port has an owner again.
+    sys.stdout.write("bound\n")
+    sys.stdout.flush()
+    while True:
+        _held_conn, _ = _holder.accept()
+        _held_conn.close()
 
 
 if FLAG == "--deaf":
@@ -1396,10 +1543,82 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+        if FLAG == "--jam-after-ready":
+            # THE READINESS ANSWER WAS THE LAST THING THIS LISTENER ACCEPTS. The
+            # shutdown runs on its OWN thread: shutdown() blocks until
+            # serve_forever() returns, and this handler runs on a thread
+            # serve_forever() spawned, so calling it inline deadlocks.
+            threading.Thread(target=_server.shutdown, daemon=True).start()
+
     do_GET = do_POST
 
 
 _server = http.server.ThreadingHTTPServer(("127.0.0.1", PORT), Handler)
+
+if FLAG == "--jam-after-ready":
+    # A BACKLOG OF 0 QUEUES EXACTLY ONE CONNECT. Once nothing accepts from it
+    # any more, that one slot fills and every later SYN is dropped, so a client
+    # connect neither succeeds nor is refused: it hangs until the client's own
+    # timeout. That is the loopback shape of a serve that is wedged but still
+    # bound.
+    _server.socket.listen(0)
+
+def _hand_port_to_holder():
+    # The serve's listener is already closed; give the port to a process the
+    # wrapper cannot signal, and return only once that process is bound.
+    holder = subprocess.Popen(
+        [sys.executable, os.path.abspath(__file__), str(PORT), NAME, "--hold-port"],
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+        start_new_session=True,
+    )
+    holder.stdout.readline()
+
+
+if FLAG in ("--stall-parent-on-term", "--stall-parent-then-hold"):
+    # A TEARDOWN STALL, INJECTED INSTEAD OF WAITED FOR. Starvation can freeze the
+    # wrapper between two of its own steps for longer than its whole deadline;
+    # freezing it from here does the same thing deterministically. The wrapper is
+    # this process's PARENT: the entry point `exec`s this file and the wrapper
+    # `setsid`s the serve as a background job of its own.
+    def _stall_parent_then_linger(signum, frame):
+        # THE TRIGGER IS A CONDITION, NOT A SLEEP: the next connection to this
+        # port is teardown's first free-wait probe, so the loop has already
+        # started and its clock is already running. Only this accept/close
+        # stands between that probe and the freeze: the wrapper's -KILL can
+        # follow the probe by little more than (KILL_AFTER - 1) s, so every
+        # slower step runs inside the freeze.
+        _server.socket.settimeout(None)
+        _conn, _ = _server.socket.accept()
+        _conn.close()
+        pp = os.getppid()
+        os.kill(pp, signal.SIGSTOP)
+        try:
+            note("stub-stalled-parent=[%d]" % pp)
+            _server.server_close()
+            if FLAG == "--stall-parent-then-hold":
+                _hand_port_to_holder()
+            # Longer than the wrapper's whole teardown deadline, which the stub
+            # inherits from the wrapper's environment.
+            time.sleep(int(os.environ.get("REIFY_JC_SERVE_TEARDOWN_DEADLINE", "10")) + 1)
+        finally:
+            # In a `finally` so that nothing which goes wrong above can leave
+            # the wrapper frozen. NOTED BEFORE THE SIGNAL, not after it: the
+            # thawed wrapper may find this process alive and send -KILL at once,
+            # and a note written after the signal is then lost to that race. The
+            # wall-clock stamp is therefore never LATER than the moment the
+            # wrapper wakes, which is what makes it usable as the lower end of a
+            # measured interval.
+            note("stub-resumed-at=[%.3f]" % time.time())
+            note("stub-resumed-parent=[1]")
+            os.kill(pp, signal.SIGCONT)
+        # Then behave like --linger-on-term: the port is already free, and only
+        # -KILL removes this process.
+        while True:
+            time.sleep(3600)
+
+    signal.signal(signal.SIGTERM, _stall_parent_then_linger)
 
 if FLAG == "--linger-on-term":
     # CLOSES THE LISTENER ON TERM BUT KEEPS RUNNING. The blind spot a port-only
@@ -1418,6 +1637,14 @@ if FLAG == "--linger-on-term":
     signal.signal(signal.SIGTERM, _close_and_linger)
 
 _server.serve_forever()
+
+if FLAG == "--jam-after-ready":
+    # serve_forever() returned because the shutdown thread asked it to. No
+    # server_close(): the socket stays BOUND and LISTENING and is never accepted
+    # from again, which is the whole fixture.
+    note("stub-jammed=[1]")
+    while True:
+        time.sleep(3600)
 STUBPY
 
     cat > "$path" <<'STUB'
@@ -1500,6 +1727,21 @@ STUB
             # so this suite's cleanup can still reap it.
             echo 'setsid bash -c '"'"'printf "stub-escapee-pgid=[%s]\n" "$$" >> "$REIFY_JC_SERVE_WITNESS"; exec python3 "$1" "$2" "$3"'"'"' _ "$0.py" "$STUB_PORT" jcodemunch-mcp &' >> "$path"
             echo 'exec sleep 600' >> "$path" ;;
+        stall-teardown)
+            # exec, so the python IS the group leader and its parent is the
+            # wrapper that --stall-parent-on-term freezes.
+            echo 'exec python3 "$0.py" "$STUB_PORT" jcodemunch-mcp --stall-parent-on-term' >> "$path" ;;
+        stall-teardown-held)
+            # As stall-teardown, plus a listener in a session of its own that
+            # takes the port over after the serve releases it.
+            echo 'exec python3 "$0.py" "$STUB_PORT" jcodemunch-mcp --stall-parent-then-hold' >> "$path" ;;
+        jammed)
+            # `escapee`'s shape exactly — the listener is in a session of its
+            # own, so it outlives both signals and shares the witness key
+            # `_reap_stub_groups` sweeps — but the responder stops accepting
+            # once it has answered the readiness probe. See --jam-after-ready.
+            echo 'setsid bash -c '"'"'printf "stub-escapee-pgid=[%s]\n" "$$" >> "$REIFY_JC_SERVE_WITNESS"; exec python3 "$1" "$2" "$3" "$4"'"'"' _ "$0.py" "$STUB_PORT" jcodemunch-mcp --jam-after-ready &' >> "$path"
+            echo 'exec sleep 600' >> "$path" ;;
         *)
             echo "mk_stub_serve: unknown mode '$mode'" >&2; return 1 ;;
     esac
@@ -1538,7 +1780,7 @@ cleanup() {
 # rw_run <mode> [wrapped command...] — one wrapper invocation against a stub.
 #
 # MAIN-SHELL ONLY (it registers into _WITNESSES; see start_squatter's note).
-# Sets: RW_DIR RW_PORT RW_WITNESS RW_OUT RW_ERR RW_RC RW_ELAPSED.
+# Sets: RW_DIR RW_PORT RW_WITNESS RW_OUT RW_ERR RW_RC RW_ELAPSED RW_ENDED_AT.
 # Reads:  RW_SERVE_PREFIX  extra words prepended to the stub inside
 #                          REIFY_JC_SERVE_CMD — the identity negative control.
 #         RW_TIMEOUT       the wrapper's readiness deadline, in seconds.
@@ -1593,6 +1835,9 @@ rw_run() {
         REIFY_JC_SERVE_CMD="${RW_SERVE_PREFIX:+$RW_SERVE_PREFIX }$stub" \
         "$JC_SERVE" --port "$RW_PORT" "$@" >"$RW_OUT" 2>"$RW_ERR" || RW_RC=$?
     RW_ELAPSED=$((SECONDS - t0))
+    # Sub-second, for a caller that has to place the wrapper's exit against a
+    # stub-recorded wall-clock stamp: RW_ELAPSED is whole seconds from $SECONDS.
+    RW_ENDED_AT="$(date +%s.%N)"
     return 0
 }
 
@@ -2107,6 +2352,88 @@ b6_lingerer_is_reaped() {
 }
 assert "a serve that frees the port but keeps running is still reaped"     b6_lingerer_is_reaped
 
+# -- a teardown that is itself stalled ----------------------------------------
+#
+# The free-wait's verdict has to come from an observation taken AFTER its last
+# action. A stall — CPU starvation, or a wall-clock step in $SECONDS — can carry
+# the loop's elapsed time past its deadline between two steps. Measured under a
+# loaded host that left a loop holding the observation from BEFORE its own -KILL
+# (reported as a leak with "-KILL: 0"), or, when the stall landed before the
+# escalation point, exiting without ever having sent -KILL.
+#
+# The stub injects that stall rather than waiting for it: see
+# --stall-parent-on-term. THE RUN IS FOREGROUND ON PURPOSE: the suite runs with
+# job control off, so the shell's wait does not return when the wrapper is
+# STOPPED, and it resumes when the stub thaws it. A job-control shell returns
+# from `wait` on a stop.
+#
+# SCALED PAIR: 3 s leaves margin for the stub's STOP to land before the
+# escalation point, and the 3 s -KILL grace leaves margin for kill-to-reap under
+# load. Both are reset on every return path.
+b6_stalled_teardown_observes_its_kill() {
+    local pgid run_rc=0
+    RW_TEARDOWN_DEADLINE=6
+    RW_TEARDOWN_KILL_AFTER=3
+    rw_run stall-teardown true || run_rc=$?
+    RW_TEARDOWN_DEADLINE=""
+    RW_TEARDOWN_KILL_AFTER=""
+    [ "$run_rc" -eq 0 ] || return 1
+    # ANTI-VACUITY: the wrapper really was frozen, for longer than its whole
+    # deadline, and thawed. A LOWER bound only.
+    has_line "$RW_WITNESS" "stub-stalled-parent=" || return 1
+    has_line "$RW_WITNESS" "stub-resumed-parent=[1]" || return 1
+    [ "$RW_ELAPSED" -ge 7 ] || { echo "the run took ${RW_ELAPSED}s: the injected stall (longer than the 6 s deadline) did not happen"; return 1; }
+    [ "$RW_RC" = "0" ] || { printf '%s\n' "the stalled-teardown run exited $RW_RC, expected 0" "$(cat "$RW_ERR")"; return 1; }
+    lacks_line "$RW_ERR" "$M_LEAKED" || return 1
+    pgid="$(witness_field "$RW_WITNESS" stub-pgid)"
+    require_nonempty "recorded stub pgid" "$pgid" || return 1
+    wait_gone "$pgid" "$RW_PORT" 2
+}
+assert "a teardown stalled past its deadline still observes its -KILL before the verdict"  b6_stalled_teardown_observes_its_kill
+
+# The third property: the -KILL's grace is measured from the -KILL, not from the
+# start of the wait. The run above cannot see it, because its port is already free
+# and the -KILLed stub is reaped within one poll. Here a listener in a session of
+# its own takes the port over, so no observation can ever clear the teardown, and
+# the only thing that decides when it ends is the grace. A grace spent by the
+# stall would end the wait at the first observation after the -KILL.
+#
+# SCALED PAIR 4/2: the grace is 2 s. The wrapper's clock counts whole seconds, so
+# the real wait after the -KILL is longer than ONE second, and that is the lower
+# bound asserted. A LOWER bound only: starvation can only lengthen the measured
+# interval. The fixture's own precondition, a freeze landing before the
+# escalation point, depends only on the stub's accept, close and kill, the same as
+# the 6/3 run. Both are reset on every return path.
+b6_stalled_teardown_waits_out_its_kill_grace() {
+    local pgid resumed_at run_rc=0
+    RW_TEARDOWN_DEADLINE=4
+    RW_TEARDOWN_KILL_AFTER=2
+    rw_run stall-teardown-held true || run_rc=$?
+    RW_TEARDOWN_DEADLINE=""
+    RW_TEARDOWN_KILL_AFTER=""
+    [ "$run_rc" -eq 0 ] || return 1
+    # ANTI-VACUITY: the wrapper really was frozen past its deadline and thawed,
+    # and the port really did pass to a process that outlived the run.
+    has_line "$RW_WITNESS" "stub-stalled-parent=" || return 1
+    has_line "$RW_WITNESS" "stub-resumed-parent=[1]" || return 1
+    pgid="$(witness_field "$RW_WITNESS" stub-escapee-pgid)"
+    require_nonempty "recorded escapee pgid" "$pgid" || return 1
+    kill -0 -- "-$pgid" 2>/dev/null || { echo "the process holding the port did not outlive the run, so there is no leak and no grace to wait out"; return 1; }
+    ! port_is_free "$RW_PORT" || { echo "port $RW_PORT is free after the run, so this run could not distinguish a grace from none"; return 1; }
+    # The port was never proven free, so the run is a leak and nothing else is.
+    [ "$RW_RC" = "75" ] || { printf '%s\n' "the held-port run exited $RW_RC, expected 75" "$(cat "$RW_ERR")"; return 1; }
+    has_line "$RW_ERR" "$M_LEAKED" || return 1
+    # The grace itself: from the thaw to the wrapper's exit, more than the
+    # wrapper's clock can shave off a 2 s grace.
+    resumed_at="$(witness_field "$RW_WITNESS" stub-resumed-at)"
+    require_nonempty "stub-resumed-at" "$resumed_at" || return 1
+    awk -v e="$RW_ENDED_AT" -v r="$resumed_at" 'BEGIN { exit !(e - r >= 1.0) }' || {
+        printf '%s\n' "the wrapper ended $(awk -v e="$RW_ENDED_AT" -v r="$resumed_at" 'BEGIN { printf "%.2f", e - r }') s after its stall ended, less than the -KILL grace it is owed:" "$(cat "$RW_ERR")"
+        return 1
+    }
+}
+assert "a teardown stalled past its deadline still gives its -KILL the full grace"  b6_stalled_teardown_waits_out_its_kill_grace
+
 # -- exits 5-6: the wrapper itself is signalled -------------------------------
 #
 # rw_run_bg launches the wrapper in the BACKGROUND so the suite can signal it
@@ -2337,6 +2664,9 @@ leak_report_has() {
 }
 
 b7_leak_fixture_real() { has_line "$B7L_ERR" "$M_LEAKED"; }
+# NEGATIVE CONTROL for the wedged-foreign-listener disclaimer in Block 3: a leak
+# after a preflight that PROVED the port free is this run's own, and says so.
+b7_leak_is_not_disowned() { lacks_line "$B7L_ERR" "before the spawn"; }
 b7_leak_names_port()   { leak_report_has "$B7L_ERR" "$B7L_PORT"; }
 b7_leak_names_ss()     { leak_report_has "$B7L_ERR" "ss -ltnp"; }
 # A leak on an otherwise-successful run must NOT report success: the leaked
@@ -2379,11 +2709,67 @@ b7_leak_preserves_signal_status() {
 
 assert "the escapee stub really survives the group signal (anti-vacuity)"     b7_leak_fixture_escaped
 assert "a leaked serve is reported $M_LEAKED"                                b7_leak_fixture_real
+assert "a leak after a preflight that proved the port free is not disowned (control)"  b7_leak_is_not_disowned
 assert "the leak report names the port"                                      b7_leak_names_port
 assert "the leak report names 'ss -ltnp' as the reclaim instruction"         b7_leak_names_ss
 assert "a leak on an otherwise-successful run exits non-zero"                b7_leak_nonzero
 assert "a leak does not mask the wrapped command's own failing status"       b7_leak_preserves_status
 assert "a leak is still reported when the wrapped command failed"            b7_leak_still_reported
 assert "a leak does not overwrite the 143 a SIGTERM already committed to"   b7_leak_preserves_signal_status
+
+# -- a listener that is bound but no longer accepting -------------------------
+#
+# A port that does not ANSWER is not a port that is FREE. The `jammed` stub keeps
+# its listener bound after readiness and never accepts again, so its accept
+# queue fills and every later connect hangs until the probe's own bound expires.
+# A teardown that reads "the probe did not connect" as "nothing is listening"
+# walks away from a serve that is still holding the port. Driven against the
+# scaled RW_TEARDOWN_* pair set above, which b7_leak_preserves_signal_status's
+# run has just exercised.
+rw_run jammed true
+B7J_ERR="$RW_ERR"; B7J_RC="$RW_RC"; B7J_PORT="$RW_PORT"; B7J_WITNESS="$RW_WITNESS"
+# Observed IMMEDIATELY after the run, like B7L_STILL_HELD, and by process group
+# rather than by port: this suite's own port probe is not what is on trial here.
+B7J_STILL_RUNNING=0
+B7J_PGID="$(witness_field "$B7J_WITNESS" stub-escapee-pgid)"
+if [ -n "$B7J_PGID" ] && kill -0 -- "-$B7J_PGID" 2>/dev/null; then
+    B7J_STILL_RUNNING=1
+fi
+
+# ANTI-VACUITY, structural on purpose: the stub really stopped accepting while
+# still bound, and it outlived teardown. Neither fact is read off the wrapper's
+# own output.
+b7_jam_fixture_real() {
+    has_line "$B7J_WITNESS" "stub-jammed=[1]" || return 1
+    [ "$B7J_STILL_RUNNING" = "1" ] && return 0
+    echo "the jammed stub did not outlive teardown, so there is no leak to report and the jammed assertions are vacuous"
+    return 1
+}
+b7_jam_reported()   { has_line "$B7J_ERR" "$M_LEAKED"; }
+b7_jam_names_port() { leak_report_has "$B7J_ERR" "$B7J_PORT"; }
+b7_jam_nonzero() {
+    [ "$B7J_RC" -ne 0 ] && return 0
+    printf '%s\n' "a run that left a jammed listener holding the port still exited 0" "$(cat "$B7J_ERR")"
+    return 1
+}
+
+assert "the jammed stub stops accepting yet stays bound past teardown (anti-vacuity)"  b7_jam_fixture_real
+assert "a listener whose accept queue is full is reported $M_LEAKED, not taken for a free port"  b7_jam_reported
+assert "the jammed-listener leak report names the port"                      b7_jam_names_port
+assert "a jammed-listener leak on an otherwise-successful run exits non-zero" b7_jam_nonzero
+
+# The suite's own probe is not the wrapper's (see port_is_free), so it has to be
+# held to the same standard on its own: a listener that is bound but not
+# accepting is a HELD port. Run while the jammed escapee is still alive, which it
+# is until _reap_stub_groups at suite exit, with its accept queue already full
+# from the wrapper's teardown probes.
+b7_jam_is_not_free_to_the_suite_probe() {
+    if port_is_free "$B7J_PORT"; then
+        echo "the suite's own port_is_free reported port $B7J_PORT as free while the jammed listener still holds it"
+        return 1
+    fi
+    return 0
+}
+assert "the suite's own free-probe does not mistake the jammed listener for a free port"  b7_jam_is_not_free_to_the_suite_probe
 
 test_summary

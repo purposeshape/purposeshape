@@ -192,7 +192,7 @@ fn probe_observes_volume_mesh_content_structurally() {
 /// `OpenVdbKernel::new().ingest_mesh(&box_mesh(1.0, 1.0, 1.0))` → `densify_grid_to_sampled(handle.id)`.
 #[cfg(has_openvdb)]
 fn real_box_sdf() -> SampledField {
-    use reify_ir::GeometryKernel;
+    use reify_ir::{MeshIngest, Voxelization};
     use reify_kernel_openvdb::kernel_real::OpenVdbKernel;
     use reify_kernel_openvdb::test_fixtures::box_mesh;
 
@@ -560,7 +560,7 @@ fn thin_panel_mesh() -> reify_ir::Mesh {
 /// completes successfully.
 #[cfg(has_openvdb)]
 fn real_panel_sdf() -> SampledField {
-    use reify_ir::GeometryKernel;
+    use reify_ir::{MeshIngest, Voxelization};
     use reify_kernel_openvdb::kernel_real::OpenVdbKernel;
 
     let mut kernel = OpenVdbKernel::new();

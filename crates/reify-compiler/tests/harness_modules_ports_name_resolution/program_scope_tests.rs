@@ -159,7 +159,7 @@ fn compile_fixture(dir: &Path) -> CompiledProgram {
     let program = compile_program(
         &entry_path,
         &main_source,
-        &ModuleResolver::new(dir, dir.join("stdlib")),
+        &ModuleResolver::new(dir),
         &CfgSet::default(),
         &MockConstraintChecker::new().with_default(Satisfaction::Indeterminate),
     );
@@ -498,7 +498,7 @@ fn merged_prelude_purposes_are_not_part_of_a_modules_surface() {
     let p = &compile_program(
         &entry_path,
         &main_source,
-        &ModuleResolver::new(dir.path(), dir.path().join("stdlib")),
+        &ModuleResolver::new(dir.path()),
         &CfgSet::default(),
         &MockConstraintChecker::new().with_default(Satisfaction::Indeterminate),
     );

@@ -108,12 +108,16 @@ describe('extractVerdictTokens', () => {
   });
 });
 
+// Read at module scope (collection), never in a test body: see
+// docs/notes/gui-vitest-shared-workers.md (Rules for gui test authors).
+const ENGINE_SOURCE = readEngineSource();
+
 describe('readEngineSource', () => {
   it('resolves the real engine.rs and yields all three verdict tokens', () => {
     // Non-vacuity smoke check: pins the path math and proves the pattern still
     // matches the live producer. Token VALUES are asserted in
     // ./constraintVerdictParity.test.ts, not here.
-    const tokens = extractVerdictTokens(readEngineSource());
+    const tokens = extractVerdictTokens(ENGINE_SOURCE);
     expect([...tokens.keys()].sort()).toStrictEqual([...SATISFACTION_VARIANTS].sort());
   });
 });

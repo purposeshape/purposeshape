@@ -3,6 +3,7 @@
 //! interpreter, the cases and the session that runs one on a core.
 
 mod accepted_trial;
+pub(crate) mod answer_reads;
 mod case;
 pub(crate) mod chain_reads;
 mod charge;
@@ -16,7 +17,6 @@ pub(crate) mod expected;
 mod faulty;
 mod faulty_probe;
 mod flag_shapes;
-mod fresh;
 mod g0;
 mod generator;
 mod inherited_shapes;
@@ -34,12 +34,14 @@ mod reach;
 mod reduce;
 pub(crate) mod reference;
 mod reference_loops;
+mod released;
 mod requirement;
 mod rng;
 pub mod seen;
 pub(crate) mod session;
 mod shrink;
 pub(crate) mod single_view_reads;
+mod slow_draws;
 mod solve_draws;
 mod taken_in;
 mod three_level_draws;
@@ -48,3 +50,6 @@ mod trials_rested_on;
 mod under_probe;
 pub(crate) mod under_r;
 mod unfinished_shapes;
+mod warm_draws;
+mod warm_solve_draws;
+mod warm_told;

@@ -68,6 +68,7 @@ structure def StdlibGeometryOpsSmoke {
     let ofs  = offset_solid(solid, 1mm)            // offset_solid(solid, distance)
     let ofsu = offset_surface(prof, 1mm)           // offset_surface(surface, distance) [prof is a planar face]
     let thk  = thicken(solid, 1mm)                 // thicken(solid, offset)
+    let tha  = thicken_asymmetric(prof, 1mm, 2mm)  // thicken_asymmetric(surface, above, below) [prof is a planar face]
     let ofc  = offset_curve(curve, 1mm)            // offset_curve(curve, distance)
     let fila = fillet_all(solid, 1mm)              // fillet_all(solid, radius)
     let chas = chamfer_asymmetric(solid, edges(solid), 1mm, 2mm)  // chamfer_asymmetric(solid, edges, d1, d2) [edges mandatory]

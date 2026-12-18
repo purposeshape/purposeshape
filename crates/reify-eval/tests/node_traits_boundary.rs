@@ -7,8 +7,8 @@
 //! fixture on the `reify_runtime::concurrent` scheduler stack deleted under
 //! #5065, so it is obsolete as written rather than merely deferred. T5 landed
 //! under task #3579 and was dropped under #5065 along with the `concurrent.rs`
-//! scheduler stack it pinned; the WARM_STARTABLE coextension invariant itself
-//! remains covered by `reify-runtime/src/warm_startable_assert.rs`.
+//! scheduler stack it pinned; the WARM_STARTABLE coextension gate T5 exercised
+//! was itself retired by #9270 (see `reify_ir::NodeKind::Resolution`).
 //!
 //! T3/T5 above narrate obsolete or landed work — re-wording either as an
 //! outstanding deferral needs the §6.8 inline escape (PTODO lane δ-B; §16

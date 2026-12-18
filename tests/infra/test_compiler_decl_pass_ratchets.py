@@ -24,15 +24,16 @@ from rust_construct_ratchet_fixtures import (  # noqa: E402
     TempRoot, cfg_test_module, rust_fn, write_file)
 
 ROWS = (
-    # D12 R1: re-runs of the three let-kind predicates.
+    # D12 R1: re-runs of the let-kind predicates outside let_kind.rs.
     rcr.Row(row_id="R1",
             construct=re.compile(
-                r"(?<!fn )\b(?:is_geometry_let|classify_geometry_list_let|is_selector_expr)\("),
+                r"(?<!fn )\b(?:is_geometry_let|classify_geometry_list_let|is_selector_expr"
+                r"|is_bare_cross_sub_geometry_alias|geometry_list_rejection)\("),
             view=rcr.View.CODE,
             paths=("crates/reify-compiler/src/entity.rs",
                    "crates/reify-compiler/src/guards.rs",
                    "crates/reify-compiler/src/geometry_query_hoist.rs"),
-            baseline=13, target=1, lowered_by="β #8731"),
+            baseline=1, target=1, lowered_by="β #8731"),
     # D12 R2: "__connector_ string literals in production code.
     rcr.Row(row_id="R2",
             construct=re.compile('"__connector_'),
@@ -44,24 +45,38 @@ ROWS = (
             construct=re.compile(r"args\.len\(\)\s*==\s*3(?![0-9])"),
             view=rcr.View.CODE,
             paths=("crates/reify-compiler/src/relation_signatures.rs",),
-            baseline=10, target=0, lowered_by="λ #8741"),
+            baseline=0, target=0, lowered_by="λ #8741"),
+    # D11/D12 R4: inline guarded-group value-cell unions outside the types.rs homes.
+    rcr.Row(row_id="R4",
+            construct=re.compile(
+                r"\bmembers\.iter\(\)\s*\.chain\(\s*&?\s*[A-Za-z_]\w*\.else_members\b"
+                r"|\bflat_map\(\s*(?:(?:\w+::)*CompiledGuardedGroup::member_decls"
+                r"|(?:move\s*)?\|\s*(\w+)\s*(?::\s*&?\s*[\w:]+\s*)?\|\s*\1\.member_decls\(\))"
+                r"\s*\)"),
+            view=rcr.View.CODE,
+            paths=("crates/*/src/**/*.rs",),
+            baseline=4, target=2,
+            lowered_by="S4 μ #8870 (reify-eval)"),
     # D12 R5: hand-rolled ExprKind / MemberDecl child matches outside reify-ast.
+    # Re-keyed from references/local.rs to cursor/bindings.rs by ψ₃ #9325, which
+    # moved the binding model there (Leo's ruling on esc-9325-3: baseline and
+    # target 4, member_binding being the fourth per-variant property match).
     rcr.Row(row_id="R5",
             construct=re.compile(
                 r"\bExprKind::InterpolatedString\((?!_\))|\bMemberDecl::Sketch\b"),
             view=rcr.View.CODE,
-            paths=("crates/reify-lsp/src/references/walk.rs",
-                   "crates/reify-lsp/src/references/local.rs",
+            paths=("crates/reify-lsp/src/cursor/bindings.rs",
                    "crates/reify-compiler/src/compile_builder/dot_chain_lint.rs",
                    "crates/reify-compiler/src/compile_builder/shadow_lint.rs",
                    "crates/reify-compiler/src/geometry_query_hoist.rs"),
-            baseline=3, target=3, lowered_by="ψ₂ #9324 (reify-lsp), #7860 (reify-compiler)"),
+            baseline=4, target=4, lowered_by="ψ₂ #9324 (reify-lsp), #7860 (reify-compiler)"),
 )
 
 FIXTURE_LINES = {
     "R1": "    is_geometry_let(&value, functions, &known, &selectors);",
     "R2": '    let name = format!("__connector_{}", index);',
     "R3": "    if args.len() == 3 { return None; }",
+    "R4": "    let cells = g.members.iter().chain(g.else_members.iter());",
     "R5": "    ExprKind::InterpolatedString(parts) => walk(parts),",
 }
 
@@ -150,6 +165,22 @@ NOT_COUNTED = {
         Case(rust_fn("    // args.len() == 3")),
         Case(cfg_test_module("assert!(args.len() == 3);")),
     ),
+    "R4": (
+        Case(rust_fn("    // g.members.iter().chain(&g.else_members)")),
+        Case(rust_fn("    /// t.guarded_groups.iter().flat_map(CompiledGuardedGroup::member_decls)")),
+        Case(rust_fn('    let s = "g.members.iter().chain(g.else_members";')),
+        Case(rust_fn(
+            "    for m in group.members.iter_mut().chain(&mut group.else_members) {}")),
+        Case(rust_fn("    .chain(g.else_members.iter().map(|m| hash(m)))")),
+        Case(rust_fn("    group.member_decls().map(move |cell| (group, cell))")),
+        Case(rust_fn("    self.value_cells.iter().chain(self.guarded_member_decls())")),
+        Case(rust_fn("    own.guarded_member_decls().map(Registered::GuardedCell)")),
+        Case(rust_fn(
+            "    t.guarded_groups.iter().flat_map(|g: &CompiledGuardedGroup| h.member_decls())")),
+        Case(cfg_test_module("let c = g.members.iter().chain(&g.else_members);")),
+        Case(rust_fn("    let c = g.members.iter().chain(&g.else_members);"),
+             rel="crates/demo/tests/t.rs"),
+    ),
     "R5": (
         Case(rust_fn("    ExprKind::InterpolatedString(_) => false,")),
         Case(rust_fn("    CompiledExprKind::InterpolatedString(parts) => {}")),
@@ -162,9 +193,18 @@ NOT_COUNTED = {
 }
 
 COUNTED = {
-    "R1": (2, Case(rust_fn("    is_selector_expr(a); classify_geometry_list_let(b);"))),
+    "R1": (4, Case(rust_fn(
+        "    is_selector_expr(a); classify_geometry_list_let(b);",
+        "    is_bare_cross_sub_geometry_alias(c, scope); geometry_list_rejection(d);"))),
     "R2": (2, Case(rust_fn('    /* c */ name.starts_with("__connector_") || f("__connector_");'))),
     "R3": (1, Case(rust_fn("    if args.len()==3 {}"))),
+    "R4": (6, Case(rust_fn(
+        "    let a = g.members.iter().chain(&g.else_members);"
+        " let b = t.guarded_groups.iter().flat_map(CompiledGuardedGroup::member_decls);"
+        " let c = t.guarded_groups.iter().flat_map(|grp| grp.member_decls());",
+        "    t.guarded_groups.iter().flat_map(reify_compiler::CompiledGuardedGroup::member_decls);",
+        "    t.guarded_groups.iter().flat_map(move |grp| grp.member_decls());",
+        "    t.guarded_groups.iter().flat_map(|grp: &CompiledGuardedGroup| grp.member_decls());"))),
     "R5": (2, Case(rust_fn(
         "    MemberDecl::Sketch(_) => {} ExprKind::InterpolatedString(p) => f(p),"))),
 }
@@ -198,11 +238,24 @@ class RowExclusions(TempRoot):
 
 class LiveTree(unittest.TestCase):
 
+    @classmethod
+    def setUpClass(cls):
+        cls.results = {result.row.row_id: result for result in rcr.evaluate(ROWS, REPO_ROOT)}
+
     def test_every_row_sits_exactly_at_its_baseline(self):
-        for result in rcr.evaluate(ROWS, REPO_ROOT):
+        for result in self.results.values():
             print(result.summary)
             with self.subTest(result.row.row_id):
                 self.assertIsNone(result.violation, result.violation)
+
+    def test_r4_reify_compiler_hits_are_only_the_types_rs_homes(self):
+        row = rows_by_id()["R4"]
+        result = self.results["R4"]
+        compiler_hits = [hit for hit in result.hits if hit.startswith("crates/reify-compiler/")]
+        outside_homes = [hit for hit in compiler_hits
+                         if not hit.startswith("crates/reify-compiler/src/types.rs:")]
+        self.assertEqual(outside_homes, [])
+        self.assertEqual(len(compiler_hits), row.target, compiler_hits)
 
 
 if __name__ == "__main__":

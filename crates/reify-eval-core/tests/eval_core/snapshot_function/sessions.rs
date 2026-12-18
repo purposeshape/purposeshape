@@ -11,10 +11,13 @@ use reify_eval_core::Builder;
 
 use super::driver::{Driver, Played, Shown};
 use super::family::Family;
-use super::judge::{Fault, Mismatch, judged, replayed};
+use super::judge::{
+    Fault, Mismatch, judged, last_finals_judged, readers_judged, replayed, store_size_judged,
+};
 use super::meaning::Meaning;
 use super::moves::{Alphabet, Move, Step, in_words};
 use super::reached::{Census, Count, Reached};
+use super::released;
 use super::runs::{Oracle, RunsCheck};
 use super::work::WorkCheck;
 use crate::toy;
@@ -38,10 +41,7 @@ impl Walk {
         let Some(after) = moves.strip_prefix(setup) else {
             return false;
         };
-        let mut driver = Driver::new(&self.family, toy::with_every_kind());
-        for step in setup {
-            driver.play(Step::Move(*step));
-        }
+        let mut driver = self.setup_played();
         for step in after {
             if !driver.offered(&self.alphabet).contains(step) {
                 return false;
@@ -49,6 +49,21 @@ impl Walk {
             driver.play(Step::Move(*step));
         }
         after.len() <= longest
+    }
+
+    /// The moves the alphabet offers once the setup is played: the first
+    /// move of each session but the setup alone.
+    pub fn offered_after_setup(&self) -> Vec<Move> {
+        self.setup_played().offered(&self.alphabet)
+    }
+
+    /// A core with every toy kind on which the setup has been played.
+    fn setup_played(&self) -> Driver<'_> {
+        let mut driver = Driver::new(&self.family, toy::with_every_kind());
+        for step in &self.setup {
+            driver.play(Step::Move(*step));
+        }
+        driver
     }
 }
 
@@ -216,6 +231,19 @@ impl<'f> Session<'f> {
         let played = self.driver.play(step);
         self.steps.push(step);
         judged(&played, &self.driver, meaning).map_err(|fault| self.mismatch(fault))?;
+        let last = last_finals_judged(&played, &self.driver, meaning);
+        let last = last.map_err(|fault| self.mismatch(fault))?;
+        reached.add(Count::LastFinalGiven, last.given);
+        reached.add(
+            Count::LastFinalBesideAnIntermediate,
+            last.beside_an_intermediate,
+        );
+        reached.add(Count::LastFinalBesideAPending, last.beside_a_pending);
+        if matches!(step, Step::Move(Move::Trim)) {
+            let held = store_size_judged(&self.driver).map_err(|fault| self.mismatch(fault))?;
+            let trimmed = played.after.trimmed > played.before.trimmed;
+            reached.add_if(Count::StoreSizeRecounted, trimmed && held);
+        }
         self.census.count(&played, &self.driver, meaning, reached);
         let worked = self
             .work
@@ -225,6 +253,7 @@ impl<'f> Session<'f> {
             .runs
             .step(&played, &self.driver, meaning, reached, &self.steps);
         ran.map_err(|fault| self.mismatch(fault))?;
+        released::after(step, &self.driver).map_err(|fault| self.mismatch(fault))?;
         Ok(played)
     }
 
@@ -237,9 +266,11 @@ impl<'f> Session<'f> {
     /// judge the boxes made and the run checks what ran and was filed; on
     /// each snapshot the host still holds, in the order made, a request for
     /// every compared path, run to rest; every request ended; the core
-    /// drained.
+    /// drained; then P9's readers judged on each snapshot the host holds,
+    /// and P10's recount of the store's size; then T10's end, which lets go
+    /// of the core.
     fn close(
-        &mut self,
+        mut self,
         meaning: &mut Meaning,
         oracle: &mut Oracle,
         reached: &mut Reached,
@@ -261,7 +292,12 @@ impl<'f> Session<'f> {
             self.play(Step::Move(Move::End { request }), meaning, reached)?;
         }
         self.play(Step::Drain, meaning, reached)?;
-        Ok(())
+        let checked = readers_judged(&self.driver).map_err(|fault| self.mismatch(fault))?;
+        reached.add(Count::ReadersChecked, checked);
+        store_size_judged(&self.driver).map_err(|fault| self.mismatch(fault))?;
+        let family = self.driver.family();
+        let ended = released::in_the_end(self.driver);
+        ended.map_err(|fault| Box::new(Mismatch::new(family, &self.steps, self.moves, fault)))
     }
 }
 
@@ -325,7 +361,7 @@ mod tests {
     use super::{Walk, sessions, walk, walk_judging_runs, walk_on};
     use crate::sequences::seen::Seen;
     use crate::snapshot_function::driver::Driver;
-    use crate::snapshot_function::families::two_cells_one_reading_the_other;
+    use crate::snapshot_function::families::{two_cells_apart, two_cells_one_reading_the_other};
     use crate::snapshot_function::family::{DemandId, EditId, Rule, SnapshotNo};
     use crate::snapshot_function::judge::{Check, Fault};
     use crate::snapshot_function::moves::{Alphabet, Move, On, RequestNo, Step};
@@ -397,6 +433,43 @@ mod tests {
         assert!(!walk.enumerates(&ended_twice), "an end not offered");
     }
 
+    #[test]
+    fn after_an_empty_setup_the_opens_on_the_first_snapshot_are_offered_and_after_one_a_run() {
+        let family = two_cells_apart();
+        let alphabet = Alphabet {
+            most_live: 2,
+            ..Alphabet::budgets(&family)
+        };
+        let budgets = &alphabet.budgets;
+        let each_demand = family.demand_ids().flat_map(|demand| {
+            budgets.iter().map(move |budget| Move::Open {
+                on: On::Held(SnapshotNo(0)),
+                demand,
+                budget: *budget,
+            })
+        });
+        let every_open: BTreeSet<Move> = each_demand.collect();
+        let walk = Walk {
+            family,
+            alphabet,
+            setup: Vec::new(),
+            longest: 1,
+        };
+        let first = walk.offered_after_setup();
+        assert_eq!(
+            first.len(),
+            15,
+            "three demands, five budgets each: {first:?}"
+        );
+        assert_eq!(first.iter().copied().collect::<BTreeSet<_>>(), every_open);
+        let opened = Walk {
+            setup: vec![first[0]],
+            ..walk
+        };
+        let then = opened.offered_after_setup();
+        assert!(then.contains(&Move::Run), "after {:?}: {then:?}", first[0]);
+    }
+
     /// The chain walk of two cells, one reading the other, of sessions of
     /// up to `longest` moves.
     fn two_cells_as_a_chain(longest: usize) -> Walk {
@@ -441,6 +514,10 @@ mod tests {
                 }
                 other => other,
             }
+        }
+
+        fn size(_out: &Self::Out) -> u64 {
+            1
         }
     }
 

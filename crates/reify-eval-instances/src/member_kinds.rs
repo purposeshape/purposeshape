@@ -5,21 +5,25 @@
 //! `built()` holds the rows this crate builds: `sub`, to the instance kind,
 //! so one kind makes every instance, a root or a sub; an applied purpose,
 //! to the instance kind too, which makes the purpose instance over the
-//! purpose's table; `cell`, to the cell
-//! kind; `constraint` and an applied constraint definition, whose unit is
-//! its definition's predicates with its arguments substituted, to the
-//! constraint kind; `collection`, to the collection kind; a forall block,
-//! to the forall-block kind (the instance declares a block over a range or
-//! a list of values with the forall-values kind instead); and a count
-//! constraint, to the cell kind, since it gives its collection's count cell.
-//! Every other row is empty, the geometry rows included, and a member whose
-//! row is empty answers `no-kind-supplied`.
+//! purpose's table; `cell`, to the cell kind; `constraint`, an applied
+//! constraint definition, whose unit is its definition's predicates with
+//! its arguments substituted, and a `connect`, whose unit is the `Bool`
+//! literal of its ends' direction compatibility, to the constraint kind;
+//! `collection`, to the collection kind; a forall block, to the
+//! forall-block kind (the instance declares a block over a range or a list
+//! of values with the forall-values kind instead); a count constraint,
+//! to the cell kind, since it gives its collection's count cell; and a
+//! `port`, to the port kind, a group of the cells its body writes.
+//! Every other row is empty, the geometry rows, `chain` and a forall-connect
+//! included, and a member whose row is empty answers `no-kind-supplied`.
 //!
 //! The `solves` row is apart from the rows keyed by `MemberKind`, since
 //! `solves` is no member: it is the kind of every instance's `/solves`, the
 //! solve its unknowns read their decisions from. It is empty in `built()`,
-//! so `/solves` answers no-kind-supplied naming the solve (#10610); in
-//! tests, `with_test_solver` fills it with the test solver of decision D8.
+//! so `/solves` answers no-kind-supplied naming the solve, whose kind the
+//! crate reify-eval-solve supplies (leaf ε₂, #11840, builds the solve) by
+//! `with_solves`; in tests, `with_test_solver` fills it with the test
+//! solver of decision D8.
 
 use reify_eval_core::{Hash128, KindId};
 use reify_eval_source::MemberKind;
@@ -33,26 +37,37 @@ pub struct MemberKinds {
     solves: Option<KindId>,
 }
 
+/// The rows this crate builds.
+const BUILT: [(MemberKind, KindId); 10] = [
+    (MemberKind::Sub, kind_ids::INSTANCE),
+    (MemberKind::AppliedPurpose, kind_ids::INSTANCE),
+    (MemberKind::Cell, kind_ids::CELL),
+    (MemberKind::Constraint, kind_ids::CONSTRAINT),
+    (
+        MemberKind::AppliedConstraintDefinition,
+        kind_ids::CONSTRAINT,
+    ),
+    (MemberKind::Connect, kind_ids::CONSTRAINT),
+    (MemberKind::Collection, kind_ids::COLLECTION),
+    (MemberKind::ForallConstraint, kind_ids::FORALL_BLOCK),
+    (MemberKind::CountConstraint, kind_ids::CELL),
+    (MemberKind::Port, kind_ids::PORT),
+];
+
 impl MemberKinds {
     /// The rows this crate builds.
     // G-allow: the table Host::load is given; the session layer (#10551) loads it in production, and the corpus runner does until then
     pub fn built() -> Self {
         Self {
-            rows: vec![
-                (MemberKind::Sub, kind_ids::INSTANCE),
-                (MemberKind::AppliedPurpose, kind_ids::INSTANCE),
-                (MemberKind::Cell, kind_ids::CELL),
-                (MemberKind::Constraint, kind_ids::CONSTRAINT),
-                (
-                    MemberKind::AppliedConstraintDefinition,
-                    kind_ids::CONSTRAINT,
-                ),
-                (MemberKind::Collection, kind_ids::COLLECTION),
-                (MemberKind::ForallConstraint, kind_ids::FORALL_BLOCK),
-                (MemberKind::CountConstraint, kind_ids::CELL),
-            ],
+            rows: BUILT.to_vec(),
             solves: None,
         }
+    }
+
+    /// Whether `kind` is one a row of [`MemberKinds::built`] names, a kind
+    /// of this crate's; any other a row names is supplied from outside it.
+    pub(crate) fn builds(kind: KindId) -> bool {
+        BUILT.iter().any(|(_, built)| *built == kind)
     }
 
     /// No row filled: no member is evaluated.
@@ -73,13 +88,20 @@ impl MemberKinds {
         self
     }
 
+    /// This table with its `solves` row filled by `kind`, the kind of
+    /// every instance's solve, in place of any it had.
+    // G-allow: reify-eval-solve names its kind at `solves` with it (#11840), and the corpus runner loads with that table
+    pub fn with_solves(mut self, kind: KindId) -> Self {
+        self.solves = Some(kind);
+        self
+    }
+
     /// This table with its `solves` row filled by the test solver of
     /// decision D8.
     // G-allow: the corpus runner loads its entries with the test solver (decision D8)
     #[cfg(any(test, feature = "test-solver"))]
-    pub fn with_test_solver(mut self) -> Self {
-        self.solves = Some(kind_ids::TEST_SOLVE);
-        self
+    pub fn with_test_solver(self) -> Self {
+        self.with_solves(kind_ids::TEST_SOLVE)
     }
 
     /// The kind that evaluates a member of kind `member`; none where its
@@ -104,6 +126,19 @@ impl MemberKinds {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A table filled `with_solves` names that kind at every instance's
+    /// `solves`; the test solver's table is one so filled.
+    #[test]
+    fn with_solves_names_the_kind_of_every_solve() {
+        let kind = KindId("instances.test.solve");
+        assert_eq!(MemberKinds::built().solves(), None);
+        assert_eq!(MemberKinds::built().with_solves(kind).solves(), Some(kind));
+        assert_eq!(
+            MemberKinds::built().with_test_solver(),
+            MemberKinds::built().with_solves(kind_ids::TEST_SOLVE)
+        );
+    }
 
     /// An applied constraint definition is one verdict, which the
     /// constraint kind evaluates as it does a constraint written inline.

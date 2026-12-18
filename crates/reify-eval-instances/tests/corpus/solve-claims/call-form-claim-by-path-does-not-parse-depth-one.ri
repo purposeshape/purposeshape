@@ -1,0 +1,2 @@
+structure def Leaf  { param t : Length = auto   constraint t >= 3mm   constraint t <= 9mm   pub let mass = t * 2 }
+structure def TopV0 { let p = Leaf(t: auto)   minimize p.mass }

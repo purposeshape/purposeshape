@@ -594,7 +594,13 @@ ConnectBody {
 }
 
 connectBodyEntry {
-  PortMapping | ParamAssignment
+  PortMapping | ConnectParamAssignment
+}
+
+// grammar.js `connect_param_assignment`: unlike `ParamAssignment`, its name
+// is never a path.
+ConnectParamAssignment {
+  Identifier "=" bindingValue
 }
 
 PortMapping {
@@ -824,9 +830,16 @@ SpecializationBody {
 
 // `bore = auto`. Unambiguous against every `Member` arm: each of those starts
 // with a specialized keyword token, so one token of lookahead separates them
-// from a bare `Identifier`.
+// from a bare `Identifier`. The name may be a path (grammar.js
+// `assignment_path`).
 ParamAssignment {
-  Identifier "=" bindingValue
+  (Identifier | AssignmentPath) "=" bindingValue
+}
+
+// grammar.js `assignment_path`: two or more names (`mid.leaf.w`); one name
+// stays a bare `Identifier`.
+AssignmentPath {
+  Identifier ("." Identifier)+
 }
 
 // The `:` arm's body slot, as a NAMED rule rather than an inline
@@ -954,7 +967,7 @@ DerivedBody {
 // stated reason, as folding the collection arm into the specialization arm at
 // `SubDeclaration` above.
 DerivedParamAssignment {
-  Identifier "=" bindingValue
+  (Identifier | AssignmentPath) "=" bindingValue
 }
 
 KeepDisposition {

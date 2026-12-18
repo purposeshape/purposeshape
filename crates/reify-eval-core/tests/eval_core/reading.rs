@@ -85,6 +85,10 @@ impl Kind for Gather {
             .map(|name| Wanted::from(Ref::binding(name)));
         Produced::Deterministic(Outcome::of(cx.read_all::<i64>(&refs).await))
     }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
+    }
 }
 
 #[test]
@@ -147,6 +151,10 @@ impl Kind for ReadsNothing {
 
     async fn run(cx: &Cx) -> Produced<usize> {
         Produced::Deterministic(Outcome::of(cx.read_all::<i64>(&[]).await.len()))
+    }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
     }
 }
 

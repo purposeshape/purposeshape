@@ -31,6 +31,7 @@ pub(crate) fn test_uri() -> Url {
 ///   rows up BY NAME via `named_decl_snippet`, so renaming a row's declared name
 ///   panics there rather than silently shrinking its loop
 /// - `goto_def::tests::goto_def_cursor_on_declaration_name_resolves_for_every_kind`
+/// - `hover::tests::hover_renders_every_named_decl_snippet`
 /// - `references::cross_file::tests::cross_file_declaration_kind_admission_tracks_use_site_coverage`
 ///
 /// ADDING A ROW is what a newly-named `Declaration` variant needs after its
@@ -163,9 +164,40 @@ structure FeaBearingMixed {
     let body = box(length, width, height)
 }"#;
 
+/// B2 evidence (PRD `docs/prds/v0_6/tooling-front-end.md`): a purpose whose
+/// nested `structure def Probe` declares `param depth` and reads it in
+/// `let doubled = depth * 2`. Open it under [`purpose_nested_members_uri`].
+///
+/// Consumers: `decl_oracle`, `goto_def`, `analysis`, `hover` and
+/// `references::local` tests.
+pub(crate) const PURPOSE_NESTED_MEMBERS: &str =
+    include_str!("../../../tests/prd-gate/fixtures/tooling_fe_purpose_nested_members.ri");
+
+/// The URI to open [`PURPOSE_NESTED_MEMBERS`] under. Its stem matches the
+/// fixture's `module` line, so no module-header mismatch diagnostic joins the
+/// analysis.
+///
+/// Consumers: the same tests as [`PURPOSE_NESTED_MEMBERS`].
+pub(crate) fn purpose_nested_members_uri() -> Url {
+    Url::parse("file:///tooling_fe_purpose_nested_members.ri").unwrap()
+}
+
 /// Byte offsets of every occurrence of `needle` in `source`, ascending.
 pub(crate) fn occurrences(source: &str, needle: &str) -> Vec<usize> {
     source.match_indices(needle).map(|(i, _)| i).collect()
+}
+
+/// Byte offsets of every WHOLE-WORD occurrence of `word` in `source`,
+/// ascending: a match whose neighbouring bytes are not identifier bytes, so
+/// `x` is not found inside `max`.
+pub(crate) fn word_occurrences(source: &str, word: &str) -> Vec<usize> {
+    let bytes = source.as_bytes();
+    let is_ident = |at: usize| bytes.get(at).is_some_and(|b| crate::convert::is_ident_byte(*b));
+    source
+        .match_indices(word)
+        .map(|(i, _)| i)
+        .filter(|&i| (i == 0 || !is_ident(i - 1)) && !is_ident(i + word.len()))
+        .collect()
 }
 
 /// Parse a single-declaration fixture, asserting that it parses clean and

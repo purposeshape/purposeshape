@@ -29,6 +29,10 @@ _MERGE_FIFO=""
 _TASK_FIFO=""
 _FIXTURE_TOKENS=""
 _PSI_FIXTURE=""
+_HELD_BACK_FIXTURE=""
+_BALANCER_HELD_BACK_FILE=""
+_BALANCER_STDERR=""
+_OWN_SLICE_WORKDIR=""
 
 # ──────────────────────────────────────────────────────────────────────────────
 # fionread <fifo>
@@ -112,6 +116,20 @@ read_held_back_file() {
     esac
 }
 
+# poll_until <seconds> <cmd...>
+#   Re-run <cmd> every 50 ms until it succeeds (return 0) or <seconds> pass
+#   (return 1).
+poll_until() {
+    local secs="$1"
+    shift
+    local t0
+    t0=$(date +%s)
+    until "$@"; do
+        [ $(( $(date +%s) - t0 )) -ge "$secs" ] && return 1
+        sleep 0.05
+    done
+}
+
 # ε for every daemon start_balancer launches; Blocks 11 and 16 settle against it.
 _JB_EPSILON=1
 
@@ -121,8 +139,13 @@ _JB_CONSUMER_BATCH=64
 # ──────────────────────────────────────────────────────────────────────────────
 # start_balancer <tokens> <poll_interval_seconds> [psi_fixture_path]
 #   Launch the balancer daemon in the background against mktemp FIFOs.
-#   Populates _BALANCER_PID, _MERGE_FIFO, _TASK_FIFO, _FIXTURE_TOKENS.
+#   Populates _BALANCER_PID, _MERGE_FIFO, _TASK_FIFO, _FIXTURE_TOKENS,
+#   _BALANCER_HELD_BACK_FILE and _BALANCER_STDERR (the daemon's stderr).
 #   NEVER uses the live /tmp/reify-jobserver-* paths or systemctl.
+#
+#   The held-back file (and the daemon's <held-back>.psi-path beside it) is
+#   the caller's exported REIFY_JOBSERVER_HELD_BACK_FILE when set (Block 16),
+#   else a mktemp path this harness owns and cleans up.
 #
 #   psi_fixture_path (optional): path to a PSI fixture file to inject via
 #     REIFY_JOBSERVER_PSI_PROC_PATH.  When ABSENT, a low-pressure fixture
@@ -154,13 +177,21 @@ start_balancer() {
         psi_proc_path="$_PSI_FIXTURE"
     fi
 
+    _BALANCER_HELD_BACK_FILE="${REIFY_JOBSERVER_HELD_BACK_FILE:-}"
+    if [ -z "$_BALANCER_HELD_BACK_FILE" ]; then
+        _HELD_BACK_FIXTURE="$(mktemp /tmp/test-balancer-held-back-XXXXXX)"
+        _BALANCER_HELD_BACK_FILE="$_HELD_BACK_FIXTURE"
+    fi
+    _BALANCER_STDERR="$(mktemp /tmp/test-balancer-stderr-XXXXXX)"
+
     REIFY_JOBSERVER_MERGE_FIFO="$_MERGE_FIFO" \
     REIFY_JOBSERVER_TASK_FIFO="$_TASK_FIFO" \
     REIFY_JOBSERVER_TOKENS="$tokens" \
     REIFY_JOBSERVER_POLL_INTERVAL="$poll" \
     REIFY_JOBSERVER_EPSILON="$_JB_EPSILON" \
     REIFY_JOBSERVER_PSI_PROC_PATH="$psi_proc_path" \
-        python3 "$BALANCER" &
+    REIFY_JOBSERVER_HELD_BACK_FILE="$_BALANCER_HELD_BACK_FILE" \
+        python3 "$BALANCER" 2>"$_BALANCER_STDERR" &
     _BALANCER_PID=$!
 }
 
@@ -236,12 +267,25 @@ _cleanup_balancer() {
     [ -n "$_MERGE_FIFO"  ] && rm -f "$_MERGE_FIFO" "${_MERGE_FIFO}.owner" || true
     [ -n "$_TASK_FIFO"   ] && rm -f "$_TASK_FIFO" "${_TASK_FIFO}.owner"   || true
     [ -n "$_PSI_FIXTURE" ] && rm -f "$_PSI_FIXTURE" || true
+    [ -n "$_BALANCER_HELD_BACK_FILE" ] \
+        && rm -f "${_BALANCER_HELD_BACK_FILE}.psi-path" "${_BALANCER_HELD_BACK_FILE}.psi-path.tmp" \
+        || true
+    [ -n "$_HELD_BACK_FIXTURE" ] && rm -f "$_HELD_BACK_FIXTURE" "${_HELD_BACK_FIXTURE}.tmp" || true
+    [ -n "$_BALANCER_STDERR" ] && rm -f "$_BALANCER_STDERR" || true
     _MERGE_FIFO=""
     _TASK_FIFO=""
     _PSI_FIXTURE=""
+    _HELD_BACK_FIXTURE=""
+    _BALANCER_HELD_BACK_FILE=""
+    _BALANCER_STDERR=""
 }
 
-trap _cleanup_balancer EXIT
+_on_exit() {
+    _cleanup_balancer
+    [ -n "$_OWN_SLICE_WORKDIR" ] && rm -rf "$_OWN_SLICE_WORKDIR" || true
+}
+
+trap _on_exit EXIT
 
 echo "=== jobserver-balancer.py tests ==="
 
@@ -1175,6 +1219,157 @@ assert "Block 19b: task owner stamp still present after SIGKILL (crash leaves ev
 
 # _MERGE_FIFO/_TASK_FIFO still point at the (still-present) leaked paths;
 # _cleanup_balancer's rm -f removes them so this block stays leak-free.
+_cleanup_balancer
+
+# ──────────────────────────────────────────────────────────────────────────────
+# Block 20: @own-slice §6.3 parity, balancer side (task 7335)
+#   The `0::` strings are EXACTLY dark-factory
+#   plans/load-throttle-harmonisation-prd.md §6.3's table rows: that table is
+#   the one home of the parity fixtures both implementations construct (this
+#   file and tests/infra/test_cpu_admit.sh Cycle OS).  The rule they exercise
+#   is dark-factory docs/cgroup-slice-topology.md §How a child finds its
+#   project slice.
+#
+#   With REIFY_JOBSERVER_PSI_PROC_PATH=@own-slice the daemon publishes the
+#   pressure file it resolved to <held-back>.psi-path:
+#     rows 1, 4: the df-x.slice file (row 4: NOT the nearer sub-slice's), and
+#                no WARNING;
+#     rows 2, 3: <root>/proc/pressure/cpu, and exactly ONE WARNING however
+#                many ticks run.  The host file is at avg10 99, so a hold
+#                (held_back > 0) proves the loop ran and reads the host.
+#
+#   RED: the daemon publishes no .psi-path and reads `@own-slice` as a path.
+# ──────────────────────────────────────────────────────────────────────────────
+echo ""
+echo "--- Block 20: @own-slice §6.3 parity (balancer side) ---"
+
+_OWN_SLICE_WORKDIR="$(mktemp -d /tmp/test-balancer-own-slice-XXXXXX)"
+_OS_SLICE="/user.slice/user-1000.slice/user@1000.service/df.slice/df-x.slice"
+_OS_ROW1="$_OS_SLICE/df-verify-x-0123456789ab.scope"
+_OS_ROW2="/user.slice/user-1000.slice/user@1000.service/app.slice/orchestrator-x.service"
+_OS_SUBSLICE="$_OS_SLICE/df-x-governed.slice/df-x-governed-agents.slice"
+_OS_ROW4="$_OS_SUBSLICE/run-u1.scope"
+
+# make_own_slice_root <cgroup-0-path> <host-avg10> [<cgroup-dir>:<avg10> ...]
+#   Mirrors tests/infra/test_cpu_admit.sh's builder of the same name: a fresh
+#   fake filesystem root for REIFY_OWN_SLICE_FS_ROOT holding proc/self/cgroup
+#   (one `0::` line), the host proc/pressure/cpu, and one
+#   sys/fs/cgroup<cgroup-dir>/cpu.pressure per listed dir.  Echoes the root.
+make_own_slice_root() {
+    local cg_path="$1" host_avg10="$2"
+    shift 2
+    local root spec dir
+    root="$(mktemp -d -p "$_OWN_SLICE_WORKDIR" root-XXXXXX)"
+    mkdir -p "$root/proc/self" "$root/proc/pressure"
+    printf '0::%s\n' "$cg_path" > "$root/proc/self/cgroup"
+    write_psi_fixture "$root/proc/pressure/cpu" "$host_avg10"
+    for spec in "$@"; do
+        dir="${spec%:*}"
+        mkdir -p "$root/sys/fs/cgroup$dir"
+        write_psi_fixture "$root/sys/fs/cgroup$dir/cpu.pressure" "${spec##*:}"
+    done
+    echo "$root"
+}
+
+# start_own_slice_balancer <root> <tokens>: the daemon on the sentinel, against <root>.
+start_own_slice_balancer() {
+    export REIFY_OWN_SLICE_FS_ROOT="$1"
+    start_balancer "$2" 0.05 "@own-slice"
+    unset REIFY_OWN_SLICE_FS_ROOT
+}
+
+psi_path_published() { [ -s "${_BALANCER_HELD_BACK_FILE}.psi-path" ]; }
+published_psi_path() { cat "${_BALANCER_HELD_BACK_FILE}.psi-path" 2>/dev/null || true; }
+own_slice_warning_count() { grep -c 'WARNING.*@own-slice' "$_BALANCER_STDERR" || true; }
+held_back_positive() { [ "$(read_held_back_file "$_BALANCER_HELD_BACK_FILE")" -gt 0 ]; }
+held_back_zero() { [ "$(read_held_back_file "$_BALANCER_HELD_BACK_FILE")" -eq 0 ]; }
+warning_count_exceeds_one() { [ "$(own_slice_warning_count)" -gt 1 ]; }
+# Watches 1 s of further ticks (20 at 0.05 s): the count never passes 1.
+warning_count_stays_single() { ! poll_until 1 warning_count_exceeds_one; }
+
+# expect_slice_read <row> <root>: the published path is the df-x.slice file, silently.
+expect_slice_read() {
+    local row="$1" root="$2" n
+    _cleanup_balancer
+    start_own_slice_balancer "$root" 4
+    wait_for_seed 10 || true
+    assert "Block 20 row $row: <held-back>.psi-path is published" poll_until 5 psi_path_published
+    assert "Block 20 row $row: it names the df-x.slice file (got '$(published_psi_path)')" \
+        test "$(published_psi_path)" = "$root/sys/fs/cgroup$_OS_SLICE/cpu.pressure"
+    n="$(own_slice_warning_count)"
+    assert "Block 20 row $row: no @own-slice WARNING (got $n)" test "$n" -eq 0
+    _cleanup_balancer
+}
+
+# expect_host_read <row> <root>: the published path is the host file, with one WARNING.
+expect_host_read() {
+    local row="$1" root="$2" n
+    _cleanup_balancer
+    start_own_slice_balancer "$root" 4
+    wait_for_seed 10 || true
+    assert "Block 20 row $row: <held-back>.psi-path is published" poll_until 5 psi_path_published
+    assert "Block 20 row $row: it names <root>/proc/pressure/cpu (got '$(published_psi_path)')" \
+        test "$(published_psi_path)" = "$root/proc/pressure/cpu"
+    assert "Block 20 row $row: host avg10 99 → held_back > 0 (the loop reads the host)" \
+        poll_until 5 held_back_positive
+    assert "Block 20 row $row: the WARNING is not repeated per tick" \
+        warning_count_stays_single
+    n="$(own_slice_warning_count)"
+    assert "Block 20 row $row: exactly one @own-slice WARNING (got $n)" test "$n" -eq 1
+    _cleanup_balancer
+}
+
+# Row 1, under a project slice.
+expect_slice_read 1 "$(make_own_slice_root "$_OS_ROW1" 99 "$_OS_SLICE:10")"
+# Row 4, inside a governed sub-slice: the nearer sub-slice file is present too.
+expect_slice_read 4 "$(make_own_slice_root "$_OS_ROW4" 99 "$_OS_SLICE:10" "$_OS_SUBSLICE:99")"
+# Row 2, not under one: the unit's own cpu.pressure is present and NOT read.
+expect_host_read 2 "$(make_own_slice_root "$_OS_ROW2" 99 "$_OS_ROW2:10")"
+# Row 3, unreadable: row 1's path with df-x.slice/cpu.pressure absent.
+expect_host_read 3 "$(make_own_slice_root "$_OS_ROW1" 99 "$_OS_ROW1:10")"
+
+# ──────────────────────────────────────────────────────────────────────────────
+# Block 21: @own-slice hold/release lifecycle + .psi-path clean-exit unlink
+#   (task 7335; PRD boundary row 14: host PSI ≥ 50, own slice < 40 ⇒ held_back 0)
+#   Row 1's shape with the HOST fixture at avg10 60 throughout, TOKENS=8.
+#     slice 10 → held_back 0 after seeding;
+#     slice 99 → held_back > 0 (the daemon ticks and the slice file governs);
+#     slice 10 → held_back back to 0.  A daemon reading the host (60 ≥ the
+#                release threshold 40) could never release: the discriminating
+#                assertion.
+#   Then a clean SIGTERM unlinks <held-back>.psi-path.
+#   RED: `@own-slice` reads as an unreadable path, so the hold never happens,
+#   and no .psi-path is ever published.
+# ──────────────────────────────────────────────────────────────────────────────
+echo ""
+echo "--- Block 21: @own-slice hold/release lifecycle + .psi-path unlink ---"
+
+_b21_root="$(make_own_slice_root "$_OS_ROW1" 60 "$_OS_SLICE:10")"
+_b21_slice_file="$_b21_root/sys/fs/cgroup$_OS_SLICE/cpu.pressure"
+_cleanup_balancer
+start_own_slice_balancer "$_b21_root" 8
+wait_for_seed 10 || true
+
+assert "Block 21: <held-back>.psi-path is published" poll_until 5 psi_path_published
+assert "Block 21: slice 10 / host 60 → held_back 0 after seeding" held_back_zero
+
+write_psi_fixture "$_b21_slice_file" "99.00"
+assert "Block 21: slice 99 → held_back > 0 within 5 s (the slice file governs a hold)" \
+    poll_until 5 held_back_positive
+
+write_psi_fixture "$_b21_slice_file" "10.00"
+assert "Block 21: slice 10 with host still 60 → held_back returns to 0 within 10 s" \
+    poll_until 10 held_back_zero
+
+_b21_psi_path_file="${_BALANCER_HELD_BACK_FILE}.psi-path"
+assert "Block 21: .psi-path present before shutdown (precondition)" test -s "$_b21_psi_path_file"
+
+# Clean SIGTERM — the graceful-exit path that unlinks the published path.
+kill "$_BALANCER_PID" 2>/dev/null || true
+wait "$_BALANCER_PID" 2>/dev/null || true
+_BALANCER_PID=""
+
+assert "Block 21: .psi-path removed after clean exit" poll_until 5 test ! -e "$_b21_psi_path_file"
 _cleanup_balancer
 
 test_summary

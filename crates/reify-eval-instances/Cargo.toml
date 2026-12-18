@@ -29,6 +29,14 @@ tree-sitter.workspace = true
 tree-sitter-reify.workspace = true
 reify-test-support.workspace = true
 reify-ast.workspace = true
+tempfile.workspace = true
 # Self-pull with the test-solver feature so the corpus runner can load its
 # entries with the test solver registered.
 reify-eval-instances = { path = ".", features = ["test-solver"] }
+# The solve crate, whose kinds the corpus runner's host registers (PRD
+# solve-on-the-core 5.1). A cycle through a dev-dependency only.
+reify-eval-solve.workspace = true
+# The two-places test and the order check offered to every crate that
+# writes kinds: the corpus runner's order check and scenario H6 use their
+# host-agnostic layer, and src/host/offered_checks.rs their core-backed one.
+reify-eval-kind-checks.workspace = true

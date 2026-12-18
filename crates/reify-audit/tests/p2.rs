@@ -5,7 +5,7 @@
 //!   `cargo test -p reify-audit p2::tests`
 //!
 //! The body is wrapped in `mod p2 { mod tests { ... } }` so each test's
-//! path becomes `p2::tests::<name>` — matching the p5.rs convention.
+//! path becomes `p2::tests::<name>` — matching the `tests/p5_*.rs` convention.
 //!
 //! All tests use in-memory rusqlite + MockGitOps so they remain hermetic
 //! (P2 issues zero SQL; the in-memory connection satisfies AuditContext.conn
@@ -943,6 +943,49 @@ mod tests {
         assert!(
             findings[0].summary().contains("line 11"),
             "production stub at line 11 must appear in summary; got: {}",
+            findings[0].summary()
+        );
+    }
+
+    /// A NEGATED test-feature gate guards production code, so it must NOT
+    /// trigger the inline-test gate either.
+    ///
+    /// `#[cfg(not(feature = "test-fixtures"))]` (3 such lines in the tree)
+    /// compiles its item exactly when the fixtures feature is OFF, i.e. in a
+    /// production build. A recogniser that reads `feature = "test` inside the
+    /// `not(` as a test gate suppresses every stub below it.
+    #[test]
+    fn cfg_not_test_feature_does_not_suppress_production_stubs() {
+        let task_id = "9207";
+        let path = "crates/x/prod_feature_guarded.rs";
+
+        let mut git = MockGitOps::new();
+        git.set_diff_added_lines(
+            "main",
+            &format!("task/{}", task_id),
+            path,
+            vec![
+                (20, "#[cfg(not(feature = \"test-fixtures\"))]".to_string()),
+                (21, "    unimplemented!() // production stub after a negated feature gate".to_string()),
+            ],
+        );
+
+        let mut task_metadata = HashMap::new();
+        task_metadata.insert(task_id.to_string(), benign_meta(task_id, vec![path.to_string()]));
+
+        let jc = MockJCodemunchOps::new();
+        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &git, &jc)
+            .with_tasks(task_metadata);
+
+        let findings = p2_consumer_stub::check(&ctx);
+        assert_eq!(
+            findings.len(), 1,
+            "#[cfg(not(feature = \"test-fixtures\"))] must NOT suppress the production stub at line 21; got {:?}",
+            findings
+        );
+        assert!(
+            findings[0].summary().contains("line 21"),
+            "production stub at line 21 must appear in summary; got: {}",
             findings[0].summary()
         );
     }

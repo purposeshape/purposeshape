@@ -126,9 +126,9 @@ pub const PRD_RELATIVE_MAX_ID: u32 = 99;
 /// live-corpus enumeration, a hand-inspected FP count and a dated §16 row.
 ///
 /// The G-allow owner-cite lane's own narrower `PRD `-immediately-left check
-/// (`ptodo::is_g_allow_cite_exempt` rule (c)) is deliberately NOT refactored to
+/// (`ptodo::g_allow::is_g_allow_cite_exempt` rule (c)) is deliberately NOT refactored to
 /// delegate here: it is a decoupled lane with its own `g-allow-orphaned`
-/// baseline exposure, and `ptodo::extract_g_allow_owner_cites` never calls
+/// baseline exposure, and `ptodo::g_allow::extract_g_allow_owner_cites` never calls
 /// [`extract_cites`], so widening it would silently change which owner cites
 /// are exempt. Pinned by the `extract_g_allow_owner_cites_*` tests.
 fn prd_relative_cite_family(bytes: &[u8], cite_start: usize, id: u32) -> Option<PrdCiteFamily> {
@@ -281,7 +281,7 @@ fn occurrences_by<'a>(
 /// `#N` immediately after it is still seen.
 ///
 /// The G-allow owner-cite lane deliberately does NOT scan through here — see
-/// `ptodo::extract_g_allow_owner_cites`, which carries its own exemption grammar.
+/// `ptodo::g_allow::extract_g_allow_owner_cites`, which carries its own exemption grammar.
 fn cite_occurrences(line: &str) -> impl Iterator<Item = (usize, usize, u32)> + '_ {
     occurrences_by(line.as_bytes(), |bytes, head| {
         (bytes[head] == b'#')
@@ -383,8 +383,8 @@ fn is_greek(c: char) -> bool {
 /// Greek arm needs `char` indices (Greek letters are multi-byte) while
 /// [`prd_relative_cite`] takes a byte offset. Both passes are O(n) per line.
 ///
-/// `ptodo::is_g_allow_cite_exempt` rule (c) and
-/// `ptodo::extract_g_allow_owner_cites` are deliberately NOT
+/// `ptodo::g_allow::is_g_allow_cite_exempt` rule (c) and
+/// `ptodo::g_allow::extract_g_allow_owner_cites` are deliberately NOT
 /// refactored to delegate here — see
 /// [`prd_relative_cite_family`]'s rustdoc for why that lane stays decoupled.
 pub(crate) fn has_malformed_cite(line: &str) -> bool {

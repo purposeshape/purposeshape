@@ -86,8 +86,9 @@ pub struct Truth {
     pub surrounding: Rc<Sights>,
     /// Per trial: its edited snapshot, none where it is not built.
     pub edited: Vec<Option<Edited>>,
-    /// Per trial: each path whose working-out reached a place the trial
-    /// supposed, by the reference's trace from the trial's own seeds.
+    /// Per trial: each path that depended on the trial's substitution, by
+    /// the reference's trace from the trial's own seeds (the rule of
+    /// contract 6, "What "depended" means").
     pub depended: Vec<BTreeSet<ModelPath>>,
 }
 

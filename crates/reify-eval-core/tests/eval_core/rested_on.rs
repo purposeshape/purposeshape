@@ -54,6 +54,10 @@ impl Kind for Formula {
     fn content(out: &i64) -> Option<Hash128> {
         Some(out.content())
     }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
+    }
 }
 
 /// `x * factor + offset`, with each binding as given; `None` leaves it
@@ -100,6 +104,10 @@ impl Kind for Choose {
 
     fn content(out: &i64) -> Option<Hash128> {
         Some(out.content())
+    }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
     }
 }
 
@@ -1231,6 +1239,10 @@ impl Kind for Relay {
     fn content(out: &i64) -> Option<Hash128> {
         Some(out.content())
     }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
+    }
 }
 
 /// The toy solve, except that each value it supposes has a content other
@@ -1268,6 +1280,10 @@ impl Kind for ValueOnlySolve {
 
     fn content(out: &Solution) -> Option<Hash128> {
         Some(out.content())
+    }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
     }
 }
 

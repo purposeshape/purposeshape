@@ -321,22 +321,23 @@ fn pinned_conflict_emits_only_payload_type_not_enum_type_arg_conflict() {
 /// Amendment test (reviewer_comprehensive test_coverage finding): an
 /// ARITY-MISMATCHED pinned annotation (`Result<Force>` supplies only 1 type
 /// argument for the 2-param `Result<T, E>` enum) must NOT be treated as a pin
-/// at all — `compile_variant_construct`'s `pin_subst` match requires
-/// `args.len() == enum_def.type_params.len()`, and on arity mismatch
-/// `resolve_enum_type_with_args` (type_resolution.rs) itself already falls
-/// back to the bare `Type::Enum("Result")` carrier (after emitting its own
-/// "wrong number of type arguments" diagnostic, which carries no
-/// `DiagnosticCode` and is therefore untouched by — and irrelevant to — this
-/// assertion), so `expected_type` never matches `Type::Applied` and
-/// `pin_subst` is `None`. Construction silently falls back to payload-driven
-/// inference instead (infers `T = Length` cleanly from the supplied `5mm`),
-/// rather than spuriously surfacing `EnumTypeArgConflict` or
-/// `VariantPayloadType` from a malformed pin.
+/// at all. The annotation's arity is decided by the one type-argument binder
+/// (task 9358 α₁): one coded `TypeArgArity` error, and the cell is
+/// `Type::Error`, so `expected_type` never matches `Type::Applied` and
+/// `pin_subst` is `None`. Construction falls back to payload-driven inference
+/// (infers `T = Length` cleanly from the supplied `5mm`), rather than
+/// spuriously surfacing `EnumTypeArgConflict` or `VariantPayloadType` from a
+/// malformed pin.
 #[test]
 fn arity_mismatched_pin_falls_back_to_payload_inference() {
     let source = result_param_source("Result<Force>", "Ok { value: 5mm }");
     let module = compile_with_stdlib_helper(&source);
     let codes = error_codes(&module);
+    assert!(
+        has_error_code(&module, DiagnosticCode::TypeArgArity),
+        "the arity-mismatched pin itself is one coded TypeArgArity error; got {:?}",
+        codes
+    );
     assert!(
         !has_error_code(&module, DiagnosticCode::VariantPayloadType),
         "an arity-mismatched pin (Result<Force> against 2-param Result<T,E>) must fall back \
@@ -439,7 +440,7 @@ fn recursive_applied_field_accepts_erased_enum_child() {
 /// `Type::Applied { "Tree", [TypeParam("T")] }` substitutes to the CONCRETE
 /// `Type::Applied { "Tree", [Length] }` — unlike step-7(b)'s unpinned case,
 /// this substituted type no longer carries a `TypeParam` leaf, so it reaches
-/// the `enum_payload_compatible` check rather than the unbound-type-param
+/// the `enum_types_compatible` check rather than the unbound-type-param
 /// skip. Must still tolerate the erased same-base `Type::Enum("Tree")`
 /// supplied by the constructed `Leaf { .. }` children (task γ #4031 step-8).
 #[test]
@@ -459,7 +460,7 @@ fn pinned_recursive_applied_field_accepts_matching_erased_child() {
     );
 }
 
-/// step-8 (sanity): `enum_payload_compatible`'s same-base tolerance must NOT
+/// step-8 (sanity): `enum_types_compatible`'s same-base tolerance must NOT
 /// paper over a genuine cross-enum-base mismatch — a `Circle { .. }` (from
 /// the unrelated `Shape` enum) supplied where a `Tree<Length>`-pinned `Node`
 /// field expects a `Tree` value must still be flagged.
@@ -472,7 +473,7 @@ fn pinned_recursive_applied_field_flags_cross_enum_mismatch() {
     assert!(
         has_error_code(&module, DiagnosticCode::VariantPayloadType),
         "Node {{ left: Circle {{ .. }}, .. }} supplies a Shape/Circle value for a Tree<Length> \
-         field 'left' -> expected VariantPayloadType (enum_payload_compatible must not tolerate \
+         field 'left' -> expected VariantPayloadType (enum_types_compatible must not tolerate \
          a differing enum base); got error codes {:?}",
         error_codes(&module)
     );

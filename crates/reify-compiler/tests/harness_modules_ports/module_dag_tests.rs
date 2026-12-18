@@ -2,11 +2,16 @@
 
 use crate::common;
 
+use std::collections::BTreeSet;
 use std::fs;
 
+use reify_compiler::cfg::CfgSet;
 use reify_compiler::module_dag::{ModuleDag, ModuleResolver};
+use reify_compiler::program::compile_program;
 use reify_compiler::stdlib_loader;
-use reify_core::{DiagnosticCode, Severity};
+use reify_core::{Diagnostic, DiagnosticCode, Severity};
+use reify_ir::Satisfaction;
+use reify_test_support::mocks::MockConstraintChecker;
 
 // ── Step 19: Circular import detection ────────────────────────────
 
@@ -29,7 +34,7 @@ fn circular_import_detected() {
     )
     .unwrap();
 
-    let resolver = ModuleResolver::new(&dir, dir.join("stdlib"));
+    let resolver = ModuleResolver::new(&dir);
     let mut dag = ModuleDag::new();
     let result = dag.compile_module("a", &resolver);
 
@@ -78,7 +83,7 @@ fn diamond_import_compiles_each_module_once() {
     )
     .unwrap();
 
-    let resolver = ModuleResolver::new(&dir, dir.join("stdlib"));
+    let resolver = ModuleResolver::new(&dir);
     let mut dag = ModuleDag::new();
     let result = dag.compile_module("a", &resolver);
     assert!(result.is_ok(), "expected Ok, got {:?}", result.unwrap_err());
@@ -122,7 +127,7 @@ fn topological_order_leaves_first() {
     )
     .unwrap();
 
-    let resolver = ModuleResolver::new(&dir, dir.join("stdlib"));
+    let resolver = ModuleResolver::new(&dir);
     let mut dag = ModuleDag::new();
     let result = dag.compile_module("a", &resolver);
     assert!(result.is_ok(), "expected Ok, got {:?}", result.unwrap_err());
@@ -160,7 +165,7 @@ fn topological_order_diamond() {
     )
     .unwrap();
 
-    let resolver = ModuleResolver::new(&dir, dir.join("stdlib"));
+    let resolver = ModuleResolver::new(&dir);
     let mut dag = ModuleDag::new();
     let result = dag.compile_module("a", &resolver);
     assert!(result.is_ok(), "expected Ok, got {:?}", result.unwrap_err());
@@ -199,7 +204,7 @@ fn entity_import_resolves_structure_name() {
     .unwrap();
 
     // Compile through the DAG
-    let resolver = ModuleResolver::new(&dir, dir.join("stdlib"));
+    let resolver = ModuleResolver::new(&dir);
     let result = reify_compiler::module_dag::compile_project(&dir.join("b.ri"), &resolver);
     assert!(result.is_ok(), "expected Ok, got {:?}", result.unwrap_err());
 
@@ -238,7 +243,7 @@ fn local_definition_shadows_import_with_warning() {
     .unwrap();
 
     // Should compile without errors (local takes precedence)
-    let resolver = ModuleResolver::new(&dir, dir.join("stdlib"));
+    let resolver = ModuleResolver::new(&dir);
     let result = reify_compiler::module_dag::compile_project(&dir.join("b.ri"), &resolver);
     assert!(result.is_ok(), "expected Ok, got {:?}", result.unwrap_err());
 
@@ -278,7 +283,7 @@ fn pub_import_re_exports_entity() {
     .unwrap();
 
     // Compile through the DAG
-    let resolver = ModuleResolver::new(&dir, dir.join("stdlib"));
+    let resolver = ModuleResolver::new(&dir);
     let result = reify_compiler::module_dag::compile_project(&dir.join("c.ri"), &resolver);
     assert!(result.is_ok(), "expected Ok, got {:?}", result.unwrap_err());
 
@@ -321,7 +326,7 @@ fn backward_compatible_single_module_no_imports() {
     let dir = _tmp.path().to_path_buf();
     fs::write(dir.join("bracket.ri"), source).unwrap();
 
-    let resolver = ModuleResolver::new(&dir, dir.join("stdlib"));
+    let resolver = ModuleResolver::new(&dir);
     let result = reify_compiler::module_dag::compile_project(&dir.join("bracket.ri"), &resolver);
     assert!(result.is_ok(), "expected Ok, got {:?}", result.unwrap_err());
 
@@ -358,7 +363,7 @@ fn dag_recovers_after_parse_error_in_dependency() {
     // Module b has invalid syntax (parse error)
     fs::write(dir.join("b.ri"), "this is not valid reify syntax !!!").unwrap();
 
-    let resolver = ModuleResolver::new(&dir, dir.join("stdlib"));
+    let resolver = ModuleResolver::new(&dir);
     let mut dag = ModuleDag::new();
 
     // First attempt: should fail because b has parse errors
@@ -406,7 +411,7 @@ fn compiled_import_preserves_kind_and_is_pub() {
     )
     .unwrap();
 
-    let resolver = ModuleResolver::new(&dir, dir.join("stdlib"));
+    let resolver = ModuleResolver::new(&dir);
     let result = reify_compiler::module_dag::compile_project(&dir.join("b.ri"), &resolver);
     assert!(result.is_ok(), "expected Ok, got {:?}", result.unwrap_err());
 
@@ -488,7 +493,8 @@ fn compile_project_detects_cross_module_unit_collision() {
 
 /// When the entry module redeclares a unit that was imported from a stdlib
 /// module via `compile_project`, the diagnostic should:
-/// (a) contain 'duplicate' and the unit name ('myunit'),
+/// (a) contain 'duplicate' and the unit name ('thou', a pub unit of the
+///     embedded std.units),
 /// (b) mention 'stdlib prelude' — NOT a bare module name — because the
 ///     source module path starts with "std/" which triggers the stdlib branch
 ///     in `compile_with_prelude`,
@@ -502,33 +508,22 @@ fn compile_project_stdlib_unit_collision_mentions_stdlib() {
     let _tmp = tempfile::tempdir().unwrap();
     let dir = _tmp.path().to_path_buf();
 
-    // Minimal stdlib: a single pub unit.  The resolver maps `std.*` imports
-    // to files under `<stdlib_root>/`, so `import std.units` resolves to
-    // `<stdlib_root>/units.ri`.
-    let stdlib_dir = dir.join("stdlib");
-    fs::create_dir_all(&stdlib_dir).unwrap();
-    fs::write(
-        stdlib_dir.join("units.ri"),
-        "pub unit myunit : Length = 1.0",
-    )
-    .unwrap();
-
-    // main.ri: imports std.units then re-declares 'myunit' — stdlib collision.
+    // main.ri: imports std.units then re-declares 'thou' — stdlib collision.
     fs::write(
         dir.join("main.ri"),
-        "import std.units\nunit myunit : Length = 2.0",
+        "import std.units\nunit thou : Length = 2.0",
     )
     .unwrap();
 
-    let errors = common::compile_errors_with_stdlib(&dir, "main.ri", &stdlib_dir);
+    let errors = common::compile_errors(&dir, "main.ri");
 
-    // (a) There must be a duplicate-unit error mentioning 'myunit'
+    // (a) There must be a duplicate-unit error mentioning 'thou'
     let dup_diag = errors
         .iter()
-        .find(|d| d.message.contains("duplicate") && d.message.contains("myunit"));
+        .find(|d| d.message.contains("duplicate") && d.message.contains("thou"));
     assert!(
         dup_diag.is_some(),
-        "expected a 'duplicate myunit' error, got: {:?}",
+        "expected a 'duplicate thou' error, got: {:?}",
         errors
     );
     let dup_diag = dup_diag.unwrap();
@@ -597,7 +592,7 @@ fn compile_module_prelude_propagates_pub_structure() {
     )
     .unwrap();
 
-    let resolver = ModuleResolver::new(&dir, dir.join("stdlib"));
+    let resolver = ModuleResolver::new(&dir);
     let mut dag = ModuleDag::new();
     let result = dag.compile_module("b", &resolver);
     assert!(result.is_ok(), "expected Ok, got {:?}", result.unwrap_err());
@@ -659,7 +654,7 @@ fn compile_module_multi_import_prelude() {
     )
     .unwrap();
 
-    let resolver = ModuleResolver::new(&dir, dir.join("stdlib"));
+    let resolver = ModuleResolver::new(&dir);
     let mut dag = ModuleDag::new();
     let result = dag.compile_module("z", &resolver);
     assert!(result.is_ok(), "expected Ok, got {:?}", result.unwrap_err());
@@ -742,7 +737,7 @@ fn circular_import_error_message_deterministic() {
     )
     .unwrap();
 
-    let resolver = ModuleResolver::new(&dir, dir.join("stdlib"));
+    let resolver = ModuleResolver::new(&dir);
 
     // First compilation — DFS visits cherry, apple, banana, then detects cherry again.
     // in_progress = [cherry, apple, banana] (insertion order); message: cherry -> apple -> banana -> cherry.
@@ -834,7 +829,7 @@ fn compile_project_multi_import_prelude() {
     )
     .unwrap();
 
-    let resolver = ModuleResolver::new(&dir, dir.join("stdlib"));
+    let resolver = ModuleResolver::new(&dir);
     let result = reify_compiler::module_dag::compile_project(&dir.join("r.ri"), &resolver);
     assert!(result.is_ok(), "expected Ok, got {:?}", result.unwrap_err());
 
@@ -1045,7 +1040,7 @@ fn cycle_error_excludes_non_cycle_ancestors() {
     )
     .unwrap();
 
-    let resolver = ModuleResolver::new(&dir, dir.join("stdlib"));
+    let resolver = ModuleResolver::new(&dir);
     let mut dag = ModuleDag::new();
     let result = dag.compile_module("d", &resolver);
     assert!(
@@ -1114,7 +1109,7 @@ fn cycle_error_preserves_dfs_traversal_order() {
     )
     .unwrap();
 
-    let resolver = ModuleResolver::new(&dir, dir.join("stdlib"));
+    let resolver = ModuleResolver::new(&dir);
     let mut dag = ModuleDag::new();
     let result = dag.compile_module("zebra", &resolver);
     assert!(
@@ -1137,45 +1132,29 @@ fn cycle_error_preserves_dfs_traversal_order() {
     );
 }
 
-// ── step-7 (task-512): std.* delegation to embedded stdlib ────────────────────
+// ── step-7 (task-512): std.* comes from the embedded stdlib ───────────────────
 
-/// When stdlib_root points at a non-existent directory, compile_module for a
-/// `std.*` path must delegate to the embedded stdlib loader rather than
-/// returning an fs-resolution error.
-///
-/// Today this fails because ModuleDag::compile_module attempts resolver.resolve_import_path
-/// which returns Err when the stdlib_root directory is missing, and the error
-/// propagates without any embedded-stdlib fallback.
-///
-/// After step-8 implements the fallback, this test turns green.
+/// `compile_module` for a `std.*` path inserts the module from the embedded
+/// stdlib, under its canonical dotted key.
 #[test]
-fn std_module_import_delegates_to_embedded_stdlib_loader_when_stdlib_root_missing() {
+fn std_module_import_resolves_from_the_embedded_stdlib() {
     let _tmp = tempfile::tempdir().unwrap();
     let dir = _tmp.path().to_path_buf();
 
-    // nonexistent_stdlib intentionally does NOT exist on disk.
-    let stdlib_root = dir.join("nonexistent_stdlib");
-    assert!(
-        !stdlib_root.exists(),
-        "precondition: stdlib_root must not exist for this test"
-    );
-
-    let resolver = ModuleResolver::new(&dir, &stdlib_root);
+    let resolver = ModuleResolver::new(&dir);
     let mut dag = ModuleDag::new();
 
-    // Attempting to compile std.units must succeed via the embedded stdlib fallback.
     let result = dag.compile_module("std.units", &resolver);
     assert!(
         result.is_ok(),
-        "compile_module(\"std.units\") with missing stdlib_root should succeed via embedded fallback, \
-         but got: {:?}",
+        "compile_module(\"std.units\") should resolve from the embedded stdlib, but got: {:?}",
         result.err()
     );
 
     // The compiled module must be stored in the DAG under its canonical dotted key.
     assert!(
         dag.modules.contains_key("std.units"),
-        "dag.modules must contain \"std.units\" after successful delegation"
+        "dag.modules must contain \"std.units\""
     );
 
     // The module's path must decode to ["std", "units"].
@@ -1187,435 +1166,105 @@ fn std_module_import_delegates_to_embedded_stdlib_loader_when_stdlib_root_missin
     );
 }
 
-// ── amend:task-512: embedded stdlib fallback adds transitive deps ─────────────
+// ── stdlib-namespace η #5500: a std module brings exactly its import closure ──
 
-/// When `std.materials.mechanical` is requested via the embedded stdlib fallback
-/// (stdlib_root is missing), all modules that appear before it in the stdlib
-/// slice — i.e. its transitive compile-time deps — must also be added to
-/// `modules` and `topo_order`.
-///
-/// Without this fix, consumers that iterate `topo_order` expecting to see every
-/// transitively-imported stdlib module would only see `std.materials.mechanical`
-/// but miss `std.units` and `std.si_units` (which it was compiled against).
-#[test]
-fn std_module_fallback_adds_transitive_dependencies_to_dag() {
-    let _tmp = tempfile::tempdir().unwrap();
-    let dir = _tmp.path().to_path_buf();
-
-    // nonexistent_stdlib intentionally does NOT exist on disk.
-    let stdlib_root = dir.join("nonexistent_stdlib");
-    assert!(
-        !stdlib_root.exists(),
-        "precondition: stdlib_root must not exist for this test"
-    );
-
-    let resolver = ModuleResolver::new(&dir, &stdlib_root);
-    let mut dag = ModuleDag::new();
-
-    let result = dag.compile_module("std.materials.mechanical", &resolver);
-    assert!(
-        result.is_ok(),
-        "compile_module(\"std.materials.mechanical\") with missing stdlib_root should \
-         succeed via embedded fallback, but got: {:?}",
-        result.err()
-    );
-
-    // The directly-imported module must be in the DAG.
-    assert!(
-        dag.modules.contains_key("std.materials.mechanical"),
-        "dag.modules must contain \"std.materials.mechanical\" after delegation"
-    );
-
-    // Its declared-import closure, read from the compiled embedded stdlib, must
-    // also appear in both modules and topo_order.
+/// `target` and every embedded stdlib module reachable from it through
+/// declared imports.
+fn embedded_import_closure(target: &str) -> BTreeSet<String> {
     let stdlib = stdlib_loader::load_stdlib();
-    let mut closure: Vec<String> = Vec::new();
-    let mut pending = vec!["std.materials.mechanical".to_string()];
+    let mut closure = BTreeSet::from([target.to_string()]);
+    let mut pending = vec![target.to_string()];
     while let Some(current) = pending.pop() {
         let module = stdlib
             .iter()
             .find(|m| m.path.to_dotted() == current)
             .unwrap_or_else(|| panic!("{current} is an embedded stdlib module"));
         for import in &module.imports {
-            if !closure.contains(&import.path) {
-                closure.push(import.path.clone());
+            if closure.insert(import.path.clone()) {
                 pending.push(import.path.clone());
             }
         }
     }
-    assert!(
-        !closure.is_empty(),
-        "std.materials.mechanical declares at least one stdlib import"
-    );
-    for dep in &closure {
-        assert!(
-            dag.modules.contains_key(dep.as_str()),
-            "dag.modules must contain transitive dep \"{}\" after delegating \
-             embedded stdlib for std.materials.mechanical",
-            dep
-        );
-        assert!(
-            dag.topo_order.contains(dep),
-            "topo_order must contain transitive dep \"{}\"",
-            dep
-        );
-    }
-    // The requested module itself must also be in topo_order.
-    assert!(
-        dag.topo_order
-            .contains(&"std.materials.mechanical".to_string()),
-        "topo_order must contain \"std.materials.mechanical\""
-    );
+    closure
 }
 
-// ── step-1 (task-2073): partial stdlib overlay is detected and errors ─────────
-
-/// Verifies that mixing filesystem and embedded stdlib sources within a single
-/// `ModuleDag` instance produces a clear diagnostic instead of silently mixing
-/// incompatible stdlib versions.
-///
-/// Setup: stdlib dir contains `units.ri` (so `std.units` resolves via filesystem)
-/// but does NOT contain `materials_mechanical.ri` (so `std.materials.mechanical`
-/// would previously fall back to the embedded stdlib silently).
-///
-/// After the all-or-nothing fix:
-/// - `compile_module("std.units")` must succeed (filesystem mode committed).
-/// - `compile_module("std.materials.mechanical")` must fail with a diagnostic
-///   that (a) mentions "std.materials.mechanical", (b) contains "overlay" or
-///   "partial", and (c) references "filesystem" or "embedded".
-///
-/// This test FAILS today because the current code silently falls back to the
-/// embedded stdlib for std.materials.mechanical (no overlay check).
-#[test]
-fn partial_stdlib_overlay_errors_when_fs_missing_later_module() {
-    let _tmp = tempfile::tempdir().unwrap();
-    let dir = _tmp.path().to_path_buf();
-
-    // Create a partial stdlib dir: units.ri present, materials_mechanical.ri absent.
-    // Use the real stdlib content so the compile is robust against semantic changes.
-    let stdlib_dir = dir.join("stdlib");
-    fs::create_dir_all(&stdlib_dir).unwrap();
-    fs::write(
-        stdlib_dir.join("units.ri"),
-        include_str!("../../stdlib/units.ri"),
-    )
-    .unwrap();
-    // materials_mechanical.ri intentionally NOT written.
-
-    let resolver = ModuleResolver::new(&dir, &stdlib_dir);
-    let mut dag = ModuleDag::new();
-
-    // First std.* import resolves via filesystem → commits to FileSystem mode.
-    let result_units = dag.compile_module("std.units", &resolver);
-    assert!(
-        result_units.is_ok(),
-        "compile_module(\"std.units\") should succeed via filesystem, got: {:?}",
-        result_units.err()
-    );
-
-    // Second std.* import is not on the filesystem → partial overlay → must error.
-    let result_mech = dag.compile_module("std.materials.mechanical", &resolver);
-    assert!(
-        result_mech.is_err(),
-        "compile_module(\"std.materials.mechanical\") should fail because std.units was \
-         already resolved from the filesystem but materials_mechanical.ri is absent; \
-         the DAG must not silently mix sources"
-    );
-
-    let errors = result_mech.unwrap_err();
-    let msg = errors
-        .iter()
-        .map(|d| d.message.clone())
-        .collect::<Vec<_>>()
-        .join("; ");
-
-    // (a) Must name the offending module.
-    assert!(
-        msg.contains("std.materials.mechanical"),
-        "diagnostic must mention the offending module 'std.materials.mechanical', got: {}",
-        msg
-    );
-
-    // (b) Must mention the overlay / partial mix.
-    assert!(
-        msg.to_lowercase().contains("overlay") || msg.to_lowercase().contains("partial"),
-        "diagnostic must mention 'overlay' or 'partial', got: {}",
-        msg
-    );
-
-    // (c) Must reference the stdlib source (filesystem or embedded).
-    assert!(
-        msg.to_lowercase().contains("filesystem") || msg.to_lowercase().contains("embedded"),
-        "diagnostic must reference 'filesystem' or 'embedded', got: {}",
-        msg
-    );
-}
-
-// ── amend (task-2073): reverse-direction overlay — embedded-first, then fs ───
-
-/// Companion to `partial_stdlib_overlay_errors_when_fs_missing_later_module`.
-/// That test checks the FileSystem-first → Embedded-miss path. This test checks
-/// the Embedded-first → FileSystem-hit path: the `Ok(path) if is_std_path` arm
-/// when `stdlib_mode == Some(Embedded)`.
-///
-/// Setup: stdlib dir contains `materials_mechanical.ri` but NOT `units.ri`.
-/// - `compile_module("std.units")` → fs lookup fails → found in embedded stdlib →
-///   commits Embedded mode → Ok.
-/// - `compile_module("std.materials.mechanical")` → fs lookup succeeds →
-///   `stdlib_mode == Some(Embedded)` → partial stdlib overlay error.
-///
-/// The diagnostic must (a) mention "std.materials.mechanical", (b) contain
-/// "overlay" or "partial", and (c) reference "filesystem" or "embedded".
-#[test]
-fn partial_stdlib_overlay_errors_when_embedded_first_then_fs() {
-    let _tmp = tempfile::tempdir().unwrap();
-    let dir = _tmp.path().to_path_buf();
-
-    // Create a partial stdlib dir: tolerancing.ri present, units.ri absent.
-    // The resolver maps `std.tolerancing` → `stdlib_dir/tolerancing.ri` (simple path,
-    // no subdirectory) and `std.units` → `stdlib_dir/units.ri` (also simple).
-    // Only tolerancing.ri is written — units.ri is absent so std.units must fall back
-    // to the embedded stdlib.
-    let stdlib_dir = dir.join("stdlib");
-    fs::create_dir_all(&stdlib_dir).unwrap();
-    fs::write(
-        stdlib_dir.join("tolerancing.ri"),
-        include_str!("../../stdlib/tolerancing.ri"),
-    )
-    .unwrap();
-    // units.ri intentionally NOT written — std.units must fall back to embedded.
-
-    let resolver = ModuleResolver::new(&dir, &stdlib_dir);
-    let mut dag = ModuleDag::new();
-
-    // First std.* import: fs fails for std.units → falls back to embedded → commits Embedded.
-    let result_units = dag.compile_module("std.units", &resolver);
-    assert!(
-        result_units.is_ok(),
-        "compile_module(\"std.units\") should succeed via embedded stdlib, got: {:?}",
-        result_units.err()
-    );
-
-    // Second std.* import: fs succeeds for std.tolerancing (tolerancing.ri is present) but
-    // stdlib_mode is Embedded → partial overlay → must error.
-    let result_tol = dag.compile_module("std.tolerancing", &resolver);
-    assert!(
-        result_tol.is_err(),
-        "compile_module(\"std.tolerancing\") should fail because std.units was already \
-         resolved from the embedded stdlib but tolerancing.ri exists on the filesystem; \
-         the DAG must not silently mix sources"
-    );
-
-    let errors = result_tol.unwrap_err();
-    let msg = errors
-        .iter()
-        .map(|d| d.message.clone())
-        .collect::<Vec<_>>()
-        .join("; ");
-
-    // (a) Must name the offending module.
-    assert!(
-        msg.contains("std.tolerancing"),
-        "diagnostic must mention the offending module 'std.tolerancing', got: {}",
-        msg
-    );
-
-    // (b) Must mention the overlay / partial mix.
-    assert!(
-        msg.to_lowercase().contains("overlay") || msg.to_lowercase().contains("partial"),
-        "diagnostic must mention 'overlay' or 'partial', got: {}",
-        msg
-    );
-
-    // (c) Must reference the stdlib source (filesystem or embedded).
-    assert!(
-        msg.to_lowercase().contains("filesystem") || msg.to_lowercase().contains("embedded"),
-        "diagnostic must reference 'filesystem' or 'embedded', got: {}",
-        msg
-    );
-}
-
-// ── step-1 (task-2076): transitive-embedded overlay via deferred FileSystem commit ──
-
-/// Regression guard for the deferred-commit overlay escape bug in `compile_module`.
-///
-/// Background: when the outer `compile_module("std.foo", &resolver)` finds `foo.ri`
-/// on the filesystem it defers setting `stdlib_mode = Some(FileSystem)` until after
-/// successful compilation. During compilation it recurses into `import std.units`;
-/// since `units.ri` is absent from `stdlib_dir`, that inner call falls back to the
-/// embedded stdlib and commits `stdlib_mode = Some(Embedded)`. When control returns
-/// to the outer call, the deferred `if commit_fs_mode { self.stdlib_mode =
-/// Some(FileSystem); }` unconditionally overwrites `Some(Embedded)` — exactly the
-/// partial-overlay scenario the all-or-nothing invariant is meant to reject.
-///
-/// Setup: stdlib_dir contains `foo.ri` (imports std.units) but NOT `units.ri`.
-/// - `compile_module("std.foo")` → fs succeeds for foo.ri → defers FileSystem commit.
-/// - Recursion into `compile_module("std.units")` → fs fails → embedded fallback →
-///   commits `stdlib_mode = Embedded`.
-/// - On return, deferred commit tries to overwrite Embedded with FileSystem.
-/// - Fixed code must detect the mismatch and return an overlay error.
-///
-/// Before the fix, this test would have failed: the deferred write silently
-/// overwrote `Some(Embedded)` and `compile_module` returned `Ok`. The guarded
-/// write now correctly returns `Err`.
-#[test]
-fn partial_stdlib_overlay_errors_when_outer_fs_and_inner_embedded() {
-    let _tmp = tempfile::tempdir().unwrap();
-    let dir = _tmp.path().to_path_buf();
-
-    // Create a partial stdlib dir: foo.ri present (imports std.units), units.ri absent.
-    let stdlib_dir = dir.join("stdlib");
-    fs::create_dir_all(&stdlib_dir).unwrap();
-    fs::write(
-        stdlib_dir.join("foo.ri"),
-        "import std.units\npub structure Foo { param v: Length = 1mm }",
-    )
-    .unwrap();
-    // units.ri intentionally NOT written — std.units must fall back to embedded stdlib.
-
-    let resolver = ModuleResolver::new(&dir, &stdlib_dir);
-    let mut dag = ModuleDag::new();
-
-    // std.foo is found on the filesystem (foo.ri present) but its transitive import
-    // std.units falls back to embedded. This is the partial-overlay scenario.
-    let result = dag.compile_module("std.foo", &resolver);
-    assert!(
-        result.is_err(),
-        "compile_module(\"std.foo\") should fail because foo.ri resolved from the filesystem \
-         but its transitive std.units import was served from the embedded stdlib; \
-         the DAG must not silently mix sources, got: {:?}",
-        result
-    );
-
-    let errors = result.unwrap_err();
-    let msg = errors
-        .iter()
-        .map(|d| d.message.clone())
-        .collect::<Vec<_>>()
-        .join("; ");
-
-    // (a) Must mention the overlay / partial mix.
-    assert!(
-        msg.to_lowercase().contains("overlay") || msg.to_lowercase().contains("partial"),
-        "diagnostic must mention 'overlay' or 'partial', got: {}",
-        msg
-    );
-
-    // (b) Must reference the stdlib source (filesystem or embedded).
-    assert!(
-        msg.to_lowercase().contains("filesystem") || msg.to_lowercase().contains("embedded"),
-        "diagnostic must reference 'filesystem' or 'embedded', got: {}",
-        msg
-    );
-
-    // (c) Must name the offending module (mirrors sibling test assertion shape).
-    assert!(
-        msg.contains("std.foo"),
-        "diagnostic must name the offending module 'std.foo', got: {}",
-        msg
-    );
-
-    // (d) Must contain the structural kind marker that only the deferred-commit branch
-    // emits, tying this regression test to the specific bug path it guards rather than
-    // the sibling entry-guard diagnostic (which emits '(fs-over-embedded/entry)').
-    assert!(
-        msg.contains("(fs-over-embedded/transitive)"),
-        "diagnostic must contain the structural kind marker '(fs-over-embedded/transitive)' \
-         to distinguish the deferred-commit branch from the entry-guard branch, got: {}",
-        msg
-    );
-}
-
-// ── step-3 (task-2073): sequential embedded fallbacks don't duplicate in topo_order ──
-
-/// Regression guard for the backward-walk short-circuit in the embedded stdlib
-/// fallback. Calls `compile_module` twice with overlapping prefix requirements,
-/// using a nonexistent `stdlib_root` so ALL `std.*` compilation goes through the
-/// embedded fallback path:
-///
-/// 1. First target is `stdlib[2]` — inserts the contiguous head `stdlib[0..=2]`.
-/// 2. Second target is `stdlib[len-1]` — inserts the remaining suffix
-///    `stdlib[3..=len-1]`.
-///
-/// Together the two calls cover `stdlib[0..len]` with disjoint but contiguous
-/// prefix requests. After both calls `dag.topo_order` must equal the dotted
-/// paths of `load_stdlib()` in order, with no duplicates and no gaps.
-///
-/// This test passes under the OLD forward-walk-with-contains_key guard too;
-/// it is a pinning test that will fail if the backward-walk short-circuit
-/// in module_dag.rs has an off-by-one bug (e.g., skips the boundary module
-/// or inserts already-present modules a second time).
-#[test]
-fn sequential_embedded_fallback_no_duplicates_in_topo_order() {
-    use std::collections::HashSet;
-
+/// Every module of `dag_topo` comes after each of its declared imports.
+#[track_caller]
+fn assert_dependency_order(dag_topo: &[String]) {
     let stdlib = stdlib_loader::load_stdlib();
-    assert!(
-        stdlib.len() >= 4,
-        "this test needs at least 4 stdlib modules so the second compile_module call \
-         actually inserts a non-empty suffix (stdlib[3..=len-1]); got {}",
-        stdlib.len()
-    );
-    let expected_paths: Vec<String> = stdlib.iter().map(|m| m.path.0.join(".")).collect();
+    for (position, key) in dag_topo.iter().enumerate() {
+        let module = stdlib
+            .iter()
+            .find(|m| m.path.to_dotted() == *key)
+            .unwrap_or_else(|| panic!("{key} is an embedded stdlib module"));
+        for import in &module.imports {
+            let import_position = dag_topo.iter().position(|k| *k == import.path);
+            assert!(
+                import_position.is_some_and(|p| p < position),
+                "{key} must come after its import {}, got {dag_topo:?}",
+                import.path
+            );
+        }
+    }
+}
 
-    let _tmp = tempfile::tempdir().unwrap();
-    let dir = _tmp.path().to_path_buf();
-
-    // Missing stdlib_root so ALL std.* falls back to embedded.
-    let stdlib_root = dir.join("nonexistent_stdlib");
-    assert!(
-        !stdlib_root.exists(),
-        "precondition: stdlib_root must not exist for this test"
-    );
-
-    let resolver = ModuleResolver::new(&dir, &stdlib_root);
-    let mut dag = ModuleDag::new();
-
-    // Two disjoint-prefix calls: first covers stdlib[0..=2], second covers the rest.
-    let first_target = &expected_paths[2];
-    let second_target = &expected_paths[stdlib.len() - 1];
-
-    let result_first = dag.compile_module(first_target, &resolver);
-    assert!(
-        result_first.is_ok(),
-        "first compile_module('{}') should succeed, got: {:?}",
-        first_target,
-        result_first.err()
-    );
-
-    let result_second = dag.compile_module(second_target, &resolver);
-    assert!(
-        result_second.is_ok(),
-        "second compile_module('{}') should succeed, got: {:?}",
-        second_target,
-        result_second.err()
-    );
-
-    // (a) topo_order must match the full stdlib prefix in order (no duplicates, no gaps).
-    assert_eq!(
-        dag.topo_order, expected_paths,
-        "topo_order must match stdlib prefix in order (no duplicates, no gaps); \
-         got: {:?}, expected: {:?}",
-        dag.topo_order, expected_paths
-    );
-
-    // (b) Defense-in-depth: no duplicates in topo_order.
-    let unique: HashSet<&String> = dag.topo_order.iter().collect();
+#[track_caller]
+fn assert_no_duplicates(dag_topo: &[String]) {
+    let unique: BTreeSet<&String> = dag_topo.iter().collect();
     assert_eq!(
         unique.len(),
-        dag.topo_order.len(),
-        "topo_order must not contain duplicates, got: {:?}",
-        dag.topo_order
+        dag_topo.len(),
+        "each module once, got {dag_topo:?}"
     );
+}
 
-    // (c) modules map must have the same number of entries as the stdlib prefix.
-    assert_eq!(
-        dag.modules.len(),
-        expected_paths.len(),
-        "dag.modules must have {} entries, got {}",
-        expected_paths.len(),
-        dag.modules.len()
-    );
+#[test]
+fn following_a_std_module_inserts_exactly_its_import_closure() {
+    let _tmp = tempfile::tempdir().unwrap();
+    let dir = _tmp.path().to_path_buf();
+    let resolver = ModuleResolver::new(&dir);
+
+    for target in ["std.units", "std.materials.mechanical"] {
+        let mut dag = ModuleDag::new();
+        dag.compile_module(target, &resolver)
+            .unwrap_or_else(|diags| panic!("{target} is an embedded module: {diags:?}"));
+
+        let closure = embedded_import_closure(target);
+        let inserted: BTreeSet<String> = dag.topo_order.iter().cloned().collect();
+        assert_eq!(
+            inserted, closure,
+            "{target}: topo_order is its import closure"
+        );
+        assert_no_duplicates(&dag.topo_order);
+        assert_dependency_order(&dag.topo_order);
+        assert_eq!(
+            dag.modules.len(),
+            closure.len(),
+            "{target}: modules holds its import closure"
+        );
+    }
+}
+
+#[test]
+fn following_overlapping_std_modules_inserts_each_module_once_in_dependency_order() {
+    let _tmp = tempfile::tempdir().unwrap();
+    let dir = _tmp.path().to_path_buf();
+    let resolver = ModuleResolver::new(&dir);
+
+    let mut dag = ModuleDag::new();
+    for target in ["std.materials.mechanical", "std.prelude"] {
+        dag.compile_module(target, &resolver)
+            .unwrap_or_else(|diags| panic!("{target} is an embedded module: {diags:?}"));
+    }
+
+    let union: BTreeSet<String> = embedded_import_closure("std.materials.mechanical")
+        .union(&embedded_import_closure("std.prelude"))
+        .cloned()
+        .collect();
+    let inserted: BTreeSet<String> = dag.topo_order.iter().cloned().collect();
+    assert_eq!(inserted, union, "topo_order is the union of both closures");
+    assert_no_duplicates(&dag.topo_order);
+    assert_dependency_order(&dag.topo_order);
 }
 
 // ── task-3268: compile_project_with_entry_source overload ────────────────────
@@ -1642,7 +1291,7 @@ fn compile_project_with_entry_source_dirty_entry_with_disk_import() {
     .unwrap();
 
     let entry_source = "import dep.Helper\nstructure Top {\n    sub h = Helper(d: 5mm)\n}";
-    let resolver = ModuleResolver::new(&dir, dir.join("stdlib"));
+    let resolver = ModuleResolver::new(&dir);
     let result = reify_compiler::module_dag::compile_project_with_entry_source(
         &dir.join("entry.ri"),
         entry_source,
@@ -1697,7 +1346,7 @@ fn compile_project_with_entry_source_uses_in_memory_source_not_disk() {
     // In-memory variant: valid source that defines TopMem instead of Top.
     let in_memory = "import dep.Helper\nstructure TopMem { sub h = Helper(d: 10mm) }";
 
-    let resolver = ModuleResolver::new(&dir, dir.join("stdlib"));
+    let resolver = ModuleResolver::new(&dir);
     let result = reify_compiler::module_dag::compile_project_with_entry_source(
         &dir.join("entry.ri"),
         in_memory,
@@ -1748,7 +1397,7 @@ fn compile_project_with_entry_source_parity_with_compile_project_when_source_mat
     fs::write(dir.join("dep.ri"), dep_source).unwrap();
     fs::write(dir.join("entry.ri"), entry_source).unwrap();
 
-    let resolver = ModuleResolver::new(&dir, dir.join("stdlib"));
+    let resolver = ModuleResolver::new(&dir);
 
     let disk_result = reify_compiler::module_dag::compile_project(&dir.join("entry.ri"), &resolver);
     let mem_result = reify_compiler::module_dag::compile_project_with_entry_source(
@@ -1851,7 +1500,7 @@ fn compile_project_with_entry_source_returns_parse_errors_for_invalid_entry_sour
 
     // entry.ri is deliberately NOT written to disk — the parse error must come
     // from the in-memory source string, not from any disk file.
-    let resolver = ModuleResolver::new(&dir, dir.join("stdlib"));
+    let resolver = ModuleResolver::new(&dir);
     let result = reify_compiler::module_dag::compile_project_with_entry_source(
         &dir.join("entry.ri"),
         "structure {",
@@ -1882,7 +1531,7 @@ fn compile_project_with_entry_source_returns_parse_errors_for_invalid_entry_sour
 fn entry_source_diagnostics(entry_source: &str) -> Vec<reify_core::Diagnostic> {
     let _tmp = tempfile::tempdir().unwrap();
     let dir = _tmp.path().to_path_buf();
-    let resolver = ModuleResolver::new(&dir, dir.join("stdlib"));
+    let resolver = ModuleResolver::new(&dir);
     let result = reify_compiler::module_dag::compile_project_with_entry_source(
         &dir.join("main.ri"),
         entry_source,
@@ -1969,7 +1618,7 @@ fn dag_dep_diagnostics(dep_source: &str) -> Vec<reify_core::Diagnostic> {
     .unwrap();
     fs::write(dir.join("dep.ri"), dep_source).unwrap();
 
-    let resolver = ModuleResolver::new(&dir, dir.join("stdlib"));
+    let resolver = ModuleResolver::new(&dir);
     let mut dag = ModuleDag::new();
     dag.compile_module("a", &resolver)
         .expect("compile_module should succeed for diagnostic check");
@@ -2037,45 +1686,96 @@ fn dag_absent_module_decl_emits_warning() {
     );
 }
 
-// ── task 5499 (stdlib-namespace ζ, NS-V3): std modules get the module-path check ──
+// ── stdlib-namespace η #5500: std.* through the embedded mount ────────────────
 
-/// The diagnostics `compile_project` attaches to the filesystem std module
-/// `std.units`, for a stdlib dir holding only `units.ri` with `units_source`.
-fn fs_std_units_diagnostics(units_source: &str) -> Vec<reify_core::Diagnostic> {
+/// Text no parser accepts: a std module read from disk would fail the compile.
+const UNPARSEABLE_STD_MODULE: &str = "pub structure def {{{ not reify\n";
+
+#[test]
+fn compile_project_ignores_an_on_disk_stdlib_directory() {
     let _tmp = tempfile::tempdir().unwrap();
     let dir = _tmp.path().to_path_buf();
     let stdlib_dir = dir.join("stdlib");
     fs::create_dir_all(&stdlib_dir).unwrap();
-    fs::write(stdlib_dir.join("units.ri"), units_source).unwrap();
-    fs::write(dir.join("main.ri"), "module main\nimport std.units\n").unwrap();
-
-    let modules = reify_compiler::module_dag::compile_project(
-        &dir.join("main.ri"),
-        &ModuleResolver::new(&dir, &stdlib_dir),
+    fs::write(stdlib_dir.join("units.ri"), UNPARSEABLE_STD_MODULE).unwrap();
+    fs::write(
+        dir.join("main.ri"),
+        "module main\nimport std.units\nstructure def S {\n    param w : Length = 2m\n}\n",
     )
-    .expect("compile_project returns Ok with per-module diagnostics");
-    modules
-        .into_iter()
-        .find(|m| m.path.to_dotted() == "std.units")
-        .expect("std.units is compiled from the filesystem stdlib")
-        .diagnostics
-}
+    .unwrap();
 
-#[test]
-fn a_filesystem_std_module_with_the_wrong_module_path_is_diagnosed() {
-    let wrong = fs_std_units_diagnostics("module std.wrong\npub unit myunit : Length = 1.0\n");
-    assert!(
-        wrong.iter().any(|d| d.severity == Severity::Error
-            && d.message.contains("E_MODULE_PATH_MISMATCH")
-            && d.message.contains("std.units")),
-        "a std module declaring the wrong path must get E_MODULE_PATH_MISMATCH naming \
-         std.units, got: {wrong:?}"
+    let resolver = ModuleResolver::new(&dir);
+    let modules = reify_compiler::module_dag::compile_project(&dir.join("main.ri"), &resolver)
+        .unwrap_or_else(|diags| {
+            panic!("std.units comes from the embedded stdlib, never the disk: {diags:#?}")
+        });
+
+    let compiled_units = modules
+        .iter()
+        .find(|m| m.path.to_dotted() == "std.units")
+        .expect("compile_project returns the followed std.units");
+    let embedded_units = stdlib_loader::load_stdlib()
+        .iter()
+        .find(|m| m.path.to_dotted() == "std.units")
+        .expect("the embedded stdlib has std.units");
+    assert_eq!(
+        compiled_units.content_hash, embedded_units.content_hash,
+        "the followed std.units is the embedded module"
     );
 
-    let right = fs_std_units_diagnostics("module std.units\npub unit myunit : Length = 1.0\n");
+    let stdlib_dir_text = stdlib_dir.display().to_string();
+    for d in modules.iter().flat_map(|m| &m.diagnostics) {
+        assert!(
+            !d.message.contains("units.ri") && !d.message.contains(&stdlib_dir_text),
+            "no diagnostic may name the on-disk stdlib: {d:?}"
+        );
+    }
+}
+
+/// The Project regime (`ModuleDag::new`, under `compile_project*`) and the
+/// Program regime (`compile_program`) each report an unknown std path as one
+/// coded [`DiagnosticCode::UnknownStdModule`] Error naming the dotted path.
+#[test]
+fn an_unknown_std_path_is_the_coded_unknown_std_module_error_in_every_regime() {
+    let _tmp = tempfile::tempdir().unwrap();
+    let dir = _tmp.path().to_path_buf();
+    let resolver = ModuleResolver::new(&dir);
+
+    let mut dag = ModuleDag::new();
+    let project_diags = dag
+        .compile_module("std.nonexistent", &resolver)
+        .expect_err("the embedded stdlib has no std.nonexistent");
+    assert_eq!(
+        project_diags.len(),
+        1,
+        "Project regime: exactly one diagnostic, got {project_diags:#?}"
+    );
+    assert_one_unknown_std_module_error(&project_diags, "Project");
+
+    let program = compile_program(
+        &dir.join("main.ri"),
+        "module main\nimport std.nonexistent\n",
+        &resolver,
+        &CfgSet::default(),
+        &MockConstraintChecker::new().with_default(Satisfaction::Indeterminate),
+    );
+    assert_one_unknown_std_module_error(&program.entry().diagnostics, "Program");
+}
+
+fn assert_one_unknown_std_module_error(diags: &[Diagnostic], regime: &str) {
+    let unknown: Vec<&Diagnostic> = diags
+        .iter()
+        .filter(|d| d.code == Some(DiagnosticCode::UnknownStdModule))
+        .collect();
+    assert_eq!(
+        unknown.len(),
+        1,
+        "{regime} regime: exactly one UnknownStdModule diagnostic, got {diags:#?}"
+    );
+    let d = unknown[0];
+    assert_eq!(d.severity, Severity::Error, "{regime} regime: got {d:?}");
     assert!(
-        !right.iter().any(|d| d.message.contains("E_MODULE_PATH_MISMATCH")
-            || d.message.contains("W_MODULE_DECL_MISSING")),
-        "a std module declaring its own path gets no module-path diagnostic, got: {right:?}"
+        d.message.contains("std.nonexistent"),
+        "{regime} regime: got {d:?}"
     );
 }

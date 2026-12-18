@@ -424,11 +424,6 @@ fn local_features_classify_their_one_solid_result_as_solid() {
             radius: small.clone(),
         },
     );
-    let plane_face = t.input("neutral plane face", square_face_op());
-    let neutral_plane = t.input(
-        "neutral plane on the box base",
-        translate(plane_face, 0.0, 0.0, -0.005),
-    );
 
     let rows = [
         (
@@ -494,7 +489,8 @@ fn local_features_classify_their_one_solid_result_as_solid() {
                 target: i.solid,
                 faces: vec![face],
                 angle: Value::angle(0.1),
-                plane: neutral_plane,
+                plane_origin: [0.0, 0.0, -0.005],
+                plane_normal: [0.0, 0.0, 1.0],
             },
         ),
         (

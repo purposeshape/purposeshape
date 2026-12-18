@@ -6,15 +6,14 @@
 //! phase modules.
 
 use reify_ast::{
-    Declaration, FieldDef, FnDef, ParsedModule, TraitDecl, TypeAliasDecl, UnitDecl,
+    Declaration, FieldDef, FnDef, ParsedModule, TraitDecl, TypeAliasDecl, TypeParamDecl, UnitDecl,
 };
 use reify_core::{Diagnostic, DiagnosticCode, DiagnosticLabel, ModulePath, SourceSpan};
 
-use crate::CompiledModule;
 use crate::annotations::is_known_module_pragma;
 use crate::compile_builder::ctx::{CompilationCtx, EntityNameKind};
-use crate::type_resolution::convert_type_params;
-use crate::types::EntityKind;
+use crate::type_resolution::{ResolutionCtx, convert_type_params};
+use crate::types::{CompiledModule, EntityKind};
 
 /// Forward every entry in `parsed.errors` as an ERROR diagnostic on `ctx`.
 ///
@@ -203,6 +202,13 @@ pub(crate) struct DeclRefs<'a> {
     pub(crate) field_refs: Vec<&'a FieldDef>,
     pub(crate) unit_refs: Vec<&'a UnitDecl>,
     pub(crate) alias_refs: Vec<&'a TypeAliasDecl>,
+    /// The structure, occurrence and purpose-nested structure declarations that
+    /// define their name first, with their written type parameters: the
+    /// constructor table's local structures.
+    pub(crate) structure_ctors: Vec<(&'a str, &'a [TypeParamDecl])>,
+    /// Every enum declaration, with its written type parameters: the constructor
+    /// table's local enums.
+    pub(crate) enum_ctors: Vec<(&'a str, &'a [TypeParamDecl])>,
 }
 
 /// Single-pass scan over `parsed.declarations` that:
@@ -212,8 +218,11 @@ pub(crate) struct DeclRefs<'a> {
 ///   / `Constraint` via `ctx.seen_entity_names` (emitting a duplicate-entity
 ///   error via `ctx.diagnostics` on collision — spec §4.2.1 unified entity
 ///   namespace); a `Structure` nested in a `Purpose` reserves its name too,
-/// * and accumulates borrow-slices of `Fn`, `Trait`, `Field`, `Unit`,
-///   `TypeAlias` decls for later phases into the returned [`DeclRefs`].
+/// * accumulates borrow-slices of `Fn`, `Trait`, `Field`, `Unit`,
+///   `TypeAlias` decls for later phases into the returned [`DeclRefs`],
+/// * and collects each `Enum` and each first-defined `Structure` / `Occurrence`
+///   / purpose-nested `Structure` with its written type parameters, for the
+///   constructor table `names_phase::build_resolution_names` builds.
 ///
 /// `Import` is deliberately untouched — it is handled in the entities phase.
 pub(crate) fn collect_decl_refs<'a>(
@@ -226,6 +235,8 @@ pub(crate) fn collect_decl_refs<'a>(
         field_refs: Vec::new(),
         unit_refs: Vec::new(),
         alias_refs: Vec::new(),
+        structure_ctors: Vec::new(),
+        enum_ctors: Vec::new(),
     };
 
     for decl in &parsed.declarations {
@@ -233,6 +244,7 @@ pub(crate) fn collect_decl_refs<'a>(
         // is equivalent to "name absent" here — the span-equality branch is unreachable.
         match decl {
             Declaration::Enum(e) => {
+                refs.enum_ctors.push((&e.name, &e.type_params));
                 ctx.enum_defs.push(reify_ir::EnumDef {
                     name: e.name.clone(),
                     variants: e
@@ -245,7 +257,10 @@ pub(crate) fn collect_decl_refs<'a>(
                     // A shadow-less seed: `enums_phase::relower_enum_type_params` lowers it
                     // again under the module's local-enum shadow. Harnesses that call
                     // collect_decl_refs directly rely on this populated head.
-                    type_params: convert_type_params(&e.type_params),
+                    // Before the module's enum shadow exists (it is built
+                    // from this scan): `relower_enum_type_params` lowers
+                    // these heads again with it.
+                    type_params: convert_type_params(&e.type_params, &ResolutionCtx::empty()),
                     is_pub: e.is_pub,
                 });
             }
@@ -265,18 +280,24 @@ pub(crate) fn collect_decl_refs<'a>(
                 }
             }
             Declaration::Structure(structure) => {
-                ctx.record_or_report_duplicate(
+                if ctx.record_or_report_duplicate(
                     &structure.name,
                     structure.span,
                     EntityNameKind::Template(EntityKind::Structure),
-                );
+                ) {
+                    refs.structure_ctors
+                        .push((&structure.name, &structure.type_params));
+                }
             }
             Declaration::Occurrence(occurrence) => {
-                ctx.record_or_report_duplicate(
+                if ctx.record_or_report_duplicate(
                     &occurrence.name,
                     occurrence.span,
                     EntityNameKind::Template(EntityKind::Occurrence),
-                );
+                ) {
+                    refs.structure_ctors
+                        .push((&occurrence.name, &occurrence.type_params));
+                }
             }
             Declaration::Constraint(constraint) => {
                 // Constraints reserve names in the entity namespace (spec §4.2.1)
@@ -300,15 +321,21 @@ pub(crate) fn collect_decl_refs<'a>(
                 // rule as a top-level structure def
                 // (`DiagnosticCode::StructureDeclaredAfterFunction`).
                 for s in &p.structures {
-                    ctx.record_or_report_duplicate(
+                    if ctx.record_or_report_duplicate(
                         &s.name,
                         s.span,
                         EntityNameKind::Template(EntityKind::Structure),
-                    );
+                    ) {
+                        refs.structure_ctors.push((&s.name, &s.type_params));
+                    }
                 }
             }
-            // Import handled in pass 2
-            _ => {}
+            // Import handled in pass 2. Module, Default and Joint reserve no
+            // entity-namespace name and carry no ref this scan collects.
+            Declaration::Import(_)
+            | Declaration::Module(_)
+            | Declaration::Default(_)
+            | Declaration::Joint(_) => {}
         }
     }
 

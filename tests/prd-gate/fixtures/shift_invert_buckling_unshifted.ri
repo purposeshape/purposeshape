@@ -1,0 +1,78 @@
+// Fixture: shift-invert buckling CONTROL — the unshifted (sigma = 0) half of the
+// committed pair behind leaf γ.
+//
+// PRD: docs/prds/v0_6/shift-invert-eigensolve.md (leaf γ, task #7260 — the
+// buckling trampoline honors `BucklingOptions.sigma`). sigma is a dimensionless
+// load multiplier, so it reaches the eigensolver with no unit conversion (§7).
+//
+// PAIRED WITH: shift_invert_buckling_shifted.ri. The two MODELS are identical
+// except for the `sigma:` literal (the headers and the `module` / `structure`
+// names differ, as they must to coexist in one gate), so the ONLY thing that can
+// explain a difference in their eigenvalue pairs is the shift. ENFORCED by
+// `fixture_pair::assert_fixtures_differ_only_in`, the first assertion of the
+// e2e test named below — do not weaken it to prose.
+//
+// LIVE GUARD (cited by SYMBOL, not file:line — nothing recompiles a fixture, so
+// a line number here would drift silently): `include_str!`-embedded and asserted
+// by `shift_changes_the_buckling_mode_set_and_warns_once` in
+// crates/reify-eval-fea-tests/tests/shift_invert_buckling_e2e.rs.
+//
+// WHICH SOLVER PATH THIS EXERCISES. The trampoline meshes the column P1 with
+// nx = ny = 8 and nz = round(40 mm / 2.5 mm) = 16: 9·9·17 = 1377 nodes = 4131
+// DOFs. Its hard-wired pin-pin BCs clamp u_x, u_y on both end faces (2·81 nodes)
+// plus u_z on the origin node, 325 DOFs, so n_indep = 3806 > max(64, 2·n_modes)
+// and the solve is shift-invert LANCZOS, never the dense QZ fallback. At sigma = 0
+// it runs the symmetrised operator with W = K; the shifted half runs β's LU arm.
+// The shifted half's sigma = 1300 sits between λ = 1095.33 and 1477.24 of this
+// file's measured spectrum; its header gives the full reasoning.
+//
+// SUPPORTS ARE CURRENTLY IGNORED: the trampoline hard-wires pin-pin whatever
+// `supports` holds (#7081 owns support-driven BCs). A later BC change moves
+// these numbers, so it must re-measure this pair.
+//
+// RED BASELINE (main release binary 1b0a161961, 2026-12-10, before γ): this
+// file evaluates to lam0 = 522.2546798846204, lam1 = 773.9321486005856,
+// conv = true, exit 0, in 0.94 s.
+//
+// MEASURED WITH γ (debug `reify eval` built from the task/7260 branch,
+// 2026-12-10): lam0 = 522.2546798846204, lam1 = 773.9321486005856,
+// conv = true, exit 0, no diagnostics — bit-identical to the baseline, as a
+// sigma = 0 solve must be.
+//
+// GRAMMAR notes: `.ri` structure bodies are NEWLINE-separated with NO statement
+// terminators, and ctor args bind BY NAME (task 4522). `sigma:` sits on its own
+// line so the pair differs in exactly one model line.
+
+module shift_invert_buckling_unshifted
+
+import std.fea.multi_case
+import std.materials.fea
+import std.si_units
+import std.solver.buckling
+import std.solver.elastic
+
+structure ShiftInvertBucklingUnshifted {
+    param length : Length = 40mm
+    param width  : Length = 10mm
+    param height : Length = 10mm
+
+    let material = Steel_AISI_1045()
+    let mi = FEAMaterialInput(material: material)
+
+    let tip_load = PointLoad(point: vertex(column, "top"), force: 1000.0N)
+    let base_support = FixedSupport(target: face(column, "base"))
+    let lc = LoadCase(name: "axial", loads: [tip_load], supports: [base_support])
+
+    let opts = BucklingOptions(
+        n_modes: 2,
+        sigma: 0.0,
+        tol: 0.000000001,
+        max_iters: 500
+    )
+
+    let result = solve_buckling(mi.material, length, width, height, lc.loads, lc.supports, opts)
+    let lam0 = result.modes[0].eigenvalue
+    let lam1 = result.modes[1].eigenvalue
+    let conv = result.converged
+    let column = box(length, width, height)
+}

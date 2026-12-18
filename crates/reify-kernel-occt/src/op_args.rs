@@ -41,8 +41,8 @@ pub(crate) fn extract_f64(v: &Value) -> Result<f64, GeometryError> {
 /// boundary. Neither subsumes the other, so this one keeps working if the
 /// first is bypassed or has a hole.
 ///
-/// `OcctKernel::execute`'s 47 numeric-extraction sites split 47 = 42 + 3 + 2:
-/// the 42 LENGTH-semantic ones come here, while `HalfSpace`'s `nx`/`ny`/`nz`
+/// `OcctKernel::execute`'s 49 numeric-extraction sites split 49 = 44 + 3 + 2:
+/// the 44 LENGTH-semantic ones come here, while `HalfSpace`'s `nx`/`ny`/`nz`
 /// (dimensionless unit-normal components) and `CircularPattern.angle` /
 /// `Draft.angle` (ANGLE — PRD 3's surface) stay on the context-free
 /// [`extract_f64`], each marked at its call site with a
@@ -124,6 +124,24 @@ pub(crate) fn validate_extrude_distance(
     if distance == 0.0 {
         return Err(GeometryError::OperationFailed(format!(
             "{op_label} distance must not be zero"
+        )));
+    }
+    Ok(())
+}
+
+/// Validate a datum plane's normal: every component finite, then not
+/// zero-length ([`RUST_AXIS_MAG_SQ_MIN`]). `op_label` names the op in the
+/// message (`"mirror"`, `"draft"`).
+pub(crate) fn validate_plane_normal(normal: [f64; 3], op_label: &str) -> Result<(), GeometryError> {
+    if !normal.iter().all(|c| c.is_finite()) {
+        return Err(GeometryError::OperationFailed(format!(
+            "{op_label} plane normal must be a finite non-zero vector"
+        )));
+    }
+    let mag_sq = normal[0] * normal[0] + normal[1] * normal[1] + normal[2] * normal[2];
+    if mag_sq < RUST_AXIS_MAG_SQ_MIN {
+        return Err(GeometryError::OperationFailed(format!(
+            "{op_label} plane normal must not be zero-length"
         )));
     }
     Ok(())

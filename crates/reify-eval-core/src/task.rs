@@ -13,15 +13,16 @@ use crate::declaration::Declaration;
 use crate::declared_children::{ChildDeclarations, DeclaredChildren, RunDeclarers};
 use crate::dependence::Dependence;
 use crate::erased_kind::{Body, ErasedKind};
-use crate::index::{Declared, Index, NodeKey, Place, StateId};
-use crate::job::Product;
+use crate::index::{Declared, Index, LastAnswer, LastResult, NodeKey, Place, Reads, StateId};
+use crate::job::{Note, Product};
 use crate::key::{Chain, Key};
 use crate::mailbox::{Mailbox, Posted, Reply};
 use crate::outcome::Erased;
+use crate::previous::KeptState;
 use crate::produced::Produced;
 use crate::record::Answers;
 use crate::rerun::Transcript;
-use crate::rested_on::Recording;
+use crate::rested_on::{Read, Recording};
 
 /// What a finished body leaves for its node's answer.
 pub(crate) struct Finished {
@@ -41,6 +42,16 @@ pub(crate) struct Finished {
     pub reads: Vec<(Place, Content)>,
     /// The ancestors whose runs declared the way down to its path.
     pub run_declarers: RunDeclarers,
+    /// The state its body last kept beside its result (contract 5.7).
+    pub kept: Option<KeptState>,
+    /// Whether its body asked what it was given from last time and was
+    /// given something (contract 5.7).
+    pub used_previous: bool,
+    /// Whether its body asked for last time at all, given something or not
+    /// (contract 5.6, as ruled, esc-10573-3).
+    pub asked_last_time: bool,
+    /// Last time's answer at its path, where its run was handed it.
+    pub last: Option<LastResult>,
 }
 
 pub(crate) struct Task {
@@ -61,10 +72,21 @@ pub(crate) struct Task {
     /// declaration.
     reads: Vec<(Place, Content)>,
     run_declarers: RunDeclarers,
+    /// What last time's answer at its path read in its own state, by place,
+    /// where its run was given that answer (contract 5.7).
+    last_reads: Option<BTreeMap<Read, Content>>,
+    /// Last time's answer at its path, with the state kept beside it, where
+    /// its run was given it: held until the run finishes, so that no value
+    /// it makes can share the address of the one it was given.
+    last: Option<LastResult>,
     mailbox: Arc<Mailbox>,
     cancel: Cancel,
     /// The section the body waits on, if it waits on one.
     section: Option<u64>,
+    /// The partial result the core last took from its run: what its node
+    /// shows while the run lives, no display run taking its place, and
+    /// what a lookup joining the run is shown (contract 9, 10).
+    latest_partial: Option<Arc<Erased>>,
     /// Whether the body is queued to be polled. A ready-queue entry for a
     /// task that is not owed a poll is stale: left by a dropped task whose
     /// successor has the same key.
@@ -76,11 +98,13 @@ pub(crate) struct Task {
 }
 
 impl Task {
-    /// Starts the body of `kind` for a node `declared` so, recording what
-    /// it asks and is replied in `transcript`, if given one.
+    /// Starts the body of `kind` for a node `declared` so, given `previous`
+    /// from last time (contract 5.7), recording what it asks and is replied
+    /// in `transcript`, if given one.
     pub fn start(
         kind: &dyn ErasedKind,
         declared: Declared,
+        previous: Option<LastAnswer>,
         transcript: Option<Transcript>,
     ) -> Self {
         let Declared {
@@ -89,7 +113,9 @@ impl Task {
             read,
             run_declarers,
         } = declared;
-        let mailbox = Arc::new(Mailbox::new());
+        let last_reads = previous.as_ref().map(|last| read_contents(&last.reads));
+        let last = previous.map(|last| last.result);
+        let mailbox = Arc::new(Mailbox::new(last.as_ref().map(|last| last.given.clone())));
         let cancel = Cancel::default();
         let body = kind.start(Cx::new(Arc::clone(&mailbox), cancel.clone()));
         Self {
@@ -101,9 +127,12 @@ impl Task {
             recording: Recording::default(),
             reads: vec![(Place::OwnDeclaration, read)],
             run_declarers,
+            last_reads,
+            last,
             mailbox,
             cancel,
             section: None,
+            latest_partial: None,
             owed_poll: false,
             transcript,
             body,
@@ -185,6 +214,29 @@ impl Task {
             .poll(&mut Context::from_waker(Waker::noop()))
     }
 
+    /// The notes of progress the body made since this was last asked, in
+    /// order.
+    pub fn take_progress(&self) -> Vec<Note> {
+        self.mailbox.take_progress()
+    }
+
+    /// The partial result the body last published since this was last
+    /// asked, if any.
+    pub fn take_partial(&self) -> Option<Arc<Erased>> {
+        self.mailbox.take_partial()
+    }
+
+    /// Keeps `partial`, which the core took from its run and found of its
+    /// kind's result's type, as its run's latest.
+    pub fn published(&mut self, partial: Arc<Erased>) {
+        self.latest_partial = Some(partial);
+    }
+
+    /// The partial result the core last took from its run, if any.
+    pub fn latest_partial(&self) -> Option<&Arc<Erased>> {
+        self.latest_partial.as_ref()
+    }
+
     /// What the body asked for when it was last suspended.
     pub fn take_posted(&mut self) -> Posted {
         let posted = self.mailbox.take_posted();
@@ -226,10 +278,27 @@ impl Task {
         }
         self.dependence = self.dependence.max(answers.dependence());
         answers.record_children(&mut self.children);
+        self.note_changed(&answers);
         self.reads.extend(answers.places(own));
         self.chain
             .read(Arc::clone(answers.wanted()), answers.contents());
         self.reply(Reply::Outcomes(answers.into_outcomes()));
+    }
+
+    /// Notes for its body, where its run was given last time's answer,
+    /// whether each item of `answers`, a read in its own state, found at
+    /// the place it named a content other than last time's answer read
+    /// there (contract 5.7). An item that named no place notes nothing.
+    fn note_changed(&self, answers: &Answers) {
+        let Some(last) = &self.last_reads else {
+            return;
+        };
+        for (wanted, item) in answers.wanted().iter().zip(answers.items()) {
+            if let Some(read) = item.read {
+                let changed = last.get(read) != Some(&item.content);
+                self.mailbox.note_changed(wanted, changed);
+            }
+        }
     }
 
     pub fn begin_section(&mut self, serial: u64) {
@@ -265,7 +334,9 @@ impl Task {
 
     /// Discards the finished body, keeping what it was started with, the
     /// chain its reads took it through, the children they declared, the level of the deepest substitution its answer depended
-    /// on, whether its run opened a view and what it read.
+    /// on, whether its run opened a view, what it read, the state it kept,
+    /// whether its body asked for last time, and last time's answer at its
+    /// path, where it was given it.
     pub fn finish(self) -> Finished {
         let Self {
             declaration,
@@ -275,11 +346,15 @@ impl Task {
             recording,
             reads,
             run_declarers,
+            last,
             mailbox,
             body,
             ..
         } = self;
         let opened_view = mailbox.has_opened_view();
+        let kept = mailbox.take_kept();
+        let used_previous = mailbox.used_previous();
+        let asked_last_time = mailbox.asked_last_time();
         let _ = catch_unwind(AssertUnwindSafe(move || drop((body, mailbox))));
         Finished {
             declaration,
@@ -290,6 +365,10 @@ impl Task {
             recording,
             reads,
             run_declarers,
+            kept,
+            used_previous,
+            asked_last_time,
+            last,
         }
     }
 
@@ -299,4 +378,15 @@ impl Task {
         self.cancel.set();
         self.discard();
     }
+}
+
+/// Each place `reads` names, with the content read there.
+fn read_contents(reads: &Reads) -> BTreeMap<Read, Content> {
+    reads
+        .iter()
+        .filter_map(|(place, content)| match place {
+            Place::Read(read) => Some((read.clone(), *content)),
+            Place::OwnDeclaration => None,
+        })
+        .collect()
 }

@@ -6,11 +6,11 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use reify_eval_core::{
-    Answer, Binding, Budget, Core, Cx, Declaration, Hash128, Held, Input, InputKey, Kind, KindId,
+    Answer, Binding, Budget, Core, Cx, Declaration, Hash128, Input, InputKey, Kind, KindId,
     Outcome, Produced, Ref, RequestId, Snapshot, Turn,
 };
 
-use crate::toy::{self, BoxHandle, BoxShape, Pair, Scope, Shape, ToyKernel, Watch};
+use crate::toy::{self, BoxShape, HeldBox, Pair, Scope, Shape, ToyKernel, Watch};
 
 #[test]
 fn a_request_ended_while_its_body_s_section_runs_leaves_the_kernel_holding_nothing_after_a_drain() {
@@ -64,6 +64,10 @@ impl Kind for Witnessed {
             .await;
         Produced::Deterministic(Outcome::of(1))
     }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
+    }
 }
 
 #[test]
@@ -100,7 +104,7 @@ fn a_body_dropped_because_its_request_ended_reads_cancelled_as_it_is_dropped() {
 struct TwoBoxes;
 
 impl Kind for TwoBoxes {
-    type Out = [Held<ToyKernel, BoxHandle>; 2];
+    type Out = [HeldBox; 2];
     const ID: KindId = KindId("toy.two_boxes");
     const VERSION: u32 = 1;
 
@@ -112,6 +116,10 @@ impl Kind for TwoBoxes {
             .exclusive(|kernel: &mut ToyKernel, section| kernel.make_box(2, section))
             .await;
         Produced::Deterministic(Outcome::of([first, second]))
+    }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
     }
 }
 
@@ -249,6 +257,10 @@ impl Kind for Volume {
             Outcome::Failure(failure) => Produced::Deterministic(Outcome::Failure(failure)),
             Outcome::Absent => Produced::Deterministic(Outcome::Absent),
         }
+    }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
     }
 }
 

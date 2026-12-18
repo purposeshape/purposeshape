@@ -7,6 +7,7 @@
 #include "occt_common.h"
 
 // stdlib
+#include <algorithm>
 #include <cmath>
 #include <initializer_list>
 #include <memory>
@@ -20,9 +21,13 @@
 #include <BRepBuilderAPI_Transform.hxx>
 #include <BRepPrimAPI_MakeBox.hxx>
 #include <BRep_Builder.hxx>
+#include <BRep_CurveRepresentation.hxx>
+#include <BRep_TEdge.hxx>
 #include <BRep_Tool.hxx>
 #include <Standard_ConstructionError.hxx>
+#include <TopExp.hxx>
 #include <TopExp_Explorer.hxx>
+#include <TopTools_IndexedMapOfShape.hxx>
 #include <TopoDS.hxx>
 #include <gp_Ax1.hxx>
 #include <gp_Dir.hxx>
@@ -752,6 +757,44 @@ std::unique_ptr<OcctShape> apply_test_placement_for_test(
         auto result = std::make_unique<OcctShape>();
         result->shape = transform.Shape();
         return result;
+    });
+}
+
+ToleranceAndPcurveCensus tolerance_and_pcurve_census_for_test(const OcctShape& shape) {
+    return wrap_occt_call("tolerance_and_pcurve_census_for_test", [&]() {
+        if (shape.shape.IsNull()) {
+            throw ContractViolation("shape has null/empty topology");
+        }
+        ToleranceAndPcurveCensus census{0.0, 0.0, 0};
+
+        TopTools_IndexedMapOfShape edges;
+        TopExp::MapShapes(shape.shape, TopAbs_EDGE, edges);
+        for (int i = 1; i <= edges.Extent(); ++i) {
+            const TopoDS_Edge& edge = TopoDS::Edge(edges.FindKey(i));
+            census.max_edge_tolerance =
+                std::max(census.max_edge_tolerance, BRep_Tool::Tolerance(edge));
+            // BRep_Tool::CurveOnSurface(edge, face) cannot count these: the
+            // pcurves a boolean adds lie on the OTHER operand's faces. The
+            // filter also skips the polygons meshing appends.
+            const Handle(BRep_TEdge) tedge = Handle(BRep_TEdge)::DownCast(edge.TShape());
+            if (tedge.IsNull()) {
+                throw ContractViolation("edge TShape is not a BRep_TEdge");
+            }
+            for (const Handle(BRep_CurveRepresentation)& rep : tedge->Curves()) {
+                if (rep->IsCurveOnSurface()) {
+                    ++census.pcurve_count;
+                }
+            }
+        }
+
+        TopTools_IndexedMapOfShape vertices;
+        TopExp::MapShapes(shape.shape, TopAbs_VERTEX, vertices);
+        for (int i = 1; i <= vertices.Extent(); ++i) {
+            census.max_vertex_tolerance = std::max(
+                census.max_vertex_tolerance,
+                BRep_Tool::Tolerance(TopoDS::Vertex(vertices.FindKey(i))));
+        }
+        return census;
     });
 }
 

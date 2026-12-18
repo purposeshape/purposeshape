@@ -34,6 +34,10 @@ impl Kind for Impatient {
     async fn run(cx: &Cx) -> Produced<i64> {
         Produced::Deterministic(two_reads_at_once(cx).await)
     }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
+    }
 }
 
 #[test]
@@ -72,6 +76,10 @@ impl Kind for ImpatientHolder {
         let _fuse = Fuse;
         Produced::Deterministic(two_reads_at_once(cx).await)
     }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
+    }
 }
 
 #[test]
@@ -100,6 +108,10 @@ impl Kind for Rogue {
     async fn run(_: &Cx) -> Produced<i64> {
         pending().await
     }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
+    }
 }
 
 #[test]
@@ -125,6 +137,10 @@ impl Kind for Panicking {
     async fn run(cx: &Cx) -> Produced<i64> {
         let _ = cx.read::<i64>(&Ref::binding("0")).await;
         panic!("toy body broke")
+    }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
     }
 }
 
@@ -172,6 +188,10 @@ impl Kind for Exhausted {
 
     async fn run(_: &Cx) -> Produced<i64> {
         Produced::Outside(OutsideFailure::OutOfMemory { resource: "toy" })
+    }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
     }
 }
 

@@ -1,7 +1,5 @@
 //! Value-cell declaration construction for `param`/`let` members, shared by the structure-body pass (`entity.rs`) and the guarded-block pass (`guards.rs`).
 
-use std::collections::HashSet;
-
 use reify_core::{Diagnostic, DiagnosticLabel, SourceSpan, Type, ValueCellId};
 use reify_ir::{CompiledExpr, CompiledExprKind, CompiledFunction};
 
@@ -9,7 +7,7 @@ use crate::annotations::{
     extract_solver_hints, lower_annotations, validate_annotations, validate_solver_hint_collections,
 };
 use crate::scope::CompilationScope;
-use crate::type_resolution::{TypeAliasRegistry, resolve_type_expr_with_aliases};
+use crate::type_resolution::{ResolutionCtx, resolve_type_expr};
 use crate::types::{SolverHint, ValueCellDecl, ValueCellKind, Visibility};
 
 /// Maps a param's `is_priv` flag to the compiled cell's `Visibility`:
@@ -68,56 +66,59 @@ pub(crate) fn reject_keyed_value_position(
 }
 
 // ---------------------------------------------------------------------------
-// OptionNone fixup helpers (shared by entity.rs and guards.rs)
+// OptionNone fixup helpers (shared by every site that types a member's value)
 // ---------------------------------------------------------------------------
 
-/// Fix up a compiled default expression for a param member.
+/// Give a `none` literal the declared `Option<T>` of the member it initialises.
 ///
-/// When the expression is `none` and the declared param type is `Option<T>`,
-/// the parser produces a fallback `Option<Real>` type. This helper overrides
-/// that type with the correct `Option<T>` declared by the annotation.
+/// `none` compiles to a fallback `Option<Real>`, because the literal alone does
+/// not say what it is absent of. When `compiled` is that literal and
+/// `declared`, the member's resolved declared type, is an `Option<T>`, the
+/// expression is replaced by a `none` of that type; anything else is left
+/// alone.
+///
+/// This is the one home of that rule. The member may be a param (its default)
+/// or an annotated let (its value): [`fixup_option_none_for_param`] and
+/// [`fixup_option_none_for_let`] delegate here, and a site that already holds
+/// the resolved declared type of either kind calls this directly (the trait
+/// default injection in `conformance::checker::check_phase_inject_defaults`).
+pub(crate) fn retype_none_to_declared_option(compiled: &mut CompiledExpr, declared: &Type) {
+    if matches!(&compiled.kind, CompiledExprKind::OptionNone) && matches!(declared, Type::Option(_))
+    {
+        *compiled = CompiledExpr::option_none(declared.clone());
+    }
+}
+
+/// Fix up a compiled default expression for a param member: see
+/// [`retype_none_to_declared_option`], which owns the rule.
 ///
 /// Used in three places: top-level entity params (entity.rs), port member
 /// params (entity.rs), and guarded member params (guards.rs).
 pub(crate) fn fixup_option_none_for_param(compiled: &mut CompiledExpr, cell_type: &Type) {
-    if matches!(&compiled.kind, CompiledExprKind::OptionNone)
-        && matches!(cell_type, Type::Option(_))
-    {
-        *compiled = CompiledExpr::option_none(cell_type.clone());
-    }
+    retype_none_to_declared_option(compiled, cell_type);
 }
 
-/// Fix up a compiled value expression for a let member.
+/// Fix up a compiled value expression for a let member whose annotation is
+/// still unresolved: resolve it, then apply [`retype_none_to_declared_option`].
 ///
-/// When the expression is `none` and the let has a typed annotation like
-/// `Option<T>`, the parser produces a fallback `Option<Real>` type. This
-/// helper resolves the annotation and overrides the type with the correct
-/// `Option<T>`.
+/// The annotation is resolved only when the expression is `none`, so a let
+/// with any other value resolves nothing here and reports nothing.
 ///
 /// Used in three places: top-level entity lets (entity.rs), port member
-/// lets (entity.rs), and guarded member lets (guards.rs).
+/// lets (entity.rs), and guarded member lets (guards.rs). The conformance
+/// default injection already holds the trait let's resolved annotation, so
+/// it calls [`retype_none_to_declared_option`] directly.
 pub(crate) fn fixup_option_none_for_let(
     compiled_expr: &mut CompiledExpr,
     type_expr: Option<&reify_ast::TypeExpr>,
-    type_param_names: &HashSet<String>,
-    alias_registry: &TypeAliasRegistry,
-    structure_names: &HashSet<String>,
-    trait_names: &HashSet<String>,
+    rctx: &ResolutionCtx,
     diagnostics: &mut Vec<Diagnostic>,
 ) {
     if matches!(&compiled_expr.kind, CompiledExprKind::OptionNone)
         && let Some(te) = type_expr
-        && let Some(resolved) = resolve_type_expr_with_aliases(
-            te,
-            type_param_names,
-            alias_registry,
-            diagnostics,
-            structure_names,
-            trait_names,
-        )
-        && matches!(&resolved, Type::Option(_))
+        && let Some(resolved) = resolve_type_expr(te, rctx, diagnostics)
     {
-        *compiled_expr = CompiledExpr::option_none(resolved);
+        retype_none_to_declared_option(compiled_expr, &resolved);
     }
 }
 
@@ -207,15 +208,11 @@ pub(crate) fn build_param_value_cell_decl(
 ///
 /// A `Keyed<T>` annotation is poisoned to `Type::Error` rather than suppressed,
 /// so the cell is still minted and no Keyed value reaches the eval graph.
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn resolve_auto_let_cell_type(
     name: &str,
     type_expr: Option<&reify_ast::TypeExpr>,
     span: SourceSpan,
-    type_param_names: &HashSet<String>,
-    alias_registry: &TypeAliasRegistry,
-    structure_names: &HashSet<String>,
-    trait_names: &HashSet<String>,
+    rctx: &ResolutionCtx,
     diagnostics: &mut Vec<Diagnostic>,
 ) -> Option<Type> {
     let Some(type_expr) = type_expr else {
@@ -232,14 +229,7 @@ pub(crate) fn resolve_auto_let_cell_type(
         return None;
     };
 
-    let mut cell_type = resolve_type_expr_with_aliases(
-        type_expr,
-        type_param_names,
-        alias_registry,
-        diagnostics,
-        structure_names,
-        trait_names,
-    )?;
+    let mut cell_type = resolve_type_expr(type_expr, rctx, diagnostics)?;
 
     // Reject `Keyed<T>` in a let value position (esc-3930-295, task 3931 γ):
     // poisoned to `Type::Error` so no Keyed value cell reaches the eval graph.

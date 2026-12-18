@@ -15,11 +15,14 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 /// Severity ladder for findings emitted by any detector.
 ///
-/// Per task description ("verified phantom-done → high"; the documented
-/// false-positive guards "downgrade to low"). `Medium` is reserved for
-/// metadata-cleanliness findings such as gitignored entries in
-/// `metadata.files` (see
-/// `~/.claude/projects/-home-leo-src-reify/memory/project_steward_metadata_files_gitignore_falsepositive.md`).
+/// - `High` findings are what the `reify-audit` exit code counts
+///   (`high_severity_exit_code` in the binary).
+/// - `Medium` findings are reported and exit-neutral.
+/// - `Low` findings are advisory and exit-neutral, such as a false-positive
+///   guard's downgrade or a record of something a detector left unexamined.
+///
+/// Each detector decides a finding's severity; PTODO's mapping is in the
+/// [`ptodo`](crate::ptodo) module doc.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Severity {
     Low,
@@ -417,9 +420,10 @@ pub(crate) fn corpus_unexamined(
 
 /// Subset of Taskmaster's `tasks.json` schema needed by P5.
 ///
-/// Caller pre-loads this from fused-memory / Taskmaster (T-4 CLI will be the
-/// loader). Keeping the library decoupled from fused-memory's wire format
-/// makes the API stable and mocking trivial — see
+/// Caller pre-loads this from fused-memory; the live loader is
+/// [`FusedMemoryClient`](crate::fused_memory_client::FusedMemoryClient)
+/// (`get_task` / `get_tasks`). Keeping the library decoupled from
+/// fused-memory's wire format makes the API stable and mocking trivial — see
 /// `f-infra-design.md` §3.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TaskMetadata {
@@ -429,7 +433,7 @@ pub struct TaskMetadata {
     pub done_provenance: Option<DoneProvenance>,
     /// The task's title from Taskmaster `tasks.json`. Used by P2 to downgrade
     /// to `Severity::Low` when the title itself signals a stub/placeholder.
-    /// Populated by the T-4 CLI loader; defaulted to descriptive strings in tests.
+    /// Populated by the live loader; defaulted to descriptive strings in tests.
     pub title: String,
     /// PRD path this task was decomposed from (`/prd`-decomposed tasks carry
     /// it; pre-`/prd` legacy tasks have `None`). P1 correlates a producer's
@@ -450,7 +454,7 @@ pub struct TaskMetadata {
     pub audit_foundation: Option<bool>,
     /// Epoch-seconds timestamp of the task's done-flip. P1's grace-window
     /// math compares `ctx.now() - done_at` against the 14-day window. `None`
-    /// for non-`done` tasks (P1 skips them). The T-4 CLI converts the ISO
+    /// for non-`done` tasks (P1 skips them). The live loader converts the ISO
     /// timestamp once at the boundary. Per `f-infra-design.md` §5 P1.
     pub done_at: Option<i64>,
     /// Ids of the tasks this task depends on: the record's top-level `dependencies`.
@@ -483,11 +487,33 @@ pub struct DoneProvenance {
     pub note: Option<String>,
 }
 
+/// The pre-done landing refusal's severity posture: `Refuse` blocks at High
+/// (the armed default), `WarnOnly` emits the same refusal at Low as an
+/// advisory. Consulted by that one finding only, never by the sweep. The
+/// break-glass's operational limits: `docs/architecture-audit/f-infra-design.md`
+/// §11.1.4 and `.claude/skills/audit/references/cli-invocation.md`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PreDonePosture {
+    Refuse,
+    WarnOnly,
+}
+
+impl std::fmt::Display for PreDonePosture {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            PreDonePosture::Refuse => "refuse",
+            PreDonePosture::WarnOnly => "warn-only",
+        })
+    }
+}
+
 /// Read-only execution context threaded into each detector's `check(...)`.
 ///
-/// Its process seams are borrowed from the caller (D-1 hook path or periodic
-/// `/audit` sweep) so the crate never spawns processes itself; the run-level
-/// handles on task facts are opened once by the caller and handed over. Built
+/// Its process seams, [`GitOps`] and [`JCodemunchOps`], are borrowed from the
+/// caller (D-1 hook path or periodic `/audit` sweep); in production the git
+/// seam is [`RealGitOps`](crate::RealGitOps), which forks `git`. The run-level
+/// handles on task facts, a [`StatusSource`] and a [`RunsDb`], are opened once
+/// by the caller and moved in, so the context owns them for the run. Built
 /// only through [`AuditContext::new`] and its builders.
 pub struct AuditContext<'a> {
     project_root: PathBuf,
@@ -498,6 +524,7 @@ pub struct AuditContext<'a> {
     runs_db: RunsDb,
     target_task_id: Option<String>,
     now: i64,
+    pre_done_posture: PreDonePosture,
 }
 
 impl<'a> AuditContext<'a> {
@@ -519,6 +546,7 @@ impl<'a> AuditContext<'a> {
             runs_db: RunsDb::not_opened(),
             target_task_id: None,
             now: system_clock_epoch_seconds(),
+            pre_done_posture: PreDonePosture::Refuse,
         }
     }
 
@@ -543,6 +571,12 @@ impl<'a> AuditContext<'a> {
     /// Restricts the sweep entry points to the single task `task_id`.
     pub fn targeting(mut self, task_id: impl Into<String>) -> Self {
         self.target_task_id = Some(task_id.into());
+        self
+    }
+
+    /// The pre-done refusal's severity posture; `Refuse` unless set.
+    pub fn with_pre_done_posture(mut self, posture: PreDonePosture) -> Self {
+        self.pre_done_posture = posture;
         self
     }
 
@@ -601,6 +635,10 @@ impl<'a> AuditContext<'a> {
     /// dep-set minimal (no chrono/time) per `f-infra-design.md` §12.
     pub fn now(&self) -> i64 {
         self.now
+    }
+
+    pub fn pre_done_posture(&self) -> PreDonePosture {
+        self.pre_done_posture
     }
 
     /// Contents of tracked file `path` (root-relative), or `None` when it

@@ -1,0 +1,54 @@
+tests = '''a constraint that counts and cannot be evaluated because a root parameter has no value is left out; the unknown takes the value the rest gives, and the constraint is reported undetermined.'''
+rule = '''Q2, dialog of 2026-12-08: Leo picked "Decide from the rest". The option: "The constraint is left out of the choice, the unknown takes the value the others give, and the constraint is reported undetermined. Your 26 November text applies unchanged, so under the partial flag `build` goes ahead with that value." Shown: "`t` = 7.5 mm with the stress constraint undetermined; with `t == 5mm` in place of the bounds, 5 mm; with `minimize t` added, 3 mm". F1, 2026-12-09, shown again: "the `Bracket` with `load` missing, 7.5 mm with the stress constraint undetermined".'''
+provenance = '''solve catalogue (docs/prds/solve-on-the-core.corpus.md), `missing-root-parameter-constraint-left-out`, from sitting Q2 models P, P-forced, P-min; addendum F1 table row 1; design draft, table row 3; rulings, "By building the reference" (shown: "7.5 mm"). Turned into this file by the solve plan's leaf α (#11834). Rewritten by the solve plan's leaf α₂ (#12081).'''
+needs = ["counts", "gap-origins", "measure", "reference", "objective", "solve-report", "real-search", "default-search"]
+answer_basis = '''RULED. The 7.5 mm is the default: the midpoint of the widest unbroken stretch of values that fit, 3 mm to 12 mm, (3 + 12) / 2 = 7.5 (objectives rulings, 3a, 2026-12-14, "By what fits (Recommended)", which showed "`t >= 3mm`, `t <= 12mm`, 7.5 mm"). The stress constraint is left out at every `t`, so it ends no stretch. `Bracket.t`'s list: [GATE θ₁, point 19].'''
+note = '''Existing entry: none. Needs: the catalogue as amended on 2026-12-15 lists `solve-report` (what settled `Bracket.t` and the `check` row at `Bracket` are compared by the leaf that builds that word). The solve plan's leaf α₂ widened `Bracket.t`'s list so that the reference's finder brackets the stretch (catalogue, Last part C), and pinned what settled it; no answer is changed.'''
+options_not_picked = '''withhold. `t` has no value, with "`t` was not chosen: `load / (t * 20mm) <= 200MPa` cannot be evaluated because `load` has no value. Without it `t` would be 7.5 mm"; for the forced form "without it `t` would be 5 mm"; for the minimized form "without it `t` would be 3 mm" (sitting Q2 table).'''
+candidates_line = { holds = "partly", text = '''partly. `BracketForced.t`: yes, 4mm, 5mm. `Bracket.t`: yes, by halving [GATE θ₁, point 19]: 2mm, 3mm, 7.5mm, 12mm, 13mm; the list meets the rule (2 mm and 13 mm do not fit, every listed value between does, and the verdict changes once between 2 mm and 3 mm and once between 12 mm and 13 mm). `BracketMin.t`: no: real-valued. Illustrative: 3mm, 7.5mm, 12mm.''', roots_yes = ["Bracket", "BracketForced"] }
+
+[[candidates.unknown]]
+path = "Bracket.t"
+values = ["2mm", "3mm", "7.5mm", "12mm", "13mm"]
+by_halving = true
+
+[[candidates.unknown]]
+path = "BracketForced.t"
+values = ["4mm", "5mm"]
+
+[[candidates.unknown]]
+path = "BracketMin.t"
+values = ["3mm", "7.5mm", "12mm"]
+
+[[expect]]
+path = "Bracket.t"
+decision = { word = "decided", value = "7.5 mm", settled_by = { by = "default", stretch = { low = "3 mm", high = "12 mm" } } }
+as_written = '''7.5 mm (decided; settled by the default, stretch 3 mm to 12 mm); with the searches, within the tolerance the search states'''
+
+[[expect]]
+path = "Bracket/constraint[2]"
+verdict = "undetermined"
+
+[[expect]]
+path = "Bracket/constraint[2]"
+gap = { starts_at = ["Bracket.load"] }
+as_written = '''undetermined (cause: `load` has no value)'''
+
+[[expect]]
+path = "Bracket/summary"
+summary = { violated = 0, undetermined = 1, failed = 0 }
+
+[[expect]]
+path = "Bracket"
+check = "passes-with-partial-flag"
+as_written = '''fails; with the partial flag, passes (undetermined only because a root parameter has no value)'''
+
+[[expect]]
+path = "BracketForced.t"
+decision = { word = "decided", value = "5 mm" }
+as_written = '''5 mm (decided); with the searches, within the tolerance the search states'''
+
+[[expect]]
+path = "BracketMin.t"
+decision = { word = "decided", value = "3 mm" }
+as_written = '''3 mm (decided); with the searches, within the tolerance the search states; `build` under the flag goes ahead with it'''

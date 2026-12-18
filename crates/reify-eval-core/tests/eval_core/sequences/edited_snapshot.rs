@@ -189,7 +189,8 @@ fn parent_in<'a>(place: &ModelPath, reference: &'a Reference) -> Option<&'a Decl
 /// What an edited snapshot holds of a view-opener's `answer` where an
 /// enclosing opener took it in: a solution, absent or a failure, as a
 /// constant. None for any other value: a probe's log stays nowhere, since
-/// no generated design takes one in.
+/// no generated design takes one in; and none for an answer that is not
+/// final.
 pub fn stayed(answer: Answer<Erased>) -> Option<Declaration> {
     match answer {
         Answer::Final(Outcome::Value(value)) => {
@@ -201,7 +202,7 @@ pub fn stayed(answer: Answer<Erased>) -> Option<Declaration> {
         }
         Answer::Final(Outcome::Absent) => Some(constant_absent()),
         Answer::Final(Outcome::Failure(failure)) => Some(constant_failure(failure)),
-        Answer::Pending(_) => None,
+        Answer::Intermediate(_) | Answer::Pending { .. } => None,
     }
 }
 

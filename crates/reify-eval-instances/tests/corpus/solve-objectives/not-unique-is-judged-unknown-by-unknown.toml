@@ -1,0 +1,73 @@
+tests = '''among several equally good candidates of one part, an unknown with the same value in all of them is decided and an unknown whose value differs is not unique; a constraint that ties the two and that every best candidate satisfies does not take the decided unknown's value away.'''
+rule = '''the dialog of 2026-12-13: Leo picked "Yes: wall is 2 mm". The option: "Judged unknown by unknown: an unknown with the same value in every equally good candidate is decided, and the others are not unique, with two candidates shown. More of the design is worked out, and in the model writing the last constraint, which both candidates satisfy, does not take `wall`'s value away." Shown on `Lid`: "two candidates fit, (2, 2 mm) and (3, 2 mm), and an integer has no default; `clips` no value, not unique, 2 and 3 shown; `wall` 2 mm; "What reads wall is worked out. What reads clips is undetermined.""'''
+provenance = '''solve catalogue (docs/prds/solve-on-the-core.corpus.md), `not-unique-is-judged-unknown-by-unknown`, from rulings, 2026-12-13, "Several equally good candidates, where one unknown has the same value in all of them" (the model `Lid`); specification 2.3, "Not unique" (which names this entry). `LidUntied`, the same without the last constraint, is the plan session's control. Turned into this file by the solve plan's leaf α (#11834).'''
+needs = ["counts", "measure", "reference", "solve-report", "discrete-search", "real-search", "mixed-search"]
+answer_basis = '''RULED (`Lid`). FOLLOWS (`LidUntied`: with no link between them, `clips` and `wall` are two parts, specification 1, "Link" and "Part", and the answers are the same under either option).'''
+note = '''Existing entry: none.'''
+options_not_picked = '''"No: wall has no value" ("unknowns chosen together are answered together"): `Lid.wall` no value, the part not unique; `LidUntied` the same as picked (two parts).'''
+candidates_line = { holds = "yes", text = '''yes. `Lid.clips`, `LidUntied.clips`: 1, 2, 3, 4 (exhaustive over a range wider than the bounds); `Lid.wall`, `LidUntied.wall`: 1mm, 2mm, 3mm (2 mm is the only value meeting `wall == 2mm` exactly; with it both 2 and 3 meet `clips * wall <= 10mm`).''' }
+
+[[candidates.unknown]]
+path = "Lid.clips"
+values = ["1", "2", "3", "4"]
+
+[[candidates.unknown]]
+path = "Lid.wall"
+values = ["1mm", "2mm", "3mm"]
+
+[[candidates.unknown]]
+path = "LidUntied.clips"
+values = ["1", "2", "3", "4"]
+
+[[candidates.unknown]]
+path = "LidUntied.wall"
+values = ["1mm", "2mm", "3mm"]
+
+[[expect]]
+path = "Lid.clips"
+decision = { word = "not-unique", shown = ["2", "3"] }
+
+[[expect]]
+path = "Lid.wall"
+decision = { word = "decided", value = "2 mm" }
+as_written = '''2 mm (decided); with the searches, within the tolerance the search states'''
+
+[[expect]]
+path = "Lid/constraint[0]"
+verdict = "undetermined"
+as_written = '''undetermined (they read `clips`)'''
+
+[[expect]]
+path = "Lid/constraint[1]"
+verdict = "undetermined"
+as_written = '''undetermined (they read `clips`)'''
+
+[[expect]]
+path = "Lid/constraint[2]"
+verdict = "satisfied"
+
+[[expect]]
+path = "Lid/constraint[3]"
+verdict = "undetermined"
+as_written = '''undetermined (it reads `clips`)'''
+
+[[expect]]
+path = "LidUntied.clips"
+decision = { word = "not-unique", shown = ["2", "3"] }
+
+[[expect]]
+path = "LidUntied.wall"
+decision = { word = "decided", value = "2 mm" }
+as_written = '''2 mm (decided); with the searches, within the tolerance the search states'''
+
+[[expect]]
+path = "LidUntied/constraint[0]"
+verdict = "undetermined"
+
+[[expect]]
+path = "LidUntied/constraint[1]"
+verdict = "undetermined"
+
+[[expect]]
+path = "LidUntied/constraint[2]"
+verdict = "satisfied"

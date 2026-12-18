@@ -5,6 +5,7 @@ use reify_eval_core::{Binding, Declaration, Input, InputKey, Kind, Limit, Ref, S
 
 use super::family::{Family, Holds, Varied};
 use crate::probe;
+use crate::slow;
 use crate::toy;
 
 /// The input of `toy::ints`: one int unknown tried at each of `values` in
@@ -1059,5 +1060,34 @@ pub fn a_solve_over_its_unknown_through_a_cell_or_directly() -> Family {
         never_asked: vec![toy::member("u"), toy::member("c")],
         places: Vec::new(),
         holds: Holds::ASolve,
+    }
+}
+
+/// r, a cell over p, a slow node over the input "n", which publishes its
+/// estimate (n less a sixth of it) as a partial result before its last
+/// step on the toy kernel, so r is shown intermediate from that partial
+/// before p is final (contract 9). n and the unrelated input vary, so that
+/// a result of r filed from the partial would be found on a snapshot
+/// where a fresh computation answers r otherwise.
+pub fn a_cell_over_a_slow_node() -> Family {
+    let [members, root] = toy::root_scope(
+        "root",
+        toy::members([
+            ("p", slow::slow(toy::input("n"))),
+            ("r", toy::cell_over([toy::sibling(&["p"])])),
+        ]),
+    );
+    let n = |value: i64| Some(toy::input_of(value));
+    Family {
+        name: "a cell over a slow node",
+        fixed: vec![members, root],
+        varied: vec![
+            varied("n", vec![("420", n(420)), ("300", n(300))]),
+            unrelated(),
+        ],
+        asked: vec![toy::member("r")],
+        never_asked: vec![toy::member("p")],
+        places: Vec::new(),
+        holds: Holds::NoSolve,
     }
 }

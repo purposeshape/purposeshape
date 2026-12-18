@@ -25,21 +25,23 @@
 
 use std::collections::HashSet;
 
-use reify_core::{Diagnostic, DiagnosticCode, DiagnosticLabel, SourceSpan, Type};
+use reify_core::{
+    Diagnostic, DiagnosticCode, DiagnosticLabel, FIELD_ENTITY_PREFIX, SourceSpan, Type,
+};
 use reify_ir::{CompiledExpr, CompiledFunction, MemberKey, ReflectiveQueryKind, Value};
 
 use crate::datum_projection::{DatumProjectionResolution, datum_projection_result_type};
-use crate::expr::{
-    WILDCARD_STRUCTURE_KIND, is_declared_param, keyed_computed_index_poison,
-    keyed_missing_key_poison, make_poison_literal, port_member_is_priv,
-};
+use crate::expr::is_declared_param;
+use crate::member_access::port_member_is_priv;
 use crate::member_path::{self, MemberPathError};
+use crate::poison::{keyed_computed_index_poison, keyed_missing_key_poison, make_poison_literal};
+use crate::reserved_names::WILDCARD_STRUCTURE_KIND;
 use crate::scope::CompilationScope;
 use crate::source_unit::{ElementBinder, ElementStanding, SourceUnitNames, SourceUnitRecorder};
 use crate::source_unit_tables::{
     MissingMember, ReferenceRead, ReferenceRoot, SourceStep, StructuralQuery,
 };
-use crate::types::{GuardedDeclGroup, TopologyTemplate, ValueCellDecl};
+use crate::types::{GuardedDeclGroup, TopologyTemplate};
 
 /// Why the source-unit mode does not compile an expression as a path.
 pub(crate) enum NotAPath {
@@ -602,11 +604,16 @@ fn declared_member<'s>(
 /// Whether `name` is a binder of the unit's own expression (a lambda's, a
 /// quantifier's or a match arm's). A binder is told from a member by its
 /// id: binders are minted in an entity of their own, members in the
-/// definition's.
+/// definition's. A top-level field, minted in [`FIELD_ENTITY_PREFIX`], is no
+/// binder: [`root_target`] then looks its name up as any other, so a `let`
+/// of the braces, a subject or a member a definition declares (the sub's
+/// definition's, then the writer's) of the same name wins, and only a name
+/// none of them declares falls through to the existing compile, which reads
+/// the field.
 fn is_binder(name: &str, scope: &CompilationScope) -> bool {
     scope
         .resolve(name)
-        .is_some_and(|(id, _)| id.entity != scope.entity_name)
+        .is_some_and(|(id, _)| id.entity != scope.entity_name && id.entity != FIELD_ENTITY_PREFIX)
 }
 
 fn next_target<'s>(
@@ -716,7 +723,9 @@ fn next_target<'s>(
 /// Whether `definition` declares `member` as a parameter, guarded or not.
 fn declares_parameter(definition: &str, member: &str, scope: &CompilationScope) -> bool {
     template_of(definition, scope).is_some_and(|template| {
-        declared_cells(template).any(|cell| cell.id.member == member && is_declared_param(cell))
+        template
+            .all_value_cells()
+            .any(|cell| cell.id.member == member && is_declared_param(cell))
     })
 }
 
@@ -921,7 +930,8 @@ fn template_member_of_kind<'s>(
     member: &str,
 ) -> Option<Target<'s>> {
     match kind {
-        MemberKind::Cell => declared_cells(template)
+        MemberKind::Cell => template
+            .all_value_cells()
             .find(|cell| cell.id.member == member && !member.starts_with("__"))
             .map(|cell| Target::Cell(cell.cell_type.clone())),
         MemberKind::Cluster => template
@@ -958,15 +968,6 @@ fn template_member_of_kind<'s>(
                 port: member.to_string(),
             }),
     }
-}
-
-/// A definition's value cells, guarded ones included.
-fn declared_cells(template: &TopologyTemplate) -> impl Iterator<Item = &ValueCellDecl> {
-    let guarded = template
-        .guarded_groups
-        .iter()
-        .flat_map(|g| g.member_decls());
-    template.value_cells.iter().chain(guarded)
 }
 
 fn cluster<'s>(group: &GuardedDeclGroup) -> Target<'s> {

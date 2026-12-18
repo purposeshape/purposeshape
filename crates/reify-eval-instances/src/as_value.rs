@@ -57,10 +57,15 @@ impl Kind for AsValueKind {
     fn content(out: &CellResult) -> Option<Hash128> {
         Some(out.content())
     }
+
+    fn size(out: &CellResult) -> u64 {
+        let bytes = std::mem::size_of_val(out) + std::mem::size_of_val(out.diagnostics.as_slice());
+        u64::try_from(bytes).unwrap_or(u64::MAX)
+    }
 }
 
 /// Why the value is not made.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 enum Unmade {
     /// A parameter failed.
     Blocked,

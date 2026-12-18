@@ -37,8 +37,8 @@ GUARD="$REPO_ROOT/scripts/git-rerere-guard.sh"
 #
 # EXPORTED, not just set: the assertions below invoke `bash "$GUARD"` as a child
 # process, and the guard's own `git config` reads must be isolated too, not only
-# the fixture factories'. Same pattern as tests/infra/
-# test_harness_baseline_registration_gate.sh.
+# the fixture factories'. The pattern comes from the harness-layout baseline
+# gate's test, since retired.
 export GIT_CONFIG_GLOBAL=/dev/null
 export GIT_CONFIG_SYSTEM=/dev/null
 export GIT_CONFIG_NOSYSTEM=1

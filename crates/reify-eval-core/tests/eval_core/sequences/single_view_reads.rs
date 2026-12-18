@@ -30,13 +30,15 @@ use std::collections::{BTreeMap, BTreeSet};
 use reify_eval_core::{Kind, Step};
 
 use super::dependence::{Seeds, Trace, declaration_depended, depended};
-use super::design::{Key, ModelPath, PartType, ToyKind};
+use super::design::{Key, ModelPath, PartType, Start, ToyKind};
 use super::edited_snapshot::EditedSnapshot;
 use super::expected::Expect;
 use super::reach::Shape;
 use super::reference::{Reference, Trial};
 use crate::probe::Probe;
+use crate::slow;
 use crate::toy;
+use crate::warm;
 
 /// A read the opener made through the view: which constraint, and the
 /// place it named.
@@ -158,7 +160,7 @@ pub(crate) fn edit_artifacts(
 /// deferred.
 fn openers(trial: &Trial, opener: &ModelPath) -> BTreeSet<ModelPath> {
     let answered = trial.answers().filter_map(|(path, expected)| {
-        matches!(expected.node, Some(ToyKind::Probe | ToyKind::Solve)).then_some(path)
+        matches!(expected.node, Some(ToyKind::Probe | ToyKind::Solve(_))).then_some(path)
     });
     let deferred = trial.deferrals().iter().map(|deferral| &deferral.path);
     let mut openers: BTreeSet<ModelPath> = answered.chain(deferred).cloned().collect();
@@ -264,10 +266,13 @@ fn out_type_name(kind: ToyKind) -> &'static str {
         ToyKind::Shape(_) => out::<toy::Shape>(),
         ToyKind::Measure => out::<toy::Measure>(),
         ToyKind::Call => out::<toy::Call>(),
-        ToyKind::Solve => out::<toy::Solve>(),
+        ToyKind::Solve(Start::Cold) => out::<toy::Solve>(),
+        ToyKind::Solve(Start::Warm) => out::<warm::WarmSolve>(),
         ToyKind::Solved(PartType::Int) => out::<toy::Solved<i64>>(),
         ToyKind::Solved(PartType::Flag) => out::<toy::Solved<bool>>(),
         ToyKind::Probe => out::<Probe>(),
+        ToyKind::Warm => out::<warm::Warm>(),
+        ToyKind::Slow => out::<slow::Slow>(),
     }
 }
 

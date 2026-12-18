@@ -152,6 +152,10 @@ impl GeometryKernel for ErroringQueryManyKernel {
     fn tessellate(&self, _handle: GeometryHandleId, _tolerance: f64) -> Result<Mesh, TessError> {
         Err(TessError::TessellationFailed(STUB_MSG.into()))
     }
+
+    fn reset(&mut self) {}
+
+    reify_ir::no_kernel_capabilities!();
 }
 
 #[test]
@@ -221,7 +225,7 @@ impl UnstableExtractKernel {
     }
 }
 
-crate::impl_all_error_kernel!(UnstableExtractKernel, STUB_MSG, extra {
+impl reify_ir::TopologyExtraction for UnstableExtractKernel {
     fn extract_edges(
         &mut self,
         _handle: GeometryHandleId,
@@ -242,12 +246,17 @@ crate::impl_all_error_kernel!(UnstableExtractKernel, STUB_MSG, extra {
     ) -> Result<Vec<GeometryHandleId>, QueryError> {
         Ok(vec![self.next_id()])
     }
+}
+
+crate::impl_all_error_kernel!(UnstableExtractKernel, STUB_MSG, capabilities {
+    crate::serves_topology_extraction_only!();
 });
 
 #[test]
 fn core_passes_extract_determinism_on_conforming_kernel() {
-    // TestStubKernel inherits the trait default extract_*, which always
-    // returns the same Err — must not panic.
+    // TestStubKernel serves no TopologyExtraction, so every
+    // kernel_calls::extract_* answers the facade's absent-capability Err,
+    // the same one on each call — must not panic.
     super::core::assert_extract_determinism(&mut TestStubKernel::new(), GeometryHandleId(1));
 }
 
@@ -335,6 +344,10 @@ impl GeometryKernel for AcceptsDanglingOnlyAt {
             Err(TessError::TessellationFailed(STUB_MSG.into()))
         }
     }
+
+    fn reset(&mut self) {}
+
+    reify_ir::no_kernel_capabilities!();
 }
 
 #[test]
@@ -472,6 +485,10 @@ impl GeometryKernel for UnsupportedBreachAt {
             ))
         }
     }
+
+    fn reset(&mut self) {}
+
+    reify_ir::no_kernel_capabilities!();
 }
 
 /// Run the unsupported taxonomy (substr `TestStub`) on an
@@ -561,13 +578,31 @@ fn unsupported_catches_foreign_message_on_tessellate() {
 /// reports the strict `QueryError::InvalidHandle` instead of `QueryFailed`.
 struct StrictExtractVerticesStub;
 
-crate::impl_all_error_kernel!(StrictExtractVerticesStub, STUB_MSG, extra {
+impl reify_ir::TopologyExtraction for StrictExtractVerticesStub {
+    fn extract_edges(
+        &mut self,
+        _handle: GeometryHandleId,
+    ) -> Result<Vec<GeometryHandleId>, QueryError> {
+        Err(QueryError::QueryFailed(STUB_MSG.into()))
+    }
+
+    fn extract_faces(
+        &mut self,
+        _handle: GeometryHandleId,
+    ) -> Result<Vec<GeometryHandleId>, QueryError> {
+        Err(QueryError::QueryFailed(STUB_MSG.into()))
+    }
+
     fn extract_vertices(
         &mut self,
         handle: GeometryHandleId,
     ) -> Result<Vec<GeometryHandleId>, QueryError> {
         Err(QueryError::InvalidHandle(handle))
     }
+}
+
+crate::impl_all_error_kernel!(StrictExtractVerticesStub, STUB_MSG, capabilities {
+    crate::serves_topology_extraction_only!();
 });
 
 #[test]
@@ -680,6 +715,12 @@ impl GeometryKernel for TestRealKernel {
         }
     }
 
+    fn reset(&mut self) {}
+
+    crate::serves_topology_extraction_only!();
+}
+
+impl reify_ir::TopologyExtraction for TestRealKernel {
     fn extract_edges(
         &mut self,
         handle: GeometryHandleId,
@@ -769,6 +810,10 @@ impl GeometryKernel for GenericErrorOnlyAt {
             Err(TessError::InvalidHandle(handle))
         }
     }
+
+    fn reset(&mut self) {}
+
+    reify_ir::no_kernel_capabilities!();
 }
 
 #[test]

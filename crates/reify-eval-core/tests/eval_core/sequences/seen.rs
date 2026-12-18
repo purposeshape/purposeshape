@@ -40,7 +40,10 @@ pub enum Seen {
 impl Seen {
     pub fn of_answer(answer: Answer<Erased>) -> Seen {
         match answer {
-            Answer::Pending(failure) => Seen::Pending(failure),
+            Answer::Pending { failure, .. } => Seen::Pending(failure),
+            Answer::Intermediate(outcome) => {
+                panic!("no kind the generator draws emits a partial: {outcome:?}")
+            }
             Answer::Final(Outcome::Absent) => Seen::Absent,
             Answer::Final(Outcome::Failure(failure)) => Seen::Failure(failure),
             Answer::Final(Outcome::Value(value)) => Seen::of_value(&*value),

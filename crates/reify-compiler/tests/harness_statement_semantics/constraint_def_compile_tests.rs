@@ -71,17 +71,13 @@ fn sole_param<'a>(
     &def.params[0]
 }
 
-/// Create a temporary project directory with `stdlib/` pre-created.
+/// Create a temporary project directory.
 ///
 /// Returns `(TempDir, PathBuf)` — keep the `TempDir` alive for the test's
 /// duration; the `PathBuf` is a copy of `tmp.path()` for ergonomic use.
-/// The `stdlib/` subdirectory exists so that `ModuleResolver::new(&dir,
-/// dir.join("stdlib"))` is robust if the resolver ever becomes strict about
-/// `stdlib_root` existence.
 fn fresh_project_dir() -> (tempfile::TempDir, std::path::PathBuf) {
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path().to_path_buf();
-    std::fs::create_dir_all(dir.join("stdlib")).unwrap();
     (tmp, dir)
 }
 
@@ -594,7 +590,7 @@ fn cross_module_constraint_def_import() {
     )
     .unwrap();
 
-    let resolver = ModuleResolver::new(&dir, dir.join("stdlib"));
+    let resolver = ModuleResolver::new(&dir);
     let mut dag = ModuleDag::new();
     let result = dag.compile_module("b", &resolver);
 
@@ -842,7 +838,7 @@ fn cross_module_constraint_def_name_collision_emits_shadow_warning() {
     )
     .unwrap();
 
-    let resolver = ModuleResolver::new(&dir, dir.join("stdlib"));
+    let resolver = ModuleResolver::new(&dir);
     let mut dag = ModuleDag::new();
     let result = dag.compile_module("main", &resolver);
 
@@ -981,7 +977,7 @@ fn non_pub_constraint_def_not_instantiable_cross_module() {
     )
     .unwrap();
 
-    let resolver = ModuleResolver::new(&dir, dir.join("stdlib"));
+    let resolver = ModuleResolver::new(&dir);
     let mut dag = ModuleDag::new();
     let _result = dag.compile_module("b", &resolver);
 
@@ -1179,7 +1175,7 @@ fn constraint_def_with_prelude_structure_param_type_compiles_cleanly() {
     )
     .unwrap();
 
-    let resolver = ModuleResolver::new(&dir, dir.join("stdlib"));
+    let resolver = ModuleResolver::new(&dir);
     let mut dag = ModuleDag::new();
     let result = dag.compile_module("b", &resolver);
 
@@ -1260,7 +1256,7 @@ fn constraint_def_with_nonpub_prelude_structure_param_type_compiles_cleanly() {
     )
     .unwrap();
 
-    let resolver = ModuleResolver::new(&dir, dir.join("stdlib"));
+    let resolver = ModuleResolver::new(&dir);
     let mut dag = ModuleDag::new();
     let result = dag.compile_module("b", &resolver);
 
@@ -1626,11 +1622,10 @@ constraint def K {
 // the residue is the PARAMETERISED spelling, argued once on
 // `unresolved_alias_body_name` and executably locked by the two tests below.
 //
-// Both scope their assertion to the `"unknown type '"` message rather than to
-// zero errors wholesale, which leaves room for a future task to add the arity
-// diagnostic `entity.rs` already emits for the struct-param spelling ("enum
-// does not accept type arguments") and this site does not. That inconsistency
-// is real, pre-existing, and OUT OF SCOPE for task 6416.
+// Both scope their `"unknown type '"` assertion to that one message. Since
+// task 9358 α₁ the shared resolver gives this site the same coded arity
+// error every other annotation position draws for a non-generic enum or a
+// non-parametric alias given type arguments, and the first test pins it.
 
 /// A parameterised spelling of a locally-declared enum (`param g : Zq<Int>`)
 /// must not produce an "unknown type" diagnostic: `resolve_enum_type`'s
@@ -1655,6 +1650,19 @@ constraint def K {
          of the known enum `Zq`; the arg-blind `resolve_enum_type` conjunct in \
          `compile_constraint_def` is what suppresses it, got: {:?}",
         unknown
+    );
+
+    let errors = error_diags(&module.diagnostics);
+    assert_eq!(
+        errors
+            .iter()
+            .map(|d| (d.code, d.message.as_str()))
+            .collect::<Vec<_>>(),
+        vec![(
+            Some(DiagnosticCode::TypeArgArity),
+            "E_TYPE_ARG_ARITY: enum 'Zq' expects 0 type argument(s), got 1"
+        )],
+        "`Zq<Int>` is the one coded enum arity error (task 9358 α₁)"
     );
 
     let param: &CompiledConstraintParam = sole_param(&module, "K");

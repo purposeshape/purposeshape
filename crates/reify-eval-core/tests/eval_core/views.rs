@@ -77,6 +77,10 @@ impl<P: Plan> Kind for Probe<P> {
         }
         Produced::Deterministic(Outcome::of(saw))
     }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
+    }
 }
 
 /// What reading `r` as `T` through `view` gave, a value rendered by
@@ -125,6 +129,10 @@ impl Kind for Exceeds {
             Outcome::Failure(failure) => return Produced::Deterministic(Outcome::Failure(failure)),
         };
         Produced::Deterministic(Outcome::of(x > than))
+    }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
     }
 }
 
@@ -678,6 +686,10 @@ impl Kind for Peek {
             },
         )
     }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
+    }
 }
 
 /// Reads the `Peeked` at "peek" and answers what it holds.
@@ -698,6 +710,10 @@ impl Kind for Unpeek {
 
     fn content(out: &i64) -> Option<Hash128> {
         Some(out.content())
+    }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
     }
 }
 
@@ -857,6 +873,7 @@ fn a_call_under_a_view_is_dropped_once_it_declares_the_child_the_opener_s_read_w
         offset: 0,
         argument: String::from("side"),
         callee: Declaration::new(Shape::ID),
+        beside: false,
     };
     let calls = toy::Calls(vec![
         toy::site(&[1], false, 0, Declaration::new(Cell::ID)),
@@ -916,6 +933,10 @@ impl Kind for SolveThenRead {
             return Produced::Deterministic(Outcome::Failure(failure));
         }
         Produced::Deterministic(found.map_or(Outcome::Absent, |found| Outcome::of(Solution(found))))
+    }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
     }
 }
 
@@ -986,6 +1007,10 @@ impl Kind for ChildAfterView {
         let child = toy::cell(&["x0"]);
         Produced::Deterministic(cx.child::<i64>(Step::named("c"), child).await)
     }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
+    }
 }
 
 #[test]
@@ -1021,6 +1046,10 @@ impl Kind for SectionBetween {
             .await;
         assert!(!made, "the toy kernel marks nothing unasked");
         Produced::Deterministic(view.read::<i64>(&Ref::binding("y")).await.outcome)
+    }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
     }
 }
 
@@ -1132,6 +1161,10 @@ impl Kind for Or {
             Some(at) => Outcome::Failure(Failure::BlockedBy { at }),
             None => Outcome::of(holds),
         })
+    }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
     }
 }
 
@@ -1402,6 +1435,10 @@ impl Kind for DropsViewThenBuilds {
         drop(handle);
         Produced::Deterministic(Outcome::of(8_i64))
     }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
+    }
 }
 
 /// Reads the shape at "shape" through a view supposing x := 3, and answers
@@ -1420,6 +1457,10 @@ impl Kind for ReadsShapeSupposingThree {
             Outcome::Value(shape) => Produced::Deterministic(Outcome::of(shape.volume)),
             _ => Produced::Deterministic(Outcome::Absent),
         }
+    }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
     }
 }
 

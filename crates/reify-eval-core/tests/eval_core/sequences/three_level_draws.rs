@@ -107,7 +107,7 @@ impl ThreeLevelDraws {
     /// elems/[0]/pair/au; n, a cell over the probe; and elems, a collection
     /// counting n whose element is a scope over the group.
     pub fn root(&mut self, needed: &mut Vec<(Key, Val)>) {
-        let group = self.group.members_of_group(needed);
+        let group = self.group.members_of_group(needed, None);
         let element = self.input("element", declaration(group.decl), needed);
         let in_group =
             |below: Vec<Step>| declarer([step("elems"), index(0)].into_iter().chain(below));

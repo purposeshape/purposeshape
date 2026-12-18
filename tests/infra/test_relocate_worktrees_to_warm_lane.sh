@@ -399,23 +399,20 @@ assert "F9: new worktree probe resolves under <mount>" \
     bash -c '[[ "$(readlink -f "$1/.worktrees/probe")" == "$2"/* ]]' \
     _ "$F_REPO" "$F_MNT"
 
-# F10 (jq-guarded): setup-worktree-debug-port.sh against a relocated worktree
-if ! command -v jq >/dev/null 2>&1; then
-    echo "  SKIP: F10: jq not available; skipping setup-worktree-debug-port.sh check"
-else
-    # Seed a minimal .mcp.json with a reify-debug entry in the relocated worktree
-    cat > "$F_REPO/.worktrees/_merge-verify/.mcp.json" << 'MCPEOF'
-{"mcpServers":{"reify-debug":{"type":"http","url":"http://127.0.0.1:3939/mcp"}}}
+# F10: setup-worktree-debug-port.sh against a relocated worktree
+# Seed a minimal .mcp.json with a reify-debug entry in the relocated worktree,
+# and keep a copy outside it to compare against after the run.
+cat > "$F_REPO/.worktrees/_merge-verify/.mcp.json" << 'MCPEOF'
+{"mcpServers":{"reify-debug":{"type":"http","url":"http://127.0.0.1:${REIFY_DEBUG_PORT:-3939}/mcp"}}}
 MCPEOF
-    _f10_port_out="$(REIFY_DEBUG_PORT=19876 \
-        bash "$REPO_ROOT/scripts/setup-worktree-debug-port.sh" \
-        "$F_REPO/.worktrees/_merge-verify" 2>/dev/null)" || true
-    assert "F10: setup-worktree-debug-port.sh exits 0 (port printed)" \
-        bash -c '[ "$1" = "19876" ]' _ "$_f10_port_out"
-    assert "F10: .mcp.json reify-debug URL patched to port 19876" \
-        bash -c 'jq -e ".mcpServers[\"reify-debug\"].url | contains(\"19876\")" "$1" >/dev/null' \
-        _ "$F_REPO/.worktrees/_merge-verify/.mcp.json"
-fi
+cp "$F_REPO/.worktrees/_merge-verify/.mcp.json" "$F_TMP/f10-pristine.mcp.json"
+_f10_port_out="$(REIFY_DEBUG_PORT=19876 \
+    bash "$REPO_ROOT/scripts/setup-worktree-debug-port.sh" \
+    "$F_REPO/.worktrees/_merge-verify" 2>/dev/null)" || true
+assert "F10: setup-worktree-debug-port.sh exits 0 (port printed)" \
+    bash -c '[ "$1" = "19876" ]' _ "$_f10_port_out"
+assert "F10: .mcp.json is byte-identical after the run" \
+    cmp "$F_TMP/f10-pristine.mcp.json" "$F_REPO/.worktrees/_merge-verify/.mcp.json"
 
 
 # ──────────────────────────────────────────────────────────────────────────────

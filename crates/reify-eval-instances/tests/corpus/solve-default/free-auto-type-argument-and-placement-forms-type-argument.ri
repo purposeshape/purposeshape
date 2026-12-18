@@ -1,0 +1,5 @@
+trait Seal {}
+structure def NitrileSeal : Seal { param width : Length = 5mm }
+structure def GasketSeal : Seal { param thickness : Length = 2mm }
+structure def Bearing<T: Seal> { param bore_diameter : Length = 25mm }
+structure def BearingAssembly { sub bearing = Bearing<auto(free): Seal>() }

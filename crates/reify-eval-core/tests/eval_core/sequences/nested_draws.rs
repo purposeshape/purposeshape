@@ -22,17 +22,24 @@
 //! An edit may change a problem, or an offset one of the cells adds: among
 //! them the offset of the inner constraint, which only the inner solve's
 //! trials read.
+//!
+//! With warm solves on, the outer solve starts cold or from last time's
+//! solution as the warm-solve draws, a stream of their own, say
+//! (`warm_solve_draws`, leaf π); the solves met inside its trials, and the
+//! pair, stay cold.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use reify_eval_core::Step;
 
 use super::design::{
-    Bind, Decl, Inputs, Key, ModelPath, Part, Val, cell, collection, declaration, declarer, index,
-    input, int, members, named, passed, problem, scope, solve, solved_int, step,
+    Bind, Decl, Inputs, Key, ModelPath, Part, Start, Val, cell, collection, declaration, declarer,
+    index, input, int, members, named, passed, problem, scope, solve, solved_int, started_solve,
+    step,
 };
 use super::rng::XorShift64Star;
 use super::solve_draws::group_step;
+use super::warm_solve_draws::Starts;
 
 /// What the nested stream's seed is the case seed mixed with: apart from
 /// the solve group's and the sibling instances' streams.
@@ -112,12 +119,19 @@ impl NestedDraws {
 
     /// The case's nested group, as a member of the level at `at`: its step
     /// and the scope declared there. Pushes the inputs it needs to
-    /// `needed`.
-    pub fn group(&mut self, at: &ModelPath, needed: &mut Vec<(Key, Val)>) -> (Step, Decl) {
-        let group = self.members_of_group(needed);
-        let (outer, n, elems, d) = (step("solve"), step("n"), step("elems"), step("d"));
+    /// `needed`. Its outer solve starts as `starts` draws, the offsets its
+    /// trials read the inputs a revert may move; the solves met inside a
+    /// trial stay cold.
+    pub fn group(
+        &mut self,
+        at: &ModelPath,
+        needed: &mut Vec<(Key, Val)>,
+        starts: &mut Starts,
+    ) -> (Step, Decl) {
         let at_group = group_step("nest");
         let here = at.child(at_group.clone());
+        let group = self.members_of_group(needed, Some((&here, starts)));
+        let (outer, n, elems, d) = (step("solve"), step("n"), step("elems"), step("d"));
         let mut demandable = vec![
             here.child(outer),
             here.child(n),
@@ -138,8 +152,16 @@ impl NestedDraws {
     /// counting n whose elements follow the outer solve's trials; "d", a
     /// scope whose solve reads nothing of n; the cells "follow" and
     /// "defer", the outer solve's constraints; and with cycles on, at times
-    /// "pair". Pushes the inputs it needs to `needed`.
-    pub fn members_of_group(&mut self, needed: &mut Vec<(Key, Val)>) -> Group {
+    /// "pair". Given `starts` and the path the group sits at, its outer
+    /// solve starts as `starts` draws, the offsets its trials read the
+    /// inputs a revert may move; given none, it starts cold, and so do the
+    /// solves met inside its trials and the pair. Pushes the inputs it needs
+    /// to `needed`.
+    pub fn members_of_group(
+        &mut self,
+        needed: &mut Vec<(Key, Val)>,
+        starts: Option<(&ModelPath, &mut Starts)>,
+    ) -> Group {
         let (outer, n, elems, d) = (step("solve"), step("n"), step("elems"), step("d"));
         let (follow, defer) = (step("follow"), step("defer"));
         let mut group = BTreeMap::new();
@@ -159,7 +181,14 @@ impl NestedDraws {
         }
         let problem = self.problem(Candidates::Count, needed);
         let unknowns = [read(&[&n])];
-        group.insert(outer.clone(), solve(input(&problem), unknowns, constraints));
+        let start = match starts {
+            Some((here, starts)) => {
+                starts.draw([here.child(outer.clone())], [follow_offset, defer_offset])
+            }
+            None => Start::Cold,
+        };
+        let drawn = started_solve(start, input(&problem), unknowns, constraints);
+        group.insert(outer.clone(), drawn);
         group.insert(n, solved_int(read(&[&outer]), 0));
         let pair = self.cycles && self.rng.chance(1, 2);
         if pair {

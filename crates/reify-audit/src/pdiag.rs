@@ -36,20 +36,15 @@
 //! ordered pair `; … <anchor>` is what bounds, neither half of it alone, and
 //! [`probe_segment`] owns the reasoning. The probe is the bare token
 //! `.with_code(` and NOT `.with_code(DiagnosticCode::` — real sites pass a
-//! severity-dispatched variable (`crates/reify-eval/src/compute_targets/
-//! fea_diagnostics.rs:53`).
+//! severity-dispatched variable (reify-eval's `fea_diagnostic_to_core`).
 //!
 //! ## Why a bounded line window and not brace/paren matching
 //!
-//! Most sites do NOT fit on one line — multi-line `format!` wrapping is the
-//! norm — so both mechanics were run over the real corpus and diffed. The
-//! decisive result: a strict paren-depth chain scan is *wrong* on the
-//! `if {...} else {...}.with_code(code)` severity-dispatch shape, which closes
-//! its constructor paren before the chain resumes, so paren-matching declares
-//! a coded site code-less (a false RED). Every other disagreement between the
-//! two sits in a `#[cfg(test)]` body this detector excludes anyway. The counts
-//! behind that comparison are a dated snapshot in
-//! `docs/notes/diagnostic-severity-policy.md` appendix A.
+//! A strict paren-depth chain scan declares the `if {...} else
+//! {...}.with_code(code)` severity-dispatch shape code-less, because that
+//! shape closes its constructor paren before the chain resumes — a false RED.
+//! The measured comparison: `docs/notes/diagnostic-severity-policy.md`
+//! Appendix A, "Why a bounded line window rather than paren matching".
 //!
 //! ## Accepted residual imprecision
 //!
@@ -60,23 +55,15 @@
 //! the tail of the comment-mask bullet (a literal the per-line lexer cannot
 //! see whole can open a region that masks a site's own `.with_code(` line,
 //! which [`code_in_window`] then never sees, or miss one that should mask a
-//! commented-out constructor). All three are accepted rather than lexed away
-//! because none occurs in the swept corpus and one `pdiag:allow` clears any of
-//! them. (FOUR FURTHER false-RED routes were real defects and are closed
-//! rather than accepted: a nested `/* /* */ */` region reading as live code,
-//! by [`comment_mask`]'s depth counter; a `/*` or `//` inside a single-line
-//! string or char literal moving that region, by [`crate::comment_lex`]'s
-//! literal awareness; a type whose name merely ENDS in `Diagnostic` —
-//! `FeaDiagnostic::error(` — anchoring as a site, by [`anchor_positions`]' left
-//! word boundary; and a `;` inside a diagnostic MESSAGE arming the probe's
-//! bound a statement early, by [`statement_end`]'s literal skip — that last
-//! ingredient is LIVE in the corpus, so it was closed rather than listed.)
+//! commented-out constructor). One `pdiag:allow` clears any of them. How often
+//! each shape occurs in the swept corpus is a dated snapshot, not part of this
+//! contract: `docs/notes/diagnostic-severity-policy.md` Appendix A.
 //!
 //! - An anchor token inside a string literal on a code line is counted as a
-//!   site (none observed in the corpus; `pdiag:allow` escapes it). This is the
-//!   first of the three entries here that err toward a false RED. Only the
-//!   ANCHOR token is literal-blind: [`statement_end`] skips quoted `;`, and a
-//!   quoted `.with_code(` marks its site coded, which is permissive.
+//!   site; `pdiag:allow` escapes it. This is the first of the three entries
+//!   here that err toward a false RED. Only the ANCHOR token is
+//!   literal-blind: [`statement_end`] skips quoted `;`, and a quoted
+//!   `.with_code(` marks its site coded, which is permissive.
 //! - The probe's bound — the ordered pair `; … <anchor>`, [`probe_segment`] —
 //!   is coarser than the language in BOTH directions, and one of those
 //!   directions can manufacture a RED.
@@ -86,17 +73,13 @@
 //!   also separates constructor arguments, so a comma-bounded probe would
 //!   stop inside a wrapped `format!` and red the DOMINANT multi-line shape.
 //!   This is the remaining half of the hard-gate hole the `; … <anchor>` pair
-//!   closes, and unlike the false RED below it the arm shape is COMMON in the
-//!   swept corpus (`crates/reify-compiler/src/compile_builder/pre_pass.rs:111`
-//!   and `:116`, `crates/reify-compiler/src/units.rs:1830`), so the residual
-//!   is live rather than latent — it costs a verdict only where a code-less
-//!   arm sits directly above a coded one.
+//!   closes; it costs a verdict only where a code-less arm sits directly above
+//!   a coded one.
 //!   *False-RED:* an INTERLEAVED binding (`let a = ctor; let b =
 //!   ctor.with_code(c); a.with_code(c2);`) puts `b`'s anchor between `a` and
 //!   `a`'s own code, so `a` reads code-less. That is this list's second
-//!   false-RED route, and it does not occur in the swept corpus (appendix A);
-//!   `pdiag:allow` clears it, and the remedy is written down for authors in
-//!   `docs/notes/diagnostic-severity-policy.md` §3. Both halves are pinned by
+//!   false-RED route; `pdiag:allow` clears it, and the remedy is written down
+//!   for authors in `docs/notes/diagnostic-severity-policy.md` §3. Both halves are pinned by
 //!   `the_two_residuals_this_bound_owns_are_measured_not_asserted`, so a later
 //!   edit that moves either one fails a test rather than drifting this prose.
 //! - The comment mask is line-granular and keyed on each line's FIRST
@@ -113,11 +96,10 @@
 //!   permissive in every direction but ONE: [`code_in_window`] SKIPS masked
 //!   lines, so a spurious region opened on an ANCHOR line that swallows the
 //!   `.with_code(` below it censuses a genuinely coded site as code-less.
-//!   Either way is this list's third false-RED route; latent rather than live
-//!   (no swept file ends at non-zero depth, and no masked line in the corpus
-//!   carries a `.with_code(`), and `pdiag:allow` clears it.
+//!   Either way is this list's third false-RED route, and `pdiag:allow` clears
+//!   it.
 //! - A `.with_code(` sitting in a trailing `//` comment on the anchor line
-//!   itself marks the site coded. Permissive, and vanishingly rare.
+//!   itself marks the site coded. Permissive.
 //! - The `* ` block-comment-continuation form also matches a WRAPPED
 //!   ARITHMETIC continuation (`let x = a\n    * b\n    + c;`), so such a line
 //!   is masked as comment-only, so the window budget counts "non-comment
@@ -125,11 +107,11 @@
 //!   Permissive in every direction except the one the comment-mask bullet
 //!   names: a masked line consumes no window budget (widening the code probe's
 //!   reach), cannot terminate an escape scan, and hides any anchor of its own
-//!   from the census — but it hides its own `.with_code(` too. Corpus
-//!   incidence is a dated snapshot (`docs/notes/diagnostic-severity-policy.md`
-//!   appendix A) rather than a claim about the current tree; re-measure it
-//!   before re-measuring [`PDIAG_CODE_WINDOW`].
-//! - Brace counting for the `#[cfg(test)]` skip is literal-unaware: an
+//!   from the census — but it hides its own `.with_code(` too. Re-measure its
+//!   incidence (Appendix A) before re-measuring [`PDIAG_CODE_WINDOW`].
+//! - Brace counting for the `#[cfg(test)]` skip
+//!   ([`crate::source_shape::test_line_mask`] in `BraceMode::LineGranular`) is
+//!   literal-unaware: an
 //!   unbalanced `{` or `}` inside a string literal or a trailing comment can
 //!   drift the depth counter. The blast radius is bounded to where a skip
 //!   region ends, and the committed baseline is generated by this same
@@ -139,8 +121,9 @@
 //! ## Scope
 //!
 //! `crates/<name>/src/**.rs` and `gui/src-tauri/src/**.rs`, minus
-//! `SCOPE_EXCLUDE_PREFIXES`, minus any `tests/`-segment path / `tests.rs` /
-//! `*_tests.rs` file, minus `#[cfg(test)]` module bodies. INV-SF-6 governs
+//! `SCOPE_EXCLUDE_PREFIXES`, minus any test path per
+//! [`crate::source_shape::is_test_path`] (a `tests/` segment, `tests.rs`,
+//! `*_tests.rs`, …), minus `#[cfg(test)]` module bodies. INV-SF-6 governs
 //! *emitted* diagnostics; test scaffolding that fabricates a `Diagnostic` to
 //! assert on is out of scope by construction, not by exemption.
 //!
@@ -149,12 +132,12 @@
 //! A trailing `// pdiag:allow — reason` on the anchor line, or below it within
 //! the site's window, suppresses the site. Only the substring `pdiag:allow` is
 //! load-bearing — the reason prose is for humans, exactly as `ptodo:allow`
-//! treats it (`ptodo.rs::line_escaped`). The spelling is fixed by PRD §3
-//! Leg C (`docs/prds/v0_6/eradicate-silent-undef.md:153`) as a deliberate
-//! mirror of `ptodo:allow`. The archetype of a legitimate escape is
-//! `crates/reify-stdlib/src/dfm.rs:174-200`, whose severity-parameterized
-//! `{I,W,E}_DFM_*` message-prefix convention is documented as code-less by
-//! design.
+//! treats it (`ptodo.rs::line_escaped`). The spelling is fixed by
+//! `docs/prds/v0_6/eradicate-silent-undef.md` §3 Leg C as a deliberate mirror
+//! of `ptodo:allow`. The archetype of a legitimate escape is reify-stdlib's
+//! `dfm::build_volume_violation` and its sibling `*_violation` builders, whose
+//! severity-parameterized `{I,W,E}_DFM_*` message-prefix convention is
+//! documented as code-less by design.
 //!
 //! The escape is **forward-scoped and doubly bounded** — by the window, and by
 //! the next constructor. An escape sitting ABOVE a constructor does not
@@ -179,10 +162,9 @@
 //!
 //! ## Severity posture
 //!
-//! Unlike PTODO's warn-first Medium lanes, a PDIAG ratchet violation is
-//! **High** and therefore moves the process exit code (`high_severity_exit_code`
-//! in `src/bin/reify-audit.rs`) — that is the hard gate PRD §8 boundary row 8
-//! requires. Under-count and orphan-row verdicts are Medium (exit-neutral), so
+//! A PDIAG ratchet violation is **High** and therefore moves the process exit
+//! code (`high_severity_exit_code` in `src/bin/reify-audit.rs`) — that is the
+//! hard gate PRD §8 boundary row 8 requires. Under-count and orphan-row verdicts are Medium (exit-neutral), so
 //! an opportunistic fix never turns a diff RED.
 //!
 //! A High summary also names the LINE of every code-less site in the file
@@ -199,6 +181,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::comment_lex::{self, BlockDepth};
 use crate::kind::{Kind, PdiagKind};
+use crate::source_shape::{BraceMode, CodeView, CommentSyntax, TEST_OR_ANY_TEST, test_line_mask};
 use crate::{AuditContext, Finding, Severity, TrackedFiles};
 
 /// One `Diagnostic::error(...)` / `Diagnostic::warning(...)` construction site.
@@ -217,41 +200,32 @@ struct Site {
 ///
 /// `Diagnostic::info` is deliberately absent: INV-SF-6 scopes codes-mandatory
 /// to Warning/Error (see the module header). The `Diagnostic::` qualifier is
-/// part of the token, which is what makes the 37 `ErrorRef::new(..)` sites and
+/// part of the token, which is what makes `ErrorRef::new(..)` and
 /// `ErrorRef::with_code` (`crates/reify-ir/src/value.rs`) harmless.
 const ANCHOR_IDENTS: &[&str] = &["Diagnostic::error", "Diagnostic::warning"];
 
 /// The code-attachment probe — the BARE method token, deliberately not
 /// `.with_code(DiagnosticCode::`. Real sites pass a severity-dispatched
-/// variable (`crates/reify-eval/src/compute_targets/fea_diagnostics.rs:53`),
-/// and probing the enum path would miss them and manufacture a false RED.
+/// variable (reify-eval's `fea_diagnostic_to_core`), and probing the enum path
+/// would miss them and manufacture a false RED.
 const CODE_PROBE: &str = ".with_code(";
 
 /// How many NON-COMMENT lines below a constructor are searched for its
 /// `.with_code(`.
 ///
-/// Two facts fix the value, both established by measurement rather than
-/// judgement, and neither of them a claim about the tree as it stands today —
-/// the numbers behind them are a dated snapshot in
-/// `docs/notes/diagnostic-severity-policy.md` appendix A, which also carries
-/// the re-measurement recipe:
-///
-/// 1. 15 is the WIDEST constructor -> `.with_code(` gap in the corpus that
-///    resolves to the site's OWN attachment, so it covers every observed offset
-///    with ZERO headroom. That bound moves: it was 13 when this detector was
-///    written. Counting non-comment lines rather than physical ones means an
-///    interleaved doc block cannot push a real attachment out of reach.
-/// 2. Widening is NOT free. Past 15 the extra reach stops finding own-chain
-///    attachments and starts letting an UNRELATED neighbouring constructor's
-///    `.with_code(` mark a site coded — the imprecision the module header
-///    enumerates — so a wider window silently RETIRES real code-less sites from
-///    the hard gate, whole files included.
-///
-/// So the window trades hard-gate COVERAGE for headroom, and 15 is the largest
-/// value that retires nothing. The residual false-RED risk in the other
-/// direction is handled where it belongs —
-/// `docs/notes/diagnostic-severity-policy.md` §3(a) names the bound and its
-/// remedies, so an author hit by it is not left guessing.
+/// The value trades hard-gate COVERAGE for headroom. It must reach the widest
+/// gap between a constructor and its OWN `.with_code(` (counted in non-comment
+/// lines, so an interleaved doc block cannot push a real attachment out of
+/// reach). Past that, the extra reach stops finding own-chain attachments and
+/// starts letting an UNRELATED neighbouring constructor's `.with_code(` mark a
+/// site coded — the imprecision the module header enumerates — so a wider
+/// window silently RETIRES real code-less sites from the hard gate, whole files
+/// included. 15 was the largest value that retired nothing when measured; the
+/// census and the re-measurement recipe are
+/// `docs/notes/diagnostic-severity-policy.md` Appendix A, "Why
+/// `PDIAG_CODE_WINDOW` is 15". The residual false-RED risk in the other
+/// direction is handled where it belongs — that doc's §3(a) names the bound and
+/// its remedies, so an author hit by it is not left guessing.
 ///
 /// That leak is now BOUNDED: [`probe_segment`] stops the probe at the first
 /// constructor beyond a statement end. It is deliberately not
@@ -259,13 +233,13 @@ const CODE_PROBE: &str = ".with_code(";
 /// see those functions' docs.
 ///
 /// This does NOT make a wider window safe, and must not be read that way.
-/// Fact 2 above is a census taken under the UNBOUNDED probe, so it no longer
-/// describes what widening would cost; re-running appendix A's recipe under
-/// the bound is what a widening proposal needs before it means anything.
+/// Appendix A's widening census was taken under the UNBOUNDED probe, so it no
+/// longer describes what widening would cost; re-running its recipe under the
+/// bound is what a widening proposal needs before it means anything.
 const PDIAG_CODE_WINDOW: usize = 15;
 
 /// The per-site opt-out token, spelled as a deliberate mirror of PTODO's
-/// `ptodo:allow` (PRD §3 Leg C, `docs/prds/v0_6/eradicate-silent-undef.md:153`).
+/// `ptodo:allow` (`docs/prds/v0_6/eradicate-silent-undef.md` §3 Leg C).
 const PDIAG_ALLOW: &str = "pdiag:allow";
 
 /// `true` when `line` carries the per-site opt-out.
@@ -295,23 +269,21 @@ fn line_escaped(line: &str) -> bool {
 /// marks as comment hides its own `.with_code(` from the code probe, so a
 /// coded site is censused as code-less. A literal the per-line lexer cannot
 /// see whole, on an anchor line, can still reach exactly that (module header,
-/// comment-mask bullet); it is latent in the corpus today and `pdiag:allow`
-/// clears it.
+/// comment-mask bullet); `pdiag:allow` clears it.
 ///
 /// The trailing space does NOT separate a block-comment continuation from a
 /// WRAPPED MULTIPLICATION (`let x = a\n    * b\n    + c;`), which is masked
-/// too — 19 such lines exist in the swept corpus. The effect is permissive
-/// only (see the module header's residual-imprecision list); tightening it
-/// would mean tracking block-comment adjacency, which buys nothing today.
+/// too (incidence: Appendix A of `docs/notes/diagnostic-severity-policy.md`).
+/// The effect is permissive only (see the module header's residual-imprecision
+/// list); tightening it would mean tracking block-comment adjacency.
 ///
 /// The region state is a DEPTH COUNTER, not a boolean, because Rust block
 /// comments nest: in `/* outer /* inner */ still outer */` the first `*/`
 /// closes only the inner comment. A boolean cleared the region there and
 /// declared the remaining outer-comment lines live code — the UNDER-masking
-/// false RED, and a real defect until this counter closed it: commenting out a
-/// diagnostic-emitting block that already contains a `/* … */` note censused
-/// the commented-out constructor as a real code-less site, a hard-gate High on
-/// a new file. Depth-counting matches rustc's own left-to-right pairing.
+/// false RED: commenting out a diagnostic-emitting block that already contains
+/// a `/* … */` note would census the commented-out constructor as a real
+/// code-less site, a hard-gate High on a new file. Depth-counting matches rustc's own left-to-right pairing.
 /// Region depth comes from [`comment_lex::lex_line`], whose code spans this
 /// mask deliberately discards (the no-op sink), so it stays line-granular.
 fn comment_mask(lines: &[&str]) -> Vec<bool> {
@@ -385,14 +357,15 @@ fn anchor_positions(line: &str) -> Vec<usize> {
 ///
 /// Two suppressions layer on top of that:
 ///
-/// - **`#[cfg(test)]` block skip.** A recognised test-only `cfg` attribute
-///   (see [`is_cfg_test_attr`]) arms a *pending* skip; the skip proper starts
-///   at the brace the attributed item opens and ends when brace depth returns
-///   to the level it was armed at, so it is brace-scoped rather than
-///   rest-of-file and nested braces cannot end it early. A pending skip is
-///   CANCELLED by a blockless item (`#[cfg(test)] use crate::x;`) — without
-///   that, the next unrelated brace anywhere below would start a bogus skip
-///   and silently swallow production sites. An unbalanced file simply runs the
+/// - **`#[cfg(test)]` block skip.** A line inside one of
+///   [`test_line_mask`]'s regions under [`TEST_OR_ANY_TEST`] (braces counted on
+///   the raw line, [`BraceMode::LineGranular`]) carries no sites. A region
+///   starts at the brace the attributed item opens and ends when brace depth
+///   returns to the level it was armed at, so it is brace-scoped rather than
+///   rest-of-file and nested braces cannot end it early. A blockless item
+///   (`#[cfg(test)] use crate::x;`) cancels the pending region — without that,
+///   the next unrelated brace anywhere below would start a bogus skip and
+///   silently swallow production sites. An unbalanced file simply runs the
 ///   suppression to EOF: terminating, and in the permissive direction.
 /// - **`pdiag:allow` escape.** Accounted PER ANCHOR, not per line
 ///   ([`escaped_anchors`]): an escape token binds to the nearest anchor at or
@@ -413,42 +386,19 @@ fn scan_file(content: &str) -> Vec<Site> {
     // `PDIAG_CODE_WINDOW` times per site and risked the two anchoring rules
     // drifting apart. An anchor-free line's `Vec` never allocates.
     let anchors: Vec<Vec<usize>> = lines.iter().map(|line| anchor_positions(line)).collect();
+    let in_test = test_line_mask(
+        &CodeView::new(content, CommentSyntax::Slash),
+        TEST_OR_ANY_TEST,
+        BraceMode::LineGranular,
+    );
     let mut out = Vec::new();
 
-    // `#[cfg(test)]` skip state. `skip_base` holds the brace depth the active
-    // skip was armed at; the skip ends when depth returns to it.
-    let mut depth: usize = 0;
-    let mut skip_base: Option<usize> = None;
-    let mut pending = false;
-
     for (i, line) in lines.iter().enumerate() {
-        // Comment lines are invisible to anchoring, to the code probe and to
-        // brace bookkeeping alike — but they do NOT clear a pending skip, so
-        // `#[cfg(test)]` / `// note` / `mod tests {` still arms correctly.
-        if mask[i] {
+        // Comment lines are invisible to anchoring and to the code probe.
+        if mask[i] || in_test[i] {
             continue;
         }
-
-        if skip_base.is_none() && !pending && is_cfg_test_attr(line.trim_start()) {
-            pending = true;
-        }
-
-        // Resolve a pending skip against THIS line: the first `{` below the
-        // attribute opens the block, a `;` with no brace means the attributed
-        // item has no block at all.
-        if pending {
-            if line.contains('{') {
-                skip_base = Some(depth);
-                pending = false;
-            } else if line.contains(';') {
-                pending = false;
-            }
-        }
-
-        // Evaluated AFTER arming so the `mod tests {` line itself is inside
-        // its own block, and BEFORE the depth update so the closing `}` line
-        // is too.
-        if skip_base.is_none() && !anchors[i].is_empty() {
+        if !anchors[i].is_empty() {
             let escaped = escaped_anchors(line, &anchors[i], || {
                 escape_in_window(&lines, &mask, &anchors, i)
             });
@@ -459,14 +409,6 @@ fn scan_file(content: &str) -> Vec<Site> {
                 let coded = code_attached(&lines, &mask, &anchors, i, k);
                 out.push(Site { line: i + 1, coded });
             }
-        }
-
-        // `saturating_sub` is the whole defence against a truncated or
-        // brace-unbalanced file: depth floors at zero instead of underflowing.
-        let (opens, closes) = brace_delta(line);
-        depth = depth.saturating_add(opens).saturating_sub(closes);
-        if skip_base.is_some_and(|base| depth <= base) {
-            skip_base = None;
         }
     }
     out
@@ -522,16 +464,15 @@ enum Probe {
 /// bounds it; a constructor SEPARATED from this site by a terminator does.
 /// Both halves of that are load-bearing on landed code:
 ///
-/// - Terminating at a bare `;` would red the binding shape
-///   (`crates/reify-eval/src/engine_compute.rs:165-170`,
-///   `crates/reify-compiler/src/expr.rs:3314`), where the constructor is bound
-///   to a variable and coded in a LATER statement — the `;` falls between the
-///   site and its own code. The corpus carries three such sites, and
-///   expr.rs:3314 is the very site appendix A names as the measured 14 -> 15
-///   window step.
+/// - Terminating at a bare `;` would red the binding shape (reify-eval's
+///   `soft_no_trampoline_diagnostic`; the no-matching-overload `base_diag` in
+///   reify-compiler's `compile_expr_guarded_with_expected_inner`), where the
+///   constructor is bound to a variable and coded in a LATER statement — the
+///   `;` falls between the site and its own code. Measured incidence:
+///   `docs/notes/diagnostic-severity-policy.md` Appendix A.
 /// - Terminating at a bare anchor — [`escape_in_window`]'s bound — would red
-///   the `if {…} else {…}.with_code(code)` severity dispatch
-///   (`crates/reify-eval/src/compute_targets/fea_diagnostics.rs:48-53`), where
+///   the `if {…} else {…}.with_code(code)` severity dispatch (reify-eval's
+///   `fea_diagnostic_to_core`), where
 ///   the first constructor must reach PAST the second to their shared trailing
 ///   code.
 ///
@@ -587,10 +528,10 @@ fn probe_segment(
 ///
 /// Literal awareness is load-bearing rather than fastidious: a `;` inside a
 /// diagnostic MESSAGE arms [`probe_segment`]'s bound one statement early, which
-/// false-REDs genuinely-coded code. The ingredient is live in the swept corpus
-/// — `crates/reify-compiler/src/compile_builder/pre_pass.rs:112` carries a `;`
-/// inside the message of a two-arm constructor shape — and flips no verdict
-/// there only because both of its arms happen to be code-less today.
+/// false-REDs genuinely-coded code. Landed code carries the ingredient:
+/// reify-compiler's `module_path_decl_diag` (`compile_builder/pre_pass.rs`)
+/// puts a `;` inside each of its two constructors' messages. Measured
+/// incidence: `docs/notes/diagnostic-severity-policy.md` Appendix A.
 ///
 /// Byte comparison rather than `&line[i..]` slicing: every byte matched here
 /// is ASCII, so it can never be a UTF-8 continuation byte, and the returned
@@ -765,81 +706,6 @@ fn escape_in_window(
     false
 }
 
-/// `true` when `trimmed` (a line already `trim_start`ed) is a test-only `cfg`
-/// attribute whose item body this detector suppresses.
-///
-/// Measured against the real corpus — the shapes that carry a bare `test`
-/// predicate are `#[cfg(test)]` (506), `#[cfg(any(test, feature = "…"))]` (72)
-/// and `#[cfg(all(test, …))]` (6). The rule recognises the first two:
-///
-/// - `#[cfg(all(test, …))]` is deliberately NOT recognised. Zero such blocks
-///   in the tree contain a `Diagnostic::{error,warning}` constructor, so
-///   recognising it would buy nothing today, and *under*-skipping is the safe
-///   direction: an unskipped site is merely counted into the baseline.
-/// - ANY attribute containing `not(` MUST never arm the skip — a negated
-///   `test` predicate describes the *production* build, and suppressing that
-///   body would blind the ratchet to exactly the sites INV-SF-6 governs. The
-///   exclusion is an explicit `not(` rejection and NOT a consequence of the
-///   prefix tests, which only reach the leading forms: `#[cfg(not(test))]` and
-///   the tree's real `#[cfg(not(any(test, feature = "test-instrumentation")))]`
-///   fail both prefixes, but `#[cfg(any(not(test), …))]` passes the
-///   `#[cfg(any(` one and presents a bare `test` predicate to
-///   [`has_bare_test_predicate`] — its `(` / `)` neighbours are not predicate
-///   glue. Zero such attributes exist in the corpus today; the rejection
-///   closes the hole before one can open it. Rejecting the whole `not(`-
-///   bearing family is also right on its merits: a body reachable when `test`
-///   is OFF (`any(test, not(feature = "x"))`) is a production body, and
-///   *under*-skipping only ever counts a site into the baseline.
-/// - `#[cfg(feature = "test-fixtures")]` (38) is likewise not recognised: a
-///   feature-gated body can be present in a production build.
-fn is_cfg_test_attr(trimmed: &str) -> bool {
-    if trimmed.contains("not(") {
-        return false;
-    }
-    trimmed.starts_with("#[cfg(test)]")
-        || (trimmed.starts_with("#[cfg(any(") && has_bare_test_predicate(trimmed))
-}
-
-/// `true` when `attr` contains the `test` cfg predicate as a whole token.
-///
-/// The neighbour test is what separates the bare predicate in
-/// `any(test, feature = "test-support")` from the `test` inside the feature
-/// NAME beside it — matching the substring alone would treat every
-/// `feature = "test-*"` gate as test-only.
-fn has_bare_test_predicate(attr: &str) -> bool {
-    let bytes = attr.as_bytes();
-    let mut from = 0usize;
-    while let Some(rel) = attr[from..].find("test") {
-        let at = from + rel;
-        let end = at + "test".len();
-        let before = at.checked_sub(1).map(|i| bytes[i]);
-        let after = bytes.get(end).copied();
-        if !is_predicate_glue(before) && !is_predicate_glue(after) {
-            return true;
-        }
-        from = end;
-    }
-    false
-}
-
-/// Bytes that make an adjacent `test` part of a LARGER token: an identifier
-/// character, a `-` (`feature = "test-support"`) or a quote (`feature = "test"`,
-/// a feature name rather than the cfg predicate).
-fn is_predicate_glue(b: Option<u8>) -> bool {
-    matches!(b, Some(c) if c.is_ascii_alphanumeric() || c == b'_' || c == b'-' || c == b'"')
-}
-
-/// `(opening, closing)` brace counts for one line.
-///
-/// Literal-unaware by design — see the module header's residual-imprecision
-/// note. The counter only ever decides where a `#[cfg(test)]` skip region
-/// ends, so drift cannot escape that bounded blast radius.
-fn brace_delta(line: &str) -> (usize, usize) {
-    let opens = line.bytes().filter(|b| *b == b'{').count();
-    let closes = line.bytes().filter(|b| *b == b'}').count();
-    (opens, closes)
-}
-
 /// Path prefixes exempt from the sweep, mirroring `ptodo.rs`'s
 /// `ALLOWLIST_PREFIXES`, which closes the identical hazard
 /// for the TODO detector.
@@ -870,19 +736,17 @@ const SCOPE_EXCLUDE_PREFIXES: &[&str] = &[
 ///    (`tree-sitter-reify/src/parser.c`), and `build.rs` is excluded because a
 ///    build script emits nothing a user ever sees.
 /// 3. Not under a [`SCOPE_EXCLUDE_PREFIXES`] entry.
-/// 4. Not a test locus: no `tests` path segment, and the file stem is neither
-///    `tests` nor `*_tests`. The stem rule is load-bearing rather than
+/// 4. Not a test locus per [`crate::source_shape::is_test_path`], the crate's
+///    one test-path rule. Its stem rule is load-bearing here rather than
 ///    belt-and-braces — `crates/reify-eval/src/engine_build/tests.rs` carries
 ///    its `#[cfg(test)]` on the `mod tests;` declaration in the PARENT file,
 ///    so `scan_file`'s block skip can never see the attribute from inside the
 ///    file it governs.
 ///
-/// `pub` because the manifest grammar leans on it: [`parse_baseline`] rejects a
-/// row this predicate refuses (no live scan could ever clear it), and the
-/// baseline tests drive that rule directly rather than waiting for a
-/// hand-edited manifest to exhibit it.
-// G-allow: pub for the cross-crate integration test tests/pdiag_baseline.rs, which drives this sweep-scope rule directly; production callers (parse_baseline, live_counts) are same-file, and the orphan audit counts only cross-file call sites
-pub fn is_swept_path(path: &str) -> bool {
+/// The manifest grammar leans on it: [`parse_baseline`] rejects a row this
+/// predicate refuses (no live scan could ever clear it), and the census
+/// sweeps exactly the paths it admits.
+fn is_swept_path(path: &str) -> bool {
     if !path.ends_with(".rs") {
         return false;
     }
@@ -902,13 +766,7 @@ pub fn is_swept_path(path: &str) -> bool {
         return false;
     }
 
-    let mut parts = path.rsplit('/');
-    let file = parts.next().unwrap_or(path);
-    if parts.any(|segment| segment == "tests") {
-        return false;
-    }
-    let stem = file.strip_suffix(".rs").unwrap_or(file);
-    stem != "tests" && !stem.ends_with("_tests")
+    !crate::source_shape::is_test_path(path)
 }
 
 /// The remediation doc every High finding cites.
@@ -1264,8 +1122,9 @@ fn empty_census_finding(rows: usize) -> Finding {
     )
 }
 
-/// Census the working tree: `swept path -> code-less site count`, for every
-/// tracked file with at least one.
+/// Census the working tree: how many swept files the census reached, and
+/// `swept path -> code-less site count` for every tracked file with at least
+/// one.
 ///
 /// This is the detector's ONE derivation of "how much code-less diagnostic
 /// debt does each file carry", shared by both consumers: [`check`] diffs it
@@ -1293,20 +1152,10 @@ fn empty_census_finding(rows: usize) -> Finding {
 /// Deliberately blind to the manifest: the census must be reconstructible from
 /// the tree alone, or the generator could never regenerate from scratch.
 ///
-/// The count-only face of [`census_summary`], which is what the generator now
-/// calls: it needs the swept-file total as well, to refuse rather than render
-/// over the manifest when the census reaches no swept file.
-// G-allow: the census seam's count-only face — consumed by tests/pdiag_baseline.rs (seam + on-demand byte-identity checks) and pdiag::test_support::Fixture::counts; the generator takes census_summary, whose swept total its degenerate-census refusal needs
-pub fn live_counts(ctx: &AuditContext, tracked: &TrackedFiles) -> BTreeMap<String, u32> {
-    census_summary(ctx, tracked).1
-}
-
-/// [`live_counts`], plus the number of swept files the census actually
-/// reached — the fact that tells "the tree is clean" apart from "the census
-/// reached nothing it could judge".
-///
-/// Exists because BOTH halves of the ratchet have to fail loud on a vanished
-/// census, not just [`check`]. The generator's documented recipe redirects
+/// The swept-file total is the fact that tells "the tree is clean" apart from
+/// "the census reached nothing it could judge". It is reported because BOTH
+/// halves of the ratchet have to fail loud on a vanished census, not just
+/// [`check`]. The generator's documented recipe redirects
 /// stdout straight over the committed manifest
 /// (`… > crates/reify-audit/pdiag-baseline.txt`), so a tree holding no swept
 /// file would otherwise render a header-only file over the ratchet's own
@@ -1329,9 +1178,9 @@ pub fn census_summary(
 /// Render a census as the manifest's bytes: [`BASELINE_HEADER`], then one
 /// `<path> <count>` row per entry, ascending by path.
 ///
-/// The rendering half of the same one-derivation posture [`live_counts`] gives
-/// the census. `src/bin/pdiag-baseline-gen.rs` is now literally
-/// `print!("{}", render_baseline(&live_counts(&ctx)))`, so the bytes the
+/// The rendering half of the same one-derivation posture [`census_summary`]
+/// gives the census. `src/bin/pdiag-baseline-gen.rs` renders
+/// `render_baseline(&census_summary(&ctx, &tracked).1)`, so the bytes the
 /// generator writes, the bytes the round-trip test round-trips, and the bytes
 /// the idempotency check compares against the committed file all come from
 /// here. A format change cannot land in one and not the others.
@@ -1377,13 +1226,13 @@ struct Census {
 /// entry.
 ///
 /// The ONE place the line list collapses to the manifest's `u32`, so
-/// [`live_counts`], [`census_summary`] and [`check`]'s ratchet input can never
+/// [`census_summary`] and [`check`]'s ratchet input can never
 /// disagree about what a row means.
 fn counts_of(sites: &BTreeMap<String, Vec<usize>>) -> BTreeMap<String, u32> {
     sites.iter().map(|(path, lines)| (path.clone(), lines.len() as u32)).collect()
 }
 
-/// The single working-tree pass behind BOTH [`live_counts`] and [`check`],
+/// The single working-tree pass behind BOTH [`census_summary`] and [`check`],
 /// over the listing the caller hands in.
 ///
 /// Split out purely so `check` can see `swept` without a second pass.
@@ -1421,7 +1270,7 @@ fn census(ctx: &AuditContext, tracked: &TrackedFiles) -> Census {
 /// whole side of the comparison goes missing*:
 ///
 /// - An unreadable **source** file (absent from the working tree, non-UTF-8)
-///   is skipped, contributing no count — see [`live_counts`], which owns that
+///   is skipped, contributing no count — see [`census_summary`], which owns that
 ///   half. One file is not the census.
 /// - An unreadable **baseline** is an EMPTY baseline, so every code-less file
 ///   surfaces as a `NewFile` High. The inverse convention — treat a missing
@@ -1472,137 +1321,38 @@ pub fn check(ctx: &AuditContext, tracked: &TrackedFiles) -> Vec<Finding> {
 }
 
 // -----------------------------------------------------------------------
-// Test support — the ONE PDIAG fixture, shared by both suites
+// Test support — PDIAG's content builders, shared by both suites
 // -----------------------------------------------------------------------
 
-/// The tempdir-backed [`check`]/[`live_counts`] fixture.
+/// The diagnostic-site content builders and the manifest-planting step PDIAG's
+/// unit tests and `tests/pdiag_baseline.rs` / `tests/pdiag_wave_protocol.rs`
+/// share.
 ///
-/// Shared by this module's unit tests and `tests/pdiag_baseline.rs`, which
-/// previously carried near-identical copies — including the nine-field
-/// [`AuditContext`] literal, which had to be edited in both places whenever
-/// the context gained a field.
+/// The working tree they are written into is the crate's shared
+/// [`crate::test_support::RepoFixture`], which drives [`check`] and
+/// [`census_summary`] through `RepoFixture::run`.
 ///
 /// Gated behind `feature = "test-support"` exactly like [`crate::MockGitOps`],
 /// which the crate self-pulls in its own `[dev-dependencies]` so integration
 /// tests see it.
-///
-/// The fixture BORROWS its root rather than owning a `tempfile::TempDir`:
-/// `tempfile` is a dev-dependency, and a `feature = "test-support"` item in the
-/// library is compiled as an ordinary dependency (where dev-deps are not in
-/// scope) when an integration test pulls the crate in. Each caller therefore
-/// owns the tempdir and passes `tmp.path()`. That is also why the fixture reads
-/// real files: the listing is the fixture's tracked set, but content comes from
-/// the working tree (the `ptodo.rs::check` posture), so the missing-file and
-/// non-UTF-8 fail-safe branches stay reachable rather than mocked away.
 #[cfg(any(test, feature = "test-support"))]
 // G-allow: test-support fixture (feature = "test-support"); not consumed in production builds
 pub mod test_support {
-    use super::{BASELINE_PATH, census_summary, check, live_counts};
-    use crate::{AuditContext, Finding, MockGitOps, MockJCodemunchOps, Severity, TrackedFiles};
-    use std::collections::BTreeMap;
-    use std::path::Path;
+    use crate::test_support::RepoFixture;
 
-    /// A working tree at `root` plus the exact listing the detector is handed.
+    /// PDIAG's one tree-side step over the shared [`RepoFixture`]: planting
+    /// the committed manifest at the path the detector reads, so no test
+    /// spells that path.
     // G-allow: test-support fixture (feature = "test-support"); not consumed in production builds
-    pub struct Fixture<'a> {
-        root: &'a Path,
-        tracked: Vec<String>,
+    pub trait PdiagTree {
+        /// Write `content` as PDIAG's baseline manifest, UNTRACKED: the
+        /// manifest is a data file the census must be blind to.
+        fn plant_baseline(&mut self, content: &str) -> &mut Self;
     }
 
-    impl<'a> Fixture<'a> {
-        /// Empty tree at `root` — caller owns the `tempfile::TempDir`.
-        // G-allow: test-support fixture (feature = "test-support"); not consumed in production builds
-        pub fn new(root: &'a Path) -> Self {
-            Self { root, tracked: Vec::new() }
-        }
-
-        /// The tree root, for tests that assert on the tree itself.
-        // G-allow: test-support fixture (feature = "test-support"); not consumed in production builds
-        pub fn root(&self) -> &Path {
-            self.root
-        }
-
-        /// Write `content` at `path` and track it.
-        // G-allow: test-support fixture (feature = "test-support"); not consumed in production builds
-        pub fn write(&mut self, path: &str, content: &str) -> &mut Self {
-            self.write_bytes(path, content.as_bytes())
-        }
-
-        /// Write raw `bytes` at `path` and track it — the non-UTF-8 lane.
-        // G-allow: test-support fixture (feature = "test-support"); not consumed in production builds
-        pub fn write_bytes(&mut self, path: &str, bytes: &[u8]) -> &mut Self {
-            self.put(path, bytes);
-            self.tracked.push(path.to_string());
-            self
-        }
-
-        /// Write `content` at `path` WITHOUT tracking it — a data file the
-        /// census must be blind to (a planted manifest, a stray artifact).
-        // G-allow: test-support fixture (feature = "test-support"); not consumed in production builds
-        pub fn write_untracked(&mut self, path: &str, content: &str) -> &mut Self {
-            self.put(path, content.as_bytes());
-            self
-        }
-
-        /// Track a path WITHOUT creating it — the listing/working-tree skew
-        /// a mid-rebase or just-deleted file produces.
-        // G-allow: test-support fixture (feature = "test-support"); not consumed in production builds
-        pub fn track_only(&mut self, path: &str) -> &mut Self {
-            self.tracked.push(path.to_string());
-            self
-        }
-
-        /// Plant the baseline manifest at its canonical in-tree location. Not
-        /// tracked: the manifest is data, never a swept source file.
-        // G-allow: test-support fixture (feature = "test-support"); not consumed in production builds
-        pub fn baseline(&mut self, content: &str) -> &mut Self {
-            self.write_untracked(BASELINE_PATH, content)
-        }
-
-        /// [`live_counts`] over this tree — the generator's census seam.
-        // G-allow: test-support fixture (feature = "test-support"); not consumed in production builds
-        pub fn counts(&self) -> BTreeMap<String, u32> {
-            self.with_ctx(live_counts)
-        }
-
-        /// [`census_summary`] over this tree — [`counts`](Self::counts) plus the
-        /// swept-file total the generator's degenerate-census refusal keys on.
-        // G-allow: test-support fixture (feature = "test-support"); not consumed in production builds
-        pub fn summary(&self) -> (usize, BTreeMap<String, u32>) {
-            self.with_ctx(census_summary)
-        }
-
-        /// [`check`] over this tree — the detector end to end.
-        // G-allow: test-support fixture (feature = "test-support"); not consumed in production builds
-        pub fn run(&self) -> Vec<Finding> {
-            self.with_ctx(check)
-        }
-
-        /// `(task_id, severity)` per finding, in emission order.
-        // G-allow: test-support fixture (feature = "test-support"); not consumed in production builds
-        pub fn keys(&self) -> Vec<(String, Severity)> {
-            self.run().into_iter().map(|f| (f.subject_key().to_string(), f.severity())).collect()
-        }
-
-        fn put(&self, path: &str, bytes: &[u8]) {
-            let full = self.root.join(path);
-            std::fs::create_dir_all(full.parent().expect("parent")).expect("mkdir");
-            std::fs::write(&full, bytes).expect("write");
-        }
-
-        /// The `AuditContext` and the listing, spelled ONCE. Everything except
-        /// `project_root` is inert for PDIAG — the detector is purely
-        /// structural, reads the listing it is handed, and never reads git,
-        /// the DB or the jcodemunch seam.
-        fn with_ctx<R>(&self, f: impl FnOnce(&AuditContext, &TrackedFiles) -> R) -> R {
-            let jc = MockJCodemunchOps::new();
-            let git = MockGitOps::new();
-            let tracked = TrackedFiles::new(self.tracked.clone()).expect(
-                "a listing is never empty: track a non-swept file (e.g. README.md) to model \
-                 a census that reaches no swept file",
-            );
-            let ctx = AuditContext::new(self.root.to_path_buf(), &git, &jc);
-            f(&ctx, &tracked)
+    impl PdiagTree for RepoFixture<'_> {
+        fn plant_baseline(&mut self, content: &str) -> &mut Self {
+            self.write_untracked(super::BASELINE_PATH, content)
         }
     }
 
@@ -1626,8 +1376,9 @@ pub mod test_support {
 
 #[cfg(test)]
 mod tests {
-    use super::test_support::{Fixture, codeless_src};
+    use super::test_support::{PdiagTree, codeless_src};
     use super::*;
+    use crate::test_support::RepoFixture;
     use crate::{EvidenceRef, Pattern};
 
     /// Terse view of a scan: one `(line, coded)` pair per site, in scan order.
@@ -2258,7 +2009,7 @@ mod tests {
 
     #[test]
     fn a_negated_test_predicate_never_arms_the_skip() {
-        // The negative side of `is_cfg_test_attr`, which is where a hard-gate
+        // The negative side of TEST_OR_ANY_TEST, which is where a hard-gate
         // hole would hide: a body the skip swallows is invisible to the
         // ratchet forever. All three shapes below reach a PRODUCTION build.
 
@@ -2294,11 +2045,11 @@ mod tests {
 
     #[test]
     fn a_feature_gate_that_merely_mentions_test_never_arms_the_skip() {
-        // `#[cfg(feature = "test-fixtures")]` (38 in-tree) is a FEATURE name
-        // that happens to start with `test`, not the `test` cfg predicate — a
-        // feature-gated body can be present in a production build. This is the
-        // case `is_predicate_glue` exists for, and the branch a refactor of it
-        // is most likely to break.
+        // `#[cfg(feature = "test-fixtures")]` (44 in-tree, 2026-12-13) is a
+        // FEATURE name that happens to start with `test`, not the `test` cfg
+        // predicate — a feature-gated body can be present in a production
+        // build. This is the case source_shape's bare-predicate glue rule
+        // exists for, and the branch a refactor of it is most likely to break.
         for attr in [
             "#[cfg(feature = \"test-fixtures\")]",
             "#[cfg(feature = \"test\")]",
@@ -2930,18 +2681,25 @@ mod tests {
 
     // -- detector entry point -----------------------------------------------
 
-    // The `check(...)` fixture and `codeless_src` live in `super::test_support`
-    // so `tests/pdiag_baseline.rs` drives the identical harness. Each caller
-    // owns the tempdir; see that module on why the fixture borrows its root.
+    // The tree is the crate's shared `crate::test_support::RepoFixture`, and
+    // `codeless_src` and `PdiagTree::plant_baseline` live in
+    // `super::test_support`, so `tests/pdiag_baseline.rs` drives the identical
+    // harness. Each caller owns the tempdir; see
+    // `RepoFixture` on why the fixture borrows its root.
+
+    /// `(subject_key, severity)` per [`check`] finding, in emission order.
+    fn keys(fx: &RepoFixture) -> Vec<(String, Severity)> {
+        fx.run(check).into_iter().map(|f| (f.subject_key().to_string(), f.severity())).collect()
+    }
 
     #[test]
     fn live_count_equal_to_the_baseline_row_is_clean() {
         // The steady state the ratchet exists to hold: the backlog is exactly
         // as large as the manifest says, so nothing is reported at all.
         let tmp = tempfile::tempdir().expect("tempdir");
-        let mut fx = Fixture::new(tmp.path());
-        fx.write(GEOM, &codeless_src(2)).baseline(&format!("{GEOM} 2\n"));
-        assert_eq!(fx.run(), Vec::new());
+        let mut fx = RepoFixture::new(tmp.path());
+        fx.write(GEOM, &codeless_src(2)).plant_baseline(&format!("{GEOM} 2\n"));
+        assert_eq!(fx.run(check), Vec::new());
     }
 
     #[test]
@@ -2949,9 +2707,9 @@ mod tests {
         // Someone added a code-less site to a file that already had one. This
         // is the ratchet violation the merge gate exists to catch.
         let tmp = tempfile::tempdir().expect("tempdir");
-        let mut fx = Fixture::new(tmp.path());
-        fx.write(GEOM, &codeless_src(2)).baseline(&format!("{GEOM} 1\n"));
-        let findings = fx.run();
+        let mut fx = RepoFixture::new(tmp.path());
+        fx.write(GEOM, &codeless_src(2)).plant_baseline(&format!("{GEOM} 1\n"));
+        let findings = fx.run(check);
         assert_eq!(findings.len(), 1, "expected exactly one finding, got {findings:?}");
         let f = &findings[0];
         assert_eq!(f.pattern(), Pattern::PDiag);
@@ -2965,9 +2723,9 @@ mod tests {
         // A brand-new file carrying code-less diagnostics — precisely the
         // "enforcement is for new sites" case of PRD §6 decision 3.
         let tmp = tempfile::tempdir().expect("tempdir");
-        let mut fx = Fixture::new(tmp.path());
-        fx.write(GEOM, &codeless_src(2)).baseline("");
-        assert_eq!(fx.keys(), vec![(GEOM.to_string(), Severity::High)]);
+        let mut fx = RepoFixture::new(tmp.path());
+        fx.write(GEOM, &codeless_src(2)).plant_baseline("");
+        assert_eq!(keys(&fx), vec![(GEOM.to_string(), Severity::High)]);
     }
 
     #[test]
@@ -2985,9 +2743,9 @@ mod tests {
             [(format!("{GEOM} 1\n"), "site(s) at lines 3, 5,"), (String::new(), "site(s) at lines 3, 5 ")]
         {
             let tmp = tempfile::tempdir().expect("tempdir");
-            let mut fx = Fixture::new(tmp.path());
-            fx.write(GEOM, src).baseline(&baseline);
-            let findings = fx.run();
+            let mut fx = RepoFixture::new(tmp.path());
+            fx.write(GEOM, src).plant_baseline(&baseline);
+            let findings = fx.run(check);
             assert_eq!(findings.len(), 1, "expected exactly one finding, got {findings:?}");
             assert_eq!(findings[0].severity(), Severity::High);
             assert!(
@@ -3004,10 +2762,10 @@ mod tests {
         // all, so an absent baseline row is the correct steady state — not a
         // NewFile violation.
         let tmp = tempfile::tempdir().expect("tempdir");
-        let mut fx = Fixture::new(tmp.path());
+        let mut fx = RepoFixture::new(tmp.path());
         fx.write(GEOM, "    Diagnostic::error(msg).with_code(DiagnosticCode::X);")
-            .baseline("");
-        assert_eq!(fx.run(), Vec::new());
+            .plant_baseline("");
+        assert_eq!(fx.run(check), Vec::new());
     }
 
     #[test]
@@ -3018,15 +2776,15 @@ mod tests {
         // `tests/`-segment path must contribute nothing even with an empty
         // baseline that would otherwise flag every one of them.
         let tmp = tempfile::tempdir().expect("tempdir");
-        let mut fx = Fixture::new(tmp.path());
+        let mut fx = RepoFixture::new(tmp.path());
         let src = codeless_src(3);
         fx.write("crates/reify-audit/src/pdiag.rs", &src)
             .write("crates/reify-test-support/src/helpers.rs", &src)
             .write("crates/reify-eval/tests/harness_engine.rs", &src)
             .write("crates/reify-eval/src/engine_build/tests.rs", &src)
             .write("scripts/not-rust.sh", &src)
-            .baseline("");
-        assert_eq!(fx.run(), Vec::new());
+            .plant_baseline("");
+        assert_eq!(fx.run(check), Vec::new());
     }
 
     #[test]
@@ -3036,7 +2794,7 @@ mod tests {
         // test author, so the in-src `#[cfg(test)]` exclusion must survive the
         // trip through `check`, not just `scan_file`.
         let tmp = tempfile::tempdir().expect("tempdir");
-        let mut fx = Fixture::new(tmp.path());
+        let mut fx = RepoFixture::new(tmp.path());
         fx.write(
             GEOM,
             &file(&[
@@ -3048,8 +2806,8 @@ mod tests {
                 "}",
             ]),
         )
-        .baseline("");
-        assert_eq!(fx.run(), Vec::new());
+        .plant_baseline("");
+        assert_eq!(fx.run(check), Vec::new());
     }
 
     #[test]
@@ -3058,9 +2816,9 @@ mod tests {
         // not yet reflected, a mid-rebase tree). Fail-safe: skip, never panic
         // and never invent a count. Mirrors `ptodo.rs::check`'s `read_to_string` arm.
         let tmp = tempfile::tempdir().expect("tempdir");
-        let mut fx = Fixture::new(tmp.path());
-        fx.track_only(GEOM).baseline("");
-        assert_eq!(fx.run(), Vec::new());
+        let mut fx = RepoFixture::new(tmp.path());
+        fx.track_only(GEOM).plant_baseline("");
+        assert_eq!(fx.run(check), Vec::new());
     }
 
     #[test]
@@ -3068,9 +2826,9 @@ mod tests {
         // `read_to_string` fails on invalid UTF-8; the detector must degrade
         // to "no sites here" rather than unwrapping.
         let tmp = tempfile::tempdir().expect("tempdir");
-        let mut fx = Fixture::new(tmp.path());
-        fx.write_bytes(GEOM, &[0x66, 0x6f, 0xff, 0xfe, 0x6f]).baseline("");
-        assert_eq!(fx.run(), Vec::new());
+        let mut fx = RepoFixture::new(tmp.path());
+        fx.write_bytes(GEOM, &[0x66, 0x6f, 0xff, 0xfe, 0x6f]).plant_baseline("");
+        assert_eq!(fx.run(check), Vec::new());
     }
 
     #[test]
@@ -3081,13 +2839,13 @@ mod tests {
         // allow. An absent baseline is an EMPTY baseline, so every code-less
         // file is a NewFile violation and the gate goes RED.
         let tmp = tempfile::tempdir().expect("tempdir");
-        let mut fx = Fixture::new(tmp.path());
+        let mut fx = RepoFixture::new(tmp.path());
         fx.write(GEOM, &codeless_src(2));
         assert!(
             !fx.root().join(BASELINE_PATH).exists(),
             "fixture must leave the baseline absent"
         );
-        assert_eq!(fx.keys(), vec![(GEOM.to_string(), Severity::High)]);
+        assert_eq!(keys(&fx), vec![(GEOM.to_string(), Severity::High)]);
     }
 
     #[test]
@@ -3096,9 +2854,9 @@ mod tests {
         // One High finding, so the exit code moves, and it names both the
         // manifest and the parse error so the fix is obvious.
         let tmp = tempfile::tempdir().expect("tempdir");
-        let mut fx = Fixture::new(tmp.path());
-        fx.write(GEOM, &codeless_src(2)).baseline("this row has three fields\n");
-        let findings = fx.run();
+        let mut fx = RepoFixture::new(tmp.path());
+        fx.write(GEOM, &codeless_src(2)).plant_baseline("this row has three fields\n");
+        let findings = fx.run(check);
         assert_eq!(findings.len(), 1, "expected exactly one finding, got {findings:?}");
         let f = &findings[0];
         assert_eq!(f.pattern(), Pattern::PDiag);
@@ -3124,11 +2882,11 @@ mod tests {
         // exit-neutral Medium OrphanRow — the ratchet would report "all clear"
         // from a run that scanned nothing it could judge.
         let tmp = tempfile::tempdir().expect("tempdir");
-        let mut fx = Fixture::new(tmp.path());
+        let mut fx = RepoFixture::new(tmp.path());
         let gone = "crates/reify-stdlib/src/dfm.rs";
         fx.write("README.md", "# not a swept file\n")
-            .baseline(&format!("{GEOM} 2\n{gone} 1\n"));
-        let findings = fx.run();
+            .plant_baseline(&format!("{GEOM} 2\n{gone} 1\n"));
+        let findings = fx.run(check);
         assert_eq!(
             findings.len(),
             1,
@@ -3161,11 +2919,11 @@ mod tests {
         // detector's own crate and a shell script reached zero files it could
         // ever have a verdict about, so the manifest is unverified.
         let tmp = tempfile::tempdir().expect("tempdir");
-        let mut fx = Fixture::new(tmp.path());
+        let mut fx = RepoFixture::new(tmp.path());
         fx.write("crates/reify-audit/src/pdiag.rs", &codeless_src(3))
             .write("scripts/not-rust.sh", &codeless_src(3))
-            .baseline(&format!("{GEOM} 2\n"));
-        let findings = fx.run();
+            .plant_baseline(&format!("{GEOM} 2\n"));
+        let findings = fx.run(check);
         assert_eq!(findings.len(), 1, "expected the census guard, got {findings:?}");
         assert_eq!(findings[0].severity(), Severity::High);
         assert!(findings[0].summary().contains("pdiag-census-empty"));
@@ -3179,11 +2937,11 @@ mod tests {
         // enumeration would turn the ratchet's own success state RED, and the
         // orphan row must still surface as its ordinary Medium advisory.
         let tmp = tempfile::tempdir().expect("tempdir");
-        let mut fx = Fixture::new(tmp.path());
+        let mut fx = RepoFixture::new(tmp.path());
         let gone = "crates/reify-stdlib/src/dfm.rs";
         fx.write(GEOM, "    Diagnostic::error(msg).with_code(DiagnosticCode::X);")
-            .baseline(&format!("{gone} 4\n"));
-        assert_eq!(fx.keys(), vec![(gone.to_string(), Severity::Medium)]);
+            .plant_baseline(&format!("{gone} 4\n"));
+        assert_eq!(keys(&fx), vec![(gone.to_string(), Severity::Medium)]);
     }
 
     #[test]
@@ -3192,9 +2950,9 @@ mod tests {
         // enforcement just went unverified, so the guard must not manufacture
         // a finding. Hermetic fixture trees rely on this staying quiet.
         let tmp = tempfile::tempdir().expect("tempdir");
-        let mut fx = Fixture::new(tmp.path());
-        fx.write("README.md", "# not a swept file\n").baseline("");
-        assert_eq!(fx.run(), Vec::new());
+        let mut fx = RepoFixture::new(tmp.path());
+        fx.write("README.md", "# not a swept file\n").plant_baseline("");
+        assert_eq!(fx.run(check), Vec::new());
     }
 
     #[test]
@@ -3204,10 +2962,10 @@ mod tests {
         // guard instead would send the reader looking at the tree when the
         // file in front of them will not parse.
         let tmp = tempfile::tempdir().expect("tempdir");
-        let mut fx = Fixture::new(tmp.path());
+        let mut fx = RepoFixture::new(tmp.path());
         fx.write("README.md", "# not a swept file\n")
-            .baseline("this row has three fields\n");
-        let findings = fx.run();
+            .plant_baseline("this row has three fields\n");
+        let findings = fx.run(check);
         assert_eq!(findings.len(), 1, "expected exactly one finding, got {findings:?}");
         assert!(
             findings[0].summary().contains("pdiag-baseline-unreadable"),
@@ -3223,24 +2981,16 @@ mod tests {
         // context's git fails `ls_files` outright, so any re-enumeration
         // would lose the seeded code-less site.
         let tmp = tempfile::tempdir().expect("tempdir");
-        let mut fx = Fixture::new(tmp.path());
-        fx.write(GEOM, &codeless_src(1)).baseline("");
-
-        let jc = crate::MockJCodemunchOps::new();
         let mut git = crate::MockGitOps::new();
         git.fail(crate::GitMethod::LsFiles);
-        let ctx = AuditContext::new(fx.root().to_path_buf(), &git, &jc);
-        let tracked =
-            crate::TrackedFiles::new(vec![GEOM.to_string()]).expect("a non-empty listing");
+        let mut fx = RepoFixture::new(tmp.path()).with_git(git);
+        fx.write(GEOM, &codeless_src(1)).plant_baseline("");
 
-        assert_eq!(live_counts(&ctx, &tracked), BTreeMap::from([(GEOM.to_string(), 1)]));
-        assert_eq!(census_summary(&ctx, &tracked).0, 1, "the handed swept file was swept");
-        let keys: Vec<(String, Severity)> = check(&ctx, &tracked)
-            .into_iter()
-            .map(|f| (f.subject_key().to_string(), f.severity()))
-            .collect();
-        assert_eq!(keys, vec![(GEOM.to_string(), Severity::High)]);
-        assert_eq!(git.ls_files_calls(), 0, "the detector must not enumerate the tree itself");
+        let (swept, counts) = fx.run(census_summary);
+        assert_eq!(counts, BTreeMap::from([(GEOM.to_string(), 1)]));
+        assert_eq!(swept, 1, "the handed swept file was swept");
+        assert_eq!(keys(&fx), vec![(GEOM.to_string(), Severity::High)]);
+        assert_eq!(fx.git().ls_files_calls(), 0, "the detector must not enumerate the tree itself");
     }
 
     #[test]
@@ -3249,15 +2999,15 @@ mod tests {
         // reviewer diff two runs at all. ls_files() order is deliberately
         // scrambled relative to path order here.
         let tmp = tempfile::tempdir().expect("tempdir");
-        let mut fx = Fixture::new(tmp.path());
+        let mut fx = RepoFixture::new(tmp.path());
         let a = "crates/reify-compiler/src/expr.rs";
         let b = "crates/reify-eval/src/geometry_ops.rs";
         let c = "crates/reify-stdlib/src/dfm.rs";
         fx.write(c, &codeless_src(1))
             .write(a, &codeless_src(1))
             .write(b, &codeless_src(1))
-            .baseline("");
-        let paths: Vec<String> = fx.run().iter().map(|f| f.subject_key().to_string()).collect();
+            .plant_baseline("");
+        let paths: Vec<String> = fx.run(check).iter().map(|f| f.subject_key().to_string()).collect();
         assert_eq!(paths, vec![a, b, c]);
     }
 
@@ -3266,13 +3016,13 @@ mod tests {
         // Both slack directions reach `check` as Medium advisories. If either
         // were High, deleting a file or fixing one site would block a merge.
         let tmp = tempfile::tempdir().expect("tempdir");
-        let mut fx = Fixture::new(tmp.path());
+        let mut fx = RepoFixture::new(tmp.path());
         let fixed = "crates/reify-compiler/src/expr.rs";
         let gone = "crates/reify-stdlib/src/dfm.rs";
         fx.write(fixed, &codeless_src(1))
-            .baseline(&format!("{fixed} 3\n{gone} 4\n"));
+            .plant_baseline(&format!("{fixed} 3\n{gone} 4\n"));
         assert_eq!(
-            fx.keys(),
+            keys(&fx),
             vec![
                 (fixed.to_string(), Severity::Medium),
                 (gone.to_string(), Severity::Medium),

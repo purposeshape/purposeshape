@@ -42,7 +42,7 @@ impl<'r> Walk<'r> {
             return;
         }
         let declared = self.reference.declared(path).map(|decl| decl.kind);
-        if matches!(declared, Some(ToyKind::Solve | ToyKind::Probe)) {
+        if matches!(declared, Some(ToyKind::Solve(_) | ToyKind::Probe)) {
             self.met.insert(path.clone());
             return;
         }

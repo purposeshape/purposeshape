@@ -1,0 +1,21 @@
+structure def Bracket {
+    param load : Force
+    param t : Length = auto
+    constraint t >= 3mm
+    constraint t <= 12mm
+    constraint load / (t * 20mm) <= 200MPa
+}
+structure def BracketForced {
+    param load : Force
+    param t : Length = auto
+    constraint t == 5mm
+    constraint load / (t * 20mm) <= 200MPa
+}
+structure def BracketMin {
+    param load : Force
+    param t : Length = auto
+    constraint t >= 3mm
+    constraint t <= 12mm
+    constraint load / (t * 20mm) <= 200MPa
+    minimize t
+}

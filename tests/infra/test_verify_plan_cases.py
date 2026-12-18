@@ -26,7 +26,6 @@ import json
 import os
 import re
 import shlex
-import subprocess
 import sys
 import tempfile
 import unittest
@@ -43,7 +42,6 @@ from scope_record_harness import (  # noqa: E402
     Clone,
     InClone,
     Outcome,
-    base_env,
     discard_clone,
     header_fields,
     run_command,
@@ -798,6 +796,11 @@ CONFIRM_OVERRIDES = {
     "REIFY_VERIFY_CONFIRM_SIDECAR_RELEASE": "target/plan-cases/sidecar-release.json",
     "REIFY_VERIFY_CONFIRM_JUNIT": "target/plan-cases/confirm.xml",
 }
+GUI_CONFIRM_OVERRIDES = {
+    "REIFY_VERIFY_CONFIRM_RECORD_GUI": "target/plan-cases/record-gui.json",
+    "REIFY_VERIFY_CONFIRM_EVENTS_GUI": "target/plan-cases/events-gui.jsonl",
+}
+GUI_CONFIRM_RECORDER = "scripts/vitest-confirm-record.py"
 CALLER_CONFIG = "/nonexistent/plan-cases/caller-nextest.toml"
 REGION_TIMEOUT_KNOBS = (
     "REIFY_VERIFY_TEST_TIMEOUT",
@@ -851,11 +854,35 @@ class TestRegionKnobs(PlanCases):
         ))
 
     def test_offline_confirm_paths(self):
-        self.check(Case(
+        overrides = {**CONFIRM_OVERRIDES, **GUI_CONFIRM_OVERRIDES}
+        (outcome,) = self.check(Case(
             plan("offline --profile both, every confirm path overridden", "test", "--scope", "all",
-                 "--profile", "both", env={"DF_VERIFY_ROLE": "offline", **CONFIRM_OVERRIDES}),
-            stdout=tuple(f'"{path}"' for path in CONFIRM_OVERRIDES.values()),
+                 "--profile", "both", env={"DF_VERIFY_ROLE": "offline", **overrides}),
+            stdout=tuple(f'"{path}"' for path in overrides.values()),
         ))
+        gui_lines = [line for line in outcome.stdout.splitlines() if GUI_CONFIRM_RECORDER in line]
+        self.assertEqual(len(gui_lines), 1, outcome.stdout)
+        for path in GUI_CONFIRM_OVERRIDES.values():
+            self.assertIn(f'"{path}"', gui_lines[0])
+
+    def test_a_quoted_gui_confirm_path_refuses_only_the_offline_plan(self):
+        """The gui recorder renders its paths inside double quotes; only the offline role records."""
+        cases = []
+        for knob in GUI_CONFIRM_OVERRIDES:
+            value = 'target/plan-cases/a"b'
+            cases += [
+                Case(
+                    plan(f"offline, {knob} quoted", "test", "--scope", "all",
+                         env={"DF_VERIFY_ROLE": "offline", knob: value}),
+                    stderr=(f"verify.sh: ERROR — {knob}={value} holds a double quote",),
+                    exit_code=1,
+                ),
+                Case(
+                    plan(f"task, {knob} quoted", "test", "--scope", "all", env={knob: value}),
+                    absent=(GUI_CONFIRM_RECORDER,),
+                ),
+            ]
+        self.check(*cases)
 
     def test_tmpdir_names_the_placeholder_directory(self):
         self.check(
@@ -1364,7 +1391,6 @@ class TestRetryAcrossTheRun(RetryCases):
 # --- the JSON plan ---
 
 JSON_PLAN = "--print-plan=json"
-VERIFY_LEDGER = "scripts/verify-ledger.py"
 RECORD_SEQUENCE = re.compile(r"(retry_scope )?header scope narrowing (heavy_partition )?(env )*(step )*")
 NOT_RECORD_FIELDS = ("v", "record")
 # label, the path staged first (None: none), argv before the plan flag, env.
@@ -1378,7 +1404,7 @@ JSON_CASES = (
     ("all merge all, both profiles: a test region", None,
      ("all", "--scope", "all", "--profile", "both"), {"DF_VERIFY_ROLE": "merge"}),
 )
-# The renders of the semaphore sentinels, which verify-ledger.py's classify keys on.
+# The renders of the semaphore sentinels, in the order a test region holds them.
 SENTINEL_RENDERS = ("@@SEMAPHORE_ACQUIRE@@", "@@SEMAPHORE_RELEASE@@")
 
 
@@ -1393,14 +1419,6 @@ class TestJsonPlan(PlanCases):
         outcome = self.clone.shim(argv, shared_env(self.clone, env))
         self.assertEqual(outcome.returncode, 0, f"verify.sh {' '.join(argv)}\n{outcome.stderr}")
         return outcome.stdout
-
-    def classified_phases(self, renders):
-        proc = subprocess.run(
-            [sys.executable, "-I", "-B", str(self.clone.root / VERIFY_LEDGER), "classify"],
-            input="".join(f"{render}\0" for render in renders).encode("utf-8"),
-            cwd=self.clone.root, env=base_env(), capture_output=True, check=True,
-        )
-        return [entry["phase"] for entry in json.loads(proc.stdout)]
 
     def test_json_records_match_the_text_plan(self):
         for label, staged, argv, env in JSON_CASES:
@@ -1439,13 +1457,11 @@ class TestJsonPlan(PlanCases):
 
     def check_steps(self, label, steps, text_commands):
         """A sentinel's text is its annotation, so only the other steps' renders are text lines."""
-        renders = [step["render"] for step in steps]
         self.assertEqual(
             [step["render"] for step in steps if step["kind"] != "sentinel"],
             [line for line in text_commands[1:] if not line.startswith("#")],
         )
         self.assertEqual([step["index"] for step in steps], list(range(len(steps))))
-        self.assertEqual([step["phase"] for step in steps], self.classified_phases(renders))
         sentinels = [step["render"] for step in steps if step["kind"] == "sentinel"]
         self.assertIn(sentinels, ([], list(SENTINEL_RENDERS)), f"{label}: a region's sentinels, in order")
         for step in steps:

@@ -1,0 +1,2 @@
+module wrongname
+structure Bracket { param w : Length = 1mm }

@@ -41,11 +41,10 @@ fn brep_kernel(tessellated: &Tessellated) -> ObservingKernel<MockGeometryKernel>
     .on_tessellate(move |_, handle, _, _| tessellated.lock().unwrap().push(handle))
 }
 
-/// The Mesh kernel: accepts ingested meshes under fresh ids and runs the
-/// translate.
+/// The Mesh kernel: its inner mock, configured with `with_mesh_ingest`,
+/// accepts ingested meshes under fresh ids, and it runs the translate.
 struct MeshKernel {
     inner: MockGeometryKernel,
-    next_ingest_id: u64,
 }
 
 impl reify_ir::GeometryKernel for MeshKernel {
@@ -77,23 +76,11 @@ impl reify_ir::GeometryKernel for MeshKernel {
         self.inner.tessellate(handle, tolerance)
     }
 
-    fn ingest_mesh(
-        &mut self,
-        _mesh: &reify_ir::Mesh,
-    ) -> Result<reify_ir::GeometryHandle, reify_ir::GeometryError> {
-        let id = GeometryHandleId(self.next_ingest_id);
-        self.next_ingest_id += 1;
-        Ok(reify_ir::GeometryHandle { id, repr: None })
+    fn reset(&mut self) {
+        self.inner.reset()
     }
 
-    /// Every product body is a translate, so this kernel owns them all and
-    /// assembles the multi-body export.
-    fn make_compound(
-        &mut self,
-        handles: &[GeometryHandleId],
-    ) -> Result<reify_ir::GeometryHandle, reify_ir::GeometryError> {
-        self.inner.make_compound(handles)
-    }
+    reify_ir::forward_kernel_capabilities!(inner);
 }
 
 fn engine_over_brep_and_mesh_kernels(tessellated: &Tessellated) -> Engine {
@@ -102,8 +89,7 @@ fn engine_over_brep_and_mesh_kernels(tessellated: &Tessellated) -> Engine {
     kernels.insert(
         "manifold".to_string(),
         Box::new(MeshKernel {
-            inner: MockGeometryKernel::new(),
-            next_ingest_id: 1000,
+            inner: MockGeometryKernel::new().with_mesh_ingest(1000),
         }),
     );
     let mut registry: BTreeMap<String, CapabilityDescriptor> = BTreeMap::new();

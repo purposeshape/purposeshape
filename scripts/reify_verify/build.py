@@ -1,4 +1,4 @@
-"""build — one gate invocation planned: the stages, in scripts/verify.sh's order (PRD D1, D2).
+"""build — one gate invocation planned: the stages, in the order the pre-cutover bash verify.sh ran them (PRD D1, D2).
 
 plan_invocation runs the planning stages and returns either the Plan and the
 diagnostics bash prints on its way there, in bash's order, or a refusal: the
@@ -60,17 +60,19 @@ from reify_verify.gatepaths import COMPILE_GATE, GUI_CRATE_GUARD, RUN_ALL
 from reify_verify.invocation import Action, Invocation
 from reify_verify.narrowing import Narrowing
 from reify_verify.nextest import NextestConfig
+from reify_verify.phase import Phase
 from reify_verify.plan import (
     ArtifactAssertion,
     Cargo,
+    CountedBy,
     Guarded,
     HeadStamp,
     InfraLeafLoop,
+    Launcher,
     NodeLaneJoin,
     NodeLaneStart,
     NodeProject,
     Packages,
-    Phase,
     Plan,
     PlanHeader,
     Refused,
@@ -78,7 +80,10 @@ from reify_verify.plan import (
     Selector,
     Step,
     StepKind,
+    VITEST_CONFIRM_RECORDER,
+    VitestRecorded,
     Workspace,
+    unquotable_knob,
 )
 from reify_verify.policy import (
     ROLE_TABLE,
@@ -330,7 +335,10 @@ def _compose(
     """
     planning = decided.step_env.planning
     families, role_policy = decided.families, started.role_policy
-    vitest, vitest_warnings = VitestArm.of(families, decided.narrowing, planning)
+    arm = VitestArm.of(families, decided.narrowing, planning, role_policy, env)
+    if isinstance(arm, Refused):
+        return arm
+    vitest, vitest_warnings = arm
     header = PlanHeader(
         action=action,
         profile_selection=invocation.profile_arg or role_policy.default_profile,
@@ -507,10 +515,32 @@ GUI_SPECS_REJECTED = (
 
 
 @dataclass(frozen=True)
+class VitestRecording:
+    """Where a recording gui vitest step's reporter streams its events, and where its record goes."""
+
+    events: str
+    record: str
+
+    @classmethod
+    def resolve(cls, raw_env: Mapping[str, str]) -> "VitestRecording | Refused":
+        """The two paths as bash reads them at load, from the raw env; one the recorder's quotes cannot
+        hold refuses the plan."""
+        events = str(knobs.resolve(knobs.CONFIRM_EVENTS_GUI, raw_env).value)
+        record = str(knobs.resolve(knobs.CONFIRM_RECORD_GUI, raw_env).value)
+        refused = unquotable_knob(
+            ((knobs.CONFIRM_EVENTS_GUI.name, events), (knobs.CONFIRM_RECORD_GUI.name, record)),
+            VitestRecorded.PATH_QUOTE,
+        )
+        return refused if refused is not None else cls(events, record)
+
+
+@dataclass(frozen=True)
 class VitestArm:
-    """The gui project's vitest run: the validated retry specs verbatim, or "" for the full suite."""
+    """The gui project's vitest run: the validated retry specs verbatim, or "" for the full suite; and,
+    in a role that records for --confirm-failed, where the run records its failures."""
 
     specs: str
+    recording: VitestRecording | None = None
 
     @property
     def spec_count(self) -> int:
@@ -522,36 +552,48 @@ class VitestArm:
 
     @classmethod
     def of(
-        cls, families: Families, narrowed: Narrowing, env: Mapping[str, str]
-    ) -> tuple["VitestArm | None", tuple[str, ...]]:
-        """The test side's arm when the node lane runs vitest, and the warning a rejected spec list prints.
+        cls,
+        families: Families,
+        narrowed: Narrowing,
+        env: Mapping[str, str],
+        role_policy: RolePolicy,
+        raw_env: Mapping[str, str],
+    ) -> "tuple[VitestArm | None, tuple[str, ...]] | Refused":
+        """The test side's arm when the node lane runs vitest, and the warning a rejected spec list prints;
+        or the refusal of a recording path the recorder's quotes cannot hold.
 
         The specs reach a `bash -c '…'` string raw, so they must hold only
-        path characters, and no token may read as an option.
+        path characters, and no token may read as an option. The recording
+        paths are read only when the role records for --confirm-failed.
         """
         if not (families.test and narrowed.run_gui_vitest):
             return None, ()
         specs = knobs.resolve(knobs.GUI_RETRY_SPECS, env).value
-        if not specs:
-            return cls(""), ()
-        if VITEST_SPEC_CHARS.fullmatch(specs) and not any(
-            token.startswith("-") for token in specs.split()
+        warnings: tuple[str, ...] = ()
+        if specs and not (
+            VITEST_SPEC_CHARS.fullmatch(specs) and not any(token.startswith("-") for token in specs.split())
         ):
-            return cls(specs), ()
-        return cls(""), (GUI_SPECS_REJECTED,)
+            specs, warnings = "", (GUI_SPECS_REJECTED,)
+        recording = None
+        if role_policy.records_confirm_manifest:
+            recording = VitestRecording.resolve(raw_env)
+            if isinstance(recording, Refused):
+                return Refused((*warnings, *recording.lines), recording.exit_code)
+        return cls(specs, recording), warnings
 
 
 @dataclass(frozen=True)
 class NodeLane:
-    """The gui, sidecar and tree-sitter node projects, composed once per plan."""
+    """The gui, sidecar and tree-sitter node projects, composed once per plan; the gui project is
+    VitestRecorded when its vitest run records for --confirm-failed."""
 
-    gui: NodeProject
+    gui: NodeProject | VitestRecorded
     sidecar: NodeProject
     tree_sitter: NodeProject
     vitest: VitestArm | None
 
     @property
-    def projects(self) -> tuple[NodeProject, ...]:
+    def projects(self) -> tuple[NodeProject | VitestRecorded, ...]:
         return (self.gui, self.sidecar, self.tree_sitter)
 
     @property
@@ -563,6 +605,11 @@ class NodeLane:
     def gui_gate_path(self) -> str | None:
         return GUI_VITEST_RUN if self.vitest else None
 
+    @property
+    def counted_by(self) -> CountedBy | None:
+        """The step holding the gui project runs tests exactly when the lane runs vitest."""
+        return CountedBy.VITEST_REPORT if self.vitest else None
+
     @classmethod
     def compose(
         cls, families: Families, decision: ScopeDecision, vitest: VitestArm | None
@@ -570,8 +617,13 @@ class NodeLane:
         if not (decision.run_gui and (families.test or families.lint)):
             return None
         vitest_run = (vitest.command,) if vitest else ()
+        gui: NodeProject | VitestRecorded = NodeProject(
+            "-d", "gui", "gui", 15, ("npm ci", "npm run typecheck", *vitest_run)
+        )
+        if vitest and vitest.recording:
+            gui = VitestRecorded(gui, vitest.recording.events, vitest.recording.record)
         return cls(
-            gui=NodeProject("-d", "gui", "gui", 15, ("npm ci", "npm run typecheck", *vitest_run)),
+            gui=gui,
             sidecar=NodeProject(
                 "-f", "gui/sidecar/package-lock.json", "gui/sidecar", 10,
                 ("npm ci", "npm run typecheck", "npm run typecheck:test"),
@@ -651,18 +703,20 @@ class Emitter:
     emit: Callable[[PlanInputs], tuple[Step, ...]]
 
 
-def _tool(phase: Phase, command, gate_path=None, guard_file=None) -> Step:
-    return Step(StepKind.TOOL, phase, command, gate_path, guard_file)
+def _tool(phase: Phase, command, gate_path=None, guard_file=None, counted_by=None) -> Step:
+    return Step(StepKind.TOOL, phase, command, gate_path, guard_file, counted_by=counted_by)
 
 
 STATIC_GATES = (
     Script("scripts/check-infra-classification-manifest.sh"),
-    Script("scripts/check-harness-baseline-registration.sh", ("--from-git",)),
+    Script("scripts/harness_layout.py", ("check-registration",), launcher=Launcher.PYTHON),
     Script("scripts/check-manifold-deps.sh"),
     Script("scripts/tree-sitter-generate.sh"),
     Script("scripts/tree-sitter-freshness.sh", ("ensure",)),
 )
 FRESHNESS_CHECK = Script("scripts/tree-sitter-freshness.sh", ("check",))
+DEP_INFO_CHECK = Script("scripts/harness_layout.py", ("check-dep-info",), launcher=Launcher.PYTHON)
+LEXER_MODULE = "scripts/rust_lexed_source.py"
 TEST_INFRA_CHECKS = (("tests/sync_comments_test.sh", "10m"),)
 LINT_INFRA_CHECKS = (
     ("scripts/test_pm_standardization.sh", "10m"),
@@ -714,7 +768,12 @@ def _node_lane_start(inputs: PlanInputs) -> tuple[Step, ...]:
     if not (inputs.lints_rust and lane):
         return ()
     start = NodeLaneStart(lane.projects)
-    return (Step(StepKind.MAIN_SHELL, Phase.GUI_NODE_LAUNCH, start, lane.gui_gate_path, None),)
+    return (
+        Step(
+            StepKind.MAIN_SHELL, Phase.GUI_NODE_LAUNCH, start, lane.gui_gate_path, None,
+            counted_by=lane.counted_by,
+        ),
+    )
 
 
 def _clippy(inputs: PlanInputs) -> tuple[Step, ...]:
@@ -755,22 +814,23 @@ def _node_lane_plain(inputs: PlanInputs) -> tuple[Step, ...]:
     if lane is None or inputs.lints_rust:
         return ()
     return (
-        _tool(Phase.GUI_NODE, lane.gui, lane.gui_gate_path),
+        _tool(Phase.GUI_NODE, lane.gui, lane.gui_gate_path, counted_by=lane.counted_by),
         _tool(Phase.GUI_NODE, lane.sidecar),
         _tool(Phase.GUI_NODE, lane.tree_sitter),
     )
 
 
-def _infra_checks(checks) -> tuple[Step, ...]:
+def _infra_checks(checks, counted_by: CountedBy | None) -> tuple[Step, ...]:
     return tuple(
         _tool(
             Phase.INFRA_STATIC,
             Guarded(
-                "-f", path, Script(path, wall=wall, via_bash=True),
+                "-f", path, Script(path, wall=wall, launcher=Launcher.BASH),
                 f"WARNING: {Path(path).name} not found, skipping",
             ),
             path,
             path,
+            counted_by,
         )
         for path, wall in checks
     )
@@ -779,13 +839,13 @@ def _infra_checks(checks) -> tuple[Step, ...]:
 def _test_infra_checks(inputs: PlanInputs) -> tuple[Step, ...]:
     if not (inputs.include_infra and inputs.decision.run_rust and inputs.families.test):
         return ()
-    return _infra_checks(TEST_INFRA_CHECKS)
+    return _infra_checks(TEST_INFRA_CHECKS, CountedBy.INFRA_SCRIPT)
 
 
 def _lint_infra_checks(inputs: PlanInputs) -> tuple[Step, ...]:
     if not (inputs.include_infra and inputs.lints_rust):
         return ()
-    return _infra_checks(LINT_INFRA_CHECKS)
+    return _infra_checks(LINT_INFRA_CHECKS, None)
 
 
 def _release_prebuild(inputs: PlanInputs, package: str) -> Step:
@@ -808,7 +868,7 @@ def _infra_pool(inputs: PlanInputs) -> tuple[Step, ...]:
         return ()
     audit, cli = (_release_prebuild(inputs, package) for package in RELEASE_PREBUILDS)
     run_all = Script(
-        RUN_ALL.path, wall=RUN_ALL_POOL_WALL, via_bash=True, env=RUN_ALL_POOL_ENV,
+        RUN_ALL.path, wall=RUN_ALL_POOL_WALL, launcher=Launcher.BASH, env=RUN_ALL_POOL_ENV,
         stderr_to_stdout=True,
     )
     return (
@@ -816,7 +876,10 @@ def _infra_pool(inputs: PlanInputs) -> tuple[Step, ...]:
         Step(StepKind.BUILTIN, Phase.BOOKKEEPING, AUDIT_BINARY_MISSING, None, AUDIT_MANIFEST),
         cli,
         _tool(Phase.BOOKKEEPING, Guarded("-f", CLI_BINARY, CLI_BINARY_STAMP), guard_file=CLI_BINARY),
-        _tool(Phase.INFRA_POOL, Guarded("-f", RUN_ALL.path, run_all), RUN_ALL.path, RUN_ALL.path),
+        _tool(
+            Phase.INFRA_POOL, Guarded("-f", RUN_ALL.path, run_all), RUN_ALL.path, RUN_ALL.path,
+            CountedBy.RUN_ALL_EVENTS,
+        ),
     )
 
 
@@ -832,15 +895,23 @@ def _selective_infra(inputs: PlanInputs) -> tuple[Step, ...]:
         _tool(
             Phase.INFRA_SELECTIVE,
             InfraLeafLoop(leaf.glob, leaf.env, leaf.wall, scrub_prefix, INFRA_LEAF_UNSET),
+            counted_by=CountedBy.INFRA_LEAF_GLOB,
         )
         for leaf in inputs.selection.leaves
     )
 
 
+def _dep_info_check(inputs: PlanInputs) -> tuple[Step, ...]:
+    """The harness dep-info check, where the role's debug pass has just built every test target."""
+    if not inputs.role_policy.harness_dep_info_check:
+        return ()
+    return (_tool(Phase.POSTFLIGHT, DEP_INFO_CHECK, DEP_INFO_CHECK.path),)
+
+
 def _test_region(inputs: PlanInputs) -> tuple[Step, ...]:
     """The nextest passes and their semaphore region; PlanInputs holds one exactly when the plan has it."""
     region = inputs.test_region
-    return () if region is None else testregion.steps(region)
+    return () if region is None else testregion.steps(region, after_debug_pass=_dep_info_check(inputs))
 
 
 def _freshness_check(inputs: PlanInputs) -> tuple[Step, ...]:
@@ -854,16 +925,16 @@ EMITTERS = (
     Emitter("static gates", tuple(gate.path for gate in STATIC_GATES), _static_gates),
     Emitter("compile gate", (COMPILE_GATE.path,), _compile_gate),
     Emitter("cargo check", (), _cargo_check),
-    Emitter("node lane start", (GUI_VITEST_RUN,), _node_lane_start),
+    Emitter("node lane start", (GUI_VITEST_RUN, VITEST_CONFIRM_RECORDER), _node_lane_start),
     Emitter("clippy", (), _clippy),
     Emitter("gui feature check", (GUI_CRATE_GUARD.setup.path,), _gui_feature_check),
     Emitter("node lane join", (), _node_lane_join),
-    Emitter("node lane, plain", (GUI_VITEST_RUN,), _node_lane_plain),
+    Emitter("node lane, plain", (GUI_VITEST_RUN, VITEST_CONFIRM_RECORDER), _node_lane_plain),
     Emitter("test infra checks", tuple(path for path, _ in TEST_INFRA_CHECKS), _test_infra_checks),
     Emitter("lint infra checks", tuple(path for path, _ in LINT_INFRA_CHECKS), _lint_infra_checks),
     Emitter("infra pool", (RUN_ALL.path,), _infra_pool),
     Emitter("selective infra", (), _selective_infra),
-    Emitter("test region", testregion.GATE_PATHS, _test_region),
+    Emitter("test region", (*testregion.GATE_PATHS, DEP_INFO_CHECK.path, LEXER_MODULE), _test_region),
     Emitter("freshness check", (FRESHNESS_CHECK.path,), _freshness_check),
 )
 

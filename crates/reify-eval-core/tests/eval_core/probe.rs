@@ -74,6 +74,10 @@ impl Kind for Probe {
         };
         Produced::Deterministic(Outcome::of(logged_trials(cx, &problem).await))
     }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
+    }
 }
 
 /// The probe's walk of reads: for each candidate of `problem` in order, a
@@ -150,6 +154,10 @@ impl Kind for DependedReads {
 
     fn content(out: &i64) -> Option<Hash128> {
         Some(out.content())
+    }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
     }
 }
 

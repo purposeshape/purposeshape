@@ -13,13 +13,13 @@
 
 use reify_ir::{
     ExportError, ExportFormat, ExportOptions, GeometryError, GeometryHandleId, GeometryKernel,
-    GeometryOp, GeometryQuery, QueryCapability, QueryError, Value,
+    GeometryOp, GeometryQuery, MeshIngest, QueryCapability, QueryError, Value,
 };
 use reify_kernel_manifold::ManifoldKernel;
 
 fn kernel_with_live_cube() -> (ManifoldKernel, GeometryHandleId) {
     let mut kernel = ManifoldKernel::new();
-    let live = GeometryKernel::ingest_mesh(
+    let live = MeshIngest::ingest_mesh(
         &mut kernel,
         &reify_test_support::mesh_fixtures::unit_cube_mesh(),
     )
