@@ -121,10 +121,12 @@ const FRESHNESS: [Shape; 9] = [
 ];
 
 /// `case`, failing with `mismatch`, shrunk while the honest core fails it
-/// the same way and printed as a named regression to paste in and fix.
+/// alike (`Mismatch::alike`: an accepted-trial mismatch at the same read
+/// with the same values, any other of the same kind) and printed as a
+/// named regression to paste in and fix.
 fn regression(seed: u64, case: Case, mismatch: &Mismatch) -> String {
-    let kind = mismatch.kind();
-    let fails_alike = |case: &Case| check(case, &toy_core).is_err_and(|found| found.kind() == kind);
+    let fails_alike =
+        |case: &Case| check(case, &toy_core).is_err_and(|found| mismatch.alike(&found));
     let shrunk = shrink(case, candidates, size, fails_alike);
     let name = format!("g0_case_from_seed_{seed}");
     let printed = print_test(&shrunk, seed, &name, Expectation::PassesWithToyKinds);

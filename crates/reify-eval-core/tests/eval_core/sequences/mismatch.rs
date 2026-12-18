@@ -311,6 +311,22 @@ impl Mismatch {
             Mismatch::Released(_) => MismatchKind::Released,
         }
     }
+
+    /// Whether `other` is the same failure, for the shrinker: for an
+    /// accepted-trial mismatch, one with an equal `Unaccepted` (the same
+    /// solve, place, check, what was seen and what was answered), whatever
+    /// its event and snapshot; for every other kind, one of the same kind.
+    pub fn alike(&self, other: &Mismatch) -> bool {
+        match (self, other) {
+            (
+                Mismatch::AcceptedTrial { unaccepted, .. },
+                Mismatch::AcceptedTrial {
+                    unaccepted: other, ..
+                },
+            ) => unaccepted == other,
+            _ => self.kind() == other.kind(),
+        }
+    }
 }
 
 impl fmt::Display for Mismatch {
