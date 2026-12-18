@@ -308,7 +308,13 @@ fn children_alike(n: u64) -> Design {
 /// which owns that cost: 4N and one constant at every size measured, the
 /// constant being the core's own bookkeeping as it drops and prunes work,
 /// which leaf β itself changes. It is a measurement of main, not a bound.
-/// Main is quadratic in time here, so the sizes are small.
+///
+/// That expectation is not what this design does. Traced once in a scratch
+/// build (task #11524's review), at N = 10, 100 and 1,000: the test of a
+/// declarer (`Walk::decide`) runs twice at every size and examines two
+/// recorded reads in all; the re-checks read again N + 7 recorded reads
+/// in all (`Confirmer::check`, which no counter counts), N + 4 re-checks.
+/// Nothing here is quadratic, counted or not: the figure is 4N + 9.
 #[test]
 fn n_children_of_one_declarer_changed_each_answering_alike() {
     let measured = bench::on_bench(&bench::SIZES, |at| children_alike(at.n));
