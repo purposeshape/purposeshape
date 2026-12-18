@@ -454,6 +454,34 @@ mod tests {
         );
     }
 
+    fn a_box_description() -> Value {
+        Value::Geometry(
+            crate::value::GeometryDescription::operation(
+                "box",
+                vec![Value::length(0.04), Value::length(0.04), Value::length(0.005)],
+            )
+            .expect("a well-formed box description"),
+        )
+    }
+
+    #[test]
+    fn a_geometry_description_does_not_contain_undef() {
+        assert!(!a_box_description().contains_undef());
+    }
+
+    #[test]
+    fn a_geometry_description_is_a_leaf_of_any_deep() {
+        let d = a_box_description();
+        assert!(!d.any_deep(&|v| matches!(v, Value::Scalar { .. } | Value::Real(_))));
+        assert!(Value::List(vec![d.clone()]).any_deep(&|v| *v == d));
+    }
+
+    #[test]
+    fn map_deep_over_a_geometry_description_with_no_match_returns_an_equal_value() {
+        let d = a_box_description();
+        assert_eq!(d.map_deep(&|_| None), d);
+    }
+
     #[test]
     fn map_deep_with_no_match_returns_an_equal_value() {
         let nested = Value::List(vec![

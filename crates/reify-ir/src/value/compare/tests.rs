@@ -4175,3 +4175,66 @@ mod exact_content_hash {
         assert_eq!(seen.len(), members.len());
     }
 }
+
+// ── Value::Geometry: equality, order and both hashes read the description's content ──
+mod geometry {
+    use super::*;
+    use crate::value::GeometryDescription;
+    use std::cmp::Ordering;
+
+    fn a_box(w_mm: f64) -> Value {
+        Value::Geometry(
+            GeometryDescription::operation(
+                "box",
+                vec![Value::length(w_mm / 1000.0), Value::length(0.04), Value::length(0.005)],
+            )
+            .expect("a well-formed box description"),
+        )
+    }
+
+    #[test]
+    fn equal_trees_are_equal_values_with_equal_hashes() {
+        let (a, b) = (a_box(40.0), a_box(40.0));
+        assert_eq!(a, b);
+        assert_eq!(a.cmp(&b), Ordering::Equal);
+        assert_eq!(a.content_hash(), b.content_hash());
+        assert_eq!(a.exact_content_hash(), b.exact_content_hash());
+    }
+
+    #[test]
+    fn different_trees_are_different_values_with_different_hashes() {
+        let (a, b) = (a_box(40.0), a_box(41.0));
+        assert_ne!(a, b);
+        assert_ne!(a.cmp(&b), Ordering::Equal);
+        assert_eq!(a.cmp(&b), b.cmp(&a).reverse(), "the order is antisymmetric");
+        assert_ne!(a.content_hash(), b.content_hash());
+        assert_ne!(a.exact_content_hash(), b.exact_content_hash());
+    }
+
+    #[test]
+    fn a_description_never_equals_another_variant() {
+        let g = a_box(40.0);
+        for other in [
+            Value::Undef,
+            Value::length(0.04),
+            Value::List(vec![]),
+            Value::GeometryHandle {
+                realization_ref: reify_core::identity::RealizationNodeId::new("B", 0),
+                upstream_values_hash: [0u8; 32],
+                kernel_handle: None,
+            },
+        ] {
+            assert_ne!(g, other);
+            assert_ne!(g.cmp(&other), Ordering::Equal);
+            assert_ne!(g.content_hash(), other.content_hash());
+        }
+    }
+
+    #[test]
+    fn a_set_of_two_equal_descriptions_holds_one() {
+        let set: BTreeSet<Value> = [a_box(40.0), a_box(40.0)].into_iter().collect();
+        assert_eq!(set.len(), 1);
+        let two: BTreeSet<Value> = [a_box(40.0), a_box(41.0)].into_iter().collect();
+        assert_eq!(two.len(), 2);
+    }
+}

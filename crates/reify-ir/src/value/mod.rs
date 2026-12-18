@@ -6,6 +6,7 @@ mod compare;
 mod display;
 mod display_number;
 mod eval_status;
+mod geometry_description;
 mod keyed_member;
 mod sampled_field;
 mod selector;
