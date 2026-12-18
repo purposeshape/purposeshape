@@ -1952,6 +1952,101 @@ _t43_same_as_warm() {
 _t43_same_as_warm run-gui.sh "$_t36rel_features" "$_t36rel_tauri"
 _t43_same_as_warm run-gui-dev.sh "$_t36dev_features" "$_t36dev_tauri"
 
+# -- Test 44: a launcher fixture reaches its stub cargo under a canon PATH ----
+echo ""
+echo "--- Test 44: a launcher fixture reaches its stub cargo when the inherited PATH carries a reify-canon cargo trampoline (#12477) ---"
+
+# canon_run resolves a build's cargo as "the first unmarked cargo AFTER the
+# first trampoline on PATH", so a fixture's bin/cargo ahead of an inherited
+# trampoline is skipped and the next cargo runs instead. This builds that PATH
+# from a COPY of the real trampoline plus a decoy "real" cargo that records
+# being reached and exits 101, so no real cargo ever runs from a tmp dir.
+# 44a shows the defect shape is live; 44b shows _rgs_drop_canon_trampolines
+# restores the stub.
+
+_rgs_mktemp _t44_tmpdir
+_mk_rungui_fixture "$_t44_tmpdir"
+_rgs_stub_npm_serving "$_t44_tmpdir"
+_rgs_stub_cargo "$_t44_tmpdir"
+_rgs_stub_gui_binary "$_t44_tmpdir" target/release/reify-gui
+
+mkdir -p "$_t44_tmpdir/canon-trampoline" "$_t44_tmpdir/decoy-cargo"
+cp "$REPO_ROOT/scripts/canon-bin/cargo" "$_t44_tmpdir/canon-trampoline/cargo"
+chmod +x "$_t44_tmpdir/canon-trampoline/cargo"
+cat > "$_t44_tmpdir/decoy-cargo/cargo" <<'DECOY_STUB'
+#!/usr/bin/env bash
+echo "decoy cargo: the real cargo was reached" >&2
+: > "${_RGS_DECOY_MARKER:?_RGS_DECOY_MARKER must be set by the test}"
+exit 101
+DECOY_STUB
+chmod +x "$_t44_tmpdir/decoy-cargo/cargo"
+
+_t44_inherited="$_t44_tmpdir/canon-trampoline:$_t44_tmpdir/decoy-cargo:$PATH"
+
+# _t44_run_rel <PATH-value> — run the release launcher (no file) with PATH set
+# to <PATH-value>; its exit status lands in _t44_rc and its combined output in
+# <fixture>/launcher.log. Call it directly, never inside $(...).
+_t44_run_rel() {
+    rm -f "$_t44_tmpdir/env-dump" "$_t44_tmpdir/cargo-argv" \
+        "$_t44_tmpdir/decoy-invoked" "$_t44_tmpdir/launcher.log"
+    _t44_rc=0
+    env DISPLAY=:99 \
+        _RGS_ENV_DUMP="$_t44_tmpdir/env-dump" \
+        _RGS_CARGO_ARGV="$_t44_tmpdir/cargo-argv" \
+        _RGS_DECOY_MARKER="$_t44_tmpdir/decoy-invoked" \
+        PATH="$1" \
+        bash "$_t44_tmpdir/scripts/run-gui.sh" >"$_t44_tmpdir/launcher.log" 2>&1 || _t44_rc=$?
+}
+
+# --- 44a: the control — the stub is skipped, the decoy is reached ---
+_t44_run_rel "$_t44_tmpdir/bin:$_t44_inherited"
+_t44a_rc=$_t44_rc
+
+assert "44a control: a fixture bin/cargo ahead of an inherited trampoline is skipped (rc $_t44a_rc)" \
+    bash -c '[ "$1" -ne 0 ]' _ "$_t44a_rc"
+
+assert "44a control: canon_run runs the cargo after the trampoline (the decoy was reached)" \
+    test -e "$_t44_tmpdir/decoy-invoked"
+
+assert "44a control: the stub cargo recorded no argv" \
+    bash -c '! [ -e "$1" ]' _ "$_t44_tmpdir/cargo-argv"
+
+# The diagnostic helper: silent on success, the log on failure, status 1.
+_t44_diag_rc=0
+_t44_diag=$(_rgs_shows_log_on_fail "$_t44_tmpdir/launcher.log" test "$_t44a_rc" -eq 0) || _t44_diag_rc=$?
+
+assert "_rgs_shows_log_on_fail returns 1 when its command fails (rc $_t44_diag_rc)" \
+    bash -c '[ "$1" -eq 1 ]' _ "$_t44_diag_rc"
+
+assert "_rgs_shows_log_on_fail prints the launcher log when its command fails" \
+    bash -c 'printf "%s\n" "$1" | grep -qF "decoy cargo: the real cargo was reached"' _ "$_t44_diag"
+
+_t44_ok_rc=0
+_t44_ok=$(_rgs_shows_log_on_fail "$_t44_tmpdir/launcher.log" true) || _t44_ok_rc=$?
+
+assert "_rgs_shows_log_on_fail is silent and returns 0 when its command succeeds (rc $_t44_ok_rc)" \
+    bash -c '[ "$1" -eq 0 ] && [ -z "$2" ]' _ "$_t44_ok_rc" "$_t44_ok"
+
+# --- 44b: _rgs_drop_canon_trampolines restores the stub ---
+# The fallback keeps a helper that is missing or fails from aborting the suite
+# under `set -e`; the unfiltered PATH then fails 44b's asserts instead.
+_t44b_path=$(_rgs_drop_canon_trampolines "$_t44_inherited") || _t44b_path="$_t44_inherited"
+_t44_run_rel "$_t44_tmpdir/bin:$_t44b_path"
+_t44b_rc=$_t44_rc
+_t44b_argc=$(_rgs_env_dump_get "$_t44_tmpdir/env-dump" ARGC)
+
+assert "44b: with the trampolines dropped, the launcher reaches the stub cargo and exits 0 (rc $_t44b_rc)" \
+    _rgs_shows_log_on_fail "$_t44_tmpdir/launcher.log" test "$_t44b_rc" -eq 0
+
+assert "44b: the stub cargo was handed 'build -p reify-gui ...'" \
+    bash -c 'grep -q "^build -p reify-gui" "$1"' _ "$_t44_tmpdir/cargo-argv"
+
+assert "44b: the decoy cargo was never reached" \
+    bash -c '! [ -e "$1" ]' _ "$_t44_tmpdir/decoy-invoked"
+
+assert "44b: the launcher handed the stub reify-gui binary zero arguments (ARGC '$_t44b_argc')" \
+    bash -c '[ "$1" = 0 ]' _ "$_t44b_argc"
+
 # -- Test 32: suite invariant — hermetic DISPLAY pin survives every test -----
 echo ""
 echo "--- Test 32: suite-level DISPLAY=:99 pin still holds at end of suite ---"
