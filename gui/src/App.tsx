@@ -33,6 +33,7 @@ import { alwaysMounted, mountedEntries, sidePanelTracks, type SidePanelEntry } f
 import { createSubscriptionSet, type SubscriptionRow, type Unsubscribe } from './app/subscriptionSet';
 import { createLauncherActions, LaunchFailure } from './app/launcherActions';
 import { createDebugBridgeStarter } from './app/debugBridgeStarter';
+import { openInEngine } from './app/openInEngine';
 import { KeyboardHelp } from './components/KeyboardHelp';
 import { CommandPalette } from './components/CommandPalette';
 import { useKeyboardShortcuts, paletteCommands, runCommand } from './hooks/useKeyboardShortcuts';
@@ -102,7 +103,7 @@ import {
   type OpenFailureReporter,
 } from './navigation';
 import { diagnosticSourceLocation } from './panels/diagnosticsView';
-import type { ExportFormat, FileData, PublishedState, SourceLocation, ConstraintData, ToastMessage, ToastAction, EntityTreeNode, DisplayDirective, MeshData, AppearanceDirective, DisplayStyleData } from './types';
+import type { ExportFormat, FileData, SourceLocation, ConstraintData, ToastMessage, ToastAction, EntityTreeNode, DisplayDirective, MeshData, AppearanceDirective, DisplayStyleData } from './types';
 import { applyTheme } from './theme';
 import { errorMessage } from './utils/errorClassifier';
 import { isSameFile } from './utils/pathUtils';
@@ -1184,25 +1185,6 @@ const App: Component = () => {
   }
 
   /**
-   * The engine stage of an open. The backend cannot recall an
-   * open_file_engine once sent, so an abandon while it runs queues a
-   * close_document behind it: the engine then ends with no document and no
-   * watcher, as the frontend does. The close is sent at the abandon, not when
-   * the open replies, so it is queued ahead of any later open.
-   */
-  async function openInEngine(path: string, signal: AbortSignal): Promise<PublishedState> {
-    const closeAbandoned = () => {
-      bridgeCloseDocument().catch((err) => showToast(`Abandoned document not closed: ${errorMessage(err)}`, 'error'));
-    };
-    signal.addEventListener('abort', closeAbandoned, { once: true });
-    try {
-      return await bridgeOpenFileEngine(path);
-    } finally {
-      signal.removeEventListener('abort', closeAbandoned);
-    }
-  }
-
-  /**
    * Shared post-open load sequence: reads file content + engine state into
    * their stores and restores persisted view state atomically.
    *
@@ -1230,7 +1212,11 @@ const App: Component = () => {
     // The canonical document key, not the spelling the user typed, keys the
     // engine, the editor tab, view persistence and the save path alike.
     const path = fileData.path;
-    const published = await openInEngine(path, signal);
+    const published = await openInEngine(path, signal, {
+      openFileEngine: bridgeOpenFileEngine,
+      closeDocument: bridgeCloseDocument,
+      notify: (message) => showToast(message, 'error'),
+    });
     signal.throwIfAborted();
     editorStore.openFile(fileData);
     engineStore.applyPublishedState(published);
