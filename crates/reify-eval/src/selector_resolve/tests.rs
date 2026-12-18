@@ -1376,9 +1376,26 @@ fn region_query_capability_named_is_none_ungated() {
 }
 
 #[test]
-fn region_query_capability_composite_union_uses_first_leaf() {
-    // A Union(faces_by_normal(a), …) must classify by the FIRST leaf —
-    // matching first_leaf_target's left-most walk.
+fn region_query_capability_composite_union_takes_most_restrictive_leaf() {
+    // Regression (#12409, finding fk-7d3117ccf8a7): a Union whose FIRST leaf is
+    // BRepAndMesh but whose later leaf is BRepOnly (ByRole) must classify as
+    // BRepOnly so the gate refuses it on a Mesh repr.
+    use reify_ir::QueryCapability;
+    let first = body_sv(
+        SelectorKind::Face,
+        LeafQuery::ByNormal { dir: [0.0, 0.0, 1.0], tol_rad: 0.01 },
+    );
+    let second = body_sv(SelectorKind::Face, LeafQuery::ByRole(reify_ir::Role::MidSurfaceFace));
+    let sv = SelectorValue::union(vec![first, second]).expect("union");
+    assert_eq!(
+        super::region_query_capability(&sv),
+        Some(QueryCapability::BRepOnly),
+        "composite Union must classify by the most restrictive leaf"
+    );
+}
+
+#[test]
+fn region_query_capability_composite_all_brep_and_mesh_leaves_stays_brep_and_mesh() {
     use reify_ir::QueryCapability;
     let first = body_sv(
         SelectorKind::Face,
@@ -1389,6 +1406,30 @@ fn region_query_capability_composite_union_uses_first_leaf() {
     assert_eq!(
         super::region_query_capability(&sv),
         Some(QueryCapability::BRepAndMesh),
-        "composite Union must classify by first leaf (ByNormal → BRepAndMesh)"
+    );
+}
+
+#[test]
+fn region_query_capability_named_first_then_geometric_is_gated() {
+    // A Named first leaf no longer hides a later gated leaf.
+    use reify_ir::QueryCapability;
+    let first = body_sv(SelectorKind::Face, LeafQuery::Named("top".into()));
+    let second = body_sv(SelectorKind::Face, LeafQuery::All);
+    let sv = SelectorValue::union(vec![first, second]).expect("union");
+    assert_eq!(
+        super::region_query_capability(&sv),
+        Some(QueryCapability::BRepAndMesh),
+    );
+}
+
+#[test]
+fn region_query_capability_difference_subtrahend_leaf_is_considered() {
+    use reify_ir::QueryCapability;
+    let a = body_sv(SelectorKind::Face, LeafQuery::All);
+    let b = body_sv(SelectorKind::Face, LeafQuery::ByRole(reify_ir::Role::MidSurfaceFace));
+    let sv = SelectorValue::difference(a, b).expect("difference");
+    assert_eq!(
+        super::region_query_capability(&sv),
+        Some(QueryCapability::BRepOnly),
     );
 }

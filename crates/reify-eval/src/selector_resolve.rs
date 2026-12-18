@@ -525,60 +525,82 @@ pub fn resolve_against_face_normals(
     })
 }
 
-// ── First-leaf classification for the fail-closed gate (task #4812) ──────────
+// ── Per-leaf classification for the fail-closed gate (task #4812, #12409) ─────
 
-/// Map a selector's first-leaf intent to the [`reify_ir::QueryCapability`]
-/// the fail-closed gate needs (task #4812, P0β).
+/// Map a selector's leaves to the [`reify_ir::QueryCapability`] the fail-closed
+/// gate needs (task #4812, P0β; per-leaf fold since #12409).
 ///
-/// Walks to the first `Leaf` (left-most, mirroring `first_leaf_target`) and
-/// classifies by `LeafQuery`:
+/// Visits EVERY leaf (all `Union`/`Intersect` children, and both operands of a
+/// `Difference`) and returns the most restrictive class, so a compound selector
+/// is refused when any leaf cannot resolve on the target repr. Per leaf:
 /// - `Named(_)` → `None` (un-gated; PRD §7 forbids P0β from touching task 3523's substrate).
-/// - `ByRole(_)` → `Some(BRepOnly)` (construction-history-dependent; fails closed on Mesh
-///   until task 4262 writes the Manifold attribute table).
+/// - `ByRole(_)`, `CreatedByFeature(_)`, `SplitByFeature(_)` → `Some(BRepOnly)`
+///   (construction-history-dependent; fails closed on Mesh until task 4262 writes the
+///   Manifold attribute table).
 /// - All geometric-predicate/bulk variants → `Some(BRepAndMesh)` (resolves on BRep and Mesh,
 ///   fails closed on Sdf/Voxel/VolumeMesh).
 ///
-/// The match is EXHAUSTIVE (no `_` wildcard) so a future `LeafQuery` variant is a compile error.
+/// Restrictiveness order: `BRepOnly` > `BRepAndMesh` > `None`; the result is `None`
+/// only when every leaf is `Named`.
+///
+/// The per-leaf match is EXHAUSTIVE (no `_` wildcard) so a future `LeafQuery` variant is a
+/// compile error.
 pub(crate) fn region_query_capability(
     sv: &reify_ir::value::SelectorValue,
 ) -> Option<reify_ir::QueryCapability> {
     use reify_ir::value::{LeafQuery, SelectorNode};
     use reify_ir::QueryCapability;
 
-    fn first_leaf_query(node: &SelectorNode) -> Option<&LeafQuery> {
-        match node {
-            SelectorNode::Leaf { query, .. } => Some(query),
-            SelectorNode::Union(children) | SelectorNode::Intersect(children) => {
-                children.first().and_then(|c| first_leaf_query(&c.node))
+    fn leaf_capability(query: &LeafQuery) -> Option<QueryCapability> {
+        match query {
+            LeafQuery::Named(_) => None,
+            LeafQuery::ByRole(_) => Some(QueryCapability::BRepOnly),
+            // Task 4831 (P3β / PRD §3 D3 sub-case a): provenance leaves are
+            // construction-history-dependent, same as ByRole — fail closed on
+            // non-BRep reprs (Mesh/Sdf/Voxel/VolumeMesh).
+            LeafQuery::CreatedByFeature(_) | LeafQuery::SplitByFeature(_) => {
+                Some(QueryCapability::BRepOnly)
             }
-            SelectorNode::Difference(a, _) => first_leaf_query(&a.node),
+            LeafQuery::All
+            | LeafQuery::ByNormal { .. }
+            | LeafQuery::ByArea { .. }
+            | LeafQuery::ByLength { .. }
+            | LeafQuery::ByHeight { .. }
+            | LeafQuery::ByParallel { .. }
+            | LeafQuery::BoundaryOfFacesByNormal { .. }
+            | LeafQuery::ByConvexity { .. }
+            | LeafQuery::ByPerpendicular { .. }
+            | LeafQuery::BySurfaceKind(_)
+            | LeafQuery::ByCurveKind(_)
+            | LeafQuery::ByExtremalBbox { .. }
+            | LeafQuery::ByExtremalCentroid { .. } => Some(QueryCapability::BRepAndMesh),
         }
     }
 
-    let query = first_leaf_query(&sv.node)?;
-    match query {
-        LeafQuery::Named(_) => None,
-        LeafQuery::ByRole(_) => Some(QueryCapability::BRepOnly),
-        // Task 4831 (P3β / PRD §3 D3 sub-case a): provenance leaves are
-        // construction-history-dependent, same as ByRole — fail closed on
-        // non-BRep reprs (Mesh/Sdf/Voxel/VolumeMesh).
-        LeafQuery::CreatedByFeature(_) | LeafQuery::SplitByFeature(_) => {
-            Some(QueryCapability::BRepOnly)
+    /// Restrictiveness rank: higher = more restrictive. Only the classes
+    /// `leaf_capability` can produce are ranked.
+    fn rank(cap: Option<QueryCapability>) -> u8 {
+        match cap {
+            None => 0,
+            Some(QueryCapability::BRepAndMesh) => 1,
+            Some(_) => 2,
         }
-        LeafQuery::All
-        | LeafQuery::ByNormal { .. }
-        | LeafQuery::ByArea { .. }
-        | LeafQuery::ByLength { .. }
-        | LeafQuery::ByHeight { .. }
-        | LeafQuery::ByParallel { .. }
-        | LeafQuery::BoundaryOfFacesByNormal { .. }
-        | LeafQuery::ByConvexity { .. }
-        | LeafQuery::ByPerpendicular { .. }
-        | LeafQuery::BySurfaceKind(_)
-        | LeafQuery::ByCurveKind(_)
-        | LeafQuery::ByExtremalBbox { .. }
-        | LeafQuery::ByExtremalCentroid { .. } => Some(QueryCapability::BRepAndMesh),
     }
+
+    fn fold(node: &SelectorNode) -> Option<QueryCapability> {
+        let merge = |acc: Option<QueryCapability>, next: Option<QueryCapability>| {
+            if rank(next) > rank(acc) { next } else { acc }
+        };
+        match node {
+            SelectorNode::Leaf { query, .. } => leaf_capability(query),
+            SelectorNode::Union(children) | SelectorNode::Intersect(children) => children
+                .iter()
+                .fold(None, |acc, c| merge(acc, fold(&c.node))),
+            SelectorNode::Difference(a, b) => merge(fold(&a.node), fold(&b.node)),
+        }
+    }
+
+    fold(&sv.node)
 }
 
 /// Derive a representative `.ri`-style helper name from a selector's first
