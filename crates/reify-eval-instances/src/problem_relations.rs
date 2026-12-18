@@ -106,6 +106,7 @@ pub(crate) fn relation_of(
         groups,
         arguments,
         places,
+        instances_below: own.instances_below.clone(),
     }
 }
 

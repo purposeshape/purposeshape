@@ -54,9 +54,20 @@ impl PartReach {
 
     /// Each instance one level below the instance whose relation is
     /// `relation` that the part reaches, by typed steps below it, with what
-    /// it reaches there; none for [`PartReach::Whole`], below which every
-    /// instance is reached whole ([`reach_at`]).
+    /// it reaches there: for [`PartReach::Whole`], every instance the
+    /// relation lists one level below, whole, a `let`-made one included,
+    /// whether or not anything reaches it; otherwise each instance an
+    /// affecting unknown's or input's reach names, as it names it.
     pub(crate) fn below(&self, relation: &ProblemRelation) -> Vec<(Vec<PathStep>, PartReach)> {
+        match self {
+            PartReach::Whole => every_below_whole(relation),
+            PartReach::Moving { .. } => self.reached_below(relation),
+        }
+    }
+
+    /// Each instance one level below that an affecting unknown's or
+    /// input's reach names, once, with what they reach there together.
+    fn reached_below(&self, relation: &ProblemRelation) -> Vec<(Vec<PathStep>, PartReach)> {
         let mut found: Vec<(Vec<PathStep>, PartReach)> = Vec::new();
         let writer = self.writer_names(relation);
         for reached in self.reaches(relation).flat_map(|reach| &reach.below) {
@@ -193,6 +204,16 @@ impl PartReach {
             }
         }
     }
+}
+
+/// Every instance the relation `relation` lists one level below its
+/// instance, each reached whole.
+fn every_below_whole(relation: &ProblemRelation) -> Vec<(Vec<PathStep>, PartReach)> {
+    relation
+        .instances_below
+        .iter()
+        .map(|steps| (steps.clone(), PartReach::Whole))
+        .collect()
 }
 
 /// What the part reaches of the instance at `steps` below one it reaches

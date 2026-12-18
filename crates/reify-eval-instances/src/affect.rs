@@ -50,6 +50,11 @@ pub struct ProblemRelation {
     /// what can affect it: the definition table's places, then the
     /// constraints its braces write.
     pub places: Vec<PlaceRelation>,
+    /// Each instance one level below the problem's instance, by typed steps
+    /// as [`BelowReach::steps`] names it, in table order, whether or not
+    /// anything reaches it: below an instance reached whole, every one is
+    /// reached (leaf γ₂ #11837).
+    pub instances_below: Vec<Vec<PathStep>>,
 }
 
 impl ProblemRelation {

@@ -540,7 +540,9 @@ fn the_part_walk_visits_a_let_made_instance_below_an_instance_reached_whole() {
             .iter()
             .map(|verdict| (&verdict.constraint, &verdict.seen))
             .collect();
-        let indices: Vec<u64> = made.iter().map(|(i, _)| *i).collect();
+        // The walk visits what it found last first: compare as a set.
+        let mut indices: Vec<u64> = made.iter().map(|(i, _)| *i).collect();
+        indices.sort_unstable();
         let expected: Vec<u64> = (0..u64::try_from(n).expect("a count")).collect();
         assert_eq!(
             indices, expected,

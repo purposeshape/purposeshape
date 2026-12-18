@@ -35,7 +35,9 @@
 //! `part_reach` composes it. At the owner and at each instance below that
 //! the part reaches, it reads only the constraints that count for the part
 //! there, and visits only the instances one level below that it reaches,
-//! including an instance a `let` makes that no constraint reads. It follows
+//! including an instance a `let` makes that no constraint reads; below an
+//! instance it reaches whole, it visits every instance one level below,
+//! a `let`-made one included, whether or not a source reaches it. It follows
 //! each undetermined verdict's cause through the trial to where its gap
 //! starts (`cause_follow`) before `stop_at` is shown the verdict, and keeps
 //! what the part reaches at each instance it visits. So whether the part
@@ -590,10 +592,13 @@ impl<'t, 'cx, F: FnMut(&Reading) -> bool> Walk<'t, 'cx, F> {
     }
 
     /// For a part, leaves to visit each instance one level below the
-    /// instance at `at`, whose problem is `problem`, that the relation
-    /// names and no child of the problem declares: a made instance, once
+    /// instance at `at`, whose problem is `problem`, that the part reaches
+    /// there and no child of the problem declares: a made instance, once
     /// the cell that makes it is read, and each instance a member reached
-    /// whole made. Nothing for a walk of everything.
+    /// whole made. Below an instance reached whole that is every one the
+    /// relation lists, a `let`-made one included; a sub, a collection or a
+    /// connector is a child, and `children` visits it. A keyed entry names
+    /// no maker and adds no read. Nothing for a walk of everything.
     async fn named_below(&mut self, at: &[Step], problem: &Problem) -> Result<(), Stopped> {
         let named: Vec<Vec<Step>> = match &self.part {
             Some(part) => part
