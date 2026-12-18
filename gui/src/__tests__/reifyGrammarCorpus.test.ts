@@ -1348,14 +1348,14 @@ describe('reify.grammar snippets — lambdas and @ selectors', () => {
  * The grammar today has `AutoKeyword { kw<"auto"> }` — the bare form only.
  */
 describe('reify.grammar snippets — auto forms', () => {
-  // Corpus-attested 9x: examples/continuous_cost_min.ri:62,
+  // Corpus-attested 9x: examples/continuous_cost_min.ri,
   // examples/best_practices/discrete_choice.ri (DiscreteChoice.side), and seven
   // more.
   it('parses `param thickness : Length = auto(free)`', () => {
     expect(countErrorNodes('structure def F { param thickness : Length = auto(free) }')).toBe(0);
   });
 
-  // Corpus-attested: examples/interpolation.ri:33 — the same modifier on a
+  // Corpus-attested: examples/interpolation.ri — the same modifier on a
   // `let` rather than a `param`.
   it('parses `let gap : Length = auto(free)`', () => {
     expect(countErrorNodes('structure def F { let gap : Length = auto(free) }')).toBe(0);
@@ -1384,20 +1384,20 @@ describe('reify.grammar snippets — auto forms', () => {
     ).toBe(0);
   });
 
-  // Corpus-attested: examples/auto/bearing_constraint_select.ri:80,
-  // examples/auto/bearing_unsat.ri:93 (`sub bearing = Bearing<auto: Seal>()`).
+  // Corpus-attested: examples/auto/bearing_constraint_select.ri,
+  // examples/auto/bearing_unsat.ri (`sub bearing = Bearing<auto: Seal>()`).
   it('parses the auto type-arg `Bearing<auto: Seal>`', () => {
     expect(countErrorNodes('structure def F { sub bearing = Bearing<auto: Seal>() }')).toBe(0);
   });
 
-  // Corpus-attested: examples/bearing_auto_seal.ri:78,
-  // examples/auto/bearing_resolved_value.ri:58.
+  // Corpus-attested: examples/bearing_auto_seal.ri,
+  // examples/auto/bearing_resolved_value.ri.
   it('parses the modified auto type-arg `Bearing<auto(free): Seal>`', () => {
     expect(countErrorNodes('structure def F { sub b = Bearing<auto(free): Seal>() }')).toBe(0);
   });
 
-  // Corpus-attested: examples/auto/bounded_fallback_unsound.ri:102 — seven
-  // auto type-args in one list.
+  // Corpus-attested: examples/auto/bounded_fallback_unsound.ri's
+  // `sub stack = LayeredStack<…>()` — seven auto type-args in one list.
   it('parses several auto type-args in one list', () => {
     expect(
       countErrorNodes('structure def F { sub s = LayeredStack<auto: Layer, auto: Layer>() }'),
@@ -1492,13 +1492,15 @@ describe('reify.grammar snippets — port, connect, chain, forall', () => {
     expect(countErrorNodes('structure def F { port p : bidi Fluid }')).toBe(0);
   });
 
-  // Corpus-attested: examples/auto_binding_sites.ri:105-106,
-  // examples/keyed_vents.ri:23.
+  // Corpus-attested: examples/auto_binding_sites.ri
+  // (`port a : out EpsilonSignal {}`), examples/keyed_vents.ri
+  // (`port inlet : in Flow {}`).
   it('parses an empty port body `port a : out EpsilonSignal {}`', () => {
     expect(countErrorNodes('structure def F { port a : out EpsilonSignal {} }')).toBe(0);
   });
 
-  // Corpus-attested: examples/m5_connect_chain.ri:6.
+  // Corpus-attested: examples/m5_connect_chain.ri
+  // (`port inlet : in FluidPort { param diameter : Length = 25mm }`).
   it('parses a port body holding a param declaration', () => {
     expect(
       countErrorNodes(
@@ -1507,8 +1509,9 @@ describe('reify.grammar snippets — port, connect, chain, forall', () => {
     ).toBe(0);
   });
 
-  // Corpus-attested: examples/integration_full_v01.ri:212-215 — a param
-  // declaration and a `frame = …` setting in the same body.
+  // Corpus-attested: examples/integration_full_v01.ri's
+  // `port demand : in FluidInterface` — a param declaration and a
+  // `frame = …` setting in the same body.
   it('parses a port body holding a `frame = …` setting', () => {
     expect(
       countErrorNodes(
@@ -1567,7 +1570,8 @@ describe('reify.grammar snippets — port, connect, chain, forall', () => {
     ).toBe(0);
   });
 
-  // Corpus-attested: examples/auto_binding_sites.ri:108 — a connect param
+  // Corpus-attested: examples/auto_binding_sites.ri
+  // (`connect a -> b : EpsilonConnector { gain = auto }`) — a connect param
   // assignment whose value is a solver-determined `auto`.
   it('parses a connect body of param assignments', () => {
     expect(
@@ -1586,7 +1590,7 @@ describe('reify.grammar snippets — port, connect, chain, forall', () => {
   });
 
   /**
-   * Corpus-attested: examples/keyed_vents.ri:38. `port_ref` is a full
+   * Corpus-attested: examples/keyed_vents.ri. `port_ref` is a full
    * `_expression` upstream (grammar.js:1006), not a dotted name — this one
    * indexes a keyed collection before the member access, and is the assertion
    * that stops the port ref being narrowed to `Identifier ("." Identifier)*`.
@@ -1602,7 +1606,8 @@ describe('reify.grammar snippets — port, connect, chain, forall', () => {
   });
 
   // ── Chain ─────────────────────────────────────────────
-  // Corpus-attested: examples/m5_occurrence_process.ri:23.
+  // Corpus-attested: examples/m5_occurrence_process.ri
+  // (`chain machining.finished -> heat_treat.workpiece`).
   it('parses a two-link chain `chain a.p -> b.q`', () => {
     expect(countErrorNodes('structure def F { chain a.p -> b.q }')).toBe(0);
   });
@@ -1635,7 +1640,9 @@ describe('reify.grammar snippets — port, connect, chain, forall', () => {
   });
 
   /**
-   * Corpus-attested: examples/m6_forall_index.ri — a range collection, an
+   * Corpus-attested verbatim:
+   * tests/prd-gate/fixtures/indexed_sub_forall_range_baseline.ri — a range
+   * collection, an
    * indexed subscript, and arithmetic inside the subscript, all in the body of
    * one statement. This is the shape that needs the range slice (step-8) and
    * the index-access slice (step-4) to already be in place.
@@ -1657,19 +1664,23 @@ describe('reify.grammar snippets — port, connect, chain, forall', () => {
   // ── Quantifier expression ─────────────────────────────
   // grammar.js:1265-1273. Same keyword, EXPRESSION position, and no leading
   // keyword required after the `:`.
-  // Corpus-attested: examples/m9_purpose_manufacturability.ri and 4 more.
+  // Corpus-attested verbatim: examples/structural_query_bom.ri.
   it('parses a quantifier inside a constraint `constraint forall m in self.members: determined(m)`', () => {
     expect(
       countErrorNodes('structure def F { constraint forall m in self.members: determined(m) }'),
     ).toBe(0);
   });
 
-  // Corpus-attested: examples/quantifier_undef.ri.
+  // Corpus-attested verbatim:
+  // tests/prd-gate/fixtures/quantifier_expr_member_access_rejected.ri, whose
+  // rejection is the compiler's (member access on the binder); the form parses.
   it('parses a quantifier bound by a let `let all_big = forall v in vs : v.od > 1mm`', () => {
     expect(countErrorNodes('structure def F { let all_big = forall v in vs : v.od > 1mm }')).toBe(0);
   });
 
-  // Corpus-attested: examples/quantifier_undef.ri — the `exists` quantifier.
+  // Corpus-attested verbatim:
+  // tests/prd-gate/fixtures/quantifier_expr_int_domain_resolves.ri — the
+  // `exists` quantifier.
   it('parses `let any_big = exists x in xs : x >= 3`', () => {
     expect(countErrorNodes('structure def F { let any_big = exists x in xs : x >= 3 }')).toBe(0);
   });
@@ -1747,8 +1758,9 @@ describe('reify.grammar snippets — port, connect, chain, forall', () => {
  */
 describe('reify.grammar snippets — match, enum, variants', () => {
   // ── Enum declarations ─────────────────────────────────
-  // Corpus-attested: examples/integration_full_v01.ri:38,
-  // examples/m5_guarded_enum.ri:1, examples/m5_combined_all.ri:9.
+  // Corpus-attested: examples/integration_full_v01.ri (verbatim),
+  // examples/m5_guarded_enum.ri (`enum Shape { Round, Square, Hex }`),
+  // examples/m5_combined_all.ri (`enum Quality { Standard, Premium }`).
   it('parses a bare-variant enum `enum Grade { Standard, Reinforced, Premium }`', () => {
     expect(countErrorNodes('enum Grade { Standard, Reinforced, Premium }')).toBe(0);
   });
@@ -1757,8 +1769,9 @@ describe('reify.grammar snippets — match, enum, variants', () => {
     expect(countErrorNodes('enum Shape { Point }')).toBe(0);
   });
 
-  // Corpus-attested: examples/m6_data_carrying_enum.ri:12-16 — payload
-  // variants, a bare variant, and a trailing comma in one body.
+  // Corpus-attested: the `enum Shape` declaration in
+  // examples/m6_data_carrying_enum.ri — payload variants, a bare variant, and
+  // a trailing comma in one body.
   it('parses a payload-bearing enum with a trailing comma', () => {
     expect(
       countErrorNodes(
@@ -1767,8 +1780,9 @@ describe('reify.grammar snippets — match, enum, variants', () => {
     ).toBe(0);
   });
 
-  // Corpus-attested: examples/m6_generic_enum.ri:1-9 — a two-parameter enum
-  // and a recursive one-parameter enum whose payload type is itself applied.
+  // Corpus-attested: the `enum Result<T, E>` and `enum Tree<T>` declarations
+  // in examples/m6_generic_enum.ri — a two-parameter enum and a recursive
+  // one-parameter enum whose payload type is itself applied.
   it('parses a parameterized enum `enum Result<T, E> { Ok { value: T }, Err { error: E } }`', () => {
     expect(countErrorNodes('enum Result<T, E> { Ok { value: T }, Err { error: E } }')).toBe(0);
   });
@@ -1790,8 +1804,10 @@ describe('reify.grammar snippets — match, enum, variants', () => {
   });
 
   // ── Match expressions ─────────────────────────────────
-  // Corpus-attested: examples/integration_full_v01.ri:146-150,
-  // examples/m5_guarded_enum.ri:13-17, examples/m5_combined_all.ri:28-31.
+  // Corpus-attested: examples/integration_full_v01.ri
+  // (`let grade_code = match grade {`), examples/m5_guarded_enum.ri
+  // (`let label = match shape {`), examples/m5_combined_all.ri
+  // (`let quality_code = match quality {`).
   it('parses a bare-pattern match bound by a let', () => {
     expect(
       countErrorNodes(
@@ -1804,8 +1820,9 @@ describe('reify.grammar snippets — match, enum, variants', () => {
     expect(countErrorNodes('structure def F { let c = match g { A => 1, B => 2, } }')).toBe(0);
   });
 
-  // Corpus-attested: examples/m6_data_carrying_enum.ri:21-25 — binding
-  // patterns with one and two fields, and arithmetic in the arm bodies.
+  // Corpus-attested: the `let area = match outline {` arms in
+  // examples/m6_data_carrying_enum.ri — binding patterns with one and two
+  // fields, and arithmetic in the arm bodies.
   it('parses binding-pattern match arms', () => {
     expect(
       countErrorNodes(
@@ -1840,8 +1857,10 @@ describe('reify.grammar snippets — match, enum, variants', () => {
   });
 
   // ── Variant construction ──────────────────────────────
-  // Corpus-attested: examples/m6_data_carrying_enum.ri:19,
-  // examples/m6_data_carrying_enum_undef.ri:19, examples/m6_generic_enum.ri:29.
+  // Corpus-attested: examples/m6_data_carrying_enum.ri (verbatim),
+  // examples/m6_data_carrying_enum_undef.ri
+  // (`param outline : Shape = Circle { radius: undef }`),
+  // examples/m6_generic_enum.ri (`param r : Result<Length, String> = Ok { value: 5mm }`).
   it('parses a variant construction `param outline : Shape = Rect { width: 20mm, height: 10mm }`', () => {
     expect(
       countErrorNodes('structure def F { param outline : Shape = Rect { width: 20mm, height: 10mm } }'),
@@ -1849,7 +1868,8 @@ describe('reify.grammar snippets — match, enum, variants', () => {
   });
 
   /**
-   * Corpus-attested: examples/m6_generic_enum.ri:36. The field VALUE of a
+   * Corpus-attested: examples/m6_generic_enum.ri's `param tree : Tree<Length>`.
+   * The field VALUE of a
    * variant construction is a full `_expression` upstream, so a construction
    * nests inside a construction — the assertion that stops the field value
    * being narrowed to a literal.
@@ -1888,7 +1908,8 @@ describe('reify.grammar snippets — match, enum, variants', () => {
 
   /**
    * REGRESSION GUARD — the guarded block. Corpus-attested twice
-   * (examples/m5_guarded_enum.ri:7, examples/m5_guarded_head_type.ri:7), and
+   * (examples/m5_guarded_enum.ri's `where shape == Shape.Round {`,
+   * examples/m5_guarded_head_type.ri's `where head_type == HeadType.Hex {`), and
    * the bare-identifier condition, though unattested, is the shape that
    * collides hardest.
    */
@@ -2035,8 +2056,8 @@ describe('reify.grammar snippets — `_` stays a legal ordinary identifier', () 
  */
 describe('reify.grammar snippets — remaining declaration families', () => {
   // ── Field definitions ─────────────────────────────────
-  // Corpus-attested: examples/fea_shell_channels.ri:24-26,
-  // examples/fields/fn_field.ri. The analytical source body is a LAMBDA, so
+  // Corpus-attested: examples/fea_shell_channels.ri (its `field def top_layer`
+  // line, verbatim), examples/fields/fn_field.ri. The analytical source body is a LAMBDA, so
   // this arm depends on the lambda slice already being in place.
   it('parses an analytical field definition', () => {
     expect(
@@ -2044,8 +2065,8 @@ describe('reify.grammar snippets — remaining declaration families', () => {
     ).toBe(0);
   });
 
-  // Corpus-attested: examples/differential_field_ops.ri:44-52 — config
-  // entries are newline-separated, NOT comma-separated (grammar.js:339-342
+  // Corpus-attested: the `field def quadratic` declaration in
+  // examples/differential_field_ops.ri — config entries are newline-separated, NOT comma-separated (grammar.js:339-342
   // spells it `repeat($.field_config_entry)`).
   it('parses a sampled field definition with config entries', () => {
     expect(
@@ -2055,7 +2076,8 @@ describe('reify.grammar snippets — remaining declaration families', () => {
     ).toBe(0);
   });
 
-  // Corpus-attested: examples/fields/composed_stiffness.ri:18.
+  // Corpus-attested: examples/fields/composed_stiffness.ri
+  // (`field def composed_stiffness`).
   it('parses a composed field definition', () => {
     expect(
       countErrorNodes(
@@ -2064,7 +2086,8 @@ describe('reify.grammar snippets — remaining declaration families', () => {
     ).toBe(0);
   });
 
-  // Corpus-attested: examples/imported_field/openvdb_stress.ri:23.
+  // Corpus-attested: examples/imported_field/openvdb_stress.ri
+  // (`field def fea_stress`).
   it('parses an imported field definition', () => {
     expect(
       countErrorNodes('field def s : Real -> Real { source = imported { format = OpenVDB } }'),
@@ -2078,21 +2101,23 @@ describe('reify.grammar snippets — remaining declaration families', () => {
   });
 
   // ── Purpose declarations ──────────────────────────────
-  // Corpus-attested: examples/determinacy_intrinsics.ri:28,
-  // examples/integration_full_v01.ri:355.
+  // Corpus-attested: examples/determinacy_intrinsics.ri
+  // (`purpose design_review(subject : Structure)`), examples/integration_full_v01.ri
+  // (`purpose mfg_ready(subject : Structure)`).
   it('parses a purpose declaration with one param', () => {
     expect(
       countErrorNodes('purpose design_review(subject : Structure) { constraint 1mm > 0mm }'),
     ).toBe(0);
   });
 
-  // Corpus-attested: examples/ambient_default_material/ambient_default_surface.ri:41
-  // — an empty parameter list.
+  // Corpus-attested: examples/ambient_default_material/ambient_default_surface.ri
+  // (`purpose Exploration()`) — an empty parameter list.
   it('parses a purpose declaration with no params', () => {
     expect(countErrorNodes('purpose Exploration() { constraint 1mm > 0mm }')).toBe(0);
   });
 
-  // Corpus-attested: examples/integration_full_v01.ri:371.
+  // Corpus-attested: examples/integration_full_v01.ri
+  // (`pub purpose weight_target(part : Structure)`).
   it('parses `pub purpose weight_target(part : Structure) { … }`', () => {
     expect(countErrorNodes('purpose weight_target(part : Structure) { minimize part.mass }')).toBe(
       0,
@@ -2107,7 +2132,7 @@ describe('reify.grammar snippets — remaining declaration families', () => {
   });
 
   // ── Unit declarations ─────────────────────────────────
-  // Corpus-attested: examples/integration_full_v01.ri:33, examples/m9_combined.ri:46.
+  // Corpus-attested: examples/integration_full_v01.ri, examples/m9_combined.ri.
   it('parses a unit declaration `unit mil : Length = 0.0000254`', () => {
     expect(countErrorNodes('unit mil : Length = 0.0000254')).toBe(0);
   });
@@ -2123,8 +2148,9 @@ describe('reify.grammar snippets — remaining declaration families', () => {
   });
 
   // ── Type aliases ──────────────────────────────────────
-  // Corpus-attested: examples/integration_corner_cases.ri:23-25,
-  // examples/integration_full_v01.ri:28.
+  // Corpus-attested: examples/integration_corner_cases.ri
+  // (`type Velocity = Length / Time` and two more), examples/integration_full_v01.ri
+  // (`type Pressure = Force / Area`).
   it('parses a dimensional type alias `type Pressure = Force / Area`', () => {
     expect(countErrorNodes('type Pressure = Force / Area')).toBe(0);
     expect(countErrorNodes('type Velocity = Length / Time')).toBe(0);
@@ -2136,8 +2162,10 @@ describe('reify.grammar snippets — remaining declaration families', () => {
   });
 
   // ── Default declarations ──────────────────────────────
-  // Corpus-attested: tests/prd-gate/fixtures/purpose_nested_structure.ri:14
-  // (top level) and .../ambient_default_surface.ri:30,42 (nested in a purpose).
+  // Corpus-attested: tests/prd-gate/fixtures/purpose_nested_structure.ri
+  // (`default Material = steel`, nested in `purpose Exploration()`) and
+  // examples/ambient_default_material/ambient_default_surface.ri (a file-level
+  // `default Material = Material(name: "steel", …)` and a purpose-nested one).
   it('parses a default declaration `default Material = steel`', () => {
     expect(countErrorNodes('default Material = steel')).toBe(0);
   });
@@ -2153,8 +2181,9 @@ describe('reify.grammar snippets — remaining declaration families', () => {
   });
 
   // ── Meta blocks ───────────────────────────────────────
-  // Corpus-attested: examples/integration_full_v01.ri:120-123,
-  // examples/m9_combined.ri:54. Comma-separated, unlike the field config
+  // Corpus-attested: the `meta {` blocks of `structure def Assembly` in
+  // examples/integration_full_v01.ri and `structure def Bracket` in
+  // examples/m9_combined.ri. Comma-separated, unlike the field config
   // entries above.
   it('parses a meta block', () => {
     expect(
@@ -2163,9 +2192,9 @@ describe('reify.grammar snippets — remaining declaration families', () => {
   });
 
   // ── Pragmas and annotations ───────────────────────────
-  // Corpus-attested: examples/integration_full_v01.ri:22-23,
-  // examples/multi_kernel/pragma_override.ri:21,
-  // examples/conditional_compilation/main.ri:3.
+  // Corpus-attested: examples/integration_full_v01.ri,
+  // examples/multi_kernel/pragma_override.ri,
+  // examples/conditional_compilation/main.ri.
   it('parses the attested pragma forms', () => {
     expect(countErrorNodes('#version(0.1)')).toBe(0);
     expect(countErrorNodes('#precision(0.001m)')).toBe(0);
@@ -2177,7 +2206,8 @@ describe('reify.grammar snippets — remaining declaration families', () => {
     expect(countErrorNodes('#experimental')).toBe(0);
   });
 
-  // Corpus-attested: examples/integration_full_v01.ri:294-318 — an annotation
+  // Corpus-attested: `@test structure TestHeightPositive {` and its five
+  // `@test` siblings in examples/integration_full_v01.ri — an annotation
   // preceding a structure definition.
   it('parses an annotation preceding a declaration', () => {
     expect(countErrorNodes('@test structure TestHeightPositive { constraint 1mm > 0mm }')).toBe(0);
