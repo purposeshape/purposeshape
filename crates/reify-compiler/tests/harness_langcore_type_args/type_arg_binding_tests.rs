@@ -288,6 +288,49 @@ fn parametric_alias_body_arity_is_reported_when_the_inner_body_resolves_whole() 
     assert_eq!(cell_type(&module, "S", "w"), &Type::Error);
 }
 
+// (d''') A parametric alias whose body names no parameter is still instantiated
+// at its use, so the binder decides its count: the body the alias DFS resolved
+// whole is never the answer for a wrong count or a bare use.
+const PHANTOM_PARAMETRIC_ALIAS: &str = "type P<T> = List<Length>\n";
+
+#[test]
+fn phantom_parametric_alias_given_too_many_args_is_an_arity_error() {
+    let source = format!("{PHANTOM_PARAMETRIC_ALIAS}structure def S {{ param a : P<Int, Int> }}\n");
+    let module = compile_source(&source);
+    assert_sole_arity_error(
+        &module,
+        "E_TYPE_ARG_ARITY: type alias 'P' expects 1 type argument(s), got 2",
+    );
+    assert_eq!(cell_type(&module, "S", "a"), &Type::Error);
+}
+
+#[test]
+fn phantom_parametric_alias_nested_in_a_builtin_is_an_arity_error() {
+    let source =
+        format!("{PHANTOM_PARAMETRIC_ALIAS}structure def S {{ param a : Option<P<Int, Int>> }}\n");
+    let module = compile_source(&source);
+    assert_sole_arity_error(
+        &module,
+        "E_TYPE_ARG_ARITY: type alias 'P' expects 1 type argument(s), got 2",
+    );
+    let cell = cell_type(&module, "S", "a");
+    assert!(
+        cell.any_descendant(&|t| matches!(t, Type::Error)),
+        "the cell must be poisoned: {cell:?}"
+    );
+}
+
+#[test]
+fn bare_phantom_parametric_alias_is_an_arity_error() {
+    let source = format!("{PHANTOM_PARAMETRIC_ALIAS}structure def S {{ param a : P }}\n");
+    let module = compile_source(&source);
+    assert_sole_arity_error(
+        &module,
+        "E_TYPE_ARG_ARITY: type alias 'P' expects 1 type argument(s), got 0",
+    );
+    assert_eq!(cell_type(&module, "S", "a"), &Type::Error);
+}
+
 // ─── Builtin, type-parameter, bare-alias and trait arity (#7337, R9, D4, D5) ──
 
 const NONGENERIC_BUILTIN_ARGS: &str =
