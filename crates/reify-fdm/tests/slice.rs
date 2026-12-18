@@ -82,8 +82,7 @@ fn empty_path_yields_none() {
     );
 }
 
-/// An unset PATH (`None`, as `std::env::var_os` returns it) yields no slicer:
-/// it is passed through as unset, not collapsed to an empty string.
+/// An unset PATH (`None`, as `std::env::var_os` returns it) yields no slicer.
 #[test]
 fn unset_path_yields_none() {
     assert_eq!(
