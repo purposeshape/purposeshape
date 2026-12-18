@@ -8,6 +8,7 @@ use std::sync::Arc;
 
 use crate::charge::{Charge, Cost, Freeing};
 use crate::content::Content;
+use crate::fingerprint::{Canon, Described, Fingerprinted, Serial, StoredValues};
 use crate::key::{Chain, Key, Passed};
 use crate::kind_id::KindId;
 use crate::outcome::{Erased, Outcome};
@@ -424,5 +425,118 @@ impl Store {
 
     fn insert(&mut self, key: Key, parent: Option<Key>, stored: Stored) {
         self.tree.entry(key).or_insert(Entry { parent, stored });
+    }
+
+    /// The values its results hold, each by the ordinal, in key order, of
+    /// the first result that holds it, as a fingerprint names them.
+    pub(crate) fn stored_values(&self) -> StoredValues {
+        let mut stored = StoredValues::default();
+        for (ordinal, (_, result, _)) in (0..).zip(self.results()) {
+            if let Outcome::Value(value) = &result.outcome {
+                stored.hold(value, ordinal);
+            }
+        }
+        stored
+    }
+}
+
+/// A result, its outcome named by its content, and a value, besides, as the
+/// stored result that first holds its allocation, which shows which results
+/// share one. A result with state kept beside it is never described.
+impl Fingerprinted for StoredResult {
+    fn describe(&self, canon: &mut Canon) -> Described {
+        let StoredResult {
+            kind,
+            outcome,
+            content,
+            claim,
+            kept,
+            value_bytes,
+            asked_last_time,
+        } = self;
+        canon.quiet(kept.is_none())?;
+        canon.text(kind.0).item(content)?;
+        canon.item(claim)?;
+        canon.number(*value_bytes).flag(*asked_last_time);
+        match outcome {
+            Outcome::Value(value) => canon.stored_value(Arc::as_ptr(value)),
+            Outcome::Failure(_) | Outcome::Absent => Ok(()),
+        }
+    }
+}
+
+/// Where a result has been reached: its latest reach by its rank among
+/// those the store holds.
+impl Fingerprinted for Reach {
+    fn describe(&self, canon: &mut Canon) -> Described {
+        let Reach {
+            outside_views,
+            last,
+        } = self;
+        canon.flag(*outside_views).serial(Serial::Reached(*last));
+        Ok(())
+    }
+}
+
+impl Fingerprinted for Marks {
+    fn describe(&self, canon: &mut Canon) -> Described {
+        let Marks {
+            reach,
+            unrepeatable,
+        } = self;
+        canon.item(reach)?;
+        canon.item(unrepeatable)
+    }
+}
+
+impl Fingerprinted for Stored {
+    fn describe(&self, canon: &mut Canon) -> Described {
+        match self {
+            Stored::Next(wanted) => canon.tag("next").item(wanted),
+            Stored::RestedOn(records) => canon.tag("rested on").item(records),
+            Stored::Result(result) => canon.tag("result").item(result),
+        }
+    }
+}
+
+impl Fingerprinted for Entry {
+    fn describe(&self, canon: &mut Canon) -> Described {
+        let Entry { parent, stored } = self;
+        canon.item(parent)?;
+        canon.item(stored)
+    }
+}
+
+/// What the results cost, summed, then each entry by its key, a result with
+/// its marks and, for a value, the bytes charged for its allocation: the
+/// first holder's statement, which history decides and not content. The
+/// count of reaches only stamps the next, which exceeds every stamp held,
+/// and the unrepeatable contents are rebuilt from the marks, as `selected`
+/// rebuilds them.
+impl Fingerprinted for Store {
+    fn describe(&self, canon: &mut Canon) -> Described {
+        let Store {
+            tree,
+            charge,
+            marks,
+            reached: _,
+            unrepeatable: _,
+        } = self;
+        canon.number(charge.total());
+        canon.sequence(tree.iter(), |canon, (key, entry)| {
+            canon.item(key)?;
+            canon.item(entry)?;
+            let Stored::Result(result) = &entry.stored else {
+                return Ok(());
+            };
+            canon.item(&marks[key])?;
+            if let Outcome::Value(value) = &result.outcome {
+                let bytes = charge
+                    .value_bytes(value)
+                    .expect("a stored value's allocation is charged");
+                canon.number(bytes);
+            }
+            Ok(())
+        })
     }
 }

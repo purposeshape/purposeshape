@@ -5,6 +5,7 @@
 use std::any::Any;
 
 use crate::description::Description;
+use crate::fingerprint::{Canon, Described, Fingerprinted};
 use crate::hash::Encoder;
 use crate::kind_id::KindId;
 use crate::reference::Ref;
@@ -173,5 +174,17 @@ pub(crate) fn panic_message(payload: &(dyn Any + Send)) -> String {
         text.clone()
     } else {
         String::from("the panic's payload was not text")
+    }
+}
+
+impl Fingerprinted for ResourceDeath {
+    fn describe(&self, canon: &mut Canon) -> Described {
+        let (how, message) = match self {
+            ResourceDeath::MakePanicked { message } => ("make panicked", message),
+            ResourceDeath::SectionPanicked { message } => ("section panicked", message),
+            ResourceDeath::ReleasePanicked { message } => ("release panicked", message),
+        };
+        canon.tag(how).text(message);
+        Ok(())
     }
 }

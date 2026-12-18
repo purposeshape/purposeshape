@@ -8,6 +8,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use crate::declaration::Declaration;
+use crate::fingerprint::{Canon, Described, Fingerprinted};
 use crate::path_table::PathId;
 use crate::step::Step;
 
@@ -111,5 +112,32 @@ impl RunDeclarers {
 
     pub fn contains(&self, path: PathId) -> bool {
         self.0.contains(&path)
+    }
+}
+
+/// The children a run declared, each step with its declaration's content.
+impl Fingerprinted for ChildDeclarations {
+    fn describe(&self, canon: &mut Canon) -> Described {
+        canon.sequence(self.iter(), |canon, (step, declaration)| {
+            step.encode(canon.encoder());
+            canon.hash(declaration.content());
+            Ok(())
+        })
+    }
+}
+
+impl Fingerprinted for RunDeclarers {
+    fn describe(&self, canon: &mut Canon) -> Described {
+        canon.item(&self.0)
+    }
+}
+
+impl Fingerprinted for DeclaredChildren {
+    fn describe(&self, canon: &mut Canon) -> Described {
+        let DeclaredChildren { by_step } = self;
+        canon.sequence(by_step.iter(), |canon, (step, declaration)| {
+            step.encode(canon.encoder());
+            canon.item(declaration)
+        })
     }
 }
