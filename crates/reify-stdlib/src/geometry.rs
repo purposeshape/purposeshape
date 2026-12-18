@@ -9829,11 +9829,6 @@ mod tests {
                 "frame_at",
                 vec![good_point.clone(), Value::Real(1.0), Value::Real(2.0)],
             ),
-            (
-                "frame_at parallel axes",
-                "frame_at",
-                vec![good_point.clone(), zdir.clone(), zdir.clone()],
-            ),
             // Wrong arity in every family.
             ("midplane arity 1", "midplane", vec![good_plane.clone()]),
             (
@@ -9876,6 +9871,73 @@ mod tests {
                 super::diagnose(name, &args)
             );
         }
+    }
+
+    /// A DEGENERATE construction — every operand well-formed and LENGTH, but
+    /// the direction the builtin derives from them has no unit direction — is
+    /// diagnosed as the coded `E_DegenerateDirection` error, the reason the
+    /// `dir` builtin already codes (ruling A7: one reason, one code). It used to
+    /// be a silent `Undef` at exit 0.
+    ///
+    /// The ORDER row pins that degeneracy is judged only AFTER every operand's
+    /// dimension: three BARE collinear points are blamed on their dimension.
+    #[test]
+    fn diagnose_datum_family_degenerate_direction_is_the_coded_error() {
+        let p = point3_len(0.001, 0.002, 0.003);
+        let (_, zdir) = unit_x_z_directions();
+        let flipped_plane = Value::Plane {
+            origin: Box::new(point3_len(0.0, 0.0, 0.010)),
+            normal: Box::new(unit_dir(0.0, 0.0, -1.0)),
+        };
+        for (name, args, cause) in [
+            (
+                "plane_through",
+                vec![
+                    point3_len(0.0, 0.0, 0.0),
+                    point3_len(0.001, 0.0, 0.0),
+                    point3_len(0.002, 0.0, 0.0),
+                ],
+                "collinear",
+            ),
+            ("axis_through", vec![p.clone(), p.clone()], "coincident"),
+            (
+                "midplane",
+                vec![plane_at_z(0.0), flipped_plane],
+                "antiparallel",
+            ),
+            ("frame_at", vec![p, zdir.clone(), zdir], "parallel"),
+        ] {
+            assert!(
+                eval_builtin(name, &args).is_undef(),
+                "{name}: a degenerate construction still evaluates to Undef"
+            );
+            let diag = super::diagnose(name, &args)
+                .unwrap_or_else(|| panic!("{name} ({cause}): must be diagnosed, not silent"));
+            assert_eq!(diag.severity, reify_core::Severity::Error, "{diag:?}");
+            assert_eq!(
+                diag.code,
+                Some(reify_core::DiagnosticCode::DegenerateDirection),
+                "{diag:?}"
+            );
+            for needle in ["E_DegenerateDirection", name, cause] {
+                assert!(
+                    diag.message.contains(needle),
+                    "{name}: the message must contain {needle:?}; got {:?}",
+                    diag.message
+                );
+            }
+        }
+
+        // ORDER: the dimension is judged before degeneracy.
+        let bare = |x: f64| super::make_point3([x, 0.0, 0.0], DimensionVector::DIMENSIONLESS);
+        let args = [bare(0.0), bare(1.0), bare(2.0)];
+        let diag = super::diagnose("plane_through", &args)
+            .expect("bare collinear points: must be diagnosed");
+        assert_eq!(
+            diag.code,
+            Some(reify_core::DiagnosticCode::DimensionedArgRejected),
+            "bare collinear points are blamed on their dimension first; got {diag:?}"
+        );
     }
 
     /// The ARITY-3 `offset` is the γ RELATION and must NEVER be given a
