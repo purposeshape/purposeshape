@@ -626,7 +626,6 @@ impl LanguageServer for ReifyLanguageServer {
             state
                 .documents
                 .update(&uri, text, version)
-                .ok()
                 .map(|document| (document, self.lock_eval_state()))
         }) else {
             self.sink.log_message(LogLine {
