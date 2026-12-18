@@ -3060,10 +3060,12 @@ fn reload_for_watch_if_changed_impl_skips_the_sessions_own_source() {
     // preview/commit split exists to keep to one.
     use crate::commands::reload_for_watch_if_changed_impl;
 
-    let engine = make_test_engine_for_commands();
+    // The watcher only ever reloads an OPEN file, so the session is file-backed.
+    let (_dir, path, engine) = make_test_engine_on_disk();
+    let path = path.to_string_lossy();
 
     assert!(
-        reload_for_watch_if_changed_impl(&engine, "bracket.ri", bracket_source())
+        reload_for_watch_if_changed_impl(&engine, &path, bracket_source())
             .expect("the echo must not be an error")
             .is_none(),
         "content the session already holds must be recognised as its own echo"
@@ -3073,7 +3075,7 @@ fn reload_for_watch_if_changed_impl_skips_the_sessions_own_source() {
     // for, and must still recompile.
     let changed = bracket_source().replace("80mm", "120mm");
     assert_ne!(changed, bracket_source(), "fixture must actually differ");
-    let reloaded = reload_for_watch_if_changed_impl(&engine, "bracket.ri", &changed)
+    let reloaded = reload_for_watch_if_changed_impl(&engine, &path, &changed)
         .expect("a real external edit must not be an error")
         .expect("a real external edit must be recompiled, not skipped");
     assert!(
@@ -3095,11 +3097,13 @@ fn reload_for_watch_if_changed_impl_still_reloads_identical_text_for_a_stale_ses
     // standing with no later event to clear it.
     use crate::commands::reload_for_watch_if_changed_impl;
 
-    let engine = make_test_engine_for_commands();
+    // The watcher only ever reloads an OPEN file, so the session is file-backed.
+    let (_dir, path, engine) = make_test_engine_on_disk();
+    let path = path.to_string_lossy();
     crate::engine_lock::with_engine_lock(&engine, |s| s.record_reload_error("boom".to_string()))
         .expect("with_engine_lock should not panic");
 
-    let reloaded = reload_for_watch_if_changed_impl(&engine, "bracket.ri", bracket_source())
+    let reloaded = reload_for_watch_if_changed_impl(&engine, &path, bracket_source())
         .expect("a stale session's reload must not be an error")
         .expect("a stale session must recompile even byte-identical text");
     assert!(

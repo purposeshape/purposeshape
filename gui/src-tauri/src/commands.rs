@@ -769,6 +769,11 @@ pub fn editor_source_edit(
 /// The predicate is [`EngineSession::reload_would_be_a_no_op`], which owns
 /// what "already holds" has to mean (identical text AND no failure banner a
 /// recompile would lift) and documents the one case it does not cover.
+///
+/// A disk reload reloads the session's document, so with none open (after
+/// [`close_document_evaluation`]) a watcher event still in flight from the
+/// closed file reloads nothing: it is refused rather than compiled into the
+/// empty session.
 pub fn reload_for_watch_if_changed_impl(
     engine: &Mutex<EngineSession>,
     path: &str,
@@ -776,7 +781,16 @@ pub fn reload_for_watch_if_changed_impl(
 ) -> Result<Option<GuiState>, String> {
     // Asked under the SAME lock the reload runs under, so nothing can change
     // the session's source between the question and the answer.
-    if crate::engine_lock::with_engine_lock(engine, |s| s.reload_would_be_a_no_op(content))? {
+    let (no_document, no_op) = crate::engine_lock::with_engine_lock(engine, |s| {
+        (
+            s.canonical_file_path().is_none(),
+            s.reload_would_be_a_no_op(content),
+        )
+    })?;
+    if no_document {
+        return Err(format!("{path} was not reloaded: no document is open"));
+    }
+    if no_op {
         return Ok(None);
     }
     reload_for_watch_impl(engine, path, content).map(Some)
