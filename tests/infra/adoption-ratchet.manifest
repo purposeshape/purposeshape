@@ -135,6 +135,8 @@ kernel-name-literal-set | ^[^/]*"(fidget|gmsh|manifold|occt|openvdb)" | crates/r
 jobserver-heredoc-import | spec_from_file_location | tests/infra/test_jobserver_balancer.sh | 0 | ρ #8727
 # verify-sandbox-hand-copy: every verify sandbox is built by copy_list_preflight_lib.sh's copy_verify_sandbox (introduced by ι #9108); the last hand copy, test_verify_pipeline_guard.sh's clause-3 fixture, went with that clause at the S18 cutover (ζ #9112).
 verify-sandbox-hand-copy | cp "\$REPO_ROOT/scripts/verify\.sh" | tests/infra/test_*.sh | 0 | ι #9108
+# ts-stamp-predicate-copy: the e2e readiness gate asks scripts/tree-sitter-generate.sh --check, the one home of the up-to-date predicate (_stamp_is_current), so no *semaphore_e2e* file reads or writes the grammar stamp; ο #9114's partitions keep the name.
+ts-stamp-predicate-copy | grammar_hash\.stamp | tests/infra/*semaphore_e2e*.sh | 0 | λ #9109
 # native-{cfg,check-cfg,env-rerun,find}-*: kernel-interface PRD R5 (β₁ #8935).
 # A build script that detects a native dep calls reify_build_utils::require,
 # the one entry: it emits the dep's check-cfg, the rerun on both override env
