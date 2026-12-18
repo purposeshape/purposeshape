@@ -365,5 +365,111 @@ class RecordAgainstAFixtureTree(unittest.TestCase):
         self.assertIn(str(missing), str(caught.exception))
 
 
+class GateOverAFixtureSkillsTree(unittest.TestCase):
+    """coverage_records and gate_failures on a tree of skills written per test.
+
+    Skill `one` lists alpha and shared, skill `two` lists beta and shared,
+    skill `three` has no record. Two well-formed decoy records, each listing a
+    file that does not exist, sit where the gate must not look: discovering
+    either would fail the gate.
+    """
+
+    FILES = {
+        "src/alpha.rs": "fn alpha() {}\n",
+        "src/beta.rs": "fn beta() {}\n",
+        "src/shared.rs": "fn shared() {}\n",
+    }
+    LISTS = {
+        "one": ("src/alpha.rs", "src/shared.rs"),
+        "two": ("src/beta.rs", "src/shared.rs"),
+    }
+    DECOYS = (".claude/skills/one/notes/coverage.toml", ".claude/coverage.toml")
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        for rel, text in self.FILES.items():
+            (self.root / rel).parent.mkdir(parents=True, exist_ok=True)
+            (self.root / rel).write_text(text)
+        for skill in ("one", "two", "three"):
+            (self.root / ".claude/skills" / skill).mkdir(parents=True)
+            (self.root / ".claude/skills" / skill / "SKILL.md").write_text(f"# {skill}\n")
+        self.ids = {rel: _git_blob(self.root, rel) for rel in self.FILES}
+        for skill in self.LISTS:
+            self.write_record(skill, self.ids)
+        for decoy in self.DECOYS:
+            (self.root / decoy).parent.mkdir(parents=True, exist_ok=True)
+            (self.root / decoy).write_text(_entry("src/no-such-file.rs", "0" * 40))
+
+    def record(self, skill):
+        return self.root / ".claude/skills" / skill / "coverage.toml"
+
+    def write_record(self, skill, ids):
+        self.record(skill).write_text(
+            f"# skill {skill}'s fixture coverage record\n\n"
+            + "\n".join(_entry(rel, ids[rel]) for rel in self.LISTS[skill])
+        )
+
+    def edit_by_one_character(self, rel):
+        with open(self.root / rel, "a") as f:
+            f.write("x")
+
+    def test_it_finds_each_skill_s_record_and_no_decoy(self):
+        self.assertEqual(coverage_records(self.root), (self.record("one"), self.record("two")))
+
+    def test_records_that_agree_with_the_tree_fail_nothing(self):
+        self.assertEqual(gate_failures(self.root), ())
+
+    def test_a_change_fails_the_record_that_lists_it_naming_its_skill(self):
+        self.edit_by_one_character("src/beta.rs")
+
+        failures = gate_failures(self.root)
+
+        self.assertEqual(len(failures), 1, failures)
+        self.assertIn("two/coverage.toml", failures[0])
+        self.assertIn("src/beta.rs", failures[0])
+        self.assertIn("two/SKILL.md", failures[0])
+        self.assertNotIn("one/coverage.toml", failures[0])
+
+        # Re-confirmed: the record takes the new id, and the gate passes.
+        self.write_record("two", {**self.ids, "src/beta.rs": _git_blob(self.root, "src/beta.rs")})
+        self.assertEqual(gate_failures(self.root), ())
+
+    def test_a_change_to_a_shared_file_fails_every_record_that_lists_it(self):
+        self.edit_by_one_character("src/shared.rs")
+
+        failures = gate_failures(self.root)
+
+        self.assertEqual(len(failures), 2, failures)
+        for failure, skill in zip(failures, ("one", "two")):
+            with self.subTest(skill=skill):
+                self.assertIn(f"{skill}/coverage.toml", failure)
+                self.assertIn(f"{skill}/SKILL.md", failure)
+                self.assertIn("src/shared.rs", failure)
+
+    def test_a_refused_record_does_not_hide_another_record_s_drift(self):
+        self.record("one").write_text("[[file]\npath = 'src/alpha.rs'\n")
+        self.edit_by_one_character("src/beta.rs")
+
+        failures = gate_failures(self.root)
+
+        self.assertEqual(len(failures), 2, failures)
+        refusal, drift = failures
+        self.assertIn("one/coverage.toml", refusal)
+        self.assertIn("not TOML", refusal)
+        self.assertIn("src/beta.rs", drift)
+        self.assertIn("two/SKILL.md", drift)
+
+    def test_a_tree_with_no_record_is_a_failure_not_a_pass(self):
+        for skill in self.LISTS:
+            self.record(skill).unlink()
+
+        failures = gate_failures(self.root)
+
+        self.assertEqual(len(failures), 1, failures)
+        self.assertIn(RECORD_GLOB, failures[0])
+
+
 if __name__ == "__main__":
     unittest.main()

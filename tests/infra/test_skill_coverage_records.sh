@@ -21,6 +21,9 @@ assert "python3 is available" command -v python3
 assert "the record checker refuses drift and bad records on fixture trees" \
     python3 "$SCRIPT_DIR/test_skill_coverage_records.py" RecordAgainstAFixtureTree
 
+assert "the gate finds each skill's record and fails the records a change reaches, on fixture trees" \
+    python3 "$SCRIPT_DIR/test_skill_coverage_records.py" GateOverAFixtureSkillsTree
+
 assert "every file .claude/skills/eval-core-store-validity/coverage.toml lists has its recorded blob" \
     python3 "$SCRIPT_DIR/test_skill_coverage_records.py" CoveredCodeMatchesItsRecord
 
