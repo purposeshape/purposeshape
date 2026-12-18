@@ -23,7 +23,7 @@
 use reify_compiler::*;
 use reify_core::*;
 use reify_ir::*;
-use reify_test_support::collect_value_ref_members;
+use reify_test_support::{collect_value_ref_members, get_let_expr_in_template};
 
 // ─── helpers ──────────────────────────────────────────────────────────────────
 
@@ -82,19 +82,6 @@ fn param_cells(template: &TopologyTemplate) -> Vec<&ValueCellDecl> {
         .iter()
         .filter(|vc| matches!(vc.kind, ValueCellKind::Param))
         .collect()
-}
-
-/// Look up the named param cell on `template` and return its `default_expr`.
-/// Panics with a clear message if the cell or its default is missing.
-fn require_default<'a>(template: &'a TopologyTemplate, member: &str) -> &'a CompiledExpr {
-    let cell = template
-        .value_cells
-        .iter()
-        .find(|vc| vc.id.member == member)
-        .unwrap_or_else(|| panic!("{}.{} missing", template.name, member));
-    cell.default_expr
-        .as_ref()
-        .unwrap_or_else(|| panic!("{}.{} missing default_expr", template.name, member))
 }
 
 // ─── step-1: module loads with zero error diagnostics ────────────────────────
@@ -205,7 +192,7 @@ fn buckling_options_param_defaults_match_spec() {
     let template = find_structure("BucklingOptions");
 
     // n_modes = 10
-    let n_modes_default = require_default(template, "n_modes");
+    let n_modes_default = get_let_expr_in_template(template, "n_modes");
     match &n_modes_default.kind {
         CompiledExprKind::Literal(Value::Int(v)) => {
             assert_eq!(*v, 10, "n_modes default should be 10, got: {}", v)
@@ -217,7 +204,7 @@ fn buckling_options_param_defaults_match_spec() {
     }
 
     // mode = "shift_invert"
-    let mode_default = require_default(template, "mode");
+    let mode_default = get_let_expr_in_template(template, "mode");
     match &mode_default.kind {
         CompiledExprKind::Literal(Value::String(s)) => assert_eq!(
             s, "shift_invert",
@@ -231,7 +218,7 @@ fn buckling_options_param_defaults_match_spec() {
     }
 
     // sigma = 0.0 (strict equality, IEEE-754 round-to-nearest deterministic)
-    let sigma_default = require_default(template, "sigma");
+    let sigma_default = get_let_expr_in_template(template, "sigma");
     match &sigma_default.kind {
         CompiledExprKind::Literal(Value::Real(v)) => {
             assert_eq!(*v, 0.0, "sigma default should be exactly 0.0, got: {}", v)
@@ -244,7 +231,7 @@ fn buckling_options_param_defaults_match_spec() {
 
     // tol = 0.00000001 (= 1e-8 in decimal; strict-equality discipline per
     // cg_tolerance precedent at solver_elastic_tests.rs:336-346)
-    let tol_default = require_default(template, "tol");
+    let tol_default = get_let_expr_in_template(template, "tol");
     match &tol_default.kind {
         CompiledExprKind::Literal(Value::Real(v)) => assert_eq!(
             *v, 0.00000001,
@@ -258,7 +245,7 @@ fn buckling_options_param_defaults_match_spec() {
     }
 
     // max_iters = 1000
-    let max_iters_default = require_default(template, "max_iters");
+    let max_iters_default = get_let_expr_in_template(template, "max_iters");
     match &max_iters_default.kind {
         CompiledExprKind::Literal(Value::Int(v)) => {
             assert_eq!(*v, 1000, "max_iters default should be 1000, got: {}", v)
@@ -270,7 +257,7 @@ fn buckling_options_param_defaults_match_spec() {
     }
 
     // auto_dense = true
-    let auto_dense_default = require_default(template, "auto_dense");
+    let auto_dense_default = get_let_expr_in_template(template, "auto_dense");
     match &auto_dense_default.kind {
         CompiledExprKind::Literal(Value::Bool(v)) => {
             assert!(*v, "auto_dense default should be true, got: {}", v)
@@ -284,7 +271,7 @@ fn buckling_options_param_defaults_match_spec() {
     // element_order = ElementOrder.P1 (enum default; task 4129).
     // Mirrors the assertion shape at modal_options_validation_tests.rs:1692-1707
     // and solver_elastic_tests.rs:281-296.
-    let element_order_default = require_default(template, "element_order");
+    let element_order_default = get_let_expr_in_template(template, "element_order");
     match &element_order_default.kind {
         CompiledExprKind::Literal(Value::Enum {
             type_name, variant, ..

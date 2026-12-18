@@ -36,6 +36,7 @@ use reify_core::*;
 use reify_ir::*;
 use reify_test_support::{
     collect_value_ref_members, compile_source_with_stdlib, ctor_diagnostic_names_arg, errors_only,
+    get_let_expr_in, get_let_expr_in_template, get_value_cell_in_template,
     is_ctor_conformance_code,
 };
 
@@ -103,20 +104,6 @@ fn param_cells(template: &TopologyTemplate) -> Vec<&ValueCellDecl> {
         .iter()
         .filter(|vc| matches!(vc.kind, ValueCellKind::Param))
         .collect()
-}
-
-/// Look up the named param cell on `template` and return its `default_expr`.
-/// Panics with a clear message if the cell or its default is missing.
-#[allow(dead_code)]
-fn require_default<'a>(template: &'a TopologyTemplate, member: &str) -> &'a CompiledExpr {
-    let cell = template
-        .value_cells
-        .iter()
-        .find(|vc| vc.id.member == member)
-        .unwrap_or_else(|| panic!("{}.{} missing", template.name, member));
-    cell.default_expr
-        .as_ref()
-        .unwrap_or_else(|| panic!("{}.{} missing default_expr", template.name, member))
 }
 
 /// The two `RayleighDamping` params task #6093 retyped, in declaration order.
@@ -397,17 +384,7 @@ fn corpus_rayleigh_ctor_args_lower_to_dimensioned_literals() {
         errors
     );
 
-    let template = module
-        .templates
-        .iter()
-        .find(|t| t.name == "CantileverStepResponse")
-        .expect("CantileverStepResponse template should be compiled");
-    let opts_expr = template
-        .value_cells
-        .iter()
-        .find(|vc| vc.id.member == "opts")
-        .and_then(|vc| vc.default_expr.as_ref())
-        .expect("the `opts` let cell should carry its ModalOptions ctor");
+    let opts_expr = get_let_expr_in(&module, "CantileverStepResponse", "opts");
     let CompiledExprKind::StructureInstanceCtor { ordered_args, .. } = &opts_expr.kind else {
         panic!("`opts` should lower to a StructureInstanceCtor, got {:?}", opts_expr.kind);
     };
@@ -1028,7 +1005,7 @@ fn modal_options_param_defaults_match_spec() {
     let template = find_structure("ModalOptions");
 
     // n_modes = 10
-    let n_modes_default = require_default(template, "n_modes");
+    let n_modes_default = get_let_expr_in_template(template, "n_modes");
     match &n_modes_default.kind {
         CompiledExprKind::Literal(Value::Int(v)) => {
             assert_eq!(*v, 10, "n_modes default should be 10, got: {}", v)
@@ -1040,7 +1017,7 @@ fn modal_options_param_defaults_match_spec() {
     }
 
     // shift_frequency = 0Hz (strict equality on the SI magnitude AND dimension)
-    let shift_default = require_default(template, "shift_frequency");
+    let shift_default = get_let_expr_in_template(template, "shift_frequency");
     match &shift_default.kind {
         CompiledExprKind::Literal(Value::Scalar {
             si_value,
@@ -1064,7 +1041,7 @@ fn modal_options_param_defaults_match_spec() {
 
     // tol = 0.000000001 (= 1e-9 in decimal; strict-equality discipline per
     // solver_buckling.ri:62-64 decimal-encoding note)
-    let tol_default = require_default(template, "tol");
+    let tol_default = get_let_expr_in_template(template, "tol");
     match &tol_default.kind {
         CompiledExprKind::Literal(Value::Real(v)) => assert_eq!(
             *v, 0.000000001,
@@ -1078,7 +1055,7 @@ fn modal_options_param_defaults_match_spec() {
     }
 
     // max_iters = 200 (NOT 1000 — PRD §4.3 specifies 200 for modal)
-    let max_iters_default = require_default(template, "max_iters");
+    let max_iters_default = get_let_expr_in_template(template, "max_iters");
     match &max_iters_default.kind {
         CompiledExprKind::Literal(Value::Int(v)) => {
             assert_eq!(*v, 200, "max_iters default should be 200, got: {}", v)
@@ -1092,11 +1069,7 @@ fn modal_options_param_defaults_match_spec() {
     // boundary_conditions / damping / reference_direction are required at
     // construction — no canonical default (plan design-decision-5).
     for member in ["boundary_conditions", "damping", "reference_direction"] {
-        let cell = template
-            .value_cells
-            .iter()
-            .find(|vc| vc.id.member == member)
-            .unwrap_or_else(|| panic!("ModalOptions.{} missing", member));
+        let cell = get_value_cell_in_template(template, member);
         assert!(
             cell.default_expr.is_none(),
             "ModalOptions.{} should have NO default_expr (required at \
@@ -1574,7 +1547,7 @@ fn harmonic_force_struct_has_correct_param_shape() {
         );
     }
     // phase = 0deg — must have a default that is a zero Angle literal
-    let phase_default = require_default(template, "phase");
+    let phase_default = get_let_expr_in_template(template, "phase");
     match &phase_default.kind {
         CompiledExprKind::Literal(Value::Scalar {
             si_value,
@@ -2176,7 +2149,7 @@ fn modal_options_element_order_resolves_to_shared_stdlib_enum() {
 
     // ── (b) ModalOptions.element_order default == Literal(Value::Enum{ElementOrder, P1}) ──
     let modal_options = find_structure("ModalOptions");
-    let element_order_default = require_default(modal_options, "element_order");
+    let element_order_default = get_let_expr_in_template(modal_options, "element_order");
     match &element_order_default.kind {
         CompiledExprKind::Literal(Value::Enum {
             type_name, variant, ..
@@ -2862,7 +2835,7 @@ fn material_damping_structure_shape() {
     // Asserted structurally (a `StructureInstanceCtor` naming `NoDamping`)
     // rather than by rendering, and with zero supplied args since `NoDamping`
     // is a zero-field marker.
-    let extra_default = require_default(template, "extra");
+    let extra_default = get_let_expr_in_template(template, "extra");
     match &extra_default.kind {
         CompiledExprKind::StructureInstanceCtor {
             type_name,

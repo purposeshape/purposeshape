@@ -23,7 +23,7 @@
 use reify_compiler::*;
 use reify_core::*;
 use reify_ir::*;
-use reify_test_support::compile_source_with_stdlib;
+use reify_test_support::{compile_source_with_stdlib, get_let_expr_in_template};
 
 // ─── helpers ──────────────────────────────────────────────────────────────────
 
@@ -79,20 +79,6 @@ fn param_cells(template: &TopologyTemplate) -> Vec<&ValueCellDecl> {
         .iter()
         .filter(|vc| matches!(vc.kind, ValueCellKind::Param))
         .collect()
-}
-
-/// Look up the named param cell on `template` and return its `default_expr`.
-/// Panics with a clear message if the cell or its default is missing.
-/// Mirrors `buckling_stdlib_compile.rs::require_default`.
-fn require_default<'a>(template: &'a TopologyTemplate, member: &str) -> &'a CompiledExpr {
-    let cell = template
-        .value_cells
-        .iter()
-        .find(|vc| vc.id.member == member)
-        .unwrap_or_else(|| panic!("{}.{} missing", template.name, member));
-    cell.default_expr
-        .as_ref()
-        .unwrap_or_else(|| panic!("{}.{} missing default_expr", template.name, member))
 }
 
 // ─── step-1: module loads with zero error diagnostics ────────────────────────
@@ -327,7 +313,7 @@ fn flexure_compliance_params_have_literal_defaults() {
     // now-deleted `RotationalStiffness = Real` alias). The compound-unit literal
     // folds to a single Scalar, same as the `1N*m/rad^2` fold proven in
     // flexure_dimension_types.rs and the sibling `0Pa` defaults below.
-    let effective_stiffness_default = require_default(template, "effective_stiffness");
+    let effective_stiffness_default = get_let_expr_in_template(template, "effective_stiffness");
     match &effective_stiffness_default.kind {
         CompiledExprKind::Literal(Value::Scalar {
             si_value,
@@ -355,7 +341,7 @@ fn flexure_compliance_params_have_literal_defaults() {
     }
 
     // max_stress = 0Pa — Scalar{PRESSURE, si_value 0.0}.
-    let max_stress_default = require_default(template, "max_stress");
+    let max_stress_default = get_let_expr_in_template(template, "max_stress");
     match &max_stress_default.kind {
         CompiledExprKind::Literal(Value::Scalar {
             si_value,
@@ -381,7 +367,7 @@ fn flexure_compliance_params_have_literal_defaults() {
     }
 
     // max_stress_at_neutral = 0Pa — same shape as max_stress.
-    let max_stress_at_neutral_default = require_default(template, "max_stress_at_neutral");
+    let max_stress_at_neutral_default = get_let_expr_in_template(template, "max_stress_at_neutral");
     match &max_stress_at_neutral_default.kind {
         CompiledExprKind::Literal(Value::Scalar {
             si_value,
@@ -407,7 +393,7 @@ fn flexure_compliance_params_have_literal_defaults() {
     }
 
     // yield_margin = 0(.0) — accept Int(0) or Real(0.0).
-    let yield_margin_default = require_default(template, "yield_margin");
+    let yield_margin_default = get_let_expr_in_template(template, "yield_margin");
     match &yield_margin_default.kind {
         CompiledExprKind::Literal(Value::Real(v)) if *v == 0.0 => {}
         CompiledExprKind::Literal(Value::Int(0)) => {}
@@ -420,7 +406,7 @@ fn flexure_compliance_params_have_literal_defaults() {
 
     // parasitic_error = none — CompiledExprKind::OptionNone (per
     // option_compile_tests.rs:78 / :205 / multi_load_case_stdlib_tests.rs:209).
-    let parasitic_error_default = require_default(template, "parasitic_error");
+    let parasitic_error_default = get_let_expr_in_template(template, "parasitic_error");
     assert!(
         matches!(&parasitic_error_default.kind, CompiledExprKind::OptionNone),
         "parasitic_error default should be CompiledExprKind::OptionNone (= `none`); \
@@ -430,7 +416,7 @@ fn flexure_compliance_params_have_literal_defaults() {
 
     // prb_validity_range = 0deg..0deg — sentinel-zero Range<Angle> (task 4576).
     // RED until step-6 changes flexures.ri param type to Range<Angle> with default 0deg..0deg.
-    let prb_validity_range_default = require_default(template, "prb_validity_range");
+    let prb_validity_range_default = get_let_expr_in_template(template, "prb_validity_range");
     match &prb_validity_range_default.kind {
         CompiledExprKind::RangeConstructor {
             lower,
@@ -483,7 +469,7 @@ fn flexure_compliance_params_have_literal_defaults() {
     }
 
     // at_yield = false — Bool(false).
-    let at_yield_default = require_default(template, "at_yield");
+    let at_yield_default = get_let_expr_in_template(template, "at_yield");
     match &at_yield_default.kind {
         CompiledExprKind::Literal(Value::Bool(v)) => assert!(
             !*v,
