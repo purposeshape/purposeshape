@@ -32,6 +32,7 @@ mod expression_children;
 mod forall_range;
 mod free_auto_value;
 mod function_expressions;
+mod gap_places;
 mod group;
 mod guard;
 mod inherited_members;
