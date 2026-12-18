@@ -2905,6 +2905,41 @@ describe('F2 rename into a dirty inactive tab (finding fk-f8341b03985e)', () => 
 });
 
 // ---------------------------------------------------------------------------
+// The LSP server holds the text on screen
+// ---------------------------------------------------------------------------
+//
+// Every position-based request (hover, rename, find uses) is answered against
+// the text the server holds, so that text must be the active view's document,
+// whatever route put it on screen.
+
+describe('the LSP server holds the text on screen', () => {
+  it('switching back to a dirty tab opens it with its unsaved buffer', async () => {
+    const store = setupStore([file1, file2]);
+    store.setActiveFile(file1.path);
+    const calls = captureLspVersionCalls();
+
+    render(() => <Editor store={store} />);
+    const view = getEditorView(screen.getByTestId('editor-container'));
+    await vi.waitFor(() => {
+      expect(lastCallFor(calls, 'textDocument/didOpen', FILE1_URI)).toBeDefined();
+    });
+
+    view.dispatch({ changes: { from: 0, insert: '// unsaved\n' } });
+    store.setActiveFile(file2.path);
+    store.setActiveFile(file1.path);
+
+    // The restored view shows the unsaved buffer; the reopen must carry it too.
+    await vi.waitFor(() => {
+      expect(
+        calls.filter((c) => c.method === 'textDocument/didOpen' && c.uri === FILE1_URI),
+      ).toHaveLength(2);
+    });
+    expect(view.state.doc.toString()).toBe('// unsaved\n' + file1.content);
+    expect(serverDocuments(calls).get(FILE1_URI)?.text).toBe(view.state.doc.toString());
+  });
+});
+
+// ---------------------------------------------------------------------------
 // LSP bootstrap racing a file switch or an unmount (task 7512)
 // ---------------------------------------------------------------------------
 //
