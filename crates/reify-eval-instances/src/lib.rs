@@ -43,6 +43,7 @@ mod member_lists;
 mod member_table;
 mod member_values;
 mod name_declarations;
+mod part_reach;
 mod placement;
 mod port;
 mod port_members;
