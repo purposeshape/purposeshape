@@ -15,6 +15,7 @@ mod let_tracing_transitive_e2e;
 mod instance_path_underdetermined_e2e;
 mod eval_cached_guarded_groups;
 mod redispatch_template_order_regression;
+mod relate_sub_build_export_free;
 mod fn_body_separator_value_faithfulness;
 mod polymorphic_zero_trait_eval;
 mod instance_scope_param_default_order;

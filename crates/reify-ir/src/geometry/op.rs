@@ -810,14 +810,14 @@ impl GeometryOp {
     /// (edges, faces, the offset reference, open faces) are
     /// not parents. The projection is one exhaustive match, so a new variant
     /// does not compile until it is classified there.
-    // G-allow: consumers are the realize kind of the new evaluation engine, designed under #10611, and the next GeometryOp variant with parents; the old engine's parent walk is held behind #10510
+    // G-allow: consumers are the new evaluation engine's realize kind, built by #12298, and the next GeometryOp variant with parents; the old engine's parent walk is held behind #10510
     pub fn parents(&self) -> GeometryOpParents<&GeometryHandleId, &[GeometryHandleId]> {
         project_parents!(self, as_slice)
     }
 
     /// [`parents`](Self::parents) with mutable handles, so each parent can be
     /// rewritten in place without reshaping the op.
-    // G-allow: consumer is parent substitution in the realize kind of the new evaluation engine, designed under #10611; the old engine's substitute_op_parents is held behind #10510
+    // G-allow: consumer is parent substitution in the new evaluation engine's realize kind, built by #12298; the old engine's substitute_op_parents is held behind #10510
     pub fn parents_mut(
         &mut self,
     ) -> GeometryOpParents<&mut GeometryHandleId, &mut [GeometryHandleId]> {
@@ -825,7 +825,7 @@ impl GeometryOp {
     }
 
     /// The [`ParentRole`] implied by [`parents`](Self::parents).
-    // G-allow: consumer is the realize kind of the new evaluation engine, designed under #10611, which replaces the held descriptor_for(..).parent_role reads (#10510)
+    // G-allow: consumer is the new evaluation engine's realize kind, built by #12298, alongside the held descriptor_for(..).parent_role reads (#10510)
     pub fn parent_role(&self) -> ParentRole {
         self.parents().role()
     }

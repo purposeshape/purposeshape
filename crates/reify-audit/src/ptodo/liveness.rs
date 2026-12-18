@@ -18,16 +18,18 @@ use std::collections::HashMap;
 /// genuinely-live = present ∧ non-terminal ∧ ¬do_not_complete. If ANY cite
 /// is genuinely-live the marker is tracked and emits nothing. Otherwise every
 /// dead cite is explained:
-/// - present + terminal (done / cancelled) → `orphaned` (High; task η, #4559)
+/// - present + terminal (done / cancelled) → `orphaned`
 /// - present + non-terminal + `do_not_complete == true` → `parked-on-anchor`
-///   (Medium; task ι, #4644): permanently-parked anchor, "parked not promised"
-/// - absent → `unknown-id` (Medium; a task-store sync race must not hard-fail
-///   verify)
+///   (a permanently-parked anchor: "parked, not promised")
+/// - absent → `unknown-id`
+///
+/// Each kind's severity: the `ptodo` module doc's `## Severity`.
 ///
 /// All findings are [`Pattern::PTodo`](crate::Pattern::PTodo) findings located at the marker's line
-/// (see [`Finding::at_line`]).
-// G-allow: test-facing pub fn (mirrors resolve_inverse's pattern). MUST stay `pub` (not `pub(crate)`/`#[cfg(test)]`): its callers are the parent's check_with_stats (ptodo.rs, another file) and the tests/ptodo.rs integration test — a SEPARATE crate that cannot see crate-private or cfg(test)-gated items.
-pub fn resolve_liveness(
+/// (see [`Finding::at_line`]). Its caller is the parent's `check_with_stats`;
+/// integration tests reach the lane through that public sweep
+/// (`tests/ptodo_liveness.rs`).
+pub(crate) fn resolve_liveness(
     statuses: &TaskStatuses,
     corpus: &HashMap<String, TaskMetadata>,
     cited: &[(String, usize, Vec<u32>, String)],
@@ -60,7 +62,6 @@ pub fn resolve_liveness(
             let finding = match status {
                 Some(s) if is_terminal_status(s) => {
                     // Present and terminal → orphaned.
-                    // task η (#4559): orphaned is actionable source-marker debt → High.
                     liveness_finding(
                         path,
                         Severity::High,
@@ -71,9 +72,6 @@ pub fn resolve_liveness(
                 }
                 Some(s) if dnc => {
                     // Present, non-terminal, but do_not_complete=true → parked-on-anchor.
-                    // Advisory Medium: a parked anchor is "parked, not promised" —
-                    // the cited debt will never resolve but it is not broken work
-                    // (task ι, #4644; PRD §8.3/§8.4).
                     liveness_finding(
                         path,
                         Severity::Medium,
@@ -103,8 +101,6 @@ pub fn resolve_liveness(
                     continue;
                 }
                 // Absent → unknown-id.
-                // Stays Medium: a sync race (a freshly-filed cite not yet in the
-                // census) must not hard-fail verify (PRD §8.4 D-unknown-id).
                 None => liveness_finding(
                     path,
                     Severity::Medium,
@@ -122,10 +118,8 @@ pub fn resolve_liveness(
 
 /// Build a PTODO liveness [`Finding`] of `kind` at `line` of `path`.
 ///
-/// `severity` is caller-supplied per-kind (task η, #4559): `orphaned` → High;
-/// `unknown-id` → Medium. The inverse-lane kinds (`task-cites-deleted-path`,
-/// `task-cites-renamed-path`, `task-cites-deprecated-dir`) are always Medium
-/// and built in the inverse lane without calling this helper.
+/// `severity` is the caller's, per kind (the `ptodo` module doc's
+/// `## Severity`).
 fn liveness_finding(
     path: &str,
     severity: Severity,

@@ -17,6 +17,8 @@ It complements two checks that are already there. The random-sequence test (`seq
 
 **A third skill judges the same walks.** `eval-core-no-extra-work` adds rules R0 to R7 about which bodies ran (`snapshot_function/runs.rs`), judged in the sessions of these walks (in a few walks, all but the longest), and six families with eight walks of its own, which P0 to P6 judge too. A failure that names a rule R0 to R7 is that skill's to read. A change to `executor.rs`, `kept.rs`, `confirm.rs`, `counters.rs` or `host.rs` is in its coverage record as well as this one's.
 
+**A fourth skill judges the same walks.** `eval-core-released-once` adds the rules of statement T10, what is held is released once, where it must be, and never used after (`snapshot_function/released.rs`, which calls the rules of `tests/eval_core/released_once/rules.rs`). They are judged from the toy kernel's record after every step of every session, and once more at the end of each session, after every check of this skill has read what it reads, by a closing sequence made on the core itself and not as steps of the walk: the host's snapshot values dropped, a trim, a drain, then the core's drop. It moves no count this skill prints. A failure whose check reads "T10, what is held is released once, where it must be, and never used after" is that skill's to read.
+
 ## Run it
 
 ```

@@ -2963,7 +2963,7 @@ impl<'a> Lowering<'a> {
         // collected into `spec_param_overrides` (PRD §4.2) so an overridden
         // auto-binding resolves identically to a param-default auto. Populated in
         // the specialization_body arm of the match below.
-        let mut spec_param_overrides: Vec<(String, Expr)> = Vec::new();
+        let mut spec_param_overrides: Vec<(AssignmentPath, Expr)> = Vec::new();
         // One guard slot per override, aligned with it by `lower_param_assignments`.
         let mut spec_param_override_guards: Vec<Option<WhereClause>> = Vec::new();
         // The two body kinds are mutually exclusive by construction:
@@ -3342,7 +3342,7 @@ impl<'a> Lowering<'a> {
         };
 
         let mut param_overrides: Vec<SubParamOverride> = Vec::new();
-        let mut param_resets: Vec<SpannedIdent> = Vec::new();
+        let mut param_resets: Vec<AssignmentPath> = Vec::new();
         let mut dispositions: Vec<SubDisposition> = Vec::new();
         let MemberList {
             members,
@@ -3356,15 +3356,14 @@ impl<'a> Lowering<'a> {
         for child in caller_owned {
             match child.kind() {
                 "derived_param_assignment" => {
-                    let Some(name_node) = child.child_by_field_name("name") else {
+                    let Some(param) = child
+                        .child_by_field_name("name")
+                        .and_then(|name_node| self.lower_assignment_name(name_node))
+                    else {
                         continue;
                     };
                     let Some(value_node) = child.child_by_field_name("value") else {
                         continue;
-                    };
-                    let param = SpannedIdent {
-                        name: self.node_text(name_node).to_string(),
-                        span: self.span(name_node),
                     };
                     if value_node.kind() == "default_reset" {
                         // `<param> = default` RESETS to the prototype's
@@ -3536,19 +3535,45 @@ impl<'a> Lowering<'a> {
     fn lower_param_assignments(
         &self,
         assignments: &[tree_sitter::Node],
-    ) -> (Vec<(String, Expr)>, Vec<Option<WhereClause>>) {
+    ) -> (Vec<(AssignmentPath, Expr)>, Vec<Option<WhereClause>>) {
         let mut overrides = Vec::new();
         let mut guards = Vec::new();
         for &assignment in assignments {
-            if let Some(name_node) = assignment.child_by_field_name("name")
+            if let Some(name) = assignment
+                .child_by_field_name("name")
+                .and_then(|name_node| self.lower_assignment_name(name_node))
                 && let Some(value_node) = assignment.child_by_field_name("value")
                 && let Some(expr) = self.lower_binding_value(value_node)
             {
-                overrides.push((self.node_text(name_node).to_string(), expr));
+                overrides.push((name, expr));
                 guards.push(self.lower_where_clause(assignment));
             }
         }
         (overrides, guards)
+    }
+
+    /// The `name` of a `param_assignment` or `derived_param_assignment`: an
+    /// `identifier` is one hop, an `assignment_path` one hop per identifier,
+    /// each with its own span. Anything else (error recovery) is `None`, and
+    /// the assignment is skipped as a missing field is.
+    fn lower_assignment_name(&self, name_node: tree_sitter::Node) -> Option<AssignmentPath> {
+        let hop = |node: tree_sitter::Node| SpannedIdent {
+            name: self.node_text(node).to_string(),
+            span: self.span(node),
+        };
+        match name_node.kind() {
+            "identifier" => Some(hop(name_node).into()),
+            "assignment_path" => {
+                let mut cursor = name_node.walk();
+                let hops: Vec<SpannedIdent> = name_node
+                    .named_children(&mut cursor)
+                    .filter(|segment| segment.kind() == "identifier")
+                    .map(hop)
+                    .collect();
+                (hops.len() >= 2).then(|| AssignmentPath::new(hops))
+            }
+            _ => None,
+        }
     }
 
     fn lower_port(&mut self, node: tree_sitter::Node) -> Option<PortDecl> {

@@ -11,12 +11,12 @@ use std::sync::Arc;
 use std::thread::ThreadId;
 
 use reify_eval_core::{
-    Answer, Binding, Budget, Builder, Core, Cx, Declaration, Erased, Event, Failure, Hash128, Held,
+    Answer, Binding, Budget, Builder, Core, Cx, Declaration, Erased, Event, Failure, Hash128,
     Input, InputKey, Kind, KindId, Outcome, Path, Previous, Produced, Ref, Snapshot, Wanted,
 };
 
 use crate::toy::{
-    self, BoxHandle, BoxShape, CallSite, Calls, Contented, Got, Part, ToyKernel, Watch, Work,
+    self, BoxShape, CallSite, Calls, Contented, Got, HeldBox, Part, ToyKernel, Watch, Work,
 };
 use crate::warm::{self, WarmSolve, not_deterministic, told};
 
@@ -259,7 +259,7 @@ fn minimise() -> Declaration {
 /// A box a `BoxOpener` made, and whether `previous` gave its run anything.
 #[derive(Debug)]
 struct Opened {
-    _handle: Held<ToyKernel, BoxHandle>,
+    _handle: HeldBox,
     _built_on: ThreadId,
     given: bool,
 }

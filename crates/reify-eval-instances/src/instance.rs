@@ -1195,7 +1195,8 @@ mod tests {
 
     #[test]
     fn a_sub_s_solve_is_passed_its_declarer_s_solve_and_a_root_s_is_not() {
-        let solves_row = MemberKinds::built().with_test_solver();
+        const SOLVE: KindId = KindId("instances.test.solve");
+        let solves_row = MemberKinds::built().with_solves(SOLVE);
         let present = |given_solves: bool| {
             let definitions = compiled(UNKNOWNS);
             let name = in_entry("Beam");
@@ -1212,8 +1213,8 @@ mod tests {
             }
             .present(Position::Only, !given_solves, &solves_row)
         };
-        let at_root = Declaration::new(kind_ids::TEST_SOLVE)
-            .bind(declarations::INSTANCE, Binding::Declarer(Vec::new()));
+        let at_root =
+            Declaration::new(SOLVE).bind(declarations::INSTANCE, Binding::Declarer(Vec::new()));
         let passed = at_root.clone().bind(
             declarations::DECLARER_SOLVES,
             Binding::Passed(Ref::binding(declarations::DECLARER_SOLVES)),

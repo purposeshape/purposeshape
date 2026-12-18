@@ -279,8 +279,31 @@ pub struct CompilationScope<'u> {
     pub meta_entries: HashMap<String, String>,
     /// Whether the entity declared a `meta { }` block (even if empty).
     pub has_meta_block: bool,
-    /// Reference to the active unit registry.
-    /// Set by compile_entity/compile_purpose. None for scopes that don't need it (functions, fields).
+    /// The unit registry this scope's unit literals resolve against, before
+    /// reify-core's builtin unit table (see [`Self::lookup_unit_in_registry`]).
+    ///
+    /// A compound literal (`300mm/s`) resolves only through it; a bare literal
+    /// falls back to the builtin table without it. Every writer in this crate
+    /// passes the module's registry (`CompilationCtx::unit_registry`: the
+    /// prelude's `pub` units plus the module's own `unit` declarations):
+    ///
+    /// * entity scopes (`compile_entity`) and purpose scopes
+    ///   (`compile_purpose`);
+    /// * the ambient-default `<file>` scope (`collect_ambient_defaults`);
+    /// * free-fn scopes, through `functions::FnCompileEnv::scope`: free-fn
+    ///   param defaults, free-fn bodies and a local trait's static fn bodies
+    ///   (task #8173).
+    ///
+    /// Outside this crate, reify-eval-source's definition scopes
+    /// (`definition_scope::{scope_over, purpose_scope_over}`) set the registry
+    /// their `DefinitionNames` carries from the existing compile.
+    ///
+    /// `None` in every scope no writer configures, such as assoc-fn bodies and
+    /// defaults, field sources, joint scopes and annotation-materialize scopes
+    /// (`annotations::materialize`). A compound literal there draws
+    /// `compound unit expression requires a unit registry in scope`. This list
+    /// is the home for which positions carry a registry; reify-ir's
+    /// `ri_literal` qualification 3 defers to it.
     pub unit_registry: Option<&'u UnitRegistry>,
     /// The name → `TopologyTemplate` view this scope's structure lookups read.
     ///
@@ -302,8 +325,8 @@ pub struct CompilationScope<'u> {
     ///   and no prelude template. This one is NOT the ctor view.
     ///
     /// `None` in every scope no writer configures, such as trait-static fn
-    /// bodies (`register_trait_static_fns` passes `functions::compile_function`
-    /// no registry), assoc-fn, joint and field scopes. Every lookup misses
+    /// bodies (`register_trait_static_fns` builds their `FnCompileEnv` with no
+    /// template registry), assoc-fn, joint and field scopes. Every lookup misses
     /// there: `Foo(..)` is not lowered as a constructor and member accesses on
     /// a `StructureRef` receiver go unchecked.
     pub template_registry: Option<&'u HashMap<String, &'u TopologyTemplate>>,

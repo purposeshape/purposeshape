@@ -13,7 +13,8 @@ run_both runs a scenario through the scripts/verify.sh shim as an executable, th
 so a ledger or TMPDIR one side writes is never the other's input: the root
 holds a private TMPDIR, semaphore lock, ledger dir, sweep ledger, PSI
 dispatch file, stub log, stub env file and every --confirm-failed path (the
-log, the JUnit report, each profile's manifest and sidecar). Inputs both sides
+log, the JUnit report, each profile's manifest and sidecar, and the gui
+vitest record and its event stream). Inputs both sides
 read (a pressure file, a recorded manifest) come from the scenario's setup,
 under one directory shared by both sides. verify.py alone runs through run_py
 the same way; with merged=True a side's two streams are one capture, as
@@ -97,6 +98,7 @@ PLANNING_INPUTS = frozenset(
         "scripts/verify-ledger.py",
         "scripts/confirm-failed-manifest.sh",
         "scripts/cpu-admit.sh",
+        "scripts/vitest-confirm-record.py",
     }
 )
 _LIB_NAME = re.compile(r"(^lib_.*|.*-lib)\.sh$")
@@ -105,6 +107,8 @@ LEDGER_DIR = "verify-ledger"
 STUB_ENV_FILE = "stub-env.log"
 CONFIRM_LOG = "confirm.log"
 CONFIRM_JUNIT = "junit/reify-confirm.xml"
+GUI_RECORD = "confirm-record-gui.json"
+GUI_EVENTS = "confirm-events-gui.jsonl"
 
 Setup = Callable[[Path], Mapping[str, str | None] | None]
 
@@ -178,6 +182,11 @@ class Side:
         """The sidecar this side's recording run wrote beside `profile`'s manifest, unless the scenario names another."""
         return ConfirmFile.SIDECAR.under(self.root, profile)
 
+    @property
+    def gui_record(self) -> Path:
+        """The REIFY_VERIFY_CONFIRM_RECORD_GUI this side's recording run wrote, unless the scenario names another."""
+        return self.root / GUI_RECORD
+
 
 @dataclass(frozen=True)
 class Pair:
@@ -202,6 +211,8 @@ def scenario_env(root: Path, overrides: Mapping[str, str | None]) -> dict:
         REIFY_VERIFY_CONFIRM_LOG=str(root / CONFIRM_LOG),
         REIFY_VERIFY_CONFIRM_JUNIT=str(root / CONFIRM_JUNIT),
         **{kind.knob(profile): str(kind.under(root, profile)) for kind in ConfirmFile for profile in PROFILES},
+        REIFY_VERIFY_CONFIRM_RECORD_GUI=str(root / GUI_RECORD),
+        REIFY_VERIFY_CONFIRM_EVENTS_GUI=str(root / GUI_EVENTS),
         **ADMISSION_OFF,
         **{knob: str(unpinned / knob.lower()) for knob in JOBSERVER_FIFO_KNOBS},
     )

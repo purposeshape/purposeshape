@@ -46,6 +46,7 @@ use crate::mechanism::is_world;
 use reify_core::diagnostics::{Diagnostic, DiagnosticCode};
 use reify_core::dimension::DimensionVector;
 use reify_ir::Value;
+use reify_ir::field_disposition::{AllowlistedField, FieldDispositionDeclaration};
 use reify_ir::arg_acceptance::{
     ArgRejection, ArgSpec, FieldRejection, mass_spec, read_arg_or_bare, read_entry_or_bare,
     rotational_damping_spec, rotational_stiffness_spec, translational_damping_spec,
@@ -246,6 +247,45 @@ fn trajectory_sample(t: f64, q: f64, v: f64, a: f64) -> Value {
         ],
     )
 }
+
+/// INV-PD-2's C1′ declaration for the `MotionTrajectory` the
+/// `ramp_profile_lower` builtin builds through [`eval_ramp_profile`]: `samples`
+/// is the computed triangular profile, and `mechanism` an echo of the caller's
+/// `joint` argument. The field is declared as a `Real` mechanism placeholder,
+/// so the echo is a type-axis mismatch, not a fake value.
+#[rustfmt::skip]
+#[cfg_attr(not(test), expect(dead_code, reason = "gate-only (D2): read by its partition test and the PVAC gate, never by production code"))]
+// G-allow: gate-only declaration (D2), consumed by dynamics::eval's ramp_profile_lower_declarations_hold via disposition_test_support::assert_builtin_declaration_holds and by the PVAC gate (#7102)
+pub(crate) const RAMP_PROFILE_LOWER_MOTION_TRAJECTORY_DISPOSITIONS: FieldDispositionDeclaration = FieldDispositionDeclaration {
+    producer: "ramp_profile_lower",
+    structure: "MotionTrajectory",
+    populated: &[
+        "mechanism",
+        "samples",
+    ],
+    degraded: &[],
+    allowlisted: &[],
+};
+
+/// INV-PD-2's C1′ declaration for each `TrajectorySample` the
+/// `ramp_profile_lower` builtin builds through [`trajectory_sample`]: the
+/// closed-form position, velocity and acceleration at `t`. A rest sample's zero
+/// velocity and acceleration are the computed values.
+#[rustfmt::skip]
+#[cfg_attr(not(test), expect(dead_code, reason = "gate-only (D2): read by its partition test and the PVAC gate, never by production code"))]
+// G-allow: gate-only declaration (D2), consumed by dynamics::eval's ramp_profile_lower_declarations_hold via disposition_test_support::assert_builtin_declaration_holds and by the PVAC gate (#7102)
+pub(crate) const RAMP_PROFILE_LOWER_TRAJECTORY_SAMPLE_DISPOSITIONS: FieldDispositionDeclaration = FieldDispositionDeclaration {
+    producer: "ramp_profile_lower",
+    structure: "TrajectorySample",
+    populated: &[
+        "t",
+        "values",
+        "vels",
+        "accels",
+    ],
+    degraded: &[],
+    allowlisted: &[],
+};
 
 // ── Value↔core marshalling extractors (RBD-η steps 4/6) ───────────────────────
 //
@@ -975,6 +1015,238 @@ fn make_joint_force(joint_id: i64, value: Value) -> Value {
         ],
     )
 }
+
+/// INV-PD-2's C1′ declaration for each `JointForce` the
+/// `inverse_dynamics_lower` builtin builds through [`make_joint_force`]: one
+/// per spanning-tree joint per trajectory sample, open or closed chain.
+/// `joint_id` is the joint's body id, written as `Real` per the structure's
+/// placeholder type, and `value` the kind-specific `JointForceValue` reshaped
+/// from the solved τ.
+#[rustfmt::skip]
+#[cfg_attr(not(test), expect(dead_code, reason = "gate-only (D2): read by its partition test and the PVAC gate, never by production code"))]
+// G-allow: gate-only declaration (D2), consumed by dynamics::eval's inverse_dynamics_lower_declarations_hold via disposition_test_support::assert_builtin_declaration_holds and by the PVAC gate (#7102)
+pub(crate) const INVERSE_DYNAMICS_LOWER_JOINT_FORCE_DISPOSITIONS: FieldDispositionDeclaration = FieldDispositionDeclaration {
+    producer: "inverse_dynamics_lower",
+    structure: "JointForce",
+    populated: &[
+        "joint_id",
+        "value",
+    ],
+    degraded: &[],
+    allowlisted: &[],
+};
+
+/// INV-PD-2's C1′ declaration for the `ScalarTorque` a revolute joint's τ
+/// reshapes to ([`joint_force_value`]) under `inverse_dynamics_lower`:
+/// `magnitude` is the solved value.
+#[rustfmt::skip]
+#[cfg_attr(not(test), expect(dead_code, reason = "gate-only (D2): read by its partition test and the PVAC gate, never by production code"))]
+// G-allow: gate-only declaration (D2), consumed by dynamics::eval's inverse_dynamics_lower_declarations_hold via disposition_test_support::assert_builtin_declaration_holds and by the PVAC gate (#7102)
+pub(crate) const INVERSE_DYNAMICS_LOWER_SCALAR_TORQUE_DISPOSITIONS: FieldDispositionDeclaration = FieldDispositionDeclaration {
+    producer: "inverse_dynamics_lower",
+    structure: "ScalarTorque",
+    populated: &[
+        "magnitude",
+    ],
+    degraded: &[],
+    allowlisted: &[],
+};
+
+/// INV-PD-2's C1′ declaration for the `ScalarForce` a prismatic joint's τ
+/// reshapes to ([`joint_force_value`]) under `inverse_dynamics_lower`:
+/// `magnitude` is the solved value.
+#[rustfmt::skip]
+#[cfg_attr(not(test), expect(dead_code, reason = "gate-only (D2): read by its partition test and the PVAC gate, never by production code"))]
+// G-allow: gate-only declaration (D2), consumed by dynamics::eval's inverse_dynamics_lower_declarations_hold via disposition_test_support::assert_builtin_declaration_holds and by the PVAC gate (#7102)
+pub(crate) const INVERSE_DYNAMICS_LOWER_SCALAR_FORCE_DISPOSITIONS: FieldDispositionDeclaration = FieldDispositionDeclaration {
+    producer: "inverse_dynamics_lower",
+    structure: "ScalarForce",
+    populated: &[
+        "magnitude",
+    ],
+    degraded: &[],
+    allowlisted: &[],
+};
+
+/// INV-PD-2's C1′ declaration for the `CylForce` a cylindrical joint's
+/// two-component τ reshapes to ([`joint_force_value`]) under
+/// `inverse_dynamics_lower`.
+#[rustfmt::skip]
+#[cfg_attr(not(test), expect(dead_code, reason = "gate-only (D2): read by its partition test and the PVAC gate, never by production code"))]
+// G-allow: gate-only declaration (D2), consumed by dynamics::eval's inverse_dynamics_lower_declarations_hold via disposition_test_support::assert_builtin_declaration_holds and by the PVAC gate (#7102)
+pub(crate) const INVERSE_DYNAMICS_LOWER_CYL_FORCE_DISPOSITIONS: FieldDispositionDeclaration = FieldDispositionDeclaration {
+    producer: "inverse_dynamics_lower",
+    structure: "CylForce",
+    populated: &[
+        "components",
+    ],
+    degraded: &[],
+    allowlisted: &[],
+};
+
+/// INV-PD-2's C1′ declaration for the `PlanarForce` a planar joint's
+/// three-component τ reshapes to ([`joint_force_value`]) under
+/// `inverse_dynamics_lower`.
+#[rustfmt::skip]
+#[cfg_attr(not(test), expect(dead_code, reason = "gate-only (D2): read by its partition test and the PVAC gate, never by production code"))]
+// G-allow: gate-only declaration (D2), consumed by dynamics::eval's inverse_dynamics_lower_declarations_hold via disposition_test_support::assert_builtin_declaration_holds and by the PVAC gate (#7102)
+pub(crate) const INVERSE_DYNAMICS_LOWER_PLANAR_FORCE_DISPOSITIONS: FieldDispositionDeclaration = FieldDispositionDeclaration {
+    producer: "inverse_dynamics_lower",
+    structure: "PlanarForce",
+    populated: &[
+        "components",
+    ],
+    degraded: &[],
+    allowlisted: &[],
+};
+
+/// INV-PD-2's C1′ declaration for the `SphereForce` a spherical joint's
+/// three-component τ reshapes to ([`joint_force_value`]) under
+/// `inverse_dynamics_lower`.
+#[rustfmt::skip]
+#[cfg_attr(not(test), expect(dead_code, reason = "gate-only (D2): read by its partition test and the PVAC gate, never by production code"))]
+// G-allow: gate-only declaration (D2), consumed by dynamics::eval's inverse_dynamics_lower_declarations_hold via disposition_test_support::assert_builtin_declaration_holds and by the PVAC gate (#7102)
+pub(crate) const INVERSE_DYNAMICS_LOWER_SPHERE_FORCE_DISPOSITIONS: FieldDispositionDeclaration = FieldDispositionDeclaration {
+    producer: "inverse_dynamics_lower",
+    structure: "SphereForce",
+    populated: &[
+        "components",
+    ],
+    degraded: &[],
+    allowlisted: &[],
+};
+
+/// INV-PD-2's C1′ declaration for the `ZeroForce` a fixed joint's empty τ
+/// reshapes to ([`joint_force_value`]) under `inverse_dynamics_lower`. The
+/// structure declares no field, so the partition is empty.
+#[rustfmt::skip]
+#[cfg_attr(not(test), expect(dead_code, reason = "gate-only (D2): read by its partition test and the PVAC gate, never by production code"))]
+// G-allow: gate-only declaration (D2), consumed by dynamics::eval's inverse_dynamics_lower_declarations_hold via disposition_test_support::assert_builtin_declaration_holds and by the PVAC gate (#7102)
+pub(crate) const INVERSE_DYNAMICS_LOWER_ZERO_FORCE_DISPOSITIONS: FieldDispositionDeclaration = FieldDispositionDeclaration {
+    producer: "inverse_dynamics_lower",
+    structure: "ZeroForce",
+    populated: &[],
+    degraded: &[],
+    allowlisted: &[],
+};
+
+/// INV-PD-2's C1′ declaration for each `JointForce` the
+/// `inverse_dynamics_at_snapshot_lower` builtin builds through
+/// [`make_joint_force`]: one per joint at the snapshot. `joint_id` is the
+/// joint's body id, written as `Real` per the structure's placeholder type, and
+/// `value` the kind-specific `JointForceValue` reshaped from the solved τ.
+#[rustfmt::skip]
+#[cfg_attr(not(test), expect(dead_code, reason = "gate-only (D2): read by its partition test and the PVAC gate, never by production code"))]
+// G-allow: gate-only declaration (D2), consumed by dynamics::eval's inverse_dynamics_at_snapshot_lower_declarations_hold via disposition_test_support::assert_builtin_declaration_holds and by the PVAC gate (#7102)
+pub(crate) const INVERSE_DYNAMICS_AT_SNAPSHOT_LOWER_JOINT_FORCE_DISPOSITIONS: FieldDispositionDeclaration = FieldDispositionDeclaration {
+    producer: "inverse_dynamics_at_snapshot_lower",
+    structure: "JointForce",
+    populated: &[
+        "joint_id",
+        "value",
+    ],
+    degraded: &[],
+    allowlisted: &[],
+};
+
+/// INV-PD-2's C1′ declaration for the `ScalarTorque` a revolute joint's τ
+/// reshapes to ([`joint_force_value`]) under
+/// `inverse_dynamics_at_snapshot_lower`. The snapshot path passes no joint
+/// positions, so a sprung flexure joint's `magnitude` silently omits the spring
+/// term −k·(q − neutral): a finite but incomplete value, which #12266 owns.
+#[rustfmt::skip]
+#[cfg_attr(not(test), expect(dead_code, reason = "gate-only (D2): read by its partition test and the PVAC gate, never by production code"))]
+// G-allow: gate-only declaration (D2), consumed by dynamics::eval's inverse_dynamics_at_snapshot_lower_declarations_hold via disposition_test_support::assert_builtin_declaration_holds and by the PVAC gate (#7102)
+pub(crate) const INVERSE_DYNAMICS_AT_SNAPSHOT_LOWER_SCALAR_TORQUE_DISPOSITIONS: FieldDispositionDeclaration = FieldDispositionDeclaration {
+    producer: "inverse_dynamics_at_snapshot_lower",
+    structure: "ScalarTorque",
+    populated: &[],
+    degraded: &[],
+    allowlisted: &[
+        AllowlistedField { field: "magnitude", owner: 12266 },
+    ],
+};
+
+/// INV-PD-2's C1′ declaration for the `ScalarForce` a prismatic joint's τ
+/// reshapes to ([`joint_force_value`]) under
+/// `inverse_dynamics_at_snapshot_lower`. The snapshot path passes no joint
+/// positions, so a sprung flexure joint's `magnitude` silently omits the spring
+/// term −k·(q − neutral): a finite but incomplete value, which #12266 owns.
+#[rustfmt::skip]
+#[cfg_attr(not(test), expect(dead_code, reason = "gate-only (D2): read by its partition test and the PVAC gate, never by production code"))]
+// G-allow: gate-only declaration (D2), consumed by dynamics::eval's inverse_dynamics_at_snapshot_lower_declarations_hold via disposition_test_support::assert_builtin_declaration_holds and by the PVAC gate (#7102)
+pub(crate) const INVERSE_DYNAMICS_AT_SNAPSHOT_LOWER_SCALAR_FORCE_DISPOSITIONS: FieldDispositionDeclaration = FieldDispositionDeclaration {
+    producer: "inverse_dynamics_at_snapshot_lower",
+    structure: "ScalarForce",
+    populated: &[],
+    degraded: &[],
+    allowlisted: &[
+        AllowlistedField { field: "magnitude", owner: 12266 },
+    ],
+};
+
+/// INV-PD-2's C1′ declaration for the `CylForce` a cylindrical joint's
+/// two-component τ reshapes to ([`joint_force_value`]) under
+/// `inverse_dynamics_at_snapshot_lower`.
+#[rustfmt::skip]
+#[cfg_attr(not(test), expect(dead_code, reason = "gate-only (D2): read by its partition test and the PVAC gate, never by production code"))]
+// G-allow: gate-only declaration (D2), consumed by dynamics::eval's inverse_dynamics_at_snapshot_lower_declarations_hold via disposition_test_support::assert_builtin_declaration_holds and by the PVAC gate (#7102)
+pub(crate) const INVERSE_DYNAMICS_AT_SNAPSHOT_LOWER_CYL_FORCE_DISPOSITIONS: FieldDispositionDeclaration = FieldDispositionDeclaration {
+    producer: "inverse_dynamics_at_snapshot_lower",
+    structure: "CylForce",
+    populated: &[
+        "components",
+    ],
+    degraded: &[],
+    allowlisted: &[],
+};
+
+/// INV-PD-2's C1′ declaration for the `PlanarForce` a planar joint's
+/// three-component τ reshapes to ([`joint_force_value`]) under
+/// `inverse_dynamics_at_snapshot_lower`.
+#[rustfmt::skip]
+#[cfg_attr(not(test), expect(dead_code, reason = "gate-only (D2): read by its partition test and the PVAC gate, never by production code"))]
+// G-allow: gate-only declaration (D2), consumed by dynamics::eval's inverse_dynamics_at_snapshot_lower_declarations_hold via disposition_test_support::assert_builtin_declaration_holds and by the PVAC gate (#7102)
+pub(crate) const INVERSE_DYNAMICS_AT_SNAPSHOT_LOWER_PLANAR_FORCE_DISPOSITIONS: FieldDispositionDeclaration = FieldDispositionDeclaration {
+    producer: "inverse_dynamics_at_snapshot_lower",
+    structure: "PlanarForce",
+    populated: &[
+        "components",
+    ],
+    degraded: &[],
+    allowlisted: &[],
+};
+
+/// INV-PD-2's C1′ declaration for the `SphereForce` a spherical joint's
+/// three-component τ reshapes to ([`joint_force_value`]) under
+/// `inverse_dynamics_at_snapshot_lower`.
+#[rustfmt::skip]
+#[cfg_attr(not(test), expect(dead_code, reason = "gate-only (D2): read by its partition test and the PVAC gate, never by production code"))]
+// G-allow: gate-only declaration (D2), consumed by dynamics::eval's inverse_dynamics_at_snapshot_lower_declarations_hold via disposition_test_support::assert_builtin_declaration_holds and by the PVAC gate (#7102)
+pub(crate) const INVERSE_DYNAMICS_AT_SNAPSHOT_LOWER_SPHERE_FORCE_DISPOSITIONS: FieldDispositionDeclaration = FieldDispositionDeclaration {
+    producer: "inverse_dynamics_at_snapshot_lower",
+    structure: "SphereForce",
+    populated: &[
+        "components",
+    ],
+    degraded: &[],
+    allowlisted: &[],
+};
+
+/// INV-PD-2's C1′ declaration for the `ZeroForce` a fixed joint's empty τ
+/// reshapes to ([`joint_force_value`]) under
+/// `inverse_dynamics_at_snapshot_lower`. The structure declares no field, so
+/// the partition is empty.
+#[rustfmt::skip]
+#[cfg_attr(not(test), expect(dead_code, reason = "gate-only (D2): read by its partition test and the PVAC gate, never by production code"))]
+// G-allow: gate-only declaration (D2), consumed by dynamics::eval's inverse_dynamics_at_snapshot_lower_declarations_hold via disposition_test_support::assert_builtin_declaration_holds and by the PVAC gate (#7102)
+pub(crate) const INVERSE_DYNAMICS_AT_SNAPSHOT_LOWER_ZERO_FORCE_DISPOSITIONS: FieldDispositionDeclaration = FieldDispositionDeclaration {
+    producer: "inverse_dynamics_at_snapshot_lower",
+    structure: "ZeroForce",
+    populated: &[],
+    degraded: &[],
+    allowlisted: &[],
+};
 
 // ── inverse_dynamics — trajectory variant (RBD-η step-8) ──────────────────────
 
@@ -4618,6 +4890,194 @@ mod tests {
                     ),
                 }
             }
+        }
+    }
+
+    // ── INV-PD-2 C1′ field-disposition declarations (task 7101) ──────────────
+    //
+    // Each producer is proven real by running it through `crate::eval_builtin`
+    // under the declaration's own producer name, then checking the instance it
+    // writes against the declaration.
+
+    use crate::disposition_test_support::assert_builtin_declaration_holds;
+
+    /// `ramp_profile_lower` writes a `MotionTrajectory` and `TrajectorySample`s
+    /// holding exactly the declared fields.
+    #[test]
+    fn ramp_profile_lower_declarations_hold() {
+        let decl = RAMP_PROFILE_LOWER_MOTION_TRAJECTORY_DISPOSITIONS;
+        let trajectory = crate::eval_builtin(
+            decl.producer,
+            &[
+                Value::Real(0.0),
+                Value::Real(0.0),
+                Value::Real(1.0),
+                Value::Real(2.0),
+            ],
+        );
+        assert_builtin_declaration_holds(&decl, &trajectory);
+        let Value::List(samples) = field(&trajectory, "MotionTrajectory", "samples") else {
+            panic!("a ramp trajectory carries a samples List");
+        };
+        assert_builtin_declaration_holds(
+            &RAMP_PROFILE_LOWER_TRAJECTORY_SAMPLE_DISPOSITIONS,
+            samples.first().expect("a ramp trajectory carries a sample"),
+        );
+    }
+
+    /// A one-body mechanism on a prismatic joint along +x (range 0–1 m), the
+    /// prismatic twin of [`pendulum_mechanism`].
+    fn prismatic_slider_mechanism() -> Value {
+        use crate::eval_builtin;
+        let mp = mass_properties_fixture(1.0, [0.0; 3], [[0.0; 3]; 3]);
+        let axis_x = reify_test_support::direction_val(1.0, 0.0, 0.0);
+        let range = Value::Range {
+            lower: Some(Box::new(Value::length(0.0))),
+            upper: Some(Box::new(Value::length(1.0))),
+            lower_inclusive: true,
+            upper_inclusive: true,
+        };
+        let joint = eval_builtin("prismatic", &[axis_x, range]);
+        let mech = eval_builtin("mechanism", &[]);
+        eval_builtin("body", &[mech, mp, joint])
+    }
+
+    /// A one-sample, motionless `MotionTrajectory` holding the one joint at
+    /// `position`.
+    fn one_sample_trajectory(position: Value) -> Value {
+        let sample = mint_instance(
+            "TrajectorySample",
+            vec![
+                ("t".to_string(), dimensioned(0.0, DimensionVector::TIME)),
+                ("values".to_string(), Value::List(vec![position])),
+                ("vels".to_string(), Value::List(vec![Value::Real(0.0)])),
+                ("accels".to_string(), Value::List(vec![Value::Real(0.0)])),
+            ],
+        );
+        mint_instance(
+            "MotionTrajectory",
+            vec![
+                ("mechanism".to_string(), Value::Real(0.0)),
+                ("samples".to_string(), Value::List(vec![sample])),
+            ],
+        )
+    }
+
+    /// Asserts `joint_force` holds against `joint_force_decl`, and its `value`
+    /// against the one of `variant_decls` naming the variant it is.
+    fn assert_joint_force_declarations_hold(
+        joint_force: &Value,
+        joint_force_decl: &FieldDispositionDeclaration,
+        variant_decls: &[FieldDispositionDeclaration],
+    ) {
+        assert_builtin_declaration_holds(joint_force_decl, joint_force);
+        let value = field(joint_force, "JointForce", "value");
+        let Value::StructureInstance(data) = value else {
+            panic!("JointForce.value must be a JointForceValue instance, got {value:?}");
+        };
+        let variant_decl = variant_decls
+            .iter()
+            .find(|d| d.structure == data.type_name)
+            .unwrap_or_else(|| panic!("no declaration for the {} variant", data.type_name));
+        assert_builtin_declaration_holds(variant_decl, value);
+    }
+
+    /// `inverse_dynamics_lower` writes `JointForce`s, and the `JointForceValue`
+    /// variants its joints reshape to, holding exactly the declared fields. The
+    /// pendulum fixture reaches `ScalarTorque` and the slider `ScalarForce`. No
+    /// fixture here drives a cylindrical, planar, spherical or fixed joint
+    /// through a trajectory sample (one position value per body), so the
+    /// `CylForce`, `PlanarForce`, `SphereForce` and `ZeroForce` declarations are
+    /// checked by their partition alone.
+    #[test]
+    fn inverse_dynamics_lower_declarations_hold() {
+        let variants = [
+            INVERSE_DYNAMICS_LOWER_SCALAR_TORQUE_DISPOSITIONS,
+            INVERSE_DYNAMICS_LOWER_SCALAR_FORCE_DISPOSITIONS,
+            INVERSE_DYNAMICS_LOWER_CYL_FORCE_DISPOSITIONS,
+            INVERSE_DYNAMICS_LOWER_PLANAR_FORCE_DISPOSITIONS,
+            INVERSE_DYNAMICS_LOWER_SPHERE_FORCE_DISPOSITIONS,
+            INVERSE_DYNAMICS_LOWER_ZERO_FORCE_DISPOSITIONS,
+        ];
+        let decl = INVERSE_DYNAMICS_LOWER_JOINT_FORCE_DISPOSITIONS;
+        let theta = -std::f64::consts::PI / 6.0;
+        for (mechanism, position) in [
+            (pendulum_mechanism(), Value::Real(theta)),
+            (prismatic_slider_mechanism(), Value::length(0.5)),
+        ] {
+            let result =
+                crate::eval_builtin(decl.producer, &[mechanism, one_sample_trajectory(position)]);
+            let Value::List(per_sample) = &result else {
+                panic!(
+                    "inverse_dynamics_lower must yield a List<List<JointForce>>, got {result:?}"
+                );
+            };
+            let Some(Value::List(forces)) = per_sample.first() else {
+                panic!("one force list per sample, got {per_sample:?}");
+            };
+            assert_eq!(forces.len(), 1, "one joint ⇒ one JointForce");
+            assert_joint_force_declarations_hold(&forces[0], &decl, &variants);
+        }
+        for variant in &variants[2..] {
+            assert_eq!(
+                reify_test_support::result_parity::prelude_disposition_partition(variant),
+                Ok(()),
+                "the {} declaration for {}",
+                variant.producer,
+                variant.structure
+            );
+        }
+    }
+
+    /// `inverse_dynamics_at_snapshot_lower` writes `JointForce`s, and the
+    /// `JointForceValue` variants its joints reshape to, holding exactly the
+    /// declared fields. The pendulum snapshot reaches `ScalarTorque`; the other
+    /// five variant declarations are checked by their partition alone.
+    #[test]
+    fn inverse_dynamics_at_snapshot_lower_declarations_hold() {
+        use crate::eval_builtin;
+        let variants = [
+            INVERSE_DYNAMICS_AT_SNAPSHOT_LOWER_SCALAR_TORQUE_DISPOSITIONS,
+            INVERSE_DYNAMICS_AT_SNAPSHOT_LOWER_SCALAR_FORCE_DISPOSITIONS,
+            INVERSE_DYNAMICS_AT_SNAPSHOT_LOWER_CYL_FORCE_DISPOSITIONS,
+            INVERSE_DYNAMICS_AT_SNAPSHOT_LOWER_PLANAR_FORCE_DISPOSITIONS,
+            INVERSE_DYNAMICS_AT_SNAPSHOT_LOWER_SPHERE_FORCE_DISPOSITIONS,
+            INVERSE_DYNAMICS_AT_SNAPSHOT_LOWER_ZERO_FORCE_DISPOSITIONS,
+        ];
+        let decl = INVERSE_DYNAMICS_AT_SNAPSHOT_LOWER_JOINT_FORCE_DISPOSITIONS;
+        let mech = pendulum_mechanism();
+        let Value::Map(m) = &mech else {
+            panic!("the pendulum fixture is a Mechanism Map");
+        };
+        let Some(Value::List(bodies)) = m.get(&Value::String("bodies".to_string())) else {
+            panic!("the pendulum mechanism carries a bodies List");
+        };
+        let Some(Value::Map(body)) = bodies.first() else {
+            panic!("the pendulum mechanism carries one body Map");
+        };
+        let joint = body
+            .get(&Value::String("at".to_string()))
+            .expect("the pendulum body names its joint")
+            .clone();
+        let binding = eval_builtin("bind", &[joint, Value::angle(-std::f64::consts::PI / 6.0)]);
+        let snap = eval_builtin("snapshot", &[mech.clone(), Value::List(vec![binding])]);
+        let still = Value::List(vec![Value::Real(0.0)]);
+        let result = eval_builtin(decl.producer, &[mech, snap, still.clone(), still]);
+        let Value::List(forces) = &result else {
+            panic!(
+                "inverse_dynamics_at_snapshot_lower must yield a List<JointForce>, got {result:?}"
+            );
+        };
+        assert_eq!(forces.len(), 1, "one joint ⇒ one JointForce");
+        assert_joint_force_declarations_hold(&forces[0], &decl, &variants);
+        for variant in &variants[1..] {
+            assert_eq!(
+                reify_test_support::result_parity::prelude_disposition_partition(variant),
+                Ok(()),
+                "the {} declaration for {}",
+                variant.producer,
+                variant.structure
+            );
         }
     }
 }

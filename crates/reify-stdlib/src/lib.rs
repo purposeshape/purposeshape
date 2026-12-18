@@ -219,6 +219,9 @@ mod test_macros;
 #[cfg(test)]
 mod test_fixtures;
 
+#[cfg(test)]
+mod disposition_test_support;
+
 mod analysis;
 mod axis_line_rotation;
 mod complex;

@@ -177,6 +177,8 @@ impl Core {                                  // Send; driven through &mut self b
 
 The listing is the probe's. Leaf α builds it without `VERSION`, `content` and the field `deterministic`, which leaves δ and ο add (section 12.2). The rest of contract 2.3 (`child`, `suppose`, `previous`, `keep`, `emit`) is added by the leaf that implements it, in this shape: a call that needs an answer is one more request through the mailbox, and a call that only tells the core something is buffered in it.
 
+**`drain` and releases** *(added 2026-12-17, on Leo's ruling on decision task #12205)*. As built, the releases `drain` waits for are those queued to a resource of its own core, whoever let the thing go. A thing another core's resource made, which a core holds once a store has been handed to it, is released on that resource's thread in its own time, and `drain` on the core that let it go last does not wait for it (finding F1 of the released-once check, `.claude/skills/eval-core-released-once/SKILL.md`). Leo ruled that `drain` is to promise nothing about releases: `docs/prds/geometry-on-the-core.md`, 5.2 rule 7, removes `drain` and gives the wait to the program that owns the resources.
+
 **The host's half, not compiled.** The probe stands in for it with calls that declare and demand single paths. The crate's form (section 13, points 26 and 32):
 
 ```rust
@@ -283,6 +285,8 @@ For one rule the interpreter is not an independent witness: when two nodes that 
 **Growth (G1 to G4).** Tests on the synthetic models of contract section 11 at N = 100, 1,000 and 10,000. They assert on the counters only, never on time.
 
 **Two places (5.4).** For every toy kind, the same declaration is evaluated at two different paths in two fresh cores, the second after unrelated work on the toy kernel, and the two results are compared by the toy kind's own equality on their values, not by content: the content of an opaque deterministic result is the hash of its key, which is the same at both places whatever the result holds. In one core, the second place must cost no body run.
+
+**As built (#12012).** The two-places test and the order check are in `crates/reify-eval-kind-checks`, in the `test-support` stratum of `scripts/crate-strata.json`, so a crate takes it as a dev-dependency only. It has two layers. The host-agnostic one compares answers and holds no core type: `fresh_check` and `order_check` (fresh.rs), and the same-evaluation and fresh-evaluation halves of the two-places test (second_place.rs). The core-backed one is `OnePerRequest`, which asks a `Core` one path per request; the `Place` kind; `two_places::check` over an `Entry`; and `every_kind_has_one_entry`, the per-kind completeness check. The core crate's test binary runs them on the toy kinds, which stay there (D14): `tests/eval_core/two_places.rs`, and `sequences/order.rs` and `sequences/session.rs` for check 2 and the order check. A crate that writes kinds lists one `Entry` per kind it registers and states completeness with `every_kind_has_one_entry`.
 
 ## 6. When a test contradicts the contract
 

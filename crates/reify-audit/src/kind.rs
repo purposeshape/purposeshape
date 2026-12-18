@@ -11,17 +11,45 @@ use serde::{Deserialize, Serialize};
 
 /// Declares a fieldless enum together with its `ALL` list from ONE variant
 /// list, so a variant cannot exist without being in `ALL`.
+///
+/// A leading `#[test_only_all]` compiles `ALL` into test builds only. It is for
+/// a private enum that no production path walks, whose tests must still derive
+/// their lists from every variant rather than from a hand-written copy that a
+/// new variant would silently miss.
 macro_rules! enum_with_all {
     (
+        @all [$(#[$all_meta:meta])*]
         $(#[$enum_meta:meta])*
         $vis:vis enum $name:ident { $($(#[$variant_meta:meta])* $variant:ident,)+ }
     ) => {
         $(#[$enum_meta])*
         $vis enum $name { $($(#[$variant_meta])* $variant,)+ }
 
+        $(#[$all_meta])*
         impl $name {
             /// Every variant, in declaration order.
             $vis const ALL: &'static [$name] = &[$($name::$variant),+];
+        }
+    };
+    (
+        #[test_only_all]
+        $(#[$enum_meta:meta])*
+        $vis:vis enum $name:ident { $($(#[$variant_meta:meta])* $variant:ident,)+ }
+    ) => {
+        $crate::kind::enum_with_all! {
+            @all [#[cfg(test)]]
+            $(#[$enum_meta])*
+            $vis enum $name { $($(#[$variant_meta])* $variant,)+ }
+        }
+    };
+    (
+        $(#[$enum_meta:meta])*
+        $vis:vis enum $name:ident { $($(#[$variant_meta:meta])* $variant:ident,)+ }
+    ) => {
+        $crate::kind::enum_with_all! {
+            @all []
+            $(#[$enum_meta])*
+            $vis enum $name { $($(#[$variant_meta])* $variant,)+ }
         }
     };
 }
@@ -50,34 +78,19 @@ macro_rules! token_kinds {
 }
 
 enum_with_all! {
-    /// Detector pattern identifier. Each variant identifies one detector pattern;
-    /// downstream consumers (T-4 CLI report renderer) dispatch on this field alone
-    /// for severity routing.
-    ///
-    /// - `P5PhantomDone` — phantom-done: commit provenance cannot be corroborated.
-    /// - `P2ConsumerStub` — consumer task with stub markers in changed lines.
-    /// - `P1ProducerOrphan` — producer with no non-test workspace callers.
-    /// - `P1TaskUnexamined` / `P5LivePathUnexamined` — P1 / P5 H2 left
-    ///   unexamined something it should have examined. Per-task form: that
-    ///   task's `get_changed_symbols` query failed, or `find_references` failed
-    ///   for some of its symbols. Run-level form, subject `Subject::Run`: the run had no
-    ///   usable jcodemunch seam from the start.
-    /// - `PDeadCodeUnexamined` / `PUntestedUnexamined` — PDEAD / PUNTESTED
-    ///   examined nothing this run because its single jcodemunch query failed after a
-    ///   successful handshake. A seam unavailable from the start of the run
-    ///   records none of them: that construction layer is separate, and those
-    ///   detectors then report zero findings with no such record.
-    /// - `P5MetadataFilesGitignored` — metadata-hygiene: gitignored paths in
-    ///   `metadata.files` that should be stripped. Complement to `P5PhantomDone`
-    ///   (medium-severity cleanliness signal, not a phantom-done).
-    ///   See `project_steward_metadata_files_gitignore_falsepositive.md`.
+    /// Detector pattern identifier: which detector pattern a finding belongs
+    /// to. Each variant's own doc defines its pattern; its serde name is the
+    /// JSON `pattern` field of the finding.
     ///
     /// ## Naming convention
     ///
-    /// All variants carry a `P<N>` prefix mapping to the corresponding
-    /// `f-infra-design.md` §5 invariant. New detector variants must follow the
-    /// same `P<N><Name>` shape so downstream dispatch (T-4 CLI report renderer)
-    /// can route on prefix without an out-of-band mapping table.
+    /// Every variant starts with `P` and its detector's name, so one detector
+    /// may own several variants. The `f-infra-design.md` §5 invariants P1, P2
+    /// and P5 are named by number, and each of their variants appends its
+    /// pattern's name (`P1ProducerOrphan`, `P5LivePathStranded`). Every later
+    /// detector is `P<Name>` (`PTodo`, `PDiag`), and a further pattern of one
+    /// appends a name to that (`PDeadCodeUnexamined`). The `--pattern` token
+    /// set is [`pattern_flag::TOKENS`](crate::pattern_flag::TOKENS).
     #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
     pub enum Pattern {
         /// P5 — phantom-done: a task marked `status=done` whose claimed
@@ -143,7 +156,7 @@ enum_with_all! {
         /// (`is_empty()`, `vec![]`, `Vec::new()`, `assert_eq!(.., 0)`,
         /// `assert_eq!(.., [])`). The double-gate suppresses legitimately-empty
         /// capability tests while flagging placeholder tests that mask a missing
-        /// implementation. See task 4140 / esc-4137-196 and
+        /// implementation. Introduced by #4140; see
         /// `docs/architecture-audit/f-infra-design.md` §5 P5.
         P5TestsAssertEmpty,
         /// P5 — live-path-stranded: a `done` task whose changed capability symbol
@@ -153,8 +166,8 @@ enum_with_all! {
         /// pattern and avoid duplicating P1's single-crate orphan domain.
         /// Reuses P1's per-symbol suppression guards (stdlib scope-exclude,
         /// `#[allow(dead_code)]`, `#[cfg(test)]`, non-blank `// G-allow:`).
-        /// See task 4140 / esc-4137-196 and
-        /// `docs/architecture-audit/f-infra-design.md` §5 P5.
+        /// Introduced by #4140; see `docs/architecture-audit/f-infra-design.md`
+        /// §5 P5.
         P5LivePathStranded,
         /// P5 — live-path-unexamined: H2 left unexamined something it should
         /// have examined. H2's counterpart of [`Pattern::P1TaskUnexamined`], with
@@ -170,36 +183,14 @@ enum_with_all! {
         /// Always Low, so it never moves the exit code; its presence stops zero
         /// `P5LivePathStranded` findings from reading as clean.
         P5LivePathUnexamined,
-        /// PTODO — TODO-tracking-invariant: a TODO-family marker that is not backed
-        /// by a *live* canonical `#NNNN` task citation. The §8.3 finding `kind` is
-        /// a [`PtodoKind`] under [`Kind::PTodo`], rendered as the summary's stable
-        /// prefix, rather than a per-kind variant here. Three lanes emit under
-        /// this one variant, all Medium severity:
-        /// - **Structural lane (task α)** — a marker with no canonical cite at all:
-        ///   `untracked` / `malformed-cite` / `phantom-tracking` / `bare-ignore`.
-        /// - **Liveness lane (task β)** — a canonical cite resolved against
-        ///   `.taskmaster/tasks/tasks.db`: `orphaned` (cited status is terminal —
-        ///   done / cancelled — summary carries the id + status) or `unknown-id`
-        ///   (the cite parses but the id is absent from the DB).
-        /// - **Inverse lane (task ζ)** — for each non-terminal task in the master
-        ///   task DB, each `metadata.files` path absent from the tracked-file set
-        ///   is checked for git history. If history exists, the last-touching
-        ///   commit decides between two kinds: it RENAMED the path to a target
-        ///   still tracked at HEAD → `task-cites-renamed-path` (summary carries
-        ///   the task id, both paths, and the commit sha); otherwise the path was
-        ///   deleted → `task-cites-deleted-path` (summary carries the task id,
-        ///   path, and last commit sha). Paths that never existed (presumed
-        ///   to-be-created) pass. A `metadata.files` entry under a deprecated
-        ///   directory is `task-cites-deprecated-dir`, whatever its git history.
-        ///
-        /// The liveness and inverse lanes degrade fail-soft together (§6.7): when
-        /// the task DB is missing or unreadable both are skipped with a single stderr
-        /// breadcrumb and the structural lane still runs in full (exit class unchanged).
-        /// See `docs/prds/reify-audit-ptodo-detector.md` §8 (grammar) / §6.3
-        /// (inverse lane) / §6.7 (degradation).
-        ///
-        /// As of task ε (#4557) this pattern participates in the no-`--pattern`
-        /// default sweep at Medium severity (exit-neutral: exit code = High count).
+        /// PTODO — TODO-tracking-invariant: a TODO-family marker or a `G-allow`
+        /// owner cite that is not backed by a live task, or a live task's
+        /// `metadata.files` cite of a deleted or renamed path, or of a path
+        /// under a deprecated directory. The [`ptodo`](crate::ptodo) module doc
+        /// is the canonical definition of its lanes, severities and
+        /// degradation; its kinds are
+        /// [`PtodoKind`], and the cite grammar is
+        /// `docs/prds/reify-audit-ptodo-detector.md` §8.
         PTodo,
         /// PDSSENTINEL — ds-sentinel reintroduction guard: a `dimensionless_scalar()`
         /// call that follows, within a bounded backward line window, a
@@ -208,9 +199,10 @@ enum_with_all! {
         /// `// ds-sentinel:allow <reason>` escape comment.
         ///
         /// Advisory / Medium severity — the same posture as PTODO/malformed-cite.
-        /// Joins the no-`--pattern` default `/audit` sweep via `is_none_or`
-        /// (mirroring `run_ptodo`). Structural: reads the working tree via
-        /// `ls_files()` + `std::fs`, never contacts jcodemunch.
+        /// Joins the no-`--pattern` default `/audit` sweep: its `DETECTORS` row
+        /// in `src/bin/reify-audit.rs` has `in_default_sweep: true`. Structural:
+        /// reads the working tree via `ls_files()` + `std::fs`, never contacts
+        /// jcodemunch.
         ///
         /// Scope: `crates/reify-compiler/src/{entity,functions,traits,expr}.rs` and
         /// `crates/reify-compiler/src/conformance/*.rs` (PRD §8 scope).
@@ -228,16 +220,16 @@ enum_with_all! {
         /// `crates/reify-audit/pdiag-baseline.txt` manifest.
         ///
         /// **High** severity for a count that exceeds its baseline row (or a file
-        /// with sites and no row) — unlike PTODO/PDSSENTINEL this pattern DOES
-        /// move the process exit code, which is the hard gate PRD §8 boundary
-        /// row 8 requires. Under-count and orphan-row advisories are Medium and
-        /// exit-neutral, so an opportunistic fix never turns a diff RED. OPT-IN
-        /// via `is_some_and` (mirroring `run_pdead`), NOT a member of the
-        /// no-`--pattern` default sweep: because its verdicts move the exit code,
-        /// joining that sweep would make every consumer which omits `--pattern`
-        /// go RED the moment this ratchet drifted. Structural: reads the working
-        /// tree via `ls_files()` + `std::fs`, never contacts jcodemunch or the
-        /// task DB.
+        /// with sites and no row), so it moves the process exit code, which is
+        /// the hard gate PRD §8 boundary row 8 requires. Under-count and
+        /// orphan-row advisories are Medium and exit-neutral, so an
+        /// opportunistic fix never turns a diff RED. OPT-IN — its `DETECTORS`
+        /// row in `src/bin/reify-audit.rs` has `in_default_sweep: false` — NOT a
+        /// member of the no-`--pattern` default sweep: because its verdicts move
+        /// the exit code, joining that sweep would make every consumer which
+        /// omits `--pattern` go RED the moment this ratchet drifted. Structural:
+        /// reads the working tree via `ls_files()` + `std::fs`, never contacts
+        /// jcodemunch or the task DB.
         ///
         /// Scope: `crates/<name>/src/**.rs` + `gui/src-tauri/src/**.rs`, minus the
         /// detector's own crate, `reify-test-support`, `tests/`-segment paths and
@@ -250,7 +242,7 @@ enum_with_all! {
         /// compiler's builtin-name registries and the MCP language-reference
         /// chunks (`crates/reify-mcp/src/tools/chunks/*.md`). ONE detector, two
         /// directions, its finding categories carried as a stable summary prefix
-        /// (PTODO's `kind`-as-prefix convention above), all at
+        /// (the kind's [`Kind::token`]), all at
         /// [`Severity::High`](crate::Severity::High):
         ///
         /// - **Omission lane** — a `*_NAMES` registry entry in
@@ -281,7 +273,7 @@ enum_with_all! {
         /// PDCHECK — `delivered_checks` dead-path lane: a non-terminal task's
         /// `kind: grep` capability-check row whose pathspec no longer resolves
         /// against the tracked-file set. TWO finding kinds, carried as a stable
-        /// summary prefix (PTODO's `kind`-as-prefix convention above) and split on
+        /// summary prefix (the kind's [`Kind::token`]) and split on
         /// the row's `expect` polarity, because both readings of the runner's rc=1
         /// on an empty pathspec are silent but they are opposite defects:
         ///
@@ -298,18 +290,21 @@ enum_with_all! {
         /// finding. Rename-vs-delete changes only the repair hint and is carried as
         /// [`EvidenceRef`](crate::EvidenceRef), not as a third and fourth kind.
         ///
-        /// **Opt-in only** (`is_some_and`, mirroring PDIAG/PDOCCOVER): the High
+        /// **Opt-in only**, like PDIAG/PDOCCOVER (its `DETECTORS` row in
+        /// `src/bin/reify-audit.rs` has `in_default_sweep: false`): the High
         /// kind moves the process exit code, which is the High-severity count.
-        /// Reads `ls_files()` plus a read-only `.taskmaster/tasks/tasks.db`; never
-        /// contacts jcodemunch.
+        /// Reads the tracked-file listing, the task corpus's
+        /// `metadata.delivered_checks`, task statuses through the run's
+        /// `StatusSource`, and git history for whether a dead path ever existed;
+        /// never contacts jcodemunch.
         ///
         /// Reference: `docs/architecture-audit/f-infra-design.md` §5.
         PDeliveredCheckPath,
         /// PCITE — capability-manifest cite lane: a symbol a
         /// `docs/prds/**/*.capability-manifest.md` row cites as `grep:` evidence
         /// that no tracked source outside `docs/` and markdown contains. Two kinds,
-        /// carried as a stable summary prefix (PTODO's `kind`-as-prefix convention
-        /// above): `fabricated-cite:` (one per manifest and name) and
+        /// carried as a stable summary prefix (the kind's [`Kind::token`]):
+        /// `fabricated-cite:` (one per manifest and name) and
         /// `allow-missing-reason:` (a `pcite:allow` marker with no reason body,
         /// which exempts nothing). Each carries one [`EvidenceRef::FileLine`](crate::EvidenceRef::FileLine):
         /// the manifest line, and the cited symbol for `fabricated-cite:`.

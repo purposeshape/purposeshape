@@ -204,15 +204,15 @@ quantity-slot convention").
 
 ### Writing a compound quantity: two spellings
 
-The compound-unit literal — `300mm/s`, `7850kg/m^3`, `2000mm/s^2` — is the standard spelling, and
-it works in every structure position above. It needs the unit registry, though, and a `fn` body
-and a `fn` parameter default compile without one, whatever the module imports. There it is an
-error: `compound unit expression requires a unit registry in scope`. Write the compositional form
-instead, `300.0 * 1mm / 1s`: the same value, the same type. The stdlib's own constants are `fn`s
-written this way: `STANDARD_GRAVITY()` is `9.80665 * 1m / (1s * 1s)`.
+The compound-unit literal — `300mm/s`, `7850kg/m^3`, `2000mm/s^2` — is the standard spelling. It
+works in every structure position above, and in a `fn` body and a `fn` parameter default too.
+A `fn` resolves the module's units, its own `unit` declarations included, exactly as a structure
+member does. The compositional form `300.0 * 1mm / 1s` is an equivalent spelling, with the same
+value and the same type. The stdlib's own constants happen to be written that way:
+`STANDARD_GRAVITY()` is `9.80665 * 1m / (1s * 1s)`.
 
 ```reify
-fn rapid_speed() -> Velocity { 300.0 * 1mm / 1s }
+fn rapid_speed() -> Velocity { 300mm/s }
 
 fn feed_or(v : Velocity = 50.0 * 1mm / 1s) -> Velocity { v }
 
@@ -237,9 +237,10 @@ structure def Gantry {
     and structures.md (3 each). Re-verify before relying on it.
   both spelled-right modules compile clean — PINNED by
     construction_boundary_chunk_smoke.rs::units_construction_boundary_spelled_right_compiles_clean
-  a compound literal is an error in a fn body and a fn parameter default, which the chunk tests
-    never compile — PINNED by
-    crates/reify-compiler/tests/harness_units/ri_literal_roundtrip.rs::compound_literals_do_not_compile_in_a_fn_body_or_fn_param_default -->
+  a compound literal compiles in a fn body and a fn parameter default — PINNED by
+    crates/reify-compiler/tests/harness_units/ri_literal_roundtrip.rs::compound_literals_compile_in_a_fn_body_and_fn_param_default
+  a fn resolves the module's own `unit` declarations as a structure member does — PINNED by
+    crates/reify-compiler/tests/harness_units_materials/fn_scope_unit_registry_tests.rs::a_modules_own_unit_resolves_in_its_fn_body_and_param_default -->
 
 ## Dimensioned Geometry Arguments
 

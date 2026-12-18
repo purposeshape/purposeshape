@@ -955,11 +955,11 @@ fn compile_expr_guarded_with_expected_inner(
                             }
                         }
                         None => {
-                            // Defensive path: compound units require a unit registry.
-                            // This branch is unreachable from entity/param scopes (which
-                            // always seed the registry), but emitting a diagnostic here
-                            // avoids silent mis-resolution if a compound literal ever
-                            // appears in a registry-less bootstrap scope.
+                            // A compound unit resolves only through a unit registry.
+                            // This branch is reached from the scopes no writer gives
+                            // one (see `CompilationScope::unit_registry`); the
+                            // diagnostic keeps a compound literal there from
+                            // mis-resolving silently.
                             diagnostics.push(
                                 Diagnostic::error(
                                     "compound unit expression requires a unit registry in scope"

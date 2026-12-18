@@ -1893,7 +1893,8 @@ fn braces_names_resolve_against_two_scopes() {
     let parsed = reify_syntax::parse(BRACES_SOURCE, reify_core::ModulePath::single("unit_mode"));
     let m = parsed_sub(&parsed, "Rig", "m");
     let mut guards = Vec::new();
-    for (name, value, guard) in m.guarded_spec_param_overrides() {
+    for (path, value, guard) in m.guarded_spec_param_overrides() {
+        let name = path.as_name().expect("a one-name assignment").name.as_str();
         let guard = guard.unwrap_or_else(|| panic!("`{name}` has no guard"));
         let (unit, diagnostics) = in_braces(&guard.condition);
         assert!(diagnostics.is_empty(), "{name}: {diagnostics:?}");

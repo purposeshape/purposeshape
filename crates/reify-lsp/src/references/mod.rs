@@ -9,10 +9,12 @@
 //! collection is therefore a scope-aware walk over the parsed AST.
 //!
 //! Three public entry points:
-//! - [`collect_references`] — every span (declaration ∪ uses) of the local
-//!   binding under the cursor, scoped to the binding unit that holds it.
+//! - [`collect_references`] — every span (declaration ∪ uses) of the value
+//!   binding under the cursor, scoped to the binding unit that holds it, or
+//!   for a trait member to the trait and its same-file conformers.
 //! - [`prepare_rename`] — the rename target token + placeholder, or `None` when the
-//!   cursor is not on a renameable local value-member binding.
+//!   cursor is not on a renameable value-member binding (one a conformance
+//!   hierarchy merges with another declaration of its name is not).
 //! - [`compute_rename`] — a [`WorkspaceEdit`](tower_lsp::lsp_types::WorkspaceEdit)
 //!   covering declaration ∪ references.
 //!
@@ -22,8 +24,8 @@
 //! navigation.
 //!
 //! Layers — every import points downward:
-//! - `local` — the reference set of the local binding the cursor resolves to;
-//!   on `crate::cursor` and its binding model.
+//! - `local` — the reference set of the value binding the cursor resolves
+//!   to; on `crate::cursor` and its binding model.
 //! - `rename` — single-file rename and occurrence highlight; on `local`.
 //! - `decl_uses` — every use site of a declaration name in one document; on
 //!   `crate::decl_name_uses`, which holds the per-declaration fan-out.

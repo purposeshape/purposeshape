@@ -176,8 +176,9 @@ pub(super) fn check_pre_done_landing(
     // ref, in the same repo, in the same process. The fork can therefore only
     // answer `true`, and issuing it is pure cost: without this priming each
     // inspected sibling pays TWO forks (ancestry + diff), i.e. up to
-    // 2 × PRE_DONE_SIBLING_SCAN_CAP ≈ 5.7 s at the measured ~57 ms/fork,
-    // inside fused-memory's per-project write lock against a 30 s hard timeout.
+    // 2 × PRE_DONE_SIBLING_SCAN_CAP forks inside fused-memory's per-project
+    // write lock against a 30 s hard timeout. Measured fork cost:
+    // `docs/architecture-audit/f-infra-design.md` §11.1.2.
     //
     // Scoped to this call site on purpose: `changed_paths_for_claim` stays the
     // sole ancestry POLICY point, and the sweep's `task_referencing_commits`
@@ -328,14 +329,13 @@ fn pre_done_refusal(
 ///
 /// The hook runs INSIDE fused-memory's per-project write lock under a 30 s hard
 /// timeout (`middleware/pre_done_hook.py`), so an unbounded scan would
-/// head-of-line block every task mutation for that project. Measured on the
-/// live repo: `git log main --grep=<id>` ≈ 73 ms and `git ls-tree main -- <p>`
-/// ≈ 57 ms/path, so the cheap legs dominate the healthy case and this leg only
-/// runs when something is genuinely absent. Truncation emits a breadcrumb
-/// rather than silently reporting partial coverage as complete.
+/// head-of-line block every task mutation for that project. This leg only runs
+/// when something is genuinely absent. Truncation emits a breadcrumb rather
+/// than silently reporting partial coverage as complete.
 ///
 /// An inspected sibling costs exactly ONE fork — the diff — because the
 /// ancestry answer is primed from the `log_grep` reachability invariant (see
 /// the call site in [`check_pre_done_landing`]). The worst case is therefore
-/// 50 × ~57 ms ≈ 2.9 s, not the ~5.7 s two forks per sibling would cost.
+/// one fork per capped sibling, not two. Measured fork costs and the worst-case
+/// arithmetic: `docs/architecture-audit/f-infra-design.md` §11.1.2.
 const PRE_DONE_SIBLING_SCAN_CAP: usize = 50;

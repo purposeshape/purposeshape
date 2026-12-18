@@ -7,7 +7,7 @@ use crate::{
     AuditContext, ChangedSymbol, EvidenceRef, Finding, JCodemunchCallFailed, Severity, TaskMetadata,
 };
 
-/// H2 — live-path-stranded pass (with cross-crate gate + suppression guards, step-10).
+/// H2 — live-path-stranded pass (with cross-crate gate + suppression guards).
 ///
 /// Emits `P5LivePathStranded` `Medium` only when ALL of:
 ///

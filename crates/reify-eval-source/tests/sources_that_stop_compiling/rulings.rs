@@ -34,6 +34,7 @@ pub enum Ruling {
     PurposeApplication,
     FreeAutoOnValue,
     CostRobustnessTradeoff,
+    ArgumentNamesAParameter,
 }
 
 impl Ruling {
@@ -111,6 +112,10 @@ impl Ruling {
             Self::CostRobustnessTradeoff => {
                 "solve-on-the-core 5.7 and D14: `cost_robustness_tradeoff` is not accepted"
             }
+            Self::ArgumentNamesAParameter => {
+                "5.7, what a sub's braces may hold, row `name = expr` (#10871): an argument a sub \
+                 writes, in its braces or its call form, names a parameter of its definition"
+            }
         }
     }
 }
@@ -146,6 +151,7 @@ pub fn ruling(code: DiagnosticCode) -> Option<Ruling> {
         }
         C::FreeAutoOnValue => Ruling::FreeAutoOnValue,
         C::CostRobustnessTradeoffNotAccepted => Ruling::CostRobustnessTradeoff,
+        C::SubArgumentNamesNoParameter => Ruling::ArgumentNamesAParameter,
         _ => return None,
     })
 }

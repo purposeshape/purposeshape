@@ -62,28 +62,17 @@ impl CheckMode {
 }
 
 /// Production SQL used by [`has_task_completed_event`] to corroborate a
-/// merged task's `task_completed` event in runs.db. Hoisted to a `pub const`
-/// so the integration test `p5::tests::runs_db_schema_pin` can pin the test
-/// schema against the exact string the detector executes — preventing schema
-/// and query drift.
-///
-/// # Visibility note
-/// This constant is exposed as `pub` solely to allow the integration test
-/// `p5::tests::runs_db_schema_pin` (a separate compilation unit) to reference
-/// it. It is **not** part of the stable public API of this crate;
-/// `#[doc(hidden)]` removes it from rendered rustdoc and IDE autocomplete
-/// while keeping it linkable from the separate-crate integration test.
-#[doc(hidden)]
-pub const PRODUCTION_QUERY: &str =
+/// merged task's `task_completed` event in runs.db. Hoisted to a const so the
+/// in-file test `runs_db_schema_pin` can pin the runs.db schema against the
+/// exact string the detector executes — preventing schema and query drift.
+const PRODUCTION_QUERY: &str =
     "SELECT 1 FROM events WHERE task_id = ? AND event_type = 'task_completed' LIMIT 1";
 
 /// The sweep's one-shot form of [`PRODUCTION_QUERY`]: every task id with a
 /// `task_completed` event, asked once per sweep by [`SweepPrefetch::gather`]
-/// instead of once per merged task. Pinned against the seeded schema by
-/// `p5::tests::runs_db_completed_tasks_query_pin`; public for that test only,
-/// as [`PRODUCTION_QUERY`]'s visibility note explains.
-#[doc(hidden)]
-pub const PRODUCTION_COMPLETED_TASKS_QUERY: &str = "SELECT DISTINCT task_id FROM events \
+/// instead of once per merged task. Pinned against the runs.db schema by the
+/// in-file test `runs_db_completed_tasks_query_pin`.
+const PRODUCTION_COMPLETED_TASKS_QUERY: &str = "SELECT DISTINCT task_id FROM events \
      WHERE event_type = 'task_completed' AND task_id IS NOT NULL";
 
 /// Run the P5 detector across every `status="done"` task in
@@ -108,17 +97,11 @@ pub const PRODUCTION_COMPLETED_TASKS_QUERY: &str = "SELECT DISTINCT task_id FROM
 /// A claim no rescue corroborates produces `Severity::High`, or a Low marked
 /// uncorroborated when git left a rescue's question unanswered.
 ///
-/// The findings projection of [`check_with_runs_db_use`].
-// G-allow: findings-only projection for library callers; tests/p5.rs and tests/audit_integration.rs pin the sweep contract through it, while the bin reads check_with_runs_db_use for its runs.db use
-pub fn check(ctx: &AuditContext) -> Vec<Finding> {
-    check_with_runs_db_use(ctx).0
-}
-
-/// [`check`], plus how the sweep used the run's runs.db: asked once, before
-/// any task is audited. When runs.db cannot answer, no task gets a runs.db
-/// verdict; the returned [`DbUse`] reports that once, for the dispatcher to
-/// render.
-pub fn check_with_runs_db_use(ctx: &AuditContext) -> (Vec<Finding>, DbUse) {
+/// Alongside the findings it returns how the sweep used the run's runs.db:
+/// asked once, before any task is audited. When runs.db cannot answer, no task
+/// gets a runs.db verdict; the returned [`DbUse`] reports that once, for the
+/// dispatcher to render.
+pub fn check(ctx: &AuditContext) -> (Vec<Finding>, DbUse) {
     check_with_target(ctx, ctx.target_task_id())
 }
 
@@ -155,16 +138,10 @@ pub fn check_with_runs_db_use(ctx: &AuditContext) -> (Vec<Finding>, DbUse) {
 /// Slice-1 ships the wrapper; T-4 will host the CLI subprocess that the
 /// hook actually invokes.
 ///
-/// The findings projection of [`check_pre_done_with_runs_db_use`].
-// G-allow: findings-only projection for library callers; tests/p5.rs pins the pre-done contract through it, while the bin reads check_pre_done_with_runs_db_use for its runs.db use
-pub fn check_pre_done(ctx: &AuditContext, task_id: &str) -> Vec<Finding> {
-    check_pre_done_with_runs_db_use(ctx, task_id).0
-}
-
-/// [`check_pre_done`], plus how it used the run's runs.db: one query, and only
-/// for a task with persisted merged provenance, so a provenance-less hook call
-/// never touches runs.db.
-pub fn check_pre_done_with_runs_db_use(ctx: &AuditContext, task_id: &str) -> (Vec<Finding>, DbUse) {
+/// Alongside the findings it returns how it used the run's runs.db: one
+/// query, and only for a task with persisted merged provenance, so a
+/// provenance-less hook call never touches runs.db.
+pub fn check_pre_done(ctx: &AuditContext, task_id: &str) -> (Vec<Finding>, DbUse) {
     let meta = ctx.task_metadata().get(task_id);
     let prefetch = SweepPrefetch::pre_done(ctx, meta.filter(|meta| claims_merged(meta)));
     let Some(meta) = meta else {
@@ -443,7 +420,7 @@ pub fn live_path_run_unexamined(ctx: &AuditContext, reason: &str) -> Option<Find
 mod tests {
     use super::*;
     use crate::{DoneProvenance, MockGitOps, MockJCodemunchOps};
-    use rusqlite::Connection;
+    use rusqlite::{Connection, OptionalExtension};
     use std::collections::HashMap;
     use std::path::PathBuf;
 
@@ -461,14 +438,8 @@ mod tests {
     /// guard, which would mask the invariant being pinned here.
     #[test]
     fn empty_files_returns_no_findings() {
-        let conn = Connection::open_in_memory().expect("open in-memory runs.db");
-        conn.execute_batch("CREATE TABLE events (task_id TEXT, event_type TEXT);")
-            .expect("create events table");
-        conn.execute(
-            "INSERT INTO events (task_id, event_type) VALUES ('9001', 'task_completed')",
-            [],
-        )
-        .expect("insert task_completed event");
+        let conn = seeded_runs_db();
+        insert_task_completed_event(&conn, "9001");
 
         let git = MockGitOps::new();
         let jc = MockJCodemunchOps::new();
@@ -503,10 +474,132 @@ mod tests {
             .with_runs_db(crate::task_rows::RunsDb::from_connection(":memory:", conn))
             .with_tasks(task_metadata);
 
-        let findings = check_pre_done(&ctx, "9001");
+        let (findings, _) = check_pre_done(&ctx, "9001");
         assert!(
             findings.is_empty(),
             "empty-files done task must yield no findings; got {findings:?}"
+        );
+    }
+
+    /// The runs.db `events` columns the binary reads, as the one DDL every
+    /// test in this module seeds. The pins below hold
+    /// [`PRODUCTION_QUERY`] and [`PRODUCTION_COMPLETED_TASKS_QUERY`] to this
+    /// DDL only. The integration tests seed their own copy
+    /// (tests/common/schema.rs), and catch drift between it and the queries
+    /// through the behaviour of their own runs.
+    const RUNS_DB_SCHEMA: &str = "CREATE TABLE events (task_id TEXT, event_type TEXT);";
+
+    /// An in-memory runs.db holding [`RUNS_DB_SCHEMA`] and no rows.
+    fn seeded_runs_db() -> Connection {
+        let conn = Connection::open_in_memory().expect("open in-memory runs.db");
+        conn.execute_batch(RUNS_DB_SCHEMA)
+            .expect("create events table");
+        conn
+    }
+
+    fn insert_event(conn: &Connection, task_id: &str, event_type: &str) {
+        conn.execute(
+            "INSERT INTO events (task_id, event_type) VALUES (?, ?)",
+            rusqlite::params![task_id, event_type],
+        )
+        .expect("insert an event row");
+    }
+
+    fn insert_task_completed_event(conn: &Connection, task_id: &str) {
+        insert_event(conn, task_id, "task_completed");
+    }
+
+    /// Pins both clauses of the production query ([`PRODUCTION_QUERY`])
+    /// against the seeded runs.db schema ([`RUNS_DB_SCHEMA`]).
+    ///
+    /// Three assertions together enforce the full contract:
+    /// 1. **Positive case** — `('test-task', 'task_completed')` row → `Some(1)`.
+    ///    Confirms the query prepares and executes against the seeded schema.
+    /// 2. **Negative-case 1** — querying for `'missing-task'` → `None`.
+    ///    Pins `task_id = ?`: no row exists with that task_id, so the bind
+    ///    parameter must be enforced.
+    /// 3. **Negative-case 2** — querying for `'other-task'` (which has a
+    ///    `'task_started'` row) → `None`.  Pins `AND event_type = 'task_completed'`:
+    ///    if that clause is dropped, the query matches the `task_started` row and
+    ///    returns `Some(1)`, failing this assertion.
+    ///
+    /// Fails if the schema or the query string drift apart (column rename, type
+    /// swap, query rewrite). Column additions do not fail this test (they'd be
+    /// caught by future detectors' own tests when they add the columns they need).
+    #[test]
+    fn runs_db_schema_pin() {
+        let conn = seeded_runs_db();
+        insert_task_completed_event(&conn, "test-task");
+        // Also seed a row with a different task_id AND a different event_type
+        // ('task_started'). This is the control row for the event_type-filter
+        // assertion below.
+        insert_event(&conn, "other-task", "task_started");
+
+        let mut stmt = conn
+            .prepare(PRODUCTION_QUERY)
+            .expect("production query must prepare against seeded schema");
+        let found: Option<i64> = stmt
+            .query_row(["test-task"], |r| r.get(0))
+            .optional()
+            .expect("query_row");
+        assert_eq!(found, Some(1));
+
+        // Negative-case 1 — task_id bind parameter:
+        // 'missing-task' has no row at all, so the query returns None regardless
+        // of event_type.  Pins `task_id = ?`.
+        let not_found: Option<i64> = stmt
+            .query_row(["missing-task"], |r| r.get(0))
+            .optional()
+            .expect("query_row negative case");
+        assert_eq!(not_found, None);
+
+        // Negative-case 2 — event_type filter:
+        // 'other-task' has a row, but its event_type is 'task_started', not
+        // 'task_completed'.  The query must return None, confirming
+        // `AND event_type = 'task_completed'` is enforced.  If that clause is
+        // dropped from PRODUCTION_QUERY, the unfiltered query matches the
+        // 'task_started' row and returns Some(1), failing this assertion.
+        let other_event_type: Option<i64> = stmt
+            .query_row(["other-task"], |r| r.get(0))
+            .optional()
+            .expect("query_row event_type filter case");
+        assert_eq!(other_event_type, None);
+    }
+
+    /// Schema pin for the sweep's batched runs.db query, held to the seeded
+    /// schema the way `runs_db_schema_pin` holds `PRODUCTION_QUERY`: it must
+    /// list each task with a `task_completed` event exactly once, and nothing
+    /// else — not a task with only another event type, and not a NULL id.
+    #[test]
+    fn runs_db_completed_tasks_query_pin() {
+        let conn = seeded_runs_db();
+        insert_task_completed_event(&conn, "a");
+        insert_task_completed_event(&conn, "a");
+        insert_task_completed_event(&conn, "b");
+        insert_event(&conn, "c", "task_started");
+        conn.execute(
+            "INSERT INTO events (task_id, event_type) VALUES (NULL, 'task_completed')",
+            [],
+        )
+        .expect("insert a NULL-id event");
+
+        let mut stmt = conn
+            .prepare(PRODUCTION_COMPLETED_TASKS_QUERY)
+            .expect("the batched query must prepare against the seeded schema");
+        let rows: Vec<String> = stmt
+            .query_map([], |r| r.get(0))
+            .expect("query_map")
+            .collect::<Result<_, _>>()
+            .expect("every row decodes as a task id");
+        let completed: std::collections::HashSet<String> = rows.iter().cloned().collect();
+        assert_eq!(
+            rows.len(),
+            completed.len(),
+            "each task is listed once; got {rows:?}"
+        );
+        assert_eq!(
+            completed,
+            ["a", "b"].map(str::to_string).into_iter().collect(),
         );
     }
 }

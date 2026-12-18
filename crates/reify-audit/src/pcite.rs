@@ -7,9 +7,9 @@
 //!
 //! ## Corpus, grammar, oracle
 //!
-//! - **Corpus** — tracked files under [`MANIFEST_ROOT`] ending
-//!   [`MANIFEST_SUFFIX`].
-//! - **Grammar** — [`cited_symbols`]: backtick spans after a line's first
+//! - **Corpus** — tracked files under `MANIFEST_ROOT` ending
+//!   `MANIFEST_SUFFIX`.
+//! - **Grammar** — `cited_symbols`: backtick spans after a line's first
 //!   free-standing `grep:`, split into `::` segments. #6233's prototype over 138 manifests
 //!   measured 620 cited segments in 60 manifests with 9 unresolved (5
 //!   dark-factory symbols, 2 OCCT names, 2 unclear). Wider grammars — the
@@ -48,10 +48,10 @@ use crate::{AuditContext, Finding, Severity, TrackedFiles};
 use std::collections::HashSet;
 
 /// The tree the capability manifests live under.
-pub const MANIFEST_ROOT: &str = "docs/prds/";
+const MANIFEST_ROOT: &str = "docs/prds/";
 /// The suffix that marks a file under [`MANIFEST_ROOT`] as a capability
 /// manifest.
-pub const MANIFEST_SUFFIX: &str = ".capability-manifest.md";
+const MANIFEST_SUFFIX: &str = ".capability-manifest.md";
 
 /// A manifest line cites grep evidence only after this marker.
 const EVIDENCE_MARKER: &str = "grep:";
@@ -155,8 +155,7 @@ fn keyed(kind: PciteKind, path: &str, line: usize, symbol: Option<&str>, detail:
 /// each segment, or nothing when any segment is not identifier-shaped (a
 /// file path, a phrase, `impl Trait`). Commit-SHA-shaped segments are
 /// dropped. The grammar is pure: allow markers are the caller's business.
-// G-allow: pub for the cross-crate real-corpus floor guard in tests/pcite.rs; the production caller, check(), is same-file, and the orphan audit counts only cross-file call sites
-pub fn cited_symbols(line: &str) -> Vec<&str> {
+fn cited_symbols(line: &str) -> Vec<&str> {
     let Some(evidence_at) = evidence_marker_offset(line) else {
         return Vec::new();
     };
@@ -240,6 +239,62 @@ fn word_runs(text: &str) -> impl Iterator<Item = &str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{GitOps, RealGitOps};
+    use reify_test_support::workspace_root::workspace_root;
+    use std::path::Path;
+
+    /// `(path, content)` of each readable capability manifest in `tracked`.
+    fn real_manifests(root: &Path, tracked: &[String]) -> Vec<(String, String)> {
+        tracked
+            .iter()
+            .filter(|p| p.starts_with(MANIFEST_ROOT) && p.ends_with(MANIFEST_SUFFIX))
+            .filter_map(|p| {
+                std::fs::read_to_string(root.join(p))
+                    .ok()
+                    .map(|c| (p.clone(), c))
+            })
+            .collect()
+    }
+
+    /// The cite grammar is silent on failure: a grammar that extracts nothing
+    /// makes the lane report clean. So the real corpus must keep yielding cites
+    /// above a floor (measured 620 segments in 60 manifests at 16de4dd187 —
+    /// floors, never counts), and a known cite must still be extracted.
+    #[test]
+    fn real_manifest_cite_floor_guard() {
+        let root = workspace_root();
+        let tracked = RealGitOps::new(root).ls_files().unwrap_or_else(|e| {
+            panic!("{e} — not a git work-tree; fail rather than pass vacuously")
+        });
+        let manifests = real_manifests(root, tracked.paths());
+
+        let mut segments = 0;
+        let mut citing = 0;
+        for (_, content) in &manifests {
+            let cited: usize = content.lines().map(|l| cited_symbols(l).len()).sum();
+            segments += cited;
+            citing += usize::from(cited > 0);
+        }
+        assert!(
+            segments >= 200 && citing >= 20,
+            "cite grammar yielded {segments} segments across {citing} manifests \
+             (of {} tracked) — below the 200 / 20 floor; fix the grammar, do not \
+             lower the floor",
+            manifests.len()
+        );
+
+        let anchor = "docs/prds/struct-ctor-field-type-conformance.capability-manifest.md";
+        let (_, content) = manifests
+            .iter()
+            .find(|(p, _)| p == anchor)
+            .unwrap_or_else(|| panic!("{anchor} must be a tracked manifest"));
+        assert!(
+            content
+                .lines()
+                .any(|l| cited_symbols(l).contains(&"check_expr_struct_ctor_args")),
+            "the extraction anchor `check_expr_struct_ctor_args` must be cited in {anchor}"
+        );
+    }
 
     #[test]
     fn a_line_without_grep_evidence_cites_nothing() {

@@ -8,6 +8,7 @@ use reify_eval_core::{Answer, ClaimFailure, KindId, Path, Read, Rederived, Reque
 use super::design::ModelPath;
 use super::edited_trials::Contradiction;
 use super::expected::Invalid;
+use super::released::Breached;
 use super::seen::Seen;
 
 /// What the debug mode found re-deriving a final answer, in a form that
@@ -233,6 +234,8 @@ pub enum Mismatch {
         reader: Path,
         listed: bool,
     },
+    /// The toy kernel's record breaks a rule of T10 (`released`).
+    Released(Box<Breached>),
 }
 
 /// Which check a mismatch failed, for keeping a shrunk case on the same
@@ -262,6 +265,7 @@ pub enum MismatchKind {
     Kernel,
     Reads,
     Readers,
+    Released,
 }
 
 impl Mismatch {
@@ -290,6 +294,7 @@ impl Mismatch {
             Mismatch::Kernel { .. } => MismatchKind::Kernel,
             Mismatch::Reads { .. } => MismatchKind::Reads,
             Mismatch::Readers { .. } => MismatchKind::Readers,
+            Mismatch::Released(_) => MismatchKind::Released,
         }
     }
 }
@@ -533,6 +538,7 @@ impl fmt::Display for Mismatch {
                 "after the last event, at {path:?} on snapshot {snapshot}: the core does not \
                  list {reader:?} among the readers, and its reads have a read there"
             ),
+            Mismatch::Released(breached) => write!(f, "{breached}"),
         }
     }
 }

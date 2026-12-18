@@ -309,8 +309,12 @@ pub(crate) fn collect_decl_refs<'a>(
                     );
                 }
             }
-            // Import handled in pass 2
-            _ => {}
+            // Import handled in pass 2. Module, Default and Joint reserve no
+            // entity-namespace name and carry no ref this scan collects.
+            Declaration::Import(_)
+            | Declaration::Module(_)
+            | Declaration::Default(_)
+            | Declaration::Joint(_) => {}
         }
     }
 

@@ -3,11 +3,11 @@
 //!
 //! ## Step-5: hermetic fixture-tree integration test
 //!
-//! Drives `check()` against a `tempfile` tempdir as `project_root` with
-//! fixture `.rs` files at the scoped paths, the [`TrackedFiles`] it is handed,
-//! an in-memory rusqlite, and a `MockJCodemunchOps`. The structural lane reads
-//! working-tree content via `std::fs::read_to_string(project_root.join(path))`
-//! so the files must exist on disk; only the file *list* is fixed by the test.
+//! Drives `check()` over a [`RepoFixture`]: a `tempfile` tempdir as
+//! `project_root` with fixture `.rs` files at the scoped paths, and the
+//! fixture's listing as the tracked set it is handed. The structural lane
+//! reads working-tree content from `project_root.join(path)`, so the files
+//! must exist on disk; only the file *list* is fixed by the test.
 //!
 //! ## Step-9: zero-on-main guard
 //!
@@ -19,26 +19,11 @@
 
 mod common;
 
+use reify_audit::test_support::RepoFixture;
 use reify_audit::{
     AuditContext, EvidenceRef, GitMethod, MockGitOps, MockJCodemunchOps, Pattern, RealGitOps,
-    Severity, TrackedFiles,
+    Severity,
 };
-use std::path::Path;
-
-/// The tracked-file listing a test hands the detector.
-fn tracked(paths: &[&str]) -> TrackedFiles {
-    TrackedFiles::new(paths.iter().map(|p| p.to_string()).collect())
-        .expect("a fixture tracks at least one file")
-}
-
-/// Write `content` to relative `path` inside `root`, creating parent dirs.
-fn write_file(root: &Path, path: &str, content: &str) {
-    let full = root.join(path);
-    if let Some(parent) = full.parent() {
-        std::fs::create_dir_all(parent).expect("create_dir_all");
-    }
-    std::fs::write(&full, content).expect("write_file");
-}
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Step-5: hermetic fixture-tree integration test
@@ -53,12 +38,11 @@ fn write_file(root: &Path, path: &str, content: &str) {
 #[test]
 fn check_emits_in_scope_offender_suppresses_allow_and_out_of_scope() {
     let dir = tempfile::tempdir().expect("tempdir");
-    let root = dir.path();
+    let mut fx = RepoFixture::new(dir.path());
 
     // In-scope file (entity.rs): one real offender + one allow-marked KEEP.
     let entity_path = "crates/reify-compiler/src/entity.rs";
-    write_file(
-        root,
+    fx.write(
         entity_path,
         "\
 fn resolve_param_type(name: &str, diagnostics: &mut Vec<Diagnostic>) -> Type {
@@ -82,8 +66,7 @@ fn resolve_field_codomain(te: TypeExpr, diagnostics: &mut Vec<Diagnostic>) -> Ty
 
     // In-scope file (functions.rs): clean — no offender.
     let functions_path = "crates/reify-compiler/src/functions.rs";
-    write_file(
-        root,
+    fx.write(
         functions_path,
         "\
 fn compile_fn(return_type: Type) -> Type {
@@ -94,8 +77,7 @@ fn compile_fn(return_type: Type) -> Type {
 
     // Out-of-scope file (ice.rs): contains an offender pattern but must NOT be flagged.
     let ice_path = "crates/reify-compiler/src/ice.rs";
-    write_file(
-        root,
+    fx.write(
         ice_path,
         "\
 fn ice_handler(diagnostics: &mut Vec<Diagnostic>) -> Type {
@@ -110,8 +92,7 @@ fn ice_handler(diagnostics: &mut Vec<Diagnostic>) -> Type {
 
     // Out-of-scope path: a tests/ file — must NOT be flagged.
     let tests_path = "crates/reify-compiler/tests/some_test.rs";
-    write_file(
-        root,
+    fx.write(
         tests_path,
         "\
 fn test_helper(diagnostics: &mut Vec<Diagnostic>) -> Type {
@@ -124,13 +105,7 @@ fn test_helper(diagnostics: &mut Vec<Diagnostic>) -> Type {
 ",
     );
 
-    let git = MockGitOps::new();
-    let tracked = tracked(&[entity_path, functions_path, ice_path, tests_path]);
-
-    let jc = MockJCodemunchOps::new();
-    let ctx = AuditContext::new(root.to_path_buf(), &git, &jc);
-
-    let findings = reify_audit::pdssentinel::check(&ctx, &tracked);
+    let findings = fx.run(reify_audit::pdssentinel::check);
 
     // Exactly one finding: the in-scope, non-allow-marked offender in entity.rs.
     assert_eq!(
@@ -199,22 +174,15 @@ fn test_helper(diagnostics: &mut Vec<Diagnostic>) -> Type {
 #[test]
 fn check_returns_empty_for_clean_scoped_files() {
     let dir = tempfile::tempdir().expect("tempdir");
-    let root = dir.path();
+    let mut fx = RepoFixture::new(dir.path());
 
     // One in-scope file that is clean.
-    write_file(
-        root,
+    fx.write(
         "crates/reify-compiler/src/traits.rs",
         "fn resolve_type(ty: Type) -> Type { ty }\n",
     );
 
-    let git = MockGitOps::new();
-    let tracked = tracked(&["crates/reify-compiler/src/traits.rs"]);
-
-    let jc = MockJCodemunchOps::new();
-    let ctx = AuditContext::new(root.to_path_buf(), &git, &jc);
-
-    let findings = reify_audit::pdssentinel::check(&ctx, &tracked);
+    let findings = fx.run(reify_audit::pdssentinel::check);
     assert!(
         findings.is_empty(),
         "expected zero findings for clean scoped files; got: {:?}",
@@ -227,7 +195,7 @@ fn check_returns_empty_for_clean_scoped_files() {
 #[test]
 fn check_findings_are_in_deterministic_path_order() {
     let dir = tempfile::tempdir().expect("tempdir");
-    let root = dir.path();
+    let mut fx = RepoFixture::new(dir.path());
 
     // Two in-scope files each with one offender. entity.rs sorts before traits.rs.
     let entity_offender = "\
@@ -237,20 +205,11 @@ diagnostics.push(
 );
 Type::dimensionless_scalar()
 ";
-    write_file(root, "crates/reify-compiler/src/entity.rs", entity_offender);
-    write_file(root, "crates/reify-compiler/src/traits.rs", entity_offender);
+    // Track in reverse-alphabetical order to confirm sorting is by path not insertion.
+    fx.write("crates/reify-compiler/src/traits.rs", entity_offender)
+        .write("crates/reify-compiler/src/entity.rs", entity_offender);
 
-    // Register in reverse-alphabetical order to confirm sorting is by path not insertion.
-    let git = MockGitOps::new();
-    let tracked = tracked(&[
-        "crates/reify-compiler/src/traits.rs",
-        "crates/reify-compiler/src/entity.rs",
-    ]);
-
-    let jc = MockJCodemunchOps::new();
-    let ctx = AuditContext::new(root.to_path_buf(), &git, &jc);
-
-    let findings = reify_audit::pdssentinel::check(&ctx, &tracked);
+    let findings = fx.run(reify_audit::pdssentinel::check);
 
     assert_eq!(
         findings.len(),
@@ -279,10 +238,11 @@ Type::dimensionless_scalar()
 #[test]
 fn pdssentinel_reads_the_enumeration_it_is_handed() {
     let dir = tempfile::tempdir().expect("tempdir");
-    let root = dir.path();
+    let mut git = MockGitOps::new();
+    git.fail(GitMethod::LsFiles);
+    let mut fx = RepoFixture::new(dir.path()).with_git(git);
     let entity_path = "crates/reify-compiler/src/entity.rs";
-    write_file(
-        root,
+    fx.write(
         entity_path,
         "\
 diagnostics.push(
@@ -293,14 +253,7 @@ Type::dimensionless_scalar()
 ",
     );
 
-    let mut git = MockGitOps::new();
-    git.fail(GitMethod::LsFiles);
-    let tracked = tracked(&[entity_path]);
-
-    let jc = MockJCodemunchOps::new();
-    let ctx = AuditContext::new(root.to_path_buf(), &git, &jc);
-
-    let findings = reify_audit::pdssentinel::check(&ctx, &tracked);
+    let findings = fx.run(reify_audit::pdssentinel::check);
 
     assert_eq!(
         findings.iter().map(|f| f.subject_key()).collect::<Vec<_>>(),
@@ -308,7 +261,7 @@ Type::dimensionless_scalar()
         "the handed listing's offender must be reported; got {findings:?}"
     );
     assert_eq!(
-        git.ls_files_calls(),
+        fx.git().ls_files_calls(),
         0,
         "the detector must not enumerate the tree itself"
     );

@@ -84,7 +84,7 @@ pub fn compute_hover_in_context(
         CursorTarget::Keyword { word } => {
             keyword_description(word).map(|desc| format!("**{word}** \u{2014} {desc}"))
         }
-        CursorTarget::Trivia(_) | CursorTarget::None => None,
+        CursorTarget::Trivia | CursorTarget::None => None,
     };
     markdown.map(make_hover_markdown)
 }

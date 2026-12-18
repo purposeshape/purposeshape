@@ -17,6 +17,7 @@ use super::judge::{
 use super::meaning::Meaning;
 use super::moves::{Alphabet, Move, Step, in_words};
 use super::reached::{Census, Count, Reached};
+use super::released;
 use super::runs::{Oracle, RunsCheck};
 use super::work::WorkCheck;
 use crate::toy;
@@ -252,6 +253,7 @@ impl<'f> Session<'f> {
             .runs
             .step(&played, &self.driver, meaning, reached, &self.steps);
         ran.map_err(|fault| self.mismatch(fault))?;
+        released::after(step, &self.driver).map_err(|fault| self.mismatch(fault))?;
         Ok(played)
     }
 
@@ -265,9 +267,10 @@ impl<'f> Session<'f> {
     /// each snapshot the host still holds, in the order made, a request for
     /// every compared path, run to rest; every request ended; the core
     /// drained; then P9's readers judged on each snapshot the host holds,
-    /// and P10's recount of the store's size.
+    /// and P10's recount of the store's size; then T10's end, which lets go
+    /// of the core.
     fn close(
-        &mut self,
+        mut self,
         meaning: &mut Meaning,
         oracle: &mut Oracle,
         reached: &mut Reached,
@@ -292,7 +295,9 @@ impl<'f> Session<'f> {
         let checked = readers_judged(&self.driver).map_err(|fault| self.mismatch(fault))?;
         reached.add(Count::ReadersChecked, checked);
         store_size_judged(&self.driver).map_err(|fault| self.mismatch(fault))?;
-        Ok(())
+        let family = self.driver.family();
+        let ended = released::in_the_end(self.driver);
+        ended.map_err(|fault| Box::new(Mismatch::new(family, &self.steps, self.moves, fault)))
     }
 }
 

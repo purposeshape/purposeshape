@@ -4,7 +4,22 @@
 //! file and `core_seam` only.
 //!
 //! What each helper promises:
+//! - `Registration`: kinds and resources given from outside this crate,
+//!   each kind kept as the one `Registered::kind` call that adds it, so
+//!   `Registered` stays this file's, and each resource as the one
+//!   `Core::add_resource` call that adds it (first used by β, #11835);
+//! - `with_registration`: a core built with every kind of this crate, then
+//!   every kind of a registration, in plain mode, then given each of its
+//!   resources; a kind registered twice panics naming it (β, #11835);
+//! - `debugging_with`: the same, in the debug mode `debugging` sets (β,
+//!   #11835);
 //! - `new`: a core built with every kind of this crate, in plain mode;
+//! - `builder_of`, in tests only: a builder holding exactly a
+//!   registration's kinds, each added by its one `Registered::kind` call,
+//!   and none of this crate's; a kind registered twice panics naming it
+//!   (first used by #12012);
+//! - `core_of`, in tests only: a builder built into a core, in plain mode,
+//!   then given each of a registration's resources (first used by #12012);
 //! - `with_kind`, in tests only: a core built with every kind `new`
 //!   registers, plus one kind a test defines, counted as they are (first
 //!   used by scenario G3, #10652);
@@ -13,10 +28,8 @@
 //!   5.6), set through the one builder step `Registered::debugging` (φ,
 //!   #10665; the re-run #10667); `new` stays in plain mode;
 //! - `debugging_with_test_solver`, under the `test-solver` feature: a core
-//!   built with every kind `new` registers, plus the test solver's three
-//!   kinds (decision D8), each added through `Registered::kind`, so
-//!   `body_runs` and `stored_results` count them (first used by μ₁, #10655),
-//!   in the debug mode as `debugging` sets it (φ, #10665);
+//!   built `debugging_with` the test solver's three kinds (decision D8), so
+//!   `body_runs` and `stored_results` count them (first used by μ₁, #10655);
 //! - `snapshot`: the snapshot of the inputs given;
 //! - `edit`: the snapshot made from `previous` by `changes` (contract 2.4),
 //!   each `Some` set and each `None` removed; it is of `previous`'s core,
@@ -26,6 +39,10 @@
 //!   not taken (σ, #10574); every `Disagreed` and `ClaimFailed` the core
 //!   tells meanwhile, while it runs or as the request ends, of this request
 //!   or of any run, is kept as a `CoreReport` (φ, #10665);
+//! - `value_at`, in tests only: the value of a type a test names at one
+//!   path, taken from a final answer as `answer` takes one; none where the
+//!   final answer is no such value or the answer is pending (first used by
+//!   β, #11835);
 //! - `take_reports`: every report kept since they were last taken, in the
 //!   order the core told them; none is kept after, so a long-lived host
 //!   whose reader takes them holds none it has read;
@@ -76,6 +93,7 @@ use crate::member_values::MemberValuesKind;
 use crate::port::PortKind;
 use crate::presence::PresenceUndetermined;
 use crate::problem_node::ProblemKind;
+use crate::solve_failure::SolveFailure;
 use crate::summary::SummaryKind;
 use crate::unknown::UnknownKind;
 use crate::unsupplied::UnsuppliedKind;
@@ -119,6 +137,94 @@ impl Registered {
     }
 }
 
+/// Kinds and resources a host's core is built with beside this crate's
+/// kinds, given from outside the crate: the solve crate's, say (PRD
+/// solve-on-the-core 5.1).
+// G-allow: reify-eval-solve registers its kinds through it (#11840), and the corpus runner builds its hosts with it
+pub struct Registration {
+    kinds: Vec<AddKind>,
+    resources: Vec<AddResource>,
+}
+
+/// The one `Registered::kind` call that adds a kind of a registration.
+type AddKind = fn(Registered) -> Result<Registered, DuplicateKind>;
+
+/// The one `Core::add_resource` call that adds a resource of a
+/// registration, run once the core is built.
+type AddResource = Box<dyn FnOnce(&mut Core) + Send>;
+
+impl Registration {
+    /// No kind and no resource.
+    // G-allow: reify-eval-solve registers its kinds through it (#11840), and the corpus runner builds its hosts with it
+    pub fn new() -> Self {
+        Self {
+            kinds: Vec::new(),
+            resources: Vec::new(),
+        }
+    }
+
+    /// This registration with the kind `K` too.
+    // G-allow: reify-eval-solve registers its kinds through it (#11840), and the corpus runner builds its hosts with it
+    pub fn kind<K: Kind>(mut self) -> Self {
+        self.kinds.push(Registered::kind::<K>);
+        self
+    }
+
+    /// This registration with the resource `R` too, made by `make` once
+    /// the core is built.
+    // G-allow: leaf ο registers the real search's arithmetic resource through it (PRD solve-on-the-core 12.2, #11855)
+    pub fn resource<R: 'static>(mut self, make: impl FnOnce() -> R + Send + 'static) -> Self {
+        self.resources
+            .push(Box::new(move |core: &mut Core| core.add_resource(make)));
+        self
+    }
+}
+
+impl Default for Registration {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// `registered` with each of `kinds` added.
+///
+/// # Panics
+///
+/// If a kind is added twice.
+fn with_kinds(mut registered: Registered, kinds: Vec<AddKind>) -> Registered {
+    for kind in kinds {
+        registered = kind(registered).unwrap_or_else(|DuplicateKind(id)| {
+            panic!(
+                "the kind {} is registered twice: a core has each kind once",
+                id.0
+            )
+        });
+    }
+    registered
+}
+
+/// A builder holding exactly `registration`'s kinds; its resources are
+/// not added.
+///
+/// # Panics
+///
+/// If `registration` adds a kind twice.
+#[cfg(test)]
+pub(crate) fn builder_of(registration: Registration) -> Builder {
+    with_kinds(Registered::default(), registration.kinds).builder
+}
+
+/// `builder` built into a core, then given each of `registration`'s
+/// resources; its kinds are not added.
+#[cfg(test)]
+pub(crate) fn core_of(builder: Builder, registration: Registration) -> Core {
+    let mut core = builder.build();
+    for add in registration.resources {
+        add(&mut core);
+    }
+    core
+}
+
 /// Every kind of this crate, each added once.
 fn this_crates_kinds() -> Result<Registered, DuplicateKind> {
     Registered::default()
@@ -144,12 +250,35 @@ fn this_crates_kinds() -> Result<Registered, DuplicateKind> {
 
 impl OnCore {
     pub(crate) fn new() -> Self {
-        Self::built(this_crates_kinds().expect("this crate's kind ids are distinct"))
+        Self::with_registration(Registration::new())
     }
 
     pub(crate) fn debugging() -> Self {
-        let registered = this_crates_kinds().map(Registered::debugging);
-        Self::built(registered.expect("this crate's kind ids are distinct"))
+        Self::debugging_with(Registration::new())
+    }
+
+    pub(crate) fn with_registration(registration: Registration) -> Self {
+        Self::registered(registration, false)
+    }
+
+    pub(crate) fn debugging_with(registration: Registration) -> Self {
+        Self::registered(registration, true)
+    }
+
+    /// # Panics
+    ///
+    /// If `registration` adds a kind twice, or one of this crate's.
+    fn registered(registration: Registration, debugging: bool) -> Self {
+        let registered = this_crates_kinds().expect("this crate's kind ids are distinct");
+        let mut registered = with_kinds(registered, registration.kinds);
+        if debugging {
+            registered = registered.debugging();
+        }
+        let mut on_core = Self::built(registered);
+        for add in registration.resources {
+            add(&mut on_core.core);
+        }
+        on_core
     }
 
     #[cfg(test)]
@@ -161,12 +290,12 @@ impl OnCore {
     #[cfg(any(test, feature = "test-solver"))]
     pub(crate) fn debugging_with_test_solver() -> Self {
         use crate::test_solver::{CandidatesKind, DecisionKind, TestSolveKind};
-        let registered = this_crates_kinds()
-            .and_then(Registered::kind::<CandidatesKind>)
-            .and_then(Registered::kind::<DecisionKind>)
-            .and_then(Registered::kind::<TestSolveKind>)
-            .map(Registered::debugging);
-        Self::built(registered.expect("the test solver's kind ids are distinct from this crate's"))
+        Self::debugging_with(
+            Registration::new()
+                .kind::<CandidatesKind>()
+                .kind::<DecisionKind>()
+                .kind::<TestSolveKind>(),
+        )
     }
 
     fn built(registered: Registered) -> Self {
@@ -219,6 +348,34 @@ impl OnCore {
     /// If the idle core gave no answer at `path`, which contract 2.5 rules
     /// out.
     pub(crate) fn answer(&mut self, snapshot: &Snapshot, path: Path) -> HostAnswer {
+        host_answer(self.final_answer(snapshot, path))
+    }
+
+    /// The value at `path`, of type `T`, taken from a final answer as
+    /// `answer` takes one; none where the final answer is no such value, or
+    /// the answer is pending.
+    ///
+    /// # Panics
+    ///
+    /// As `answer`.
+    #[cfg(test)]
+    pub(crate) fn value_at<T: reify_eval_core::Value>(
+        &mut self,
+        snapshot: &Snapshot,
+        path: Path,
+    ) -> Option<std::sync::Arc<T>> {
+        match self.final_answer(snapshot, path) {
+            Answer::Final(outcome @ Outcome::Value(_)) => match outcome.downcast::<T>() {
+                Outcome::Value(value) => Some(value),
+                Outcome::Absent | Outcome::Failure(_) => None,
+            },
+            Answer::Final(Outcome::Absent | Outcome::Failure(_)) | Answer::Pending { .. } => None,
+            Answer::Intermediate(_) => unreachable!("`answer` takes a final or pending answer"),
+        }
+    }
+
+    /// The final or pending answer at `path`, as `answer` promises.
+    fn final_answer(&mut self, snapshot: &Snapshot, path: Path) -> Answer<Erased> {
         let request = self
             .core
             .evaluate(snapshot, Demand::of([path.clone()]), Budget::unlimited());
@@ -246,8 +403,7 @@ impl OnCore {
         for event in self.core.take_events() {
             self.keep_report(event);
         }
-        let answer = answer.unwrap_or_else(|| panic!("the idle core gave no answer at {path:?}"));
-        host_answer(answer)
+        answer.unwrap_or_else(|| panic!("the idle core gave no answer at {path:?}"))
     }
 
     pub(crate) fn take_reports(&mut self) -> Vec<CoreReport> {
@@ -301,6 +457,8 @@ fn answer_failure(failure: Failure) -> AnswerFailure {
         Failure::Described { description, .. } => {
             if let Some(instance) = description.read::<InstanceFailure>() {
                 AnswerFailure::Instance(instance.clone())
+            } else if let Some(solve) = description.read::<SolveFailure>() {
+                AnswerFailure::Solve(solve.clone())
             } else if let Some(undetermined) = description.read::<PresenceUndetermined>() {
                 AnswerFailure::PresenceUndetermined(undetermined.class)
             } else if let Some(ambiguous) = description.read::<AmbiguousDeclaration>() {
@@ -330,17 +488,23 @@ mod tests {
     use std::sync::atomic::{AtomicU64, Ordering};
 
     use reify_core::{DimensionVector, InstancePath};
-    use reify_eval_core::{ClaimFailure, Cx, Hash128, Kind, KindId, Produced};
+    use reify_eval_core::{
+        ClaimFailure, Cx, Description, Failure, Hash128, Kind, KindId, Produced,
+    };
     use reify_eval_source::MemberKind;
     use reify_ir::Value;
 
-    use super::{OnCore, Registered, this_crates_kinds};
+    use super::{OnCore, Registered, Registration, answer_failure, this_crates_kinds};
     use crate::cell_result::CellResult;
     use crate::core_seam;
+    use crate::failure::{InstanceFailure, Unbuilt};
+    use crate::host::answer::AnswerFailure;
     use crate::host::core_report::CoreReport;
     use crate::host::{Settings, demand, load};
     use crate::member_kinds::MemberKinds;
+    use crate::solve_failure::{SolveFailure, UnbuiltSolve};
     use crate::test_support::{compiled, in_entry};
+    use crate::unknown::UnknownKind;
 
     /// How many runs of `DishonestGeometryKind` have started.
     static DISHONEST_RUNS: AtomicU64 = AtomicU64::new(0);
@@ -415,5 +579,36 @@ mod tests {
             on_core.take_reports().is_empty(),
             "taken, no report is kept"
         );
+    }
+
+    /// A failure a solve describes is answered as the solve's, and this
+    /// crate's own still as the instance's.
+    #[test]
+    fn a_solve_s_described_failure_is_answered_as_the_solve_s() {
+        let kind = KindId("instances.test.solve");
+        let solve = SolveFailure::NotBuiltYet {
+            kind: UnbuiltSolve::Solve,
+        };
+        let described = Failure::Described {
+            kind,
+            code: solve.code(),
+            description: Description::of(solve.clone(), solve.content()),
+        };
+        assert_eq!(answer_failure(described), AnswerFailure::Solve(solve));
+        let instance = InstanceFailure::NotBuilt(Unbuilt::Solve);
+        let described = Failure::Described {
+            kind,
+            code: instance.code(),
+            description: Description::of(instance.clone(), instance.content()),
+        };
+        assert_eq!(answer_failure(described), AnswerFailure::Instance(instance));
+    }
+
+    /// A kind registered from outside that this crate already registers is
+    /// refused when the host's core is built, naming the kind.
+    #[test]
+    #[should_panic(expected = "instances.unknown")]
+    fn a_kind_registered_twice_is_refused_naming_it() {
+        let _ = OnCore::with_registration(Registration::new().kind::<UnknownKind>());
     }
 }

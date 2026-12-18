@@ -103,7 +103,11 @@ curated-prehydrate | prehydrate_inline_curated_selector_args|CURATED_SELECTOR_AR
 # value-resolving-pass: realized-world-evaluation PRD §5.8; each value-resolving post-pass folds into the one resolver, so the count only falls.
 value-resolving-pass | ^ *(pub(\(crate\))? )?fn post_process_ | crates/reify-eval/src/engine_build.rs | 14 | α #10154
 # shape-recognizer: realized-world-evaluation PRD §5.8; each top-level-shape recognizer folds into the one resolver, so the count only falls.
-shape-recognizer | ^ *(pub(\(crate\))? )?fn try_eval_ | crates/reify-eval/src/geometry_ops.rs | 11 | α #10154
+shape-recognizer | ^ *(pub(\([^)]*\))? )?fn try_eval_ | crates/reify-eval/src/geometry_ops.rs | 6 | α #10154
+# shape-recognizer-query: the same §5.8 ratchet over the recognizers β #8748 moved into geometry_ops/query.rs.
+shape-recognizer-query | ^ *(pub(\([^)]*\))? )?fn try_eval_ | crates/reify-eval/src/geometry_ops/query.rs | 3 | α #10154
+# shape-recognizer-kinematic: the same §5.8 ratchet over the recognizers β #8748 moved into geometry_ops/kinematic.rs.
+shape-recognizer-kinematic | ^ *(pub(\([^)]*\))? )?fn try_eval_ | crates/reify-eval/src/geometry_ops/kinematic.rs | 2 | α #10154
 # raw-print-plan-capture: verify.sh plans are captured with plan_capture_lib.sh's
 # capture_print_plan and certified by plan_capture_complete; a piped
 # '--print-plan | grep' has no completeness oracle. Held at 0 since θ3 #9107.
@@ -206,6 +210,8 @@ ptodo-child-parent-reach | ^(pub[^ ]* )?use super::|super::[A-Za-z_] | crates/re
 p5-child-parent-reach | ^(pub[^ ]* )?use super::|super::[A-Za-z_] | crates/reify-audit/src/p5_phantom_done/**/*.rs | 2 | μ #8818
 # pdoccover-child-parent-reach: a pdoccover child imports a lower sibling or a crate-level module, never its parent. The ceiling admits oracle.rs's one column-0 `use super::registry::` import; indented test-module `use super::*` lines do not match. crates/reify-audit/tests/pdoccover_child_boundary.rs holds the region-aware case.
 pdoccover-child-parent-reach | ^(pub[^ ]* )?use super::|super::[A-Za-z_] | crates/reify-audit/src/pdoccover/**/*.rs | 1 | λ #8817
+# g-allow-for-test-crate: no reify-audit detector item is `pub` only so a separate test crate can reach it; integration tests drive a detector through its public check()/check_with_stats over crate::test_support::RepoFixture, and pure-grammar guards live in-file. The one admitted line is jcodemunch_client.rs's live-test seam, out of scope per PRD §9.
+g-allow-for-test-crate | // G-allow:.*(separate crate|tests/[a-z_]+[.]rs) | crates/reify-audit/src/**/*.rs | 1 | ν #8819
 # check-and-lower-macro: one leaf-refusal combinator, Lowering::lower_guarded (docs/prds/v0_6/syntax-lowering-contract.md §6.2).
 check-and-lower-macro | check_and_lower![(] | crates/reify-syntax/src/ts_parser.rs | 0 | γ #9346
 # pending-annotations-bookkeeping: member-list annotation bookkeeping lives once, in Lowering::lower_member_list (syntax-lowering-contract.md §6.3); lower_source_file keeps its own.
@@ -213,6 +219,8 @@ pending-annotations-bookkeeping | let mut pending_annotations | crates/reify-syn
 # {compiler,eval}-datum-member-table: datum-projection members are listed once, in the one table crates/reify-ir/src/datum_projection.rs.
 compiler-datum-member-table | const [A-Z_]*DATUM_PROJECTION_MEMBERS | crates/reify-compiler/src/**/*.rs | 0 | S8-θ #8906
 eval-datum-member-table | const [A-Z_]*DATUM_PROJECTION_MEMBERS | crates/reify-eval/src/**/*.rs | 0 | S8-θ #8906
+# parameterized-type-twin: a parameterized builtin type resolves through the one table-driven resolve_parameterized_builtin_type (rows in crates/reify-compiler/src/parameterized_builtins.rs); no subst twin of it or of the alias-to-dimension resolver.
+parameterized-type-twin | fn (resolve_parameterized_builtin_type_with_subst|resolve_type_alias_expr_to_dim_with_subst)[(] | crates/reify-compiler/src/**/*.rs | 0 | S8-ο #8903
 # gmsh-element-order-match: an element order's polynomial degree and tet stride live on reify_ir::ElementOrderTag (polynomial_degree, nodes_per_tet; kernel-interface ζ₃ #8972). The two matches left are cache_key.rs's frozen 0/1 serialization byte and tet_readback.rs's gmsh element-type code table (4/11).
 gmsh-element-order-match | ^[^/]*ElementOrderTag::P1 => | crates/reify-kernel-gmsh/src/**/*.rs | 2 | ζ₃ #8972
 # private-harness: infra members count through test_helpers.sh's PASS/FAIL, so no

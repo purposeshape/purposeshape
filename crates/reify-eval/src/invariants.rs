@@ -348,7 +348,7 @@ fn is_build_only_dispatch_call(expr: &reify_ir::CompiledExpr) -> bool {
     // (3) Registry-keyed query families over abstracted handles (no
     // geometry-typed arg for (2) to see): kernel geometry queries (incl.
     // `angle`), kinematics, dynamics.
-    if crate::geometry_ops::is_geometry_consumer_call(expr) {
+    if crate::geometry_ops::query::is_geometry_consumer_call(expr) {
         return true;
     }
     matches!(

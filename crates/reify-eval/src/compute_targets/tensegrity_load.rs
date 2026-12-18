@@ -37,6 +37,7 @@
 //! `TensegrityLoadResult` is minted by `StructureInstanceData::registry_free`.
 
 use reify_core::{Diagnostic, DimensionVector};
+use reify_ir::field_disposition::FieldDispositionDeclaration;
 use reify_ir::{OpaqueState, PersistentMap, StructureInstanceData, Value};
 use reify_solver_elastic::{
     BarMember, BarSection, TensegrityLoadError, TensegrityLoadOptions, TensegrityLoadSolve,
@@ -252,6 +253,28 @@ fn build_result(solve: &TensegrityLoadSolve) -> Value {
     )))
 }
 
+/// INV-PD-2's C1′ declaration for the `TensegrityLoadResult`
+/// `solver::tensegrity_load` builds through [`build_result`]: every field is
+/// the kernel's solve. `slack` is the tension-only active set's dropped-cable
+/// mask, and `converged` the kernel's own flag (inner CG converged on every
+/// pass and the active set reached its fixed point).
+#[rustfmt::skip]
+#[cfg_attr(not(test), expect(dead_code, reason = "gate-only (D2): read by its partition test and the PVAC gate, never by production code"))]
+// G-allow: gate-only declaration (D2), consumed by tensegrity_load's solver_tensegrity_load_disposition_declaration_holds via compute_targets::test_support::assert_declarations_hold and by the PVAC gate (#7102)
+pub(crate) const SOLVER_TENSEGRITY_LOAD_TENSEGRITY_LOAD_RESULT_DISPOSITIONS: FieldDispositionDeclaration = FieldDispositionDeclaration {
+    producer: "solver::tensegrity_load",
+    structure: "TensegrityLoadResult",
+    populated: &[
+        "displacements",
+        "member_forces",
+        "member_force_deltas",
+        "slack",
+        "converged",
+    ],
+    degraded: &[],
+    allowlisted: &[],
+};
+
 /// Human-readable cause for a kernel [`TensegrityLoadError`] (appended after the
 /// `E_TensegrityLoadInfeasible:` prefix), mirroring the `form_find::describe()`
 /// discipline. Returns `String` (not `&'static str`) because
@@ -333,5 +356,14 @@ mod tests {
             msg7, msg42,
             "distinct iteration counts must yield distinct messages",
         );
+    }
+
+    /// INV-PD-2 C1′: the declaration partitions its structure and names a
+    /// registered compute target.
+    #[test]
+    fn solver_tensegrity_load_disposition_declaration_holds() {
+        crate::compute_targets::test_support::assert_declarations_hold(&[
+            super::SOLVER_TENSEGRITY_LOAD_TENSEGRITY_LOAD_RESULT_DISPOSITIONS,
+        ]);
     }
 }

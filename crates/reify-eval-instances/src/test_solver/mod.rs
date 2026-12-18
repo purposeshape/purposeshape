@@ -5,10 +5,11 @@
 //!
 //! It is the kind of every instance's `/solves` in a table of member kinds
 //! filled `with_test_solver`, and tries the values an entry lists for each
-//! unknown ([`TestCandidates`]), a snapshot input. Its kinds import layers 1
-//! to 3, and its trial walk also the two forall kinds' result types and
-//! their `steps`, to list a block's verdicts as the block declares them;
-//! the host registers its kinds, and nothing here imports the host.
+//! unknown ([`TestCandidates`]), a snapshot input. Its solve reads and
+//! walks through the public seam of solve-on-the-core 5.1 alone
+//! (`before_trial`, `trial_walk`, `decision`; β, #11835), as a solve of the
+//! solve crate does; its two small kinds import layers 1 to 3. The host
+//! registers its kinds, and nothing here imports the host.
 
 mod candidates;
 mod nodes;

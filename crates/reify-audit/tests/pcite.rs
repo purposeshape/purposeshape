@@ -1,71 +1,30 @@
 //! Integration tests for the PCITE capability-manifest cite detector
 //! (`pcite::check`).
 //!
-//! - **Hermetic fixture trees** — a tempdir as `project_root` and the
-//!   [`TrackedFiles`] handed to `check()` naming what is tracked; `check()`
-//!   reads real content from disk. Every verdict is pinned here, never against the real
-//!   tree.
+//! - **Hermetic fixture trees** — a [`RepoFixture`] over a tempdir: its listing
+//!   is the tracked set handed to `check()`, and `check()` reads real content
+//!   from disk. Every verdict is pinned here, never against the real tree.
 //! - **CLI** — the real binary over a staged fixture repo, proving the lane is
 //!   reachable by `--pattern PCITE` and exit-neutral (report-only).
-//! - **Real corpus** — a floor guard on the cite grammar over the tracked
-//!   manifests, and a well-formedness smoke over `check()`; neither pins the
-//!   residual count, which is the lane's legitimate report.
+//! - **Real corpus** — a well-formedness smoke over `check()`; it does not pin
+//!   the residual count, which is the lane's legitimate report. The cite
+//!   grammar's floor guard over the tracked manifests lives in-file, beside
+//!   the grammar (`src/pcite.rs`).
 
-use reify_audit::pcite::{MANIFEST_ROOT, MANIFEST_SUFFIX, cited_symbols};
+use reify_audit::test_support::RepoFixture;
 use reify_audit::{
     AuditContext, EvidenceRef, Finding, GitMethod, GitOps, MockGitOps, MockJCodemunchOps, Pattern,
-    RealGitOps, Severity, TrackedFiles,
+    RealGitOps, Severity,
 };
 use rusqlite::Connection;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-fn write_file(root: &Path, path: &str, content: &str) {
-    let full = root.join(path);
-    if let Some(parent) = full.parent() {
-        std::fs::create_dir_all(parent).expect("create_dir_all");
-    }
-    std::fs::write(&full, content).expect("write_file");
-}
-
 fn repo_root() -> PathBuf {
     reify_test_support::workspace_root::workspace_root()
         .canonicalize()
         .expect("canonicalize repo root")
-}
-
-struct Harness {
-    git: MockGitOps,
-    jc: MockJCodemunchOps,
-    tracked: TrackedFiles,
-}
-
-impl Harness {
-    fn new(tracked: &[&str]) -> Self {
-        Self {
-            git: MockGitOps::new(),
-            jc: MockJCodemunchOps::new(),
-            tracked: TrackedFiles::new(tracked.iter().map(|p| p.to_string()).collect())
-                .expect("a fixture tracks at least one file"),
-        }
-    }
-
-    fn check(&self, root: &Path) -> Vec<Finding> {
-        reify_audit::pcite::check(
-            &AuditContext::new(root.to_path_buf(), &self.git, &self.jc),
-            &self.tracked,
-        )
-    }
-}
-
-/// Write `files` under a fresh tempdir, track `tracked` of them, run `check()`.
-fn check_fixture(files: &[(&str, &str)], tracked: &[&str]) -> Vec<Finding> {
-    let dir = tempfile::tempdir().expect("tempdir");
-    for (path, content) in files {
-        write_file(dir.path(), path, content);
-    }
-    Harness::new(tracked).check(dir.path())
 }
 
 const MANIFEST: &str = "docs/prds/x.capability-manifest.md";
@@ -94,15 +53,19 @@ fn names_in(findings: &[Finding], wanted: &str) -> Vec<String> {
         .collect()
 }
 
+/// The fixture most tests start from: a manifest whose one row cites
+/// `ghost_symbol`, and a tracked source that does not contain it.
+fn ghost_tree(root: &Path) -> RepoFixture<'_> {
+    let mut fx = RepoFixture::new(root);
+    fx.write(MANIFEST, &manifest(GHOST_CITE))
+        .write(SOURCE, "pub fn other() {}\n");
+    fx
+}
+
 #[test]
 fn a_cite_no_tracked_source_contains_is_one_medium_fabricated_cite() {
-    let findings = check_fixture(
-        &[
-            (MANIFEST, &manifest(GHOST_CITE)),
-            (SOURCE, "pub fn other() {}\n"),
-        ],
-        &[MANIFEST, SOURCE],
-    );
+    let dir = tempfile::tempdir().expect("tempdir");
+    let findings = ghost_tree(dir.path()).run(reify_audit::pcite::check);
     assert_eq!(findings.len(), 1, "exactly one finding; got {findings:#?}");
     let f = &findings[0];
     assert_eq!(f.pattern(), Pattern::PManifestCite);
@@ -135,12 +98,11 @@ fn a_cite_no_tracked_source_contains_is_one_medium_fabricated_cite() {
 #[test]
 fn pcite_reads_the_enumeration_it_is_handed() {
     let dir = tempfile::tempdir().expect("tempdir");
-    write_file(dir.path(), MANIFEST, &manifest(GHOST_CITE));
-    write_file(dir.path(), SOURCE, "pub fn other() {}\n");
-    let mut harness = Harness::new(&[MANIFEST, SOURCE]);
-    harness.git.fail(GitMethod::LsFiles);
+    let mut git = MockGitOps::new();
+    git.fail(GitMethod::LsFiles);
+    let fx = ghost_tree(dir.path()).with_git(git);
 
-    let findings = harness.check(dir.path());
+    let findings = fx.run(reify_audit::pcite::check);
 
     assert_eq!(
         names_in(&findings, "fabricated-cite"),
@@ -148,7 +110,7 @@ fn pcite_reads_the_enumeration_it_is_handed() {
         "{findings:#?}"
     );
     assert_eq!(
-        harness.git.ls_files_calls(),
+        fx.git().ls_files_calls(),
         0,
         "the detector must not enumerate the tree itself"
     );
@@ -156,36 +118,23 @@ fn pcite_reads_the_enumeration_it_is_handed() {
 
 #[test]
 fn a_tracked_source_containing_the_symbol_vouches_for_it() {
-    let findings = check_fixture(
-        &[
-            (MANIFEST, &manifest(GHOST_CITE)),
-            (SOURCE, "pub fn ghost_symbol() {}\n"),
-        ],
-        &[MANIFEST, SOURCE],
-    );
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut fx = RepoFixture::new(dir.path());
+    fx.write(MANIFEST, &manifest(GHOST_CITE))
+        .write(SOURCE, "pub fn ghost_symbol() {}\n");
+    let findings = fx.run(reify_audit::pcite::check);
     assert!(findings.is_empty(), "the cite resolves; got {findings:#?}");
 }
 
 #[test]
 fn markdown_and_docs_never_vouch() {
-    let findings = check_fixture(
-        &[
-            (MANIFEST, &manifest(GHOST_CITE)),
-            (SOURCE, "pub fn other() {}\n"),
-            ("docs/notes/n.md", "`ghost_symbol` is described here\n"),
-            ("docs/notes/snippet.rs", "fn ghost_symbol() {}\n"),
-            ("README.md", "ghost_symbol\n"),
-            ("crates/a/DESIGN.md", "ghost_symbol\n"),
-        ],
-        &[
-            MANIFEST,
-            SOURCE,
-            "docs/notes/n.md",
-            "docs/notes/snippet.rs",
-            "README.md",
-            "crates/a/DESIGN.md",
-        ],
-    );
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut fx = ghost_tree(dir.path());
+    fx.write("docs/notes/n.md", "`ghost_symbol` is described here\n")
+        .write("docs/notes/snippet.rs", "fn ghost_symbol() {}\n")
+        .write("README.md", "ghost_symbol\n")
+        .write("crates/a/DESIGN.md", "ghost_symbol\n");
+    let findings = fx.run(reify_audit::pcite::check);
     assert_eq!(
         names_in(&findings, "fabricated-cite"),
         vec!["ghost_symbol"],
@@ -195,43 +144,33 @@ fn markdown_and_docs_never_vouch() {
 
 #[test]
 fn only_tracked_manifests_are_scanned_and_only_tracked_sources_vouch() {
-    let untracked_source = check_fixture(
-        &[
-            (MANIFEST, &manifest(GHOST_CITE)),
-            (SOURCE, "pub fn ghost_symbol() {}\n"),
-        ],
-        &[MANIFEST],
-    );
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut fx = RepoFixture::new(dir.path());
+    fx.write(MANIFEST, &manifest(GHOST_CITE))
+        .write_untracked(SOURCE, "pub fn ghost_symbol() {}\n");
+    let untracked_source = fx.run(reify_audit::pcite::check);
     assert_eq!(
         names_in(&untracked_source, "fabricated-cite"),
         vec!["ghost_symbol"],
         "an untracked source does not vouch"
     );
 
-    let untracked_manifest = check_fixture(
-        &[
-            (MANIFEST, &manifest(GHOST_CITE)),
-            (SOURCE, "pub fn other() {}\n"),
-        ],
-        &[SOURCE],
-    );
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut fx = RepoFixture::new(dir.path());
+    fx.write_untracked(MANIFEST, &manifest(GHOST_CITE))
+        .write(SOURCE, "pub fn other() {}\n");
+    let untracked_manifest = fx.run(reify_audit::pcite::check);
     assert!(
         untracked_manifest.is_empty(),
         "an untracked manifest is not scanned; got {untracked_manifest:#?}"
     );
 
-    let not_manifests = check_fixture(
-        &[
-            ("docs/prds/x.md", &manifest(GHOST_CITE)),
-            ("docs/notes/z.capability-manifest.md", &manifest(GHOST_CITE)),
-            (SOURCE, "pub fn other() {}\n"),
-        ],
-        &[
-            "docs/prds/x.md",
-            "docs/notes/z.capability-manifest.md",
-            SOURCE,
-        ],
-    );
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut fx = RepoFixture::new(dir.path());
+    fx.write("docs/prds/x.md", &manifest(GHOST_CITE))
+        .write("docs/notes/z.capability-manifest.md", &manifest(GHOST_CITE))
+        .write(SOURCE, "pub fn other() {}\n");
+    let not_manifests = fx.run(reify_audit::pcite::check);
     assert!(
         not_manifests.is_empty(),
         "only docs/prds/**/*.capability-manifest.md is the corpus; got {not_manifests:#?}"
@@ -241,14 +180,12 @@ fn only_tracked_manifests_are_scanned_and_only_tracked_sources_vouch() {
 #[test]
 fn one_finding_per_manifest_and_name_at_its_first_line() {
     let rows = format!("{GHOST_CITE}| other | PASS |\n{GHOST_CITE}");
-    let findings = check_fixture(
-        &[
-            (MANIFEST, &manifest(&rows)),
-            (OTHER_MANIFEST, &manifest(GHOST_CITE)),
-            (SOURCE, "pub fn other() {}\n"),
-        ],
-        &[MANIFEST, OTHER_MANIFEST, SOURCE],
-    );
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut fx = RepoFixture::new(dir.path());
+    fx.write(MANIFEST, &manifest(&rows))
+        .write(OTHER_MANIFEST, &manifest(GHOST_CITE))
+        .write(SOURCE, "pub fn other() {}\n");
+    let findings = fx.run(reify_audit::pcite::check);
     assert_eq!(findings.len(), 2, "one per manifest; got {findings:#?}");
     let in_manifest: Vec<&Finding> = findings.iter().filter(|f| f.subject_key() == MANIFEST).collect();
     assert_eq!(in_manifest.len(), 1, "two cites, one manifest, one finding");
@@ -263,33 +200,29 @@ fn one_finding_per_manifest_and_name_at_its_first_line() {
 
 #[test]
 fn a_reasoned_allow_marker_suppresses_and_a_reasonless_one_is_itself_reported() {
-    let reasoned = check_fixture(
-        &[
-            (
-                MANIFEST,
-                &manifest(
-                    "| wired | grep: `ghost_symbol` | PASS | <!-- pcite:allow — dark-factory symbol -->\n",
-                ),
-            ),
-            (SOURCE, "pub fn other() {}\n"),
-        ],
-        &[MANIFEST, SOURCE],
-    );
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut fx = RepoFixture::new(dir.path());
+    fx.write(
+        MANIFEST,
+        &manifest(
+            "| wired | grep: `ghost_symbol` | PASS | <!-- pcite:allow — dark-factory symbol -->\n",
+        ),
+    )
+    .write(SOURCE, "pub fn other() {}\n");
+    let reasoned = fx.run(reify_audit::pcite::check);
     assert!(
         reasoned.is_empty(),
         "a reasoned marker exempts its line; got {reasoned:#?}"
     );
 
-    let reasonless = check_fixture(
-        &[
-            (
-                MANIFEST,
-                &manifest("| wired | grep: `ghost_symbol` | PASS | <!-- pcite:allow -->\n"),
-            ),
-            (SOURCE, "pub fn other() {}\n"),
-        ],
-        &[MANIFEST, SOURCE],
-    );
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut fx = RepoFixture::new(dir.path());
+    fx.write(
+        MANIFEST,
+        &manifest("| wired | grep: `ghost_symbol` | PASS | <!-- pcite:allow -->\n"),
+    )
+    .write(SOURCE, "pub fn other() {}\n");
+    let reasonless = fx.run(reify_audit::pcite::check);
     assert_eq!(
         names_in(&reasonless, "allow-missing-reason"),
         vec![format!("{MANIFEST}:3")],
@@ -325,16 +258,14 @@ fn a_reasoned_allow_marker_suppresses_and_a_reasonless_one_is_itself_reported() 
 fn findings_are_sorted_by_category_name_path_and_deterministic() {
     let rows = "| a | grep: `zeta_ghost` | PASS |\n\
                 | b | grep: `alpha_ghost` | PASS | <!-- pcite:allow -->\n";
-    let files = [
-        (MANIFEST, manifest(rows)),
-        (OTHER_MANIFEST, manifest(rows)),
-        (SOURCE, "pub fn other() {}\n".to_string()),
-    ];
-    let files: Vec<(&str, &str)> = files.iter().map(|(p, c)| (*p, c.as_str())).collect();
-    let tracked = [MANIFEST, OTHER_MANIFEST, SOURCE];
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut fx = RepoFixture::new(dir.path());
+    fx.write(MANIFEST, &manifest(rows))
+        .write(OTHER_MANIFEST, &manifest(rows))
+        .write(SOURCE, "pub fn other() {}\n");
 
-    let first = check_fixture(&files, &tracked);
-    let second = check_fixture(&files, &tracked);
+    let first = fx.run(reify_audit::pcite::check);
+    let second = fx.run(reify_audit::pcite::check);
     assert_eq!(first, second, "two runs over one tree must agree");
 
     let keys: Vec<(String, String, String)> = first
@@ -385,8 +316,7 @@ fn pattern_pcite_reports_a_fabricated_cite_and_exits_zero() {
     let repo = tempfile::tempdir().expect("repo tempdir");
     let aux = tempfile::tempdir().expect("aux tempdir");
     git_in(repo.path(), &["init", "-q"]);
-    write_file(repo.path(), MANIFEST, &manifest(GHOST_CITE));
-    write_file(repo.path(), SOURCE, "pub fn other() {}\n");
+    ghost_tree(repo.path()); // the files on disk; `git add -A` is what tracks them
     git_in(repo.path(), &["add", "-A"]);
 
     let tasks_file = aux.path().join("tasks.json");
@@ -427,58 +357,6 @@ fn pattern_pcite_reports_a_fabricated_cite_and_exits_zero() {
 // Real corpus
 // ─────────────────────────────────────────────────────────────────────────────
 
-fn real_manifests(root: &Path, tracked: &[String]) -> Vec<(String, String)> {
-    tracked
-        .iter()
-        .filter(|p| p.starts_with(MANIFEST_ROOT) && p.ends_with(MANIFEST_SUFFIX))
-        .filter_map(|p| {
-            std::fs::read_to_string(root.join(p))
-                .ok()
-                .map(|c| (p.clone(), c))
-        })
-        .collect()
-}
-
-/// The cite grammar is silent on failure: a grammar that extracts nothing
-/// makes the lane report clean. So the real corpus must keep yielding cites
-/// above a floor (measured 620 segments in 60 manifests at 16de4dd187 —
-/// floors, never counts), and a known cite must still be extracted.
-#[test]
-fn real_manifest_cite_floor_guard() {
-    let root = repo_root();
-    let tracked = RealGitOps::new(root.clone())
-        .ls_files()
-        .unwrap_or_else(|e| panic!("{e} — not a git work-tree; fail rather than pass vacuously"));
-    let manifests = real_manifests(&root, tracked.paths());
-
-    let mut segments = 0;
-    let mut citing = 0;
-    for (_, content) in &manifests {
-        let cited: usize = content.lines().map(|l| cited_symbols(l).len()).sum();
-        segments += cited;
-        citing += usize::from(cited > 0);
-    }
-    assert!(
-        segments >= 200 && citing >= 20,
-        "cite grammar yielded {segments} segments across {citing} manifests \
-         (of {} tracked) — below the 200 / 20 floor; fix the grammar, do not \
-         lower the floor",
-        manifests.len()
-    );
-
-    let anchor = "docs/prds/struct-ctor-field-type-conformance.capability-manifest.md";
-    let (_, content) = manifests
-        .iter()
-        .find(|(p, _)| p == anchor)
-        .unwrap_or_else(|| panic!("{anchor} must be a tracked manifest"));
-    assert!(
-        content
-            .lines()
-            .any(|l| cited_symbols(l).contains(&"check_expr_struct_ctor_args")),
-        "the extraction anchor `check_expr_struct_ctor_args` must be cited in {anchor}"
-    );
-}
-
 /// `check()` over the real tree: every finding is well-formed and the output
 /// is deterministic. No count is pinned.
 ///
@@ -515,7 +393,9 @@ fn real_repo_pcite_smoke() {
             panic!("exactly one FileLine evidence expected: {f:#?}");
         };
         assert!(
-            path.starts_with(MANIFEST_ROOT) && path.ends_with(MANIFEST_SUFFIX) && *line >= 1,
+            path.starts_with("docs/prds/")
+                && path.ends_with(".capability-manifest.md")
+                && *line >= 1,
             "evidence must be a manifest line: {f:#?}"
         );
         let handle = symbol.clone().unwrap_or_else(|| format!("{path}:{line}"));

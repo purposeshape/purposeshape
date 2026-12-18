@@ -73,6 +73,7 @@ pub mod name_env;
 mod operator_typing;
 mod orientation_signatures;
 mod overload_resolution;
+mod parameterized_builtins;
 mod poison;
 mod port_path;
 pub mod prelude_context;
@@ -631,6 +632,7 @@ fn compile_module_body(
         parsed,
         &mut compile_ctx.diagnostics,
     );
+    compile_builder::assignment_path_check::validate_module(parsed, &mut compile_ctx.diagnostics);
     compile_builder::sketch_unsupported::validate_module(parsed, &mut compile_ctx.diagnostics);
     compile_builder::purpose_application::validate_module(parsed, &mut compile_ctx.diagnostics);
 

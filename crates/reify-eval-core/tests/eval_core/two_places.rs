@@ -1,34 +1,21 @@
 //! The two-places test of contract 5.4, over one table with an entry for
-//! every toy kind: a result must not contain where it is.
+//! every toy kind: a result must not contain where it is. The check is the
+//! one offered to every crate that writes kinds
+//! (`reify_eval_kind_checks::check`); this file holds the toy kinds' table.
 
-use std::collections::BTreeSet;
 use std::thread::ThreadId;
 
 use reify_eval_core::{
-    Answer, Binding, Budget, Builder, Core, Cx, Declaration, Erased, Held, Input, InputKey, Kind,
-    KindId, Outcome, Path, Produced, Ref, Snapshot, Step, Value,
+    Binding, Builder, Core, Cx, Declaration, Input, InputKey, Kind, KindId, Outcome, Produced, Ref,
+};
+use reify_eval_kind_checks::{
+    Entry, Mismatch, Unrelated, check, every_kind_has_one_entry, same_as,
 };
 
 use crate::toy::{
-    self, BoxHandle, Call, Cell, Collection, Guard, Measure, NondetShape, Part, Scope, Shape,
-    Solve, Solved, ToyKernel, Watch,
+    self, Call, Cell, Collection, Guard, HeldBox, Measure, NondetShape, Part, Scope, Shape, Solve,
+    Solved, ToyKernel, Watch,
 };
-
-/// One kind's case: the subject's declaration, the members beside it it
-/// reads, the snapshot inputs it needs, and how its kind compares two of
-/// its answers.
-pub struct Entry {
-    pub kind: KindId,
-    pub subject: Declaration,
-    pub siblings: Vec<(&'static str, Declaration)>,
-    pub inputs: Vec<(InputKey, Input)>,
-    pub same: fn(Answer<Erased>, Answer<Erased>) -> bool,
-}
-
-/// Two answers compared by `T`'s own equality on its values.
-fn same_as<T: Value + PartialEq>(first: Answer<Erased>, second: Answer<Erased>) -> bool {
-    first.downcast::<T>() == second.downcast::<T>()
-}
 
 /// The table: one entry per toy kind in `toy::TOY_KINDS`.
 fn table() -> Vec<Entry> {
@@ -175,121 +162,36 @@ fn solve_entries() -> [Entry; 3] {
     ]
 }
 
-/// Which half of the two-places test failed for `kind`.
-#[derive(Debug, PartialEq, Eq)]
-pub enum Mismatch {
-    /// The two places, in two cores, answered otherwise by the kind's own
-    /// equality.
-    Differs { kind: KindId },
-    /// In one core, the second place ran the subject's body again.
-    SecondPlaceRan { kind: KindId },
-}
-
-/// The root of a place: declares the members its binding "members" reads.
-/// It is not a toy kind, so no subject's body count includes it.
-struct Place;
-
-impl Kind for Place {
-    type Out = toy::Members;
-    const ID: KindId = KindId("test.place");
-    const VERSION: u32 = 1;
-
-    async fn run(cx: &Cx) -> Produced<toy::Members> {
-        Produced::Deterministic(cx.read::<toy::Members>(&Ref::binding("members")).await)
-    }
-
-    fn declares(out: &toy::Members, step: &Step) -> Option<Declaration> {
-        out.0.get(step).cloned()
-    }
-
-    fn size(_out: &Self::Out) -> u64 {
-        1
+/// The toy's unrelated kernel work: a shape of another side, at root
+/// "other".
+fn unrelated() -> Unrelated {
+    Unrelated {
+        inputs: vec![
+            toy::named("other.side", 5_i64),
+            toy::root("other", toy::shape("other.side")),
+        ],
+        asked: vec![toy::at("other")],
     }
 }
 
-fn place(members: &str) -> Declaration {
-    Declaration::new(Place::ID).bind("members", toy::input(members))
-}
-
-/// The inputs of both places and of unrelated kernel work: place A is
-/// member "subject" of root "A", place B one level deeper, at
-/// "B"/"inner"/"subject"; root "other" is a shape of another side.
-fn places(entry: &Entry) -> Vec<(InputKey, Input)> {
-    let members = || {
-        let subject = ("subject", entry.subject.clone());
-        toy::members(entry.siblings.iter().cloned().chain([subject]))
-    };
-    let mut inputs = entry.inputs.clone();
-    inputs.extend([
-        toy::named("A.members", members()),
-        toy::root("A", place("A.members")),
-        toy::named("B.inner", members()),
-        toy::named("B.members", toy::members([("inner", place("B.inner"))])),
-        toy::root("B", place("B.members")),
-        toy::named("other.side", 5_i64),
-        toy::root("other", toy::shape("other.side")),
-    ]);
-    inputs
-}
-
-/// The answer at `at` to a request for it alone, run until no section is.
-fn run_alone(core: &mut Core, snapshot: &Snapshot, at: &Path) -> Answer<Erased> {
-    let request = core.evaluate(snapshot, toy::demand([at]), Budget::unlimited());
-    core.run();
-    toy::the_answer(&core.take_events(), &request, at)
-}
-
-/// The two-places test of contract 5.4 for `entry`, on cores built with
-/// `kinds`, the toy kernel and `Place`: core 1 answers place A; core 2
-/// first does unrelated work on the toy kernel, then answers place B; the
-/// two answers are compared by the kind's own equality. And in core 1,
-/// place B after place A costs no body run of the subject's kind.
-fn check(entry: &Entry, kinds: fn() -> Builder) -> Result<(), Mismatch> {
-    let make = || {
-        let builder = kinds().kind::<Place>().expect("Place is not a toy kind");
-        toy::ungated(builder, &Watch::default())
-    };
-    let (a, b) = (
-        toy::below("A", &["subject"]),
-        toy::below("B", &["inner", "subject"]),
-    );
-
-    let mut first = make();
-    let snapshot = first.snapshot(places(entry));
-    let at_a = run_alone(&mut first, &snapshot, &a);
-    let runs = first.counters().body_runs(entry.kind);
-    run_alone(&mut first, &snapshot, &b);
-    let second_runs = first.counters().body_runs(entry.kind) - runs;
-    let second_place_ran = second_runs != 0;
-
-    let mut second = make();
-    let snapshot = second.snapshot(places(entry));
-    run_alone(&mut second, &snapshot, &toy::at("other"));
-    let at_b = run_alone(&mut second, &snapshot, &b);
-
-    if !(entry.same)(at_a, at_b) {
-        return Err(Mismatch::Differs { kind: entry.kind });
-    }
-    if second_place_ran {
-        return Err(Mismatch::SecondPlaceRan { kind: entry.kind });
-    }
-    Ok(())
+/// A core of `builder`'s kinds with a toy kernel in a world of its own.
+fn ungated(builder: Builder) -> Core {
+    toy::ungated(builder, &Watch::default())
 }
 
 #[test]
 fn every_toy_kind_has_a_two_places_entry() {
     let entries = table();
-    let covered: BTreeSet<KindId> = entries.iter().map(|entry| entry.kind).collect();
-    let listed: BTreeSet<KindId> = toy::TOY_KINDS.iter().map(|(kind, _)| *kind).collect();
-    assert_eq!(covered, listed);
-    assert_eq!(entries.len(), listed.len(), "one entry per kind");
+    let registered = toy::TOY_KINDS.iter().map(|(kind, _)| *kind);
+    let covered = entries.iter().map(|entry| entry.kind);
+    assert_eq!(every_kind_has_one_entry(registered, covered), Ok(()));
 }
 
 #[test]
 fn the_two_places_test_holds_for_every_toy_kind() {
     for entry in table() {
         assert_eq!(
-            check(&entry, toy::with_every_kind),
+            check(&entry, toy::with_every_kind, ungated, &unrelated()),
             Ok(()),
             "{:?}",
             entry.kind
@@ -301,7 +203,7 @@ fn the_two_places_test_holds_for_every_toy_kind() {
 /// which its equality compares: it contains where it was made.
 #[derive(Debug)]
 pub struct LeakyBox {
-    _handle: Held<ToyKernel, BoxHandle>,
+    _handle: HeldBox,
     minted: u32,
     volume: i64,
     _built_on: ThreadId,
@@ -360,10 +262,13 @@ fn two_places_check_catches_resource_minted_id_in_result() {
         same: same_as::<LeakyBox>,
     };
     assert_eq!(
-        check(&leaky, with_leaky_shape),
+        check(&leaky, with_leaky_shape, ungated, &unrelated()),
         Err(Mismatch::Differs {
             kind: LeakyShape::ID
         })
     );
-    assert_eq!(check(&shape_entry(), with_leaky_shape), Ok(()));
+    assert_eq!(
+        check(&shape_entry(), with_leaky_shape, ungated, &unrelated()),
+        Ok(())
+    );
 }

@@ -8,15 +8,17 @@ use std::fmt::Debug;
 use std::marker::PhantomData;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::thread::{self, ThreadId};
 
 use reify_eval_core::{
     Answer, Binding, Budget, Builder, Core, Cx, Declaration, Demand, Description, DuplicateKind,
-    Erased, Event, Failure, Hash128, Held, Input, InputKey, Kind, KindId, Limit, Link, Outcome,
+    Erased, Event, Failure, Hash128, Input, InputKey, Kind, KindId, Limit, Link, Outcome,
     OutsideFailure, Path, Produced, Ref, Release, Request, RequestId, ResourceReach, Root, Section,
     Snapshot, Space, Step, StepKey, Store, Substitution, Turn, Value, Wanted,
 };
+
+use crate::held_record::{Locked, Reading, Record, Thing, Witnessed};
 
 /// The content a test gives the core for one of its values: a hash of
 /// everything a reader can see of it (O7). The core tags it with the
@@ -1128,16 +1130,23 @@ pub struct BoxHandle(pub u32);
 
 impl Release<ToyKernel> for BoxHandle {
     fn release(self, kernel: &mut ToyKernel) {
+        if let Some(point) = &kernel.holds_releases {
+            point.pass();
+        }
         let mut boxes = kernel.world.boxes();
         boxes.volumes.remove(&self.0);
         boxes.marked.remove(&self.0);
+        boxes.note_released(Thing(self.0));
         kernel.watch.live_boxes.fetch_sub(1, Ordering::SeqCst);
     }
 }
 
+/// A box held, witnessed in its world's record.
+pub type HeldBox = Witnessed<ToyKernel, BoxHandle>;
+
 #[derive(Debug)]
 pub struct BoxShape {
-    pub handle: Held<ToyKernel, BoxHandle>,
+    pub handle: HeldBox,
     pub volume: i64,
     pub built_on: ThreadId,
 }
@@ -1246,6 +1255,30 @@ pub fn measure(shape: Binding) -> Declaration {
     Declaration::new(Measure::ID).bind("shape", shape)
 }
 
+/// Kills the toy kernel in its section, once the section passes the gate
+/// where the kernel is gated.
+pub struct Dies;
+
+impl Kind for Dies {
+    type Out = i64;
+    const ID: KindId = KindId("toy.dies");
+    const VERSION: u32 = 1;
+
+    async fn run(cx: &Cx) -> Produced<i64> {
+        let never = cx
+            .exclusive(|kernel: &mut ToyKernel, _| -> i64 {
+                kernel.pass_gate();
+                kernel.die()
+            })
+            .await;
+        Produced::Deterministic(Outcome::of(never))
+    }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
+    }
+}
+
 pub fn with_toys() -> Builder {
     with_cell()
         .kind::<Shape>()
@@ -1322,6 +1355,7 @@ pub struct Watch {
     live_boxes: Arc<AtomicUsize>,
     sides_in_order: Arc<Mutex<Vec<i64>>>,
     saw_cancelled: Arc<AtomicBool>,
+    home: Arc<OnceLock<ThreadId>>,
 }
 
 impl Watch {
@@ -1340,6 +1374,11 @@ impl Watch {
     /// Whether a section read `cancelled` as true.
     pub fn saw_cancelled(&self) -> bool {
         self.saw_cancelled.load(Ordering::SeqCst)
+    }
+
+    /// The thread the kernel runs on, once its core has made it there.
+    pub fn home(&self) -> Option<ThreadId> {
+        self.home.get().copied()
     }
 }
 
@@ -1361,23 +1400,28 @@ impl Point {
 struct PointKeeper {
     reached: Receiver<()>,
     open: Sender<()>,
+    /// What the kernel holds at the point: a section, or a release.
+    holds: &'static str,
 }
 
 impl PointKeeper {
     fn reached(&self) {
-        self.reached
-            .recv()
-            .expect("the kernel lives while a section is expected");
+        let holds = self.holds;
+        self.reached.recv().unwrap_or_else(|_| {
+            panic!("the kernel's thread ended while the test expected a {holds} at its point")
+        });
     }
 
     fn open(&self) {
-        self.open
-            .send(())
-            .expect("the kernel lives while a section waits");
+        let holds = self.holds;
+        self.open.send(()).unwrap_or_else(|_| {
+            panic!("the kernel's thread ended while the test meant to let a {holds} through")
+        });
     }
 }
 
-fn point() -> (Point, PointKeeper) {
+/// A point where the kernel holds what `holds` names.
+fn point(holds: &'static str) -> (Point, PointKeeper) {
     let (reached_in, reached) = channel();
     let (open, open_out) = channel();
     (
@@ -1385,7 +1429,11 @@ fn point() -> (Point, PointKeeper) {
             reached: reached_in,
             open: open_out,
         },
-        PointKeeper { reached, open },
+        PointKeeper {
+            reached,
+            open,
+            holds,
+        },
     )
 }
 
@@ -1433,11 +1481,35 @@ impl GateKeeper {
     }
 }
 
+/// Holds each release of a box at a point until the test lets it through,
+/// so that the kernel is busy in it while the test looks.
+pub struct ReleaseKeeper(PointKeeper);
+
+impl ReleaseKeeper {
+    /// Blocks until a release has reached the point.
+    pub fn reached(&self) {
+        self.0.reached();
+    }
+
+    /// Lets one release that reached the point through.
+    pub fn open(&self) {
+        self.0.open();
+    }
+}
+
 pub struct ToyKernel {
     world: World,
     watch: Watch,
     gate: Option<Gate>,
+    holds_releases: Option<Point>,
     faults: Faults,
+    home: ThreadId,
+}
+
+impl Drop for ToyKernel {
+    fn drop(&mut self) {
+        self.world.boxes().note_torn_down(self.home);
+    }
 }
 
 /// The switch of one core's toy kernel for transient faults: armed for a
@@ -1474,21 +1546,31 @@ impl Faults {
 /// reaches every box made in it, and hands out handles unique in it, so a
 /// core handed a shape another core made can measure it. Every kernel made
 /// in one world is added in one reach, so the core lets each use the
-/// others' boxes. A kernel locks its world only inside a section.
+/// others' boxes. The world keeps its boxes in its record of what happens
+/// to them (`held_record`).
 #[derive(Clone, Default)]
 pub struct World {
-    boxes: Arc<Mutex<Boxes>>,
+    record: Record<Boxes>,
     reach: ResourceReach,
 }
 
 impl World {
-    fn boxes(&self) -> MutexGuard<'_, Boxes> {
-        self.boxes.lock().expect("no holder panics")
+    fn boxes(&self) -> Locked<'_, Boxes> {
+        self.record.lock()
     }
 
     /// The boxes alive in the world, whichever of its kernels made them.
     pub fn live_boxes(&self) -> usize {
         self.boxes().volumes.len()
+    }
+
+    pub fn record(&self) -> Reading {
+        self.record.reading()
+    }
+
+    /// Blocks until a reading of the record satisfies `done`.
+    pub fn wait_until(&self, done: impl Fn(&Reading) -> bool) -> Reading {
+        self.record.wait_until(done)
     }
 }
 
@@ -1501,11 +1583,7 @@ struct Boxes {
 }
 
 impl ToyKernel {
-    pub fn make_box(
-        &mut self,
-        side: i64,
-        section: &Section<ToyKernel>,
-    ) -> (Held<ToyKernel, BoxHandle>, ThreadId) {
+    pub fn make_box(&mut self, side: i64, section: &Section<ToyKernel>) -> (HeldBox, ThreadId) {
         if let Some(gate) = &self.gate {
             gate.entry.pass();
         }
@@ -1520,38 +1598,47 @@ impl ToyKernel {
         if section.cancelled() {
             self.watch.saw_cancelled.store(true, Ordering::SeqCst);
         }
-        let made = {
-            let mut boxes = self.world.boxes();
-            boxes.made += 1;
-            let made = boxes.made;
-            boxes.volumes.insert(made, side * side * side);
-            made
-        };
         self.watch.live_boxes.fetch_add(1, Ordering::SeqCst);
         self.watch
             .sides_in_order
             .lock()
             .expect("no holder panics")
             .push(side);
-        (section.hold(BoxHandle(made)), thread::current().id())
+        let mut boxes = self.world.boxes();
+        boxes.made += 1;
+        let made = boxes.made;
+        boxes.volumes.insert(made, side * side * side);
+        let held = section.hold(BoxHandle(made));
+        let handle = boxes.note_made(Thing(made), Some(side), held);
+        (handle, thread::current().id())
     }
 
     /// The volume of the live box `handle`.
     pub fn measure(&self, handle: u32) -> i64 {
-        *self
-            .world
-            .boxes()
-            .volumes
-            .get(&handle)
-            .expect("a held box is live")
+        let volume = self.used(handle).volumes.get(&handle).copied();
+        volume.expect("a held box is live")
     }
 
     pub fn mark(&mut self, handle: u32) {
-        self.world.boxes().marked.insert(handle);
+        self.used(handle).marked.insert(handle);
     }
 
     pub fn is_marked(&self, handle: u32) -> bool {
-        self.world.boxes().marked.contains(&handle)
+        self.used(handle).marked.contains(&handle)
+    }
+
+    /// The world's boxes, locked, once the use of `handle` is noted.
+    fn used(&self, handle: u32) -> Locked<'_, Boxes> {
+        let mut boxes = self.world.boxes();
+        boxes.note_used(Thing(handle));
+        boxes
+    }
+
+    /// Notes that the kernel dies, then panics in its section, which kills
+    /// it.
+    pub fn die(&self) -> ! {
+        self.world.boxes().note_died(self.home);
+        panic!("the toy kernel dies")
     }
 
     /// Holds the section on the gate's entry, where the kernel is gated, as
@@ -1584,16 +1671,23 @@ fn with_kernel(
     watch: &Watch,
     world: &World,
     gate: Option<Gate>,
+    holds_releases: Option<Point>,
     faults: &Faults,
 ) -> Core {
     let mut core = builder.build();
     let (reach, world, watch) = (world.reach, world.clone(), watch.clone());
     let faults = faults.clone();
-    core.add_resource_in(&reach, move || ToyKernel {
-        world,
-        watch,
-        gate,
-        faults,
+    core.add_resource_in(&reach, move || {
+        let home = thread::current().id();
+        watch.home.get_or_init(|| home);
+        ToyKernel {
+            world,
+            watch,
+            gate,
+            holds_releases,
+            faults,
+            home,
+        }
     });
     core
 }
@@ -1606,7 +1700,19 @@ pub fn ungated(builder: Builder, watch: &Watch) -> Core {
 
 /// A core whose toy kernel is in `world` and makes boxes without waiting.
 pub fn ungated_in(builder: Builder, watch: &Watch, world: &World) -> Core {
-    with_kernel(builder, watch, world, None, &Faults::default())
+    with_kernel(builder, watch, world, None, None, &Faults::default())
+}
+
+/// As `ungated_in`, and each release of a box waits at a point until the
+/// keeper lets it through, so that the test, not the scheduler, orders it.
+pub fn ungated_holding_releases_in(
+    builder: Builder,
+    watch: &Watch,
+    world: &World,
+) -> (Core, ReleaseKeeper) {
+    let (point, keeper) = point("release");
+    let core = with_kernel(builder, watch, world, None, Some(point), &Faults::default());
+    (core, ReleaseKeeper(keeper))
 }
 
 /// As `ungated_in`, its kernel's switch of transient faults `faults`.
@@ -1616,14 +1722,14 @@ pub fn ungated_in_with_faults(
     world: &World,
     faults: &Faults,
 ) -> Core {
-    with_kernel(builder, watch, world, None, faults)
+    with_kernel(builder, watch, world, None, None, faults)
 }
 
 /// As `ungated`, with the switch of its kernel's transient faults,
 /// disarmed.
 pub fn ungated_with_faults(builder: Builder, watch: &Watch) -> (Core, Faults) {
     let faults = Faults::default();
-    let core = with_kernel(builder, watch, &World::default(), None, &faults);
+    let core = with_kernel(builder, watch, &World::default(), None, None, &faults);
     (core, faults)
 }
 
@@ -1631,13 +1737,13 @@ pub fn ungated_with_faults(builder: Builder, watch: &Watch) -> (Core, Faults) {
 /// The keeper and the switch come after the core, so they are dropped
 /// first.
 pub fn gated_with_faults(builder: Builder, watch: &Watch) -> (Core, GateKeeper, Faults) {
-    let (entry, entry_keeper) = point();
+    let (entry, entry_keeper) = point("section");
     let gate = Gate {
         entry,
         after_progress: None,
     };
     let faults = Faults::default();
-    let core = with_kernel(builder, watch, &World::default(), Some(gate), &faults);
+    let core = with_kernel(builder, watch, &World::default(), Some(gate), None, &faults);
     let keeper = GateKeeper {
         entry: entry_keeper,
         after_progress: None,
@@ -1648,19 +1754,18 @@ pub fn gated_with_faults(builder: Builder, watch: &Watch) -> (Core, GateKeeper, 
 /// A core whose toy kernel holds each section on entry. The keeper comes
 /// second so that, bound as `let (core, keeper)`, it is dropped first.
 pub fn gated(builder: Builder, watch: &Watch) -> (Core, GateKeeper) {
-    let (entry, entry_keeper) = point();
+    gated_in(builder, watch, &World::default())
+}
+
+/// As `gated`, its kernel in `world`.
+pub fn gated_in(builder: Builder, watch: &Watch, world: &World) -> (Core, GateKeeper) {
+    let (entry, entry_keeper) = point("section");
     let gate = Gate {
         entry,
         after_progress: None,
     };
     (
-        with_kernel(
-            builder,
-            watch,
-            &World::default(),
-            Some(gate),
-            &Faults::default(),
-        ),
+        with_kernel(builder, watch, world, Some(gate), None, &Faults::default()),
         GateKeeper {
             entry: entry_keeper,
             after_progress: None,
@@ -1670,7 +1775,16 @@ pub fn gated(builder: Builder, watch: &Watch) -> (Core, GateKeeper) {
 
 /// As `gated`, and each section is held again after its progress note.
 pub fn gated_after_progress(builder: Builder, watch: &Watch) -> (Core, GateKeeper) {
-    let ((entry, entry_keeper), (after, after_keeper)) = (point(), point());
+    gated_after_progress_in(builder, watch, &World::default())
+}
+
+/// As `gated_after_progress`, its kernel in `world`.
+pub fn gated_after_progress_in(
+    builder: Builder,
+    watch: &Watch,
+    world: &World,
+) -> (Core, GateKeeper) {
+    let ((entry, entry_keeper), (after, after_keeper)) = (point("section"), point("section"));
     let gate = Gate {
         entry,
         after_progress: Some(after),
@@ -1680,13 +1794,7 @@ pub fn gated_after_progress(builder: Builder, watch: &Watch) -> (Core, GateKeepe
         after_progress: Some(after_keeper),
     };
     (
-        with_kernel(
-            builder,
-            watch,
-            &World::default(),
-            Some(gate),
-            &Faults::default(),
-        ),
+        with_kernel(builder, watch, world, Some(gate), None, &Faults::default()),
         keeper,
     )
 }

@@ -1164,6 +1164,19 @@ pub enum DiagnosticCode {
     /// The PRD-prose mnemonic for this code is `E_SPECIALIZATION_FORBIDDEN_DECL`
     /// (see `docs/prds/specialization-scope.md` and spec §8.7).
     SpecializationForbiddenDecl,
+    /// Origin: the old compiler,
+    /// `crates/reify-compiler/src/compile_builder/assignment_path_check.rs`
+    /// (docs/prds/solve-on-the-core.md leaf ψ₂, decision D17).
+    ///
+    /// Emitted for an assignment in a sub's braces (a specialization body, a
+    /// keyed entry, a derived body, a reset included) whose name is a path of
+    /// two or more names; a form that did not parse before ψ₂.
+    ///
+    /// Canonical message: ``"a path in a sub's braces is not supported on this
+    /// engine yet: `<path>` in the braces of `<sub>`"``, labelled at the path.
+    ///
+    /// Severity: Error.
+    AssignmentPathNotSupported,
     /// Origin: `crates/reify-compiler/src/auto_type_param.rs`
     /// (Phase A candidate enumeration — `enumerate_candidates`).
     ///
@@ -3388,6 +3401,75 @@ pub enum DiagnosticCode {
     /// `docs/prds/v0_6/shift-invert-eigensolve.md`) retires it by honoring the
     /// shift on the lumped path. Advisory: the solve continues at the default.
     ModalOptionUnsupported,
+    /// `W_ModalConvergence: …` — `modal_ops::modal_convergence_warning`, when the
+    /// FEA eigensolve returns fewer modes than requested or unverified pairs.
+    /// Severity: Warning.
+    ModalConvergence,
+    /// `W_ModalRigidBodyMode: …` — `modal_ops::rigid_body_mode_diagnostic` per
+    /// near-zero mode, and the `SingularKOverCeiling` arm of `eigensolve_modal`.
+    /// Severity: Warning.
+    ModalRigidBodyMode,
+    /// `E_ModalNoModesComputed: …` — the `SingularKOverCeiling` arm of
+    /// `modal_ops::eigensolve_modal`: singular `K_free` above the dense ceiling.
+    /// Severity: Error.
+    ModalNoModesComputed,
+    /// `W_ModalNonFiniteFrequency: …` — `modal_ops::non_finite_frequency_diagnostic`,
+    /// when a solved frequency is NaN/±∞ and the ascending resort is skipped.
+    /// Severity: Warning.
+    ModalNonFiniteFrequency,
+    /// `E_ModalNoMassMatrix: …` — `modal_ops::no_mass_matrix_outcome`, when the
+    /// material carries no positive `density`. Severity: Error.
+    ModalNoMassMatrix,
+    /// `E_ModalDampingMaterialNotDamped: …` — `modal_ops::material_not_damped_outcome`,
+    /// when `MaterialDamping` meets a material with no usable `loss_factor`.
+    /// Severity: Error.
+    ModalDampingMaterialNotDamped,
+    /// `W_ModalDampingUnsupportedDescriptor: …` — `modal_ops::plan_modal_damping`,
+    /// for a top-level `ModalOptions.damping` descriptor the FEA path does not
+    /// implement. Severity: Warning.
+    ModalDampingUnsupportedDescriptor,
+    /// `W_ModalDampingUnsupportedExtra: …` — `modal_ops::plan_modal_damping`, for
+    /// a `MaterialDamping.extra` descriptor it cannot honour. Severity: Warning.
+    ModalDampingUnsupportedExtra,
+    /// `I_ModalPinnedFaceRealization: …` — `modal_ops::pinned_end_face_realization_diagnostics`,
+    /// naming how a `PinnedSupport` on a beam end face was realized. Severity: Info.
+    ModalPinnedFaceRealization,
+    /// `E_TransientForcingMissing: …` — `modal_ops::forcing_missing_outcome`, when
+    /// the forcing time-history carries no sources. Severity: Error.
+    TransientForcingMissing,
+    /// `E_TransientModalResultMissing: …` — `modal_ops::modal_result_missing_outcome`,
+    /// when the transient's `modal_result` input is Undef. Severity: Error.
+    TransientModalResultMissing,
+    /// `E_TransientTimeGridDegenerate: …` — the degenerate-grid guard of
+    /// `modal_ops::run_transient_response` (`dt ≤ 0` or `t_end < t_start`). Severity: Error.
+    TransientTimeGridDegenerate,
+    /// `E_MechanismModalNoMass: …` — `modal_ops::assemble_mechanism_km` per body with no
+    /// usable mass, else the generic fallback in `run_mechanism_modal`. Severity: Error.
+    MechanismModalNoMass,
+    /// `E_MechanismModalClosedChain: …` — `modal_ops::run_mechanism_modal`, when the
+    /// mechanism has non-empty `loop_closures`. Severity: Error.
+    MechanismModalClosedChain,
+    /// `W_MechanismModalRotationalDOF: …` — `modal_ops::assemble_mechanism_km`, for a
+    /// rotational-stiffness `spring_rate`, treated as rigid. Severity: Warning.
+    MechanismModalRotationalDOF,
+    /// `W_MechanismModalUnexpectedSpringDim: …` — `modal_ops::assemble_mechanism_km`,
+    /// for a `spring_rate` of any other non-translational dimension. Severity: Warning.
+    MechanismModalUnexpectedSpringDim,
+    /// `W_MechanismModalUncoupledEstimate: …` — `modal_ops::run_mechanism_modal`, when
+    /// n_dof ≥ 2 and the diagonal lumped frequencies are estimates. Severity: Warning.
+    MechanismModalUncoupledEstimate,
+    /// `W_MechanismModalEigenUnderConverged: …` — `modal_ops::run_mechanism_modal`, when
+    /// the eigensolve returns fewer eigenvalues than n_dof. Severity: Warning.
+    MechanismModalEigenUnderConverged,
+    /// `W_MechanismModalRigidBodyMode: …` — `modal_ops::run_mechanism_modal`, per
+    /// near-zero mode of a rigid-joint body. Severity: Warning.
+    MechanismModalRigidBodyMode,
+    /// `W_MechanismModalUnsupportedDamping: …` — `modal_ops::run_mechanism_modal`, for an
+    /// unimplemented or `MaterialDamping` descriptor (ζ reported 0). Severity: Warning.
+    MechanismModalUnsupportedDamping,
+    /// `I_MechanismModalNModesTruncated: …` — `modal_ops::run_mechanism_modal`, when
+    /// `ModalOptions.n_modes` is below the computed mode count. Severity: Info.
+    MechanismModalNModesTruncated,
     /// Origin: `reify_ir::honored_set` (`ParamNotHonored::to_error`), raised at
     /// trampoline extraction by each trampoline's C1 `HonoredSetDeclaration`;
     /// the first is `solver::elastic_static`.
@@ -6142,6 +6224,41 @@ pub enum DiagnosticCode {
     ///
     /// Severity: Error.
     CostRobustnessTradeoffNotAccepted,
+    /// Origin: the second output, `reify-eval-source`
+    /// (docs/prds/instances-on-the-core.md, section 5.7, the table of what a
+    /// sub's braces may hold, row `name = expr`; decision D10(g) for the call
+    /// form).
+    ///
+    /// Emitted for each argument a single sub or a keyed entry writes, in a
+    /// sub's call form or in the braces, guarded or not, that names no
+    /// parameter of the instance's definition: a name the definition does not
+    /// declare, or one it declares as a member that is no `param` (a `let`, a
+    /// typed `let` written `auto` included, a sub, a port). A parameter
+    /// declared under a guard is a parameter: an argument to it where it is
+    /// absent is the verdict on arguments' to answer (D10(a)). An unknown
+    /// named argument of a constructor call is `CtorUnknownField`, and of a
+    /// purpose line `PurposeArgumentUnknown`.
+    ///
+    /// Canonical message: ``"the sub `<sub>` gives an argument to `<name>`,
+    /// which is not a parameter of `<Definition>`"``, labelled at the
+    /// argument's value.
+    ///
+    /// Severity: Error.
+    SubArgumentNamesNoParameter,
+    /// Origin: the second output, `reify-eval-source`
+    /// (docs/prds/solve-on-the-core.md leaf ψ₂; the path argument is leaf
+    /// ψ₃, #12085).
+    ///
+    /// Emitted for an assignment in a sub's braces, or in a keyed entry's,
+    /// whose name is a path of two or more names (`sub m : Mid { leaf.t =
+    /// auto }`). No argument is listed for it, neither the path nor any hop
+    /// of it.
+    ///
+    /// Canonical message: ``"`<path>` in the braces of `<sub>`: an argument
+    /// written by path is not built yet (#12085)"``, labelled at the path.
+    ///
+    /// Severity: Error.
+    PathArgumentNotBuilt,
     /// Origin: `reify_ast::ParseErrorKind::Syntax` (task #8742). A parse error the
     /// lowering reported with no more specific kind.
     ParseSyntaxError,

@@ -16,7 +16,9 @@ the host-wide reaper's REIFY_REAPER_* knobs, which only `lib_proc_reaper.sh
 reap-orphans` reads, outside verify; and the values verify.sh sets for its children rather than
 reads (REIFY_AMBIENT_LD_LIBRARY_PATH, REIFY_RUN_ALL_TIMING_OUT,
 REIFY_HEAVY_NEXTEST_FILTER, REIFY_VERIFY_EVENT_LOG, which it passes through or
-removes, and REIFY_VITEST_TEST_COUNTS, which testcounts sets on the gui vitest step).
+removes, REIFY_VITEST_TEST_COUNTS, which testcounts sets on the gui vitest step,
+and REIFY_VITEST_CONFIRM_EVENTS, which a recording gui vitest step exports to
+its reporter).
 
 It imports nothing from the package: scripts/verify.py's PRD D8 boundary
 imports it before cli, outside the boundary's try.
@@ -267,6 +269,14 @@ CONFIRM_SIDECAR_DEBUG = Knob(
 CONFIRM_SIDECAR_RELEASE = Knob(
     "REIFY_VERIFY_CONFIRM_SIDECAR_RELEASE", Parser.TEXT, "target/reify-confirm-failed-release.json",
     "tree OID the release manifest was recorded against",
+)
+CONFIRM_RECORD_GUI = Knob(
+    "REIFY_VERIFY_CONFIRM_RECORD_GUI", Parser.TEXT, "target/reify-confirm-failed-gui.json",
+    "failing gui vitest tests and the step's exit a recording run wrote, for --confirm-failed",
+)
+CONFIRM_EVENTS_GUI = Knob(
+    "REIFY_VERIFY_CONFIRM_EVENTS_GUI", Parser.TEXT, "target/reify-confirm-gui-events.jsonl",
+    "event stream the gui vitest reporter appends during a recording run",
 )
 CONFIRM_JUNIT = Knob(
     "REIFY_VERIFY_CONFIRM_JUNIT", Parser.TEXT, "target/nextest/default/reify-confirm.xml",

@@ -44,19 +44,10 @@ const PLACEHOLDER_MARKERS: &[&str] = &[
 //
 // A test fn name must contain at least one of these tokens in addition to a
 // PLACEHOLDER_MARKERS match before the body-empty-assertion gate (gate b) is
-// armed. This three-signal gate suppresses domain-noun FPs observed in the
-// live corpus during task 4141's validation sweep:
-//
-//   - `tessellate_sentinel_placeholder_continues_independent_ops`: carries
-//     "placeholder" as a geometry-sentinel noun; no empty-intent token → NOT
-//     flagged.
-//   - `stub_kernel_export_returns_error`: carries "stub" as a kernel-module
-//     noun; no empty-intent token → NOT flagged.
-//
-// The genuine incident pattern still fires:
-//   - `activate_expands_geometric_params_placeholder_to_empty_list`: carries
-//     both "placeholder" (marker, gate a) AND "empty" (empty-intent, gate c)
-//     in its name → still flagged.
+// armed, so a marker used as a domain noun (a "stub" kernel module, a
+// "placeholder" geometry sentinel) does not arm the gate on its own. The
+// live-corpus FP classes this suppresses, and the incident name that still
+// fires: docs/prds/p5-h1-h2-live-corpus-fp-validation.md §2.3 and §3.2.
 //
 // Token design rationale:
 // - "empty", "none", "nil", "zero", "vacuous", "nothing" are chosen as
@@ -71,8 +62,7 @@ const PLACEHOLDER_MARKERS: &[&str] = &[
 // lacks any empty-intent noun would be missed by this gate. This is the
 // correct bias for a visibility-only Medium signal — low-confidence signals
 // stay suppressable. Broader tuning (word-boundary marker matching, etc.) is
-// filed as a follow-up. Per task 4141 live-corpus FP validation; see
-// docs/prds/p5-h1-h2-live-corpus-fp-validation.md.
+// filed as a follow-up; see docs/prds/p5-h1-h2-live-corpus-fp-validation.md §3.3.
 const EMPTY_INTENT_NAME_TOKENS: &[&str] = &[
     "empty",
     "none",
@@ -132,8 +122,6 @@ fn line_has_empty_assertion(line: &str) -> bool {
 /// Accepted leading patterns (after stripping leading whitespace):
 /// - `fn ` / `pub fn ` / `async fn ` / `pub async fn `
 /// - `pub(<vis>) fn ` (e.g. `pub(crate) fn`, `pub(super) fn`)
-///
-/// Suggestion 4 from the code review (task 4140 amendment pass).
 fn extract_fn_name(line: &str) -> Option<String> {
     let trimmed = line.trim_start();
     // Determine whether this trimmed line begins with a fn declaration.
@@ -166,25 +154,16 @@ fn extract_fn_name(line: &str) -> Option<String> {
 /// (b) has an empty/vacuous assertion within that fn's added lines
 ///     (see `EMPTY_ASSERTION_PATTERNS` and [`line_has_empty_assertion`]).
 ///
-/// The three-signal gate suppresses the live-corpus domain-noun false positives
-/// identified in task 4141's validation sweep (e.g. `tessellate_sentinel_
-/// placeholder_continues_independent_ops`, `stub_kernel_export_returns_error`)
-/// while preserving recall for the genuine incident pattern
-/// `activate_expands_geometric_params_placeholder_to_empty_list` (carries BOTH
-/// "placeholder" and "empty" in its name). Design caveat: task 4140 §FP-control;
-/// task 4141 live-corpus validation; see
-/// docs/prds/p5-h1-h2-live-corpus-fp-validation.md.
+/// Gate (c) keeps a marker used as a domain noun from arming the gate on its
+/// own, while a name carrying both a marker and an empty-intent token still
+/// fires. Design caveat: task 4140 §FP-control.
 ///
-/// ## 4141 live-corpus validation note
+/// ## Severity and promotion
 ///
-/// Task 4141 ran a live H1 sweep and found a non-zero, partly-irreducible FP
-/// rate from domain-noun marker usages in the corpus (53 test fns containing
-/// "stub" and 25 containing "placeholder" as domain nouns). The third signal
-/// (gate c: name-empty-intent) reduces this FP class substantially while
-/// preserving the genuine incident pattern. H1 remains at `Severity::Medium`
-/// (non-blocking for the D-1 hook) pending a fresh post-refinement NON-vacuous
-/// validation sweep; see docs/prds/p5-h1-h2-live-corpus-fp-validation.md §6
-/// for the promotion criteria a future task must meet.
+/// H1 is `Severity::Medium` (non-blocking for the D-1 hook). The live-corpus
+/// FP classes, the sweep that measured them and the three-signal hardening are
+/// recorded in docs/prds/p5-h1-h2-live-corpus-fp-validation.md §2–§3; the
+/// criteria a promotion to High must meet are its §6.
 ///
 /// Fn-declaration detection is anchored to the start of the non-whitespace
 /// content of the line (via [`extract_fn_name`]) to avoid spurious matches on

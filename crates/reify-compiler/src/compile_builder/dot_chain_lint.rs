@@ -55,10 +55,10 @@ pub(crate) fn lint_module(parsed: &ParsedModule, diagnostics: &mut Vec<Diagnosti
 /// Recurse through every expression-bearing position of a top-level declaration.
 ///
 /// Visits:
-///   * `Structure`/`Occurrence`/`Trait`/`Purpose`: `annotations[*].args` +
+///   * every member list [`reify_ast::Declaration::member_scopes`] yields
+///     (a `Structure`/`Occurrence`/`Trait`/`Purpose` body, then each structure
+///     nested in a purpose): that entity's `annotations[*].args`, then its
 ///     `members` (delegates to [`walk_members`]).
-///   * `Purpose` also: each of its `structures`, walked like a top-level
-///     `Structure` (delegates to [`walk_structure`]).
 ///   * `Function`: `annotations[*].args` + `body.let_bindings[*].value` +
 ///     `body.result_expr`.
 ///   * `Field`: `annotations[*].args` + `source` (Analytical/Composed `expr`,
@@ -70,23 +70,39 @@ pub(crate) fn lint_module(parsed: &ParsedModule, diagnostics: &mut Vec<Diagnosti
 ///     embedded expressions today).
 fn walk_declaration(decl: &reify_ast::Declaration, diagnostics: &mut Vec<Diagnostic>) {
     use reify_ast::{Declaration, FieldSource};
+    for scope in decl.member_scopes() {
+        walk_annotations(scope.annotations, diagnostics);
+        walk_members(scope.members, diagnostics);
+    }
+    // The no-op arm of the match below hand-copies `member_scopes`' list of
+    // the kinds that own a member list. Both matches are exhaustive, so a NEW
+    // declaration kind cannot slip past either; an EXISTING kind that changes
+    // category can. One that gained a member list would have its annotations
+    // walked twice, above and again in its own arm (duplicate DeepDotChain
+    // warnings), and one that lost it would have them walked never. Neither
+    // is a compile error, so pin the two lists together here.
+    debug_assert_eq!(
+        decl.member_scopes().next().is_some(),
+        matches!(
+            decl,
+            Declaration::Structure(_)
+                | Declaration::Occurrence(_)
+                | Declaration::Trait(_)
+                | Declaration::Purpose(_)
+        ),
+        "dot_chain_lint's member-owning arm disagrees with \
+         `Declaration::member_scopes` about which kinds own a member list: \
+         update the `Structure | Occurrence | Trait | Purpose` arm of \
+         `walk_declaration` to match",
+    );
     match decl {
-        Declaration::Structure(s) => walk_structure(s, diagnostics),
-        Declaration::Occurrence(o) => {
-            walk_annotations(&o.annotations, diagnostics);
-            walk_members(&o.members, diagnostics);
-        }
-        Declaration::Trait(t) => {
-            walk_annotations(&t.annotations, diagnostics);
-            walk_members(&t.members, diagnostics);
-        }
-        Declaration::Purpose(p) => {
-            walk_annotations(&p.annotations, diagnostics);
-            walk_members(&p.members, diagnostics);
-            for s in &p.structures {
-                walk_structure(s, diagnostics);
-            }
-        }
+        // Their annotations and members were walked from `member_scopes`
+        // above. This list must equal the kinds `member_scopes` yields a body
+        // for; the `debug_assert_eq!` above holds it there.
+        Declaration::Structure(_)
+        | Declaration::Occurrence(_)
+        | Declaration::Trait(_)
+        | Declaration::Purpose(_) => {}
         Declaration::Function(f) => {
             walk_annotations(&f.annotations, diagnostics);
             // Top-level fns always have Some body; bodyless trait fns (None)
@@ -152,13 +168,6 @@ fn walk_declaration(decl: &reify_ast::Declaration, diagnostics: &mut Vec<Diagnos
         // deferred to task β (DOF self-check + body type enforcement).
         Declaration::Joint(_) => {}
     }
-}
-
-/// Walk a structure's `annotations[*].args` and `members`. It is the one walk for
-/// both a top-level structure and a structure nested in a purpose body.
-fn walk_structure(s: &reify_ast::StructureDef, diagnostics: &mut Vec<Diagnostic>) {
-    walk_annotations(&s.annotations, diagnostics);
-    walk_members(&s.members, diagnostics);
 }
 
 /// Walk every member under `members`; recursion and depth bound are reify-ast's
@@ -426,5 +435,60 @@ mod tests {
             "render_chain_text must fall back to `_` for a BinOp root, got: {:?}",
             result
         );
+    }
+    /// The annotation args of a `structure def` nested in a purpose are walked,
+    /// like a top-level structure's.
+    ///
+    /// The grammar attaches annotations only to top-level declarations, so the
+    /// annotation is parsed on a top-level donor and moved onto the nested
+    /// structure: a hand-built AST shape, pinned so the walk cannot silently
+    /// drop a nested structure's annotations.
+    #[test]
+    fn lint_module_walks_the_annotations_of_a_structure_nested_in_a_purpose() {
+        use reify_ast::Declaration;
+        use reify_core::{ModulePath, Severity};
+
+        let source = "@deprecated(a.b.c.d.e)
+structure def Donor { }
+purpose P(subject : Structure) {
+    structure def Inner { let v = 0 }
+}";
+        let mut parsed = reify_syntax::parse(source, ModulePath::single("test"));
+        assert!(
+            parsed.errors.is_empty(),
+            "fixture must parse cleanly, got {:?}",
+            parsed.errors
+        );
+        let annotations = match parsed.declarations.as_mut_slice() {
+            [Declaration::Structure(donor), Declaration::Purpose(p)] => {
+                assert_eq!(
+                    donor.annotations.len(),
+                    1,
+                    "NON-VACUITY: the donor must carry the deep-chain annotation"
+                );
+                assert_eq!(
+                    p.structures.len(),
+                    1,
+                    "NON-VACUITY: the purpose must hold the nested structure"
+                );
+                std::mem::take(&mut donor.annotations)
+            }
+            other => panic!("expected [Structure, Purpose], got {other:#?}"),
+        };
+        parsed.declarations.remove(0);
+        let Declaration::Purpose(p) = &mut parsed.declarations[0] else {
+            unreachable!()
+        };
+        p.structures[0].annotations = annotations;
+
+        let mut diagnostics: Vec<Diagnostic> = Vec::new();
+        lint_module(&parsed, &mut diagnostics);
+        assert_eq!(
+            diagnostics.len(),
+            1,
+            "the nested structure's annotation arg must be linted once, got: {diagnostics:?}"
+        );
+        assert_eq!(diagnostics[0].code, Some(DiagnosticCode::DeepDotChain));
+        assert_eq!(diagnostics[0].severity, Severity::Warning);
     }
 }

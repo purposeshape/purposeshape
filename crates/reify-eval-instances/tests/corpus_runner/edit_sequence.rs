@@ -27,7 +27,8 @@ use crate::debug_mode::report_problems;
 use crate::declared_roots::{declared_roots, roots_row_problems};
 use crate::entry::Edit;
 use crate::evaluate_step::{
-    Answers, answer_problems, ask, asked_fresh, demanded, rows_at, settings, summary_of,
+    Answers, answer_problems, ask, asked_fresh, demanded, orders_differ, rows_at, settings,
+    summary_of,
 };
 use crate::ready::{ReadyEntry, ready_entries};
 use crate::seeded::seeded;
@@ -335,9 +336,14 @@ fn step_problems(entry: &LoadedEntry, paths: &[&InstancePath], step: &EditedStep
         after_edit,
     ));
     let [rows_order, reverse] = &step.session;
+    let differing = paths.iter().filter_map(|path| {
+        let (first, again) = (&rows_order[*path], &reverse[*path]);
+        (first != again).then(|| orders_differ(path, first, again))
+    });
     problems.extend(
-        answer_problems(paths, &rows, [rows_order, reverse])
+        answer_problems(paths, &rows, rows_order)
             .into_iter()
+            .chain(differing)
             .map(|what| Problem::new(&entry.id, what)),
     );
     problems

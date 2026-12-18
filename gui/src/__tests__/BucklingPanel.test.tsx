@@ -103,6 +103,9 @@ beforeEach(() => {
   rendererDisposeSpy = vi.fn();
   cameraPositionSetSpy = vi.fn();
   cameraUpSetSpy = vi.fn();
+  // jsdom's own return value (null), without its not-implemented report: see
+  // docs/notes/gui-vitest-shared-workers.md (Rules for gui test authors).
+  vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(null);
 });
 
 // ── Tests ────────────────────────────────────────────────────────────────────
@@ -235,8 +238,8 @@ describe('BucklingPanel', () => {
 
   // ── Render-path tests (getContext→truthy, rAF captured) ────────────────────
   //
-  // These stubs are scoped to this describe so the (a)–(f) tests above still
-  // hit getContext→null (the jsdom default) and return at the WebGL guard.
+  // The top-level beforeEach stubs getContext→null, so (a)–(h) return at the
+  // WebGL guard; this describe overrides it with a truthy context.
 
   describe('render path', () => {
     let capturedFrame: ((time: number) => void) | null = null;

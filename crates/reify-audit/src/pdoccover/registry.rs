@@ -1,6 +1,6 @@
 //! PDOCCOVER's registry scanner: the census source's `*_NAMES` registry
 //! grammar ([`extract_registries`]), its completeness cross-check
-//! ([`declared_registry_idents`]), and the `pdoccover:allow` marker grammar
+//! (`declared_registry_idents`, test-only), and the `pdoccover:allow` marker grammar
 //! that registry entry lines and chunk lines share.
 //!
 //! Pure `&str` scanners with no IO and no path: which file is the census
@@ -10,13 +10,12 @@
 
 use crate::scan_util::{allow_marker_body, find_word_boundary_token, is_word_byte};
 use crate::source_shape::{BraceMode, CodeView, CommentSyntax, TEST_ONLY_STRICT, test_line_mask};
-use std::collections::BTreeSet;
 
 /// One name inside a `*_NAMES` registry, with its 1-based source line and the
 /// reason body of a `// pdoccover:allow — <reason>` marker on that line
 /// (`None` when the line carries no marker *or* a reasonless one).
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RegistryEntry {
+pub(super) struct RegistryEntry {
     pub name: String,
     pub line: usize,
     pub allow: Option<String>,
@@ -27,7 +26,7 @@ pub struct RegistryEntry {
 
 /// One `pub const <IDENT>_NAMES: &[&str] = &[…];` registry.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Registry {
+pub(super) struct Registry {
     pub const_name: String,
     pub entries: Vec<RegistryEntry>,
 }
@@ -108,7 +107,7 @@ pub(super) fn quoted_tokens(s: &str) -> Vec<String> {
 /// slice. A grammar that silently REJECTED those would be a false-clean surface
 /// one level below the one PRD decision 5 chose pattern discovery to avoid: the
 /// registry would leave the census with no signal. What this grammar does not
-/// model is cross-checked by [`declared_registry_idents`], which names the
+/// model is cross-checked by `declared_registry_idents`, which names the
 /// missed ident instead of letting the census shrink quietly.
 fn registry_header(line: &str) -> Option<&str> {
     let s = line.trim_start();
@@ -158,7 +157,7 @@ fn registry_header(line: &str) -> Option<&str> {
 /// part (comments removed by [`CodeView`], attribute lines blanked) plus
 /// whether the line sits inside a `#[cfg(test)]` item.
 ///
-/// Shared by [`extract_registries`] and [`declared_registry_idents`] so the
+/// Shared by [`extract_registries`] and `declared_registry_idents` so the
 /// completeness cross-check reads exactly the same view the census does — a
 /// cross-check computed over a different view could disagree with the thing it
 /// is checking.
@@ -223,8 +222,7 @@ fn registry_view<'v>(view: &'v CodeView<'_>) -> RegistryView<'v> {
 /// Scope is [`test_line_mask`]'s, read through [`RegistryView`]: brace depth
 /// counted with literals blanked, so a `{` inside a message template cannot
 /// shift it, and an Allman-braced `mod fixtures` / `{` still opens it.
-// G-allow: consumed by the parent pdoccover module's load_inputs, and by the registry-path brittle-parse floor guard in tests/pdoccover.rs — a separate crate, so pub is required.
-pub fn extract_registries(census_src: &str) -> Vec<Registry> {
+pub(super) fn extract_registries(census_src: &str) -> Vec<Registry> {
     let lines: Vec<&str> = census_src.lines().collect();
     let view = CodeView::new(census_src, CommentSyntax::Slash);
     let RegistryView {
@@ -393,13 +391,14 @@ pub fn extract_registries(census_src: &str) -> Vec<Registry> {
 /// different KIND of const (a tuple slice, an alias of another registry) is
 /// legitimately not a name registry. It means "a human must classify this",
 /// which is why the caller is a test naming the ident rather than a finding
-/// category. Consumed by `registry_extraction_floor_guard_against_real_census_source`
-/// in `tests/pdoccover.rs` — a separate crate, so `pub` is required.
-// G-allow: consumed by the registry-path completeness cross-check in tests/pdoccover.rs.
-pub fn declared_registry_idents(census_src: &str) -> Vec<String> {
+/// category: `registry_extraction_floor_guard_against_real_census_source` in
+/// the parent module's in-file tests. Test-only, so it is compiled for tests
+/// alone.
+#[cfg(test)]
+pub(super) fn declared_registry_idents(census_src: &str) -> Vec<String> {
     let view = CodeView::new(census_src, CommentSyntax::Slash);
     let registry = registry_view(&view);
-    let mut out: BTreeSet<String> = BTreeSet::new();
+    let mut out = std::collections::BTreeSet::new();
     for (code, in_test) in registry.code.iter().zip(registry.in_test.iter()) {
         if *in_test {
             continue;
@@ -419,6 +418,7 @@ pub fn declared_registry_idents(census_src: &str) -> Vec<String> {
 /// A byte walk, like every other scanner here: `::` is a path separator and
 /// never a declaration, and an ident preceded by `::` is a path segment. Case
 /// is the cheap discriminator that keeps ordinary locals and fields out.
+#[cfg(test)]
 fn declaration_position_idents(code: &str) -> Vec<&str> {
     let bytes = code.as_bytes();
     let mut out = Vec::new();
@@ -1003,7 +1003,7 @@ pub const AFTER_NAMES: &[&str] = &["sphere"];
     /// is bounded and known: an unbounded forward scan would let a malformed
     /// declaration swallow the rest of the file, which is the worse failure. If
     /// a real registry ever adopts this shape, the registry-path floor guard in
-    /// `tests/pdoccover.rs` fails RED (the registry goes missing from the
+    /// the parent module's in-file tests fails RED (the registry goes missing from the
     /// PRD-named set) — widen the window there, do not relax the guard.
     #[test]
     fn extract_registries_header_lookahead_is_bounded() {

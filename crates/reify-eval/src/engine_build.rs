@@ -6182,7 +6182,7 @@ impl Engine {
             .geometry_kernels
             .get(owner_a)
             .expect("an owning kernel name resolves to a key of the kernel map");
-        crate::geometry_ops::kernel_distance(
+        crate::geometry_ops::kinematic::kernel_distance(
             kernel.as_ref(),
             body_a.handle_id,
             body_b.handle_id,
@@ -6216,9 +6216,10 @@ impl Engine {
         // `build()` path (all product bodies are needed for the STEP compound).
         path_filter: Option<(&str, &str)>,
     ) -> Vec<crate::geometry_ops::ExportBody> {
+        use crate::geometry_ops::pose::compose_pose_chain;
         use crate::geometry_ops::{
-            compose_pose_chain, non_final_realization_indices, reachable_template_indices,
-            root_template_indices, surface_export_bodies,
+            non_final_realization_indices, reachable_template_indices, root_template_indices,
+            surface_export_bodies,
         };
         let identity_world = compose_pose_chain(&[]);
         let roots = root_template_indices(module);
@@ -7315,7 +7316,7 @@ impl Engine {
         // single templates are roots and surface bit-identically to pre-T5.
         // Roots start at the identity world transform (`compose_pose_chain(&[])`);
         // step-10 accrues each sub's `at` pose onto it down the walk.
-        let identity_world = crate::geometry_ops::compose_pose_chain(&[]);
+        let identity_world = crate::geometry_ops::pose::compose_pose_chain(&[]);
         let roots = crate::geometry_ops::root_template_indices(module);
         for &root_idx in &roots {
             let root_prefix = module.templates[root_idx].name.clone();
@@ -11222,7 +11223,7 @@ impl Engine {
     /// `eval_expr` path. Cells whose `default_expr` is `None` or whose
     /// dispatch returns `None` (literal arg, unresolvable cell-member name,
     /// non-helper function call) are left untouched — see
-    /// [`crate::geometry_ops::try_eval_conformance_query`]'s `None`-return
+    /// [`crate::geometry_ops::query::try_eval_conformance_query`]'s `None`-return
     /// contract.
     ///
     /// Called once per template from `build` / `build_snapshot` and
@@ -11251,7 +11252,7 @@ impl Engine {
                 Some(e) => e,
                 None => continue,
             };
-            if let Some(value) = crate::geometry_ops::try_eval_conformance_query(
+            if let Some(value) = crate::geometry_ops::query::try_eval_conformance_query(
                 default_expr,
                 &template.trait_bounds,
                 named_steps,
@@ -11309,7 +11310,7 @@ impl Engine {
                 Some(e) => e,
                 None => continue,
             };
-            if let Some(value) = crate::geometry_ops::try_eval_kinematic_query(
+            if let Some(value) = crate::geometry_ops::kinematic::try_eval_kinematic_query(
                 default_expr,
                 named_steps,
                 values,
@@ -11533,7 +11534,7 @@ impl Engine {
         }
         // (a) whole-handle geometry query (volume/area/centroid/bounding_box,
         //     incl. the nested operand-cell case). Read-only kernel access.
-        if let Some(value) = crate::geometry_ops::try_eval_geometry_query(
+        if let Some(value) = crate::geometry_ops::query::try_eval_geometry_query(
             default_expr,
             named_steps,
             &OpEnv::new(values, functions, meta_map),
@@ -11575,7 +11576,7 @@ impl Engine {
         //     before resolution. Mirrors the placement of
         //     `Engine::post_process_feature_accessor` in `run_post_processes`
         //     (after the topology-selector-family passes).
-        if let Some(value) = crate::geometry_ops::try_eval_feature_accessor(
+        if let Some(value) = crate::geometry_ops::query::try_eval_feature_accessor(
             default_expr,
             values,
             table,
@@ -11594,7 +11595,7 @@ impl Engine {
     /// Sibling to `post_process_conformance_queries` /
     /// `post_process_body_mass_props`. For each `ValueCellDecl` whose
     /// `default_expr` is a recognised geometry-query call,
-    /// [`crate::geometry_ops::try_eval_geometry_query`] resolves the handle and
+    /// [`crate::geometry_ops::query::try_eval_geometry_query`] resolves the handle and
     /// dispatches to the kernel, writing the typed `Value` (`Scalar<Volume>` /
     /// `Scalar<Area>` / `Point3<Length>` / `BoundingBox`) into `values`,
     /// overwriting the `Value::Undef` left by the pure `eval_expr` path (these
@@ -11634,7 +11635,7 @@ impl Engine {
                 Some(e) => e,
                 None => continue,
             };
-            if let Some(value) = crate::geometry_ops::try_eval_geometry_query(
+            if let Some(value) = crate::geometry_ops::query::try_eval_geometry_query(
                 default_expr,
                 named_steps,
                 &OpEnv::new(values, functions, meta_map),
@@ -11653,7 +11654,7 @@ impl Engine {
     /// collect-nothing / insert-in-place loop shape (`feature()` issues no
     /// kernel query, so there is no borrow hazard to avoid). For each
     /// `ValueCellDecl` whose `default_expr` is a `feature(...)` call,
-    /// [`crate::geometry_ops::try_eval_feature_accessor`] resolves the arg's
+    /// [`crate::geometry_ops::query::try_eval_feature_accessor`] resolves the arg's
     /// handle — a `table`-recorded sub-shape wins, else the handle's
     /// realization — and writes the resulting `Value::Feature(_)` into
     /// `values`, overwriting the `Value::Undef` left by the pure `eval_expr`
@@ -11677,7 +11678,7 @@ impl Engine {
                 Some(e) => e,
                 None => continue,
             };
-            if let Some(value) = crate::geometry_ops::try_eval_feature_accessor(
+            if let Some(value) = crate::geometry_ops::query::try_eval_feature_accessor(
                 default_expr,
                 values,
                 table,
@@ -12035,7 +12036,7 @@ impl Engine {
     /// that is still `Undef` at its scoped id, this rescopes the child cell's
     /// `default_expr` onto the instance, then dispatches the rescoped
     /// expression exactly like the per-DEF fold
-    /// ([`crate::geometry_ops::try_eval_geometry_query`]):
+    /// ([`crate::geometry_ops::query::try_eval_geometry_query`]):
     ///
     ///   - A rescoped geometry-query leaf's arg (e.g.
     ///     `ValueRef("<parent>.<sub>", "geometry")`) resolves through
@@ -12095,7 +12096,7 @@ impl Engine {
         }
 
         for (scoped_id, rescoped_expr) in candidates {
-            if let Some(value) = crate::geometry_ops::try_eval_geometry_query(
+            if let Some(value) = crate::geometry_ops::query::try_eval_geometry_query(
                 &rescoped_expr,
                 named_steps,
                 &OpEnv::new(values, functions, meta_map),
@@ -12141,7 +12142,7 @@ impl Engine {
                 else {
                     continue;
                 };
-                if let Some(value) = crate::geometry_ops::try_eval_kinematic_query(
+                if let Some(value) = crate::geometry_ops::kinematic::try_eval_kinematic_query(
                     &instance.rescope(default_expr),
                     &steps,
                     values,
@@ -12331,7 +12332,7 @@ impl Engine {
                 continue;
             }
             // Fold geometry-query leaves so fits_build_volume receives concrete BBoxes.
-            let folded = crate::geometry_ops::rewrite_geometry_queries(
+            let folded = crate::geometry_ops::query::rewrite_geometry_queries(
                 expr,
                 named_steps,
                 kernel,
@@ -14241,7 +14242,7 @@ fn arg_contains_cross_sub_geometry_ref(expr: &reify_ir::CompiledExpr) -> bool {
 
 /// Returns `true` if `expr` calls a kinematic-query helper
 /// ([`reify_compiler::GEOMETRY_KINEMATIC_QUERY_NAMES`]) at any depth. That
-/// covers every shape [`crate::geometry_ops::try_eval_kinematic_query`]
+/// covers every shape [`crate::geometry_ops::kinematic::try_eval_kinematic_query`]
 /// dispatches, a direct helper call or a `flat_map` whose lambda wraps one,
 /// so a cell that fails this test is not worth rescoping for it.
 fn calls_kinematic_query(expr: &reify_ir::CompiledExpr) -> bool {

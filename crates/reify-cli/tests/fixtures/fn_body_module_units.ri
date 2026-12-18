@@ -1,0 +1,20 @@
+// fn_body_module_units.ri — CLI fixture: a module's own `unit` declaration
+// resolves in a fn body exactly as in a structure member (task #8173).
+//
+// `span()` returns `2fortnight` from a fn body; `Entry.q` writes `3fortnight`
+// in a structure member as the control. Both must compile and evaluate to
+// seconds. Pinned by crates/reify-cli/tests/harness_cli_check/cli_check_fn_body_module_units.rs.
+//
+// Declares its module explicitly: without it, `reify` also emits
+// W_MODULE_DECL_MISSING ("expected `module fn_body_module_units`").
+
+module fn_body_module_units
+
+unit fortnight : Time = 1209600.0
+
+fn span() -> Time { 2fortnight }
+
+structure def Entry {
+    let s = span()
+    let q = 3fortnight
+}
