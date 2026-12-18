@@ -49,12 +49,22 @@ pub(crate) fn boolean_cut_with_history(
     let (result_shape, records) = {
         let l = store.get(left)?;
         let r = store.get(right)?;
-        let history = ffi::ffi::boolean_cut_with_history(l, r, port)
-            .map_err(FfiFault::from)?;
-        decode_boolean_history(history)
+        cut_shapes_with_history(l, r, port)?
     };
     let handle = store.insert(result_shape, ReprPolicy::Classify)?;
     Ok((handle, records))
+}
+
+/// `left − right` over two bare shapes, for a composite whose operands are not
+/// in the store (`execute`'s Tube arm): the one cut construction, so the store
+/// path above and the composite share it.
+pub(crate) fn cut_shapes_with_history(
+    left: &ffi::ffi::OcctShape,
+    right: &ffi::ffi::OcctShape,
+    port: &BooleanProgressPort,
+) -> Result<(cxx::UniquePtr<ffi::ffi::OcctShape>, BooleanOpHistoryRecords), GeometryError> {
+    let history = ffi::ffi::boolean_cut_with_history(left, right, port).map_err(FfiFault::from)?;
+    Ok(decode_boolean_history(history))
 }
 
 pub(crate) fn boolean_common_with_history(
@@ -231,12 +241,22 @@ pub(crate) fn extrude_with_history(
     validate_extrude_distance(distance, "extrude")?;
     let (result_shape, records) = {
         let profile_shape = store.get(profile_id)?;
-        let history = ffi::ffi::make_prism_with_history(profile_shape, 0.0, 0.0, distance)
-            .map_err(FfiFault::from)?;
-        decode_sweep_history(history)
+        extrude_shape_with_history(profile_shape, distance)?
     };
     let handle = store.insert(result_shape, ReprPolicy::Classify)?;
     Ok((handle, records))
+}
+
+/// A prism of a bare `profile` along +Z by `distance`, for a composite whose
+/// prism is not stored as built (`execute`'s ExtrudeSymmetric arm): the one
+/// prism construction. The caller validates `distance`.
+pub(crate) fn extrude_shape_with_history(
+    profile: &ffi::ffi::OcctShape,
+    distance: f64,
+) -> Result<(cxx::UniquePtr<ffi::ffi::OcctShape>, SweepOpHistoryRecords), GeometryError> {
+    let history =
+        ffi::ffi::make_prism_with_history(profile, 0.0, 0.0, distance).map_err(FfiFault::from)?;
+    Ok(decode_sweep_history(history))
 }
 
 pub(crate) fn revolve_with_history(
@@ -275,12 +295,21 @@ pub(crate) fn sweep_with_history(
         let profile_shape = store.get(profile_id)?;
         let path_shape = store.get(path_id)?;
         validate_sweep_pose(profile_shape, path_shape)?;
-        let history = ffi::ffi::make_pipe_with_history(profile_shape, path_shape)
-            .map_err(FfiFault::from)?;
-        decode_sweep_history(history)
+        sweep_shape_with_history(profile_shape, path_shape)?
     };
     let handle = store.insert(result_shape, ReprPolicy::Classify)?;
     Ok((handle, records))
+}
+
+/// A bare `profile` swept along a bare `path`, for a composite whose profile is
+/// not in the store (`execute`'s Pipe arm): the one pipe construction. The
+/// caller checks the pose.
+pub(crate) fn sweep_shape_with_history(
+    profile: &ffi::ffi::OcctShape,
+    path: &ffi::ffi::OcctShape,
+) -> Result<(cxx::UniquePtr<ffi::ffi::OcctShape>, SweepOpHistoryRecords), GeometryError> {
+    let history = ffi::ffi::make_pipe_with_history(profile, path).map_err(FfiFault::from)?;
+    Ok(decode_sweep_history(history))
 }
 
 pub(crate) fn loft_with_history(
@@ -289,9 +318,7 @@ pub(crate) fn loft_with_history(
 ) -> Result<(GeometryHandle, LoftOpHistoryRecords), GeometryError> {
     validate_loft_profile_count(profile_ids.len())?;
     let (result_shape, records) = {
-        // Build an OcctShapeVec from the profile handles. Reuses the
-        // same `new_shape_vec` / `shape_vec_push` builder pattern as
-        // the non-history `loft_profiles` arm of `execute`.
+        // Build an OcctShapeVec from the profile handles.
         let mut vec = ffi::ffi::new_shape_vec();
         for &pid in profile_ids {
             let shape = store.get(pid)?;

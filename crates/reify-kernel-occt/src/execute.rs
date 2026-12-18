@@ -15,12 +15,11 @@ use crate::ffi_fault::FfiFault;
 use crate::history;
 use crate::op_args::{
     extract_f64, extract_length_f64, validate_all_positive_finite, validate_axis,
-    validate_extrude_distance, validate_finite, validate_loft_profile_count,
-    validate_non_negative_finite, validate_non_zero_finite, validate_pipe_start_tangent,
-    validate_plane_normal, validate_positive_finite, validate_revolve_params,
+    validate_extrude_distance, validate_finite, validate_non_negative_finite,
+    validate_non_zero_finite, validate_pipe_start_tangent, validate_plane_normal,
+    validate_positive_finite,
 };
 use crate::shape_store::{ReprPolicy, ShapeStore, SubShapeKind};
-use crate::sweep_pose::validate_sweep_pose;
 use crate::types::Transform3;
 
 /// What an `execute` arm yields: a new shape to store under its policy, or a
@@ -248,15 +247,16 @@ pub(crate) fn execute(
                     "tube inner radius must be strictly less than outer radius".into(),
                 ));
             }
-            // Compose: outer cylinder - inner cylinder via boolean_cut.
-            // Reuses validated FFI primitives rather than adding a
-            // bespoke C++ wrapper (mirrors ExtrudeSymmetric pattern).
+            // Compose: outer cylinder - inner cylinder through the one cut
+            // construction (Difference's), on shapes that are not in the
+            // store, rather than a bespoke C++ wrapper (as ExtrudeSymmetric
+            // composes on the one prism). The cut's history is dropped.
             let outer_shape = ffi::ffi::make_cylinder(outer, h)
                 .map_err(FfiFault::from)?;
             let inner_shape = ffi::ffi::make_cylinder(inner, h)
                 .map_err(FfiFault::from)?;
-            let built = ffi::ffi::boolean_cut(&outer_shape, &inner_shape, port)
-                .map_err(FfiFault::from)?;
+            let (built, _history) =
+                history::cut_shapes_with_history(&outer_shape, &inner_shape, port)?;
             ArmOutcome::New(built, ReprPolicy::Fixed(BRepKind::Solid))
         }
         GeometryOp::Cone {
@@ -340,26 +340,18 @@ pub(crate) fn execute(
                 .map_err(FfiFault::from)?;
             ArmOutcome::New(built, ReprPolicy::Fixed(BRepKind::Solid))
         }
+        // Union, Difference, Intersection, Loft, Extrude, Revolve and Sweep
+        // build through the same history primitive `execute_with_history`
+        // calls, so both entry points run one construction per op; execute()
+        // keeps the handle and drops the records (as Fillet/Chamfer do).
         GeometryOp::Union { left, right } => {
-            let l = store.get(*left)?;
-            let r = store.get(*right)?;
-            let fused = ffi::ffi::boolean_fuse(l, r, port)
-                .map_err(FfiFault::from)?;
-            ArmOutcome::New(fused, ReprPolicy::Classify)
+            ArmOutcome::Stored(history::boolean_fuse_with_history(store, *left, *right, port)?.0)
         }
         GeometryOp::Difference { left, right } => {
-            let l = store.get(*left)?;
-            let r = store.get(*right)?;
-            let cut = ffi::ffi::boolean_cut(l, r, port)
-                .map_err(FfiFault::from)?;
-            ArmOutcome::New(cut, ReprPolicy::Classify)
+            ArmOutcome::Stored(history::boolean_cut_with_history(store, *left, *right, port)?.0)
         }
         GeometryOp::Intersection { left, right } => {
-            let l = store.get(*left)?;
-            let r = store.get(*right)?;
-            let common = ffi::ffi::boolean_common(l, r, port)
-                .map_err(FfiFault::from)?;
-            ArmOutcome::New(common, ReprPolicy::Classify)
+            ArmOutcome::Stored(history::boolean_common_with_history(store, *left, *right, port)?.0)
         }
         GeometryOp::Fillet {
             target,
@@ -501,15 +493,7 @@ pub(crate) fn execute(
             ArmOutcome::New(built, ReprPolicy::Inherit(*target))
         }
         GeometryOp::Loft { profiles } => {
-            validate_loft_profile_count(profiles.len())?;
-            let mut vec = ffi::ffi::new_shape_vec();
-            for &pid in profiles {
-                let shape = store.get(pid)?;
-                ffi::ffi::shape_vec_push(vec.pin_mut(), shape);
-            }
-            let built = ffi::ffi::loft_profiles(&vec)
-                .map_err(FfiFault::from)?;
-            ArmOutcome::New(built, ReprPolicy::Classify)
+            ArmOutcome::Stored(history::loft_with_history(store, profiles)?.0)
         }
         GeometryOp::Draft {
             target,
@@ -724,40 +708,18 @@ pub(crate) fn execute(
         }
         GeometryOp::Extrude { profile, distance } => {
             let dist = extract_length_f64(distance, op, "distance")?;
-            validate_extrude_distance(dist, "extrude")?;
-            let profile_shape = store.get(*profile)?;
-            let built = ffi::ffi::make_prism(profile_shape, 0.0, 0.0, dist)
-                .map_err(FfiFault::from)?;
-            ArmOutcome::New(built, ReprPolicy::Classify)
+            ArmOutcome::Stored(history::extrude_with_history(store, *profile, dist)?.0)
         }
         GeometryOp::Revolve {
             profile,
             axis_origin,
             axis_dir,
             angle_rad,
-        } => {
-            validate_revolve_params(*axis_origin, *axis_dir, *angle_rad)?;
-            let profile_shape = store.get(*profile)?;
-            let built = ffi::ffi::make_revolve(
-                profile_shape,
-                axis_origin[0],
-                axis_origin[1],
-                axis_origin[2],
-                axis_dir[0],
-                axis_dir[1],
-                axis_dir[2],
-                *angle_rad,
-            )
-            .map_err(FfiFault::from)?;
-            ArmOutcome::New(built, ReprPolicy::Classify)
-        }
+        } => ArmOutcome::Stored(
+            history::revolve_with_history(store, *profile, *axis_origin, *axis_dir, *angle_rad)?.0,
+        ),
         GeometryOp::Sweep { profile, path } => {
-            let profile_shape = store.get(*profile)?;
-            let path_shape = store.get(*path)?;
-            validate_sweep_pose(profile_shape, path_shape)?;
-            let shape = ffi::ffi::make_pipe(profile_shape, path_shape)
-                .map_err(FfiFault::from)?;
-            ArmOutcome::New(shape, ReprPolicy::Classify)
+            ArmOutcome::Stored(history::sweep_with_history(store, *profile, *path)?.0)
         }
         GeometryOp::Pipe { path, radius } => {
             let r = extract_length_f64(radius, op, "radius")?;
@@ -778,8 +740,9 @@ pub(crate) fn execute(
             let circle_shape =
                 ffi::ffi::make_oriented_circle_face(r, p.x, p.y, p.z, tx, ty, tz)
                     .map_err(FfiFault::from)?;
-            let built = ffi::ffi::make_pipe(&circle_shape, path_shape)
-                .map_err(FfiFault::from)?;
+            // The one pipe construction (Sweep's), on a profile that is not in
+            // the store; the sweep's history is dropped.
+            let (built, _history) = history::sweep_shape_with_history(&circle_shape, path_shape)?;
             ArmOutcome::New(built, ReprPolicy::Classify)
         }
         GeometryOp::ExtrudeSymmetric { profile, distance } => {
@@ -788,12 +751,11 @@ pub(crate) fn execute(
             // Compose: prism the profile by the full distance, then
             // translate by -distance/2 along the extrusion axis so the
             // resulting solid's centroid (in z) aligns with the
-            // profile's centroid. This reuses the validated make_prism
-            // + translate_shape FFI calls rather than adding a bespoke
-            // C++ wrapper.
+            // profile's centroid. The prism is the one prism construction
+            // (Extrude's, history dropped) and the shift is translate_shape,
+            // rather than a bespoke C++ wrapper.
             let profile_shape = store.get(*profile)?;
-            let prism = ffi::ffi::make_prism(profile_shape, 0.0, 0.0, dist)
-                .map_err(FfiFault::from)?;
+            let (prism, _history) = history::extrude_shape_with_history(profile_shape, dist)?;
             let built = ffi::ffi::translate_shape(&prism, 0.0, 0.0, -dist / 2.0)
                 .map_err(FfiFault::from)?;
             ArmOutcome::New(built, ReprPolicy::Classify)
