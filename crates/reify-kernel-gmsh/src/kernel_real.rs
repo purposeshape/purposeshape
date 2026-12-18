@@ -777,6 +777,58 @@ mod tests {
         }
     }
 
+    /// Every shape-kernel method gmsh refuses names the route production
+    /// actually takes to gmsh — the VolumeMeshing capability, reached via
+    /// `GeometryKernel::volume_meshing()` through `reify_ir::kernel_calls` —
+    /// and never the inherent `mesh_to_volume`, which bypasses it.
+    #[test]
+    fn every_refused_shape_method_points_at_the_volume_meshing_capability() {
+        let mut k = GmshKernel::new();
+        let messages = [
+            (
+                "execute",
+                match k.execute(&GeometryOp::Union {
+                    left: GeometryHandleId(1),
+                    right: GeometryHandleId(2),
+                }) {
+                    Err(GeometryError::OperationFailed(m)) => m,
+                    other => panic!("execute: expected OperationFailed, got {other:?}"),
+                },
+            ),
+            (
+                "query",
+                match k.query(&GeometryQuery::Volume(GeometryHandleId(1))) {
+                    Err(QueryError::QueryFailed(m)) => m,
+                    other => panic!("query: expected QueryFailed, got {other:?}"),
+                },
+            ),
+            (
+                "export",
+                match k.export(GeometryHandleId(1), ExportFormat::Step, &mut Vec::new()) {
+                    Err(ExportError::FormatError(m)) => m,
+                    other => panic!("export: expected FormatError, got {other:?}"),
+                },
+            ),
+            (
+                "tessellate",
+                match k.tessellate(GeometryHandleId(1), 0.1) {
+                    Err(TessError::TessellationFailed(m)) => m,
+                    other => panic!("tessellate: expected TessellationFailed, got {other:?}"),
+                },
+            ),
+        ];
+        for (method, message) in &messages {
+            assert!(
+                message.contains("volume_meshing()"),
+                "{method}: refusal must name the VolumeMeshing route, got {message:?}"
+            );
+            assert!(
+                !message.contains("mesh_to_volume"),
+                "{method}: refusal must not point at the inherent mesh_to_volume, got {message:?}"
+            );
+        }
+    }
+
     #[test]
     fn gmsh_serves_exactly_the_capabilities_it_overrides() {
         use reify_ir::KernelCapability;
