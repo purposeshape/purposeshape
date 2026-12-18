@@ -864,6 +864,172 @@ mod tests {
         }
     }
 
+    // ── required fields: absent or unresolved → no train ─────────────────────
+
+    /// A required shaper field that is absent or unresolved builds NO train
+    /// (`Ok(None)`, surfacing as `Value::Undef`) rather than a train built from
+    /// a substituted 0 — an Undef `target_frequency` would otherwise give
+    /// ω_n = 0 and a ZV impulse at t = π/0 = ∞.
+    ///
+    /// trajectory.ri requires `target_frequency` on ZV/ZVD/EI,
+    /// `vibration_tolerance` on EI, and `damping_ratio` on ZVD/EI. ZVShaper
+    /// alone declares `damping_ratio = 0.0`, and that default covers only an
+    /// ABSENT field: an unresolved (`Undef`) value is not an absent one.
+    #[test]
+    fn required_shaper_field_absent_or_unresolved_builds_no_train() {
+        let zeta = || ("damping_ratio", Value::Real(0.05));
+        let v_tol = || ("vibration_tolerance", Value::Real(0.05));
+        let undef_freq = || ("target_frequency", Value::Undef);
+        let rows: Vec<(&str, Value)> = vec![
+            (
+                "ZV target_frequency absent",
+                shaper("ZVShaper", vec![zeta()]),
+            ),
+            (
+                "ZVD target_frequency absent",
+                shaper("ZVDShaper", vec![zeta()]),
+            ),
+            (
+                "EI target_frequency absent",
+                shaper("EIShaper", vec![zeta(), v_tol()]),
+            ),
+            (
+                "ZV target_frequency Undef",
+                shaper("ZVShaper", vec![undef_freq(), zeta()]),
+            ),
+            (
+                "ZVD target_frequency Undef",
+                shaper("ZVDShaper", vec![undef_freq(), zeta()]),
+            ),
+            (
+                "EI target_frequency Undef",
+                shaper("EIShaper", vec![undef_freq(), zeta(), v_tol()]),
+            ),
+            (
+                "ZVD damping_ratio absent",
+                shaper("ZVDShaper", vec![freq(10.0)]),
+            ),
+            (
+                "EI damping_ratio absent",
+                shaper("EIShaper", vec![freq(10.0), v_tol()]),
+            ),
+            (
+                "ZVD damping_ratio Undef",
+                shaper(
+                    "ZVDShaper",
+                    vec![freq(10.0), ("damping_ratio", Value::Undef)],
+                ),
+            ),
+            (
+                "EI damping_ratio Undef",
+                shaper(
+                    "EIShaper",
+                    vec![freq(10.0), ("damping_ratio", Value::Undef), v_tol()],
+                ),
+            ),
+            (
+                "ZV damping_ratio Undef (not absent: no default)",
+                shaper(
+                    "ZVShaper",
+                    vec![freq(10.0), ("damping_ratio", Value::Undef)],
+                ),
+            ),
+            (
+                "EI vibration_tolerance absent",
+                shaper("EIShaper", vec![freq(10.0), zeta()]),
+            ),
+            (
+                "EI vibration_tolerance Undef",
+                shaper(
+                    "EIShaper",
+                    vec![freq(10.0), zeta(), ("vibration_tolerance", Value::Undef)],
+                ),
+            ),
+            (
+                "Cascaded over a ZV with Undef target_frequency",
+                shaper(
+                    "CascadedShaper",
+                    vec![(
+                        "shapers",
+                        Value::List(vec![shaper("ZVShaper", vec![undef_freq()])]),
+                    )],
+                ),
+            ),
+        ];
+        for (label, s) in &rows {
+            assert!(
+                matches!(build_train_for_shaper(s), Ok(None)),
+                "{label}: a required field absent or unresolved → Ok(None), got {:?}",
+                build_train_for_shaper(s).map(|t| t.map(|t| t.points()))
+            );
+        }
+
+        // The dispatch surface the finding names: Undef, not a shaped profile.
+        let zv_undef_freq = shaper("ZVShaper", vec![undef_freq(), zeta()]);
+        assert_eq!(
+            eval_input_shape(&[profile(), zv_undef_freq]),
+            Value::Undef,
+            "input_shape over a ZVShaper with an Undef target_frequency → Value::Undef"
+        );
+
+        // Positive control: ZVShaper's ABSENT damping_ratio reads its declared 0.
+        let zv_absent_zeta = shaper("ZVShaper", vec![freq(10.0)]);
+        assert!(
+            matches!(build_train_for_shaper(&zv_absent_zeta), Ok(Some(_))),
+            "ZVShaper(10 Hz) with damping_ratio absent still builds a train"
+        );
+    }
+
+    /// `shaper_damping_ratio` falls back to a DECLARED default only, and only
+    /// when the field is absent (reify-ir's FieldAcceptance contract: Absent
+    /// takes a declared default, Undefined degrades). Only ZVShaper declares
+    /// one (`damping_ratio : Real = 0.0` in trajectory.ri).
+    #[test]
+    fn shaper_damping_ratio_falls_back_only_to_a_declared_default() {
+        let rows: Vec<(&str, Value, Option<f64>)> = vec![
+            ("not a StructureInstance", Value::Real(1.0), None),
+            (
+                "ZV absent → declared 0",
+                shaper("ZVShaper", vec![freq(10.0)]),
+                Some(0.0),
+            ),
+            (
+                "ZV Undef → no default",
+                shaper(
+                    "ZVShaper",
+                    vec![freq(10.0), ("damping_ratio", Value::Undef)],
+                ),
+                None,
+            ),
+            (
+                "ZVD absent → required",
+                shaper("ZVDShaper", vec![freq(10.0)]),
+                None,
+            ),
+            (
+                "EI absent → required",
+                shaper("EIShaper", vec![freq(10.0)]),
+                None,
+            ),
+            (
+                "Cascaded declares no ζ",
+                shaper("CascadedShaper", vec![("shapers", Value::List(vec![]))]),
+                None,
+            ),
+            (
+                "ZVD present 0.1",
+                shaper(
+                    "ZVDShaper",
+                    vec![freq(10.0), ("damping_ratio", Value::Real(0.1))],
+                ),
+                Some(0.1),
+            ),
+        ];
+        for (label, s, want) in rows {
+            assert_eq!(shaper_damping_ratio(&s), Ok(want), "{label}");
+        }
+    }
+
     // ── bad inputs → Ok(None) ──────────────────────────────────────────────────
 
     /// A non-`StructureInstance` argument is not a shaper → `None`.
