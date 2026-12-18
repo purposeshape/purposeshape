@@ -87,8 +87,27 @@ export interface EditorProps {
 export function Editor(props: EditorProps) {
   let containerRef!: HTMLDivElement;
   let view: EditorView | undefined;
-  let debounceTimer: ReturnType<typeof setTimeout> | undefined;
   let previousActiveFile: string | null = null;
+
+  // The backend source sync (updateSource) waiting out EDITOR_DEBOUNCE_MS: the
+  // file it is for, how to read that file's text when it goes out, and its timer.
+  // A tab switch flushes it (the engine keeps the outgoing file's source); closing
+  // the tab or unmounting drops it.
+  let pendingSourceSync:
+    | { path: string; readText: () => string; timer: ReturnType<typeof setTimeout> }
+    | undefined;
+  function dropSourceSync(): void {
+    if (pendingSourceSync) clearTimeout(pendingSourceSync.timer);
+    pendingSourceSync = undefined;
+  }
+  function flushSourceSync(): void {
+    if (!pendingSourceSync) return;
+    const { path, readText } = pendingSourceSync;
+    dropSourceSync();
+    updateSource(path, readText()).catch((err: unknown) =>
+      console.error('Failed to update source:', err),
+    );
+  }
   const fileStates = new Map<string, EditorState>();
   let extensions: Extension[];
   let unlistenDiagnostics: (() => void) | undefined;
@@ -596,12 +615,12 @@ export function Editor(props: EditorProps) {
             );
             if (!isSyncOrigin) {
               props.store.markDirty(path);
-              clearTimeout(debounceTimer);
-              debounceTimer = setTimeout(() => {
-                updateSource(path, update.state.doc.toString()).catch((err: unknown) =>
-                  console.error('Failed to update source:', err),
-                );
-              }, EDITOR_DEBOUNCE_MS);
+              dropSourceSync();
+              pendingSourceSync = {
+                path,
+                readText,
+                timer: setTimeout(flushSourceSync, EDITOR_DEBOUNCE_MS),
+              };
             }
           }
         }
@@ -667,8 +686,20 @@ export function Editor(props: EditorProps) {
     const activeFile = props.store.state.activeFile;
     if (!view || !lspSession || activeFile === previousActiveFile) return;
 
-    // Cancel the previous file's pending backend sync (closing it drops its LSP change)
-    clearTimeout(debounceTimer);
+    // The outgoing file's pending backend sync: send it now if its tab is still
+    // open (the engine keeps that file's source, so its last edit must reach it),
+    // drop it if the tab was closed (the buffer was discarded). Runs before
+    // currentUri and the view change, so its readText still reads the outgoing
+    // view. (Closing the document on the LSP server below drops its pending
+    // didChange instead: the server forgets a closed document.)
+    if (
+      pendingSourceSync &&
+      props.store.state.openFiles.some((f) => f.path === pendingSourceSync!.path)
+    ) {
+      flushSourceSync();
+    } else {
+      dropSourceSync();
+    }
 
     // Discard previous-file CmDiagnostics from both channels.  Their from/to
     // offsets were computed against the old document; re-using them after the view
@@ -858,7 +889,7 @@ export function Editor(props: EditorProps) {
   });
 
   onCleanup(() => {
-    clearTimeout(debounceTimer);
+    dropSourceSync();
     // Tear down any open F2 rename overlay (field/message) + its dismiss timer.
     clearRenameOverlay();
     // Mark diagnostics listener as cancelled so that if the listen
