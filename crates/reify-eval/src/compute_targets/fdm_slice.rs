@@ -267,8 +267,10 @@ pub fn fdm_slice_trampoline(
     prior_warm_state: Option<&OpaqueState>,
     cancellation: &CancellationHandle,
 ) -> ComputeOutcome {
-    let path_var = std::env::var("PATH").unwrap_or_default();
-    let slicer = reify_fdm::discover_slicer(&path_var, reify_fdm::DEFAULT_SLICER_NAMES);
+    let slicer = reify_fdm::discover_slicer(
+        std::env::var_os("PATH").as_deref(),
+        reify_fdm::DEFAULT_SLICER_NAMES,
+    );
     fdm_slice_dispatch(
         value_inputs,
         realization_inputs,

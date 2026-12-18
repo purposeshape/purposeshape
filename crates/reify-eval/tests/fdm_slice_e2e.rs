@@ -69,8 +69,11 @@ fn make_occt_engine() -> reify_eval::Engine {
 /// answers exactly "did the engine just run a real slicer or take the degraded
 /// path" for this process.
 fn slicer_on_path() -> bool {
-    let path_var = std::env::var("PATH").unwrap_or_default();
-    reify_fdm::discover_slicer(&path_var, reify_fdm::DEFAULT_SLICER_NAMES).is_some()
+    reify_fdm::discover_slicer(
+        std::env::var_os("PATH").as_deref(),
+        reify_fdm::DEFAULT_SLICER_NAMES,
+    )
+    .is_some()
 }
 
 /// Read a named field off a `StructureInstance` Value, asserting both the
