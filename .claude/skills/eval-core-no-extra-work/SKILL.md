@@ -147,22 +147,12 @@ The files the run checks describe, each one's blob id and what of it they descri
 
 ### Re-confirming the record
 
-For a task that edits a listed file:
+Follow the eight steps of "RE-CONFIRMING A RECORD" in the docstring of `tests/infra/test_skill_coverage_records.py`, the one home of what every skill's re-confirmation shares, what a reviewer asks for and what the gate does not do among it. This skill's own parts of those steps:
 
-1. Commit your code change first, so that a scratch variant can be dropped with `git checkout -- <file>`.
-2. Run the gate, `bash tests/infra/test_skill_coverage_records.sh`, to list the drifted files and the command that shows each one's diff.
-3. Run the check: the `snapshot_function` run under "Run it", read for its R0 to R7 lines (`the run checks:`). See every gate walk pass with each count it requires above zero; a gate walk fails itself on a zero count.
-4. Read each file's diff against its `what`. Re-point the entry where covered code moved, was renamed or was split, and add an entry for a new file the covered code now lives in.
-5. For each rule whose code changed, re-apply its variants from "Shown to fail" as scratch changes, run the check, see each fail as its row says, and drop the change. For a new way to take demand away, a new family or a new walk, do as "When a change is intended" says.
-6. Update the `what` of anything that changed. An edit that touches nothing a `what` names still needs step 3 and the reading stated.
-7. Set each blob to the id the gate reports, in the same change.
-8. Put the evidence in that commit's message: the run's `test result` line and its `the run checks:` lines, each variant applied and what caught it, and what the reading found.
-
-Updating the ids without doing this defeats the gate. A reviewer should ask for that evidence in the commit message and treat its absence as a reason to request changes. Two tasks that edit the same listed file conflict on its blob, and the later one re-confirms on the merged tree. A change to the record alone lands through the merge queue on a task branch, since the gate runs in the merge tier.
-
-**What the gate does not do.** It shows drift, not that the confirmation was done. It does not run the check or re-apply the variants, which would cost a rebuild and about 400 CPU-seconds of the `snapshot_function` run on every merge that touches the core; every task on these files grows by this step, and that is the intended cost. At task tier the gate is selected only when the record or the gate itself changes; selecting it for an edit to a listed file is #11079.
-
-A file can be in the coverage records of several skills (`.claude/skills/*/coverage.toml`), and the gate names every record that lists a changed file. For a change to one, follow each skill the gate names.
+- **Step 3, the check.** The `snapshot_function` run under "Run it", read for its R0 to R7 lines (`the run checks:`). See every gate walk pass with each count it requires above zero; a gate walk fails itself on a zero count.
+- **Step 5, the variants.** Re-apply each changed rule's variants from "Shown to fail". A new way to take demand away, a new family or a new walk is what "When a change is intended" covers.
+- **Step 8, the evidence.** The run's `test result` line and its `the run checks:` lines.
+- **The cost the gate leaves to the task.** A rebuild and about 400 CPU-seconds of the `snapshot_function` run.
 
 ## Shown to fail
 

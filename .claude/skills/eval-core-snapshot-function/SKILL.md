@@ -124,20 +124,12 @@ The covered files, each one's blob id and what of it the check describes are in 
 
 ### Re-confirming the record
 
-For a task that edits a listed file:
+Follow the eight steps of "RE-CONFIRMING A RECORD" in the docstring of `tests/infra/test_skill_coverage_records.py`, the one home of what every skill's re-confirmation shares, what a reviewer asks for and what the gate does not do among it. This skill's own parts of those steps:
 
-1. Commit your code change first, so that a scratch variant can be dropped with `git checkout -- <file>`.
-2. Run the gate, `bash tests/infra/test_skill_coverage_records.sh`, to list the drifted files and the command that shows each one's diff.
-3. Run the check (the command under "Run it") and see every walk pass with each count it requires above zero; a gate walk fails itself on a zero count.
-4. Read each file's diff against its `what`. Re-point the entry where covered code moved, was renamed or was split, and add an entry for a new file the covered code now lives in.
-5. For each rule that changed, re-apply its row from "Shown to fail" as a scratch change, run the check, see it fail as the row says, and drop the change. "When a change is intended" says the rest of a change's duties, among them: a change to `kept::inherits`, `Executor::inheriting` or `Executor::prune` mirrored in `Driver::open` and `Driver::prune`; a new host call reached by a move or an observation; and the store-validity skill's rows for the functions both tables name brought into line.
-6. Update the `what` of anything that changed. An edit that touches nothing a `what` names still needs step 3 and the reading stated.
-7. Set each blob to the id the gate reports, in the same change.
-8. Put the evidence in that commit's message: the check's `test result` line and per-walk lines, each variant applied and what caught it, and what the reading found.
-
-Updating the ids without doing this defeats the gate. A reviewer should ask for that evidence in the commit message and treat its absence as a reason to request changes. Two tasks that edit the same listed file conflict on its blob, and the later one re-confirms on the merged tree. A change to the record alone lands through the merge queue on a task branch, since the gate runs in the merge tier.
-
-**What the gate does not do.** It shows drift, not that the confirmation was done. It does not run the check or re-apply the variants, which would cost a rebuild and about 200 s and 360 to 400 CPU-seconds of check (see "Run it") on every merge that touches the core; every task on these files, among the busiest of the crate, grows by this step, and that is the intended cost. At task tier the gate is selected only when the record or the gate itself changes; selecting it for an edit to a listed file is #11079.
+- **Step 3, the check.** Run the command under "Run it" and see every walk pass with each count it requires above zero; a gate walk fails itself on a zero count.
+- **Step 5, the variants.** Re-apply each changed rule's row from "Shown to fail". "When a change is intended" says the rest of a change's duties, among them: a change to `kept::inherits`, `Executor::inheriting` or `Executor::prune` mirrored in `Driver::open` and `Driver::prune`; a new host call reached by a move or an observation; and the store-validity skill's rows for the functions both tables name brought into line.
+- **Step 8, the evidence.** The check's `test result` line and per-walk lines.
+- **The cost the gate leaves to the task.** A rebuild and about 200 s and 360 to 400 CPU-seconds of check (see "Run it").
 
 ## Shown to fail
 
@@ -217,7 +209,7 @@ Applied at #10573's step-11 commit, which added the `Trim` move, as a scratch ch
 
 | Broken variant | Caught by |
 |---|---|
-| `Charges::remove` (`charge.rs`) does not lower the running total, so a trim leaves `Core::store_size` where it was (applied at #10573's step-24 tree, the gate walks run) | the solve-beside-a-cell chain alone, P10: `open [s]; run; trim`, after which the store holds 2 results and the core says 5 bytes where a core built on the store says 2; the other 68 gate tests passed, since no other walk removes a result |
+| `Charge::remove` (`charge.rs`) does not lower the running total, so a trim leaves `Core::store_size` where it was (applied at #10573's step-24 tree, the gate walks run) | the solve-beside-a-cell chain alone, P10: `open [s]; run; trim`, after which the store holds 2 results and the core says 5 bytes where a core built on the store says 2; the other 68 gate tests passed, since no other walk removes a result |
 | `trim::is_kept` keeps a value only where its allocation has two holders more than the store's own entries, not one, so a trim removes a value only a live index entry holds | the solve-beside-a-cell chain, R7 of `eval-core-no-extra-work`: `open [s]; run; end request 1; trim; open [s] on a := 2` starts a solve body where the family says none |
 | `trim::unkept` as `within(store, keepers, 0)` (its shape before #10573's step-26), so a trim runs no pass while the store costs 0 bytes and stops once the bytes over reach 0, leaving a 0-byte result nothing holds (applied at #10573's step-26 commit) | no walk: the solve-beside-a-cell chain passed with its counts unchanged, since every kind the walks register states a size above 0. `trimming::a_trim_removes_a_zero_byte_result_nothing_holds` and `trimming::a_trim_removes_a_zero_byte_result_after_a_costly_one_in_trim_order` caught it: after `core.trim()` the store still holds a `Weighed` result of 0 bytes |
 
