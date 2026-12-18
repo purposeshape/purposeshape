@@ -56,8 +56,8 @@ export function initialStreamState(invocationId: string): StreamState {
  * event's blocks map to deltas and tool_call outputs; a user event's tool_result blocks map
  * to tool_result outputs (the CLI carries a tool's result in a user event, never in an
  * assistant one). Event and block kinds the chat does not render map to nothing with the
- * same state; a user or assistant event whose content array holds a non-object throws, as
- * does an assistant event whose content is not an array.
+ * same state. A user or assistant event whose content array holds a non-object throws, as
+ * does one whose content is neither an array nor (for a user event) a plain string.
  */
 export function mapStreamEvent(event: unknown, state: StreamState): StreamStep {
   if (!isObject(event)) return withoutOutputs(state);
@@ -90,8 +90,10 @@ function mapAssistantMessage(message: unknown, state: StreamState): StreamStep {
  * string (a typed prompt), which maps to nothing.
  */
 function mapUserMessage(message: unknown, state: StreamState): StreamStep {
-  if (!isObject(message) || !Array.isArray(message.content)) return withoutOutputs(state);
-  const blocks = contentBlocks('user', message.content);
+  if (!isObject(message)) return withoutOutputs(state);
+  const { content } = message;
+  if (content === undefined || content === null || typeof content === 'string') return withoutOutputs(state);
+  const blocks = contentBlocks('user', content);
   return blocks
     .filter((block) => block.type === 'tool_result')
     .reduce((step, block) => andThen(step, (current) => mapToolResultBlock(block, current)), withoutOutputs(state));

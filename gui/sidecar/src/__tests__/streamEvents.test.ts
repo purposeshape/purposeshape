@@ -295,6 +295,11 @@ describe('mapStreamEvent: malformed recognised events', () => {
       .toThrow(/message\.content/);
   });
 
+  it('throws naming message.content when a user event\'s content is neither an array nor a string', () => {
+    expect(() => mapStreamEvent(user({ type: 'tool_result', tool_use_id: 'toolu_1' }), initialStreamState('inv-1')))
+      .toThrow(/malformed user event: message\.content/);
+  });
+
   it('throws naming message.content when a user content entry is not an object', () => {
     expect(() => mapStreamEvent(user([toolResultBlock('toolu_1', 'r'), 'oops']), initialStreamState('inv-1')))
       .toThrow(/message\.content/);
