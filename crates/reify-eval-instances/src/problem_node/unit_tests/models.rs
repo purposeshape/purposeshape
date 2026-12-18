@@ -50,6 +50,23 @@ pub(super) fn root_problem(source: &str, definition: &str) -> Problem {
         .unwrap_or_else(|failure| panic!("{definition}'s problem is built: {failure:?}"))
 }
 
+/// Scenario S1's model, with declarers that give `gap` unguarded,
+/// `auto`, and `auto` under a guard, and a guarded constraint.
+pub(super) const SOURCE: &str = "structure def Vent { param w : Length   constraint w >= 2mm }\n\
+     structure def Beam { param len : Length   param k : Length = auto   constraint len + k \
+     == 50mm }\n\
+     structure def Asm {\n    param thick : Bool = true   param n : Int = 2   param span : \
+     Length = 40mm\n    param note : Length = 1mm   param gap : Length = auto\n    let base \
+     : Length = auto\n    sub b : Beam where thick { len = auto }\n    sub vents : \
+     List<Vent>\n    constraint vents.count == n\n    constraint base >= span\n    \
+     constraint gap >= 1mm\n    minimize base\n    constraint base <= 100mm where thick\n}\n\
+     structure def Top {\n    param s : Length = 30mm\n    sub asm : Asm { span = self.s   \
+     note = self.s   gap = 3mm where self.s > 10mm   constraint base <= self.s * 2 }\n}\n\
+     structure def Given { sub asm : Asm { gap = 3mm } }\n\
+     structure def GivenAuto { sub asm : Asm { gap = auto } }\n\
+     structure def GuardedAuto { param c : Bool = true   sub asm : Asm { gap = auto where \
+     self.c } }\n";
+
 /// solve-objectives/objective-term-links-only-what-it-reads, each model
 /// with its constraints on `rail` and `post` and its own objective.
 pub(super) fn frames() -> String {

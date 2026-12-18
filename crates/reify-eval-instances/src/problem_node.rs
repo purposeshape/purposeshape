@@ -441,7 +441,7 @@ mod unit_tests {
     use reify_eval_core::Step;
     use reify_eval_source::{Argument, BranchCondition, MemberKind, Sense};
 
-    use self::models::{name, problem};
+    use self::models::{SOURCE, name, problem};
     use super::problem_of;
     use crate::auto_sites::AutosAt;
     use crate::declarations::CollectionAt;
@@ -457,23 +457,6 @@ mod unit_tests {
     };
     use crate::unit_key;
     use crate::{Host, HostAnswer, MemberKinds, Settings};
-
-    /// Scenario S1's model, with declarers that give `gap` unguarded,
-    /// `auto`, and `auto` under a guard, and a guarded constraint.
-    const SOURCE: &str = "structure def Vent { param w : Length   constraint w >= 2mm }\n\
-         structure def Beam { param len : Length   param k : Length = auto   constraint len + k \
-         == 50mm }\n\
-         structure def Asm {\n    param thick : Bool = true   param n : Int = 2   param span : \
-         Length = 40mm\n    param note : Length = 1mm   param gap : Length = auto\n    let base \
-         : Length = auto\n    sub b : Beam where thick { len = auto }\n    sub vents : \
-         List<Vent>\n    constraint vents.count == n\n    constraint base >= span\n    \
-         constraint gap >= 1mm\n    minimize base\n    constraint base <= 100mm where thick\n}\n\
-         structure def Top {\n    param s : Length = 30mm\n    sub asm : Asm { span = self.s   \
-         note = self.s   gap = 3mm where self.s > 10mm   constraint base <= self.s * 2 }\n}\n\
-         structure def Given { sub asm : Asm { gap = 3mm } }\n\
-         structure def GivenAuto { sub asm : Asm { gap = auto } }\n\
-         structure def GuardedAuto { param c : Bool = true   sub asm : Asm { gap = auto where \
-         self.c } }\n";
 
     /// `Holder`, applying a purpose with `applications` written last: one
     /// application's value argument reads its own unknown `w`, another's

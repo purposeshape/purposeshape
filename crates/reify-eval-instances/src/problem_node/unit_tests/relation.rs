@@ -7,8 +7,7 @@
 
 use reify_core::{CallChain, InstancePath, PathName, PathStep};
 
-use super::SOURCE;
-use super::models::{GAP_MODELS, answered_relation, frames, name, problem, root_problem};
+use super::models::{GAP_MODELS, SOURCE, answered_relation, frames, name, problem, root_problem};
 use crate::affect::{
     Affectors, ArgumentRead, Input, ObjectiveRelation, Place, ProblemRelation, Reach, Reached,
 };
