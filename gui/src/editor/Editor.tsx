@@ -343,15 +343,22 @@ export function Editor(props: EditorProps) {
     //   active file      → applyWorkspaceEdit (single CM dispatch, flows through
     //                       updateListener → markDirty + updateSource + didChange)
     //   open-inactive    → applyTextEditsToString + store + disk + LSP didChange
-    //                       + invalidate fileStates cache so tab-switch re-renders
+    //   (clean only)        + invalidate fileStates cache so tab-switch re-renders;
+    //                       the store text IS the disk text the server edited
     //   closed file      → read disk via bridgeOpenFile + applyTextEditsToString
     //                       + saveFile (no tab opened)
+    //
+    // A DIRTY open-inactive target refuses the whole rename, applying no part of
+    // it. The server holds only the active document, so it computed that tab's
+    // edits against the disk text, which its unsaved buffer no longer matches.
+    // The user is told which file to save first.
     const applyEditFn: ApplyEditFn = (cmView, edit, activeUri) => {
-      applyWorkspaceEditAcrossFiles(edit, activeUri, {
+      const outcome = applyWorkspaceEditAcrossFiles(edit, activeUri, {
         isOpen: (uri) => {
           const key = canonicalizeKey(uri);
           return props.store.state.openFiles.some((f) => f.path === key);
         },
+        hasUnsavedEdits: (uri) => props.store.state.dirtyFiles.includes(canonicalizeKey(uri)),
         applyActive: (uri, edits) => {
           // Route through the live CM view so the rename is a single undo-able
           // transaction and flows through the updateListener's dirty / sync path.
@@ -388,6 +395,14 @@ export function Editor(props: EditorProps) {
             );
         },
       });
+      if (outcome.kind === 'refused') {
+        const names = outcome.unsavedUris.map((uri) => canonicalizeKey(uri).split('/').pop() ?? uri);
+        const verb = names.length === 1 ? 'it has' : 'they have';
+        showTransientRenameMessage(
+          `Save ${names.join(', ')} before renaming: ${verb} unsaved changes`,
+          'rename-unsaved-message',
+        );
+      }
     };
 
     // Shared version-skew guard for position-based commands.
