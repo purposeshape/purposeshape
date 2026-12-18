@@ -43,6 +43,8 @@
 //! converted to metres; constitutive moduli stay SI throughout (base material
 //! Pa × dimensionless R0 factors).
 
+use std::collections::{BTreeMap, BTreeSet};
+
 use crate::correlation::{BaseElastic, OrthotropicConstants};
 use crate::toolpath::{Bead, BeadRole, Toolpath};
 
@@ -265,7 +267,7 @@ pub const FALLBACK_NOMINAL_TEMP_C: f64 = 210.0;
 // total (every zone classifies into a material) even with no beads.
 const FALLBACK_WIDTH_MM: f64 = 0.45;
 const FALLBACK_HEIGHT_MM: f64 = 0.2;
-const FALLBACK_LAYER_TIME_S: f64 = 10.0;
+const FALLBACK_INTER_LAYER_TIME_S: f64 = 10.0;
 const FALLBACK_DIR: [f64; 3] = [1.0, 0.0, 0.0];
 
 /// Non-toolpath inputs to the R0 constitutive mapping (the stdlib `FDMProcess`
@@ -338,7 +340,9 @@ pub struct R0RegionMaterials {
 /// `rodriguez_orthotropic`, whose build-Z knockdown comes from
 /// `lumped_cooling_z_ratio`. An empty zone falls back to the whole-toolpath
 /// aggregate (or, if the toolpath has no part beads at all, to a dense default)
-/// so the field stays total.
+/// so the field stays total. Each zone's build-Z knockdown uses the mean
+/// deposition time of the toolpath layers its beads occupy (the inter-layer
+/// cooling interval), not the time of its own beads.
 pub fn r0_region_materials(
     toolpath: &Toolpath,
     base: BaseElastic,
@@ -350,11 +354,20 @@ pub fn r0_region_materials(
     // Whole-toolpath fallback for an empty role (every part bead, regardless of
     // role) — keeps an unpopulated zone coherent with the rest of the body.
     let all_beads: Vec<&Bead> = toolpath.beads.iter().collect();
+    // Every layer's deposition time, whatever the role of the beads in it.
+    let layer_times = LayerTimes::of(&toolpath.beads);
 
     R0RegionMaterials {
-        wall: build_region(&wall_beads, &all_beads, 1.0, base, opts),
-        skin: build_region(&skin_beads, &all_beads, 1.0, base, opts),
-        infill: build_region(&infill_beads, &all_beads, opts.infill_density, base, opts),
+        wall: build_region(&wall_beads, &all_beads, &layer_times, 1.0, base, opts),
+        skin: build_region(&skin_beads, &all_beads, &layer_times, 1.0, base, opts),
+        infill: build_region(
+            &infill_beads,
+            &all_beads,
+            &layer_times,
+            opts.infill_density,
+            base,
+            opts,
+        ),
     }
 }
 
@@ -363,13 +376,59 @@ fn role_beads(toolpath: &Toolpath, role: BeadRole) -> Vec<&Bead> {
     toolpath.beads.iter().filter(|b| b.role == role).collect()
 }
 
+/// Deposition time, s, of one bead: centerline length / feedrate (mm /
+/// (mm·min⁻¹) → min → s). `None` for a bead with a non-positive feedrate or a
+/// zero-length centerline — it contributes no time.
+fn bead_deposition_time_s(b: &Bead) -> Option<f64> {
+    let len = polyline_length_mm(&b.centerline);
+    (b.speed > 0.0 && len > 0.0).then(|| len / b.speed * 60.0)
+}
+
+/// The per-layer **deposition** time, s, of a toolpath: for each `layer_index`,
+/// the summed [`bead_deposition_time_s`] of every bead on that layer, whatever
+/// its role — the nozzle visits every role in a layer before the next layer
+/// lands, so that sum is how long the layer's interface cools.
+///
+/// Travel moves and sacrificial extrusions (skirt/brim, wipe tower) are not in
+/// the [`Toolpath`], so this is a **lower bound** on the wall-clock layer time.
+///
+/// A `BTreeMap` (never a `HashMap`): its iteration order fixes the
+/// floating-point summation order, so repeat builds are bit-identical.
+struct LayerTimes(BTreeMap<usize, f64>);
+
+impl LayerTimes {
+    /// Sum the deposition time of every bead into its layer's entry.
+    fn of(beads: &[Bead]) -> Self {
+        let mut times = BTreeMap::new();
+        for b in beads {
+            if let Some(t) = bead_deposition_time_s(b) {
+                *times.entry(b.layer_index).or_insert(0.0) += t;
+            }
+        }
+        LayerTimes(times)
+    }
+
+    /// Mean layer time, s, over the DISTINCT layers `beads` occupy (one cooled
+    /// interface per layer — not bead-weighted). A layer with no positive
+    /// deposition time contributes nothing; `None` if no layer qualifies.
+    fn mean_over_layers_of(&self, beads: &[&Bead]) -> Option<f64> {
+        let layers: BTreeSet<usize> = beads.iter().map(|b| b.layer_index).collect();
+        let (total, count) = layers
+            .iter()
+            .filter_map(|l| self.0.get(l).copied().filter(|&t| t > 0.0))
+            .fold((0.0, 0u32), |(total, count), t| (total + t, count + 1));
+        (count > 0).then(|| total / f64::from(count))
+    }
+}
+
 /// Per-zone measured deposition statistics (native mm / °C / s). The mean
-/// temperature excludes beads with no observed temperature.
+/// temperature excludes beads with no observed temperature; the mean inter-layer
+/// time is the mean deposition time of the layers the zone's beads occupy.
 struct BeadStats {
     mean_width_mm: f64,
     mean_height_mm: f64,
     mean_temp_c: f64,
-    mean_layer_time_s: f64,
+    mean_inter_layer_time_s: f64,
     dominant_dir: [f64; 3],
 }
 
@@ -377,6 +436,7 @@ struct BeadStats {
 fn build_region(
     role_beads: &[&Bead],
     fallback_beads: &[&Bead],
+    layer_times: &LayerTimes,
     rho: f64,
     base: BaseElastic,
     opts: &R0Options,
@@ -387,7 +447,7 @@ fn build_region(
     } else {
         role_beads
     };
-    let stats = aggregate(beads).unwrap_or_else(fallback_stats);
+    let stats = aggregate(beads, layer_times).unwrap_or_else(fallback_stats);
 
     // halpin_tsai_reinforced (inert default) → rodriguez_orthotropic, with the
     // build-Z knockdown from the lumped-cooling model.
@@ -395,7 +455,7 @@ fn build_region(
     let z_ratio = lumped_cooling_z_ratio(
         stats.mean_temp_c,
         opts.ambient_temp_c,
-        stats.mean_layer_time_s,
+        stats.mean_inter_layer_time_s,
         opts.cooling_tau_s,
         opts.temp_scale_c,
     );
@@ -414,9 +474,11 @@ fn build_region(
     }
 }
 
-/// Mean width / height / observed temperature / per-bead deposition time +
-/// dominant direction over a bead set, or `None` if empty.
-fn aggregate(beads: &[&Bead]) -> Option<BeadStats> {
+/// Mean width / height / observed temperature / inter-layer time + dominant
+/// direction over a bead set, or `None` if empty. The inter-layer time is the
+/// mean deposition time of the layers the beads occupy ([`LayerTimes`]), not
+/// the beads' own deposition time.
+fn aggregate(beads: &[&Bead], layer_times: &LayerTimes) -> Option<BeadStats> {
     if beads.is_empty() {
         return None;
     }
@@ -425,23 +487,10 @@ fn aggregate(beads: &[&Bead]) -> Option<BeadStats> {
     let mean_height_mm = beads.iter().map(|b| b.height).sum::<f64>() / n;
     let mean_temp_c = mean_observed_temp_c(beads);
 
-    // Per-bead deposition time = centerline length / feedrate (mm / (mm·min⁻¹)
-    // → min → s). A non-positive feedrate / zero-length bead contributes none;
-    // if no bead yields a time, fall back to a default.
-    let mut total_time = 0.0;
-    let mut time_count = 0u32;
-    for b in beads {
-        let len = polyline_length_mm(&b.centerline);
-        if b.speed > 0.0 && len > 0.0 {
-            total_time += len / b.speed * 60.0;
-            time_count += 1;
-        }
-    }
-    let mean_layer_time_s = if time_count == 0 {
-        FALLBACK_LAYER_TIME_S
-    } else {
-        total_time / f64::from(time_count)
-    };
+    // If no occupied layer yields a deposition time, fall back to a default.
+    let mean_inter_layer_time_s = layer_times
+        .mean_over_layers_of(beads)
+        .unwrap_or(FALLBACK_INTER_LAYER_TIME_S);
 
     let dominant_dir = dominant_direction(beads).unwrap_or(FALLBACK_DIR);
 
@@ -449,7 +498,7 @@ fn aggregate(beads: &[&Bead]) -> Option<BeadStats> {
         mean_width_mm,
         mean_height_mm,
         mean_temp_c,
-        mean_layer_time_s,
+        mean_inter_layer_time_s,
         dominant_dir,
     })
 }
@@ -487,7 +536,7 @@ fn fallback_stats() -> BeadStats {
         mean_width_mm: FALLBACK_WIDTH_MM,
         mean_height_mm: FALLBACK_HEIGHT_MM,
         mean_temp_c: FALLBACK_NOMINAL_TEMP_C,
-        mean_layer_time_s: FALLBACK_LAYER_TIME_S,
+        mean_inter_layer_time_s: FALLBACK_INTER_LAYER_TIME_S,
         dominant_dir: FALLBACK_DIR,
     }
 }
