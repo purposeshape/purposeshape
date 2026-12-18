@@ -404,7 +404,7 @@ fn outside(
 }
 
 #[cfg(test)]
-mod tests {
+mod unit_tests {
     mod groups;
     mod models;
     mod relation;
