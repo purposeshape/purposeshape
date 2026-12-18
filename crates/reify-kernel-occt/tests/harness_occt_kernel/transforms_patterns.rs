@@ -501,10 +501,7 @@ fn mirror_non_finite_normal_rejected() {
         plane_origin: [0.0, 0.0, 0.0],
         plane_normal: [f64::NAN, 0.0, 1.0],
     });
-    assert_operation_fails_with(
-        result,
-        "mirror plane normal must be a finite non-zero vector",
-    );
+    assert_operation_fails_with(result, "mirror plane normal must be finite");
 }
 
 // --- Scale tests (task-311 step-5) ---

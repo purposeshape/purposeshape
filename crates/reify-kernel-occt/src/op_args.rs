@@ -110,6 +110,74 @@ fn is_positive_finite(v: f64) -> bool {
     v.is_finite() && v > 0.0
 }
 
+/// `values` as a validation message prints them: one value bare (`NaN`),
+/// several as `[a, b, c]`, each by `f64` Display.
+fn render(values: &[f64]) -> String {
+    match values {
+        [one] => one.to_string(),
+        many => format!(
+            "[{}]",
+            many.iter()
+                .map(f64::to_string)
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+    }
+}
+
+/// Validate that every one of `values` is finite (not NaN, not ±Inf).
+///
+/// Returns `OperationFailed("{label} must be finite: {values}")` otherwise.
+/// `label` is `"{op} {field}"` (e.g. `"translate offset"`).
+pub(crate) fn validate_finite(values: &[f64], label: &str) -> Result<(), GeometryError> {
+    if !values.iter().all(|v| v.is_finite()) {
+        return Err(GeometryError::OperationFailed(format!(
+            "{label} must be finite: {}",
+            render(values)
+        )));
+    }
+    Ok(())
+}
+
+/// Validate an axis, direction or plane normal: every component finite
+/// ([`validate_finite`]), then not zero-length ([`RUST_AXIS_MAG_SQ_MIN`]):
+/// `OperationFailed("{label} must not be zero-length: {axis}")`.
+pub(crate) fn validate_axis(axis: [f64; 3], label: &str) -> Result<(), GeometryError> {
+    validate_finite(&axis, label)?;
+    let mag_sq = axis[0] * axis[0] + axis[1] * axis[1] + axis[2] * axis[2];
+    if mag_sq < RUST_AXIS_MAG_SQ_MIN {
+        return Err(GeometryError::OperationFailed(format!(
+            "{label} must not be zero-length: {}",
+            render(&axis)
+        )));
+    }
+    Ok(())
+}
+
+/// Validate that `value` is finite and `>= 0`:
+/// `OperationFailed("{label} must be finite and non-negative: {value}")`.
+pub(crate) fn validate_non_negative_finite(value: f64, label: &str) -> Result<(), GeometryError> {
+    if !(value.is_finite() && value >= 0.0) {
+        return Err(GeometryError::OperationFailed(format!(
+            "{label} must be finite and non-negative: {}",
+            render(&[value])
+        )));
+    }
+    Ok(())
+}
+
+/// Validate that every one of `values` is finite and non-zero:
+/// `OperationFailed("{label} must be finite and non-zero: {values}")`.
+pub(crate) fn validate_non_zero_finite(values: &[f64], label: &str) -> Result<(), GeometryError> {
+    if !values.iter().all(|v| v.is_finite() && *v != 0.0) {
+        return Err(GeometryError::OperationFailed(format!(
+            "{label} must be finite and non-zero: {}",
+            render(values)
+        )));
+    }
+    Ok(())
+}
+
 /// Validate an extrude distance: finite, then non-zero. `op_label` names the
 /// op in the message (`"extrude"`, `"extrude_symmetric"`).
 pub(crate) fn validate_extrude_distance(
@@ -129,22 +197,11 @@ pub(crate) fn validate_extrude_distance(
     Ok(())
 }
 
-/// Validate a datum plane's normal: every component finite, then not
-/// zero-length ([`RUST_AXIS_MAG_SQ_MIN`]). `op_label` names the op in the
-/// message (`"mirror"`, `"draft"`).
+/// Validate a datum plane's normal through [`validate_axis`]: every component
+/// finite, then not zero-length. `op_label` names the op in the message
+/// (`"mirror"`, `"draft"`).
 pub(crate) fn validate_plane_normal(normal: [f64; 3], op_label: &str) -> Result<(), GeometryError> {
-    if !normal.iter().all(|c| c.is_finite()) {
-        return Err(GeometryError::OperationFailed(format!(
-            "{op_label} plane normal must be a finite non-zero vector"
-        )));
-    }
-    let mag_sq = normal[0] * normal[0] + normal[1] * normal[1] + normal[2] * normal[2];
-    if mag_sq < RUST_AXIS_MAG_SQ_MIN {
-        return Err(GeometryError::OperationFailed(format!(
-            "{op_label} plane normal must not be zero-length"
-        )));
-    }
-    Ok(())
+    validate_axis(normal, &format!("{op_label} plane normal"))
 }
 
 /// Validate revolve parameters, in order: origin finite, axis finite, angle
@@ -160,38 +217,16 @@ pub(crate) fn validate_revolve_params(
     axis_dir: [f64; 3],
     angle_rad: f64,
 ) -> Result<(), GeometryError> {
-    if !axis_origin.iter().all(|c| c.is_finite()) {
-        return Err(GeometryError::OperationFailed(format!(
-            "revolve axis_origin must be finite: [{}, {}, {}]",
-            axis_origin[0], axis_origin[1], axis_origin[2]
-        )));
-    }
-    if !axis_dir.iter().all(|c| c.is_finite()) {
-        return Err(GeometryError::OperationFailed(format!(
-            "revolve axis_dir must be finite: [{}, {}, {}]",
-            axis_dir[0], axis_dir[1], axis_dir[2]
-        )));
-    }
-    if !angle_rad.is_finite() {
-        return Err(GeometryError::OperationFailed(format!(
-            "revolve angle must be finite: {}",
-            angle_rad
-        )));
-    }
+    validate_finite(&axis_origin, "revolve axis_origin")?;
+    validate_finite(&axis_dir, "revolve axis_dir")?;
+    validate_finite(&[angle_rad], "revolve angle")?;
     if angle_rad.abs() < RUST_ANGLE_ABS_MIN {
         return Err(GeometryError::OperationFailed(format!(
             "revolve angle must not be zero, got {}",
             angle_rad
         )));
     }
-    let mag_sq = axis_dir[0].powi(2) + axis_dir[1].powi(2) + axis_dir[2].powi(2);
-    if mag_sq < RUST_AXIS_MAG_SQ_MIN {
-        return Err(GeometryError::OperationFailed(format!(
-            "revolve axis_dir must not be zero-length: [{}, {}, {}]",
-            axis_dir[0], axis_dir[1], axis_dir[2]
-        )));
-    }
-    Ok(())
+    validate_axis(axis_dir, "revolve axis_dir")
 }
 
 /// Validate that a loft has at least two profile sections.
