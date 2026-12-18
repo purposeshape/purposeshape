@@ -24,7 +24,13 @@ assert "the record checker refuses drift and bad records on fixture trees" \
 assert "the gate finds each skill's record and fails the records a change reaches, on fixture trees" \
     python3 "$SCRIPT_DIR/test_skill_coverage_records.py" GateOverAFixtureSkillsTree
 
+assert "a record a change to which selects no test matching the gate fails, on fixture trees" \
+    python3 "$SCRIPT_DIR/test_skill_coverage_records.py" SelectionOverAFixtureSkillsTree
+
 assert "every file each .claude/skills/*/coverage.toml lists has its recorded blob" \
     python3 "$SCRIPT_DIR/test_skill_coverage_records.py" CoveredCodeMatchesItsRecord
+
+assert "a change to each .claude/skills/*/coverage.toml selects this gate at task tier" \
+    python3 "$SCRIPT_DIR/test_skill_coverage_records.py" EveryRecordSelectsTheGate
 
 test_summary

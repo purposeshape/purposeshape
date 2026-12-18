@@ -57,6 +57,7 @@ tests/infra/test_flake_density_report.py    tests/infra/test_flake_density_repor
 # Task 10282: the helper-mint guard's assertions live in its .py; a .py-only diff selects the wrapper.
 tests/infra/test_no_shared_tmp_python_helpers.py    tests/infra/test_no_shared_tmp_python_helpers.sh
 # Tasks 11058, 11504: an edit to a skill's coverage record or to the record gate's .py selects the gate.
+# A new skill's coverage.toml takes a row here: the gate's EveryRecordSelectsTheGate fails a record without one.
 tests/infra/test_skill_coverage_records.py    tests/infra/test_skill_coverage_records.sh
 .claude/skills/eval-core-store-validity/coverage.toml    tests/infra/test_skill_coverage_records.sh
 .claude/skills/eval-core-released-once/coverage.toml    tests/infra/test_skill_coverage_records.sh

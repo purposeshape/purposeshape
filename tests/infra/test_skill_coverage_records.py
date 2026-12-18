@@ -5,10 +5,13 @@ formal-verification skill's check covers changes without the skill's coverage
 record being re-confirmed.
 
 The gate checks every record RECORD_GLOB finds, `.claude/skills/*/coverage.toml`:
-a skill's coverage record is gated by being there, with no list to add it to.
-A record anywhere else (nested under a skill, or above the skills) is not
-found. A tree where the glob finds no record at all fails, so a wrong root or
-glob cannot pass vacuously.
+at merge tier a skill's coverage record is gated by being there, with no list to
+add it to. A record anywhere else (nested under a skill, or above the skills) is
+not found. A tree where the glob finds no record at all fails, so a wrong root
+or glob cannot pass vacuously. At task tier the gate runs only when the planner
+selects it, which for a record is its exact-path row in
+scripts/verify-pipeline-infra-tests.txt; a record a change to which selects no
+test matching the wrapper fails too, naming the row to add.
 
 A coverage record is a TOML file beside its skill: one [[file]] table per
 covered file, with `path` (repo-root-relative), `blob` (the file's
@@ -19,14 +22,56 @@ drifted file, how to read the change, and the SKILL.md beside the record. A
 record that is refused (missing, not TOML, or breaking an invariant) fails on
 its own, and the other records are still checked.
 
-Three classes, which the wrapper runs each as an assert of its own:
+RE-CONFIRMING A RECORD. These are the steps every skill shares. Each SKILL.md's
+"Re-confirming the record" gives what is its own: which check step 3 runs and
+what a pass must show, what step 4 reads beyond the `what`, how step 5
+re-applies its variants, which lines step 8 quotes, and what the check costs.
+1. Commit the code change first, so that a scratch variant can be dropped with
+   `git checkout -- <file>`.
+2. Run this gate, `bash tests/infra/test_skill_coverage_records.sh`, to list
+   the drifted files, each record that lists one, and the command that shows
+   each file's diff. A file can be in several skills' records: follow every
+   skill the gate names, each through all of these steps.
+3. Run the skill's check and see it pass as its SKILL.md says.
+4. Read each drifted file's diff against its `what`. Re-point an entry where
+   covered code moved, was renamed or was split, and add an entry for a new
+   file the covered code now lives in.
+5. For each rule whose code changed, re-apply its variants from the skill's
+   "Shown to fail" as scratch changes, run the check, see each fail as its row
+   says, and drop the change. For a new rule, do as the skill's "When a change
+   is intended" says.
+6. Update the `what` of anything that changed. An edit that touches nothing a
+   `what` names still needs step 3 and the reading stated.
+7. Set each blob to the id the gate reports, in the same change.
+8. Put the evidence in that commit's message: the check's lines the skill
+   names, each variant applied and what caught it, and what the reading found.
+Updating the ids without doing this defeats the gate. A reviewer should ask for
+that evidence in the commit message and treat its absence as a reason to
+request changes. Two tasks that edit the same listed file conflict on its blob,
+and the later one re-confirms on the merged tree. A change to a record alone
+lands through the merge queue on a task branch, since the gate runs in the
+merge tier.
+
+WHAT THE GATE DOES NOT DO. It shows drift, not that the confirmation was done.
+It does not run a skill's check or re-apply its variants, which would cost a
+rebuild and the check (each SKILL.md gives its cost) on every merge that touches
+covered code; every task on a covered file grows by the re-confirmation
+instead, and that is the intended cost. At task tier the gate is selected only
+when a record or the gate itself changes; selecting it for an edit to a listed
+file is #11079.
+
+Five classes, which the wrapper runs each as an assert of its own:
 - RecordAgainstAFixtureTree drives the checker of one record on private temp
   trees, so the gate is shown not to pass vacuously;
 - GateOverAFixtureSkillsTree drives discovery and gate_failures on a temp tree
   of skills, so a change is shown to fail each record that lists it, naming
   its skill;
+- SelectionOverAFixtureSkillsTree drives selection_failures on a temp tree of
+  skills and its own map, so a record with no row is shown to fail;
 - CoveredCodeMatchesItsRecord is the gate: every discovered record against
-  this checkout.
+  this checkout;
+- EveryRecordSelectsTheGate: a change to each discovered record selects the
+  gate at task tier, by this checkout's map.
 
 WHAT RUNS THIS: run_all.sh discovers `test_*.sh` only, so the discovered member
 is the thin wrapper tests/infra/test_skill_coverage_records.sh.
@@ -35,17 +80,26 @@ is the thin wrapper tests/infra/test_skill_coverage_records.sh.
 import os
 import re
 import subprocess
+import sys
 import tempfile
 import tomllib
 import unittest
 from dataclasses import dataclass
+from fnmatch import fnmatchcase
 from pathlib import Path, PurePosixPath
 from typing import NoReturn
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
+# The planner's own map reader, so the selection check asks what task tier selects.
+sys.path.insert(0, str(REPO_ROOT / "scripts"))
+from reify_verify.selection import INFRA_MAP, _mapped_globs  # noqa: E402  (after the sys.path insert)
+
 # Where a skill's coverage record lives; every record found here is gated.
 RECORD_GLOB = ".claude/skills/*/coverage.toml"
+
+# The discovered member a change to a record must select at task tier.
+WRAPPER = "tests/infra/test_skill_coverage_records.sh"
 
 
 # ── The checker ─────────────────────────────────────────────────────────────
@@ -191,7 +245,8 @@ def report(record_path: Path, drifts) -> str:
             lines.append(f"  {drift.path}: recorded {drift.recorded}, now {drift.current}")
             lines.append(f"    read: git cat-file -p {drift.recorded} | diff -u - {drift.path}")
     lines += [
-        f'Re-confirm the record as "Re-confirming the record" in {skill} says,',
+        f'Re-confirm the record as "Re-confirming the record" in {skill} says',
+        f"(the steps every skill shares are in the docstring of {_shown(Path(__file__))}),",
         "then set each blob to its current id in the same change.",
         "Updating the ids without re-confirming defeats this gate.",
     ]
@@ -203,6 +258,14 @@ def coverage_records(root: Path) -> tuple[Path, ...]:
     return tuple(sorted(root.glob(RECORD_GLOB)))
 
 
+def _no_record(root: Path) -> tuple[str]:
+    """The one failure of a tree with no record: a check there checks nothing."""
+    return (
+        f"no coverage record matches {RECORD_GLOB} under {root}: "
+        "the gate then gates nothing",
+    )
+
+
 def gate_failures(root: Path) -> tuple[str, ...]:
     """One text per record under `root` that fails, in coverage_records order.
 
@@ -212,10 +275,7 @@ def gate_failures(root: Path) -> tuple[str, ...]:
     """
     records = coverage_records(root)
     if not records:
-        return (
-            f"no coverage record matches {RECORD_GLOB} under {root}: "
-            "the gate then gates nothing",
-        )
+        return _no_record(root)
     failures = []
     for record_path in records:
         try:
@@ -229,6 +289,32 @@ def gate_failures(root: Path) -> tuple[str, ...]:
     return tuple(failures)
 
 
+def selection_failures(root: Path) -> tuple[str, ...]:
+    """One text per record under `root` a change to which alone selects no test
+    matching WRAPPER at task tier, by the map under `root`, in coverage_records
+    order. A tree with no record at all is one failure, as for gate_failures.
+    """
+    records = coverage_records(root)
+    if not records:
+        return _no_record(root)
+    failures = []
+    for record_path in records:
+        rel = record_path.relative_to(root).as_posix()
+        globs, warnings = _mapped_globs((rel,), root)
+        if not any(fnmatchcase(WRAPPER, glob) for glob in globs):
+            failures.append(
+                "\n".join(
+                    [
+                        f"{rel}: a change to this record alone selects no test matching "
+                        f"{WRAPPER} at task tier.",
+                        f"Add the row `{rel}    {WRAPPER}` to {INFRA_MAP.path}.",
+                        *warnings,
+                    ]
+                )
+            )
+    return tuple(failures)
+
+
 # ── The gate ────────────────────────────────────────────────────────────────
 
 
@@ -237,6 +323,15 @@ class CoveredCodeMatchesItsRecord(unittest.TestCase):
 
     def test_every_listed_file_has_its_recorded_blob(self):
         failures = gate_failures(REPO_ROOT)
+        if failures:
+            self.fail("\n\n".join(failures))
+
+
+class EveryRecordSelectsTheGate(unittest.TestCase):
+    """A change to each discovered record selects the gate at task tier."""
+
+    def test_each_record_has_a_map_row_that_selects_the_gate(self):
+        failures = selection_failures(REPO_ROOT)
         if failures:
             self.fail("\n\n".join(failures))
 
@@ -261,6 +356,22 @@ def _entry(path, blob, what="what the check describes of it"):
     return f"[[file]]\npath = '{path}'\nblob = '{blob}'\nwhat = '''{what}'''\n"
 
 
+def _write_tree(test, files):
+    """A temp root holding `files` (path -> text), removed after `test`."""
+    tmp = tempfile.TemporaryDirectory()
+    test.addCleanup(tmp.cleanup)
+    root = Path(tmp.name)
+    for rel, text in files.items():
+        (root / rel).parent.mkdir(parents=True, exist_ok=True)
+        (root / rel).write_text(text)
+    return root
+
+
+def _edit_by_one_character(root, rel):
+    with open(root / rel, "a") as f:
+        f.write("x")
+
+
 class RecordAgainstAFixtureTree(unittest.TestCase):
     """load_record, drifted and report on a small tree written by each test."""
 
@@ -271,12 +382,7 @@ class RecordAgainstAFixtureTree(unittest.TestCase):
     }
 
     def setUp(self):
-        tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
-        self.root = Path(tmp.name)
-        for rel, text in self.FILES.items():
-            (self.root / rel).parent.mkdir(parents=True, exist_ok=True)
-            (self.root / rel).write_text(text)
+        self.root = _write_tree(self, self.FILES)
         self.record_path = self.root / "fixture-skill" / "coverage.toml"
         self.record_path.parent.mkdir()
         self.ids = {rel: _git_blob(self.root, rel) for rel in self.FILES}
@@ -291,15 +397,11 @@ class RecordAgainstAFixtureTree(unittest.TestCase):
     def drifts(self):
         return drifted(self.root, load_record(self.record_path))
 
-    def edit_by_one_character(self, rel):
-        with open(self.root / rel, "a") as f:
-            f.write("x")
-
     def test_a_record_that_agrees_with_its_tree_shows_no_drift(self):
         self.assertEqual(self.drifts(), ())
 
     def test_a_one_character_edit_is_drift_of_that_file_alone(self):
-        self.edit_by_one_character("src/beta.rs")
+        _edit_by_one_character(self.root, "src/beta.rs")
         new_id = _git_blob(self.root, "src/beta.rs")
         self.assertNotEqual(new_id, self.ids["src/beta.rs"])
 
@@ -311,7 +413,7 @@ class RecordAgainstAFixtureTree(unittest.TestCase):
         self.assertEqual(drifts[0].current, new_id)
 
     def test_setting_the_drifted_file_s_blob_to_its_new_id_clears_the_drift(self):
-        self.edit_by_one_character("src/beta.rs")
+        _edit_by_one_character(self.root, "src/beta.rs")
         self.assertEqual(len(self.drifts()), 1)
 
         self.write_record({**self.ids, "src/beta.rs": _git_blob(self.root, "src/beta.rs")})
@@ -339,7 +441,7 @@ class RecordAgainstAFixtureTree(unittest.TestCase):
         self.assertIsNone(drifts[0].current)
 
     def test_the_report_names_the_record_and_each_drifted_file_with_both_ids(self):
-        self.edit_by_one_character("src/alpha.rs")
+        _edit_by_one_character(self.root, "src/alpha.rs")
         (self.root / "src/gamma/delta.rs").unlink()
         drifts = self.drifts()
         self.assertEqual(len(drifts), 2, drifts)
@@ -422,12 +524,7 @@ class GateOverAFixtureSkillsTree(unittest.TestCase):
     DECOYS = (".claude/skills/one/notes/coverage.toml", ".claude/coverage.toml")
 
     def setUp(self):
-        tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
-        self.root = Path(tmp.name)
-        for rel, text in self.FILES.items():
-            (self.root / rel).parent.mkdir(parents=True, exist_ok=True)
-            (self.root / rel).write_text(text)
+        self.root = _write_tree(self, self.FILES)
         for skill in ("one", "two", "three"):
             (self.root / ".claude/skills" / skill).mkdir(parents=True)
             (self.root / ".claude/skills" / skill / "SKILL.md").write_text(f"# {skill}\n")
@@ -447,10 +544,6 @@ class GateOverAFixtureSkillsTree(unittest.TestCase):
             + "\n".join(_entry(rel, ids[rel]) for rel in self.LISTS[skill])
         )
 
-    def edit_by_one_character(self, rel):
-        with open(self.root / rel, "a") as f:
-            f.write("x")
-
     def test_it_finds_each_skill_s_record_and_no_decoy(self):
         self.assertEqual(coverage_records(self.root), (self.record("one"), self.record("two")))
 
@@ -458,7 +551,7 @@ class GateOverAFixtureSkillsTree(unittest.TestCase):
         self.assertEqual(gate_failures(self.root), ())
 
     def test_a_change_fails_the_record_that_lists_it_naming_its_skill(self):
-        self.edit_by_one_character("src/beta.rs")
+        _edit_by_one_character(self.root, "src/beta.rs")
 
         failures = gate_failures(self.root)
 
@@ -473,7 +566,7 @@ class GateOverAFixtureSkillsTree(unittest.TestCase):
         self.assertEqual(gate_failures(self.root), ())
 
     def test_a_change_to_a_shared_file_fails_every_record_that_lists_it(self):
-        self.edit_by_one_character("src/shared.rs")
+        _edit_by_one_character(self.root, "src/shared.rs")
 
         failures = gate_failures(self.root)
 
@@ -486,7 +579,7 @@ class GateOverAFixtureSkillsTree(unittest.TestCase):
 
     def test_a_refused_record_does_not_hide_another_record_s_drift(self):
         self.record("one").write_text("[[file]\npath = 'src/alpha.rs'\n")
-        self.edit_by_one_character("src/beta.rs")
+        _edit_by_one_character(self.root, "src/beta.rs")
 
         failures = gate_failures(self.root)
 
@@ -502,6 +595,72 @@ class GateOverAFixtureSkillsTree(unittest.TestCase):
             self.record(skill).unlink()
 
         failures = gate_failures(self.root)
+
+        self.assertEqual(len(failures), 1, failures)
+        self.assertIn(RECORD_GLOB, failures[0])
+
+
+class SelectionOverAFixtureSkillsTree(unittest.TestCase):
+    """selection_failures on a tree of two skills' records and its own map.
+
+    The records' content is not read: selection is by the record's path. Each
+    test that needs a map writes scripts/verify-pipeline-infra-tests.txt under
+    the temp root, the one the planner's reader reads there.
+    """
+
+    RECORDS = (".claude/skills/one/coverage.toml", ".claude/skills/two/coverage.toml")
+
+    def setUp(self):
+        self.root = _write_tree(self, {rel: "# a fixture record\n" for rel in self.RECORDS})
+
+    def write_map(self, *rows):
+        (self.root / INFRA_MAP.path).parent.mkdir(parents=True, exist_ok=True)
+        (self.root / INFRA_MAP.path).write_text(
+            "# a fixture map\n" + "".join(f"{artifact}    {glob}\n" for artifact, glob in rows)
+        )
+
+    def test_a_row_for_each_record_fails_nothing(self):
+        self.write_map(*((rel, WRAPPER) for rel in self.RECORDS))
+        self.assertEqual(selection_failures(self.root), ())
+
+    def test_a_record_with_no_row_fails_naming_the_row_to_add(self):
+        one, two = self.RECORDS
+        self.write_map((one, WRAPPER))
+
+        failures = selection_failures(self.root)
+
+        self.assertEqual(len(failures), 1, failures)
+        self.assertIn(f"`{two}    {WRAPPER}`", failures[0])
+        self.assertIn(INFRA_MAP.path, failures[0])
+        self.assertNotIn(one, failures[0])
+
+    def test_a_row_that_selects_another_test_fails(self):
+        one, two = self.RECORDS
+        self.write_map((one, "tests/infra/test_something_else.sh"), (two, WRAPPER))
+
+        failures = selection_failures(self.root)
+
+        self.assertEqual(len(failures), 1, failures)
+        self.assertIn(one, failures[0])
+
+    def test_a_row_whose_glob_matches_the_wrapper_counts(self):
+        self.write_map(*((rel, "tests/infra/test_skill_*.sh") for rel in self.RECORDS))
+        self.assertEqual(selection_failures(self.root), ())
+
+    def test_a_tree_with_no_map_fails_each_record(self):
+        failures = selection_failures(self.root)
+
+        self.assertEqual(len(failures), 2, failures)
+        for failure, rel in zip(failures, self.RECORDS):
+            with self.subTest(record=rel):
+                self.assertIn(rel, failure)
+
+    def test_a_tree_with_no_record_is_a_failure_not_a_pass(self):
+        for rel in self.RECORDS:
+            (self.root / rel).unlink()
+        self.write_map(*((rel, WRAPPER) for rel in self.RECORDS))
+
+        failures = selection_failures(self.root)
 
         self.assertEqual(len(failures), 1, failures)
         self.assertIn(RECORD_GLOB, failures[0])
