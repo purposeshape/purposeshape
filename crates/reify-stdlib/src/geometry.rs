@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use reify_core::DimensionVector;
 use reify_ir::arg_acceptance::{Acceptance, ArgRejection, accept_arg, length_spec};
 use reify_ir::direction_decode::decode_direction;
-use reify_ir::{UnitVec3, Value, quaternion_is_finite};
+use reify_ir::{DirectionFault, UnitVec3, Value, quaternion_is_finite};
 
 use crate::helpers::tensor_components_f64;
 use crate::matrix::{mat3_det, matrix_components_f64};
@@ -1507,25 +1507,13 @@ fn cross3(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
     ]
 }
 
-/// Mint a datum direction or normal: the one path every construction datum in
-/// this module takes to a `Value::Direction`. `None` for a degenerate or
-/// non-finite vector, which each caller maps to the family's `Value::Undef`.
+/// Mint a datum direction or normal for the constructors that read it from an
+/// operand (`make_plane`, `make_axis`). `None` for a degenerate or non-finite
+/// vector, which each caller maps to the family's `Value::Undef`. The datum
+/// constructors that DERIVE a direction from their operands take it from their
+/// classifier instead (see [`derived_direction`]).
 fn direction_value(v: [f64; 3]) -> Option<Value> {
     UnitVec3::from_vector(v).ok().map(Value::Direction)
-}
-
-/// Normalize a 3-vector to unit length; `None` for a zero-length or non-finite vector.
-fn normalize3(a: [f64; 3]) -> Option<[f64; 3]> {
-    let norm = (a[0] * a[0] + a[1] * a[1] + a[2] * a[2]).sqrt();
-    if !norm.is_finite() || norm == 0.0 {
-        return None;
-    }
-    let r = [a[0] / norm, a[1] / norm, a[2] / norm];
-    if r.iter().all(|v| v.is_finite()) {
-        Some(r)
-    } else {
-        None
-    }
 }
 
 /// Wrap an SI value in the appropriate numeric `Value` for `dim` (`Real` when
@@ -1586,19 +1574,19 @@ fn decode_plane(v: &Value) -> Option<([f64; 3], DimensionVector, UnitVec3)> {
 /// fault is a malformed normal.
 ///
 /// The same vocabulary serves [`classify_transform_operand`] (RULING
-/// #6089), whose one diagnosable fault is likewise a non-LENGTH displacement
-/// operand.
+/// #6089), whose one diagnosable fault is a non-LENGTH displacement operand.
+///
+/// Two faults speak: `NotLength` and `Degenerate`. `Shape` stays silent.
 enum DatumFault {
     /// Every SHAPE / CONSISTENCY cause: wrong arity, the wrong `Value` variant,
     /// a component count other than three, a non-numeric or non-finite
     /// component, MIXED component dimensions, or a plane whose NORMAL cannot be
-    /// decoded. A shape failure is never blamed on a dimension, so [`diagnose`]
-    /// stays SILENT for all of it — matching the `transform3` / `bbox`
-    /// convention. Carries no parameter name because none of these causes
-    /// belongs to one argument.
+    /// decoded. A shape failure is never blamed on a dimension or on a
+    /// degeneracy, so [`diagnose`] stays SILENT for all of it — matching the
+    /// `transform3` / `bbox` convention. Carries no parameter name because none
+    /// of these causes belongs to one argument.
     Shape,
-    /// A POSITION operand is well-formed and its dimension is not LENGTH. The
-    /// ONE fault this family diagnoses.
+    /// A POSITION operand is well-formed and its dimension is not LENGTH.
     NotLength {
         /// The offending parameter as the author wrote it, taken from the
         /// datum-constructor signature block in `reify-compiler/src/units.rs`
@@ -1607,6 +1595,20 @@ enum DatumFault {
         /// Minted by the shared owner, so the wording is never re-rendered here
         /// (Contract C1 invariant (i)).
         rejection: ArgRejection,
+    },
+    /// Every operand is well-formed and LENGTH, but the direction the builtin
+    /// derives from them has no unit direction: collinear or coincident
+    /// points, antiparallel normals, or x ∥ z. Judged only AFTER every
+    /// operand's dimension, so a call that is both bare and degenerate is
+    /// blamed on its dimension.
+    Degenerate {
+        /// Names the operands, in the author's parameter names, whose
+        /// arrangement leaves no direction (e.g. "a and b are coincident").
+        cause: &'static str,
+        /// Why [`UnitVec3::from_vector`] refused the derived vector. Its
+        /// `Display` supplies the magnitude and floor wording, so no
+        /// degeneracy text is rendered here.
+        fault: DirectionFault,
     },
 }
 
@@ -1690,16 +1692,24 @@ fn classify_datum_delta(arg_name: &'static str, v: &Value) -> Result<f64, DatumF
 /// A decoded plane: its origin components and its unit normal.
 type PlaneParts = ([f64; 3], UnitVec3);
 
-/// Three decoded `Point3<Length>` positions, in argument order — what
-/// [`classify_plane_through_args`] yields.
-type PointTriple = ([f64; 3], [f64; 3], [f64; 3]);
+/// A decoded `midplane`: both origins' components, then the bisector's unit
+/// normal — what [`classify_midplane_args`] yields.
+type MidplaneParts = ([f64; 3], [f64; 3], UnitVec3);
 
-/// A decoded frame specification: the origin's components, then the x and z
-/// direction components — what [`classify_frame_at_args`] yields. The same
-/// SHAPE as [`PointTriple`] and a deliberately different NAME: only the first
-/// member is a gated position, and the other two are unit vectors that carry no
-/// dimension (decision D3).
-type FrameParts = ([f64; 3], [f64; 3], [f64; 3]);
+/// A decoded frame specification: its unit y axis (ẑ × x̂) and its unit z axis
+/// — what [`classify_frame_at_args`] yields. The origin is gated but not
+/// returned: the eval clones the accepted operand verbatim.
+type FrameAxes = (UnitVec3, UnitVec3);
+
+/// The unit direction a datum constructor derives from its accepted operands,
+/// or the `Degenerate` fault naming `cause` when it has none.
+///
+/// Every classifier calls it AFTER its per-operand decode, so guard order
+/// blames a dimension before a degeneracy. [`UnitVec3::from_vector`] is the one
+/// degeneracy judgement: the floor every datum direction uses.
+fn derived_direction(v: [f64; 3], cause: &'static str) -> Result<UnitVec3, DatumFault> {
+    UnitVec3::from_vector(v).map_err(|fault| DatumFault::Degenerate { cause, fault })
+}
 
 /// Decode `midplane(a, b)`'s two planes, or say why they cannot be decoded.
 ///
@@ -1709,37 +1719,53 @@ type FrameParts = ([f64; 3], [f64; 3], [f64; 3]);
 /// rather than a convention restated at each reader: `a` is classified before
 /// `b`, and a both-wrong call therefore names `a` deterministically at both
 /// readers (the [`diagnose_bbox_corners`] `min`-before-`max` precedent).
-fn classify_midplane_args(args: &[Value]) -> Result<(PlaneParts, PlaneParts), DatumFault> {
+///
+/// After both planes decode, the bisector's normal `na + nb` is derived here
+/// too, so antiparallel normals are this classifier's `Degenerate` fault.
+fn classify_midplane_args(args: &[Value]) -> Result<MidplaneParts, DatumFault> {
     if args.len() != 2 {
         return Err(DatumFault::Shape);
     }
-    let a = classify_datum_plane("a", &args[0])?;
-    let b = classify_datum_plane("b", &args[1])?;
-    Ok((a, b))
+    let (oa, na) = classify_datum_plane("a", &args[0])?;
+    let (ob, nb) = classify_datum_plane("b", &args[1])?;
+    let ([ax, ay, az], [bx, by, bz]) = (na.components(), nb.components());
+    let normal = derived_direction(
+        [ax + bx, ay + by, az + bz],
+        "the normals of a and b are antiparallel",
+    )?;
+    Ok((oa, ob, normal))
 }
 
-/// Decode `axis_through(a, b)`'s two points. See [`classify_midplane_args`] for
-/// the shared-classifier and guard-order rationale.
-fn classify_axis_through_args(args: &[Value]) -> Result<([f64; 3], [f64; 3]), DatumFault> {
+/// Decode `axis_through(a, b)`'s two points and derive the axis direction
+/// `b - a`; coincident points are the `Degenerate` fault. See
+/// [`classify_midplane_args`] for the shared-classifier and guard-order
+/// rationale.
+fn classify_axis_through_args(args: &[Value]) -> Result<UnitVec3, DatumFault> {
     if args.len() != 2 {
         return Err(DatumFault::Shape);
     }
     let a = classify_datum_point("a", &args[0])?;
     let b = classify_datum_point("b", &args[1])?;
-    Ok((a, b))
+    derived_direction(
+        [b[0] - a[0], b[1] - a[1], b[2] - a[2]],
+        "a and b are coincident",
+    )
 }
 
-/// Decode `plane_through(a, b, c)`'s three points. See
+/// Decode `plane_through(a, b, c)`'s three points and derive the plane normal
+/// `(b - a) × (c - a)`; collinear points are the `Degenerate` fault. See
 /// [`classify_midplane_args`] for the shared-classifier and guard-order
 /// rationale.
-fn classify_plane_through_args(args: &[Value]) -> Result<PointTriple, DatumFault> {
+fn classify_plane_through_args(args: &[Value]) -> Result<UnitVec3, DatumFault> {
     if args.len() != 3 {
         return Err(DatumFault::Shape);
     }
     let a = classify_datum_point("a", &args[0])?;
     let b = classify_datum_point("b", &args[1])?;
     let c = classify_datum_point("c", &args[2])?;
-    Ok((a, b, c))
+    let u = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+    let v = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
+    derived_direction(cross3(u, v), "a, b and c are collinear")
 }
 
 /// Decode the arity-2 `offset(p, delta)`. See [`classify_midplane_args`] for the
@@ -1768,18 +1794,18 @@ fn classify_offset_plane_args(args: &[Value]) -> Result<(PlaneParts, f64), Datum
 /// and are decoded for SHAPE alone, because a unit vector legitimately has bare
 /// components (decision D3). See [`classify_midplane_args`] for the rest of the
 /// rationale.
-fn classify_frame_at_args(args: &[Value]) -> Result<FrameParts, DatumFault> {
+///
+/// After all three decode, the frame's y axis `ẑ × x̂` is derived here, so
+/// x ∥ z is this classifier's `Degenerate` fault.
+fn classify_frame_at_args(args: &[Value]) -> Result<FrameAxes, DatumFault> {
     if args.len() != 3 {
         return Err(DatumFault::Shape);
     }
-    let o = classify_datum_point("o", &args[0])?;
-    let x = decode_direction(&args[1])
-        .map_err(|_| DatumFault::Shape)?
-        .components();
-    let z = decode_direction(&args[2])
-        .map_err(|_| DatumFault::Shape)?
-        .components();
-    Ok((o, x, z))
+    classify_datum_point("o", &args[0])?;
+    let x = decode_direction(&args[1]).map_err(|_| DatumFault::Shape)?;
+    let z = decode_direction(&args[2]).map_err(|_| DatumFault::Shape)?;
+    let y = derived_direction(cross3(z.components(), x.components()), "x is parallel to z")?;
+    Ok((y, z))
 }
 
 /// Decode the one `Transform` operand of `affine_from_transform(t)` and
@@ -1847,18 +1873,16 @@ fn classify_transform_operand_args(
 /// duplicated predicate one line away.
 ///
 /// The verdict is reached through [`classify_midplane_args`], the SAME predicate
-/// [`diagnose`]'s `midplane` arm reads; the degeneracy guard is ordered AFTER
-/// it, so a bare-origin call is attributed to its dimension rather than to a
-/// degeneracy. The two input NORMALS are `Value::Direction`s, dimensionless by
-/// type (decision D3); the bisector's normal is a `Value::Direction` minted by
-/// [`direction_value`], and its origin is minted at LENGTH because both inputs
-/// now are.
+/// [`diagnose`]'s `midplane` arm reads, and that classifier also derives the
+/// bisector's normal. Its degeneracy guard is ordered AFTER the origin gate,
+/// so a bare-origin call is attributed to its dimension rather than to a
+/// degeneracy, and [`diagnose`] reports the antiparallel case as the coded
+/// `E_DegenerateDirection` error. The two input NORMALS are
+/// `Value::Direction`s, dimensionless by type (decision D3); the bisector's
+/// normal is the classifier's `Value::Direction`, and its origin is minted at
+/// LENGTH because both inputs now are.
 fn eval_midplane(args: &[Value]) -> Value {
-    let Ok(((oa, na), (ob, nb))) = classify_midplane_args(args) else {
-        return Value::Undef;
-    };
-    let ([ax, ay, az], [bx, by, bz]) = (na.components(), nb.components());
-    let Some(normal) = direction_value([ax + bx, ay + by, az + bz]) else {
+    let Ok((oa, ob, normal)) = classify_midplane_args(args) else {
         return Value::Undef;
     };
     let mid = [
@@ -1868,7 +1892,7 @@ fn eval_midplane(args: &[Value]) -> Value {
     ];
     Value::Plane {
         origin: Box::new(make_point3(mid, DimensionVector::LENGTH)),
-        normal: Box::new(normal),
+        normal: Box::new(Value::Direction(normal)),
     }
 }
 
@@ -1876,24 +1900,22 @@ fn eval_midplane(args: &[Value]) -> Value {
 ///
 /// BOTH points are REQUIRED to be `Point3<Length>` — units-length η (task 6591).
 /// `Undef` if either is not LENGTH, if either cannot be decoded, or if the two
-/// are coincident. See [`eval_midplane`] for why the dimension-AGREEMENT
-/// comparison this replaces is deleted rather than kept beside it, and
-/// [`classify_axis_through_args`] for the predicate this gate and
+/// are coincident; [`diagnose`] reports the coincident case as the coded
+/// `E_DegenerateDirection` error. See [`eval_midplane`] for why the
+/// dimension-AGREEMENT comparison this replaces is deleted rather than kept
+/// beside it, and [`classify_axis_through_args`] for the predicate this gate and
 /// [`diagnose`]'s arm share.
 ///
 /// The accepted origin is cloned VERBATIM so a `Point3<Length>` round-trips
-/// byte-identically; the synthesized direction is a `Value::Direction` minted by
-/// [`direction_value`], dimensionless by type (decision D3).
+/// byte-identically; the synthesized direction is the classifier's
+/// `Value::Direction`, dimensionless by type (decision D3).
 fn eval_axis_through(args: &[Value]) -> Value {
-    let Ok((pa, pb)) = classify_axis_through_args(args) else {
-        return Value::Undef;
-    };
-    let Some(direction) = direction_value([pb[0] - pa[0], pb[1] - pa[1], pb[2] - pa[2]]) else {
+    let Ok(direction) = classify_axis_through_args(args) else {
         return Value::Undef;
     };
     Value::Axis {
         origin: Box::new(args[0].clone()),
-        direction: Box::new(direction),
+        direction: Box::new(Value::Direction(direction)),
     }
 }
 
@@ -1902,27 +1924,23 @@ fn eval_axis_through(args: &[Value]) -> Value {
 ///
 /// ALL THREE points are REQUIRED to be `Point3<Length>` — units-length η (task
 /// 6591). `Undef` if any is not LENGTH, if any cannot be decoded, or if the
-/// three are collinear. See [`eval_midplane`] for why the dimension-AGREEMENT
-/// comparison this replaces is deleted rather than kept beside it, and
-/// [`classify_plane_through_args`] for the predicate this gate and
-/// [`diagnose`]'s arm share.
+/// three are collinear; [`diagnose`] reports the collinear case as the coded
+/// `E_DegenerateDirection` error. See [`eval_midplane`] for why the
+/// dimension-AGREEMENT comparison this replaces is deleted rather than kept
+/// beside it, and [`classify_plane_through_args`] for the predicate this gate
+/// and [`diagnose`]'s arm share.
 ///
 /// The parameters are `a`/`b`/`c` — the spelling
 /// `reify-compiler/src/units.rs`'s signature block and this family's
 /// diagnostics use. The accepted origin is cloned VERBATIM; the synthesized
-/// normal is a `Value::Direction` minted by [`direction_value`] (decision D3).
+/// normal is the classifier's `Value::Direction` (decision D3).
 fn eval_plane_through(args: &[Value]) -> Value {
-    let Ok((a, b, c)) = classify_plane_through_args(args) else {
-        return Value::Undef;
-    };
-    let u = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
-    let v = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
-    let Some(normal) = direction_value(cross3(u, v)) else {
+    let Ok(normal) = classify_plane_through_args(args) else {
         return Value::Undef;
     };
     Value::Plane {
         origin: Box::new(args[0].clone()),
-        normal: Box::new(normal),
+        normal: Box::new(Value::Direction(normal)),
     }
 }
 
@@ -1965,7 +1983,8 @@ fn eval_offset_plane(args: &[Value]) -> Value {
 /// This function previously did not check the origin's dimension at all, not
 /// even for agreement, so a wholly bare `frame_at` built a bare-origin Frame at
 /// exit 0. `Undef` on bad arity / a non-LENGTH or undecodable origin /
-/// non-Direction axes / x ∥ z.
+/// non-Direction axes / x ∥ z; [`diagnose`] reports x ∥ z as the coded
+/// `E_DegenerateDirection` error.
 ///
 /// The x and z operands stay UNGATED: they arrive as `Value::Direction`, which
 /// is three plain `f64` fields with no dimension to gate, and a unit vector
@@ -1973,17 +1992,10 @@ fn eval_offset_plane(args: &[Value]) -> Value {
 /// [`classify_frame_at_args`] for the predicate this gate and [`diagnose`]'s arm
 /// share. The accepted origin is cloned VERBATIM.
 fn eval_frame_at(args: &[Value]) -> Value {
-    let Ok((_, x_in, z_in)) = classify_frame_at_args(args) else {
+    let Ok((y_hat, z_hat)) = classify_frame_at_args(args) else {
         return Value::Undef;
     };
-    let z_hat = match normalize3(z_in) {
-        Some(z) => z,
-        None => return Value::Undef,
-    };
-    let y_hat = match normalize3(cross3(z_hat, x_in)) {
-        Some(y) => y,
-        None => return Value::Undef,
-    };
+    let (y_hat, z_hat) = (y_hat.components(), z_hat.components());
     let x_hat = cross3(y_hat, z_hat);
     let Some(basis) = crate::orientation::orientation_from_basis(x_hat, y_hat, z_hat) else {
         return Value::Undef;
@@ -2509,10 +2521,17 @@ pub fn diagnose(name: &str, args: &[Value]) -> Option<reify_core::Diagnostic> {
 /// code, which is how η joins the landed dimension arms rather than opening
 /// another way to report the same fault class.
 ///
+/// `Degenerate` speaks at `Severity::Error` with the pre-existing
+/// `DegenerateDirection` code, the reason the `dir` builtin already codes
+/// (ruling A7 again). Its message embeds the `E_DegenerateDirection` mnemonic,
+/// as `dir`'s does, because the CLI does not print codes; the degeneracy
+/// wording itself is [`DirectionFault`]'s `Display`.
+///
 /// `Shape` and acceptance are both SILENT, and that silence is the
 /// no-mis-attribution guard rather than a swallowed fault: a shape failure is
-/// never blamed on a dimension, and an unresolved cell is not a wrong one
-/// (decision D10). The gate still rejects every one of them on its own grounds.
+/// never blamed on a dimension or a degeneracy, and an unresolved cell is not a
+/// wrong one (decision D10). The gate still rejects every one of them on its
+/// own grounds.
 fn datum_fault_diagnostic(name: &str, fault: Option<DatumFault>) -> Option<reify_core::Diagnostic> {
     match fault? {
         DatumFault::NotLength {
@@ -2521,6 +2540,13 @@ fn datum_fault_diagnostic(name: &str, fault: Option<DatumFault>) -> Option<reify
         } => Some(
             reify_core::Diagnostic::error(rejection.message(name, arg_name))
                 .with_code(reify_core::DiagnosticCode::DimensionedArgRejected),
+        ),
+        DatumFault::Degenerate { cause, fault } => Some(
+            reify_core::Diagnostic::error(format!(
+                "E_DegenerateDirection: {name}: {cause}, so the derived direction is \
+                 undefined: {fault}"
+            ))
+            .with_code(reify_core::DiagnosticCode::DegenerateDirection),
         ),
         DatumFault::Shape => None,
     }
