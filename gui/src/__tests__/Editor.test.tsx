@@ -986,25 +986,43 @@ describe('Editor per-file undo history (E-04)', () => {
   });
 });
 
-describe('Editor debounce timer cancellation on file switch (RC-04)', () => {
-  it('debounced updateSource does NOT fire after file switch', () => {
+// The engine keeps a file's source after a tab switch, so the outgoing file's
+// last edit must still reach it. A closed tab's buffer is discarded instead.
+describe("a tab switch sends the outgoing file's pending engine sync", () => {
+  it('flushes the outgoing file\'s updateSource at the switch, once', () => {
     const store = setupStore([file1, file2]);
     store.setActiveFile(file1.path);
     const updateSpy = vi.spyOn(bridge, 'updateSource').mockResolvedValue(undefined as any);
     render(() => <Editor store={store} />);
-    const container = screen.getByTestId('editor-container');
-    const view = getEditorView(container);
+    const view = getEditorView(screen.getByTestId('editor-container'));
 
-    // Edit file1 (triggers debounce timer)
+    // Edit file1, then switch to file2 inside the debounce window.
     view.dispatch({ changes: { from: 0, insert: '// edit\n' } });
-
-    // Immediately switch to file2 (before 300ms elapses)
     store.setActiveFile(file2.path);
 
-    // Advance timers past the debounce period
-    vi.advanceTimersByTime(EDITOR_DEBOUNCE_MS);
+    // Sent at the switch, with no timer advanced, carrying file1's last edit.
+    expect(updateSpy).toHaveBeenCalledTimes(1);
+    expect(updateSpy).toHaveBeenCalledWith(file1.path, '// edit\n' + file1.content);
 
-    // The debounced updateSource should NOT have fired for the stale edit
+    // No late duplicate when the debounce period passes, and nothing for file2.
+    vi.advanceTimersByTime(EDITOR_DEBOUNCE_MS);
+    expect(updateSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it('closing the dirty active tab sends no updateSource for it', () => {
+    const store = setupStore([file1, file2]);
+    store.setActiveFile(file1.path);
+    const updateSpy = vi.spyOn(bridge, 'updateSource').mockResolvedValue(undefined as any);
+    render(() => <Editor store={store} />);
+    const view = getEditorView(screen.getByTestId('editor-container'));
+
+    // Edit file1, then close its tab; file2 becomes active.
+    view.dispatch({ changes: { from: 0, insert: '// edit\n' } });
+    store.closeFile(file1.path);
+    expect(store.state.activeFile).toBe(file2.path);
+
+    // The closed tab's buffer is discarded, not evaluated.
+    vi.advanceTimersByTime(EDITOR_DEBOUNCE_MS);
     expect(updateSpy).not.toHaveBeenCalled();
   });
 });
@@ -1127,8 +1145,10 @@ describe('Editor integration: rapid file switch with diagnostics mid-switch', ()
     const viewB = getEditorView(container);
     expect(diagnosticCount(viewB.state)).toBe(0);
 
-    // Verify: debounced updateSource NOT called (RC-04 fix)
-    expect(updateSpy).not.toHaveBeenCalled();
+    // Verify: the outgoing file A's pending updateSource was sent once, at the
+    // switch, with A's own edit (a switch flushes it rather than dropping it)
+    expect(updateSpy).toHaveBeenCalledTimes(1);
+    expect(updateSpy).toHaveBeenCalledWith(file1.path, expect.stringContaining('// edit'));
 
     // Verify: undo in file B does NOT produce file A content (E-04 fix)
     undo(viewB);
