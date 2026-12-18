@@ -10,8 +10,8 @@
 //! the plan's RED-premise checks.
 
 use reify_fdm::{
-    BUILD_Z_MODULUS_RATIO, BaseElastic, BeadRole, CouponOverride, InfillPattern, Toolpath,
-    effective_transverse_isotropic, parse_prusaslicer_gcode,
+    BUILD_Z_MODULUS_RATIO, BaseElastic, BeadRole, CouponOverride, InfillPattern,
+    OrthotropicConstants, Toolpath, effective_transverse_isotropic, parse_prusaslicer_gcode,
 };
 use reify_fdm::r0::{
     FALLBACK_NOMINAL_TEMP_C, R0Options, RasterMesostructure, halpin_tsai_modulus,
@@ -422,5 +422,162 @@ fn r0_region_materials_beadless_toolpath_stays_total() {
         // The fallback frame x-axis is a unit vector (dense default raster +X).
         let x = region.bead_direction;
         assert!((norm3(x) - 1.0).abs() < 1e-9, "{name}: x-axis must be unit, got {x:?}");
+    }
+}
+
+// ── Build-Z knockdown: inter-layer time, not per-bead deposition time ────────
+
+/// One layer (0) of four single-segment beads at hand-computable feedrates. Each
+/// bead is a `;TYPE:` line, an F9000 travel, and ONE extruding move that carries
+/// its own `F`, so the parsed bead's speed is that move's feedrate:
+///
+/// | role               | length | feed      | time  |
+/// |--------------------|--------|-----------|-------|
+/// | External perimeter | 10 mm  | F600      | 1.0 s |
+/// | Perimeter          | 10 mm  | F600      | 1.0 s |
+/// | Solid infill       | 20 mm  | F600      | 2.0 s |
+/// | Internal infill    | 30 mm  | F1200     | 1.5 s |
+///
+/// The layer's total deposition time is 5.5 s.
+const LAYER_0_GCODE: &str = "\
+M83
+M104 S210
+;LAYER_CHANGE
+;Z:0.2
+;HEIGHT:0.2
+G1 Z0.2 F7200
+;WIDTH:0.45
+;TYPE:External perimeter
+G1 X0 Y0 F9000
+G1 X10 Y0 E1.0 F600
+;TYPE:Perimeter
+G1 X0 Y1 F9000
+G1 X10 Y1 E1.0 F600
+;TYPE:Solid infill
+G1 X0 Y2 F9000
+G1 X20 Y2 E1.0 F600
+;TYPE:Internal infill
+G1 X0 Y4 F9000
+G1 X30 Y4 E1.0 F1200
+";
+
+/// A second layer (1) holding one External perimeter bead, 10 mm at F600 (1.0 s).
+const LAYER_1_GCODE: &str = "\
+;LAYER_CHANGE
+;Z:0.4
+;HEIGHT:0.2
+G1 Z0.4 F7200
+;TYPE:External perimeter
+G1 X0 Y0 F9000
+G1 X10 Y0 E1.0 F600
+";
+
+/// The build-Z knockdown the region's constants carry: `rodriguez_orthotropic`
+/// sets `e3 = e2 * z_ratio`, so `e3 / e2` recovers it (to ~2 ulp) for every `ρ`.
+fn z_ratio_of(c: &OrthotropicConstants) -> f64 {
+    c.e3 / c.e2
+}
+
+/// `actual` equals `expected` within relative tolerance `rel`; `what` states the
+/// hand-computed seconds the expectation was built from.
+fn assert_rel_close(actual: f64, expected: f64, rel: f64, what: &str) {
+    assert!(
+        (actual - expected).abs() <= rel * expected.abs(),
+        "{what}: z_ratio {actual} != expected {expected} (relative tolerance {rel})"
+    );
+}
+
+/// finding fk-20b195b3fbd2 (review-reify-20261218): the R0 build-Z knockdown fed
+/// `lumped_cooling_z_ratio` each zone's mean **per-bead** deposition time, but
+/// that function's `layer_time` is the **inter-layer** time — how long the
+/// deposited interface cools before the next layer lands, i.e. the whole layer's
+/// deposition time (the nozzle visits every role in a layer before the next
+/// layer lands on a bead).
+///
+/// The layer holds four beads taking 1.0 s + 1.0 s + 2.0 s + 1.5 s = 5.5 s, so
+/// every zone cools for 5.5 s. The per-bead code gave the wall 1.0 s, the skin
+/// 2.0 s and the infill 1.5 s.
+#[test]
+fn r0_build_z_knockdown_cools_for_the_whole_layer_deposition_time() {
+    let tp = parse_prusaslicer_gcode(LAYER_0_GCODE).expect("layer-0 snippet must parse");
+    assert_eq!(tp.beads.len(), 4, "premise: four beads");
+    assert!(
+        tp.beads.iter().all(|b| b.layer_index == 0),
+        "premise: every bead is on layer 0"
+    );
+    assert_eq!(
+        tp.beads.iter().map(|b| b.speed).collect::<Vec<_>>(),
+        vec![600.0, 600.0, 600.0, 1200.0],
+        "premise: each bead carries its own extruding move's feedrate (mm/min)"
+    );
+
+    let opts = R0Options::default();
+    let regions = r0_region_materials(&tp, pla(), &opts);
+    let expected = lumped_cooling_z_ratio(
+        210.0,
+        opts.ambient_temp_c,
+        5.5,
+        opts.cooling_tau_s,
+        opts.temp_scale_c,
+    );
+
+    for (name, region) in [
+        ("wall (per-bead code: 1.0 s)", &regions.wall),
+        ("skin (per-bead code: 2.0 s)", &regions.skin),
+        ("infill (per-bead code: 1.5 s)", &regions.infill),
+    ] {
+        assert_rel_close(
+            z_ratio_of(&region.constants),
+            expected,
+            1e-12,
+            &format!("{name}: layer 0 deposits for 1.0+1.0+2.0+1.5 = 5.5 s"),
+        );
+    }
+}
+
+/// A zone's inter-layer time is the plain mean of the layer deposition times over
+/// the DISTINCT layers its beads occupy.
+///
+/// Layer 0 takes 5.5 s; layer 1 holds one External perimeter bead, 1.0 s. The
+/// wall (Perimeter role) occupies layers {0, 1}, so its time is
+/// (5.5 + 1.0) / 2 = 3.25 s. A bead-weighted mean would count layer 0 twice —
+/// (5.5 + 5.5 + 1.0) / 3 = 4.0 s — and the old per-bead code gave 1.0 s, so this
+/// pins the layer-set rule. The skin and infill sit on layer {0} only: 5.5 s.
+#[test]
+fn r0_build_z_knockdown_averages_layer_times_over_the_zone_layer_set() {
+    let src = format!("{LAYER_0_GCODE}{LAYER_1_GCODE}");
+    let tp = parse_prusaslicer_gcode(&src).expect("two-layer snippet must parse");
+    assert_eq!(tp.beads.len(), 5, "premise: five beads");
+    assert_eq!(
+        tp.beads.last().map(|b| b.layer_index),
+        Some(1),
+        "premise: the last bead is on layer 1"
+    );
+
+    let opts = R0Options::default();
+    let regions = r0_region_materials(&tp, pla(), &opts);
+    let z_at = |layer_time: f64| {
+        lumped_cooling_z_ratio(
+            210.0,
+            opts.ambient_temp_c,
+            layer_time,
+            opts.cooling_tau_s,
+            opts.temp_scale_c,
+        )
+    };
+
+    assert_rel_close(
+        z_ratio_of(&regions.wall.constants),
+        z_at(3.25),
+        1e-12,
+        "wall: layers {0, 1} take 5.5 s and 1.0 s, mean 3.25 s (bead-weighted 4.0 s, per-bead 1.0 s)",
+    );
+    for (name, region) in [("skin", &regions.skin), ("infill", &regions.infill)] {
+        assert_rel_close(
+            z_ratio_of(&region.constants),
+            z_at(5.5),
+            1e-12,
+            &format!("{name}: layer {{0}} alone takes 5.5 s"),
+        );
     }
 }
