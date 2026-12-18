@@ -178,17 +178,13 @@ pub(crate) fn validate_non_zero_finite(values: &[f64], label: &str) -> Result<()
     Ok(())
 }
 
-/// Validate an extrude distance: finite, then non-zero. `op_label` names the
-/// op in the message (`"extrude"`, `"extrude_symmetric"`).
+/// Validate an extrude distance: finite ([`validate_finite`]), then non-zero.
+/// `op_label` names the op in the message (`"extrude"`, `"extrude_symmetric"`).
 pub(crate) fn validate_extrude_distance(
     distance: f64,
     op_label: &str,
 ) -> Result<(), GeometryError> {
-    if !distance.is_finite() {
-        return Err(GeometryError::OperationFailed(format!(
-            "{op_label} distance must be finite"
-        )));
-    }
+    validate_finite(&[distance], &format!("{op_label} distance"))?;
     if distance == 0.0 {
         return Err(GeometryError::OperationFailed(format!(
             "{op_label} distance must not be zero"
@@ -260,7 +256,8 @@ pub(crate) fn validate_uv_finite(u: f64, v: f64) -> Result<(), QueryError> {
 
 /// Validate that a pipe start-tangent is all-finite (defense-in-depth for `gp_Dir`).
 ///
-/// Returns `OperationFailed` if any component is non-finite (NaN or ±Infinity).
+/// Refuses through [`validate_finite`] if any component is non-finite (NaN or
+/// ±Infinity).
 ///
 /// # Rationale
 ///
@@ -275,13 +272,7 @@ pub(crate) fn validate_uv_finite(u: f64, v: f64) -> Result<(), QueryError> {
 /// orthonormal frame for ANY unit normal (including −Z), so pipes are no longer
 /// restricted to a +Z start-tangent.
 pub(crate) fn validate_pipe_start_tangent(t: Point3) -> Result<(), GeometryError> {
-    if !t.x.is_finite() || !t.y.is_finite() || !t.z.is_finite() {
-        return Err(GeometryError::OperationFailed(format!(
-            "pipe start-tangent has non-finite component (got ({:.3}, {:.3}, {:.3}))",
-            t.x, t.y, t.z
-        )));
-    }
-    Ok(())
+    validate_finite(&[t.x, t.y, t.z], "pipe start_tangent")
 }
 
 #[cfg(test)]
@@ -295,7 +286,8 @@ mod tests {
     #[test]
     fn validate_pipe_start_tangent_rejects_non_finite_components() {
         // Calls the pure helper directly with NaN / Infinity inputs and
-        // asserts each non-finite component produces a "non-finite" error.
+        // asserts each non-finite component produces the shared
+        // `validate_finite` refusal, "pipe start_tangent must be finite".
         let non_finite_cases = [
             ffi::ffi::Point3 {
                 x: f64::NAN,
@@ -319,8 +311,8 @@ mod tests {
             match result {
                 Err(GeometryError::OperationFailed(msg)) => {
                     assert!(
-                        msg.contains("non-finite"),
-                        "expected error containing 'non-finite' for {coords:?}, got: {msg}"
+                        msg.contains("pipe start_tangent must be finite"),
+                        "expected the shared finite refusal for {coords:?}, got: {msg}"
                     );
                 }
                 Ok(()) => panic!("expected Err for non-finite tangent ({coords:?}), got Ok"),
@@ -387,7 +379,7 @@ mod tests {
     #[test]
     fn validate_pipe_start_tangent_rejects_nan_magnitude() {
         // Exercises the non-finite guard with NaN inputs: any NaN component is
-        // caught by the is_finite() check and should produce a "non-finite" error.
+        // caught by `validate_finite`, whose refusal names every component.
         // Covers the NaN-in-y case ({0, NaN, 0}) which is absent from
         // validate_pipe_start_tangent_rejects_non_finite_components.
         let nan_cases = [
@@ -404,12 +396,14 @@ mod tests {
         ];
         for t in nan_cases {
             let coords = (t.x, t.y, t.z);
+            let values = format!("[{}, {}, {}]", t.x, t.y, t.z);
             let result = validate_pipe_start_tangent(t);
             match result {
                 Err(GeometryError::OperationFailed(msg)) => {
                     assert!(
-                        msg.contains("non-finite"),
-                        "expected error containing 'non-finite' for NaN tangent {coords:?}, got: {msg}"
+                        msg.contains("pipe start_tangent must be finite") && msg.contains(&values),
+                        "expected the shared finite refusal naming {values} for NaN tangent \
+                         {coords:?}, got: {msg}"
                     );
                 }
                 Ok(()) => panic!("expected Err for NaN tangent ({coords:?}), got Ok"),
@@ -642,6 +636,28 @@ mod tests {
             validate_non_zero_finite(&[f64::NEG_INFINITY], "scale factor"),
             "-Inf scalar",
             &["scale factor must be finite and non-zero: -inf"],
+        );
+    }
+
+    #[test]
+    fn validate_extrude_distance_names_the_value_it_refuses() {
+        assert!(validate_extrude_distance(5.0, "extrude").is_ok());
+        assert!(validate_extrude_distance(-5.0, "extrude_symmetric").is_ok());
+
+        let m = refusal(
+            validate_extrude_distance(f64::NAN, "extrude"),
+            "NaN distance",
+        );
+        assert_eq!(m, "extrude distance must be finite: NaN");
+        let m = refusal(
+            validate_extrude_distance(f64::INFINITY, "extrude_symmetric"),
+            "+Inf distance",
+        );
+        assert_eq!(m, "extrude_symmetric distance must be finite: inf");
+        assert_refusal_names(
+            validate_extrude_distance(0.0, "extrude"),
+            "zero distance",
+            &["extrude distance must not be zero"],
         );
     }
 

@@ -70,8 +70,7 @@ const _: () = assert!(RUST_LINE_WIRE_MIN_LENGTH_SQ < CPP_LINE_WIRE_MIN_LENGTH_SQ
 
 /// Minimum squared magnitude of an axis/direction vector — primary Rust-layer
 /// floor, applied by `op_args::validate_axis` to every axis, direction and
-/// plane normal it validates: revolve, extrude_infinite, rotate, rotate_around,
-/// arc, mirror, draft and half_space.
+/// plane normal it validates.
 ///
 /// Bounded extrude and extrude_symmetric do NOT apply it: their Rust check is
 /// `validate_extrude_distance` (finite, non-zero) alone, so a tiny non-zero

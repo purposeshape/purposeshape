@@ -876,11 +876,9 @@ fn every_execute_arm_rejection_names_the_offending_values() {
             &["rotate_around point must be finite", "[NaN, 0, 0]"],
         ),
         (
-            // Validation runs before the profile lookup, so the profile
-            // handle need not exist.
             "extrude_infinite zero axis",
             GeometryOp::ExtrudeInfinite {
-                profile: GeometryHandleId(999_999),
+                profile: target,
                 axis: [0.0, 0.0, 0.0],
                 both: false,
             },
