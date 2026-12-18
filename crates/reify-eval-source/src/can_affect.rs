@@ -33,9 +33,9 @@ use crate::argument_reads::argument_reads;
 use crate::definition_list::Definition;
 use crate::gap_places::places;
 use crate::guard::Guard;
+use crate::let_frame::LetFrame;
 use crate::member_table::{DeclaredType, MemberTable};
 use crate::names::Names;
-use crate::objective_terms::TermFrame;
 use crate::table_affects::{
     BelowReach, BelowTies, GuardAffects, InputsReached, ObjectiveAffects, Reach, Reached, Source,
     SourceAffects, TableAffects, TermAffects,
@@ -126,7 +126,7 @@ fn recorded<'d>(
         objectives: objectives_record(
             closures,
             frame,
-            TermFrame::own(definition),
+            LetFrame::own(definition),
             &definition.members,
             direct,
             &order,
@@ -178,7 +178,7 @@ fn recorded<'d>(
                 objectives: objectives_record(
                     closures,
                     frame,
-                    TermFrame::braces(target, table, definition),
+                    LetFrame::braces(target, table, definition),
                     table,
                     direct,
                     &sources,
@@ -219,7 +219,7 @@ fn classes_record(closures: &AffectClosures<'_>, definition: &Definition) -> Vec
 fn objectives_record<'d>(
     closures: &AffectClosures<'d>,
     frame: Frame<'d>,
-    term_frame: TermFrame<'d>,
+    term_frame: LetFrame<'d>,
     table: &'d MemberTable,
     direct: &AffectClosures<'d>,
     order: &[Source],

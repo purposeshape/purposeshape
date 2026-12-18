@@ -39,6 +39,7 @@ mod group;
 mod guard;
 mod inherited_members;
 mod instance_making;
+pub mod let_frame;
 mod link_groups;
 mod local_scope;
 mod located_term;
