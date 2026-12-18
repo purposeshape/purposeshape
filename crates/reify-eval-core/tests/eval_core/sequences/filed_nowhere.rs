@@ -1,3 +1,27 @@
+//! Which solve's run is filed nowhere, decided from the reference (the
+//! model), never from the core under test. Contract 6, "When nothing is
+//! filed": a run is not filed "if a view-opener under one of its views
+//! opened a view of its own". So no store holds the answer of such a
+//! warm-started solve, and a store handed to another core carries nothing
+//! for it (Leo's ruling of 2026-12-17 on esc-11997-3, "Not handed"). The
+//! generator draws one such shape: the nested group's outer solve drawn
+//! warm (`warm_solve_draws`). This is the definition the accepted-trial
+//! check leaves out by (`accepted_trial`).
+
+use super::design::{ModelPath, Start, ToyKind};
+use super::reference::{Reference, Trial};
+
+/// Whether the solve at `solve` is warm-started and some trial of it, as
+/// `reference` ran it, met a view-opener that ran trials of its own.
+// TODO(#11997): check 2 and the order check leave out this shape by this definition.
+pub fn warm_solve_filed_nowhere(reference: &Reference, solve: &ModelPath) -> bool {
+    let warm = reference
+        .declared(solve)
+        .is_some_and(|decl| decl.kind == ToyKind::Solve(Start::Warm));
+    let nests = |trial: &Trial| trial.reference().openers_tried().next().is_some();
+    warm && reference.trials(solve).iter().any(nests)
+}
+
 mod tests {
     use super::super::design::*;
     use super::super::under_r::{at, len_k, probed, r, read};

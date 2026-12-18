@@ -18,7 +18,11 @@
 //! They witness the rule for which solve follows a trial only in part: a
 //! deliberately wrong rule passed both on 464 of the 704 two-solve designs
 //! it got wrong (COMPARISON.md section 9). And they are for values only: a
-//! solve that answered absent or a failure accepted no trial.
+//! solve that answered absent or a failure accepted no trial. A
+//! warm-started solve whose trials met a view-opener that opened a view of
+//! its own is left out (`filed_nowhere`): its run is filed nowhere, so no
+//! store hands the fresh core what it told (Leo's rulings of 2026-12-16 on
+//! esc-11251-7, ruling 2, and of 2026-12-17 on esc-11997-3).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -28,6 +32,7 @@ use reify_eval_core::{Answer, Budget, Core, Path};
 use super::design::{Inputs, ModelPath, to_core};
 use super::edited_trials::sight;
 use super::expected::Expect;
+use super::filed_nowhere::warm_solve_filed_nowhere;
 use super::reference::Reference;
 use super::requirement::obeys;
 use crate::probe::Sight;
@@ -69,18 +74,43 @@ impl fmt::Display for Unaccepted {
     }
 }
 
+/// What the checks found of a solve's accepted trial.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Checked {
+    /// They do not apply, or the core left a read pending, which check 1
+    /// reports.
+    NotApplicable,
+    /// They would apply, but the solve's run is filed nowhere
+    /// (`filed_nowhere`): left out.
+    LeftOut,
+    /// Every read passed both.
+    Passed,
+    /// The first read a check failed.
+    Failed(Box<Unaccepted>),
+}
+
 /// Checks the accepted trial of the solve at `solve`, which `reference`
 /// answered `outcome` on the snapshot of `snapshot`, on the core `fresh`
-/// builds, which it builds only where the checks apply: none where they do
-/// not, or where the core leaves a read pending, which check 1 reports;
-/// else the first read a check fails.
+/// builds, which it builds only where the checks apply and the solve is
+/// not left out.
 pub fn check(
     snapshot: &Inputs,
     reference: &Reference,
     solve: &ModelPath,
     outcome: &Expect,
     fresh: impl FnOnce() -> Core,
-) -> Option<Result<(), Box<Unaccepted>>> {
+) -> Checked {
+    judged(snapshot, reference, solve, outcome, fresh).unwrap_or(Checked::NotApplicable)
+}
+
+/// `check`, none where the checks do not apply.
+fn judged(
+    snapshot: &Inputs,
+    reference: &Reference,
+    solve: &ModelPath,
+    outcome: &Expect,
+    fresh: impl FnOnce() -> Core,
+) -> Option<Checked> {
     if !matches!(outcome, Expect::Value(_)) {
         return None;
     }
@@ -96,6 +126,9 @@ pub fn check(
         .iter()
         .map(|place| trial.sight_at(place))
         .collect::<Option<_>>()?;
+    if warm_solve_filed_nowhere(reference, solve) {
+        return Some(Checked::LeftOut);
+    }
     let answers = answers_at(snapshot, &read, fresh())?;
     let reads = || read.iter().zip(&saw).zip(&answers);
     let unaccepted = |which, ((place, saw), answer): ((&&ModelPath, &Sight), &Sight)| {
@@ -108,12 +141,12 @@ pub fn check(
         })
     };
     if let Some(unheld) = reads().find(|(_, answer)| !holds(answer)) {
-        return Some(Err(unaccepted(Which::ConstraintHolds, unheld)));
+        return Some(Checked::Failed(unaccepted(Which::ConstraintHolds, unheld)));
     }
     if let Some(unseen) = reads().find(|((_, saw), answer)| saw != answer) {
-        return Some(Err(unaccepted(Which::AnswerAsSeen, unseen)));
+        return Some(Checked::Failed(unaccepted(Which::AnswerAsSeen, unseen)));
     }
-    Some(Ok(()))
+    Some(Checked::Passed)
 }
 
 /// What `core` answers at each of `places` on the snapshot of `snapshot`,

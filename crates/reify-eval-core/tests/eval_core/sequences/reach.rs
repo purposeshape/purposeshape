@@ -346,6 +346,11 @@ shapes! {
     /// answer-only checks judged: its constraints hold on the snapshot, and
     /// each place it read answers there what the trial saw.
     AcceptedTrialChecked,
+    /// A solve's first answer on a snapshot whose accepted trial the two
+    /// answer-only checks left out: a warm-started solve whose trials met a
+    /// view-opener that opened a view of its own, its run filed nowhere
+    /// (`filed_nowhere`).
+    AcceptedTrialLeftOutFiledNowhere,
     /// A final or pending answer at a node other than a slow one, told to
     /// a request shown an intermediate answer there before: a reader shown
     /// what a slow node's partial gives it (contract 9).

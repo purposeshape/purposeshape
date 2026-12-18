@@ -37,7 +37,7 @@ use reify_eval_kind_checks::{
     Answered, At, FreshMismatch, OnePerRequest, Order, fresh_check, order_check,
 };
 
-use super::accepted_trial;
+use super::accepted_trial::{self, Checked};
 use super::answer_reads;
 use super::case::{Case, HostEvent, Then};
 use super::charge::charged;
@@ -1478,7 +1478,7 @@ impl<'m> Session<'m> {
     /// session's factory builds as check 2's is built, on the session
     /// core's selection of the results not claimed deterministic, in the
     /// session's world (`accepted_trial`), and counts the check where it
-    /// applied.
+    /// applied, or the solve it left out where its run is filed nowhere.
     fn accepted_trial_census(
         &mut self,
         at: usize,
@@ -1495,16 +1495,19 @@ impl<'m> Session<'m> {
             let selected = core.selected_store(|result| !result.deterministic());
             make_core(selected, world, &toy::Faults::default())
         };
-        let checked = accepted_trial::check(model, reference, solve, outcome, handed);
-        let Some(checked) = checked else {
-            return Ok(());
+        let shape = match accepted_trial::check(model, reference, solve, outcome, handed) {
+            Checked::NotApplicable => return Ok(()),
+            Checked::LeftOut => Shape::AcceptedTrialLeftOutFiledNowhere,
+            Checked::Passed => Shape::AcceptedTrialChecked,
+            Checked::Failed(unaccepted) => {
+                return Err(Mismatch::AcceptedTrial {
+                    event: at,
+                    snapshot,
+                    unaccepted,
+                });
+            }
         };
-        checked.map_err(|unaccepted| Mismatch::AcceptedTrial {
-            event: at,
-            snapshot,
-            unaccepted,
-        })?;
-        self.reach.reached(Shape::AcceptedTrialChecked);
+        self.reach.reached(shape);
         Ok(())
     }
 
