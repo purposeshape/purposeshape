@@ -117,7 +117,7 @@ pub struct PlacementAuto {
 /// One `name = expr` parameter of a placement's `auto(..)`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct PlacementParameter {
-    pub name: String,
+    pub name: PathName,
     /// The key of its expression's unit, a unit of the text that wrote the
     /// placement; `None` where no unit is built, at or below an alternative.
     pub unit: Option<InputKey>,

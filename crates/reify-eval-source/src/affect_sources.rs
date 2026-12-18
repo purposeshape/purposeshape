@@ -262,7 +262,7 @@ pub(crate) fn numbers_holding(constraints: &[Sources], source: &Source) -> Vec<u
 }
 
 /// `set`, in the order of `order`, then whatever `order` does not hold,
-/// by its text.
+/// in the order of [`Source`]s.
 pub(crate) fn ordered(set: &Sources, order: &[Source]) -> Vec<Source> {
     let mut listed: Vec<Source> = order
         .iter()
@@ -273,7 +273,7 @@ pub(crate) fn ordered(set: &Sources, order: &[Source]) -> Vec<Source> {
         .iter()
         .filter(|source| !order.contains(source))
         .collect();
-    rest.sort_by_key(|source| format!("{source:?}"));
+    rest.sort();
     listed.extend(rest.into_iter().cloned());
     listed
 }

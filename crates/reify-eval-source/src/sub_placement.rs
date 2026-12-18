@@ -9,8 +9,9 @@
 //! on one is an error.
 
 use reify_ast::SubDecl;
-use reify_core::{Diagnostic, DiagnosticCode, DiagnosticLabel};
+use reify_core::{Diagnostic, DiagnosticCode, DiagnosticLabel, PathName};
 
+use crate::module_context::identifier;
 use crate::table_collections::list_or_keyed;
 use crate::unit::{Reader, UnitScope, UnitSink};
 use crate::unit_id::UnitId;
@@ -39,7 +40,7 @@ pub struct WrittenAuto {
 /// One `name = expr` parameter of a placement's `auto(..)`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct AutoParameter {
-    pub name: String,
+    pub name: PathName,
     /// The unit of its expression, compiled in the sub's own scope as a
     /// pose is; `None` where no unit is built, at or below an alternative.
     pub unit: Option<UnitId>,
@@ -77,7 +78,7 @@ pub(crate) fn lower(
             .parameters
             .iter()
             .map(|(name, value)| AutoParameter {
-                name: name.clone(),
+                name: identifier(name),
                 unit: own.map(|own| own.unit(value, None, reader(), diagnostics, sink)),
             })
             .collect();
