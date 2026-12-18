@@ -3,10 +3,10 @@
 A retry narrows its nextest passes only when the attempt-0 sidecar's tree_oid
 is the tree DF retries, so the warm target/ is the one that tree built.
 read_sidecar_tree_oid is the one reader of that sidecar. Every refusal is
-loud: the pass runs in full and stderr says why, in bash's words. Two lines
-are the package's own, where bash prints a broken plan or its shell's error:
-an id the filterset's quotes cannot hold refuses its pass, and a ceiling
-that is not an integer warns that none applies.
+loud: the pass runs in full and stderr says why, in a `verify.sh: retry
+refused: …` line, a frozen contract (PRD D8). An id the filterset's quotes
+cannot hold refuses its pass, and a ceiling that is not an integer warns
+that none applies.
 
 The marker opens stdout iff some suite really narrowed: a nextest profile
 that applied its subset, run_all's matched members, or the gui specs.
@@ -28,10 +28,10 @@ RETRY_SCOPE_NARROWED = "failed_only"
 REFUSED = "verify.sh: retry refused: "
 RUN_ALL_SUBSET_MATCHED = re.compile(r"@@REIFY_RUN_ALL_SUBSET_MATCHED=([0-9]+)@@")
 IFS_WORDS = re.compile(r"[^ \t\n]+")
-# bash's [[:space:]] over ASCII, the class its sed extractor and id trimming use.
+# ASCII whitespace, the class the sidecar extractor and id trimming use.
 SPACE = b" \t\n\v\f\r"
 SIDECAR_TREE_OID = re.compile(rb'.*"tree_oid"[ \t\n\v\f\r]*:[ \t\n\v\f\r]*"([^"]*)"')
-# What bash's `[ n -gt max ]` accepts as an integer; anything else applies no ceiling.
+# An integer ceiling, optionally signed and padded with whitespace; anything else applies no ceiling.
 CEILING = re.compile(r"[ \t\n\v\f\r]*[+-]?[0-9]+[ \t]*", re.ASCII)
 
 
@@ -70,9 +70,8 @@ def subset(
     """The profile pass's exact test ids, or none and the refusal that runs it in full; and the lines it prints.
 
     The profile's own filter file wins when set; the base file stands in.
-    max_subset is REIFY_VERIFY_RETRY_MAX_SUBSET's text, which bash reads at
-    load. A ceiling that is not an integer warns where bash's `[ -gt ]` errors,
-    and applies none.
+    max_subset is REIFY_VERIFY_RETRY_MAX_SUBSET's text, read at load. A
+    ceiling that is not an integer warns, and applies none.
     """
     base = knobs.resolve(knobs.RETRY_NEXTEST_FILTER_FILE, planning).value
     named = str(knobs.resolve(PROFILE_TABLE[profile].retry_filter_env, planning, default=base).value)

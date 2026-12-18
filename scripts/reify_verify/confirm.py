@@ -22,9 +22,8 @@ THE CALLER CONTRACT. The answer is exactly one of:
   failed), was recorded on another tree, or is absent or unreadable: a run
   that went red without naming a test is never answered "nothing failed";
 - exit 1: a seam failed while the run's env was built; the line verify
-  prints for a planning seam stays in the log alone, as bash's load-time
-  failure does. An exception gives the fds back first, so its
-  internal-error line reaches the caller too.
+  prints for a planning seam stays in the log alone. An exception gives the
+  fds back first, so its internal-error line reaches the caller too.
 The outcome record (REIFY_VERIFY_CONFIRM_OUTCOME) exists exactly after exit 0
 or 100: it is removed before the run's env is built, and written whole
 before stdout; a previous record that cannot be removed, and a write that
@@ -251,8 +250,8 @@ def _open_log(path: str) -> tuple[str, int]:
 def _start(
     invocation: Invocation, env: Mapping[str, str], repo_root: Path, log: str, outcome: Path
 ) -> ConfirmRun | Refused:
-    """What every profile's confirmation shares; plan_or_refused's refusal, for the log, when a seam
-    building the run's env fails, as bash's load-time failure leaves its line in the log alone."""
+    """What every profile's confirmation shares; plan_or_refused's refusal, for the log alone, when a
+    seam building the run's env fails."""
     try:
         step_env = environment.build(invocation.role, ROLE_TABLE[invocation.role], env, repo_root)
     except bashcall.BashCallError as err:

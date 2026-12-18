@@ -1,8 +1,9 @@
 """selection — the per-artifact infra tests a task-tier run selects from what changed (PRD D5, D14).
 
-select_infra runs bash's selectors in bash's order and returns the
-Selection and the selection stage's stderr lines. Each selector appends a
-test glob at most once (bash's whole-token dedup).
+select_infra runs the selectors in a fixed order and returns the Selection
+and the selection stage's stderr lines. Each selector appends a test glob at
+most once: a glob equal, as a whole token, to one already selected is not
+added again.
 
 The whole-tree gates share one trigger, any staged change at all
 (select_staged_whole_tree_gate; landing-contract §3 R3,
@@ -177,9 +178,8 @@ def _leaf_wall(glob: str) -> str:
 def _mapped_globs(changed_paths: tuple[str, ...], repo_root: Path) -> tuple[list[str], tuple[str, ...]]:
     """select_infra_tests: each map row, in file order, whose artifact is a changed path.
 
-    A map that is not a regular file selects nothing, as bash's `[ -f ] ||
-    return 0`. One that cannot be read also selects nothing, with a warning
-    where bash leaves grep's error.
+    A map that is not a regular file selects nothing. One that cannot be read
+    also selects nothing, with a warning.
     """
     if not changed_paths or not INFRA_MAP.is_file(repo_root):
         return [], ()
@@ -196,7 +196,7 @@ def _mapped_globs(changed_paths: tuple[str, ...], repo_root: Path) -> tuple[list
 
 
 def _map_rows(text: str) -> list[tuple[str, str]]:
-    """Non-blank, non-comment lines as (first field, rest), as bash's `read -r _artifact _glob`."""
+    """Non-blank, non-comment lines as (first field, rest), split at the first run of spaces or tabs."""
     rows = []
     for line in text.split("\n"):
         if _MAP_SKIPPED.fullmatch(line):
