@@ -390,11 +390,11 @@ fn constraint_inline_query_arg_reaches_a_definite_verdict() {
 /// query — the ONLY shape in which the hoist can change pre-existing export
 /// behaviour, and the shape in which it regressed.
 ///
-/// The hoisted `__geoq_0` torus was initially minted as an ordinary product
+/// The hoisted `__geoq$0` torus was initially minted as an ordinary product
 /// realization. Eval's `non_final_realization_indices` keeps only the
 /// highest-indexed realization with a terminal handle, and the desugarer
-/// inserts `__geoq_0` immediately before its consuming member, so `body`->r0 /
-/// `__geoq_0`->r1 made the measurement torus the "final" body: the user's real
+/// inserts `__geoq$0` immediately before its consuming member, so `body`->r0 /
+/// `__geoq$0`->r1 made the measurement torus the "final" body: the user's real
 /// 50mm box vanished from STEP/STL/3MF with no diagnostic, while the
 /// tessellation walk (which passed no skip set) still showed both — a phantom
 /// solid in the viewer. `RealizationDecl::is_query_only` fixes both halves.
@@ -476,7 +476,7 @@ fn assert_mixed_exports_the_box(source: &str, label: &str) {
     assert_eq!(
         facets, 12,
         "{label}: exported mesh should be the 12-facet 50mm box `body`; {facets} facets means \
-         the hoisted `__geoq_0` torus displaced (or joined) the real product geometry"
+         the hoisted `__geoq$0` torus displaced (or joined) the real product geometry"
     );
 }
 

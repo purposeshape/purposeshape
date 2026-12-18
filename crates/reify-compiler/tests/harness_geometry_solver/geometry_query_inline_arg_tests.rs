@@ -2,7 +2,7 @@
 //! hoist (task 5345). A whole-handle geometry query (`volume`/`area`/`centroid`/
 //! `bounding_box`) whose arg[0] is an INLINE geometry call — e.g.
 //! `let v = volume(torus(20mm,5mm))` with no intermediate geometry `let` — must be
-//! desugared at compile time into a synthetic geometry `let __geoq_<N>` so the
+//! desugared at compile time into a synthetic geometry `let __geoq$<N>` so the
 //! query routes through the identical realized-handle dispatch path as the
 //! hand-written let-bound form. This mirrors task 5009's
 //! `compile_linear_pattern_2d_nested_target_hoists_into_preceding_op` structural
@@ -58,7 +58,7 @@ fn compile_inline_volume_torus_hoists_into_realization() {
 
     // (1) The inline `torus(...)` hoisted into its own geometry realization. A
     // bare inline query arg yields exactly ONE realization (the synthetic
-    // `__geoq_0` torus); `v` is a value cell, not a realization. Asserting
+    // `__geoq$0` torus); `v` is a value cell, not a realization. Asserting
     // exactly 1 also catches a double-realization regression.
     assert_eq!(
         template.realizations.len(),
@@ -81,7 +81,7 @@ fn compile_inline_volume_torus_hoists_into_realization() {
     );
 
     // (2) The `v` value cell's default_expr is `volume(ValueRef(..))`, NOT
-    // `volume(torus(..))`. Locate the cell by id (the synthetic `__geoq_` cell is
+    // `volume(torus(..))`. Locate the cell by id (the synthetic `__geoq$` cell is
     // a realization, never a value cell, so it does not appear here).
     let v_cell = template
         .value_cells
@@ -122,7 +122,7 @@ fn compile_inline_volume_torus_hoists_into_realization() {
 /// MIXED fixture (task 5345 review round 3): a structure carrying BOTH real
 /// product geometry and an inline geometry query. This is the only shape in
 /// which the hoist can change pre-existing behaviour, and the shape in which it
-/// regressed: minting `__geoq_0` as an ordinary product realization made it the
+/// regressed: minting `__geoq$0` as an ordinary product realization made it the
 /// highest-indexed realization with a terminal handle, so eval's
 /// `non_final_realization_indices` put the user's real `body` in the skip set
 /// and exported the measurement torus instead — silent geometry loss.
@@ -179,7 +179,7 @@ fn mixed_product_geometry_and_inline_query_flags_only_the_synthetic_realization(
         // ...alongside exactly one synthetic realization, flagged query-only.
         let synthetic: Vec<_> = named
             .iter()
-            .filter(|(n, _)| n.starts_with("__geoq_"))
+            .filter(|(n, _)| n.starts_with("__geoq$"))
             .collect();
         assert_eq!(
             synthetic.len(),
@@ -201,9 +201,9 @@ fn mixed_product_geometry_and_inline_query_flags_only_the_synthetic_realization(
     }
 }
 
-/// A user-authored member whose name collides with the synthetic `__geoq_`
-/// prefix is ordinary product geometry: `is_query_only` is keyed off the
-/// desugarer's exact minted-name set, never off a prefix test.
+/// A user-authored member spelled like a hoisted name (`__geoq_`, the hoist's
+/// former prefix) is ordinary product geometry: `is_query_only` is keyed off
+/// the desugarer's exact minted-name set, never off a prefix test.
 #[test]
 fn user_authored_geoq_prefixed_let_is_not_query_only() {
     let source = r#"structure def Part {
@@ -257,7 +257,7 @@ fn whole_handle_geometry_query_oracle_parity() {
 // binder-scoped hoist and never the legitimate member-level one.
 //
 // HARNESS NOTE — the assertions are deliberately scoped to the two
-// HOIST-SPECIFIC invariants ((a) zero `__geoq_` realizations, (b) zero Error
+// HOIST-SPECIFIC invariants ((a) zero `__geoq$` realizations, (b) zero Error
 // diagnostics whose message contains "unresolved name") rather than "zero
 // Error-severity diagnostics" outright. These tests compile via the bare
 // `reify_syntax::parse` + `compile(&parsed)` path with NO prelude / unit
@@ -290,7 +290,7 @@ struct HoistProbe {
     errors: Vec<String>,
     /// How many Errors carry `InlineGeometryQueryNotHoisted`.
     not_hoisted: usize,
-    /// The names of all `__geoq_`-prefixed realizations across all templates.
+    /// The names of all `__geoq$`-prefixed realizations across all templates.
     hoisted: Vec<String>,
     /// How many Warnings contain [`UNGUARDED_REF_WARNING`]. That lint (the
     /// reference-safety block of `compile_entity`) carries no `DiagnosticCode`,
@@ -330,7 +330,7 @@ fn compile_probe(source: &str) -> HoistProbe {
         .iter()
         .flat_map(|t| t.realizations.iter())
         .filter_map(|r| r.name.clone())
-        .filter(|n| n.starts_with("__geoq_"))
+        .filter(|n| n.starts_with("__geoq$"))
         .collect();
     HoistProbe {
         errors,
@@ -340,7 +340,7 @@ fn compile_probe(source: &str) -> HoistProbe {
     }
 }
 
-/// Assert the hoist-specific invariants: exactly `expected_hoists` `__geoq_`
+/// Assert the hoist-specific invariants: exactly `expected_hoists` `__geoq$`
 /// realizations, zero `unresolved name` Error diagnostics, and exactly
 /// `expected_not_hoisted` `InlineGeometryQueryNotHoisted` Errors — one per
 /// inline query left in a position the hoist cannot reach. Returns the probe
@@ -371,7 +371,7 @@ fn assert_hoist_scope(
     assert_eq!(
         hoisted.len(),
         expected_hoists,
-        "{what}: expected exactly {expected_hoists} `__geoq_` realization(s), \
+        "{what}: expected exactly {expected_hoists} `__geoq$` realization(s), \
          got {}: {hoisted:?}",
         hoisted.len()
     );
@@ -429,7 +429,7 @@ structure def M {
 
 /// Over-scoping guard: binder opacity must suppress ONLY the binder-scoped
 /// hoist. A member-level inline query in the SAME structure as a binder-scoped
-/// one still hoists, so exactly one `__geoq_` realization survives here, and
+/// one still hoists, so exactly one `__geoq$` realization survives here, and
 /// only the binder-scoped query is the coded Error.
 #[test]
 fn binder_opacity_does_not_suppress_top_level_hoist() {
@@ -517,7 +517,7 @@ fn constraint_inline_query_arg_hoists_into_query_only_realization() {
     let template = &compiled.templates[0];
     assert_eq!(
         realization_names(template),
-        [(Some("__geoq_0"), true)],
+        [(Some("__geoq$0"), true)],
         "expected exactly the query-only synthetic realization"
     );
     assert!(
@@ -552,11 +552,11 @@ fn constraint_inline_query_arg_hoists_into_query_only_realization() {
 }
 
 /// KNOWN-GAP characterization pin, not a design contract. A `where`-guarded
-/// constraint lands in a guarded group, while the `__geoq_0` its query hoists
+/// constraint lands in a guarded group, while the `__geoq$0` its query hoists
 /// is an unguarded top-level realization, as for a guarded geometry `let`.
 ///
 /// Known gap until #8450 lands guard-gated realization and carries the
-/// constraint's guard onto `__geoq_0`, inverting this pin.
+/// constraint's guard onto `__geoq$0`, inverting this pin.
 #[test]
 fn known_gap_constraint_where_guard_does_not_gate_its_hoisted_realization() {
     let compiled = compile_clean(
@@ -569,7 +569,7 @@ fn known_gap_constraint_where_guard_does_not_gate_its_hoisted_realization() {
     let template = &compiled.templates[0];
     assert_eq!(
         realization_names(template),
-        [(Some("__geoq_0"), true)],
+        [(Some("__geoq$0"), true)],
         "known gap: the hoisted realization is currently top-level, unguarded"
     );
     assert!(
@@ -607,7 +607,7 @@ fn constraint_binder_scoped_query_is_not_hoisted_but_its_sibling_is() {
 // Guarded groups (task 10037)
 //
 // A constraint inside a `where <guard> { … } else { … }` block hoists like a
-// top-level one. The synthetic `__geoq_<N>` lets are minted at the TOP LEVEL,
+// top-level one. The synthetic `__geoq$<N>` lets are minted at the TOP LEVEL,
 // immediately before the outermost group, because a geometry let inside a
 // guarded arm emits no realization. A top-level let is unconditional, so only
 // an arm query over unconditionally declared names is lifted; a query over a
@@ -640,9 +640,9 @@ fn guarded_group_inline_query_args_hoist_into_top_level_query_only_realizations(
     assert_eq!(
         realization_names(template),
         [
-            (Some("__geoq_0"), true),
-            (Some("__geoq_1"), true),
-            (Some("__geoq_2"), true),
+            (Some("__geoq$0"), true),
+            (Some("__geoq$1"), true),
+            (Some("__geoq$2"), true),
         ],
         "expected three top-level query-only realizations in source+post order"
     );
@@ -687,10 +687,10 @@ fn guarded_group_inline_query_args_hoist_into_top_level_query_only_realizations(
 /// KNOWN-GAP characterization pin, not a design contract, sibling to
 /// `known_gap_constraint_where_guard_does_not_gate_its_hoisted_realization`.
 /// A constraint inside a guarded group stays in that group, while the
-/// `__geoq_0` its query hoists is a TOP-LEVEL, unguarded realization.
+/// `__geoq$0` its query hoists is a TOP-LEVEL, unguarded realization.
 ///
 /// Known gap until #8450 lands guard-gated realization and carries the
-/// group's guard onto `__geoq_0`, inverting this pin.
+/// group's guard onto `__geoq$0`, inverting this pin.
 #[test]
 fn known_gap_guarded_group_does_not_gate_its_hoisted_realization() {
     let compiled = compile_clean(
@@ -705,7 +705,7 @@ fn known_gap_guarded_group_does_not_gate_its_hoisted_realization() {
     let template = &compiled.templates[0];
     assert_eq!(
         realization_names(template),
-        [(Some("__geoq_0"), true)],
+        [(Some("__geoq$0"), true)],
         "known gap: the hoisted realization is currently top-level, unguarded"
     );
     assert!(
@@ -730,7 +730,7 @@ fn known_gap_guarded_group_does_not_gate_its_hoisted_realization() {
 // Constraint-def instantiations (task 10037)
 //
 // The inline ctor lives in the def body, so it hoists per instantiation: each
-// `constraint MinVol(w: <arg>)` mints its own `__geoq_<N>` from the predicate
+// `constraint MinVol(w: <arg>)` mints its own `__geoq$<N>` from the predicate
 // instantiated with its own arguments.
 // ---------------------------------------------------------------------------
 
@@ -797,7 +797,7 @@ structure def Two {
         .expect("template Two");
     assert_eq!(
         realization_names(template),
-        [(Some("__geoq_0"), true), (Some("__geoq_1"), true)],
+        [(Some("__geoq$0"), true), (Some("__geoq$1"), true)],
         "expected one query-only realization per instantiation"
     );
     for realization in &template.realizations {
@@ -833,8 +833,8 @@ structure def Two {
     assert_eq!(
         reads,
         [
-            Some(&ValueCellId::new("Two", "__geoq_0")),
-            Some(&ValueCellId::new("Two", "__geoq_1")),
+            Some(&ValueCellId::new("Two", "__geoq$0")),
+            Some(&ValueCellId::new("Two", "__geoq$1")),
         ],
         "each instantiation reads the synthetic cell minted for it, in order"
     );
@@ -849,7 +849,7 @@ structure def Two {
             vec![&ValueCellId::new("Two", "a"); 3],
             vec![&ValueCellId::new("Two", "b"); 3],
         ],
-        "`__geoq_0` is built from MinVol#0's `a` and `__geoq_1` from MinVol#1's `b`"
+        "`__geoq$0` is built from MinVol#0's `a` and `__geoq$1` from MinVol#1's `b`"
     );
     for constraint in &template.constraints {
         let bound: Vec<&str> = constraint
@@ -863,11 +863,11 @@ structure def Two {
 
 /// KNOWN-GAP characterization pin, sibling to the guarded-group pin: a
 /// where-guarded instantiation lands in a guarded group, while the
-/// `__geoq_0` its instantiated predicate hoists is a top-level, unguarded
+/// `__geoq$0` its instantiated predicate hoists is a top-level, unguarded
 /// realization.
 ///
 /// Known gap until #8450 lands guard-gated realization and carries the
-/// instantiation's guard onto `__geoq_0`, inverting this pin.
+/// instantiation's guard onto `__geoq$0`, inverting this pin.
 #[test]
 fn known_gap_where_guarded_constraint_def_instantiation_does_not_gate_its_hoisted_realization() {
     let compiled = compile_clean(
@@ -888,7 +888,7 @@ structure def GuardedInst {
         .expect("template GuardedInst");
     assert_eq!(
         realization_names(template),
-        [(Some("__geoq_0"), true)],
+        [(Some("__geoq$0"), true)],
         "known gap: the hoisted realization is currently top-level, unguarded"
     );
     assert!(
@@ -1017,7 +1017,7 @@ purpose review(subject : P) {{
 // ---------------------------------------------------------------------------
 // Conditionally declared names are never lifted (task 10037 review)
 //
-// A lifted `__geoq_<N>` let is unconditional. A conditionally declared name
+// A lifted `__geoq$<N>` let is unconditional. A conditionally declared name
 // (the hoist's `conditionally_declared_names` defines the set) is a guarded
 // cell: when its guard is false it does not exist, and an unconditional let
 // reading it fails to realize. So an inline query whose

@@ -9,7 +9,7 @@
 //! arg. This desugar rewrites the entity member list ONCE, upstream of every
 //! `structure.members` walk (pass-1 registration, realization emission,
 //! value-cell compilation), lifting each such inline arg into a synthetic
-//! geometry let `__geoq_<N>` so the query routes through the identical
+//! geometry let `__geoq$<N>` so the query routes through the identical
 //! let-bound path (the workaround users are told to write by hand). Eval is
 //! untouched. Mirrors the nested-target hoist precedents (task 5009
 //! `linear_pattern_2d(box(..))`, task 4168 `arbitrary_pattern`).
@@ -37,10 +37,25 @@ use reify_ir::CompiledFunction;
 
 use crate::geometry::is_geometry_let;
 
-/// Reserved prefix for synthetic geometry-let members minted by the inline
-/// geometry-query-argument hoist. Mirrors the `__count_` / `__auto_` /
-/// `__guard_` / `__connector_` synthetic-member naming conventions.
-const GEOMETRY_QUERY_HOIST_PREFIX: &str = "__geoq_";
+/// Prefix of the synthetic geometry-let members minted by the inline
+/// geometry-query-argument hoist: the minted names are `__geoq$0`, `__geoq$1`,
+/// ….
+///
+/// The `$` makes a minted name unspellable in source. It lies outside the
+/// `.ri` identifier alphabet `[a-zA-Z_][a-zA-Z0-9_]*` (tree-sitter-reify
+/// `grammar.js`, rule `identifier`), so no name a source can declare or read —
+/// a member of this entity, an inherited member or an outer name — can equal a
+/// minted one: the guarantee [`crate::types::mangle_monomorph_name`] already
+/// relies on for its `Generic$Arg` template names. The language does not
+/// reserve `__`, so a plain `__geoq_<N>` could collide with a user's
+/// `let __geoq_0`: the body then held two lets of one name, a reader of either
+/// saw the other's body, and the user's realization was flagged query-only
+/// (finding fk-5614064dc90d).
+///
+/// The `__` prefix is kept so the compiler's other `__`-prefix synthetic-member
+/// conventions (`__count_` / `__auto_` / `__guard_` / `__connector_`) still
+/// classify the name as synthetic.
+const GEOMETRY_QUERY_HOIST_PREFIX: &str = "__geoq$";
 
 /// `true` iff a call `name(args…)` is a whole-handle geometry query whose
 /// arg[0] is an inline geometry-producing call and therefore should be hoisted:
@@ -163,7 +178,7 @@ struct LiftScope<'a> {
 
 impl LiftScope<'_> {
     /// `true` iff the call `name(args…)` is lifted into an unconditional
-    /// `__geoq_<N>` let: it is shape-hoistable ([`is_hoistable_query_call`])
+    /// `__geoq$<N>` let: it is shape-hoistable ([`is_hoistable_query_call`])
     /// and its argument reads no conditionally declared name, which an
     /// unconditional let could not resolve whenever that name's guard is
     /// false. The one predicate both the pre-scan and the rewrite use.
@@ -322,7 +337,7 @@ fn expr_has_hoistable_query(expr: &reify_ast::Expr, scope: LiftScope<'_>) -> boo
 
 /// Post-order in-place rewrite: hoist every whole-handle geometry query in
 /// `expr` that `scope` lifts ([`LiftScope::lifts`]) into a synthetic geometry let appended to `out` (a
-/// `__geoq_<*counter>` let carrying arg[0] verbatim), replacing arg[0] with an
+/// `__geoq$<*counter>` let carrying arg[0] verbatim), replacing arg[0] with an
 /// `Ident` to it. Children are visited first so both leaves of e.g.
 /// `volume(a) + area(b)` are hoisted. In-place mutation: an `ExprKind` not
 /// enumerated by [`reify_ast::Expr::for_each_child_mut`] is left untouched — a
@@ -368,14 +383,17 @@ fn hoist_queries_in_expr(
     }
 }
 
-/// Mint a synthetic geometry `let __geoq_N = <value>`.
+/// Mint a synthetic geometry `let __geoq$N = <value>`.
 ///
 /// The AST `LetDecl` deliberately carries NO distinguishing modifier: `is_aux`
 /// stays `false` because `aux` is the wrong axis (see
 /// [`crate::RealizationDecl::is_query_only`]). The synthetic realization is
 /// instead tagged `is_query_only: true` at lowering, keyed off the exact set of
-/// names minted here — never off a name-prefix guess — so a user-authored
-/// `let __geoq_0 = box(...)` is unaffected.
+/// names minted here — never off a name-prefix test. A user-authored
+/// `let __geoq_0 = box(...)` is unaffected even beside an inline query in the
+/// same body: no source name can equal a minted `__geoq$N`
+/// ([`GEOMETRY_QUERY_HOIST_PREFIX`]), so the two never share a member name and
+/// the user's name is never in the minted set.
 ///
 /// The AST `content_hash` is not load-bearing (the template hash is rebuilt
 /// from compiled exprs), but a name-derived hash keeps it deterministic.
@@ -437,7 +455,7 @@ fn member_has_hoistable_query(member: &reify_ast::MemberDecl, scope: LiftScope<'
     }
 }
 
-/// Rewrite `member` in place, appending each `__geoq_<N>` let it mints to `out`.
+/// Rewrite `member` in place, appending each `__geoq$<N>` let it mints to `out`.
 /// A guarded group is descended through both arms, nested groups included, so
 /// its lets land in `out` before the group itself is pushed. Visits exactly the
 /// members [`member_has_hoistable_query`] scans.
@@ -489,12 +507,14 @@ impl InstantiationHoists {
 
 /// What [`desugar_inline_geometry_query_args`] produced for one entity.
 pub(crate) struct DesugaredMembers {
-    /// The rewritten member list, minted `__geoq_<N>` lets included.
+    /// The rewritten member list, minted `__geoq$<N>` lets included.
     pub(crate) members: Vec<reify_ast::MemberDecl>,
-    /// The EXACT set of synthetic `__geoq_<N>` names minted. Realization
+    /// The EXACT set of synthetic `__geoq$<N>` names minted. Realization
     /// lowering keys [`crate::RealizationDecl::is_query_only`] off this set
-    /// rather than off a `__geoq_` name-prefix test, so a user-authored
-    /// `let __geoq_0 = box(...)` keeps ordinary product-geometry semantics.
+    /// rather than off a name-prefix test. No source name can equal a minted
+    /// one ([`GEOMETRY_QUERY_HOIST_PREFIX`]), so a user-authored
+    /// `let __geoq_0 = box(...)` keeps ordinary product-geometry semantics even
+    /// beside an inline query in the same body.
     pub(crate) query_only_names: HashSet<String>,
     /// The rewritten predicates of every top-level constraint-def
     /// instantiation that hoisted anything.
@@ -521,7 +541,7 @@ fn hoistable_instantiation(
 /// Desugar inline geometry-query arguments into synthetic geometry lets
 /// (task 5345). For each member whose [`hoist_scan_expr`] (`Let` value /
 /// `Param` default / `Constraint` predicate) contains a hoistable whole-handle
-/// query, mint the `__geoq_<N>` geometry let(s) immediately BEFORE the
+/// query, mint the `__geoq$<N>` geometry let(s) immediately BEFORE the
 /// consuming member and rewrite the query arg[0] to reference them. Synthetic
 /// names are minted from a single structure-scoped counter in source+post-order.
 ///
