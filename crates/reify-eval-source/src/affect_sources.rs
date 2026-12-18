@@ -7,7 +7,7 @@
 use std::collections::HashSet;
 
 use reify_core::{
-    AutoAnchor, AutoSite, AutoSiteSegment, DefinitionName, PathElement, PathName, PathStep,
+    AutoAnchor, AutoSite, AutoSiteSegment, DefinitionName, PathElement, PathKey, PathName, PathStep,
 };
 
 use crate::constructor_auto::ConstructorAuto;
@@ -91,6 +91,27 @@ pub(crate) fn written_below(member: &Member) -> Vec<WrittenBelow<'_>> {
         });
     }
     found
+}
+
+/// The steps `rest` of a read into a member that writes instances, split
+/// at the entry they name: a key names that keyed entry, while any other
+/// element, or none, names no one entry; then the steps after it.
+pub(crate) fn entry_read(rest: &[PathStep]) -> (Option<&PathKey>, &[PathStep]) {
+    match rest.split_first() {
+        Some((PathStep::Element(PathElement::Key(key)), after)) => (Some(key), after),
+        Some((PathStep::Element(_), after)) => (None, after),
+        _ => (None, rest),
+    }
+}
+
+/// The instances `member` writes that a read naming the entry `key` reads:
+/// that keyed entry, or every one where `key` names none.
+pub(crate) fn written_entries(member: &Member, key: Option<&PathKey>) -> Vec<BelowKey> {
+    written_instances(member)
+        .into_iter()
+        .filter(|written| key.is_none() || written.holder.key.as_ref() == key)
+        .map(|written| BelowKey::Written(written.holder))
+        .collect()
 }
 
 /// Where the constructor `auto`s one unit writes are named, and which of

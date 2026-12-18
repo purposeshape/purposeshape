@@ -186,7 +186,7 @@ impl<'d> Pass<'d> {
             .chain(stdlib)
             .map(|definition| (&definition.name, definition))
             .collect();
-        let order = reachable(program, &definitions);
+        let order = reachable(program, &definitions, |_| Vec::new());
         for definition in &order {
             definition.units.debug_assert_reads_current();
         }

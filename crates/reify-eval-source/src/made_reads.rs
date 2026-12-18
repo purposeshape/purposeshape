@@ -11,9 +11,10 @@
 
 use std::collections::HashSet;
 
-use reify_core::{CallChain, DefinitionName, PathName, Type, ValueCellId};
+use reify_core::{CallChain, DefinitionName, PathName, PathStep, Type, ValueCellId};
 use reify_ir::{CompiledExpr, CompiledExprKind, CompiledFunction, Value};
 
+use crate::reference_table::{Reference, ReferenceRead};
 use crate::unit::Unit;
 
 /// The one instance a unit's value is, made by a constructor call the pass
@@ -214,6 +215,31 @@ fn takes_a_function(args: &[CompiledExpr]) -> bool {
 pub(crate) fn member_reads(tree: &CompiledExpr, id: &ValueCellId) -> Option<Vec<Vec<PathName>>> {
     let mut found = Vec::new();
     read_chains(tree, id, &mut found).then_some(found)
+}
+
+/// The steps each read of `reference` in `tree` names: a structure value
+/// read by value only through member reads is read at those members, its
+/// reference's steps followed by each chain; any other read at the
+/// reference's own steps.
+pub(crate) fn read_steps(tree: &CompiledExpr, reference: &Reference) -> Vec<Vec<PathStep>> {
+    let chains = (reference.read == ReferenceRead::Value)
+        .then(|| member_reads(tree, &reference.id))
+        .flatten()
+        .filter(|chains| !chains.is_empty());
+    match chains {
+        Some(chains) => chains
+            .into_iter()
+            .map(|chain| {
+                reference
+                    .steps
+                    .iter()
+                    .cloned()
+                    .chain(chain.into_iter().map(PathStep::Member))
+                    .collect()
+            })
+            .collect(),
+        None => vec![reference.steps.clone()],
+    }
 }
 
 /// Adds to `found` each chain of member reads `tree` takes from `id`;

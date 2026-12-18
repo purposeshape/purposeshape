@@ -2,25 +2,34 @@
 //! solve-on-the-core 5.3 item 3; specification 1, "Group", "Link"), from
 //! the relation already built for each unknown.
 //!
-//! Two unknowns share a link where a constraint counts for both: the same
-//! constraint named, own or one level below; one of them reaching an
-//! instance below whole while the other reaches anything inside it; or
-//! both reaching inputs of one tie class of an instance below, which some
-//! link inside it reads together, at any depth. A term of an objective of
-//! the problem links every unknown that can affect it. Every guard and
-//! count is taken as "present if": a link under a guard links as any other.
-//! The groups are the connected components.
+//! The links are those the second output's pass groups a definition's
+//! sources by (`AffectClosures::links` in reify-eval-source), taken here
+//! from what each unknown reaches for the arguments and braces the instance
+//! was given: each constraint named, own or one level below, links every
+//! unknown it counts for; an instance below reached whole links every
+//! unknown reaching it whole with every unknown reaching anything inside
+//! it; each tie class of an instance below, whose inputs some link inside
+//! it reads together at any depth, links every unknown reaching one of
+//! those inputs; and each term of an objective of the problem links every
+//! unknown that can affect it. Every guard and count is taken as "present
+//! if": a link under a guard links as any other. Both sides take their
+//! groups from the one function, `reify_eval_source::link_groups`.
 //!
 //! An unknown is marked where a guard it is listed under, or the guard it
 //! is given under, can be affected by another unknown of its own group:
-//! the sources the second output records for that guard (step-10 of leaf
-//! γ₁'s plan), named as the problem names them.
+//! the sources the second output records for that guard
+//! (`TableAffects::guard`, from `can_affect::guards_record`), named as the
+//! problem names them.
+
+use std::collections::{HashMap, HashSet};
 
 use reify_core::{PathKey, PathName, PathStep};
-use reify_eval_source::{BelowTies, CollectionMember, MemberTable, Source, TableAffects};
+use reify_eval_source::{
+    BelowTies, CollectionMember, MemberTable, Source, TableAffects, link_groups,
+};
 
 use crate::affect::{ObjectiveRelation, Reach, Reached, UnknownAffects, UnknownGroup};
-use crate::constraint_name::UnknownName;
+use crate::constraint_name::{ConstraintName, UnknownName};
 use crate::problem::{GuardAt, Problem};
 use crate::step_map;
 
@@ -44,108 +53,129 @@ pub(super) struct Listed<'a> {
 /// marked unknowns.
 pub(super) fn of(listed: &Listed<'_>) -> Vec<UnknownGroup> {
     let count = listed.unknowns.len();
-    let mut roots = Components::new(count);
-    for i in 0..count {
-        for j in i + 1..count {
-            let (a, b) = (&listed.unknowns[i].reach, &listed.unknowns[j].reach);
-            if share_a_link(a, b, &listed.own.below_ties) {
-                roots.join(i, j);
-            }
-        }
-    }
-    for term in listed
+    let reaches: Vec<&Reach> = listed
+        .unknowns
+        .iter()
+        .map(|unknown| &unknown.reach)
+        .collect();
+    let terms = listed
         .objectives
         .iter()
         .flat_map(|objective| &objective.terms)
-    {
-        let held: Vec<usize> = term
-            .affected_by
-            .unknowns
-            .iter()
-            .filter_map(|unknown| position(listed.sources, unknown))
-            .collect();
-        for pair in held.windows(2) {
-            roots.join(pair[0], pair[1]);
-        }
-    }
-    let mut groups: Vec<(usize, Vec<usize>)> = Vec::new();
-    for i in 0..count {
-        let root = roots.root(i);
-        match groups.iter_mut().find(|(held, _)| *held == root) {
-            Some((_, members)) => members.push(i),
-            None => groups.push((root, vec![i])),
-        }
-    }
-    groups
+        .map(|term| {
+            term.affected_by
+                .unknowns
+                .iter()
+                .filter_map(|unknown| position(listed.sources, unknown))
+                .collect()
+        });
+    let alone = (0..count).map(|at| HashSet::from([at]));
+    let found = link_groups(
+        links(&reaches, &listed.own.below_ties)
+            .into_iter()
+            .chain(terms)
+            .chain(alone),
+    );
+    let mut groups: Vec<Vec<usize>> = found
         .into_iter()
-        .map(|(root, members)| UnknownGroup {
+        .map(|group| {
+            let mut members: Vec<usize> = group.into_iter().collect();
+            members.sort_unstable();
+            members
+        })
+        .collect();
+    groups.sort_unstable_by_key(|members| members[0]);
+    let group_of: HashMap<usize, usize> = groups
+        .iter()
+        .enumerate()
+        .flat_map(|(group, members)| members.iter().map(move |&at| (at, group)))
+        .collect();
+    groups
+        .iter()
+        .map(|members| UnknownGroup {
             unknowns: members
                 .iter()
-                .map(|&i| listed.unknowns[i].unknown.clone())
+                .map(|&at| listed.unknowns[at].unknown.clone())
                 .collect(),
             marked: members
                 .iter()
-                .filter(|&&i| {
-                    presence_affected_by(listed, i)
+                .filter(|&&at| {
+                    presence_affected_by(listed, at)
                         .into_iter()
-                        .any(|j| j != i && roots.root(j) == root)
+                        .any(|other| other != at && group_of[&other] == group_of[&at])
                 })
-                .map(|&i| listed.unknowns[i].unknown.clone())
+                .map(|&at| listed.unknowns[at].unknown.clone())
                 .collect(),
         })
         .collect()
 }
 
-/// Whether a constraint counts for both `a` and `b`, by what each reaches.
-fn share_a_link(a: &Reach, b: &Reach, ties: &[BelowTies]) -> bool {
-    a.constraints
-        .iter()
-        .any(|constraint| b.constraints.contains(constraint))
-        || inside_whole(a, b)
-        || inside_whole(b, a)
-        || tied_below(a, b, ties)
-}
-
-/// Whether `whole` reaches an instance below whole that `other` reaches
-/// anything inside.
-fn inside_whole(whole: &Reach, other: &Reach) -> bool {
-    whole
-        .below
-        .iter()
-        .filter(|below| below.reached == Reached::Whole)
-        .any(|below| {
-            let steps = below.steps.as_slice();
-            other
-                .constraints
-                .iter()
-                .any(|constraint| constraint.typed().starts_with(steps))
-                || other.below.iter().any(|reached| {
-                    reached.steps.starts_with(steps) || steps.starts_with(&reached.steps)
-                })
-        })
-}
-
-/// Whether `a` and `b` reach inputs of one tie class of an instance below.
-fn tied_below(a: &Reach, b: &Reach, ties: &[BelowTies]) -> bool {
-    let inputs = |reach: &'_ Reach, steps: &[PathStep]| -> Vec<PathName> {
-        reach
+/// The links among the unknowns whose reaches are `reaches`, by their
+/// positions: each constraint named, each instance below reached whole,
+/// and each tie class of an instance below, with the unknowns it links.
+fn links(reaches: &[&Reach], ties: &[BelowTies]) -> Vec<HashSet<usize>> {
+    let mut by_constraint: HashMap<&ConstraintName, HashSet<usize>> = HashMap::new();
+    for (at, reach) in reaches.iter().enumerate() {
+        for constraint in &reach.constraints {
+            by_constraint.entry(constraint).or_default().insert(at);
+        }
+    }
+    let mut links: Vec<HashSet<usize>> = by_constraint.into_values().collect();
+    for reach in reaches {
+        for below in reach
             .below
             .iter()
-            .filter(|below| below.steps == steps)
-            .filter_map(|below| match &below.reached {
-                Reached::Inputs(inputs) => Some(inputs.clone()),
-                Reached::Whole => None,
-            })
-            .flatten()
-            .collect()
-    };
-    ties.iter().any(|below| {
-        let (of_a, of_b) = (inputs(a, &below.steps), inputs(b, &below.steps));
-        below.classes.iter().any(|class| {
-            of_a.iter().any(|input| class.contains(input.as_str()))
-                && of_b.iter().any(|input| class.contains(input.as_str()))
+            .filter(|below| below.reached == Reached::Whole)
+        {
+            let steps = below.steps.as_slice();
+            links.push(
+                (0..reaches.len())
+                    .filter(|&other| reaches_inside(reaches[other], steps))
+                    .collect(),
+            );
+        }
+    }
+    for below in ties {
+        for class in &below.classes {
+            links.push(
+                (0..reaches.len())
+                    .filter(|&at| {
+                        inputs_at(reaches[at], &below.steps)
+                            .iter()
+                            .any(|input| class.contains(input.as_str()))
+                    })
+                    .collect(),
+            );
+        }
+    }
+    links
+}
+
+/// Whether `reach` reaches anything inside the instance below at `steps`:
+/// a constraint of it, or an instance at, above or below it.
+fn reaches_inside(reach: &Reach, steps: &[PathStep]) -> bool {
+    reach
+        .constraints
+        .iter()
+        .any(|constraint| constraint.typed().starts_with(steps))
+        || reach
+            .below
+            .iter()
+            .any(|reached| reached.steps.starts_with(steps) || steps.starts_with(&reached.steps))
+}
+
+/// The inputs of the instance below at `steps` that `reach` reaches.
+fn inputs_at(reach: &Reach, steps: &[PathStep]) -> Vec<PathName> {
+    reach
+        .below
+        .iter()
+        .filter(|below| below.steps == steps)
+        .filter_map(|below| match &below.reached {
+            Reached::Inputs(inputs) => Some(inputs.clone()),
+            Reached::Whole => None,
         })
-    })
+        .flatten()
+        .collect()
 }
 
 /// The positions, among `listed`'s unknowns, of those that can affect a
@@ -256,26 +286,4 @@ fn braces_written<'t>(
 
 fn position(sources: &[(Source, UnknownName)], unknown: &UnknownName) -> Option<usize> {
     sources.iter().position(|(_, held)| held == unknown)
-}
-
-/// Connected components over positions, by union of roots.
-struct Components(Vec<usize>);
-
-impl Components {
-    fn new(count: usize) -> Self {
-        Self((0..count).collect())
-    }
-
-    fn root(&self, mut at: usize) -> usize {
-        while self.0[at] != at {
-            at = self.0[at];
-        }
-        at
-    }
-
-    fn join(&mut self, a: usize, b: usize) {
-        let (a, b) = (self.root(a), self.root(b));
-        let (low, high) = if a < b { (a, b) } else { (b, a) };
-        self.0[high] = low;
-    }
 }

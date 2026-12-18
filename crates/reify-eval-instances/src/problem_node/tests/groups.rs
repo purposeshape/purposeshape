@@ -4,12 +4,13 @@
 //! "present if", fall into one group; an unknown whose presence another
 //! unknown of its own group can affect is marked.
 
-use reify_core::{AutoAnchor, AutoSite, AutoSiteSegment};
+use reify_core::{AutoAnchor, AutoSite, AutoSiteSegment, PathStep};
 
 use super::models::{frames, name, root_problem};
 use crate::affect::ProblemRelation;
 use crate::constraint_name::UnknownName;
 use crate::step_map;
+use crate::test_support::{compiled, in_entry};
 
 fn member(text: &str) -> UnknownName {
     UnknownName::below_owner(vec![step_map::member(&name(text))])
@@ -126,4 +127,102 @@ fn an_unknown_whose_presence_its_group_can_affect_is_marked() {
     );
     let group = on.group_of(&len).expect("`len`'s `auto` is in a group");
     assert_eq!(group.unknowns, [len]);
+}
+
+/// The instance layer groups a problem's unknowns by the links the second
+/// output's pass groups a definition's inputs by. Each model is written
+/// twice: with its members `let`s written `auto`, whose groups the problem
+/// of a root lists; and with them parameters, whose tie classes the pass
+/// records for an owner writing it. Both name the same groups, on the
+/// Frame family, `Tie`, and owners whose members meet one level down and
+/// two. (A parameter written `auto` would not do for the first form: the
+/// relation of a parameter already follows its own solve's group.)
+#[test]
+fn the_groups_agree_with_the_tie_classes_the_pass_records() {
+    let models = [
+        ("Frame", "rail post", "minimize rail + post"),
+        (
+            "FrameLet",
+            "rail post",
+            "let total = rail + post   minimize total",
+        ),
+        ("FrameTwo", "rail post", "minimize rail   minimize post"),
+        ("FrameProd", "rail post", "minimize rail * post"),
+        ("FrameScaled", "rail post", "minimize 2 * (rail + post)"),
+        ("Tie", "a b", "constraint load / (a * b) <= 200MPa"),
+        ("OwnerP", "x y", "sub pr : Pair { p = x   q = y }"),
+        ("OwnerC", "x y", "sub pr : Pair { p = x   c = y }"),
+        ("OwnerM", "u v", "sub m : Mid { a = u   b = v }"),
+    ];
+    let mut source = String::from(
+        "structure def Pair { param p : Length   param q : Length = 1mm   \
+         param c : Length = 1mm   constraint p + q <= 10mm   constraint c >= 0mm }\n\
+         structure def Mid { param a : Length   param b : Length   \
+         sub x : Pair { p = a   q = b } }\n",
+    );
+    for (model, members, rest) in models {
+        let forms = [
+            (model.to_owned(), "let", "auto"),
+            (format!("{model}Given"), "param", "1mm"),
+        ];
+        for (definition, keyword, written) in forms {
+            let declared: String = members
+                .split(' ')
+                .map(|member| {
+                    format!(
+                        "{keyword} {member} : Length = {written}   constraint {member} >= 1mm   "
+                    )
+                })
+                .collect();
+            source.push_str(&format!(
+                "structure def {definition} {{ param load : Force = 1N   {declared}{rest} }}\n"
+            ));
+        }
+        source.push_str(&format!(
+            "structure def {model}Owner {{ sub d : {model}Given }}\n"
+        ));
+    }
+    let definitions = compiled(&source);
+    for (model, members, _) in models {
+        let listed: Vec<&str> = members.split(' ').collect();
+        let mut grouped: Vec<Vec<String>> = groups_of(&source, model)
+            .into_iter()
+            .map(|group| {
+                group
+                    .iter()
+                    .map(|unknown| match unknown.typed().as_slice() {
+                        [PathStep::Member(member)] => member.as_str().to_owned(),
+                        other => panic!("`{model}` lists only its members: {other:?}"),
+                    })
+                    .collect()
+            })
+            .collect();
+        let owner = &definitions
+            .get(&in_entry(&format!("{model}Owner")))
+            .unwrap_or_else(|| panic!("the source defines `{model}Owner`"))
+            .members;
+        let mut classes: Vec<Vec<String>> = owner
+            .reads()
+            .affects
+            .below_ties
+            .iter()
+            .filter(|below| below.steps == [PathStep::Member(name("d"))])
+            .flat_map(|below| &below.classes)
+            .map(|class| {
+                class
+                    .iter()
+                    .map(|member| member.as_str())
+                    .filter(|member| listed.contains(member))
+                    .map(str::to_owned)
+                    .collect::<Vec<_>>()
+            })
+            .filter(|class| !class.is_empty())
+            .collect();
+        for group in grouped.iter_mut().chain(classes.iter_mut()) {
+            group.sort();
+        }
+        grouped.sort();
+        classes.sort();
+        assert_eq!(grouped, classes, "`{model}`'s groups and its tie classes");
+    }
 }

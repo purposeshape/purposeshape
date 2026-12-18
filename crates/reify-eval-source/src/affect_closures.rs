@@ -26,24 +26,27 @@
 //! (specification 1, "Link"): the table's own, and, one level below, each
 //! tie class of an instance's inputs lifted onto what is written for them,
 //! each constraint and objective term of the braces written for it, and an
-//! instance reached whole. The links' sources fall into groups; an unknown
-//! is given the inputs of its group, and inputs in one group are tied. All
-//! of it only grows with the closures, so the fixpoint still ends.
+//! instance reached whole. The links' sources fall into groups
+//! ([`crate::link_groups`], from which the instance layer's groups come
+//! too); an unknown is given the inputs of its group, and inputs in one
+//! group are tied. All of it only grows with the closures, so the fixpoint
+//! still ends.
 
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
-use std::hash::Hash;
 
-use reify_core::{DefinitionName, PathElement, PathName, PathStep};
+use reify_core::{DefinitionName, PathName, PathStep};
 use reify_ir::CompiledExpr;
 
 use crate::affect_sources::{
-    AutosAt, BelowKey, Sources, WrittenBelow, numbers_holding, placement_source, unknown_sources,
-    written_below,
+    AutosAt, BelowKey, Sources, WrittenBelow, entry_read, numbers_holding, placement_source,
+    unknown_sources, written_below, written_entries,
 };
 use crate::constructor_sites::definition_text;
 use crate::definition_list::Definition;
 use crate::forall_range::{CollectionRoot, ForallOver};
-use crate::made_reads::{MadeDefinition, made_value, member_reads, references_in};
+use crate::link_groups::link_groups;
+use crate::made_reads::{MadeDefinition, made_value, read_steps, references_in};
 use crate::member_kind::MemberKind;
 use crate::member_table::{CollectionMember, DeclaredType, Member, MemberTable};
 use crate::objective_terms::{self, Located, Term, TermFrame, TermUnits};
@@ -51,7 +54,8 @@ use crate::reference_table::{Reference, ReferenceRead, ReferenceRoot};
 use crate::sub_placement::At;
 use crate::table_affects::Source;
 use crate::table_walk::{
-    Frame, argument_units, braces_tables, named, own_units, parameters, walk, written_instances,
+    Frame, argument_units, braces_tables, named, own_units, parameters, reachable, walk,
+    written_instances,
 };
 use crate::unit::{Argument, ArgumentScope, Unit};
 use crate::unit_id::UnitId;
@@ -171,6 +175,13 @@ pub(crate) struct AffectClosures<'d> {
     closures: HashMap<&'d DefinitionName, Closures>,
     /// The closures of a definition not yet visited.
     none: Closures,
+    /// Each reached definition's [`Self::parameter_reach`], taken from the
+    /// closures as they stood at the start of the latest round. The pass
+    /// settles on a round in which nothing grew, so once settled these are
+    /// the settled closures' own. A written or made instance reads its
+    /// target's from here, so a round builds each target's constraints
+    /// once, however many instances it has.
+    reaches: HashMap<&'d DefinitionName, HashMap<PathName, Vec<u64>>>,
 }
 
 impl<'d> AffectClosures<'d> {
@@ -212,9 +223,14 @@ impl<'d> AffectClosures<'d> {
             unknowns,
             closures: HashMap::new(),
             none: Closures::default(),
+            reaches: HashMap::new(),
         };
         let order = pass.reached(program);
         loop {
+            // A round reads its targets' reaches as they stood when it
+            // began. The fixpoint ends on a round in which nothing grew, so
+            // the reaches it read are those of the settled closures.
+            pass.reaches = pass.reaches_of(&order);
             let mut grew = false;
             for definition in &order {
                 let fresh = pass.closures_of_new(definition);
@@ -234,39 +250,27 @@ impl<'d> AffectClosures<'d> {
     /// connectors and the instances their units make, `program`'s first,
     /// each once.
     fn reached(&self, program: &'d [Definition]) -> Vec<&'d Definition> {
-        let mut order: Vec<&Definition> = program.iter().collect();
-        let mut seen: HashSet<&DefinitionName> = order.iter().map(|d| &d.name).collect();
-        let mut next = 0;
-        while let Some(definition) = order.get(next).copied() {
-            next += 1;
-            let mut targets = Vec::new();
-            walk(&definition.members, &mut Vec::new(), &mut |member, _| {
-                targets.extend(
-                    written_below(member)
-                        .into_iter()
-                        .filter_map(|below| below.target.and_then(|name| self.target(name))),
-                );
-                if let DeclaredType::Definition(name) = &member.declared_type {
-                    targets.extend(self.target(name));
-                }
-            });
+        reachable(program, &self.definitions, |definition| {
+            let mut made = Vec::new();
             for (_, unit) in definition.units.iter() {
-                targets.extend(
+                made.extend(
                     unit.sites
                         .iter()
                         .filter_map(|site| self.target(&site.definition)),
                 );
-                if let Some(made) = made_value(unit) {
-                    targets.extend(self.made_target(&made.definition));
+                if let Some(value) = made_value(unit) {
+                    made.extend(self.made_target(&value.definition));
                 }
             }
-            for target in targets {
-                if seen.insert(&target.name) {
-                    order.push(target);
-                }
-            }
-        }
-        order
+            made
+        })
+    }
+
+    /// Whether a read of an unknown below passes through the solve that
+    /// decides it: false for the closures that give what reads a thing
+    /// directly.
+    pub(crate) fn follows_solves(&self) -> bool {
+        self.through_solves
     }
 
     fn closures(&self, definition: &DefinitionName) -> &Closures {
@@ -597,24 +601,13 @@ impl<'d> AffectClosures<'d> {
         reference: &Reference,
         whole: bool,
     ) -> Sources {
-        if reference.read != ReferenceRead::Value || whole {
-            return self.classified(definition, &reference.steps, whole);
+        if whole {
+            return self.classified(definition, &reference.steps, true);
         }
-        match member_reads(tree, &reference.id).filter(|chains| !chains.is_empty()) {
-            Some(chains) => chains
-                .iter()
-                .flat_map(|chain| {
-                    let steps: Vec<PathStep> = reference
-                        .steps
-                        .iter()
-                        .cloned()
-                        .chain(chain.iter().cloned().map(PathStep::Member))
-                        .collect();
-                    self.classified(definition, &steps, false)
-                })
-                .collect(),
-            None => self.classified(definition, &reference.steps, false),
-        }
+        read_steps(tree, reference)
+            .iter()
+            .flat_map(|steps| self.classified(definition, steps, false))
+            .collect()
     }
 
     /// `read`, in the terms of `frame`'s instance, in the writer's terms
@@ -692,30 +685,19 @@ impl<'d> AffectClosures<'d> {
         rest: &[PathStep],
         whole: bool,
     ) -> Option<Sources> {
-        let written = written_instances(member);
-        if !written.is_empty() {
+        if !written_instances(member).is_empty() {
             let DeclaredType::Definition(name) = &member.declared_type else {
                 return None;
             };
             let target = self.target(name)?;
-            let (key, rest) = match rest.split_first() {
-                Some((PathStep::Element(PathElement::Key(key)), rest)) if !whole => {
-                    (Some(key), rest)
-                }
-                Some((PathStep::Element(_), rest)) => (None, rest),
-                _ => (None, rest),
-            };
+            let (key, rest) = entry_read(rest);
             let inner = if whole || rest.is_empty() {
                 self.every_parameter(target)
             } else {
                 self.classified(target, rest, false)
             };
             let mut sources = Sources::new();
-            for written in written {
-                if key.is_some() && written.holder.key.as_ref() != key {
-                    continue;
-                }
-                let below = BelowKey::Written(written.holder);
+            for below in written_entries(member, key.filter(|_| !whole)) {
                 sources.extend(self.lifted(definition, target, &below, &inner));
             }
             return Some(sources);
@@ -837,6 +819,27 @@ impl<'d> AffectClosures<'d> {
         }
     }
 
+    /// [`Self::parameter_reach`] of each of `order`.
+    fn reaches_of(
+        &self,
+        order: &[&'d Definition],
+    ) -> HashMap<&'d DefinitionName, HashMap<PathName, Vec<u64>>> {
+        order
+            .iter()
+            .map(|definition| (&definition.name, self.parameter_reach(definition)))
+            .collect()
+    }
+
+    /// The own constraints of `definition` each of its parameters can
+    /// affect, as last refreshed; built afresh for a definition the pass did
+    /// not reach.
+    fn reach_of(&self, definition: &'d Definition) -> Cow<'_, HashMap<PathName, Vec<u64>>> {
+        match self.reaches.get(&definition.name) {
+            Some(reach) => Cow::Borrowed(reach),
+            None => Cow::Owned(self.parameter_reach(definition)),
+        }
+    }
+
     /// The own constraints of `definition` each of its parameters can
     /// affect: by reading it, or, in the pass that follows solves, by
     /// reading an unknown of the instance whose solve it is given.
@@ -924,7 +927,7 @@ impl<'d> AffectClosures<'d> {
                 braces: Vec::new(),
             };
         };
-        let reach = self.parameter_reach(target);
+        let reach = self.reach_of(target);
         let inputs = given
             .into_iter()
             .flatten()
@@ -988,7 +991,7 @@ impl<'d> AffectClosures<'d> {
             }];
         };
         let autos = AutosAt::member(name, &member.constructor_autos);
-        let reach = self.parameter_reach(target);
+        let reach = self.reach_of(target);
         let inputs = made
             .arguments
             .iter()
@@ -1042,7 +1045,7 @@ impl<'d> AffectClosures<'d> {
     /// solves of the instances below them.
     fn solve_closures(&self, definition: &'d Definition, fresh: &mut Closures) {
         let unknowns = self.unknowns_of(definition);
-        for group in components(self.links(definition)) {
+        for group in link_groups(self.links(definition)) {
             for source in group.iter().filter(|source| unknowns.contains(*source)) {
                 fresh
                     .solved
@@ -1194,7 +1197,7 @@ impl<'d> AffectClosures<'d> {
     /// included: each parameter some link inside can be affected by, with
     /// those it shares a group with.
     pub(crate) fn classes(&self, definition: &Definition) -> Vec<HashSet<PathName>> {
-        components(self.closures(&definition.name).tied.values().cloned())
+        link_groups(self.closures(&definition.name).tied.values().cloned())
     }
 
     /// The terms of the objective `member`, written in `frame` under the
@@ -1296,29 +1299,4 @@ fn writer_names(writer: &Definition, steps: &[PathStep]) -> Sources {
             names
         }
     }
-}
-
-/// The groups the sets `links` fall into: two items share a group where a
-/// chain of sets joins them.
-fn components<T: Clone + Eq + Hash>(
-    links: impl IntoIterator<Item = HashSet<T>>,
-) -> Vec<HashSet<T>> {
-    let mut found: Vec<HashSet<T>> = Vec::new();
-    for link in links {
-        if link.is_empty() {
-            continue;
-        }
-        let mut merged = link;
-        let mut kept = Vec::with_capacity(found.len() + 1);
-        for group in found.drain(..) {
-            if group.iter().any(|item| merged.contains(item)) {
-                merged.extend(group);
-            } else {
-                kept.push(group);
-            }
-        }
-        kept.push(merged);
-        found = kept;
-    }
-    found
 }

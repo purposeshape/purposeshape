@@ -10,27 +10,35 @@ use reify_core::{PathName, PathStep};
 use reify_ir::CompiledExpr;
 
 use crate::affect_closures::AffectClosures;
-use crate::affect_sources::{BelowKey, Sources, ordered, own_sources, written_below};
+use crate::affect_sources::{
+    BelowKey, Sources, entry_read, ordered, own_sources, written_below, written_entries,
+};
 use crate::definition_list::Definition;
-use crate::made_reads::{made_value, member_reads, references_in};
+use crate::made_reads::{made_value, read_steps, references_in};
 use crate::member_kind::MemberKind;
 use crate::member_table::{DeclaredType, Member};
-use crate::reference_table::{Reference, ReferenceRead, ReferenceRoot};
+use crate::reference_table::{ReferenceRead, ReferenceRoot};
 use crate::table_affects::{ArgumentReads, Source, UnknownsRead, WrittenValue};
 use crate::table_walk::{Frame, named, own_units, walk, written_instances};
 use crate::unit::{ArgumentScope, Unit};
 
 /// What each argument `definition` writes, and each of its names a
-/// constraint of the braces it writes reads, reads of unknowns;
-/// `closures` are those that leave out the edges through a solve.
+/// constraint of the braces it writes reads, reads of unknowns. `direct`
+/// must be the closures that leave out the edges through a solve: through
+/// the others, a read of an unknown below would also answer what that
+/// unknown's solve is given.
 pub(crate) fn argument_reads<'d>(
-    closures: &AffectClosures<'d>,
+    direct: &AffectClosures<'d>,
     definition: &'d Definition,
     order: &[Source],
 ) -> Vec<ArgumentReads> {
-    let reader = Reader { closures };
+    assert!(
+        !direct.follows_solves(),
+        "what a written value reads of unknowns is read over the direct closures"
+    );
+    let reader = Reader { direct };
     let frame = Frame::own(definition);
-    let unknowns = closures.unknowns_of(definition);
+    let unknowns = direct.unknowns_of(definition);
     let own = |read: Sources| -> Vec<Source> {
         let read: Sources = read.intersection(unknowns).cloned().collect();
         ordered(&read, order)
@@ -38,7 +46,7 @@ pub(crate) fn argument_reads<'d>(
     let mut found = Vec::new();
     walk(&definition.members, &mut Vec::new(), &mut |member, _| {
         for below in written_below(member) {
-            let target = below.target.and_then(|name| closures.target(name));
+            let target = below.target.and_then(|name| direct.target(name));
             let steps = below.key.steps();
             for argument in below.arguments {
                 let Some(unit) = argument.unit else {
@@ -67,14 +75,14 @@ pub(crate) fn argument_reads<'d>(
                         steps: steps.clone(),
                         parameter: argument.parameter.clone(),
                     },
-                    own: own(closures.units_sources(read_frame, [unit], None, lift)),
+                    own: own(direct.units_sources(read_frame, [unit], None, lift)),
                     below: reads.listed(),
                 });
             }
             if let (Some(table), Some(target)) = (below.braces, target) {
                 let braces = Frame::braces(target, definition, Some(table));
                 let mut names: Vec<PathName> = Vec::new();
-                for read in closures.table_constraints(braces, table, None) {
+                for read in direct.table_constraints(braces, table, None) {
                     for source in read {
                         if let Source::Writer(name) = source
                             && !names.contains(&name)
@@ -101,7 +109,7 @@ pub(crate) fn argument_reads<'d>(
                         }
                     }
                     let read =
-                        closures.classified(definition, &[PathStep::Member(name.clone())], false);
+                        direct.classified(definition, &[PathStep::Member(name.clone())], false);
                     found.push(ArgumentReads {
                         read: WrittenValue::Writer {
                             steps: steps.clone(),
@@ -118,9 +126,10 @@ pub(crate) fn argument_reads<'d>(
     found
 }
 
-/// The reads of the unknowns of the instances below, over `closures`.
+/// The reads of the unknowns of the instances below, over the closures
+/// that leave out the edges through a solve.
 struct Reader<'a, 'd> {
-    closures: &'a AffectClosures<'d>,
+    direct: &'a AffectClosures<'d>,
 }
 
 impl<'d> Reader<'_, 'd> {
@@ -143,7 +152,7 @@ impl<'d> Reader<'_, 'd> {
         let Some(made) = made_value(unit) else {
             return;
         };
-        if self.closures.made_target(&made.definition).is_none() {
+        if self.direct.made_target(&made.definition).is_none() {
             return;
         }
         let frame = Frame::own(definition);
@@ -155,7 +164,7 @@ impl<'d> Reader<'_, 'd> {
             let mut reads = BelowReads::default();
             let mut read = Sources::new();
             for tree in trees {
-                read.extend(self.closures.tree_sources(frame, unit, tree, None, None));
+                read.extend(self.direct.tree_sources(frame, unit, tree, None, None));
                 self.unknown_reads(frame, None, unit, tree, &mut reads, &mut HashSet::new());
             }
             found.push(ArgumentReads {
@@ -245,27 +254,16 @@ impl<'d> Reader<'_, 'd> {
             return;
         };
         for member in named(&definition.members, name) {
-            let written = written_instances(member);
-            if !written.is_empty() {
+            if !written_instances(member).is_empty() {
                 let DeclaredType::Definition(target) = &member.declared_type else {
                     continue;
                 };
-                let Some(target) = self.closures.target(target) else {
+                let Some(target) = self.direct.target(target) else {
                     continue;
                 };
-                let (key, rest) = match rest.split_first() {
-                    Some((PathStep::Element(reify_core::PathElement::Key(key)), rest)) => {
-                        (Some(key), rest)
-                    }
-                    Some((PathStep::Element(_), rest)) => (None, rest),
-                    _ => (None, rest),
-                };
-                for written in written {
-                    if key.is_some() && written.holder.key.as_ref() != key {
-                        continue;
-                    }
-                    let below = BelowKey::Written(written.holder).steps();
-                    self.read_below(target, below, rest, reads);
+                let (key, rest) = entry_read(rest);
+                for below in written_entries(member, key) {
+                    self.read_below(target, below.steps(), rest, reads);
                 }
                 continue;
             }
@@ -277,7 +275,7 @@ impl<'d> Reader<'_, 'd> {
             };
             let unit = definition.units.get(unit);
             if let Some(made) = made_value(unit)
-                && let Some(target) = self.closures.made_target(&made.definition)
+                && let Some(target) = self.direct.made_target(&made.definition)
                 && !rest.is_empty()
             {
                 let below = vec![PathStep::Member(name.clone()), PathStep::Made(made.chain)];
@@ -307,11 +305,11 @@ impl<'d> Reader<'_, 'd> {
         rest: &[PathStep],
         reads: &mut BelowReads<'d>,
     ) {
-        let unknowns = self.closures.unknowns_of(target);
+        let unknowns = self.direct.unknowns_of(target);
         let read = if rest.is_empty() {
             unknowns.clone()
         } else {
-            self.closures.classified(target, rest, false)
+            self.direct.classified(target, rest, false)
         };
         let read: Sources = read.intersection(unknowns).cloned().collect();
         let through: Vec<PathName> = match rest {
@@ -363,29 +361,6 @@ impl<'d> BelowReads<'d> {
                 through,
             })
             .collect()
-    }
-}
-
-/// The steps each read of `reference` in `tree` names: a structure value
-/// read through member reads, at those members.
-fn read_steps(tree: &CompiledExpr, reference: &Reference) -> Vec<Vec<PathStep>> {
-    let chains = (reference.read == ReferenceRead::Value)
-        .then(|| member_reads(tree, &reference.id))
-        .flatten()
-        .filter(|chains| !chains.is_empty());
-    match chains {
-        Some(chains) => chains
-            .into_iter()
-            .map(|chain| {
-                reference
-                    .steps
-                    .iter()
-                    .cloned()
-                    .chain(chain.into_iter().map(PathStep::Member))
-                    .collect()
-            })
-            .collect(),
-        None => vec![reference.steps.clone()],
     }
 }
 

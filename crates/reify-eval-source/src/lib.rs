@@ -36,6 +36,7 @@ mod group;
 mod guard;
 mod inherited_members;
 mod instance_making;
+mod link_groups;
 mod local_scope;
 mod located_term;
 mod made_reads;
@@ -91,6 +92,7 @@ pub use definition_list::{Definition, DefinitionForm, DefinitionList, Marks};
 pub use forall_range::{CollectionRoot, ForallOver};
 pub use group::BranchCondition;
 pub use guard::Guard;
+pub use link_groups::link_groups;
 pub use member_kind::MemberKind;
 pub use member_table::{
     CollectionMember, DeclaredType, KeyedEntry, Member, MemberOrigin, MemberTable, PortBody,

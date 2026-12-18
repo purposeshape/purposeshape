@@ -209,30 +209,38 @@ pub(crate) fn named<'t>(table: &'t MemberTable, name: &PathName) -> Vec<&'t Memb
 }
 
 /// The definitions of `definitions` that `program`'s reach through their
-/// subs and collections, `program`'s first, each once.
+/// subs, collections and connectors, and through whatever `also` names of
+/// each definition reached, `program`'s first, each once.
 pub(crate) fn reachable<'d>(
     program: &'d [Definition],
     definitions: &HashMap<&'d DefinitionName, &'d Definition>,
+    mut also: impl FnMut(&'d Definition) -> Vec<&'d Definition>,
 ) -> Vec<&'d Definition> {
     let mut order: Vec<&Definition> = program.iter().collect();
     let mut seen: HashSet<&DefinitionName> = order.iter().map(|d| &d.name).collect();
     let mut next = 0;
     while let Some(definition) = order.get(next).copied() {
         next += 1;
+        let mut targets = Vec::new();
         walk(&definition.members, &mut Vec::new(), &mut |member, _| {
             let connector = member.connector().map(|connector| &connector.definition);
             let declared = match &member.declared_type {
                 DeclaredType::Definition(target) => Some(target),
                 _ => None,
             };
-            for target in declared.into_iter().chain(connector) {
-                if let Some(found) = definitions.get(target)
-                    && seen.insert(&found.name)
-                {
-                    order.push(found);
-                }
-            }
+            targets.extend(
+                declared
+                    .into_iter()
+                    .chain(connector)
+                    .filter_map(|target| definitions.get(target).copied()),
+            );
         });
+        targets.extend(also(definition));
+        for found in targets {
+            if seen.insert(&found.name) {
+                order.push(found);
+            }
+        }
     }
     order
 }

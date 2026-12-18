@@ -76,13 +76,17 @@ struct Recorded {
     braces: Vec<TableAffects>,
 }
 
-/// What `definition`'s tables' sources affect; `direct` is the closures
-/// that leave out the edges through a solve.
+/// What `definition`'s tables' sources affect; `closures` follow the edges
+/// through a solve, and `direct` leave them out.
 fn recorded<'d>(
     closures: &AffectClosures<'d>,
     direct: &AffectClosures<'d>,
     definition: &'d Definition,
 ) -> Recorded {
+    assert!(
+        closures.follows_solves() && !direct.follows_solves(),
+        "the pass records over both closures, each the right way round"
+    );
     let frame = Frame::own(definition);
     let constraints = closures.table_constraints(frame, &definition.members, None);
     let through: Vec<Sources> = constraints
