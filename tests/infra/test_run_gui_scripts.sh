@@ -2109,4 +2109,10 @@ echo "--- Test 32: suite-level DISPLAY=:99 pin still holds at end of suite ---"
 assert "suite: the hermetic DISPLAY/WAYLAND_DISPLAY pin survives every preceding test" \
     bash -c '[ "${1:-}" = ":99" ] && [ -z "${2:-}" ]' _ "${DISPLAY:-}" "${WAYLAND_DISPLAY:-}"
 
+# The canon-trampoline half of the same hermetic pin (#12477): the PATH every
+# launcher fixture inherits must equal its own trampoline-free form.
+_t32_path_clean=$(_rgs_drop_canon_trampolines "$PATH") || _t32_path_clean="<helper failed>"
+assert "suite: the PATH every launcher fixture inherits carries no reify-canon cargo trampoline (#12477)" \
+    bash -c 'if [ "$1" = "$2" ]; then exit 0; fi; printf "PATH:             %s\ntrampoline-free:  %s\n" "$1" "$2"; exit 1' _ "$PATH" "$_t32_path_clean"
+
 test_summary
