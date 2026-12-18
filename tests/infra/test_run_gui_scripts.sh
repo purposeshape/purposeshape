@@ -1016,7 +1016,8 @@ if [ -d /opt/reify-deps/tbb-pin ]; then
     _rgs_stub_cargo "$_t28dev_tmpdir"
     _rgs_stub_gui_binary "$_t28dev_tmpdir" target/debug/reify-gui
 
-    _t28dev_out=$(DISPLAY=:99 \
+    _t28dev_log="$_t28dev_tmpdir/launcher.log"
+    DISPLAY=:99 \
         LD_LIBRARY_PATH="$_t28_inherited" \
         REIFY_NATIVE_LD_SNAP_DIR="$_t28_snap" \
         REIFY_NATIVE_LD_DEPS_DIR="$_t28_deps" \
@@ -1025,11 +1026,12 @@ if [ -d /opt/reify-deps/tbb-pin ]; then
         _RGS_CURL_COUNTER="$_t28dev_tmpdir/curl-count" \
         _RGS_ENV_DUMP="$_t28dev_tmpdir/env-dump" \
         PATH="$_t28dev_tmpdir/bin:$PATH" \
-        bash "$_t28dev_tmpdir/scripts/run-gui-dev.sh" "$_t28dev_tmpdir/test.ri" 2>&1) || true
+        bash "$_t28dev_tmpdir/scripts/run-gui-dev.sh" "$_t28dev_tmpdir/test.ri" >"$_t28dev_log" 2>&1 || true
+    _t28dev_out=$(cat "$_t28dev_log")
     _t28dev_llp=$(_rgs_env_dump_get "$_t28dev_tmpdir/env-dump" LD_LIBRARY_PATH)
 
     assert "run-gui-dev.sh: launched binary saw a non-empty LD_LIBRARY_PATH" \
-        bash -c '[ -n "$1" ]' _ "$_t28dev_llp"
+        _rgs_shows_log_on_fail "$_t28dev_log" bash -c '[ -n "$1" ]' _ "$_t28dev_llp"
 
     assert "run-gui-dev.sh: first LD_LIBRARY_PATH entry is exactly /opt/reify-deps/tbb-pin" \
         bash -c '[ "${1%%:*}" = /opt/reify-deps/tbb-pin ]' _ "$_t28dev_llp"
@@ -1056,18 +1058,20 @@ if [ -d /opt/reify-deps/tbb-pin ]; then
     _rgs_stub_cargo "$_t28rel_tmpdir"
     _rgs_stub_gui_binary "$_t28rel_tmpdir" target/release/reify-gui
 
-    _t28rel_out=$(DISPLAY=:99 \
+    _t28rel_log="$_t28rel_tmpdir/launcher.log"
+    DISPLAY=:99 \
         LD_LIBRARY_PATH="$_t28_inherited" \
         REIFY_NATIVE_LD_SNAP_DIR="$_t28_snap" \
         REIFY_NATIVE_LD_DEPS_DIR="$_t28_deps" \
         REIFY_NATIVE_LD_SYSTEM_OCCT_DIRS="$_t28_roots/fixture-system" \
         _RGS_ENV_DUMP="$_t28rel_tmpdir/env-dump" \
         PATH="$_t28rel_tmpdir/bin:$PATH" \
-        bash "$_t28rel_tmpdir/scripts/run-gui.sh" "$_t28rel_tmpdir/test.ri" 2>&1) || true
+        bash "$_t28rel_tmpdir/scripts/run-gui.sh" "$_t28rel_tmpdir/test.ri" >"$_t28rel_log" 2>&1 || true
+    _t28rel_out=$(cat "$_t28rel_log")
     _t28rel_llp=$(_rgs_env_dump_get "$_t28rel_tmpdir/env-dump" LD_LIBRARY_PATH)
 
     assert "run-gui.sh: launched binary saw a non-empty LD_LIBRARY_PATH" \
-        bash -c '[ -n "$1" ]' _ "$_t28rel_llp"
+        _rgs_shows_log_on_fail "$_t28rel_log" bash -c '[ -n "$1" ]' _ "$_t28rel_llp"
 
     assert "run-gui.sh: first LD_LIBRARY_PATH entry is exactly /opt/reify-deps/tbb-pin" \
         bash -c '[ "${1%%:*}" = /opt/reify-deps/tbb-pin ]' _ "$_t28rel_llp"
@@ -1323,7 +1327,8 @@ _rgs_stub_gui_binary "$_t33_tmpdir" target/debug/reify-gui
 # _t33_run_dev <extra-env...> — reset the curl counter, the env dump and the
 # recorded vite argv, then run the dev launcher with REIFY_VITE_PORT scrubbed
 # so only <extra-env> decides what it sees. Readiness waits for the recorded
-# argv, so the stub vite always writes it before teardown.
+# argv, so the stub vite always writes it before teardown. The launcher's
+# combined output lands in <fixture>/launcher.log, overwritten per run.
 _t33_run_dev() {
     rm -f "$_t33_tmpdir/curl-count" "$_t33_tmpdir/env-dump" "$_t33_tmpdir/npm-dev-args"
     env -u REIFY_VITE_PORT \
@@ -1334,7 +1339,7 @@ _t33_run_dev() {
         _RGS_NPM_DEV_ARGS="$_t33_tmpdir/npm-dev-args" \
         PATH="$_t33_tmpdir/bin:$PATH" \
         "$@" \
-        bash "$_t33_tmpdir/scripts/run-gui-dev.sh" "$_t33_tmpdir/test.ri" >/dev/null 2>&1 || true
+        bash "$_t33_tmpdir/scripts/run-gui-dev.sh" "$_t33_tmpdir/test.ri" >"$_t33_tmpdir/launcher.log" 2>&1 || true
 }
 
 # --- 33a: a caller-chosen port ---
@@ -1347,7 +1352,7 @@ assert "run-gui-dev.sh: vite is spawned on the caller's REIFY_VITE_PORT" \
     bash -c 'printf "%s\n" "$1" | grep -qE -- "--port $2( |\$)"' _ "$_t33a_vite_argv" "$_t33_port"
 
 assert "run-gui-dev.sh: reify-gui is handed the caller's REIFY_VITE_PORT" \
-    bash -c '[ "$1" = "$2" ]' _ "$_t33a_seen" "$_t33_port"
+    _rgs_shows_log_on_fail "$_t33_tmpdir/launcher.log" bash -c '[ "$1" = "$2" ]' _ "$_t33a_seen" "$_t33_port"
 
 # --- 33b: unset, so the :1420 default (curl is stubbed: nothing real on
 # :1420 is probed or bound) ---
@@ -1359,7 +1364,7 @@ assert "run-gui-dev.sh: with REIFY_VITE_PORT unset, vite is spawned on 1420" \
     bash -c 'printf "%s\n" "$1" | grep -qE -- "--port 1420( |\$)"' _ "$_t33b_vite_argv"
 
 assert "run-gui-dev.sh: with REIFY_VITE_PORT unset, reify-gui is handed REIFY_VITE_PORT=1420" \
-    bash -c '[ "$1" = 1420 ]' _ "$_t33b_seen"
+    _rgs_shows_log_on_fail "$_t33_tmpdir/launcher.log" bash -c '[ "$1" = 1420 ]' _ "$_t33b_seen"
 
 # -- Test 21: behavioral — no file launches the Start view; a file is passed --
 echo ""
@@ -1376,7 +1381,8 @@ _rgs_stub_cargo "$_t21_tmpdir"
 _rgs_stub_gui_binary "$_t21_tmpdir" target/debug/reify-gui
 
 # _t21_run_dev [file] — run the dev launcher with the given arguments (none,
-# or one file) and REIFY_VITE_PORT scrubbed; its exit status lands in _t21_rc.
+# or one file) and REIFY_VITE_PORT scrubbed; its exit status lands in _t21_rc
+# and its combined output in <fixture>/launcher.log.
 _t21_run_dev() {
     rm -f "$_t21_tmpdir/curl-count" "$_t21_tmpdir/env-dump" "$_t21_tmpdir/npm-dev-args"
     _t21_rc=0
@@ -1387,7 +1393,7 @@ _t21_run_dev() {
         _RGS_ENV_DUMP="$_t21_tmpdir/env-dump" \
         _RGS_NPM_DEV_ARGS="$_t21_tmpdir/npm-dev-args" \
         PATH="$_t21_tmpdir/bin:$PATH" \
-        bash "$_t21_tmpdir/scripts/run-gui-dev.sh" "$@" >/dev/null 2>&1 || _t21_rc=$?
+        bash "$_t21_tmpdir/scripts/run-gui-dev.sh" "$@" >"$_t21_tmpdir/launcher.log" 2>&1 || _t21_rc=$?
 }
 
 # --- 21a: no file ---
@@ -1396,10 +1402,10 @@ _t21a_rc=$_t21_rc
 _t21a_argc=$(_rgs_env_dump_get "$_t21_tmpdir/env-dump" ARGC)
 
 assert "run-gui-dev.sh with no file exits 0" \
-    bash -c '[ "$1" -eq 0 ]' _ "$_t21a_rc"
+    _rgs_shows_log_on_fail "$_t21_tmpdir/launcher.log" bash -c '[ "$1" -eq 0 ]' _ "$_t21a_rc"
 
 assert "run-gui-dev.sh with no file hands reify-gui zero arguments (the Start view)" \
-    bash -c '[ "$1" = 0 ]' _ "$_t21a_argc"
+    _rgs_shows_log_on_fail "$_t21_tmpdir/launcher.log" bash -c '[ "$1" = 0 ]' _ "$_t21a_argc"
 
 # --- 21b: one .ri file ---
 _t21_run_dev "$_t21_tmpdir/test.ri"
@@ -1408,12 +1414,13 @@ _t21b_argc=$(_rgs_env_dump_get "$_t21_tmpdir/env-dump" ARGC)
 _t21b_argv1=$(_rgs_env_dump_get "$_t21_tmpdir/env-dump" ARGV1)
 
 assert "run-gui-dev.sh with a .ri file exits 0" \
-    bash -c '[ "$1" -eq 0 ]' _ "$_t21b_rc"
+    _rgs_shows_log_on_fail "$_t21_tmpdir/launcher.log" bash -c '[ "$1" -eq 0 ]' _ "$_t21b_rc"
 
 assert "run-gui-dev.sh with a .ri file hands reify-gui exactly one argument" \
-    bash -c '[ "$1" = 1 ]' _ "$_t21b_argc"
+    _rgs_shows_log_on_fail "$_t21_tmpdir/launcher.log" bash -c '[ "$1" = 1 ]' _ "$_t21b_argc"
 
 assert "run-gui-dev.sh hands reify-gui the absolute path of the .ri file it was given (got '$_t21b_argv1')" \
+    _rgs_shows_log_on_fail "$_t21_tmpdir/launcher.log" \
     bash -c '[ "$1" = "$2" ]' _ "$_t21b_argv1" "$(cd -P "$_t21_tmpdir" && pwd -P)/test.ri"
 
 # -- Test 9: behavioral — no file launches the Start view; a file is passed --
@@ -1432,16 +1439,17 @@ _rgs_stub_gui_binary "$_t9_tmpdir" target/release/reify-gui
 
 # _t9_run_rel [arg...] — run the release launcher with the given arguments
 # (none, one file, or two); its exit status lands in _t9_rc and its combined
-# output in _t9_out. Call it directly, never inside $(...), so those land in
-# this shell.
+# output in <fixture>/launcher.log and _t9_out. Call it directly, never inside
+# $(...), so those land in this shell.
 _t9_run_rel() {
     rm -f "$_t9_tmpdir/env-dump" "$_t9_tmpdir/cargo-argv"
     _t9_rc=0
-    _t9_out=$(env DISPLAY=:99 \
+    env DISPLAY=:99 \
         _RGS_ENV_DUMP="$_t9_tmpdir/env-dump" \
         _RGS_CARGO_ARGV="$_t9_tmpdir/cargo-argv" \
         PATH="$_t9_tmpdir/bin:$PATH" \
-        bash "$_t9_tmpdir/scripts/run-gui.sh" "$@" 2>&1) || _t9_rc=$?
+        bash "$_t9_tmpdir/scripts/run-gui.sh" "$@" >"$_t9_tmpdir/launcher.log" 2>&1 || _t9_rc=$?
+    _t9_out=$(cat "$_t9_tmpdir/launcher.log")
 }
 
 # --- 9a: no file ---
@@ -1450,10 +1458,10 @@ _t9a_rc=$_t9_rc
 _t9a_argc=$(_rgs_env_dump_get "$_t9_tmpdir/env-dump" ARGC)
 
 assert "run-gui.sh with no file exits 0 (rc $_t9a_rc)" \
-    bash -c '[ "$1" -eq 0 ]' _ "$_t9a_rc"
+    _rgs_shows_log_on_fail "$_t9_tmpdir/launcher.log" bash -c '[ "$1" -eq 0 ]' _ "$_t9a_rc"
 
 assert "run-gui.sh with no file hands reify-gui zero arguments (the Start view)" \
-    bash -c '[ "$1" = 0 ]' _ "$_t9a_argc"
+    _rgs_shows_log_on_fail "$_t9_tmpdir/launcher.log" bash -c '[ "$1" = 0 ]' _ "$_t9a_argc"
 
 # --- 9b: one .ri file ---
 _t9_run_rel "$_t9_tmpdir/test.ri"
@@ -1462,18 +1470,19 @@ _t9b_argc=$(_rgs_env_dump_get "$_t9_tmpdir/env-dump" ARGC)
 _t9b_argv1=$(_rgs_env_dump_get "$_t9_tmpdir/env-dump" ARGV1)
 
 assert "run-gui.sh with a .ri file exits 0" \
-    bash -c '[ "$1" -eq 0 ]' _ "$_t9b_rc"
+    _rgs_shows_log_on_fail "$_t9_tmpdir/launcher.log" bash -c '[ "$1" -eq 0 ]' _ "$_t9b_rc"
 
 assert "run-gui.sh with a .ri file hands reify-gui exactly one argument" \
-    bash -c '[ "$1" = 1 ]' _ "$_t9b_argc"
+    _rgs_shows_log_on_fail "$_t9_tmpdir/launcher.log" bash -c '[ "$1" = 1 ]' _ "$_t9b_argc"
 
 assert "run-gui.sh hands reify-gui the absolute path of the .ri file it was given (got '$_t9b_argv1')" \
+    _rgs_shows_log_on_fail "$_t9_tmpdir/launcher.log" \
     bash -c '[ "$1" = "$2" ]' _ "$_t9b_argv1" "$(cd -P "$_t9_tmpdir" && pwd -P)/test.ri"
 
 # The control for 9c's no-cargo assert: a call that is let through does record
 # one, so that file's absence there can only mean the launcher never got that far.
 assert "run-gui.sh with a .ri file reaches the cargo build" \
-    test -e "$_t9_tmpdir/cargo-argv"
+    _rgs_shows_log_on_fail "$_t9_tmpdir/launcher.log" test -e "$_t9_tmpdir/cargo-argv"
 
 # --- 9c: two arguments ---
 _t9_run_rel "$_t9_tmpdir/test.ri" "$_t9_tmpdir/test.ri"
@@ -1618,17 +1627,18 @@ echo "--- Test 36: run-gui.sh builds tauri with custom-protocol; run-gui-dev.sh 
 # gui/src-tauri/Cargo.toml. Each launcher's --features value goes to the REAL
 # cargo's feature resolver.
 
-# _t36_resolve <label> <tmpdir> — read the --features value the launcher run in
-# <tmpdir> handed cargo into _t36_features, and tauri's features under it into
-# _t36_tauri; asserts all three are real, so neither verdict on custom-protocol
-# can pass vacuously.
+# _t36_resolve <label> <tmpdir> <launcher-log> — read the --features value the
+# launcher run in <tmpdir> handed cargo into _t36_features, and tauri's features
+# under it into _t36_tauri; asserts all three are real, so neither verdict on
+# custom-protocol can pass vacuously. <launcher-log> is that run's output, shown
+# when the launcher never reached cargo.
 _t36_resolve() {
     local _rc=0
     _t36_features=$(_rgs_cargo_build_features "$2/cargo-argv")
     _t36_tauri=$(_rgs_tauri_features_under "$2" "$_t36_features") || _rc=$?
 
     assert "$1: its cargo build of reify-gui passes a --features value" \
-        test -n "$_t36_features"
+        _rgs_shows_log_on_fail "$3" test -n "$_t36_features"
 
     assert "$1: cargo resolves reify-gui under --features '$_t36_features' (rc $_rc)" \
         test "$_rc" -eq 0
@@ -1649,9 +1659,9 @@ env DISPLAY=:99 \
     _RGS_ENV_DUMP="$_t36rel_tmpdir/env-dump" \
     _RGS_CARGO_ARGV="$_t36rel_tmpdir/cargo-argv" \
     PATH="$_t36rel_tmpdir/bin:$PATH" \
-    bash "$_t36rel_tmpdir/scripts/run-gui.sh" "$_t36rel_tmpdir/test.ri" >/dev/null 2>&1 || true
+    bash "$_t36rel_tmpdir/scripts/run-gui.sh" "$_t36rel_tmpdir/test.ri" >"$_t36rel_tmpdir/launcher.log" 2>&1 || true
 
-_t36_resolve run-gui.sh "$_t36rel_tmpdir"
+_t36_resolve run-gui.sh "$_t36rel_tmpdir" "$_t36rel_tmpdir/launcher.log"
 _t36rel_features=$_t36_features _t36rel_tauri=$_t36_tauri
 
 assert "run-gui.sh: tauri resolves WITH custom-protocol under --features '$_t36_features', so the window serves gui/dist (tauri features: ${_t36_tauri//$'\n'/,})" \
@@ -1672,9 +1682,9 @@ env DISPLAY=:99 \
     _RGS_ENV_DUMP="$_t36dev_tmpdir/env-dump" \
     _RGS_CARGO_ARGV="$_t36dev_tmpdir/cargo-argv" \
     PATH="$_t36dev_tmpdir/bin:$PATH" \
-    bash "$_t36dev_tmpdir/scripts/run-gui-dev.sh" "$_t36dev_tmpdir/test.ri" >/dev/null 2>&1 || true
+    bash "$_t36dev_tmpdir/scripts/run-gui-dev.sh" "$_t36dev_tmpdir/test.ri" >"$_t36dev_tmpdir/launcher.log" 2>&1 || true
 
-_t36_resolve run-gui-dev.sh "$_t36dev_tmpdir"
+_t36_resolve run-gui-dev.sh "$_t36dev_tmpdir" "$_t36dev_tmpdir/launcher.log"
 _t36dev_features=$_t36_features _t36dev_tauri=$_t36_tauri
 
 assert "run-gui-dev.sh: tauri resolves WITHOUT custom-protocol under --features '$_t36_features', so the window keeps loading vite's devUrl (tauri features: ${_t36_tauri//$'\n'/,})" \
@@ -1893,6 +1903,7 @@ echo "--- Test 42: a relative .ri from a cwd other than REPO_ROOT reaches reify-
 # checked from the caller's cwd names nothing for reify-gui unless it was made
 # absolute first. Each launcher runs from a foreign caller dir with
 # sub/design.ri; the stub reify-gui reports whether ARGV1 resolves from ITS cwd.
+# Each run's combined output lands in <fixture>/launcher.log.
 
 _rgs_mktemp _t42_caller_raw
 mkdir -p "$_t42_caller_raw/sub"
@@ -1909,13 +1920,13 @@ _t42_check() {
     assert "control: $_name's REPO_ROOT has no sub/design.ri, so the relative spelling cannot resolve there by accident" \
         bash -c '! [ -e "$1" ]' _ "$_dir/sub/design.ri"
     assert "$_name from a foreign cwd with sub/design.ri exits 0 (rc $_rc)" \
-        test "$_rc" -eq 0
+        _rgs_shows_log_on_fail "$_dir/launcher.log" test "$_rc" -eq 0
     assert "$_name from a foreign cwd hands reify-gui exactly one argument (ARGC '$_argc')" \
-        test "$_argc" = 1
+        _rgs_shows_log_on_fail "$_dir/launcher.log" test "$_argc" = 1
     assert "$_name from a foreign cwd hands reify-gui a path that resolves from its cwd (ARGV1 '$_argv1')" \
-        test "$_resolves" = yes
+        _rgs_shows_log_on_fail "$_dir/launcher.log" test "$_resolves" = yes
     assert "$_name from a foreign cwd hands reify-gui <caller>/sub/design.ri (got '$_argv1')" \
-        test "$_argv1" = "$_t42_caller/sub/design.ri"
+        _rgs_shows_log_on_fail "$_dir/launcher.log" test "$_argv1" = "$_t42_caller/sub/design.ri"
 }
 
 # --- 42a: run-gui-dev.sh (Test 21's stubs and env) ---
@@ -1934,7 +1945,7 @@ _t42a_rc=0
     _RGS_ENV_DUMP="$_t42a_tmpdir/env-dump" \
     _RGS_NPM_DEV_ARGS="$_t42a_tmpdir/npm-dev-args" \
     PATH="$_t42a_tmpdir/bin:$PATH" \
-    bash "$_t42a_tmpdir/scripts/run-gui-dev.sh" sub/design.ri) >/dev/null 2>&1 || _t42a_rc=$?
+    bash "$_t42a_tmpdir/scripts/run-gui-dev.sh" sub/design.ri) >"$_t42a_tmpdir/launcher.log" 2>&1 || _t42a_rc=$?
 _t42_check run-gui-dev.sh "$_t42a_tmpdir" "$_t42a_rc"
 
 # --- 42b: run-gui.sh (Test 9's stubs and env) ---
@@ -1949,7 +1960,7 @@ _t42b_rc=0
     _RGS_ENV_DUMP="$_t42b_tmpdir/env-dump" \
     _RGS_CARGO_ARGV="$_t42b_tmpdir/cargo-argv" \
     PATH="$_t42b_tmpdir/bin:$PATH" \
-    bash "$_t42b_tmpdir/scripts/run-gui.sh" sub/design.ri) >/dev/null 2>&1 || _t42b_rc=$?
+    bash "$_t42b_tmpdir/scripts/run-gui.sh" sub/design.ri) >"$_t42b_tmpdir/launcher.log" 2>&1 || _t42b_rc=$?
 _t42_check run-gui.sh "$_t42b_tmpdir" "$_t42b_rc"
 
 # -- Test 43: Test 36's verdict does not depend on the registry cache --------
