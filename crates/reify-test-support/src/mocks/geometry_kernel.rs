@@ -2,7 +2,9 @@
 //! executes and answers each query from the result a test seeded for it.
 
 mod handle_ledger;
+mod multi_body_fixtures;
 mod query_key;
+mod topology_fixtures;
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -15,7 +17,9 @@ use reify_ir::{
 };
 
 use handle_ledger::HandleLedger;
+use multi_body_fixtures::MultiBodyFixtures;
 use query_key::{QueryKey, density_bits, normalize_distance_pair};
+use topology_fixtures::TopologyFixtures;
 
 /// Record of operations received by MockGeometryKernel.
 #[derive(Debug, Clone)]
@@ -79,12 +83,6 @@ pub fn minimal_valid_mesh(with_normals: bool) -> Mesh {
     }
 }
 
-/// The extract answer [`MockGeometryKernel::with_topology_extractor`] sets:
-/// called with the [`BRepKind`] of the sub-shapes asked for (`Edge`, `Face` or
-/// `Vertex`) and the parent handle.
-type TopologyExtractor =
-    dyn Fn(BRepKind, GeometryHandleId) -> Result<Vec<GeometryHandleId>, QueryError> + Send + Sync;
-
 /// Mock geometry kernel that tracks operations and returns dummy handles.
 pub struct MockGeometryKernel {
     /// Handle liveness: the mint counter `execute` and `make_compound` draw
@@ -126,21 +124,13 @@ pub struct MockGeometryKernel {
     /// `execute` / `make_compound` allocated); the gate itself is purely
     /// `handle.0 > n` — see `fail_after_n_dispatches`'s doc.
     fail_queries_after_dispatch: Option<u64>,
-    /// Per-parent edge-extraction results; `Ok(vec)` or `Err(e)`.
-    extracted_edges: HashMap<GeometryHandleId, Result<Vec<GeometryHandleId>, QueryError>>,
-    /// Per-parent face-extraction results; `Ok(vec)` or `Err(e)`.
-    extracted_faces: HashMap<GeometryHandleId, Result<Vec<GeometryHandleId>, QueryError>>,
-    /// Per-parent vertex-extraction results; `Ok(vec)` or `Err(e)`.
-    extracted_vertices: HashMap<GeometryHandleId, Result<Vec<GeometryHandleId>, QueryError>>,
-    /// The answer to every extract call on a live handle, set by
-    /// [`Self::with_topology_extractor`]; it takes precedence over the keyed
-    /// extraction fixtures above.
-    topology_extractor: Option<Box<TopologyExtractor>>,
-    /// Per-target `execute_split` results, set by [`Self::with_split_result`].
-    split_results: HashMap<GeometryHandleId, Vec<GeometryHandleId>>,
-    /// Every `make_compound` input list, in call order, read via
-    /// [`Self::compound_calls_ref`].
-    compound_calls: Arc<Mutex<Vec<Vec<GeometryHandleId>>>>,
+    /// The extraction answers `reify_ir::TopologyExtraction` serves: the
+    /// keyed `with_extracted_*` / `with_extract_*_error` fixtures, and the
+    /// [`Self::with_topology_extractor`] answer that takes precedence over them.
+    topology: TopologyFixtures,
+    /// The [`Self::with_split_result`] fixtures `execute_split` answers from,
+    /// and the `make_compound` input lists [`Self::compound_calls_ref`] reads.
+    multi_body: MultiBodyFixtures,
     /// Optional canned [`VolumeMesh`] returned from the `volume_mesh(handle)`
     /// accessor (realization-read task γ). When `Some`, every `volume_mesh`
     /// call on a live handle returns a clone of it; when `None`, it fails
@@ -176,12 +166,8 @@ impl MockGeometryKernel {
             typed_queries: HashMap::new(),
             typed_query_errors: HashMap::new(),
             fail_queries_after_dispatch: None,
-            extracted_edges: HashMap::new(),
-            extracted_faces: HashMap::new(),
-            extracted_vertices: HashMap::new(),
-            topology_extractor: None,
-            split_results: HashMap::new(),
-            compound_calls: Arc::new(Mutex::new(Vec::new())),
+            topology: TopologyFixtures::default(),
+            multi_body: MultiBodyFixtures::default(),
             volume_mesh_output: None,
             next_ingest_id: None,
             ingested_handles: Arc::new(Mutex::new(Vec::new())),
@@ -229,7 +215,7 @@ impl MockGeometryKernel {
     /// Every handle a `with_*` builder takes is seeded, in either policy, so
     /// `strict_handles()` may come anywhere in a builder chain. A new builder
     /// keeps that rule by writing through `seed_query`, `seed_query_error`
-    /// or `seed_extraction`, or by seeding its handles itself.
+    /// or `TopologyFixtures::seed`, or by seeding its handles itself.
     pub fn strict_handles(mut self) -> Self {
         self.handles.make_strict();
         self
@@ -245,18 +231,6 @@ impl MockGeometryKernel {
     fn seed_query_error(&mut self, key: QueryKey, err: QueryError) {
         self.handles.seed(key.handles());
         self.typed_query_errors.insert(key, err);
-    }
-
-    /// Record an `extract_*` result for `parent` in `extracted`, seeding
-    /// `parent` and, on `Ok`, every child it lists.
-    fn seed_extraction(
-        handles: &mut HandleLedger,
-        extracted: &mut HashMap<GeometryHandleId, Result<Vec<GeometryHandleId>, QueryError>>,
-        parent: GeometryHandleId,
-        result: Result<Vec<GeometryHandleId>, QueryError>,
-    ) {
-        handles.seed(std::iter::once(parent).chain(result.iter().flatten().copied()));
-        extracted.insert(parent, result);
     }
 
     /// Configure a generic query response for a specific handle (fallback for all query types).
@@ -536,12 +510,8 @@ impl MockGeometryKernel {
         parent: GeometryHandleId,
         edges: Vec<GeometryHandleId>,
     ) -> Self {
-        Self::seed_extraction(
-            &mut self.handles,
-            &mut self.extracted_edges,
-            parent,
-            Ok(edges),
-        );
+        self.topology
+            .seed(&mut self.handles, BRepKind::Edge, parent, Ok(edges));
         self
     }
 
@@ -554,12 +524,8 @@ impl MockGeometryKernel {
         parent: GeometryHandleId,
         faces: Vec<GeometryHandleId>,
     ) -> Self {
-        Self::seed_extraction(
-            &mut self.handles,
-            &mut self.extracted_faces,
-            parent,
-            Ok(faces),
-        );
+        self.topology
+            .seed(&mut self.handles, BRepKind::Face, parent, Ok(faces));
         self
     }
 
@@ -568,23 +534,15 @@ impl MockGeometryKernel {
     /// Typically used to inject `QueryError::InvalidHandle(parent)` for
     /// error-propagation tests.
     pub fn with_extract_edges_error(mut self, parent: GeometryHandleId, err: QueryError) -> Self {
-        Self::seed_extraction(
-            &mut self.handles,
-            &mut self.extracted_edges,
-            parent,
-            Err(err),
-        );
+        self.topology
+            .seed(&mut self.handles, BRepKind::Edge, parent, Err(err));
         self
     }
 
     /// Configure `extract_faces(parent)` to return an error.
     pub fn with_extract_faces_error(mut self, parent: GeometryHandleId, err: QueryError) -> Self {
-        Self::seed_extraction(
-            &mut self.handles,
-            &mut self.extracted_faces,
-            parent,
-            Err(err),
-        );
+        self.topology
+            .seed(&mut self.handles, BRepKind::Face, parent, Err(err));
         self
     }
 
@@ -597,12 +555,8 @@ impl MockGeometryKernel {
         parent: GeometryHandleId,
         vertices: Vec<GeometryHandleId>,
     ) -> Self {
-        Self::seed_extraction(
-            &mut self.handles,
-            &mut self.extracted_vertices,
-            parent,
-            Ok(vertices),
-        );
+        self.topology
+            .seed(&mut self.handles, BRepKind::Vertex, parent, Ok(vertices));
         self
     }
 
@@ -612,12 +566,8 @@ impl MockGeometryKernel {
         parent: GeometryHandleId,
         err: QueryError,
     ) -> Self {
-        Self::seed_extraction(
-            &mut self.handles,
-            &mut self.extracted_vertices,
-            parent,
-            Err(err),
-        );
+        self.topology
+            .seed(&mut self.handles, BRepKind::Vertex, parent, Err(err));
         self
     }
 
@@ -633,7 +583,7 @@ impl MockGeometryKernel {
         + Sync
         + 'static,
     ) -> Self {
-        self.topology_extractor = Some(Box::new(extractor));
+        self.topology.set_extractor(Box::new(extractor));
         self
     }
 
@@ -644,9 +594,8 @@ impl MockGeometryKernel {
         target: GeometryHandleId,
         pieces: Vec<GeometryHandleId>,
     ) -> Self {
-        self.handles
-            .seed(std::iter::once(target).chain(pieces.iter().copied()));
-        self.split_results.insert(target, pieces);
+        self.multi_body
+            .seed_split(&mut self.handles, target, pieces);
         self
     }
 
@@ -1141,7 +1090,7 @@ impl MockGeometryKernel {
     /// failing call included. Clone it before the mock is boxed, as with
     /// [`Self::operations_ref`].
     pub fn compound_calls_ref(&self) -> Arc<Mutex<Vec<Vec<GeometryHandleId>>>> {
-        self.compound_calls.clone()
+        self.multi_body.compound_calls_ref()
     }
 
     /// Get a shared reference to recorded tessellate-tolerance values, in
@@ -1402,49 +1351,27 @@ impl GeometryKernel for MockGeometryKernel {
     );
 }
 
-impl MockGeometryKernel {
-    /// One extract call: the liveness check, then the extractor if one is
-    /// set, else the keyed `fixtures` for `kind`.
-    fn extract_sub_shapes(
-        &self,
-        kind: BRepKind,
-        handle: GeometryHandleId,
-        fixtures: &HashMap<GeometryHandleId, Result<Vec<GeometryHandleId>, QueryError>>,
-    ) -> Result<Vec<GeometryHandleId>, QueryError> {
-        self.handles.check(handle)?;
-        if let Some(extractor) = &self.topology_extractor {
-            return extractor(kind, handle);
-        }
-        match fixtures.get(&handle) {
-            Some(result) => result.clone(),
-            None => Err(QueryError::QueryFailed(format!(
-                "no topology extraction fixture for {:?}",
-                handle
-            ))),
-        }
-    }
-}
-
 impl reify_ir::TopologyExtraction for MockGeometryKernel {
     fn extract_edges(
         &mut self,
         handle: GeometryHandleId,
     ) -> Result<Vec<GeometryHandleId>, QueryError> {
-        self.extract_sub_shapes(BRepKind::Edge, handle, &self.extracted_edges)
+        self.topology.extract(&self.handles, BRepKind::Edge, handle)
     }
 
     fn extract_faces(
         &mut self,
         handle: GeometryHandleId,
     ) -> Result<Vec<GeometryHandleId>, QueryError> {
-        self.extract_sub_shapes(BRepKind::Face, handle, &self.extracted_faces)
+        self.topology.extract(&self.handles, BRepKind::Face, handle)
     }
 
     fn extract_vertices(
         &mut self,
         handle: GeometryHandleId,
     ) -> Result<Vec<GeometryHandleId>, QueryError> {
-        self.extract_sub_shapes(BRepKind::Vertex, handle, &self.extracted_vertices)
+        self.topology
+            .extract(&self.handles, BRepKind::Vertex, handle)
     }
 }
 
@@ -1550,34 +1477,13 @@ impl reify_ir::VolumeMeshing for MockGeometryKernel {
 
 impl reify_ir::MultiBody for MockGeometryKernel {
     fn execute_split(&mut self, op: &GeometryOp) -> Result<Vec<GeometryHandleId>, GeometryError> {
-        let GeometryOp::Split { target, .. } = op else {
-            return Err(GeometryError::OperationFailed(format!(
-                "MockGeometryKernel::execute_split takes a Split op, got {op:?}"
-            )));
-        };
-        self.handles.check(*target)?;
-        self.split_results.get(target).cloned().ok_or_else(|| {
-            GeometryError::OperationFailed(format!("no split fixture for {target:?}"))
-        })
+        self.multi_body.execute_split(&self.handles, op)
     }
 
     fn make_compound(
         &mut self,
         handles: &[GeometryHandleId],
     ) -> Result<GeometryHandle, GeometryError> {
-        self.compound_calls.lock().unwrap().push(handles.to_vec());
-        if handles.is_empty() {
-            return Err(GeometryError::OperationFailed(
-                "make_compound: input handle list must not be empty".into(),
-            ));
-        }
-        for input in handles {
-            self.handles.check(*input)?;
-        }
-        let id = self.handles.mint();
-        Ok(GeometryHandle {
-            id,
-            repr: Some(BRepKind::Compound),
-        })
+        self.multi_body.make_compound(&mut self.handles, handles)
     }
 }
