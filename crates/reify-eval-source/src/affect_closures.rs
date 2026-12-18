@@ -290,21 +290,6 @@ impl<'d> AffectClosures<'d> {
             .is_some_and(|parameters| parameters.contains(name))
     }
 
-    /// The sources of the links of the group of `unknown`, an unknown of
-    /// `definition`, which a read from above of it passes through its solve
-    /// to; none where there are none.
-    pub(crate) fn solved_given(
-        &self,
-        definition: &Definition,
-        unknown: &Source,
-    ) -> impl Iterator<Item = &Source> {
-        self.closures(&definition.name)
-            .solved
-            .get(unknown)
-            .into_iter()
-            .flatten()
-    }
-
     /// `definition`'s closures, rebuilt from the closures of all.
     fn closures_of_new(&self, definition: &'d Definition) -> Closures {
         let frame = Frame::own(definition);

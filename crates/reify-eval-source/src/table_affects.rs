@@ -14,7 +14,9 @@
 //! through what the pass does not see into (a function value, a lambda, a
 //! branch choosing between instances), is reached whole.
 
-use reify_core::{AutoSite, PathName, PathStep};
+use std::cmp::Ordering;
+
+use reify_core::{AutoAnchor, AutoSite, AutoSiteSegment, CallChain, PathName, PathStep};
 
 use crate::located_term::Term;
 use crate::names::Names;
@@ -29,19 +31,6 @@ pub struct TableAffects {
     /// it, with what it can affect; a source that can affect nothing is
     /// listed too.
     pub sources: Vec<SourceAffects>,
-    /// Each unknown of the table's instance that a solve of the instance
-    /// decides, with what that solve is given: the instance's inputs that
-    /// can affect a link of its group. A reader above follows a read of the
-    /// unknown back through these, as passing through a solve (specification
-    /// 1, "Counts"); a read that leaves them out is a direct one ("Reads
-    /// directly"). A definition's table only.
-    pub solved: Vec<SolvedUnknown>,
-    /// The sets of the instance's parameters that some link inside it, at
-    /// any depth, can be affected by together, merged where they share one:
-    /// an owner whose unknowns reach two inputs of one set has them share a
-    /// link. A set of one ties nothing and is not listed. A definition's
-    /// table only.
-    pub ties: Vec<Names>,
     /// Each instance one level below whose definition the pass knows, with
     /// the tie classes of its inputs, a class of one included: each input
     /// some link inside it, at any depth, can be affected by, with those it
@@ -69,26 +58,12 @@ impl TableAffects {
             .map(|held| &held.reach)
     }
 
-    /// What the solve deciding `unknown` is given, where the table holds
-    /// it as an unknown.
-    pub fn given_to(&self, unknown: &Source) -> Option<&[Source]> {
-        self.solved
-            .iter()
-            .find(|solved| &solved.unknown == unknown)
-            .map(|solved| solved.given.as_slice())
-    }
-
     /// The sources that can affect the guard numbered `index`.
     pub fn guard(&self, index: u64) -> Option<&[Source]> {
         self.guards
             .iter()
             .find(|guard| guard.index == index)
             .map(|guard| guard.sources.as_slice())
-    }
-
-    /// What `read` reads of unknowns, where the table records it.
-    pub fn argument(&self, read: &WrittenValue) -> Option<&ArgumentReads> {
-        self.arguments.iter().find(|held| &held.read == read)
     }
 }
 
@@ -100,15 +75,6 @@ pub struct BelowTies {
     pub steps: Vec<PathStep>,
     /// Its classes, each ordered by name, ordered by their first name.
     pub classes: Vec<Names>,
-}
-
-/// An unknown, and what the solve deciding it is given.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct SolvedUnknown {
-    pub unknown: Source,
-    /// The instance's parameters that can affect a link of its group, the
-    /// unknown itself aside, in the table's order of sources.
-    pub given: Vec<Source>,
 }
 
 /// One objective, split into its terms (specification 2.6).
@@ -207,6 +173,58 @@ pub enum Source {
     /// A name of the scope that wrote the braces the table is written in,
     /// read through `self`; only a braces table holds one.
     Writer(PathName),
+}
+
+/// Sources are ordered by their structure: a member, then an `auto`, then a
+/// writer's name; names by their text; an `auto` by its anchor, then its
+/// segments in turn. The pass lists sources its table's order does not hold
+/// in this order, so what it records never depends on how a source prints.
+impl Ord for Source {
+    fn cmp(&self, other: &Self) -> Ordering {
+        let rank = |source: &Source| match source {
+            Source::Member(_) => 0,
+            Source::Auto(_) => 1,
+            Source::Writer(_) => 2,
+        };
+        match (self, other) {
+            (Source::Member(a), Source::Member(b)) | (Source::Writer(a), Source::Writer(b)) => {
+                a.as_str().cmp(b.as_str())
+            }
+            (Source::Auto(a), Source::Auto(b)) => site_order(a, b),
+            _ => rank(self).cmp(&rank(other)),
+        }
+    }
+}
+
+impl PartialOrd for Source {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+/// Two `auto` sites by their anchor, then their segments in turn.
+fn site_order(a: &AutoSite, b: &AutoSite) -> Ordering {
+    fn anchor(site: &AutoSite) -> (u8, &str, Option<&str>, u64) {
+        match site.anchor() {
+            AutoAnchor::Member { name, key } => {
+                (0, name.as_str(), key.as_ref().map(|key| key.as_str()), 0)
+            }
+            AutoAnchor::Connect(index) => (1, "", None, *index),
+        }
+    }
+    fn segment(segment: &AutoSiteSegment) -> (u8, &str, Option<&CallChain>) {
+        match segment {
+            AutoSiteSegment::Argument(name) => (0, name.as_str(), None),
+            AutoSiteSegment::Chain(chain) => (1, "", Some(chain)),
+            AutoSiteSegment::Placement => (2, "", None),
+        }
+    }
+    anchor(a).cmp(&anchor(b)).then_with(|| {
+        a.segments()
+            .iter()
+            .map(segment)
+            .cmp(b.segments().iter().map(segment))
+    })
 }
 
 /// What one source can affect.

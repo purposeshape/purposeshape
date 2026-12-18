@@ -81,6 +81,11 @@ fn reach<'a>(affects: &'a TableAffects, source: &Source) -> &'a Reach {
     })
 }
 
+/// What `read` reads of unknowns, where `affects` records it.
+fn argument_read<'a>(affects: &'a TableAffects, read: &WrittenValue) -> Option<&'a ArgumentReads> {
+    affects.arguments.iter().find(|held| &held.read == read)
+}
+
 fn step(text: &str) -> PathStep {
     PathStep::Member(name(text))
 }
@@ -357,9 +362,9 @@ fn names(names: &crate::names::Names) -> Vec<&str> {
 
 /// owner-constraint-on-child-decision-counts: `Beam`'s `k` is decided by
 /// its own solve, which is given `len`; so `Asm`'s `u`, given as `len`,
-/// affects `self.a.k <= 40mm` through that solve. An objective of the owner
-/// that reads `a.k` is affected by `u` the same way, but does not read it
-/// directly.
+/// affects `self.a.k <= 40mm` (its constraint 2) through that solve. An
+/// objective of the owner that reads `a.k` is affected by `u` the same way,
+/// but does not read it directly.
 #[test]
 fn an_unknown_reads_what_a_childs_solve_decides_through_that_solve() {
     let output = accepted(&format!(
@@ -369,12 +374,6 @@ fn an_unknown_reads_what_a_childs_solve_decides_through_that_solve() {
          structure def AsmK {{ let u : Length = auto   sub a : Beam {{ len = u }}   \
          minimize self.a.k }}\n"
     ));
-    let beam = affects(&output, "Beam");
-    assert_eq!(
-        beam.given_to(&member("k")),
-        Some(&sources(&["len"])[..]),
-        "`k`'s own solve is given `len`: {beam:#?}"
-    );
     let u = reach(affects(&output, "Asm"), &member("u"));
     assert_eq!(u.constraints, vec![0, 1, 2]);
     let asm_k = affects(&output, "AsmK");
@@ -418,10 +417,11 @@ fn an_input_reaches_what_the_solve_it_is_given_to_decides() {
     assert_eq!(a.constraints, vec![0, 1]);
 }
 
-/// Ties among a definition's inputs, at any depth: `Pair`'s constraint
-/// reads `p` and `q` together; `Mid` gives them `a` and `b`, so `Mid` ties
-/// `a` with `b`; `Top2` gives those `r` and `s`, two levels up, so `Top2`
-/// ties `r` with `s`. An input no link reads with another is in no class.
+/// Ties among a definition's inputs, at any depth, as the owner one level
+/// up records them: `Pair`'s constraint reads `p` and `q` together; `Mid`
+/// gives them `a` and `b`, so `Mid` ties `a` with `b`; `Top2` gives those
+/// `r` and `s`, two levels up, so `Top2` ties `r` with `s`. An input a link
+/// reads with no other is a class of its own.
 #[test]
 fn inputs_a_link_inside_reads_together_are_tied_at_any_depth() {
     let output = accepted(
@@ -430,18 +430,24 @@ fn inputs_a_link_inside_reads_together_are_tied_at_any_depth() {
          structure def Mid { param a : Length   param b : Length   \
          sub x : Pair { p = a   q = b } }\n\
          structure def Top2 { param r : Length   param s : Length   param z : Length = 2mm   \
-         sub m : Mid { a = r   b = s }   constraint z >= 1mm }\n",
+         sub m : Mid { a = r   b = s }   constraint z >= 1mm }\n\
+         structure def Top3 { sub t : Top2 { r = 1mm   s = 2mm } }\n",
     );
-    let ties = |definition: &str| -> Vec<Vec<String>> {
-        affects(&output, definition)
-            .ties
+    let ties = |definition: &str, sub: &str| -> Vec<Vec<String>> {
+        let owner = affects(&output, definition);
+        owner
+            .below_ties
+            .iter()
+            .find(|below| below.steps == [step(sub)])
+            .unwrap_or_else(|| panic!("`{definition}` records `{sub}`'s classes: {owner:#?}"))
+            .classes
             .iter()
             .map(|class| names(class).into_iter().map(str::to_owned).collect())
             .collect()
     };
-    assert_eq!(ties("Pair"), vec![vec!["p", "q"]]);
-    assert_eq!(ties("Mid"), vec![vec!["a", "b"]]);
-    assert_eq!(ties("Top2"), vec![vec!["r", "s"]]);
+    assert_eq!(ties("Mid", "x"), vec![vec!["c"], vec!["p", "q"]]);
+    assert_eq!(ties("Top2", "m"), vec![vec!["a", "b"]]);
+    assert_eq!(ties("Top3", "t"), vec![vec!["r", "s"], vec!["z"]]);
 }
 
 /// Each instance below records its inputs' tie classes, a class of one
@@ -601,12 +607,14 @@ fn each_written_argument_records_the_unknowns_it_reads() {
     );
     let affects = affects(&output, "Loop");
     let argument = |sub: &str| {
-        affects
-            .argument(&WrittenValue::Argument {
+        argument_read(
+            affects,
+            &WrittenValue::Argument {
                 steps: vec![step(sub)],
                 parameter: name("len"),
-            })
-            .unwrap_or_else(|| panic!("`{sub}.len` is recorded: {affects:#?}"))
+            },
+        )
+        .unwrap_or_else(|| panic!("`{sub}.len` is recorded: {affects:#?}"))
     };
     let below = |reads: &ArgumentReads| -> Vec<(Vec<PathStep>, Vec<Source>, Vec<PathName>)> {
         reads
@@ -633,12 +641,14 @@ fn each_written_argument_records_the_unknowns_it_reads() {
         vec![(vec![step("o")], Vec::new(), vec![name("inner")])],
         "the read goes deeper, through `o`'s `inner`"
     );
-    let w = affects
-        .argument(&WrittenValue::Writer {
+    let w = argument_read(
+        affects,
+        &WrittenValue::Writer {
             steps: vec![step("d")],
             name: name("w"),
-        })
-        .unwrap_or_else(|| panic!("the writer name `w` is recorded: {affects:#?}"));
+        },
+    )
+    .unwrap_or_else(|| panic!("the writer name `w` is recorded: {affects:#?}"));
     assert_eq!(w.own, sources(&["u"]));
     assert_eq!(below(w), a_k);
 }
@@ -655,7 +665,13 @@ fn a_recursive_definition_settles() {
     let n = reach(chain, &member("n"));
     assert_eq!(n.constraints, vec![0]);
     assert_eq!(below(n, &[step("next")]), Some(&Reached::Whole));
-    assert!(chain.ties.is_empty(), "one input ties nothing");
+    let next: Vec<Vec<&str>> = chain
+        .below_ties
+        .iter()
+        .find(|below| below.steps == [step("next")])
+        .map(|below| below.classes.iter().map(names).collect())
+        .unwrap_or_default();
+    assert_eq!(next, vec![vec!["n"]], "one input ties nothing to another");
     let guard = table(&output, "Chain")
         .iter()
         .find(|member| member.name.as_ref() == Some(&name("next")))

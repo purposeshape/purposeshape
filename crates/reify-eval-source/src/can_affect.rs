@@ -8,10 +8,13 @@
 //! otherwise with the inputs it reaches there, that instance's own
 //! constraints those inputs reach, and the constraints its braces write.
 //! A definition's own table also records the deep summaries a problem
-//! cannot read from its children: what each unknown's own solve is given,
-//! which of its inputs some link inside reads together at any depth, each
-//! objective's terms and what it reads directly, each guard's sources, and
-//! what each written argument reads of unknowns.
+//! cannot read from its children: for each instance one level below, which
+//! of its inputs some link inside it reads together at any depth; each
+//! objective's terms and what it reads directly; each guard's sources; and
+//! what each written argument reads of unknowns. What each unknown's own
+//! solve is given, and the tie classes of the definition's own inputs, stay
+//! in the settled closures: the pass reads them there when it records an
+//! owner, and nothing reads a copy.
 //!
 //! This is the top of the pass's layers, each a crate-level module that
 //! imports only those below it: `affect_sources` names a table's sources
@@ -30,8 +33,8 @@ use crate::member_table::{DeclaredType, MemberTable};
 use crate::names::Names;
 use crate::objective_terms::TermFrame;
 use crate::table_affects::{
-    BelowReach, BelowTies, GuardAffects, InputsReached, ObjectiveAffects, Reach, Reached,
-    SolvedUnknown, Source, SourceAffects, TableAffects, TermAffects,
+    BelowReach, BelowTies, GuardAffects, InputsReached, ObjectiveAffects, Reach, Reached, Source,
+    SourceAffects, TableAffects, TermAffects,
 };
 use crate::table_walk::{Frame, braces_tables, each_braces_mut, own_units, walk};
 use crate::unit::{Argument, ArgumentScope};
@@ -102,12 +105,10 @@ fn recorded<'d>(
                 }
             })
             .collect(),
-        solved: solved_record(closures, definition, &order),
-        ties: ties_record(closures, definition),
         below_ties: below
             .iter()
             .filter_map(|instance| {
-                let classes = classes_record(closures, instance.target?, 1);
+                let classes = classes_record(closures, instance.target?);
                 (!classes.is_empty()).then(|| BelowTies {
                     steps: instance.steps.clone(),
                     classes,
@@ -158,8 +159,6 @@ fn recorded<'d>(
                         source: source.clone(),
                     })
                     .collect(),
-                solved: Vec::new(),
-                ties: Vec::new(),
                 below_ties: Vec::new(),
                 objectives: objectives_record(
                     closures,
@@ -177,52 +176,12 @@ fn recorded<'d>(
     Recorded { own, braces }
 }
 
-/// Each unknown of `definition`, with the parameters its solve is
-/// given.
-fn solved_record(
-    closures: &AffectClosures<'_>,
-    definition: &Definition,
-    order: &[Source],
-) -> Vec<SolvedUnknown> {
-    let unknowns = closures.unknowns_of(definition);
-    order
-        .iter()
-        .filter(|source| unknowns.contains(*source))
-        .map(|unknown| {
-            let given: Sources = closures
-                .solved_given(definition, unknown)
-                .filter(|source| {
-                    *source != unknown
-                        && matches!(source, Source::Member(name)
-                            if closures.is_parameter(definition, name))
-                })
-                .cloned()
-                .collect();
-            SolvedUnknown {
-                unknown: unknown.clone(),
-                given: ordered(&given, order),
-            }
-        })
-        .collect()
-}
-
-/// The tie classes of `definition`'s parameters that tie two or more,
+/// The tie classes of `definition`'s parameters, a class of one included,
 /// by their first name.
-fn ties_record(closures: &AffectClosures<'_>, definition: &Definition) -> Vec<Names> {
-    classes_record(closures, definition, 2)
-}
-
-/// The tie classes of `definition`'s parameters of `least` names or
-/// more, by their first name.
-fn classes_record(
-    closures: &AffectClosures<'_>,
-    definition: &Definition,
-    least: usize,
-) -> Vec<Names> {
+fn classes_record(closures: &AffectClosures<'_>, definition: &Definition) -> Vec<Names> {
     let mut ties: Vec<Names> = closures
         .classes(definition)
         .into_iter()
-        .filter(|class| class.len() >= least)
         .map(|class| {
             let mut names = Names::default();
             for name in &class {
