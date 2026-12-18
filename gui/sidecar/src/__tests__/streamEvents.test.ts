@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { initialStreamState, mapStreamEvent } from '../streamEvents.js';
 import type { OutboundMessage } from '../types.js';
+import { MCP_TOOL_ROUND_TRIP, readClaudeStreamFixture } from './claudeStreamFixture.js';
 
 function fold(events: unknown[]) {
   let state = initialStreamState('inv-1');
@@ -16,6 +17,10 @@ function fold(events: unknown[]) {
 function assistant(content: unknown, messageId: string | null = 'msg_1') {
   const message = messageId === null ? { content } : { id: messageId, content };
   return { type: 'assistant', message };
+}
+
+function user(content: unknown) {
+  return { type: 'user', message: { role: 'user', content }, parent_tool_use_id: null, session_id: 'sess-1' };
 }
 
 const text = (t: string) => ({ type: 'text', text: t });
@@ -103,7 +108,7 @@ describe('mapStreamEvent: tool blocks', () => {
   it('names a tool_result block after its registered tool_use', () => {
     const { outputs } = fold([
       assistant([toolUse('toolu_1', 'reify_x')]),
-      assistant([toolResultBlock('toolu_1', 'the result')]),
+      user([toolResultBlock('toolu_1', 'the result')]),
     ]);
     expect(outputs.at(-1)).toEqual({ type: 'tool_result', id: 'inv-1', tool_name: 'reify_x', result: 'the result' });
   });
@@ -111,14 +116,62 @@ describe('mapStreamEvent: tool blocks', () => {
   it('names a tool_result block after a tool_use announced in an earlier turn', () => {
     const { outputs } = fold([
       assistant([toolUse('toolu_1', 'reify_x')], 'msg_1'),
-      assistant([toolResultBlock('toolu_1', 'the result')], 'msg_2'),
+      assistant([text('Checking.')], 'msg_2'),
+      user([toolResultBlock('toolu_1', 'the result')]),
     ]);
     expect(outputs.at(-1)).toEqual({ type: 'tool_result', id: 'inv-1', tool_name: 'reify_x', result: 'the result' });
   });
 
   it('names a tool_result block for an unregistered tool_use with the empty string', () => {
-    const { outputs } = fold([assistant([toolResultBlock('toolu_unknown', { ok: true })])]);
+    const { outputs } = fold([user([toolResultBlock('toolu_unknown', { ok: true })])]);
     expect(outputs).toEqual([{ type: 'tool_result', id: 'inv-1', tool_name: '', result: { ok: true } }]);
+  });
+
+  it("maps a user event's tool_result with no turn-boundary notice, keeping the turn's text offset", () => {
+    const { state: registered } = fold([assistant([toolUse('toolu_1', 'reify_x')], 'msg_0')]);
+    const events = [
+      assistant([text('Hel')], 'msg_1'),
+      user([toolResultBlock('toolu_1', 'r')]),
+      assistant([text('Hello')], 'msg_1'),
+    ];
+    const outputs: OutboundMessage[] = [];
+    let state = registered;
+    for (const event of events) {
+      const step = mapStreamEvent(event, state);
+      outputs.push(...step.outputs);
+      state = step.state;
+    }
+    expect(outputs.filter((o) => o.type === 'notice')).toEqual([]);
+    expect(outputs.filter((o) => o.type === 'text_delta')).toEqual([textDelta('Hel'), textDelta('lo')]);
+    expect(outputs.filter((o) => o.type === 'tool_result')).toEqual([
+      { type: 'tool_result', id: 'inv-1', tool_name: 'reify_x', result: 'r' },
+    ]);
+  });
+
+  it.each([
+    ['whose content is a string', user('Please continue.')],
+    ['holding only a text block', user([text('Please continue.')])],
+  ])('maps a user event %s to nothing with the same state', (_label, event) => {
+    const { state: registered } = fold([assistant([toolUse('toolu_1', 'reify_x')])]);
+    const step = mapStreamEvent(event, registered);
+    expect(step.outputs).toEqual([]);
+    expect(step.state).toBe(registered);
+    expect(step.finished).toBeUndefined();
+  });
+});
+
+describe('mapStreamEvent: the CLI-shaped tool round trip', () => {
+  it('maps the tool_use and the tool_result its user event carries, then the final text', async () => {
+    const events = (await readClaudeStreamFixture(MCP_TOOL_ROUND_TRIP)).map((line) => JSON.parse(line));
+    const fixtureResult = events.find((event) => event.type === 'user').message.content[0].content;
+
+    const { outputs } = fold(events);
+
+    expect(outputs.map((o) => o.type)).toEqual(['tool_call', 'tool_result', 'text_delta']);
+    const [toolCall, toolResult] = outputs as any[];
+    expect(toolResult.tool_name).toBe(toolCall.tool_name);
+    expect(toolResult.result).toBe(fixtureResult);
+    expect(toolResult.id).toBe('inv-1');
   });
 });
 
@@ -149,7 +202,7 @@ describe('mapStreamEvent: result event', () => {
 describe('mapStreamEvent: unrecognised input', () => {
   it.each([
     ['a system event', { type: 'system', subtype: 'init' }],
-    ['a user event', { type: 'user', message: { role: 'user', content: [] } }],
+    ['a user event carrying no tool_result', { type: 'user', message: { role: 'user', content: [] } }],
     ['a stream_event', { type: 'stream_event', event: { type: 'content_block_delta' } }],
     ['null', null],
     ['a number', 42],
@@ -177,6 +230,11 @@ describe('mapStreamEvent: malformed recognised events', () => {
 
   it('throws naming message.content when a content entry is not an object', () => {
     expect(() => mapStreamEvent(assistant([null]), initialStreamState('inv-1')))
+      .toThrow(/message\.content/);
+  });
+
+  it('throws naming message.content when a user content entry is not an object', () => {
+    expect(() => mapStreamEvent(user([toolResultBlock('toolu_1', 'r'), 'oops']), initialStreamState('inv-1')))
       .toThrow(/message\.content/);
   });
 });
