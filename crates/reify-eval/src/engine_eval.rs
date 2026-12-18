@@ -1316,11 +1316,12 @@ fn nondriving_joint_code(value: &Value) -> Option<DiagnosticCode> {
 ///
 /// Called in both `eval` and `eval_cached` outside the solver gate, mirroring
 /// [`detect_mechanism_errors`].  Delegates to [`detect_error_map_diagnostics`]
-/// with `kind = None` and `discriminator = "nondriving_joint"` — the `error`
-/// field value produced by `make_nondriving_joint_error` in `joints.rs` and
-/// returned by `bind`/`dim`/`sweep`/`sweep_grid` when a coupling or fixed joint
-/// is passed.  `kind` is `None` because that producer builds a fresh error Map
-/// with no `"kind"` field (only `error`/`error_message`/`joint`).
+/// with the [`nondriving_joint_code`] classifier, which matches the `error`
+/// field value `"nondriving_joint"` produced by `make_nondriving_joint_error`
+/// in `joints.rs` and returned by `bind`/`dim`/`sweep`/`sweep_grid` when a
+/// coupling or fixed joint is passed.  The classifier has no `kind` guard
+/// because that producer builds a fresh error Map with no `"kind"` field (only
+/// `error`/`error_message`/`joint`).
 ///
 /// **Suppression predicate (task 4364):** builds the set of source spans the
 /// compiler already flagged via [`nondriving_joint_compile_spans`], then builds
@@ -6938,9 +6939,9 @@ impl Engine {
             detect_robustness_floor_applied(&module.templates, &diagnostics);
         diagnostics.extend(floor_applied_diags);
 
-        // Mechanism error diagnostics (task 4308 — E_MECHANISM_DUPLICATE_SOLID).
+        // Mechanism error diagnostics (MechanismError table, tasks 4308/8835).
         // Placed OUTSIDE the `has_active_solver` gate so the error surfaces on
-        // `reify check` (no kernel needed — duplicate-solid detection is at
+        // `reify check` (no kernel needed — mechanism-error detection is at
         // mechanism-builder eval).  Mirrors the detect_scope_coupling seam.
         diagnostics.extend(detect_mechanism_errors(&values));
         // Non-driving-joint diagnostics (task 4309 — E_MECHANISM_NONDRIVING_JOINT).
@@ -9198,10 +9199,10 @@ impl Engine {
             );
         }
 
-        // Mechanism error diagnostics (task 4308 — E_MECHANISM_DUPLICATE_SOLID).
+        // Mechanism error diagnostics (MechanismError table, tasks 4308/8835).
         // Mirrors the eval() call site (above detect_scope_coupling).  eval_cached
         // is the incremental LSP path; without this call the GUI/LSP would drop the
-        // MechanismDuplicateSolid diagnostic on every incremental re-evaluation.
+        // mechanism-error diagnostics on every incremental re-evaluation.
         diagnostics.extend(detect_mechanism_errors(&values));
         // Non-driving-joint diagnostics (task 4309 — E_MECHANISM_NONDRIVING_JOINT).
         // Mirrors eval() call site; eval_cached is the LSP/GUI incremental path.
