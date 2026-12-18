@@ -49,7 +49,7 @@ pub fn execute_split<K: GeometryKernel + ?Sized>(
 ) -> Result<Vec<GeometryHandleId>, GeometryError> {
     kernel
         .multi_body()
-        .ok_or_else(|| multi_body_absent("execute_split"))?
+        .ok_or_else(|| operation_absent("execute_split"))?
         .execute_split(op)
 }
 
@@ -60,7 +60,7 @@ pub fn make_compound<K: GeometryKernel + ?Sized>(
 ) -> Result<GeometryHandle, GeometryError> {
     kernel
         .multi_body()
-        .ok_or_else(|| multi_body_absent("make_compound"))?
+        .ok_or_else(|| operation_absent("make_compound"))?
         .make_compound(handles)
 }
 
@@ -184,24 +184,26 @@ pub fn store_volume_mesh<K: GeometryKernel + ?Sized>(
 
 /// The error of an extract call on a kernel without topology extraction.
 fn topology_extraction_absent() -> QueryError {
-    QueryError::QueryFailed("topology extraction not supported by this kernel".into())
-}
-
-/// The error of the multi-body call `method` on a kernel without multi-body.
-fn multi_body_absent(method: &str) -> GeometryError {
-    GeometryError::OperationFailed(format!("{method} not supported by this kernel"))
+    QueryError::QueryFailed(absent_text("topology extraction"))
 }
 
 /// The error of the call `method` on a kernel that does not serve the
 /// capability carrying it.
 fn operation_absent(method: &str) -> GeometryError {
-    GeometryError::OperationFailed(format!("{method} not supported by this kernel"))
+    GeometryError::OperationFailed(absent_text(method))
 }
 
 /// The error of the query `method` on a kernel that does not serve the
 /// capability carrying it.
 fn query_absent(method: &str) -> QueryError {
-    QueryError::QueryFailed(format!("{method} not supported by this kernel"))
+    QueryError::QueryFailed(absent_text(method))
+}
+
+/// The one wording of every capability-absent error this module returns:
+/// `subject` (a method name, or a capability for the extract calls) followed
+/// by `not supported by this kernel`.
+fn absent_text(subject: &str) -> String {
+    format!("{subject} not supported by this kernel")
 }
 
 #[cfg(test)]
