@@ -257,8 +257,8 @@ pub struct Walked {
     /// Each instance the walk entered, the owner first, in the order
     /// entered.
     entered: Vec<Entered>,
-    /// Each place a gap reached that the walk cannot tell the part does or
-    /// does not affect, each once.
+    /// Each place a gap reached that an entered instance's relation does
+    /// not list, or that could not be placed, each once.
     unlisted: Vec<PlaceName>,
 }
 
@@ -303,60 +303,60 @@ impl Walked {
     }
 
     /// Whether the part a [`walk_part`] walked can affect `place`, a first
-    /// hop or a start of a gap it gave (specification 2.1): as the part
-    /// reaches the instance holding the place, which the walk kept when it
-    /// entered it. A place in an instance the walk never entered is one the
-    /// part can affect where it can affect that instance itself, as what
-    /// holds the instance names it: an element past a collection's count
-    /// the part moves. False for a place outside the owner, and for one whose
-    /// instance the part does not reach: none on the way down to it from
-    /// the nearest instance above it that the walk entered. True where it
-    /// cannot tell, for there an unknown can affect ([`Walked::unlisted`]):
-    /// where the relation does not list the place, where the place could
-    /// not be placed, and where the part reaches an instance on the way
-    /// down to it that the walk never entered, because `stop_at` stopped
-    /// the walk first or that instance's problem gave no value. After
-    /// [`walk`], which walks no part, it is false.
+    /// hop or a start of a gap it gave (specification 2.1). At an instance
+    /// the walk entered, as the part reaches it there, which the walk kept
+    /// when it entered it. At one it never entered, yes where the part can
+    /// affect that instance itself, as what holds it names it, as with an
+    /// element past a collection's count the part moves; failing that, yes
+    /// where the part reaches toward the instance (`stop_at` stopped the
+    /// walk first, or the instance's problem gave no value through the
+    /// trial), and no where it reaches none of it. No for a place outside
+    /// the owner. Yes where the place's instance's relation does not list
+    /// it or the place could not be placed, for where it cannot tell, an
+    /// unknown can affect; only those are recorded ([`Walked::unlisted`]).
+    /// After [`walk`], which walks no part, it is false.
     // G-allow: a solve's acceptance asks it of each gap's start (ε₂ #11840)
     pub fn part_can_affect(&self, place: &PlaceName) -> bool {
         match self.affects(place) {
-            Affects::Yes | Affects::Unlisted => true,
-            Affects::No => false,
+            Answer::Yes | Answer::Unlisted | Answer::Unentered => true,
+            Answer::No => false,
         }
     }
 
-    /// Each place a gap reached that the walk cannot tell the part does or
-    /// does not affect, each once, in the order the gaps were read: one its
-    /// instance's relation does not list, or that could not be placed, a
-    /// defect of the relation, which a test makes loud rather than a user's
-    /// solve; and one in an instance the part reaches that the walk never
-    /// entered, which a walk `stop_at` never stopped has none of.
+    /// Each place a gap reached that an entered instance's relation does
+    /// not list, or that could not be placed, each once, in the order the
+    /// gaps were read: a defect of the relation, which tests require empty,
+    /// so it is loud in a test rather than in a user's solve. A place in an
+    /// instance the walk never entered is not one: [`Walked::part_can_affect`]
+    /// answers it true without listing it, whether `stop_at` stopped the
+    /// walk first or that instance's problem gave no value through the
+    /// trial.
     // G-allow: a solve's tests require it empty, naming each place (ε₂ #11840)
     pub fn unlisted(&self) -> &[PlaceName] {
         &self.unlisted
     }
 
-    /// Whether the part can affect `place`.
-    fn affects(&self, place: &PlaceName) -> Affects {
+    /// Whether the part can affect `place`: no outside the owner; unlisted
+    /// where it cannot be placed; otherwise as [`Walked::affects_at`]
+    /// answers for the instance holding it.
+    fn affects(&self, place: &PlaceName) -> Answer {
         match place.located() {
-            Located::Outside => Affects::No,
-            Located::Unresolved => Affects::Unlisted,
+            Located::Outside => Answer::No,
+            Located::Unresolved => Answer::Unlisted,
             Located::Below => match part_reach::held(place.steps()) {
                 Some((instance, held)) => self.affects_at(&instance, &held),
-                None => Affects::Unlisted,
+                None => Answer::Unlisted,
             },
         }
     }
 
     /// Whether the part can affect `held`, a place of the instance at
-    /// `instance`: as the part reaches that instance where the walk entered
-    /// it. Where it did not, yes where the part can affect the instance
-    /// itself, as what holds it names it (an element of a collection whose
-    /// count the part moves, absent from the trial, is one); otherwise by
-    /// the nearest instance above it the walk entered, unlisted where the
-    /// part reaches an instance on the way down to it, and no where it
-    /// reaches none.
-    fn affects_at(&self, instance: &[Step], held: &RelationPlace) -> Affects {
+    /// `instance`, in this order: no where the walk entered no instance on
+    /// the way down to it with a part's reach (a walk of everything);
+    /// where it entered that instance, as the part reaches it there
+    /// ([`PartReach::affects`]); otherwise as [`Walked::unentered`]
+    /// answers from the nearest instance above it the walk entered.
+    fn affects_at(&self, instance: &[Step], held: &RelationPlace) -> Answer {
         let nearest = self
             .entered
             .iter()
@@ -368,25 +368,39 @@ impl Walked {
             reach: Some(reach),
         }) = nearest
         else {
-            return Affects::No;
+            return Answer::No;
         };
         let relation = &problem.get().relation;
         if at.len() == instance.len() {
-            return reach.affects(relation, held);
-        }
-        if let Some((holder, itself)) = part_reach::held(instance)
-            && self.affects_at(&holder, &itself) == Affects::Yes
-        {
-            Affects::Yes
-        } else if reach.reaches_toward(relation, &typed(&instance[at.len()..])) {
-            Affects::Unlisted
+            reach.affects(relation, held).into()
         } else {
-            Affects::No
+            let reached = reach.reaches_toward(relation, &typed(&instance[at.len()..]));
+            self.unentered(instance, reached)
         }
     }
 
-    /// Each place the gaps of its readings reached that it cannot tell the
-    /// part does or does not affect, each once.
+    /// Whether the part can affect a place of the instance at `instance`,
+    /// which the walk never entered, where `reached` says whether the part
+    /// reaches toward it from the nearest instance above it the walk
+    /// entered: yes where the part can affect the instance itself, as what
+    /// holds it names it (an element of a collection whose count the part
+    /// moves, absent from the trial, is one); otherwise unentered where it
+    /// reaches toward it, and no where it reaches none of it.
+    fn unentered(&self, instance: &[Step], reached: bool) -> Answer {
+        if let Some((holder, itself)) = part_reach::held(instance)
+            && self.affects_at(&holder, &itself) == Answer::Yes
+        {
+            Answer::Yes
+        } else if reached {
+            Answer::Unentered
+        } else {
+            Answer::No
+        }
+    }
+
+    /// Each place the gaps of its readings reached that an entered
+    /// instance's relation does not list, or that could not be placed,
+    /// each once.
     fn unlisted_places(&self) -> Vec<PlaceName> {
         let mut unlisted: Vec<PlaceName> = Vec::new();
         let gaps = self.readings.iter().filter_map(|reading| match reading {
@@ -394,11 +408,40 @@ impl Walked {
             _ => None,
         });
         for place in gaps.flat_map(|gap| gap.first_hop.iter().chain(&gap.starts)) {
-            if self.affects(place) == Affects::Unlisted && !unlisted.contains(place) {
+            if self.affects(place) == Answer::Unlisted && !unlisted.contains(place) {
                 unlisted.push(place.clone());
             }
         }
         unlisted
+    }
+}
+
+/// What a walk of a part answers for a place a gap reached: the walk's own
+/// answer, beside what one instance's relation answers
+/// ([`part_reach::Affects`]), since whether the walk entered the instance
+/// holding the place is the walk's fact, not the relation's.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Answer {
+    /// The part can affect it.
+    Yes,
+    /// The part cannot affect it.
+    No,
+    /// The relation of the entered instance holding it does not list it,
+    /// or it could not be placed: a defect of the relation, which
+    /// [`Walked::unlisted`] records. The part is taken to affect it.
+    Unlisted,
+    /// It is in an instance the walk never entered that the part reaches
+    /// toward. The part is taken to affect it, and it is not recorded.
+    Unentered,
+}
+
+impl From<Affects> for Answer {
+    fn from(affects: Affects) -> Self {
+        match affects {
+            Affects::Yes => Answer::Yes,
+            Affects::No => Answer::No,
+            Affects::Unlisted => Answer::Unlisted,
+        }
     }
 }
 
