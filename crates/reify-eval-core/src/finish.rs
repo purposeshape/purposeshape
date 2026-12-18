@@ -246,6 +246,7 @@ fn held_differs(kept: &StoredResult, own: Content, kind: &dyn ErasedKind, key: H
 /// was the last to answer; how many other index entries filing it touched
 /// (`Indexes::file`); and what its waits and its wanting ending loosened
 /// in the wait relation.
+#[must_use = "what it loosened is work no demanded path may wait on, owed to `loose`"]
 pub(crate) struct Answered {
     pub tell: BTreeSet<RequestId>,
     pub resolve: Vec<NodeKey>,
@@ -323,6 +324,7 @@ pub(crate) fn released(
 /// to tell it is pending, and the nodes that waited on it, which are to be
 /// dropped and fail the same way; and what its waits, its waiters' waits
 /// and its wanting ending loosened in the wait relation.
+#[must_use = "what it loosened is work no demanded path may wait on, owed to `loose`"]
 pub(crate) struct FailedOutside {
     pub tell: BTreeSet<RequestId>,
     pub dropped: Vec<NodeKey>,

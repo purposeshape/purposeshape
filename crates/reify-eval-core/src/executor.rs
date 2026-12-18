@@ -546,6 +546,7 @@ impl Executor {
     /// (`Mark::Restarted`), only those still in progress. What either
     /// loosens joins `loose`.
     fn sync_roots(&mut self) {
+        self.check_wanted_marks();
         let turns = self.confirming.current(&self.requests);
         let loosened = self.waits.set_marks(Mark::Turn, turns);
         self.loose.extend(loosened);
@@ -566,18 +567,75 @@ impl Executor {
         }
     }
 
+    /// With debug assertions on, checks that the nodes `Mark::Wanted` is on
+    /// in the wait relation are the nodes some live request wants: the
+    /// roots `drop_loose_work` and `prune` read, and those `needed` gives
+    /// `cycle::broken`, are then the same. Each `Requests` mutator that
+    /// makes a node wanted by a first request, or by none any more, puts or
+    /// takes the mark; one that skipped it would make the two disagree.
+    /// It moves no counter.
+    ///
+    /// # Panics
+    ///
+    /// Where the two sets differ, naming both.
+    fn check_wanted_marks(&self) {
+        if !cfg!(debug_assertions) {
+            return;
+        }
+        let marked = self.waits.marked_uncounted(Mark::Wanted);
+        if !marked.iter().copied().eq(self.requests.wanted()) {
+            let wanted: BTreeSet<_> = self.requests.wanted().collect();
+            panic!(
+                "the wanted roots of the wait relation are not the nodes live requests want: \
+                 marked {marked:?}, wanted {wanted:?}"
+            );
+        }
+    }
+
+    /// With debug assertions on, checks what the withdrawal rests on, once
+    /// the roots are up to date (`sync_roots`): every node in progress that
+    /// no demanded path waits on is in `loose`. A way into progress that
+    /// does not call `note_started`, or a change to the waits whose
+    /// loosened nodes are not passed on, would leave such a node out, and
+    /// it would be kept where the whole pass this replaced dropped it. It
+    /// walks every node in progress, and moves no counter.
+    ///
+    /// # Panics
+    ///
+    /// Where such a node is not in `loose`, naming each.
+    fn check_loose(&self) {
+        if !cfg!(debug_assertions) {
+            return;
+        }
+        let left_out: Vec<_> = self
+            .every_node_in_progress()
+            .filter(|key| !self.waits.is_demanded(**key) && !self.loose.contains(key))
+            .collect();
+        assert!(
+            left_out.is_empty(),
+            "nodes in progress that no demanded path waits on are missing from `loose`, so no \
+             drop withdraws them: {left_out:?}"
+        );
+    }
+
     /// Every node in progress: a lookup, a body, a path waiting on its
     /// parent's answer, or a node deferring to its path in another state.
     /// Each node it gives is a bookkeeping step.
     fn nodes_in_progress(&self) -> impl Iterator<Item = &NodeKey> {
         let counters = &self.counters;
+        self.every_node_in_progress()
+            .inspect(move |_| counters.count_bookkeeping_steps(1))
+    }
+
+    /// `nodes_in_progress`, uncounted: for a check made only with debug
+    /// assertions on.
+    fn every_node_in_progress(&self) -> impl Iterator<Item = &NodeKey> {
         self.lookups
             .keys()
             .chain(self.confirming.rechecks())
             .chain(self.tasks.keys())
             .chain(&self.resolving)
             .chain(self.deferring.keys())
-            .inspect(move |_| counters.count_bookkeeping_steps(1))
     }
 
     /// Whether `key` is among `nodes_in_progress`, found without walking
@@ -1430,6 +1488,7 @@ impl Executor {
     /// told through `cancelled`.
     fn drop_loose_work(&mut self) {
         self.sync_roots();
+        self.check_loose();
         while let Some(key) = self.loose.pop_first() {
             self.counters.count_bookkeeping_steps(1);
             if self.in_progress(key)

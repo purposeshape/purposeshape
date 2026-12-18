@@ -166,6 +166,7 @@ impl Requests {
     /// answer where it was told it pending. Each node no request wants any
     /// more stops being a root of demand in `waits`, as one cut. What that
     /// dropped, added and loosened; none if the request is not live.
+    #[must_use = "what it loosened is work no demanded path may wait on, owed to `loose`"]
     pub fn replace_demand(
         &mut self,
         id: RequestId,
@@ -360,6 +361,7 @@ impl Requests {
 /// What replacing a request's demand changed: the nodes it no longer
 /// demands, those it newly demands, and what the nodes it no longer wants
 /// loosened in the wait relation.
+#[must_use = "what it loosened is work no demanded path may wait on, owed to `loose`"]
 pub(crate) struct Replaced {
     pub dropped: BTreeSet<NodeKey>,
     pub added: BTreeSet<NodeKey>,
