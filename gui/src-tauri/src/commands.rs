@@ -1034,6 +1034,13 @@ pub fn open_file_engine_impl(
     load_initial_file_impl(engine, Path::new(&canonical))
 }
 
+/// Close the session's document; the returned state is the empty one a
+/// session with no document builds. See [`EngineSession::close_document`].
+pub fn close_document_impl(engine: &Mutex<EngineSession>) -> Result<GuiState, String> {
+    crate::engine_lock::with_engine_lock(engine, |s| s.close_document())
+        .and_then(std::convert::identity)
+}
+
 /// [`open_file_engine_impl`] as a queued snapshot: the canonical path the
 /// opened session holds, plus the request that opens it, in the same shape as
 /// [`begin_initial_file_load`]'s `(canonical, ticket)`.
