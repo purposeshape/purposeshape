@@ -27,9 +27,9 @@
 //!    [`jcodemunch_client::RealJCodemunchOps`], backed by a live jcodemunch
 //!    MCP server; tests use [`MockJCodemunchOps`] (gated behind
 //!    `feature = "test-support"`) with HashMap-backed canned answers keyed on
-//!    `(since_sha, until_sha)` for changed-symbol queries and `(file, name)`
-//!    for reference queries, enabling per-commit and declaration-site
-//!    disambiguation. Per `f-infra-design.md` §5 P1.
+//!    `(since_sha, until_sha)` for changed-symbol queries and on the symbol's
+//!    name for reference queries, as jcodemunch's own lookup is keyed. Per
+//!    `f-infra-design.md` §5 P1.
 
 pub mod kind;
 pub mod p5_phantom_done;

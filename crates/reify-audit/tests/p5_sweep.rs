@@ -1534,7 +1534,6 @@ mod tests {
             }],
         );
         jc.set_find_references(
-            "crates/reify-compiler/src/compile.rs",
             "compile_purpose",
             vec![reify_audit::SymbolReference {
                 file: "crates/reify-eval/src/lib.rs".to_string(),

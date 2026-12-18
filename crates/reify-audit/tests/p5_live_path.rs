@@ -302,7 +302,6 @@ mod tests {
         );
         // There IS a non-test caller → symbol is not stranded.
         jc.set_find_references(
-            "crates/reify-eval/src/lib.rs",
             "compile_purpose",
             vec![reify_audit::SymbolReference {
                 file: "crates/reify-gui/src/main.rs".to_string(),
@@ -816,12 +815,8 @@ mod tests {
                 },
             ],
         );
-        jc.fail_find_references(
-            "crates/reify-eval/src/lib.rs",
-            "alpha",
-            "read body: timed out reading response",
-        );
-        jc.set_find_references("crates/reify-compiler/src/compile.rs", "beta", vec![]);
+        jc.fail_find_references("alpha", "read body: timed out reading response");
+        jc.set_find_references("beta", vec![]);
 
         let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &git, &jc)
             .with_runs_db(runs_db(conn))

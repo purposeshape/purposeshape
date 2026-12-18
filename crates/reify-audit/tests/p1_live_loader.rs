@@ -77,7 +77,7 @@ fn p1_findings(tasks: Vec<TaskMetadata>) -> Vec<Finding> {
             suppression: Some(DeclSuppression::default()),
         }],
     );
-    jc.set_find_references(ORPHAN_FILE, ORPHAN_NAME, vec![]);
+    jc.set_find_references(ORPHAN_NAME, vec![]);
     let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &git, &jc)
         .with_tasks(tasks.into_iter().map(|t| (t.task_id.clone(), t)).collect())
         .at_time(NOW);

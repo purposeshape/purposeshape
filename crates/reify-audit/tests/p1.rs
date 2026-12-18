@@ -209,7 +209,7 @@ mod tests {
             &sha,
             vec![changed_symbol("new_widget", "crates/reify-x/src/widget.rs")],
         );
-        jc.set_find_references("crates/reify-x/src/widget.rs", "new_widget", vec![]);
+        jc.set_find_references("new_widget", vec![]);
 
         let mut task_metadata = HashMap::new();
         task_metadata.insert(
@@ -271,7 +271,6 @@ mod tests {
         );
         // Real non-test caller → new_widget suppressed.
         jc.set_find_references(
-            "crates/reify-x/src/widget.rs",
             "new_widget",
             vec![SymbolReference {
                 file: "crates/reify-y/src/uses_widget.rs".to_string(),
@@ -280,7 +279,6 @@ mod tests {
         );
         // Only a test-path caller → test_only_widget still flagged.
         jc.set_find_references(
-            "crates/reify-x/src/other.rs",
             "test_only_widget",
             vec![SymbolReference {
                 file: "crates/reify-y/tests/it.rs".to_string(),
@@ -428,7 +426,7 @@ mod tests {
             &sha,
             vec![changed_symbol("fresh_widget", "crates/reify-x/src/fresh.rs")],
         );
-        jc.set_find_references("crates/reify-x/src/fresh.rs", "fresh_widget", vec![]);
+        jc.set_find_references("fresh_widget", vec![]);
 
         let mut task_metadata = HashMap::new();
         task_metadata.insert(
@@ -485,7 +483,7 @@ mod tests {
                 "crates/reify-x/src/scaffold.rs",
             )],
         );
-        jc.set_find_references("crates/reify-x/src/scaffold.rs", "scaffold_widget", vec![]);
+        jc.set_find_references("scaffold_widget", vec![]);
 
         // (a) Foundation task → suppressed.
         let mut tm_foundation = HashMap::new();
@@ -579,8 +577,8 @@ mod tests {
                 },
             ],
         );
-        jc.set_find_references("crates/reify-x/src/marked.rs", "marked_widget", vec![]);
-        jc.set_find_references("crates/reify-x/src/blank.rs", "blank_marked_widget", vec![]);
+        jc.set_find_references("marked_widget", vec![]);
+        jc.set_find_references("blank_marked_widget", vec![]);
 
         let mut task_metadata = HashMap::new();
         task_metadata.insert(
@@ -659,9 +657,9 @@ mod tests {
                 changed_symbol("live_widget", "crates/reify-x/src/live.rs"),
             ],
         );
-        jc.set_find_references("crates/reify-x/src/dead.rs", "dead_widget", vec![]);
-        jc.set_find_references("crates/reify-x/src/cfgt.rs", "cfg_test_widget", vec![]);
-        jc.set_find_references("crates/reify-x/src/live.rs", "live_widget", vec![]);
+        jc.set_find_references("dead_widget", vec![]);
+        jc.set_find_references("cfg_test_widget", vec![]);
+        jc.set_find_references("live_widget", vec![]);
 
         let mut task_metadata = HashMap::new();
         task_metadata.insert(
@@ -722,7 +720,7 @@ mod tests {
             let sha = task_sha(name);
             let mut jc = MockJCodemunchOps::new();
             jc.set_changed_symbols(&format!("{sha}^1"), &sha, vec![changed_symbol(name, file)]);
-            jc.set_find_references(file, name, vec![]);
+            jc.set_find_references(name, vec![]);
 
             let mut task_metadata = HashMap::new();
             task_metadata.insert(name.to_string(), done_meta(name, done_at, Some("docs/x.md")));
@@ -781,8 +779,8 @@ mod tests {
             &sha_b,
             vec![changed_symbol("widget_b", "crates/reify-x/src/b.rs")],
         );
-        jc.set_find_references("crates/reify-x/src/a.rs", "widget_a", vec![]);
-        jc.set_find_references("crates/reify-x/src/b.rs", "widget_b", vec![]);
+        jc.set_find_references("widget_a", vec![]);
+        jc.set_find_references("widget_b", vec![]);
 
         let mut task_metadata = HashMap::new();
         task_metadata.insert(
@@ -835,7 +833,7 @@ mod tests {
             &sha_b,
             vec![changed_symbol("widget_b", "crates/reify-x/src/b.rs")],
         );
-        jc.set_find_references("crates/reify-x/src/b.rs", "widget_b", vec![]);
+        jc.set_find_references("widget_b", vec![]);
 
         let mut task_metadata = HashMap::new();
         task_metadata.insert("task_A".to_string(), done_meta("task_A", done_at, None));
@@ -905,8 +903,8 @@ mod tests {
                 changed_symbol("beta", "crates/reify-x/src/b.rs"),
             ],
         );
-        jc.fail_find_references("crates/reify-x/src/a.rs", "alpha", TIMEOUT);
-        jc.set_find_references("crates/reify-x/src/b.rs", "beta", vec![]);
+        jc.fail_find_references("alpha", TIMEOUT);
+        jc.set_find_references("beta", vec![]);
 
         let mut task_metadata = HashMap::new();
         task_metadata.insert(
@@ -1000,8 +998,8 @@ mod tests {
                 changed_symbol("gamma", "crates/reify-x/src/c.rs"),
             ],
         );
-        jc.fail_find_references("crates/reify-x/src/a.rs", "alpha", TIMEOUT);
-        jc.fail_find_references("crates/reify-x/src/c.rs", "gamma", TIMEOUT);
+        jc.fail_find_references("alpha", TIMEOUT);
+        jc.fail_find_references("gamma", TIMEOUT);
 
         let mut task_metadata = HashMap::new();
         task_metadata.insert(
@@ -1116,7 +1114,7 @@ mod tests {
             &sha,
             vec![changed_symbol("review_widget", "crates/reify-x/src/review.rs")],
         );
-        jc.set_find_references("crates/reify-x/src/review.rs", "review_widget", vec![]);
+        jc.set_find_references("review_widget", vec![]);
 
         let mut task_metadata = HashMap::new();
         // The done producer.
@@ -1251,7 +1249,7 @@ mod tests {
             &sha,
             vec![changed_symbol("scoped_widget", "crates/reify-x/src/scoped.rs")],
         );
-        jc.set_find_references("crates/reify-x/src/scoped.rs", "scoped_widget", vec![]);
+        jc.set_find_references("scoped_widget", vec![]);
 
         let mut task_metadata = HashMap::new();
         // The target producer — done, past grace, zero refs, orphan candidate.
@@ -1564,26 +1562,10 @@ mod tests {
                 },
             ],
         );
-        jc.set_find_references(
-            "crates/reify-stdlib/src/dynamics/closed_chain.rs",
-            "solve_closed_chain",
-            vec![],
-        );
-        jc.set_find_references(
-            "crates/reify-stdlib/src/dynamics/dead.rs",
-            "stdlib_dead",
-            vec![],
-        );
-        jc.set_find_references(
-            "crates/reify-stdlib/src/dynamics/marked.rs",
-            "stdlib_marked",
-            vec![],
-        );
-        jc.set_find_references(
-            "crates/reify-stdlib/src/dynamics/cfgtest.rs",
-            "stdlib_cfgtest",
-            vec![],
-        );
+        jc.set_find_references("solve_closed_chain", vec![]);
+        jc.set_find_references("stdlib_dead", vec![]);
+        jc.set_find_references("stdlib_marked", vec![]);
+        jc.set_find_references("stdlib_cfgtest", vec![]);
 
         let mut task_metadata = HashMap::new();
         task_metadata.insert(
@@ -1653,12 +1635,8 @@ mod tests {
             ],
         );
         // No caller for either, so the caller guard cannot be what suppresses.
-        jc.set_find_references(
-            "crates/reify-x/src/unlocatable.rs",
-            "unlocatable_widget",
-            vec![],
-        );
-        jc.set_find_references("crates/reify-x/src/located.rs", "located_widget", vec![]);
+        jc.set_find_references("unlocatable_widget", vec![]);
+        jc.set_find_references("located_widget", vec![]);
 
         let mut task_metadata = HashMap::new();
         task_metadata.insert(
@@ -1728,12 +1706,8 @@ mod tests {
                 changed_symbol("located_widget", "crates/reify-x/src/located.rs"),
             ],
         );
-        jc.set_find_references(
-            "crates/reify-x/src/unlocatable.rs",
-            "unlocatable_widget",
-            vec![],
-        );
-        jc.set_find_references("crates/reify-x/src/located.rs", "located_widget", vec![]);
+        jc.set_find_references("unlocatable_widget", vec![]);
+        jc.set_find_references("located_widget", vec![]);
 
         let mut task_metadata = HashMap::new();
         task_metadata.insert(

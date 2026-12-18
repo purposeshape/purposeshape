@@ -2991,7 +2991,7 @@ mod tests {
                     suppression: Some(DeclSuppression::default()),
                 }],
             );
-            jc.set_find_references("crates/reify-x/src/widget.rs", "new_widget", vec![]);
+            jc.set_find_references("new_widget", vec![]);
             jc
         }
 
