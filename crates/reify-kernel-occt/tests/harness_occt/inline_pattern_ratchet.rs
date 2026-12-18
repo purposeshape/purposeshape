@@ -13,7 +13,12 @@
 //! μ's row (xiii) builds the channel-death `ChannelDied` only in handle.rs's
 //! `chan_died`, which reads the recorded actor state, and λ2's row (xiv) bans
 //! a `map_err` closure that flattens its bound error into a stringly failure
-//! variant as `<bound>.to_string()`, erasing the error's class. Equal
+//! variant as `<bound>.to_string()`, erasing the error's class. Row (xv)
+//! holds execute.rs's production lines naming `is_finite` or
+//! `RUST_AXIS_MAG_SQ_MIN` at its baseline, so every arm validates through
+//! op_args' finite / axis / non-negative / non-zero helpers, which name the
+//! offending values in one message shape; it lints the code token, never the
+//! message text. Equal
 //! validation messages across entry points are a behavioural property, guarded
 //! by `op_args_entry_point_parity.rs`, not a row here. γ2's rows (iv)–(vi) share one homed-uses mechanism: named
 //! identifiers used only inside their home fns, every home seen using one.
@@ -1764,6 +1769,63 @@ fn row_xiv_no_map_err_flattens_its_error_to_a_string() {
     );
 }
 
+// ── row (xv): open-coded finite / axis checks in execute.rs ─────────────────
+
+/// nurbs_surface's control-point check: it raises `ContractViolation`, not
+/// the `OperationFailed` the op_args validators return.
+const ROW_XV_BASELINE: usize = 1;
+
+/// The op dispatcher, whose arms validate through op_args.
+const ROW_XV_FILE: &str = "execute.rs";
+
+/// The tokens an open-coded finiteness or axis-magnitude check spells.
+const ROW_XV_TOKENS: &[&str] = &["is_finite", "RUST_AXIS_MAG_SQ_MIN"];
+
+/// One finding per production-view line of `execute.rs` naming a
+/// [`ROW_XV_TOKENS`] token as a whole identifier.
+fn row_xv_scan(label: &str, src: &str) -> Vec<Finding> {
+    if basename(label) != ROW_XV_FILE {
+        return Vec::new();
+    }
+    let source_lines: Vec<&str> = src.lines().collect();
+    production_view(src)
+        .skeleton_lines()
+        .iter()
+        .enumerate()
+        .filter(|(_, line)| ROW_XV_TOKENS.iter().any(|token| has_ident(line, token)))
+        .map(|(idx, _)| Finding {
+            file: label.to_owned(),
+            line: idx + 1,
+            text: source_lines[idx].trim().to_owned(),
+        })
+        .collect()
+}
+
+#[test]
+fn row_xv_execute_open_coded_finite_and_axis_checks_within_baseline() {
+    let sources = production_sources(crate_sources());
+    assert!(
+        sources
+            .iter()
+            .any(|(label, _)| basename(label) == ROW_XV_FILE),
+        "row (xv): src/{ROW_XV_FILE} is gone; move the row with it in the same diff"
+    );
+    let live: Vec<Finding> = sources
+        .iter()
+        .flat_map(|(label, src)| row_xv_scan(label, src))
+        .collect();
+    assert!(
+        within_baseline(live.len(), ROW_XV_BASELINE),
+        "row (xv): {} line(s) naming `is_finite` / `RUST_AXIS_MAG_SQ_MIN` in {ROW_XV_FILE} \
+         production code > baseline {ROW_XV_BASELINE}. Validate through \
+         op_args::validate_finite, validate_axis, validate_non_negative_finite or \
+         validate_non_zero_finite, which name the offending values in one message shape; a \
+         new instance needs a visible baseline edit:\n{}",
+        live.len(),
+        render(&live)
+    );
+}
+
 // ── self-tests: scanner ─────────────────────────────────────────────────────
 
 /// A synthetic source written as an indented raw string, minus its leading
@@ -3231,4 +3293,71 @@ mod tests {
         scan.heads, 0,
         "no production binding `map_err` head remains"
     );
+}
+
+// ── self-tests: row (xv) ────────────────────────────────────────────────────
+
+fn row_xv_lines(label: &str, src: &str) -> Vec<usize> {
+    row_xv_scan(label, src).iter().map(|f| f.line).collect()
+}
+
+#[test]
+fn row_xv_flags_open_coded_checks_and_clears_once_routed() {
+    let open_coded = snippet(
+        r#"
+fn arm(dx: f64, axis: [f64; 3]) -> Result<(), GeometryError> {
+    if !dx.is_finite() {
+        return Err(fail());
+    }
+    let mag_sq = axis[0] * axis[0] + axis[1] * axis[1] + axis[2] * axis[2];
+    if mag_sq < RUST_AXIS_MAG_SQ_MIN {
+        return Err(fail());
+    }
+    if !axis.iter().all(|c| c.is_finite()) && dx.is_finite() {
+        return Err(fail());
+    }
+    Ok(())
+}
+"#,
+    );
+    assert_eq!(row_xv_lines("src/execute.rs", open_coded), vec![2, 6, 9]);
+
+    let routed = snippet(
+        r#"
+fn arm(dx: f64, axis: [f64; 3]) -> Result<(), GeometryError> {
+    validate_finite(&[dx], "translate offset")?;
+    validate_axis(axis, "rotate axis")?;
+    Ok(())
+}
+"#,
+    );
+    assert!(row_xv_lines("src/execute.rs", routed).is_empty());
+}
+
+#[test]
+fn row_xv_ignores_comments_strings_test_code_and_longer_idents() {
+    let src = snippet(
+        r#"
+/// Never call `is_finite` here; see RUST_AXIS_MAG_SQ_MIN.
+fn arm(x: f64) {
+    // x.is_finite() was the old check
+    let _hint = "x.is_finite() < RUST_AXIS_MAG_SQ_MIN";
+    let _ = all_is_finite(x) && RUST_AXIS_MAG_SQ_MIN_DOC;
+}
+#[cfg(test)]
+mod tests {
+    fn t(x: f64) -> bool {
+        x.is_finite()
+    }
+}
+"#,
+    );
+    assert!(row_xv_lines("src/execute.rs", src).is_empty());
+}
+
+#[test]
+fn row_xv_is_scoped_to_execute_rs() {
+    let src = "fn f(x: f64) -> bool {\n    x.is_finite()\n}\n";
+    assert_eq!(row_xv_lines("src/execute.rs", src), vec![2]);
+    assert!(row_xv_lines("src/op_args.rs", src).is_empty());
 }
