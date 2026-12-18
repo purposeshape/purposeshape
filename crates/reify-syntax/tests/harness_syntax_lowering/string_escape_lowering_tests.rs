@@ -201,3 +201,142 @@ fn two_invalid_escapes_are_two_errors_in_source_order() {
         );
     }
 }
+
+// ── The other string-literal sites ───────────────────────────────────────────
+
+/// The first `sub` among `members`.
+fn first_sub(members: &[MemberDecl]) -> &SubDecl {
+    members
+        .iter()
+        .find_map(|m| match m {
+            MemberDecl::Sub(s) => Some(s),
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("expected a Sub member, got {members:?}"))
+}
+
+/// The entries of the first `meta` block among `members`.
+fn first_meta_entries(members: &[MemberDecl]) -> &[(String, String)] {
+    members
+        .iter()
+        .find_map(|m| match m {
+            MemberDecl::MetaBlock(b) => Some(b.entries.as_slice()),
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("expected a MetaBlock member, got {members:?}"))
+}
+
+const KEYED_SOURCE: &str =
+    r#"structure S { sub vs : Keyed<V> { "a<esc>b" => { leaf.t = auto } } }"#;
+const PRAGMA_SOURCE: &str = "#config(name=\"a<esc>b\")\nstructure S {}";
+const META_SOURCE: &str = r#"structure S { meta { note = "a<esc>b" } }"#;
+
+/// A keyed-member key decodes its escapes like any other string literal.
+#[test]
+fn keyed_member_keys_decode_escapes() {
+    let source = KEYED_SOURCE.replace("<esc>", r#"\"x\n"#);
+    let (members, errors) = parse_members(&source);
+    assert!(errors.is_empty(), "unexpected parse errors: {errors:?}");
+    let sub = first_sub(&members);
+    assert_eq!(sub.keyed_members.len(), 1, "got {:?}", sub.keyed_members);
+    assert_eq!(sub.keyed_members[0].key, "a\"x\nb");
+}
+
+/// A pragma's string value decodes its escapes like any other string literal.
+#[test]
+fn pragma_string_values_decode_escapes() {
+    let source = PRAGMA_SOURCE.replace("<esc>", r"\t");
+    let module = reify_syntax::parse(
+        &source,
+        reify_core::ModulePath::single("string_escape_lowering_test"),
+    );
+    assert!(
+        module.errors.is_empty(),
+        "unexpected parse errors: {:?}",
+        module.errors
+    );
+    assert_eq!(module.pragmas.len(), 1, "got {:?}", module.pragmas);
+    let args = &module.pragmas[0].args;
+    assert_eq!(args.len(), 1, "got {args:?}");
+    match &args[0] {
+        PragmaArg::KeyValue { key, value } => {
+            assert_eq!(key, "name");
+            assert_eq!(*value, PragmaValue::String("a\tb".to_string()));
+        }
+        other => panic!("expected KeyValue('name', String), got {other:?}"),
+    }
+}
+
+/// A meta entry's value decodes its escapes like any other string literal.
+#[test]
+fn meta_values_decode_escapes() {
+    let source = META_SOURCE.replace("<esc>", r"\n");
+    let (members, errors) = parse_members(&source);
+    assert!(errors.is_empty(), "unexpected parse errors: {errors:?}");
+    assert_eq!(
+        first_meta_entries(&members),
+        &[("note".to_string(), "a\nb".to_string())]
+    );
+}
+
+/// An invalid escape at each of those sites is one ParseError located on
+/// it, and the keyed entry, pragma arg or meta entry survives.
+#[test]
+fn an_invalid_escape_at_each_site_is_a_located_error() {
+    let bad = r"\q";
+
+    let assert_located = |source: &str, errors: &[ParseError]| {
+        assert_eq!(
+            errors.len(),
+            1,
+            "`{source}`: expected one error, got {errors:?}"
+        );
+        assert_eq!(
+            (errors[0].span.start, errors[0].span.end),
+            range_of(source, bad),
+            "`{source}`: the error must cover exactly `{bad}`; got {:?}",
+            errors[0]
+        );
+        assert!(
+            errors[0].message.contains(bad),
+            "`{source}`: the message must name `{bad}`; got {:?}",
+            errors[0].message
+        );
+    };
+
+    let source = KEYED_SOURCE.replace("<esc>", bad);
+    let (members, errors) = parse_members(&source);
+    assert_located(&source, &errors);
+    assert_eq!(
+        first_sub(&members).keyed_members.len(),
+        1,
+        "`{source}`: the keyed entry must survive"
+    );
+
+    let source = PRAGMA_SOURCE.replace("<esc>", bad);
+    let module = reify_syntax::parse(
+        &source,
+        reify_core::ModulePath::single("string_escape_lowering_test"),
+    );
+    assert_located(&source, &module.errors);
+    assert_eq!(
+        module.pragmas.len(),
+        1,
+        "`{source}`: the pragma must survive"
+    );
+    assert_eq!(
+        module.pragmas[0].args.len(),
+        1,
+        "`{source}`: the pragma arg must survive; got {:?}",
+        module.pragmas[0].args
+    );
+
+    let source = META_SOURCE.replace("<esc>", bad);
+    let (members, errors) = parse_members(&source);
+    assert_located(&source, &errors);
+    assert_eq!(
+        first_meta_entries(&members).len(),
+        1,
+        "`{source}`: the meta entry must survive"
+    );
+}
