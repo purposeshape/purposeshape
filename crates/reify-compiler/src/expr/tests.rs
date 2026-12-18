@@ -140,7 +140,7 @@ fn compile_expr_recursion_cap_reports_once_for_wide_boundary_node() {
 /// records every sub declaration), but it must not panic —
 /// and this test documents and guards that contract.
 #[test]
-fn collection_sub_fallback_missing_sub_component_types_uses_field_name() {
+fn collection_sub_fallback_without_a_sub_record_uses_field_name() {
     let mut scope = CompilationScope::new("S");
     // Populate collection_sub_names so the name is recognised as a collection sub,
     // but record no sub facts for it.

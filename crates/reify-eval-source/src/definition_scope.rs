@@ -5,8 +5,8 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use reify_compiler::{
-    CompilationScope, CompiledField, CompiledPort, GuardedDeclGroup, ResolvedSub,
-    SubComponentDecl, TopologyTemplate, TraitContracts, UnitRegistry, ValueCellDecl,
+    CompilationScope, CompiledField, CompiledPort, GuardedDeclGroup, SubComponentDecl,
+    TopologyTemplate, TraitContracts, UnitRegistry, ValueCellDecl,
 };
 use reify_core::{DefinitionName, SourceSpan, Type};
 
@@ -538,7 +538,9 @@ fn register_sub<'u>(
     scope.record_sub_members(
         &sub.name,
         &element,
-        child.map(|c| ResolvedSub::new(member_types(c), BTreeSet::new())),
+        // Qualified: one sub's member facts, unrelated to this crate's
+        // `ResolvedSubs` (a body's subs resolved to their targets).
+        child.map(|c| reify_compiler::ResolvedSub::new(member_types(c), BTreeSet::new())),
     );
     if let Some(child) = child {
         scope.record_structure(&element, child);
