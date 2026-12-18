@@ -22,9 +22,10 @@
 //! COMPOUND to the tightest topology-preserving type (one solid → bare SOLID;
 //! many → COMPSOLID; none → untouched), then run
 //! `ShapeUpgrade_UnifySameDomain` to merge same-domain faces and edges. All four
-//! boolean entry points (`boolean_fuse`, `boolean_cut`, `boolean_common`,
-//! `fuse_shape_list`) and the shared `extract_boolean_history` chokepoint route
-//! through it.
+//! boolean entry points (`boolean_fuse_with_history`, `boolean_cut_with_history`
+//! and `boolean_common_with_history`, through the shared
+//! `extract_boolean_history` chokepoint, and `fuse_shape_list`) route through
+//! it.
 //!
 //! # Measured OCCT 7.8 baseline (architect probe, this worktree)
 //!

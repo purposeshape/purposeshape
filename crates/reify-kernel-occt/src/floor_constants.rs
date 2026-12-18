@@ -74,7 +74,7 @@ const _: () = assert!(RUST_LINE_WIRE_MIN_LENGTH_SQ < CPP_LINE_WIRE_MIN_LENGTH_SQ
 ///
 /// Bounded extrude and extrude_symmetric do NOT apply it: their Rust check is
 /// `validate_extrude_distance` (finite, non-zero) alone, so a tiny non-zero
-/// distance reaches the C++ floor in `make_prism` / `make_prism_with_history`.
+/// distance reaches the C++ floor in `make_prism_with_history`.
 ///
 /// Rejects sub-micrometer, physically meaningless axes: the minimum magnitude
 /// is its square root.
