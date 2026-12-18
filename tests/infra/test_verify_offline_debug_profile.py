@@ -9,7 +9,8 @@ executor_harness's shared clone, on its stub farm, with no --profile, so the off
 chooses the profiles. A stub nextest reds in one profile's pass alone. Each recording run's manifests and
 sidecars are carried into the confirm run that re-checks them, as dark-factory's detect run feeds its
 confirm run. A debug pass whose build fails records nothing, so a debug manifest pinned to another tree
-outlives it; the confirm still answers with the release reds. This module never imports reify_verify.
+outlives it; the confirm still answers with the release reds. A red gui vitest step, the plan's first
+test step, keeps neither heavy pass from running (task 12235). This module never imports reify_verify.
 
 run_all.sh discovers `test_*.sh` only; the gate runs this file through its thin wrapper
 tests/infra/test_verify_offline_debug_profile.sh.
@@ -26,6 +27,7 @@ INFRA_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(INFRA_DIR))
 from executor_harness import (  # noqa: E402
     BUILD_FAILED,
+    NODE_RUNNER,
     PROFILES,
     RECORDED,
     STILL_FAILING,
@@ -33,6 +35,7 @@ from executor_harness import (  # noqa: E402
     Scenario,
     Side,
     apply_overlay,
+    combined,
     discard_farm,
     head_tree,
     nextest_reports_red_in,
@@ -41,6 +44,7 @@ from executor_harness import (  # noqa: E402
     plant_recording,
     run_lane,
     stubbed,
+    tool_knob,
 )
 from scope_record_harness import discard_clone, the_clone  # noqa: E402
 
@@ -52,6 +56,9 @@ DEBUG_ID_SUFFIX = " (debug profile)"
 OFFLINE_WALL = "13h"
 PASS_PHASES = {"debug_nextest": "debug", "release_nextest": "release"}
 ANOTHER_TREE = "1" * 40
+GUI_RED = 3
+GUI_STEP_TEXT = "gui-vitest-run.sh"
+FAILED_PREFIX = "verify.sh: FAILED "
 
 
 def tearDownModule():
@@ -301,6 +308,84 @@ class TestAStaleManifestHidesNoRed(unittest.TestCase):
         refusals = [line for line in self.confirmed.log.splitlines() if "tree drift — the debug manifest" in line]
         self.assertEqual(len(refusals), 1, self.confirmed.log)
         self.assertIn(ANOTHER_TREE, refusals[0])
+
+
+def _gui_runner_reds(inputs: Path) -> dict[str, str]:
+    """The overlay stub of scripts/gui-vitest-run.sh exits GUI_RED, a status no other step uses."""
+    return {tool_knob(NODE_RUNNER, "RC"): str(GUI_RED)}
+
+
+def _stale_recordings(inputs: Path) -> dict[str, str]:
+    """A manifest of RECORDED and a sidecar pinning another tree for each profile, as an earlier run left them."""
+    env: dict[str, str] = {}
+    for profile in PROFILES:
+        env.update(plant_recording(inputs, profile, RECORDED, ANOTHER_TREE))
+    return env
+
+
+class TestARedGuiStepStopsNoHeavyPass(unittest.TestCase):
+    """Reproduces defect followup:12227:a1209ee72e19bed8 (task 12235): a red gui vitest step, the offline plan's
+    first test step, ended the lane run before either heavy pass ran, so both profiles' manifests and sidecars
+    were left from an earlier run and a confirm refused them as tree drift. Now the gui red is held: both heavy
+    passes run and record on HEAD's tree, and the run ends with the gui step's status."""
+
+    @classmethod
+    def setUpClass(cls):
+        clone = the_clone()
+        cls.addClassCleanup(clone.reset)
+        apply_overlay([OFFLINE_PLAN])
+        seen = []
+        cls.side = run_lane(
+            stubbed(
+                "a lane run whose gui step and debug pass red, over stale recordings",
+                *DETECT,
+                setup=combined(_gui_runner_reds, nextest_reports_red_in("debug"), _stale_recordings),
+            ),
+            keep=lambda ran: seen.append(_recording(ran, planted=PROFILES)),
+        )
+        cls.recording = seen[0]
+        cls.failed = [line for line in cls.side.outcome.stderr.splitlines() if line.startswith(FAILED_PREFIX)]
+        cls.confirmed = _confirm("debug", cls.recording)
+
+    def test_the_run_exits_with_the_gui_steps_status(self):
+        outcome = self.side.outcome
+        self.assertEqual(outcome.returncode, GUI_RED, outcome.stderr)
+        self.assertNotIn("all checks passed", outcome.stderr)
+
+    def test_both_heavy_passes_run_after_the_red_gui_step(self):
+        runs = self.recording.nextest_runs
+        self.assertEqual(len(runs), 2, self.recording.stub_log + self.side.outcome.stderr)
+        self.assertNotIn(" --release ", f"{runs[0]} ")
+        self.assertIn(" --release ", f"{runs[1]} ")
+
+    def test_the_manifests_are_this_runs_own(self):
+        self.assertEqual(self.recording.manifest_ids("debug"), sorted(STILL_FAILING), self.recording.manifests)
+        self.assertEqual(self.recording.manifests["release"], "", self.recording.manifests)
+
+    def test_the_sidecars_pin_heads_tree(self):
+        stamps = {
+            profile: json.loads(text) if text is not None else None
+            for profile, text in self.recording.sidecars.items()
+        }
+        self.assertEqual(
+            {profile: stamp and (stamp["tree_oid"], stamp["profiles"]) for profile, stamp in stamps.items()},
+            {profile: (head_tree(), profile) for profile in PROFILES},
+        )
+
+    def test_the_failed_lines_name_the_gui_step_then_the_debug_pass(self):
+        self.assertEqual(len(self.failed), 2, self.side.outcome.stderr)
+        gui, debug = self.failed
+        self.assertTrue(gui.startswith(f"{FAILED_PREFIX}(exit {GUI_RED}): "), gui)
+        self.assertIn(GUI_STEP_TEXT, gui)
+        self.assertTrue(debug.startswith(f"{FAILED_PREFIX}(exit 100): "), debug)
+        self.assertIn("cargo nextest run ", debug)
+        self.assertNotIn(" --release ", f"{debug} ")
+
+    def test_a_confirm_answers_with_the_debug_reds(self):
+        outcome = self.confirmed.side.outcome
+        expected = "".join(f"{name}{DEBUG_ID_SUFFIX}\n" for name in sorted(STILL_FAILING))
+        self.assertEqual((outcome.returncode, outcome.stdout), (100, expected), self.confirmed.log)
+        self.assertNotIn("tree drift", self.confirmed.log)
 
 
 if __name__ == "__main__":
