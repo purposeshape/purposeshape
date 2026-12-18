@@ -178,6 +178,7 @@ fn outbound_tool_call_deserializes() {
             tool_name,
             tool_input,
             tool_use_id,
+            ..
         } => {
             assert_eq!(id, "msg-1");
             assert_eq!(tool_name, "reify_get_shape");
@@ -198,6 +199,7 @@ fn outbound_tool_result_deserializes() {
             id,
             tool_name,
             result,
+            ..
         } => {
             assert_eq!(id, "msg-1");
             assert_eq!(tool_name, "reify_get_shape");
@@ -321,15 +323,33 @@ fn parse_outbound_tool_call() {
         OutboundMessage::ToolCall {
             id,
             tool_name,
+            tool_server,
             tool_input,
             tool_use_id,
         } => {
             assert_eq!(id, "msg-3");
             assert_eq!(tool_name, "reify_get");
+            assert_eq!(tool_server, None);
             assert_eq!(tool_input["x"], 1);
             assert_eq!(tool_use_id, "tu-9");
         }
         _ => panic!("Expected ToolCall"),
+    }
+}
+
+#[test]
+fn parse_outbound_tool_call_with_tool_server() {
+    let line = r#"{"type":"tool_call","id":"msg-s","tool_name":"reify_update_source","tool_server":"reify-debug","tool_input":{},"tool_use_id":"tu-s"}"#;
+    match parse_outbound(line).unwrap() {
+        OutboundMessage::ToolCall {
+            tool_name,
+            tool_server,
+            ..
+        } => {
+            assert_eq!(tool_name, "reify_update_source");
+            assert_eq!(tool_server.as_deref(), Some("reify-debug"));
+        }
+        other => panic!("Expected ToolCall, got {:?}", other),
     }
 }
 
@@ -345,6 +365,7 @@ fn parse_outbound_tool_call_without_tool_use_id_defaults_to_empty() {
             tool_name,
             tool_input,
             tool_use_id,
+            ..
         }) => {
             assert_eq!(id, "msg-1");
             assert_eq!(tool_name, "reify_get");
@@ -370,13 +391,31 @@ fn parse_outbound_tool_result() {
         OutboundMessage::ToolResult {
             id,
             tool_name,
+            tool_server,
             result,
         } => {
             assert_eq!(id, "msg-3");
             assert_eq!(tool_name, "reify_get");
+            assert_eq!(tool_server, None);
             assert_eq!(result, json!("done"));
         }
         _ => panic!("Expected ToolResult"),
+    }
+}
+
+#[test]
+fn parse_outbound_tool_result_with_tool_server() {
+    let line = r#"{"type":"tool_result","id":"msg-s","tool_name":"reify_update_source","tool_server":"reify-debug","result":"ok"}"#;
+    match parse_outbound(line).unwrap() {
+        OutboundMessage::ToolResult {
+            tool_name,
+            tool_server,
+            ..
+        } => {
+            assert_eq!(tool_name, "reify_update_source");
+            assert_eq!(tool_server.as_deref(), Some("reify-debug"));
+        }
+        other => panic!("Expected ToolResult, got {:?}", other),
     }
 }
 
@@ -1356,6 +1395,7 @@ fn outbound_to_event_tool_call() {
     let msg = OutboundMessage::ToolCall {
         id: "msg-3".to_string(),
         tool_name: "reify_list".to_string(),
+        tool_server: None,
         tool_input: json!({"filter": "all"}),
         tool_use_id: "tu-payload".to_string(),
     };
@@ -1372,6 +1412,7 @@ fn outbound_to_event_tool_result() {
     let msg = OutboundMessage::ToolResult {
         id: "msg-3".to_string(),
         tool_name: "reify_list".to_string(),
+        tool_server: None,
         result: json!(["cube1", "cube2"]),
     };
     let (name, payload) = outbound_to_event(&msg);
@@ -1379,6 +1420,60 @@ fn outbound_to_event_tool_result() {
     assert_eq!(payload["id"], "msg-3");
     assert_eq!(payload["tool_name"], "reify_list");
     assert_eq!(payload["result"][0], "cube1");
+}
+
+#[test]
+fn outbound_to_event_tool_call_carries_tool_server_only_when_present() {
+    let with_server = OutboundMessage::ToolCall {
+        id: "msg-s".to_string(),
+        tool_name: "reify_update_source".to_string(),
+        tool_server: Some("reify-debug".to_string()),
+        tool_input: json!({}),
+        tool_use_id: "tu-s".to_string(),
+    };
+    let (name, payload) = outbound_to_event(&with_server);
+    assert_eq!(name, "claude-tool-call");
+    assert_eq!(payload["tool_name"], "reify_update_source");
+    assert_eq!(payload["tool_server"], "reify-debug");
+
+    let built_in = OutboundMessage::ToolCall {
+        id: "msg-b".to_string(),
+        tool_name: "Read".to_string(),
+        tool_server: None,
+        tool_input: json!({}),
+        tool_use_id: "tu-b".to_string(),
+    };
+    let (_, payload) = outbound_to_event(&built_in);
+    assert!(
+        payload.get("tool_server").is_none(),
+        "a built-in's payload must have no tool_server key, got {payload}"
+    );
+}
+
+#[test]
+fn outbound_to_event_tool_result_carries_tool_server_only_when_present() {
+    let with_server = OutboundMessage::ToolResult {
+        id: "msg-s".to_string(),
+        tool_name: "reify_update_source".to_string(),
+        tool_server: Some("reify-debug".to_string()),
+        result: json!("ok"),
+    };
+    let (name, payload) = outbound_to_event(&with_server);
+    assert_eq!(name, "claude-tool-result");
+    assert_eq!(payload["tool_name"], "reify_update_source");
+    assert_eq!(payload["tool_server"], "reify-debug");
+
+    let built_in = OutboundMessage::ToolResult {
+        id: "msg-b".to_string(),
+        tool_name: "Read".to_string(),
+        tool_server: None,
+        result: json!("contents"),
+    };
+    let (_, payload) = outbound_to_event(&built_in);
+    assert!(
+        payload.get("tool_server").is_none(),
+        "a built-in's payload must have no tool_server key, got {payload}"
+    );
 }
 
 #[test]
