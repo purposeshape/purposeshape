@@ -212,7 +212,7 @@ fn takes_a_function(args: &[CompiledExpr]) -> bool {
 /// structure, which the unit's tree keeps where no place holds the value,
 /// `crate::value_member_reads`) it takes from the reference, outermost
 /// last. `None` where `tree` reads the reference otherwise, as a whole.
-pub(crate) fn member_reads(tree: &CompiledExpr, id: &ValueCellId) -> Option<Vec<Vec<PathName>>> {
+fn member_reads(tree: &CompiledExpr, id: &ValueCellId) -> Option<Vec<Vec<PathName>>> {
     let mut found = Vec::new();
     read_chains(tree, id, &mut found).then_some(found)
 }
