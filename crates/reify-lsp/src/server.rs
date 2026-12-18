@@ -315,8 +315,9 @@ impl ReifyLanguageServer {
         })
     }
 
-    /// Run the diagnostics pipeline `run` on the eval state and forward the
-    /// log lines it returns, yielding the diagnostics to publish.
+    /// Diagnose `document` on the eval state
+    /// ([`crate::diagnostics::compute_document_diagnostics`]) and forward the
+    /// log lines the pass returns, yielding the diagnostics to publish.
     ///
     /// The one spelling of what `did_open` and `did_change` both do between
     /// their two brief [`ServerState`] write-lock scopes. Extracted so the
@@ -335,13 +336,10 @@ impl ReifyLanguageServer {
     /// This runs on the handler's own task, not through `blocking_work`:
     /// awaiting the pool here would let the next edit notification run first
     /// and reorder edits. See PRD `docs/prds/v0_6/tooling-front-end.md` §12 Q2.
-    fn evaluate_and_forward_logs(
-        &self,
-        run: impl FnOnce(&mut EvalState) -> crate::diagnostics::DiagnosticsResult,
-    ) -> Vec<Diagnostic> {
+    fn evaluate_and_forward_logs(&self, document: &DocumentState) -> Vec<Diagnostic> {
         let (diagnostics, log_messages) = {
             let mut eval_state = self.lock_eval_state();
-            let result = run(&mut eval_state);
+            let result = crate::diagnostics::compute_document_diagnostics(&mut eval_state, document);
             (result.diagnostics, result.log_messages)
         };
         for line in log_messages {
@@ -523,9 +521,7 @@ impl LanguageServer for ReifyLanguageServer {
         // Eval and the forwarding of its log lines run outside the RwLock,
         // using only the eval_state Mutex — see `evaluate_and_forward_logs`,
         // which is the single spelling of this step for both handlers.
-        let diagnostics = self.evaluate_and_forward_logs(|eval_state| {
-            crate::diagnostics::compute_document_diagnostics(eval_state, &document)
-        });
+        let diagnostics = self.evaluate_and_forward_logs(&document);
 
         // Brief write lock: capture diagnostics
         {
@@ -621,9 +617,7 @@ impl LanguageServer for ReifyLanguageServer {
         // stored document shares its compile with the providers. An unopened
         // URI compiles under the session cfg like a stored document, through
         // `DocumentStore::state_for`, but is not stored.
-        let diagnostics = self.evaluate_and_forward_logs(|eval_state| {
-            crate::diagnostics::compute_document_diagnostics(eval_state, &document)
-        });
+        let diagnostics = self.evaluate_and_forward_logs(&document);
 
         // Brief write lock: capture diagnostics
         {
