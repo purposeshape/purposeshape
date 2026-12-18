@@ -90,9 +90,11 @@ impl Compared {
 
 /// A core with the kinds `compared` names, the probe and its log's
 /// reader, the scope whose run declares a child and slow, on `store`,
-/// keeping `alternatives` alternative records, on the toy kernel, which
-/// slow's last step needs. No family holds a shape.
-fn core_with(compared: Compared, alternatives: Alternatives, store: Store) -> Core {
+/// keeping `alternatives` alternative records, on the toy kernel only
+/// where `kernel` says: slow's last step needs it, and a core on it starts
+/// a thread of its own and stops and joins it when dropped. No family
+/// holds a shape.
+fn core_with(compared: Compared, alternatives: Alternatives, kernel: Kernel, store: Store) -> Core {
     let builder = toy::with_every_kind_but(toy::Cell::ID, compared.cell())
         .kind::<Probe>()
         .and_then(|builder| builder.kind::<DependedReads>())
@@ -104,12 +106,15 @@ fn core_with(compared: Compared, alternatives: Alternatives, store: Store) -> Co
         Some(count) => builder.rested_on_alternatives(count),
         None => builder,
     };
-    toy::ungated(builder, &toy::Watch::default())
+    match kernel {
+        Kernel::Toy => toy::ungated(builder, &toy::Watch::default()),
+        Kernel::Absent => builder.build(),
+    }
 }
 
 /// `core_with` the sessions' kinds.
-fn toy_core(alternatives: Alternatives, store: Store) -> Core {
-    core_with(Compared::SameKinds, alternatives, store)
+fn toy_core(alternatives: Alternatives, kernel: Kernel, store: Store) -> Core {
+    core_with(Compared::SameKinds, alternatives, kernel, store)
 }
 
 /// The counts of solves: all of them, and the one that needs two places.
@@ -164,8 +169,8 @@ fn walked_on_store(family: &Family, extent: &Extent, compared: Compared) {
         _ => extent.alternatives,
     };
     for alternatives in alternatives {
-        let make_session_core = |store| toy_core(*alternatives, store);
-        let make_core = |store| core_with(compared, *alternatives, store);
+        let make_session_core = |store| toy_core(*alternatives, family.kernel, store);
+        let make_core = |store| core_with(compared, *alternatives, family.kernel, store);
         let setting = format!(
             "rested-on alternatives {alternatives:?}{}",
             compared.setting()
@@ -208,7 +213,7 @@ fn is_as_inheriting_expects(unreached: &[&str], holds: Holds) -> bool {
 /// record kept, failing on a mismatch or on a count the walk should have
 /// reached and did not.
 fn walked_inheriting(family: &Family, longest: u32) {
-    let make_core = |store| toy_core(None, store);
+    let make_core = |store| toy_core(None, family.kernel, store);
     let setting = "each request left live until the next";
     let reached = inheriting::walk(family, &make_core, longest)
         .unwrap_or_else(|mismatch| panic!("with {setting}: {mismatch}"));
