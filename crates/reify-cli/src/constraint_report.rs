@@ -3,7 +3,9 @@
 
 use reify_ir::{Satisfaction, UndefCause};
 
-use crate::check_verdict::{ConstraintOutcome, check_fails};
+use crate::check_verdict::{
+    ConstraintOutcome, build_is_success, check_fails, has_error_diagnostic,
+};
 
 /// Format a single [`reify_ir::UndefCause`] as a terse, human-readable string.
 ///
@@ -182,6 +184,30 @@ pub(crate) fn finish_check(
         std::process::ExitCode::FAILURE
     } else {
         std::process::ExitCode::SUCCESS
+    }
+}
+
+/// Write `reify build`'s terminal summary to `out` and return its exit code:
+/// the twin of [`finish_check`]. Unlike check, AllSatisfied prints nothing,
+/// and any Error in `diagnostics` fails the build ([`build_is_success`]).
+pub(crate) fn finish_build(
+    outcome: &ConstraintOutcome,
+    diagnostics: &[reify_core::Diagnostic],
+    out: &mut impl std::io::Write,
+) -> std::process::ExitCode {
+    match outcome {
+        ConstraintOutcome::AllSatisfied => {}
+        ConstraintOutcome::SomeIndeterminate(n) => {
+            let _ = writeln!(out, "No constraints violated ({n} indeterminate).");
+        }
+        ConstraintOutcome::SomeViolated => {
+            let _ = writeln!(out, "Some constraints violated.");
+        }
+    }
+    if build_is_success(outcome, has_error_diagnostic(diagnostics)) {
+        std::process::ExitCode::SUCCESS
+    } else {
+        std::process::ExitCode::FAILURE
     }
 }
 

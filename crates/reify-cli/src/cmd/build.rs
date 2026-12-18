@@ -8,8 +8,7 @@ use reify_ir::ExportFormat;
 
 use crate::args::split_cfg_args_or_usage;
 use crate::artifact_triangles::{stl_triangle_count, threemf_triangle_count};
-use crate::check_verdict::{ConstraintOutcome, build_is_success, has_error_diagnostic};
-use crate::constraint_report::report_eval_output;
+use crate::constraint_report::{finish_build, report_eval_output};
 use crate::help::BUILD_USAGE;
 use crate::module_capabilities::module_has_isosurface;
 use crate::{configured_check_build_engine, parse_and_prepare_program};
@@ -253,26 +252,8 @@ pub(crate) fn cmd_build(args: &[String]) -> ExitCode {
                 &mut std::io::stderr(),
             );
 
-            // Under --verbose, print per-realization kernel provenance to stdout.
             if verbose {
-                let provenance = engine.realization_kernel_provenance();
-                for entry in &provenance {
-                    println!(
-                        "  {}: kernel: {}, repr: {:?}",
-                        entry.realization,
-                        entry.kernel.as_registry_name(),
-                        entry.repr,
-                    );
-                }
-                // Task 4744 β (step-22): mesh-morph activity for this build
-                // (morphed / remeshed / ineligible — the morph_stats counters,
-                // also exposed via the mesh_morph_stats debug RPC).
-                println!(
-                    "  {}",
-                    reify_mesh_morph::diagnostics::format_summary(
-                        &reify_mesh_morph::diagnostics::snapshot()
-                    )
-                );
+                print_verbose_provenance(&engine);
             }
 
             match result.geometry_output {
@@ -303,24 +284,7 @@ pub(crate) fn cmd_build(args: &[String]) -> ExitCode {
                         }
                         ExportFormat::Step | ExportFormat::Obj => {}
                     }
-                    // Emit the per-outcome status message (unchanged from
-                    // pre-4458), then decide exit via build_is_success — which
-                    // also gates on Severity::Error diagnostics, matching
-                    // cmd_eval's Error gate (task 4458 fix (c)).
-                    match &outcome {
-                        ConstraintOutcome::AllSatisfied => {}
-                        ConstraintOutcome::SomeIndeterminate(n) => {
-                            println!("No constraints violated ({n} indeterminate).");
-                        }
-                        ConstraintOutcome::SomeViolated => {
-                            println!("Some constraints violated.");
-                        }
-                    }
-                    if build_is_success(&outcome, has_error_diagnostic(&result.diagnostics)) {
-                        ExitCode::SUCCESS
-                    } else {
-                        ExitCode::FAILURE
-                    }
+                    finish_build(&outcome, &result.diagnostics, &mut std::io::stdout())
                 }
                 None => {
                     eprintln!("No geometry output produced");
@@ -372,29 +336,9 @@ pub(crate) fn cmd_build(args: &[String]) -> ExitCode {
                 &mut std::io::stderr(),
             );
 
-            // Under --verbose, print per-realization kernel provenance to stdout.
-            // Preserved for a no-`-o` build even when ZERO Output occurrences are
-            // declared, so `build bracket.ri --verbose` still reports
-            // 'kernel: occt' and exits 0 (cli_build_verbose regression guard).
+            // Printed even with ZERO Output occurrences (cli_build_verbose regression guard).
             if verbose {
-                let provenance = engine.realization_kernel_provenance();
-                for entry in &provenance {
-                    println!(
-                        "  {}: kernel: {}, repr: {:?}",
-                        entry.realization,
-                        entry.kernel.as_registry_name(),
-                        entry.repr,
-                    );
-                }
-                // Task 4744 β (step-22): mesh-morph activity for this build
-                // (morphed / remeshed / ineligible — the morph_stats counters,
-                // also exposed via the mesh_morph_stats debug RPC).
-                println!(
-                    "  {}",
-                    reify_mesh_morph::diagnostics::format_summary(
-                        &reify_mesh_morph::diagnostics::snapshot()
-                    )
-                );
+                print_verbose_provenance(&engine);
             }
 
             // Write one file per artifact. Gate on non-empty bytes (NEVER on
@@ -457,24 +401,27 @@ pub(crate) fn cmd_build(args: &[String]) -> ExitCode {
                 }
             }
 
-            // Same status message + exit gate as the imperative path: 0 file
-            // artifacts + no Error diagnostic + no violated constraint => SUCCESS.
-            match &outcome {
-                ConstraintOutcome::AllSatisfied => {}
-                ConstraintOutcome::SomeIndeterminate(n) => {
-                    println!("No constraints violated ({n} indeterminate).");
-                }
-                ConstraintOutcome::SomeViolated => {
-                    println!("Some constraints violated.");
-                }
-            }
-            if build_is_success(&outcome, has_error_diagnostic(&all_diagnostics)) {
-                ExitCode::SUCCESS
-            } else {
-                ExitCode::FAILURE
-            }
+            finish_build(&outcome, &all_diagnostics, &mut std::io::stdout())
         }
     }
+}
+
+/// `--verbose`: per-realization kernel provenance, then this build's
+/// mesh-morph activity (task 4744 β: the morph_stats counters, also exposed via
+/// the mesh_morph_stats debug RPC), to stdout.
+fn print_verbose_provenance(engine: &reify_eval::Engine) {
+    for entry in &engine.realization_kernel_provenance() {
+        println!(
+            "  {}: kernel: {}, repr: {:?}",
+            entry.realization,
+            entry.kernel.as_registry_name(),
+            entry.repr,
+        );
+    }
+    println!(
+        "  {}",
+        reify_mesh_morph::diagnostics::format_summary(&reify_mesh_morph::diagnostics::snapshot())
+    );
 }
 
 /// The export format an `-o` path's suffix spells, case-insensitively, or a
