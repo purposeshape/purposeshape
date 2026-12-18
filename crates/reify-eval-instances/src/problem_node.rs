@@ -406,14 +406,16 @@ fn outside(
 #[cfg(test)]
 mod tests {
     mod groups;
+    mod models;
     mod relation;
 
     use reify_core::{
         AutoAnchor, AutoSite, AutoSiteSegment, CallChain, InstancePath, PathKey, PathName, PathStep,
     };
     use reify_eval_core::Step;
-    use reify_eval_source::{Argument, BranchCondition, DefinitionList, MemberKind, Sense};
+    use reify_eval_source::{Argument, BranchCondition, MemberKind, Sense};
 
+    use self::models::{name, problem};
     use super::problem_of;
     use crate::auto_sites::AutosAt;
     use crate::failure::{InstanceFailure, Unbuilt};
@@ -445,36 +447,6 @@ mod tests {
          structure def GivenAuto { sub asm : Asm { gap = auto } }\n\
          structure def GuardedAuto { param c : Bool = true   sub asm : Asm { gap = auto where \
          self.c } }\n";
-
-    fn name(text: &str) -> PathName {
-        PathName::new(text).expect("an identifier")
-    }
-
-    /// The problem of the instance of `definition` that the sub `sub` of
-    /// `declarer` declares; of a root of `definition` with no declarer.
-    fn problem(
-        definitions: &DefinitionList,
-        definition: &str,
-        declarer: Option<(&str, &str)>,
-    ) -> Result<Problem, InstanceFailure> {
-        let table = &definitions
-            .get(&in_entry(definition))
-            .unwrap_or_else(|| panic!("the source defines {definition}"))
-            .members;
-        let (arguments, braces) = match declarer {
-            Some((declarer, sub)) => {
-                let (arguments, braces) = written_by(definitions, declarer, sub);
-                (Some(arguments), braces)
-            }
-            None => (None, None),
-        };
-        problem_of(
-            &in_entry(definition),
-            table,
-            arguments.as_ref().map(GivenArguments::Written),
-            braces.as_ref(),
-        )
-    }
 
     /// `Holder`, applying a purpose with `applications` written last: one
     /// application's value argument reads its own unknown `w`, another's

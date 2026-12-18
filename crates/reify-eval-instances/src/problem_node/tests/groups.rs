@@ -6,8 +6,7 @@
 
 use reify_core::{AutoAnchor, AutoSite, AutoSiteSegment};
 
-use super::name;
-use super::relation::{frames, root_problem};
+use super::models::{frames, name, root_problem};
 use crate::affect::ProblemRelation;
 use crate::constraint_name::UnknownName;
 use crate::step_map;

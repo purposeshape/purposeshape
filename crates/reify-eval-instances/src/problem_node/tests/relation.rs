@@ -7,10 +7,10 @@
 
 use reify_core::{CallChain, InstancePath, PathName, PathStep};
 
-use super::{SOURCE, name, problem};
+use super::SOURCE;
+use super::models::{frames, name, problem, root_problem};
 use crate::affect::{ArgumentRead, Input, ObjectiveRelation, ProblemRelation, Reach, Reached};
 use crate::constraint_name::{ConstraintName, UnknownName};
-use crate::problem::Problem;
 use crate::step_map;
 use crate::test_support::{compiled, in_entry};
 use crate::{Host, HostAnswer, MemberKinds, Settings};
@@ -28,25 +28,6 @@ const OWNERS: &str = "structure def Plate { param t : Length   param w : Length 
      structure def AsmN { let u : Length = auto   constraint u == 20mm   let d = mk(u)   \
      constraint d.t <= 30mm   constraint d.w >= 2mm }\n";
 
-/// solve-objectives/objective-term-links-only-what-it-reads, each model
-/// with its constraints on `rail` and `post` and its own objective.
-pub(super) fn frames() -> String {
-    let body = "param rail : Length = auto   param post : Length = auto   constraint rail >= 5mm   \
-                constraint rail <= 3mm   constraint post >= 2mm   constraint post <= 10mm";
-    [
-        ("Frame", "minimize rail + post"),
-        ("FrameLet", "let total = rail + post   minimize total"),
-        ("FrameTwo", "minimize rail   minimize post"),
-        ("FrameProd", "minimize rail * post"),
-        ("FrameScaled", "minimize 2 * (rail + post)"),
-    ]
-    .iter()
-    .map(|(definition, objective)| {
-        format!("structure def {definition} {{ {body}   {objective} }}\n")
-    })
-    .collect()
-}
-
 /// The typed steps of `text`, written as a path's steps after its root:
 /// `/constraint[0]`, `.d/made[0]/constraint[0]`.
 fn at(text: &str) -> Vec<PathStep> {
@@ -55,11 +36,6 @@ fn at(text: &str) -> Vec<PathStep> {
         .unwrap_or_else(|error| panic!("{text} is a path's steps: {error}"))
         .steps()
         .to_vec()
-}
-
-pub(super) fn root_problem(source: &str, definition: &str) -> Problem {
-    problem(&compiled(source), definition, None)
-        .unwrap_or_else(|failure| panic!("{definition}'s problem is built: {failure:?}"))
 }
 
 fn member_unknown(member: &str) -> UnknownName {
