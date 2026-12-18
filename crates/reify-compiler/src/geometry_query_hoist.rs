@@ -47,14 +47,11 @@ use crate::geometry::is_geometry_let;
 /// a member of this entity, an inherited member or an outer name — can equal a
 /// minted one: the guarantee [`crate::types::mangle_monomorph_name`] already
 /// relies on for its `Generic$Arg` template names. The language does not
-/// reserve `__`, so a plain `__geoq_<N>` could collide with a user's
-/// `let __geoq_0`: the body then held two lets of one name, a reader of either
-/// saw the other's body, and the user's realization was flagged query-only
-/// (finding fk-5614064dc90d).
+/// reserve `__`, so a `_` separator could collide with a user name.
 ///
-/// The `__` prefix is kept so the compiler's other `__`-prefix synthetic-member
-/// conventions (`__count_` / `__auto_` / `__guard_` / `__connector_`) still
-/// classify the name as synthetic.
+/// The `__` prefix is kept only for naming consistency with the compiler's
+/// other synthetic members (`__count_` / `__guard_` / `__sel_` …); nothing
+/// routes on it.
 const GEOMETRY_QUERY_HOIST_PREFIX: &str = "__geoq$";
 
 /// `true` iff a call `name(args…)` is a whole-handle geometry query whose
