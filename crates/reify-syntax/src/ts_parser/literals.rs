@@ -77,3 +77,36 @@ fn unicode_escape(s: &str) -> Option<char> {
     }
     char::from_u32(u32::from_str_radix(digits, 16).ok()?)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A lone trailing backslash (unreachable through a clean CST) is one
+    /// invalid escape covering the backslash, and the recovery text keeps it.
+    #[test]
+    fn a_lone_trailing_backslash_is_reported_and_kept() {
+        let decoded = decode_string_body("x\\");
+        assert_eq!(decoded.text, "x\\");
+        assert_eq!(decoded.invalid.len(), 1);
+        assert_eq!(decoded.invalid[0].range, 1..2);
+        assert!(matches!(
+            decoded.invalid[0].kind,
+            InvalidEscapeKind::Unterminated
+        ));
+    }
+
+    /// A `\u` with fewer than four characters before the end of input is
+    /// reported, and the recovery text keeps `\u12`.
+    #[test]
+    fn a_truncated_unicode_escape_is_reported_and_kept() {
+        let decoded = decode_string_body("\\u12");
+        assert_eq!(decoded.text, "\\u12");
+        assert_eq!(decoded.invalid.len(), 1);
+        assert_eq!(decoded.invalid[0].range, 0..4);
+        assert!(matches!(
+            decoded.invalid[0].kind,
+            InvalidEscapeKind::MalformedUnicode
+        ));
+    }
+}

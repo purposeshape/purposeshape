@@ -94,3 +94,110 @@ fn plain_and_interpolated_literals_decode_every_spec_escape_identically() {
         }
     }
 }
+
+// ── Invalid escapes ──────────────────────────────────────────────────────────
+
+/// Byte range `[start, end)` of the first `needle` in `source`.
+fn range_of(source: &str, needle: &str) -> (u32, u32) {
+    let start = source
+        .find(needle)
+        .unwrap_or_else(|| panic!("`{needle}` not found in `{source}`"));
+    (start as u32, (start + needle.len()) as u32)
+}
+
+/// Assert `source` (one structure holding one `let`) parses to exactly one
+/// error located on `esc`, whose message contains `in_message`, and that the
+/// `let` is recovered rather than dropped (INV-SF-7).
+fn assert_one_located_escape_error(source: &str, esc: &str, in_message: &str) {
+    let (members, errors) = parse_members(source);
+    assert_eq!(
+        errors.len(),
+        1,
+        "`{source}`: expected exactly one error for `{esc}`, got {errors:?}"
+    );
+    let (start, end) = range_of(source, esc);
+    assert_eq!(
+        (errors[0].span.start, errors[0].span.end),
+        (start, end),
+        "`{source}`: the error must cover exactly `{esc}`; got {:?}",
+        errors[0]
+    );
+    assert!(
+        errors[0].message.contains(in_message),
+        "`{source}`: the message must contain `{in_message}`; got {:?}",
+        errors[0].message
+    );
+    assert_eq!(
+        members.len(),
+        1,
+        "`{source}`: the `let` must be RECOVERED as a member carrying the error, \
+         not dropped — got {members:?}"
+    );
+    assert!(
+        matches!(members[0], MemberDecl::Let(_)),
+        "`{source}`: expected the recovered Let, got {:?}",
+        members[0]
+    );
+}
+
+/// Every backslash sequence outside the §2.4 set is one located ParseError,
+/// in a plain literal and in an interpolated chunk alike, and the binding
+/// survives.
+#[test]
+fn invalid_escapes_are_located_errors_in_plain_and_interpolated_literals() {
+    // (escape as .ri source text, text the message must contain)
+    let table: &[(&str, &str)] = &[
+        (r"\q", r"\q"),
+        (r"\{", r"\{"),
+        (r"\}", r"\}"),
+        (r"\u12G4", r"\u"),
+        (r"\uD800", r"\uD800"),
+    ];
+    for (esc, in_message) in table {
+        let plain = format!(r#"structure S {{ let v = "a{esc}b" }}"#);
+        assert_one_located_escape_error(&plain, esc, in_message);
+
+        let interp = format!(r#"structure S {{ let v = "a{esc}b{{x}}" }}"#);
+        assert_one_located_escape_error(&interp, esc, in_message);
+    }
+}
+
+/// `\{` is not an escape; its diagnostic tells the user to write `{{`.
+#[test]
+fn a_brace_escape_names_the_doubled_brace_remedy() {
+    let source = r#"structure S { let v = "a\{b" }"#;
+    let (_, errors) = parse_members(source);
+    assert_eq!(errors.len(), 1, "expected one error, got {errors:?}");
+    assert!(
+        errors[0].message.contains("{{"),
+        "the `\\{{` diagnostic must name the `{{{{` remedy; got {:?}",
+        errors[0].message
+    );
+}
+
+/// Two bad escapes in one literal are two errors, in source order.
+#[test]
+fn two_invalid_escapes_are_two_errors_in_source_order() {
+    for source in [
+        r#"structure S { let v = "a\qb\zc" }"#,
+        r#"structure S { let v = "a\qb\zc{x}" }"#,
+    ] {
+        let (members, errors) = parse_members(source);
+        assert_eq!(
+            errors.len(),
+            2,
+            "`{source}`: expected two errors, got {errors:?}"
+        );
+        let spans: Vec<(u32, u32)> = errors.iter().map(|e| (e.span.start, e.span.end)).collect();
+        assert_eq!(
+            spans,
+            vec![range_of(source, r"\q"), range_of(source, r"\z")],
+            "`{source}`: errors must cover `\\q` then `\\z`; got {errors:?}"
+        );
+        assert_eq!(
+            members.len(),
+            1,
+            "`{source}`: the `let` must survive; got {members:?}"
+        );
+    }
+}
