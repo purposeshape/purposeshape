@@ -585,27 +585,53 @@ describe('subscribeToClaudeEvents', () => {
   it.each([
     ['a number', 42],
     ['null', null],
-  ])('drops a tool_server that is %s from claude-tool-call and claude-tool-result', async (_label, toolServer) => {
-    const call = captureListener('claude-tool-call');
-    const callHandler = vi.fn();
-    (await call.setup(callHandler))({
-      payload: { id: 'msg-n', tool_use_id: 'tu-n', tool_name: 'x', tool_server: toolServer, tool_input: {} },
-    });
-    expect(callHandler.mock.calls[0][0]).toStrictEqual({
-      type: 'tool_call',
-      id: 'msg-n',
-      tool_use_id: 'tu-n',
-      tool_name: 'x',
-      tool_input: {},
-    });
+  ])('drops a tool_server that is %s from claude-tool-call and claude-tool-result, with a warning', async (_label, toolServer) => {
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const callPayload = { id: 'msg-n', tool_use_id: 'tu-n', tool_name: 'x', tool_server: toolServer, tool_input: {} };
+      const call = captureListener('claude-tool-call');
+      const callHandler = vi.fn();
+      (await call.setup(callHandler))({ payload: callPayload });
+      expect(callHandler.mock.calls[0][0]).toStrictEqual({
+        type: 'tool_call',
+        id: 'msg-n',
+        tool_use_id: 'tu-n',
+        tool_name: 'x',
+        tool_input: {},
+      });
 
-    const result = captureListener('claude-tool-result');
-    const resultHandler = vi.fn();
-    (await result.setup(resultHandler))({
-      payload: { id: 'msg-n', tool_name: 'x', tool_server: toolServer, result: 'r' },
-    });
-    expect(resultHandler.mock.calls[0][0]).toStrictEqual({ type: 'tool_result', id: 'msg-n', tool_name: 'x', result: 'r' });
-    expect(resultHandler.mock.calls[0][0]).not.toHaveProperty('tool_server');
+      const resultPayload = { id: 'msg-n', tool_name: 'x', tool_server: toolServer, result: 'r' };
+      const result = captureListener('claude-tool-result');
+      const resultHandler = vi.fn();
+      (await result.setup(resultHandler))({ payload: resultPayload });
+      expect(resultHandler.mock.calls[0][0]).toStrictEqual({ type: 'tool_result', id: 'msg-n', tool_name: 'x', result: 'r' });
+      expect(resultHandler.mock.calls[0][0]).not.toHaveProperty('tool_server');
+
+      expect(warnSpy.mock.calls).toEqual([
+        [expect.stringMatching(/^claude-tool-call: .*tool_server/), callPayload],
+        [expect.stringMatching(/^claude-tool-result: .*tool_server/), resultPayload],
+      ]);
+    } finally {
+      warnSpy.mockRestore();
+    }
+  });
+
+  it('warns nothing when a claude-tool-call or claude-tool-result payload has no tool_server', async () => {
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const call = captureListener('claude-tool-call');
+      const callHandler = vi.fn();
+      (await call.setup(callHandler))({ payload: { id: 'msg-b', tool_use_id: 'tu-b', tool_name: 'Read', tool_input: {} } });
+      const result = captureListener('claude-tool-result');
+      const resultHandler = vi.fn();
+      (await result.setup(resultHandler))({ payload: { id: 'msg-b', tool_name: 'Read', result: 'r' } });
+
+      expect(callHandler.mock.calls[0][0]).not.toHaveProperty('tool_server');
+      expect(resultHandler.mock.calls[0][0]).not.toHaveProperty('tool_server');
+      expect(warnSpy).not.toHaveBeenCalled();
+    } finally {
+      warnSpy.mockRestore();
+    }
   });
 
   it('extra unknown fields in payload are not forwarded to handler', async () => {
