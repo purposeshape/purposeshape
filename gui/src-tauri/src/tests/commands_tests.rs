@@ -4463,8 +4463,9 @@ mod queued_requests {
     };
     use crate::commands::{
         InitialFileLoadFailure, InitialFileLoadFailureSlot, active_fea_case_evaluation,
-        commit_parameter_edit, disk_reload_edit, editor_source_edit, initial_file_evaluation,
-        initial_state_evaluation, open_file_evaluation, preview_parameter_edit,
+        close_document_evaluation, commit_parameter_edit, disk_reload_edit, editor_source_edit,
+        initial_file_evaluation, initial_state_evaluation, open_file_evaluation,
+        preview_parameter_edit,
     };
     use crate::engine::EngineSession;
     use crate::eval_queue::{EditOrder, EvalQueue, EvalRequest};
@@ -4808,8 +4809,8 @@ mod queued_requests {
         let canonical = std::fs::canonicalize(&path).expect("canonicalize");
         let rig = ManualQueue::new();
 
-        let (_, request) =
-            open_file_evaluation(fresh_engine(), path.to_string_lossy().into_owned());
+        let request =
+            open_file_evaluation(fresh_engine(), path.to_string_lossy().into_owned(), |_| {});
         let ticket = rig.queue.submit(request);
         rig.executor.run_pending();
 
@@ -4829,34 +4830,133 @@ mod queued_requests {
     }
 
     #[test]
-    fn a_queued_file_open_names_the_canonical_path_the_session_holds() {
+    fn a_queued_file_open_follows_the_canonical_path_the_session_holds() {
         let dir = tempfile::tempdir().expect("tempdir");
         std::fs::create_dir(dir.path().join("sub")).expect("create sub/");
         bracket_file(&dir);
         let spelled = dir.path().join("sub").join("..").join("bracket.ri");
         let engine = fresh_engine();
         let rig = ManualQueue::new();
+        let log = Arc::new(Mutex::new(Vec::new()));
 
-        let (watched, request) =
-            open_file_evaluation(Arc::clone(&engine), spelled.to_string_lossy().into_owned());
+        let request = open_file_evaluation(
+            Arc::clone(&engine),
+            spelled.to_string_lossy().into_owned(),
+            following(&log),
+        );
         let ticket = rig.queue.submit(request);
         rig.executor.run_pending();
         settled(ticket).expect("the open should succeed");
 
+        let canonical = std::fs::canonicalize(&spelled).expect("canonicalize");
+        assert_eq!(*log.lock().unwrap(), [Watch::Followed(canonical.clone())]);
         assert_eq!(
-            watched,
-            std::fs::canonicalize(&spelled).expect("canonicalize")
+            super::session_file(&engine),
+            Some(canonical),
+            "the followed path must be the one the opened session holds"
         );
-        let held = crate::engine_lock::with_engine_lock(&engine, |session| {
-            session
-                .canonical_file_path()
-                .map(std::path::Path::to_path_buf)
-        })
-        .expect("engine lock");
+    }
+
+    /// What the queued open and close did to the file watcher, in order.
+    #[derive(Debug, PartialEq)]
+    enum Watch {
+        Followed(std::path::PathBuf),
+        Stopped,
+    }
+
+    /// An open's follow that records the file it is handed in `log`.
+    fn following(log: &Arc<Mutex<Vec<Watch>>>) -> impl FnOnce(&std::path::Path) + Send + 'static {
+        let log = Arc::clone(log);
+        move |file: &std::path::Path| {
+            log.lock()
+                .unwrap()
+                .push(Watch::Followed(file.to_path_buf()))
+        }
+    }
+
+    /// A close's stop that records itself in `log`.
+    fn stopping(log: &Arc<Mutex<Vec<Watch>>>) -> impl FnOnce() + Send + 'static {
+        let log = Arc::clone(log);
+        move || log.lock().unwrap().push(Watch::Stopped)
+    }
+
+    #[test]
+    fn a_close_queued_behind_an_open_stops_watching_after_the_open_followed_its_file() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = bracket_file(&dir);
+        let canonical = std::fs::canonicalize(&path).expect("canonicalize");
+        let engine = fresh_engine();
+        let rig = ManualQueue::new();
+        let log = Arc::new(Mutex::new(Vec::new()));
+
+        let open = rig.queue.submit(open_file_evaluation(
+            Arc::clone(&engine),
+            path.to_string_lossy().into_owned(),
+            following(&log),
+        ));
+        let close = rig.queue.submit(close_document_evaluation(
+            Arc::clone(&engine),
+            stopping(&log),
+        ));
+        rig.executor.run_pending();
+
+        let opened = settled(open).expect("the open should succeed");
+        let closed = settled(close).expect("the close should succeed");
         assert_eq!(
-            Some(watched),
-            held,
-            "the returned path must be the one the opened session holds"
+            *log.lock().unwrap(),
+            [Watch::Followed(canonical), Watch::Stopped],
+            "the open follows its file before the close stops watching"
+        );
+        assert!(!opened.state().files.is_empty(), "the open loads the file");
+        assert!(closed.state().files.is_empty(), "the close leaves no file");
+        assert!(
+            closed.state().meshes.is_empty(),
+            "the close leaves no geometry"
+        );
+        assert!(
+            closed.generation() > opened.generation(),
+            "the close runs after the open"
+        );
+        assert_eq!(
+            rig.observer.started_generations().last(),
+            Some(&closed.generation()),
+            "the last publication is the close's"
+        );
+        let last = rig
+            .observer
+            .deltas()
+            .pop()
+            .expect("the close publishes a delta");
+        assert!(
+            !last.removed_mesh_paths.is_empty(),
+            "the close's delta removes the open's geometry from the frontend"
+        );
+        assert_eq!(
+            super::session_file(&engine),
+            None,
+            "the session holds no file"
+        );
+    }
+
+    #[test]
+    fn a_queued_open_that_fails_follows_nothing() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let missing = dir.path().join("missing.ri");
+        let rig = ManualQueue::new();
+        let log = Arc::new(Mutex::new(Vec::new()));
+
+        let open = rig.queue.submit(open_file_evaluation(
+            fresh_engine(),
+            missing.to_string_lossy().into_owned(),
+            following(&log),
+        ));
+        rig.executor.run_pending();
+
+        settled(open).expect_err("a missing file fails the open");
+        assert!(
+            log.lock().unwrap().is_empty(),
+            "a failed open follows nothing, got {:?}",
+            log.lock().unwrap()
         );
     }
 
@@ -5036,8 +5136,8 @@ mod queued_requests {
         let observer = Arc::new(RecordingObserver::default());
         let queue = EvalQueue::on_engine_lane(Arc::new(Mutex::new(None)), observer.clone());
 
-        let (_, request) =
-            open_file_evaluation(fresh_engine(), path.to_string_lossy().into_owned());
+        let request =
+            open_file_evaluation(fresh_engine(), path.to_string_lossy().into_owned(), |_| {});
         let published = queue
             .submit(request)
             .await
