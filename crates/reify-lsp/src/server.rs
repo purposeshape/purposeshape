@@ -565,16 +565,12 @@ impl LanguageServer for ReifyLanguageServer {
         // did_open/did_change/did_close behind third-party code.
         let (document, unknown_uri) = {
             let mut state = self.state.write().await;
-            if state.documents.get(&uri).is_some() {
-                state.documents.update(&uri, text, version);
-                let stored = state
-                    .documents
-                    .get(&uri)
-                    .expect("update replaced the held document under this same lock");
-                (stored, false)
-            } else {
-                let unopened = state.documents.state_for(uri.clone(), text, version);
-                (Arc::new(unopened), true)
+            match state.documents.update(&uri, text, version) {
+                Ok(stored) => (stored, false),
+                Err(text) => (
+                    Arc::new(state.documents.state_for(uri.clone(), text, version)),
+                    true,
+                ),
             }
         };
         if unknown_uri {

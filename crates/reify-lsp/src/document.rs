@@ -184,11 +184,12 @@ impl DocumentStore {
     /// `version`: stamped with the session cfg, with empty caches. Nothing is
     /// stored.
     ///
-    /// [`DocumentStore::open`] and [`DocumentStore::update`] build the state
-    /// they store through this, so a stored document is stamped at this one
-    /// point. The server also diagnoses a `didChange` for a URI it does not
-    /// hold with it, so an unopened URI compiles under the session cfg like
-    /// a stored document, without being stored.
+    /// [`DocumentStore::open`] builds the state it stores through this;
+    /// [`DocumentStore::update`] and [`DocumentStore::set_session_cfg`] stamp
+    /// the same session cfg, spelled out on the disjoint field because they
+    /// hold a slot of the map. The server also diagnoses a `didChange` for a
+    /// URI it does not hold with it, so an unopened URI compiles under the
+    /// session cfg like a stored document, without being stored.
     pub fn state_for(&self, uri: Url, text: String, version: i32) -> DocumentState {
         DocumentState::new(uri, text, version, self.session_cfg.clone())
     }
@@ -200,18 +201,35 @@ impl DocumentStore {
         state
     }
 
-    pub fn update(&mut self, uri: &Url, text: String, version: i32) -> bool {
-        if !self.documents.contains_key(uri) {
-            return false;
-        }
+    /// Replace the held document at `uri` with version `version` of `text`
+    /// and return its state, as stored, mirroring [`DocumentStore::open`].
+    ///
+    /// `Err` hands `text` back, storing nothing, when the store does not hold
+    /// `uri`: the caller can still diagnose it through
+    /// [`DocumentStore::state_for`].
+    pub fn update(
+        &mut self,
+        uri: &Url,
+        text: String,
+        version: i32,
+    ) -> Result<Arc<DocumentState>, String> {
+        let Some(slot) = self.documents.get_mut(uri) else {
+            return Err(text);
+        };
         // Replace the whole state — and its empty caches — so the prior
         // version's parse and analysis are structurally invalidated (caches
         // keyed by document version). This is the invalidation point. The
         // module path is re-derived from the (unchanged) URI so the fresh
-        // state parses under the same module identity.
-        let state = Arc::new(self.state_for(uri.clone(), text, version));
-        self.documents.insert(uri.clone(), state);
-        true
+        // state parses under the same module identity. `state_for`'s stamp,
+        // spelled out on the disjoint field: a `&self` call cannot borrow
+        // while `slot` does.
+        *slot = Arc::new(DocumentState::new(
+            uri.clone(),
+            text,
+            version,
+            self.session_cfg.clone(),
+        ));
+        Ok(Arc::clone(slot))
     }
 
     /// Compile every document under `cfg` from now on. A cfg other than the
@@ -308,7 +326,9 @@ mod tests {
         let mut store = DocumentStore::new();
         let uri = test_uri("bar");
         store.open(uri.clone(), "original".to_string(), 1);
-        store.update(&uri, "updated".to_string(), 2);
+        store
+            .update(&uri, "updated".to_string(), 2)
+            .expect("opened");
         let doc = store.get(&uri).unwrap();
         assert_eq!(doc.text, "updated");
         assert_eq!(doc.version, 2);
@@ -333,20 +353,31 @@ mod tests {
     }
 
     #[test]
-    fn update_unopened_document_returns_false() {
+    fn update_unopened_document_hands_the_text_back_and_stores_nothing() {
         let mut store = DocumentStore::new();
         let uri = test_uri("unknown");
-        let found = store.update(&uri, "text".to_string(), 1);
-        assert!(!found, "update on unopened URI should return false");
+        let refused = store.update(&uri, "text".to_string(), 1);
+        assert_eq!(
+            refused.err().as_deref(),
+            Some("text"),
+            "update on an unopened URI must hand its text back"
+        );
+        assert!(store.get(&uri).is_none(), "and must store nothing");
     }
 
     #[test]
-    fn update_opened_document_returns_true() {
+    fn update_opened_document_returns_the_stored_state() {
         let mut store = DocumentStore::new();
         let uri = test_uri("known");
         store.open(uri.clone(), "original".to_string(), 1);
-        let found = store.update(&uri, "updated".to_string(), 2);
-        assert!(found, "update on opened URI should return true");
+        let updated = store
+            .update(&uri, "updated".to_string(), 2)
+            .expect("update on an opened URI must succeed");
+        assert_eq!(updated.text, "updated");
+        assert!(
+            Arc::ptr_eq(&updated, &store.get(&uri).expect("still open")),
+            "update must return the very state it stored"
+        );
     }
 
     #[test]
@@ -406,7 +437,7 @@ mod tests {
         let uri_b = test_uri("beta");
         store.open(uri_a.clone(), "aaa".to_string(), 1);
         store.open(uri_b.clone(), "bbb".to_string(), 4);
-        store.update(&uri_b, "bbb2".to_string(), 7);
+        store.update(&uri_b, "bbb2".to_string(), 7).expect("opened");
 
         let versions = store.snapshot_versions();
 
@@ -529,12 +560,14 @@ mod tests {
         assert_eq!(a.declarations.len(), 1, "v1 has one declaration");
 
         // v2: two declarations — fresh DocumentState with an empty cache.
-        store.update(
-            &uri,
-            "structure A {\n    param x: Length = 1mm\n}\nstructure B {\n    param y: Length = 2mm\n}"
-                .to_string(),
-            2,
-        );
+        store
+            .update(
+                &uri,
+                "structure A {\n    param x: Length = 1mm\n}\nstructure B {\n    param y: Length = 2mm\n}"
+                    .to_string(),
+                2,
+            )
+            .expect("opened");
         let c = {
             let doc = store.get(&uri).expect("document should exist at v2");
             doc.parsed_module()
@@ -586,7 +619,7 @@ mod tests {
                 "{file_name}: open's cached parse must name compile_program's entry module"
             );
 
-            assert!(store.update(&uri, text.to_string(), 2));
+            store.update(&uri, text.to_string(), 2).expect("opened");
             let updated = store.get(&uri).expect("updated").parsed_module().path.clone();
             assert_eq!(
                 updated, expected,
@@ -642,12 +675,14 @@ mod tests {
             "v1 declares no B"
         );
 
-        assert!(store.update(
-            &uri,
-            "structure A {\n    param x: Length = 1mm\n}\nstructure B {\n    param y: Length = 2mm\n}"
-                .to_string(),
-            2,
-        ));
+        store
+            .update(
+                &uri,
+                "structure A {\n    param x: Length = 1mm\n}\nstructure B {\n    param y: Length = 2mm\n}"
+                    .to_string(),
+                2,
+            )
+            .expect("opened");
         let v2 = store.get(&uri).expect("document at v2").analysis();
 
         assert!(
