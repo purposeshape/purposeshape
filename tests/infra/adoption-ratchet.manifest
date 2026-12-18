@@ -101,7 +101,7 @@ test-path-baked-at-compile-time-tree-sitter | ^ *([^/ ].*|/([^/].*)?)?env!\("(CA
 # local-default-expr-lookup-clone: reify_test_support's get_let_expr_in_template / get_let_expr
 # (crates/reify-test-support/src/module_lookup.rs) are the one member-to-default_expr lookup; a local clone
 # resolves first-match, bypassing its ambiguity guard and own-cell tie-break. Remedy: call the shared helper.
-local-default-expr-lookup-clone | ^ *fn (require_default|cell_default_expr)[<(] | crates/*/tests/**/*.rs | 0 | #6949
+local-default-expr-lookup-clone | ^ *(pub(\([^)]*\))? )?fn (require_default|cell_default_expr)[<(] | crates/*/tests/**/*.rs | 0 | #6949
 # curated-prehydrate: realized-world-evaluation PRD §5.8 (docs/prds/v0_6/realized-world-evaluation.md); a curated selection resolves only through the realized world, so #5208's pre-resolve stays deleted.
 curated-prehydrate | prehydrate_inline_curated_selector_args|CURATED_SELECTOR_ARG_NAMES|InlineSelectorMemo | crates/reify-eval/src/**/*.rs | 0 | α #10154
 # value-resolving-pass: realized-world-evaluation PRD §5.8; each value-resolving post-pass folds into the one resolver, so the count only falls.
