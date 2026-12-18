@@ -1475,8 +1475,10 @@ impl<'m> Session<'m> {
 
     /// Checks the accepted trial of the solve at `solve`, answered
     /// `outcome` on snapshot `snapshot` after event `at`, on a core the
-    /// session's factory builds (`accepted_trial`), and counts the check
-    /// where it applied.
+    /// session's factory builds as check 2's is built, on the session
+    /// core's selection of the results not claimed deterministic, in the
+    /// session's world (`accepted_trial`), and counts the check where it
+    /// applied.
     fn accepted_trial_census(
         &mut self,
         at: usize,
@@ -1488,7 +1490,12 @@ impl<'m> Session<'m> {
             unreachable!("check 1 answered the solve with the snapshot's reference")
         };
         let model = &self.models[snapshot];
-        let checked = accepted_trial::check(model, reference, solve, outcome, self.make_core);
+        let (core, make_core, world) = (&self.core, self.make_core, &self.world);
+        let handed = || {
+            let selected = core.selected_store(|result| !result.deterministic());
+            make_core(selected, world, &toy::Faults::default())
+        };
+        let checked = accepted_trial::check(model, reference, solve, outcome, handed);
         let Some(checked) = checked else {
             return Ok(());
         };

@@ -1,9 +1,14 @@
 //! The two answer-only checks of a solve's accepted trial (the note of
 //! 2026-12-07, item 3(b)). They apply to a solve the reference answered a
 //! value on a snapshot, with constraints, whose accepted trial (the last
-//! it ran) obeys the requirement on kinds (`requirement`). A core the
-//! session's own factory builds, on an empty store in a world of its own,
-//! answers the unedited snapshot, and there:
+//! it ran) obeys the requirement on kinds (`requirement`). A fresh core
+//! the session's own factory builds answers the unedited snapshot, handed
+//! the results the session's core holds that are not claimed deterministic,
+//! as check 2's is (contract 11, G0: "a fresh evaluation that is handed the
+//! same non-deterministic results"): the accepted trial is the reference's,
+//! which was handed what the core told at a warm-started solve, so a core
+//! handed nothing would start that solve cold and may rightly answer
+//! another candidate that holds. There:
 //!
 //! - (i) every constraint the trial read holds: absent, or an i64 of zero
 //!   or more; a settled constraint holds as the trial read it;
@@ -18,14 +23,13 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
-use reify_eval_core::{Answer, Budget, Path, Store};
+use reify_eval_core::{Answer, Budget, Core, Path};
 
 use super::design::{Inputs, ModelPath, to_core};
 use super::edited_trials::sight;
 use super::expected::Expect;
 use super::reference::Reference;
 use super::requirement::obeys;
-use super::session::MakeCore;
 use crate::probe::Sight;
 use crate::toy;
 
@@ -66,15 +70,16 @@ impl fmt::Display for Unaccepted {
 }
 
 /// Checks the accepted trial of the solve at `solve`, which `reference`
-/// answered `outcome` on the snapshot of `snapshot`, on a core `make_core`
-/// builds: none where the checks do not apply, or where the core leaves a
-/// read pending, which check 1 reports; else the first read a check fails.
+/// answered `outcome` on the snapshot of `snapshot`, on the core `fresh`
+/// builds, which it builds only where the checks apply: none where they do
+/// not, or where the core leaves a read pending, which check 1 reports;
+/// else the first read a check fails.
 pub fn check(
     snapshot: &Inputs,
     reference: &Reference,
     solve: &ModelPath,
     outcome: &Expect,
-    make_core: &MakeCore,
+    fresh: impl FnOnce() -> Core,
 ) -> Option<Result<(), Box<Unaccepted>>> {
     if !matches!(outcome, Expect::Value(_)) {
         return None;
@@ -91,7 +96,7 @@ pub fn check(
         .iter()
         .map(|place| trial.sight_at(place))
         .collect::<Option<_>>()?;
-    let answers = answers_at(snapshot, &read, make_core)?;
+    let answers = answers_at(snapshot, &read, fresh())?;
     let reads = || read.iter().zip(&saw).zip(&answers);
     let unaccepted = |which, ((place, saw), answer): ((&&ModelPath, &Sight), &Sight)| {
         Box::new(Unaccepted {
@@ -111,19 +116,13 @@ pub fn check(
     Some(Ok(()))
 }
 
-/// What a core `make_core` builds answers at each of `places` on the
-/// snapshot of `snapshot`, asked in one request run until no section is
-/// running, as the session runs one, each as a probe sees a constraint;
-/// none where it leaves one pending.
-fn answers_at(
-    snapshot: &Inputs,
-    places: &[&ModelPath],
-    make_core: &MakeCore,
-) -> Option<Vec<Sight>> {
+/// What `core` answers at each of `places` on the snapshot of `snapshot`,
+/// asked in one request run until no section is running, as the session
+/// runs one, each as a probe sees a constraint; none where it leaves one
+/// pending.
+fn answers_at(snapshot: &Inputs, places: &[&ModelPath], mut core: Core) -> Option<Vec<Sight>> {
     let paths: Vec<Path> = places.iter().map(|place| place.to_core()).collect();
     let asked: Vec<&Path> = paths.iter().collect::<BTreeSet<_>>().into_iter().collect();
-    let (world, faults) = (toy::World::default(), toy::Faults::default());
-    let mut core = make_core(Store::default(), &world, &faults);
     let opened = core.snapshot(to_core(snapshot));
     let request = core.evaluate(
         &opened,
