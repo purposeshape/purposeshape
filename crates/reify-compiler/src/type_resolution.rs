@@ -454,11 +454,18 @@ fn ctor_type_params<'p>(
     if rctx.written_defaults == WrittenDefaults::Lower {
         return Cow::Owned(lowered);
     }
+    // A constructor with no written default has nothing to resolve (the common
+    // case), and a parameter after the last default is never in scope for one,
+    // so the loop stops there and a defaultless constructor builds no set.
+    let Some(last_defaulted) = decls.iter().rposition(|decl| decl.default.is_some()) else {
+        return Cow::Owned(lowered);
+    };
     let base = rctx.without_params().lowering_written_defaults();
     // The parameters declared before the one being resolved, grown as the loop
-    // advances (a parameter joins only after its own default is resolved).
-    let mut earlier: HashSet<String> = HashSet::with_capacity(decls.len());
-    for (i, decl) in decls.iter().enumerate() {
+    // advances. A parameter joins only AFTER its own default is resolved, so a
+    // default never sees its own parameter or a later sibling.
+    let mut earlier: HashSet<String> = HashSet::with_capacity(last_defaulted);
+    for (i, decl) in decls[..=last_defaulted].iter().enumerate() {
         if let Some(default) = decl.default.as_ref() {
             let mut scratch = Vec::new();
             if let Some(resolved) = resolve_type_expr(
@@ -2498,9 +2505,10 @@ fn resolve_entity_name_with_shadowing(
     // because the body names no parameter (`type Gq<T> = List<Length>`), which
     // `resolve_type_with_aliases` would otherwise answer.
     //
-    // The simple-name answer step 3a computes is kept for step 3 below, so an
-    // unknown applied name is looked up once.
-    let mut simple_name: Option<Option<Type>> = None;
+    // Step 3a's lookup that finds nothing is remembered for step 3 below, so an
+    // unknown applied name is looked up once. A lookup that finds a type returns
+    // from this step, so only the "found nothing" outcome ever reaches step 3.
+    let mut simple_name_lookup_found_nothing = false;
     if !type_args.is_empty() {
         let alias = rctx.aliases.lookup(name);
         let kind = if rctx.type_params.contains(name) {
@@ -2508,9 +2516,8 @@ fn resolve_entity_name_with_shadowing(
         } else if let Some(entry) = alias {
             entry.type_params.is_empty().then_some(TypeCtorKind::Alias)
         } else {
-            let resolved = resolve_type_with_aliases(name, rctx);
-            let is_builtin = resolved.is_some();
-            simple_name = Some(resolved);
+            let is_builtin = resolve_type_with_aliases(name, rctx).is_some();
+            simple_name_lookup_found_nothing = !is_builtin;
             is_builtin.then_some(TypeCtorKind::Builtin)
         };
         if let Some(kind) = kind {
@@ -2525,7 +2532,12 @@ fn resolve_entity_name_with_shadowing(
     }
 
     // Step 3 — builtins, type params, resolved aliases, structures, traits.
-    if let Some(ty) = simple_name.unwrap_or_else(|| resolve_type_with_aliases(name, rctx)) {
+    let simple_name = if simple_name_lookup_found_nothing {
+        None
+    } else {
+        resolve_type_with_aliases(name, rctx)
+    };
+    if let Some(ty) = simple_name {
         if matches!(ty, Type::StructureRef(_)) && names_shadowing_enum(name, type_args, rctx) {
             return Some(
                 resolve_fallback_bare_enum(name, rctx, diagnostics, span)
@@ -7685,6 +7697,86 @@ mod tests {
             defaults(&[type_param_decl("A", Some("P")), type_param_decl("P", None)]),
             vec![Some(Type::StructureRef("P".to_string())), None],
             "a sibling type parameter named P outranks the shadowing enum P"
+        );
+    }
+
+    // ── Which parameters a written default sees (`ctor_type_params`) ──
+
+    /// A type parameter `name` whose default is `List<arg>`.
+    fn list_default_param(name: &str, arg: &str) -> reify_ast::TypeParamDecl {
+        reify_ast::TypeParamDecl {
+            default: Some(applied_type_expr("List", &[arg])),
+            ..type_param_decl(name, None)
+        }
+    }
+
+    /// `ctor_type_params`' resolved defaults of a local constructor declaring
+    /// `decls`, in declaration order.
+    fn resolved_defaults(decls: Vec<reify_ast::TypeParamDecl>) -> Vec<Option<Type>> {
+        ctor_type_params(&CtorTypeParams::Written(decls), &ResolutionCtx::empty())
+            .iter()
+            .map(|tp| tp.default.clone())
+            .collect()
+    }
+
+    /// Only the parameters declared EARLIER than a default are in scope for it.
+    /// An earlier sibling is (the control, which proves the probe can see a
+    /// type parameter at all); the parameter's own name and a later sibling are
+    /// not, so a default naming either keeps the lowering instead of resolving to
+    /// a `TypeParam`.
+    #[test]
+    fn ctor_type_params_default_sees_only_earlier_params() {
+        let list_of = |ty: Type| Some(Type::List(Box::new(ty)));
+        let type_param = |name: &str| Type::TypeParam(name.to_string());
+
+        // Control: `<T, L = List<T>>` — `T` is an earlier sibling.
+        let earlier = resolved_defaults(vec![
+            type_param_decl("T", None),
+            list_default_param("L", "T"),
+        ]);
+        assert_eq!(
+            earlier,
+            vec![None, list_of(type_param("T"))],
+            "an earlier sibling is in scope for a default"
+        );
+
+        // `<T = List<T>>` — a default naming its own parameter.
+        let own = resolved_defaults(vec![list_default_param("T", "T")]);
+        assert_ne!(
+            own,
+            vec![list_of(type_param("T"))],
+            "a parameter's own name must not be in scope for its own default"
+        );
+
+        // `<A = List<B>, B>` — a default naming a LATER sibling.
+        let later = resolved_defaults(vec![
+            list_default_param("A", "B"),
+            type_param_decl("B", None),
+        ]);
+        assert_ne!(
+            later,
+            vec![list_of(type_param("B")), None],
+            "a later sibling must not be in scope for an earlier default"
+        );
+    }
+
+    /// A constructor with no written default resolves nothing: its parameters
+    /// come back exactly as `convert_type_params` lowered them, and a parameter
+    /// after the last default keeps its (absent) default.
+    #[test]
+    fn ctor_type_params_without_a_default_is_the_lowering() {
+        let rctx = ResolutionCtx::empty();
+
+        let none = vec![type_param_decl("A", None), type_param_decl("B", None)];
+        assert_eq!(resolved_defaults(none.clone()), vec![None, None]);
+
+        let trailing = vec![list_default_param("A", "Int"), type_param_decl("B", None)];
+        let resolved = resolved_defaults(trailing.clone());
+        assert_eq!(resolved.len(), trailing.len());
+        assert_eq!(resolved[0], Some(Type::List(Box::new(Type::Int))));
+        assert_eq!(
+            resolved[1],
+            convert_type_params(&trailing, &rctx)[1].default
         );
     }
 }
