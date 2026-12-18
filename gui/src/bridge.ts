@@ -531,12 +531,25 @@ export async function subscribeToClaudeEvents(
       const toolInput = (p.tool_input != null && typeof p.tool_input === 'object' && !Array.isArray(p.tool_input))
         ? p.tool_input as Record<string, unknown>
         : {};
-      handler({ type: 'tool_call', id: p.id as string, tool_use_id: p.tool_use_id as string, tool_name: p.tool_name as string, tool_input: toolInput });
+      handler({
+        type: 'tool_call',
+        id: p.id as string,
+        tool_use_id: p.tool_use_id as string,
+        tool_name: p.tool_name as string,
+        ...(typeof p.tool_server === 'string' ? { tool_server: p.tool_server } : {}),
+        tool_input: toolInput,
+      });
     }],
     ['claude-tool-result', (event) => {
       const p = validatePayload('claude-tool-result', event.payload, KEYS_ID_TOOL_NAME);
       if (!p) return;
-      handler({ type: 'tool_result', id: p.id as string, tool_name: p.tool_name as string, result: p.result });
+      handler({
+        type: 'tool_result',
+        id: p.id as string,
+        tool_name: p.tool_name as string,
+        ...(typeof p.tool_server === 'string' ? { tool_server: p.tool_server } : {}),
+        result: p.result,
+      });
     }],
     ['claude-done', (event) => {
       const p = validatePayload('claude-done', event.payload, KEYS_ID);
