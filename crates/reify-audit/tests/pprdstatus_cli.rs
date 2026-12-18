@@ -456,10 +456,11 @@ fn pattern_pprdstatus_refuses_an_empty_task_corpus() {
 
 /// A mixed run over an empty corpus refuses nothing: the other detectors
 /// still emit the findings array, so PPRDSTATUS's breadcrumb is the only
-/// thing that marks its zero findings "not checked" rather than clean.
+/// thing that marks its zero findings "not checked" rather than clean. The
+/// partner is PDSSENTINEL, a tree detector that never reads the corpus.
 #[test]
 fn mixed_run_over_an_empty_task_corpus_marks_pprdstatus_skipped() {
-    let out = run_reify_audit("P5,PPRDSTATUS", PRE_FIX, &[]);
+    let out = run_reify_audit("PDSSENTINEL,PPRDSTATUS", PRE_FIX, &[]);
     let stderr = String::from_utf8_lossy(&out.stderr);
 
     assert_eq!(out.status.code(), Some(0), "stderr:\n{stderr}");
