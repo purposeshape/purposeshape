@@ -15,7 +15,8 @@
 //! The gap probe ([`GapProbeKind`], γ₂ #11837) reads only the same seam. It
 //! opens one trial per own unknown and candidate, its candidates its own
 //! and not the test solver's, and walks the part made of that unknown
-//! ([`trial_walk::walk_part`]) to the end.
+//! ([`trial_walk::walk_part`]) to the end, but for an unknown named
+//! `stopped…`, whose walk it stops at the first verdict read.
 
 use reify_core::PathStep;
 use reify_eval_core::{
@@ -312,6 +313,8 @@ pub(crate) struct GapProbeAnswer {
 pub(crate) struct GapTrial {
     pub(crate) unknown: Vec<PathStep>,
     pub(crate) candidate: Value,
+    /// Whether the walk's `stop_at` stopped it.
+    pub(crate) stopped: bool,
     /// Each verdict the walk of that unknown's part read, in order.
     pub(crate) verdicts: Vec<GapVerdict>,
     /// The decisions of the unknowns of the instances it visited.
@@ -335,13 +338,15 @@ pub(crate) struct GapVerdict {
 /// each own unknown and each of its candidates ([`candidates`]), walks the
 /// part made of that unknown under a trial supposing it decided there. An
 /// unknown named `decided…` it decides by its name instead, opening no
-/// trial, so a test can have an inner solve that nests none.
+/// trial, so a test can have an inner solve that nests none. The walk of
+/// an unknown named `stopped…` stops at its first verdict read, so a test
+/// can have a walk that never enters an instance the part reaches.
 pub(crate) struct GapProbeKind;
 
 impl Kind for GapProbeKind {
     type Out = GapProbeAnswer;
     const ID: KindId = KindId("instances.test.gap-probe");
-    const VERSION: u32 = 1;
+    const VERSION: u32 = 2;
 
     async fn run(cx: &Cx) -> Produced<GapProbeAnswer> {
         match gap_probed(cx).await {
@@ -409,7 +414,8 @@ fn candidates(name: &str) -> Vec<Value> {
 }
 
 /// The trial of the gap probe supposing `unknown` decided at `candidate`,
-/// the part made of it walked to the end.
+/// the part made of it walked to the end, or, for an unknown named
+/// `stopped…`, to its first verdict read.
 async fn gap_trial(
     cx: &Cx,
     problem: &OwnProblem,
@@ -418,11 +424,16 @@ async fn gap_trial(
 ) -> GapTrial {
     let supposed = Supposed::Decision(Decision::decided(candidate.clone()));
     let trial = Trial::supposing(cx, [(unknown, supposed)]);
-    let walked = trial_walk::walk_part(&trial, problem, &[unknown], |_| false).await;
+    let stops = member_name(&unknown).starts_with("stopped");
+    let walked = trial_walk::walk_part(&trial, problem, &[unknown], |reading| {
+        stops && matches!(reading, Reading::Verdict(_))
+    })
+    .await;
     let inner = trial_walk::inner_decisions(&trial, &walked).await;
     GapTrial {
         unknown: unknown.name().typed(),
         candidate,
+        stopped: walked.stopped(),
         verdicts: walked
             .readings()
             .iter()

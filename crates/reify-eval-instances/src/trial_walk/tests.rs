@@ -595,3 +595,68 @@ fn the_part_walk_reads_the_decisions_of_the_instances_it_visits() {
         );
     }
 }
+
+/// When `stop_at` stops a walk of a part before it enters an instance
+/// below, the walk still answers, for a place of a gap inside that
+/// instance, whether the part can affect it, and does not report it as a
+/// place the relation fails to list. `r` divides by zero, so `b.r` and
+/// `c.r` are undefined at their own cells; the part reaches `b` through its
+/// input `len` and nothing of `c`. Asm's walk stops at its first verdict,
+/// before it enters `b`; Full's reads on. Stopping changes how the walk
+/// knows, not what the part can affect.
+#[test]
+fn a_stopped_part_walk_answers_for_a_place_in_an_instance_it_never_entered() {
+    let answers = gap_probed(
+        "structure def Beam { param len : Length   param q : Length = 0mm   let r = len / q }\n\
+         structure def Asm { param stopped_u : Length = auto   sub b = Beam(len: stopped_u)   sub \
+         c = Beam(len: 2mm)   constraint b.r + c.r > stopped_u / 1mm }\nstructure def Full { \
+         param u : Length = auto   sub b = Beam(len: u)   sub c = Beam(len: 2mm)   constraint b.r \
+         + c.r > u / 1mm }\n",
+        &["Asm", "Full"],
+    );
+    let constraint = vec![PathStep::Constraint(0)];
+    let expected = [
+        (vec![member("b"), member("r")], true),
+        (vec![member("c"), member("r")], false),
+    ];
+    for (root, stopped) in [("Asm", true), ("Full", false)] {
+        let trials = trials(&answers, root);
+        assert!(!trials.is_empty(), "the probe tries {root}'s unknown");
+        for trial in trials {
+            let read: Vec<&GapVerdict> = trial.verdicts.iter().collect();
+            assert_eq!(
+                trial.stopped, stopped,
+                "{root} at {:?}: whether stop_at stopped the walk; it read {read:?}",
+                trial.candidate
+            );
+            if stopped {
+                assert_eq!(
+                    trial
+                        .verdicts
+                        .iter()
+                        .map(|verdict| &verdict.constraint)
+                        .collect::<Vec<_>>(),
+                    [&constraint],
+                    "{root} at {:?}: the walk stopped at its first verdict; it read {read:?}",
+                    trial.candidate
+                );
+            }
+            let at = verdict(trials, &trial.candidate, &constraint);
+            assert!(
+                matches!(at.seen, Seen::Undetermined { .. }),
+                "{root}/constraint[0] at {:?} is undetermined; it read {read:?}",
+                trial.candidate
+            );
+            // Compare as a set: the follower gives each place once.
+            for (what, places) in [("starts", &at.starts), ("first hop", &at.first_hop)] {
+                assert!(
+                    places.len() == expected.len()
+                        && expected.iter().all(|place| places.contains(place)),
+                    "{root} at {:?}: its gap's {what}, each with whether the part can affect \
+                     it, are {expected:?}; it read {read:?}",
+                    trial.candidate
+                );
+            }
+        }
+    }
+}
