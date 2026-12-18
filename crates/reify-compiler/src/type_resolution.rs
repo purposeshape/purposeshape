@@ -2474,16 +2474,16 @@ fn resolve_entity_name_with_shadowing(
     // `Int`, `Length` or `Orientation`) takes no type arguments, so the written
     // ones are one coded arity error, not silently dropped. A parametric alias
     // and an unknown name fall through: `resolve_type_expr`'s parametric-alias
-    // arm and the callers' unresolved handling still run.
+    // arm and the callers' unresolved handling still run. A parametric alias is
+    // never a builtin here, even when the alias DFS resolved its body whole
+    // because the body names no parameter (`type Gq<T> = List<Length>`), which
+    // `resolve_type_with_aliases` would otherwise answer.
     if !type_args.is_empty() {
+        let alias = rctx.aliases.lookup(name);
         let kind = if rctx.type_params.contains(name) {
             Some(TypeCtorKind::TypeParam)
-        } else if rctx
-            .aliases
-            .lookup(name)
-            .is_some_and(|entry| entry.type_params.is_empty())
-        {
-            Some(TypeCtorKind::Alias)
+        } else if let Some(entry) = alias {
+            entry.type_params.is_empty().then_some(TypeCtorKind::Alias)
         } else if resolve_type_with_aliases(name, rctx).is_some() {
             Some(TypeCtorKind::Builtin)
         } else {

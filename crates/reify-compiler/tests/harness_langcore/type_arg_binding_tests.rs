@@ -321,6 +321,22 @@ fn non_parametric_alias_given_args_is_an_arity_error() {
     );
 }
 
+// A parametric alias whose body never names its parameter is resolved whole by
+// the alias DFS at its definition. Given its arguments it is still a
+// parametric alias, never a builtin given arguments (the reify-cli
+// lexical-scoping cell A-09 spells it through an import).
+#[test]
+fn parametric_alias_with_a_parameter_free_body_is_not_a_builtin() {
+    let module =
+        compile_source("type Gq<T> = List<Length>\nstructure def S { param g : Gq<Int> }\n");
+    let errs = errors(&module);
+    assert!(errs.is_empty(), "{:?}", messages(&errs));
+    assert_eq!(
+        cell_type(&module, "S", "g"),
+        &Type::List(Box::new(Type::length()))
+    );
+}
+
 // (e) D5: a parameterized builtin given the wrong count.
 #[test]
 fn parameterized_builtin_wrong_count_is_an_arity_error() {
