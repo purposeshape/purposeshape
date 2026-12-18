@@ -63,6 +63,17 @@ fn assert_states_no_rule_and_no_list(report: &Diagnostic) {
     );
 }
 
+/// A control must compile with no Error at all, or an empty code-filtered
+/// report list would pass vacuously (`compile_source_with_stdlib` panics only on
+/// parse errors).
+fn assert_compiles_without_error(module: &CompiledModule) {
+    let errors = reify_test_support::errors_only(module);
+    assert!(
+        errors.is_empty(),
+        "the control must compile with no Error, got {errors:?}"
+    );
+}
+
 fn forall_labels<'a>(module: &'a CompiledModule, structure: &str) -> Vec<&'a str> {
     module
         .templates
@@ -137,6 +148,62 @@ fn block_over_a_let_bound_set_is_reported_naming_the_block() {
     assert_states_no_rule_and_no_list(report);
 }
 
+/// A block whose body instantiates a constraint def gets the report too. The
+/// expression form does not evaluate an instantiation (`constraint forall p in
+/// <set>: MinThick(x: p)` is an unresolved function, so indeterminate), so the
+/// hint names the def whose conditions are to be written out instead.
+#[test]
+fn instantiation_block_over_a_set_is_reported_naming_the_def_to_write_out() {
+    let source = r#"
+constraint def MinThick {
+    param x : Length
+    x > 1mm
+}
+structure def Root {
+    forall p in set{1mm, 2mm} : constraint MinThick(x: p)
+}
+"#;
+    let module = compile_source_with_stdlib(source);
+    let report = the_one_report(&module);
+    let errors = reify_test_support::errors_only(&module);
+    assert_eq!(
+        errors.len(),
+        1,
+        "the over-set report must be the only Error, got {errors:?}"
+    );
+
+    for needle in ["`forall p`", "`Root`", "condition of `MinThick`"] {
+        assert!(
+            report.message.contains(needle),
+            "the report must contain {needle:?}: {:?}",
+            report.message
+        );
+    }
+    assert!(
+        !report.message.contains("MinThick("),
+        "the hint must not offer the instantiation inside the expression form: {:?}",
+        report.message
+    );
+    assert_states_no_rule_and_no_list(report);
+
+    // An instantiation's per-element label is `MinThick#<i>[<j>]:forall@p[<k>]`.
+    let root = module
+        .templates
+        .iter()
+        .find(|t| t.name == "Root")
+        .expect("template Root not found");
+    let per_element: Vec<_> = root
+        .constraints
+        .iter()
+        .filter_map(|c| c.label.as_deref())
+        .filter(|label| label.contains("forall@p"))
+        .collect();
+    assert!(
+        per_element.is_empty(),
+        "Root must carry no per-element constraint for the block, got {per_element:?}"
+    );
+}
+
 #[test]
 fn connect_block_over_a_set_is_reported_without_the_expression_form() {
     let source = r#"
@@ -173,6 +240,7 @@ fn block_over_a_list_is_evaluated_and_not_reported() {
     let source =
         plate_root("forall p in [Plate(t: 1mm), Plate(t: 2mm)] : constraint p.area > 100mm^2");
     let module = compile_source_with_stdlib(&source);
+    assert_compiles_without_error(&module);
 
     assert!(
         over_set_reports(&module).is_empty(),
@@ -193,6 +261,7 @@ fn expression_form_over_a_set_is_not_reported() {
     let source =
         plate_root("constraint forall p in set{Plate(t: 1mm), Plate(t: 2mm)} : p.area > 100mm^2");
     let module = compile_source_with_stdlib(&source);
+    assert_compiles_without_error(&module);
 
     assert!(
         over_set_reports(&module).is_empty(),

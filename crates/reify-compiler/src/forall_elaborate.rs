@@ -338,24 +338,22 @@ fn classify_unresolved_collection(
     diagnostics: &mut Vec<Diagnostic>,
 ) -> ResolveForallOutcome {
     let compiled = compile_expr(collection, scope, enum_defs, functions, diagnostics);
-    let ty = &compiled.result_type;
-    if ty.is_error() {
+    match &compiled.result_type {
         // Upstream error already emitted; do not pile on.
-        return ResolveForallOutcome::Skip;
+        Type::Error => ResolveForallOutcome::Skip,
+        Type::Set(_) => ResolveForallOutcome::OverSet,
+        Type::List(_) => ResolveForallOutcome::Skip,
+        ty => {
+            diagnostics.push(
+                Diagnostic::error(format!(
+                    "cannot iterate over non-collection type '{}' in forall: expected List<_> or Set<_>",
+                    ty
+                ))
+                .with_label(DiagnosticLabel::new(collection.span, "not iterable")),
+            );
+            ResolveForallOutcome::Skip
+        }
     }
-    match ty {
-        Type::Set(_) => return ResolveForallOutcome::OverSet,
-        Type::List(_) => return ResolveForallOutcome::Skip,
-        _ => {}
-    }
-    diagnostics.push(
-        Diagnostic::error(format!(
-            "cannot iterate over non-collection type '{}' in forall: expected List<_> or Set<_>",
-            ty
-        ))
-        .with_label(DiagnosticLabel::new(collection.span, "not iterable")),
-    );
-    ResolveForallOutcome::Skip
 }
 
 /// Resolve a collection sub's count cell to a literal `i64` count.
@@ -584,14 +582,25 @@ pub(crate) fn elaborate_forall_constraint(
         }
         ResolveForallOutcome::OverSet => {
             let variable = &decl.variable;
+            let expression_form = format!("`constraint forall {variable} in <set>: <condition>`");
+            // The expression form does not evaluate an instantiation (it reads
+            // `Def(...)` as an unresolved function, so indeterminate), so for an
+            // instantiation body the hint names the def whose conditions to
+            // write out.
+            let meanwhile = match &decl.body {
+                ForallConstraintBody::Constraint(_) => expression_form,
+                ForallConstraintBody::Instantiation(ci) => format!(
+                    "{expression_form} once per condition of `{}`, its parameters replaced \
+                     by their arguments",
+                    ci.name
+                ),
+            };
             diagnostics.push(over_set_not_evaluated(
                 variable,
                 entity_name,
                 decl.span,
                 "the block's constraints are not checked",
-                Some(format!(
-                    "`constraint forall {variable} in <set>: <condition>`"
-                )),
+                Some(meanwhile),
             ));
             return;
         }
