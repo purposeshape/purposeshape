@@ -47,12 +47,20 @@ LSP_METHOD_LITERAL = re.compile(r'"(?:textDocument/[A-Za-z/]*|initialized?|shutd
 # A single-line arm reading its own binding's member list; `\b` keeps
 # `CompiledDeclaration` out, and the lazy `.*?` ends each match at its own arm.
 MEMBER_LIST_ARM = re.compile(r'\bDeclaration::[A-Z]\w*\(\s*(\w+)\s*\)\s*=>.*?\b\1\.members\b')
-# A call of any reify_compiler compile entry. The look-behind keeps a `fn`
-# definition of one of those names out; `\b` keeps a longer name ending in one out.
+# A call of any of reify_compiler's public compile entries: the program entries,
+# every `compile_with_stdlib*` / `compile_with_prelude*` variant, the
+# `module_dag::compile_project*` family, `ModuleDag::compile_module`,
+# `compile_source_unit`, and `compile` itself, path-qualified or bare after a
+# `use reify_compiler::compile`. The `fn ` look-behinds keep a definition of one
+# of those names out; `\b` keeps a longer name ending in one out, and a bare
+# `compile(` counts only with no `.`, `::` or name before it, so another
+# type's `compile` method or associated fn stays out.
 COMPILE_ENTRY_CALL = re.compile(
     r'(?<!\bfn )\b(?:compile_program(?:_with_parsed_entry)?|compile_detached_entry'
-    r'|compile_single_file|compile_with_stdlib(?:_checked)?)\s*\('
-    r'|\breify_compiler::compile\s*\(')
+    r'|compile_single_file|compile_with_(?:stdlib|prelude)\w*|compile_project\w*'
+    r'|compile_module|compile_source_unit)\s*\('
+    r'|\breify_compiler::compile\s*\('
+    r'|(?<!\bfn )(?<![.:\w])compile\s*\(')
 
 
 def rows(root):
@@ -287,6 +295,11 @@ NOT_COUNTED = {
         Case(rust_fn('    let s = "program::compile_program(entry, text)";')),
         Case("pub fn compile_program(entry: &Path) -> Program {\n    Program::new(entry)\n}\n"),
         Case(rust_fn("    let p = recompile_program(entry);")),
+        Case("fn compile(parsed: &ParsedModule) -> CompiledModule {\n    todo()\n}\n"),
+        Case("fn compile_with_prelude(p: &ParsedModule) -> CompiledModule {\n    todo()\n}\n"),
+        Case(rust_fn("    let m = engine.compile(&parsed);")),
+        Case(rust_fn("    let r = Regex::compile(pattern);")),
+        Case(rust_fn("    let r = precompile(pattern);")),
         Case(cfg_test_module(COMPILE_PROGRAM_CALL)),
         Case(rust_fn("    " + COMPILE_PROGRAM_CALL), rel=LSP_SRC + "analysis/tests.rs"),
         Case(rust_fn("    " + COMPILE_PROGRAM_CALL), rel="crates/reify-compiler/src/demo.rs"),
@@ -344,6 +357,17 @@ COUNTED = {
         (1, Case(rust_fn("    let module = program::compile_single_file(&parsed, cfg);"))),
         (1, Case(rust_fn("    let module = reify_compiler::compile(&parsed);"))),
         (1, Case(rust_fn("    let module = compile_with_stdlib_checked(&parsed, &checker);"))),
+        (1, Case(rust_fn("    let module = reify_compiler::compile_with_stdlib_with_config("
+                         "&parsed, &config);"))),
+        (1, Case(rust_fn("    let module = compile_with_prelude_context_checked("
+                         "&parsed, &ctx, &checker);"))),
+        (1, Case(rust_fn("    let dag = module_dag::compile_project_with_entry_source_cfg("
+                         "entry, text, &resolver, cfg);"))),
+        (1, Case(rust_fn("    dag.compile_module(\"parts\", &resolver)?;"))),
+        (1, Case(rust_fn("    let unit = reify_compiler::compile_source_unit("
+                         "&expr, &scope, &spec, &enums, &fns, &mut diags);"))),
+        # Bare, after `use reify_compiler::compile`.
+        (1, Case(rust_fn("    let module = compile(&parsed);"))),
     ),
 }
 
