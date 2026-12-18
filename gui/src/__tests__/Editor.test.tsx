@@ -2791,6 +2791,120 @@ describe('Editor LSP per-document versions (task 7118)', () => {
 });
 
 // ---------------------------------------------------------------------------
+// F2 rename into a dirty inactive tab (finding fk-f8341b03985e)
+// ---------------------------------------------------------------------------
+//
+// The Editor keeps only the ACTIVE document open on the server, so the server
+// computes an inactive tab's rename edits against the text on DISK. A tab with
+// unsaved edits holds different text, so no part of such a rename can be
+// applied safely: the whole rename is refused, and the tab's unsaved buffer is
+// left exactly as the user typed it.
+
+describe('F2 rename into a dirty inactive tab (finding fk-f8341b03985e)', () => {
+  /** An edit renaming `Mount` (line 0, chars 10-15 of file2 on disk). */
+  const MOUNT_EDIT = {
+    textDocument: { uri: FILE2_URI, version: null },
+    edits: [
+      {
+        range: { start: { line: 0, character: 10 }, end: { line: 0, character: 15 } },
+        newText: 'Mounting',
+      },
+    ],
+  };
+
+  /**
+   * file2 is opened, typed into (so it is dirty), then left for file1, where
+   * F2 → 'Mounting' → Enter is submitted. Resolves with the wire record.
+   */
+  async function renameFromFile1WithFile2Dirty(renameAnswer: unknown) {
+    const store = setupStore([file1, file2]);
+    store.setActiveFile(file2.path);
+    const saveSpy = vi.spyOn(bridge, 'saveFile').mockResolvedValue(undefined);
+    const calls = captureLspVersionCalls({
+      'textDocument/prepareRename': {
+        range: { start: { line: 0, character: 10 }, end: { line: 0, character: 17 } },
+        placeholder: 'Bracket',
+      },
+      'textDocument/rename': renameAnswer,
+    });
+
+    render(() => <Editor store={store} />);
+    const view = getEditorView(screen.getByTestId('editor-container'));
+    await vi.waitFor(() => {
+      expect(lastCallFor(calls, 'textDocument/didOpen', FILE2_URI)).toBeDefined();
+    });
+
+    // Unsaved typing in file2, then leave it for file1.
+    view.dispatch({ changes: { from: 0, insert: '// unsaved\n' } });
+    expect(store.state.dirtyFiles).toContain(file2.path);
+    store.setActiveFile(file1.path);
+    await vi.waitFor(() => {
+      expect(lastCallFor(calls, 'textDocument/didOpen', FILE1_URI)).toBeDefined();
+    });
+
+    view.contentDOM.dispatchEvent(new KeyboardEvent('keydown', { key: 'F2', bubbles: true }));
+    await vi.waitFor(() => {
+      expect(document.querySelector('[data-testid="rename-field"]')).not.toBeNull();
+    });
+    const renameField = document.querySelector('[data-testid="rename-field"]') as HTMLInputElement;
+    renameField.value = 'Mounting';
+    renameField.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+
+    return { store, view, calls, saveSpy };
+  }
+
+  it("refuses the rename and keeps the dirty tab's unsaved edits", async () => {
+    const { store, view, calls, saveSpy } = await renameFromFile1WithFile2Dirty({
+      documentChanges: [MOUNT_EDIT],
+    });
+
+    // The refusal names the file the user must save first.
+    await vi.waitFor(() => {
+      expect(document.querySelector('[data-testid="rename-unsaved-message"]')).not.toBeNull();
+    });
+    expect(
+      document.querySelector('[data-testid="rename-unsaved-message"]')!.textContent,
+    ).toContain('mount.ri');
+
+    // Nothing was written to disk, the server, or the store for file2.
+    expect(saveSpy).not.toHaveBeenCalledWith(file2.path, expect.anything());
+    expect(calls.filter((c) => c.method === 'textDocument/didChange' && c.uri === FILE2_URI)).toEqual(
+      [],
+    );
+    expect(store.state.openFiles.find((f) => f.path === file2.path)?.content).toBe(file2.content);
+
+    // Switching back shows the unsaved buffer exactly as typed, still dirty.
+    store.setActiveFile(file2.path);
+    expect(view.state.doc.toString()).toBe('// unsaved\n' + file2.content);
+    expect(store.state.dirtyFiles).toContain(file2.path);
+  });
+
+  it('applies no part of a rename that also edits the active file', async () => {
+    const { view, saveSpy } = await renameFromFile1WithFile2Dirty({
+      documentChanges: [
+        {
+          textDocument: { uri: FILE1_URI, version: null },
+          edits: [
+            {
+              range: { start: { line: 0, character: 10 }, end: { line: 0, character: 17 } },
+              newText: 'Brace',
+            },
+          ],
+        },
+        MOUNT_EDIT,
+      ],
+    });
+
+    await vi.waitFor(() => {
+      expect(document.querySelector('[data-testid="rename-unsaved-message"]')).not.toBeNull();
+    });
+    // The active file's share of the rename was not applied either.
+    expect(view.state.doc.toString()).toBe(file1.content);
+    expect(saveSpy).not.toHaveBeenCalled();
+  });
+});
+
+// ---------------------------------------------------------------------------
 // LSP bootstrap racing a file switch or an unmount (task 7512)
 // ---------------------------------------------------------------------------
 //
