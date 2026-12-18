@@ -504,6 +504,9 @@ describe('SidecarSession', () => {
     expect(toolResult.id).toBe('msg-tr');
     expect(toolResult.tool_name).toBe((toolCalls[0] as any).tool_name);
     expect(toolResult.result).toBe(fixtureResult);
+    for (const output of [toolCalls[0], toolResult]) {
+      expect(output).toMatchObject({ tool_name: 'reify_get_parameters', tool_server: 'reify-debug' });
+    }
 
     const afterResult = outputs.slice(outputs.indexOf(toolResult) + 1);
     expect(afterResult).toContainEqual({ type: 'text_delta', id: 'msg-tr', content: '2' });

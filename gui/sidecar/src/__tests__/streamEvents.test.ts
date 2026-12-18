@@ -172,6 +172,68 @@ describe('mapStreamEvent: the CLI-shaped tool round trip', () => {
     expect(toolResult.tool_name).toBe(toolCall.tool_name);
     expect(toolResult.result).toBe(fixtureResult);
     expect(toolResult.id).toBe('inv-1');
+    expect(toolCall).toEqual({
+      type: 'tool_call',
+      id: 'inv-1',
+      tool_use_id: 'toolu_fixture_1',
+      tool_name: 'reify_get_parameters',
+      tool_server: 'reify-debug',
+      tool_input: {},
+    });
+    expect(toolResult).toEqual({
+      type: 'tool_result',
+      id: 'inv-1',
+      tool_name: 'reify_get_parameters',
+      tool_server: 'reify-debug',
+      result: fixtureResult,
+    });
+  });
+});
+
+describe('mapStreamEvent: tool identity', () => {
+  it("splits an MCP tool's CLI name into its server and its name on that server", () => {
+    const { outputs } = fold([
+      assistant([toolUse('toolu_1', 'mcp__reify-debug__reify_update_source', { content: 'x' })]),
+      user([toolResultBlock('toolu_1', 'ok')]),
+    ]);
+    expect(outputs).toEqual([
+      {
+        type: 'tool_call',
+        id: 'inv-1',
+        tool_use_id: 'toolu_1',
+        tool_name: 'reify_update_source',
+        tool_server: 'reify-debug',
+        tool_input: { content: 'x' },
+      },
+      { type: 'tool_result', id: 'inv-1', tool_name: 'reify_update_source', tool_server: 'reify-debug', result: 'ok' },
+    ]);
+  });
+
+  it('keeps a built-in tool name whole and gives it no server', () => {
+    const { outputs } = fold([
+      assistant([toolUse('toolu_1', 'Read', { file_path: 'a.ri' })]),
+      user([toolResultBlock('toolu_1', 'contents')]),
+    ]);
+    const [toolCall, toolResult] = outputs;
+    expect(toolCall).toMatchObject({ type: 'tool_call', tool_name: 'Read' });
+    expect(toolCall).not.toHaveProperty('tool_server');
+    expect(toolResult).toMatchObject({ type: 'tool_result', tool_name: 'Read' });
+    expect(toolResult).not.toHaveProperty('tool_server');
+  });
+
+  it("splits at the first '__' after the mcp__ prefix", () => {
+    const { outputs } = fold([assistant([toolUse('toolu_1', 'mcp__reify-debug__a__b')])]);
+    expect(outputs).toEqual([
+      { type: 'tool_call', id: 'inv-1', tool_use_id: 'toolu_1', tool_name: 'a__b', tool_server: 'reify-debug', tool_input: {} },
+    ]);
+  });
+
+  it('keeps an mcp__ name with no second separator whole, with no server', () => {
+    const { outputs } = fold([assistant([toolUse('toolu_1', 'mcp__lonely')])]);
+    expect(outputs).toEqual([
+      { type: 'tool_call', id: 'inv-1', tool_use_id: 'toolu_1', tool_name: 'mcp__lonely', tool_input: {} },
+    ]);
+    expect(outputs[0]).not.toHaveProperty('tool_server');
   });
 });
 
