@@ -25,6 +25,7 @@ use super::families::{
     sibling_instances_of_one_source, slots_reading_their_arguments,
 };
 use super::family::{Family, Holds, Kernel};
+use super::fresh;
 use super::inheriting;
 use super::walk::walk;
 use crate::probe::{DependedReads, Probe};
@@ -160,10 +161,29 @@ pub fn walked_across_a_version_bump(family: &Family, extent: &Extent) {
     walked_on_store(family, extent, Compared::CellOneVersionOn);
 }
 
+/// Fails if `family` declares the toy kernel though it needs none: a core
+/// without the kernel, on an empty store, answers no compared path of any
+/// of its states pending for want of a resource. Every core of a walk on
+/// the kernel starts a thread of its own and stops and joins it when
+/// dropped, which is what once made the wider walk overrun its ceiling;
+/// the oracle (`fresh.rs`) refuses the other way round.
+fn refuse_a_needless_kernel(family: &Family) {
+    let without_the_kernel = |store| toy_core(None, Kernel::Absent, store);
+    if family.kernel == Kernel::Toy && !fresh::needs_a_resource(family, &without_the_kernel) {
+        panic!(
+            "{}: declares the toy kernel (Family::kernel: Kernel::Toy), but a core without it \
+             answers no compared path of any state pending for want of a resource; the family \
+             needs no toy kernel (Family::kernel: Kernel::Absent)",
+            family.name
+        );
+    }
+}
+
 /// The store walk of `walked`, at each of `extent`'s settings, with each
 /// session on cores with every toy kind, and the cores compared with them
 /// holding the kinds `compared` names.
 fn walked_on_store(family: &Family, extent: &Extent, compared: Compared) {
+    refuse_a_needless_kernel(family);
     let alternatives = match family.holds {
         Holds::NoSolve => &[None],
         _ => extent.alternatives,
@@ -358,6 +378,18 @@ fn a_family_with_a_slow_node_walked_without_the_toy_kernel_is_refused() {
         &Family {
             kernel: Kernel::Absent,
             ..a_cell_over_a_slow_node()
+        },
+        &Extent::GATE,
+    );
+}
+
+#[test]
+#[should_panic(expected = "needs no toy kernel")]
+fn a_family_with_no_slow_node_walked_on_the_toy_kernel_is_refused() {
+    walked(
+        &Family {
+            kernel: Kernel::Toy,
+            ..cells_behind_a_guard()
         },
         &Extent::GATE,
     );

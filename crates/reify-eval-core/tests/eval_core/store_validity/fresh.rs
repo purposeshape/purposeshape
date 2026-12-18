@@ -66,7 +66,7 @@ impl<'a> FreshAnswers<'a> {
 /// kernel, and without it would hold failure against failure.
 fn refuse_a_missing_resource(family: &Family, paths: &[&Path], alone: &[Told]) {
     for (path, told) in paths.iter().zip(alone) {
-        if let Told::Answer(Seen::Pending(OutsideFailure::NoResource { resource })) = told {
+        if let Some(resource) = missing_resource(told) {
             panic!(
                 "{}: a core on an empty store answers {} pending for want of the resource \
                  {resource}; the family needs the toy kernel (Family::kernel: Kernel::Toy)",
@@ -74,5 +74,29 @@ fn refuse_a_missing_resource(family: &Family, paths: &[&Path], alone: &[Told]) {
                 shown(path)
             );
         }
+    }
+}
+
+/// Whether a core `make_core` builds on an empty store answers any
+/// compared path of any state of `family`, each asked alone, pending for
+/// want of a resource: whether the family needs a resource those cores
+/// lack.
+pub fn needs_a_resource(family: &Family, make_core: &dyn Fn(Store) -> Core) -> bool {
+    family.states().iter().any(|state| {
+        family.compared().any(|path| {
+            let core = make_core(Store::default());
+            let told = asked_in_turn(core, family.inputs(state), &[path])
+                .remove(0)
+                .told;
+            missing_resource(&told).is_some()
+        })
+    })
+}
+
+/// The resource `told` is pending for want of, if it is.
+fn missing_resource(told: &Told) -> Option<&'static str> {
+    match told {
+        Told::Answer(Seen::Pending(OutsideFailure::NoResource { resource })) => Some(resource),
+        _ => None,
     }
 }
