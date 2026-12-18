@@ -1214,12 +1214,17 @@ fn arm_lifts_its_unconditional_query_and_refuses_its_conditional_one() {
 // flag only, never by the minted name format.
 // ---------------------------------------------------------------------------
 
-/// Whether `expr` is `volume(<ValueRef>)`; returns the referenced cell id.
-fn volume_value_ref(expr: &reify_ir::CompiledExpr) -> Option<&ValueCellId> {
+/// The cell `expr` reads when it is the call `<query>(<ValueRef>)`, else
+/// `None`: the call-level unpacking that [`is_query_of_value_ref`] and
+/// [`query_value_ref`] apply to a comparison's left operand.
+fn query_call_value_ref<'e>(
+    expr: &'e reify_ir::CompiledExpr,
+    query: &str,
+) -> Option<&'e ValueCellId> {
     let CompiledExprKind::FunctionCall { function, args } = &expr.kind else {
         return None;
     };
-    if function.name != "volume" {
+    if function.name != query {
         return None;
     }
     match args.as_slice() {
@@ -1335,7 +1340,7 @@ fn user_declared_geoq_name_beside_inline_query_keeps_its_own_geometry() {
         // (4) `w` reads the user's `__geoq_0`.
         let w_default = default_of("w");
         assert_eq!(
-            volume_value_ref(w_default),
+            query_call_value_ref(w_default, "volume"),
             Some(&ValueCellId::new("S", "__geoq_0")),
             "{label}: S.w must be volume(ValueRef(S.__geoq_0)), got {:?}; \
              realizations {names:?}",
@@ -1345,11 +1350,70 @@ fn user_declared_geoq_name_beside_inline_query_keeps_its_own_geometry() {
         // (5) `v` reads the minted query-only realization.
         let v_default = default_of("v");
         assert_eq!(
-            volume_value_ref(v_default).map(|id| id.member.as_str()),
+            query_call_value_ref(v_default, "volume").map(|id| id.member.as_str()),
             Some(minted_name),
             "{label}: S.v must be volume(ValueRef(<the query-only realization>)), got {:?}; \
              realizations {names:?}",
             v_default.kind
+        );
+    }
+}
+
+/// The precondition the collision freedom above rests on: a name the hoist
+/// mints is not a `.ri` identifier, so no source can declare or read it. The
+/// minted name is taken from a real hoist (its query-only realization), never
+/// hard-coded, and each splice is checked against a control that differs only
+/// by an ordinary identifier, so the parse error is the minted name's alone.
+/// Should the identifier alphabet ever widen to admit the minted spelling, this
+/// goes red before the silent wrong value can return.
+#[test]
+fn hoist_minted_name_is_not_a_source_identifier() {
+    let compiled = compile_clean(
+        r#"structure def S {
+    let v = volume(sphere(5mm))
+}"#,
+    );
+    let template = &compiled.templates[0];
+    let minted: Vec<&str> = template
+        .realizations
+        .iter()
+        .filter(|r| r.is_query_only)
+        .filter_map(|r| r.name.as_deref())
+        .collect();
+    let [minted] = minted.as_slice() else {
+        panic!(
+            "expected exactly one named query-only realization, got {:?}",
+            realization_names(template)
+        );
+    };
+
+    for (role, shape) in [
+        (
+            "declared",
+            "structure def T {\n    let NAME = box(1mm, 1mm, 1mm)\n}",
+        ),
+        (
+            "read",
+            "structure def T {\n    let b = box(1mm, 1mm, 1mm)\n    let w = volume(NAME)\n}",
+        ),
+    ] {
+        let parse = |name: &str| {
+            reify_syntax::parse(
+                &shape.replace("NAME", name),
+                reify_core::ModulePath::single("test_geoq_unspellable"),
+            )
+        };
+        let control = parse("b");
+        assert!(
+            control.errors.is_empty(),
+            "{role}: the control spelling must parse clean, got {:?}",
+            control.errors
+        );
+        let spliced = parse(minted);
+        assert!(
+            !spliced.errors.is_empty(),
+            "{role}: the minted name `{minted}` must not parse as a source identifier, \
+             or a user name could collide with it"
         );
     }
 }

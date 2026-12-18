@@ -958,26 +958,10 @@ structure def S {
 /// `S.v` is the inline sphere volume, and the exported mesh is the 12-facet
 /// box: the user's `__geoq_0` stays the product body.
 fn assert_user_geoq_name_keeps_its_box(source: &str, label: &str) {
-    let compiled = parse_and_compile_with_stdlib(source);
-    assert!(
-        errors_only(&compiled).is_empty(),
-        "{label}: fixture should compile clean, got:\n{:#?}",
-        errors_only(&compiled)
-    );
-    if !reify_kernel_occt::OCCT_AVAILABLE {
-        eprintln!("skipping real-OCCT assertions: OCCT not available");
+    let Some(compiled) = compile_clean_for_occt(source, label) else {
         return;
-    }
-
-    let checker = SimpleConstraintChecker;
-    let mut planner = reify_geometry::SingleKernelHolder::new();
-    planner.register_kernel(Box::new(reify_kernel_occt::OcctKernelHandle::spawn()));
-    let mut engine = reify_eval::Engine::new(
-        reify_eval::SolverPosture::SolverFree,
-        Box::new(checker),
-        Some(Box::new(planner)),
-    );
-    let result = engine.build(&compiled, ExportFormat::Stl);
+    };
+    let result = build_occt(&compiled, ExportFormat::Stl);
 
     // `w` reads the user's box: 0.010³ m³.
     assert_scalar_rel(
@@ -995,26 +979,7 @@ fn assert_user_geoq_name_keeps_its_box(source: &str, label: &str) {
         &format!("{label}: S.v = volume(sphere(5mm)) inline"),
     );
 
-    let errors: Vec<_> = result
-        .diagnostics
-        .iter()
-        .filter(|d| d.severity == reify_core::Severity::Error)
-        .collect();
-    assert!(
-        errors.is_empty(),
-        "{label}: build should emit no error diagnostics, got: {errors:#?}"
-    );
-    let bytes = result
-        .geometry_output
-        .as_ref()
-        .unwrap_or_else(|| panic!("{label}: expected STL geometry output for the user's box"));
-    let facets = binary_stl_triangle_count(bytes)
-        .unwrap_or_else(|| panic!("{label}: STL payload too short ({} bytes)", bytes.len()));
-    assert_eq!(
-        facets, 12,
-        "{label}: exported mesh should be the user's 12-facet 10mm box `__geoq_0`; \
-         {facets} facets means the hoisted sphere displaced it or it was dropped as query-only"
-    );
+    assert_exports_only_a_12_facet_box(&result, label, "the user's 10mm box `__geoq_0`");
 }
 
 #[test]
@@ -1030,5 +995,68 @@ fn user_geoq_name_beside_inline_query_keeps_its_box_declared_after_query() {
     assert_user_geoq_name_keeps_its_box(
         USER_GEOQ_NAME_BESIDE_INLINE_QUERY_QUERY_FIRST,
         "query first",
+    );
+}
+
+// ── shared real-OCCT build helpers ───────────────────────────────────────────
+//
+// `compile_and_build_occt` and `assert_mixed_exports_the_box` above predate
+// these and still inline the same steps.
+
+/// Compile `source`, asserting no error-severity diagnostic, and return it when
+/// OCCT is available; `None` tells the caller to skip its real-OCCT assertions.
+fn compile_clean_for_occt(source: &str, label: &str) -> Option<reify_compiler::CompiledModule> {
+    let compiled = parse_and_compile_with_stdlib(source);
+    assert!(
+        errors_only(&compiled).is_empty(),
+        "{label}: fixture should compile clean, got:\n{:#?}",
+        errors_only(&compiled)
+    );
+    if !reify_kernel_occt::OCCT_AVAILABLE {
+        eprintln!("skipping real-OCCT assertions: OCCT not available");
+        return None;
+    }
+    Some(compiled)
+}
+
+/// Build `compiled` through a solver-free `Engine` over one real-OCCT kernel,
+/// exporting `format`.
+fn build_occt(
+    compiled: &reify_compiler::CompiledModule,
+    format: ExportFormat,
+) -> reify_eval::BuildResult {
+    let mut planner = reify_geometry::SingleKernelHolder::new();
+    planner.register_kernel(Box::new(reify_kernel_occt::OcctKernelHandle::spawn()));
+    let mut engine = reify_eval::Engine::new(
+        reify_eval::SolverPosture::SolverFree,
+        Box::new(SimpleConstraintChecker),
+        Some(Box::new(planner)),
+    );
+    engine.build(compiled, format)
+}
+
+/// Assert `result` (an STL build) carries no error diagnostic and exports
+/// exactly `what`, a box: a box tessellates to 12 triangles (2 per planar
+/// face), while any curved hoisted measurement body needs far more.
+fn assert_exports_only_a_12_facet_box(result: &reify_eval::BuildResult, label: &str, what: &str) {
+    let errors: Vec<_> = result
+        .diagnostics
+        .iter()
+        .filter(|d| d.severity == reify_core::Severity::Error)
+        .collect();
+    assert!(
+        errors.is_empty(),
+        "{label}: build should emit no error diagnostics, got: {errors:#?}"
+    );
+    let bytes = result
+        .geometry_output
+        .as_ref()
+        .unwrap_or_else(|| panic!("{label}: expected STL geometry output for {what}"));
+    let facets = binary_stl_triangle_count(bytes)
+        .unwrap_or_else(|| panic!("{label}: STL payload too short ({} bytes)", bytes.len()));
+    assert_eq!(
+        facets, 12,
+        "{label}: exported mesh should be {what} (12 facets); {facets} facets means a hoisted \
+         measurement body displaced it or joined it, or it was dropped as query-only"
     );
 }
