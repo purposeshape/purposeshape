@@ -36,9 +36,9 @@
 #     --lane-lock and thus bypassable by an acquire-path caller that simply
 #     omitted the flag (exactly esc-5214, where a reseed clobbered a live
 #     consumer's in-flight build). Non-blocking by default: refuses when a live
-#     consumer already holds it -- with EX_TEMPFAIL (75) by default, or 77 under
-#     --distinct-lock-refusal-rc (task #5568). Either way the refusal is
-#     prefixed `LANE_LOCK_CONTENDED:` on stderr.
+#     consumer already holds it -- exiting LANE_LOCK_REFUSED by default, or
+#     LANE_LOCK_CONTENDED under --distinct-lock-refusal-rc (task #5568). Either
+#     way the refusal is prefixed `LANE_LOCK_CONTENDED:` on stderr.
 #   --lane-lock: still accepted (implied under --fresh-checkout; still the
 #     explicit opt-in for --reset-in-place -- the B13 control arm).  But whether
 #     THIS script acquires is settled by the OPT-OUT, not by the mode:
@@ -207,10 +207,15 @@ set -euo pipefail
 # ── exit codes ────────────────────────────────────────────────────────────────
 # The ONE table of this script's exit codes, one row per code:
 # "<code> <NAME> <meaning>". The RC_<NAME> constants every exit site uses are
-# assigned from these rows, and `--exit-codes` prints them, so a code, its name
-# and its meaning are stated here and nowhere else. EXC in
-# tests/infra/test_seed_warm_lane.sh pins the names and checks each against the
-# exit it names.
+# assigned from these rows, and `--exit-codes` prints them, so the number of
+# each failure code is stated here and nowhere else in this file. Comments and
+# _usage name a failure code by its NAME (or its RC_<NAME> constant) and never
+# restate its number; success alone is written as 0. The `75)` and `64)` case
+# labels in the lane-lock acquire are lane_lock_acquire's return codes, not
+# rows of this table. EXC in tests/infra/test_seed_warm_lane.sh pins the names
+# and checks each against the exit it names.
+# dark-factory's _seed_rc_to_unavailable is to cite `--exit-codes` in place of
+# its hand-kept code list when dark_factory:14055 lands.
 readonly _SEED_EXIT_CODES=(
     "0 OK success"
     "1 FAILED a guard refused or a step failed"
@@ -360,13 +365,13 @@ Seed mode: CoW-clone a warm base target/ into a pool lane.
                       Where seed DOES acquire, it holds an exclusive flock on the
                       sibling ${LANE_DIR}.lock across the whole run, BEFORE any target
                       mutation; refuses if a live consumer already holds it (inv.2
-                      one-consumer-per-lane) -- with EX_TEMPFAIL 75 by default, 77
-                      under --distinct-lock-refusal-rc.
+                      one-consumer-per-lane) -- exiting LANE_LOCK_REFUSED by
+                      default, LANE_LOCK_CONTENDED under --distinct-lock-refusal-rc.
                       REIFY_WARM_LANE_LANE_LOCK_WAIT (env, whenever the lock is
                       acquired): 0 (default) = non-blocking refuse (flock -n); N>0 =
                       queue up to N seconds before refusing (flock -w N); "unlimited"
                       (case-insensitive) = block until acquired, never refuses
-                      (flock). Anything else is a usage error (exit 64).
+                      (flock). Anything else exits BAD_KNOB.
                       Holds it on the fixed FD 8 (LANE_LOCK_FD, shared with thin
                       and gc): a caller that lets seed acquire the lock must not
                       itself hold a load-bearing FD 8 open across this invocation.
@@ -382,29 +387,32 @@ Seed mode: CoW-clone a warm base target/ into a pool lane.
                       flock is not re-entrant across a process tree, so having
                       seed re-acquire the same file would self-refuse; this makes seed
                       take none of its own. VERIFIED, not trusted: unless an
-                      exclusive holder is observed, seed exits 70 with
-                      `LANE_LOCK_NOT_HELD:` on stderr before touching the lane
-                      (dark-factory maps 70 to FAULT). Mutually exclusive with
-                      --lane-lock (usage error, exit 2). Seed never unlocks a lock
-                      it did not take, so the caller's own lock is untouched (#5705).
+                      exclusive holder is observed, seed exits LANE_LOCK_NOT_HELD
+                      with `LANE_LOCK_NOT_HELD:` on stderr before touching the lane
+                      (dark-factory maps that code to FAULT). Mutually exclusive
+                      with --lane-lock (passing both exits USAGE). Seed never
+                      unlocks a lock it did not take, so the caller's own lock is
+                      untouched (#5705).
   --distinct-lock-refusal-rc
-                      Exit 77 (EX_NOPERM — "another consumer owns this lane")
-                      instead of 75 (EX_TEMPFAIL) on a lane-lock refusal — either
-                      arm: the flock -n immediate refusal and the flock -w N queue
-                      timeout share ONE code (same cause, same remediation).
-                      OPT-IN: omit the flag and the exit code is unchanged at 75.
-                      Task #5568; the rationale (why 75 is the wrong code, why the
+                      Exit LANE_LOCK_CONTENDED (EX_NOPERM — "another consumer owns
+                      this lane") instead of LANE_LOCK_REFUSED (EX_TEMPFAIL) on a
+                      lane-lock refusal — either arm: the flock -n immediate
+                      refusal and the flock -w N queue timeout share ONE code
+                      (same cause, same remediation).
+                      OPT-IN: omit the flag and the exit code stays
+                      LANE_LOCK_REFUSED. Task #5568; the rationale (why
+                      LANE_LOCK_REFUSED is the wrong code, why the
                       flag is opt-in rather than an unconditional flip, the
                       dark-factory arm) lives in ONE place — see
                       docs/prds/warm-lane-pool-cow-seeding.md §9.5 inv.11.
                       ACCEPTED-BUT-INERT wherever no refusal is reachable
                       (--assume-lane-lock-held, --record-base, WAIT=unlimited) --
-                      never a usage error, so a caller may pass it unconditionally
+                      never exits USAGE, so a caller may pass it unconditionally
                       without replicating this script's internal mode logic.
                       INDEPENDENT of this flag, both refusal arms ALWAYS prefix
                       `LANE_LOCK_CONTENDED:` onto the first stderr line, so
                       `grep LANE_LOCK_CONTENDED` separates lock contention from disk
-                      pressure even on a fleet still receiving 75.
+                      pressure even on a fleet still receiving LANE_LOCK_REFUSED.
 
 Record-base mode: stamp provenance beside the base target dir.
   --record-base dir   Write sidecar at $(dirname dir)/.warm-base-meta; print path on stdout.
@@ -417,6 +425,9 @@ Capabilities mode: print the optional flags a caller must probe per lane vintage
 Exit-codes mode: print this script's exit-code table.
   --exit-codes        Print one row per exit code, <code><TAB><NAME><TAB><meaning>,
                       on stdout and exit 0, ignoring every other argument.
+                      This text names each failure code by its NAME (FAILED,
+                      USAGE, BAD_KNOB, LANE_LOCK_REFUSED, ...); that table gives
+                      the values.
 
 Options:
   -h, --help          Print this message and exit (0).
@@ -433,8 +444,8 @@ Guards (seed mode, fail-closed before any work):
            (pool-level sibling — same XFS mount → atomic mv; dot-prefixed → invisible
            to any walker rooted at the lane: DF git clean, find, cargo; #4896).
          Misuse refusals (checked before any rename; --fresh-checkout only):
-           REIFY_WARM_LANE_MOUNT set + LANE_TARGET not under mount → exit 1.
-           LANE_TARGET or LANE_DIR == BASE_TARGET_DIR (self-clobber) → exit 1.
+           REIFY_WARM_LANE_MOUNT set + LANE_TARGET not under mount → FAILED.
+           LANE_TARGET or LANE_DIR == BASE_TARGET_DIR (self-clobber) → FAILED.
          REIFY_WARM_LANE_RESEED_TRASH_SYNC=1 forces synchronous trash rm (tests).
 
 Environment (escape hatch):
@@ -1376,7 +1387,7 @@ elif [ -n "$FRESH_CHECKOUT" ] || [ -n "$LANE_LOCK_OPT" ]; then
     # bad knob can never touch the target.
     # ══ LANE-LOCK REFUSAL EXIT CODE (task #5568) ═════════════════════════════
     #
-    # WHY (75-as-disk-pressure conflation, esc-5556-1, why the flag is opt-in,
+    # WHY (LANE_LOCK_REFUSED-as-disk-pressure conflation, esc-5556-1, why the flag is opt-in,
     # the reserved-code survey, the dark-factory arm): docs/prds/
     # warm-lane-pool-cow-seeding.md §9.5 inv.11 is the SINGLE normative home.
     # Deliberately not restated here (G7 no-lockstep-duplication) -- the same
@@ -1441,7 +1452,7 @@ elif [ -n "$FRESH_CHECKOUT" ] || [ -n "$LANE_LOCK_OPT" ]; then
     _release_lane_lock() {
         # $? on the FIRST line captures the status that triggered the trap;
         # `return $_rc` preserves it so exit codes are unchanged (notably the
-        # exit 1 of the reflink hard-error path, which is downstream of here).
+        # RC_FAILED exit of the reflink hard-error path, which is downstream of here).
         local _rc=$?
         lane_lock_release
         # STRUCTURAL RELEASE MARKER (technique S, docs/prds/
