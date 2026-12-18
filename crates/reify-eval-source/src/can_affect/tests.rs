@@ -679,3 +679,71 @@ fn a_recursive_definition_settles() {
         .expect("`next` is guarded");
     assert_eq!(chain.guard(guard.index), Some(&sources(&["n"])[..]));
 }
+
+/// A definition's table lists every instance one level below its
+/// instance, whether or not a source reaches it (leaf γ₂ #11837), so that
+/// a reader visits every one below an instance reached whole. No source
+/// reaches `e`, made with a literal argument. A braces table lists none.
+#[test]
+fn every_instance_one_level_below_is_listed_whether_or_not_a_source_reaches_it() {
+    let output = accepted(
+        "structure def Plate { param t : Length = 3mm   constraint t >= 3mm }\n\
+         structure def Beam { param len : Length   constraint len >= 1mm }\n\
+         structure def Holder { param w : Length = 2mm   let d = Plate(t: w)   \
+         let e = Plate(t: 4mm)   sub b = Beam(len: 1mm)   sub xs : List<Plate>   let k = 5mm }\n",
+    );
+    let holder = affects(&output, "Holder");
+    let listed = &holder.instances_below;
+    let made_at = |steps: &[PathStep], at: &str| {
+        matches!(
+            steps,
+            [PathStep::Member(member), PathStep::Made(_)] if member.as_str() == at
+        )
+    };
+    for at in ["b", "xs"] {
+        assert!(
+            listed.contains(&vec![step(at)]),
+            "Holder lists [{at}]: {listed:#?}"
+        );
+    }
+    for at in ["d", "e"] {
+        assert_eq!(
+            listed.iter().filter(|steps| made_at(steps, at)).count(),
+            1,
+            "Holder lists [{at}, made] once: {listed:#?}"
+        );
+    }
+    for at in ["w", "k"] {
+        assert!(
+            !listed.iter().any(|steps| steps.first() == Some(&step(at))),
+            "Holder lists nothing for `{at}`: {listed:#?}"
+        );
+    }
+    for (index, steps) in listed.iter().enumerate() {
+        assert!(
+            !listed[..index].contains(steps),
+            "Holder lists {steps:?} once: {listed:#?}"
+        );
+    }
+    for held in &holder.sources {
+        assert!(
+            !held
+                .reach
+                .below
+                .iter()
+                .any(|below| made_at(&below.steps, "e")),
+            "no source reaches `e`: {held:#?}"
+        );
+    }
+
+    let braced = accepted(&format!(
+        "{BEAM}structure def Top {{ param s : Length = 3mm   param g : Length = 2mm   \
+         sub a : Beam {{ len = g   constraint len <= self.s }} }}\n"
+    ));
+    assert!(
+        braces_affects(&braced, "Top", "a")
+            .instances_below
+            .is_empty(),
+        "a braces table lists no instance below"
+    );
+}
