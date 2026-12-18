@@ -971,11 +971,14 @@ mod tests {
     /// (v) exists to make impossible — widen `registry_header` instead.
     const KNOWN_UNDISCOVERED_REGISTRY_IDENTS: &[&str] = &[];
 
-    /// `extract_registries` over the REAL census source (`REGISTRY_CENSUS_PATH`)
-    /// must (i) find every PRD-named registry, (ii) find a non-empty entry list
-    /// for every registry it discovers, (iii) clear a conservative distinct-name
-    /// floor, (iv) yield only identifier-shaped names, and (v) leave no
-    /// declaration-shaped `*_NAMES` ident undiscovered and unclassified.
+    /// `extract_registries` over every REAL census source (`REGISTRY_CENSUS_PATHS`),
+    /// each of which must be readable and yield a registry, must (i) find every
+    /// PRD-named registry, (ii) find a non-empty entry list for every registry it
+    /// discovers, (iii) clear a conservative distinct-name floor, (iv) yield only
+    /// identifier-shaped names, and (v) leave no declaration-shaped `*_NAMES`
+    /// ident undiscovered and unclassified. (ii), (iv) and (v) hold per file;
+    /// (i), (i') and (iii) over the union, since a registry may move between
+    /// census files.
     ///
     /// Purpose: a census-source refactor (a new declaration shape, a re-indent, a
     /// macro, an attribute) that breaks extraction fails RED here rather than
@@ -987,20 +990,105 @@ mod tests {
     /// malformed, it just shrinks the census.
     #[test]
     fn registry_extraction_floor_guard_against_real_census_source() {
-        let census_path = workspace_root().join(REGISTRY_CENSUS_PATH);
-        let src = std::fs::read_to_string(&census_path).unwrap_or_else(|e| {
-            panic!(
-                "the real census source must be readable at {}; got: {e}. \
-                 (If this file moved, the PDOCCOVER omission census moved with it \
-                 and pdoccover::REGISTRY_CENSUS_PATH needs updating.)",
-                census_path.display()
-            )
-        });
+        // Every census file, read and checked on its own: (ii), (iv), (v).
+        let mut regs: Vec<Registry> = Vec::new();
+        for rel in REGISTRY_CENSUS_PATHS {
+            let census_path = workspace_root().join(rel);
+            let src = std::fs::read_to_string(&census_path).unwrap_or_else(|e| {
+                panic!(
+                    "the real census source {rel} must be readable at {}; got: {e}. \
+                     (If this file moved, the PDOCCOVER omission census moved with it \
+                     and pdoccover::REGISTRY_CENSUS_PATHS needs updating.)",
+                    census_path.display()
+                )
+            });
+            let file_regs = extract_registries(&src);
+            assert!(
+                !file_regs.is_empty(),
+                "no `*_NAMES` registry was parsed out of the census source {rel}, so \
+                 every name it declares has left the omission census. Fix the parse \
+                 (or the census path list); do not relax this."
+            );
+            let found: Vec<&str> = file_regs.iter().map(|r| r.const_name.as_str()).collect();
 
-        let regs = extract_registries(&src);
+            // (ii) No discovered registry may be empty — an empty entry list is the
+            // signature of a header that matched but whose body did not parse.
+            let empty: Vec<&str> = file_regs
+                .iter()
+                .filter(|r| r.entries.is_empty())
+                .map(|r| r.const_name.as_str())
+                .collect();
+            assert!(
+                empty.is_empty(),
+                "these registries of {rel} were discovered but parsed to ZERO entries: \
+                 {empty:?}. The header matched but the body did not — extraction is broken."
+            );
+
+            // (iv) Every extracted name must be identifier-shaped. A stray
+            // non-identifier token means a type annotation, doc string, attribute or
+            // comment leaked into the census — it would surface as an undocumented
+            // "name" that no chunk edit could ever satisfy.
+            let malformed: Vec<&str> = file_regs
+                .iter()
+                .flat_map(|r| r.entries.iter())
+                .map(|e| e.name.as_str())
+                .filter(|n| {
+                    n.is_empty() || !n.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+                })
+                .collect();
+            assert!(
+                malformed.is_empty(),
+                "these names extracted from {rel} are not identifier-shaped: {malformed:?}. \
+                 A non-entry token (type annotation, doc string, attribute, comment) \
+                 leaked into the census and would be reported as an undocumented name."
+            );
+
+            // (v) Completeness: every declaration-shaped `*_NAMES` ident in production
+            // scope is either discovered or explicitly classified. Without this, a
+            // registry written in a shape `registry_header` does not model — a
+            // `static`, an unusual element type, anything future — leaves the census
+            // silently and PDOCCOVER reports clean on every name in it forever.
+            let declared = registry::declared_registry_idents(&src);
+            // Non-vacuity FIRST: a cross-check that scanned nothing would otherwise
+            // report nothing missing and pass silently — the same shape of
+            // false-clean it exists to catch.
+            let unseen: Vec<&str> = found
+                .iter()
+                .copied()
+                .filter(|f| !declared.iter().any(|d| d == f))
+                .collect();
+            assert!(
+                unseen.is_empty(),
+                "the completeness oracle did not see {} registr{} of {rel} that \
+                 `extract_registries` DID discover: {unseen:?}. \
+                 `declared_registry_idents` has gone blind, so assertion (v) below \
+                 would pass vacuously.",
+                unseen.len(),
+                if unseen.len() == 1 { "y" } else { "ies" },
+            );
+
+            let undiscovered: Vec<String> = declared
+                .into_iter()
+                .filter(|ident| !found.contains(&ident.as_str()))
+                .filter(|ident| !KNOWN_UNDISCOVERED_REGISTRY_IDENTS.contains(&ident.as_str()))
+                .collect();
+            assert!(
+                undiscovered.is_empty(),
+                "these `*_NAMES` declarations in the real census source {rel} were NOT \
+                 discovered as registries: {undiscovered:?}. Every name in them has \
+                 silently left the omission census. Either widen `registry_header` to \
+                 read the shape (the usual answer), or — if a human has classified the \
+                 declaration as something other than a builtin-name registry — record it \
+                 in KNOWN_UNDISCOVERED_REGISTRY_IDENTS with the reason."
+            );
+
+            regs.extend(file_regs);
+        }
+
+        // The census as a whole: (i), (i'), (iii).
+        let found: Vec<&str> = regs.iter().map(|r| r.const_name.as_str()).collect();
 
         // (i) Every PRD-named registry is present — a FLOOR, extras are fine.
-        let found: Vec<&str> = regs.iter().map(|r| r.const_name.as_str()).collect();
         let missing: Vec<&str> = PRD_NAMED_REGISTRIES
             .iter()
             .copied()
@@ -1009,9 +1097,9 @@ mod tests {
         assert!(
             missing.is_empty(),
             "extract_registries missed {} PRD-named registr{} in the real census \
-             source: {:?}. Found {} registr{}: {:?}. A declaration-shape change in \
-             the census source broke extraction — fix the parser, do NOT relax this \
-             floor.",
+             sources {REGISTRY_CENSUS_PATHS:?}: {:?}. Found {} registr{}: {:?}. A \
+             declaration-shape change in a census source broke extraction — fix the \
+             parser, do NOT relax this floor.",
             missing.len(),
             if missing.len() == 1 { "y" } else { "ies" },
             missing,
@@ -1027,23 +1115,10 @@ mod tests {
                 regs.iter()
                     .any(|r| r.const_name == *owned && !r.entries.is_empty()),
                 "coverage-owned registry {owned} is no longer extracted (with entries) \
-                 from the real census source, so PDOCCOVER silently stopped checking its \
+                 from the real census sources, so PDOCCOVER silently stopped checking its \
                  names against the chunks. Found: {found:?}"
             );
         }
-
-        // (ii) No discovered registry may be empty — an empty entry list is the
-        // signature of a header that matched but whose body did not parse.
-        let empty: Vec<&str> = regs
-            .iter()
-            .filter(|r| r.entries.is_empty())
-            .map(|r| r.const_name.as_str())
-            .collect();
-        assert!(
-            empty.is_empty(),
-            "these registries were discovered but parsed to ZERO entries: {empty:?}. \
-             The header matched but the body did not — extraction is broken."
-        );
 
         // (iii) Distinct-name census clears a conservative floor.
         let distinct: std::collections::BTreeSet<&str> = regs
@@ -1057,63 +1132,6 @@ mod tests {
              {REGISTRY_NAME_FLOOR}. Extraction has regressed. Registries found: \
              {found:?}",
             distinct.len(),
-        );
-
-        // (iv) Every extracted name must be identifier-shaped. A stray
-        // non-identifier token means a type annotation, doc string, attribute or
-        // comment leaked into the census — it would surface as an undocumented
-        // "name" that no chunk edit could ever satisfy.
-        let malformed: Vec<&str> = distinct
-            .iter()
-            .copied()
-            .filter(|n| {
-                n.is_empty() || !n.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
-            })
-            .collect();
-        assert!(
-            malformed.is_empty(),
-            "these extracted 'names' are not identifier-shaped: {malformed:?}. \
-             A non-entry token (type annotation, doc string, attribute, comment) \
-             leaked into the census and would be reported as an undocumented name."
-        );
-
-        // (v) Completeness: every declaration-shaped `*_NAMES` ident in production
-        // scope is either discovered or explicitly classified. Without this, a
-        // registry written in a shape `registry_header` does not model — a
-        // `static`, an unusual element type, anything future — leaves the census
-        // silently and PDOCCOVER reports clean on every name in it forever.
-        let declared = registry::declared_registry_idents(&src);
-        // Non-vacuity FIRST: a cross-check that scanned nothing would otherwise
-        // report nothing missing and pass silently — the same shape of
-        // false-clean it exists to catch.
-        let unseen: Vec<&str> = found
-            .iter()
-            .copied()
-            .filter(|f| !declared.iter().any(|d| d == f))
-            .collect();
-        assert!(
-            unseen.is_empty(),
-            "the completeness oracle did not see {} registr{} that \
-             `extract_registries` DID discover: {unseen:?}. \
-             `declared_registry_idents` has gone blind, so assertion (v) below \
-             would pass vacuously.",
-            unseen.len(),
-            if unseen.len() == 1 { "y" } else { "ies" },
-        );
-
-        let undiscovered: Vec<String> = declared
-            .into_iter()
-            .filter(|ident| !found.contains(&ident.as_str()))
-            .filter(|ident| !KNOWN_UNDISCOVERED_REGISTRY_IDENTS.contains(&ident.as_str()))
-            .collect();
-        assert!(
-            undiscovered.is_empty(),
-            "these `*_NAMES` declarations in the real census source were NOT discovered \
-             as registries: {undiscovered:?}. Every name in them has silently left \
-             the omission census. Either widen `registry_header` to read the shape \
-             (the usual answer), or — if a human has classified the declaration as \
-             something other than a builtin-name registry — record it in \
-             KNOWN_UNDISCOVERED_REGISTRY_IDENTS with the reason."
         );
     }
 
@@ -1282,14 +1300,15 @@ mod tests {
     /// Every `*_NAMES` registry file this guard reads. Not the fabrication lane's
     /// full oracle — see the guard's doc comment for why that is deliberate.
     ///
-    /// `REGISTRY_CENSUS_PATH` is the omission census's own source. `math_signatures.rs` is the
+    /// The `REGISTRY_CENSUS_PATHS` files are the omission census's own sources. `math_signatures.rs` is the
     /// other half of the registered-builtin population and is NOT in the omission
     /// census at all: `clamp`, `lerp` and `dot` are real, documented builtins
     /// declared only there (`pdoccover::oracle` module header, "The existence
     /// oracle is deliberately asymmetric"), so a keyword colliding with one of
     /// them would be invisible to a census-source-only guard.
     const REGISTRY_CENSUS_SOURCES: &[&str] = &[
-        REGISTRY_CENSUS_PATH,
+        REGISTRY_CENSUS_PATHS[0],
+        REGISTRY_CENSUS_PATHS[1],
         "crates/reify-compiler/src/math_signatures.rs",
     ];
 
