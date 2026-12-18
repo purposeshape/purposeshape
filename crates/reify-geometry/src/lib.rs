@@ -1,5 +1,4 @@
-use reify_core::hash::ContentHash;
-use reify_ir::{AttributeHistory, BRepProbe, BatchQuery, DenseSdfGrid, ElementOrderTag, ExportError, ExportFormat, ExportOptions, ExportWarning, GeometryError, GeometryHandle, GeometryHandleId, GeometryKernel, GeometryOp, GeometryQuery, ImplicitOptions, KernelAttributeHook, Mesh, MeshIngest, MultiBody, OpControl, OpHistory, OptionedExport, QueryError, SampledField, ShapeRelease, TessError, TessellatedBody, TopologyExtraction, TopologyTessellation, Value, VolumeMesh, VolumeMeshing, VoxelResolution, VoxelSurfacing, Voxelization};
+use reify_ir::{AttributeHistory, BRepProbe, BatchQuery, ExportError, ExportFormat, ExportOptions, ExportWarning, GeometryError, GeometryHandle, GeometryHandleId, GeometryKernel, GeometryOp, GeometryQuery, KernelAttributeHook, Mesh, MeshIngest, MultiBody, OpControl, OpHistory, OptionedExport, QueryError, ShapeRelease, TessError, TessellatedBody, TopologyExtraction, TopologyTessellation, Value, VolumeMeshing, VoxelSurfacing, Voxelization};
 
 /// A single-kernel holder that wraps an optional geometry kernel.
 ///
@@ -43,18 +42,6 @@ impl SingleKernelHolder {
         self.kernel.is_some()
     }
 
-    /// The no-kernel outcome shared by every Mesh-ingest entry point.
-    ///
-    /// `GeometryKernel::ingest_mesh`, `ingest_mesh_at_resolution` and
-    /// `register_mesh_handle` all reproduce one trait-default message on an
-    /// empty holder (the latter two defaults route through `ingest_mesh`);
-    /// producing it once means the three arms cannot drift.
-    /// `type_name::<Self>()` resolves to `SingleKernelHolder` here exactly as
-    /// it does in the trait default.
-    fn no_mesh_kernel_error() -> GeometryError {
-        GeometryError::OperationFailed(Self::type_named_message("does not accept Mesh inputs"))
-    }
-
     /// A no-kernel message prefixed with `type_name::<Self>()`, as the trait
     /// defaults that name their kernel produce it.
     fn type_named_message(tail: &str) -> String {
@@ -67,7 +54,7 @@ impl SingleKernelHolder {
 // and each flat method's `None` arm returns exactly what its trait default
 // returns for this holder. A missing flat forward is silent: the trait default
 // answers in place of the inner kernel, or reroutes to a different method of
-// it (as `register_mesh_handle`'s default does through `ingest_mesh`). Guarded by
+// it (as `execute_with_history`'s default does through `execute`). Guarded by
 // `tests/forwards_every_kernel_method.rs`, which enumerates the trait's methods
 // from reify-ir's source, so a new trait method fails it until it is forwarded
 // here.
@@ -203,125 +190,8 @@ impl GeometryKernel for SingleKernelHolder {
         }
     }
 
-    fn densify_grid_to_sampled(
-        &mut self,
-        handle: GeometryHandleId,
-    ) -> Result<SampledField, QueryError> {
-        match self.kernel.as_mut() {
-            Some(k) => k.densify_grid_to_sampled(handle),
-            None => Err(QueryError::QueryFailed(
-                "densify_grid_to_sampled not supported by this kernel".into(),
-            )),
-        }
-    }
-
-    fn ingest_mesh(&mut self, mesh: &Mesh) -> Result<GeometryHandle, GeometryError> {
-        match self.kernel.as_mut() {
-            Some(k) => k.ingest_mesh(mesh),
-            None => Err(Self::no_mesh_kernel_error()),
-        }
-    }
-
-    /// Delegating override for the resolution-carrying mesh ingest (task 6560).
-    ///
-    /// Required by this impl's delegate-EVERY-method invariant, and uniquely
-    /// harmful to omit: the trait default drops `resolution` and routes
-    /// through `self.ingest_mesh`, which this holder also overrides, so the
-    /// call still reaches the inner kernel — just via its `ingest_mesh` arm,
-    /// at `VoxelResolution::HonestFloor`. The caller's request is therefore
-    /// discarded SILENTLY, surfacing as a quietly coarser grid rather than an
-    /// error: precisely the sub-voxel-feature failure `VoxelResolution` was
-    /// introduced to prevent. Delegating verbatim is the whole point of the
-    /// seam.
-    ///
-    /// The `None` arm reproduces the trait default's no-kernel output via the
-    /// shared `SingleKernelHolder::no_mesh_kernel_error`, which `ingest_mesh`
-    /// above also calls — so the two arms cannot drift.
-    fn ingest_mesh_at_resolution(
-        &mut self,
-        mesh: &Mesh,
-        resolution: VoxelResolution,
-    ) -> Result<GeometryHandle, GeometryError> {
-        match self.kernel.as_mut() {
-            Some(k) => k.ingest_mesh_at_resolution(mesh, resolution),
-            None => Err(Self::no_mesh_kernel_error()),
-        }
-    }
-
-    fn register_mesh_handle(&mut self, mesh: &Mesh) -> Result<GeometryHandle, GeometryError> {
-        match self.kernel.as_mut() {
-            Some(k) => k.register_mesh_handle(mesh),
-            None => Err(Self::no_mesh_kernel_error()),
-        }
-    }
-
-    /// The `None` arm deliberately answers as the trait default does ("…
-    /// SingleKernelHolder does not ingest dense SDF grids"), by calling that
-    /// default's own message constructor, per this impl's INVARIANT. Like
-    /// `no_mesh_kernel_error`, it reports the holder as the kernel lacking the
-    /// capability rather than naming the missing registration.
-    fn ingest_dense_sdf(
-        &mut self,
-        grid: &DenseSdfGrid,
-        opts: &ImplicitOptions,
-    ) -> Result<GeometryHandle, GeometryError> {
-        match self.kernel.as_mut() {
-            Some(k) => k.ingest_dense_sdf(grid, opts),
-            None => Err(reify_ir::unsupported_dense_sdf_ingest::<Self>()),
-        }
-    }
-
     fn attribute_hook(&self) -> Option<&dyn KernelAttributeHook> {
         self.kernel.as_deref()?.attribute_hook()
-    }
-
-    fn volume_mesh(&self, handle: GeometryHandleId) -> Result<VolumeMesh, QueryError> {
-        match self.kernel.as_ref() {
-            Some(k) => k.volume_mesh(handle),
-            None => Err(QueryError::QueryFailed(
-                "volume_mesh projection not supported by this kernel".into(),
-            )),
-        }
-    }
-
-    fn mesh_surface_to_volume(
-        &self,
-        surface: &Mesh,
-        element_order: ElementOrderTag,
-    ) -> Result<VolumeMesh, GeometryError> {
-        match self.kernel.as_ref() {
-            Some(k) => k.mesh_surface_to_volume(surface, element_order),
-            None => Err(GeometryError::OperationFailed(Self::type_named_message(
-                "does not produce volume meshes",
-            ))),
-        }
-    }
-
-    fn mesh_surface_to_volume_attributed(
-        &self,
-        surface: &Mesh,
-        element_order: ElementOrderTag,
-        face_anchors: &[(GeometryHandleId, [f64; 3])],
-        match_tolerance: f64,
-    ) -> Result<VolumeMesh, GeometryError> {
-        match self.kernel.as_ref() {
-            Some(k) => k.mesh_surface_to_volume_attributed(
-                surface,
-                element_order,
-                face_anchors,
-                match_tolerance,
-            ),
-            None => Err(reify_ir::unsupported_attributed_volume_meshing::<Self>()),
-        }
-    }
-
-    fn store_volume_mesh(&self, vm: VolumeMesh) -> Result<GeometryHandleId, GeometryError> {
-        match self.kernel.as_ref() {
-            Some(k) => k.store_volume_mesh(vm),
-            None => Err(GeometryError::OperationFailed(Self::type_named_message(
-                "does not store volume meshes",
-            ))),
-        }
     }
 
     fn closest_point_on_shape(
@@ -343,27 +213,6 @@ impl GeometryKernel for SingleKernelHolder {
             None => Err(QueryError::QueryFailed(Self::type_named_message(
                 "does not support vertex-position queries",
             ))),
-        }
-    }
-
-    fn realize_mesh_from_voxel(
-        &self,
-        handle: GeometryHandleId,
-        iso_level: f64,
-        adaptive: bool,
-    ) -> Result<Mesh, GeometryError> {
-        match self.kernel.as_ref() {
-            Some(k) => k.realize_mesh_from_voxel(handle, iso_level, adaptive),
-            None => Err(GeometryError::OperationFailed(Self::type_named_message(
-                "does not support voxel surfacing (marching cubes)",
-            ))),
-        }
-    }
-
-    fn surface_options_content_hash(&self, iso_level: f64, adaptive: bool) -> ContentHash {
-        match self.kernel.as_ref() {
-            Some(k) => k.surface_options_content_hash(iso_level, adaptive),
-            None => ContentHash(0),
         }
     }
 

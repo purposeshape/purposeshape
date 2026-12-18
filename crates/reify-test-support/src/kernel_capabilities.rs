@@ -374,14 +374,14 @@ mod tests {
     fn a_flat_override_without_its_sub_trait_impl_is_reported() {
         let source = r#"
             impl reify_ir::GeometryKernel for K {
-                fn ingest_mesh(&mut self, mesh: &Mesh) -> R { x }
+                fn query_many(&self, q: &[GeometryQuery]) -> R { x }
             }
         "#;
         assert_eq!(
             flat_override_findings(source, "K"),
             vec![FlatOverrideFinding::OverrideWithoutSubTrait {
-                capability: KernelCapability::MeshIngest,
-                method: "ingest_mesh".to_string(),
+                capability: KernelCapability::BatchQuery,
+                method: "query_many".to_string(),
             }],
         );
     }

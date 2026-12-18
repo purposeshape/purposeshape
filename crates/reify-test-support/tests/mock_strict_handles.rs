@@ -183,12 +183,12 @@ fn strict_mock_refuses_an_unknown_id_on_every_handle_taking_path() {
         matches!(compound, Err(GeometryError::InvalidReference(id)) if id == UNKNOWN),
         "make_compound refuses an unknown input; got {compound:?}"
     );
-    let surfaced = kernel.realize_mesh_from_voxel(UNKNOWN, 0.0, false);
+    let surfaced = kernel_calls::realize_mesh_from_voxel(kernel.as_ref(), UNKNOWN, 0.0, false);
     assert!(
         matches!(surfaced, Err(GeometryError::InvalidReference(id)) if id == UNKNOWN),
         "realize_mesh_from_voxel refuses an unknown handle; got {surfaced:?}"
     );
-    let volume_mesh = kernel.volume_mesh(UNKNOWN);
+    let volume_mesh = kernel_calls::volume_mesh(kernel.as_ref(), UNKNOWN);
     assert!(
         matches!(volume_mesh, Err(QueryError::InvalidHandle(id)) if id == UNKNOWN),
         "volume_mesh refuses an unknown handle; got {volume_mesh:?}"
@@ -248,12 +248,12 @@ fn strict_mock_accepts_a_minted_id_on_every_handle_taking_path() {
         compound.is_ok(),
         "make_compound accepts a minted input; got {compound:?}"
     );
-    let surfaced = kernel.realize_mesh_from_voxel(minted, 0.0, false);
+    let surfaced = kernel_calls::realize_mesh_from_voxel(kernel.as_ref(), minted, 0.0, false);
     assert!(
         surfaced.is_ok(),
         "realize_mesh_from_voxel accepts a minted handle; got {surfaced:?}"
     );
-    let volume_mesh = kernel.volume_mesh(minted);
+    let volume_mesh = kernel_calls::volume_mesh(kernel.as_ref(), minted);
     assert!(
         volume_mesh.is_ok(),
         "volume_mesh accepts a minted handle; got {volume_mesh:?}"
@@ -292,7 +292,7 @@ fn default_mock_still_treats_any_unreleased_id_as_live() {
         compound.is_ok(),
         "make_compound accepts a never-minted input; got {compound:?}"
     );
-    let surfaced = kernel.realize_mesh_from_voxel(UNKNOWN, 0.0, false);
+    let surfaced = kernel_calls::realize_mesh_from_voxel(kernel.as_ref(), UNKNOWN, 0.0, false);
     assert!(
         surfaced.is_ok(),
         "realize_mesh_from_voxel accepts a never-minted handle; got {surfaced:?}"

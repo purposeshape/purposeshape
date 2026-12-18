@@ -30,7 +30,7 @@
 //! small one runs the whole sweep in ~4 s against ~102 s.
 
 #[cfg(has_openvdb)]
-use reify_ir::{GeometryKernel, VoxelResolution};
+use reify_ir::{VoxelResolution, Voxelization};
 #[cfg(has_openvdb)]
 use reify_kernel_openvdb::{OpenVdbKernel, test_fixtures::axis_aligned_box};
 #[cfg(has_openvdb)]
@@ -57,7 +57,7 @@ const EXPECTED_H: f64 = 0.25;
 fn plate_sdf(z0: f32) -> reify_ir::value::SampledField {
     let plate = axis_aligned_box([0.0, 0.0, z0], [10.0, 10.0, z0 + PLATE_THICKNESS as f32]);
     let mut kernel = OpenVdbKernel::new();
-    let handle = GeometryKernel::ingest_mesh_at_resolution(
+    let handle = Voxelization::ingest_mesh_at_resolution(
         &mut kernel,
         &plate,
         VoxelResolution::MinFeature(PLATE_THICKNESS),

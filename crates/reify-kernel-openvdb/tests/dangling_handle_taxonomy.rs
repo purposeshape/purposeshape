@@ -8,7 +8,7 @@
 
 use reify_ir::{
     ExportError, ExportFormat, GeometryError, GeometryHandleId, GeometryKernel, GeometryOp,
-    GeometryQuery, QueryError, TessError,
+    GeometryQuery, MeshIngest, QueryError, TessError, VoxelSurfacing, Voxelization,
 };
 use reify_kernel_openvdb::OpenVdbKernel;
 use reify_test_support::kernel_assertions::core::DANGLING_HANDLE;
@@ -79,7 +79,7 @@ fn query_and_export_on_a_dangling_handle_report_invalid_handle() {
 
 fn kernel_with_live_mesh() -> (OpenVdbKernel, GeometryHandleId) {
     let mut kernel = OpenVdbKernel::new();
-    let mesh_id = GeometryKernel::register_mesh_handle(
+    let mesh_id = MeshIngest::register_mesh_handle(
         &mut kernel,
         &reify_test_support::mesh_fixtures::unit_cube_mesh(),
     )
@@ -92,7 +92,7 @@ fn kernel_with_live_mesh() -> (OpenVdbKernel, GeometryHandleId) {
 fn realize_mesh_from_voxel_on_a_live_mesh_handle_is_operation_failed_not_invalid_reference() {
     let (kernel, mesh_id) = kernel_with_live_mesh();
 
-    let result = GeometryKernel::realize_mesh_from_voxel(&kernel, mesh_id, 0.0, false);
+    let result = VoxelSurfacing::realize_mesh_from_voxel(&kernel, mesh_id, 0.0, false);
     assert!(
         matches!(result, Err(GeometryError::OperationFailed(_))),
         "realize_mesh_from_voxel({mesh_id:?}): a registered mesh is a live handle of the \
@@ -104,14 +104,14 @@ fn realize_mesh_from_voxel_on_a_live_mesh_handle_is_operation_failed_not_invalid
 fn densify_grid_to_sampled_names_a_dangling_handle_and_refuses_a_live_mesh() {
     let (mut kernel, mesh_id) = kernel_with_live_mesh();
 
-    match GeometryKernel::densify_grid_to_sampled(&mut kernel, DANGLING_HANDLE) {
+    match Voxelization::densify_grid_to_sampled(&mut kernel, DANGLING_HANDLE) {
         Err(QueryError::InvalidHandle(id)) => assert_eq!(id, DANGLING_HANDLE),
         other => panic!(
             "densify_grid_to_sampled: expected InvalidHandle({DANGLING_HANDLE:?}), got {other:?}"
         ),
     }
 
-    match GeometryKernel::densify_grid_to_sampled(&mut kernel, mesh_id) {
+    match Voxelization::densify_grid_to_sampled(&mut kernel, mesh_id) {
         Err(QueryError::QueryFailed(_)) => {}
         other => panic!(
             "densify_grid_to_sampled({mesh_id:?}): a registered mesh is a live handle of the \

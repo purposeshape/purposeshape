@@ -54,7 +54,6 @@
 //! scope of task #5530, which owns the tessellate-surface coverage.
 
 use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex};
 
 use reify_compiler::{BooleanOp, CompiledGeometryOp, GeomRef, PrimitiveKind};
 use reify_core::{ModulePath, Severity, Type};
@@ -90,12 +89,12 @@ fn valid_tessellate_kernel() -> MockGeometryKernel {
     MockGeometryKernel::new().with_tessellation_output(minimal_valid_mesh(false))
 }
 
-/// manifold-like ingest kernel counting `ingest_mesh` calls. Mirrors
+/// manifold-like ingest kernel: its inner [`MockGeometryKernel`], configured
+/// with `with_mesh_ingest`, mints and logs every ingested mesh, so the
+/// `ingested_handles_ref()` length counts `ingest_mesh` calls. Mirrors
 /// `CountingManifoldKernel` in `cross_kernel_handoff.rs`.
 struct CountingManifoldKernel {
     inner: MockGeometryKernel,
-    ingest_count: Arc<Mutex<usize>>,
-    next_ingest_id: u64,
 }
 
 impl reify_ir::GeometryKernel for CountingManifoldKernel {
@@ -125,16 +124,6 @@ impl reify_ir::GeometryKernel for CountingManifoldKernel {
         tolerance: f64,
     ) -> Result<reify_ir::Mesh, reify_ir::TessError> {
         self.inner.tessellate(handle, tolerance)
-    }
-
-    fn ingest_mesh(
-        &mut self,
-        _mesh: &reify_ir::Mesh,
-    ) -> Result<reify_ir::GeometryHandle, reify_ir::GeometryError> {
-        *self.ingest_count.lock().unwrap() += 1;
-        let id = reify_ir::GeometryHandleId(self.next_ingest_id);
-        self.next_ingest_id += 1;
-        Ok(reify_ir::GeometryHandle { id, repr: None })
     }
 
     fn reset(&mut self) {
@@ -228,15 +217,14 @@ fn tessellate_handoff_warn_mode_warns_without_aborting() {
     .build();
 
     // ── (a) VIOLATION build: occt.tessellate returns a NaN-vertex mesh. ────
-    let ingest_count = Arc::new(Mutex::new(0usize));
+    let manifold_inner = MockGeometryKernel::new().with_mesh_ingest(1000);
+    let ingested = manifold_inner.ingested_handles_ref();
     let mut kernels: BTreeMap<String, Box<dyn reify_ir::GeometryKernel>> = BTreeMap::new();
     kernels.insert("occt".to_string(), Box::new(corrupt_tessellate_kernel()));
     kernels.insert(
         "manifold".to_string(),
         Box::new(CountingManifoldKernel {
-            inner: MockGeometryKernel::new(),
-            ingest_count: Arc::clone(&ingest_count),
-            next_ingest_id: 1000,
+            inner: manifold_inner,
         }),
     );
     let checker = MockConstraintChecker::new();
@@ -282,7 +270,7 @@ fn tessellate_handoff_warn_mode_warns_without_aborting() {
     );
 
     assert_eq!(
-        *ingest_count.lock().unwrap(),
+        ingested.lock().unwrap().len(),
         2,
         "Warn mode must not skip the ingest: manifold.ingest_mesh must still fire \
          once per union input (2) despite the per-input mesh-contract warning"
@@ -295,9 +283,7 @@ fn tessellate_handoff_warn_mode_warns_without_aborting() {
     valid_kernels.insert(
         "manifold".to_string(),
         Box::new(CountingManifoldKernel {
-            inner: MockGeometryKernel::new(),
-            ingest_count: Arc::new(Mutex::new(0usize)),
-            next_ingest_id: 2000,
+            inner: MockGeometryKernel::new().with_mesh_ingest(2000),
         }),
     );
     let valid_checker = MockConstraintChecker::new();
@@ -368,15 +354,14 @@ fn tessellate_handoff_enforce_mode_aborts_the_build() {
     .build();
 
     // ── (a) VIOLATION build: occt.tessellate returns a NaN-vertex mesh. ────
-    let ingest_count = Arc::new(Mutex::new(0usize));
+    let manifold_inner = MockGeometryKernel::new().with_mesh_ingest(3000);
+    let ingested = manifold_inner.ingested_handles_ref();
     let mut kernels: BTreeMap<String, Box<dyn reify_ir::GeometryKernel>> = BTreeMap::new();
     kernels.insert("occt".to_string(), Box::new(corrupt_tessellate_kernel()));
     kernels.insert(
         "manifold".to_string(),
         Box::new(CountingManifoldKernel {
-            inner: MockGeometryKernel::new(),
-            ingest_count: Arc::clone(&ingest_count),
-            next_ingest_id: 3000,
+            inner: manifold_inner,
         }),
     );
     let checker = MockConstraintChecker::new();
@@ -422,7 +407,7 @@ fn tessellate_handoff_enforce_mode_aborts_the_build() {
     );
 
     assert_eq!(
-        *ingest_count.lock().unwrap(),
+        ingested.lock().unwrap().len(),
         0,
         "Enforce must abort the conversion BEFORE the ingest: manifold.ingest_mesh \
          must never fire (contrast the warn-mode test, where the same build \
@@ -437,15 +422,14 @@ fn tessellate_handoff_enforce_mode_aborts_the_build() {
 
     // ── (b) VALID build under the SAME enforce mode: a closed, outward-wound
     //    tetrahedron must still build cleanly (no false positive). ──────────
-    let valid_ingest_count = Arc::new(Mutex::new(0usize));
+    let valid_manifold_inner = MockGeometryKernel::new().with_mesh_ingest(4000);
+    let valid_ingested = valid_manifold_inner.ingested_handles_ref();
     let mut valid_kernels: BTreeMap<String, Box<dyn reify_ir::GeometryKernel>> = BTreeMap::new();
     valid_kernels.insert("occt".to_string(), Box::new(valid_tessellate_kernel()));
     valid_kernels.insert(
         "manifold".to_string(),
         Box::new(CountingManifoldKernel {
-            inner: MockGeometryKernel::new(),
-            ingest_count: Arc::clone(&valid_ingest_count),
-            next_ingest_id: 4000,
+            inner: valid_manifold_inner,
         }),
     );
     let valid_checker = MockConstraintChecker::new();
@@ -472,7 +456,7 @@ fn tessellate_handoff_enforce_mode_aborts_the_build() {
          diagnostics: {valid_errors:?}"
     );
     assert_eq!(
-        *valid_ingest_count.lock().unwrap(),
+        valid_ingested.lock().unwrap().len(),
         2,
         "the valid build must reach the ingest normally under Enforce: \
          manifold.ingest_mesh fires once per union input (2)"

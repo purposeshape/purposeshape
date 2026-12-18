@@ -163,37 +163,6 @@ impl GeometryKernel for RecordingKernel {
         <Self as TopologyTessellation>::tessellate_with_topology(self, handle, tolerance)
     }
 
-    fn densify_grid_to_sampled(
-        &mut self,
-        handle: GeometryHandleId,
-    ) -> Result<SampledField, QueryError> {
-        <Self as Voxelization>::densify_grid_to_sampled(self, handle)
-    }
-
-    fn ingest_mesh(&mut self, mesh: &Mesh) -> Result<GeometryHandle, GeometryError> {
-        <Self as MeshIngest>::ingest_mesh(self, mesh)
-    }
-
-    fn ingest_mesh_at_resolution(
-        &mut self,
-        mesh: &Mesh,
-        resolution: VoxelResolution,
-    ) -> Result<GeometryHandle, GeometryError> {
-        <Self as Voxelization>::ingest_mesh_at_resolution(self, mesh, resolution)
-    }
-
-    fn register_mesh_handle(&mut self, mesh: &Mesh) -> Result<GeometryHandle, GeometryError> {
-        <Self as MeshIngest>::register_mesh_handle(self, mesh)
-    }
-
-    fn ingest_dense_sdf(
-        &mut self,
-        grid: &DenseSdfGrid,
-        opts: &ImplicitOptions,
-    ) -> Result<GeometryHandle, GeometryError> {
-        <Self as Voxelization>::ingest_dense_sdf(self, grid, opts)
-    }
-
     fn attribute_hook(&self) -> Option<&dyn KernelAttributeHook> {
         self.record("attribute_hook");
         Some(self)
@@ -201,38 +170,6 @@ impl GeometryKernel for RecordingKernel {
 
     fn measure_mesh_deviation(&self, handle: GeometryHandleId, mesh: &Mesh) -> Option<f64> {
         <Self as BRepProbe>::measure_mesh_deviation(self, handle, mesh)
-    }
-
-    fn volume_mesh(&self, handle: GeometryHandleId) -> Result<VolumeMesh, QueryError> {
-        <Self as VolumeMeshing>::volume_mesh(self, handle)
-    }
-
-    fn mesh_surface_to_volume(
-        &self,
-        surface: &Mesh,
-        element_order: ElementOrderTag,
-    ) -> Result<VolumeMesh, GeometryError> {
-        <Self as VolumeMeshing>::mesh_surface_to_volume(self, surface, element_order)
-    }
-
-    fn mesh_surface_to_volume_attributed(
-        &self,
-        surface: &Mesh,
-        element_order: ElementOrderTag,
-        face_anchors: &[(GeometryHandleId, [f64; 3])],
-        match_tolerance: f64,
-    ) -> Result<VolumeMesh, GeometryError> {
-        <Self as VolumeMeshing>::mesh_surface_to_volume_attributed(
-            self,
-            surface,
-            element_order,
-            face_anchors,
-            match_tolerance,
-        )
-    }
-
-    fn store_volume_mesh(&self, vm: VolumeMesh) -> Result<GeometryHandleId, GeometryError> {
-        <Self as VolumeMeshing>::store_volume_mesh(self, vm)
     }
 
     fn closest_point_on_shape(
@@ -245,19 +182,6 @@ impl GeometryKernel for RecordingKernel {
 
     fn vertex_point(&self, handle: GeometryHandleId) -> Result<[f64; 3], QueryError> {
         <Self as BRepProbe>::vertex_point(self, handle)
-    }
-
-    fn realize_mesh_from_voxel(
-        &self,
-        handle: GeometryHandleId,
-        iso_level: f64,
-        adaptive: bool,
-    ) -> Result<Mesh, GeometryError> {
-        <Self as VoxelSurfacing>::realize_mesh_from_voxel(self, handle, iso_level, adaptive)
-    }
-
-    fn surface_options_content_hash(&self, iso_level: f64, adaptive: bool) -> ContentHash {
-        <Self as VoxelSurfacing>::surface_options_content_hash(self, iso_level, adaptive)
     }
 
     fn topology_extraction(&mut self) -> Option<&mut dyn TopologyExtraction> {
@@ -625,19 +549,6 @@ fn call_every_method(k: &mut dyn GeometryKernel) -> Vec<(&'static str, String)> 
         indices: vec![],
         normals: None,
     };
-    let face_anchors = [(handle, [0.5, 0.5, 0.5])];
-    let volume = VolumeMesh {
-        vertices: vec![0.0; 6],
-        connectivity: VolumeConnectivity::Tet {
-            indices: vec![],
-            order: ElementOrderTag::P1,
-        },
-        normals: None,
-        boundary: None,
-    };
-    let grid = DenseSdfGrid::from_fn([2, 3, 4], [0.0; 3], 1e-3, |p| p[0])
-        .expect("a 2x3x4 grid of finite samples is valid");
-    let implicit_options = ImplicitOptions::new(1e-3, 2).expect("h = 1 mm, band 2 is valid");
     // Cancelled, so a forward that substitutes a fresh control answers differently.
     let control = OpControl::new();
     control.cancel.cancel();
@@ -680,26 +591,6 @@ fn call_every_method(k: &mut dyn GeometryKernel) -> Vec<(&'static str, String)> 
         format!("{:?}", k.tessellate_with_topology(handle, 0.1)),
     ));
     calls.push((
-        "densify_grid_to_sampled",
-        format!("{:?}", k.densify_grid_to_sampled(handle)),
-    ));
-    calls.push(("ingest_mesh", format!("{:?}", k.ingest_mesh(&mesh))));
-    calls.push((
-        "ingest_mesh_at_resolution",
-        format!(
-            "{:?}",
-            k.ingest_mesh_at_resolution(&mesh, VoxelResolution::MinFeature(1.0))
-        ),
-    ));
-    calls.push((
-        "register_mesh_handle",
-        format!("{:?}", k.register_mesh_handle(&mesh)),
-    ));
-    calls.push((
-        "ingest_dense_sdf",
-        format!("{:?}", k.ingest_dense_sdf(&grid, &implicit_options)),
-    ));
-    calls.push((
         "attribute_hook",
         format!("{:?}", k.attribute_hook().is_some()),
     ));
@@ -707,35 +598,11 @@ fn call_every_method(k: &mut dyn GeometryKernel) -> Vec<(&'static str, String)> 
         "measure_mesh_deviation",
         format!("{:?}", k.measure_mesh_deviation(handle, &mesh)),
     ));
-    calls.push(("volume_mesh", format!("{:?}", k.volume_mesh(handle))));
-    calls.push((
-        "mesh_surface_to_volume",
-        format!("{:?}", k.mesh_surface_to_volume(&mesh, ElementOrderTag::P2)),
-    ));
-    calls.push((
-        "mesh_surface_to_volume_attributed",
-        format!(
-            "{:?}",
-            k.mesh_surface_to_volume_attributed(&mesh, ElementOrderTag::P2, &face_anchors, 1e-3)
-        ),
-    ));
-    calls.push((
-        "store_volume_mesh",
-        format!("{:?}", k.store_volume_mesh(volume)),
-    ));
     calls.push((
         "closest_point_on_shape",
         format!("{:?}", k.closest_point_on_shape(handle, [1.0, 2.0, 3.0])),
     ));
     calls.push(("vertex_point", format!("{:?}", k.vertex_point(handle))));
-    calls.push((
-        "realize_mesh_from_voxel",
-        format!("{:?}", k.realize_mesh_from_voxel(handle, 0.25, true)),
-    ));
-    calls.push((
-        "surface_options_content_hash",
-        format!("{:?}", k.surface_options_content_hash(0.25, true)),
-    ));
     calls.push((
         "topology_extraction",
         format!("{:?}", k.topology_extraction().is_some()),
@@ -902,8 +769,7 @@ fn observing_kernel_forwards_every_method_to_inner_kernel() {
 #[test]
 fn observing_kernel_with_every_hook_set_forwards_every_method() {
     let hooks_fired: Arc<Mutex<Vec<(&'static str, String)>>> = Arc::default();
-    let (on_execute, on_export, on_tessellate, on_ingest_mesh) = (
-        hooks_fired.clone(),
+    let (on_execute, on_export, on_tessellate) = (
         hooks_fired.clone(),
         hooks_fired.clone(),
         hooks_fired.clone(),
@@ -927,12 +793,6 @@ fn observing_kernel_with_every_hook_set_forwards_every_method() {
                 .lock()
                 .unwrap()
                 .push(("on_tessellate", format!("{result:?}")));
-        })
-        .on_ingest_mesh(move |_, _, result| {
-            on_ingest_mesh
-                .lock()
-                .unwrap()
-                .push(("on_ingest_mesh", format!("{result:?}")));
         });
     let through_observing = call_every_method(&mut observing);
 
@@ -971,8 +831,6 @@ fn observing_kernel_with_every_hook_set_forwards_every_method() {
             ("on_export", "Ok(())".to_string()),
             ("on_export", "Ok(())".to_string()),
             ("on_tessellate", direct_answer("tessellate")),
-            ("on_ingest_mesh", direct_answer("ingest_mesh")),
-            ("on_ingest_mesh", direct_answer("ingest_mesh_at_resolution")),
         ],
         "each hook fires once per call of its family's flat methods, on the inner kernel's \
          result, and no other method fires a hook"

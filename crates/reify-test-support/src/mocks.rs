@@ -10,7 +10,7 @@ use reify_core::{ConstraintNodeId, ContentHash, Diagnostic, Type, ValueCellId};
 // import and that double carry the same gate.
 #[cfg(feature = "containment-doubles")]
 use reify_expr::ContainmentQuery;
-use reify_ir::{AutoParam, BRepKind, ConstraintChecker, ConstraintDiagnostics, ConstraintInput, ConstraintResult, ConstraintSolver, ExportError, ExportFormat, GeometryError, GeometryHandle, GeometryHandleId, GeometryKernel, GeometryOp, GeometryQuery, KernelAttributeHook, Mesh, OptimizedImpl, OptimizedImplInput, OptimizedImplOutput, QueryError, ResolutionProblem, Satisfaction, SolveResult, TessError, Value, ValueMap, VolumeMesh};
+use reify_ir::{AutoParam, BRepKind, ConstraintChecker, ConstraintDiagnostics, ConstraintInput, ConstraintResult, ConstraintSolver, ElementOrderTag, ExportError, ExportFormat, GeometryError, GeometryHandle, GeometryHandleId, GeometryKernel, GeometryOp, GeometryQuery, KernelAttributeHook, Mesh, OptimizedImpl, OptimizedImplInput, OptimizedImplOutput, QueryError, ResolutionProblem, Satisfaction, SolveResult, TessError, Value, ValueMap, VolumeMesh};
 
 mod handle_ledger;
 use handle_ledger::HandleLedger;
@@ -1063,10 +1063,16 @@ pub struct MockGeometryKernel {
     compound_calls: Arc<Mutex<Vec<Vec<GeometryHandleId>>>>,
     /// Optional canned [`VolumeMesh`] returned from the `volume_mesh(handle)`
     /// accessor (realization-read task γ). When `Some`, every `volume_mesh`
-    /// call returns a clone of it; when `None`, the mock inherits the trait
-    /// default-Err (drives the honest-degradation projection path). Mirrors
-    /// the configurable-output pattern of the query-result builders above.
+    /// call on a live handle returns a clone of it; when `None`, it fails
+    /// (drives the honest-degradation projection path). Mirrors the
+    /// configurable-output pattern of the query-result builders above.
     volume_mesh_output: Option<VolumeMesh>,
+    /// The id the next `ingest_mesh` / `register_mesh_handle` mints, set by
+    /// [`Self::with_mesh_ingest`]; `None` serves no [`reify_ir::MeshIngest`].
+    next_ingest_id: Option<u64>,
+    /// Every id mesh ingest minted, in call order, read via
+    /// [`Self::ingested_handles_ref`].
+    ingested_handles: Arc<Mutex<Vec<GeometryHandleId>>>,
     /// Optional canned [`Mesh`] returned from `tessellate(handle, tol)`, set by
     /// [`Self::with_tessellation_output`]; `None` keeps `minimal_valid_mesh(true)`.
     tessellation_output: Option<Mesh>,
@@ -1097,6 +1103,8 @@ impl MockGeometryKernel {
             split_results: HashMap::new(),
             compound_calls: Arc::new(Mutex::new(Vec::new())),
             volume_mesh_output: None,
+            next_ingest_id: None,
+            ingested_handles: Arc::new(Mutex::new(Vec::new())),
             tessellation_output: None,
             attribute_hook: None,
             reset_calls: Arc::new(Mutex::new(0)),
@@ -1180,10 +1188,21 @@ impl MockGeometryKernel {
 
     /// Configure the canned [`VolumeMesh`] returned from `volume_mesh(handle)`
     /// (realization-read task γ). Makes this mock a content-capable kernel for
-    /// the VolumeMesh projection arm; without it the mock inherits the trait
-    /// default-Err (the honest-degradation path).
+    /// the VolumeMesh projection arm; without it `volume_mesh` fails (the
+    /// honest-degradation path).
     pub fn with_volume_mesh_output(mut self, volume_mesh: VolumeMesh) -> Self {
         self.volume_mesh_output = Some(volume_mesh);
+        self
+    }
+
+    /// Serve [`reify_ir::MeshIngest`]: `ingest_mesh` and
+    /// `register_mesh_handle` each mint the next id from `first_id` upward,
+    /// from one shared counter, seed it as live and log it in
+    /// [`Self::ingested_handles_ref`]. The caller picks a `first_id` range
+    /// disjoint from the ids `execute` and `make_compound` mint (1 upward),
+    /// as the tests' 1000, 2000, … do.
+    pub fn with_mesh_ingest(mut self, first_id: u64) -> Self {
+        self.next_ingest_id = Some(first_id);
         self
     }
 
@@ -2030,6 +2049,14 @@ impl MockGeometryKernel {
         self.operations.clone()
     }
 
+    /// Shared handle to every id mesh ingest minted (see
+    /// [`Self::with_mesh_ingest`]), in call order; its length is the ingest
+    /// count. Clone it before the mock is boxed, as with
+    /// [`Self::operations_ref`].
+    pub fn ingested_handles_ref(&self) -> Arc<Mutex<Vec<GeometryHandleId>>> {
+        self.ingested_handles.clone()
+    }
+
     /// Shared handle to every `make_compound` input list, in call order, a
     /// failing call included. Clone it before the mock is boxed, as with
     /// [`Self::operations_ref`].
@@ -2255,49 +2282,6 @@ impl GeometryKernel for MockGeometryKernel {
             .unwrap_or_else(|| minimal_valid_mesh(true)))
     }
 
-    /// Realization-read VolumeMesh accessor (task γ): return a clone of the
-    /// canned output configured via [`Self::with_volume_mesh_output`], or the
-    /// trait default-Err when none was configured (so the same mock can drive
-    /// both the content arm and — left unconfigured — the degradation arm).
-    fn volume_mesh(&self, handle: GeometryHandleId) -> Result<VolumeMesh, QueryError> {
-        self.handles.check(handle)?;
-        match &self.volume_mesh_output {
-            Some(vm) => Ok(vm.clone()),
-            None => Err(QueryError::QueryFailed(format!(
-                "MockGeometryKernel: no volume_mesh output configured for {handle:?}"
-            ))),
-        }
-    }
-
-    /// Task 5001 (γ): override the trait default so this mock can act as a
-    /// Voxel→Mesh MarchingCubes source in conversion-executor tests. Succeeds
-    /// on any live handle with a minimal non-empty contract-valid mesh,
-    /// mirroring `tessellate`'s canned-mesh pattern above (the caller-supplied
-    /// `handle` need not name a real voxel grid — this is a test double, not
-    /// the real FFI kernel).
-    fn realize_mesh_from_voxel(
-        &self,
-        handle: GeometryHandleId,
-        _iso_level: f64,
-        _adaptive: bool,
-    ) -> Result<Mesh, GeometryError> {
-        self.handles.check(handle)?;
-        Ok(minimal_valid_mesh(false))
-    }
-
-    /// Task 5001 (γ): a non-trivial, field-derived `ContentHash` — distinct
-    /// per `(iso_level, adaptive)` pair and never equal to the `NO_OPTIONS`
-    /// sentinel (`ContentHash(0)`), thanks to the domain-tag seed. Mirrors
-    /// the wire-format shape of the real `MarchingCubesOptions::content_hash()`
-    /// (`reify-kernel-openvdb`) without naming that type — `reify-test-support`
-    /// cannot depend on `reify-kernel-openvdb` (dep-direction: kernel crates
-    /// depend on `reify-test-support`, not the reverse).
-    fn surface_options_content_hash(&self, iso_level: f64, adaptive: bool) -> ContentHash {
-        ContentHash::of_str("MockGeometryKernel::surface_options")
-            .combine(ContentHash::of(&iso_level.to_le_bytes()))
-            .combine(ContentHash::of(&[adaptive as u8]))
-    }
-
     fn attribute_hook(&self) -> Option<&dyn KernelAttributeHook> {
         self.attribute_hook.as_deref()
     }
@@ -2310,13 +2294,27 @@ impl GeometryKernel for MockGeometryKernel {
         Some(self)
     }
 
+    /// Served only once [`Self::with_mesh_ingest`] configures it.
+    fn mesh_ingest(&mut self) -> Option<&mut dyn reify_ir::MeshIngest> {
+        if self.next_ingest_id.is_some() {
+            Some(self)
+        } else {
+            None
+        }
+    }
+
+    fn voxel_surfacing(&self) -> Option<&dyn reify_ir::VoxelSurfacing> {
+        Some(self)
+    }
+
+    fn volume_meshing(&self) -> Option<&dyn reify_ir::VolumeMeshing> {
+        Some(self)
+    }
+
     reify_ir::no_kernel_capabilities!(
         op_history,
-        mesh_ingest,
         voxelization,
         shape_release,
-        voxel_surfacing,
-        volume_meshing,
         brep_probe,
         batch_query,
         optioned_export,
@@ -2367,6 +2365,106 @@ impl reify_ir::TopologyExtraction for MockGeometryKernel {
         handle: GeometryHandleId,
     ) -> Result<Vec<GeometryHandleId>, QueryError> {
         self.extract_sub_shapes(BRepKind::Vertex, handle, &self.extracted_vertices)
+    }
+}
+
+impl MockGeometryKernel {
+    /// One mesh-ingest call: mint the next ingest id, seed it as live and log
+    /// it, or refuse when [`Self::with_mesh_ingest`] did not configure ingest.
+    fn mint_ingested(&mut self) -> Result<GeometryHandle, GeometryError> {
+        let Some(next) = self.next_ingest_id.as_mut() else {
+            return Err(GeometryError::OperationFailed(
+                "MockGeometryKernel ingests no mesh unless with_mesh_ingest configures it".into(),
+            ));
+        };
+        let id = GeometryHandleId(*next);
+        *next += 1;
+        self.handles.seed([id]);
+        self.ingested_handles.lock().unwrap().push(id);
+        Ok(GeometryHandle { id, repr: None })
+    }
+}
+
+impl reify_ir::MeshIngest for MockGeometryKernel {
+    fn ingest_mesh(&mut self, _mesh: &Mesh) -> Result<GeometryHandle, GeometryError> {
+        self.mint_ingested()
+    }
+
+    fn register_mesh_handle(&mut self, _mesh: &Mesh) -> Result<GeometryHandle, GeometryError> {
+        self.mint_ingested()
+    }
+}
+
+impl reify_ir::VoxelSurfacing for MockGeometryKernel {
+    /// Task 5001 (γ): this mock acts as a Voxel→Mesh MarchingCubes source in
+    /// conversion-executor tests. Succeeds on any live handle with a minimal
+    /// non-empty contract-valid mesh, mirroring `tessellate`'s canned-mesh
+    /// pattern (the caller-supplied `handle` need not name a real voxel grid —
+    /// this is a test double, not the real FFI kernel).
+    fn realize_mesh_from_voxel(
+        &self,
+        handle: GeometryHandleId,
+        _iso_level: f64,
+        _adaptive: bool,
+    ) -> Result<Mesh, GeometryError> {
+        self.handles.check(handle)?;
+        Ok(minimal_valid_mesh(false))
+    }
+
+    /// Task 5001 (γ): a non-trivial, field-derived `ContentHash` — distinct
+    /// per `(iso_level, adaptive)` pair and never equal to the `NO_OPTIONS`
+    /// sentinel (`ContentHash(0)`), thanks to the domain-tag seed. Mirrors
+    /// the wire-format shape of the real `MarchingCubesOptions::content_hash()`
+    /// (`reify-kernel-openvdb`) without naming that type — `reify-test-support`
+    /// cannot depend on `reify-kernel-openvdb` (dep-direction: kernel crates
+    /// depend on `reify-test-support`, not the reverse).
+    fn surface_options_content_hash(&self, iso_level: f64, adaptive: bool) -> ContentHash {
+        ContentHash::of_str("MockGeometryKernel::surface_options")
+            .combine(ContentHash::of(&iso_level.to_le_bytes()))
+            .combine(ContentHash::of(&[adaptive as u8]))
+    }
+}
+
+impl reify_ir::VolumeMeshing for MockGeometryKernel {
+    /// Realization-read VolumeMesh accessor (task γ): on a live handle, a
+    /// clone of the canned output configured via
+    /// [`MockGeometryKernel::with_volume_mesh_output`], or an error when none
+    /// was configured (so the same mock can drive both the content arm and —
+    /// left unconfigured — the degradation arm).
+    fn volume_mesh(&self, handle: GeometryHandleId) -> Result<VolumeMesh, QueryError> {
+        self.handles.check(handle)?;
+        match &self.volume_mesh_output {
+            Some(vm) => Ok(vm.clone()),
+            None => Err(QueryError::QueryFailed(format!(
+                "MockGeometryKernel: no volume_mesh output configured for {handle:?}"
+            ))),
+        }
+    }
+
+    fn mesh_surface_to_volume(
+        &self,
+        _surface: &Mesh,
+        _element_order: ElementOrderTag,
+    ) -> Result<VolumeMesh, GeometryError> {
+        Err(GeometryError::OperationFailed(
+            "MockGeometryKernel does not produce volume meshes".into(),
+        ))
+    }
+
+    fn mesh_surface_to_volume_attributed(
+        &self,
+        _surface: &Mesh,
+        _element_order: ElementOrderTag,
+        _face_anchors: &[(GeometryHandleId, [f64; 3])],
+        _match_tolerance: f64,
+    ) -> Result<VolumeMesh, GeometryError> {
+        Err(reify_ir::unsupported_attributed_volume_meshing::<Self>())
+    }
+
+    fn store_volume_mesh(&self, _vm: VolumeMesh) -> Result<GeometryHandleId, GeometryError> {
+        Err(GeometryError::OperationFailed(
+            "MockGeometryKernel does not store volume meshes".into(),
+        ))
     }
 }
 

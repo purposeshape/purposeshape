@@ -8,7 +8,7 @@
 
 mod common;
 
-use reify_ir::GeometryKernel;
+use reify_ir::{GeometryKernel, MeshIngest};
 use reify_kernel_manifold::ManifoldKernel;
 
 /// Registered-producers anchor (mirrors `manifold_cross_kernel_real.rs:82-94`):
