@@ -4,20 +4,32 @@ test_skill_coverage_records.py — the gate that fails when code a
 formal-verification skill's check covers changes without the skill's coverage
 record being re-confirmed.
 
+The gate checks every record RECORD_GLOB finds, `.claude/skills/*/coverage.toml`:
+a skill's coverage record is gated by being there, with no list to add it to.
+A record anywhere else (nested under a skill, or above the skills) is not
+found. A tree where the glob finds no record at all fails, so a wrong root or
+glob cannot pass vacuously.
+
 A coverage record is a TOML file beside its skill: one [[file]] table per
 covered file, with `path` (repo-root-relative), `blob` (the file's
 `git hash-object` id when the check was last confirmed against it) and `what`
 (what of the file the check describes). The gate fails while any listed file's
 current id differs from its recorded one, and its report names the record, each
-drifted file and how to read the change.
+drifted file, how to read the change, and the SKILL.md beside the record. A
+record that is refused (missing, not TOML, or breaking an invariant) fails on
+its own, and the other records are still checked.
 
-CoveredCodeMatchesItsRecord is the gate: it checks every record in RECORDS
-against this checkout. RecordAgainstAFixtureTree drives the checker on private
-temp trees, so the gate is shown not to pass vacuously.
+Three classes, which the wrapper runs each as an assert of its own:
+- RecordAgainstAFixtureTree drives the checker of one record on private temp
+  trees, so the gate is shown not to pass vacuously;
+- GateOverAFixtureSkillsTree drives discovery and gate_failures on a temp tree
+  of skills, so a change is shown to fail each record that lists it, naming
+  its skill;
+- CoveredCodeMatchesItsRecord is the gate: every discovered record against
+  this checkout.
 
 WHAT RUNS THIS: run_all.sh discovers `test_*.sh` only, so the discovered member
-is the thin wrapper tests/infra/test_skill_coverage_records.sh, which
-runs each class here as an assert of its own.
+is the thin wrapper tests/infra/test_skill_coverage_records.sh.
 """
 
 import os
@@ -32,8 +44,8 @@ from typing import NoReturn
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
-# The gated coverage records, one per skill (#11504 adds two more).
-RECORDS = (REPO_ROOT / ".claude/skills/eval-core-store-validity/coverage.toml",)
+# Where a skill's coverage record lives; every record found here is gated.
+RECORD_GLOB = ".claude/skills/*/coverage.toml"
 
 
 # ── The checker ─────────────────────────────────────────────────────────────
@@ -186,23 +198,47 @@ def report(record_path: Path, drifts) -> str:
     return "\n".join(lines)
 
 
+def coverage_records(root: Path) -> tuple[Path, ...]:
+    """Every skill's coverage record under `root`, in path order."""
+    return tuple(sorted(root.glob(RECORD_GLOB)))
+
+
+def gate_failures(root: Path) -> tuple[str, ...]:
+    """One text per record under `root` that fails, in coverage_records order.
+
+    A refused record is its refusal; a record with drift is its report. A
+    tree with no record at all is one failure, since the gate would gate
+    nothing there.
+    """
+    records = coverage_records(root)
+    if not records:
+        return (
+            f"no coverage record matches {RECORD_GLOB} under {root}: "
+            "the gate then gates nothing",
+        )
+    failures = []
+    for record_path in records:
+        try:
+            record = load_record(record_path)
+        except RecordError as err:
+            failures.append(str(err))
+            continue
+        drifts = drifted(root, record)
+        if drifts:
+            failures.append(report(record_path, drifts))
+    return tuple(failures)
+
+
 # ── The gate ────────────────────────────────────────────────────────────────
 
 
 class CoveredCodeMatchesItsRecord(unittest.TestCase):
-    """Every listed file of every gated record is as the record confirmed it."""
+    """Every listed file of every skill's record is as the record confirmed it."""
 
     def test_every_listed_file_has_its_recorded_blob(self):
-        for record_path in RECORDS:
-            with self.subTest(record=_shown(record_path)):
-                try:
-                    record = load_record(record_path)
-                except RecordError as err:
-                    # A failure that is the refusal alone, with no chained traceback.
-                    raise self.failureException(str(err)) from None
-                drifts = drifted(REPO_ROOT, record)
-                if drifts:
-                    self.fail(report(record_path, drifts))
+        failures = gate_failures(REPO_ROOT)
+        if failures:
+            self.fail("\n\n".join(failures))
 
 
 # ── Fixture-tree tests ──────────────────────────────────────────────────────

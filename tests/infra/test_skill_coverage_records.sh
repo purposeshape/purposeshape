@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Gate: the code the eval-core store-validity check covers is as its coverage
-# record (.claude/skills/eval-core-store-validity/coverage.toml) confirmed it.
+# Gate: the code each skill's check covers is as that skill's coverage record
+# (every .claude/skills/*/coverage.toml) confirmed it.
 # The assertions live in the same-stem .py (stdlib unittest); run_all.sh
 # discovers only this wrapper, which runs each of its classes as one assert.
 
@@ -24,7 +24,7 @@ assert "the record checker refuses drift and bad records on fixture trees" \
 assert "the gate finds each skill's record and fails the records a change reaches, on fixture trees" \
     python3 "$SCRIPT_DIR/test_skill_coverage_records.py" GateOverAFixtureSkillsTree
 
-assert "every file .claude/skills/eval-core-store-validity/coverage.toml lists has its recorded blob" \
+assert "every file each .claude/skills/*/coverage.toml lists has its recorded blob" \
     python3 "$SCRIPT_DIR/test_skill_coverage_records.py" CoveredCodeMatchesItsRecord
 
 test_summary
