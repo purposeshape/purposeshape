@@ -1,6 +1,6 @@
 ---
 name: eval-core-released-once
-description: "Check a change to how the new evaluation core (crates/reify-eval-core) holds, releases and hands on what a result keeps inside a resource, against its promise that what is held is released once, on its resource's thread, after its last holder lets go, and is never used after. Use when a change touches src/held.rs, resource.rs, reach.rs, section.rs, job.rs, past_core.rs, trim.rs, serve/section.rs, the removal of results in store.rs (remove_results, let_go_upward, selected, clear), or drain, trim, prune, hand_over, deliver_one, take_in, waiting_on, release, end, into_store, selected_store, add_resource or the Drop of executor.rs, Task::begin_section, waits_on, resume, abandon or discard of task.rs, Reruns::deliver of rerun.rs, the field order of Executor, or tests/eval_core/released_once/, held_record.rs or the toy kernel in toy.rs; when that test or a 'T10' breach in the snapshot-function walk or the random-sequence test fails; or when asked whether the core can leak a kernel's shapes over a long session, release one twice or on the wrong thread, use one after its release or outside its reach, or give a section's product to a run that did not start it. NOT for: which answers a host is told (use eval-core-snapshot-function), where a stored result is found (use eval-core-store-validity), which bodies run (use eval-core-no-extra-work), the order of trimming or a store budget's arithmetic (tests/eval_core/store_budget.rs), release inside a real geometry kernel, the old engine (crates/reify-eval), or the instance layer."
+description: "Check a change to how the new evaluation core (crates/reify-eval-core) holds, releases and hands on what a result keeps inside a resource, against its promise that what is held is released once, on its resource's thread, after its last holder lets go, and is never used after. Use when a change touches a file listed in its coverage record (coverage.toml beside this skill: the holding, release, resource, reach and section code of crates/reify-eval-core/src, what of the executor, tasks, store, trimming and indexes lets a holder go or hands a section's product on, and the toy kernel, the record and the closing sequences of the test bed; tests/infra/test_skill_coverage_records.sh fails until the record is re-confirmed) or tests/eval_core/released_once/; when that test or a 'T10' breach in the snapshot-function walk or the random-sequence test fails; or when asked whether the core can leak a kernel's shapes over a long session, release one twice or on the wrong thread, use one after its release or outside its reach, or give a section's product to a run that did not start it. NOT for: which answers a host is told (use eval-core-snapshot-function), where a stored result is found (use eval-core-store-validity), which bodies run (use eval-core-no-extra-work), the order of trimming or a store budget's arithmetic (tests/eval_core/store_budget.rs), release inside a real geometry kernel, the old engine (crates/reify-eval), or the instance layer."
 ---
 
 # What is held is released once, where it must be, and never used after (the evaluation core)
@@ -15,7 +15,7 @@ The check is a bounded exhaustive enumeration on the real crate through its publ
 
 **What it cannot enumerate: thread timing.** A release runs on its resource's thread when that thread gets to it. The walk plays every order of the host's calls, not every interleaving of the host's thread with a resource's. So the check asserts what must hold at every instant after every step, and what must hold once `Core::drain` or a core's drop has returned or the record shows a thing happened; it asserts on no clock. Whether the core may carry a `cfg(loom)` switch so that those interleavings can be walked is a question put to Leo on gate task #10948 and not ruled. The order in which finished sections of two resources are delivered waits on the same task.
 
-**Shared files.** `executor.rs`, `task.rs`, `store.rs`, `trim.rs`, `index.rs`, `requests.rs` and `intermediate.rs` are also in the coverage records of one or more of the skills `eval-core-snapshot-function`, `eval-core-no-extra-work`, `eval-core-store-validity` and `eval-core-trial-truth`. For a change to one of them, follow each skill whose record names what you changed.
+**Shared files.** A file can be in the coverage records of several skills (`.claude/skills/*/coverage.toml`), and the gate names every record that lists a changed file. For a change to one, follow each skill the gate names.
 
 ## What the contract says, and what the check adds
 
@@ -175,33 +175,24 @@ Until then:
 
 ## Coverage record
 
-Last confirmed on 2026-12-17 against the crate source of main `6c50faea7f`, whose last commit to change `crates/reify-eval-core/src/` is #10574's "amend: rustfmt this pass's own new hunks (#10574 review 1, 2, 3)" (`8b442d2856`). Every walk passed with its required counts above zero, in a run of the check alone and in a run of the whole `eval_core` binary (1,156 passed, 0 failed, 84 ignored), and each variant under "Shown to fail" was applied to that source. The check and this skill land with the merge of `task/t10-released-once-check`, which changes no file under `crates/reify-eval-core/src/`.
+The files the check describes, source and test bed, each with its blob id and what of it the check reads, are in `coverage.toml` beside this file, the one home of that list. `tests/infra/test_skill_coverage_records.sh`, a merge-gate member, fails while any listed file's `git hash-object` differs from its recorded blob, naming the file, how to read its change, and this skill. The last re-confirmation is the last commit that changed the record, `git log -1 --format='%h %ad %s' --date=short -- .claude/skills/eval-core-released-once/coverage.toml`, whose message carries the evidence; that commit is the sync commit `/maintain-formal-verification-skill` asks for. Confirmations made before the record took this form are in this file's history (`git log -p -- .claude/skills/eval-core-released-once/SKILL.md`).
 
-The check describes these, in `crates/reify-eval-core/src/`:
+### Re-confirming the record
 
-| File | What |
-|---|---|
-| `held.rs` | `Held::new`, its `Deref` (the reach check on every read) and `Drop` (the release is sent once); `ReleaseHome::send` (the count is the maker core's; the count before the send); `ThingsMade` |
-| `resource.rs` | `Resources::add` and `start` (the thread and the count a section's things go home to), `mark_dead`, `pending_releases`, `acknowledge_release`; `serve` (a section, a release, a stop; a dead resource drops both unrun and still reports; the thread serves past its core until all it made is released); `Drop for Resources` (stop, wait, untaken reports, `join_unless_held`) |
-| `reach.rs` | `ResourceMark::serve_here`, `refuse_unreached` (only a resource of the thing's type, only by reach) |
-| `section.rs`, `job.rs` | `Section::hold`, `progress`, `emit`; `Job`, `Report` |
-| `serve/section.rs` | `InFlight::start`, `arrived`, `deliver`, `starter`, `running` |
-| `executor.rs` | `drain`, `wait`, `deliver_one`, `hand_over` (a product goes to a waiting re-run, then only to a task that waits on that section), `take_in` and `waiting_on` (a note or a partial reaches only the run that waits on its section), `trim`, `prune`, `end` and `drop_work_not_awaited` as far as they let a holder go, `take_events`, `into_store`, `selected_store`; that `resources` is the last field of `Executor`, so every other holder is dropped before the resources are stopped |
-| `task.rs` | `begin_section`, `waits_on`, `resume`, `abandon`, `discard`, `take_poll` |
-| `rerun.rs` | `Reruns::deliver`, as far as a re-run is given no other run's product |
-| `trim.rs`, `store.rs` | `trim::unkept` and `is_kept` (what keeps a result from `Core::trim`), `Store::remove_results`, `selected`, `clear` |
-| `index.rs`, `intermediate.rs`, `requests.rs` | `Indexes::prune` and `Index::unkeep` (a settled entry survives the end of its request until its index is pruned), `Intermediates::forget`; that `Request` has no `Drop` |
+For a task that edits a listed file:
 
-The check also reads these of the test bed, and a change to one changes what the check judges: `tests/eval_core/held_record.rs`; in `tests/eval_core/toy.rs` the kernel's notes, `HeldBox`, `World::record`, `Watch::home`, the gates (`gated_in`, `gated_after_progress_in`, `pass_gate`), `ungated_holding_releases_in`, `ToyKernel::die` and `Dies`; `tests/eval_core/logged.rs` (`Run`, `Counting`); `tests/eval_core/trim_kinds.rs` (`Refers`); `tests/eval_core/every_order.rs`; and, for the rules judged inside the other two walks, `snapshot_function/released.rs` with `Driver::record` and `let_go_and_drop`, and `sequences/released.rs` with `Session::released_once` and `trimmed_bare`.
+1. Commit your code change first, so that a scratch variant can be dropped with `git checkout -- <file>`.
+2. Run the gate, `bash tests/infra/test_skill_coverage_records.sh`, to list the drifted files and the command that shows each one's diff.
+3. Run the three commands under "Run it": `released_once::` under its time limit, the snapshot-function walk (`snapshot_function`) and the random-sequence test (`sequences::g0`). See every walk pass with each count it requires above zero (a walk fails itself on a zero count), and no "T10" breach in the other two.
+4. Read each file's diff against its `what`. Re-point the entry where covered code moved, was renamed or was split, and add an entry for a new file the covered code now lives in. A test-bed entry is re-confirmed the same way, by reading what changed in what the check reads of it; "When a change is intended" still governs a change to `toy.rs` or `held_record.rs`.
+5. For each rule whose code changed, re-apply its broken copies from "Shown to fail" as scratch changes, run `released_once::` under a limit, see each fail as its row says, and drop the change. For a new holder, a new host call that lets a holder go, or a rule that must change, do as "When a change is intended" says.
+6. Update the `what` of anything that changed. An edit that touches nothing a `what` names still needs step 3 and the reading stated.
+7. Set each blob to the id the gate reports, in the same change.
+8. Put the evidence in that commit's message: each command's `test result` line and per-walk lines, each variant applied and what caught it, and what the reading found.
 
-To see whether the covered code moved since the record was confirmed:
+Updating the ids without doing this defeats the gate. A reviewer should ask for that evidence in the commit message and treat its absence as a reason to request changes. Two tasks that edit the same listed file conflict on its blob, and the later one re-confirms on the merged tree. A change to the record alone lands through the merge queue on a task branch, since the gate runs in the merge tier.
 
-```
-git diff --stat "$(git log -1 --format=%H --grep='^Merge task/t10-released-once-check into main' main)" -- crates/reify-eval-core/src/{held,resource,reach,section,job,executor,task,rerun,trim,store,index,intermediate,requests}.rs crates/reify-eval-core/src/serve/section.rs
-git diff --stat "$(git log -1 --format=%H --grep='^Merge task/t10-released-once-check into main' main)" -- crates/reify-eval-core/tests/eval_core/{held_record,toy,logged,trim_kinds,every_order}.rs crates/reify-eval-core/tests/eval_core/snapshot_function/{released,driver}.rs crates/reify-eval-core/tests/eval_core/sequences/{released,session}.rs
-```
-
-Until that merge is on main, the probe inside each command prints nothing and `git diff` fails on an empty revision: compare with main `6c50faea7f` then. If either command prints a file, read the diff against this record before trusting a pass. Move the record forward only after you have confirmed, at the new commit, that the walks still reach the code that changed: the check passes, each walk's required counts are above zero, and for a change to a rule the variant for that rule under "Shown to fail" still fails. Use `/maintain-formal-verification-skill` to do that as a pass of its own (a user-level skill under `~/.claude/skills/`, not one of this repository's).
+**What the gate does not do.** It shows drift, not that the confirmation was done. It does not run the check or re-apply the variants, which would cost a rebuild and, for the check alone, about 100 CPU-seconds and 2 to 4.5 minutes of wall time at load on every merge that touches the core; every task on these files grows by this step, and that is the intended cost. At task tier the gate is selected only when the record or the gate itself changes; selecting it for an edit to a listed file is #11079.
 
 ## Shown to fail
 

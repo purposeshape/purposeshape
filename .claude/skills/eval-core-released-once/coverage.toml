@@ -129,7 +129,7 @@ the kernel's notes, `HeldBox`, `World::record`, `Watch::home`, the gates
 
 [[file]]
 path = 'crates/reify-eval-core/tests/eval_core/logged.rs'
-blob = 'f706ebbf6d54705ddf5d2dd51b6bd68bf8a79638'
+blob = 'fb77a0aabdbb8b99798515157c00519ee6b8de3a'
 what = '''
 `Run`, `Counting`: the bookkeeping family's log of each run's life, numbered
 from its first poll, with how it ended'''
@@ -157,7 +157,7 @@ core's drop has returned'''
 
 [[file]]
 path = 'crates/reify-eval-core/tests/eval_core/snapshot_function/driver.rs'
-blob = '1d286942a04fed0039fe263037e313593fc59e3b'
+blob = '64f19bd739420c3072c314e2db0a00cf66770d44'
 what = '''
 `Driver::record` and `let_go_and_drop`: the snapshot-function walk's reading of
 the record, and its closing sequence, in which the host lets go of everything
@@ -172,7 +172,7 @@ world after every host event and at the end'''
 
 [[file]]
 path = 'crates/reify-eval-core/tests/eval_core/sequences/session.rs'
-blob = '7c6ab0024136dad5caceee6bbd782c6e53408d51'
+blob = '46af80f60b94505ac794f836df02f0348331fdc9'
 what = '''
 `Session::released_once` and `trimmed_bare`: where the random-sequence test
 judges the rules of T10 after each host event, and its closing sequence'''
