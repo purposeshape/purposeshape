@@ -7,6 +7,7 @@ function makeTool(overrides?: Partial<ToolCallInfo>): ToolCallInfo {
   return {
     id: 'tc-1',
     toolName: 'reify_get_parameters',
+    toolServer: 'reify-debug',
     toolInput: { entity: 'box1' },
     status: 'pending',
     ...overrides,
@@ -95,6 +96,27 @@ describe('ToolCallCard', () => {
     const card = screen.getByTestId('tool-call-card');
     const icon = card.querySelector('[data-tool-type="write"]');
     expect(icon).toBeTruthy();
+  });
+
+  it('gives a reify_* name served by no MCP server none of the reify-debug rendering', () => {
+    render(() => (
+      <ToolCallCard
+        toolCall={makeTool({
+          toolName: 'reify_update_source',
+          toolServer: null,
+          status: 'complete',
+          toolInput: { content: 'old source' },
+          result: 'new source',
+        })}
+      />
+    ));
+    const card = screen.getByTestId('tool-call-card');
+    expect(screen.queryByText(/View diff/i)).toBeNull();
+    expect(card.querySelector('[data-tool-type="write"]')).toBeNull();
+    expect(card.querySelector('[data-tool-type="other"]')).toBeTruthy();
+    fireEvent.click(card.querySelector('[role="button"]')!);
+    expect(screen.queryByTestId('diff-view')).toBeNull();
+    expect(screen.getByTestId('tool-call-details')).toBeTruthy();
   });
 
   describe('diff view for source updates', () => {
