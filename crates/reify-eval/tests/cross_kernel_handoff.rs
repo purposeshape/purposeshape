@@ -260,12 +260,13 @@ fn my_design_union_module(module_name: &str) -> CompiledModule {
         .build()
 }
 
-/// Shared call counters the two counting kernels bump, read back after a build.
+/// Shared call counters the two counting kernels bump, plus the log of handles
+/// manifold's mesh ingest minted, read back after a build.
 struct KernelCallCounts {
     tessellate: Arc<Mutex<usize>>,
     /// Every handle manifold's mesh ingest minted; its length is the ingest
     /// count.
-    ingest: Arc<Mutex<Vec<reify_ir::GeometryHandleId>>>,
+    ingested: Arc<Mutex<Vec<reify_ir::GeometryHandleId>>>,
     union: Arc<Mutex<usize>>,
 }
 
@@ -283,7 +284,7 @@ fn occt_manifold_engine() -> (Engine, KernelCallCounts) {
     let manifold_inner = MockGeometryKernel::new().with_mesh_ingest(1000);
     let counts = KernelCallCounts {
         tessellate: Arc::new(Mutex::new(0)),
-        ingest: manifold_inner.ingested_handles_ref(),
+        ingested: manifold_inner.ingested_handles_ref(),
         union: Arc::new(Mutex::new(0)),
     };
 
@@ -391,7 +392,7 @@ fn build_stl_routes_cross_kernel_union_to_manifold_and_caches() {
     let (mut engine, counts) = occt_manifold_engine();
     let KernelCallCounts {
         tessellate: tess_count,
-        ingest: ingest_count,
+        ingested,
         union: union_count,
     } = counts;
 
@@ -425,7 +426,7 @@ fn build_stl_routes_cross_kernel_union_to_manifold_and_caches() {
     );
     // (b) manifold.ingest_mesh fires once per converted input = 2.
     assert_eq!(
-        ingest_count.lock().unwrap().len(),
+        ingested.lock().unwrap().len(),
         2,
         "manifold.ingest_mesh must be called once per converted input (2)"
     );
@@ -499,7 +500,7 @@ fn build_stl_routes_cross_kernel_union_to_manifold_and_caches() {
         "occt.tessellate must be UNCHANGED on the cache-served second build (still 2)"
     );
     assert_eq!(
-        ingest_count.lock().unwrap().len(),
+        ingested.lock().unwrap().len(),
         2,
         "manifold.ingest_mesh must be UNCHANGED on the cache-served second build (still 2)"
     );

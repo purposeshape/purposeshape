@@ -218,7 +218,7 @@ fn tessellate_handoff_warn_mode_warns_without_aborting() {
 
     // ── (a) VIOLATION build: occt.tessellate returns a NaN-vertex mesh. ────
     let manifold_inner = MockGeometryKernel::new().with_mesh_ingest(1000);
-    let ingest_count = manifold_inner.ingested_handles_ref();
+    let ingested = manifold_inner.ingested_handles_ref();
     let mut kernels: BTreeMap<String, Box<dyn reify_ir::GeometryKernel>> = BTreeMap::new();
     kernels.insert("occt".to_string(), Box::new(corrupt_tessellate_kernel()));
     kernels.insert(
@@ -270,7 +270,7 @@ fn tessellate_handoff_warn_mode_warns_without_aborting() {
     );
 
     assert_eq!(
-        ingest_count.lock().unwrap().len(),
+        ingested.lock().unwrap().len(),
         2,
         "Warn mode must not skip the ingest: manifold.ingest_mesh must still fire \
          once per union input (2) despite the per-input mesh-contract warning"
@@ -355,7 +355,7 @@ fn tessellate_handoff_enforce_mode_aborts_the_build() {
 
     // ── (a) VIOLATION build: occt.tessellate returns a NaN-vertex mesh. ────
     let manifold_inner = MockGeometryKernel::new().with_mesh_ingest(3000);
-    let ingest_count = manifold_inner.ingested_handles_ref();
+    let ingested = manifold_inner.ingested_handles_ref();
     let mut kernels: BTreeMap<String, Box<dyn reify_ir::GeometryKernel>> = BTreeMap::new();
     kernels.insert("occt".to_string(), Box::new(corrupt_tessellate_kernel()));
     kernels.insert(
@@ -407,7 +407,7 @@ fn tessellate_handoff_enforce_mode_aborts_the_build() {
     );
 
     assert_eq!(
-        ingest_count.lock().unwrap().len(),
+        ingested.lock().unwrap().len(),
         0,
         "Enforce must abort the conversion BEFORE the ingest: manifold.ingest_mesh \
          must never fire (contrast the warn-mode test, where the same build \
@@ -423,7 +423,7 @@ fn tessellate_handoff_enforce_mode_aborts_the_build() {
     // ── (b) VALID build under the SAME enforce mode: a closed, outward-wound
     //    tetrahedron must still build cleanly (no false positive). ──────────
     let valid_manifold_inner = MockGeometryKernel::new().with_mesh_ingest(4000);
-    let valid_ingest_count = valid_manifold_inner.ingested_handles_ref();
+    let valid_ingested = valid_manifold_inner.ingested_handles_ref();
     let mut valid_kernels: BTreeMap<String, Box<dyn reify_ir::GeometryKernel>> = BTreeMap::new();
     valid_kernels.insert("occt".to_string(), Box::new(valid_tessellate_kernel()));
     valid_kernels.insert(
@@ -456,7 +456,7 @@ fn tessellate_handoff_enforce_mode_aborts_the_build() {
          diagnostics: {valid_errors:?}"
     );
     assert_eq!(
-        valid_ingest_count.lock().unwrap().len(),
+        valid_ingested.lock().unwrap().len(),
         2,
         "the valid build must reach the ingest normally under Enforce: \
          manifold.ingest_mesh fires once per union input (2)"
