@@ -420,8 +420,10 @@ describe('reify.grammar snippets — collection literals and indexing', () => {
     expect(countErrorNodes('structure def F { let x = [[1], [2]] }')).toBe(0);
   });
 
-  // Corpus-attested (examples/assembly_rollup.ri): a list literal is a primary
-  // expression, so `.sum` must still reach it through MemberAccess.
+  // Corpus-attested (examples/bom_lifecycle.ri:
+  // `let total_cost : Money = [self.bolts.line_cost, self.plate.line_cost].sum`):
+  // a list literal is a primary expression, so `.sum` must still reach it
+  // through MemberAccess.
   it('parses a member access on a list literal `[a.b, c.d].sum`', () => {
     expect(
       countErrorNodes('structure def F { let total = [self.a.cost, self.b.cost].sum }'),
@@ -558,9 +560,10 @@ describe('reify.grammar snippets — keyword logical operators', () => {
  * contain `..` and 19 a prefix range.
  *
  * Every shape below is attested in a committed fixture: the joint-limit form
- * in examples/kinematic/counter_mass_balance.ri:18, the exclusive form in
- * examples/integration_full_v01.ri:157, and all four prefix forms in
- * examples/single_sided_range.ri:17-26.
+ * `prismatic(dir(1, 0, 0), 0mm .. 500mm)` in
+ * examples/kinematic/counter_mass_balance.ri, the exclusive form `0..<5` in
+ * examples/integration_full_v01.ri, and all four prefix forms (`>2mm`,
+ * `>=2mm`, `<100mm`, `<=100mm`) in examples/single_sided_range.ri.
  */
 describe('reify.grammar snippets — range expressions', () => {
   it('parses a two-sided range `0rad .. 6.28rad`', () => {
@@ -737,12 +740,13 @@ describe('reify.grammar snippets — sub declaration forms', () => {
     expect(countErrorNodes('structure def F { sub c : C }')).toBe(0);
   });
 
-  // Corpus-attested: examples/auto_binding_sites.ri:59.
+  // Corpus-attested: examples/auto_binding_sites.ri
+  // (`sub b : Bearing { bore = auto }`).
   it('parses a specialization with a body `sub b : Bearing { bore = auto }`', () => {
     expect(countErrorNodes('structure def F { sub b : Bearing { bore = auto } }')).toBe(0);
   });
 
-  // Corpus-attested: examples/objective_inheritance.ri:26 (`sub c : C {}`).
+  // Corpus-attested: examples/objective_inheritance.ri (`sub c : C {}`).
   it('parses a specialization with an empty body `sub c : C {}`', () => {
     expect(countErrorNodes('structure def F { sub c : C {} }')).toBe(0);
   });
@@ -823,7 +827,7 @@ describe('reify.grammar snippets — sub declaration forms', () => {
  *                                             — grammar.js:1505-1507
  *
  * Both readings are attested in committed code: `7850kg/m^3` (22 files) is the
- * unit form, and `(5mm ^ 2) / (1mm ^ 2)` (examples/unit_expressions.ri:23) is
+ * unit form, and `(5mm ^ 2) / (1mm ^ 2)` (examples/unit_expressions.ri) is
  * the spaced value-level form. 32 failing files use a unit `^` or `/`, and
  * `let steel_density = 7850kg/m^3` currently mis-parses as
  * `QuantityLiteral ArithOp Identifier ⚠ ⚠ Number`.
@@ -859,7 +863,7 @@ describe('reify.grammar snippets — unit expressions and exponent', () => {
     expect(countErrorNodes('structure def F { let mu = 0.001kg/m/s }')).toBe(0);
   });
 
-  // Corpus-attested: examples/surface_finish_cost.ri:85 (`50USD/m^2`).
+  // Corpus-attested: examples/surface_finish_cost.ri (`50USD/m^2`).
   it('parses a currency rate unit `50USD/m^2`', () => {
     expect(countErrorNodes('structure def F { let r = 50USD/m^2 }')).toBe(0);
   });
@@ -880,7 +884,7 @@ describe('reify.grammar snippets — unit expressions and exponent', () => {
     expect(countErrorNodes('structure def F { let x = 2 ^ 3 }')).toBe(0);
   });
 
-  // Corpus-attested: examples/unit_expressions.ri:23 —
+  // Corpus-attested: examples/unit_expressions.ri —
   // `param stress_sq : Real = (5mm ^ 2) / (1mm ^ 2)`. This is the exact shape
   // that proves the spaced reading is a real language form and not a
   // convenience invented for this test.
@@ -978,7 +982,7 @@ describe('reify.grammar snippets — unit expressions and exponent', () => {
  *      both in `_member` explicitly (`type X = Concrete` so a conformer can
  *      satisfy a trait's associated type; `fn f(self) -> T { … }` so it can
  *      override a default-providing associated fn), and
- *      examples/trait_assoc_type_material.ri:15 is a committed conformer that
+ *      examples/trait_assoc_type_material.ri's `type Material = Steel` is a\n *      committed conformer that
  *      needs it. Trait-body-only would leave those files failing.
  */
 describe('reify.grammar snippets — trait and fn declarations', () => {
@@ -987,12 +991,12 @@ describe('reify.grammar snippets — trait and fn declarations', () => {
     expect(countErrorNodes('trait Bolt {}')).toBe(0);
   });
 
-  // Corpus-attested: examples/m5_combined_all.ri:4, examples/m9_integration.ri:56.
+  // Corpus-attested: `trait Measurable {` in examples/m5_combined_all.ri and\n  // examples/m9_integration.ri.
   it('parses a member-bearing trait `trait Measurable { param mass : Mass }`', () => {
     expect(countErrorNodes('trait Measurable { param mass : Mass }')).toBe(0);
   });
 
-  // Corpus-attested: examples/m9_trait_conformance.ri:14 — a trait body carries
+  // Corpus-attested: the `trait Measurable` declaration in\n  // examples/m9_trait_conformance.ri — a trait body carries
   // the same member forms a structure body does.
   it('parses a trait body with param, let and constraint members', () => {
     expect(
@@ -1005,7 +1009,7 @@ describe('reify.grammar snippets — trait and fn declarations', () => {
     expect(countErrorNodes('trait Seal : Costed { }')).toBe(0);
   });
 
-  // Corpus-attested: examples/m9_trait_conformance.ri:53
+  // Corpus-attested: examples/m9_trait_conformance.ri
   // (`trait Physical : Measurable + Weighable {`).
   it('parses a multi-bound refinement `: Measurable + Weighable`', () => {
     expect(countErrorNodes('trait Physical : Measurable + Weighable { }')).toBe(0);
@@ -1021,12 +1025,12 @@ describe('reify.grammar snippets — trait and fn declarations', () => {
     expect(countErrorNodes('pub trait Seal { }')).toBe(0);
   });
 
-  // Corpus-attested: examples/trait_assoc_type_material.ri:12 (`type Material`).
+  // Corpus-attested: examples/trait_assoc_type_material.ri (`type Material`).
   it('parses a required associated type `trait T { type Item }`', () => {
     expect(countErrorNodes('trait T { type Item }')).toBe(0);
   });
 
-  // Corpus-attested: examples/trait_assoc_type_material.ri:15
+  // Corpus-attested: examples/trait_assoc_type_material.ri
   // (`type Material = Steel`), which sits in a STRUCTURE body — see the note
   // above on why `_member` admits it too.
   it('parses a defaulted associated type `trait T { type Item = Length }`', () => {
@@ -1046,7 +1050,7 @@ describe('reify.grammar snippets — trait and fn declarations', () => {
     expect(countErrorNodes('trait T { fn area() -> Area }')).toBe(0);
   });
 
-  // Corpus-attested: examples/trait_assoc_fn_cylinder.ri:43
+  // Corpus-attested: examples/trait_assoc_fn_cylinder.ri
   // (`fn lateral_area(self) -> Scalar<Area> { … }`) — the `self` receiver arm
   // of grammar.js:217-231.
   it('parses a `self` receiver `trait T { fn scale(self, k : Real) -> Length }`', () => {
@@ -1059,17 +1063,17 @@ describe('reify.grammar snippets — trait and fn declarations', () => {
     ).toBe(0);
   });
 
-  // Corpus-attested: examples/generics/container.ri:7 — verbatim.
+  // Corpus-attested: examples/generics/container.ri — verbatim.
   it('parses the top-level `fn single<T>(x: T) -> List<T> { [x] }`', () => {
     expect(countErrorNodes('fn single<T>(x: T) -> List<T> { [x] }')).toBe(0);
   });
 
-  // Corpus-attested: examples/m5_user_function.ri:1 (`fn area(w: Real, h: Real) -> Real { w * h }`).
+  // Corpus-attested: examples/m5_user_function.ri (`fn area(w: Real, h: Real) -> Real { w * h }`).
   it('parses a two-parameter top-level fn', () => {
     expect(countErrorNodes('fn area(w: Real, h: Real) -> Real { w * h }')).toBe(0);
   });
 
-  // Corpus-attested: examples/generics/dim_param.ri:15
+  // Corpus-attested: examples/generics/dim_param.ri
   // (`fn scale_q<Q: Dimension>(x: Scalar<Q>, k: Real) -> Scalar<Q> { x * k }`).
   it('parses a bounded type parameter on a fn header', () => {
     expect(
@@ -1175,12 +1179,12 @@ describe('reify.grammar snippets — trait and fn declarations', () => {
  * attested nowhere in it.
  */
 describe('reify.grammar snippets — lambdas and @ selectors', () => {
-  // Corpus-attested: examples/fields/compose.ri:19 (`|x| 2.0 * x`).
+  // Corpus-attested: examples/fields/compose.ri (`|x| 2.0 * x`).
   it('parses a single-parameter lambda `|x| x * 2`', () => {
     expect(countErrorNodes('structure def F { let f = |x| x * 2 }')).toBe(0);
   });
 
-  // Corpus-attested: examples/option_map_or.ri:30
+  // Corpus-attested: examples/option_map_or.ri
   // (`map_or(some(5mm), 0mm, |x: Length| x * 2.0)`).
   it('parses a typed lambda parameter `|x : Real| x * 2`', () => {
     expect(countErrorNodes('structure def F { let f = |x : Real| x * 2 }')).toBe(0);
@@ -1251,19 +1255,19 @@ describe('reify.grammar snippets — lambdas and @ selectors', () => {
     expect(names).toContain('BinaryExpression');
   });
 
-  // Corpus-attested verbatim: examples/fields/fn_field.ri:14.
+  // Corpus-attested verbatim: examples/fields/fn_field.ri\n  // (`let doubled_at_3 = sample(fn_field(|p| 2.0 * p), 3.0)`).
   it('parses a lambda as a call argument `sample(fn_field(|p| 2.0 * p), 3.0)`', () => {
     expect(countErrorNodes('structure def F { let d = sample(fn_field(|p| 2.0 * p), 3.0) }')).toBe(
       0,
     );
   });
 
-  // Corpus-attested: examples/generate_bolt_circle.ri:16,28.
+  // Corpus-attested: examples/generate_bolt_circle.ri\n  // (`generate(bolt_count, |i|` and `generate(0, |i| i)`).
   it('parses a lambda in the trailing argument position `generate(n, |i| i * 2mm)`', () => {
     expect(countErrorNodes('structure def F { let ps = generate(n, |i| i * 2mm) }')).toBe(0);
   });
 
-  // Corpus-attested: examples/generate_bolt_circle.ri:16-22 — the body spans
+  // Corpus-attested: examples/generate_bolt_circle.ri's\n  // `let positions = generate(bolt_count, |i|` — the body spans
   // lines, which is the shape that proves the body extends as far right (and
   // as far down) as it can rather than stopping at the first newline.
   it('parses a lambda whose body spans several lines', () => {
@@ -1278,13 +1282,14 @@ describe('reify.grammar snippets — lambdas and @ selectors', () => {
     expect(nodeNames('structure def F { let f = |x| x * 2 }')).toContain('LambdaExpression');
   });
 
-  // Corpus-attested verbatim: examples/multi_kernel/attribute_selectors.ri:78,
-  // examples/ad_hoc_face_selector.ri:68.
+  // Corpus-attested verbatim: examples/multi_kernel/attribute_selectors.ri
+  // (`let top_frame = post @ face("top")`); examples/ad_hoc_face_selector.ri
+  // has the same shape as `body @ face("top")`.
   it('parses the ad-hoc selector `post @ face("top")`', () => {
     expect(countErrorNodes('structure def F { let top = post @ face("top") }')).toBe(0);
   });
 
-  // Corpus-attested: examples/m10_combined.ri:88
+  // Corpus-attested: examples/m10_combined.ri
   // (`let supply_point = supply @ point(0mm, 0mm, 0mm)`).
   it('parses a selector with several arguments `supply @ point(0mm, 0mm, 0mm)`', () => {
     expect(countErrorNodes('structure def F { let p = supply @ point(0mm, 0mm, 0mm) }')).toBe(0);
