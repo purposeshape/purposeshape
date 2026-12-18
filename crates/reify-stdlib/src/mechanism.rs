@@ -2588,4 +2588,40 @@ mod tests {
             Some("E_MECHANISM_WORLD_PARENTED_CLOSURE")
         );
     }
+
+    /// `MechanismError::ALL` is hand-kept, and `from_value` finds variants by
+    /// searching it, so a variant missing from `ALL` would be stamped by
+    /// `decorate` yet never parsed back, and `detect_mechanism_errors` would
+    /// drop its diagnostic. `every_variant!` builds its list and an exhaustive
+    /// match from the same names: a new variant fails to compile here until
+    /// it is listed, and the asserts then fail until `ALL` holds it in
+    /// declaration order and it round-trips through `decorate` → `from_value`.
+    #[test]
+    fn mechanism_error_all_lists_every_variant() {
+        macro_rules! every_variant {
+            ($($v:ident),* $(,)?) => {{
+                #[allow(dead_code)]
+                fn exhaustive(e: MechanismError) {
+                    match e {
+                        $(MechanismError::$v => {})*
+                    }
+                }
+                [$(MechanismError::$v),*]
+            }};
+        }
+        let every = every_variant![DuplicateSolid, WorldParentedClosure];
+        assert_eq!(&every[..], &MechanismError::ALL[..]);
+
+        let Value::Map(clean) = eval_builtin("mechanism", &[]) else {
+            panic!("mechanism() returns a Map");
+        };
+        for v in every {
+            let errored = v.decorate(&clean, format!("{v:?}"));
+            assert_eq!(
+                MechanismError::from_value(&errored),
+                Some(v),
+                "{v:?} does not round-trip through decorate -> from_value"
+            );
+        }
+    }
 }
