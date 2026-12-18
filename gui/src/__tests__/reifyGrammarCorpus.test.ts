@@ -2280,8 +2280,10 @@ describe('reify.grammar snippets — remaining declaration families', () => {
  */
 describe('reify.grammar snippets — radix, imaginary and interpolated literals', () => {
   // ── Radix literals ────────────────────────────────────
-  // Corpus-attested: examples/radix_literals.ri:11,14,17 and
-  // examples/numeric_and_range_literals.ri:19,22.
+  // Corpus-attested: examples/radix_literals.ri (`let mask = 0xFF`,
+  // `let flags = 0b1010`, `let addr = 0xDEAD_BEEF`) and
+  // examples/numeric_and_range_literals.ri (`param count : Int = 0xFF`,
+  // `let flags = 0b1010`).
   it('yields a RadixLiteral for hex `0xFF`', () => {
     const names = nodeNames('structure def F { let mask = 0xFF }');
     expect(names).toContain('RadixLiteral');
@@ -2294,7 +2296,8 @@ describe('reify.grammar snippets — radix, imaginary and interpolated literals'
     expect(names).not.toContain('QuantityLiteral');
   });
 
-  // examples/radix_literals.ri:17 — `_` digit separators inside the radix run.
+  // examples/radix_literals.ri (`let addr = 0xDEAD_BEEF`) — `_` digit
+  // separators inside the radix run.
   // The upstream scanner consumes them as part of the literal
   // (tree-sitter-reify/src/scanner.c, RADIX_LITERAL digit loop), so the whole
   // `0xDEAD_BEEF` is ONE node, not a literal followed by an identifier.
@@ -2348,7 +2351,7 @@ describe('reify.grammar snippets — radix, imaginary and interpolated literals'
   });
 
   // ── Imaginary literals ────────────────────────────────
-  // Corpus-attested: examples/complex_literals.ri:14,21 (`4.1j`, `4j`),
+  // Corpus-attested: examples/complex_literals.ri (`4.1j`, `4j`),
   // examples/complex_transcendental.ri (`0j`).
   it('yields an ImaginaryLiteral for `4j` and `4.1j`', () => {
     expect(nodeNames('structure def F { let w = 3 + 4j }')).toContain('ImaginaryLiteral');
@@ -2384,7 +2387,7 @@ describe('reify.grammar snippets — radix, imaginary and interpolated literals'
    * SYNTAX CORRECTION, RECORDED DELIBERATELY. The plan step spells the hole
    * `"a ${b} c"`, a JavaScript-ism. Reify's hole is a BARE brace — grammar.js
    * :1645-1670 (`interpolated_string` / `interpolation`) and the committed
-   * examples/interpolation.ri:18 (`"thickness is {t}, doubled is {2 * t}"`)
+   * examples/interpolation.ri (`"thickness is {t}, doubled is {2 * t}"`)
    * both spell it `{expr}`. The corpus is the arbiter, so these assertions use
    * the attested form; `${b}` would be one chunk containing a literal `$`.
    */
@@ -2396,7 +2399,8 @@ describe('reify.grammar snippets — radix, imaginary and interpolated literals'
     expect(names).toContain('Interpolation');
   });
 
-  // examples/interpolation.ri:18 — two holes, one of them a full expression.
+  // examples/interpolation.ri's `let label` — two holes, one of them a full
+  // expression.
   it('parses a multi-hole interpolation whose hole is a whole expression', () => {
     const src = 'structure def F { let s = "thickness is {t}, doubled is {2 * t}" }';
     expect(countErrorNodes(src)).toBe(0);
@@ -2404,7 +2408,8 @@ describe('reify.grammar snippets — radix, imaginary and interpolated literals'
   });
 
   /**
-   * examples/interpolation.ri:25 — `{{`/`}}` are CONTENT, not holes (scanner.c
+   * examples/interpolation.ri's `let escaped = "{{braces}}"` — `{{`/`}}` are
+   * CONTENT, not holes (scanner.c
    * STRING_CONTENT: "doubled open/close brace → both chars consumed as
    * content"), so there is no `Interpolation` node here.
    *
@@ -2511,7 +2516,8 @@ describe('reify.grammar snippets — radix, imaginary and interpolated literals'
   /**
    * The `_`-separated DECIMAL literal is deliberately NOT re-shaped here.
    * `1_000_000` still lexes as `QuantityLiteral` (`1` + unit `_000_000`), and
-   * `1_000mm` (examples/numeric_separators.ri:17) still lexes as one quantity.
+   * `1_000mm` (examples/numeric_separators.ri's `let len = 1_000mm`) still
+   * lexes as one quantity.
    * Splitting them off would need a separator-aware Number token ordered ABOVE
    * QuantityLiteral, and lezer token precedence beats longest-match — so that
    * token would take `1_000` out of the ATTESTED `1_000mm` and strand the
@@ -2547,7 +2553,9 @@ describe('reify.grammar snippets — radix, imaginary and interpolated literals'
  * with NO comma — the shape the two-relation case below pins directly.
  */
 describe('reify.grammar snippets — relate blocks', () => {
-  // Corpus-attested verbatim: examples/geometric_relations/global_float.ri:31-36.
+  // Corpus-attested: the `relate {` block of `structure FloatingAssembly` in
+  // examples/geometric_relations/global_float.ri, whose one relation is
+  // `fasten(a.frame, b.frame)` (the committed block also carries comments).
   it('parses a single-relation relate block', () => {
     const src = 'structure def F { relate { fasten(a.frame, b.frame) } }';
     expect(countErrorNodes(src)).toBe(0);
@@ -2557,7 +2565,9 @@ describe('reify.grammar snippets — relate blocks', () => {
   });
 
   /**
-   * Corpus-attested verbatim: examples/kinematic/relate_mounted_revolute.ri:77-80.
+   * Corpus-attested verbatim: the `relate {` block in
+   * examples/kinematic/relate_mounted_revolute.ri that holds
+   * `concentric(link.hub_axis, base.mount_axis)`.
    * Two relations on separate lines with NO separator between them — the half
    * a single-relation case cannot cover, since a comma-separated body would
    * pass that one and fail this.
@@ -2578,7 +2588,8 @@ describe('reify.grammar snippets — relate blocks', () => {
 
   /**
    * Three of the five corpus blocks carry `//` comments on or above their
-   * relation lines, and one of them (global_float.ri:32-34) opens with two
+   * relation lines, and one of them (global_float.ri's `FloatingAssembly`
+   * block) opens with two
    * comment lines before the first relation. A comment-only body is the
    * degenerate case of that and must still be a well-formed empty block.
    */
@@ -2652,7 +2663,8 @@ describe('reify.grammar snippets — relate blocks', () => {
  * reading does not parse at all.
  */
 describe('reify.grammar snippets — constraint def', () => {
-  // Corpus-attested verbatim: examples/m9_constraint_def.ri:18-21.
+  // Corpus-attested verbatim: the `constraint def MinThickness` block in
+  // examples/m9_constraint_def.ri.
   it('parses a single-predicate constraint def', () => {
     const src = 'constraint def MinThickness {\n    param t: Length\n    t > 1mm\n}';
     expect(countErrorNodes(src)).toBe(0);
@@ -2662,7 +2674,8 @@ describe('reify.grammar snippets — constraint def', () => {
   });
 
   /**
-   * Corpus-attested verbatim: examples/m9_constraint_def.ri:25-31. The case a
+   * Corpus-attested verbatim: the `constraint def Bounded` block in
+   * examples/m9_constraint_def.ri. The case a
    * single-predicate body cannot cover — CONSECUTIVE bare predicates with no
    * separator between them, and params preceding them in the same repeat.
    */
@@ -2682,7 +2695,8 @@ describe('reify.grammar snippets — constraint def', () => {
   });
 
   /**
-   * Corpus-attested verbatim: examples/integration_corner_cases.ri:56-58. The
+   * Corpus-attested verbatim: the `constraint def Vacuous` block in
+   * examples/integration_corner_cases.ri. The
    * predicate repeat is zero-or-more, so a body of params alone is legal —
    * the case that would break if the body were written `params* predicates+`.
    */
@@ -2694,7 +2708,8 @@ describe('reify.grammar snippets — constraint def', () => {
     expect(names).not.toContain('ConstraintDefPredicate');
   });
 
-  // Corpus-attested verbatim: examples/m9_constraint_def.ri:44-47.
+  // Corpus-attested verbatim: the `pub constraint def Positive` block in
+  // examples/m9_constraint_def.ri.
   it('parses a `pub constraint def` header', () => {
     const src = 'pub constraint def Positive {\n    param v: Length\n    v > 0mm\n}';
     expect(countErrorNodes(src)).toBe(0);
@@ -2946,16 +2961,16 @@ describe('reify.grammar snippets — variant construction in argument position',
  * `PoseClause` in reify.grammar.
  *
  * WHAT THIS SLICE MUST SHOW is that BOTH readings survive, because both are
- * committed: poses at examples/geometric_relations/construction_datum.ri:62 and
- * global_float.ri:28 (`sub bolt : Bolt at auto`), and member-level
- * `where determined(origin) { … }` GuardedBlocks at
- * examples/integration_full_v01.ri:224 and examples/m10_combined.ri:97, in six
+ * committed: poses at examples/geometric_relations/construction_datum.ri
+ * (`sub bolt : Bolt at auto`) and global_float.ri (`sub a : Widget at auto`),
+ * and member-level `where determined(origin) { … }` GuardedBlocks in
+ * examples/integration_full_v01.ri and examples/m10_combined.ri, in six
  * committed files overall. Every assertion here is on node NAMES: both parses
  * are error-free, so a count cannot tell them apart.
  */
 describe('reify.grammar snippets — sub relate blocks', () => {
   // Normative, unattested. The specialization-form sub, whose pose is `at auto`
-  // exactly as construction_datum.ri:62 and global_float.ri:28 write it.
+  // exactly as construction_datum.ri and global_float.ri write it.
   it('parses a conditionless `where { … }` after a pose (normative, unattested)', () => {
     const src = 'structure def F { sub s : T at auto where { concentric(a, b) } }';
     expect(countErrorNodes(src)).toBe(0);
@@ -3000,7 +3015,7 @@ describe('reify.grammar snippets — sub relate blocks', () => {
    * A member-level guarded block immediately after a pose. This is the shape
    * greedy shift would steal, and it must stay a GuardedBlock. The guard
    * expression is `determined(origin)` verbatim from
-   * examples/integration_full_v01.ri:224 and examples/m10_combined.ri:97.
+   * examples/integration_full_v01.ri and examples/m10_combined.ri.
    */
   it('still reads a conditioned post-pose `where` as a GuardedBlock', () => {
     const src =
@@ -3026,7 +3041,7 @@ describe('reify.grammar snippets — sub relate blocks', () => {
    * The THIRD role `where` plays on a sub, and the one that sits positionally
    * BEFORE the pose: a guard on the declaration itself
    * (`sub child = RecursiveBeam(…) where depth > 0`,
-   * examples/integration_full_v01.ri:108). All three must stay distinguishable.
+   * examples/integration_full_v01.ri). All three must stay distinguishable.
    */
   it('still reads a pre-pose `where <expr>` guard as a WhereClause', () => {
     const src = 'structure def F { sub s : T where enabled at auto }';
@@ -3167,7 +3182,9 @@ describe('reify.grammar snippets — match arm declaration blocks', () => {
   /**
    * THE RESTRICTION PIN. The arm body is kept at upstream's narrow
    * `sub name : StructName` — no body, no where clause — because the compiler
-   * rejects the wider form (audit M-006, entity.rs:2506-2521). This port's
+   * rejects the wider form (audit M-006: the "where clauses and bodies are not
+   * yet supported" diagnostic in `compile_match_arm_decl_group`,
+   * crates/reify-compiler/src/entity.rs). This port's
    * standing stance is that over-permissiveness is the safe direction of error,
    * but that only holds where the cost is "no squiggle on a program the
    * compiler will still reject"; here accepting it would invent a third
@@ -3195,9 +3212,9 @@ describe('reify.grammar snippets — match arm declaration blocks', () => {
  * blamed was never the blocker, so that framing cannot be re-inherited.
  */
 describe('reify.grammar snippets — `chain` stays a legal ordinary identifier', () => {
-  // Corpus-attested VERBATIM: examples/tolerance-stackup-3part.ri:45
+  // Corpus-attested VERBATIM: examples/tolerance-stackup-3part.ri
   // (`let chain = [c_bore, c_shaft, c_space, c_ring]`) and the same shape at
-  // examples/tolerance-stackup-rss.ri:35 (`let chain = [c1, c2, c3]`).
+  // examples/tolerance-stackup-rss.ri (`let chain = [c1, c2, c3]`).
   it('accepts `chain` as a let-binding name', () => {
     const src = 'structure def S { let chain = [c_bore, c_shaft, c_space, c_ring] }';
     expect(countErrorNodes(src)).toBe(0);
@@ -3209,7 +3226,7 @@ describe('reify.grammar snippets — `chain` stays a legal ordinary identifier',
     expect(names).toContain('ListLiteral');
   });
 
-  // Corpus-attested: examples/tolerance-stackup-rss.ri:40,44 —
+  // Corpus-attested: examples/tolerance-stackup-rss.ri —
   // `let worst = stackup_worst_case(chain)` / `let rss = stackup_rss(chain)`.
   // The identifier has to reach EXPRESSION position too, not just the binding
   // name, so both are pinned in one snippet.
@@ -3256,12 +3273,13 @@ describe('reify.grammar snippets — `chain` stays a legal ordinary identifier',
  * apart; that is the reason it exists.
  */
 describe('reify.grammar snippets — a ReservedWord in call position', () => {
-  // Corpus-attested VERBATIM: examples/integration_corner_cases.ri:98.
+  // Corpus-attested VERBATIM: examples/integration_corner_cases.ri
+  // (`let s = some(u)`).
   it('parses `some(u)`', () => {
     expect(countErrorNodes('structure def S { let s = some(u) }')).toBe(0);
   });
 
-  // Corpus-attested VERBATIM: examples/option_map_or.ri:30 — also exercises a
+  // Corpus-attested VERBATIM: examples/option_map_or.ri — also exercises a
   // reserved-word call nested as the first argument of an ordinary call, and a
   // lambda argument alongside it.
   it('parses a reserved-word call nested in an argument list, beside a lambda', () => {
@@ -3313,7 +3331,8 @@ describe('reify.grammar snippets — a ReservedWord in call position', () => {
  * That is the whole change; the interesting part is proving the band is right.
  */
 describe('reify.grammar snippets — the `%` operator', () => {
-  // Corpus-attested VERBATIM: examples/modulo_index_wrap.ri:13 and :17.
+  // Corpus-attested VERBATIM: examples/modulo_index_wrap.ri
+  // (`let wrapped = raw_index % count`, `let parity = raw_index % 2`).
   it('parses `raw_index % count`', () => {
     expect(countErrorNodes('structure def S { let w = raw_index % count }')).toBe(0);
   });
