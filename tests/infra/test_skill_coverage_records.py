@@ -11,7 +11,9 @@ not found. A tree where the glob finds no record at all fails, so a wrong root
 or glob cannot pass vacuously. At task tier the gate runs only when the planner
 selects it, which for a record is its exact-path row in
 scripts/verify-pipeline-infra-tests.txt; a record a change to which selects no
-test matching the wrapper fails too, naming the row to add.
+test matching the wrapper fails too, naming the row to add. An edit to the
+gate's .py or to scripts/reify_verify/selection.py, whose `mapped_globs` the
+gate reads the map with, selects it too, and a missing row for either fails.
 
 A coverage record is a TOML file beside its skill: one [[file]] table per
 covered file, with `path` (repo-root-relative), `blob` (the file's
@@ -57,10 +59,10 @@ It does not run a skill's check or re-apply its variants, which would cost a
 rebuild and the check (each SKILL.md gives its cost) on every merge that touches
 covered code; every task on a covered file grows by the re-confirmation
 instead, and that is the intended cost. At task tier the gate is selected only
-when a record or the gate itself changes; selecting it for an edit to a listed
-file is #11079.
+when a record, the gate itself or the planner module it reads the map with
+changes; selecting it for an edit to a listed file is #11079.
 
-Five classes, which the wrapper runs each as an assert of its own:
+Six classes, which the wrapper runs each as an assert of its own:
 - RecordAgainstAFixtureTree drives the checker of one record on private temp
   trees, so the gate is shown not to pass vacuously;
 - GateOverAFixtureSkillsTree drives discovery and gate_failures on a temp tree
@@ -71,7 +73,10 @@ Five classes, which the wrapper runs each as an assert of its own:
 - CoveredCodeMatchesItsRecord is the gate: every discovered record against
   this checkout;
 - EveryRecordSelectsTheGate: a change to each discovered record selects the
-  gate at task tier, by this checkout's map.
+  gate at task tier, by this checkout's map;
+- GateInputsSelectTheGate: a change to each of GATE_INPUTS, the gate's .py and
+  the planner module it imports the map reader from, selects the gate at task
+  tier, by this checkout's map.
 
 WHAT RUNS THIS: run_all.sh discovers `test_*.sh` only, so the discovered member
 is the thin wrapper tests/infra/test_skill_coverage_records.sh.
@@ -100,6 +105,14 @@ RECORD_GLOB = ".claude/skills/*/coverage.toml"
 
 # The discovered member a change to a record must select at task tier.
 WRAPPER = "tests/infra/test_skill_coverage_records.sh"
+
+# The gate's own Python inputs, a change to which must select it at task tier
+# too: this file, and the module the map reader comes from (derived, so the
+# path follows the import if the reader moves).
+GATE_INPUTS: tuple[str, ...] = (
+    Path(__file__).resolve().relative_to(REPO_ROOT).as_posix(),
+    Path(sys.modules[mapped_globs.__module__].__file__).resolve().relative_to(REPO_ROOT).as_posix(),
+)
 
 
 # ── The checker ─────────────────────────────────────────────────────────────
@@ -297,22 +310,24 @@ def selection_failures(root: Path) -> tuple[str, ...]:
     records = coverage_records(root)
     if not records:
         return _no_record(root)
-    failures = []
-    for record_path in records:
-        rel = record_path.relative_to(root).as_posix()
-        globs, warnings = mapped_globs((rel,), root)
-        if not any(fnmatchcase(WRAPPER, glob) for glob in globs):
-            failures.append(
-                "\n".join(
-                    [
-                        f"{rel}: a change to this record alone selects no test matching "
-                        f"{WRAPPER} at task tier.",
-                        f"Add the row `{rel}    {WRAPPER}` to {INFRA_MAP.path}.",
-                        *warnings,
-                    ]
-                )
-            )
-    return tuple(failures)
+    failures = (_unselected(record_path.relative_to(root).as_posix(), root) for record_path in records)
+    return tuple(failure for failure in failures if failure is not None)
+
+
+def _unselected(rel: str, root: Path) -> str | None:
+    """None when a change to `rel` alone selects a test matching WRAPPER at task
+    tier, by the map under `root`; otherwise the failure text, naming the row to add.
+    """
+    globs, warnings = mapped_globs((rel,), root)
+    if any(fnmatchcase(WRAPPER, glob) for glob in globs):
+        return None
+    return "\n".join(
+        [
+            f"{rel}: a change to this file alone selects no test matching {WRAPPER} at task tier.",
+            f"Add the row `{rel}    {WRAPPER}` to {INFRA_MAP.path}.",
+            *warnings,
+        ]
+    )
 
 
 # ── The gate ────────────────────────────────────────────────────────────────
@@ -332,6 +347,15 @@ class EveryRecordSelectsTheGate(unittest.TestCase):
 
     def test_each_record_has_a_map_row_that_selects_the_gate(self):
         failures = selection_failures(REPO_ROOT)
+        if failures:
+            self.fail("\n\n".join(failures))
+
+
+class GateInputsSelectTheGate(unittest.TestCase):
+    """A change to the gate's .py or to the planner module it imports selects the gate at task tier."""
+
+    def test_each_input_has_a_map_row_that_selects_the_gate(self):
+        failures = [failure for rel in GATE_INPUTS if (failure := _unselected(rel, REPO_ROOT)) is not None]
         if failures:
             self.fail("\n\n".join(failures))
 

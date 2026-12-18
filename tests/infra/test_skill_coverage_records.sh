@@ -33,4 +33,7 @@ assert "every file each .claude/skills/*/coverage.toml lists has its recorded bl
 assert "a change to each .claude/skills/*/coverage.toml selects this gate at task tier" \
     python3 "$SCRIPT_DIR/test_skill_coverage_records.py" EveryRecordSelectsTheGate
 
+assert "a change to the gate's .py or to the planner module it imports selects this gate at task tier" \
+    python3 "$SCRIPT_DIR/test_skill_coverage_records.py" GateInputsSelectTheGate
+
 test_summary
