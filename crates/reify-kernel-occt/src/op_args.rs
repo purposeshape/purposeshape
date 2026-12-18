@@ -476,6 +476,140 @@ mod tests {
         }
     }
 
+    // --- shared finite / axis / non-negative / non-zero validators ---
+
+    /// The `OperationFailed` message of `result`, or a panic naming `case`.
+    fn refusal(result: Result<(), GeometryError>, case: &str) -> String {
+        match result {
+            Err(GeometryError::OperationFailed(m)) => m,
+            other => panic!("{case}: expected OperationFailed, got {other:?}"),
+        }
+    }
+
+    fn assert_refusal_names(result: Result<(), GeometryError>, case: &str, fragments: &[&str]) {
+        let m = refusal(result, case);
+        for fragment in fragments {
+            assert!(
+                m.contains(fragment),
+                "{case}: expected {fragment:?} in {m:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn validate_finite_names_the_label_and_every_value() {
+        assert!(validate_finite(&[0.0, -1.5, 1e300], "translate offset").is_ok());
+        assert!(validate_finite(&[], "empty").is_ok());
+
+        assert_refusal_names(
+            validate_finite(&[f64::NAN, 0.0, 1.0], "translate offset"),
+            "NaN component",
+            &["translate offset must be finite", "[NaN, 0, 1]"],
+        );
+        assert_refusal_names(
+            validate_finite(&[0.0, f64::INFINITY, 0.0], "rotate_around point"),
+            "+Inf component",
+            &["rotate_around point must be finite", "[0, inf, 0]"],
+        );
+        assert_refusal_names(
+            validate_finite(&[f64::NEG_INFINITY], "rotate angle_rad"),
+            "-Inf scalar",
+            &["rotate angle_rad must be finite: -inf"],
+        );
+        // A single value renders bare, never as a one-element list.
+        let m = refusal(validate_finite(&[f64::NAN], "revolve angle"), "NaN scalar");
+        assert_eq!(m, "revolve angle must be finite: NaN");
+    }
+
+    #[test]
+    fn validate_axis_refuses_non_finite_then_zero_length() {
+        assert!(validate_axis([0.0, 0.0, 1.0], "rotate axis").is_ok());
+        assert!(validate_axis([0.0, 0.0, RUST_AXIS_MAG_SQ_MIN.sqrt()], "rotate axis").is_ok());
+
+        assert_refusal_names(
+            validate_axis([f64::NAN, 0.0, 1.0], "arc axis"),
+            "NaN axis",
+            &["arc axis must be finite", "[NaN, 0, 1]"],
+        );
+        assert_refusal_names(
+            validate_axis([0.0, f64::INFINITY, 0.0], "arc axis"),
+            "Inf axis",
+            &["arc axis must be finite", "[0, inf, 0]"],
+        );
+
+        let tiny = (0.9 * RUST_AXIS_MAG_SQ_MIN).sqrt();
+        assert_refusal_names(
+            validate_axis([0.0, 0.0, tiny], "extrude_infinite axis"),
+            "axis just inside the floor",
+            &[
+                "extrude_infinite axis must not be zero-length",
+                &format!("[0, 0, {tiny}]"),
+            ],
+        );
+        assert_refusal_names(
+            validate_axis([0.0, 0.0, 0.0], "rotate axis"),
+            "exact zero axis",
+            &["rotate axis must not be zero-length", "[0, 0, 0]"],
+        );
+    }
+
+    #[test]
+    fn validate_non_negative_finite_admits_zero_and_names_the_value() {
+        assert!(validate_non_negative_finite(0.0, "cone top_radius").is_ok());
+        assert!(validate_non_negative_finite(1.0, "cone top_radius").is_ok());
+
+        assert_refusal_names(
+            validate_non_negative_finite(-0.001, "cone bottom_radius"),
+            "negative",
+            &[
+                "cone bottom_radius must be finite and non-negative",
+                "-0.001",
+            ],
+        );
+        assert_refusal_names(
+            validate_non_negative_finite(f64::NAN, "wedge top_width"),
+            "NaN",
+            &["wedge top_width must be finite and non-negative", "NaN"],
+        );
+        assert_refusal_names(
+            validate_non_negative_finite(f64::INFINITY, "wedge top_width"),
+            "Inf",
+            &["wedge top_width must be finite and non-negative", "inf"],
+        );
+    }
+
+    #[test]
+    fn validate_non_zero_finite_refuses_any_zero_or_non_finite_component() {
+        assert!(validate_non_zero_finite(&[1.0, -2.0, 3.0], "scale_non_uniform factors").is_ok());
+
+        assert_refusal_names(
+            validate_non_zero_finite(&[1.0, 0.0, 1.0], "scale_non_uniform factors"),
+            "zero component",
+            &[
+                "scale_non_uniform factors must be finite and non-zero",
+                "[1, 0, 1]",
+            ],
+        );
+        assert_refusal_names(
+            validate_non_zero_finite(&[1.0, 2.0, f64::NAN], "scale_non_uniform factors"),
+            "NaN component",
+            &[
+                "scale_non_uniform factors must be finite and non-zero",
+                "[1, 2, NaN]",
+            ],
+        );
+        assert_refusal_names(
+            validate_non_zero_finite(&[0.0], "scale factor"),
+            "zero scalar",
+            &["scale factor must be finite and non-zero: 0"],
+        );
+        assert_refusal_names(
+            validate_non_zero_finite(&[f64::NEG_INFINITY], "scale factor"),
+            "-Inf scalar",
+            &["scale factor must be finite and non-zero: -inf"],
+        );
+    }
+
     /// The shared revolve validator refuses, with its own message, inputs
     /// just inside each C++ revolve floor, so a user never sees the C++ text.
     #[test]
