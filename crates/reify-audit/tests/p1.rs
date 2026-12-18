@@ -1159,19 +1159,21 @@ mod tests {
         );
     }
 
-    /// P1 queries references per symbol and charges each answer to that
-    /// symbol's own declaration, so when a seam CAN disambiguate same-named
-    /// symbols, P1 does not re-conflate them. Declaration-site
-    /// disambiguation is an optional seam capability that the mock has and
-    /// the jcodemunch-backed impl lacks (see `JCodemunchOps::find_references`).
+    /// Production's reference lookup is by NAME alone: `RealJCodemunchOps`
+    /// queries `mcp__jcodemunch__find_references(identifier = symbol.name)`,
+    /// which takes no declaring-file parameter. So when two symbols share a
+    /// name, a caller of either counts as a caller of both: the trait doc's
+    /// accepted false-negative bias (`JCodemunchOps::find_references`).
     ///
-    /// One done task introduces two symbols both named "Builder" in different
-    /// files: `crates/x/src/widget.rs` and `crates/y/src/widget.rs`. A single
-    /// non-test caller is registered ONLY for the `(crates/y/..., "Builder")`
-    /// pair. Expected: exactly one finding — for `crates/x/...` (no caller) —
-    /// and the finding's evidence cites `crates/x/src/widget.rs`.
+    /// One done task introduces two symbols both named "Builder", in
+    /// `crates/x/src/widget.rs` and `crates/y/src/widget.rs`. One non-test
+    /// reference, `crates/z/src/uses_builder.rs`, is seeded under the name.
+    /// P1 reports NEITHER declaration: the `crates/x` Builder may have no
+    /// caller of its own, but the name lookup cannot tell, and this test
+    /// keeps that false negative visible rather than certifying a
+    /// disambiguation the shipped substrate never performs.
     #[test]
-    fn p1_attributes_each_reference_answer_to_its_own_declaration_site() {
+    fn p1_counts_a_same_named_symbols_caller_for_both_declarations() {
         let done_at = NOW - 15 * DAY;
         let sha = task_sha("5000");
 
@@ -1186,18 +1188,14 @@ mod tests {
                 changed_symbol("Builder", "crates/y/src/widget.rs"),
             ],
         );
-        // Register a real non-test caller ONLY for crates/y/src/widget.rs's Builder.
-        // crates/x/src/widget.rs's Builder has no callers — should be flagged.
+        // One non-test reference, keyed on the name as production keys it.
         jc.set_find_references(
-            "crates/y/src/widget.rs",
             "Builder",
             vec![SymbolReference {
                 file: "crates/z/src/uses_builder.rs".to_string(),
                 line: 5,
             }],
         );
-        // crates/x/src/widget.rs's Builder: no callers registered → orphan.
-        jc.set_find_references("crates/x/src/widget.rs", "Builder", vec![]);
 
         let mut task_metadata = HashMap::new();
         task_metadata.insert(
@@ -1210,20 +1208,11 @@ mod tests {
             .at_time(NOW);
 
         let findings = p1_producer_orphan::check(&ctx);
-        assert_eq!(
-            findings.len(),
-            1,
-            "only crates/x/src/widget.rs Builder should be flagged \
-             (crates/y has a non-test caller); got {:?}",
-            findings
-        );
         assert!(
-            findings[0].evidence().iter().any(|e| matches!(
-                e,
-                EvidenceRef::File { path } if path == "crates/x/src/widget.rs"
-            )),
-            "surviving finding must cite crates/x/src/widget.rs; got {:?}",
-            findings[0].evidence()
+            findings.is_empty(),
+            "a name-keyed lookup counts the one caller for both same-named \
+             declarations, so neither is reported; got {:?}",
+            findings
         );
     }
 
