@@ -712,6 +712,7 @@ impl<'u> CompilationScope<'u> {
     /// itself (`None` = forward-declared). Records no ports, nested clusters
     /// or structure facts; pair it with [`Self::record_structure`].
     #[doc(hidden)]
+    // G-allow: reify-eval-source's definition_scope::register_sub calls this, reached in production from the session layer (#10551); the corpus runner exercises it until then
     pub fn record_sub_members(
         &mut self,
         sub_name: &str,
@@ -724,6 +725,7 @@ impl<'u> CompilationScope<'u> {
     /// Record `template`'s trait bounds and instance assoc-fn keys under
     /// `structure_name`, the name a sub is declared as.
     #[doc(hidden)]
+    // G-allow: reify-eval-source's definition_scope::register_sub calls this, reached in production from the session layer (#10551); the corpus runner exercises it until then
     pub fn record_structure(&mut self, structure_name: &str, template: &TopologyTemplate) {
         self.structures.insert(
             structure_name.to_owned(),
@@ -788,17 +790,19 @@ impl<'u> CompilationScope<'u> {
     /// `try_resolve_cross_sub_geometry_value_ref` and
     /// `try_resolve_cross_sub_geom_ref`).
     ///
-    /// Centralizes the predicate so the two compile-side call sites cannot
-    /// drift apart:
-    /// * `member_access.rs::try_resolve_cross_sub_geometry_value_ref` — value-ref
-    ///   `CompiledExpr` for `self.<sub>.<member>` in expression position.
-    /// * `geometry.rs::try_resolve_cross_sub_geom_ref` — `GeomRef::Sub` for
-    ///   the same access in geometry-arg position.
+    /// Its one caller is `geometry_operand.rs::try_resolve_cross_sub_geom_ref`,
+    /// which lowers the access to `GeomRef::Sub` in geometry-arg position.
+    /// The value-ref path for the same access in expression position,
+    /// `member_access.rs::try_resolve_cross_sub_geometry_value_ref`, does not
+    /// call it: it reads [`SubFacts::has_realization`] and
+    /// [`SubFacts::is_forward_declared`] from one record lookup separately,
+    /// because it emits a different expression depending on which one holds.
+    /// Both paths read the same record, so they agree on WHETHER the access
+    /// is cross-sub geometry; they are not one shared predicate.
     ///
     /// The eval-side handshake (`engine_build.rs` populating
     /// `named_steps["<sub>.<member>"]`) and the unresolvable-handle diagnostic
-    /// (`geometry_ops.rs::resolve_geom_ref`) are unchanged; only the source
-    /// of the compile-side decision is consolidated.
+    /// (`geometry_ops.rs::resolve_geom_ref`) are outside this predicate.
     pub(crate) fn sub_member_is_cross_sub_geometry_or_forward_declared(
         &self,
         sub_name: &str,

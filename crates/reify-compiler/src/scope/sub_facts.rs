@@ -37,8 +37,13 @@ pub type SubClusterEntry = (GuardedDeclGroup, Vec<ArmMemberMap>);
 /// * [`Self::port_directions`] / [`Self::declared_member_names`] `None` — no
 ///   connect check is possible against this sub (see [`SubPorts`]).
 ///
-/// A record cannot hold member facts without a structure name: both are set
-/// by the one declaration that resolved the child.
+/// A record cannot hold member facts without a structure name. The two need
+/// not come from the same declaration, though: the structure name is the
+/// latest declaration's, while the member facts are the latest RESOLVED
+/// declaration's (see [`Self::redeclare`]). So after a later unresolved
+/// declaration of the same sub name — or a match-arm cluster whose last arm
+/// is unresolvable — [`Self::structure_name`] names a structure that does not
+/// own the recorded members or realizations.
 #[derive(Debug, Clone)]
 pub(crate) struct SubFacts {
     structure_name: String,

@@ -397,9 +397,10 @@ pub(crate) fn try_resolve_cross_sub_geom_ref(
     if let Some((sub_name, member)) = match_self_sub_member(expr)
         && !scope.collection_sub_names.contains(sub_name)
     {
-        // Single source of truth shared with
-        // `member_access.rs::try_resolve_cross_sub_geometry_value_ref` (task 3455) — the
-        // value-ref / GeomRef::Sub handshake stays in lockstep by construction.
+        // `member_access.rs::try_resolve_cross_sub_geometry_value_ref` reads
+        // the same sub record's `has_realization` / `is_forward_declared`
+        // separately (it branches on which holds), so the value-ref and
+        // GeomRef::Sub paths agree on the same facts (task 3455).
         if scope.sub_member_is_cross_sub_geometry_or_forward_declared(sub_name, member) {
             return Some(GeomRef::Sub(format!("{}.{}", sub_name, member)));
         }
