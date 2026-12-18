@@ -1,6 +1,6 @@
 ---
 name: eval-core-store-validity
-description: "Check a change to the store, lookup or rested-on record code of the new evaluation core (crates/reify-eval-core) against store validity: a stored result is found only where a fresh computation would give it. Use when a change touches a file listed in its coverage record (coverage.toml beside this skill: the store, lookup, rested-on record, inheritance and confirmation code of crates/reify-eval-core/src; tests/infra/test_eval_core_store_validity_record.sh fails until the record is re-confirmed) or tests/eval_core/store_validity/; when the check fails; or when asked whether the core can serve a stale answer after an edit. NOT for: a view inside a view (tests/eval_core/nested_views.rs), the old engine (crates/reify-eval), the instance layer, schedules, or results that are not deterministic."
+description: "Check a change to the store, lookup or rested-on record code of the new evaluation core (crates/reify-eval-core) against store validity: a stored result is found only where a fresh computation would give it. Use when a change touches a file listed in its coverage record (coverage.toml beside this skill: the store, lookup, rested-on record, inheritance and confirmation code of crates/reify-eval-core/src; tests/infra/test_skill_coverage_records.sh fails until the record is re-confirmed) or tests/eval_core/store_validity/; when the check fails; or when asked whether the core can serve a stale answer after an edit. NOT for: a view inside a view (tests/eval_core/nested_views.rs), the old engine (crates/reify-eval), the instance layer, schedules, or results that are not deterministic."
 ---
 
 # Store validity of the evaluation core
@@ -79,14 +79,14 @@ One sequence of host calls is one schedule: `Executor::turn` runs every ready bo
 
 ## Coverage record
 
-The covered files, each one's blob id and what of it the check describes are in `coverage.toml` beside this file, the one home of that list. `tests/infra/test_eval_core_store_validity_record.sh`, a merge-gate member, fails while any listed file's `git hash-object` differs from its recorded blob, naming the file and how to read its change. The last re-confirmation is the last commit that changed the record, `git log -1 --format='%h %ad %s' --date=short -- .claude/skills/eval-core-store-validity/coverage.toml`, whose message carries the evidence; that commit is the sync commit `/maintain-formal-verification-skill` asks for. Confirmations made before the record took this form are in this file's history (`git log -p -- .claude/skills/eval-core-store-validity/SKILL.md`).
+The covered files, each one's blob id and what of it the check describes are in `coverage.toml` beside this file, the one home of that list. `tests/infra/test_skill_coverage_records.sh`, a merge-gate member, fails while any listed file's `git hash-object` differs from its recorded blob, naming the file and how to read its change. The last re-confirmation is the last commit that changed the record, `git log -1 --format='%h %ad %s' --date=short -- .claude/skills/eval-core-store-validity/coverage.toml`, whose message carries the evidence; that commit is the sync commit `/maintain-formal-verification-skill` asks for. Confirmations made before the record took this form are in this file's history (`git log -p -- .claude/skills/eval-core-store-validity/SKILL.md`).
 
 ### Re-confirming the record
 
 For a task that edits a listed file:
 
 1. Commit your code change first, so that a scratch variant can be dropped with `git checkout -- <file>`.
-2. Run the gate, `bash tests/infra/test_eval_core_store_validity_record.sh`, to list the drifted files and the command that shows each one's diff.
+2. Run the gate, `bash tests/infra/test_skill_coverage_records.sh`, to list the drifted files and the command that shows each one's diff.
 3. Run the check (the command under "Run it") and see it pass with every count it requires above zero; it fails itself on a zero count.
 4. Read each file's diff against its `what`. Re-point the entry where covered code moved, was renamed or was split, and add an entry for a new file the covered code now lives in.
 5. For each rule that changed, re-apply its variant from "Shown to fail" as a scratch change, run the check, see it fail as the row says, and drop the change. For a new rule, do as "When a change is intended" says: a family or a variation, and a row.

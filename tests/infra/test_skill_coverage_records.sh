@@ -14,14 +14,14 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 }
 source "$SCRIPT_DIR/test_helpers.sh"
 
-echo "=== test_eval_core_store_validity_record ==="
+echo "=== test_skill_coverage_records ==="
 
 assert "python3 is available" command -v python3
 
 assert "the record checker refuses drift and bad records on fixture trees" \
-    python3 "$SCRIPT_DIR/test_eval_core_store_validity_record.py" RecordAgainstAFixtureTree
+    python3 "$SCRIPT_DIR/test_skill_coverage_records.py" RecordAgainstAFixtureTree
 
 assert "every file .claude/skills/eval-core-store-validity/coverage.toml lists has its recorded blob" \
-    python3 "$SCRIPT_DIR/test_eval_core_store_validity_record.py" CoveredCodeMatchesItsRecord
+    python3 "$SCRIPT_DIR/test_skill_coverage_records.py" CoveredCodeMatchesItsRecord
 
 test_summary

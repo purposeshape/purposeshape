@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-test_eval_core_store_validity_record.py — the gate that fails when code a
+test_skill_coverage_records.py — the gate that fails when code a
 formal-verification skill's check covers changes without the skill's coverage
 record being re-confirmed.
 
@@ -16,7 +16,7 @@ against this checkout. RecordAgainstAFixtureTree drives the checker on private
 temp trees, so the gate is shown not to pass vacuously.
 
 WHAT RUNS THIS: run_all.sh discovers `test_*.sh` only, so the discovered member
-is the thin wrapper tests/infra/test_eval_core_store_validity_record.sh, which
+is the thin wrapper tests/infra/test_skill_coverage_records.sh, which
 runs each class here as an assert of its own.
 """
 

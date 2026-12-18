@@ -1,6 +1,6 @@
 # The coverage record of the store-validity check, one [[file]] per covered file.
 # SKILL.md beside it: "Coverage record" says how to read it, and "Re-confirming
-# the record" how to update it. tests/infra/test_eval_core_store_validity_record.sh
+# the record" how to update it. tests/infra/test_skill_coverage_records.sh
 # fails while a listed file's `git hash-object` differs from its blob.
 
 [[file]]

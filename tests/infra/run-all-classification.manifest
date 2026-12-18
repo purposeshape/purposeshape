@@ -136,7 +136,6 @@ test_e3_analysis.sh pool
 test_engine_hash_closure.sh pool
 test_ensure_gui_sidecar_placeholder.sh pool
 test_ensure_warm_base.sh pool
-test_eval_core_store_validity_record.sh pool
 test_event_inventory_wired.sh pool
 test_evict_dirty_target_units.sh pool
 test_fd_probe_self_reference.sh pool
@@ -296,6 +295,7 @@ test_setup_dev_jobserver_units.sh pool
 test_setup_dev_no_ldconfig.sh pool
 test_setup_worktree_debug_port.sh pool
 test_sidecar_typecheck_test_path.sh pool
+test_skill_coverage_records.sh pool
 test_slot_event_log.sh pool
 test_slot_holder_handshake_lib.sh pool
 test_slot_timeout_marker.sh pool
