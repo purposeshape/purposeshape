@@ -2,19 +2,21 @@
 //! 5.11; shared rule 9: the leaf that builds an answer writes its
 //! comparison; leaf γ₁ #11836). Both are rows on an unknown's path, and
 //! neither is one answer's: each is compared against the relation its
-//! owner's `problem` carries.
+//! owner's `problem` carries. Each constraint a row names is first found in
+//! the problem of the instance that holds it, so a misspelt row is a
+//! mismatch rather than a row met by default.
 
 use reify_core::{InstancePath, PathStep};
-use reify_eval_instances::HostAnswer;
 use reify_eval_instances::affect::{Input, ProblemRelation, Reach, Reached};
+use reify_eval_instances::{AnswerFailure, HostAnswer};
 
 use crate::evaluate_step::Answers;
 use crate::relation_forms::{Counts, Ties};
 
 /// The `problem` paths a `counts` or `ties` row at `path`, naming
-/// `constraints`, reads: its owner's, and, for a constraint more than one
-/// level below the owner, that of each instance on the way to the one
-/// whose own constraint it is, whose parent names it.
+/// `constraints`, reads: its owner's; for a constraint below the owner,
+/// that of each instance on the way to the one whose own constraint it is,
+/// whose parent names it; and that instance's own, which lists it.
 pub fn problem_paths(path: &InstancePath, constraints: &[&InstancePath]) -> Vec<InstancePath> {
     let Some(owner) = owner_of(path) else {
         return Vec::new();
@@ -24,7 +26,7 @@ pub fn problem_paths(path: &InstancePath, constraints: &[&InstancePath]) -> Vec<
         let Some(below) = below_owner(&owner, constraint) else {
             continue;
         };
-        for end in instances_on_the_way(below) {
+        for end in instance_ends(below) {
             let at = InstancePath::from_steps(
                 owner.root().clone(),
                 owner.steps().iter().chain(&below[..end]).cloned().collect(),
@@ -54,6 +56,10 @@ pub fn counts_mismatch(path: &InstancePath, counts: &Counts, answers: &Answers) 
         .map(|constraint| (constraint, true))
         .chain(counts.not.iter().map(|constraint| (constraint, false)))
     {
+        if let Err(why) = listed_constraint(&owner, constraint, answers) {
+            missed.push(why);
+            continue;
+        }
         match counts_for(&reach, &owner, constraint, answers) {
             Ok(found) if found == expected => {}
             Ok(found) => missed.push(format!(
@@ -110,6 +116,10 @@ pub fn ties_mismatch(path: &InstancePath, ties: &Ties, answers: &Answers) -> Opt
         ));
     }
     for by in &ties.by {
+        if let Err(why) = listed_constraint(&owner, by, answers) {
+            missed.push(why);
+            continue;
+        }
         let mut tied = 0;
         for unknown in &group.unknowns {
             let Some(reach) = relation.of_unknown(unknown) else {
@@ -170,9 +180,9 @@ fn below_owner<'p>(instance: &InstancePath, path: &'p InstancePath) -> Option<&'
 
 /// The lengths of the prefixes of `below`, a constraint's steps below an
 /// owner, that end an instance on the way to the constraint's own
-/// instance, that one left out: each instance is a member, with a made
+/// instance, that one included: each instance is a member, with a made
 /// site or an element after it, or a connector.
-fn instances_on_the_way(below: &[PathStep]) -> Vec<usize> {
+fn instance_ends(below: &[PathStep]) -> Vec<usize> {
     let mut ends = Vec::new();
     let mut at = 0;
     while at < below.len() {
@@ -194,8 +204,72 @@ fn instances_on_the_way(below: &[PathStep]) -> Vec<usize> {
             _ => break,
         }
     }
-    ends.pop();
     ends
+}
+
+/// Whether `constraint`, which a row at an unknown of `owner` names, is a
+/// constraint: one the problem of the instance holding it lists, its own
+/// or its braces', or an element of one; or why not.
+///
+/// On a host with no solve kinds, two instances answer no problem: one
+/// whose presence an unknown can affect (its presence is undetermined),
+/// and a made instance whose making reads an unknown (blocked). Inside
+/// either, only the instance is checked: its parent's relation must reach
+/// it, or reach whole a member holding it; the constraint's number cannot
+/// be checked there. On a host that
+/// solves, both answer their problems, and the number is checked.
+fn listed_constraint(
+    owner: &InstancePath,
+    constraint: &InstancePath,
+    answers: &Answers,
+) -> Result<(), String> {
+    let below = below_owner(owner, constraint)
+        .ok_or_else(|| format!("`{constraint}` is not below `{owner}`"))?;
+    let ends = instance_ends(below);
+    let end = ends.last().copied().unwrap_or(0);
+    let holder = joined(owner, &below[..end]);
+    let local = &below[end..];
+    let problem = problem_of(&holder);
+    match answers.get(&problem) {
+        Some(Ok(HostAnswer::Problem(answer))) => answer
+            .constraints
+            .iter()
+            .any(|listed| local.starts_with(&listed.at))
+            .then_some(())
+            .ok_or_else(|| format!("`{constraint}` names no constraint `{problem}` lists")),
+        Some(Ok(HostAnswer::Failed(
+            AnswerFailure::PresenceUndetermined(_) | AnswerFailure::Blocked,
+        ))) if end > 0 => {
+            let start = ends.iter().rev().nth(1).copied().unwrap_or(0);
+            let parent = joined(owner, &below[..start]);
+            let steps = &below[start..end];
+            let relation = relation_at(&parent, answers)?;
+            let reaches = relation
+                .unknowns
+                .iter()
+                .map(|unknown| &unknown.reach)
+                .chain(relation.inputs.iter().map(|input| &input.reach));
+            reaches
+                .flat_map(|reach| &reach.below)
+                .any(|reached| {
+                    reached.steps == steps
+                        || (reached.reached == Reached::Whole && steps.starts_with(&reached.steps))
+                })
+                .then_some(())
+                .ok_or_else(|| {
+                    format!(
+                        "`{constraint}` names no constraint: `{problem}` answers no problem, \
+                         and `{}` reaches no instance there",
+                        problem_of(&parent)
+                    )
+                })
+        }
+        Some(Ok(other)) => Err(format!(
+            "`{constraint}` names no constraint: `{problem}` answered {other:?}"
+        )),
+        Some(Err(error)) => Err(format!("`{problem}` cannot be asked: {error}")),
+        None => Err(format!("`{problem}` was not asked")),
+    }
 }
 
 /// The relation the problem of `path`'s owner carries, or why it cannot
@@ -300,7 +374,7 @@ mod tests {
 
     use super::{counts_mismatch, problem_paths, ties_mismatch};
     use crate::answer_check;
-    use crate::evaluate_step::{Answers, asked_fresh, demanded};
+    use crate::evaluate_step::{Answers, answer_problems, asked_fresh, demanded};
     use crate::expectation::Form;
     use crate::relation_forms::{Counts, Ties};
     use crate::scenario_builders::{compiled, in_entry, path};
@@ -324,7 +398,9 @@ mod tests {
          : Length = auto\n    constraint a >= 5mm\n    constraint a <= 3mm\n    constraint b == \
          7mm\n    constraint load / (a * b) <= 200MPa\n}\n\
          structure def Loose { let u : Length = auto   constraint u >= 1mm   constraint \
-         Plate(t: auto).w >= 1mm }\n";
+         Plate(t: auto).w >= 1mm }\n\
+         structure def Gate { let u : Length = auto   constraint u >= 1mm   sub d : Plate \
+         where u > 2mm { t = 3mm } }\n";
 
     fn paths(texts: &[&str]) -> Vec<InstancePath> {
         texts.iter().map(|text| path(text)).collect()
@@ -401,6 +477,60 @@ mod tests {
         assert!(problem.contains("AsmS/constraint[0]"), "{problem}");
     }
 
+    /// A row naming a constraint no problem lists is a mismatch naming it,
+    /// in `constraints` and in `not` alike: an index past the owner's own,
+    /// one past a child's two levels down, and one in an instance that is
+    /// not there, beside one the unknown reaches whole, which any number
+    /// inside would meet.
+    #[test]
+    fn a_row_naming_no_constraint_is_a_mismatch() {
+        for (at, row, root, named) in [
+            (
+                "AsmS.u",
+                counts(&[], &["AsmS/constraint[9]"]),
+                "AsmS",
+                "AsmS/constraint[9]",
+            ),
+            (
+                "AsmS.u",
+                counts(&["AsmS.d/constraint[4]"], &[]),
+                "AsmS",
+                "AsmS.d/constraint[4]",
+            ),
+            (
+                "Deep.u",
+                counts(&[], &["Deep.m.x/constraint[2]"]),
+                "Deep",
+                "Deep.m.x/constraint[2]",
+            ),
+            (
+                "Gate.u",
+                counts(&["Gate.e/constraint[0]"], &[]),
+                "Gate",
+                "Gate.e/constraint[0]",
+            ),
+        ] {
+            let problem = counts_problem(at, &row, &[root])
+                .unwrap_or_else(|| panic!("`{named}` names no constraint, so the row is not met"));
+            assert!(problem.contains(named), "{problem}");
+            assert!(problem.contains("names no constraint"), "{problem}");
+        }
+        let whole = counts(&["Gate/constraint[0]", "Gate.d/constraint[0]"], &[]);
+        assert_eq!(
+            counts_problem("Gate.u", &whole, &["Gate"]),
+            None,
+            "`u` reaches `d` whole, through its guard"
+        );
+        let tie = Ties {
+            unknowns: paths(&["Tie.a", "Tie.b"]),
+            by: paths(&["Tie/constraint[7]"]),
+        };
+        let form = Form::Ties(tie.clone());
+        let problem = ties_mismatch(&path("Tie.b"), &tie, &answered("Tie.b", &form, &["Tie"]))
+            .expect("a ties row naming no constraint is not met");
+        assert!(problem.contains("Tie/constraint[7]"), "{problem}");
+    }
+
     /// An owner whose problem fails is reported, never skipped.
     #[test]
     fn an_owners_failed_problem_is_reported() {
@@ -445,14 +575,60 @@ mod tests {
         assert!(demanded(&[(&at, &tie)]).contains(&path("Tie/problem")));
     }
 
-    /// One answer never meets a counts or ties row, and the arm says the
-    /// relation compares it rather than that no leaf has yet.
+    /// One answer never meets a counts or ties row: only the relation can.
     #[test]
-    fn one_answer_is_no_counts_rows_and_names_no_leaf_to_come() {
+    fn one_answer_never_meets_a_counts_row() {
         let row = counts(&["AsmS/constraint[0]"], &[]);
-        let said = answer_check::mismatch(&row, &HostAnswer::Present)
-            .expect("one answer does not meet a counts row");
-        assert!(!said.contains("11836"), "{said}");
-        assert!(!said.contains("has not written its comparison"), "{said}");
+        assert!(answer_check::mismatch(&row, &HostAnswer::Present).is_some());
+    }
+
+    /// The runner takes a counts or a ties row to this comparison: asked
+    /// as the runner asks it, through `answer_problems`, a row the relation
+    /// meets is no problem, and one it contradicts is one problem, naming
+    /// the row's path and the constraint it misses.
+    #[test]
+    fn the_runner_compares_a_counts_or_ties_row_against_the_relation() {
+        let tie = |by: &[&str]| {
+            Form::Ties(Ties {
+                unknowns: paths(&["Tie.a", "Tie.b"]),
+                by: paths(by),
+            })
+        };
+        let cases = [
+            (
+                "AsmS.u",
+                "AsmS",
+                counts(&["AsmS/constraint[1]"], &["AsmS/constraint[2]"]),
+                None,
+            ),
+            (
+                "AsmS.u",
+                "AsmS",
+                counts(&["AsmS/constraint[2]"], &[]),
+                Some("AsmS/constraint[2]"),
+            ),
+            ("Tie.b", "Tie", tie(&["Tie/constraint[3]"]), None),
+            (
+                "Tie.b",
+                "Tie",
+                tie(&["Tie/constraint[2]"]),
+                Some("Tie/constraint[2]"),
+            ),
+        ];
+        for (at, root, form, missed) in cases {
+            let row_at = path(at);
+            let rows = [(&row_at, &form)];
+            let asked = demanded(&rows);
+            let asked: Vec<&InstancePath> = asked.iter().collect();
+            let problems = answer_problems(&asked, &rows, &answered(at, &form, &[root]));
+            match missed {
+                None => assert!(problems.is_empty(), "{form:?}: {problems:#?}"),
+                Some(constraint) => {
+                    assert_eq!(problems.len(), 1, "{form:?}: {problems:#?}");
+                    assert!(problems[0].contains(&format!("`{at}`")), "{problems:#?}");
+                    assert!(problems[0].contains(constraint), "{problems:#?}");
+                }
+            }
+        }
     }
 }

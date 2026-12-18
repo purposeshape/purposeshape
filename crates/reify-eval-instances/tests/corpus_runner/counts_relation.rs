@@ -3,10 +3,10 @@
 //! the corpus. Every entry `scenario_corpus` keeps whose needs list
 //! `counts` is compiled and loaded on a host with no solve kinds, and the
 //! `problem` of each declared root and of each instance below it that the
-//! host can open is read. Each is answered, or refused only as the PRD's
-//! section 8 allows: an `auto` the instance layer cannot place, or a port
-//! body's constraint, which no kind evaluates yet. Every `counts` and
-//! `ties` row of those entries is then met by the problems read.
+//! host can open is read. Each is answered, or refused only where
+//! [`ALLOWED_REFUSALS`] lists it by path as the PRD's section 8 allows.
+//! Every `counts` and `ties` row of those entries is then met by the
+//! problems read.
 //!
 //! Beside that, the catalogue's models are checked, each with the sentence
 //! it rests on: the sub form and the value form, an inline constructor and
@@ -39,7 +39,7 @@ use crate::evaluate_step::Answers;
 use crate::expectation::Form;
 use crate::expected_value;
 use crate::needs::Need;
-use crate::relation_check::{counts_mismatch, ties_mismatch};
+use crate::relation_check::{counts_mismatch, problem_paths, ties_mismatch};
 use crate::relation_forms::Counts;
 use crate::scenario_builders::{self, in_entry, path};
 use crate::scenario_corpus::scenario_corpus;
@@ -89,22 +89,35 @@ fn root_path(root: &DefinitionName) -> InstancePath {
         .unwrap_or_else(|error| panic!("`{root:?}` is a root's path: {error}"))
 }
 
-/// Whether `failure` is a refusal of a problem the PRD's section 8 allows:
-/// an `auto` the instance layer cannot place refuses the problem whole (an
-/// unanchored constructor `auto`, a port's cell), and a port body's
-/// constraint answers what it answers itself, no kind supplied.
-fn allowed(failure: &AnswerFailure) -> bool {
-    matches!(
-        failure,
-        AnswerFailure::Instance(
-            InstanceFailure::NotBuilt(Unbuilt::Unknown) | InstanceFailure::NoKindSupplied { .. }
+/// The problems the sweep may find refused, by path: those the PRD's
+/// section 8 allows, an `auto` the instance layer cannot place (an
+/// unanchored constructor `auto`, a port's cell), or a port body's
+/// constraint, which no kind evaluates yet. No entry needing `counts` has
+/// one today. One that does is listed here, so that a problem refused for
+/// any other cause, or at any other path, is still a fault.
+const ALLOWED_REFUSALS: &[&str] = &[];
+
+/// Whether `failure`, the answer to `problem`, is a refusal
+/// [`ALLOWED_REFUSALS`] lists, of one of the two kinds it allows.
+fn allowed(problem: &InstancePath, failure: &AnswerFailure) -> bool {
+    ALLOWED_REFUSALS.iter().any(|listed| path(listed) == *problem)
+        && matches!(
+            failure,
+            AnswerFailure::Instance(
+                InstanceFailure::NotBuilt(Unbuilt::Unknown)
+                    | InstanceFailure::NoKindSupplied { .. }
+            )
         )
-    )
 }
 
 /// The problems of each of `roots` and of each instance below one that the
-/// host can open, `definitions` loaded on a host with no solve kinds.
-fn read_problems(definitions: &DefinitionList, roots: &[DefinitionName]) -> Read {
+/// host can open, then each of `demanded` not yet read, `definitions`
+/// loaded on a host with no solve kinds.
+fn read_problems(
+    definitions: &DefinitionList,
+    roots: &[DefinitionName],
+    demanded: &[InstancePath],
+) -> Read {
     let mut host = Host::debugging();
     let loaded = host.load(
         definitions,
@@ -134,7 +147,7 @@ fn read_problems(definitions: &DefinitionList, roots: &[DefinitionName]) -> Read
                 }
             }
             Ok(HostAnswer::Problem(_)) => {}
-            Ok(HostAnswer::Failed(failure)) if allowed(failure) => {}
+            Ok(HostAnswer::Failed(failure)) if allowed(&problem, failure) => {}
             Ok(other) => read.faults.push(format!("`{problem}` answered {other:?}")),
             Err(error) => read
                 .faults
@@ -142,7 +155,41 @@ fn read_problems(definitions: &DefinitionList, roots: &[DefinitionName]) -> Read
         }
         read.answers.insert(problem, asked);
     }
+    for problem in demanded {
+        if !read.answers.contains_key(problem) {
+            read.answers
+                .insert(problem.clone(), host.answer(&loaded, problem));
+        }
+    }
     read
+}
+
+/// The `problem` paths the `counts` and `ties` rows of `entry`'s source as
+/// written read, as the runner asks them: each owner's, each on the way,
+/// and that of each instance holding a constraint a row names.
+fn rows_demand(entry: &LoadedEntry) -> Vec<InstancePath> {
+    let mut demanded = Vec::new();
+    for row in entry
+        .record
+        .expect
+        .iter()
+        .filter(|row| row.after_edit.is_none())
+    {
+        let Some(at) = &row.path else {
+            continue;
+        };
+        let named: Vec<&InstancePath> = match &row.form {
+            Form::Counts(counts) => counts.constraints.iter().chain(&counts.not).collect(),
+            Form::Ties(ties) => ties.by.iter().collect(),
+            _ => continue,
+        };
+        for problem in problem_paths(at, &named) {
+            if !demanded.contains(&problem) {
+                demanded.push(problem);
+            }
+        }
+    }
+    demanded
 }
 
 /// The instances one level below `instance` that its problem `answer`
@@ -230,7 +277,7 @@ fn read_entry(entry: &LoadedEntry) -> Read {
         .filter_map(|row| row.path.as_ref())
         .collect();
     let roots = declared_roots(entry, &output.definitions, &paths);
-    read_problems(&output.definitions, &roots)
+    read_problems(&output.definitions, &roots, &rows_demand(entry))
 }
 
 /// How the `counts` and `ties` rows of `entry`'s source as written miss
@@ -436,6 +483,28 @@ fn paths(texts: &[&str]) -> Vec<InstancePath> {
     texts.iter().map(|text| path(text)).collect()
 }
 
+/// The answers to what the counts row `counts` at `at` reads when its
+/// owner names every constraint it names one level below: the owner's
+/// problem, which decides it, and the problem of each instance holding a
+/// named constraint, which only finds that constraint.
+fn owner_answers(definitions: &DefinitionList, at: &InstancePath, counts: &Counts) -> Answers {
+    let mut host = Host::debugging();
+    let loaded = host.load(
+        definitions,
+        &MemberKinds::built(),
+        &[at.root().clone()],
+        &Settings::default(),
+    );
+    let named: Vec<&InstancePath> = counts.constraints.iter().chain(&counts.not).collect();
+    problem_paths(at, &named)
+        .into_iter()
+        .map(|problem| {
+            let asked = host.answer(&loaded, &problem);
+            (problem, asked)
+        })
+        .collect()
+}
+
 /// How the relation of `at`'s owner, read from that owner's problem alone,
 /// misses the counts row given by `constraints` and `not`.
 fn counts_from_owner(
@@ -445,12 +514,11 @@ fn counts_from_owner(
     not: &[&str],
 ) -> Option<String> {
     let at = path(at);
-    let root = at.root().name().as_str().to_string();
     let counts = Counts {
         constraints: paths(constraints),
         not: paths(not),
     };
-    counts_mismatch(&at, &counts, &root_answers(definitions, &root))
+    counts_mismatch(&at, &counts, &owner_answers(definitions, &at, &counts))
 }
 
 /// The groups of `root` of the objective-term entry, each as its
@@ -528,9 +596,10 @@ fn the_catalogues_models(entries: &[LoadedEntry], all: &[LoadedEntry]) -> Vec<St
     // a child: an owner's constraint that reads a member of the child the
     // unknown cannot reach does not count for the unknown, beside one that
     // reads a member it can reach, in the sub form and the value form
-    // alike." Each row is read from its owner's problem alone, which names
-    // the made plate's own `w >= 2mm`, `AsmV.d/made[0]/constraint[0]`, one
-    // level below, as it names the sub's.
+    // alike." Each row is decided from its owner's problem alone, which
+    // names the made plate's own `w >= 2mm`, `AsmV.d/made[0]/constraint[0]`,
+    // one level below, as it names the sub's; the plate's own problem is
+    // asked only to find the constraint the row names.
     let member = entry(
         entries,
         "solve-counts/owner-constraint-reads-child-member-the-unknown-cannot-affect",
@@ -540,8 +609,7 @@ fn the_catalogues_models(entries: &[LoadedEntry], all: &[LoadedEntry]) -> Vec<St
         let (Some(at), Form::Counts(counts)) = (&row.path, &row.form) else {
             continue;
         };
-        let root = at.root().name().as_str().to_string();
-        if let Some(why) = counts_mismatch(at, counts, &root_answers(&definitions, &root)) {
+        if let Some(why) = counts_mismatch(at, counts, &owner_answers(&definitions, at, counts)) {
             missed.push(format!("`{at}`, from its owner's problem alone: {why}"));
         }
     }
