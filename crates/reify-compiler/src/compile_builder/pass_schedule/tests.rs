@@ -1,0 +1,248 @@
+//! The unified pass's compile order: a structure's local sub targets, and every
+//! local entity declared above them, compile before it; every other
+//! declaration keeps its source position.
+
+use reify_ast::{Declaration, ParsedModule};
+use reify_core::SourceSpan;
+
+use super::{PassSchedule, PassStep};
+use crate::compile_builder::test_support::parse_at;
+
+fn parse(source: &str) -> ParsedModule {
+    parse_at("test", source)
+}
+
+/// One label per step: `entity <name>`, `fn <name>`, `purpose <name>`, or the
+/// bare `decl` for every other passthrough declaration.
+fn labels(schedule: &PassSchedule<'_>) -> Vec<String> {
+    schedule
+        .steps()
+        .iter()
+        .map(|step| match step {
+            PassStep::Entity(e) => format!("entity {}", e.name()),
+            PassStep::Declaration(Declaration::Function(f)) => format!("fn {}", f.name),
+            PassStep::Declaration(Declaration::Purpose(p)) => format!("purpose {}", p.name),
+            PassStep::Declaration(_) => "decl".to_string(),
+        })
+        .collect()
+}
+
+/// The schedule of `source` with every entity treated as a first definition.
+fn schedule_labels(source: &str) -> Vec<String> {
+    let parsed = parse(source);
+    labels(&PassSchedule::build(&parsed.declarations, |_, _| true))
+}
+
+// (1)
+#[test]
+fn no_forward_reference_keeps_source_order() {
+    let source = "\
+structure def A { param x : Length = 1mm }
+fn f() -> Real { 1.0 }
+structure def B { sub a = A() }
+occurrence def O { param y : Length = 1mm }
+fn g() -> Real { 2.0 }
+";
+    assert_eq!(
+        schedule_labels(source),
+        ["entity A", "fn f", "entity B", "entity O", "fn g"],
+    );
+}
+
+// (2)
+#[test]
+fn forward_sub_target_compiles_first() {
+    let source = "\
+structure def Fwd { sub k = Later() }
+structure def Later { param off : Length = 3mm }
+";
+    assert_eq!(schedule_labels(source), ["entity Later", "entity Fwd"]);
+}
+
+// (3)
+#[test]
+fn a_fn_between_keeps_its_position_after_the_pulled_entities() {
+    let source = "\
+structure def Fwd { sub k = Later() }
+fn f() -> Real { 1.0 }
+structure def Later { param off : Length = 3mm }
+";
+    assert_eq!(
+        schedule_labels(source),
+        ["entity Later", "entity Fwd", "fn f"],
+    );
+}
+
+// (4)
+#[test]
+fn prefix_rule_compiles_entities_declared_above_the_target_first() {
+    let source = "\
+structure def Fwd { sub k = Later() }
+structure def Mid { param w : Length = 2mm }
+structure def Later { param off : Length = 3mm }
+";
+    assert_eq!(
+        schedule_labels(source),
+        ["entity Mid", "entity Later", "entity Fwd"],
+    );
+}
+
+// (5)
+#[test]
+fn transitive_forward_chain_compiles_innermost_first() {
+    let source = "\
+structure def Top { sub f = Fwd() }
+structure def Fwd { sub k = Later() }
+structure def Later { param off : Length = 3mm }
+";
+    assert_eq!(
+        schedule_labels(source),
+        ["entity Later", "entity Fwd", "entity Top"],
+    );
+}
+
+// (6)
+#[test]
+fn recursive_scc_terminates_and_schedules_each_entity_once() {
+    let source = "\
+structure def A { sub b = B() }
+structure def B { sub a : List<A> }
+";
+    // The walk enters the cycle at A, so B compiles first and A's sub is typed
+    // from it; B's `List<A>` is the cycle's back edge.
+    assert_eq!(schedule_labels(source), ["entity B", "entity A"]);
+
+    let source = "structure def Node { sub child : Node }\n";
+    assert_eq!(schedule_labels(source), ["entity Node"]);
+}
+
+// (7)
+#[test]
+fn nested_and_wrapped_sub_targets_pull_the_later_target() {
+    let match_arm = "\
+enum Sel { X, Y }
+structure def Fwd {
+    param sel : Sel = Sel.X
+    match sel {
+        X => sub s : Later,
+        Y => sub s : Later
+    }
+}
+structure def Later { param off : Length = 3mm }
+";
+    assert_eq!(
+        schedule_labels(match_arm),
+        ["decl", "entity Later", "entity Fwd"],
+        "a sub inside a match arm",
+    );
+
+    let where_else = "\
+structure def Fwd {
+    param on : Bool = true
+    where on {
+        let t : Length = 1mm
+    } else {
+        sub k = Later()
+    }
+}
+structure def Later { param off : Length = 3mm }
+";
+    assert_eq!(
+        schedule_labels(where_else),
+        ["entity Later", "entity Fwd"],
+        "a sub inside a where/else branch",
+    );
+
+    let keyed = "\
+structure def Fwd {
+    sub vents : Keyed<Vent> { \"intake\" => { size = 5mm } }
+}
+structure def Vent { param size : Length = 1mm }
+";
+    assert_eq!(
+        schedule_labels(keyed),
+        ["entity Vent", "entity Fwd"],
+        "a keyed sub's element type",
+    );
+
+    let collection = "\
+structure def Fwd { sub bolts : List<Bolt> }
+structure def Bolt { param d : Length = 3mm }
+";
+    assert_eq!(
+        schedule_labels(collection),
+        ["entity Bolt", "entity Fwd"],
+        "a collection sub's element type",
+    );
+}
+
+// (8)
+#[test]
+fn a_name_that_is_not_a_local_entity_pulls_nothing() {
+    let source = "\
+structure def Fwd {
+    sub tol = DimensionalTolerance(nominal: 10mm, upper_deviation: 2mm, lower_deviation: 1mm)
+    sub ghost = NoSuchStructure()
+}
+structure def Later { param off : Length = 3mm }
+";
+    assert_eq!(schedule_labels(source), ["entity Fwd", "entity Later"]);
+}
+
+// (9)
+#[test]
+fn a_duplicate_definition_is_not_scheduled() {
+    let source = "\
+structure def Dup { param a : Length = 1mm }
+structure def User { sub d = Dup() }
+structure def Dup { param b : Length = 2mm }
+";
+    let parsed = parse(source);
+    let first_dup_span: SourceSpan = parsed
+        .declarations
+        .iter()
+        .find_map(|d| match d {
+            Declaration::Structure(s) if s.name == "Dup" => Some(s.span),
+            _ => None,
+        })
+        .expect("fixture declares Dup");
+    let schedule = PassSchedule::build(&parsed.declarations, |name, span| {
+        name != "Dup" || span == first_dup_span
+    });
+    assert_eq!(labels(&schedule), ["entity Dup", "entity User"]);
+    let dup = schedule
+        .steps()
+        .iter()
+        .find_map(|step| match step {
+            PassStep::Entity(e) if e.name() == "Dup" => Some(e),
+            _ => None,
+        })
+        .expect("the first Dup is scheduled");
+    assert_eq!(
+        dup.entity_ref().span,
+        first_dup_span,
+        "the FIRST definition is the one scheduled",
+    );
+}
+
+// (10)
+#[test]
+fn restore_declaration_order_sorts_templates_back_to_source_order() {
+    let source = "\
+structure def A { param x : Length = 1mm }
+structure def B { param y : Length = 2mm }
+structure def C { param z : Length = 3mm }
+";
+    let parsed = parse(source);
+    let compiled = crate::compile(&parsed);
+    let schedule = PassSchedule::build(&parsed.declarations, |_, _| true);
+
+    let mut stray = compiled.templates[0].clone();
+    stray.name = "Stray".to_string();
+    let mut templates: Vec<_> = compiled.templates.iter().rev().cloned().collect();
+    templates.insert(1, stray);
+
+    schedule.restore_declaration_order(&mut templates);
+    let names: Vec<&str> = templates.iter().map(|t| t.name.as_str()).collect();
+    assert_eq!(names, ["A", "B", "C", "Stray"]);
+}
