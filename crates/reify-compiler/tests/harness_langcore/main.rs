@@ -21,6 +21,7 @@ mod priv_import_boundary_tests;
 mod priv_member_visibility_tests;
 mod priv_redundant_tests;
 mod purpose_application_tests;
+mod realization_lookup;
 mod resolution_ctx_pins;
 mod shadowed_obligation_tests;
 mod sketch_member_unsupported_tests;
