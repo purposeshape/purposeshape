@@ -19,6 +19,7 @@ mod evaluate_step;
 mod expectation;
 mod expected_value;
 mod forall_set_scenarios;
+mod gap_relation;
 mod host_scenarios;
 mod loader_refusal;
 mod member_table_coverage;

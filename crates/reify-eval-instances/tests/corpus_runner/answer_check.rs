@@ -268,6 +268,26 @@ mod tests {
         }
     }
 
+    /// Leaf γ₂ (#11837) compares a `gap` row against `Host::gap` and an
+    /// `affected_by` row against the relation, in `gap_check`, as
+    /// `relation_check` compares `counts` and `ties`: neither is one
+    /// answer's to meet.
+    #[test]
+    fn a_gap_or_affected_by_row_is_compared_elsewhere_not_by_one_answer() {
+        for body in [
+            r#"gap = { starts_at = ["Asm.load"] }"#,
+            r#"affected_by = ["Asm.t"]"#,
+        ] {
+            let message = mismatch(&form(body), &HostAnswer::Present)
+                .unwrap_or_else(|| panic!("one answer never meets {body}"));
+            assert!(
+                message.contains("not one answer's to meet"),
+                "{body}: {message}"
+            );
+            assert!(!message.contains("compares this form"), "{body}: {message}");
+        }
+    }
+
     #[test]
     fn a_bare_not_built_yet_row_is_met_by_a_solve_s_not_built_yet() {
         let row = form(r#"failure = "not-built-yet""#);
