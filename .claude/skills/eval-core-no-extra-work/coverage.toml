@@ -1,0 +1,113 @@
+# The coverage record of the no-extra-work check, one [[file]] per covered file.
+# SKILL.md beside it: "Coverage record" says how to read it, and "Re-confirming
+# the record" how to update it. tests/infra/test_skill_coverage_records.sh
+# fails while a listed file's `git hash-object` differs from its blob.
+
+[[file]]
+path = 'crates/reify-eval-core/src/in_progress.rs'
+blob = '6a5371aa6b026f73e185b43f00c9ecee785d3bb9'
+what = '''
+`InProgress`: `stands`, `asks`, `ended`, `asked`, `joinable`, `join`, `left`:
+where a run stands, which lookups follow or join it, and when they are
+released'''
+
+[[file]]
+path = 'crates/reify-eval-core/src/executor.rs'
+blob = 'aa70430fa560b3f5fa0182b5dd877b3a6dc3387f'
+what = '''
+`look_up`, `step_lookup`, `follow` (a filed request, then one a run in flight
+made, then a standing run), `join_or_miss`, `miss`, `start` (where bodies are
+counted), `found`, `step_check`, `reply_to_body`, `release_joined`,
+`remove_reader`, the `Ask::Read` arm of `advance`; `needed`, `awaited_work`,
+`drop_unwanted_work`, `drop_work_not_awaited`, `drop_work_if_unwanted`, `end`,
+`replace_demand`, `release`, `charge_resolution`, `prune`; `break_rings`'''
+
+[[file]]
+path = 'crates/reify-eval-core/src/finish.rs'
+blob = '0168d3f44acfc2b537e64f2106ea22044f2cdab1'
+what = '''
+`finish::filed` (what a finished body files, and where; since #10576 it keeps
+a view-opener's members beside its outside set, which files nothing more)'''
+
+[[file]]
+path = 'crates/reify-eval-core/src/store.rs'
+blob = '2b3b2981b402731b0deffb1663ddeb00fd360775'
+what = '''
+`Store::file`, `file_rested_on`, `probe`, `selected`'''
+
+[[file]]
+path = 'crates/reify-eval-core/src/key.rs'
+blob = '1e9d41782f35915ca7e3eb1828a6180e552c2891'
+what = '''
+what enters a key, so what makes two nodes one computation: the recipe's key,
+then one step per read request, over its items and the contents they read, in
+order (`Key`, `Chain`)'''
+
+[[file]]
+path = 'crates/reify-eval-core/src/recipe.rs'
+blob = '07ba7f75e671e889c9dc9b1baadb407835db9045'
+what = '''
+what enters a key, so what makes two nodes one computation: what a node's kind
+contributes to every key of its results, its kind and the version of its
+body'''
+
+[[file]]
+path = 'crates/reify-eval-core/src/lookup.rs'
+blob = '31ff8ab413573b0a6632ff6cb2da1e756e1f1338'
+what = '''
+what makes two nodes one computation: a lookup following the store from its
+recipe's key through the contents of what each stored request reads, to a
+result or a key where nothing is filed (`Lookup`)'''
+
+[[file]]
+path = 'crates/reify-eval-core/src/content.rs'
+blob = '51e7f4c7c11a74ae8482b623b9ee7954ee4f53ec'
+what = '''
+what enters a key, so what makes two nodes one computation: the content of an
+outcome, what a reader sees of it, hashed (`Content`)'''
+
+[[file]]
+path = 'crates/reify-eval-core/src/kept.rs'
+blob = 'cb8cdf03db615131c89d569de92de01a84b5d6d4'
+what = '''
+`kept::take_over` (what a new snapshot keeps of its source's demand)'''
+
+[[file]]
+path = 'crates/reify-eval-core/src/confirm.rs'
+blob = 'd0bbdf71010d453a74366d9974aefb636617573c'
+what = '''
+`Walk::decide` (reader-first; a kept reader that declared the entry, by
+`Entry::declared_child` in `index.rs` since #10576)'''
+
+[[file]]
+path = 'crates/reify-eval-core/src/index.rs'
+blob = '175622a92291d5908dcc99fab56b295a266f33ad'
+what = '''
+`Entry::declared_child`, which `Walk::decide` calls for its reader-first test
+since #10576: a node one step below an answer, at a step its run declared, is
+a child it declared'''
+
+[[file]]
+path = 'crates/reify-eval-core/src/counters.rs'
+blob = '4eb23cdc1675b45fb4dd4512120e76d943efaf84'
+what = '''
+`body_runs` (never a display run, since #10574), `display_runs` and
+`count_display_run` (the display runs of `display::publish`, counted apart,
+since #10574), `sections`, `results_trimmed`'''
+
+[[file]]
+path = 'crates/reify-eval-core/src/host.rs'
+blob = 'c76b2d0d11551990941dfd15a87e0cce565156c2'
+what = '''
+`Core::selected_store`, `Core::trim` (a cause, since #10573); `Core::reads` and
+`readers` (since #10576), host queries that only read a snapshot's index, so
+run no body and move no counter; the walks call them at each step (P9 of
+`eval-core-snapshot-function`) and judge the runs around them;
+`Core::last_final` (since #10574), a host query that reads only'''
+
+[[file]]
+path = 'crates/reify-eval-core/src/display.rs'
+blob = 'b9f239f3e82d554cff57ec1ac9d33ecadcd173d3'
+what = '''
+`display::publish` (since #10574): the display runs that show a reader's
+outcome, counted apart from body runs (`count_display_run`)'''
