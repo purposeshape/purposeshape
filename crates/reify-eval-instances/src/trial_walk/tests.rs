@@ -502,6 +502,57 @@ fn the_part_walk_visits_an_instance_a_let_makes_that_no_constraint_reads() {
     );
 }
 
+/// Reproduces defect `review:11837:19d830ff9f60`: below an instance the
+/// part reaches whole, the walk visits the instance a `let` makes, though
+/// no source reaches it. Each element of `xs` exists only by `n`'s count,
+/// so the constraint of the Plate each element's `d` makes counts for
+/// `n`, and is violated (t = w = 2 mm < 3 mm).
+#[test]
+fn the_part_walk_visits_a_let_made_instance_below_an_instance_reached_whole() {
+    let answers = gap_probed(
+        "structure def Plate { param t : Length   constraint t >= 3mm }\nstructure def Vent { \
+         param w : Length = 2mm   let d = Plate(t: w) }\nstructure def Asm { param n : Int = \
+         auto   sub xs : List<Vent>   constraint xs.count == n }\n",
+        &["Asm"],
+    );
+    let trials = trials(&answers, "Asm");
+    assert!(!trials.is_empty(), "the probe tries n");
+    for trial in trials {
+        let Value::Int(n) = trial.candidate else {
+            panic!("n's candidates are integers: {:?}", trial.candidate)
+        };
+        let made: Vec<(u64, &Seen)> = trial
+            .verdicts
+            .iter()
+            .filter_map(|verdict| match verdict.constraint.as_slice() {
+                [
+                    PathStep::Member(xs),
+                    PathStep::Element(PathElement::Index(i)),
+                    PathStep::Member(d),
+                    PathStep::Made(_),
+                    PathStep::Constraint(0),
+                ] if xs.as_str() == "xs" && d.as_str() == "d" => Some((*i, &verdict.seen)),
+                _ => None,
+            })
+            .collect();
+        let read: Vec<(&Vec<PathStep>, &Seen)> = trial
+            .verdicts
+            .iter()
+            .map(|verdict| (&verdict.constraint, &verdict.seen))
+            .collect();
+        let indices: Vec<u64> = made.iter().map(|(i, _)| *i).collect();
+        let expected: Vec<u64> = (0..u64::try_from(n).expect("a count")).collect();
+        assert_eq!(
+            indices, expected,
+            "the trial at n = {n} reads the constraint of each element's `d`; it read {read:?}"
+        );
+        assert!(
+            made.iter().all(|(_, seen)| **seen == Seen::Violated),
+            "at n = {n} each element's `d` is a Plate with t = 2 mm < 3 mm; it read {read:?}"
+        );
+    }
+}
+
 #[test]
 fn the_part_walk_visits_no_sub_the_part_does_not_reach() {
     let read = read_by_part(

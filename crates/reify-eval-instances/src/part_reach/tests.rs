@@ -11,8 +11,9 @@ use crate::step_map;
 use crate::test_support::{compiled, in_entry};
 use crate::{Host, HostAnswer, MemberKinds, Settings};
 
-/// gap-cause-followed-through-let's LetForm and BracketLet, and an `Asm`
-/// giving two Beams each its own unknown by a call-form argument.
+/// gap-cause-followed-through-let's LetForm and BracketLet, an `Asm`
+/// giving two Beams each its own unknown by a call-form argument, and a
+/// `Holder` with two instances its `let`s make and a sub.
 const MODELS: &str = "structure def Vent { param w : Length = 2mm }\n\
      structure def LetForm { param p : Length   param n : Int = auto   sub xs : List<Vent>   \
      constraint n >= 1   constraint n <= 4   constraint xs.count == n   let y = xs[3].w + p   \
@@ -22,7 +23,10 @@ const MODELS: &str = "structure def Vent { param w : Length = 2mm }\n\
      structure def Beam { param len : Length   param k : Length = auto   \
      constraint k >= len / 2   constraint k <= len }\n\
      structure def Asm { param u : Length = auto   param v : Length = auto   \
-     sub b = Beam(len: u)   sub c = Beam(len: v) }\n";
+     sub b = Beam(len: u)   sub c = Beam(len: v) }\n\
+     structure def Plate { param t : Length = 3mm   constraint t >= 3mm }\n\
+     structure def Holder { param w : Length = 2mm   let d = Plate(t: w)   \
+     let e = Plate(t: 4mm)   sub b = Beam(len: 1mm) }\n";
 
 fn name(text: &str) -> PathName {
     PathName::new(text).expect("an identifier")
@@ -163,5 +167,51 @@ fn a_place_the_relation_does_not_list_is_unlisted() {
     assert_eq!(
         PartReach::of_part(&[]).affects(&relation, &member("nowhere")),
         Affects::Unlisted
+    );
+}
+
+/// Reproduces defect `review:11837:19d830ff9f60`: below an instance reached
+/// whole, every instance one level below is reached whole, a `let`-made
+/// one included, whether or not a source reaches it. No source reaches
+/// `e`, made with a literal argument.
+#[test]
+fn below_an_instance_reached_whole_every_instance_one_level_below_is_reached_whole() {
+    let holder = relation("Holder", "Holder/problem");
+    let below = PartReach::Whole.below(&holder);
+    let made_at = |steps: &[PathStep], at: &str| {
+        matches!(
+            steps,
+            [PathStep::Member(member), PathStep::Made(_)] if member.as_str() == at
+        )
+    };
+    let reached = |what: &str, is: &dyn Fn(&[PathStep]) -> bool| {
+        let named: Vec<&PartReach> = below
+            .iter()
+            .filter(|(steps, _)| is(steps))
+            .map(|(_, reach)| reach)
+            .collect();
+        assert_eq!(
+            named,
+            [&PartReach::Whole],
+            "Whole below Holder names {what} once, whole: {below:#?}"
+        );
+    };
+    reached("[.d, made(_)]", &|steps| made_at(steps, "d"));
+    reached("[.e, made(_)]", &|steps| made_at(steps, "e"));
+    reached("[.b]", &|steps| steps == [PathStep::Member(name("b"))]);
+    let sourced = holder
+        .unknowns
+        .iter()
+        .map(|listed| &listed.reach)
+        .chain(holder.inputs.iter().map(|given| &given.reach));
+    for reach in sourced {
+        assert!(
+            !reach.below.iter().any(|at| made_at(&at.steps, "e")),
+            "no source reaches `e`: {reach:#?}"
+        );
+    }
+    assert!(
+        PartReach::of_part(&[]).below(&holder).is_empty(),
+        "the empty part reaches nothing below Holder"
     );
 }
