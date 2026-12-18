@@ -1,0 +1,34 @@
+tests = '''an objective that reads directly an unknown decided below and has an unknown it can choose is a compile warning naming each such unknown and its claim line; the objective is used for what it can choose, and the unknown below is decided by its own part. This file is `AsmOne`.'''
+rule = '''objectives rulings, smaller point 4, 2026-12-15, "All six stand": "One that reads an unknown decided below beside unknowns it can choose (`minimize self.r.cost * w`, where `w` is its own) is a warning naming the line." The exact condition: specification 2.8, "The reports" (PROPOSED); a guard is among what an objective reads directly (specification 1, "Reads directly", PROPOSED). `AsmK2`: GATE θ₁, specification Part 5, point 21: "By the conditions as written the objective reads `a.k`, decided below, and can choose `len`, so it warns, and it is used for `len` through the beam's answer". That it is used for `len`: objectives rulings, 2a, 2026-12-13, "Like a constraint (Recommended)".'''
+provenance = '''solve catalogue (docs/prds/solve-on-the-core.corpus.md), `objective-reading-an-unknown-decided-below-beside-its-own-warns`, from seat design-claim, section 6, case (b) (`AsmOne`), the critic's A5 (`Panel2`, smaller point 4's own example) and case (e) (`TopE`, a read in a guard); specification Part 5, point 21, its one model (`AsmK2`, a beam that decides its own `k` between `len / 2` and `len`, under an assembly that claims `len` and minimises `a.k`; `AsmK2Both`, the same with `k` claimed too, is the amendment's control). The entry has five files, each a corpus entry: four with one warning each, `-walls` (`AsmOne`), `-rivet` (`Panel2`), `-guard` (`TopE`) and `-beam` (`AsmK2`), and `-beam-claimed` (`AsmK2Both`), with none. Turned into this file by the solve plan's leaf α₂ (#12081).'''
+needs = ["decided-below", "counts", "measure", "reference", "objective", "solve-report", "real-search", "default-search"]
+answer_basis = '''RULED (`Panel2`'s warning). FOLLOWS (`AsmOne`; the values of `Panel2`; `AsmK2Both`). PROPOSED (`TopE`: a read in a guard). GATE [GATE θ₁, point 21] (`AsmK2`: the warning and the values). Traces (seat design-claim, section 6): `AsmOne`: `b.t` is `Wall`'s, its default 6 mm; then `a.t` + 6 ≥ 14 gives `a.t` ≥ 8, and the term 2·`a.t` takes 8 mm; mass 2·8 + 3·6 = 34 (33 with both claimed). `Panel2`: `Rivet` decides `n` at the midpoint of 10 to 100, 55; the objective is 27.5·`w`, least at `w` = 1. `TopE`: `Leaf` decides 6 mm; 6 > 5, so the objective is present; `w` = 1 mm. `AsmK2`: `len` is `AsmK2`'s; `k` is `a`'s own, and the beam writes no objective, so under each trial of `len` the beam's default puts `k` at (`len` / 2 + `len`) / 2 = 0.75·`len`; the objective reads `a.k`, decided below, and can choose `len` through `a`'s answer, so the warning; `minimize 0.75·len` over 10 mm to 100 mm is least at `len` = 10 mm, `k` = 7.5 mm. `AsmK2Both`: `len` and `k` are both `AsmK2Both`'s; least `k` with `k` ≥ `len` / 2 and `len` ≥ 10 mm is 5 mm, met only at `len` = 10 mm; nothing is decided below, so no warning. The halving lists: [GATE θ₁, point 19].'''
+note = '''Existing entry: none. Needs: the catalogue's line, the same for every file. Parse: exit 0, so the whole-corpus scenarios compile it today. The warning's code is leaf ψ₅'s to name, so the row carries none. The catalogue gives no list for the root's other unknown, which an objective chooses (real-valued), so the rows that read it are marked `run = "searches"` and the reference run compares only the root's halved unknown and the compile outcome.'''
+options_not_picked = '''question 1: not stated for these models. With `b.t` claimed as well, `AsmOne` is `AsmClaimed` of `solve-claims/two-walls-claimed-let-an-assembly-limit-count`: 9 mm and 5 mm, mass 33. A warning per term rather than per objective line (weighed in seat design-claim, section 6) would make `AsmOne` an error. Another reading of `[GATE θ₁, point 21]` (not the specification's; built from the condition's words): if "can choose" needed the objective to read the unknown directly, `AsmK2`'s objective would read only `a.k`, decided below, and choose nothing: the compile error "can choose nothing" (E1), naming `a.k` and the line `sub a : BeamB { len = auto   k = auto }`, and no values. Under 2a's option not picked ("By direct reading only"), the objective would not be used for `len`, and `len` would be the default's: (10 + 100) / 2 = 55 mm, `k` = 0.75 × 55 = 41.25 mm.'''
+candidates_line = { holds = "partly", text = '''partly. `AsmOne.a.t`, `Panel2.w`, `TopE.w`, `AsmK2/auto[a.len]`, and both of `AsmK2Both`: no: real-valued (objectives at bounds); illustrative `AsmK2/auto[a.len]`: 10mm, 55mm, 100mm. `AsmOne.b.t`, `TopE.m.leaf.t`: yes, by halving [GATE θ₁, point 19]: 2mm, 3mm, 6mm, 9mm, 10mm. `Panel2.r.n`: yes, by halving [GATE θ₁, point 19]: 5, 10, 55, 100, 105. `AsmK2.a.k` (the beam's default under each trial of `len`): by halving [GATE θ₁, point 19], 0mm, 7.5mm, 41.25mm, 75mm, 110mm, which brackets the stretch `len` / 2 to `len` under each of the illustrative `len` (5 to 10, 27.5 to 55, 50 to 100 mm: one listed value fits in each, and the verdict changes at most once between adjacent listed values).''' }
+
+[[candidates.unknown]]
+path = "AsmOne.b.t"
+values = ["2mm", "3mm", "6mm", "9mm", "10mm"]
+by_halving = true
+
+[[expect]]
+compile_warning = "compile warning naming `b.t`, decided inside `Wall`, and the line `sub b : Wall { rho = 3   t = auto }`"
+raised_by = "decided-below"
+
+[[expect]]
+path = "AsmOne.a.t"
+decision = { word = "decided", value = "8 mm", settled_by = { by = "objective", rank = 0, line = "minimize self.a.mass + self.b.mass" } }
+run = "searches"
+as_written = '''8 mm (decided; settled by `minimize self.a.mass + self.b.mass`, rank 0, its term `self.a.mass`); with the searches, within the tolerance the search states'''
+
+[[expect]]
+path = "AsmOne.b.t"
+decision = { word = "decided", value = "6 mm", settled_by = { by = "default", stretch = { low = "3 mm", high = "9 mm" } } }
+as_written = '''6 mm (decided, by `b`'s own solve; settled by the default, stretch 3 mm to 9 mm)'''
+
+[[expect]]
+path = "AsmOne/constraint[0]"
+verdict = "satisfied"
+run = "searches"
+as_written = '''satisfied (8 + 6 = 14)'''

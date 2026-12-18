@@ -1,0 +1,10 @@
+import std.materials.fea
+import std.si_units
+import std.solver.elastic
+
+structure def Cantilever {
+    param length : Length = 1000mm
+    let result = solve_elastic_static(Steel_AISI_1045(), 1000mm, 100mm, 100mm, [], [], ElasticOptions())
+    let peak = result.max_von_mises
+    let half = length / 2
+}

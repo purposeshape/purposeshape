@@ -7,12 +7,17 @@ use reify_ir::{
 };
 use reify_solver_elastic::{BudgetReason, ConvergenceStatus};
 
+use reify_test_support::field_honesty::degraded_fields_are_undef;
+
 use super::test_support::assert_elastic_result_parity;
 use super::{
-    AposterioriParts, ElasticResultParts, budget_reason_to_value, build_elastic_result,
+    AposterioriParts, ElasticResultParts, SOLVER_BUCKLING_ELASTIC_RESULT_DISPOSITIONS,
+    SOLVER_ELASTIC_STATIC_ELASTIC_RESULT_DISPOSITIONS,
+    SOLVER_ELASTIC_STATIC_SHELL_STRESS_DISPOSITIONS, budget_reason_to_value, build_elastic_result,
     convergence_status_to_value, elastic_result_from_value, value_to_budget_reason,
     value_to_convergence_status,
 };
+use crate::compute_targets::test_support::assert_declarations_hold;
 use crate::compute_targets::{
     sampled_disp_field, sampled_error_indicator_field, sampled_stress_field,
 };
@@ -373,4 +378,35 @@ fn the_convergence_status_codec_round_trips() {
         value_to_convergence_status(&convergence_status_to_value(&converged)),
         Some(converged)
     );
+}
+
+/// INV-PD-2 C1′: each `ElasticResult` / `ShellStress` declaration partitions
+/// its structure's declared fields and names a registered compute target.
+#[test]
+fn every_elastic_result_disposition_declaration_holds() {
+    assert_declarations_hold(&[
+        SOLVER_ELASTIC_STATIC_ELASTIC_RESULT_DISPOSITIONS,
+        SOLVER_ELASTIC_STATIC_SHELL_STRESS_DISPOSITIONS,
+        SOLVER_BUCKLING_ELASTIC_RESULT_DISPOSITIONS,
+    ]);
+}
+
+/// V7 over the pre-stress `ElasticResult` `solver::buckling` writes: both its
+/// builders (`solve_buckling_trampoline`, `value_from_buckling_result`) call
+/// `ElasticResultParts::single_shot`, so every channel the declaration
+/// degrades is written `Undef`.
+#[test]
+fn buckling_pre_stress_degraded_fields_are_undef() {
+    let value = build_elastic_result(&ElasticResultParts::single_shot(
+        displacement(),
+        stress(),
+        1.0e6,
+        true,
+        3,
+    ));
+    if let Err(violation) =
+        degraded_fields_are_undef(&SOLVER_BUCKLING_ELASTIC_RESULT_DISPOSITIONS, &value)
+    {
+        panic!("buckling pre_stress: {violation}");
+    }
 }

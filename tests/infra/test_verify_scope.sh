@@ -57,7 +57,7 @@ cleanup() { for d in "${_TMPDIRS[@]+${_TMPDIRS[@]}}"; do rm -rf "$d"; done; }
 # tree, swaps a captured release nextest pass for the frozen
 # 'RELEASE-PASS: skipped (delta-clean)' marker. This file re-asserts
 # DF_VERIFY_ROLE=merge inline for several --print-plan fixtures below (e.g.
-# B-KLOC-merge, MG-B5, MG-B6A/B6B), so neutralize the knob for the WHOLE file
+# B-LAYOUT-merge, MG-B5, MG-B6A/B6B), so neutralize the knob for the WHOLE file
 # exactly once here -- mirroring tests/infra/run_all.sh's pool-wide
 # `export REIFY_RELEASE_DELTA_SKIP=0` -- rather than per-capture, so a future
 # merge-role capture can't reintroduce the same masking gap (task 5460). A
@@ -1243,9 +1243,9 @@ FIX_B=""
 make_branch_fixture FIX_B
 
 # FIX_MOD — shared fixture for the MODIFY, DELETE and RENAME vectors of the
-# B-KLOC-*, B-PDIAG-* and B-PDOCCOVER-* scenario families below. An `M`, `D` or
+# B-LAYOUT-*, B-PDIAG-* and B-PDOCCOVER-* scenario families below. An `M`, `D` or
 # `R` status requires each target file to already exist at the merge-base, so
-# (like B-KLOC-mod-*'s dedicated fixture used to) it can't reuse
+# (like B-LAYOUT-mod-*'s dedicated fixture used to) it can't reuse
 # plan_for_branch's shared FIX_B — seeding these targets into FIX_B's `main`
 # would leak them into every OTHER branch scenario's diff (they all share
 # FIX_B's base). Unlike a private per-scenario fixture, ALL targets are seeded
@@ -1256,7 +1256,7 @@ make_branch_fixture FIX_B
 # own — at a quarter of the setup cost (one mktemp + copy_verify_sandbox +
 # git init instead of four). Left dirty;
 # reclaimed by the existing EXIT trap via _TMPDIRS (FIX_B5/FIX_C5/
-# FIX_KLOC_MERGE dedicated-inline-fixture idiom).
+# FIX_LAYOUT_MERGE dedicated-inline-fixture idiom).
 FIX_MOD=""
 make_branch_fixture FIX_MOD
 for _f in crates/reify-eval/tests/harness_probe/nested.rs \
@@ -1521,173 +1521,148 @@ assert "C5/no-main: full scope forced (RUN_RUST=1 RUN_GUI=1 RUN_OCCT_GATE=1)" \
     bash -c 'printf "%s\n" "$1" | grep -q "RUN_RUST=1 RUN_GUI=1 RUN_OCCT_GATE=1"' _ "$PLAN_C5"
 
 # ---------------------------------------------------------------------------
-# Scenario B-KLOC: new top-level standalone crate test file on a branch
-# triggers the harness-kLOC guard (task 5328). Task 5621 broadens the trigger
-# to ALSO accept a nested harness-module file
-# (crates/<c>/tests/harness_<subsystem>/**, recursive) as an accepted trigger
-# shape alongside the top-level-standalone and harness-root vectors — NOT
-# because rule (a) sums nested-file lines into its measure (it did not when
-# this trigger landed: the bash cap then globbed only the top-level *.rs and
-# `wc -l`ed just the harness_*.rs root itself), but because it is the
-# forward-compatible trigger for task #5463 (in-progress, un-landed — tracked
-# to change rule (a) to sum the root plus its whole harness_<subsystem>/
-# subtree), and — even before #5463 lands — a cheap, redundant
-# belt-and-braces net for a nested edit whose C1-required root `#[path] mod`
-# companion edit is missing from the same branch diff.
-#
-# tests/infra/test_harness_kloc_cap.sh (the C2 anti-re-accretion guard) has no
-# row in scripts/verify-pipeline-infra-tests.txt (its trigger is not a single
-# artifact path — it is *adding* a new top-level standalone
-# crates/<c>/tests/*.rs file, OR a nested crates/<c>/tests/harness_*/** file,
-# in one of the 5 consolidatable crates). This exercises
-# select_harness_kloc_guard()'s own changed-file scan (git diff --name-status
-# --diff-filter=AM against the merge-base; per-shape status policy documented
-# in the B-KLOC-mod-* block below), wired into SELECTED_INFRA_GLOBS alongside
-# select_infra_tests(). Positive cases pin two of the 5 consolidatable crates
-# via the top-level vector, plus a further two via the nested-harness-module
-# vector (one exercising recursion below the module dir). Boundary cases
-# guard against over-firing on a source file, a nested file OUTSIDE any
-# harness_*/ module dir, and a non-consolidatable crate's test (both the
-# top-level and the nested-harness-module shape).
+# Scenario B-LAYOUT: a test unit a branch grows in a consolidatable crate
+# selects the harness-layout member, tests/infra/test_harness_layout.sh
+# (scripts/reify_verify/selection.py::_harness_layout_triggers; the crate set
+# is what harness_layout_consolidatable_crates in
+# tests/infra/harness-layout-lib.sh prints). The trigger shapes, read from the
+# branch's `git diff --name-status --diff-filter=AM` against the merge-base: a
+# harness root or any file below a tests/harness_<topic>/ directory,
+# recursively (A or M), and a top-level tests/<f>.rs standalone (A only; the
+# status policy is in the B-LAYOUT-mod-* block below). A change to such a
+# crate's Cargo.toml selects the member too
+# (tests/infra/test_verify_narrowing_selection.py's manifest scenarios).
+# Positive cases pin two of the consolidatable crates through the top-level
+# shape and a further two through the nested shape, one recursing below the
+# unit directory. Boundary cases guard against firing on a source file, a
+# nested file outside any harness_*/ directory, and a non-consolidatable
+# crate's test in either shape.
 # ---------------------------------------------------------------------------
 echo ""
-echo "--- Scenario B-KLOC: new crates/reify-eval/tests/*.rs branch -> harness-kLOC guard selected ---"
+echo "--- Scenario B-LAYOUT: new crates/reify-eval/tests/*.rs branch -> harness-layout member selected ---"
 plan_for_branch crates/reify-eval/tests/zz_prd_probe.rs
-assert "B-KLOC/reify-eval: plan contains test_harness_kloc_cap.sh (guard wired as selective pole)" \
-    plan_has 'tests/infra/test_harness_kloc_cap\.sh'
+assert "B-LAYOUT/reify-eval: plan contains test_harness_layout.sh (member wired as a selective pole)" \
+    plan_has 'tests/infra/test_harness_layout\.sh'
 
 echo ""
-echo "--- Scenario B-KLOC-2: new crates/reify-compiler/tests/*.rs branch -> harness-kLOC guard selected (pins >1 of the 5 crates) ---"
+echo "--- Scenario B-LAYOUT-2: new crates/reify-compiler/tests/*.rs branch -> harness-layout member selected (pins >1 consolidatable crate) ---"
 plan_for_branch crates/reify-compiler/tests/zz_probe.rs
-assert "B-KLOC-2/reify-compiler: plan contains test_harness_kloc_cap.sh" \
-    plan_has 'tests/infra/test_harness_kloc_cap\.sh'
+assert "B-LAYOUT-2/reify-compiler: plan contains test_harness_layout.sh" \
+    plan_has 'tests/infra/test_harness_layout\.sh'
 
 echo ""
-echo "--- Scenario B-KLOC-src: crates/reify-eval/src/lib.rs branch (source file, not a test) -> guard NOT selected (no-op boundary) ---"
+echo "--- Scenario B-LAYOUT-src: crates/reify-eval/src/lib.rs branch (source file, not a test) -> member NOT selected (no-op boundary) ---"
 plan_for_branch crates/reify-eval/src/lib.rs
-assert "B-KLOC-src: plan LACKS test_harness_kloc_cap.sh (src file, not a top-level test)" \
-    plan_lacks 'tests/infra/test_harness_kloc_cap\.sh'
+assert "B-LAYOUT-src: plan LACKS test_harness_layout.sh (src file, not a test unit)" \
+    plan_lacks 'tests/infra/test_harness_layout\.sh'
 
 echo ""
-echo "--- Scenario B-KLOC-nested: crates/reify-eval/tests/harness_probe/nested.rs branch (nested harness-module file) -> guard selected (forward-looking/belt-and-braces trigger) ---"
+echo "--- Scenario B-LAYOUT-nested: crates/reify-eval/tests/harness_probe/nested.rs branch (file below a unit directory) -> member selected ---"
 plan_for_branch crates/reify-eval/tests/harness_probe/nested.rs
-assert "B-KLOC-nested: plan contains test_harness_kloc_cap.sh (nested harness-module file is an accepted trigger shape, ahead of #5463's rule-(a) aggregate)" \
-    plan_has 'tests/infra/test_harness_kloc_cap\.sh'
+assert "B-LAYOUT-nested: plan contains test_harness_layout.sh (a file below a harness_*/ directory is a trigger shape)" \
+    plan_has 'tests/infra/test_harness_layout\.sh'
 
 echo ""
-echo "--- Scenario B-KLOC-nested-deep: crates/reify-cli/tests/harness_cli/sub/deep.rs branch (recursion below the module dir) -> guard selected (2nd crate) ---"
+echo "--- Scenario B-LAYOUT-nested-deep: crates/reify-cli/tests/harness_cli/sub/deep.rs branch (recursion below the unit directory) -> member selected (2nd crate) ---"
 plan_for_branch crates/reify-cli/tests/harness_cli/sub/deep.rs
-assert "B-KLOC-nested-deep: plan contains test_harness_kloc_cap.sh (recursive nested harness-module file)" \
-    plan_has 'tests/infra/test_harness_kloc_cap\.sh'
+assert "B-LAYOUT-nested-deep: plan contains test_harness_layout.sh (recursive file below a harness_*/ directory)" \
+    plan_has 'tests/infra/test_harness_layout\.sh'
 
 echo ""
-echo "--- Scenario B-KLOC-nested-nonharness: crates/reify-eval/tests/common/helper.rs branch (nested, NOT under a harness_*/ module dir) -> guard NOT selected (no-op boundary) ---"
+echo "--- Scenario B-LAYOUT-nested-nonharness: crates/reify-eval/tests/common/helper.rs branch (nested, NOT below a harness_*/ directory) -> member NOT selected (no-op boundary) ---"
 plan_for_branch crates/reify-eval/tests/common/helper.rs
-assert "B-KLOC-nested-nonharness: plan LACKS test_harness_kloc_cap.sh (nested file outside any harness_*/ module dir is not an accepted trigger shape, today or under #5463's future aggregate)" \
-    plan_lacks 'tests/infra/test_harness_kloc_cap\.sh'
+assert "B-LAYOUT-nested-nonharness: plan LACKS test_harness_layout.sh (a nested file outside any harness_*/ directory is not a trigger shape)" \
+    plan_lacks 'tests/infra/test_harness_layout\.sh'
 
 echo ""
-echo "--- Scenario B-KLOC-nested-noncons: crates/reify-doc/tests/harness_probe/nested.rs branch (nested harness-module shape, crate NOT one of the 5 consolidatable) -> guard NOT selected (no-op boundary) ---"
+echo "--- Scenario B-LAYOUT-nested-noncons: crates/reify-doc/tests/harness_probe/nested.rs branch (nested shape, crate NOT consolidatable) -> member NOT selected (no-op boundary) ---"
 plan_for_branch crates/reify-doc/tests/harness_probe/nested.rs
-assert "B-KLOC-nested-noncons: plan LACKS test_harness_kloc_cap.sh (reify-doc is not consolidatable, even for the nested-harness-module vector)" \
-    plan_lacks 'tests/infra/test_harness_kloc_cap\.sh'
+assert "B-LAYOUT-nested-noncons: plan LACKS test_harness_layout.sh (reify-doc is not consolidatable, even for the nested shape)" \
+    plan_lacks 'tests/infra/test_harness_layout\.sh'
 
 echo ""
-echo "--- Scenario B-KLOC-noncons: crates/reify-doc/tests/probe.rs branch (crate NOT one of the 5 consolidatable) -> guard NOT selected (no-op boundary) ---"
+echo "--- Scenario B-LAYOUT-noncons: crates/reify-doc/tests/probe.rs branch (crate NOT consolidatable) -> member NOT selected (no-op boundary) ---"
 plan_for_branch crates/reify-doc/tests/probe.rs
-assert "B-KLOC-noncons: plan LACKS test_harness_kloc_cap.sh (reify-doc is not consolidatable)" \
-    plan_lacks 'tests/infra/test_harness_kloc_cap\.sh'
+assert "B-LAYOUT-noncons: plan LACKS test_harness_layout.sh (reify-doc is not consolidatable)" \
+    plan_lacks 'tests/infra/test_harness_layout\.sh'
 
 # ---------------------------------------------------------------------------
-# Scenario B-KLOC-mod-*: MODIFY (not ADD) vector, task 5621. --diff-filter is
-# broadened to A+M for the harness root and nested harness-module files ONLY:
-# a modified harness root grows that harness's rule-(a) kLOC measure exactly
-# like an added one, and is also the only diff trace a rename-based
-# consolidation absorb leaves (--diff-filter excludes R entries — pinned
-# below by Scenario B-KLOC-rename). A modified NESTED harness-module file is
-# accepted for the same forward-looking/belt-and-braces reasons the ADD
-# vector is (see the B-KLOC family header above and the block header comment
-# in scripts/verify.sh) — not because it moves today's rule-(a) measure,
-# which today reads only the root. A modified top-level non-harness
-# standalone stays ADDS-ONLY — rule-(b) re-accretion is an ADD by
-# construction, so widening that shape to M would fire on ordinary edits to
-# an already-grandfathered file for zero possible signal.
+# Scenario B-LAYOUT-mod-*: the MODIFY vector. The diff filter is A+M for a
+# harness root and the files below a harness_<topic>/ directory: an edit there
+# can break the unit's registration or membership as an add can, and a
+# rename-based absorb leaves only the root's M in the diff (git's rename
+# detection drops the moved file; pinned by Scenario B-LAYOUT-rename). A
+# modified top-level standalone stays ADDS-ONLY: an added standalone is what
+# the registration rule refuses, and widening that shape to M would fire on
+# every ordinary edit to an existing standalone.
 # ---------------------------------------------------------------------------
 echo ""
-echo "--- Scenario B-KLOC-mod-nested: crates/reify-eval/tests/harness_probe/nested.rs branch MODIFY -> guard selected ---"
+echo "--- Scenario B-LAYOUT-mod-nested: crates/reify-eval/tests/harness_probe/nested.rs branch MODIFY -> member selected ---"
 plan_for_branch_modify crates/reify-eval/tests/harness_probe/nested.rs
-assert "B-KLOC-mod-nested: plan contains test_harness_kloc_cap.sh (modified nested harness-module file is an accepted trigger shape, ahead of #5463's rule-(a) aggregate)" \
-    plan_has 'tests/infra/test_harness_kloc_cap\.sh'
+assert "B-LAYOUT-mod-nested: plan contains test_harness_layout.sh (a modified file below a harness_*/ directory is a trigger shape)" \
+    plan_has 'tests/infra/test_harness_layout\.sh'
 
 echo ""
-echo "--- Scenario B-KLOC-mod-root: crates/reify-eval/tests/harness_probe.rs branch MODIFY -> guard selected ---"
+echo "--- Scenario B-LAYOUT-mod-root: crates/reify-eval/tests/harness_probe.rs branch MODIFY -> member selected ---"
 plan_for_branch_modify crates/reify-eval/tests/harness_probe.rs
-assert "B-KLOC-mod-root: plan contains test_harness_kloc_cap.sh (modified harness root grows the measure; also the only visible trace of a rename-based absorb)" \
-    plan_has 'tests/infra/test_harness_kloc_cap\.sh'
+assert "B-LAYOUT-mod-root: plan contains test_harness_layout.sh (a modified harness root; also the only visible trace of a rename-based absorb)" \
+    plan_has 'tests/infra/test_harness_layout\.sh'
 
 echo ""
-echo "--- Scenario B-KLOC-rename: crates/reify-eval/tests/foo.rs branch RENAME into harness_probe/ + root #[path] mod edit -> guard selected (pins the rename-absorb vector the A+M broadening exists for) ---"
+echo "--- Scenario B-LAYOUT-rename: crates/reify-eval/tests/foo.rs branch RENAME into harness_probe/ + root #[path] mod edit -> member selected (pins the rename-absorb vector the A+M filter exists for) ---"
 plan_for_branch_rename crates/reify-eval/tests/foo.rs crates/reify-eval/tests/harness_probe/foo.rs \
     crates/reify-eval/tests/harness_probe.rs '#[path = "harness_probe/foo.rs"] mod foo;'
-assert "B-KLOC-rename: plan contains test_harness_kloc_cap.sh (rename-based consolidation absorb: git's default rename detection excludes the R100 mv, so the root's M carries the trigger)" \
-    plan_has 'tests/infra/test_harness_kloc_cap\.sh'
+assert "B-LAYOUT-rename: plan contains test_harness_layout.sh (rename-based absorb: git's default rename detection excludes the R100 mv, so the root's M carries the trigger)" \
+    plan_has 'tests/infra/test_harness_layout\.sh'
 
 echo ""
-echo "--- Scenario B-KLOC-mod-standalone: crates/reify-eval/tests/zz_grandfathered.rs branch MODIFY -> guard NOT selected (adds-only boundary) ---"
+echo "--- Scenario B-LAYOUT-mod-standalone: crates/reify-eval/tests/zz_grandfathered.rs branch MODIFY -> member NOT selected (adds-only boundary) ---"
 plan_for_branch_modify crates/reify-eval/tests/zz_grandfathered.rs
-assert "B-KLOC-mod-standalone: plan LACKS test_harness_kloc_cap.sh (top-level non-harness standalone stays adds-only; modifying an already-grandfathered file is a no-op)" \
-    plan_lacks 'tests/infra/test_harness_kloc_cap\.sh'
-assert "B-KLOC-mod-standalone: plan non-empty (helper produced a real plan — an empty capture can't masquerade as this negative result)" \
+assert "B-LAYOUT-mod-standalone: plan LACKS test_harness_layout.sh (a top-level standalone stays adds-only; modifying an existing one is a no-op)" \
+    plan_lacks 'tests/infra/test_harness_layout\.sh'
+assert "B-LAYOUT-mod-standalone: plan non-empty (helper produced a real plan — an empty capture can't masquerade as this negative result)" \
     plan_has 'cargo clippy --workspace'
 
 echo ""
-echo "--- Scenario B-KLOC-mod-src: crates/reify-eval/src/lib.rs branch MODIFY -> guard NOT selected (helper sanity) ---"
+echo "--- Scenario B-LAYOUT-mod-src: crates/reify-eval/src/lib.rs branch MODIFY -> member NOT selected (helper sanity) ---"
 plan_for_branch_modify crates/reify-eval/src/lib.rs
-assert "B-KLOC-mod-src: plan LACKS test_harness_kloc_cap.sh (modified non-test file never fires)" \
-    plan_lacks 'tests/infra/test_harness_kloc_cap\.sh'
-assert "B-KLOC-mod-src: plan non-empty (helper produced a real plan — a modified crates/reify-eval/src/lib.rs forces the Rust poles)" \
+assert "B-LAYOUT-mod-src: plan LACKS test_harness_layout.sh (a modified non-test file never fires)" \
+    plan_lacks 'tests/infra/test_harness_layout\.sh'
+assert "B-LAYOUT-mod-src: plan non-empty (helper produced a real plan — a modified crates/reify-eval/src/lib.rs forces the Rust poles)" \
     plan_has 'RUN_RUST=1'
 
 # ---------------------------------------------------------------------------
-# Scenario B-KLOC-merge: DF_VERIFY_ROLE=merge + a consolidatable-crate test add
-# -> the selective harness-kLOC pole is NOT emitted (anti-double-fire, task
-# 5328 amendment; reviewer_comprehensive test-coverage finding).
-#
-# select_harness_kloc_guard() only appends into SELECTED_INFRA_GLOBS under
-# SCOPE="branch" (verify.sh:991), and DF_VERIFY_ROLE=merge|background forces
-# SCOPE=all BEFORE that check runs (verify.sh:643-646) — so scope=branch is
-# structurally impossible under the merge role and the selector never even
-# scans the diff. The selective-infra emission block ALSO independently
-# suppresses on DF_VERIFY_ROLE=merge|background (verify.sh:1864) — a second,
-# redundant belt-and-braces guard. Either guard alone is sufficient for the
-# exactly-once (INV-5) claim; this scenario locks the OBSERVABLE outcome (the
-# pole is absent from the merge-role plan) so a regression to EITHER guard is
-# caught here without needing to distinguish which one is doing the work.
-# run_all.sh (not exercised by --print-plan) remains the sole runner of the
-# guard at the merge tier, wholesale.
+# Scenario B-LAYOUT-merge: DF_VERIFY_ROLE=merge + a consolidatable-crate test
+# add -> the selective harness-layout pole is NOT emitted (anti-double-fire,
+# INV-5). The merge role forces scope=all, so the branch-scope selector never
+# scans the diff, and the selective-infra emission is suppressed under the
+# merge and background roles besides. Either guard alone is sufficient; this
+# scenario locks the observable outcome, the pole absent from the merge-role
+# plan, so a regression to either is caught. run_all.sh runs the member
+# wholesale at the merge tier.
 # ---------------------------------------------------------------------------
 echo ""
-echo "--- Scenario B-KLOC-merge: DF_VERIFY_ROLE=merge + crate-test add -> selective harness-kLOC pole NOT emitted (anti-double-fire, INV-5) ---"
-FIX_KLOC_MERGE=""
-make_branch_fixture FIX_KLOC_MERGE
-git -C "$FIX_KLOC_MERGE" checkout -q -b task-branch
-mkdir -p "$FIX_KLOC_MERGE/crates/reify-eval/tests"
-printf 'x\n' > "$FIX_KLOC_MERGE/crates/reify-eval/tests/zz_prd_probe.rs"
-git -C "$FIX_KLOC_MERGE" add crates/reify-eval/tests/zz_prd_probe.rs
-git -C "$FIX_KLOC_MERGE" commit -q -m "task changes"
-fixture_plan "Scenario B-KLOC-merge: PLAN_KLOC_MERGE" PLAN_KLOC_MERGE "$FIX_KLOC_MERGE" DF_VERIFY_ROLE=merge bash scripts/verify.sh all --profile debug --scope branch --include-infra --print-plan
-git -C "$FIX_KLOC_MERGE" checkout -q main
-git -C "$FIX_KLOC_MERGE" branch -q -D task-branch
-# FIX_KLOC_MERGE left dirty; cleaned up by the EXIT trap via _TMPDIRS.
-assert "B-KLOC-merge: scope=all in plan header (DF_VERIFY_ROLE=merge forces full scope)" \
-    bash -c 'printf "%s\n" "$1" | grep -q "scope=all"' _ "$PLAN_KLOC_MERGE"
-assert "B-KLOC-merge: selective harness-kLOC pole ABSENT (run_all.sh owns it wholesale at the merge tier)" \
-    bash -c '! printf "%s\n" "$1" | grep -qE "tests/infra/test_harness_kloc_cap\.sh"' _ "$PLAN_KLOC_MERGE"
+echo "--- Scenario B-LAYOUT-merge: DF_VERIFY_ROLE=merge + crate-test add -> selective harness-layout pole NOT emitted (anti-double-fire, INV-5) ---"
+FIX_LAYOUT_MERGE=""
+make_branch_fixture FIX_LAYOUT_MERGE
+git -C "$FIX_LAYOUT_MERGE" checkout -q -b task-branch
+mkdir -p "$FIX_LAYOUT_MERGE/crates/reify-eval/tests"
+printf 'x\n' > "$FIX_LAYOUT_MERGE/crates/reify-eval/tests/zz_prd_probe.rs"
+git -C "$FIX_LAYOUT_MERGE" add crates/reify-eval/tests/zz_prd_probe.rs
+git -C "$FIX_LAYOUT_MERGE" commit -q -m "task changes"
+fixture_plan "Scenario B-LAYOUT-merge: PLAN_LAYOUT_MERGE" PLAN_LAYOUT_MERGE "$FIX_LAYOUT_MERGE" DF_VERIFY_ROLE=merge bash scripts/verify.sh all --profile debug --scope branch --include-infra --print-plan
+git -C "$FIX_LAYOUT_MERGE" checkout -q main
+git -C "$FIX_LAYOUT_MERGE" branch -q -D task-branch
+# FIX_LAYOUT_MERGE left dirty; cleaned up by the EXIT trap via _TMPDIRS.
+assert "B-LAYOUT-merge: scope=all in plan header (DF_VERIFY_ROLE=merge forces full scope)" \
+    bash -c 'printf "%s\n" "$1" | grep -q "scope=all"' _ "$PLAN_LAYOUT_MERGE"
+assert "B-LAYOUT-merge: selective harness-layout pole ABSENT (run_all.sh owns it wholesale at the merge tier)" \
+    bash -c '! printf "%s\n" "$1" | grep -qE "tests/infra/test_harness_layout\.sh"' _ "$PLAN_LAYOUT_MERGE"
 
 
 # ===========================================================================
 # B-PDIAG-* scenarios (task #7691): the branch-scope PDIAG ratchet selector,
-# select_pdiag_ratchet in scripts/verify.sh. Lives here, beside the B-KLOC-*
+# select_pdiag_ratchet in scripts/verify.sh. Lives here, beside the B-LAYOUT-*
 # family it mirrors, because it needs plan_for_branch and FIX_MOD.
 # ===========================================================================
 echo ""
@@ -1829,7 +1804,7 @@ assert "B-PDIAG-staged: plan LACKS test_reify_audit_pdiag.sh" \
 # ---------------------------------------------------------------------------
 # Scenario B-PDIAG-merge / B-PDIAG-all: no SELECTIVE PDIAG leaf under the
 # merge role or --scope all — run_all.sh runs the file wholesale there
-# (exactly-once, INV-5). Same two-guard reasoning as B-KLOC-merge.
+# (exactly-once, INV-5). Same two-guard reasoning as B-LAYOUT-merge.
 # ---------------------------------------------------------------------------
 echo ""
 echo "--- Scenario B-PDIAG-merge / B-PDIAG-all: swept add under DF_VERIFY_ROLE=merge, and under --scope all -> no selective PDIAG leaf ---"

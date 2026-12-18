@@ -6,6 +6,12 @@
 //! pairs. `places` puts one definition at several places of one program:
 //! each place must answer as the first does, at no body run.
 //!
+//! The laws of catalogue entries I12 to I16 check that one thing does not
+//! change another: something outside an instance, an added purpose, a
+//! member under a false guard, a member nobody reads, and a constraint
+//! that does not bear. Their right program adds or replaces one thing, and
+//! every other answer must stay as it was.
+//!
 //! `.claude/skills/instances-same-meaning/SKILL.md` says what a pass covers,
 //! which broken variants of the crates each law was shown to catch, and how
 //! to read a failure.

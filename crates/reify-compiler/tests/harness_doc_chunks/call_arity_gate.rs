@@ -26,6 +26,7 @@ use reify_test_support::compile_source_with_stdlib;
 
 use crate::arity_gate_probe::{ArityRejection, arity_rejections};
 use crate::chunk_io::{all_chunks, chunk_label, report};
+use crate::chunk_prose::collapse_whitespace;
 use crate::written_calls::{CallSource, WrittenCall, chunk_written_calls};
 
 /// One chunk's written call forms, or why its markup could not be read.
@@ -92,7 +93,7 @@ fn rejected_call_violation(stem: &str, call: &WrittenCall, rejection: &ArityReje
          documented AS rejected belongs in a ```reify-invalid fence.",
         chunk_label(stem),
         call.line,
-        call.text.split_whitespace().collect::<Vec<_>>().join(" "),
+        collapse_whitespace(&call.text),
         call.name,
         call.arity,
         rejection.message

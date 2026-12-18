@@ -1319,10 +1319,9 @@ impl GeometryKernel for OcctKernelHandle {
         OcctKernelHandle::execute(self, op)
     }
 
-    /// Override the trait no-op default: `OcctKernel` owns a growing table of
-    /// native B-rep shapes that must be freed on whole-file reload. Delegates
-    /// to the channel-routed inherent `OcctKernelHandle::reset` (which only
-    /// needs `&self`).
+    /// Free every native B-rep shape `OcctKernel` holds, on whole-file reload.
+    /// Delegates to the channel-routed inherent `OcctKernelHandle::reset`
+    /// (which only needs `&self`).
     fn reset(&mut self) {
         OcctKernelHandle::reset(self)
     }
@@ -1382,41 +1381,6 @@ impl GeometryKernel for OcctKernelHandle {
         <Self as reify_ir::TopologyTessellation>::tessellate_with_topology(self, handle, tolerance)
     }
 
-    fn make_compound(
-        &mut self,
-        handles: &[GeometryHandleId],
-    ) -> Result<GeometryHandle, GeometryError> {
-        <Self as reify_ir::MultiBody>::make_compound(self, handles)
-    }
-
-    fn execute_split(
-        &mut self,
-        op: &GeometryOp,
-    ) -> Result<Vec<GeometryHandleId>, GeometryError> {
-        <Self as reify_ir::MultiBody>::execute_split(self, op)
-    }
-
-    fn extract_edges(
-        &mut self,
-        handle: GeometryHandleId,
-    ) -> Result<Vec<GeometryHandleId>, QueryError> {
-        <Self as reify_ir::TopologyExtraction>::extract_edges(self, handle)
-    }
-
-    fn extract_faces(
-        &mut self,
-        handle: GeometryHandleId,
-    ) -> Result<Vec<GeometryHandleId>, QueryError> {
-        <Self as reify_ir::TopologyExtraction>::extract_faces(self, handle)
-    }
-
-    fn extract_vertices(
-        &mut self,
-        handle: GeometryHandleId,
-    ) -> Result<Vec<GeometryHandleId>, QueryError> {
-        <Self as reify_ir::TopologyExtraction>::extract_vertices(self, handle)
-    }
-
     fn execute_with_history(
         &mut self,
         op: &GeometryOp,
@@ -1471,6 +1435,14 @@ impl GeometryKernel for OcctKernelHandle {
     fn topology_tessellation(&self) -> Option<&dyn reify_ir::TopologyTessellation> {
         Some(self)
     }
+
+    reify_ir::no_kernel_capabilities!(
+        mesh_ingest,
+        voxelization,
+        voxel_surfacing,
+        volume_meshing,
+        attribute_hook,
+    );
 }
 
 impl reify_ir::TopologyExtraction for OcctKernelHandle {

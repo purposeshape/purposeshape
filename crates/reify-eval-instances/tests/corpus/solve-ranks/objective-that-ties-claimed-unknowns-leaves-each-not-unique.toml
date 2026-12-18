@@ -1,0 +1,72 @@
+tests = '''an objective that reads each of several claimed unknowns directly and leaves them tied makes each not unique; the default takes no part, whatever the parts' bounds.'''
+rule = '''objectives rulings, 2c, 2026-12-14, "Only what no objective reads (Recommended)": "Where an objective reads an unknown and leaves it tied, the unknown is not unique and two values are shown." Shown: "three identical ribs, each claimed, under one limit and one mass objective: each not unique".'''
+provenance = '''solve catalogue (docs/prds/solve-on-the-core.corpus.md), `objective-that-ties-claimed-unknowns-leaves-each-not-unique`, from the objectives sheet, 2c, model 7 (`AsmRibs`), with the third rib's upper bound raised to 40 mm (`AsmWeb`, the sheet's "Everything left" cell). Turned into this file by the solve plan's leaf α₂ (#12081).'''
+needs = ["counts", "measure", "reference", "objective", "solve-report", "real-search", "default-search"]
+answer_basis = '''RULED (`AsmRibs`). FOLLOWS (`AsmWeb`). Traces (seat catalogue-tracer, Part 3, N7): the objective is 2·(`t1` + `t2` + `t3`); least at a sum of 21 mm, value 42 mm; every split of 21 mm within the ribs' ranges is equally good ((7, 7, 7) and (10, 9, 2); for `AsmWeb` also (2, 2, 17)). Each `t` is read directly through the rib's `pub let mass`.'''
+note = '''Existing entry: none. Needs: the catalogue's line, whose `default-search` is for the verdict over real numbers on whether an unknown has the same value in every best candidate. Which two best candidates are shown is not pinned, so each row is a bare `not-unique`. Parse: exit 0, so the whole-corpus scenarios compile it today.'''
+options_not_picked = '''2c: "Everything left": `AsmRibs` 7 mm each; `AsmWeb` 2, 2 and 17 mm under the default "by what fits" (6, 6 and 9 mm under "as written"). "Nothing": each not unique (the objectives sheet, 2c table).'''
+candidates_line = { holds = "yes", text = '''yes. `AsmRibs/auto[r1.t]`, `[r2.t]`, `[r3.t]`, and `AsmWeb`'s three: 2mm, 7mm, 9mm, 10mm each. Several listed triples sum to exactly 21 mm ((7, 7, 7), (10, 9, 2), (2, 9, 10)), each of mass 42 mm, the least any fitting triple can have, which is visible in the source.''' }
+
+[[candidates.unknown]]
+path = "AsmRibs/auto[r1.t]"
+values = ["2mm", "7mm", "9mm", "10mm"]
+
+[[candidates.unknown]]
+path = "AsmRibs/auto[r2.t]"
+values = ["2mm", "7mm", "9mm", "10mm"]
+
+[[candidates.unknown]]
+path = "AsmRibs/auto[r3.t]"
+values = ["2mm", "7mm", "9mm", "10mm"]
+
+[[candidates.unknown]]
+path = "AsmWeb/auto[r1.t]"
+values = ["2mm", "7mm", "9mm", "10mm"]
+
+[[candidates.unknown]]
+path = "AsmWeb/auto[r2.t]"
+values = ["2mm", "7mm", "9mm", "10mm"]
+
+[[candidates.unknown]]
+path = "AsmWeb/auto[r3.t]"
+values = ["2mm", "7mm", "9mm", "10mm"]
+
+[[expect]]
+path = "AsmRibs.r1.t"
+decision = { word = "not-unique" }
+as_written = '''no value: not unique; two best candidates shown (which two is not pinned)'''
+
+[[expect]]
+path = "AsmRibs.r2.t"
+decision = { word = "not-unique" }
+as_written = '''no value: not unique; two best candidates shown (which two is not pinned)'''
+
+[[expect]]
+path = "AsmRibs.r3.t"
+decision = { word = "not-unique" }
+as_written = '''no value: not unique; two best candidates shown (which two is not pinned)'''
+
+[[expect]]
+path = "AsmWeb.r1.t"
+decision = { word = "not-unique" }
+as_written = '''no value: not unique; two best candidates shown'''
+
+[[expect]]
+path = "AsmWeb.r2.t"
+decision = { word = "not-unique" }
+as_written = '''no value: not unique; two best candidates shown'''
+
+[[expect]]
+path = "AsmWeb.r3.t"
+decision = { word = "not-unique" }
+as_written = '''no value: not unique; two best candidates shown'''
+
+[[expect]]
+path = "AsmRibs/constraint[0]"
+verdict = "undetermined"
+as_written = '''undetermined (they read unknowns with no value)'''
+
+[[expect]]
+path = "AsmWeb/constraint[0]"
+verdict = "undetermined"
+as_written = '''undetermined (they read unknowns with no value)'''

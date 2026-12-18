@@ -26,6 +26,7 @@ use reify_fdm::{
     Bead, BeadRole, Layer, SliceError, SliceSettings, Toolpath, infill_pattern_arg,
     serialize_toolpath_canonical, slice_body,
 };
+use reify_ir::field_disposition::{AllowlistedField, FieldDispositionDeclaration};
 use reify_ir::{OpaqueState, Value};
 
 use super::stdlib_inputs::{DecodeStdlibInput, FdmProcess, InputDecodeError, positional};
@@ -158,6 +159,71 @@ fn layer_to_value(l: &Layer) -> Value {
     )
 }
 
+/// INV-PD-2's C1′ declaration for the `Toolpath` `fdm::slice` builds through
+/// [`toolpath_to_value`]. A real slice writes every list from the parsed
+/// G-code, but the slicer-absent arm's [`degraded_toolpath_value`] writes all
+/// four as empty lists field-shape-identical to a slice that laid no bead, an
+/// empty list masquerading as computed (C2′), which #12122 owns.
+#[rustfmt::skip]
+#[cfg_attr(not(test), expect(dead_code, reason = "gate-only (D2): read by its partition test and the PVAC gate, never by production code"))]
+// G-allow: gate-only declaration (D2), consumed by fdm_slice's every_fdm_slice_disposition_declaration_holds via compute_targets::test_support::assert_declarations_hold and by the PVAC gate (#7102)
+pub(crate) const FDM_SLICE_TOOLPATH_DISPOSITIONS: FieldDispositionDeclaration = FieldDispositionDeclaration {
+    producer: "fdm::slice",
+    structure: "Toolpath",
+    populated: &[],
+    degraded: &[],
+    allowlisted: &[
+        AllowlistedField { field: "beads", owner: 12122 },
+        AllowlistedField { field: "layers", owner: 12122 },
+        AllowlistedField { field: "in_layer_adjacency", owner: 12122 },
+        AllowlistedField { field: "inter_layer_adjacency", owner: 12122 },
+    ],
+};
+
+/// INV-PD-2's C1′ declaration for each `Layer` `fdm::slice` builds through
+/// [`layer_to_value`]: every field is the parsed toolpath's layer.
+#[rustfmt::skip]
+#[cfg_attr(not(test), expect(dead_code, reason = "gate-only (D2): read by its partition test and the PVAC gate, never by production code"))]
+// G-allow: gate-only declaration (D2), consumed by fdm_slice's every_fdm_slice_disposition_declaration_holds via compute_targets::test_support::assert_declarations_hold and by the PVAC gate (#7102)
+pub(crate) const FDM_SLICE_LAYER_DISPOSITIONS: FieldDispositionDeclaration = FieldDispositionDeclaration {
+    producer: "fdm::slice",
+    structure: "Layer",
+    populated: &[
+        "index",
+        "z",
+        "bead_indices",
+    ],
+    degraded: &[],
+    allowlisted: &[],
+};
+
+/// INV-PD-2's C1′ declaration for each `Bead` `fdm::slice` builds through
+/// [`bead_to_value`]: every field is the parsed bead, except `nominal_temp`,
+/// which holds the 0 °C [`NOT_OBSERVED_NOMINAL_TEMP_C`] sentinel when the
+/// parser saw no M104/M109, a measured-looking value #12122 owns.
+/// `nominal_temp_observed` is the parser's own observation flag.
+#[rustfmt::skip]
+#[cfg_attr(not(test), expect(dead_code, reason = "gate-only (D2): read by its partition test and the PVAC gate, never by production code"))]
+// G-allow: gate-only declaration (D2), consumed by fdm_slice's every_fdm_slice_disposition_declaration_holds via compute_targets::test_support::assert_declarations_hold and by the PVAC gate (#7102)
+pub(crate) const FDM_SLICE_BEAD_DISPOSITIONS: FieldDispositionDeclaration = FieldDispositionDeclaration {
+    producer: "fdm::slice",
+    structure: "Bead",
+    populated: &[
+        "centerline",
+        "width",
+        "height",
+        "role",
+        "layer_index",
+        "layer_z",
+        "nominal_temp_observed",
+        "speed",
+    ],
+    degraded: &[],
+    allowlisted: &[
+        AllowlistedField { field: "nominal_temp", owner: 12122 },
+    ],
+};
+
 /// Map a [`BeadRole`] to its `BeadRole::<Variant>` enum [`Value`]. The variant
 /// names match the stdlib `BeadRole` enum (`fdm_slice.ri`, step-20) and the
 /// `reify_fdm::slice::serialize_toolpath_canonical` role spelling.
@@ -282,12 +348,9 @@ pub(crate) fn fdm_slice_dispatch(
     let (_body_dir, body_path) = match export_body_stl(realization_inputs) {
         Ok(p) => p,
         Err(e) => {
-            return ComputeOutcome::Failed {
-                diagnostics: vec![Diagnostic::error(format!(
-                    "fdm_slice: failed to export the body to an STL for slicing: {e}"
-                ))],
-                structured_detail: vec![],
-            };
+            return slice_failure(format_args!(
+                "failed to export the body to an STL for slicing: {e}"
+            ));
         }
     };
 
@@ -323,10 +386,7 @@ pub(crate) fn fdm_slice_dispatch(
         Err(SliceError::Cancelled) => ComputeOutcome::Cancelled,
         // A genuine slicer / parse / io failure surfaces as Failed (an Error
         // diagnostic); SlicerUnavailable never reaches here (bin is Some).
-        Err(e) => ComputeOutcome::Failed {
-            diagnostics: vec![Diagnostic::error(format!("fdm_slice: {e}"))],
-            structured_detail: vec![],
-        },
+        Err(e) => slice_failure(e),
     }
 }
 
@@ -436,6 +496,12 @@ fn completed_no_cache(result: Value, cost_per_byte: Option<f64>) -> ComputeOutco
         diagnostics: Vec::new(),
         structured_detail: vec![],
     }
+}
+
+/// FDM slicing's one non-decode failure: one uncoded Error naming `detail`;
+/// decode failures go through [`InputDecodeError::into_failed`] instead.
+fn slice_failure(detail: impl std::fmt::Display) -> ComputeOutcome {
+    ComputeOutcome::failed(vec![Diagnostic::error(format!("fdm_slice: {detail}"))])
 }
 
 /// Coarse heap-size estimate of a `Value` tree (mirrors
@@ -1067,6 +1133,36 @@ mod tests {
         );
     }
 
+    /// A slicer that exits non-zero fails the slice with one uncoded Error
+    /// carrying the `fdm_slice: ` prefix and the slicer's run failure.
+    #[cfg(unix)]
+    #[test]
+    fn a_slicer_that_exits_nonzero_fails_with_one_uncoded_error() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let stub = write_stub_script(dir.path(), "failing-slicer", "exit 3");
+
+        let outcome = fdm_slice_dispatch(
+            &slice_inputs(),
+            &[],
+            Some(&stub),
+            None,
+            &CancellationHandle::new(),
+        );
+
+        let ComputeOutcome::Failed { diagnostics, .. } = &outcome else {
+            panic!("a slicer that exits non-zero must fail the slice, got {outcome:?}");
+        };
+        assert_eq!(diagnostics.len(), 1, "one diagnostic, got {diagnostics:?}");
+        let diagnostic = &diagnostics[0];
+        assert_eq!(diagnostic.severity, reify_core::Severity::Error);
+        assert_eq!(diagnostic.code, None);
+        let message = &diagnostic.message;
+        assert!(
+            message.starts_with("fdm_slice: slicer run failed:"),
+            "unexpected message: {message}"
+        );
+    }
+
     /// A fresh dispatch (no prior warm state) runs the stub slicer once and returns
     /// `Completed` with a donated warm state + positive `cost_per_byte`; a second
     /// dispatch with that warm state + identical inputs HITs the cache, reuses the
@@ -1598,5 +1694,16 @@ mod tests {
             count_after_second, 2,
             "realization-less dispatch must NOT hit the hash-0 warm state; slicer must re-run"
         );
+    }
+
+    /// INV-PD-2 C1′: each `fdm::slice` declaration partitions its structure
+    /// and names a registered compute target.
+    #[test]
+    fn every_fdm_slice_disposition_declaration_holds() {
+        crate::compute_targets::test_support::assert_declarations_hold(&[
+            super::FDM_SLICE_TOOLPATH_DISPOSITIONS,
+            super::FDM_SLICE_LAYER_DISPOSITIONS,
+            super::FDM_SLICE_BEAD_DISPOSITIONS,
+        ]);
     }
 }

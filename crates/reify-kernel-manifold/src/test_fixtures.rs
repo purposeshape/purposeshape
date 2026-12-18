@@ -43,7 +43,7 @@ use crate::kernel::manifold_from_reify_mesh;
 /// Closed unit cube as a `reify_types::Mesh`: 8 vertices, 12 outward-
 /// facing triangles. Used by the boolean-op tests in this crate to
 /// populate input handles via
-/// [`reify_ir::GeometryKernel::ingest_mesh`].
+/// [`reify_ir::MeshIngest::ingest_mesh`].
 ///
 /// Vertices are in the unit `[0, 1]³` corner-block; the `offset`
 /// parameter shifts the cube by `(dx, dy, dz)` so two cubes can be made

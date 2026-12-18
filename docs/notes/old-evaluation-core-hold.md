@@ -46,6 +46,13 @@ mechanism.
 
 ## When a held task is released
 
+The hold exists to avoid spending tokens and verify throughput on work that
+is thrown away at the switch. The aim is to bring the new core to maturity
+and switch as soon as possible, so an old-core edit is released whenever
+doing it serves that aim better than holding it would (project owner,
+2026-12-17). Weigh how much of the task's work the switch throws away, not
+only which files it lists.
+
 The new core comes first. Beside it, work of lasting value goes ahead where
 that is cheap, and a small edit to the held files is tolerated where such
 work entails it (project owner, 2026-12-06). Apply this in order:
@@ -54,7 +61,8 @@ work entails it (project owner, 2026-12-06). Apply this in order:
 2. The task's substance must survive the switch: its value is in kept code,
    and the new core's design has neither replaced the thing nor ruled it out.
    A small diff in the held files does not make a task kept-code work. If the
-   substance does not survive, the task stays held.
+   substance does not survive, the task is not released: it stays held until
+   it is settled (next section).
 3. Its edit to the held files must be entailed and small. Entailed: the
    kept change does not compile, or has no effect anyone can observe, without
    it. Small: it follows a type, adapts a call site or adds a registration
@@ -72,6 +80,31 @@ work entails it (project owner, 2026-12-06). Apply this in order:
 
 A hold question is put to the project owner with a recommendation under this
 test. The release itself stays the owner's, by name (below).
+
+## Settling held work as the new core grows
+
+A hold parks a task until its fate is known. It is not where the task
+stays. The project owner's principle (2026-12-17):
+
+1. Make sure that no useful work requirement is lost.
+2. Avoid doing work that is going to be wasted, such as substantial work on
+   files that are then deleted.
+3. Settle the fate of each held task at the right time, as the new core
+   takes shape.
+
+The right time is when a new-core plan that covers the task's area has been
+decomposed. Every held task in that area is then read against the plan and
+gets one of three outcomes:
+
+- **The new core needs the work.** Re-specify or amend the task so that it
+  applies to the new core, and release it (below).
+- **The work only addresses defects or shortcomings of the old core.**
+  Cancel it; no ruling on the individual task is needed. First move any
+  requirement that is still useful on the new core onto a live task: a plan
+  leaf, a decision gate, or the task for the switch release (#10551). Then
+  settle the task's dependents (see "Cancelling a held task").
+- **Its fate is not yet known.** It stays held, and its text names what
+  will settle it.
 
 ## Holding and releasing one task
 

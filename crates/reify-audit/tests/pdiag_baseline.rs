@@ -8,8 +8,7 @@
 //! `RatchetVerdict` variants carry deltas, not a complete census.
 //!
 //! So `pdiag` exposes exactly one extra seam for the generator,
-//! [`reify_audit::pdiag::live_counts`] — taken by the generator through
-//! [`reify_audit::pdiag::census_summary`], which is that same census plus the
+//! [`reify_audit::pdiag::census_summary`] — the per-file census plus the
 //! swept-file total the generator refuses on — and the generator is a thin
 //! renderer over it. That is the PRD §6.6 "derivation lives in ONE place" invariant,
 //! mirroring how `ptodo-baseline-gen` calls `ptodo::fingerprint` rather than
@@ -22,7 +21,7 @@
 //!
 //! ## Test tiers
 //!
-//! (a/b) **seam tests** — hermetic tempdir fixtures pinning `live_counts`'s
+//! (a/b) **seam tests** — hermetic tempdir fixtures pinning `census_summary`'s
 //!   census contract, and the `render_baseline` → `parse_baseline` round trip
 //!   over the REAL renderer the generator binary itself calls.
 //!
@@ -61,13 +60,13 @@
 //! (B) **on-demand, `#[ignore]`d**, both against the real working tree with
 //!   `RealGitOps`, both sharing one invocation and one graceful-skip:
 //!
-//!   * **`live_counts_are_within_the_committed_baseline`** runs `pdiag::check`
+//!   * **`the_live_tree_is_within_the_committed_baseline`** runs `pdiag::check`
 //!     and asserts ZERO `Severity::High` findings — no file exceeds its row and
 //!     no code-less file is missing one. Medium (slack) findings are expected
 //!     and deliberately tolerated: a file someone opportunistically improved
 //!     must never turn a diff RED.
 //!   * **`regenerating_the_committed_baseline_is_a_no_op`** asserts
-//!     `render_baseline(live_counts(..))` is BYTE-identical to the committed
+//!     `render_baseline(census_summary(..).1)` is BYTE-identical to the committed
 //!     file. Strictly wider: High covers only `Exceeded`/`NewFile`, so downward
 //!     drift (`Stale`) and `OrphanRow` are exit-neutral by design and could
 //!     otherwise sit in the manifest indefinitely with no signal anywhere.
@@ -92,10 +91,11 @@
 //!   `pdiag:allow` opt-out / shrink the row) is in
 //!   `docs/notes/diagnostic-severity-policy.md` §3.
 
-use reify_audit::pdiag::test_support::{Fixture, coded_src, codeless_src};
+use reify_audit::pdiag::test_support::{PdiagTree, coded_src, codeless_src};
 use reify_audit::pdiag::{
-    BASELINE_HEADER, is_swept_path, live_counts, parse_baseline, render_baseline,
+    BASELINE_HEADER, census_summary, parse_baseline, render_baseline,
 };
+use reify_audit::test_support::RepoFixture;
 use reify_audit::{AuditContext, GitOps, MockJCodemunchOps, RealGitOps, Severity, TrackedFiles};
 use reify_test_support::test_package;
 use std::collections::BTreeMap;
@@ -151,7 +151,7 @@ fn live_checkout(check: &str) -> Option<PathBuf> {
 }
 
 /// The real-tree [`AuditContext`], spelled ONCE — the `RealGitOps` counterpart
-/// to `Fixture::with_ctx`'s synthetic one.
+/// to `RepoFixture::run`'s synthetic one.
 ///
 /// A closure rather than a returned value: the context borrows the git seam,
 /// the sqlite handle and the jcodemunch stub, and all three have to outlive it.
@@ -170,10 +170,16 @@ fn with_live_ctx<R>(root: &Path, f: impl FnOnce(&AuditContext, &TrackedFiles) ->
     f(&ctx, &tracked)
 }
 
-// The fixture, `codeless_src` and `coded_src` are `pdiag::test_support`'s —
-// the SAME harness `pdiag.rs`'s unit tests drive, so the nine-field
-// `AuditContext` literal and the census helpers exist in exactly one place.
-// The fixture borrows its root, so each test owns the `TempDir`.
+// The tree is the crate's shared `test_support::RepoFixture` and the content
+// builders `codeless_src` / `coded_src` are `pdiag::test_support`'s — the SAME
+// harness `pdiag.rs`'s unit tests drive, so the `AuditContext` and the census
+// helpers exist in exactly one place. The fixture borrows its root, so each
+// test owns the `TempDir`.
+
+/// The census map the generator renders: `census_summary`'s per-file counts.
+fn counts(fx: &RepoFixture) -> BTreeMap<String, u32> {
+    fx.run(census_summary).1
+}
 
 /// Expected map, spelled as `(path, count)` pairs.
 fn expect(pairs: &[(&str, u32)]) -> BTreeMap<String, u32> {
@@ -181,25 +187,25 @@ fn expect(pairs: &[(&str, u32)]) -> BTreeMap<String, u32> {
 }
 
 // -----------------------------------------------------------------------
-// (a) live_counts — the absolute per-file census the generator renders
+// (a) census_summary — the absolute per-file census the generator renders
 // -----------------------------------------------------------------------
 
 #[test]
-fn live_counts_reports_absolute_code_less_counts_per_tracked_path() {
+fn census_reports_absolute_code_less_counts_per_tracked_path() {
     let tmp = tempfile::tempdir().expect("tempdir");
-    let mut fx = Fixture::new(tmp.path());
+    let mut fx = RepoFixture::new(tmp.path());
     fx.write("crates/reify-eval/src/geometry_ops.rs", &codeless_src(3));
     fx.write("crates/reify-compiler/src/expr.rs", &codeless_src(1));
     fx.write("gui/src-tauri/src/lib.rs", &codeless_src(2));
 
     assert_eq!(
-        fx.counts(),
+        counts(&fx),
         expect(&[
             ("crates/reify-compiler/src/expr.rs", 1),
             ("crates/reify-eval/src/geometry_ops.rs", 3),
             ("gui/src-tauri/src/lib.rs", 2),
         ]),
-        "live_counts must report the ABSOLUTE per-file count, not a delta"
+        "the census must report the ABSOLUTE per-file count, not a delta"
     );
 }
 
@@ -208,18 +214,18 @@ fn files_with_no_code_less_sites_are_omitted_rather_than_stored_as_zero() {
     // The manifest grammar rejects a `0` row outright (a clean file has NO
     // row), so a zero-valued entry here would render an unparseable baseline.
     let tmp = tempfile::tempdir().expect("tempdir");
-    let mut fx = Fixture::new(tmp.path());
+    let mut fx = RepoFixture::new(tmp.path());
     fx.write("crates/reify-eval/src/coded.rs", &coded_src(4));
     fx.write("crates/reify-eval/src/empty.rs", "pub fn nothing() {}\n");
     fx.write("crates/reify-eval/src/dirty.rs", &codeless_src(2));
 
-    assert_eq!(fx.counts(), expect(&[("crates/reify-eval/src/dirty.rs", 2)]));
+    assert_eq!(counts(&fx), expect(&[("crates/reify-eval/src/dirty.rs", 2)]));
 }
 
 #[test]
-fn live_counts_honours_the_is_swept_path_scope() {
+fn census_honours_the_is_swept_path_scope() {
     let tmp = tempfile::tempdir().expect("tempdir");
-    let mut fx = Fixture::new(tmp.path());
+    let mut fx = RepoFixture::new(tmp.path());
     // In scope.
     fx.write("crates/reify-eval/src/in_scope.rs", &codeless_src(1));
     // Out: a `tests` path segment, and the `tests.rs` / `*_tests.rs` stems.
@@ -235,13 +241,13 @@ fn live_counts_honours_the_is_swept_path_scope() {
     // Out: not Rust.
     fx.write("crates/reify-eval/src/notes.md", &codeless_src(5));
 
-    assert_eq!(fx.counts(), expect(&[("crates/reify-eval/src/in_scope.rs", 1)]));
+    assert_eq!(counts(&fx), expect(&[("crates/reify-eval/src/in_scope.rs", 1)]));
 }
 
 #[test]
-fn live_counts_honours_the_pdiag_allow_escape() {
+fn census_honours_the_pdiag_allow_escape() {
     let tmp = tempfile::tempdir().expect("tempdir");
-    let mut fx = Fixture::new(tmp.path());
+    let mut fx = RepoFixture::new(tmp.path());
     let escaped = "    out.push(Diagnostic::error(\"boom\")); // pdiag:allow — reviewed\n";
     fx.write(
         "crates/reify-eval/src/mixed.rs",
@@ -250,7 +256,7 @@ fn live_counts_honours_the_pdiag_allow_escape() {
     fx.write("crates/reify-eval/src/all_escaped.rs", &format!("{escaped}{escaped}"));
 
     assert_eq!(
-        fx.counts(),
+        counts(&fx),
         expect(&[("crates/reify-eval/src/mixed.rs", 2)]),
         "an escaped site must not be counted, and a fully escaped file must be omitted"
     );
@@ -261,38 +267,38 @@ fn tracked_paths_absent_from_the_working_tree_are_skipped() {
     // `ls_files()` and the tree can legitimately disagree mid-rebase; inventing
     // a count there would be a false RED, so the read failure is a skip.
     let tmp = tempfile::tempdir().expect("tempdir");
-    let mut fx = Fixture::new(tmp.path());
+    let mut fx = RepoFixture::new(tmp.path());
     fx.track_only("crates/reify-eval/src/vanished.rs");
     fx.write("crates/reify-eval/src/present.rs", &codeless_src(1));
 
-    assert_eq!(fx.counts(), expect(&[("crates/reify-eval/src/present.rs", 1)]));
+    assert_eq!(counts(&fx), expect(&[("crates/reify-eval/src/present.rs", 1)]));
 }
 
 #[test]
-fn live_counts_is_blind_to_the_committed_baseline() {
+fn census_is_blind_to_the_committed_baseline() {
     // The load-bearing difference from `check`. The generator must be able to
     // regenerate the manifest from scratch, so its census may not be filtered
     // by whatever the manifest currently allows — a file sitting exactly at its
     // baseline row emits no finding, yet must still render a row.
     let path = "crates/reify-eval/src/geometry_ops.rs";
     let tmp = tempfile::tempdir().expect("tempdir");
-    let mut fx = Fixture::new(tmp.path());
+    let mut fx = RepoFixture::new(tmp.path());
     fx.write(path, &codeless_src(7));
-    fx.write_untracked("crates/reify-audit/pdiag-baseline.txt", &format!("{path} 7\n"));
+    fx.plant_baseline(&format!("{path} 7\n"));
 
     assert_eq!(
-        fx.counts(),
+        counts(&fx),
         expect(&[(path, 7)]),
-        "live_counts is a census of the tree, not a comparison against the manifest"
+        "the census is of the tree, not a comparison against the manifest"
     );
 }
 
 #[test]
 fn a_tree_with_no_swept_file_yields_an_empty_census() {
     let tmp = tempfile::tempdir().expect("tempdir");
-    let mut fx = Fixture::new(tmp.path());
+    let mut fx = RepoFixture::new(tmp.path());
     fx.write("README.md", "# not a swept file\n");
-    assert_eq!(fx.counts(), BTreeMap::new());
+    assert_eq!(counts(&fx), BTreeMap::new());
 }
 
 #[test]
@@ -302,14 +308,13 @@ fn census_summary_reports_swept_files_alongside_the_counts() {
     // code is CLEAN (rows: none, swept: non-zero) and its zero-row manifest is
     // the end state the ratchet is aimed at — writing it must stay possible.
     let tmp = tempfile::tempdir().expect("tempdir");
-    let mut fx = Fixture::new(tmp.path());
+    let mut fx = RepoFixture::new(tmp.path());
     fx.write("crates/reify-eval/src/coded.rs", &coded_src(4));
     fx.write("crates/reify-eval/src/clean.rs", "pub fn nothing() {}\n");
 
-    let (swept, counts) = fx.summary();
+    let (swept, counts) = fx.run(census_summary);
     assert_eq!(swept, 2, "both in-scope files were swept even though neither has a row");
     assert_eq!(counts, BTreeMap::new());
-    assert_eq!(counts, fx.counts(), "census_summary's map IS live_counts");
 }
 
 #[test]
@@ -320,9 +325,9 @@ fn census_summary_reports_zero_swept_when_only_a_non_swept_file_is_tracked() {
     // is the state in which emitting a header-only file would WIPE the
     // ratchet's own baseline. `swept == 0` is the signal it refuses on.
     let tmp = tempfile::tempdir().expect("tempdir");
-    let mut fx = Fixture::new(tmp.path());
+    let mut fx = RepoFixture::new(tmp.path());
     fx.write("README.md", "# not a swept file\n");
-    assert_eq!(fx.summary().0, 0);
+    assert_eq!(fx.run(census_summary).0, 0);
 }
 
 #[test]
@@ -331,12 +336,12 @@ fn tracked_files_all_out_of_scope_report_zero_swept() {
     // out-of-scope paths censused nothing, and the generator must refuse it
     // rather than render an empty manifest.
     let tmp = tempfile::tempdir().expect("tempdir");
-    let mut fx = Fixture::new(tmp.path());
+    let mut fx = RepoFixture::new(tmp.path());
     fx.write("crates/reify-eval/tests/harness.rs", &codeless_src(3));
     fx.write("scripts/helper.rs", &codeless_src(3));
     fx.write("crates/reify-eval/src/notes.md", &codeless_src(3));
 
-    assert_eq!(fx.summary().0, 0);
+    assert_eq!(fx.run(census_summary).0, 0);
 }
 
 // -----------------------------------------------------------------------
@@ -372,7 +377,7 @@ fn parse_baseline_accepts_an_empty_manifest() {
 
 #[test]
 fn render_baseline_emits_the_preamble_then_ascending_rows() {
-    // The generator's whole contract in one assertion: whatever `live_counts`
+    // The generator's whole contract in one assertion: whatever the census
     // reports must be expressible in — and recoverable from — the manifest
     // grammar. If these two ever drift, a regenerated baseline stops parsing.
     //
@@ -384,11 +389,11 @@ fn render_baseline_emits_the_preamble_then_ascending_rows() {
     // binary, this round trip and the idempotency check all render through
     // `pdiag::render_baseline`.
     let tmp = tempfile::tempdir().expect("tempdir");
-    let mut fx = Fixture::new(tmp.path());
+    let mut fx = RepoFixture::new(tmp.path());
     fx.write("crates/reify-eval/src/geometry_ops.rs", &codeless_src(3));
     fx.write("crates/reify-compiler/src/expr.rs", &codeless_src(1));
     fx.write("gui/src-tauri/src/lib.rs", &codeless_src(2));
-    let census = fx.counts();
+    let census = counts(&fx);
 
     let rendered = render_baseline(&census);
 
@@ -452,7 +457,7 @@ fn git_in(root: &Path, args: &[&str]) {
 /// A hermetic git repo at a fresh tempdir with `files` written and STAGED.
 ///
 /// `RealGitOps::ls_files` — the enumeration the binary runs, unlike the
-/// `MockGitOps` the [`Fixture`] seam tests use — reads the INDEX, so staging is
+/// `MockGitOps` the [`RepoFixture`] seam tests use — reads the INDEX, so staging is
 /// enough and no commit (and therefore no `user.name`/`user.email`) is needed.
 fn staged_fixture(files: &[(&str, String)]) -> tempfile::TempDir {
     let dir = tempfile::tempdir().expect("tempdir");
@@ -771,11 +776,16 @@ fn rejects_a_path_outside_the_sweep() {
     // scan can ever clear would otherwise sit in the manifest forever as a
     // permanent advisory, which is how a scope narrowing goes unnoticed.
     const OUT_OF_SCOPE: &str = "crates/reify-audit/src/pdiag.rs";
-    assert!(!is_swept_path(OUT_OF_SCOPE), "fixture must actually be out of scope");
-    rejected_at(&format!("{OUT_OF_SCOPE} 2\n"), 1);
-
-    assert!(!is_swept_path("docs/notes/severity.md"));
-    rejected_at("docs/notes/severity.md 2\n", 1);
+    const NOT_RUST: &str = "docs/notes/severity.md";
+    for path in [OUT_OF_SCOPE, NOT_RUST] {
+        // Fixture sanity through the census itself: a tree holding only this
+        // path sweeps nothing, so the path is genuinely outside the sweep.
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let mut fx = RepoFixture::new(tmp.path());
+        fx.write(path, &codeless_src(2));
+        assert_eq!(fx.run(census_summary).0, 0, "fixture {path} must actually be out of scope");
+        rejected_at(&format!("{path} 2\n"), 1);
+    }
 }
 
 #[test]
@@ -836,7 +846,7 @@ fn line_numbers_count_comment_and_blank_lines() {
 #[ignore = "on-demand whole-repo ratchet; run via --ignored. Needs a real git \
     checkout — graceful-skip otherwise."]
 #[test]
-fn live_counts_are_within_the_committed_baseline() {
+fn the_live_tree_is_within_the_committed_baseline() {
     let Some(root) = live_checkout("whole-repo ratchet") else {
         return;
     };
@@ -859,7 +869,7 @@ fn live_counts_are_within_the_committed_baseline() {
 }
 
 /// On-demand: regenerating the manifest against this tree must be a NO-OP —
-/// `render_baseline(live_counts(..))` byte-identical to the committed file.
+/// `render_baseline(census_summary(..).1)` byte-identical to the committed file.
 ///
 /// Coverage this adds over the ratchet above, which is deliberately narrower:
 /// `check`'s High verdicts are only `Exceeded` and `NewFile`, so DOWNWARD drift
@@ -894,7 +904,7 @@ fn regenerating_the_committed_baseline_is_a_no_op() {
     let committed =
         std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("failed to read {path:?}: {e}"));
 
-    let live = with_live_ctx(&root, live_counts);
+    let live = with_live_ctx(&root, census_summary).1;
     if render_baseline(&live) == committed {
         return;
     }

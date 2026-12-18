@@ -11,12 +11,12 @@ use std::sync::Arc;
 use std::thread::ThreadId;
 
 use reify_eval_core::{
-    Answer, Binding, Budget, Builder, Core, Cx, Declaration, Erased, Event, Failure, Hash128, Held,
+    Answer, Binding, Budget, Builder, Core, Cx, Declaration, Erased, Event, Failure, Hash128,
     Input, InputKey, Kind, KindId, Outcome, Path, Previous, Produced, Ref, Snapshot, Wanted,
 };
 
 use crate::toy::{
-    self, BoxHandle, BoxShape, CallSite, Calls, Contented, Got, Part, ToyKernel, Watch, Work,
+    self, BoxShape, CallSite, Calls, Contented, Got, HeldBox, Part, ToyKernel, Watch, Work,
 };
 use crate::warm::{self, WarmSolve, not_deterministic, told};
 
@@ -44,7 +44,7 @@ impl Asked {
     /// Reads "target", asks `previous` and `changed`, and keeps the target.
     async fn of(cx: &Cx) -> Result<Asked, Outcome<i64>> {
         let asked = Asked::unkept(cx).await?;
-        cx.keep(asked.target);
+        cx.keep(asked.target, warm::KEPT_I64_BYTES);
         Ok(asked)
     }
 
@@ -97,6 +97,10 @@ impl Kind for Seen {
 
     fn content(out: &i64) -> Option<Hash128> {
         Some(out.content())
+    }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
     }
 }
 
@@ -219,6 +223,10 @@ impl Kind for Minimise {
     fn content(out: &i64) -> Option<Hash128> {
         Some(out.content())
     }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
+    }
 }
 
 /// The minimiser's answer over `bounds`, started from `last` where given.
@@ -251,7 +259,7 @@ fn minimise() -> Declaration {
 /// A box a `BoxOpener` made, and whether `previous` gave its run anything.
 #[derive(Debug)]
 struct Opened {
-    _handle: Held<ToyKernel, BoxHandle>,
+    _handle: HeldBox,
     _built_on: ThreadId,
     given: bool,
 }
@@ -287,6 +295,10 @@ impl Kind for BoxOpener {
             _built_on: built_on,
             given,
         }))
+    }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
     }
 }
 
@@ -327,6 +339,10 @@ impl<const BY_VALUE: bool> Kind for ClaimingIn<BY_VALUE> {
 
     fn content(out: &i64) -> Option<Hash128> {
         BY_VALUE.then(|| out.content())
+    }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
     }
 }
 
@@ -902,6 +918,10 @@ impl Kind for Dragger {
             Err(outcome) => Produced::NotDeterministic(outcome),
         }
     }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
+    }
 }
 
 async fn dragged(cx: &Cx) -> Result<Dragged, Outcome<Dragged>> {
@@ -1163,7 +1183,7 @@ impl Kind for Reshape {
             Outcome::Absent => return Produced::Deterministic(Outcome::Absent),
         };
         let given = cx.previous::<BoxShape, i64>();
-        cx.keep(side);
+        cx.keep(side, warm::KEPT_I64_BYTES);
         let warm = given.is_some();
         if let Some(Previous {
             outcome: Outcome::Value(last),
@@ -1186,6 +1206,10 @@ impl Kind for Reshape {
         } else {
             Produced::Deterministic(made)
         }
+    }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
     }
 }
 
@@ -1287,6 +1311,10 @@ impl Kind for Again {
             Err(outcome) => Produced::Deterministic(outcome),
         }
     }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
+    }
 }
 
 impl Asked {
@@ -1364,12 +1392,16 @@ impl Kind for Carry {
         match Asked::unkept(cx).await {
             Ok(asked) => {
                 if asked.close_last().is_none() {
-                    cx.keep(asked.target);
+                    cx.keep(asked.target, warm::KEPT_I64_BYTES);
                 }
                 asked.again()
             }
             Err(outcome) => Produced::Deterministic(outcome),
         }
+    }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
     }
 }
 

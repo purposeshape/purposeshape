@@ -33,7 +33,10 @@ compile_error!(
      in [dev-dependencies]."
 );
 
-use reify_ir::{GeometryHandleId, GeometryKernel, GeometryOp, GeometryQuery, QueryError, Value};
+use reify_ir::{
+    GeometryHandleId, GeometryKernel, GeometryOp, GeometryQuery, MeshIngest, QueryError, Value,
+    kernel_calls,
+};
 use reify_kernel_manifold::{kernel::ManifoldKernel, test_fixtures::unit_cube_mesh};
 
 #[path = "support/query_wire.rs"]
@@ -430,8 +433,7 @@ fn extract_faces_unit_cube_returns_6_planar_faces() {
     let mut kernel = ManifoldKernel::new();
     let handle = ingest(&mut kernel, [0.0, 0.0, 0.0]);
 
-    let faces = kernel
-        .extract_faces(handle)
+    let faces = kernel_calls::extract_faces(&mut kernel, handle)
         .expect("extract_faces on a stored unit cube must return Ok(Vec)");
 
     // (a) 6 planar faces — BRep parity. The unit cube has 6 planar surface
@@ -463,11 +465,9 @@ fn extract_faces_is_idempotent_per_parent_handle() {
     let mut kernel = ManifoldKernel::new();
     let handle = ingest(&mut kernel, [0.0, 0.0, 0.0]);
 
-    let first = kernel
-        .extract_faces(handle)
+    let first = kernel_calls::extract_faces(&mut kernel, handle)
         .expect("first extract_faces call must succeed");
-    let second = kernel
-        .extract_faces(handle)
+    let second = kernel_calls::extract_faces(&mut kernel, handle)
         .expect("second extract_faces call must succeed");
 
     assert_eq!(
@@ -501,8 +501,7 @@ fn extract_edges_unit_cube_returns_18_distinct_handles() {
     let mut kernel = ManifoldKernel::new();
     let handle = ingest(&mut kernel, [0.0, 0.0, 0.0]);
 
-    let edges = kernel
-        .extract_edges(handle)
+    let edges = kernel_calls::extract_edges(&mut kernel, handle)
         .expect("extract_edges on a stored unit cube must return Ok(Vec)");
 
     // One sub-handle per unique undirected mesh edge: V - E + F = 2 =>
@@ -537,11 +536,9 @@ fn extract_edges_is_idempotent_per_parent_handle() {
     let mut kernel = ManifoldKernel::new();
     let handle = ingest(&mut kernel, [0.0, 0.0, 0.0]);
 
-    let first = kernel
-        .extract_edges(handle)
+    let first = kernel_calls::extract_edges(&mut kernel, handle)
         .expect("first extract_edges call must succeed");
-    let second = kernel
-        .extract_edges(handle)
+    let second = kernel_calls::extract_edges(&mut kernel, handle)
         .expect("second extract_edges call must succeed");
 
     assert_eq!(
@@ -623,9 +620,8 @@ fn assert_unit_axis_aligned(n: [f64; 3], label: &str) {
 fn query_sub_face_surface_area_and_normal_unit_cube() {
     let mut kernel = ManifoldKernel::new();
     let handle = ingest(&mut kernel, [0.0, 0.0, 0.0]);
-    let faces = kernel
-        .extract_faces(handle)
-        .expect("extract_faces must succeed");
+    let faces =
+        kernel_calls::extract_faces(&mut kernel, handle).expect("extract_faces must succeed");
     // After coplanar coalescing: 6 planar faces (BRep parity).
     assert_eq!(faces.len(), 6, "unit cube must have 6 coalesced planar faces");
 
@@ -705,9 +701,8 @@ fn query_sub_face_surface_area_and_normal_unit_cube() {
 fn query_sub_edge_tangent_and_bbox_unit_cube() {
     let mut kernel = ManifoldKernel::new();
     let handle = ingest(&mut kernel, [0.0, 0.0, 0.0]);
-    let edges = kernel
-        .extract_edges(handle)
-        .expect("extract_edges must succeed");
+    let edges =
+        kernel_calls::extract_edges(&mut kernel, handle).expect("extract_edges must succeed");
     assert_eq!(edges.len(), 18, "unit cube must have 18 edges");
 
     let mut axis_aligned = 0usize;
@@ -891,9 +886,8 @@ const AXIS_TOL: f64 = 1e-9;
 fn adjacent_faces_unit_cube_four_neighbours_in_face_space() {
     let mut kernel = ManifoldKernel::new();
     let shape = ingest(&mut kernel, [0.0, 0.0, 0.0]);
-    let faces = kernel
-        .extract_faces(shape)
-        .expect("extract_faces must succeed");
+    let faces =
+        kernel_calls::extract_faces(&mut kernel, shape).expect("extract_faces must succeed");
     assert_eq!(
         faces.len(),
         6,
@@ -949,12 +943,10 @@ fn adjacent_faces_unit_cube_four_neighbours_in_face_space() {
 fn shared_edges_unit_cube_one_boundary_edge_per_adjacent_pair() {
     let mut kernel = ManifoldKernel::new();
     let shape = ingest(&mut kernel, [0.0, 0.0, 0.0]);
-    let faces = kernel
-        .extract_faces(shape)
-        .expect("extract_faces must succeed");
-    let edges = kernel
-        .extract_edges(shape)
-        .expect("extract_edges must succeed");
+    let faces =
+        kernel_calls::extract_faces(&mut kernel, shape).expect("extract_faces must succeed");
+    let edges =
+        kernel_calls::extract_edges(&mut kernel, shape).expect("extract_edges must succeed");
     assert_eq!(edges.len(), 18, "unit cube must have 18 canonical edges");
 
     let neighbours = adjacent_face_indices(&kernel, shape, 0, faces.len());
@@ -1035,17 +1027,13 @@ fn adjacency_on_boolean_union_box_answers_in_coalesced_face_space() {
         .execute(&GeometryOp::Union { left, right })
         .expect("union of two overlapping cubes must succeed")
         .id;
-    let faces = kernel
-        .extract_faces(body)
-        .expect("extract_faces must succeed");
+    let faces = kernel_calls::extract_faces(&mut kernel, body).expect("extract_faces must succeed");
     assert_eq!(
         faces.len(),
         6,
         "the union box must have 6 coalesced planar faces"
     );
-    let edges = kernel
-        .extract_edges(body)
-        .expect("extract_edges must succeed");
+    let edges = kernel_calls::extract_edges(&mut kernel, body).expect("extract_edges must succeed");
     let normals = face_normals(&kernel, &faces);
 
     for i in 0..faces.len() {

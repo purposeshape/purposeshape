@@ -1,3 +1,4 @@
-structure def Plate { param t : Length = auto   constraint t >= 3mm   constraint t <= 9mm   minimize t }
-structure def AsmA  { sub p : Plate { t = auto }   constraint self.p.t >= 5mm }
-structure def AsmB  { let u : Length = auto   sub p : Plate { t = u }   constraint self.p.t >= 5mm }
+structure def Plate   { param t : Length = auto   constraint t >= 3mm   constraint t <= 9mm   minimize t }
+structure def AsmA    { sub p : Plate { t = auto }   constraint self.p.t >= 5mm }
+structure def AsmB    { let u : Length = auto   sub p : Plate { t = u }   constraint self.p.t >= 5mm }
+structure def AsmExpr { let u : Length = auto   sub p : Plate { t = u * 2 } }

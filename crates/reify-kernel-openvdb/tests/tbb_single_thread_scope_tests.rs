@@ -48,7 +48,7 @@ fn single_thread_scope_limits_and_restores_tbb_parallelism() {
 /// `single_thread_scope_limits_and_restores_tbb_parallelism`.
 #[test]
 fn fresh_kernels_tessellate_bitwise_identically_under_single_thread_scope() {
-    use reify_ir::{GeometryKernel, Mesh};
+    use reify_ir::{GeometryKernel, Mesh, Voxelization};
     use reify_kernel_openvdb::OpenVdbKernel;
     use reify_kernel_openvdb::tbb_scope::TbbSingleThreadScope;
     use reify_kernel_openvdb::test_fixtures::b5_sphere;

@@ -7,7 +7,7 @@ mod mock_kernel_fixtures;
 use mock_kernel_fixtures::{box_op, unit_tet};
 use reify_ir::{
     ExportError, ExportFormat, GeometryError, GeometryHandleId, GeometryKernel, GeometryOp,
-    GeometryQuery, QueryError, TessError, Value,
+    GeometryQuery, QueryError, TessError, Value, kernel_calls,
 };
 use reify_test_support::mocks::{CountingMockKernel, MockGeometryKernel};
 
@@ -48,17 +48,17 @@ fn released_handle_is_refused_and_a_second_release_is_an_error() {
         matches!(exported, Err(ExportError::InvalidHandle(id)) if id == released),
         "exporting a released handle is refused; got {exported:?}"
     );
-    let edges = kernel.extract_edges(released);
+    let edges = kernel_calls::extract_edges(kernel.as_mut(), released);
     assert!(
         matches!(edges, Err(QueryError::InvalidHandle(id)) if id == released),
         "a seeded edge extraction from a released handle is refused; got {edges:?}"
     );
-    let faces = kernel.extract_faces(released);
+    let faces = kernel_calls::extract_faces(kernel.as_mut(), released);
     assert!(
         matches!(faces, Err(QueryError::InvalidHandle(id)) if id == released),
         "a seeded face extraction from a released handle is refused; got {faces:?}"
     );
-    let vertices = kernel.extract_vertices(released);
+    let vertices = kernel_calls::extract_vertices(kernel.as_mut(), released);
     assert!(
         matches!(vertices, Err(QueryError::InvalidHandle(id)) if id == released),
         "a seeded vertex extraction from a released handle is refused; got {vertices:?}"
@@ -94,17 +94,17 @@ fn released_handle_is_refused_as_an_operand_and_by_every_other_handle_taking_pat
         matches!(union, Err(GeometryError::InvalidReference(id)) if id == released),
         "a released operand is refused; got {union:?}"
     );
-    let compound = kernel.make_compound(&[released]);
+    let compound = kernel_calls::make_compound(kernel.as_mut(), &[released]);
     assert!(
         matches!(compound, Err(GeometryError::InvalidReference(id)) if id == released),
         "make_compound refuses a released input; got {compound:?}"
     );
-    let surfaced = kernel.realize_mesh_from_voxel(released, 0.0, false);
+    let surfaced = kernel_calls::realize_mesh_from_voxel(kernel.as_ref(), released, 0.0, false);
     assert!(
         matches!(surfaced, Err(GeometryError::InvalidReference(id)) if id == released),
         "realize_mesh_from_voxel refuses a released handle; got {surfaced:?}"
     );
-    let volume_mesh = kernel.volume_mesh(released);
+    let volume_mesh = kernel_calls::volume_mesh(kernel.as_ref(), released);
     assert!(
         matches!(volume_mesh, Err(QueryError::InvalidHandle(id)) if id == released),
         "volume_mesh refuses a released handle; got {volume_mesh:?}"

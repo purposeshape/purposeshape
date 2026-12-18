@@ -45,7 +45,7 @@ fn compile_main_with_cfg(
     compile_program(
         &entry_path,
         main_source,
-        &ModuleResolver::new(dir, dir.join("stdlib")),
+        &ModuleResolver::new(dir),
         cfg,
         &MockConstraintChecker::new().with_default(Satisfaction::Indeterminate),
     )
@@ -298,11 +298,8 @@ fn compile_project_entries_see_re_exports_too() {
         ],
     );
 
-    let modules = compile_project(
-        &dir.join("c.ri"),
-        &ModuleResolver::new(dir, dir.join("stdlib")),
-    )
-    .expect("the project should compile");
+    let modules = compile_project(&dir.join("c.ri"), &ModuleResolver::new(dir))
+        .expect("the project should compile");
     let entry = modules.last().expect("the entry is the last module");
     assert_eq!(entry.path.to_dotted(), "c");
     if let Some(diag) = unknown_sub(entry.diagnostics.iter(), "Helper") {

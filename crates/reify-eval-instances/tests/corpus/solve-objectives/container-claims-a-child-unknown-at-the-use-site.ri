@@ -1,0 +1,6 @@
+structure def Rivet { param n : Real = auto   constraint n >= 10   constraint n <= 100   pub let cost = 0.5 * n }
+structure def PanelAtUse { sub r : Rivet { n = auto }   minimize self.r.cost }
+
+structure def Leaf { param t : Length = auto   constraint t >= 3mm   constraint t <= 9mm   pub let mass = t * 2 }
+structure def MidPass { param leaf_t : Length = auto   sub leaf : Leaf { t = leaf_t } }
+structure def TopPass { sub m : MidPass { leaf_t = auto }   minimize self.m.leaf.mass }

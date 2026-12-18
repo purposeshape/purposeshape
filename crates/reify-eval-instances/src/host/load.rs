@@ -98,7 +98,7 @@ pub(crate) fn with_extra(mut inputs: Inputs, extra: &Inputs) -> Inputs {
 
 /// Sets `key` to `input` in `inputs`. Panics if `key` is already set: a
 /// program's inputs set each key once, so no input overwrites another.
-fn insert_once(inputs: &mut Inputs, key: InputKey, input: Input) {
+pub(crate) fn insert_once(inputs: &mut Inputs, key: InputKey, input: Input) {
     match inputs.entry(key) {
         Entry::Occupied(set) => panic!(
             "{:?} is set twice: a program's inputs set each key once, so a definition \

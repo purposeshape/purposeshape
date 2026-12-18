@@ -1,11 +1,13 @@
-use reify_ast::{
-    ChainDecl, Declaration, ForallConnectBody, ForallConnectDecl, MemberDecl, ParsedModule,
-    walk_all_member_bodies,
-};
+use reify_ast::Declaration;
+use reify_compiler::ValueCellKind;
 use tower_lsp::lsp_types::{Hover, HoverContents, MarkupContent, MarkupKind, Position, Url};
 
 use crate::analysis::{AnalysisContext, format_value};
-use crate::convert::{find_word_at_offset, position_to_offset};
+use crate::convert::position_to_offset;
+use crate::cursor::bindings::{Binding, BindingKind};
+use crate::cursor::{
+    CursorTarget, DeclOrigin, ValueBinding, resolve_cursor, resolve_member_segment,
+};
 use crate::decl_oracle::decl_name_and_span;
 
 /// Compute hover information for the symbol at the given position.
@@ -24,14 +26,29 @@ pub fn compute_hover(source: &str, uri: &Url, position: Position) -> Option<Hove
 /// [`compute_hover`] and the server's cache-fed path: the server builds the
 /// context once from the per-document parse cache (one parse per edit) and
 /// calls this directly, while the wrapper builds a fresh context per call.
-/// Word/offset resolution runs here because it depends only on `source` and
-/// `position`.
 ///
-/// Each symbol class has its own `hover_*` function, tried in a fixed order;
-/// the first that answers renders the hover. The order is the precedence
-/// between classes that share a spelling: a member of the enclosing
-/// declaration wins over a top-level name, and a structure or occurrence wins
-/// over any other declaration of the same name.
+/// What renders is decided by what [`resolve_cursor`] classifies the cursor
+/// as:
+/// - a declaration's own name renders the declaration;
+/// - a local binding renders itself: an entity member with its compiled type,
+///   evaluated value, doc comment and undef cause line, a match-arm cluster
+///   sub with its union type, any other binder with its written type and
+///   what kind of binder it is;
+/// - a member the enclosing body inherits from a same-file trait it conforms
+///   to renders as the conformer's member, with the conformer's compiled type
+///   and evaluated value. A trait body inheriting from a trait it refines has
+///   no compiled cell, so it shows the trait member's written type, if any,
+///   and no value. The trait member's doc comment shows once #12204 lands: the
+///   parser drops a `///` on a trait member today;
+/// - a value name no local or inherited binding captures, and a
+///   declaration-namespace use site, render the module-level declaration of
+///   that name (a structure or occurrence first), or a relation builtin's
+///   ΔDOF contract;
+/// - a member segment renders the member of the structure its `sub` base
+///   instantiates, without a value: a template default is not the instance's
+///   value;
+/// - a keyword renders its description;
+/// - a comment, a string literal or nothing renders nothing.
 ///
 /// Returns `None` if there is nothing to show at the given position.
 pub fn compute_hover_in_context(
@@ -40,69 +57,143 @@ pub fn compute_hover_in_context(
     position: Position,
 ) -> Option<Hover> {
     let offset = position_to_offset(source, position);
-    let (word_start, word) = find_word_at_offset(source, offset)?;
-    let enclosing = ctx.enclosing_decl_name_at(offset);
-
-    hover_member(ctx, word, enclosing)
-        .or_else(|| hover_match_arm_cluster(ctx, word, enclosing))
-        .or_else(|| hover_entity(ctx, word))
-        .or_else(|| hover_declaration_name(ctx, word))
-        .or_else(|| hover_relation_builtin(ctx, word, enclosing))
-        .or_else(|| hover_keyword(&ctx.parsed, word, word_start))
-        .map(make_hover_markdown)
+    let markdown = match resolve_cursor(&ctx.parsed, source, offset) {
+        CursorTarget::DeclName { decl } => match decl.origin {
+            DeclOrigin::TopLevel(declaration) => render_declaration(ctx, declaration),
+            DeclOrigin::PurposeNested => hover_entity(ctx, decl.name),
+        },
+        CursorTarget::ValueUse {
+            binding: ValueBinding::Local(binding) | ValueBinding::Inherited(binding),
+            token: _,
+        } => render_local(ctx, &binding, Instance::Evaluated),
+        CursorTarget::ValueUse {
+            binding: ValueBinding::ModuleLevel { name },
+            token: _,
+        } => hover_module_level_name(ctx, name)
+            .or_else(|| hover_relation_builtin(ctx, name, ctx.enclosing_decl_name_at(offset))),
+        CursorTarget::TypeUse { name, token: _ } => hover_module_level_name(ctx, name),
+        CursorTarget::MemberSegment {
+            base: Some(base),
+            token,
+        } => {
+            let member = &source[token.start as usize..token.end as usize];
+            resolve_member_segment(&ctx.parsed, source, base, member)
+                .and_then(|binding| render_local(ctx, &binding, Instance::Template))
+        }
+        CursorTarget::MemberSegment { base: None, .. } => None,
+        CursorTarget::Keyword { word } => {
+            keyword_description(word).map(|desc| format!("**{word}** \u{2014} {desc}"))
+        }
+        CursorTarget::Trivia | CursorTarget::None => None,
+    };
+    markdown.map(make_hover_markdown)
 }
 
-/// A member (param, let or auto) of the declaration enclosing the cursor,
-/// with its evaluated value, doc comment and undef cause line.
+/// Whether a member hover shows the member's evaluated value.
+#[derive(Clone, Copy)]
+enum Instance {
+    /// The member of the entity being edited: its value and undef cause.
+    Evaluated,
+    /// A member reached through another structure's template: no value.
+    Template,
+}
+
+/// The hover for a local binding.
+fn render_local(ctx: &AnalysisContext, binding: &Binding, instance: Instance) -> Option<String> {
+    let binder_kind = match binding.kind {
+        BindingKind::Param => return Some(render_member(ctx, binding, "param", instance)),
+        BindingKind::Let => return Some(render_member(ctx, binding, "let", instance)),
+        BindingKind::Auto => {
+            let label = match ctx.value_cell(binding.owner, binding.name).map(|c| c.kind) {
+                Some(ValueCellKind::Auto { free: true }) => "auto(free)",
+                Some(
+                    ValueCellKind::Auto { free: false } | ValueCellKind::Param | ValueCellKind::Let,
+                )
+                | None => "auto",
+            };
+            return Some(render_member(ctx, binding, label, instance));
+        }
+        BindingKind::Sub => return hover_match_arm_cluster(ctx, binding.name, binding.owner),
+        BindingKind::Port => return None,
+        BindingKind::FnParam => "function parameter",
+        BindingKind::FnLet => "function-body let",
+        BindingKind::ConstraintParam => "constraint parameter",
+        BindingKind::PurposeParam => "purpose parameter",
+        BindingKind::JointParam => "joint parameter",
+        BindingKind::LambdaParam => "lambda parameter",
+        BindingKind::QuantifierVar => "quantifier variable",
+        BindingKind::MatchBinder => "match binder",
+    };
+    let signature = match binding.annotation {
+        Some(annotation) => format!("{}: {annotation}", binding.name),
+        None => binding.name.to_string(),
+    };
+    let mut md = signature_block(&signature);
+    push_section(&mut md, binder_kind);
+    Some(md)
+}
+
+/// An entity member (param, let or auto) under its kind label: its compiled
+/// type (the written one when the compiler has no cell for it), its doc
+/// comment, and for [`Instance::Evaluated`] its value and undef cause line.
 ///
-/// Intentionally scoped to `enclosing`. goto_def.rs falls back to an unscoped
-/// lookup when the scoped search misses, as a navigation convenience, but
-/// cross-structure member references are not valid in Reify, so a foreign
-/// structure's type and value would mislead here. A scoped miss falls through
-/// to the later classes. See test `hover_no_fallback_to_other_structure_member`.
+/// The label is the binding's own kind: the compiled cell only tells a free
+/// `auto` from a bound one, since a name declared twice keeps one cell for
+/// both.
 ///
 /// The undef cause line (PRD ζ §4.4 / invariants S3/S4) appears only for an
 /// undef cell, including a propagated-undef let, which traces to its root
 /// causes; a determined cell has an empty trace and gets none.
-fn hover_member(ctx: &AnalysisContext, word: &str, enclosing: Option<&str>) -> Option<String> {
-    let info = ctx.find_member_decl(word, enclosing)?;
-    let kind_str = match info.kind {
-        reify_compiler::ValueCellKind::Param => "param",
-        reify_compiler::ValueCellKind::Let => "let",
-        reify_compiler::ValueCellKind::Auto { free: true } => "auto(free)",
-        reify_compiler::ValueCellKind::Auto { free: false } => "auto",
+fn render_member(
+    ctx: &AnalysisContext,
+    binding: &Binding,
+    kind_str: &str,
+    instance: Instance,
+) -> String {
+    let (owner, name) = (binding.owner, binding.name);
+    let cell = ctx.value_cell(owner, name);
+    let type_str = match (&cell, binding.annotation) {
+        (Some(cell), _) => format!(": {}", cell.cell_type),
+        (None, Some(annotation)) => format!(": {annotation}"),
+        (None, None) => String::new(),
     };
-    let type_str = info.cell_type.to_string();
-    let value_str = ctx
-        .get_value(info.decl_name, word)
-        .map(|v| format!(" = {}", format_value(v)))
-        .unwrap_or_default();
+    let value_str = match instance {
+        Instance::Evaluated => ctx
+            .get_value(owner, name)
+            .map(|v| format!(" = {}", format_value(v)))
+            .unwrap_or_default(),
+        Instance::Template => String::new(),
+    };
 
-    let mut md = signature_block(&format!("{kind_str} {word}: {type_str}{value_str}"));
-    if let Some(doc) = info.doc {
+    let mut md = signature_block(&format!("{kind_str} {name}{type_str}{value_str}"));
+    if let Some(doc) = binding.doc {
         push_section(&mut md, doc);
     }
-    if let Some(cause_line) = ctx.undef_cause_line(info.decl_name, word) {
+    if let Instance::Evaluated = instance
+        && let Some(cause_line) = ctx.undef_cause_line(owner, name)
+    {
         push_section(&mut md, &cause_line);
     }
-    Some(md)
+    md
 }
 
 /// A match-arm cluster member (task #3567), rendered with the union of its
 /// arm types, e.g. `Union<HexHead | SocketHead>`.
 ///
 /// Cluster subs live in `sub_components`, not `value_cells`/`guarded_groups`,
-/// so [`hover_member`] always misses them. Scoped to `enclosing` under the
-/// same contract as [`hover_member`].
-fn hover_match_arm_cluster(
-    ctx: &AnalysisContext,
-    word: &str,
-    enclosing: Option<&str>,
-) -> Option<String> {
-    let union_ty = ctx.find_match_arm_group_union(word, enclosing)?;
-    let mut md = signature_block(&format!("sub {word}: {union_ty}"));
+/// so their type comes from the compiled match-arm groups of `owner`.
+fn hover_match_arm_cluster(ctx: &AnalysisContext, name: &str, owner: &str) -> Option<String> {
+    let union_ty = ctx.find_match_arm_group_union(name, Some(owner))?;
+    let mut md = signature_block(&format!("sub {name}: {union_ty}"));
     push_section(&mut md, "match-arm cluster");
     Some(md)
+}
+
+/// A module-level name: a structure or occurrence wins over any other
+/// declaration of the same name, and covers the structures nested in a
+/// purpose, which are module-level names but no top-level declaration.
+fn hover_module_level_name(ctx: &AnalysisContext, name: &str) -> Option<String> {
+    hover_entity(ctx, name).or_else(|| hover_declaration_name(ctx, name))
 }
 
 /// A structure or occurrence name: its kind, member counts and doc comment.
@@ -328,10 +419,10 @@ fn render_joint(j: &reify_ast::JointDef) -> String {
 /// relations. The `is_relation_shared_verb` disjunct is subsumed by
 /// construction: every shared verb is a relation name, so it admits nothing the
 /// `is_relation_typed_fn` disjunct does not. The strict, arg-aware
-/// `relation_contract` returns `None` for the arity-2 DERIVE forms, so those
-/// fall through to [`hover_keyword`], keeping the gate and the contract
-/// function in agreement about what counts as a relation. Scoped to
-/// `enclosing` so the operand types come from the right call site.
+/// `relation_contract` returns `None` for the arity-2 DERIVE forms, which then
+/// render nothing, keeping the gate and the contract function in agreement
+/// about what counts as a relation. Scoped to `enclosing` so the operand types
+/// come from the right call site.
 fn hover_relation_builtin(
     ctx: &AnalysisContext,
     word: &str,
@@ -344,17 +435,6 @@ fn hover_relation_builtin(
     }
     let contract = ctx.relation_contract(word, enclosing)?;
     Some(signature_block(&contract))
-}
-
-/// A keyword's description.
-///
-/// This class runs last, so a contextual keyword's spelling alone is not
-/// enough: an identifier the earlier classes do not resolve (a sub, a loop
-/// variable, a `.field` segment) lands here too, and [`is_keyword_use`]
-/// settles whether it is the keyword.
-fn hover_keyword(parsed: &ParsedModule, word: &str, word_start: usize) -> Option<String> {
-    let desc = keyword_description(word)?;
-    is_keyword_use(parsed, word, word_start).then(|| format!("**{word}** — {desc}"))
 }
 
 /// A hover's header: `signature` in a fenced `reify` code block.
@@ -539,55 +619,6 @@ fn keyword_description(word: &str) -> Option<&'static str> {
         .iter()
         .find(|(kw, _)| *kw == word)
         .map(|(_, desc)| *desc)
-}
-
-/// Whether `word`, read at byte offset `start`, is the keyword it spells rather
-/// than an identifier that happens to share its spelling.
-///
-/// Every keyword in [`KEYWORD_DESCRIPTIONS`] is a reserved word and answers by
-/// spelling alone, except `chain`: the grammar reads it as the keyword only at
-/// the head of a chain statement and leaves it an ordinary identifier everywhere
-/// else (`sub chain = Pipe()`). The parsed module settles it, since a chain
-/// statement starts at `start` or it does not. Completion's
-/// `CONTEXTUAL_BODY_KEYWORDS` names the words that need this.
-///
-/// A half-typed statement (`chain a ->`) lowers to no chain, so it gets no
-/// description until it parses. The concrete syntax tree would cover it, but
-/// this crate only sees the AST.
-fn is_keyword_use(parsed: &ParsedModule, word: &str, start: usize) -> bool {
-    match word {
-        "chain" => chain_statement_starts_at(parsed, start),
-        _ => true,
-    }
-}
-
-/// Whether a `chain` statement, bare or as the body of a `forall`, starts at
-/// byte offset `start`: where its keyword sits.
-fn chain_statement_starts_at(parsed: &ParsedModule, start: usize) -> bool {
-    parsed
-        .declarations
-        .iter()
-        .flat_map(Declaration::member_scopes)
-        .any(|scope| {
-            let mut found = false;
-            walk_all_member_bodies(scope.members, &mut |member| {
-                found |= chain_statement_of(member)
-                    .is_some_and(|chain| chain.span.start as usize == start);
-            });
-            found
-        })
-}
-
-/// The chain statement `member` is, or carries as its `forall` body.
-fn chain_statement_of(member: &MemberDecl) -> Option<&ChainDecl> {
-    match member {
-        MemberDecl::Chain(chain)
-        | MemberDecl::ForallConnect(ForallConnectDecl {
-            body: ForallConnectBody::Chain(chain),
-            ..
-        }) => Some(chain),
-        _ => None,
-    }
 }
 
 #[cfg(test)]

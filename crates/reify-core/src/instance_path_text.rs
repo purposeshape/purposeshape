@@ -20,7 +20,8 @@ const TYPE_ARGUMENTS_OPEN: char = '<';
 const TYPE_ARGUMENT_SEPARATOR: &str = ",";
 const TYPE_ARGUMENTS_CLOSE: &str = ">";
 
-/// What opens an element link in a chain, `@` and then its key in exactly
+/// What opens an element key, in a chain's element link or as a set's
+/// member in a path's element: `@` and then the key in exactly
 /// [`ELEMENT_KEY_DIGITS`] lowercase hexadecimal digits, leading zeros kept,
 /// so each key has one spelling.
 const ELEMENT_LINK: &str = "@";
@@ -174,10 +175,19 @@ fn write_chained(f: &mut fmt::Formatter<'_>, word: Word, chain: &CallChain) -> f
     write_bracketed(f, |f| write_chain(f, chain))
 }
 
+/// An element's text is what a path prints for it: an index, a quoted key,
+/// or a set's member as `@` and its key, in brackets.
+impl fmt::Display for PathElement {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write_element(f, self)
+    }
+}
+
 fn write_element(f: &mut fmt::Formatter<'_>, element: &PathElement) -> fmt::Result {
     write_bracketed(f, |f| match element {
         PathElement::Index(i) => write!(f, "{i}"),
         PathElement::Key(key) => write_key(f, key),
+        PathElement::SetMember(key) => write_element_key(f, *key),
     })
 }
 
@@ -199,15 +209,20 @@ fn write_chain(f: &mut fmt::Formatter<'_>, chain: &CallChain) -> fmt::Result {
         }
         match link {
             ChainLink::Number(number) => write!(f, "{number}")?,
-            ChainLink::Element(key) => write!(
-                f,
-                "{ELEMENT_LINK}{:0width$x}",
-                key.bits(),
-                width = ELEMENT_KEY_DIGITS
-            )?,
+            ChainLink::Element(key) => write_element_key(f, *key)?,
         }
     }
     Ok(())
+}
+
+/// A set's member, in a chain's element link or as a path's element.
+fn write_element_key(f: &mut fmt::Formatter<'_>, key: ElementKey) -> fmt::Result {
+    write!(
+        f,
+        "{ELEMENT_LINK}{:0width$x}",
+        key.bits(),
+        width = ELEMENT_KEY_DIGITS
+    )
 }
 
 fn write_site(f: &mut fmt::Formatter<'_>, site: &AutoSite) -> fmt::Result {
@@ -346,17 +361,24 @@ impl<'t> Parser<'t> {
 
     /// A number, or `@` and an element's key.
     fn link(&mut self) -> Parsed<ChainLink> {
-        let start = self.at;
-        if !self.eat(ELEMENT_LINK) {
-            return Ok(ChainLink::Number(self.number()?));
+        if self.rest().starts_with(ELEMENT_LINK) {
+            return Ok(ChainLink::Element(self.element_key()?));
         }
+        Ok(ChainLink::Number(self.number()?))
+    }
+
+    /// `@` and exactly [`ELEMENT_KEY_DIGITS`] lowercase hexadecimal digits,
+    /// refused at the `@`.
+    fn element_key(&mut self) -> Parsed<ElementKey> {
+        let start = self.at;
+        self.expect(ELEMENT_LINK)?;
         let digits = self.run(|c| c.is_ascii_digit() || matches!(c, 'a'..='f'));
         let refused = || PathTextError::at(start, PathTextProblem::ExpectedElementKey);
         if digits.len() != ELEMENT_KEY_DIGITS {
             return Err(refused());
         }
         let bits = u128::from_str_radix(digits, 16).map_err(|_| refused())?;
-        Ok(ChainLink::Element(ElementKey::new(bits)))
+        Ok(ElementKey::new(bits))
     }
 
     fn key(&mut self) -> Parsed<PathKey> {
@@ -470,6 +492,9 @@ impl<'t> Parser<'t> {
         self.bracketed(|parser| match parser.peek() {
             Some('"') => Ok(PathElement::Key(parser.key()?)),
             Some(c) if c.is_ascii_digit() => Ok(PathElement::Index(parser.number()?)),
+            _ if parser.rest().starts_with(ELEMENT_LINK) => {
+                Ok(PathElement::SetMember(parser.element_key()?))
+            }
             _ => Err(parser.problem(PathTextProblem::ExpectedIndexOrKey)),
         })
     }
@@ -626,9 +651,12 @@ impl fmt::Display for PathTextProblem {
             Self::ExpectedNumber => write!(f, "expected a number"),
             Self::ExpectedElementKey => write!(
                 f,
-                "an element link is `@` and exactly 32 lowercase hexadecimal digits"
+                "an element key is `@` and exactly 32 lowercase hexadecimal digits"
             ),
-            Self::ExpectedIndexOrKey => write!(f, "expected an index or a quoted key"),
+            Self::ExpectedIndexOrKey => write!(
+                f,
+                "expected an index, a quoted key, or `@` and a set member's key"
+            ),
             Self::NonCanonicalNumber => write!(f, "a number is written without leading zeros"),
             Self::NumberOutOfRange => write!(f, "the number does not fit in 64 bits"),
             Self::Expected(token) => write!(f, "expected `{token}`"),

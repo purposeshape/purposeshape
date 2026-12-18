@@ -720,6 +720,14 @@ fn one_op_per_variant() -> Vec<(&'static str, GeometryOp)> {
             },
         ),
         (
+            "ThickenAsymmetric",
+            GeometryOp::ThickenAsymmetric {
+                target: GeometryHandleId(1),
+                above: Value::Real(0.001),
+                below: Value::Real(0.002),
+            },
+        ),
+        (
             "OffsetCurve",
             GeometryOp::OffsetCurve {
                 target: GeometryHandleId(1),
@@ -890,6 +898,7 @@ const EXPECTED_PARENT_IDS: &[(&str, &[u64])] = &[
     ("NurbsCurve", &[]),
     ("Draft", &[1]),
     ("Thicken", &[1]),
+    ("ThickenAsymmetric", &[1]),
     ("OffsetCurve", &[1]),
     ("ZoneSlab", &[1]),
     ("OffsetSolid", &[1]),
@@ -1375,6 +1384,34 @@ fn chamfer_asymmetric_records_fields() {
             assert_eq!(d2, Value::Real(0.002), "d2 setback must round-trip");
         }
         _ => panic!("expected GeometryOp::ChamferAsymmetric"),
+    }
+}
+
+/// `GeometryOp::ThickenAsymmetric` records all three fields: `target` and
+/// the two distinct setbacks `above`/`below`. κ (task 4194).
+#[test]
+fn thicken_asymmetric_records_fields() {
+    let op = GeometryOp::ThickenAsymmetric {
+        target: GeometryHandleId(1),
+        above: Value::Real(0.001),
+        below: Value::Real(0.002),
+    };
+    assert_eq!(
+        op.kind_name(),
+        "ThickenAsymmetric",
+        "kind_name() must return the stable token \"ThickenAsymmetric\""
+    );
+    match op {
+        GeometryOp::ThickenAsymmetric {
+            target,
+            above,
+            below,
+        } => {
+            assert_eq!(target, GeometryHandleId(1), "target must round-trip");
+            assert_eq!(above, Value::Real(0.001), "above setback must round-trip");
+            assert_eq!(below, Value::Real(0.002), "below setback must round-trip");
+        }
+        _ => panic!("expected GeometryOp::ThickenAsymmetric"),
     }
 }
 

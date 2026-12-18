@@ -78,6 +78,8 @@ shapes! {
     LeftLiveAnswer,
     /// A Drive of no turns whose request is then ended.
     DriveZeroEnded,
+    /// A Trim that removed a result from the store (leaf ρ).
+    TrimRemovedResult,
     /// An Edit from a snapshot other than the latest.
     EditFromNonLatest,
     /// An Edit that sets or removes a limit setting.
@@ -282,6 +284,10 @@ shapes! {
     /// the call depended on the substitution, by its declaration or by what
     /// its run had reached.
     ViewReadChildDeclaredAfterRunDepended,
+    /// A read through a probe's view of a child a call's run declared in the
+    /// same request as a read whose answer depended on the substitution,
+    /// the child's declaration not having depended.
+    ViewReadChildDeclaredBesideARead,
     /// A read through a probe's view answering a failure.
     ViewReadFailure,
     /// A read through a probe's view answering absent.
@@ -317,6 +323,52 @@ shapes! {
     /// depending on its view, which a fresh core on the unedited snapshot
     /// answered alike.
     EditedTrialReadDidNotDepend,
+    /// A final or pending answer at a node other than a slow one, told to
+    /// a request shown an intermediate answer there before: a reader shown
+    /// what a slow node's partial gives it (contract 9).
+    ReaderShownBeforeFinal,
+    /// A progress note told to a request for a path it does not demand: a
+    /// slow node a path it demands needs (contract 9, 2.4).
+    ProgressForUndemandedPath,
+    /// An intermediate answer told at a path of a snapshot, equal to the
+    /// one shown there on the snapshot it was edited from: what the edited
+    /// snapshot's work met was the earlier run in flight (contract 10).
+    ShownOnEditedSnapshot,
+    /// A pending answer: a slow node's last step met the kernel's
+    /// transient fault, or a node waited on one that did (contract 9).
+    PendingTold,
+    /// A pending answer whose last final result is a final answer told at
+    /// its path before (contract 9: "the last result this path had").
+    PendingLastToldBefore,
+    /// A final answer told to a request at a path it was told pending at
+    /// before: its snapshot came to have one (contract 9, as ruled,
+    /// esc-10574-4).
+    FinalAfterPending,
+    /// A pending answer on an edited snapshot at a path the snapshot it
+    /// was edited from had answered final: a re-check of what it inherited,
+    /// or new work there, met the failure.
+    PendingOnEditedSnapshot,
+    /// A final answer at a path told pending on an earlier snapshot: the
+    /// transient failure does not survive into a later snapshot.
+    FinalOnLaterSnapshotAfterPending,
+    /// An intermediate answer at a call: a display run of the call answered
+    /// the slow child it declares from what that child shows (contract
+    /// Example 7, as ruled, esc-10574-4).
+    DisplayRunAnsweredChild,
+    /// A told answer of a node that ran no trial, whose `Core::reads`
+    /// equalled the reference's record and listed the declaration of a
+    /// declarer a passed binding walked through (leaf υ).
+    ReadsListedDeclaration,
+    /// As `ReadsListedDeclaration`, reads that listed a child the node's
+    /// run declared and read.
+    ReadsListedChild,
+    /// As `ReadsListedDeclaration`, reads that listed a snapshot input.
+    ReadsListedInput,
+    /// A told answer of a view-opener whose `Core::reads` listed, after
+    /// what it read before its first view, a member of what its trials
+    /// rested on, `Core::readers` at each place they named checked as
+    /// their inverse (leaf υ).
+    ReadsListedRestedOnMember,
 }
 
 /// What a run reached.

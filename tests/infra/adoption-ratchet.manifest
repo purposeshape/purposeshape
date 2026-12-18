@@ -103,7 +103,11 @@ curated-prehydrate | prehydrate_inline_curated_selector_args|CURATED_SELECTOR_AR
 # value-resolving-pass: realized-world-evaluation PRD §5.8; each value-resolving post-pass folds into the one resolver, so the count only falls.
 value-resolving-pass | ^ *(pub(\(crate\))? )?fn post_process_ | crates/reify-eval/src/engine_build.rs | 14 | α #10154
 # shape-recognizer: realized-world-evaluation PRD §5.8; each top-level-shape recognizer folds into the one resolver, so the count only falls.
-shape-recognizer | ^ *(pub(\(crate\))? )?fn try_eval_ | crates/reify-eval/src/geometry_ops.rs | 11 | α #10154
+shape-recognizer | ^ *(pub(\([^)]*\))? )?fn try_eval_ | crates/reify-eval/src/geometry_ops.rs | 6 | α #10154
+# shape-recognizer-query: the same §5.8 ratchet over the recognizers β #8748 moved into geometry_ops/query.rs.
+shape-recognizer-query | ^ *(pub(\([^)]*\))? )?fn try_eval_ | crates/reify-eval/src/geometry_ops/query.rs | 3 | α #10154
+# shape-recognizer-kinematic: the same §5.8 ratchet over the recognizers β #8748 moved into geometry_ops/kinematic.rs.
+shape-recognizer-kinematic | ^ *(pub(\([^)]*\))? )?fn try_eval_ | crates/reify-eval/src/geometry_ops/kinematic.rs | 2 | α #10154
 # raw-print-plan-capture: verify.sh plans are captured with plan_capture_lib.sh's
 # capture_print_plan and certified by plan_capture_complete; a piped
 # '--print-plan | grep' has no completeness oracle. Held at 0 since θ3 #9107.
@@ -175,13 +179,23 @@ native-cfg-gate-test-support | ^[^/]*has_(occt|gmsh|openvdb) | crates/reify-test
 # CountingTessellateKernel and RecordingTessellationKernel in
 # crates/reify-eval/src/engine_build/tests.rs, and DensifyAlwaysFailKernel in
 # crates/reify-eval/src/realization_content.rs. Migrating them lowers the eval
-# floor to 27. The geometry row also counts the production SingleKernelHolder
-# (crates/reify-geometry/src/lib.rs) and the forwarding guard's reference
-# RecordingKernel, so its floor is not zero. The per-double ledger, with a
-# verdict for each held double, is in δ₇'s commit messages.
-bespoke-kernel-double-eval | ^ *impl(<[^>]*>)? +([A-Za-z_:]+::)?GeometryKernel for  | crates/reify-eval/**/*.rs | 31 | δ₇ #8964
-bespoke-kernel-double-geometry | ^ *impl(<[^>]*>)? +([A-Za-z_:]+::)?GeometryKernel for  | crates/reify-geometry/**/*.rs | 2 | δ₇ #8964
+# floor to 26. ε₂ #8966 deleted the hook double HookKernel<H> (its kernels are
+# MockGeometryKernel::with_attribute_hook configurations), lowering eval to 30.
+# The geometry row also counts the production SingleKernelHolder
+# (crates/reify-geometry/src/lib.rs), the forwarding guard's reference
+# RecordingKernel, and ε₂ #8966's MacroForwarder, the delegating wrapper whose
+# accessors only forward_kernel_capabilities! serves, so its floor is not zero.
+# The per-double ledger, with a verdict for each held double, is in δ₇'s
+# commit messages. ε₃ #8967 deleted SplitMockKernel (its kernel is a
+# MockGeometryKernel::with_split_result configuration), lowering eval to 29.
+bespoke-kernel-double-eval | ^ *impl(<[^>]*>)? +([A-Za-z_:]+::)?GeometryKernel for  | crates/reify-eval/**/*.rs | 29 | δ₇ #8964
+bespoke-kernel-double-geometry | ^ *impl(<[^>]*>)? +([A-Za-z_:]+::)?GeometryKernel for  | crates/reify-geometry/**/*.rs | 3 | δ₇ #8964
 bespoke-kernel-double-mesh-morph | ^ *impl(<[^>]*>)? +([A-Za-z_:]+::)?GeometryKernel for  | crates/reify-mesh-morph/**/*.rs | 3 | δ₇ #8964
+# flat-extract-call: the topology-extraction calls in reify-eval route through
+# reify_ir::kernel_calls (`kernel_calls::extract_faces(k, h)`), a spelling with
+# no leading `.`, so no code line calls a flat extract_* method. ε₃ #8967
+# routed them through the facade and brought the row to 0.
+flat-extract-call | ^[^/]*[.]extract_(edges|faces|vertices)[(] | crates/reify-eval/src/**/*.rs | 0 | ε₃ #8967
 # reify-audit-peer-detector-import: a detector module reaches a peer detector's items only through a lower module; scan_util's 2 remaining in-file pdssentinel test references are the 2 the ceiling admits.
 reify-audit-peer-detector-import | crate::(ptodo|pdssentinel|pdiag|pdoccover|pdcheck|pcite|pprdstatus|plinecite):: | crates/reify-audit/src/**/*.rs | 2 | ε #8811
 # private-cfg-test-recogniser: one home for "which cfg attributes gate test-only code", source_shape::CfgGate::classify read through a named TestRegionPolicy.
@@ -194,6 +208,10 @@ g-allow-strip | strip_prefix[(]"G-allow:"[)] | crates/reify-audit/src/**/*.rs | 
 ptodo-child-parent-reach | ^(pub[^ ]* )?use super::|super::[A-Za-z_] | crates/reify-audit/src/ptodo/**/*.rs | 0 | κ #8816
 # p5-child-parent-reach: a P5 child imports a lower sibling or a crate-level module, never its parent. The ceiling admits pre_done.rs's two column-0 sibling imports (corroboration, gitignore); indented test-module `use super::*` lines do not match. crates/reify-audit/tests/p5_child_boundary.rs holds the region-aware case and which sibling each child may import.
 p5-child-parent-reach | ^(pub[^ ]* )?use super::|super::[A-Za-z_] | crates/reify-audit/src/p5_phantom_done/**/*.rs | 2 | μ #8818
+# pdoccover-child-parent-reach: a pdoccover child imports a lower sibling or a crate-level module, never its parent. The ceiling admits oracle.rs's one column-0 `use super::registry::` import; indented test-module `use super::*` lines do not match. crates/reify-audit/tests/pdoccover_child_boundary.rs holds the region-aware case.
+pdoccover-child-parent-reach | ^(pub[^ ]* )?use super::|super::[A-Za-z_] | crates/reify-audit/src/pdoccover/**/*.rs | 1 | λ #8817
+# g-allow-for-test-crate: no reify-audit detector item is `pub` only so a separate test crate can reach it; integration tests drive a detector through its public check()/check_with_stats over crate::test_support::RepoFixture, and pure-grammar guards live in-file. The one admitted line is jcodemunch_client.rs's live-test seam, out of scope per PRD §9.
+g-allow-for-test-crate | // G-allow:.*(separate crate|tests/[a-z_]+[.]rs) | crates/reify-audit/src/**/*.rs | 1 | ν #8819
 # check-and-lower-macro: one leaf-refusal combinator, Lowering::lower_guarded (docs/prds/v0_6/syntax-lowering-contract.md §6.2).
 check-and-lower-macro | check_and_lower![(] | crates/reify-syntax/src/ts_parser.rs | 0 | γ #9346
 # pending-annotations-bookkeeping: member-list annotation bookkeeping lives once, in Lowering::lower_member_list (syntax-lowering-contract.md §6.3); lower_source_file keeps its own.
@@ -201,6 +219,8 @@ pending-annotations-bookkeeping | let mut pending_annotations | crates/reify-syn
 # {compiler,eval}-datum-member-table: datum-projection members are listed once, in the one table crates/reify-ir/src/datum_projection.rs.
 compiler-datum-member-table | const [A-Z_]*DATUM_PROJECTION_MEMBERS | crates/reify-compiler/src/**/*.rs | 0 | S8-θ #8906
 eval-datum-member-table | const [A-Z_]*DATUM_PROJECTION_MEMBERS | crates/reify-eval/src/**/*.rs | 0 | S8-θ #8906
+# parameterized-type-twin: a parameterized builtin type resolves through the one table-driven resolve_parameterized_builtin_type (rows in crates/reify-compiler/src/parameterized_builtins.rs); no subst twin of it or of the alias-to-dimension resolver.
+parameterized-type-twin | fn (resolve_parameterized_builtin_type_with_subst|resolve_type_alias_expr_to_dim_with_subst)[(] | crates/reify-compiler/src/**/*.rs | 0 | S8-ο #8903
 # gmsh-element-order-match: an element order's polynomial degree and tet stride live on reify_ir::ElementOrderTag (polynomial_degree, nodes_per_tet; kernel-interface ζ₃ #8972). The two matches left are cache_key.rs's frozen 0/1 serialization byte and tet_readback.rs's gmsh element-type code table (4/11).
 gmsh-element-order-match | ^[^/]*ElementOrderTag::P1 => | crates/reify-kernel-gmsh/src/**/*.rs | 2 | ζ₃ #8972
 # private-harness: infra members count through test_helpers.sh's PASS/FAIL, so no
@@ -219,3 +239,34 @@ reify-doc-cross-ref-index | struct CrossRefIndex | crates/reify-doc/src/*.rs | 1
 lexer-spawn-scripts | RUST_LEXER_AWK | scripts/*.py | 1 | ε₁ #9404
 # lexer-spawn-infra: holds the three pre-existing Python spawns and the lexer lib's own suite (rust_construct_ratchet.py, test_kinematics_typed_dispatch_ratchet.py, test_rust_production_view_lib.py); follow-up ticket tkt_0RY31Y99QEZ06WZQ2TCT68SJT0 lowers it.
 lexer-spawn-infra | RUST_LEXER_AWK | tests/infra/*.py | 7 | ε₁ #9404
+# selector-resolution-{set-composition,normal-cone,attribute-table-walk}:
+# PRD docs/prds/v0_6/selector-resolution-factoring.md §5 rows 1-3 (α #8747).
+# Each construct has one home: the Union/Intersect/Difference rule is
+# selector_resolve::compose; the clamped normal-cone angle test is
+# topology_selectors::angle_within, behind NormalCone (selector_vocabulary_v2's
+# classify_edge calls the same helper); the (local_index, id) attribute-table
+# sort walk is selector_resolve::attribute_table_matches. Rows 1-2 scan the
+# top-level *selector*.rs modules only: realized_world.rs's whole-tree leaf
+# walks and value/selector.rs's content-hash walk are different constructs.
+# #9003 (S5 μ) extends rows 1-2's globs to crates/reify-ir/src when it moves
+# compose and NormalCone there.
+selector-resolution-set-composition | SelectorNode::Difference\( *a *, *b *\) | crates/reify-eval/src/*selector*.rs | 1 | α #8747
+selector-resolution-normal-cone | dot3\([^)]*\)\.clamp\(-1\.0, *1\.0\) | crates/reify-eval/src/*selector*.rs | 1 | α #8747
+selector-resolution-attribute-table-walk | \(attr\.local_index, *kernel_handle\.id\) | crates/reify-eval/src/**/*.rs | 1 | α #8747
+# lane-lock-{path-construction,exec-open} (S20 L1 #8624, PRD
+# docs/prds/v0_6/warm-lane-scripts-one-lock-one-env-one-oracle.md L1, R7 M7):
+# scripts/lib_lane_lock.sh is the single owner of the lane-lock path
+# (lane_lock_path) and of the lane-lock FD open (lane_lock_acquire on
+# LANE_LOCK_FD 8), so no warm-lane script spells `<lane>.lock` itself or opens
+# an FD for writing. Row 1 skips the base generation's `${gen}.lock` /
+# `gen.N.lock` reader lock. Row 2 covers numbered and `{var}` FDs and `>`,
+# `>>` and `<>` opens, and skips closes (`exec N>&-`, `exec {var}>&-`) and the
+# gen lock's read-only `exec 9<` open. It is deliberately broader than the
+# lane lock: it bans every numbered or `{var}` exec write-open in a warm-lane
+# script, lock or not.
+lane-lock-path-construction | ([^n}0-9]|[^e]n|[^g]en|[${][0-9])[}]?[.]lock[}]?" | scripts/*warm-lane*.sh | 0 | S20 L1 #8624
+lane-lock-exec-open | exec +([0-9]+|[{][A-Za-z_][A-Za-z0-9_]*[}]) *<?>[^&] | scripts/*warm-lane*.sh | 0 | S20 L1 #8624
+# wallclock-engine-in-test: the Rust wall-clock guard's engine has one home,
+# tests/infra/wallclock_rust_guard_lib.sh, which the live gate sources; so the
+# gate file defines no detector of its own.
+wallclock-engine-in-test | ^_detect_rust_wallclock_deadline\(\) | tests/infra/test_no_new_wallclock_rust_deadlines.sh | 0 | ι #8703

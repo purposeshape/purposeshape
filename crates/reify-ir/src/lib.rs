@@ -39,6 +39,7 @@ mod geometry_id;
 pub mod honored_set;
 pub mod indeterminate;
 pub mod joint_kind;
+pub mod kernel_calls;
 pub mod kernel_validation;
 pub mod node_traits;
 mod op_control;
@@ -113,7 +114,7 @@ pub use geometry::{
     require_triangles_for_export,
     QueryCapability, QueryError, ReprKind, ResultFaceDescriptor, Role, StepSchema, SweepOpHistoryRecords, TessError,
     TopologyAttribute, TopologyAttributeTable, VolumeConnectivity, VolumeMesh, VoxelResolution, debug_assert_query_many_invariant,
-    unsupported_dense_sdf_ingest, unsupported_release,
+    unsupported_release,
     BRepProbe, BatchQuery, KernelCapability, MeshIngest, MultiBody, OpHistory, OptionedExport,
     ShapeRelease, TopologyExtraction, TopologyTessellation, VolumeMeshing, VoxelSurfacing,
     Voxelization, has_capability, unsupported_attributed_volume_meshing,
@@ -169,6 +170,6 @@ pub use value::{
     KeyedMember, MATERIALIZED_ANNOTATIONS_KEY, MaterializedAnnotation, MemberKey, RegionRef,
     ResultRef, SOURCE_SPAN_KEY, SampledField, SampledGridKind, Satisfaction,
     StructureInstanceData, UndefCause, Value, ValueMap, dimension_unit_label, keyed_member_cell,
-    quaternion_is_finite,
+    members_by_element_key, quaternion_is_finite,
 };
 pub use warm::{OpaqueState, WarmStartable};

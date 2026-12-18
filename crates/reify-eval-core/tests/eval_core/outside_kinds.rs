@@ -97,6 +97,10 @@ impl Kind for Presence {
     fn steps(out: &Members) -> impl Iterator<Item = Step> {
         out.0.keys().cloned()
     }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
+    }
 }
 
 /// A presence on `condition`, none where it is unbound, over the
@@ -130,6 +134,10 @@ impl Kind for Why {
 
     fn content(out: &Undetermined) -> Option<Hash128> {
         Some(out.content())
+    }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
     }
 }
 

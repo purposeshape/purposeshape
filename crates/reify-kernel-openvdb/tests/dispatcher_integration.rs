@@ -31,7 +31,7 @@
 use std::collections::{BTreeMap, HashSet};
 
 use reify_eval::{DispatchPlan, NO_OPTIONS, dispatcher, kernel_registry};
-use reify_ir::{CapabilityDescriptor, GeometryKernel, KernelId, Operation, ReprKind};
+use reify_ir::{CapabilityDescriptor, KernelId, MeshIngest, Operation, ReprKind, VoxelSurfacing};
 use reify_kernel_openvdb::register::openvdb_capability_descriptor;
 use reify_kernel_openvdb::OpenVdbKernel;
 
@@ -200,7 +200,7 @@ fn openvdb_dispatches_two_stage_chain_brep_to_voxel() {
 ///   "openvdb": descriptor }` registry resolves `(BooleanUnion, Voxel)` from `{BRep}` to
 ///   `kernel="openvdb", conversions=[("occt",BRep,Mesh),("openvdb",Mesh,Voxel)]` (delegated
 ///   to [`assert_two_stage_brep_to_voxel_plan`]).
-/// - **EXECUTION**: calling `GeometryKernel::ingest_mesh` on a freshly constructed
+/// - **EXECUTION**: calling `MeshIngest::ingest_mesh` on a freshly constructed
 ///   `OpenVdbKernel` with a valid closed cube mesh (the primitive the β executor drives
 ///   for the Mesh→Voxel leg of the two-stage chain) returns `Ok(handle)` — the
 ///   voxel grid is produced.
@@ -229,7 +229,7 @@ fn openvdb_two_stage_chain_voxelize_primitive_executes() {
     let cube = reify_kernel_openvdb::test_fixtures::box_mesh(1.0, 1.0, 1.0);
 
     let mut k = OpenVdbKernel::new();
-    let r = GeometryKernel::ingest_mesh(&mut k, &cube);
+    let r = MeshIngest::ingest_mesh(&mut k, &cube);
 
     // Under the real kernel: ingest_mesh must succeed (voxelises the closed mesh).
     assert!(
@@ -325,22 +325,22 @@ fn openvdb_realize_mesh_from_voxel_and_options_hash_thread_correctly() {
     let cube = reify_kernel_openvdb::test_fixtures::box_mesh(1.0, 1.0, 1.0);
 
     let mut k = OpenVdbKernel::new();
-    let ingest = GeometryKernel::ingest_mesh(&mut k, &cube);
+    let ingest = MeshIngest::ingest_mesh(&mut k, &cube);
 
     {
         let handle = ingest
             .expect("ingest_mesh must succeed for a valid closed box")
             .id;
 
-        let mesh = GeometryKernel::realize_mesh_from_voxel(&k, handle, 0.0, false)
+        let mesh = VoxelSurfacing::realize_mesh_from_voxel(&k, handle, 0.0, false)
             .expect("realize_mesh_from_voxel must surface a real grid via marching cubes");
         assert!(
             !mesh.vertices.is_empty(),
             "realize_mesh_from_voxel must return a non-empty mesh for a closed cube grid"
         );
 
-        let hash_a = GeometryKernel::surface_options_content_hash(&k, 0.0, false);
-        let hash_b = GeometryKernel::surface_options_content_hash(&k, 0.5, false);
+        let hash_a = VoxelSurfacing::surface_options_content_hash(&k, 0.0, false);
+        let hash_b = VoxelSurfacing::surface_options_content_hash(&k, 0.5, false);
         assert_ne!(
             hash_a, hash_b,
             "two distinct iso_level values must hash to distinct \

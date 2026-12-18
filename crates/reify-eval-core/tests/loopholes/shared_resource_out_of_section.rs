@@ -19,6 +19,10 @@ impl Kind for Keeper {
         let held = kernel.lock().unwrap().len();
         Produced::Deterministic(Outcome::of(held))
     }
+
+    fn size(_out: &usize) -> u64 {
+        8
+    }
 }
 
 fn main() {}

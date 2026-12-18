@@ -21,6 +21,7 @@ use super::expected::{Expect, Expected, Out};
 use super::inherited_shapes::places_reached;
 use super::reference::Reference;
 use super::rng::XorShift64Star;
+use super::slow_draws::is_slow_step;
 use super::solve_draws::is_group_step;
 use super::warm_draws::is_warm_step;
 
@@ -197,7 +198,7 @@ fn fullest(reference: &mut Reference, nodes: &[&ModelPath], setting: Option<u64>
 }
 
 /// How many children the node at `place` declares in `reference`, a solve
-/// group and a warm pair among its members left out.
+/// group, a warm pair and slow draws among its members left out.
 fn children(reference: &mut Reference, place: &ModelPath) -> u64 {
     let groups = match reference.answer(place) {
         Ok(Expected {
@@ -205,7 +206,7 @@ fn children(reference: &mut Reference, place: &ModelPath) -> u64 {
             ..
         }) => members
             .keys()
-            .filter(|at| is_group_step(at) || is_warm_step(at))
+            .filter(|at| is_group_step(at) || is_warm_step(at) || is_slow_step(at))
             .count(),
         _ => 0,
     };

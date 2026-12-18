@@ -12,3 +12,7 @@ imbl.workspace = true
 
 [dev-dependencies]
 trybuild.workspace = true
+# The two-places test and the order check, offered to every crate that
+# writes kinds; the integration binary runs them on the toy kinds. A cycle
+# through a dev-dependency only.
+reify-eval-kind-checks.workspace = true

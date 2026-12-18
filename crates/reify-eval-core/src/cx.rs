@@ -8,7 +8,7 @@ use crate::cancel::Cancel;
 use crate::declaration::Declaration;
 use crate::mailbox::{Ask, Mailbox, Reply, SectionAsk, SectionJob};
 use crate::outcome::{Outcome, Value};
-use crate::previous::Previous;
+use crate::previous::{KeptState, Previous};
 use crate::reference::Ref;
 use crate::section::Section;
 use crate::step::Step;
@@ -116,10 +116,42 @@ impl Cx {
 
     /// Keeps `state` beside this run's result (contract 2.3, 5.7): it is
     /// not part of the result's content, and comes back through `previous`.
-    /// A later `keep` in the same run replaces an earlier one. It asks
-    /// nothing of the core.
-    pub fn keep<S: Any + Send + Sync>(&self, state: S) {
-        self.mailbox.keep(Arc::new(state));
+    /// `bytes` estimates what it holds, on the heap and inside a resource,
+    /// which the store charges with the result (contract 7.6): the core
+    /// cannot see inside it. A later `keep` in the same run replaces an
+    /// earlier one. It asks nothing of the core.
+    pub fn keep<S: Any + Send + Sync>(&self, state: S, bytes: u64) {
+        self.mailbox.keep(KeptState {
+            state: Arc::new(state),
+            bytes,
+        });
+    }
+
+    /// Publishes `partial` as this node's result so far, while the body
+    /// still works (contract 2.3, 9). The core shows it, and what is
+    /// computed from it, as intermediate, and stores none of it; a body's
+    /// read never sees it. It is shown at this node and at each lookup
+    /// joined to its run, each at its own path, where that node is in a
+    /// snapshot's own state; nothing is shown for a node under a view. A
+    /// later `emit` in the same turn of the body replaces an earlier one,
+    /// and one made as the body ends is superseded by its result. A partial
+    /// of another type than the kind's result ends the run with a failure
+    /// naming both types. It asks nothing of the core.
+    pub fn emit<T: Value>(&self, partial: T) {
+        self.mailbox.emit(Arc::new(partial));
+    }
+
+    /// Tells `note`, while the body still works (contract 2.3, 9): an
+    /// iteration count, a residual. It is told for this node and for each
+    /// lookup joined to its run, each at its own path, where that node is
+    /// in a snapshot's own state, and for nothing under a view: a solve
+    /// reports its own progress. Told for a node, it goes to every live
+    /// request that wants that node or a node waiting on it, directly or
+    /// through other waits, a joined lookup's wait on its run not being
+    /// such a wait. It is never recorded or stored, so no answer or key
+    /// depends on it, and it asks nothing of the core.
+    pub fn progress(&self, note: impl Any + Send + Sync) {
+        self.mailbox.note_progress(Arc::new(note));
     }
 
     pub fn cancelled(&self) -> bool {

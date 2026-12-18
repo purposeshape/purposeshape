@@ -3,6 +3,7 @@
 // `PartialEq`/`Ord`/`Hash`/`content_hash`) that nonetheless triggers
 // `mutable_key_type` on every `BTreeMap<Value, _>` site.
 #![allow(clippy::mutable_key_type)]
+#![deny(clippy::wildcard_imports)]
 
 mod ambient_defaults;
 mod annotations;
@@ -11,6 +12,7 @@ mod ast_substitution;
 pub mod auto_type_param;
 pub mod cfg;
 mod coerce;
+mod collection_literal_pushdown;
 mod compile_builder;
 mod conformance;
 mod connect;
@@ -56,8 +58,10 @@ mod ice;
 pub mod import_headers;
 mod joint_self_check;
 mod joint_signatures;
+mod let_kind;
 mod list_helpers;
 mod math_signatures;
+mod member_access;
 mod member_cell_decls;
 mod member_path;
 // `pub` so reify-lsp can reach `is_relation_typed_fn` / `relation_contract_for_call`
@@ -69,6 +73,8 @@ pub mod name_env;
 mod operator_typing;
 mod orientation_signatures;
 mod overload_resolution;
+mod parameterized_builtins;
+mod poison;
 mod port_path;
 pub mod prelude_context;
 pub mod program;
@@ -77,6 +83,7 @@ mod re_exports;
 pub(crate) mod recursion_guard;
 mod rejected_param_defaults;
 pub mod relation_signatures;
+mod reserved_names;
 mod scc;
 mod scope;
 pub mod si_units;
@@ -110,17 +117,29 @@ pub use annotations::materialize::{
     MaterializationAnnotationArg, MaterializationArgType, compile_materialization_annotation_args,
 };
 pub use compile_builder::pre_pass::check_module_path_decl;
+pub use module_dag::module_path_for_entry;
 pub use compile_builder::units_phase::seed_prelude_units;
 #[doc(hidden)]
 // G-allow: reify-eval-source's purpose-body constraint units desugar with this, reached in production from the session layer (#10551); the corpus runner exercises it until then
 pub use determinacy_intrinsic::{DeterminacyDesugar, desugar_determinacy_intrinsic};
 #[doc(hidden)]
 pub use entity::{instantiate_constraint_predicates, unbound_required_params};
+/// [`expr::compile_expr`] over `enum_defs`, every one of them nameable: the entry for
+/// callers outside a module's compile, where no enum is hidden.
 #[doc(hidden)]
-pub use expr::compile_expr;
+pub fn compile_expr(
+    expr: &reify_ast::Expr,
+    scope: &CompilationScope,
+    enum_defs: &[reify_ir::EnumDef],
+    functions: &[CompiledFunction],
+    diagnostics: &mut Vec<reify_core::Diagnostic>,
+) -> reify_ir::CompiledExpr {
+    let enum_defs = type_resolution::EnumTable::all_nameable_borrowed(enum_defs);
+    expr::compile_expr(expr, scope, &enum_defs, functions, diagnostics)
+}
 pub use trait_bounds::satisfies_trait_bound;
 #[doc(hidden)]
-pub const WILDCARD_STRUCTURE_KIND: &str = expr::WILDCARD_STRUCTURE_KIND;
+pub const WILDCARD_STRUCTURE_KIND: &str = reserved_names::WILDCARD_STRUCTURE_KIND;
 pub use port_path::{ElementIndex, PortPath, PortRoot};
 pub use prelude_context::PreludeContext;
 #[doc(hidden)]
@@ -144,45 +163,6 @@ pub use types::*;
 // G-allow: reify-eval-source's ModuleContext types the lets of a sub's braces with this, reached in production from the session layer (#10551); the corpus runner exercises it until then
 pub use written_types::WrittenTypes;
 
-// Re-export submodule items for internal cross-module access via `use super::*;`
-pub(crate) use annotations::*;
-pub(crate) use arg_check::*;
-pub(crate) use builtin_families::*;
-pub(crate) use conformance::*;
-pub(crate) use connect::*;
-#[allow(unused_imports)]
-pub(crate) use entity::*;
-pub(crate) use expr::*;
-pub(crate) use flexure_signatures::*;
-#[allow(unused_imports)]
-pub(crate) use forall_elaborate::*;
-#[allow(unused_imports)]
-pub(crate) use functions::*;
-pub(crate) use geometry::*;
-#[allow(unused_imports)]
-pub(crate) use geometry_boolean::*;
-#[allow(unused_imports)]
-pub(crate) use geometry_curve::*;
-pub(crate) use geometry_list::*;
-#[allow(unused_imports)]
-pub(crate) use geometry_modify::*;
-#[allow(unused_imports)]
-pub(crate) use geometry_transform::*;
-pub(crate) use guards::*;
-pub(crate) use ice::*;
-pub(crate) use joint_signatures::*;
-pub(crate) use list_helpers::*;
-pub(crate) use math_signatures::*;
-pub(crate) use orientation_signatures::*;
-#[allow(unused_imports)]
-pub(crate) use termination::*;
-#[allow(unused_imports)]
-pub(crate) use trait_requirements::*;
-#[allow(unused_imports)]
-pub(crate) use traits::*;
-#[allow(unused_imports)]
-pub(crate) use type_compat::*;
-pub(crate) use type_resolution::*;
 // The cross-crate re-exports below (name families and result-type fns,
 // widened from `pub(crate)`) exist so `reify-eval`'s
 // `registry_drift_tests` module can compare the compiler-side builtin-name
@@ -207,19 +187,11 @@ pub use units::{UnitEntry, UnitRegistry, UnitResolveError, resolve_unit_expr};
 /// the union of every builtin-name family.
 pub use unresolved_function::is_known_builtin;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::sync::OnceLock;
 
-use reify_core::{
-    ConstraintNodeId, ContentHash, Diagnostic, DiagnosticCode, DiagnosticLabel, DimensionVector,
-    FIELD_ENTITY_PREFIX, RealizationNodeId, Severity, SourceSpan, Type, ValueCellId,
-};
-use reify_ir::{
-    BinOp, CompiledExpr, CompiledExprKind, ConstraintChecker, DeterminacyPredicateKind,
-    ObjectiveCombination, ObjectiveSense, ObjectiveSet, ObjectiveTerm, ResolvedFunction,
-    SelectorKind, TAG_CONDITIONAL, TAG_FUNCTION_CALL, TAG_MATCH, TAG_USER_FUNCTION_CALL, UnOp,
-    Value,
-};
+use reify_core::SourceSpan;
+use reify_ir::ConstraintChecker;
 
 /// Test-visible mirror of the `pub(crate)` `OverloadResolution` discriminants.
 ///
@@ -340,11 +312,15 @@ pub fn __registry_owns_for_test(name: &str) -> bool {
 /// # Warning
 ///
 /// This function compiles with **no prelude** — it will **not** resolve any
-/// standard library definitions. In particular, the nine previously
-/// hard-coded units (`mm`, `cm`, `m`, `in`, `deg`, `rad`, `kg`, `g`, `s`),
-/// standard traits (`MaterialSpec`, `Physical`, etc.), and all stdlib enum
-/// types are absent from the compilation environment. Source code that
-/// references any of those names will produce unresolved-name diagnostics.
+/// standard library definitions. Unit literals over the builtin unit table
+/// (`mm`, `m`, `deg`, `kg`, `s`, … — `reify_core::units::BUILTIN_UNITS`) still
+/// resolve, because every module sees that table with no import
+/// (`units::lookup_unit_atom` falls back to
+/// `reify_core::units::unit_symbol_to_si`). What is absent is everything the
+/// stdlib declares: standard traits (`MaterialSpec`, `Physical`, etc.), stdlib
+/// enum types, and units a std module defines rather than the builtin table,
+/// such as `GPa`. Source code that references any of those names will produce
+/// unresolved-name diagnostics.
 ///
 /// This entry point is intended only for **prelude-module bootstrapping**:
 /// compiling a module whose output will itself be used as a prelude, at a
@@ -442,8 +418,9 @@ pub fn parse_with_stdlib(
 /// `prelude` counts as the module's declared imports, whatever it holds, the
 /// whole [`stdlib_loader::load_stdlib`] included: a user module shadowing one
 /// of its std modules' names gets the D-2 Error
-/// ([`DiagnosticCode::StdlibNameShadowed`]). The ambient whole-stdlib compile,
-/// where that is a Warning, is [`compile_with_stdlib`].
+/// ([`DiagnosticCode::StdlibNameShadowed`](reify_core::DiagnosticCode::StdlibNameShadowed)).
+/// The ambient whole-stdlib compile, where that is a Warning, is
+/// [`compile_with_stdlib`].
 ///
 /// **Performance note:** this wrapper allocates a `Vec<&CompiledModule>` on
 /// every call. For the typical call site with a small prelude this is
@@ -655,18 +632,17 @@ fn compile_module_body(
         parsed,
         &mut compile_ctx.diagnostics,
     );
+    compile_builder::assignment_path_check::validate_module(parsed, &mut compile_ctx.diagnostics);
     compile_builder::sketch_unsupported::validate_module(parsed, &mut compile_ctx.diagnostics);
     compile_builder::purpose_application::validate_module(parsed, &mut compile_ctx.diagnostics);
 
     // The resolution context, the same one `module_trait_contracts` builds.
-    // The enum-shadow guard is bound to a leading-underscore NAME, never
-    // `_` (which would drop it at the end of this statement): it stays live
-    // to the end of this function.
+    // Its `ctx.enum_shadow` is the module's enum shadow, which every phase
+    // below resolves with.
     let compile_builder::resolution_context::ResolutionContext {
         ctx: mut compile_ctx,
         decl_refs,
         prelude_refs,
-        enum_shadow_scope: _enum_shadow_scope,
     } = compile_builder::resolution_context::resolution_context(compile_ctx, parsed, ctx);
 
     // Resolve each enum variant's named-field payload TypeExprs into the IR
@@ -914,11 +890,12 @@ pub fn module_trait_contracts(
     );
     TraitContracts::build(
         &trait_registry,
-        trait_contracts::ResolutionNames {
-            aliases: &resolution.ctx.alias_registry,
-            structures: &structure_names,
-            traits: &resolution.ctx.resolution_trait_names,
-        },
+        &type_resolution::ResolutionCtx::module(
+            &resolution.ctx.alias_registry,
+            &structure_names,
+            &resolution.ctx.resolution_trait_names,
+            &resolution.ctx.enum_shadow,
+        ),
         |_| true,
     )
 }

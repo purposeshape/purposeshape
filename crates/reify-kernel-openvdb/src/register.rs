@@ -41,7 +41,7 @@
 //! `BRep --occt--> Mesh --openvdb--> Voxel`, which the dispatcher plans over
 //! the existing `(Convert { from: Mesh }, Voxel)` entry above; the resolution
 //! of the openvdb stage is chosen by the caller through
-//! [`GeometryKernel::ingest_mesh_at_resolution`]
+//! [`Voxelization::ingest_mesh_at_resolution`](reify_ir::Voxelization::ingest_mesh_at_resolution)
 //! rather than being fixed at `MeshToVoxelOptions::honest_floor`.
 //!
 //! A direct `(Convert { from: BRep }, Voxel)` entry is deliberately NOT

@@ -74,12 +74,17 @@
 //! > `UnitRegistry`.
 //!
 //! Structure, purpose and file-scope params, lets and constraints always
-//! carry one: an empty one in a module that imports nothing. A fn body and a
-//! fn param default carry none, and there reify-compiler answers "compound
-//! unit expression requires a unit registry in scope" whatever the module
-//! imports. A bare literal has no such precondition. Pinned by
-//! `ri_literal_roundtrip.rs`'s
-//! `compound_literals_do_not_compile_in_a_fn_body_or_fn_param_default`.
+//! carry one: an empty one in a module that imports nothing. So do a free
+//! `fn`'s body and param defaults and a local trait's static fns, which carry
+//! the module's registry (task #8173). Some positions carry none, and there
+//! reify-compiler answers "compound unit expression requires a unit registry
+//! in scope" whatever the module imports. Among them are a trait's
+//! associated-fn default compiled into a conformer and an analytical field
+//! source, both pinned by the tripwire named below; reify-compiler's
+//! `CompilationScope::unit_registry` doc names them all. A bare literal has
+//! no such precondition. Pinned by `ri_literal_roundtrip.rs`'s
+//! `compound_literals_compile_in_a_fn_body_and_fn_param_default` and
+//! `compound_literals_still_need_a_registry_in_an_assoc_fn_body_and_a_field_source`.
 //!
 //! A compound literal carries qualification 2's shadowing caveat too. A
 //! module that imports `std.units` resolves those atoms through

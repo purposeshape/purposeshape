@@ -44,6 +44,10 @@ impl<E: Element> Kind for Total<E> {
     fn content(out: &i64) -> Option<Hash128> {
         Some(out.content())
     }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
+    }
 }
 
 /// The i64 of element `index`: "over"/[index], then `E::AFTER`.

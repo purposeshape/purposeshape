@@ -1,0 +1,4 @@
+structure def PlateOwn  { param t : Length = auto   constraint t >= 3mm   constraint t <= 9mm   minimize t }
+structure def Asm8      { sub p : PlateOwn { maximize t } }
+structure def PlateBare { param t : Length   constraint t >= 3mm   constraint t <= 9mm }
+structure def AsmB9     { sub p : PlateBare { t = auto   maximize t }   minimize self.p.t }

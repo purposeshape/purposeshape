@@ -43,7 +43,9 @@
 //!
 //! `load_cases::run_load_cases` sweeps the cases through
 //! `elastic_static::solve_elastic_static_trampoline` and owns the shared
-//! contract: LoadCase extraction, error propagation and the
+//! contract: LoadCase extraction and its check against
+//! `MULTI_CASE_LOAD_CASE_HONORED_SET` (every `LoadCase` param is honored
+//! here), error propagation and the
 //! `Value::Map{"cases" -> Value::Map<String, ElasticResult>}` result. On the dims
 //! path each case is dispatched as
 //! `[material, length, width, height, loads, supports, effective_options]`.
@@ -58,16 +60,34 @@
 //! than `reify-stdlib` (cycle-free dependency graph).
 
 use reify_core::Diagnostic;
+use reify_ir::honored_set::HonoredSetDeclaration;
 use reify_ir::{OpaqueState, Value};
 
 use super::load_cases::{LoadCaseSweep, run_load_cases};
 use crate::{CancellationHandle, ComputeOutcome, RealizationReadHandle};
+
+/// INV-PD-1's C1 declaration of what `solver::multi_case` does with each
+/// `LoadCase` param: `options` is the case's own `ElasticOptions` override.
+#[rustfmt::skip]
+pub(crate) const MULTI_CASE_LOAD_CASE_HONORED_SET: HonoredSetDeclaration = HonoredSetDeclaration {
+    trampoline: "solver::multi_case",
+    structure: "LoadCase",
+    honored: &[
+        "name",
+        "loads",
+        "supports",
+        "options",
+    ],
+    ignored: &[],
+    not_applicable: &[],
+};
 
 const SWEEP: LoadCaseSweep = LoadCaseSweep {
     label: "solve_load_cases (solver::multi_case)",
     empty_cases_message: "Multi-load case analysis requires at least one LoadCase. \
                           Use solve_elastic_static for single-case analysis.",
     solve_case: super::elastic_static::solve_elastic_static_trampoline,
+    load_case_honored_set: &MULTI_CASE_LOAD_CASE_HONORED_SET,
 };
 
 /// Trampoline for `solver::multi_case`.
@@ -157,6 +177,7 @@ pub fn solve_multi_case_trampoline(
     run_load_cases(
         &SWEEP,
         cases_val,
+        Vec::new(),
         |parts| {
             let effective_options = parts
                 .options_override
@@ -725,6 +746,13 @@ mod tests {
             diagnostics.iter().any(|d| d.severity == Severity::Error
                 && d.code == Some(DiagnosticCode::DimensionedArgRejected)),
             "the broken case's rejected PointLoad.force must be reported, got {diagnostics:?}"
+        );
+    }
+
+    #[test]
+    fn the_load_case_declaration_partitions_load_case() {
+        crate::compute_targets::stdlib_inputs::test_support::assert_partitions_its_structure(
+            &MULTI_CASE_LOAD_CASE_HONORED_SET,
         );
     }
 }

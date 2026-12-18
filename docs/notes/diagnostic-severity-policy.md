@@ -564,6 +564,26 @@ both latent rather than live: no swept file ended at non-zero block-comment
 depth, and no masked line carried a `.with_code(`. (The header lists three
 today; the probe-bound route was added in 2026-09 — see the subsection above.)
 
+### Residual incidence the module header used to state (rehomed 2026-12-17, task #9145)
+
+Until S23 ζ₁, `crates/reify-audit/src/pdiag.rs`'s "Accepted residual imprecision"
+header carried the corpus incidence of each residual inline. It now keeps only the
+residuals themselves; these are the incidence claims it carried and the subsections
+above lack. They are as the header last stated them, not re-measured here, and the
+line numbers are that tree's.
+
+- **A quoted anchor** (an anchor token inside a string literal on a code line): none
+  observed in the corpus.
+- **The `,`-separated match-arm tail** (an unrelated `.with_code(` one arm down absorbs
+  the arm above it): COMMON, so live rather than latent —
+  `crates/reify-compiler/src/compile_builder/pre_pass.rs:111` and `:116`, and
+  `crates/reify-compiler/src/units.rs:1830`.
+- **An interleaved binding** (`let a = ctor; let b = ctor.with_code(c); a.with_code(c2);`):
+  no occurrence in the swept corpus.
+- **A `.with_code(` in a trailing `//` comment on the anchor line**: vanishingly rare.
+- **Why the three false-RED residuals are accepted rather than lexed away**: none of them
+  occurred in the swept corpus, and one `pdiag:allow` clears any of them.
+
 ### Re-measuring
 
 Change the constant in `crates/reify-audit/src/pdiag.rs`, then for each

@@ -1,0 +1,46 @@
+tests = '''two used parts' objectives of opposite sense in one rank conflict only where no candidate left is best for both: the user's own objective can leave a candidate that is best for both; without it, both unknowns have no value, the reason naming both.'''
+rule = '''the amendment rulings, 2026-12-15, "Only a real conflict (Recommended)". The option: "A rank leaves the candidates that are best for every objective in it at once. It is an error only if there is none; then the unknowns still open have no value, naming both lines. An objective that cannot be evaluated (your smaller point 2) is treated alike: it takes a value only from an unknown still open when its turn comes." Shown: "`Asm` over a `Beam` (`minimize len`, 10 mm to 100 mm) and a `Peg` (`maximize h`, 0 mm to 50 mm), both claimed, `constraint self.p.h <= self.a.len`, and `Asm`'s own `maximize self.p.h`: `h` = 50 mm, `len` = 50 mm. Without `Asm`'s own objective: `h` and `len` have no value, naming `minimize len` and `maximize h`." This changes the sentence Leo was told with 2b ("a `minimize` beside a `maximize` ... on one part is an error naming both"); the question said so. Specification 2.2, "Within a rank" and "A rank that cannot compare".'''
+provenance = '''solve catalogue (docs/prds/solve-on-the-core.corpus.md), `two-parts-of-opposite-sense-in-one-rank`, from seat design-order, section 2 (the `Beam`/`Peg` model) and its question 3; specification 2.2, "Within a rank". Turned into this file by the solve plan's leaf α₂ (#12081).'''
+needs = ["counts", "measure", "reference", "objective", "solve-report", "real-search"]
+answer_basis = '''RULED (as shown: `AsmBP` 50 mm and 50 mm; `AsmBPBare` no value for either, naming both lines). FOLLOWS (the ranks row and `check`). Traces (seat design-order, section 2): `AsmBP`: rank 0 `maximize self.p.h` gives `h` = 50 mm for every `len` from 50 mm to 100 mm; rank 1 holds `BeamL`'s `minimize len` and `Peg`'s `maximize h`; (50, 50) is best for both. `AsmBPBare`: rank 0 holds both; `minimize len` alone takes `len` = 10 mm, so `h` ≤ 10 mm; `maximize h` alone takes `h` = 50 mm, so `len` ≥ 50 mm; no candidate is best for both.'''
+note = '''Existing entry: none. Parse: exit 0, so the whole-corpus scenarios compile it today.'''
+options_not_picked = '''"Only with a choice left": `AsmBP` `h` = 50 mm and `len` no value, naming both lines of rank 1; `AsmBPBare` both no value, naming both. "Always, as you were told" (static): both roots, both unknowns no value, naming both, and nothing `AsmBP`'s author can write removes it (seat design-order, section 2 table).'''
+candidates_line = { holds = "no-real-valued", text = '''no: real-valued. Illustrative `AsmBP/auto[a.len]`: 10mm, 50mm, 100mm; `AsmBP/auto[p.h]`: 10mm, 50mm.''' }
+
+[[candidates.unknown]]
+path = "AsmBP/auto[a.len]"
+values = ["10mm", "50mm", "100mm"]
+
+[[candidates.unknown]]
+path = "AsmBP/auto[p.h]"
+values = ["10mm", "50mm"]
+
+[[expect]]
+path = "AsmBP.p.h"
+decision = { word = "decided", value = "50 mm", settled_by = { by = "objective", rank = 0, line = "maximize self.p.h" } }
+as_written = '''50 mm (decided; settled by `maximize self.p.h`, rank 0); with the searches, within the tolerance the search states'''
+
+[[expect]]
+path = "AsmBP.a.len"
+decision = { word = "decided", value = "50 mm", settled_by = { by = "objective", rank = 1 } }
+as_written = '''50 mm (decided; settled by rank 1, where (50, 50) is best for both lines); with the searches, within the tolerance the search states'''
+
+[[expect]]
+path = "AsmBP/solves"
+ranks = { part = ["AsmBP.a.len", "AsmBP.p.h"], ranks = [{ did = "narrowed", terms = [{ writer = "AsmBP", line = "maximize self.p.h", sense = "maximize" }] }, { did = "narrowed", terms = [{ writer = "AsmBP.a", line = "minimize len", sense = "minimize" }, { writer = "AsmBP.p", line = "maximize h", sense = "maximize" }] }] }
+as_written = '''AsmBP, ranks of the part {`a.len`, `p.h`}: rank 0: `maximize self.p.h`, writer `AsmBP`, narrowed; rank 1: `minimize len`, writer `AsmBP.a`, and `maximize h`, writer `AsmBP.p`, narrowed'''
+
+[[expect]]
+path = "AsmBPBare.a.len"
+decision = { word = "objectives-conflict", conflict = { rank = 0, objectives = [{ writer = "AsmBPBare.a", line = "minimize len" }, { writer = "AsmBPBare.p", line = "maximize h" }] } }
+as_written = '''value undefined (objectives conflict: rank 0 holds `BeamL`'s `minimize len` and `Peg`'s `maximize h`, and no candidate is best for both)'''
+
+[[expect]]
+path = "AsmBPBare.p.h"
+decision = { word = "objectives-conflict", conflict = { rank = 0, objectives = [{ writer = "AsmBPBare.a", line = "minimize len" }, { writer = "AsmBPBare.p", line = "maximize h" }] } }
+as_written = '''value undefined (objectives conflict: rank 0 holds `BeamL`'s `minimize len` and `Peg`'s `maximize h`, and no candidate is best for both)'''
+
+[[expect]]
+path = "AsmBPBare"
+check = "fails"
+as_written = '''AsmBPBare, `check`: fails'''

@@ -21,7 +21,7 @@ use super::template_graph::{
     SubTarget, Visit, imported_template_names, names_same_structure, search_sub_components,
 };
 use crate::compile_builder::ctx::CompilationCtx;
-use crate::types::{TopologyTemplate, ValueCellDecl, ValueCellKind, Visibility};
+use crate::types::{CompiledModule, TopologyTemplate, ValueCellDecl, ValueCellKind, Visibility};
 
 /// A proof that a template's declared objective governs nothing — the payload
 /// of `E_OBJECTIVE_INERT` (DIC γ, task #5417; PRD
@@ -448,10 +448,7 @@ fn objective_sense_word(objective: &ObjectiveSet) -> &'static str {
 /// `Parent.sub`/`member` cells that prove a child objective is governing after
 /// all; running earlier would report exactly the templates the override was
 /// written to rescue.
-pub(crate) fn phase_inert_objective_check(
-    ctx: &mut CompilationCtx,
-    prelude: &[&crate::CompiledModule],
-) {
+pub(crate) fn phase_inert_objective_check(ctx: &mut CompilationCtx, prelude: &[&CompiledModule]) {
     let imported_names = imported_template_names(prelude);
 
     // Collect first, extend after: the predicate borrows `ctx.templates`

@@ -38,7 +38,77 @@ compose dimensions — but v1 has no `^` exponent operator in a dimension
 expression, so all three lines above are a syntax error if you copy them.
 Repeat the factor instead: `type Pressure = Force / Length / Length`.
 
-35 standard named dimensions in `std.units.dimensions`.
+The named dimensions below are built in. Each is a type name you write directly, with no import
+and no `type` declaration, `Torque` included. Two pairs are two names for one dimension:
+`Impulse` and `Momentum`, and `Stiffness` and `TranslationalStiffness`.
+
+<!-- NAMED-DIMENSIONS -->
+`Length`, `Mass`, `Time`, `Current`, `Temperature`, `AmountOfSubstance`, `LuminousIntensity`, `Angle`, `SolidAngle`, `Money`, `Area`, `Volume`, `Frequency`, `Force`, `Energy`, `Power`, `Pressure`, `Voltage`, `Charge`, `Capacitance`, `Resistance`, `Conductance`, `Inductance`, `MagneticFlux`, `MagneticFluxDensity`, `LuminousFlux`, `Illuminance`, `AbsorbedDose`, `AngularVelocity`, `DynamicViscosity`, `MomentOfInertia`, `Density`, `Velocity`, `Acceleration`, `ForceDensity`, `ThermalConductivity`, `SpecificHeat`, `ThermalExpansion`, `ElectricResistivity`, `ElectricalConductivity`, `DielectricStrength`, `Stiffness`, `TranslationalStiffness`, `RotationalStiffness`, `Torque`, `RotationalDamping`, `TranslationalDamping`, `AbsorptionCoeff`, `Curvature`, `FractureToughness`, `Impulse`, `Momentum`, `AngularAcceleration`.
+
+## What Reify Prints, Reify Reads
+<!-- ROUND-TRIP-SECTION -->
+
+Every unit label Reify prints, whether in `reify eval` output, in a diagnostic or in the GUI's unit
+picker, reads back as the same dimension and scale. `reify eval` prints a torque as
+`5 m^2·kg·s^-2·rad^-1`. Glued to its number with no space, `5m^2·kg·s^-2·rad^-1` is the same torque,
+so a printed value can be pasted back into a file.
+
+`·` (U+00B7, the middle dot) is accepted as unit multiplication, so a pasted `5N·m/rad` is
+`5N*m/rad`. It is a unit operator only: `5 · 3` is a syntax error. Write `*` between numbers.
+
+The curated labels, meaning the GUI's unit ladders and the `@display` vocabulary, are plain ASCII:
+`mm^2`, `kg/m^3`, `g/cm^3`, and `L` for litres. Superscript characters are not read there.
+
+**`@display` labels changed spelling.** `@display("mm^2")` is now the accepted spelling.
+`@display("mm²")`, which was accepted before the labels became ASCII, is now an error that names the
+fix:
+
+```text
+@display("mm²") is not a valid display unit for dimension Area; did you mean "mm^2"?
+```
+
+No `.ri` file in this repository used a superscript label, so nothing shipped needed changing.
+
+```reify
+import std.prelude
+
+structure def Tank {
+    @display("mm^2")
+    let port_area : Area = 20mm * 30mm
+    @display("kg/m^3")
+    param density : Density = 7850kg/m^3
+    @display("L")
+    param capacity : Volume = 2L
+
+    // A pasted middle dot, and a label exactly as `reify eval` prints it.
+    param pasted  : Torque = 5N·m/rad
+    param printed : Torque = 5m^2·kg·s^-2·rad^-1
+}
+```
+
+```reify-invalid
+structure def OldLabel {
+    @display("mm²")
+    let port_area : Area = 20mm * 30mm
+}
+```
+
+<!-- SYNC: which claim in this section is pinned by an executable test, and which is prose.
+     Same format as the SYNC notes above: every cite WHOLE on ONE line as `<path>::<fn_name>`.
+
+  every label a unit surface emits reads back to its dimension and scale — PINNED by
+    crates/reify-compiler/tests/harness_units/unit_label_round_trip.rs::every_label_a_unit_surface_emits_reads_back_to_its_dimension_and_scale
+  `·` is unit multiplication, matching its `*` twin — PINNED by
+    crates/reify-compiler/tests/harness_units/unit_middot_mul_tests.rs::middot_shapes_no_other_layer_covers_match_their_star_twins
+  `L` is a Volume unit — PINNED by
+    crates/reify-compiler/tests/harness_units/volume_unit_tests.rs::l_litre_unit_resolves_to_volume
+  the ASCII @display vocabulary, and the did-you-mean hint on a superscript label — PINNED by
+    crates/reify-compiler/src/annotations/display.rs::display_label_vocabulary_is_ascii_after_the_curated_relabel
+    crates/reify-compiler/src/annotations/display.rs::superscript_display_label_error_hints_the_ascii_spelling
+  the quoted @display message is what the compiler prints for the reify-invalid sample — PINNED by
+    units_chunk_smoke.rs::display_label_diagnostic_quoted_in_the_chunk_is_what_the_compiler_prints
+  `5 · 3` being a syntax error, and the `reify eval` rendering of a torque — UNPINNED here;
+    measured with the 2026-12-15 release binary. -->
 
 ## Temperature Handling
 
@@ -134,15 +204,15 @@ quantity-slot convention").
 
 ### Writing a compound quantity: two spellings
 
-The compound-unit literal — `300mm/s`, `7850kg/m^3`, `2000mm/s^2` — is the standard spelling, and
-it works in every structure position above. It needs the unit registry, though, and a `fn` body
-and a `fn` parameter default compile without one, whatever the module imports. There it is an
-error: `compound unit expression requires a unit registry in scope`. Write the compositional form
-instead, `300.0 * 1mm / 1s`: the same value, the same type. The stdlib's own constants are `fn`s
-written this way: `STANDARD_GRAVITY()` is `9.80665 * 1m / (1s * 1s)`.
+The compound-unit literal — `300mm/s`, `7850kg/m^3`, `2000mm/s^2` — is the standard spelling. It
+works in every structure position above, and in a `fn` body and a `fn` parameter default too.
+A `fn` resolves the module's units, its own `unit` declarations included, exactly as a structure
+member does. The compositional form `300.0 * 1mm / 1s` is an equivalent spelling, with the same
+value and the same type. The stdlib's own constants happen to be written that way:
+`STANDARD_GRAVITY()` is `9.80665 * 1m / (1s * 1s)`.
 
 ```reify
-fn rapid_speed() -> Velocity { 300.0 * 1mm / 1s }
+fn rapid_speed() -> Velocity { 300mm/s }
 
 fn feed_or(v : Velocity = 50.0 * 1mm / 1s) -> Velocity { v }
 
@@ -167,9 +237,10 @@ structure def Gantry {
     and structures.md (3 each). Re-verify before relying on it.
   both spelled-right modules compile clean — PINNED by
     construction_boundary_chunk_smoke.rs::units_construction_boundary_spelled_right_compiles_clean
-  a compound literal is an error in a fn body and a fn parameter default, which the chunk tests
-    never compile — PINNED by
-    crates/reify-compiler/tests/harness_units/ri_literal_roundtrip.rs::compound_literals_do_not_compile_in_a_fn_body_or_fn_param_default -->
+  a compound literal compiles in a fn body and a fn parameter default — PINNED by
+    crates/reify-compiler/tests/harness_units/ri_literal_roundtrip.rs::compound_literals_compile_in_a_fn_body_and_fn_param_default
+  a fn resolves the module's own `unit` declarations as a structure member does — PINNED by
+    crates/reify-compiler/tests/harness_units_materials/fn_scope_unit_registry_tests.rs::a_modules_own_unit_resolves_in_its_fn_body_and_param_default -->
 
 ## Dimensioned Geometry Arguments
 
@@ -225,7 +296,7 @@ that replaces it. `g` stands for any let-bound geometry.
      move a row between the two without moving it in the tests as well.
 
      FORMAT IS LOAD-BEARING: one row per line, the two columns separated by the arrow
-     (units_chunk_smoke.rs's ROW_SEPARATOR), never wrapped.
+     (rejected_forms.rs's ROW_SEPARATOR), never wrapped.
      `//` annotations are stripped before scraping, so a row may carry one. The test binds
      `let g = box(10mm, 10mm, 10mm)` around each form, which is what makes the `g` rows real. -->
 
@@ -359,9 +430,13 @@ dimensioning an unfamiliar signature.
 
 Worked, compile-gated exemplar: `examples/best_practices/dimensioned_arguments.ri`.
 
-## Angle as Base Dimension
+## Angles and Torque
+<!-- ANGLES-XREF -->
 
-Angle is the 8th base dimension (not dimensionless). Catches `torque + energy` as a type error. Trig functions are typed: `sin : Angle → Dimensionless`.
+At a geometry-operation or topology-selector angle position, write `45deg` or `1.5rad`; a bare
+number there is rejected. A torque is `5Nm` or `5N*m/rad`; `5N*m` is an Energy. Every angle
+position the rule covers, where a bare angle is still accepted, and the diagnostics both rules
+print are in the `angles` chunk — topic `angles` of `reify_language_reference`.
 
 ## Turning a Ratio into an Angle (and Back)
 
@@ -396,11 +471,11 @@ structure def MissingCrossing {
     param r     : Length = 2mm
     param known : Angle  = 2.5rad    // an angle that DID cross properly
 
-    // error: let binding 'theta' declared `Scalar[rad]` but its
+    // error: let binding 'theta' declared `Scalar[Angle]` but its
     //        initializer evaluates to `Real`
     let theta : Angle  = s / r
 
-    // error: let binding 'arc' declared `Scalar[m]` but its
+    // error: let binding 'arc' declared `Scalar[Length]` but its
     //        initializer evaluates to `Scalar[m·rad]`
     let arc   : Length = r * known
 }
@@ -421,6 +496,6 @@ No field or tensor operator manufactures `rad` from a derivative — gradient, d
 
 **Angular frequency is a different crossing** — the one to reach for to get from a frequency in `Hz` to an angular velocity in `rad/s`. `omega = 2*pi * f * 1rad` carries 2π rad/cycle, not the η = 1 rad above, and there is no `cycle` unit to write. `Frequency` and `AngularVelocity` are distinct types, so neither silently stands in for the other. See "The 2π rad/cycle distinction (D4)" in `docs/legibility/design-invariants.md`.
 
-**Torque is `N·m/rad`** by the same crossing: work is `tau * theta` and `theta` carries `rad`, so `tau` must carry `rad^-1` for the product to close on Energy — see "Angle-crossing family (INV-AD-1..4)" in `docs/legibility/design-invariants.md`. How to *spell* a torque literal is not taught here.
+**Torque is `N·m/rad`** by the same crossing: work is `tau * theta` and `theta` carries `rad`, so `tau` must carry `rad^-1` for the product to close on Energy — see "Angle-crossing family (INV-AD-1..4)" in `docs/legibility/design-invariants.md`. How to *spell* a torque literal (`5Nm`, or `5N*m/rad`) is in the `angles` chunk.
 
 Worked, compile-gated exemplar: `examples/best_practices/angle_crossings.ri`.

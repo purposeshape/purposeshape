@@ -1,9 +1,55 @@
 {
   "schema": 1,
-  "excluded": {
-    "reify-compiler": "glob imports hide edges until S7 κ; S7 ξ adds the rows"
-  },
+  "excluded": {},
   "crates": {
+    "reify-compiler": [
+      [
+        "ambient_defaults",
+        "annotations",
+        "conformance",
+        "ctor_members",
+        "expr",
+        "fn_return_check",
+        "functions",
+        "geometry",
+        "geometry_boolean",
+        "geometry_curve",
+        "geometry_list",
+        "geometry_modify",
+        "geometry_operand",
+        "geometry_query_hoist",
+        "geometry_traits_inference",
+        "geometry_transform",
+        "guards",
+        "let_kind",
+        "member_access",
+        "member_cell_decls",
+        "member_path",
+        "name_env",
+        "rejected_param_defaults",
+        "relation_signatures",
+        "scope",
+        "source_unit",
+        "source_unit_paths",
+        "trait_bounds",
+        "trait_requirements",
+        "type_arg_bounds",
+        "type_resolution",
+        "types",
+        "units",
+        "variant_construct"
+      ],
+      [
+        "compile_builder",
+        "entity",
+        "forall_elaborate",
+        "prelude_context"
+      ],
+      [
+        "program",
+        "program_scope"
+      ]
+    ],
     "reify-eval": [
       [
         "cache",
@@ -33,10 +79,7 @@
       ],
       [
         "compute_targets",
-        "dynamics_ops",
-        "modal_ops",
-        "selector_vocabulary_v2",
-        "topology_selectors"
+        "modal_ops"
       ]
     ],
     "reify-gui": [

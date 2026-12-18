@@ -621,7 +621,7 @@ ROWS = (
         exempt=("crates/reify-ir/src/joint_kind.rs", f"{STDLIB}/joints/joint.rs"),
         view=View.PRODUCTION,
         pattern=joint_kind_dispatch_items,
-        baseline=18,
+        baseline=13,
         target=0,
         lowered_by="β#8829 δ#8831 ι#8836 λ₀#8838 μ#8840 ο#8843 σ#8847 ψ₁#8852",
     ),
@@ -631,22 +631,22 @@ ROWS = (
         exempt=(),
         view=View.ALL,
         pattern=joint_kind_set_uses,
-        baseline=30,
+        baseline=23,
         target=0,
         lowered_by="β#8829 ι#8836 ψ₁#8852",
     ),
     Row(
         row_id="internal-eval-builtin",
         scope=tuple(f"{STDLIB}/{module}" for module in (
-            "joints.rs", "loop_closure.rs", "loop_closure_solver.rs", "snapshot.rs",
+            "joints/**/*.rs", "loop_closure.rs", "loop_closure_solver.rs", "snapshot.rs",
             "sweep.rs", "dynamics/eval.rs")),
         planned_scope=tuple(f"{STDLIB}/{module}" for module in (
-            "joints/**/*.rs", "loop_closure_record.rs", "newton.rs", "snapshot_queries.rs",
+            "loop_closure_record.rs", "newton.rs", "snapshot_queries.rs",
             "bindings.rs", "dynamics/tree.rs", "dynamics/com.rs")),
         exempt=(),
         view=View.PRODUCTION,
         pattern=named_eval_builtin_calls,
-        baseline=25,
+        baseline=19,
         target=0,
         lowered_by="ζ#8833 ι#8836 λ#8839 μ#8840 ξ#8842 σ#8847 ψ₁#8852",
     ),
@@ -1128,7 +1128,7 @@ class SeededFixtures(unittest.TestCase):
         })
 
 
-EVAL_BUILTIN_LIVE_MODULES = ("joints.rs", "loop_closure.rs", "loop_closure_solver.rs",
+EVAL_BUILTIN_LIVE_MODULES = ("joints/mod.rs", "loop_closure.rs", "loop_closure_solver.rs",
                              "snapshot.rs", "sweep.rs", "dynamics/eval.rs")
 
 

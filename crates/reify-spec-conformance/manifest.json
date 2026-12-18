@@ -1,0 +1,22 @@
+{
+  "schema_version": 1,
+  "cases": [
+    {
+      "fixture": "crates/reify-spec-conformance/fixtures/9.2/comparison_with_undef_is_bool.ri",
+      "section": "9.2",
+      "anchors": [
+        "sc-f3d1cd"
+      ],
+      "tier": "fast",
+      "driver": "check",
+      "mode": "accept",
+      "phase": null,
+      "codes": [],
+      "regime": null,
+      "features": [],
+      "annex": [],
+      "deferred": null,
+      "cost_ms": 0
+    }
+  ]
+}

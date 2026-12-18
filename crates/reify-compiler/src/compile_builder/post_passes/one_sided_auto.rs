@@ -33,7 +33,9 @@ use reify_ir::{BinOp, CompiledExpr, CompiledExprKind, UnOp};
 
 use super::template_graph::{imported_template_names, may_contain, names_same_structure};
 use crate::compile_builder::ctx::CompilationCtx;
-use crate::types::{CompiledPurpose, TopologyTemplate, ValueCellDecl, ValueCellKind};
+use crate::types::{
+    CompiledModule, CompiledPurpose, TopologyTemplate, ValueCellDecl, ValueCellKind,
+};
 
 /// A proof that strict auto `auto` is bounded on `bounded` only.
 #[derive(Debug, Clone)]
@@ -332,7 +334,7 @@ fn render(finding: &OneSidedAutoFinding) -> Diagnostic {
 pub(crate) fn phase_one_sided_auto_check(
     ctx: &mut CompilationCtx,
     purposes: &[CompiledPurpose],
-    prelude: &[&crate::CompiledModule],
+    prelude: &[&CompiledModule],
 ) {
     let imported_names = imported_template_names(prelude);
     let findings = one_sided_auto_findings(&ctx.templates, purposes, &imported_names);

@@ -4,11 +4,12 @@
 //! A trampoline reads each `value_inputs` entry through a reader here, or
 //! through a [`DecodeStdlibInput`] decoder for a trait-typed input. Every
 //! reader fails with the ONE error type, [`InputDecodeError`], and
-//! [`InputDecodeError::into_failed`] is the one point where that error becomes
-//! a `ComputeOutcome::Failed`. Dimension policy comes only from
+//! [`InputDecodeError::to_diagnostic`] is the one point where that error
+//! becomes a diagnostic ([`InputDecodeError::into_failed`] wraps it as a
+//! `ComputeOutcome::Failed`). Dimension policy comes only from
 //! `arg_acceptance` spec constructors, passed down by the caller.
 
-use reify_core::{Diagnostic, DiagnosticCode};
+use reify_core::{Diagnostic, DiagnosticCode, DiagnosticLabel, SourceSpan};
 use reify_ir::{StructureInstanceData, UnitVec3, Value};
 
 use crate::ComputeOutcome;
@@ -23,12 +24,16 @@ mod elastic_options;
 mod fdm;
 mod honored_set;
 mod loads;
+mod point_target;
 mod supports;
 mod target;
 #[cfg(test)]
 pub(crate) mod test_support;
 
-pub(crate) use eigen_options::{BucklingOptions, DampingKind, MechanismModalOptions, ModalOptions};
+pub(crate) use eigen_options::{
+    BUCKLING_MULTI_CASE_OPTIONS_HONORED_SET, BucklingOptions, DampingKind, MechanismModalOptions,
+    ModalOptions,
+};
 pub(crate) use elastic_material::{DensityNeed, material_density};
 pub(crate) use elastic_options::{
     AdaptiveParams, ELASTIC_STATIC_HONORED_SET, ElasticOptions, ExecutionParams,
@@ -139,6 +144,36 @@ pub(crate) enum DecodeFailure {
     /// INV-PD-1 C2: a declared param the trampoline ignores, set off its
     /// declared default.
     NotHonored(Box<reify_ir::honored_set::ParamNotHonored>),
+    /// A coordinate kind's placement field that cannot place it
+    /// (coordinate-target-fea C9): `fault` at the item `index` (0-based) of
+    /// its list, built at `span`. Built only by `point_target`'s placement
+    /// read.
+    PointTargetFieldInvalid {
+        index: usize,
+        span: Option<SourceSpan>,
+        fault: PlacementFault,
+    },
+}
+
+/// Why a coordinate kind's placement field cannot place it: the closed pair
+/// of faults a [`DecodeFailure::PointTargetFieldInvalid`] carries. Each
+/// renders as the reason of the unwrapped `Missing` / `WrongShape` it
+/// replaces.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum PlacementFault {
+    /// The field is absent or `none`.
+    Missing,
+    /// The field holds the wrong arity or a non-finite datum.
+    WrongShape { expected: &'static str, got: String },
+}
+
+impl std::fmt::Display for PlacementFault {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Missing => f.write_str("missing"),
+            Self::WrongShape { expected, got } => write!(f, "expected {expected}, got {got}"),
+        }
+    }
 }
 
 /// Who honours a refused kind later: `task`, the live task that owns
@@ -193,14 +228,24 @@ impl InputDecodeError {
         self.failure == DecodeFailure::Unresolved
     }
 
-    /// The `Failed` outcome of `target` for this error: a value its
+    /// The `Failed` outcome of `target` for this error, carrying its
+    /// [`to_diagnostic`](Self::to_diagnostic).
+    pub(crate) fn into_failed(self, target: &str) -> ComputeOutcome {
+        ComputeOutcome::Failed {
+            diagnostics: self.to_diagnostic(target).into_iter().collect(),
+            structured_detail: vec![],
+        }
+    }
+
+    /// The diagnostic `target` reports for this error: a value its
     /// position's spec refuses is `DimensionedArgRejected` in the shared
     /// rejection wording, an unsupported kind `FeaLoadKindUnsupported`, a
-    /// declared param left unhonored `ParamNotHonored` in its own wording, any
-    /// other defined fault `ComputeInputMalformed`, and an unresolved input
-    /// fails quietly, with no diagnostic.
-    pub(crate) fn into_failed(self, target: &str) -> ComputeOutcome {
-        let diagnostic = match &self.failure {
+    /// declared param left unhonored `ParamNotHonored` in its own wording, a
+    /// coordinate kind's unplaceable field `FeaPointTargetFieldInvalid`
+    /// labelled at the item, any other defined fault `ComputeInputMalformed`,
+    /// and an unresolved input is `None`: it fails quietly.
+    pub(crate) fn to_diagnostic(&self, target: &str) -> Option<Diagnostic> {
+        match &self.failure {
             DecodeFailure::Unresolved => None,
             DecodeFailure::Rejected(rejection) => Some(rejection.to_error(target)),
             DecodeFailure::NotHonored(not_honored) => Some(not_honored.to_error()),
@@ -208,6 +253,15 @@ impl InputDecodeError {
                 Diagnostic::error(format!("{target}: {self}"))
                     .with_code(DiagnosticCode::FeaLoadKindUnsupported),
             ),
+            DecodeFailure::PointTargetFieldInvalid { span, .. } => {
+                let message = format!("{target}: {self}");
+                let error = Diagnostic::error(message.clone())
+                    .with_code(DiagnosticCode::FeaPointTargetFieldInvalid);
+                Some(match span {
+                    Some(span) => error.with_label(DiagnosticLabel::new(*span, message)),
+                    None => error,
+                })
+            }
             DecodeFailure::NotAStructure { .. }
             | DecodeFailure::Missing
             | DecodeFailure::WrongShape { .. }
@@ -216,37 +270,37 @@ impl InputDecodeError {
                 Diagnostic::error(format!("{target}: {self}"))
                     .with_code(DiagnosticCode::ComputeInputMalformed),
             ),
-        };
-        ComputeOutcome::Failed {
-            diagnostics: diagnostic.into_iter().collect(),
-            structured_detail: vec![],
         }
     }
 }
 
 /// `"{input}[.{field}]: {reason}"`; a rejection renders in the shared
-/// rejection wording, which names its own path.
+/// rejection wording, which names its own path, and a coordinate kind's
+/// field error as `"{input} #{index}[: {field}]: {reason}"`.
 impl std::fmt::Display for InputDecodeError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let path = DottedPath(self);
         match &self.failure {
-            DecodeFailure::Rejected(rejection) => return write!(f, "{rejection}"),
-            DecodeFailure::NotHonored(not_honored) => return write!(f, "{not_honored}"),
-            _ => {}
-        }
-        f.write_str(self.input)?;
-        if let Some(field) = self.field {
-            write!(f, ".{field}")?;
-        }
-        match &self.failure {
-            DecodeFailure::NotAStructure { got } => write!(f, ": expected a structure, got {got}"),
-            DecodeFailure::Missing => f.write_str(": missing"),
-            DecodeFailure::Unresolved => f.write_str(": unresolved (Undef)"),
-            DecodeFailure::WrongShape { expected, got } => {
-                write!(f, ": expected {expected}, got {got}")
+            DecodeFailure::Rejected(rejection) => write!(f, "{rejection}"),
+            DecodeFailure::NotHonored(not_honored) => write!(f, "{not_honored}"),
+            DecodeFailure::PointTargetFieldInvalid { index, fault, .. } => {
+                write!(f, "{} #{index}", self.input)?;
+                if let Some(field) = self.field {
+                    write!(f, ": {field}")?;
+                }
+                write!(f, ": {fault}")
             }
-            DecodeFailure::DatumRefused(error) => write!(f, ": {error}"),
+            DecodeFailure::NotAStructure { got } => {
+                write!(f, "{path}: expected a structure, got {got}")
+            }
+            DecodeFailure::Missing => write!(f, "{path}: missing"),
+            DecodeFailure::Unresolved => write!(f, "{path}: unresolved (Undef)"),
+            DecodeFailure::WrongShape { expected, got } => {
+                write!(f, "{path}: expected {expected}, got {got}")
+            }
+            DecodeFailure::DatumRefused(error) => write!(f, "{path}: {error}"),
             DecodeFailure::UnsupportedKind { kind, owner } => {
-                write!(f, ": unsupported kind '{kind}'")?;
+                write!(f, "{path}: unsupported kind '{kind}'")?;
                 match owner {
                     Some(HonourOwner { on, task }) => {
                         write!(f, " on {on}; honouring it there is owned by #{task}")
@@ -256,10 +310,22 @@ impl std::fmt::Display for InputDecodeError {
             }
             DecodeFailure::UnknownVariant { got, supported } => write!(
                 f,
-                ": unknown variant {got:?}, expected one of {}",
+                "{path}: unknown variant {got:?}, expected one of {}",
                 supported.join(", ")
             ),
-            DecodeFailure::Rejected(_) | DecodeFailure::NotHonored(_) => Ok(()),
+        }
+    }
+}
+
+/// An [`InputDecodeError`]'s `"{input}[.{field}]"`.
+struct DottedPath<'a>(&'a InputDecodeError);
+
+impl std::fmt::Display for DottedPath<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.0.input)?;
+        match self.0.field {
+            Some(field) => write!(f, ".{field}"),
+            None => Ok(()),
         }
     }
 }

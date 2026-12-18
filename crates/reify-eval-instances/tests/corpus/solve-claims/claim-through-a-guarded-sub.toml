@@ -1,0 +1,80 @@
+tests = '''a claim by path through a guarded sub compiles; where the sub is present the unknown is the claimer's; where it is absent the built-in verdict on the arguments of the sub the braces are written on is violated, and says to write the claim under the same guard; written under that guard, nothing is given and nothing is reported; a guard that an unknown the claimer chooses with the claimed one can affect is the kind that answers "not built yet". Every root writes `auto` by path and is leaf ψ₄'s; the same three cases for a plain value, leaf ψ₃'s, are `solve-claims/plain-value-by-path-guarded`.'''
+rule = '''the amendment rulings, 2026-12-15, "Checked when evaluated (Recommended)". The option: "Your ruling of 2026-11-26 for an argument given to an absent parameter, applied to a path. It compiles. Where the sub is absent, the built-in verdict on the sub's arguments is violated and says to guard the claim. Written `leaf.t = auto where has_leaf` it is silent. The same for a plain value by path." Shown: "`sub m : MidG { has_leaf = false   leaf.t = auto }`: compiles; `check` fails: the verdict on `m`'s arguments is violated: `leaf` is absent; write `leaf.t = auto where has_leaf`. With that guard written: no leaf, no unknown, nothing reported." Before it, to a first form of the question, Leo asked: "I think that the conclusion was that it's only legal where the accessor is guarded by the same guard (or a strictly narrower one), and it's a compile error other wise. Which seems, for consistency's sake, like it should apply here. Can you find any record of that? What do you think?" The record sent to him: that rule was the language specification's 8.10, removed by him on 2026-11-26 (the instance plan's decision D13), and the closer precedent of the same day, the instance plan's decision D10, item (a): an argument given to an absent parameter compiles, and the built-in verdict on the instance's arguments is violated, "and its message says to put the assignment under the same guard". Specification 2.8, "Through a guarded sub". `TopG3`: not in that dialog, and the plan's (specification 2.8, its PROPOSED sentence, and Part 5, point 7; leaf ψ₄ in 12.2): a guard on the path that an unknown of the claimer's own group can affect answers "not built yet" naming task #11864, as at one level today (`unknowns/guarded-sub-auto-controlled-by-owner-unknown-left-open`, which carries the catalogue's `structure-controlled-by-same-solve-unknown`).'''
+provenance = '''solve catalogue (docs/prds/solve-on-the-core.corpus.md), `claim-through-a-guarded-sub`, from seat design-claim, section 1 (`TopG1`, `TopG1off`, `TopG3`); the amendment rulings of 2026-12-15, the model shown with "Checked when evaluated" (`TopG1`, `TopG1off`, and the claim written under `where has_leaf`, here `TopG1guarded`); the plan's 5.7, first row, and leaf ψ₄. The plain-value roots `TopP1`, `TopP1off`, `TopP1guarded` that this entry held moved to `solve-claims/plain-value-by-path-guarded`, so that leaf ψ₃'s signal does not wait on leaf ψ₄. Turned into this file by the solve plan's leaf α₂ (#12081).'''
+needs = ["counts", "groups", "measure", "reference", "solve-report", "real-search", "path-argument", "claim"]
+answer_basis = '''RULED (as shown: `TopG1` 5 mm, decided by `TopG1`; `TopG1off` compiles and the verdict on `m`'s arguments is violated, naming `leaf` and saying to write `leaf.t = auto where has_leaf`; `TopG1guarded` no leaf, no unknown, nothing reported). FOLLOWS (the summaries). PROPOSED (`TopG3`: the plan's). Traces: `TopG1`: `m.has_leaf` is its default, true, so `m.leaf` is present; the claim makes `t` `TopG1`'s unknown; the `==` pins 5 mm, inside 3 mm to 9 mm. `TopG1off`: `m.has_leaf` is false, so `m.leaf` is absent; the argument written by path for `leaf.t` is given to a member that is absent, so `m`'s verdict on its arguments is violated (D10(a) applied to a path); there is no unknown; nothing else is violated (`MidG` and `TopG1off` write no constraint; `Leaf`'s are absent with it): violated 1. `TopG1guarded`: the guard `has_leaf` in `m`'s braces reads `m`'s own parameter (a name the sub's definition declares is the sub's, the language specification's braces scope), false, so the argument is not given and is skipped by the verdict; `m.leaf` absent; no unknown; violated 0. `TopG3`: `u` can affect the guard of `m.leaf` through the argument `wide`; the constraint ties `u` to the claimed unknown; one group, one unknown of which controls another's presence.'''
+note = '''Existing entry: related, `unknowns/absent-sub-unknown-left-out-of-solve` (one level) and `instances-and-arguments/argument-to-absent-parameter-violates-arguments-verdict` (an argument to an absent parameter, one level). Files: one; every root compiles. The path form of the verdict and of an absent member is the corpus's own, from `instances-and-arguments/argument-to-absent-parameter-violates-arguments-verdict` (`Asm.p/arguments`, verdict violated; `Asm.p.t`, presence absent), whose basis quotes D10(a). As there, the verdict holds no string: it is about the absent member's ref, and the session layer (task #10551) words the message (the instance plan, "As built (θ₁, #10647)"); the message rows are that wording, and the runner compares the verdict and what it is about. "No error and no warning" is pinned as `compile = "no-warning"` raised by `path-argument`, the one leaf whose warning this entry's needs reach. Parse: the source writes an argument by path in a sub's braces, which does not parse until leaf ψ₂ (#12082) lands (ruled 2026-12-15); the catalogue's run gave exit 1, and exit 0 with the dotted assignments removed; the guarded assignment at one level parses today, so `leaf.t = auto where has_leaf` fails today on the dotted path only. No check of the runner parses it while `path-argument` is unbuilt (docs/prds/solve-on-the-core.md section 15, point 10).'''
+options_not_picked = '''"Compile error unless same guard": `TopG1`, `TopG1off` and `TopG3` are compile errors at their path line, which is not under the guard of `leaf`; `TopG1guarded` compiles and answers as above. "Present with the sub, silently": `TopG1off` compiles with `m.leaf` absent, no unknown, `m/arguments` satisfied, nothing reported, `check` passes; the other roots as above.'''
+candidates_line = { holds = "partly", text = '''partly. `TopG1/auto[m.leaf.t]`: yes, 4mm, 5mm (5 mm is the only value meeting the `==` exactly). `TopG1off`, `TopG1guarded`: yes (nothing is tried). `TopG3`: no: other reason (a failure before any trial).''', roots_yes = ["TopG1", "TopG1off", "TopG1guarded"] }
+
+[candidates]
+note = '''`TopG1off` and `TopG1guarded` have no unknown, so no list can name one; their rows are about roots that list no candidates and are compared in the run with the searches.'''
+
+[[candidates.unknown]]
+path = "TopG1/auto[m.leaf.t]"
+values = ["4mm", "5mm"]
+
+[[expect]]
+path = "TopG1.m.leaf.t"
+decision = { word = "decided", value = "5 mm", settled_by = { by = "pinned" } }
+as_written = '''5 mm (decided, `TopG1`'s unknown `TopG1/auto[m.leaf.t]`; settled: pinned); with the searches, within the tolerance the search states'''
+
+[[expect]]
+path = "TopG1.m/arguments"
+verdict = "satisfied"
+
+[[expect]]
+compile = "no-warning"
+raised_by = "path-argument"
+as_written = '''(file), compile: no error and no warning: every root compiles'''
+
+[[expect]]
+path = "TopG1off.m.leaf"
+presence = "absent"
+
+[[expect]]
+path = "TopG1off/auto[m.leaf.t]"
+presence = "absent"
+as_written = '''absent: no unknown, no decision'''
+
+[[expect]]
+path = "TopG1off.m/arguments"
+verdict = "violated"
+as_written = '''violated, about the absent `leaf`; its message says to write `leaf.t = auto where has_leaf`'''
+
+[[expect]]
+path = "TopG1off/summary"
+summary = { violated = 1, undetermined = 0, failed = 0 }
+
+[[expect]]
+path = "TopG1off"
+check = "fails"
+as_written = '''TopG1off, `check`: fails'''
+
+[[expect]]
+path = "TopG1guarded.m.leaf"
+presence = "absent"
+
+[[expect]]
+path = "TopG1guarded/auto[m.leaf.t]"
+presence = "absent"
+as_written = '''absent: no unknown, no decision'''
+
+[[expect]]
+path = "TopG1guarded.m/arguments"
+verdict = "satisfied"
+as_written = '''satisfied (the argument's own guard is false, so it is not given)'''
+
+[[expect]]
+path = "TopG1guarded/summary"
+summary = { violated = 0, undetermined = 0, failed = 0 }
+
+[[expect]]
+path = "TopG3.u"
+failure = { code = "not-built-yet", task = 11864, kind = "an unknown whose presence another unknown of its own group can affect" }
+as_written = '''TopG3's solve of `u` and `m.leaf.t`: failure "not built yet", naming the kind (an unknown whose presence another unknown of its own group can affect) and task #11864'''
+
+[[expect]]
+path = "TopG3.m.leaf.t"
+failure = { code = "not-built-yet", task = 11864, kind = "an unknown whose presence another unknown of its own group can affect" }
+as_written = '''TopG3's solve of `u` and `m.leaf.t`: failure "not built yet", naming the kind (an unknown whose presence another unknown of its own group can affect) and task #11864'''

@@ -53,8 +53,8 @@
 //! equality. `is_geometry_consumer_call` in particular is a **union**
 //! spanning several compiler families, so per-pair correctness must be
 //! checked deliberately. Every intentional divergence from strict equality
-//! is recorded in the single ledger below, seeded by the `angle` gap
-//! (task 4952 α).
+//! is recorded in the single ledger below. Its seed entry, the `angle` gap
+//! (task 4952 α), is closed by task 7394.
 //!
 //! ## Negative-test proof recipe
 //!
@@ -264,11 +264,10 @@ const QUERY_CALL_LEDGER: &[&str] = &[
     "geo_equiv",
     "curvature",
     "normal",
-    // `angle`: also dispatched via the build()-only `TopologySelectorHelper`
-    // path despite being pure-math (acos/clamp/dot) — a pre-existing gap in
-    // the consumer allow-list, not a deliberate exclusion (task 4952 α;
-    // verbatim rationale at geometry_ops.rs:3942-3950). Re-ledgered in
-    // step-4 as the seed entry for the consumer-oracle direction.
+    // `angle`: a `TopologySelectorHelper` consumer name, not a whole-handle
+    // 1-arg query. Its arity-2 Direction form is excluded from the consumer
+    // oracle and evaluated by reify-stdlib (task 7394); see the closed seed
+    // entry below.
     "angle",
     // ── Distinct dispatch shapes, not `TopologySelectorHelper` routing ────
     // `max_deviation`: 2-arg DIRECT dispatch (`actual`, `nominal`) via
@@ -282,28 +281,16 @@ const QUERY_CALL_LEDGER: &[&str] = &[
     "feature",
 ];
 
-// ── Seed entry: the `angle` gap (task 4952 α) ───────────────────────────
+// ── Seed entry: the `angle` gap (task 4952 α), closed by task 7394 ──────
 //
-// `angle` IS recognized by `is_geometry_consumer_call` and IS a
+// `angle` IS recognized by `is_geometry_consumer_call` at the probe arity
+// this module uses (arity 1, Geometry-typed args) and IS a
 // `GEOMETRY_QUERY_NAMES` member, so it does NOT appear in
-// `CONSUMER_DIRECTION_A_LEDGER` below — Direction A holds for it without
-// relaxation. It is recorded here anyway because the *classification*
-// itself is a known gap, not because any assertion needs it ledgered.
-// Verbatim rationale from `geometry_ops.rs:3942-3950` (comment inside
-// `is_geometry_consumer_call`):
-//
-//   task 3614 (KGQ-ε): dispatched via the same build()-only
-//   TopologySelectorHelper::Angle path as `angle_between_surfaces`
-//   (try_eval_topology_selector) even though its own computation
-//   is pure-math (acos/clamp/dot) — a pre-existing gap in this
-//   allow-list (task 4952 α), not a deliberate exclusion: no
-//   classifier test asserted `angle` == false, and its own
-//   pinning test (`kernel_queries_angle_smoke.rs`) resolves it
-//   via `engine.build()`, not `engine.eval()`.
-//
-// task 5055 γ records the gap rather than silently baking it into a
-// passing assertion; fixing the classification itself is out of scope
-// (PRD §7.3 / Wave-3 bookmark task δ).
+// `CONSUMER_DIRECTION_A_LEDGER` below and no pin here moves. The gap this
+// entry recorded, a pure-math `angle(Direction, Direction)` classified as a
+// kernel-requiring consumer and so unresolved on the kernel-less eval
+// surface, is closed by task 7394: the arity-2 Direction form is excluded
+// from the consumer oracle and evaluated by reify-stdlib's `measure` module.
 
 /// `GEOMETRY_QUERY_NAMES` members intentionally NOT routed through
 /// `is_geometry_consumer_call` — Direction A (compiler ⇒ eval) divergences.
@@ -392,7 +379,7 @@ fn geometry_query_call_oracle_agrees_with_geometry_query_names_family() {
     let geometry_query_names = to_set(reify_compiler::GEOMETRY_QUERY_NAMES);
 
     // (a) the recognized set at arity 1 is exactly the 4 whole-handle queries.
-    let query_call_set = recognized(crate::geometry_ops::is_geometry_query_call, &universe, 1);
+    let query_call_set = recognized(crate::geometry_ops::query::is_geometry_query_call, &universe, 1);
     let expected = to_set(&["area", "bounding_box", "centroid", "volume"]);
     assert_eq!(
         query_call_set, expected,
@@ -414,7 +401,7 @@ fn geometry_query_call_oracle_agrees_with_geometry_query_names_family() {
     for name in &expected {
         for &bad_arity in &[0usize, 2, 3] {
             assert!(
-                !crate::geometry_ops::is_geometry_query_call(&call_expr(name, bad_arity)),
+                !crate::geometry_ops::query::is_geometry_query_call(&call_expr(name, bad_arity)),
                 "{name:?} must not be recognized by is_geometry_query_call at arity \
                  {bad_arity} (only arity 1 is the whole-handle-query shape)"
             );
@@ -458,7 +445,7 @@ fn geometry_query_call_oracle_agrees_with_geometry_query_names_family() {
 #[test]
 fn geometry_consumer_call_oracle_two_direction_agreement() {
     let universe = all_family_names();
-    let consumer_set = recognized(crate::geometry_ops::is_geometry_consumer_call, &universe, 1);
+    let consumer_set = recognized(crate::geometry_ops::query::is_geometry_consumer_call, &universe, 1);
 
     // The recognized set is exactly the documented 22 names.
     let expected = to_set(&[
@@ -531,7 +518,7 @@ fn geometry_consumer_call_oracle_two_direction_agreement() {
     // GEOMETRY_FUNCTION_NAMES constructors are never consumers.
     for ctor in ["box", "cylinder", "union"] {
         assert!(
-            !crate::geometry_ops::is_geometry_consumer_call(&call_expr(ctor, 1)),
+            !crate::geometry_ops::query::is_geometry_consumer_call(&call_expr(ctor, 1)),
             "{ctor:?} is a GEOMETRY_FUNCTION_NAMES constructor and must not be \
              recognized as a geometry consumer"
         );
@@ -644,7 +631,7 @@ fn topology_selector_eval_recognition_agrees_with_selector_names_family() {
 
     // The kernel-bearing selector names is_geometry_consumer_call recognizes
     // — the subset of its 22 names that are selectors, not queries.
-    let consumer_set = recognized(crate::geometry_ops::is_geometry_consumer_call, &universe, 1);
+    let consumer_set = recognized(crate::geometry_ops::query::is_geometry_consumer_call, &universe, 1);
     let kernel_bearing_selector_subset: BTreeSet<String> = consumer_set
         .intersection(&selector_names)
         .cloned()
@@ -718,14 +705,14 @@ fn non_geometry_families_are_disjoint_from_eval_geometry_oracles() {
     ];
 
     for (family_name, family) in non_geometry_families {
-        let query_hits = recognized(crate::geometry_ops::is_geometry_query_call, family, 1);
+        let query_hits = recognized(crate::geometry_ops::query::is_geometry_query_call, family, 1);
         assert!(
             query_hits.is_empty(),
             "{family_name} member(s) {query_hits:?} recognized by is_geometry_query_call \
              — a {family_name} name must never masquerade as a whole-handle geometry query"
         );
 
-        let consumer_hits = recognized(crate::geometry_ops::is_geometry_consumer_call, family, 1);
+        let consumer_hits = recognized(crate::geometry_ops::query::is_geometry_consumer_call, family, 1);
         assert!(
             consumer_hits.is_empty(),
             "{family_name} member(s) {consumer_hits:?} recognized by \

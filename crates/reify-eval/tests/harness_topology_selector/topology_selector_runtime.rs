@@ -1276,17 +1276,14 @@ fn closest_point_on_box_via_occt_returns_plus_x_face_hit() {
 /// NOTE on kernel wrapping: the sibling closest_point test wraps the
 /// `OcctKernelHandle` in a `SingleKernelHolder` because `closest_point`
 /// flows through `GeometryKernel::query` (which SingleKernelHolder
-/// forwards). The cluster-A selectors instead call
-/// `GeometryKernel::extract_edges` / `extract_faces` directly — and
-/// `SingleKernelHolder` does NOT override the trait default for those
-/// methods (the default returns
-/// `Err(QueryError::QueryFailed("topology extraction not supported by this
-/// kernel"))`), which would downgrade the test to `Value::Undef`. So this
-/// test passes the boxed `OcctKernelHandle` directly to `Engine::new` —
-/// matching how `Engine::with_registered_kernel` boxes the factory output
-/// in production. Forwarding extract_edges/faces/vertices through
-/// SingleKernelHolder is out-of-scope for task 3560 (would touch
-/// reify-geometry/src/lib.rs).
+/// forwards). The cluster-A selectors instead extract edges and faces
+/// through `reify_ir::kernel_calls`, which reaches the kernel's
+/// `topology_extraction()` accessor. When this test was written (task 3560)
+/// `SingleKernelHolder` did not forward topology extraction, and a wrapped
+/// kernel answered the capability-absent error, which would downgrade the
+/// test to `Value::Undef`. So this test passes the boxed `OcctKernelHandle`
+/// directly to `Engine::new` — matching how `Engine::with_registered_kernel`
+/// boxes the factory output in production.
 #[test]
 fn edges_and_faces_of_box_via_occt_return_canonical_counts() {
     if !reify_kernel_occt::OCCT_AVAILABLE {

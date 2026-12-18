@@ -1,0 +1,7 @@
+module discrete_choice
+
+structure def DiscreteChoice {
+    param side : Real = auto
+    constraint side * side == 1
+    constraint side > 0
+}

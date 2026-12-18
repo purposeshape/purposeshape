@@ -3,6 +3,7 @@
 #[path = "../common/mod.rs"]
 mod common;
 
+mod assignment_path_tests;
 mod cell_type_lookup;
 mod enum_ctor_param_binding_tests;
 mod field_type_name_set_resolution_tests;
@@ -20,6 +21,7 @@ mod priv_import_boundary_tests;
 mod priv_member_visibility_tests;
 mod priv_redundant_tests;
 mod purpose_application_tests;
+mod resolution_ctx_pins;
 mod shadowed_obligation_tests;
 mod sketch_member_unsupported_tests;
 mod spec_param_override_compile_tests;

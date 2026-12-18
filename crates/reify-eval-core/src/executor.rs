@@ -26,12 +26,14 @@ use crate::declaration::Declaration;
 use crate::declared_children::{Conflict, RunDeclarers};
 use crate::demand::Demand;
 use crate::dependence::Dependence;
+use crate::display;
 use crate::event::{Event, RequestError, RequestId};
 use crate::failure::{Failure, OutsideFailure, panic_message};
 use crate::finish;
 use crate::in_progress::InProgress;
 use crate::index::{self, Declared, Entry, Indexes, NodeKey, StateId};
 use crate::input::{Input, InputKey};
+use crate::intermediate::Intermediates;
 use crate::job::Report;
 use crate::kept::{self, Source};
 use crate::key::Key;
@@ -41,9 +43,12 @@ use crate::lookup::{CheckStep, Lookup};
 use crate::mailbox::{Ask, Posted};
 use crate::nonce::Nonces;
 use crate::outcome::{Erased, Outcome};
+use crate::path::Path;
 use crate::path_table::{PathId, PathTable};
 use crate::produced::Claim;
+use crate::progress;
 use crate::reach::ResourceReach;
+use crate::read;
 use crate::ready::ReadyQueue;
 use crate::recipe::Recipe;
 use crate::record::{Answers, Reading};
@@ -63,6 +68,7 @@ use crate::snapshot::{Edited, Snapshot, SnapshotId, SnapshotTokens};
 use crate::store::{Store, Stored, StoredResult};
 use crate::substitution::Substitution;
 use crate::task::Task;
+use crate::trim::{self, Keepers};
 use crate::waits::Waits;
 use crate::wanted::Wanted;
 use openers::Openers;
@@ -92,6 +98,17 @@ impl Work {
             Work::Answered(key, _) | Work::Confirmed(key, _) | Work::Resolve(key) => *key,
         }
     }
+}
+
+/// What taking a partial result did to the run that published it
+/// (`Executor::publish`).
+enum Published {
+    /// The run goes on, keeping the partial as its latest, shown where it
+    /// is told for.
+    Shown,
+    /// The partial was of another type than its kind's result, so the run
+    /// has ended with a failure naming both.
+    EndedTheRun,
 }
 
 pub(crate) struct Executor {
@@ -139,6 +156,9 @@ pub(crate) struct Executor {
     /// The read each body or lookup waiting on its reads has outstanding,
     /// kept until every node it awaits is answered and dropped with it.
     readings: BTreeMap<NodeKey, Reading>,
+    /// The latest intermediate outcome of each node in progress that has
+    /// one (contract 9).
+    intermediates: Intermediates,
     ready: ReadyQueue<NodeKey>,
     requests: Requests,
     counters: Counters,
@@ -150,12 +170,13 @@ pub(crate) struct Executor {
 impl Executor {
     pub fn new(
         kinds: Kinds,
-        store: Store,
+        mut store: Store,
         rested_on_alternatives: Option<usize>,
         debug_mode: bool,
         rerun_claims: Option<NonZeroU64>,
     ) -> Self {
         let core = CoreId::fresh();
+        store.recount();
         Self {
             core,
             kinds,
@@ -176,6 +197,7 @@ impl Executor {
             restarted: Vec::new(),
             in_progress: InProgress::default(),
             readings: BTreeMap::new(),
+            intermediates: Intermediates::default(),
             ready: ReadyQueue::default(),
             requests: Requests::new(core),
             counters: Counters::default(),
@@ -228,6 +250,7 @@ impl Executor {
                 &mut self.counters,
             );
         }
+        self.keep_store_within_budgets();
         for key in demanded {
             self.demand(request.id(), key);
         }
@@ -389,6 +412,50 @@ impl Executor {
         self.store.selected(keep)
     }
 
+    /// What the stored results cost, in bytes.
+    pub fn store_size(&self) -> u64 {
+        self.store.size()
+    }
+
+    /// Drops the indexes no longer live, then every stored result nothing
+    /// live holds (contract 5.5).
+    pub fn trim(&mut self) {
+        self.prune();
+        let keepers = Keepers::of(self.indexes.failure_and_absent_contents());
+        let trimmed = trim::unkept(&mut self.store, &keepers);
+        self.counters.count_results_trimmed(trimmed);
+    }
+
+    /// What the answer at `path` in `snapshot` read; nothing for a path
+    /// the core never met.
+    pub fn reads(&self, snapshot: &Snapshot, path: &Path) -> Vec<read::Read> {
+        self.core.refuse_foreign(snapshot.id().core, "a snapshot");
+        let Some(path) = self.paths.find(path) else {
+            return Vec::new();
+        };
+        let state = StateId::of(snapshot.id());
+        self.indexes.reads(state, path, &self.paths)
+    }
+
+    /// The last final result the path at `path` had outside any view, if
+    /// the core still holds it (`Indexes::last_final`); none for a path the
+    /// core never met, which it does not intern.
+    pub fn last_final(&self, path: &Path) -> Option<Outcome<Erased>> {
+        let path = self.paths.find(path)?;
+        self.indexes.last_final(path)
+    }
+
+    /// The answers in `snapshot` that read the place at `path`; none for a
+    /// path the core never met.
+    pub fn readers(&self, snapshot: &Snapshot, path: &Path) -> Vec<Path> {
+        self.core.refuse_foreign(snapshot.id().core, "a snapshot");
+        let Some(path) = self.paths.find(path) else {
+            return Vec::new();
+        };
+        let state = StateId::of(snapshot.id());
+        self.indexes.readers(state, path, &self.paths)
+    }
+
     /// Drops each snapshot that is no longer live, with its index: the host
     /// holds it in no value and no live request is on it (contract 4.4),
     /// and no node of the work live requests wait on (`awaited_work`) is on
@@ -426,7 +493,8 @@ impl Executor {
 
     /// Tells the request the answer at `key`, which it demands, at once
     /// where it is already answered in the snapshot; otherwise the request
-    /// wants it until it is answered. A path inherited and not yet
+    /// wants it until it is answered, and is told at once the intermediate
+    /// outcome the node shows, if it shows one. A path inherited and not yet
     /// confirmed waits for the end of the confirmation, which confirms it
     /// with the rest or leaves it to be worked out (contract 4.4). A
     /// request its budget has ended is told nothing more.
@@ -439,6 +507,10 @@ impl Executor {
             return self.tell(request, key, answer);
         }
         self.requests.want(request, key);
+        if let Some(shown) = self.intermediates.of(key) {
+            let answer = Answer::Intermediate(shown.clone());
+            self.tell(request, key, answer);
+        }
         if !self.confirming.is_unconfirmed(key, &self.indexes) {
             self.ensure(key);
         }
@@ -536,6 +608,7 @@ impl Executor {
             }
             match work {
                 Work::Answered(key, entry) => {
+                    self.intermediates.forget(key);
                     let limits = self.indexes.of(key.state).limits();
                     let entry = limit_check::children(entry, limits, &self.kinds);
                     let (kinds, indexes, paths) = (&self.kinds, &self.indexes, &self.paths);
@@ -563,6 +636,7 @@ impl Executor {
                     self.pass_on(key, answer, answered, &mut queue);
                 }
                 Work::Confirmed(key, entry) => {
+                    self.intermediates.forget(key);
                     let answer = Answer::Final(entry.outcome.clone());
                     let touched = self.indexes.confirm(key, entry, &self.paths);
                     self.counters.count_index_entries_touched(touched);
@@ -914,17 +988,64 @@ impl Executor {
         if exhausted.is_empty() {
             return true;
         }
-        for (request, snapshot, budget) in exhausted {
+        let ended = exhausted.into_iter().map(|(request, snapshot, budget)| {
+            (
+                request,
+                snapshot,
+                RequestError::PathsBudgetExhausted { budget },
+            )
+        });
+        self.end_exhausted(ended);
+        !self.unwanted(key)
+    }
+
+    /// Ends each request of `ended`, whose budget ran out as its error
+    /// says, as `end` ends one, telling it so; then drops the work no live
+    /// request still waits on.
+    fn end_exhausted(
+        &mut self,
+        ended: impl IntoIterator<Item = (RequestId, SnapshotId, RequestError)>,
+    ) {
+        for (request, snapshot, error) in ended {
             self.events.push(Event::Ended {
                 request,
                 snapshot,
-                error: RequestError::PathsBudgetExhausted { budget },
+                error,
             });
             let demanded = self.requests.end_id(request);
             self.release(demanded);
         }
         self.drop_unwanted_work();
-        !self.unwanted(key)
+    }
+
+    /// Meets the store budgets of the live requests, tightest first, then
+    /// in the order they were opened (contract 5.5, 7.6, as ruled,
+    /// esc-10573-3, R4): where trimming what nothing live holds, in trim
+    /// order, would bring the store within one, it trims until it fits;
+    /// where it would not, that request ends and nothing is dropped for
+    /// it. An index that ending leaves no longer live is pruned, and what
+    /// keeps a failure or an absent outcome is worked out again, before
+    /// the next budget is checked, so that the ended request's results may
+    /// be trimmed for another (note N2 of that ruling).
+    fn keep_store_within_budgets(&mut self) {
+        let mut keepers = None;
+        for (budget, request, snapshot) in self.requests.store_budgets() {
+            if self.store.size() <= budget {
+                return;
+            }
+            let indexes = &self.indexes;
+            let kept =
+                keepers.get_or_insert_with(|| Keepers::of(indexes.failure_and_absent_contents()));
+            if self.store.size() - trim::droppable(&self.store, kept) <= budget {
+                let trimmed = trim::within(&mut self.store, kept, budget);
+                self.counters.count_results_trimmed(trimmed);
+            } else {
+                let error = RequestError::StoreBudgetExhausted { budget };
+                self.end_exhausted([(request, snapshot, error)]);
+                self.prune();
+                keepers = None;
+            }
+        }
     }
 
     /// Removes the lookup or body at `key`, with the read it waits on, if
@@ -951,10 +1072,14 @@ impl Executor {
     }
 
     /// Makes each lookup in `joiners`, which waited on a run that has made
-    /// a request or ended, stop waiting on it and resume its own lookup.
+    /// a request or ended, stop waiting on it and resume its own lookup. It
+    /// is joined no longer, so what it was shown of the run's partial, and
+    /// what its readers were shown from that, is forgotten (contract 9, as
+    /// ruled, esc-10574-4); nobody is told so.
     fn release_joined(&mut self, joiners: Vec<NodeKey>) {
         for joiner in joiners {
             self.waits.forget(joiner);
+            self.intermediates.forget(joiner);
             self.queue(joiner);
         }
     }
@@ -1015,6 +1140,7 @@ impl Executor {
         self.resolving.remove(&key);
         self.deferring.remove(&key);
         self.waits.forget(key);
+        self.intermediates.forget(key);
         let task = self.remove_reader(key);
         self.confirming.dropped(key, &self.indexes);
         task
@@ -1037,10 +1163,14 @@ impl Executor {
 
     /// Drops the lookup at `key`, with the read it waits on, its waits and
     /// the view it checks a record in, and starts the body of its node from
-    /// the beginning; whatever waits on the node waits on that body.
+    /// the beginning; whatever waits on the node waits on that body. It
+    /// leaves any run it was joined to (`remove_lookup`), so what it was
+    /// shown of that run's partial is forgotten, as `release_joined`
+    /// forgets it.
     fn miss(&mut self, key: NodeKey) {
         self.readings.remove(&key);
         self.waits.forget(key);
+        self.intermediates.forget(key);
         let lookup = self
             .remove_lookup(key)
             .expect("a lookup that misses is in progress");
@@ -1182,6 +1312,15 @@ impl Executor {
     /// Serves the requests on `state`, whose confirmation has ended: each
     /// node a live request on it wants is told, where it is answered, or
     /// worked out.
+    ///
+    /// # Panics
+    ///
+    /// If a node a live request is owed, told it pending (contract 9, as
+    /// ruled, esc-10574-4), is answered here: such a node was in progress
+    /// and dropped, so the walk deferred it (`Confirming::dropped`) and at
+    /// its end passed it over, unless a reader re-checked it, whose answer
+    /// told the owed requests (`finish::released`). The walk's end answers
+    /// in bulk only entries it never reached, so none of them is owed.
     fn walk_ended(&mut self, state: StateId) {
         let wanted: Vec<_> = self
             .requests
@@ -1198,6 +1337,17 @@ impl Executor {
                 self.tell(request, key, answer.clone());
             }
         }
+        let index = self.indexes.of(state);
+        let answered_owed: Vec<_> = self
+            .requests
+            .owed_in(state)
+            .filter(|key| index.entry(key.path).is_some())
+            .collect();
+        assert!(
+            answered_owed.is_empty(),
+            "a node owed its final answer is answered by its walk's end, which tells nobody: \
+             {answered_owed:?}"
+        );
     }
 
     /// Queues the lookup or body at `key` to be stepped, once however often
@@ -1332,7 +1482,14 @@ impl Executor {
         if !task.take_poll() {
             return;
         }
-        let posted = match catch_unwind(AssertUnwindSafe(|| task.poll())) {
+        let polled = catch_unwind(AssertUnwindSafe(|| task.poll()));
+        let notes = task.take_progress();
+        progress::tell(key, notes, self.telling());
+        let task = self
+            .tasks
+            .get_mut(&key)
+            .expect("telling progress leaves the body");
+        let posted = match polled {
             Ok(Poll::Ready(produced)) => {
                 return match produced.claimed() {
                     Ok((outcome, claim)) => self.finish(key, outcome, claim),
@@ -1345,6 +1502,15 @@ impl Executor {
                 return self.end_outside(key, OutsideFailure::BodyPanicked { message });
             }
         };
+        if let Some(partial) = task.take_partial()
+            && let Published::EndedTheRun = self.publish(key, partial)
+        {
+            return;
+        }
+        let task = self
+            .tasks
+            .get_mut(&key)
+            .expect("publishing a partial that does not end the run leaves the body");
         for view in task.take_dropped_views() {
             self.close(view);
         }
@@ -1608,6 +1774,7 @@ impl Executor {
                 }
                 Some(Stored::Result(result)) => {
                     let result = result.clone();
+                    self.store.reached(lookup.key(), key.state.view.is_none());
                     return self.found(key, result);
                 }
                 None => match self.in_progress.asked(lookup.key()) {
@@ -1641,7 +1808,11 @@ impl Executor {
     /// apply is filed, wait on a run in flight that stands there and that
     /// it may join (`InProgress::joinable`): once that run makes its
     /// request there or ends, it resumes its own lookup from its own key.
-    /// With no such run, it misses.
+    /// Meanwhile, in a snapshot's own state, it shows the run's latest
+    /// partial (`Task::latest_partial`) from the moment it joins, as it is
+    /// told each later one (`progress::told_for`), whether the run's own
+    /// node shows it or, under a view, shows nothing. A lookup under a view
+    /// shows nothing. With no such run, it misses.
     fn join_or_miss(&mut self, key: NodeKey) {
         let at = self.lookups[&key].key();
         let Some(run) = self.in_progress.joinable(at, key, &self.waits) else {
@@ -1649,6 +1820,13 @@ impl Executor {
         };
         self.waits.add(key, run);
         self.in_progress.join(key, run);
+        if key.state.view.is_some() {
+            return;
+        }
+        let latest = self.tasks.get(&run).and_then(Task::latest_partial);
+        if let Some(partial) = latest.map(Arc::clone) {
+            self.show(&[key], Outcome::Value(partial));
+        }
     }
 
     /// Answers the node of the lookup at `key` with the result it found,
@@ -1706,6 +1884,7 @@ impl Executor {
                         return self.miss(key);
                     };
                     let result = result.clone();
+                    self.store.reached(after, key.state.view.is_none());
                     return self.found(key, result);
                 }
                 CheckStep::Open(record) => {
@@ -1886,6 +2065,7 @@ impl Executor {
             path: key.path,
             paths: &self.paths,
             limits: self.indexes.of(key.state).limits(),
+            outside_views: key.state.view.is_none(),
             alternatives: self.rested_on_alternatives,
         };
         let finished = task.finish();
@@ -1927,11 +2107,13 @@ impl Executor {
             });
         }
         self.work(Work::Answered(key, filed.entry));
+        self.keep_store_within_budgets();
     }
 
     /// Ends a node with a failure outside the inputs, stored nowhere, and
     /// with it every node that waited on it, in turn: each is dropped and
-    /// pending to every live request that wanted it. Then, if any of them
+    /// pending to every live request that wanted it, with the last final
+    /// result its path had (contract 9). Then, if any of them
     /// awaited something, drops the work no live request still waits on; a
     /// node that awaits nothing keeps no other work. A lookup joined to the
     /// failing run is released as the run is withdrawn, before the nodes
@@ -1946,8 +2128,11 @@ impl Executor {
                 task.discard();
             }
             let failed = finish::failed_outside(key, &mut self.waits, &mut self.requests);
+            let last = self.indexes.last_final(key.path);
             for request in failed.tell {
-                self.tell(request, key, Answer::Pending(failure.clone()));
+                let failure = failure.clone();
+                let last = last.clone();
+                self.tell(request, key, Answer::Pending { last, failure });
             }
             released_a_wait |= !failed.dropped.is_empty();
             queue.extend(failed.dropped);
@@ -1994,6 +2179,92 @@ impl Executor {
             return Verdict::Unchecked;
         };
         rederive::rederive(key, entry, &self.kinds, &self.store, index, &mut self.paths)
+    }
+
+    /// What a note of progress is told through (`progress::tell`).
+    fn telling(&mut self) -> progress::Telling<'_> {
+        progress::Telling {
+            waits: &self.waits,
+            in_progress: &self.in_progress,
+            requests: &self.requests,
+            paths: &self.paths,
+            events: &mut self.events,
+        }
+    }
+
+    /// Takes `partial`, a partial result the body at `key`, which runs,
+    /// published while it still works (contract 9). Of another type than
+    /// its kind's result, it ends the run with a failure naming both
+    /// types, first telling the section the body waits on, if any, that
+    /// nobody wants its node any more, as `Task::abandon` does.
+    /// Otherwise the run keeps it as its latest, and each node it is told
+    /// for (`progress::told_for`: the run's node and each lookup joined to
+    /// it, where that node is in a snapshot's own state) shows it as
+    /// intermediate; a node under a view shows nothing.
+    ///
+    /// # Panics
+    ///
+    /// If no body runs at `key`, or the core was not built with its kind:
+    /// both callers take a partial only from a body that runs, which the
+    /// core started with its kind.
+    fn publish(&mut self, key: NodeKey, partial: Arc<Erased>) -> Published {
+        let task = self
+            .tasks
+            .get_mut(&key)
+            .expect("a partial is published by a body that runs");
+        let kind = self
+            .kinds
+            .get(task.declaration().kind())
+            .expect("a body that runs was started with its kind");
+        if !kind.is_out(&*partial) {
+            let failure = Failure::WrongType {
+                expected: kind.out_name(),
+                found: partial.type_name(),
+            };
+            task.cancel_flag().set();
+            self.finish(key, Outcome::Failure(failure), Claim::default());
+            return Published::EndedTheRun;
+        }
+        task.published(Arc::clone(&partial));
+        let from = progress::told_for(key, &self.in_progress);
+        if !from.is_empty() {
+            self.show(&from, Outcome::Value(partial));
+        }
+        Published::Shown
+    }
+
+    /// Makes `outcome` the intermediate outcome each node of `from` shows,
+    /// tells it to every live request that wants one, and shows what their
+    /// readers reach from it (`display::publish`): each body or lookup
+    /// waiting on one is run for display, but a body that has published a
+    /// partial of its own (`Task::latest_partial`), which its node shows
+    /// while it runs.
+    fn show(&mut self, from: &[NodeKey], outcome: Outcome<Erased>) {
+        let (tasks, lookups) = (&self.tasks, &self.lookups);
+        let declaration_of = |node: NodeKey| match tasks.get(&node) {
+            Some(task) => Some(Arc::clone(task.declaration())),
+            None => lookups
+                .get(&node)
+                .map(|lookup| Arc::clone(lookup.declaration())),
+        };
+        let publishes_own = |node: NodeKey| {
+            tasks
+                .get(&node)
+                .is_some_and(|task| task.latest_partial().is_some())
+        };
+        let publication = display::Publication {
+            kinds: &self.kinds,
+            indexes: &self.indexes,
+            paths: &mut self.paths,
+            waits: &self.waits,
+            requests: &self.requests,
+            events: &mut self.events,
+            intermediates: &mut self.intermediates,
+            counters: &mut self.counters,
+            declaration_of,
+            publishes_own,
+        };
+        display::publish(from, outcome, publication);
     }
 
     /// Delivers the earliest finished section, blocking until one has
@@ -2064,15 +2335,15 @@ impl Executor {
                 let Some(key) = self.waiting_on(serial) else {
                     return;
                 };
-                let path = self.paths.path(key.path);
-                for request in self.requests.wanting(&key) {
-                    let note = Arc::clone(&note);
-                    self.events.push(Event::Progress {
-                        request,
-                        snapshot: key.state.snapshot,
-                        path: path.clone(),
-                        note,
-                    });
+                progress::tell(key, vec![note], self.telling());
+            }
+            Report::Partial { serial, partial } => {
+                if let Some(key) = self.waiting_on(serial) {
+                    match self.publish(key, partial) {
+                        // A run its partial ended has no task left for the
+                        // section's later reports to find.
+                        Published::Shown | Published::EndedTheRun => {}
+                    }
                 }
             }
             Report::Finished { serial, product } => self.in_flight.arrived(serial, product),
@@ -2114,6 +2385,7 @@ impl Drop for Executor {
         self.lookups.clear();
         self.confirming = Confirming::default();
         self.readings.clear();
+        self.intermediates.clear();
         self.indexes.clear();
         self.store.clear();
         self.events.clear();

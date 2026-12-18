@@ -398,7 +398,7 @@ fn collect_constraint_realization_reads(
     let mut result: Vec<RealizationNodeId> = Vec::new();
     let mut seen: HashSet<RealizationNodeId> = HashSet::new();
     expr.walk(&mut |node| {
-        if crate::geometry_ops::is_geometry_query_call(node)
+        if crate::geometry_ops::query::is_geometry_query_call(node)
             && let reify_ir::CompiledExprKind::FunctionCall { args, .. } = &node.kind
             && let Some(arg) = args.first()
             && let reify_ir::CompiledExprKind::ValueRef(cell_id) = &arg.kind

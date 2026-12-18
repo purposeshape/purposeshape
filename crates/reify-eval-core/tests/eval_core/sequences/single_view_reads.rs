@@ -36,6 +36,7 @@ use super::expected::Expect;
 use super::reach::Shape;
 use super::reference::Trial;
 use crate::probe::Probe;
+use crate::slow;
 use crate::toy;
 use crate::warm;
 
@@ -237,6 +238,7 @@ fn out_type_name(kind: ToyKind) -> &'static str {
         ToyKind::Solved(PartType::Flag) => out::<toy::Solved<bool>>(),
         ToyKind::Probe => out::<Probe>(),
         ToyKind::Warm => out::<warm::Warm>(),
+        ToyKind::Slow => out::<slow::Slow>(),
     }
 }
 

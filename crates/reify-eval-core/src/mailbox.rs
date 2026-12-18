@@ -11,7 +11,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::task::{Context, Poll};
 
-use crate::job::Product;
+use crate::job::{Note, Product};
 use crate::outcome::{Erased, Outcome};
 use crate::previous::{Given, KeptState};
 use crate::reference::Ref;
@@ -94,6 +94,9 @@ pub(crate) struct Mailbox {
     given: Option<Given>,
     /// Whether the body asked for `given` and was given something: a note.
     used_previous: AtomicBool,
+    /// Whether the body asked for last time at all, through `previous` or
+    /// `changed`, whether or not it was given anything: a note.
+    asked_last_time: AtomicBool,
     /// The state the body last kept beside its result: a note, which asks
     /// nothing of the core.
     kept: Mutex<Option<KeptState>>,
@@ -102,6 +105,12 @@ pub(crate) struct Mailbox {
     /// read: notes the core leaves with its replies, a later read of the
     /// same item replacing an earlier note.
     changed: Mutex<BTreeMap<Asked, bool>>,
+    /// The notes of progress the body made since the core last took them,
+    /// in order: notes, which ask nothing of the core.
+    progress: Mutex<Vec<Note>>,
+    /// The partial result the body last published since the core last
+    /// took one: a note, a later one replacing an earlier one.
+    partial: Mutex<Option<Arc<Erased>>>,
 }
 
 /// An item a body read, as a note of what changed is filed under: a ref,
@@ -130,14 +139,19 @@ impl Mailbox {
             dropped_views: Mutex::new(Vec::new()),
             given,
             used_previous: AtomicBool::new(false),
+            asked_last_time: AtomicBool::new(false),
             kept: Mutex::new(None),
             changed: Mutex::new(BTreeMap::new()),
+            progress: Mutex::new(Vec::new()),
+            partial: Mutex::new(None),
         }
     }
 
-    /// What the run was given from last time, noting that the body used
-    /// it where it was given something.
+    /// What the run was given from last time, noting that the body asked
+    /// for last time, and that it used what it was given where it was
+    /// given something.
     pub fn previous(&self) -> Option<&Given> {
+        self.asked_last_time.store(true, Ordering::Relaxed);
         if self.given.is_some() {
             self.used_previous.store(true, Ordering::Relaxed);
         }
@@ -151,10 +165,11 @@ impl Mailbox {
     }
 
     /// Whether the run's last read of `wanted` found a content other than
-    /// last time's answer read there, noting that the body used what it
-    /// was given from last time where that is known; none where no such
-    /// read was noted.
+    /// last time's answer read there, noting that the body asked for last
+    /// time, and that it used what it was given from last time where that
+    /// is known; none where no such read was noted.
     pub fn changed(&self, wanted: &Wanted) -> Option<bool> {
+        self.asked_last_time.store(true, Ordering::Relaxed);
         let changed = lock(&self.changed).get(&Asked::of(wanted)).copied();
         if changed.is_some() {
             self.used_previous.store(true, Ordering::Relaxed);
@@ -168,6 +183,12 @@ impl Mailbox {
         self.used_previous.load(Ordering::Relaxed)
     }
 
+    /// Whether the body asked for last time, through `previous` or
+    /// `changed`, given something or not.
+    pub fn asked_last_time(&self) -> bool {
+        self.asked_last_time.load(Ordering::Relaxed)
+    }
+
     /// Notes `state` as what the body keeps beside its result, in place of
     /// what it kept before.
     pub fn keep(&self, state: KeptState) {
@@ -177,6 +198,29 @@ impl Mailbox {
     /// The state the body last kept, if any.
     pub fn take_kept(&self) -> Option<KeptState> {
         lock(&self.kept).take()
+    }
+
+    /// Notes `note` as the body's next note of progress.
+    pub fn note_progress(&self, note: Note) {
+        lock(&self.progress).push(note);
+    }
+
+    /// The notes of progress the body made since this was last asked, in
+    /// order.
+    pub fn take_progress(&self) -> Vec<Note> {
+        mem::take(&mut *lock(&self.progress))
+    }
+
+    /// Notes `partial` as the partial result the body publishes, in place
+    /// of one it published since the core last took one.
+    pub fn emit(&self, partial: Arc<Erased>) {
+        *lock(&self.partial) = Some(partial);
+    }
+
+    /// The partial result the body last published since this was last
+    /// asked, if any.
+    pub fn take_partial(&self) -> Option<Arc<Erased>> {
+        lock(&self.partial).take()
     }
 
     /// Notes that the body dropped the handle of its view `ordinal`, so

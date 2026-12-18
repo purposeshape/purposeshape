@@ -3,7 +3,7 @@
 
 use reify_core::SourceSpan;
 
-use crate::decl::{Declaration, MemberDecl, StructureDef};
+use crate::decl::{Annotation, Declaration, MemberDecl, StructureDef};
 
 /// Where a [`MemberScope`] comes from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -23,6 +23,8 @@ pub struct MemberScope<'a> {
     pub members: &'a [MemberDecl],
     /// The span of that entity's statement.
     pub span: SourceSpan,
+    /// The annotations written on that entity's statement.
+    pub annotations: &'a [Annotation],
     pub origin: ScopeOrigin,
 }
 
@@ -35,10 +37,17 @@ impl Declaration {
     /// (`docs/prds/v0_6/tooling-front-end.md` §4.4, B3).
     pub fn member_scopes(&self) -> impl Iterator<Item = MemberScope<'_>> {
         let (own, nested): (Option<MemberScope<'_>>, &[StructureDef]) = match self {
-            Declaration::Structure(s) => (Some(body(&s.name, &s.members, s.span)), &[]),
-            Declaration::Occurrence(o) => (Some(body(&o.name, &o.members, o.span)), &[]),
-            Declaration::Trait(t) => (Some(body(&t.name, &t.members, t.span)), &[]),
-            Declaration::Purpose(p) => (Some(body(&p.name, &p.members, p.span)), &p.structures),
+            Declaration::Structure(s) => {
+                (Some(body(&s.name, &s.members, s.span, &s.annotations)), &[])
+            }
+            Declaration::Occurrence(o) => {
+                (Some(body(&o.name, &o.members, o.span, &o.annotations)), &[])
+            }
+            Declaration::Trait(t) => (Some(body(&t.name, &t.members, t.span, &t.annotations)), &[]),
+            Declaration::Purpose(p) => (
+                Some(body(&p.name, &p.members, p.span, &p.annotations)),
+                &p.structures,
+            ),
             Declaration::Import(_)
             | Declaration::Enum(_)
             | Declaration::Function(_)
@@ -54,16 +63,23 @@ impl Declaration {
             owner: &s.name,
             members: &s.members,
             span: s.span,
+            annotations: &s.annotations,
             origin: ScopeOrigin::NestedStructure,
         }))
     }
 }
 
-fn body<'a>(owner: &'a str, members: &'a [MemberDecl], span: SourceSpan) -> MemberScope<'a> {
+fn body<'a>(
+    owner: &'a str,
+    members: &'a [MemberDecl],
+    span: SourceSpan,
+    annotations: &'a [Annotation],
+) -> MemberScope<'a> {
     MemberScope {
         owner,
         members,
         span,
+        annotations,
         origin: ScopeOrigin::DeclarationBody,
     }
 }

@@ -35,8 +35,8 @@ use reify_constraints::scaling::{RelateTolerance, ResidualUnit, SolveScaling};
 use reify_constraints::trust_region::SolveBudget;
 use reify_core::{Diagnostic, DiagnosticCode, Type, ValueCellId};
 use reify_ir::{
-    CompiledExpr, CompiledExprKind, ExportFormat, InfeasibilityCertificate, JointKind,
-    NonFiniteEvaluation, ResidualSource, SolveFailureCause, Value, ValueMap,
+    CompiledExpr, CompiledExprKind, InfeasibilityCertificate, JointKind, NonFiniteEvaluation,
+    ResidualSource, SolveFailureCause, Value, ValueMap,
 };
 
 use crate::Engine;
@@ -287,8 +287,9 @@ fn structure_closure(root: &str, module: &CompiledModule) -> HashSet<String> {
 /// For every relation in `scope`, decodes each operand into its `<sub>.<member>`
 /// datum reference ([`decode_operand`]) and realizes the referenced sub's
 /// structure **once** — building it standalone (in its own identity frame) through
-/// the `engine`'s geometry kernel, then projecting the operand's datum member off
-/// the realized structure (the ε feature→datum bridge + β datum projections run
+/// the `engine`'s geometry kernel in a realize-only sub-build (no product
+/// serialization: only the value map is read), then projecting the operand's datum
+/// member off the realized structure (the ε feature→datum bridge + β datum projections run
 /// during that build, so `shank.axis` becomes a concrete `Value::Axis`). Each
 /// referenced structure is built at most once per call (single-shot); multiple
 /// subs of the same structure share its local datums.
@@ -347,6 +348,13 @@ fn scope_operand_refs(scope: &RelateScope) -> Vec<OperandRef> {
 /// (+ their sub-structure deps) keeps the build minimal; building the union ONCE lets
 /// a caller realize many scopes without cloning + rebuilding the whole module per
 /// scope. Empty `refs` ⇒ no build (the value map is empty).
+///
+/// The sub-build is **realize-only** ([`Engine::realize_for_check`]): it runs
+/// realization, handle hydration, post-processes and the re-check exactly as
+/// [`Engine::build`] does, but skips the trailing Phase-B product export. Only
+/// `.values` is read here, so a product serialization would be pure waste — a
+/// STEP temp-file round trip plus the OCCT STEP writer's banner on every eval,
+/// check and build of a module with a `relate {}` block (task #5206).
 fn realize_structures(refs: &[OperandRef], module: &CompiledModule, engine: &mut Engine) -> ValueMap {
     let mut keep = HashSet::new();
     for r in refs {
@@ -357,7 +365,7 @@ fn realize_structures(refs: &[OperandRef], module: &CompiledModule, engine: &mut
     }
     let mut sub_module = module.clone();
     sub_module.templates.retain(|t| keep.contains(&t.name));
-    engine.build(&sub_module, ExportFormat::Step).values
+    engine.realize_for_check(&sub_module).values
 }
 
 /// Resolve each operand `ref` to its realized LOCAL datum from a built `values` map.
@@ -1306,6 +1314,20 @@ fn fmt_deg(radians: f64) -> String {
     format!("{s}°")
 }
 
+/// Whether `module` carries any scope [`solve_scopes`] processes, i.e. any
+/// template declaring at least one relation.
+///
+/// Drivers route on this so a relate block reaches the pass: a module it
+/// accepts must take a path that calls [`solve_scopes`], or its relations are
+/// never solved or verified.
+pub fn module_declares_relations(module: &CompiledModule) -> bool {
+    module.templates.iter().any(declares_relations)
+}
+
+fn declares_relations(template: &TopologyTemplate) -> bool {
+    !template.relations.is_empty()
+}
+
 /// Process every scope in `module` that declares at least one relation (ζ step-18 —
 /// the build-pass entry).
 ///
@@ -1378,8 +1400,8 @@ pub fn solve_scopes(
     let scopes: Vec<(String, RelateScope)> = module
         .templates
         .iter()
+        .filter(|t| declares_relations(t))
         .map(|t| (t.name.clone(), collect_relate_scope(t)))
-        .filter(|(_, s)| !s.relations.is_empty())
         .collect();
     if scopes.is_empty() {
         return Vec::new();
@@ -3155,6 +3177,9 @@ structure PerpendicularScope {
 
 #[cfg(test)]
 mod tests_relation_kind;
+
+#[cfg(test)]
+mod tests_module_declares_relations;
 
 #[cfg(test)]
 mod tests_driving_set_failure {

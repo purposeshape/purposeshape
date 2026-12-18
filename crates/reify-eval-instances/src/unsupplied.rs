@@ -30,4 +30,8 @@ impl Kind for UnsuppliedKind {
             Err(answered) => answered,
         }
     }
+
+    fn size(out: &Unanswerable) -> u64 {
+        match *out {}
+    }
 }

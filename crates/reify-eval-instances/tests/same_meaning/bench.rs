@@ -2,7 +2,7 @@
 //! several cases to a program: a few names of each sort a case may read, and
 //! each case's own cells and constraints after them.
 
-use crate::pair::{Held, LeftOut, Pair};
+use crate::pair::{Added, Held, LeftOut, Pair};
 use crate::program::{Program, path};
 
 /// The root definition's name.
@@ -102,7 +102,7 @@ pub fn pairs(before: &str, cases: &[Case], per_program: usize, class: bool) -> V
 
 fn pair(before: &str, cases: &[Case], class: bool) -> Pair {
     let mut held = vec![Held::at(&format!("{ROOT}/summary"))];
-    let mut added_cells = Vec::new();
+    let mut added = Vec::new();
     let (mut left_constraints, mut right_constraints) = (0, 0);
     for case in cases {
         let (left_cells, left_count) = cells_and_constraints(&case.left);
@@ -111,7 +111,7 @@ fn pair(before: &str, cases: &[Case], class: bool) -> Pair {
             if left_cells.contains(cell) {
                 held.push(Held::at(&format!("{ROOT}.{cell}")));
             } else {
-                added_cells.push(path(&format!("{ROOT}.{cell}")));
+                added.push(Added::Cell(path(&format!("{ROOT}.{cell}"))));
             }
         }
         assert_eq!(
@@ -140,7 +140,7 @@ fn pair(before: &str, cases: &[Case], class: bool) -> Pair {
         left: program(before, cases.iter().flat_map(|case| &case.left)),
         right: program(before, cases.iter().flat_map(|case| &case.right)),
         held,
-        left_out: LeftOut { class, added_cells },
+        left_out: LeftOut { class, added },
     }
 }
 

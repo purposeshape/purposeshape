@@ -29,6 +29,7 @@ use reify_ir::arg_acceptance::{
     ArgRejection, ArgSpec, FieldRejection, length_spec, mass_spec, moment_of_inertia_spec,
     read_arg_or_bare,
 };
+use reify_ir::field_disposition::FieldDispositionDeclaration;
 use reify_ir::{PersistentMap, Value};
 
 /// The nominal `type_name` of `std.dynamics`' `MassProperties` structure: the
@@ -150,6 +151,44 @@ fn instance(mass: Value, com: Value, inertia: Value) -> Value {
         ],
     )
 }
+
+/// INV-PD-2's C1′ declaration for the `MassProperties` the `point_mass`
+/// builtin builds through [`MassProperties::to_value`]: the caller's mass, with
+/// the centre of mass at the origin and a zero inertia tensor, which is what a
+/// point mass at the origin is, not a placeholder.
+#[rustfmt::skip]
+#[cfg_attr(not(test), expect(dead_code, reason = "gate-only (D2): read by its partition test and the PVAC gate, never by production code"))]
+// G-allow: gate-only declaration (D2), consumed by mass_props' point_mass_and_mass_properties_declarations_hold via disposition_test_support::assert_builtin_declaration_holds and by the PVAC gate (#7102)
+pub(crate) const POINT_MASS_MASS_PROPERTIES_DISPOSITIONS: FieldDispositionDeclaration = FieldDispositionDeclaration {
+    producer: "point_mass",
+    structure: "MassProperties",
+    populated: &[
+        "mass",
+        "com",
+        "inertia",
+    ],
+    degraded: &[],
+    allowlisted: &[],
+};
+
+/// INV-PD-2's C1′ declaration for the `MassProperties` the `mass_properties`
+/// builtin builds through [`MassProperties::to_value`]: an echo of the
+/// caller's mass, centre of mass and inertia tensor, read through
+/// [`MassProperties::read`].
+#[rustfmt::skip]
+#[cfg_attr(not(test), expect(dead_code, reason = "gate-only (D2): read by its partition test and the PVAC gate, never by production code"))]
+// G-allow: gate-only declaration (D2), consumed by mass_props' point_mass_and_mass_properties_declarations_hold via disposition_test_support::assert_builtin_declaration_holds and by the PVAC gate (#7102)
+pub(crate) const MASS_PROPERTIES_MASS_PROPERTIES_DISPOSITIONS: FieldDispositionDeclaration = FieldDispositionDeclaration {
+    producer: "mass_properties",
+    structure: "MassProperties",
+    populated: &[
+        "mass",
+        "com",
+        "inertia",
+    ],
+    degraded: &[],
+    allowlisted: &[],
+};
 
 /// The field map of a `MassProperties` instance, or `None` for any other value.
 fn instance_fields(v: &Value) -> Option<&PersistentMap<String, Value>> {
@@ -761,5 +800,51 @@ mod tests {
                 );
             }
         }
+    }
+
+    // ── INV-PD-2 C1′ field-disposition declarations (task 7101) ──────────────
+    //
+    // Each producer is proven real by running it through `crate::eval_builtin`
+    // under the declaration's own producer name, then checking the instance it
+    // writes against the declaration.
+
+    /// `point_mass` and `mass_properties` each write a `MassProperties` holding
+    /// exactly the declared fields, and each declaration partitions it.
+    #[test]
+    fn point_mass_and_mass_properties_declarations_hold() {
+        use crate::disposition_test_support::assert_builtin_declaration_holds;
+
+        let decl = POINT_MASS_MASS_PROPERTIES_DISPOSITIONS;
+        let mass = Value::Scalar {
+            si_value: 2.5,
+            dimension: DimensionVector::MASS,
+        };
+        let point = crate::eval_builtin(decl.producer, &[mass]);
+        assert_builtin_declaration_holds(&decl, &point);
+
+        let decl = MASS_PROPERTIES_MASS_PROPERTIES_DISPOSITIONS;
+        let mass = Value::Scalar {
+            si_value: 3.0,
+            dimension: DimensionVector::MASS,
+        };
+        let inertia = [[1.0, 0.1, 0.2], [0.1, 2.0, 0.3], [0.2, 0.3, 3.0]];
+        let full = crate::eval_builtin(
+            decl.producer,
+            &[
+                mass,
+                Value::Point(vec![
+                    Value::length(0.1),
+                    Value::length(0.2),
+                    Value::length(0.3),
+                ]),
+                Value::Matrix(
+                    inertia
+                        .iter()
+                        .map(|row| row.iter().map(|&x| Value::Real(x)).collect())
+                        .collect(),
+                ),
+            ],
+        );
+        assert_builtin_declaration_holds(&decl, &full);
     }
 }

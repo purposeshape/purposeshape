@@ -1,5 +1,6 @@
 use super::*;
 use crate::convert::offset_to_position;
+use crate::cursor::parse_error_fixtures::assert_parse_error_spans;
 use crate::test_fixtures::{NAMED_DECL_SNIPPETS, occurrences};
 use tower_lsp::lsp_types::Url;
 
@@ -513,6 +514,27 @@ structure B {
     );
 }
 
+/// A conformer inherits a same-file trait's members: hover on the use renders
+/// the trait's param with the conformer's evaluated value (`reify eval` gives
+/// S.x = 0.5), even beside a same-named `fn x`. The trait member carries no
+/// doc: the parser drops a `///` comment on a trait member today.
+#[test]
+fn hover_on_a_trait_inherited_member_renders_the_trait_param() {
+    const TRAIT: &str = "trait T {\n    param x : Real = 0.5\n}\n";
+    const CONFORMER: &str = "structure def S : T {\n    let y = x\n}";
+    for source in [
+        format!("{TRAIT}{CONFORMER}"),
+        format!("fn x(a: Real) -> Real {{ a }}\n{TRAIT}{CONFORMER}"),
+    ] {
+        let use_site = source.find("let y = x").unwrap() + "let y = ".len();
+        assert_eq!(
+            hover_markdown(&source, offset_to_position(&source, use_site as u32)).as_deref(),
+            Some("```reify\nparam x: Real = 0.5\n```"),
+            "hover on the inherited `x` for: {source}"
+        );
+    }
+}
+
 #[test]
 fn hover_value_scoped_to_owning_declaration() {
     // Two structures with same-named param 'width' but different defaults.
@@ -674,11 +696,13 @@ fn compute_hover_in_context_matches_wrapper() {
     let uri = test_uri();
     let position = Position::new(1, 10); // on 'width'
 
-    let parsed = std::sync::Arc::new(reify_compiler::parse_with_stdlib(
+    let parsed = std::sync::Arc::new(crate::document::parse_document(source, &uri));
+    let ctx = AnalysisContext::from_parsed(
+        parsed,
         source,
-        reify_core::ModulePath::single("test"),
-    ));
-    let ctx = AnalysisContext::from_parsed(parsed);
+        &uri,
+        &reify_compiler::cfg::CfgSet::host_default(),
+    );
 
     let via_context = compute_hover_in_context(&ctx, source, position);
     let via_wrapper = compute_hover(source, &uri, position);
@@ -1299,16 +1323,26 @@ fn hover_on_affine_unit_shows_factor_and_offset() {
 fn hover_on_prelude_duplicate_unit_degrades_to_signature() {
     // `mm` is a PRELUDE unit symbol: `si_units.rs` emits `pub unit <prefix><base>`
     // for every SI prefix/base pair, so the prelude names are symbols
-    // (`m`, `mm`, `kg`, `Pa`), never spelled-out words like `meter`.
-    let source = "unit mm : Length\n";
+    // (`m`, `mm`, `kg`, `Pa`), never spelled-out words like `meter`. Under
+    // strict stdlib visibility (NS-V1) the std module declaring it reaches the
+    // entry's prelude only through its import.
+    let source = "import std.si_units\nunit mm : Length\n";
     let ctx = AnalysisContext::new(source, &test_uri());
     assert!(
         ctx.find_unit("mm").is_none(),
         "fixture must actually hit the prelude-duplicate path, or this test \
              exercises the ordinary lookup instead"
     );
+    assert!(
+        ctx.compiled
+            .diagnostics
+            .iter()
+            .any(|d| d.message.contains("duplicate unit declaration 'mm'")),
+        "the local `mm` must be rejected as a duplicate of the imported unit, got: {:?}",
+        ctx.compiled.diagnostics
+    );
 
-    let position = Position::new(0, 5); // on 'mm'
+    let position = Position::new(1, 5); // on 'mm'
     let md = hover_markdown(source, position)
         .expect("hover must still return Some when the compiled entry is absent");
     assert!(
@@ -1782,4 +1816,85 @@ fn hover_on_generic_and_multi_param_decls_renders_full_signature() {
             "hover on {name:?}"
         );
     }
+}
+
+// --- task #9325: hover dispatches on the cursor target ---
+
+/// The hover markdown at the start of the `nth` occurrence of `word`.
+fn hover_on_occurrence(source: &str, word: &str, nth: usize) -> Option<String> {
+    let sites = occurrences(source, word);
+    let site = *sites
+        .get(nth)
+        .unwrap_or_else(|| panic!("{word:?} occurs {} times in {source:?}", sites.len()));
+    hover_markdown(source, offset_to_position(source, site as u32))
+}
+
+#[test]
+fn hover_on_a_fn_param_use_renders_the_param_not_a_same_named_fn() {
+    // #7607 case 1: inside `f`, `area` is f's parameter.
+    let source = "fn f(area: Length) -> Length { area }\nfn area(x: Length) -> Length { x }";
+    let md = hover_on_occurrence(source, "area", 1).expect("hover on f's body `area`");
+    assert!(
+        md.contains("area: Length"),
+        "should render the parameter, got: {md}"
+    );
+    assert!(
+        !md.contains("fn area("),
+        "must not render the shadowed top-level fn, got: {md}"
+    );
+}
+
+#[test]
+fn hover_on_a_declaration_name_inside_a_comment_returns_none() {
+    let source = "structure Bracket {\n    param d : Length = 1mm // mentions Bracket here\n}";
+    assert_eq!(hover_on_occurrence(source, "Bracket", 1), None);
+}
+
+#[test]
+fn hover_on_a_fn_call_use_renders_the_fn_signature() {
+    let source = "fn area(x: Length) -> Length { x }\nstructure S {\n    let v = area(2mm)\n}";
+    let md = hover_on_occurrence(source, "area", 1).expect("hover on the callee");
+    assert!(
+        md.contains("fn area(x: Length) -> Length"),
+        "a module-level call renders the fn, got: {md}"
+    );
+}
+
+#[test]
+fn hover_on_a_member_shadowed_by_a_later_let_renders_the_let() {
+    let source = "structure S {\n    param x : Length = 1mm\n    let x = 2mm\n    let y = x\n}";
+    let md = hover_on_occurrence(source, "x", 2).expect("hover on the use of `x`");
+    assert!(
+        md.contains("let x"),
+        "the use resolves to the later let, got: {md}"
+    );
+    assert!(
+        !md.contains("param x"),
+        "must not render the shadowed param, got: {md}"
+    );
+}
+
+#[test]
+fn hover_on_a_structure_name_in_a_statement_the_parse_lost_renders_the_structure() {
+    let source = "\
+structure Bracket {
+    param w : Length = 1mm
+}
+structure S {
+    param d : Length = 2mm
+    sub b = Bracket
+    let v = d
+}";
+    let lost = occurrences(source, "Bracket")[1];
+    assert_parse_error_spans(&crate::document::parse_document(source, &test_uri()), lost);
+    let md = hover_markdown(source, offset_to_position(source, lost as u32))
+        .expect("hover on a structure name in lost text renders the structure");
+    assert!(
+        md.contains("structure Bracket"),
+        "should render the structure, got: {md}"
+    );
+    assert!(
+        md.contains("1 params"),
+        "should render the structure's counts, got: {md}"
+    );
 }

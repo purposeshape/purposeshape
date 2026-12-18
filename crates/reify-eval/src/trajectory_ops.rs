@@ -209,6 +209,92 @@ mod tests {
             "empty sweep (n_samples=0) should be +∞, got {worst}"
         );
     }
+
+    /// INV-PD-2 C1′: the `trajectory::simulate` and `trajectory::input_shape`
+    /// declarations partition their structures and name registered compute
+    /// targets.
+    #[test]
+    fn every_trajectory_disposition_declaration_holds() {
+        crate::compute_targets::test_support::assert_declarations_hold(&[
+            super::TRAJECTORY_SIMULATE_END_EFFECTOR_TRACK_DISPOSITIONS,
+            super::TRAJECTORY_INPUT_SHAPE_PIECEWISE_POLYNOMIAL_PROFILE_DISPOSITIONS,
+            super::TRAJECTORY_INPUT_SHAPE_WAYPOINT_DISPOSITIONS,
+        ]);
+    }
+
+    /// A one-joint `Waypoint` at `t` seconds holding `value`, with no
+    /// derivative constraints, as the engine path mints it.
+    fn waypoint(t: f64, value: f64) -> Value {
+        shaper(
+            "Waypoint",
+            vec![
+                (
+                    "t",
+                    Value::Scalar {
+                        si_value: t,
+                        dimension: DimensionVector::TIME,
+                    },
+                ),
+                ("values", Value::List(vec![Value::Real(value)])),
+                ("vels", Value::Option(None)),
+                ("accels", Value::Option(None)),
+            ],
+        )
+    }
+
+    /// The `input_shape` builder (`reify_stdlib::input_shape_value`, impulse
+    /// arm) writes exactly the fields `PiecewisePolynomialProfile` and
+    /// `Waypoint` declare, on the shaped profile and on every shaped waypoint.
+    #[test]
+    fn input_shape_writes_exactly_the_declared_fields() {
+        let profile = shaper(
+            "PiecewisePolynomialProfile",
+            vec![
+                ("mechanism", Value::Real(0.0)),
+                (
+                    "waypoints",
+                    Value::List(vec![waypoint(0.0, 0.0), waypoint(1.0, 1.0)]),
+                ),
+                ("boundary", shaper("NaturalSpline", vec![])),
+                (
+                    "spline_kind",
+                    Value::Enum {
+                        type_name: "SplineKind".to_string(),
+                        variant: "CubicSpline".to_string(),
+                        payload: vec![],
+                    },
+                ),
+            ],
+        );
+        let zv = shaper("ZVShaper", vec![freq(10.0)]);
+        let shaped = reify_stdlib::input_shape_value(&profile, &zv)
+            .expect("a well-dimensioned ZV shaping of a two-waypoint ramp");
+
+        let engine = reify_test_support::make_engine();
+        let registry = engine.structure_registry();
+        assert_eq!(
+            reify_test_support::result_parity::key_set_parity(registry, &shaped, &[]),
+            Ok(()),
+            "the shaped PiecewisePolynomialProfile"
+        );
+        let Value::StructureInstance(data) = &shaped else {
+            panic!("input_shape_value must yield a profile instance, got {shaped:?}");
+        };
+        let Some(Value::List(waypoints)) = data.fields.get("waypoints") else {
+            panic!("the shaped profile must carry a waypoints List");
+        };
+        assert!(
+            !waypoints.is_empty(),
+            "the shaped profile carries waypoints"
+        );
+        for (i, wp) in waypoints.iter().enumerate() {
+            assert_eq!(
+                reify_test_support::result_parity::key_set_parity(registry, wp, &[]),
+                Ok(()),
+                "shaped waypoint {i}"
+            );
+        }
+    }
 }
 
 // ── simulate_trajectory ComputeNode trampoline ────────────────────────────────
@@ -222,6 +308,7 @@ mod tests {
 use std::sync::Arc;
 
 use reify_core::Diagnostic;
+use reify_ir::field_disposition::{AllowlistedField, FieldDispositionDeclaration};
 use reify_ir::{OpaqueState, Value};
 use reify_stdlib::{InputShapeCacheKey, SimulateTrajectoryCacheKey};
 
@@ -400,6 +487,33 @@ pub fn simulate_trajectory_trampoline(
     completed_donating(cache)
 }
 
+/// INV-PD-2's C1′ declaration for the `EndEffectorTrack`
+/// `trajectory::simulate` builds through `reify_stdlib::simulate_trajectory_value`
+/// (`trajectory/marshal.rs` `track_data_to_value`), live and on cache replay.
+/// `t_samples` is the simulation's sample grid. `mechanism` and
+/// `modal_result` are `Real(0.0)` placeholders standing for the input
+/// mechanism and modal result (#9283). `nominal_pose`, `vibration_offset` and
+/// `combined_pose` are Z-flattened `List<List<Real>>` matrices standing in for
+/// the declared `Pose3` / `Vec3<Length>` element types (#8881).
+#[rustfmt::skip]
+#[cfg_attr(not(test), expect(dead_code, reason = "gate-only (D2): read by its partition test and the PVAC gate, never by production code"))]
+// G-allow: gate-only declaration (D2), consumed by trajectory_ops' every_trajectory_disposition_declaration_holds via compute_targets::test_support::assert_declarations_hold and by the PVAC gate (#7102)
+pub(crate) const TRAJECTORY_SIMULATE_END_EFFECTOR_TRACK_DISPOSITIONS: FieldDispositionDeclaration = FieldDispositionDeclaration {
+    producer: "trajectory::simulate",
+    structure: "EndEffectorTrack",
+    populated: &[
+        "t_samples",
+    ],
+    degraded: &[],
+    allowlisted: &[
+        AllowlistedField { field: "mechanism", owner: 9283 },
+        AllowlistedField { field: "modal_result", owner: 9283 },
+        AllowlistedField { field: "nominal_pose", owner: 8881 },
+        AllowlistedField { field: "vibration_offset", owner: 8881 },
+        AllowlistedField { field: "combined_pose", owner: 8881 },
+    ],
+};
+
 // ── input_shape ComputeNode trampoline ───────────────────────────────────────
 //
 // Mirrors simulate_trajectory_trampoline above, but for `input_shape(profile,
@@ -464,3 +578,50 @@ pub fn input_shape_trampoline(
     };
     completed_donating(cache)
 }
+
+/// INV-PD-2's C1′ declaration for the `PiecewisePolynomialProfile`
+/// `trajectory::input_shape` builds through `reify_stdlib::input_shape_value`,
+/// on both its impulse-convolution and TOTS arms and on cache replay.
+/// `waypoints` is the shaped command's samples; `mechanism`, `boundary` and
+/// `spline_kind` are echoes of the caller's profile, preserved verbatim.
+#[rustfmt::skip]
+#[cfg_attr(not(test), expect(dead_code, reason = "gate-only (D2): read by its partition test and the PVAC gate, never by production code"))]
+// G-allow: gate-only declaration (D2), consumed by trajectory_ops' every_trajectory_disposition_declaration_holds via compute_targets::test_support::assert_declarations_hold and by the PVAC gate (#7102)
+pub(crate) const TRAJECTORY_INPUT_SHAPE_PIECEWISE_POLYNOMIAL_PROFILE_DISPOSITIONS: FieldDispositionDeclaration = FieldDispositionDeclaration {
+    producer: "trajectory::input_shape",
+    structure: "PiecewisePolynomialProfile",
+    populated: &[
+        "mechanism",
+        "waypoints",
+        "boundary",
+        "spline_kind",
+    ],
+    degraded: &[],
+    allowlisted: &[],
+};
+
+/// INV-PD-2's C1′ declaration for each shaped `Waypoint`
+/// `trajectory::input_shape` builds: `t` is the sample time and `values` the
+/// shaped per-joint command there. Both arms write `vels` and `accels` as
+/// `none`. That is the true answer for a `CubicSpline` profile, which needs
+/// positions alone. But the shaped profile keeps the caller's `spline_kind`,
+/// and for a `QuinticSpline` profile the derivatives exist (the convolved or
+/// re-timed command's) yet are not computed, so `none` stands where the
+/// quintic fit needs a value. #12265 owns writing them or refusing quintic
+/// input.
+#[rustfmt::skip]
+#[cfg_attr(not(test), expect(dead_code, reason = "gate-only (D2): read by its partition test and the PVAC gate, never by production code"))]
+// G-allow: gate-only declaration (D2), consumed by trajectory_ops' every_trajectory_disposition_declaration_holds via compute_targets::test_support::assert_declarations_hold and by the PVAC gate (#7102)
+pub(crate) const TRAJECTORY_INPUT_SHAPE_WAYPOINT_DISPOSITIONS: FieldDispositionDeclaration = FieldDispositionDeclaration {
+    producer: "trajectory::input_shape",
+    structure: "Waypoint",
+    populated: &[
+        "t",
+        "values",
+    ],
+    degraded: &[],
+    allowlisted: &[
+        AllowlistedField { field: "vels", owner: 12265 },
+        AllowlistedField { field: "accels", owner: 12265 },
+    ],
+};

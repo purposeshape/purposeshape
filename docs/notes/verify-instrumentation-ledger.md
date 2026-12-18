@@ -236,15 +236,22 @@ The serial-phase wall is `phases.serial.ended_at − phases.serial.began_at`.
 **The stamp.** `scripts/seed-warm-lane.sh` writes
 `<realpath(lane_dir)>.seed-stamp.json` atomically, as a **sibling** of the
 lane next to `<lane>.lock`. It is written only at the end of a successful
-seed: a refused or failed seed leaves any older stamp untouched, and a reseed
-replaces it with a new `seed_id`. Fields:
+seed, and a reseed replaces it with a new `seed_id`. A seed refused before its
+clone leaves any older stamp untouched. Just before the clone, the seed drops
+`base_gen` from the older stamp (`verify-ledger.py seed-stamp-revoke`) and
+keeps every other field, so a seed that fails after that leaves the older
+timing with no `base_gen`. Fields:
 
 - `schema`: `"reify.lane-seed/1"`;
 - `seed_id`: 16 hex characters;
 - `lane_dir`: the realpath;
 - `mode`: `fresh-checkout` or `reset-in-place`;
 - `started_at`: taken at the seed script's startup;
-- `exited_at` (S): just before the stamp write.
+- `exited_at` (S): just before the stamp write;
+- `base_gen`: the realpath of the concrete base dir the seed cloned from. It
+  is absent when the seed was handed a symlink, and on stamps written before
+  task 9611. `scripts/warm-lane-gc.sh`'s skip gate resets any lane whose stamp
+  lacks it.
 
 Being a sibling, the stamp survives dark-factory's rmtree of `<lane>/target`,
 stays outside `git status`, and is invisible to lane enumerators that glob

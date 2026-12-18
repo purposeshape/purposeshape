@@ -32,9 +32,16 @@ pub enum Move {
     },
     /// The host drops its value of a snapshot.
     Forget { snapshot: SnapshotNo },
+    /// `core.trim`.
+    Trim,
     /// `Snapshot::edit` alone: the host holds the snapshot an edit of a
     /// held one makes, and opens no request on it in the same move.
     Edit { from: SnapshotNo, edit: EditId },
+    /// The toy kernel's switch of transient faults armed for one fault:
+    /// the next slow section to ask for one fails outside the inputs
+    /// (contract 9, "a section that ran out of memory"). No host call: what
+    /// a kernel's failure does to a session (leaf σ).
+    Fault,
 }
 
 /// The snapshot an `Open` is on: one the host holds, or the one an edit of
@@ -155,10 +162,12 @@ fn step_in_words(family: &Family, made: &mut Made, opened: &mut usize, step: Ste
             format!("replace the demand of {request} with {asked}")
         }
         Step::Move(Move::Forget { snapshot }) => format!("drop the host's value of {snapshot}"),
+        Step::Move(Move::Trim) => String::from("trim the store"),
         Step::Move(Move::Edit { from, edit }) => {
             let to = made.edited(family, from, edit);
             format!("make {to}, {from} edited by {}", family.edit(edit).label)
         }
+        Step::Move(Move::Fault) => String::from("arm the kernel for one transient fault"),
         Step::Probe(snapshot) => {
             format!("open {} for every compared path on {snapshot}", open())
         }
@@ -187,9 +196,14 @@ pub struct Alphabet {
     pub ends_what_a_budget_ended: bool,
     pub replace: bool,
     pub forget: bool,
+    /// Whether the host may trim the store (leaf ρ).
+    pub trim: bool,
     /// Whether an edit is offered as a move of its own, as well as with
     /// the request opened on what it makes.
     pub edits_alone: bool,
+    /// Whether the host may arm the kernel for one transient fault, once
+    /// in a session, while no section may be running (leaf σ).
+    pub fault: bool,
     /// The most requests live at once.
     pub most_live: usize,
     /// The most snapshots a session makes, the initial one among them.
@@ -234,7 +248,9 @@ impl Alphabet {
             ends_what_a_budget_ended: false,
             replace: false,
             forget: false,
+            trim: false,
             edits_alone: false,
+            fault: false,
             most_live: 3,
             most_snapshots: 4,
         }

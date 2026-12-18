@@ -399,7 +399,7 @@ fn the_measured_mesh_is_reproducible_across_calls() {
 // ---------------------------------------------------------------------------
 
 /// Drive the guard through the production trait method
-/// `GeometryKernel::mesh_surface_to_volume` with an UNWELDED 24-vertex input,
+/// `VolumeMeshing::mesh_surface_to_volume` with an UNWELDED 24-vertex input,
 /// rather than only the hand-welded input. That method is `kernel_real.rs`'s
 /// `trait_producer_meshing_options` plus `RepairConfig::default()`, so the
 /// composition under test is production's by construction, not restated here.
@@ -418,9 +418,12 @@ fn production_composition_unwelded_plus_repair_is_completely_tetrahedralized() {
     );
 
     let kernel = GmshKernel::new();
-    let volume = (&kernel as &dyn GeometryKernel)
-        .mesh_surface_to_volume(&surface, ElementOrderTag::P1)
-        .expect("GeometryKernel::mesh_surface_to_volume failed");
+    let volume = reify_ir::kernel_calls::mesh_surface_to_volume(
+        &kernel as &dyn GeometryKernel,
+        &surface,
+        ElementOrderTag::P1,
+    )
+    .expect("kernel_calls::mesh_surface_to_volume failed");
 
     let fill = tet_fill_report(&volume).expect("produced mesh is not measurable as tets");
     assert_complete_prismatic_fill(&fill, &surface, "unwelded box 1.0x0.1x0.1 m + repair");

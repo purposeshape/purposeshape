@@ -176,7 +176,8 @@ relink_sources < /tmp/<id>-D.lst | xargs -r -d '\n' touch --
 git diff --name-only "$B"   # must print nothing
 git ls-files | relink_sources | LC_ALL=C sort > /tmp/<id>-relink.lst
 # A dispatch rebase after the seed also rewrote files outside D: $B's content, a fresh mtime. Stamp back each tracked
-# file newer than 2020-01-02 that is no relink source and has no skip-worktree flag (.mcp.json has one), if it equals $B:
+# file newer than 2020-01-02 that is no relink source and has no skip-worktree flag (only a lane an older
+# setup-worktree-debug-port.sh run provisioned may still carry one, on .mcp.json), if it equals $B:
 git ls-files -v | sed -n 's/^H //p' | LC_ALL=C sort > /tmp/<id>-tracked.lst
 find . \( -path ./target -o -path ./.git -o -path ./.task \) -prune -o -type f -newermt 2020-01-02 -printf '%P\n' |
   LC_ALL=C sort | LC_ALL=C comm -23 - /tmp/<id>-relink.lst | LC_ALL=C comm -12 - /tmp/<id>-tracked.lst |

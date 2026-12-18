@@ -7,8 +7,8 @@ use reify_eval_core::{Limit, Link, Space, Step, StepKey};
 use super::case::{Case, HostEvent, Then};
 use super::design::{
     Bind, Decl, Key, ModelPath, PartType, Site, Start, ToyKind, Val, call, cell, collection,
-    constraint, guard, measure, nondet_shape, picker, probe, scope, shape, solve, solved_flag,
-    solved_int, unknown, warm, warm_solve,
+    constraint, guard, measure, nondet_shape, picker, probe, scope, shape, slow, solve,
+    solved_flag, solved_int, unknown, warm, warm_solve,
 };
 use crate::toy;
 
@@ -242,6 +242,11 @@ fn decl_text(decl: &Decl) -> String {
     {
         return format!("warm({}, {tolerance})", bind_text(&target));
     }
+    if let Some(n) = bound("n")
+        && *decl == slow(n.clone())
+    {
+        return format!("slow({})", bind_text(&n));
+    }
     let bindings = decl
         .bindings
         .iter()
@@ -314,8 +319,8 @@ fn val_text(value: &Val) -> String {
     }
 }
 
-/// A site as `site` makes it where its argument is at "0", else as the
-/// struct.
+/// A site as `site` makes it where its argument is at "0", then
+/// `.reading_beside()` if it reads beside, else as the struct.
 fn site_text(site: &Site) -> String {
     let Site {
         sites,
@@ -323,14 +328,16 @@ fn site_text(site: &Site) -> String {
         offset,
         argument,
         callee,
+        beside,
     } = site;
     let callee = decl_text(callee);
     if argument == "0" {
-        return format!("site(&{sites:?}, {each}, {offset}, {callee})");
+        let reading = if *beside { ".reading_beside()" } else { "" };
+        return format!("site(&{sites:?}, {each}, {offset}, {callee}){reading}");
     }
     format!(
         "Site {{ sites: vec!{sites:?}, each: {each}, offset: {offset}, argument: \
-         String::from({argument:?}), callee: {callee} }}"
+         String::from({argument:?}), callee: {callee}, beside: {beside} }}"
     )
 }
 
@@ -392,6 +399,8 @@ fn event_text(event: &HostEvent) -> String {
             "HostEvent::Replace {{ of: {of}, paths: {} }}",
             paths_text(paths)
         ),
+        HostEvent::Trim => String::from("HostEvent::Trim"),
+        HostEvent::Fault { runs } => format!("HostEvent::Fault {{ runs: {runs} }}"),
     }
 }
 
@@ -500,6 +509,7 @@ mod tests {
                             offset: 0,
                             argument: String::from("given"),
                             callee: cell([]),
+                            beside: false,
                         },
                     ]),
                 ),
@@ -555,7 +565,7 @@ fn printed_case() {
             (root("r"), declaration(scope("s"))),
             (root("sideless"), declaration(decl(ToyKind::Shape(Claim::NotDeterministic), []))),
             (root("solved"), declaration(decl(ToyKind::Solved(PartType::Flag), [("solve", input("f"))]))),
-            (named("calls"), calls_value([site(&[1, 7], true, -1, cell([input("x")])), Site { sites: vec![2], each: false, offset: 0, argument: String::from("given"), callee: cell([]) }])),
+            (named("calls"), calls_value([site(&[1, 7], true, -1, cell([input("x")])), Site { sites: vec![2], each: false, offset: 0, argument: String::from("given"), callee: cell([]), beside: false }])),
             (named("e"), declaration(cell([input("x")]))),
             (named("f"), flag(true)),
             (named("i"), int(-3)),

@@ -3,13 +3,13 @@
 //! User-observable signal:
 //!   `cargo test -p reify-audit --test pdcheck`
 //!
-//! The lane is task-state-shaped, so these drive
-//! `pdcheck::resolve_delivered_check_paths` over the two task facts a run
-//! supplies it: the status census (which tasks can still land) and the task
-//! corpus (each task's `delivered_checks` rows, verbatim as the task API serves
-//! them), plus a `MockGitOps` supplying the tracked-file set and the
+//! The lane is task-state-shaped, so these drive `pdcheck::check` over a
+//! [`RepoFixture`] whose listing is the tracked-file set, with a context
+//! carrying the two task facts a run supplies: the status census (which tasks
+//! can still land) and the task corpus (each task's `delivered_checks` rows,
+//! verbatim as the task API serves them), plus a `MockGitOps` supplying the
 //! commit/rename history. No real git repo and no task store — the same
-//! hermetic shape as `tests/ptodo.rs`'s `mod inverse`.
+//! hermetic shape as `tests/ptodo_inverse.rs`.
 
 mod common;
 
@@ -18,12 +18,13 @@ mod pdcheck {
 use common::task_store::{corpus, open, statuses, task_with_checks};
 use reify_audit::kind::{Kind, PdeliveredCheckKind};
 use reify_audit::task_rows::{DbUse, StatusSource, TaskStatuses};
+use reify_audit::test_support::RepoFixture;
 use reify_audit::{
     AuditContext, EnumerationError, EvidenceRef, Finding, GitCommit, GitError, GitMethod, GitOps,
     MockGitOps, MockJCodemunchOps, Pattern, Severity, Subject, TaskMetadata, TrackedFiles,
 };
 use serde_json::{Value, json};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use crate::common;
@@ -33,10 +34,6 @@ use crate::common;
 /// rows permanently unsatisfiable.
 const DEAD: &str = "crates/reify-eval/src/arg_acceptance.rs";
 const LIVE: &str = "crates/reify-ir/src/arg_acceptance.rs";
-
-fn tracked(paths: &[&str]) -> HashSet<String> {
-    paths.iter().map(|s| s.to_string()).collect()
-}
 
 /// The listing `check` is handed.
 fn listing(paths: &[&str]) -> TrackedFiles {
@@ -78,24 +75,43 @@ fn backlog(entries: &[(&str, &str, Vec<Value>)]) -> Backlog {
     }
 }
 
-fn resolve(backlog: &Backlog, git: &dyn GitOps, tracked: &HashSet<String>) -> Vec<Finding> {
-    resolve_for(backlog, git, tracked, None)
+/// A tree whose listing is `tracked` (an inert `README.md` when the set is
+/// empty, since a listing is never empty), answering git through `git`. The
+/// lane reads only the listing, so no file is written.
+fn tree<'a>(root: &'a std::path::Path, git: MockGitOps, tracked: &[&str]) -> RepoFixture<'a> {
+    let mut fx = RepoFixture::new(root).with_git(git);
+    for path in tracked {
+        fx.track_only(path);
+    }
+    if tracked.is_empty() {
+        fx.track_only("README.md");
+    }
+    fx
+}
+
+/// `pdcheck::check` over `fx`, with `backlog` as the run's open status source
+/// and task corpus.
+fn resolve_in(fx: &RepoFixture, backlog: &Backlog) -> Vec<Finding> {
+    resolve_for(fx, backlog, None)
 }
 
 /// The narrowed form: `target_task_id` is what `--task <id>` supplies.
-fn resolve_for(
-    backlog: &Backlog,
-    git: &dyn GitOps,
-    tracked: &HashSet<String>,
-    target_task_id: Option<&str>,
-) -> Vec<Finding> {
-    reify_audit::pdcheck::resolve_delivered_check_paths(
-        &backlog.statuses,
-        &backlog.tasks,
-        git,
-        tracked,
-        target_task_id,
-    )
+fn resolve_for(fx: &RepoFixture, backlog: &Backlog, target_task_id: Option<&str>) -> Vec<Finding> {
+    let ctx = fx
+        .context()
+        .with_status_source(StatusSource::Open(backlog.statuses.clone()))
+        .with_tasks(backlog.tasks.clone());
+    let ctx = match target_task_id {
+        Some(id) => ctx.targeting(id),
+        None => ctx,
+    };
+    reify_audit::pdcheck::check(&ctx, &fx.listing()).0
+}
+
+/// [`resolve_in`] over a fresh [`tree`].
+fn resolve(backlog: &Backlog, git: MockGitOps, tracked: &[&str]) -> Vec<Finding> {
+    let dir = tempfile::tempdir().expect("tempdir");
+    resolve_in(&tree(dir.path(), git, tracked), backlog)
 }
 
 fn check_names(findings: &[Finding]) -> Vec<String> {
@@ -215,7 +231,7 @@ fn terminal_tasks_are_skipped() {
     let row = || vec![grep_row("angle-spec-absent-today", "present", &[DEAD])];
     let backlog = backlog(&[("10", "done", row()), ("11", "cancelled", row())]);
 
-    let findings = resolve(&backlog, &git_knowing_dead(), &tracked(&[LIVE]));
+    let findings = resolve(&backlog, git_knowing_dead(), &[LIVE]);
     assert!(findings.is_empty(), "terminal tasks must yield nothing; got {findings:?}");
 }
 
@@ -233,7 +249,7 @@ fn the_census_not_the_corpus_decides_whether_a_task_can_still_land() {
         ]),
     };
 
-    let findings = resolve(&backlog, &git_knowing_dead(), &tracked(&[LIVE]));
+    let findings = resolve(&backlog, git_knowing_dead(), &[LIVE]);
     let ids: Vec<&str> = findings.iter().map(|f| f.subject_key()).collect();
     assert_eq!(ids, ["21"], "only the task the census holds non-terminal is judged: {ids:?}");
 }
@@ -251,7 +267,7 @@ fn a_corpus_task_missing_from_the_census_is_skipped() {
         )]),
     };
 
-    let findings = resolve(&backlog, &git_knowing_dead(), &tracked(&[LIVE]));
+    let findings = resolve(&backlog, git_knowing_dead(), &[LIVE]);
     assert!(
         findings.is_empty(),
         "a task absent from the census must yield nothing; got {findings:?}"
@@ -274,7 +290,7 @@ fn unsatisfiable_row_with_rename_target_emits_high_finding() {
     git.set_last_commit_for_path(DEAD, mock_commit("abc123", "relocate arg_acceptance to reify-ir"));
     git.set_rename_target_for_path(DEAD, "abc123", LIVE);
 
-    let findings = resolve(&backlog, &git, &tracked(&[LIVE]));
+    let findings = resolve(&backlog, git, &[LIVE]);
 
     assert_eq!(findings.len(), 1, "expected exactly one finding; got {findings:?}");
     let f = &findings[0];
@@ -346,7 +362,7 @@ fn deleted_path_yields_the_same_kind_without_a_rename_hint() {
     git.set_last_commit_for_path(DEAD, mock_commit("dead99", "drop arg_acceptance"));
     // No rename target set → a genuine delete.
 
-    let findings = resolve(&backlog, &git, &tracked(&[LIVE]));
+    let findings = resolve(&backlog, git, &[LIVE]);
 
     assert_eq!(findings.len(), 1, "expected exactly one finding; got {findings:?}");
     let f = &findings[0];
@@ -389,7 +405,7 @@ fn rename_target_absent_from_tracked_is_not_advertised() {
     git.set_last_commit_for_path(DEAD, mock_commit("abc123", "relocate then delete"));
     git.set_rename_target_for_path(DEAD, "abc123", "crates/reify-ir/src/gone_again.rs");
 
-    let findings = resolve(&backlog, &git, &tracked(&[LIVE]));
+    let findings = resolve(&backlog, git, &[LIVE]);
 
     assert_eq!(findings.len(), 1, "expected exactly one finding; got {findings:?}");
     let f = &findings[0];
@@ -418,7 +434,7 @@ fn never_existed_path_yields_no_finding() {
     // No git history for the path at all.
     let git = MockGitOps::new();
 
-    let findings = resolve(&backlog, &git, &tracked(&[LIVE]));
+    let findings = resolve(&backlog, git, &[LIVE]);
     assert!(
         findings.is_empty(),
         "a path with no git history is presumed to-be-created; got {findings:?}"
@@ -439,7 +455,7 @@ fn vacuous_absent_row_emits_medium_finding() {
         vec![grep_row("bare-angle-resolver-retired", "absent", &[DEAD])],
     )]);
 
-    let findings = resolve(&backlog, &git_knowing_dead(), &tracked(&[LIVE]));
+    let findings = resolve(&backlog, git_knowing_dead(), &[LIVE]);
 
     assert_eq!(findings.len(), 1, "expected exactly one finding; got {findings:?}");
     let f = &findings[0];
@@ -486,9 +502,10 @@ fn findings_are_sorted_by_numeric_task_id_then_check_name() {
         ("100", "pending", z_then_a_rows()),
         ("20", "pending", z_then_a_rows()),
     ]);
-    let git = git_knowing_dead();
+    let dir = tempfile::tempdir().expect("tempdir");
+    let fx = tree(dir.path(), git_knowing_dead(), &[LIVE]);
 
-    let first = resolve(&backlog, &git, &tracked(&[LIVE]));
+    let first = resolve_in(&fx, &backlog);
     let ids: Vec<&str> = first.iter().map(|f| f.subject_key()).collect();
     assert_eq!(ids, ["20", "20", "100", "100"], "task ids must sort numerically: {ids:?}");
     assert_eq!(
@@ -497,7 +514,7 @@ fn findings_are_sorted_by_numeric_task_id_then_check_name() {
         "rows must sort by check name within a task"
     );
 
-    let second = resolve(&backlog, &git, &tracked(&[LIVE]));
+    let second = resolve_in(&fx, &backlog);
     assert_eq!(first, second, "the order must be stable across runs");
 }
 
@@ -511,7 +528,7 @@ fn a_non_integer_task_id_is_judged_and_sorts_after_the_numeric_ids() {
         ("20", "pending", z_then_a_rows()),
     ]);
 
-    let findings = resolve(&backlog, &git_knowing_dead(), &tracked(&[LIVE]));
+    let findings = resolve(&backlog, git_knowing_dead(), &[LIVE]);
     let ids: Vec<&str> = findings.iter().map(|f| f.subject_key()).collect();
     assert_eq!(ids, ["20", "20", "rfc-7", "rfc-7"], "{ids:?}");
 }
@@ -530,16 +547,16 @@ fn a_target_task_id_narrows_the_sweep_to_that_task() {
         ("5778", "deferred", row("angle-spec-absent-today")),
         ("5743", "pending", row("length-hint-absent-today")),
     ]);
-    let git = git_knowing_dead();
-    let tracked = tracked(&[LIVE]);
+    let dir = tempfile::tempdir().expect("tempdir");
+    let fx = tree(dir.path(), git_knowing_dead(), &[LIVE]);
 
     assert_eq!(
-        resolve(&backlog, &git, &tracked).len(),
+        resolve_in(&fx, &backlog).len(),
         2,
         "the unnarrowed sweep sees both tasks"
     );
 
-    let narrowed = resolve_for(&backlog, &git, &tracked, Some("5778"));
+    let narrowed = resolve_for(&fx, &backlog, Some("5778"));
     let ids: Vec<&str> = narrowed.iter().map(|f| f.subject_key()).collect();
     assert_eq!(ids, ["5778"], "only the targeted task may be reported: {ids:?}");
 }
@@ -553,14 +570,15 @@ fn a_target_task_id_matching_no_task_yields_nothing() {
         "deferred",
         vec![grep_row("angle-spec-absent-today", "present", &[DEAD])],
     )]);
-    let git = git_knowing_dead();
+    let dir = tempfile::tempdir().expect("tempdir");
+    let fx = tree(dir.path(), git_knowing_dead(), &[LIVE]);
 
     assert!(
-        resolve_for(&backlog, &git, &tracked(&[LIVE]), Some("9999")).is_empty(),
+        resolve_for(&fx, &backlog, Some("9999")).is_empty(),
         "a target id no task carries must report nothing"
     );
     assert!(
-        resolve_for(&backlog, &git, &tracked(&[LIVE]), Some("577")).is_empty(),
+        resolve_for(&fx, &backlog, Some("577")).is_empty(),
         "the id comparison is exact, not a prefix match"
     );
 }
@@ -581,7 +599,7 @@ fn malformed_rows_yield_no_findings_and_no_panic() {
         ("3", "pending", vec![json!({}), json!({"kind": "grep", "paths": [DEAD]})]),
     ]);
 
-    let findings = resolve(&backlog, &git_knowing_dead(), &tracked(&[LIVE]));
+    let findings = resolve(&backlog, git_knowing_dead(), &[LIVE]);
     assert!(findings.is_empty(), "malformed rows must be inert; got {findings:?}");
 }
 
@@ -592,13 +610,23 @@ fn malformed_rows_yield_no_findings_and_no_panic() {
 /// `resolve_inverse` caches for a MEASURED reason (2 renamed paths cited by 6
 /// tasks), so assert the cache rather than trusting it: two tasks citing the
 /// same dead path must cost ONE `last_commit_for_path` spawn, not two.
+///
+/// The one test whose context is not [`RepoFixture::context`]: the counter
+/// lives in [`CountingGitOps`], which `with_git` (a `MockGitOps` slot) cannot
+/// hold, so the context borrows the fixture's root and listing only.
 #[test]
 fn the_git_seam_is_called_once_per_distinct_path() {
     let row = || vec![grep_row("angle-spec-absent-today", "present", &[DEAD])];
     let backlog = backlog(&[("5778", "pending", row()), ("5779", "pending", row())]);
+    let dir = tempfile::tempdir().expect("tempdir");
+    let fx = tree(dir.path(), MockGitOps::new(), &[LIVE]);
     let git = CountingGitOps::new(git_knowing_dead());
+    let jc = MockJCodemunchOps::new();
+    let ctx = AuditContext::new(fx.root(), &git, &jc)
+        .with_status_source(StatusSource::Open(backlog.statuses.clone()))
+        .with_tasks(backlog.tasks.clone());
 
-    let findings = resolve(&backlog, &git, &tracked(&[LIVE]));
+    let (findings, _) = reify_audit::pdcheck::check(&ctx, &fx.listing());
 
     assert_eq!(findings.len(), 2, "both tasks must be flagged; got {findings:?}");
     assert_eq!(

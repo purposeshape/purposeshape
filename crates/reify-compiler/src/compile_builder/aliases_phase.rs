@@ -17,7 +17,7 @@
 //! resolved here even in principle.
 //!
 //! Such an alias is instead resolved at each USE SITE, by the deferred arm of
-//! `type_resolution::resolve_type_expr_with_aliases_kinded`, which reads the
+//! `type_resolution::resolve_type_expr`, which reads the
 //! raw body retained in `TypeAliasEntry::type_expr` (stored unconditionally by
 //! `resolve_alias_dfs` for every alias, parametric or not) at a point where all
 //! four namespaces are in scope. This is the same deferral the parametric-alias
@@ -71,7 +71,7 @@ use crate::compile_builder::ctx::CompilationCtx;
 use crate::compile_builder::traits_phase::build_trait_registry;
 use crate::name_env;
 use crate::type_resolution::{
-    TypeAliasEntry, resolve_alias_dfs, validate_pub_parametric_alias_def_site,
+    ResolutionCtx, TypeAliasEntry, resolve_alias_dfs, validate_pub_parametric_alias_def_site,
 };
 use crate::types::{CompiledModule, CompiledTrait, CompiledTypeAlias, TopologyTemplate};
 
@@ -148,6 +148,7 @@ pub(crate) fn phase_aliases(
             &alias_decl.name,
             &alias_decl_map,
             &mut ctx.alias_registry,
+            &ctx.enum_shadow,
             &mut resolving,
             &mut ctx.diagnostics,
         );
@@ -229,9 +230,12 @@ pub(crate) fn phase_validate_pub_parametric_alias_defs(
     for entry in &entries_to_validate {
         validate_pub_parametric_alias_def_site(
             entry,
-            &ctx.alias_registry,
-            &ctx.resolution_structure_names,
-            &trait_names_for_guard,
+            &ResolutionCtx::module(
+                &ctx.alias_registry,
+                &ctx.resolution_structure_names,
+                &trait_names_for_guard,
+                &ctx.enum_shadow,
+            ),
             &ctx.resolution_enums,
             &template_registry,
             &trait_registry,

@@ -298,7 +298,7 @@ pub fn density_spec() -> ArgSpec {
 ///   `rectangle`/`circle`/`ellipse`; task 5743), and the modify + sweep
 ///   MAGNITUDES — `fillet` radius, `chamfer` distance,
 ///   `chamfer_asymmetric`'s `d1`/`d2`, `shell` thickness, `thicken` offset,
-///   `zone_slab` width, `offset_solid`/`offset_curve` distance,
+///   `thicken_asymmetric`'s `above`/`below` (task 4194), `zone_slab` width, `offset_solid`/`offset_curve` distance,
 ///   `extrude`/`extrude_symmetric` distance and `pipe` radius (task 5744).
 ///
 /// A bare `Value::Real`/`Int` in one of these positions is silently read as SI

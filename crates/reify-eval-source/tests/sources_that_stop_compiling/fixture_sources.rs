@@ -227,6 +227,40 @@ const PART_ONE_WITH_A_FUNCTION: &str = "structure def A {\n    \
                                             let y = a.x\n\
                                         }\n";
 
+/// A value written `auto(free)`, refused on line 1: the catalogue's `Pins`.
+const FREE_AUTO_ON_A_VALUE: &str =
+    "structure def Pins { param n : Int = auto(free)   constraint n >= 1   constraint n <= 4 }\n";
+
+/// An objective of `cost_robustness_tradeoff`, refused on line 12: the
+/// corpus file of `cost-robustness-tradeoff-is-not-accepted`, whose module
+/// line matches this fixture's file stem.
+const COST_ROBUSTNESS_TRADEOFF: &str = "module cost_robustness_tradeoff\n\
+                                        \n\
+                                        import std.units\n\
+                                        \n\
+                                        structure TradeoffBlend {\n    \
+                                            param thickness : Length = auto\n    \
+                                            param unit_cost : Money = 5USD\n\
+                                        \n    \
+                                            constraint thickness > 1mm\n    \
+                                            constraint thickness * 2 < 30mm\n\
+                                        \n    \
+                                            minimize cost_robustness_tradeoff(unit_cost * \
+                                            (thickness / 1mm + 25mm / thickness), 0.5)\n\
+                                        }\n";
+
+/// A value written `auto(free)` at line 2, which the second output refuses
+/// by a ruling, in a definition whose objective reads no unknown, which the
+/// existing compile refuses (`E_OBJECTIVE_INERT`): the shape of
+/// tests/prd-gate/fixtures/dic_min_unread.ri.
+const INERT_OBJECTIVE_FREE_AUTO: &str = "structure def Inert {\n    \
+                                             param a : Real = auto(free)\n    \
+                                             param k : Real = 3.0\n    \
+                                             constraint a >= 1.0\n    \
+                                             constraint a <= 5.0\n    \
+                                             minimize k * k\n\
+                                         }\n";
+
 /// The first registered stdlib module that is not generated, at a path of
 /// its own and with its text.
 fn stdlib_copy() -> (String, String) {
@@ -275,10 +309,22 @@ pub fn part_one() -> Vec<Fixture> {
         ("objective_in_purpose.ri", OBJECTIVE_IN_PURPOSE),
         ("imports/lib.ri", LIB),
         ("imports/main.ri", MAIN),
+        ("free_auto_on_a_value.ri", FREE_AUTO_ON_A_VALUE),
+        ("cost_robustness_tradeoff.ri", COST_ROBUSTNESS_TRADEOFF),
     ]
     .into_iter()
     .map(|(path, text)| Fixture::new(path, text, Category::PartOne))
     .collect()
+}
+
+/// Files both compiles refuse, the second output by a ruling among its
+/// refusals.
+pub fn both_refuse_by_a_ruling() -> Vec<Fixture> {
+    vec![Fixture::new(
+        "inert_objective_free_auto.ri",
+        INERT_OBJECTIVE_FREE_AUTO,
+        Category::ExistingRefusesSecondRefuses,
+    )]
 }
 
 /// A file that meets T6 only through a `where` block, which the existing

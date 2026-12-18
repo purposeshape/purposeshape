@@ -1,5 +1,6 @@
-//! Runs a single-case trampoline over a `List<LoadCase>` and gathers the
-//! per-case outcomes into one multi-case outcome.
+//! Runs a single-case trampoline over a `List<LoadCase>`, checking each case
+//! against the sweep's `LoadCase` declaration (INV-PD-1) before it solves, and
+//! gathers the per-case outcomes into one multi-case outcome.
 //!
 //! `CaseResults::completed` is the one site that builds the
 //! `Value::Map{"cases" -> Map}` result; S15 τ (#9291) replaces it there.
@@ -8,17 +9,23 @@ use std::collections::BTreeMap;
 
 use reify_core::Diagnostic;
 use reify_ir::Value;
+use reify_ir::honored_set::HonoredSetDeclaration;
 
+use super::stdlib_inputs::check_honored_set;
 use crate::{
     CancellationHandle, ComputeFn, ComputeOutcome, RealizationReadHandle, StructuredComputeDetail,
 };
 
 /// What distinguishes one multi-case target: the prefix of its diagnostics,
-/// its empty-cases message and the single-case trampoline it sweeps.
+/// its empty-cases message, the single-case trampoline it sweeps and what it
+/// does with each `LoadCase` param.
 pub(super) struct LoadCaseSweep {
     pub(super) label: &'static str,
     pub(super) empty_cases_message: &'static str,
     pub(super) solve_case: ComputeFn,
+    /// What this sweep's trampoline does with each `LoadCase` param (INV-PD-1
+    /// C1).
+    pub(super) load_case_honored_set: &'static HonoredSetDeclaration,
 }
 
 /// The fields of one `LoadCase` that its single-case inputs are built from.
@@ -34,28 +41,35 @@ pub(super) struct LoadCaseParts {
 /// `realization_inputs`. Every sub-solve is cold: cross-case warm-state reuse
 /// is task 4152.
 ///
+/// Before a case solves, it is checked against
+/// `sweep.load_case_honored_set`: a not-applicable param set off its default
+/// warns, and an ignored one so set fails the sweep at that case. Either
+/// diagnostic names the case it was raised for.
+///
+/// `pre_sweep_diagnostics` were raised before the sweep; every outcome it
+/// reaches carries them first.
+///
 /// Returns `Completed` with every case's result keyed by its name (a
 /// duplicate name keeps the later result and warns), or `Cancelled` as soon as
 /// cancellation is observed. Any other outcome is `Failed`, and a `Failed`
 /// reached after the first case carries the diagnostics and structured detail
-/// of every case solved before it.
+/// of every case checked or solved before it.
 pub(super) fn run_load_cases(
     sweep: &LoadCaseSweep,
     cases_val: &Value,
+    pre_sweep_diagnostics: Vec<Diagnostic>,
     per_case_inputs: impl Fn(LoadCaseParts) -> Vec<Value>,
     realization_inputs: &[RealizationReadHandle],
     cancellation: &CancellationHandle,
 ) -> ComputeOutcome {
+    let mut results = CaseResults {
+        diagnostics: pre_sweep_diagnostics,
+        ..CaseResults::default()
+    };
     let cases = match non_empty_cases(sweep, cases_val) {
         Ok(cases) => cases,
-        Err(diagnostic) => {
-            return ComputeOutcome::Failed {
-                diagnostics: vec![diagnostic],
-                structured_detail: vec![],
-            };
-        }
+        Err(diagnostic) => return results.failed(vec![diagnostic], vec![]),
     };
-    let mut results = CaseResults::default();
     for case_val in cases {
         if cancellation.is_cancelled() {
             return ComputeOutcome::Cancelled;
@@ -64,6 +78,13 @@ pub(super) fn run_load_cases(
             Ok(parsed) => parsed,
             Err(diagnostic) => return results.failed(vec![diagnostic], vec![]),
         };
+        match check_honored_set(case_val, sweep.load_case_honored_set) {
+            Ok(warnings) => results.warn(in_case(&name, warnings)),
+            Err(err) => {
+                let diagnostics = in_case(&name, err.to_diagnostic(sweep.label));
+                return results.failed(diagnostics, vec![]);
+            }
+        }
         let inputs = per_case_inputs(parts);
         match (sweep.solve_case)(
             &inputs,
@@ -104,6 +125,19 @@ fn non_empty_cases<'a>(
             std::mem::discriminant(other)
         ))),
     }
+}
+
+/// `diagnostics` located in the `LoadCase` named `name`: each keeps its code,
+/// severity and wording, and its message gains ` (in LoadCase "<name>")` at
+/// the end, so the shared honored-set wording still opens it.
+fn in_case(name: &str, diagnostics: impl IntoIterator<Item = Diagnostic>) -> Vec<Diagnostic> {
+    diagnostics
+        .into_iter()
+        .map(|mut diagnostic| {
+            diagnostic.message = format!("{} (in LoadCase \"{name}\")", diagnostic.message);
+            diagnostic
+        })
+        .collect()
 }
 
 /// The `name` and [`LoadCaseParts`] of one `LoadCase` value.
@@ -151,6 +185,11 @@ struct CaseResults {
 }
 
 impl CaseResults {
+    /// Carries `warnings` on whatever outcome the sweep reaches.
+    fn warn(&mut self, warnings: Vec<Diagnostic>) {
+        self.diagnostics.extend(warnings);
+    }
+
     fn record(
         &mut self,
         label: &str,
@@ -204,7 +243,8 @@ mod tests {
     use std::collections::BTreeMap;
 
     use reify_compute_contract::{ElementId, FeaDetail};
-    use reify_core::{Diagnostic, Severity};
+    use reify_core::{Diagnostic, DiagnosticCode, Severity};
+    use reify_ir::honored_set::{HonoredSetDeclaration, IgnoredParam, InapplicableParam};
     use reify_ir::{OpaqueState, PersistentMap, StructureInstanceData, StructureTypeId, Value};
 
     use super::{LoadCaseParts, LoadCaseSweep, run_load_cases};
@@ -238,10 +278,49 @@ mod tests {
         }
     }
 
+    /// The stub's `LoadCase` declaration: `options` has no effect on it.
+    #[rustfmt::skip]
+    const STUB_LOAD_CASE: HonoredSetDeclaration = HonoredSetDeclaration {
+        trampoline: "test::load_cases_stub",
+        structure: "LoadCase",
+        honored: &[
+            "name",
+            "loads",
+            "supports",
+        ],
+        ignored: &[],
+        not_applicable: &[
+            InapplicableParam { param: "options", reason: "test reason" },
+        ],
+    };
+
     const SWEEP: LoadCaseSweep = LoadCaseSweep {
         label: "test_fn (solver::test)",
         empty_cases_message: "test_fn needs at least one LoadCase.",
         solve_case: stub_solve_case,
+        load_case_honored_set: &STUB_LOAD_CASE,
+    };
+
+    /// The stub's `LoadCase` declaration with `options` ignored instead,
+    /// honoring it owned by a made-up task.
+    #[rustfmt::skip]
+    const STUB_LOAD_CASE_IGNORING_OPTIONS: HonoredSetDeclaration = HonoredSetDeclaration {
+        trampoline: "test::load_cases_stub",
+        structure: "LoadCase",
+        honored: &[
+            "name",
+            "loads",
+            "supports",
+        ],
+        ignored: &[
+            IgnoredParam { param: "options", owner: 1234 },
+        ],
+        not_applicable: &[],
+    };
+
+    const SWEEP_IGNORING_OPTIONS: LoadCaseSweep = LoadCaseSweep {
+        load_case_honored_set: &STUB_LOAD_CASE_IGNORING_OPTIONS,
+        ..SWEEP
     };
 
     fn problem(id: u32) -> StructuredComputeDetail {
@@ -279,6 +358,7 @@ mod tests {
         run_load_cases(
             &SWEEP,
             cases,
+            Vec::new(),
             |parts: LoadCaseParts| vec![parts.loads, parts.supports],
             &[],
             &CancellationHandle::new(),
@@ -424,6 +504,7 @@ mod tests {
         let outcome = run_load_cases(
             &SWEEP,
             &cases,
+            Vec::new(),
             |parts: LoadCaseParts| vec![parts.loads, parts.supports],
             &[],
             &cancellation,
@@ -473,6 +554,7 @@ mod tests {
         let outcome = run_load_cases(
             &SWEEP,
             &cases,
+            Vec::new(),
             |parts: LoadCaseParts| {
                 seen.borrow_mut().push(parts.options_override.clone());
                 vec![parts.loads, parts.supports]
@@ -483,5 +565,176 @@ mod tests {
 
         expect_completed(outcome);
         assert_eq!(seen.into_inner(), vec![Some(Value::Int(7)), None, None]);
+    }
+
+    /// `Some(x)` options, as a set `LoadCase.options` field holds them.
+    fn some_options() -> Option<Value> {
+        Some(Value::Option(Some(Box::new(Value::Int(7)))))
+    }
+
+    /// `diagnostic` is the stub declaration's not-applicable warning for
+    /// `LoadCase.options`, raised for the case named `case`: its message
+    /// opens with the shared honored-set wording and ends naming the case.
+    fn assert_options_not_applicable(diagnostic: &Diagnostic, case: &str) {
+        assert_eq!(diagnostic.severity, Severity::Warning, "{diagnostic:?}");
+        assert_eq!(
+            diagnostic.code,
+            Some(DiagnosticCode::ParamNotApplicable),
+            "{diagnostic:?}"
+        );
+        assert!(
+            diagnostic.message.starts_with("W_PARAM_NOT_APPLICABLE: "),
+            "{:?}",
+            diagnostic.message
+        );
+        for needle in ["LoadCase.options", "test reason"] {
+            assert!(
+                diagnostic.message.contains(needle),
+                "{needle:?}: {:?}",
+                diagnostic.message
+            );
+        }
+        assert!(
+            diagnostic
+                .message
+                .ends_with(&format!("(in LoadCase \"{case}\")")),
+            "names case {case:?}: {:?}",
+            diagnostic.message
+        );
+    }
+
+    #[test]
+    fn a_not_applicable_option_warns_before_that_case_solves() {
+        let cases = Value::List(vec![
+            load_case_with("a", Some(Value::Int(1)), some_options()),
+            load_case("b", Some(Value::Int(2))),
+        ]);
+
+        let (result, diagnostics, _) = expect_completed(run(&cases));
+
+        let [not_applicable, rest @ ..] = diagnostics.as_slice() else {
+            panic!("expected diagnostics, got none");
+        };
+        assert_options_not_applicable(not_applicable, "a");
+        assert_eq!(summary(rest), vec![warning("case 1"), warning("case 2")]);
+        assert_eq!(
+            result,
+            cases_map(&[("a", Value::Int(1)), ("b", Value::Int(2))])
+        );
+    }
+
+    #[test]
+    fn a_not_applicable_warning_is_carried_on_a_later_failure() {
+        let cases = Value::List(vec![
+            load_case_with("a", Some(Value::Int(1)), some_options()),
+            load_case("b", Some(Value::Real(0.0))),
+        ]);
+
+        let (diagnostics, _) = expect_failed(run(&cases));
+
+        let [not_applicable, rest @ ..] = diagnostics.as_slice() else {
+            panic!("expected diagnostics, got none");
+        };
+        assert_options_not_applicable(not_applicable, "a");
+        assert_eq!(
+            summary(rest),
+            vec![warning("case 1"), error("stub failure")]
+        );
+    }
+
+    #[test]
+    fn an_ignored_load_case_param_off_its_default_fails_the_sweep_at_that_case() {
+        let cases = Value::List(vec![
+            load_case("a", Some(Value::Int(1))),
+            load_case_with("b", Some(Value::Int(2)), some_options()),
+        ]);
+        let solved: RefCell<Vec<Value>> = RefCell::new(Vec::new());
+
+        let outcome = run_load_cases(
+            &SWEEP_IGNORING_OPTIONS,
+            &cases,
+            Vec::new(),
+            |parts: LoadCaseParts| {
+                solved.borrow_mut().push(parts.loads.clone());
+                vec![parts.loads, parts.supports]
+            },
+            &[],
+            &CancellationHandle::new(),
+        );
+
+        let (diagnostics, _) = expect_failed(outcome);
+        let [case_a, not_honored] = diagnostics.as_slice() else {
+            panic!("expected case a's warning then one error, got {diagnostics:?}");
+        };
+        assert_eq!(
+            summary(std::slice::from_ref(case_a)),
+            vec![warning("case 1")]
+        );
+        assert_eq!(not_honored.severity, Severity::Error, "{not_honored:?}");
+        assert_eq!(
+            not_honored.code,
+            Some(DiagnosticCode::ParamNotHonored),
+            "{not_honored:?}"
+        );
+        assert!(
+            not_honored.message.starts_with("E_PARAM_NOT_HONORED: "),
+            "{:?}",
+            not_honored.message
+        );
+        for needle in ["LoadCase.options", "#1234"] {
+            assert!(
+                not_honored.message.contains(needle),
+                "{needle:?}: {:?}",
+                not_honored.message
+            );
+        }
+        assert!(
+            not_honored.message.ends_with("(in LoadCase \"b\")"),
+            "names case b: {:?}",
+            not_honored.message
+        );
+        assert_eq!(
+            solved.into_inner(),
+            vec![Value::Int(1)],
+            "case b must not reach its solve"
+        );
+    }
+
+    #[test]
+    fn pre_sweep_diagnostics_lead_every_outcome() {
+        let sentinel = || vec![Diagnostic::warning("pre-sweep sentinel")];
+        let run_with_sentinel = |cases: &Value| {
+            run_load_cases(
+                &SWEEP,
+                cases,
+                sentinel(),
+                |parts: LoadCaseParts| vec![parts.loads, parts.supports],
+                &[],
+                &CancellationHandle::new(),
+            )
+        };
+
+        let completed = Value::List(vec![load_case("a", Some(Value::Int(1)))]);
+        let (_, diagnostics, _) = expect_completed(run_with_sentinel(&completed));
+        assert_eq!(
+            summary(&diagnostics),
+            vec![warning("pre-sweep sentinel"), warning("case 1")]
+        );
+
+        let failing = Value::List(vec![load_case("a", Some(Value::Real(0.0)))]);
+        let (diagnostics, _) = expect_failed(run_with_sentinel(&failing));
+        assert_eq!(
+            summary(&diagnostics),
+            vec![warning("pre-sweep sentinel"), error("stub failure")]
+        );
+
+        let (diagnostics, _) = expect_failed(run_with_sentinel(&Value::List(vec![])));
+        assert_eq!(
+            summary(&diagnostics),
+            vec![
+                warning("pre-sweep sentinel"),
+                error(SWEEP.empty_cases_message)
+            ]
+        );
     }
 }

@@ -34,7 +34,7 @@ from pathlib import Path
 from typing import NamedTuple
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from verify_events_lib import read_events  # noqa: E402  (imported after sys.path manipulation)
+from verify_events_lib import first_run, read_events  # noqa: E402  (imported after sys.path manipulation)
 from reify_verify.journalplan import read_plan  # noqa: E402
 from reify_verify.phase import Phase  # noqa: E402
 
@@ -106,27 +106,6 @@ def fold_run_all(records):
         "summary": run_all_summary(run),
         "members": [run_all_member(r) for r in run if r.get("event") == "member_finish"],
     }
-
-
-def first_run(records):
-    """The first run_start's own records, through its run_finish; every record without one.
-
-    A step member that runs nested run_all.sh fixtures passes the step file on
-    to them, so one file can interleave several runs. Each run's records share
-    the pid of its run_start.
-    """
-    start = next((i for i, r in enumerate(records) if r.get("event") == "run_start"), None)
-    if start is None:
-        return list(records)
-    pid = records[start].get("pid")
-    run = []
-    for record in records[start:]:
-        if record.get("pid") != pid:
-            continue
-        run.append(record)
-        if record.get("event") == "run_finish":
-            break
-    return run
 
 
 def run_all_summary(records):
@@ -551,7 +530,8 @@ def seed_stamp_path(lane_dir):
     return Path(os.path.realpath(lane_dir) + SEED_STAMP_SUFFIX)
 
 
-def write_seed_stamp(lane_dir, mode, started_at):
+def write_seed_stamp(lane_dir, mode, started_at, base_gen=None):
+    """base_gen names the concrete gen the seed cloned; a symlinked base names none."""
     path = seed_stamp_path(lane_dir)
     stamp = {
         "schema": SEED_STAMP_SCHEMA,
@@ -561,6 +541,12 @@ def write_seed_stamp(lane_dir, mode, started_at):
         "started_at": started_at,
         "exited_at": time.time(),
     }
+    if base_gen and not os.path.islink(base_gen):
+        stamp["base_gen"] = os.path.realpath(base_gen)
+    replace_seed_stamp(path, stamp)
+
+
+def replace_seed_stamp(path, stamp):
     fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
@@ -569,6 +555,22 @@ def write_seed_stamp(lane_dir, mode, started_at):
     except BaseException:
         os.unlink(tmp)
         raise
+
+
+def revoke_seed_stamp_gen(lane_dir):
+    """Drop base_gen from an older stamp before a seed replaces <lane>/target.
+
+    The clone keeps the base's old mtimes, so a stamp still naming the gen
+    would certify a clone no seed finished (scripts/lib_lane_seed.sh reads a
+    stamp without base_gen as changed). Every other field stays for the ledger.
+    """
+    path = seed_stamp_path(lane_dir)
+    if not path.exists():
+        return
+    stamp = json.loads(path.read_text(encoding="utf-8"))
+    if isinstance(stamp, dict) and "base_gen" in stamp:
+        del stamp["base_gen"]
+        replace_seed_stamp(path, stamp)
 
 
 # ---------------------------------------------------------------------------
@@ -1182,7 +1184,11 @@ def cmd_phase_report(args):
 
 
 def cmd_seed_stamp(args):
-    write_seed_stamp(args.lane_dir, args.mode, args.started_at)
+    write_seed_stamp(args.lane_dir, args.mode, args.started_at, args.base_gen)
+
+
+def cmd_seed_stamp_revoke(args):
+    revoke_seed_stamp_gen(args.lane_dir)
 
 
 def build_parser():
@@ -1249,7 +1255,15 @@ def build_parser():
     seed.add_argument("--lane-dir", required=True)
     seed.add_argument("--mode", choices=("fresh-checkout", "reset-in-place"), required=True)
     seed.add_argument("--started-at", type=float, required=True)
+    seed.add_argument("--base-gen", default=None, help="the base target dir the seed cloned from")
     seed.set_defaults(func=cmd_seed_stamp)
+
+    revoke = sub.add_parser(
+        "seed-stamp-revoke",
+        help="drop base_gen from an existing <lane_dir>.seed-stamp.json before a seed replaces target/",
+    )
+    revoke.add_argument("--lane-dir", required=True)
+    revoke.set_defaults(func=cmd_seed_stamp_revoke)
     return parser
 
 

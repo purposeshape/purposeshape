@@ -120,6 +120,10 @@ impl Kind for MakeShape {
             .await;
         Produced::Deterministic(Outcome::of(kept))
     }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
+    }
 }
 
 /// Runs a section that panics on the kernel, which kills it.
@@ -135,6 +139,10 @@ impl Kind for Crack {
             .exclusive(|_: &mut TellingKernel, _| -> i64 { panic!("the kernel cracked") })
             .await;
         Produced::Deterministic(Outcome::of(made))
+    }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
     }
 }
 

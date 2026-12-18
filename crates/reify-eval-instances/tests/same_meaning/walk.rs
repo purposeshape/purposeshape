@@ -137,20 +137,14 @@ impl Failed {
 /// not pass.
 fn judged(pair: &Pair, walked: &mut Walked) -> Result<(), Failed> {
     walked.pairs += 1;
-    let left_paths: Vec<&InstancePath> = pair.held.iter().flat_map(Held::left_paths).collect();
-    let right_paths: Vec<&InstancePath> = pair
-        .held
-        .iter()
-        .flat_map(Held::right_paths)
-        .chain(&pair.left_out.added_cells)
-        .collect();
+    let left_paths = pair.left_paths();
     let left = Evaluated::of(&pair.left, &left_paths, Written::Left)?;
-    let right = Evaluated::of(&pair.right, &right_paths, Written::Right)?;
-    let problems = broken(pair, &left.side(), &right.side());
-    if !problems.is_empty() {
+    let right = Evaluated::of(&pair.right, &pair.right_paths(), Written::Right)?;
+    let broken = broken(pair, &left.side(), &right.side());
+    if !broken.is_empty() {
         return Err(Failed {
             program: None,
-            problems,
+            problems: broken.into_iter().map(|broken| broken.told).collect(),
         });
     }
 
@@ -160,7 +154,12 @@ fn judged(pair: &Pair, walked: &mut Walked) -> Result<(), Failed> {
             walked.reached.note(reach);
         }
     }
-    if left.forward.solves + right.forward.solves > 0 {
+    for added in &pair.left_out.added {
+        if let Some(reach) = Reach::of_added(right.forward.at(&added.asked())) {
+            walked.reached.note(reach);
+        }
+    }
+    if left.forward.solves() + right.forward.solves() > 0 {
         walked.reached.note(Reach::Solved);
     }
     for held in &pair.held {
@@ -187,16 +186,14 @@ impl Evaluated {
     /// `program`, the one `written` names, asked for `paths`; or why it
     /// could not be evaluated: it does not compile, its core reported a
     /// fault of itself, or the two orders of asking answer differently.
-    fn of(program: &Program, paths: &[&InstancePath], written: Written) -> Result<Self, Failed> {
+    fn of(program: &Program, paths: &[InstancePath], written: Written) -> Result<Self, Failed> {
         let unevaluated = |problems: Vec<String>| Failed {
             program: Some(written),
             problems,
         };
         let compiled: Compiled = program.compiled().map_err(|why| unevaluated(vec![why]))?;
-        let forward =
-            asked(&compiled, paths.iter().copied()).map_err(|why| unevaluated(vec![why]))?;
-        let reverse =
-            asked(&compiled, paths.iter().rev().copied()).map_err(|why| unevaluated(vec![why]))?;
+        let forward = asked(&compiled, paths).map_err(|why| unevaluated(vec![why]))?;
+        let reverse = asked(&compiled, paths.iter().rev()).map_err(|why| unevaluated(vec![why]))?;
         let by_order = differing_by_order(paths, &forward, &reverse);
         if !by_order.is_empty() {
             return Err(unevaluated(by_order));

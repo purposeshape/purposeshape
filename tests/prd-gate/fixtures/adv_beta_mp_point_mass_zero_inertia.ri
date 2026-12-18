@@ -1,0 +1,9 @@
+// ADVERSARY probe (γ decompose-phase, leaf β — the unenumerated "point_mass caveat path").
+// `point_mass(m)` mints a MassProperties whose inertia is the ALL-ZERO 3x3 and
+// whose com is the origin — a SINGULAR (rank-3, not rank-6) spatial inertia once
+// fed through `SpatialInertia6::from_mass_com_inertia` (leaf premise 6).
+// No PSD / singularity diagnostic fires: exit 0, constraints satisfied.
+structure def PM {
+    let mp = point_mass(2.5kg)
+    constraint mp.mass > 1kg
+}

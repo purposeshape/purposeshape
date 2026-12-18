@@ -164,6 +164,8 @@ fn event_size(event: &HostEvent) -> u64 {
         } => 2 + u64::from(budget.is_some()) + request(paths, then),
         HostEvent::Drive { paths, then, .. } => 3 + request(paths, then),
         HostEvent::Replace { paths, .. } => 1 + paths_size(paths),
+        HostEvent::Trim => 1,
+        HostEvent::Fault { runs } => 1 + u64::from(*runs),
     }
 }
 
@@ -229,7 +231,7 @@ fn without_event(case: &Case, at: usize) -> Case {
             let named = match event {
                 HostEvent::Edit { from, .. } => from,
                 HostEvent::Evaluate { on, .. } | HostEvent::Drive { on, .. } => on,
-                HostEvent::Replace { .. } => continue,
+                HostEvent::Replace { .. } | HostEvent::Trim | HostEvent::Fault { .. } => continue,
             };
             if *named == made {
                 *named = from;
@@ -284,7 +286,7 @@ fn demanded(event: &HostEvent) -> Option<&Vec<ModelPath>> {
         HostEvent::Evaluate { paths, .. }
         | HostEvent::Drive { paths, .. }
         | HostEvent::Replace { paths, .. } => Some(paths),
-        HostEvent::Edit { .. } => None,
+        HostEvent::Edit { .. } | HostEvent::Trim | HostEvent::Fault { .. } => None,
     }
 }
 
@@ -307,7 +309,9 @@ fn with_paths(event: &HostEvent, paths: Vec<ModelPath>) -> HostEvent {
             then: *then,
         },
         HostEvent::Replace { of, .. } => HostEvent::Replace { of: *of, paths },
-        HostEvent::Edit { .. } => unreachable!("only a request demands paths"),
+        HostEvent::Edit { .. } | HostEvent::Trim | HostEvent::Fault { .. } => {
+            unreachable!("only a request demands paths")
+        }
     }
 }
 
@@ -569,7 +573,10 @@ mod tests {
 
     /// One test per listed shard of the gate's seeds, so the shards run
     /// side by side: shard i holds the seeds congruent to i modulo the
-    /// number of shards listed.
+    /// number of shards listed. As many shards are listed as the gate has
+    /// seeds, one seed each, so each shard stays well inside its nextest
+    /// ceiling on a loaded verify host (docs/prds/offline-deep-test-lane.md,
+    /// DA6: add arms here rather than raise the ceiling).
     macro_rules! gate_shards {
         ($($shard:literal => $test:ident),+ $(,)?) => {
             const SHARDS: u64 = [$($shard),+].len() as u64;
@@ -601,6 +608,54 @@ mod tests {
         13 => every_candidate_of_gate_shard_13_is_smaller_and_well_formed,
         14 => every_candidate_of_gate_shard_14_is_smaller_and_well_formed,
         15 => every_candidate_of_gate_shard_15_is_smaller_and_well_formed,
+        16 => every_candidate_of_gate_shard_16_is_smaller_and_well_formed,
+        17 => every_candidate_of_gate_shard_17_is_smaller_and_well_formed,
+        18 => every_candidate_of_gate_shard_18_is_smaller_and_well_formed,
+        19 => every_candidate_of_gate_shard_19_is_smaller_and_well_formed,
+        20 => every_candidate_of_gate_shard_20_is_smaller_and_well_formed,
+        21 => every_candidate_of_gate_shard_21_is_smaller_and_well_formed,
+        22 => every_candidate_of_gate_shard_22_is_smaller_and_well_formed,
+        23 => every_candidate_of_gate_shard_23_is_smaller_and_well_formed,
+        24 => every_candidate_of_gate_shard_24_is_smaller_and_well_formed,
+        25 => every_candidate_of_gate_shard_25_is_smaller_and_well_formed,
+        26 => every_candidate_of_gate_shard_26_is_smaller_and_well_formed,
+        27 => every_candidate_of_gate_shard_27_is_smaller_and_well_formed,
+        28 => every_candidate_of_gate_shard_28_is_smaller_and_well_formed,
+        29 => every_candidate_of_gate_shard_29_is_smaller_and_well_formed,
+        30 => every_candidate_of_gate_shard_30_is_smaller_and_well_formed,
+        31 => every_candidate_of_gate_shard_31_is_smaller_and_well_formed,
+        32 => every_candidate_of_gate_shard_32_is_smaller_and_well_formed,
+        33 => every_candidate_of_gate_shard_33_is_smaller_and_well_formed,
+        34 => every_candidate_of_gate_shard_34_is_smaller_and_well_formed,
+        35 => every_candidate_of_gate_shard_35_is_smaller_and_well_formed,
+        36 => every_candidate_of_gate_shard_36_is_smaller_and_well_formed,
+        37 => every_candidate_of_gate_shard_37_is_smaller_and_well_formed,
+        38 => every_candidate_of_gate_shard_38_is_smaller_and_well_formed,
+        39 => every_candidate_of_gate_shard_39_is_smaller_and_well_formed,
+        40 => every_candidate_of_gate_shard_40_is_smaller_and_well_formed,
+        41 => every_candidate_of_gate_shard_41_is_smaller_and_well_formed,
+        42 => every_candidate_of_gate_shard_42_is_smaller_and_well_formed,
+        43 => every_candidate_of_gate_shard_43_is_smaller_and_well_formed,
+        44 => every_candidate_of_gate_shard_44_is_smaller_and_well_formed,
+        45 => every_candidate_of_gate_shard_45_is_smaller_and_well_formed,
+        46 => every_candidate_of_gate_shard_46_is_smaller_and_well_formed,
+        47 => every_candidate_of_gate_shard_47_is_smaller_and_well_formed,
+        48 => every_candidate_of_gate_shard_48_is_smaller_and_well_formed,
+        49 => every_candidate_of_gate_shard_49_is_smaller_and_well_formed,
+        50 => every_candidate_of_gate_shard_50_is_smaller_and_well_formed,
+        51 => every_candidate_of_gate_shard_51_is_smaller_and_well_formed,
+        52 => every_candidate_of_gate_shard_52_is_smaller_and_well_formed,
+        53 => every_candidate_of_gate_shard_53_is_smaller_and_well_formed,
+        54 => every_candidate_of_gate_shard_54_is_smaller_and_well_formed,
+        55 => every_candidate_of_gate_shard_55_is_smaller_and_well_formed,
+        56 => every_candidate_of_gate_shard_56_is_smaller_and_well_formed,
+        57 => every_candidate_of_gate_shard_57_is_smaller_and_well_formed,
+        58 => every_candidate_of_gate_shard_58_is_smaller_and_well_formed,
+        59 => every_candidate_of_gate_shard_59_is_smaller_and_well_formed,
+        60 => every_candidate_of_gate_shard_60_is_smaller_and_well_formed,
+        61 => every_candidate_of_gate_shard_61_is_smaller_and_well_formed,
+        62 => every_candidate_of_gate_shard_62_is_smaller_and_well_formed,
+        63 => every_candidate_of_gate_shard_63_is_smaller_and_well_formed,
     }
 
     /// Every candidate the gate case of each of `seeds` shrinks to is
@@ -651,7 +706,11 @@ mod tests {
                 let mut reference = Reference::new(snapshots[*on].clone());
                 paths.iter().any(|path| below_a_guard(&mut reference, path))
             }
-            HostEvent::Edit { .. } | HostEvent::Drive { .. } | HostEvent::Replace { .. } => false,
+            HostEvent::Edit { .. }
+            | HostEvent::Drive { .. }
+            | HostEvent::Replace { .. }
+            | HostEvent::Trim
+            | HostEvent::Fault { .. } => false,
         })
     }
 

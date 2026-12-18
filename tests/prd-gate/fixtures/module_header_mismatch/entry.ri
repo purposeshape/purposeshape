@@ -1,0 +1,3 @@
+module entry
+import parts
+structure Assembly { param h : Length = 2mm }

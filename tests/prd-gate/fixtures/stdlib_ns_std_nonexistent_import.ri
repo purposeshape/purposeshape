@@ -1,12 +1,10 @@
-// Fixture (stdlib-namespace decompose-phase premise, leaf η — NEGATIVE
-// CONTROL, D3 adversary finding 2026-07-25): `import std.nonexistent` exits 0
-// TODAY with only a Warning ("import "std.nonexistent" not resolved by this
-// entry point") — no Error, gate-invisible — because entry-level `import
-// std.*` is filtered out of the DAG walk (module_dag.rs is_std_import_path).
-// POST-η this must be an ordinary Error (std.* resolved through the ModuleDag
-// → missing module fails like any missing user module). Without this control,
-// exit-0 on a valid std import cannot discriminate DAG resolution from the
-// filtered skip.
+// Fixture (stdlib-namespace boundary #9, NEGATIVE CONTROL): std.* resolves
+// through the ModuleDag from the embedded stdlib, so `import std.nonexistent`
+// fails like any missing user module: the coded unknown-std-module Error
+// ("unknown std module 'std.nonexistent'"), and a non-zero exit. Without this
+// control, exit 0 on a valid std import could not tell resolution from a
+// skipped import. crates/reify-cli/tests/harness_cli_check/cli_check_std_mount.rs
+// runs both this fixture and stdlib_units_import_resolves.ri.
 
 import std.nonexistent
 

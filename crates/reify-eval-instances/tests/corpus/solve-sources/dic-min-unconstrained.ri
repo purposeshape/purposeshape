@@ -1,0 +1,6 @@
+module dic_min_unconstrained
+
+structure DicMinUnconstrained {
+    param a : Real = auto
+    minimize (a - 3.0) * (a - 3.0)
+}

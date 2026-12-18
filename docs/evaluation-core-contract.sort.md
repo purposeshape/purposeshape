@@ -187,6 +187,7 @@ A sentence that binds a kind's author or another layer is a **requirement** on t
 **Filed as tasks on 2026-12-07**, each a human decision gate, deferred until Leo releases it:
 
 - Task 11412: write the English definition of when an answer depended on what a view supposed, with ruled examples (ruling 2.1). Until it is ruled, the sentences that state "depended" today are not released.
+  - *Ruled on 2026-12-16 (esc-11412-1; the contract's Part C, "What "depended" means"). The units held back by ruling 2.1 are released: S1-006, S1-011, S4.2-013, S5.3-003, S6-016, S6-027 and S6-028 as mechanism, their text unchanged; S6-015 and S6-017 as meaning, unchanged, now resting on the new bullet of section 6; S2.3-007 gained "(section 6)". For finding a child a body declared, the pick amends the words "(not their order)" of the option of ruling 2.1. The line numbers of this record are those of the contract as it was sorted.*
 - Task 11413: list every requirement on a kind's author and mark what each is for (ruling 2.4).
 - Task 11414: bring the tests that state their answers as literals to Leo to ratify as ruled examples, in batches (ruling 4.1b). Section 7 lists them.
 - Task 11415: triage the places where readers found the contract's text wrong or in conflict, and the sentences that need restating to match the rulings. Section 8 has the notes.

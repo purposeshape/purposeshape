@@ -11,10 +11,13 @@ use reify_eval_core::Builder;
 
 use super::driver::{Driver, Played, Shown};
 use super::family::Family;
-use super::judge::{Fault, Mismatch, judged, replayed};
+use super::judge::{
+    Fault, Mismatch, judged, last_finals_judged, readers_judged, replayed, store_size_judged,
+};
 use super::meaning::Meaning;
 use super::moves::{Alphabet, Move, Step, in_words};
 use super::reached::{Census, Count, Reached};
+use super::released;
 use super::runs::{Oracle, RunsCheck};
 use super::work::WorkCheck;
 use crate::toy;
@@ -228,6 +231,19 @@ impl<'f> Session<'f> {
         let played = self.driver.play(step);
         self.steps.push(step);
         judged(&played, &self.driver, meaning).map_err(|fault| self.mismatch(fault))?;
+        let last = last_finals_judged(&played, &self.driver, meaning);
+        let last = last.map_err(|fault| self.mismatch(fault))?;
+        reached.add(Count::LastFinalGiven, last.given);
+        reached.add(
+            Count::LastFinalBesideAnIntermediate,
+            last.beside_an_intermediate,
+        );
+        reached.add(Count::LastFinalBesideAPending, last.beside_a_pending);
+        if matches!(step, Step::Move(Move::Trim)) {
+            let held = store_size_judged(&self.driver).map_err(|fault| self.mismatch(fault))?;
+            let trimmed = played.after.trimmed > played.before.trimmed;
+            reached.add_if(Count::StoreSizeRecounted, trimmed && held);
+        }
         self.census.count(&played, &self.driver, meaning, reached);
         let worked = self
             .work
@@ -237,6 +253,7 @@ impl<'f> Session<'f> {
             .runs
             .step(&played, &self.driver, meaning, reached, &self.steps);
         ran.map_err(|fault| self.mismatch(fault))?;
+        released::after(step, &self.driver).map_err(|fault| self.mismatch(fault))?;
         Ok(played)
     }
 
@@ -249,9 +266,11 @@ impl<'f> Session<'f> {
     /// judge the boxes made and the run checks what ran and was filed; on
     /// each snapshot the host still holds, in the order made, a request for
     /// every compared path, run to rest; every request ended; the core
-    /// drained.
+    /// drained; then P9's readers judged on each snapshot the host holds,
+    /// and P10's recount of the store's size; then T10's end, which lets go
+    /// of the core.
     fn close(
-        &mut self,
+        mut self,
         meaning: &mut Meaning,
         oracle: &mut Oracle,
         reached: &mut Reached,
@@ -273,7 +292,12 @@ impl<'f> Session<'f> {
             self.play(Step::Move(Move::End { request }), meaning, reached)?;
         }
         self.play(Step::Drain, meaning, reached)?;
-        Ok(())
+        let checked = readers_judged(&self.driver).map_err(|fault| self.mismatch(fault))?;
+        reached.add(Count::ReadersChecked, checked);
+        store_size_judged(&self.driver).map_err(|fault| self.mismatch(fault))?;
+        let family = self.driver.family();
+        let ended = released::in_the_end(self.driver);
+        ended.map_err(|fault| Box::new(Mismatch::new(family, &self.steps, self.moves, fault)))
     }
 }
 
@@ -490,6 +514,10 @@ mod tests {
                 }
                 other => other,
             }
+        }
+
+        fn size(_out: &Self::Out) -> u64 {
+            1
         }
     }
 

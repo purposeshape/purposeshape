@@ -39,6 +39,9 @@ pub(crate) const STDLIB_CHUNK_PATH: &str = concat!(chunks_dir!(), "/stdlib.md");
 /// `enums.md` — including the `## Option Type` section.
 pub(crate) const ENUMS_CHUNK_PATH: &str = concat!(chunks_dir!(), "/enums.md");
 
+/// `angles.md` — the angle rule's rejected forms and the torque spelling.
+pub(crate) const ANGLES_CHUNK_PATH: &str = concat!(chunks_dir!(), "/angles.md");
+
 /// `units.md` — dimensioned literals and the rejected forms.
 pub(crate) const UNITS_CHUNK_PATH: &str = concat!(chunks_dir!(), "/units.md");
 
@@ -57,7 +60,7 @@ pub(crate) const CONSTRAINTS_CHUNK_PATH: &str = concat!(chunks_dir!(), "/constra
 /// named `chunk_file_count_is_exact_not_slack`, so a diff that legitimately
 /// adds a chunk gets a message telling it to re-measure rather than a vacuity
 /// warning describing a bug that did not happen.
-pub(crate) const CHUNK_FILE_COUNT: usize = 20;
+pub(crate) const CHUNK_FILE_COUNT: usize = 21;
 
 /// The running checkout's repo root — what every repo-relative path in this
 /// binary resolves against.
@@ -81,6 +84,35 @@ pub(crate) fn chunk_label(stem: &str) -> String {
 /// The text of the chunk named `stem`.
 pub(crate) fn read_chunk_file(stem: &str) -> String {
     read_chunk(&chunk_label(stem))
+}
+
+/// The `reify_language_reference` topic that retrieves the chunk at the
+/// repo-relative `path`: its filename stem, which `fence_gate`'s check 4 holds
+/// equal to the topic serving that file.
+pub(crate) fn chunk_topic(path: &'static str) -> &'static str {
+    std::path::Path::new(path)
+        .file_stem()
+        .and_then(|stem| stem.to_str())
+        .unwrap_or_else(|| panic!("{path} must have a UTF-8 filename stem"))
+}
+
+/// Assert a chunk's cross-reference `region` names, backticked, the topic that
+/// retrieves the chunk at `destination`. A pointer naming no live topic points
+/// nowhere, and a renamed or merged topic leaves exactly that behind, so the
+/// topic is DERIVED from the destination's path here rather than written down.
+/// `region_label` names the region in the failure message.
+pub(crate) fn assert_region_names_topic(
+    region: &str,
+    region_label: &str,
+    destination: &'static str,
+) {
+    let topic_key = format!("`{}`", chunk_topic(destination));
+    assert!(
+        region.contains(&topic_key),
+        "{region_label} never names topic {topic_key}, which retrieves {destination} — a pointer \
+         that names no destination points nowhere. FIX: route the reader to topic {topic_key} of \
+         `reify_language_reference`."
+    );
 }
 
 /// Every `*.md` stem in the chunk dir, PATH-SORTED.

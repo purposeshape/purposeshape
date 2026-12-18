@@ -1,0 +1,17 @@
+structure def Inner { param k : Length = 1mm }
+structure def Plate {
+    param t : Length = 3mm
+    let w = t * 2
+    let s : Length = auto
+    constraint s >= 1mm
+    constraint s <= 9mm
+    sub inner : Inner
+}
+structure def Asm {
+    sub a : Plate { q = 1mm }
+    sub b : Plate { inner = 1mm }
+    sub c : Plate { w = 1mm }
+    sub f : Plate { s = 2mm }
+    sub d = Plate(q: 1mm)
+    sub e : Plate { t = 4mm }
+}

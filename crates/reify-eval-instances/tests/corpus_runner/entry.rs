@@ -7,11 +7,11 @@ use std::fmt;
 use reify_core::{DefinitionName, InstancePath};
 use serde::Deserialize;
 
-use crate::expectation::{Expectation, Requirement};
+use crate::expectation::{Expectation, Form, Requirement, RowGate};
 use crate::expected_value::ExpectedValue;
 use crate::needs::Need;
 use crate::row_placement;
-use crate::solve_settings::SolveSettings;
+use crate::solve_settings::{PATH_DEPTH, SolveSettings};
 
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -48,9 +48,6 @@ pub struct Settings {
     pub solve: SolveSettings,
 }
 
-/// The one key of `[settings]` that is not a solve setting.
-const PATH_DEPTH: &str = "path_depth";
-
 impl TryFrom<toml::Table> for Settings {
     type Error = String;
 
@@ -82,6 +79,9 @@ pub struct CandidatesLine {
 #[serde(rename_all = "kebab-case")]
 pub enum Holds {
     Yes,
+    /// Yes, the default's real unknown by halving between listed values
+    /// (docs/prds/solve-on-the-core.md section 5.6 step 1, decision D15).
+    YesByHalving,
     Partly,
     NoRealValued,
     NoOtherReason,
@@ -102,6 +102,12 @@ pub struct CandidateList {
     #[serde(deserialize_with = "crate::path_text::path")]
     pub path: InstancePath,
     pub values: Vec<ExpectedValue>,
+    /// The catalogue's mark on the list of a real unknown the default
+    /// chooses: the reference finds its stretch by halving between the
+    /// listed values (section 5.6 step 1), and leaf ζ, which owns
+    /// `objective`, compares the answer within that finder's tolerance.
+    #[serde(default)]
+    pub by_halving: bool,
 }
 
 /// One edit, applied to the text the edit before it left.
@@ -137,6 +143,20 @@ impl EntryRecord {
             .flat_map(|candidates| &candidates.unknown)
             .map(|list| list.path.root().clone())
             .collect()
+    }
+
+    /// The roots of the candidate lists marked `by_halving`.
+    pub fn halving_roots(&self) -> HashSet<DefinitionName> {
+        self.halving_lists()
+            .map(|list| list.path.root().clone())
+            .collect()
+    }
+
+    fn halving_lists(&self) -> impl Iterator<Item = &CandidateList> {
+        self.candidates
+            .iter()
+            .flat_map(|candidates| &candidates.unknown)
+            .filter(|list| list.by_halving)
     }
 
     /// Every prose key the entry carries, by name. Prose is for the reader;
@@ -194,6 +214,7 @@ impl EntryRecord {
                     .to_string(),
             );
         }
+        self.check_not_parsed_row()?;
         self.check_solve_plan_rows()?;
         for row in &self.expect {
             if let Some(edit) = row.after_edit
@@ -208,6 +229,40 @@ impl EntryRecord {
         Ok(())
     }
 
+    /// A `not_parsed` row is its entry's only row, about the entry file as
+    /// written: a file that does not parse answers nothing else, so the
+    /// compile step compares that row alone, and any row beside it would
+    /// load and never be compared.
+    fn check_not_parsed_row(&self) -> Result<(), String> {
+        let Some(at) = self
+            .expect
+            .iter()
+            .position(|row| matches!(row.form, Form::NotParsed(_)))
+        else {
+            return Ok(());
+        };
+        if let Some((_, other)) = self
+            .expect
+            .iter()
+            .enumerate()
+            .find(|(other_at, _)| *other_at != at)
+        {
+            return Err(format!(
+                "a `not_parsed` row is its entry's only row: an entry file that does not parse \
+                 answers nothing else, and the compile step compares that row alone; this entry \
+                 has a `{}` row beside it",
+                other.key
+            ));
+        }
+        if let Some(edit) = self.expect[at].after_edit {
+            return Err(format!(
+                "a `not_parsed` row is about the entry file as written, which the compile step \
+                 reads; it takes no `after_edit`, got `after_edit = {edit}`"
+            ));
+        }
+        Ok(())
+    }
+
     /// The solve plan's rules: each form, setting and gate the entry pins
     /// is one whose comparing leaf's word it needs, and each row is
     /// compared in some run.
@@ -218,20 +273,30 @@ impl EntryRecord {
             .flat_map(|settings| settings.solve.keys())
             .map(|key| Requirement::word(&format!("the `[settings]` key `{key}`"), Need::Settings));
         let rows = self.expect.iter().flat_map(Expectation::required_words);
+        let halving_lists = self.halving_lists().map(|list| {
+            Requirement::word(
+                &format!("the `by_halving` list of `{}`", list.path),
+                Need::Objective,
+            )
+        });
         if let Some(unmet) = entry_settings
             .chain(rows)
+            .chain(halving_lists)
             .find(|required| !required.is_met_by(&self.needs))
         {
             return Err(unmet.refusal());
         }
-        if self.expect.iter().any(|row| row.nested_point.is_some())
-            && !self.needs.contains(&Need::NestedPoint)
+        if let Some(gate) = self
+            .expect
+            .iter()
+            .filter_map(|row| row.gate)
+            .find(|gate| !self.needs.contains(&gate.word))
         {
-            return Err(
-                "a `nested_point` row is gated on the word `nested-point`, which `needs` does \
-                 not list"
-                    .to_string(),
-            );
+            return Err(format!(
+                "a `{}` row is gated on the word `{}`, which `needs` does not list",
+                RowGate::key(gate.word),
+                gate.word
+            ));
         }
         if let Some(line) = &self.candidates_line
             && line.roots_yes.is_some()

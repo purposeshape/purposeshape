@@ -6,7 +6,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use reify_eval_core::{Kind, KindId, Turn};
+use reify_eval_core::{DisplayRuns, Kind, KindId, Turn};
 
 use super::driver::{Counts, Driver, HeldDemand, Index, Played, Told, kinds_counted};
 use super::family::{Asks, EditId, Family, Rule, SnapshotNo, Sort};
@@ -15,6 +15,7 @@ use super::judge::{Fault, QuietWork};
 use super::meaning::Meaning;
 use super::moves::{Move, On, RequestNo, Step, in_words};
 use super::reached::{Count, Reached};
+use crate::logged::RunCounts;
 use crate::sequences::design::ModelPath;
 use crate::toy::{self, Cell, Shape, Solve};
 
@@ -41,24 +42,78 @@ struct KindRuns {
     kind: KindId,
     started: u64,
     completed: u64,
+    /// Of the bodies completed, those that failed outside the inputs.
+    failed_outside: u64,
     alive: u64,
     dropped: u64,
 }
 
 impl KindRuns {
-    fn of(counts: &Counts, kind: KindId) -> Self {
+    /// As `logged`, from `counts`.
+    fn of(counts: &Counts, kind: KindId) -> Result<Self, Fault> {
         let runs = counts.runs.as_ref().expect("a judged session is logged");
-        let (started, logged) = (counts.work.runs_of(kind), runs.of(kind));
+        let displays = counts.displays.get(&kind).copied().unwrap_or_default();
+        Self::logged(kind, counts.work.runs_of(kind), runs.of(kind), displays)
+    }
+
+    /// The body runs of `kind`, `started` of them, from what the log
+    /// noted, `logged`, which a display run passes through too (as Leo
+    /// ruled choice 6, esc-10574-4: "A display run has its own counter and
+    /// is never a body run"): `displays`, the display runs the core
+    /// counted, are taken out of it. A display run that ran to its end is
+    /// a completion in the log, and is taken out of its completions; one
+    /// that gave up is a body the log saw dropped after its first poll, so
+    /// neither is alive. A log with fewer completions than the display runs
+    /// counted run to their end and the bodies that failed outside the
+    /// inputs cannot give the body completions, or those that file: R2's
+    /// named fault, `CompletionsPastTheLog`.
+    fn logged(
+        kind: KindId,
+        started: u64,
+        logged: RunCounts,
+        displays: DisplayRuns,
+    ) -> Result<Self, Fault> {
+        let failed_outside = logged.failed_outside;
+        let completed = logged.completed.checked_sub(displays.ran_to_end);
+        let completed = completed.filter(|completed| *completed >= failed_outside);
+        let completed = completed.ok_or(Fault::CompletionsPastTheLog {
+            kind,
+            logged: logged.completed,
+            ran_to_end: displays.ran_to_end,
+            failed_outside,
+        })?;
+        let alive = logged.alive();
         // Dropped is started less completed less alive, which counts a
         // body dropped before its first poll too; the log's own does not.
-        let dropped = started - logged.completed - logged.alive();
-        Self {
+        // A log with more completions than bodies started (a display
+        // completion the core did not report) is R2's comparison of
+        // completions with results filed, not an overflow here.
+        let dropped = started.saturating_sub(completed + alive);
+        Ok(Self {
             kind,
             started,
-            completed: logged.completed,
-            alive: logged.alive(),
+            completed,
+            failed_outside,
+            alive,
             dropped,
-        }
+        })
+    }
+
+    /// The bodies completed that file a result: all but those that failed
+    /// outside the inputs, which file nothing (contract 9). The run log
+    /// counts those where the body returned, so a fault spent by a section
+    /// whose body was dropped first takes nothing away. `logged` checked
+    /// that they are among the completions; checked again here, so that a
+    /// value built otherwise panics, in release too, rather than wraps.
+    fn completed_with_an_outcome(&self) -> u64 {
+        let completed = self.completed.checked_sub(self.failed_outside);
+        completed.unwrap_or_else(|| {
+            panic!(
+                "of {} {} completions, {} failed outside the inputs: those \
+                 that failed outside are among the completions (`KindRuns::logged`)",
+                self.completed, self.kind.0, self.failed_outside
+            )
+        })
     }
 }
 
@@ -91,6 +146,11 @@ pub struct RunsCheck {
     two_demands: BTreeSet<[HeldDemand; 2]>,
     /// `Open`s that inherited from a source that itself inherited.
     ticks_from_an_inheriting_source: u64,
+    /// R2's fault at the first step after which a kind's log could not
+    /// give its body counts (`KindRuns::logged`), reported at the rest: a
+    /// later completion can lift the log's completions back over what it
+    /// must hold, and leave the rest's own count understated.
+    past_the_log: Option<Fault>,
 }
 
 impl Default for RunsCheck {
@@ -107,6 +167,7 @@ impl Default for RunsCheck {
             need: Need::default(),
             two_demands: BTreeSet::new(),
             ticks_from_an_inheriting_source: 0,
+            past_the_log: None,
         }
     }
 }
@@ -157,6 +218,7 @@ impl RunsCheck {
             return Ok(());
         }
         let mut judging = Judging::new(driver, meaning, reached, steps);
+        self.note_the_log(|| past_the_log(&judging.kinds, &played.after));
         self.told_on_each(played, driver);
         let cause = is_cause(played);
         self.caused |= cause;
@@ -201,10 +263,10 @@ impl RunsCheck {
         }
         let at_rest = Rest {
             counts: driver.counts(),
-            filed: driver.filed(),
+            filed: driver.filed_ever(),
             fresh: oracle.fresh.cold(&pairs).clone(),
         };
-        judging.each_completion_files(&at_rest)?;
+        judging.each_completion_files(&at_rest, self.past_the_log.as_ref())?;
         judging.nothing_past_fresh(&at_rest, &oracle.fresh, &pairs, self.caused)?;
         if !self.caused {
             judging.exactly_the_bodies_needed(&at_rest)?;
@@ -212,6 +274,15 @@ impl RunsCheck {
         }
         judging.ran_together(&at_rest);
         self.need.judged(&mut judging)
+    }
+
+    /// Notes R2's fault `past` finds after a step, where a kind's log
+    /// cannot give its body counts, unless one was noted after a step
+    /// before: the first stands, whatever later logs give.
+    fn note_the_log(&mut self, past: impl FnOnce() -> Option<Fault>) {
+        if self.past_the_log.is_none() {
+            self.past_the_log = past();
+        }
     }
 
     /// Notes each path `played` told, on the snapshot of its request.
@@ -428,20 +499,38 @@ fn joined_at_records(opened: &Uninherited, played: &Played, judging: &mut Judgin
     );
 }
 
-/// Whether `played` took demand away.
+/// Whether `played` took demand away, or, by a trim, results a later
+/// body may need again.
 fn is_cause(played: &Played) -> bool {
-    let moved = matches!(
-        played.step,
-        Step::Move(Move::End { .. } | Move::Replace { .. } | Move::Forget { .. })
-    );
     let ended = played
         .told
         .iter()
         .any(|told| matches!(told, Told::Ended { .. }));
-    moved || ended
+    moved_work_away(played.step) || ended
 }
 
-/// What a session shows at the rest: its counts, its store, and what fresh
+/// Whether the host's `step` took demand or stored results away, or armed
+/// a transient fault: the run that meets it fails outside the inputs and
+/// files nothing, every run waiting on it is dropped, and each runs again
+/// where it is asked for again (contract 9), or, for a re-check of an
+/// inherited entry, at once (`Confirming::dropped`). The move, not the
+/// fault's spending, is the cause: a slow section spends the fault on the
+/// kernel's thread, at a moment no host call fixes.
+fn moved_work_away(step: Step) -> bool {
+    matches!(
+        step,
+        Step::Move(
+            Move::End { .. }
+                | Move::Replace { .. }
+                | Move::Forget { .. }
+                | Move::Trim
+                | Move::Fault
+        )
+    )
+}
+
+/// What a session shows at the rest: its counts, the results it ever
+/// filed (its store, and what trims took from it), and what fresh
 /// evaluations of its held demands file.
 struct Rest {
     counts: Counts,
@@ -450,12 +539,14 @@ struct Rest {
 }
 
 impl Rest {
-    fn of(&self, kind: KindId) -> KindAtRest {
-        KindAtRest {
-            runs: KindRuns::of(&self.counts, kind),
+    /// One kind at the rest; R2's fault where its log cannot give its body
+    /// counts (`KindRuns::logged`).
+    fn of(&self, kind: KindId) -> Result<KindAtRest, Fault> {
+        Ok(KindAtRest {
+            runs: KindRuns::of(&self.counts, kind)?,
             filed: self.filed.of(kind),
             fresh: self.fresh.filed.of(kind),
-        }
+        })
     }
 }
 
@@ -476,6 +567,34 @@ struct ColdKind {
     started: u64,
     filed: u64,
     worked_out: u64,
+}
+
+/// One rule over each of `kinds`, `judged`: the first fault it finds.
+/// Where it finds none and a kind's log could not give its body counts
+/// (`judged` returning `KindRuns::logged`'s fault), that fault: that kind
+/// was not judged, so the rule was not, and the log is R2's fault.
+fn each_kind(
+    kinds: &[KindId],
+    mut judged: impl FnMut(KindId) -> Result<Option<Fault>, Fault>,
+) -> Result<Option<Fault>, Fault> {
+    let mut past_the_log = None;
+    for kind in kinds {
+        match judged(*kind) {
+            Ok(None) => {}
+            Ok(Some(fault)) => return Ok(Some(fault)),
+            Err(fault) => {
+                past_the_log.get_or_insert(fault);
+            }
+        }
+    }
+    past_the_log.map_or(Ok(None), Err)
+}
+
+/// R2's fault where, in `counts`, the log of one of `kinds` cannot give
+/// its body counts (`KindRuns::logged`).
+fn past_the_log(kinds: &[KindId], counts: &Counts) -> Option<Fault> {
+    let logged = each_kind(kinds, |kind| KindRuns::of(counts, kind).map(|_| None));
+    logged.err()
 }
 
 /// R0: a cold core asked `asked` on `on` filed one result per node the
@@ -506,12 +625,21 @@ fn unlike_the_reference(
 
 /// R1: fresh evaluations of the held demands file as many results of
 /// `kind` on the session's store as on an empty one; shapes are left out.
+/// Where the session `trimmed` its store, only more is a fault: trimming
+/// only removes results, and a fresh evaluation may need fewer of them
+/// again (a solve found by its record does not refile the trials' results
+/// that record vouches for).
 fn filed_past_fresh(
     kind: KindId,
     on_the_session_s_store: u64,
     on_an_empty_store: u64,
+    trimmed: bool,
 ) -> Option<Fault> {
-    let excess = kind != Shape::ID && on_the_session_s_store != on_an_empty_store;
+    let past = match trimmed {
+        true => on_the_session_s_store > on_an_empty_store,
+        false => on_the_session_s_store != on_an_empty_store,
+    };
+    let excess = kind != Shape::ID && past;
     excess.then_some(Fault::FiledPastFresh {
         kind,
         on_the_session_s_store,
@@ -519,13 +647,15 @@ fn filed_past_fresh(
     })
 }
 
-/// R2: a kind not exempt has as many results filed as bodies completed.
+/// R2: a kind not exempt has as many results filed as bodies completed
+/// that file one (`KindRuns::completed_with_an_outcome`).
 fn completed_without_filing(at_rest: KindAtRest, exempt: bool) -> Option<Fault> {
     let KindAtRest { runs, filed, .. } = at_rest;
-    let differs = !exempt && runs.completed != filed;
+    let completed = runs.completed_with_an_outcome();
+    let differs = !exempt && completed != filed;
     differs.then_some(Fault::CompletedWithoutFiling {
         kind: runs.kind,
-        completed: runs.completed,
+        completed,
         filed,
     })
 }
@@ -564,13 +694,17 @@ fn alive_while_quiet(runs: KindRuns) -> Option<Fault> {
 }
 
 /// R5, clause (ii): over a turn, a wait or a run entered quiet, `spent`
-/// started no body or section, resolved no path and probed no store.
+/// started no body, display run or section, resolved no path and probed
+/// no store.
 fn spent_while_quiet(spent: &Counts) -> Option<Fault> {
     let work = &spent.work;
-    let did = work.runs() > 0 || spent.sections > 0 || work.resolved > 0 || work.lookups > 0;
+    let displayed: u64 = spent.displays.values().map(|runs| runs.started).sum();
+    let started = work.runs() > 0 || displayed > 0 || spent.sections > 0;
+    let did = started || work.resolved > 0 || work.lookups > 0;
     did.then(|| {
         Fault::WorkWhileQuiet(QuietWork::Spent {
             started: work.runs(),
+            displayed,
             sections: spent.sections,
             resolved: work.resolved,
             lookups: work.lookups,
@@ -804,6 +938,7 @@ impl<'a, 'f> Judging<'a, 'f> {
         caused: bool,
     ) -> Result<(), Fault> {
         let differs = |kind: &KindId| at_rest.filed.of(*kind) != at_rest.fresh.filed.of(*kind);
+        let trimmed = at_rest.counts.trimmed > 0;
         let fault = match caused || self.kinds.iter().any(differs) {
             false => None,
             true => {
@@ -811,7 +946,7 @@ impl<'a, 'f> Judging<'a, 'f> {
                 self.first_fault(|kind| {
                     let on_the_session_s_store = on_the_store.filed.of(*kind);
                     let on_an_empty_store = at_rest.fresh.filed.of(*kind);
-                    filed_past_fresh(*kind, on_the_session_s_store, on_an_empty_store)
+                    filed_past_fresh(*kind, on_the_session_s_store, on_an_empty_store, trimmed)
                 })
             }
         };
@@ -820,25 +955,40 @@ impl<'a, 'f> Judging<'a, 'f> {
     }
 
     /// R2: each kind not exempt has as many results filed as bodies
-    /// completed.
-    fn each_completion_files(&mut self, at_rest: &Rest) -> Result<(), Fault> {
+    /// completed, but for bodies that failed outside the inputs, which
+    /// file nothing (contract 9); and the log of each kind gave its body
+    /// counts after every step, `past_the_log` naming the first that did
+    /// not, and gives them at the rest.
+    fn each_completion_files(
+        &mut self,
+        at_rest: &Rest,
+        past_the_log: Option<&Fault>,
+    ) -> Result<(), Fault> {
         let family = self.family;
-        let fault = self.first_fault(|kind| {
-            let kind_at_rest = at_rest.of(*kind);
-            completed_without_filing(kind_at_rest, family.exempts(*kind))
+        let fault = past_the_log.cloned().or_else(|| {
+            self.first_fault(|kind| {
+                let filing =
+                    |kind_at_rest| completed_without_filing(kind_at_rest, family.exempts(*kind));
+                at_rest.of(*kind).map_or_else(Some, filing)
+            })
         });
         self.verdict(Rule::R2, fault)
     }
 
     /// R4, in a session with no cause: each kind not exempt started,
     /// completed and filed alike, and every kind filed what fresh
-    /// evaluations of the held demands file.
+    /// evaluations of the held demands file. A kind whose log cannot give
+    /// its body counts is R2's to judge; where no other kind fails, R4 is
+    /// not counted judged.
     fn exactly_the_bodies_needed(&mut self, at_rest: &Rest) -> Result<(), Fault> {
         let family = self.family;
-        let fault = self.first_fault(|kind| {
-            let kind_at_rest = at_rest.of(*kind);
-            not_the_bodies_needed(kind_at_rest, family.exempts(*kind))
+        let judged = each_kind(&self.kinds, |kind| {
+            let kind_at_rest = at_rest.of(kind)?;
+            Ok(not_the_bodies_needed(kind_at_rest, family.exempts(kind)))
         });
+        let Ok(fault) = judged else {
+            return Ok(());
+        };
         self.verdict(Rule::R4, fault)
     }
 
@@ -847,8 +997,10 @@ impl<'a, 'f> Judging<'a, 'f> {
     fn ran_together(&mut self, at_rest: &Rest) {
         let family = self.family;
         let mut exempt = self.kinds.iter().filter(|kind| family.exempts(**kind));
-        let ran_together = exempt
-            .any(|kind| KindRuns::of(&at_rest.counts, *kind).completed > at_rest.filed.of(*kind));
+        let ran_together = exempt.any(|kind| {
+            let runs = KindRuns::of(&at_rest.counts, *kind);
+            runs.is_ok_and(|runs| runs.completed > at_rest.filed.of(*kind))
+        });
         self.reached.add_if(Count::RanTogether, ran_together);
     }
 
@@ -857,27 +1009,42 @@ impl<'a, 'f> Judging<'a, 'f> {
         if !cause {
             return;
         }
-        let dropped = |counts: &Counts, kind: &KindId| KindRuns::of(counts, *kind).dropped;
+        let dropped = |counts: &Counts, kind: &KindId| {
+            KindRuns::of(counts, *kind).ok().map(|runs| runs.dropped)
+        };
         let mut kinds = self.kinds.iter();
-        let rose = kinds.any(|kind| dropped(&played.after, kind) > dropped(&played.before, kind));
+        let rose = kinds.any(|kind| {
+            let both = dropped(&played.after, kind).zip(dropped(&played.before, kind));
+            both.is_some_and(|(after, before)| after > before)
+        });
         let mut kinds = self.kinds.iter();
-        let kept = kinds.any(|kind| KindRuns::of(&played.after, *kind).alive > 0);
+        let kept =
+            kinds.any(|kind| KindRuns::of(&played.after, *kind).is_ok_and(|runs| runs.alive > 0));
         self.reached.add_if(Count::DroppedForACause, rose);
         self.reached
             .add_if(Count::DroppedForACauseOthersKept, rose && kept);
     }
 
-    /// R3, while no cause has occurred: no body was dropped.
+    /// R3, while no cause has occurred: no body was dropped. A kind whose
+    /// log cannot give its body counts is R2's to judge at the rest; where
+    /// no other kind fails, the step is not counted judged.
     fn lost(&mut self, played: &Played, caused: bool) -> Result<(), Fault> {
         if caused {
             return Ok(());
         }
-        let fault = self.first_fault(|kind| run_lost(KindRuns::of(&played.after, *kind)));
+        let judged = each_kind(&self.kinds, |kind| {
+            Ok(run_lost(KindRuns::of(&played.after, kind)?))
+        });
+        let Ok(fault) = judged else {
+            return Ok(());
+        };
         self.verdict(Rule::R3, fault)
     }
 
     /// R5: a turn, wait or run entered quiet does nothing, and a step that
-    /// leaves the core quiet leaves no body alive.
+    /// leaves the core quiet leaves no body alive. A kind whose log cannot
+    /// give its body counts is R2's to judge at the rest; where no other
+    /// kind has a body alive, that clause is not counted judged.
     fn quiet(&mut self, played: &Played, entered: bool, left: bool) -> Result<(), Fault> {
         if entered && played.step.turns() {
             let running = matches!(played.turned, Some(Turn::SectionsRunning(_)));
@@ -890,7 +1057,12 @@ impl<'a, 'f> Judging<'a, 'f> {
         if !left {
             return Ok(());
         }
-        let fault = self.first_fault(|kind| alive_while_quiet(KindRuns::of(&played.after, *kind)));
+        let judged = each_kind(&self.kinds, |kind| {
+            Ok(alive_while_quiet(KindRuns::of(&played.after, kind)?))
+        });
+        let Ok(fault) = judged else {
+            return Ok(());
+        };
         self.verdict(Rule::R5, fault)
     }
 
@@ -918,16 +1090,20 @@ impl<'a, 'f> Judging<'a, 'f> {
 mod tests {
     use std::collections::BTreeMap;
 
-    use reify_eval_core::{Kind, KindId};
+    use reify_eval_core::{DisplayRuns, Kind, KindId};
 
     use super::{
-        ColdKind, KindAtRest, KindRuns, PastNeed, alive_while_quiet, box_made_again,
-        completed_without_filing, filed_past_fresh, most_past_need, not_the_bodies_needed,
-        run_lost, solve_runs_unlike_said, spent_while_quiet, unlike_the_reference,
+        ColdKind, KindAtRest, KindRuns, PastNeed, RunsCheck, alive_while_quiet, box_made_again,
+        completed_without_filing, each_kind, filed_past_fresh, most_past_need, moved_work_away,
+        not_the_bodies_needed, run_lost, solve_runs_unlike_said, spent_while_quiet,
+        unlike_the_reference,
     };
+    use crate::logged::RunCounts;
+    use crate::slow::Slow;
     use crate::snapshot_function::driver::Counts;
     use crate::snapshot_function::family::{Rule, SnapshotNo};
     use crate::snapshot_function::judge::{Check, Fault, QuietWork};
+    use crate::snapshot_function::moves::{Move, Step};
     use crate::toy::{Cell, Shape};
 
     /// Asserts that `found` is `expected`, a fault of `rule`.
@@ -941,6 +1117,7 @@ mod tests {
             kind,
             started,
             completed,
+            failed_outside: 0,
             alive,
             dropped: started - completed - alive,
         }
@@ -987,12 +1164,25 @@ mod tests {
             on_the_session_s_store: 3,
             on_an_empty_store: 2,
         };
-        assert_breaks(Rule::R1, filed_past_fresh(Cell::ID, 3, 2), expected);
+        assert_breaks(Rule::R1, filed_past_fresh(Cell::ID, 3, 2, false), expected);
         assert_eq!(
-            filed_past_fresh(Shape::ID, 3, 2),
+            filed_past_fresh(Shape::ID, 3, 2, false),
             None,
             "shapes are left out"
         );
+    }
+
+    #[test]
+    fn after_a_trim_r1_faults_a_cell_filed_past_fresh_but_not_one_trimmed_away() {
+        let expected = Fault::FiledPastFresh {
+            kind: Cell::ID,
+            on_the_session_s_store: 3,
+            on_an_empty_store: 2,
+        };
+        assert_breaks(Rule::R1, filed_past_fresh(Cell::ID, 3, 2, true), expected);
+        assert_eq!(filed_past_fresh(Cell::ID, 1, 3, true), None);
+        let untrimmed = filed_past_fresh(Cell::ID, 1, 3, false);
+        assert!(untrimmed.is_some(), "with no trim, fewer is still a fault");
     }
 
     #[test]
@@ -1009,6 +1199,16 @@ mod tests {
         };
         assert_breaks(Rule::R2, completed_without_filing(at_rest, false), expected);
         assert_eq!(completed_without_filing(at_rest, true), None);
+    }
+
+    /// A trim and an armed fault are causes: a session with one is not
+    /// judged by R3 or R4, since a body a later step needed again may run
+    /// legitimately.
+    #[test]
+    fn a_trim_and_a_fault_are_causes_and_a_turn_is_not() {
+        assert!(moved_work_away(Step::Move(Move::Trim)));
+        assert!(moved_work_away(Step::Move(Move::Fault)));
+        assert!(!moved_work_away(Step::Move(Move::Turn)));
     }
 
     #[test]
@@ -1074,6 +1274,7 @@ mod tests {
         spent.work.lookups = 2;
         let expected = Fault::WorkWhileQuiet(QuietWork::Spent {
             started: 0,
+            displayed: 0,
             sections: 1,
             resolved: 0,
             lookups: 2,
@@ -1082,6 +1283,229 @@ mod tests {
         let mut touched = Counts::default();
         touched.work.touched = 4;
         assert_eq!(spent_while_quiet(&touched), None, "entries touched pass");
+    }
+
+    /// Two cell bodies started, each completed and filed; the log also saw
+    /// two display runs of cell pass, one run to its end and one that gave
+    /// up: with the core's display counter taken out, the log is clean for
+    /// R2, R3 and R4. The same numbers with the display run that ran to its
+    /// end not reported read as a completion that filed nothing, and break
+    /// R2.
+    #[test]
+    fn display_runs_taken_out_of_the_log_leave_it_clean_and_one_not_reported_breaks_r2() {
+        let logged = RunCounts {
+            polled: 4,
+            completed: 3,
+            failed_outside: 0,
+            dropped: 1,
+        };
+        let displays = DisplayRuns {
+            started: 2,
+            ran_to_end: 1,
+        };
+        let at_rest = |runs| KindAtRest {
+            runs,
+            filed: 2,
+            fresh: 2,
+        };
+        let clean = KindRuns::logged(Cell::ID, 2, logged, displays).expect("the log is clean");
+        assert_eq!(completed_without_filing(at_rest(clean), false), None);
+        assert_eq!(run_lost(clean), None);
+        assert_eq!(not_the_bodies_needed(at_rest(clean), false), None);
+        assert_eq!(alive_while_quiet(clean), None);
+
+        let unreported = KindRuns::logged(Cell::ID, 2, logged, DisplayRuns::default())
+            .expect("no display run is counted past the log");
+        let expected = Fault::CompletedWithoutFiling {
+            kind: Cell::ID,
+            completed: 3,
+            filed: 2,
+        };
+        assert_breaks(
+            Rule::R2,
+            completed_without_filing(at_rest(unreported), false),
+            expected,
+        );
+    }
+
+    /// One cell completion in the log, against two display runs of cell
+    /// the core counted run to their end: the log cannot give the body
+    /// completions, and R2 names both numbers.
+    #[test]
+    fn display_runs_counted_past_the_log_s_completions_break_r2_naming_both_numbers() {
+        let logged = RunCounts {
+            polled: 1,
+            completed: 1,
+            failed_outside: 0,
+            dropped: 0,
+        };
+        let displays = DisplayRuns {
+            started: 2,
+            ran_to_end: 2,
+        };
+        let expected = Fault::CompletionsPastTheLog {
+            kind: Cell::ID,
+            logged: 1,
+            ran_to_end: 2,
+            failed_outside: 0,
+        };
+        let found = KindRuns::logged(Cell::ID, 2, logged, displays);
+        assert_breaks(Rule::R2, found.err(), expected);
+    }
+
+    /// One slow completion in the log, which failed outside the inputs,
+    /// against one display run of slow the core counted run to its end:
+    /// the completion is counted twice, so the log cannot give the
+    /// completions that file, and R2 names all three numbers.
+    #[test]
+    fn a_failure_outside_counted_past_the_completions_left_by_display_runs_breaks_r2() {
+        let logged = RunCounts {
+            polled: 1,
+            completed: 1,
+            failed_outside: 1,
+            dropped: 0,
+        };
+        let displays = DisplayRuns {
+            started: 1,
+            ran_to_end: 1,
+        };
+        let expected = Fault::CompletionsPastTheLog {
+            kind: Slow::ID,
+            logged: 1,
+            ran_to_end: 1,
+            failed_outside: 1,
+        };
+        let found = KindRuns::logged(Slow::ID, 0, logged, displays);
+        assert_breaks(Rule::R2, found.err(), expected);
+    }
+
+    /// A slow body that met a transient fault completed outside the inputs
+    /// and filed nothing (contract 9); a slow run whose section spent the
+    /// fault but whose body was dropped first is no completion, so it takes
+    /// none away from the one that filed; and a completion beside the one
+    /// that failed outside that files nothing still breaks R2.
+    #[test]
+    fn a_slow_body_that_failed_outside_the_inputs_files_nothing_and_a_dropped_one_takes_no_completion_away()
+     {
+        let slow = |started, logged| {
+            KindRuns::logged(Slow::ID, started, logged, DisplayRuns::default())
+                .expect("no display run is counted")
+        };
+        let at_rest = |runs, filed| KindAtRest {
+            runs,
+            filed,
+            fresh: filed,
+        };
+        let failed = RunCounts {
+            polled: 1,
+            completed: 1,
+            failed_outside: 1,
+            dropped: 0,
+        };
+        let failed = completed_without_filing(at_rest(slow(1, failed), 0), false);
+        assert_eq!(failed, None, "a body that failed outside files nothing");
+
+        let abandoned = RunCounts {
+            polled: 2,
+            completed: 1,
+            failed_outside: 0,
+            dropped: 1,
+        };
+        let abandoned = completed_without_filing(at_rest(slow(2, abandoned), 1), false);
+        assert_eq!(abandoned, None, "the dropped run takes nothing away");
+
+        let unfiled = RunCounts {
+            polled: 2,
+            completed: 2,
+            failed_outside: 1,
+            dropped: 0,
+        };
+        let expected = Fault::CompletedWithoutFiling {
+            kind: Slow::ID,
+            completed: 1,
+            filed: 0,
+        };
+        let unfiled = completed_without_filing(at_rest(slow(2, unfiled), 0), false);
+        assert_breaks(Rule::R2, unfiled, expected);
+    }
+
+    /// A value whose failures outside the inputs outnumber its completions,
+    /// which `KindRuns::logged` refuses, panics naming both numbers rather
+    /// than wrapping.
+    #[test]
+    #[should_panic(expected = "of 1 toy.slow completions, 2 failed outside the inputs")]
+    fn more_failures_outside_than_completions_panic_naming_both_numbers() {
+        let runs = KindRuns {
+            failed_outside: 2,
+            ..runs(Slow::ID, 1, 1, 0)
+        };
+        runs.completed_with_an_outcome();
+    }
+
+    /// A rule over each kind judges every kind whose log gives its body
+    /// counts: a fault of another kind is found past a kind whose log
+    /// cannot, and where none is, the rule gives that log's R2 fault in
+    /// place of a verdict, since one kind was not judged.
+    #[test]
+    fn a_rule_over_each_kind_is_not_judged_where_a_log_cannot_give_its_counts_and_no_other_kind_fails()
+     {
+        let past = DisplayRuns {
+            started: 1,
+            ran_to_end: 1,
+        };
+        let logged = |kind, started, displays| {
+            KindRuns::logged(kind, started, RunCounts::default(), displays)
+        };
+        let shape_dropped = |shape_started| {
+            move |kind: KindId| -> Result<Option<Fault>, Fault> {
+                let runs = match kind {
+                    kind if kind == Cell::ID => logged(kind, 0, past)?,
+                    kind => logged(kind, shape_started, DisplayRuns::default())?,
+                };
+                Ok(run_lost(runs))
+            }
+        };
+        let kinds = [Cell::ID, Shape::ID];
+        let expected = Fault::CompletionsPastTheLog {
+            kind: Cell::ID,
+            logged: 0,
+            ran_to_end: 1,
+            failed_outside: 0,
+        };
+        assert_eq!(each_kind(&kinds, shape_dropped(0)), Err(expected));
+
+        let lost = Fault::RunLost {
+            kind: Shape::ID,
+            started: 1,
+            completed: 0,
+            alive: 0,
+            dropped: 1,
+        };
+        assert_eq!(each_kind(&kinds, shape_dropped(1)), Ok(Some(lost)));
+
+        let clean = |kind: KindId| -> Result<Option<Fault>, Fault> {
+            Ok(run_lost(logged(kind, 0, DisplayRuns::default())?))
+        };
+        assert_eq!(each_kind(&kinds, clean), Ok(None));
+    }
+
+    /// The first step after which a kind's log could not give its body
+    /// counts stands for R2 at the rest, whatever later steps' logs give.
+    #[test]
+    fn the_first_log_that_cannot_give_its_counts_stands_whatever_later_logs_give() {
+        let past = |ran_to_end| Fault::CompletionsPastTheLog {
+            kind: Cell::ID,
+            logged: 0,
+            ran_to_end,
+            failed_outside: 0,
+        };
+        let mut check = RunsCheck::default();
+        check.note_the_log(|| None);
+        assert_eq!(check.past_the_log, None);
+        check.note_the_log(|| Some(past(1)));
+        check.note_the_log(|| None);
+        check.note_the_log(|| Some(past(2)));
+        assert_eq!(check.past_the_log, Some(past(1)));
     }
 
     #[test]

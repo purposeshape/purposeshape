@@ -27,10 +27,10 @@ use reify_ir::ConstraintChecker;
 use crate::cfg::CfgSet;
 use crate::compile_builder::pre_pass::{ExpectedPathOrigin, attach_module_path_diag};
 use crate::module_dag::{
-    ModuleDag, ModuleResolver, ModuleSource, entry_module_name, is_std_import_path,
+    ModuleDag, ModuleResolver, ModuleSource, is_std_import_path, module_path_for_entry,
 };
 use crate::module_dir::ModuleDir;
-use crate::{CompiledField, CompiledModule};
+use crate::types::{CompiledField, CompiledModule};
 
 /// One module of a program entry's import tier, compiled.
 #[derive(Debug, Clone)]
@@ -232,7 +232,7 @@ fn duplicate_field_error(name: &str, first: &ModulePath, repeat: &ModulePath) ->
 /// on disk, and only its file stem names the entry module).
 ///
 /// User imports resolve from disk via `resolver`, `std.*` imports from the
-/// embedded stdlib (never `resolver.stdlib_root`); imports whose `#cfg(...)`
+/// embedded stdlib; imports whose `#cfg(...)`
 /// predicates `cfg` does not satisfy are skipped entirely (not resolved, not
 /// compiled, not in any prelude). Each user module, the entry included, is
 /// compiled against builtins plus its own import tier and carries the NS-V2
@@ -264,7 +264,6 @@ fn duplicate_field_error(name: &str, first: &ModulePath, repeat: &ModulePath) ->
 /// compile-time value map is empty, so both paths return `Indeterminate` and no
 /// divergence is observable. The integration test
 /// `compile_program_import_uses_stub` pins this.
-// G-allow: PRD §3.1 canonical program entry; first production consumer is AnalysisContext::from_parsed in reify-lsp (#8778)
 pub fn compile_program(
     entry_path: &Path,
     entry_source: &str,
@@ -272,10 +271,7 @@ pub fn compile_program(
     cfg: &CfgSet,
     checker: &dyn ConstraintChecker,
 ) -> CompiledProgram {
-    let parsed = crate::parse_with_stdlib(
-        entry_source,
-        ModulePath::single(entry_module_name(entry_path)),
-    );
+    let parsed = crate::parse_with_stdlib(entry_source, module_path_for_entry(entry_path));
     compile_program_with_parsed_entry(entry_path, entry_source, &parsed, resolver, cfg, checker)
 }
 
@@ -386,7 +382,7 @@ fn compile_entry(
     cfg: &CfgSet,
     checker: &dyn ConstraintChecker,
 ) -> CompiledProgram {
-    let mut dag = ModuleDag::with_embedded_std(cfg.clone());
+    let mut dag = ModuleDag::for_program(cfg.clone());
 
     // Computed once and shared by the compile loop, the prelude and the
     // returned units, so they cannot drift.
@@ -478,7 +474,7 @@ pub fn followed_imports<'p>(
     parsed: &'p reify_ast::ParsedModule,
     cfg: &CfgSet,
 ) -> Vec<&'p reify_ast::ImportDecl> {
-    followed_direct_imports(parsed, &ModuleDag::with_embedded_std(cfg.clone()))
+    followed_direct_imports(parsed, &ModuleDag::for_program(cfg.clone()))
 }
 
 /// The imports [`compile_program`] would follow under `cfg` that
@@ -495,12 +491,10 @@ pub fn detached_unfollowed_imports<'p>(
 }
 
 /// The resolver a program compile of the entry file `entry_path` takes: user
-/// imports resolve from the entry's directory. Its stdlib root, the dev
-/// fallback under that directory, is never read, because a program compile
-/// resolves `std.*` from the embedded stdlib only.
+/// imports resolve from the entry's directory.
 pub fn entry_dir_resolver(entry_path: &Path) -> ModuleResolver {
     let dir = entry_path.parent().unwrap_or_else(|| Path::new("."));
-    ModuleResolver::new(dir, crate::module_dag::dev_stdlib_root(dir))
+    ModuleResolver::new(dir)
 }
 
 /// Append each of `diags` that `reported` does not already hold.
@@ -607,7 +601,7 @@ mod tests {
         compile_program(
             &dir.path().join("main.ri"),
             "module main\nstructure def Rig {\n    param x : Length = 1mm\n}\n",
-            &ModuleResolver::new(dir.path(), dir.path().join("stdlib")),
+            &ModuleResolver::new(dir.path()),
             &CfgSet::default(),
             &crate::compile_builder::auto_type_param_phase::CompileTimeIndeterminateChecker,
         )

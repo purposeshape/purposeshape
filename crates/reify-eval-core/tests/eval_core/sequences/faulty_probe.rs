@@ -72,6 +72,10 @@ impl<F: Fault> Kind for FaultyProbe<F> {
             honest => honest,
         }
     }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
+    }
 }
 
 /// `log` with each flag reported by `F`.

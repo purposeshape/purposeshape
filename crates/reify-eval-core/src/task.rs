@@ -14,7 +14,7 @@ use crate::declared_children::{ChildDeclarations, DeclaredChildren, RunDeclarers
 use crate::dependence::Dependence;
 use crate::erased_kind::{Body, ErasedKind};
 use crate::index::{Declared, Index, LastAnswer, LastResult, NodeKey, Place, Reads, StateId};
-use crate::job::Product;
+use crate::job::{Note, Product};
 use crate::key::{Chain, Key};
 use crate::mailbox::{Mailbox, Posted, Reply};
 use crate::outcome::Erased;
@@ -47,6 +47,9 @@ pub(crate) struct Finished {
     /// Whether its body asked what it was given from last time and was
     /// given something (contract 5.7).
     pub used_previous: bool,
+    /// Whether its body asked for last time at all, given something or not
+    /// (contract 5.6, as ruled, esc-10573-3).
+    pub asked_last_time: bool,
     /// Last time's answer at its path, where its run was handed it.
     pub last: Option<LastResult>,
 }
@@ -80,6 +83,10 @@ pub(crate) struct Task {
     cancel: Cancel,
     /// The section the body waits on, if it waits on one.
     section: Option<u64>,
+    /// The partial result the core last took from its run: what its node
+    /// shows while the run lives, no display run taking its place, and
+    /// what a lookup joining the run is shown (contract 9, 10).
+    latest_partial: Option<Arc<Erased>>,
     /// Whether the body is queued to be polled. A ready-queue entry for a
     /// task that is not owed a poll is stale: left by a dropped task whose
     /// successor has the same key.
@@ -125,6 +132,7 @@ impl Task {
             mailbox,
             cancel,
             section: None,
+            latest_partial: None,
             owed_poll: false,
             transcript,
             body,
@@ -204,6 +212,29 @@ impl Task {
         self.body
             .as_mut()
             .poll(&mut Context::from_waker(Waker::noop()))
+    }
+
+    /// The notes of progress the body made since this was last asked, in
+    /// order.
+    pub fn take_progress(&self) -> Vec<Note> {
+        self.mailbox.take_progress()
+    }
+
+    /// The partial result the body last published since this was last
+    /// asked, if any.
+    pub fn take_partial(&self) -> Option<Arc<Erased>> {
+        self.mailbox.take_partial()
+    }
+
+    /// Keeps `partial`, which the core took from its run and found of its
+    /// kind's result's type, as its run's latest.
+    pub fn published(&mut self, partial: Arc<Erased>) {
+        self.latest_partial = Some(partial);
+    }
+
+    /// The partial result the core last took from its run, if any.
+    pub fn latest_partial(&self) -> Option<&Arc<Erased>> {
+        self.latest_partial.as_ref()
     }
 
     /// What the body asked for when it was last suspended.
@@ -303,8 +334,9 @@ impl Task {
 
     /// Discards the finished body, keeping what it was started with, the
     /// chain its reads took it through, the children they declared, the level of the deepest substitution its answer depended
-    /// on, whether its run opened a view, what it read, the state it kept
-    /// and last time's answer at its path, where it was given it.
+    /// on, whether its run opened a view, what it read, the state it kept,
+    /// whether its body asked for last time, and last time's answer at its
+    /// path, where it was given it.
     pub fn finish(self) -> Finished {
         let Self {
             declaration,
@@ -322,6 +354,7 @@ impl Task {
         let opened_view = mailbox.has_opened_view();
         let kept = mailbox.take_kept();
         let used_previous = mailbox.used_previous();
+        let asked_last_time = mailbox.asked_last_time();
         let _ = catch_unwind(AssertUnwindSafe(move || drop((body, mailbox))));
         Finished {
             declaration,
@@ -334,6 +367,7 @@ impl Task {
             run_declarers,
             kept,
             used_previous,
+            asked_last_time,
             last,
         }
     }

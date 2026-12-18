@@ -1419,3 +1419,249 @@ fn brep_serialization_roundtrip() {
         "expected volume ~6000, got {vol}"
     );
 }
+
+// --- make_thicken_asymmetric (task 4194) ---
+
+/// `make_thicken_asymmetric` produces an asymmetric slab solid from a planar
+/// rectangle face, mirroring `zone_slab_shape` but with distinct above/below
+/// setbacks instead of a single centered width.
+///
+/// Rectangle w=0.020 m, h=0.010 m (area = 2.0e-4 m²), above=0.001 m,
+/// below=0.002 m → V = area·(above+below) = 6.0e-7 m³ (exact right-prism
+/// volume for a planar face). bbox z ∈ [-below, +above] within 1e-6.
+#[test]
+fn make_thicken_asymmetric_ffi_contract() {
+    let face = ffi::ffi::make_rectangle_face(0.020, 0.010, 0.0)
+        .expect("make_rectangle_face(0.020, 0.010, 0.0) should succeed");
+
+    let above = 0.001;
+    let below = 0.002;
+    let slab = ffi::ffi::make_thicken_asymmetric(&face, above, below)
+        .expect("make_thicken_asymmetric should succeed for a planar rectangle face");
+
+    let expected_vol = 0.020_f64 * 0.010 * (above + below);
+    let vol = ffi::ffi::query_volume(&slab).expect("query_volume should succeed");
+    let rel_err = (vol - expected_vol).abs() / expected_vol;
+    assert!(
+        rel_err < 0.03,
+        "thicken_asymmetric volume: expected ≈ {expected_vol:.3e}, got {vol:.3e} (rel_err={rel_err:.4})"
+    );
+
+    let bbox = ffi::ffi::query_bbox(&slab).expect("query_bbox should succeed");
+    assert!(
+        (bbox.zmin - (-below)).abs() < 1e-6,
+        "thicken_asymmetric bbox zmin should be ≈ {}, got {}",
+        -below,
+        bbox.zmin
+    );
+    assert!(
+        (bbox.zmax - above).abs() < 1e-6,
+        "thicken_asymmetric bbox zmax should be ≈ {}, got {}",
+        above,
+        bbox.zmax
+    );
+}
+
+/// Degenerate input: above=0 must return Err (not panic).
+#[test]
+fn make_thicken_asymmetric_ffi_zero_above_returns_err() {
+    let face = ffi::ffi::make_rectangle_face(0.020, 0.010, 0.0)
+        .expect("make_rectangle_face should succeed");
+    let result = ffi::ffi::make_thicken_asymmetric(&face, 0.0, 0.002);
+    assert!(
+        result.is_err(),
+        "make_thicken_asymmetric with above=0 should return Err, got Ok"
+    );
+}
+
+/// Degenerate input: negative below must return Err (not panic).
+#[test]
+fn make_thicken_asymmetric_ffi_negative_below_returns_err() {
+    let face = ffi::ffi::make_rectangle_face(0.020, 0.010, 0.0)
+        .expect("make_rectangle_face should succeed");
+    let result = ffi::ffi::make_thicken_asymmetric(&face, 0.001, -0.002);
+    assert!(
+        result.is_err(),
+        "make_thicken_asymmetric with below=-0.002 should return Err, got Ok"
+    );
+}
+
+/// Precondition: a non-planar face is refused by name. The prism construction
+/// is exact only for a planar face; on a cylinder it would extrude the whole
+/// curved face along one normal and return a plausible but wrong solid.
+#[test]
+fn make_thicken_asymmetric_rejects_a_non_planar_face() {
+    let face = ffi::ffi::make_cylindrical_face(0.005, 0.010)
+        .expect("make_cylindrical_face(0.005, 0.010) should succeed");
+    let fault = fault_of(ffi::ffi::make_thicken_asymmetric(&face, 0.001, 0.002));
+    let msg = fault.to_string();
+    assert!(
+        msg.contains("planar"),
+        "a cylindrical face must be refused naming planarity, got: {msg}"
+    );
+}
+
+/// Precondition: a shape with more than one face is refused, rather than
+/// prismed whole along its first face's normal.
+#[test]
+fn make_thicken_asymmetric_rejects_a_multi_face_shape() {
+    let solid = ffi::ffi::make_box(0.010, 0.010, 0.010).expect("make_box should succeed");
+    let fault = fault_of(ffi::ffi::make_thicken_asymmetric(&solid, 0.001, 0.002));
+    let msg = fault.to_string();
+    assert!(
+        msg.contains("one face"),
+        "a six-face box must be refused naming the one-face precondition, got: {msg}"
+    );
+}
+
+/// The slab of `face` measured along its outward normal from its centroid:
+/// `(outward, inward)` extents, for an axis-aligned planar face.
+fn slab_extents_along_outward_normal(
+    face: &ffi::ffi::OcctShape,
+    slab: &ffi::ffi::OcctShape,
+) -> (f64, f64) {
+    let n = ffi::ffi::query_face_normal(face).expect("query_face_normal");
+    let c = ffi::ffi::query_face_centroid(face).expect("query_face_centroid");
+    let b = ffi::ffi::query_bbox(slab).expect("query_bbox");
+    let axes = [
+        (n.x, c.x, b.xmin, b.xmax),
+        (n.y, c.y, b.ymin, b.ymax),
+        (n.z, c.z, b.zmin, b.zmax),
+    ];
+    let (sign, centre, lo, hi) = axes
+        .into_iter()
+        .find(|(component, ..)| component.abs() > 0.5)
+        .expect("an axis-aligned face normal");
+    if sign > 0.0 {
+        (hi - centre, centre - lo)
+    } else {
+        (centre - lo, hi - centre)
+    }
+}
+
+/// `above` lies on the face's outward side whatever its topological
+/// orientation: three of a box's six faces are REVERSED, so their
+/// parametric du×dv points into the box.
+#[test]
+fn make_thicken_asymmetric_puts_above_on_the_outward_side_of_every_box_face() {
+    let (above, below) = (0.001, 0.002);
+    let boxx = ffi::ffi::make_box(0.010, 0.010, 0.010).expect("make_box");
+    let faces = ffi::ffi::get_faces(&boxx).expect("get_faces on box");
+    assert_eq!(ffi::ffi::shape_vec_len(&faces), 6);
+    for i in 0..6 {
+        let face = ffi::ffi::shape_vec_at(&faces, i).expect("box face");
+        let slab = ffi::ffi::make_thicken_asymmetric(&face, above, below).unwrap_or_else(|e| {
+            panic!("box face {i}: make_thicken_asymmetric should succeed: {e}")
+        });
+        let (outward, inward) = slab_extents_along_outward_normal(&face, &slab);
+        assert!(
+            (outward - above).abs() < 1e-6 && (inward - below).abs() < 1e-6,
+            "box face {i}: expected outward {above} / inward {below}, got {outward} / {inward}"
+        );
+        let vol = ffi::ffi::query_volume(&slab).expect("query_volume");
+        let expected = 0.010_f64 * 0.010 * (above + below);
+        assert!(
+            (vol - expected).abs() / expected < 1e-6,
+            "box face {i}: volume expected {expected:.4e}, got {vol:.4e}"
+        );
+    }
+}
+
+/// A degree-1 NURBS patch over the given 2×2 poles (row-major, u outer).
+fn bilinear_nurbs_face(poles: [[f64; 3]; 4]) -> cxx::UniquePtr<ffi::ffi::OcctShape> {
+    let coords: Vec<f64> = poles.iter().flatten().copied().collect();
+    let face = ffi::ffi::make_nurbs_surface(
+        &coords,
+        2,
+        2,
+        &[1.0; 4],
+        &[0.0, 0.0, 1.0, 1.0],
+        &[0.0, 0.0, 1.0, 1.0],
+        1,
+        1,
+    )
+    .expect("make_nurbs_surface should build a bilinear patch");
+    assert_eq!(
+        ffi::ffi::face_surface_kind(&face).expect("face_surface_kind"),
+        "BSplineSurface",
+        "the patch must not be a Geom_Plane, or this test proves nothing about planarity detection"
+    );
+    face
+}
+
+/// A geometrically planar face whose surface is a B-spline, not a
+/// `Geom_Plane`, is accepted: planarity is judged on the geometry.
+#[test]
+fn make_thicken_asymmetric_accepts_a_planar_bspline_face() {
+    let (w, h, above, below) = (0.020, 0.010, 0.001, 0.002);
+    let face = bilinear_nurbs_face([[0.0, 0.0, 0.0], [0.0, h, 0.0], [w, 0.0, 0.0], [w, h, 0.0]]);
+    let slab = ffi::ffi::make_thicken_asymmetric(&face, above, below)
+        .expect("a planar B-spline face should be accepted");
+    assert_eq!(
+        ffi::ffi::body_shape_kind(&slab).expect("body_shape_kind"),
+        ffi::ffi::FfiShapeKind::Solid
+    );
+    let (outward, inward) = slab_extents_along_outward_normal(&face, &slab);
+    assert!(
+        (outward - above).abs() < 1e-6 && (inward - below).abs() < 1e-6,
+        "expected outward {above} / inward {below}, got {outward} / {inward}"
+    );
+    let vol = ffi::ffi::query_volume(&slab).expect("query_volume");
+    let expected = w * h * (above + below);
+    assert!(
+        (vol - expected).abs() / expected < 1e-6,
+        "volume expected {expected:.4e}, got {vol:.4e}"
+    );
+}
+
+/// A planar patch with a collapsed edge has a zero du×dv at its first
+/// parameter corner; the slab still follows the face's real outward normal
+/// (here -Z) rather than a default direction.
+#[test]
+fn make_thicken_asymmetric_follows_the_normal_of_a_patch_with_a_collapsed_corner() {
+    let (w, h, above, below) = (0.020, 0.010, 0.001, 0.002);
+    let face = bilinear_nurbs_face([
+        [0.0, 0.0, 0.0],
+        [0.0, 0.0, 0.0],
+        [w, 0.0, 0.0],
+        [w, -h, 0.0],
+    ]);
+    let n = ffi::ffi::query_face_normal(&face).expect("query_face_normal");
+    assert!(
+        n.z < -0.5,
+        "the patch's outward normal is -Z, got ({}, {}, {})",
+        n.x,
+        n.y,
+        n.z
+    );
+    let slab = ffi::ffi::make_thicken_asymmetric(&face, above, below)
+        .expect("a planar patch with a collapsed edge should be accepted");
+    let b = ffi::ffi::query_bbox(&slab).expect("query_bbox");
+    assert!(
+        (b.zmin - (-above)).abs() < 1e-6 && (b.zmax - below).abs() < 1e-6,
+        "expected z in [{}, {below}], got [{}, {}]",
+        -above,
+        b.zmin,
+        b.zmax
+    );
+}
+
+/// An offset surface of a rectangle is accepted and still yields one Solid.
+#[test]
+fn make_thicken_asymmetric_of_an_offset_surface_is_a_single_solid() {
+    let rect = ffi::ffi::make_rectangle_face(0.020, 0.010, 0.0).expect("make_rectangle_face");
+    let lifted = ffi::ffi::make_offset_surface(&rect, 0.005).expect("make_offset_surface");
+    let slab = ffi::ffi::make_thicken_asymmetric(&lifted, 0.001, 0.002)
+        .expect("an offset rectangle should be accepted");
+    assert_eq!(
+        ffi::ffi::body_shape_kind(&slab).expect("body_shape_kind"),
+        ffi::ffi::FfiShapeKind::Solid
+    );
+    let b = ffi::ffi::query_bbox(&slab).expect("query_bbox");
+    assert!(
+        (b.zmin - 0.003).abs() < 1e-6 && (b.zmax - 0.006).abs() < 1e-6,
+        "expected z in [0.003, 0.006], got [{}, {}]",
+        b.zmin,
+        b.zmax
+    );
+}

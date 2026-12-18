@@ -1,0 +1,93 @@
+//! Why a solve decided no value for an unknown: the closed list of PRD 5.8,
+//! as leaf β builds it. Leaf ε₂ gives these reasons, and leaf η carries each
+//! to the unknown's cell, the summary and the report.
+//!
+//! Two things of 5.8 are not here. The best point, and the verdicts at its
+//! trial, that "no value fits" and "none found" are answered with, are
+//! carried by leaf η with the report. The two reasons a written objective
+//! gives, "objectives conflict" and "objective undetermined", are added by
+//! leaf ζ, as the amendment of 2026-12-15 says.
+
+use reify_eval_core::Hash128;
+use reify_ir::Value;
+
+use crate::cause::Class;
+use crate::constraint_name::{ConstraintName, GuardName, UnknownName};
+use crate::content::content_of;
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Reason {
+    /// Every candidate was turned down: each constraint that turned one
+    /// down; and, where the cause is an inner solve that decided nothing,
+    /// that solve's unknown and its reason.
+    NoValueFits {
+        turned_down: Vec<ConstraintName>,
+        inner: Option<InnerReason>,
+    },
+    /// Two best candidates differ in this unknown.
+    NotUnique { shown: Box<[Value; 2]> },
+    /// The search stopped with nothing: what stopped it, and the
+    /// constraints a solve inside answered "none found" for (the tie).
+    NoneFound {
+        stopped_by: StoppedBy,
+        tie: Vec<ConstraintName>,
+    },
+    /// A guard of the unknown is undefined: the guard, and the class of
+    /// its cause.
+    PresenceUndetermined { guard: GuardName, class: Class },
+}
+
+/// An inner solve that decided nothing, by the unknown it decided nothing
+/// for, below the owner, and its reason.
+#[derive(Debug, Clone, PartialEq)]
+pub struct InnerReason {
+    pub unknown: UnknownName,
+    pub reason: Box<Reason>,
+}
+
+/// What stopped a search that found none (PRD 5.8, 5.10).
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum StoppedBy {
+    /// A setting, by its key, and its value.
+    Setting { key: &'static str, value: u64 },
+    /// The edge of the range setting the search reached, and the side on
+    /// which the unknown has no bound.
+    RangeEdge { edge: Edge, missing_bound: Side },
+    /// No search has candidates for an unknown of this type.
+    NoCandidates,
+}
+
+/// An edge of the range setting.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Edge {
+    Lower,
+    Upper,
+}
+
+/// The side of an unknown on which no constraint bounds it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Side {
+    Below,
+    Above,
+}
+
+impl Reason {
+    pub fn content(&self) -> Hash128 {
+        match self {
+            Reason::NoValueFits { turned_down, inner } => content_of(&(
+                "no-value-fits",
+                turned_down,
+                inner
+                    .as_ref()
+                    .map(|inner| (&inner.unknown, inner.reason.content())),
+            )),
+            Reason::NotUnique { shown } => {
+                content_of(&("not-unique", shown.each_ref().map(Value::content_hash)))
+            }
+            Reason::NoneFound { stopped_by, tie } => content_of(&("none-found", stopped_by, tie)),
+            Reason::PresenceUndetermined { guard, class } => {
+                content_of(&("presence-undetermined", guard, class))
+            }
+        }
+    }
+}

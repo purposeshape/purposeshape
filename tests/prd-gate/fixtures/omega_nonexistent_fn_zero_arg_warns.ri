@@ -1,0 +1,14 @@
+module omega_nonexistent_fn_zero_arg_warns
+
+// Fixture (γ decompose-phase ADVERSARY premise, omega-fallback-deletion PRE-state):
+// The SAME terminal fallback being deleted (expr.rs ladder, else-arm) has a
+// zero-arg branch: a call to a genuinely nonexistent zero-arg function name
+// emits a "cannot infer return type of zero-arg function" WARNING and defaults
+// the type to Real — i.e. the 0-arg boundary of the hole is warn-not-silent
+// (still exit 0). The leaf signal scopes the silent accept to >=1 arg; this
+// fixture pins the 0-arg side of that boundary so the post-state gate flips
+// BOTH arms to rejection, not just the >=1-arg one.
+
+structure def OmegaFallbackZeroArgWarns {
+    let z = zorblify_nonexistent()
+}

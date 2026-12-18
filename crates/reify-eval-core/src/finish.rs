@@ -12,23 +12,26 @@ use crate::hash::Hash128;
 use crate::index::{Entry, Indexes, LastResult, NodeKey, Views};
 use crate::kinds::Kinds;
 use crate::limits::Limits;
-use crate::nonce::Nonces;
+use crate::nonce::{Nonces, Unique};
 use crate::outcome::{Erased, Outcome};
 use crate::path_table::{PathId, PathTable};
 use crate::previous::{self, KeptState};
 use crate::produced::Claim;
 use crate::requests::Requests;
-use crate::store::{Store, StoredResult};
+use crate::store::{Filing, Store, StoredResult};
 use crate::task::Finished;
+use crate::unrepeatable::Origin;
 use crate::waits::Waits;
 
 /// Where a finished body's node is: its path, among the core's paths, in
-/// a state with these limit settings; and how many records of what a
-/// view-opener's trials rested on the store keeps per prefix.
+/// a state with these limit settings, outside every view or not; and how
+/// many records of what a view-opener's trials rested on the store keeps
+/// per prefix.
 pub(crate) struct Place<'a> {
     pub path: PathId,
     pub paths: &'a PathTable,
     pub limits: &'a Limits,
+    pub outside_views: bool,
     pub alternatives: Option<usize>,
 }
 
@@ -39,7 +42,7 @@ pub(crate) struct Place<'a> {
 /// the node's final answer with its content, the children its run
 /// declared with their declarations, the level of the deepest substitution it depended
 /// on, what it read and, where the record of what its trials rested on was
-/// made, what its views read outside them. The content of a value not hashed by value is that of the chain's
+/// made, its members and what its views read outside them. The content of a value not hashed by value is that of the chain's
 /// key, which covers what the run read through its views, and, where the
 /// result was not claimed deterministic, of a nonce `nonces` mints for it;
 /// but a result that is the value last time's answer gave the run,
@@ -53,8 +56,10 @@ pub(crate) struct Place<'a> {
 /// is live (contract 5.6), and a later run's own result is dropped, with
 /// what it holds. The result's claim, recorded beside it and on the
 /// answer, is the body's, but a view-opener whose trials took a result not
-/// claimed deterministic is not deterministic, whatever its body claims
-/// (contract 5.6). Where the result is claimed deterministic and the
+/// claimed deterministic, or one whose run asked for last time, is not
+/// deterministic, whatever its body claims (contract 5.6, as ruled,
+/// esc-10573-3). Whether the run asked for last time is recorded beside
+/// the result and on the answer too. Where the result is claimed deterministic and the
 /// dropped result differs from the one kept, the claim is shown false
 /// (`held_differs`). A result
 /// that depended on a substitution is filed like any other (contract 6):
@@ -80,6 +85,7 @@ pub(crate) fn filed(
         run_declarers,
         kept: kept_state,
         used_previous: _,
+        asked_last_time,
         last,
     } = finished;
     let kind = kinds
@@ -91,7 +97,7 @@ pub(crate) fn filed(
         claim
     };
     let key = chain.key().hash();
-    let (content, kept_state) = content_and_state(
+    let (content, kept_state, nonce) = content_and_state(
         &outcome,
         kept_state,
         last.as_ref(),
@@ -100,23 +106,37 @@ pub(crate) fn filed(
         claim,
         nonces,
     );
+    let value_bytes = match &outcome {
+        Outcome::Value(value) => kind.size(&**value),
+        Outcome::Failure(_) | Outcome::Absent => 0,
+    };
+    let keyed = matches!(&outcome, Outcome::Value(value) if kind.content(&**value).is_none());
+    let filing = Filing {
+        outside_views: place.outside_views,
+        origin: Origin {
+            nonce: nonce && keyed,
+            keyed,
+        },
+    };
     let result = StoredResult {
         kind: declaration.kind(),
         outcome: outcome.clone(),
         content,
         claim,
         kept: kept_state.clone(),
+        value_bytes,
+        asked_last_time,
     };
     let (views, kept) = if !opened_view {
-        (Views::NoneOpened, Some(store.file(chain, result)))
+        (Views::NoneOpened, Some(store.file(chain, result, filing)))
     } else if chain.has_read_through_view() {
         let declared = declaration.content();
         let recorded = recording.finish(place.path, declared, place.limits, place.paths, kinds);
         match recorded {
-            Some((rested_on, outside)) => {
+            Some((rested_on, trials)) => {
                 let alternatives = place.alternatives;
-                let kept = store.file_rested_on(chain, rested_on, result, alternatives);
-                (Views::Opened(Some(outside)), kept)
+                let kept = store.file_rested_on(chain, rested_on, result, alternatives, filing);
+                (Views::Opened(Some(trials)), kept)
             }
             None => (Views::Opened(None), None),
         }
@@ -127,9 +147,15 @@ pub(crate) fn filed(
         .as_ref()
         .filter(|kept| claim == Claim::Deterministic && held_differs(kept, content, kind, key))
         .map(|_| ClaimFailure::OtherContentThanHeld);
-    let (outcome, content, claim, kept_state) = match kept {
-        Some(kept) => (kept.outcome, kept.content, kept.claim, kept.kept),
-        None => (outcome, content, claim, kept_state),
+    let (outcome, content, claim, kept_state, asked_last_time) = match kept {
+        Some(kept) => (
+            kept.outcome,
+            kept.content,
+            kept.claim,
+            kept.kept,
+            kept.asked_last_time,
+        ),
+        None => (outcome, content, claim, kept_state, asked_last_time),
     };
     let entry = Entry {
         declaration: Some(declaration),
@@ -139,6 +165,7 @@ pub(crate) fn filed(
         run_declarers,
         claim: Some(claim),
         kept: kept_state,
+        asked_last_time,
         ..Entry::settled(outcome, content, dependence)
     };
     Filed {
@@ -155,7 +182,8 @@ pub(crate) fn filed(
 /// its content, and no nonce is minted for it; beside it stays the run's
 /// own state where it kept one, else the state it was handed. Any other has
 /// its content as `Content::of_produced` makes it, with a nonce `nonces`
-/// mints where the claim calls for one, and the run's own state.
+/// mints where the claim calls for one, and the run's own state. Last,
+/// whether a nonce was minted for it.
 fn content_and_state(
     outcome: &Outcome<Erased>,
     kept: Option<KeptState>,
@@ -164,22 +192,31 @@ fn content_and_state(
     key: Hash128,
     claim: Claim,
     nonces: &mut Nonces,
-) -> (Content, Option<KeptState>) {
+) -> (Content, Option<KeptState>, bool) {
     match last {
-        Some(last) if previous::returned_again(outcome, &last.given.outcome) => {
-            (last.content, kept.or_else(|| last.given.state.clone()))
-        }
-        _ => (
-            Content::of_produced(outcome, kind, key, nonces.unique(claim)),
-            kept,
+        Some(last) if previous::returned_again(outcome, &last.given.outcome) => (
+            last.content,
+            kept.or_else(|| last.given.state.clone()),
+            false,
         ),
+        _ => {
+            let unique = nonces.unique(claim);
+            let minted = matches!(unique, Unique::ToRun(_));
+            (
+                Content::of_produced(outcome, kind, key, unique),
+                kept,
+                minted,
+            )
+        }
     }
 }
 
 /// The claim a finished run stands by (contract 5.6, 5.7): its body's
 /// `claim`, except that a body that used `previous` returns a result that
 /// is not deterministic, whatever it claims. One that was given nothing
-/// ran cold, and keeps its body's claim.
+/// ran cold, and keeps its body's claim even where it asked for last time;
+/// a view-opener whose trials took its result does not (`filed`, as
+/// ruled, esc-10573-3).
 pub(crate) fn stood_by(claim: Claim, used_previous: bool) -> Claim {
     if used_previous {
         Claim::NotDeterministic
@@ -245,10 +282,12 @@ pub(crate) fn answered(
     }
 }
 
-/// Who the final answer now counting as answered at `key` concerns: no
-/// request wants it and nothing awaits it from then on; each node of
-/// `waiting` that waited on it stops waiting. It files nothing, so it
-/// touches no other entry.
+/// Who the final answer now counting as answered at `key` concerns: the
+/// live requests that wanted it and those owed it, told it pending there
+/// and still demanding it (contract 9, as ruled, esc-10574-4), are told it;
+/// no request wants it or is owed it, and nothing awaits it, from then on;
+/// each node of `waiting` that waited on it stops waiting. It files
+/// nothing, so it touches no other entry.
 pub(crate) fn released(
     key: NodeKey,
     waits: &mut Waits,
@@ -265,8 +304,10 @@ pub(crate) fn released(
             resume.push(waiter);
         }
     }
+    let mut tell = requests.settle(&key);
+    tell.extend(requests.owed_final(&key));
     Answered {
-        tell: requests.settle(&key),
+        tell,
         resolve,
         follow,
         resume,
@@ -284,7 +325,12 @@ pub(crate) struct FailedOutside {
 
 /// Ends the node at `key` with a failure outside the inputs (contract 9):
 /// nothing is indexed, no request wants it from then on, and it and each
-/// node waiting on it stop waiting on anything (point 13).
+/// node waiting on it stop waiting on anything (point 13). Each request
+/// that wanted it is to be told it pending, but for one already owed its
+/// final answer, which is never told pending there again; each told that
+/// still demands it is owed its final answer from then on, though the core
+/// works for none of them on that account (contract 9, as ruled,
+/// esc-10574-4).
 pub(crate) fn failed_outside(
     key: NodeKey,
     waits: &mut Waits,
@@ -295,8 +341,10 @@ pub(crate) fn failed_outside(
     for waiter in &dropped {
         waits.forget(*waiter);
     }
-    FailedOutside {
-        tell: requests.settle(&key),
-        dropped,
+    let mut tell = requests.settle(&key);
+    tell.retain(|request| !requests.is_owed_final(*request, key));
+    for request in &tell {
+        requests.note_told_pending(*request, key);
     }
+    FailedOutside { tell, dropped }
 }

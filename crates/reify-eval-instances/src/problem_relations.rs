@@ -1,0 +1,291 @@
+//! Builds the relation a problem carries ([`crate::affect`]) for the
+//! arguments and braces its instance was given, from what the second output
+//! records per definition (`TableAffects`, PRD solve-on-the-core 5.3): the
+//! definition table's for the instance's own members and the instances it
+//! writes or makes, and the braces table's for the constraints and
+//! objectives its declarer wrote in its braces.
+//!
+//! It reads only what `problem_of` already has: the member tables, the
+//! arguments and the braces, never a cell or a child (scenario S1).
+//!
+//! A source of a table is named as the problem names it: a member that the
+//! problem lists as an unknown, or a constructor's or an argument's `auto`
+//! at its site, is that unknown; a parameter its declarer gives, or a name
+//! of its braces' writer, is an input; a parameter given under a guard is
+//! both. Any other source is fixed for this instance: a parameter that
+//! keeps its default, at a root or where no argument is written.
+//!
+//! The second output's relation keeps what a parameter's default reads
+//! where the parameter is given an argument, so a given parameter's default
+//! can make an unknown count that its argument does not read. That errs
+//! toward counting, as the pass does wherever it cannot tell (PRD 5.3).
+
+use reify_core::PathStep;
+use reify_eval_core::Step;
+use reify_eval_source::{
+    ArgumentReads, MemberTable, ObjectiveAffects, Reach as SourceReach, Reached as SourceReached,
+    Source, TableAffects, WrittenValue,
+};
+
+use crate::affect::{
+    Affectors, ArgumentRead, ArgumentRelation, BelowReach, Input, InputAffects, ObjectiveRelation,
+    ProblemRelation, Reach, Reached, TermRelation, UnknownAffects, UnknownsBelow,
+};
+use crate::constraint_name::{ConstraintName, UnknownName};
+use crate::given_arguments::GivenArguments;
+use crate::problem::{Problem, UnknownAt};
+use crate::step_map;
+use crate::written_braces::WrittenBraces;
+
+mod groups;
+
+/// The relation of `problem`, listed for an instance whose definition's
+/// table is `table`, given `arguments` and `braces`.
+pub(crate) fn relation_of(
+    problem: &Problem,
+    table: &MemberTable,
+    arguments: Option<GivenArguments<'_>>,
+    braces: Option<&WrittenBraces>,
+) -> ProblemRelation {
+    let own = &*table.reads().affects;
+    let braced = braces.map(|braces| &*braces.table.reads().affects);
+    let names = Names::of(problem, arguments, braced);
+    let reach = |source: &Source| names.reach(own.of(source), braced.and_then(|b| b.of(source)));
+    let unknowns: Vec<UnknownAffects> = names
+        .unknowns
+        .iter()
+        .map(|(source, unknown)| UnknownAffects {
+            unknown: unknown.clone(),
+            reach: reach(source),
+        })
+        .collect();
+    let inputs = names
+        .inputs
+        .iter()
+        .map(|(source, input)| InputAffects {
+            input: input.clone(),
+            reach: reach(source),
+        })
+        .collect();
+    let objectives: Vec<ObjectiveRelation> = own
+        .objectives
+        .iter()
+        .chain(braced.into_iter().flat_map(|braced| &braced.objectives))
+        .map(|objective| names.objective(objective))
+        .collect();
+    let groups = groups::of(&groups::Listed {
+        problem,
+        sources: &names.unknowns,
+        unknowns: &unknowns,
+        objectives: &objectives,
+        table,
+        own,
+        braced,
+    });
+    let arguments = own
+        .arguments
+        .iter()
+        .map(|read| names.argument(read))
+        .collect();
+    ProblemRelation {
+        unknowns,
+        inputs,
+        objectives,
+        groups,
+        arguments,
+    }
+}
+
+/// The problem's names for the sources of its tables.
+struct Names {
+    /// Each unknown the problem lists, as a source of its tables.
+    unknowns: Vec<(Source, UnknownName)>,
+    /// Each input the instance is given, as a source of its tables.
+    inputs: Vec<(Source, Input)>,
+}
+
+impl Names {
+    fn of(
+        problem: &Problem,
+        arguments: Option<GivenArguments<'_>>,
+        braced: Option<&TableAffects>,
+    ) -> Self {
+        let unknowns = problem
+            .unknowns
+            .iter()
+            .map(|unknown| {
+                let source = match &unknown.at {
+                    UnknownAt::Member(step) => Source::Member(
+                        step_map::member_name(step).expect("a named unknown is a member"),
+                    ),
+                    UnknownAt::Argument(site) => Source::Auto(site.clone()),
+                };
+                (source, unknown.name())
+            })
+            .collect();
+        let parameters = arguments
+            .map(GivenArguments::parameters)
+            .unwrap_or_default()
+            .into_iter()
+            .map(|parameter| {
+                (
+                    Source::Member(parameter.clone()),
+                    Input::Parameter(parameter),
+                )
+            });
+        let writer = braced
+            .into_iter()
+            .flat_map(|braced| &braced.sources)
+            .filter_map(|held| match &held.source {
+                Source::Writer(name) => Some((held.source.clone(), Input::Writer(name.clone()))),
+                Source::Member(_) | Source::Auto(_) => None,
+            });
+        Self {
+            unknowns,
+            inputs: parameters.chain(writer).collect(),
+        }
+    }
+
+    /// The unknowns and inputs among `sources`, the unknowns in the
+    /// problem's order and the inputs in the instance's.
+    fn affectors(&self, sources: &[Source]) -> Affectors {
+        Affectors {
+            unknowns: self
+                .unknowns
+                .iter()
+                .filter(|(source, _)| sources.contains(source))
+                .map(|(_, unknown)| unknown.clone())
+                .collect(),
+            inputs: self
+                .inputs
+                .iter()
+                .filter(|(source, _)| sources.contains(source))
+                .map(|(_, input)| input.clone())
+                .collect(),
+        }
+    }
+
+    /// What a source reaches, from the definition table's `own` and the
+    /// braces table's `braced`, named below the problem's instance.
+    fn reach(&self, own: Option<&SourceReach>, braced: Option<&SourceReach>) -> Reach {
+        let mut constraints: Vec<ConstraintName> = Vec::new();
+        let mut below = Vec::new();
+        if let Some(own) = own {
+            constraints.extend(
+                own.constraints
+                    .iter()
+                    .map(|&k| ConstraintName::below_owner(vec![step_map::constraint(k)])),
+            );
+        }
+        if let Some(braced) = braced {
+            constraints.extend(
+                braced
+                    .constraints
+                    .iter()
+                    .map(|&k| ConstraintName::below_owner(vec![step_map::braces_constraint(k)])),
+            );
+        }
+        for reached in own.into_iter().chain(braced).flat_map(|reach| &reach.below) {
+            let inputs = match &reached.reached {
+                SourceReached::Whole => Reached::Whole,
+                SourceReached::Inputs(inputs) => {
+                    let at = core_steps(&reached.steps);
+                    let below_at = |step: Step| {
+                        ConstraintName::below_owner(at.iter().cloned().chain([step]).collect())
+                    };
+                    constraints.extend(
+                        inputs
+                            .constraints
+                            .iter()
+                            .map(|&k| below_at(step_map::constraint(k))),
+                    );
+                    constraints.extend(
+                        inputs
+                            .braces_constraints
+                            .iter()
+                            .map(|&k| below_at(step_map::braces_constraint(k))),
+                    );
+                    Reached::Inputs(inputs.inputs.iter().cloned().collect())
+                }
+            };
+            below.push(BelowReach {
+                steps: reached.steps.clone(),
+                reached: inputs,
+            });
+        }
+        Reach { constraints, below }
+    }
+
+    fn objective(&self, objective: &ObjectiveAffects) -> ObjectiveRelation {
+        ObjectiveRelation {
+            terms: objective
+                .terms
+                .iter()
+                .map(|term| TermRelation {
+                    affected_by: self.affectors(&term.sources),
+                })
+                .collect(),
+            reads_directly: self.affectors(&objective.reads_directly),
+        }
+    }
+
+    fn argument(&self, reads: &ArgumentReads) -> ArgumentRelation {
+        ArgumentRelation {
+            read: match &reads.read {
+                WrittenValue::Argument { steps, parameter } => ArgumentRead::Argument {
+                    steps: steps.clone(),
+                    parameter: parameter.clone(),
+                },
+                WrittenValue::Writer { steps, name } => ArgumentRead::Writer {
+                    steps: steps.clone(),
+                    name: name.clone(),
+                },
+            },
+            own: self
+                .unknowns
+                .iter()
+                .filter(|(source, _)| reads.own.contains(source))
+                .map(|(_, unknown)| unknown.clone())
+                .collect(),
+            below: reads
+                .below
+                .iter()
+                .map(|read| {
+                    let at = core_steps(&read.steps);
+                    UnknownsBelow {
+                        steps: read.steps.clone(),
+                        unknowns: read
+                            .unknowns
+                            .iter()
+                            .filter_map(|source| {
+                                let step = match source {
+                                    Source::Member(name) => step_map::member(name),
+                                    Source::Auto(site) => step_map::auto(site),
+                                    Source::Writer(_) => return None,
+                                };
+                                Some(UnknownName::below_owner(
+                                    at.iter().cloned().chain([step]).collect(),
+                                ))
+                            })
+                            .collect(),
+                        through: read.through.clone(),
+                    }
+                })
+                .collect(),
+        }
+    }
+}
+
+/// The core steps of an instance below that the second output names by
+/// typed steps.
+///
+/// # Panics
+///
+/// On a typed step no kind of this crate declares a child at: the second
+/// output names an instance below by a member, an element, a connector or a
+/// made site, each of which one is.
+fn core_steps(steps: &[PathStep]) -> Vec<Step> {
+    step_map::core_steps(steps).unwrap_or_else(|step| {
+        panic!("the second output names an instance below by steps the instance declares: {step:?}")
+    })
+}

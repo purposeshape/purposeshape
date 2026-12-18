@@ -22,7 +22,15 @@
 //! result again, with cells reading them, drawn by `warm_draws`, and
 //! solves met inside no trial started from last time's solution, edited
 //! and edited back so that the earlier result is found again beside one a
-//! warm run filed, drawn by `warm_solve_draws`) in
+//! warm run filed, drawn by `warm_solve_draws`, and slow nodes, which
+//! report progress, publish a partial result and do their last step on the
+//! toy kernel, with cells and other slow nodes reading them, drawn by
+//! `slow_draws`, and at times as the child the toggled child's call
+//! declares, which a display run of the call answers from what it shows,
+//! and Fault events arming the session core's kernel to fail the next slow
+//! runs outside the inputs, after drawn events and before the first
+//! request on an edited snapshot, so that a run or a re-check of what that
+//! request inherits meets the failure) in
 //! designs that may hold rings of waits and limit settings, with
 //! evaluations that may be given a paths budget, and requests left live on
 //! a snapshot an edit is then evaluated on, so that the new snapshot
@@ -43,12 +51,25 @@
 //! answer told from its snapshot's index and agrees), the order check and
 //! the budget check, and the edited-snapshot comparison, run on every
 //! probe's first answer on each snapshot (`edited_trials`, catalogue C14),
-//! and together reach every shape the census names, so
-//! the run is not vacuous.
+//! comparing final answers only: an intermediate answer is recorded, never
+//! compared, and must come before the request's final or pending answer at
+//! its path (contract 9); a pending answer is recorded, never compared, its
+//! last final result, where some, a final told at its path before or what
+//! the reference answers there on a snapshot made so far; a request told
+//! pending at a path is told the final there once, compared as any final,
+//! and nothing else after the pending, no intermediate answer included,
+//! and is told it within the host call in which another request on its
+//! snapshot is told it (contract 9, as ruled, esc-10574-4); and the reads
+//! check after the last event (leaf υ:
+//! `Core::reads` at each answer check 1 compares equals the reference's
+//! record of what its node read, where it ran no trial, and starts with it
+//! where it did, and `Core::readers` is the inverse of `Core::reads`), and
+//! together reach every shape the census names, so the run is not vacuous.
 //! REIFY_EVAL_CORE_SEQUENCES=N widens the run to seeds 1..=N outside the
 //! gate (PRD 5.5), and the widened run reports, on one line, its seeds, how
 //! many sequences ran and how many host events they held, the counts the
-//! amendment log records of a wide run (PRD 12.2).
+//! amendment log records of a wide run (PRD 12.2), and on another how often
+//! it reached each shape of freshness the census names (leaf σ).
 
 use std::env::{self, VarError};
 use std::ops::RangeInclusive;
@@ -57,7 +78,7 @@ use super::case::Case;
 use super::generator::{GATE_SEEDS, gate_case};
 use super::mismatch::Mismatch;
 use super::print::{Expectation, print_test};
-use super::reach::Reach;
+use super::reach::{Reach, Shape};
 use super::reduce::{candidates, size};
 use super::session::{check, toy_core};
 use super::shrink::shrink;
@@ -78,6 +99,20 @@ fn widened() -> Option<RangeInclusive<u64>> {
         Err(unreadable) => panic!("{WIDEN} cannot be read: {unreadable}"),
     }
 }
+
+/// The shapes of freshness the census names (leaf σ), which a wide run
+/// reports how often it reached.
+const FRESHNESS: [Shape; 9] = [
+    Shape::ReaderShownBeforeFinal,
+    Shape::ProgressForUndemandedPath,
+    Shape::ShownOnEditedSnapshot,
+    Shape::PendingTold,
+    Shape::PendingLastToldBefore,
+    Shape::FinalAfterPending,
+    Shape::PendingOnEditedSnapshot,
+    Shape::FinalOnLaterSnapshotAfterPending,
+    Shape::DisplayRunAnsweredChild,
+];
 
 /// `case`, failing with `mismatch`, shrunk while the honest core fails it
 /// the same way and printed as a named regression to paste in and fix.
@@ -109,6 +144,11 @@ fn random_sequences_with_edits_over_every_toy_kind_satisfy_g0() {
     }
     if let Some(seeds) = widened {
         println!("G0 wide run: seeds {seeds:?}, {sequences} sequences, {host_events} host events");
+        let reached: Vec<String> = FRESHNESS
+            .iter()
+            .map(|shape| format!("{shape:?} {}", reach.count(*shape)))
+            .collect();
+        println!("G0 wide run, freshness reached: {}", reached.join(", "));
     }
     assert_eq!(
         reach.missing(),

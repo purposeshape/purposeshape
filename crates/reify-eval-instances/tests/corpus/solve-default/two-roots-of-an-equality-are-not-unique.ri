@@ -1,0 +1,4 @@
+structure def Unit        { param side : Real = auto   constraint side * side == 1 }
+structure def UnitBounded { param side : Real = auto   constraint side * side == 1   constraint side >= -5   constraint side <= 10 }
+structure def Steps       { param n : Int = auto   param x : Length = auto
+                            constraint n >= 1   constraint n <= 4   constraint x == n * 1mm }

@@ -44,4 +44,9 @@ impl Kind for ConstraintKind {
     fn content(out: &Verdict) -> Option<Hash128> {
         Some(out.content())
     }
+
+    fn size(out: &Verdict) -> u64 {
+        let bytes = std::mem::size_of_val(out) + std::mem::size_of_val(out.about.as_slice());
+        u64::try_from(bytes).unwrap_or(u64::MAX)
+    }
 }

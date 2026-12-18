@@ -37,17 +37,17 @@ use crate::meshable_region::{FEATURE_EDGE_CLASSIFY_ANGLES, build_meshable_region
 /// # Realized-volume-mesh store (realization-read task γ)
 ///
 /// `volume_mesh_store` is an interior-mutable handle→[`VolumeMesh`] map. The
-/// realization-read accessor [`GeometryKernel::volume_mesh`] is
+/// realization-read accessor [`VolumeMeshing::volume_mesh`](reify_ir::VolumeMeshing::volume_mesh) is
 /// handle-addressable, but gmsh is otherwise stateless (it produces meshes via
 /// the free [`Self::mesh_to_volume`] and every other trait method errors). The
 /// store gives `volume_mesh(handle)` something to read back. The `Mutex`
 /// preserves the trait's `&self` receiver (no `&mut self` churn at call sites)
 /// and mirrors gmsh's existing `GMSH_LOCK` interior-mutability pattern.
 ///
-/// **Population:** γ delivers retrieval ([`GeometryKernel::volume_mesh`]) plus
+/// **Population:** γ delivers retrieval ([`VolumeMeshing::volume_mesh`](reify_ir::VolumeMeshing::volume_mesh)) plus
 /// the [`Self::store_volume_mesh`] population entry point; the production
 /// realize-time VolumeMesh call edge in `reify-eval` (introduced by #4743)
-/// fills the map through the `GeometryKernel::store_volume_mesh` trait method.
+/// fills the map through the `VolumeMeshing::store_volume_mesh` trait method.
 ///
 /// `Send + Sync`: `Mutex<VolumeMeshStore>` is `Send + Sync` because
 /// `VolumeMesh` (plain `Vec`/enum fields) is `Send`. The gmsh *library* state
@@ -358,7 +358,7 @@ impl GmshKernel {
     }
 
     /// Store a realized [`VolumeMesh`] and return a fresh handle that
-    /// [`GeometryKernel::volume_mesh`] can later read it back through.
+    /// [`VolumeMeshing::volume_mesh`](reify_ir::VolumeMeshing::volume_mesh) can later read it back through.
     ///
     /// This is the population half of the realization-read VolumeMesh
     /// projection arm (task γ). The receiver is `&self` (interior mutability
@@ -367,7 +367,7 @@ impl GmshKernel {
     ///
     /// **Production caller:** the realize-time VolumeMesh call edge in
     /// `reify-eval`'s `engine_build.rs` (introduced by #4743) reaches this
-    /// through the `GeometryKernel::store_volume_mesh` trait method below.
+    /// through the `VolumeMeshing::store_volume_mesh` trait method below.
     /// γ provides this entry point and the matching retrieval accessor.
     pub fn store_volume_mesh(&self, vm: VolumeMesh) -> GeometryHandleId {
         // Poison recovery mirrors `mesh_to_volume`'s GMSH_LOCK handling: a
@@ -417,6 +417,19 @@ impl GeometryKernel for GmshKernel {
         Err(GeometryError::OperationFailed(TRAIT_DISPATCH_MSG.into()))
     }
 
+    /// Drop every stored volume mesh, keeping `next_id` so an id is never
+    /// reused.
+    fn reset(&mut self) {
+        // Poison recovery mirrors `store_volume_mesh`. Exhaustive (no `..`):
+        // a new field is a compile error here until it is classified as
+        // cleared or kept.
+        let Self { volume_mesh_store } = self;
+        let VolumeMeshStore { next_id: _, meshes } = volume_mesh_store
+            .get_mut()
+            .unwrap_or_else(|e| e.into_inner());
+        meshes.clear();
+    }
+
     fn query(&self, _query: &GeometryQuery) -> Result<Value, QueryError> {
         Err(QueryError::QueryFailed(TRAIT_DISPATCH_MSG.into()))
     }
@@ -434,41 +447,24 @@ impl GeometryKernel for GmshKernel {
         Err(TessError::TessellationFailed(TRAIT_DISPATCH_MSG.into()))
     }
 
-    fn volume_mesh(&self, handle: GeometryHandleId) -> Result<VolumeMesh, QueryError> {
-        <Self as reify_ir::VolumeMeshing>::volume_mesh(self, handle)
-    }
-
-    fn mesh_surface_to_volume(
-        &self,
-        surface: &Mesh,
-        element_order: ElementOrderTag,
-    ) -> Result<VolumeMesh, GeometryError> {
-        <Self as reify_ir::VolumeMeshing>::mesh_surface_to_volume(self, surface, element_order)
-    }
-
-    fn store_volume_mesh(&self, vm: VolumeMesh) -> Result<GeometryHandleId, GeometryError> {
-        <Self as reify_ir::VolumeMeshing>::store_volume_mesh(self, vm)
-    }
-
-    fn mesh_surface_to_volume_attributed(
-        &self,
-        surface: &Mesh,
-        element_order: ElementOrderTag,
-        face_anchors: &[(GeometryHandleId, [f64; 3])],
-        match_tolerance: f64,
-    ) -> Result<VolumeMesh, GeometryError> {
-        <Self as reify_ir::VolumeMeshing>::mesh_surface_to_volume_attributed(
-            self,
-            surface,
-            element_order,
-            face_anchors,
-            match_tolerance,
-        )
-    }
-
     fn volume_meshing(&self) -> Option<&dyn reify_ir::VolumeMeshing> {
         Some(self)
     }
+
+    reify_ir::no_kernel_capabilities!(
+        topology_extraction,
+        multi_body,
+        op_history,
+        mesh_ingest,
+        voxelization,
+        shape_release,
+        voxel_surfacing,
+        brep_probe,
+        batch_query,
+        optioned_export,
+        topology_tessellation,
+        attribute_hook,
+    );
 }
 
 impl reify_ir::VolumeMeshing for GmshKernel {
@@ -725,13 +721,13 @@ mod tests {
     ///
     /// # Classification (both leaves → `Persist`)
     ///
-    /// `GmshKernel` has no `WarmStartable` impl anywhere in this crate —
-    /// there is no warm-state/restore swap to clear or rebuild against. The
-    /// store simply lives for the kernel's lifetime: `store_volume_mesh`
-    /// appends, `volume_mesh` reads back. This mirrors manifold μ2 verbatim
-    /// (append-only, no invalidation path → every field `Persist`) and
-    /// deliberately diverges from occt, which clears its extracted_* caches
-    /// on warm restore.
+    /// `Persist` is about a warm restore: `GmshKernel` has no `WarmStartable`
+    /// impl anywhere in this crate, so there is no warm-state/restore swap to
+    /// clear or rebuild against. `store_volume_mesh` appends, `volume_mesh`
+    /// reads back, and a whole-file reload is a different path: `reset`
+    /// clears `meshes` and keeps `next_id`. This mirrors manifold μ2 (no warm
+    /// restore → every field `Persist`) and deliberately diverges from occt,
+    /// which clears its extracted_* caches on warm restore.
     fn gmsh_state_inventory(k: &GmshKernel) -> [(&'static str, StateDisposition); 2] {
         let GmshKernel { volume_mesh_store } = k;
         let store = volume_mesh_store.lock().unwrap_or_else(|e| e.into_inner());
@@ -759,8 +755,8 @@ mod tests {
     ///     the leaf count);
     /// (b) every field's disposition is `StateDisposition::Persist` — gmsh
     ///     has no `WarmStartable` impl / no warm-state swap, so nothing is
-    ///     ever cleared or rebuilt (mirrors manifold's append-only
-    ///     reasoning).
+    ///     cleared or rebuilt across one (`reset`, a whole-file reload, is a
+    ///     different path; mirrors manifold's reasoning).
     ///
     /// Fails to compile until step-2 adds `StateDisposition`, `entry`, and
     /// `gmsh_state_inventory`.

@@ -53,6 +53,9 @@
 #      too. The gate-resident allowlist lives in THIS FILE, deliberately not
 #      in the config, so an override cannot be self-classified in the same edit
 #      that adds it.
+#      K-walks (task 12055): every gate* module of a top-level eval_core module
+#      that carries a #[test], read from the source tree, is covered by a
+#      gate-resident filter, so a file split cannot drop a gate walk silently.
 #   L (heavy reachability) and K's gate-resident reachability:
 #      tests/infra/test_verify_role_policy.py (task 9103), which reads every
 #      role's default profile, walls and heavy partition from
@@ -918,7 +921,10 @@ rm -rf "$_J_FIX"
 GATE_RESIDENT_FILTERS=(
     'package(reify-eval) & binary(representation_within_assertion)'
     'package(reify-eval-core) & binary(eval_core) & test(/^sequences::reduce::tests::every_candidate_of_gate_shard_/)'
-    'package(reify-eval-core) & binary(eval_core) & test(/^snapshot_function::gate::/)'
+    'package(reify-eval-core) & binary(eval_core) & test(/^snapshot_function::gate/)'
+    'package(reify-eval-core) & binary(eval_core) & test(/^trial_truth::gate/)'
+    'package(reify-eval-core) & binary(eval_core) & test(/^store_validity::gate/)'
+    'package(reify-eval-core) & binary(eval_core) & test(/^released_once::gate/)'
 )
 # Reachability of this tier under the walls of the roles that run it (DA6's rule)
 # is checked in tests/infra/test_verify_role_policy.py (task 9103).
@@ -966,39 +972,100 @@ _gate_resident_priority_ok() {
     _check_priority_range gate-resident "${1:-}" && [ "$1" -gt 0 ]
 }
 
-# _test_clause_resolves <filter> — true iff the filter's `test(/^<path>/)`
-# clause names real code, so nextest is not silently matching zero tests. Each
-# module segment of <path> must be declared in the file the previous segment
-# resolved to: `mod <seg>;` (then <seg>.rs or <seg>/mod.rs) or an inline
-# `mod <seg> {`. The file the last module lands in must DEFINE a test whose name
-# starts with the final segment, as a `fn` or a macro arm (`<n> => <name>`, the
-# shape of reduce.rs's gate_shards!). A module-only path (`test(/^a::b::/)`)
-# must land in a file that carries at least one `#[test]`. A filter without a
-# test() clause passes; one whose clause is not a plain `::` path fails closed.
-# Not proved: that the definition sits inside the inline module's braces.
 # _test_clause_path <filter> — the `::` path inside the filter's
 # `test(/^<path>/)` clause, or nothing if it has no clause of that plain shape.
 _test_clause_path() {
     sed -nE 's#.*test\(/\^([A-Za-z0-9_:]+)/\).*#\1#p' <<<"$1"
 }
 
-_test_clause_resolves() {
-    local filter="$1" path pkg bin dir file seg mods prefix
-    local vis='(pub(\([^)]*\))?[[:space:]]+)?'
-    local -a segs=()
-    [[ "$filter" == *'test('* ]] || return 0
-    path="$(_test_clause_path "$filter")"
-    pkg="$(sed -nE 's#.*package\(([A-Za-z0-9_-]+)\).*#\1#p' <<<"$filter")"
-    bin="$(sed -nE 's#.*binary\(([A-Za-z0-9_-]+)\).*#\1#p' <<<"$filter")"
-    [ -n "$path" ] && [ -n "$pkg" ] && [ -n "$bin" ] || return 1
-    dir="$REPO_ROOT/crates/$pkg/tests"
-    if [ -f "$dir/$bin/main.rs" ]; then
-        file="$dir/$bin/main.rs"; dir="$dir/$bin"
-    elif [ -f "$dir/$bin.rs" ]; then
-        file="$dir/$bin.rs"
+# The one parser of `mod` declarations: the resolver and the K-walks guard both
+# go through these, so they cannot disagree about which modules exist.
+# _MOD_VIS — the visibility a declaration may carry (`pub`, `pub(crate)`, ...).
+_MOD_VIS='(pub(\([^)]*\))?[[:space:]]+)?'
+
+# _resolve_mod <file> <dir> <m> — prints the file module <m>, declared in
+# <file>, lives in: `mod <m>;` => <dir>/<m>.rs, else <dir>/<m>/mod.rs; an inline
+# `mod <m> {` => <file> itself. Fails if <file> declares no module <m>. <dir> is
+# the directory <file>'s child modules live in.
+_resolve_mod() {
+    local file="$1" dir="$2" m="$3"
+    if grep -qE "^[[:space:]]*${_MOD_VIS}mod[[:space:]]+${m}[[:space:]]*;" "$file"; then
+        if [ -f "$dir/$m.rs" ]; then printf '%s\n' "$dir/$m.rs"
+        elif [ -f "$dir/$m/mod.rs" ]; then printf '%s\n' "$dir/$m/mod.rs"
+        else return 1
+        fi
+    elif grep -qE "^[[:space:]]*${_MOD_VIS}mod[[:space:]]+${m}[[:space:]]*\{" "$file"; then
+        printf '%s\n' "$file"
     else
         return 1
     fi
+}
+
+# _declared_mods <file> — the name of every module <file> declares, `mod x;` or
+# inline `mod x {`, one per line, deduplicated.
+_declared_mods() {
+    sed -nE "s/^[[:space:]]*${_MOD_VIS}mod[[:space:]]+([A-Za-z0-9_]+)[[:space:]]*[;{].*/\\3/p" "$1" | sort -u
+}
+
+# _code_carries_test <file> <childdir> — the one definition of "a module's code
+# carries a `#[test]`": <file>, the file the module resolves to (the enclosing
+# file for an inline module), or any .rs under <childdir>, where its child
+# modules live (`x.rs` + `x/`, or `x/mod.rs`). A module whose tests sit only in
+# its children counts. The resolver's module-only and name-prefix paths and the
+# K-walks enumeration all go through it, so they cannot disagree on a layout.
+_code_carries_test() {
+    grep -qE '^[[:space:]]*#\[test\]' "$1" && return 0
+    [ -d "$2" ] && grep -rqE --include='*.rs' '^[[:space:]]*#\[test\]' "$2"
+}
+
+# _mod_carries_test <file> <dir> <m> — true iff module <m>, declared in <file>,
+# resolves and its code carries a `#[test]` (_code_carries_test, children under
+# <dir>/<m>/).
+_mod_carries_test() {
+    local f
+    f="$(_resolve_mod "$1" "$2" "$3")" || return 1
+    _code_carries_test "$f" "$2/$3"
+}
+
+# _filter_pkg / _filter_bin <filter> — the package() / binary() name a filter
+# names, or nothing.
+_filter_pkg() { sed -nE 's#.*package\(([A-Za-z0-9_-]+)\).*#\1#p' <<<"$1"; }
+_filter_bin() { sed -nE 's#.*binary\(([A-Za-z0-9_-]+)\).*#\1#p' <<<"$1"; }
+
+# _bin_root_file <root> <pkg> <bin> — prints the crate-root file of integration
+# test binary <bin>: tests/<bin>/main.rs, else tests/<bin>.rs. Its directory is
+# where its top-level modules live.
+_bin_root_file() {
+    local d="$1/crates/$2/tests"
+    if [ -f "$d/$3/main.rs" ]; then printf '%s\n' "$d/$3/main.rs"
+    elif [ -f "$d/$3.rs" ]; then printf '%s\n' "$d/$3.rs"
+    else return 1
+    fi
+}
+
+# _test_clause_resolves <filter> — true iff the filter's `test(/^<path>/)`
+# clause names real code, so nextest is not silently matching zero tests. Each
+# module segment of <path> must be declared in the file the previous segment
+# resolved to: `mod <seg>;` (then <seg>.rs or <seg>/mod.rs) or an inline
+# `mod <seg> {`. The file the last module lands in must DEFINE a test whose name
+# starts with the final segment, as a `fn` or a macro arm (`<n> => <name>`, the
+# shape of reduce.rs's gate_shards!), or DECLARE a module whose name starts with
+# it and whose code carries a `#[test]` (a module-name prefix such as
+# `test(/^a::gate/)`, task 12055). A module-only path (`test(/^a::b::/)`) must
+# name a module whose code carries a `#[test]`. "Code carries" is
+# _code_carries_test, shared with K-walks. A filter without a test() clause
+# passes; one whose clause is not a plain `::` path, or is a bare `::`, fails
+# closed. Not proved: that the definition sits inside the inline module's braces.
+_test_clause_resolves() {
+    local filter="$1" path pkg bin dir file seg mods prefix m
+    local -a segs=()
+    [[ "$filter" == *'test('* ]] || return 0
+    path="$(_test_clause_path "$filter")"
+    pkg="$(_filter_pkg "$filter")"
+    bin="$(_filter_bin "$filter")"
+    [ -n "$path" ] && [ -n "$pkg" ] && [ -n "$bin" ] || return 1
+    file="$(_bin_root_file "$REPO_ROOT" "$pkg" "$bin")" || return 1
+    dir="${file%/*}"
     case "$path" in
         *::)  mods="${path%::}";  prefix="" ;;
         *::*) mods="${path%::*}"; prefix="${path##*::}" ;;
@@ -1006,24 +1073,78 @@ _test_clause_resolves() {
     esac
     IFS=: read -r -a segs <<<"${mods//::/:}"
     for seg in ${segs+"${segs[@]}"}; do
-        if grep -qE "^[[:space:]]*${vis}mod[[:space:]]+${seg}[[:space:]]*;" "$file"; then
-            if [ -f "$dir/$seg.rs" ]; then file="$dir/$seg.rs"
-            elif [ -f "$dir/$seg/mod.rs" ]; then file="$dir/$seg/mod.rs"
-            else return 1
-            fi
-        elif ! grep -qE "^[[:space:]]*${vis}mod[[:space:]]+${seg}[[:space:]]*\{" "$file"; then
-            return 1
-        fi
+        file="$(_resolve_mod "$file" "$dir" "$seg")" || return 1
         dir="$dir/$seg"
     done
     if [ -z "$prefix" ]; then
-        grep -qE '^[[:space:]]*#\[test\]' "$file"
+        [ -n "$mods" ] && _code_carries_test "$file" "$dir"
         return
     fi
-    grep -qE "^[[:space:]]*([0-9]+[[:space:]]*=>|(pub[[:space:]]+)?(async[[:space:]]+)?fn)[[:space:]]+${prefix}" "$file"
+    grep -qE "^[[:space:]]*([0-9]+[[:space:]]*=>|(pub[[:space:]]+)?(async[[:space:]]+)?fn)[[:space:]]+${prefix}" "$file" && return 0
+    while IFS= read -r m; do
+        [[ "$m" == "$prefix"* ]] && _mod_carries_test "$file" "$dir" "$m" && return 0
+    done < <(_declared_mods "$file")
+    return 1
 }
 
 _test_clause_rejects() { ! _test_clause_resolves "$1"; }
+
+# ---------------------------------------------------------------------------
+# K-walks (task 12055): the gate-resident tier holds a binary's gate walks by
+# FAMILY. A gate-walk module is a module named gate* that a top-level module F of
+# the binary declares, and whose code carries a #[test]; it is read from the
+# source tree through the same mod parser as _test_clause_resolves, never by
+# listing a built binary (this member is compile-free). Why: DA6 of
+# docs/prds/offline-deep-test-lane.md.
+# ---------------------------------------------------------------------------
+
+# _gate_walk_modules <root> <pkg> <bin> — prints `F::M`, one per gate-walk module.
+_gate_walk_modules() {
+    local file dir fam ffile m
+    file="$(_bin_root_file "$1" "$2" "$3")" || return 0
+    dir="${file%/*}"
+    while IFS= read -r fam; do
+        ffile="$(_resolve_mod "$file" "$dir" "$fam")" || continue
+        while IFS= read -r m; do
+            [[ "$m" == gate* ]] && _mod_carries_test "$ffile" "$dir/$fam" "$m" && printf '%s::%s\n' "$fam" "$m"
+        done < <(_declared_mods "$ffile")
+    done < <(_declared_mods "$file")
+    return 0
+}
+
+# _gate_walk_covered_by <pkg> <bin> <F::M> <filter>... — true iff some filter
+# names package(<pkg>) and binary(<bin>) and its test() path P makes `F::M::`
+# start with P. A test-name-scoped filter (the reduce shards) never covers one.
+_gate_walk_covered_by() {
+    local pkg="$1" bin="$2" mod="$3" f p
+    shift 3
+    for f in "$@"; do
+        [ "$(_filter_pkg "$f")" = "$pkg" ] && [ "$(_filter_bin "$f")" = "$bin" ] || continue
+        p="$(_test_clause_path "$f")"
+        [ -n "$p" ] && [[ "$mod::" == "$p"* ]] && return 0
+    done
+    return 1
+}
+
+# _gate_walks_uncovered <root> <pkg> <bin> <filter>... — prints each gate-walk
+# module no given filter covers.
+_gate_walks_uncovered() {
+    local root="$1" pkg="$2" bin="$3" mod
+    shift 3
+    while IFS= read -r mod; do
+        _gate_walk_covered_by "$pkg" "$bin" "$mod" "$@" || printf '%s\n' "$mod"
+    done < <(_gate_walk_modules "$root" "$pkg" "$bin")
+    return 0
+}
+
+# _gate_walks_covered <root> <pkg> <bin> <filter>... — true iff the binary has
+# at least one gate-walk module (an empty enumeration is not coverage) and every
+# one is covered.
+_gate_walks_covered() {
+    [ -n "$(_gate_walk_modules "$1" "$2" "$3")" ] && [ -z "$(_gate_walks_uncovered "$@")" ]
+}
+
+_gate_walks_reject() { ! _gate_walks_covered "$@"; }
 
 # ---------------------------------------------------------------------------
 # _classify_overrides_ok <file> — returns 0 iff EVERY slow-timeout override in
@@ -1074,7 +1195,7 @@ while IFS= read -r _f; do
             test "${_kgot:-}" = "$GATE_RESIDENT_CEILING_SECONDS"
         assert "K: [${_f}] gate-resident block carries a positive LPT priority in nextest's -100..100 range (got '${_kpri:-<none>}'), so it starts ahead of the default-priority bulk and its start offset stays inside the budget (DA6)" \
             _gate_resident_priority_ok "${_kpri:-}"
-        assert "K: [${_f}] filter's test() clause, if any, resolves to real code: each module of its path is declared, and the file the path lands in defines a test (fn or macro arm) named with its final segment, or, for a module-only path, carries a #[test], so the block is not a silent no-op" \
+        assert "K: [${_f}] filter's test() clause, if any, resolves to real code: each module of its path is declared, and the file the path lands in defines a test (fn or macro arm) named with its final segment (or a module of that name prefix whose code carries a #[test]), or, for a module-only path, names a module whose code carries a #[test], so the block is not a silent no-op" \
             _test_clause_resolves "$_f"
     else
         assert "K: [${_f}] is UNCLASSIFIED — add it to the heavy filterset (scripts/heavy-test-filter-lib.sh) or, if it really does still run on the merge gate, to GATE_RESIDENT_FILTERS in this test. Classify it deliberately; do not widen the guard." \
@@ -1097,6 +1218,23 @@ assert "K: solve_elastic_static_body_e2e carries NO slow-timeout override — th
 
 assert "K: the two classes PARTITION the file — every enumerated slow-timeout override is consumed by exactly one class" \
     _classify_overrides_ok "$NEXTEST_TOML"
+
+# K-walks (task 12055): no file split can drop an eval_core gate walk out of the
+# gate-resident tier. One assert per module, so a RED names it.
+echo ""
+echo "--- Assertion K-walks (task 12055): every eval_core gate-walk module is covered by a gate-resident filter ---"
+_KW_MODS=()
+while IFS= read -r _m; do
+    [ -n "$_m" ] && _KW_MODS+=("$_m")
+done < <(_gate_walk_modules "$REPO_ROOT" reify-eval-core eval_core)
+
+assert "K-walks: the source tree enumerates at least one eval_core gate-walk module (got ${#_KW_MODS[@]}: ${_KW_MODS[*]:-<none>}), so the per-module checks below are not vacuous" \
+    test "${#_KW_MODS[@]}" -gt 0
+
+for _m in ${_KW_MODS+"${_KW_MODS[@]}"}; do
+    assert "K-walks: eval_core gate-walk module [${_m}] is covered by a gate-resident filter — if not, give its family a module-name-prefix block, test(/^${_m%%::*}::gate/), in .config/nextest.toml and GATE_RESIDENT_FILTERS (DA6, docs/prds/offline-deep-test-lane.md)" \
+        _gate_walk_covered_by reify-eval-core eval_core "$_m" ${GATE_RESIDENT_FILTERS+"${GATE_RESIDENT_FILTERS[@]}"}
+done
 
 # ---------------------------------------------------------------------------
 # K-tier: the two tiers must stay ORDERED — every heavy ceiling strictly exceeds
@@ -1381,6 +1519,84 @@ assert "K-neg (xviii) control: a module-only path landing in a file with a #[tes
 
 assert "K-neg (xviii): a module-only path landing in a file that defines no test does NOT resolve" \
     _test_clause_rejects_under "$_KL_FIX/clause-root" 'package(fixture-pkg) & binary(fixture_bin) & test(/^without_tests::/)'
+
+assert "K-neg (xviii): a bare :: path names no module and does NOT resolve, though the binary's child modules carry a #[test] [test(/^::/)]" \
+    _test_clause_rejects_under "$_KL_FIX/clause-root" 'package(fixture-pkg) & binary(fixture_bin) & test(/^::/)'
+
+# (xix) a final segment that is a MODULE-NAME PREFIX (`test(/^a::gate/)`, no
+#       trailing `::`), the shape that keeps a family's gate* modules in one tier
+#       (task 12055). Same fixture crate as (xviii).
+assert "K-neg (xix) control: a name prefix resolves to a declared module of that prefix that carries a #[test] [test(/^with_t/)]" \
+    _test_clause_resolves_under "$_KL_FIX/clause-root" 'package(fixture-pkg) & binary(fixture_bin) & test(/^with_t/)'
+
+assert "K-neg (xix): a name prefix matching only a module that carries no #[test] does NOT resolve [test(/^witho/)]" \
+    _test_clause_rejects_under "$_KL_FIX/clause-root" 'package(fixture-pkg) & binary(fixture_bin) & test(/^witho/)'
+
+assert "K-neg (xix): a name prefix matching no module and no test fn does NOT resolve [test(/^nomodule/)]" \
+    _test_clause_rejects_under "$_KL_FIX/clause-root" 'package(fixture-pkg) & binary(fixture_bin) & test(/^nomodule/)'
+
+# K-walks non-vacuity: the same checkers over hermetic fixture trees. fam
+# declares gate and gate_more (each with a #[test]), gate_nested (its #[test]
+# only in a child file, gate_nested/inner.rs), gate_quiet (gate* but no
+# #[test]) and helper (a #[test] but not gate*), so each exclusion is
+# attributable to its own rule. nogate-root's family declares no gate* module.
+_KW_ROOT="$_KL_FIX/walks-root"
+_KW_FAM="$_KW_ROOT/crates/fixture-pkg/tests/fixture_bin/fam"
+mkdir -p "$_KW_FAM/gate_nested"
+printf 'mod fam;\n' > "${_KW_FAM%/fam}/main.rs"
+printf 'mod gate;\nmod gate_more;\nmod gate_nested;\nmod gate_quiet;\nmod helper;\n' > "$_KW_FAM/mod.rs"
+printf '#[test]\nfn a_walk() {}\n' > "$_KW_FAM/gate.rs"
+printf '#[test]\nfn another_walk() {}\n' > "$_KW_FAM/gate_more.rs"
+printf 'mod inner;\n' > "$_KW_FAM/gate_nested.rs"
+printf '#[test]\nfn a_nested_walk() {}\n' > "$_KW_FAM/gate_nested/inner.rs"
+printf 'fn quiet() {}\n' > "$_KW_FAM/gate_quiet.rs"
+printf '#[test]\nfn a_helper_test() {}\n' > "$_KW_FAM/helper.rs"
+_KW_NOGATE_ROOT="$_KL_FIX/nogate-root"
+_KW_NOGATE_BIN="$_KW_NOGATE_ROOT/crates/fixture-pkg/tests/fixture_bin"
+mkdir -p "$_KW_NOGATE_BIN"
+printf 'mod fam;\n' > "$_KW_NOGATE_BIN/main.rs"
+printf '#[test]\nfn not_a_walk() {}\n' > "$_KW_NOGATE_BIN/fam.rs"
+
+_KW_P='package(fixture-pkg) & binary(fixture_bin)'
+_KW_FIX_MODS="$(_gate_walk_modules "$_KW_ROOT" fixture-pkg fixture_bin)"
+_KW_FIX_UNCOVERED="$(_gate_walks_uncovered "$_KW_ROOT" fixture-pkg fixture_bin "$_KW_P & test(/^fam::gate::/)")"
+
+assert "K-walks-neg setup: every seeded fixture file exists (main.rs, fam/{mod,gate,gate_more,gate_nested,gate_nested/inner,gate_quiet,helper}.rs, nogate-root's main.rs and fam.rs)" \
+    test -f "${_KW_FAM%/fam}/main.rs" -a -f "$_KW_FAM/mod.rs" -a -f "$_KW_FAM/gate.rs" -a -f "$_KW_FAM/gate_more.rs" \
+        -a -f "$_KW_FAM/gate_nested.rs" -a -f "$_KW_FAM/gate_nested/inner.rs" \
+        -a -f "$_KW_FAM/gate_quiet.rs" -a -f "$_KW_FAM/helper.rs" -a -f "$_KW_NOGATE_BIN/main.rs" -a -f "$_KW_NOGATE_BIN/fam.rs"
+
+assert "K-walks-neg: the enumeration demands neither gate_quiet (gate* but no #[test]) nor helper (a #[test] but not gate*), and does demand gate_nested (its #[test] only in a child file): exactly fam::gate, fam::gate_more and fam::gate_nested (got '${_KW_FIX_MODS//$'\n'/ }')" \
+    test "$_KW_FIX_MODS" = $'fam::gate\nfam::gate_more\nfam::gate_nested'
+
+assert "K-walks-neg: a ::-terminated module filter, test(/^fam::gate::/), is REJECTED — the siblings gate_more and gate_nested are outside it" \
+    _gate_walks_reject "$_KW_ROOT" fixture-pkg fixture_bin "$_KW_P & test(/^fam::gate::/)"
+
+assert "K-walks-neg: the uncovered list under test(/^fam::gate::/) names exactly fam::gate_more and fam::gate_nested (got '${_KW_FIX_UNCOVERED//$'\n'/ }')" \
+    test "$_KW_FIX_UNCOVERED" = $'fam::gate_more\nfam::gate_nested'
+
+assert "K-walks-neg control: a module-name-prefix filter, test(/^fam::gate/), covers the family and is ACCEPTED" \
+    _gate_walks_covered "$_KW_ROOT" fixture-pkg fixture_bin "$_KW_P & test(/^fam::gate/)"
+
+assert "K-walks-neg control: one ::-terminated filter per gate* module (fam::gate::, fam::gate_more::, fam::gate_nested::) is ACCEPTED" \
+    _gate_walks_covered "$_KW_ROOT" fixture-pkg fixture_bin "$_KW_P & test(/^fam::gate::/)" "$_KW_P & test(/^fam::gate_more::/)" "$_KW_P & test(/^fam::gate_nested::/)"
+
+# K's resolver must agree with K-walks on gate_nested: both the name-prefix and
+# the ::-terminated module-only filter over it resolve (_code_carries_test).
+assert "K-walks-neg: the resolver accepts a name prefix matching only gate_nested, whose #[test] sits only in a child file [test(/^fam::gate_n/)]" \
+    _test_clause_resolves_under "$_KW_ROOT" "$_KW_P & test(/^fam::gate_n/)"
+
+assert "K-walks-neg: the resolver accepts the module-only filter K-walks counts as covering gate_nested [test(/^fam::gate_nested::/)]" \
+    _test_clause_resolves_under "$_KW_ROOT" "$_KW_P & test(/^fam::gate_nested::/)"
+
+assert "K-walks-neg: a covering prefix filter that names a DIFFERENT binary is REJECTED (package and binary must match)" \
+    _gate_walks_reject "$_KW_ROOT" fixture-pkg fixture_bin 'package(fixture-pkg) & binary(other_bin) & test(/^fam::gate/)'
+
+assert "K-walks-neg: a covering prefix filter that names a DIFFERENT package is REJECTED (package and binary must match)" \
+    _gate_walks_reject "$_KW_ROOT" fixture-pkg fixture_bin 'package(other-pkg) & binary(fixture_bin) & test(/^fam::gate/)'
+
+assert "K-walks-neg: a binary whose families declare no gate* module is REJECTED — an empty enumeration is not coverage" \
+    _gate_walks_reject "$_KW_NOGATE_ROOT" fixture-pkg fixture_bin "$_KW_P & test(/^fam::gate/)"
 
 # Positive control: the SAME checker accepts the real file, so the rejections
 # above are attributable to the seeded drift and not to a checker that rejects

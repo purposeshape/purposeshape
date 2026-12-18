@@ -44,7 +44,8 @@ fn class_name(class: Class) -> &'static str {
     }
 }
 
-fn summary_said(summary: &SummaryAnswer) -> String {
+/// `summary` as a failure prints it: what each group counts.
+pub fn summary_said(summary: &SummaryAnswer) -> String {
     let groups = [
         ("constraints", &summary.constraints),
         ("purposes", &summary.purposes),

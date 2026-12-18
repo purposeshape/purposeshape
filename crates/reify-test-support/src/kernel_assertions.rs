@@ -16,10 +16,15 @@
 //!   own invalid-handle variant) or `unsupported(substr)` (a kernel that
 //!   refuses every operation, naming itself).
 //! - [`brep`]: the B-rep extension, `extract_*` succeeding on a live handle.
+//!
+//! [`reset`] holds a helper that is not part of the macro suite:
+//! [`reset::assert_reset_frees_every_handle`], which a kernel's contract test
+//! calls with a mint fit for that kernel.
 
 pub mod brep;
 pub mod core;
 pub mod modes;
+pub mod reset;
 #[cfg(test)]
 mod self_tests;
 
@@ -47,7 +52,7 @@ mod self_tests;
 ///   ```ignore
 ///   reify_test_support::assert_kernel_contract!(core;
 ///       ManifoldKernel::new,
-///       fixture = |k| reify_ir::GeometryKernel::ingest_mesh(k, &reify_test_support::mesh_fixtures::unit_cube_mesh()),
+///       fixture = |k| reify_ir::MeshIngest::ingest_mesh(k, &reify_test_support::mesh_fixtures::unit_cube_mesh()),
 ///       probe = reify_ir::GeometryQuery::SurfaceArea,
 ///   );
 ///   ```

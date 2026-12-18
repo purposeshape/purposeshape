@@ -41,7 +41,6 @@
 //!     `crates/reify-eval/tests/cross_kernel_attribute_collision_e2e.rs`.
 
 use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex};
 
 use reify_compiler::{BooleanOp, CompiledGeometryOp, GeomRef, PrimitiveKind};
 use reify_core::{ModulePath, SourceSpan, Type};
@@ -52,8 +51,8 @@ use reify_eval::{
 };
 use reify_ir::{
     CapabilityDescriptor, CompiledExpr, ExportFormat, FeatureId, GeometryHandleId, GeometryKernel,
-    GeometryOp, KernelAttributeOutcome, KernelHandle, KernelId, Operation, ReprKind, Role,
-    TopologyAttribute, TopologyAttributeTable, Value,
+    GeometryOp, KernelAttributeOutcome, KernelHandle, KernelId, MeshIngest, Operation, ReprKind,
+    Role, TopologyAttribute, TopologyAttributeTable, Value,
 };
 use reify_kernel_manifold::ManifoldKernel;
 use reify_kernel_manifold::test_fixtures::unit_cube_mesh;
@@ -220,17 +219,16 @@ fn table_with_only_face_scoped_entry_yields_discarded_link2_root_cause() {
 
 // ─── Completion condition (a): the INGEST PATH populates the table ─────────
 
-/// "manifold"-like kernel whose `ingest_mesh` tracks every assigned handle
-/// into a shared `Arc<Mutex<Vec<GeometryHandleId>>>` (read back by the test
-/// after `build()`), and whose `execute` delegates to an inner
-/// [`MockGeometryKernel`] (for the final `BooleanUnion`). Mirrors
-/// `CountingManifoldKernel` in `cross_kernel_handoff.rs`, replacing its call
-/// counter with a handle-id log — this test needs the actual ingested ids to
-/// look them up in `engine.topology_attribute_table()`, not just a count.
+/// "manifold"-like kernel that delegates to an inner [`MockGeometryKernel`]
+/// configured with `with_mesh_ingest`: the inner mock mints every ingested
+/// handle and logs it in its `ingested_handles_ref()` (read back by the test
+/// after `build()`), and `execute` runs the final `BooleanUnion`. Mirrors
+/// `CountingManifoldKernel` in `cross_kernel_handoff.rs`, reading the
+/// handle-id log rather than its length — this test needs the actual ingested
+/// ids to look them up in `engine.topology_attribute_table()`, not just a
+/// count.
 struct IngestTrackingManifoldKernel {
     inner: MockGeometryKernel,
-    next_ingest_id: u64,
-    ingested_handles: Arc<Mutex<Vec<GeometryHandleId>>>,
 }
 
 impl reify_ir::GeometryKernel for IngestTrackingManifoldKernel {
@@ -262,15 +260,11 @@ impl reify_ir::GeometryKernel for IngestTrackingManifoldKernel {
         self.inner.tessellate(handle, tolerance)
     }
 
-    fn ingest_mesh(
-        &mut self,
-        _mesh: &reify_ir::Mesh,
-    ) -> Result<reify_ir::GeometryHandle, reify_ir::GeometryError> {
-        let id = GeometryHandleId(self.next_ingest_id);
-        self.next_ingest_id += 1;
-        self.ingested_handles.lock().unwrap().push(id);
-        Ok(reify_ir::GeometryHandle { id, repr: None })
+    fn reset(&mut self) {
+        self.inner.reset()
     }
+
+    reify_ir::forward_kernel_capabilities!(inner);
 }
 
 /// Build the `MyDesign` template carrying ONE terminal realization whose ops
@@ -335,11 +329,10 @@ fn engine_convert_loop_forwards_solid_attribute_to_manifold_ingested_handle() {
         .with_extracted_faces(GeometryHandleId(2), vec![GeometryHandleId(201)])
         .with_extracted_edges(GeometryHandleId(2), vec![GeometryHandleId(202)]);
 
-    let ingested_handles = Arc::new(Mutex::new(Vec::new()));
+    let manifold_inner = MockGeometryKernel::new().with_mesh_ingest(5000);
+    let ingested_handles = manifold_inner.ingested_handles_ref();
     let manifold_kernel = IngestTrackingManifoldKernel {
-        inner: MockGeometryKernel::new(),
-        next_ingest_id: 5000,
-        ingested_handles: Arc::clone(&ingested_handles),
+        inner: manifold_inner,
     };
 
     let mut kernels: BTreeMap<String, Box<dyn reify_ir::GeometryKernel>> = BTreeMap::new();
@@ -437,7 +430,7 @@ fn engine_convert_loop_forwards_solid_attribute_to_manifold_ingested_handle() {
 /// centroid).
 ///
 /// Reuses the completion-(a) harness (`two_sphere_union_template` +
-/// `IngestTrackingManifoldKernel`, `next_ingest_id: 5000`, occt as the
+/// `IngestTrackingManifoldKernel`, `with_mesh_ingest(5000)`, occt as the
 /// default kernel) but additionally stages BOTH a centroid and a
 /// bounding-box result for every real occt handle seeded during primitive
 /// attribute seeding (faces 101/201, edges 102/202), with distinct
@@ -506,9 +499,7 @@ fn forwarded_manifold_solid_entries_excluded_from_centroid_and_reassignment_scan
         .with_bbox_result(GeometryHandleId(202), bbox_json(10.0, 10.0, 10.0, 12.0, 12.0, 12.0));
 
     let manifold_kernel = IngestTrackingManifoldKernel {
-        inner: MockGeometryKernel::new(),
-        next_ingest_id: 5000,
-        ingested_handles: Arc::new(Mutex::new(Vec::new())),
+        inner: MockGeometryKernel::new().with_mesh_ingest(5000),
     };
 
     let mut kernels: BTreeMap<String, Box<dyn reify_ir::GeometryKernel>> = BTreeMap::new();

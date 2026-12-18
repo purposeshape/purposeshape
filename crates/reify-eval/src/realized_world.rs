@@ -698,14 +698,14 @@ pub(crate) fn route_capability(
 }
 
 /// Resolve a hydrated `Value::Selector` to its sub-handle ids via
-/// [`crate::topology_selectors::resolve`], build a per-handle
+/// [`crate::selector_resolve::resolve`], build a per-handle
 /// [`crate::feature_datum::FeatureDatumBundle`] for each, union the four groups
 /// across all handles, re-dedup the union at the confusion-floor tolerance
 /// (so coaxial/coplanar/coincident datums from different sub-handles collapse to
 /// one), and finally project via [`crate::feature_datum::feature_datum_projection`]
 /// — the same select-one-or-diagnose refinement the `GeometryHandle` arm uses.
 ///
-/// On `topology_selectors::resolve` returning `Err`, pushes a `Severity::Warning`
+/// On `selector_resolve::resolve` returning `Err`, pushes a `Severity::Warning`
 /// and returns `Value::Undef`, as [`resolve_selector_value_to_list`] does.
 pub(crate) fn eval_selector_feature_datum(
     sv: &reify_ir::value::SelectorValue,
@@ -715,7 +715,7 @@ pub(crate) fn eval_selector_feature_datum(
     diagnostics: &mut Vec<Diagnostic>,
 ) -> reify_ir::Value {
     // (a) Resolve the selector to a list of sub-handle ids.
-    let ids = match crate::topology_selectors::resolve(sv, kernel, diagnostics) {
+    let ids = match crate::selector_resolve::resolve(sv, kernel, diagnostics) {
         Ok(ids) => ids,
         Err(err) => {
             diagnostics.push(Diagnostic::warning(format!(
@@ -764,7 +764,7 @@ pub(crate) fn eval_selector_feature_datum(
     crate::feature_datum::feature_datum_projection(&combined, member, diagnostics)
 }
 
-/// Resolve the selector `sv` via `topology_selectors::resolve`, and wrap the canonical-order handle ids as a
+/// Resolve the selector `sv` via `selector_resolve::resolve`, and wrap the canonical-order handle ids as a
 /// `Value::List` of `Value::GeometryHandle` sub-handles.
 ///
 /// Returns `None` when the selector has no leaf target (so the caller skips
@@ -814,10 +814,10 @@ pub(crate) fn resolve_selector_value_to_list(
     // today's generic-error path. Full per-leaf gating for composite
     // mixed-repr selectors is out of scope for P0β (task #4812); the
     // foundational single-leaf signal covers the common single-body case.
-    if let Some(cap) = crate::topology_selectors::region_query_capability(sv)
+    if let Some(cap) = crate::selector_resolve::region_query_capability(sv)
         && let Some(&repr) = realized_reprs.get(&target.realization_ref)
     {
-        let display = crate::topology_selectors::region_selector_display_name(sv);
+        let display = crate::selector_resolve::region_selector_display_name(sv);
         if route_capability(cap, repr, &display, diagnostics) == CapabilityRoute::Unsupported {
             return Some(reify_ir::Value::Undef);
         }
@@ -828,13 +828,13 @@ pub(crate) fn resolve_selector_value_to_list(
     // table-threaded twin of `resolve` (task 4536): a `ByRole` leaf (e.g.
     // `mid_surface(body)`) filters the realized body's `TopologyAttributeTable`,
     // while every other leaf/composite behaves exactly as `resolve`.
-    match crate::topology_selectors::resolve_with_attributes(sv, kernel, table, diagnostics) {
+    match crate::selector_resolve::resolve_with_attributes(sv, kernel, table, diagnostics) {
         Ok(ids) => {
             // task 4536: an attribute-role leaf (e.g. `mid_surface(body)`) that
             // matched NO entities means NO body in this design recorded that role
             // — the threaded table is build-global, so this is a per-DESIGN, not
             // a per-body, statement (see the SCOPE note on the `ByRole` arm in
-            // topology_selectors.rs). The contract is `Value::Undef` + a
+            // selector_resolve.rs). The contract is `Value::Undef` + a
             // diagnostic in that case, NOT a silent empty list. Generic empty
             // selections (a `faces_by_area` window with no match, a ByRole leaf
             // nested in a 4119 composite, …) keep returning an empty
@@ -931,7 +931,7 @@ pub(crate) fn first_leaf_target(
 /// Role-GENERIC: returns whatever [`reify_ir::Role`] the leaf carries, not just
 /// `MidSurfaceFace`. The empty→`Undef` contract it gates is per-DESIGN (the
 /// `ByRole` resolution table is build-global), NOT per-body — see the SCOPE
-/// note on the `ByRole` arm in `topology_selectors.rs`.
+/// note on the `ByRole` arm in `selector_resolve.rs`.
 fn selector_is_attribute_role_leaf(sv: &reify_ir::value::SelectorValue) -> Option<reify_ir::Role> {
     match &sv.node {
         reify_ir::value::SelectorNode::Leaf {

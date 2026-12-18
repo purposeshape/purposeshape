@@ -534,3 +534,166 @@ fn dim_kinded_vector3_and_point3_resolve_to_scalar_param_slot() {
         "gp return type should resolve to Type::point3(ScalarParam(\"Q\"))"
     );
 }
+
+// ────────────────────────────────────────────────────────────────────────────
+// Task 8903 (S8-ο): a generic alias over Scalar/Vector3/Point3 classifies its
+// dimension slot the way the direct spelling does
+// ────────────────────────────────────────────────────────────────────────────
+
+/// The Error diagnostics of `module`, as (code, message) pairs.
+fn error_codes_and_messages(
+    module: &reify_compiler::CompiledModule,
+) -> Vec<(Option<DiagnosticCode>, String)> {
+    module
+        .diagnostics
+        .iter()
+        .filter(|d| d.severity == Severity::Error)
+        .map(|d| (d.code, d.message.clone()))
+        .collect()
+}
+
+/// The (param type, return type) of the compiled function `name`.
+fn param_and_return(module: &reify_compiler::CompiledModule, name: &str) -> (Type, Type) {
+    let f = module
+        .functions
+        .iter()
+        .find(|f| f.name == name)
+        .unwrap_or_else(|| panic!("function '{name}' should be compiled"));
+    (f.params[0].1.clone(), f.return_type.clone())
+}
+
+/// `type A<Q> = <Ctor><Q>` used as `A<L>` with `L: Dimension` resolves to the
+/// same ScalarParam form as the direct `<Ctor><L>`, also through a nested alias.
+#[test]
+fn dim_kinded_param_through_generic_alias_matches_direct_spelling() {
+    let scalar_param = || Type::ScalarParam("L".to_string());
+    let cases = [
+        ("Scalar", scalar_param()),
+        ("Vector3", Type::vec3(scalar_param())),
+        ("Point3", Type::point3(scalar_param())),
+    ];
+    for (ctor, expected) in cases {
+        let source = format!(
+            "type A<Q> = {ctor}<Q>\n\
+             fn f<L: Dimension>(v: A<L>) -> A<L> {{ v }}\n\
+             fn g<L: Dimension>(v: {ctor}<L>) -> {ctor}<L> {{ v }}\n"
+        );
+        let module = compile_source(&source);
+        let errors = error_codes_and_messages(&module);
+        assert!(
+            errors.is_empty(),
+            "{ctor}: expected no Error diagnostics, got: {errors:?}"
+        );
+        let via_alias = param_and_return(&module, "f");
+        let direct = param_and_return(&module, "g");
+        assert_eq!(
+            via_alias, direct,
+            "{ctor}: alias spelling must match the direct one"
+        );
+        assert_eq!(
+            via_alias,
+            (expected.clone(), expected),
+            "{ctor}: ScalarParam form"
+        );
+    }
+
+    let nested = "type A<Q> = Vector3<Q>\n\
+                  type W<P> = A<P>\n\
+                  fn f<L: Dimension>(v: W<L>) -> W<L> { v }\n";
+    let module = compile_source(nested);
+    let errors = error_codes_and_messages(&module);
+    assert!(
+        errors.is_empty(),
+        "nested alias: expected no Error diagnostics, got: {errors:?}"
+    );
+    let expected = Type::vec3(scalar_param());
+    assert_eq!(
+        param_and_return(&module, "f"),
+        (expected.clone(), expected.clone())
+    );
+
+    // `W` passes `P` through `Scalar`'s dimension slot, so `A`'s body sees `Q`
+    // bound to the ScalarParam form. The param use resolves as the concrete
+    // `W<Length>` does: to the `Vector3` of its dimension.
+    let through_scalar = "type A<Q> = Vector3<Q>\n\
+                          type W<P> = A<Scalar<P>>\n\
+                          fn f<L: Dimension>(v: W<L>) -> W<L> { v }\n\
+                          fn g(v: W<Length>) -> W<Length> { v }\n\
+                          fn h(v: Vector3<Length>) -> Vector3<Length> { v }\n";
+    let module = compile_source(through_scalar);
+    let errors = error_codes_and_messages(&module);
+    assert!(
+        errors.is_empty(),
+        "alias nested through Scalar: expected no Error diagnostics, got: {errors:?}"
+    );
+    assert_eq!(param_and_return(&module, "f"), (expected.clone(), expected));
+    assert_eq!(
+        param_and_return(&module, "g"),
+        param_and_return(&module, "h"),
+        "the concrete nesting resolves to the direct `Vector3<Length>`"
+    );
+}
+
+/// `type A<Q> = Vector3<Q>` used as `A<T>` with a plain `T` emits exactly the
+/// direct spelling's one DimParamKind, labelled at the use site `A<T>`.
+#[test]
+fn non_dim_kinded_param_through_generic_alias_emits_dim_param_kind() {
+    let alias_source = "type A<Q> = Vector3<Q>\nfn f<T>(v: A<T>) -> Real { 1.0 }\n";
+    let direct_source = "fn f<T>(v: Vector3<T>) -> Real { 1.0 }\n";
+    let alias_module = compile_source(alias_source);
+    let direct_module = compile_source(direct_source);
+
+    let alias_errors = error_codes_and_messages(&alias_module);
+    let direct_errors = error_codes_and_messages(&direct_module);
+    assert_eq!(
+        alias_errors, direct_errors,
+        "alias spelling must report what the direct one does"
+    );
+    assert_eq!(
+        alias_errors.len(),
+        1,
+        "expected exactly one Error, got: {alias_errors:?}"
+    );
+    let (code, message) = &alias_errors[0];
+    assert_eq!(
+        *code,
+        Some(DiagnosticCode::DimParamKind),
+        "got: {alias_errors:?}"
+    );
+    assert!(
+        message.contains("'T'") && message.contains("`Vector3`"),
+        "DimParamKind must name 'T' and `Vector3`, got: {message}"
+    );
+
+    let dim_kind = alias_module
+        .diagnostics
+        .iter()
+        .find(|d| d.code == Some(DiagnosticCode::DimParamKind))
+        .expect("DimParamKind diagnostic");
+    let use_start = alias_source.find("A<T>").expect("use site text") as u32;
+    let use_end = use_start + "A<T>".len() as u32;
+    let span = dim_kind.labels.first().expect("DimParamKind label").span;
+    assert!(
+        span.end as usize <= alias_source.len() && span.start < use_end && use_start < span.end,
+        "label {span:?} must lie in the consumer source and overlap `A<T>` at {use_start}..{use_end}"
+    );
+}
+
+/// Hygiene guard: an alias body's unbound name `L` is not the use site's
+/// dimension param `L`, so it does not resolve to the ScalarParam form.
+#[test]
+fn generic_alias_body_does_not_capture_a_use_site_dim_param() {
+    let source = "type A<Q> = Vector3<L>\nfn f<L: Dimension>(v: A<Real>) -> Real { 1.0 }\n";
+    let module = compile_source(source);
+    let errors = error_codes_and_messages(&module);
+    assert!(
+        !errors.is_empty(),
+        "the body's free `L` must not resolve; got no Error"
+    );
+    let (param, _) = param_and_return(&module, "f");
+    assert_ne!(
+        param,
+        Type::vec3(Type::ScalarParam("L".to_string())),
+        "the alias body captured the use site's dimension param `L`"
+    );
+}

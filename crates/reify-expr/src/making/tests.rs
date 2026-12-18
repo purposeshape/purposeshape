@@ -11,7 +11,6 @@ use reify_ir::{
     UndefCause, Value, ValueMap,
 };
 
-use crate::call_sites::element_link;
 use crate::{
     ArgumentOrigin, CellRead, EvalContext, Evaluated, MadeArgument, MadeAt, MakeRequest,
     OpenRequest, PendingReader, UncalledFunction, call_chains, eval_expr, eval_expr_or_pending,
@@ -557,7 +556,7 @@ fn a_make_in_a_quantifier_over_a_set_is_asked_at_each_elements_link() {
     let at = |element: i64| {
         CallChain::of_links(vec![
             ChainLink::Number(0),
-            element_link(&Value::Int(element)),
+            ChainLink::Element(Value::Int(element).element_key()),
             ChainLink::Number(1),
         ])
         .expect("three links")
@@ -613,7 +612,7 @@ fn an_elements_chain_is_the_same_whatever_else_its_set_holds() {
         made_at[0],
         linked(vec![
             ChainLink::Number(0),
-            element_link(&one),
+            ChainLink::Element(one.element_key()),
             ChainLink::Number(1),
         ])
     );
@@ -632,7 +631,7 @@ fn an_elements_chain_is_the_same_whatever_else_its_set_holds() {
         opened_at[0],
         linked(vec![
             ChainLink::Number(0),
-            element_link(&sheet(one)),
+            ChainLink::Element(sheet(one).element_key()),
             ChainLink::Number(0),
         ])
     );
@@ -650,7 +649,7 @@ fn kept_against_link_order(value: fn(Value) -> Value) -> (Value, Value) {
             .map(move |second| (first.clone(), second.clone()))
     });
     pairs
-        .find(|(first, second)| first < second && element_link(first) > element_link(second))
+        .find(|(first, second)| first < second && first.element_key() > second.element_key())
         .expect("two lengths in 1..=20 mm whose links run against the order a set keeps them in")
 }
 
@@ -663,7 +662,7 @@ fn a_set_iterations_makes_and_opens_are_asked_in_the_order_of_their_links() {
     let at = |element: &Value, own: u64| {
         linked(vec![
             ChainLink::Number(0),
-            element_link(element),
+            ChainLink::Element(element.element_key()),
             ChainLink::Number(own),
         ])
     };

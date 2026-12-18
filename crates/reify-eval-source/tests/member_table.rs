@@ -478,6 +478,70 @@ fn an_unresolved_written_type_is_reported() {
     );
 }
 
+/// `parse_length`'s result, matched: the existing compile types the arm
+/// binder of `Some { value: v }` on an Option `Error`, and so the match, and
+/// gives a typed `let` of it the match's type, `Error`, with no diagnostic.
+const PARSE_LENGTH_MATCH: &str = "structure def ParseLengthMatchProbe {
+    let r = parse_length(\"3mm\")
+    let bore : Length = match r {
+        Some { value: v } => v,
+        None => 6mm,
+    }
+}
+";
+
+/// Reproduces defect `followup:10663:esc-10663-1-g1-g3-g6-unlowered-constructs`:
+/// a typed `let` the existing compile types `Error` with no diagnostic
+/// (tests/prd-gate/fixtures/parse_length_match_resolves.ri) has its written
+/// type.
+#[test]
+fn a_typed_let_the_existing_compile_types_error_has_its_written_type() {
+    let output = accepted(PARSE_LENGTH_MATCH);
+    assert!(
+        error_codes(&output).is_empty(),
+        "the source is accepted, under no code: {:#?}",
+        output.diagnostics
+    );
+    assert!(
+        !error_codes(&output).contains(&Some(DiagnosticCode::UnresolvedType)),
+        "the written type resolves: {:#?}",
+        output.diagnostics
+    );
+    let bore = member(table(&output, "ParseLengthMatchProbe"), "bore");
+    assert_eq!(
+        bore.declared_type,
+        DeclaredType::Value(Type::length()),
+        "`bore` has the type it is written with"
+    );
+    assert!(bore.unit.is_some(), "`bore`'s value is a unit");
+}
+
+/// A typed `let` the existing compile types `Error` whose written type does
+/// not resolve either keeps an `Error` type, reported.
+#[test]
+fn a_typed_let_of_error_type_whose_written_type_does_not_resolve_is_reported() {
+    let output = accepted(
+        "structure def Probe {
+    let r = parse_length(\"3mm\")
+    let z : Nonsuch = match r {
+        Some { value: v } => v,
+        None => 6mm,
+    }
+}
+",
+    );
+    assert_eq!(
+        member(table(&output, "Probe"), "z").declared_type,
+        DeclaredType::Value(Type::Error),
+        "never a defaulted type"
+    );
+    assert!(
+        error_codes(&output).contains(&Some(DiagnosticCode::UnresolvedType)),
+        "an unresolved written type is an UnresolvedType error: {:#?}",
+        output.diagnostics
+    );
+}
+
 #[test]
 fn an_untyped_let_has_the_type_of_its_expression() {
     let output = accepted(

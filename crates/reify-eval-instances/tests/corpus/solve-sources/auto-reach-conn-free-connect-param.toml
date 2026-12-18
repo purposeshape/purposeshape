@@ -1,0 +1,22 @@
+tests = '''a tracked source as it will read after the switch: an `auto` written as a connector's argument is the declarer's unknown, and the connector's own `==` constraint, inside the declarer, decides it.'''
+rule = '''objectives rulings, 2026-12-14 and 2026-12-15, "Change to: remove it": "`auto(free)` is no longer accepted for a value; every `auto` is plain". "Claim by path", 2026-12-13: an `auto` written as an argument is its writer's unknown (specification 1, "Unknown"); what is inside the writer counts for it ("Like a constraint", 2026-12-13).'''
+provenance = '''`tests/prd-gate/fixtures/auto_reach_conn_free_connect_param.ri` at main 76e793ee5d, copied without its comments, `auto(free)` written `auto` in the connect's braces (`gain = auto`); listed in docs/notes/sources-the-objectives-rulings-change.md. Added by the solve plan's leaf ψ₆ (#12088).'''
+needs = ["connect", "counts", "measure", "reference", "real-search", "tracked-sources"]
+answer_basis = '''FOLLOWS (this source was not shown to Leo). Trace: the connect's `gain = auto` is `E`'s unknown, at `E/auto[connect[0].gain]`; the connector `ConnAuto` is inside `E`, so its `self.gain == 10mm` counts for that unknown, and 10 mm is the only value meeting it.'''
+today = '''No test reads the tracked file (the stem is in no code file); the manifest of `docs/prds/v0_6/auto-reach-relation.md` names it in prose. It writes `auto(free)` today, which the second output refuses with `FreeAutoOnValue`; it changes at the switch (the plan's decision D14).'''
+note = '''Existing entry: none. Only `E` is pinned; `ConnAuto` evaluated alone as a root is not.'''
+options_not_picked = '''none for this source: the `==` leaves one value, so the 2026-12-09 rule "`auto(free)` takes one and says so" never applied.'''
+candidates_line = { holds = "yes", text = '''yes. `E/auto[connect[0].gain]`: 5mm, 10mm, 15mm (10 mm is the only point meeting the `==` exactly).''' }
+
+[[candidates.unknown]]
+path = "E/auto[connect[0].gain]"
+values = ["5mm", "10mm", "15mm"]
+
+[[expect]]
+path = "E/auto[connect[0].gain]"
+decision = { word = "decided", value = "10 mm" }
+as_written = '''decided: 10 mm (the `==` leaves one value)'''
+
+[[expect]]
+path = "E/connect[0]/constraint[0]"
+verdict = "satisfied"

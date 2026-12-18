@@ -36,6 +36,11 @@ pub enum Reach {
     Problem,
     /// A pair one of whose programs ran a solve.
     Solved,
+    /// A thing only the right program has that answered violated, or whose
+    /// summary counts something violated: what makes a law about an added
+    /// thing bite, since a thing that holds would steer nothing even if it
+    /// bore.
+    AddedViolated,
     /// A path the two programs answer alike only apart from what their law
     /// leaves out.
     LeftOutApplied,
@@ -76,7 +81,26 @@ impl Reach {
                 vec![Reach::PresenceUndetermined]
             }
             Ok(HostAnswer::Failed(_)) => vec![Reach::OtherFailure],
-            Ok(HostAnswer::Pending(_) | HostAnswer::Internal(_)) => vec![Reach::Other],
+            Ok(
+                HostAnswer::Pending(_)
+                | HostAnswer::Internal(_)
+                | HostAnswer::Decision(_)
+                | HostAnswer::Planning(_)
+                | HostAnswer::Solve(_)
+                | HostAnswer::Report(_),
+            ) => vec![Reach::Other],
+        }
+    }
+
+    /// What the right program's answer `answer`, at the path a thing only
+    /// it has is asked, reaches.
+    pub fn of_added(answer: &Asked) -> Option<Reach> {
+        match answer {
+            Ok(HostAnswer::Verdict(VerdictAnswer::Violated)) => Some(Reach::AddedViolated),
+            Ok(HostAnswer::Summary(summary)) if summary.totals().violated > 0 => {
+                Some(Reach::AddedViolated)
+            }
+            _ => None,
         }
     }
 }

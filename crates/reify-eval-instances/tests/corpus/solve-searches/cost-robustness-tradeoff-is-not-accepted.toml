@@ -1,0 +1,13 @@
+tests = '''the form `cost_robustness_tradeoff(cost, λ)` is a compile error of the second output, "not accepted".'''
+rule = '''objectives rulings, question 5, 2026-12-15, "Remove both (Recommended, held loosely)": "The tradeoff form is no longer accepted. Leaf ν of the solve plan (task #11850) goes. ... The form can return later with a design of its own." Shown: "`minimize cost_robustness_tradeoff(c, 0.5)`: "compile error: not accepted"". Where it is raised: the plan's decision D14, the second output, with a code of its own; the old compiler is not changed before the switch.'''
+provenance = '''solve catalogue (docs/prds/solve-on-the-core.corpus.md), `cost-robustness-tradeoff-is-not-accepted`, from `examples/cost_robustness_tradeoff.ri` (the structure `TradeoffBlend`, without its comments, with its `module` and `import` lines and a plain `auto`); the objectives sheet, question 5. Was `cost-robustness-tradeoff-sweeps-from-cost-to-middle`: its subject is gone. Its roots `TradeoffPureCost` and `TradeoffRobust` are the same error and are not carried; its root `CentralityReference`, which writes no objective, moved to `solve-default/default-is-the-middle-of-the-widest-stretch-that-fits`, where it answers 8 mm. Turned into this file by the solve plan's leaf α (#11834). Rewritten by the solve plan's leaf α₂ (#12081).'''
+needs = ["refused-forms"]
+answer_basis = '''RULED. The error's code is leaf ψ₁'s to name, so the row carries none.'''
+today = '''`crates/reify-eval/tests/cost_robustness_tradeoff_example_e2e.rs::example_lambda_sweep_cost_optimum_blend_centre` pins the old engine's sweep (λ = 0 within 1e-5 m of 31/3 mm); it changes at the switch with the example (the plan's decision D14 and 5.7, "The tracked sources").'''
+note = '''Existing entry: none. The solve plan's leaf α₂ dropped the word `cost-forms` (leaf ν, cancelled) and the rows `differs_from` and `near_path`, which the amendment of 2026-12-15 retired with that leaf.'''
+options_not_picked = '''question 5: "Keep both" and "Remove the margin, keep the form": the form is accepted. The frozen version pinned the old engine's sweep: λ = 1 within 0.01 mm of 5 mm; λ = 0 within 0.01 mm of 31/3 mm, the default "as written", which 3a's option replaced by 8 mm; λ = 0.5 strictly between, more than 1 mm from each.'''
+candidates_line = { holds = "no-other-reason", text = '''no: other reason (a compile error).''' }
+
+[[expect]]
+compile_error = "compile error of the second output: `cost_robustness_tradeoff` is not accepted; it names the line `minimize cost_robustness_tradeoff(...)` and says to write the cost as the objective and any margin in the constraint"
+code = "CostRobustnessTradeoffNotAccepted"

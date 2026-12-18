@@ -1,0 +1,16 @@
+[package]
+name = "reify-eval-solve"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "The solve kinds of the new evaluation core: the planning node, the searches and what chooses among candidates (docs/prds/solve-on-the-core.md)"
+
+[dependencies]
+workspace-feature-union.workspace = true
+reify-eval-core.workspace = true
+reify-eval-instances.workspace = true
+reify-eval-source.workspace = true
+reify-expr.workspace = true
+reify-ir.workspace = true
+reify-core.workspace = true
+reify-constraints.workspace = true

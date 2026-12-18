@@ -66,7 +66,7 @@ scripts/warm-lane-audit.sh [--mount DIR] [--format table|json] [--status-cmd CMD
 
 | Flag | Env override | Default | Meaning |
 |---|---|---|---|
-| `--mount DIR` | `REIFY_WARM_LANE_MOUNT` | (unset) | Warm-lane worktrees dir (shared with `warm-lane-preflight.sh` / `warm-lane-gc.sh`). A nonexistent/empty mount reports `resident=0` — **not an error** (advisory-only). |
+| `--mount DIR` | `REIFY_WARM_LANE_WORKTREES` | `$REIFY_WARM_LANE_MOUNT/worktrees` when the mount is set, else unset | The warm-lane **worktrees** dir, NOT the XFS mount (the flag keeps its `--mount` spelling). A value shaped like the mount (a `worktrees/` child, no `*.lock` lane locks) is still used as given, with a stderr warning that it "looks like the XFS mount". A nonexistent/empty dir reports `resident=0` — **not an error** (advisory-only). With no `--mount` and neither env name set, the audit still exits 0 but walks nothing, and stderr warns "no worktrees dir resolved". |
 | `--format table\|json` | — | `table` | Output format. |
 | `--status-cmd CMD` | `REIFY_LANE_LEAK_STATUS_CMD` | (unset → `unknown`) | Backing-task status oracle, invoked as `<cmd> <task_id>`; expected to print a status (`done`/`cancelled`/`pending`/…) to stdout. Non-zero exit or empty output = `unknown`. Same oracle `warm-lane-preflight.sh` Check 6 and `warm-lane-degenerate-ref-check.sh` consume (D6 — no new status-lookup plumbing; `warm-lane-gc.sh` dropped this consumer in task 5326). |
 | `--stale-age-min N` | `REIFY_WARM_LANE_AUDIT_STALE_AGE_MIN` | `60` | Minutes; a LEAKED candidate must have `age_min >= N`. |
@@ -74,13 +74,17 @@ scripts/warm-lane-audit.sh [--mount DIR] [--format table|json] [--status-cmd CMD
 | `--safety N` | `REIFY_WARM_LANE_AUDIT_SAFETY` | `1.5` | Dimensionless divisor (must be `> 0`) for `budget_gib = floor(free_gib / N)`; mirrors the illustrative safety factor in the sizing-lifecycle PRD §9.2 worked example. |
 | `-h`, `--help` | — | — | Print usage and exit 0. |
 
+The four retired worktrees-dir alias names — `REIFY_WARM_LANE_GC_MOUNT`, `REIFY_WARM_LANE_GC_WORKTREES_DIR`,
+`REIFY_WARM_LANE_GC_SWEEP_MOUNT`, `REIFY_LANE_LEAK_WORKTREES` — exit 2 naming `REIFY_WARM_LANE_WORKTREES`
+when any is set non-empty (task 8635; the same refusal in every warm-lane script that takes the dir).
+
 Additional env-only knobs (no dedicated flag):
 
 | Env var | Default | Meaning |
 |---|---|---|
 | `REIFY_WARM_LANE_AUDIT_DF` | `df` | `df` command override (mirrors `REIFY_WARM_LANE_DISK_GUARD_DF`; testability seam). |
 | `REIFY_WARM_LANE_AUDIT_RESIDUE_GLOB` | `data/queue/*.db*` | Glob (or comma-separated globs) of dirty tracked paths that count as harmless "residue" rather than unrecoverable WIP — today, the `write_queue.db*` fused-memory `DurableWriteQueue` runtime files (sizing-lifecycle §2/D1). |
-| `REIFY_WARM_LANE_AUDIT_STATE_DIR` | `<mount>/.lane-state` | Directory holding the orchestrator's durable per-lane assignment records `<lane>.json` (dark-factory's `LANE_STATE_DIRNAME`, written by `orchestrator/src/orchestrator/lane_lifecycle.py`). May point anywhere, including outside the mount. Read-only; a missing dir is **not** an error — every lane simply reports `assigned=UNKNOWN` (A5). |
+| `REIFY_WARM_LANE_AUDIT_STATE_DIR` | `<worktrees>/.lane-state` | Directory holding the orchestrator's durable per-lane assignment records `<lane>.json` (dark-factory's `LANE_STATE_DIRNAME`, written by `orchestrator/src/orchestrator/lane_lifecycle.py`). May point anywhere, including outside the worktrees dir. Read-only; a missing dir is **not** an error — every lane simply reports `assigned=UNKNOWN` (A5). |
 | `REIFY_WARM_LANE_AUDIT_STASH_REPO` | (unset → the **first resident lane** that resolves as a git worktree) | Repo to query for the shared stash stack (see "Trailing STASH block"). `refs/stash` lives in the shared common git dir, so **one** query answers for the whole pool and any resident lane will do. Deliberately **no** fallback to this script's own repo root — that would make the audit's own hermetic tests read the real, live shared stack. Read-only. When the stack cannot be measured it reports `stash_entries=0` **with `stash_unknown=1`** plus one stderr note naming the cause — `no-repo-resolved` (no resident lane is a git worktree), `not-a-git-worktree` (the pointed-at path is not one) or `stash-list-failed:exit=N` (`git stash list` itself failed) — and still exits 0. |
 
 ## Output
@@ -484,13 +488,20 @@ rather than assuming the file is absent:
 
 Safe to run at any time — read-only, never gates, exit 0 regardless of what it finds.
 
+The recipe below needs ONE of `REIFY_WARM_LANE_MOUNT` (the XFS mount) or `REIFY_WARM_LANE_WORKTREES`
+(the worktrees dir) exported, or a `--mount <worktrees dir>` added to each command. With the mount
+exported, the audit derives `<mount>/worktrees` itself, so no `--mount` is needed; passing the mount
+itself as `--mount` would walk `base/` and `worktrees/` and read `resident=0`. With none of the three,
+the audit still exits 0 but walks nothing: every counter reads 0, and stderr says "no worktrees dir
+resolved". That is an unmeasured pool, not a clean one.
+
 ```bash
 # Pool-wide counters (the four cross-cuts):
-scripts/warm-lane-audit.sh --mount "$REIFY_WARM_LANE_MOUNT" --format json \
+scripts/warm-lane-audit.sh --format json \
   | python3 -c 'import json,sys; h=json.load(sys.stdin)["headroom"]; print({k:h[k] for k in ("plan_stranded","plan_unknown","plan_rewritten","plan_mismatch")})'
 
 # The per-lane rows behind them:
-scripts/warm-lane-audit.sh --mount "$REIFY_WARM_LANE_MOUNT" \
+scripts/warm-lane-audit.sh \
   | grep -E 'plan_sync=(STRANDED|UNKNOWN)|plan_task=MISMATCH'
 ```
 
@@ -510,7 +521,7 @@ diff a fresh run against, so they are not the antipattern this sentence rejects.
 | Code | Meaning |
 |---|---|
 | `0` | **Always**, on every valid invocation. Advisory/observability only — this script must never gate anything (PRD §9.5 inv.12). A status-lookup failure, a `df`/`du` measurement failure, or a nonexistent/empty mount all degrade gracefully rather than aborting. |
-| `2` | Usage error: unknown flag, missing flag value, or an invalid `--format` / `--stale-age-min` / `--safety`. |
+| `2` | Usage error: unknown flag, missing flag value, an invalid `--format` / `--stale-age-min` / `--safety`, or a retired worktrees-dir env name set. |
 
 ## Recommended run cadence (§13 Q3)
 
