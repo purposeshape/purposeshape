@@ -63,6 +63,7 @@ import {
   updateSource as bridgeUpdateSource,
   openFile as bridgeOpenFile,
   openFileEngine as bridgeOpenFileEngine,
+  closeDocument as bridgeCloseDocument,
   saveFile as bridgeSaveFile,
   createNewFile as bridgeCreateNewFile,
   listRecent as bridgeListRecent,
@@ -101,7 +102,7 @@ import {
   type OpenFailureReporter,
 } from './navigation';
 import { diagnosticSourceLocation } from './panels/diagnosticsView';
-import type { ExportFormat, FileData, SourceLocation, ConstraintData, ToastMessage, ToastAction, EntityTreeNode, DisplayDirective, MeshData, AppearanceDirective, DisplayStyleData } from './types';
+import type { ExportFormat, FileData, PublishedState, SourceLocation, ConstraintData, ToastMessage, ToastAction, EntityTreeNode, DisplayDirective, MeshData, AppearanceDirective, DisplayStyleData } from './types';
 import { applyTheme } from './theme';
 import { errorMessage } from './utils/errorClassifier';
 import { isSameFile } from './utils/pathUtils';
@@ -1183,6 +1184,25 @@ const App: Component = () => {
   }
 
   /**
+   * The engine stage of an open. The backend cannot recall an
+   * open_file_engine once sent, so an abandon while it runs queues a
+   * close_document behind it: the engine then ends with no document and no
+   * watcher, as the frontend does. The close is sent at the abandon, not when
+   * the open replies, so it is queued ahead of any later open.
+   */
+  async function openInEngine(path: string, signal: AbortSignal): Promise<PublishedState> {
+    const closeAbandoned = () => {
+      bridgeCloseDocument().catch((err) => showToast(`Abandoned document not closed: ${errorMessage(err)}`, 'error'));
+    };
+    signal.addEventListener('abort', closeAbandoned, { once: true });
+    try {
+      return await bridgeOpenFileEngine(path);
+    } finally {
+      signal.removeEventListener('abort', closeAbandoned);
+    }
+  }
+
+  /**
    * Shared post-open load sequence: reads file content + engine state into
    * their stores and restores persisted view state atomically.
    *
@@ -1198,8 +1218,9 @@ const App: Component = () => {
    * this in one place also ensures the batch() ordering invariant is never
    * accidentally diverged between callers — the subtle race it prevents is
    * documented in the batch() block below. Once `signal` is aborted (an
-   * abandoned launcher attempt), it sends no further engine request and writes
-   * no further store. It rejects if it has not yet written a store and returns
+   * abandoned launcher attempt), it sends no further engine request, except
+   * the close that undoes an engine open the abort interrupted, and writes no
+   * further store. It rejects if it has not yet written a store and returns
    * quietly otherwise, so an abandoned attempt never writes over a document
    * opened since.
    */
@@ -1209,7 +1230,7 @@ const App: Component = () => {
     // The canonical document key, not the spelling the user typed, keys the
     // engine, the editor tab, view persistence and the save path alike.
     const path = fileData.path;
-    const published = await bridgeOpenFileEngine(path);
+    const published = await openInEngine(path, signal);
     signal.throwIfAborted();
     editorStore.openFile(fileData);
     engineStore.applyPublishedState(published);

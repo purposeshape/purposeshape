@@ -189,6 +189,14 @@ export async function openFileEngine(path: string): Promise<PublishedState> {
 }
 
 /**
+ * Drop the engine session's document and stop watching it; the empty state
+ * arrives through the delta events.
+ */
+export async function closeDocument(): Promise<void> {
+  await invoke('close_document');
+}
+
+/**
  * Create a new design at `path` (`.ri` appended when missing) holding the
  * starter template, and read it back as `openFile` does. Rejects for an
  * existing file rather than overwriting it.
