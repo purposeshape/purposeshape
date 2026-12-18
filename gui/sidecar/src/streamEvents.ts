@@ -13,7 +13,10 @@ export interface StreamState {
   /** The current turn's message.id; a different id starts a new turn. */
   readonly assistantMessageId: string | null;
   readonly missingMessageIdNoticed: boolean;
-  /** Every tool_use announced in this invocation, by tool_use_id; names its tool_result blocks. */
+  /**
+   * Every tool_use announced in this invocation, by tool_use_id; names the tool_result
+   * blocks of later user events.
+   */
   readonly toolNameById: ReadonlyMap<string, string>;
 }
 
@@ -42,15 +45,20 @@ export function initialStreamState(invocationId: string): StreamState {
 }
 
 /**
- * The outputs one parsed stream-json event implies, and the state after it. Event and
- * block kinds the chat does not render map to nothing with the same state; an assistant
- * event whose content is not an array of block objects throws.
+ * The outputs one parsed stream-json event implies, and the state after it. An assistant
+ * event's blocks map to deltas and tool_call outputs; a user event's tool_result blocks map
+ * to tool_result outputs (the CLI carries a tool's result in a user event, never in an
+ * assistant one). Event and block kinds the chat does not render map to nothing with the
+ * same state; a user or assistant event whose content array holds a non-object throws, as
+ * does an assistant event whose content is not an array.
  */
 export function mapStreamEvent(event: unknown, state: StreamState): StreamStep {
   if (!isObject(event)) return withoutOutputs(state);
   switch (event.type) {
     case 'assistant':
       return mapAssistantMessage(event.message, state);
+    case 'user':
+      return mapUserMessage(event.message, state);
     case 'result':
       return mapResult(event.session_id, state);
     default:
@@ -62,21 +70,34 @@ function mapAssistantMessage(message: unknown, state: StreamState): StreamStep {
   if (!isObject(message) || message.content === undefined || message.content === null) {
     return withoutOutputs(state);
   }
-  const blocks = contentBlocks(message.content);
+  const blocks = contentBlocks('assistant', message.content);
   return blocks.reduce(
     (step, block) => andThen(step, (current) => mapBlock(block, current)),
     enterTurn(message.id, state),
   );
 }
 
-function contentBlocks(content: unknown): JsonObject[] {
+/**
+ * A user event answers the current turn's tool calls; it carries no message.id and starts
+ * no turn, so it never touches the turn's delta offsets. Its content may legally be a plain
+ * string (a typed prompt), which maps to nothing.
+ */
+function mapUserMessage(message: unknown, state: StreamState): StreamStep {
+  if (!isObject(message) || !Array.isArray(message.content)) return withoutOutputs(state);
+  const blocks = contentBlocks('user', message.content);
+  return blocks
+    .filter((block) => block.type === 'tool_result')
+    .reduce((step, block) => andThen(step, (current) => mapToolResultBlock(block, current)), withoutOutputs(state));
+}
+
+function contentBlocks(eventType: 'assistant' | 'user', content: unknown): JsonObject[] {
   if (!Array.isArray(content)) {
-    throw new Error(`malformed assistant event: message.content is ${kindOf(content)}, expected an array of content blocks`);
+    throw new Error(`malformed ${eventType} event: message.content is ${kindOf(content)}, expected an array of content blocks`);
   }
   const blocks: JsonObject[] = [];
   for (const [index, block] of content.entries()) {
     if (!isObject(block)) {
-      throw new Error(`malformed assistant event: message.content[${index}] is ${kindOf(block)}, expected a content block object`);
+      throw new Error(`malformed ${eventType} event: message.content[${index}] is ${kindOf(block)}, expected a content block object`);
     }
     blocks.push(block);
   }
@@ -103,8 +124,6 @@ function mapBlock(block: JsonObject, state: StreamState): StreamStep {
       return mapThinkingBlock(block.thinking, state);
     case 'tool_use':
       return mapToolUseBlock(block, state);
-    case 'tool_result':
-      return mapToolResultBlock(block, state);
     default:
       return withoutOutputs(state);
   }
