@@ -181,6 +181,25 @@ pub(crate) fn made(chain: &CallChain) -> Step {
     Step::chain(MADE, links(chain))
 }
 
+/// The call chain `step` is the made instance of; none for a step of
+/// another space.
+pub(crate) fn made_chain(step: &Step) -> Option<CallChain> {
+    match (step.space(), step.key()) {
+        (MADE, StepKey::Chain(links)) => CallChain::of_links(
+            links
+                .iter()
+                .map(|link| match *link {
+                    Link::Site(number) => Some(ChainLink::Number(number)),
+                    Link::Element(bits) => Some(ChainLink::Element(ElementKey::new(bits))),
+                    Link::Iteration(_) => None,
+                })
+                .collect::<Option<_>>()?,
+        )
+        .ok(),
+        _ => None,
+    }
+}
+
 /// The instance a cell opens from the value it holds.
 pub(crate) fn open() -> Step {
     Step::new(FIXED, StepKey::Name(OPEN_WORD.into()))
@@ -616,8 +635,8 @@ fn step_steps(step: &PathStep) -> Option<Vec<Step>> {
 /// The typed steps of `step`, one of the steps a problem holds below its
 /// instance: a member, a constraint, a guard cell, a count cell, an
 /// element, an unknown with no name of its own, a placement cell, a
-/// connector sub, or a braces member, constraint, guard cell or connector
-/// sub, which is two.
+/// connector sub, a made instance, or a braces member, constraint, guard
+/// cell or connector sub, which is two.
 /// Panics on any other, which no problem holds.
 pub(crate) fn typed(step: &Step) -> Vec<PathStep> {
     if let Some(name) = member_name(step) {
@@ -644,6 +663,8 @@ pub(crate) fn typed(step: &Step) -> Vec<PathStep> {
         vec![PathStep::Connect(k)]
     } else if let Some(k) = braces_connect_index(step) {
         vec![PathStep::Braces, PathStep::Connect(k)]
+    } else if let Some(chain) = made_chain(step) {
+        vec![PathStep::Made(chain)]
     } else {
         panic!("a problem holds no step of {step:?}'s space")
     }

@@ -62,12 +62,12 @@ pub(crate) fn declared(table: &MemberTable, site: TableSite<'_>) -> Vec<Declared
 fn placed(written: &Declarations<'_>, site: TableSite<'_>) -> Option<DeclaredAt> {
     let declarations = &written.declarations;
     let evaluated_by = match declarations.as_slice() {
-        [(member, _)] => match member.at? {
-            At::Pose(Some(unit)) => AtEvaluation::Cell(Box::new(site.cell(unit, None))),
+        [(member, _)] => match member.at.as_ref()? {
+            At::Pose(Some(unit)) => AtEvaluation::Cell(Box::new(site.cell(*unit, None))),
             At::Pose(None) => {
                 AtEvaluation::Failure(InstanceFailure::NotBuilt(Unbuilt::WrittenWithNoUnit))
             }
-            At::Auto => AtEvaluation::Cell(Box::new(CellSource::OwnUnknown {
+            At::Auto(_) => AtEvaluation::Cell(Box::new(CellSource::OwnUnknown {
                 site: AutosAt::placement_of(&written.name),
             })),
         },

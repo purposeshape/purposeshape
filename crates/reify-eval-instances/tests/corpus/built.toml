@@ -4,6 +4,7 @@ built = [
     "compile-error",
     "connect",
     "constraint",
+    "counts",
     "edits",
     "eval-reads",
     "generic",

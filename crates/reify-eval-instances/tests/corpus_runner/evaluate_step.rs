@@ -47,6 +47,7 @@ use crate::declared_roots::{declared_roots, has_roots_row, roots_row_problems};
 use crate::expectation::Form;
 use crate::needs::Need;
 use crate::ready::{ReadyEntry, ready_entries, run_entry};
+use crate::relation_check;
 use crate::row_placement::{BuiltGates, Comparison, ReadyRun, Run, comparison, runs_for};
 use crate::runs::runs_of;
 use crate::seeded::seeded;
@@ -91,7 +92,8 @@ pub fn evaluate_problems(entry: &LoadedEntry, run: ReadyRun) -> Vec<Problem> {
     if rows.is_empty() {
         return problems;
     }
-    let rows_paths = demanded(&rows);
+    let demanded_paths = demanded(&rows);
+    let rows_paths: Vec<&InstancePath> = demanded_paths.iter().collect();
     let roots = declared_roots(entry, &definitions, &rows_paths);
     let summaries: Vec<InstancePath> = roots
         .iter()
@@ -264,15 +266,25 @@ pub fn rows_at(
     (rows, problems)
 }
 
-/// Each row's path, then its `same_as` path, each once, in row order.
-pub fn demanded<'e>(rows: &[(&'e InstancePath, &'e Form)]) -> Vec<&'e InstancePath> {
+/// Each row's path, then its `same_as` path, or for a `counts` or `ties`
+/// row the `problem` paths its relation is read from, each once, in row
+/// order.
+pub fn demanded(rows: &[(&InstancePath, &Form)]) -> Vec<InstancePath> {
     let mut paths = Vec::new();
     for (path, form) in rows {
-        let same_as = match form {
-            Form::SameAs(other) => Some(other),
-            _ => None,
+        let also = match form {
+            Form::SameAs(other) => vec![other.clone()],
+            Form::Counts(counts) => {
+                let named: Vec<&InstancePath> =
+                    counts.constraints.iter().chain(&counts.not).collect();
+                relation_check::problem_paths(path, &named)
+            }
+            Form::Ties(ties) => {
+                relation_check::problem_paths(path, &ties.by.iter().collect::<Vec<_>>())
+            }
+            _ => Vec::new(),
         };
-        for path in [Some(*path), same_as].into_iter().flatten() {
+        for path in [(*path).clone()].into_iter().chain(also) {
             if !paths.contains(&path) {
                 paths.push(path);
             }
@@ -341,6 +353,14 @@ pub fn ask<'p>(
 /// How the answers miss the row at `path`; none where they meet it, or
 /// where a path could not be asked, which is its own problem.
 fn row_mismatch(path: &InstancePath, form: &Form, answers: &Answers) -> Option<String> {
+    let relation = match form {
+        Form::Counts(counts) => Some(relation_check::counts_mismatch(path, counts, answers)),
+        Form::Ties(ties) => Some(relation_check::ties_mismatch(path, ties, answers)),
+        _ => None,
+    };
+    if let Some(missed) = relation {
+        return missed.map(|what| format!("`{path}`: {what}"));
+    }
     let Ok(answer) = &answers[path] else {
         return None;
     };

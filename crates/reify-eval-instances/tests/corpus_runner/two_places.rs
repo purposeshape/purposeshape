@@ -132,7 +132,8 @@ fn two_places(entry: &LoadedEntry) -> Option<(Checked, Vec<Problem>)> {
     let file = entry_file(entry)?;
     let path_of_file = entry.sources.import_root.join(&file.name);
     let written = compile_entry(&path_of_file, &file.text).ok()?.definitions;
-    let rows_paths = demanded(&rows);
+    let demanded_paths = demanded(&rows);
+    let rows_paths: Vec<&InstancePath> = demanded_paths.iter().collect();
     let declared = declared_roots(entry, &written, &rows_paths);
     let paths: Vec<&InstancePath> = rows_paths
         .into_iter()

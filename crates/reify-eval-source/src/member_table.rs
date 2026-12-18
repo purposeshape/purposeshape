@@ -293,8 +293,8 @@ impl MemberTable {
         &self.reads
     }
 
-    /// Records what the table's constraints can read; only the pass of
-    /// [`crate::can_read`] calls it.
+    /// Records what the table's constraints can read; only the passes of
+    /// [`crate::can_read`] and [`crate::can_affect`] call it.
     pub(crate) fn set_reads(&mut self, reads: TableReads) {
         self.reads = reads;
     }
