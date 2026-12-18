@@ -297,7 +297,12 @@ fn a_braces_constraints_sides_stand_in_the_writers_units() {
     let member = constraint(table.iter());
     let unit = member.unit.expect("the braces constraint has a unit");
     let shape = split(unit, frame).expect("the braces constraint has a measure");
-    assert_eq!(shown(frame, &shape), leaf(Comparing::Le, &["t"], &[]));
+    // A side is kept as written: only the connective spine looks through
+    // a `let`, so the braces' `lim` is read where it is declared.
+    assert_eq!(
+        shown(frame, &shape),
+        leaf(Comparing::Le, &["t"], &["braces.lim"])
+    );
     for (_, left, right) in shape.comparisons() {
         assert_eq!(left.units, TermUnits::Writer);
         assert_eq!(right.units, TermUnits::Writer);
