@@ -3,6 +3,7 @@
 //! 7.7). A chain of waits that passes through a lookup is not a ring: that
 //! lookup misses and its body runs.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use reify_eval_core::{
@@ -630,9 +631,17 @@ fn breaking_a_ring_of_three_cells_through_its_lookups_runs_each_cell_s_body_once
 /// cell's lookup can follow what ran there. Main's own test is the order
 /// in which m0, m1 and m2 are first met. Whatever the order, each cell's
 /// body starts once.
+///
+/// That the six orders are six is seen, not assumed: a ring of bodies
+/// answers at one ring-breaking, in key order, so after each case the same
+/// core is asked for all three cells of the ring on a snapshot of their
+/// own, and the order it tells them in must differ from case to case. Were
+/// the ids no longer given in the order paths are first met, the cases
+/// would fall together and this would fail.
 #[test]
 fn breaking_a_ring_of_three_cells_runs_each_cell_s_body_once_whatever_order_their_keys_take() {
     let names = ["m0", "m1", "m2"];
+    let mut told_in = BTreeMap::new();
     for order in every_order::orders(3) {
         let mut core = toy::with_scope().build();
         let empty = toy::members(names.map(|name| (name, toy::scope("none"))));
@@ -664,5 +673,29 @@ fn breaking_a_ring_of_three_cells_runs_each_cell_s_body_once_whatever_order_thei
             3,
             "each cell's body starts once, the keys of m0, m1 and m2 met in the order {order:?}"
         );
+
+        told_in.insert(order, ring_answered_in_order(&mut core, names));
     }
+    let orders_told: BTreeSet<_> = told_in.values().collect();
+    assert_eq!(
+        orders_told.len(),
+        told_in.len(),
+        "each order of the keys tells the ring's answers in an order of its own; by the order the \
+         keys were met in: {told_in:?}"
+    );
+}
+
+/// The order `core` tells the answers of m0, m1 and m2 of the ring in, all
+/// three asked for together on a snapshot of their own, beside an input
+/// nothing reads.
+fn ring_answered_in_order(core: &mut Core, names: [&str; 3]) -> Vec<Path> {
+    let unread = (InputKey::named("unread"), toy::input_of(1_i64));
+    let snapshot = core.snapshot(scope_r(ring_of_cells(3), [unread]));
+    let paths = names.map(r);
+    let request = core.evaluate(&snapshot, toy::demand(&paths), Budget::unlimited());
+    core.run();
+    let events = core.take_events();
+    let told = toy::answers(&events, request.id());
+    core.end(request);
+    told.into_iter().map(|(path, _)| path).collect()
 }

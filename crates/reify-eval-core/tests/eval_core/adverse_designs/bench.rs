@@ -103,11 +103,13 @@ pub const fn pair(n: u64, m: u64) -> Point {
 /// more than ten seconds alone in the dev profile.
 pub const SIZES: [Point; 3] = [at(10), at(100), at(1000)];
 
-/// What S2 cost: the work since S1 came to rest, and the sections run on
-/// each tally since then.
+/// What S2 cost: the work since S1 came to rest, the bookkeeping steps
+/// taken since then (`Counters::bookkeeping_steps`), which `Work` leaves
+/// out, and the sections run on each tally since then.
 #[derive(Debug)]
 pub struct Cost {
     pub work: Work,
+    pub bookkeeping: u64,
     tallies: BTreeMap<KindId, u64>,
 }
 
@@ -136,7 +138,7 @@ pub fn lookups(cost: &Cost) -> u64 {
 
 /// Bookkeeping steps for S2 (`Counters::bookkeeping_steps`).
 pub fn bookkeeping(cost: &Cost) -> u64 {
-    cost.work.bookkeeping
+    cost.bookkeeping
 }
 
 /// `paths`, borrowed.
@@ -200,10 +202,12 @@ pub fn measure(kinds: &Kinds, point: Point, design: &Design) -> Cost {
         .map(|paths| toy::evaluate_to_rest(&mut core, &s1, &refs(paths)).0)
         .collect();
     let before = Work::of(&core, kinds.counted);
+    let bookkept = core.counters().bookkeeping_steps();
     let tallied: Vec<u64> = tallies.iter().map(|(_, tally)| tally.sections()).collect();
     let s2 = toy::edited(&s1, design.changed.iter().cloned());
     let (request, events) = toy::evaluate_to_rest(&mut core, &s2, &refs(&design.second));
     let work = Work::of(&core, kinds.counted).since(&before);
+    let bookkeeping = core.counters().bookkeeping_steps() - bookkept;
     let tallies = (tallies.iter().zip(tallied))
         .map(|((kind, tally), before)| (*kind, tally.sections() - before))
         .collect();
@@ -211,7 +215,11 @@ pub fn measure(kinds: &Kinds, point: Point, design: &Design) -> Cost {
     core.end(request);
     kept.into_iter().for_each(|request| core.end(request));
     assert_as_fresh(point, &design.second, &told, &fresh(kinds, design));
-    Cost { work, tallies }
+    Cost {
+        work,
+        bookkeeping,
+        tallies,
+    }
 }
 
 /// A design measured at each of its points.

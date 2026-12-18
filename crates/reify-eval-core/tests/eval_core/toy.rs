@@ -2013,31 +2013,17 @@ pub fn got(answer: Answer<Erased>) -> Got {
 
 /// The counters G1 asserts on (contract 11), at one moment or between
 /// two: the body runs of each kind counted, store lookups, index entries
-/// touched, paths resolved and sections started; and beside them the
-/// bookkeeping steps, which only the bench's bounds read (contract 2.4).
-/// Two works are equal where the counters G1 asserts on are: the
-/// bookkeeping steps are left out of the comparison.
-#[derive(Debug, Clone, Default)]
+/// touched, paths resolved and sections started. The bookkeeping steps
+/// are not among them: only the bench's bounds read those
+/// (`adverse_designs::bench::Cost`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Work {
     runs: BTreeMap<KindId, u64>,
     pub lookups: u64,
     pub touched: u64,
     pub resolved: u64,
     pub sections: u64,
-    pub bookkeeping: u64,
 }
-
-impl PartialEq for Work {
-    fn eq(&self, other: &Work) -> bool {
-        let g1 = |work: &Work| {
-            let counts = (work.lookups, work.touched, work.resolved, work.sections);
-            (work.runs.clone(), counts)
-        };
-        g1(self) == g1(other)
-    }
-}
-
-impl Eq for Work {}
 
 impl Work {
     /// What `core` has done so far, counting the body runs of `kinds`.
@@ -2052,7 +2038,6 @@ impl Work {
             touched: counters.index_entries_touched(),
             resolved: counters.paths_resolved(),
             sections: counters.sections(),
-            bookkeeping: counters.bookkeeping_steps(),
         }
     }
 
@@ -2069,7 +2054,6 @@ impl Work {
             touched: self.touched - before.touched,
             resolved: self.resolved - before.resolved,
             sections: self.sections - before.sections,
-            bookkeeping: self.bookkeeping - before.bookkeeping,
         }
     }
 
