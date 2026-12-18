@@ -372,8 +372,14 @@ fn the_four_argument_sweep_is_not_a_description() {
     assert_eq!(new, old_eval(&sweep, &store));
 }
 
+/// `affine_apply` is in both the geometry family and the affine-algebra
+/// family, and the compiler's geometry arm comes first, so `affine_apply(m, p)`
+/// compiles as a geometry call (the dimensionless placeholder), never as the
+/// affine-algebra `Point3<Length>` (that resolver is shadowed for it). Chosen
+/// by that type, the new reader describes the call; the old engine, which has
+/// no value-level `affine_apply`, answers `Undef` as before.
 #[test]
-fn affine_apply_is_a_value_builtin() {
+fn affine_apply_is_typed_as_a_geometry_call_and_described_as_one() {
     let expr = compile(
         "A",
         &[
@@ -382,21 +388,25 @@ fn affine_apply_is_a_value_builtin() {
         ],
         "affine_apply(m, p)",
     );
+    assert_eq!(expr.result_type, Type::dimensionless_scalar());
+    let m = Value::AffineMap {
+        linear: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+        translation: [0.01, 0.0, 0.0],
+    };
+    let p = Value::Point(vec![mm(1.0), mm(2.0), mm(3.0)]);
     let store = Store::new()
-        .with(
-            cell("A", "m"),
-            Value::AffineMap {
-                linear: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
-                translation: [0.01, 0.0, 0.0],
-            },
-        )
-        .with(
-            cell("A", "p"),
-            Value::Point(vec![mm(1.0), mm(2.0), mm(3.0)]),
-        );
-    let new = new_value(&expr, &store);
-    assert!(!matches!(new, Value::Geometry(_)), "got {new:?}");
-    assert_eq!(new, old_eval(&expr, &store));
+        .with(cell("A", "m"), m.clone())
+        .with(cell("A", "p"), p.clone());
+
+    assert_eq!(old_eval(&expr, &store), Value::Undef, "as on main");
+    let d = description(new_value(&expr, &store));
+    match d.form() {
+        DescriptionForm::Operation(call) => {
+            assert_eq!(call.builtin(), "affine_apply");
+            assert_eq!(call.inputs(), &[m, p][..]);
+        }
+        other => panic!("affine_apply is an operation, got {other:?}"),
+    }
 }
 
 // ── 7. Undefined and pending ────────────────────────────────────────────────
