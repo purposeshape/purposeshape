@@ -17,7 +17,14 @@ export interface StreamState {
    * Every tool_use announced in this invocation, by tool_use_id; names the tool_result
    * blocks of later user events.
    */
-  readonly toolNameById: ReadonlyMap<string, string>;
+  readonly toolsByUseId: ReadonlyMap<string, ToolIdentity>;
+}
+
+/** A tool as the chat names it: its name on its MCP server, and that server if it has one. */
+interface ToolIdentity {
+  readonly name: string;
+  /** Absent for a claude CLI built-in such as Read. */
+  readonly server?: string;
 }
 
 export interface StreamStep {
@@ -40,7 +47,7 @@ export function initialStreamState(invocationId: string): StreamState {
     lastThinkingLen: 0,
     assistantMessageId: null,
     missingMessageIdNoticed: false,
-    toolNameById: new Map(),
+    toolsByUseId: new Map(),
   };
 }
 
@@ -149,28 +156,44 @@ function mapThinkingBlock(thinking: unknown, state: StreamState): StreamStep {
 
 function mapToolUseBlock(block: JsonObject, state: StreamState): StreamStep {
   const { id, name, input } = block;
-  if (typeof id !== 'string' || id === '' || typeof name !== 'string' || state.toolNameById.has(id)) {
+  if (typeof id !== 'string' || id === '' || typeof name !== 'string' || state.toolsByUseId.has(id)) {
     return withoutOutputs(state);
   }
+  const tool = cliToolIdentity(name);
   return {
     outputs: [{
       type: 'tool_call',
       id: state.invocationId,
       tool_use_id: id,
-      tool_name: name,
+      ...toolFields(tool),
       tool_input: isObject(input) ? input : {},
     }],
-    state: { ...state, toolNameById: new Map(state.toolNameById).set(id, name) },
+    state: { ...state, toolsByUseId: new Map(state.toolsByUseId).set(id, tool) },
   };
 }
 
 function mapToolResultBlock(block: JsonObject, state: StreamState): StreamStep {
   const toolUseId = block.tool_use_id;
-  const toolName = typeof toolUseId === 'string' ? state.toolNameById.get(toolUseId) ?? '' : '';
+  const tool = (typeof toolUseId === 'string' ? state.toolsByUseId.get(toolUseId) : undefined) ?? { name: '' };
   return {
-    outputs: [{ type: 'tool_result', id: state.invocationId, tool_name: toolName, result: block.content }],
+    outputs: [{ type: 'tool_result', id: state.invocationId, ...toolFields(tool), result: block.content }],
     state,
   };
+}
+
+/**
+ * The CLI names an MCP tool `mcp__<server>__<tool>` and a built-in by its bare name. The
+ * split is at the first '__' after the prefix: reify's server names contain no '__', while
+ * a tool name may.
+ */
+function cliToolIdentity(cliName: string): ToolIdentity {
+  const match = /^mcp__(.+?)__(.+)$/.exec(cliName);
+  return match === null ? { name: cliName } : { name: match[2], server: match[1] };
+}
+
+/** The wire fields naming a tool; tool_server is absent, never undefined, for a built-in. */
+function toolFields(tool: ToolIdentity): { tool_name: string; tool_server?: string } {
+  return tool.server === undefined ? { tool_name: tool.name } : { tool_name: tool.name, tool_server: tool.server };
 }
 
 function mapResult(sessionId: unknown, state: StreamState): StreamStep {
