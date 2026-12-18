@@ -24,7 +24,7 @@ use super::families::{
     limits_on_a_call_and_its_child_under_a_trial, roots_of_one_source_binding_k,
     sibling_instances_of_one_source, slots_reading_their_arguments,
 };
-use super::family::{Family, Holds};
+use super::family::{Family, Holds, Kernel};
 use super::inheriting;
 use super::walk::walk;
 use crate::probe::{DependedReads, Probe};
@@ -344,4 +344,16 @@ fn a_solve_stored_under_one_kind_version_is_found_under_another_only_where_a_fre
 #[test]
 fn a_cell_over_a_slow_node_is_found_only_where_a_fresh_run_gives_it() {
     walked(&a_cell_over_a_slow_node(), &Extent::GATE);
+}
+
+#[test]
+#[should_panic(expected = "needs the toy kernel")]
+fn a_family_with_a_slow_node_walked_without_the_toy_kernel_is_refused() {
+    walked(
+        &Family {
+            kernel: Kernel::Absent,
+            ..a_cell_over_a_slow_node()
+        },
+        &Extent::GATE,
+    );
 }
