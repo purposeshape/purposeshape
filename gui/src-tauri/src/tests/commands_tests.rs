@@ -2380,6 +2380,103 @@ fn open_file_engine_impl_opens_a_rejected_source_with_its_diagnostics() {
         .expect_err("an unreadable file still fails the open");
 }
 
+// --- close_document_impl (task 12415) ---
+//
+// The backend half of abandoning a Start-view open whose engine load was in
+// flight: after the close the session holds no document, so nothing of the
+// abandoned file is published, read back, or reloadable.
+
+/// The session's open file, as `canonical_file_path` reports it.
+fn session_file(engine: &Mutex<EngineSession>) -> Option<std::path::PathBuf> {
+    crate::engine_lock::with_engine_lock(engine, |s| {
+        s.canonical_file_path().map(std::path::Path::to_path_buf)
+    })
+    .expect("with_engine_lock should not panic")
+}
+
+/// Asserts `state` is the empty one a session with no document builds.
+fn assert_no_document(state: &crate::types::GuiState, context: &str) {
+    assert!(state.files.is_empty(), "{context}: files {:?}", state.files);
+    assert!(
+        state.meshes.is_empty(),
+        "{context}: {} meshes",
+        state.meshes.len()
+    );
+    assert!(
+        state.values.is_empty(),
+        "{context}: {} values",
+        state.values.len()
+    );
+    assert!(
+        state.constraints.is_empty(),
+        "{context}: {} constraints",
+        state.constraints.len()
+    );
+    assert!(
+        state.compile_diagnostics.is_empty(),
+        "{context}: compile diagnostics {:?}",
+        state.compile_diagnostics
+    );
+}
+
+#[test]
+fn closing_an_open_document_leaves_the_session_with_no_document() {
+    use crate::commands::{close_document_impl, get_initial_state_impl, open_file_engine_impl};
+
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("bracket.ri");
+    std::fs::write(&file, bracket_source()).unwrap();
+    let engine = Mutex::new(make_session());
+
+    let opened = open_file_engine_impl(&engine, file.to_str().unwrap()).expect("bracket.ri opens");
+    assert!(!opened.files.is_empty(), "the open loads the file");
+    assert!(
+        !opened.meshes.is_empty(),
+        "the open evaluates the bracket's geometry"
+    );
+
+    let closed = close_document_impl(&engine).expect("the close succeeds");
+
+    assert_no_document(&closed, "the close's state");
+    assert_no_document(
+        &get_initial_state_impl(&engine).expect("the state reads back"),
+        "the state read back after the close",
+    );
+    assert_eq!(session_file(&engine), None, "the session holds no file");
+}
+
+#[test]
+fn closing_a_rejected_document_drops_its_buffer_and_diagnostics() {
+    use crate::commands::{close_document_impl, get_initial_state_impl, open_file_engine_impl};
+
+    let dir = tempfile::tempdir().unwrap();
+    let broken = dir.path().join("broken.ri");
+    std::fs::write(&broken, UNPARSEABLE_SRC).unwrap();
+    let engine = Mutex::new(make_session());
+
+    let opened = open_file_engine_impl(&engine, broken.to_str().unwrap())
+        .expect("a rejected source still opens for repair");
+    assert_eq!(opened.files.len(), 1, "the rejected buffer is open");
+    assert!(
+        !opened.compile_diagnostics.is_empty()
+            && opened
+                .compile_diagnostics
+                .iter()
+                .all(|d| d.severity == "Error"),
+        "the open carries the rejection's errors, got {:?}",
+        opened.compile_diagnostics
+    );
+
+    let closed = close_document_impl(&engine).expect("the close succeeds");
+
+    assert_no_document(&closed, "the close's state");
+    assert_no_document(
+        &get_initial_state_impl(&engine).expect("the state reads back"),
+        "the state read back after the close",
+    );
+    assert_eq!(session_file(&engine), None, "the session holds no file");
+}
+
 // ── Queued engine-call payloads (task 7442) ──────────────────────────────────
 
 /// Compile-time proof that `T` satisfies the bound a queued request's reply
