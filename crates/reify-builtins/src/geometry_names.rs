@@ -132,15 +132,14 @@ pub enum SelectorComposition {
 }
 
 impl SelectorComposition {
+    /// Every combination, in [`SELECTOR_COMPOSITION_NAMES`] order.
+    const ALL: [Self; 3] = [Self::Union, Self::Intersect, Self::Difference];
+
     /// The combination `name` names, or `None` for a name outside
-    /// [`SELECTOR_COMPOSITION_NAMES`].
+    /// [`SELECTOR_COMPOSITION_NAMES`]. Read off [`name`](Self::name), the
+    /// enum's one spelling of each combination.
     pub fn named(name: &str) -> Option<Self> {
-        match name {
-            "union" => Some(Self::Union),
-            "intersect" => Some(Self::Intersect),
-            "difference" => Some(Self::Difference),
-            _ => None,
-        }
+        Self::ALL.into_iter().find(|c| c.name() == name)
     }
 
     /// The builtin name of this combination.

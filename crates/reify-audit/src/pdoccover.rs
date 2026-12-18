@@ -1297,23 +1297,29 @@ mod tests {
     // #5647 step-3(d): keyword-vs-builtin collision guard
     // ─────────────────────────────────────────────────────────────────────────────
 
-    /// Every `*_NAMES` registry file this guard reads. Not the fabrication lane's
-    /// full oracle — see the guard's doc comment for why that is deliberate.
-    ///
-    /// The `REGISTRY_CENSUS_PATHS` files are the omission census's own sources. `math_signatures.rs` is the
-    /// other half of the registered-builtin population and is NOT in the omission
-    /// census at all: `clamp`, `lerp` and `dot` are real, documented builtins
-    /// declared only there (`pdoccover::oracle` module header, "The existence
-    /// oracle is deliberately asymmetric"), so a keyword colliding with one of
-    /// them would be invisible to a census-source-only guard.
-    const REGISTRY_CENSUS_SOURCES: &[&str] = &[
-        REGISTRY_CENSUS_PATHS[0],
-        REGISTRY_CENSUS_PATHS[1],
-        "crates/reify-compiler/src/math_signatures.rs",
-    ];
+    /// `math_signatures.rs`: the other half of the registered-builtin population,
+    /// NOT in the omission census at all. `clamp`, `lerp` and `dot` are real,
+    /// documented builtins declared only there (`pdoccover::oracle` module
+    /// header, "The existence oracle is deliberately asymmetric"), so a keyword
+    /// colliding with one of them would be invisible to a census-source-only
+    /// guard.
+    const MATH_SIGNATURES_PATH: &str = "crates/reify-compiler/src/math_signatures.rs";
+
+    /// Every `*_NAMES` registry file this guard reads: every file of
+    /// [`REGISTRY_CENSUS_PATHS`] (the omission census's own sources), read off
+    /// that one home so a census file added there joins this guard unasked, plus
+    /// [`MATH_SIGNATURES_PATH`]. Not the fabrication lane's full oracle — see the
+    /// guard's doc comment for why that is deliberate.
+    fn registry_census_sources() -> Vec<&'static str> {
+        REGISTRY_CENSUS_PATHS
+            .iter()
+            .copied()
+            .chain([MATH_SIGNATURES_PATH])
+            .collect()
+    }
 
     /// No [`reify_syntax::KEYWORDS`] word may intersect the registered-builtin
-    /// census drawn from [`REGISTRY_CENSUS_SOURCES`]. A token that is BOTH a
+    /// census drawn from [`registry_census_sources`]. A token that is BOTH a
     /// keyword and a registered builtin name would be silently dropped from every
     /// chunk claim by `chunk_call_mentions`'s keyword filter, blinding the
     /// fabrication lane to that builtin — a false negative with no bound, which is
@@ -1338,8 +1344,9 @@ mod tests {
     /// spec-facing side.
     #[test]
     fn keyword_table_never_collides_with_the_real_registry_census() {
+        let sources = registry_census_sources();
         let mut census: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
-        for rel in REGISTRY_CENSUS_SOURCES {
+        for rel in &sources {
             let path = workspace_root().join(rel);
             let src = std::fs::read_to_string(&path).unwrap_or_else(|e| {
                 panic!(
@@ -1368,7 +1375,7 @@ mod tests {
         assert!(
             collisions.is_empty(),
             "{collisions:?} are registered builtin names in the real \
-             {REGISTRY_CENSUS_SOURCES:?} census: a KEYWORDS word that is also a \
+             {sources:?} census: a KEYWORDS word that is also a \
              registered builtin blinds the fabrication lane; resolve the collision \
              in reify_syntax::KEYWORDS or the registry — do NOT delete this guard."
         );

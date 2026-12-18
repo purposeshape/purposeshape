@@ -372,41 +372,104 @@ fn the_four_argument_sweep_is_not_a_description() {
     assert_eq!(new, old_eval(&sweep, &store));
 }
 
-/// `affine_apply` is in both the geometry family and the affine-algebra
-/// family, and the compiler's geometry arm comes first, so `affine_apply(m, p)`
-/// compiles as a geometry call (the dimensionless placeholder), never as the
-/// affine-algebra `Point3<Length>` (that resolver is shadowed for it). Chosen
-/// by that type, the new reader describes the call; the old engine, which has
-/// no value-level `affine_apply`, answers `Undef` as before.
+/// The reader chooses by the call's compiled result type, not by what the
+/// builtin's name means. `affine_apply` is in both the geometry family and the
+/// affine-algebra family: typed as a geometry call (its geometry form, a shape
+/// first) it is described; typed as the affine algebra's `Point3<Length>` it is
+/// not, and answers what the builtin path answers.
+///
+/// Which type the compiler gives an `affine_apply` call is the compiler's, not
+/// this leaf's: today its geometry arm shadows the affine-algebra resolver, so
+/// even `affine_apply(map, point)` compiles to the geometry placeholder, and
+/// S8-η (#8898) owns typing geometry calls by kind. Both calls are built by
+/// hand so this test pins only the reader's rule.
 #[test]
-fn affine_apply_is_typed_as_a_geometry_call_and_described_as_one() {
-    let expr = compile(
-        "A",
-        &[
-            ("m", Type::AffineMap(3)),
-            ("p", Type::point3(Type::length())),
-        ],
-        "affine_apply(m, p)",
-    );
-    assert_eq!(expr.result_type, Type::dimensionless_scalar());
+fn affine_apply_is_described_by_its_compiled_type_not_its_name() {
+    let (m_cell, s_cell, p_cell) = (cell("A", "m"), cell("A", "s"), cell("A", "p"));
     let m = Value::AffineMap {
         linear: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
         translation: [0.01, 0.0, 0.0],
     };
+    let b = a_box(40.0, 40.0, 5.0);
     let p = Value::Point(vec![mm(1.0), mm(2.0), mm(3.0)]);
     let store = Store::new()
-        .with(cell("A", "m"), m.clone())
-        .with(cell("A", "p"), p.clone());
+        .with(m_cell.clone(), m.clone())
+        .with(s_cell.clone(), Value::Geometry(b.clone()))
+        .with(p_cell.clone(), p);
+    let map = CompiledExpr::value_ref(m_cell, Type::AffineMap(3));
 
-    assert_eq!(old_eval(&expr, &store), Value::Undef, "as on main");
-    let d = description(new_value(&expr, &store));
+    let over_shape = std_call(
+        "affine_apply",
+        vec![CompiledExpr::value_ref(s_cell, Type::Geometry), map.clone()],
+        Type::dimensionless_scalar(),
+    );
+    let d = description(new_value(&over_shape, &store));
     match d.form() {
         DescriptionForm::Operation(call) => {
             assert_eq!(call.builtin(), "affine_apply");
-            assert_eq!(call.inputs(), &[m, p][..]);
+            assert_eq!(call.inputs(), &[Value::Geometry(b), m][..]);
         }
-        other => panic!("affine_apply is an operation, got {other:?}"),
+        other => panic!("affine_apply typed as a geometry call is an operation, got {other:?}"),
     }
+
+    let point3 = Type::point3(Type::length());
+    let over_point = std_call(
+        "affine_apply",
+        vec![map, CompiledExpr::value_ref(p_cell, point3.clone())],
+        point3,
+    );
+    let new = new_value(&over_point, &store);
+    assert!(!matches!(new, Value::Geometry(_)), "got {new:?}");
+    assert_eq!(new, old_eval(&over_point, &store));
+}
+
+/// S8-η (#8898) will type geometry calls `Geometry`; the reader describes such
+/// a call exactly as it describes the placeholder-typed one.
+#[test]
+fn a_geometry_call_typed_geometry_is_described_as_the_placeholder_typed_one() {
+    let w = cell("A", "w");
+    let store = Store::new().with(w.clone(), mm(40.0));
+    let typed = |ty: Type| {
+        std_call(
+            "box",
+            vec![
+                CompiledExpr::value_ref(w.clone(), Type::length()),
+                CompiledExpr::value_ref(w.clone(), Type::length()),
+                CompiledExpr::literal(mm(5.0), Type::length()),
+            ],
+            ty,
+        )
+    };
+    let as_geometry = description(new_value(&typed(Type::Geometry), &store));
+    let as_placeholder = description(new_value(&typed(Type::dimensionless_scalar()), &store));
+    assert_eq!(as_geometry, as_placeholder);
+    assert_eq!(as_geometry, a_box(40.0, 40.0, 5.0));
+}
+
+/// A `Selector(k)`-typed call whose first argument is a selection, not a shape,
+/// is neither a composition nor a leaf, so the reader leaves it to the builtin
+/// path, which builds no description from it.
+#[test]
+fn a_selector_call_over_a_selection_is_not_described() {
+    let s = cell("A", "s");
+    let faces = GeometryDescription::selector_leaf(
+        SelectorKind::Face,
+        "faces",
+        vec![Value::Geometry(a_box(40.0, 40.0, 5.0))],
+    )
+    .expect("a Face leaf");
+    let store = Store::new().with(s.clone(), Value::Geometry(faces));
+    let edges_of_faces = std_call(
+        "edges",
+        vec![CompiledExpr::value_ref(
+            s,
+            Type::Selector(SelectorKind::Face),
+        )],
+        Type::Selector(SelectorKind::Edge),
+    );
+    let new = new_value(&edges_of_faces, &store);
+    assert_eq!(new, Value::Undef);
+    assert_eq!(new, old_eval(&edges_of_faces, &store));
 }
 
 // ── 7. Undefined and pending ────────────────────────────────────────────────
@@ -480,6 +543,11 @@ fn a_mixed_kind_composition_is_a_coded_failure() {
         .filter(|d| d.code == Some(DiagnosticCode::OpContractViolation))
         .collect();
     assert_eq!(coded.len(), 1, "got {diagnostics:?}");
+    assert_eq!(
+        coded[0].severity,
+        Severity::Error,
+        "an op-contract refusal is an error, as every other one is"
+    );
     assert!(
         coded[0].message.contains("FaceSelector") && coded[0].message.contains("EdgeSelector"),
         "the diagnostic names both kinds: {:?}",

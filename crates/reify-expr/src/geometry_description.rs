@@ -7,11 +7,11 @@
 use reify_builtins::geometry_names::{
     SelectorComposition, is_geometry_function, is_kinematic_sweep,
 };
+use reify_core::DiagnosticCode;
 use reify_core::ty::{SelectorKind, Type};
-use reify_core::{Diagnostic, DiagnosticCode};
 use reify_ir::{CompiledExpr, DescriptionError, GeometryDescription, SelectorCombination, Value};
 
-use crate::{EvalContext, push_op_contract_failure};
+use crate::{EvalContext, push_eval_error, push_op_contract_failure};
 
 /// The value of the call `name(args)` compiled as `expr`, when it is a
 /// geometry description: `None` unless the context reads every operand (the
@@ -100,14 +100,14 @@ fn combination(composition: SelectorComposition) -> SelectorCombination {
 }
 
 /// `Undef` for a call whose tree breaks a description's invariant, with the
-/// coded cause and, when a sink is attached, a diagnostic naming it.
+/// coded cause and, when a sink is attached, an error naming it (the severity
+/// of every other op-contract refusal).
 fn refuse(ctx: &EvalContext, name: &str, error: &DescriptionError) -> Value {
     push_op_contract_failure(ctx, DiagnosticCode::OpContractViolation);
-    if let Some(sink) = ctx.diagnostics {
-        sink.borrow_mut().push(
-            Diagnostic::warning(format!("`{name}` describes no geometry: {error}"))
-                .with_code(DiagnosticCode::OpContractViolation),
-        );
-    }
+    push_eval_error(
+        ctx,
+        &format!("`{name}` describes no geometry: {error}"),
+        DiagnosticCode::OpContractViolation,
+    );
     Value::Undef
 }
