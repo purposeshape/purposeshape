@@ -3,14 +3,16 @@
 //! solve-objectives/objective-term-links-only-what-it-reads. Each test file
 //! imports them from here, so no test file reads another's.
 
-use reify_core::PathName;
+use reify_core::{InstancePath, PathName};
 use reify_eval_source::DefinitionList;
 
+use crate::affect::ProblemRelation;
 use crate::failure::InstanceFailure;
 use crate::given_arguments::GivenArguments;
 use crate::problem::Problem;
 use crate::problem_node::problem_of;
 use crate::test_support::{compiled, in_entry, written_by};
+use crate::{Host, HostAnswer, MemberKinds, Settings};
 
 pub(super) fn name(text: &str) -> PathName {
     PathName::new(text).expect("an identifier")
@@ -65,4 +67,37 @@ pub(super) fn frames() -> String {
         format!("structure def {definition} {{ {body}   {objective} }}\n")
     })
     .collect()
+}
+
+/// gap-cause-followed-through-let's LetForm and BracketLet, and a Beam
+/// whose `k`'s solve is given `len`, given `len` by a call-form argument.
+pub(super) const GAP_MODELS: &str = "structure def Vent { param w : Length = 2mm }\n\
+     structure def LetForm { param p : Length   param n : Int = auto   sub xs : List<Vent>   \
+     constraint n >= 1   constraint n <= 4   constraint xs.count == n   let y = xs[3].w + p   \
+     constraint y > 0mm }\n\
+     structure def BracketLet { param load : Force   param t : Length = auto   \
+     constraint t == 5mm   let stress = load / (t * 20mm)   constraint stress <= 200MPa }\n\
+     structure def Beam { param len : Length   param k : Length = auto   \
+     constraint k >= len / 2   constraint k <= len }\n\
+     structure def Asm { param u : Length = auto   sub b : Beam(len: u) }\n";
+
+/// The relation the host answers with the problem at `path`, over `source`
+/// loaded with the roots `roots` and no solve kind.
+pub(super) fn answered_relation(source: &str, roots: &[&str], path: &str) -> ProblemRelation {
+    let definitions = compiled(source);
+    let roots: Vec<_> = roots.iter().map(|root| in_entry(root)).collect();
+    let mut host = Host::debugging();
+    let loaded = host.load(
+        &definitions,
+        &MemberKinds::built(),
+        &roots,
+        &Settings::default(),
+    );
+    let at: InstancePath = path
+        .parse()
+        .unwrap_or_else(|error| panic!("{path} is a path: {error}"));
+    match host.answer(&loaded, &at) {
+        Ok(HostAnswer::Problem(answer)) => answer.relation,
+        other => panic!("the host answers a problem at {path}: {other:?}"),
+    }
 }
