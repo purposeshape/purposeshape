@@ -181,7 +181,22 @@ export interface WorkspaceEditDeps {
   applyOpenInactive(uri: string, edits: TextEdit[]): void;
   /** Write edits for a completely closed file directly to disk. */
   applyClosed(uri: string, edits: TextEdit[]): void;
+  /**
+   * Consulted only for open-inactive targets: true when that buffer holds edits
+   * not saved to disk, which the server cannot see because it computes such
+   * documents from disk.
+   */
+  hasUnsavedEdits(uri: string): boolean;
 }
+
+/**
+ * What applyWorkspaceEditAcrossFiles did with an edit: applied every target,
+ * or refused the whole edit because the open-inactive buffers in
+ * `unsavedUris` (spelled as the edit spelled them) hold unsaved edits.
+ */
+export type CrossFileEditOutcome = { kind: 'applied' } | { kind: 'refused'; unsavedUris: string[] };
+
+type EditSink = 'active' | 'openInactive' | 'closed';
 
 /**
  * Route a WorkspaceEdit's per-URI edits to the appropriate sink.
@@ -191,6 +206,14 @@ export interface WorkspaceEditDeps {
  *  - deps.isOpen(uri) === true                → deps.applyOpenInactive (buffer update + persist)
  *  - else                                     → deps.applyClosed (direct disk write)
  *
+ * Refusal rule: every target is classified BEFORE any sink runs. If any
+ * open-inactive target has unsaved edits (deps.hasUnsavedEdits), the whole edit
+ * is refused and no sink is called. The server holds only the active document,
+ * so it computed an inactive document's edits against the text on disk; they
+ * would land in the wrong place in a buffer that has diverged from disk, and
+ * applying only the rest would leave the rename half done. An active target
+ * with unsaved edits is fine: the server holds that live buffer.
+ *
  * URIs with an absent or empty edit list are silently skipped.
  * Pure routing — no I/O of its own.
  */
@@ -198,18 +221,29 @@ export function applyWorkspaceEditAcrossFiles(
   edit: WorkspaceEdit,
   activeUri: string,
   deps: WorkspaceEditDeps,
-): void {
+): CrossFileEditOutcome {
+  const routed: Array<{ uri: string; edits: TextEdit[]; sink: EditSink }> = [];
   for (const { uri, edits } of workspaceEditTargets(edit)) {
     if (!edits || edits.length === 0) continue;
-
-    if (isSameFile(uri, activeUri)) {
-      deps.applyActive(uri, edits);
-    } else if (deps.isOpen(uri)) {
-      deps.applyOpenInactive(uri, edits);
-    } else {
-      deps.applyClosed(uri, edits);
-    }
+    const sink: EditSink = isSameFile(uri, activeUri)
+      ? 'active'
+      : deps.isOpen(uri)
+        ? 'openInactive'
+        : 'closed';
+    routed.push({ uri, edits, sink });
   }
+
+  const unsavedUris = routed
+    .filter(({ uri, sink }) => sink === 'openInactive' && deps.hasUnsavedEdits(uri))
+    .map(({ uri }) => uri);
+  if (unsavedUris.length > 0) return { kind: 'refused', unsavedUris };
+
+  for (const { uri, edits, sink } of routed) {
+    if (sink === 'active') deps.applyActive(uri, edits);
+    else if (sink === 'openInactive') deps.applyOpenInactive(uri, edits);
+    else deps.applyClosed(uri, edits);
+  }
+  return { kind: 'applied' };
 }
 
 /**
