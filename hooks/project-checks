@@ -5,7 +5,7 @@
 # dark-factory-orchestrator.yaml. --scope staged scopes the gate by `git diff --cached`.
 # An empty stage gets an empty plan and exits 0. A docs-only stage does not: it is
 # classified inert (no Rust or GUI phase), but any non-empty stage still gets the
-# whole-tree infra gates of scripts/reify_verify/selection.py::select_staged_whole_tree_gate
+# whole-tree infra gates of scripts/reify_verify/selection.py::_staged_whole_tree_gates
 # plus any matching rows of scripts/verify-pipeline-infra-tests.txt, so a docs commit
 # runs a small infra_selective-only plan (pinned by tests/infra/test_verify_scope.sh Scenario 1).
 # --profile debug keeps the per-commit gate fast. Release coverage is the
