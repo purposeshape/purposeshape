@@ -27,6 +27,7 @@ use reify_solver_elastic::eigensolve::test_support::{
 };
 use reify_solver_elastic::eigensolve::{
     EigenSolverOptions, EigenSolverResult, solve_eigen_dense, solve_eigen_shift_invert,
+    try_solve_eigen_shift_invert,
 };
 use reify_solver_elastic::{
     LanczosMetric, SparseFactorRef, SparseMetricOp, SparseStiffnessOp, SplitCholesky,
@@ -761,6 +762,147 @@ fn lanczos_shift_invert_panics_on_zero_max_iters() {
     // Must panic: "EigenSolverOptions.max_iters = 0 is invalid; must be >= 1"
     let opts = EigenSolverOptions { n_modes: 5, tol: 1e-10, max_iters: 0, sigma: 0.0 };
     let _ = lanczos_shift_invert(&k_op, &m_op, opts);
+}
+
+// ---------------------------------------------------------------------------
+// One options guard, every public entry point
+// ---------------------------------------------------------------------------
+
+/// Each invalid `EigenSolverOptions` field is refused by ALL FOUR public entry
+/// points, with a message that names the field and its offending value, and
+/// with the SAME message from each of them.
+///
+/// A characterization of the public seams rather than a RED test: the guard is
+/// one rule, so a refusal must not depend on which door the caller came in by.
+/// It is the only test of the σ-finite guard on any entry point, and of any
+/// option guard on `solve_eigen_dense` or `lanczos_shift_invert_in_metric`.
+#[test]
+fn every_entry_point_refuses_each_invalid_option_with_one_message() {
+    fn panic_message(payload: &(dyn std::any::Any + Send)) -> String {
+        payload
+            .downcast_ref::<String>()
+            .cloned()
+            .or_else(|| payload.downcast_ref::<&str>().map(|s| (*s).to_owned()))
+            .unwrap_or_else(|| "<non-string panic payload>".to_owned())
+    }
+
+    let n = 80;
+    let (k, b) = laplacian_pencil(n);
+    let factor = SplitCholesky::try_new(&k).expect("the Laplacian K is SPD");
+    let k_op = SparseStiffnessOp {
+        factor: SparseFactorRef::Cholesky(&factor),
+        n,
+    };
+    let m_op = SparseMetricOp { m: b.as_ref() };
+
+    let valid = EigenSolverOptions {
+        n_modes: 2,
+        tol: 1e-10,
+        max_iters: 1000,
+        sigma: 0.0,
+    };
+    let cases: [(&str, EigenSolverOptions, &str); 6] = [
+        (
+            "n_modes = 0",
+            EigenSolverOptions {
+                n_modes: 0,
+                ..valid.clone()
+            },
+            "EigenSolverOptions.n_modes = 0",
+        ),
+        (
+            "tol = NaN",
+            EigenSolverOptions {
+                tol: f64::NAN,
+                ..valid.clone()
+            },
+            "EigenSolverOptions.tol = NaN",
+        ),
+        (
+            "tol = 0.0",
+            EigenSolverOptions {
+                tol: 0.0,
+                ..valid.clone()
+            },
+            "EigenSolverOptions.tol = 0",
+        ),
+        (
+            "max_iters = 0",
+            EigenSolverOptions {
+                max_iters: 0,
+                ..valid.clone()
+            },
+            "EigenSolverOptions.max_iters = 0",
+        ),
+        (
+            "sigma = NaN",
+            EigenSolverOptions {
+                sigma: f64::NAN,
+                ..valid.clone()
+            },
+            "EigenSolverOptions.sigma = NaN",
+        ),
+        (
+            "sigma = inf",
+            EigenSolverOptions {
+                sigma: f64::INFINITY,
+                ..valid.clone()
+            },
+            "EigenSolverOptions.sigma = inf",
+        ),
+    ];
+
+    let entry_points: [(&str, &dyn Fn(EigenSolverOptions)); 4] = [
+        ("solve_eigen_dense", &|opts: EigenSolverOptions| {
+            let _ = solve_eigen_dense(&k, &b, opts);
+        }),
+        (
+            "try_solve_eigen_shift_invert",
+            &|opts: EigenSolverOptions| {
+                let _ = try_solve_eigen_shift_invert(&k, &b, opts);
+            },
+        ),
+        ("lanczos_shift_invert", &|opts: EigenSolverOptions| {
+            let _ = lanczos_shift_invert(&k_op, &m_op, opts);
+        }),
+        (
+            "lanczos_shift_invert_in_metric",
+            &|opts: EigenSolverOptions| {
+                let _ = lanczos_shift_invert_in_metric(
+                    LanczosMetric::ShiftedPencil(&factor),
+                    &m_op,
+                    opts,
+                );
+            },
+        ),
+    ];
+
+    for (case, opts, names_the_value) in &cases {
+        let messages: Vec<(&str, String)> = entry_points
+            .iter()
+            .map(|&(entry, solve)| {
+                let payload =
+                    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| solve(opts.clone())))
+                        .expect_err(&format!("{entry} must refuse `{case}`, but it returned"));
+                (entry, panic_message(payload.as_ref()))
+            })
+            .collect();
+
+        for (entry, message) in &messages {
+            assert!(
+                message.contains(names_the_value),
+                "{entry} refused `{case}` without naming the field and value \
+                 `{names_the_value}`: {message:?}",
+            );
+        }
+        let (first_entry, first_message) = &messages[0];
+        for (entry, message) in &messages[1..] {
+            assert_eq!(
+                message, first_message,
+                "`{case}`: {entry} and {first_entry} refuse it with different messages",
+            );
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
