@@ -61,9 +61,28 @@ fn analyse_like_production(source: &str) -> Analysis {
     )
 }
 
-/// The module [`analyse_like_production`] compiles `source` as.
+/// The module [`analyse_like_production`] compiles `source` as, loaded into
+/// no engine: for reading its diagnostics, templates and spans. A test that
+/// evaluates it loads it with [`load_like_production`] instead.
 fn compile_like_production(source: &str) -> Arc<reify_compiler::CompiledModule> {
     Arc::clone(analyse_like_production(source).compiled())
+}
+
+/// The module [`analyse_like_production`] compiles `source` as, loaded into
+/// `engine` the way the diagnostics pass loads a document before it evaluates
+/// it (`CompiledDocument::loaded_into`): only the module `load` returns
+/// resolves in the program's environment there, so a test evaluating on a
+/// hand-built engine evaluates what production evaluates.
+fn load_like_production(
+    engine: &mut reify_eval::Engine,
+    source: &str,
+) -> Arc<reify_compiler::CompiledModule> {
+    Arc::clone(
+        analyse_like_production(source)
+            .document()
+            .loaded_into(engine)
+            .module(),
+    )
 }
 
 /// Minimal source that references two stdlib symbols (Rigid trait, Material struct).
@@ -1143,12 +1162,12 @@ const GUARDED_GROUP_SRC: &str = "structure G {\n    param bore : Real = 1.0\n   
 /// emitting the note, the exclusion assertion below would pass vacuously.
 #[test]
 fn unchanged_repeat_of_a_guarded_document_publishes_its_first_diagnostics() {
-    let compiled = compile_like_production(GUARDED_GROUP_SRC);
     let mut engine = reify_eval::Engine::new(
         reify_eval::SolverPosture::SolverFree,
         Box::new(SimpleConstraintChecker),
         None,
     );
+    let compiled = load_like_production(&mut engine, GUARDED_GROUP_SRC);
     engine.eval(&compiled);
     let warm = engine.eval_cached(&compiled, VersionId(2));
     assert!(
@@ -1463,10 +1482,9 @@ fn each_violated_constraint_is_published_once_at_its_span() {
 fn eval_diagnostics_never_use_constraint_violation_format() {
     // Use circular-let-binding source: a known eval-time diagnostic emitter
     // (the unfold.rs / engine_eval.rs circular let-binding paths).
-    let compiled = compile_like_production(CIRCULAR_LET_SRC);
-
     let checker = SimpleConstraintChecker;
     let mut engine = reify_eval::Engine::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), None);
+    let compiled = load_like_production(&mut engine, CIRCULAR_LET_SRC);
     let result = engine.eval(&compiled);
 
     // Sanity: eval must emit at least one diagnostic for the circular let-binding
@@ -1521,8 +1539,8 @@ fn assert_no_violation_format(diags: &[Diagnostic], label: &str) {
 /// the diagnostics from the second eval.
 fn build_param_override_diags(override_value: Value) -> Vec<Diagnostic> {
     let source = "structure S { param width: Length = 100mm }";
-    let compiled = compile_like_production(source);
     let mut engine = reify_eval::Engine::new(reify_eval::SolverPosture::SolverFree, Box::new(SimpleConstraintChecker), None);
+    let compiled = load_like_production(&mut engine, source);
     let _ = engine.eval(&compiled);
     engine.set_param_and_invalidate(&ValueCellId::new("S", "width"), override_value);
     engine.eval(&compiled).diagnostics
@@ -1537,10 +1555,10 @@ fn run_solver_on_constrained_auto_param(
     solver: MockConstraintSolver,
 ) -> (Arc<AtomicUsize>, Vec<Diagnostic>) {
     let source = "structure S {\n    param x: Length = auto\n    constraint x > 1mm\n}";
-    let compiled = compile_like_production(source);
     let counter = solver.counter_handle();
     let mut engine = reify_eval::Engine::new(reify_eval::SolverPosture::Solve(reify_ir::ResolutionProfile::FRESH), Box::new(SimpleConstraintChecker), None)
         .with_solver(Box::new(solver));
+    let compiled = load_like_production(&mut engine, source);
     let diagnostics = engine.eval(&compiled).diagnostics;
     (counter, diagnostics)
 }
@@ -1645,8 +1663,8 @@ fn eval_diag_format_param_override_dimension() {
 #[test]
 fn eval_diag_format_sub_component_unknown() {
     let source = "structure S { sub x = Unknown() }";
-    let compiled = compile_like_production(source);
     let mut engine = reify_eval::Engine::new(reify_eval::SolverPosture::SolverFree, Box::new(SimpleConstraintChecker), None);
+    let compiled = load_like_production(&mut engine, source);
     let diags = engine.eval(&compiled).diagnostics;
 
     assert!(
