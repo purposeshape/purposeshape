@@ -5858,6 +5858,22 @@ pub enum DiagnosticCode {
     ///
     /// Severity: Error.
     PurposeApplicationNeedsNewEngine,
+    /// Origin: the existing compile, `reify-compiler`, at a statement-form
+    /// `forall` block (`crates/reify-compiler/src/forall_elaborate.rs`).
+    ///
+    /// Emitted when a `forall` block, with a constraint or a connect body,
+    /// ranges over a set, which this engine does not elaborate per element
+    /// yet; an error, not a warning, so a file with such a block cannot pass
+    /// `check` with the block unchecked.
+    ///
+    /// Canonical message: ``"`forall <var>` in `<structure>` ranges over a
+    /// set, and this engine does not evaluate a `forall` block over a set yet,
+    /// so <consequence>"``, where a constraint block adds ``"; write it as
+    /// `constraint forall <var> in <set>: <condition>`, which this engine does
+    /// evaluate"``.
+    ///
+    /// Severity: Error.
+    ForallBlockOverSetNeedsNewEngine,
     /// Origin: the second output, `reify-eval-source`
     /// (docs/prds/instances-on-the-core.md, section 5.7).
     ///
