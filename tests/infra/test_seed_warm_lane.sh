@@ -737,6 +737,54 @@ assert "CAP-B9d: an unlisted flag with a parser arm exits 2" test "$CAP_MUT_RC" 
 assert "CAP-B9d: ... refused as 'Unknown flag: --cap-b9-unlisted'" \
     bash -c 'printf "%s\n" "$1" | grep -qF "Unknown flag: --cap-b9-unlisted"' _ "$CAP_MUT_ERR"
 
+# ── EXC (task 12423): `--exit-codes` prints seed's exit-code table, one row per
+# code, `<code><TAB><NAME><TAB><meaning>`, and exits 0 ignoring every other
+# argument. It is a query mode like --capabilities, not a capability-gated
+# flag, so CAP_EXPECTED does not list it. The NAMES are the public vocabulary
+# a caller reads the codes by: pinned here as a sorted literal list. Each
+# EXC-c check runs seed into one outcome and asserts the observed exit equals
+# the table's entry for that outcome's name; the checks that need Block O and
+# Block Q fixtures sit beside those blocks' own literal-code asserts. ─────────
+EXC_EXPECTED_NAMES=$'BAD_KNOB\nBASE_ABSENT\nFAILED\nLANE_LOCK_CONTENDED\nLANE_LOCK_NOT_HELD\nLANE_LOCK_REFUSED\nOK\nUSAGE'
+
+# EXC-a: the probe itself.
+reset_calls
+run_helper --exit-codes
+EXC_TABLE="$OUT"
+assert "EXC-a: --exit-codes exits 0" test "$RC" -eq 0
+assert "EXC-a: --exit-codes writes nothing to stderr" test -z "$ERR_OUT"
+assert "EXC-a: --exit-codes ran no stubbed cp/find/touch/git (CALLS_FILE empty)" \
+    test ! -s "$CALLS_FILE"
+assert "EXC-a: --exit-codes prints at least one row" test -n "$EXC_TABLE"
+assert "EXC-a: every row is <code 0-255><TAB><NAME [A-Z][A-Z0-9_]*><TAB><non-empty meaning>" \
+    bash -c 'printf "%s\n" "$1" | awk -F"\t" '"'"'NF != 3 || $1 !~ /^[0-9]+$/ || $1 + 0 > 255 || $2 !~ /^[A-Z][A-Z0-9_]*$/ || $3 == "" { bad = 1 } END { exit bad }'"'"'' _ "$EXC_TABLE"
+assert "EXC-a: codes are unique" \
+    bash -c '[ -z "$(printf "%s\n" "$1" | cut -f1 | sort | uniq -d)" ]' _ "$EXC_TABLE"
+assert "EXC-a: names are unique" \
+    bash -c '[ -z "$(printf "%s\n" "$1" | cut -f2 | sort | uniq -d)" ]' _ "$EXC_TABLE"
+assert "EXC-a: the names are exactly the public vocabulary (sorted): ${EXC_EXPECTED_NAMES//$'\n'/ }" \
+    bash -c '[ "$(printf "%s\n" "$1" | cut -f2 | LC_ALL=C sort)" = "$2" ]' _ "$EXC_TABLE" "$EXC_EXPECTED_NAMES"
+
+# _exc_code <NAME>: the code --exit-codes gives NAME, read from EXC_TABLE.
+# Prints nothing for a name the table lacks, so a `test "$RC" -eq` against it
+# fails rather than passing vacuously.
+_exc_code() {
+    printf '%s\n' "$EXC_TABLE" | awk -F'\t' -v name="$1" '$2 == name { print $1; exit }'
+}
+
+# EXC-b: other arguments are ignored. An unknown flag BEFORE --exit-codes and a
+# valueless --touch AFTER it must not fail the probe (as CAP-B9b).
+reset_calls
+run_helper "$A_BASE" "$A_LANE" --unknown-flag-xyz --exit-codes --touch
+assert "EXC-b: --exit-codes exits 0 despite an unknown flag before and a valueless --touch after" \
+    test "$RC" -eq 0
+assert "EXC-b: ... and still prints the same table" test "$OUT" = "$EXC_TABLE"
+
+# EXC-c (USAGE): an unknown flag exits the table's USAGE code.
+reset_calls
+run_helper --exc-not-a-flag
+assert "EXC-c: an unknown flag exits USAGE ($(_exc_code USAGE))" test "$RC" -eq "$(_exc_code USAGE)"
+
 # ─────────────────────────────────────────────────────────────────────────────
 # Block B — RUSTFLAGS guard (B5 / D4)
 # ─────────────────────────────────────────────────────────────────────────────
@@ -2195,6 +2243,8 @@ RUSTFLAGS="" REIFY_WARM_LANE_INVOCATION="" \
     run_helper "$O_BASE" "$O_LANE" --fresh-checkout
 
 assert "O1: base-absent exits 76 (distinct code)" test "$RC" -eq 76
+assert "EXC-c: base-absent exits BASE_ABSENT ($(_exc_code BASE_ABSENT))" \
+    test "$RC" -eq "$(_exc_code BASE_ABSENT)"
 assert "O2a: base-absent: stderr says base is missing" \
     bash -c 'printf "%s\n" "$1" | grep -qi "base is missing"' _ "$ERR_OUT"
 assert "O2b: base-absent: stderr says NOT a reflink-capability fault" \
@@ -2883,6 +2933,8 @@ RUSTFLAGS="" REIFY_TEST_REFLINK_OK=1 REIFY_WARM_LANE_LANE_LOCK_WAIT=abc \
     run_helper_real "$Q_BASE" "$Q_LANE7" --fresh-checkout --lane-lock
 
 assert "Q5c: invalid WAIT knob ('abc') -> exit 64 (usage error)" test "$RC" -eq 64
+assert "EXC-c: an invalid REIFY_WARM_LANE_LANE_LOCK_WAIT under --fresh-checkout exits BAD_KNOB ($(_exc_code BAD_KNOB))" \
+    test "$RC" -eq "$(_exc_code BAD_KNOB)"
 assert "Q5c: stderr names the invalid knob (REIFY_WARM_LANE_LANE_LOCK_WAIT)" \
     bash -c 'printf "%s\n" "$1" | grep -q "REIFY_WARM_LANE_LANE_LOCK_WAIT"' _ "$ERR_OUT"
 assert "Q5c: sentinel file in <lane>/target still present (no target mutation)" \
@@ -3133,6 +3185,8 @@ RUSTFLAGS="" REIFY_TEST_REFLINK_OK=1 \
 
 assert "LH-B2: --assume-lane-lock-held with an UNHELD lock → exit 70" \
     test "$RC" -eq 70
+assert "EXC-c: --assume-lane-lock-held with no holder exits LANE_LOCK_NOT_HELD ($(_exc_code LANE_LOCK_NOT_HELD))" \
+    test "$RC" -eq "$(_exc_code LANE_LOCK_NOT_HELD)"
 assert "LH-B2: stderr carries LANE_LOCK_NOT_HELD:" \
     bash -c 'printf "%s\n" "$1" | grep -qF "LANE_LOCK_NOT_HELD:"' _ "$ERR_OUT"
 assert "LH-B2: STDOUT is EMPTY (fail-closed, no path emitted)" \
@@ -3311,6 +3365,8 @@ RUSTFLAGS="" REIFY_TEST_REFLINK_OK=1 \
 
 assert "Q11a: lock held + --distinct-lock-refusal-rc → exit 77 (lock contention), NOT 75 (disk pressure)" \
     test "$RC" -eq 77
+assert "EXC-c: a contended lock under --distinct-lock-refusal-rc exits LANE_LOCK_CONTENDED ($(_exc_code LANE_LOCK_CONTENDED))" \
+    test "$RC" -eq "$(_exc_code LANE_LOCK_CONTENDED)"
 assert "Q11a: STDOUT is EMPTY (fail-closed, no path emitted — the flag does not weaken the guard)" \
     bash -c '[ -z "$1" ]' _ "$OUT"
 assert "Q11a: sentinel file in <lane>/target still present (lane NOT clobbered)" \
@@ -3334,6 +3390,8 @@ RUSTFLAGS="" REIFY_TEST_REFLINK_OK=1 \
 
 assert "Q11b: COMPAT PIN — lock held, flag ABSENT → exit 75 unchanged (an unpatched dark-factory sees today's behaviour)" \
     test "$RC" -eq 75
+assert "EXC-c: a contended lock by default exits LANE_LOCK_REFUSED ($(_exc_code LANE_LOCK_REFUSED))" \
+    test "$RC" -eq "$(_exc_code LANE_LOCK_REFUSED)"
 assert "Q11b: COMPAT PIN — sentinel survives (default refusal path otherwise unchanged)" \
     test -f "$Q_HELD_LANE/target/SENTINEL.txt"
 _q_release_lane_lock
