@@ -12,9 +12,7 @@ use tower_lsp::lsp_types::{DiagnosticSeverity, Range, Url};
 use crate::diagnostics::{
     DiagnosticsResult, EvalState, compute_diagnostics_with_state, constraint_violated_message,
 };
-
-const PULLEY_10MM: &str =
-    "module parts\npub structure def Pulley {\n    param d : Length = 10mm\n}\n";
+use crate::multi_file_fixtures::{FEATURE_GATED_ENTRY, write_pulley_parts};
 
 fn entry_uri(dir: &Path) -> Url {
     Url::from_file_path(dir.join("main.ri")).expect("absolute path")
@@ -35,7 +33,7 @@ fn messages(result: &DiagnosticsResult) -> Vec<&str> {
 #[test]
 fn importing_entry_has_no_false_unknown_structure() {
     let guard = reify_test_support::prefixed_tempdir("reify-lsp-multifile-");
-    std::fs::write(guard.path().join("parts.ri"), PULLEY_10MM).expect("write parts.ri");
+    write_pulley_parts(guard.path());
     let entry = "module main\nimport parts\nstructure def Rig {\n    sub p = Pulley()\n    constraint p.d > 5mm\n}\n";
 
     let result = diagnose(guard.path(), entry);
@@ -191,8 +189,7 @@ fn rig_satisfaction(result: &DiagnosticsResult) -> Satisfaction {
 #[test]
 fn editing_an_import_with_unchanged_entry_text_re_evaluates() {
     let guard = reify_test_support::prefixed_tempdir("reify-lsp-multifile-");
-    let parts = guard.path().join("parts.ri");
-    std::fs::write(&parts, PULLEY_10MM).expect("write parts.ri");
+    let parts = write_pulley_parts(guard.path());
     let entry = "module main\nimport parts\nstructure def Rig {\n    sub p = Pulley()\n    constraint p.d > 5mm\n}\n";
     let uri = entry_uri(guard.path());
     let mut state = EvalState::new();
@@ -217,10 +214,6 @@ fn editing_an_import_with_unchanged_entry_text_re_evaluates() {
     assert_ne!(state.last_content_hash(), key_before);
 }
 
-/// `Pulley` is referenced in type position, so an import gated out leaves it
-/// an unknown type, a hard Error, as in reify-cli's `cli_check_cfg.rs`.
-const FEATURE_GATED_ENTRY: &str = "module main\n#cfg(feature = \"pulleys\")\nimport parts\n\nstructure def Rig {\n    param marker : Pulley\n}\n";
-
 fn errors_naming(result: &DiagnosticsResult, name: &str) -> Vec<String> {
     result
         .diagnostics
@@ -233,7 +226,7 @@ fn errors_naming(result: &DiagnosticsResult, name: &str) -> Vec<String> {
 #[test]
 fn a_cfg_gated_import_is_followed_only_under_the_documents_cfg() {
     let guard = reify_test_support::prefixed_tempdir("reify-lsp-multifile-");
-    std::fs::write(guard.path().join("parts.ri"), PULLEY_10MM).expect("write parts.ri");
+    write_pulley_parts(guard.path());
 
     let host_default = diagnose(guard.path(), FEATURE_GATED_ENTRY);
     assert!(

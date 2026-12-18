@@ -298,6 +298,7 @@ impl DocumentStore {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::multi_file_fixtures::{FEATURE_GATED_ENTRY, write_feature_gated_entry};
 
     fn test_uri(name: &str) -> Url {
         Url::parse(&format!("file:///{name}.ri")).unwrap()
@@ -695,24 +696,11 @@ mod tests {
         );
     }
 
-    /// The only source of `Pulley` for [`FEATURE_GATED_ENTRY`].
-    const PULLEY_PARTS: &str =
-        "module parts\npub structure def Pulley {\n    param d : Length = 10mm\n}\n";
-
-    /// An entry whose `#cfg(feature = "pulleys")`-gated import is the only
-    /// source of `Pulley`, referenced in type position: an unknown-type Error
-    /// under the host default, none under `feature=pulleys`.
-    const FEATURE_GATED_ENTRY: &str = "module main\n#cfg(feature = \"pulleys\")\nimport parts\n\nstructure def Rig {\n    param marker : Pulley\n}\n";
-
-    /// Write [`PULLEY_PARTS`] as `parts.ri` and [`FEATURE_GATED_ENTRY`] as
-    /// `main.ri` into a fresh tempdir. Return the guard that keeps the
-    /// directory on disk, and the entry's URI.
+    /// [`write_feature_gated_entry`] into a fresh tempdir. Return the guard
+    /// that keeps the directory on disk, and the entry's URI.
     fn feature_gated_entry_on_disk() -> (reify_test_support::temp_dirs::TempDir, Url) {
         let guard = reify_test_support::prefixed_tempdir("reify-lsp-document-cfg-");
-        std::fs::write(guard.path().join("parts.ri"), PULLEY_PARTS).expect("write parts.ri");
-        let entry = guard.path().join("main.ri");
-        std::fs::write(&entry, FEATURE_GATED_ENTRY).expect("write main.ri");
-        let uri = Url::from_file_path(&entry).expect("file uri");
+        let uri = write_feature_gated_entry(guard.path());
         (guard, uri)
     }
 

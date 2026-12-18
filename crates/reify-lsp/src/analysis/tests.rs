@@ -1531,11 +1531,7 @@ fn nonce_text(nonce: &str, body: &str) -> String {
 #[test]
 fn analyse_compiles_a_file_document_as_a_program_and_checks_it() {
     let guard = reify_test_support::prefixed_tempdir("reify-lsp-analyse-");
-    std::fs::write(
-        guard.path().join("parts.ri"),
-        "module parts\npub structure def Pulley {\n    param d : Length = 10mm\n}\n",
-    )
-    .expect("write parts.ri");
+    crate::multi_file_fixtures::write_pulley_parts(guard.path());
     let text = "module main\nimport parts\nstructure def Rig {\n    sub p = Pulley()\n    let dd = p.d\n}\n";
     let uri = Url::from_file_path(guard.path().join("main.ri")).expect("file uri");
     let cfg = CfgSet::host_default();

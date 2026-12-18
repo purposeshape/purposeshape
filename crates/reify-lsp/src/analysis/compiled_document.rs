@@ -114,11 +114,7 @@ mod tests {
     #[test]
     fn template_span_range_only_trusts_declared_templates() {
         let guard = reify_test_support::prefixed_tempdir("reify-lsp-doc-compile-");
-        std::fs::write(
-            guard.path().join("parts.ri"),
-            "module parts\npub structure def Pulley {\n    param d : Length = 10mm\n}\n",
-        )
-        .expect("write parts.ri");
+        crate::multi_file_fixtures::write_pulley_parts(guard.path());
         let source = "module main\nimport parts\nstructure def Rig {\n    sub p = Pulley()\n    constraint p.d > 5mm\n}\n";
         let entry_path = guard.path().join("main.ri");
         let uri = Url::from_file_path(&entry_path).expect("uri");
