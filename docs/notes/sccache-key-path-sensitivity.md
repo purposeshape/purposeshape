@@ -2,8 +2,9 @@
 
 Established 2026-11-18 for sccache 0.14.0 (then the installed version) by reading the `v0.14.0` source and
 by experiments against a private server. Re-checked 2026-12-18 against the `v0.21.0` source, the version
-every build host now installs; the pin's one home is `scripts/lib_pinned_build_tools.sh` (task 12401). The
-re-check read source only. What sccache hashes and what it refuses, below, was read in the 0.21.0 source.
+`scripts/setup-dev.sh` pins; the pin's one home is `scripts/lib_pinned_build_tools.sh` (task 12401). A host
+keys compiles with it only once setup-dev.sh has run there since the pin landed. The re-check read source
+only. What sccache hashes and what it refuses, below, was read in the 0.21.0 source.
 Every count, hit rate and timing is a 0.14.0 measurement that has not been repeated on 0.21.0.
 
 This note is the one home for the question "does sccache share compiles across worktrees?". The short
