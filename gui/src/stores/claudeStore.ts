@@ -54,6 +54,10 @@ export type ChatMessage = UserMessage | AssistantMessage | SystemMessage;
 
 export interface PendingPermissionRequest {
   requestId: string;
+  /**
+   * The claude CLI's qualified tool name (mcp__<server>__<tool> for an MCP tool), unlike
+   * ToolCallInfo.toolName, which is the bare name on toolServer; for an MCP tool they differ.
+   */
   toolName: string;
   toolInput: Record<string, unknown>;
   messageId: string;
