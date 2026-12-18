@@ -762,6 +762,90 @@ mod tests {
     }
 }
 
+// ── finish_build: `reify build`'s terminal summary + exit gate as one unit ───
+#[cfg(test)]
+mod finish_build_tests {
+    use super::*;
+    use reify_core::{Diagnostic, DiagnosticCode};
+    use std::process::ExitCode;
+
+    /// Run `finish_build` into a buffer; return (stdout text, exit code).
+    fn run(outcome: ConstraintOutcome, diagnostics: &[Diagnostic]) -> (String, ExitCode) {
+        let mut buf = Vec::new();
+        let code = finish_build(&outcome, diagnostics, &mut buf);
+        (String::from_utf8(buf).unwrap(), code)
+    }
+
+    fn warning() -> Diagnostic {
+        Diagnostic::warning(
+            "@optimized target \"solver::elastic_static\": no registered trampoline",
+        )
+        .with_code(DiagnosticCode::NoRegisteredComputeTrampoline)
+    }
+
+    fn error() -> Diagnostic {
+        Diagnostic::error("constraint Bracket#constraint[0] violated")
+            .with_code(DiagnosticCode::ConstraintViolated)
+    }
+
+    #[test]
+    fn all_satisfied_prints_nothing_and_succeeds() {
+        assert_eq!(
+            run(ConstraintOutcome::AllSatisfied, &[]),
+            (String::new(), ExitCode::SUCCESS)
+        );
+    }
+
+    #[test]
+    fn some_indeterminate_prints_the_legacy_summary_and_succeeds() {
+        assert_eq!(
+            run(ConstraintOutcome::SomeIndeterminate(2), &[]),
+            (
+                "No constraints violated (2 indeterminate).\n".to_string(),
+                ExitCode::SUCCESS
+            )
+        );
+    }
+
+    #[test]
+    fn some_violated_prints_the_summary_and_fails() {
+        assert_eq!(
+            run(ConstraintOutcome::SomeViolated, &[]),
+            (
+                "Some constraints violated.\n".to_string(),
+                ExitCode::FAILURE
+            )
+        );
+    }
+
+    #[test]
+    fn a_warning_diagnostic_never_gates() {
+        assert_eq!(
+            run(ConstraintOutcome::AllSatisfied, &[warning()]),
+            (String::new(), ExitCode::SUCCESS)
+        );
+    }
+
+    #[test]
+    fn an_error_diagnostic_fails_an_all_satisfied_build() {
+        assert_eq!(
+            run(ConstraintOutcome::AllSatisfied, &[warning(), error()]),
+            (String::new(), ExitCode::FAILURE)
+        );
+    }
+
+    #[test]
+    fn the_summary_still_prints_when_the_error_gate_fails() {
+        assert_eq!(
+            run(ConstraintOutcome::SomeIndeterminate(1), &[error()]),
+            (
+                "No constraints violated (1 indeterminate).\n".to_string(),
+                ExitCode::FAILURE
+            )
+        );
+    }
+}
+
 // ── format_undef_cause unit tests (task 4327 / undef-self-describing δ) ──────
 //
 // Tests Q5: terse text rendering of every UndefCause variant.
