@@ -708,8 +708,10 @@ export function Editor(props: EditorProps) {
     // document replacement above.  Self-contained — no cross-effect ordering needed.
     applyMergedDiagnostics();
 
+    // Open with the text now on screen: a restored dirty buffer holds unsaved
+    // edits the store's newContent (the disk text) does not.
     lspSession.close(oldUri);
-    lspSession.open(newUri, newContent);
+    lspSession.open(newUri, view.state.doc.toString());
   });
 
   // Map compile diagnostics from the engine store into the CodeMirror lint layer,
