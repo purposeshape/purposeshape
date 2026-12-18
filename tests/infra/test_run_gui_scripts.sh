@@ -50,6 +50,35 @@ CANON_RUN_FILES=(canon_run.py canon_cache.py canon_store.py lib_event_log.sh)
 # The loader-path helper lib_gui_launch.sh sources from its own dir (#8654).
 LIB_NATIVE_LD_PATH="$REPO_ROOT/scripts/lib_native_ld_path.sh"
 
+# _rgs_drop_canon_trampolines <path> — <path> without the entries whose cargo
+# canon_run itself classifies as a reify-canon trampoline (#12477).
+_rgs_drop_canon_trampolines() {
+    /usr/bin/python3 -I - "$REPO_ROOT/scripts" "$1" <<'PY'
+import os
+import sys
+
+sys.dont_write_bytecode = True
+sys.path.insert(0, sys.argv[1])
+import canon_run
+
+print(os.pathsep.join(
+    entry for entry in sys.argv[2].split(os.pathsep)
+    if not canon_run.is_trampoline(os.path.join(entry, "cargo"))
+))
+PY
+}
+
+# _rgs_shows_log_on_fail <log> <cmd...> — runs <cmd>; on failure prints <log>
+# for assert's captured-output dump, and returns 1 (#12477).
+_rgs_shows_log_on_fail() {
+    local _log="$1"
+    shift
+    "$@" && return 0
+    echo "launcher output ($_log):"
+    if [ -f "$_log" ]; then cat "$_log"; else echo "(no such log)"; fi
+    return 1
+}
+
 # Hermetic display axis (#7290). reify-gui is a GTK/WebKit app and both
 # launchers refuse to build with no display (lib_gui_launch.sh's
 # gui_launch_preflight_display, #7254), so a behavioural test that does not
