@@ -2042,10 +2042,13 @@ pub(crate) fn resolve_type_alias_expr(
                 // no use site reports it again. Under Defer the Error is NOT
                 // stored as the body: a parametric alias resolved whole to
                 // Error is never instantiated, so every use would check
-                // clean. It takes the `None` path below instead, and the
-                // use-site instantiation (A2 in
-                // resolve_type_alias_expr_with_subst) reports the coded
-                // error at the use span.
+                // clean. Nor may it fall to the simple-name tail below, which
+                // answers `P`'s own body when that body resolved whole
+                // (`type P<T> = List<Length>`), so `W` would silently become
+                // it. The body stays unresolved (`None`, its diagnostic
+                // discarded), and the use-site instantiation (A2 in
+                // resolve_type_alias_expr_with_subst) reports the coded error
+                // at the use span.
                 match bound {
                     Some(ty) if ty.is_error() => {
                         if inner_diag_policy == AliasInnerDiagPolicy::Propagate {
@@ -2056,6 +2059,7 @@ pub(crate) fn resolve_type_alias_expr(
                             );
                             return Some(ty);
                         }
+                        return None;
                     }
                     Some(ty) => return Some(ty),
                     None => {}

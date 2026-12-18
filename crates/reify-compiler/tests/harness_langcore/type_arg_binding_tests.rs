@@ -270,6 +270,24 @@ fn parametric_alias_body_arity_is_reported_at_a_fn_param_use() {
     );
 }
 
+// (d'') The same, when the inner alias's body does not mention its parameter
+// and so resolves whole in the alias DFS. A wrong count must not fall back to
+// that whole body (`W` silently becoming `List<Length>`): the use still
+// instantiates `W`'s body and reports the coded error, and the cell is poisoned.
+#[test]
+fn parametric_alias_body_arity_is_reported_when_the_inner_body_resolves_whole() {
+    let source = "\
+        type P<T> = List<Length>\n\
+        type W<U> = P<Int, Int>\n\
+        structure def S { param w : W<Real> }\n";
+    let module = compile_source(source);
+    assert_sole_arity_error(
+        &module,
+        "E_TYPE_ARG_ARITY: type alias 'P' expects 1 type argument(s), got 2",
+    );
+    assert_eq!(cell_type(&module, "S", "w"), &Type::Error);
+}
+
 // ─── Builtin, type-parameter, bare-alias and trait arity (#7337, R9, D4, D5) ──
 
 const NONGENERIC_BUILTIN_ARGS: &str =
