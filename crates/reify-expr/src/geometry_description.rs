@@ -26,7 +26,9 @@ use crate::{EvalContext, push_eval_error, push_op_contract_failure};
 ///   `sweep`: an operation.
 ///
 /// A call whose tree breaks a description's invariant is `Undef`, with an
-/// `OpContractViolation` cause and a diagnostic naming the invariant.
+/// `OpContractViolation` cause and a diagnostic naming the invariant; a call
+/// with an argument holding `Undef` at any depth is a quiet `Undef`, its
+/// inputs not all determined.
 ///
 /// Out of line so `eval_expr`'s recursive frame does not grow (pinned by
 /// `eval_user_fn_recursion_depth_exceeded`).
@@ -52,7 +54,7 @@ pub(crate) fn describe_call(
     };
     Some(match built {
         Ok(description) => Value::Geometry(description),
-        Err(error) => refuse(ctx, name, &error),
+        Err(error) => refuse(ctx, name, args, &error),
     })
 }
 
@@ -99,10 +101,15 @@ fn combination(composition: SelectorComposition) -> SelectorCombination {
     }
 }
 
-/// `Undef` for a call whose tree breaks a description's invariant, with the
-/// coded cause and, when a sink is attached, an error naming it (the severity
-/// of every other op-contract refusal).
-fn refuse(ctx: &EvalContext, name: &str, error: &DescriptionError) -> Value {
+/// `Undef` for a call whose tree breaks a description's invariant. An argument
+/// holding `Undef` at any depth means the inputs are not all determined, so,
+/// per `push_op_contract_failure`'s contract, the `Undef` is propagated with
+/// no cause or diagnostic; any other break gets the coded cause and, when a
+/// sink is attached, an error naming it (as every other op-contract refusal).
+fn refuse(ctx: &EvalContext, name: &str, args: &[Value], error: &DescriptionError) -> Value {
+    if args.iter().any(Value::contains_undef) {
+        return Value::Undef;
+    }
     push_op_contract_failure(ctx, DiagnosticCode::OpContractViolation);
     push_eval_error(
         ctx,
