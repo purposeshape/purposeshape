@@ -7,7 +7,9 @@
 //!
 //! Assertions are **ordering / interval / structural** — the R0 physics is
 //! construction-guaranteed (no magnitude calibration is pinned here), matching
-//! the plan's RED-premise checks.
+//! the plan's RED-premise checks. The one exception: the build-Z knockdown tests
+//! pin `z_ratio` exactly against `lumped_cooling_z_ratio` at hand-computed
+//! inter-layer times; the cooling law's own magnitudes remain uncalibrated.
 
 use reify_fdm::{
     BUILD_Z_MODULUS_RATIO, BaseElastic, BeadRole, CouponOverride, InfillPattern,
@@ -580,4 +582,164 @@ fn r0_build_z_knockdown_averages_layer_times_over_the_zone_layer_set() {
             &format!("{name}: layer {{0}} alone takes 5.5 s"),
         );
     }
+}
+
+/// Layer-0 beads whose roles belong to NO zone — Bridge and Support — each 10 mm
+/// at F600 (1.0 s). They sit after the four zone beads of [`LAYER_0_GCODE`].
+const LAYER_0_NON_ZONE_GCODE: &str = "\
+;TYPE:Bridge infill
+G1 X0 Y5 F9000
+G1 X10 Y5 E1.0 F600
+;TYPE:Support material
+G1 X0 Y6 F9000
+G1 X10 Y6 E1.0 F600
+";
+
+/// A layer's deposition time counts EVERY toolpath bead on that layer, whatever
+/// its role: the nozzle deposits bridges and supports before the next layer lands
+/// too, even though no zone's bead set contains them.
+///
+/// Layer 0 holds the four zone beads (5.5 s) plus a Bridge bead (1.0 s) and a
+/// Support bead (1.0 s), so every zone cools for 7.5 s. A `LayerTimes` built from
+/// the three zone bead sets (or from `role_beads`) would still give 5.5 s.
+#[test]
+fn r0_build_z_knockdown_counts_non_zone_beads_in_the_layer_time() {
+    let src = format!("{LAYER_0_GCODE}{LAYER_0_NON_ZONE_GCODE}");
+    let tp = parse_prusaslicer_gcode(&src).expect("non-zone snippet must parse");
+    assert_eq!(
+        tp.beads.iter().map(|b| b.role).collect::<Vec<_>>(),
+        vec![
+            BeadRole::Perimeter,
+            BeadRole::Perimeter,
+            BeadRole::SolidInfill,
+            BeadRole::SparseInfill,
+            BeadRole::Bridge,
+            BeadRole::Support,
+        ],
+        "premise: four zone beads, then a Bridge and a Support bead"
+    );
+    assert!(
+        tp.beads.iter().all(|b| b.layer_index == 0),
+        "premise: every bead is on layer 0"
+    );
+
+    let opts = R0Options::default();
+    let regions = r0_region_materials(&tp, pla(), &opts);
+    let expected = lumped_cooling_z_ratio(
+        210.0,
+        opts.ambient_temp_c,
+        7.5,
+        opts.cooling_tau_s,
+        opts.temp_scale_c,
+    );
+
+    for (name, region) in [
+        ("wall", &regions.wall),
+        ("skin", &regions.skin),
+        ("infill", &regions.infill),
+    ] {
+        assert_rel_close(
+            z_ratio_of(&region.constants),
+            expected,
+            1e-12,
+            &format!("{name}: layer 0 deposits 5.5 s of zone beads + 1.0 s bridge + 1.0 s support = 7.5 s (zone-only 5.5 s)"),
+        );
+    }
+}
+
+/// A toolpath none of whose beads has a positive deposition time (a zero-feed
+/// extruding move) yields no layer time at all, so every zone cools for the
+/// 10 s fallback inter-layer time (`FALLBACK_INTER_LAYER_TIME_S`).
+#[test]
+fn r0_build_z_knockdown_falls_back_to_ten_seconds_without_any_layer_time() {
+    let src = "\
+M83
+M104 S210
+;LAYER_CHANGE
+;Z:0.2
+;HEIGHT:0.2
+G1 Z0.2 F7200
+;WIDTH:0.45
+;TYPE:External perimeter
+G1 X0 Y0 F9000
+G1 X10 Y0 E1.0 F0
+;TYPE:Solid infill
+G1 X0 Y2 F9000
+G1 X20 Y2 E1.0 F0
+;TYPE:Internal infill
+G1 X0 Y4 F9000
+G1 X30 Y4 E1.0 F0
+";
+    let tp = parse_prusaslicer_gcode(src).expect("zero-feed snippet must parse");
+    assert_eq!(
+        tp.beads.iter().map(|b| b.speed).collect::<Vec<_>>(),
+        vec![0.0, 0.0, 0.0],
+        "premise: three beads, each with a zero feedrate (no deposition time)"
+    );
+
+    let opts = R0Options::default();
+    let regions = r0_region_materials(&tp, pla(), &opts);
+    let expected = lumped_cooling_z_ratio(
+        210.0,
+        opts.ambient_temp_c,
+        10.0,
+        opts.cooling_tau_s,
+        opts.temp_scale_c,
+    );
+
+    for (name, region) in [
+        ("wall", &regions.wall),
+        ("skin", &regions.skin),
+        ("infill", &regions.infill),
+    ] {
+        assert_rel_close(
+            z_ratio_of(&region.constants),
+            expected,
+            1e-12,
+            &format!("{name}: no layer has a deposition time, so the 10 s fallback applies"),
+        );
+    }
+}
+
+/// A layer a zone occupies but which has no deposition time is SKIPPED by the
+/// zone's mean — it is not averaged in as 0 s.
+///
+/// Layer 1 holds only an External perimeter bead with a zero feedrate, so it has
+/// no time entry. The wall occupies layers {0, 1}; the mean is over layer 0 alone
+/// (5.5 s). Counting layer 1 as 0 s would give (5.5 + 0) / 2 = 2.75 s.
+#[test]
+fn r0_build_z_knockdown_skips_a_zone_layer_without_a_deposition_time() {
+    let layer_1_zero_feed = "\
+;LAYER_CHANGE
+;Z:0.4
+;HEIGHT:0.2
+G1 Z0.4 F7200
+;TYPE:External perimeter
+G1 X0 Y0 F9000
+G1 X10 Y0 E1.0 F0
+";
+    let src = format!("{LAYER_0_GCODE}{layer_1_zero_feed}");
+    let tp = parse_prusaslicer_gcode(&src).expect("zero-feed layer-1 snippet must parse");
+    assert_eq!(
+        tp.beads.last().map(|b| (b.layer_index, b.speed)),
+        Some((1, 0.0)),
+        "premise: the last bead is the zero-feed bead on layer 1"
+    );
+
+    let opts = R0Options::default();
+    let regions = r0_region_materials(&tp, pla(), &opts);
+    let expected = lumped_cooling_z_ratio(
+        210.0,
+        opts.ambient_temp_c,
+        5.5,
+        opts.cooling_tau_s,
+        opts.temp_scale_c,
+    );
+
+    assert_rel_close(
+        z_ratio_of(&regions.wall.constants),
+        expected,
+        1e-12,
+        "wall: layers {0, 1}, but layer 1 has no time entry, so the mean is layer 0's 5.5 s (counting it as 0 s gives 2.75 s)",
+    );
 }

@@ -392,8 +392,9 @@ fn bead_deposition_time_s(b: &Bead) -> Option<f64> {
 /// Travel moves and sacrificial extrusions (skirt/brim, wipe tower) are not in
 /// the [`Toolpath`], so this is a **lower bound** on the wall-clock layer time.
 ///
-/// A `BTreeMap` (never a `HashMap`): its iteration order fixes the
-/// floating-point summation order, so repeat builds are bit-identical.
+/// Keyed by `layer_index`. Each entry is summed in bead-slice order, so the map's
+/// own iteration order never matters; the order that does is the cross-layer
+/// mean's, which [`LayerTimes::mean_over_layers_of`] pins.
 struct LayerTimes(BTreeMap<usize, f64>);
 
 impl LayerTimes {
@@ -411,14 +412,24 @@ impl LayerTimes {
     /// Mean layer time, s, over the DISTINCT layers `beads` occupy (one cooled
     /// interface per layer — not bead-weighted). A layer with no positive
     /// deposition time contributes nothing; `None` if no layer qualifies.
+    ///
+    /// The layer set is a `BTreeSet` (never a `HashSet`): its ordered iteration
+    /// fixes the floating-point summation order of this mean, so repeat builds
+    /// are bit-identical.
     fn mean_over_layers_of(&self, beads: &[&Bead]) -> Option<f64> {
         let layers: BTreeSet<usize> = beads.iter().map(|b| b.layer_index).collect();
-        let (total, count) = layers
-            .iter()
-            .filter_map(|l| self.0.get(l).copied().filter(|&t| t > 0.0))
-            .fold((0.0, 0u32), |(total, count), t| (total + t, count + 1));
-        (count > 0).then(|| total / f64::from(count))
+        mean(
+            layers
+                .iter()
+                .filter_map(|l| self.0.get(l).copied().filter(|&t| t > 0.0)),
+        )
     }
+}
+
+/// Arithmetic mean of `values`, summed in iteration order, or `None` if empty.
+fn mean(values: impl Iterator<Item = f64>) -> Option<f64> {
+    let (total, count) = values.fold((0.0, 0u32), |(total, count), v| (total + v, count + 1));
+    (count > 0).then(|| total / f64::from(count))
 }
 
 /// Per-zone measured deposition statistics (native mm / °C / s). The mean
@@ -507,15 +518,7 @@ fn aggregate(beads: &[&Bead], layer_times: &LayerTimes) -> Option<BeadStats> {
 /// no observed temperature contributes none; if none did, fall back to
 /// [`FALLBACK_NOMINAL_TEMP_C`].
 fn mean_observed_temp_c(beads: &[&Bead]) -> f64 {
-    let (total, count) = beads
-        .iter()
-        .filter_map(|b| b.nominal_temp)
-        .fold((0.0, 0u32), |(total, count), t| (total + t, count + 1));
-    if count == 0 {
-        FALLBACK_NOMINAL_TEMP_C
-    } else {
-        total / f64::from(count)
-    }
+    mean(beads.iter().filter_map(|b| b.nominal_temp)).unwrap_or(FALLBACK_NOMINAL_TEMP_C)
 }
 
 /// Dense default statistics when a toolpath has no part beads at all, so
