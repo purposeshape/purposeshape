@@ -40,8 +40,10 @@
 /// [`reify_stdlib::shaper_damping_ratio`] — the *same* single-source reader
 /// `build_train_for_shaper` builds the train with — so the sweep evaluates the
 /// train at exactly the ζ it was constructed from (no parallel default/parsing
-/// path that could drift). The Hz→rad/s conversion (`ω = 2π·f`) matches
-/// `build_train_for_shaper`'s marshalling boundary.
+/// path that could drift). A shaper with no resolvable design ζ — for example
+/// a `CascadedShaper`, which declares none — also returns [`f64::INFINITY`];
+/// no caller sweeps a cascade today. The Hz→rad/s conversion (`ω = 2π·f`)
+/// matches `build_train_for_shaper`'s marshalling boundary.
 ///
 /// `#[allow(dead_code)]`: permanent internal helper of the wired trajectory
 /// evaluation pipeline (simulate_trajectory_value / solve_tots, both wired via
@@ -74,7 +76,7 @@ pub fn worst_case_residual_fraction(
     // built the train (`reify_stdlib::shaper_damping_ratio`), so the sweep
     // evaluates the train at exactly the ζ it was constructed from — the default
     // and numeric-coercion contract cannot drift between the two.
-    let Ok(zeta) = reify_stdlib::shaper_damping_ratio(shaper) else {
+    let Ok(Some(zeta)) = reify_stdlib::shaper_damping_ratio(shaper) else {
         return f64::INFINITY;
     };
 
