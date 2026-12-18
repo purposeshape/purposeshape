@@ -1,0 +1,478 @@
+//! The evaluator builds a geometry description at a geometry builtin's call,
+//! chosen by the call's compiled result type, under the new engine's reader
+//! only (PRD `docs/prds/geometry-on-the-core.md` 5.4, leaf β).
+//!
+//! Every test drives the public seams: [`eval_expr_or_pending`] with a
+//! [`PendingReader`] (the instance adapter's mode) and [`eval_expr`] over a
+//! [`ValueMap`] (the old engine's reader). Expressions are compiled by the
+//! real compiler, so the compiled shapes the evaluator dispatches on are the
+//! ones a `.ri` source produces.
+
+use std::cell::RefCell;
+use std::collections::{BTreeSet, HashMap};
+
+use reify_compiler::CompilationScope;
+use reify_core::ty::SelectorKind;
+use reify_core::{Diagnostic, DiagnosticCode, Severity, Type, ValueCellId};
+use reify_expr::{
+    CellRead, EvalContext, Evaluated, MakeRequest, OpenRequest, PendingReader, UncalledFunction,
+    eval_expr, eval_expr_or_pending,
+};
+use reify_ir::{
+    CompiledExpr, DescriptionForm, GeometryDescription, SelectorCombination, SelectorQuery,
+    UndefCause, Value, ValueMap,
+};
+use reify_test_support::builders::std_call;
+
+// ── The reader double ───────────────────────────────────────────────────────
+
+/// One round's store: some cells here, some not here yet.
+#[derive(Default)]
+struct Store {
+    here: HashMap<ValueCellId, Value>,
+    not_here_yet: BTreeSet<ValueCellId>,
+}
+
+impl Store {
+    fn new() -> Self {
+        Self::default()
+    }
+
+    fn with(mut self, id: ValueCellId, value: Value) -> Self {
+        self.here.insert(id, value);
+        self
+    }
+
+    fn not_yet(mut self, id: ValueCellId) -> Self {
+        self.not_here_yet.insert(id);
+        self
+    }
+
+    /// The old engine's store holding the same cells that are here.
+    fn as_value_map(&self) -> ValueMap {
+        let mut store = ValueMap::new();
+        for (id, value) in &self.here {
+            store.insert(id.clone(), value.clone());
+        }
+        store
+    }
+}
+
+impl PendingReader for Store {
+    fn read(&self, id: &ValueCellId) -> CellRead {
+        if self.not_here_yet.contains(id) {
+            return CellRead::NotHereYet;
+        }
+        CellRead::Here(self.here.get(id).cloned().unwrap_or(Value::Undef))
+    }
+
+    fn make(&self, request: &MakeRequest) -> CellRead {
+        panic!("no expression of this file constructs an instance: {request:?}")
+    }
+
+    fn open(&self, request: &OpenRequest) -> CellRead {
+        panic!("no expression of this file reads a member of a structure value: {request:?}")
+    }
+
+    fn function_not_called(&self, function: &str, why: UncalledFunction) -> CellRead {
+        panic!("no expression of this file calls a user function: {function} ({why:?})")
+    }
+}
+
+// ── Compiling a probe ───────────────────────────────────────────────────────
+
+/// `text` parsed as the value of a `let` in a structure.
+fn parse_expr(text: &str) -> reify_ast::Expr {
+    let source = format!("structure def ProbeHolder {{ let probe = {text} }}");
+    let parsed = reify_syntax::parse(&source, reify_core::ModulePath::single("probe"));
+    assert!(
+        parsed.errors.is_empty(),
+        "probe does not parse: {:?}\n{source}",
+        parsed.errors
+    );
+    parsed
+        .declarations
+        .iter()
+        .find_map(|decl| match decl {
+            reify_ast::Declaration::Structure(def) => def.members.iter().find_map(|m| match m {
+                reify_ast::MemberDecl::Let(l) if l.name == "probe" => Some(l.value.clone()),
+                _ => None,
+            }),
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("no `probe` let in parsed source:\n{source}"))
+}
+
+/// `text` compiled in definition `def`, whose members `reads` have the given types.
+fn compile(def: &str, reads: &[(&str, Type)], text: &str) -> CompiledExpr {
+    let mut scope = CompilationScope::new(def);
+    for (member, ty) in reads {
+        scope.register(member, ty.clone());
+    }
+    let mut diagnostics = Vec::new();
+    let compiled =
+        reify_compiler::compile_expr(&parse_expr(text), &scope, &[], &[], &mut diagnostics);
+    let errors: Vec<&Diagnostic> = diagnostics
+        .iter()
+        .filter(|d| d.severity == Severity::Error)
+        .collect();
+    assert!(
+        errors.is_empty(),
+        "`{text}` does not compile clean: {errors:?}"
+    );
+    compiled
+}
+
+fn cell(def: &str, member: &str) -> ValueCellId {
+    ValueCellId::new(def, member)
+}
+
+fn mm(x: f64) -> Value {
+    Value::length(x / 1000.0)
+}
+
+// ── Evaluating ──────────────────────────────────────────────────────────────
+
+/// `expr` under the new engine's reader.
+fn new_eval(expr: &CompiledExpr, store: &Store) -> Evaluated {
+    let empty = ValueMap::new();
+    eval_expr_or_pending(expr, &EvalContext::simple(&empty), store)
+}
+
+/// `expr` under the new engine's reader, expected to read only cells that are here.
+fn new_value(expr: &CompiledExpr, store: &Store) -> Value {
+    match new_eval(expr, store) {
+        Evaluated::Value(value) => value,
+        Evaluated::Pending => panic!("every read was here, yet the evaluation is pending"),
+    }
+}
+
+/// `expr` under the old engine's reader, over the cells `store` has here.
+fn old_eval(expr: &CompiledExpr, store: &Store) -> Value {
+    let values = store.as_value_map();
+    eval_expr(expr, &EvalContext::simple(&values))
+}
+
+fn description(value: Value) -> GeometryDescription {
+    match value {
+        Value::Geometry(d) => d,
+        other => panic!("expected a geometry description, got {other:?}"),
+    }
+}
+
+fn a_box(w: f64, d: f64, h: f64) -> GeometryDescription {
+    GeometryDescription::operation("box", vec![mm(w), mm(d), mm(h)]).expect("a box description")
+}
+
+/// Members read as shapes, each typed `Geometry`.
+fn shape_reads<'n>(names: &[&'n str]) -> Vec<(&'n str, Type)> {
+    names.iter().map(|n| (*n, Type::Geometry)).collect()
+}
+
+// ── 1. Two definitions, one content ─────────────────────────────────────────
+
+#[test]
+fn a_box_in_two_definitions_of_different_names_has_one_content() {
+    let in_a = compile("A", &[("w", Type::length())], "box(w, w, 5mm)");
+    let in_b = compile("B", &[("w", Type::length())], "box(w, w, 5mm)");
+    let store = Store::new()
+        .with(cell("A", "w"), mm(40.0))
+        .with(cell("B", "w"), mm(40.0));
+
+    let from_a = description(new_value(&in_a, &store));
+    let from_b = description(new_value(&in_b, &store));
+    assert_eq!(from_a, from_b);
+    assert_eq!(from_a.content(), from_b.content());
+    assert_eq!(
+        from_a,
+        a_box(40.0, 40.0, 5.0),
+        "the literal box is the same thing"
+    );
+}
+
+// ── 2. Any argument, operand or transform changes it ────────────────────────
+
+#[test]
+fn an_argument_change_changes_the_content() {
+    let in_a = compile("A", &[("w", Type::length())], "box(w, w, 5mm)");
+    let at_40 = description(new_value(
+        &in_a,
+        &Store::new().with(cell("A", "w"), mm(40.0)),
+    ));
+    let at_41 = description(new_value(
+        &in_a,
+        &Store::new().with(cell("A", "w"), mm(41.0)),
+    ));
+    assert_ne!(at_40.content(), at_41.content());
+}
+
+#[test]
+fn an_operand_change_changes_the_content() {
+    let moved = compile("A", &shape_reads(&["b"]), "translate(b, 10mm, 0mm, 0mm)");
+    let over = |b: GeometryDescription| {
+        description(new_value(
+            &moved,
+            &Store::new().with(cell("A", "b"), Value::Geometry(b)),
+        ))
+    };
+    let small = over(a_box(40.0, 40.0, 5.0));
+    let large = over(a_box(40.0, 40.0, 6.0));
+    assert_ne!(small.content(), large.content());
+    match small.form() {
+        DescriptionForm::Operation(call) => {
+            assert_eq!(call.builtin(), "translate");
+            assert_eq!(call.inputs()[0], Value::Geometry(a_box(40.0, 40.0, 5.0)));
+        }
+        other => panic!("translate is an operation, got {other:?}"),
+    }
+}
+
+#[test]
+fn a_transform_change_changes_the_content() {
+    let store = Store::new().with(cell("A", "b"), Value::Geometry(a_box(40.0, 40.0, 5.0)));
+    let by_10 = compile("A", &shape_reads(&["b"]), "translate(b, 10mm, 0mm, 0mm)");
+    let by_20 = compile("A", &shape_reads(&["b"]), "translate(b, 20mm, 0mm, 0mm)");
+    assert_ne!(
+        description(new_value(&by_10, &store)).content(),
+        description(new_value(&by_20, &store)).content()
+    );
+}
+
+// ── 3. `union` by compiled result type ──────────────────────────────────────
+
+fn two_shapes() -> Store {
+    Store::new()
+        .with(cell("A", "a"), Value::Geometry(a_box(40.0, 40.0, 5.0)))
+        .with(cell("A", "b"), Value::Geometry(a_box(10.0, 10.0, 10.0)))
+}
+
+#[test]
+fn a_union_of_two_shapes_is_a_boolean_operation() {
+    let expr = compile("A", &shape_reads(&["a", "b"]), "union(a, b)");
+    let d = description(new_value(&expr, &two_shapes()));
+    match d.form() {
+        DescriptionForm::Operation(call) => {
+            assert_eq!(call.builtin(), "union");
+            assert_eq!(
+                call.inputs(),
+                &[
+                    Value::Geometry(a_box(40.0, 40.0, 5.0)),
+                    Value::Geometry(a_box(10.0, 10.0, 10.0))
+                ][..]
+            );
+        }
+        other => panic!("union of two shapes is an operation, got {other:?}"),
+    }
+}
+
+fn composition_of(text: &str) -> (SelectorKind, SelectorCombination, Vec<GeometryDescription>) {
+    let expr = compile("A", &shape_reads(&["a", "b"]), text);
+    let d = description(new_value(&expr, &two_shapes()));
+    match d.form() {
+        DescriptionForm::Selector {
+            kind,
+            query:
+                SelectorQuery::Composition {
+                    combination,
+                    operands,
+                },
+        } => (*kind, *combination, operands.clone()),
+        other => panic!("`{text}` is a selector composition, got {other:?}"),
+    }
+}
+
+#[test]
+fn a_union_of_two_selections_is_a_selector_composition() {
+    let (kind, combination, operands) = composition_of("union(faces(a), faces(b))");
+    assert_eq!(kind, SelectorKind::Face);
+    assert_eq!(combination, SelectorCombination::Union);
+    let faces = |shape: GeometryDescription| {
+        GeometryDescription::selector_leaf(
+            SelectorKind::Face,
+            "faces",
+            vec![Value::Geometry(shape)],
+        )
+        .expect("a Face leaf")
+    };
+    assert_eq!(
+        operands,
+        vec![
+            faces(a_box(40.0, 40.0, 5.0)),
+            faces(a_box(10.0, 10.0, 10.0))
+        ]
+    );
+}
+
+#[test]
+fn intersect_and_difference_of_selections_are_their_combinations() {
+    assert_eq!(
+        composition_of("intersect(faces(a), faces(b))").1,
+        SelectorCombination::Intersection
+    );
+    assert_eq!(
+        composition_of("difference(faces(a), faces(b))").1,
+        SelectorCombination::Difference
+    );
+}
+
+// ── 4. A selector leaf ──────────────────────────────────────────────────────
+
+#[test]
+fn face_by_name_is_a_face_leaf_over_the_shape() {
+    let expr = compile("A", &shape_reads(&["b"]), "face(b, \"root\")");
+    let b = a_box(40.0, 40.0, 5.0);
+    let d = description(new_value(
+        &expr,
+        &Store::new().with(cell("A", "b"), Value::Geometry(b.clone())),
+    ));
+    match d.form() {
+        DescriptionForm::Selector {
+            kind,
+            query: SelectorQuery::Leaf(call),
+        } => {
+            assert_eq!(*kind, SelectorKind::Face);
+            assert_eq!(call.builtin(), "face");
+            assert_eq!(
+                call.inputs(),
+                &[Value::Geometry(b), Value::String("root".into())][..]
+            );
+        }
+        other => panic!("face(b, \"root\") is a Face leaf, got {other:?}"),
+    }
+}
+
+// ── 5. The old engine is unchanged ──────────────────────────────────────────
+
+#[test]
+fn the_old_engine_builds_no_description() {
+    let expr = compile("A", &[("w", Type::length())], "box(w, w, 5mm)");
+    let store = Store::new().with(cell("A", "w"), mm(40.0));
+    assert_eq!(old_eval(&expr, &store), Value::Undef, "as on main");
+
+    let union = compile("A", &shape_reads(&["a", "b"]), "union(faces(a), faces(b))");
+    assert!(
+        !matches!(old_eval(&union, &two_shapes()), Value::Geometry(_)),
+        "the old engine never builds a description"
+    );
+}
+
+// ── 6. Not every geometry name is a description ─────────────────────────────
+
+#[test]
+fn the_four_argument_sweep_is_not_a_description() {
+    let arg = |n: i64| CompiledExpr::literal(Value::Int(n), Type::Int);
+    let sweep = std_call(
+        "sweep",
+        vec![arg(1), arg(2), arg(3), arg(4)],
+        Type::dimensionless_scalar(),
+    );
+    let store = Store::new();
+    let new = new_value(&sweep, &store);
+    assert!(!matches!(new, Value::Geometry(_)), "got {new:?}");
+    assert_eq!(new, old_eval(&sweep, &store));
+}
+
+#[test]
+fn affine_apply_is_a_value_builtin() {
+    let expr = compile(
+        "A",
+        &[
+            ("m", Type::AffineMap(3)),
+            ("p", Type::point3(Type::length())),
+        ],
+        "affine_apply(m, p)",
+    );
+    let store = Store::new()
+        .with(
+            cell("A", "m"),
+            Value::AffineMap {
+                linear: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+                translation: [0.01, 0.0, 0.0],
+            },
+        )
+        .with(
+            cell("A", "p"),
+            Value::Point(vec![mm(1.0), mm(2.0), mm(3.0)]),
+        );
+    let new = new_value(&expr, &store);
+    assert!(!matches!(new, Value::Geometry(_)), "got {new:?}");
+    assert_eq!(new, old_eval(&expr, &store));
+}
+
+// ── 7. Undefined and pending ────────────────────────────────────────────────
+
+#[test]
+fn an_undef_argument_is_undef_and_a_pending_one_pending() {
+    let expr = compile("A", &[("w", Type::length())], "box(w, w, 5mm)");
+    assert_eq!(
+        new_value(&expr, &Store::new().with(cell("A", "w"), Value::Undef)),
+        Value::Undef
+    );
+    assert!(matches!(
+        new_eval(&expr, &Store::new().not_yet(cell("A", "w"))),
+        Evaluated::Pending
+    ));
+}
+
+// ── 8. A refused tree is a coded failure naming what broke it ───────────────
+
+#[test]
+fn a_mixed_kind_composition_is_a_coded_failure() {
+    let b = a_box(1.0, 1.0, 1.0);
+    let face = GeometryDescription::selector_leaf(
+        SelectorKind::Face,
+        "faces",
+        vec![Value::Geometry(b.clone())],
+    )
+    .expect("a Face leaf");
+    let edge =
+        GeometryDescription::selector_leaf(SelectorKind::Edge, "edges", vec![Value::Geometry(b)])
+            .expect("an Edge leaf");
+    let (f, e) = (cell("A", "f"), cell("A", "e"));
+    // The compiler refuses this mix, so the call is built by hand.
+    let union = std_call(
+        "union",
+        vec![
+            CompiledExpr::value_ref(f.clone(), Type::Selector(SelectorKind::Face)),
+            CompiledExpr::value_ref(e.clone(), Type::Selector(SelectorKind::Edge)),
+        ],
+        Type::Selector(SelectorKind::Face),
+    );
+    let store = Store::new()
+        .with(f, Value::Geometry(face))
+        .with(e, Value::Geometry(edge));
+
+    let diagnostics = RefCell::new(Vec::new());
+    let causes = RefCell::new(Vec::new());
+    let empty = ValueMap::new();
+    let ctx = EvalContext::simple(&empty)
+        .with_runtime_diagnostics(&diagnostics)
+        .with_undef_cause_sink(&causes);
+    assert!(matches!(
+        eval_expr_or_pending(&union, &ctx, &store),
+        Evaluated::Value(Value::Undef)
+    ));
+
+    assert!(
+        causes.borrow().iter().any(|c| matches!(
+            c,
+            UndefCause::OpContractFailed {
+                code: DiagnosticCode::OpContractViolation,
+                ..
+            }
+        )),
+        "got {:?}",
+        causes.borrow()
+    );
+    let diagnostics = diagnostics.borrow();
+    let coded: Vec<&Diagnostic> = diagnostics
+        .iter()
+        .filter(|d| d.code == Some(DiagnosticCode::OpContractViolation))
+        .collect();
+    assert_eq!(coded.len(), 1, "got {diagnostics:?}");
+    assert!(
+        coded[0].message.contains("FaceSelector") && coded[0].message.contains("EdgeSelector"),
+        "the diagnostic names both kinds: {:?}",
+        coded[0].message
+    );
+}
