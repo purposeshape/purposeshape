@@ -4853,9 +4853,23 @@ impl<'a> Lowering<'a> {
     /// interpolated `string_chunk`) to its value through
     /// [`literals::decode_string_body`]. `start` is the source byte offset of
     /// `raw`'s first byte.
+    ///
+    /// Each escape outside spec §2.4 is one ParseError located on its bytes. The
+    /// returned recovery value keeps that escape verbatim, so the enclosing member
+    /// survives (INV-SF-7); every production consumer refuses a module with parse
+    /// errors, so the recovered text never evaluates.
     fn decode_string_text(&self, raw: &str, start: usize) -> String {
-        let _ = start;
-        literals::decode_string_body(raw).text
+        let decoded = literals::decode_string_body(raw);
+        for escape in &decoded.invalid {
+            self.errors.push_error(
+                escape.message(),
+                SourceSpan::new(
+                    (start + escape.range.start) as u32,
+                    (start + escape.range.end) as u32,
+                ),
+            );
+        }
+        decoded.text
     }
 
     /// The value of a `string_literal` node: the ONE quote-strip, then
