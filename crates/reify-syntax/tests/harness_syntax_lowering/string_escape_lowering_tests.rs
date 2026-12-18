@@ -27,8 +27,15 @@ fn parse_members(source: &str) -> (Vec<MemberDecl>, Vec<ParseError>) {
 /// Parse `source`, assert no errors, and return the single `let`'s value.
 fn let_value(source: &str, what: &str) -> ExprKind {
     let (members, errors) = parse_members(source);
-    assert!(errors.is_empty(), "{what}: unexpected parse errors: {errors:?}");
-    assert_eq!(members.len(), 1, "{what}: expected one member, got {members:?}");
+    assert!(
+        errors.is_empty(),
+        "{what}: unexpected parse errors: {errors:?}"
+    );
+    assert_eq!(
+        members.len(),
+        1,
+        "{what}: expected one member, got {members:?}"
+    );
     match &members[0] {
         MemberDecl::Let(l) => l.value.kind.clone(),
         other => panic!("{what}: expected Let, got {other:?}"),
@@ -79,9 +86,9 @@ fn plain_and_interpolated_literals_decode_every_spec_escape_identically() {
                     s, &expected,
                     "interpolated chunk: escape `{esc}` decoded wrongly"
                 ),
-                other => panic!(
-                    "interpolated `{esc}`: expected a leading Literal part, got {other:?}"
-                ),
+                other => {
+                    panic!("interpolated `{esc}`: expected a leading Literal part, got {other:?}")
+                }
             },
             other => panic!("interpolated `{esc}`: expected InterpolatedString, got {other:?}"),
         }
