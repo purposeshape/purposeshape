@@ -28,6 +28,7 @@
 
 use std::collections::{HashMap, HashSet};
 
+use reify_builtins::geometry_names::is_kinematic_sweep;
 use reify_core::{ConstraintNodeId, Diagnostic, DiagnosticLabel, Type};
 use reify_ir::{BinOp, CompiledExpr, CompiledExprKind, CompiledFunction, Value};
 
@@ -215,7 +216,7 @@ pub(crate) fn is_geometry_let(
             // dispatch where the kinematic arm resolves it. Other arities
             // still flow into compile_geometry_call's sweep arm and get
             // its strict "expects exactly 2 arguments" diagnostic.
-            let is_kinematic_sweep = name == "sweep" && args.len() == 4;
+            let is_kinematic_sweep = is_kinematic_sweep(name, args.len());
             // Task 4119 δ: disambiguate CSG `union`/`difference` (geometry boolean
             // ops) from selector-composition `union`/`intersect`/`difference`
             // (selector algebra combinators). When ANY operand is syntactically a
