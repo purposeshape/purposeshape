@@ -78,12 +78,12 @@ mod written_port;
 
 pub use affect::ProblemRelation;
 pub use cause::Class;
-pub use constraint_name::{ConstraintName, GuardName, UnknownName};
+pub use constraint_name::{ConstraintName, GuardName, PlaceName, UnknownName};
 pub use decision::{Decided, Decision, Note, Supposed};
 pub use failure::{CountFailure, InstanceFailure, Unbuilt};
 pub use host::{
     AnswerFailure, BodyRuns, ChildAnswer, ChildInstancesAnswer, ConstraintAnswer, CoreCounts,
-    CoreReport, DecisionAnswer, DemandError, GroupAnswer, GroupCounts, Host, HostAnswer,
+    CoreReport, DecisionAnswer, DemandError, GapAnswer, GroupAnswer, GroupCounts, Host, HostAnswer,
     InnerReasonAnswer, KeyedChildAnswer, Loaded, LoopReportAnswer, ObjectiveAnswer,
     OutsideReadsAnswer, PlanningAnswer, ProblemAnswer, ReasonAnswer, Registration, ReportAnswer,
     Settings, SnapshotInputs, SolveAnswer, StoredResults, SummaryAnswer, Totals, UnknownAnswer,

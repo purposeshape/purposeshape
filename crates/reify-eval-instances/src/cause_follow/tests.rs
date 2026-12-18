@@ -53,10 +53,7 @@ fn assert_starts(found: &[Vec<PathStep>], expected: &[Vec<PathStep>]) {
         "the starts {found:?} are exactly {expected:?}"
     );
     for start in expected {
-        assert!(
-            found.contains(start),
-            "the starts {found:?} hold {start:?}"
-        );
+        assert!(found.contains(start), "the starts {found:?} hold {start:?}");
     }
 }
 

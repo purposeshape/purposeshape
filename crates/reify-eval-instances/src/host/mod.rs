@@ -18,11 +18,11 @@ mod scenario_g3;
 mod stored_results;
 
 use reify_core::{DefinitionName, InstancePath};
-use reify_eval_core::{Input, InputKey, Snapshot};
+use reify_eval_core::{Input, InputKey, Path, Snapshot};
 use reify_eval_source::DefinitionList;
 
 pub use answer::{
-    AnswerFailure, ChildAnswer, ChildInstancesAnswer, ConstraintAnswer, DecisionAnswer,
+    AnswerFailure, ChildAnswer, ChildInstancesAnswer, ConstraintAnswer, DecisionAnswer, GapAnswer,
     GroupAnswer, GroupCounts, HostAnswer, InnerReasonAnswer, KeyedChildAnswer, LoopReportAnswer,
     ObjectiveAnswer, OutsideReadsAnswer, PlanningAnswer, ProblemAnswer, ReasonAnswer, ReportAnswer,
     SolveAnswer, SummaryAnswer, Totals, UnknownAnswer, VerdictAnswer,
@@ -34,9 +34,14 @@ pub use core_report::CoreReport;
 pub use demand::DemandError;
 pub use stored_results::StoredResults;
 
+use crate::cause_follow::{Following, Got, Next, ReadAs, Wanted};
+use crate::constraint_name::PlaceName;
+use crate::core_seam::Read;
 use crate::member_kinds::MemberKinds;
+use crate::step_map;
 #[cfg(any(test, feature = "test-solver"))]
 use crate::test_solver::TestCandidates;
+use crate::verdict::Verdict;
 use core_calls::OnCore;
 
 pub struct Host {
@@ -290,6 +295,58 @@ impl Host {
     ) -> Result<HostAnswer, DemandError> {
         let at = demand::core_path(path)?;
         Ok(self.on_core.answer(&loaded.snapshot, at))
+    }
+
+    /// Where the gap of the verdict at `path` of the program `loaded`
+    /// starts, its cause followed through the final answer with the root
+    /// as the owner ([`crate::cause_follow`]); none where `path` holds no
+    /// undetermined verdict.
+    // G-allow: the corpus runner compares its `gap` rows with it (PRD solve-on-the-core 12.1 rule 9)
+    pub fn gap(
+        &mut self,
+        loaded: &Loaded,
+        path: &InstancePath,
+    ) -> Result<Option<GapAnswer>, DemandError> {
+        let at = demand::core_path(path)?;
+        let Read::Value(verdict) = self.on_core.read_at::<Verdict>(&loaded.snapshot, at) else {
+            return Ok(None);
+        };
+        let steps = step_map::core_steps(path.steps())
+            .unwrap_or_else(|step| unreachable!("{path} named a core path, not at {step:?}"));
+        let Some(mut following) = Following::of(steps, &verdict) else {
+            return Ok(None);
+        };
+        loop {
+            match following.next() {
+                Next::Read(wanted) => {
+                    let got = wanted
+                        .iter()
+                        .map(|wanted| self.got(loaded, path.root(), wanted))
+                        .collect();
+                    following.answer(got);
+                }
+                Next::End(followed) => {
+                    return Ok(Some(GapAnswer {
+                        starts_at: followed.starts.iter().map(PlaceName::typed).collect(),
+                    }));
+                }
+            }
+        }
+    }
+
+    /// What the follower's read `wanted` gives, below the root `root` of
+    /// `loaded`, read from the final answer.
+    fn got(&mut self, loaded: &Loaded, root: &DefinitionName, wanted: &Wanted) -> Got {
+        let at = wanted
+            .node()
+            .into_iter()
+            .fold(Path::root(step_map::root(root)), |at, step| at.child(step));
+        let snapshot = &loaded.snapshot;
+        match wanted.read() {
+            ReadAs::Cell => Got::of(self.on_core.read_at(snapshot, at), Got::Cell),
+            ReadAs::Problem => Got::of(self.on_core.read_at(snapshot, at), Got::Problem),
+            ReadAs::MadeList => Got::of(self.on_core.read_at(snapshot, at), Got::MadeList),
+        }
     }
 }
 

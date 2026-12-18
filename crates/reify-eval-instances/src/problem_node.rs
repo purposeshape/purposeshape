@@ -20,7 +20,11 @@
 //! sub name built from several declarations is listed once per
 //! declaration, each under its own tests. A sub's `at auto` and a
 //! connector's `auto` arguments are listed, as the arguments a table writes
-//! are.
+//! are. For following a cause through the instance
+//! ([`crate::cause_follow`]), it also records the collection each forall
+//! block ranges over and each parameter whose cell reads its unit's names
+//! at the writer, as the instance's cell is evaluated
+//! ([`crate::member_evaluation::read_at_writer`]).
 //!
 //! An instance made by an expression lists its problem as any instance
 //! does: each parameter it was made with is given, under no guard, so it is
@@ -55,6 +59,7 @@ use crate::failure::{InstanceFailure, Unbuilt};
 use crate::given_arguments::GivenArguments;
 use crate::kind_ids;
 use crate::made_arguments::MadeArguments;
+use crate::member_evaluation;
 use crate::name_declarations;
 use crate::placement::{Placement, each_member};
 use crate::port_members;
@@ -152,6 +157,7 @@ pub(crate) fn problem_of(
         )?;
     }
     listing.problem.outside = outside(table, arguments, braces);
+    listing.problem.read_at_writer = read_at_writer(arguments);
     listing.problem.relation =
         problem_relations::relation_of(&listing.problem, table, arguments, braces);
     Ok(listing.problem)
@@ -378,6 +384,23 @@ fn argument_unknown(written: &ArgumentUnknown) -> ProblemUnknown {
     }
 }
 
+/// Each parameter `arguments` give a call-form argument, in the order
+/// given, whose cell reads its unit's names at the writer.
+fn read_at_writer(arguments: Option<GivenArguments<'_>>) -> Vec<PathName> {
+    let Some(written) = arguments.and_then(GivenArguments::written) else {
+        return Vec::new();
+    };
+    written
+        .parameters()
+        .into_iter()
+        .filter(|parameter| {
+            written
+                .for_parameter(parameter)
+                .is_some_and(|argument| member_evaluation::read_at_writer(&argument))
+        })
+        .collect()
+}
+
 /// What the constraints of an instance with `table` and `braces` can read
 /// from outside: each parameter `arguments` give that they read, and the
 /// names of the braces' writer they read.
@@ -418,6 +441,7 @@ mod unit_tests {
     use self::models::{name, problem};
     use super::problem_of;
     use crate::auto_sites::AutosAt;
+    use crate::declarations::CollectionAt;
     use crate::failure::{InstanceFailure, Unbuilt};
     use crate::given_arguments::GivenArguments;
     use crate::made_arguments::{MadeArgument, MadeArguments};
@@ -953,13 +977,15 @@ mod unit_tests {
             .expect("Asm lists its problem")
             .constraints
             .iter()
-            .map(|constraint| constraint.shape)
+            .map(|constraint| constraint.shape.clone())
             .collect();
         assert_eq!(
             shapes,
             [
                 ConstraintShape::Verdict,
-                ConstraintShape::OverCollection,
+                ConstraintShape::OverCollection(Some(CollectionAt::Instance(vec![
+                    step_map::member(&name("vents"))
+                ]))),
                 ConstraintShape::OverValues,
                 ConstraintShape::OverValues,
             ]

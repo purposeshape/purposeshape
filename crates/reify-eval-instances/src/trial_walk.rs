@@ -349,7 +349,7 @@ impl<F: FnMut(&Reading) -> bool> Walk<'_, '_, F> {
             let constraint_at = joined(at, [&constraint.at]);
             let verdicts = match constraint.shape {
                 ConstraintShape::Verdict => vec![constraint_at],
-                ConstraintShape::OverCollection => {
+                ConstraintShape::OverCollection(_) => {
                     match self
                         .structure::<BlockElements>(constraint_at.clone(), Structure::Block)
                         .await?
