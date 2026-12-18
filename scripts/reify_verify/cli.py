@@ -1,10 +1,9 @@
 """cli — verify's argv grammar, usage text and dispatch (PRD D11).
 
-Tokens are read left to right, as scripts/verify.sh's `while/case` loop reads
-them: the first error wins, and -h|--help ends parsing the moment it is
-reached. The values are then validated in bash's fixed order. Every message is
-byte-identical to bash's, except the one listed divergence (defect 5): a
-missing or empty option value exits 64 where bash's ${2:?} exits 1.
+Tokens are read left to right: the first error wins, and -h|--help ends
+parsing the moment it is reached. The values are then validated in a fixed
+order. Every message is a frozen consumer contract (PRD D8). A missing or
+empty option value exits 64.
 """
 
 import os
@@ -344,8 +343,8 @@ def _check_confirm_failed(action: Action | None, env: dict[str, str]) -> None:
 
 
 def main(argv: list[str]) -> int:
-    """verify's exit status. Each stdout line reaches fd 1 as it is written, as bash's echo writes it, so
-    a merged capture keeps it in order with the lines children write to fd 2 straight after."""
+    """verify's exit status. Each stdout line reaches fd 1 as it is written, unbuffered, so a merged
+    capture keeps it in order with the lines children write to fd 2 straight after."""
     started_at = time.time()
     sys.stdout.reconfigure(line_buffering=True, write_through=True, encoding="utf-8")
     env = dict(os.environ)
@@ -383,8 +382,8 @@ def _dispatch(invocation: Invocation, env: dict[str, str], started_at: float) ->
 
 
 def _admit(invocation: Invocation, env: dict[str, str]) -> int:
-    """The gate runs whatever the plan format. ^C outside its cpu_admit call ends verify as it ends bash's
-    untrapped gate; during the call, admission forwards it to cpu_admit."""
+    """The gate runs whatever the plan format. ^C outside its cpu_admit call ends verify by SIGINT's
+    default action; during the call, admission forwards it to cpu_admit."""
     signal.signal(signal.SIGINT, signal.SIG_DFL)
     status, diagnostics = admission.run(invocation, env, REPO_ROOT)
     _diagnose(diagnostics)
@@ -392,8 +391,8 @@ def _admit(invocation: Invocation, env: dict[str, str]) -> int:
 
 
 def _confirm(invocation: Invocation, env: dict[str, str]) -> int:
-    """The confirm runner runs whatever the plan format, as bash dispatches it before planning,
-    and ^C ends it as it ends bash's untrapped confirm path."""
+    """The confirm runner runs whatever the plan format, dispatched before any planning, and ^C
+    ends it by SIGINT's default action."""
     signal.signal(signal.SIGINT, signal.SIG_DFL)
     return confirm.run(invocation, env, REPO_ROOT)
 
