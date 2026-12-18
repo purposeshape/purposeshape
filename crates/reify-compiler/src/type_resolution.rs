@@ -455,19 +455,21 @@ fn ctor_type_params<'p>(
         return Cow::Owned(lowered);
     }
     let base = rctx.without_params().lowering_written_defaults();
+    // The parameters declared before the one being resolved, grown as the loop
+    // advances (a parameter joins only after its own default is resolved).
+    let mut earlier: HashSet<String> = HashSet::with_capacity(decls.len());
     for (i, decl) in decls.iter().enumerate() {
-        let Some(default) = decl.default.as_ref() else {
-            continue;
-        };
-        let earlier: HashSet<String> = decls[..i].iter().map(|d| d.name.clone()).collect();
-        let mut scratch = Vec::new();
-        if let Some(resolved) = resolve_type_expr(
-            default,
-            &base.with_plain_type_params(&earlier),
-            &mut scratch,
-        ) {
-            lowered[i].default = Some(resolved);
+        if let Some(default) = decl.default.as_ref() {
+            let mut scratch = Vec::new();
+            if let Some(resolved) = resolve_type_expr(
+                default,
+                &base.with_plain_type_params(&earlier),
+                &mut scratch,
+            ) {
+                lowered[i].default = Some(resolved);
+            }
         }
+        earlier.insert(decl.name.clone());
     }
     Cow::Owned(lowered)
 }
@@ -2495,16 +2497,21 @@ fn resolve_entity_name_with_shadowing(
     // never a builtin here, even when the alias DFS resolved its body whole
     // because the body names no parameter (`type Gq<T> = List<Length>`), which
     // `resolve_type_with_aliases` would otherwise answer.
+    //
+    // The simple-name answer step 3a computes is kept for step 3 below, so an
+    // unknown applied name is looked up once.
+    let mut simple_name: Option<Option<Type>> = None;
     if !type_args.is_empty() {
         let alias = rctx.aliases.lookup(name);
         let kind = if rctx.type_params.contains(name) {
             Some(TypeCtorKind::TypeParam)
         } else if let Some(entry) = alias {
             entry.type_params.is_empty().then_some(TypeCtorKind::Alias)
-        } else if resolve_type_with_aliases(name, rctx).is_some() {
-            Some(TypeCtorKind::Builtin)
         } else {
-            None
+            let resolved = resolve_type_with_aliases(name, rctx);
+            let is_builtin = resolved.is_some();
+            simple_name = Some(resolved);
+            is_builtin.then_some(TypeCtorKind::Builtin)
         };
         if let Some(kind) = kind {
             let ctor = TypeCtor { kind, name };
@@ -2518,7 +2525,7 @@ fn resolve_entity_name_with_shadowing(
     }
 
     // Step 3 — builtins, type params, resolved aliases, structures, traits.
-    if let Some(ty) = resolve_type_with_aliases(name, rctx) {
+    if let Some(ty) = simple_name.unwrap_or_else(|| resolve_type_with_aliases(name, rctx)) {
         if matches!(ty, Type::StructureRef(_)) && names_shadowing_enum(name, type_args, rctx) {
             return Some(
                 resolve_fallback_bare_enum(name, rctx, diagnostics, span)
