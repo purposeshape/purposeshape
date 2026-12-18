@@ -251,10 +251,26 @@ fn adjacency_list(pairs: &[(usize, usize)]) -> Value {
 
 // ── ComputeNode trampoline ──────────────────────────────────────────────────
 
+/// The production slicer discovery: the first of
+/// [`reify_fdm::DEFAULT_SLICER_NAMES`] found on this process's `$PATH`. PATH is
+/// read raw with `var_os`, so a non-UTF-8 PATH is searched as-is and an unset
+/// PATH stays unset.
+///
+/// [`fdm_slice_trampoline`] discovers its slicer through this function. A test
+/// that must know whether the trampoline will run a real slicer or take the
+/// degraded path calls it too, so the two cannot drift apart.
+pub fn discover_default_slicer() -> Option<PathBuf> {
+    reify_fdm::discover_slicer(
+        std::env::var_os("PATH").as_deref(),
+        reify_fdm::DEFAULT_SLICER_NAMES,
+    )
+}
+
 /// `@optimized("fdm::slice")` ComputeNode trampoline.
 ///
-/// Discovers a PrusaSlicer binary on `$PATH` (the production discovery step),
-/// then delegates to [`fdm_slice_dispatch`] with the resolved binary. Splitting
+/// Discovers a PrusaSlicer binary on `$PATH` through
+/// [`discover_default_slicer`] (the production discovery step), then delegates
+/// to [`fdm_slice_dispatch`] with the resolved binary. Splitting
 /// the resolved-binary out as an explicit [`fdm_slice_dispatch`] parameter is the
 /// **race-free test seam**: unit tests force the slicer-absent / stub-slicer
 /// paths by passing `slicer_bin` directly, never by mutating `$PATH` via
@@ -267,10 +283,7 @@ pub fn fdm_slice_trampoline(
     prior_warm_state: Option<&OpaqueState>,
     cancellation: &CancellationHandle,
 ) -> ComputeOutcome {
-    let slicer = reify_fdm::discover_slicer(
-        std::env::var_os("PATH").as_deref(),
-        reify_fdm::DEFAULT_SLICER_NAMES,
-    );
+    let slicer = discover_default_slicer();
     fdm_slice_dispatch(
         value_inputs,
         realization_inputs,
