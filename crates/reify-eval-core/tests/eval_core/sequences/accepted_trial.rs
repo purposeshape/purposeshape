@@ -161,18 +161,26 @@ fn holds(sight: &Sight) -> bool {
 }
 
 mod tests {
+    use std::num::NonZeroU64;
+
     use reify_eval_core::{
-        Builder, Core, Cx, Hash128, Kind, KindId, Outcome, Produced, Ref, Store,
+        Builder, Core, Cx, Failure, Hash128, Kind, KindId, Outcome, Produced, Ref, Store,
     };
 
+    use super::super::case::{Case, HostEvent, Then};
     use super::super::design::*;
+    use super::super::expected::{Expect, Out};
+    use super::super::mismatch::Mismatch;
+    use super::super::reach::Shape;
     use super::super::reference::Reference;
-    use super::super::session::{MakeCore, toy_core};
+    use super::super::session::{self, MakeCore, toy_core};
     use super::super::under_probe::{group_inputs, group_members};
     use super::super::under_r::{at, r, read};
     use super::{Which, check};
     use crate::probe::{Probe, Sight};
-    use crate::toy::{self, Contented, Problem, Solution};
+    use crate::slow;
+    use crate::toy::{self, Contented, Got, Problem, Solution};
+    use crate::warm::{self, told};
 
     /// The toy solve, answering its last candidate whatever its trials
     /// gave.
@@ -221,8 +229,59 @@ mod tests {
         )
     }
 
-    /// What the checks find of the solve at `solve` of `design`, on cores
-    /// `make_core` builds, once the reference has answered it.
+    /// The toy int solved part, answering one more than the part its solve
+    /// gave.
+    struct PartPlusOne;
+
+    impl Kind for PartPlusOne {
+        type Out = i64;
+        const ID: KindId = toy::Solved::<i64>::ID;
+        const VERSION: u32 = toy::Solved::<i64>::VERSION;
+
+        async fn run(cx: &Cx) -> Produced<i64> {
+            let solve = Ref::binding("solve");
+            let solution = match cx.read::<Solution>(&solve).await {
+                Outcome::Value(solution) => solution,
+                Outcome::Absent => return Produced::Deterministic(Outcome::Absent),
+                Outcome::Failure(_) => {
+                    let blocked = Failure::BlockedBy { at: solve };
+                    return Produced::Deterministic(Outcome::Failure(blocked));
+                }
+            };
+            match solution.0.first() {
+                Some(toy::Part::Int(value)) => Produced::Deterministic(Outcome::of(value + 1)),
+                _ => Produced::Deterministic(Outcome::Absent),
+            }
+        }
+
+        fn content(out: &i64) -> Option<Hash128> {
+            Some(out.content())
+        }
+
+        fn size(_out: &i64) -> u64 {
+            1
+        }
+    }
+
+    /// The session's toy core (`session::toy_core`) with `PartPlusOne` in
+    /// the int solved part's place: every other toy kind, the probe, the
+    /// warm kinds and slow, claims re-run.
+    fn part_plus_one_core(store: Store, world: &toy::World, faults: &toy::Faults) -> Core {
+        let register = Builder::kind::<PartPlusOne>;
+        let builder = toy::with_every_kind_but(toy::Solved::<i64>::ID, register)
+            .kind::<Probe>()
+            .and_then(|builder| builder.kind::<warm::Warm>())
+            .and_then(|builder| builder.kind::<warm::WarmSolve>())
+            .and_then(|builder| builder.kind::<slow::Slow>())
+            .expect("the probe's, the warm kinds' and slow's ids are not a toy kind's")
+            .rerun_claims(NonZeroU64::MIN)
+            .on_store(store);
+        toy::ungated_in_with_faults(builder, &toy::Watch::default(), world, faults)
+    }
+
+    /// What the checks find of the solve at `solve` of `design`, on a core
+    /// `make_core` builds on an empty store in a world of its own, once
+    /// the reference has answered it.
     fn checked(
         design: &Inputs,
         solve: &ModelPath,
@@ -230,7 +289,9 @@ mod tests {
     ) -> Option<Result<(), Box<super::Unaccepted>>> {
         let mut reference = Reference::new(design.clone());
         let answer = reference.answer(solve).expect("the design is valid");
-        check(design, &reference, solve, &answer.outcome, make_core)
+        let (world, faults) = (toy::World::default(), toy::Faults::default());
+        let fresh = || make_core(Store::default(), &world, &faults);
+        check(design, &reference, solve, &answer.outcome, fresh)
     }
 
     /// A problem of one int unknown trying `ints` in order, with one
@@ -352,5 +413,143 @@ mod tests {
         );
         let found = checked(&design, &at(&["solve"]), &last_candidate_core);
         assert!(found.is_none(), "{found:?}");
+    }
+
+    /// Seed 4 of the gate once the warm-started solve met this check
+    /// (esc-11251-7), shrunk keeping the read that failed: r holds k, which
+    /// is n - 6, and the warm-started solve of n over k. The first snapshot
+    /// offers 6 under no constraint. The second offers 8, then 6, under
+    /// k >= 0, which both meet: a cold solve answers 8, where k is 2, and
+    /// one handed last time's 6 answers 6 again, where k is 0.
+    fn kept_candidate() -> Case {
+        let offers = |ints: &[i64], constraints| {
+            problem(ints.iter().map(|int| vec![Part::Int(*int)]), constraints)
+        };
+        let design = r(
+            [
+                (
+                    "solve",
+                    warm_solve(input("problem"), [read(&["n"])], [read(&["k"])]),
+                ),
+                ("n", solved_int(read(&["solve"]), 0)),
+                ("k", cell([read(&["n"]), constant(int(-6))])),
+            ],
+            [(named("problem"), offers(&[6], 0))],
+        );
+        let evaluate = |on| HostEvent::Evaluate {
+            on,
+            paths: vec![at(&["solve"])],
+            budget: None,
+            then: Then::End,
+        };
+        let edit = HostEvent::Edit {
+            from: 0,
+            changes: vec![(named("problem"), Some(offers(&[8, 6], 1)))],
+        };
+        Case {
+            inputs: design,
+            events: vec![evaluate(0), edit, evaluate(1)],
+        }
+    }
+
+    #[test]
+    fn a_warm_started_solve_that_answers_last_times_candidate_again_is_checked_and_passes() {
+        let reach = session::check(&kept_candidate(), &toy_core)
+            .unwrap_or_else(|mismatch| panic!("{mismatch}"));
+        assert_eq!(
+            reach.count(Shape::WarmSolveVaried),
+            1,
+            "on the second snapshot the core told 6, where the cold solve answers 8"
+        );
+        assert_eq!(
+            reach.count(Shape::AcceptedTrialChecked),
+            1,
+            "the first snapshot's solve read no constraint; the second's is judged"
+        );
+    }
+
+    #[test]
+    fn a_core_handed_nothing_answers_another_candidate_than_the_session_s_warm_started_solve() {
+        let case = kept_candidate();
+        let models = case.snapshots();
+        let (solve, k) = (at(&["solve"]), at(&["k"]));
+        let (solve_path, k_path) = (solve.to_core(), k.to_core());
+        let (world, faults) = (toy::World::default(), toy::Faults::default());
+        let mut session = toy_core(Store::default(), &world, &faults);
+        let first = session.snapshot(to_core(&models[0]));
+        assert_eq!(
+            told(&mut session, &first, &[&solve_path]),
+            [Got::solution(6)]
+        );
+        let HostEvent::Edit { changes, .. } = &case.events[1] else {
+            unreachable!("the case's second event is its edit")
+        };
+        let changed = changes
+            .iter()
+            .map(|(key, value)| (key.to_core(), value.as_ref().map(Val::to_core)));
+        let second = first.edit(changed);
+        let both = [&solve_path, &k_path];
+        assert_eq!(
+            told(&mut session, &second, &both),
+            [Got::solution(6), Got::Int(0)],
+            "the session's own design is what the trial of 6 saw"
+        );
+
+        let mut reference = Reference::new(models[1].clone());
+        let six = Expect::Value(Out::Solution(vec![Part::Int(6)]));
+        let handing = reference
+            .hand(&solve, six.clone())
+            .expect("the design is valid");
+        assert!(
+            handing.within,
+            "6 holds, so it is within the solve's tolerance"
+        );
+        let answer = reference.answer(&solve).expect("the design is valid");
+        assert_eq!(answer.outcome, six);
+
+        let own = toy::World::default();
+        let handed_nothing = || toy_core(Store::default(), &own, &toy::Faults::default());
+        let unaccepted = check(
+            &models[1],
+            &reference,
+            &solve,
+            &answer.outcome,
+            handed_nothing,
+        )
+        .expect("the solve's unknown reads it")
+        .expect_err("a cold solve answers 8, where k is 2");
+        assert_eq!(unaccepted.which, Which::AnswerAsSeen, "k = 2 still holds");
+        assert_eq!(unaccepted.place, k);
+        assert_eq!(unaccepted.saw, Sight::Int(0));
+        assert_eq!(unaccepted.answer, Sight::Int(2));
+
+        let handed = || {
+            let selected = session.selected_store(|result| !result.deterministic());
+            toy_core(selected, &world, &toy::Faults::default())
+        };
+        let found = check(&models[1], &reference, &solve, &answer.outcome, handed);
+        assert!(matches!(found, Some(Ok(()))), "{found:?}");
+    }
+
+    /// Probe E3 of esc-11251-7: under the warm-started solve that told 6
+    /// again, a solved part answering 7 makes k 1 outside the trial, where
+    /// the trial saw 0. Check 1 does not see it: n and k are not demanded.
+    #[test]
+    fn a_solved_part_answering_other_than_its_solve_gave_fails_the_check_under_a_warm_started_solve()
+     {
+        let mismatch = session::check(&kept_candidate(), &part_plus_one_core)
+            .expect_err("the accepted trial saw k = 0, the snapshot answers 1");
+        let Mismatch::AcceptedTrial { unaccepted, .. } = mismatch else {
+            panic!("{mismatch}")
+        };
+        assert_eq!(unaccepted.solve, at(&["solve"]));
+        assert_eq!(unaccepted.place, at(&["k"]));
+        assert_eq!(unaccepted.which, Which::AnswerAsSeen, "k = 1 still holds");
+        assert_eq!(unaccepted.saw, Sight::Int(0));
+        assert_eq!(
+            unaccepted.answer,
+            Sight::Int(1),
+            "the fresh core is handed the solve's 6, so n is 7 there, not a cold 9"
+        );
     }
 }
