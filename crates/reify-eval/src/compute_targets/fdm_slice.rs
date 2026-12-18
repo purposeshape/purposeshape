@@ -1163,6 +1163,111 @@ mod tests {
         );
     }
 
+    // ── trampoline PATH read: a non-UTF-8 PATH is searched, not read as empty ──
+    //
+    // The trampoline reads `$PATH` itself, so the only race-free way to hand it a
+    // non-UTF-8 PATH is a child process: the parent test re-execs this test
+    // binary with `Command::env("PATH", ..)` (child-scoped, NOT the forbidden
+    // process-global `env::set_var`), and the child test runs the trampoline.
+    // Same shape as reify-exec-lookup's `empty_path_components_never_resolve_
+    // against_the_cwd`.
+
+    /// Set (to anything) only in the re-exec'd child of
+    /// [`trampoline_discovers_a_slicer_in_a_non_utf8_path_directory`].
+    #[cfg(unix)]
+    const NON_UTF8_PATH_CHILD_ENV: &str = "REIFY_FDM_SLICE_NON_UTF8_PATH_CHILD";
+
+    /// Printed by the child after its assertions, so the parent can tell a child
+    /// that ran from a filter that matched no test.
+    #[cfg(unix)]
+    const NON_UTF8_PATH_CHILD_ASSERTED: &str = "fdm-slice-non-utf8-path-child-asserted";
+
+    /// The child half: a no-op unless [`NON_UTF8_PATH_CHILD_ENV`] is set. Its
+    /// PATH (set by the parent) is a single non-UTF-8 directory holding a
+    /// `prusa-slicer` stub that exits 3, so a trampoline that searched that PATH
+    /// spawns the stub and fails with a slicer run failure.
+    #[cfg(unix)]
+    #[test]
+    fn trampoline_on_non_utf8_path_child() {
+        if std::env::var_os(NON_UTF8_PATH_CHILD_ENV).is_none() {
+            return;
+        }
+
+        let outcome = fdm_slice_trampoline(
+            &slice_inputs(),
+            &[],
+            &Value::Undef,
+            None,
+            &CancellationHandle::new(),
+        );
+
+        let ComputeOutcome::Failed { diagnostics, .. } = &outcome else {
+            panic!(
+                "the trampoline must discover and run the exit-3 stub slicer in its \
+                 non-UTF-8 PATH directory and fail with a slicer run failure; got \
+                 {outcome:?} — a non-UTF-8 PATH read as empty takes the \
+                 slicer-unavailable path"
+            );
+        };
+        assert_eq!(diagnostics.len(), 1, "one diagnostic, got {diagnostics:?}");
+        let message = &diagnostics[0].message;
+        assert!(
+            message.starts_with("fdm_slice: slicer run failed:"),
+            "the trampoline must have spawned the stub slicer, got message: {message}"
+        );
+        println!("{NON_UTF8_PATH_CHILD_ASSERTED}");
+    }
+
+    /// The trampoline discovers a slicer whose `$PATH` directory name is not
+    /// valid UTF-8: such a PATH must be searched as-is, not read as empty (which
+    /// would degrade to W_FDM_SLICER_UNAVAILABLE with a slicer installed).
+    #[cfg(unix)]
+    #[test]
+    fn trampoline_discovers_a_slicer_in_a_non_utf8_path_directory() {
+        use std::ffi::OsStr;
+        use std::os::unix::ffi::OsStrExt;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let slicer_dir = dir.path().join(OsStr::from_bytes(b"slicers-\xff"));
+        std::fs::create_dir(&slicer_dir).expect("create the non-UTF-8 slicer dir");
+        write_stub_script(&slicer_dir, reify_fdm::DEFAULT_SLICER_NAMES[0], "exit 3");
+        assert!(
+            slicer_dir.to_str().is_none(),
+            "the slicer dir must not be valid UTF-8 for this check to bite: {}",
+            slicer_dir.display()
+        );
+
+        // `module_path!()` is `reify_eval::compute_targets::fdm_slice::tests`;
+        // libtest names tests without the crate segment.
+        let module = module_path!()
+            .split_once("::")
+            .map(|(_, rest)| rest)
+            .expect("module_path has a crate segment");
+        let child = format!("{module}::trampoline_on_non_utf8_path_child");
+
+        // PATH is the stub directory alone: the stub uses only the `exit` builtin
+        // under an absolute shebang, and no real slicer on the host can shadow it.
+        let exe = std::env::current_exe().expect("path to this test binary");
+        let out = std::process::Command::new(exe)
+            .args(["--exact", child.as_str(), "--nocapture"])
+            .env("PATH", &slicer_dir)
+            .env(NON_UTF8_PATH_CHILD_ENV, "1")
+            .output()
+            .expect("re-exec this test binary");
+
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            out.status.success(),
+            "child test {child} failed ({}):\n{stdout}\n{stderr}",
+            out.status
+        );
+        assert!(
+            stdout.contains(NON_UTF8_PATH_CHILD_ASSERTED),
+            "child never reached its assertions (filter {child} matched no test?):\n{stdout}"
+        );
+    }
+
     /// A fresh dispatch (no prior warm state) runs the stub slicer once and returns
     /// `Completed` with a donated warm state + positive `cost_per_byte`; a second
     /// dispatch with that warm state + identical inputs HITs the cache, reuses the
