@@ -941,7 +941,7 @@ By leaf (each also in that task's text):
   - With no worker binary (a plain `cargo test` in a lane), the pool is dead (W6's path) and volume-mesh entries answer `ResourceDead`, never a hang or a panic. The gate's prebuild enables `fault-injection`; release packaging does not.
   - W4's Geometry case is a fault carried in the request that makes the worker answer `Geometry` (no real fixture fails in bounded time).
 - **δ₃** (#12320):
-  - If you edit a file of `crates/reify-eval-core/src/` that `.claude/skills/eval-core-store-validity/coverage.toml` lists, re-run that check and set the blob ids in the same change (that skill's "Re-confirming the record"); `tests/infra/test_skill_coverage_records.sh` fails the merge gate otherwise, a comment edit included.
+  - If you edit a file of `crates/reify-eval-core/src/` that a skill's coverage record (`.claude/skills/*/coverage.toml`) lists, re-run that skill's check and set the blob ids in the same change (its "Re-confirming the record"). `tests/infra/test_skill_coverage_records.sh` fails the merge gate otherwise, naming each such skill, even for a comment edit.
   - Now depends on β₁, which creates `crates/reify-eval-compute` and the FEA solve W5 needs. δ₃ adds the crate's normal dependency on `reify-meshing` (`Cargo.lock` too).
   - K2 is the first evidence for the Topological arm's reproducibility; the cited in-process guard covers a different producer.
 - **ε** (#12321):
