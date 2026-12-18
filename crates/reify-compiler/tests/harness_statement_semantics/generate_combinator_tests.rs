@@ -21,19 +21,7 @@ fn cell_result_type(
     structure: &str,
     cell: &str,
 ) -> Type {
-    let template = compiled
-        .templates
-        .iter()
-        .find(|t| t.name == structure)
-        .unwrap_or_else(|| panic!("{} template not found", structure));
-    let vc = template
-        .value_cells
-        .iter()
-        .find(|vc| vc.id.member == cell)
-        .unwrap_or_else(|| panic!("value cell '{}' not found in {}", cell, structure));
-    vc.default_expr
-        .as_ref()
-        .unwrap_or_else(|| panic!("cell '{}' has no default_expr", cell))
+    get_let_expr_in(compiled, structure, cell)
         .result_type
         .clone()
 }
