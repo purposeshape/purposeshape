@@ -14,6 +14,7 @@ mod affects_test_support;
 mod applied_constraint;
 mod argument_names;
 mod argument_reads;
+mod assembled_unit;
 mod auto_anchors;
 mod auto_placement;
 mod braces;
