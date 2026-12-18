@@ -1,0 +1,200 @@
+# The coverage record of the snapshot-function check, one [[file]] per covered file.
+# SKILL.md beside it: "Coverage record" says how to read it, and "Re-confirming
+# the record" how to update it. tests/infra/test_skill_coverage_records.sh
+# fails while a listed file's `git hash-object` differs from its blob.
+
+[[file]]
+path = 'crates/reify-eval-core/src/host.rs'
+blob = 'c76b2d0d11551990941dfd15a87e0cce565156c2'
+what = '''
+`Core::snapshot`, `evaluate`, `replace_demand`, `end`, `take_events`, `turn`,
+`wait`, `run`, `drain`, `trim`: the calls the moves make; `Core::reads` and
+`readers` (since #10576), which P9 judges as an observation at each step;
+`Core::store_size` and `selected_store` (since #10573), which P10 judges as an
+observation after each trim and at a session's end; `Core::last_final` (since
+#10574), which P11 judges as an observation beside each answer told'''
+
+[[file]]
+path = 'crates/reify-eval-core/src/snapshot.rs'
+blob = 'cb0e9c0873d7855009c66525f7cc02c39c7a92fd'
+what = '''
+`Snapshot::edit` (a snapshot edited to inputs the core has is that snapshot),
+`Edited`, the tokens by which a held value keeps its snapshot's index'''
+
+[[file]]
+path = 'crates/reify-eval-core/src/executor.rs'
+blob = 'aa70430fa560b3f5fa0182b5dd877b3a6dc3387f'
+what = '''
+`evaluate`, `inheriting`, `end`, `replace_demand`, `release`, `prune` (a
+snapshot's index kept while it is held, while a live request is on it, or while
+a node of `awaited_work` is on it; a node in progress on a dropped snapshot is
+`index::lost`, since every place a node loses a waiter runs a drop pass, which
+keeps only `awaited_work`), `demand`, `needed`, `awaited_work` (the one reach
+every drop pass keeps, `drop_work_not_awaited`, and `prune` keeps indexes for:
+from the nodes `needed` and the nodes `break_rings` last started again,
+`restarted`, which the next `drop_unwanted_work` lets go of), `turn`, `wait`,
+`run`, `drain`, `deliver_one`, `recheck`, `step_confirmer`, `answer_again`,
+`walk_on`, `walk_on_snapshot`, `walk_ended`, `drop_unwanted_work`,
+`drop_work_not_awaited`, `drop_work_if_unwanted` (the work dropped where a node
+has just lost a waiter, if that node is now unwanted), the `Ask::Read` arm of
+`advance` (a run's joiners released at its request, and the run dropped there
+when nothing else waits on it), `break_rings`, `refuse_stuck`,
+`charge_resolution`, `end_exhausted` (since #10573: how a budget ends a
+request), `keep_store_within_budgets` (since #10573: a store budget met by
+trimming only where trimming all it may would meet it, else its request ended
+with nothing dropped for it, then a prune; no walk offers a store budget),
+`trim` (since #10573), `tell`; `reads` and `readers` (since #10576), which find
+the path without interning it (`PathTable::find`); since #10574 `walk_ended`
+(it asserts that its end answers no node a live request is owed, told pending:
+such a node is told its final where it is answered, by `finish::released`, and
+is worked out for none of them on that account), `end_outside` (a pending
+answer carrying `Indexes::last_final`) and `last_final`'''
+
+[[file]]
+path = 'crates/reify-eval-core/src/kept.rs'
+blob = 'cb8cdf03db615131c89d569de92de01a84b5d6d4'
+what = '''
+`inherits`, `take_over`'''
+
+[[file]]
+path = 'crates/reify-eval-core/src/confirm.rs'
+blob = 'd0bbdf71010d453a74366d9974aefb636617573c'
+what = '''
+`Walk`: `start` (what it takes over of a source walk that had not ended),
+`behind`, `next`, `decide` (a kept reader that declared the entry, by
+`Entry::declared_child`), `as_it_was_before`, `as_it_was`, `defer`, `settled`,
+`passed_over`, `left_index`; `Change::between`; `Confirmer::check` (with
+`declares_again`, by `Entry::declared_child`)'''
+
+[[file]]
+path = 'crates/reify-eval-core/src/confirming.rs'
+blob = '65845e3597dec0fd472b7fb14198e8945578a97b'
+what = '''
+`Confirming`: `start`, `is_paused`, `forget`, `walk_on`, `end`, `settled`,
+`dropped`, `recheck`, `step`'''
+
+[[file]]
+path = 'crates/reify-eval-core/src/index.rs'
+blob = '175622a92291d5908dcc99fab56b295a266f33ad'
+what = '''
+`Indexes::inherit`, `keep_demand`, `release_keeper`, `remove_unconfirmed`,
+`not_live`, `prune`; `Index::add_keeper`, `remove_keeper`, `keep`, `unkeep`,
+`file`, `entry` (an inherited entry not yet confirmed is not served), `Order`,
+`kept_readers`, `left_out`; `Entry::declared_child`, the one rule that a node
+one step below an answer, at a step its run declared, is a child it declared,
+which `Walk::decide`, `Confirmer::declares_again` and `Index::reads` call;
+`Index::reads` and `readers`, by one naming function (`told_reads`, whose
+`Told` gives the path a read is at apart from the host's value, so that
+`readers` names no path), with the members of what a view-opener's trials
+rested on (`Entry::rested_on`) after its own reads (since #10576);
+`Indexes::failure_and_absent_contents` (since #10573: the contents an open
+index holds of a failure or an absent outcome, which keep such a result from a
+trim); `Indexes::last_final` (since #10574), which a pending answer carries and
+`Core::last_final` gives'''
+
+[[file]]
+path = 'crates/reify-eval-core/src/requests.rs'
+blob = '9f13e789f25edab2e8f1b1e60701814ec49347bd'
+what = '''
+`Requests`: `open`, `demand`, `want`, `settle`, `replace_demand`, `end`,
+`charge`, `any_on`, `demands_on`; since #10574 the live requests told pending
+at a node they still demand (`note_told_pending`, `is_owed_final`,
+`owed_final`, `owed_in`, `unowe`), cleared on `end_id` and for a node
+`replace_demand` drops'''
+
+[[file]]
+path = 'crates/reify-eval-core/src/finish.rs'
+blob = '0168d3f44acfc2b537e64f2106ea22044f2cdab1'
+what = '''
+since #10574: `finish::failed_outside` (the requests told pending, each owed
+the final from then on, none told pending there twice) and `finish::released`
+(those owed told the final with those that want it)'''
+
+[[file]]
+path = 'crates/reify-eval-core/src/intermediate.rs'
+blob = '056fd016bb5cd5552cf002cae367694d5973e7e7'
+what = '''
+since #10574: `Intermediates`, the outcome each node shows and its origins:
+never judged as answers (`Told::Shown`), and never what `Core::last_final`
+gives (P11)'''
+
+[[file]]
+path = 'crates/reify-eval-core/src/display.rs'
+blob = 'b9f239f3e82d554cff57ec1ac9d33ecadcd173d3'
+what = '''
+since #10574: `display::publish`, the display runs that show a reader's
+outcome: never judged as answers (`Told::Shown`), and never what
+`Core::last_final` gives (P11)'''
+
+[[file]]
+path = 'crates/reify-eval-core/src/budget.rs'
+blob = '4876aae9c8dd62ab12e8cbbf06f8426f5bbc5140'
+what = '''
+`Budget`, `Allowance::spend_path`, `bounds_paths`'''
+
+[[file]]
+path = 'crates/reify-eval-core/src/demand.rs'
+blob = 'b0c19ec8b8396dacef4b61a2b73ab20cf4852a62'
+what = '''
+`Demand`, a set of paths'''
+
+[[file]]
+path = 'crates/reify-eval-core/src/trim.rs'
+blob = '208eb86f8298834452aebbcadc3fd47c4065230f'
+what = '''
+since #10573: `trim::unkept`, `within` and `is_kept` (what nothing live holds,
+decided before anything is removed; passes repeated until one removes nothing;
+`unkept` removes all of it whatever it costs, `within` as much as a budget
+needs, by bytes), `droppable`'''
+
+[[file]]
+path = 'crates/reify-eval-core/src/store.rs'
+blob = '2b3b2981b402731b0deffb1663ddeb00fd360775'
+what = '''
+since #10573: `Store::reached`, `results`, `remove_results`, `size` (the
+running total `charge.rs` keeps, in bytes, which P10 recounts), and the reach
+marks and running size `file`, `file_rested_on` and `selected` keep'''
+
+[[file]]
+path = 'crates/reify-eval-core/src/charge.rs'
+blob = '7fa98a36b0c72f71a2d4639b18ae8b2aa1b6860d'
+what = '''
+since #10573: `Charge`, the running total in bytes that `Store::size` reads
+and P10 recounts (`total`, kept by `add` and `remove`; each allocation counted
+once); the "Trimming" row of "Shown to fail" breaks `Charge::remove`'''
+
+[[file]]
+path = 'crates/reify-eval-core/src/limit_check.rs'
+blob = '13f5fbc4a78c2e3fc52dcddebafe0601a05da1bd'
+what = '''
+`changed_by_settings`'''
+
+[[file]]
+path = 'crates/reify-eval-core/src/cycle.rs'
+blob = 'a80efc2e70679852023e73130956651823003618'
+what = '''
+rings of waits broken at rest'''
+
+[[file]]
+path = 'crates/reify-eval-core/src/waits.rs'
+blob = '98c979ef637b597ccaff1235cf8241b7ed040653'
+what = '''
+what a live request waits on (`Waits::reach`); `Waits::reaches`, which keeps a
+lookup from joining a run that waits on it; both walk the wait relation by one
+stack walk, `walk`'''
+
+[[file]]
+path = 'crates/reify-eval-core/src/in_progress.rs'
+blob = '6a5371aa6b026f73e185b43f00c9ecee785d3bb9'
+what = '''
+`InProgress`: the runs in flight a lookup at a key where nothing is filed
+follows (the request a run made there) or joins (a run standing there), on
+whichever snapshot: a join is a wait, lookup → run, released as the run makes
+its request there or ends'''
+
+[[file]]
+path = 'crates/reify-eval-core/src/counters.rs'
+blob = '4eb23cdc1675b45fb4dd4512120e76d943efaf84'
+what = '''
+`paths_resolved`, `store_lookups`, `index_entries_touched`, `body_runs`,
+`results_trimmed`, which the work checks and counts read'''
