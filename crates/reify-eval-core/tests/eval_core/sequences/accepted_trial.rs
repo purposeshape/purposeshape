@@ -174,8 +174,8 @@ mod tests {
     use super::super::reference::Reference;
     use super::super::session::{self, MakeCore, toy_core};
     use super::super::under_probe::{group_inputs, group_members};
-    use super::super::under_r::{at, r, read};
-    use super::{Which, check};
+    use super::super::under_r::{at, len_k, r, read};
+    use super::{Checked, Which, check};
     use crate::probe::{Probe, Sight};
     use crate::slow;
     use crate::toy::{self, Contented, Got, Problem, Solution};
@@ -281,11 +281,7 @@ mod tests {
     /// What the checks find of the solve at `solve` of `design`, on a core
     /// `make_core` builds on an empty store in a world of its own, once
     /// the reference has answered it.
-    fn checked(
-        design: &Inputs,
-        solve: &ModelPath,
-        make_core: &MakeCore,
-    ) -> Option<Result<(), Box<super::Unaccepted>>> {
+    fn checked(design: &Inputs, solve: &ModelPath, make_core: &MakeCore) -> Checked {
         let mut reference = Reference::new(design.clone());
         let answer = reference.answer(solve).expect("the design is valid");
         let (world, faults) = (toy::World::default(), toy::Faults::default());
@@ -297,47 +293,6 @@ mod tests {
     /// constraint.
     fn counts(ints: &[i64]) -> Val {
         problem(ints.iter().map(|int| vec![Part::Int(*int)]), 1)
-    }
-
-    /// The len/k pattern: the outer solve over len tries 3, 2, 1; each
-    /// element of a collection counting len holds the solve "inner" of k,
-    /// trying 0 to 3, constrained by q = k + count - 4; the outer
-    /// constraint ck = elems/[0]/k - 2 holds only where the element's solve
-    /// chose 2 or more, under len = 2 first.
-    fn len_k() -> Inputs {
-        let mut element = scope("elem.m");
-        element
-            .bindings
-            .insert(String::from("count"), passed("count", []));
-        let first_k = declarer([step("elems"), index(0), step("k")]);
-        let element_members = members([
-            (
-                step("inner"),
-                solve(input("k.problem"), [read(&["k"])], [read(&["q"])]),
-            ),
-            (step("k"), solved_int(read(&["inner"]), 0)),
-            (
-                step("q"),
-                cell([read(&["k"]), passed("count", []), constant(int(-4))]),
-            ),
-        ]);
-        r(
-            [
-                (
-                    "solve",
-                    solve(input("len.problem"), [read(&["len"])], [read(&["ck"])]),
-                ),
-                ("len", solved_int(read(&["solve"]), 0)),
-                ("elems", collection(read(&["len"]), input("elem"))),
-                ("ck", cell([first_k, constant(int(-2))])),
-            ],
-            [
-                (named("len.problem"), counts(&[3, 2, 1])),
-                (named("elem"), declaration(element)),
-                (named("elem.m"), element_members),
-                (named("k.problem"), counts(&[0, 1, 2, 3])),
-            ],
-        )
     }
 
     /// The root r holding the solve "solve" of n, trying `ints`,
@@ -362,10 +317,11 @@ mod tests {
         let element = |name: &str| at(&["elems"]).child(index(0)).child(step(name));
         let lambda_solves = [at(&["solve"]), element("inner"), at(&["d", "inner"])];
         let len_k_solves = [at(&["solve"]), element("inner")];
-        for (design, solves) in [(lambda, &lambda_solves[..]), (len_k(), &len_k_solves[..])] {
+        let len_k = len_k(Start::Cold);
+        for (design, solves) in [(lambda, &lambda_solves[..]), (len_k, &len_k_solves[..])] {
             for solve in solves {
                 let found = checked(&design, solve, &toy_core);
-                assert!(matches!(found, Some(Ok(()))), "{solve:?}: {found:?}");
+                assert!(matches!(found, Checked::Passed), "{solve:?}: {found:?}");
             }
         }
     }
@@ -374,9 +330,9 @@ mod tests {
     fn a_solve_answering_a_candidate_whose_constraint_does_not_hold_fails_check_i() {
         let design = one_unknown(&[3, -1]);
         let found = checked(&design, &at(&["solve"]), &last_candidate_core);
-        let unaccepted = found
-            .expect("the solve's unknown reads it")
-            .expect_err("c is -1 in the snapshot, where the solve answered -1");
+        let Checked::Failed(unaccepted) = found else {
+            panic!("c is -1 in the snapshot, where the solve answered -1: {found:?}")
+        };
         assert_eq!(unaccepted.which, Which::ConstraintHolds);
         assert_eq!(unaccepted.solve, at(&["solve"]));
         assert_eq!(unaccepted.place, at(&["c"]));
@@ -388,9 +344,9 @@ mod tests {
     fn a_solve_answering_another_candidate_that_holds_fails_check_ii_alone() {
         let design = one_unknown(&[1, 2]);
         let found = checked(&design, &at(&["solve"]), &last_candidate_core);
-        let unaccepted = found
-            .expect("the solve's unknown reads it")
-            .expect_err("c is 2 in the snapshot, 1 in the accepted trial");
+        let Checked::Failed(unaccepted) = found else {
+            panic!("c is 2 in the snapshot, 1 in the accepted trial: {found:?}")
+        };
         assert_eq!(unaccepted.which, Which::AnswerAsSeen, "c = 2 still holds");
         assert_eq!(unaccepted.place, at(&["c"]));
         assert_eq!(unaccepted.saw, Sight::Int(1));
@@ -411,7 +367,7 @@ mod tests {
             [(named("problem"), counts(&[1, 2])), (named("n0"), int(5))],
         );
         let found = checked(&design, &at(&["solve"]), &last_candidate_core);
-        assert!(found.is_none(), "{found:?}");
+        assert!(matches!(found, Checked::NotApplicable), "{found:?}");
     }
 
     /// Seed 4 of the gate once the warm-started solve met this check
@@ -508,15 +464,16 @@ mod tests {
 
         let own = toy::World::default();
         let handed_nothing = || toy_core(Store::default(), &own, &toy::Faults::default());
-        let unaccepted = check(
+        let found = check(
             &models[1],
             &reference,
             &solve,
             &answer.outcome,
             handed_nothing,
-        )
-        .expect("the solve's unknown reads it")
-        .expect_err("a cold solve answers 8, where k is 2");
+        );
+        let Checked::Failed(unaccepted) = found else {
+            panic!("a cold solve answers 8, where k is 2: {found:?}")
+        };
         assert_eq!(unaccepted.which, Which::AnswerAsSeen, "k = 2 still holds");
         assert_eq!(unaccepted.place, k);
         assert_eq!(unaccepted.saw, Sight::Int(0));
@@ -527,7 +484,7 @@ mod tests {
             toy_core(selected, &world, &toy::Faults::default())
         };
         let found = check(&models[1], &reference, &solve, &answer.outcome, handed);
-        assert!(matches!(found, Some(Ok(()))), "{found:?}");
+        assert!(matches!(found, Checked::Passed), "{found:?}");
     }
 
     /// Probe E3 of esc-11251-7: under the warm-started solve that told 6
@@ -550,5 +507,118 @@ mod tests {
             Sight::Int(1),
             "the fresh core is handed the solve's 6, so n is 7 there, not a cold 9"
         );
+    }
+
+    /// One evaluation demanding r/solve, on snapshot `on`.
+    fn evaluate_solve(on: usize) -> HostEvent {
+        HostEvent::Evaluate {
+            on,
+            paths: vec![at(&["solve"])],
+            budget: None,
+            then: Then::End,
+        }
+    }
+
+    /// Probe E1 of esc-11251-7: the len/k pattern with its outer solve
+    /// warm-started, offering len 1 alone, then an edit offering 3, 2, 1.
+    /// Each trial of the outer solve meets the element's solve, which opens
+    /// a view of its own, so its run is filed nowhere (contract 6, "When
+    /// nothing is filed") and no store holds what it told: a fresh core
+    /// handed the session's results starts it cold, and answers 2 where
+    /// the session's core answers last time's 1 again. Left out (Leo's
+    /// rulings of 2026-12-16 on esc-11251-7, ruling 2, and of 2026-12-17 on
+    /// esc-11997-3).
+    #[test]
+    fn a_warm_started_solve_whose_trials_nest_a_view_is_left_out_and_no_store_carries_its_answer() {
+        let mut inputs = len_k(Start::Warm);
+        inputs.insert(named("len.problem"), counts(&[1]));
+        let edit = HostEvent::Edit {
+            from: 0,
+            changes: vec![(named("len.problem"), Some(counts(&[3, 2, 1])))],
+        };
+        let case = Case {
+            inputs,
+            events: vec![evaluate_solve(0), edit, evaluate_solve(1)],
+        };
+        let models = case.snapshots();
+        let solve = at(&["solve"]);
+        let paths = [
+            solve.to_core(),
+            at(&["len"]).to_core(),
+            at(&["ck"]).to_core(),
+        ];
+        let all: Vec<_> = paths.iter().collect();
+        let (world, faults) = (toy::World::default(), toy::Faults::default());
+        let mut session = toy_core(Store::default(), &world, &faults);
+        let first = session.snapshot(to_core(&models[0]));
+        assert_eq!(told(&mut session, &first, &all[..1]), [Got::solution(1)]);
+        let HostEvent::Edit { changes, .. } = &case.events[1] else {
+            unreachable!("the case's second event is its edit")
+        };
+        let changed = changes
+            .iter()
+            .map(|(key, value)| (key.to_core(), value.as_ref().map(Val::to_core)));
+        let second = first.edit(changed);
+        assert_eq!(
+            told(&mut session, &second, &all[..1]),
+            [Got::solution(1)],
+            "the warm-started solve tries last time's 1 first, and ck = 1 holds"
+        );
+
+        let mut warm_solve_results = 0;
+        let selected = session.selected_store(|result| {
+            warm_solve_results += u64::from(result.kind() == warm::WarmSolve::ID);
+            !result.deterministic()
+        });
+        assert_eq!(
+            warm_solve_results, 0,
+            "the warm-started solve's run is filed nowhere"
+        );
+        let mut handed = toy_core(selected, &world, &toy::Faults::default());
+        let on_handed = handed.snapshot(to_core(&models[1]));
+        assert_eq!(
+            told(&mut handed, &on_handed, &all),
+            [Got::solution(2), Got::Int(2), Got::Int(0)],
+            "handed nothing of the warm-started solve, it starts cold"
+        );
+        assert_eq!(
+            told(&mut session, &second, &all),
+            [Got::solution(1), Got::Int(1), Got::Int(1)],
+            "the session's own core keeps last time's 1"
+        );
+
+        let mut reference = Reference::new(models[1].clone());
+        let one = Expect::Value(Out::Solution(vec![Part::Int(1)]));
+        reference
+            .hand(&solve, one.clone())
+            .expect("the design is valid");
+        let answer = reference.answer(&solve).expect("the design is valid");
+        assert_eq!(answer.outcome, one);
+        let never =
+            || -> Core { panic!("a solve filed nowhere is left out before a core is built") };
+        let found = check(&models[1], &reference, &solve, &answer.outcome, never);
+        assert!(matches!(found, Checked::LeftOut), "{found:?}");
+    }
+
+    #[test]
+    fn a_warm_started_solve_whose_trials_nest_a_view_is_counted_as_left_out() {
+        for (start, left_out, checked) in [(Start::Warm, 1, 0), (Start::Cold, 0, 1)] {
+            let case = Case {
+                inputs: len_k(start),
+                events: vec![evaluate_solve(0)],
+            };
+            let reach = session::check(&case, &toy_core)
+                .unwrap_or_else(|mismatch| panic!("{start:?}: {mismatch}"));
+            assert_eq!(
+                reach.count(Shape::AcceptedTrialLeftOutFiledNowhere),
+                left_out,
+                "{start:?}: with nothing there last time the solve starts cold, so check 2 agrees"
+            );
+            assert_eq!(
+                reach.count(Shape::AcceptedTrialChecked),
+                checked,
+                "{start:?}"
+            );
+        }
     }
 }
