@@ -22,6 +22,7 @@ refusal prints.
 from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from pathlib import Path
+from types import MappingProxyType
 
 from reify_verify import knobs, retry
 from reify_verify.gatepaths import COMPILE_GATE, GUI_CRATE_GUARD, VERIFY_SH
@@ -80,10 +81,9 @@ REGION_ENDS = (
 
 @dataclass(frozen=True)
 class PassWalls:
-    """The outer wall of the debug, release and gui-feature passes."""
+    """The outer wall of each profile's pass, keyed by Profile, and of the gui-feature pass."""
 
-    debug: str
-    release: str
+    profile: Mapping[Profile, str]
     gui_feature: str
 
 
@@ -214,8 +214,7 @@ def _narrow(
                 spec = replace(spec, retry_ids=ids)
                 applied[spec.profile] = len(ids)
         narrowed.append(spec)
-    sizes = NextestSubsetsApplied(applied.get(Profile.DEBUG, 0), applied.get(Profile.RELEASE, 0))
-    return tuple(narrowed), sizes, tuple(lines)
+    return tuple(narrowed), MappingProxyType(applied), tuple(lines)
 
 
 def _profile_pass(profile: Profile, inputs: RegionInputs, heavy: HeavyPartition) -> PassSpec:
@@ -225,16 +224,14 @@ def _profile_pass(profile: Profile, inputs: RegionInputs, heavy: HeavyPartition)
     """
     run_ignored = profile in inputs.role_policy.runs_ignored_in
     if profile is Profile.DEBUG:
-        return PassSpec(
-            PassKind.PROFILE, profile, inputs.debug_selector, inputs.walls.debug,
-            heavy=heavy, run_ignored=run_ignored,
-        )
-    if inputs.role_policy.release_selector is ReleaseSelector.WORKSPACE:
+        selector = inputs.debug_selector
+    elif inputs.role_policy.release_selector is ReleaseSelector.WORKSPACE:
         selector = Workspace()
     else:
         selector = Packages(inputs.release_declared)
     return PassSpec(
-        PassKind.PROFILE, profile, selector, inputs.walls.release, heavy=heavy, run_ignored=run_ignored
+        PassKind.PROFILE, profile, selector, inputs.walls.profile[profile],
+        heavy=heavy, run_ignored=run_ignored,
     )
 
 

@@ -35,6 +35,7 @@ import shutil
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, replace
 from pathlib import Path
+from types import MappingProxyType
 
 from reify_verify import (
     bashcall,
@@ -443,7 +444,7 @@ def _region_inputs(
         release_declared=decided.release_declared,
         release_delta_skips=decided.release_delta_skips,
         reaches_gui=narrowing.closure_reaches_reify_gui(decided.decision.mode, narrowed.closure),
-        walls=PassWalls(walls.test, walls.test_release, walls.gui_feature_test),
+        walls=PassWalls(profile=walls.test, gui_feature=walls.gui_feature_test),
         prio=started.prio.prefix,
         test_threads=invocation.test_threads,
         heavy_filter=started.heavy_filter,
@@ -478,10 +479,9 @@ class Families:
 
 @dataclass(frozen=True)
 class Walls:
-    """The outer `timeout` of each pass, one per timeout knob."""
+    """The outer `timeout` of each pass: each profile's test wall keyed by Profile, then one per other knob."""
 
-    test: str
-    test_release: str
+    test: Mapping[Profile, str]
     prebuild: str
     clippy: str
     gui_feature_test: str
@@ -495,16 +495,19 @@ class Walls:
         warns once for a malformed release knob where bash warned twice (a D8
         listed divergence).
         """
-        resolutions = {
-            "test": test_wall(role_policy, Profile.DEBUG, env),
-            "test_release": test_wall(role_policy, Profile.RELEASE, env),
+        tests = {profile: test_wall(role_policy, profile, env) for profile in Profile}
+        others = {
             "prebuild": knobs.resolve(knobs.PREBUILD_TIMEOUT, env),
             "clippy": knobs.resolve(knobs.CLIPPY_TIMEOUT, env),
             "gui_feature_test": knobs.resolve(knobs.GUI_FEATURE_TEST_TIMEOUT, env),
             "check": knobs.resolve(knobs.CHECK_TIMEOUT, env),
         }
-        walls = cls(**{name: resolution.value for name, resolution in resolutions.items()})
-        return walls, tuple(r.warning for r in resolutions.values() if r.warning)
+        walls = cls(
+            test=MappingProxyType({profile: wall.value for profile, wall in tests.items()}),
+            **{name: resolution.value for name, resolution in others.items()},
+        )
+        resolutions = (*tests.values(), *others.values())
+        return walls, tuple(r.warning for r in resolutions if r.warning)
 
 
 GUI_VITEST_RUN = "scripts/gui-vitest-run.sh"

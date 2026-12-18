@@ -17,6 +17,7 @@ import re
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
+from types import MappingProxyType
 
 from reify_verify import childproc, knobs
 from reify_verify.gatepaths import RUN_ALL
@@ -111,15 +112,13 @@ def _filter_ids(path: Path) -> tuple[str, ...]:
     return tuple(line.decode("utf-8", "surrogateescape") for line in trimmed if line)
 
 
-@dataclass(frozen=True)
-class NextestSubsetsApplied:
-    """The within-ceiling nextest subset sizes the test region applied, per profile."""
+NextestSubsetsApplied = Mapping[Profile, int]
+"""The within-ceiling nextest subset size the test region applied, keyed by the profile that applied it.
 
-    debug: int
-    release: int
+A profile that applied no subset has no entry.
+"""
 
-
-NO_NEXTEST_SUBSETS = NextestSubsetsApplied(debug=0, release=0)
+NO_NEXTEST_SUBSETS: NextestSubsetsApplied = MappingProxyType({})
 
 
 def marker(
@@ -129,8 +128,8 @@ def marker(
     if not is_retry(env):
         return None
     applied = RetryMarker(
-        nextest_debug=nextest.debug,
-        nextest_release=nextest.release,
+        nextest_debug=nextest.get(Profile.DEBUG, 0),
+        nextest_release=nextest.get(Profile.RELEASE, 0),
         run_all=_run_all_subset_size(env, repo_root),
         gui=gui,
     )
