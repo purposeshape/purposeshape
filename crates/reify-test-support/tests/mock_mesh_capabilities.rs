@@ -1,8 +1,10 @@
-//! `MockGeometryKernel` and `VolumeMeshProducerKernel` serve the mesh-ingest,
-//! voxel-surfacing and volume-meshing capabilities through their accessors,
-//! so `reify_ir::kernel_calls` reaches them. The mock serves mesh ingest only
+//! `MockGeometryKernel` serves the mesh-ingest, voxel-surfacing and
+//! volume-meshing capabilities through its accessors, so
+//! `reify_ir::kernel_calls` reaches them. The mock serves mesh ingest only
 //! once `with_mesh_ingest` configures it, minting ids from the first id the
 //! caller picks and logging them in `ingested_handles_ref()`.
+//! `VolumeMeshProducerKernel`'s own cases live beside it, in
+//! `src/volume_mesh_producer.rs`.
 
 mod mock_kernel_fixtures;
 
@@ -11,12 +13,10 @@ use std::collections::BTreeSet;
 use mock_kernel_fixtures::{box_op, unit_tet};
 use reify_ir::{
     ElementOrderTag, GeometryError, GeometryHandleId, GeometryKernel, KernelCapability, Mesh,
-    QueryError, TessError, VolumeMesh, VoxelResolution, kernel_calls,
-    unsupported_attributed_volume_meshing,
+    QueryError, TessError, VoxelResolution, kernel_calls, unsupported_attributed_volume_meshing,
 };
 use reify_test_support::kernel_capabilities::served_capabilities;
 use reify_test_support::mocks::MockGeometryKernel;
-use reify_test_support::volume_mesh_producer::VolumeMeshProducerKernel;
 
 fn triangle() -> Mesh {
     Mesh {
@@ -224,77 +224,5 @@ fn mock_volume_meshing_reads_back_its_output_and_refuses_production() {
             1e-6,
         )),
         attributed_absence_message::<MockGeometryKernel>()
-    );
-}
-
-fn tet(apex_z: f32) -> VolumeMesh {
-    let mut mesh = unit_tet();
-    mesh.vertices[11] = apex_z;
-    mesh
-}
-
-#[test]
-fn volume_mesh_producer_serves_exactly_volume_meshing() {
-    assert_eq!(
-        served_capabilities(&mut VolumeMeshProducerKernel::new(tet(1.0))),
-        BTreeSet::from([KernelCapability::VolumeMeshing])
-    );
-    assert_eq!(
-        served_capabilities(&mut VolumeMeshProducerKernel::write_only(tet(1.0))),
-        BTreeSet::from([KernelCapability::VolumeMeshing])
-    );
-}
-
-#[test]
-fn volume_mesh_producer_meshes_stores_and_reads_back_through_the_facade() {
-    let producer = VolumeMeshProducerKernel::new(tet(2.0));
-    let kernel: &dyn GeometryKernel = &producer;
-
-    let meshed = kernel_calls::mesh_surface_to_volume(kernel, &triangle(), ElementOrderTag::P1)
-        .expect("the producer meshes any surface");
-    assert_eq!(meshed.vertices, tet(2.0).vertices);
-
-    let first = kernel_calls::store_volume_mesh(kernel, tet(3.0)).unwrap();
-    let second = kernel_calls::store_volume_mesh(kernel, tet(4.0)).unwrap();
-    assert_ne!(first, second);
-    assert_eq!(
-        kernel_calls::volume_mesh(kernel, first).unwrap().vertices,
-        tet(3.0).vertices
-    );
-    assert_eq!(
-        kernel_calls::volume_mesh(kernel, second).unwrap().vertices,
-        tet(4.0).vertices
-    );
-
-    let foreign = GeometryHandleId(1);
-    let refused = kernel_calls::volume_mesh(kernel, foreign);
-    assert!(
-        matches!(refused, Err(QueryError::InvalidHandle(id)) if id == foreign),
-        "a handle the producer did not mint reads back nothing; got {refused:?}"
-    );
-
-    assert_eq!(
-        operation_failed_message(kernel_calls::mesh_surface_to_volume_attributed(
-            kernel,
-            &triangle(),
-            ElementOrderTag::P1,
-            &[(GeometryHandleId(1), [0.0, 0.0, 0.0])],
-            1e-6,
-        )),
-        attributed_absence_message::<VolumeMeshProducerKernel>()
-    );
-}
-
-#[test]
-fn write_only_volume_mesh_producer_stores_but_reads_back_nothing_through_the_facade() {
-    let producer = VolumeMeshProducerKernel::write_only(tet(1.0));
-
-    let minted = kernel_calls::store_volume_mesh(&producer, tet(2.0))
-        .expect("a write-only producer still stores");
-
-    let read_back = kernel_calls::volume_mesh(&producer, minted);
-    assert!(
-        matches!(read_back, Err(QueryError::QueryFailed(_))),
-        "a write-only producer reads nothing back; got {read_back:?}"
     );
 }

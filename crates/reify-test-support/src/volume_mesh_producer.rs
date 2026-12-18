@@ -135,7 +135,9 @@ impl reify_ir::VolumeMeshing for VolumeMeshProducerKernel {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use reify_ir::{VolumeConnectivity, kernel_calls};
+    use crate::kernel_capabilities::served_capabilities;
+    use reify_ir::{KernelCapability, VolumeConnectivity, kernel_calls};
+    use std::collections::BTreeSet;
 
     fn tet(apex_z: f32) -> VolumeMesh {
         VolumeMesh {
@@ -167,6 +169,26 @@ mod tests {
             Err(QueryError::InvalidHandle(handle)) => assert_eq!(handle, expected),
             other => panic!("expected InvalidHandle({expected:?}), got {other:?}"),
         }
+    }
+
+    /// The message of the `OperationFailed` that `result` must be.
+    fn operation_failed_message<T: std::fmt::Debug>(result: Result<T, GeometryError>) -> String {
+        match result {
+            Err(GeometryError::OperationFailed(msg)) => msg,
+            other => panic!("expected GeometryError::OperationFailed(_), got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn serves_exactly_volume_meshing_read_back_or_write_only() {
+        assert_eq!(
+            served_capabilities(&mut VolumeMeshProducerKernel::new(tet(1.0))),
+            BTreeSet::from([KernelCapability::VolumeMeshing])
+        );
+        assert_eq!(
+            served_capabilities(&mut VolumeMeshProducerKernel::write_only(tet(1.0))),
+            BTreeSet::from([KernelCapability::VolumeMeshing])
+        );
     }
 
     #[test]
@@ -221,6 +243,28 @@ mod tests {
         let minted = kernel_calls::store_volume_mesh(&kernel, tet(2.0))
             .expect("a write-only producer still stores");
 
-        assert!(kernel_calls::volume_mesh(&kernel, minted).is_err());
+        let read_back = kernel_calls::volume_mesh(&kernel, minted);
+        assert!(
+            matches!(read_back, Err(QueryError::QueryFailed(_))),
+            "a write-only producer reads nothing back; got {read_back:?}"
+        );
+    }
+
+    #[test]
+    fn attributed_meshing_answers_the_shared_unsupported_error() {
+        let kernel = VolumeMeshProducerKernel::new(tet(1.0));
+        let unsupported =
+            reify_ir::unsupported_attributed_volume_meshing::<VolumeMeshProducerKernel>();
+
+        assert_eq!(
+            operation_failed_message(kernel_calls::mesh_surface_to_volume_attributed(
+                &kernel,
+                &triangle(),
+                ElementOrderTag::P1,
+                &[(GeometryHandleId(1), [0.0, 0.0, 0.0])],
+                1e-6,
+            )),
+            operation_failed_message::<()>(Err(unsupported))
+        );
     }
 }
