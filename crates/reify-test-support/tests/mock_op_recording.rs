@@ -32,7 +32,7 @@ fn mock_geometry_kernel_incrementing_handles() {
     assert_eq!(h2.id, GeometryHandleId(2));
 }
 
-// step-7: failing tests for operation inspection helpers
+// --- operation inspection helpers ---
 #[test]
 fn mock_last_op_empty_returns_none() {
     let kernel = MockGeometryKernel::new();
@@ -120,7 +120,7 @@ fn mock_has_op_returns_true_when_match_exists() {
     assert!(!kernel.has_op(|op| matches!(op, GeometryOp::Box { .. })));
 }
 
-// step-9: tests exercising all transform ops
+// --- transform ops ---
 #[test]
 fn mock_execute_translate_records_op() {
     let mut kernel = MockGeometryKernel::new();
@@ -251,7 +251,7 @@ fn mock_execute_rotate_around_records_op() {
     }
 }
 
-// step-9 continued: tests exercising boolean ops
+// --- boolean ops ---
 #[test]
 fn mock_execute_union_records_op() {
     let mut kernel = MockGeometryKernel::new();
@@ -512,7 +512,7 @@ fn mock_difference_by_equal_or_face_sharing_tool_bbox_is_solid() {
     }
 }
 
-// step-11: tests exercising shape and manufacturing ops
+// --- shape and manufacturing ops ---
 #[test]
 fn mock_execute_extrude_records_op() {
     let mut kernel = MockGeometryKernel::new();
@@ -761,7 +761,7 @@ fn mock_execute_shell_records_op() {
     }
 }
 
-// step-13: tests exercising pattern and edge ops
+// --- pattern and edge ops ---
 #[test]
 fn mock_execute_linear_pattern_records_op() {
     let mut kernel = MockGeometryKernel::new();
@@ -1018,7 +1018,7 @@ fn mock_execute_chamfer_records_op() {
     }
 }
 
-// step-15: integration test — multi-op workflow with queries + inspection
+// --- multi-op workflow with queries + inspection ---
 #[test]
 fn mock_multi_op_workflow_with_queries_and_inspection() {
     let mut kernel = MockGeometryKernel::new();

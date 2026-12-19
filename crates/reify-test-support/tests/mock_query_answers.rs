@@ -4,7 +4,7 @@ use reify_ir::{GeometryHandleId, GeometryKernel, GeometryOp, GeometryQuery, Quer
 use reify_test_support::mocks::MockGeometryKernel;
 use reify_test_support::values::{meters, mm2, mm3, point3};
 
-// step-5: failing tests for per-query-type mock configuration
+// --- per-query-type configuration ---
 #[test]
 fn mock_with_volume_result_returns_for_volume_query() {
     let id = GeometryHandleId(1);
