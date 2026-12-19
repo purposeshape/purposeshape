@@ -4481,8 +4481,11 @@ fn compile_expr_guarded_with_expected_inner(
                     );
                     return CompiledExpr::literal(Value::Undef, Type::String);
                 }
-                if scope.meta_entries.contains_key(member.as_str()) {
-                    return CompiledExpr::meta_access(scope.entity_name.clone(), member.clone());
+                // A meta entry is a compile-time string, so the read lowers to
+                // that string. Every eval path (constraint checker, solvers,
+                // LSP, GUI) then evaluates it with no runtime meta capability.
+                if let Some(value) = scope.meta_entries.get(member.as_str()) {
+                    return CompiledExpr::literal(Value::String(value.clone()), Type::String);
                 } else {
                     diagnostics.push(
                         Diagnostic::error(format!("meta block has no key: {}", member))
