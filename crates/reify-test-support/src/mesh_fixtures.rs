@@ -39,7 +39,9 @@
 //! here, so `lib.rs` re-exports it by name, and `reify_test_support::mesh_aabb`
 //! is its canonical path outside this crate.
 
-use reify_ir::Mesh;
+use std::collections::BTreeMap;
+
+use reify_ir::{BoundaryTopology, EdgeKind, EdgePath, Mesh, TessellatedBody};
 
 // --- Shared tolerance -------------------------------------------------------
 
@@ -97,6 +99,50 @@ pub fn prismatic_box_mesh(lx: f32, ly: f32, lz: f32) -> Mesh {
         ],
         indices: include!("../../reify-ir/src/box_triangle_indices.rs").to_vec(),
         normals: None,
+    }
+}
+
+/// [`prismatic_box_mesh`] with the B-rep identity of its parts: this crate's
+/// stand-in for an OCCT `tessellate_with_topology` body, which only
+/// `reify-kernel-occt` can make. Built from `reify-ir` types alone, so the
+/// gmsh crate's tests can mesh a topological body with no OCCT behind them.
+///
+/// Ordinals:
+/// - faces in the index block's order, two consecutive triangles each:
+///   0 = -Z, 1 = +Z, 2 = -Y, 3 = +Y, 4 = -X, 5 = +X;
+/// - edges are the box's 12 corner-to-corner segments, each a regular 2-node
+///   path listing its two faces, ordered by their (lower, higher) corner
+///   pair and running from the lower corner;
+/// - vertex `v` is corner node `v`;
+/// - one solid, bounded by all six faces.
+pub fn tessellated_box_body(lx: f32, ly: f32, lz: f32) -> TessellatedBody {
+    let mesh = prismatic_box_mesh(lx, ly, lz);
+    let face_of_triangle: Vec<u32> = (0..12).map(|triangle| triangle / 2).collect();
+    let mut faces_of_segment: BTreeMap<(u32, u32), Vec<u32>> = BTreeMap::new();
+    for (corners, &face) in mesh.indices.chunks_exact(3).zip(&face_of_triangle) {
+        for k in 0..3 {
+            let (a, b) = (corners[k], corners[(k + 1) % 3]);
+            faces_of_segment
+                .entry((a.min(b), a.max(b)))
+                .or_default()
+                .push(face);
+        }
+    }
+    // Every segment is met twice: a face's diagonal twice by that face, a box
+    // edge once by each of its two faces.
+    let edges = faces_of_segment
+        .into_iter()
+        .filter(|(_, faces)| faces[0] != faces[1])
+        .map(|((a, b), faces)| EdgePath::new(vec![a, b], faces, EdgeKind::Regular))
+        .collect();
+    TessellatedBody {
+        mesh,
+        topology: BoundaryTopology {
+            face_of_triangle,
+            edges,
+            vertices: (0..8).collect(),
+            solids: vec![(0..6).collect()],
+        },
     }
 }
 
