@@ -2339,4 +2339,27 @@ mod tests {
             assert!(!STRUCTURAL_KINDS.contains(&kind.token()), "{kind:?}");
         }
     }
+
+    /// PTODO's one severity mapping: the four kinds that count toward the
+    /// `reify-audit` exit code are High, and every other kind is Medium
+    /// (PRD §8.4). Each lane's own tests pin what it emits end to end; this
+    /// pins the mapping they all read, over every kind, so a new kind cannot
+    /// fall through to a lane-local guess.
+    #[test]
+    fn severity_is_high_exactly_for_the_exit_counting_kinds() {
+        const EXIT_COUNTING: [PtodoKind; 4] = [
+            PtodoKind::Untracked,
+            PtodoKind::BareIgnore,
+            PtodoKind::Orphaned,
+            PtodoKind::GAllowOrphaned,
+        ];
+        for &kind in PtodoKind::ALL {
+            let expected = if EXIT_COUNTING.contains(&kind) {
+                Severity::High
+            } else {
+                Severity::Medium
+            };
+            assert_eq!(severity(kind), expected, "{kind:?}");
+        }
+    }
 }
