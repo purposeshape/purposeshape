@@ -12,10 +12,10 @@ use std::thread::LocalKey;
 
 use reify_eval_core::{
     Answer, BesideBody, Builder, ClaimFailure, Cx, Declaration, Event, Hash128, Input, InputKey,
-    Kind, KindId, Outcome, OutsideFailure, Path, Produced, Turn,
+    Kind, KindId, Outcome, OutsideFailure, Path, Produced, Ref, Step, Turn,
 };
 
-use crate::toy::{self, Contented};
+use crate::toy::{self, Contented, Members};
 
 thread_local! {
     /// How many times `ContentPanics::content` panicked on this thread.
@@ -26,6 +26,17 @@ thread_local! {
     static RERUN_RUNS: Counted<i64> = const { Counted::new(0) };
     /// How many times `NumberedRerun::content` panicked on this thread.
     static RERUN_CONTENT_PANICS: Counted<u64> = const { Counted::new(0) };
+    /// How many times `DeclaresPanics::declares` panicked on this thread.
+    static DECLARES_PANICS: Counted<u64> = const { Counted::new(0) };
+    /// Whether `SwitchedDeclares::declares` panics on this thread.
+    static SWITCHED_ON: Counted<bool> = const { Counted::new(false) };
+    /// How many times `SwitchedDeclares::declares` panicked on this
+    /// thread.
+    static SWITCHED_PANICS: Counted<u64> = const { Counted::new(0) };
+    /// How many times `LateDeclares::declares` was called on this thread.
+    static LATE_CALLS: Counted<u64> = const { Counted::new(0) };
+    /// How many times `LateDeclares::declares` panicked on this thread.
+    static LATE_PANICS: Counted<u64> = const { Counted::new(0) };
 }
 
 /// Counts a panic in `panics`, then raises it with `message`.
@@ -268,4 +279,263 @@ fn a_re_run_whose_value_s_content_panics_reports_the_claim_ended_outside() {
         other => panic!("expected the claim ended outside by content, got {other:?}"),
     }
     assert_eq!(core.turn(), Turn::Idle, "the next turn returns");
+}
+
+/// Members good, a cell over the constant 1, and bad, a cell over the
+/// constant 2.
+fn good_and_bad() -> Members {
+    toy::members([
+        ("good", toy::cell_over([toy::constant(1)])),
+        ("bad", toy::cell_over([toy::constant(2)])),
+    ])
+}
+
+/// Answers `good_and_bad`, reading nothing, and declares those members by
+/// its value, as a scope does; its `declares` panics at bad, breaking O17
+/// on purpose.
+struct DeclaresPanics;
+
+impl Kind for DeclaresPanics {
+    type Out = Members;
+    const ID: KindId = KindId("test.declares_panics");
+    const VERSION: u32 = 1;
+
+    async fn run(_: &Cx) -> Produced<Members> {
+        Produced::Deterministic(Outcome::of(good_and_bad()))
+    }
+
+    fn content(out: &Members) -> Option<Hash128> {
+        Some(out.content())
+    }
+
+    fn declares(out: &Members, step: &Step) -> Option<Declaration> {
+        if *step == Step::named("bad") {
+            counted_panic(&DECLARES_PANICS, "toy declares broke");
+        }
+        out.0.get(step).cloned()
+    }
+
+    fn steps(out: &Members) -> impl Iterator<Item = Step> {
+        out.0.keys().cloned()
+    }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
+    }
+}
+
+/// A panic in `declares` while the path below a stored result is worked
+/// out leaves that path pending, and whatever read it, while the result
+/// itself stays answered and stored; the function is called again whenever
+/// the path is worked out again (PROPOSED reading, #12076).
+#[test]
+fn a_declares_that_panics_at_a_step_leaves_the_path_below_pending_and_its_parent_answered() {
+    DECLARES_PANICS.with(|panics| panics.set(0));
+    let mut core = toy::with_scope()
+        .kind::<DeclaresPanics>()
+        .expect("distinct kinds")
+        .build();
+    let snapshot = core.snapshot(toy::root_scope(
+        "root",
+        toy::members([
+            ("p", Declaration::new(DeclaresPanics::ID)),
+            ("r", toy::cell_over([toy::sibling(&["p", "bad"])])),
+        ]),
+    ));
+    let (p, r) = (toy::member("p"), toy::member("r"));
+    let good = toy::below("root", &["p", "good"]);
+    let bad = toy::below("root", &["p", "bad"]);
+
+    let answers = toy::answers_to(&mut core, &snapshot, &[&p, &good, &bad, &r]);
+    assert_eq!(
+        toy::value_of::<Members>(answers[0].clone()),
+        good_and_bad(),
+        "p is final with its members"
+    );
+    assert_eq!(
+        answers[1].clone().downcast::<i64>(),
+        Answer::Final(Outcome::of(1)),
+        "p/good is final"
+    );
+    for answer in &answers[2..] {
+        let failure = toy::pending(answer.clone());
+        assert_function_panicked(failure, BesideBody::Declares, "toy declares broke");
+    }
+    assert_eq!(core.turn(), Turn::Idle, "the next turn returns");
+    assert_eq!(core.counters().body_runs(DeclaresPanics::ID), 1);
+    let first = panicked(&DECLARES_PANICS);
+    assert!(first >= 1, "declares met step bad");
+
+    let answer = toy::answer_alone(&mut core, &snapshot, &bad);
+    assert_function_panicked(
+        toy::pending(answer),
+        BesideBody::Declares,
+        "toy declares broke",
+    );
+    assert!(
+        panicked(&DECLARES_PANICS) > first,
+        "declares is called again when the path is worked out again"
+    );
+    assert_eq!(
+        core.counters().body_runs(DeclaresPanics::ID),
+        1,
+        "the stored parent stays, and is not run again"
+    );
+}
+
+/// The members a scope-like kind reads at binding "members", as its
+/// answer.
+async fn members_read(cx: &Cx) -> Produced<Members> {
+    Produced::Deterministic(cx.read::<Members>(&Ref::binding("members")).await)
+}
+
+/// Answers the members it reads at binding "members" and declares them by
+/// its value, as a scope does; its `declares` panics while `SWITCHED_ON`
+/// is set on this thread, breaking O15 and O17 on purpose.
+struct SwitchedDeclares;
+
+impl Kind for SwitchedDeclares {
+    type Out = Members;
+    const ID: KindId = KindId("test.switched_declares");
+    const VERSION: u32 = 1;
+
+    async fn run(cx: &Cx) -> Produced<Members> {
+        members_read(cx).await
+    }
+
+    fn content(out: &Members) -> Option<Hash128> {
+        Some(out.content())
+    }
+
+    fn declares(out: &Members, step: &Step) -> Option<Declaration> {
+        if SWITCHED_ON.with(Counted::get) {
+            counted_panic(&SWITCHED_PANICS, "toy declares broke once switched on");
+        }
+        out.0.get(step).cloned()
+    }
+
+    fn steps(out: &Members) -> impl Iterator<Item = Step> {
+        out.0.keys().cloned()
+    }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
+    }
+}
+
+/// Root scope "root" whose member p, of kind `declarer`, declares by its
+/// value the member c, a cell over the input u = 1.
+fn c_declared_by_p(declarer: KindId) -> Vec<(InputKey, Input)> {
+    let mut inputs = vec![
+        toy::named("u", 1_i64),
+        toy::named("p.members", toy::members([("c", toy::cell(&["u"]))])),
+    ];
+    inputs.extend(toy::root_scope(
+        "root",
+        toy::members([(
+            "p",
+            Declaration::new(declarer).bind("members", toy::input("p.members")),
+        )]),
+    ));
+    inputs
+}
+
+/// An inherited child whose re-check re-reads its own declaration, after
+/// its declarer's `declares` has started panicking, is answered again,
+/// meets the panic and is pending with it (PROPOSED reading, #12076).
+#[test]
+fn an_inherited_child_re_checked_after_its_declarer_s_declares_starts_panicking_is_pending() {
+    SWITCHED_ON.with(|on| on.set(false));
+    SWITCHED_PANICS.with(|panics| panics.set(0));
+    let mut core = toy::with_scope()
+        .kind::<SwitchedDeclares>()
+        .expect("distinct kinds")
+        .build();
+    let before = core.snapshot(c_declared_by_p(SwitchedDeclares::ID));
+    let c = toy::below("root", &["p", "c"]);
+    let (_live, answer) = toy::live_i64(&mut core, &before, &c);
+    assert_eq!(answer, Answer::Final(Outcome::of(1)));
+
+    SWITCHED_ON.with(|on| on.set(true));
+    let after = toy::edited(&before, [toy::named("u", 5_i64)]);
+    let answer = toy::answer_alone(&mut core, &after, &c);
+    assert_function_panicked(
+        toy::pending(answer),
+        BesideBody::Declares,
+        "toy declares broke once switched on",
+    );
+    assert_eq!(core.turn(), Turn::Idle, "the next turn returns");
+    assert!(
+        panicked(&SWITCHED_PANICS) >= 1,
+        "re-reading c's declaration met the panic"
+    );
+}
+
+/// Answers the members it reads at binding "members" and declares them by
+/// its value, as a scope does; its `declares` panics from its second call
+/// on this thread on, breaking O15 and O17 on purpose.
+struct LateDeclares;
+
+impl Kind for LateDeclares {
+    type Out = Members;
+    const ID: KindId = KindId("test.late_declares");
+    const VERSION: u32 = 1;
+
+    async fn run(cx: &Cx) -> Produced<Members> {
+        members_read(cx).await
+    }
+
+    fn content(out: &Members) -> Option<Hash128> {
+        Some(out.content())
+    }
+
+    fn declares(out: &Members, step: &Step) -> Option<Declaration> {
+        let calls = LATE_CALLS.with(|calls| {
+            calls.set(calls.get() + 1);
+            calls.get()
+        });
+        if calls >= 2 {
+            counted_panic(&LATE_PANICS, "toy declares broke on its second call");
+        }
+        out.0.get(step).cloned()
+    }
+
+    fn steps(out: &Members) -> impl Iterator<Item = Step> {
+        out.0.keys().cloned()
+    }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
+    }
+}
+
+/// The debug mode's re-derivation of a told answer meets a panic in its
+/// declarer's `declares`: it gives no verdict on that answer, and the
+/// answer told stands (PROPOSED reading, #12076).
+#[test]
+fn the_debug_mode_leaves_unchecked_an_answer_whose_declarer_s_declares_panics_when_re_derived() {
+    LATE_CALLS.with(|calls| calls.set(0));
+    LATE_PANICS.with(|panics| panics.set(0));
+    let mut core = toy::with_scope()
+        .kind::<LateDeclares>()
+        .expect("distinct kinds")
+        .debug_mode()
+        .build();
+    let snapshot = core.snapshot(c_declared_by_p(LateDeclares::ID));
+    let c = toy::below("root", &["p", "c"]);
+
+    let (request, events) = toy::evaluate_to_idle(&mut core, &snapshot, &[&c]);
+    assert_eq!(
+        toy::the_answer(&events, &request, &c).downcast::<i64>(),
+        Answer::Final(Outcome::of(1)),
+        "c is told final"
+    );
+    let disagreed = toy::disagreements(&events);
+    assert!(disagreed.is_empty(), "{disagreed:?}");
+    assert_eq!(core.turn(), Turn::Idle, "the next turn returns");
+    assert_eq!(
+        panicked(&LATE_PANICS),
+        1,
+        "the re-derivation's call of declares panicked"
+    );
 }
