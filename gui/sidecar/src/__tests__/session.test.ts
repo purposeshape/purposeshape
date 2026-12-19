@@ -487,25 +487,22 @@ describe('SidecarSession', () => {
     // The claude CLI prints a tool's result as a tool_result block inside a `user` event,
     // never inside an `assistant` one. The fixture's raw lines are fed to the session verbatim.
     const lines = await readClaudeStreamFixture(MCP_TOOL_ROUND_TRIP);
-    const { toolUse, toolResultContent, finalText } = toolRoundTripRecords(lines);
-    expect(toolUse.name.slice(0, REIFY_DEBUG_TOOL_PREFIX.length)).toBe(REIFY_DEBUG_TOOL_PREFIX);
-    const toolName = toolUse.name.slice(REIFY_DEBUG_TOOL_PREFIX.length);
+    const { reifyDebug, finalText } = toolRoundTripRecords(lines);
+    const toolName = reifyDebug.toolUse.name.slice(REIFY_DEBUG_TOOL_PREFIX.length);
     vi.mocked(spawn).mockImplementation((() => createMockProcess(lines)) as any);
 
     await session.init();
     outputs.length = 0;
 
-    await session.handleMessage({ type: 'send_message', id: 'msg-tr', text: 'Set height_scale to 2.0' });
+    await session.handleMessage({ type: 'send_message', id: 'msg-tr', text: 'What is height_scale?' });
 
-    const toolCalls = outputs.filter((o) => o.type === 'tool_call');
-    const toolResults = outputs.filter((o) => o.type === 'tool_result');
-    expect(toolCalls).toHaveLength(1);
-    expect(toolResults).toHaveLength(1);
-    const toolResult = toolResults[0] as any;
+    const reifyDebugOutputs = outputs.filter((o) => (o as any).tool_server === 'reify-debug');
+    expect(reifyDebugOutputs.map((o) => o.type)).toEqual(['tool_call', 'tool_result']);
+    const [toolCall, toolResult] = reifyDebugOutputs as any[];
+    expect(toolCall.tool_use_id).toBe(reifyDebug.toolUse.id);
     expect(toolResult.id).toBe('msg-tr');
-    expect(toolResult.tool_name).toBe((toolCalls[0] as any).tool_name);
-    expect(toolResult.result).toBe(toolResultContent);
-    for (const output of [toolCalls[0], toolResult]) {
+    expect(toolResult.result).toEqual(reifyDebug.resultContent);
+    for (const output of [toolCall, toolResult]) {
       expect(output).toMatchObject({ tool_name: toolName, tool_server: 'reify-debug' });
     }
 

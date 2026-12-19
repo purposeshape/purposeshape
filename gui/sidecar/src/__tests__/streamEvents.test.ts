@@ -158,17 +158,22 @@ describe('mapStreamEvent: tool blocks', () => {
 });
 
 describe('mapStreamEvent: the CLI-shaped tool round trip', () => {
-  it('maps the tool_use and the tool_result its user event carries, then the final text', async () => {
+  it('maps each tool_use and the tool_result its user event carries, then the final text', async () => {
     const lines = await readClaudeStreamFixture(MCP_TOOL_ROUND_TRIP);
-    const { toolUse, toolResultContent, finalText } = toolRoundTripRecords(lines);
-    expect(toolUse.name.slice(0, REIFY_DEBUG_TOOL_PREFIX.length)).toBe(REIFY_DEBUG_TOOL_PREFIX);
-    const tool = { tool_name: toolUse.name.slice(REIFY_DEBUG_TOOL_PREFIX.length), tool_server: 'reify-debug' };
+    const { roundTrips, reifyDebug, finalText } = toolRoundTripRecords(lines);
+    const identity = (name: string) =>
+      name.startsWith(REIFY_DEBUG_TOOL_PREFIX)
+        ? { tool_name: name.slice(REIFY_DEBUG_TOOL_PREFIX.length), tool_server: 'reify-debug' }
+        : { tool_name: name };
+    expect(roundTrips.at(-1)).toBe(reifyDebug);
 
     const { outputs } = fold(lines.map((line) => JSON.parse(line)));
 
     expect(outputs).toEqual([
-      { type: 'tool_call', id: 'inv-1', tool_use_id: toolUse.id, ...tool, tool_input: toolUse.input },
-      { type: 'tool_result', id: 'inv-1', ...tool, result: toolResultContent },
+      ...roundTrips.flatMap(({ toolUse, resultContent }) => [
+        { type: 'tool_call', id: 'inv-1', tool_use_id: toolUse.id, ...identity(toolUse.name), tool_input: toolUse.input },
+        { type: 'tool_result', id: 'inv-1', ...identity(toolUse.name), result: resultContent },
+      ]),
       textDelta(finalText),
     ]);
   });
