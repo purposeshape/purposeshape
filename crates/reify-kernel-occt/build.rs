@@ -16,7 +16,7 @@ fn main() {
         lib_dir,
     } = reify_build_utils::require(NativeDep::Occt);
 
-    // Emit the generated C++ header so occt_wrapper.cpp can include it.
+    // Emit the generated C++ header so occt_wrapper_internal.h can include it.
     println!("cargo:rerun-if-changed=src/floor_constants.rs");
     let out_dir = PathBuf::from(env::var("OUT_DIR").unwrap());
     // One row per C++ floor; the C++ symbol is the Rust identifier itself.
@@ -47,6 +47,7 @@ fn main() {
     println!("cargo:rerun-if-changed=cpp/occt_wrapper.h");
     println!("cargo:rerun-if-changed=cpp/occt_wrapper.cpp");
     println!("cargo:rerun-if-changed=cpp/occt_common.h");
+    println!("cargo:rerun-if-changed=cpp/occt_wrapper_internal.h");
     println!("cargo:rerun-if-changed=cpp/step_io.cpp");
     println!("cargo:rerun-if-changed=cpp/occt_fixtures.h");
     println!("cargo:rerun-if-changed=cpp/occt_fixtures.cpp");
