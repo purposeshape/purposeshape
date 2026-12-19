@@ -527,12 +527,9 @@ pub fn resolve_against_face_normals(
 
 // ── Per-leaf classification for the fail-closed gate (task #4812, #12409) ─────
 
-/// Map a selector's leaves to the [`reify_ir::QueryCapability`] the fail-closed
-/// gate needs (task #4812, P0β; per-leaf fold since #12409).
+/// Map one leaf query to the [`reify_ir::QueryCapability`] the fail-closed gate
+/// needs (task #4812, P0β).
 ///
-/// Visits EVERY leaf (all `Union`/`Intersect` children, and both operands of a
-/// `Difference`) and returns the most restrictive class, so a compound selector
-/// is refused when any leaf cannot resolve on the target repr. Per leaf:
 /// - `Named(_)` → `None` (un-gated; PRD §7 forbids P0β from touching task 3523's substrate).
 /// - `ByRole(_)`, `CreatedByFeature(_)`, `SplitByFeature(_)` → `Some(BRepOnly)`
 ///   (construction-history-dependent; fails closed on Mesh until task 4262 writes the
@@ -540,96 +537,89 @@ pub fn resolve_against_face_normals(
 /// - All geometric-predicate/bulk variants → `Some(BRepAndMesh)` (resolves on BRep and Mesh,
 ///   fails closed on Sdf/Voxel/VolumeMesh).
 ///
-/// Restrictiveness order: `BRepOnly` > `BRepAndMesh` > `None`; the result is `None`
-/// only when every leaf is `Named`.
-///
-/// The per-leaf match is EXHAUSTIVE (no `_` wildcard) so a future `LeafQuery` variant is a
+/// The match is EXHAUSTIVE (no `_` wildcard) so a future `LeafQuery` variant is a
 /// compile error.
-pub(crate) fn region_query_capability(
-    sv: &reify_ir::value::SelectorValue,
-) -> Option<reify_ir::QueryCapability> {
-    use reify_ir::value::{LeafQuery, SelectorNode};
+fn region_query_capability(query: &LeafQuery) -> Option<reify_ir::QueryCapability> {
     use reify_ir::QueryCapability;
 
-    fn leaf_capability(query: &LeafQuery) -> Option<QueryCapability> {
-        match query {
-            LeafQuery::Named(_) => None,
-            LeafQuery::ByRole(_) => Some(QueryCapability::BRepOnly),
-            // Task 4831 (P3β / PRD §3 D3 sub-case a): provenance leaves are
-            // construction-history-dependent, same as ByRole — fail closed on
-            // non-BRep reprs (Mesh/Sdf/Voxel/VolumeMesh).
-            LeafQuery::CreatedByFeature(_) | LeafQuery::SplitByFeature(_) => {
-                Some(QueryCapability::BRepOnly)
-            }
-            LeafQuery::All
-            | LeafQuery::ByNormal { .. }
-            | LeafQuery::ByArea { .. }
-            | LeafQuery::ByLength { .. }
-            | LeafQuery::ByHeight { .. }
-            | LeafQuery::ByParallel { .. }
-            | LeafQuery::BoundaryOfFacesByNormal { .. }
-            | LeafQuery::ByConvexity { .. }
-            | LeafQuery::ByPerpendicular { .. }
-            | LeafQuery::BySurfaceKind(_)
-            | LeafQuery::ByCurveKind(_)
-            | LeafQuery::ByExtremalBbox { .. }
-            | LeafQuery::ByExtremalCentroid { .. } => Some(QueryCapability::BRepAndMesh),
+    match query {
+        LeafQuery::Named(_) => None,
+        LeafQuery::ByRole(_) => Some(QueryCapability::BRepOnly),
+        // Task 4831 (P3β / PRD §3 D3 sub-case a): provenance leaves are
+        // construction-history-dependent, same as ByRole — fail closed on
+        // non-BRep reprs (Mesh/Sdf/Voxel/VolumeMesh).
+        LeafQuery::CreatedByFeature(_) | LeafQuery::SplitByFeature(_) => {
+            Some(QueryCapability::BRepOnly)
         }
+        LeafQuery::All
+        | LeafQuery::ByNormal { .. }
+        | LeafQuery::ByArea { .. }
+        | LeafQuery::ByLength { .. }
+        | LeafQuery::ByHeight { .. }
+        | LeafQuery::ByParallel { .. }
+        | LeafQuery::BoundaryOfFacesByNormal { .. }
+        | LeafQuery::ByConvexity { .. }
+        | LeafQuery::ByPerpendicular { .. }
+        | LeafQuery::BySurfaceKind(_)
+        | LeafQuery::ByCurveKind(_)
+        | LeafQuery::ByExtremalBbox { .. }
+        | LeafQuery::ByExtremalCentroid { .. } => Some(QueryCapability::BRepAndMesh),
     }
-
-    /// Restrictiveness rank: higher = more restrictive. Only the classes
-    /// `leaf_capability` can produce are ranked.
-    fn rank(cap: Option<QueryCapability>) -> u8 {
-        match cap {
-            None => 0,
-            Some(QueryCapability::BRepAndMesh) => 1,
-            Some(_) => 2,
-        }
-    }
-
-    fn fold(node: &SelectorNode) -> Option<QueryCapability> {
-        let merge = |acc: Option<QueryCapability>, next: Option<QueryCapability>| {
-            if rank(next) > rank(acc) { next } else { acc }
-        };
-        match node {
-            SelectorNode::Leaf { query, .. } => leaf_capability(query),
-            SelectorNode::Union(children) | SelectorNode::Intersect(children) => children
-                .iter()
-                .fold(None, |acc, c| merge(acc, fold(&c.node))),
-            SelectorNode::Difference(a, b) => merge(fold(&a.node), fold(&b.node)),
-        }
-    }
-
-    fold(&sv.node)
 }
 
-/// Derive a representative `.ri`-style helper name from a selector's first
-/// leaf for use in gate diagnostic messages (task #4812, P0β).
+/// One gated leaf of a selector: everything the fail-closed repr gate needs,
+/// taken from that ONE leaf so the capability class, the diagnostic name and
+/// the target whose repr is checked can never disagree (#12409).
+pub(crate) struct GatedLeaf<'a> {
+    /// The capability the leaf needs from its target's repr.
+    pub(crate) capability: reify_ir::QueryCapability,
+    /// A representative `.ri`-style helper name for the gate diagnostic.
+    pub(crate) display_name: String,
+    /// The body the leaf queries; its realized repr is what the gate checks.
+    pub(crate) target: &'a GeometryHandleRef,
+}
+
+/// Every gated leaf of `sv` in left-most order (all `Union`/`Intersect`
+/// children; a `Difference`'s `a` before its `b`), one [`GatedLeaf`] per leaf
+/// whose capability class is `Some`. `Named` leaves are un-gated and omitted.
+///
+/// Replaces the first-leaf classification that let `union(faces_by_normal(b),
+/// mid_surface(b))` pass the Mesh gate (#12409).
+pub(crate) fn region_gated_leaves(sv: &SelectorValue) -> Vec<GatedLeaf<'_>> {
+    fn walk<'a>(kind: SelectorKind, node: &'a SelectorNode, out: &mut Vec<GatedLeaf<'a>>) {
+        match node {
+            SelectorNode::Leaf { target, query } => {
+                if let Some(capability) = region_query_capability(query) {
+                    out.push(GatedLeaf {
+                        capability,
+                        display_name: leaf_display_name(kind, query),
+                        target,
+                    });
+                }
+            }
+            SelectorNode::Union(children) | SelectorNode::Intersect(children) => {
+                for c in children {
+                    walk(c.kind, &c.node, out);
+                }
+            }
+            SelectorNode::Difference(a, b) => {
+                walk(a.kind, &a.node, out);
+                walk(b.kind, &b.node, out);
+            }
+        }
+    }
+
+    let mut out = Vec::new();
+    walk(sv.kind, &sv.node, &mut out);
+    out
+}
+
+/// A representative `.ri`-style helper name for one leaf, for gate diagnostic
+/// messages (task #4812, P0β).
 ///
 /// The name is human-readable but not prose-tested — the gate tests assert on
 /// `DiagnosticCode::QueryNotSupportedOnRepr`, not the message text.
-pub(crate) fn region_selector_display_name(sv: &reify_ir::value::SelectorValue) -> String {
-    use reify_core::ty::SelectorKind;
-    use reify_ir::value::{LeafQuery, SelectorNode};
-
-    fn first_leaf_with_kind(
-        kind: SelectorKind,
-        node: &SelectorNode,
-    ) -> Option<(SelectorKind, &LeafQuery)> {
-        match node {
-            SelectorNode::Leaf { query, .. } => Some((kind, query)),
-            SelectorNode::Union(children) | SelectorNode::Intersect(children) => children
-                .first()
-                .and_then(|c| first_leaf_with_kind(c.kind, &c.node)),
-            SelectorNode::Difference(a, _) => first_leaf_with_kind(a.kind, &a.node),
-        }
-    }
-
-    let (kind, query) = match first_leaf_with_kind(sv.kind, &sv.node) {
-        Some(pair) => pair,
-        None => return "selector".to_string(),
-    };
-
+fn leaf_display_name(kind: SelectorKind, query: &LeafQuery) -> String {
     let kind_str = match kind {
         SelectorKind::Face => "faces",
         SelectorKind::Edge => "edges",

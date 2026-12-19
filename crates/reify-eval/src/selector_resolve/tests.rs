@@ -1123,19 +1123,36 @@ fn resolve_intersect_empty_when_disjoint() {
     assert!(got.is_empty(), "disjoint intersection resolves to []");
 }
 
-// ── region_query_capability / region_selector_display_name (task #4812) ──
+// ── region_gated_leaves: per-leaf gate classification (tasks #4812, #12409) ──
 //
-// `region_query_capability(sv) -> Option<QueryCapability>` maps a selector's
-// first leaf's intent to the capability the gate needs.  The match is
+// `region_gated_leaves(sv)` yields, for every non-Named leaf in left-most order,
+// the capability the fail-closed gate needs, the `.ri` helper name for the
+// diagnostic, and the leaf's own target. The per-leaf capability match is
 // EXHAUSTIVE — every LeafQuery variant must be covered, so a future variant
-// addition is a compile error here.
+// addition is a compile error in the source.
 //
 // Classification:
-//   - geometric-predicate/bulk leaves + All → Some(BRepAndMesh)
-//   - ByRole(_)                             → Some(BRepOnly)
-//   - Named(_)                              → None (un-gated, PRD §7)
+//   - geometric-predicate/bulk leaves + All → BRepAndMesh
+//   - ByRole / CreatedByFeature / SplitByFeature → BRepOnly
+//   - Named(_)                              → not gated (omitted, PRD §7)
 //
-// RED: `region_query_capability` does not yet exist; tests compile-fail.
+// A compound selector is gated leaf by leaf, never by its first leaf alone.
+
+/// The gated capabilities of `sv`, one per gated leaf in left-most order.
+fn gated_capabilities(sv: &SelectorValue) -> Vec<reify_ir::QueryCapability> {
+    super::region_gated_leaves(sv)
+        .into_iter()
+        .map(|l| l.capability)
+        .collect()
+}
+
+/// The gate diagnostic names of `sv`, one per gated leaf in left-most order.
+fn gated_names(sv: &SelectorValue) -> Vec<String> {
+    super::region_gated_leaves(sv)
+        .into_iter()
+        .map(|l| l.display_name)
+        .collect()
+}
 
 /// Helper: a SelectorValue leaf with a synthetic body handle.
 fn body_sv(kind: SelectorKind, query: LeafQuery) -> SelectorValue {
@@ -1143,243 +1160,242 @@ fn body_sv(kind: SelectorKind, query: LeafQuery) -> SelectorValue {
 }
 
 #[test]
-fn region_query_capability_all_face_is_brep_and_mesh() {
+fn gated_leaf_capability_all_face_is_brep_and_mesh() {
     use reify_ir::QueryCapability;
     let sv = body_sv(SelectorKind::Face, LeafQuery::All);
     assert_eq!(
-        super::region_query_capability(&sv),
-        Some(QueryCapability::BRepAndMesh),
+        gated_capabilities(&sv),
+        [QueryCapability::BRepAndMesh],
         "All-leaf selectors should be BRepAndMesh (resolves on BRep and Mesh)"
     );
 }
 
 #[test]
-fn region_query_capability_all_edge_is_brep_and_mesh() {
+fn gated_leaf_capability_all_edge_is_brep_and_mesh() {
     use reify_ir::QueryCapability;
     let sv = body_sv(SelectorKind::Edge, LeafQuery::All);
     assert_eq!(
-        super::region_query_capability(&sv),
-        Some(QueryCapability::BRepAndMesh)
+        gated_capabilities(&sv),
+        [QueryCapability::BRepAndMesh]
     );
 }
 
 #[test]
-fn region_query_capability_all_vertex_is_brep_and_mesh() {
+fn gated_leaf_capability_all_vertex_is_brep_and_mesh() {
     use reify_ir::QueryCapability;
     let sv = body_sv(SelectorKind::Vertex, LeafQuery::All);
     assert_eq!(
-        super::region_query_capability(&sv),
-        Some(QueryCapability::BRepAndMesh)
+        gated_capabilities(&sv),
+        [QueryCapability::BRepAndMesh]
     );
 }
 
 #[test]
-fn region_query_capability_all_body_is_brep_and_mesh() {
+fn gated_leaf_capability_all_body_is_brep_and_mesh() {
     use reify_ir::QueryCapability;
     let sv = body_sv(SelectorKind::Body, LeafQuery::All);
     assert_eq!(
-        super::region_query_capability(&sv),
-        Some(QueryCapability::BRepAndMesh)
+        gated_capabilities(&sv),
+        [QueryCapability::BRepAndMesh]
     );
 }
 
 #[test]
-fn region_query_capability_by_normal_is_brep_and_mesh() {
+fn gated_leaf_capability_by_normal_is_brep_and_mesh() {
     use reify_ir::QueryCapability;
     let sv = body_sv(
         SelectorKind::Face,
         LeafQuery::ByNormal { dir: [0.0, 0.0, 1.0], tol_rad: 0.01 },
     );
     assert_eq!(
-        super::region_query_capability(&sv),
-        Some(QueryCapability::BRepAndMesh)
+        gated_capabilities(&sv),
+        [QueryCapability::BRepAndMesh]
     );
 }
 
 #[test]
-fn region_query_capability_by_area_is_brep_and_mesh() {
+fn gated_leaf_capability_by_area_is_brep_and_mesh() {
     use reify_ir::QueryCapability;
     let sv = body_sv(SelectorKind::Face, LeafQuery::ByArea { min_m2: 0.0, max_m2: 1.0 });
     assert_eq!(
-        super::region_query_capability(&sv),
-        Some(QueryCapability::BRepAndMesh)
+        gated_capabilities(&sv),
+        [QueryCapability::BRepAndMesh]
     );
 }
 
 #[test]
-fn region_query_capability_by_length_is_brep_and_mesh() {
+fn gated_leaf_capability_by_length_is_brep_and_mesh() {
     use reify_ir::QueryCapability;
     let sv = body_sv(SelectorKind::Edge, LeafQuery::ByLength { min_m: 0.0, max_m: 1.0 });
     assert_eq!(
-        super::region_query_capability(&sv),
-        Some(QueryCapability::BRepAndMesh)
+        gated_capabilities(&sv),
+        [QueryCapability::BRepAndMesh]
     );
 }
 
 #[test]
-fn region_query_capability_by_height_is_brep_and_mesh() {
+fn gated_leaf_capability_by_height_is_brep_and_mesh() {
     use reify_ir::QueryCapability;
     let sv = body_sv(SelectorKind::Edge, LeafQuery::ByHeight { z_m: 0.0, tol_m: 0.001 });
     assert_eq!(
-        super::region_query_capability(&sv),
-        Some(QueryCapability::BRepAndMesh)
+        gated_capabilities(&sv),
+        [QueryCapability::BRepAndMesh]
     );
 }
 
 #[test]
-fn region_query_capability_by_parallel_is_brep_and_mesh() {
+fn gated_leaf_capability_by_parallel_is_brep_and_mesh() {
     use reify_ir::QueryCapability;
     let sv = body_sv(
         SelectorKind::Edge,
         LeafQuery::ByParallel { axis: [1.0, 0.0, 0.0], tol_rad: 0.01 },
     );
     assert_eq!(
-        super::region_query_capability(&sv),
-        Some(QueryCapability::BRepAndMesh)
+        gated_capabilities(&sv),
+        [QueryCapability::BRepAndMesh]
     );
 }
 
 #[test]
-fn region_query_capability_by_perpendicular_is_brep_and_mesh() {
+fn gated_leaf_capability_by_perpendicular_is_brep_and_mesh() {
     use reify_ir::QueryCapability;
     let sv = body_sv(
         SelectorKind::Face,
         LeafQuery::ByPerpendicular { axis: [0.0, 1.0, 0.0], tol_rad: 0.01 },
     );
     assert_eq!(
-        super::region_query_capability(&sv),
-        Some(QueryCapability::BRepAndMesh)
+        gated_capabilities(&sv),
+        [QueryCapability::BRepAndMesh]
     );
 }
 
 #[test]
-fn region_query_capability_by_surface_kind_is_brep_and_mesh() {
+fn gated_leaf_capability_by_surface_kind_is_brep_and_mesh() {
     use reify_ir::{FaceSurfaceKind, QueryCapability};
     let sv = body_sv(SelectorKind::Face, LeafQuery::BySurfaceKind(FaceSurfaceKind::Plane));
     assert_eq!(
-        super::region_query_capability(&sv),
-        Some(QueryCapability::BRepAndMesh)
+        gated_capabilities(&sv),
+        [QueryCapability::BRepAndMesh]
     );
 }
 
 #[test]
-fn region_query_capability_by_curve_kind_is_brep_and_mesh() {
+fn gated_leaf_capability_by_curve_kind_is_brep_and_mesh() {
     use reify_ir::{EdgeCurveKind, QueryCapability};
     let sv = body_sv(SelectorKind::Edge, LeafQuery::ByCurveKind(EdgeCurveKind::Line));
     assert_eq!(
-        super::region_query_capability(&sv),
-        Some(QueryCapability::BRepAndMesh)
+        gated_capabilities(&sv),
+        [QueryCapability::BRepAndMesh]
     );
 }
 
 #[test]
-fn region_query_capability_by_extremal_bbox_is_brep_and_mesh() {
+fn gated_leaf_capability_by_extremal_bbox_is_brep_and_mesh() {
     use reify_ir::QueryCapability;
     let sv = body_sv(
         SelectorKind::Face,
         LeafQuery::ByExtremalBbox { axis_index: 2, max: true, tol_m: 0.001 },
     );
     assert_eq!(
-        super::region_query_capability(&sv),
-        Some(QueryCapability::BRepAndMesh)
+        gated_capabilities(&sv),
+        [QueryCapability::BRepAndMesh]
     );
 }
 
 #[test]
-fn region_query_capability_by_extremal_centroid_is_brep_and_mesh() {
+fn gated_leaf_capability_by_extremal_centroid_is_brep_and_mesh() {
     use reify_ir::QueryCapability;
     let sv = body_sv(
         SelectorKind::Face,
         LeafQuery::ByExtremalCentroid { axis_index: 1, max: false, tol_m: 0.001 },
     );
     assert_eq!(
-        super::region_query_capability(&sv),
-        Some(QueryCapability::BRepAndMesh)
+        gated_capabilities(&sv),
+        [QueryCapability::BRepAndMesh]
     );
 }
 
 #[test]
-fn region_query_capability_by_role_is_brep_only() {
+fn gated_leaf_capability_by_role_is_brep_only() {
     use reify_ir::{QueryCapability, Role};
     let sv = body_sv(SelectorKind::Face, LeafQuery::ByRole(Role::MidSurfaceFace));
     assert_eq!(
-        super::region_query_capability(&sv),
-        Some(QueryCapability::BRepOnly),
+        gated_capabilities(&sv),
+        [QueryCapability::BRepOnly],
         "ByRole is history-dependent; resolves on BRep only (task 4262 / PRD §5)"
     );
 }
 
 // task 4831 (P3β): D3 fail-closed sub-case (a) — non-BRep reprs gated off.
 #[test]
-fn region_query_capability_created_by_feature_is_brep_only() {
+fn gated_leaf_capability_created_by_feature_is_brep_only() {
     use reify_ir::QueryCapability;
     let fid = FeatureId::realization("f1", 0);
     let sv = body_sv(SelectorKind::Face, LeafQuery::CreatedByFeature(fid));
     assert_eq!(
-        super::region_query_capability(&sv),
-        Some(QueryCapability::BRepOnly),
+        gated_capabilities(&sv),
+        [QueryCapability::BRepOnly],
         "CreatedByFeature is history-dependent; resolves on BRep only (PRD §3 D3)"
     );
 }
 
 #[test]
-fn region_query_capability_split_by_feature_is_brep_only() {
+fn gated_leaf_capability_split_by_feature_is_brep_only() {
     use reify_ir::QueryCapability;
     let fid = FeatureId::realization("f1", 0);
     let sv = body_sv(SelectorKind::Face, LeafQuery::SplitByFeature(fid));
     assert_eq!(
-        super::region_query_capability(&sv),
-        Some(QueryCapability::BRepOnly),
+        gated_capabilities(&sv),
+        [QueryCapability::BRepOnly],
         "SplitByFeature is history-dependent; resolves on BRep only (PRD §3 D3)"
     );
 }
 
 #[test]
-fn region_selector_display_name_names_the_edge_class_sugar_the_user_wrote() {
+fn gated_leaf_name_names_the_edge_class_sugar_the_user_wrote() {
     let boundary = |dir| {
         let sv = body_sv(
             SelectorKind::Edge,
             LeafQuery::BoundaryOfFacesByNormal { dir, tol_rad: 0.01 },
         );
-        super::region_selector_display_name(&sv)
+        gated_names(&sv)
     };
-    assert_eq!(boundary([0.0, 0.0, 1.0]), "top_edges");
-    assert_eq!(boundary([0.0, 0.0, -1.0]), "bottom_edges");
-    assert_eq!(boundary([1.0, 0.0, 0.0]), "edges_bounding_faces_by_normal");
+    assert_eq!(boundary([0.0, 0.0, 1.0]), ["top_edges"]);
+    assert_eq!(boundary([0.0, 0.0, -1.0]), ["bottom_edges"]);
+    assert_eq!(boundary([1.0, 0.0, 0.0]), ["edges_bounding_faces_by_normal"]);
 }
 
 #[test]
-fn region_selector_display_name_created_by_feature_contains_name() {
+fn gated_leaf_name_created_by_feature_contains_name() {
     let fid = FeatureId::realization("f1", 0);
     let sv = body_sv(SelectorKind::Face, LeafQuery::CreatedByFeature(fid));
-    assert!(super::region_selector_display_name(&sv).contains("created_by_feature"));
+    assert!(gated_names(&sv)[0].contains("created_by_feature"));
 }
 
 #[test]
-fn region_selector_display_name_split_by_feature_contains_name() {
+fn gated_leaf_name_split_by_feature_contains_name() {
     let fid = FeatureId::realization("f1", 0);
     let sv = body_sv(SelectorKind::Face, LeafQuery::SplitByFeature(fid));
-    assert!(super::region_selector_display_name(&sv).contains("split_by_feature"));
+    assert!(gated_names(&sv)[0].contains("split_by_feature"));
 }
 
 #[test]
-fn region_query_capability_named_is_none_ungated() {
-    // Named → None (un-gated): PRD §7 forbids P0 from touching the Named
-    // substrate (task 3523 / P2 owns it); its existing TopologyTagStale+empty
-    // path is preserved.
+fn gated_leaves_omit_a_named_leaf_ungated() {
+    // Named → un-gated: PRD §7 forbids P0 from touching the Named substrate
+    // (task 3523 / P2 owns it); its existing TopologyTagStale+empty path is
+    // preserved.
     let sv = body_sv(SelectorKind::Face, LeafQuery::Named("top".into()));
-    assert_eq!(
-        super::region_query_capability(&sv),
-        None,
-        "Named leaf must return None (un-gated, PRD §7)"
+    assert!(
+        super::region_gated_leaves(&sv).is_empty(),
+        "Named leaf must not be gated (PRD §7)"
     );
 }
 
 #[test]
-fn region_query_capability_composite_union_takes_most_restrictive_leaf() {
+fn gated_leaves_of_a_mixed_union_list_each_leaf_own_capability() {
     // Regression (#12409, finding fk-7d3117ccf8a7): a Union whose FIRST leaf is
-    // BRepAndMesh but whose later leaf is BRepOnly (ByRole) must classify as
-    // BRepOnly so the gate refuses it on a Mesh repr.
+    // BRepAndMesh but whose later leaf is BRepOnly (ByRole) yields BOTH leaves,
+    // so the gate can refuse the BRepOnly one on a Mesh repr.
     use reify_ir::QueryCapability;
     let first = body_sv(
         SelectorKind::Face,
@@ -1388,14 +1404,29 @@ fn region_query_capability_composite_union_takes_most_restrictive_leaf() {
     let second = body_sv(SelectorKind::Face, LeafQuery::ByRole(reify_ir::Role::MidSurfaceFace));
     let sv = SelectorValue::union(vec![first, second]).expect("union");
     assert_eq!(
-        super::region_query_capability(&sv),
-        Some(QueryCapability::BRepOnly),
-        "composite Union must classify by the most restrictive leaf"
+        gated_capabilities(&sv),
+        [QueryCapability::BRepAndMesh, QueryCapability::BRepOnly]
     );
 }
 
 #[test]
-fn region_query_capability_composite_all_brep_and_mesh_leaves_stays_brep_and_mesh() {
+fn gated_leaf_names_of_a_mixed_union_name_each_leaf_not_the_first() {
+    // review:12409:5aff098c1e33: the name must come from the leaf that is gated,
+    // so the BRepOnly leaf is named by its own helper, not `faces_by_normal`.
+    let first = body_sv(
+        SelectorKind::Face,
+        LeafQuery::ByNormal { dir: [0.0, 0.0, 1.0], tol_rad: 0.01 },
+    );
+    let second = body_sv(SelectorKind::Face, LeafQuery::ByRole(reify_ir::Role::MidSurfaceFace));
+    let sv = SelectorValue::union(vec![first, second]).expect("union");
+    assert_eq!(
+        gated_names(&sv),
+        ["faces_by_normal", "faces_by_role(MidSurfaceFace)"]
+    );
+}
+
+#[test]
+fn gated_leaves_of_an_all_brep_and_mesh_union_are_all_brep_and_mesh() {
     use reify_ir::QueryCapability;
     let first = body_sv(
         SelectorKind::Face,
@@ -1404,32 +1435,29 @@ fn region_query_capability_composite_all_brep_and_mesh_leaves_stays_brep_and_mes
     let second = body_sv(SelectorKind::Face, LeafQuery::All);
     let sv = SelectorValue::union(vec![first, second]).expect("union");
     assert_eq!(
-        super::region_query_capability(&sv),
-        Some(QueryCapability::BRepAndMesh),
+        gated_capabilities(&sv),
+        [QueryCapability::BRepAndMesh, QueryCapability::BRepAndMesh]
     );
 }
 
 #[test]
-fn region_query_capability_named_first_then_geometric_is_gated() {
-    // A Named first leaf no longer hides a later gated leaf.
+fn gated_leaves_skip_a_named_first_leaf_but_keep_a_later_geometric_one() {
+    // A Named first leaf does not hide a later gated leaf.
     use reify_ir::QueryCapability;
     let first = body_sv(SelectorKind::Face, LeafQuery::Named("top".into()));
     let second = body_sv(SelectorKind::Face, LeafQuery::All);
     let sv = SelectorValue::union(vec![first, second]).expect("union");
-    assert_eq!(
-        super::region_query_capability(&sv),
-        Some(QueryCapability::BRepAndMesh),
-    );
+    assert_eq!(gated_capabilities(&sv), [QueryCapability::BRepAndMesh]);
 }
 
 #[test]
-fn region_query_capability_difference_subtrahend_leaf_is_considered() {
+fn gated_leaves_of_a_difference_list_the_minuend_then_the_subtrahend() {
     use reify_ir::QueryCapability;
     let a = body_sv(SelectorKind::Face, LeafQuery::All);
     let b = body_sv(SelectorKind::Face, LeafQuery::ByRole(reify_ir::Role::MidSurfaceFace));
     let sv = SelectorValue::difference(a, b).expect("difference");
     assert_eq!(
-        super::region_query_capability(&sv),
-        Some(QueryCapability::BRepOnly),
+        gated_capabilities(&sv),
+        [QueryCapability::BRepAndMesh, QueryCapability::BRepOnly]
     );
 }

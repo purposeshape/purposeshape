@@ -797,29 +797,23 @@ pub(crate) fn resolve_selector_value_to_list(
     let parent_rr = target.realization_ref.clone();
     let parent_hash = target.upstream_values_hash;
 
-    // (1b) Fail-closed capability gate (task #4812, P0β): if the selector has a
-    // gated capability (region_query_capability returns Some) AND the body's
-    // realized repr is known (present in realized_reprs), route through
-    // route_capability. On Unsupported the gate already pushed a structured
-    // QueryNotSupportedOnRepr Error — return Undef immediately without calling
-    // the kernel. Named selectors return None from region_query_capability and
-    // are un-gated (PRD §7). Unknown repr (absent from map) skips the gate
-    // (fail-open: preserves today's behavior for symbolic/unrealized handles).
-    //
-    // P0β scope note (composite selectors): the gate keys on the FIRST-LEAF
-    // target only (via `first_leaf_target` above, mirrored by
-    // `region_query_capability`'s left-most walk). A Union/Intersect over
-    // operands realized as different reprs is therefore gated on the first
-    // leaf's repr alone — later operands with a non-supporting repr (e.g.
-    // Sdf) would pass the gate and reach the kernel, where they fall back to
-    // today's generic-error path. Full per-leaf gating for composite
-    // mixed-repr selectors is out of scope for P0β (task #4812); the
-    // foundational single-leaf signal covers the common single-body case.
-    if let Some(cap) = crate::selector_resolve::region_query_capability(sv)
-        && let Some(&repr) = realized_reprs.get(&target.realization_ref)
-    {
-        let display = crate::selector_resolve::region_selector_display_name(sv);
-        if route_capability(cap, repr, &display, diagnostics) == CapabilityRoute::Unsupported {
+    // (1b) Fail-closed capability gate (task #4812, P0β; per-leaf since #12409).
+    // Every non-Named leaf is gated against ITS OWN target's realized repr: the
+    // capability class, the diagnostic name and the repr checked all come from
+    // that one leaf (`region_gated_leaves`), so a composite such as
+    // `union(faces_by_normal(b), mid_surface(b))` on a Mesh body is refused,
+    // naming the BRep-only leaf. Leaves are visited left-most first and the
+    // first refused leaf ends the gate: `route_capability` has already pushed
+    // exactly one structured QueryNotSupportedOnRepr Error, so return Undef
+    // without calling the kernel. Named leaves are un-gated (PRD §7). A leaf
+    // whose target repr is unknown (absent from realized_reprs) is skipped
+    // (fail-open per leaf: preserves today's behavior for symbolic/unrealized
+    // handles). `first_leaf_target` above is only the sub-handle parent identity.
+    for leaf in crate::selector_resolve::region_gated_leaves(sv) {
+        if let Some(&repr) = realized_reprs.get(&leaf.target.realization_ref)
+            && route_capability(leaf.capability, repr, &leaf.display_name, diagnostics)
+                == CapabilityRoute::Unsupported
+        {
             return Some(reify_ir::Value::Undef);
         }
     }
@@ -862,9 +856,10 @@ pub(crate) fn resolve_selector_value_to_list(
             // split nothing) — same "never a silent empty" contract as the
             // ByRole branch above, sibling predicate since provenance leaves
             // carry a FeatureId, not a Role. Non-BRep reprs are already
-            // fail-closed upstream by `region_query_capability` => BRepOnly
-            // (step-4) via the `route_capability` gate above, so the two
-            // branches are mutually exclusive — exactly one diagnostic fires.
+            // fail-closed upstream by the per-leaf `route_capability` gate
+            // above (a provenance leaf is BRepOnly), so for a single-leaf
+            // selector the two branches are mutually exclusive — exactly one
+            // diagnostic fires.
             if ids.is_empty()
                 && let Some(fid) = selector_is_provenance_leaf(sv)
             {

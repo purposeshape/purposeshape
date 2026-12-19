@@ -635,7 +635,11 @@ fn a_mixed_capability_union_is_refused_naming_its_brep_only_leaf() {
                 tol_rad: 0.01,
             },
         ),
-        face_leaf("Body", body, LeafQuery::ByRole(reify_ir::Role::MidSurfaceFace)),
+        face_leaf(
+            "Body",
+            body,
+            LeafQuery::ByRole(reify_ir::Role::MidSurfaceFace),
+        ),
     ])
     .expect("union");
 
@@ -655,13 +659,10 @@ fn a_mixed_capability_union_is_refused_naming_its_brep_only_leaf() {
 /// though the first leaf's target is BRep (finding:fk-7d3117ccf8a7).
 #[test]
 fn a_union_leaf_on_a_mesh_target_is_refused_though_the_first_leaf_target_is_brep() {
-    let mut fixture = Fixture::new(
-        MockGeometryKernel::new()
-            .with_extracted_faces(
-                GeometryHandleId(1),
-                vec![GeometryHandleId(10), GeometryHandleId(11)],
-            ),
-    );
+    let mut fixture = Fixture::new(MockGeometryKernel::new().with_extracted_faces(
+        GeometryHandleId(1),
+        vec![GeometryHandleId(10), GeometryHandleId(11)],
+    ));
     fixture
         .reprs
         .insert(RealizationNodeId::new("A", 0), ReprKind::BRep);
@@ -695,13 +696,10 @@ fn a_union_leaf_on_a_mesh_target_is_refused_though_the_first_leaf_target_is_brep
 /// target and the BRep-only leaf on a BRep target both pass.
 #[test]
 fn each_union_leaf_is_gated_on_its_own_target_repr() {
-    let mut fixture = Fixture::new(
-        MockGeometryKernel::new()
-            .with_extracted_faces(
-                GeometryHandleId(1),
-                vec![GeometryHandleId(10), GeometryHandleId(11)],
-            ),
-    );
+    let mut fixture = Fixture::new(MockGeometryKernel::new().with_extracted_faces(
+        GeometryHandleId(1),
+        vec![GeometryHandleId(10), GeometryHandleId(11)],
+    ));
     fixture
         .reprs
         .insert(RealizationNodeId::new("A", 0), ReprKind::Mesh);
