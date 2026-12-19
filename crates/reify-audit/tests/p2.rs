@@ -1661,6 +1661,74 @@ mod tests {
         );
     }
 
+    /// P2 over `task`, with `git` answering.
+    fn p2_over(task: TaskMetadata, git: &MockGitOps) -> Vec<reify_audit::Finding> {
+        let jc = MockJCodemunchOps::new();
+        let mut task_metadata = HashMap::new();
+        task_metadata.insert(task.task_id.clone(), task);
+        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), git, &jc)
+            .with_tasks(task_metadata);
+        p2_consumer_stub::check(&ctx)
+    }
+
+    /// `findings` is exactly one Low run-level P2 unexamined record whose
+    /// detail names `task_id`, `path` and the injected git error.
+    fn assert_one_p2_unexamined(findings: &[reify_audit::Finding], task_id: &str, path: &str) {
+        assert_eq!(
+            findings.len(),
+            1,
+            "an unanswered added-lines question must leave exactly one record; got {findings:?}"
+        );
+        let f = &findings[0];
+        assert_eq!(
+            f.kind(),
+            Kind::Unexamined {
+                pattern: Pattern::P2ConsumerStub
+            }
+        );
+        assert_eq!(f.severity(), Severity::Low);
+        assert_eq!(f.subject(), &Subject::Run);
+        for needle in [format!("#{task_id}"), path.to_string(), "injected failure".to_string()] {
+            assert!(
+                f.detail().contains(&needle),
+                "the detail must name {needle:?}; got {:?}",
+                f.detail()
+            );
+        }
+    }
+
+    /// A live-branch diff git does not answer is not "no added lines": P2
+    /// reports the task and path it could not examine, instead of a clean
+    /// zero.
+    #[test]
+    fn an_unanswered_live_branch_diff_is_an_unexamined_record() {
+        let path = "crates/x/widget.rs";
+        let mut git = MockGitOps::new();
+        git.fail(reify_audit::GitMethod::DiffAddedLines);
+
+        let findings = p2_over(benign_meta("4701", vec![path.to_string()]), &git);
+        assert_one_p2_unexamined(&findings, "4701", path);
+    }
+
+    /// The merge-commit route: a reachable provenance commit whose diff git
+    /// does not answer is reported the same way.
+    #[test]
+    fn an_unanswered_merge_commit_diff_is_an_unexamined_record() {
+        let path = "crates/x/widget.rs";
+        let mut git = MockGitOps::new();
+        git.set_is_ancestor("m1", "main", true);
+        git.fail(reify_audit::GitMethod::DiffAddedLinesInCommit);
+
+        let mut task = benign_meta("4702", vec![path.to_string()]);
+        task.done_provenance = Some(reify_audit::DoneProvenance {
+            kind: Some("merged".to_string()),
+            commit: Some("m1".to_string()),
+            note: None,
+        });
+        let findings = p2_over(task, &git);
+        assert_one_p2_unexamined(&findings, "4702", path);
+    }
+
 } // mod tests
 
 } // mod p2
