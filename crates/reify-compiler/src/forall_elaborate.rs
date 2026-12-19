@@ -86,6 +86,7 @@ use crate::diagnostics::same_diagnostic;
 use crate::entity::expand_constraint_inst;
 use crate::expr::compile_expr;
 use crate::guards::compile_per_decl_constraint_guard;
+use crate::pending_bound_check::PendingBoundCheck;
 use crate::port_path::{Endpoint, PortPath};
 use crate::scope::CompilationScope;
 use crate::types::{
@@ -704,6 +705,7 @@ pub(crate) fn elaborate_forall_connect(
     trait_registry: &HashMap<String, &CompiledTrait>,
     value_cells: &mut Vec<ValueCellDecl>,
     pending_connect_auto_params: &mut Vec<PendingConnectAutoParam>,
+    pending_bound_checks: &mut Vec<PendingBoundCheck>,
     constraints: &mut Vec<CompiledConstraint>,
     constraint_index: &mut u32,
     connections: &mut Vec<CompiledConnection>,
@@ -806,6 +808,7 @@ pub(crate) fn elaborate_forall_connect(
                     connector_index,
                     value_cells,
                     pending_connect_auto_params,
+                    pending_bound_checks,
                 };
                 sink.collecting(|element_diagnostics| {
                     compile_connection(
@@ -895,6 +898,7 @@ pub(crate) fn elaborate_forall_connect(
                         connector_index,
                         value_cells,
                         pending_connect_auto_params,
+                        pending_bound_checks,
                     };
                     sink.collecting(|element_diagnostics| {
                         compile_connection(

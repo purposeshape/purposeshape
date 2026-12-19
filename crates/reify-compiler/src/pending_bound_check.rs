@@ -66,4 +66,16 @@ pub(crate) enum PendingBoundCheck {
         compiled_arg: CompiledExpr,
         span: SourceSpan,
     },
+    /// Deferred full per-argument constructor check, field NAME then field
+    /// TYPE (`conformance::arg_conformance::check_ctor_named_arg`), for a
+    /// construction surface whose argument names nothing else validates:
+    /// today the `connect` connector block, `connect a -> b : T { field = v }`.
+    /// The sub `= T(...)` form still queues `TraitArgConformance`; its
+    /// unknown-name gap is #6946.
+    CtorNamedArg {
+        target_name: String,
+        arg_name: String,
+        compiled_arg: CompiledExpr,
+        span: SourceSpan,
+    },
 }

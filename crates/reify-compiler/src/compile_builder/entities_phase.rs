@@ -42,11 +42,13 @@ use crate::compile_builder::functions_phase::{ResolutionTable, SourceOrderFnEnv}
 use crate::compile_builder::traits_phase::{build_trait_registry, trait_home_enum_names};
 use crate::conformance::ObligationProvenance;
 use crate::conformance::arg_conformance::{
-    check_fn_arg_conformance, check_param_default_conformance, check_trait_arg_conformance,
+    check_ctor_named_arg, check_fn_arg_conformance, check_param_default_conformance,
+    check_trait_arg_conformance,
 };
 use crate::conformance::joint_bound::check_expr_mechanism_joint_bound;
 use crate::conformance::walk_ctx::ConformanceRegistries;
 use crate::connect::PendingConnectAutoParam;
+use crate::diagnostics::same_diagnostic;
 use crate::entity::{AutoResolutionRequest, PendingSubOverrideAuto, compile_entity};
 use crate::entity_def_ref::EntityDefRef;
 use crate::expr::compile_expr;
@@ -935,6 +937,14 @@ pub(crate) fn phase_pending_bound_checks(ctx: &mut CompilationCtx, prelude: &[&C
     // Rebuild the trait registry (same composition as phase_entities).
     let trait_registry = build_trait_registry(&ctx.trait_defs, prelude);
 
+    // Indices in `ctx.diagnostics` of the diagnostics kept from `CtorNamedArg`
+    // checks in this drain (the vector only grows here, so they stay valid).
+    // A `forall` connect queues one check per element with the same entry
+    // spans, outside its `ForallDiagnosticSink`; merging through the sink's own
+    // equality restores task 7195's invariant that one `forall` declaration
+    // reports each distinct diagnostic once. Distinct `connect` statements
+    // carry distinct spans, so only those per-element copies ever collapse.
+    let mut ctor_named_arg_kept: Vec<usize> = Vec::new();
     let pending_bound_checks = std::mem::take(&mut ctx.pending_bound_checks);
     for check in pending_bound_checks {
         match check {
@@ -1011,6 +1021,35 @@ pub(crate) fn phase_pending_bound_checks(ctx: &mut CompilationCtx, prelude: &[&C
                     },
                     &mut ctx.diagnostics,
                 );
+            }
+            PendingBoundCheck::CtorNamedArg {
+                target_name,
+                arg_name,
+                compiled_arg,
+                span,
+            } => {
+                let mut emitted = Vec::new();
+                check_ctor_named_arg(
+                    &target_name,
+                    &arg_name,
+                    &compiled_arg,
+                    span,
+                    ConformanceRegistries {
+                        templates: &template_registry,
+                        traits: &trait_registry,
+                        enum_defs: ctx.resolution_enums.all_including_hidden(),
+                    },
+                    &mut emitted,
+                );
+                for diag in emitted {
+                    let already_reported = ctor_named_arg_kept
+                        .iter()
+                        .any(|&kept| same_diagnostic(&ctx.diagnostics[kept], &diag));
+                    if !already_reported {
+                        ctor_named_arg_kept.push(ctx.diagnostics.len());
+                        ctx.diagnostics.push(diag);
+                    }
+                }
             }
         }
     }
@@ -1691,8 +1730,9 @@ fn check_expr_fn_calls(
 /// The user-facing rules are `docs/reify-language-spec.md` §4.9.
 ///
 /// This closes the gap left by `phase_pending_bound_checks`: that phase only
-/// queues `TraitArgConformance` checks for sub-component declarations (entity.rs
-/// sub-lowering path).  Value-cell `let c = Foo(...)` bindings lower to
+/// drains checks queued for sub-component declarations (`TraitArgConformance`,
+/// entity.rs sub-lowering path) and for `connect` connector blocks
+/// (`CtorNamedArg`, connect.rs).  Value-cell `let c = Foo(...)` bindings lower to
 /// `StructureInstanceCtor` expressions and were not checked.  By walking the
 /// compiled expression tree here we cover them with the same
 /// `check_trait_arg_conformance` logic that sub-components use.
@@ -1741,7 +1781,8 @@ fn check_expr_struct_ctor_args(
             //
             // SCOPE: only this expression-position path is exempt. `sub x = T(…)`
             // and `sub x : T { … }` go through `PendingBoundCheck::TraitArgConformance`,
-            // which DOES check bare trait params — compare
+            // and a `connect a -> b : T { … }` connector block through
+            // `PendingBoundCheck::CtorNamedArg`; both DO check bare trait params — compare
             // `sub_component_arg_for_trait_typed_param_rejects_non_conforming_struct`
             // (harness_traits/trait_typed_param_tests.rs) with
             // `boundary9_bare_trait_param_value_cell_is_exempt`. Authors see the

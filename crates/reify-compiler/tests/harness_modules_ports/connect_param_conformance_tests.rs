@@ -68,12 +68,11 @@ fn ctor_conformance_diags_with_code(
         .collect()
 }
 
-/// Assert exactly one ctor-conformance diagnostic, an Error with `code` that
-/// names `arg`, and return it.
-fn assert_single_error_naming<'m>(
+/// Assert exactly one ctor-conformance diagnostic, an Error with `code`, and
+/// return it.
+fn assert_single_error<'m>(
     module: &'m CompiledModule,
     code: DiagnosticCode,
-    arg: &str,
     what: &str,
 ) -> &'m Diagnostic {
     let diags = ctor_conformance_diags(module);
@@ -85,6 +84,18 @@ fn assert_single_error_naming<'m>(
     let diag = diags[0];
     assert_eq!(diag.severity, Severity::Error, "{what}: {diag:?}");
     assert_eq!(diag.code, Some(code), "{what}: {diag:?}");
+    diag
+}
+
+/// [`assert_single_error`], and the diagnostic names `arg` in the
+/// `argument '<arg>'` form the unknown-field and type-mismatch messages share.
+fn assert_single_error_naming<'m>(
+    module: &'m CompiledModule,
+    code: DiagnosticCode,
+    arg: &str,
+    what: &str,
+) -> &'m Diagnostic {
+    let diag = assert_single_error(module, code, what);
     assert!(
         ctor_diagnostic_names_arg(&diag.message, arg),
         "{what}: diagnostic must name argument '{arg}': {diag:?}"
@@ -204,11 +215,16 @@ structure def Mount { param law : Law = undef }
         "{TRAIT_T}{mount}{}",
         s_connecting("Mount", "law = Rubber()")
     ));
-    assert_single_error_naming(
+    let diag = assert_single_error(
         &rejected,
         DiagnosticCode::TypeNotConformingToTrait,
-        "law",
         "non-conforming structure given for a bare trait field",
+    );
+    // The trait-conformance message names its field as `required by param
+    // '<field>'`, not in the `argument '<field>'` form.
+    assert!(
+        diag.message.contains("required by param 'law'"),
+        "the diagnostic must name field 'law': {diag:?}"
     );
 
     let accepted = compile_source(&format!(

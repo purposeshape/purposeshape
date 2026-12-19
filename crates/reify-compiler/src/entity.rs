@@ -3210,6 +3210,7 @@ pub(crate) fn compile_entity(
                     connector_index: &mut connector_index,
                     value_cells: &mut value_cells,
                     pending_connect_auto_params: &mut *pending_connect_auto_params,
+                    pending_bound_checks: &mut *pending_bound_checks,
                 };
                 compile_connection(
                     &ctx,
@@ -3251,6 +3252,7 @@ pub(crate) fn compile_entity(
                         connector_index: &mut connector_index,
                         value_cells: &mut value_cells,
                         pending_connect_auto_params: &mut *pending_connect_auto_params,
+                        pending_bound_checks: &mut *pending_bound_checks,
                     };
                     compile_connection(
                         &ctx,
@@ -3381,6 +3383,7 @@ pub(crate) fn compile_entity(
             trait_registry,
             &mut value_cells,
             &mut *pending_connect_auto_params,
+            &mut *pending_bound_checks,
             &mut constraints,
             &mut constraint_index,
             &mut connections,

@@ -82,6 +82,50 @@ pub(crate) fn check_trait_arg_conformance(
     walk_param_against_arg(&cell.cell_type, compiled_arg, &mut ctx);
 }
 
+/// The full per-argument constructor check, field NAME then field TYPE, for a
+/// construction surface whose argument names nothing else validates: today the
+/// `connect` connector block, `connect a -> b : T { field = v }`, drained from
+/// `PendingBoundCheck::CtorNamedArg`.
+///
+/// In order:
+/// * `target_name` is not in `registries.templates`: return silently. An
+///   undefined connector type is reported by `check_sub_structure_existence`.
+/// * `arg_name` is not an externally settable member
+///   ([`is_settable_ctor_member`]): push [`ctor_unknown_field_error`] and
+///   return. There is no `Type::Error` anti-cascade on this half, matching the
+///   expression-form binder: a name is decidable without the argument's type.
+///   Returning keeps each argument to at most one diagnostic (struct-ctor PRD
+///   §6 C2(ii)), even when the name matches a `let` cell that
+///   [`check_trait_arg_conformance`]'s any-cell lookup would otherwise
+///   type-check.
+/// * otherwise: [`check_trait_arg_conformance`], unchanged. A bare
+///   trait-typed field IS checked, with no expression-position D6 exemption:
+///   a connector is a synthetic sub, and both `sub` forms check it.
+pub(crate) fn check_ctor_named_arg(
+    target_name: &str,
+    arg_name: &str,
+    compiled_arg: &CompiledExpr,
+    span: SourceSpan,
+    registries: ConformanceRegistries<'_>,
+    diagnostics: &mut Vec<Diagnostic>,
+) {
+    let Some(template) = registries.templates.get(target_name) else {
+        return;
+    };
+    if !is_settable_ctor_member(template, arg_name) {
+        diagnostics.push(ctor_unknown_field_error(arg_name, target_name, span));
+        return;
+    }
+    check_trait_arg_conformance(
+        target_name,
+        arg_name,
+        compiled_arg,
+        span,
+        registries,
+        diagnostics,
+    );
+}
+
 /// Whether `name` is an externally settable member of `template`: a value cell
 /// named `name` whose kind is `Param` or `Auto { .. }` (strict `auto` and
 /// `auto(free)` alike, since the match is on the variant, not on `free`).
