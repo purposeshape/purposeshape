@@ -529,6 +529,81 @@ fn a_false_determinism_claim_at_a_filled_key_is_reported_and_answers_the_result_
 }
 
 thread_local! {
+    /// How many times `HeldContentPanics::content` panicked on this
+    /// thread.
+    static HELD_CONTENT_PANICS: Counted<u64> = const { Counted::new(0) };
+}
+
+/// `FalselyDeterministicSolve`'s body under an id of its own, whose
+/// `content` panics on a result numbered below the runs ended so far on
+/// this thread: on the result held at a key once a later run there has
+/// ended, never on the result a run has just produced. It breaks O15 and
+/// O17 on purpose.
+struct HeldContentPanics;
+
+impl Kind for HeldContentPanics {
+    type Out = Solution;
+    const ID: KindId = KindId("test.numbered_solve.held_content_panics");
+    const VERSION: u32 = 1;
+
+    async fn run(cx: &Cx) -> Produced<Solution> {
+        <FalselyDeterministicSolve as Kind>::run(cx).await
+    }
+
+    fn content(out: &Solution) -> Option<Hash128> {
+        let ended = NUMBERED.with(Counted::get);
+        if matches!(out.0.last(), Some(Part::Int(run)) if *run < ended) {
+            HELD_CONTENT_PANICS.with(|panics| panics.set(panics.get() + 1));
+            panic!("toy content broke on the held result");
+        }
+        Some(out.content())
+    }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
+    }
+}
+
+/// The model of the test above, with a kind whose `content` panics on the
+/// result held at the key once the second run there has ended: comparing
+/// the held result with the second run's meets the panic. The host call
+/// returns; the second run answers the held result, and the claim is not
+/// shown false on a content the core could not compute (PROPOSED reading,
+/// #12076).
+#[test]
+fn a_held_result_whose_content_panics_when_compared_with_a_later_run_answers_the_held_result_and_shows_no_claim_false()
+ {
+    let held = vec![Saw::int(1, true)];
+
+    NUMBERED.with(|runs| runs.set(0));
+    HELD_CONTENT_PANICS.with(|panics| panics.set(0));
+    let mut session = numbered_builder()
+        .kind::<HeldContentPanics>()
+        .expect("distinct kinds")
+        .build();
+    let Logged { log, events, .. } = logged(&mut session, HeldContentPanics::ID);
+    assert_eq!(
+        session.counters().body_runs(HeldContentPanics::ID),
+        2,
+        "the solve runs under each trial, the second time at a key where a result is filed"
+    );
+    assert_eq!(
+        log,
+        Log(vec![held.clone(), held]),
+        "the second run answers with the result held at its key, numbered 1"
+    );
+    assert_eq!(
+        claims_of_kind_failed(&events, HeldContentPanics::ID),
+        [],
+        "no claim is shown false where the held result's content panicked"
+    );
+    assert!(
+        HELD_CONTENT_PANICS.with(Counted::get) >= 1,
+        "comparing the held result with the second run's met the panic"
+    );
+}
+
+thread_local! {
     /// How many runs of `Jitter` have ended on this test's thread.
     static JITTERS: Counted<i64> = const { Counted::new(0) };
     /// How many runs of `Ticket` have ended on this test's thread.
