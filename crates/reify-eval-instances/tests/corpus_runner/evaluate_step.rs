@@ -26,14 +26,19 @@
 //! compared with the file's default roots; an `open` row is asked and not
 //! compared. Each declared root's summary is
 //! asked too, after the rows' paths, where no row names it: it is compared
-//! between the two orders alone (step 3).
+//! between the two orders alone (step 3). What a `gap` row and a `measure`
+//! row are compared with is asked beside the paths, after them, in the
+//! same session ([`Beside`]): where the verdict's gap starts
+//! (gap_check.rs) and the constraint's measure (measure_check.rs, leaf ε₁
+//! #11838).
 
 use std::collections::HashMap;
 use std::convert::Infallible;
 
 use reify_core::{DefinitionName, InstancePath, PathStep};
 use reify_eval_instances::{
-    CoreReport, DemandError, GapAnswer, Host, HostAnswer, Loaded, Settings, TestCandidates,
+    CoreReport, DemandError, GapAnswer, Host, HostAnswer, Loaded, MeasureAnswer, Settings,
+    TestCandidates,
 };
 use reify_eval_kind_checks::{Answered, FreshMismatch, order_check};
 use reify_eval_source::DefinitionList;
@@ -46,6 +51,7 @@ use crate::debug_mode::report_problems;
 use crate::declared_roots::{declared_roots, has_roots_row, roots_row_problems};
 use crate::expectation::Form;
 use crate::gap_check;
+use crate::measure_check;
 use crate::needs::Need;
 use crate::ready::{ReadyEntry, ready_entries, run_entry};
 use crate::relation_check;
@@ -60,9 +66,23 @@ pub type Asked = Result<HostAnswer, DemandError>;
 /// What asking each of some paths gave, by path.
 pub type Answers = HashMap<InstancePath, Asked>;
 
-/// Where the host found the gap of the verdict at each of some paths
-/// starts (`Host::gap`), by path: what a `gap` row is compared with.
-pub type Gaps = HashMap<InstancePath, Result<Option<GapAnswer>, DemandError>>;
+/// What the host answered beside the paths asked, after them in the same
+/// session, by path: where the gap of the verdict at each `gap` row's path
+/// starts (`Host::gap`), and the measure of the constraint at each
+/// `measure` row's path (`Host::measure`).
+#[derive(Debug, Default)]
+pub struct Beside {
+    pub gaps: HashMap<InstancePath, Result<Option<GapAnswer>, DemandError>>,
+    pub measures: HashMap<InstancePath, Result<MeasureAnswer, DemandError>>,
+}
+
+/// The paths of the rows whose comparison is asked beside the paths: each
+/// `gap` row's and each `measure` row's, each once, in row order.
+#[derive(Debug, Default)]
+pub struct BesidePaths<'r> {
+    pub gaps: Vec<&'r InstancePath>,
+    pub measures: Vec<&'r InstancePath>,
+}
 
 /// Every way `entry`'s answers differ from what its path rows expect, or
 /// differ between two orders of asking, each naming the entry.
@@ -108,14 +128,14 @@ pub fn evaluate_problems(entry: &LoadedEntry, run: ReadyRun) -> Vec<Problem> {
     let paths: Vec<&InstancePath> = rows_paths.into_iter().chain(&summaries).collect();
     let settings = settings(entry);
     let solving = candidates.as_ref();
-    let gap_rows = gap_paths(&rows);
-    let (forward, gaps, forward_reports) = asked_fresh(
+    let beside_rows = beside_paths(&rows);
+    let (forward, beside, forward_reports) = asked_fresh(
         &definitions,
         &roots,
         &settings,
         solving,
         paths.iter().copied(),
-        &gap_rows,
+        &beside_rows,
     );
     let answered: Vec<Answered<InstancePath, Asked>> = paths
         .iter()
@@ -156,7 +176,7 @@ pub fn evaluate_problems(entry: &LoadedEntry, run: ReadyRun) -> Vec<Problem> {
         )));
     }
     problems.extend(
-        answer_problems(&paths, &compared, &forward, &gaps)
+        answer_problems(&paths, &compared, &forward, &beside)
             .into_iter()
             .map(problem),
     );
@@ -202,14 +222,14 @@ fn unread_settings(entry: &LoadedEntry) -> Vec<String> {
         .collect()
 }
 
-/// Each way the answers to `paths`, asked in row order, and `gaps`, asked
-/// after them in the same session, miss `rows`: a path that cannot be
-/// asked, and a row the answers miss.
+/// Each way the answers to `paths`, asked in row order, and what was asked
+/// `beside` them after them in the same session, miss `rows`: a path that
+/// cannot be asked, and a row the answers miss.
 pub fn answer_problems(
     paths: &[&InstancePath],
     rows: &[(&InstancePath, &Form)],
     forward: &Answers,
-    gaps: &Gaps,
+    beside: &Beside,
 ) -> Vec<String> {
     let mut problems = Vec::new();
     for path in paths {
@@ -218,18 +238,24 @@ pub fn answer_problems(
         }
     }
     for (path, form) in rows {
-        problems.extend(row_mismatch(path, form, forward, gaps));
+        problems.extend(row_mismatch(path, form, forward, beside));
     }
     problems
 }
 
-/// The path of each `gap` row of `rows`, each once, in row order: where
-/// the host is asked where a verdict's gap starts.
-pub fn gap_paths<'r>(rows: &[(&'r InstancePath, &Form)]) -> Vec<&'r InstancePath> {
-    let mut paths: Vec<&InstancePath> = Vec::new();
+/// The path of each `gap` row of `rows`, where the host is asked where a
+/// verdict's gap starts, and of each `measure` row, where it is asked the
+/// constraint's measure, each once, in row order.
+pub fn beside_paths<'r>(rows: &[(&'r InstancePath, &Form)]) -> BesidePaths<'r> {
+    let mut paths = BesidePaths::default();
     for (path, form) in rows {
-        if matches!(form, Form::Gap(_)) && !paths.contains(path) {
-            paths.push(path);
+        let listed = match form {
+            Form::Gap(_) => &mut paths.gaps,
+            Form::Measure(_) => &mut paths.measures,
+            _ => continue,
+        };
+        if !listed.contains(path) {
+            listed.push(path);
         }
     }
     paths
@@ -334,24 +360,31 @@ pub fn settings(entry: &LoadedEntry) -> Settings {
 }
 
 /// Each of `paths` asked in the order given, on a fresh solving host
-/// loaded under `settings` with `candidates`, then where the gap of the
-/// verdict at each of `gaps` starts, and what the host's core reported of
-/// itself meanwhile.
+/// loaded under `settings` with `candidates`, then what is asked `beside`
+/// them: where the gap of the verdict at each of its gap paths starts, and
+/// the measure of the constraint at each of its measure paths; and what
+/// the host's core reported of itself meanwhile.
 pub fn asked_fresh<'p>(
     definitions: &DefinitionList,
     roots: &[DefinitionName],
     settings: &Settings,
     candidates: Option<&TestCandidates>,
     paths: impl Iterator<Item = &'p InstancePath>,
-    gaps: &[&InstancePath],
-) -> (Answers, Gaps, Vec<CoreReport>) {
+    beside: &BesidePaths<'_>,
+) -> (Answers, Beside, Vec<CoreReport>) {
     let (mut host, loaded) = fresh_host(definitions, roots, settings, candidates);
     let answers = ask(&mut host, &loaded, paths);
-    let gaps = gaps
+    let gaps = beside
+        .gaps
         .iter()
         .map(|path| ((*path).clone(), host.gap(&loaded, path)))
         .collect();
-    (answers, gaps, host.take_reports())
+    let measures = beside
+        .measures
+        .iter()
+        .map(|path| ((*path).clone(), host.measure(&loaded, path)))
+        .collect();
+    (answers, Beside { gaps, measures }, host.take_reports())
 }
 
 /// A fresh solving host, and `definitions` loaded on it with `roots` under
@@ -378,14 +411,15 @@ pub fn ask<'p>(
         .collect()
 }
 
-/// How the answers, and the `gaps` asked beside them, miss the row at
+/// How the answers, and what was asked `beside` them, miss the row at
 /// `path`; none where they meet it, or where a path could not be asked,
-/// which is its own problem. A `gap` row whose run asked no gap is a miss.
+/// which is its own problem. A `gap` or `measure` row whose run asked no
+/// gap or measure is a miss.
 fn row_mismatch(
     path: &InstancePath,
     form: &Form,
     answers: &Answers,
-    gaps: &Gaps,
+    beside: &Beside,
 ) -> Option<String> {
     let relation = match form {
         Form::Counts(counts) => Some(relation_check::counts_mismatch(path, counts, answers)),
@@ -393,9 +427,13 @@ fn row_mismatch(
         Form::AffectedBy(unknowns) => {
             Some(gap_check::affected_by_mismatch(path, unknowns, answers))
         }
-        Form::Gap(gap) => Some(match gaps.get(path) {
+        Form::Gap(gap) => Some(match beside.gaps.get(path) {
             Some(answer) => gap_check::gap_mismatch(path, gap, answer),
             None => Some("its run asked the host no gap; only the reference run's does".into()),
+        }),
+        Form::Measure(measure) => Some(match beside.measures.get(path) {
+            Some(answer) => measure_check::measure_mismatch(path, measure, answer),
+            None => Some("its run asked the host no measure".into()),
         }),
         _ => None,
     };

@@ -14,6 +14,7 @@ use reify_core::InstancePath;
 use reify_eval_instances::{DemandError, MeasureAnswer};
 
 use crate::relation_forms::Measure;
+use crate::value_match::value_mismatch;
 
 /// How the host's `answered` measure of the constraint at `path` misses
 /// the `measure` row `expected`; none where it meets it.
@@ -22,10 +23,39 @@ pub fn measure_mismatch(
     expected: &Measure,
     answered: &Result<MeasureAnswer, DemandError>,
 ) -> Option<String> {
-    Some(format!(
-        "the measure of `{path}` is not compared yet: expected {expected:?}, answered \
-         {answered:?}"
-    ))
+    let answer = match answered {
+        Ok(answer) => answer,
+        Err(refused) => {
+            return Some(format!(
+                "the host refuses the measure of `{path}`: {refused:?}"
+            ));
+        }
+    };
+    match (expected, answer) {
+        (Measure::None, MeasureAnswer::None) => None,
+        (Measure::Differences(expected), MeasureAnswer::Measure { differences, .. })
+            if expected.len() == differences.len() =>
+        {
+            let missed: Vec<String> = expected
+                .iter()
+                .zip(differences)
+                .enumerate()
+                .filter_map(|(at, (expected, answered))| {
+                    value_mismatch(expected, answered)
+                        .map(|why| format!("comparison {at}: {why}"))
+                })
+                .collect();
+            (!missed.is_empty()).then(|| {
+                format!(
+                    "the measure of `{path}` misses its differences: {}",
+                    missed.join("; ")
+                )
+            })
+        }
+        _ => Some(format!(
+            "expected the measure of `{path}` to be {expected:?}, answered {answer:?}"
+        )),
+    }
 }
 
 #[cfg(test)]
