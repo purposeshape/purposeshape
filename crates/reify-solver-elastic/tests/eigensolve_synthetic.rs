@@ -768,14 +768,12 @@ fn lanczos_shift_invert_panics_on_zero_max_iters() {
 // One options guard, every public entry point
 // ---------------------------------------------------------------------------
 
-/// Each invalid `EigenSolverOptions` field is refused by ALL FOUR public entry
+/// Each invalid `EigenSolverOptions` field is refused by ALL FIVE public entry
 /// points, with a message that names the field and its offending value, and
 /// with the SAME message from each of them.
 ///
 /// A characterization of the public seams rather than a RED test: the guard is
 /// one rule, so a refusal must not depend on which door the caller came in by.
-/// It is the only test of the σ-finite guard on any entry point, and of any
-/// option guard on `solve_eigen_dense` or `lanczos_shift_invert_in_metric`.
 #[test]
 fn every_entry_point_refuses_each_invalid_option_with_one_message() {
     fn panic_message(payload: &(dyn std::any::Any + Send)) -> String {
@@ -852,9 +850,12 @@ fn every_entry_point_refuses_each_invalid_option_with_one_message() {
         ),
     ];
 
-    let entry_points: [(&str, &dyn Fn(EigenSolverOptions)); 4] = [
+    let entry_points: [(&str, &dyn Fn(EigenSolverOptions)); 5] = [
         ("solve_eigen_dense", &|opts: EigenSolverOptions| {
             let _ = solve_eigen_dense(&k, &b, opts);
+        }),
+        ("solve_eigen_shift_invert", &|opts: EigenSolverOptions| {
+            let _ = solve_eigen_shift_invert(&k, &b, opts);
         }),
         (
             "try_solve_eigen_shift_invert",
