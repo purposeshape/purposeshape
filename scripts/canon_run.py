@@ -109,6 +109,7 @@ class HostConfig:
 class BuildDirState:
     stamp: str | None
     built_in: bool
+    recorded_out_dirs: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -329,6 +330,25 @@ def read_stamp(build_dir: str | Path) -> str | None:
     return stamp_text.removesuffix("\n")
 
 
+def read_recorded_out_dirs(build_dir: str | Path) -> tuple[str, ...]:
+    """The OUT_DIR cargo recorded for each build-script run (<profile>/build/<unit>/root-output), sorted.
+
+    A run removed between the glob and the read (a concurrent cargo or GC) is skipped.
+    """
+    build = Path(build_dir)
+    out_dirs = []
+    for pattern in ("*/build/*/root-output", "*/*/build/*/root-output"):
+        for record in build.glob(pattern):
+            try:
+                text = record.read_text(encoding="utf-8", errors="surrogateescape")
+            except (FileNotFoundError, NotADirectoryError):
+                continue
+            except OSError as exc:
+                raise Refusal(f"cannot read {record}: {exc}") from exc
+            out_dirs.append(text.removesuffix("\n"))
+    return tuple(sorted(out_dirs))
+
+
 def read_build_dir_state(build_dir: str | Path) -> BuildDirState:
     build = Path(build_dir)
     built_in = any(
@@ -336,7 +356,7 @@ def read_build_dir_state(build_dir: str | Path) -> BuildDirState:
         for pattern in ("*/.fingerprint", "*/*/.fingerprint")
         for fingerprint in build.glob(pattern)
     )
-    return BuildDirState(read_stamp(build), built_in)
+    return BuildDirState(read_stamp(build), built_in, read_recorded_out_dirs(build))
 
 
 _MOUNTINFO_ESCAPE = re.compile(r"\\([0-7]{3})")
